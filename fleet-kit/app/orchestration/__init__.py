@@ -14,6 +14,7 @@ tenant admin key):
 """
 import uuid
 
+from app import identity
 from app.messaging import now_iso
 from app import storage as db
 
@@ -71,6 +72,33 @@ def can_request_status(task: dict, auth: dict, status: str) -> bool:
     if agent_id == task.get("created_by_agent_id") and status in CREATOR_TARGETS:
         return True
     return False
+
+
+def can_send_as(tenant_id: str, sender_agent_id: str) -> bool:
+    """P1-1a (Q1): may a tenant-key principal of `tenant_id` send a message
+    on behalf of `sender_agent_id`? Only consulted for auth_kind == "tenant";
+    agent-credential callers keep the "sender must equal self" rule in
+    main.py. Fail-closed: a tenant absent from AI_FLEET_TENANT_SEND_AS
+    may not send as any agent."""
+    allowed = identity.tenant_send_as_map().get(tenant_id)
+    if not allowed:
+        return False
+    return sender_agent_id in allowed
+
+
+def can_delegate_task(tenant_id: str, creator_agent_id: str, assignee_agent_id: str) -> bool:
+    """P1-1b (Q2): may `creator_agent_id` (an agent credential) create a task
+    assigned to `assignee_agent_id`? Only consulted for auth_kind == "agent";
+    tenant-key and operator callers are not subject to this whitelist.
+    Fail-closed: a creator absent from AI_FLEET_TASK_DELEGATION for this
+    tenant may not delegate to anyone, including itself."""
+    tenant_map = identity.task_delegation_map().get(tenant_id)
+    if not tenant_map:
+        return False
+    allowed_assignees = tenant_map.get(creator_agent_id)
+    if not allowed_assignees:
+        return False
+    return assignee_agent_id in allowed_assignees
 
 
 def set_status(task_id: str, status: str) -> dict:

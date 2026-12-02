@@ -21,6 +21,19 @@ Agent Key 仅在对应 Agent **在该 Key 所属租户内已注册且 Active** �
 
 **租户 Key 不进任何 MCP 宿主配置。** 宿主只放自己的 Agent Key（见 `mcp-host.example.json`）；`mcp_server.py` 发现 `FLEET_API_KEY` 会忽略并提示。任务状态的权限见 [03 阶段 5](03-message-flow.md)。
 
+## 代发与委托白名单（P1-1，issue #4）
+
+租户 Key 不能再冒充任意 Agent 发消息，Agent Key 不能再给任意 Agent 建任务。两条规则都由 JSON 环境变量控制，fail-closed（不配 = 全拒）。
+
+| 规则 | 环境变量 | 格式 | 缺省行为 |
+| --- | --- | --- | --- |
+| 租户 Key 代发（Q1） | `AI_FLEET_TENANT_SEND_AS` | `{"<tenant_id>": ["<agent_id>", ...]}` | 该租户 Key 不可代发任何 Agent |
+| 任务创建委托（Q2） | `AI_FLEET_TASK_DELEGATION` | `{"<tenant_id>": {"<creator_agent_id>": ["<assignee_agent_id>", ...]}}` | 该 Agent 不可派给任何人（含自己） |
+
+- **Q1**：`POST /tasks/{id}/messages` 时，`auth_kind == "tenant"` 要求 `sender_agent_id` 在该租户的代发清单内，否则 `403`（记 `request.denied`）。Agent 凭证仍只能以自己身份发（不变），运维 Key 不受此限。成功发送时 `message.send` 审计同时记代发方（`principal`，`kind=tenant`）与被代发的 `send_as_sender_agent_id`。
+- **Q2**：`POST /tasks` 时，`auth_kind == "agent"` 要求 `(auth.agent_id, body.agent_id)` 在该租户白名单内，否则 `403`（记 `request.denied`）。白名单里没写明的配对一律拒绝，含自己派给自己（须显式列出）。租户 Key 与运维 Key 不受白名单限制。
+- 两个变量都按请求实时读取（`identity.tenant_send_as_map()` / `task_delegation_map()`），JSON 不合法或条目非法时该条目失效（fail-closed），不影响其他条目。
+
 ## 只存哈希（B2）
 
 Hub 不再持有、也不再比较明文 Key。`AI_FLEET_TENANT_API_KEYS` / `AI_FLEET_AGENT_API_KEYS` 的 JSON 键、`AI_FLEET_API_KEY`、`AI_FLEET_OPERATOR_API_KEY` 的值都必须是以下两种形式之一：

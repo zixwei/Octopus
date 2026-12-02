@@ -13,6 +13,10 @@ export PATH="${HOME}/.local/bin:${PATH}"
 DEMO_KEYS="$(python3 scripts/gen_keys.py demo --shell)"
 eval "$DEMO_KEYS"
 unset DEMO_KEYS
+# P1-1 (Q2): the demo orchestrator creates tasks for the worker with its own
+# agent key, so the delegation whitelist must allow it (fail-closed default
+# would refuse). Tenant is "demo-tenant" (see scripts/gen_keys.py demo_keys).
+export AI_FLEET_TASK_DELEGATION='{"demo-tenant": {"orchestrator": ["worker"]}}'
 PORT="${FLEET_PORT:-8765}"
 # Keep URL in sync with the listening port unless the caller set both.
 if [[ -z "${FLEET_HUB_URL:-}" ]]; then
