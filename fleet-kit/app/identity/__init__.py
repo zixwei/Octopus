@@ -80,6 +80,11 @@ OPERATOR_KEY_ENV = "AI_FLEET_OPERATOR_API_KEY"
 API_KEY_ENV = "AI_FLEET_API_KEY"
 TENANT_KEYS_ENV = "AI_FLEET_TENANT_API_KEYS"
 AGENT_KEYS_ENV = "AI_FLEET_AGENT_API_KEYS"
+# P1-1 (A2, issue #4 Q1/Q2): tenant-key send-as allowlist and task
+# delegation whitelist. Both are JSON env vars, read fresh per call (like
+# _key_map) so tests can set them with monkeypatch. Fail-closed.
+TENANT_SEND_AS_ENV = "AI_FLEET_TENANT_SEND_AS"
+TASK_DELEGATION_ENV = "AI_FLEET_TASK_DELEGATION"
 MIN_OPERATOR_KEY_LENGTH = 24
 # Appended to every "plaintext key" startup error. Names what to do, never
 # a key value.
@@ -122,6 +127,73 @@ def _tenant_key_map() -> dict:
 
 def _agent_key_map() -> dict:
     return _key_map(AGENT_KEYS_ENV)
+
+
+def _valid_agent_id(agent_id) -> bool:
+    """Agent ids are non-empty strings. The registry rejects unknown agents
+    at request time, so this only guards the config shape."""
+    return isinstance(agent_id, str) and len(agent_id) > 0
+
+
+def tenant_send_as_map() -> dict:
+    """P1-1a (Q1): tenant_id -> [agent_ids] a tenant key may send as.
+
+    Read fresh per call (like _key_map). Malformed JSON or an invalid
+    entry fails closed: that tenant's entry is dropped (no send-as).
+    """
+    raw = os.environ.get(TENANT_SEND_AS_ENV, "")
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except (json.JSONDecodeError, ValueError):
+        return {}
+    if not isinstance(parsed, dict):
+        return {}
+    result = {}
+    for tenant_id, agent_ids in parsed.items():
+        if not valid_tenant_id(tenant_id):
+            continue
+        if not isinstance(agent_ids, list) or not all(
+            _valid_agent_id(a) for a in agent_ids
+        ):
+            continue
+        result[tenant_id] = list(agent_ids)
+    return result
+
+
+def task_delegation_map() -> dict:
+    """P1-1b (Q2): tenant_id -> {creator_agent_id: [assignee_agent_ids]}.
+
+    Read fresh per call. Malformed JSON or an invalid entry fails closed:
+    that entry is dropped (the creator may delegate to nobody).
+    """
+    raw = os.environ.get(TASK_DELEGATION_ENV, "")
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except (json.JSONDecodeError, ValueError):
+        return {}
+    if not isinstance(parsed, dict):
+        return {}
+    result = {}
+    for tenant_id, creators in parsed.items():
+        if not valid_tenant_id(tenant_id):
+            continue
+        if not isinstance(creators, dict):
+            continue
+        tenant_result = {}
+        for creator_agent_id, assignee_ids in creators.items():
+            if not _valid_agent_id(creator_agent_id):
+                continue
+            if not isinstance(assignee_ids, list) or not all(
+                _valid_agent_id(a) for a in assignee_ids
+            ):
+                continue
+            tenant_result[creator_agent_id] = list(assignee_ids)
+        result[tenant_id] = tenant_result
+    return result
 
 
 def _pepper() -> str:

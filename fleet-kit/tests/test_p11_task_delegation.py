@@ -1,0 +1,195 @@
+"""Q2 (P1-1b): an agent credential may only create tasks for assignees
+listed for it in AI_FLEET_TASK_DELEGATION for its tenant.
+
+Fail-closed: a creator absent from the map, or no map at all, means that
+creator may delegate to nobody, including itself (self-assignment is not
+implicitly allowed; it must be listed). Tenant-key and operator
+credentials are not subject to the whitelist.
+
+Run: python -m pytest tests/test_p11_task_delegation.py -q
+"""
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.identity.keyhash import hash_key_map
+
+os.environ["AI_FLEET_DB"] = "sqlite:////tmp/ai_fleet_p11_delegation.db"
+
+TENANT_KEYS = {"key-a": "tenant-a", "key-b": "tenant-b"}
+AGENT_KEYS = {
+    "key-agent-1": {"agent_id": "agent-1", "tenant_id": "tenant-a"},
+    "key-agent-2": {"agent_id": "agent-2", "tenant_id": "tenant-a"},
+    "key-agent-3": {"agent_id": "agent-3", "tenant_id": "tenant-a"},
+}
+HEADERS_A = {"X-API-Key": "key-a"}
+HEADERS_AGENT_1 = {"X-API-Key": "key-agent-1"}
+HEADERS_AGENT_2 = {"X-API-Key": "key-agent-2"}
+
+
+@pytest.fixture(autouse=True)
+def fresh_db(tmp_path, monkeypatch):
+    db_path = tmp_path / "p11_delegation.db"
+    monkeypatch.setenv("AI_FLEET_DB", f"sqlite:///{db_path}")
+    monkeypatch.setenv("AI_FLEET_TENANT_API_KEYS", json.dumps(hash_key_map(TENANT_KEYS)))
+    monkeypatch.setenv("AI_FLEET_AGENT_API_KEYS", json.dumps(hash_key_map(AGENT_KEYS)))
+    import app.config as config
+
+    config.DATABASE_PATH = str(db_path)
+    from app import storage as db
+
+    db.init_db()
+    yield
+
+
+@pytest.fixture
+def client():
+    from app.main import app
+
+    return TestClient(app)
+
+
+def _make_agent(client, agent_id, headers=HEADERS_A):
+    r = client.post(
+        "/agents",
+        json={"agent_id": agent_id, "name": agent_id, "endpoint": f"http://{agent_id}.local"},
+        headers=headers,
+    )
+    assert r.status_code == 200, r.text
+    r = client.post(f"/agents/{agent_id}/approve", headers=headers)
+    assert r.json()["status"] == "Active"
+
+
+def _setup_agents(client):
+    _make_agent(client, "agent-1")
+    _make_agent(client, "agent-2")
+    _make_agent(client, "agent-3")
+
+
+def _create(client, assignee, headers):
+    return client.post("/tasks", json={"agent_id": assignee, "title": "p11"}, headers=headers)
+
+
+class TestCanDelegateTaskHelper:
+    def test_allowed_pair(self, monkeypatch):
+        monkeypatch.setenv(
+            "AI_FLEET_TASK_DELEGATION",
+            json.dumps({"tenant-a": {"agent-1": ["agent-2"]}}),
+        )
+        from app import orchestration
+
+        assert orchestration.can_delegate_task("tenant-a", "agent-1", "agent-2") is True
+
+    def test_pair_not_in_whitelist_denied(self, monkeypatch):
+        monkeypatch.setenv(
+            "AI_FLEET_TASK_DELEGATION",
+            json.dumps({"tenant-a": {"agent-1": ["agent-2"]}}),
+        )
+        from app import orchestration
+
+        assert orchestration.can_delegate_task("tenant-a", "agent-1", "agent-3") is False
+
+    def test_self_assignment_denied_when_not_listed(self, monkeypatch):
+        # Owner decision: "self -> self" is NOT implicitly allowed.
+        monkeypatch.setenv(
+            "AI_FLEET_TASK_DELEGATION",
+            json.dumps({"tenant-a": {"agent-1": ["agent-2"]}}),
+        )
+        from app import orchestration
+
+        assert orchestration.can_delegate_task("tenant-a", "agent-1", "agent-1") is False
+
+    def test_self_assignment_allowed_when_explicitly_listed(self, monkeypatch):
+        monkeypatch.setenv(
+            "AI_FLEET_TASK_DELEGATION",
+            json.dumps({"tenant-a": {"agent-1": ["agent-1"]}}),
+        )
+        from app import orchestration
+
+        assert orchestration.can_delegate_task("tenant-a", "agent-1", "agent-1") is True
+
+    def test_creator_absent_denied(self, monkeypatch):
+        monkeypatch.setenv(
+            "AI_FLEET_TASK_DELEGATION",
+            json.dumps({"tenant-a": {"agent-1": ["agent-2"]}}),
+        )
+        from app import orchestration
+
+        assert orchestration.can_delegate_task("tenant-a", "agent-9", "agent-2") is False
+
+    def test_no_config_denies_everything(self, monkeypatch):
+        monkeypatch.delenv("AI_FLEET_TASK_DELEGATION", raising=False)
+        from app import orchestration
+
+        assert orchestration.can_delegate_task("tenant-a", "agent-1", "agent-2") is False
+        assert orchestration.can_delegate_task("tenant-a", "agent-1", "agent-1") is False
+
+    def test_other_tenant_unaffected(self, monkeypatch):
+        monkeypatch.setenv(
+            "AI_FLEET_TASK_DELEGATION",
+            json.dumps({"tenant-a": {"agent-1": ["agent-2"]}}),
+        )
+        from app import orchestration
+
+        assert orchestration.can_delegate_task("tenant-b", "agent-1", "agent-2") is False
+
+    def test_malformed_json_denies(self, monkeypatch):
+        monkeypatch.setenv("AI_FLEET_TASK_DELEGATION", "{not json")
+        from app import orchestration
+
+        assert orchestration.can_delegate_task("tenant-a", "agent-1", "agent-2") is False
+
+
+class TestCreateTaskEndpoint:
+    def test_agent_allowed_when_pair_whitelisted(self, monkeypatch, client):
+        monkeypatch.setenv(
+            "AI_FLEET_TASK_DELEGATION",
+            json.dumps({"tenant-a": {"agent-1": ["agent-2"]}}),
+        )
+        _setup_agents(client)
+        r = _create(client, "agent-2", HEADERS_AGENT_1)
+        assert r.status_code == 200, r.text
+
+    def test_agent_denied_when_pair_not_whitelisted(self, monkeypatch, client):
+        monkeypatch.setenv(
+            "AI_FLEET_TASK_DELEGATION",
+            json.dumps({"tenant-a": {"agent-1": ["agent-2"]}}),
+        )
+        _setup_agents(client)
+        r = _create(client, "agent-3", HEADERS_AGENT_1)
+        assert r.status_code == 403, r.text
+
+    def test_agent_denied_when_no_config(self, monkeypatch, client):
+        monkeypatch.delenv("AI_FLEET_TASK_DELEGATION", raising=False)
+        _setup_agents(client)
+        r = _create(client, "agent-1", HEADERS_AGENT_1)
+        assert r.status_code == 403, r.text
+
+    def test_tenant_key_not_subject_to_whitelist(self, monkeypatch, client):
+        monkeypatch.delenv("AI_FLEET_TASK_DELEGATION", raising=False)
+        _setup_agents(client)
+        r = _create(client, "agent-1", HEADERS_A)
+        assert r.status_code == 200, r.text
+
+    def test_denial_recorded_in_audit(self, monkeypatch, client):
+        monkeypatch.setenv(
+            "AI_FLEET_TASK_DELEGATION",
+            json.dumps({"tenant-a": {"agent-1": ["agent-2"]}}),
+        )
+        _setup_agents(client)
+        r = _create(client, "agent-3", HEADERS_AGENT_1)
+        assert r.status_code == 403, r.text
+        r = client.get("/audit", headers=HEADERS_A)
+        assert r.status_code == 200, r.text
+        denied = [e for e in r.json() if e.get("action") == "request.denied"]
+        assert denied, "no request.denied audit entry"
+        detail = denied[0]["detail"]  # list_audit is newest first
+        assert detail["status"] == 403
+        assert "agent-3" in detail["reason"]
+        assert detail["principal"]["kind"] == "agent"
+        assert detail["principal"]["agent_id"] == "agent-1"

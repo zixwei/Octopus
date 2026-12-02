@@ -9,6 +9,7 @@ Keys are configured in hashed form only (B2): tests present the plaintext
 key in X-API-Key and configure app.identity.keyhash.hash_key(...) of it.
 """
 import hashlib
+import json
 import os
 import sys
 import time
@@ -44,3 +45,28 @@ def _fresh_attempt_limiter():
     yield
     identity.attempt_limiter.reset()
     identity.attempt_limiter.clock = time.monotonic
+
+
+# P1-1 (Q1/Q2) defaults: the Q1 fail-closed default would break pre-existing
+# tests that send messages via a tenant key, and the Q2 fail-closed default
+# would break the tests where an agent key creates a task (orch -> worker).
+# Give the test tenants a permissive allowlist covering the agents the suite
+# uses, so only the new P1-1 tests exercise the deny paths (they override
+# these env vars per test via monkeypatch).
+_TEST_SEND_AS_AGENTS = [
+    "agent-a", "agent-b", "agent-c", "agent-x", "agent-1", "agent-2", "agent-3",
+    "agent-key", "ghost", "legacy", "new", "orch", "orchestrator", "other", "worker",
+]
+
+
+@pytest.fixture(autouse=True)
+def _default_p11_allowlists(monkeypatch):
+    monkeypatch.setenv(
+        "AI_FLEET_TENANT_SEND_AS",
+        json.dumps({"tenant-a": _TEST_SEND_AS_AGENTS, "tenant-b": _TEST_SEND_AS_AGENTS}),
+    )
+    monkeypatch.setenv(
+        "AI_FLEET_TASK_DELEGATION",
+        json.dumps({"tenant-a": {"orch": ["worker"]}}),
+    )
+    yield

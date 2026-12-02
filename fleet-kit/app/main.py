@@ -241,6 +241,18 @@ class TaskIn(BaseModel):
 def create_task(body: TaskIn, auth=Depends(require_api_key)):
     # An agent credential may create tasks in its own tenant; that agent is
     # recorded as the creator (it may later cancel the task, nothing more).
+    # Q2 (P1-1b): an agent credential may only create tasks for assignees
+    # explicitly whitelisted for it in AI_FLEET_TASK_DELEGATION. Tenant and
+    # operator credentials are not subject to the whitelist. A 403 here is
+    # recorded as request.denied by the exception handler (no manual audit).
+    if auth.get("auth_kind") == "agent":
+        if not orchestration.can_delegate_task(
+            auth["tenant_id"], auth.get("agent_id"), body.agent_id
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail=f"agent '{auth.get('agent_id')}' not permitted to create task for agent '{body.agent_id}'",
+            )
     try:
         task = orchestration.create_task(
             auth["tenant_id"], body.agent_id, body.title,
@@ -351,12 +363,22 @@ class MessageIn(BaseModel):
 def send_message(task_id: str, body: MessageIn, auth=Depends(require_api_key)):
     task = _get_task_for_tenant(task_id, auth["tenant_id"])
     # Agent credential presented: the sender must be the authenticated
-    # agent (formal T01 identity binding). A tenant key keeps the old
-    # behaviour (sender must be a registered agent, checked below).
-    if auth.get("agent_id") is not None and body.sender_agent_id != auth["agent_id"]:
-        raise HTTPException(
-            status_code=403, detail="sender does not match authenticated agent"
-        )
+    # agent (formal T01 identity binding). Q1 (P1-1a): a tenant key may only
+    # send as an agent explicitly listed for its tenant in
+    # AI_FLEET_TENANT_SEND_AS (fail-closed: absent = none). Operator
+    # credentials are not restricted. A 403 here is recorded as
+    # request.denied by the exception handler (no manual audit).
+    if auth.get("auth_kind") == "agent":
+        if body.sender_agent_id != auth["agent_id"]:
+            raise HTTPException(
+                status_code=403, detail="sender does not match authenticated agent"
+            )
+    elif auth.get("auth_kind") == "tenant":
+        if not orchestration.can_send_as(auth["tenant_id"], body.sender_agent_id):
+            raise HTTPException(
+                status_code=403,
+                detail=f"tenant key not permitted to send as agent '{body.sender_agent_id}'",
+            )
     if not registry.get_agent(body.sender_agent_id, tenant_id=auth["tenant_id"]):
         raise HTTPException(
             status_code=400, detail=f"sender agent {body.sender_agent_id} not found"
@@ -408,6 +430,10 @@ def send_message(task_id: str, body: MessageIn, auth=Depends(require_api_key)):
             "correlation_id": stored_msg.get("correlation_id"),
             "stored": result["stored"],
             "principal": audit.principal(auth),
+            # Q1: "who sent on whose behalf" — `principal` carries
+            # kind="tenant" for a tenant-key caller, and this field names
+            # the agent being sent as.
+            "send_as_sender_agent_id": body.sender_agent_id,
         },
     )
     return {"stored": result["stored"], "message": result["message"]}
