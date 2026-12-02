@@ -61,9 +61,15 @@ _TEST_SEND_AS_AGENTS = [
 
 @pytest.fixture(autouse=True)
 def _default_p11_allowlists(monkeypatch):
+    # "default" is the DEFAULT_TENANT used by the single API key
+    # (AI_FLEET_API_KEY, e.g. the smoke tests' "smoke-test-key").
     monkeypatch.setenv(
         "AI_FLEET_TENANT_SEND_AS",
-        json.dumps({"tenant-a": _TEST_SEND_AS_AGENTS, "tenant-b": _TEST_SEND_AS_AGENTS}),
+        json.dumps({
+            "tenant-a": _TEST_SEND_AS_AGENTS,
+            "tenant-b": _TEST_SEND_AS_AGENTS,
+            "default": _TEST_SEND_AS_AGENTS,
+        }),
     )
     monkeypatch.setenv(
         "AI_FLEET_TASK_DELEGATION",
