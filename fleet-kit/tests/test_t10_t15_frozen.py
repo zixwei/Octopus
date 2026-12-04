@@ -5,11 +5,13 @@ What this file proves:
    plan section requires as a prerequisite, every case has an expected
    outcome, and the frozen spec doc lists the same decisions.
 2. The remaining prototype gap is exactly as documented: none of the
-   T11-T15 frozen routes exists yet. A 404 here is gap evidence, NOT
-   acceptance, and T11-T15 stay UNKNOWN until the features are implemented
-   and independently accepted (wuse). T10 was implemented by #r786zi (see
-   tests/test_t10_budget.py); its routes left this freeze list when it
-   landed, and T10 itself stays UNKNOWN until wuse accepts it on #ddjklg.
+   T11/T12/T13/T15 frozen routes exists yet. A 404 here is gap evidence,
+   NOT acceptance, and T11/T12/T13/T15 stay UNKNOWN until the features are
+   implemented and independently accepted (wuse). T10 was implemented by
+   #r786zi (see tests/test_t10_budget.py) and T14 likewise (see
+   tests/test_t14_artifact.py); their routes left this freeze list when
+   they landed, and T10/T14 themselves stay UNKNOWN until wuse accepts
+   them on #ddjklg.
    See fleet-kit-docs/08-frozen-interfaces-t10-t15.md.
 
 Run:  python -m pytest tests/test_t10_t15_frozen.py -q
@@ -39,15 +41,13 @@ EXPECTED_COUNTS = {
 # (method, path, test id). A non-404 here means the freeze is out of date:
 # update the spec, the fixture and the acceptance state instead of weakening
 # this test. T10's three routes left this list when #r786zi implemented them
-# (tests/test_t10_budget.py is now their acceptance test); T11-T15 remain.
+# (tests/test_t10_budget.py is now their acceptance test); T14's three
+# routes left it too (tests/test_t14_artifact.py); T11/T12/T13/T15 remain.
 FROZEN_ROUTES = [
     ("POST", "/a2a/push/task-t11-1", "T11"),
     ("POST", "/webhooks/platform", "T12"),
     ("POST", "/agents/worker/card", "T13"),
     ("GET", "/agents/worker/card/verification", "T13"),
-    ("POST", "/tasks/task-t14-1/artifacts", "T14"),
-    ("POST", "/tasks/task-t14-1/artifacts/art-1/chunks", "T14"),
-    ("POST", "/tasks/task-t14-1/artifacts/art-1/complete", "T14"),
     ("POST", "/tasks/task-t15-1/approvals", "T15"),
 ]
 
@@ -169,9 +169,9 @@ def test_frozen_route_does_not_exist_yet(client, method, path, test_id):
 
 
 def test_gap_summary_is_honest(client):
-    """All remaining frozen routes absent => T11-T15 stay UNKNOWN. If any
-    route ever answers, this suite must be updated before anyone claims
-    progress. (T10 left this list when #r786zi implemented it.)"""
+    """All remaining frozen routes absent => T11/T12/T13/T15 stay UNKNOWN.
+    If any route ever answers, this suite must be updated before anyone
+    claims progress. (T10/T14 left this list when #r786zi implemented them.)"""
     missing = []
     for method, path, test_id in FROZEN_ROUTES:
         r = client.request(method, path, json={})

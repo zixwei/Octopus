@@ -100,6 +100,38 @@ CREATE TABLE IF NOT EXISTS budget_events (
 );
 CREATE INDEX IF NOT EXISTS idx_budget_events_tenant ON budget_events (tenant_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_budget_events_task ON budget_events (task_id);
+-- T14 artifacts: chunked upload with integrity verification.
+CREATE TABLE IF NOT EXISTS artifacts (
+    artifact_id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL,
+    tenant_id TEXT NOT NULL,
+    content_type TEXT NOT NULL,
+    total_size INTEGER NOT NULL,
+    received_size INTEGER NOT NULL DEFAULT 0,
+    chunk_count INTEGER NOT NULL DEFAULT 0,
+    last_chunk_received INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'UPLOADING',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    trace_id TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_artifacts_task_id ON artifacts(task_id);
+CREATE INDEX IF NOT EXISTS idx_artifacts_tenant_id ON artifacts(tenant_id);
+CREATE TABLE IF NOT EXISTS artifact_chunks (
+    chunk_id TEXT PRIMARY KEY,
+    artifact_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    tenant_id TEXT NOT NULL,
+    chunk_index INTEGER NOT NULL,
+    sha256 TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    content_type TEXT NOT NULL,
+    is_last INTEGER NOT NULL DEFAULT 0,
+    data BLOB NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE(artifact_id, chunk_index)
+);
+CREATE INDEX IF NOT EXISTS idx_artifact_chunks_artifact_id ON artifact_chunks(artifact_id);
 -- Query-path indexes. Every column below exists in the oldest schema, so
 -- creating them on an existing database is safe; IF NOT EXISTS keeps
 -- init_db idempotent.
@@ -638,3 +670,83 @@ def list_budget_events(tenant_id, limit=100):
         d["detail"] = json.loads(d["detail"]) if d["detail"] else {}
         out.append(d)
     return out
+
+
+# --- T14 artifacts (chunked upload, integrity verification) ---
+
+
+def insert_artifact(artifact_id, task_id, tenant_id, content_type, total_size, trace_id=None):
+    now = _now_iso()
+    with connect() as conn:
+        conn.execute(
+            "INSERT INTO artifacts "
+            "(artifact_id, task_id, tenant_id, content_type, total_size, "
+            " received_size, chunk_count, last_chunk_received, status, "
+            " created_at, updated_at, trace_id) "
+            "VALUES (?, ?, ?, ?, ?, 0, 0, 0, 'UPLOADING', ?, ?, ?)",
+            (artifact_id, task_id, tenant_id, content_type, total_size, now, now, trace_id),
+        )
+        conn.commit()
+
+
+def get_artifact(artifact_id):
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM artifacts WHERE artifact_id = ?", (artifact_id,)
+        ).fetchone()
+    return dict(row) if row is not None else None
+
+
+def list_artifacts_for_task(task_id):
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM artifacts WHERE task_id = ? ORDER BY created_at ASC",
+            (task_id,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def insert_artifact_chunk(chunk_id, artifact_id, task_id, tenant_id, chunk_index,
+                          sha256, size, content_type, is_last, data):
+    now = _now_iso()
+    with connect() as conn:
+        conn.execute(
+            "INSERT INTO artifact_chunks "
+            "(chunk_id, artifact_id, task_id, tenant_id, chunk_index, sha256, "
+            " size, content_type, is_last, data, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (chunk_id, artifact_id, task_id, tenant_id, chunk_index, sha256,
+             size, content_type, 1 if is_last else 0, data, now),
+        )
+        conn.execute(
+            "UPDATE artifacts SET received_size = received_size + ?, "
+            "chunk_count = chunk_count + 1, "
+            "last_chunk_received = CASE WHEN ? THEN 1 ELSE last_chunk_received END, "
+            "updated_at = ? WHERE artifact_id = ?",
+            (size, 1 if is_last else 0, now, artifact_id),
+        )
+        conn.commit()
+
+
+def list_artifact_chunks(artifact_id):
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM artifact_chunks WHERE artifact_id = ? "
+            "ORDER BY chunk_index ASC",
+            (artifact_id,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def set_artifact_status_cas(artifact_id, expected_status, new_status):
+    """Compare-and-set: move only when the current status is expected_status.
+    Returns True when a row moved."""
+    now = _now_iso()
+    with connect() as conn:
+        cur = conn.execute(
+            "UPDATE artifacts SET status = ?, updated_at = ? "
+            "WHERE artifact_id = ? AND status = ?",
+            (new_status, now, artifact_id, expected_status),
+        )
+        conn.commit()
+        return cur.rowcount > 0
