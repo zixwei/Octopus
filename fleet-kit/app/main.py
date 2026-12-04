@@ -34,6 +34,11 @@ Endpoints (all except /health require X-API-Key; /ops/* take the operator key):
        T12: platform webhook, body is a JWS compact string (alg allowlist
        exactly [ES256, EdDSA], kid required, ±300s window, event id in
        X-Fleet-Event-Id covered by signature; first 202, replay 200)
+  POST /agents/{id}/card
+       T13: submit an agent card (detached JWS RFC 7797 over canonical
+       JSON; VERIFIED / UNVERIFIED / INVALID; only VERIFIED -> Active)
+  GET  /agents/{id}/card/verification
+       T13: read the card's verification state
   GET  /audit               append-only audit log (hash-chained)
   GET  /audit/verify        tenant admin: is the whole audit chain intact ({"ok"} only)
   GET  /ops/audit/verify    operator: full / incremental verification with checkpoint
@@ -67,6 +72,7 @@ from app.identity import (
     require_tenant_auth,
 )
 from app import a2a_push
+from app import agent_card
 from app import artifacts as artifact_service
 from app import budgets as budget_service
 from app import jws as jws_lib
@@ -243,6 +249,13 @@ def list_agents(auth=Depends(require_api_key)):
 
 @app.post("/agents/{agent_id}/approve")
 def approve_agent(agent_id: str, auth=Depends(require_tenant_auth)):
+    # T13: only a VERIFIED card allows Pending -> Active. No card at all
+    # keeps the old behaviour (backward compatible). A card that exists
+    # but is not VERIFIED blocks approval with 403, before any state change.
+    existing_card = db.get_agent_card(agent_id)
+    if existing_card is not None and \
+            existing_card.get("verification_state") != "VERIFIED":
+        raise HTTPException(status_code=403, detail="card_not_verified")
     try:
         agent = registry.approve_agent(auth["tenant_id"], agent_id)
     except ValueError as e:
@@ -259,6 +272,83 @@ def suspend_agent(agent_id: str, auth=Depends(require_tenant_auth)):
         raise HTTPException(status_code=404, detail=str(e))
     audit.record(auth["tenant_id"], "agent.suspend", agent_id, {"principal": audit.principal(auth)})
     return agent
+
+
+@app.post("/agents/{agent_id}/card")
+def submit_agent_card(agent_id: str, body: dict, auth=Depends(require_api_key)):
+    """T13: submit an agent card (detached JWS RFC 7797 over canonical JSON).
+
+    The card body carries the card fields plus an optional "signature"
+    (the detached JWS compact string). The card WITHOUT the signature
+    field is the canonical-JSON input. Unsigned -> UNVERIFIED (never
+    auto-trusted); bad signature / unknown / revoked / expired kid /
+    identity mismatch -> INVALID; all checks pass -> VERIFIED."""
+    tenant_id = auth["tenant_id"]
+    # 1. Agent must exist and belong to the auth tenant -> else 404.
+    if db.get_agent(agent_id, tenant_id=tenant_id) is None:
+        raise HTTPException(status_code=404, detail="agent not found")
+    # 2. Path agent_id must equal body agent_id -> 400; body tenant_id
+    # must equal the auth tenant -> 404 (cross-tenant never 403).
+    if body.get("agent_id") != agent_id:
+        raise HTTPException(status_code=400, detail="agent_id mismatch")
+    if body.get("tenant_id") != tenant_id:
+        raise HTTPException(status_code=404, detail="agent not found")
+    # 3. Strip "signature" to get the card dict; compute canonical JSON.
+    signature = body.get("signature")
+    card = {k: v for k, v in body.items() if k != "signature"}
+    # 4. Verify against the trust store.
+    state, reason = agent_card.verify_card(
+        card, signature, get_key=db.get_agent_card_key
+    )
+    # 5. Upsert the card with that state (verified_at = now when VERIFIED).
+    db.insert_agent_card(agent_id, tenant_id, card, signature, state, reason=reason)
+    # 6. Audit EVERY submission (every state determination is a transition).
+    kid = None
+    if signature:
+        try:
+            header, _p, _s = jws_lib.parse_compact(signature, allow_empty_payload=True)
+            kid = header.get("kid")
+        except ValueError:
+            kid = None
+    audit.record(
+        tenant_id,
+        "agent_card.verified",
+        agent_id,
+        {
+            "tenant_id": tenant_id,
+            "agent_id": agent_id,
+            "verification_state": state,
+            "reason": reason,
+            "kid": kid,
+            "principal": audit.principal(auth),
+        },
+    )
+    # 7. Return the stored card.
+    return {
+        "agent_id": agent_id,
+        "tenant_id": tenant_id,
+        "card": card,
+        "verification_state": state,
+        "reason": reason,
+    }
+
+
+@app.get("/agents/{agent_id}/card/verification")
+def get_agent_card_verification(agent_id: str, auth=Depends(require_api_key)):
+    """T13: read the card's verification state."""
+    tenant_id = auth["tenant_id"]
+    if db.get_agent(agent_id, tenant_id=tenant_id) is None:
+        raise HTTPException(status_code=404, detail="agent not found")
+    stored = db.get_agent_card(agent_id)
+    if stored is None:
+        raise HTTPException(status_code=404, detail="no card submitted")
+    return {
+        "agent_id": agent_id,
+        "tenant_id": tenant_id,
+        "verification_state": stored.get("verification_state"),
+        "reason": stored.get("reason"),
+        "card": stored.get("card") or stored.get("card_json") or {},
+    }
 
 
 class TaskIn(BaseModel):

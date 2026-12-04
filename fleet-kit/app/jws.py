@@ -50,19 +50,20 @@ def _json_b64(obj: dict) -> str:
     )
 
 
-def parse_compact(jws: str) -> tuple[dict, bytes, bytes]:
+def parse_compact(jws: str, allow_empty_payload: bool = False) -> tuple[dict, bytes, bytes]:
     """Parse a JWS compact form, returning (header_dict, payload_bytes, signature_bytes).
 
     Must be exactly 3 segments; the header must be a JSON dict; all three
     segments must base64url-decode. Any format problem raises ValueError.
-    """
+    allow_empty_payload is for RFC 7797 detached JWS, whose payload
+    segment is empty (header..signature)."""
     if not isinstance(jws, str):
         raise ValueError("jws must be str")
     parts = jws.strip().split(".")
     if len(parts) != 3:
         raise ValueError("jws must have exactly 3 segments")
     header_b64, payload_b64, signature_b64 = parts
-    if not header_b64 or not payload_b64:
+    if not header_b64 or (not payload_b64 and not allow_empty_payload):
         raise ValueError("jws header/payload segment must not be empty")
     try:
         header_raw = b64url_decode(header_b64)
@@ -71,7 +72,7 @@ def parse_compact(jws: str) -> tuple[dict, bytes, bytes]:
         raise ValueError("invalid jws header") from exc
     if not isinstance(header, dict):
         raise ValueError("jws header must be a JSON object")
-    payload = b64url_decode(payload_b64)
+    payload = b64url_decode(payload_b64) if payload_b64 else b""
     # The signature segment may be empty (an alg-none input is rejected at
     # the verify stage for disallowed_alg; parse must still succeed so the
     # route returns 401 in order instead of crashing). An empty signature
@@ -212,7 +213,7 @@ def verify_detached(jws: str, payload: bytes, public_key, allowed_algs: list) ->
 
     The signing input is b64url(header) + "." + the RAW payload bytes.
     Returns the header dict. Raises ValueError on any failure."""
-    header, _payload, signature = parse_compact(jws)
+    header, _payload, signature = parse_compact(jws, allow_empty_payload=True)
     alg = header.get("alg")
     if alg not in allowed_algs:
         raise ValueError("disallowed_alg")

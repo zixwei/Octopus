@@ -160,6 +160,30 @@ CREATE TABLE IF NOT EXISTS delivered_events (
     tenant_id TEXT NOT NULL,
     delivered_at TEXT NOT NULL
 );
+-- T13 Agent Card: trust store for card signing keys + submitted cards.
+CREATE TABLE IF NOT EXISTS agent_card_keys (
+    kid TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    alg TEXT NOT NULL,
+    public_key_jwk TEXT NOT NULL,
+    status TEXT NOT NULL,
+    valid_from TEXT NOT NULL,
+    valid_until TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_agent_card_keys_tenant_agent ON agent_card_keys (tenant_id, agent_id);
+CREATE TABLE IF NOT EXISTS agent_cards (
+    agent_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    card_json TEXT NOT NULL,
+    signature TEXT,
+    verification_state TEXT NOT NULL,
+    reason TEXT,
+    verified_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 -- Query-path indexes. Every column below exists in the oldest schema, so
 -- creating them on an existing database is safe; IF NOT EXISTS keeps
 -- init_db idempotent.
@@ -907,3 +931,124 @@ def get_delivered_event(event_id):
             (event_id,),
         ).fetchone()
     return dict(row) if row is not None else None
+
+
+# --- T13 Agent Card: trust store + submitted cards -------------------------
+
+
+def insert_agent_card_key(kid, tenant_id, agent_id, alg, public_key_jwk,
+                          valid_from, valid_until):
+    """Insert a trust-store key. status starts ACTIVE. public_key_jwk is a
+    dict stored as JSON; returns the key dict."""
+    with connect() as conn:
+        conn.execute(
+            "INSERT INTO agent_card_keys "
+            "(kid, tenant_id, agent_id, alg, public_key_jwk, status, "
+            " valid_from, valid_until, created_at) "
+            "VALUES (?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?)",
+            (kid, tenant_id, agent_id, alg, json.dumps(public_key_jwk),
+             valid_from, valid_until, _now_iso()),
+        )
+        conn.commit()
+    return get_agent_card_key(kid)
+
+
+def get_agent_card_key(kid):
+    """Return the trust-store key dict (public_key_jwk parsed), or None."""
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT kid, tenant_id, agent_id, alg, public_key_jwk, status, "
+            "valid_from, valid_until, created_at "
+            "FROM agent_card_keys WHERE kid = ?",
+            (kid,),
+        ).fetchone()
+    if row is None:
+        return None
+    key = dict(row)
+    key["public_key_jwk"] = json.loads(key["public_key_jwk"])
+    return key
+
+
+def revoke_agent_card_key(kid):
+    """Set a key REVOKED; returns True when a row moved."""
+    with connect() as conn:
+        cur = conn.execute(
+            "UPDATE agent_card_keys SET status = 'REVOKED' WHERE kid = ?",
+            (kid,),
+        )
+        conn.commit()
+        return cur.rowcount > 0
+
+
+def list_agent_card_keys(tenant_id, agent_id):
+    """Keys for one agent."""
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT kid, tenant_id, agent_id, alg, public_key_jwk, status, "
+            "valid_from, valid_until, created_at "
+            "FROM agent_card_keys WHERE tenant_id = ? AND agent_id = ?",
+            (tenant_id, agent_id),
+        ).fetchall()
+    out = []
+    for row in rows:
+        key = dict(row)
+        key["public_key_jwk"] = json.loads(key["public_key_jwk"])
+        out.append(key)
+    return out
+
+
+def insert_agent_card(agent_id, tenant_id, card_json, signature,
+                      verification_state, reason=None):
+    """Upsert a card by agent_id; card_json is a dict stored as JSON.
+    verified_at is now when VERIFIED, else None. Returns the card dict."""
+    now = _now_iso()
+    verified_at = now if verification_state == "VERIFIED" else None
+    with connect() as conn:
+        conn.execute(
+            "INSERT INTO agent_cards "
+            "(agent_id, tenant_id, card_json, signature, verification_state, "
+            " reason, verified_at, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(agent_id) DO UPDATE SET "
+            "tenant_id = excluded.tenant_id, "
+            "card_json = excluded.card_json, "
+            "signature = excluded.signature, "
+            "verification_state = excluded.verification_state, "
+            "reason = excluded.reason, "
+            "verified_at = excluded.verified_at, "
+            "updated_at = excluded.updated_at",
+            (agent_id, tenant_id, json.dumps(card_json), signature,
+             verification_state, reason, verified_at, now, now),
+        )
+        conn.commit()
+    return get_agent_card(agent_id)
+
+
+def get_agent_card(agent_id):
+    """Return the card dict (card_json parsed back to a dict), or None."""
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT agent_id, tenant_id, card_json, signature, "
+            "verification_state, reason, verified_at, created_at, updated_at "
+            "FROM agent_cards WHERE agent_id = ?",
+            (agent_id,),
+        ).fetchone()
+    if row is None:
+        return None
+    card = dict(row)
+    card["card_json"] = json.loads(card["card_json"])
+    card["card"] = card["card_json"]
+    return card
+
+
+def set_agent_card_state(agent_id, verification_state, reason=None):
+    """Update state + reason + updated_at; returns True when a row moved."""
+    now = _now_iso()
+    with connect() as conn:
+        cur = conn.execute(
+            "UPDATE agent_cards SET verification_state = ?, reason = ?, "
+            "updated_at = ? WHERE agent_id = ?",
+            (verification_state, reason, now, agent_id),
+        )
+        conn.commit()
+        return cur.rowcount > 0

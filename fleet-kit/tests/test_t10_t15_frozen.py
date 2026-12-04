@@ -5,14 +5,15 @@ What this file proves:
    plan section requires as a prerequisite, every case has an expected
    outcome, and the frozen spec doc lists the same decisions.
 2. The remaining prototype gap is exactly as documented: none of the
-   T13/T15 frozen routes exists yet. A 404 here is gap evidence,
-   NOT acceptance, and T13/T15 stay UNKNOWN until the features are
+   T15 frozen routes exists yet. A 404 here is gap evidence,
+   NOT acceptance, and T15 stays UNKNOWN until the features are
    implemented and independently accepted (wuse). T10 was implemented by
    #r786zi (see tests/test_t10_budget.py), T14 likewise (see
    tests/test_t14_artifact.py), T11 likewise (see
-   tests/test_t11_a2a_push.py), and T12 likewise (see
-   tests/test_t12_jws_webhook.py); their routes left this freeze list
-   when they landed, and T10/T11/T12/T14 themselves stay UNKNOWN until
+   tests/test_t11_a2a_push.py), T12 likewise (see
+   tests/test_t12_jws_webhook.py), and T13 likewise (see
+   tests/test_t13_agent_card.py); their routes left this freeze list
+   when they landed, and T10/T11/T12/T13/T14 themselves stay UNKNOWN until
    wuse accepts them on #ddjklg.
    See fleet-kit-docs/08-frozen-interfaces-t10-t15.md.
 
@@ -46,10 +47,9 @@ EXPECTED_COUNTS = {
 # (tests/test_t10_budget.py is now their acceptance test); T14's three
 # routes left it too (tests/test_t14_artifact.py); T11's route left it as
 # well (tests/test_t11_a2a_push.py); T12's route left it too
-# (tests/test_t12_jws_webhook.py); T13/T15 remain.
+# (tests/test_t12_jws_webhook.py); T13's two routes left it as well
+# (tests/test_t13_agent_card.py); T15 remains.
 FROZEN_ROUTES = [
-    ("POST", "/agents/worker/card", "T13"),
-    ("GET", "/agents/worker/card/verification", "T13"),
     ("POST", "/tasks/task-t15-1/approvals", "T15"),
 ]
 
@@ -171,9 +171,9 @@ def test_frozen_route_does_not_exist_yet(client, method, path, test_id):
 
 
 def test_gap_summary_is_honest(client):
-    """All remaining frozen routes absent => T13/T15 stay UNKNOWN.
+    """All remaining frozen routes absent => T15 stays UNKNOWN.
     If any route ever answers, this suite must be updated before anyone
-    claims progress. (T10/T11/T12/T14 left this list when #r786zi
+    claims progress. (T10/T11/T12/T13/T14 left this list when #r786zi
     implemented them.)"""
     missing = []
     for method, path, test_id in FROZEN_ROUTES:
