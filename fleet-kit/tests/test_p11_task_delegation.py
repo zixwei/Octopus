@@ -17,7 +17,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import pytest
 from fastapi.testclient import TestClient
 
-from app.identity.keyhash import hash_key_map
+from app.identity.keyhash import hash_key, hash_key_map
 
 os.environ["AI_FLEET_DB"] = "sqlite:////tmp/ai_fleet_p11_delegation.db"
 
@@ -27,7 +27,10 @@ AGENT_KEYS = {
     "key-agent-2": {"agent_id": "agent-2", "tenant_id": "tenant-a"},
     "key-agent-3": {"agent_id": "agent-3", "tenant_id": "tenant-a"},
 }
+OPERATOR_KEY = "op-key-0123456789abcdef-xyz"
+OP = {"X-API-Key": OPERATOR_KEY}
 HEADERS_A = {"X-API-Key": "key-a"}
+HEADERS_B = {"X-API-Key": "key-b"}
 HEADERS_AGENT_1 = {"X-API-Key": "key-agent-1"}
 HEADERS_AGENT_2 = {"X-API-Key": "key-agent-2"}
 
@@ -38,6 +41,7 @@ def fresh_db(tmp_path, monkeypatch):
     monkeypatch.setenv("AI_FLEET_DB", f"sqlite:///{db_path}")
     monkeypatch.setenv("AI_FLEET_TENANT_API_KEYS", json.dumps(hash_key_map(TENANT_KEYS)))
     monkeypatch.setenv("AI_FLEET_AGENT_API_KEYS", json.dumps(hash_key_map(AGENT_KEYS)))
+    monkeypatch.setenv("AI_FLEET_OPERATOR_API_KEY", hash_key(OPERATOR_KEY))
     import app.config as config
 
     config.DATABASE_PATH = str(db_path)
@@ -175,6 +179,56 @@ class TestCreateTaskEndpoint:
         _setup_agents(client)
         r = _create(client, "agent-1", HEADERS_A)
         assert r.status_code == 200, r.text
+
+    def test_operator_key_not_subject_to_delegation_whitelist(self, monkeypatch, client):
+        monkeypatch.delenv("AI_FLEET_TASK_DELEGATION", raising=False)
+        _setup_agents(client)
+        r = _create(client, "agent-2", OP)
+        assert r.status_code == 200, r.text
+        assert r.json()["agent_id"] == "agent-2"
+
+    def test_operator_create_lands_in_assignee_tenant(self, monkeypatch, client):
+        monkeypatch.delenv("AI_FLEET_TASK_DELEGATION", raising=False)
+        _make_agent(client, "agent-b1", HEADERS_B)
+        r = _create(client, "agent-b1", OP)
+        assert r.status_code == 200, r.text
+        assert r.json()["agent_id"] == "agent-b1"
+        assert r.json()["tenant_id"] == "tenant-b"
+
+    def test_operator_bypasses_explicit_deny_whitelist(self, monkeypatch, client):
+        monkeypatch.setenv(
+            "AI_FLEET_TASK_DELEGATION",
+            json.dumps({"tenant-a": {"agent-1": ["agent-2"]}}),
+        )
+        _setup_agents(client)
+        r = _create(client, "agent-3", HEADERS_AGENT_1)
+        assert r.status_code == 403, r.text
+        r = _create(client, "agent-3", OP)
+        assert r.status_code == 200, r.text
+        assert r.json()["agent_id"] == "agent-3"
+
+    def test_operator_create_unknown_agent_400(self, monkeypatch, client):
+        monkeypatch.delenv("AI_FLEET_TASK_DELEGATION", raising=False)
+        r = _create(client, "agent-nope", OP)
+        assert r.status_code == 400, r.text
+
+    def test_bad_key_counted_once_in_client_realm(self, monkeypatch, client):
+        # A bad key presented to the operator-capable endpoint is counted
+        # once, in the shared "client" realm: 3 failures do not trip the
+        # 5-failure backoff, and once tripped the same key is backed off
+        # on the plain require_api_key endpoint too.
+        bad = {"X-API-Key": "wrong-key-guess-0001"}
+        for _ in range(5):
+            r = client.post(
+                "/tasks", json={"agent_id": "agent-1", "title": "x"}, headers=bad
+            )
+            assert r.status_code == 401, r.text
+        r = client.post(
+            "/tasks", json={"agent_id": "agent-1", "title": "x"}, headers=bad
+        )
+        assert r.status_code == 429, r.text
+        r = client.get("/tasks", headers=bad)
+        assert r.status_code == 429, r.text
 
     def test_denial_recorded_in_audit(self, monkeypatch, client):
         monkeypatch.setenv(
