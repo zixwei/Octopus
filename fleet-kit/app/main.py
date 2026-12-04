@@ -39,6 +39,7 @@ from app.identity import (
     require_agent_auth,
     require_api_key,
     require_operator_auth,
+    require_task_auth,
     require_tenant_auth,
 )
 from app import observability as audit
@@ -238,16 +239,25 @@ class TaskIn(BaseModel):
 
 
 @app.post("/tasks")
-def create_task(body: TaskIn, auth=Depends(require_api_key)):
+def create_task(body: TaskIn, auth=Depends(require_task_auth)):
     # An agent credential may create tasks in its own tenant; that agent is
     # recorded as the creator (it may later cancel the task, nothing more).
     # Q2 (P1-1b): an agent credential may only create tasks for assignees
     # explicitly whitelisted for it in AI_FLEET_TASK_DELEGATION. Tenant and
     # operator credentials are not subject to the whitelist. A 403 here is
     # recorded as request.denied by the exception handler (no manual audit).
+    # Operator (cross-tenant): the task lives in the assignee agent's tenant,
+    # resolved with a global registry lookup; no agents live in "sys:operator".
+    if auth.get("auth_kind") == "operator":
+        agent = registry.get_agent(body.agent_id)
+        if not agent:
+            raise HTTPException(status_code=400, detail=f"agent {body.agent_id} not found")
+        tenant_id = agent["tenant_id"]
+    else:
+        tenant_id = auth["tenant_id"]
     if auth.get("auth_kind") == "agent":
         if not orchestration.can_delegate_task(
-            auth["tenant_id"], auth.get("agent_id"), body.agent_id
+            tenant_id, auth.get("agent_id"), body.agent_id
         ):
             raise HTTPException(
                 status_code=403,
@@ -255,13 +265,13 @@ def create_task(body: TaskIn, auth=Depends(require_api_key)):
             )
     try:
         task = orchestration.create_task(
-            auth["tenant_id"], body.agent_id, body.title,
+            tenant_id, body.agent_id, body.title,
             created_by_agent_id=auth.get("agent_id"),
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     audit.record(
-        auth["tenant_id"],
+        tenant_id,
         "task.create",
         task["task_id"],
         {
@@ -360,8 +370,18 @@ class MessageIn(BaseModel):
 
 
 @app.post("/tasks/{task_id}/messages")
-def send_message(task_id: str, body: MessageIn, auth=Depends(require_api_key)):
-    task = _get_task_for_tenant(task_id, auth["tenant_id"])
+def send_message(task_id: str, body: MessageIn, auth=Depends(require_task_auth)):
+    # Operator (cross-tenant): the task's own tenant governs the sender /
+    # recipient checks, the bus write and the audit record; no tasks live
+    # in "sys:operator", so the tenant-scoped lookup below would 404.
+    if auth.get("auth_kind") == "operator":
+        task = orchestration.get_task(task_id)
+        if not task:
+            raise HTTPException(status_code=404, detail="task not found")
+        tenant_id = task["tenant_id"]
+    else:
+        task = _get_task_for_tenant(task_id, auth["tenant_id"])
+        tenant_id = auth["tenant_id"]
     # Agent credential presented: the sender must be the authenticated
     # agent (formal T01 identity binding). Q1 (P1-1a): a tenant key may only
     # send as an agent explicitly listed for its tenant in
@@ -374,12 +394,12 @@ def send_message(task_id: str, body: MessageIn, auth=Depends(require_api_key)):
                 status_code=403, detail="sender does not match authenticated agent"
             )
     elif auth.get("auth_kind") == "tenant":
-        if not orchestration.can_send_as(auth["tenant_id"], body.sender_agent_id):
+        if not orchestration.can_send_as(tenant_id, body.sender_agent_id):
             raise HTTPException(
                 status_code=403,
                 detail=f"tenant key not permitted to send as agent '{body.sender_agent_id}'",
             )
-    if not registry.get_agent(body.sender_agent_id, tenant_id=auth["tenant_id"]):
+    if not registry.get_agent(body.sender_agent_id, tenant_id=tenant_id):
         raise HTTPException(
             status_code=400, detail=f"sender agent {body.sender_agent_id} not found"
         )
@@ -398,12 +418,12 @@ def send_message(task_id: str, body: MessageIn, auth=Depends(require_api_key)):
         )
     else:
         recipient_id = task["agent_id"]
-    if not registry.get_agent(recipient_id, tenant_id=auth["tenant_id"]):
+    if not registry.get_agent(recipient_id, tenant_id=tenant_id):
         raise HTTPException(
             status_code=400, detail=f"recipient agent {recipient_id} not found"
         )
     result = bus.send(
-        tenant_id=auth["tenant_id"],
+        tenant_id=tenant_id,
         sender_agent_id=body.sender_agent_id,
         recipient_agent_id=recipient_id,
         task_id=task_id,
@@ -417,7 +437,7 @@ def send_message(task_id: str, body: MessageIn, auth=Depends(require_api_key)):
     # On a duplicate, stored_msg is the original message, so the duplicate
     # entry points at the message it was folded into.
     audit.record(
-        auth["tenant_id"],
+        tenant_id,
         "message.send" if result["stored"] else "message.duplicate",
         task_id,
         {
@@ -431,8 +451,9 @@ def send_message(task_id: str, body: MessageIn, auth=Depends(require_api_key)):
             "stored": result["stored"],
             "principal": audit.principal(auth),
             # Q1: "who sent on whose behalf" — `principal` carries
-            # kind="tenant" for a tenant-key caller, and this field names
-            # the agent being sent as.
+            # kind="tenant" for a tenant-key caller and kind="operator"
+            # for the operator key, and this field names the agent
+            # being sent as.
             "send_as_sender_agent_id": body.sender_agent_id,
         },
     )

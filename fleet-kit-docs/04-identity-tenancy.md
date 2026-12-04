@@ -30,8 +30,9 @@ Agent Key 仅在对应 Agent **在该 Key 所属租户内已注册且 Active** �
 | 租户 Key 代发（Q1） | `AI_FLEET_TENANT_SEND_AS` | `{"<tenant_id>": ["<agent_id>", ...]}` | 该租户 Key 不可代发任何 Agent |
 | 任务创建委托（Q2） | `AI_FLEET_TASK_DELEGATION` | `{"<tenant_id>": {"<creator_agent_id>": ["<assignee_agent_id>", ...]}}` | 该 Agent 不可派给任何人（含自己） |
 
-- **Q1**：`POST /tasks/{id}/messages` 时，`auth_kind == "tenant"` 要求 `sender_agent_id` 在该租户的代发清单内，否则 `403`（记 `request.denied`）。Agent 凭证仍只能以自己身份发（不变），运维 Key 不受此限。成功发送时 `message.send` 审计同时记代发方（`principal`，`kind=tenant`）与被代发的 `send_as_sender_agent_id`。
-- **Q2**：`POST /tasks` 时，`auth_kind == "agent"` 要求 `(auth.agent_id, body.agent_id)` 在该租户白名单内，否则 `403`（记 `request.denied`）。白名单里没写明的配对一律拒绝，含自己派给自己（须显式列出）。租户 Key 与运维 Key 不受白名单限制。
+- **Q1**：`POST /tasks/{id}/messages` 时，`auth_kind == "tenant"` 要求 `sender_agent_id` 在该租户的代发清单内，否则 `403`（记 `request.denied`）。Agent 凭证仍只能以自己身份发（不变），运维 Key 不受此限（运维 Key 可在 `POST /tasks/{id}/messages` 上跨租户代发任意 Agent）。成功发送时 `message.send` 审计同时记代发方（`principal`，`kind=tenant` 或 `kind=operator`）与被代发的 `send_as_sender_agent_id`。
+- **Q2**：`POST /tasks` 时，`auth_kind == "agent"` 要求 `(auth.agent_id, body.agent_id)` 在该租户白名单内，否则 `403`（记 `request.denied`）。白名单里没写明的配对一律拒绝，含自己派给自己（须显式列出）。租户 Key 与运维 Key 不受白名单限制（运维 Key 可在 `POST /tasks` 上为任意租户的合法 Active Agent 创建任务）。
+- 运维 Key 只在上述两个端点上可用；其余端点仍走 `require_api_key`，运维 Key 调用返回 `401`。
 - 两个变量都按请求实时读取（`identity.tenant_send_as_map()` / `task_delegation_map()`），JSON 不合法或条目非法时该条目失效（fail-closed），不影响其他条目。
 
 ## 只存哈希（B2）

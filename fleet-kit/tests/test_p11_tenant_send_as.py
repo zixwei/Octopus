@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import pytest
 from fastapi.testclient import TestClient
 
-from app.identity.keyhash import hash_key_map
+from app.identity.keyhash import hash_key, hash_key_map
 
 os.environ["AI_FLEET_DB"] = "sqlite:////tmp/ai_fleet_p11_send_as.db"
 
@@ -26,7 +26,10 @@ AGENT_KEYS = {
     "key-agent-2": {"agent_id": "agent-2", "tenant_id": "tenant-a"},
     "key-agent-3": {"agent_id": "agent-3", "tenant_id": "tenant-a"},
 }
+OPERATOR_KEY = "op-key-0123456789abcdef-xyz"
+OP = {"X-API-Key": OPERATOR_KEY}
 HEADERS_A = {"X-API-Key": "key-a"}
+HEADERS_B = {"X-API-Key": "key-b"}
 HEADERS_AGENT_1 = {"X-API-Key": "key-agent-1"}
 HEADERS_AGENT_2 = {"X-API-Key": "key-agent-2"}
 
@@ -37,6 +40,7 @@ def fresh_db(tmp_path, monkeypatch):
     monkeypatch.setenv("AI_FLEET_DB", f"sqlite:///{db_path}")
     monkeypatch.setenv("AI_FLEET_TENANT_API_KEYS", json.dumps(hash_key_map(TENANT_KEYS)))
     monkeypatch.setenv("AI_FLEET_AGENT_API_KEYS", json.dumps(hash_key_map(AGENT_KEYS)))
+    monkeypatch.setenv("AI_FLEET_OPERATOR_API_KEY", hash_key(OPERATOR_KEY))
     import app.config as config
 
     config.DATABASE_PATH = str(db_path)
@@ -128,6 +132,60 @@ class TestSendMessageEndpoint:
         task_id = _setup_task(client)
         r = _send(client, task_id, "agent-1", "agent-2", HEADERS_A)
         assert r.status_code == 200, r.text
+
+    def test_operator_key_not_subject_to_send_as_whitelist(self, monkeypatch, client):
+        monkeypatch.delenv("AI_FLEET_TENANT_SEND_AS", raising=False)
+        task_id = _setup_task(client)
+        r = _send(client, task_id, "agent-3", "agent-2", OP)
+        assert r.status_code == 200, r.text
+        assert r.json()["stored"] is True
+
+    def test_operator_cross_tenant_send_audited_under_task_tenant(self, monkeypatch, client):
+        monkeypatch.delenv("AI_FLEET_TENANT_SEND_AS", raising=False)
+        _make_agent(client, "agent-b1", HEADERS_B)
+        _make_agent(client, "agent-b2", HEADERS_B)
+        r = client.post(
+            "/tasks", json={"agent_id": "agent-b2", "title": "p11"}, headers=HEADERS_B
+        )
+        assert r.status_code == 200, r.text
+        task_id = r.json()["task_id"]
+        assert r.json()["tenant_id"] == "tenant-b"
+        r = _send(client, task_id, "agent-b1", "agent-b2", OP)
+        assert r.status_code == 200, r.text
+        assert r.json()["stored"] is True
+        r = client.get("/audit", headers=HEADERS_B)
+        assert r.status_code == 200, r.text
+        sent = [
+            e for e in r.json()
+            if e.get("action") == "message.send" and e.get("target") == task_id
+        ]
+        assert sent, "no message.send audit entry under tenant-b"
+        assert sent[0]["actor"] == "tenant-b"
+        assert sent[0]["detail"]["principal"]["kind"] == "operator"
+        assert sent[0]["detail"]["send_as_sender_agent_id"] == "agent-b1"
+        r = client.get("/audit", headers=HEADERS_A)
+        assert r.status_code == 200, r.text
+        assert not [
+            e for e in r.json()
+            if e.get("action") == "message.send" and e.get("target") == task_id
+        ], "tenant-a must not see tenant-b audit entries"
+
+    def test_operator_bypasses_explicit_deny_send_as(self, monkeypatch, client):
+        monkeypatch.setenv(
+            "AI_FLEET_TENANT_SEND_AS", json.dumps({"tenant-a": ["agent-1"]})
+        )
+        task_id = _setup_task(client)
+        r = _send(client, task_id, "agent-3", "agent-2", HEADERS_A)
+        assert r.status_code == 403, r.text
+        r = _send(client, task_id, "agent-3", "agent-2", OP)
+        assert r.status_code == 200, r.text
+        assert r.json()["stored"] is True
+
+    def test_operator_send_unknown_task_404(self, monkeypatch, client):
+        monkeypatch.delenv("AI_FLEET_TENANT_SEND_AS", raising=False)
+        _setup_task(client)
+        r = _send(client, "task-nope", "agent-1", "agent-2", OP)
+        assert r.status_code == 404, r.text
 
     def test_tenant_denied_when_sender_not_whitelisted(self, monkeypatch, client):
         monkeypatch.setenv(

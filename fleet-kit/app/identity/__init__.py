@@ -491,13 +491,50 @@ def require_tenant_auth(request: Request, x_api_key: str | None = Header(default
     return auth
 
 
-def _check_operator_key(request: Request, x_api_key: str) -> dict:
+def _try_operator_key(request: Request, x_api_key: str) -> dict | None:
+    """Return the operator auth dict when the presented key matches the
+    configured operator key, else None. Shared by _check_operator_key
+    (/ops/*, operator only) and _check_task_key (the two task endpoints):
+    one place decides what "the operator key" means, so the two paths
+    cannot drift apart. _operator_key_hash() returns "" when the operator
+    key is unset or unusable, so a misconfigured operator key fails closed."""
     expected = _operator_key_hash()
+    if not expected:
+        return None
     presented = keyhash.presented_hashes(x_api_key, _pepper())
-    if not expected or keyhash.find(presented, [(expected, True)]) is not True:
-        raise HTTPException(status_code=401, detail="operator credential required")
+    if keyhash.find(presented, [(expected, True)]) is not True:
+        return None
     auth = {"tenant_id": OPERATOR_ACTOR, "agent_id": None, "auth_kind": "operator"}
     request.state.auth = auth
+    return auth
+
+
+def _check_task_key(request: Request, x_api_key: str) -> dict:
+    """Client or operator credential, checked once: the operator key first
+    (when configured and usable), then the agent/tenant/single-key logic.
+    One _guarded call counts a bad presentation once, in the "client" realm."""
+    auth = _try_operator_key(request, x_api_key)
+    if auth is not None:
+        return auth
+    return _check_client_key(request, x_api_key)
+
+
+def require_task_auth(request: Request, x_api_key: str | None = Header(default=None)):
+    """Client or operator credential. Only for POST /tasks and
+    POST /tasks/{task_id}/messages: the two endpoints where the operator
+    acts cross-tenant, unrestricted by the P1-1 whitelists. Every other
+    endpoint keeps require_api_key, so the operator key still gets 401
+    there (see test_operator_key_does_not_pass_tenant_endpoints)."""
+    if not x_api_key:
+        # Nothing presented, nothing guessed: refused, not counted.
+        raise HTTPException(status_code=401, detail="invalid or missing API key")
+    return _guarded(request, "client", x_api_key, _check_task_key)
+
+
+def _check_operator_key(request: Request, x_api_key: str) -> dict:
+    auth = _try_operator_key(request, x_api_key)
+    if auth is None:
+        raise HTTPException(status_code=401, detail="operator credential required")
     return auth
 
 
