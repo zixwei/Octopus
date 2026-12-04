@@ -15,6 +15,11 @@ Endpoints (all except /health require X-API-Key; /ops/* take the operator key):
        recipient confirms delivery (formal T01 acceptance; idempotent)
   GET  /tasks/{id}/messages list messages for a task (each carries its receipt, if any)
   GET  /tasks/{id}/correlation T09: messages/receipts/status vs. audit entries
+  GET  /budgets/{tenant_id}    T10: usage / limit / remaining (USD cents)
+  PUT  /budgets/{tenant_id}/limit
+       T10: set the tenant's budget LIMIT (tenant admin or operator)
+  GET  /budgets/{tenant_id}/events
+       T10: cost and pause records
   GET  /audit               append-only audit log (hash-chained)
   GET  /audit/verify        tenant admin: is the whole audit chain intact ({"ok"} only)
   GET  /ops/audit/verify    operator: full / incremental verification with checkpoint
@@ -24,6 +29,7 @@ Endpoints (all except /health require X-API-Key; /ops/* take the operator key):
 Run:  uvicorn app.main:app --host 127.0.0.1 --port 8000
 """
 import logging
+import uuid
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exception_handlers import http_exception_handler
@@ -42,6 +48,7 @@ from app.identity import (
     require_task_auth,
     require_tenant_auth,
 )
+from app import budgets as budget_service
 from app import observability as audit
 from app.observability.denials import DenialLimiter
 from app import registry
@@ -236,6 +243,10 @@ def suspend_agent(agent_id: str, auth=Depends(require_tenant_auth)):
 class TaskIn(BaseModel):
     agent_id: str = Field(min_length=1)
     title: str = Field(min_length=1)
+    # T10: task class fixed at creation (REQUIRED / NON_ESSENTIAL). Default
+    # REQUIRED so task bodies written before T10 keep working unchanged.
+    task_class: str = "REQUIRED"
+    work_kind: str | None = None
 
 
 @app.post("/tasks")
@@ -263,10 +274,30 @@ def create_task(body: TaskIn, auth=Depends(require_task_auth)):
                 status_code=403,
                 detail=f"agent '{auth.get('agent_id')}' not permitted to create task for agent '{body.agent_id}'",
             )
+    # T10: over-budget refusal happens BEFORE any side effect (no task, no
+    # message, no metering). The task id is generated here so the pause event
+    # and the task (when created) share it; the 403 response header echoes
+    # the trace id so callers can correlate the pause event.
+    if body.task_class not in budget_service.TASK_CLASSES:
+        raise HTTPException(status_code=400, detail="invalid task_class")
+    task_id = str(uuid.uuid4())
+    trace_id = budget_service.new_trace_id()
+    try:
+        budget_service.check_allowed_or_raise(
+            tenant_id, body.task_class, work_kind=body.work_kind,
+            task_id=task_id, trace_id=trace_id,
+        )
+    except budget_service.BudgetExceeded:
+        raise HTTPException(
+            status_code=403, detail="budget_exceeded",
+            headers={"X-Trace-Id": trace_id},
+        )
     try:
         task = orchestration.create_task(
             tenant_id, body.agent_id, body.title,
             created_by_agent_id=auth.get("agent_id"),
+            task_class=body.task_class,
+            task_id=task_id,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -527,6 +558,67 @@ def task_correlation(task_id: str, auth=Depends(require_api_key)):
     trace back to this tenant's audit entries? See observability.correlate_task."""
     _get_task_for_tenant(task_id, auth["tenant_id"])
     return audit.correlate_task(auth["tenant_id"], task_id)
+
+
+# --- T10 budgets ---
+
+
+class BudgetLimitBody(BaseModel):
+    limit_cents: int = Field(ge=0)
+
+
+def _budget_tenant_or_404(tenant_id: str, auth: dict):
+    """Cross-tenant id returns 404, never 403 (no existence leak). Operator
+    resolves the tenant from the path, never from auth["tenant_id"]."""
+    if auth.get("auth_kind") == "operator":
+        return tenant_id
+    if auth.get("tenant_id") != tenant_id:
+        raise HTTPException(status_code=404, detail="not_found")
+    return tenant_id
+
+
+def require_budget_admin(
+    tenant_id: str, auth=Depends(require_task_auth),
+):
+    """PUT /budgets/{id}/limit: tenant admin (this tenant's key) or operator.
+    Agent keys cannot set limits. require_task_auth accepts tenant, agent
+    and operator keys, so agent keys are rejected here with 403."""
+    if auth.get("auth_kind") == "operator":
+        return auth
+    if auth.get("auth_kind") == "agent":
+        raise HTTPException(status_code=403, detail="tenant admin credential required")
+    if auth.get("tenant_id") != tenant_id:
+        raise HTTPException(status_code=404, detail="not_found")
+    return auth
+
+
+@app.get("/budgets/{tenant_id}")
+def get_budget(tenant_id: str, auth=Depends(require_api_key)):
+    _budget_tenant_or_404(tenant_id, auth)
+    return budget_service.get_budget_summary(tenant_id)
+
+
+@app.put("/budgets/{tenant_id}/limit")
+def put_budget_limit(tenant_id: str, body: BudgetLimitBody,
+                     auth=Depends(require_budget_admin)):
+    try:
+        saved = budget_service.set_limit(tenant_id, body.limit_cents)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    audit.record(tenant_id, "budget.limit.set", tenant_id,
+                 {"tenant_id": tenant_id, "trace_id": budget_service.new_trace_id(),
+                  "principal": audit.principal(auth), "limit_cents": saved["limit_cents"]})
+    return {"tenant_id": tenant_id, "limit_cents": saved["limit_cents"],
+            "usage_cents": db.get_usage_cents(tenant_id)}
+
+
+@app.get("/budgets/{tenant_id}/events")
+def list_budget_events(tenant_id: str, auth=Depends(require_api_key)):
+    _budget_tenant_or_404(tenant_id, auth)
+    summary = budget_service.get_budget_summary(tenant_id)
+    return {"tenant_id": tenant_id, "usage_cents": summary["usage_cents"],
+            "limit_cents": summary["limit_cents"],
+            "events": db.list_budget_events(tenant_id)}
 
 
 AUDIT_PAGE_MAX = 1000

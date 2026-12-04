@@ -6,6 +6,8 @@ the other five modules. No ORM: plain SQL, one connection per call.
 """
 import json
 import sqlite3
+import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 from app import config
@@ -29,7 +31,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     created_by_agent_id TEXT,
-    trace_id TEXT
+    trace_id TEXT,
+    task_class TEXT NOT NULL DEFAULT 'REQUIRED'
 );
 CREATE TABLE IF NOT EXISTS messages (
     idempotency_key TEXT PRIMARY KEY,
@@ -65,6 +68,38 @@ CREATE TABLE IF NOT EXISTS audit_log (
     target TEXT NOT NULL,
     detail TEXT NOT NULL DEFAULT '{}'
 );
+-- T10 budgets: owner-set limit per tenant (USD cents, integer).
+CREATE TABLE IF NOT EXISTS budgets (
+    tenant_id TEXT PRIMARY KEY,
+    limit_cents INTEGER NOT NULL CHECK (limit_cents >= 0),
+    updated_at TEXT NOT NULL
+);
+-- T10 metering: authoritative cost source (platform metering records).
+CREATE TABLE IF NOT EXISTS metering_records (
+    id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    task_id TEXT,
+    amount_cents INTEGER NOT NULL CHECK (amount_cents >= 0),
+    source TEXT NOT NULL DEFAULT 'platform_metering',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_metering_tenant ON metering_records (tenant_id);
+CREATE INDEX IF NOT EXISTS idx_metering_task ON metering_records (task_id);
+-- T10 budget events: cost and pause records (GET /budgets/{tenant_id}/events).
+CREATE TABLE IF NOT EXISTS budget_events (
+    id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    task_id TEXT,
+    trace_id TEXT,
+    event_type TEXT NOT NULL,
+    amount_cents INTEGER NOT NULL DEFAULT 0,
+    usage_after_cents INTEGER NOT NULL DEFAULT 0,
+    limit_cents INTEGER,
+    detail TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_budget_events_tenant ON budget_events (tenant_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_budget_events_task ON budget_events (task_id);
 -- Query-path indexes. Every column below exists in the oldest schema, so
 -- creating them on an existing database is safe; IF NOT EXISTS keeps
 -- init_db idempotent.
@@ -132,6 +167,12 @@ def init_db() -> None:
         # T09: tasks carry the trace every message on them defaults to.
         if "trace_id" not in task_cols:
             conn.execute("ALTER TABLE tasks ADD COLUMN trace_id TEXT")
+        # T10: task class fixed at creation (REQUIRED / NON_ESSENTIAL).
+        # Existing rows predate classes; REQUIRED preserves their behaviour.
+        if "task_class" not in task_cols:
+            conn.execute(
+                "ALTER TABLE tasks ADD COLUMN task_class TEXT NOT NULL DEFAULT 'REQUIRED'"
+            )
         # T09: persist the envelope's correlation fields (they used to be
         # built and then dropped). Rows from before the migration keep
         # NULL and are reported as unattributed, never back-filled.
@@ -242,13 +283,13 @@ def list_audit_from_seq(after_seq=0, limit=1000):
 
 def insert_task(
     task_id, tenant_id, agent_id, title, status, created_at, updated_at,
-    created_by_agent_id=None, trace_id=None,
+    created_by_agent_id=None, trace_id=None, task_class="REQUIRED",
 ):
     with connect() as conn:
         conn.execute(
-            "INSERT INTO tasks (task_id, tenant_id, agent_id, title, status, created_at, updated_at, created_by_agent_id, trace_id) VALUES (?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO tasks (task_id, tenant_id, agent_id, title, status, created_at, updated_at, created_by_agent_id, trace_id, task_class) VALUES (?,?,?,?,?,?,?,?,?,?)",
             (task_id, tenant_id, agent_id, title, status, created_at, updated_at,
-             created_by_agent_id, trace_id),
+             created_by_agent_id, trace_id, task_class),
         )
         conn.commit()
 
@@ -503,5 +544,97 @@ def list_audit(limit=100, actor=None):
     for r in rows:
         d = dict(r)
         d["detail"] = json.loads(d["detail"])
+        out.append(d)
+    return out
+
+
+# --- T10 budgets (USD cents, integer). LIMIT is owner-set, never hardcoded. ---
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def get_budget(tenant_id):
+    """Budget row dict or None (no LIMIT set)."""
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT tenant_id, limit_cents, updated_at FROM budgets WHERE tenant_id = ?",
+            (tenant_id,),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def set_budget_limit(tenant_id, limit_cents):
+    """UPSERT LIMIT; limit_cents must be a non-negative integer. Returns the budget dict."""
+    if isinstance(limit_cents, bool) or not isinstance(limit_cents, int) or limit_cents < 0:
+        raise ValueError("limit_cents must be a non-negative integer")
+    now = _now_iso()
+    with connect() as conn:
+        conn.execute(
+            """INSERT INTO budgets (tenant_id, limit_cents, updated_at)
+               VALUES (?, ?, ?)
+               ON CONFLICT(tenant_id) DO UPDATE SET limit_cents = excluded.limit_cents,
+                                                    updated_at = excluded.updated_at""",
+            (tenant_id, limit_cents, now),
+        )
+        conn.commit()
+    return get_budget(tenant_id)
+
+
+def record_metering(tenant_id, amount_cents, task_id=None):
+    """One platform metering record (the authoritative cost source). Returns the record id."""
+    if isinstance(amount_cents, bool) or not isinstance(amount_cents, int) or amount_cents < 0:
+        raise ValueError("amount_cents must be a non-negative integer")
+    record_id = str(uuid.uuid4())
+    with connect() as conn:
+        conn.execute(
+            """INSERT INTO metering_records (id, tenant_id, task_id, amount_cents, source, created_at)
+               VALUES (?, ?, ?, ?, 'platform_metering', ?)""",
+            (record_id, tenant_id, task_id, amount_cents, _now_iso()),
+        )
+        conn.commit()
+    return record_id
+
+
+def get_usage_cents(tenant_id):
+    """Authoritative usage: sum of the tenant's platform metering records (cents; 0 when none)."""
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT COALESCE(SUM(amount_cents), 0) AS total FROM metering_records WHERE tenant_id = ?",
+            (tenant_id,),
+        ).fetchone()
+    return int(row["total"])
+
+
+def insert_budget_event(tenant_id, event_type, task_id=None, trace_id=None,
+                        amount_cents=0, usage_after_cents=0, limit_cents=None, detail=None):
+    """One budget event (cost or pause). Returns the event id."""
+    event_id = str(uuid.uuid4())
+    with connect() as conn:
+        conn.execute(
+            """INSERT INTO budget_events
+               (id, tenant_id, task_id, trace_id, event_type, amount_cents,
+                usage_after_cents, limit_cents, detail, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (event_id, tenant_id, task_id, trace_id, event_type, int(amount_cents),
+             int(usage_after_cents), limit_cents, json.dumps(detail or {}), _now_iso()),
+        )
+        conn.commit()
+    return event_id
+
+
+def list_budget_events(tenant_id, limit=100):
+    with connect() as conn:
+        rows = conn.execute(
+            """SELECT id, tenant_id, task_id, trace_id, event_type, amount_cents,
+                      usage_after_cents, limit_cents, detail, created_at
+               FROM budget_events WHERE tenant_id = ? ORDER BY created_at ASC LIMIT ?""",
+            (tenant_id, int(limit)),
+        ).fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        d["detail"] = json.loads(d["detail"]) if d["detail"] else {}
         out.append(d)
     return out
