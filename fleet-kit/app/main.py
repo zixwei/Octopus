@@ -39,6 +39,12 @@ Endpoints (all except /health require X-API-Key; /ops/* take the operator key):
        JSON; VERIFIED / UNVERIFIED / INVALID; only VERIFIED -> Active)
   GET  /agents/{id}/card/verification
        T13: read the card's verification state
+  POST /tasks/{task_id}/approvals
+       T15: sandbox approval — policy decision for one operation
+       (fs only /workspace/<task_id>, network deny-by-default,
+       env never visible, subprocess only allowlisted, resource
+       limits owner-set; every denial audited; no runner is not
+       a safety pass, default is deny)
   GET  /audit               append-only audit log (hash-chained)
   GET  /audit/verify        tenant admin: is the whole audit chain intact ({"ok"} only)
   GET  /ops/audit/verify    operator: full / incremental verification with checkpoint
@@ -74,6 +80,7 @@ from app.identity import (
 from app import a2a_push
 from app import agent_card
 from app import artifacts as artifact_service
+from app import sandbox as sandbox_service
 from app import budgets as budget_service
 from app import jws as jws_lib
 from app import observability as audit
@@ -445,6 +452,52 @@ def _get_task_for_tenant(task_id: str, tenant_id: str) -> dict:
 @app.get("/tasks/{task_id}")
 def get_task(task_id: str, auth=Depends(require_api_key)):
     return _get_task_for_tenant(task_id, auth["tenant_id"])
+
+
+@app.post("/tasks/{task_id}/approvals")
+def request_sandbox_approval(task_id: str, body: dict = Body(default_factory=dict),
+                             auth=Depends(require_api_key)):
+    """T15: sandbox approval — policy decision for one operation.
+
+    This is a POLICY-DECISION endpoint only: it evaluates the requested
+    operation against the sandbox boundaries and returns whether it is
+    allowed. It never runs the operation, and there is no sandbox runner
+    here. No runner is NOT a safety pass: the default is deny."""
+    task = _get_task_for_tenant(task_id, auth["tenant_id"])
+    operation = body.get("operation") if isinstance(body, dict) else None
+    if not isinstance(operation, dict) or not operation.get("kind"):
+        raise HTTPException(status_code=400, detail="missing operation")
+    try:
+        decision = sandbox_service.decide(
+            task_id,
+            operation,
+            limits=body.get("limits") or {},
+            tool_allowlist=body.get("tool_allowlist") or [],
+            network_allowlist=body.get("network_allowlist") or [],
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not decision["allowed"]:
+        # Audit EVERY denial, with the operation and the boundary.
+        # Allowed operations are NOT audited. Never echo a credential
+        # name: strip "name" for read_env.
+        audit_operation = dict(operation)
+        if operation.get("kind") == "read_env":
+            audit_operation.pop("name", None)
+        audit.record(
+            auth["tenant_id"],
+            "sandbox.denied",
+            task_id,
+            {
+                "task_id": task_id,
+                "tenant_id": auth["tenant_id"],
+                "operation": audit_operation,
+                "boundary": decision["boundary"],
+                "reason": decision["reason"],
+                "principal": audit.principal(auth),
+            },
+        )
+    return decision
 
 
 class StatusIn(BaseModel):
