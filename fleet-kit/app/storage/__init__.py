@@ -142,6 +142,24 @@ CREATE TABLE IF NOT EXISTS push_configs (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_push_configs_tenant_id ON push_configs (tenant_id);
+-- T12 JWS webhook: trust store for webhook signing keys + idempotency.
+CREATE TABLE IF NOT EXISTS webhook_keys (
+    kid TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    alg TEXT NOT NULL,
+    public_key_jwk TEXT NOT NULL,
+    status TEXT NOT NULL,
+    valid_from TEXT NOT NULL,
+    valid_until TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_webhook_keys_tenant_id ON webhook_keys (tenant_id);
+CREATE TABLE IF NOT EXISTS delivered_events (
+    event_id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL,
+    tenant_id TEXT NOT NULL,
+    delivered_at TEXT NOT NULL
+);
 -- Query-path indexes. Every column below exists in the oldest schema, so
 -- creating them on an existing database is safe; IF NOT EXISTS keeps
 -- init_db idempotent.
@@ -805,3 +823,87 @@ def delete_push_config(task_id):
         )
         conn.commit()
         return cur.rowcount > 0
+
+
+# --- T12 JWS webhook: signing-key trust store + delivered events ---
+
+
+def insert_webhook_key(kid, tenant_id, alg, public_key_jwk, valid_from, valid_until):
+    """Insert a webhook signing key, status starts ACTIVE. public_key_jwk is
+    a dict, stored as JSON. Returns the key dict."""
+    now = _now_iso()
+    with connect() as conn:
+        conn.execute(
+            "INSERT INTO webhook_keys "
+            "(kid, tenant_id, alg, public_key_jwk, status, valid_from, valid_until, created_at) "
+            "VALUES (?, ?, ?, ?, 'ACTIVE', ?, ?, ?)",
+            (kid, tenant_id, alg, json.dumps(public_key_jwk), valid_from, valid_until, now),
+        )
+        conn.commit()
+    return get_webhook_key(kid)
+
+
+def get_webhook_key(kid):
+    """Get a signing key by kid; None when absent. public_key_jwk is parsed back to a dict."""
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT kid, tenant_id, alg, public_key_jwk, status, valid_from, valid_until, created_at "
+            "FROM webhook_keys WHERE kid = ?",
+            (kid,),
+        ).fetchone()
+    if row is None:
+        return None
+    d = dict(row)
+    d["public_key_jwk"] = json.loads(d["public_key_jwk"])
+    return d
+
+
+def revoke_webhook_key(kid):
+    """Set a key to REVOKED (immediate, no grace). Returns True when a row moved."""
+    with connect() as conn:
+        cur = conn.execute(
+            "UPDATE webhook_keys SET status = 'REVOKED' WHERE kid = ?",
+            (kid,),
+        )
+        conn.commit()
+        return cur.rowcount > 0
+
+
+def list_webhook_keys(tenant_id):
+    """All signing keys of one tenant, oldest first."""
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT kid, tenant_id, alg, public_key_jwk, status, valid_from, valid_until, created_at "
+            "FROM webhook_keys WHERE tenant_id = ? ORDER BY created_at",
+            (tenant_id,),
+        ).fetchall()
+    out = []
+    for row in rows:
+        d = dict(row)
+        d["public_key_jwk"] = json.loads(d["public_key_jwk"])
+        out.append(d)
+    return out
+
+
+def insert_delivered_event(event_id, task_id, tenant_id):
+    """First insert returns True; an existing event_id returns False
+    (INSERT OR IGNORE + rowcount), so a concurrent replay is a duplicate."""
+    with connect() as conn:
+        cur = conn.execute(
+            "INSERT OR IGNORE INTO delivered_events "
+            "(event_id, task_id, tenant_id, delivered_at) VALUES (?, ?, ?, ?)",
+            (event_id, task_id, tenant_id, _now_iso()),
+        )
+        conn.commit()
+        return cur.rowcount > 0
+
+
+def get_delivered_event(event_id):
+    """Get a delivery record by event_id; None when absent."""
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT event_id, task_id, tenant_id, delivered_at "
+            "FROM delivered_events WHERE event_id = ?",
+            (event_id,),
+        ).fetchone()
+    return dict(row) if row is not None else None
