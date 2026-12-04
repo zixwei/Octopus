@@ -132,6 +132,16 @@ CREATE TABLE IF NOT EXISTS artifact_chunks (
     UNIQUE(artifact_id, chunk_index)
 );
 CREATE INDEX IF NOT EXISTS idx_artifact_chunks_artifact_id ON artifact_chunks(artifact_id);
+-- T11 A2A push: per-task TaskPushNotificationConfig (Bearer/Basic).
+CREATE TABLE IF NOT EXISTS push_configs (
+    task_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    url TEXT NOT NULL,
+    auth_scheme TEXT NOT NULL,
+    credential_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_push_configs_tenant_id ON push_configs (tenant_id);
 -- Query-path indexes. Every column below exists in the oldest schema, so
 -- creating them on an existing database is safe; IF NOT EXISTS keeps
 -- init_db idempotent.
@@ -747,6 +757,51 @@ def set_artifact_status_cas(artifact_id, expected_status, new_status):
             "UPDATE artifacts SET status = ?, updated_at = ? "
             "WHERE artifact_id = ? AND status = ?",
             (new_status, now, artifact_id, expected_status),
+        )
+        conn.commit()
+        return cur.rowcount > 0
+
+
+# --- T11 A2A push configs (per-task TaskPushNotificationConfig) ---
+
+
+def insert_push_config(task_id, tenant_id, url, auth_scheme, credential_hash):
+    """Insert or replace the push config registered for one task.
+
+    credential_hash must be app.identity.keyhash.hash_key(raw_credential)
+    ("sha256:<hex>"); only the hash is stored, never the raw credential.
+    Returns the config dict."""
+    now = _now_iso()
+    with connect() as conn:
+        conn.execute(
+            """INSERT INTO push_configs
+                   (task_id, tenant_id, url, auth_scheme, credential_hash, created_at)
+               VALUES (?, ?, ?, ?, ?, ?)
+               ON CONFLICT(task_id) DO UPDATE SET
+                   tenant_id = excluded.tenant_id,
+                   url = excluded.url,
+                   auth_scheme = excluded.auth_scheme,
+                   credential_hash = excluded.credential_hash,
+                   created_at = excluded.created_at""",
+            (task_id, tenant_id, url, auth_scheme, credential_hash, now),
+        )
+        conn.commit()
+    return get_push_config(task_id)
+
+
+def get_push_config(task_id):
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM push_configs WHERE task_id = ?", (task_id,)
+        ).fetchone()
+    return dict(row) if row is not None else None
+
+
+def delete_push_config(task_id):
+    """Delete the push config for a task (test reset). Returns True when one was deleted."""
+    with connect() as conn:
+        cur = conn.execute(
+            "DELETE FROM push_configs WHERE task_id = ?", (task_id,)
         )
         conn.commit()
         return cur.rowcount > 0

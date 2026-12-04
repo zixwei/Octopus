@@ -27,6 +27,9 @@ Endpoints (all except /health require X-API-Key; /ops/* take the operator key):
        lastChunk; bytes as base64 "data")
   POST /tasks/{task_id}/artifacts/{artifact_id}/complete
        T14: finalize (COMPLETED only after final chunk + integrity pass)
+  POST /a2a/push/{task_id}
+       T11: accept an A2A TaskPushNotificationConfig push (auth is the
+       per-task config's Authorization scheme, 202 accepted; no JWS)
   GET  /audit               append-only audit log (hash-chained)
   GET  /audit/verify        tenant admin: is the whole audit chain intact ({"ok"} only)
   GET  /ops/audit/verify    operator: full / incremental verification with checkpoint
@@ -38,7 +41,7 @@ Run:  uvicorn app.main:app --host 127.0.0.1 --port 8000
 import logging
 import uuid
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exception_handlers import http_exception_handler
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
@@ -55,6 +58,7 @@ from app.identity import (
     require_task_auth,
     require_tenant_auth,
 )
+from app import a2a_push
 from app import artifacts as artifact_service
 from app import budgets as budget_service
 from app import observability as audit
@@ -736,6 +740,67 @@ def complete_task_artifact(task_id: str, artifact_id: str,
         "total_size": artifact["total_size"],
     })
     return artifact
+
+
+@app.post("/a2a/push/{task_id}", status_code=202)
+def a2a_push_notification(
+    task_id: str,
+    request: Request,
+    body: dict | None = Body(default=None),
+):
+    """Accept an A2A v1.0.1 TaskPushNotificationConfig push.
+
+    Order (frozen spec):
+    1. task missing -> 404, no side effects.
+    2. no push config registered -> 400, no side effects; audited manually
+       (the global denial handler only auto-audits 401/403/404/409/429).
+    3. config tenant_id != task tenant_id -> 404, no side effects.
+    4. Authorization header != config scheme/credential -> 401, no side effects.
+    5. all pass -> 202 {"accepted": True}, audited as accepted.
+    No X-API-Key dependency, no JWS check (a valid native A2A push must
+    NOT be rejected for lacking JWS). The body is accepted and ignored.
+    """
+    task = db.get_task(task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="task not found")
+    tenant_id = task["tenant_id"]
+    trace_id = task.get("trace_id")
+    push_config = db.get_push_config(task_id)
+    if push_config is None:
+        audit.record(
+            tenant_id,
+            "a2a.push.rejected",
+            task_id,
+            {
+                "task_id": task_id,
+                "tenant_id": tenant_id,
+                "trace_id": trace_id,
+                "principal": "a2a-push:unregistered",
+                "reason": "unregistered_push_config",
+            },
+        )
+        raise HTTPException(
+            status_code=400, detail="no push config registered for task"
+        )
+    if push_config["tenant_id"] != tenant_id:
+        raise HTTPException(status_code=404, detail="task not found")
+    authorization = request.headers.get("Authorization")
+    accepted, status_code, reason = a2a_push.decide_push(authorization, push_config)
+    if not accepted:
+        raise HTTPException(status_code=status_code, detail=reason)
+    audit.record(
+        tenant_id,
+        "a2a.push.accepted",
+        task_id,
+        {
+            "task_id": task_id,
+            "tenant_id": tenant_id,
+            "trace_id": trace_id,
+            "principal": f"a2a-push:{push_config['auth_scheme']}",
+            "push_config_url": push_config["url"],
+        },
+    )
+    return {"accepted": True}
 
 
 AUDIT_PAGE_MAX = 1000
