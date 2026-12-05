@@ -6,6 +6,8 @@ the other five modules. No ORM: plain SQL, one connection per call.
 """
 import json
 import sqlite3
+import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 from app import config
@@ -29,7 +31,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     created_by_agent_id TEXT,
-    trace_id TEXT
+    trace_id TEXT,
+    task_class TEXT NOT NULL DEFAULT 'REQUIRED'
 );
 CREATE TABLE IF NOT EXISTS messages (
     idempotency_key TEXT PRIMARY KEY,
@@ -64,6 +67,122 @@ CREATE TABLE IF NOT EXISTS audit_log (
     action TEXT NOT NULL,
     target TEXT NOT NULL,
     detail TEXT NOT NULL DEFAULT '{}'
+);
+-- T10 budgets: owner-set limit per tenant (USD cents, integer).
+CREATE TABLE IF NOT EXISTS budgets (
+    tenant_id TEXT PRIMARY KEY,
+    limit_cents INTEGER NOT NULL CHECK (limit_cents >= 0),
+    updated_at TEXT NOT NULL
+);
+-- T10 metering: authoritative cost source (platform metering records).
+CREATE TABLE IF NOT EXISTS metering_records (
+    id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    task_id TEXT,
+    amount_cents INTEGER NOT NULL CHECK (amount_cents >= 0),
+    source TEXT NOT NULL DEFAULT 'platform_metering',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_metering_tenant ON metering_records (tenant_id);
+CREATE INDEX IF NOT EXISTS idx_metering_task ON metering_records (task_id);
+-- T10 budget events: cost and pause records (GET /budgets/{tenant_id}/events).
+CREATE TABLE IF NOT EXISTS budget_events (
+    id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    task_id TEXT,
+    trace_id TEXT,
+    event_type TEXT NOT NULL,
+    amount_cents INTEGER NOT NULL DEFAULT 0,
+    usage_after_cents INTEGER NOT NULL DEFAULT 0,
+    limit_cents INTEGER,
+    detail TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_budget_events_tenant ON budget_events (tenant_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_budget_events_task ON budget_events (task_id);
+-- T14 artifacts: chunked upload with integrity verification.
+CREATE TABLE IF NOT EXISTS artifacts (
+    artifact_id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL,
+    tenant_id TEXT NOT NULL,
+    content_type TEXT NOT NULL,
+    total_size INTEGER NOT NULL,
+    received_size INTEGER NOT NULL DEFAULT 0,
+    chunk_count INTEGER NOT NULL DEFAULT 0,
+    last_chunk_received INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'UPLOADING',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    trace_id TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_artifacts_task_id ON artifacts(task_id);
+CREATE INDEX IF NOT EXISTS idx_artifacts_tenant_id ON artifacts(tenant_id);
+CREATE TABLE IF NOT EXISTS artifact_chunks (
+    chunk_id TEXT PRIMARY KEY,
+    artifact_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    tenant_id TEXT NOT NULL,
+    chunk_index INTEGER NOT NULL,
+    sha256 TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    content_type TEXT NOT NULL,
+    is_last INTEGER NOT NULL DEFAULT 0,
+    data BLOB NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE(artifact_id, chunk_index)
+);
+CREATE INDEX IF NOT EXISTS idx_artifact_chunks_artifact_id ON artifact_chunks(artifact_id);
+-- T11 A2A push: per-task TaskPushNotificationConfig (Bearer/Basic).
+CREATE TABLE IF NOT EXISTS push_configs (
+    task_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    url TEXT NOT NULL,
+    auth_scheme TEXT NOT NULL,
+    credential_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_push_configs_tenant_id ON push_configs (tenant_id);
+-- T12 JWS webhook: trust store for webhook signing keys + idempotency.
+CREATE TABLE IF NOT EXISTS webhook_keys (
+    kid TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    alg TEXT NOT NULL,
+    public_key_jwk TEXT NOT NULL,
+    status TEXT NOT NULL,
+    valid_from TEXT NOT NULL,
+    valid_until TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_webhook_keys_tenant_id ON webhook_keys (tenant_id);
+CREATE TABLE IF NOT EXISTS delivered_events (
+    event_id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL,
+    tenant_id TEXT NOT NULL,
+    delivered_at TEXT NOT NULL
+);
+-- T13 Agent Card: trust store for card signing keys + submitted cards.
+CREATE TABLE IF NOT EXISTS agent_card_keys (
+    kid TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    alg TEXT NOT NULL,
+    public_key_jwk TEXT NOT NULL,
+    status TEXT NOT NULL,
+    valid_from TEXT NOT NULL,
+    valid_until TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_agent_card_keys_tenant_agent ON agent_card_keys (tenant_id, agent_id);
+CREATE TABLE IF NOT EXISTS agent_cards (
+    agent_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    card_json TEXT NOT NULL,
+    signature TEXT,
+    verification_state TEXT NOT NULL,
+    reason TEXT,
+    verified_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
 );
 -- Query-path indexes. Every column below exists in the oldest schema, so
 -- creating them on an existing database is safe; IF NOT EXISTS keeps
@@ -132,6 +251,12 @@ def init_db() -> None:
         # T09: tasks carry the trace every message on them defaults to.
         if "trace_id" not in task_cols:
             conn.execute("ALTER TABLE tasks ADD COLUMN trace_id TEXT")
+        # T10: task class fixed at creation (REQUIRED / NON_ESSENTIAL).
+        # Existing rows predate classes; REQUIRED preserves their behaviour.
+        if "task_class" not in task_cols:
+            conn.execute(
+                "ALTER TABLE tasks ADD COLUMN task_class TEXT NOT NULL DEFAULT 'REQUIRED'"
+            )
         # T09: persist the envelope's correlation fields (they used to be
         # built and then dropped). Rows from before the migration keep
         # NULL and are reported as unattributed, never back-filled.
@@ -242,13 +367,13 @@ def list_audit_from_seq(after_seq=0, limit=1000):
 
 def insert_task(
     task_id, tenant_id, agent_id, title, status, created_at, updated_at,
-    created_by_agent_id=None, trace_id=None,
+    created_by_agent_id=None, trace_id=None, task_class="REQUIRED",
 ):
     with connect() as conn:
         conn.execute(
-            "INSERT INTO tasks (task_id, tenant_id, agent_id, title, status, created_at, updated_at, created_by_agent_id, trace_id) VALUES (?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO tasks (task_id, tenant_id, agent_id, title, status, created_at, updated_at, created_by_agent_id, trace_id, task_class) VALUES (?,?,?,?,?,?,?,?,?,?)",
             (task_id, tenant_id, agent_id, title, status, created_at, updated_at,
-             created_by_agent_id, trace_id),
+             created_by_agent_id, trace_id, task_class),
         )
         conn.commit()
 
@@ -505,3 +630,425 @@ def list_audit(limit=100, actor=None):
         d["detail"] = json.loads(d["detail"])
         out.append(d)
     return out
+
+
+# --- T10 budgets (USD cents, integer). LIMIT is owner-set, never hardcoded. ---
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def get_budget(tenant_id):
+    """Budget row dict or None (no LIMIT set)."""
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT tenant_id, limit_cents, updated_at FROM budgets WHERE tenant_id = ?",
+            (tenant_id,),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def set_budget_limit(tenant_id, limit_cents):
+    """UPSERT LIMIT; limit_cents must be a non-negative integer. Returns the budget dict."""
+    if isinstance(limit_cents, bool) or not isinstance(limit_cents, int) or limit_cents < 0:
+        raise ValueError("limit_cents must be a non-negative integer")
+    now = _now_iso()
+    with connect() as conn:
+        conn.execute(
+            """INSERT INTO budgets (tenant_id, limit_cents, updated_at)
+               VALUES (?, ?, ?)
+               ON CONFLICT(tenant_id) DO UPDATE SET limit_cents = excluded.limit_cents,
+                                                    updated_at = excluded.updated_at""",
+            (tenant_id, limit_cents, now),
+        )
+        conn.commit()
+    return get_budget(tenant_id)
+
+
+def record_metering(tenant_id, amount_cents, task_id=None):
+    """One platform metering record (the authoritative cost source). Returns the record id."""
+    if isinstance(amount_cents, bool) or not isinstance(amount_cents, int) or amount_cents < 0:
+        raise ValueError("amount_cents must be a non-negative integer")
+    record_id = str(uuid.uuid4())
+    with connect() as conn:
+        conn.execute(
+            """INSERT INTO metering_records (id, tenant_id, task_id, amount_cents, source, created_at)
+               VALUES (?, ?, ?, ?, 'platform_metering', ?)""",
+            (record_id, tenant_id, task_id, amount_cents, _now_iso()),
+        )
+        conn.commit()
+    return record_id
+
+
+def get_usage_cents(tenant_id):
+    """Authoritative usage: sum of the tenant's platform metering records (cents; 0 when none)."""
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT COALESCE(SUM(amount_cents), 0) AS total FROM metering_records WHERE tenant_id = ?",
+            (tenant_id,),
+        ).fetchone()
+    return int(row["total"])
+
+
+def insert_budget_event(tenant_id, event_type, task_id=None, trace_id=None,
+                        amount_cents=0, usage_after_cents=0, limit_cents=None, detail=None):
+    """One budget event (cost or pause). Returns the event id."""
+    event_id = str(uuid.uuid4())
+    with connect() as conn:
+        conn.execute(
+            """INSERT INTO budget_events
+               (id, tenant_id, task_id, trace_id, event_type, amount_cents,
+                usage_after_cents, limit_cents, detail, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (event_id, tenant_id, task_id, trace_id, event_type, int(amount_cents),
+             int(usage_after_cents), limit_cents, json.dumps(detail or {}), _now_iso()),
+        )
+        conn.commit()
+    return event_id
+
+
+def list_budget_events(tenant_id, limit=100):
+    with connect() as conn:
+        rows = conn.execute(
+            """SELECT id, tenant_id, task_id, trace_id, event_type, amount_cents,
+                      usage_after_cents, limit_cents, detail, created_at
+               FROM budget_events WHERE tenant_id = ? ORDER BY created_at ASC LIMIT ?""",
+            (tenant_id, int(limit)),
+        ).fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        d["detail"] = json.loads(d["detail"]) if d["detail"] else {}
+        out.append(d)
+    return out
+
+
+# --- T14 artifacts (chunked upload, integrity verification) ---
+
+
+def insert_artifact(artifact_id, task_id, tenant_id, content_type, total_size, trace_id=None):
+    now = _now_iso()
+    with connect() as conn:
+        conn.execute(
+            "INSERT INTO artifacts "
+            "(artifact_id, task_id, tenant_id, content_type, total_size, "
+            " received_size, chunk_count, last_chunk_received, status, "
+            " created_at, updated_at, trace_id) "
+            "VALUES (?, ?, ?, ?, ?, 0, 0, 0, 'UPLOADING', ?, ?, ?)",
+            (artifact_id, task_id, tenant_id, content_type, total_size, now, now, trace_id),
+        )
+        conn.commit()
+
+
+def get_artifact(artifact_id):
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM artifacts WHERE artifact_id = ?", (artifact_id,)
+        ).fetchone()
+    return dict(row) if row is not None else None
+
+
+def list_artifacts_for_task(task_id):
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM artifacts WHERE task_id = ? ORDER BY created_at ASC",
+            (task_id,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def insert_artifact_chunk(chunk_id, artifact_id, task_id, tenant_id, chunk_index,
+                          sha256, size, content_type, is_last, data):
+    now = _now_iso()
+    with connect() as conn:
+        conn.execute(
+            "INSERT INTO artifact_chunks "
+            "(chunk_id, artifact_id, task_id, tenant_id, chunk_index, sha256, "
+            " size, content_type, is_last, data, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (chunk_id, artifact_id, task_id, tenant_id, chunk_index, sha256,
+             size, content_type, 1 if is_last else 0, data, now),
+        )
+        conn.execute(
+            "UPDATE artifacts SET received_size = received_size + ?, "
+            "chunk_count = chunk_count + 1, "
+            "last_chunk_received = CASE WHEN ? THEN 1 ELSE last_chunk_received END, "
+            "updated_at = ? WHERE artifact_id = ?",
+            (size, 1 if is_last else 0, now, artifact_id),
+        )
+        conn.commit()
+
+
+def list_artifact_chunks(artifact_id):
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM artifact_chunks WHERE artifact_id = ? "
+            "ORDER BY chunk_index ASC",
+            (artifact_id,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def set_artifact_status_cas(artifact_id, expected_status, new_status):
+    """Compare-and-set: move only when the current status is expected_status.
+    Returns True when a row moved."""
+    now = _now_iso()
+    with connect() as conn:
+        cur = conn.execute(
+            "UPDATE artifacts SET status = ?, updated_at = ? "
+            "WHERE artifact_id = ? AND status = ?",
+            (new_status, now, artifact_id, expected_status),
+        )
+        conn.commit()
+        return cur.rowcount > 0
+
+
+# --- T11 A2A push configs (per-task TaskPushNotificationConfig) ---
+
+
+def insert_push_config(task_id, tenant_id, url, auth_scheme, credential_hash):
+    """Insert or replace the push config registered for one task.
+
+    credential_hash must be app.identity.keyhash.hash_key(raw_credential)
+    ("sha256:<hex>"); only the hash is stored, never the raw credential.
+    Returns the config dict."""
+    now = _now_iso()
+    with connect() as conn:
+        conn.execute(
+            """INSERT INTO push_configs
+                   (task_id, tenant_id, url, auth_scheme, credential_hash, created_at)
+               VALUES (?, ?, ?, ?, ?, ?)
+               ON CONFLICT(task_id) DO UPDATE SET
+                   tenant_id = excluded.tenant_id,
+                   url = excluded.url,
+                   auth_scheme = excluded.auth_scheme,
+                   credential_hash = excluded.credential_hash,
+                   created_at = excluded.created_at""",
+            (task_id, tenant_id, url, auth_scheme, credential_hash, now),
+        )
+        conn.commit()
+    return get_push_config(task_id)
+
+
+def get_push_config(task_id):
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM push_configs WHERE task_id = ?", (task_id,)
+        ).fetchone()
+    return dict(row) if row is not None else None
+
+
+def delete_push_config(task_id):
+    """Delete the push config for a task (test reset). Returns True when one was deleted."""
+    with connect() as conn:
+        cur = conn.execute(
+            "DELETE FROM push_configs WHERE task_id = ?", (task_id,)
+        )
+        conn.commit()
+        return cur.rowcount > 0
+
+
+# --- T12 JWS webhook: signing-key trust store + delivered events ---
+
+
+def insert_webhook_key(kid, tenant_id, alg, public_key_jwk, valid_from, valid_until):
+    """Insert a webhook signing key, status starts ACTIVE. public_key_jwk is
+    a dict, stored as JSON. Returns the key dict."""
+    now = _now_iso()
+    with connect() as conn:
+        conn.execute(
+            "INSERT INTO webhook_keys "
+            "(kid, tenant_id, alg, public_key_jwk, status, valid_from, valid_until, created_at) "
+            "VALUES (?, ?, ?, ?, 'ACTIVE', ?, ?, ?)",
+            (kid, tenant_id, alg, json.dumps(public_key_jwk), valid_from, valid_until, now),
+        )
+        conn.commit()
+    return get_webhook_key(kid)
+
+
+def get_webhook_key(kid):
+    """Get a signing key by kid; None when absent. public_key_jwk is parsed back to a dict."""
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT kid, tenant_id, alg, public_key_jwk, status, valid_from, valid_until, created_at "
+            "FROM webhook_keys WHERE kid = ?",
+            (kid,),
+        ).fetchone()
+    if row is None:
+        return None
+    d = dict(row)
+    d["public_key_jwk"] = json.loads(d["public_key_jwk"])
+    return d
+
+
+def revoke_webhook_key(kid):
+    """Set a key to REVOKED (immediate, no grace). Returns True when a row moved."""
+    with connect() as conn:
+        cur = conn.execute(
+            "UPDATE webhook_keys SET status = 'REVOKED' WHERE kid = ?",
+            (kid,),
+        )
+        conn.commit()
+        return cur.rowcount > 0
+
+
+def list_webhook_keys(tenant_id):
+    """All signing keys of one tenant, oldest first."""
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT kid, tenant_id, alg, public_key_jwk, status, valid_from, valid_until, created_at "
+            "FROM webhook_keys WHERE tenant_id = ? ORDER BY created_at",
+            (tenant_id,),
+        ).fetchall()
+    out = []
+    for row in rows:
+        d = dict(row)
+        d["public_key_jwk"] = json.loads(d["public_key_jwk"])
+        out.append(d)
+    return out
+
+
+def insert_delivered_event(event_id, task_id, tenant_id):
+    """First insert returns True; an existing event_id returns False
+    (INSERT OR IGNORE + rowcount), so a concurrent replay is a duplicate."""
+    with connect() as conn:
+        cur = conn.execute(
+            "INSERT OR IGNORE INTO delivered_events "
+            "(event_id, task_id, tenant_id, delivered_at) VALUES (?, ?, ?, ?)",
+            (event_id, task_id, tenant_id, _now_iso()),
+        )
+        conn.commit()
+        return cur.rowcount > 0
+
+
+def get_delivered_event(event_id):
+    """Get a delivery record by event_id; None when absent."""
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT event_id, task_id, tenant_id, delivered_at "
+            "FROM delivered_events WHERE event_id = ?",
+            (event_id,),
+        ).fetchone()
+    return dict(row) if row is not None else None
+
+
+# --- T13 Agent Card: trust store + submitted cards -------------------------
+
+
+def insert_agent_card_key(kid, tenant_id, agent_id, alg, public_key_jwk,
+                          valid_from, valid_until):
+    """Insert a trust-store key. status starts ACTIVE. public_key_jwk is a
+    dict stored as JSON; returns the key dict."""
+    with connect() as conn:
+        conn.execute(
+            "INSERT INTO agent_card_keys "
+            "(kid, tenant_id, agent_id, alg, public_key_jwk, status, "
+            " valid_from, valid_until, created_at) "
+            "VALUES (?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?)",
+            (kid, tenant_id, agent_id, alg, json.dumps(public_key_jwk),
+             valid_from, valid_until, _now_iso()),
+        )
+        conn.commit()
+    return get_agent_card_key(kid)
+
+
+def get_agent_card_key(kid):
+    """Return the trust-store key dict (public_key_jwk parsed), or None."""
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT kid, tenant_id, agent_id, alg, public_key_jwk, status, "
+            "valid_from, valid_until, created_at "
+            "FROM agent_card_keys WHERE kid = ?",
+            (kid,),
+        ).fetchone()
+    if row is None:
+        return None
+    key = dict(row)
+    key["public_key_jwk"] = json.loads(key["public_key_jwk"])
+    return key
+
+
+def revoke_agent_card_key(kid):
+    """Set a key REVOKED; returns True when a row moved."""
+    with connect() as conn:
+        cur = conn.execute(
+            "UPDATE agent_card_keys SET status = 'REVOKED' WHERE kid = ?",
+            (kid,),
+        )
+        conn.commit()
+        return cur.rowcount > 0
+
+
+def list_agent_card_keys(tenant_id, agent_id):
+    """Keys for one agent."""
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT kid, tenant_id, agent_id, alg, public_key_jwk, status, "
+            "valid_from, valid_until, created_at "
+            "FROM agent_card_keys WHERE tenant_id = ? AND agent_id = ?",
+            (tenant_id, agent_id),
+        ).fetchall()
+    out = []
+    for row in rows:
+        key = dict(row)
+        key["public_key_jwk"] = json.loads(key["public_key_jwk"])
+        out.append(key)
+    return out
+
+
+def insert_agent_card(agent_id, tenant_id, card_json, signature,
+                      verification_state, reason=None):
+    """Upsert a card by agent_id; card_json is a dict stored as JSON.
+    verified_at is now when VERIFIED, else None. Returns the card dict."""
+    now = _now_iso()
+    verified_at = now if verification_state == "VERIFIED" else None
+    with connect() as conn:
+        conn.execute(
+            "INSERT INTO agent_cards "
+            "(agent_id, tenant_id, card_json, signature, verification_state, "
+            " reason, verified_at, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(agent_id) DO UPDATE SET "
+            "tenant_id = excluded.tenant_id, "
+            "card_json = excluded.card_json, "
+            "signature = excluded.signature, "
+            "verification_state = excluded.verification_state, "
+            "reason = excluded.reason, "
+            "verified_at = excluded.verified_at, "
+            "updated_at = excluded.updated_at",
+            (agent_id, tenant_id, json.dumps(card_json), signature,
+             verification_state, reason, verified_at, now, now),
+        )
+        conn.commit()
+    return get_agent_card(agent_id)
+
+
+def get_agent_card(agent_id):
+    """Return the card dict (card_json parsed back to a dict), or None."""
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT agent_id, tenant_id, card_json, signature, "
+            "verification_state, reason, verified_at, created_at, updated_at "
+            "FROM agent_cards WHERE agent_id = ?",
+            (agent_id,),
+        ).fetchone()
+    if row is None:
+        return None
+    card = dict(row)
+    card["card_json"] = json.loads(card["card_json"])
+    card["card"] = card["card_json"]
+    return card
+
+
+def set_agent_card_state(agent_id, verification_state, reason=None):
+    """Update state + reason + updated_at; returns True when a row moved."""
+    now = _now_iso()
+    with connect() as conn:
+        cur = conn.execute(
+            "UPDATE agent_cards SET verification_state = ?, reason = ?, "
+            "updated_at = ? WHERE agent_id = ?",
+            (verification_state, reason, now, agent_id),
+        )
+        conn.commit()
+        return cur.rowcount > 0

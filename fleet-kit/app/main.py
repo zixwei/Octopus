@@ -15,6 +15,36 @@ Endpoints (all except /health require X-API-Key; /ops/* take the operator key):
        recipient confirms delivery (formal T01 acceptance; idempotent)
   GET  /tasks/{id}/messages list messages for a task (each carries its receipt, if any)
   GET  /tasks/{id}/correlation T09: messages/receipts/status vs. audit entries
+  GET  /budgets/{tenant_id}    T10: usage / limit / remaining (USD cents)
+  PUT  /budgets/{tenant_id}/limit
+       T10: set the tenant's budget LIMIT (tenant admin or operator)
+  GET  /budgets/{tenant_id}/events
+       T10: cost and pause records
+  POST /tasks/{task_id}/artifacts
+       T14: create an artifact (content-type / task_id / total size fixed)
+  POST /tasks/{task_id}/artifacts/{artifact_id}/chunks
+       T14: upload one chunk (index from 0 sequential, sha256 + size +
+       lastChunk; bytes as base64 "data")
+  POST /tasks/{task_id}/artifacts/{artifact_id}/complete
+       T14: finalize (COMPLETED only after final chunk + integrity pass)
+  POST /a2a/push/{task_id}
+       T11: accept an A2A TaskPushNotificationConfig push (auth is the
+       per-task config's Authorization scheme, 202 accepted; no JWS)
+  POST /webhooks/platform
+       T12: platform webhook, body is a JWS compact string (alg allowlist
+       exactly [ES256, EdDSA], kid required, ±300s window, event id in
+       X-Fleet-Event-Id covered by signature; first 202, replay 200)
+  POST /agents/{id}/card
+       T13: submit an agent card (detached JWS RFC 7797 over canonical
+       JSON; VERIFIED / UNVERIFIED / INVALID; only VERIFIED -> Active)
+  GET  /agents/{id}/card/verification
+       T13: read the card's verification state
+  POST /tasks/{task_id}/approvals
+       T15: sandbox approval — policy decision for one operation
+       (fs only /workspace/<task_id>, network deny-by-default,
+       env never visible, subprocess only allowlisted, resource
+       limits owner-set; every denial audited; no runner is not
+       a safety pass, default is deny)
   GET  /audit               append-only audit log (hash-chained)
   GET  /audit/verify        tenant admin: is the whole audit chain intact ({"ok"} only)
   GET  /ops/audit/verify    operator: full / incremental verification with checkpoint
@@ -23,10 +53,15 @@ Endpoints (all except /health require X-API-Key; /ops/* take the operator key):
 
 Run:  uvicorn app.main:app --host 127.0.0.1 --port 8000
 """
+import json
 import logging
+import time
+import uuid
+from datetime import datetime, timezone
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exception_handlers import http_exception_handler
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -42,6 +77,12 @@ from app.identity import (
     require_task_auth,
     require_tenant_auth,
 )
+from app import a2a_push
+from app import agent_card
+from app import artifacts as artifact_service
+from app import sandbox as sandbox_service
+from app import budgets as budget_service
+from app import jws as jws_lib
 from app import observability as audit
 from app.observability.denials import DenialLimiter
 from app import registry
@@ -215,6 +256,13 @@ def list_agents(auth=Depends(require_api_key)):
 
 @app.post("/agents/{agent_id}/approve")
 def approve_agent(agent_id: str, auth=Depends(require_tenant_auth)):
+    # T13: only a VERIFIED card allows Pending -> Active. No card at all
+    # keeps the old behaviour (backward compatible). A card that exists
+    # but is not VERIFIED blocks approval with 403, before any state change.
+    existing_card = db.get_agent_card(agent_id)
+    if existing_card is not None and \
+            existing_card.get("verification_state") != "VERIFIED":
+        raise HTTPException(status_code=403, detail="card_not_verified")
     try:
         agent = registry.approve_agent(auth["tenant_id"], agent_id)
     except ValueError as e:
@@ -233,9 +281,90 @@ def suspend_agent(agent_id: str, auth=Depends(require_tenant_auth)):
     return agent
 
 
+@app.post("/agents/{agent_id}/card")
+def submit_agent_card(agent_id: str, body: dict, auth=Depends(require_api_key)):
+    """T13: submit an agent card (detached JWS RFC 7797 over canonical JSON).
+
+    The card body carries the card fields plus an optional "signature"
+    (the detached JWS compact string). The card WITHOUT the signature
+    field is the canonical-JSON input. Unsigned -> UNVERIFIED (never
+    auto-trusted); bad signature / unknown / revoked / expired kid /
+    identity mismatch -> INVALID; all checks pass -> VERIFIED."""
+    tenant_id = auth["tenant_id"]
+    # 1. Agent must exist and belong to the auth tenant -> else 404.
+    if db.get_agent(agent_id, tenant_id=tenant_id) is None:
+        raise HTTPException(status_code=404, detail="agent not found")
+    # 2. Path agent_id must equal body agent_id -> 400; body tenant_id
+    # must equal the auth tenant -> 404 (cross-tenant never 403).
+    if body.get("agent_id") != agent_id:
+        raise HTTPException(status_code=400, detail="agent_id mismatch")
+    if body.get("tenant_id") != tenant_id:
+        raise HTTPException(status_code=404, detail="agent not found")
+    # 3. Strip "signature" to get the card dict; compute canonical JSON.
+    signature = body.get("signature")
+    card = {k: v for k, v in body.items() if k != "signature"}
+    # 4. Verify against the trust store.
+    state, reason = agent_card.verify_card(
+        card, signature, get_key=db.get_agent_card_key
+    )
+    # 5. Upsert the card with that state (verified_at = now when VERIFIED).
+    db.insert_agent_card(agent_id, tenant_id, card, signature, state, reason=reason)
+    # 6. Audit EVERY submission (every state determination is a transition).
+    kid = None
+    if signature:
+        try:
+            header, _p, _s = jws_lib.parse_compact(signature, allow_empty_payload=True)
+            kid = header.get("kid")
+        except ValueError:
+            kid = None
+    audit.record(
+        tenant_id,
+        "agent_card.verified",
+        agent_id,
+        {
+            "tenant_id": tenant_id,
+            "agent_id": agent_id,
+            "verification_state": state,
+            "reason": reason,
+            "kid": kid,
+            "principal": audit.principal(auth),
+        },
+    )
+    # 7. Return the stored card.
+    return {
+        "agent_id": agent_id,
+        "tenant_id": tenant_id,
+        "card": card,
+        "verification_state": state,
+        "reason": reason,
+    }
+
+
+@app.get("/agents/{agent_id}/card/verification")
+def get_agent_card_verification(agent_id: str, auth=Depends(require_api_key)):
+    """T13: read the card's verification state."""
+    tenant_id = auth["tenant_id"]
+    if db.get_agent(agent_id, tenant_id=tenant_id) is None:
+        raise HTTPException(status_code=404, detail="agent not found")
+    stored = db.get_agent_card(agent_id)
+    if stored is None:
+        raise HTTPException(status_code=404, detail="no card submitted")
+    return {
+        "agent_id": agent_id,
+        "tenant_id": tenant_id,
+        "verification_state": stored.get("verification_state"),
+        "reason": stored.get("reason"),
+        "card": stored.get("card") or stored.get("card_json") or {},
+    }
+
+
 class TaskIn(BaseModel):
     agent_id: str = Field(min_length=1)
     title: str = Field(min_length=1)
+    # T10: task class fixed at creation (REQUIRED / NON_ESSENTIAL). Default
+    # REQUIRED so task bodies written before T10 keep working unchanged.
+    task_class: str = "REQUIRED"
+    work_kind: str | None = None
 
 
 @app.post("/tasks")
@@ -263,10 +392,30 @@ def create_task(body: TaskIn, auth=Depends(require_task_auth)):
                 status_code=403,
                 detail=f"agent '{auth.get('agent_id')}' not permitted to create task for agent '{body.agent_id}'",
             )
+    # T10: over-budget refusal happens BEFORE any side effect (no task, no
+    # message, no metering). The task id is generated here so the pause event
+    # and the task (when created) share it; the 403 response header echoes
+    # the trace id so callers can correlate the pause event.
+    if body.task_class not in budget_service.TASK_CLASSES:
+        raise HTTPException(status_code=400, detail="invalid task_class")
+    task_id = str(uuid.uuid4())
+    trace_id = budget_service.new_trace_id()
+    try:
+        budget_service.check_allowed_or_raise(
+            tenant_id, body.task_class, work_kind=body.work_kind,
+            task_id=task_id, trace_id=trace_id,
+        )
+    except budget_service.BudgetExceeded:
+        raise HTTPException(
+            status_code=403, detail="budget_exceeded",
+            headers={"X-Trace-Id": trace_id},
+        )
     try:
         task = orchestration.create_task(
             tenant_id, body.agent_id, body.title,
             created_by_agent_id=auth.get("agent_id"),
+            task_class=body.task_class,
+            task_id=task_id,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -303,6 +452,52 @@ def _get_task_for_tenant(task_id: str, tenant_id: str) -> dict:
 @app.get("/tasks/{task_id}")
 def get_task(task_id: str, auth=Depends(require_api_key)):
     return _get_task_for_tenant(task_id, auth["tenant_id"])
+
+
+@app.post("/tasks/{task_id}/approvals")
+def request_sandbox_approval(task_id: str, body: dict = Body(default_factory=dict),
+                             auth=Depends(require_api_key)):
+    """T15: sandbox approval — policy decision for one operation.
+
+    This is a POLICY-DECISION endpoint only: it evaluates the requested
+    operation against the sandbox boundaries and returns whether it is
+    allowed. It never runs the operation, and there is no sandbox runner
+    here. No runner is NOT a safety pass: the default is deny."""
+    task = _get_task_for_tenant(task_id, auth["tenant_id"])
+    operation = body.get("operation") if isinstance(body, dict) else None
+    if not isinstance(operation, dict) or not operation.get("kind"):
+        raise HTTPException(status_code=400, detail="missing operation")
+    try:
+        decision = sandbox_service.decide(
+            task_id,
+            operation,
+            limits=body.get("limits") or {},
+            tool_allowlist=body.get("tool_allowlist") or [],
+            network_allowlist=body.get("network_allowlist") or [],
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not decision["allowed"]:
+        # Audit EVERY denial, with the operation and the boundary.
+        # Allowed operations are NOT audited. Never echo a credential
+        # name: strip "name" for read_env.
+        audit_operation = dict(operation)
+        if operation.get("kind") == "read_env":
+            audit_operation.pop("name", None)
+        audit.record(
+            auth["tenant_id"],
+            "sandbox.denied",
+            task_id,
+            {
+                "task_id": task_id,
+                "tenant_id": auth["tenant_id"],
+                "operation": audit_operation,
+                "boundary": decision["boundary"],
+                "reason": decision["reason"],
+                "principal": audit.principal(auth),
+            },
+        )
+    return decision
 
 
 class StatusIn(BaseModel):
@@ -527,6 +722,408 @@ def task_correlation(task_id: str, auth=Depends(require_api_key)):
     trace back to this tenant's audit entries? See observability.correlate_task."""
     _get_task_for_tenant(task_id, auth["tenant_id"])
     return audit.correlate_task(auth["tenant_id"], task_id)
+
+
+# --- T10 budgets ---
+
+
+class BudgetLimitBody(BaseModel):
+    limit_cents: int = Field(ge=0)
+
+
+def _budget_tenant_or_404(tenant_id: str, auth: dict):
+    """Cross-tenant id returns 404, never 403 (no existence leak). Operator
+    resolves the tenant from the path, never from auth["tenant_id"]."""
+    if auth.get("auth_kind") == "operator":
+        return tenant_id
+    if auth.get("tenant_id") != tenant_id:
+        raise HTTPException(status_code=404, detail="not_found")
+    return tenant_id
+
+
+def require_budget_admin(
+    tenant_id: str, auth=Depends(require_task_auth),
+):
+    """PUT /budgets/{id}/limit: tenant admin (this tenant's key) or operator.
+    Agent keys cannot set limits. require_task_auth accepts tenant, agent
+    and operator keys, so agent keys are rejected here with 403."""
+    if auth.get("auth_kind") == "operator":
+        return auth
+    if auth.get("auth_kind") == "agent":
+        raise HTTPException(status_code=403, detail="tenant admin credential required")
+    if auth.get("tenant_id") != tenant_id:
+        raise HTTPException(status_code=404, detail="not_found")
+    return auth
+
+
+@app.get("/budgets/{tenant_id}")
+def get_budget(tenant_id: str, auth=Depends(require_api_key)):
+    _budget_tenant_or_404(tenant_id, auth)
+    return budget_service.get_budget_summary(tenant_id)
+
+
+@app.put("/budgets/{tenant_id}/limit")
+def put_budget_limit(tenant_id: str, body: BudgetLimitBody,
+                     auth=Depends(require_budget_admin)):
+    try:
+        saved = budget_service.set_limit(tenant_id, body.limit_cents)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    audit.record(tenant_id, "budget.limit.set", tenant_id,
+                 {"tenant_id": tenant_id, "trace_id": budget_service.new_trace_id(),
+                  "principal": audit.principal(auth), "limit_cents": saved["limit_cents"]})
+    return {"tenant_id": tenant_id, "limit_cents": saved["limit_cents"],
+            "usage_cents": db.get_usage_cents(tenant_id)}
+
+
+@app.get("/budgets/{tenant_id}/events")
+def list_budget_events(tenant_id: str, auth=Depends(require_api_key)):
+    _budget_tenant_or_404(tenant_id, auth)
+    summary = budget_service.get_budget_summary(tenant_id)
+    return {"tenant_id": tenant_id, "usage_cents": summary["usage_cents"],
+            "limit_cents": summary["limit_cents"],
+            "events": db.list_budget_events(tenant_id)}
+
+
+# --- T14 artifacts ---
+
+
+class CreateArtifactRequest(BaseModel):
+    content_type: str = Field(min_length=1)
+    total_size: int = Field(ge=0)
+
+
+class UploadChunkRequest(BaseModel):
+    index: int = Field(ge=0)
+    sha256: str = Field(min_length=1)
+    size: int = Field(ge=0)
+    lastChunk: bool = False
+    content_type: str = Field(min_length=1)
+    # Chunk bytes, base64-encoded (JSON transport; see app/artifacts.py).
+    data: str = Field(min_length=1)
+
+
+@app.post("/tasks/{task_id}/artifacts", status_code=201)
+def create_task_artifact(task_id: str, body: CreateArtifactRequest,
+                         auth=Depends(require_api_key)):
+    """Create an artifact: content-type / task_id / total size are bound here
+    and cannot change afterwards."""
+    task = _get_task_for_tenant(task_id, auth["tenant_id"])
+    tenant_id = task["tenant_id"]
+    artifact = artifact_service.create_artifact(
+        task, body.content_type, body.total_size, task.get("trace_id"))
+    audit.record(tenant_id, "artifact.create", artifact["artifact_id"], {
+        "task_id": task_id, "tenant_id": tenant_id, "trace_id": task.get("trace_id"),
+        "principal": audit.principal(auth),
+        "content_type": body.content_type, "total_size": body.total_size,
+    })
+    return artifact
+
+
+@app.post("/tasks/{task_id}/artifacts/{artifact_id}/chunks")
+def upload_task_artifact_chunk(task_id: str, artifact_id: str,
+                               body: UploadChunkRequest,
+                               auth=Depends(require_api_key)):
+    """Upload one chunk. data is the chunk bytes as base64; index runs from 0
+    strictly sequential; each chunk carries its real sha256 hex, size,
+    lastChunk and content-type."""
+    task = _get_task_for_tenant(task_id, auth["tenant_id"])
+    tenant_id = task["tenant_id"]
+    try:
+        artifact = artifact_service.upload_chunk(
+            task, artifact_id, body.index, body.sha256, body.size,
+            body.lastChunk, body.content_type, body.data)
+    except artifact_service.ArtifactNotFound:
+        raise HTTPException(status_code=404, detail="artifact not found")
+    except artifact_service.ArtifactTerminal:
+        raise HTTPException(status_code=409, detail="artifact is in terminal state")
+    except ValueError as exc:
+        # On integrity/sequence failure the service already moved the
+        # artifact to its terminal state; record the failure event.
+        current = db.get_artifact(artifact_id)
+        status = current["status"] if current else "UPLOADING"
+        audit.record(tenant_id, "artifact.failed", artifact_id, {
+            "task_id": task_id, "tenant_id": tenant_id,
+            "trace_id": task.get("trace_id"),
+            "principal": audit.principal(auth),
+            "artifact_status": status, "reason": str(exc),
+        })
+        raise HTTPException(status_code=400, detail=str(exc))
+    audit.record(tenant_id, "artifact.chunk.upload", artifact_id, {
+        "task_id": task_id, "tenant_id": tenant_id,
+        "trace_id": task.get("trace_id"),
+        "principal": audit.principal(auth),
+        "index": body.index, "size": body.size, "lastChunk": body.lastChunk,
+    })
+    return artifact
+
+
+@app.post("/tasks/{task_id}/artifacts/{artifact_id}/complete")
+def complete_task_artifact(task_id: str, artifact_id: str,
+                           auth=Depends(require_api_key)):
+    """Finalize an artifact: COMPLETED only when the final chunk
+    (lastChunk=true) has arrived and the integrity pass succeeds; otherwise
+    TRANSFER_FAILED / VALIDATION_FAILED. The task's status is unaffected."""
+    task = _get_task_for_tenant(task_id, auth["tenant_id"])
+    tenant_id = task["tenant_id"]
+    try:
+        artifact = artifact_service.complete_artifact(task, artifact_id)
+    except artifact_service.ArtifactNotFound:
+        raise HTTPException(status_code=404, detail="artifact not found")
+    except artifact_service.ArtifactTerminal:
+        raise HTTPException(status_code=409, detail="artifact is in terminal state")
+    except ValueError as exc:
+        current = db.get_artifact(artifact_id)
+        status = current["status"] if current else "UPLOADING"
+        # Missing lastChunk leaves the status UPLOADING: record the failed
+        # attempt, do not move the terminal state.
+        audit.record(tenant_id, "artifact.failed", artifact_id, {
+            "task_id": task_id, "tenant_id": tenant_id,
+            "trace_id": task.get("trace_id"),
+            "principal": audit.principal(auth),
+            "artifact_status": status, "reason": str(exc),
+        })
+        raise HTTPException(status_code=400, detail=str(exc))
+    audit.record(tenant_id, "artifact.complete", artifact_id, {
+        "task_id": task_id, "tenant_id": tenant_id,
+        "trace_id": task.get("trace_id"),
+        "principal": audit.principal(auth),
+        "artifact_status": artifact["status"],
+        "total_size": artifact["total_size"],
+    })
+    return artifact
+
+
+@app.post("/a2a/push/{task_id}", status_code=202)
+def a2a_push_notification(
+    task_id: str,
+    request: Request,
+    body: dict | None = Body(default=None),
+):
+    """Accept an A2A v1.0.1 TaskPushNotificationConfig push.
+
+    Order (frozen spec):
+    1. task missing -> 404, no side effects.
+    2. no push config registered -> 400, no side effects; audited manually
+       (the global denial handler only auto-audits 401/403/404/409/429).
+    3. config tenant_id != task tenant_id -> 404, no side effects.
+    4. Authorization header != config scheme/credential -> 401, no side effects.
+    5. all pass -> 202 {"accepted": True}, audited as accepted.
+    No X-API-Key dependency, no JWS check (a valid native A2A push must
+    NOT be rejected for lacking JWS). The body is accepted and ignored.
+    """
+    task = db.get_task(task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="task not found")
+    tenant_id = task["tenant_id"]
+    trace_id = task.get("trace_id")
+    push_config = db.get_push_config(task_id)
+    if push_config is None:
+        audit.record(
+            tenant_id,
+            "a2a.push.rejected",
+            task_id,
+            {
+                "task_id": task_id,
+                "tenant_id": tenant_id,
+                "trace_id": trace_id,
+                "principal": "a2a-push:unregistered",
+                "reason": "unregistered_push_config",
+            },
+        )
+        raise HTTPException(
+            status_code=400, detail="no push config registered for task"
+        )
+    if push_config["tenant_id"] != tenant_id:
+        raise HTTPException(status_code=404, detail="task not found")
+    authorization = request.headers.get("Authorization")
+    accepted, status_code, reason = a2a_push.decide_push(authorization, push_config)
+    if not accepted:
+        raise HTTPException(status_code=status_code, detail=reason)
+    audit.record(
+        tenant_id,
+        "a2a.push.accepted",
+        task_id,
+        {
+            "task_id": task_id,
+            "tenant_id": tenant_id,
+            "trace_id": trace_id,
+            "principal": f"a2a-push:{push_config['auth_scheme']}",
+            "push_config_url": push_config["url"],
+        },
+    )
+    return {"accepted": True}
+
+
+ALLOWED_JWS_ALGS = ["ES256", "EdDSA"]
+JWS_TIME_WINDOW_SECONDS = 300
+
+
+def _parse_iso_ts(value):
+    """Parse an ISO timestamp; a trailing Z becomes +00:00; None on failure."""
+    if not value:
+        return None
+    try:
+        text = str(value).strip()
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        dt = datetime.fromisoformat(text)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt
+    except ValueError:
+        return None
+
+
+@app.post("/webhooks/platform")
+async def webhook_platform(request: Request):
+    """Receive a platform webhook: the body is a JWS compact string.
+
+    Checks in order (frozen spec):
+      1. JWS compact parse -> 401
+      2. alg allowlist exactly ["ES256", "EdDSA"] -> 401
+      3. kid required -> 401
+      4. kid lookup: unknown / REVOKED / outside valid_from~valid_until -> 401
+      5. header alg must equal the key's registered alg -> 401
+      6. signature verify -> 401
+      7. payload JSON: event_id/task_id/tenant_id/iat present, and payload
+         event_id == X-Fleet-Event-Id header -> else 401
+      8. |now - iat| <= 300s -> 401
+      9. task exists and belongs to payload tenant_id -> else 404 (no
+         existence leak, never 403)
+     10. already delivered -> 200 {"duplicate": true}
+     11. first delivery -> record delivered_events, 202 {"duplicate": false}
+
+    Every attempt is audited as "webhook.attempt" with the event id and
+    outcome. No X-API-Key dependency: webhook auth is the JWS itself.
+    """
+    raw_body = await request.body()
+    event_id_header = request.headers.get("X-Fleet-Event-Id")
+
+    # Audit context, filled in as parsing proceeds; the audit lands before
+    # any raise/return, so even rejected attempts are recorded.
+    kid = None
+    payload_event_id = None
+    payload_task_id = None
+    payload_tenant_id = None
+    task_row = None
+
+    def _audit(outcome, reason):
+        event_id = event_id_header or payload_event_id
+        tenant_for_audit = payload_tenant_id
+        if tenant_for_audit is None and task_row is not None:
+            tenant_for_audit = task_row.get("tenant_id")
+        if tenant_for_audit is None:
+            tenant_for_audit = "unknown"
+        target = payload_task_id or event_id
+        audit.record(
+            tenant_for_audit,
+            "webhook.attempt",
+            target,
+            {
+                "task_id": payload_task_id,
+                "tenant_id": payload_tenant_id,
+                "trace_id": task_row.get("trace_id") if task_row else None,
+                "event_id": event_id,
+                "outcome": outcome,
+                "reason": reason,
+                "principal": f"webhook:{kid}" if kid else "webhook:unknown",
+            },
+        )
+
+    def _deny(status_code, reason):
+        _audit("rejected", reason)
+        raise HTTPException(status_code=status_code, detail=reason)
+
+    # 1. Parse the JWS compact form.
+    try:
+        jws_text = raw_body.decode("utf-8")
+        header, payload_bytes, _signature = jws_lib.parse_compact(jws_text)
+    except (ValueError, UnicodeDecodeError):
+        _deny(401, "malformed_jws")
+
+    # 2. Alg allowlist (covers none / HS256 / RS256 / missing).
+    alg = header.get("alg")
+    if alg not in ALLOWED_JWS_ALGS:
+        _deny(401, "disallowed_alg")
+
+    # 3. kid required.
+    kid = header.get("kid")
+    if not kid:
+        _deny(401, "missing_kid")
+
+    # 4. Trust store: unknown / revoked (immediate, no grace) / out of window.
+    key_row = db.get_webhook_key(kid)
+    if key_row is None:
+        _deny(401, "unknown_kid")
+    if key_row.get("status") == "REVOKED":
+        _deny(401, "revoked_kid")
+    now_dt = datetime.now(timezone.utc)
+    valid_from = _parse_iso_ts(key_row.get("valid_from"))
+    valid_until = _parse_iso_ts(key_row.get("valid_until"))
+    if (valid_from is not None and now_dt < valid_from) or (
+        valid_until is not None and now_dt > valid_until
+    ):
+        _deny(401, "key_not_valid")
+
+    # 5. The header alg must be the alg the key was registered for
+    # (no algorithm confusion: an ES256 header never verifies with an EdDSA key).
+    if alg != key_row.get("alg"):
+        _deny(401, "alg_mismatch")
+
+    # 6. Signature verify (covers tampered body N2 and tampered signature N3).
+    try:
+        public_key = jws_lib.public_key_from_jwk(key_row["public_key_jwk"])
+        _header, payload_bytes = jws_lib.verify_compact(
+            jws_text, public_key, ALLOWED_JWS_ALGS
+        )
+    except ValueError:
+        _deny(401, "bad_signature")
+
+    # 7. Payload JSON + required fields + event id covered by the signature.
+    try:
+        payload = json.loads(payload_bytes.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        _deny(401, "malformed_jws")
+    if not isinstance(payload, dict):
+        _deny(401, "malformed_jws")
+    payload_event_id = payload.get("event_id")
+    payload_task_id = payload.get("task_id")
+    payload_tenant_id = payload.get("tenant_id")
+    iat = payload.get("iat")
+    if not payload_event_id or not payload_task_id or not payload_tenant_id or iat is None:
+        _deny(401, "malformed_jws")
+    if payload_event_id != event_id_header:
+        _deny(401, "event_id_mismatch")
+
+    # 8. Time window |now - iat| <= 300s.
+    try:
+        iat_int = int(iat)
+    except (TypeError, ValueError):
+        _deny(401, "expired")
+    if abs(time.time() - iat_int) > JWS_TIME_WINDOW_SECONDS:
+        _deny(401, "expired")
+
+    # 9. Task must exist and belong to the payload tenant (else 404, no leak).
+    task_row = db.get_task(payload_task_id)
+    if task_row is None or task_row.get("tenant_id") != payload_tenant_id:
+        _deny(404, "unregistered_task")
+
+    # 10. Replay: already delivered -> 200 {"duplicate": true}, no second effect.
+    if db.get_delivered_event(payload_event_id) is not None:
+        _audit("duplicate", None)
+        return JSONResponse(status_code=200, content={"duplicate": True})
+
+    # 11. First delivery: record, then 202 {"duplicate": false}.
+    #     A concurrent INSERT OR IGNORE returning False is a replay.
+    inserted = db.insert_delivered_event(
+        payload_event_id, payload_task_id, payload_tenant_id
+    )
+    if not inserted:
+        _audit("duplicate", None)
+        return JSONResponse(status_code=200, content={"duplicate": True})
+    _audit("accepted", None)
+    return JSONResponse(status_code=202, content={"duplicate": False})
 
 
 AUDIT_PAGE_MAX = 1000

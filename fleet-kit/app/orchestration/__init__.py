@@ -36,20 +36,24 @@ class TransitionConflict(ValueError):
 
 
 def create_task(
-    tenant_id: str, agent_id: str, title: str, created_by_agent_id: str | None = None
+    tenant_id: str, agent_id: str, title: str, created_by_agent_id: str | None = None,
+    task_class: str = "REQUIRED", task_id: str | None = None,
 ) -> dict:
     agent = db.get_agent(agent_id, tenant_id=tenant_id)
     if not agent:
         raise ValueError(f"agent {agent_id} not found")
     if agent["status"] != "Active":
         raise ValueError(f"agent {agent_id} is {agent['status']}, not Active")
-    task_id = str(uuid.uuid4())
+    if task_id is None:
+        task_id = str(uuid.uuid4())
     now = now_iso()
     db.insert_task(
         task_id, tenant_id, agent_id, title, "submitted", now, now,
         created_by_agent_id=created_by_agent_id,
         # T09: one trace per task; messages on the task default to it.
         trace_id=str(uuid.uuid4()),
+        # T10: task class fixed at creation; never changed afterwards.
+        task_class=task_class,
     )
     return get_task(task_id)
 
