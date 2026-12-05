@@ -23,6 +23,21 @@ CREATE TABLE IF NOT EXISTS agents (
     created_at TEXT NOT NULL,
     last_seen_at TEXT
 );
+CREATE TABLE IF NOT EXISTS connectors (
+    connector_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL DEFAULT 'default',
+    vendor TEXT NOT NULL,
+    api_type TEXT NOT NULL,
+    protocol_version TEXT NOT NULL,
+    sdk_version TEXT NOT NULL,
+    connector_version TEXT NOT NULL,
+    auth_method TEXT NOT NULL,
+    endpoint TEXT NOT NULL,
+    test_evidence TEXT NOT NULL DEFAULT '',
+    known_limits TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'registered',
+    created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS tasks (
     task_id TEXT PRIMARY KEY,
     tenant_id TEXT NOT NULL,
@@ -320,6 +335,43 @@ def set_agent_status(agent_id, status, tenant_id=None):
                 "UPDATE agents SET status = ? WHERE agent_id = ? AND tenant_id = ?",
                 (status, agent_id, tenant_id),
             )
+        conn.commit()
+        return cur.rowcount > 0
+
+
+def insert_connector(connector_id, tenant_id, vendor, api_type, protocol_version, sdk_version, connector_version, auth_method, endpoint, test_evidence, known_limits, status, created_at):
+    with connect() as conn:
+        conn.execute(
+            "INSERT INTO connectors (connector_id, tenant_id, vendor, api_type, protocol_version, sdk_version, connector_version, auth_method, endpoint, test_evidence, known_limits, status, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (connector_id, tenant_id, vendor, api_type, protocol_version, sdk_version, connector_version, auth_method, endpoint, test_evidence, known_limits, status, created_at),
+        )
+        conn.commit()
+
+
+def get_connector(connector_id, tenant_id=None):
+    with connect() as conn:
+        if tenant_id is None:
+            row = conn.execute("SELECT * FROM connectors WHERE connector_id = ?", (connector_id,)).fetchone()
+        else:
+            row = conn.execute("SELECT * FROM connectors WHERE connector_id = ? AND tenant_id = ?", (connector_id, tenant_id)).fetchone()
+    return dict(row) if row else None
+
+
+def list_connectors(tenant_id=None):
+    with connect() as conn:
+        if tenant_id is None:
+            rows = conn.execute("SELECT * FROM connectors ORDER BY created_at").fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM connectors WHERE tenant_id = ? ORDER BY created_at", (tenant_id,)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def set_connector_status(connector_id, status, tenant_id=None):
+    with connect() as conn:
+        if tenant_id is None:
+            cur = conn.execute("UPDATE connectors SET status = ? WHERE connector_id = ?", (status, connector_id))
+        else:
+            cur = conn.execute("UPDATE connectors SET status = ? WHERE connector_id = ? AND tenant_id = ?", (status, connector_id, tenant_id))
         conn.commit()
         return cur.rowcount > 0
 

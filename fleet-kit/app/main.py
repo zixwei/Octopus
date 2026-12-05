@@ -86,6 +86,7 @@ from app import jws as jws_lib
 from app import observability as audit
 from app.observability.denials import DenialLimiter
 from app import registry
+from app import connectors
 from app.messaging.bus import bus
 from app import orchestration
 from app import storage as db
@@ -279,6 +280,66 @@ def suspend_agent(agent_id: str, auth=Depends(require_tenant_auth)):
         raise HTTPException(status_code=404, detail=str(e))
     audit.record(auth["tenant_id"], "agent.suspend", agent_id, {"principal": audit.principal(auth)})
     return agent
+
+
+class ConnectorIn(BaseModel):
+    connector_id: str = Field(min_length=1)
+    vendor: str = Field(min_length=1)
+    api_type: str = Field(min_length=1)
+    protocol_version: str = Field(min_length=1)
+    sdk_version: str = Field(min_length=1)
+    connector_version: str = Field(min_length=1)
+    auth_method: str = Field(min_length=1)
+    endpoint: str = Field(min_length=1)
+    test_evidence: str = ""
+    known_limits: str = ""
+
+
+@app.post("/connectors")
+def create_connector(body: ConnectorIn, auth=Depends(require_tenant_auth)):
+    try:
+        connector = connectors.register_connector(auth["tenant_id"], body.connector_id, body.vendor, body.api_type, body.protocol_version, body.sdk_version, body.connector_version, body.auth_method, body.endpoint, body.test_evidence, body.known_limits)
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    audit.record(auth["tenant_id"], "connector.register", body.connector_id, {"vendor": body.vendor, "principal": audit.principal(auth)})
+    return connector
+
+
+@app.get("/connectors")
+def list_connectors(auth=Depends(require_api_key)):
+    return connectors.list_connectors(tenant_id=auth["tenant_id"])
+
+
+@app.get("/connectors/{connector_id}")
+def get_connector(connector_id: str, auth=Depends(require_api_key)):
+    connector = connectors.get_connector(connector_id, tenant_id=auth["tenant_id"])
+    if not connector:
+        raise HTTPException(status_code=404, detail=f"connector {connector_id} not found")
+    return connector
+
+
+@app.post("/connectors/{connector_id}/enable")
+def enable_connector(connector_id: str, auth=Depends(require_tenant_auth)):
+    try:
+        connector = connectors.enable_connector(auth["tenant_id"], connector_id)
+    except ValueError as e:
+        if "not found" in str(e):
+            raise HTTPException(status_code=404, detail=str(e))
+        raise HTTPException(status_code=400, detail=str(e))
+    audit.record(auth["tenant_id"], "connector.enable", connector_id, {"principal": audit.principal(auth)})
+    return connector
+
+
+@app.post("/connectors/{connector_id}/disable")
+def disable_connector(connector_id: str, auth=Depends(require_tenant_auth)):
+    try:
+        connector = connectors.disable_connector(auth["tenant_id"], connector_id)
+    except ValueError as e:
+        if "not found" in str(e):
+            raise HTTPException(status_code=404, detail=str(e))
+        raise HTTPException(status_code=400, detail=str(e))
+    audit.record(auth["tenant_id"], "connector.disable", connector_id, {"principal": audit.principal(auth)})
+    return connector
 
 
 @app.post("/agents/{agent_id}/heartbeat")
