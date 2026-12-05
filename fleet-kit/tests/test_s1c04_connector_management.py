@@ -101,7 +101,7 @@ def test_register_and_get(client):
     assert data["endpoint"] == "https://api.acme.example/v1"
     assert data["test_evidence"] == "smoke test passed"
     assert data["known_limits"] == "rate limit 100/min"
-    assert data["status"] == "registered"
+    assert data["status"] == "Pending"
     assert data["created_at"]
 
     resp = client.get("/connectors/conn-1", headers=_tenant_headers())
@@ -130,26 +130,26 @@ def test_enable_disable_cycle(client):
 
     resp = client.post("/connectors/conn-1/enable", headers=_tenant_headers())
     assert resp.status_code == 200, resp.text
-    assert resp.json()["status"] == "enabled"
+    assert resp.json()["status"] == "Active"
 
     resp = client.post("/connectors/conn-1/disable", headers=_tenant_headers())
     assert resp.status_code == 200, resp.text
-    assert resp.json()["status"] == "disabled"
+    assert resp.json()["status"] == "Disabled"
 
     resp = client.post("/connectors/conn-1/enable", headers=_tenant_headers())
     assert resp.status_code == 200, resp.text
-    assert resp.json()["status"] == "enabled"
+    assert resp.json()["status"] == "Active"
 
     resp = client.get("/connectors/conn-1", headers=_tenant_headers())
     assert resp.status_code == 200, resp.text
-    assert resp.json()["status"] == "enabled"
+    assert resp.json()["status"] == "Active"
 
 
 def test_disable_from_registered(client):
     _register(client)
     resp = client.post("/connectors/conn-1/disable", headers=_tenant_headers())
     assert resp.status_code == 200, resp.text
-    assert resp.json()["status"] == "disabled"
+    assert resp.json()["status"] == "Disabled"
 
 
 def test_illegal_transition_is_400(client):
@@ -158,13 +158,13 @@ def test_illegal_transition_is_400(client):
     assert resp.status_code == 200, resp.text
     resp = client.post("/connectors/conn-1/enable", headers=_tenant_headers())
     assert resp.status_code == 400, resp.text
-    assert "cannot move connector conn-1 from enabled to enabled" in resp.json()["detail"]
+    assert "cannot move connector conn-1 from Active to Active" in resp.json()["detail"]
 
     resp = client.post("/connectors/conn-1/disable", headers=_tenant_headers())
     assert resp.status_code == 200, resp.text
     resp = client.post("/connectors/conn-1/disable", headers=_tenant_headers())
     assert resp.status_code == 400, resp.text
-    assert "cannot move connector conn-1 from disabled to disabled" in resp.json()["detail"]
+    assert "cannot move connector conn-1 from Disabled to Disabled" in resp.json()["detail"]
 
 
 def test_unknown_connector_is_404(client):
@@ -251,4 +251,4 @@ def test_list_order_and_shape(client):
     for item in data:
         assert expected_keys.issubset(item.keys())
         assert item["tenant_id"] == "tenant-a"
-        assert item["status"] == "registered"
+        assert item["status"] == "Pending"

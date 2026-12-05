@@ -35,7 +35,7 @@ CREATE TABLE IF NOT EXISTS connectors (
     endpoint TEXT NOT NULL,
     test_evidence TEXT NOT NULL DEFAULT '',
     known_limits TEXT NOT NULL DEFAULT '',
-    status TEXT NOT NULL DEFAULT 'registered',
+    status TEXT NOT NULL DEFAULT 'Pending',
     created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS tasks (
