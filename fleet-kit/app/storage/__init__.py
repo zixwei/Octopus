@@ -20,7 +20,8 @@ CREATE TABLE IF NOT EXISTS agents (
     endpoint TEXT NOT NULL,
     capabilities TEXT NOT NULL DEFAULT '[]',
     status TEXT NOT NULL DEFAULT 'Pending',
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    last_seen_at TEXT
 );
 CREATE TABLE IF NOT EXISTS tasks (
     task_id TEXT PRIMARY KEY,
@@ -241,6 +242,10 @@ def init_db() -> None:
             # Every existing row is a legacy row at this point (the column
             # was just added), so this touches nothing created later.
             conn.execute("UPDATE agents SET tenant_id = ?", (tenant_id,))
+        # S1C02: agents carry the last heartbeat time; presence is derived
+        # from it (online iff seen within ONLINE_THRESHOLD_SECONDS).
+        if "last_seen_at" not in cols:
+            conn.execute("ALTER TABLE agents ADD COLUMN last_seen_at TEXT")
         # Migrate older tasks tables (no creator column). NULL = created
         # with a tenant/admin credential.
         task_cols = {
@@ -314,6 +319,22 @@ def set_agent_status(agent_id, status, tenant_id=None):
             cur = conn.execute(
                 "UPDATE agents SET status = ? WHERE agent_id = ? AND tenant_id = ?",
                 (status, agent_id, tenant_id),
+            )
+        conn.commit()
+        return cur.rowcount > 0
+
+
+def set_agent_last_seen(agent_id, last_seen_at, tenant_id=None):
+    with connect() as conn:
+        if tenant_id is None:
+            cur = conn.execute(
+                "UPDATE agents SET last_seen_at = ? WHERE agent_id = ?",
+                (last_seen_at, agent_id),
+            )
+        else:
+            cur = conn.execute(
+                "UPDATE agents SET last_seen_at = ? WHERE agent_id = ? AND tenant_id = ?",
+                (last_seen_at, agent_id, tenant_id),
             )
         conn.commit()
         return cur.rowcount > 0

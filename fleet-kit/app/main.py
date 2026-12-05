@@ -281,6 +281,20 @@ def suspend_agent(agent_id: str, auth=Depends(require_tenant_auth)):
     return agent
 
 
+@app.post("/agents/{agent_id}/heartbeat")
+def heartbeat_agent(agent_id: str, auth=Depends(require_agent_auth)):
+    if auth["agent_id"] != agent_id:
+        raise HTTPException(status_code=403, detail="cannot heartbeat for another agent")
+    try:
+        # Unreachable via require_agent_auth (it already proves the agent
+        # registered and Active in this tenant); kept as defense in depth.
+        result = registry.heartbeat(auth["tenant_id"], agent_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="agent not found")
+    audit.record(auth["tenant_id"], "agent.heartbeat", agent_id, {"principal": audit.principal(auth)})
+    return result
+
+
 @app.post("/agents/{agent_id}/card")
 def submit_agent_card(agent_id: str, body: dict, auth=Depends(require_api_key)):
     """T13: submit an agent card (detached JWS RFC 7797 over canonical JSON).
@@ -356,6 +370,14 @@ def get_agent_card_verification(agent_id: str, auth=Depends(require_api_key)):
         "reason": stored.get("reason"),
         "card": stored.get("card") or stored.get("card_json") or {},
     }
+
+
+@app.get("/agents/{agent_id}")
+def get_agent_endpoint(agent_id: str, auth=Depends(require_api_key)):
+    agent = registry.get_agent(agent_id, tenant_id=auth["tenant_id"])
+    if not agent:
+        raise HTTPException(status_code=404, detail="agent not found")
+    return agent
 
 
 class TaskIn(BaseModel):
