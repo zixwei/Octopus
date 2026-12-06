@@ -35,3 +35,64 @@ jobs:
         env:
           FLEET_SKIP_PIP: "1"
         run: bash demo.sh
+
+  docker:
+    # Item 16: build the Hub image, boot it with Compose, smoke-test the
+    # live API, restart the stack and prove the data persisted.
+    # ubuntu-24.04 runners ship Docker Engine + Compose v2.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: fleet-kit
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Generate demo keys
+        run: |
+          eval "$(python3 scripts/gen_keys.py demo --shell)"
+          echo "AI_FLEET_TENANT_API_KEYS=$AI_FLEET_TENANT_API_KEYS" >> "$GITHUB_ENV"
+          echo "AI_FLEET_AGENT_API_KEYS=$AI_FLEET_AGENT_API_KEYS" >> "$GITHUB_ENV"
+          echo "FLEET_API_KEY=$FLEET_API_KEY" >> "$GITHUB_ENV"
+      - name: Start Hub with Docker Compose
+        run: docker compose up -d --build
+      - name: Wait for health
+        run: |
+          for i in $(seq 1 50); do
+            if curl -sf http://127.0.0.1:8000/health; then
+              echo
+              echo "Hub is healthy"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Hub did not become healthy within 50s" >&2
+          docker compose logs api
+          exit 1
+      - name: Run Docker smoke test
+        run: |
+          FLEET_HUB_URL=http://127.0.0.1:8000 \
+          FLEET_API_KEY="$FLEET_API_KEY" \
+          python3 scripts/docker_smoke.py
+      - name: Restart and check persistence
+        run: |
+          docker compose down
+          docker compose up -d
+          for i in $(seq 1 50); do
+            if curl -sf http://127.0.0.1:8000/health; then
+              echo
+              echo "Hub is healthy after restart"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Hub did not become healthy after restart within 50s" >&2
+          docker compose logs api
+          exit 1
+      - name: Run persistence-only smoke test
+        run: |
+          FLEET_HUB_URL=http://127.0.0.1:8000 \
+          FLEET_API_KEY="$FLEET_API_KEY" \
+          python3 scripts/docker_smoke.py --persist-only
+      - name: Clean up
+        if: always()
+        run: docker compose down -v || true
