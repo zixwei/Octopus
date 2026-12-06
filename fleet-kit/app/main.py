@@ -455,6 +455,12 @@ class BatchTaskIn(BaseModel):
     tasks: list[TaskIn] = Field(min_length=1)
 
 
+class RelayTaskIn(BaseModel):
+    agent_id: str = Field(min_length=1)
+    title: str | None = None
+    task_class: str | None = None
+
+
 @app.post("/tasks")
 def create_task(body: TaskIn, auth=Depends(require_task_auth)):
     # An agent credential may create tasks in its own tenant; that agent is
@@ -662,6 +668,105 @@ def request_sandbox_approval(task_id: str, body: dict = Body(default_factory=dic
             },
         )
     return decision
+
+
+@app.post("/tasks/{task_id}/relay")
+def relay_task(task_id: str, body: RelayTaskIn, auth=Depends(require_task_auth)):
+    # Resolve the source task. Operator: global lookup (no tenant in the
+    # operator credential), tenant = the source task's own tenant.
+    # Tenant/agent: tenant-scoped lookup; unknown or cross-tenant id -> 404.
+    if auth.get("auth_kind") == "operator":
+        source = orchestration.get_task(task_id)
+        if not source:
+            raise HTTPException(status_code=404, detail="task not found")
+        tenant_id = source["tenant_id"]
+    else:
+        source = _get_task_for_tenant(task_id, auth["tenant_id"])
+        tenant_id = source["tenant_id"]
+    # Only a completed task may be relayed; nothing is created otherwise.
+    if source["status"] != "completed":
+        raise HTTPException(status_code=400, detail="task not completed")
+    # Resolve the new assignee's tenant. Operator: global registry lookup,
+    # mirroring POST /tasks (unknown -> 400). Otherwise the relay stays
+    # inside the source task's tenant.
+    if auth.get("auth_kind") == "operator":
+        agent = registry.get_agent(body.agent_id)
+        if not agent:
+            raise HTTPException(status_code=400, detail=f"agent {body.agent_id} not found")
+        tenant_id = agent["tenant_id"]
+    # Agent credential: whitelist check BEFORE any existence check
+    # (same order as POST /tasks).
+    if auth.get("auth_kind") == "agent":
+        if not orchestration.can_delegate_task(
+            tenant_id, auth.get("agent_id"), body.agent_id
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail=f"agent '{auth.get('agent_id')}' not permitted to create task for agent '{body.agent_id}'",
+            )
+    task_class = body.task_class if body.task_class is not None else source["task_class"]
+    if task_class not in budget_service.TASK_CLASSES:
+        raise HTTPException(status_code=400, detail="invalid task_class")
+    # Budget check BEFORE any creation. RelayTaskIn carries no work_kind,
+    # so none is passed here (work_kind defaults to None).
+    follow_up_id = str(uuid.uuid4())
+    trace_id = budget_service.new_trace_id()
+    try:
+        budget_service.check_allowed_or_raise(
+            tenant_id, task_class,
+            task_id=follow_up_id, trace_id=trace_id,
+        )
+    except budget_service.BudgetExceeded:
+        raise HTTPException(
+            status_code=403, detail="budget_exceeded",
+            headers={"X-Trace-Id": trace_id},
+        )
+    title = body.title if body.title is not None else f"Relay of {source['title']}"
+    # Only COMPLETED artifacts are carried; still-UPLOADING ones are not.
+    completed_artifacts = [
+        a for a in artifact_service.list_artifacts(source)
+        if a["status"] == "COMPLETED"
+    ]
+    try:
+        task = orchestration.create_task(
+            tenant_id, body.agent_id, title,
+            created_by_agent_id=auth.get("agent_id"),
+            task_class=task_class,
+            task_id=follow_up_id,
+            group_id=None,
+            relayed_from_task_id=source["task_id"],
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    audit.record(
+        tenant_id,
+        "task.create",
+        task["task_id"],
+        {
+            "task_id": task["task_id"],
+            "agent_id": body.agent_id,
+            "created_by_agent_id": auth.get("agent_id"),
+            "trace_id": task["trace_id"],
+            "principal": audit.principal(auth),
+        },
+    )
+    audit.record(
+        tenant_id,
+        "task.relay",
+        source["task_id"],
+        {
+            "source_task_id": source["task_id"],
+            "follow_up_task_id": task["task_id"],
+            "agent_id": body.agent_id,
+            "artifact_count": len(completed_artifacts),
+            "principal": audit.principal(auth),
+        },
+    )
+    return {
+        "task": task,
+        "relayed_from": source["task_id"],
+        "artifacts": completed_artifacts,
+    }
 
 
 class StatusIn(BaseModel):
@@ -965,6 +1070,12 @@ class UploadChunkRequest(BaseModel):
     content_type: str = Field(min_length=1)
     # Chunk bytes, base64-encoded (JSON transport; see app/artifacts.py).
     data: str = Field(min_length=1)
+
+
+@app.get("/tasks/{task_id}/artifacts")
+def list_task_artifacts(task_id: str, auth=Depends(require_api_key)):
+    task = _get_task_for_tenant(task_id, auth["tenant_id"])
+    return artifact_service.list_artifacts(task)
 
 
 @app.post("/tasks/{task_id}/artifacts", status_code=201)

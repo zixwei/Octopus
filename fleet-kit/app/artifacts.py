@@ -40,6 +40,10 @@ def _public(artifact):
     }
 
 
+def list_artifacts(task):
+    return [_public(a) for a in storage.list_artifacts_for_task(task["task_id"])]
+
+
 def create_artifact(task, content_type, total_size, trace_id=None):
     if total_size < 0:
         raise ValueError("total_size must be >= 0")
