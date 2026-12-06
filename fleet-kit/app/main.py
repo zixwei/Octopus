@@ -1088,6 +1088,25 @@ def list_task_artifacts(task_id: str, auth=Depends(require_api_key)):
     return artifact_service.list_artifacts(task)
 
 
+@app.get("/tasks/{task_id}/artifacts/{artifact_id}")
+def read_task_artifact(task_id: str, artifact_id: str,
+                       auth=Depends(require_api_key)):
+    """Read back a COMPLETED artifact's content (base64).
+
+    Only COMPLETED artifacts are readable: anything still UPLOADING (or
+    in a failed terminal state) is 409. Cross-tenant or unknown task /
+    artifact is 404, never 403."""
+    task = _get_task_for_tenant(task_id, auth["tenant_id"])
+    try:
+        return artifact_service.read_artifact(task, artifact_id)
+    except artifact_service.ArtifactNotFound:
+        raise HTTPException(status_code=404, detail="artifact not found")
+    except artifact_service.ArtifactNotReady:
+        raise HTTPException(status_code=409, detail="artifact is not COMPLETED")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
 @app.post("/tasks/{task_id}/artifacts", status_code=201)
 def create_task_artifact(task_id: str, body: CreateArtifactRequest,
                          auth=Depends(require_api_key)):

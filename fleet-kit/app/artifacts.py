@@ -23,6 +23,10 @@ class ArtifactTerminal(ValueError):
     pass
 
 
+class ArtifactNotReady(ValueError):
+    pass
+
+
 def _public(artifact):
     return {
         "artifact_id": artifact["artifact_id"],
@@ -42,6 +46,19 @@ def _public(artifact):
 
 def list_artifacts(task):
     return [_public(a) for a in storage.list_artifacts_for_task(task["task_id"])]
+
+
+def read_artifact(task, artifact_id):
+    artifact = storage.get_artifact(artifact_id)
+    if artifact is None or artifact["task_id"] != task["task_id"]:
+        raise ArtifactNotFound("artifact not found")
+    if artifact["status"] != "COMPLETED":
+        raise ArtifactNotReady("artifact is not COMPLETED (status %s)" % artifact["status"])
+    chunks = storage.list_artifact_chunks(artifact_id)  # already ORDER BY chunk_index ASC
+    data = b"".join(bytes(chunk["data"]) for chunk in chunks)
+    if len(data) != artifact["total_size"]:
+        raise ValueError("stored content size mismatch")
+    return {**_public(artifact), "data": base64.b64encode(data).decode("ascii"), "sha256": hashlib.sha256(data).hexdigest()}
 
 
 def create_artifact(task, content_type, total_size, trace_id=None):
