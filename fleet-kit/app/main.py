@@ -632,7 +632,10 @@ def request_sandbox_approval(task_id: str, body: dict = Body(default_factory=dic
     This is a POLICY-DECISION endpoint only: it evaluates the requested
     operation against the sandbox boundaries and returns whether it is
     allowed. It never runs the operation, and there is no sandbox runner
-    here. No runner is NOT a safety pass: the default is deny."""
+    here. No runner is NOT a safety pass: the default is deny.
+
+    fs /workspace/<task_id> plus, for grouped tasks, /workspace/shared/<group_id>.
+    """
     task = _get_task_for_tenant(task_id, auth["tenant_id"])
     operation = body.get("operation") if isinstance(body, dict) else None
     if not isinstance(operation, dict) or not operation.get("kind"):
@@ -644,6 +647,7 @@ def request_sandbox_approval(task_id: str, body: dict = Body(default_factory=dic
             limits=body.get("limits") or {},
             tool_allowlist=body.get("tool_allowlist") or [],
             network_allowlist=body.get("network_allowlist") or [],
+            group_id=task.get("group_id"),
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
