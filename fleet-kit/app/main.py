@@ -1010,6 +1010,12 @@ class BudgetLimitBody(BaseModel):
     limit_cents: int = Field(ge=0)
 
 
+class BudgetCostBody(BaseModel):
+    task_id: str | None = None
+    amount_cents: int = Field(ge=0)
+    trace_id: str | None = None
+
+
 def _budget_tenant_or_404(tenant_id: str, auth: dict):
     """Cross-tenant id returns 404, never 403 (no existence leak). Operator
     resolves the tenant from the path, never from auth["tenant_id"]."""
@@ -1053,6 +1059,21 @@ def put_budget_limit(tenant_id: str, body: BudgetLimitBody,
                   "principal": audit.principal(auth), "limit_cents": saved["limit_cents"]})
     return {"tenant_id": tenant_id, "limit_cents": saved["limit_cents"],
             "usage_cents": db.get_usage_cents(tenant_id)}
+
+
+@app.post("/budgets/{tenant_id}/cost")
+def post_budget_cost(tenant_id: str, body: BudgetCostBody,
+                     auth=Depends(require_budget_admin)):
+    trace_id = body.trace_id or budget_service.new_trace_id()
+    usage = budget_service.record_cost(
+        tenant_id, body.task_id, body.amount_cents, trace_id=trace_id,
+    )
+    audit.record(tenant_id, "budget.cost.record", tenant_id,
+                 {"tenant_id": tenant_id, "task_id": body.task_id,
+                  "amount_cents": body.amount_cents,
+                  "usage_after_cents": usage, "trace_id": trace_id,
+                  "principal": audit.principal(auth)})
+    return budget_service.get_budget_summary(tenant_id)
 
 
 @app.get("/budgets/{tenant_id}/events")
