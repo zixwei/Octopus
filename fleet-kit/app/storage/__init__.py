@@ -50,7 +50,9 @@ CREATE TABLE IF NOT EXISTS tasks (
     trace_id TEXT,
     task_class TEXT NOT NULL DEFAULT 'REQUIRED',
     group_id TEXT,
-    relayed_from_task_id TEXT
+    relayed_from_task_id TEXT,
+    failure_reason TEXT,
+    attempt_count INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS messages (
     idempotency_key TEXT PRIMARY KEY,
@@ -286,6 +288,14 @@ def init_db() -> None:
         # task_id of the completed source task this task relays from.
         if "relayed_from_task_id" not in task_cols:
             conn.execute("ALTER TABLE tasks ADD COLUMN relayed_from_task_id TEXT")
+        # S1C12: minimal retry primitive. failure_reason is free text and
+        # holds the most recent failure reason (NULL = not failed / cleared
+        # on retry; the reason stays in the audit history). attempt_count
+        # counts retries performed (0 at creation, +1 per successful retry).
+        if "failure_reason" not in task_cols:
+            conn.execute("ALTER TABLE tasks ADD COLUMN failure_reason TEXT")
+        if "attempt_count" not in task_cols:
+            conn.execute("ALTER TABLE tasks ADD COLUMN attempt_count INTEGER NOT NULL DEFAULT 0")
         # T09: persist the envelope's correlation fields (they used to be
         # built and then dropped). Rows from before the migration keep
         # NULL and are reported as unattributed, never back-filled.
@@ -410,6 +420,26 @@ def set_task_status_atomic(task_id, from_status, to_status, updated_at):
         )
         conn.commit()
         return cur.rowcount > 0
+
+
+def set_task_failure_reason(task_id, reason):
+    """Record the most recent failure reason for a task."""
+    with connect() as conn:
+        conn.execute(
+            "UPDATE tasks SET failure_reason = ? WHERE task_id = ?",
+            (reason, task_id),
+        )
+        conn.commit()
+
+
+def clear_failure_reason_and_bump_attempts(task_id):
+    """Clear the failure reason and count one performed retry."""
+    with connect() as conn:
+        conn.execute(
+            "UPDATE tasks SET failure_reason = NULL, attempt_count = attempt_count + 1 WHERE task_id = ?",
+            (task_id,),
+        )
+        conn.commit()
 
 
 def audit_head():

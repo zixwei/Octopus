@@ -771,6 +771,7 @@ def relay_task(task_id: str, body: RelayTaskIn, auth=Depends(require_task_auth))
 
 class StatusIn(BaseModel):
     status: str = Field(min_length=1)
+    reason: str | None = None
 
 
 @app.post("/tasks/{task_id}/status")
@@ -786,7 +787,7 @@ def set_task_status(task_id: str, body: StatusIn, auth=Depends(require_api_key))
             detail="this credential may not move this task to that status",
         )
     try:
-        previous, task = orchestration.transition(task_id, body.status)
+        previous, task = orchestration.transition(task_id, body.status, reason=body.reason)
     except orchestration.TransitionConflict as e:
         raise HTTPException(status_code=409, detail=str(e))
     except ValueError as e:
@@ -795,17 +796,22 @@ def set_task_status(task_id: str, body: StatusIn, auth=Depends(require_api_key))
     # body.status). task is re-read after the CAS, so a later overlapping
     # transition may already show in task["status"]; that one is audited by
     # its own request.
+    detail = {
+        "task_id": task_id,
+        "from": previous,
+        "to": body.status,
+        "trace_id": task.get("trace_id"),
+        "principal": audit.principal(auth),
+    }
+    if body.reason is not None:
+        detail["reason"] = body.reason
+    if previous == "failed" and body.status == "submitted":
+        detail["attempt_count"] = task.get("attempt_count")
     audit.record(
         auth["tenant_id"],
         "task.status",
         task_id,
-        {
-            "task_id": task_id,
-            "from": previous,
-            "to": body.status,
-            "trace_id": task.get("trace_id"),
-            "principal": audit.principal(auth),
-        },
+        detail,
     )
     return task
 
