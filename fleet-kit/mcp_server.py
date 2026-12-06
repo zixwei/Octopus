@@ -7,6 +7,8 @@ config; registering, approving and suspending agents are deliberately not
 exposed as tools. Message bodies never decide who you are.
 
 Tools: create_task, post_message, get_task, list_messages, receipt, set_status
+Resource: task://{task_id} (read a task)
+Prompt: task-brief (brief on a task)
 """
 from __future__ import annotations
 
@@ -51,7 +53,8 @@ def _headers() -> dict[str, str]:
 
 
 def _client() -> httpx.Client:
-    return httpx.Client(base_url=HUB_URL, timeout=30.0)
+    # The server only talks to a local Hub, so proxy env vars must not apply.
+    return httpx.Client(base_url=HUB_URL, timeout=30.0, trust_env=False)
 
 
 def _json(resp: httpx.Response) -> Any:
@@ -141,6 +144,14 @@ def get_task(task_id: str) -> str:
     return json.dumps(_json(r), ensure_ascii=False)
 
 
+@mcp.resource("task://{task_id}")
+def get_task_resource(task_id: str) -> str:
+    """Read a task as a resource."""
+    with _client() as c:
+        r = c.get(f"/tasks/{task_id}", headers=_headers())
+    return json.dumps(_json(r), ensure_ascii=False)
+
+
 @mcp.tool()
 def list_messages(task_id: str) -> str:
     """List messages (and receipts) for a task."""
@@ -176,6 +187,16 @@ def set_status(task_id: str, status: str) -> str:
             json={"status": status},
         )
     return json.dumps(_json(r), ensure_ascii=False)
+
+
+@mcp.prompt(name="task-brief")
+def task_brief(task_id: str) -> str:
+    """Brief on one task: status, latest message, next step."""
+    return (
+        f"Brief on task {task_id}: call get_task and list_messages for "
+        f"task {task_id}, then report its status, its latest message, "
+        "and the next step."
+    )
 
 
 if __name__ == "__main__":
