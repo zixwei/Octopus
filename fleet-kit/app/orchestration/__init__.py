@@ -38,6 +38,7 @@ class TransitionConflict(ValueError):
 def create_task(
     tenant_id: str, agent_id: str, title: str, created_by_agent_id: str | None = None,
     task_class: str = "REQUIRED", task_id: str | None = None,
+    group_id: str | None = None,
 ) -> dict:
     agent = db.get_agent(agent_id, tenant_id=tenant_id)
     if not agent:
@@ -54,6 +55,7 @@ def create_task(
         trace_id=str(uuid.uuid4()),
         # T10: task class fixed at creation; never changed afterwards.
         task_class=task_class,
+        group_id=group_id,
     )
     return get_task(task_id)
 
@@ -62,8 +64,8 @@ def get_task(task_id: str):
     return db.get_task(task_id)
 
 
-def list_tasks(tenant_id: str | None = None):
-    return db.list_tasks(tenant_id)
+def list_tasks(tenant_id: str | None = None, group_id: str | None = None):
+    return db.list_tasks(tenant_id, group_id=group_id)
 
 
 def can_request_status(task: dict, auth: dict, status: str) -> bool:

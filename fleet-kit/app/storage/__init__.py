@@ -48,7 +48,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     updated_at TEXT NOT NULL,
     created_by_agent_id TEXT,
     trace_id TEXT,
-    task_class TEXT NOT NULL DEFAULT 'REQUIRED'
+    task_class TEXT NOT NULL DEFAULT 'REQUIRED',
+    group_id TEXT
 );
 CREATE TABLE IF NOT EXISTS messages (
     idempotency_key TEXT PRIMARY KEY,
@@ -277,6 +278,9 @@ def init_db() -> None:
             conn.execute(
                 "ALTER TABLE tasks ADD COLUMN task_class TEXT NOT NULL DEFAULT 'REQUIRED'"
             )
+        # S1C10: fan-out batch group. NULL = created by single POST /tasks.
+        if "group_id" not in task_cols:
+            conn.execute("ALTER TABLE tasks ADD COLUMN group_id TEXT")
         # T09: persist the envelope's correlation fields (they used to be
         # built and then dropped). Rows from before the migration keep
         # NULL and are reported as unattributed, never back-filled.
@@ -441,12 +445,13 @@ def list_audit_from_seq(after_seq=0, limit=1000):
 def insert_task(
     task_id, tenant_id, agent_id, title, status, created_at, updated_at,
     created_by_agent_id=None, trace_id=None, task_class="REQUIRED",
+    group_id=None,
 ):
     with connect() as conn:
         conn.execute(
-            "INSERT INTO tasks (task_id, tenant_id, agent_id, title, status, created_at, updated_at, created_by_agent_id, trace_id, task_class) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO tasks (task_id, tenant_id, agent_id, title, status, created_at, updated_at, created_by_agent_id, trace_id, task_class, group_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
             (task_id, tenant_id, agent_id, title, status, created_at, updated_at,
-             created_by_agent_id, trace_id, task_class),
+             created_by_agent_id, trace_id, task_class, group_id),
         )
         conn.commit()
 
@@ -468,15 +473,21 @@ def set_task_status(task_id, status, updated_at):
         conn.commit()
 
 
-def list_tasks(tenant_id=None):
+def list_tasks(tenant_id=None, group_id=None):
     with connect() as conn:
+        conditions = []
+        params = []
         if tenant_id:
-            rows = conn.execute(
-                "SELECT * FROM tasks WHERE tenant_id = ? ORDER BY created_at",
-                (tenant_id,),
-            ).fetchall()
-        else:
-            rows = conn.execute("SELECT * FROM tasks ORDER BY created_at").fetchall()
+            conditions.append("tenant_id = ?")
+            params.append(tenant_id)
+        if group_id is not None:
+            conditions.append("group_id = ?")
+            params.append(group_id)
+        where = f" WHERE {' AND '.join(conditions)}" if conditions else ""
+        rows = conn.execute(
+            f"SELECT * FROM tasks{where} ORDER BY created_at",
+            tuple(params),
+        ).fetchall()
     return [dict(r) for r in rows]
 
 
