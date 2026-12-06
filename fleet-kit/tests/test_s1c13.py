@@ -1,3 +1,5 @@
+import base64
+import hashlib
 import json
 
 import pytest
@@ -268,3 +270,281 @@ def test_route_single_task_denied_shared_path(fresh_db):
     assert decision["allowed"] is False
     assert decision["reason"] == "fs_outside_sandbox"
     assert decision["boundary"] == "fs"
+
+
+def _create_task(client, agent_id="worker"):
+    _register_agent(client, agent_id)
+    r = client.post(
+        "/tasks",
+        json={"agent_id": agent_id, "title": "t", "task_class": "REQUIRED"},
+        headers=_tenant_headers(),
+    )
+    assert r.status_code == 200, r.text
+    return r.json()["task_id"]
+
+
+def _create_artifact(client, task_id, data, content_type="text/plain"):
+    r = client.post(
+        f"/tasks/{task_id}/artifacts",
+        json={"content_type": content_type, "total_size": len(data)},
+        headers=_tenant_headers(),
+    )
+    assert r.status_code == 201, r.text
+    return r.json()["artifact_id"]
+
+
+def _upload_chunk(client, task_id, artifact_id, index, chunk,
+                  last_chunk, content_type="text/plain"):
+    r = client.post(
+        f"/tasks/{task_id}/artifacts/{artifact_id}/chunks",
+        json={
+            "index": index,
+            "sha256": hashlib.sha256(chunk).hexdigest(),
+            "size": len(chunk),
+            "lastChunk": last_chunk,
+            "content_type": content_type,
+            "data": base64.b64encode(chunk).decode("ascii"),
+        },
+        headers=_tenant_headers(),
+    )
+    return r
+
+
+def _complete_artifact(client, task_id, artifact_id):
+    r = client.post(
+        f"/tasks/{task_id}/artifacts/{artifact_id}/complete",
+        headers=_tenant_headers(),
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "COMPLETED"
+    return r.json()
+
+
+def _upload_completed_artifact(client, task_id, data: bytes,
+                               content_type="text/plain"):
+    artifact_id = _create_artifact(client, task_id, data, content_type)
+    r = _upload_chunk(client, task_id, artifact_id, 0, data, True, content_type)
+    assert r.status_code == 200, r.text
+    _complete_artifact(client, task_id, artifact_id)
+    return artifact_id
+
+
+def _complete_task(client, task_id):
+    for status in ("working", "completed"):
+        r = client.post(
+            f"/tasks/{task_id}/status",
+            json={"status": status},
+            headers=_tenant_headers(),
+        )
+        assert r.status_code == 200, r.text
+
+
+def test_read_back_single_chunk(fresh_db):
+    client = fresh_db
+    task_id = _create_task(client)
+    data = b"hello shared workspace"
+    artifact_id = _upload_completed_artifact(client, task_id, data)
+
+    r = client.get(
+        f"/tasks/{task_id}/artifacts/{artifact_id}",
+        headers=_tenant_headers(),
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert base64.b64decode(body["data"]) == data
+    assert body["sha256"] == hashlib.sha256(data).hexdigest()
+    assert body["status"] == "COMPLETED"
+    assert body["content_type"] == "text/plain"
+    assert body["total_size"] == len(data)
+
+
+def test_read_back_multi_chunk(fresh_db):
+    client = fresh_db
+    task_id = _create_task(client)
+    data = b"0123456789" * 3
+    artifact_id = _create_artifact(client, task_id, data)
+
+    r = _upload_chunk(client, task_id, artifact_id, 0, data[:10], False)
+    assert r.status_code == 200, r.text
+    r = _upload_chunk(client, task_id, artifact_id, 1, data[10:], True)
+    assert r.status_code == 200, r.text
+    _complete_artifact(client, task_id, artifact_id)
+
+    r = client.get(
+        f"/tasks/{task_id}/artifacts/{artifact_id}",
+        headers=_tenant_headers(),
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert base64.b64decode(body["data"]) == data
+    assert body["sha256"] == hashlib.sha256(data).hexdigest()
+    assert body["total_size"] == len(data)
+
+
+def test_read_not_completed_409(fresh_db):
+    client = fresh_db
+    task_id = _create_task(client)
+    data = b"not finished yet"
+
+    # One chunk, lastChunk False: still UPLOADING.
+    artifact_id = _create_artifact(client, task_id, data)
+    r = _upload_chunk(client, task_id, artifact_id, 0, data, False)
+    assert r.status_code == 200, r.text
+    r = client.get(
+        f"/tasks/{task_id}/artifacts/{artifact_id}",
+        headers=_tenant_headers(),
+    )
+    assert r.status_code == 409, r.text
+
+    # No chunks at all: also still UPLOADING.
+    empty_id = _create_artifact(client, task_id, data)
+    r = client.get(
+        f"/tasks/{task_id}/artifacts/{empty_id}",
+        headers=_tenant_headers(),
+    )
+    assert r.status_code == 409, r.text
+
+
+def test_read_failed_artifact_409(fresh_db):
+    client = fresh_db
+    task_id = _create_task(client)
+    artifact_id = _create_artifact(client, task_id, b"x")
+    r = client.post(
+        f"/tasks/{task_id}/artifacts/{artifact_id}/chunks",
+        json={
+            "index": 0,
+            "sha256": "0" * 64,
+            "size": 1,
+            "lastChunk": True,
+            "content_type": "text/plain",
+            "data": base64.b64encode(b"x").decode("ascii"),
+        },
+        headers=_tenant_headers(),
+    )
+    assert r.status_code == 400, r.text
+
+    r = client.get(
+        f"/tasks/{task_id}/artifacts/{artifact_id}",
+        headers=_tenant_headers(),
+    )
+    assert r.status_code == 409, r.text
+
+
+def test_read_unknown_artifact_404(fresh_db):
+    client = fresh_db
+    task_id = _create_task(client)
+    r = client.get(
+        f"/tasks/{task_id}/artifacts/does-not-exist",
+        headers=_tenant_headers(),
+    )
+    assert r.status_code == 404, r.text
+
+
+def test_read_other_task_artifact_404(fresh_db):
+    client = fresh_db
+    task1_id = _create_task(client, agent_id="worker")
+    # Use a different agent for the second task so _create_task does not
+    # re-register the same agent.
+    task2_id = _create_task(client, agent_id="helper")
+    data = b"belongs to task 1"
+    artifact_id = _upload_completed_artifact(client, task1_id, data)
+
+    r = client.get(
+        f"/tasks/{task2_id}/artifacts/{artifact_id}",
+        headers=_tenant_headers(),
+    )
+    assert r.status_code == 404, r.text
+
+
+def test_read_cross_tenant_404(fresh_db):
+    client = fresh_db
+    task_id = _create_task(client)
+    data = b"tenant-a only"
+    artifact_id = _upload_completed_artifact(client, task_id, data)
+
+    r = client.get(
+        f"/tasks/{task_id}/artifacts/{artifact_id}",
+        headers=_tenant_b_headers(),
+    )
+    assert r.status_code == 404, r.text
+
+
+def test_read_unknown_task_404(fresh_db):
+    client = fresh_db
+    task_id = _create_task(client)
+    data = b"orphan lookup"
+    artifact_id = _upload_completed_artifact(client, task_id, data)
+
+    r = client.get(
+        f"/tasks/no-such-task/artifacts/{artifact_id}",
+        headers=_tenant_headers(),
+    )
+    assert r.status_code == 404, r.text
+
+
+def test_upload_completeness_then_read(fresh_db):
+    client = fresh_db
+    task_id = _create_task(client)
+    data = b"complete T14 flow"
+
+    r = client.post(
+        f"/tasks/{task_id}/artifacts",
+        json={"content_type": "text/plain", "total_size": len(data)},
+        headers=_tenant_headers(),
+    )
+    assert r.status_code == 201, r.text
+    artifact_id = r.json()["artifact_id"]
+
+    r = _upload_chunk(client, task_id, artifact_id, 0, data, True)
+    assert r.status_code == 200, r.text
+    assert r.json()["received_size"] == len(data)
+    assert r.json()["chunk_count"] == 1
+    assert r.json()["last_chunk_received"] is True
+
+    r = client.post(
+        f"/tasks/{task_id}/artifacts/{artifact_id}/complete",
+        headers=_tenant_headers(),
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "COMPLETED"
+    assert r.json()["received_size"] == len(data)
+    assert r.json()["total_size"] == len(data)
+
+    r = client.get(
+        f"/tasks/{task_id}/artifacts/{artifact_id}",
+        headers=_tenant_headers(),
+    )
+    assert r.status_code == 200, r.text
+    assert base64.b64decode(r.json()["data"]) == data
+    assert r.json()["sha256"] == hashlib.sha256(data).hexdigest()
+
+
+def test_handover_artifact_still_readable(fresh_db):
+    client = fresh_db
+    task_id = _create_task(client, agent_id="worker")
+    data = b"handover payload"
+    artifact_id = _upload_completed_artifact(client, task_id, data)
+
+    _register_agent(client, "helper")
+    _complete_task(client, task_id)
+
+    r = client.post(
+        f"/tasks/{task_id}/relay",
+        json={"agent_id": "helper"},
+        headers=_tenant_headers(),
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["relayed_from"] == task_id
+    assert len(body["artifacts"]) == 1
+    assert body["artifacts"][0]["artifact_id"] == artifact_id
+
+    # Relay does NOT copy artifact rows: the artifact stays readable
+    # under the source task id, not under the follow-up task id.
+    r = client.get(
+        f"/tasks/{task_id}/artifacts/{artifact_id}",
+        headers=_tenant_headers(),
+    )
+    assert r.status_code == 200, r.text
+    assert base64.b64decode(r.json()["data"]) == data
+    assert r.json()["sha256"] == hashlib.sha256(data).hexdigest()
