@@ -89,9 +89,21 @@ def _denied_entries(client, status):
 
 
 def _set_limit(client, limit_cents=1000):
+    # Item 15: setting a limit now requires a granted approval.
+    r = client.post(
+        "/approvals",
+        json={"operation": "budget.limit.set", "target": "tenant-a"},
+        headers=_tenant_headers(),
+    )
+    assert r.status_code == 200, r.text
+    approval_id = r.json()["approval_id"]
+    r = client.post(
+        f"/approvals/{approval_id}/approve", json={}, headers=_tenant_headers()
+    )
+    assert r.status_code == 200, r.text
     resp = client.put(
         "/budgets/tenant-a/limit",
-        json={"limit_cents": limit_cents},
+        json={"limit_cents": limit_cents, "approval_id": approval_id},
         headers=_tenant_headers(),
     )
     assert resp.status_code == 200

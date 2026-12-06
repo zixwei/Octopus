@@ -38,6 +38,19 @@ CREATE TABLE IF NOT EXISTS connectors (
     status TEXT NOT NULL DEFAULT 'Pending',
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS approvals (
+    approval_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    operation TEXT NOT NULL,
+    target TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending',
+    requested_by TEXT NOT NULL DEFAULT '',
+    decided_by TEXT NOT NULL DEFAULT '',
+    reason TEXT NOT NULL DEFAULT '',
+    used INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    decided_at TEXT
+);
 CREATE TABLE IF NOT EXISTS tasks (
     task_id TEXT PRIMARY KEY,
     tenant_id TEXT NOT NULL,
@@ -391,6 +404,69 @@ def set_connector_status(connector_id, status, tenant_id=None):
             cur = conn.execute("UPDATE connectors SET status = ? WHERE connector_id = ?", (status, connector_id))
         else:
             cur = conn.execute("UPDATE connectors SET status = ? WHERE connector_id = ? AND tenant_id = ?", (status, connector_id, tenant_id))
+        conn.commit()
+        return cur.rowcount > 0
+
+
+def insert_approval(approval_id, tenant_id, operation, target, requested_by, reason, status, created_at):
+    with connect() as conn:
+        conn.execute(
+            "INSERT INTO approvals (approval_id, tenant_id, operation, target, requested_by, reason, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (approval_id, tenant_id, operation, target, requested_by, reason, status, created_at),
+        )
+        conn.commit()
+
+
+def get_approval(approval_id, tenant_id=None):
+    with connect() as conn:
+        if tenant_id is None:
+            row = conn.execute(
+                "SELECT * FROM approvals WHERE approval_id=?", (approval_id,)
+            ).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT * FROM approvals WHERE approval_id=? AND tenant_id=?",
+                (approval_id, tenant_id),
+            ).fetchone()
+        return dict(row) if row else None
+
+
+def list_approvals(tenant_id=None):
+    with connect() as conn:
+        if tenant_id is None:
+            rows = conn.execute(
+                "SELECT * FROM approvals ORDER BY created_at"
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM approvals WHERE tenant_id=? ORDER BY created_at",
+                (tenant_id,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+
+def set_approval_decision(approval_id, status, decided_by, decided_at, reason, tenant_id=None):
+    with connect() as conn:
+        if tenant_id is None:
+            cur = conn.execute(
+                "UPDATE approvals SET status=?, decided_by=?, decided_at=?, reason=? WHERE approval_id=?",
+                (status, decided_by, decided_at, reason, approval_id),
+            )
+        else:
+            cur = conn.execute(
+                "UPDATE approvals SET status=?, decided_by=?, decided_at=?, reason=? WHERE approval_id=? AND tenant_id=?",
+                (status, decided_by, decided_at, reason, approval_id, tenant_id),
+            )
+        conn.commit()
+        return cur.rowcount > 0
+
+
+def consume_approval(approval_id):
+    with connect() as conn:
+        cur = conn.execute(
+            "UPDATE approvals SET used=1 WHERE approval_id=? AND status='granted' AND used=0",
+            (approval_id,),
+        )
         conn.commit()
         return cur.rowcount > 0
 
