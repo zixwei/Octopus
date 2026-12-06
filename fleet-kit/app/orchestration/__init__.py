@@ -22,11 +22,11 @@ VALID_TRANSITIONS = {
     "submitted": {"working", "cancelled"},
     "working": {"completed", "failed", "cancelled"},
     "completed": set(),
-    "failed": set(),
+    "failed": {"submitted"},
     "cancelled": set(),
 }
 
-ASSIGNEE_TARGETS = {"working", "completed", "failed", "cancelled"}
+ASSIGNEE_TARGETS = {"working", "completed", "failed", "cancelled", "submitted"}
 CREATOR_TARGETS = {"cancelled"}
 
 
@@ -113,7 +113,7 @@ def set_status(task_id: str, status: str) -> dict:
     return transition(task_id, status)[1]
 
 
-def transition(task_id: str, status: str) -> tuple[str, dict]:
+def transition(task_id: str, status: str, reason: str | None = None) -> tuple[str, dict]:
     """Like set_status, but also returns the status the compare-and-set
     actually moved from (what the audit entry must record as "from")."""
     task = db.get_task(task_id)
@@ -127,4 +127,12 @@ def transition(task_id: str, status: str) -> tuple[str, dict]:
         raise TransitionConflict(
             f"task {task_id} changed concurrently (was {current}); re-read and retry"
         )
+    # S1C12: minimal retry primitive. Record the failure reason on a
+    # successful move to "failed"; on a successful retry (failed ->
+    # submitted) clear it and count one performed retry. The re-read
+    # below then carries failure_reason and attempt_count.
+    if status == "failed" and reason is not None:
+        db.set_task_failure_reason(task_id, reason)
+    if current == "failed" and status == "submitted":
+        db.clear_failure_reason_and_bump_attempts(task_id)
     return current, get_task(task_id)
