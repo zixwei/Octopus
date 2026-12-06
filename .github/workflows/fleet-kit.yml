@@ -73,9 +73,6 @@ jobs:
           FLEET_HUB_URL=http://127.0.0.1:8000 \
           FLEET_API_KEY="$FLEET_API_KEY" \
           python3 scripts/docker_smoke.py
-      - name: Debug volume contents after smoke test
-        run: |
-          docker compose exec -T api sh -c 'ls -la /srv /data; echo "--- fleet.db files:"; find / -name "fleet.db*" -not -path "/proc/*" 2>/dev/null; echo "--- PID 1 environ:"; tr "\0" "\n" < /proc/1/environ | grep -E "AI_FLEET_DB|AI_FLEET_HOST|AI_FLEET_PORT" || echo "no AI_FLEET vars in PID 1 environ"'
       - name: Restart and check persistence
         run: |
           docker compose down
@@ -91,9 +88,6 @@ jobs:
           echo "Hub did not become healthy after restart within 50s" >&2
           docker compose logs api
           exit 1
-      - name: Debug volume contents after restart
-        run: |
-          docker compose exec -T api sh -c 'ls -la /srv /data; echo "--- fleet.db files:"; find / -name "fleet.db*" -not -path "/proc/*" 2>/dev/null; echo "--- PID 1 environ:"; tr "\0" "\n" < /proc/1/environ | grep -E "AI_FLEET_DB|AI_FLEET_HOST|AI_FLEET_PORT" || echo "no AI_FLEET vars in PID 1 environ"'
       - name: Run persistence-only smoke test
         run: |
           FLEET_HUB_URL=http://127.0.0.1:8000 \

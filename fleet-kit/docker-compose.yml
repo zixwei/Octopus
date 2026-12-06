@@ -4,7 +4,7 @@ services:
     ports:
       - "8000:8000"
     environment:
-      AI_FLEET_DB: "sqlite:///data/fleet.db"
+      AI_FLEET_DB: "sqlite:////data/fleet.db"
       AI_FLEET_HOST: "0.0.0.0"
       AI_FLEET_PORT: "8000"
       AI_FLEET_TENANT_API_KEYS: "${AI_FLEET_TENANT_API_KEYS:?AI_FLEET_TENANT_API_KEYS is required}"

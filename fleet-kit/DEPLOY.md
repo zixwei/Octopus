@@ -39,7 +39,10 @@ curl http://127.0.0.1:8000/health
 
 ## 数据如何持久化
 
-- 服务使用 `AI_FLEET_DB=sqlite:///data/fleet.db`。
+- 服务使用 `AI_FLEET_DB=sqlite:////data/fleet.db`（注意是四个斜杠：
+  config 会去掉 `sqlite:///` 前缀，绝对路径必须写成 `sqlite://` +
+  `/data/fleet.db`，写三个斜杠会变成相对路径 `data/fleet.db`，落在
+  容器的工作目录里，重启就丢——这个坑已在 CI 里实测踩过）。
 - `/data` 挂载到命名卷 `fleet-data`。
 - `docker compose down` 和 `docker compose up` 不会删除数据。
 - 只有 `docker compose down -v` 会删除该卷及其中的数据库。
@@ -67,7 +70,7 @@ docker compose down -v
 
 | 变量 | 说明 |
 | --- | --- |
-| `AI_FLEET_DB` | 数据库地址，默认 `sqlite:///data/fleet.db` |
+| `AI_FLEET_DB` | 数据库地址，默认 `sqlite:////data/fleet.db`（四个斜杠，见上） |
 | `AI_FLEET_HOST` | 监听地址，默认 `0.0.0.0` |
 | `AI_FLEET_PORT` | 监听端口，默认 `8000` |
 | `AI_FLEET_TENANT_API_KEYS` | 租户密钥哈希 JSON，必填 |
