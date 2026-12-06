@@ -12,6 +12,8 @@ chmod +x demo.sh
 ./demo.sh
 ```
 
+集成示例见 [09 HTTP 集成示例](../fleet-kit-docs/09-http-integration-example.md)。
+
 无模型密钥。成功时退出码 0，日志含两个 agent id、同一个 `task_id`、终态 `completed`、receipt、审计通过、跨租户 404、MCP 工具打到同一 Hub。
 
 ## 可改配置
@@ -32,7 +34,7 @@ chmod +x demo.sh
 
 - A2A conformance / Agent Card 验签
 - 推送到厂商进程内的长连接
-- 沙箱、成本熔断、Postgres/Valkey 接线
+- 沙箱只有策略判定、没有执行器（policy decisions only, no runner）；预算有限额拦截（创建超预算任务返回 403）与成本记账（`POST /budgets/{tenant_id}/cost`），没有自动熔断停服；Postgres/Valkey 仍未接线
 - 前端 / 专用插件
 
 白皮书仍是长期蓝图；本目录是当前可运行的复制包。原仓库 `prototype/`、`WHITEPAPER.md`、`docs/` 未改动。

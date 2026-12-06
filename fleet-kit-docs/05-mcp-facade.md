@@ -30,6 +30,47 @@ Fleet Kit 不发明新宿主协议，只把 Hub 的 HTTP 收成六个工具，�
 
 返回值是 JSON 字符串：`{ok, status, data|error}`，便于宿主展示。
 
+## Resource 与 Prompt
+
+除 6 个工具外，MCP facade 还提供 1 个 Resource 与 1 个 Prompt。它们都是只读辅助，不是工具；注册、审批、暂停 agent 仍有意不暴露。
+
+### Resource：`task://{task_id}`
+
+- 处理函数：`get_task_resource(task_id)`
+- 行为：使用 agent key 调用 `GET /tasks/{task_id}`，把任务以 JSON 字符串返回，形状与 `get_task` 工具相同。
+- 只读，不修改任何状态。
+
+### Prompt：`task-brief`
+
+- 处理函数：`task_brief(task_id)`
+- 行为：返回一段静态指令字符串，不调用 Hub 本身：
+
+> "Brief on task {task_id}: call get_task and list_messages for task {task_id}, then report its status, its latest message, and the next step."
+
+- 即：先调用 `get_task` 与 `list_messages` 读取该任务，再汇报它的状态、最新一条消息与下一步。
+
+### 身份
+
+Resource 与 Prompt 使用与工具相同的 agent-key 身份（`FLEET_AGENT_API_KEY`）。实现代码见 `fleet-kit/mcp_server.py`：
+
+```python
+@mcp.resource("task://{task_id}")
+def get_task_resource(task_id: str) -> str:
+    """Read a task as a resource."""
+    with _client() as c:
+        r = c.get(f"/tasks/{task_id}", headers=_headers())
+    return json.dumps(_json(r), ensure_ascii=False)
+
+@mcp.prompt(name="task-brief")
+def task_brief(task_id: str) -> str:
+    """Brief on one task: status, latest message, next step."""
+    return (
+        f"Brief on task {task_id}: call get_task and list_messages for "
+        f"task {task_id}, then report its status, its latest message, "
+        "and the next step."
+    )
+```
+
 ## 门面不做的事
 
 - 不在本地再存一份任务状态（无状态）  
