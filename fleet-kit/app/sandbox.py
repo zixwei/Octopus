@@ -50,8 +50,27 @@ def _is_inside_sandbox(task_id, path):
     return normalized == root or normalized.startswith(root + "/")
 
 
+def _is_inside_shared_workspace(group_id, path):
+    """Return True only for exactly /workspace/shared/<group_id> or under it.
+
+    Same component-prefix logic as _is_inside_sandbox: a sibling such as
+    "/workspace/shared/g-1-x" is NOT under "/workspace/shared/g-1".
+    Any ".." component is rejected, even after normalisation.
+    """
+    if group_id is None or group_id == "":
+        return False
+    if not isinstance(path, str) or not path:
+        return False
+    parts = [part for part in path.split("/") if part not in ("", ".")]
+    if ".." in parts:
+        return False
+    normalized = posixpath.normpath(path)
+    root = "/workspace/shared/" + str(group_id)
+    return normalized == root or normalized.startswith(root + "/")
+
+
 def decide(task_id, operation, limits=None, tool_allowlist=None,
-           network_allowlist=None):
+           network_allowlist=None, group_id: str | None = None):
     """Decide whether one sandbox operation is allowed.
 
     Returns {"allowed", "reason", "boundary", "terminated",
@@ -61,6 +80,10 @@ def decide(task_id, operation, limits=None, tool_allowlist=None,
     ValueError("missing command") for missing required operation fields,
     and ValueError("unknown operation kind") for an unknown kind.
     The route maps ValueError to 400.
+
+    group_id is None by default: with no group, shared-workspace access
+    is denied and behaviour is exactly as before. When given, a grouped
+    task may also use /workspace/shared/<group_id>.
     """
     limits = limits or {}
     tool_allowlist = tool_allowlist or []
@@ -75,6 +98,8 @@ def decide(task_id, operation, limits=None, tool_allowlist=None,
         if not path:
             raise ValueError("missing path")
         if _is_inside_sandbox(task_id, path):
+            return _allowed()
+        if group_id is not None and _is_inside_shared_workspace(group_id, path):
             return _allowed()
         return _denied("fs_outside_sandbox", "fs")
 
