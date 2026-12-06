@@ -450,6 +450,11 @@ class TaskIn(BaseModel):
     work_kind: str | None = None
 
 
+class BatchTaskIn(BaseModel):
+    group_id: str | None = None
+    tasks: list[TaskIn] = Field(min_length=1)
+
+
 @app.post("/tasks")
 def create_task(body: TaskIn, auth=Depends(require_task_auth)):
     # An agent credential may create tasks in its own tenant; that agent is
@@ -517,9 +522,85 @@ def create_task(body: TaskIn, auth=Depends(require_task_auth)):
     return task
 
 
+@app.post("/tasks/batch")
+def create_batch(body: BatchTaskIn, auth=Depends(require_task_auth)):
+    group_id = body.group_id if body.group_id is not None else str(uuid.uuid4())
+    # Phase 1: validate ALL subtasks first; create nothing on any failure.
+    # Order per subtask mirrors single POST /tasks: resolve tenant,
+    # delegation (before existence), task_class, budget, then
+    # existence + Active (same check as orchestration.create_task).
+    resolved = []
+    for subtask in body.tasks:
+        if auth.get("auth_kind") == "operator":
+            agent = registry.get_agent(subtask.agent_id)
+            if not agent:
+                raise HTTPException(status_code=400, detail=f"agent {subtask.agent_id} not found")
+            tenant_id = agent["tenant_id"]
+        else:
+            tenant_id = auth["tenant_id"]
+        if auth.get("auth_kind") == "agent":
+            if not orchestration.can_delegate_task(
+                tenant_id, auth.get("agent_id"), subtask.agent_id
+            ):
+                raise HTTPException(
+                    status_code=403,
+                    detail=f"agent '{auth.get('agent_id')}' not permitted to create task for agent '{subtask.agent_id}'",
+                )
+        if subtask.task_class not in budget_service.TASK_CLASSES:
+            raise HTTPException(status_code=400, detail="invalid task_class")
+        task_id = str(uuid.uuid4())
+        trace_id = budget_service.new_trace_id()
+        try:
+            budget_service.check_allowed_or_raise(
+                tenant_id, subtask.task_class, work_kind=subtask.work_kind,
+                task_id=task_id, trace_id=trace_id,
+            )
+        except budget_service.BudgetExceeded:
+            raise HTTPException(
+                status_code=403, detail="budget_exceeded",
+                headers={"X-Trace-Id": trace_id},
+            )
+        existing = orchestration.db.get_agent(subtask.agent_id, tenant_id=tenant_id)
+        if not existing:
+            raise HTTPException(status_code=400, detail=f"agent {subtask.agent_id} not found")
+        if existing["status"] != "Active":
+            raise HTTPException(
+                status_code=400,
+                detail=f"agent {subtask.agent_id} is {existing['status']}, not Active",
+            )
+        resolved.append((tenant_id, subtask, task_id))
+    # Phase 2: only now create all, in request order, one audit per subtask.
+    created = []
+    for tenant_id, subtask, task_id in resolved:
+        try:
+            task = orchestration.create_task(
+                tenant_id, subtask.agent_id, subtask.title,
+                created_by_agent_id=auth.get("agent_id"),
+                task_class=subtask.task_class,
+                task_id=task_id,
+                group_id=group_id,
+            )
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        audit.record(
+            tenant_id,
+            "task.create",
+            task["task_id"],
+            {
+                "task_id": task["task_id"],
+                "agent_id": subtask.agent_id,
+                "created_by_agent_id": auth.get("agent_id"),
+                "trace_id": task["trace_id"],
+                "principal": audit.principal(auth),
+            },
+        )
+        created.append(task)
+    return {"group_id": group_id, "tasks": created}
+
+
 @app.get("/tasks")
-def list_tasks(auth=Depends(require_api_key)):
-    return orchestration.list_tasks(auth["tenant_id"])
+def list_tasks(group_id: str | None = None, auth=Depends(require_api_key)):
+    return orchestration.list_tasks(auth["tenant_id"], group_id=group_id)
 
 
 def _get_task_for_tenant(task_id: str, tenant_id: str) -> dict:
