@@ -87,6 +87,7 @@ from app import observability as audit
 from app.observability.denials import DenialLimiter
 from app import registry
 from app import connectors
+from app import approvals as approvals_service
 from app.messaging.bus import bus
 from app import orchestration
 from app import storage as db
@@ -1008,12 +1009,120 @@ def task_correlation(task_id: str, auth=Depends(require_api_key)):
 
 class BudgetLimitBody(BaseModel):
     limit_cents: int = Field(ge=0)
+    approval_id: str | None = None
 
 
 class BudgetCostBody(BaseModel):
     task_id: str | None = None
     amount_cents: int = Field(ge=0)
     trace_id: str | None = None
+
+
+class ApprovalRequestBody(BaseModel):
+    tenant_id: str | None = None
+    operation: str = Field(min_length=1)
+    target: str = ""
+    reason: str = ""
+
+
+class ApprovalDecisionBody(BaseModel):
+    reason: str = ""
+
+
+@app.post("/approvals")
+def create_approval(body: ApprovalRequestBody, auth=Depends(require_task_auth)):
+    # auth carries "auth_kind": "tenant" / "agent" / "operator" (see
+    # app/identity _check_client_key). Operator has no tenant of its own,
+    # so it names the tenant in the body; tenant/agent keys use their own.
+    if auth.get("auth_kind") == "operator":
+        if body.tenant_id is None:
+            raise HTTPException(status_code=400, detail="tenant_id required")
+        tenant_id = body.tenant_id
+    else:
+        tenant_id = auth["tenant_id"]
+        if body.tenant_id is not None and body.tenant_id != tenant_id:
+            raise HTTPException(status_code=404, detail="not_found")
+    if auth.get("auth_kind") == "operator":
+        requested_by = "operator"
+    else:
+        requested_by = auth.get("agent_id") or auth["tenant_id"]
+    approval = approvals_service.request_approval(
+        tenant_id, body.operation, body.target, requested_by, reason=body.reason
+    )
+    audit.record(
+        tenant_id,
+        "approval.request",
+        approval["approval_id"],
+        {
+            "tenant_id": tenant_id,
+            "operation": body.operation,
+            "target": body.target,
+            "principal": audit.principal(auth),
+        },
+    )
+    return approval
+
+
+@app.get("/approvals")
+def list_approvals(auth=Depends(require_api_key)):
+    return approvals_service.list_approvals(tenant_id=auth["tenant_id"])
+
+
+@app.get("/approvals/{approval_id}")
+def get_approval_route(approval_id: str, auth=Depends(require_api_key)):
+    row = approvals_service.get_approval(approval_id, tenant_id=auth["tenant_id"])
+    if row is None:
+        raise HTTPException(status_code=404, detail="not_found")
+    return row
+
+
+def _decide_approval_route(approval_id: str, body: ApprovalDecisionBody,
+                           auth, granted: bool):
+    row = approvals_service.get_approval(approval_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="not_found")
+    # Only a human authority decides: operator or the owning tenant's key.
+    # Agent keys can request but never approve their own request.
+    if auth.get("auth_kind") == "operator":
+        decided_by = "operator"
+    elif auth.get("auth_kind") == "agent":
+        raise HTTPException(status_code=403, detail="tenant admin credential required")
+    elif auth["tenant_id"] != row["tenant_id"]:
+        raise HTTPException(status_code=404, detail="not_found")
+    else:
+        decided_by = auth["tenant_id"]
+    try:
+        updated = approvals_service.decide_approval(
+            row["tenant_id"], approval_id, granted, decided_by, reason=body.reason
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    audit.record(
+        row["tenant_id"],
+        "approval.grant" if granted else "approval.deny",
+        approval_id,
+        {
+            "tenant_id": row["tenant_id"],
+            "operation": row["operation"],
+            "target": row["target"],
+            "principal": audit.principal(auth),
+        },
+    )
+    return updated
+
+
+@app.post("/approvals/{approval_id}/approve")
+def approve_approval(
+    approval_id: str, body: ApprovalDecisionBody, auth=Depends(require_task_auth)
+):
+    return _decide_approval_route(approval_id, body, auth, True)
+
+
+@app.post("/approvals/{approval_id}/deny")
+def deny_approval(
+    approval_id: str, body: ApprovalDecisionBody, auth=Depends(require_task_auth)
+):
+    return _decide_approval_route(approval_id, body, auth, False)
 
 
 def _budget_tenant_or_404(tenant_id: str, auth: dict):
@@ -1050,13 +1159,33 @@ def get_budget(tenant_id: str, auth=Depends(require_api_key)):
 @app.put("/budgets/{tenant_id}/limit")
 def put_budget_limit(tenant_id: str, body: BudgetLimitBody,
                      auth=Depends(require_budget_admin)):
+    # The operator is the platform's human authority and keeps direct
+    # access (T10 acceptance: "operator can"). Tenant keys must present a
+    # granted, unused approval for "budget.limit.set" on this tenant;
+    # without one the operation does not execute.
+    if auth.get("auth_kind") != "operator":
+        if body.approval_id is None:
+            raise HTTPException(status_code=403, detail="approval_required")
+        row = approvals_service.get_approval(body.approval_id)
+        if row is None or row["tenant_id"] != tenant_id:
+            raise HTTPException(status_code=404, detail="not_found")
+        if (
+            row["operation"] != "budget.limit.set"
+            or row["target"] != tenant_id
+            or row["status"] != "granted"
+            or row["used"]
+        ):
+            raise HTTPException(status_code=403, detail="approval_required")
+        if not approvals_service.consume_approval(body.approval_id):
+            raise HTTPException(status_code=403, detail="approval_required")
     try:
         saved = budget_service.set_limit(tenant_id, body.limit_cents)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     audit.record(tenant_id, "budget.limit.set", tenant_id,
                  {"tenant_id": tenant_id, "trace_id": budget_service.new_trace_id(),
-                  "principal": audit.principal(auth), "limit_cents": saved["limit_cents"]})
+                  "principal": audit.principal(auth), "limit_cents": saved["limit_cents"],
+                  "approval_id": body.approval_id})
     return {"tenant_id": tenant_id, "limit_cents": saved["limit_cents"],
             "usage_cents": db.get_usage_cents(tenant_id)}
 

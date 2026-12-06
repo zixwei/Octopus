@@ -58,7 +58,27 @@ def client():
 
 
 def _set_limit(c, tenant_id="tenant-a", limit=LIMIT, headers=ADMIN):
-    r = c.put(f"/budgets/{tenant_id}/limit", json={"limit_cents": limit}, headers=headers)
+    # Item 15: setting a limit now requires a granted approval. Request it
+    # with the caller's headers, approve it with the owning tenant's key,
+    # then present the approval id. (All call sites in this file use the
+    # default ADMIN headers and expect 200; the direct PUT calls in the
+    # access test below keep their own expectations: worker 403 via
+    # require_budget_admin, operator 200, negative 422 via Pydantic.)
+    r = c.post(
+        "/approvals",
+        json={"operation": "budget.limit.set", "target": tenant_id},
+        headers=headers,
+    )
+    assert r.status_code == 200, r.text
+    approval_id = r.json()["approval_id"]
+    approver = ADMIN if tenant_id == "tenant-a" else ADMIN_B
+    r = c.post(f"/approvals/{approval_id}/approve", json={}, headers=approver)
+    assert r.status_code == 200, r.text
+    r = c.put(
+        f"/budgets/{tenant_id}/limit",
+        json={"limit_cents": limit, "approval_id": approval_id},
+        headers=headers,
+    )
     assert r.status_code == 200, r.text
     return r.json()
 
