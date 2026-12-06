@@ -38,7 +38,7 @@ class TransitionConflict(ValueError):
 def create_task(
     tenant_id: str, agent_id: str, title: str, created_by_agent_id: str | None = None,
     task_class: str = "REQUIRED", task_id: str | None = None,
-    group_id: str | None = None,
+    group_id: str | None = None, relayed_from_task_id: str | None = None,
 ) -> dict:
     agent = db.get_agent(agent_id, tenant_id=tenant_id)
     if not agent:
@@ -56,6 +56,8 @@ def create_task(
         # T10: task class fixed at creation; never changed afterwards.
         task_class=task_class,
         group_id=group_id,
+        # S1C11: relay chain; None for tasks not created by a relay.
+        relayed_from_task_id=relayed_from_task_id,
     )
     return get_task(task_id)
 

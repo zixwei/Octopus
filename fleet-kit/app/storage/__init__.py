@@ -49,7 +49,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     created_by_agent_id TEXT,
     trace_id TEXT,
     task_class TEXT NOT NULL DEFAULT 'REQUIRED',
-    group_id TEXT
+    group_id TEXT,
+    relayed_from_task_id TEXT
 );
 CREATE TABLE IF NOT EXISTS messages (
     idempotency_key TEXT PRIMARY KEY,
@@ -281,6 +282,10 @@ def init_db() -> None:
         # S1C10: fan-out batch group. NULL = created by single POST /tasks.
         if "group_id" not in task_cols:
             conn.execute("ALTER TABLE tasks ADD COLUMN group_id TEXT")
+        # S1C11: relay chain. NULL = not created by a relay; otherwise the
+        # task_id of the completed source task this task relays from.
+        if "relayed_from_task_id" not in task_cols:
+            conn.execute("ALTER TABLE tasks ADD COLUMN relayed_from_task_id TEXT")
         # T09: persist the envelope's correlation fields (they used to be
         # built and then dropped). Rows from before the migration keep
         # NULL and are reported as unattributed, never back-filled.
@@ -445,13 +450,14 @@ def list_audit_from_seq(after_seq=0, limit=1000):
 def insert_task(
     task_id, tenant_id, agent_id, title, status, created_at, updated_at,
     created_by_agent_id=None, trace_id=None, task_class="REQUIRED",
-    group_id=None,
+    group_id=None, relayed_from_task_id=None,
 ):
     with connect() as conn:
         conn.execute(
-            "INSERT INTO tasks (task_id, tenant_id, agent_id, title, status, created_at, updated_at, created_by_agent_id, trace_id, task_class, group_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO tasks (task_id, tenant_id, agent_id, title, status, created_at, updated_at, created_by_agent_id, trace_id, task_class, group_id, relayed_from_task_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
             (task_id, tenant_id, agent_id, title, status, created_at, updated_at,
-             created_by_agent_id, trace_id, task_class, group_id),
+             created_by_agent_id, trace_id, task_class, group_id,
+             relayed_from_task_id),
         )
         conn.commit()
 
