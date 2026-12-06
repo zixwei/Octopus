@@ -51,7 +51,7 @@
 ## 部署形态（1.0）
 
 - 默认单机：SQLite + 进程内总线  
-- `docker-compose` / Postgres / Valkey：**不在 1.0 演示路径**（避免「看起来接了其实没接线」）
+- Docker 自托管部署现已存在（见 `fleet-kit/DEPLOY.md`：仅 API 的 Compose + `fleet-data` 命名卷 + `/health` 检查，item 16）；Postgres / Valkey 适配器仍未接线（Hub 仍使用 SQLite + 进程内总线，适配器接线是另一个独立的开放任务）。不要声称 Postgres / Valkey 已接入。
 
 ## 版本字符串
 

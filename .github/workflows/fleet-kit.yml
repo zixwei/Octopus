@@ -35,6 +35,31 @@ jobs:
         env:
           FLEET_SKIP_PIP: "1"
         run: bash demo.sh
+      - name: Run HTTP integration example
+        run: |
+          eval "$(python3 scripts/gen_keys.py demo --shell)"
+          {
+            echo "AI_FLEET_TENANT_API_KEYS=$AI_FLEET_TENANT_API_KEYS"
+            echo "AI_FLEET_AGENT_API_KEYS=$AI_FLEET_AGENT_API_KEYS"
+            echo "FLEET_API_KEY=$FLEET_API_KEY"
+            echo "FLEET_AGENT_A_KEY=$FLEET_AGENT_A_KEY"
+            echo "FLEET_AGENT_B_KEY=$FLEET_AGENT_B_KEY"
+          } >> "$GITHUB_ENV"
+          AI_FLEET_DB="sqlite:////tmp/quickstart.db" nohup python3 -m uvicorn app.main:app --host 127.0.0.1 --port 8766 > /tmp/quickstart-hub.log 2>&1 &
+          for i in $(seq 1 50); do
+            if curl -sf http://127.0.0.1:8766/health; then
+              echo
+              echo "Hub is healthy"
+              break
+            fi
+            if [ "$i" -eq 50 ]; then
+              cat /tmp/quickstart-hub.log
+              exit 1
+            fi
+            sleep 1
+          done
+          FLEET_HUB_URL=http://127.0.0.1:8766 python3 examples/http_quickstart.py
+          pkill -f "uvicorn app.main:app --host 127.0.0.1 --port 8766" || true
 
   docker:
     # Item 16: build the Hub image, boot it with Compose, smoke-test the
