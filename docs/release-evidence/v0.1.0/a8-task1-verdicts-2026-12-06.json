@@ -1,0 +1,166 @@
+{
+  "commit": "5dac809",
+  "ran_at_et": "2026-12-06T14:15:34+00:00",
+  "full_suite": "471 passed / 1 skipped (33.32s, exit 0)",
+  "items": {
+    "T01": {
+      "batch_verdict": "PASS",
+      "batch_passed": 18,
+      "batch_failed": 0,
+      "files": [
+        "tests/test_t01_agent_identity.py",
+        "tests/test_t01_receipt.py",
+        "tests/test_t01_t08.py"
+      ],
+      "scale": "100/100 confirmed round trips with receipts (t01_100_runs.jsonl)",
+      "verdict": "PASS"
+    },
+    "T02": {
+      "batch_verdict": "PASS",
+      "batch_passed": 44,
+      "batch_failed": 0,
+      "files": [
+        "tests/test_smoke.py",
+        "tests/test_s1c05_a2a_communication.py",
+        "tests/test_s1c08_realtime_events.py",
+        "tests/test_t09_correlation.py"
+      ],
+      "scale": "100/100 replays, 0 duplicate rows (t02_100_runs.jsonl)",
+      "verdict": "PASS"
+    },
+    "T03": {
+      "batch_verdict": "PASS",
+      "batch_passed": 29,
+      "batch_failed": 0,
+      "files": [
+        "tests/test_s1c09_task_delegation_status.py",
+        "tests/test_status_authz.py",
+        "tests/test_cas_concurrency.py",
+        "tests/test_t01_t08.py"
+      ],
+      "verdict": "PASS"
+    },
+    "T04": {
+      "batch_verdict": "PASS",
+      "batch_passed": 43,
+      "batch_failed": 0,
+      "files": [
+        "tests/test_p11_task_delegation.py",
+        "tests/test_s1c09_task_delegation_status.py",
+        "tests/test_s1c11.py"
+      ],
+      "verdict": "PASS"
+    },
+    "T05": {
+      "batch_verdict": "PASS",
+      "batch_passed": 49,
+      "batch_failed": 0,
+      "files": [
+        "tests/test_s1c09_task_delegation_status.py",
+        "tests/test_s1c07.py",
+        "tests/test_s1c12.py",
+        "tests/test_status_authz.py"
+      ],
+      "verdict": "PASS"
+    },
+    "T06": {
+      "batch_verdict": "PASS",
+      "batch_passed": 2,
+      "batch_failed": 0,
+      "files": [
+        "tests/test_s1c05_a2a_communication.py::test_disconnect_resume_end_to_end",
+        "tests/test_s1c08_realtime_events.py::test_disconnect_resume_replay"
+      ],
+      "timed_recovery_s": 0.64,
+      "verdict": "PASS"
+    },
+    "T07": {
+      "batch_verdict": "PASS",
+      "batch_passed": 82,
+      "batch_failed": 0,
+      "files": [
+        "tests/test_t01_t08.py",
+        "tests/test_status_authz.py",
+        "tests/test_audit_access.py",
+        "tests/test_b2_bruteforce.py"
+      ],
+      "verdict": "PASS"
+    },
+    "T08": {
+      "batch_verdict": "PASS",
+      "batch_passed": 42,
+      "batch_failed": 0,
+      "files": [
+        "tests/test_t01_t08.py",
+        "tests/test_p11_tenant_send_as.py",
+        "tests/test_audit_access.py"
+      ],
+      "verdict": "PASS"
+    },
+    "T09": {
+      "batch_verdict": "PASS",
+      "batch_passed": 11,
+      "batch_failed": 0,
+      "files": [
+        "tests/test_t09_correlation.py"
+      ],
+      "verdict": "PASS"
+    },
+    "T10": {
+      "batch_verdict": "PASS",
+      "batch_passed": 17,
+      "batch_failed": 0,
+      "files": [
+        "tests/test_t10_budget.py",
+        "tests/test_t10_t15_frozen.py"
+      ],
+      "verdict": "PASS"
+    },
+    "T11": {
+      "batch_verdict": "PASS",
+      "batch_passed": 8,
+      "batch_failed": 0,
+      "files": [
+        "tests/test_t11_a2a_push.py"
+      ],
+      "verdict": "PASS"
+    },
+    "T12": {
+      "batch_verdict": "PASS",
+      "batch_passed": 12,
+      "batch_failed": 0,
+      "files": [
+        "tests/test_t12_jws_webhook.py"
+      ],
+      "rotation": "new kid 202 at once, old 202 until revoked, old 401 after revoke, new still 202",
+      "verdict": "PASS"
+    },
+    "T13": {
+      "batch_verdict": "PASS",
+      "batch_passed": 11,
+      "batch_failed": 0,
+      "files": [
+        "tests/test_t13_agent_card.py"
+      ],
+      "verdict": "PASS"
+    },
+    "T14": {
+      "batch_verdict": "PASS",
+      "batch_passed": 10,
+      "batch_failed": 0,
+      "files": [
+        "tests/test_t14_artifact.py"
+      ],
+      "verdict": "PASS"
+    },
+    "T15": {
+      "batch_verdict": "PASS",
+      "batch_passed": 16,
+      "batch_failed": 0,
+      "files": [
+        "tests/test_t15_sandbox.py"
+      ],
+      "verdict": "PASS"
+    }
+  }
+}
