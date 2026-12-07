@@ -49,3 +49,12 @@ jobs:
       - name: Build Windows
         run: flutter build windows --release
         working-directory: flutter-app
+      - name: Upload Windows build
+        # 真机测试要把编译好的程序交给主人在真 Windows 机上直接跑, CI
+        # 只验编译不留产物是不够的; 上传整个 Release 文件夹 (exe +
+        # 依赖 dll / 数据文件), 主人在 main 的 CI 产物里下载。
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-client
+          path: flutter-app/build/windows/x64/runner/Release/
+          if-no-files-found: error
