@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<title>Agent Fleet</title>
+<link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div id="app">
+    <div id="unconfigured" class="hidden">
+      <p class="msg">请先在设置里填写 Hub 地址与租户密钥</p>
+      <button id="openSettingsBtn" class="primary">打开设置</button>
+    </div>
+
+    <div id="main" class="hidden">
+      <header class="tabs">
+        <button class="tab-btn active" data-tab="agents">Agents</button>
+        <button class="tab-btn" data-tab="connectors">连接器</button>
+        <button class="tab-btn" data-tab="tasks">任务</button>
+        <button class="tab-btn" data-tab="approvals">批准</button>
+        <button class="tab-btn" data-tab="budgets">预算</button>
+      </header>
+
+      <section class="content">
+        <div class="tab-panel active" data-panel="agents">
+          <p class="placeholder">Agents 列表占位</p>
+        </div>
+        <div class="tab-panel" data-panel="connectors">
+          <p class="placeholder">连接器列表占位</p>
+        </div>
+        <div class="tab-panel" data-panel="tasks">
+          <p class="placeholder">任务列表占位</p>
+        </div>
+        <div class="tab-panel" data-panel="approvals">
+          <p class="placeholder">批准列表占位</p>
+        </div>
+        <div class="tab-panel" data-panel="budgets">
+          <p class="placeholder">预算信息占位</p>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

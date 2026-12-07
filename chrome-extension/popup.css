@@ -1,0 +1,94 @@
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  width: 420px;
+  background: #08090a;
+  color: #e5e7eb;
+  font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-size: 14px;
+}
+
+#app {
+  display: flex;
+  flex-direction: column;
+}
+
+.hidden {
+  display: none !important;
+}
+
+#unconfigured {
+  padding: 32px 20px;
+  text-align: center;
+}
+
+#unconfigured .msg {
+  color: #9ca3af;
+  margin-bottom: 16px;
+  line-height: 1.6;
+}
+
+button {
+  font-family: inherit;
+  font-size: 14px;
+  cursor: pointer;
+  border-radius: 6px;
+  border: 1px solid #2a2b2e;
+  background: #141517;
+  color: #e5e7eb;
+  padding: 8px 14px;
+}
+
+button:hover {
+  opacity: 0.9;
+}
+
+button.primary {
+  background: #e4f222;
+  border-color: #e4f222;
+  color: #08090a;
+  font-weight: 600;
+}
+
+.tabs {
+  display: flex;
+  border-bottom: 1px solid #1f2023;
+}
+
+.tab-btn {
+  flex: 1;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  padding: 12px 4px;
+  color: #9ca3af;
+  font-size: 13px;
+  border-bottom: 2px solid transparent;
+}
+
+.tab-btn.active {
+  color: #e5e7eb;
+  border-bottom-color: #e4f222;
+}
+
+.content {
+  padding: 16px;
+  min-height: 240px;
+}
+
+.tab-panel {
+  display: none;
+}
+
+.tab-panel.active {
+  display: block;
+}
+
+.placeholder {
+  color: #6b7280;
+  text-align: center;
+  margin-top: 60px;
+}
