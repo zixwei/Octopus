@@ -130,6 +130,66 @@ class ApiClient {
     return Agent.fromJson(data);
   }
 
+  /// 类型化接口: 任务、消息、产出物。
+  Future<List<TaskItem>> listTasks({String? groupId}) async {
+    final String path = (groupId != null && groupId.isNotEmpty)
+        ? '/tasks?group_id=$groupId'
+        : '/tasks';
+    final List<dynamic> data = await getList(path);
+    return data
+        .map((dynamic item) => TaskItem.fromJson(asJsonMap(item)))
+        .toList();
+  }
+
+  Future<TaskItem> getTask(String id) async {
+    final Map<String, dynamic> data = await get('/tasks/$id');
+    return TaskItem.fromJson(data);
+  }
+
+  Future<TaskItem> createTask(Map<String, dynamic> body) async {
+    final Map<String, dynamic> data = await post('/tasks', data: body);
+    return TaskItem.fromJson(data);
+  }
+
+  Future<List<TaskMessage>> listTaskMessages(String taskId) async {
+    final List<dynamic> data = await getList('/tasks/$taskId/messages');
+    return data
+        .map((dynamic item) => TaskMessage.fromJson(asJsonMap(item)))
+        .toList();
+  }
+
+  Future<TaskMessage> sendTaskMessage(
+      String taskId, Map<String, dynamic> body) async {
+    final Map<String, dynamic> data =
+        await post('/tasks/$taskId/messages', data: body);
+    return TaskMessage.fromJson(data);
+  }
+
+  Future<TaskItem> relayTask(String taskId, Map<String, dynamic> body) async {
+    final Map<String, dynamic> data =
+        await post('/tasks/$taskId/relay', data: body);
+    return TaskItem.fromJson(data);
+  }
+
+  Future<TaskItem> setTaskStatus(
+      String taskId, Map<String, dynamic> body) async {
+    final Map<String, dynamic> data =
+        await post('/tasks/$taskId/status', data: body);
+    return TaskItem.fromJson(data);
+  }
+
+  Future<List<ArtifactMeta>> listTaskArtifacts(String taskId) async {
+    final List<dynamic> data = await getList('/tasks/$taskId/artifacts');
+    return data
+        .map((dynamic item) => ArtifactMeta.fromJson(asJsonMap(item)))
+        .toList();
+  }
+
+  Future<Map<String, dynamic>> readTaskArtifact(
+      String taskId, String artifactId) async {
+    return get('/tasks/$taskId/artifacts/$artifactId');
+  }
+
   Future<Response<dynamic>> _request(
     Future<Response<dynamic>> Function() action,
   ) async {

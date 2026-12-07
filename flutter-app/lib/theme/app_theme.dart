@@ -38,6 +38,11 @@ class AppSpacing {
   static const double x4 = unit * 4;
   static const double x6 = unit * 6;
   static const double x8 = unit * 8;
+  // 语义别名: xs=4, sm=8, md=12, lg=16。
+  static const double xs = x1;
+  static const double sm = x2;
+  static const double md = x3;
+  static const double lg = x4;
 }
 
 /// 数字展示统一使用 tabular-nums, 避免数字跳动。

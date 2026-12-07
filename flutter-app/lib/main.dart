@@ -7,6 +7,7 @@ import 'core/auth_store.dart';
 import 'core/errors.dart';
 import 'pages/agents_page.dart';
 import 'pages/connectors_page.dart';
+import 'pages/tasks_page.dart';
 import 'theme/app_theme.dart';
 
 final GlobalKey<ScaffoldMessengerState> rootScaffoldMessengerKey =
@@ -267,6 +268,8 @@ class _MainShellState extends State<MainShell> {
       page = const AgentsPage();
     } else if (_selectedIndex == 1) {
       page = const ConnectorsPage();
+    } else if (_selectedIndex == 2) {
+      page = const TasksPage();
     } else {
       page = _EmptyPlaceholder(label: _entries[_selectedIndex].label);
     }

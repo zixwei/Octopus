@@ -3,6 +3,7 @@ import 'package:agent_fleet/core/auth_store.dart';
 import 'package:agent_fleet/core/models.dart';
 import 'package:agent_fleet/pages/agents_page.dart';
 import 'package:agent_fleet/pages/connectors_page.dart';
+import 'package:agent_fleet/pages/tasks_page.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -39,6 +40,66 @@ class _FakeApiClient extends ApiClient {
         testEvidence: 'smoke',
         knownLimits: 'none',
         status: 'Active',
+      ),
+    ];
+  }
+
+  @override
+  Future<List<TaskItem>> listTasks({String? groupId}) async {
+    return <TaskItem>[
+      TaskItem(
+        taskId: 'task-1',
+        agentId: 'console',
+        title: '测试任务',
+        status: 'submitted',
+        taskClass: 'REQUIRED',
+        createdAt: DateTime.utc(2026, 12, 7, 7, 0),
+        updatedAt: DateTime.utc(2026, 12, 7, 7, 0),
+      ),
+    ];
+  }
+
+  @override
+  Future<TaskItem> getTask(String id) async {
+    return TaskItem(
+      taskId: 'task-1',
+      agentId: 'console',
+      title: '测试任务',
+      status: 'submitted',
+      taskClass: 'REQUIRED',
+      traceId: 'trace-1',
+      createdAt: DateTime.utc(2026, 12, 7, 7, 0),
+      updatedAt: DateTime.utc(2026, 12, 7, 7, 0),
+    );
+  }
+
+  @override
+  Future<List<TaskMessage>> listTaskMessages(String taskId) async {
+    return <TaskMessage>[
+      TaskMessage(
+        messageId: 'msg-1',
+        taskId: 'task-1',
+        senderAgentId: 'console',
+        recipientAgentId: 'console',
+        eventType: 'task.body',
+        payload: const <String, dynamic>{'text': '做这件事'},
+        createdAt: DateTime.utc(2026, 12, 7, 7, 0, 10),
+      ),
+    ];
+  }
+
+  @override
+  Future<List<ArtifactMeta>> listTaskArtifacts(String taskId) async {
+    return <ArtifactMeta>[
+      const ArtifactMeta(
+        artifactId: 'art-1',
+        taskId: 'task-1',
+        contentType: 'text/plain',
+        totalSize: 12,
+        receivedSize: 12,
+        chunkCount: 1,
+        lastChunkReceived: true,
+        status: 'COMPLETED',
       ),
     ];
   }
@@ -84,5 +145,21 @@ void main() {
     await tester.tap(find.text('test-vendor'));
     await tester.pump();
     expect(find.text('https://example.invalid/v1'), findsOneWidget);
+  });
+
+  testWidgets('TasksPage renders the task list and opens the detail',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(_wrap(const TasksPage(), _FakeApiClient()));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('测试任务'), findsOneWidget);
+    expect(find.text('新建任务'), findsOneWidget);
+    await tester.tap(find.text('测试任务'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('art-1'), findsOneWidget);
+    expect(find.textContaining('做这件事'), findsOneWidget);
+    expect(find.text('产出物'), findsOneWidget);
   });
 }
