@@ -13,6 +13,7 @@ dependencies:
   dio: ^5.4.3
   flutter_secure_storage: ^9.2.2
   window_manager: ^0.4.2
+  file_picker: ^8.1.0
 
 dev_dependencies:
   flutter_test:

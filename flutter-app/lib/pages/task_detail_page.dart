@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -231,6 +232,44 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
     }
   }
 
+  String _extensionForContentType(String contentType) {
+    switch (contentType) {
+      case 'text/plain':
+        return '.txt';
+      case 'application/json':
+        return '.json';
+      case 'text/markdown':
+        return '.md';
+      case 'text/csv':
+        return '.csv';
+      default:
+        return '';
+    }
+  }
+
+  Future<void> _saveArtifactToFile(String artifactId, String contentType, String data) async {
+    try {
+      final bytes = base64Decode(data);
+      final fileName = '$artifactId${_extensionForContentType(contentType)}';
+      final path = await FilePicker.platform.saveFile(
+        dialogTitle: '保存产出物',
+        fileName: fileName,
+        bytes: bytes,
+      );
+      if (!mounted) return;
+      if (path != null && path.isNotEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('已保存到 $path')),
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      final message = e is ApiException ? e.message : '保存产出物失败, 请重试';
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(message)));
+    }
+  }
+
   Future<void> _openArtifact(ArtifactMeta artifact) async {
     try {
       final apiClient = ref.read(apiClientProvider);
@@ -242,6 +281,7 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
       final status = (raw['status'] as String?) ?? artifact.status;
       final data = raw['data'] as String?;
       final sha256 = raw['sha256'] as String?;
+      final canSave = status == 'COMPLETED' && data != null;
       if (status == 'COMPLETED' &&
           contentType.startsWith('text/') &&
           data != null) {
@@ -255,6 +295,12 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
               child: SingleChildScrollView(child: SelectableText(text)),
             ),
             actions: [
+              if (canSave)
+                TextButton(
+                  onPressed: () =>
+                      _saveArtifactToFile(artifact.artifactId, contentType, data),
+                  child: const Text('保存到文件'),
+                ),
               TextButton(
                 onPressed: () => Navigator.of(context).pop(),
                 child: const Text('关闭'),
@@ -277,6 +323,12 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
               ],
             ),
             actions: [
+              if (canSave)
+                TextButton(
+                  onPressed: () =>
+                      _saveArtifactToFile(artifact.artifactId, contentType, data),
+                  child: const Text('保存到文件'),
+                ),
               TextButton(
                 onPressed: () => Navigator.of(context).pop(),
                 child: const Text('关闭'),
