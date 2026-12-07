@@ -41,10 +41,39 @@
           <div class="list" data-list="tasks"></div>
         </div>
         <div class="tab-panel" data-panel="approvals">
-          <p class="placeholder">批准列表占位</p>
+          <div class="filter-chips" data-filter-chips="approvals">
+            <button type="button" class="chip-btn active" data-filter="all">全部</button>
+            <button type="button" class="chip-btn" data-filter="pending">待处理</button>
+            <button type="button" class="chip-btn" data-filter="granted">已批准</button>
+            <button type="button" class="chip-btn" data-filter="denied">已拒绝</button>
+          </div>
+          <div class="error-bar hidden" data-error="approvals"></div>
+          <div class="list" data-list="approvals"></div>
         </div>
         <div class="tab-panel" data-panel="budgets">
-          <p class="placeholder">预算信息占位</p>
+          <div class="error-bar hidden" data-error="budgets"></div>
+          <div class="success-bar hidden" data-success="budgets"></div>
+          <div class="budget-summary">
+            <div class="budget-card">
+              <div class="budget-card-label">已用</div>
+              <div class="budget-card-value" data-budget="used">-</div>
+            </div>
+            <div class="budget-card">
+              <div class="budget-card-label">限额</div>
+              <div class="budget-card-value" data-budget="limit">-</div>
+            </div>
+            <div class="budget-card">
+              <div class="budget-card-label">剩余</div>
+              <div class="budget-card-value" data-budget="remaining">-</div>
+            </div>
+          </div>
+          <div class="list" data-list="budgetEvents"></div>
+          <div class="budget-set-limit">
+            <label>设置限额 (美元)
+              <input type="text" id="budgetLimitInput" placeholder="例如 100.00" />
+            </label>
+            <button id="saveBudgetLimitBtn" class="primary">保存限额</button>
+          </div>
         </div>
       </section>
     </div>
@@ -118,6 +147,27 @@
           <button type="submit" class="primary">创建</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <div id="budgetApprovalModal" class="modal-overlay hidden">
+    <div class="modal-card">
+      <h3>预算限额审批</h3>
+      <div class="error-bar hidden" data-error="budgetApproval"></div>
+      <div class="detail-row">
+        <span class="detail-label">审批 ID</span>
+        <span class="detail-value" data-field="approvalId"></span>
+      </div>
+      <div class="detail-row">
+        <span class="detail-label">当前状态</span>
+        <span class="detail-value" data-field="approvalStatus"></span>
+      </div>
+      <p class="hint-text">请到批准页批准这条审批, 批准后点执行设置</p>
+      <div class="modal-actions">
+        <button type="button" class="secondary" data-action="refresh-budget-approval">刷新状态</button>
+        <button type="button" class="primary" data-action="execute-budget-limit" disabled>执行设置</button>
+        <button type="button" class="secondary" data-action="close-budget-approval">关闭</button>
+      </div>
     </div>
   </div>
 
