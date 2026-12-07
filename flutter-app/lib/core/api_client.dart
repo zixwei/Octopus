@@ -1,0 +1,258 @@
+import 'package:dio/dio.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import 'auth_store.dart';
+import 'config.dart';
+import 'errors.dart';
+import 'models.dart';
+
+final Provider<ApiClient> apiClientProvider = Provider<ApiClient>(
+  (ref) => ApiClient(authStore: ref.watch(authStoreProvider)),
+);
+
+/// 对 Dio 的统一封装: 自动附加租户密钥、超时控制、错误映射。
+class ApiClient {
+  ApiClient({required AuthStore authStore, Dio? dio})
+      : _authStore = authStore,
+        _dio = dio ?? Dio() {
+    _dio.options.connectTimeout = AppConfig.connectTimeout;
+    _dio.options.receiveTimeout = AppConfig.receiveTimeout;
+    _dio.interceptors.add(
+      InterceptorsWrapper(onRequest: _onRequest),
+    );
+  }
+
+  final AuthStore _authStore;
+  final Dio _dio;
+
+  Future<void> _onRequest(
+    RequestOptions options,
+    RequestInterceptorHandler handler,
+  ) async {
+    final String hubUrl = await _authStore.readHubUrl();
+    final String? tenantKey = await _authStore.readTenantKey();
+    options.baseUrl = hubUrl;
+    if (tenantKey != null && tenantKey.isNotEmpty) {
+      options.headers['X-API-Key'] = tenantKey;
+    }
+    handler.next(options);
+  }
+
+  Future<Map<String, dynamic>> get(
+    String path, {
+    Map<String, dynamic>? queryParameters,
+  }) async {
+    final Response<dynamic> response = await _request(
+      () => _dio.get<dynamic>(path, queryParameters: queryParameters),
+    );
+    return asJsonMap(response.data);
+  }
+
+  Future<List<dynamic>> getList(
+    String path, {
+    Map<String, dynamic>? queryParameters,
+  }) async {
+    final Response<dynamic> response = await _request(
+      () => _dio.get<dynamic>(path, queryParameters: queryParameters),
+    );
+    return asJsonList(response.data);
+  }
+
+  Future<Map<String, dynamic>> post(
+    String path, {
+    Object? data,
+  }) async {
+    final Response<dynamic> response = await _request(
+      () => _dio.post<dynamic>(path, data: data),
+    );
+    return asJsonMap(response.data);
+  }
+
+  Future<Map<String, dynamic>> put(
+    String path, {
+    Object? data,
+  }) async {
+    final Response<dynamic> response = await _request(
+      () => _dio.put<dynamic>(path, data: data),
+    );
+    return asJsonMap(response.data);
+  }
+
+  /// 类型化接口: Agents 与连接器。
+  Future<List<Agent>> listAgents() async {
+    final List<dynamic> data = await getList('/agents');
+    return data
+        .map((dynamic item) => Agent.fromJson(item as Map<String, dynamic>))
+        .toList();
+  }
+
+  Future<List<Connector>> listConnectors() async {
+    final List<dynamic> data = await getList('/connectors');
+    return data
+        .map((dynamic item) => Connector.fromJson(item as Map<String, dynamic>))
+        .toList();
+  }
+
+  Future<Connector> createConnector(Map<String, dynamic> body) async {
+    final Map<String, dynamic> data = await post('/connectors', data: body);
+    return Connector.fromJson(data);
+  }
+
+  Future<Connector> enableConnector(String connectorId) async {
+    final Map<String, dynamic> data = await post(
+      '/connectors/$connectorId/enable',
+      data: <String, dynamic>{},
+    );
+    return Connector.fromJson(data);
+  }
+
+  Future<Connector> disableConnector(String connectorId) async {
+    final Map<String, dynamic> data = await post(
+      '/connectors/$connectorId/disable',
+      data: <String, dynamic>{},
+    );
+    return Connector.fromJson(data);
+  }
+
+  Future<Agent> approveAgent(String agentId) async {
+    final Map<String, dynamic> data = await post(
+      '/agents/$agentId/approve',
+      data: <String, dynamic>{},
+    );
+    return Agent.fromJson(data);
+  }
+
+  Future<Agent> suspendAgent(String agentId) async {
+    final Map<String, dynamic> data = await post(
+      '/agents/$agentId/suspend',
+      data: <String, dynamic>{},
+    );
+    return Agent.fromJson(data);
+  }
+
+  Future<Response<dynamic>> _request(
+    Future<Response<dynamic>> Function() action,
+  ) async {
+    try {
+      return await action();
+    } on DioException catch (error) {
+      throw _mapError(error);
+    }
+  }
+
+  ApiException _mapError(DioException error) {
+    final String? traceId = error.response?.headers.value('X-Trace-Id');
+    switch (error.type) {
+      case DioExceptionType.connectionTimeout:
+      case DioExceptionType.sendTimeout:
+      case DioExceptionType.receiveTimeout:
+      case DioExceptionType.transformTimeout:
+        return ApiException.timeout(traceId: traceId);
+      case DioExceptionType.connectionError:
+        return ApiException.network(traceId: traceId);
+      case DioExceptionType.badCertificate:
+        return ApiException.network(
+          message: '证书校验失败, 请检查 Hub 地址',
+          traceId: traceId,
+        );
+      case DioExceptionType.cancel:
+        return ApiException.network(message: '请求已取消', traceId: traceId);
+      case DioExceptionType.badResponse:
+        final int statusCode = error.response?.statusCode ?? 0;
+        final Map<String, dynamic> body = asJsonMap(error.response?.data);
+        final String? backendMessage = readString(body, 'message');
+        final String? code = readString(body, 'code');
+        Duration? retryAfter;
+        if (statusCode == 429) {
+          final String? retryAfterHeader =
+              error.response?.headers.value('Retry-After');
+          final int? seconds = int.tryParse(retryAfterHeader ?? '');
+          if (seconds != null) {
+            retryAfter = Duration(seconds: seconds);
+          }
+        }
+        return ApiException.fromStatusCode(
+          statusCode: statusCode,
+          code: code,
+          backendMessage: backendMessage,
+          traceId: traceId,
+          retryAfter: retryAfter,
+        );
+      case DioExceptionType.unknown:
+        return ApiException.network(
+          message: error.message,
+          traceId: traceId,
+        );
+    }
+  }
+}
+
+/// 将任意响应体防御式解析为 Map, 不符合预期时返回空 Map。
+Map<String, dynamic> asJsonMap(dynamic data) {
+  if (data is Map<String, dynamic>) {
+    return data;
+  }
+  if (data is Map) {
+    return data.map(
+      (dynamic key, dynamic value) =>
+          MapEntry<String, dynamic>(key.toString(), value),
+    );
+  }
+  return <String, dynamic>{};
+}
+
+/// 将任意响应体防御式解析为 List, 不符合预期时返回空 List。
+List<dynamic> asJsonList(dynamic data) {
+  if (data is List) {
+    return data;
+  }
+  if (data is Map && data['items'] is List) {
+    return data['items'] as List<dynamic>;
+  }
+  return <dynamic>[];
+}
+
+/// 从 Map 中安全读取字符串字段。
+String? readString(Map<String, dynamic> map, String key) {
+  final dynamic value = map[key];
+  if (value is String) {
+    return value;
+  }
+  return null;
+}
+
+/// 从 Map 中安全读取整数字段。
+int? readInt(Map<String, dynamic> map, String key) {
+  final dynamic value = map[key];
+  if (value is int) {
+    return value;
+  }
+  if (value is num) {
+    return value.toInt();
+  }
+  if (value is String) {
+    return int.tryParse(value);
+  }
+  return null;
+}
+
+/// 从 Map 中安全读取浮点数字段。
+double? readDouble(Map<String, dynamic> map, String key) {
+  final dynamic value = map[key];
+  if (value is num) {
+    return value.toDouble();
+  }
+  if (value is String) {
+    return double.tryParse(value);
+  }
+  return null;
+}
+
+/// 从 Map 中安全读取布尔字段。
+bool? readBool(Map<String, dynamic> map, String key) {
+  final dynamic value = map[key];
+  if (value is bool) {
+    return value;
+  }
+  return null;
+}

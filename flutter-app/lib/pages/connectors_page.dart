@@ -1,0 +1,561 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../core/api_client.dart';
+import '../core/errors.dart';
+import '../core/models.dart';
+import '../theme/app_theme.dart';
+
+class ConnectorsPage extends ConsumerStatefulWidget {
+  const ConnectorsPage({super.key});
+
+  @override
+  ConsumerState<ConnectorsPage> createState() => _ConnectorsPageState();
+}
+
+class _ConnectorsPageState extends ConsumerState<ConnectorsPage> {
+  static const Duration _pollInterval = Duration(seconds: 10);
+  Timer? _pollTimer;
+  List<Connector> _connectors = <Connector>[];
+  bool _isLoading = true;
+  String? _errorMessage;
+  String? _expandedConnectorId;
+  final Set<String> _busyConnectorIds = <String>{};
+
+  @override
+  void initState() {
+    super.initState();
+    _fetchConnectors(showLoading: true);
+    _pollTimer = Timer.periodic(_pollInterval, (_) {
+      _fetchConnectors(showLoading: false);
+    });
+  }
+
+  @override
+  void dispose() {
+    _pollTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _fetchConnectors({required bool showLoading}) async {
+    if (showLoading) {
+      setState(() {
+        _isLoading = true;
+        _errorMessage = null;
+      });
+    }
+    try {
+      final ApiClient apiClient = ref.read(apiClientProvider);
+      final List<Connector> connectors = await apiClient.listConnectors();
+      if (!mounted) return;
+      setState(() {
+        _connectors = connectors;
+        _isLoading = false;
+        _errorMessage = null;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _isLoading = false;
+        _errorMessage = _messageFor(error);
+      });
+    }
+  }
+
+  String _messageFor(Object error) {
+    if (error is ApiException) {
+      return error.message;
+    }
+    return '加载连接器列表失败, 请重试';
+  }
+
+  Future<bool> _confirm(String title, String content) async {
+    final bool? result = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext dialogContext) {
+        return AlertDialog(
+          title: Text(title),
+          content: Text(content),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('确认'),
+            ),
+          ],
+        );
+      },
+    );
+    return result ?? false;
+  }
+
+  Future<void> _enable(Connector connector) async {
+    final bool confirmed = await _confirm(
+      '启用连接器',
+      '确认启用连接器「${connector.vendor}」(${connector.connectorId}) 吗?',
+    );
+    if (!confirmed) return;
+    await _runAction(connector.connectorId, () async {
+      final ApiClient apiClient = ref.read(apiClientProvider);
+      await apiClient.enableConnector(connector.connectorId);
+    });
+  }
+
+  Future<void> _disable(Connector connector) async {
+    final bool confirmed = await _confirm(
+      '停用连接器',
+      '确认停用连接器「${connector.vendor}」(${connector.connectorId}) 吗?',
+    );
+    if (!confirmed) return;
+    await _runAction(connector.connectorId, () async {
+      final ApiClient apiClient = ref.read(apiClientProvider);
+      await apiClient.disableConnector(connector.connectorId);
+    });
+  }
+
+  Future<void> _runAction(String connectorId, Future<void> Function() action) async {
+    setState(() {
+      _busyConnectorIds.add(connectorId);
+    });
+    try {
+      await action();
+      await _fetchConnectors(showLoading: false);
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(_messageFor(error))),
+      );
+    } finally {
+      if (mounted) {
+        setState(() {
+          _busyConnectorIds.remove(connectorId);
+        });
+      }
+    }
+  }
+
+  Future<void> _openCreateDialog() async {
+    final Map<String, String>? payload = await showDialog<Map<String, String>>(
+      context: context,
+      builder: (BuildContext dialogContext) => const _CreateConnectorDialog(),
+    );
+    if (payload == null) return;
+    try {
+      final ApiClient apiClient = ref.read(apiClientProvider);
+      await apiClient.createConnector(payload);
+      if (!mounted) return;
+      await _fetchConnectors(showLoading: true);
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(_messageFor(error))),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: SafeArea(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+              child: Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Text('连接器', style: Theme.of(context).textTheme.titleMedium),
+                  ),
+                  FilledButton.icon(
+                    onPressed: _openCreateDialog,
+                    icon: const Icon(Icons.add),
+                    label: const Text('新建连接器'),
+                  ),
+                ],
+              ),
+            ),
+            if (_errorMessage != null && _connectors.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                child: Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: Text(
+                        _errorMessage!,
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                              color: Theme.of(context).colorScheme.error,
+                            ),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: () => _fetchConnectors(showLoading: true),
+                      child: const Text('重试'),
+                    ),
+                  ],
+                ),
+              ),
+            Expanded(child: _buildBody(context)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBody(BuildContext context) {
+    if (_isLoading && _connectors.isEmpty && _errorMessage == null) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (_errorMessage != null && _connectors.isEmpty) {
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Text(_errorMessage!, style: Theme.of(context).textTheme.bodyMedium),
+            const SizedBox(height: 12),
+            OutlinedButton(
+              onPressed: () => _fetchConnectors(showLoading: true),
+              child: const Text('重试'),
+            ),
+          ],
+        ),
+      );
+    }
+    if (_connectors.isEmpty) {
+      return Center(
+        child: Text('暂无连接器', style: Theme.of(context).textTheme.bodyMedium),
+      );
+    }
+    return ListView.separated(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      itemCount: _connectors.length,
+      separatorBuilder: (_, __) => const SizedBox(height: 8),
+      itemBuilder: (BuildContext context, int index) {
+        final Connector connector = _connectors[index];
+        return _ConnectorCard(
+          connector: connector,
+          expanded: _expandedConnectorId == connector.connectorId,
+          busy: _busyConnectorIds.contains(connector.connectorId),
+          onTap: () {
+            setState(() {
+              _expandedConnectorId = _expandedConnectorId == connector.connectorId
+                  ? null
+                  : connector.connectorId;
+            });
+          },
+          onEnable: () => _enable(connector),
+          onDisable: () => _disable(connector),
+        );
+      },
+    );
+  }
+}
+
+class _ConnectorCard extends StatelessWidget {
+  const _ConnectorCard({
+    required this.connector,
+    required this.expanded,
+    required this.busy,
+    required this.onTap,
+    required this.onEnable,
+    required this.onDisable,
+  });
+
+  final Connector connector;
+  final bool expanded;
+  final bool busy;
+  final VoidCallback onTap;
+  final VoidCallback onEnable;
+  final VoidCallback onDisable;
+
+  @override
+  Widget build(BuildContext context) {
+    final ColorScheme colorScheme = Theme.of(context).colorScheme;
+    return Card(
+      elevation: 0,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppRadius.large),
+        side: BorderSide(color: colorScheme.outlineVariant),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          InkWell(
+            onTap: onTap,
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(connector.vendor,
+                            style: Theme.of(context).textTheme.titleSmall),
+                        const SizedBox(height: 4),
+                        Text(
+                          connector.connectorId,
+                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                color: colorScheme.onSurfaceVariant,
+                              ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Text(connector.apiType, style: Theme.of(context).textTheme.bodySmall),
+                  const SizedBox(width: 8),
+                  _StatusChip(label: connector.status),
+                  const SizedBox(width: 8),
+                  Icon(expanded ? Icons.expand_less : Icons.expand_more),
+                ],
+              ),
+            ),
+          ),
+          if (expanded)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Divider(color: colorScheme.outlineVariant),
+                  const SizedBox(height: 12),
+                  _DetailRow(label: 'Protocol', value: connector.protocolVersion),
+                  const SizedBox(height: 8),
+                  _DetailRow(label: 'SDK Version', value: connector.sdkVersion),
+                  const SizedBox(height: 8),
+                  _DetailRow(label: 'Connector Version', value: connector.connectorVersion),
+                  const SizedBox(height: 8),
+                  _DetailRow(label: 'Auth Method', value: connector.authMethod),
+                  const SizedBox(height: 8),
+                  _DetailRow(label: 'Endpoint', value: connector.endpoint),
+                  const SizedBox(height: 8),
+                  _DetailRow(label: 'Test Evidence', value: connector.testEvidence),
+                  const SizedBox(height: 8),
+                  _DetailRow(label: 'Known Limits', value: connector.knownLimits),
+                  const SizedBox(height: 16),
+                  Row(
+                    children: <Widget>[
+                      FilledButton(
+                        onPressed: busy ? null : onEnable,
+                        child: busy
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : const Text('启用'),
+                      ),
+                      const SizedBox(width: 12),
+                      OutlinedButton(
+                        onPressed: busy ? null : onDisable,
+                        child: const Text('停用'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _StatusChip extends StatelessWidget {
+  const _StatusChip({required this.label});
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final ColorScheme colorScheme = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: colorScheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(AppRadius.small),
+      ),
+      child: Text(label, style: Theme.of(context).textTheme.labelSmall),
+    );
+  }
+}
+
+class _DetailRow extends StatelessWidget {
+  const _DetailRow({required this.label, required this.value});
+
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        SizedBox(
+          width: 140,
+          child: Text(
+            label,
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+          ),
+        ),
+        Expanded(
+          child: Text(value.isEmpty ? '-' : value,
+              style: Theme.of(context).textTheme.bodySmall),
+        ),
+      ],
+    );
+  }
+}
+
+class _CreateConnectorDialog extends StatefulWidget {
+  const _CreateConnectorDialog();
+
+  @override
+  State<_CreateConnectorDialog> createState() => _CreateConnectorDialogState();
+}
+
+class _CreateConnectorDialogState extends State<_CreateConnectorDialog> {
+  final GlobalKey<FormState> _formKey = GlobalKey<FormState>();
+  final TextEditingController _connectorIdController = TextEditingController();
+  final TextEditingController _vendorController = TextEditingController();
+  final TextEditingController _apiTypeController = TextEditingController();
+  final TextEditingController _protocolVersionController = TextEditingController();
+  final TextEditingController _sdkVersionController = TextEditingController();
+  final TextEditingController _connectorVersionController = TextEditingController();
+  final TextEditingController _authMethodController = TextEditingController();
+  final TextEditingController _endpointController = TextEditingController();
+  final TextEditingController _testEvidenceController = TextEditingController();
+  final TextEditingController _knownLimitsController = TextEditingController();
+
+  @override
+  void dispose() {
+    _connectorIdController.dispose();
+    _vendorController.dispose();
+    _apiTypeController.dispose();
+    _protocolVersionController.dispose();
+    _sdkVersionController.dispose();
+    _connectorVersionController.dispose();
+    _authMethodController.dispose();
+    _endpointController.dispose();
+    _testEvidenceController.dispose();
+    _knownLimitsController.dispose();
+    super.dispose();
+  }
+
+  String? _requiredValidator(String? value) {
+    if (value == null || value.trim().isEmpty) {
+      return '必填项';
+    }
+    return null;
+  }
+
+  void _submit() {
+    if (!_formKey.currentState!.validate()) return;
+    final Map<String, String> payload = <String, String>{
+      'connector_id': _connectorIdController.text.trim(),
+      'vendor': _vendorController.text.trim(),
+      'api_type': _apiTypeController.text.trim(),
+      'protocol_version': _protocolVersionController.text.trim(),
+      'sdk_version': _sdkVersionController.text.trim(),
+      'connector_version': _connectorVersionController.text.trim(),
+      'auth_method': _authMethodController.text.trim(),
+      'endpoint': _endpointController.text.trim(),
+      'test_evidence': _testEvidenceController.text.trim(),
+      'known_limits': _knownLimitsController.text.trim(),
+    };
+    Navigator.of(context).pop(payload);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('新建连接器'),
+      content: SizedBox(
+        width: 420,
+        child: Form(
+          key: _formKey,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                TextFormField(
+                  controller: _connectorIdController,
+                  decoration: const InputDecoration(labelText: 'Connector ID *'),
+                  validator: _requiredValidator,
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: _vendorController,
+                  decoration: const InputDecoration(labelText: 'Vendor *'),
+                  validator: _requiredValidator,
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: _apiTypeController,
+                  decoration: const InputDecoration(labelText: 'API Type *'),
+                  validator: _requiredValidator,
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: _endpointController,
+                  decoration: const InputDecoration(labelText: 'Endpoint *'),
+                  validator: _requiredValidator,
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: _protocolVersionController,
+                  decoration: const InputDecoration(labelText: 'Protocol Version'),
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: _sdkVersionController,
+                  decoration: const InputDecoration(labelText: 'SDK Version'),
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: _connectorVersionController,
+                  decoration: const InputDecoration(labelText: 'Connector Version'),
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: _authMethodController,
+                  decoration: const InputDecoration(labelText: 'Auth Method'),
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: _testEvidenceController,
+                  decoration: const InputDecoration(labelText: 'Test Evidence'),
+                  maxLines: 2,
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: _knownLimitsController,
+                  decoration: const InputDecoration(labelText: 'Known Limits'),
+                  maxLines: 2,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          onPressed: _submit,
+          child: const Text('创建'),
+        ),
+      ],
+    );
+  }
+}
