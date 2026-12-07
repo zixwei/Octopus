@@ -142,7 +142,7 @@ class _TasksPageState extends ConsumerState<TasksPage> {
     }
     // 正文用 sender console 单独发: Hub 租户密钥的 send-as 白名单
     // (AI_FLEET_TENANT_SEND_AS) 缺省 console 会 403, 此时必须取消已建任务。
-    final String newTaskId = createdTaskId!;
+    final String newTaskId = createdTaskId;
     try {
       await apiClient.sendTaskMessage(newTaskId, {
         'sender_agent_id': 'console',
