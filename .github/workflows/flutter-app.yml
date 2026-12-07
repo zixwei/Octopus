@@ -1,0 +1,30 @@
+name: flutter-app
+
+on:
+  push:
+    paths:
+      - "flutter-app/**"
+      - ".github/workflows/flutter-app.yml"
+  pull_request:
+    paths:
+      - "flutter-app/**"
+      - ".github/workflows/flutter-app.yml"
+
+jobs:
+  analyze-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.50.2"
+          channel: stable
+      - name: Install dependencies
+        run: flutter pub get
+        working-directory: flutter-app
+      - name: Analyze
+        run: flutter analyze
+        working-directory: flutter-app
+      - name: Test
+        run: flutter test
+        working-directory: flutter-app
