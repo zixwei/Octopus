@@ -328,13 +328,10 @@ def test_status_audit_chain(client):
     entries = _task_status_audit(client)
     assert len(entries) == 2
     # GET /audit is newest first.
-    # #y8q360 (§7.3 lifecycle auto-start): manual overrides audit with
-    # source "manual", distinguishing them from session-derived moves.
     assert entries[0]["detail"] == {
         "task_id": task_id,
         "from": "working",
         "to": "completed",
-        "source": "manual",
         "trace_id": entries[0]["detail"]["trace_id"],
         "principal": entries[0]["detail"]["principal"],
     }

@@ -186,11 +186,7 @@ def correlate_task(tenant_id: str, task_id: str) -> dict:
             sends.setdefault(d.get("message_id"), d)
         elif action == "message.receipt":
             receipts.setdefault(d.get("message_id"), d)
-        elif action == "task.status" or action == "task.status.derived":
-            # Manual overrides (task.status) and session-derived moves
-            # (task.status.derived, #y8q360) both count as the task's last
-            # audited status; a rejected late event (.rejected) has
-            # to=None and must not move it.
+        elif action == "task.status":
             to = d.get("to", d.get("status"))
             if to is None:
                 continue

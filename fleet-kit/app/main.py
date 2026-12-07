@@ -10,9 +10,6 @@ Endpoints (all except /health require X-API-Key; /ops/* take the operator key):
   GET  /tasks/{id}          get task status
   POST /tasks/{id}/status   move a task (submitted->working->completed/failed/cancelled;
                             agent keys: assignee, or creator for cancel; 409 on a lost race)
-  POST /tasks/{id}/session/started  #y8q360 §7.3: session start derives working (idempotent)
-  POST /tasks/{id}/session/ended    #y8q360 §7.3: session end derives completed/failed/
-                            cancelled; a normal end records the last message as the report
   POST /tasks/{id}/messages send a message (idempotent on idempotency_key)
   POST /tasks/{id}/messages/{message_id}/receipt
        recipient confirms delivery (formal T01 acceptance; idempotent)
@@ -808,7 +805,6 @@ def set_task_status(task_id: str, body: StatusIn, auth=Depends(require_api_key))
         "task_id": task_id,
         "from": previous,
         "to": body.status,
-        "source": "manual",
         "trace_id": task.get("trace_id"),
         "principal": audit.principal(auth),
     }
@@ -822,93 +818,6 @@ def set_task_status(task_id: str, body: StatusIn, auth=Depends(require_api_key))
         task_id,
         detail,
     )
-    return task
-
-
-class SessionEndedIn(BaseModel):
-    outcome: str = Field(min_length=1)
-
-
-def _audit_derived(auth, task_id, previous, task, outcome, rejected=False):
-    """Audit a session-derived transition. Action task.status.derived
-    (or .rejected for a late event on a terminal task) keeps derived
-    transitions distinguishable from manual task.status overrides in
-    the log; correlate_task accepts both as the task's last status."""
-    audit.record(
-        auth["tenant_id"],
-        "task.status.derived.rejected" if rejected else "task.status.derived",
-        task_id,
-        {
-            "task_id": task_id,
-            "from": previous,
-            "to": None if rejected else task["status"],
-            "outcome": outcome,
-            "report_message_id": None if rejected else task.get("report_message_id"),
-            "rejected": rejected,
-            "source": "derived",
-            "trace_id": task.get("trace_id"),
-            "principal": audit.principal(auth),
-        },
-    )
-
-
-def _session_auth(task, auth, target_status):
-    """Session events use the same key split as manual status moves:
-    the assigned agent (or a tenant/admin key) may report them."""
-    if not orchestration.can_request_status(task, auth, target_status):
-        raise HTTPException(
-            status_code=403,
-            detail="this credential may not report session events for this task",
-        )
-
-
-@app.post("/tasks/{task_id}/session/started")
-def session_started(task_id: str, auth=Depends(require_api_key)):
-    """#y8q360 (§7.3): a session starting counts as in progress.
-
-    Called by the agent when its session starts; the Hub derives
-    submitted -> working (idempotent when already working). The Hub
-    never probes for sessions; the agent reports its own lifecycle.
-    """
-    task = _get_task_for_tenant(task_id, auth["tenant_id"])
-    _session_auth(task, auth, "working")
-    previous = task["status"]
-    try:
-        task = orchestration.session_started(task_id)
-    except orchestration.SessionEventRejected as e:
-        _audit_derived(auth, task_id, e.current, task, "started", rejected=True)
-        raise HTTPException(status_code=409, detail=str(e))
-    except orchestration.TransitionConflict as e:
-        raise HTTPException(status_code=409, detail=str(e))
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    if task["status"] != previous:
-        _audit_derived(auth, task_id, previous, task, "started")
-    return task
-
-
-@app.post("/tasks/{task_id}/session/ended")
-def session_ended(task_id: str, body: SessionEndedIn, auth=Depends(require_api_key)):
-    """#y8q360 (§7.3): a normal session end counts as done, its last
-    reply is the report; failed/cancelled ends count as failed/
-    cancelled and record no report. Called by the agent when its
-    session ends; the Hub only derives, it never probes."""
-    if body.outcome not in orchestration.SESSION_OUTCOMES:
-        raise HTTPException(status_code=400, detail=f"unknown session outcome {body.outcome}")
-    task = _get_task_for_tenant(task_id, auth["tenant_id"])
-    target = orchestration.SESSION_OUTCOMES[body.outcome]
-    _session_auth(task, auth, target)
-    previous = task["status"]
-    try:
-        task = orchestration.session_ended(task_id, body.outcome)
-    except orchestration.SessionEventRejected as e:
-        _audit_derived(auth, task_id, e.current, task, body.outcome, rejected=True)
-        raise HTTPException(status_code=409, detail=str(e))
-    except orchestration.TransitionConflict as e:
-        raise HTTPException(status_code=409, detail=str(e))
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    _audit_derived(auth, task_id, previous, task, body.outcome)
     return task
 
 
