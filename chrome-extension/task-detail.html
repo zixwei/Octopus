@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<title>任务详情</title>
+<link rel="stylesheet" href="task-detail.css" />
+</head>
+<body>
+<div id="settingsMissing" class="settings-missing">
+<div class="settings-missing-card">
+<p>请先在设置里填写 Hub 地址与租户密钥</p>
+<button id="openSettingsBtn" class="btn-secondary">打开设置</button>
+</div>
+</div>
+<div id="app" class="app" style="display: none;">
+<div id="globalError" class="global-error" style="display: none;"></div>
+<div id="toast" class="toast" style="display: none;"></div>
+<section class="card task-header">
+<div class="task-header-top">
+<h1 id="taskTitle" class="task-title"></h1>
+<span id="staleBadge" class="stale-badge" style="display: none;">数据可能过期</span>
+</div>
+<div class="task-header-fields">
+<div class="field">
+<span class="field-label">Agent：</span>
+<span id="taskAgent"></span>
+</div>
+<div class="field">
+<span class="field-label">状态：</span>
+<span id="taskStatusChip" class="chip"></span>
+</div>
+<div class="field">
+<span class="field-label">尝试次数：</span>
+<span id="taskAttemptCount">0</span>
+</div>
+<div class="field">
+<span class="field-label">创建时间：</span>
+<span id="taskCreatedAt"></span>
+</div>
+</div>
+<div id="taskFailureReason" class="failure-reason" style="display: none;"></div>
+</section>
+<section class="card actions-bar">
+<button id="relayBtn" class="btn-secondary">转交</button>
+<button id="cancelBtn" class="btn-secondary">取消</button>
+<button id="retryBtn" class="btn-secondary" style="display: none;">重试</button>
+</section>
+<section class="card messages-section">
+<h2 class="section-title">消息流</h2>
+<div id="messagesList" class="messages-list"></div>
+</section>
+<section class="card compose-section">
+<h2 class="section-title">发送消息</h2>
+<div id="composeError" class="compose-error" style="display: none;"></div>
+<textarea id="composeInput" class="compose-input" rows="3" placeholder="输入要发送的消息…"></textarea>
+<div class="compose-actions">
+<button id="sendBtn" class="btn-primary">发送</button>
+</div>
+</section>
+<section class="card artifacts-section">
+<h2 class="section-title">产出物</h2>
+<div id="artifactsList" class="artifacts-list"></div>
+</section>
+</div>
+<div id="relayModal" class="modal-overlay" style="display: none;">
+<div class="modal-card">
+<h2 class="section-title">转交任务</h2>
+<div class="modal-field">
+<label class="field-label" for="relayAgent">目标 Agent</label>
+<select id="relayAgent"></select>
+</div>
+<div class="modal-field">
+<label class="field-label" for="relayTitle">新标题（留空则沿用原标题）</label>
+<input id="relayTitle" type="text" placeholder="留空则沿用原标题" />
+</div>
+<div class="modal-field">
+<label class="field-label" for="relayTaskClass">任务类别（可留空）</label>
+<select id="relayTaskClass">
+<option value="">（留空不改变）</option>
+<option value="REQUIRED">必须（REQUIRED）</option>
+<option value="OPTIONAL">可选（OPTIONAL）</option>
+</select>
+</div>
+<div id="relayError" class="modal-error" style="display: none;"></div>
+<div class="modal-actions">
+<button id="relayCancelBtn" class="btn-secondary">取消</button>
+<button id="relayConfirmBtn" class="btn-primary">确认转交</button>
+</div>
+</div>
+</div>
+<div id="artifactViewer" class="modal-overlay" style="display: none;">
+<div class="modal-card artifact-viewer-card">
+<h2 class="section-title">产出物内容</h2>
+<pre id="artifactViewerContent" class="artifact-viewer-content"></pre>
+<div class="modal-actions">
+<button id="artifactViewerClose" class="btn-secondary">关闭</button>
+</div>
+</div>
+</div>
+<script type="module" src="task-detail.js"></script>
+</body>
+</html>
