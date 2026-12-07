@@ -6,11 +6,13 @@ on:
     paths:
       - "fleet-kit/**"
       - ".github/workflows/fleet-kit.yml"
+      - "docs/**"
   push:
     branches: [main]
     paths:
       - "fleet-kit/**"
       - ".github/workflows/fleet-kit.yml"
+      - "docs/**"
 
 permissions:
   contents: read
