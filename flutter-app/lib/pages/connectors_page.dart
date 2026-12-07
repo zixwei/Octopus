@@ -459,18 +459,22 @@ class _CreateConnectorDialogState extends State<_CreateConnectorDialog> {
 
   void _submit() {
     if (!_formKey.currentState!.validate()) return;
-    final Map<String, String> payload = <String, String>{
-      'connector_id': _connectorIdController.text.trim(),
-      'vendor': _vendorController.text.trim(),
-      'api_type': _apiTypeController.text.trim(),
-      'protocol_version': _protocolVersionController.text.trim(),
-      'sdk_version': _sdkVersionController.text.trim(),
-      'connector_version': _connectorVersionController.text.trim(),
-      'auth_method': _authMethodController.text.trim(),
-      'endpoint': _endpointController.text.trim(),
-      'test_evidence': _testEvidenceController.text.trim(),
-      'known_limits': _knownLimitsController.text.trim(),
-    };
+    final Map<String, String> payload = <String, String>{};
+    void putIfNotEmpty(String key, String value) {
+      final trimmed = value.trim();
+      if (trimmed.isNotEmpty) payload[key] = trimmed;
+    }
+
+    putIfNotEmpty('connector_id', _connectorIdController.text);
+    putIfNotEmpty('vendor', _vendorController.text);
+    putIfNotEmpty('api_type', _apiTypeController.text);
+    putIfNotEmpty('protocol_version', _protocolVersionController.text);
+    putIfNotEmpty('sdk_version', _sdkVersionController.text);
+    putIfNotEmpty('connector_version', _connectorVersionController.text);
+    putIfNotEmpty('auth_method', _authMethodController.text);
+    putIfNotEmpty('endpoint', _endpointController.text);
+    putIfNotEmpty('test_evidence', _testEvidenceController.text);
+    putIfNotEmpty('known_limits', _knownLimitsController.text);
     Navigator.of(context).pop(payload);
   }
 

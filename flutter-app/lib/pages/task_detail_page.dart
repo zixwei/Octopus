@@ -140,7 +140,10 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
   Future<List<Map<String, dynamic>>> _loadAgents() async {
     final apiClient = ref.read(apiClientProvider);
     final rawList = await apiClient.getList('/agents');
-    return rawList.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    return rawList
+        .map((e) => Map<String, dynamic>.from(e as Map))
+        .where((m) => (m['status'] as String?)?.toLowerCase() == 'active')
+        .toList();
   }
 
   Future<void> _openRelayDialog() async {
@@ -414,12 +417,19 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
                   Row(
                     children: [
                       OutlinedButton(
-                        onPressed: _openRelayDialog,
+                        // 转交要求源任务已完成 (Hub 未完成会 400)。
+                        onPressed: task.status == 'completed'
+                            ? _openRelayDialog
+                            : null,
                         child: const Text('转交'),
                       ),
                       const SizedBox(width: AppSpacing.sm),
                       OutlinedButton(
-                        onPressed: _openCancelDialog,
+                        // 已取消/已完成的任务不可再取消。
+                        onPressed: task.status != 'cancelled' &&
+                                task.status != 'completed'
+                            ? _openCancelDialog
+                            : null,
                         child: const Text('取消'),
                       ),
                     ],

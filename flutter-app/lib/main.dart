@@ -106,7 +106,7 @@ class _RootGateState extends ConsumerState<RootGate> {
   }
 }
 
-/// 设置页: 填写 Hub 地址与租户密钥, 保存后校验 /health, 支持清除凭据。
+/// 设置页: 填写 Hub 地址与租户密钥, 保存后用带密钥的 /agents 校验, 支持清除凭据。
 class SettingsPage extends ConsumerStatefulWidget {
   const SettingsPage({super.key, this.onCredentialsSaved});
 
@@ -125,7 +125,18 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   @override
   void initState() {
     super.initState();
+    _hubUrlController.addListener(() {
+      if (mounted) setState(() {});
+    });
     _loadCurrent();
+  }
+
+  /// 明文 http 且非本机: 租户密钥将明文传输。
+  bool get _isPlainHttpNonLoopback {
+    final uri = Uri.tryParse(_hubUrlController.text.trim());
+    if (uri == null || uri.scheme != 'http') return false;
+    final host = uri.host.toLowerCase();
+    return host != 'localhost' && host != '127.0.0.1' && host != '[::1]';
   }
 
   Future<void> _loadCurrent() async {
@@ -168,7 +179,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     );
     try {
       final ApiClient apiClient = ref.read(apiClientProvider);
-      await apiClient.get('/health');
+      // 用带密钥的 /agents 校验: /health 无鉴权, 错密钥也能过。
+      await apiClient.getList('/agents');
       if (!mounted) {
         return;
       }
@@ -217,6 +229,16 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                   controller: _hubUrlController,
                   decoration: const InputDecoration(labelText: 'Hub 地址'),
                 ),
+                if (_isPlainHttpNonLoopback) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    '注意: 该地址为明文 http 且非本机, 租户密钥将明文传输, '
+                    '建议使用 https 或本机地址。',
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 12),
                 TextField(
                   controller: _tenantKeyController,

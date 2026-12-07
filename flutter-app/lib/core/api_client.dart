@@ -100,7 +100,7 @@ class ApiClient {
 
   Future<Connector> enableConnector(String connectorId) async {
     final Map<String, dynamic> data = await post(
-      '/connectors/$connectorId/enable',
+      '/connectors/${_enc(connectorId)}/enable',
       data: <String, dynamic>{},
     );
     return Connector.fromJson(data);
@@ -108,7 +108,7 @@ class ApiClient {
 
   Future<Connector> disableConnector(String connectorId) async {
     final Map<String, dynamic> data = await post(
-      '/connectors/$connectorId/disable',
+      '/connectors/${_enc(connectorId)}/disable',
       data: <String, dynamic>{},
     );
     return Connector.fromJson(data);
@@ -116,7 +116,7 @@ class ApiClient {
 
   Future<Agent> approveAgent(String agentId) async {
     final Map<String, dynamic> data = await post(
-      '/agents/$agentId/approve',
+      '/agents/${_enc(agentId)}/approve',
       data: <String, dynamic>{},
     );
     return Agent.fromJson(data);
@@ -124,7 +124,7 @@ class ApiClient {
 
   Future<Agent> suspendAgent(String agentId) async {
     final Map<String, dynamic> data = await post(
-      '/agents/$agentId/suspend',
+      '/agents/${_enc(agentId)}/suspend',
       data: <String, dynamic>{},
     );
     return Agent.fromJson(data);
@@ -133,7 +133,7 @@ class ApiClient {
   /// 类型化接口: 任务、消息、产出物。
   Future<List<TaskItem>> listTasks({String? groupId}) async {
     final String path = (groupId != null && groupId.isNotEmpty)
-        ? '/tasks?group_id=$groupId'
+        ? '/tasks?group_id=${Uri.encodeQueryComponent(groupId)}'
         : '/tasks';
     final List<dynamic> data = await getList(path);
     return data
@@ -142,7 +142,7 @@ class ApiClient {
   }
 
   Future<TaskItem> getTask(String id) async {
-    final Map<String, dynamic> data = await get('/tasks/$id');
+    final Map<String, dynamic> data = await get('/tasks/${_enc(id)}');
     return TaskItem.fromJson(data);
   }
 
@@ -152,7 +152,7 @@ class ApiClient {
   }
 
   Future<List<TaskMessage>> listTaskMessages(String taskId) async {
-    final List<dynamic> data = await getList('/tasks/$taskId/messages');
+    final List<dynamic> data = await getList('/tasks/${_enc(taskId)}/messages');
     return data
         .map((dynamic item) => TaskMessage.fromJson(asJsonMap(item)))
         .toList();
@@ -161,25 +161,25 @@ class ApiClient {
   Future<TaskMessage> sendTaskMessage(
       String taskId, Map<String, dynamic> body) async {
     final Map<String, dynamic> data =
-        await post('/tasks/$taskId/messages', data: body);
+        await post('/tasks/${_enc(taskId)}/messages', data: body);
     return TaskMessage.fromJson(data);
   }
 
   Future<TaskItem> relayTask(String taskId, Map<String, dynamic> body) async {
     final Map<String, dynamic> data =
-        await post('/tasks/$taskId/relay', data: body);
+        await post('/tasks/${_enc(taskId)}/relay', data: body);
     return TaskItem.fromJson(data);
   }
 
   Future<TaskItem> setTaskStatus(
       String taskId, Map<String, dynamic> body) async {
     final Map<String, dynamic> data =
-        await post('/tasks/$taskId/status', data: body);
+        await post('/tasks/${_enc(taskId)}/status', data: body);
     return TaskItem.fromJson(data);
   }
 
   Future<List<ArtifactMeta>> listTaskArtifacts(String taskId) async {
-    final List<dynamic> data = await getList('/tasks/$taskId/artifacts');
+    final List<dynamic> data = await getList('/tasks/${_enc(taskId)}/artifacts');
     return data
         .map((dynamic item) => ArtifactMeta.fromJson(asJsonMap(item)))
         .toList();
@@ -187,7 +187,7 @@ class ApiClient {
 
   Future<Map<String, dynamic>> readTaskArtifact(
       String taskId, String artifactId) async {
-    return get('/tasks/$taskId/artifacts/$artifactId');
+    return get('/tasks/${_enc(taskId)}/artifacts/${_enc(artifactId)}');
   }
 
   /// 类型化接口: 审批与预算。
@@ -207,13 +207,13 @@ class ApiClient {
   }
 
   Future<Approval> getApproval(String approvalId) async {
-    final Map<String, dynamic> data = await get('/approvals/$approvalId');
+    final Map<String, dynamic> data = await get('/approvals/${_enc(approvalId)}');
     return Approval.fromJson(data);
   }
 
   Future<Approval> approveApproval(String approvalId, String reason) async {
     final Map<String, dynamic> data = await post(
-      '/approvals/$approvalId/approve',
+      '/approvals/${_enc(approvalId)}/approve',
       data: <String, dynamic>{'reason': reason},
     );
     return Approval.fromJson(data);
@@ -221,25 +221,25 @@ class ApiClient {
 
   Future<Approval> denyApproval(String approvalId, String reason) async {
     final Map<String, dynamic> data = await post(
-      '/approvals/$approvalId/deny',
+      '/approvals/${_enc(approvalId)}/deny',
       data: <String, dynamic>{'reason': reason},
     );
     return Approval.fromJson(data);
   }
 
   Future<BudgetSummary> getBudgetSummary(String tenantId) async {
-    final Map<String, dynamic> data = await get('/budgets/$tenantId');
+    final Map<String, dynamic> data = await get('/budgets/${_enc(tenantId)}');
     return BudgetSummary.fromJson(data);
   }
 
   Future<Map<String, dynamic>> listBudgetEvents(String tenantId) async {
-    return get('/budgets/$tenantId/events');
+    return get('/budgets/${_enc(tenantId)}/events');
   }
 
   Future<void> setBudgetLimit(
       String tenantId, int limitCents, String approvalId) async {
     await put(
-      '/budgets/$tenantId/limit',
+      '/budgets/${_enc(tenantId)}/limit',
       data: <String, dynamic>{
         'limit_cents': limitCents,
         'approval_id': approvalId,
@@ -277,7 +277,7 @@ class ApiClient {
       case DioExceptionType.badResponse:
         final int statusCode = error.response?.statusCode ?? 0;
         final Map<String, dynamic> body = asJsonMap(error.response?.data);
-        final String? backendMessage = readString(body, 'message');
+        final String? backendMessage = _readBackendMessage(body);
         final String? code = readString(body, 'code');
         Duration? retryAfter;
         if (statusCode == 429) {
@@ -302,6 +302,40 @@ class ApiClient {
         );
     }
   }
+}
+
+
+/// 路径段编码: ID 含 / 等字符时不拼错路径。
+String _enc(String value) => Uri.encodeComponent(value);
+
+/// 后端错误文案: FastAPI 返回 detail (字符串 / [{msg}] / {msg}),
+/// 只读 message 会把具体原因丢掉。
+String? _readBackendMessage(Map<String, dynamic> body) {
+  final dynamic detail = body['detail'];
+  if (detail is String && detail.trim().isNotEmpty) {
+    return detail;
+  }
+  if (detail is List && detail.isNotEmpty) {
+    final List<String> msgs = <String>[];
+    for (final dynamic item in detail) {
+      if (item is Map) {
+        final dynamic msg = item['msg'];
+        if (msg != null) msgs.add(msg.toString());
+      } else if (item != null) {
+        msgs.add(item.toString());
+      }
+    }
+    if (msgs.isNotEmpty) return msgs.join('; ');
+  }
+  if (detail is Map) {
+    final dynamic msg = detail['msg'];
+    if (msg != null) return msg.toString();
+  }
+  final String? message = readString(body, 'message');
+  if (message != null && message.isNotEmpty) return message;
+  final String? error = readString(body, 'error');
+  if (error != null && error.isNotEmpty) return error;
+  return null;
 }
 
 /// 将任意响应体防御式解析为 Map, 不符合预期时返回空 Map。

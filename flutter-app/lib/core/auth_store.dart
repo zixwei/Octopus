@@ -38,6 +38,9 @@ class AuthStore {
     await _storage.write(key: _keyHubUrl, value: hubUrl);
     if (tenantId != null && tenantId.isNotEmpty) {
       await _storage.write(key: _keyTenantId, value: tenantId);
+    } else {
+      // 租户 ID 留空 = 清除旧值, 不能静默保留。
+      await _storage.delete(key: _keyTenantId);
     }
   }
 

@@ -27,6 +27,15 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
   bool _saving = false;
   String? _saveError;
   Timer? _timer;
+  // 待执行的限额审批: 内嵌面板 (非模态), 审批 ID 常驻本页状态,
+  // 收起后仍可从一行摘要恢复, 不会因关弹窗丢掉。
+  Approval? _pendingApproval;
+  int? _pendingLimitCents;
+  double? _pendingDollars;
+  bool _pendingPanelVisible = true;
+  bool _pendingRefreshing = false;
+  bool _pendingExecuting = false;
+  String? _pendingError;
 
   @override
   void initState() {
@@ -141,8 +150,14 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
         'reason': '设置预算限额 \$$reasonAmount',
       });
       if (!mounted) return;
-      setState(() => _saving = false);
-      await _showApprovalDialog(approval, tenantId, limitCents, dollars);
+      setState(() {
+        _saving = false;
+        _pendingApproval = approval;
+        _pendingLimitCents = limitCents;
+        _pendingDollars = dollars;
+        _pendingPanelVisible = true;
+        _pendingError = null;
+      });
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -152,71 +167,111 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
     }
   }
 
-  Future<void> _showApprovalDialog(
-    Approval approval,
-    String tenantId,
-    int limitCents,
-    double dollars,
-  ) async {
-    Approval current = approval;
-    bool refreshing = false;
-    bool executing = false;
-    String? dialogError;
-    await showDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (dialogContext) {
-        return StatefulBuilder(
-          builder: (innerContext, setDialogState) {
-            final canExecute = current.status == 'granted' && !executing;
-            return AlertDialog(
-              title: const Text('等待审批'),
-              content: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('审批 ID: ${current.approvalId}'),
-                  const SizedBox(height: AppSpacing.sm),
-                  Text('当前状态: ${_approvalStatusLabel(current.status)}'),
-                  const SizedBox(height: AppSpacing.sm),
-                  const Text('请到批准页批准这条审批, 批准后点执行设置'),
-                  if (dialogError != null) ...[
-                    const SizedBox(height: AppSpacing.sm),
-                    Text(
-                      dialogError!,
-                      style: TextStyle(
-                        color: Theme.of(innerContext).colorScheme.error,
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-              actions: [
+  Future<void> _refreshPendingApproval() async {
+    final approval = _pendingApproval;
+    if (approval == null) return;
+    setState(() {
+      _pendingRefreshing = true;
+      _pendingError = null;
+    });
+    try {
+      final client = ref.read(apiClientProvider);
+      final updated = await client.getApproval(approval.approvalId);
+      if (!mounted) return;
+      setState(() {
+        _pendingApproval = updated;
+        _pendingRefreshing = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _pendingRefreshing = false;
+        _pendingError = e is ApiException ? e.message : '刷新状态失败';
+      });
+    }
+  }
+
+  Future<void> _executePendingLimit() async {
+    final approval = _pendingApproval;
+    final tenantId = _tenantId;
+    final limitCents = _pendingLimitCents;
+    final dollars = _pendingDollars;
+    if (approval == null ||
+        tenantId == null ||
+        limitCents == null ||
+        dollars == null) {
+      return;
+    }
+    setState(() {
+      _pendingExecuting = true;
+      _pendingError = null;
+    });
+    try {
+      final client = ref.read(apiClientProvider);
+      await client.setBudgetLimit(tenantId, limitCents, approval.approvalId);
+      if (!mounted) return;
+      setState(() {
+        _pendingApproval = null;
+        _pendingLimitCents = null;
+        _pendingDollars = null;
+        _pendingPanelVisible = true;
+        _pendingExecuting = false;
+        _pendingError = null;
+      });
+      await _load();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('限额已设置为 \$${dollars.toStringAsFixed(2)}')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _pendingExecuting = false;
+        _pendingError = e is ApiException && e.statusCode == 403
+            ? '审批未通过或已被使用, 请重新申请'
+            : e is ApiException
+                ? e.message
+                : '执行设置失败';
+      });
+    }
+  }
+
+  Widget _buildPendingApprovalCard(ThemeData theme) {
+    final approval = _pendingApproval!;
+    final canExecute =
+        approval.status == 'granted' && !_pendingExecuting;
+    return Card(
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppRadius.md),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(AppSpacing.md),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('待执行的限额审批', style: theme.textTheme.titleMedium),
+            const SizedBox(height: AppSpacing.sm),
+            Text('审批 ID: ${approval.approvalId}'),
+            const SizedBox(height: AppSpacing.xs),
+            Text('当前状态: ${_approvalStatusLabel(approval.status)}'),
+            const SizedBox(height: AppSpacing.xs),
+            Text('限额: \$${(_pendingDollars ?? 0).toStringAsFixed(2)}'),
+            const SizedBox(height: AppSpacing.xs),
+            const Text('请到批准页批准这条审批, 批准后点执行设置'),
+            if (_pendingError != null) ...[
+              const SizedBox(height: AppSpacing.sm),
+              Text(_pendingError!,
+                  style: TextStyle(color: theme.colorScheme.error)),
+            ],
+            const SizedBox(height: AppSpacing.sm),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
                 TextButton(
-                  onPressed: refreshing || executing
+                  onPressed: _pendingRefreshing || _pendingExecuting
                       ? null
-                      : () async {
-                          setDialogState(() {
-                            refreshing = true;
-                            dialogError = null;
-                          });
-                          try {
-                            final client = ref.read(apiClientProvider);
-                            final updated =
-                                await client.getApproval(current.approvalId);
-                            setDialogState(() {
-                              current = updated;
-                              refreshing = false;
-                            });
-                          } catch (e) {
-                            setDialogState(() {
-                              refreshing = false;
-                              dialogError =
-                                  e is ApiException ? e.message : '刷新状态失败';
-                            });
-                          }
-                        },
-                  child: refreshing
+                      : _refreshPendingApproval,
+                  child: _pendingRefreshing
                       ? const SizedBox(
                           width: 16,
                           height: 16,
@@ -224,45 +279,10 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
                         )
                       : const Text('刷新状态'),
                 ),
-                TextButton(
-                  onPressed: canExecute
-                      ? () async {
-                          setDialogState(() {
-                            executing = true;
-                            dialogError = null;
-                          });
-                          try {
-                            final client = ref.read(apiClientProvider);
-                            await client.setBudgetLimit(
-                              tenantId,
-                              limitCents,
-                              current.approvalId,
-                            );
-                            if (!mounted) return;
-                            Navigator.of(dialogContext).pop();
-                            await _load();
-                            if (!mounted) return;
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text(
-                                  '限额已设置为 \$${dollars.toStringAsFixed(2)}',
-                                ),
-                              ),
-                            );
-                          } catch (e) {
-                            setDialogState(() {
-                              executing = false;
-                              dialogError = e is ApiException &&
-                                      e.statusCode == 403
-                                  ? '审批未通过或已被使用, 请重新申请'
-                                  : e is ApiException
-                                      ? e.message
-                                      : '执行设置失败';
-                            });
-                          }
-                        }
-                      : null,
-                  child: executing
+                const SizedBox(width: AppSpacing.sm),
+                FilledButton(
+                  onPressed: canExecute ? _executePendingLimit : null,
+                  child: _pendingExecuting
                       ? const SizedBox(
                           width: 16,
                           height: 16,
@@ -270,15 +290,44 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
                         )
                       : const Text('执行设置'),
                 ),
+                const SizedBox(width: AppSpacing.sm),
                 TextButton(
-                  onPressed: () => Navigator.of(dialogContext).pop(),
-                  child: const Text('关闭'),
+                  onPressed: () =>
+                      setState(() => _pendingPanelVisible = false),
+                  child: const Text('收起'),
                 ),
               ],
-            );
-          },
-        );
-      },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPendingApprovalCollapsed(ThemeData theme) {
+    final approval = _pendingApproval!;
+    return Card(
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppRadius.md),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(AppSpacing.md),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                '待执行的限额审批: ${approval.approvalId} '
+                '(${_approvalStatusLabel(approval.status)})',
+              ),
+            ),
+            TextButton(
+              onPressed: () =>
+                  setState(() => _pendingPanelVisible = true),
+              child: const Text('查看'),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -318,6 +367,14 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
+                      if (_error != null) ...[
+                        Text(_error!,
+                            style: TextStyle(color: theme.colorScheme.error)),
+                        const SizedBox(height: AppSpacing.sm),
+                        Text('显示的是上次成功加载的数据',
+                            style: theme.textTheme.bodySmall),
+                        const SizedBox(height: AppSpacing.md),
+                      ],
                       Row(
                         children: [
                           Expanded(
@@ -353,6 +410,12 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
                       Text('设置限额', style: theme.textTheme.titleMedium),
                       const SizedBox(height: AppSpacing.sm),
                       _buildLimitForm(theme),
+                      if (_pendingApproval != null) ...[
+                        const SizedBox(height: AppSpacing.lg),
+                        _pendingPanelVisible
+                            ? _buildPendingApprovalCard(theme)
+                            : _buildPendingApprovalCollapsed(theme),
+                      ],
                     ],
                   ),
                 ),

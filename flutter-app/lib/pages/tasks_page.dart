@@ -66,7 +66,10 @@ class _TasksPageState extends ConsumerState<TasksPage> {
   Future<List<Map<String, dynamic>>> _loadAgents() async {
     final apiClient = ref.read(apiClientProvider);
     final rawList = await apiClient.getList('/agents');
-    return rawList.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    return rawList
+        .map((e) => Map<String, dynamic>.from(e as Map))
+        .where((m) => (m['status'] as String?)?.toLowerCase() == 'active')
+        .toList();
   }
 
   Future<void> _openNewTaskDialog() async {
@@ -102,6 +105,18 @@ class _TasksPageState extends ConsumerState<TasksPage> {
     await _submitNewTask(result);
   }
 
+  /// 正文发送失败时悄悄取消已建任务, 不留无正文的孤儿任务。
+  Future<void> _cancelCreatedTask(String taskId, String reason) async {
+    try {
+      await ref.read(apiClientProvider).setTaskStatus(taskId, {
+        'status': 'cancelled',
+        'reason': reason,
+      });
+    } catch (_) {
+      // 取消失败也不再报错, 正文发送的报错才是主错误。
+    }
+  }
+
   Future<void> _submitNewTask(_NewTaskFormResult form) async {
     showDialog<void>(
       context: context,
@@ -109,27 +124,57 @@ class _TasksPageState extends ConsumerState<TasksPage> {
       builder: (_) => const Center(child: CircularProgressIndicator()),
     );
     final apiClient = ref.read(apiClientProvider);
+    String? createdTaskId;
     try {
       final created = await apiClient.createTask({
         'agent_id': form.agentId,
         'title': form.title,
         'task_class': form.taskClass,
       });
-      await apiClient.sendTaskMessage(created.taskId, {
-        'sender_agent_id': 'console',
-        'event_type': 'task.body',
-        'payload': {'text': form.body},
-      });
-      if (!mounted) return;
-      Navigator.of(context, rootNavigator: true).pop();
-      await _loadTasks(showSpinner: true);
+      createdTaskId = created.taskId;
     } catch (e) {
       if (!mounted) return;
       Navigator.of(context, rootNavigator: true).pop();
       final message = e is ApiException ? e.message : '创建任务失败, 请重试';
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text(message)));
+      return;
     }
+    // 正文用 sender console 单独发: Hub 租户密钥的 send-as 白名单
+    // (AI_FLEET_TENANT_SEND_AS) 缺省 console 会 403, 此时必须取消已建任务。
+    final String newTaskId = createdTaskId!;
+    try {
+      await apiClient.sendTaskMessage(newTaskId, {
+        'sender_agent_id': 'console',
+        'event_type': 'task.body',
+        'payload': {'text': form.body},
+      });
+    } on ApiException catch (e) {
+      await _cancelCreatedTask(
+        newTaskId,
+        '正文发送失败: ${e.message}',
+      );
+      if (!mounted) return;
+      Navigator.of(context, rootNavigator: true).pop();
+      final message = e.statusCode == 403
+          ? '任务正文发送失败: Hub 未把 console 列入租户 send-as 白名单 '
+              '(AI_FLEET_TENANT_SEND_AS), 该任务已取消, 请联系管理员'
+          : '任务正文发送失败: ${e.message}, 该任务已取消';
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(message)));
+      return;
+    } catch (e) {
+      // 超时/断网: 发送结果未知, 正文可能已落地, 不取消任务。
+      if (!mounted) return;
+      Navigator.of(context, rootNavigator: true).pop();
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('任务正文发送结果未知, 请检查任务状态')),
+      );
+      return;
+    }
+    if (!mounted) return;
+    Navigator.of(context, rootNavigator: true).pop();
+    await _loadTasks(showSpinner: true);
   }
 
   @override
