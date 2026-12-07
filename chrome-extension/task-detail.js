@@ -179,6 +179,10 @@ import { HubClient } from './api.js';
     }
     el('taskCreatedAt').textContent = fmtTime(task.created_at);
     el('retryBtn').style.display = String(task.status || '').toLowerCase() === 'failed' ? 'inline-block' : 'none';
+    // 转交要求源任务已完成 (Hub 未完成会 400); 已取消/已完成的任务不可再取消。
+    const statusLower = String(task.status || '').toLowerCase();
+    el('relayBtn').disabled = statusLower !== 'completed';
+    el('cancelBtn').disabled = statusLower === 'cancelled' || statusLower === 'completed';
   }
 
   function renderMessages(list) {
@@ -386,7 +390,9 @@ import { HubClient } from './api.js';
     el('relayModal').style.display = 'flex';
     try {
       const res = await client.listAgents();
-      const agents = unwrapList(res);
+      const agents = unwrapList(res).filter(
+        (a) => String(a.status || '').toLowerCase() === 'active'
+      );
       if (!agents.length) {
         el('relayAgent').innerHTML = '<option value="">暂无可选 Agent</option>';
         return;

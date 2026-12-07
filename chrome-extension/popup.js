@@ -21,7 +21,6 @@ const approvalFilterChipsEl = document.querySelector('[data-filter-chips="approv
 const budgetEventsListEl = document.querySelector('[data-list="budgetEvents"]');
 const budgetLimitInput = document.getElementById('budgetLimitInput');
 const saveBudgetLimitBtn = document.getElementById('saveBudgetLimitBtn');
-const budgetApprovalModal = document.getElementById('budgetApprovalModal');
 
 const AGENTS_POLL_INTERVAL = 10000;
 const CONNECTORS_POLL_INTERVAL = 10000;
@@ -55,7 +54,7 @@ const dataCache = {
 const expandedAgent = { id: null };
 const cardVerificationCache = new Map();
 const expandedApproval = { id: null };
-const pendingBudgetLimit = { cents: null, approvalId: null };
+const pendingBudgetLimit = { cents: null, approvalId: null, status: null, visible: true };
 
 function toArray(res) {
   if (Array.isArray(res)) return res;
@@ -430,7 +429,9 @@ async function refreshTasks() {
 }
 
 function populateTaskAgentOptions() {
-  const options = dataCache.agents.map((agent) => {
+  const options = dataCache.agents
+    .filter((agent) => (agent.status ?? '').toString().toLowerCase() === 'active')
+    .map((agent) => {
     const id = agent.agent_id ?? agent.id ?? '';
     const name = agent.name ?? id;
     return `<option value="${escapeHtml(id)}">${escapeHtml(name)}</option>`;
@@ -462,13 +463,22 @@ async function handleTaskSubmit(e) {
   }
   const submitBtn = taskForm.querySelector('button[type="submit"]');
   if (submitBtn) submitBtn.disabled = true;
+  let newTaskId = null;
   try {
     clearError('taskForm');
     const created = await hub.createTask({ agent_id: agentId, title, task_class: taskClass });
-    const newTaskId = created?.task_id ?? created?.id ?? created?.data?.task_id ?? created?.data?.id;
+    newTaskId = created?.task_id ?? created?.id ?? created?.data?.task_id ?? created?.data?.id;
     if (!newTaskId) {
       throw new Error('未获取到新任务 ID');
     }
+  } catch (e2) {
+    showError('taskForm', `创建任务失败: ${errMsg(e2)}`);
+    if (submitBtn) submitBtn.disabled = false;
+    return;
+  }
+  // 正文用 sender console 单独发: Hub 租户密钥的 send-as 白名单
+  // (AI_FLEET_TENANT_SEND_AS) 缺省 console 会 403, 此时必须取消已建任务。
+  try {
     await hub.sendTaskMessage(newTaskId, {
       sender_agent_id: 'console',
       event_type: 'task.body',
@@ -478,7 +488,20 @@ async function handleTaskSubmit(e) {
     await refreshTasks();
     openTaskDetail(newTaskId);
   } catch (e2) {
-    showError('taskForm', `创建任务失败: ${errMsg(e2)}`);
+    // 超时/断网 (status 0): 发送结果未知, 正文可能已落地, 不取消任务。
+    if (e2 && e2.status === 0) {
+      showError('taskForm', '任务正文发送结果未知, 请检查任务状态');
+    } else {
+      try {
+        await hub.setTaskStatus(newTaskId, { status: 'cancelled', reason: '正文发送失败: ' + errMsg(e2) });
+      } catch (e3) {
+        // 取消失败也不再报错, 正文发送的报错才是主错误。
+      }
+      const msg = e2 && e2.status === 403
+        ? '任务正文发送失败: Hub 未把 console 列入租户 send-as 白名单 (AI_FLEET_TENANT_SEND_AS), 该任务已取消, 请联系管理员'
+        : '任务正文发送失败: ' + errMsg(e2) + ', 该任务已取消';
+      showError('taskForm', msg);
+    }
   } finally {
     if (submitBtn) submitBtn.disabled = false;
   }
@@ -633,7 +656,8 @@ async function refreshBudgets() {
     clearError('budgets');
     renderBudgetSummary();
   } catch (e) {
-    showError('budgets', `加载预算摘要失败: ${errMsg(e)}`);
+    const staleNote = dataCache.budgetSummary ? ' (显示的是上次成功加载的数据)' : '';
+    showError('budgets', `加载预算摘要失败: ${errMsg(e)}${staleNote}`);
   }
   try {
     const res = await hub.listBudgetEvents(tenantId);
@@ -644,26 +668,49 @@ async function refreshBudgets() {
   }
 }
 
-function updateExecuteButtonState(status) {
-  const btn = budgetApprovalModal.querySelector('[data-action="execute-budget-limit"]');
-  if (!btn) return;
-  btn.disabled = (status ?? '').toString().toLowerCase() !== 'granted';
-}
-
-function openBudgetApprovalModal(approval) {
-  clearError('budgetApproval');
-  const idEl = budgetApprovalModal.querySelector('[data-field="approvalId"]');
-  const statusEl = budgetApprovalModal.querySelector('[data-field="approvalStatus"]');
-  if (idEl) idEl.textContent = pendingBudgetLimit.approvalId;
-  if (statusEl) statusEl.textContent = approvalStatusLabel(approval?.status);
-  updateExecuteButtonState(approval?.status);
-  budgetApprovalModal.classList.remove('hidden');
-}
-
-function closeBudgetApprovalModal() {
-  budgetApprovalModal.classList.add('hidden');
-  pendingBudgetLimit.cents = null;
-  pendingBudgetLimit.approvalId = null;
+// 待执行的限额审批: 内嵌面板 (非模态), 审批 ID 常驻本页状态,
+// 收起后仍可从一行摘要恢复, 不会因关弹窗丢掉。
+function renderPendingBudgetApproval() {
+  const container = document.getElementById('pendingBudgetApproval');
+  if (!container) return;
+  if (!pendingBudgetLimit.approvalId) {
+    container.innerHTML = '';
+    return;
+  }
+  const statusLabel = approvalStatusLabel(pendingBudgetLimit.status);
+  const dollars = (pendingBudgetLimit.cents ?? 0) / 100;
+  if (!pendingBudgetLimit.visible) {
+    container.innerHTML = `
+<div class="card">
+<div class="card-row">
+<div class="card-main">
+<div class="card-title">待执行的限额审批</div>
+<div class="card-sub">审批 ID: ${escapeHtml(pendingBudgetLimit.approvalId)} (${escapeHtml(statusLabel)})</div>
+</div>
+<div class="card-side"><button type="button" class="secondary" data-action="show-budget-approval">查看</button></div>
+</div>
+</div>
+`;
+    return;
+  }
+  const canExecute = (pendingBudgetLimit.status ?? '').toString().toLowerCase() === 'granted';
+  container.innerHTML = `
+<div class="card">
+<div class="card-main">
+<div class="card-title">待执行的限额审批</div>
+<div class="card-sub">审批 ID: ${escapeHtml(pendingBudgetLimit.approvalId)}</div>
+<div class="card-sub">当前状态: ${escapeHtml(statusLabel)}</div>
+<div class="card-sub">限额: $${dollars.toFixed(2)}</div>
+<div class="card-sub">请到批准页批准这条审批, 批准后点执行设置</div>
+</div>
+<div class="error-bar hidden" data-error="budgetApproval"></div>
+<div class="card-actions">
+<button type="button" class="secondary" data-action="refresh-budget-approval">刷新状态</button>
+<button type="button" class="primary" data-action="execute-budget-limit" ${canExecute ? '' : 'disabled'}>执行设置</button>
+<button type="button" class="secondary" data-action="collapse-budget-approval">收起</button>
+</div>
+</div>
+`;
 }
 
 async function handleRefreshBudgetApprovalStatus() {
@@ -671,9 +718,8 @@ async function handleRefreshBudgetApprovalStatus() {
   try {
     clearError('budgetApproval');
     const approval = await hub.getApproval(pendingBudgetLimit.approvalId);
-    const statusEl = budgetApprovalModal.querySelector('[data-field="approvalStatus"]');
-    if (statusEl) statusEl.textContent = approvalStatusLabel(approval?.status);
-    updateExecuteButtonState(approval?.status);
+    pendingBudgetLimit.status = approval?.status ?? approval?.data?.status ?? pendingBudgetLimit.status;
+    renderPendingBudgetApproval();
   } catch (e) {
     showError('budgetApproval', `刷新状态失败: ${errMsg(e)}`);
   }
@@ -686,7 +732,11 @@ async function handleExecuteBudgetLimit(btn) {
     clearError('budgetApproval');
     await hub.setBudgetLimit(tenantId, pendingBudgetLimit.cents, pendingBudgetLimit.approvalId);
     const dollars = pendingBudgetLimit.cents / 100;
-    closeBudgetApprovalModal();
+    pendingBudgetLimit.cents = null;
+    pendingBudgetLimit.approvalId = null;
+    pendingBudgetLimit.status = null;
+    pendingBudgetLimit.visible = true;
+    renderPendingBudgetApproval();
     await refreshBudgets();
     clearError('budgets');
     showSuccess('budgets', `限额已设置为 $${dollars.toFixed(2)}`);
@@ -726,7 +776,9 @@ async function handleSaveBudgetLimit() {
     }
     pendingBudgetLimit.cents = limitCents;
     pendingBudgetLimit.approvalId = approvalId;
-    openBudgetApprovalModal(approval);
+    pendingBudgetLimit.status = approval?.status ?? approval?.data?.status ?? 'pending';
+    pendingBudgetLimit.visible = true;
+    renderPendingBudgetApproval();
   } catch (e) {
     showError('budgets', `创建审批失败: ${errMsg(e)}`);
   } finally {
@@ -841,9 +893,23 @@ function bindEvents() {
   taskForm.addEventListener('submit', handleTaskSubmit);
 
   saveBudgetLimitBtn.addEventListener('click', handleSaveBudgetLimit);
-  budgetApprovalModal.querySelector('[data-action="refresh-budget-approval"]').addEventListener('click', handleRefreshBudgetApprovalStatus);
-  budgetApprovalModal.querySelector('[data-action="execute-budget-limit"]').addEventListener('click', (e) => handleExecuteBudgetLimit(e.target));
-  budgetApprovalModal.querySelector('[data-action="close-budget-approval"]').addEventListener('click', closeBudgetApprovalModal);
+  const budgetsPanel = document.querySelector('[data-panel="budgets"]');
+  budgetsPanel.addEventListener('click', (e) => {
+    const actionEl = e.target.closest('[data-action]');
+    if (!actionEl) return;
+    const action = actionEl.dataset.action;
+    if (action === 'refresh-budget-approval') {
+      handleRefreshBudgetApprovalStatus();
+    } else if (action === 'execute-budget-limit') {
+      handleExecuteBudgetLimit(actionEl);
+    } else if (action === 'collapse-budget-approval') {
+      pendingBudgetLimit.visible = false;
+      renderPendingBudgetApproval();
+    } else if (action === 'show-budget-approval') {
+      pendingBudgetLimit.visible = true;
+      renderPendingBudgetApproval();
+    }
+  });
 }
 
 async function init() {

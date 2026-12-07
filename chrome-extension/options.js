@@ -39,10 +39,30 @@ testBtn.addEventListener('click', async () => {
     apiKey: apiKeyInput.value
   });
   try {
-    await client.get('/health');
-    setStatus('连接成功', 'success');
+    // 用带密钥的 listAgents 校验: /health 无鉴权, 错密钥也能过。
+    await client.listAgents();
+    setStatus('连接成功, 密钥有效', 'success');
   } catch (err) {
     setStatus('连接失败: ' + (err && err.message ? err.message : String(err)), 'error');
+  }
+});
+
+function isPlainHttpNonLoopback(url) {
+  try {
+    const u = new URL(String(url || '').trim());
+    if (u.protocol !== 'http:') return false;
+    const host = u.hostname.toLowerCase();
+    return host !== 'localhost' && host !== '127.0.0.1' && host !== '[::1]';
+  } catch (e) {
+    return false;
+  }
+}
+
+hubUrlInput.addEventListener('input', () => {
+  if (isPlainHttpNonLoopback(hubUrlInput.value)) {
+    setStatus('注意: 该地址为明文 http 且非本机, 租户密钥将明文传输, 建议使用 https 或本机地址。', 'error');
+  } else if (statusEl.textContent.startsWith('注意: 该地址为明文 http')) {
+    setStatus('', '');
   }
 });
 

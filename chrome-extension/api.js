@@ -1,4 +1,26 @@
 // Hub 客户端, 供 popup / options / task-detail 等页面共用
+// 后端错误文案: FastAPI 返回 detail (字符串 / [{msg}] / {msg}),
+// 只读 message 会把具体原因丢掉; detail 是数组时不能直接当字符串用。
+function readBackendMessage(data) {
+  const detail = data && data.detail;
+  if (typeof detail === 'string' && detail.trim()) return detail;
+  if (Array.isArray(detail) && detail.length) {
+    const msgs = detail.map((item) => {
+      if (item && typeof item === 'object' && item.msg) return String(item.msg);
+      return item == null ? '' : String(item);
+    }).filter(Boolean);
+    if (msgs.length) return msgs.join('; ');
+  }
+  if (detail && typeof detail === 'object' && detail.msg) return String(detail.msg);
+  if (typeof data.message === 'string' && data.message.trim()) return data.message;
+  if (typeof data.error === 'string' && data.error.trim()) return data.error;
+  return null;
+}
+
+function enc(value) {
+  return encodeURIComponent(String(value ?? ''));
+}
+
 class HubClient {
   constructor({ baseUrl, apiKey } = {}) {
     this.baseUrl = (baseUrl || '').trim().replace(/\/+$/, '');
@@ -58,7 +80,7 @@ class HubClient {
     if (!res.ok) {
       let msg = '请求失败 (' + res.status + ')';
       if (data && typeof data === 'object') {
-        msg = data.message || data.detail || data.error || msg;
+        msg = readBackendMessage(data) || msg;
       } else if (typeof data === 'string' && data) {
         msg = data;
       }
@@ -87,11 +109,11 @@ class HubClient {
   }
 
   getAgent(id) {
-    return this.get(`/agents/${id}`);
+    return this.get(`/agents/${enc(id)}`);
   }
 
   getAgentCardVerification(id) {
-    return this.get(`/agents/${id}/card/verification`);
+    return this.get(`/agents/${enc(id)}/card/verification`);
   }
 
   createAgent(body) {
@@ -99,11 +121,11 @@ class HubClient {
   }
 
   approveAgent(id) {
-    return this.post(`/agents/${id}/approve`);
+    return this.post(`/agents/${enc(id)}/approve`);
   }
 
   suspendAgent(id) {
-    return this.post(`/agents/${id}/suspend`);
+    return this.post(`/agents/${enc(id)}/suspend`);
   }
 
   // ---- Connectors ----
@@ -116,11 +138,11 @@ class HubClient {
   }
 
   enableConnector(id) {
-    return this.post(`/connectors/${id}/enable`);
+    return this.post(`/connectors/${enc(id)}/enable`);
   }
 
   disableConnector(id) {
-    return this.post(`/connectors/${id}/disable`);
+    return this.post(`/connectors/${enc(id)}/disable`);
   }
 
   // ---- Tasks ----
@@ -129,7 +151,7 @@ class HubClient {
   }
 
   getTask(id) {
-    return this.get(`/tasks/${id}`);
+    return this.get(`/tasks/${enc(id)}`);
   }
 
   createTask(body) {
@@ -137,28 +159,28 @@ class HubClient {
   }
 
   async listTaskMessages(id) {
-    const data = await this.get(`/tasks/${id}/messages`);
+    const data = await this.get(`/tasks/${enc(id)}/messages`);
     return this._normalizeMessages(data);
   }
 
   sendTaskMessage(id, body) {
-    return this.post(`/tasks/${id}/messages`, body);
+    return this.post(`/tasks/${enc(id)}/messages`, body);
   }
 
   relayTask(id, body) {
-    return this.post(`/tasks/${id}/relay`, body);
+    return this.post(`/tasks/${enc(id)}/relay`, body);
   }
 
   setTaskStatus(id, body) {
-    return this.post(`/tasks/${id}/status`, body);
+    return this.post(`/tasks/${enc(id)}/status`, body);
   }
 
   listTaskArtifacts(id) {
-    return this.get(`/tasks/${id}/artifacts`);
+    return this.get(`/tasks/${enc(id)}/artifacts`);
   }
 
   readTaskArtifact(id, artifactId) {
-    return this.get(`/tasks/${id}/artifacts/${artifactId}`);
+    return this.get(`/tasks/${enc(id)}/artifacts/${enc(artifactId)}`);
   }
 
   // ---- Approvals ----
@@ -168,7 +190,7 @@ class HubClient {
   }
 
   async getApproval(id) {
-    const item = await this.get(`/approvals/${id}`);
+    const item = await this.get(`/approvals/${enc(id)}`);
     return this._normalizeApprovalItem(item);
   }
 
@@ -177,28 +199,28 @@ class HubClient {
   }
 
   approveApproval(id, reason) {
-    return this.post(`/approvals/${id}/approve`, { reason });
+    return this.post(`/approvals/${enc(id)}/approve`, { reason });
   }
 
   denyApproval(id, reason) {
-    return this.post(`/approvals/${id}/deny`, { reason });
+    return this.post(`/approvals/${enc(id)}/deny`, { reason });
   }
 
   // ---- Budgets ----
   getBudgetSummary(tenantId) {
-    return this.get(`/budgets/${tenantId}`);
+    return this.get(`/budgets/${enc(tenantId)}`);
   }
 
   listBudgetEvents(tenantId, params) {
-    return this.get(`/budgets/${tenantId}/events`, params);
+    return this.get(`/budgets/${enc(tenantId)}/events`, params);
   }
 
   setBudgetLimit(tenantId, limitCents, approvalId) {
-    return this.put(`/budgets/${tenantId}/limit`, { limitCents, approvalId });
+    return this.put(`/budgets/${enc(tenantId)}/limit`, { limit_cents: limitCents, approval_id: approvalId });
   }
 
   postBudgetCost(tenantId, body) {
-    return this.post(`/budgets/${tenantId}/cost`, body);
+    return this.post(`/budgets/${enc(tenantId)}/cost`, body);
   }
 
   // ---- 内部: 防御性解析 ----

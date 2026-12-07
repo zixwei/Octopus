@@ -74,6 +74,7 @@
             </label>
             <button id="saveBudgetLimitBtn" class="primary">保存限额</button>
           </div>
+          <div id="pendingBudgetApproval"></div>
         </div>
       </section>
     </div>
@@ -147,27 +148,6 @@
           <button type="submit" class="primary">创建</button>
         </div>
       </form>
-    </div>
-  </div>
-
-  <div id="budgetApprovalModal" class="modal-overlay hidden">
-    <div class="modal-card">
-      <h3>预算限额审批</h3>
-      <div class="error-bar hidden" data-error="budgetApproval"></div>
-      <div class="detail-row">
-        <span class="detail-label">审批 ID</span>
-        <span class="detail-value" data-field="approvalId"></span>
-      </div>
-      <div class="detail-row">
-        <span class="detail-label">当前状态</span>
-        <span class="detail-value" data-field="approvalStatus"></span>
-      </div>
-      <p class="hint-text">请到批准页批准这条审批, 批准后点执行设置</p>
-      <div class="modal-actions">
-        <button type="button" class="secondary" data-action="refresh-budget-approval">刷新状态</button>
-        <button type="button" class="primary" data-action="execute-budget-limit" disabled>执行设置</button>
-        <button type="button" class="secondary" data-action="close-budget-approval">关闭</button>
-      </div>
     </div>
   </div>
 
