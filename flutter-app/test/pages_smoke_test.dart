@@ -2,6 +2,8 @@ import 'package:agent_fleet/core/api_client.dart';
 import 'package:agent_fleet/core/auth_store.dart';
 import 'package:agent_fleet/core/models.dart';
 import 'package:agent_fleet/pages/agents_page.dart';
+import 'package:agent_fleet/pages/approvals_page.dart';
+import 'package:agent_fleet/pages/budget_page.dart';
 import 'package:agent_fleet/pages/connectors_page.dart';
 import 'package:agent_fleet/pages/tasks_page.dart';
 import 'package:flutter/material.dart';
@@ -103,6 +105,45 @@ class _FakeApiClient extends ApiClient {
       ),
     ];
   }
+
+  @override
+  Future<List<Approval>> listApprovals() async {
+    return <Approval>[
+      Approval(
+        approvalId: 'ap-1',
+        operation: 'budget.limit.set',
+        target: 'tenant-1',
+        status: 'pending',
+        requestedBy: 'agent-a',
+        createdAt: DateTime.utc(2026, 12, 7, 7, 0),
+      ),
+    ];
+  }
+
+  @override
+  Future<BudgetSummary> getBudgetSummary(String tenantId) async {
+    return const BudgetSummary(
+      tenantId: 'tenant-1',
+      usageCents: 1234,
+      limitCents: 10000,
+      remainingCents: 8766,
+    );
+  }
+
+  @override
+  Future<Map<String, dynamic>> listBudgetEvents(String tenantId) async {
+    return <String, dynamic>{
+      'tenant_id': 'tenant-1',
+      'usage_cents': 1234,
+      'limit_cents': 10000,
+      'events': <dynamic>[],
+    };
+  }
+}
+
+class _FakeAuthStore extends AuthStore {
+  @override
+  Future<String?> readTenantId() async => 'tenant-1';
 }
 
 Widget _wrap(Widget page, ApiClient client) {
@@ -161,5 +202,40 @@ void main() {
     expect(find.text('art-1'), findsOneWidget);
     expect(find.textContaining('做这件事'), findsOneWidget);
     expect(find.text('产出物'), findsOneWidget);
+  });
+
+  testWidgets('ApprovalsPage renders pending approvals and filters',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(_wrap(const ApprovalsPage(), _FakeApiClient()));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('budget.limit.set'), findsOneWidget);
+    expect(find.text('待处理'), findsWidgets);
+    expect(find.text('批准'), findsOneWidget);
+    expect(find.text('拒绝'), findsOneWidget);
+    await tester.tap(find.text('已批准'));
+    await tester.pump();
+    expect(find.text('暂无审批'), findsOneWidget);
+  });
+
+  testWidgets('BudgetPage renders summary cards',
+      (WidgetTester tester) async {
+    final fakeClient = _FakeApiClient();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: <Override>[
+          apiClientProvider.overrideWithValue(fakeClient),
+          authStoreProvider.overrideWithValue(_FakeAuthStore()),
+        ],
+        child: const MaterialApp(home: BudgetPage()),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('\$12.34'), findsOneWidget);
+    expect(find.text('\$100.00'), findsOneWidget);
+    expect(find.text('\$87.66'), findsOneWidget);
+    expect(find.text('设置限额'), findsOneWidget);
   });
 }

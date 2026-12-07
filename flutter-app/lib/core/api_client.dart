@@ -190,6 +190,46 @@ class ApiClient {
     return get('/tasks/$taskId/artifacts/$artifactId');
   }
 
+  /// 类型化接口: 审批与预算。
+  Future<List<Approval>> listApprovals() async {
+    final List<dynamic> data = await getList('/approvals');
+    return data
+        .map((dynamic item) => Approval.fromJson(asJsonMap(item)))
+        .toList();
+  }
+
+  Future<Approval> approveApproval(String approvalId, String reason) async {
+    final Map<String, dynamic> data = await post(
+      '/approvals/$approvalId/approve',
+      data: <String, dynamic>{'reason': reason},
+    );
+    return Approval.fromJson(data);
+  }
+
+  Future<Approval> denyApproval(String approvalId, String reason) async {
+    final Map<String, dynamic> data = await post(
+      '/approvals/$approvalId/deny',
+      data: <String, dynamic>{'reason': reason},
+    );
+    return Approval.fromJson(data);
+  }
+
+  Future<BudgetSummary> getBudgetSummary(String tenantId) async {
+    final Map<String, dynamic> data = await get('/budgets/$tenantId');
+    return BudgetSummary.fromJson(data);
+  }
+
+  Future<Map<String, dynamic>> listBudgetEvents(String tenantId) async {
+    return get('/budgets/$tenantId/events');
+  }
+
+  Future<void> setBudgetLimit(String tenantId, int limitCents) async {
+    await put(
+      '/budgets/$tenantId/limit',
+      data: <String, dynamic>{'limit_cents': limitCents},
+    );
+  }
+
   Future<Response<dynamic>> _request(
     Future<Response<dynamic>> Function() action,
   ) async {

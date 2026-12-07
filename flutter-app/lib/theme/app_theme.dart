@@ -25,6 +25,8 @@ class AppRadius {
 
   static const double small = 6;
   static const double large = 12;
+  // 语义别名: md=12 (与 large 同值)。
+  static const double md = large;
 }
 
 /// 设计 token: 4px 间距网格。

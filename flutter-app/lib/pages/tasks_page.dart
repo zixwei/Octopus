@@ -235,8 +235,7 @@ class _TaskListItem extends StatelessWidget {
                   style: Theme.of(context).textTheme.bodySmall),
               Text('重试次数: ${task.attemptCount}',
                   style: Theme.of(context).textTheme.bodySmall),
-              if (task.failureReason != null &&
-                  task.failureReason!.isNotEmpty)
+              if (task.failureReason != null && task.failureReason!.isNotEmpty)
                 Padding(
                   padding: const EdgeInsets.only(top: AppSpacing.xs),
                   child: Text(
@@ -330,9 +329,8 @@ class _NewTaskDialogState extends State<_NewTaskDialog> {
                 TextFormField(
                   controller: _titleController,
                   decoration: const InputDecoration(labelText: '标题'),
-                  validator: (value) => (value == null || value.trim().isEmpty)
-                      ? '请输入标题'
-                      : null,
+                  validator: (value) =>
+                      (value == null || value.trim().isEmpty) ? '请输入标题' : null,
                 ),
                 const SizedBox(height: AppSpacing.md),
                 DropdownButtonFormField<String>(

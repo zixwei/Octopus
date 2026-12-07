@@ -6,6 +6,8 @@ import 'core/api_client.dart';
 import 'core/auth_store.dart';
 import 'core/errors.dart';
 import 'pages/agents_page.dart';
+import 'pages/approvals_page.dart';
+import 'pages/budget_page.dart';
 import 'pages/connectors_page.dart';
 import 'pages/tasks_page.dart';
 import 'theme/app_theme.dart';
@@ -117,6 +119,7 @@ class SettingsPage extends ConsumerStatefulWidget {
 class _SettingsPageState extends ConsumerState<SettingsPage> {
   final TextEditingController _hubUrlController = TextEditingController();
   final TextEditingController _tenantKeyController = TextEditingController();
+  final TextEditingController _tenantIdController = TextEditingController();
   bool _verifying = false;
 
   @override
@@ -128,11 +131,13 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   Future<void> _loadCurrent() async {
     final AuthStore authStore = ref.read(authStoreProvider);
     final String hubUrl = await authStore.readHubUrl();
+    final String? tenantId = await authStore.readTenantId();
     if (!mounted) {
       return;
     }
     setState(() {
       _hubUrlController.text = hubUrl;
+      _tenantIdController.text = tenantId ?? '';
     });
   }
 
@@ -140,6 +145,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   void dispose() {
     _hubUrlController.dispose();
     _tenantKeyController.dispose();
+    _tenantIdController.dispose();
     super.dispose();
   }
 
@@ -154,7 +160,12 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
       _verifying = true;
     });
     final AuthStore authStore = ref.read(authStoreProvider);
-    await authStore.saveCredentials(tenantKey: tenantKey, hubUrl: hubUrl);
+    final String tenantId = _tenantIdController.text.trim();
+    await authStore.saveCredentials(
+      tenantKey: tenantKey,
+      hubUrl: hubUrl,
+      tenantId: tenantId.isEmpty ? null : tenantId,
+    );
     try {
       final ApiClient apiClient = ref.read(apiClientProvider);
       await apiClient.get('/health');
@@ -181,6 +192,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     final AuthStore authStore = ref.read(authStoreProvider);
     await authStore.clear();
     _tenantKeyController.clear();
+    _tenantIdController.clear();
     if (!mounted) {
       return;
     }
@@ -210,6 +222,13 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                   controller: _tenantKeyController,
                   obscureText: true,
                   decoration: const InputDecoration(labelText: '租户密钥'),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _tenantIdController,
+                  decoration: const InputDecoration(
+                    labelText: '租户 ID (预算页用, 可空)',
+                  ),
                 ),
                 const SizedBox(height: 20),
                 ElevatedButton(
@@ -270,6 +289,10 @@ class _MainShellState extends State<MainShell> {
       page = const ConnectorsPage();
     } else if (_selectedIndex == 2) {
       page = const TasksPage();
+    } else if (_selectedIndex == 3) {
+      page = const ApprovalsPage();
+    } else if (_selectedIndex == 4) {
+      page = const BudgetPage();
     } else {
       page = _EmptyPlaceholder(label: _entries[_selectedIndex].label);
     }
