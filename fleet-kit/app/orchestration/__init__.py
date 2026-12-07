@@ -84,8 +84,9 @@ def session_started(task_id: str) -> tuple[str | None, dict]:
 def session_ended(task_id: str, outcome: str) -> tuple[str, dict]:
     """Derive the terminal status from a session ending.
 
-    outcome normal -> completed (the task's latest message, if any, is
-    recorded as its report in the same atomic UPDATE); failed/cancelled ->
+    outcome normal -> completed (the task agent's latest message, if any,
+    is recorded as its report in the same atomic UPDATE; a message from
+    anyone else is not the report, #cj8ni3); failed/cancelled ->
     failed/cancelled with no report. Only a working task can end, for any
     outcome; a submitted task never started (400), and a terminal task
     rejects the late event (audited by the caller as
@@ -111,7 +112,9 @@ def session_ended(task_id: str, outcome: str) -> tuple[str, dict]:
         )
     target = SESSION_OUTCOMES[outcome]
     if target == "completed":
-        if not db.complete_task_with_report(task_id, task["status"], now_iso()):
+        if not db.complete_task_with_report(
+            task_id, task["agent_id"], task["status"], now_iso()
+        ):
             raise TransitionConflict(
                 f"task {task_id} changed concurrently (was {task['status']}); re-read and retry"
             )

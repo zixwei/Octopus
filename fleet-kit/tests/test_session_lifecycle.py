@@ -161,6 +161,33 @@ def test_normal_end_completes_and_records_last_message_as_report(client):
     assert r.json()["ok"] is True, r.json()
 
 
+def test_normal_end_report_is_agents_own_last_message(client):
+    # #cj8ni3: the report is the task agent's own latest message. A message
+    # from anyone else landing after the agent's final reply is not the
+    # report, even though it is the last message on the task.
+    task_id = _new_task(client)
+    agent_last = _send(client, task_id, "done: here is the result")
+    r = client.post(
+        f"/tasks/{task_id}/messages",
+        json={
+            "sender_agent_id": "other",
+            "recipient_agent_id": "worker",
+            "event_type": "note",
+            "payload": {"text": "dispatcher note after the result"},
+        },
+        headers=OTHER,
+    )
+    assert r.status_code == 200, r.text
+    other_msg = r.json()["message"]["message_id"]
+    assert _started(client, task_id).status_code == 200
+    r = _ended(client, task_id, "normal")
+    assert r.status_code == 200, r.text
+    task = r.json()
+    assert task["status"] == "completed"
+    assert task["report_message_id"] == agent_last
+    assert task["report_message_id"] != other_msg
+
+
 def test_normal_end_with_no_messages_completes_without_report(client):
     task_id = _new_task(client)
     assert _started(client, task_id).status_code == 200
