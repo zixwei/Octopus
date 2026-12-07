@@ -492,27 +492,34 @@ def set_agent_last_seen(agent_id, last_seen_at, tenant_id=None):
         return cur.rowcount > 0
 
 
-def set_task_status_atomic(task_id, from_status, to_status, updated_at,
-                           report_message_id=None):
-    """CAS status update. Returns True if a row moved.
+def set_task_status_atomic(task_id, from_status, to_status, updated_at):
+    """CAS status update. Returns True if a row moved."""
+    with connect() as conn:
+        cur = conn.execute(
+            "UPDATE tasks SET status = ?, updated_at = ? WHERE task_id = ? AND status = ?",
+            (to_status, updated_at, task_id, from_status),
+        )
+        conn.commit()
+        return cur.rowcount > 0
 
-    When report_message_id is given, it is written in the same UPDATE, so
-    a session's normal end moves the task to completed and records its
-    report atomically (#y8q360); the report is never set without the
-    transition, or the transition without the report.
+
+def complete_task_with_report(task_id, from_status, updated_at):
+    """Complete a task and record its latest message as the report, atomically.
+
+    A single UPDATE statement: the report is the latest message as of the
+    moment the status moves, because the subquery runs inside the same
+    statement as the CAS. A message landing between a separate SELECT and
+    the CAS can no longer be missed (#y8q360 rework, issue 3). Returns
+    True if a row moved. No messages yet leaves report_message_id NULL.
     """
     with connect() as conn:
-        if report_message_id is None:
-            cur = conn.execute(
-                "UPDATE tasks SET status = ?, updated_at = ? WHERE task_id = ? AND status = ?",
-                (to_status, updated_at, task_id, from_status),
-            )
-        else:
-            cur = conn.execute(
-                "UPDATE tasks SET status = ?, report_message_id = ?, updated_at = ? "
-                "WHERE task_id = ? AND status = ?",
-                (to_status, report_message_id, updated_at, task_id, from_status),
-            )
+        cur = conn.execute(
+            "UPDATE tasks SET status = 'completed', "
+            "report_message_id = (SELECT message_id FROM messages "
+            "WHERE task_id = ? ORDER BY rowid DESC LIMIT 1), "
+            "updated_at = ? WHERE task_id = ? AND status = ?",
+            (task_id, updated_at, task_id, from_status),
+        )
         conn.commit()
         return cur.rowcount > 0
 
@@ -535,22 +542,6 @@ def clear_failure_reason_and_bump_attempts(task_id):
             (task_id,),
         )
         conn.commit()
-def latest_message_for_task(task_id):
-    """The task's most recent message (insertion order, not wall-clock:
-    created_at ties are possible when messages land in the same
-    microsecond). Returns None when the task has no messages yet."""
-    with connect() as conn:
-        row = conn.execute(
-            "SELECT * FROM messages WHERE task_id = ? ORDER BY rowid DESC LIMIT 1",
-            (task_id,),
-        ).fetchone()
-    if not row:
-        return None
-    d = dict(row)
-    d["payload"] = json.loads(d["payload"])
-    return d
-
-
 def audit_head():
     """(seq, entry_hash) of the newest audit entry; (0, "GENESIS") when empty."""
     with connect() as conn:

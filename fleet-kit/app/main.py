@@ -872,9 +872,8 @@ def session_started(task_id: str, auth=Depends(require_api_key)):
     """
     task = _get_task_for_tenant(task_id, auth["tenant_id"])
     _session_auth(task, auth, "working")
-    previous = task["status"]
     try:
-        task = orchestration.session_started(task_id)
+        from_status, task = orchestration.session_started(task_id)
     except orchestration.SessionEventRejected as e:
         _audit_derived(auth, task_id, e.current, task, "started", rejected=True)
         raise HTTPException(status_code=409, detail=str(e))
@@ -882,8 +881,10 @@ def session_started(task_id: str, auth=Depends(require_api_key)):
         raise HTTPException(status_code=409, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    if task["status"] != previous:
-        _audit_derived(auth, task_id, previous, task, "started")
+    # Audit only a transition this call actually performed, with the
+    # from-state the CAS moved from (#y8q360 rework, issues 2 and 4).
+    if from_status is not None:
+        _audit_derived(auth, task_id, from_status, task, "started")
     return task
 
 
@@ -898,9 +899,8 @@ def session_ended(task_id: str, body: SessionEndedIn, auth=Depends(require_api_k
     task = _get_task_for_tenant(task_id, auth["tenant_id"])
     target = orchestration.SESSION_OUTCOMES[body.outcome]
     _session_auth(task, auth, target)
-    previous = task["status"]
     try:
-        task = orchestration.session_ended(task_id, body.outcome)
+        from_status, task = orchestration.session_ended(task_id, body.outcome)
     except orchestration.SessionEventRejected as e:
         _audit_derived(auth, task_id, e.current, task, body.outcome, rejected=True)
         raise HTTPException(status_code=409, detail=str(e))
@@ -908,7 +908,9 @@ def session_ended(task_id: str, body: SessionEndedIn, auth=Depends(require_api_k
         raise HTTPException(status_code=409, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    _audit_derived(auth, task_id, previous, task, body.outcome)
+    # Audit the from-state the CAS actually moved from, not the snapshot
+    # taken before the call (#y8q360 rework, issue 2).
+    _audit_derived(auth, task_id, from_status, task, body.outcome)
     return task
 
 

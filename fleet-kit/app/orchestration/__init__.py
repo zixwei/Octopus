@@ -58,7 +58,7 @@ SESSION_OUTCOMES = {"normal": "completed", "failed": "failed", "cancelled": "can
 TERMINAL_STATUSES = {"completed", "failed", "cancelled"}
 
 
-def session_started(task_id: str) -> dict:
+def session_started(task_id: str) -> tuple[str | None, dict]:
     """Derive working from a session starting.
 
     submitted -> working via the same CAS path as a manual transition.
@@ -66,25 +66,34 @@ def session_started(task_id: str) -> dict:
     progress, so the call succeeds with no second transition and no
     audit entry. A terminal task rejects the late event (audited by the
     caller as task.status.derived.rejected).
+
+    Returns (from_status, task): from_status is None when no transition
+    happened (already working), so the caller audits only transitions
+    it actually performed (#y8q360 rework, issue 4).
     """
     task = db.get_task(task_id)
     if not task:
         raise ValueError(f"task {task_id} not found")
     if task["status"] == "working":
-        return task
+        return None, task
     if task["status"] in TERMINAL_STATUSES:
         raise SessionEventRejected(task_id, task["status"], "started")
-    return transition(task_id, "working")[1]
+    return transition(task_id, "working")
 
 
-def session_ended(task_id: str, outcome: str) -> dict:
+def session_ended(task_id: str, outcome: str) -> tuple[str, dict]:
     """Derive the terminal status from a session ending.
 
     outcome normal -> completed (the task's latest message, if any, is
-    recorded as its report in the same CAS update); failed/cancelled ->
-    failed/cancelled with no report. Only a working task can end; a
-    submitted task never started (400), and a terminal task rejects the
-    late event (audited by the caller as task.status.derived.rejected).
+    recorded as its report in the same atomic UPDATE); failed/cancelled ->
+    failed/cancelled with no report. Only a working task can end, for any
+    outcome; a submitted task never started (400), and a terminal task
+    rejects the late event (audited by the caller as
+    task.status.derived.rejected).
+
+    Returns (from_status, task): from_status is the state the CAS actually
+    moved from, so the caller audits the real transition (#y8q360 rework,
+    issue 2).
     """
     if outcome not in SESSION_OUTCOMES:
         raise ValueError(f"unknown session outcome {outcome}")
@@ -93,24 +102,21 @@ def session_ended(task_id: str, outcome: str) -> dict:
         raise ValueError(f"task {task_id} not found")
     if task["status"] in TERMINAL_STATUSES:
         raise SessionEventRejected(task_id, task["status"], outcome)
+    if task["status"] != "working":
+        # A session that never started cannot end, for any outcome; this
+        # is an illegal transition (400), not a lost CAS race (409).
+        raise ValueError(
+            f"cannot end session for task {task_id} in status {task['status']}; "
+            "only a working task can end"
+        )
     target = SESSION_OUTCOMES[outcome]
     if target == "completed":
-        if task["status"] != "working":
-            # A session that never started cannot end normally; this is an
-            # illegal transition (400), not a lost CAS race (409).
-            raise ValueError(
-                f"cannot move task {task_id} from {task['status']} to completed"
-            )
-        latest = db.latest_message_for_task(task_id)
-        report_id = latest["message_id"] if latest else None
-        if not db.set_task_status_atomic(
-            task_id, task["status"], target, now_iso(), report_message_id=report_id
-        ):
+        if not db.complete_task_with_report(task_id, task["status"], now_iso()):
             raise TransitionConflict(
                 f"task {task_id} changed concurrently (was {task['status']}); re-read and retry"
             )
-        return get_task(task_id)
-    return transition(task_id, target)[1]
+        return task["status"], get_task(task_id)
+    return transition(task_id, target)
 
 
 def create_task(

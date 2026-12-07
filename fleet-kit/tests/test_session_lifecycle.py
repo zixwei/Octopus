@@ -8,12 +8,15 @@ the session itself, not from a separate manual update.
 - POST /tasks/{id}/session/started  submitted -> working (idempotent)
 - POST /tasks/{id}/session/ended    working -> completed | failed | cancelled
   (outcome normal | failed | cancelled); a normal end records the task's
-  latest message as report_message_id in the same CAS update.
+  latest message as report_message_id in the same atomic UPDATE.
+  Only a working task can end, for any outcome: a submitted task never
+  started (400), a terminal task rejects the late event (409).
 - Derived moves audit as task.status.derived (detail: from/to/outcome/
-  report_message_id, source "derived"); manual POST /tasks/{id}/status
-  keeps auditing as task.status (source "manual"). A late session event
-  on a terminal task is rejected (409) and audited as
-  task.status.derived.rejected.
+  report_message_id, source "derived"); the audit records the from-state
+  the CAS actually moved from, and only transitions this call performed;
+  manual POST /tasks/{id}/status keeps auditing as task.status
+  (source "manual"). A late session event on a terminal task is rejected
+  (409) and audited as task.status.derived.rejected.
 - The agent calls these endpoints when its session starts/ends; the Hub
   never probes for sessions.
 
@@ -210,10 +213,32 @@ def test_late_event_on_terminal_task_is_rejected_and_audited(client):
 
 
 def test_end_without_start_is_400(client):
+    # Only a working task can end, for any outcome (#y8q360 rework,
+    # issue 1: cancelled on submitted used to return 200).
+    for outcome in ("normal", "failed", "cancelled"):
+        task_id = _new_task(client)
+        r = _ended(client, task_id, outcome)
+        assert r.status_code == 400, (outcome, r.text)
+        assert client.get(f"/tasks/{task_id}", headers=ADMIN).json()["status"] == "submitted"
+
+
+def test_started_after_manual_move_writes_no_derived_audit(client):
+    # The task was already moved to working by a manual override; a
+    # session/started call performs no transition, so it must not write
+    # a derived audit entry for a move it did not make (#y8q360 rework,
+    # issue 4).
     task_id = _new_task(client)
-    r = _ended(client, task_id, "normal")
-    assert r.status_code == 400, r.text
-    assert client.get(f"/tasks/{task_id}", headers=ADMIN).json()["status"] == "submitted"
+    r = client.post(
+        f"/tasks/{task_id}/status", json={"status": "working"}, headers=WORKER
+    )
+    assert r.status_code == 200, r.text
+    r = _started(client, task_id)
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "working"
+    derived = [e for e in _audit(client, "task.status.derived") if e["target"] == task_id]
+    assert derived == []
+    manual = [e for e in _audit(client, "task.status") if e["target"] == task_id]
+    assert len(manual) == 1
 
 
 def test_unknown_outcome_is_400(client):
