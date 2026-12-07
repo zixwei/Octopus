@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<title>Agent Fleet</title>
+<link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div id="app">
+    <div id="unconfigured" class="hidden">
+      <p class="msg">请先在设置里填写 Hub 地址与租户密钥</p>
+      <button id="openSettingsBtn" class="primary">打开设置</button>
+    </div>
+
+    <div id="main" class="hidden">
+      <header class="tabs">
+        <button class="tab-btn active" data-tab="agents">Agents</button>
+        <button class="tab-btn" data-tab="connectors">连接器</button>
+        <button class="tab-btn" data-tab="tasks">任务</button>
+        <button class="tab-btn" data-tab="approvals">批准</button>
+        <button class="tab-btn" data-tab="budgets">预算</button>
+      </header>
+
+      <section class="content">
+        <div class="tab-panel active" data-panel="agents">
+          <div class="error-bar hidden" data-error="agents"></div>
+          <div class="list" data-list="agents"></div>
+        </div>
+        <div class="tab-panel" data-panel="connectors">
+          <div class="panel-toolbar">
+            <button id="newConnectorBtn" class="primary">新建连接器</button>
+          </div>
+          <div class="error-bar hidden" data-error="connectors"></div>
+          <div class="list" data-list="connectors"></div>
+        </div>
+        <div class="tab-panel" data-panel="tasks">
+          <div class="panel-toolbar">
+            <button id="newTaskBtn" class="primary">新建任务</button>
+          </div>
+          <div class="error-bar hidden" data-error="tasks"></div>
+          <div class="list" data-list="tasks"></div>
+        </div>
+        <div class="tab-panel" data-panel="approvals">
+          <div class="filter-chips" data-filter-chips="approvals">
+            <button type="button" class="chip-btn active" data-filter="all">全部</button>
+            <button type="button" class="chip-btn" data-filter="pending">待处理</button>
+            <button type="button" class="chip-btn" data-filter="granted">已批准</button>
+            <button type="button" class="chip-btn" data-filter="denied">已拒绝</button>
+          </div>
+          <div class="error-bar hidden" data-error="approvals"></div>
+          <div class="list" data-list="approvals"></div>
+        </div>
+        <div class="tab-panel" data-panel="budgets">
+          <div class="error-bar hidden" data-error="budgets"></div>
+          <div class="success-bar hidden" data-success="budgets"></div>
+          <div class="budget-summary">
+            <div class="budget-card">
+              <div class="budget-card-label">已用</div>
+              <div class="budget-card-value" data-budget="used">-</div>
+            </div>
+            <div class="budget-card">
+              <div class="budget-card-label">限额</div>
+              <div class="budget-card-value" data-budget="limit">-</div>
+            </div>
+            <div class="budget-card">
+              <div class="budget-card-label">剩余</div>
+              <div class="budget-card-value" data-budget="remaining">-</div>
+            </div>
+          </div>
+          <div class="list" data-list="budgetEvents"></div>
+          <div class="budget-set-limit">
+            <label>设置限额 (美元)
+              <input type="text" id="budgetLimitInput" placeholder="例如 100.00" />
+            </label>
+            <button id="saveBudgetLimitBtn" class="primary">保存限额</button>
+          </div>
+          <div id="pendingBudgetApproval"></div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <div id="connectorModal" class="modal-overlay hidden">
+    <div class="modal-card">
+      <h3>新建连接器</h3>
+      <div class="error-bar hidden" data-error="connectorForm"></div>
+      <form id="connectorForm">
+        <label>Connector ID *
+          <input type="text" name="connector_id" required />
+        </label>
+        <label>Vendor *
+          <input type="text" name="vendor" required />
+        </label>
+        <label>API Type *
+          <input type="text" name="api_type" required />
+        </label>
+        <label>Endpoint *
+          <input type="text" name="endpoint" required />
+        </label>
+        <label>Protocol Version
+          <input type="text" name="protocol_version" />
+        </label>
+        <label>SDK Version
+          <input type="text" name="sdk_version" />
+        </label>
+        <label>Connector Version
+          <input type="text" name="connector_version" />
+        </label>
+        <label>Auth Method
+          <input type="text" name="auth_method" />
+        </label>
+        <label>Test Evidence
+          <textarea name="test_evidence"></textarea>
+        </label>
+        <label>Known Limits
+          <textarea name="known_limits"></textarea>
+        </label>
+        <div class="modal-actions">
+          <button type="button" class="secondary" data-action="cancel-connector">取消</button>
+          <button type="submit" class="primary">创建</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="taskModal" class="modal-overlay hidden">
+    <div class="modal-card">
+      <h3>新建任务</h3>
+      <div class="error-bar hidden" data-error="taskForm"></div>
+      <form id="taskForm">
+        <label>Agent *
+          <select name="agent_id" required></select>
+        </label>
+        <label>标题 *
+          <input type="text" name="title" required />
+        </label>
+        <label>任务类别
+          <select name="task_class">
+            <option value="REQUIRED" selected>REQUIRED</option>
+            <option value="OPTIONAL">OPTIONAL</option>
+          </select>
+        </label>
+        <label>正文
+          <textarea name="body" rows="4"></textarea>
+        </label>
+        <div class="modal-actions">
+          <button type="button" class="secondary" data-action="cancel-task">取消</button>
+          <button type="submit" class="primary">创建</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script type="module" src="popup.js"></script>
+</body>
+</html>
