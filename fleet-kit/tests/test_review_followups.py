@@ -313,8 +313,10 @@ def test_audit_records_cas_target_not_reread_status(client, fresh_db, monkeypatc
     tid = _task(client)
     real = storage.set_task_status_atomic
 
-    def cas_then_overtaken(task_id, from_status, to_status, updated_at):
-        moved = real(task_id, from_status, to_status, updated_at)
+    def cas_then_overtaken(task_id, from_status, to_status, updated_at,
+                           acting_agent_id=None):
+        moved = real(task_id, from_status, to_status, updated_at,
+                     acting_agent_id=acting_agent_id)
         if moved and to_status == "working":
             assert real(task_id, "working", "completed", updated_at)
         return moved

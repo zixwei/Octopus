@@ -56,6 +56,7 @@ Endpoints (all except /health require X-API-Key; /ops/* take the operator key):
 
 Run:  uvicorn app.main:app --host 127.0.0.1 --port 8000
 """
+import asyncio
 import json
 import logging
 import time
@@ -64,7 +65,7 @@ from datetime import datetime, timezone
 
 from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exception_handlers import http_exception_handler
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -94,6 +95,7 @@ from app import approvals as approvals_service
 from app.messaging.bus import bus
 from app import orchestration
 from app import storage as db
+from app import events as events_service
 
 app = FastAPI(title="Agent Fleet Hub", version="1.0.0-fleet-kit")
 logger = logging.getLogger("agent_fleet_hub")
@@ -107,6 +109,35 @@ def startup():
     if problems:
         raise RuntimeError("invalid key configuration: " + "; ".join(problems))
     db.init_db()
+    # #yrqyzz Stage 1 (Hub side): hub_events retention is 7 days (design
+    # §1.4); sweep once at startup, same cadence the rest of the schema
+    # bootstraps at. Only deletes outbox rows -- messages/audit untouched.
+    db.purge_hub_events_older_than(days=7)
+    # NOTE (D1): the in-process forwarder is NOT started here. This sync
+    # hook runs in a threadpool thread with no running event loop, so
+    # create_task() here could never execute (the task was never
+    # awaited and live push was dead). It is started by the async
+    # _start_event_forwarder handler below, which runs in the loop.
+
+
+_FORWARDER_TASK: asyncio.Task | None = None
+
+
+@app.on_event("startup")
+async def _start_event_forwarder():
+    """Start (or restart) the single in-process hub_events forwarder.
+
+    Runs in the event loop, so asyncio.create_task() actually schedules
+    the loop (D1). Restart-on-startup keeps the tail cursor fresh: a
+    forwarder started against an earlier database (e.g. a previous
+    TestClient portal's tmp DB) tails a seq cursor the current database
+    will never reach, so the old task is cancelled first. In production
+    (one uvicorn worker, one startup) this is just a plain start.
+    """
+    global _FORWARDER_TASK
+    if _FORWARDER_TASK is not None and not _FORWARDER_TASK.done():
+        _FORWARDER_TASK.cancel()
+    _FORWARDER_TASK = asyncio.create_task(events_service.forwarder_loop())
 
 
 @app.on_event("shutdown")
@@ -273,6 +304,10 @@ def approve_agent(agent_id: str, auth=Depends(require_tenant_auth)):
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     audit.record(auth["tenant_id"], "agent.approve", agent_id, {"principal": audit.principal(auth)})
+    # #yrqyzz: outbox write now happens inside db.set_agent_status's own
+    # transaction (storage/__init__.py), called from registry.approve_agent.
+    # No route-level write here any more -- the part-1 fallback is removed
+    # so this event cannot fire twice for one approval.
     return agent
 
 
@@ -283,7 +318,27 @@ def suspend_agent(agent_id: str, auth=Depends(require_tenant_auth)):
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     audit.record(auth["tenant_id"], "agent.suspend", agent_id, {"principal": audit.principal(auth)})
+    # #yrqyzz: same as approve_agent above -- write now lives inside
+    # db.set_agent_status; no route-level fallback any more.
     return agent
+
+
+def _console_envelope(*, tenant_id, task_id, event_type, payload):
+    """Build a Channel-C envelope for a Hub-initiated event (sender =
+    recipient = "console", legacy issue 3) using the same build_envelope
+    the message bus uses -- no parallel envelope shape (legacy issue 6:
+    reuses build_envelope's bare `"signature": None`, no extra signature_*
+    keys added)."""
+    from app.messaging import build_envelope
+
+    return build_envelope(
+        tenant_id=tenant_id,
+        sender_agent_id="console",
+        recipient_agent_id="console",
+        task_id=task_id,
+        event_type=event_type,
+        payload=payload,
+    )
 
 
 class ConnectorIn(BaseModel):
@@ -795,7 +850,16 @@ def set_task_status(task_id: str, body: StatusIn, auth=Depends(require_api_key))
             detail="this credential may not move this task to that status",
         )
     try:
-        previous, task = orchestration.transition(task_id, body.status, reason=body.reason)
+        # #yrqyzz: acting agent for the push event's sender_agent_id is
+        # the caller's own agent id when the credential is an agent key;
+        # a tenant/operator key has no acting agent, so it is "console"
+        # (legacy issue 3). orchestration.transition() plumbs this through
+        # to set_task_status_atomic() so the outbox row lands in the same
+        # CAS transaction (legacy issue 2) instead of a second connection.
+        acting_agent_id = auth.get("agent_id") or "console"
+        previous, task = orchestration.transition(
+            task_id, body.status, reason=body.reason, acting_agent_id=acting_agent_id,
+        )
     except orchestration.TransitionConflict as e:
         raise HTTPException(status_code=409, detail=str(e))
     except ValueError as e:
@@ -823,6 +887,79 @@ def set_task_status(task_id: str, body: StatusIn, auth=Depends(require_api_key))
         detail,
     )
     return task
+
+
+@app.get("/events/stream")
+async def events_stream(
+    request: Request,
+    since: int | None = Query(default=None),
+    tasks: str | None = Query(default=None),
+    auth=Depends(require_api_key),
+):
+    """#yrqyzz Stage 1 (Hub side), design §1.2/§2.1. SSE, fetch-driven on
+    the client side (Stage 2, not here); zero new deps (StreamingResponse
+    is already fastapi.responses).
+
+    Legacy issue 1: require_api_key alone lets an agent credential through
+    (auth_kind="agent"); the design (A3) requires 401 for that, and no
+    existing dependency produces it, so it is checked explicitly here
+    rather than reusing require_tenant_auth's 403 or require_agent_auth's
+    wording (ruling: "tenant credential required", not "agent credential
+    required", to avoid implying the opposite of what's being enforced).
+    Operator key is already 401 out of require_api_key (existing,
+    tested behaviour) -- no extra check needed for it.
+    """
+    if auth.get("agent_id") is not None:
+        raise HTTPException(status_code=401, detail="tenant credential required")
+    tenant_id = auth["tenant_id"]
+    task_filter = events_service.parse_tasks_param(tasks)
+    # Legacy issue 4: the design's normative value is 400 (not the 404
+    # that GET /tasks/{id} uses for the same existence/ownership check);
+    # implemented as written, not "corrected" to 404.
+    if task_filter is not None:
+        for tid in task_filter:
+            t = db.get_task(tid)
+            if t is None or t["tenant_id"] != tenant_id:
+                raise HTTPException(status_code=400, detail=f"unknown task {tid}")
+    return StreamingResponse(
+        events_service.stream_response_body(tenant_id, since, task_filter),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@app.get("/events")
+def events_catchup(
+    since: int | None = Query(default=None),
+    tasks: str | None = Query(default=None),
+    limit: int = Query(default=100, le=500),
+    auth=Depends(require_api_key),
+):
+    """REST catch-up / degraded-polling companion to GET /events/stream
+    (design §1.2). Same tenant-only + explicit-agent-401 rule (legacy
+    issue 1), same tasks-filter validation (legacy issue 4), same outbox
+    table and cursor semantics -- no second source of truth."""
+    if auth.get("agent_id") is not None:
+        raise HTTPException(status_code=401, detail="tenant credential required")
+    tenant_id = auth["tenant_id"]
+    task_filter = events_service.parse_tasks_param(tasks)
+    if task_filter is not None:
+        for tid in task_filter:
+            t = db.get_task(tid)
+            if t is None or t["tenant_id"] != tenant_id:
+                raise HTTPException(status_code=400, detail=f"unknown task {tid}")
+    rows = db.list_hub_events_after(
+        since or 0, tenant_id=tenant_id, tasks=task_filter, limit=limit + 1
+    )
+    has_more = len(rows) > limit
+    rows = rows[:limit]
+    out_events = [json.loads(r["envelope_json"]) for r in rows]
+    latest_seq = rows[-1]["seq"] if rows else (since or 0)
+    return {"events": out_events, "latest_seq": latest_seq, "has_more": has_more}
 
 
 class SessionEndedIn(BaseModel):
@@ -1498,6 +1635,25 @@ def a2a_push_notification(
             "principal": f"a2a-push:{push_config['auth_scheme']}",
             "push_config_url": push_config["url"],
         },
+    )
+    # #yrqyzz: metadata-only outbox write, independent transaction (legacy
+    # issue 2's named exception -- A2A acceptance has no business DB write
+    # to ride along with; see app/events.py module docstring). No body, no
+    # credential, no push_config_url in the payload, per design §1.3.
+    db.insert_hub_event_standalone(
+        tenant_id=tenant_id,
+        task_id=task_id,
+        event_type="task.a2a_push_received",
+        envelope=_console_envelope(
+            tenant_id=tenant_id,
+            task_id=task_id,
+            event_type="task.a2a_push_received",
+            payload={
+                "task_id": task_id,
+                "auth_scheme": push_config["auth_scheme"],
+                "accepted_at": db.now_iso(),
+            },
+        ),
     )
     return {"accepted": True}
 

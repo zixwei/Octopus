@@ -200,7 +200,10 @@ def set_status(task_id: str, status: str) -> dict:
     return transition(task_id, status)[1]
 
 
-def transition(task_id: str, status: str, reason: str | None = None) -> tuple[str, dict]:
+def transition(
+    task_id: str, status: str, reason: str | None = None,
+    acting_agent_id: str | None = None,
+) -> tuple[str, dict]:
     """Like set_status, but also returns the status the compare-and-set
     actually moved from (what the audit entry must record as "from")."""
     task = db.get_task(task_id)
@@ -210,7 +213,13 @@ def transition(task_id: str, status: str, reason: str | None = None) -> tuple[st
     if status not in VALID_TRANSITIONS.get(current, set()):
         raise ValueError(f"cannot move task {task_id} from {current} to {status}")
     # Atomic CAS: concurrent transitions cannot both succeed from the same state.
-    if not db.set_task_status_atomic(task_id, current, status, now_iso()):
+    # #yrqyzz: acting_agent_id (the push event's sender_agent_id, legacy
+    # issue 3 -- "console" when the caller has no agent credential) rides
+    # into the same CAS write so the outbox row is written in the same
+    # transaction as the status change (legacy issue 2), not a second one.
+    if not db.set_task_status_atomic(
+        task_id, current, status, now_iso(), acting_agent_id=acting_agent_id or "console",
+    ):
         raise TransitionConflict(
             f"task {task_id} changed concurrently (was {current}); re-read and retry"
         )

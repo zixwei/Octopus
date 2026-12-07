@@ -14,6 +14,10 @@ class MessageBus:
     def publish(self, envelope: dict) -> dict:
         """Store a message. Returns {"stored": bool, "message": dict}.
         stored=False means this exact delivery was already seen."""
+        # #yrqyzz: insert_message now also writes the task.message outbox
+        # row in the same `with connect()` block when stored=True (see
+        # storage/__init__.py). publish()'s own contract/signature is
+        # unchanged -- it still just returns {"stored", "message"}.
         stored = db.insert_message(envelope)
         if stored:
             return {"stored": True, "message": envelope}
