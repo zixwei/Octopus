@@ -503,7 +503,7 @@ def set_task_status_atomic(task_id, from_status, to_status, updated_at):
         return cur.rowcount > 0
 
 
-def complete_task_with_report(task_id, from_status, updated_at):
+def complete_task_with_report(task_id, agent_id, from_status, updated_at):
     """Complete a task and record its latest message as the report, atomically.
 
     A single UPDATE statement: the report is the latest message as of the
@@ -511,14 +511,19 @@ def complete_task_with_report(task_id, from_status, updated_at):
     statement as the CAS. A message landing between a separate SELECT and
     the CAS can no longer be missed (#y8q360 rework, issue 3). Returns
     True if a row moved. No messages yet leaves report_message_id NULL.
+
+    The report is the task agent's own latest message (#cj8ni3): a message
+    from anyone else (e.g. a dispatcher note landing after the agent's
+    final reply) is not the report, so the subquery filters by
+    sender_agent_id.
     """
     with connect() as conn:
         cur = conn.execute(
             "UPDATE tasks SET status = 'completed', "
             "report_message_id = (SELECT message_id FROM messages "
-            "WHERE task_id = ? ORDER BY rowid DESC LIMIT 1), "
+            "WHERE task_id = ? AND sender_agent_id = ? ORDER BY rowid DESC LIMIT 1), "
             "updated_at = ? WHERE task_id = ? AND status = ?",
-            (task_id, updated_at, task_id, from_status),
+            (task_id, agent_id, updated_at, task_id, from_status),
         )
         conn.commit()
         return cur.rowcount > 0
