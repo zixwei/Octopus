@@ -23,13 +23,22 @@
 
       <section class="content">
         <div class="tab-panel active" data-panel="agents">
-          <p class="placeholder">Agents 列表占位</p>
+          <div class="error-bar hidden" data-error="agents"></div>
+          <div class="list" data-list="agents"></div>
         </div>
         <div class="tab-panel" data-panel="connectors">
-          <p class="placeholder">连接器列表占位</p>
+          <div class="panel-toolbar">
+            <button id="newConnectorBtn" class="primary">新建连接器</button>
+          </div>
+          <div class="error-bar hidden" data-error="connectors"></div>
+          <div class="list" data-list="connectors"></div>
         </div>
         <div class="tab-panel" data-panel="tasks">
-          <p class="placeholder">任务列表占位</p>
+          <div class="panel-toolbar">
+            <button id="newTaskBtn" class="primary">新建任务</button>
+          </div>
+          <div class="error-bar hidden" data-error="tasks"></div>
+          <div class="list" data-list="tasks"></div>
         </div>
         <div class="tab-panel" data-panel="approvals">
           <p class="placeholder">批准列表占位</p>
@@ -38,6 +47,77 @@
           <p class="placeholder">预算信息占位</p>
         </div>
       </section>
+    </div>
+  </div>
+
+  <div id="connectorModal" class="modal-overlay hidden">
+    <div class="modal-card">
+      <h3>新建连接器</h3>
+      <div class="error-bar hidden" data-error="connectorForm"></div>
+      <form id="connectorForm">
+        <label>Connector ID *
+          <input type="text" name="connector_id" required />
+        </label>
+        <label>Vendor *
+          <input type="text" name="vendor" required />
+        </label>
+        <label>API Type *
+          <input type="text" name="api_type" required />
+        </label>
+        <label>Endpoint *
+          <input type="text" name="endpoint" required />
+        </label>
+        <label>Protocol Version
+          <input type="text" name="protocol_version" />
+        </label>
+        <label>SDK Version
+          <input type="text" name="sdk_version" />
+        </label>
+        <label>Connector Version
+          <input type="text" name="connector_version" />
+        </label>
+        <label>Auth Method
+          <input type="text" name="auth_method" />
+        </label>
+        <label>Test Evidence
+          <textarea name="test_evidence"></textarea>
+        </label>
+        <label>Known Limits
+          <textarea name="known_limits"></textarea>
+        </label>
+        <div class="modal-actions">
+          <button type="button" class="secondary" data-action="cancel-connector">取消</button>
+          <button type="submit" class="primary">创建</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="taskModal" class="modal-overlay hidden">
+    <div class="modal-card">
+      <h3>新建任务</h3>
+      <div class="error-bar hidden" data-error="taskForm"></div>
+      <form id="taskForm">
+        <label>Agent *
+          <select name="agent_id" required></select>
+        </label>
+        <label>标题 *
+          <input type="text" name="title" required />
+        </label>
+        <label>任务类别
+          <select name="task_class">
+            <option value="REQUIRED" selected>REQUIRED</option>
+            <option value="OPTIONAL">OPTIONAL</option>
+          </select>
+        </label>
+        <label>正文
+          <textarea name="body" rows="4"></textarea>
+        </label>
+        <div class="modal-actions">
+          <button type="button" class="secondary" data-action="cancel-task">取消</button>
+          <button type="submit" class="primary">创建</button>
+        </div>
+      </form>
     </div>
   </div>
 

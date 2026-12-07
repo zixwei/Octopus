@@ -90,6 +90,10 @@ class HubClient {
     return this.get(`/agents/${id}`);
   }
 
+  getAgentCardVerification(id) {
+    return this.get(`/agents/${id}/card/verification`);
+  }
+
   createAgent(body) {
     return this.post('/agents', body);
   }

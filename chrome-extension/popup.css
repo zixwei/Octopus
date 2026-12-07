@@ -46,11 +46,26 @@ button:hover {
   opacity: 0.9;
 }
 
+button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 button.primary {
   background: #e4f222;
   border-color: #e4f222;
   color: #08090a;
   font-weight: 600;
+}
+
+button.secondary {
+  background: transparent;
+}
+
+button.danger {
+  background: transparent;
+  border-color: #ef4444;
+  color: #ef4444;
 }
 
 .tabs {
@@ -76,7 +91,8 @@ button.primary {
 
 .content {
   padding: 16px;
-  min-height: 240px;
+  max-height: 480px;
+  overflow-y: auto;
 }
 
 .tab-panel {
@@ -91,4 +107,190 @@ button.primary {
   color: #6b7280;
   text-align: center;
   margin-top: 60px;
+}
+
+.panel-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 10px;
+}
+
+.error-bar {
+  background: rgba(239, 68, 68, 0.12);
+  color: #f87171;
+  border: 1px solid rgba(239, 68, 68, 0.4);
+  border-radius: 6px;
+  padding: 8px 10px;
+  font-size: 12px;
+  margin-bottom: 10px;
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.card {
+  background: #141517;
+  border-radius: 6px;
+  border: 1px solid #2a2b2e;
+  padding: 10px 12px;
+}
+
+.card-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.card-row.clickable,
+.card.clickable {
+  cursor: pointer;
+}
+
+.card-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.card-title {
+  font-weight: 600;
+  color: #e5e7eb;
+  word-break: break-word;
+}
+
+.card-sub {
+  color: #9ca3af;
+  font-size: 12px;
+  margin-top: 2px;
+  word-break: break-all;
+}
+
+.card-danger-text {
+  color: #ef4444;
+}
+
+.card-side {
+  flex-shrink: 0;
+}
+
+.card-actions {
+  margin-top: 8px;
+  display: flex;
+  gap: 8px;
+}
+
+.card-detail {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid #1f2023;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.detail-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.detail-label {
+  color: #9ca3af;
+  flex-shrink: 0;
+}
+
+.detail-value {
+  color: #e5e7eb;
+  text-align: right;
+  word-break: break-all;
+}
+
+.chip {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.chip-pending {
+  color: #eab308;
+}
+
+.chip-active {
+  color: #22c55e;
+}
+
+.chip-danger {
+  color: #ef4444;
+}
+
+.chip-default {
+  color: #9ca3af;
+}
+
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.6);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  z-index: 10;
+}
+
+.modal-card {
+  background: #0f1011;
+  border: 1px solid #2a2b2e;
+  border-radius: 8px;
+  padding: 16px;
+  width: 100%;
+  max-height: 480px;
+  overflow-y: auto;
+}
+
+.modal-card h3 {
+  margin: 0 0 12px;
+  font-size: 15px;
+  color: #e5e7eb;
+}
+
+.modal-card form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.modal-card label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: #9ca3af;
+}
+
+.modal-card input,
+.modal-card select,
+.modal-card textarea {
+  font-family: inherit;
+  font-size: 13px;
+  background: #141517;
+  border: 1px solid #2a2b2e;
+  border-radius: 6px;
+  color: #e5e7eb;
+  padding: 6px 8px;
+}
+
+.modal-card textarea {
+  resize: vertical;
+  min-height: 60px;
+}
+
+.modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
 }
