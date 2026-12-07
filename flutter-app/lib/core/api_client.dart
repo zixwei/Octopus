@@ -198,6 +198,19 @@ class ApiClient {
         .toList();
   }
 
+  Future<Approval> createApproval(Map<String, dynamic> body) async {
+    final Map<String, dynamic> data = await post(
+      '/approvals',
+      data: body,
+    );
+    return Approval.fromJson(data);
+  }
+
+  Future<Approval> getApproval(String approvalId) async {
+    final Map<String, dynamic> data = await get('/approvals/$approvalId');
+    return Approval.fromJson(data);
+  }
+
   Future<Approval> approveApproval(String approvalId, String reason) async {
     final Map<String, dynamic> data = await post(
       '/approvals/$approvalId/approve',
@@ -223,10 +236,14 @@ class ApiClient {
     return get('/budgets/$tenantId/events');
   }
 
-  Future<void> setBudgetLimit(String tenantId, int limitCents) async {
+  Future<void> setBudgetLimit(
+      String tenantId, int limitCents, String approvalId) async {
     await put(
       '/budgets/$tenantId/limit',
-      data: <String, dynamic>{'limit_cents': limitCents},
+      data: <String, dynamic>{
+        'limit_cents': limitCents,
+        'approval_id': approvalId,
+      },
     );
   }
 

@@ -106,6 +106,18 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
     return value.toString();
   }
 
+  String _approvalStatusLabel(String status) {
+    switch (status) {
+      case 'granted':
+        return '已批准';
+      case 'denied':
+        return '已拒绝';
+      case 'pending':
+      default:
+        return '待处理';
+    }
+  }
+
   Future<void> _saveLimit() async {
     final tenantId = _tenantId;
     if (tenantId == null || tenantId.isEmpty) return;
@@ -116,23 +128,158 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
       return;
     }
     final limitCents = (dollars * 100).round();
+    final reasonAmount = dollars.toStringAsFixed(2);
     setState(() {
       _saving = true;
       _saveError = null;
     });
     try {
       final client = ref.read(apiClientProvider);
-      await client.setBudgetLimit(tenantId, limitCents);
-      await _load();
+      final approval = await client.createApproval({
+        'operation': 'budget.limit.set',
+        'target': tenantId,
+        'reason': '设置预算限额 \$$reasonAmount',
+      });
       if (!mounted) return;
       setState(() => _saving = false);
+      await _showApprovalDialog(approval, tenantId, limitCents, dollars);
     } catch (e) {
       if (!mounted) return;
       setState(() {
         _saving = false;
-        _saveError = e is ApiException ? e.message : '设置限额失败';
+        _saveError = e is ApiException ? e.message : '创建审批失败';
       });
     }
+  }
+
+  Future<void> _showApprovalDialog(
+    Approval approval,
+    String tenantId,
+    int limitCents,
+    double dollars,
+  ) async {
+    Approval current = approval;
+    bool refreshing = false;
+    bool executing = false;
+    String? dialogError;
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) {
+        return StatefulBuilder(
+          builder: (innerContext, setDialogState) {
+            final canExecute = current.status == 'granted' && !executing;
+            return AlertDialog(
+              title: const Text('等待审批'),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('审批 ID: ${current.approvalId}'),
+                  const SizedBox(height: AppSpacing.sm),
+                  Text('当前状态: ${_approvalStatusLabel(current.status)}'),
+                  const SizedBox(height: AppSpacing.sm),
+                  const Text('请到批准页批准这条审批, 批准后点执行设置'),
+                  if (dialogError != null) ...[
+                    const SizedBox(height: AppSpacing.sm),
+                    Text(
+                      dialogError!,
+                      style: TextStyle(
+                        color: Theme.of(innerContext).colorScheme.error,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: refreshing || executing
+                      ? null
+                      : () async {
+                          setDialogState(() {
+                            refreshing = true;
+                            dialogError = null;
+                          });
+                          try {
+                            final client = ref.read(apiClientProvider);
+                            final updated =
+                                await client.getApproval(current.approvalId);
+                            setDialogState(() {
+                              current = updated;
+                              refreshing = false;
+                            });
+                          } catch (e) {
+                            setDialogState(() {
+                              refreshing = false;
+                              dialogError =
+                                  e is ApiException ? e.message : '刷新状态失败';
+                            });
+                          }
+                        },
+                  child: refreshing
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Text('刷新状态'),
+                ),
+                TextButton(
+                  onPressed: canExecute
+                      ? () async {
+                          setDialogState(() {
+                            executing = true;
+                            dialogError = null;
+                          });
+                          try {
+                            final client = ref.read(apiClientProvider);
+                            await client.setBudgetLimit(
+                              tenantId,
+                              limitCents,
+                              current.approvalId,
+                            );
+                            if (!mounted) return;
+                            Navigator.of(dialogContext).pop();
+                            await _load();
+                            if (!mounted) return;
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  '限额已设置为 \$${dollars.toStringAsFixed(2)}',
+                                ),
+                              ),
+                            );
+                          } catch (e) {
+                            setDialogState(() {
+                              executing = false;
+                              dialogError = e is ApiException &&
+                                      e.statusCode == 403
+                                  ? '审批未通过或已被使用, 请重新申请'
+                                  : e is ApiException
+                                      ? e.message
+                                      : '执行设置失败';
+                            });
+                          }
+                        }
+                      : null,
+                  child: executing
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Text('执行设置'),
+                ),
+                TextButton(
+                  onPressed: () => Navigator.of(dialogContext).pop(),
+                  child: const Text('关闭'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
   }
 
   @override
@@ -142,7 +289,6 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
     if (_tenantId == null || _tenantId!.isEmpty) {
-      // 未引入跨页导航, 仅提示 (按需求的 fallback 方案)
       return Scaffold(
         body: Center(
           child: Text('请先在设置里填写租户 ID', style: theme.textTheme.bodyLarge),
