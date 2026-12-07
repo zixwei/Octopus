@@ -1,0 +1,51 @@
+name: flutter-app
+
+on:
+  push:
+    paths:
+      - "flutter-app/**"
+      - ".github/workflows/flutter-app.yml"
+  pull_request:
+    paths:
+      - "flutter-app/**"
+      - ".github/workflows/flutter-app.yml"
+
+jobs:
+  analyze-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.50.2"
+          channel: stable
+      - name: Install dependencies
+        run: flutter pub get
+        working-directory: flutter-app
+      - name: Analyze
+        # --no-fatal-infos: Flutter 3.50 marks package:flutter/material.dart
+        # deprecated (info level) but its suggested replacement
+        # package:material_ui does not exist in this SDK; infos must not
+        # fail the build. Errors and warnings still fail.
+        run: flutter analyze --no-fatal-infos
+        working-directory: flutter-app
+      - name: Test
+        run: flutter test
+        working-directory: flutter-app
+
+  build-windows:
+    # Windows 真机编译验证: 本机是 Linux VM, 编译 Windows 只能靠 CI 的
+    # Windows runner (含 Visual Studio C++ 工具链)。
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.50.2"
+          channel: stable
+      - name: Install dependencies
+        run: flutter pub get
+        working-directory: flutter-app
+      - name: Build Windows
+        run: flutter build windows --release
+        working-directory: flutter-app

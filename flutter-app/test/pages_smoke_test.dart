@@ -1,0 +1,241 @@
+import 'package:agent_fleet/core/api_client.dart';
+import 'package:agent_fleet/core/auth_store.dart';
+import 'package:agent_fleet/core/models.dart';
+import 'package:agent_fleet/pages/agents_page.dart';
+import 'package:agent_fleet/pages/approvals_page.dart';
+import 'package:agent_fleet/pages/budget_page.dart';
+import 'package:agent_fleet/pages/connectors_page.dart';
+import 'package:agent_fleet/pages/tasks_page.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+class _FakeApiClient extends ApiClient {
+  _FakeApiClient() : super(authStore: AuthStore());
+
+  @override
+  Future<List<Agent>> listAgents() async {
+    return <Agent>[
+      const Agent(
+        agentId: 'console',
+        name: 'Console Agent',
+        endpoint: 'http://127.0.0.1:9000',
+        capabilities: <String>['tasks', 'messages'],
+        status: 'Active',
+        presence: 'online',
+      ),
+    ];
+  }
+
+  @override
+  Future<List<Connector>> listConnectors() async {
+    return <Connector>[
+      const Connector(
+        connectorId: 'conn-1',
+        vendor: 'test-vendor',
+        apiType: 'REST',
+        protocolVersion: '1.0',
+        sdkVersion: '2.0',
+        connectorVersion: '0.1.0',
+        authMethod: 'api-key',
+        endpoint: 'https://example.invalid/v1',
+        testEvidence: 'smoke',
+        knownLimits: 'none',
+        status: 'Active',
+      ),
+    ];
+  }
+
+  @override
+  Future<List<TaskItem>> listTasks({String? groupId}) async {
+    return <TaskItem>[
+      TaskItem(
+        taskId: 'task-1',
+        agentId: 'console',
+        title: '测试任务',
+        status: 'submitted',
+        taskClass: 'REQUIRED',
+        createdAt: DateTime.utc(2026, 12, 7, 7, 0),
+        updatedAt: DateTime.utc(2026, 12, 7, 7, 0),
+      ),
+    ];
+  }
+
+  @override
+  Future<TaskItem> getTask(String id) async {
+    return TaskItem(
+      taskId: 'task-1',
+      agentId: 'console',
+      title: '测试任务',
+      status: 'submitted',
+      taskClass: 'REQUIRED',
+      traceId: 'trace-1',
+      createdAt: DateTime.utc(2026, 12, 7, 7, 0),
+      updatedAt: DateTime.utc(2026, 12, 7, 7, 0),
+    );
+  }
+
+  @override
+  Future<List<TaskMessage>> listTaskMessages(String taskId) async {
+    return <TaskMessage>[
+      TaskMessage(
+        messageId: 'msg-1',
+        taskId: 'task-1',
+        senderAgentId: 'console',
+        recipientAgentId: 'console',
+        eventType: 'task.body',
+        payload: const <String, dynamic>{'text': '做这件事'},
+        createdAt: DateTime.utc(2026, 12, 7, 7, 0, 10),
+      ),
+    ];
+  }
+
+  @override
+  Future<List<ArtifactMeta>> listTaskArtifacts(String taskId) async {
+    return <ArtifactMeta>[
+      const ArtifactMeta(
+        artifactId: 'art-1',
+        taskId: 'task-1',
+        contentType: 'text/plain',
+        totalSize: 12,
+        receivedSize: 12,
+        chunkCount: 1,
+        lastChunkReceived: true,
+        status: 'COMPLETED',
+      ),
+    ];
+  }
+
+  @override
+  Future<List<Approval>> listApprovals() async {
+    return <Approval>[
+      Approval(
+        approvalId: 'ap-1',
+        operation: 'budget.limit.set',
+        target: 'tenant-1',
+        status: 'pending',
+        requestedBy: 'agent-a',
+        createdAt: DateTime.utc(2026, 12, 7, 7, 0),
+      ),
+    ];
+  }
+
+  @override
+  Future<BudgetSummary> getBudgetSummary(String tenantId) async {
+    return const BudgetSummary(
+      tenantId: 'tenant-1',
+      usageCents: 1234,
+      limitCents: 10000,
+      remainingCents: 8766,
+    );
+  }
+
+  @override
+  Future<Map<String, dynamic>> listBudgetEvents(String tenantId) async {
+    return <String, dynamic>{
+      'tenant_id': 'tenant-1',
+      'usage_cents': 1234,
+      'limit_cents': 10000,
+      'events': <dynamic>[],
+    };
+  }
+}
+
+class _FakeAuthStore extends AuthStore {
+  @override
+  Future<String?> readTenantId() async => 'tenant-1';
+}
+
+Widget _wrap(Widget page, ApiClient client) {
+  return ProviderScope(
+    overrides: <Override>[
+      apiClientProvider.overrideWithValue(client),
+    ],
+    child: MaterialApp(home: page),
+  );
+}
+
+void main() {
+  testWidgets('AgentsPage renders the agent list', (WidgetTester tester) async {
+    await tester.pumpWidget(_wrap(const AgentsPage(), _FakeApiClient()));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('Console Agent'), findsOneWidget);
+    expect(find.text('console'), findsOneWidget);
+    expect(find.text('Active'), findsOneWidget);
+    expect(find.text('online'), findsOneWidget);
+    expect(find.text('能力 2'), findsOneWidget);
+    // 展开详情行: endpoint 与 capabilities chips。
+    await tester.tap(find.text('Console Agent'));
+    await tester.pump();
+    expect(find.text('http://127.0.0.1:9000'), findsOneWidget);
+    expect(find.text('tasks'), findsOneWidget);
+    expect(find.text('messages'), findsOneWidget);
+  });
+
+  testWidgets('ConnectorsPage renders the connector list',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(_wrap(const ConnectorsPage(), _FakeApiClient()));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('test-vendor'), findsOneWidget);
+    expect(find.text('conn-1'), findsOneWidget);
+    expect(find.text('REST'), findsOneWidget);
+    expect(find.text('新建连接器'), findsOneWidget);
+    // 展开详情行: protocol 与 endpoint。
+    await tester.tap(find.text('test-vendor'));
+    await tester.pump();
+    expect(find.text('https://example.invalid/v1'), findsOneWidget);
+  });
+
+  testWidgets('TasksPage renders the task list and opens the detail',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(_wrap(const TasksPage(), _FakeApiClient()));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('测试任务'), findsOneWidget);
+    expect(find.text('新建任务'), findsOneWidget);
+    await tester.tap(find.text('测试任务'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('art-1'), findsOneWidget);
+    expect(find.textContaining('做这件事'), findsOneWidget);
+    expect(find.text('产出物'), findsOneWidget);
+  });
+
+  testWidgets('ApprovalsPage renders pending approvals and filters',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(_wrap(const ApprovalsPage(), _FakeApiClient()));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('budget.limit.set'), findsOneWidget);
+    expect(find.text('待处理'), findsWidgets);
+    expect(find.text('批准'), findsOneWidget);
+    expect(find.text('拒绝'), findsOneWidget);
+    await tester.tap(find.text('已批准'));
+    await tester.pump();
+    expect(find.text('暂无审批'), findsOneWidget);
+  });
+
+  testWidgets('BudgetPage renders summary cards',
+      (WidgetTester tester) async {
+    final fakeClient = _FakeApiClient();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: <Override>[
+          apiClientProvider.overrideWithValue(fakeClient),
+          authStoreProvider.overrideWithValue(_FakeAuthStore()),
+        ],
+        child: const MaterialApp(home: BudgetPage()),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('\$12.34'), findsOneWidget);
+    expect(find.text('\$100.00'), findsOneWidget);
+    expect(find.text('\$87.66'), findsOneWidget);
+    expect(find.text('设置限额'), findsOneWidget);
+  });
+}

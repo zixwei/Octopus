@@ -1,0 +1,409 @@
+import 'package:dio/dio.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import 'auth_store.dart';
+import 'config.dart';
+import 'errors.dart';
+import 'models.dart';
+
+final Provider<ApiClient> apiClientProvider = Provider<ApiClient>(
+  (ref) => ApiClient(authStore: ref.watch(authStoreProvider)),
+);
+
+/// 对 Dio 的统一封装: 自动附加租户密钥、超时控制、错误映射。
+class ApiClient {
+  ApiClient({required AuthStore authStore, Dio? dio})
+      : _authStore = authStore,
+        _dio = dio ?? Dio() {
+    _dio.options.connectTimeout = AppConfig.connectTimeout;
+    _dio.options.receiveTimeout = AppConfig.receiveTimeout;
+    _dio.interceptors.add(
+      InterceptorsWrapper(onRequest: _onRequest),
+    );
+  }
+
+  final AuthStore _authStore;
+  final Dio _dio;
+
+  Future<void> _onRequest(
+    RequestOptions options,
+    RequestInterceptorHandler handler,
+  ) async {
+    final String hubUrl = await _authStore.readHubUrl();
+    final String? tenantKey = await _authStore.readTenantKey();
+    options.baseUrl = hubUrl;
+    if (tenantKey != null && tenantKey.isNotEmpty) {
+      options.headers['X-API-Key'] = tenantKey;
+    }
+    handler.next(options);
+  }
+
+  Future<Map<String, dynamic>> get(
+    String path, {
+    Map<String, dynamic>? queryParameters,
+  }) async {
+    final Response<dynamic> response = await _request(
+      () => _dio.get<dynamic>(path, queryParameters: queryParameters),
+    );
+    return asJsonMap(response.data);
+  }
+
+  Future<List<dynamic>> getList(
+    String path, {
+    Map<String, dynamic>? queryParameters,
+  }) async {
+    final Response<dynamic> response = await _request(
+      () => _dio.get<dynamic>(path, queryParameters: queryParameters),
+    );
+    return asJsonList(response.data);
+  }
+
+  Future<Map<String, dynamic>> post(
+    String path, {
+    Object? data,
+  }) async {
+    final Response<dynamic> response = await _request(
+      () => _dio.post<dynamic>(path, data: data),
+    );
+    return asJsonMap(response.data);
+  }
+
+  Future<Map<String, dynamic>> put(
+    String path, {
+    Object? data,
+  }) async {
+    final Response<dynamic> response = await _request(
+      () => _dio.put<dynamic>(path, data: data),
+    );
+    return asJsonMap(response.data);
+  }
+
+  /// 类型化接口: Agents 与连接器。
+  Future<List<Agent>> listAgents() async {
+    final List<dynamic> data = await getList('/agents');
+    return data
+        .map((dynamic item) => Agent.fromJson(item as Map<String, dynamic>))
+        .toList();
+  }
+
+  Future<List<Connector>> listConnectors() async {
+    final List<dynamic> data = await getList('/connectors');
+    return data
+        .map((dynamic item) => Connector.fromJson(item as Map<String, dynamic>))
+        .toList();
+  }
+
+  Future<Connector> createConnector(Map<String, dynamic> body) async {
+    final Map<String, dynamic> data = await post('/connectors', data: body);
+    return Connector.fromJson(data);
+  }
+
+  Future<Connector> enableConnector(String connectorId) async {
+    final Map<String, dynamic> data = await post(
+      '/connectors/${_enc(connectorId)}/enable',
+      data: <String, dynamic>{},
+    );
+    return Connector.fromJson(data);
+  }
+
+  Future<Connector> disableConnector(String connectorId) async {
+    final Map<String, dynamic> data = await post(
+      '/connectors/${_enc(connectorId)}/disable',
+      data: <String, dynamic>{},
+    );
+    return Connector.fromJson(data);
+  }
+
+  Future<Agent> approveAgent(String agentId) async {
+    final Map<String, dynamic> data = await post(
+      '/agents/${_enc(agentId)}/approve',
+      data: <String, dynamic>{},
+    );
+    return Agent.fromJson(data);
+  }
+
+  Future<Agent> suspendAgent(String agentId) async {
+    final Map<String, dynamic> data = await post(
+      '/agents/${_enc(agentId)}/suspend',
+      data: <String, dynamic>{},
+    );
+    return Agent.fromJson(data);
+  }
+
+  /// 类型化接口: 任务、消息、产出物。
+  Future<List<TaskItem>> listTasks({String? groupId}) async {
+    final String path = (groupId != null && groupId.isNotEmpty)
+        ? '/tasks?group_id=${Uri.encodeQueryComponent(groupId)}'
+        : '/tasks';
+    final List<dynamic> data = await getList(path);
+    return data
+        .map((dynamic item) => TaskItem.fromJson(asJsonMap(item)))
+        .toList();
+  }
+
+  Future<TaskItem> getTask(String id) async {
+    final Map<String, dynamic> data = await get('/tasks/${_enc(id)}');
+    return TaskItem.fromJson(data);
+  }
+
+  Future<TaskItem> createTask(Map<String, dynamic> body) async {
+    final Map<String, dynamic> data = await post('/tasks', data: body);
+    return TaskItem.fromJson(data);
+  }
+
+  Future<List<TaskMessage>> listTaskMessages(String taskId) async {
+    final List<dynamic> data = await getList('/tasks/${_enc(taskId)}/messages');
+    return data
+        .map((dynamic item) => TaskMessage.fromJson(asJsonMap(item)))
+        .toList();
+  }
+
+  Future<TaskMessage> sendTaskMessage(
+      String taskId, Map<String, dynamic> body) async {
+    final Map<String, dynamic> data =
+        await post('/tasks/${_enc(taskId)}/messages', data: body);
+    return TaskMessage.fromJson(data);
+  }
+
+  Future<TaskItem> relayTask(String taskId, Map<String, dynamic> body) async {
+    final Map<String, dynamic> data =
+        await post('/tasks/${_enc(taskId)}/relay', data: body);
+    return TaskItem.fromJson(data);
+  }
+
+  Future<TaskItem> setTaskStatus(
+      String taskId, Map<String, dynamic> body) async {
+    final Map<String, dynamic> data =
+        await post('/tasks/${_enc(taskId)}/status', data: body);
+    return TaskItem.fromJson(data);
+  }
+
+  Future<List<ArtifactMeta>> listTaskArtifacts(String taskId) async {
+    final List<dynamic> data = await getList('/tasks/${_enc(taskId)}/artifacts');
+    return data
+        .map((dynamic item) => ArtifactMeta.fromJson(asJsonMap(item)))
+        .toList();
+  }
+
+  Future<Map<String, dynamic>> readTaskArtifact(
+      String taskId, String artifactId) async {
+    return get('/tasks/${_enc(taskId)}/artifacts/${_enc(artifactId)}');
+  }
+
+  /// 类型化接口: 审批与预算。
+  Future<List<Approval>> listApprovals() async {
+    final List<dynamic> data = await getList('/approvals');
+    return data
+        .map((dynamic item) => Approval.fromJson(asJsonMap(item)))
+        .toList();
+  }
+
+  Future<Approval> createApproval(Map<String, dynamic> body) async {
+    final Map<String, dynamic> data = await post(
+      '/approvals',
+      data: body,
+    );
+    return Approval.fromJson(data);
+  }
+
+  Future<Approval> getApproval(String approvalId) async {
+    final Map<String, dynamic> data = await get('/approvals/${_enc(approvalId)}');
+    return Approval.fromJson(data);
+  }
+
+  Future<Approval> approveApproval(String approvalId, String reason) async {
+    final Map<String, dynamic> data = await post(
+      '/approvals/${_enc(approvalId)}/approve',
+      data: <String, dynamic>{'reason': reason},
+    );
+    return Approval.fromJson(data);
+  }
+
+  Future<Approval> denyApproval(String approvalId, String reason) async {
+    final Map<String, dynamic> data = await post(
+      '/approvals/${_enc(approvalId)}/deny',
+      data: <String, dynamic>{'reason': reason},
+    );
+    return Approval.fromJson(data);
+  }
+
+  Future<BudgetSummary> getBudgetSummary(String tenantId) async {
+    final Map<String, dynamic> data = await get('/budgets/${_enc(tenantId)}');
+    return BudgetSummary.fromJson(data);
+  }
+
+  Future<Map<String, dynamic>> listBudgetEvents(String tenantId) async {
+    return get('/budgets/${_enc(tenantId)}/events');
+  }
+
+  Future<void> setBudgetLimit(
+      String tenantId, int limitCents, String approvalId) async {
+    await put(
+      '/budgets/${_enc(tenantId)}/limit',
+      data: <String, dynamic>{
+        'limit_cents': limitCents,
+        'approval_id': approvalId,
+      },
+    );
+  }
+
+  Future<Response<dynamic>> _request(
+    Future<Response<dynamic>> Function() action,
+  ) async {
+    try {
+      return await action();
+    } on DioException catch (error) {
+      throw _mapError(error);
+    }
+  }
+
+  ApiException _mapError(DioException error) {
+    final String? traceId = error.response?.headers.value('X-Trace-Id');
+    switch (error.type) {
+      case DioExceptionType.connectionTimeout:
+      case DioExceptionType.sendTimeout:
+      case DioExceptionType.receiveTimeout:
+      case DioExceptionType.transformTimeout:
+        return ApiException.timeout(traceId: traceId);
+      case DioExceptionType.connectionError:
+        return ApiException.network(traceId: traceId);
+      case DioExceptionType.badCertificate:
+        return ApiException.network(
+          message: '证书校验失败, 请检查 Hub 地址',
+          traceId: traceId,
+        );
+      case DioExceptionType.cancel:
+        return ApiException.network(message: '请求已取消', traceId: traceId);
+      case DioExceptionType.badResponse:
+        final int statusCode = error.response?.statusCode ?? 0;
+        final Map<String, dynamic> body = asJsonMap(error.response?.data);
+        final String? backendMessage = _readBackendMessage(body);
+        final String? code = readString(body, 'code');
+        Duration? retryAfter;
+        if (statusCode == 429) {
+          final String? retryAfterHeader =
+              error.response?.headers.value('Retry-After');
+          final int? seconds = int.tryParse(retryAfterHeader ?? '');
+          if (seconds != null) {
+            retryAfter = Duration(seconds: seconds);
+          }
+        }
+        return ApiException.fromStatusCode(
+          statusCode: statusCode,
+          code: code,
+          backendMessage: backendMessage,
+          traceId: traceId,
+          retryAfter: retryAfter,
+        );
+      case DioExceptionType.unknown:
+        return ApiException.network(
+          message: error.message,
+          traceId: traceId,
+        );
+    }
+  }
+}
+
+
+/// 路径段编码: ID 含 / 等字符时不拼错路径。
+String _enc(String value) => Uri.encodeComponent(value);
+
+/// 后端错误文案: FastAPI 返回 detail (字符串 / [{msg}] / {msg}),
+/// 只读 message 会把具体原因丢掉。
+String? _readBackendMessage(Map<String, dynamic> body) {
+  final dynamic detail = body['detail'];
+  if (detail is String && detail.trim().isNotEmpty) {
+    return detail;
+  }
+  if (detail is List && detail.isNotEmpty) {
+    final List<String> msgs = <String>[];
+    for (final dynamic item in detail) {
+      if (item is Map) {
+        final dynamic msg = item['msg'];
+        if (msg != null) msgs.add(msg.toString());
+      } else if (item != null) {
+        msgs.add(item.toString());
+      }
+    }
+    if (msgs.isNotEmpty) return msgs.join('; ');
+  }
+  if (detail is Map) {
+    final dynamic msg = detail['msg'];
+    if (msg != null) return msg.toString();
+  }
+  final String? message = readString(body, 'message');
+  if (message != null && message.isNotEmpty) return message;
+  final String? error = readString(body, 'error');
+  if (error != null && error.isNotEmpty) return error;
+  return null;
+}
+
+/// 将任意响应体防御式解析为 Map, 不符合预期时返回空 Map。
+Map<String, dynamic> asJsonMap(dynamic data) {
+  if (data is Map<String, dynamic>) {
+    return data;
+  }
+  if (data is Map) {
+    return data.map(
+      (dynamic key, dynamic value) =>
+          MapEntry<String, dynamic>(key.toString(), value),
+    );
+  }
+  return <String, dynamic>{};
+}
+
+/// 将任意响应体防御式解析为 List, 不符合预期时返回空 List。
+List<dynamic> asJsonList(dynamic data) {
+  if (data is List) {
+    return data;
+  }
+  if (data is Map && data['items'] is List) {
+    return data['items'] as List<dynamic>;
+  }
+  return <dynamic>[];
+}
+
+/// 从 Map 中安全读取字符串字段。
+String? readString(Map<String, dynamic> map, String key) {
+  final dynamic value = map[key];
+  if (value is String) {
+    return value;
+  }
+  return null;
+}
+
+/// 从 Map 中安全读取整数字段。
+int? readInt(Map<String, dynamic> map, String key) {
+  final dynamic value = map[key];
+  if (value is int) {
+    return value;
+  }
+  if (value is num) {
+    return value.toInt();
+  }
+  if (value is String) {
+    return int.tryParse(value);
+  }
+  return null;
+}
+
+/// 从 Map 中安全读取浮点数字段。
+double? readDouble(Map<String, dynamic> map, String key) {
+  final dynamic value = map[key];
+  if (value is num) {
+    return value.toDouble();
+  }
+  if (value is String) {
+    return double.tryParse(value);
+  }
+  return null;
+}
+
+/// 从 Map 中安全读取布尔字段。
+bool? readBool(Map<String, dynamic> map, String key) {
+  final dynamic value = map[key];
+  if (value is bool) {
+    return value;
+  }
+  return null;
+}

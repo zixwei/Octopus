@@ -1,0 +1,529 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../core/api_client.dart';
+import '../core/auth_store.dart';
+import '../core/errors.dart';
+import '../core/models.dart';
+import '../theme/app_theme.dart';
+
+class BudgetPage extends ConsumerStatefulWidget {
+  const BudgetPage({super.key});
+
+  @override
+  ConsumerState<BudgetPage> createState() => _BudgetPageState();
+}
+
+class _BudgetPageState extends ConsumerState<BudgetPage> {
+  String? _tenantId;
+  bool _checkingTenant = true;
+  BudgetSummary? _summary;
+  List<dynamic> _events = const [];
+  bool _loading = true;
+  String? _error;
+  final TextEditingController _limitController = TextEditingController();
+  bool _saving = false;
+  String? _saveError;
+  Timer? _timer;
+  // 待执行的限额审批: 内嵌面板 (非模态), 审批 ID 常驻本页状态,
+  // 收起后仍可从一行摘要恢复, 不会因关弹窗丢掉。
+  Approval? _pendingApproval;
+  int? _pendingLimitCents;
+  double? _pendingDollars;
+  bool _pendingPanelVisible = true;
+  bool _pendingRefreshing = false;
+  bool _pendingExecuting = false;
+  String? _pendingError;
+
+  @override
+  void initState() {
+    super.initState();
+    _init();
+  }
+
+  Future<void> _init() async {
+    final tenantId = await ref.read(authStoreProvider).readTenantId();
+    if (!mounted) return;
+    setState(() {
+      _tenantId = tenantId;
+      _checkingTenant = false;
+    });
+    if (tenantId != null && tenantId.isNotEmpty) {
+      await _load();
+      _timer = Timer.periodic(
+        const Duration(seconds: 10),
+        (_) => _load(silent: true),
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    _limitController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load({bool silent = false}) async {
+    final tenantId = _tenantId;
+    if (tenantId == null || tenantId.isEmpty) return;
+    if (!silent) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
+    try {
+      final client = ref.read(apiClientProvider);
+      final summary = await client.getBudgetSummary(tenantId);
+      final eventsData = await client.listBudgetEvents(tenantId);
+      final events = eventsData['events'];
+      if (!mounted) return;
+      setState(() {
+        _summary = summary;
+        _events = events is List ? events : const [];
+        _loading = false;
+        _error = null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = e is ApiException ? e.message : '加载预算信息失败';
+      });
+    }
+  }
+
+  String _formatCents(int? cents) {
+    if (cents == null) return '未设置';
+    return '\$${(cents / 100).toStringAsFixed(2)}';
+  }
+
+  int? _readInt(Map<String, dynamic> map, String key) {
+    final value = map[key];
+    if (value is int) return value;
+    if (value is num) return value.toInt();
+    if (value is String) return int.tryParse(value);
+    return null;
+  }
+
+  String _readString(Map<String, dynamic> map, String key) {
+    final value = map[key];
+    if (value == null) return '-';
+    return value.toString();
+  }
+
+  String _approvalStatusLabel(String status) {
+    switch (status) {
+      case 'granted':
+        return '已批准';
+      case 'denied':
+        return '已拒绝';
+      case 'pending':
+      default:
+        return '待处理';
+    }
+  }
+
+  Future<void> _saveLimit() async {
+    final tenantId = _tenantId;
+    if (tenantId == null || tenantId.isEmpty) return;
+    final text = _limitController.text.trim();
+    final dollars = double.tryParse(text);
+    if (dollars == null || dollars < 0) {
+      setState(() => _saveError = '请输入合法的金额');
+      return;
+    }
+    final limitCents = (dollars * 100).round();
+    final reasonAmount = dollars.toStringAsFixed(2);
+    setState(() {
+      _saving = true;
+      _saveError = null;
+    });
+    try {
+      final client = ref.read(apiClientProvider);
+      final approval = await client.createApproval({
+        'operation': 'budget.limit.set',
+        'target': tenantId,
+        'reason': '设置预算限额 \$$reasonAmount',
+      });
+      if (!mounted) return;
+      setState(() {
+        _saving = false;
+        _pendingApproval = approval;
+        _pendingLimitCents = limitCents;
+        _pendingDollars = dollars;
+        _pendingPanelVisible = true;
+        _pendingError = null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _saving = false;
+        _saveError = e is ApiException ? e.message : '创建审批失败';
+      });
+    }
+  }
+
+  Future<void> _refreshPendingApproval() async {
+    final approval = _pendingApproval;
+    if (approval == null) return;
+    setState(() {
+      _pendingRefreshing = true;
+      _pendingError = null;
+    });
+    try {
+      final client = ref.read(apiClientProvider);
+      final updated = await client.getApproval(approval.approvalId);
+      if (!mounted) return;
+      setState(() {
+        _pendingApproval = updated;
+        _pendingRefreshing = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _pendingRefreshing = false;
+        _pendingError = e is ApiException ? e.message : '刷新状态失败';
+      });
+    }
+  }
+
+  Future<void> _executePendingLimit() async {
+    final approval = _pendingApproval;
+    final tenantId = _tenantId;
+    final limitCents = _pendingLimitCents;
+    final dollars = _pendingDollars;
+    if (approval == null ||
+        tenantId == null ||
+        limitCents == null ||
+        dollars == null) {
+      return;
+    }
+    setState(() {
+      _pendingExecuting = true;
+      _pendingError = null;
+    });
+    try {
+      final client = ref.read(apiClientProvider);
+      await client.setBudgetLimit(tenantId, limitCents, approval.approvalId);
+      if (!mounted) return;
+      setState(() {
+        _pendingApproval = null;
+        _pendingLimitCents = null;
+        _pendingDollars = null;
+        _pendingPanelVisible = true;
+        _pendingExecuting = false;
+        _pendingError = null;
+      });
+      await _load();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('限额已设置为 \$${dollars.toStringAsFixed(2)}')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _pendingExecuting = false;
+        _pendingError = e is ApiException && e.statusCode == 403
+            ? '审批未通过或已被使用, 请重新申请'
+            : e is ApiException
+                ? e.message
+                : '执行设置失败';
+      });
+    }
+  }
+
+  Widget _buildPendingApprovalCard(ThemeData theme) {
+    final approval = _pendingApproval!;
+    final canExecute =
+        approval.status == 'granted' && !_pendingExecuting;
+    return Card(
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppRadius.md),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(AppSpacing.md),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('待执行的限额审批', style: theme.textTheme.titleMedium),
+            const SizedBox(height: AppSpacing.sm),
+            Text('审批 ID: ${approval.approvalId}'),
+            const SizedBox(height: AppSpacing.xs),
+            Text('当前状态: ${_approvalStatusLabel(approval.status)}'),
+            const SizedBox(height: AppSpacing.xs),
+            Text('限额: \$${(_pendingDollars ?? 0).toStringAsFixed(2)}'),
+            const SizedBox(height: AppSpacing.xs),
+            const Text('请到批准页批准这条审批, 批准后点执行设置'),
+            if (_pendingError != null) ...[
+              const SizedBox(height: AppSpacing.sm),
+              Text(_pendingError!,
+                  style: TextStyle(color: theme.colorScheme.error)),
+            ],
+            const SizedBox(height: AppSpacing.sm),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                TextButton(
+                  onPressed: _pendingRefreshing || _pendingExecuting
+                      ? null
+                      : _refreshPendingApproval,
+                  child: _pendingRefreshing
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Text('刷新状态'),
+                ),
+                const SizedBox(width: AppSpacing.sm),
+                FilledButton(
+                  onPressed: canExecute ? _executePendingLimit : null,
+                  child: _pendingExecuting
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Text('执行设置'),
+                ),
+                const SizedBox(width: AppSpacing.sm),
+                TextButton(
+                  onPressed: () =>
+                      setState(() => _pendingPanelVisible = false),
+                  child: const Text('收起'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPendingApprovalCollapsed(ThemeData theme) {
+    final approval = _pendingApproval!;
+    return Card(
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppRadius.md),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(AppSpacing.md),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                '待执行的限额审批: ${approval.approvalId} '
+                '(${_approvalStatusLabel(approval.status)})',
+              ),
+            ),
+            TextButton(
+              onPressed: () =>
+                  setState(() => _pendingPanelVisible = true),
+              child: const Text('查看'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    if (_checkingTenant) {
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    }
+    if (_tenantId == null || _tenantId!.isEmpty) {
+      return Scaffold(
+        body: Center(
+          child: Text('请先在设置里填写租户 ID', style: theme.textTheme.bodyLarge),
+        ),
+      );
+    }
+    return Scaffold(
+      body: _loading && _summary == null
+          ? const Center(child: CircularProgressIndicator())
+          : (_error != null && _summary == null)
+              ? Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(_error!,
+                          style: TextStyle(color: theme.colorScheme.error)),
+                      const SizedBox(height: AppSpacing.sm),
+                      FilledButton(
+                        onPressed: () => _load(),
+                        child: const Text('重试'),
+                      ),
+                    ],
+                  ),
+                )
+              : SingleChildScrollView(
+                  padding: const EdgeInsets.all(AppSpacing.md),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (_error != null) ...[
+                        Text(_error!,
+                            style: TextStyle(color: theme.colorScheme.error)),
+                        const SizedBox(height: AppSpacing.sm),
+                        Text('显示的是上次成功加载的数据',
+                            style: theme.textTheme.bodySmall),
+                        const SizedBox(height: AppSpacing.md),
+                      ],
+                      Row(
+                        children: [
+                          Expanded(
+                            child: _buildSummaryCard(
+                              theme,
+                              '已用',
+                              _formatCents(_summary?.usageCents),
+                            ),
+                          ),
+                          const SizedBox(width: AppSpacing.sm),
+                          Expanded(
+                            child: _buildSummaryCard(
+                              theme,
+                              '限额',
+                              _formatCents(_summary?.limitCents),
+                            ),
+                          ),
+                          const SizedBox(width: AppSpacing.sm),
+                          Expanded(
+                            child: _buildSummaryCard(
+                              theme,
+                              '剩余',
+                              _formatCents(_summary?.remainingCents),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: AppSpacing.lg),
+                      Text('使用记录', style: theme.textTheme.titleMedium),
+                      const SizedBox(height: AppSpacing.sm),
+                      _buildEventsList(theme),
+                      const SizedBox(height: AppSpacing.lg),
+                      Text('设置限额', style: theme.textTheme.titleMedium),
+                      const SizedBox(height: AppSpacing.sm),
+                      _buildLimitForm(theme),
+                      if (_pendingApproval != null) ...[
+                        const SizedBox(height: AppSpacing.lg),
+                        _pendingPanelVisible
+                            ? _buildPendingApprovalCard(theme)
+                            : _buildPendingApprovalCollapsed(theme),
+                      ],
+                    ],
+                  ),
+                ),
+    );
+  }
+
+  Widget _buildSummaryCard(ThemeData theme, String label, String value) {
+    return Card(
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppRadius.md),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(AppSpacing.md),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(label, style: theme.textTheme.bodySmall),
+            const SizedBox(height: AppSpacing.xs),
+            Text(value, style: theme.textTheme.headlineSmall),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildEventsList(ThemeData theme) {
+    if (_events.isEmpty) {
+      return Text('暂无使用记录', style: theme.textTheme.bodyMedium);
+    }
+    return Column(
+      children: _events.map((raw) {
+        final event = raw is Map<String, dynamic> ? raw : <String, dynamic>{};
+        final eventType = _readString(event, 'event_type');
+        final amountCents = _readInt(event, 'amount_cents');
+        final taskId = _readString(event, 'task_id');
+        final createdAt = _readString(event, 'created_at');
+        return Card(
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(AppRadius.md),
+          ),
+          margin: const EdgeInsets.only(bottom: AppSpacing.sm),
+          child: Padding(
+            padding: const EdgeInsets.all(AppSpacing.md),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(eventType, style: theme.textTheme.bodyMedium),
+                      const SizedBox(height: AppSpacing.xs),
+                      Text('任务: $taskId', style: theme.textTheme.bodySmall),
+                      const SizedBox(height: AppSpacing.xs),
+                      Text(createdAt, style: theme.textTheme.bodySmall),
+                    ],
+                  ),
+                ),
+                Text(_formatCents(amountCents),
+                    style: theme.textTheme.titleMedium),
+              ],
+            ),
+          ),
+        );
+      }).toList(),
+    );
+  }
+
+  Widget _buildLimitForm(ThemeData theme) {
+    return Card(
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppRadius.md),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(AppSpacing.md),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            TextField(
+              controller: _limitController,
+              keyboardType:
+                  const TextInputType.numberWithOptions(decimal: true),
+              decoration: const InputDecoration(
+                labelText: '限额 (美元)',
+                prefixText: '\$ ',
+              ),
+            ),
+            if (_saveError != null) ...[
+              const SizedBox(height: AppSpacing.sm),
+              Text(_saveError!,
+                  style: TextStyle(color: theme.colorScheme.error)),
+            ],
+            const SizedBox(height: AppSpacing.sm),
+            Align(
+              alignment: Alignment.centerRight,
+              child: FilledButton(
+                onPressed: _saving ? null : _saveLimit,
+                child: _saving
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Text('保存限额'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
