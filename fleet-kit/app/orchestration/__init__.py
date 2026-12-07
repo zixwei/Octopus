@@ -35,6 +35,84 @@ class TransitionConflict(ValueError):
     concurrent transition won the compare-and-set. Surfaced as HTTP 409."""
 
 
+class SessionEventRejected(ValueError):
+    """A session lifecycle event arrived for a task that cannot take it
+    (a late event on a task already in a terminal state). Carries the
+    state the task was in so the caller can audit the rejection.
+    Surfaced as HTTP 409."""
+
+    def __init__(self, task_id: str, current: str, outcome: str):
+        super().__init__(
+            f"task {task_id} is {current}; late session event ({outcome}) rejected"
+        )
+        self.task_id = task_id
+        self.current = current
+        self.outcome = outcome
+
+
+# #y8q360 (whitepaper §7.3 lifecycle auto-start): the Hub derives task
+# status from the session itself. A session starting counts as in
+# progress; a normal end counts as done and its last reply is the
+# report; an abnormal end counts as failed/cancelled, never done.
+SESSION_OUTCOMES = {"normal": "completed", "failed": "failed", "cancelled": "cancelled"}
+TERMINAL_STATUSES = {"completed", "failed", "cancelled"}
+
+
+def session_started(task_id: str) -> dict:
+    """Derive working from a session starting.
+
+    submitted -> working via the same CAS path as a manual transition.
+    Already working is idempotent: the session is already counted as in
+    progress, so the call succeeds with no second transition and no
+    audit entry. A terminal task rejects the late event (audited by the
+    caller as task.status.derived.rejected).
+    """
+    task = db.get_task(task_id)
+    if not task:
+        raise ValueError(f"task {task_id} not found")
+    if task["status"] == "working":
+        return task
+    if task["status"] in TERMINAL_STATUSES:
+        raise SessionEventRejected(task_id, task["status"], "started")
+    return transition(task_id, "working")[1]
+
+
+def session_ended(task_id: str, outcome: str) -> dict:
+    """Derive the terminal status from a session ending.
+
+    outcome normal -> completed (the task's latest message, if any, is
+    recorded as its report in the same CAS update); failed/cancelled ->
+    failed/cancelled with no report. Only a working task can end; a
+    submitted task never started (400), and a terminal task rejects the
+    late event (audited by the caller as task.status.derived.rejected).
+    """
+    if outcome not in SESSION_OUTCOMES:
+        raise ValueError(f"unknown session outcome {outcome}")
+    task = db.get_task(task_id)
+    if not task:
+        raise ValueError(f"task {task_id} not found")
+    if task["status"] in TERMINAL_STATUSES:
+        raise SessionEventRejected(task_id, task["status"], outcome)
+    target = SESSION_OUTCOMES[outcome]
+    if target == "completed":
+        if task["status"] != "working":
+            # A session that never started cannot end normally; this is an
+            # illegal transition (400), not a lost CAS race (409).
+            raise ValueError(
+                f"cannot move task {task_id} from {task['status']} to completed"
+            )
+        latest = db.latest_message_for_task(task_id)
+        report_id = latest["message_id"] if latest else None
+        if not db.set_task_status_atomic(
+            task_id, task["status"], target, now_iso(), report_message_id=report_id
+        ):
+            raise TransitionConflict(
+                f"task {task_id} changed concurrently (was {task['status']}); re-read and retry"
+            )
+        return get_task(task_id)
+    return transition(task_id, target)[1]
+
+
 def create_task(
     tenant_id: str, agent_id: str, title: str, created_by_agent_id: str | None = None,
     task_class: str = "REQUIRED", task_id: str | None = None,
