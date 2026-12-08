@@ -128,7 +128,7 @@ Future<void> main() async {
   }
   try {
     await notifications.initialize(
-      const InitializationSettings(
+      settings: const InitializationSettings(
         // 暂定: appUserModelId / guid 需与 MSIX/安装器身份一致, 待 xuse 核定。
         windows: WindowsInitializationSettings(
           appName: 'Agent Fleet',
@@ -546,10 +546,10 @@ class _MainShellState extends ConsumerState<MainShell> {
     if (appPrefs.value['notifyOnlyWhenIdle'] == true && focused) return;
     try {
       await notifications.show(
-        Random().nextInt(1 << 30),
-        title,
-        body,
-        const NotificationDetails(),
+        id: Random().nextInt(1 << 30),
+        title: title,
+        body: body,
+        notificationDetails: const NotificationDetails(),
         payload: payload,
       );
     } catch (_) {
