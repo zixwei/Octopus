@@ -1,5 +1,6 @@
 import { getSettings } from './storage.js';
 import { HubClient } from './api.js';
+import { EventStream } from './events.js';
 
 const unconfiguredEl = document.getElementById('unconfigured');
 const mainEl = document.getElementById('main');
@@ -41,6 +42,15 @@ let tenantId = null;
 let activeTab = 'agents';
 let pollTimer = null;
 let approvalFilter = 'all';
+
+// 实时推送: 一条 SSE 常驻连接推全租户事件, 各 tab 按事件类型刷新;
+// 定时轮询只在 SSE 断开超过阈值未恢复时才启用 (回退)。
+let eventStream = null;
+let streamLive = false;
+let fallbackTimer = null;
+let fallbackPolling = false;
+let fallbackDue = false;
+const STREAM_FALLBACK_AFTER_MS = 30000;
 
 const dataCache = {
   agents: [],
@@ -786,7 +796,7 @@ async function handleSaveBudgetLimit() {
   }
 }
 
-/* ---------------- Polling ---------------- */
+/* ---------------- Polling (仅 SSE 回退用) ---------------- */
 
 const REFRESHERS = {
   agents: refreshAgents,
@@ -801,15 +811,93 @@ function stopPolling() {
     clearInterval(pollTimer);
     pollTimer = null;
   }
+  if (fallbackTimer) {
+    clearTimeout(fallbackTimer);
+    fallbackTimer = null;
+  }
+  fallbackPolling = false;
 }
 
+function stopFallbackPolling() {
+  if (pollTimer) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+  fallbackPolling = false;
+}
+
+function startFallbackPolling() {
+  if (fallbackPolling) return;
+  const refresher = REFRESHERS[activeTab];
+  if (!refresher) return;
+  fallbackPolling = true;
+  const interval = POLL_INTERVALS[activeTab] ?? 10000;
+  pollTimer = setInterval(refresher, interval);
+}
+
+// 切 tab 只立即刷新一次; 定时轮询仅在 SSE 断开超阈值时作回退,
+// 平时不跑 (原先每 tab 5-10s 的定时轮询已由事件驱动取代)。
 function startPollingFor(tabName) {
-  stopPolling();
+  stopFallbackPolling();
   const refresher = REFRESHERS[tabName];
   if (!refresher) return;
   refresher();
-  const interval = POLL_INTERVALS[tabName] ?? 10000;
-  pollTimer = setInterval(refresher, interval);
+  if (fallbackDue) startFallbackPolling();
+}
+
+/* ---------------- Realtime events ---------------- */
+
+function handleHubEvent(event) {
+  const type = event && event.type ? String(event.type) : '';
+  if (type === 'resync' || type.startsWith('task.') || type.startsWith('artifact.')) {
+    refreshTasks();
+  }
+  if (type.startsWith('approval.')) refreshApprovals();
+  if (type.startsWith('agent.')) refreshAgents();
+  if (type.startsWith('session.')) refreshTasks();
+}
+
+function handleStreamStatus(status) {
+  streamLive = status === 'connected';
+  if (streamLive) {
+    fallbackDue = false;
+    if (fallbackTimer) {
+      clearTimeout(fallbackTimer);
+      fallbackTimer = null;
+    }
+    stopFallbackPolling();
+    return;
+  }
+  // disconnected / error: 30s 内恢复就不打扰用户; 超时仍未恢复才启用轮询回退。
+  if (fallbackDue) return;
+  if (fallbackTimer) clearTimeout(fallbackTimer);
+  fallbackTimer = setTimeout(() => {
+    fallbackTimer = null;
+    if (!streamLive) {
+      fallbackDue = true;
+      startFallbackPolling();
+    }
+  }, STREAM_FALLBACK_AFTER_MS);
+}
+
+function startEventStream(baseUrl, apiKey) {
+  if (eventStream || !baseUrl || !apiKey) return;
+  eventStream = new EventStream({
+    baseUrl,
+    apiKey,
+    onEvent: handleHubEvent,
+    onStatus: handleStreamStatus,
+  });
+  eventStream.connect();
+}
+
+function stopEventStream() {
+  if (eventStream) {
+    eventStream.disconnect();
+    eventStream = null;
+  }
+  streamLive = false;
+  fallbackDue = false;
 }
 
 /* ---------------- Events ---------------- */
@@ -924,8 +1012,12 @@ async function init() {
     apiKey: settings.apiKey,
   });
   bindEvents();
+  startEventStream(settings.hubUrl, settings.apiKey);
   startPollingFor(activeTab);
 }
 
 document.addEventListener('DOMContentLoaded', init);
-window.addEventListener('unload', stopPolling);
+window.addEventListener('unload', () => {
+  stopPolling();
+  stopEventStream();
+});

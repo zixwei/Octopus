@@ -4,7 +4,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/api_client.dart';
+import '../core/auth_store.dart';
+import '../core/config.dart';
 import '../core/errors.dart';
+import '../core/event_stream.dart';
 import '../core/models.dart';
 import '../theme/app_theme.dart';
 import 'task_detail_page.dart';
@@ -20,21 +23,89 @@ class _TasksPageState extends ConsumerState<TasksPage> {
   List<TaskItem> _tasks = [];
   bool _loading = true;
   String? _errorMessage;
+
+  // 实时推送: 收到任务相关事件即刷新列表; 5s 轮询只在 SSE 断开超过
+  // AppConfig.eventStreamFallbackAfter 未恢复时才启用 (回退)。
+  EventStream? _eventStream;
+  StreamSubscription<HubEvent>? _eventSubscription;
+  StreamSubscription<EventStreamStatus>? _statusSubscription;
+  Timer? _fallbackTimer;
   Timer? _pollTimer;
+  Timer? _refreshDebounce;
+  bool _streamLive = false;
 
   @override
   void initState() {
     super.initState();
     _loadTasks(showSpinner: true);
-    _pollTimer = Timer.periodic(const Duration(seconds: 5), (_) {
-      _loadTasks(showSpinner: false);
-    });
+    _startEventStream();
   }
 
   @override
   void dispose() {
+    _refreshDebounce?.cancel();
+    _fallbackTimer?.cancel();
     _pollTimer?.cancel();
+    unawaited(_eventSubscription?.cancel());
+    unawaited(_statusSubscription?.cancel());
+    unawaited(_eventStream?.dispose());
     super.dispose();
+  }
+
+  void _startEventStream() {
+    final EventStream stream = EventStream(
+      authStore: ref.read(authStoreProvider),
+    );
+    _eventStream = stream;
+    _eventSubscription = stream.events.listen((HubEvent event) {
+      // 任务/产出物相关事件都可能改变列表 (新建、状态变、转交):
+      // 防抖后刷新一次。审批/Agent 事件与本页无关, 忽略。
+      if (event.type.startsWith('task.') ||
+          event.type.startsWith('artifact.') ||
+          event.type == 'resync') {
+        _scheduleRefresh();
+      }
+    });
+    _statusSubscription = stream.status.listen((EventStreamStatus status) {
+      if (!mounted) return;
+      setState(() {
+        _streamLive = status == EventStreamStatus.connected;
+      });
+      if (status == EventStreamStatus.connected) {
+        _stopFallbackPolling();
+      } else if (status == EventStreamStatus.disconnected) {
+        _fallbackTimer?.cancel();
+        _fallbackTimer = Timer(AppConfig.eventStreamFallbackAfter, () {
+          if (!mounted) return;
+          if (_eventStream?.currentStatus == EventStreamStatus.connected) {
+            return;
+          }
+          _startFallbackPolling();
+        });
+      }
+    });
+    stream.connect();
+  }
+
+  void _scheduleRefresh() {
+    _refreshDebounce?.cancel();
+    _refreshDebounce = Timer(const Duration(milliseconds: 300), () {
+      if (!mounted) return;
+      _loadTasks(showSpinner: false);
+    });
+  }
+
+  void _startFallbackPolling() {
+    // 回退轮询沿用本页原来的 5s 间隔。
+    _pollTimer ??= Timer.periodic(const Duration(seconds: 5), (_) {
+      _loadTasks(showSpinner: false);
+    });
+  }
+
+  void _stopFallbackPolling() {
+    _fallbackTimer?.cancel();
+    _pollTimer?.cancel();
+    _pollTimer = null;
   }
 
   Future<void> _loadTasks({required bool showSpinner}) async {
@@ -188,7 +259,17 @@ class _TasksPageState extends ConsumerState<TasksPage> {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text('任务', style: Theme.of(context).textTheme.titleLarge),
+                Row(
+                  children: [
+                    Text('任务', style: Theme.of(context).textTheme.titleLarge),
+                    const SizedBox(width: AppSpacing.sm),
+                    // 连接模式指示: 实时 = 事件驱动, 轮询 = SSE 已断开超 30s 的回退。
+                    Text(
+                      _streamLive ? '实时' : '轮询',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ],
+                ),
                 FilledButton.icon(
                   onPressed: _openNewTaskDialog,
                   icon: const Icon(Icons.add),

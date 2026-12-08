@@ -1,5 +1,6 @@
 import { getSettings } from './storage.js';
 import { HubClient } from './api.js';
+import { EventStream } from './events.js';
 
 (function () {
   const params = new URLSearchParams(location.search);
@@ -9,6 +10,15 @@ import { HubClient } from './api.js';
   let toastTimer = null;
   let currentTask = null;
   let artifactsCache = [];
+
+  // 实时推送: 按 tasks=<本任务> 订阅, 收到事件即刷新;
+  // 2s 轮询只在 SSE 断开超过阈值未恢复时才启用 (回退)。
+  let eventStream = null;
+  let streamLive = false;
+  let fallbackTimer = null;
+  let fallbackPolling = false;
+  let fallbackDue = false;
+  const STREAM_FALLBACK_AFTER_MS = 30000;
   const VIEWABLE_TYPES = ['text/plain', 'application/json', 'text/markdown', 'text/csv'];
 
   function el(id) {
@@ -317,7 +327,10 @@ import { HubClient } from './api.js';
   }
 
   function startPolling() {
+    // 改为事件驱动后, 定时轮询仅作回退: 只有 SSE 断开超阈值时才跑 2s 轮询。
     stopPolling();
+    if (!fallbackDue) return;
+    fallbackPolling = true;
     pollTimer = setInterval(() => {
       refreshAll(false);
     }, 2000);
@@ -328,6 +341,65 @@ import { HubClient } from './api.js';
       clearInterval(pollTimer);
       pollTimer = null;
     }
+    if (fallbackTimer) {
+      clearTimeout(fallbackTimer);
+      fallbackTimer = null;
+    }
+    fallbackPolling = false;
+  }
+
+  function handleHubEvent(event) {
+    // 本连接已按 tasks=<本任务> 过滤: 任何事件都说明本任务有新动态。
+    // resync 表示游标超出保留窗口, 全量刷新一次 (含产出物)。
+    if (event && event.type === 'resync') {
+      refreshAll(true);
+    } else {
+      refreshAll(false);
+    }
+  }
+
+  function handleStreamStatus(status) {
+    streamLive = status === 'connected';
+    if (streamLive) {
+      fallbackDue = false;
+      if (fallbackTimer) {
+        clearTimeout(fallbackTimer);
+        fallbackTimer = null;
+      }
+      stopPolling();
+      return;
+    }
+    // disconnected / error: 30s 内恢复就不打扰用户; 超时仍未恢复才启用轮询回退。
+    if (fallbackDue) return;
+    if (fallbackTimer) clearTimeout(fallbackTimer);
+    fallbackTimer = setTimeout(() => {
+      fallbackTimer = null;
+      if (!streamLive) {
+        fallbackDue = true;
+        startPolling();
+      }
+    }, STREAM_FALLBACK_AFTER_MS);
+  }
+
+  function startEventStream(baseUrl, apiKey) {
+    if (eventStream || !baseUrl || !apiKey) return;
+    eventStream = new EventStream({
+      baseUrl,
+      apiKey,
+      tasks: [taskId],
+      onEvent: handleHubEvent,
+      onStatus: handleStreamStatus,
+    });
+    eventStream.connect();
+  }
+
+  function stopEventStream() {
+    if (eventStream) {
+      eventStream.disconnect();
+      eventStream = null;
+    }
+    streamLive = false;
+    fallbackDue = false;
   }
 
   async function onSend() {
@@ -519,8 +591,12 @@ import { HubClient } from './api.js';
     el('relayCancelBtn').addEventListener('click', closeRelayModal);
     el('artifactViewerClose').addEventListener('click', closeArtifactViewer);
     await refreshAll(true);
+    startEventStream(settings.hubUrl, settings.apiKey);
     startPolling();
-    window.addEventListener('unload', stopPolling);
+    window.addEventListener('unload', () => {
+      stopPolling();
+      stopEventStream();
+    });
   }
 
   document.addEventListener('DOMContentLoaded', init);

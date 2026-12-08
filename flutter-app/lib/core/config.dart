@@ -5,7 +5,11 @@ class AppConfig {
   /// Hub 默认地址。
   static const String defaultHubUrl = 'http://127.0.0.1:8000';
 
-  /// 任务详情页轮询间隔。
+  /// SSE 断开超过该时长仍未恢复, 才启用轮询回退 (回退只是兜底,
+  /// 正常情况页面只靠 SSE 事件刷新, 不轮询)。
+  static const Duration eventStreamFallbackAfter = Duration(seconds: 30);
+
+  /// 任务详情页轮询间隔 (仅 SSE 断开超阈值时的回退用)。
   static const Duration taskDetailPollInterval = Duration(seconds: 2);
 
   /// 批准列表轮询间隔。
