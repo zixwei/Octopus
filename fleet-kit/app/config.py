@@ -42,6 +42,30 @@ DENIAL_PER_PRINCIPAL = _int_env("AI_FLEET_DENIAL_PER_PRINCIPAL", 5, 0)
 DENIAL_MAX_SOURCES = _int_env("AI_FLEET_DENIAL_MAX_SOURCES", 20, 0)
 DENIAL_MAX_INDIVIDUAL = _int_env("AI_FLEET_DENIAL_MAX_INDIVIDUAL", 100, 0)
 
+
+def _bool_env(name: str, default: bool) -> bool:
+    """Boolean setting; "1"/"true"/"yes" (case-insensitive) -> True,
+    "0"/"false"/"no"/"" -> False; anything else fails at startup."""
+    raw = os.environ.get(name, "")
+    if raw == "":
+        return default
+    low = raw.strip().lower()
+    if low in ("1", "true", "yes"):
+        return True
+    if low in ("0", "false", "no"):
+        return False
+    raise ValueError(f"{name} must be a boolean, got {raw!r}")
+
+
+# Subscription admission review (#c98gun, O2/O5): review every 24h; suspend
+# 3 days after expiry (grace); never suspend unrecorded members unless the
+# owner explicitly enables enforcement (migration guard, default off).
+SUBSCRIPTION_REVIEW_INTERVAL_HOURS = _int_env(
+    "AI_FLEET_SUBSCRIPTION_REVIEW_INTERVAL_HOURS", 24, 1)
+SUBSCRIPTION_GRACE_DAYS = _int_env("AI_FLEET_SUBSCRIPTION_GRACE_DAYS", 3, 0)
+SUBSCRIPTION_ENFORCE_UNRECORDED = _bool_env(
+    "AI_FLEET_SUBSCRIPTION_ENFORCE_UNRECORDED", False)
+
 # Brute-force backoff (app/identity/attempts.py). Unlike the denial settings
 # above, these DO refuse requests (429 + Retry-After) - but only for keys that
 # keep failing, and only unproven keys from a noisy source; keys that have

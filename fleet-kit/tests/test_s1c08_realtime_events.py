@@ -36,6 +36,7 @@ tests/test_s1c03_permission_model.py 相同）：
 import json
 
 import pytest
+from conftest import admit_agent
 from fastapi.testclient import TestClient
 
 from app.main import app
@@ -126,8 +127,8 @@ def _message_id(message):
 def _register_agent(client, tenant_key, agent_id):
     """注册并批准一个 Agent。
 
-    AgentIn 的 name 与 endpoint 都是必填字段；approve 直接用
-    agent_id 走 /agents/{agent_id}/approve。Agent 凭证只有在
+    AgentIn 的 name 与 endpoint 都是必填字段；准入走 admit_agent
+    (订阅声明 + 核验 + agent.admit 确认 + 批准)。Agent 凭证只有在
     注册且状态为 Active 后才有效，因此每个使用 Agent 键的测试
     都必须先走这一步。
     """
@@ -141,10 +142,7 @@ def _register_agent(client, tenant_key, agent_id):
         },
     )
     assert r.status_code == 200, r.text
-    r = client.post(
-        f"/agents/{agent_id}/approve", headers=_tenant_headers(tenant_key)
-    )
-    assert r.status_code == 200, r.text
+    admit_agent(client, tenant_key, agent_id, account_ref=f"test-subscription-{agent_id}")
     return agent_id
 
 

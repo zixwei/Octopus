@@ -58,6 +58,8 @@ def get_agent(agent_id: str, tenant_id: str | None = None):
         return None
     row["capabilities"] = json.loads(row["capabilities"])
     row["presence"] = presence_for(row)
+    row["subscription_status"] = db.subscription_status_for_agent(row["tenant_id"], row["agent_id"])
+    row["is_demo"] = row["tenant_id"] == "demo-tenant"
     return row
 
 
@@ -66,6 +68,8 @@ def list_agents(tenant_id: str | None = None):
     for row in db.list_agents(tenant_id=tenant_id):
         row["capabilities"] = json.loads(row["capabilities"])
         row["presence"] = presence_for(row)
+        row["subscription_status"] = db.subscription_status_for_agent(row["tenant_id"], row["agent_id"])
+        row["is_demo"] = row["tenant_id"] == "demo-tenant"
         out.append(row)
     return out
 

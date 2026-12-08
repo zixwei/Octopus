@@ -88,6 +88,55 @@ def _approve(client, agent_id, headers=HEADERS_A):
     return client.post(f"/agents/{agent_id}/approve", headers=headers)
 
 
+def _admit(client, agent_id, headers=HEADERS_A):
+    """#c98gun: full admission via the 5-step flow (subscription +
+    verification + agent.admit confirmation + approve); returns the final
+    approve response, like _approve did before subscriptions were required.
+    Only the two success tests use this; the 404/403 tests keep _approve."""
+    import hashlib
+
+    account_ref_hash = hashlib.sha256(
+        f"test-subscription-{agent_id}".encode()
+    ).hexdigest()
+    r = client.post(
+        f"/agents/{agent_id}/subscription",
+        json={
+            "vendor": "muse",
+            "plan_label": "Muse Pro",
+            "account_ref_hash": account_ref_hash,
+            "reference": "test-receipt-001",
+            "expires_at": "2030-01-01T00:00:00Z",
+            "notes": "test",
+        },
+        headers=headers,
+    )
+    assert r.status_code == 200, r.text
+    r = client.post(
+        f"/agents/{agent_id}/subscription/verify",
+        json={"verified_by": "test-admin", "notes": "test verify"},
+        headers=headers,
+    )
+    assert r.status_code == 200, r.text
+    r = client.post(
+        "/approvals",
+        json={"operation": "agent.admit", "target": agent_id, "reason": "test"},
+        headers=headers,
+    )
+    assert r.status_code == 200, r.text
+    approval_id = r.json()["approval_id"]
+    r = client.post(
+        f"/approvals/{approval_id}/approve",
+        json={"reason": "test"},
+        headers=headers,
+    )
+    assert r.status_code == 200, r.text
+    return client.post(
+        f"/agents/{agent_id}/approve",
+        json={"approval_id": approval_id},
+        headers=headers,
+    )
+
+
 def _suspend(client, agent_id, headers=HEADERS_A):
     return client.post(f"/agents/{agent_id}/suspend", headers=headers)
 
@@ -146,7 +195,7 @@ def test_approve_pending_to_active(client):
     resp = _register(client, agent_id)
     assert resp.status_code in (200, 201), resp.text
 
-    approved = _approve(client, agent_id, HEADERS_A)
+    approved = _admit(client, agent_id, HEADERS_A)
     assert approved.status_code == 200, approved.text
     assert approved.json()["status"] == "Active"
     assert approved.json()["agent_id"] == agent_id
@@ -181,7 +230,7 @@ def test_suspend_active_to_suspended(client):
     resp = _register(client, agent_id)
     assert resp.status_code in (200, 201), resp.text
 
-    approved = _approve(client, agent_id, HEADERS_A)
+    approved = _admit(client, agent_id, HEADERS_A)
     assert approved.status_code == 200, approved.text
     assert approved.json()["status"] == "Active"
 

@@ -2,6 +2,7 @@
 import json
 
 import pytest
+from conftest import admit_agent
 from fastapi.testclient import TestClient
 
 from app.identity.keyhash import hash_key, hash_key_map
@@ -38,8 +39,7 @@ WRONG_KEY_HEADERS = {"X-API-Key": "no-such-key"}
 def _register_and_approve(client):
     r = client.post("/agents", json={"agent_id": "worker", "name": "w", "endpoint": "http://w"}, headers=TENANT_HEADERS)
     assert r.status_code == 200, r.text
-    r = client.post("/agents/worker/approve", headers=TENANT_HEADERS)
-    assert r.status_code == 200, r.text
+    admit_agent(client, "tenant-key-a", "worker")
 
 
 def _agent_ids(resp):
@@ -59,8 +59,7 @@ def test_tenant_can_create_agent(client):
 def test_tenant_can_approve_agent(client):
     r = client.post("/agents", json={"agent_id": "worker", "name": "w", "endpoint": "http://w"}, headers=TENANT_HEADERS)
     assert r.status_code == 200, r.text
-    r = client.post("/agents/worker/approve", headers=TENANT_HEADERS)
-    assert r.status_code == 200, r.text
+    admit_agent(client, "tenant-key-a", "worker")
 
 
 def test_tenant_can_list_agents(client):

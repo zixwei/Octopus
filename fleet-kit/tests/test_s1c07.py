@@ -16,6 +16,7 @@ from typing import Any
 
 import httpx
 import pytest
+from conftest import admit_agent
 
 import app.config as config
 import app.storage as db
@@ -85,8 +86,7 @@ def _register_and_approve(client: TestClient, name: str) -> str:
         },
     )
     assert r.status_code == 200, r.text
-    r = client.post(f"/agents/{name}/approve", headers=_tenant_headers())
-    assert r.status_code == 200, r.text
+    admit_agent(client, TENANT_KEY, name, account_ref=f"test-subscription-{name}")
     return name
 
 

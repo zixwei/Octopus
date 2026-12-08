@@ -12,6 +12,7 @@
 --persist-only 只检查健康接口和已持久化的 agent。
 """
 
+import hashlib
 import json
 import os
 import sys
@@ -58,6 +59,65 @@ def check(step, method, path, expected_status, body=None, headers=None):
 
 def tenant_headers(api_key):
     return {"X-API-Key": api_key}
+
+
+def admit(api_key, agent_id):
+    """#c98gun: full admission (subscription + verify + agent.admit
+    confirmation + approve). Demo values only; the Hub never sees a raw
+    account identifier, only its SHA-256."""
+    headers = tenant_headers(api_key)
+    account_ref_hash = hashlib.sha256(
+        f"demo-subscription-{agent_id}".encode()
+    ).hexdigest()
+    check(
+        "attach-subscription",
+        "POST",
+        f"/agents/{agent_id}/subscription",
+        200,
+        body={
+            "vendor": "muse",
+            "plan_label": "Muse Pro",
+            "account_ref_hash": account_ref_hash,
+            "reference": "demo-receipt-001",
+            "expires_at": "2030-01-01T00:00:00Z",
+            "notes": "demo",
+        },
+        headers=headers,
+    )
+    check(
+        "verify-subscription",
+        "POST",
+        f"/agents/{agent_id}/subscription/verify",
+        200,
+        body={"verified_by": "demo-admin", "notes": "demo verify"},
+        headers=headers,
+    )
+    approval = check(
+        "request-admission",
+        "POST",
+        "/approvals",
+        200,
+        body={"operation": "agent.admit", "target": agent_id, "reason": "demo"},
+        headers=headers,
+    )
+    approval_id = approval["approval_id"]
+    check(
+        "grant-admission",
+        "POST",
+        f"/approvals/{approval_id}/approve",
+        200,
+        body={"reason": "demo"},
+        headers=headers,
+    )
+    check(
+        "approve-agent",
+        "POST",
+        f"/agents/{agent_id}/approve",
+        200,
+        body={"approval_id": approval_id},
+        headers=headers,
+    )
+    print(f"[+] admit: agent_id={agent_id!r}")
 
 
 def check_health():
@@ -121,14 +181,7 @@ def main(argv):
     )
     print(f"[+] create-agent: agent_id={AGENT_ID!r}")
 
-    check(
-        "approve-agent",
-        "POST",
-        f"/agents/{AGENT_ID}/approve",
-        200,
-        headers=headers,
-    )
-    print(f"[+] approve-agent: agent_id={AGENT_ID!r}")
+    admit(api_key, AGENT_ID)
 
     task = check(
         "create-task",

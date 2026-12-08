@@ -11,6 +11,7 @@ This is a policy-decision endpoint: it never runs the operation.
 import json
 
 import pytest
+from conftest import admit_agent
 from fastapi.testclient import TestClient
 
 from app import storage
@@ -62,8 +63,7 @@ def _make_task(client):
         headers=TENANT_HEADERS,
     )
     assert r.status_code == 200, r.text
-    r = client.post("/agents/worker/approve", headers=TENANT_HEADERS)
-    assert r.status_code == 200, r.text
+    admit_agent(client, "tenant-key-a", "worker")
     r = client.post(
         "/tasks",
         json={"agent_id": "worker", "title": "t15 task"},

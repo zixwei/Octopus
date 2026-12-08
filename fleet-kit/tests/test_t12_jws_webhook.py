@@ -20,6 +20,7 @@ import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from conftest import admit_agent
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519
 from fastapi.testclient import TestClient
 
@@ -56,7 +57,7 @@ def client():
     c = TestClient(app)
     r = c.post("/agents", json={"agent_id": "worker", "name": "w", "endpoint": "http://w"}, headers=ADMIN)
     assert r.status_code == 200, r.text
-    assert c.post("/agents/worker/approve", headers=ADMIN).status_code == 200
+    admit_agent(c, "key-a", "worker")
     return c
 
 

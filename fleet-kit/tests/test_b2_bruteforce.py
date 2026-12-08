@@ -26,6 +26,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+from conftest import admit_agent
 
 import pytest
 from fastapi.testclient import TestClient
@@ -272,7 +273,7 @@ def client(fresh_db, clock):
     c = TestClient(app)
     r = c.post("/agents", json={"agent_id": "worker", "name": "w", "endpoint": "http://w"}, headers=ADMIN)
     assert r.status_code == 200, r.text
-    assert c.post("/agents/worker/approve", headers=ADMIN).status_code == 200
+    admit_agent(c, "key-a", "worker")
     return c
 
 
@@ -307,7 +308,7 @@ def test_suspended_agent_key_rejected_and_success_resets_backoff(client):
     assert client.post("/agents/worker/suspend", headers=ADMIN).status_code == 200
     for _ in range(4):
         assert client.get("/tasks", headers=WORKER).status_code == 401
-    assert client.post("/agents/worker/approve", headers=ADMIN).status_code == 200
+    admit_agent(client, "key-a", "worker")
     assert client.get("/tasks", headers=WORKER).status_code == 200  # resets the count
     assert client.post("/agents/worker/suspend", headers=ADMIN).status_code == 200
     for _ in range(5):
@@ -701,7 +702,7 @@ def test_demo_keys_are_fresh_random_and_hub_accepts_them(fresh_db, monkeypatch):
     tenant = {"X-API-Key": first["FLEET_API_KEY"]}
     r = c.post("/agents", json={"agent_id": "orchestrator", "name": "o", "endpoint": "http://o"}, headers=tenant)
     assert r.status_code == 200 and r.json()["tenant_id"] == "demo-tenant"
-    assert c.post("/agents/orchestrator/approve", headers=tenant).status_code == 200
+    admit_agent(c, first["FLEET_API_KEY"], "orchestrator")
     assert c.get("/tasks", headers={"X-API-Key": first["FLEET_AGENT_A_KEY"]}).status_code == 200
     assert c.get("/agents", headers={"X-API-Key": first["FLEET_OTHER_TENANT_KEY"]}).json() == []
 

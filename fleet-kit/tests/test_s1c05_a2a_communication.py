@@ -3,6 +3,7 @@ import base64
 import json
 
 import pytest
+from conftest import admit_agent
 from fastapi.testclient import TestClient
 
 from app.identity.keyhash import hash_key, hash_key_map
@@ -41,8 +42,7 @@ def _register_and_approve(client, agent_id, name):
         headers=TENANT_HEADERS,
     )
     assert r.status_code == 200, r.text
-    r = client.post(f"/agents/{agent_id}/approve", headers=TENANT_HEADERS)
-    assert r.status_code == 200, r.text
+    admit_agent(client, "tenant-key-a", agent_id, account_ref=f"test-subscription-{agent_id}")
 
 
 def _create_task(client, agent_id="worker"):

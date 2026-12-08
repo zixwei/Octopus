@@ -76,3 +76,55 @@ def _default_p11_allowlists(monkeypatch):
         json.dumps({"tenant-a": {"orch": ["worker"]}}),
     )
     yield
+
+
+def admit_agent(client, tenant_key, agent_id, vendor="muse",
+                plan_label="Muse Pro",
+                account_ref="test-subscription-account"):
+    """Full admission flow for tests: attach a subscription declaration,
+    verify it, request + grant an agent.admit confirmation, then approve.
+    Every step asserts, so a setup failure is loud, not silent.
+    Pass a different account_ref when two members in one test need
+    distinct subscriptions (same account_ref => same subscription)."""
+    import hashlib
+
+    account_ref_hash = hashlib.sha256(account_ref.encode()).hexdigest()
+    r = client.post(
+        f"/agents/{agent_id}/subscription",
+        json={
+            "vendor": vendor,
+            "plan_label": plan_label,
+            "account_ref_hash": account_ref_hash,
+            "reference": "test-receipt-001",
+            "expires_at": "2030-01-01T00:00:00Z",
+            "notes": "test",
+        },
+        headers={"X-API-Key": tenant_key},
+    )
+    assert r.status_code == 200, r.text
+    r = client.post(
+        f"/agents/{agent_id}/subscription/verify",
+        json={"verified_by": "test-admin", "notes": "test verify"},
+        headers={"X-API-Key": tenant_key},
+    )
+    assert r.status_code == 200, r.text
+    r = client.post(
+        "/approvals",
+        json={"operation": "agent.admit", "target": agent_id, "reason": "test"},
+        headers={"X-API-Key": tenant_key},
+    )
+    assert r.status_code == 200, r.text
+    approval_id = r.json()["approval_id"]
+    r = client.post(
+        f"/approvals/{approval_id}/approve",
+        json={"reason": "test"},
+        headers={"X-API-Key": tenant_key},
+    )
+    assert r.status_code == 200, r.text
+    r = client.post(
+        f"/agents/{agent_id}/approve",
+        json={"approval_id": approval_id},
+        headers={"X-API-Key": tenant_key},
+    )
+    assert r.status_code == 200, r.text
+    return r.json()
