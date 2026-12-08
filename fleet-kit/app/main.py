@@ -123,6 +123,9 @@ def startup():
     # §1.4); sweep once at startup, same cadence the rest of the schema
     # bootstraps at. Only deletes outbox rows -- messages/audit untouched.
     db.purge_hub_events_older_than(days=7)
+    # #k0v13z: dispatch keys share the 7-day window (design §2.4); only
+    # key rows are deleted, never tasks.
+    db.purge_task_dispatch_keys_older_than(days=7)
     # NOTE (D1): the in-process forwarder is NOT started here. This sync
     # hook runs in a threadpool thread with no running event loop, so
     # create_task() here could never execute (the task was never
@@ -813,6 +816,18 @@ class TaskIn(BaseModel):
     # REQUIRED so task bodies written before T10 keep working unchanged.
     task_class: str = "REQUIRED"
     work_kind: str | None = None
+    # #k0v13z (whitepaper v1.1 §7.3, design §2.2): atomic dispatch. When
+    # body is set, the task body message (event_type task.body) is written
+    # in the same transaction as the task, so there is never a task
+    # without its body. Empty/omitted = previous behaviour exactly.
+    body: str | None = None
+    # #k0v13z (design §2.4): the dispatcher's stable retry key. A retry
+    # with the same key in the same tenant (7 days) returns the original
+    # task with stored=false instead of creating a duplicate. Use a NEW key
+    # for a new dispatch (including re-dispatching a failed task).
+    client_idempotency_key: str | None = Field(
+        default=None, pattern=r"^[A-Za-z0-9._:-]{1,128}$"
+    )
 
 
 class BatchTaskIn(BaseModel):
@@ -828,6 +843,15 @@ class RelayTaskIn(BaseModel):
 
 @app.post("/tasks")
 def create_task(body: TaskIn, auth=Depends(require_task_auth)):
+    # #k0v13z dispatch contract (whitepaper v1.1 §7.3): POST /tasks IS the
+    # async dispatch. A 200 means the dispatch was accepted and the task is
+    # `submitted`; it returns right after validation + the create
+    # transaction and never waits for (or triggers) the assignee's work.
+    # Callers must NOT wait for a terminal state: progress messages,
+    # completion and failure come back only as Channel C pushes
+    # (task.message / task.status.changed, matched by task_id). The only
+    # legal read afterwards is a single catch-up at a recovery point
+    # (GET /events?since= or one GET /tasks/{id}), never a polling loop.
     # An agent credential may create tasks in its own tenant; that agent is
     # recorded as the creator (it may later cancel the task, nothing more).
     # Q2 (P1-1b): an agent credential may only create tasks for assignees
@@ -869,28 +893,54 @@ def create_task(body: TaskIn, auth=Depends(require_task_auth)):
             status_code=403, detail="budget_exceeded",
             headers={"X-Trace-Id": trace_id},
         )
+    # #k0v13z (design §2.4): a retried dispatch (same tenant + same key)
+    # returns the original task with stored=false -- after every gate
+    # above has passed, so the gates are never bypassed. Lookup is scoped
+    # to this tenant: another tenant's identical key is simply a new key.
+    if body.client_idempotency_key:
+        existing = orchestration.find_dispatched_task(
+            tenant_id, body.client_idempotency_key
+        )
+        if existing is not None:
+            task = dict(existing)
+            task["stored"] = False
+            _audit_task_create(tenant_id, task, body.agent_id, auth)
+            return task
     try:
         task = orchestration.create_task(
             tenant_id, body.agent_id, body.title,
             created_by_agent_id=auth.get("agent_id"),
             task_class=body.task_class,
             task_id=task_id,
+            body=body.body or None,
+            client_idempotency_key=body.client_idempotency_key,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    _audit_task_create(tenant_id, task, body.agent_id, auth)
+    return task
+
+
+def _audit_task_create(tenant_id, task, agent_id, auth):
+    """One audit entry per dispatch call. A retry that folded into an
+    existing task (stored=false) is audited as task.create.duplicate,
+    mirroring message.duplicate."""
+    stored = task.get("stored", True)
+    detail = {
+        "task_id": task["task_id"],
+        "agent_id": agent_id,
+        "created_by_agent_id": auth.get("agent_id"),
+        "trace_id": task["trace_id"],
+        "principal": audit.principal(auth),
+    }
+    if "stored" in task:
+        detail["stored"] = stored
     audit.record(
         tenant_id,
-        "task.create",
+        "task.create" if stored else "task.create.duplicate",
         task["task_id"],
-        {
-            "task_id": task["task_id"],
-            "agent_id": body.agent_id,
-            "created_by_agent_id": auth.get("agent_id"),
-            "trace_id": task["trace_id"],
-            "principal": audit.principal(auth),
-        },
+        detail,
     )
-    return task
 
 
 @app.post("/tasks/batch")
@@ -941,30 +991,34 @@ def create_batch(body: BatchTaskIn, auth=Depends(require_task_auth)):
             )
         resolved.append((tenant_id, subtask, task_id))
     # Phase 2: only now create all, in request order, one audit per subtask.
+    # #k0v13z: each subtask may carry body / client_idempotency_key and is
+    # dispatched atomically on its own (task + body in one transaction);
+    # a subtask whose key already maps to a task in this tenant returns
+    # that task with stored=false.
     created = []
     for tenant_id, subtask, task_id in resolved:
-        try:
-            task = orchestration.create_task(
-                tenant_id, subtask.agent_id, subtask.title,
-                created_by_agent_id=auth.get("agent_id"),
-                task_class=subtask.task_class,
-                task_id=task_id,
-                group_id=group_id,
+        existing = None
+        if subtask.client_idempotency_key:
+            existing = orchestration.find_dispatched_task(
+                tenant_id, subtask.client_idempotency_key
             )
-        except ValueError as e:
-            raise HTTPException(status_code=400, detail=str(e))
-        audit.record(
-            tenant_id,
-            "task.create",
-            task["task_id"],
-            {
-                "task_id": task["task_id"],
-                "agent_id": subtask.agent_id,
-                "created_by_agent_id": auth.get("agent_id"),
-                "trace_id": task["trace_id"],
-                "principal": audit.principal(auth),
-            },
-        )
+        if existing is not None:
+            task = dict(existing)
+            task["stored"] = False
+        else:
+            try:
+                task = orchestration.create_task(
+                    tenant_id, subtask.agent_id, subtask.title,
+                    created_by_agent_id=auth.get("agent_id"),
+                    task_class=subtask.task_class,
+                    task_id=task_id,
+                    group_id=group_id,
+                    body=subtask.body or None,
+                    client_idempotency_key=subtask.client_idempotency_key,
+                )
+            except ValueError as e:
+                raise HTTPException(status_code=400, detail=str(e))
+        _audit_task_create(tenant_id, task, subtask.agent_id, auth)
         created.append(task)
     return {"group_id": group_id, "tasks": created}
 
@@ -1259,12 +1313,37 @@ def events_catchup(
     resync signal: when the cursor is older than the 7-day retention
     window, the returned rows are only the retained remainder, so the
     client must do a full refresh instead of treating the page as a
-    complete catch-up."""
-    if auth.get("agent_id") is not None:
-        raise HTTPException(status_code=401, detail="tenant credential required")
+    complete catch-up.
+
+    #k0v13z D16 (design §3 revision, 2026-12-08): an agent credential may
+    use this catch-up, scoped to its OWN tasks only, so an MCP agent (which
+    holds only an agent key) can collect its dispatch results with one
+    read. It must pass `tasks`; every listed task must exist, belong to
+    the agent's tenant, and have the agent as assignee (agent_id) or
+    creator (created_by_agent_id) -- anything else is the same 400
+    "unknown task" (existence is not leaked, legacy issue 4 wording).
+    Cursor, replay and resync semantics are unchanged; the rows are the
+    same outbox rows, filtered to those tasks. The tenant-credential path
+    is unchanged (no `tasks` = whole tenant). GET /events/stream still
+    rejects agent credentials with 401."""
     tenant_id = auth["tenant_id"]
     task_filter = events_service.parse_tasks_param(tasks)
-    if task_filter is not None:
+    agent_id = auth.get("agent_id")
+    if agent_id is not None:
+        if task_filter is None:
+            raise HTTPException(
+                status_code=400,
+                detail="unknown task (tasks required for agent credential)",
+            )
+        for tid in task_filter:
+            t = db.get_task(tid)
+            if (
+                t is None
+                or t["tenant_id"] != tenant_id
+                or agent_id not in (t["agent_id"], t.get("created_by_agent_id"))
+            ):
+                raise HTTPException(status_code=400, detail=f"unknown task {tid}")
+    elif task_filter is not None:
         for tid in task_filter:
             t = db.get_task(tid)
             if t is None or t["tenant_id"] != tenant_id:

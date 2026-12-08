@@ -251,6 +251,17 @@ CREATE TABLE IF NOT EXISTS tenant_cursors (
     tenant_id TEXT PRIMARY KEY,
     last_tenant_seq INTEGER NOT NULL DEFAULT 0
 );
+-- #k0v13z (whitepaper v1.1 §7.3, design §2.4): task-level dispatch
+-- idempotency. One row per (tenant, client key); written in the SAME
+-- transaction as the task it maps to. Purged after 7 days (same window as
+-- message dedup, §6.2); the purge never touches the tasks table.
+CREATE TABLE IF NOT EXISTS task_dispatch_keys (
+    client_idempotency_key TEXT NOT NULL,
+    tenant_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, client_idempotency_key)
+);
 CREATE TABLE IF NOT EXISTS subscriptions (
     subscription_id TEXT PRIMARY KEY,
     tenant_id TEXT NOT NULL,
@@ -1128,38 +1139,81 @@ def set_agent_last_seen(agent_id, last_seen_at, tenant_id=None):
 
 def set_task_status_atomic(
     task_id, from_status, to_status, updated_at, acting_agent_id=None,
+    reason=None,
 ):
-    """CAS status update. Returns True if a row moved."""
+    """CAS status update. Returns True if a row moved.
+
+    #k0v13z (design §2.3): the push must carry the result, so the
+    task.status.changed payload gains `reason` (to=failed, when a reason
+    was given) and `report_message_id` (to=completed, when the task agent
+    has a message). Both are written/read inside THIS CAS transaction:
+    failure_reason is set by the same UPDATE (no second connection), and
+    a completion records the task agent's own latest message as the
+    report with the same subquery complete_task_with_report uses (#cj8ni3),
+    so the manual and the session-derived completed paths emit the same
+    payload shape. A retry (failed -> submitted) clears the reason and
+    counts the attempt in the same UPDATE as well (S1C12 semantics
+    unchanged). Fields are omitted, never null placeholders.
+    """
     with connect() as conn:
-        cur = conn.execute(
-            "UPDATE tasks SET status = ?, updated_at = ? WHERE task_id = ? AND status = ?",
-            (to_status, updated_at, task_id, from_status),
-        )
+        if to_status == "failed":
+            cur = conn.execute(
+                "UPDATE tasks SET status = ?, updated_at = ?, "
+                "failure_reason = COALESCE(?, failure_reason) "
+                "WHERE task_id = ? AND status = ?",
+                (to_status, updated_at, reason, task_id, from_status),
+            )
+        elif to_status == "completed":
+            cur = conn.execute(
+                "UPDATE tasks SET status = ?, updated_at = ?, "
+                "report_message_id = (SELECT m.message_id FROM messages m "
+                "WHERE m.task_id = tasks.task_id AND m.sender_agent_id = tasks.agent_id "
+                "ORDER BY m.rowid DESC LIMIT 1) "
+                "WHERE task_id = ? AND status = ?",
+                (to_status, updated_at, task_id, from_status),
+            )
+        elif from_status == "failed" and to_status == "submitted":
+            cur = conn.execute(
+                "UPDATE tasks SET status = ?, updated_at = ?, "
+                "failure_reason = NULL, attempt_count = attempt_count + 1 "
+                "WHERE task_id = ? AND status = ?",
+                (to_status, updated_at, task_id, from_status),
+            )
+        else:
+            cur = conn.execute(
+                "UPDATE tasks SET status = ?, updated_at = ? WHERE task_id = ? AND status = ?",
+                (to_status, updated_at, task_id, from_status),
+            )
         moved = cur.rowcount > 0
         if moved:
             # #yrqyzz: task.status.changed outbox row in the same CAS
             # transaction (legacy issue 2), only when the CAS actually
-            # won (legacy issue 2's own note: the two follow-up writes in
-            # transition() -- failure_reason / attempt bump -- are
-            # separate connections and are NOT waited on here).
+            # won. #k0v13z: reason / report_message_id are read back from
+            # the row this transaction just wrote.
             row = conn.execute(
-                "SELECT tenant_id, agent_id, trace_id FROM tasks WHERE task_id = ?",
+                "SELECT tenant_id, agent_id, trace_id, failure_reason, "
+                "report_message_id FROM tasks WHERE task_id = ?",
                 (task_id,),
             ).fetchone()
             from app.messaging import build_envelope
 
+            payload = {
+                "task_id": task_id,
+                "from": from_status,
+                "to": to_status,
+                "agent_id": row["agent_id"],
+            }
+            if to_status == "failed" and row["failure_reason"] is not None:
+                payload["reason"] = row["failure_reason"]
+            if to_status == "completed" and row["report_message_id"] is not None:
+                payload["report_message_id"] = row["report_message_id"]
             envelope = build_envelope(
                 tenant_id=row["tenant_id"],
                 sender_agent_id=acting_agent_id or "console",
                 recipient_agent_id=row["agent_id"],
                 task_id=task_id,
                 event_type="task.status.changed",
-                payload={
-                    "task_id": task_id,
-                    "from": from_status,
-                    "to": to_status,
-                    "agent_id": row["agent_id"],
-                },
+                payload=payload,
                 trace_id=row["trace_id"],
             )
             insert_hub_event(
@@ -1204,23 +1258,28 @@ def complete_task_with_report(task_id, agent_id, from_status, updated_at):
         )
         if cur.rowcount > 0:
             row = conn.execute(
-                "SELECT tenant_id, trace_id FROM tasks WHERE task_id = ?",
+                "SELECT tenant_id, trace_id, report_message_id FROM tasks WHERE task_id = ?",
                 (task_id,),
             ).fetchone()
             from app.messaging import build_envelope
 
+            payload = {
+                "task_id": task_id,
+                "from": from_status,
+                "to": "completed",
+                "agent_id": agent_id,
+            }
+            # #k0v13z (design §2.3): the report computed by the UPDATE
+            # above rides the push; omitted when the agent sent nothing.
+            if row["report_message_id"] is not None:
+                payload["report_message_id"] = row["report_message_id"]
             envelope = build_envelope(
                 tenant_id=row["tenant_id"],
                 sender_agent_id=agent_id,
                 recipient_agent_id=agent_id,
                 task_id=task_id,
                 event_type="task.status.changed",
-                payload={
-                    "task_id": task_id,
-                    "from": from_status,
-                    "to": "completed",
-                    "agent_id": agent_id,
-                },
+                payload=payload,
                 trace_id=row["trace_id"],
             )
             insert_hub_event(
@@ -1287,12 +1346,111 @@ def list_audit_from_seq(after_seq=0, limit=1000):
     return out
 
 
+def get_dispatch_task_id(tenant_id, client_idempotency_key, max_age_days=7):
+    """#k0v13z (design §2.4): task id a dispatch key maps to in THIS tenant,
+    or None. Scoped by tenant first, so another tenant's identical key is
+    never found (no existence leak, T08). Rows older than the 7-day window
+    count as absent even before the startup purge removes them."""
+    cutoff = _iso_days_ago(max_age_days)
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT task_id FROM task_dispatch_keys "
+            "WHERE tenant_id = ? AND client_idempotency_key = ? AND created_at >= ?",
+            (tenant_id, client_idempotency_key, cutoff),
+        ).fetchone()
+        return row["task_id"] if row else None
+
+
+def purge_task_dispatch_keys_older_than(days: int = 7) -> int:
+    """#k0v13z: startup sweep of expired dispatch keys. Only deletes key
+    rows; the tasks they pointed at are untouched. Returns rows deleted."""
+    cutoff = _iso_days_ago(days)
+    with connect() as conn:
+        cur = conn.execute(
+            "DELETE FROM task_dispatch_keys WHERE created_at < ?", (cutoff,)
+        )
+        conn.commit()
+        return cur.rowcount
+
+
+def _insert_message_row(conn, envelope):
+    """INSERT one message + its task.message outbox row on an ALREADY-OPEN
+    connection (no commit). Shared by insert_message and the atomic
+    dispatch path in insert_task, so both write the same row shape.
+    Raises sqlite3.IntegrityError on a duplicate idempotency key."""
+    conn.execute(
+        "INSERT INTO messages (idempotency_key, message_id, event_id, task_id, tenant_id, sender_agent_id, recipient_agent_id, event_type, payload, created_at, context_id, correlation_id, trace_id, protocol, protocol_version) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (
+            envelope["idempotency_key"],
+            envelope["message_id"],
+            envelope["event_id"],
+            envelope["task_id"],
+            envelope["tenant_id"],
+            envelope["sender_agent_id"],
+            envelope["recipient_agent_id"],
+            envelope["event_type"],
+            json.dumps(envelope["payload"]),
+            envelope["created_at"],
+            envelope.get("context_id"),
+            envelope.get("correlation_id"),
+            envelope.get("trace_id"),
+            envelope.get("protocol"),
+            envelope.get("protocol_version"),
+        ),
+    )
+    # #yrqyzz: task.message outbox row, same transaction, only on
+    # the newly-stored branch (legacy issue 2; design §1.4/§2.4 --
+    # stored=False duplicates must never produce a second event).
+    insert_hub_event(
+        conn,
+        tenant_id=envelope["tenant_id"],
+        task_id=envelope["task_id"],
+        event_type="task.message",
+        envelope=envelope,
+    )
+
+
 def insert_task(
     task_id, tenant_id, agent_id, title, status, created_at, updated_at,
     created_by_agent_id=None, trace_id=None, task_class="REQUIRED",
     group_id=None, relayed_from_task_id=None,
+    dispatch_key=None, body_envelope=None,
 ):
+    """Insert a task and its task.created outbox row in one transaction.
+
+    #k0v13z (whitepaper v1.1 §7.3, design §2.2/§2.4): atomic dispatch.
+    When dispatch_key is given, the (tenant_id, dispatch_key) row is
+    written FIRST in the same transaction; if the key is already taken by
+    a live row, nothing is written and the existing task id is returned
+    with stored=False (a retried dispatch, not a new one). When
+    body_envelope is given, the task body message and its task.message
+    outbox row are written in the same transaction, after task.created,
+    so subscribers see created before message. All rows land or none do.
+
+    Returns (task_id, stored). Existing callers ignore the return value.
+    """
     with connect() as conn:
+        if dispatch_key is not None:
+            # An expired row for this key is a new dispatch (7-day window).
+            conn.execute(
+                "DELETE FROM task_dispatch_keys WHERE tenant_id = ? "
+                "AND client_idempotency_key = ? AND created_at < ?",
+                (tenant_id, dispatch_key, _iso_days_ago(7)),
+            )
+            try:
+                conn.execute(
+                    "INSERT INTO task_dispatch_keys (client_idempotency_key, tenant_id, task_id, created_at) VALUES (?,?,?,?)",
+                    (dispatch_key, tenant_id, task_id, created_at),
+                )
+            except sqlite3.IntegrityError:
+                # Lost a race with a concurrent retry of the same dispatch.
+                conn.rollback()
+                row = conn.execute(
+                    "SELECT task_id FROM task_dispatch_keys "
+                    "WHERE tenant_id = ? AND client_idempotency_key = ?",
+                    (tenant_id, dispatch_key),
+                ).fetchone()
+                return row["task_id"], False
         conn.execute(
             "INSERT INTO tasks (task_id, tenant_id, agent_id, title, status, created_at, updated_at, created_by_agent_id, trace_id, task_class, group_id, relayed_from_task_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
             (task_id, tenant_id, agent_id, title, status, created_at, updated_at,
@@ -1344,7 +1502,11 @@ def insert_task(
                 conn, tenant_id=tenant_id, task_id=relayed_from_task_id,
                 event_type="task.relayed", envelope=relayed_envelope,
             )
+        # #k0v13z: the task body rides the same transaction (design §2.2).
+        if body_envelope is not None:
+            _insert_message_row(conn, body_envelope)
         conn.commit()
+        return task_id, True
 
 
 def get_task(task_id):
@@ -1565,36 +1727,7 @@ def insert_message(envelope):
                 conn.commit()
                 return False
         try:
-            conn.execute(
-                "INSERT INTO messages (idempotency_key, message_id, event_id, task_id, tenant_id, sender_agent_id, recipient_agent_id, event_type, payload, created_at, context_id, correlation_id, trace_id, protocol, protocol_version) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (
-                    envelope["idempotency_key"],
-                    envelope["message_id"],
-                    envelope["event_id"],
-                    envelope["task_id"],
-                    envelope["tenant_id"],
-                    envelope["sender_agent_id"],
-                    envelope["recipient_agent_id"],
-                    envelope["event_type"],
-                    json.dumps(envelope["payload"]),
-                    envelope["created_at"],
-                    envelope.get("context_id"),
-                    envelope.get("correlation_id"),
-                    envelope.get("trace_id"),
-                    envelope.get("protocol"),
-                    envelope.get("protocol_version"),
-                ),
-            )
-            # #yrqyzz: task.message outbox row, same transaction, only on
-            # the newly-stored branch (legacy issue 2; design §1.4/§2.4 --
-            # stored=False duplicates must never produce a second event).
-            insert_hub_event(
-                conn,
-                tenant_id=envelope["tenant_id"],
-                task_id=envelope["task_id"],
-                event_type="task.message",
-                envelope=envelope,
-            )
+            _insert_message_row(conn, envelope)
             conn.commit()
             return True
         except sqlite3.IntegrityError:

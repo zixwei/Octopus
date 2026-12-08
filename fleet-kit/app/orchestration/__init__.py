@@ -137,7 +137,17 @@ def create_task(
     tenant_id: str, agent_id: str, title: str, created_by_agent_id: str | None = None,
     task_class: str = "REQUIRED", task_id: str | None = None,
     group_id: str | None = None, relayed_from_task_id: str | None = None,
+    body: str | None = None, client_idempotency_key: str | None = None,
 ) -> dict:
+    """Create (dispatch) a task. Returns the task dict plus "stored".
+
+    #k0v13z (whitepaper v1.1 §7.3): this IS the async dispatch -- it
+    returns as soon as the task is accepted (status submitted) and never
+    waits for, or triggers, the assignee's work. With body, the task body
+    message (event_type task.body) is written in the same transaction as
+    the task. With client_idempotency_key, a retry within 7 days returns
+    the original task with stored=False instead of creating a second one.
+    """
     agent = db.get_agent(agent_id, tenant_id=tenant_id)
     if not agent:
         raise ValueError(f"agent {agent_id} not found")
@@ -146,18 +156,62 @@ def create_task(
     if task_id is None:
         task_id = str(uuid.uuid4())
     now = now_iso()
-    db.insert_task(
+    # T09: one trace per task; messages on the task default to it.
+    trace_id = str(uuid.uuid4())
+    body_envelope = None
+    if body:
+        from app.messaging import build_envelope
+
+        # Sender: the creating agent for an agent credential, else
+        # "console" (tenant/operator; same rule as task.created). Written
+        # by the Hub itself, so it does not go through the send-as
+        # whitelist of POST /tasks/{id}/messages (design §2.2). The
+        # message key is derived from the dispatch key, so a retried
+        # dispatch can never yield a second body.
+        body_envelope = build_envelope(
+            tenant_id=tenant_id,
+            sender_agent_id=created_by_agent_id or "console",
+            recipient_agent_id=agent_id,
+            task_id=task_id,
+            event_type="task.body",
+            payload={"text": body},
+            client_idempotency_key=(
+                f"dispatch:{client_idempotency_key}:body"
+                if client_idempotency_key else None
+            ),
+            trace_id=trace_id,
+        )
+    stored_task_id, stored = db.insert_task(
         task_id, tenant_id, agent_id, title, "submitted", now, now,
         created_by_agent_id=created_by_agent_id,
-        # T09: one trace per task; messages on the task default to it.
-        trace_id=str(uuid.uuid4()),
+        trace_id=trace_id,
         # T10: task class fixed at creation; never changed afterwards.
         task_class=task_class,
         group_id=group_id,
         # S1C11: relay chain; None for tasks not created by a relay.
         relayed_from_task_id=relayed_from_task_id,
+        dispatch_key=client_idempotency_key,
+        body_envelope=body_envelope,
     )
-    return get_task(task_id)
+    task = dict(get_task(stored_task_id))
+    # "stored" only appears for keyed dispatches, so responses of legacy
+    # (un-keyed) callers keep exactly their previous shape.
+    if client_idempotency_key:
+        task["stored"] = stored
+    return task
+
+
+def find_dispatched_task(tenant_id: str, client_idempotency_key: str):
+    """#k0v13z (design §2.4): the task an earlier dispatch with this key
+    created in this tenant (7-day window), or None. Cross-tenant keys are
+    never visible."""
+    task_id = db.get_dispatch_task_id(tenant_id, client_idempotency_key)
+    if task_id is None:
+        return None
+    task = get_task(task_id)
+    if not task or task["tenant_id"] != tenant_id:
+        return None
+    return task
 
 
 def get_task(task_id: str):
@@ -228,18 +282,17 @@ def transition(
     # issue 3 -- "console" when the caller has no agent credential) rides
     # into the same CAS write so the outbox row is written in the same
     # transaction as the status change (legacy issue 2), not a second one.
+    # #k0v13z (design §2.3): the failure reason is written by the SAME CAS
+    # UPDATE (not a second connection), so the task.status.changed push
+    # can carry it. S1C12 semantics unchanged: a move to "failed" records
+    # the reason; a retry (failed -> submitted) clears it and counts one
+    # performed retry -- both now inside set_task_status_atomic. The
+    # re-read below carries failure_reason and attempt_count.
     if not db.set_task_status_atomic(
         task_id, current, status, now_iso(), acting_agent_id=acting_agent_id or "console",
+        reason=reason if status == "failed" else None,
     ):
         raise TransitionConflict(
             f"task {task_id} changed concurrently (was {current}); re-read and retry"
         )
-    # S1C12: minimal retry primitive. Record the failure reason on a
-    # successful move to "failed"; on a successful retry (failed ->
-    # submitted) clear it and count one performed retry. The re-read
-    # below then carries failure_reason and attempt_count.
-    if status == "failed" and reason is not None:
-        db.set_task_failure_reason(task_id, reason)
-    if current == "failed" and status == "submitted":
-        db.clear_failure_reason_and_bump_attempts(task_id)
     return current, get_task(task_id)
