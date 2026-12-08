@@ -174,26 +174,42 @@ async def stream_response_body(tenant_id, since_seq, tasks):
       since_seq is older than the retention window, emit `resync` instead
       of partial replay and let the client fall back to a full REST
       refresh.
-    Either way, once replay (if any) is done, the generator registers a
-    live Subscriber and streams from its queue, interleaving periodic
-    heartbeats so a silent connection is provably still open.
+    The live Subscriber is registered BEFORE any replay row is yielded
+    (Codex P2, PR #49): yielding suspends this generator, and an event
+    the forwarder processes during replay used to be lost -- absent from
+    the finished replay and never queued, because no subscriber existed
+    yet. Now it lands in the queue and is delivered after replay,
+    deduped by seq against the watermark below. Live events at or below
+    the watermark were already delivered by replay (or are covered by
+    the resync frame's full refresh) and are skipped, never doubled.
+    Either way, once replay (if any) is done, the generator streams
+    from its queue, interleaving periodic heartbeats so a silent
+    connection is provably still open.
     """
-    if since_seq is not None:
-        rows = replay_rows(tenant_id, since_seq, tasks)
-        overflowed = len(rows) > REPLAY_LIMIT
-        if overflowed or db.hub_event_seq_is_outside_retention(tenant_id, since_seq):
-            latest = db.get_max_hub_event_seq(tenant_id=tenant_id)
-            yield sse_frame(
-                "resync", {"reason": "replay_overflow", "latest_seq": latest}
-            )
-        else:
-            for row in rows:
-                envelope = json.loads(row["envelope_json"])
-                yield sse_frame(row["event_type"], envelope, event_id=row["seq"])
-
+    # Register first (see docstring): the queue must exist before the
+    # first replay yield suspends this generator.
     sub = Subscriber(tenant_id, tasks)
     registry.add(sub)
+    # Watermark for live-queue dedup: seqs at or below it are already
+    # covered (replay rows, or the resync frame's full refresh).
+    watermark = since_seq or 0
     try:
+        if since_seq is not None:
+            rows = replay_rows(tenant_id, since_seq, tasks)
+            overflowed = len(rows) > REPLAY_LIMIT
+            if overflowed or db.hub_event_seq_is_outside_retention(tenant_id, since_seq):
+                latest = db.get_max_hub_event_seq(tenant_id=tenant_id)
+                watermark = latest or 0
+                yield sse_frame(
+                    "resync", {"reason": "replay_overflow", "latest_seq": latest}
+                )
+            else:
+                for row in rows:
+                    envelope = json.loads(row["envelope_json"])
+                    yield sse_frame(row["event_type"], envelope, event_id=row["seq"])
+                if rows:
+                    watermark = rows[-1]["seq"]
+
         while True:
             try:
                 seq, event_type, envelope = await asyncio.wait_for(
@@ -204,6 +220,8 @@ async def stream_response_body(tenant_id, since_seq, tasks):
                 continue
             if sub.disconnected:
                 break
+            if seq <= watermark:
+                continue
             yield sse_frame(event_type, envelope, event_id=seq)
     finally:
         registry.remove(sub)

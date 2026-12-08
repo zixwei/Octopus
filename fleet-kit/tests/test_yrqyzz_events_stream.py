@@ -471,3 +471,218 @@ def test_session_normal_end_writes_status_changed_in_report_transaction(client):
         for e in rows
     )
 
+
+
+# --- Codex P2 regressions (PR #49 review, 2026-12-07 12:47 ET) ---
+
+
+def test_codex_replay_race_event_during_replay_not_lost_nor_doubled(client):
+    # Codex P2-1: replay rows were yielded before the Subscriber was
+    # registered, so an event the forwarder processed mid-replay was lost
+    # (in neither replay nor the live queue). Now the subscriber registers
+    # first; an event published while replay is suspended lands in the
+    # queue and is delivered after replay. A row that is BOTH replayed
+    # and queued must appear exactly once (dedup by seq watermark).
+    import asyncio
+
+    from app import events as events_mod
+
+    _register_and_approve_worker(client)
+    task = client.post(
+        "/tasks", json={"agent_id": "worker", "title": "t"},
+        headers={"X-API-Key": TENANT_KEY},
+    ).json()
+    task_id = task["task_id"]
+
+    def _post_msg(text):
+        return client.post(
+            f"/tasks/{task_id}/messages",
+            json={
+                "sender_agent_id": "worker",
+                "recipient_agent_id": "worker",
+                "event_type": "note",
+                "payload": {"text": text},
+            },
+            headers={"X-API-Key": TENANT_KEY},
+        ).json()["message"]["message_id"]
+
+    msg_a = _post_msg("A")
+    msg_b = _post_msg("B")
+    rows = db.list_hub_events_after(0, tenant_id=TENANT)
+    env_b = next(
+        json.loads(r["envelope_json"])
+        for r in rows
+        if r["event_type"] == "task.message"
+        and json.loads(r["envelope_json"])["message_id"] == msg_b
+    )
+    seq_b = next(
+        r["seq"] for r in rows
+        if r["event_type"] == "task.message"
+        and json.loads(r["envelope_json"])["message_id"] == msg_b
+    )
+    # Replay cursor: after task.created (seq 1) -- replay returns A, B.
+    created_seq = next(
+        r["seq"] for r in rows if r["event_type"] == "task.created"
+    )
+
+    async def _drive():
+        gen = events_mod.stream_response_body(TENANT, created_seq, None)
+        try:
+            frame_a = await gen.__anext__()
+            # Forwarder publishes B while replay is suspended on frame A.
+            await events_mod._publish_to_subscribers(
+                TENANT, task_id, seq_b, "task.message", env_b
+            )
+            # A fabricated later event, also published mid-replay.
+            env_c = dict(env_b)
+            env_c["message_id"] = "msg-c-fabricated"
+            await events_mod._publish_to_subscribers(
+                TENANT, task_id, seq_b + 1, "task.message", env_c
+            )
+            frame_b = await asyncio.wait_for(gen.__anext__(), timeout=2)
+            frame_c = await asyncio.wait_for(gen.__anext__(), timeout=2)
+            return frame_a, frame_b, frame_c
+        finally:
+            await gen.aclose()
+
+    frame_a, frame_b, frame_c = asyncio.run(_drive())
+
+    def _data(frame):
+        for line in frame.decode("utf-8").splitlines():
+            if line.startswith("data: "):
+                return json.loads(line[len("data: "):])
+        raise AssertionError(f"no data line in {frame!r}")
+
+    assert _data(frame_a)["message_id"] == msg_a
+    assert _data(frame_b)["message_id"] == msg_b
+    assert _data(frame_c)["message_id"] == "msg-c-fabricated"
+    # B was both replayed and queued: exactly once across the stream.
+    assert [_data(f)["message_id"] for f in (frame_a, frame_b, frame_c)].count(
+        msg_b
+    ) == 1
+
+
+def test_codex_resync_when_tenant_has_no_retained_rows(client):
+    # Codex P2-2: with all of a tenant's events purged, MIN(seq) is NULL
+    # and the retention check returned False -- no replay, no resync, so
+    # a reconnecting client kept stale state. A nonzero cursor with no
+    # retained rows must resync; since=0 with no rows is empty replay.
+    assert db.hub_event_seq_is_outside_retention(TENANT, 5) is True
+    assert db.hub_event_seq_is_outside_retention(TENANT, 0) is False
+    with client.stream(
+        "GET", "/events/stream?since=5", headers={"X-API-Key": TENANT_KEY}
+    ) as resp:
+        assert resp.status_code == 200
+        first_frame = ""
+        for line in resp.iter_lines():
+            first_frame += line + "\n"
+            if line == "":
+                break
+    assert "event: resync" in first_frame
+
+
+def test_codex_approval_target_scoped_to_approval_tenant(client):
+    # Codex P2-3: approval-target resolution used unscoped get_task(), so
+    # a target matching another tenant's task ID leaked that ID into this
+    # tenant's stream. Cross-tenant targets must fall back to approval_id;
+    # own-tenant targets still resolve.
+    from app.storage import now_iso
+
+    db.insert_task(
+        "foreign-task", "other-tenant", "someone", "x", "submitted",
+        now_iso(), now_iso(),
+    )
+    _register_and_approve_worker(client)
+    own = client.post(
+        "/tasks", json={"agent_id": "worker", "title": "t"},
+        headers={"X-API-Key": TENANT_KEY},
+    ).json()
+    foreign = client.post(
+        "/approvals",
+        json={"operation": "op", "target": "foreign-task"},
+        headers={"X-API-Key": TENANT_KEY},
+    ).json()
+    own_approval = client.post(
+        "/approvals",
+        json={"operation": "op", "target": own["task_id"]},
+        headers={"X-API-Key": TENANT_KEY},
+    ).json()
+    client.post(
+        f"/approvals/{foreign['approval_id']}/approve",
+        json={"reason": "ok"}, headers={"X-API-Key": TENANT_KEY},
+    )
+    client.post(
+        f"/approvals/{own_approval['approval_id']}/approve",
+        json={"reason": "ok"}, headers={"X-API-Key": TENANT_KEY},
+    )
+    rows = [
+        json.loads(r["envelope_json"])
+        for r in db.list_hub_events_after(0, tenant_id=TENANT)
+    ]
+    requested = {e["payload"]["approval_id"]: e for e in rows if e["event_type"] == "approval.requested"}
+    decided = {e["payload"]["approval_id"]: e for e in rows if e["event_type"] == "approval.decided"}
+    assert requested[foreign["approval_id"]]["task_id"] == foreign["approval_id"]
+    assert decided[foreign["approval_id"]]["task_id"] == foreign["approval_id"]
+    assert requested[own_approval["approval_id"]]["task_id"] == own["task_id"]
+    assert decided[own_approval["approval_id"]]["task_id"] == own["task_id"]
+
+
+def test_codex_session_events_carry_acting_agent(client):
+    # Codex P2-4: session/started and failed/cancelled session/ended called
+    # transition() without acting_agent_id, so the task.status.changed
+    # sender was "console" although an authenticated agent acted.
+    _register_and_approve_worker(client)
+    task = client.post(
+        "/tasks", json={"agent_id": "worker", "title": "t"},
+        headers={"X-API-Key": TENANT_KEY},
+    ).json()
+    r = client.post(
+        f"/tasks/{task['task_id']}/session/started",
+        headers={"X-API-Key": AGENT_KEY},
+    )
+    assert r.status_code == 200, r.text
+    r = client.post(
+        f"/tasks/{task['task_id']}/session/ended",
+        json={"outcome": "failed"},
+        headers={"X-API-Key": AGENT_KEY},
+    )
+    assert r.status_code == 200, r.text
+    rows = [
+        json.loads(row["envelope_json"])
+        for row in db.list_hub_events_after(0, tenant_id=TENANT)
+        if row["event_type"] == "task.status.changed"
+    ]
+    assert len(rows) == 2
+    assert all(e["sender_agent_id"] == "worker" for e in rows)
+    assert {e["payload"]["to"] for e in rows} == {"working", "failed"}
+    # Normal end keeps the task's own agent as sender (D6 path).
+    task2 = client.post(
+        "/tasks", json={"agent_id": "worker", "title": "t2"},
+        headers={"X-API-Key": TENANT_KEY},
+    ).json()
+    client.post(
+        f"/tasks/{task2['task_id']}/session/started",
+        headers={"X-API-Key": AGENT_KEY},
+    )
+    client.post(
+        f"/tasks/{task2['task_id']}/session/ended",
+        json={"outcome": "normal"},
+        headers={"X-API-Key": AGENT_KEY},
+    )
+    rows2 = [
+        json.loads(row["envelope_json"])
+        for row in db.list_hub_events_after(0, tenant_id=TENANT)
+        if row["event_type"] == "task.status.changed"
+        and row["task_id"] == task2["task_id"]
+    ]
+    assert len(rows2) == 2
+    assert all(e["sender_agent_id"] == "worker" for e in rows2)
+
+
+def test_codex_events_catchup_limit_must_be_positive(client):
+    # Codex P2-5: limit=-2 passed validation (only le=500) and sent
+    # LIMIT -1 to SQLite (no row limit); rows[:-2] then returned nearly
+    # all matching events instead of respecting the 500-event cap.
+    assert client.get("/events?limit=-2", headers={"X-API-Key": TENANT_KEY}).status_code == 422
+    assert client.get("/events?limit=0", headers={"X-API-Key": TENANT_KEY}).status_code == 422
+    assert client.get("/events?limit=1", headers={"X-API-Key": TENANT_KEY}).status_code == 200

@@ -936,7 +936,7 @@ async def events_stream(
 def events_catchup(
     since: int | None = Query(default=None),
     tasks: str | None = Query(default=None),
-    limit: int = Query(default=100, le=500),
+    limit: int = Query(default=100, ge=1, le=500),
     auth=Depends(require_api_key),
 ):
     """REST catch-up / degraded-polling companion to GET /events/stream
@@ -1010,7 +1010,9 @@ def session_started(task_id: str, auth=Depends(require_api_key)):
     task = _get_task_for_tenant(task_id, auth["tenant_id"])
     _session_auth(task, auth, "working")
     try:
-        from_status, task = orchestration.session_started(task_id)
+        from_status, task = orchestration.session_started(
+            task_id, acting_agent_id=auth.get("agent_id")
+        )
     except orchestration.SessionEventRejected as e:
         _audit_derived(auth, task_id, e.current, task, "started", rejected=True)
         raise HTTPException(status_code=409, detail=str(e))
@@ -1037,7 +1039,9 @@ def session_ended(task_id: str, body: SessionEndedIn, auth=Depends(require_api_k
     target = orchestration.SESSION_OUTCOMES[body.outcome]
     _session_auth(task, auth, target)
     try:
-        from_status, task = orchestration.session_ended(task_id, body.outcome)
+        from_status, task = orchestration.session_ended(
+            task_id, body.outcome, acting_agent_id=auth.get("agent_id")
+        )
     except orchestration.SessionEventRejected as e:
         _audit_derived(auth, task_id, e.current, task, body.outcome, rejected=True)
         raise HTTPException(status_code=409, detail=str(e))

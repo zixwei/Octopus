@@ -465,10 +465,17 @@ def insert_approval(approval_id, tenant_id, operation, target, requested_by, rea
         # #yrqyzz: approval.requested, same transaction (legacy issue 2).
         # task_id per legacy issue 7: `target` when it resolves to a real
         # task in this tenant, else approval_id itself (never blank).
+        # The lookup is tenant-scoped on this same connection (Codex P2,
+        # PR #49): an unscoped get_task() would resolve another tenant's
+        # task ID and leak its existence into this tenant's stream.
         # recipient is "console" (tenant-level event, no assignee agent).
         from app.messaging import build_envelope
 
-        resolved_task_id = target if get_task(target) else approval_id
+        target_row = conn.execute(
+            "SELECT 1 FROM tasks WHERE task_id = ? AND tenant_id = ?",
+            (target, tenant_id),
+        ).fetchone()
+        resolved_task_id = target if target_row else approval_id
         approval_envelope = build_envelope(
             tenant_id=tenant_id,
             sender_agent_id=requested_by,
@@ -542,8 +549,15 @@ def set_approval_decision(approval_id, status, decided_by, decided_at, reason, t
             from app.messaging import build_envelope
 
             decided_tenant_id = tenant_id or row["tenant_id"]
+            # Tenant-scoped target resolution on this same connection
+            # (Codex P2, PR #49 -- see insert_approval): an unscoped
+            # get_task() would resolve another tenant's task ID.
+            decided_target_row = conn.execute(
+                "SELECT 1 FROM tasks WHERE task_id = ? AND tenant_id = ?",
+                (row["target"], decided_tenant_id),
+            ).fetchone()
             resolved_task_id = (
-                row["target"] if get_task(row["target"]) else approval_id
+                row["target"] if decided_target_row else approval_id
             )
             decided_envelope = build_envelope(
                 tenant_id=decided_tenant_id,
@@ -938,7 +952,14 @@ def hub_event_seq_is_outside_retention(tenant_id, since_seq) -> bool:
             "SELECT MIN(seq) AS m FROM hub_events WHERE tenant_id = ?", (tenant_id,)
         ).fetchone()
         oldest = row["m"]
-        return oldest is not None and since_seq < oldest - 1 and since_seq != 0
+        if oldest is None:
+            # No retained rows for this tenant at all (Codex P2, PR #49):
+            # any nonzero cursor points at history that no longer exists
+            # (purged by the 7-day sweep), so the client must resync.
+            # since_seq == 0 means "from the beginning" with nothing ever
+            # retained -- empty replay is correct, no resync needed.
+            return since_seq != 0
+        return since_seq < oldest - 1 and since_seq != 0
 
 
 def purge_hub_events_older_than(days: int = 7) -> int:

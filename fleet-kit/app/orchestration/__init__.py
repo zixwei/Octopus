@@ -58,7 +58,7 @@ SESSION_OUTCOMES = {"normal": "completed", "failed": "failed", "cancelled": "can
 TERMINAL_STATUSES = {"completed", "failed", "cancelled"}
 
 
-def session_started(task_id: str) -> tuple[str | None, dict]:
+def session_started(task_id: str, acting_agent_id: str | None = None) -> tuple[str | None, dict]:
     """Derive working from a session starting.
 
     submitted -> working via the same CAS path as a manual transition.
@@ -66,6 +66,11 @@ def session_started(task_id: str) -> tuple[str | None, dict]:
     progress, so the call succeeds with no second transition and no
     audit entry. A terminal task rejects the late event (audited by the
     caller as task.status.derived.rejected).
+
+    acting_agent_id is the agent whose session started (Codex P2, PR #49):
+    without it the task.status.changed sender falls back to "console"
+    even though an authenticated agent performed the action. None keeps
+    the old "console" behaviour for tenant/operator callers.
 
     Returns (from_status, task): from_status is None when no transition
     happened (already working), so the caller audits only transitions
@@ -78,10 +83,10 @@ def session_started(task_id: str) -> tuple[str | None, dict]:
         return None, task
     if task["status"] in TERMINAL_STATUSES:
         raise SessionEventRejected(task_id, task["status"], "started")
-    return transition(task_id, "working")
+    return transition(task_id, "working", acting_agent_id=acting_agent_id)
 
 
-def session_ended(task_id: str, outcome: str) -> tuple[str, dict]:
+def session_ended(task_id: str, outcome: str, acting_agent_id: str | None = None) -> tuple[str, dict]:
     """Derive the terminal status from a session ending.
 
     outcome normal -> completed (the task agent's latest message, if any,
@@ -91,6 +96,12 @@ def session_ended(task_id: str, outcome: str) -> tuple[str, dict]:
     outcome; a submitted task never started (400), and a terminal task
     rejects the late event (audited by the caller as
     task.status.derived.rejected).
+
+    acting_agent_id is the agent whose session ended (Codex P2, PR #49):
+    the failed/cancelled path threads it into transition() so the
+    task.status.changed sender is the acting agent, not "console". The
+    normal path is unaffected -- complete_task_with_report already
+    records the task's own agent as sender (D6).
 
     Returns (from_status, task): from_status is the state the CAS actually
     moved from, so the caller audits the real transition (#y8q360 rework,
@@ -119,7 +130,7 @@ def session_ended(task_id: str, outcome: str) -> tuple[str, dict]:
                 f"task {task_id} changed concurrently (was {task['status']}); re-read and retry"
             )
         return task["status"], get_task(task_id)
-    return transition(task_id, target)
+    return transition(task_id, target, acting_agent_id=acting_agent_id)
 
 
 def create_task(
