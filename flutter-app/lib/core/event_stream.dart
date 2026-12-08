@@ -170,7 +170,8 @@ class EventStream {
   List<String>? _tasks;
   bool _disposed = false;
   int _generation = 0;
-  StreamSubscription<List<int>>? _subscription;
+  // 当前流的订阅: 字节流经 utf8 解码后是 String 流。
+  StreamSubscription<String>? _subscription;
 
   /// 当前流的结束信号: dispose 时主动完成, 避免 _runLoop 悬在
   /// await done.future 上 (取消订阅不会触发 onDone)。
