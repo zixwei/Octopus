@@ -6,7 +6,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/api_client.dart';
+import '../core/auth_store.dart';
+import '../core/config.dart';
 import '../core/errors.dart';
+import '../core/event_stream.dart';
 import '../core/models.dart';
 import '../theme/app_theme.dart';
 
@@ -27,9 +30,18 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
   String? _messagesError;
   List<ArtifactMeta> _artifacts = [];
   String? _artifactsError;
-  Timer? _pollTimer;
   final _messageController = TextEditingController();
   bool _sending = false;
+
+  // 实时推送: 收到本任务的事件即刷新; 2s 轮询只在 SSE 断开超过
+  // AppConfig.eventStreamFallbackAfter 未恢复时才启用 (回退)。
+  EventStream? _eventStream;
+  StreamSubscription<HubEvent>? _eventSubscription;
+  StreamSubscription<EventStreamStatus>? _statusSubscription;
+  Timer? _fallbackTimer;
+  Timer? _pollTimer;
+  Timer? _refreshDebounce;
+  bool _streamLive = false;
 
   @override
   void initState() {
@@ -37,18 +49,74 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
     _loadTaskDetail(showSpinner: true);
     _loadMessages();
     _loadArtifacts();
-    _pollTimer = Timer.periodic(const Duration(seconds: 2), (_) {
+    _startEventStream();
+  }
+
+  @override
+  void dispose() {
+    _refreshDebounce?.cancel();
+    _fallbackTimer?.cancel();
+    _pollTimer?.cancel();
+    unawaited(_eventSubscription?.cancel());
+    unawaited(_statusSubscription?.cancel());
+    unawaited(_eventStream?.dispose());
+    _messageController.dispose();
+    super.dispose();
+  }
+
+  void _startEventStream() {
+    final EventStream stream = EventStream(
+      authStore: ref.read(authStoreProvider),
+    );
+    _eventStream = stream;
+    _eventSubscription = stream.events.listen((HubEvent event) {
+      // 本连接已按 tasks=<本任务> 过滤, 任何事件 (含 resync) 都说明
+      // 本任务有新动态: 防抖后全量刷新一次, 不逐条拼增量。
+      _scheduleRefresh();
+    });
+    _statusSubscription = stream.status.listen((EventStreamStatus status) {
+      if (!mounted) return;
+      setState(() {
+        _streamLive = status == EventStreamStatus.connected;
+      });
+      if (status == EventStreamStatus.connected) {
+        _stopFallbackPolling();
+      } else if (status == EventStreamStatus.disconnected) {
+        _fallbackTimer?.cancel();
+        _fallbackTimer = Timer(AppConfig.eventStreamFallbackAfter, () {
+          if (!mounted) return;
+          if (_eventStream?.currentStatus == EventStreamStatus.connected) {
+            return;
+          }
+          _startFallbackPolling();
+        });
+      }
+    });
+    stream.connect(tasks: <String>[widget.taskId]);
+  }
+
+  void _scheduleRefresh() {
+    _refreshDebounce?.cancel();
+    _refreshDebounce = Timer(const Duration(milliseconds: 300), () {
+      if (!mounted) return;
       _loadTaskDetail(showSpinner: false);
       _loadMessages();
       _loadArtifacts();
     });
   }
 
-  @override
-  void dispose() {
+  void _startFallbackPolling() {
+    _pollTimer ??= Timer.periodic(AppConfig.taskDetailPollInterval, (_) {
+      _loadTaskDetail(showSpinner: false);
+      _loadMessages();
+      _loadArtifacts();
+    });
+  }
+
+  void _stopFallbackPolling() {
+    _fallbackTimer?.cancel();
     _pollTimer?.cancel();
-    _messageController.dispose();
-    super.dispose();
+    _pollTimer = null;
   }
 
   Future<void> _loadTaskDetail({required bool showSpinner}) async {
@@ -357,7 +425,21 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: Text(_task?.title ?? '任务详情')),
+      appBar: AppBar(
+        title: Text(_task?.title ?? '任务详情'),
+        // 连接模式指示: 实时 = 事件驱动, 轮询 = SSE 已断开超 30s 的回退。
+        actions: <Widget>[
+          Padding(
+            padding: const EdgeInsets.only(right: AppSpacing.md),
+            child: Center(
+              child: Text(
+                _streamLive ? '实时' : '轮询',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ),
+          ),
+        ],
+      ),
       body: _loadingTask
           ? const Center(child: CircularProgressIndicator())
           : _taskError != null && _task == null
