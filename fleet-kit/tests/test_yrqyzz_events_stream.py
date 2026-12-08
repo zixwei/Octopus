@@ -516,13 +516,13 @@ def test_codex_replay_race_event_during_replay_not_lost_nor_doubled(client):
         and json.loads(r["envelope_json"])["message_id"] == msg_b
     )
     seq_b = next(
-        r["seq"] for r in rows
+        r["tenant_seq"] for r in rows
         if r["event_type"] == "task.message"
         and json.loads(r["envelope_json"])["message_id"] == msg_b
     )
     # Replay cursor: after task.created (seq 1) -- replay returns A, B.
     created_seq = next(
-        r["seq"] for r in rows if r["event_type"] == "task.created"
+        r["tenant_seq"] for r in rows if r["event_type"] == "task.created"
     )
 
     async def _drive():
@@ -686,3 +686,164 @@ def test_codex_events_catchup_limit_must_be_positive(client):
     assert client.get("/events?limit=-2", headers={"X-API-Key": TENANT_KEY}).status_code == 422
     assert client.get("/events?limit=0", headers={"X-API-Key": TENANT_KEY}).status_code == 422
     assert client.get("/events?limit=1", headers={"X-API-Key": TENANT_KEY}).status_code == 200
+
+
+# --- Codex P2 regressions, round 2 (PR #49 re-review, 2026-12-07 20:56 ET) ---
+
+
+def test_codex2_catchup_signals_expired_cursor(client):
+    # Codex P2-1 (round 2): GET /events with a cursor older than the
+    # 7-day retention window returned only the retained rows with no
+    # signal, so a client could treat a partial page as a complete
+    # catch-up and keep stale state. It must flag resync, like the
+    # stream endpoint does.
+    _register_and_approve_worker(client)
+    task = client.post(
+        "/tasks", json={"agent_id": "worker", "title": "t"},
+        headers={"X-API-Key": TENANT_KEY},
+    ).json()
+    for text in ("m1", "m2", "m3"):
+        client.post(
+            f"/tasks/{task['task_id']}/messages",
+            json={
+                "sender_agent_id": "worker",
+                "recipient_agent_id": "worker",
+                "event_type": "note",
+                "payload": {"text": text},
+            },
+            headers={"X-API-Key": TENANT_KEY},
+        )
+    # Purge the oldest retained rows (task.created + m1) by hand.
+    with db.connect() as conn:
+        conn.execute(
+            "DELETE FROM hub_events WHERE tenant_id = ? AND tenant_seq <= 2",
+            (TENANT,),
+        )
+        conn.commit()
+    r = client.get("/events?since=1", headers={"X-API-Key": TENANT_KEY})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["resync"] is True
+    assert [e["seq"] for e in body["events"]] == [3, 4, 5]
+    # since=0 is "from the beginning", not an expired cursor.
+    assert client.get("/events?since=0", headers={"X-API-Key": TENANT_KEY}).json()["resync"] is False
+    # No retained rows at all + nonzero cursor: also resync.
+    db.purge_hub_events_older_than(0)
+    body = client.get("/events?since=5", headers={"X-API-Key": TENANT_KEY}).json()
+    assert body["resync"] is True
+    assert body["events"] == []
+
+
+def test_codex2_catchup_preserves_outbox_type(client):
+    # Codex P2-2 (round 2): catch-up returned bare envelopes, whose
+    # event_type is the inner message type ("note"), so REST consumers
+    # could not dispatch an event as "task.message" the way SSE
+    # consumers can from the `event:` line. Each item now carries the
+    # outbox type (and its tenant_seq) alongside the envelope.
+    _register_and_approve_worker(client)
+    task = client.post(
+        "/tasks", json={"agent_id": "worker", "title": "t"},
+        headers={"X-API-Key": TENANT_KEY},
+    ).json()
+    client.post(
+        f"/tasks/{task['task_id']}/messages",
+        json={
+            "sender_agent_id": "worker",
+            "recipient_agent_id": "worker",
+            "event_type": "note",
+            "payload": {"text": "hi"},
+        },
+        headers={"X-API-Key": TENANT_KEY},
+    )
+    items = client.get("/events", headers={"X-API-Key": TENANT_KEY}).json()["events"]
+    assert [(i["event_type"], i["seq"]) for i in items] == [
+        ("agent.status.changed", 1),
+        ("task.created", 2),
+        ("task.message", 3),
+    ]
+    assert items[2]["envelope"]["event_type"] == "note"
+
+
+def test_codex2_tenant_cursors_are_dense_per_tenant(client):
+    # Codex P2-3 (round 2): seq was a database-global AUTOINCREMENT
+    # exposed as the SSE `id:`, so a tenant could read gaps between its
+    # own event IDs and infer other tenants' event volume and timing.
+    # The client-facing cursor is now tenant_seq, dense per tenant.
+    from app.storage import now_iso
+
+    _register_and_approve_worker(client)
+    task = client.post(
+        "/tasks", json={"agent_id": "worker", "title": "t"},
+        headers={"X-API-Key": TENANT_KEY},
+    ).json()
+    client.post(
+        f"/tasks/{task['task_id']}/messages",
+        json={
+            "sender_agent_id": "worker",
+            "recipient_agent_id": "worker",
+            "event_type": "note",
+            "payload": {"text": "first"},
+        },
+        headers={"X-API-Key": TENANT_KEY},
+    )
+    # An event in another tenant lands between this tenant's events in
+    # global seq order, but must not move this tenant's cursor.
+    db.insert_task(
+        "foreign-task", "other-tenant", "someone", "x", "submitted",
+        now_iso(), now_iso(),
+    )
+    client.post(
+        f"/tasks/{task['task_id']}/messages",
+        json={
+            "sender_agent_id": "worker",
+            "recipient_agent_id": "worker",
+            "event_type": "note",
+            "payload": {"text": "second"},
+        },
+        headers={"X-API-Key": TENANT_KEY},
+    )
+    body = client.get("/events", headers={"X-API-Key": TENANT_KEY}).json()
+    assert [e["seq"] for e in body["events"]] == [1, 2, 3, 4]
+    assert body["latest_seq"] == 4
+    assert all(e["envelope"]["tenant_id"] == TENANT for e in body["events"])
+    # SSE ids are the same dense per-tenant cursors.
+    with client.stream(
+        "GET", "/events/stream?since=0", headers={"X-API-Key": TENANT_KEY}
+    ) as resp:
+        assert resp.status_code == 200
+        ids = []
+        for line in resp.iter_lines():
+            if line.startswith("id: "):
+                ids.append(int(line[len("id: "):]))
+            if len(ids) == 4:
+                break
+    assert ids == [1, 2, 3, 4]
+
+
+def test_codex2_forwarder_survives_transient_storage_error(client, monkeypatch):
+    # Codex P2-4 (round 2): a transient SQLite error (e.g. a lock
+    # outlasting connect()'s timeout) exited forwarder_loop and nothing
+    # restarted it, leaving live streams heartbeating but event-starved
+    # until the Hub restarted. The loop must log, back off, and retry
+    # from the same cursor (re-delivery is within at-least-once).
+    import asyncio
+    import sqlite3
+
+    from app import events as events_mod
+
+    calls = {"n": 0}
+    real_list = db.list_hub_events_after
+
+    def _flaky(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise sqlite3.OperationalError("database is locked")
+        return []
+
+    monkeypatch.setattr(db, "list_hub_events_after", _flaky)
+    with pytest.raises(asyncio.TimeoutError):
+        asyncio.run(
+            asyncio.wait_for(events_mod.forwarder_loop(), timeout=2.5)
+        )
+    assert calls["n"] >= 2
+    monkeypatch.setattr(db, "list_hub_events_after", real_list)

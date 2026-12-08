@@ -942,7 +942,18 @@ def events_catchup(
     """REST catch-up / degraded-polling companion to GET /events/stream
     (design §1.2). Same tenant-only + explicit-agent-401 rule (legacy
     issue 1), same tasks-filter validation (legacy issue 4), same outbox
-    table and cursor semantics -- no second source of truth."""
+    table and cursor semantics -- no second source of truth.
+
+    Each item carries the row's OUTBOX event_type and tenant_seq
+    alongside its envelope (Codex P2, PR #49): the envelope's own
+    event_type is the inner message type ("note", "reply", ...), so a
+    REST consumer that only saw envelopes could not dispatch an event
+    consistently as "task.message" the way SSE consumers can from the
+    `event:` line. `resync` (Codex P2, PR #49) mirrors the stream's
+    resync signal: when the cursor is older than the 7-day retention
+    window, the returned rows are only the retained remainder, so the
+    client must do a full refresh instead of treating the page as a
+    complete catch-up."""
     if auth.get("agent_id") is not None:
         raise HTTPException(status_code=401, detail="tenant credential required")
     tenant_id = auth["tenant_id"]
@@ -957,9 +968,22 @@ def events_catchup(
     )
     has_more = len(rows) > limit
     rows = rows[:limit]
-    out_events = [json.loads(r["envelope_json"]) for r in rows]
-    latest_seq = rows[-1]["seq"] if rows else (since or 0)
-    return {"events": out_events, "latest_seq": latest_seq, "has_more": has_more}
+    out_events = [
+        {
+            "event_type": r["event_type"],
+            "seq": r["tenant_seq"],
+            "envelope": json.loads(r["envelope_json"]),
+        }
+        for r in rows
+    ]
+    latest_seq = rows[-1]["tenant_seq"] if rows else (since or 0)
+    resync = db.hub_event_seq_is_outside_retention(tenant_id, since or 0)
+    return {
+        "events": out_events,
+        "latest_seq": latest_seq,
+        "has_more": has_more,
+        "resync": resync,
+    }
 
 
 class SessionEndedIn(BaseModel):

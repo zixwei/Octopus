@@ -237,9 +237,10 @@ CREATE TABLE IF NOT EXISTS hub_events (
     task_id TEXT NOT NULL,
     event_type TEXT NOT NULL,
     envelope_json TEXT NOT NULL,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    tenant_seq INTEGER NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_hub_events_tenant_seq ON hub_events (tenant_id, seq);
+CREATE INDEX IF NOT EXISTS idx_hub_events_tenant_seq ON hub_events (tenant_id, tenant_seq);
 """
 
 
@@ -872,17 +873,30 @@ def insert_hub_event(conn, *, tenant_id, task_id, event_type, envelope) -> int:
     (does not call connect() or commit() itself) -- the caller's own
     `with connect() as conn:` block owns the commit, so this row lands in
     the exact same SQLite transaction as the business write that caused
-    it (design §1.4; legacy issue 2). Returns the new seq (cur.lastrowid).
+    it (design §1.4; legacy issue 2). Returns the new tenant_seq.
 
     idempotency_key reuses envelope["idempotency_key"] as the outbox
     dedup key too: the same UNIQUE constraint that keeps `messages` from
     double-inserting on a retried delivery keeps hub_events from
     double-inserting an event for the same underlying message/transition.
+
+    `tenant_seq` is the CLIENT-FACING cursor (Codex P2, PR #49): a
+    per-tenant dense sequence, computed here in the same transaction as
+    MAX(tenant_seq)+1 for this tenant. The global `seq` AUTOINCREMENT
+    stays as the internal row order (the forwarder tails it), but it is
+    never exposed to clients: a tenant reading gaps between its own
+    event IDs could otherwise infer the volume and timing of other
+    tenants' events. Returns the new tenant_seq.
     """
+    tenant_seq = conn.execute(
+        "SELECT COALESCE(MAX(tenant_seq), 0) + 1 AS n FROM hub_events "
+        "WHERE tenant_id = ?",
+        (tenant_id,),
+    ).fetchone()["n"]
     cur = conn.execute(
         "INSERT INTO hub_events "
-        "(idempotency_key, tenant_id, task_id, event_type, envelope_json, created_at) "
-        "VALUES (?, ?, ?, ?, ?, ?)",
+        "(idempotency_key, tenant_id, task_id, event_type, envelope_json, created_at, tenant_seq) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
         (
             envelope["idempotency_key"],
             tenant_id,
@@ -890,9 +904,10 @@ def insert_hub_event(conn, *, tenant_id, task_id, event_type, envelope) -> int:
             event_type,
             json.dumps(envelope),
             envelope.get("created_at") or now_iso(),
+            tenant_seq,
         ),
     )
-    return cur.lastrowid
+    return tenant_seq
 
 
 def insert_hub_event_standalone(*, tenant_id, task_id, event_type, envelope) -> int:
@@ -912,23 +927,35 @@ def insert_hub_event_standalone(*, tenant_id, task_id, event_type, envelope) -> 
 
 
 def get_max_hub_event_seq(tenant_id=None) -> int:
+    """Latest client-facing cursor for a tenant (MAX tenant_seq), or the
+    latest INTERNAL row order (MAX seq) when tenant_id is None -- the
+    forwarder's tail cursor, never exposed to clients (Codex P2, PR #49:
+    global seq gaps would leak other tenants' activity)."""
     with connect() as conn:
         if tenant_id is None:
             row = conn.execute("SELECT COALESCE(MAX(seq), 0) AS m FROM hub_events").fetchone()
         else:
             row = conn.execute(
-                "SELECT COALESCE(MAX(seq), 0) AS m FROM hub_events WHERE tenant_id = ?",
+                "SELECT COALESCE(MAX(tenant_seq), 0) AS m FROM hub_events WHERE tenant_id = ?",
                 (tenant_id,),
             ).fetchone()
         return row["m"]
 
 
 def list_hub_events_after(since_seq, *, tenant_id=None, tasks=None, limit=500):
-    """Rows with seq > since_seq, oldest first. `tasks`, when given,
+    """Rows with cursor > since_seq, oldest first. `tasks`, when given,
     filters to those task ids -- applied identically for replay and for
     live fan-out (legacy issue 5: no path may replay what live forwarding
-    would withhold)."""
-    sql = "SELECT * FROM hub_events WHERE seq > ?"
+    would withhold).
+
+    Two cursor domains (Codex P2, PR #49): with a tenant, `since_seq`
+    is the tenant-scoped tenant_seq and rows come back in tenant_seq
+    order -- the only cursor clients ever see, dense per tenant so no
+    cross-tenant activity leaks through gaps. With tenant_id None (the
+    forwarder tailing the whole table), `since_seq` is the internal
+    global seq and rows come back in seq order."""
+    cursor_col = "tenant_seq" if tenant_id is not None else "seq"
+    sql = f"SELECT * FROM hub_events WHERE {cursor_col} > ?"
     params = [since_seq]
     if tenant_id is not None:
         sql += " AND tenant_id = ?"
@@ -937,7 +964,7 @@ def list_hub_events_after(since_seq, *, tenant_id=None, tasks=None, limit=500):
         placeholders = ",".join("?" for _ in tasks)
         sql += f" AND task_id IN ({placeholders})"
         params.extend(tasks)
-    sql += " ORDER BY seq LIMIT ?"
+    sql += f" ORDER BY {cursor_col} LIMIT ?"
     params.append(limit)
     with connect() as conn:
         return conn.execute(sql, params).fetchall()
@@ -949,7 +976,7 @@ def hub_event_seq_is_outside_retention(tenant_id, since_seq) -> bool:
     other resync trigger besides the 500-row cap (design §2.5 step 4)."""
     with connect() as conn:
         row = conn.execute(
-            "SELECT MIN(seq) AS m FROM hub_events WHERE tenant_id = ?", (tenant_id,)
+            "SELECT MIN(tenant_seq) AS m FROM hub_events WHERE tenant_id = ?", (tenant_id,)
         ).fetchone()
         oldest = row["m"]
         if oldest is None:

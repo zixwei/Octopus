@@ -22,8 +22,11 @@ reads it (for replay) and tails it (for live fan-out).
 """
 import asyncio
 import json
+import logging
 
 from app import storage as db
+
+logger = logging.getLogger(__name__)
 
 HEARTBEAT_INTERVAL_SECONDS = 25
 FORWARDER_POLL_INTERVAL_SECONDS = 0.1
@@ -136,21 +139,39 @@ async def forwarder_loop():
     """Background task (started from app/main.py's startup hook): tails
     hub_events by seq and fans new rows out to live subscribers. Single
     uvicorn worker (design §2.6), so this in-process loop is the whole
-    forwarder -- no cross-process bus needed yet."""
+    forwarder -- no cross-process bus needed yet.
+
+    The tail cursor is the INTERNAL global seq (never exposed); what
+    subscribers receive is each row's tenant_seq, the client-facing
+    cursor (Codex P2, PR #49: global seq gaps would leak other tenants'
+    activity through a tenant's own event IDs).
+
+    Transient storage errors must not kill the loop (Codex P2, PR #49):
+    a SQLite lock outlasting connect()'s timeout used to exit this task
+    with nothing restarting it, leaving live streams heartbeating but
+    event-starved until the Hub restarted. Each poll iteration is
+    guarded: log, back off briefly, and retry from the same cursor.
+    Re-delivery on retry is within the at-least-once contract
+    (whitepaper §6.3); receivers dedup by idempotency_key. Only
+    cancellation (shutdown) exits the loop."""
     last_seen_seq = db.get_max_hub_event_seq()
     while True:
-        rows = db.list_hub_events_after(last_seen_seq, limit=REPLAY_LIMIT)
-        if not rows:
+        try:
+            rows = db.list_hub_events_after(last_seen_seq, limit=REPLAY_LIMIT)
+            if not rows:
+                await asyncio.sleep(FORWARDER_IDLE_BACKOFF_SECONDS)
+                continue
+            for row in rows:
+                envelope = json.loads(row["envelope_json"])
+                await _publish_to_subscribers(
+                    row["tenant_id"], row["task_id"], row["tenant_seq"],
+                    row["event_type"], envelope,
+                )
+                last_seen_seq = row["seq"]
+            await asyncio.sleep(FORWARDER_POLL_INTERVAL_SECONDS)
+        except Exception as exc:  # noqa: BLE001 -- transient failure; keep the forwarder alive
+            logger.warning("forwarder poll failed (%s); retrying", exc)
             await asyncio.sleep(FORWARDER_IDLE_BACKOFF_SECONDS)
-            continue
-        for row in rows:
-            envelope = json.loads(row["envelope_json"])
-            await _publish_to_subscribers(
-                row["tenant_id"], row["task_id"], row["seq"],
-                row["event_type"], envelope,
-            )
-            last_seen_seq = row["seq"]
-        await asyncio.sleep(FORWARDER_POLL_INTERVAL_SECONDS)
 
 
 def replay_rows(tenant_id, since_seq, tasks):
@@ -206,9 +227,9 @@ async def stream_response_body(tenant_id, since_seq, tasks):
             else:
                 for row in rows:
                     envelope = json.loads(row["envelope_json"])
-                    yield sse_frame(row["event_type"], envelope, event_id=row["seq"])
+                    yield sse_frame(row["event_type"], envelope, event_id=row["tenant_seq"])
                 if rows:
-                    watermark = rows[-1]["seq"]
+                    watermark = rows[-1]["tenant_seq"]
 
         while True:
             try:
