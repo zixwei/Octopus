@@ -12,13 +12,14 @@ import { EventStream } from './events.js';
   let artifactsCache = [];
 
   // 实时推送: 按 tasks=<本任务> 订阅, 收到事件即刷新;
-  // 2s 轮询只在 SSE 断开超过阈值未恢复时才启用 (回退)。
+  // 30s 轮询只在 SSE 断开超过阈值未恢复时才启用 (回退, §4.9), UI 标"离线-轮询中"。
   let eventStream = null;
   let streamLive = false;
   let fallbackTimer = null;
   let fallbackPolling = false;
   let fallbackDue = false;
   const STREAM_FALLBACK_AFTER_MS = 30000;
+  const FALLBACK_POLL_INTERVAL_MS = 30000;
   const VIEWABLE_TYPES = ['text/plain', 'application/json', 'text/markdown', 'text/csv'];
 
   function el(id) {
@@ -209,6 +210,20 @@ import { EventStream } from './events.js';
         const time = escapeHtml(fmtTime(msg.created_at));
         const text = escapeHtml(getPayloadText(msg.payload));
         const receiptBadge = msg.receipt ? '<span class="receipt-badge">已回执</span>' : '';
+        // 会话渲染 (§4.4): 推理过程 / 结果等 text 以外的字段按 Hub 返回原样逐项列出,
+        // 不猜键名; 步骤数 / 时长 Hub 未定义, agent 消息显示"未知"。
+        const p = msg.payload;
+        const extras = p && typeof p === 'object' && 'text' in p
+          ? Object.entries(p).filter(([k]) => k !== 'text')
+          : [];
+        const extrasHtml = extras
+          .map(([k, v]) => '<div class="message-extra">' + escapeHtml(k) + ': '
+            + escapeHtml(typeof v === 'string' ? v : JSON.stringify(v)) + '</div>')
+          .join('');
+        const fromUser = msg.sender_agent_id === 'console';
+        const unknownHtml = !fromUser && !extras.length
+          ? '<div class="message-extra">步骤数 · 时长: 未知</div>'
+          : '';
         return (
           '<div class="message-item">' +
           '<div class="message-meta">' +
@@ -218,10 +233,36 @@ import { EventStream } from './events.js';
           receiptBadge +
           '</div>' +
           '<div class="message-body">' + text + '</div>' +
+          extrasHtml +
+          unknownHtml +
           '</div>'
         );
       })
       .join('');
+  }
+
+  // 派发记录: 本任务 agent 派出去的任务 (GET /tasks 按 created_by_agent_id), 以 Hub 返回为准。
+  async function refreshDispatch() {
+    const container = el('dispatchList');
+    if (!container || !currentTask) return;
+    try {
+      const list = unwrapList(await client.listTasks())
+        .filter((t) => t.created_by_agent_id && t.created_by_agent_id === currentTask.agent_id);
+      list.sort((a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0));
+      container.innerHTML = list.length
+        ? list.map((t) => '<div class="message-item"><div class="message-body">'
+            + escapeHtml('派发 ' + (t.agent_id || '-') + ' · ' + (t.title || '') + ' #'
+              + (t.task_id || t.id || '') + ' · ' + (t.status || '未知'))
+            + '</div></div>').join('')
+        : '<div class="empty-state">暂无派发记录</div>';
+    } catch (e) {
+      container.innerHTML = '<div class="empty-state">派发记录加载失败</div>';
+    }
+  }
+
+  function setPollBadge(on) {
+    const badge = el('pollBadge');
+    if (badge) badge.style.display = on ? 'inline-block' : 'none';
   }
 
   async function renderArtifacts(list) {
@@ -323,17 +364,19 @@ import { EventStream } from './events.js';
     if (isInitial) {
       await refreshArtifacts();
     }
+    await refreshDispatch();
     setStale(!(taskOk && msgOk));
   }
 
   function startPolling() {
-    // 改为事件驱动后, 定时轮询仅作回退: 只有 SSE 断开超阈值时才跑 2s 轮询。
+    // 改为事件驱动后, 定时轮询仅作回退: 只有 SSE 断开超阈值时才跑 30s 轮询。
     stopPolling();
     if (!fallbackDue) return;
     fallbackPolling = true;
+    setPollBadge(true);
     pollTimer = setInterval(() => {
       refreshAll(false);
-    }, 2000);
+    }, FALLBACK_POLL_INTERVAL_MS);
   }
 
   function stopPolling() {
@@ -346,6 +389,7 @@ import { EventStream } from './events.js';
       fallbackTimer = null;
     }
     fallbackPolling = false;
+    setPollBadge(false);
   }
 
   function handleHubEvent(event) {

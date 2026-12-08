@@ -19,6 +19,7 @@
 <div class="task-header-top">
 <h1 id="taskTitle" class="task-title"></h1>
 <span id="staleBadge" class="stale-badge" style="display: none;">数据可能过期</span>
+<span id="pollBadge" class="stale-badge" style="display: none;">离线-轮询中</span>
 </div>
 <div class="task-header-fields">
 <div class="field">
@@ -48,6 +49,10 @@
 <section class="card messages-section">
 <h2 class="section-title">消息流</h2>
 <div id="messagesList" class="messages-list"></div>
+</section>
+<section class="card dispatch-section">
+<h2 class="section-title">派发记录</h2>
+<div id="dispatchList" class="messages-list"></div>
 </section>
 <section class="card compose-section">
 <h2 class="section-title">发送消息</h2>

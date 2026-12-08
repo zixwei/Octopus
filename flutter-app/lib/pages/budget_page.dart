@@ -5,7 +5,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/api_client.dart';
 import '../core/auth_store.dart';
+import '../core/config.dart';
 import '../core/errors.dart';
+import '../core/event_stream.dart';
 import '../core/models.dart';
 import '../theme/app_theme.dart';
 
@@ -26,7 +28,15 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
   final TextEditingController _limitController = TextEditingController();
   bool _saving = false;
   String? _saveError;
-  Timer? _timer;
+  // SSE 驱动刷新; 断开超阈值后 30s 降级轮询, UI 标"离线-轮询中"。
+  static const Duration _fallbackPollInterval = Duration(seconds: 30);
+  EventStream? _eventStream;
+  StreamSubscription<HubEvent>? _eventSubscription;
+  StreamSubscription<EventStreamStatus>? _statusSubscription;
+  Timer? _fallbackTimer;
+  Timer? _pollTimer;
+  Timer? _refreshDebounce;
+  bool _fallbackPolling = false;
   // 待执行的限额审批: 内嵌面板 (非模态), 审批 ID 常驻本页状态,
   // 收起后仍可从一行摘要恢复, 不会因关弹窗丢掉。
   Approval? _pendingApproval;
@@ -52,19 +62,78 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
     });
     if (tenantId != null && tenantId.isNotEmpty) {
       await _load();
-      _timer = Timer.periodic(
-        const Duration(seconds: 10),
-        (_) => _load(silent: true),
-      );
+      if (!mounted) return;
+      _startEventStream();
     }
   }
 
   @override
   void dispose() {
-    _timer?.cancel();
+    _refreshDebounce?.cancel();
+    _fallbackTimer?.cancel();
+    _pollTimer?.cancel();
+    unawaited(_eventSubscription?.cancel());
+    unawaited(_statusSubscription?.cancel());
+    unawaited(_eventStream?.dispose());
     _limitController.dispose();
     super.dispose();
   }
+  void _startEventStream() {
+    final EventStream stream = EventStream(
+      authStore: ref.read(authStoreProvider),
+    );
+    _eventStream = stream;
+    _eventSubscription = stream.events.listen((HubEvent event) {
+      // 预算用量随任务计费变化; 限额审批状态随 approval.* 变化。
+      if (event.type.startsWith('budget.') ||
+          event.type.startsWith('task.') ||
+          event.type == 'resync') {
+        _scheduleRefresh();
+      }
+      if (event.type.startsWith('approval.') && _pendingApproval != null) {
+        _refreshPendingApproval();
+      }
+    });
+    _statusSubscription = stream.status.listen((EventStreamStatus status) {
+      if (!mounted) return;
+      if (status == EventStreamStatus.connected) {
+        _stopFallbackPolling();
+      } else if (status == EventStreamStatus.disconnected) {
+        _fallbackTimer?.cancel();
+        _fallbackTimer = Timer(AppConfig.eventStreamFallbackAfter, () {
+          if (!mounted) return;
+          if (_eventStream?.currentStatus == EventStreamStatus.connected) {
+            return;
+          }
+          _startFallbackPolling();
+        });
+      }
+    });
+    stream.connect();
+  }
+
+  void _scheduleRefresh() {
+    _refreshDebounce?.cancel();
+    _refreshDebounce = Timer(const Duration(milliseconds: 300), () {
+      if (!mounted) return;
+      _load(silent: true);
+    });
+  }
+
+  void _startFallbackPolling() {
+    _pollTimer ??= Timer.periodic(_fallbackPollInterval, (_) {
+      _load(silent: true);
+    });
+    if (mounted) setState(() => _fallbackPolling = true);
+  }
+
+  void _stopFallbackPolling() {
+    _fallbackTimer?.cancel();
+    _pollTimer?.cancel();
+    _pollTimer = null;
+    if (mounted && _fallbackPolling) setState(() => _fallbackPolling = false);
+  }
+
 
   Future<void> _load({bool silent = false}) async {
     final tenantId = _tenantId;
@@ -367,6 +436,10 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
+                      if (_fallbackPolling) ...[
+                        Text('离线-轮询中', style: theme.textTheme.labelMedium),
+                        const SizedBox(height: AppSpacing.sm),
+                      ],
                       if (_error != null) ...[
                         Text(_error!,
                             style: TextStyle(color: theme.colorScheme.error)),

@@ -1,223 +1,1098 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/api_client.dart';
+import '../core/auth_store.dart';
+import '../core/config.dart';
 import '../core/errors.dart';
+import '../core/event_stream.dart';
 import '../core/models.dart';
+import '../core/vendor_logos.dart';
 import '../theme/app_theme.dart';
 
+/// 两端统一的四种 agent 状态 (§4.3)。
+enum AgentState { running, idle, waiting, offline }
+
+String agentStateLabel(AgentState s) {
+  switch (s) {
+    case AgentState.running:
+      return '运行中';
+    case AgentState.idle:
+      return '空闲';
+    case AgentState.waiting:
+      return '等批准';
+    case AgentState.offline:
+      return '离线';
+  }
+}
+
+Color agentStateColor(AgentState s) {
+  switch (s) {
+    case AgentState.running:
+      return AppColors.accent;
+    case AgentState.idle:
+      return const Color(0xFF94A3B8);
+    case AgentState.waiting:
+      return AppColors.statusAmber;
+    case AgentState.offline:
+      return AppColors.statusRed;
+  }
+}
+
+/// 负载上限 (§4.3: 进行中任务数 / 上限 5)。
+const int kAgentLoadLimit = 5;
+
+/// 只用 GET /agents、/tasks、/approvals 派生 (§4.3)。
+AgentState deriveAgentState(
+  Agent agent,
+  List<TaskItem> tasks,
+  List<Approval> approvals,
+) {
+  final String status = agent.status.toLowerCase();
+  if (status == 'suspended') return AgentState.offline;
+  final bool hasPendingApproval = approvals.any(
+    (Approval a) => a.status == 'pending' && a.target == agent.agentId,
+  );
+  if (status == 'pending' || hasPendingApproval) return AgentState.waiting;
+  if (status != 'active') return AgentState.offline;
+  final bool working = tasks.any(
+    (TaskItem t) => t.agentId == agent.agentId && t.status == 'working',
+  );
+  return working ? AgentState.running : AgentState.idle;
+}
+
+String taskStatusLabel(String status) {
+  switch (status) {
+    case 'submitted':
+      return '待处理';
+    case 'working':
+      return '进行中';
+    case 'completed':
+      return '已完成';
+    case 'failed':
+      return '失败';
+    case 'cancelled':
+      return '已取消';
+    default:
+      return status.isEmpty ? '未知' : status;
+  }
+}
+
+/// #k0v13z 派发键 (uuid v4), 与 tasks_page 的 _newDispatchKey 同算法。
+String newDispatchKey() {
+  final Random rnd = Random.secure();
+  final List<int> b = List<int>.generate(16, (_) => rnd.nextInt(256));
+  b[6] = (b[6] & 0x0f) | 0x40;
+  b[8] = (b[8] & 0x3f) | 0x80;
+  String h(int i) => b[i].toRadixString(16).padLeft(2, '0');
+  final String s = List<String>.generate(16, h).join();
+  return '${s.substring(0, 8)}-${s.substring(8, 12)}-${s.substring(12, 16)}-'
+      '${s.substring(16, 20)}-${s.substring(20)}';
+}
+
 class AgentsPage extends ConsumerStatefulWidget {
-  const AgentsPage({super.key});
+  const AgentsPage({super.key, this.topBanner});
+
+  /// 更新横条 (§4.12), 由主壳传入, 有新版时出现在本页顶部。
+  final Widget? topBanner;
 
   @override
   ConsumerState<AgentsPage> createState() => _AgentsPageState();
 }
 
 class _AgentsPageState extends ConsumerState<AgentsPage> {
-  static const Duration _pollInterval = Duration(seconds: 5);
-  Timer? _pollTimer;
+  static const Duration _fallbackPollInterval = Duration(seconds: 30);
+
   List<Agent> _agents = <Agent>[];
-  bool _isLoading = true;
-  String? _errorMessage;
-  String? _expandedAgentId;
-  final Set<String> _busyAgentIds = <String>{};
+  List<TaskItem> _tasks = <TaskItem>[];
+  List<Approval> _approvals = <Approval>[];
+  Map<String, String> _vendorMap = <String, String>{};
+  Map<String, String> _roleMap = <String, String>{};
+  final Map<String, String> _subscriptionVendor = <String, String>{};
+  final Set<String> _subscriptionLookedUp = <String>{};
+  final List<String> _recentRegistered = <String>[];
+  String _mainSlotId = VendorStore.defaultMainSlot;
+  String? _openAgentId;
+  String _query = '';
+  bool _loading = true;
+  String? _error;
+  int _refreshTick = 0;
+
+  EventStream? _eventStream;
+  StreamSubscription<HubEvent>? _eventSubscription;
+  StreamSubscription<EventStreamStatus>? _statusSubscription;
+  Timer? _fallbackTimer;
+  Timer? _pollTimer;
+  Timer? _refreshDebounce;
+  bool _fallbackPolling = false;
 
   @override
   void initState() {
     super.initState();
-    _fetchAgents(showLoading: true);
-    _pollTimer = Timer.periodic(_pollInterval, (_) {
-      _fetchAgents(showLoading: false);
-    });
+    _loadLocal();
+    _refresh(showSpinner: true);
+    _startEventStream();
   }
 
   @override
   void dispose() {
+    _refreshDebounce?.cancel();
+    _fallbackTimer?.cancel();
     _pollTimer?.cancel();
+    unawaited(_eventSubscription?.cancel());
+    unawaited(_statusSubscription?.cancel());
+    unawaited(_eventStream?.dispose());
     super.dispose();
   }
 
-  Future<void> _fetchAgents({required bool showLoading}) async {
-    if (showLoading) {
-      setState(() {
-        _isLoading = true;
-        _errorMessage = null;
-      });
-    }
-    try {
-      final ApiClient apiClient = ref.read(apiClientProvider);
-      final List<Agent> agents = await apiClient.listAgents();
-      if (!mounted) return;
-      setState(() {
-        _agents = agents;
-        _isLoading = false;
-        _errorMessage = null;
-      });
-    } catch (error) {
-      if (!mounted) return;
-      setState(() {
-        _isLoading = false;
-        _errorMessage = _messageFor(error);
-      });
-    }
-  }
-
-  String _messageFor(Object error) {
-    if (error is ApiException) {
-      return error.message;
-    }
-    return '加载 Agent 列表失败, 请重试';
-  }
-
-  Future<bool> _confirm(String title, String content) async {
-    final bool? result = await showDialog<bool>(
-      context: context,
-      builder: (BuildContext dialogContext) {
-        return AlertDialog(
-          title: Text(title),
-          content: Text(content),
-          actions: <Widget>[
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(false),
-              child: const Text('取消'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(dialogContext).pop(true),
-              child: const Text('确认'),
-            ),
-          ],
-        );
-      },
-    );
-    return result ?? false;
-  }
-
-  Future<void> _approve(Agent agent) async {
-    final bool confirmed = await _confirm(
-      '批准 Agent',
-      '确认批准 Agent「${agent.name}」(${agent.agentId}) 吗?',
-    );
-    if (!confirmed) return;
-    await _runAction(agent.agentId, () async {
-      final ApiClient apiClient = ref.read(apiClientProvider);
-      await apiClient.approveAgent(agent.agentId);
-    });
-  }
-
-  Future<void> _suspend(Agent agent) async {
-    final bool confirmed = await _confirm(
-      '暂停 Agent',
-      '确认暂停 Agent「${agent.name}」(${agent.agentId}) 吗?',
-    );
-    if (!confirmed) return;
-    await _runAction(agent.agentId, () async {
-      final ApiClient apiClient = ref.read(apiClientProvider);
-      await apiClient.suspendAgent(agent.agentId);
-    });
-  }
-
-  Future<void> _runAction(String agentId, Future<void> Function() action) async {
+  Future<void> _loadLocal() async {
+    final VendorStore store = ref.read(vendorStoreProvider);
+    final Map<String, String> vendors = await store.readVendorMap();
+    final Map<String, String> roles = await store.readRoleMap();
+    final String slot = await store.readMainSlot();
+    if (!mounted) return;
     setState(() {
-      _busyAgentIds.add(agentId);
+      _vendorMap = vendors;
+      _roleMap = roles;
+      _mainSlotId = slot;
     });
-    try {
-      await action();
-      await _fetchAgents(showLoading: false);
-    } catch (error) {
+  }
+
+  void _startEventStream() {
+    final EventStream stream = EventStream(
+      authStore: ref.read(authStoreProvider),
+    );
+    _eventStream = stream;
+    _eventSubscription = stream.events.listen((HubEvent event) {
+      if (event.type.startsWith('agent.') ||
+          event.type.startsWith('task.') ||
+          event.type.startsWith('approval.') ||
+          event.type == 'resync') {
+        _scheduleRefresh();
+      }
+    });
+    _statusSubscription = stream.status.listen((EventStreamStatus status) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(_messageFor(error))),
-      );
-    } finally {
-      if (mounted) {
-        setState(() {
-          _busyAgentIds.remove(agentId);
+      if (status == EventStreamStatus.connected) {
+        _stopFallbackPolling();
+      } else if (status == EventStreamStatus.disconnected) {
+        _fallbackTimer?.cancel();
+        _fallbackTimer = Timer(AppConfig.eventStreamFallbackAfter, () {
+          if (!mounted) return;
+          if (_eventStream?.currentStatus == EventStreamStatus.connected) {
+            return;
+          }
+          _startFallbackPolling();
         });
+      }
+    });
+    stream.connect();
+  }
+
+  void _scheduleRefresh() {
+    _refreshDebounce?.cancel();
+    _refreshDebounce = Timer(const Duration(milliseconds: 300), () {
+      if (!mounted) return;
+      _refresh();
+    });
+  }
+
+  void _startFallbackPolling() {
+    _pollTimer ??= Timer.periodic(_fallbackPollInterval, (_) => _refresh());
+    if (mounted) setState(() => _fallbackPolling = true);
+  }
+
+  void _stopFallbackPolling() {
+    _fallbackTimer?.cancel();
+    _pollTimer?.cancel();
+    _pollTimer = null;
+    if (mounted && _fallbackPolling) setState(() => _fallbackPolling = false);
+  }
+
+  Future<void> _refresh({bool showSpinner = false}) async {
+    if (showSpinner) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
+    try {
+      final ApiClient api = ref.read(apiClientProvider);
+      final List<Object> results = await Future.wait<Object>(<Future<Object>>[
+        api.listAgents(),
+        api.listTasks(),
+        api.listApprovals(),
+      ]);
+      if (!mounted) return;
+      setState(() {
+        _agents = results[0] as List<Agent>;
+        _tasks = results[1] as List<TaskItem>;
+        _approvals = results[2] as List<Approval>;
+        _loading = false;
+        _error = null;
+        _refreshTick++;
+      });
+      unawaited(_fillSubscriptionVendors());
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = e is ApiException ? e.message : '加载成员列表失败, 请重试';
+      });
+    }
+  }
+
+  /// 本地映射里没有的成员, 用订阅记录的 vendor 补位 (无记录 = 200 + null)。
+  Future<void> _fillSubscriptionVendors() async {
+    final ApiClient api = ref.read(apiClientProvider);
+    for (final Agent agent in _agents) {
+      final String id = agent.agentId;
+      if (_vendorMap.containsKey(id) || _subscriptionLookedUp.contains(id)) {
+        continue;
+      }
+      _subscriptionLookedUp.add(id);
+      try {
+        final Map<String, dynamic> data = await api.getAgentSubscription(id);
+        final dynamic sub = data['subscription'];
+        if (sub is Map) {
+          final dynamic vendor = sub['vendor'];
+          if (vendor is String && vendor.isNotEmpty && mounted) {
+            setState(() => _subscriptionVendor[id] = vendor);
+          }
+        }
+      } catch (_) {
+        // 取不到订阅就保持字母圆, 不报错。
       }
     }
   }
 
+  String? _vendorFor(String id) => _vendorMap[id] ?? _subscriptionVendor[id];
+
+  String _roleFor(Agent agent) {
+    final String? role = _roleMap[agent.agentId];
+    if (role != null && role.isNotEmpty) return role;
+    if (agent.agentId == VendorStore.defaultMainSlot) {
+      return VendorStore.defaultMainSlotRole;
+    }
+    return '角色未知';
+  }
+
+  AgentState _stateOf(Agent agent) =>
+      deriveAgentState(agent, _tasks, _approvals);
+
+  int _loadOf(Agent agent) => _tasks
+      .where((TaskItem t) => t.agentId == agent.agentId && t.status == 'working')
+      .length;
+
+  String _statusLine(Agent agent) {
+    final AgentState state = _stateOf(agent);
+    switch (state) {
+      case AgentState.running:
+        final TaskItem task = _tasks.firstWhere(
+          (TaskItem t) => t.agentId == agent.agentId && t.status == 'working',
+        );
+        return '正在做: ${task.title.isEmpty ? task.taskId : task.title}';
+      case AgentState.waiting:
+        final Iterable<Approval> pending = _approvals.where(
+          (Approval a) => a.status == 'pending' && a.target == agent.agentId,
+        );
+        return pending.isEmpty
+            ? '等批准: 成员准入'
+            : '等批准: ${pending.first.operation}';
+      case AgentState.offline:
+        return agent.status.toLowerCase() == 'suspended' ? '已暂停' : '离线';
+      case AgentState.idle:
+        return '空闲';
+    }
+  }
+
+  Agent? _agentById(String? id) {
+    if (id == null) return null;
+    for (final Agent a in _agents) {
+      if (a.agentId == id) return a;
+    }
+    return null;
+  }
+
+  List<Agent> get _listAgents {
+    final String q = _query.trim().toLowerCase();
+    final List<Agent> list = _agents
+        .where((Agent a) => a.agentId != _mainSlotId)
+        .where((Agent a) =>
+            q.isEmpty ||
+            a.name.toLowerCase().contains(q) ||
+            a.agentId.toLowerCase().contains(q) ||
+            _roleFor(a).toLowerCase().contains(q))
+        .toList();
+    int rank(Agent a) {
+      final int i = _recentRegistered.indexOf(a.agentId);
+      return i == -1 ? _recentRegistered.length : i;
+    }
+
+    final List<Agent> ordered = List<Agent>.of(list);
+    ordered.sort((Agent a, Agent b) {
+      final int r = rank(a).compareTo(rank(b));
+      return r != 0 ? r : list.indexOf(a).compareTo(list.indexOf(b));
+    });
+    return ordered;
+  }
+
+  String get _summaryText {
+    final Map<AgentState, int> counts = <AgentState, int>{
+      for (final AgentState s in AgentState.values) s: 0,
+    };
+    for (final Agent a in _agents) {
+      counts[_stateOf(a)] = counts[_stateOf(a)]! + 1;
+    }
+    return '${counts[AgentState.running]} 运行中 · ${counts[AgentState.idle]} 空闲 · '
+        '${counts[AgentState.waiting]} 等批准 · ${counts[AgentState.offline]} 离线';
+  }
+
+  Future<void> _setMainSlot(String agentId) async {
+    await ref.read(vendorStoreProvider).setMainSlot(agentId);
+    if (!mounted) return;
+    setState(() => _mainSlotId = agentId);
+  }
+
+  Future<void> _showMemberMenu(Agent agent, Offset position) async {
+    final RenderBox overlay =
+        Overlay.of(context).context.findRenderObject()! as RenderBox;
+    final String? choice = await showMenu<String>(
+      context: context,
+      position: RelativeRect.fromRect(
+        position & const Size(1, 1),
+        Offset.zero & overlay.size,
+      ),
+      items: const <PopupMenuEntry<String>>[
+        PopupMenuItem<String>(value: 'main', child: Text('设为主聊')),
+      ],
+    );
+    if (choice == 'main') await _setMainSlot(agent.agentId);
+  }
+
+  Future<void> _openRegister() async {
+    final String? newId = await showDialog<String>(
+      context: context,
+      builder: (_) => const _RegisterAgentDialog(),
+    );
+    if (newId == null || !mounted) return;
+    await _loadLocal();
+    if (!mounted) return;
+    setState(() {
+      _recentRegistered.remove(newId);
+      _recentRegistered.insert(0, newId);
+    });
+    await _refresh();
+  }
+
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      body: SafeArea(child: _buildBody(context)),
+    final Agent? slot = _agentById(_mainSlotId);
+    final Agent? open = _agentById(_openAgentId);
+    return Padding(
+      padding: const EdgeInsets.all(AppSpacing.lg),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          if (widget.topBanner != null) ...<Widget>[
+            widget.topBanner!,
+            const SizedBox(height: AppSpacing.md),
+          ],
+          Expanded(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                SizedBox(
+                  width: 340,
+                  child: GlassPanel(
+                    padding: EdgeInsets.zero,
+                    child: _buildContacts(context, slot),
+                  ),
+                ),
+                const SizedBox(width: AppSpacing.lg),
+                Expanded(
+                  child: GlassPanel(
+                    padding: EdgeInsets.zero,
+                    child: open == null
+                        ? Center(
+                            child: Text(
+                              '点大圆或左侧成员打开会话',
+                              style: Theme.of(context).textTheme.labelMedium,
+                            ),
+                          )
+                        : _ConversationPane(
+                            key: ValueKey<String>(open.agentId),
+                            agent: open,
+                            state: _stateOf(open),
+                            role: _roleFor(open),
+                            vendor: _vendorFor(open.agentId),
+                            tasks: _tasks,
+                            refreshTick: _refreshTick,
+                          ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 
-  Widget _buildBody(BuildContext context) {
-    if (_isLoading && _agents.isEmpty && _errorMessage == null) {
-      return const Center(child: CircularProgressIndicator());
-    }
-    if (_errorMessage != null && _agents.isEmpty) {
-      return Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            Text(_errorMessage!, style: Theme.of(context).textTheme.bodyMedium),
-            const SizedBox(height: 12),
-            OutlinedButton(
-              onPressed: () => _fetchAgents(showLoading: true),
-              child: const Text('重试'),
-            ),
-          ],
-        ),
-      );
-    }
-    if (_agents.isEmpty) {
-      return Center(
-        child: Text('暂无 Agent', style: Theme.of(context).textTheme.bodyMedium),
-      );
-    }
+  Widget _buildContacts(BuildContext context, Agent? slot) {
+    final ThemeData theme = Theme.of(context);
+    final bool compact = GlassScope.of(context).compact;
+    final List<Agent> list = _listAgents;
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        if (_errorMessage != null)
+        Padding(
+          padding: const EdgeInsets.all(AppSpacing.md),
+          child: _MainSlot(
+            agent: slot,
+            slotId: _mainSlotId,
+            vendor: slot == null ? null : _vendorFor(slot.agentId),
+            role: slot == null ? '' : _roleFor(slot),
+            state: slot == null ? null : _stateOf(slot),
+            onTap: slot == null
+                ? null
+                : () => setState(() => _openAgentId = slot.agentId),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md),
+          child: Tooltip(
+            message: _summaryText,
+            child: Text(
+              _summaryText,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.labelMedium,
+            ),
+          ),
+        ),
+        if (_fallbackPolling)
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+            padding: const EdgeInsets.fromLTRB(
+                AppSpacing.md, AppSpacing.xs, AppSpacing.md, 0),
+            child: Text('离线-轮询中', style: theme.textTheme.labelMedium),
+          ),
+        if (_error != null)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md),
             child: Row(
               children: <Widget>[
                 Expanded(
-                  child: Text(
-                    _errorMessage!,
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: Theme.of(context).colorScheme.error,
-                        ),
+                  child: Tooltip(
+                    message: _error!,
+                    child: Text(
+                      _error!,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.labelMedium
+                          ?.copyWith(color: theme.colorScheme.error),
+                    ),
                   ),
                 ),
                 TextButton(
-                  onPressed: () => _fetchAgents(showLoading: true),
+                  onPressed: () => _refresh(showSpinner: true),
                   child: const Text('重试'),
                 ),
               ],
             ),
           ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-          child: Text('Agents', style: Theme.of(context).textTheme.titleMedium),
+          padding: const EdgeInsets.all(AppSpacing.md),
+          child: Row(
+            children: <Widget>[
+              Expanded(
+                child: TextField(
+                  decoration: const InputDecoration(
+                    isDense: true,
+                    hintText: '搜索名字或角色',
+                    prefixIcon: Icon(Icons.search, size: 18),
+                  ),
+                  onChanged: (String v) => setState(() => _query = v),
+                ),
+              ),
+              const SizedBox(width: AppSpacing.sm),
+              Tooltip(
+                message: '添加成员',
+                child: PressScale(
+                  onTap: _openRegister,
+                  child: Container(
+                    width: 40,
+                    height: 40,
+                    decoration: BoxDecoration(
+                      color: AppColors.accent,
+                      borderRadius: BorderRadius.circular(AppRadius.small),
+                    ),
+                    child: const Icon(Icons.add, color: AppColors.darkBackground),
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
         Expanded(
-          child: ListView.separated(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            itemCount: _agents.length,
-            separatorBuilder: (_, __) => const SizedBox(height: 8),
-            itemBuilder: (BuildContext context, int index) {
-              final Agent agent = _agents[index];
-              return _AgentCard(
-                agent: agent,
-                expanded: _expandedAgentId == agent.agentId,
-                busy: _busyAgentIds.contains(agent.agentId),
-                onTap: () {
-                  setState(() {
-                    _expandedAgentId =
-                        _expandedAgentId == agent.agentId ? null : agent.agentId;
-                  });
-                },
-                onApprove: () => _approve(agent),
-                onSuspend: () => _suspend(agent),
-              );
-            },
+          child: _loading && _agents.isEmpty
+              ? const Center(child: CircularProgressIndicator())
+              : ListView(
+                  padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
+                  children: <Widget>[
+                    if (list.isEmpty)
+                      Padding(
+                        padding: const EdgeInsets.all(AppSpacing.lg),
+                        child: Text(
+                          _query.isEmpty ? '暂无其他成员' : '没有匹配的成员',
+                          textAlign: TextAlign.center,
+                          style: theme.textTheme.labelMedium,
+                        ),
+                      ),
+                    for (final Agent a in list)
+                      _MemberRow(
+                        agent: a,
+                        vendor: _vendorFor(a.agentId),
+                        role: _roleFor(a),
+                        state: _stateOf(a),
+                        statusLine: _statusLine(a),
+                        load: _loadOf(a),
+                        selected: a.agentId == _openAgentId,
+                        compact: compact,
+                        onTap: () => setState(() => _openAgentId = a.agentId),
+                        onSecondaryTapDown: (TapDownDetails d) =>
+                            _showMemberMenu(a, d.globalPosition),
+                      ),
+                    PressScale(
+                      onTap: _openRegister,
+                      child: const Padding(
+                        padding: EdgeInsets.all(AppSpacing.md),
+                        child: Row(
+                          children: <Widget>[
+                            Icon(Icons.add, size: 18, color: AppColors.accent),
+                            SizedBox(width: AppSpacing.sm),
+                            Text('添加成员',
+                                style: TextStyle(color: AppColors.accent)),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+        ),
+      ],
+    );
+  }
+}
+
+class _StateBadge extends StatelessWidget {
+  const _StateBadge({required this.state});
+
+  final AgentState state;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        Container(
+          width: 8,
+          height: 8,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: agentStateColor(state),
+          ),
+        ),
+        const SizedBox(width: AppSpacing.xs),
+        Text(agentStateLabel(state),
+            style: Theme.of(context).textTheme.labelMedium),
+      ],
+    );
+  }
+}
+
+/// 大圆主聊槽位 (§4.2): 整个大圆是一个按钮。
+class _MainSlot extends StatelessWidget {
+  const _MainSlot({
+    required this.agent,
+    required this.slotId,
+    required this.vendor,
+    required this.role,
+    required this.state,
+    required this.onTap,
+  });
+
+  final Agent? agent;
+  final String slotId;
+  final String? vendor;
+  final String role;
+  final AgentState? state;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final String name = agent == null
+        ? slotId
+        : (agent!.name.isEmpty ? agent!.agentId : agent!.name);
+    return Tooltip(
+      message: agent == null ? '主聊成员 $slotId 尚未在 Hub 注册' : '打开与 $name 的会话',
+      child: PressScale(
+        onTap: onTap,
+        child: Column(
+          children: <Widget>[
+            Container(
+              width: 128,
+              height: 128,
+              padding: const EdgeInsets.all(6),
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: AppColors.glassFillDark,
+                border: Border.all(color: AppColors.accent, width: 2),
+              ),
+              child: VendorAvatar(vendor: vendor, name: name, size: 112),
+            ),
+            const SizedBox(height: AppSpacing.sm),
+            Text(name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.titleMedium),
+            Text(agent == null ? '未注册' : role,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.labelMedium),
+            if (state != null)
+              Padding(
+                padding: const EdgeInsets.only(top: AppSpacing.xs),
+                child: _StateBadge(state: state!),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _MemberRow extends StatelessWidget {
+  const _MemberRow({
+    required this.agent,
+    required this.vendor,
+    required this.role,
+    required this.state,
+    required this.statusLine,
+    required this.load,
+    required this.selected,
+    required this.compact,
+    required this.onTap,
+    required this.onSecondaryTapDown,
+  });
+
+  final Agent agent;
+  final String? vendor;
+  final String role;
+  final AgentState state;
+  final String statusLine;
+  final int load;
+  final bool selected;
+  final bool compact;
+  final VoidCallback onTap;
+  final GestureTapDownCallback onSecondaryTapDown;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final String name = agent.name.isEmpty ? agent.agentId : agent.name;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: AppSpacing.xs),
+      child: PressScale(
+        onTap: onTap,
+        onSecondaryTapDown: onSecondaryTapDown,
+        child: Container(
+          padding: EdgeInsets.all(compact ? AppSpacing.sm : AppSpacing.md),
+          decoration: BoxDecoration(
+            color: selected ? AppColors.accentMuted : Colors.transparent,
+            borderRadius: BorderRadius.circular(AppRadius.md),
+          ),
+          child: Row(
+            children: <Widget>[
+              VendorAvatar(vendor: vendor, name: name, size: compact ? 32 : 40),
+              const SizedBox(width: AppSpacing.md),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Row(
+                      children: <Widget>[
+                        Expanded(
+                          child: Tooltip(
+                            message: name,
+                            child: Text(
+                              name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.bodyMedium
+                                  ?.copyWith(fontWeight: FontWeight.w600),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: AppSpacing.sm),
+                        _StateBadge(state: state),
+                      ],
+                    ),
+                    Tooltip(
+                      message: role,
+                      child: Text(role,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelMedium),
+                    ),
+                    Tooltip(
+                      message: statusLine,
+                      child: Text(statusLine,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelMedium),
+                    ),
+                    const SizedBox(height: AppSpacing.xs),
+                    Tooltip(
+                      message: '当前负载 $load / $kAgentLoadLimit',
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(2),
+                        child: LinearProgressIndicator(
+                          value: (load / kAgentLoadLimit).clamp(0.0, 1.0),
+                          minHeight: 3,
+                          backgroundColor: AppColors.glassFillDark,
+                          color: AppColors.accent,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 会话 (§4.4): 会话 = 该 agent 最新一条 working/submitted 任务 + 其消息。
+class _ConversationPane extends ConsumerStatefulWidget {
+  const _ConversationPane({
+    super.key,
+    required this.agent,
+    required this.state,
+    required this.role,
+    required this.vendor,
+    required this.tasks,
+    required this.refreshTick,
+  });
+
+  final Agent agent;
+  final AgentState state;
+  final String role;
+  final String? vendor;
+  final List<TaskItem> tasks;
+  final int refreshTick;
+
+  @override
+  ConsumerState<_ConversationPane> createState() => _ConversationPaneState();
+}
+
+class _ConversationPaneState extends ConsumerState<_ConversationPane> {
+  final TextEditingController _input = TextEditingController();
+  List<TaskMessage> _messages = <TaskMessage>[];
+  String? _error;
+  bool _sending = false;
+
+  String get _agentId => widget.agent.agentId;
+
+  TaskItem? get _current {
+    final List<TaskItem> candidates = widget.tasks
+        .where((TaskItem t) =>
+            t.agentId == _agentId &&
+            (t.status == 'working' || t.status == 'submitted'))
+        .toList();
+    if (candidates.isEmpty) return null;
+    candidates.sort((TaskItem a, TaskItem b) =>
+        (b.createdAt ?? DateTime(0)).compareTo(a.createdAt ?? DateTime(0)));
+    return candidates.first;
+  }
+
+  List<TaskItem> get _dispatched {
+    final List<TaskItem> list = widget.tasks
+        .where((TaskItem t) => t.createdByAgentId == _agentId)
+        .toList();
+    list.sort((TaskItem a, TaskItem b) =>
+        (b.createdAt ?? DateTime(0)).compareTo(a.createdAt ?? DateTime(0)));
+    return list;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _loadMessages());
+  }
+
+  @override
+  void didUpdateWidget(_ConversationPane oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.refreshTick != widget.refreshTick) _loadMessages();
+  }
+
+  @override
+  void dispose() {
+    _input.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadMessages() async {
+    final TaskItem? task = _current;
+    if (task == null) {
+      if (mounted) setState(() => _messages = <TaskMessage>[]);
+      return;
+    }
+    try {
+      final List<TaskMessage> msgs =
+          await ref.read(apiClientProvider).listTaskMessages(task.taskId);
+      msgs.sort((TaskMessage a, TaskMessage b) =>
+          (a.createdAt ?? DateTime(0)).compareTo(b.createdAt ?? DateTime(0)));
+      if (!mounted) return;
+      setState(() {
+        _messages = msgs;
+        _error = null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() =>
+          _error = e is ApiException ? e.message : '加载消息失败, 请重试');
+    }
+  }
+
+  void _snack(String text) {
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  /// 有当前任务: 发 task.body; 没有: #k0v13z 一次调用派发 (body + 派发键)。
+  /// 新任务 / 新消息由 SSE 推来, 不手动刷新。
+  Future<void> _send() async {
+    final String text = _input.text.trim();
+    if (text.isEmpty || _sending) return;
+    setState(() => _sending = true);
+    final ApiClient api = ref.read(apiClientProvider);
+    final TaskItem? task = _current;
+    try {
+      if (task == null) {
+        final String title = String.fromCharCodes(text.runes.take(20));
+        final Map<String, dynamic> request = <String, dynamic>{
+          'agent_id': _agentId,
+          'title': title,
+          'task_class': 'REQUIRED',
+          'body': text,
+          'client_idempotency_key': newDispatchKey(),
+        };
+        TaskItem? created;
+        String? errorText;
+        for (int attempt = 0; attempt < 2 && created == null; attempt++) {
+          try {
+            created = await api.createTask(request);
+          } on ApiException catch (e) {
+            if (e.statusCode != null) {
+              errorText = e.message;
+              break;
+            }
+            errorText = '派发结果未知, 请稍后在任务列表确认';
+          } catch (_) {
+            errorText = '派发结果未知, 请稍后在任务列表确认';
+          }
+        }
+        if (!mounted) return;
+        if (created == null) {
+          _snack(errorText ?? '派发失败');
+          return;
+        }
+        _input.clear();
+      } else {
+        await api.sendTaskMessage(task.taskId, <String, dynamic>{
+          'sender_agent_id': 'console',
+          'recipient_agent_id': _agentId,
+          'event_type': 'task.body',
+          'payload': <String, dynamic>{'text': text},
+        });
+        _input.clear();
+      }
+    } on ApiException catch (e) {
+      if (mounted) _snack(e.message);
+    } catch (_) {
+      if (mounted) _snack('发送失败, 请重试');
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
+  }
+
+  Future<void> _terminate() async {
+    final TaskItem? task = _current;
+    if (task == null) return;
+    final bool? ok = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext ctx) => AlertDialog(
+        title: const Text('终止任务'),
+        content: Text('确定终止「${task.title}」吗?'),
+        actions: <Widget>[
+          TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('不终止')),
+          FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('终止')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    try {
+      await ref.read(apiClientProvider).setTaskStatus(task.taskId,
+          <String, dynamic>{'status': 'cancelled', 'reason': '控制台终止'});
+    } catch (e) {
+      if (mounted) _snack(e is ApiException ? e.message : '终止任务失败, 请重试');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final TaskItem? task = _current;
+    final List<TaskItem> dispatched = _dispatched;
+    final String name =
+        widget.agent.name.isEmpty ? _agentId : widget.agent.name;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Padding(
+          padding: const EdgeInsets.all(AppSpacing.md),
+          child: Row(
+            children: <Widget>[
+              VendorAvatar(vendor: widget.vendor, name: name, size: 40),
+              const SizedBox(width: AppSpacing.md),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.titleMedium),
+                    Text(widget.role,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelMedium),
+                  ],
+                ),
+              ),
+              _StateBadge(state: widget.state),
+            ],
+          ),
+        ),
+        const Divider(),
+        if (task != null)
+          Padding(
+            padding: const EdgeInsets.symmetric(
+                horizontal: AppSpacing.md, vertical: AppSpacing.sm),
+            child: Tooltip(
+              message: '${task.title} #${task.taskId}',
+              child: Text(
+                '当前任务: ${task.title} · ${taskStatusLabel(task.status)}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.labelMedium,
+              ),
+            ),
+          ),
+        Expanded(
+          child: task == null
+              ? Center(
+                  child:
+                      Text('暂无进行中任务', style: theme.textTheme.labelMedium))
+              : (_error != null && _messages.isEmpty)
+                  ? Center(child: Text(_error!))
+                  : ListView(
+                      padding: const EdgeInsets.all(AppSpacing.md),
+                      children: <Widget>[
+                        for (final TaskMessage m in _messages)
+                          _MessageBubble(
+                            message: m,
+                            fromUser: m.senderAgentId == 'console',
+                          ),
+                      ],
+                    ),
+        ),
+        if (dispatched.isNotEmpty) ...<Widget>[
+          const Divider(),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+                AppSpacing.md, AppSpacing.sm, AppSpacing.md, 0),
+            child: Text('派发记录', style: theme.textTheme.labelMedium),
+          ),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 132),
+            child: ListView(
+              shrinkWrap: true,
+              padding: const EdgeInsets.symmetric(
+                  horizontal: AppSpacing.md, vertical: AppSpacing.xs),
+              children: <Widget>[
+                for (final TaskItem t in dispatched)
+                  Tooltip(
+                    message: '派发 ${t.agentId} · ${t.title} #${t.taskId}',
+                    child: Text(
+                      '派发 ${t.agentId} · ${t.title} #${t.taskId} · '
+                      '${taskStatusLabel(t.status)}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodyMedium,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
+        const Divider(),
+        Padding(
+          padding: const EdgeInsets.all(AppSpacing.sm),
+          child: Row(
+            children: <Widget>[
+              const Tooltip(
+                message: '发文件: 现有客户端没有产出物上传链路, 暂不可用',
+                child: IconButton(
+                  onPressed: null,
+                  icon: Icon(Icons.attach_file),
+                ),
+              ),
+              Expanded(
+                child: TextField(
+                  controller: _input,
+                  minLines: 1,
+                  maxLines: 4,
+                  decoration: InputDecoration(
+                    isDense: true,
+                    hintText: '给 $name 发消息',
+                  ),
+                  onSubmitted: (_) => _send(),
+                ),
+              ),
+              IconButton(
+                tooltip: '终止任务',
+                onPressed: task == null ? null : _terminate,
+                icon: const Icon(Icons.stop_circle_outlined),
+              ),
+              FilledButton(
+                onPressed: _sending ? null : _send,
+                child: const Text('发送'),
+              ),
+            ],
           ),
         ),
       ],
@@ -225,165 +1100,238 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
   }
 }
 
-class _AgentCard extends StatelessWidget {
-  const _AgentCard({
-    required this.agent,
-    required this.expanded,
-    required this.busy,
-    required this.onTap,
-    required this.onApprove,
-    required this.onSuspend,
-  });
+/// 消息气泡: 正文取 payload.text, 其余字段按 Hub 返回原样列出;
+/// 步骤数 / 时长: §5 未定义字段, 一律"未知"。
+class _MessageBubble extends StatelessWidget {
+  const _MessageBubble({required this.message, required this.fromUser});
 
-  final Agent agent;
-  final bool expanded;
-  final bool busy;
-  final VoidCallback onTap;
-  final VoidCallback onApprove;
-  final VoidCallback onSuspend;
+  final TaskMessage message;
+  final bool fromUser;
 
   @override
   Widget build(BuildContext context) {
-    final ColorScheme colorScheme = Theme.of(context).colorScheme;
-    return Card(
-      elevation: 0,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(AppRadius.large),
-        side: BorderSide(color: colorScheme.outlineVariant),
+    final ThemeData theme = Theme.of(context);
+    final dynamic text = message.payload['text'];
+    final Map<String, dynamic> extra = Map<String, dynamic>.of(message.payload)
+      ..remove('text');
+    return Align(
+      alignment: fromUser ? Alignment.centerRight : Alignment.centerLeft,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 520),
+        child: Container(
+          margin: const EdgeInsets.only(bottom: AppSpacing.sm),
+          padding: const EdgeInsets.all(AppSpacing.md),
+          decoration: BoxDecoration(
+            color: fromUser ? AppColors.accentMuted : AppColors.glassFillDark,
+            borderRadius: BorderRadius.circular(AppRadius.md),
+            border: Border.all(color: AppColors.glassBorderDark),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Text(
+                '${fromUser ? '我' : message.senderAgentId} · ${message.eventType}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.labelMedium,
+              ),
+              if (text != null) SelectableText(text.toString()),
+              // 推理过程 / 结果等: 按 Hub 返回的 payload 结构原样列出, 不猜键名。
+              for (final MapEntry<String, dynamic> e in extra.entries)
+                Text('${e.key}: ${e.value is String ? e.value : jsonEncode(e.value)}',
+                    style: theme.textTheme.labelMedium),
+              if (!fromUser && extra.isEmpty)
+                Text('步骤数 · 时长: 未知', style: theme.textTheme.labelMedium),
+            ],
+          ),
+        ),
       ),
-      clipBehavior: Clip.antiAlias,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          InkWell(
-            onTap: onTap,
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Row(
+    );
+  }
+}
+
+/// 注册新 agent (§4.5, 仅 Windows)。返回新 agent_id, 取消返回 null。
+class _RegisterAgentDialog extends ConsumerStatefulWidget {
+  const _RegisterAgentDialog();
+
+  @override
+  ConsumerState<_RegisterAgentDialog> createState() =>
+      _RegisterAgentDialogState();
+}
+
+class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
+  final TextEditingController _name = TextEditingController();
+  String _role = kRoleChoices.first;
+  String _vendor = 'other';
+  bool _busy = false;
+  String? _error;
+  String? _registeredId;
+  String? _registerResponse;
+  String? _approveResult;
+
+  // 暂定: §4.5 只说"按角色给默认值", 未给具体值, 待 xuse 核定。
+  static const Map<String, String> _roleCapability = <String, String>{
+    '执行': 'execute',
+    '复核': 'review',
+    '军师': 'advise',
+    '监督': 'supervise',
+    '总协调': 'coordinate',
+  };
+
+  String get _slug =>
+      _name.text.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
+
+  @override
+  void dispose() {
+    _name.dispose();
+    super.dispose();
+  }
+
+  Future<void> _register() async {
+    final String id = _slug;
+    if (id.isEmpty) {
+      setState(() => _error = '成员名称需含字母或数字 (agent_id 取全小写字母数字)');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final Map<String, dynamic> res =
+          await ref.read(apiClientProvider).post('/agents', data: <String, dynamic>{
+        'agent_id': id,
+        'name': _name.text.trim(),
+        'endpoint': '',
+        'capabilities': <String>[_roleCapability[_role]!],
+      });
+      final VendorStore store = ref.read(vendorStoreProvider);
+      await store.setVendor(id, _vendor);
+      await store.setRole(id, _role);
+      if (!mounted) return;
+      setState(() {
+        _registeredId = id;
+        // 接入令牌: §5 未定义令牌字段, 原样展示 Hub 响应, 不猜键名。
+        _registerResponse = const JsonEncoder.withIndent('  ').convert(res);
+      });
+    } on ApiException catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _approve() async {
+    setState(() {
+      _busy = true;
+      _approveResult = null;
+    });
+    try {
+      await ref.read(apiClientProvider).approveAgent(_registeredId!);
+      if (mounted) setState(() => _approveResult = '已批准');
+    } on ApiException catch (e) {
+      // #c98gun 三查失败: 按 Hub 403 detail 原样显示。
+      if (mounted) setState(() => _approveResult = e.message);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final String previewName = _name.text.trim().isEmpty ? '?' : _name.text.trim();
+    return AlertDialog(
+      title: const Text('注册新 agent'),
+      content: SizedBox(
+        width: 420,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Row(
                 children: <Widget>[
+                  VendorAvatar(
+                    vendor: _vendor == 'other' ? null : _vendor,
+                    name: previewName,
+                    size: 48,
+                  ),
+                  const SizedBox(width: AppSpacing.md),
                   Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        Text(agent.name, style: Theme.of(context).textTheme.titleSmall),
-                        const SizedBox(height: 4),
-                        Text(
-                          agent.agentId,
-                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                                color: colorScheme.onSurfaceVariant,
-                              ),
-                        ),
-                      ],
+                    child: Text(
+                      _slug.isEmpty ? 'agent_id: -' : 'agent_id: $_slug',
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.labelMedium,
                     ),
                   ),
-                  _StatusChip(label: agent.status),
-                  const SizedBox(width: 8),
-                  _StatusChip(label: agent.presence),
-                  const SizedBox(width: 8),
-                  Text('能力 ${agent.capabilities.length}',
-                      style: Theme.of(context).textTheme.bodySmall),
-                  const SizedBox(width: 8),
-                  Icon(expanded ? Icons.expand_less : Icons.expand_more),
                 ],
               ),
-            ),
-          ),
-          if (expanded)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Divider(color: colorScheme.outlineVariant),
-                  const SizedBox(height: 12),
-                  _DetailRow(label: 'Endpoint', value: agent.endpoint),
-                  const SizedBox(height: 8),
-                  _DetailRow(
-                    label: 'Last Seen',
-                    value: agent.lastSeenAt?.toIso8601String() ?? '',
-                  ),
-                  const SizedBox(height: 8),
-                  Text('Capabilities', style: Theme.of(context).textTheme.bodySmall),
-                  const SizedBox(height: 4),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: agent.capabilities
-                        .map((String capability) => Chip(label: Text(capability)))
-                        .toList(),
-                  ),
-                  const SizedBox(height: 16),
-                  Row(
-                    children: <Widget>[
-                      FilledButton(
-                        onPressed: busy ? null : onApprove,
-                        child: busy
-                            ? const SizedBox(
-                                width: 16,
-                                height: 16,
-                                child: CircularProgressIndicator(strokeWidth: 2),
-                              )
-                            : const Text('批准'),
-                      ),
-                      const SizedBox(width: 12),
-                      OutlinedButton(
-                        onPressed: busy ? null : onSuspend,
-                        child: const Text('暂停'),
-                      ),
-                    ],
-                  ),
-                ],
+              const SizedBox(height: AppSpacing.md),
+              TextField(
+                controller: _name,
+                enabled: _registeredId == null,
+                decoration: const InputDecoration(labelText: '成员名称'),
+                onChanged: (_) => setState(() {}),
               ),
-            ),
-        ],
-      ),
-    );
-  }
-}
-
-class _StatusChip extends StatelessWidget {
-  const _StatusChip({required this.label});
-
-  final String label;
-
-  @override
-  Widget build(BuildContext context) {
-    final ColorScheme colorScheme = Theme.of(context).colorScheme;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-      decoration: BoxDecoration(
-        color: colorScheme.surfaceContainerHighest,
-        borderRadius: BorderRadius.circular(AppRadius.small),
-      ),
-      child: Text(label, style: Theme.of(context).textTheme.labelSmall),
-    );
-  }
-}
-
-class _DetailRow extends StatelessWidget {
-  const _DetailRow({required this.label, required this.value});
-
-  final String label;
-  final String value;
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        SizedBox(
-          width: 96,
-          child: Text(
-            label,
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
-                ),
+              const SizedBox(height: AppSpacing.md),
+              DropdownButtonFormField<String>(
+                initialValue: _role,
+                decoration: const InputDecoration(labelText: '角色'),
+                items: <DropdownMenuItem<String>>[
+                  for (final String r in kRoleChoices)
+                    DropdownMenuItem<String>(value: r, child: Text(r)),
+                ],
+                onChanged: _registeredId == null
+                    ? (String? v) => setState(() => _role = v ?? _role)
+                    : null,
+              ),
+              const SizedBox(height: AppSpacing.md),
+              DropdownButtonFormField<String>(
+                initialValue: _vendor,
+                decoration: const InputDecoration(labelText: '厂商'),
+                items: <DropdownMenuItem<String>>[
+                  for (final MapEntry<String, String> v in kVendorChoices)
+                    DropdownMenuItem<String>(value: v.key, child: Text(v.value)),
+                ],
+                onChanged: _registeredId == null
+                    ? (String? v) => setState(() => _vendor = v ?? _vendor)
+                    : null,
+              ),
+              if (_error != null) ...<Widget>[
+                const SizedBox(height: AppSpacing.sm),
+                Text(_error!, style: TextStyle(color: theme.colorScheme.error)),
+              ],
+              if (_registeredId != null) ...<Widget>[
+                const SizedBox(height: AppSpacing.md),
+                const Text('新成员拿令牌连上 Hub, 就会出现在左侧列表里'),
+                const SizedBox(height: AppSpacing.xs),
+                Text('Hub 注册返回:', style: theme.textTheme.labelMedium),
+                SelectableText(_registerResponse ?? '',
+                    style: theme.textTheme.labelMedium),
+                const SizedBox(height: AppSpacing.sm),
+                if (_approveResult != null)
+                  Text(_approveResult!, style: theme.textTheme.bodyMedium),
+              ],
+            ],
           ),
         ),
-        Expanded(
-          child: Text(value.isEmpty ? '-' : value,
-              style: Theme.of(context).textTheme.bodySmall),
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(_registeredId),
+          child: Text(_registeredId == null ? '取消' : '完成'),
         ),
+        if (_registeredId == null)
+          FilledButton(
+            onPressed: _busy ? null : _register,
+            child: const Text('注册成员'),
+          )
+        else
+          FilledButton(
+            onPressed: _busy ? null : _approve,
+            child: const Text('批准接入'),
+          ),
       ],
     );
   }

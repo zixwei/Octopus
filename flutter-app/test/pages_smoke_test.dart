@@ -151,7 +151,10 @@ Widget _wrap(Widget page, ApiClient client) {
     overrides: <Override>[
       apiClientProvider.overrideWithValue(client),
     ],
-    child: MaterialApp(home: page),
+    // 重建后的页面本身不带 Scaffold, 靠主壳 (main.dart) 的 Scaffold 提供
+    // Material 祖先; 测试里同样包一层 Scaffold, 否则 TextField 报
+    // "No Material widget found"。
+    child: MaterialApp(home: Scaffold(body: page)),
   );
 }
 
@@ -161,16 +164,16 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
     expect(find.text('Console Agent'), findsOneWidget);
-    expect(find.text('console'), findsOneWidget);
-    expect(find.text('Active'), findsOneWidget);
-    expect(find.text('online'), findsOneWidget);
-    expect(find.text('能力 2'), findsOneWidget);
-    // 展开详情行: endpoint 与 capabilities chips。
+    // 重建后的成员行只显示名字、角色与四态状态, 不再显示原始 agentId / status /
+    // presence / 能力数 (§4.1 四态: Active 且无进行中任务、无待批准 = 空闲)。
+    expect(find.text('角色未知'), findsOneWidget);
+    expect(find.text('空闲'), findsNWidgets(2)); // 行内状态徽章 + 状态行
+    // 点开行: 打开该成员的会话面板, 显示当前 submitted 任务与消息。
     await tester.tap(find.text('Console Agent'));
     await tester.pump();
-    expect(find.text('http://127.0.0.1:9000'), findsOneWidget);
-    expect(find.text('tasks'), findsOneWidget);
-    expect(find.text('messages'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('当前任务: 测试任务 · 待处理'), findsOneWidget);
+    expect(find.textContaining('做这件事'), findsOneWidget);
   });
 
   testWidgets('ConnectorsPage renders the connector list',
@@ -194,7 +197,8 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
     expect(find.text('测试任务'), findsOneWidget);
-    expect(find.text('新建任务'), findsOneWidget);
+    // 重建后的派发入口按钮文案是 "+ 新建任务" (与预览一致), 不是 "新建任务"。
+    expect(find.text('+ 新建任务'), findsOneWidget);
     await tester.tap(find.text('测试任务'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));

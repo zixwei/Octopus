@@ -1,10 +1,20 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'core/api_client.dart';
 import 'core/auth_store.dart';
 import 'core/errors.dart';
+import 'core/event_stream.dart';
+import 'core/models.dart';
 import 'pages/agents_page.dart';
 import 'pages/approvals_page.dart';
 import 'pages/budget_page.dart';
@@ -22,14 +32,126 @@ void showGlobalError(String message) {
   messenger?.showSnackBar(SnackBar(content: Text(message)));
 }
 
+/// 当前版本: 与 pubspec.yaml 的 version 一致 (本补丁不改版本号)。
+const String kAppVersion = '0.1.0';
+
+/// 版本清单 URL (Windows 与 Chrome 共用, §4.12 / §9 第 4 条)。
+/// 清单尚未建立: 留空 = "未找到版本清单"; xuse 建好后只改这一处。
+const String kUpdateManifestUrl = '';
+
+/// 设置面板各组 (§4.6) 的默认值, 键名与 Chrome storage.js 的 DEFAULT_PREFS 一致。
+const Map<String, dynamic> kDefaultPrefs = <String, dynamic>{
+  'language': 'zh-CN',
+  'timeFormat': '24h',
+  'timezone': 'America/New_York',
+  'theme': 'dark',
+  'glass': true,
+  'reduceMotion': false,
+  'compactList': false,
+  'permReadFiles': true,
+  'permApproveCommands': true,
+  'permNetwork': true,
+  'permLocation': false,
+  'permDiagnostics': false,
+  'notifyNewApprovals': true,
+  'notifyTaskCompleted': true,
+  'notifyOnlyWhenIdle': false,
+  'displayName': '',
+  'startPage': 'agents',
+  'restoreLastSession': true,
+  'desktopNotifications': true,
+  'sound': false,
+  'autoUpdate': true,
+};
+
+/// 设置真实存取 (flutter_secure_storage), 与凭据分键。
+class PrefsStore {
+  static const FlutterSecureStorage _storage = FlutterSecureStorage();
+  static const String _key = 'app_prefs';
+  static const String _keyPendingInstaller = 'pending_installer';
+
+  static Future<Map<String, dynamic>> read() async {
+    final Map<String, dynamic> out = Map<String, dynamic>.of(kDefaultPrefs);
+    try {
+      final String? raw = await _storage.read(key: _key);
+      if (raw != null && raw.isNotEmpty) {
+        final dynamic decoded = jsonDecode(raw);
+        if (decoded is Map) {
+          decoded.forEach((dynamic k, dynamic v) => out[k.toString()] = v);
+        }
+      }
+    } catch (_) {
+      // 损坏按默认值处理。
+    }
+    return out;
+  }
+
+  static Future<void> write(Map<String, dynamic> prefs) =>
+      _storage.write(key: _key, value: jsonEncode(prefs));
+
+  static Future<String?> readPendingInstaller() =>
+      _storage.read(key: _keyPendingInstaller);
+
+  static Future<void> writePendingInstaller(String? path) => path == null
+      ? _storage.delete(key: _keyPendingInstaller)
+      : _storage.write(key: _keyPendingInstaller, value: path);
+}
+
+final ValueNotifier<Map<String, dynamic>> appPrefs =
+    ValueNotifier<Map<String, dynamic>>(Map<String, dynamic>.of(kDefaultPrefs));
+
+Future<void> updatePref(String key, dynamic value) async {
+  final Map<String, dynamic> next = Map<String, dynamic>.of(appPrefs.value)
+    ..[key] = value;
+  appPrefs.value = next;
+  await PrefsStore.write(next);
+}
+
+final FlutterLocalNotificationsPlugin notifications =
+    FlutterLocalNotificationsPlugin();
+
+/// 点系统通知跳批准页: 主壳监听这个通知器。
+final ValueNotifier<int?> notificationNavTarget = ValueNotifier<int?>(null);
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await windowManager.ensureInitialized();
+  appPrefs.value = await PrefsStore.read();
+  // 自动更新: 上次已下载好的安装包, 本次启动时安装 (§4.12 "重启时安装")。
+  final String? pending = await PrefsStore.readPendingInstaller();
+  if (pending != null && pending.isNotEmpty) {
+    await PrefsStore.writePendingInstaller(null);
+    if (File(pending).existsSync()) {
+      await Process.start(pending, <String>[], mode: ProcessStartMode.detached);
+      exit(0);
+    }
+  }
+  try {
+    await notifications.initialize(
+      const InitializationSettings(
+        // 暂定: appUserModelId / guid 需与 MSIX/安装器身份一致, 待 xuse 核定。
+        windows: WindowsInitializationSettings(
+          appName: 'Agent Fleet',
+          appUserModelId: 'AgentFleet.Desktop',
+          guid: '6f1c2a8e-3b4d-4e5f-9a7b-1c2d3e4f5a6b',
+        ),
+      ),
+      onDidReceiveNotificationResponse: (NotificationResponse r) async {
+        if (r.payload == 'approvals') notificationNavTarget.value = 3;
+        await windowManager.show();
+        await windowManager.focus();
+      },
+    );
+  } catch (_) {
+    // 通知通道不可用不影响主流程。
+  }
   const WindowOptions windowOptions = WindowOptions(
     size: Size(1280, 800),
     minimumSize: Size(1120, 720),
     title: 'Agent Fleet',
     center: true,
+    // 自绘标题栏: 右侧放 SSE 状态胶囊 (§4.1 / §4.9)。
+    titleBarStyle: TitleBarStyle.hidden,
   );
   await windowManager.waitUntilReadyToShow(windowOptions, () async {
     await windowManager.show();
@@ -43,14 +165,30 @@ class AgentFleetApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'Agent Fleet',
-      debugShowCheckedModeBanner: false,
-      scaffoldMessengerKey: rootScaffoldMessengerKey,
-      theme: AppTheme.light,
-      darkTheme: AppTheme.dark,
-      themeMode: ThemeMode.dark,
-      home: const RootGate(),
+    return ValueListenableBuilder<Map<String, dynamic>>(
+      valueListenable: appPrefs,
+      builder: (BuildContext context, Map<String, dynamic> prefs, _) {
+        final String theme = prefs['theme'] as String? ?? 'dark';
+        return MaterialApp(
+          title: 'Agent Fleet',
+          debugShowCheckedModeBanner: false,
+          scaffoldMessengerKey: rootScaffoldMessengerKey,
+          theme: AppTheme.light,
+          darkTheme: AppTheme.dark,
+          themeMode: theme == 'system'
+              ? ThemeMode.system
+              : theme == 'light'
+                  ? ThemeMode.light
+                  : ThemeMode.dark,
+          builder: (BuildContext context, Widget? child) => GlassScope(
+            glass: prefs['glass'] != false,
+            reduceMotion: prefs['reduceMotion'] == true,
+            compact: prefs['compactList'] == true,
+            child: child ?? const SizedBox.shrink(),
+          ),
+          home: const RootGate(),
+        );
+      },
     );
   }
 }
@@ -277,70 +415,1015 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   }
 }
 
-/// 主壳: 左侧导航栏 + 右侧内容区, 各页先给空态占位。
-class MainShell extends StatefulWidget {
+/// 主壳: 自绘标题栏 (SSE 胶囊) + 左侧窄图标栏 + 内容区 + 光斑背景。
+class MainShell extends ConsumerStatefulWidget {
   const MainShell({super.key, this.onCredentialsCleared});
 
   final VoidCallback? onCredentialsCleared;
 
   @override
-  State<MainShell> createState() => _MainShellState();
+  ConsumerState<MainShell> createState() => _MainShellState();
 }
 
-class _MainShellState extends State<MainShell> {
-  int _selectedIndex = 0;
-
+class _MainShellState extends ConsumerState<MainShell> {
+  static const List<String> _pageKeys = <String>[
+    'agents', 'connectors', 'tasks', 'approvals', 'budget',
+  ];
   static const List<_NavEntry> _entries = <_NavEntry>[
     _NavEntry(label: 'Agents', icon: Icons.smart_toy_outlined),
     _NavEntry(label: '连接器', icon: Icons.cable_outlined),
     _NavEntry(label: '任务', icon: Icons.checklist_outlined),
     _NavEntry(label: '批准', icon: Icons.fact_check_outlined),
     _NavEntry(label: '预算', icon: Icons.account_balance_wallet_outlined),
-    _NavEntry(label: '设置', icon: Icons.settings_outlined),
   ];
+
+  late int _selectedIndex;
+
+  // 主壳级 SSE: 供标题栏胶囊、Hub 状态行、配对状态、待批准角标、系统通知共用。
+  EventStream? _stream;
+  StreamSubscription<HubEvent>? _eventSub;
+  StreamSubscription<EventStreamStatus>? _statusSub;
+  EventStreamStatus _status = EventStreamStatus.connecting;
+  Timer? _approvalDebounce;
+  int _pendingCount = 0;
+  Set<String>? _seenPending;
+
+  final UpdateService _updates = UpdateService();
+  bool _bannerDismissed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final String start = appPrefs.value['startPage'] as String? ?? 'agents';
+    final int idx = _pageKeys.indexOf(start == 'budgets' ? 'budget' : start);
+    _selectedIndex = idx < 0 ? 0 : idx;
+    notificationNavTarget.addListener(_onNotificationNav);
+    _connectStream();
+    _refreshApprovals();
+    _updates.addListener(_onUpdateChanged);
+    unawaited(_updates.check(autoDownload: appPrefs.value['autoUpdate'] == true));
+  }
+
+  @override
+  void dispose() {
+    notificationNavTarget.removeListener(_onNotificationNav);
+    _updates.removeListener(_onUpdateChanged);
+    _approvalDebounce?.cancel();
+    unawaited(_eventSub?.cancel());
+    unawaited(_statusSub?.cancel());
+    unawaited(_stream?.dispose());
+    super.dispose();
+  }
+
+  void _onUpdateChanged() {
+    if (mounted) setState(() {});
+  }
+
+  void _onNotificationNav() {
+    final int? target = notificationNavTarget.value;
+    if (target == null || !mounted) return;
+    setState(() => _selectedIndex = target);
+    notificationNavTarget.value = null;
+  }
+
+  void _connectStream() {
+    unawaited(_eventSub?.cancel());
+    unawaited(_statusSub?.cancel());
+    unawaited(_stream?.dispose());
+    final EventStream stream = EventStream(authStore: ref.read(authStoreProvider));
+    _stream = stream;
+    _eventSub = stream.events.listen(_onEvent);
+    _statusSub = stream.status.listen((EventStreamStatus s) {
+      if (mounted) setState(() => _status = s);
+    });
+    stream.connect();
+  }
+
+  void _onEvent(HubEvent event) {
+    if (event.type.startsWith('approval.') || event.type == 'resync') {
+      _approvalDebounce?.cancel();
+      _approvalDebounce = Timer(const Duration(milliseconds: 300), () {
+        _refreshApprovals(notify: event.type == 'approval.requested');
+      });
+    }
+    if (event.type == 'task.status.changed' &&
+        event.data['status'] == 'completed' &&
+        appPrefs.value['notifyTaskCompleted'] == true) {
+      final dynamic title = event.data['title'];
+      unawaited(_notify('任务完成', title is String && title.isNotEmpty
+          ? title
+          : '${event.data['task_id'] ?? ''}', 'tasks'));
+    }
+  }
+
+  /// 角标 = GET /approvals 里 pending 条数; 新出现的 pending 在后台时弹系统通知。
+  Future<void> _refreshApprovals({bool notify = false}) async {
+    try {
+      final List<Approval> list = await ref.read(apiClientProvider).listApprovals();
+      final List<Approval> pending =
+          list.where((Approval a) => a.status == 'pending').toList();
+      final Set<String> ids = pending.map((Approval a) => a.approvalId).toSet();
+      final Set<String>? seen = _seenPending;
+      _seenPending = ids;
+      if (mounted) setState(() => _pendingCount = pending.length);
+      if (!notify || seen == null || appPrefs.value['notifyNewApprovals'] != true) {
+        return;
+      }
+      for (final Approval a in pending.where((Approval a) => !seen.contains(a.approvalId))) {
+        await _notify('新的待批准项', '${a.operation} · ${a.target}', 'approvals');
+      }
+    } catch (_) {
+      // 角标拉取失败: 保留旧值, 不弹错。
+    }
+  }
+
+  /// 只在应用最小化或挂后台时弹 (§4.13); "仅在空闲时通知" 按"窗口未聚焦"判定。
+  Future<void> _notify(String title, String body, String payload) async {
+    if (appPrefs.value['desktopNotifications'] != true) return;
+    final bool minimized = await windowManager.isMinimized();
+    final bool focused = await windowManager.isFocused();
+    if (!minimized && focused) return;
+    if (appPrefs.value['notifyOnlyWhenIdle'] == true && focused) return;
+    try {
+      await notifications.show(
+        Random().nextInt(1 << 30),
+        title,
+        body,
+        const NotificationDetails(),
+        payload: payload,
+      );
+    } catch (_) {
+      // 通知通道不可用: 静默, 角标仍在。
+    }
+  }
+
+  Future<void> _openSettings() async {
+    await showDialog<void>(
+      context: context,
+      builder: (_) => SettingsPanel(
+        streamStatus: _status,
+        streamError: _stream?.lastError,
+        updates: _updates,
+        onRepair: () async {
+          Navigator.of(context, rootNavigator: true).pop();
+          await Navigator.of(context).push(MaterialPageRoute<void>(
+            builder: (BuildContext ctx) => SettingsPage(
+              onCredentialsSaved: () {
+                Navigator.of(ctx).pop();
+                _connectStream();
+                _refreshApprovals();
+              },
+            ),
+          ));
+        },
+      ),
+    );
+  }
+
+  Widget? _updateBanner() {
+    final UpdateInfo? info = _updates.available;
+    if (info == null || _bannerDismissed) return null;
+    final String size = info.sizeMb == null ? '未知' : '${info.sizeMb}';
+    return GlassPanel(
+      child: Row(
+        children: <Widget>[
+          const Icon(Icons.system_update_alt, color: AppColors.accent),
+          const SizedBox(width: AppSpacing.md),
+          Expanded(
+            child: Text(
+              '有新版本 v${info.version} 可用, 应用内直接更新, 不用再重新下载安装包。'
+              '更新包约 $size MB, 装好后重启生效。',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          FilledButton(
+            onPressed: () => showUpdateDialog(context, _updates),
+            child: const Text('立即更新'),
+          ),
+          TextButton(
+            onPressed: () => setState(() => _bannerDismissed = true),
+            child: const Text('关闭'),
+          ),
+        ],
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
-    final bool isSettings = _selectedIndex == _entries.length - 1;
     final Widget page;
-    if (isSettings) {
-      page = SettingsPage(onCredentialsSaved: widget.onCredentialsCleared);
-    } else if (_selectedIndex == 0) {
-      page = const AgentsPage();
+    if (_selectedIndex == 0) {
+      page = AgentsPage(topBanner: _updateBanner());
     } else if (_selectedIndex == 1) {
       page = const ConnectorsPage();
     } else if (_selectedIndex == 2) {
       page = const TasksPage();
     } else if (_selectedIndex == 3) {
       page = const ApprovalsPage();
-    } else if (_selectedIndex == 4) {
-      page = const BudgetPage();
     } else {
-      page = _EmptyPlaceholder(label: _entries[_selectedIndex].label);
+      page = const BudgetPage();
     }
     return Scaffold(
-      body: Row(
+      backgroundColor: AppColors.darkBackground,
+      body: Stack(
         children: <Widget>[
-          NavigationRail(
-            selectedIndex: _selectedIndex,
-            onDestinationSelected: (int index) {
-              setState(() {
-                _selectedIndex = index;
-              });
-            },
-            labelType: NavigationRailLabelType.all,
-            destinations: _entries
-                .map(
-                  (_NavEntry entry) => NavigationRailDestination(
-                    icon: Icon(entry.icon),
-                    label: Text(entry.label),
-                  ),
-                )
-                .toList(),
+          const Positioned.fill(child: _AuroraBackground()),
+          Column(
+            children: <Widget>[
+              _TitleBar(status: _status),
+              Expanded(
+                child: Row(
+                  children: <Widget>[
+                    NavigationRail(
+                      backgroundColor: Colors.transparent,
+                      selectedIndex: _selectedIndex,
+                      onDestinationSelected: (int i) =>
+                          setState(() => _selectedIndex = i),
+                      labelType: NavigationRailLabelType.all,
+                      destinations: <NavigationRailDestination>[
+                        for (int i = 0; i < _entries.length; i++)
+                          NavigationRailDestination(
+                            icon: i == 3 && _pendingCount > 0
+                                ? Badge(
+                                    backgroundColor: AppColors.accent,
+                                    textColor: AppColors.darkBackground,
+                                    label: Text('$_pendingCount'),
+                                    child: Icon(_entries[i].icon),
+                                  )
+                                : Icon(_entries[i].icon),
+                            label: Text(_entries[i].label,
+                                maxLines: 1, overflow: TextOverflow.ellipsis),
+                          ),
+                      ],
+                      trailing: Expanded(
+                        child: Align(
+                          alignment: Alignment.bottomCenter,
+                          child: Padding(
+                            padding: const EdgeInsets.only(bottom: AppSpacing.lg),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: <Widget>[
+                                _HubStatusLine(status: _status),
+                                const SizedBox(height: AppSpacing.sm),
+                                IconButton(
+                                  tooltip: '设置',
+                                  onPressed: _openSettings,
+                                  icon: const Icon(Icons.settings_outlined),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    Expanded(child: page),
+                  ],
+                ),
+              ),
+            ],
           ),
-          const VerticalDivider(width: 0.5, thickness: 0.5),
-          Expanded(child: page),
         ],
+      ),
+    );
+  }
+}
+
+/// SSE 三态文案与颜色 (绿 / 琥珀 / 红)。
+(String, Color) streamStatusView(EventStreamStatus s) {
+  switch (s) {
+    case EventStreamStatus.connected:
+      return ('已连接', AppColors.accent);
+    case EventStreamStatus.connecting:
+      return ('重连中', AppColors.statusAmber);
+    case EventStreamStatus.disconnected:
+      return ('已断开', AppColors.statusRed);
+  }
+}
+
+/// 自绘标题栏: 拖动区 + SSE 胶囊 + 窗口按钮。
+class _TitleBar extends StatefulWidget {
+  const _TitleBar({required this.status});
+
+  final EventStreamStatus status;
+
+  @override
+  State<_TitleBar> createState() => _TitleBarState();
+}
+
+class _TitleBarState extends State<_TitleBar> {
+  @override
+  Widget build(BuildContext context) {
+    final (String label, Color color) = streamStatusView(widget.status);
+    final String text = 'SSE $label';
+    return SizedBox(
+      height: 36,
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: DragToMoveArea(
+              child: Padding(
+                padding: const EdgeInsets.only(left: AppSpacing.lg),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text('Agent Fleet',
+                      style: Theme.of(context).textTheme.labelMedium),
+                ),
+              ),
+            ),
+          ),
+          Tooltip(
+            message: '真实连接状态',
+            child: PressScale(
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                    horizontal: AppSpacing.md, vertical: AppSpacing.xs),
+                decoration: BoxDecoration(
+                  color: AppColors.glassFillDark,
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(color: AppColors.glassBorderDark),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Container(
+                      width: 8,
+                      height: 8,
+                      decoration: BoxDecoration(shape: BoxShape.circle, color: color),
+                    ),
+                    const SizedBox(width: AppSpacing.xs),
+                    Text(text, style: Theme.of(context).textTheme.labelMedium),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: AppSpacing.sm),
+          IconButton(
+            tooltip: '最小化',
+            iconSize: 16,
+            onPressed: () => windowManager.minimize(),
+            icon: const Icon(Icons.remove),
+          ),
+          IconButton(
+            tooltip: '最大化',
+            iconSize: 16,
+            onPressed: () async => await windowManager.isMaximized()
+                ? windowManager.unmaximize()
+                : windowManager.maximize(),
+            icon: const Icon(Icons.crop_square),
+          ),
+          IconButton(
+            tooltip: '关闭',
+            iconSize: 16,
+            onPressed: () => windowManager.close(),
+            icon: const Icon(Icons.close),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _HubStatusLine extends StatelessWidget {
+  const _HubStatusLine({required this.status});
+
+  final EventStreamStatus status;
+
+  @override
+  Widget build(BuildContext context) {
+    final (String label, Color color) = streamStatusView(status);
+    return Tooltip(
+      message: 'Hub $label',
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Container(
+            width: 8,
+            height: 8,
+            decoration: BoxDecoration(shape: BoxShape.circle, color: color),
+          ),
+          const SizedBox(width: AppSpacing.xs),
+          SizedBox(
+            width: 52,
+            child: Text('Hub $label',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.labelMedium),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 五团彩色光斑缓慢漂移 + 细磨砂颗粒; 减少动态时静止。
+class _AuroraBackground extends StatefulWidget {
+  const _AuroraBackground();
+
+  @override
+  State<_AuroraBackground> createState() => _AuroraBackgroundState();
+}
+
+class _AuroraBackgroundState extends State<_AuroraBackground>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _c = AnimationController(
+    vsync: this,
+    duration: const Duration(seconds: 40),
+  );
+
+  static const List<Color> _colors = <Color>[
+    Color(0x5522C55E),
+    Color(0x4410B981),
+    Color(0x443B82F6),
+    Color(0x338B5CF6),
+    Color(0x3314B8A6),
+  ];
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bool reduce = GlassScope.of(context).reduceMotion;
+    if (reduce) {
+      _c.stop();
+    } else if (!_c.isAnimating) {
+      _c.repeat();
+    }
+    return AnimatedBuilder(
+      animation: _c,
+      builder: (BuildContext context, _) => CustomPaint(
+        painter: _AuroraPainter(reduce ? 0 : _c.value, _colors),
+      ),
+    );
+  }
+}
+
+class _AuroraPainter extends CustomPainter {
+  _AuroraPainter(this.t, this.colors);
+
+  final double t;
+  final List<Color> colors;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    for (int i = 0; i < colors.length; i++) {
+      final double phase = t * 2 * pi + i * 1.26;
+      final Offset center = Offset(
+        size.width * (0.2 + 0.15 * i + 0.06 * sin(phase)),
+        size.height * (0.3 + 0.1 * (i % 3) + 0.06 * cos(phase)),
+      );
+      final double r = size.shortestSide * 0.45;
+      canvas.drawCircle(
+        center,
+        r,
+        Paint()
+          ..shader = RadialGradient(colors: <Color>[colors[i], const Color(0x00000000)])
+              .createShader(Rect.fromCircle(center: center, radius: r)),
+      );
+    }
+    // 细磨砂颗粒: 固定种子, 不随帧变化。
+    final Random rnd = Random(7);
+    final Paint grain = Paint()..color = const Color(0x08FFFFFF);
+    for (int i = 0; i < 1200; i++) {
+      canvas.drawRect(
+        Rect.fromLTWH(rnd.nextDouble() * size.width, rnd.nextDouble() * size.height, 1, 1),
+        grain,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_AuroraPainter old) => old.t != t;
+}
+
+/// 版本清单 (§4.12)。清单格式由 xuse 建立; 本端只读这几个键,
+/// 键名为暂定, 须与实际清单对齐: version / notes / windows_url / windows_size_mb。
+class UpdateInfo {
+  const UpdateInfo({required this.version, required this.notes, required this.url, this.sizeMb});
+
+  final String version;
+  final String notes;
+  final String url;
+  final String? sizeMb;
+}
+
+enum UpdateState { idle, checking, upToDate, available, notFound, downloading, ready, failed }
+
+class UpdateService extends ChangeNotifier {
+  UpdateState state = UpdateState.idle;
+  UpdateInfo? available;
+  String? error;
+  double? progress;
+
+  static int _cmp(String a, String b) {
+    final List<int> pa = a.split('.').map((String s) => int.tryParse(s) ?? 0).toList();
+    final List<int> pb = b.split('.').map((String s) => int.tryParse(s) ?? 0).toList();
+    for (int i = 0; i < max(pa.length, pb.length); i++) {
+      final int x = i < pa.length ? pa[i] : 0;
+      final int y = i < pb.length ? pb[i] : 0;
+      if (x != y) return x.compareTo(y);
+    }
+    return 0;
+  }
+
+  void _set(UpdateState s) {
+    state = s;
+    notifyListeners();
+  }
+
+  Future<void> check({bool autoDownload = false}) async {
+    error = null;
+    if (kUpdateManifestUrl.isEmpty) {
+      available = null;
+      _set(UpdateState.notFound);
+      return;
+    }
+    _set(UpdateState.checking);
+    try {
+      final Response<dynamic> res = await Dio().get<dynamic>(kUpdateManifestUrl);
+      final Map<String, dynamic> m = asJsonMap(
+          res.data is String ? jsonDecode(res.data as String) : res.data);
+      final String? version = readString(m, 'version');
+      final String? url = readString(m, 'windows_url');
+      if (version == null || url == null) {
+        available = null;
+        _set(UpdateState.notFound);
+        return;
+      }
+      if (_cmp(version, kAppVersion) <= 0) {
+        available = null;
+        _set(UpdateState.upToDate);
+        return;
+      }
+      final dynamic size = m['windows_size_mb'];
+      available = UpdateInfo(
+        version: version,
+        notes: readString(m, 'notes') ?? '',
+        url: url,
+        sizeMb: size?.toString(),
+      );
+      _set(UpdateState.available);
+      if (autoDownload) await download(installNow: false);
+    } catch (_) {
+      available = null;
+      _set(UpdateState.notFound);
+    }
+  }
+
+  /// 下载安装包; installNow = 下载完立即运行安装器并退出 (重启生效),
+  /// 否则记下路径, 下次启动时安装。失败保留旧版、报原因、不自动重试。
+  Future<void> download({required bool installNow}) async {
+    final UpdateInfo? info = available;
+    if (info == null) return;
+    _set(UpdateState.downloading);
+    try {
+      final String name = Uri.parse(info.url).pathSegments.isEmpty
+          ? 'agent_fleet_setup.exe'
+          : Uri.parse(info.url).pathSegments.last;
+      final String path = '${Directory.systemTemp.path}${Platform.pathSeparator}$name';
+      await Dio().download(info.url, path, onReceiveProgress: (int r, int t) {
+        progress = t > 0 ? r / t : null;
+        notifyListeners();
+      });
+      if (installNow) {
+        await Process.start(path, <String>[], mode: ProcessStartMode.detached);
+        exit(0);
+      }
+      await PrefsStore.writePendingInstaller(path);
+      _set(UpdateState.ready);
+    } catch (e) {
+      error = e is DioException ? (e.message ?? e.type.name) : e.toString();
+      _set(UpdateState.failed);
+    }
+  }
+}
+
+Future<void> showUpdateDialog(BuildContext context, UpdateService updates) {
+  return showDialog<void>(
+    context: context,
+    builder: (BuildContext ctx) => ListenableBuilder(
+      listenable: updates,
+      builder: (BuildContext ctx, _) {
+        final UpdateInfo? info = updates.available;
+        return AlertDialog(
+          title: Text(info == null ? '软件更新' : '更新到 v${info.version}'),
+          content: SizedBox(
+            width: 420,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(info == null || info.notes.isEmpty ? '更新内容: 未知' : info.notes),
+                if (updates.state == UpdateState.downloading) ...<Widget>[
+                  const SizedBox(height: AppSpacing.md),
+                  LinearProgressIndicator(value: updates.progress),
+                ],
+                if (updates.state == UpdateState.failed) ...<Widget>[
+                  const SizedBox(height: AppSpacing.md),
+                  Text('更新失败, 已保留当前版本: ${updates.error ?? '未知原因'}',
+                      style: TextStyle(color: Theme.of(ctx).colorScheme.error)),
+                ],
+              ],
+            ),
+          ),
+          actions: <Widget>[
+            TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('关闭')),
+            FilledButton(
+              onPressed: info == null || updates.state == UpdateState.downloading
+                  ? null
+                  : () => updates.download(installNow: true),
+              child: const Text('立即更新'),
+            ),
+          ],
+        );
+      },
+    ),
+  );
+}
+
+/// 美东时间显示 (无时区库: 按美国 DST 规则, 3 月第二个周日 ~ 11 月第一个周日)。
+String formatEt(DateTime? utc) {
+  if (utc == null) return '未知';
+  final DateTime u = utc.toUtc();
+  DateTime nthSunday(int year, int month, int n) {
+    DateTime d = DateTime.utc(year, month, 1);
+    while (d.weekday != DateTime.sunday) {
+      d = d.add(const Duration(days: 1));
+    }
+    return d.add(Duration(days: 7 * (n - 1)));
+  }
+
+  final DateTime dstStart = nthSunday(u.year, 3, 2).add(const Duration(hours: 7));
+  final DateTime dstEnd = nthSunday(u.year, 11, 1).add(const Duration(hours: 6));
+  final bool dst = !u.isBefore(dstStart) && u.isBefore(dstEnd);
+  final DateTime et = u.subtract(Duration(hours: dst ? 4 : 5));
+  String two(int n) => n.toString().padLeft(2, '0');
+  return '${et.year}-${two(et.month)}-${two(et.day)} ${two(et.hour)}:${two(et.minute)} ET';
+}
+
+String subscriptionStatusLabel(String s) {
+  switch (s) {
+    case 'valid':
+      return '有效';
+    case 'missing':
+      return '缺失';
+    case 'expired':
+      return '已过期';
+    case '':
+      return '未知';
+    default:
+      return '待核验 ($s)';
+  }
+}
+
+/// 设置面板 (§4.6): 语言 / 外观 / 权限 / 通知 / 个性化 / 连接 Hub / 订阅 / 软件更新。
+class SettingsPanel extends ConsumerStatefulWidget {
+  const SettingsPanel({
+    super.key,
+    required this.streamStatus,
+    required this.streamError,
+    required this.updates,
+    required this.onRepair,
+  });
+
+  final EventStreamStatus streamStatus;
+  final String? streamError;
+  final UpdateService updates;
+  final VoidCallback onRepair;
+
+  @override
+  ConsumerState<SettingsPanel> createState() => _SettingsPanelState();
+}
+
+class _SettingsPanelState extends ConsumerState<SettingsPanel> {
+  String _hubUrl = '';
+  String _tenantId = '';
+  List<Agent>? _agents;
+  String? _agentsError;
+  late final TextEditingController _displayName = TextEditingController(
+      text: appPrefs.value['displayName'] as String? ?? '');
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _displayName.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    final AuthStore auth = ref.read(authStoreProvider);
+    final String hub = await auth.readHubUrl();
+    final String? tenant = await auth.readTenantId();
+    if (mounted) setState(() {
+      _hubUrl = hub;
+      _tenantId = tenant ?? '';
+    });
+    try {
+      final List<Agent> agents = await ref.read(apiClientProvider).listAgents();
+      if (mounted) setState(() => _agents = agents);
+    } catch (e) {
+      if (mounted) {
+        setState(() => _agentsError = e is ApiException ? e.message : '加载订阅失败');
+      }
+    }
+  }
+
+  Widget _group(String title, List<Widget> children) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: AppSpacing.lg),
+      child: GlassPanel(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Text(title, style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: AppSpacing.sm),
+            ...children,
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _switch(String label, String key) {
+    return SwitchListTile(
+      contentPadding: EdgeInsets.zero,
+      title: Text(label),
+      value: appPrefs.value[key] == true,
+      onChanged: (bool v) async {
+        await updatePref(key, v);
+        if (mounted) setState(() {});
+      },
+    );
+  }
+
+  Widget _choice(String label, String key, List<MapEntry<String, String>> options) {
+    return Row(
+      children: <Widget>[
+        Expanded(child: Text(label)),
+        DropdownButton<String>(
+          value: appPrefs.value[key] as String?,
+          items: <DropdownMenuItem<String>>[
+            for (final MapEntry<String, String> o in options)
+              DropdownMenuItem<String>(value: o.key, child: Text(o.value)),
+          ],
+          onChanged: (String? v) async {
+            if (v == null) return;
+            await updatePref(key, v);
+            if (mounted) setState(() {});
+          },
+        ),
+      ],
+    );
+  }
+
+  Future<void> _showSubscription(Agent agent) async {
+    await showDialog<void>(
+      context: context,
+      builder: (BuildContext ctx) => FutureBuilder<Map<String, dynamic>>(
+        future: ref.read(apiClientProvider).getAgentSubscription(agent.agentId),
+        builder: (BuildContext ctx, AsyncSnapshot<Map<String, dynamic>> snap) {
+          Widget body;
+          if (snap.connectionState != ConnectionState.done) {
+            body = const Center(child: CircularProgressIndicator());
+          } else if (snap.hasError) {
+            final Object? e = snap.error;
+            body = Text(e is ApiException ? e.message : '加载订阅详情失败');
+          } else {
+            final Map<String, dynamic> data = snap.data!;
+            final Map<String, dynamic> sub = asJsonMap(data['subscription']);
+            final String status = readString(data, 'subscription_status') ?? '';
+            body = Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text('当前套餐: ${readString(sub, 'plan_label') ?? '未知'}'),
+                Text('有效期: ${formatEt(DateTime.tryParse(readString(sub, 'expires_at') ?? ''))}'),
+                Text('订阅状态: ${subscriptionStatusLabel(status)}'),
+                if (data['subscription'] == null) const Text('该成员暂无订阅记录'),
+              ],
+            );
+          }
+          return AlertDialog(
+            title: Text('${agent.name.isEmpty ? agent.agentId : agent.name} 的订阅'),
+            content: SizedBox(width: 360, child: body),
+            actions: <Widget>[
+              TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('关闭')),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  String get _pairingText {
+    switch (widget.streamStatus) {
+      case EventStreamStatus.connected:
+        return '已配对 · SSE 长连接正常';
+      case EventStreamStatus.connecting:
+        return '连接中';
+      case EventStreamStatus.disconnected:
+        final String? err = widget.streamError;
+        return err == null || err.isEmpty ? '未配对' : '连接失败: $err';
+    }
+  }
+
+  String _updateStateText(UpdateService u) {
+    switch (u.state) {
+      case UpdateState.idle:
+      case UpdateState.checking:
+        return '正在检查…';
+      case UpdateState.upToDate:
+        return '已是最新版本';
+      case UpdateState.notFound:
+        return '未找到版本清单';
+      case UpdateState.available:
+        return '有新版本 v${u.available?.version}';
+      case UpdateState.downloading:
+        return '正在下载…';
+      case UpdateState.ready:
+        return '新版本已下载, 重启时安装';
+      case UpdateState.failed:
+        return '更新失败: ${u.error ?? '未知原因'}';
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final List<Agent> agents = _agents ?? <Agent>[];
+    final int members = agents
+        .where((Agent a) =>
+            a.status.toLowerCase() == 'active' && a.subscriptionStatus == 'valid')
+        .length;
+    return Dialog(
+      backgroundColor: Colors.transparent,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 640, maxHeight: 720),
+        child: GlassPanel(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Text('设置', style: Theme.of(context).textTheme.titleLarge),
+              const SizedBox(height: AppSpacing.md),
+              Expanded(
+                child: ListView(
+                  children: <Widget>[
+                    _group('语言', <Widget>[
+                      // 本次只实现中文文案; 选 English / 繁體中文 时界面保持中文。
+                      _choice('界面语言', 'language', const <MapEntry<String, String>>[
+                        MapEntry<String, String>('zh-CN', '简体中文'),
+                        MapEntry<String, String>('en', 'English'),
+                        MapEntry<String, String>('zh-TW', '繁體中文'),
+                      ]),
+                      _choice('日期与时间', 'timeFormat', const <MapEntry<String, String>>[
+                        MapEntry<String, String>('24h', '24 小时'),
+                        MapEntry<String, String>('12h', '12 小时'),
+                      ]),
+                      _choice('时区显示', 'timezone', const <MapEntry<String, String>>[
+                        MapEntry<String, String>('America/New_York', '美东 ET'),
+                        MapEntry<String, String>('system', '跟随系统'),
+                        MapEntry<String, String>('UTC', 'UTC'),
+                      ]),
+                    ]),
+                    _group('外观', <Widget>[
+                      _choice('主题', 'theme', const <MapEntry<String, String>>[
+                        MapEntry<String, String>('system', '跟随系统'),
+                        MapEntry<String, String>('dark', '深色'),
+                        MapEntry<String, String>('light', '浅色'),
+                      ]),
+                      _switch('毛玻璃', 'glass'),
+                      const ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: Text('强调色'),
+                        trailing: Text('翡翠绿 #22C55E', style: TextStyle(color: AppColors.accent)),
+                      ),
+                      _switch('减少动态', 'reduceMotion'),
+                      _switch('紧凑列表', 'compactList'),
+                    ]),
+                    _group('权限', <Widget>[
+                      _switch('读取本机文件', 'permReadFiles'),
+                      _switch('执行命令前先批准', 'permApproveCommands'),
+                      _switch('联网访问', 'permNetwork'),
+                      _switch('位置信息', 'permLocation'),
+                      _switch('共享诊断数据', 'permDiagnostics'),
+                    ]),
+                    _group('通知', <Widget>[
+                      _switch('新的待批准项弹系统通知', 'notifyNewApprovals'),
+                      _switch('任务完成通知', 'notifyTaskCompleted'),
+                      _switch('仅在空闲时通知', 'notifyOnlyWhenIdle'),
+                    ]),
+                    _group('个性化设置', <Widget>[
+                      TextField(
+                        controller: _displayName,
+                        decoration: const InputDecoration(labelText: '显示名称'),
+                        onChanged: (String v) => updatePref('displayName', v),
+                      ),
+                      const SizedBox(height: AppSpacing.sm),
+                      _choice('启动时打开', 'startPage', const <MapEntry<String, String>>[
+                        MapEntry<String, String>('agents', 'Agents'),
+                        MapEntry<String, String>('tasks', '任务'),
+                        MapEntry<String, String>('approvals', '批准'),
+                        MapEntry<String, String>('budgets', '预算'),
+                      ]),
+                      _switch('恢复上次会话', 'restoreLastSession'),
+                      _switch('桌面通知', 'desktopNotifications'),
+                      _switch('提示音', 'sound'),
+                    ]),
+                    _group('连接 Hub', <Widget>[
+                      Text('Hub 地址: $_hubUrl', overflow: TextOverflow.ellipsis),
+                      Text('租户 ID: ${_tenantId.isEmpty ? '未填写' : _tenantId}',
+                          overflow: TextOverflow.ellipsis),
+                      Tooltip(
+                        message: _pairingText,
+                        child: Text('配对状态: $_pairingText',
+                            maxLines: 2, overflow: TextOverflow.ellipsis),
+                      ),
+                      const SizedBox(height: AppSpacing.sm),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: OutlinedButton(
+                          onPressed: widget.onRepair,
+                          child: const Text('重新配对'),
+                        ),
+                      ),
+                    ]),
+                    _group('订阅', <Widget>[
+                      if (_agentsError != null)
+                        Text(_agentsError!)
+                      else if (_agents == null)
+                        const LinearProgressIndicator()
+                      else ...<Widget>[
+                        Text('成员数 (Active 且订阅有效): $members'),
+                        for (final Agent a in agents)
+                          ListTile(
+                            contentPadding: EdgeInsets.zero,
+                            dense: true,
+                            title: Text(a.name.isEmpty ? a.agentId : a.name,
+                                overflow: TextOverflow.ellipsis),
+                            trailing: Text(subscriptionStatusLabel(a.subscriptionStatus)),
+                            onTap: () => _showSubscription(a),
+                          ),
+                      ],
+                    ]),
+                    ListenableBuilder(
+                      listenable: widget.updates,
+                      builder: (BuildContext context, _) => _group('软件更新', <Widget>[
+                        const Text('当前版本: v$kAppVersion'),
+                        Text(_updateStateText(widget.updates)),
+                        if ((widget.updates.available?.notes ?? '').isNotEmpty)
+                          Text('新版本说明: ${widget.updates.available!.notes}'),
+                        _switch('自动更新', 'autoUpdate'),
+                        Wrap(
+                          spacing: AppSpacing.sm,
+                          children: <Widget>[
+                            OutlinedButton(
+                              onPressed: () => widget.updates.check(),
+                              child: const Text('检查更新'),
+                            ),
+                            FilledButton(
+                              onPressed: widget.updates.available == null
+                                  ? null
+                                  : () => showUpdateDialog(context, widget.updates),
+                              child: const Text('立即更新'),
+                            ),
+                          ],
+                        ),
+                      ]),
+                    ),
+                  ],
+                ),
+              ),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: <Widget>[
+                  TextButton(
+                    onPressed: () async {
+                      appPrefs.value = Map<String, dynamic>.of(kDefaultPrefs);
+                      await PrefsStore.write(appPrefs.value);
+                      _displayName.text = '';
+                      if (mounted) setState(() {});
+                    },
+                    child: const Text('恢复默认'),
+                  ),
+                  const SizedBox(width: AppSpacing.sm),
+                  FilledButton(
+                    onPressed: () => Navigator.of(context).pop(),
+                    child: const Text('完成'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -351,20 +1434,4 @@ class _NavEntry {
 
   final String label;
   final IconData icon;
-}
-
-class _EmptyPlaceholder extends StatelessWidget {
-  const _EmptyPlaceholder({required this.label});
-
-  final String label;
-
-  @override
-  Widget build(BuildContext context) {
-    return Center(
-      child: Text(
-        '$label 暂无数据',
-        style: Theme.of(context).textTheme.bodyMedium,
-      ),
-    );
-  }
 }

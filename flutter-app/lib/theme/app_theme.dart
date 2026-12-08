@@ -1,3 +1,5 @@
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
 
 /// 设计 token: 颜色。
@@ -7,8 +9,15 @@ class AppColors {
   static const Color darkBackground = Color(0xFF08090A);
   static const Color darkSurface = Color(0xFF0F1011);
   static const Color darkBorder = Color(0x1FFFFFFF);
-  static const Color accent = Color(0xFFE4F222);
-  static const Color accentMuted = Color(0x29E4F222);
+  // 翡翠绿 accent (定样 v3), 固定不可改。
+  static const Color accent = Color(0xFF22C55E);
+  static const Color accentMuted = Color(0x2922C55E);
+  // 毛玻璃: 半透明面板 + 1px 浅色边框; 关闭毛玻璃时用 darkSurface 实色。
+  static const Color glassFillDark = Color(0x1AFFFFFF);
+  static const Color glassBorderDark = Color(0x29FFFFFF);
+  static const Color statusAmber = Color(0xFFF59E0B);
+  static const Color statusRed = Color(0xFFEF4444);
+  static const double glassBlurSigma = 12;
   static const Color textPrimaryDark = Color(0xFFFAFAFA);
   static const Color textSecondaryDark = Color(0x99FAFAFA);
   static const Color lightBackground = Color(0xFFFAFAFA);
@@ -231,6 +240,130 @@ class AppTheme {
       ),
       iconTheme: IconThemeData(color: textPrimary),
       dividerTheme: DividerThemeData(color: border, thickness: 0.5, space: 0.5),
+    );
+  }
+}
+
+/// 外观开关 (设置面板"外观"组): 毛玻璃 / 减少动态 / 紧凑列表。
+class GlassScope extends InheritedWidget {
+  const GlassScope({
+    super.key,
+    required this.glass,
+    required this.reduceMotion,
+    required this.compact,
+    required super.child,
+  });
+
+  final bool glass;
+  final bool reduceMotion;
+  final bool compact;
+
+  static GlassScope of(BuildContext context) {
+    return context.dependOnInheritedWidgetOfExactType<GlassScope>() ??
+        const GlassScope(
+          glass: true,
+          reduceMotion: false,
+          compact: false,
+          child: SizedBox.shrink(),
+        );
+  }
+
+  @override
+  bool updateShouldNotify(GlassScope oldWidget) =>
+      glass != oldWidget.glass ||
+      reduceMotion != oldWidget.reduceMotion ||
+      compact != oldWidget.compact;
+}
+
+/// 毛玻璃面板: 半透明 + blur(12) + 1px 浅色边框 + 对角高光; 关毛玻璃 = 实色。
+class GlassPanel extends StatelessWidget {
+  const GlassPanel({
+    super.key,
+    required this.child,
+    this.padding = const EdgeInsets.all(AppSpacing.md),
+    this.radius = AppRadius.large,
+  });
+
+  final Widget child;
+  final EdgeInsetsGeometry padding;
+  final double radius;
+
+  @override
+  Widget build(BuildContext context) {
+    final bool glass = GlassScope.of(context).glass;
+    final BorderRadius br = BorderRadius.circular(radius);
+    final Widget box = DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: br,
+        border: Border.all(color: AppColors.glassBorderDark, width: 1),
+        color: glass ? null : AppColors.darkSurface,
+        gradient: glass
+            ? const LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: <Color>[Color(0x29FFFFFF), Color(0x0DFFFFFF)],
+              )
+            : null,
+      ),
+      child: Padding(padding: padding, child: child),
+    );
+    if (!glass) return box;
+    return ClipRRect(
+      borderRadius: br,
+      child: BackdropFilter(
+        filter: ui.ImageFilter.blur(
+          sigmaX: AppColors.glassBlurSigma,
+          sigmaY: AppColors.glassBlurSigma,
+        ),
+        child: box,
+      ),
+    );
+  }
+}
+
+/// 按下缩放 0.95 (100ms) + hover 微动 (180ms); 用 transform, 不产生布局移位。
+class PressScale extends StatefulWidget {
+  const PressScale({
+    super.key,
+    required this.child,
+    this.onTap,
+    this.onSecondaryTapDown,
+  });
+
+  final Widget child;
+  final VoidCallback? onTap;
+  final GestureTapDownCallback? onSecondaryTapDown;
+
+  @override
+  State<PressScale> createState() => _PressScaleState();
+}
+
+class _PressScaleState extends State<PressScale> {
+  bool _down = false;
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final bool reduce = GlassScope.of(context).reduceMotion;
+    final bool enabled = widget.onTap != null;
+    final double scale = _down ? 0.95 : (_hover && enabled && !reduce ? 1.01 : 1.0);
+    return MouseRegion(
+      cursor: enabled ? SystemMouseCursors.click : MouseCursor.defer,
+      onEnter: (_) => setState(() => _hover = true),
+      onExit: (_) => setState(() => _hover = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTapDown: enabled ? (_) => setState(() => _down = true) : null,
+        onTapUp: enabled ? (_) => setState(() => _down = false) : null,
+        onTapCancel: enabled ? () => setState(() => _down = false) : null,
+        onTap: widget.onTap,
+        onSecondaryTapDown: widget.onSecondaryTapDown,
+        child: AnimatedScale(
+          scale: scale,
+          duration: Duration(milliseconds: _down ? 100 : 180),
+          child: widget.child,
+        ),
+      ),
     );
   }
 }

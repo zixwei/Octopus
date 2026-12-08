@@ -10,6 +10,7 @@ import '../core/config.dart';
 import '../core/errors.dart';
 import '../core/event_stream.dart';
 import '../core/models.dart';
+import '../core/vendor_logos.dart';
 import '../theme/app_theme.dart';
 import 'task_detail_page.dart';
 
@@ -25,8 +26,9 @@ class _TasksPageState extends ConsumerState<TasksPage> {
   bool _loading = true;
   String? _errorMessage;
 
-  // 实时推送: 收到任务相关事件即刷新列表; 5s 轮询只在 SSE 断开超过
+  // 实时推送: 收到任务相关事件即刷新列表; 30s 轮询只在 SSE 断开超过
   // AppConfig.eventStreamFallbackAfter 未恢复时才启用 (回退)。
+  static const Duration _fallbackPollInterval = Duration(seconds: 30);
   EventStream? _eventStream;
   StreamSubscription<HubEvent>? _eventSubscription;
   StreamSubscription<EventStreamStatus>? _statusSubscription;
@@ -34,6 +36,7 @@ class _TasksPageState extends ConsumerState<TasksPage> {
   Timer? _pollTimer;
   Timer? _refreshDebounce;
   bool _streamLive = false;
+  bool _fallbackPolling = false;
 
   @override
   void initState() {
@@ -97,16 +100,18 @@ class _TasksPageState extends ConsumerState<TasksPage> {
   }
 
   void _startFallbackPolling() {
-    // 回退轮询沿用本页原来的 5s 间隔。
-    _pollTimer ??= Timer.periodic(const Duration(seconds: 5), (_) {
+    // §4.9: 降级轮询间隔至少 30s。
+    _pollTimer ??= Timer.periodic(_fallbackPollInterval, (_) {
       _loadTasks(showSpinner: false);
     });
+    if (mounted) setState(() => _fallbackPolling = true);
   }
 
   void _stopFallbackPolling() {
     _fallbackTimer?.cancel();
     _pollTimer?.cancel();
     _pollTimer = null;
+    if (mounted && _fallbackPolling) setState(() => _fallbackPolling = false);
   }
 
   Future<void> _loadTasks({required bool showSpinner}) async {
@@ -169,9 +174,12 @@ class _TasksPageState extends ConsumerState<TasksPage> {
       );
       return;
     }
+    // 指派给默认当前主聊成员 (§4.11)。
+    final String mainSlot = await ref.read(vendorStoreProvider).readMainSlot();
+    if (!mounted) return;
     final result = await showDialog<_NewTaskFormResult>(
       context: context,
-      builder: (_) => _NewTaskDialog(agents: agents),
+      builder: (_) => _NewTaskDialog(agents: agents, defaultAgentId: mainSlot),
     );
     if (result == null) return;
     await _submitNewTask(result);
@@ -258,9 +266,11 @@ class _TasksPageState extends ConsumerState<TasksPage> {
                   children: [
                     Text('任务', style: Theme.of(context).textTheme.titleLarge),
                     const SizedBox(width: AppSpacing.sm),
-                    // 连接模式指示: 实时 = 事件驱动, 轮询 = SSE 已断开超 30s 的回退。
+                    // 连接模式指示: 实时 = 事件驱动; 离线-轮询中 = SSE 断开超 30s 的回退。
                     Text(
-                      _streamLive ? '实时' : '轮询',
+                      _streamLive
+                          ? '实时'
+                          : (_fallbackPolling ? '离线-轮询中' : '重连中'),
                       style: Theme.of(context).textTheme.bodySmall,
                     ),
                   ],
@@ -268,7 +278,7 @@ class _TasksPageState extends ConsumerState<TasksPage> {
                 FilledButton.icon(
                   onPressed: _openNewTaskDialog,
                   icon: const Icon(Icons.add),
-                  label: const Text('新建任务'),
+                  label: const Text('+ 新建任务'),
                 ),
               ],
             ),
@@ -390,9 +400,10 @@ class _NewTaskFormResult {
 }
 
 class _NewTaskDialog extends StatefulWidget {
-  const _NewTaskDialog({required this.agents});
+  const _NewTaskDialog({required this.agents, this.defaultAgentId});
 
   final List<Map<String, dynamic>> agents;
+  final String? defaultAgentId;
 
   @override
   State<_NewTaskDialog> createState() => _NewTaskDialogState();
@@ -408,7 +419,11 @@ class _NewTaskDialogState extends State<_NewTaskDialog> {
   @override
   void initState() {
     super.initState();
-    if (widget.agents.isNotEmpty) {
+    final bool slotActive = widget.agents
+        .any((Map<String, dynamic> a) => a['agent_id'] == widget.defaultAgentId);
+    if (slotActive) {
+      _selectedAgentId = widget.defaultAgentId;
+    } else if (widget.agents.isNotEmpty) {
       _selectedAgentId = widget.agents.first['agent_id'] as String?;
     }
   }
@@ -435,7 +450,7 @@ class _NewTaskDialogState extends State<_NewTaskDialog> {
               children: [
                 DropdownButtonFormField<String>(
                   initialValue: _selectedAgentId,
-                  decoration: const InputDecoration(labelText: 'Agent'),
+                  decoration: const InputDecoration(labelText: '指派给'),
                   items: widget.agents.map((agent) {
                     final id = agent['agent_id'] as String;
                     final name = (agent['name'] as String?) ?? id;
@@ -449,7 +464,7 @@ class _NewTaskDialogState extends State<_NewTaskDialog> {
                 const SizedBox(height: AppSpacing.md),
                 TextFormField(
                   controller: _titleController,
-                  decoration: const InputDecoration(labelText: '标题'),
+                  decoration: const InputDecoration(labelText: '任务标题'),
                   validator: (value) =>
                       (value == null || value.trim().isEmpty) ? '请输入标题' : null,
                 ),
@@ -498,7 +513,7 @@ class _NewTaskDialogState extends State<_NewTaskDialog> {
               ),
             );
           },
-          child: const Text('创建'),
+          child: const Text('创建并派发'),
         ),
       ],
     );
