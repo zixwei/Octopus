@@ -78,8 +78,12 @@ def _review_expiry(tenant_id, now_dt, grace):
                 "days_left": int(left.days),
             })
         elif now_dt > expires + grace:
+            # Pass the observed row id (Codex P2, PR #50 round 1): a
+            # renewal verified between this scan and the transaction
+            # must not be expired in the old row's place.
             row, suspended, outcome = db.transition_subscription_status(
-                tenant_id, agent_id, "expired"
+                tenant_id, agent_id, "expired",
+                subscription_id=sub["subscription_id"],
             )
             if outcome == "race":
                 logger.warning(
@@ -109,7 +113,10 @@ def _review_unrecorded(tenant_id):
             continue
         audit.record(tenant_id, "subscription.missing", agent_id, {"agent_id": agent_id})
         if config.SUBSCRIPTION_ENFORCE_UNRECORDED:
-            if db.set_agent_status(agent_id, "Suspended", tenant_id=tenant_id):
+            # Atomic recheck (Codex P2, PR #50 round 1): a record attached
+            # and verified between the read above and this call must not
+            # be suspended.
+            if db.suspend_agent_if_unrecorded(tenant_id, agent_id):
                 audit.record(tenant_id, "agent.suspend", agent_id, {
                     "agent_id": agent_id,
                     "reason": "subscription_missing_enforced",

@@ -434,10 +434,14 @@ def approve_agent(agent_id: str, body: ApproveAgentBody | None = None,
         or confirmation["used"]
     ):
         _admit_denied(auth, agent_id, "admission_not_confirmed")
-    # 4. CAS + subscription re-check in one transaction.
+    # 4. CAS + subscription re-check + confirmation consume in one
+    # transaction (Codex P2, PR #50 round 1: consuming separately left a
+    # crash window where the confirmation stayed reusable).
     outcome, _agent_row = "race", None
     for _attempt in range(3):
-        outcome, _agent_row = db.approve_agent_with_subscription(tenant_id, agent_id)
+        outcome, _agent_row = db.approve_agent_with_subscription(
+            tenant_id, agent_id, consume_approval_id=approval_id
+        )
         if outcome != "race":
             break
     if outcome == "race":
@@ -446,14 +450,14 @@ def approve_agent(agent_id: str, body: ApproveAgentBody | None = None,
         raise HTTPException(status_code=404, detail=f"agent {agent_id} not found")
     if outcome in ("subscription_missing", "subscription_expired", "subscription_bound"):
         _admit_denied(auth, agent_id, outcome)
+    if outcome == "confirmation_consumed":
+        # The confirmation was consumed (or revoked) after the read-only
+        # check; the admission was rolled back with it.
+        _admit_denied(auth, agent_id, "admission_not_confirmed")
     if outcome == "already_active":
         # No state change: the single-use confirmation is NOT consumed.
         return registry.get_agent(agent_id, tenant_id)
-    # 5. Consume the confirmation. Losing it to a concurrent request leaves
-    # the member Active (the other request admitted it legitimately).
-    if not approvals_service.consume_approval(approval_id):
-        _admit_denied(auth, agent_id, "admission_not_confirmed")
-    # 6. Audit only. agent.status.changed was already written inside
+    # 5. Audit only. agent.status.changed was already written inside
     # db.approve_agent_with_subscription's transaction; writing it here too
     # would emit it twice (#yrqyzz part-1 fallback lesson).
     audit.record(tenant_id, "agent.approve", agent_id, {
@@ -476,7 +480,8 @@ def suspend_agent(agent_id: str, auth=Depends(require_tenant_auth)):
     )
     if target is not None and target["status"] == "valid":
         row, _suspended, outcome = db.transition_subscription_status(
-            tenant_id, agent_id, "released"
+            tenant_id, agent_id, "released",
+            subscription_id=target["subscription_id"],
         )
         if outcome == "race":
             raise HTTPException(status_code=409, detail="agent_status_race")
@@ -592,6 +597,7 @@ def revoke_agent_subscription(agent_id: str, body: SubscriptionRevokeIn,
     audit.record(tenant_id, "subscription.revoked", agent_id, {
         "agent_id": agent_id,
         "subscription_id": row["subscription_id"],
+        "notes": body.notes,
         "principal": audit.principal(auth),
     })
     if suspended:

@@ -717,7 +717,7 @@ def verify_subscription(tenant_id, agent_id, verified_by, notes):
 
 
 def transition_subscription_status(tenant_id, agent_id, to_status, *,
-                                   suspend_if_active=True):
+                                   suspend_if_active=True, subscription_id=None):
     """Move the member's subscription to revoked / expired / released and,
     when suspend_if_active and the member is Active, suspend it in the same
     transaction (agent.status.changed written there too). Returns
@@ -726,7 +726,10 @@ def transition_subscription_status(tenant_id, agent_id, to_status, *,
 
     Row acted on: for "expired", the row marked valid (expiry is about
     that row, even while a newer declaration is pending, brief §4.2); for
-    "revoked" / "released", the effective-or-latest row (ruling 2). Does
+    "revoked" / "released", the effective-or-latest row (ruling 2). When
+    subscription_id is given, that exact row is acted on instead (Codex
+    P2, PR #50 round 1): a caller that observed a row must not expire or
+    release a different row verified in the meantime. Does
     not call set_agent_status (that opens its own connection, i.e. a
     second transaction)."""
     from app.messaging import now_iso as _now_iso
@@ -735,7 +738,12 @@ def transition_subscription_status(tenant_id, agent_id, to_status, *,
     for _attempt in range(3):
         with connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            if to_status == "expired":
+            if subscription_id is not None:
+                row = _subscription_row_by_id(conn, subscription_id)
+                if (row is None or row["tenant_id"] != tenant_id
+                        or row["agent_id"] != agent_id):
+                    return None, False, "not_found"
+            elif to_status == "expired":
                 row = (_valid_subscription_row(conn, tenant_id, agent_id)
                        or _latest_subscription_row(conn, tenant_id, agent_id))
             else:
@@ -781,13 +789,55 @@ def transition_subscription_status(tenant_id, agent_id, to_status, *,
     return None, False, "race"
 
 
-def approve_agent_with_subscription(tenant_id, agent_id):
+def suspend_agent_if_unrecorded(tenant_id, agent_id):
+    """Suspend an Active member only if it still has no subscription row
+    at all (Codex P2, PR #50 round 1): the check and the suspension run
+    in one BEGIN IMMEDIATE transaction, so a record attached and verified
+    between the review's read and this call is not suspended. "No record"
+    means no row of any status, matching the review's get_subscription()
+    is-None check. Returns True when the member was suspended, False when
+    it already had a record, was not Active, or does not exist."""
+    for _attempt in range(3):
+        with connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            agent = conn.execute(
+                "SELECT status FROM agents WHERE agent_id = ? AND tenant_id = ?",
+                (agent_id, tenant_id),
+            ).fetchone()
+            if agent is None or agent["status"] != "Active":
+                return False
+            has_row = conn.execute(
+                "SELECT 1 FROM subscriptions WHERE tenant_id = ? AND agent_id = ? LIMIT 1",
+                (tenant_id, agent_id),
+            ).fetchone()
+            if has_row is not None:
+                return False
+            cur = conn.execute(
+                "UPDATE agents SET status = 'Suspended' "
+                "WHERE agent_id = ? AND tenant_id = ? AND status = 'Active'",
+                (agent_id, tenant_id),
+            )
+            if cur.rowcount == 0:
+                conn.rollback()
+                continue
+            _write_agent_status_event(conn, tenant_id, agent_id, "Active", "Suspended")
+            conn.commit()
+            return True
+    return False
+
+
+def approve_agent_with_subscription(tenant_id, agent_id, consume_approval_id=None):
     """Pending/Suspended -> Active, re-checking the subscription inside the
     same transaction as the CAS (brief §3.3, §6.1): a revoke or expiry that
-    commits after the route's read-only checks is seen here. Returns
-    (outcome, agent_row_or_None), outcome in {"ok", "not_found",
-    "already_active", "subscription_missing", "subscription_expired",
-    "subscription_bound", "race"}. Does not call set_agent_status."""
+    commits after the route's read-only checks is seen here. When
+    consume_approval_id is given, the owner confirmation is consumed in
+    that same transaction (Codex P2, PR #50 round 1): a crash between the
+    CAS commit and a separate consume used to leave the confirmation
+    granted and reusable for a later admission without fresh owner
+    confirmation. Returns (outcome, agent_row_or_None), outcome in {"ok",
+    "not_found", "already_active", "subscription_missing",
+    "subscription_expired", "subscription_bound", "confirmation_consumed",
+    "race"}. Does not call set_agent_status."""
     from app.messaging import now_iso as _now_iso
 
     for _attempt in range(3):
@@ -815,6 +865,19 @@ def approve_agent_with_subscription(tenant_id, agent_id):
             if cur.rowcount == 0:
                 conn.rollback()
                 continue
+            if consume_approval_id is not None:
+                cur = conn.execute(
+                    "UPDATE approvals SET used = 1 "
+                    "WHERE approval_id = ? AND tenant_id = ? "
+                    "AND status = 'granted' AND used = 0",
+                    (consume_approval_id, tenant_id),
+                )
+                if cur.rowcount == 0:
+                    # The confirmation was consumed (or revoked) after the
+                    # route's read-only check: roll the admission back
+                    # too, so no admission happens on a dead confirmation.
+                    conn.rollback()
+                    return "confirmation_consumed", None
             _write_agent_status_event(conn, tenant_id, agent_id, from_status, "Active")
             updated = conn.execute(
                 "SELECT * FROM agents WHERE agent_id = ? AND tenant_id = ?",

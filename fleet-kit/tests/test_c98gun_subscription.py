@@ -370,6 +370,10 @@ def test_a7_revoke_suspends_and_kills_key(client):
     assert body["agent"]["status"] == "Suspended"
     assert client.get("/agents", headers=_h(WORKER_KEY)).status_code == 401
     assert "subscription.revoked" in _actions()
+    # Codex P2-4 (PR #50 round 1): the submitted revocation notes must
+    # reach the audit record.
+    revoked = [e for e in _audit() if e["action"] == "subscription.revoked"]
+    assert revoked and revoked[-1]["detail"]["notes"] == "refund"
     # Second revoke: nothing in force any more.
     r = client.post("/agents/worker/subscription/revoke", json={}, headers=_h(TENANT_KEY))
     assert r.status_code == 409 and r.json()["detail"] == "subscription_not_active"
@@ -617,3 +621,107 @@ def test_a14_concurrent_verify_binds_exactly_once(client):
                  if s["account_ref_hash"] == hashlib.sha256(f"shared-{i}".encode()).hexdigest()
                  and s["status"] == "valid"]
         assert len(valid) == 1
+
+
+# --- Codex P2 regressions, round 1 (PR #50 re-review, 2026-12-08 02:12 ET) ---
+
+
+def test_codex1_admission_consumes_confirmation_atomically(client):
+    # Codex P2-1: the owner confirmation must be consumed in the same
+    # transaction as the status change. A confirmation already used when
+    # admission runs (concurrent request, or a crash-retry after the
+    # first admission committed but before its separate consume) must
+    # admit nothing.
+    _register(client, "worker")
+    assert _attach(client, "worker").status_code == 200
+    assert _verify(client, "worker").status_code == 200
+    approval_id = _confirm(client, "worker")
+    assert db.consume_approval(approval_id) is True
+    outcome, _row = db.approve_agent_with_subscription(
+        TENANT, "worker", consume_approval_id=approval_id
+    )
+    assert outcome == "confirmation_consumed"
+    assert _status("worker") == "Pending"
+    # Fresh confirmation: admission and consume commit together.
+    approval_id = _confirm(client, "worker")
+    outcome, _row = db.approve_agent_with_subscription(
+        TENANT, "worker", consume_approval_id=approval_id
+    )
+    assert outcome == "ok"
+    assert _status("worker") == "Active"
+    assert db.consume_approval(approval_id) is False  # already used
+
+
+def test_codex1_expire_only_the_observed_row(client):
+    # Codex P2-2: a renewal verified after the review observed the old
+    # row must not be expired in the old row's place.
+    _register(client, "worker")
+    admit_agent(client, TENANT_KEY, "worker", account_ref="seat-1")
+    old_id = db.get_subscription(TENANT, "worker")["subscription_id"]
+    _expire_valid_row_in_db("worker", "2020-01-01T00:00:00Z")
+    assert _attach(client, "worker", account_ref="seat-2").status_code == 200
+    assert _verify(client, "worker").status_code == 200
+    row, suspended, outcome = db.transition_subscription_status(
+        TENANT, "worker", "expired", subscription_id=old_id
+    )
+    assert outcome == "not_flippable"
+    assert suspended is False
+    assert db.get_subscription(TENANT, "worker")["status"] == "valid"
+    assert _status("worker") == "Active"
+    # The observed row, still valid and overdue, does expire.
+    _register(client, "worker2")
+    admit_agent(client, TENANT_KEY, "worker2", account_ref="seat-3")
+    row2_id = db.get_subscription(TENANT, "worker2")["subscription_id"]
+    _expire_valid_row_in_db("worker2", "2020-01-01T00:00:00Z")
+    row, suspended, outcome = db.transition_subscription_status(
+        TENANT, "worker2", "expired", subscription_id=row2_id
+    )
+    assert outcome == "ok" and suspended is True
+    assert row["status"] == "expired"
+    assert _status("worker2") == "Suspended"
+
+
+def test_codex1_review_expiry_race_with_renewal(client, monkeypatch):
+    # Codex P2-2 at review level: the renewal lands between the scan
+    # (which observed the overdue row) and the expiry transaction.
+    _register(client, "worker")
+    admit_agent(client, TENANT_KEY, "worker", account_ref="seat-1")
+    _expire_valid_row_in_db("worker", "2020-01-01T00:00:00Z")
+    real_transition = db.transition_subscription_status
+
+    def _renew_then_transition(*args, **kwargs):
+        assert _attach(client, "worker", account_ref="seat-2").status_code == 200
+        assert _verify(client, "worker").status_code == 200
+        return real_transition(*args, **kwargs)
+
+    monkeypatch.setattr(db, "transition_subscription_status", _renew_then_transition)
+    subscriptions.review_once(now="2020-01-10T00:00:00+00:00")
+    assert _status("worker") == "Active"
+    assert db.get_subscription(TENANT, "worker")["status"] == "valid"
+    assert "subscription.expired" not in _actions()
+
+
+def test_codex1_unrecorded_suspend_rechecks_atomically(client, monkeypatch):
+    # Codex P2-3: enforcement must not suspend a member whose record
+    # appeared after the review's read.
+    db.insert_agent("legacy", TENANT, "legacy", "http://legacy.invalid", [],
+                    "Active", now_iso())
+    assert db.suspend_agent_if_unrecorded(TENANT, "legacy") is True
+    assert _status("legacy") == "Suspended"
+    # A record of any status counts as recorded: this member was revoked,
+    # then re-admitted on a new subscription.
+    _register(client, "worker")
+    admit_agent(client, TENANT_KEY, "worker")
+    assert client.post("/agents/worker/subscription/revoke", json={},
+                       headers=_h(TENANT_KEY)).status_code == 200
+    assert _attach(client, "worker", account_ref="seat-2").status_code == 200
+    assert _verify(client, "worker").status_code == 200
+    approval_id = _confirm(client, "worker")
+    assert _approve(client, "worker", approval_id).status_code == 200
+    assert _status("worker") == "Active"
+    assert db.suspend_agent_if_unrecorded(TENANT, "worker") is False
+    assert _status("worker") == "Active"
+    # Review level, enforcement on: the member is not suspended either.
+    monkeypatch.setattr(config, "SUBSCRIPTION_ENFORCE_UNRECORDED", True)
+    subscriptions.review_once()
+    assert _status("worker") == "Active"
