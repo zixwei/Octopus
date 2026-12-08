@@ -10,6 +10,7 @@ import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from conftest import admit_agent
 from cryptography.hazmat.primitives.asymmetric import ec
 from fastapi.testclient import TestClient
 
@@ -142,9 +143,8 @@ def test_p1_valid_signature_verified_and_approve_succeeds(client):
     assert ver.status_code == 200, ver.text
     assert ver.json()["verification_state"] == "VERIFIED"
     assert ver.json()["card"] == card
-    approved = client.post("/agents/worker/approve", headers=TENANT_HEADERS)
-    assert approved.status_code == 200, approved.text
-    assert approved.json().get("status") == "Active"
+    approved = admit_agent(client, "tenant-key-a", "worker")
+    assert approved.get("status") == "Active"
     entries = _audit_verified()
     assert len(entries) == 1
     assert entries[0]["detail"]["verification_state"] == "VERIFIED"
@@ -266,6 +266,5 @@ def test_card_cross_tenant_404(client):
 def test_no_card_approve_still_works(client):
     """Backward compat: an agent with no card at all approves as before."""
     _create_worker(client)
-    r = client.post("/agents/worker/approve", headers=TENANT_HEADERS)
-    assert r.status_code == 200, r.text
-    assert r.json().get("status") == "Active"
+    r = admit_agent(client, "tenant-key-a", "worker")
+    assert r.get("status") == "Active"

@@ -69,6 +69,14 @@ def _seed_demo_agents() -> None:
     Runs before the Hub starts, against the same database the Hub will
     use. Idempotent: re-running the launcher leaves existing rows alone
     (activating them if they were left non-Active).
+
+    #c98gun (O8): the seeded agents (console / orchestrator / worker) are
+    marked as demo by their tenant id "demo-tenant" -- there is no extra
+    column. That tenant is exempt from the subscription review and the
+    startup warning, and GET /agents shows is_demo=true for it. The seeds
+    stay Active directly and never go through POST /agents/{id}/approve.
+    A production Hub must run a non-demo configuration with this seeding
+    turned off.
     """
     from app import storage as db
     from app.messaging import now_iso

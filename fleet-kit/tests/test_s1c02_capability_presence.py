@@ -13,6 +13,7 @@ import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from conftest import admit_agent
 from fastapi.testclient import TestClient
 
 from app.identity.keyhash import hash_key, hash_key_map
@@ -63,9 +64,14 @@ def _register(client, agent_id, headers=TENANT_HEADERS, capabilities=None, name=
 
 
 def _approve(client, agent_id, headers=TENANT_HEADERS):
-    resp = client.post(f"/agents/{agent_id}/approve", headers=headers)
-    assert resp.status_code == 200
-    return resp
+    # #c98gun: approval now needs a verified subscription + owner
+    # confirmation; callers ignore the return value.
+    return admit_agent(
+        client,
+        headers["X-API-Key"],
+        agent_id,
+        account_ref=f"test-subscription-{agent_id}",
+    )
 
 
 def test_get_single_agent_returns_capabilities(client):

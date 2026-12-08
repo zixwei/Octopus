@@ -31,6 +31,7 @@ tests/test_s1c05_a2a_communication.py、tests/test_s1c03_permission_model.py 相
 import json
 
 import pytest
+from conftest import admit_agent
 from fastapi.testclient import TestClient
 
 from app.main import app
@@ -99,10 +100,7 @@ def _register_and_approve(client, agent_id):
         },
     )
     assert response.status_code == 200, response.text
-    response = client.post(
-        f"/agents/{agent_id}/approve", headers=_tenant_headers()
-    )
-    assert response.status_code == 200, response.text
+    admit_agent(client, "key-a", agent_id, account_ref=f"test-subscription-{agent_id}")
 
 
 def _create_task(client, headers, agent_id, title):

@@ -16,6 +16,7 @@ import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from conftest import admit_agent
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519
 from fastapi.testclient import TestClient
 
@@ -144,8 +145,7 @@ def _register_worker(c):
         headers=TENANT_A_HEADERS,
     )
     assert r.status_code == 200, r.text
-    r = c.post("/agents/worker/approve", headers=TENANT_A_HEADERS)
-    assert r.status_code == 200, r.text
+    admit_agent(c, "key-a", "worker")
 
 
 def _register_connector(c, connector_id=CONNECTOR_ID):

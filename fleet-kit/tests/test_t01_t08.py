@@ -18,6 +18,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+from conftest import admit_agent
 
 import pytest
 from fastapi.testclient import TestClient
@@ -52,8 +53,7 @@ def _make_agent(client, agent_id, headers):
         headers=headers,
     )
     assert r.status_code == 200, r.text
-    r = client.post(f"/agents/{agent_id}/approve", headers=headers)
-    assert r.json()["status"] == "Active"
+    assert admit_agent(client, headers["X-API-Key"], agent_id, account_ref=f"test-subscription-{agent_id}")["status"] == "Active"
 
 
 def test_t01_two_way_round_trip():

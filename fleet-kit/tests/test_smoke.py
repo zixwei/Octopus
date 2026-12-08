@@ -4,6 +4,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+from conftest import admit_agent
 
 import pytest
 from fastapi.testclient import TestClient
@@ -46,7 +47,7 @@ def test_core_flow_protocol_fleet():
         headers=HEADERS,
     )
     assert r.status_code == 200, r.text
-    assert client.post("/agents/agent-a/approve", headers=HEADERS).json()["status"] == "Active"
+    assert admit_agent(client, "smoke-test-key", "agent-a")["status"] == "Active"
 
     r = client.post(
         "/tasks",
@@ -113,7 +114,7 @@ def test_tenant_cannot_suspend_foreign_agent(tmp_path, monkeypatch):
         ).status_code
         == 200
     )
-    assert client.post("/agents/agent-a/approve", headers=ha).status_code == 200
+    admit_agent(client, "key-a", "agent-a")
     # Tenant B cannot suspend A's agent
     assert client.post("/agents/agent-a/suspend", headers=hb).status_code == 404
     # Agent key cannot suspend either
@@ -136,7 +137,7 @@ def test_client_idempotency_key_retry():
         },
         headers=HEADERS,
     )
-    client.post("/agents/agent-a/approve", headers=HEADERS)
+    admit_agent(client, "smoke-test-key", "agent-a")
     task_id = client.post(
         "/tasks", json={"agent_id": "agent-a", "title": "idem"}, headers=HEADERS
     ).json()["task_id"]

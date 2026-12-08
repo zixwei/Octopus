@@ -251,6 +251,27 @@ CREATE TABLE IF NOT EXISTS tenant_cursors (
     tenant_id TEXT PRIMARY KEY,
     last_tenant_seq INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS subscriptions (
+    subscription_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    vendor TEXT NOT NULL,
+    plan_label TEXT NOT NULL,
+    account_ref_hash TEXT NOT NULL,
+    reference TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending_verification',
+    verified_by TEXT NOT NULL DEFAULT '',
+    verified_at TEXT,
+    expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    notes TEXT NOT NULL DEFAULT ''
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_sub_active_binding
+    ON subscriptions (tenant_id, account_ref_hash) WHERE status = 'valid';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_sub_active_agent
+    ON subscriptions (tenant_id, agent_id) WHERE status = 'valid';
+CREATE INDEX IF NOT EXISTS idx_sub_agent_created
+    ON subscriptions (tenant_id, agent_id, created_at);
 """
 
 
@@ -453,6 +474,375 @@ def set_agent_status(agent_id, status, tenant_id=None):
             conn.commit()
             return True
     return False
+
+
+# --- #c98gun subscription admission (whitepaper v1.2 §3 principle 8, §5.3) ---
+#
+# Rows only ever change status; there is no DELETE anywhere (brief §4.8).
+# account_ref_hash is the SHA-256 the admin computed outside the Hub; the
+# raw account identifier never reaches this module.
+#
+# Every read-then-write function below opens its block with BEGIN
+# IMMEDIATE: Python's sqlite3 only starts a transaction implicitly at the
+# first INSERT/UPDATE, so the reads at the top of a plain `with connect()`
+# block would run outside it and a concurrent revoke/verify could commit
+# between our read and our write (append_audit_transaction guards the
+# same race the same way). Inside those blocks every read goes through
+# the block's own `conn` (private helpers taking conn); no function that
+# opens its own connection is called there. The `with` block still
+# commits on success and rolls back on any exception.
+#
+# "Effective subscription" (ruling 2, xuse 2026-12-08): a row with status
+# 'valid' that has not expired. When a member has one, approve / derived
+# status / release / revoke judge that row, even while a newer declaration
+# is pending; only without one do they judge the member's latest row.
+
+SUBSCRIPTION_FLIPPABLE_FROM = {
+    "revoked": ("valid", "pending_verification"),
+    "expired": ("valid",),
+    "released": ("valid",),
+}
+
+
+def _sub_parse_ts(value):
+    """ISO-8601 -> aware datetime for subscription comparisons. A trailing
+    Z becomes +00:00 (registry._parse_iso); a value without an offset is
+    taken as UTC (ruling 3; main._parse_iso_ts precedent), so comparing it
+    with the aware Hub clock never raises TypeError. The stored string is
+    never rewritten. None on failure."""
+    if not value:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
+def _latest_subscription_row(conn, tenant_id, agent_id):
+    row = conn.execute(
+        "SELECT * FROM subscriptions WHERE tenant_id = ? AND agent_id = ? "
+        "ORDER BY created_at DESC, rowid DESC LIMIT 1",
+        (tenant_id, agent_id),
+    ).fetchone()
+    return dict(row) if row else None
+
+
+def _valid_subscription_row(conn, tenant_id, agent_id):
+    """The member's row marked 'valid' (at most one, by
+    idx_sub_active_agent), expired or not. Used where the index itself is
+    the concern (verify must supersede it) and by the expiry review (an
+    old valid row follows the normal expiry path even while a newer
+    declaration is pending, brief §4.2)."""
+    row = conn.execute(
+        "SELECT * FROM subscriptions WHERE tenant_id = ? AND agent_id = ? "
+        "AND status = 'valid' ORDER BY created_at DESC, rowid DESC LIMIT 1",
+        (tenant_id, agent_id),
+    ).fetchone()
+    return dict(row) if row else None
+
+
+def _effective_or_latest_row(conn, tenant_id, agent_id, now_dt):
+    """Ruling 2: the effective row (valid and not expired) when the member
+    has one, else its latest row (None when it has no record)."""
+    valid = _valid_subscription_row(conn, tenant_id, agent_id)
+    if valid is not None:
+        expires = _sub_parse_ts(valid["expires_at"])
+        if expires is not None and expires >= now_dt:
+            return valid
+    return _latest_subscription_row(conn, tenant_id, agent_id)
+
+
+def _subscription_row_by_id(conn, subscription_id):
+    row = conn.execute(
+        "SELECT * FROM subscriptions WHERE subscription_id = ?",
+        (subscription_id,),
+    ).fetchone()
+    return dict(row) if row else None
+
+
+def _write_agent_status_event(conn, tenant_id, agent_id, from_status, to_status):
+    """agent.status.changed on an already-open transaction; envelope shape
+    copied from set_agent_status (sender/recipient "console",
+    task_id=agent_id, payload agent_id/from/to)."""
+    from app.messaging import build_envelope
+
+    envelope = build_envelope(
+        tenant_id=tenant_id,
+        sender_agent_id="console",
+        recipient_agent_id="console",
+        task_id=agent_id,
+        event_type="agent.status.changed",
+        payload={"agent_id": agent_id, "from": from_status, "to": to_status},
+    )
+    insert_hub_event(
+        conn, tenant_id=tenant_id, task_id=agent_id,
+        event_type="agent.status.changed", envelope=envelope,
+    )
+
+
+def _admission_refusal(conn, tenant_id, agent_id, sub, now_dt):
+    """None when `sub` (the member's effective-or-latest row) admits the
+    member, else the refusal outcome string (brief §5.1 item 7)."""
+    if sub is None:
+        return "subscription_missing"
+    status = sub["status"]
+    if status == "expired":
+        return "subscription_expired"
+    if status != "valid":
+        # pending_verification / revoked / superseded / released
+        return "subscription_missing"
+    expires = _sub_parse_ts(sub["expires_at"])
+    if expires is None or expires < now_dt:
+        # Unparseable stored value fails closed. No grace at approve time
+        # (brief §2.5): the grace only delays the review's suspension.
+        return "subscription_expired"
+    other = conn.execute(
+        "SELECT 1 FROM subscriptions WHERE tenant_id = ? AND account_ref_hash = ? "
+        "AND status = 'valid' AND agent_id != ? LIMIT 1",
+        (tenant_id, sub["account_ref_hash"], agent_id),
+    ).fetchone()
+    if other is not None:
+        return "subscription_bound"
+    return None
+
+
+def get_subscription(tenant_id, agent_id):
+    """The member's latest subscription row (created_at DESC, rowid DESC),
+    or None when it has no record at all."""
+    with connect() as conn:
+        return _latest_subscription_row(conn, tenant_id, agent_id)
+
+
+def list_subscriptions(tenant_id=None):
+    with connect() as conn:
+        if tenant_id is None:
+            rows = conn.execute(
+                "SELECT * FROM subscriptions ORDER BY created_at"
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM subscriptions WHERE tenant_id = ? ORDER BY created_at",
+                (tenant_id,),
+            ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def list_tenant_ids():
+    """Tenants that have at least one agent (the review enumerates these)."""
+    with connect() as conn:
+        rows = conn.execute("SELECT DISTINCT tenant_id FROM agents").fetchall()
+    return [r["tenant_id"] for r in rows]
+
+
+def upsert_subscription_declaration(tenant_id, agent_id, vendor, plan_label,
+                                    account_ref_hash, reference, expires_at, notes):
+    """Attach or update a declaration. An existing pending_verification row
+    is updated in place (same subscription_id / created_at); otherwise a
+    new pending row is inserted. A valid row is never touched here (brief
+    §4.2): it stays in force until the new row is verified."""
+    from app.messaging import now_iso as _now_iso
+
+    with connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        pending = conn.execute(
+            "SELECT subscription_id FROM subscriptions WHERE tenant_id = ? AND agent_id = ? "
+            "AND status = 'pending_verification' ORDER BY created_at DESC, rowid DESC LIMIT 1",
+            (tenant_id, agent_id),
+        ).fetchone()
+        if pending is not None:
+            subscription_id = pending["subscription_id"]
+            conn.execute(
+                "UPDATE subscriptions SET vendor = ?, plan_label = ?, account_ref_hash = ?, "
+                "reference = ?, expires_at = ?, notes = ? WHERE subscription_id = ?",
+                (vendor, plan_label, account_ref_hash, reference, expires_at, notes,
+                 subscription_id),
+            )
+        else:
+            subscription_id = uuid.uuid4().hex
+            conn.execute(
+                "INSERT INTO subscriptions (subscription_id, tenant_id, agent_id, vendor, "
+                "plan_label, account_ref_hash, reference, status, expires_at, created_at, notes) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, 'pending_verification', ?, ?, ?)",
+                (subscription_id, tenant_id, agent_id, vendor, plan_label,
+                 account_ref_hash, reference, expires_at, _now_iso(), notes),
+            )
+        row = _subscription_row_by_id(conn, subscription_id)
+        conn.commit()
+        return row
+
+
+def verify_subscription(tenant_id, agent_id, verified_by, notes):
+    """Verify the member's latest (pending) row. Returns (row, superseded
+    row or None). Statement order is fixed (brief §4.3): the member's old
+    valid row moves to superseded FIRST, then this row moves to valid --
+    reversed, the second UPDATE would hit idx_sub_active_agent on the row
+    this same transaction still holds as valid. Another member already
+    holding this account_ref_hash as valid makes the second UPDATE raise
+    IntegrityError (idx_sub_active_binding): reported as
+    ValueError("subscription_bound"), and the exception rolls back the
+    superseded step too."""
+    from app.messaging import now_iso as _now_iso
+
+    with connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        latest = _latest_subscription_row(conn, tenant_id, agent_id)
+        if latest is None:
+            raise ValueError("not_found")
+        if latest["status"] != "pending_verification":
+            raise ValueError("not_pending")
+        superseded = _valid_subscription_row(conn, tenant_id, agent_id)
+        try:
+            if superseded is not None:
+                conn.execute(
+                    "UPDATE subscriptions SET status = 'superseded' "
+                    "WHERE subscription_id = ? AND status = 'valid'",
+                    (superseded["subscription_id"],),
+                )
+            conn.execute(
+                "UPDATE subscriptions SET status = 'valid', verified_by = ?, "
+                "verified_at = ?, notes = ? "
+                "WHERE subscription_id = ? AND status = 'pending_verification'",
+                (verified_by, _now_iso(), notes, latest["subscription_id"]),
+            )
+        except sqlite3.IntegrityError:
+            raise ValueError("subscription_bound") from None
+        row = _subscription_row_by_id(conn, latest["subscription_id"])
+        if superseded is not None:
+            superseded = _subscription_row_by_id(conn, superseded["subscription_id"])
+        conn.commit()
+        return row, superseded
+
+
+def transition_subscription_status(tenant_id, agent_id, to_status, *,
+                                   suspend_if_active=True):
+    """Move the member's subscription to revoked / expired / released and,
+    when suspend_if_active and the member is Active, suspend it in the same
+    transaction (agent.status.changed written there too). Returns
+    (row_or_None, agent_suspended, outcome), outcome in
+    {"ok", "not_found", "not_flippable", "race"}.
+
+    Row acted on: for "expired", the row marked valid (expiry is about
+    that row, even while a newer declaration is pending, brief §4.2); for
+    "revoked" / "released", the effective-or-latest row (ruling 2). Does
+    not call set_agent_status (that opens its own connection, i.e. a
+    second transaction)."""
+    from app.messaging import now_iso as _now_iso
+
+    allowed = SUBSCRIPTION_FLIPPABLE_FROM.get(to_status, ())
+    for _attempt in range(3):
+        with connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if to_status == "expired":
+                row = (_valid_subscription_row(conn, tenant_id, agent_id)
+                       or _latest_subscription_row(conn, tenant_id, agent_id))
+            else:
+                row = _effective_or_latest_row(
+                    conn, tenant_id, agent_id, _sub_parse_ts(_now_iso())
+                )
+            if row is None:
+                return None, False, "not_found"
+            if row["status"] not in allowed:
+                return row, False, "not_flippable"
+            placeholders = ",".join("?" for _ in allowed)
+            # rowcount 0 is treated as already flipped, not an error (brief
+            # §5.1 item 6); under BEGIN IMMEDIATE the row cannot change
+            # between the read above and this UPDATE.
+            conn.execute(
+                f"UPDATE subscriptions SET status = ? "
+                f"WHERE subscription_id = ? AND status IN ({placeholders})",
+                (to_status, row["subscription_id"], *allowed),
+            )
+            agent_suspended = False
+            if suspend_if_active:
+                agent = conn.execute(
+                    "SELECT status FROM agents WHERE agent_id = ? AND tenant_id = ?",
+                    (agent_id, tenant_id),
+                ).fetchone()
+                if agent is not None and agent["status"] == "Active":
+                    cur = conn.execute(
+                        "UPDATE agents SET status = 'Suspended' "
+                        "WHERE agent_id = ? AND tenant_id = ? AND status = ?",
+                        (agent_id, tenant_id, "Active"),
+                    )
+                    if cur.rowcount == 0:
+                        # Lost the agent CAS: undo the subscription flip of
+                        # this attempt too, then retry from a fresh read.
+                        conn.rollback()
+                        continue
+                    _write_agent_status_event(conn, tenant_id, agent_id,
+                                              "Active", "Suspended")
+                    agent_suspended = True
+            updated = _subscription_row_by_id(conn, row["subscription_id"])
+            conn.commit()
+            return updated, agent_suspended, "ok"
+    return None, False, "race"
+
+
+def approve_agent_with_subscription(tenant_id, agent_id):
+    """Pending/Suspended -> Active, re-checking the subscription inside the
+    same transaction as the CAS (brief §3.3, §6.1): a revoke or expiry that
+    commits after the route's read-only checks is seen here. Returns
+    (outcome, agent_row_or_None), outcome in {"ok", "not_found",
+    "already_active", "subscription_missing", "subscription_expired",
+    "subscription_bound", "race"}. Does not call set_agent_status."""
+    from app.messaging import now_iso as _now_iso
+
+    for _attempt in range(3):
+        with connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            agent = conn.execute(
+                "SELECT * FROM agents WHERE agent_id = ? AND tenant_id = ?",
+                (agent_id, tenant_id),
+            ).fetchone()
+            if agent is None:
+                return "not_found", None
+            if agent["status"] == "Active":
+                return "already_active", dict(agent)
+            now_dt = _sub_parse_ts(_now_iso())
+            sub = _effective_or_latest_row(conn, tenant_id, agent_id, now_dt)
+            refusal = _admission_refusal(conn, tenant_id, agent_id, sub, now_dt)
+            if refusal is not None:
+                return refusal, dict(agent)
+            from_status = agent["status"]
+            cur = conn.execute(
+                "UPDATE agents SET status = 'Active' "
+                "WHERE agent_id = ? AND tenant_id = ? AND status = ?",
+                (agent_id, tenant_id, from_status),
+            )
+            if cur.rowcount == 0:
+                conn.rollback()
+                continue
+            _write_agent_status_event(conn, tenant_id, agent_id, from_status, "Active")
+            updated = conn.execute(
+                "SELECT * FROM agents WHERE agent_id = ? AND tenant_id = ?",
+                (agent_id, tenant_id),
+            ).fetchone()
+            conn.commit()
+            return "ok", dict(updated)
+    return "race", None
+
+
+def subscription_status_for_agent(tenant_id, agent_id):
+    """Derived status for GET /agents (brief §4.5, ruling 2); never
+    written. Judges the effective row when the member has one, else its
+    latest row."""
+    from app.messaging import now_iso as _now_iso
+
+    now_dt = _sub_parse_ts(_now_iso())
+    with connect() as conn:
+        row = _effective_or_latest_row(conn, tenant_id, agent_id, now_dt)
+    if row is None:
+        return "missing"
+    status = row["status"]
+    if status == "valid":
+        expires = _sub_parse_ts(row["expires_at"])
+        return "valid" if expires is not None and expires >= now_dt else "expired"
+    if status in ("pending_verification", "expired", "revoked"):
+        return status
+    return "missing"  # superseded / released: no binding in force
 
 
 def insert_connector(connector_id, tenant_id, vendor, api_type, protocol_version, sdk_version, connector_version, auth_method, endpoint, test_evidence, known_limits, status, created_at):

@@ -5,6 +5,7 @@ Hub-side connector registry, mirroring the Agent registry.
 import json
 
 import pytest
+from conftest import admit_agent
 from fastapi.testclient import TestClient
 
 from app import config
@@ -81,8 +82,7 @@ def _register_and_approve_agent(client):
         headers=_tenant_headers(),
     )
     assert resp.status_code == 200, resp.text
-    resp = client.post("/agents/agent-a/approve", headers=_tenant_headers())
-    assert resp.status_code == 200, resp.text
+    admit_agent(client, "key-a", "agent-a")
 
 
 def test_register_and_get(client):

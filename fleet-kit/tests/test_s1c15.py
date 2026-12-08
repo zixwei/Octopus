@@ -9,6 +9,7 @@ A granted approval is single-use: it authorizes exactly one limit change.
 import json
 
 import pytest
+from conftest import admit_agent
 from fastapi.testclient import TestClient
 
 from app.main import app
@@ -68,8 +69,7 @@ def _register_agent(client, agent_id):
         headers=_tenant_headers(),
     )
     assert r.status_code == 200, r.text
-    r = client.post(f"/agents/{agent_id}/approve", headers=_tenant_headers())
-    assert r.status_code == 200, r.text
+    admit_agent(client, "key-a", agent_id, account_ref=f"test-subscription-{agent_id}")
 
 
 def _request_approval(client, headers, operation="budget.limit.set", target="tenant-a"):

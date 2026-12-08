@@ -3,8 +3,12 @@
 Endpoints (all except /health require X-API-Key; /ops/* take the operator key):
   POST /agents              register an agent (manual registration, Pending)
   GET  /agents              list agents
-  POST /agents/{id}/approve approve an agent (Pending -> Active)
+  POST /agents/{id}/approve approve an agent (Pending -> Active; requires card + valid subscription + owner confirmation agent.admit)
   POST /agents/{id}/suspend suspend an agent
+  POST /agents/{id}/subscription        attach/update a subscription declaration (tenant admin)
+  POST /agents/{id}/subscription/verify verify a subscription declaration (tenant admin)
+  POST /agents/{id}/subscription/revoke revoke a subscription; suspends the member if Active
+  GET  /agents/{id}/subscription        read a member's subscription status (tenant admin or self)
   POST /tasks               create a task for an Active agent
   GET  /tasks               list tasks
   GET  /tasks/{id}          get task status
@@ -59,6 +63,7 @@ Run:  uvicorn app.main:app --host 127.0.0.1 --port 8000
 import asyncio
 import json
 import logging
+import re
 import time
 import uuid
 from datetime import datetime, timezone
@@ -96,6 +101,7 @@ from app.messaging.bus import bus
 from app import orchestration
 from app import storage as db
 from app import events as events_service
+from app import subscriptions
 
 app = FastAPI(title="Agent Fleet Hub", version="1.0.0-fleet-kit")
 logger = logging.getLogger("agent_fleet_hub")
@@ -109,6 +115,10 @@ def startup():
     if problems:
         raise RuntimeError("invalid key configuration: " + "; ".join(problems))
     db.init_db()
+    # #c98gun: log (never refuse) Active members without a valid
+    # subscription. The periodic review is NOT started here -- no running
+    # event loop in this sync hook (D1); see _start_subscription_review.
+    subscriptions.warn_active_agents_without_subscription()
     # #yrqyzz Stage 1 (Hub side): hub_events retention is 7 days (design
     # §1.4); sweep once at startup, same cadence the rest of the schema
     # bootstraps at. Only deletes outbox rows -- messages/audit untouched.
@@ -138,6 +148,23 @@ async def _start_event_forwarder():
     if _FORWARDER_TASK is not None and not _FORWARDER_TASK.done():
         _FORWARDER_TASK.cancel()
     _FORWARDER_TASK = asyncio.create_task(events_service.forwarder_loop())
+
+
+_REVIEW_TASK: asyncio.Task | None = None
+
+
+@app.on_event("startup")
+async def _start_subscription_review():
+    """#c98gun D5: start (or restart) the subscription review loop. Same
+    shape as _start_event_forwarder: runs in the event loop so
+    create_task() actually schedules it; a task left over from an earlier
+    startup (e.g. a previous TestClient portal) is cancelled first. The
+    loop reviews once immediately, then every
+    AI_FLEET_SUBSCRIPTION_REVIEW_INTERVAL_HOURS."""
+    global _REVIEW_TASK
+    if _REVIEW_TASK is not None and not _REVIEW_TASK.done():
+        _REVIEW_TASK.cancel()
+    _REVIEW_TASK = asyncio.create_task(subscriptions.review_loop())
 
 
 @app.on_event("shutdown")
@@ -290,37 +317,313 @@ def list_agents(auth=Depends(require_api_key)):
     return registry.list_agents(tenant_id=auth["tenant_id"])
 
 
+# --- #c98gun subscription admission ---
+# Body models live here, not next to ApprovalRequestBody: FastAPI resolves
+# a route's body annotation when the decorator runs, and the approve and
+# subscription routes below are defined long before that class.
+
+
+class SubscriptionIn(BaseModel):
+    vendor: str = Field(min_length=1)
+    plan_label: str = Field(min_length=1)
+    account_ref_hash: str = Field(min_length=1)
+    reference: str = ""
+    expires_at: str = Field(min_length=1)
+    notes: str = ""
+
+
+class SubscriptionVerifyIn(BaseModel):
+    verified_by: str = Field(min_length=1)
+    notes: str = ""
+
+
+class SubscriptionRevokeIn(BaseModel):
+    notes: str = ""
+
+
+class ApproveAgentBody(BaseModel):
+    approval_id: str | None = None
+
+
+ACCOUNT_REF_HASH_PATTERN = r"[0-9a-f]{64}"
+
+
+def _admit_denied(auth, agent_id: str, reason: str):
+    """Audit agent.admit_denied, then refuse with 403 `reason` (brief
+    §2.5: every refused approval is audited). The denial handler also
+    records the generic request.denied, as for every 403."""
+    audit.record(auth["tenant_id"], "agent.admit_denied", agent_id, {
+        "agent_id": agent_id,
+        "reason": reason,
+        "principal": audit.principal(auth),
+    })
+    raise HTTPException(status_code=403, detail=reason)
+
+
+def _agent_in_tenant_or_404(agent_id: str, tenant_id: str):
+    """Cross-tenant or unknown member -> 404 not_found (no existence leak)."""
+    if db.get_agent(agent_id, tenant_id=tenant_id) is None:
+        raise HTTPException(status_code=404, detail="not_found")
+
+
+def _effective_or_latest_subscription(tenant_id: str, agent_id: str, now_dt):
+    """Ruling 2 (xuse, 2026-12-08): a member's effective subscription is
+    its row with status 'valid' that has not expired. When it has one,
+    approve / suspend / GET judge that row, even while a newer declaration
+    is pending; otherwise its latest row (None: no record). Read-only,
+    outside any transaction: approve re-checks the same rule inside its
+    CAS transaction (db.approve_agent_with_subscription)."""
+    for s in db.list_subscriptions(tenant_id):
+        if s["agent_id"] == agent_id and s["status"] == "valid":
+            expires = _parse_iso_ts(s["expires_at"])
+            if expires is not None and expires >= now_dt:
+                return s
+    return db.get_subscription(tenant_id, agent_id)
+
+
 @app.post("/agents/{agent_id}/approve")
-def approve_agent(agent_id: str, auth=Depends(require_tenant_auth)):
-    # T13: only a VERIFIED card allows Pending -> Active. No card at all
-    # keeps the old behaviour (backward compatible). A card that exists
-    # but is not VERIFIED blocks approval with 403, before any state change.
+def approve_agent(agent_id: str, body: ApproveAgentBody | None = None,
+                  auth=Depends(require_tenant_auth)):
+    """Pending -> Active. #c98gun: three checks in a fixed order (brief
+    §2.5), each with its own 403 detail: card -> subscription -> owner
+    confirmation. The confirmation is consumed only after the CAS has
+    committed (brief §4.4). No body = no confirmation = 403
+    admission_not_confirmed (not 422)."""
+    tenant_id = auth["tenant_id"]
+    # 0. Member exists in this tenant (existing 404 detail).
+    if db.get_agent(agent_id, tenant_id=tenant_id) is None:
+        raise HTTPException(status_code=404, detail=f"agent {agent_id} not found")
+    # 1. T13 card check, rule unchanged: no card at all is backward
+    # compatible; a card that exists but is not VERIFIED blocks approval.
     existing_card = db.get_agent_card(agent_id)
     if existing_card is not None and \
             existing_card.get("verification_state") != "VERIFIED":
-        raise HTTPException(status_code=403, detail="card_not_verified")
-    try:
-        agent = registry.approve_agent(auth["tenant_id"], agent_id)
-    except ValueError as e:
-        raise HTTPException(status_code=404, detail=str(e))
-    audit.record(auth["tenant_id"], "agent.approve", agent_id, {"principal": audit.principal(auth)})
-    # #yrqyzz: outbox write now happens inside db.set_agent_status's own
-    # transaction (storage/__init__.py), called from registry.approve_agent.
-    # No route-level write here any more -- the part-1 fallback is removed
-    # so this event cannot fire twice for one approval.
-    return agent
+        _admit_denied(auth, agent_id, "card_not_verified")
+    # 2. Subscription, read-only (re-checked in the CAS transaction, step 4).
+    now_dt = datetime.now(timezone.utc)
+    sub = _effective_or_latest_subscription(tenant_id, agent_id, now_dt)
+    if sub is None or sub["status"] in (
+        "pending_verification", "revoked", "superseded", "released"
+    ):
+        _admit_denied(auth, agent_id, "subscription_missing")
+    if sub["status"] == "expired":
+        _admit_denied(auth, agent_id, "subscription_expired")
+    if sub["status"] != "valid":
+        _admit_denied(auth, agent_id, "subscription_missing")
+    expires = _parse_iso_ts(sub["expires_at"])
+    if expires is None or expires < now_dt:
+        # No grace at approve time (brief §2.5).
+        _admit_denied(auth, agent_id, "subscription_expired")
+    if any(
+        s["agent_id"] != agent_id and s["status"] == "valid"
+        and s["account_ref_hash"] == sub["account_ref_hash"]
+        for s in db.list_subscriptions(tenant_id)
+    ):
+        _admit_denied(auth, agent_id, "subscription_bound")
+    # 3. Owner confirmation, read-only (pattern of PUT /budgets/{id}/limit).
+    approval_id = body.approval_id if body is not None else None
+    if approval_id is None:
+        _admit_denied(auth, agent_id, "admission_not_confirmed")
+    confirmation = approvals_service.get_approval(approval_id)
+    if confirmation is None or confirmation["tenant_id"] != tenant_id:
+        raise HTTPException(status_code=404, detail="not_found")
+    if (
+        confirmation["operation"] != "agent.admit"
+        or confirmation["target"] != agent_id
+        or confirmation["status"] != "granted"
+        or confirmation["used"]
+    ):
+        _admit_denied(auth, agent_id, "admission_not_confirmed")
+    # 4. CAS + subscription re-check in one transaction.
+    outcome, _agent_row = "race", None
+    for _attempt in range(3):
+        outcome, _agent_row = db.approve_agent_with_subscription(tenant_id, agent_id)
+        if outcome != "race":
+            break
+    if outcome == "race":
+        raise HTTPException(status_code=409, detail="agent_status_race")
+    if outcome == "not_found":
+        raise HTTPException(status_code=404, detail=f"agent {agent_id} not found")
+    if outcome in ("subscription_missing", "subscription_expired", "subscription_bound"):
+        _admit_denied(auth, agent_id, outcome)
+    if outcome == "already_active":
+        # No state change: the single-use confirmation is NOT consumed.
+        return registry.get_agent(agent_id, tenant_id)
+    # 5. Consume the confirmation. Losing it to a concurrent request leaves
+    # the member Active (the other request admitted it legitimately).
+    if not approvals_service.consume_approval(approval_id):
+        _admit_denied(auth, agent_id, "admission_not_confirmed")
+    # 6. Audit only. agent.status.changed was already written inside
+    # db.approve_agent_with_subscription's transaction; writing it here too
+    # would emit it twice (#yrqyzz part-1 fallback lesson).
+    audit.record(tenant_id, "agent.approve", agent_id, {
+        "principal": audit.principal(auth),
+        "approval_id": approval_id,
+    })
+    return registry.get_agent(agent_id, tenant_id)
 
 
 @app.post("/agents/{agent_id}/suspend")
 def suspend_agent(agent_id: str, auth=Depends(require_tenant_auth)):
+    """#c98gun: a member leaving releases its subscription in force (it can
+    be bound to someone else). Suspension itself never requires a
+    subscription: a member without one is suspended as before."""
+    tenant_id = auth["tenant_id"]
+    if db.get_agent(agent_id, tenant_id=tenant_id) is None:
+        raise HTTPException(status_code=404, detail=f"agent {agent_id} not found")
+    target = _effective_or_latest_subscription(
+        tenant_id, agent_id, datetime.now(timezone.utc)
+    )
+    if target is not None and target["status"] == "valid":
+        row, _suspended, outcome = db.transition_subscription_status(
+            tenant_id, agent_id, "released"
+        )
+        if outcome == "race":
+            raise HTTPException(status_code=409, detail="agent_status_race")
+        if outcome == "ok":
+            agent = registry.get_agent(agent_id, tenant_id)
+            if agent["status"] != "Suspended":
+                # Pending (verified, not yet approved) member: the release
+                # suspends only Active members, so suspend it the usual way
+                # (ruling 4: no regression for Pending members).
+                try:
+                    agent = registry.suspend_agent(tenant_id, agent_id)
+                except ValueError as e:
+                    raise HTTPException(status_code=404, detail=str(e))
+            audit.record(tenant_id, "agent.suspend", agent_id,
+                         {"principal": audit.principal(auth)})
+            audit.record(tenant_id, "subscription.released", agent_id, {
+                "agent_id": agent_id,
+                "subscription_id": row["subscription_id"],
+                "principal": audit.principal(auth),
+            })
+            return agent
+        # not_found / not_flippable: the binding changed concurrently;
+        # fall through to the plain suspension below.
     try:
-        agent = registry.suspend_agent(auth["tenant_id"], agent_id)
+        agent = registry.suspend_agent(tenant_id, agent_id)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
-    audit.record(auth["tenant_id"], "agent.suspend", agent_id, {"principal": audit.principal(auth)})
-    # #yrqyzz: same as approve_agent above -- write now lives inside
-    # db.set_agent_status; no route-level fallback any more.
+    audit.record(tenant_id, "agent.suspend", agent_id, {"principal": audit.principal(auth)})
+    # #yrqyzz: the agent.status.changed event lives inside
+    # db.set_agent_status / db.transition_subscription_status; no
+    # route-level event write.
     return agent
+
+
+@app.post("/agents/{agent_id}/subscription")
+def attach_subscription(agent_id: str, body: SubscriptionIn,
+                        auth=Depends(require_tenant_auth)):
+    """#c98gun: attach or update a declaration (pending_verification).
+    Only the SHA-256 of the account identifier is accepted; the Hub never
+    sees the raw value."""
+    tenant_id = auth["tenant_id"]
+    _agent_in_tenant_or_404(agent_id, tenant_id)
+    if re.fullmatch(ACCOUNT_REF_HASH_PATTERN, body.account_ref_hash) is None:
+        raise HTTPException(status_code=400, detail="account_ref_hash must be 64 lowercase hex")
+    try:
+        datetime.fromisoformat(body.expires_at.replace("Z", "+00:00"))
+    except ValueError:
+        raise HTTPException(status_code=400, detail="expires_at must be ISO-8601")
+    row = db.upsert_subscription_declaration(
+        tenant_id, agent_id, body.vendor, body.plan_label, body.account_ref_hash,
+        body.reference, body.expires_at, body.notes,
+    )
+    audit.record(tenant_id, "subscription.attached", agent_id, {
+        "agent_id": agent_id,
+        "vendor": body.vendor,
+        "plan_label": body.plan_label,
+        "account_ref_hash": body.account_ref_hash,
+        "expires_at": body.expires_at,
+        "principal": audit.principal(auth),
+    })
+    return row
+
+
+@app.post("/agents/{agent_id}/subscription/verify")
+def verify_agent_subscription(agent_id: str, body: SubscriptionVerifyIn,
+                              auth=Depends(require_tenant_auth)):
+    """#c98gun: the admin verified the proof outside the Hub. The member's
+    old valid row (if any) becomes superseded in the same transaction."""
+    tenant_id = auth["tenant_id"]
+    _agent_in_tenant_or_404(agent_id, tenant_id)
+    try:
+        row, superseded = db.verify_subscription(
+            tenant_id, agent_id, body.verified_by, body.notes
+        )
+    except ValueError as e:
+        if str(e) == "not_found":
+            raise HTTPException(status_code=404, detail="not_found")
+        if str(e) == "not_pending":
+            raise HTTPException(status_code=409, detail="subscription_not_pending")
+        if str(e) == "subscription_bound":
+            raise HTTPException(status_code=403, detail="subscription_bound")
+        raise
+    audit.record(tenant_id, "subscription.verified", agent_id, {
+        "agent_id": agent_id,
+        "verified_by": body.verified_by,
+        "principal": audit.principal(auth),
+    })
+    if superseded is not None:
+        audit.record(tenant_id, "subscription.superseded", agent_id, {
+            "agent_id": agent_id,
+            "subscription_id": superseded["subscription_id"],
+            "principal": audit.principal(auth),
+        })
+    return row
+
+
+@app.post("/agents/{agent_id}/subscription/revoke")
+def revoke_agent_subscription(agent_id: str, body: SubscriptionRevokeIn,
+                              auth=Depends(require_tenant_auth)):
+    """#c98gun: revoke (cancelled / refunded / banned). An Active member is
+    suspended in the same transaction; its agent key stops working."""
+    tenant_id = auth["tenant_id"]
+    _agent_in_tenant_or_404(agent_id, tenant_id)
+    row, suspended, outcome = db.transition_subscription_status(
+        tenant_id, agent_id, "revoked"
+    )
+    if outcome == "not_found":
+        raise HTTPException(status_code=404, detail="not_found")
+    if outcome == "not_flippable":
+        raise HTTPException(status_code=409, detail="subscription_not_active")
+    if outcome == "race":
+        raise HTTPException(status_code=409, detail="agent_status_race")
+    audit.record(tenant_id, "subscription.revoked", agent_id, {
+        "agent_id": agent_id,
+        "subscription_id": row["subscription_id"],
+        "principal": audit.principal(auth),
+    })
+    if suspended:
+        audit.record(tenant_id, "agent.suspend", agent_id, {
+            "agent_id": agent_id,
+            "principal": audit.principal(auth),
+            "reason": "subscription_revoked",
+        })
+    return {
+        "subscription": row,
+        "agent_suspended": suspended,
+        "agent": registry.get_agent(agent_id, tenant_id),
+    }
+
+
+@app.get("/agents/{agent_id}/subscription")
+def get_agent_subscription(agent_id: str, auth=Depends(require_api_key)):
+    """#c98gun: tenant key, or the member's own agent key. No record is
+    200 with subscription null, not 404. The row shown is the one the
+    status is derived from (ruling 2)."""
+    if auth.get("agent_id") is not None and auth["agent_id"] != agent_id:
+        raise HTTPException(status_code=403, detail="tenant admin credential required")
+    tenant_id = auth["tenant_id"]
+    _agent_in_tenant_or_404(agent_id, tenant_id)
+    return {
+        "agent_id": agent_id,
+        "tenant_id": tenant_id,
+        "subscription": _effective_or_latest_subscription(
+            tenant_id, agent_id, datetime.now(timezone.utc)
+        ),
+        "subscription_status": db.subscription_status_for_agent(tenant_id, agent_id),
+    }
 
 
 def _console_envelope(*, tenant_id, task_id, event_type, payload):

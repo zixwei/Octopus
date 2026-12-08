@@ -23,6 +23,7 @@ import threading
 import uuid
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+from conftest import admit_agent
 
 import pytest
 from fastapi import HTTPException
@@ -72,7 +73,7 @@ def client():
             headers=ADMIN,
         )
         assert r.status_code == 200, r.text
-        assert c.post(f"/agents/{agent_id}/approve", headers=ADMIN).status_code == 200
+        admit_agent(c, "key-a", agent_id, account_ref=f"test-subscription-{agent_id}")
     return c
 
 

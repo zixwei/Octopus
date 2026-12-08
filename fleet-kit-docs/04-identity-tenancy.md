@@ -102,6 +102,21 @@ printf 'sha256:%s\n' "$(printf %s "$key" | openssl dgst -sha256 -r | cut -d' ' -
 `require_tenant_auth`：带 Agent 身份的 Key 调管理接口 → **403**。  
 这样「被盗的 Worker Key」不能挂起同租户其它 Agent，也不能注册新 Agent。
 
+## 订阅制准入 (#c98gun)
+
+准入须有真实付费订阅 (白皮书 v1.2 §3 原则 8): 成员数等于订阅数, 一个订阅同一时间最多支撑一个 `Active` 成员, 一个成员同一时间只绑定一个订阅。v1 不调任何厂商接口核验订阅 (消费级订阅无公开状态查询接口), 用"人工核验 + 所有者确认": 管理员在 Hub 外看过订阅证明 (账单页 / 收据邮件 / 应用内订阅页截图, 须含账号标识、套餐名、有效期三项) 即删, Hub 只记谁、何时、按什么核过。
+
+| 接口 | 权限 | 说明 |
+| --- | --- | --- |
+| `POST /agents/{id}/subscription` | 租户 key | 附加 / 更新订阅声明 (vendor、plan_label、账号标识的 SHA-256、到期日、收据引用) |
+| `POST /agents/{id}/subscription/verify` | 租户 key | 管理员核验通过; 旧的有效记录同时变 `superseded` |
+| `POST /agents/{id}/subscription/revoke` | 租户 key | 撤回; 成员正 `Active` 时同时挂起 |
+| `GET /agents/{id}/subscription` | 租户 key 或本人 agent key | 读该成员订阅状态 |
+
+批准 (`POST /agents/{id}/approve`) 按固定顺序检查: 卡 (`card_not_verified`) -> 订阅 (`subscription_missing` / `subscription_expired` / `subscription_bound`) -> 所有者确认 (`admission_not_confirmed`, 复用 approvals, operation `agent.admit`, 批准时消费, 单次使用)。订阅到期后宽限 3 天 (宽限期内只提醒, 复核不挂起; 满 3 天挂起); 批准时不认宽限, 过期即拒。复核任务每 24h 跑一次, 跳过 `demo-tenant`; 无记录的 `Active` 成员默认只报警、不挂起 (`AI_FLEET_SUBSCRIPTION_ENFORCE_UNRECORDED` 默认关, 所有者显式开启才挂起)。`GET /agents` 每行带 `subscription_status` (`valid` / `pending_verification` / `expired` / `revoked` / `missing`) 与 `is_demo`。
+
+账号标识只以 SHA-256 入库, 原值永不进 Hub: `printf %s "<账号标识>" | sha256sum | cut -d' ' -f1`。订阅记录永不物理删除, 只改状态。试用 / 免费额度不算订阅。
+
 ## 租户范围
 
 Agent 表含 `tenant_id`。审批/挂起必须 `agent_id + tenant_id` 匹配，否则 **404**（不泄露他租户是否存在该 id）。

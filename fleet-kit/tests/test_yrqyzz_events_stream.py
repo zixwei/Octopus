@@ -74,8 +74,48 @@ def _register_and_approve_worker(client):
         headers={"X-API-Key": TENANT_KEY},
     )
     assert r.status_code == 200, r.text
+    # #c98gun: approval now requires a verified subscription and an owner
+    # confirmation (agent.admit). Setup only -- the same five steps as
+    # tests/conftest.py admit_agent, inlined so this file does not depend
+    # on the conftest change.
+    import hashlib
+
     r = client.post(
-        "/agents/worker/approve", headers={"X-API-Key": TENANT_KEY}
+        "/agents/worker/subscription",
+        json={
+            "vendor": "muse",
+            "plan_label": "Muse Pro",
+            "account_ref_hash": hashlib.sha256(b"test-subscription-account").hexdigest(),
+            "reference": "test-receipt-001",
+            "expires_at": "2030-01-01T00:00:00Z",
+            "notes": "test",
+        },
+        headers={"X-API-Key": TENANT_KEY},
+    )
+    assert r.status_code == 200, r.text
+    r = client.post(
+        "/agents/worker/subscription/verify",
+        json={"verified_by": "test-admin", "notes": "test verify"},
+        headers={"X-API-Key": TENANT_KEY},
+    )
+    assert r.status_code == 200, r.text
+    r = client.post(
+        "/approvals",
+        json={"operation": "agent.admit", "target": "worker", "reason": "test"},
+        headers={"X-API-Key": TENANT_KEY},
+    )
+    assert r.status_code == 200, r.text
+    approval_id = r.json()["approval_id"]
+    r = client.post(
+        f"/approvals/{approval_id}/approve",
+        json={"reason": "test"},
+        headers={"X-API-Key": TENANT_KEY},
+    )
+    assert r.status_code == 200, r.text
+    r = client.post(
+        "/agents/worker/approve",
+        json={"approval_id": approval_id},
+        headers={"X-API-Key": TENANT_KEY},
     )
     assert r.status_code == 200, r.text
 
@@ -713,10 +753,13 @@ def test_codex2_catchup_signals_expired_cursor(client):
             },
             headers={"X-API-Key": TENANT_KEY},
         )
-    # Purge the oldest retained rows (task.created + m1) by hand.
+    # Purge the oldest retained rows by hand: the three admission events
+    # (approval.requested, approval.decided, agent.status.changed) plus
+    # task.created. (#c98gun: admission writes two approval events, so
+    # the setup now starts at seq 4 instead of seq 1.)
     with db.connect() as conn:
         conn.execute(
-            "DELETE FROM hub_events WHERE tenant_id = ? AND tenant_seq <= 2",
+            "DELETE FROM hub_events WHERE tenant_id = ? AND tenant_seq <= 4",
             (TENANT,),
         )
         conn.commit()
@@ -724,7 +767,7 @@ def test_codex2_catchup_signals_expired_cursor(client):
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["resync"] is True
-    assert [e["seq"] for e in body["events"]] == [3, 4, 5]
+    assert [e["seq"] for e in body["events"]] == [5, 6, 7]
     # since=0 is "from the beginning", not an expired cursor.
     assert client.get("/events?since=0", headers={"X-API-Key": TENANT_KEY}).json()["resync"] is False
     # No retained rows at all + nonzero cursor: also resync.
@@ -757,11 +800,13 @@ def test_codex2_catchup_preserves_outbox_type(client):
     )
     items = client.get("/events", headers={"X-API-Key": TENANT_KEY}).json()["events"]
     assert [(i["event_type"], i["seq"]) for i in items] == [
-        ("agent.status.changed", 1),
-        ("task.created", 2),
-        ("task.message", 3),
+        ("approval.requested", 1),
+        ("approval.decided", 2),
+        ("agent.status.changed", 3),
+        ("task.created", 4),
+        ("task.message", 5),
     ]
-    assert items[2]["envelope"]["event_type"] == "note"
+    assert items[4]["envelope"]["event_type"] == "note"
 
 
 def test_codex2_tenant_cursors_are_dense_per_tenant(client):
@@ -803,8 +848,8 @@ def test_codex2_tenant_cursors_are_dense_per_tenant(client):
         headers={"X-API-Key": TENANT_KEY},
     )
     body = client.get("/events", headers={"X-API-Key": TENANT_KEY}).json()
-    assert [e["seq"] for e in body["events"]] == [1, 2, 3, 4]
-    assert body["latest_seq"] == 4
+    assert [e["seq"] for e in body["events"]] == [1, 2, 3, 4, 5, 6]
+    assert body["latest_seq"] == 6
     assert all(e["envelope"]["tenant_id"] == TENANT for e in body["events"])
     # SSE ids are the same dense per-tenant cursors.
     with client.stream(
@@ -815,9 +860,9 @@ def test_codex2_tenant_cursors_are_dense_per_tenant(client):
         for line in resp.iter_lines():
             if line.startswith("id: "):
                 ids.append(int(line[len("id: "):]))
-            if len(ids) == 4:
+            if len(ids) == 6:
                 break
-    assert ids == [1, 2, 3, 4]
+    assert ids == [1, 2, 3, 4, 5, 6]
 
 
 def test_codex2_forwarder_survives_transient_storage_error(client, monkeypatch):
@@ -885,10 +930,10 @@ def test_codex3_tenant_cursor_survives_purge(client):
         headers={"X-API-Key": TENANT_KEY},
     )
     body = client.get("/events", headers={"X-API-Key": TENANT_KEY}).json()
-    assert [e["seq"] for e in body["events"]] == [4]
-    # A client at cursor 3 replays the new event normally (no resync
+    assert [e["seq"] for e in body["events"]] == [6]
+    # A client at cursor 5 replays the new event normally (no resync
     # needed: nothing was skipped); a cursor ahead of latest resyncs.
-    assert client.get("/events?since=3", headers={"X-API-Key": TENANT_KEY}).json()["resync"] is False
+    assert client.get("/events?since=5", headers={"X-API-Key": TENANT_KEY}).json()["resync"] is False
     assert client.get("/events?since=999", headers={"X-API-Key": TENANT_KEY}).json()["resync"] is True
     assert db.hub_event_seq_is_outside_retention(TENANT, 999) is True
 
