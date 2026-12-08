@@ -272,10 +272,12 @@ def test_stdio_initialize_protocol_version():
     assert probe["protocol_version"]  # non-empty string
 
 
-def test_stdio_list_tools_exactly_six():
+def test_stdio_list_tools_exactly_seven():
+    # #k0v13z: get_events is the seventh tool (fire-and-forget catch-up).
     probe = asyncio.run(_stdio_probe())
     assert probe["tool_names"] == [
         "create_task",
+        "get_events",
         "get_task",
         "list_messages",
         "post_message",

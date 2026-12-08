@@ -6,7 +6,13 @@ agent. The tenant admin key (FLEET_API_KEY) must never be put in a host
 config; registering, approving and suspending agents are deliberately not
 exposed as tools. Message bodies never decide who you are.
 
-Tools: create_task, post_message, get_task, list_messages, receipt, set_status
+Tools: create_task, post_message, get_task, list_messages, receipt, set_status,
+get_events
+
+Dispatch is fire-and-forget (whitepaper v1.1 §7.3, #k0v13z): create_task
+returns as soon as the Hub accepts the dispatch; results come back as
+events, picked up with ONE get_events call on a later turn. No tool here
+waits, loops or subscribes.
 Resource: task://{task_id} (read a task)
 Prompt: task-brief (brief on a task)
 """
@@ -36,7 +42,10 @@ mcp = FastMCP(
     "fleet-kit",
     instructions=(
         "Agent Fleet Kit 1.0 task ledger. Tools talk to a local Hub. "
-        "Not A2A-certified. Realtime means next tool call / short poll."
+        "Not A2A-certified. Dispatch with create_task and move on; results "
+        "come back as events, never by waiting. Realtime means checking "
+        "events on your next turn (one get_events call from your last "
+        "latest_seq), not polling."
     ),
 )
 
@@ -68,17 +77,41 @@ def _json(resp: httpx.Response) -> Any:
 
 
 @mcp.tool()
-def create_task(agent_id: str, title: str) -> str:
-    """Create a task assigned to an Active agent in your tenant.
+def create_task(
+    agent_id: str,
+    title: str,
+    body: str | None = None,
+    client_idempotency_key: str | None = None,
+) -> str:
+    """Dispatch a task to an Active agent in your tenant (async, fire-and-forget).
+
+    A successful return means the dispatch was ACCEPTED: the task is
+    `submitted` and nobody has worked on it yet. Do not wait for it to
+    finish and do not call get_task repeatedly -- carry on with other work.
+    Progress messages, completion (with report_message_id) and failure
+    (with reason) come back as events: call get_events once on a later
+    turn, from the latest_seq you saved.
+
+    body: the task body, stored atomically with the task (one call, no
+    separate post_message needed).
+    client_idempotency_key: pick a stable value per dispatch and reuse it
+    when retrying after a timeout or error; the Hub then returns the
+    original task (stored=false) instead of creating a second one. Use a
+    new value for a new dispatch, including re-dispatching a failed task.
 
     You are recorded as the task's creator: you may cancel it later; only the
     assigned agent can move it to working/completed/failed.
     """
+    payload: dict[str, Any] = {"agent_id": agent_id, "title": title}
+    if body:
+        payload["body"] = body
+    if client_idempotency_key:
+        payload["client_idempotency_key"] = client_idempotency_key
     with _client() as c:
         r = c.post(
             "/tasks",
             headers=_headers(),
-            json={"agent_id": agent_id, "title": title},
+            json=payload,
         )
     return json.dumps(_json(r), ensure_ascii=False)
 
@@ -189,13 +222,49 @@ def set_status(task_id: str, status: str) -> str:
     return json.dumps(_json(r), ensure_ascii=False)
 
 
+@mcp.tool()
+def get_events(
+    since: int = 0,
+    tasks: str | None = None,
+    limit: int = 100,
+) -> str:
+    """One-shot catch-up of Hub events since your last cursor (no waiting).
+
+    Wraps GET /events?since=&tasks=&limit= exactly once and returns
+    {"events": [...], "latest_seq": N, "has_more": bool, "resync": bool}.
+    Save latest_seq and pass it as `since` next time. Each event carries
+    event_type (task.created / task.message / task.status.changed / ...),
+    seq and the envelope; a task.status.changed to completed carries
+    report_message_id, to failed carries reason. If has_more, call again
+    with the new latest_seq; if resync, re-read the tasks you care about
+    once with get_task.
+
+    tasks: optional comma-separated task ids to filter on.
+    limit: 1-500, default 100.
+
+    This is a single read at your recovery point (next turn), not a
+    subscription: never call it in a loop waiting for a terminal state.
+    Note: GET /events requires a tenant-scope credential; with an agent
+    key the Hub answers 401 and this tool returns that error unchanged.
+    """
+    limit = max(1, min(int(limit), 500))
+    params: dict[str, Any] = {"since": max(0, int(since)), "limit": limit}
+    if tasks:
+        params["tasks"] = tasks
+    with _client() as c:
+        r = c.get("/events", headers=_headers(), params=params)
+    return json.dumps(_json(r), ensure_ascii=False)
+
+
 @mcp.prompt(name="task-brief")
 def task_brief(task_id: str) -> str:
     """Brief on one task: status, latest message, next step."""
     return (
-        f"Brief on task {task_id}: call get_task and list_messages for "
-        f"task {task_id}, then report its status, its latest message, "
-        "and the next step."
+        f"Brief on task {task_id}: first call get_events once (from your "
+        f"last latest_seq, tasks={task_id}) to pick up what happened since "
+        "your last turn; only if needed, read the task once with get_task "
+        "or list_messages. Then report its status, its latest message, "
+        "and the next step. Do not wait or poll for it to finish."
     )
 
 

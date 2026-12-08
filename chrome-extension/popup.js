@@ -473,45 +473,43 @@ async function handleTaskSubmit(e) {
   }
   const submitBtn = taskForm.querySelector('button[type="submit"]');
   if (submitBtn) submitBtn.disabled = true;
+  // #k0v13z (白皮书 v1.1 §7.3): 一次调用异步派发。任务与正文在 Hub 同一
+  // 事务落库; 每次提交一个派发键, 重试复用同一个, 不会建出重复任务。
+  // 成功即关弹窗、打开详情页 (详情页订阅 tasks=<id>), 不等终态、不手动
+  // 刷新列表 (新行由 task.created 事件推来)。
+  const request = {
+    agent_id: agentId,
+    title,
+    task_class: taskClass,
+    client_idempotency_key: crypto.randomUUID(),
+  };
+  if (body) request.body = body;
   let newTaskId = null;
+  let lastErr = null;
   try {
     clearError('taskForm');
-    const created = await hub.createTask({ agent_id: agentId, title, task_class: taskClass });
-    newTaskId = created?.task_id ?? created?.id ?? created?.data?.task_id ?? created?.data?.id;
-    if (!newTaskId) {
-      throw new Error('未获取到新任务 ID');
-    }
-  } catch (e2) {
-    showError('taskForm', `创建任务失败: ${errMsg(e2)}`);
-    if (submitBtn) submitBtn.disabled = false;
-    return;
-  }
-  // 正文用 sender console 单独发: Hub 租户密钥的 send-as 白名单
-  // (AI_FLEET_TENANT_SEND_AS) 缺省 console 会 403, 此时必须取消已建任务。
-  try {
-    await hub.sendTaskMessage(newTaskId, {
-      sender_agent_id: 'console',
-      event_type: 'task.body',
-      payload: { text: body },
-    });
-    closeTaskModal();
-    await refreshTasks();
-    openTaskDetail(newTaskId);
-  } catch (e2) {
-    // 超时/断网 (status 0): 发送结果未知, 正文可能已落地, 不取消任务。
-    if (e2 && e2.status === 0) {
-      showError('taskForm', '任务正文发送结果未知, 请检查任务状态');
-    } else {
+    for (let attempt = 0; attempt < 2 && !newTaskId; attempt++) {
       try {
-        await hub.setTaskStatus(newTaskId, { status: 'cancelled', reason: '正文发送失败: ' + errMsg(e2) });
-      } catch (e3) {
-        // 取消失败也不再报错, 正文发送的报错才是主错误。
+        const created = await hub.createTask(request);
+        newTaskId = created?.task_id ?? created?.id ?? created?.data?.task_id ?? created?.data?.id;
+        if (!newTaskId) throw new Error('未获取到新任务 ID');
+      } catch (e2) {
+        lastErr = e2;
+        // 超时/断网 (status 0): 结果未知, 用同一键单次重试确认; 其他错误
+        // (403 门禁/预算、400) 表示 Hub 未建任何东西, 不重试。
+        if (!(e2 && e2.status === 0)) break;
       }
-      const msg = e2 && e2.status === 403
-        ? '任务正文发送失败: Hub 未把 console 列入租户 send-as 白名单 (AI_FLEET_TENANT_SEND_AS), 该任务已取消, 请联系管理员'
-        : '任务正文发送失败: ' + errMsg(e2) + ', 该任务已取消';
-      showError('taskForm', msg);
     }
+    if (!newTaskId) {
+      if (lastErr && lastErr.status === 0) {
+        showError('taskForm', '派发结果未知 (同一派发键可安全重试), 请稍后在任务列表确认');
+      } else {
+        showError('taskForm', `派发任务失败: ${errMsg(lastErr)}`);
+      }
+      return;
+    }
+    closeTaskModal();
+    openTaskDetail(newTaskId);
   } finally {
     if (submitBtn) submitBtn.disabled = false;
   }

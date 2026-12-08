@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -176,18 +177,24 @@ class _TasksPageState extends ConsumerState<TasksPage> {
     await _submitNewTask(result);
   }
 
-  /// 正文发送失败时悄悄取消已建任务, 不留无正文的孤儿任务。
-  Future<void> _cancelCreatedTask(String taskId, String reason) async {
-    try {
-      await ref.read(apiClientProvider).setTaskStatus(taskId, {
-        'status': 'cancelled',
-        'reason': reason,
-      });
-    } catch (_) {
-      // 取消失败也不再报错, 正文发送的报错才是主错误。
-    }
+  /// #k0v13z: 每次表单提交一个派发键 (uuid v4), 重试复用同一个,
+  /// Hub 以 (租户, 键) 去重, 超时重试不会建出第二个任务。
+  static String _newDispatchKey() {
+    final Random rnd = Random.secure();
+    final List<int> b = List<int>.generate(16, (_) => rnd.nextInt(256));
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    String h(int i) => b[i].toRadixString(16).padLeft(2, '0');
+    final String s = List<String>.generate(16, h).join();
+    return '${s.substring(0, 8)}-${s.substring(8, 12)}-${s.substring(12, 16)}-'
+        '${s.substring(16, 20)}-${s.substring(20)}';
   }
 
+  /// #k0v13z (白皮书 v1.1 §7.3): 一次调用异步派发。POST /tasks 带 body 与
+  /// client_idempotency_key, 任务与正文在 Hub 同一事务落库; 成功即关弹窗、
+  /// 打开详情页, 不等待终态、不手动刷新列表 (新行由 task.created 推来)。
+  /// 超时/断网: 结果未知, 用同一个键单次重试确认 (pending-confirmation),
+  /// 仍未知则提示待确认, 绝不判失败、不取消任务。
   Future<void> _submitNewTask(_NewTaskFormResult form) async {
     showDialog<void>(
       context: context,
@@ -195,57 +202,45 @@ class _TasksPageState extends ConsumerState<TasksPage> {
       builder: (_) => const Center(child: CircularProgressIndicator()),
     );
     final apiClient = ref.read(apiClientProvider);
-    String? createdTaskId;
-    try {
-      final created = await apiClient.createTask({
-        'agent_id': form.agentId,
-        'title': form.title,
-        'task_class': form.taskClass,
-      });
-      createdTaskId = created.taskId;
-    } catch (e) {
-      if (!mounted) return;
-      Navigator.of(context, rootNavigator: true).pop();
-      final message = e is ApiException ? e.message : '创建任务失败, 请重试';
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(message)));
-      return;
-    }
-    // 正文用 sender console 单独发: Hub 租户密钥的 send-as 白名单
-    // (AI_FLEET_TENANT_SEND_AS) 缺省 console 会 403, 此时必须取消已建任务。
-    final String newTaskId = createdTaskId;
-    try {
-      await apiClient.sendTaskMessage(newTaskId, {
-        'sender_agent_id': 'console',
-        'event_type': 'task.body',
-        'payload': {'text': form.body},
-      });
-    } on ApiException catch (e) {
-      await _cancelCreatedTask(
-        newTaskId,
-        '正文发送失败: ${e.message}',
-      );
-      if (!mounted) return;
-      Navigator.of(context, rootNavigator: true).pop();
-      final message = e.statusCode == 403
-          ? '任务正文发送失败: Hub 未把 console 列入租户 send-as 白名单 '
-              '(AI_FLEET_TENANT_SEND_AS), 该任务已取消, 请联系管理员'
-          : '任务正文发送失败: ${e.message}, 该任务已取消';
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(message)));
-      return;
-    } catch (e) {
-      // 超时/断网: 发送结果未知, 正文可能已落地, 不取消任务。
-      if (!mounted) return;
-      Navigator.of(context, rootNavigator: true).pop();
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('任务正文发送结果未知, 请检查任务状态')),
-      );
-      return;
+    final String dispatchKey = _newDispatchKey();
+    final Map<String, dynamic> request = <String, dynamic>{
+      'agent_id': form.agentId,
+      'title': form.title,
+      'task_class': form.taskClass,
+      'client_idempotency_key': dispatchKey,
+      if (form.body.isNotEmpty) 'body': form.body,
+    };
+    TaskItem? created;
+    String? errorText;
+    for (int attempt = 0; attempt < 2 && created == null; attempt++) {
+      try {
+        created = await apiClient.createTask(request);
+      } on ApiException catch (e) {
+        if (e.statusCode != null) {
+          // Hub 明确拒绝 (403 门禁/预算、400 等): 未建任何东西, 直接报错。
+          errorText = e.message;
+          break;
+        }
+        // 超时/断网: 结果未知, 下一轮用同一键重试一次确认, 不会重复派发。
+        errorText = '派发结果未知 (同一派发键可安全重试), 请稍后在任务列表确认';
+      } catch (_) {
+        errorText = '派发结果未知 (同一派发键可安全重试), 请稍后在任务列表确认';
+      }
     }
     if (!mounted) return;
     Navigator.of(context, rootNavigator: true).pop();
-    await _loadTasks(showSpinner: true);
+    if (created == null) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(errorText ?? '派发任务失败, 请重试')));
+      return;
+    }
+    final String newTaskId = created.taskId;
+    // 详情页订阅 tasks=<id>, 过程消息与完成/失败由推送送达。
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => TaskDetailPage(taskId: newTaskId),
+      ),
+    );
   }
 
   @override
