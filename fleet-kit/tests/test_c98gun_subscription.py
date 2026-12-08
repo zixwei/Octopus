@@ -253,11 +253,13 @@ def test_a3_confirmation_rules(client):
     approval_id = _confirm(client, "worker")
     assert _approve(client, "worker", approval_id).status_code == 200
     assert db.get_approval(approval_id)["used"] == 1
-    # Already Active: returns the member and does NOT consume a new one.
+    # Already Active: returns the member and consumes the presented
+    # confirmation (Codex P2, PR #50 round 2: leaving it live would let
+    # a later admission reuse it without fresh owner approval).
     again = _confirm(client, "worker")
     r = _approve(client, "worker", again)
     assert r.status_code == 200 and r.json()["status"] == "Active"
-    assert db.get_approval(again)["used"] == 0
+    assert db.get_approval(again)["used"] == 1
 
 
 def test_attach_validates_hash_and_expiry(client):
@@ -725,3 +727,72 @@ def test_codex1_unrecorded_suspend_rechecks_atomically(client, monkeypatch):
     monkeypatch.setattr(config, "SUBSCRIPTION_ENFORCE_UNRECORDED", True)
     subscriptions.review_once()
     assert _status("worker") == "Active"
+
+
+# --- Codex P2 regressions, round 2 (PR #50 re-review, 2026-12-08 02:27 ET) ---
+
+
+def test_codex2_already_active_consumes_confirmation(client):
+    # Codex P2-1: a confirmation presented to an already-Active member
+    # must not stay live for a later admission.
+    _register(client, "worker")
+    admit_agent(client, TENANT_KEY, "worker")
+    again = _confirm(client, "worker")
+    r = _approve(client, "worker", again)
+    assert r.status_code == 200 and r.json()["status"] == "Active"
+    assert db.get_approval(again)["used"] == 1
+    # Suspend, re-subscribe, and try the same confirmation again: it is
+    # spent, so admission needs a fresh owner confirmation.
+    assert client.post("/agents/worker/suspend", headers=_h(TENANT_KEY)).status_code == 200
+    assert _attach(client, "worker", account_ref="seat-2").status_code == 200
+    assert _verify(client, "worker").status_code == 200
+    r = _approve(client, "worker", again)
+    assert r.status_code == 403 and r.json()["detail"] == "admission_not_confirmed"
+
+
+def test_codex2_subscription_binding_is_global(client):
+    # Codex P2-2: one paid subscription backs at most one Active member
+    # in the whole Hub, not one per tenant.
+    _register(client, "worker")
+    admit_agent(client, TENANT_KEY, "worker", account_ref="shared-acct")
+    shared_hash = hashlib.sha256(b"shared-acct").hexdigest()
+    # Same account hash in another tenant: verification must refuse.
+    # (agent_id is globally unique, so the other tenant's member is a
+    # different id; the binding under test is the account hash.)
+    r = client.post(
+        "/agents",
+        json={"agent_id": "worker-x", "name": "worker-x",
+              "endpoint": "http://worker-x.invalid"},
+        headers=_h(DEMO_KEY),
+    )
+    assert r.status_code == 200, r.text
+    r = client.post(
+        "/agents/worker-x/subscription",
+        json={"vendor": "muse", "plan_label": "Muse Pro",
+              "account_ref_hash": shared_hash,
+              "reference": "test-receipt-001", "expires_at": FUTURE,
+              "notes": "test"},
+        headers=_h(DEMO_KEY),
+    )
+    assert r.status_code == 200, r.text
+    r = client.post(
+        "/agents/worker-x/subscription/verify",
+        json={"verified_by": "test-admin", "notes": "test verify"},
+        headers=_h(DEMO_KEY),
+    )
+    assert r.status_code == 403 and r.json()["detail"] == "subscription_bound"
+    assert db.get_subscription(DEMO_TENANT, "worker-x")["status"] == "pending_verification"
+    # And admission in the other tenant refuses the same way.
+    r = client.post(
+        "/approvals",
+        json={"operation": "agent.admit", "target": "worker-x", "reason": "test"},
+        headers=_h(DEMO_KEY),
+    )
+    assert r.status_code == 200, r.text
+    approval_id = r.json()["approval_id"]
+    r = client.post(f"/approvals/{approval_id}/approve", json={"reason": "test"},
+                    headers=_h(DEMO_KEY))
+    assert r.status_code == 200, r.text
+    r = client.post("/agents/worker-x/approve", json={"approval_id": approval_id},
+                    headers=_h(DEMO_KEY))
+    assert r.status_code == 403 and r.json()["detail"] == "subscription_missing"

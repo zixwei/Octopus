@@ -267,7 +267,7 @@ CREATE TABLE IF NOT EXISTS subscriptions (
     notes TEXT NOT NULL DEFAULT ''
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_sub_active_binding
-    ON subscriptions (tenant_id, account_ref_hash) WHERE status = 'valid';
+    ON subscriptions (account_ref_hash) WHERE status = 'valid';
 CREATE UNIQUE INDEX IF NOT EXISTS idx_sub_active_agent
     ON subscriptions (tenant_id, agent_id) WHERE status = 'valid';
 CREATE INDEX IF NOT EXISTS idx_sub_agent_created
@@ -583,6 +583,26 @@ def _write_agent_status_event(conn, tenant_id, agent_id, from_status, to_status)
     )
 
 
+def _hash_bound_elsewhere(conn, tenant_id, agent_id, account_ref_hash):
+    """True when another member -- any tenant -- holds this account hash
+    valid (Codex P2, PR #50 round 2: one paid subscription backs at most
+    one Active member in the whole Hub, not one per tenant). The member
+    itself is excluded by (tenant_id, agent_id): the same agent_id in
+    another tenant is a different member."""
+    row = conn.execute(
+        "SELECT 1 FROM subscriptions WHERE account_ref_hash = ? "
+        "AND status = 'valid' AND NOT (tenant_id = ? AND agent_id = ?) LIMIT 1",
+        (account_ref_hash, tenant_id, agent_id),
+    ).fetchone()
+    return row is not None
+
+
+def is_subscription_hash_bound(tenant_id, agent_id, account_ref_hash):
+    """Route-level pre-check for _hash_bound_elsewhere (same rule)."""
+    with connect() as conn:
+        return _hash_bound_elsewhere(conn, tenant_id, agent_id, account_ref_hash)
+
+
 def _admission_refusal(conn, tenant_id, agent_id, sub, now_dt):
     """None when `sub` (the member's effective-or-latest row) admits the
     member, else the refusal outcome string (brief §5.1 item 7)."""
@@ -599,12 +619,7 @@ def _admission_refusal(conn, tenant_id, agent_id, sub, now_dt):
         # Unparseable stored value fails closed. No grace at approve time
         # (brief §2.5): the grace only delays the review's suspension.
         return "subscription_expired"
-    other = conn.execute(
-        "SELECT 1 FROM subscriptions WHERE tenant_id = ? AND account_ref_hash = ? "
-        "AND status = 'valid' AND agent_id != ? LIMIT 1",
-        (tenant_id, sub["account_ref_hash"], agent_id),
-    ).fetchone()
-    if other is not None:
+    if _hash_bound_elsewhere(conn, tenant_id, agent_id, sub["account_ref_hash"]):
         return "subscription_bound"
     return None
 
@@ -826,6 +841,18 @@ def suspend_agent_if_unrecorded(tenant_id, agent_id):
     return False
 
 
+def _consume_approval_in_txn(conn, approval_id, tenant_id):
+    """Mark an agent.admit confirmation used, inside the caller's
+    transaction. Returns True when this call consumed it."""
+    cur = conn.execute(
+        "UPDATE approvals SET used = 1 "
+        "WHERE approval_id = ? AND tenant_id = ? "
+        "AND status = 'granted' AND used = 0",
+        (approval_id, tenant_id),
+    )
+    return cur.rowcount > 0
+
+
 def approve_agent_with_subscription(tenant_id, agent_id, consume_approval_id=None):
     """Pending/Suspended -> Active, re-checking the subscription inside the
     same transaction as the CAS (brief §3.3, §6.1): a revoke or expiry that
@@ -834,7 +861,9 @@ def approve_agent_with_subscription(tenant_id, agent_id, consume_approval_id=Non
     that same transaction (Codex P2, PR #50 round 1): a crash between the
     CAS commit and a separate consume used to leave the confirmation
     granted and reusable for a later admission without fresh owner
-    confirmation. Returns (outcome, agent_row_or_None), outcome in {"ok",
+    confirmation. An already-Active member also consumes the presented
+    confirmation (Codex P2, PR #50 round 2), so it cannot be reused for
+    a later admission either. Returns (outcome, agent_row_or_None), outcome in {"ok",
     "not_found", "already_active", "subscription_missing",
     "subscription_expired", "subscription_bound", "confirmation_consumed",
     "race"}. Does not call set_agent_status."""
@@ -850,6 +879,14 @@ def approve_agent_with_subscription(tenant_id, agent_id, consume_approval_id=Non
             if agent is None:
                 return "not_found", None
             if agent["status"] == "Active":
+                # No admission happens, but the presented confirmation is
+                # still spent (Codex P2, PR #50 round 2): leaving it live
+                # would let a later admission reuse it without fresh
+                # owner approval. A confirmation already spent elsewhere
+                # changes nothing here -- the member is Active either way.
+                if consume_approval_id is not None:
+                    _consume_approval_in_txn(conn, consume_approval_id, tenant_id)
+                    conn.commit()
                 return "already_active", dict(agent)
             now_dt = _sub_parse_ts(_now_iso())
             sub = _effective_or_latest_row(conn, tenant_id, agent_id, now_dt)
@@ -866,13 +903,7 @@ def approve_agent_with_subscription(tenant_id, agent_id, consume_approval_id=Non
                 conn.rollback()
                 continue
             if consume_approval_id is not None:
-                cur = conn.execute(
-                    "UPDATE approvals SET used = 1 "
-                    "WHERE approval_id = ? AND tenant_id = ? "
-                    "AND status = 'granted' AND used = 0",
-                    (consume_approval_id, tenant_id),
-                )
-                if cur.rowcount == 0:
+                if not _consume_approval_in_txn(conn, consume_approval_id, tenant_id):
                     # The confirmation was consumed (or revoked) after the
                     # route's read-only check: roll the admission back
                     # too, so no admission happens on a dead confirmation.

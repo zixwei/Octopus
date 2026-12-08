@@ -414,11 +414,7 @@ def approve_agent(agent_id: str, body: ApproveAgentBody | None = None,
     if expires is None or expires < now_dt:
         # No grace at approve time (brief §2.5).
         _admit_denied(auth, agent_id, "subscription_expired")
-    if any(
-        s["agent_id"] != agent_id and s["status"] == "valid"
-        and s["account_ref_hash"] == sub["account_ref_hash"]
-        for s in db.list_subscriptions(tenant_id)
-    ):
+    if db.is_subscription_hash_bound(tenant_id, agent_id, sub["account_ref_hash"]):
         _admit_denied(auth, agent_id, "subscription_bound")
     # 3. Owner confirmation, read-only (pattern of PUT /budgets/{id}/limit).
     approval_id = body.approval_id if body is not None else None
@@ -455,7 +451,8 @@ def approve_agent(agent_id: str, body: ApproveAgentBody | None = None,
         # check; the admission was rolled back with it.
         _admit_denied(auth, agent_id, "admission_not_confirmed")
     if outcome == "already_active":
-        # No state change: the single-use confirmation is NOT consumed.
+        # No state change, but the presented confirmation is spent (the
+        # storage call consumed it in its transaction, Codex P2 round 2).
         return registry.get_agent(agent_id, tenant_id)
     # 5. Audit only. agent.status.changed was already written inside
     # db.approve_agent_with_subscription's transaction; writing it here too
