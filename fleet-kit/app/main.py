@@ -1313,12 +1313,37 @@ def events_catchup(
     resync signal: when the cursor is older than the 7-day retention
     window, the returned rows are only the retained remainder, so the
     client must do a full refresh instead of treating the page as a
-    complete catch-up."""
-    if auth.get("agent_id") is not None:
-        raise HTTPException(status_code=401, detail="tenant credential required")
+    complete catch-up.
+
+    #k0v13z D16 (design §3 revision, 2026-12-08): an agent credential may
+    use this catch-up, scoped to its OWN tasks only, so an MCP agent (which
+    holds only an agent key) can collect its dispatch results with one
+    read. It must pass `tasks`; every listed task must exist, belong to
+    the agent's tenant, and have the agent as assignee (agent_id) or
+    creator (created_by_agent_id) -- anything else is the same 400
+    "unknown task" (existence is not leaked, legacy issue 4 wording).
+    Cursor, replay and resync semantics are unchanged; the rows are the
+    same outbox rows, filtered to those tasks. The tenant-credential path
+    is unchanged (no `tasks` = whole tenant). GET /events/stream still
+    rejects agent credentials with 401."""
     tenant_id = auth["tenant_id"]
     task_filter = events_service.parse_tasks_param(tasks)
-    if task_filter is not None:
+    agent_id = auth.get("agent_id")
+    if agent_id is not None:
+        if task_filter is None:
+            raise HTTPException(
+                status_code=400,
+                detail="unknown task (tasks required for agent credential)",
+            )
+        for tid in task_filter:
+            t = db.get_task(tid)
+            if (
+                t is None
+                or t["tenant_id"] != tenant_id
+                or agent_id not in (t["agent_id"], t.get("created_by_agent_id"))
+            ):
+                raise HTTPException(status_code=400, detail=f"unknown task {tid}")
+    elif task_filter is not None:
         for tid in task_filter:
             t = db.get_task(tid)
             if t is None or t["tenant_id"] != tenant_id:

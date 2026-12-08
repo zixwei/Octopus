@@ -239,13 +239,14 @@ def get_events(
     with the new latest_seq; if resync, re-read the tasks you care about
     once with get_task.
 
-    tasks: optional comma-separated task ids to filter on.
+    tasks: comma-separated task ids to filter on. With an agent key
+    (the normal MCP setup) it is REQUIRED and must list only your own
+    tasks (ones you are assigned or created); without it, or with anyone
+    else's task, the Hub answers 400 and this tool returns that error.
     limit: 1-500, default 100.
 
     This is a single read at your recovery point (next turn), not a
     subscription: never call it in a loop waiting for a terminal state.
-    Note: GET /events requires a tenant-scope credential; with an agent
-    key the Hub answers 401 and this tool returns that error unchanged.
     """
     limit = max(1, min(int(limit), 500))
     params: dict[str, Any] = {"since": max(0, int(since)), "limit": limit}
