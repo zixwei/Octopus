@@ -238,9 +238,19 @@ CREATE TABLE IF NOT EXISTS hub_events (
     event_type TEXT NOT NULL,
     envelope_json TEXT NOT NULL,
     created_at TEXT NOT NULL,
-    tenant_seq INTEGER NOT NULL
+    tenant_seq INTEGER NOT NULL,
+    UNIQUE (tenant_id, tenant_seq)
 );
 CREATE INDEX IF NOT EXISTS idx_hub_events_tenant_seq ON hub_events (tenant_id, tenant_seq);
+-- Per-tenant event counters (Codex P2, PR #49, round 3). hub_events rows
+-- are purged after 7 days, but this table is NEVER purged: if the
+-- counter were derived from MAX(tenant_seq) over the surviving rows,
+-- a tenant whose rows were all purged would restart at 1 and a client
+-- reconnecting with an older cursor would silently miss the new events.
+CREATE TABLE IF NOT EXISTS tenant_cursors (
+    tenant_id TEXT PRIMARY KEY,
+    last_tenant_seq INTEGER NOT NULL DEFAULT 0
+);
 """
 
 
@@ -373,34 +383,58 @@ def list_agents(tenant_id=None):
 
 
 def set_agent_status(agent_id, status, tenant_id=None):
-    with connect() as conn:
-        # #yrqyzz: read the pre-change status inside this same block so
-        # "from" is exact and so a no-op call (status unchanged) can be
-        # detected before deciding whether to emit anything.
-        if tenant_id is None:
-            before_row = conn.execute(
-                "SELECT status, tenant_id FROM agents WHERE agent_id = ?", (agent_id,)
-            ).fetchone()
-        else:
-            before_row = conn.execute(
-                "SELECT status, tenant_id FROM agents WHERE agent_id = ? AND tenant_id = ?",
-                (agent_id, tenant_id),
-            ).fetchone()
-        from_status = before_row["status"] if before_row else None
-        if tenant_id is None:
-            cur = conn.execute(
-                "UPDATE agents SET status = ? WHERE agent_id = ?", (status, agent_id)
-            )
-        else:
-            cur = conn.execute(
-                "UPDATE agents SET status = ? WHERE agent_id = ? AND tenant_id = ?",
-                (status, agent_id, tenant_id),
-            )
-        if cur.rowcount > 0 and from_status is not None and from_status != status:
-            # #yrqyzz: agent.status.changed, same transaction, and only
-            # when the status actually changed -- a no-op call (e.g. a
-            # seed re-run or a repeated approve on an already-Active
-            # agent) must not fabricate a from==to event.
+    """Set an agent's status, emitting agent.status.changed in the same
+    transaction when it actually changes.
+
+    The status change is a CAS (Codex P2, PR #49 round 3): the UPDATE
+    is conditional on the status read at the top of the attempt, and a
+    lost race (rowcount 0) retries in a fresh transaction, up to 3
+    attempts. Without this, overlapping approve/suspend calls could
+    both read the same `from` status before either wrote, so the later
+    event reported a stale `from` -- or emitted no event at all when
+    the stale read already equalled the requested status, even though
+    it overwrote the other request's state. With the retry, every
+    emitted event reflects the transition actually committed.
+    Returns True when the agent ends in `status` (including an idempotent
+    no-op re-approve), False only when the agent does not exist in the
+    tenant (or contention never settles within 3 attempts)."""
+    for _attempt in range(3):
+        with connect() as conn:
+            # Read the pre-change status inside this same block so
+            # "from" is exact and so a no-op call (status unchanged) can
+            # be detected before deciding whether to emit anything.
+            if tenant_id is None:
+                before_row = conn.execute(
+                    "SELECT status, tenant_id FROM agents WHERE agent_id = ?", (agent_id,)
+                ).fetchone()
+            else:
+                before_row = conn.execute(
+                    "SELECT status, tenant_id FROM agents WHERE agent_id = ? AND tenant_id = ?",
+                    (agent_id, tenant_id),
+                ).fetchone()
+            if before_row is None:
+                return False
+            from_status = before_row["status"]
+            if from_status == status:
+                return True
+            if tenant_id is None:
+                cur = conn.execute(
+                    "UPDATE agents SET status = ? WHERE agent_id = ? AND status = ?",
+                    (status, agent_id, from_status),
+                )
+            else:
+                cur = conn.execute(
+                    "UPDATE agents SET status = ? WHERE agent_id = ? AND tenant_id = ? AND status = ?",
+                    (status, agent_id, tenant_id, from_status),
+                )
+            if cur.rowcount == 0:
+                # Another writer changed the status between our read and
+                # our update: retry with a fresh read (new transaction).
+                continue
+            # agent.status.changed, same transaction, and only when the
+            # status actually changed -- a no-op call (e.g. a seed
+            # re-run or a repeated approve on an already-Active agent)
+            # must not fabricate a from==to event.
             from app.messaging import build_envelope
 
             event_tenant_id = tenant_id or before_row["tenant_id"]
@@ -416,8 +450,9 @@ def set_agent_status(agent_id, status, tenant_id=None):
                 conn, tenant_id=event_tenant_id, task_id=agent_id,
                 event_type="agent.status.changed", envelope=agent_envelope,
             )
-        conn.commit()
-        return cur.rowcount > 0
+            conn.commit()
+            return True
+    return False
 
 
 def insert_connector(connector_id, tenant_id, vendor, api_type, protocol_version, sdk_version, connector_version, auth_method, endpoint, test_evidence, known_limits, status, created_at):
@@ -881,18 +916,26 @@ def insert_hub_event(conn, *, tenant_id, task_id, event_type, envelope) -> int:
     double-inserting an event for the same underlying message/transition.
 
     `tenant_seq` is the CLIENT-FACING cursor (Codex P2, PR #49): a
-    per-tenant dense sequence, computed here in the same transaction as
-    MAX(tenant_seq)+1 for this tenant. The global `seq` AUTOINCREMENT
-    stays as the internal row order (the forwarder tails it), but it is
-    never exposed to clients: a tenant reading gaps between its own
-    event IDs could otherwise infer the volume and timing of other
-    tenants' events. Returns the new tenant_seq.
+    per-tenant dense sequence. It is allocated by an atomic upsert on
+    the tenant_cursors table (one statement: INSERT ... ON CONFLICT DO
+    UPDATE ... RETURNING), NOT by MAX(tenant_seq)+1 over hub_events --
+    two concurrent writers could both read the same MAX before either
+    inserted and commit duplicate cursors (Codex P2, PR #49 round 3),
+    and a retention purge that removed every row for a tenant would
+    restart the counter at 1, silently dropping events for clients
+    reconnecting with an older cursor. The tenant_cursors row survives
+    purges (purge only deletes hub_events rows), so the counter is
+    monotonic for the life of the tenant. A UNIQUE (tenant_id,
+    tenant_seq) constraint backs the allocation up. Returns the new
+    tenant_seq.
     """
-    tenant_seq = conn.execute(
-        "SELECT COALESCE(MAX(tenant_seq), 0) + 1 AS n FROM hub_events "
-        "WHERE tenant_id = ?",
+    row = conn.execute(
+        "INSERT INTO tenant_cursors (tenant_id, last_tenant_seq) VALUES (?, 1) "
+        "ON CONFLICT(tenant_id) DO UPDATE SET last_tenant_seq = last_tenant_seq + 1 "
+        "RETURNING last_tenant_seq",
         (tenant_id,),
-    ).fetchone()["n"]
+    ).fetchone()
+    tenant_seq = row["last_tenant_seq"]
     cur = conn.execute(
         "INSERT INTO hub_events "
         "(idempotency_key, tenant_id, task_id, event_type, envelope_json, created_at, tenant_seq) "
@@ -976,9 +1019,11 @@ def hub_event_seq_is_outside_retention(tenant_id, since_seq) -> bool:
     other resync trigger besides the 500-row cap (design §2.5 step 4)."""
     with connect() as conn:
         row = conn.execute(
-            "SELECT MIN(tenant_seq) AS m FROM hub_events WHERE tenant_id = ?", (tenant_id,)
+            "SELECT MIN(tenant_seq) AS mn, MAX(tenant_seq) AS mx "
+            "FROM hub_events WHERE tenant_id = ?",
+            (tenant_id,),
         ).fetchone()
-        oldest = row["m"]
+        oldest, latest = row["mn"], row["mx"]
         if oldest is None:
             # No retained rows for this tenant at all (Codex P2, PR #49):
             # any nonzero cursor points at history that no longer exists
@@ -986,6 +1031,13 @@ def hub_event_seq_is_outside_retention(tenant_id, since_seq) -> bool:
             # since_seq == 0 means "from the beginning" with nothing ever
             # retained -- empty replay is correct, no resync needed.
             return since_seq != 0
+        if since_seq > latest:
+            # Cursor ahead of everything retained (Codex P2, PR #49
+            # round 3): the counter restarted, or the cursor comes from
+            # another database -- either way this Hub cannot replay from
+            # it, so the client must resync instead of getting an empty
+            # page it would mistake for "up to date".
+            return True
         return since_seq < oldest - 1 and since_seq != 0
 
 

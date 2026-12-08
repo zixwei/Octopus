@@ -847,3 +847,127 @@ def test_codex2_forwarder_survives_transient_storage_error(client, monkeypatch):
         )
     assert calls["n"] >= 2
     monkeypatch.setattr(db, "list_hub_events_after", real_list)
+
+
+# --- Codex P2 regressions, round 3 (PR #49 re-review, 2026-12-07 21:14 ET) ---
+
+
+def test_codex3_tenant_cursor_survives_purge(client):
+    # Codex P2-1 (round 3): when the retention purge removed every row
+    # for a tenant, MAX(tenant_seq)+1 restarted that tenant's cursor at
+    # 1, so a client reconnecting with an older cursor missed the new
+    # events (no resync signalled, replay and live both skipped them).
+    # The counter now lives in tenant_cursors, which purges never touch.
+    _register_and_approve_worker(client)
+    task = client.post(
+        "/tasks", json={"agent_id": "worker", "title": "t"},
+        headers={"X-API-Key": TENANT_KEY},
+    ).json()
+    client.post(
+        f"/tasks/{task['task_id']}/messages",
+        json={
+            "sender_agent_id": "worker",
+            "recipient_agent_id": "worker",
+            "event_type": "note",
+            "payload": {"text": "before purge"},
+        },
+        headers={"X-API-Key": TENANT_KEY},
+    )
+    db.purge_hub_events_older_than(0)
+    client.post(
+        f"/tasks/{task['task_id']}/messages",
+        json={
+            "sender_agent_id": "worker",
+            "recipient_agent_id": "worker",
+            "event_type": "note",
+            "payload": {"text": "after purge"},
+        },
+        headers={"X-API-Key": TENANT_KEY},
+    )
+    body = client.get("/events", headers={"X-API-Key": TENANT_KEY}).json()
+    assert [e["seq"] for e in body["events"]] == [4]
+    # A client at cursor 3 replays the new event normally (no resync
+    # needed: nothing was skipped); a cursor ahead of latest resyncs.
+    assert client.get("/events?since=3", headers={"X-API-Key": TENANT_KEY}).json()["resync"] is False
+    assert client.get("/events?since=999", headers={"X-API-Key": TENANT_KEY}).json()["resync"] is True
+    assert db.hub_event_seq_is_outside_retention(TENANT, 999) is True
+
+
+def test_codex3_tenant_seq_allocation_is_serialized():
+    # Codex P2-2 (round 3): two concurrent writers could both read the
+    # same MAX(tenant_seq) before either inserted and commit duplicate
+    # cursors. Allocation is now a single atomic upsert on
+    # tenant_cursors; 40 concurrent inserts must come out dense 1..40
+    # with no duplicates and no IntegrityError.
+    import threading
+
+    from app.storage import now_iso
+
+    errors = []
+
+    def _insert_batch(n):
+        try:
+            with db.connect() as conn:
+                for i in range(5):
+                    db.insert_hub_event(
+                        conn, tenant_id=TENANT, task_id="t",
+                        event_type="task.message",
+                        envelope={
+                            "idempotency_key": f"race-{n}-{i}",
+                            "created_at": now_iso(),
+                        },
+                    )
+                conn.commit()
+        except Exception as exc:  # noqa: BLE001 -- collected, asserted below
+            errors.append(exc)
+
+    threads = [threading.Thread(target=_insert_batch, args=(n,)) for n in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []
+    seqs = sorted(r["tenant_seq"] for r in db.list_hub_events_after(0, tenant_id=TENANT))
+    assert seqs == list(range(1, 41))
+
+
+def test_codex3_agent_status_events_chain_under_races(client):
+    # Codex P2-3 (round 3): overlapping approve/suspend could both read
+    # the same `from` status before either wrote, so the later event
+    # reported a stale `from` (or none at all). The status change is now
+    # a CAS with a bounded retry, so the emitted events must always form
+    # one valid chain whatever the interleaving: each event's `from` is
+    # the previous event's `to`, no event has from == to, and the final
+    # agent status equals the last event's `to`.
+    import threading
+
+    _register_and_approve_worker(client)
+    results = []
+    barrier = threading.Barrier(4)
+
+    def _race(target):
+        barrier.wait(timeout=10)
+        results.append(
+            db.set_agent_status("worker", target, tenant_id=TENANT)
+        )
+
+    for _round in range(10):
+        threads = [
+            threading.Thread(target=_race, args=(t,))
+            for t in ("Active", "Suspended", "Active", "Suspended")
+        ]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+    assert results and all(results)
+    rows = [
+        json.loads(r["envelope_json"])
+        for r in db.list_hub_events_after(0, tenant_id=TENANT)
+        if r["event_type"] == "agent.status.changed"
+    ]
+    assert rows[0]["payload"] == {"agent_id": "worker", "from": "Pending", "to": "Active"}
+    for prev, cur in zip(rows, rows[1:]):
+        assert cur["payload"]["from"] == prev["payload"]["to"]
+        assert cur["payload"]["from"] != cur["payload"]["to"]
+    assert db.get_agent("worker", tenant_id=TENANT)["status"] == rows[-1]["payload"]["to"]
