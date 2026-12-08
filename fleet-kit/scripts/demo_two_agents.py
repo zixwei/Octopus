@@ -47,6 +47,61 @@ def must(cond: bool, msg: str) -> None:
     print(f"OK: {msg}")
 
 
+def admit(agent_id: str) -> None:
+    """#c98gun: full admission for the demo (subscription + verify +
+    agent.admit confirmation + approve). Demo values only; the Hub never
+    sees a raw account identifier, only its SHA-256. Each agent gets its
+    own subscription (same hash for two members would not verify)."""
+    import hashlib
+
+    account_ref_hash = hashlib.sha256(
+        f"demo-subscription-{agent_id}".encode()
+    ).hexdigest()
+    code, body = req(
+        "POST",
+        f"/agents/{agent_id}/subscription",
+        TENANT_KEY,
+        {
+            "vendor": "muse",
+            "plan_label": "Muse Pro",
+            "account_ref_hash": account_ref_hash,
+            "reference": "demo-receipt-001",
+            "expires_at": "2030-01-01T00:00:00Z",
+            "notes": "demo",
+        },
+    )
+    must(code == 200, f"attach subscription {agent_id} ({code} {body})")
+    code, body = req(
+        "POST",
+        f"/agents/{agent_id}/subscription/verify",
+        TENANT_KEY,
+        {"verified_by": "demo-admin", "notes": "demo verify"},
+    )
+    must(code == 200, f"verify subscription {agent_id} ({code} {body})")
+    code, body = req(
+        "POST",
+        "/approvals",
+        TENANT_KEY,
+        {"operation": "agent.admit", "target": agent_id, "reason": "demo"},
+    )
+    must(code == 200, f"request agent.admit {agent_id} ({code} {body})")
+    approval_id = body["approval_id"]
+    code, body = req(
+        "POST",
+        f"/approvals/{approval_id}/approve",
+        TENANT_KEY,
+        {"reason": "demo"},
+    )
+    must(code == 200, f"grant agent.admit {agent_id} ({code} {body})")
+    code, body = req(
+        "POST",
+        f"/agents/{agent_id}/approve",
+        TENANT_KEY,
+        {"approval_id": approval_id},
+    )
+    must(code == 200 and body.get("status") == "Active", f"approve {agent_id}")
+
+
 def main() -> None:
     code, health = req("GET", "/health", TENANT_KEY)
     must(code == 200 and health.get("status") == "ok", f"health {code} {health}")
@@ -64,8 +119,7 @@ def main() -> None:
             },
         )
         must(code == 200, f"register {agent_id}")
-        code, body = req("POST", f"/agents/{agent_id}/approve", TENANT_KEY)
-        must(code == 200 and body.get("status") == "Active", f"approve {agent_id}")
+        admit(agent_id)
 
     # Agent keys cannot do admin operations (register/approve/suspend).
     code, _ = req("POST", "/agents/orchestrator/suspend", AGENT_B_KEY)

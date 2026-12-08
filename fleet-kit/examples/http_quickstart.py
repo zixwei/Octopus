@@ -44,6 +44,63 @@ def must(cond: bool, msg: str) -> None:
     print(f"OK: {msg}")
 
 
+def admit(agent_id: str) -> None:
+    """#c98gun: full admission (subscription + verify + agent.admit
+    confirmation + approve). Demo values only; the Hub never sees a raw
+    account identifier, only its SHA-256."""
+    import hashlib
+
+    account_ref_hash = hashlib.sha256(
+        f"demo-subscription-{agent_id}".encode()
+    ).hexdigest()
+    status, body = req(
+        "POST",
+        f"/agents/{agent_id}/subscription",
+        TENANT_KEY,
+        {
+            "vendor": "muse",
+            "plan_label": "Muse Pro",
+            "account_ref_hash": account_ref_hash,
+            "reference": "demo-receipt-001",
+            "expires_at": "2030-01-01T00:00:00Z",
+            "notes": "demo",
+        },
+    )
+    must(status == 200, f"attach subscription {agent_id} -> 200 (got {status} {body})")
+    status, body = req(
+        "POST",
+        f"/agents/{agent_id}/subscription/verify",
+        TENANT_KEY,
+        {"verified_by": "demo-admin", "notes": "demo verify"},
+    )
+    must(status == 200, f"verify subscription {agent_id} -> 200 (got {status} {body})")
+    status, body = req(
+        "POST",
+        "/approvals",
+        TENANT_KEY,
+        {"operation": "agent.admit", "target": agent_id, "reason": "demo"},
+    )
+    must(status == 200, f"request agent.admit {agent_id} -> 200 (got {status} {body})")
+    approval_id = body["approval_id"]
+    status, body = req(
+        "POST",
+        f"/approvals/{approval_id}/approve",
+        TENANT_KEY,
+        {"reason": "demo"},
+    )
+    must(status == 200, f"grant agent.admit {agent_id} -> 200 (got {status} {body})")
+    status, body = req(
+        "POST",
+        f"/agents/{agent_id}/approve",
+        TENANT_KEY,
+        {"approval_id": approval_id},
+    )
+    must(
+        status == 200 and isinstance(body, dict) and body.get("status") == "Active",
+        f"POST /agents/{agent_id}/approve -> 200 with status Active",
+    )
+
+
 def main() -> None:
     # 1. GET /health (any key) -> 200 and status ok.
     status, body = req("GET", "/health", TENANT_KEY)
@@ -68,11 +125,7 @@ def main() -> None:
         )
         must(status == 200, f"POST /agents {agent_id} -> 200")
 
-        status, body = req("POST", f"/agents/{agent_id}/approve", TENANT_KEY)
-        must(
-            status == 200 and isinstance(body, dict) and body.get("status") == "Active",
-            f"POST /agents/{agent_id}/approve -> 200 with status Active",
-        )
+        admit(agent_id)
 
     # 3. Create a task with the TENANT key on purpose: creating with an
     # agent key needs a delegation whitelist, which a new developer will
