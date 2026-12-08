@@ -230,6 +230,27 @@ CREATE INDEX IF NOT EXISTS idx_messages_task_created ON messages (task_id, creat
 CREATE INDEX IF NOT EXISTS idx_messages_message_id ON messages (message_id);
 -- GET /tasks (tenant_id = ? ORDER BY created_at)
 CREATE INDEX IF NOT EXISTS idx_tasks_tenant_created ON tasks (tenant_id, created_at);
+CREATE TABLE IF NOT EXISTS hub_events (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    idempotency_key TEXT NOT NULL UNIQUE,
+    tenant_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    envelope_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    tenant_seq INTEGER NOT NULL,
+    UNIQUE (tenant_id, tenant_seq)
+);
+CREATE INDEX IF NOT EXISTS idx_hub_events_tenant_seq ON hub_events (tenant_id, tenant_seq);
+-- Per-tenant event counters (Codex P2, PR #49, round 3). hub_events rows
+-- are purged after 7 days, but this table is NEVER purged: if the
+-- counter were derived from MAX(tenant_seq) over the surviving rows,
+-- a tenant whose rows were all purged would restart at 1 and a client
+-- reconnecting with an older cursor would silently miss the new events.
+CREATE TABLE IF NOT EXISTS tenant_cursors (
+    tenant_id TEXT PRIMARY KEY,
+    last_tenant_seq INTEGER NOT NULL DEFAULT 0
+);
 """
 
 
@@ -362,18 +383,76 @@ def list_agents(tenant_id=None):
 
 
 def set_agent_status(agent_id, status, tenant_id=None):
-    with connect() as conn:
-        if tenant_id is None:
-            cur = conn.execute(
-                "UPDATE agents SET status = ? WHERE agent_id = ?", (status, agent_id)
+    """Set an agent's status, emitting agent.status.changed in the same
+    transaction when it actually changes.
+
+    The status change is a CAS (Codex P2, PR #49 round 3): the UPDATE
+    is conditional on the status read at the top of the attempt, and a
+    lost race (rowcount 0) retries in a fresh transaction, up to 3
+    attempts. Without this, overlapping approve/suspend calls could
+    both read the same `from` status before either wrote, so the later
+    event reported a stale `from` -- or emitted no event at all when
+    the stale read already equalled the requested status, even though
+    it overwrote the other request's state. With the retry, every
+    emitted event reflects the transition actually committed.
+    Returns True when the agent ends in `status` (including an idempotent
+    no-op re-approve), False only when the agent does not exist in the
+    tenant (or contention never settles within 3 attempts)."""
+    for _attempt in range(3):
+        with connect() as conn:
+            # Read the pre-change status inside this same block so
+            # "from" is exact and so a no-op call (status unchanged) can
+            # be detected before deciding whether to emit anything.
+            if tenant_id is None:
+                before_row = conn.execute(
+                    "SELECT status, tenant_id FROM agents WHERE agent_id = ?", (agent_id,)
+                ).fetchone()
+            else:
+                before_row = conn.execute(
+                    "SELECT status, tenant_id FROM agents WHERE agent_id = ? AND tenant_id = ?",
+                    (agent_id, tenant_id),
+                ).fetchone()
+            if before_row is None:
+                return False
+            from_status = before_row["status"]
+            if from_status == status:
+                return True
+            if tenant_id is None:
+                cur = conn.execute(
+                    "UPDATE agents SET status = ? WHERE agent_id = ? AND status = ?",
+                    (status, agent_id, from_status),
+                )
+            else:
+                cur = conn.execute(
+                    "UPDATE agents SET status = ? WHERE agent_id = ? AND tenant_id = ? AND status = ?",
+                    (status, agent_id, tenant_id, from_status),
+                )
+            if cur.rowcount == 0:
+                # Another writer changed the status between our read and
+                # our update: retry with a fresh read (new transaction).
+                continue
+            # agent.status.changed, same transaction, and only when the
+            # status actually changed -- a no-op call (e.g. a seed
+            # re-run or a repeated approve on an already-Active agent)
+            # must not fabricate a from==to event.
+            from app.messaging import build_envelope
+
+            event_tenant_id = tenant_id or before_row["tenant_id"]
+            agent_envelope = build_envelope(
+                tenant_id=event_tenant_id,
+                sender_agent_id="console",
+                recipient_agent_id="console",
+                task_id=agent_id,
+                event_type="agent.status.changed",
+                payload={"agent_id": agent_id, "from": from_status, "to": status},
             )
-        else:
-            cur = conn.execute(
-                "UPDATE agents SET status = ? WHERE agent_id = ? AND tenant_id = ?",
-                (status, agent_id, tenant_id),
+            insert_hub_event(
+                conn, tenant_id=event_tenant_id, task_id=agent_id,
+                event_type="agent.status.changed", envelope=agent_envelope,
             )
-        conn.commit()
-        return cur.rowcount > 0
+            conn.commit()
+            return True
+    return False
 
 
 def insert_connector(connector_id, tenant_id, vendor, api_type, protocol_version, sdk_version, connector_version, auth_method, endpoint, test_evidence, known_limits, status, created_at):
@@ -419,6 +498,37 @@ def insert_approval(approval_id, tenant_id, operation, target, requested_by, rea
             "INSERT INTO approvals (approval_id, tenant_id, operation, target, requested_by, reason, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (approval_id, tenant_id, operation, target, requested_by, reason, status, created_at),
         )
+        # #yrqyzz: approval.requested, same transaction (legacy issue 2).
+        # task_id per legacy issue 7: `target` when it resolves to a real
+        # task in this tenant, else approval_id itself (never blank).
+        # The lookup is tenant-scoped on this same connection (Codex P2,
+        # PR #49): an unscoped get_task() would resolve another tenant's
+        # task ID and leak its existence into this tenant's stream.
+        # recipient is "console" (tenant-level event, no assignee agent).
+        from app.messaging import build_envelope
+
+        target_row = conn.execute(
+            "SELECT 1 FROM tasks WHERE task_id = ? AND tenant_id = ?",
+            (target, tenant_id),
+        ).fetchone()
+        resolved_task_id = target if target_row else approval_id
+        approval_envelope = build_envelope(
+            tenant_id=tenant_id,
+            sender_agent_id=requested_by,
+            recipient_agent_id="console",
+            task_id=resolved_task_id,
+            event_type="approval.requested",
+            payload={
+                "approval_id": approval_id,
+                "operation": operation,
+                "target": target,
+                "requested_by": requested_by,
+            },
+        )
+        insert_hub_event(
+            conn, tenant_id=tenant_id, task_id=resolved_task_id,
+            event_type="approval.requested", envelope=approval_envelope,
+        )
         conn.commit()
 
 
@@ -462,6 +572,46 @@ def set_approval_decision(approval_id, status, decided_by, decided_at, reason, t
                 "UPDATE approvals SET status=?, decided_by=?, decided_at=?, reason=? WHERE approval_id=? AND tenant_id=?",
                 (status, decided_by, decided_at, reason, approval_id, tenant_id),
             )
+        if cur.rowcount > 0:
+            # #yrqyzz: approval.decided, same transaction, only when the
+            # UPDATE actually matched a row (legacy issue 2). Need the
+            # approval's own tenant_id/operation/target for the envelope
+            # when the caller didn't pass tenant_id (operator path); read
+            # them back inside this same block/connection.
+            row = conn.execute(
+                "SELECT tenant_id, operation, target FROM approvals WHERE approval_id = ?",
+                (approval_id,),
+            ).fetchone()
+            from app.messaging import build_envelope
+
+            decided_tenant_id = tenant_id or row["tenant_id"]
+            # Tenant-scoped target resolution on this same connection
+            # (Codex P2, PR #49 -- see insert_approval): an unscoped
+            # get_task() would resolve another tenant's task ID.
+            decided_target_row = conn.execute(
+                "SELECT 1 FROM tasks WHERE task_id = ? AND tenant_id = ?",
+                (row["target"], decided_tenant_id),
+            ).fetchone()
+            resolved_task_id = (
+                row["target"] if decided_target_row else approval_id
+            )
+            decided_envelope = build_envelope(
+                tenant_id=decided_tenant_id,
+                sender_agent_id=decided_by,
+                recipient_agent_id="console",
+                task_id=resolved_task_id,
+                event_type="approval.decided",
+                payload={
+                    "approval_id": approval_id,
+                    "decision": "granted" if status == "granted" else "denied",
+                    "reason": reason,
+                    "decided_by": decided_by,
+                },
+            )
+            insert_hub_event(
+                conn, tenant_id=decided_tenant_id, task_id=resolved_task_id,
+                event_type="approval.decided", envelope=decided_envelope,
+            )
         conn.commit()
         return cur.rowcount > 0
 
@@ -492,15 +642,51 @@ def set_agent_last_seen(agent_id, last_seen_at, tenant_id=None):
         return cur.rowcount > 0
 
 
-def set_task_status_atomic(task_id, from_status, to_status, updated_at):
+def set_task_status_atomic(
+    task_id, from_status, to_status, updated_at, acting_agent_id=None,
+):
     """CAS status update. Returns True if a row moved."""
     with connect() as conn:
         cur = conn.execute(
             "UPDATE tasks SET status = ?, updated_at = ? WHERE task_id = ? AND status = ?",
             (to_status, updated_at, task_id, from_status),
         )
+        moved = cur.rowcount > 0
+        if moved:
+            # #yrqyzz: task.status.changed outbox row in the same CAS
+            # transaction (legacy issue 2), only when the CAS actually
+            # won (legacy issue 2's own note: the two follow-up writes in
+            # transition() -- failure_reason / attempt bump -- are
+            # separate connections and are NOT waited on here).
+            row = conn.execute(
+                "SELECT tenant_id, agent_id, trace_id FROM tasks WHERE task_id = ?",
+                (task_id,),
+            ).fetchone()
+            from app.messaging import build_envelope
+
+            envelope = build_envelope(
+                tenant_id=row["tenant_id"],
+                sender_agent_id=acting_agent_id or "console",
+                recipient_agent_id=row["agent_id"],
+                task_id=task_id,
+                event_type="task.status.changed",
+                payload={
+                    "task_id": task_id,
+                    "from": from_status,
+                    "to": to_status,
+                    "agent_id": row["agent_id"],
+                },
+                trace_id=row["trace_id"],
+            )
+            insert_hub_event(
+                conn,
+                tenant_id=row["tenant_id"],
+                task_id=task_id,
+                event_type="task.status.changed",
+                envelope=envelope,
+            )
         conn.commit()
-        return cur.rowcount > 0
+        return moved
 
 
 def complete_task_with_report(task_id, agent_id, from_status, updated_at):
@@ -516,6 +702,13 @@ def complete_task_with_report(task_id, agent_id, from_status, updated_at):
     from anyone else (e.g. a dispatcher note landing after the agent's
     final reply) is not the report, so the subquery filters by
     sender_agent_id.
+
+    #yrqyzz: a normal session end is also a status change, so the same
+    transaction writes the task.status.changed outbox row when the UPDATE
+    moved a row (D6 -- without this, the most common lifecycle transition
+    never reaches subscribers). Sender/recipient are the task's agent
+    (the session that just ended belongs to it), matching
+    set_task_status_atomic's payload shape.
     """
     with connect() as conn:
         cur = conn.execute(
@@ -525,6 +718,34 @@ def complete_task_with_report(task_id, agent_id, from_status, updated_at):
             "updated_at = ? WHERE task_id = ? AND status = ?",
             (task_id, agent_id, updated_at, task_id, from_status),
         )
+        if cur.rowcount > 0:
+            row = conn.execute(
+                "SELECT tenant_id, trace_id FROM tasks WHERE task_id = ?",
+                (task_id,),
+            ).fetchone()
+            from app.messaging import build_envelope
+
+            envelope = build_envelope(
+                tenant_id=row["tenant_id"],
+                sender_agent_id=agent_id,
+                recipient_agent_id=agent_id,
+                task_id=task_id,
+                event_type="task.status.changed",
+                payload={
+                    "task_id": task_id,
+                    "from": from_status,
+                    "to": "completed",
+                    "agent_id": agent_id,
+                },
+                trace_id=row["trace_id"],
+            )
+            insert_hub_event(
+                conn,
+                tenant_id=row["tenant_id"],
+                task_id=task_id,
+                event_type="task.status.changed",
+                envelope=envelope,
+            )
         conn.commit()
         return cur.rowcount > 0
 
@@ -594,6 +815,51 @@ def insert_task(
              created_by_agent_id, trace_id, task_class, group_id,
              relayed_from_task_id),
         )
+        # #yrqyzz: task.created in the same transaction as the INSERT
+        # (design §1.4; legacy issue 2). Sender = created_by_agent_id when
+        # given, else "console" (legacy issue 3; covers operator/tenant-key
+        # creation and the un-created-by-agent batch/root-task case).
+        from app.messaging import build_envelope
+
+        created_envelope = build_envelope(
+            tenant_id=tenant_id,
+            sender_agent_id=created_by_agent_id or "console",
+            recipient_agent_id=agent_id,
+            task_id=task_id,
+            event_type="task.created",
+            payload={
+                "task_id": task_id,
+                "agent_id": agent_id,
+                "title": title,
+                "relayed_from_task_id": relayed_from_task_id,
+            },
+            trace_id=trace_id,
+        )
+        insert_hub_event(
+            conn, tenant_id=tenant_id, task_id=task_id,
+            event_type="task.created", envelope=created_envelope,
+        )
+        # #yrqyzz: task.relayed rides the SAME transaction/connection when
+        # this task was created by a relay (legacy issue 2 ruling: "共用
+        # insert_task 那一次事务", not a second write from the route).
+        if relayed_from_task_id is not None:
+            relayed_envelope = build_envelope(
+                tenant_id=tenant_id,
+                sender_agent_id=created_by_agent_id or "console",
+                recipient_agent_id=agent_id,
+                task_id=relayed_from_task_id,
+                event_type="task.relayed",
+                payload={
+                    "relayed_from": relayed_from_task_id,
+                    "new_task_id": task_id,
+                    "new_agent_id": agent_id,
+                },
+                trace_id=trace_id,
+            )
+            insert_hub_event(
+                conn, tenant_id=tenant_id, task_id=relayed_from_task_id,
+                event_type="task.relayed", envelope=relayed_envelope,
+            )
         conn.commit()
 
 
@@ -630,6 +896,164 @@ def list_tasks(tenant_id=None, group_id=None):
             tuple(params),
         ).fetchall()
     return [dict(r) for r in rows]
+
+
+def now_iso() -> str:
+    from app.messaging import now_iso as _now_iso
+    return _now_iso()
+
+
+def insert_hub_event(conn, *, tenant_id, task_id, event_type, envelope) -> int:
+    """Write one outbox row using an ALREADY-OPEN connection/transaction
+    (does not call connect() or commit() itself) -- the caller's own
+    `with connect() as conn:` block owns the commit, so this row lands in
+    the exact same SQLite transaction as the business write that caused
+    it (design §1.4; legacy issue 2). Returns the new tenant_seq.
+
+    idempotency_key reuses envelope["idempotency_key"] as the outbox
+    dedup key too: the same UNIQUE constraint that keeps `messages` from
+    double-inserting on a retried delivery keeps hub_events from
+    double-inserting an event for the same underlying message/transition.
+
+    `tenant_seq` is the CLIENT-FACING cursor (Codex P2, PR #49): a
+    per-tenant dense sequence. It is allocated by an atomic upsert on
+    the tenant_cursors table (one statement: INSERT ... ON CONFLICT DO
+    UPDATE ... RETURNING), NOT by MAX(tenant_seq)+1 over hub_events --
+    two concurrent writers could both read the same MAX before either
+    inserted and commit duplicate cursors (Codex P2, PR #49 round 3),
+    and a retention purge that removed every row for a tenant would
+    restart the counter at 1, silently dropping events for clients
+    reconnecting with an older cursor. The tenant_cursors row survives
+    purges (purge only deletes hub_events rows), so the counter is
+    monotonic for the life of the tenant. A UNIQUE (tenant_id,
+    tenant_seq) constraint backs the allocation up. Returns the new
+    tenant_seq.
+    """
+    row = conn.execute(
+        "INSERT INTO tenant_cursors (tenant_id, last_tenant_seq) VALUES (?, 1) "
+        "ON CONFLICT(tenant_id) DO UPDATE SET last_tenant_seq = last_tenant_seq + 1 "
+        "RETURNING last_tenant_seq",
+        (tenant_id,),
+    ).fetchone()
+    tenant_seq = row["last_tenant_seq"]
+    cur = conn.execute(
+        "INSERT INTO hub_events "
+        "(idempotency_key, tenant_id, task_id, event_type, envelope_json, created_at, tenant_seq) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (
+            envelope["idempotency_key"],
+            tenant_id,
+            task_id,
+            event_type,
+            json.dumps(envelope),
+            envelope.get("created_at") or now_iso(),
+            tenant_seq,
+        ),
+    )
+    return tenant_seq
+
+
+def insert_hub_event_standalone(*, tenant_id, task_id, event_type, envelope) -> int:
+    """Independent-transaction variant for the one call site the design
+    explicitly authorizes to use one: task.a2a_push_received (no business
+    DB write to ride along with). agent.status.changed used to be a
+    second authorized user (part 1 fallback); since the follow-up patch
+    it writes inside db.set_agent_status's own transaction instead.
+    Not used anywhere else."""
+    with connect() as conn:
+        seq = insert_hub_event(
+            conn, tenant_id=tenant_id, task_id=task_id,
+            event_type=event_type, envelope=envelope,
+        )
+        conn.commit()
+        return seq
+
+
+def get_max_hub_event_seq(tenant_id=None) -> int:
+    """Latest client-facing cursor for a tenant (MAX tenant_seq), or the
+    latest INTERNAL row order (MAX seq) when tenant_id is None -- the
+    forwarder's tail cursor, never exposed to clients (Codex P2, PR #49:
+    global seq gaps would leak other tenants' activity)."""
+    with connect() as conn:
+        if tenant_id is None:
+            row = conn.execute("SELECT COALESCE(MAX(seq), 0) AS m FROM hub_events").fetchone()
+        else:
+            row = conn.execute(
+                "SELECT COALESCE(MAX(tenant_seq), 0) AS m FROM hub_events WHERE tenant_id = ?",
+                (tenant_id,),
+            ).fetchone()
+        return row["m"]
+
+
+def list_hub_events_after(since_seq, *, tenant_id=None, tasks=None, limit=500):
+    """Rows with cursor > since_seq, oldest first. `tasks`, when given,
+    filters to those task ids -- applied identically for replay and for
+    live fan-out (legacy issue 5: no path may replay what live forwarding
+    would withhold).
+
+    Two cursor domains (Codex P2, PR #49): with a tenant, `since_seq`
+    is the tenant-scoped tenant_seq and rows come back in tenant_seq
+    order -- the only cursor clients ever see, dense per tenant so no
+    cross-tenant activity leaks through gaps. With tenant_id None (the
+    forwarder tailing the whole table), `since_seq` is the internal
+    global seq and rows come back in seq order."""
+    cursor_col = "tenant_seq" if tenant_id is not None else "seq"
+    sql = f"SELECT * FROM hub_events WHERE {cursor_col} > ?"
+    params = [since_seq]
+    if tenant_id is not None:
+        sql += " AND tenant_id = ?"
+        params.append(tenant_id)
+    if tasks:
+        placeholders = ",".join("?" for _ in tasks)
+        sql += f" AND task_id IN ({placeholders})"
+        params.extend(tasks)
+    sql += f" ORDER BY {cursor_col} LIMIT ?"
+    params.append(limit)
+    with connect() as conn:
+        return conn.execute(sql, params).fetchall()
+
+
+def hub_event_seq_is_outside_retention(tenant_id, since_seq) -> bool:
+    """True when since_seq is older than every row currently retained for
+    this tenant (i.e. it was already purged by the 7-day sweep) -- the
+    other resync trigger besides the 500-row cap (design §2.5 step 4)."""
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT MIN(tenant_seq) AS mn, MAX(tenant_seq) AS mx "
+            "FROM hub_events WHERE tenant_id = ?",
+            (tenant_id,),
+        ).fetchone()
+        oldest, latest = row["mn"], row["mx"]
+        if oldest is None:
+            # No retained rows for this tenant at all (Codex P2, PR #49):
+            # any nonzero cursor points at history that no longer exists
+            # (purged by the 7-day sweep), so the client must resync.
+            # since_seq == 0 means "from the beginning" with nothing ever
+            # retained -- empty replay is correct, no resync needed.
+            return since_seq != 0
+        if since_seq > latest:
+            # Cursor ahead of everything retained (Codex P2, PR #49
+            # round 3): the counter restarted, or the cursor comes from
+            # another database -- either way this Hub cannot replay from
+            # it, so the client must resync instead of getting an empty
+            # page it would mistake for "up to date".
+            return True
+        return since_seq < oldest - 1 and since_seq != 0
+
+
+def purge_hub_events_older_than(days: int = 7) -> int:
+    """Startup sweep (design §1.4: "清理任务随 Hub 启动清理已超 7 天的
+    行; 只删 outbox 行, 不碰 messages 表与审计链"). Returns rows deleted."""
+    cutoff = _iso_days_ago(days)
+    with connect() as conn:
+        cur = conn.execute("DELETE FROM hub_events WHERE created_at < ?", (cutoff,))
+        conn.commit()
+        return cur.rowcount
+
+
+def _iso_days_ago(days: int) -> str:
+    from datetime import datetime, timedelta, timezone
+    return (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
 
 
 def insert_message(envelope):
@@ -676,6 +1100,16 @@ def insert_message(envelope):
                     envelope.get("protocol"),
                     envelope.get("protocol_version"),
                 ),
+            )
+            # #yrqyzz: task.message outbox row, same transaction, only on
+            # the newly-stored branch (legacy issue 2; design §1.4/§2.4 --
+            # stored=False duplicates must never produce a second event).
+            insert_hub_event(
+                conn,
+                tenant_id=envelope["tenant_id"],
+                task_id=envelope["task_id"],
+                event_type="task.message",
+                envelope=envelope,
             )
             conn.commit()
             return True
@@ -1025,6 +1459,40 @@ def set_artifact_status_cas(artifact_id, expected_status, new_status):
             "WHERE artifact_id = ? AND status = ?",
             (new_status, now, artifact_id, expected_status),
         )
+        if cur.rowcount > 0 and new_status == "COMPLETED":
+            # #yrqyzz: artifact.completed, same transaction, only on the
+            # branch that actually reaches COMPLETED (legacy issue 2) --
+            # set_artifact_status_cas is also used by _fail() for
+            # VALIDATION_FAILED/TRANSFER_FAILED, which must NOT emit this
+            # event. task_id/tenant_id read back from the artifacts row
+            # inside this same block/connection.
+            row = conn.execute(
+                "SELECT task_id, tenant_id, content_type, total_size "
+                "FROM artifacts WHERE artifact_id = ?",
+                (artifact_id,),
+            ).fetchone()
+            from app.messaging import build_envelope
+
+            task_row = conn.execute(
+                "SELECT agent_id FROM tasks WHERE task_id = ?", (row["task_id"],)
+            ).fetchone()
+            artifact_envelope = build_envelope(
+                tenant_id=row["tenant_id"],
+                sender_agent_id="console",
+                recipient_agent_id=task_row["agent_id"] if task_row else "console",
+                task_id=row["task_id"],
+                event_type="artifact.completed",
+                payload={
+                    "artifact_id": artifact_id,
+                    "task_id": row["task_id"],
+                    "content_type": row["content_type"],
+                    "total_size": row["total_size"],
+                },
+            )
+            insert_hub_event(
+                conn, tenant_id=row["tenant_id"], task_id=row["task_id"],
+                event_type="artifact.completed", envelope=artifact_envelope,
+            )
         conn.commit()
         return cur.rowcount > 0
 
@@ -1143,6 +1611,31 @@ def insert_delivered_event(event_id, task_id, tenant_id):
             "(event_id, task_id, tenant_id, delivered_at) VALUES (?, ?, ?, ?)",
             (event_id, task_id, tenant_id, _now_iso()),
         )
+        if cur.rowcount > 0:
+            # #yrqyzz: task.webhook_received, same transaction, only on
+            # first acceptance (legacy issue 2; Gap C resolved -- this is
+            # the real 3-param insert_delivered_event, confirmed the only
+            # definition and only call site). Metadata only: event_id,
+            # task_id, accepted_at -- no JWS payload, no body, no key
+            # material (design §1.3).
+            from app.messaging import build_envelope
+
+            webhook_envelope = build_envelope(
+                tenant_id=tenant_id,
+                sender_agent_id="console",
+                recipient_agent_id="console",
+                task_id=task_id,
+                event_type="task.webhook_received",
+                payload={
+                    "event_id": event_id,
+                    "task_id": task_id,
+                    "accepted_at": _now_iso(),
+                },
+            )
+            insert_hub_event(
+                conn, tenant_id=tenant_id, task_id=task_id,
+                event_type="task.webhook_received", envelope=webhook_envelope,
+            )
         conn.commit()
         return cur.rowcount > 0
 
