@@ -205,6 +205,31 @@ class ApiClient {
     return get('/tasks/${_enc(taskId)}/artifacts/${_enc(artifactId)}');
   }
 
+  /// POST /tasks/{id}/artifacts (201): body {content_type, total_size}。
+  Future<Map<String, dynamic>> createTaskArtifact(
+      String taskId, Map<String, dynamic> body) async {
+    return post('/tasks/${_enc(taskId)}/artifacts', data: body);
+  }
+
+  /// POST /tasks/{id}/artifacts/{artifact_id}/chunks:
+  /// body {index, sha256, size, lastChunk, content_type, data(base64)}。
+  Future<Map<String, dynamic>> uploadTaskArtifactChunk(
+      String taskId, String artifactId, Map<String, dynamic> body) async {
+    return post(
+      '/tasks/${_enc(taskId)}/artifacts/${_enc(artifactId)}/chunks',
+      data: body,
+    );
+  }
+
+  /// POST /tasks/{id}/artifacts/{artifact_id}/complete。
+  Future<Map<String, dynamic>> completeTaskArtifact(
+      String taskId, String artifactId) async {
+    return post(
+      '/tasks/${_enc(taskId)}/artifacts/${_enc(artifactId)}/complete',
+      data: <String, dynamic>{},
+    );
+  }
+
   /// 类型化接口: 审批与预算。
   Future<List<Approval>> listApprovals() async {
     final List<dynamic> data = await getList('/approvals');

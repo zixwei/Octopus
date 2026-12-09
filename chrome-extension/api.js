@@ -185,6 +185,21 @@ class HubClient {
     return this.get(`/tasks/${enc(id)}/artifacts/${enc(artifactId)}`);
   }
 
+  // POST /tasks/{id}/artifacts (201): body {content_type, total_size}
+  createTaskArtifact(id, body) {
+    return this.post(`/tasks/${enc(id)}/artifacts`, body);
+  }
+
+  // POST /tasks/{id}/artifacts/{artifact_id}/chunks:
+  // body {index, sha256, size, lastChunk, content_type, data(base64)}
+  uploadTaskArtifactChunk(id, artifactId, body) {
+    return this.post(`/tasks/${enc(id)}/artifacts/${enc(artifactId)}/chunks`, body);
+  }
+
+  completeTaskArtifact(id, artifactId) {
+    return this.post(`/tasks/${enc(id)}/artifacts/${enc(artifactId)}/complete`, {});
+  }
+
   // ---- Approvals ----
   async listApprovals(params) {
     const data = await this.get('/approvals', params);
