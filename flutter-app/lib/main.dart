@@ -37,7 +37,7 @@ const String kAppVersion = '0.1.0';
 
 /// 版本清单 URL (Windows 与 Chrome 共用, §4.12 / §9 第 4 条)。
 /// 清单尚未建立: 留空 = "未找到版本清单"; xuse 建好后只改这一处。
-const String kUpdateManifestUrl = '';
+const String kUpdateManifestUrl = 'https://raw.githubusercontent.com/zixwei/Agent-Fleet-Open-Source-Version/main/update-manifest.json';
 
 /// 设置面板各组 (§4.6) 的默认值, 键名与 Chrome storage.js 的 DEFAULT_PREFS 一致。
 const Map<String, dynamic> kDefaultPrefs = <String, dynamic>{
