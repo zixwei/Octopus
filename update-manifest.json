@@ -1,5 +1,6 @@
 {
   "version": "0.1.0",
   "notes": "首个带程序内更新的 Windows 版本: 安装器 + 版本清单已就绪。",
-  "windows_url": "https://github.com/zixwei/Agent-Fleet-Open-Source-Version/releases/download/v0.1.0/agent-fleet-setup-0.1.0.exe"
+  "windows_url": "https://github.com/zixwei/Agent-Fleet-Open-Source-Version/releases/download/v0.1.0/agent-fleet-setup-0.1.0.exe",
+  "windows_size_mb": 11.7
 }
