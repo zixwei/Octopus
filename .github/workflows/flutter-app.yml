@@ -58,3 +58,30 @@ jobs:
           name: windows-client
           path: flutter-app/build/windows/x64/runner/Release/
           if-no-files-found: error
+      - name: Install Inno Setup
+        # 安装器编译工具; windows-latest 用 choco 装 Inno Setup 6。
+        run: choco install innosetup -y
+        shell: pwsh
+      - name: Build Windows installer
+        # 把 Release 文件夹打成 agent-fleet-setup-0.1.0.exe (脚本见
+        # flutter-app/windows/installer.iss, 输出到 flutter-app/build/installer/)。
+        # ISCC 先用默认路径, 找不到再按 choco 实际安装位置查找; 找不到或编译
+        # 失败都直接报错, 不静默跳过。
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path -LiteralPath $iscc)) {
+            $found = Get-ChildItem -Path "${env:ProgramFiles(x86)}\Inno Setup*\ISCC.exe", "$env:ProgramFiles\Inno Setup*\ISCC.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($null -eq $found) { throw "ISCC.exe not found after choco install innosetup" }
+            $iscc = $found.FullName
+          }
+          Write-Host "Using ISCC: $iscc"
+          & $iscc flutter-app\windows\installer.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+      - name: Upload Windows installer
+        # 程序内更新下载的就是这个安装器 (发 Release 时挂到 v0.1.0 上)。
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-setup
+          path: flutter-app/build/installer/agent-fleet-setup-0.1.0.exe
+          if-no-files-found: error
