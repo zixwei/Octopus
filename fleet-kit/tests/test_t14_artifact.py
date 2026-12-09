@@ -108,6 +108,24 @@ def test_p1_valid_multi_chunk_completes(client):
     assert client.get(f"/tasks/{task_id}", headers=ADMIN).json()["status"] == "submitted"
 
 
+def test_p2_empty_file_upload_completes(client):
+    # An empty file is one zero-byte chunk: index 0, size 0, lastChunk=true,
+    # data = base64(b"") = "". It must not be rejected with 422.
+    task_id = _make_task(client)
+    art = _create_artifact(client, task_id, total_size=0, content_type="text/plain")
+    assert art["status"] == "UPLOADING"
+    r = _chunk(client, task_id, art["artifact_id"], b"", 0, last=True)
+    assert r.status_code == 200, r.text
+    r = _complete(client, task_id, art["artifact_id"])
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "COMPLETED"
+    r = client.get(f"/tasks/{task_id}/artifacts/{art['artifact_id']}", headers=ADMIN)
+    assert r.status_code == 200, r.text
+    assert r.json()["data"] == ""
+    assert r.json()["sha256"] == (
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+
+
 def test_n1_tampered_chunk_rejected(client):
     task_id = _make_task(client)
     art = _create_artifact(client, task_id, total_size=4)

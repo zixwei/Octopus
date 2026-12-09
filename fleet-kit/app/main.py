@@ -1872,7 +1872,9 @@ class UploadChunkRequest(BaseModel):
     lastChunk: bool = False
     content_type: str = Field(min_length=1)
     # Chunk bytes, base64-encoded (JSON transport; see app/artifacts.py).
-    data: str = Field(min_length=1)
+    # Empty string is valid: an empty file is uploaded as one zero-byte
+    # chunk (index 0, size 0, lastChunk=true).
+    data: str
 
 
 @app.get("/tasks/{task_id}/artifacts")
