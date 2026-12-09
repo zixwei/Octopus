@@ -14,6 +14,9 @@ dependencies:
   flutter_secure_storage: ^9.2.2
   window_manager: ^0.4.2
   file_picker: ^8.1.0
+  # 分块上传每块的 SHA-256 (#ejjauf); 已是 transitive 依赖 (lock 3.0.8),
+  # 直接引用替代手写 SHA-256 实现。
+  crypto: ^3.0.0
   # Windows 系统通知 (§4.13); 19.0.0 起才支持 Windows (18.x 的
   # InitializationSettings 根本没有 windows 参数, 且无任何 windows 实现包能与
   # 18.x 的 platform_interface ^8 共存; Quick 原写的 ^18.0.1 编译不过)。

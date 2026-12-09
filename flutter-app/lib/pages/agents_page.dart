@@ -1,7 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
+import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -781,6 +784,50 @@ class _MemberRow extends StatelessWidget {
   }
 }
 
+/// 发文件 (#ejjauf): 单文件上限 / 分块大小 (两端一致)。
+const int kUploadMaxBytes = 10 * 1024 * 1024;
+const int kUploadChunkBytes = 256 * 1024;
+
+/// 按扩展名取常见 MIME, 未知回退 application/octet-stream (两端同一张表)。
+const Map<String, String> kUploadMimeByExt = <String, String>{
+  'txt': 'text/plain',
+  'md': 'text/markdown',
+  'csv': 'text/csv',
+  'json': 'application/json',
+  'xml': 'application/xml',
+  'html': 'text/html',
+  'htm': 'text/html',
+  'pdf': 'application/pdf',
+  'zip': 'application/zip',
+  'png': 'image/png',
+  'jpg': 'image/jpeg',
+  'jpeg': 'image/jpeg',
+  'gif': 'image/gif',
+  'webp': 'image/webp',
+  'svg': 'image/svg+xml',
+  'doc': 'application/msword',
+  'docx':
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'xls': 'application/vnd.ms-excel',
+  'xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'ppt': 'application/vnd.ms-powerpoint',
+  'pptx':
+      'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+};
+
+String uploadMimeFor(String fileName) {
+  final int dot = fileName.lastIndexOf('.');
+  if (dot < 0 || dot == fileName.length - 1) return 'application/octet-stream';
+  return kUploadMimeByExt[fileName.substring(dot + 1).toLowerCase()] ??
+      'application/octet-stream';
+}
+
+String formatUploadSize(int bytes) {
+  if (bytes < 1024) return '$bytes B';
+  if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
+  return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+}
+
 /// 会话 (§4.4): 会话 = 该 agent 最新一条 working/submitted 任务 + 其消息。
 class _ConversationPane extends ConsumerStatefulWidget {
   const _ConversationPane({
@@ -809,6 +856,8 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
   List<TaskMessage> _messages = <TaskMessage>[];
   String? _error;
   bool _sending = false;
+  bool _uploading = false;
+  String? _uploadStatus;
 
   String get _agentId => widget.agent.agentId;
 
@@ -882,7 +931,7 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
   /// 新任务 / 新消息由 SSE 推来, 不手动刷新。
   Future<void> _send() async {
     final String text = _input.text.trim();
-    if (text.isEmpty || _sending) return;
+    if (text.isEmpty || _sending || _uploading) return;
     setState(() => _sending = true);
     final ApiClient api = ref.read(apiClientProvider);
     final TaskItem? task = _current;
@@ -932,6 +981,150 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
       if (mounted) _snack('发送失败, 请重试');
     } finally {
       if (mounted) setState(() => _sending = false);
+    }
+  }
+
+  /// 发文件 (#ejjauf): 选单个文件 -> (无当前任务先按既有模式派发)
+  /// -> 分块上传 -> complete -> 在该任务下发 task.body 通知 agent。
+  /// 任一步失败即停并 SnackBar 报错。
+  Future<void> _sendFile() async {
+    if (_uploading || _sending) return;
+    final FilePickerResult? picked;
+    try {
+      picked = await FilePicker.platform
+          .pickFiles(allowMultiple: false, withData: true);
+    } catch (_) {
+      if (mounted) _snack('发文件失败: 无法打开文件选择');
+      return;
+    }
+    if (picked == null || picked.files.isEmpty || !mounted) return;
+    final PlatformFile file = picked.files.single;
+    final String fileName = file.name;
+    if (file.size > kUploadMaxBytes) {
+      _snack('发文件失败: 文件超过 ${formatUploadSize(kUploadMaxBytes)} 上限 '
+          '(${formatUploadSize(file.size)})');
+      return;
+    }
+    final Uint8List? bytes = file.bytes;
+    if (bytes == null) {
+      _snack('发文件失败: 无法读取文件内容');
+      return;
+    }
+    if (bytes.length > kUploadMaxBytes) {
+      _snack('发文件失败: 文件超过 ${formatUploadSize(kUploadMaxBytes)} 上限 '
+          '(${formatUploadSize(bytes.length)})');
+      return;
+    }
+    setState(() {
+      _uploading = true;
+      _uploadStatus = '准备上传 $fileName';
+    });
+    final ApiClient api = ref.read(apiClientProvider);
+    String stage = '派发';
+    try {
+      String? taskId = _current?.taskId;
+      if (taskId == null) {
+        final Map<String, dynamic> request = <String, dynamic>{
+          'agent_id': _agentId,
+          'title': String.fromCharCodes(fileName.runes.take(20)),
+          'task_class': 'REQUIRED',
+          'body': '发文件: $fileName',
+          'client_idempotency_key': newDispatchKey(),
+        };
+        TaskItem? created;
+        String? errorText;
+        for (int attempt = 0; attempt < 2 && created == null; attempt++) {
+          try {
+            created = await api.createTask(request);
+          } on ApiException catch (e) {
+            if (e.statusCode != null) {
+              errorText = e.message;
+              break;
+            }
+            errorText = '派发结果未知, 请稍后在任务列表确认';
+          } catch (_) {
+            errorText = '派发结果未知, 请稍后在任务列表确认';
+          }
+        }
+        if (!mounted) return;
+        if (created == null) {
+          _snack('发文件失败: ${errorText ?? '派发失败'}');
+          return;
+        }
+        taskId = created.taskId;
+      }
+      final String contentType = uploadMimeFor(fileName);
+      stage = '创建产出物';
+      final Map<String, dynamic> artifact = await api.createTaskArtifact(
+        taskId,
+        <String, dynamic>{
+          'content_type': contentType,
+          'total_size': bytes.length,
+        },
+      );
+      final dynamic nested = artifact['artifact'];
+      final String artifactId = (artifact['artifact_id'] ??
+              (nested is Map ? nested['artifact_id'] : null) ??
+              '')
+          .toString();
+      if (artifactId.isEmpty) {
+        if (mounted) _snack('发文件失败: Hub 未返回 artifact_id');
+        return;
+      }
+      final int total = bytes.isEmpty
+          ? 1
+          : (bytes.length + kUploadChunkBytes - 1) ~/ kUploadChunkBytes;
+      for (int index = 0; index < total; index++) {
+        final int start = index * kUploadChunkBytes;
+        final int end = min(start + kUploadChunkBytes, bytes.length);
+        final Uint8List chunk = Uint8List.sublistView(bytes, start, end);
+        if (mounted) {
+          setState(() => _uploadStatus = '上传 $fileName ${index + 1}/$total');
+        }
+        stage = '上传第 ${index + 1}/$total 块';
+        await api.uploadTaskArtifactChunk(taskId, artifactId, <String, dynamic>{
+          'index': index,
+          'sha256': sha256.convert(chunk).toString(),
+          'size': chunk.length,
+          'lastChunk': index == total - 1,
+          'content_type': contentType,
+          'data': base64Encode(chunk),
+        });
+      }
+      stage = '完成校验';
+      final Map<String, dynamic> done =
+          await api.completeTaskArtifact(taskId, artifactId);
+      final dynamic doneNested = done['artifact'];
+      final String status = (done['status'] ??
+              (doneNested is Map ? doneNested['status'] : null) ??
+              '')
+          .toString()
+          .toUpperCase();
+      if (status.isNotEmpty && status != 'COMPLETED') {
+        if (mounted) _snack('发文件失败: 上传未完成 ($status)');
+        return;
+      }
+      stage = '通知 agent';
+      await api.sendTaskMessage(taskId, <String, dynamic>{
+        'sender_agent_id': 'console',
+        'recipient_agent_id': _agentId,
+        'event_type': 'task.body',
+        'payload': <String, dynamic>{
+          'text': '已发送文件 $fileName (${formatUploadSize(bytes.length)}, '
+              'artifact_id $artifactId)',
+        },
+      });
+    } on ApiException catch (e) {
+      if (mounted) _snack('发文件失败 ($stage): ${e.message}');
+    } catch (_) {
+      if (mounted) _snack('发文件失败 ($stage), 请重试');
+    } finally {
+      if (mounted) {
+        setState(() {
+          _uploading = false;
+          _uploadStatus = null;
+        });
+      }
     }
   }
 
@@ -1064,13 +1257,28 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
           padding: const EdgeInsets.all(AppSpacing.sm),
           child: Row(
             children: <Widget>[
-              const Tooltip(
-                message: '发文件: 现有客户端没有产出物上传链路, 暂不可用',
-                child: IconButton(
-                  onPressed: null,
-                  icon: Icon(Icons.attach_file),
-                ),
+              IconButton(
+                tooltip: _uploadStatus ?? '发文件',
+                onPressed: (_uploading || _sending) ? null : _sendFile,
+                icon: _uploading
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.attach_file),
               ),
+              if (_uploadStatus != null)
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 160),
+                  child: Padding(
+                    padding: const EdgeInsets.only(right: AppSpacing.sm),
+                    child: Text(_uploadStatus!,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelMedium),
+                  ),
+                ),
               Expanded(
                 child: TextField(
                   controller: _input,
@@ -1089,7 +1297,7 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
                 icon: const Icon(Icons.stop_circle_outlined),
               ),
               FilledButton(
-                onPressed: _sending ? null : _send,
+                onPressed: (_sending || _uploading) ? null : _send,
                 child: const Text('发送'),
               ),
             ],
