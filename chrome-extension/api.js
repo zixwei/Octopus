@@ -112,10 +112,6 @@ class HubClient {
     return this.get(`/agents/${enc(id)}`);
   }
 
-  getAgentCardVerification(id) {
-    return this.get(`/agents/${enc(id)}/card/verification`);
-  }
-
   createAgent(body) {
     return this.post('/agents', body);
   }
@@ -127,6 +123,12 @@ class HubClient {
   suspendAgent(id) {
     return this.post(`/agents/${enc(id)}/suspend`);
   }
+  // GET /agents/{id}/subscription: 无记录时 200 且 subscription 为 null,
+  // 原样返回 (含顶层 subscription_status), 不当 404 处理。
+  getAgentSubscription(id) {
+    return this.get(`/agents/${enc(id)}/subscription`);
+  }
+
 
   // ---- Connectors ----
   listConnectors(params) {

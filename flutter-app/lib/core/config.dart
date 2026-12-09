@@ -9,15 +9,6 @@ class AppConfig {
   /// 正常情况页面只靠 SSE 事件刷新, 不轮询)。
   static const Duration eventStreamFallbackAfter = Duration(seconds: 30);
 
-  /// 任务详情页轮询间隔 (仅 SSE 断开超阈值时的回退用)。
-  static const Duration taskDetailPollInterval = Duration(seconds: 2);
-
-  /// 批准列表轮询间隔。
-  static const Duration approvalPollInterval = Duration(seconds: 5);
-
-  /// 通用列表页轮询间隔。
-  static const Duration listPollInterval = Duration(seconds: 10);
-
   /// 连接超时。
   static const Duration connectTimeout = Duration(seconds: 5);
 

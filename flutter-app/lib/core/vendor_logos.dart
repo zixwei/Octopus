@@ -1,0 +1,193 @@
+import 'dart:convert';
+import 'dart:math';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+
+import '../theme/app_theme.dart';
+
+/// vendor 值 -> 本地官方 logo (§4.14)。大圆 / 列表 / 会话头 / 注册预览全走这张表。
+// ignore: constant_identifier_names
+const Map<String, String> VENDOR_LOGOS = <String, String>{
+  'muse': 'assets/vendor/logo-muse.png',
+  'claude': 'assets/vendor/logo-claude.png',
+  'gemini': 'assets/vendor/logo-gemini.png',
+  'chatgpt': 'assets/vendor/logo-chatgpt.png',
+  'grok': 'assets/vendor/logo-grok.png',
+  'cue': 'assets/vendor/logo-cue.png',
+};
+
+/// 注册面板厂商下拉 (§4.5 原文六项); 'other' = 其他, 回退字母圆。
+const List<MapEntry<String, String>> kVendorChoices = <MapEntry<String, String>>[
+  MapEntry<String, String>('gemini', 'Gemini'),
+  MapEntry<String, String>('claude', 'Claude'),
+  MapEntry<String, String>('muse', 'Muse'),
+  MapEntry<String, String>('chatgpt', 'ChatGPT'),
+  MapEntry<String, String>('grok', 'Grok'),
+  MapEntry<String, String>('other', '其他'),
+];
+
+/// 注册面板角色下拉 (§4.5)。
+const List<String> kRoleChoices = <String>['执行', '复核', '军师', '监督', '总协调'];
+
+String? vendorKey(String? raw) {
+  if (raw == null) return null;
+  final String v = raw.trim().toLowerCase();
+  return VENDOR_LOGOS.containsKey(v) ? v : null;
+}
+
+String initialsFor(String name) {
+  final String t = name.trim();
+  if (t.isEmpty) return '?';
+  final String latin = t.replaceAll(RegExp(r'[^A-Za-z0-9]'), '');
+  if (latin.isNotEmpty) {
+    return latin.substring(0, min(2, latin.length)).toUpperCase();
+  }
+  return String.fromCharCode(t.runes.first);
+}
+
+/// 头像: 官方 logo, 加载失败先重试一次, 再失败才露字母圆; 不删图、单一渲染路径。
+class VendorAvatar extends StatefulWidget {
+  const VendorAvatar({
+    super.key,
+    required this.vendor,
+    required this.name,
+    this.size = 40,
+  });
+
+  final String? vendor;
+  final String name;
+  final double size;
+
+  @override
+  State<VendorAvatar> createState() => _VendorAvatarState();
+}
+
+class _VendorAvatarState extends State<VendorAvatar> {
+  static const int _maxRetries = 1;
+  int _attempt = 0;
+  bool _failed = false;
+
+  @override
+  void didUpdateWidget(VendorAvatar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.vendor != widget.vendor) {
+      _attempt = 0;
+      _failed = false;
+    }
+  }
+
+  void _onError() {
+    if (_failed) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _failed) return;
+      setState(() {
+        if (_attempt < _maxRetries) {
+          _attempt++;
+        } else {
+          _failed = true;
+        }
+      });
+    });
+  }
+
+  Widget _letters() {
+    return Container(
+      width: widget.size,
+      height: widget.size,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: AppColors.accentMuted,
+        border: Border.all(color: AppColors.glassBorderDark),
+      ),
+      child: Text(
+        initialsFor(widget.name),
+        style: TextStyle(
+          fontSize: widget.size * 0.36,
+          fontWeight: FontWeight.w600,
+          color: AppColors.textPrimaryDark,
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final String? key = vendorKey(widget.vendor);
+    final String? asset = key == null ? null : VENDOR_LOGOS[key];
+    if (asset == null || _failed) return _letters();
+    return ClipOval(
+      child: Image.asset(
+        asset,
+        key: ValueKey<String>('$asset#$_attempt'),
+        width: widget.size,
+        height: widget.size,
+        fit: BoxFit.cover,
+        errorBuilder: (BuildContext context, Object error, StackTrace? stack) {
+          _onError();
+          return _letters();
+        },
+      ),
+    );
+  }
+}
+
+final Provider<VendorStore> vendorStoreProvider =
+    Provider<VendorStore>((ref) => VendorStore());
+
+/// 本地厂商映射 / 角色映射 / 主聊槽位 (Hub 无 vendor、role 字段, §4.14 v1 决定)。
+class VendorStore {
+  VendorStore({FlutterSecureStorage? storage})
+      : _storage = storage ?? const FlutterSecureStorage();
+
+  final FlutterSecureStorage _storage;
+
+  static const String _keyVendorMap = 'vendor_map';
+  static const String _keyRoleMap = 'role_map';
+  static const String _keyMainSlot = 'main_slot_agent_id';
+  static const String defaultMainSlot = 'muse';
+  static const String defaultMainSlotRole = '总协调 · 主脑';
+
+  Future<Map<String, String>> _readMap(String key) async {
+    try {
+      final String? raw = await _storage.read(key: key);
+      if (raw == null || raw.isEmpty) return <String, String>{};
+      final dynamic decoded = jsonDecode(raw);
+      if (decoded is Map) {
+        return decoded.map((dynamic k, dynamic v) =>
+            MapEntry<String, String>(k.toString(), v.toString()));
+      }
+    } catch (_) {
+      // 损坏的映射按空处理, 不崩。
+    }
+    return <String, String>{};
+  }
+
+  Future<void> _writeEntry(String key, String id, String value) async {
+    final Map<String, String> map = await _readMap(key);
+    map[id] = value;
+    await _storage.write(key: key, value: jsonEncode(map));
+  }
+
+  Future<Map<String, String>> readVendorMap() => _readMap(_keyVendorMap);
+
+  Future<Map<String, String>> readRoleMap() => _readMap(_keyRoleMap);
+
+  Future<String> readMainSlot() async {
+    final String? raw = await _storage.read(key: _keyMainSlot);
+    if (raw == null || raw.isEmpty) return defaultMainSlot;
+    return raw;
+  }
+
+  Future<void> setMainSlot(String agentId) async {
+    await _storage.write(key: _keyMainSlot, value: agentId);
+  }
+
+  Future<void> setVendor(String id, String vendor) =>
+      _writeEntry(_keyVendorMap, id, vendor);
+
+  Future<void> setRole(String id, String role) =>
+      _writeEntry(_keyRoleMap, id, role);
+}

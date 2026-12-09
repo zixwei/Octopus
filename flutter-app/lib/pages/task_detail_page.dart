@@ -33,8 +33,9 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
   final _messageController = TextEditingController();
   bool _sending = false;
 
-  // 实时推送: 收到本任务的事件即刷新; 2s 轮询只在 SSE 断开超过
+  // 实时推送: 收到本任务的事件即刷新; 30s 轮询只在 SSE 断开超过
   // AppConfig.eventStreamFallbackAfter 未恢复时才启用 (回退)。
+  static const Duration _fallbackPollInterval = Duration(seconds: 30);
   EventStream? _eventStream;
   StreamSubscription<HubEvent>? _eventSubscription;
   StreamSubscription<EventStreamStatus>? _statusSubscription;
@@ -42,6 +43,7 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
   Timer? _pollTimer;
   Timer? _refreshDebounce;
   bool _streamLive = false;
+  bool _fallbackPolling = false;
 
   @override
   void initState() {
@@ -106,17 +108,20 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
   }
 
   void _startFallbackPolling() {
-    _pollTimer ??= Timer.periodic(AppConfig.taskDetailPollInterval, (_) {
+    // §4.9: 降级轮询间隔至少 30s (原 AppConfig.taskDetailPollInterval 2s 不再使用)。
+    _pollTimer ??= Timer.periodic(_fallbackPollInterval, (_) {
       _loadTaskDetail(showSpinner: false);
       _loadMessages();
       _loadArtifacts();
     });
+    if (mounted) setState(() => _fallbackPolling = true);
   }
 
   void _stopFallbackPolling() {
     _fallbackTimer?.cancel();
     _pollTimer?.cancel();
     _pollTimer = null;
+    if (mounted && _fallbackPolling) setState(() => _fallbackPolling = false);
   }
 
   Future<void> _loadTaskDetail({required bool showSpinner}) async {
@@ -433,7 +438,9 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
             padding: const EdgeInsets.only(right: AppSpacing.md),
             child: Center(
               child: Text(
-                _streamLive ? '实时' : '轮询',
+                _streamLive
+                    ? '实时'
+                    : (_fallbackPolling ? '离线-轮询中' : '重连中'),
                 style: Theme.of(context).textTheme.bodySmall,
               ),
             ),
@@ -570,16 +577,55 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
     if (_messages.isEmpty) {
       return const Center(child: Text('暂无消息'));
     }
-    return ListView.separated(
+    final ThemeData theme = Theme.of(context);
+    // 会话渲染 (§4.4): 正文取 payload.text; 推理过程 / 结果 / 派发等其余字段
+    // 按 Hub 返回原样逐项列出, 不猜键名; 步骤数 / 时长 Hub 未定义, 显示"未知"。
+    return ListView.builder(
       itemCount: _messages.length,
-      separatorBuilder: (_, __) => const Divider(height: 1),
       itemBuilder: (context, index) {
         final message = _messages[index];
-        return ListTile(
-          dense: true,
-          title: Text('${message.senderAgentId} → ${message.eventType}'),
-          subtitle: Text(jsonEncode(message.payload)),
-          trailing: Text(message.createdAt.toString()),
+        final bool fromUser = message.senderAgentId == 'console';
+        final dynamic text = message.payload['text'];
+        final Map<String, dynamic> extra =
+            Map<String, dynamic>.of(message.payload)..remove('text');
+        return Align(
+          alignment: fromUser ? Alignment.centerRight : Alignment.centerLeft,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 560),
+            child: Container(
+              margin: const EdgeInsets.only(bottom: AppSpacing.sm),
+              padding: const EdgeInsets.all(AppSpacing.md),
+              decoration: BoxDecoration(
+                color: fromUser ? AppColors.accentMuted : AppColors.glassFillDark,
+                borderRadius: BorderRadius.circular(AppRadius.md),
+                border: Border.all(color: AppColors.glassBorderDark),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Tooltip(
+                    message: '${message.senderAgentId} → '
+                        '${message.recipientAgentId.isEmpty ? '全部' : message.recipientAgentId}'
+                        ' · ${message.eventType} · ${message.createdAt ?? ''}',
+                    child: Text(
+                      '${fromUser ? '我' : message.senderAgentId} · ${message.eventType}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.labelMedium,
+                    ),
+                  ),
+                  if (text != null) SelectableText(text.toString()),
+                  for (final e in extra.entries)
+                    Text(
+                      '${e.key}: ${e.value is String ? e.value : jsonEncode(e.value)}',
+                      style: theme.textTheme.labelMedium,
+                    ),
+                  if (!fromUser && extra.isEmpty)
+                    Text('步骤数 · 时长: 未知', style: theme.textTheme.labelMedium),
+                ],
+              ),
+            ),
+          ),
         );
       },
     );

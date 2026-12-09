@@ -6,6 +6,8 @@
 <link rel="stylesheet" href="popup.css" />
 </head>
 <body>
+  <!-- 五团彩色光斑 (减少动态时静止) -->
+  <div class="aurora" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span></div>
   <div id="app">
     <div id="unconfigured" class="hidden">
       <p class="msg">请先在设置里填写 Hub 地址与租户密钥</p>
@@ -13,6 +15,27 @@
     </div>
 
     <div id="main" class="hidden">
+      <div class="topbar">
+        <div class="topbar-row">
+          <span id="hubAddress" class="hub-address"></span>
+        </div>
+        <div class="topbar-row">
+          <span class="app-title">Agent Fleet</span>
+          <button id="sseBtn" type="button" class="sse-btn"><span class="dot"></span><span class="sse-label">SSE</span></button>
+          <span id="pollBadge" class="poll-badge hidden">离线-轮询中</span>
+          <span class="spacer"></span>
+          <button id="paletteBtn" type="button" class="icon-btn" title="命令面板">
+            <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+          </button>
+          <button id="refreshBtn" type="button" class="icon-btn" title="刷新">
+            <svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg>
+          </button>
+          <button id="settingsBtn" type="button" class="icon-btn" title="设置">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9 7 7M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/></svg>
+          </button>
+          <button id="userBtn" type="button" class="user-chip" title="个性化设置">?</button>
+        </div>
+      </div>
       <header class="tabs">
         <button class="tab-btn active" data-tab="agents">Agents</button>
         <button class="tab-btn" data-tab="connectors">连接器</button>
@@ -23,7 +46,10 @@
 
       <section class="content">
         <div class="tab-panel active" data-panel="agents">
+          <button id="mainSlot" type="button" class="main-slot" disabled></button>
+          <div id="agentSummary" class="agent-summary"></div>
           <div class="error-bar hidden" data-error="agents"></div>
+          <input id="agentSearch" class="search-input" type="search" placeholder="搜索名字或角色" />
           <div class="list" data-list="agents"></div>
         </div>
         <div class="tab-panel" data-panel="connectors">
@@ -35,12 +61,13 @@
         </div>
         <div class="tab-panel" data-panel="tasks">
           <div class="panel-toolbar">
-            <button id="newTaskBtn" class="primary">新建任务</button>
+            <button id="newTaskBtn" class="primary">+ 新建任务</button>
           </div>
           <div class="error-bar hidden" data-error="tasks"></div>
           <div class="list" data-list="tasks"></div>
         </div>
         <div class="tab-panel" data-panel="approvals">
+          <div id="approvalsTitle" class="panel-title"></div>
           <div class="filter-chips" data-filter-chips="approvals">
             <button type="button" class="chip-btn active" data-filter="all">全部</button>
             <button type="button" class="chip-btn" data-filter="pending">待处理</button>
@@ -128,10 +155,10 @@
       <h3>新建任务</h3>
       <div class="error-bar hidden" data-error="taskForm"></div>
       <form id="taskForm">
-        <label>Agent *
+        <label>指派给 *
           <select name="agent_id" required></select>
         </label>
-        <label>标题 *
+        <label>任务标题 *
           <input type="text" name="title" required />
         </label>
         <label>任务类别
@@ -145,9 +172,67 @@
         </label>
         <div class="modal-actions">
           <button type="button" class="secondary" data-action="cancel-task">取消</button>
-          <button type="submit" class="primary">创建</button>
+          <button type="submit" class="primary">创建并派发</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- 成员右键菜单 -->
+  <div id="ctxMenu" class="ctx-menu hidden">
+    <button type="button" data-action="set-main">设为主聊</button>
+  </div>
+
+  <!-- 会话 (420px 排布) -->
+  <section id="convView" class="overlay-view hidden">
+    <div id="convHeader" class="conv-header"></div>
+    <div id="convTask" class="conv-task"></div>
+    <div id="convMessages" class="conv-messages"></div>
+    <details id="convDispatch" class="conv-dispatch hidden">
+      <summary id="convDispatchCount">派发记录</summary>
+      <div id="convDispatchList"></div>
+    </details>
+    <div class="error-bar hidden" data-error="conv"></div>
+    <div class="conv-compose">
+      <button type="button" class="icon-btn" disabled title="发文件: 插件现有链路只有产出物下载, 没有上传接口, 暂不可用">
+        <svg viewBox="0 0 24 24"><path d="M21 12.5l-8.5 8.5a5 5 0 0 1-7-7l9-9a3.5 3.5 0 0 1 5 5l-9 9a2 2 0 0 1-3-3l8-8"/></svg>
+      </button>
+      <textarea id="convInput" rows="1" placeholder="发消息"></textarea>
+      <button id="convStopBtn" type="button" class="icon-btn" title="终止任务" disabled>
+        <svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+      </button>
+      <button id="convSendBtn" type="button" class="primary">发送</button>
+    </div>
+  </section>
+
+  <!-- 设置面板 (与 Windows 同一组结构与键名) -->
+  <section id="settingsView" class="overlay-view hidden">
+    <div class="settings-head">设置</div>
+    <div id="settingsBody" class="settings-body"></div>
+    <div class="settings-foot">
+      <button id="settingsResetBtn" type="button" class="secondary">恢复默认</button>
+      <button id="settingsDoneBtn" type="button" class="primary">完成</button>
+    </div>
+  </section>
+
+  <!-- 更新提示 (手动更新, 不经应用商店) -->
+  <div id="updateModal" class="modal-overlay hidden">
+    <div class="modal-card">
+      <h3 id="updateTitle">发现新版本</h3>
+      <div id="updateNotes" class="hint-text"></div>
+      <div id="updateStatus" class="hint-text"></div>
+      <div class="modal-actions">
+        <button id="updateLaterBtn" type="button" class="secondary">稍后</button>
+        <button id="updateDownloadBtn" type="button" class="primary">下载新包</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 命令面板 -->
+  <div id="paletteModal" class="modal-overlay hidden">
+    <div class="modal-card">
+      <input id="paletteInput" class="search-input" type="search" placeholder="输入命令" />
+      <div id="paletteList" class="palette-list"></div>
     </div>
   </div>
 

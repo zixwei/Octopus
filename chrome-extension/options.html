@@ -11,7 +11,7 @@
     width: 420px;
     background: #08090a;
     color: #e5e7eb;
-    font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+    font-family: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
     font-size: 14px;
   }
   h1 {
@@ -27,15 +27,15 @@
   input {
     width: 100%;
     padding: 8px 10px;
-    background: #141517;
-    border: 1px solid #2a2b2e;
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.16);
     border-radius: 6px;
     color: #e5e7eb;
     font-size: 14px;
   }
   input:focus {
     outline: none;
-    border-color: #e4f222;
+    border-color: #22c55e;
   }
   .row {
     display: flex;
@@ -46,21 +46,26 @@
     flex: 1;
     padding: 9px 12px;
     border-radius: 6px;
-    border: 1px solid #2a2b2e;
-    background: #141517;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    background: rgba(255, 255, 255, 0.06);
     color: #e5e7eb;
     font-size: 14px;
     cursor: pointer;
     font-family: inherit;
+    transition: transform 180ms ease;
   }
   button.primary {
-    background: #e4f222;
-    border-color: #e4f222;
+    background: #22c55e;
+    border-color: #22c55e;
     color: #08090a;
     font-weight: 600;
   }
   button:hover {
     opacity: 0.9;
+  }
+  button:active {
+    transform: scale(0.95);
+    transition-duration: 100ms;
   }
   #status {
     margin-top: 14px;

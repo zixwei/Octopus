@@ -36,6 +36,8 @@ class Agent {
     this.status = '',
     this.presence = '',
     this.lastSeenAt,
+    this.subscriptionStatus = '',
+    this.isDemo = false,
   });
 
   final String agentId;
@@ -45,8 +47,13 @@ class Agent {
   final String status;
   final String presence;
   final DateTime? lastSeenAt;
+  /// GET /agents 派生字段, 取值以 Hub 为准 (valid / missing / expired / ...), 缺失为空串。
+  final String subscriptionStatus;
+  /// GET /agents 派生字段, 缺失为 false; is_demo 成员照常显示。
+  final bool isDemo;
 
   factory Agent.fromJson(Map<String, dynamic> json) {
+    final dynamic rawDemo = json['is_demo'];
     return Agent(
       agentId: readString(json, 'agent_id') ?? '',
       name: readString(json, 'name') ?? '',
@@ -55,6 +62,12 @@ class Agent {
       status: readString(json, 'status') ?? '',
       presence: readString(json, 'presence') ?? '',
       lastSeenAt: _parseDateTime(json['last_seen_at']),
+      subscriptionStatus: readString(json, 'subscription_status') ?? '',
+      isDemo: rawDemo is bool
+          ? rawDemo
+          : rawDemo is num
+              ? rawDemo != 0
+              : false,
     );
   }
 
@@ -66,6 +79,8 @@ class Agent {
         'status': status,
         'presence': presence,
         'last_seen_at': lastSeenAt?.toIso8601String(),
+        'subscription_status': subscriptionStatus,
+        'is_demo': isDemo,
       };
 }
 

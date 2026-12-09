@@ -4,7 +4,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/api_client.dart';
+import '../core/auth_store.dart';
+import '../core/config.dart';
 import '../core/errors.dart';
+import '../core/event_stream.dart';
 import '../core/models.dart';
 import '../theme/app_theme.dart';
 
@@ -16,8 +19,15 @@ class ConnectorsPage extends ConsumerStatefulWidget {
 }
 
 class _ConnectorsPageState extends ConsumerState<ConnectorsPage> {
-  static const Duration _pollInterval = Duration(seconds: 10);
+  // SSE 驱动刷新; 断开超阈值后 30s 降级轮询, UI 标"离线-轮询中"。
+  static const Duration _fallbackPollInterval = Duration(seconds: 30);
+  EventStream? _eventStream;
+  StreamSubscription<HubEvent>? _eventSubscription;
+  StreamSubscription<EventStreamStatus>? _statusSubscription;
+  Timer? _fallbackTimer;
   Timer? _pollTimer;
+  Timer? _refreshDebounce;
+  bool _fallbackPolling = false;
   List<Connector> _connectors = <Connector>[];
   bool _isLoading = true;
   String? _errorMessage;
@@ -28,16 +38,69 @@ class _ConnectorsPageState extends ConsumerState<ConnectorsPage> {
   void initState() {
     super.initState();
     _fetchConnectors(showLoading: true);
-    _pollTimer = Timer.periodic(_pollInterval, (_) {
-      _fetchConnectors(showLoading: false);
-    });
+    _startEventStream();
   }
 
   @override
   void dispose() {
+    _refreshDebounce?.cancel();
+    _fallbackTimer?.cancel();
     _pollTimer?.cancel();
+    unawaited(_eventSubscription?.cancel());
+    unawaited(_statusSubscription?.cancel());
+    unawaited(_eventStream?.dispose());
     super.dispose();
   }
+  void _startEventStream() {
+    final EventStream stream = EventStream(
+      authStore: ref.read(authStoreProvider),
+    );
+    _eventStream = stream;
+    _eventSubscription = stream.events.listen((HubEvent event) {
+      if (event.type.startsWith('connector.') || event.type == 'resync') {
+        _scheduleRefresh();
+      }
+    });
+    _statusSubscription = stream.status.listen((EventStreamStatus status) {
+      if (!mounted) return;
+      if (status == EventStreamStatus.connected) {
+        _stopFallbackPolling();
+      } else if (status == EventStreamStatus.disconnected) {
+        _fallbackTimer?.cancel();
+        _fallbackTimer = Timer(AppConfig.eventStreamFallbackAfter, () {
+          if (!mounted) return;
+          if (_eventStream?.currentStatus == EventStreamStatus.connected) {
+            return;
+          }
+          _startFallbackPolling();
+        });
+      }
+    });
+    stream.connect();
+  }
+
+  void _scheduleRefresh() {
+    _refreshDebounce?.cancel();
+    _refreshDebounce = Timer(const Duration(milliseconds: 300), () {
+      if (!mounted) return;
+      _fetchConnectors(showLoading: false);
+    });
+  }
+
+  void _startFallbackPolling() {
+    _pollTimer ??= Timer.periodic(_fallbackPollInterval, (_) {
+      _fetchConnectors(showLoading: false);
+    });
+    if (mounted) setState(() => _fallbackPolling = true);
+  }
+
+  void _stopFallbackPolling() {
+    _fallbackTimer?.cancel();
+    _pollTimer?.cancel();
+    _pollTimer = null;
+    if (mounted && _fallbackPolling) setState(() => _fallbackPolling = false);
+  }
+
 
   Future<void> _fetchConnectors({required bool showLoading}) async {
     if (showLoading) {
@@ -172,6 +235,12 @@ class _ConnectorsPageState extends ConsumerState<ConnectorsPage> {
                   Expanded(
                     child: Text('连接器', style: Theme.of(context).textTheme.titleMedium),
                   ),
+                  if (_fallbackPolling)
+                    Padding(
+                      padding: const EdgeInsets.only(right: AppSpacing.sm),
+                      child: Text('离线-轮询中',
+                          style: Theme.of(context).textTheme.labelMedium),
+                    ),
                   FilledButton.icon(
                     onPressed: _openCreateDialog,
                     icon: const Icon(Icons.add),

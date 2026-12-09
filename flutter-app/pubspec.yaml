@@ -14,6 +14,14 @@ dependencies:
   flutter_secure_storage: ^9.2.2
   window_manager: ^0.4.2
   file_picker: ^8.1.0
+  # Windows 系统通知 (§4.13); 19.0.0 起才支持 Windows (18.x 的
+  # InitializationSettings 根本没有 windows 参数, 且无任何 windows 实现包能与
+  # 18.x 的 platform_interface ^8 共存; Quick 原写的 ^18.0.1 编译不过)。
+  # 19.x 可过 analyze, 但其 windows 1.0.3 原生代码用 <experimental/coroutine>,
+  # 在 CI 的 VS 18 (MSVC 14.52) 下报 STL1011 编译失败 (PR #53 build-windows,
+  # run 48112342276)。23.x 的 windows 4.x 已去掉 experimental/coroutine,
+  # 要求 SDK ^3.12.0 / Flutter >=3.44.0, 与本项目约束一致。
+  flutter_local_notifications: ^23.0.0
 
 dev_dependencies:
   flutter_test:
@@ -22,6 +30,14 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  # 六个厂商官方 logo (§4.14), 二进制文件由 xuse 本地放入, 不在 diff 内。
+  assets:
+    - assets/vendor/logo-muse.png
+    - assets/vendor/logo-claude.png
+    - assets/vendor/logo-gemini.png
+    - assets/vendor/logo-chatgpt.png
+    - assets/vendor/logo-grok.png
+    - assets/vendor/logo-cue.png
   fonts:
     # Inter 4.1 只提供可变字体文件, 同一文件按字重声明, 引擎插值取字重。
     - family: Inter

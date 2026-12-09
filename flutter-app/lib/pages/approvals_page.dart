@@ -4,7 +4,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/api_client.dart';
+import '../core/auth_store.dart';
+import '../core/config.dart';
 import '../core/errors.dart';
+import '../core/event_stream.dart';
 import '../core/models.dart';
 import '../theme/app_theme.dart';
 
@@ -23,23 +26,85 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
   String? _error;
   _ApprovalFilter _filter = _ApprovalFilter.all;
   String? _expandedId;
-  Timer? _timer;
+
+  // SSE 驱动刷新 (#yrqyzz); 仅在 SSE 断开超过 eventStreamFallbackAfter
+  // 仍未恢复时启用 30s 降级轮询, UI 标"离线-轮询中", 恢复即停。
+  static const Duration _fallbackPollInterval = Duration(seconds: 30);
+  EventStream? _eventStream;
+  StreamSubscription<HubEvent>? _eventSubscription;
+  StreamSubscription<EventStreamStatus>? _statusSubscription;
+  Timer? _fallbackTimer;
+  Timer? _pollTimer;
+  Timer? _refreshDebounce;
+  bool _fallbackPolling = false;
 
   @override
   void initState() {
     super.initState();
     _load();
-    _timer = Timer.periodic(
-      const Duration(seconds: 5),
-      (_) => _load(silent: true),
-    );
+    _startEventStream();
   }
 
   @override
   void dispose() {
-    _timer?.cancel();
+    _refreshDebounce?.cancel();
+    _fallbackTimer?.cancel();
+    _pollTimer?.cancel();
+    unawaited(_eventSubscription?.cancel());
+    unawaited(_statusSubscription?.cancel());
+    unawaited(_eventStream?.dispose());
     super.dispose();
   }
+  void _startEventStream() {
+    final EventStream stream = EventStream(
+      authStore: ref.read(authStoreProvider),
+    );
+    _eventStream = stream;
+    _eventSubscription = stream.events.listen((HubEvent event) {
+      if (event.type.startsWith('approval.') || event.type == 'resync') {
+        _scheduleRefresh();
+      }
+    });
+    _statusSubscription = stream.status.listen((EventStreamStatus status) {
+      if (!mounted) return;
+      if (status == EventStreamStatus.connected) {
+        _stopFallbackPolling();
+      } else if (status == EventStreamStatus.disconnected) {
+        _fallbackTimer?.cancel();
+        _fallbackTimer = Timer(AppConfig.eventStreamFallbackAfter, () {
+          if (!mounted) return;
+          if (_eventStream?.currentStatus == EventStreamStatus.connected) {
+            return;
+          }
+          _startFallbackPolling();
+        });
+      }
+    });
+    stream.connect();
+  }
+
+  void _scheduleRefresh() {
+    _refreshDebounce?.cancel();
+    _refreshDebounce = Timer(const Duration(milliseconds: 300), () {
+      if (!mounted) return;
+      _load(silent: true);
+    });
+  }
+
+  void _startFallbackPolling() {
+    _pollTimer ??= Timer.periodic(_fallbackPollInterval, (_) {
+      _load(silent: true);
+    });
+    if (mounted) setState(() => _fallbackPolling = true);
+  }
+
+  void _stopFallbackPolling() {
+    _fallbackTimer?.cancel();
+    _pollTimer?.cancel();
+    _pollTimer = null;
+    if (mounted && _fallbackPolling) setState(() => _fallbackPolling = false);
+  }
+
 
   Future<void> _load({bool silent = false}) async {
     if (!silent) {
@@ -88,7 +153,10 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
       } else {
         await client.denyApproval(approval.approvalId, reason);
       }
-      await _load();
+      // SSE 在线时靠 approval.* 事件刷新; 断线时补一次单发刷新 (非轮询)。
+      if (_eventStream?.currentStatus != EventStreamStatus.connected) {
+        await _load(silent: true);
+      }
     } catch (e) {
       if (!mounted) return;
       final message =
@@ -146,6 +214,19 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
     return '${local.year}-${two(local.month)}-${two(local.day)} ${two(local.hour)}:${two(local.minute)}';
   }
 
+  /// 大白话后果说明: 只覆盖已知操作, 其余按"操作 + 目标"如实描述, 不编后果。
+  String _consequence(Approval a) {
+    switch (a.operation) {
+      case 'budget.limit.set':
+        return '批准后, 可以把租户 ${a.target} 的预算限额改成申请里的金额。';
+      default:
+        return '批准后, 将允许对「${a.target}」执行「${a.operation}」。';
+    }
+  }
+
+  int get _pendingCount =>
+      _approvals.where((Approval a) => a.status == 'pending').length;
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -156,6 +237,16 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            Text(
+              _pendingCount > 0 ? '待批准、$_pendingCount 项 · 需你处理' : '待批准',
+              style: theme.textTheme.titleLarge,
+            ),
+            if (!_loading && _error == null && _pendingCount == 0)
+              Padding(
+                padding: const EdgeInsets.only(top: AppSpacing.xs),
+                child: Text('全部处理完了', style: theme.textTheme.labelMedium),
+              ),
+            const SizedBox(height: AppSpacing.md),
             Wrap(
               spacing: AppSpacing.sm,
               children: [
@@ -163,6 +254,8 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
                 _buildFilterChip('待处理', _ApprovalFilter.pending),
                 _buildFilterChip('已批准', _ApprovalFilter.granted),
                 _buildFilterChip('已拒绝', _ApprovalFilter.denied),
+                if (_fallbackPolling)
+                  Text('离线-轮询中', style: theme.textTheme.labelMedium),
               ],
             ),
             const SizedBox(height: AppSpacing.md),
@@ -250,6 +343,8 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
               '申请人: ${approval.requestedBy}  ·  ${_formatDateTime(approval.createdAt)}',
               style: theme.textTheme.bodySmall,
             ),
+            const SizedBox(height: AppSpacing.xs),
+            Text(_consequence(approval), style: theme.textTheme.bodyMedium),
             if (expanded) ...[
               const SizedBox(height: AppSpacing.sm),
               const Divider(),

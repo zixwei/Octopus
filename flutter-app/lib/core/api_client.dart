@@ -129,6 +129,21 @@ class ApiClient {
     );
     return Agent.fromJson(data);
   }
+  /// GET /agents/{id}/subscription: 无记录时 200 且 subscription 为 null,
+  /// 原样返回整个响应体 (含顶层 subscription_status), 不当 404 处理。
+  Future<Map<String, dynamic>> getAgentSubscription(String agentId) async {
+    return get('/agents/${_enc(agentId)}/subscription');
+  }
+
+  /// GET /events?since=&limit= (REST 补齐, limit 1-500)。
+  Future<Map<String, dynamic>> getEvents({int? since, int? limit}) async {
+    final Map<String, dynamic> query = <String, dynamic>{
+      if (since != null) 'since': since,
+      if (limit != null) 'limit': limit.clamp(1, 500),
+    };
+    return get('/events', queryParameters: query.isEmpty ? null : query);
+  }
+
 
   /// 类型化接口: 任务、消息、产出物。
   Future<List<TaskItem>> listTasks({String? groupId}) async {
