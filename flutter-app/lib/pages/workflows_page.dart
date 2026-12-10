@@ -1,0 +1,537 @@
+import 'dart:math';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../core/api_client.dart';
+import '../core/errors.dart';
+import '../core/models.dart';
+import '../theme/app_theme.dart';
+import 'task_detail_page.dart';
+
+/// 工作流看板 (workflow-spec-v0.1 §5)。
+///
+/// 一屏只读查看: run 列表、当前步、卡在哪步及原因、每步状态、预算剩余、产物链接、
+/// 验收结果。只被动查询: 进页面查一次, 点「刷新」再查; 不轮询、不推送、不发日报。
+/// 推进、验收、预算护栏全部在 Hub; 新建运行只把目标和角色绑定交给 Hub,
+/// 本页不持有也不传任何密钥。
+class WorkflowsPage extends ConsumerStatefulWidget {
+  const WorkflowsPage({super.key});
+
+  @override
+  ConsumerState<WorkflowsPage> createState() => _WorkflowsPageState();
+}
+
+class _WorkflowsPageState extends ConsumerState<WorkflowsPage> {
+  List<WorkflowRun> _runs = <WorkflowRun>[];
+  List<WorkflowTemplate> _templates = <WorkflowTemplate>[];
+  bool _loading = true;
+  String? _error;
+  String? _expandedRunId;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load({bool silent = false}) async {
+    if (!silent) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
+    try {
+      final ApiClient client = ref.read(apiClientProvider);
+      final List<WorkflowRun> runs = await client.listWorkflowRuns();
+      final List<WorkflowTemplate> templates = await client.listWorkflows();
+      if (!mounted) return;
+      setState(() {
+        _runs = runs;
+        _templates = templates;
+        _loading = false;
+        _error = null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = e is ApiException ? e.message : '加载工作流失败';
+      });
+    }
+  }
+
+  Future<void> _startRun() async {
+    List<Agent> agents;
+    try {
+      agents = await ref.read(apiClientProvider).listAgents();
+    } catch (e) {
+      if (!mounted) return;
+      _toast(e is ApiException ? e.message : '加载 Agent 列表失败');
+      return;
+    }
+    if (!mounted) return;
+    final List<Agent> active =
+        agents.where((Agent a) => a.status == 'Active').toList();
+    final _StartRunRequest? request = await showDialog<_StartRunRequest>(
+      context: context,
+      builder: (BuildContext dialogContext) =>
+          _StartRunDialog(templates: _templates, agents: active),
+    );
+    if (request == null || !mounted) return;
+    await _submit(request);
+  }
+
+  /// 提交新建运行。失败时可「重试」, 重试沿用同一个幂等键, Hub 不会建第二个 run。
+  Future<void> _submit(_StartRunRequest request) async {
+    try {
+      final WorkflowRun run = await ref.read(apiClientProvider).createWorkflowRun(
+            request.workflowId,
+            <String, dynamic>{
+              'goal': request.goal,
+              'agents': request.agents,
+              'client_idempotency_key': request.idempotencyKey,
+            },
+          );
+      if (!mounted) return;
+      setState(() => _expandedRunId = run.runId);
+      await _load(silent: true);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(e is ApiException ? e.message : '新建运行失败'),
+          action: SnackBarAction(
+            label: '重试',
+            onPressed: () => _submit(request),
+          ),
+        ),
+      );
+    }
+  }
+
+  void _toast(String message) {
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    return Scaffold(
+      body: Padding(
+        padding: const EdgeInsets.all(AppSpacing.md),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: Text('工作流', style: theme.textTheme.titleLarge),
+                ),
+                IconButton(
+                  tooltip: '刷新',
+                  onPressed: _loading ? null : () => _load(),
+                  icon: const Icon(Icons.refresh),
+                ),
+                const SizedBox(width: AppSpacing.sm),
+                FilledButton(
+                  onPressed: _loading || _templates.isEmpty ? null : _startRun,
+                  child: const Text('+ 新建运行'),
+                ),
+              ],
+            ),
+            const SizedBox(height: AppSpacing.xs),
+            Text(
+              '只读看板: 进页面或点刷新时查询一次, 不自动推送。',
+              style: theme.textTheme.labelMedium,
+            ),
+            const SizedBox(height: AppSpacing.md),
+            Expanded(child: _buildBody(theme)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBody(ThemeData theme) {
+    if (_loading) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (_error != null) {
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Text(_error!, style: TextStyle(color: theme.colorScheme.error)),
+            const SizedBox(height: AppSpacing.sm),
+            FilledButton(
+              onPressed: () => _load(),
+              child: const Text('重试'),
+            ),
+          ],
+        ),
+      );
+    }
+    if (_runs.isEmpty) {
+      return Center(
+        child: Text('还没有工作流运行', style: theme.textTheme.bodyMedium),
+      );
+    }
+    return ListView.separated(
+      itemCount: _runs.length,
+      separatorBuilder: (_, __) => const SizedBox(height: AppSpacing.sm),
+      itemBuilder: (BuildContext context, int index) =>
+          _buildRunCard(theme, _runs[index]),
+    );
+  }
+
+  Widget _buildRunCard(ThemeData theme, WorkflowRun run) {
+    final bool expanded = _expandedRunId == run.runId;
+    final WorkflowStepRun? current = run.currentStep;
+    final String stuck = run.statusReason ?? '';
+    final bool blocked = run.status == 'failed' || run.status == 'needs_approval';
+    return Card(
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppRadius.md),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(AppSpacing.md),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            InkWell(
+              onTap: () => setState(() {
+                _expandedRunId = expanded ? null : run.runId;
+              }),
+              child: Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(run.workflowName, style: theme.textTheme.titleMedium),
+                        const SizedBox(height: AppSpacing.xs),
+                        Text(run.goal, style: theme.textTheme.bodySmall),
+                      ],
+                    ),
+                  ),
+                  Chip(label: Text(runStatusLabel(run.status))),
+                ],
+              ),
+            ),
+            const SizedBox(height: AppSpacing.xs),
+            if (current != null)
+              Text(
+                '当前步: 第 ${current.order}/${run.steps.length} 步「${current.name}」'
+                ' · ${stepStatusLabel(current.status)}',
+                style: theme.textTheme.bodyMedium,
+              ),
+            if (stuck.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: AppSpacing.xs),
+                child: Text(
+                  blocked ? '卡点: $stuck' : stuck,
+                  style: blocked
+                      ? TextStyle(color: theme.colorScheme.error)
+                      : theme.textTheme.bodySmall,
+                ),
+              ),
+            Padding(
+              padding: const EdgeInsets.only(top: AppSpacing.xs),
+              child: Text(_budgetLine(run.budget), style: theme.textTheme.bodySmall),
+            ),
+            if (expanded) ...<Widget>[
+              const SizedBox(height: AppSpacing.sm),
+              const Divider(),
+              for (final WorkflowStepRun step in run.steps) _buildStep(theme, step),
+              Text('run: ${run.runId}', style: theme.textTheme.labelSmall),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildStep(ThemeData theme, WorkflowStepRun step) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: AppSpacing.sm),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(
+            '${step.order}. ${step.name} · ${stepStatusLabel(step.status)}'
+            ' · ${step.agentId} · 第 ${step.attempt}/${step.maxAttempts} 次',
+            style: theme.textTheme.titleSmall,
+          ),
+          if (step.failureReason != null && step.failureReason!.isNotEmpty)
+            Text(
+              '原因: ${step.failureReason}',
+              style: TextStyle(color: theme.colorScheme.error),
+            ),
+          if (step.acceptancePassed != null)
+            Text(
+              step.acceptancePassed! ? '验收: 通过' : '验收: 未通过',
+              style: theme.textTheme.bodySmall,
+            ),
+          for (final WorkflowChecklistResult c in step.checklist)
+            Text(
+              '${c.passed ? '✓' : '✗'} ${c.item}${c.note.isEmpty ? '' : ' (${c.note})'}',
+              style: theme.textTheme.bodySmall,
+            ),
+          for (final WorkflowArtifactLink a in step.artifacts)
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: SelectableText(
+                    '产物 ${a.link} · sha256 ${_shortSha(a.sha256)}',
+                    style: theme.textTheme.bodySmall,
+                  ),
+                ),
+                TextButton(
+                  onPressed: () => _openTask(a.taskId),
+                  child: const Text('打开任务'),
+                ),
+              ],
+            ),
+          if (step.artifacts.isEmpty && step.currentTaskId != null)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton(
+                onPressed: () => _openTask(step.currentTaskId!),
+                child: const Text('打开任务'),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _openTask(String taskId) async {
+    if (taskId.isEmpty) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => TaskDetailPage(taskId: taskId),
+      ),
+    );
+  }
+}
+
+String _shortSha(String sha) => sha.length > 12 ? '${sha.substring(0, 12)}…' : sha;
+
+String _budgetLine(BudgetSummary? budget) {
+  if (budget == null) return '预算: -';
+  final int? remaining = budget.remainingCents;
+  if (budget.limitCents == null || remaining == null) {
+    return '预算: 未设限额 · 已用 ${_usd(budget.usageCents)}';
+  }
+  return '预算剩余 ${_usd(remaining)} / 限额 ${_usd(budget.limitCents!)}';
+}
+
+String _usd(int cents) {
+  final String sign = cents < 0 ? '-' : '';
+  final int abs = cents.abs();
+  return '$sign\$${abs ~/ 100}.${(abs % 100).toString().padLeft(2, '0')}';
+}
+
+/// run 状态的中文标签; 未知值原样显示, 不编造含义。
+String runStatusLabel(String status) {
+  switch (status) {
+    case 'running':
+      return '进行中';
+    case 'completed':
+      return '已完成';
+    case 'failed':
+      return '已停止(失败)';
+    case 'paused':
+      return '已转人工';
+    case 'needs_approval':
+      return '等待审批';
+    default:
+      return status;
+  }
+}
+
+/// 步骤状态的中文标签; 未知值原样显示。
+String stepStatusLabel(String status) {
+  switch (status) {
+    case 'pending':
+      return '未开始';
+    case 'needs_approval':
+      return '等待审批';
+    case 'dispatched':
+      return '执行中';
+    case 'passed':
+      return '已通过';
+    case 'failed':
+      return '失败';
+    default:
+      return status;
+  }
+}
+
+class _StartRunRequest {
+  const _StartRunRequest({
+    required this.workflowId,
+    required this.goal,
+    required this.agents,
+    required this.idempotencyKey,
+  });
+
+  final String workflowId;
+  final String goal;
+  final Map<String, String> agents;
+  final String idempotencyKey;
+}
+
+String _newIdempotencyKey() {
+  final Random random = Random.secure();
+  final String suffix = List<String>.generate(
+    4,
+    (_) => random.nextInt(1 << 16).toRadixString(16).padLeft(4, '0'),
+  ).join();
+  return 'wf-${DateTime.now().toUtc().microsecondsSinceEpoch}-$suffix';
+}
+
+const Map<String, String> _roleLabels = <String, String>{
+  'researcher': '研究',
+  'producer': '产出',
+  'writer': '剧本',
+  'storyboard': '分镜',
+  'video': '视频',
+  'voice': '配音',
+};
+
+class _StartRunDialog extends StatefulWidget {
+  const _StartRunDialog({required this.templates, required this.agents});
+
+  final List<WorkflowTemplate> templates;
+  final List<Agent> agents;
+
+  @override
+  State<_StartRunDialog> createState() => _StartRunDialogState();
+}
+
+class _StartRunDialogState extends State<_StartRunDialog> {
+  final GlobalKey<FormState> _formKey = GlobalKey<FormState>();
+  final TextEditingController _goalController = TextEditingController();
+  late String _workflowId;
+  final Map<String, String> _agents = <String, String>{};
+  // 每次打开对话框生成一次; 同一次提交的重试沿用它。
+  final String _idempotencyKey = _newIdempotencyKey();
+
+  @override
+  void initState() {
+    super.initState();
+    _workflowId = widget.templates.first.workflowId;
+  }
+
+  @override
+  void dispose() {
+    _goalController.dispose();
+    super.dispose();
+  }
+
+  WorkflowTemplate get _template => widget.templates.firstWhere(
+        (WorkflowTemplate t) => t.workflowId == _workflowId,
+        orElse: () => widget.templates.first,
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    final WorkflowTemplate template = _template;
+    return AlertDialog(
+      title: const Text('新建工作流运行'),
+      content: SizedBox(
+        width: 460,
+        child: Form(
+          key: _formKey,
+          child: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                DropdownButtonFormField<String>(
+                  initialValue: _workflowId,
+                  decoration: const InputDecoration(labelText: '模板'),
+                  items: <DropdownMenuItem<String>>[
+                    for (final WorkflowTemplate t in widget.templates)
+                      DropdownMenuItem<String>(
+                        value: t.workflowId,
+                        child: Text(t.name),
+                      ),
+                  ],
+                  onChanged: (String? value) {
+                    if (value == null) return;
+                    setState(() {
+                      _workflowId = value;
+                      _agents.clear();
+                    });
+                  },
+                ),
+                const SizedBox(height: AppSpacing.md),
+                TextFormField(
+                  controller: _goalController,
+                  decoration: const InputDecoration(labelText: '一句话目标'),
+                  maxLines: 2,
+                  validator: (String? value) =>
+                      (value == null || value.trim().isEmpty) ? '请输入目标' : null,
+                ),
+                const SizedBox(height: AppSpacing.md),
+                if (widget.agents.isEmpty)
+                  const Text('没有 Active 的 Agent, 无法绑定角色。'),
+                for (final String role in template.roles)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: AppSpacing.sm),
+                    child: DropdownButtonFormField<String>(
+                      key: ValueKey<String>('${template.workflowId}:$role'),
+                      initialValue: _agents[role],
+                      decoration: InputDecoration(
+                        labelText: '${_roleLabels[role] ?? role} 由谁执行',
+                      ),
+                      items: <DropdownMenuItem<String>>[
+                        for (final Agent a in widget.agents)
+                          DropdownMenuItem<String>(
+                            value: a.agentId,
+                            child: Text(a.name.isEmpty ? a.agentId : a.name),
+                          ),
+                      ],
+                      onChanged: (String? value) {
+                        if (value != null) setState(() => _agents[role] = value);
+                      },
+                      validator: (String? value) =>
+                          (value == null || value.isEmpty) ? '请选择 Agent' : null,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          onPressed: widget.agents.isEmpty
+              ? null
+              : () {
+                  if (!(_formKey.currentState?.validate() ?? false)) return;
+                  Navigator.of(context).pop(
+                    _StartRunRequest(
+                      workflowId: template.workflowId,
+                      goal: _goalController.text.trim(),
+                      agents: <String, String>{
+                        for (final String role in template.roles) role: _agents[role]!,
+                      },
+                      idempotencyKey: _idempotencyKey,
+                    ),
+                  );
+                },
+          child: const Text('开始'),
+        ),
+      ],
+    );
+  }
+}

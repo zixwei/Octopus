@@ -57,6 +57,16 @@ Endpoints (all except /health require X-API-Key; /ops/* take the operator key):
   GET  /ops/audit/verify    operator: full / incremental verification with checkpoint
   GET  /ops/audit           operator: audit log across tenants (actor filter)
   GET  /health              health check (no auth)
+  GET  /workflows           workflow v0.1: the two built-in templates
+  GET  /workflows/{id}      workflow v0.1: one template
+  POST /workflows/{id}/runs workflow v0.1: start a run (tenant admin; idempotent
+                            on client_idempotency_key); step 1 is dispatched via
+                            the normal task path with group_id = run id
+  GET  /workflow-runs       workflow v0.1: this tenant's runs with per-step state
+  GET  /workflow-runs/{id}  workflow v0.1: one run (404 cross-tenant)
+  POST /workflow-runs/{id}/reconcile
+                            workflow v0.1: re-drive a run (tenant admin;
+                            idempotent, never dispatches a step twice)
 
 Run:  uvicorn app.main:app --host 127.0.0.1 --port 8000
 """
@@ -102,6 +112,7 @@ from app import orchestration
 from app import storage as db
 from app import events as events_service
 from app import subscriptions
+from app import workflows as workflow_service
 
 app = FastAPI(title="Agent Fleet Hub", version="1.0.0-fleet-kit")
 logger = logging.getLogger("agent_fleet_hub")
@@ -1246,6 +1257,8 @@ def set_task_status(task_id: str, body: StatusIn, auth=Depends(require_api_key))
         task_id,
         detail,
     )
+    # Workflow v0.1: a step task reaching a terminal state drives its run.
+    _advance_workflow(task)
     return task
 
 
@@ -1461,6 +1474,8 @@ def session_ended(task_id: str, body: SessionEndedIn, auth=Depends(require_api_k
     # Audit the from-state the CAS actually moved from, not the snapshot
     # taken before the call (#y8q360 rework, issue 2).
     _audit_derived(auth, task_id, from_status, task, body.outcome)
+    # Workflow v0.1: same hook as the manual status route.
+    _advance_workflow(task)
     return task
 
 
@@ -1751,6 +1766,9 @@ def _decide_approval_route(approval_id: str, body: ApprovalDecisionBody,
             "principal": audit.principal(auth),
         },
     )
+    # Workflow v0.1: a decision on an approval the workflow engine
+    # requested (paid / over-budget step) resumes or stops its run.
+    _advance_workflow_approval(updated)
     return updated
 
 
@@ -1855,6 +1873,97 @@ def list_budget_events(tenant_id: str, auth=Depends(require_api_key)):
     return {"tenant_id": tenant_id, "usage_cents": summary["usage_cents"],
             "limit_cents": summary["limit_cents"],
             "events": db.list_budget_events(tenant_id)}
+
+
+# --- Workflow v0.1 (workflow-spec-v0.1) ---
+
+
+class WorkflowRunIn(BaseModel):
+    # The user's one-sentence goal; becomes {user_input} of the template.
+    goal: str = Field(min_length=1, max_length=workflow_service.GOAL_MAX_LENGTH)
+    # role -> agent_id for every role of the template (no extra roles).
+    agents: dict[str, str]
+    # Required: a retried create with the same key returns the same run.
+    client_idempotency_key: str = Field(pattern=r"^[A-Za-z0-9._:-]{1,128}$")
+
+
+def _advance_workflow(task):
+    """Never turns a task status request into an error: a failure here is
+    logged, and the run can be re-driven with POST
+    /workflow-runs/{id}/reconcile (idempotent)."""
+    try:
+        workflow_service.on_task_changed(task)
+    except Exception:
+        logger.exception("workflow advance failed for task %s", task.get("task_id"))
+
+
+def _advance_workflow_approval(approval):
+    try:
+        workflow_service.on_approval_decided(approval)
+    except Exception:
+        logger.exception(
+            "workflow advance failed for approval %s", approval.get("approval_id")
+        )
+
+
+@app.get("/workflows")
+def list_workflows(auth=Depends(require_api_key)):
+    return workflow_service.list_workflows()
+
+
+@app.get("/workflows/{workflow_id}")
+def get_workflow(workflow_id: str, auth=Depends(require_api_key)):
+    workflow = workflow_service.get_workflow(workflow_id)
+    if workflow is None:
+        raise HTTPException(status_code=404, detail="workflow not found")
+    return workflow
+
+
+@app.post("/workflows/{workflow_id}/runs")
+def create_workflow_run(workflow_id: str, body: WorkflowRunIn,
+                        auth=Depends(require_tenant_auth)):
+    tenant_id = auth["tenant_id"]
+    try:
+        run, stored = workflow_service.create_run(
+            tenant_id, workflow_id, body.goal, body.agents,
+            body.client_idempotency_key, created_by=tenant_id,
+        )
+    except workflow_service.WorkflowNotFound:
+        raise HTTPException(status_code=404, detail="workflow not found")
+    except workflow_service.WorkflowConflict as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    audit.record(
+        tenant_id,
+        "workflow.run.create" if stored else "workflow.run.create.duplicate",
+        run["run_id"],
+        {"run_id": run["run_id"], "workflow_id": workflow_id,
+         "workflow_version": run["workflow_version"], "stored": stored,
+         "principal": audit.principal(auth)},
+    )
+    return {**run, "stored": stored}
+
+
+@app.get("/workflow-runs")
+def list_workflow_runs(auth=Depends(require_api_key)):
+    return workflow_service.list_runs(auth["tenant_id"])
+
+
+@app.get("/workflow-runs/{run_id}")
+def get_workflow_run(run_id: str, auth=Depends(require_api_key)):
+    run = workflow_service.get_run(run_id, auth["tenant_id"])
+    if run is None:
+        raise HTTPException(status_code=404, detail="workflow run not found")
+    return run
+
+
+@app.post("/workflow-runs/{run_id}/reconcile")
+def reconcile_workflow_run(run_id: str, auth=Depends(require_tenant_auth)):
+    if workflow_service.get_run(run_id, auth["tenant_id"]) is None:
+        raise HTTPException(status_code=404, detail="workflow run not found")
+    workflow_service.advance(run_id)
+    return workflow_service.get_run(run_id, auth["tenant_id"])
 
 
 # --- T14 artifacts ---
