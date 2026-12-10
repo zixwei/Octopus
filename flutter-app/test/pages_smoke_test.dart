@@ -6,6 +6,7 @@ import 'package:agent_fleet/pages/approvals_page.dart';
 import 'package:agent_fleet/pages/budget_page.dart';
 import 'package:agent_fleet/pages/connectors_page.dart';
 import 'package:agent_fleet/pages/tasks_page.dart';
+import 'package:agent_fleet/pages/workflows_page.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -139,6 +140,73 @@ class _FakeApiClient extends ApiClient {
       'events': <dynamic>[],
     };
   }
+
+  @override
+  Future<List<WorkflowTemplate>> listWorkflows() async {
+    return <WorkflowTemplate>[
+      const WorkflowTemplate(
+        workflowId: 'comic-4step',
+        name: '4 步漫剧：剧本 -> 分镜 -> 视频 -> 配音',
+        version: 1,
+        steps: <WorkflowStepDef>[
+          WorkflowStepDef(order: 1, name: '剧本', role: 'writer'),
+          WorkflowStepDef(order: 2, name: '分镜', role: 'storyboard'),
+        ],
+      ),
+    ];
+  }
+
+  @override
+  Future<List<WorkflowRun>> listWorkflowRuns() async {
+    return <WorkflowRun>[
+      const WorkflowRun(
+        runId: 'run-1',
+        workflowId: 'comic-4step',
+        workflowName: '4 步漫剧',
+        goal: '做一部关于猫的短片',
+        status: 'failed',
+        statusReason: '第 2 步「分镜」失败（已试 2 次）：验收未通过',
+        currentStepIndex: 1,
+        budget: BudgetSummary(
+          tenantId: 'tenant-1',
+          usageCents: 1234,
+          limitCents: 10000,
+          remainingCents: 8766,
+        ),
+        steps: <WorkflowStepRun>[
+          WorkflowStepRun(
+            order: 1,
+            name: '剧本',
+            role: 'writer',
+            agentId: 'console',
+            status: 'passed',
+            attempt: 1,
+            maxAttempts: 2,
+            acceptancePassed: true,
+            artifacts: <WorkflowArtifactLink>[
+              WorkflowArtifactLink(
+                artifactId: 'art-1',
+                taskId: 'task-1',
+                sha256: '0123456789abcdef0123',
+                link: '/tasks/task-1/artifacts/art-1',
+              ),
+            ],
+          ),
+          WorkflowStepRun(
+            order: 2,
+            name: '分镜',
+            role: 'storyboard',
+            agentId: 'console',
+            status: 'failed',
+            attempt: 2,
+            maxAttempts: 2,
+            failureReason: '验收未通过',
+            acceptancePassed: false,
+          ),
+        ],
+      ),
+    ];
+  }
 }
 
 class _FakeAuthStore extends AuthStore {
@@ -241,5 +309,23 @@ void main() {
     expect(find.text('\$100.00'), findsOneWidget);
     expect(find.text('\$87.66'), findsOneWidget);
     expect(find.text('设置限额'), findsOneWidget);
+  });
+
+  testWidgets('WorkflowsPage shows runs, the stuck step and step details',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(_wrap(const WorkflowsPage(), _FakeApiClient()));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('4 步漫剧'), findsOneWidget);
+    expect(find.text('已停止(失败)'), findsOneWidget);
+    expect(find.text('当前步: 第 2/2 步「分镜」 · 失败'), findsOneWidget);
+    expect(find.text('卡点: 第 2 步「分镜」失败（已试 2 次）：验收未通过'), findsOneWidget);
+    expect(find.text('预算剩余 \$87.66 / 限额 \$100.00'), findsOneWidget);
+    expect(find.text('+ 新建运行'), findsOneWidget);
+    await tester.tap(find.text('4 步漫剧'));
+    await tester.pump();
+    expect(find.text('2. 分镜 · 失败 · console · 第 2/2 次'), findsOneWidget);
+    expect(find.text('原因: 验收未通过'), findsOneWidget);
+    expect(find.text('产物 /tasks/task-1/artifacts/art-1 · sha256 0123456789ab…'), findsOneWidget);
   });
 }

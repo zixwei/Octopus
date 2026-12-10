@@ -287,6 +287,37 @@ class ApiClient {
     );
   }
 
+  /// 类型化接口: 工作流 (workflow-spec-v0.1)。只读查询 + 新建运行; 推进、
+  /// 验收、预算护栏全在 Hub, 客户端不持有任何密钥。
+  Future<List<WorkflowTemplate>> listWorkflows() async {
+    final List<dynamic> data = await getList('/workflows');
+    return data
+        .map((dynamic item) => WorkflowTemplate.fromJson(_asListItem(item)))
+        .toList();
+  }
+
+  Future<List<WorkflowRun>> listWorkflowRuns() async {
+    final List<dynamic> data = await getList('/workflow-runs');
+    return data
+        .map((dynamic item) => WorkflowRun.fromJson(_asListItem(item)))
+        .toList();
+  }
+
+  Future<WorkflowRun> getWorkflowRun(String runId) async {
+    final Map<String, dynamic> data =
+        await get('/workflow-runs/${_enc(runId)}');
+    return WorkflowRun.fromJson(data);
+  }
+
+  /// POST /workflows/{id}/runs: body {goal, agents{role: agent_id},
+  /// client_idempotency_key}; 同一幂等键重发返回同一个 run, 不会建第二个。
+  Future<WorkflowRun> createWorkflowRun(
+      String workflowId, Map<String, dynamic> body) async {
+    final Map<String, dynamic> data =
+        await post('/workflows/${_enc(workflowId)}/runs', data: body);
+    return WorkflowRun.fromJson(data);
+  }
+
   Future<Response<dynamic>> _request(
     Future<Response<dynamic>> Function() action,
   ) async {

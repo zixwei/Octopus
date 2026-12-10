@@ -427,3 +427,238 @@ class ArtifactMeta {
         'updated_at': updatedAt?.toIso8601String(),
       };
 }
+
+List<Map<String, dynamic>> _parseMapList(dynamic value) {
+  if (value is List) {
+    return value.map((dynamic item) => asJsonMap(item)).toList();
+  }
+  return <Map<String, dynamic>>[];
+}
+
+/// 工作流模板里的一步 (GET /workflows 行的 steps 元素, 只取看板要用的字段)。
+class WorkflowStepDef {
+  const WorkflowStepDef({
+    required this.order,
+    this.name = '',
+    this.role = '',
+  });
+
+  final int order;
+  final String name;
+  final String role;
+
+  factory WorkflowStepDef.fromJson(Map<String, dynamic> json) {
+    return WorkflowStepDef(
+      order: readInt(json, 'order') ?? 0,
+      name: readString(json, 'name') ?? '',
+      role: readString(json, 'role') ?? '',
+    );
+  }
+}
+
+/// 工作流模板 (GET /workflows 行: Hub 内置模板, v0.1 只有两个, 客户端不能自定义)。
+class WorkflowTemplate {
+  const WorkflowTemplate({
+    required this.workflowId,
+    this.name = '',
+    this.version = 0,
+    this.steps = const <WorkflowStepDef>[],
+  });
+
+  final String workflowId;
+  final String name;
+  final int version;
+  final List<WorkflowStepDef> steps;
+
+  /// 模板里出现的角色, 按首次出现的顺序去重; 新建运行时每个角色绑一个 Agent。
+  List<String> get roles {
+    final List<String> out = <String>[];
+    for (final WorkflowStepDef step in steps) {
+      if (!out.contains(step.role)) out.add(step.role);
+    }
+    return out;
+  }
+
+  factory WorkflowTemplate.fromJson(Map<String, dynamic> json) {
+    return WorkflowTemplate(
+      workflowId: readString(json, 'id') ?? '',
+      name: readString(json, 'name') ?? '',
+      version: readInt(json, 'version') ?? 0,
+      steps: _parseMapList(json['steps'])
+          .map(WorkflowStepDef.fromJson)
+          .toList(),
+    );
+  }
+}
+
+/// 已通过 sha256 核对、流向下一步的产物 (run.steps[].artifacts 元素)。
+class WorkflowArtifactLink {
+  const WorkflowArtifactLink({
+    required this.artifactId,
+    this.taskId = '',
+    this.sha256 = '',
+    this.contentType = '',
+    this.totalSize = 0,
+    this.link = '',
+  });
+
+  final String artifactId;
+  final String taskId;
+  final String sha256;
+  final String contentType;
+  final int totalSize;
+
+  /// Hub 读取路径 GET /tasks/{task_id}/artifacts/{artifact_id}。
+  final String link;
+
+  factory WorkflowArtifactLink.fromJson(Map<String, dynamic> json) {
+    return WorkflowArtifactLink(
+      artifactId: readString(json, 'artifact_id') ?? '',
+      taskId: readString(json, 'task_id') ?? '',
+      sha256: readString(json, 'sha256') ?? '',
+      contentType: readString(json, 'content_type') ?? '',
+      totalSize: readInt(json, 'total_size') ?? 0,
+      link: readString(json, 'link') ?? '',
+    );
+  }
+}
+
+/// 验收 checklist 的一条结果 (由执行 Agent 在报告里给出, Hub 原样记录)。
+class WorkflowChecklistResult {
+  const WorkflowChecklistResult({
+    required this.item,
+    this.passed = false,
+    this.note = '',
+  });
+
+  final String item;
+  final bool passed;
+  final String note;
+
+  factory WorkflowChecklistResult.fromJson(Map<String, dynamic> json) {
+    return WorkflowChecklistResult(
+      item: readString(json, 'item') ?? '',
+      passed: readBool(json, 'pass') ?? false,
+      note: readString(json, 'note') ?? '',
+    );
+  }
+}
+
+/// run 里一步的状态 (run.steps 元素; status 为 pending / needs_approval /
+/// dispatched / passed / failed)。
+class WorkflowStepRun {
+  const WorkflowStepRun({
+    required this.order,
+    this.name = '',
+    this.role = '',
+    this.agentId = '',
+    this.status = '',
+    this.attempt = 0,
+    this.maxAttempts = 0,
+    this.currentTaskId,
+    this.taskIds = const <String>[],
+    this.approvalId,
+    this.failureReason,
+    this.artifacts = const <WorkflowArtifactLink>[],
+    this.checklist = const <WorkflowChecklistResult>[],
+    this.problems = const <String>[],
+    this.acceptancePassed,
+  });
+
+  final int order;
+  final String name;
+  final String role;
+  final String agentId;
+  final String status;
+  final int attempt;
+  final int maxAttempts;
+  final String? currentTaskId;
+  final List<String> taskIds;
+  final String? approvalId;
+  final String? failureReason;
+  final List<WorkflowArtifactLink> artifacts;
+  final List<WorkflowChecklistResult> checklist;
+  final List<String> problems;
+
+  /// 最近一次验收是否通过; 还没验收过为 null。
+  final bool? acceptancePassed;
+
+  factory WorkflowStepRun.fromJson(Map<String, dynamic> json) {
+    final Map<String, dynamic> acceptance = asJsonMap(json['acceptance']);
+    return WorkflowStepRun(
+      order: readInt(json, 'order') ?? 0,
+      name: readString(json, 'name') ?? '',
+      role: readString(json, 'role') ?? '',
+      agentId: readString(json, 'agent_id') ?? '',
+      status: readString(json, 'status') ?? '',
+      attempt: readInt(json, 'attempt') ?? 0,
+      maxAttempts: readInt(json, 'max_attempts') ?? 0,
+      currentTaskId: readString(json, 'current_task_id'),
+      taskIds: _parseStringList(json['task_ids']),
+      approvalId: readString(json, 'approval_id'),
+      failureReason: readString(json, 'failure_reason'),
+      artifacts: _parseMapList(json['artifacts'])
+          .map(WorkflowArtifactLink.fromJson)
+          .toList(),
+      checklist: _parseMapList(acceptance['checklist'])
+          .map(WorkflowChecklistResult.fromJson)
+          .toList(),
+      problems: _parseStringList(acceptance['problems']),
+      acceptancePassed: readBool(acceptance, 'passed'),
+    );
+  }
+}
+
+/// 工作流运行 (GET /workflow-runs 行; status 为 running / completed / failed /
+/// paused / needs_approval, status_reason 说明卡在哪步及原因)。
+class WorkflowRun {
+  const WorkflowRun({
+    required this.runId,
+    this.workflowId = '',
+    this.workflowName = '',
+    this.goal = '',
+    this.status = '',
+    this.statusReason,
+    this.currentStepIndex = 0,
+    this.steps = const <WorkflowStepRun>[],
+    this.budget,
+    this.createdAt,
+    this.updatedAt,
+  });
+
+  final String runId;
+  final String workflowId;
+  final String workflowName;
+  final String goal;
+  final String status;
+  final String? statusReason;
+  final int currentStepIndex;
+  final List<WorkflowStepRun> steps;
+  final BudgetSummary? budget;
+  final DateTime? createdAt;
+  final DateTime? updatedAt;
+
+  WorkflowStepRun? get currentStep =>
+      (currentStepIndex >= 0 && currentStepIndex < steps.length)
+          ? steps[currentStepIndex]
+          : null;
+
+  factory WorkflowRun.fromJson(Map<String, dynamic> json) {
+    final dynamic rawBudget = json['budget'];
+    return WorkflowRun(
+      runId: readString(json, 'run_id') ?? '',
+      workflowId: readString(json, 'workflow_id') ?? '',
+      workflowName: readString(json, 'workflow_name') ?? '',
+      goal: readString(json, 'goal') ?? '',
+      status: readString(json, 'status') ?? '',
+      statusReason: readString(json, 'status_reason'),
+      currentStepIndex: readInt(json, 'current_step_index') ?? 0,
+      steps: _parseMapList(json['steps'])
+          .map(WorkflowStepRun.fromJson)
+          .toList(),
+      budget: rawBudget is Map ? BudgetSummary.fromJson(asJsonMap(rawBudget)) : null,
+      createdAt: _parseDateTime(json['created_at']),
+      updatedAt: _parseDateTime(json['updated_at']),
+    );
+  }
+}
