@@ -179,6 +179,9 @@ Future<void> main() async {
         }
         await Process.start(pending, <String>['/VERYSILENT'],
             mode: ProcessStartMode.detached);
+        // exit(0) 直接终止进程, 不执行 finally: 启动成功后先显式清掉
+        // pending, 否则安装失败时下次启动会再次拉起安装器。
+        await PrefsStore.clearPendingInstaller();
         exit(0);
       }
     } catch (_) {
