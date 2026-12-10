@@ -1,0 +1,938 @@
+"""Group chat v0.1 (docs/group-chat-spec-v0.1.md).
+
+A group chat is a conversation container the tenant owner fills with
+members (existing, Active agents of the same tenant). It is not a task and
+not an agent: the chat has no main chat of its own (spec §6), and every
+reply or handoff inside it is an ordinary single-agent task whose main chat
+is the member that took it (whitepaper §1 unchanged).
+
+Hub model (spec §3.2): one group message is fanned out, per recipient
+member, into an ordinary task through the existing primitives -- never a
+"multi-agent task", and POST /tasks and the tasks table are unchanged:
+
+- dispatch: orchestration.create_task with group_id = chat_id, a dispatch
+  key derived from (chat_id, client key, agent_id) and the rendered group
+  context as the task body (§3.3); a member that already has an open
+  (submitted/working) task in this chat gets the message appended to that
+  task as task.body instead (same rule as the single-chat pane);
+- budget: budgets.check_allowed_or_raise for every deliverable member
+  BEFORE anything is written (403 budget_exceeded, nothing stored);
+- push: every group write lands its group.* outbox row in the same SQLite
+  transaction (storage.insert_hub_event), envelope from build_envelope with
+  sender/recipient "console" and task_id = chat_id (the agent.status.changed
+  precedent of a non-task id in hub_events.task_id);
+- audit: one entry per write route; dispatched tasks keep the existing
+  task.create audit.
+
+The chat timeline and Files rely ONLY on the group_chat_tasks mapping
+table, never on tasks.group_id: anyone can create tasks with an arbitrary
+group_id through /tasks/batch, and those must not leak into a chat.
+
+Members never trigger each other (§3.3): only the owner's group messages
+fan out; a member reply is a message on its own task and creates nothing.
+Long-term memory is not shared (principle 3): the only shared thing is the
+group context rendered into a newly dispatched task's body.
+"""
+import hashlib
+import json
+import uuid
+
+from app import artifacts as artifact_service
+from app import budgets as budget_service
+from app import observability as audit
+from app import orchestration
+from app import storage as db
+from app.messaging import build_envelope
+from app.messaging.bus import bus
+
+# Limits (spec §2, [Q定] 3).
+NAME_MAX_LENGTH = 64
+MEMBERS_MAX = 8
+TEXT_MAX_LENGTH = 4000  # same as the workflow goal limit
+CONTEXT_MAX_ENTRIES = 20
+CONTEXT_MAX_CHARS = 8000
+TITLE_TEXT_CHARS = 20
+TIMELINE_DEFAULT_LIMIT = 100
+TIMELINE_MAX_LIMIT = 500
+
+CHAT_ID_PREFIX = "gc-"
+GROUP_MESSAGE_ID_PREFIX = "gm-"
+# The client's dispatch identity (start_hub.py seeds it as an agent row and
+# puts it on the send-as list); it can never be a group member.
+CONSOLE_AGENT_ID = "console"
+
+# NON_ESSENTIAL so budgets.check_allowed_or_raise actually applies: REQUIRED
+# work is always allowed by T10 (same choice as workflow steps).
+GROUP_TASK_CLASS = budget_service.TASK_CLASS_NON_ESSENTIAL
+
+OPEN_STATUSES = ("submitted", "working")
+SYSTEM_ROW_STATUSES = ("failed", "cancelled")
+
+MODE_DISPATCHED = "dispatched"
+MODE_APPENDED = "appended"
+MODE_SKIPPED = "skipped"
+
+
+class GroupChatNotFound(LookupError):
+    """Unknown, deleted or other-tenant chat: HTTP 404 (existence never leaked)."""
+
+
+class GroupChatConflict(Exception):
+    """A state conflict the caller can see (8-member cap, last member,
+    nothing deliverable): HTTP 409, nothing written."""
+
+
+# --- helpers ---------------------------------------------------------------
+
+
+def _envelope(tenant_id, chat_id, event_type, payload):
+    """Hub-initiated group event envelope: same build_envelope as every
+    other event, sender = recipient = "console", task_id column = chat_id."""
+    return build_envelope(
+        tenant_id=tenant_id,
+        sender_agent_id=CONSOLE_AGENT_ID,
+        recipient_agent_id=CONSOLE_AGENT_ID,
+        task_id=chat_id,
+        event_type=event_type,
+        payload=payload,
+    )
+
+
+def _derived_dispatch_key(chat_id, client_key, agent_id):
+    """grp: + first 40 hex of sha256(chat_id|client key|agent_id): fits the
+    existing ^[A-Za-z0-9._:-]{1,128}$ key format, and a retried group
+    message maps every member to the same task (spec §3.2 step 3/5)."""
+    digest = hashlib.sha256(f"{chat_id}|{client_key}|{agent_id}".encode("utf-8")).hexdigest()
+    return "grp:" + digest[:40]
+
+
+def _derived_handoff_key(chat_id, client_key):
+    digest = hashlib.sha256(f"{chat_id}|handoff|{client_key}".encode("utf-8")).hexdigest()
+    return "grph:" + digest[:40]
+
+
+def _display_name(agent_id, agent=None):
+    if agent is None:
+        agent = db.get_agent(agent_id)
+    if agent and agent.get("name"):
+        return agent["name"]
+    return agent_id
+
+
+def _clean_name(name):
+    if name is None:
+        return ""
+    return name.strip()
+
+
+def _default_name(member_ids):
+    """Member names in join order, joined; clipped to NAME_MAX_LENGTH."""
+    joined = "、".join(_display_name(a) for a in member_ids)
+    return joined[:NAME_MAX_LENGTH] or "群聊"
+
+
+def _check_name(name):
+    if len(name) > NAME_MAX_LENGTH:
+        raise ValueError(f"group chat name must be 1-{NAME_MAX_LENGTH} characters")
+
+
+def _check_member_candidate(tenant_id, agent_id):
+    """A member must be an existing, Active agent of THIS tenant and never
+    the console dispatch identity. Unknown and other-tenant ids read the
+    same ("not found"), so another tenant's agent ids are not confirmed."""
+    if not isinstance(agent_id, str) or not agent_id:
+        raise ValueError("agent_id must be a non-empty string")
+    if agent_id == CONSOLE_AGENT_ID:
+        raise ValueError("console is the client's dispatch identity and cannot be a member")
+    agent = db.get_agent(agent_id, tenant_id=tenant_id)
+    if not agent:
+        raise ValueError(f"agent {agent_id} not found")
+    if agent["status"] != "Active":
+        raise ValueError(f"agent {agent_id} is {agent['status']}, not Active")
+    return agent
+
+
+def _get_chat_or_404(tenant_id, chat_id):
+    chat = db.get_group_chat(chat_id)
+    if not chat or chat["tenant_id"] != tenant_id or chat["status"] != "active":
+        raise GroupChatNotFound(chat_id)
+    return chat
+
+
+def _current_member_ids(chat_id):
+    return [m["agent_id"] for m in db.list_group_chat_members(chat_id)
+            if m["status"] == "member"]
+
+
+def _message_text(payload):
+    if isinstance(payload, dict):
+        text = payload.get("text")
+        if isinstance(text, str):
+            return text
+        return json.dumps(payload, ensure_ascii=False)
+    return str(payload)
+
+
+# --- views -----------------------------------------------------------------
+
+
+def _member_view(row, agent):
+    return {
+        "agent_id": row["agent_id"],
+        "name": _display_name(row["agent_id"], agent),
+        "status": row["status"],
+        "agent_status": agent["status"] if agent else None,
+        "added_at": row["added_at"],
+        "removed_at": row["removed_at"],
+    }
+
+
+def chat_view(chat, timeline=None):
+    """The chat as returned by every chat route: members (current, in join
+    order), removed members, the mapped task ids (how clients attribute
+    task.* events to the chat), the open mapped task count (the delete
+    dialog shows it), last activity and a preview of the latest entry."""
+    chat_id = chat["chat_id"]
+    rows = db.list_group_chat_members(chat_id)
+    members, removed = [], []
+    for row in rows:
+        view = _member_view(row, db.get_agent(row["agent_id"]))
+        (members if row["status"] == "member" else removed).append(view)
+    mappings = db.list_group_chat_tasks(chat_id)
+    open_count = 0
+    for m in mappings:
+        task = db.get_task(m["task_id"])
+        if task and task["status"] in OPEN_STATUSES:
+            open_count += 1
+    if timeline is None:
+        timeline = _timeline_entries(chat)
+    last_activity_at = chat["created_at"]
+    preview = None
+    if timeline:
+        last = timeline[-1]
+        if last["created_at"] > last_activity_at:
+            last_activity_at = last["created_at"]
+        preview = _preview(last)
+    return {
+        "chat_id": chat_id,
+        "name": chat["name"],
+        "status": chat["status"],
+        "pinned_at": chat["pinned_at"],
+        "created_by": chat["created_by"],
+        "created_at": chat["created_at"],
+        "updated_at": chat["updated_at"],
+        "members": members,
+        "removed_members": removed,
+        "task_ids": [m["task_id"] for m in mappings],
+        "open_task_count": open_count,
+        "last_activity_at": last_activity_at,
+        "last_message_preview": preview,
+    }
+
+
+def _preview(entry):
+    if entry["kind"] == "message":
+        who = "我"
+        text = entry["text"]
+    elif entry["kind"] == "reply":
+        who = entry["agent_name"]
+        text = entry["text"]
+    else:
+        who = entry["agent_name"]
+        text = "任务失败" if entry["status"] == "failed" else "任务已取消"
+    text = " ".join(text.split())
+    if len(text) > 80:
+        text = text[:80] + "…"
+    return {"kind": entry["kind"], "who": who, "text": text,
+            "created_at": entry["created_at"]}
+
+
+def _message_view(row):
+    return {
+        "group_message_id": row["group_message_id"],
+        "chat_id": row["chat_id"],
+        "text": row["text"],
+        "mentions": row["mentions"],
+        "deliveries": row["deliveries"],
+        "created_at": row["created_at"],
+    }
+
+
+# --- chats -----------------------------------------------------------------
+
+
+def list_chats(tenant_id):
+    """Not-deleted chats of the tenant: pinned first (pinned_at desc), the
+    rest by last_activity_at desc."""
+    views = [chat_view(c) for c in db.list_group_chats(tenant_id)]
+    pinned = sorted((v for v in views if v["pinned_at"]),
+                    key=lambda v: v["pinned_at"], reverse=True)
+    rest = sorted((v for v in views if not v["pinned_at"]),
+                  key=lambda v: v["last_activity_at"], reverse=True)
+    return pinned + rest
+
+
+def get_chat(tenant_id, chat_id):
+    return chat_view(_get_chat_or_404(tenant_id, chat_id))
+
+
+def create_chat(tenant_id, name, agent_ids, client_key, auth):
+    """POST /group-chats. A retry with the same key (tenant-scoped) returns
+    the original chat with stored=False and writes nothing -- no second
+    group.created. Otherwise every member is validated before anything is
+    written (400 on the first bad one)."""
+    existing = db.get_group_chat_by_key(tenant_id, client_key)
+    if existing is not None:
+        view = chat_view(existing)
+        audit.record(tenant_id, "group.create.duplicate", existing["chat_id"], {
+            "chat_id": existing["chat_id"], "stored": False,
+            "principal": audit.principal(auth),
+        })
+        return view, False
+    if not isinstance(agent_ids, list) or not agent_ids:
+        raise ValueError("a group chat needs at least one member")
+    member_ids = []
+    for agent_id in agent_ids:
+        _check_member_candidate(tenant_id, agent_id)
+        if agent_id not in member_ids:
+            member_ids.append(agent_id)
+    if len(member_ids) > MEMBERS_MAX:
+        raise ValueError(f"a group chat has at most {MEMBERS_MAX} members")
+    clean = _clean_name(name)
+    _check_name(clean)
+    if not clean:
+        clean = _default_name(member_ids)
+    chat_id = CHAT_ID_PREFIX + str(uuid.uuid4())
+    now = db.now_iso()
+    chat = {
+        "chat_id": chat_id, "tenant_id": tenant_id, "name": clean,
+        "status": "active", "pinned_at": None, "created_by": tenant_id,
+        "client_idempotency_key": client_key, "created_at": now, "updated_at": now,
+    }
+    envelope = _envelope(tenant_id, chat_id, "group.created", {
+        "chat_id": chat_id, "name": clean, "members": member_ids, "pinned_at": None,
+    })
+    stored_id, stored = db.insert_group_chat(chat, member_ids, envelope)
+    view = chat_view(db.get_group_chat(stored_id))
+    audit.record(tenant_id, "group.create" if stored else "group.create.duplicate",
+                 stored_id, {
+                     "chat_id": stored_id, "members": member_ids if stored else None,
+                     "stored": stored, "principal": audit.principal(auth),
+                 })
+    return view, stored
+
+
+def rename_chat(tenant_id, chat_id, name, auth):
+    """Empty name falls back to the default (member names, join order), the
+    same rule as creation. The same name again is a no-op (no event)."""
+    chat = _get_chat_or_404(tenant_id, chat_id)
+    clean = _clean_name(name)
+    _check_name(clean)
+    if not clean:
+        clean = _default_name(_current_member_ids(chat_id))
+    changed = clean != chat["name"]
+    if changed:
+        envelope = _envelope(tenant_id, chat_id, "group.updated", {
+            "chat_id": chat_id, "name": clean, "pinned_at": chat["pinned_at"],
+            "changed": "name",
+        })
+        db.update_group_chat(chat_id, {"name": clean}, "group.updated", envelope)
+    audit.record(tenant_id, "group.rename", chat_id, {
+        "chat_id": chat_id, "from": chat["name"], "to": clean, "changed": changed,
+        "principal": audit.principal(auth),
+    })
+    return chat_view(db.get_group_chat(chat_id))
+
+
+def set_pinned(tenant_id, chat_id, pinned, auth):
+    """Pin / unpin. Pinning a pinned chat (or unpinning an unpinned one) is
+    a no-op and emits no event (spec §3.1)."""
+    chat = _get_chat_or_404(tenant_id, chat_id)
+    changed = bool(chat["pinned_at"]) != pinned
+    if changed:
+        pinned_at = db.now_iso() if pinned else None
+        envelope = _envelope(tenant_id, chat_id, "group.updated", {
+            "chat_id": chat_id, "name": chat["name"], "pinned_at": pinned_at,
+            "changed": "pinned",
+        })
+        db.update_group_chat(chat_id, {"pinned_at": pinned_at}, "group.updated", envelope)
+    audit.record(tenant_id, "group.pin" if pinned else "group.unpin", chat_id, {
+        "chat_id": chat_id, "changed": changed, "principal": audit.principal(auth),
+    })
+    return chat_view(db.get_group_chat(chat_id))
+
+
+def add_member(tenant_id, chat_id, agent_id, auth):
+    """Already a member: no-op (no event). A 9th member: 409, nothing
+    written. A removed member coming back only flips its status."""
+    _get_chat_or_404(tenant_id, chat_id)
+    _check_member_candidate(tenant_id, agent_id)
+    envelope = _envelope(tenant_id, chat_id, "group.member.added", {
+        "chat_id": chat_id, "agent_id": agent_id,
+    })
+    outcome = db.add_group_chat_member(chat_id, agent_id, db.now_iso(), envelope, MEMBERS_MAX)
+    if outcome == "full":
+        raise GroupChatConflict(f"a group chat has at most {MEMBERS_MAX} members")
+    audit.record(tenant_id, "group.member.add", chat_id, {
+        "chat_id": chat_id, "agent_id": agent_id, "changed": outcome == "added",
+        "principal": audit.principal(auth),
+    })
+    return chat_view(db.get_group_chat(chat_id))
+
+
+def remove_member(tenant_id, chat_id, agent_id, auth):
+    """Removing the last member is 409 and changes nothing (a chat keeps at
+    least one agent). Removing does not cancel the member's open group
+    tasks (the owner decides that); it only stops future deliveries.
+    Removing an already-removed member is a no-op (no event); an agent
+    that was never a member is 400."""
+    _get_chat_or_404(tenant_id, chat_id)
+    envelope = _envelope(tenant_id, chat_id, "group.member.removed", {
+        "chat_id": chat_id, "agent_id": agent_id,
+    })
+    outcome = db.remove_group_chat_member(chat_id, agent_id, db.now_iso(), envelope)
+    if outcome == "absent":
+        raise ValueError(f"agent {agent_id} is not a member of this group chat")
+    if outcome == "last":
+        raise GroupChatConflict("cannot remove the last member of a group chat")
+    audit.record(tenant_id, "group.member.remove", chat_id, {
+        "chat_id": chat_id, "agent_id": agent_id, "changed": outcome == "removed",
+        "principal": audit.principal(auth),
+    })
+    return chat_view(db.get_group_chat(chat_id))
+
+
+def delete_chat(tenant_id, chat_id, cancel_open_tasks, auth):
+    """Soft delete (spec §4). Tasks, messages, artifacts and audit stay.
+    cancel_open_tasks=False (default): open group tasks keep running and
+    stay visible on the Tasks page. True: each open mapped task goes
+    submitted/working -> cancelled through the existing state machine,
+    audited like a manual task.status move. Cancels run first, the chat is
+    marked deleted last, so a retry after a crash finishes the job."""
+    _get_chat_or_404(tenant_id, chat_id)
+    cancelled = []
+    if cancel_open_tasks:
+        for mapping in db.list_group_chat_tasks(chat_id):
+            task = db.get_task(mapping["task_id"])
+            if not task or task["status"] not in OPEN_STATUSES:
+                continue
+            try:
+                previous, moved = orchestration.transition(
+                    task["task_id"], "cancelled", reason="group chat deleted",
+                    acting_agent_id=CONSOLE_AGENT_ID,
+                )
+            except (orchestration.TransitionConflict, ValueError):
+                continue
+            cancelled.append(task["task_id"])
+            audit.record(tenant_id, "task.status", task["task_id"], {
+                "task_id": task["task_id"], "from": previous, "to": "cancelled",
+                "source": "group.delete", "reason": "group chat deleted",
+                "trace_id": moved.get("trace_id"), "chat_id": chat_id,
+                "principal": audit.principal(auth),
+            })
+    now = db.now_iso()
+    envelope = _envelope(tenant_id, chat_id, "group.deleted", {
+        "chat_id": chat_id, "cancelled_task_ids": cancelled,
+    })
+    db.update_group_chat(chat_id, {"status": "deleted", "deleted_at": now},
+                         "group.deleted", envelope)
+    audit.record(tenant_id, "group.delete", chat_id, {
+        "chat_id": chat_id, "cancel_open_tasks": bool(cancel_open_tasks),
+        "cancelled_task_ids": cancelled, "principal": audit.principal(auth),
+    })
+    return {"chat_id": chat_id, "status": "deleted", "cancelled_task_ids": cancelled}
+
+
+# --- messages --------------------------------------------------------------
+
+
+def send_message(tenant_id, chat_id, text, mentions, client_key, auth):
+    """POST /group-chats/{id}/messages (spec §3.2).
+
+    Phase 1 validates everything and writes nothing on any failure:
+    chat exists; text 1-4000; mentions only current members (400); a
+    recipient that is not Active is planned as skipped with its reason
+    (never dropped silently); 0 deliverable recipients -> 409; budget for
+    every deliverable member (403 budget_exceeded).
+
+    Phase 2 writes the group_messages row WITH its delivery plan and the
+    group.message event in one transaction, then delivers member by member
+    (append to the member's open group task, or dispatch a new task with
+    the derived key). The plan is persisted, so a retry with the same key
+    after an interruption re-drives exactly the same plan: already
+    delivered members resolve to the same task / message (derived keys),
+    missing ones are delivered now. A retry never adds a group message, a
+    task, a task body or a group.message event."""
+    chat = _get_chat_or_404(tenant_id, chat_id)
+    existing = db.get_group_message_by_key(chat_id, client_key)
+    if existing is not None:
+        deliveries = _deliver(chat, existing, auth, recheck_budget=True)
+        row = db.get_group_message(existing["group_message_id"])
+        audit.record(tenant_id, "group.message.send.duplicate", chat_id, {
+            "chat_id": chat_id, "group_message_id": row["group_message_id"],
+            "stored": False, "principal": audit.principal(auth),
+        })
+        view = _message_view(row)
+        view["deliveries"] = deliveries
+        return view, False
+
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError(f"message text must be 1-{TEXT_MAX_LENGTH} characters")
+    if len(text) > TEXT_MAX_LENGTH:
+        raise ValueError(f"message text must be 1-{TEXT_MAX_LENGTH} characters")
+    member_ids = _current_member_ids(chat_id)
+    mention_ids = []
+    for agent_id in mentions or []:
+        if agent_id not in member_ids:
+            raise ValueError(f"agent {agent_id} is not a member of this group chat")
+        if agent_id not in mention_ids:
+            mention_ids.append(agent_id)
+    recipients = mention_ids or member_ids
+
+    group_message_id = GROUP_MESSAGE_ID_PREFIX + str(uuid.uuid4())
+    plan = []
+    for agent_id in recipients:
+        agent = db.get_agent(agent_id, tenant_id=tenant_id)
+        if not agent or agent["status"] != "Active":
+            status = agent["status"] if agent else "missing"
+            plan.append({"agent_id": agent_id, "mode": MODE_SKIPPED,
+                         "reason": f"member is {status}, not Active"})
+            continue
+        open_task = db.find_open_group_chat_task(chat_id, agent_id)
+        if open_task is not None:
+            plan.append({"agent_id": agent_id, "mode": MODE_APPENDED,
+                         "task_id": open_task["task_id"]})
+        else:
+            plan.append({"agent_id": agent_id, "mode": MODE_DISPATCHED,
+                         "task_id": str(uuid.uuid4())})
+    deliverable = [d for d in plan if d["mode"] != MODE_SKIPPED]
+    if not deliverable:
+        raise GroupChatConflict("no deliverable member in this group chat")
+    for d in deliverable:
+        budget_service.check_allowed_or_raise(
+            tenant_id, GROUP_TASK_CLASS, task_id=d["task_id"],
+            trace_id=budget_service.new_trace_id(),
+        )
+
+    row = {
+        "group_message_id": group_message_id, "chat_id": chat_id,
+        "tenant_id": tenant_id, "text": text,
+        "mentions": mention_ids or None, "client_idempotency_key": client_key,
+        "deliveries": plan, "created_at": db.now_iso(),
+    }
+    envelope = _envelope(tenant_id, chat_id, "group.message", {
+        "chat_id": chat_id, "group_message_id": group_message_id, "text": text,
+        "mentions": mention_ids or None, "deliveries": plan,
+    })
+    stored_id, stored = db.insert_group_message(row, envelope)
+    message = db.get_group_message(stored_id)
+    # Audited as soon as the message row exists, so a send interrupted
+    # during delivery is still on the record (the retry adds .duplicate).
+    audit.record(tenant_id, "group.message.send" if stored else "group.message.send.duplicate",
+                 chat_id, {
+                     "chat_id": chat_id, "group_message_id": stored_id,
+                     "mentions": message["mentions"],
+                     "planned_deliveries": [
+                         {k: d.get(k) for k in ("agent_id", "mode", "task_id", "reason")}
+                         for d in message["deliveries"]
+                     ],
+                     "stored": stored, "principal": audit.principal(auth),
+                 })
+    deliveries = _deliver(chat, message, auth, recheck_budget=not stored)
+    message = db.get_group_message(stored_id)
+    view = _message_view(message)
+    view["deliveries"] = deliveries
+    return view, stored
+
+
+def _deliver(chat, message, auth, recheck_budget):
+    """Execute (or re-drive) a stored delivery plan. Idempotent per member:
+    dispatches resolve through the derived dispatch key, appends through the
+    derived message key. A planned dispatch that can no longer be created
+    (member suspended in between) is recorded as skipped with its reason."""
+    tenant_id = chat["tenant_id"]
+    chat_id = chat["chat_id"]
+    plan = message["deliveries"]
+    results = []
+    changed = False
+    for planned in plan:
+        d = dict(planned)
+        if d["mode"] == MODE_DISPATCHED:
+            key = _derived_dispatch_key(chat_id, message["client_idempotency_key"], d["agent_id"])
+            task = orchestration.find_dispatched_task(tenant_id, key)
+            if task is None:
+                if recheck_budget:
+                    # A re-driven dispatch is still a new task: same gate.
+                    budget_service.check_allowed_or_raise(
+                        tenant_id, GROUP_TASK_CLASS, task_id=d["task_id"],
+                        trace_id=budget_service.new_trace_id(),
+                    )
+                try:
+                    task = orchestration.create_task(
+                        tenant_id, d["agent_id"],
+                        _task_title(chat["name"], message["text"]),
+                        created_by_agent_id=None,
+                        task_class=GROUP_TASK_CLASS,
+                        task_id=d["task_id"],
+                        group_id=chat_id,
+                        body=render_dispatch_body(chat, message, d["agent_id"]),
+                        client_idempotency_key=key,
+                    )
+                except ValueError as exc:
+                    d = {"agent_id": d["agent_id"], "mode": MODE_SKIPPED, "reason": str(exc)}
+                    changed = True
+                    results.append(d)
+                    continue
+                _audit_dispatch(tenant_id, task, d["agent_id"], auth, chat_id,
+                                message["group_message_id"])
+            if task["task_id"] != d.get("task_id"):
+                d["task_id"] = task["task_id"]
+                changed = True
+            db.insert_group_chat_task(chat_id, task["task_id"], d["agent_id"], "dispatch",
+                                      message["group_message_id"], db.now_iso())
+        elif d["mode"] == MODE_APPENDED:
+            task = db.get_task(d["task_id"])
+            result = bus.send(
+                tenant_id=tenant_id,
+                sender_agent_id=CONSOLE_AGENT_ID,
+                recipient_agent_id=d["agent_id"],
+                task_id=d["task_id"],
+                event_type="task.body",
+                payload={"text": message["text"], "group_chat_id": chat_id,
+                         "group_message_id": message["group_message_id"]},
+                client_idempotency_key=f"grp:{message['group_message_id']}:{d['agent_id']}",
+                trace_id=task.get("trace_id") if task else None,
+            )
+            stored_msg = result["message"]
+            audit.record(tenant_id, "message.send" if result["stored"] else "message.duplicate",
+                         d["task_id"], {
+                             "task_id": d["task_id"],
+                             "message_id": stored_msg["message_id"],
+                             "event_type": "task.body",
+                             "sender_agent_id": stored_msg["sender_agent_id"],
+                             "recipient_agent_id": stored_msg["recipient_agent_id"],
+                             "trace_id": stored_msg.get("trace_id"),
+                             "correlation_id": stored_msg.get("correlation_id"),
+                             "stored": result["stored"],
+                             "principal": audit.principal(auth),
+                             "chat_id": chat_id,
+                             "group_message_id": message["group_message_id"],
+                         })
+        results.append(d)
+    if changed:
+        db.update_group_message_deliveries(message["group_message_id"], results)
+    return results
+
+
+def _task_title(chat_name, text):
+    head = " ".join(text.split())[:TITLE_TEXT_CHARS]
+    return f"{chat_name} · {head}"
+
+
+def _audit_dispatch(tenant_id, task, agent_id, auth, chat_id, group_message_id,
+                    kind="dispatch", extra=None):
+    stored = task.get("stored", True)
+    detail = {
+        "task_id": task["task_id"], "agent_id": agent_id,
+        "created_by_agent_id": None, "trace_id": task["trace_id"],
+        "principal": audit.principal(auth), "stored": stored,
+        "chat_id": chat_id, "group_message_id": group_message_id, "kind": kind,
+    }
+    if extra:
+        detail.update(extra)
+    audit.record(tenant_id, "task.create" if stored else "task.create.duplicate",
+                 task["task_id"], detail)
+
+
+def render_dispatch_body(chat, message, agent_id):
+    """Task body of a newly dispatched group task (spec §3.3 point 3):
+    chat name + member list + the latest group record (owner messages and
+    member replies, at most 20 entries / 8000 characters, oldest first,
+    everything strictly before this message) + this message. The only thing
+    shared between members is this group context -- never long-term memory."""
+    chat_id = chat["chat_id"]
+    members = [
+        f"{_display_name(a)} ({a})" for a in _current_member_ids(chat_id)
+    ]
+    history = []
+    for entry in _timeline_entries(chat):
+        if entry["kind"] not in ("message", "reply"):
+            continue
+        if entry.get("group_message_id") == message["group_message_id"] and entry["kind"] == "message":
+            continue
+        if entry["created_at"] >= message["created_at"]:
+            continue
+        who = "主人" if entry["kind"] == "message" else entry["agent_name"]
+        history.append(f"- {who}: {' '.join(entry['text'].split())}")
+    picked, used = [], 0
+    for line in reversed(history[-CONTEXT_MAX_ENTRIES:]):
+        if used + len(line) > CONTEXT_MAX_CHARS:
+            break
+        picked.append(line)
+        used += len(line)
+    picked.reverse()
+    lines = [
+        f"[群聊] {chat['name']} ({chat_id})",
+        "成员: " + "、".join(members),
+        f"你是 {_display_name(agent_id)} ({agent_id}); 请在本任务上回复, 你的回复会显示在群里。",
+    ]
+    if message.get("mentions"):
+        lines.append("本条消息 @: " + "、".join(_display_name(a) for a in message["mentions"]))
+    lines.append("最近群记录 (从旧到新):" if picked else "最近群记录: 无")
+    lines.extend(picked)
+    lines.append("本条消息:")
+    lines.append(message["text"])
+    return "\n".join(lines)
+
+
+# --- timeline & files -------------------------------------------------------
+
+
+def _timeline_entries(chat):
+    """Merged timeline, oldest first (spec §3.4). Three kinds only:
+    - message: the owner's group message (once, not its per-task copies);
+    - reply: a message on a MAPPED task whose sender is that task's
+      assignee, attributed to the latest group message delivered to that
+      task before it (handoff tasks have none);
+    - system: a mapped task that is failed/cancelled (with failure_reason).
+    Not included: the console-written task.body copies on mapped tasks,
+    and messages other agents post on someone else's group task. A reply
+    of a member removed since stays, flagged member_removed."""
+    chat_id = chat["chat_id"]
+    members = {m["agent_id"]: m for m in db.list_group_chat_members(chat_id)}
+    group_messages = db.list_group_messages(chat_id)
+    mappings = db.list_group_chat_tasks(chat_id)
+    delivered = {}
+    for gm in group_messages:
+        for d in gm["deliveries"] or []:
+            if d.get("task_id") and d.get("mode") in (MODE_DISPATCHED, MODE_APPENDED):
+                delivered.setdefault(d["task_id"], []).append(
+                    (gm["created_at"], gm["group_message_id"]))
+    names = {}
+
+    def name_of(agent_id):
+        if agent_id not in names:
+            names[agent_id] = _display_name(agent_id)
+        return names[agent_id]
+
+    entries = []
+    replied = set()
+    tasks = {}
+    for mapping in mappings:
+        task = db.get_task(mapping["task_id"])
+        if not task:
+            continue
+        tasks[task["task_id"]] = task
+        assignee = task["agent_id"]
+        removed = members.get(assignee, {}).get("status") == "removed"
+        targets = sorted(delivered.get(task["task_id"], []))
+        for msg in db.list_messages(task["task_id"]):
+            if msg["sender_agent_id"] != assignee:
+                continue
+            in_reply_to = None
+            for created_at, gm_id in targets:
+                if created_at <= msg["created_at"]:
+                    in_reply_to = gm_id
+            if in_reply_to:
+                replied.add((in_reply_to, task["task_id"]))
+            entries.append({
+                "kind": "reply",
+                "entry_id": msg["message_id"],
+                "created_at": msg["created_at"],
+                "agent_id": assignee,
+                "agent_name": name_of(assignee),
+                "member_removed": removed,
+                "task_id": task["task_id"],
+                "task_kind": mapping["kind"],
+                "task_status": task["status"],
+                "event_type": msg["event_type"],
+                "text": _message_text(msg["payload"]),
+                "payload": msg["payload"],
+                "in_reply_to": in_reply_to,
+            })
+        if task["status"] in SYSTEM_ROW_STATUSES:
+            entries.append({
+                "kind": "system",
+                "entry_id": f"{task['task_id']}:{task['status']}",
+                "created_at": task["updated_at"],
+                "agent_id": assignee,
+                "agent_name": name_of(assignee),
+                "member_removed": removed,
+                "task_id": task["task_id"],
+                "task_kind": mapping["kind"],
+                "status": task["status"],
+                "failure_reason": task.get("failure_reason"),
+                "in_reply_to": targets[-1][1] if targets else None,
+            })
+    for gm in group_messages:
+        awaiting = []
+        for d in gm["deliveries"] or []:
+            task = tasks.get(d.get("task_id"))
+            if d.get("mode") not in (MODE_DISPATCHED, MODE_APPENDED) or task is None:
+                continue
+            if (gm["group_message_id"], task["task_id"]) in replied:
+                continue
+            if task["status"] in SYSTEM_ROW_STATUSES:
+                continue
+            awaiting.append(d["agent_id"])
+        entries.append({
+            "kind": "message",
+            "entry_id": gm["group_message_id"],
+            "group_message_id": gm["group_message_id"],
+            "created_at": gm["created_at"],
+            "text": gm["text"],
+            "mentions": gm["mentions"],
+            "deliveries": gm["deliveries"],
+            # "delivered, no reply yet" (never a forged reply, spec §3.3).
+            "awaiting_reply_agent_ids": awaiting,
+        })
+    order = {"message": 0, "reply": 1, "system": 2}
+    entries.sort(key=lambda e: (e["created_at"], order[e["kind"]]))
+    return entries
+
+
+def timeline(tenant_id, chat_id, limit=TIMELINE_DEFAULT_LIMIT):
+    chat = _get_chat_or_404(tenant_id, chat_id)
+    limit = max(1, min(int(limit), TIMELINE_MAX_LIMIT))
+    entries = _timeline_entries(chat)
+    return {
+        "chat_id": chat_id,
+        "entries": entries[-limit:],
+        "has_more": len(entries) > limit,
+    }
+
+
+def files(tenant_id, chat_id):
+    """COMPLETED artifacts of the chat's MAPPED tasks only (tasks put into
+    the chat's group_id through /tasks/batch never show up). Download stays
+    GET /tasks/{task_id}/artifacts/{artifact_id}."""
+    _get_chat_or_404(tenant_id, chat_id)
+    out = []
+    for mapping in db.list_group_chat_tasks(chat_id):
+        task = db.get_task(mapping["task_id"])
+        if not task:
+            continue
+        for artifact in artifact_service.list_artifacts(task):
+            if artifact["status"] != "COMPLETED":
+                continue
+            out.append({
+                **artifact,
+                "agent_id": task["agent_id"],
+                "agent_name": _display_name(task["agent_id"]),
+                "task_kind": mapping["kind"],
+                "link": f"/tasks/{task['task_id']}/artifacts/{artifact['artifact_id']}",
+            })
+    out.sort(key=lambda a: a["created_at"])
+    return out
+
+
+# --- handoff ---------------------------------------------------------------
+
+
+def handoff(tenant_id, chat_id, from_task_id, to_agent_id, note, client_key, auth):
+    """POST /group-chats/{id}/handoffs (spec §3.4). Only the owner starts a
+    handoff, inside the chat. Rules follow /tasks/{id}/relay: the source
+    must be one of this chat's mapped tasks and completed; the target must
+    be a current, Active member other than the source's agent; budget is
+    checked before anything is created. The new task carries group_id =
+    chat_id and relayed_from_task_id = source (so task.relayed fires as for
+    a relay), body = note + the source report + its COMPLETED artifacts.
+    The existing /relay route is untouched (it still writes group_id=None).
+    The receiving member is the new task's main chat (§1 unchanged)."""
+    chat = _get_chat_or_404(tenant_id, chat_id)
+    key = _derived_handoff_key(chat_id, client_key)
+    existing = orchestration.find_dispatched_task(tenant_id, key)
+    if existing is not None and db.get_group_chat_task(chat_id, existing["task_id"]):
+        task = dict(existing)
+        task["stored"] = False
+        _audit_dispatch(tenant_id, task, task["agent_id"], auth, chat_id, None,
+                        kind="handoff", extra={"relayed_from_task_id": from_task_id})
+        audit.record(tenant_id, "group.handoff", chat_id, {
+            "chat_id": chat_id, "from_task_id": task.get("relayed_from_task_id"),
+            "task_id": task["task_id"], "to_agent_id": task["agent_id"],
+            "stored": False, "principal": audit.principal(auth),
+        })
+        return {"task": task, "relayed_from": task.get("relayed_from_task_id"),
+                "artifacts": [], "stored": False}
+    if note is not None and len(note) > TEXT_MAX_LENGTH:
+        raise ValueError(f"note must be at most {TEXT_MAX_LENGTH} characters")
+    mapping = db.get_group_chat_task(chat_id, from_task_id)
+    source = db.get_task(from_task_id) if mapping else None
+    if source is None or source["tenant_id"] != tenant_id:
+        raise ValueError("source task is not a task of this group chat")
+    if source["status"] != "completed":
+        raise ValueError("task not completed")
+    if to_agent_id not in _current_member_ids(chat_id):
+        raise ValueError(f"agent {to_agent_id} is not a member of this group chat")
+    if to_agent_id == source["agent_id"]:
+        raise ValueError("handoff target must differ from the source task's agent")
+    agent = db.get_agent(to_agent_id, tenant_id=tenant_id)
+    if not agent or agent["status"] != "Active":
+        status = agent["status"] if agent else "missing"
+        raise ValueError(f"agent {to_agent_id} is {status}, not Active")
+    task_class = source["task_class"] if source["task_class"] in budget_service.TASK_CLASSES \
+        else GROUP_TASK_CLASS
+    task_id = str(uuid.uuid4())
+    budget_service.check_allowed_or_raise(
+        tenant_id, task_class, task_id=task_id, trace_id=budget_service.new_trace_id(),
+    )
+    completed = [a for a in artifact_service.list_artifacts(source)
+                 if a["status"] == "COMPLETED"]
+    body = render_handoff_body(chat, source, completed, note)
+    task = orchestration.create_task(
+        tenant_id, to_agent_id,
+        f"{chat['name']} · 转交: {source['title']}"[:200],
+        created_by_agent_id=None,
+        task_class=task_class,
+        task_id=task_id,
+        group_id=chat_id,
+        relayed_from_task_id=source["task_id"],
+        body=body,
+        client_idempotency_key=key,
+    )
+    # The mapping row and the group.handoff event share one transaction and
+    # are written only once: a retry after a crash between create_task and
+    # here still lands both, a later retry lands neither again.
+    envelope = _envelope(tenant_id, chat_id, "group.handoff", {
+        "chat_id": chat_id, "from_task_id": source["task_id"],
+        "task_id": task["task_id"], "to_agent_id": to_agent_id,
+    })
+    db.insert_group_chat_task(chat_id, task["task_id"], to_agent_id, "handoff", None,
+                              db.now_iso(), envelope=envelope)
+    stored = task.get("stored", True)
+    _audit_dispatch(tenant_id, task, to_agent_id, auth, chat_id, None, kind="handoff",
+                    extra={"relayed_from_task_id": source["task_id"]})
+    audit.record(tenant_id, "group.handoff", chat_id, {
+        "chat_id": chat_id, "from_task_id": source["task_id"],
+        "task_id": task["task_id"], "to_agent_id": to_agent_id,
+        "artifact_count": len(completed), "stored": stored,
+        "principal": audit.principal(auth),
+    })
+    return {"task": task, "relayed_from": source["task_id"], "artifacts": completed,
+            "stored": stored}
+
+
+def render_handoff_body(chat, source, completed_artifacts, note):
+    report = None
+    if source.get("report_message_id"):
+        msg = db.get_message_by_id(source["report_message_id"])
+        if msg:
+            report = _message_text(msg["payload"])
+    lines = [f"[群聊转交] {chat['name']} ({chat['chat_id']})"]
+    if note:
+        lines.append("主人附言:")
+        lines.append(note)
+    lines.append(f"源任务: {source['title']} ({source['task_id']}) · 执行成员 "
+                 f"{_display_name(source['agent_id'])} ({source['agent_id']})")
+    lines.append("源任务报告:")
+    lines.append(report if report else "(源任务没有报告)")
+    if completed_artifacts:
+        lines.append("源任务产物 (COMPLETED):")
+        for a in completed_artifacts:
+            lines.append(
+                f"- {a['artifact_id']} · {a['content_type']} · {a['total_size']} B · "
+                f"/tasks/{source['task_id']}/artifacts/{a['artifact_id']}"
+            )
+    else:
+        lines.append("源任务产物: 无")
+    return "\n".join(lines)

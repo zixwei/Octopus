@@ -16,6 +16,7 @@ import '../core/event_stream.dart';
 import '../core/models.dart';
 import '../core/vendor_logos.dart';
 import '../theme/app_theme.dart';
+import 'group_chat_pane.dart';
 
 /// 两端统一的四种 agent 状态 (§4.3)。
 enum AgentState { running, idle, waiting, offline }
@@ -120,6 +121,9 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
   final List<String> _recentRegistered = <String>[];
   String _mainSlotId = VendorStore.defaultMainSlot;
   String? _openAgentId;
+  // 群聊 v0.1: Hub 排好序 (置顶在前); 右侧同一时间只开一个成员或一个群。
+  List<GroupChat> _groupChats = <GroupChat>[];
+  String? _openChatId;
   String _query = '';
   bool _loading = true;
   String? _error;
@@ -174,6 +178,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
       if (event.type.startsWith('agent.') ||
           event.type.startsWith('task.') ||
           event.type.startsWith('approval.') ||
+          event.type.startsWith('group.') ||
           event.type == 'resync') {
         _scheduleRefresh();
       }
@@ -240,6 +245,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
         _refreshTick++;
       });
       unawaited(_fillSubscriptionVendors());
+      unawaited(_refreshGroupChats());
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -247,6 +253,107 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
         _error = e is ApiException ? e.message : '加载成员列表失败, 请重试';
       });
     }
+  }
+
+  /// 群聊列表单独拉: 失败只保留旧列表, 不挡成员列表 (Hub 未升级时也不报错)。
+  Future<void> _refreshGroupChats() async {
+    try {
+      final List<GroupChat> chats =
+          await ref.read(apiClientProvider).listGroupChats();
+      if (!mounted) return;
+      setState(() {
+        _groupChats = chats;
+        if (_openChatId != null &&
+            !chats.any((GroupChat c) => c.chatId == _openChatId)) {
+          _openChatId = null; // 别的端删了这个群
+        }
+      });
+    } catch (_) {
+      // 保持现有列表。
+    }
+  }
+
+  /// 本租户群聊映射的任务 (单聊面板要排除, §5 单聊面板修正)。
+  Set<String> get _groupTaskIds => <String>{
+        for (final GroupChat c in _groupChats) ...c.taskIds,
+      };
+
+  GroupChat? get _openChat {
+    for (final GroupChat c in _groupChats) {
+      if (c.chatId == _openChatId) return c;
+    }
+    return null;
+  }
+
+  List<GroupChat> get _listGroupChats {
+    final String q = _query.trim().toLowerCase();
+    if (q.isEmpty) return _groupChats;
+    return _groupChats
+        .where((GroupChat c) => c.name.toLowerCase().contains(q))
+        .toList();
+  }
+
+  void _openAgent(String agentId) => setState(() {
+        _openAgentId = agentId;
+        _openChatId = null;
+      });
+
+  void _openGroup(String chatId) => setState(() {
+        _openChatId = chatId;
+        _openAgentId = null;
+      });
+
+  /// "+" 菜单 (§5): 两项并排 "添加成员" (原注册流程, 行为不变) / "创建群聊"。
+  /// 不新增 "创建 Agent" 文案 (原则 8: Octopus 不造 agent)。
+  Future<void> _onAddMenu(String choice) async {
+    if (choice == 'member') {
+      await _openRegister();
+    } else if (choice == 'group') {
+      await _openCreateGroup();
+    }
+  }
+
+  Future<void> _openCreateGroup() async {
+    final GroupChat? chat = await showDialog<GroupChat>(
+      context: context,
+      builder: (_) => CreateGroupChatDialog(agents: _agents),
+    );
+    if (chat == null || !mounted) return;
+    await _refreshGroupChats();
+    if (!mounted) return;
+    _openGroup(chat.chatId);
+  }
+
+  /// 右键 (触屏长按同效) 群聊: 改名 / Pin 或 Unpin / 删除群聊。
+  Future<void> _showGroupMenu(GroupChat chat, Offset position) async {
+    final RenderBox overlay =
+        Overlay.of(context).context.findRenderObject()! as RenderBox;
+    final String? choice = await showMenu<String>(
+      context: context,
+      position: RelativeRect.fromRect(
+        position & const Size(1, 1),
+        Offset.zero & overlay.size,
+      ),
+      items: <PopupMenuEntry<String>>[
+        const PopupMenuItem<String>(value: 'rename', child: Text('改名')),
+        PopupMenuItem<String>(
+            value: 'pin', child: Text(chat.isPinned ? 'Unpin' : 'Pin')),
+        const PopupMenuItem<String>(value: 'delete', child: Text('删除群聊')),
+      ],
+    );
+    if (choice == null || !mounted) return;
+    bool changed = false;
+    if (choice == 'rename') {
+      changed = await renameGroupChatFlow(context, ref, chat);
+    } else if (choice == 'pin') {
+      changed = await togglePinGroupChatFlow(context, ref, chat);
+    } else if (choice == 'delete') {
+      changed = await deleteGroupChatFlow(context, ref, chat);
+      if (changed && mounted && _openChatId == chat.chatId) {
+        setState(() => _openChatId = null);
+      }
+    }
+    if (changed) await _refreshGroupChats();
   }
 
   /// 本地映射里没有的成员, 用订阅记录的 vendor 补位 (无记录 = 200 + null)。
@@ -396,6 +503,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
   Widget build(BuildContext context) {
     final Agent? slot = _agentById(_mainSlotId);
     final Agent? open = _agentById(_openAgentId);
+    final GroupChat? openChat = _openChat;
     return Padding(
       padding: const EdgeInsets.all(AppSpacing.lg),
       child: Column(
@@ -420,7 +528,21 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                 Expanded(
                   child: GlassPanel(
                     padding: EdgeInsets.zero,
-                    child: open == null
+                    child: openChat != null
+                        ? GroupChatPane(
+                            key: ValueKey<String>(openChat.chatId),
+                            chat: openChat,
+                            agents: _agents,
+                            vendorFor: _vendorFor,
+                            refreshTick: _refreshTick,
+                            fallbackPolling: _fallbackPolling,
+                            onChanged: () => unawaited(_refreshGroupChats()),
+                            onDeleted: () {
+                              setState(() => _openChatId = null);
+                              unawaited(_refreshGroupChats());
+                            },
+                          )
+                        : open == null
                         ? Center(
                             child: Text(
                               '点大圆或左侧成员打开会话',
@@ -434,6 +556,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                             role: _roleFor(open),
                             vendor: _vendorFor(open.agentId),
                             tasks: _tasks,
+                            excludedTaskIds: _groupTaskIds,
                             refreshTick: _refreshTick,
                           ),
                   ),
@@ -450,6 +573,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
     final ThemeData theme = Theme.of(context);
     final bool compact = GlassScope.of(context).compact;
     final List<Agent> list = _listAgents;
+    final List<GroupChat> chats = _listGroupChats;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
@@ -461,9 +585,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
             vendor: slot == null ? null : _vendorFor(slot.agentId),
             role: slot == null ? '' : _roleFor(slot),
             state: slot == null ? null : _stateOf(slot),
-            onTap: slot == null
-                ? null
-                : () => setState(() => _openAgentId = slot.agentId),
+            onTap: slot == null ? null : () => _openAgent(slot.agentId),
           ),
         ),
         Padding(
@@ -523,19 +645,21 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                 ),
               ),
               const SizedBox(width: AppSpacing.sm),
-              Tooltip(
-                message: '添加成员',
-                child: PressScale(
-                  onTap: _openRegister,
-                  child: Container(
-                    width: 40,
-                    height: 40,
-                    decoration: BoxDecoration(
-                      color: AppColors.accent,
-                      borderRadius: BorderRadius.circular(AppRadius.small),
-                    ),
-                    child: const Icon(Icons.add, color: AppColors.darkBackground),
+              PopupMenuButton<String>(
+                tooltip: '添加成员 / 创建群聊',
+                onSelected: _onAddMenu,
+                itemBuilder: (_) => const <PopupMenuEntry<String>>[
+                  PopupMenuItem<String>(value: 'member', child: Text('添加成员')),
+                  PopupMenuItem<String>(value: 'group', child: Text('创建群聊')),
+                ],
+                child: Container(
+                  width: 40,
+                  height: 40,
+                  decoration: BoxDecoration(
+                    color: AppColors.accent,
+                    borderRadius: BorderRadius.circular(AppRadius.small),
                   ),
+                  child: const Icon(Icons.add, color: AppColors.darkBackground),
                 ),
               ),
             ],
@@ -547,6 +671,19 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
               : ListView(
                   padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
                   children: <Widget>[
+                    // 群聊分区在"成员"上方 (§5), 置顶在前 (Hub 已排序)。
+                    if (chats.isNotEmpty) ...<Widget>[
+                      const _SectionLabel('群聊'),
+                      for (final GroupChat g in chats)
+                        GroupChatRow(
+                          chat: g,
+                          selected: g.chatId == _openChatId,
+                          compact: compact,
+                          onTap: () => _openGroup(g.chatId),
+                          onMenu: (Offset p) => _showGroupMenu(g, p),
+                        ),
+                      const _SectionLabel('成员'),
+                    ],
                     if (list.isEmpty)
                       Padding(
                         padding: const EdgeInsets.all(AppSpacing.lg),
@@ -566,7 +703,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                         load: _loadOf(a),
                         selected: a.agentId == _openAgentId,
                         compact: compact,
-                        onTap: () => setState(() => _openAgentId = a.agentId),
+                        onTap: () => _openAgent(a.agentId),
                         onSecondaryTapDown: (TapDownDetails d) =>
                             _showMemberMenu(a, d.globalPosition),
                       ),
@@ -588,6 +725,21 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                 ),
         ),
       ],
+    );
+  }
+}
+
+class _SectionLabel extends StatelessWidget {
+  const _SectionLabel(this.text);
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+          AppSpacing.sm, AppSpacing.sm, AppSpacing.sm, AppSpacing.xs),
+      child: Text(text, style: Theme.of(context).textTheme.labelMedium),
     );
   }
 }
@@ -837,6 +989,7 @@ class _ConversationPane extends ConsumerStatefulWidget {
     required this.role,
     required this.vendor,
     required this.tasks,
+    this.excludedTaskIds = const <String>{},
     required this.refreshTick,
   });
 
@@ -845,6 +998,9 @@ class _ConversationPane extends ConsumerStatefulWidget {
   final String role;
   final String? vendor;
   final List<TaskItem> tasks;
+
+  /// 群聊映射任务: 单聊面板不把它们当当前会话, 否则在单聊里打字会追加进群任务。
+  final Set<String> excludedTaskIds;
   final int refreshTick;
 
   @override
@@ -861,11 +1017,18 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
 
   String get _agentId => widget.agent.agentId;
 
+  /// 群任务判定: 本租户群聊映射的任务 (来自 GET /group-chats 的 task_ids);
+  /// 另兜底 group_id 以 "gc-" 开头的任务 (已删群的映射不再出现在列表里)。
+  bool _isGroupTask(TaskItem t) =>
+      widget.excludedTaskIds.contains(t.taskId) ||
+      (t.groupId?.startsWith('gc-') ?? false);
+
   TaskItem? get _current {
     final List<TaskItem> candidates = widget.tasks
         .where((TaskItem t) =>
             t.agentId == _agentId &&
-            (t.status == 'working' || t.status == 'submitted'))
+            (t.status == 'working' || t.status == 'submitted') &&
+            !_isGroupTask(t))
         .toList();
     if (candidates.isEmpty) return null;
     candidates.sort((TaskItem a, TaskItem b) =>

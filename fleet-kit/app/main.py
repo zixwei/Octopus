@@ -67,6 +67,18 @@ Endpoints (all except /health require X-API-Key; /ops/* take the operator key):
   POST /workflow-runs/{id}/reconcile
                             workflow v0.1: re-drive a run (tenant admin;
                             idempotent, never dispatches a step twice)
+  POST /group-chats          group chat v0.1: create (tenant admin; idempotent on
+                            client_idempotency_key; members = Active agents of the tenant)
+  GET  /group-chats          group chat v0.1: this tenant's chats (pinned first)
+  GET  /group-chats/{id}     group chat v0.1: one chat (404 deleted / cross-tenant)
+  POST /group-chats/{id}/rename | /pin | /unpin
+  POST /group-chats/{id}/members              add a member (max 8)
+  POST /group-chats/{id}/members/{agent_id}/remove  remove (never the last one)
+  POST /group-chats/{id}/delete               soft delete (cancel_open_tasks=false)
+  POST /group-chats/{id}/messages             fan a message out as ordinary tasks
+  GET  /group-chats/{id}/timeline?limit=      merged timeline (default 100, max 500)
+  GET  /group-chats/{id}/files                COMPLETED artifacts of the chat's tasks
+  POST /group-chats/{id}/handoffs             owner-started handoff (relay rules)
 
 Run:  uvicorn app.main:app --host 127.0.0.1 --port 8000
 """
@@ -113,6 +125,7 @@ from app import storage as db
 from app import events as events_service
 from app import subscriptions
 from app import workflows as workflow_service
+from app import group_chats as group_chat_service
 
 app = FastAPI(title="Octopus Hub", version="1.0.0-fleet-kit")
 logger = logging.getLogger("agent_fleet_hub")
@@ -1977,6 +1990,159 @@ def reconcile_workflow_run(run_id: str, auth=Depends(require_tenant_auth)):
         raise HTTPException(status_code=404, detail="workflow run not found")
     workflow_service.advance(run_id)
     return workflow_service.get_run(run_id, auth["tenant_id"])
+
+
+# --- Group chat v0.1 (docs/group-chat-spec-v0.1.md) ---
+#
+# Every route takes the tenant key only (require_tenant_auth: agent keys
+# 403; the operator key is refused like on every non-task route). Another
+# tenant's chat id is 404, never 403. Validation and state errors map as:
+# ValueError -> 400, GroupChatNotFound -> 404, GroupChatConflict -> 409,
+# BudgetExceeded -> 403 budget_exceeded (X-Trace-Id echoes the pause event).
+
+GROUP_KEY_PATTERN = r"^[A-Za-z0-9._:-]{1,128}$"
+
+
+class GroupChatIn(BaseModel):
+    name: str | None = None
+    # No min_length here: an empty member list is the spec's 400, not a 422.
+    agent_ids: list[str] = Field(default_factory=list)
+    client_idempotency_key: str = Field(pattern=GROUP_KEY_PATTERN)
+
+
+class GroupChatRenameIn(BaseModel):
+    name: str | None = None
+
+
+class GroupChatMemberIn(BaseModel):
+    agent_id: str = Field(min_length=1)
+
+
+class GroupChatDeleteIn(BaseModel):
+    cancel_open_tasks: bool = False
+
+
+class GroupMessageIn(BaseModel):
+    text: str
+    mentions: list[str] | None = None
+    client_idempotency_key: str = Field(pattern=GROUP_KEY_PATTERN)
+
+
+class GroupHandoffIn(BaseModel):
+    from_task_id: str = Field(min_length=1)
+    to_agent_id: str = Field(min_length=1)
+    note: str | None = None
+    client_idempotency_key: str = Field(pattern=GROUP_KEY_PATTERN)
+
+
+def _group_call(fn, *args):
+    try:
+        return fn(*args)
+    except group_chat_service.GroupChatNotFound:
+        raise HTTPException(status_code=404, detail="group chat not found")
+    except group_chat_service.GroupChatConflict as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    except budget_service.BudgetExceeded as e:
+        raise HTTPException(
+            status_code=403, detail="budget_exceeded",
+            headers={"X-Trace-Id": e.trace_id or ""},
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/group-chats")
+def create_group_chat(body: GroupChatIn, auth=Depends(require_tenant_auth)):
+    chat, stored = _group_call(
+        group_chat_service.create_chat, auth["tenant_id"], body.name,
+        body.agent_ids, body.client_idempotency_key, auth,
+    )
+    return {**chat, "stored": stored}
+
+
+@app.get("/group-chats")
+def list_group_chats(auth=Depends(require_tenant_auth)):
+    return group_chat_service.list_chats(auth["tenant_id"])
+
+
+@app.get("/group-chats/{chat_id}")
+def get_group_chat(chat_id: str, auth=Depends(require_tenant_auth)):
+    return _group_call(group_chat_service.get_chat, auth["tenant_id"], chat_id)
+
+
+@app.post("/group-chats/{chat_id}/rename")
+def rename_group_chat(chat_id: str, body: GroupChatRenameIn,
+                      auth=Depends(require_tenant_auth)):
+    return _group_call(group_chat_service.rename_chat, auth["tenant_id"], chat_id,
+                       body.name, auth)
+
+
+@app.post("/group-chats/{chat_id}/pin")
+def pin_group_chat(chat_id: str, auth=Depends(require_tenant_auth)):
+    return _group_call(group_chat_service.set_pinned, auth["tenant_id"], chat_id, True, auth)
+
+
+@app.post("/group-chats/{chat_id}/unpin")
+def unpin_group_chat(chat_id: str, auth=Depends(require_tenant_auth)):
+    return _group_call(group_chat_service.set_pinned, auth["tenant_id"], chat_id, False, auth)
+
+
+@app.post("/group-chats/{chat_id}/members")
+def add_group_chat_member(chat_id: str, body: GroupChatMemberIn,
+                          auth=Depends(require_tenant_auth)):
+    return _group_call(group_chat_service.add_member, auth["tenant_id"], chat_id,
+                       body.agent_id, auth)
+
+
+@app.post("/group-chats/{chat_id}/members/{agent_id}/remove")
+def remove_group_chat_member(chat_id: str, agent_id: str,
+                             auth=Depends(require_tenant_auth)):
+    return _group_call(group_chat_service.remove_member, auth["tenant_id"], chat_id,
+                       agent_id, auth)
+
+
+@app.post("/group-chats/{chat_id}/delete")
+def delete_group_chat(chat_id: str, body: GroupChatDeleteIn | None = None,
+                      auth=Depends(require_tenant_auth)):
+    cancel = bool(body.cancel_open_tasks) if body is not None else False
+    return _group_call(group_chat_service.delete_chat, auth["tenant_id"], chat_id,
+                       cancel, auth)
+
+
+@app.post("/group-chats/{chat_id}/messages")
+def send_group_message(chat_id: str, body: GroupMessageIn,
+                       auth=Depends(require_tenant_auth)):
+    message, stored = _group_call(
+        group_chat_service.send_message, auth["tenant_id"], chat_id, body.text,
+        body.mentions, body.client_idempotency_key, auth,
+    )
+    return {**message, "stored": stored}
+
+
+@app.get("/group-chats/{chat_id}/timeline")
+def group_chat_timeline(
+    chat_id: str,
+    limit: int = Query(
+        default=group_chat_service.TIMELINE_DEFAULT_LIMIT, ge=1,
+        le=group_chat_service.TIMELINE_MAX_LIMIT,
+    ),
+    auth=Depends(require_tenant_auth),
+):
+    return _group_call(group_chat_service.timeline, auth["tenant_id"], chat_id, limit)
+
+
+@app.get("/group-chats/{chat_id}/files")
+def group_chat_files(chat_id: str, auth=Depends(require_tenant_auth)):
+    return _group_call(group_chat_service.files, auth["tenant_id"], chat_id)
+
+
+@app.post("/group-chats/{chat_id}/handoffs")
+def create_group_handoff(chat_id: str, body: GroupHandoffIn,
+                         auth=Depends(require_tenant_auth)):
+    return _group_call(
+        group_chat_service.handoff, auth["tenant_id"], chat_id, body.from_task_id,
+        body.to_agent_id, body.note, body.client_idempotency_key, auth,
+    )
 
 
 # --- T14 artifacts ---
