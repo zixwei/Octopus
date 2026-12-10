@@ -2,7 +2,11 @@
 
 Approvals are tenant-scoped, single-use, and human-decided: an agent (or a
 tenant) may request an approval, but only a tenant admin or the operator
-may grant or deny it. A granted approval authorizes exactly one execution
+may grant or deny it. The single, bounded exception is the workflow review
+approval (workflow.step.review, spec §3): the engine names one reviewer
+agent on it (reviewer_agent_id), and that agent, never the step's executor
+or any other agent, may also decide it (workflows.is_designated_reviewer).
+A granted approval authorizes exactly one execution
 of the named operation; the operation's route consumes it. Without a
 granted, unused approval the operation does not execute.
 """
@@ -12,7 +16,10 @@ from app.messaging import now_iso
 from app import storage as db
 
 
-def request_approval(tenant_id, operation, target, requested_by, reason=""):
+def request_approval(tenant_id, operation, target, requested_by, reason="",
+                     reviewer_agent_id=None):
+    """reviewer_agent_id is set only by the workflow engine (never from a
+    request body): the one agent allowed to decide a workflow review."""
     approval_id = uuid.uuid4().hex
     created_at = now_iso()
     db.insert_approval(
@@ -24,6 +31,7 @@ def request_approval(tenant_id, operation, target, requested_by, reason=""):
         reason,
         "pending",
         created_at,
+        reviewer_agent_id=reviewer_agent_id,
     )
     return get_approval(approval_id)
 

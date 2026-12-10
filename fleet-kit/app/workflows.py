@@ -35,6 +35,18 @@ unchanged. After that the run stops (failed, or needs_approval for
 on_fail=escalate); the reason is written to the run, the step and the task
 card (tasks.failure_reason). A task is never silently dropped.
 
+Review (spec §3, "有 reviewer 时走现有 approvals 表由复核 Agent 批"): every step of
+the built-in templates names a reviewer role, bound per run to an agent
+that is not the step's executor. A step whose mechanical acceptance passes
+does not advance on its own: the engine opens a workflow.step.review
+approval in the existing approvals table that names the bound reviewer
+agent (approvals.reviewer_agent_id), and the run waits in needs_approval
+with the step in awaiting_review. Only that agent, the tenant admin or the
+operator may decide it (POST /approvals/{id}/approve|deny); the executor
+and every other agent get 403. Granted -> the step passes and the next one
+is dispatched; denied -> the same G-11 path as a mechanical failure (the
+retry carries the reviewer's reason, an unchanged artifact is rejected).
+
 Secrets never pass through here: steps only name Hub agents; agents reach
 external services through the Hub's existing connectors and credentials.
 """
@@ -61,6 +73,8 @@ RUN_FINAL = {RUN_COMPLETED, RUN_FAILED, RUN_PAUSED}
 STEP_PENDING = "pending"
 STEP_NEEDS_APPROVAL = "needs_approval"
 STEP_DISPATCHED = "dispatched"
+# Mechanical acceptance passed; waiting for the designated reviewer.
+STEP_AWAITING_REVIEW = "awaiting_review"
 STEP_PASSED = "passed"
 STEP_FAILED = "failed"
 
@@ -72,7 +86,11 @@ MAX_ATTEMPTS = 2
 
 OP_DISPATCH = "workflow.step.dispatch"
 OP_ESCALATE = "workflow.step.escalate"
-WORKFLOW_OPERATIONS = (OP_DISPATCH, OP_ESCALATE)
+OP_REVIEW = "workflow.step.review"
+WORKFLOW_OPERATIONS = (OP_DISPATCH, OP_ESCALATE, OP_REVIEW)
+
+# Role name of the reviewer every built-in step names (spec §3).
+REVIEWER_ROLE = "reviewer"
 
 # Audit principal for writes the engine performs on its own (it has no
 # credential of its own; the run's creator is recorded on the run).
@@ -90,7 +108,8 @@ class WorkflowConflict(ValueError):
     """An idempotency key already used for a different workflow: HTTP 409."""
 
 
-def _step(order, name, role, input_from, prompt_template, checklist, paid=False):
+def _step(order, name, role, input_from, prompt_template, checklist, paid=False,
+          reviewer=REVIEWER_ROLE):
     return {
         "order": order,
         "name": name,
@@ -100,9 +119,9 @@ def _step(order, name, role, input_from, prompt_template, checklist, paid=False)
         "acceptance": {
             "artifact_required": True,
             "checklist": list(checklist),
-            # Not used by the v0.1 templates; see the PR notes (the
-            # existing approvals routes let only humans decide).
-            "reviewer": None,
+            # Role whose agent reviews the step after mechanical acceptance
+            # passed (a workflow.step.review approval); None = no review.
+            "reviewer": reviewer,
         },
         "retry_max": 1,
         "budget_guard": {
@@ -184,7 +203,24 @@ def get_workflow(workflow_id):
 
 
 def _roles(workflow):
-    return list(dict.fromkeys(s["role"] for s in workflow["steps"]))
+    """Every role a run must bind: executor roles first, then reviewer roles."""
+    roles = [s["role"] for s in workflow["steps"]]
+    roles += [_reviewer_role(s) for s in workflow["steps"] if _reviewer_role(s)]
+    return list(dict.fromkeys(roles))
+
+
+def _reviewer_role(step_def):
+    """The role that reviews this step after mechanical acceptance, or None."""
+    return (step_def.get("acceptance") or {}).get("reviewer") or None
+
+
+def _approval_step_ref(approval):
+    """(run_id, step_order) from an engine approval's target
+    "<run_id>:<order>", or (None, None)."""
+    run_id, _, order_text = (approval.get("target") or "").rpartition(":")
+    if not run_id or not order_text.isdigit():
+        return None, None
+    return run_id, int(order_text)
 
 
 def _max_attempts(step_def):
@@ -204,12 +240,15 @@ def _loads(value, default):
 # --- public views -----------------------------------------------------------
 
 
-def _public_step(step, step_def):
+def _public_step(step, step_def, bindings):
+    reviewer_role = _reviewer_role(step_def)
     return {
         "order": step["step_order"],
         "name": step["name"],
         "role": step["role"],
         "agent_id": step["agent_id"],
+        "reviewer_role": reviewer_role,
+        "reviewer_agent_id": bindings.get(reviewer_role) if reviewer_role else None,
         "status": step["status"],
         "attempt": step["attempt"],
         "max_attempts": _max_attempts(step_def),
@@ -224,6 +263,7 @@ def _public_step(step, step_def):
 
 
 def _public_run(run, steps, workflow):
+    bindings = _loads(run["bindings"], {})
     return {
         "run_id": run["run_id"],
         "workflow_id": run["workflow_id"],
@@ -238,12 +278,13 @@ def _public_run(run, steps, workflow):
         # Spec §2: the run's tasks share group_id = run id, so
         # GET /tasks?group_id=<run_id> lists them.
         "group_id": run["run_id"],
-        "agents": _loads(run["bindings"], {}),
+        "agents": bindings,
         "created_by": run["created_by"],
         "created_at": run["created_at"],
         "updated_at": run["updated_at"],
         "steps": [
-            _public_step(s, workflow["steps"][s["step_order"] - 1]) for s in steps
+            _public_step(s, workflow["steps"][s["step_order"] - 1], bindings)
+            for s in steps
         ],
         "budget": budget_service.get_budget_summary(run["tenant_id"]),
     }
@@ -277,6 +318,8 @@ def create_run(tenant_id, workflow_id, goal, agents, client_idempotency_key, cre
     with stored=False and dispatches nothing (spec §6 idempotency). Every
     role of the template must be bound to an Active agent of this tenant;
     extra roles are refused (no arbitrary combinations in the pilot).
+    A reviewer role must be bound to an agent other than the executor of
+    every step it reviews: an agent never reviews its own step.
     """
     workflow = get_workflow(workflow_id)
     if workflow is None:
@@ -308,6 +351,12 @@ def create_run(tenant_id, workflow_id, goal, agents, client_idempotency_key, cre
             raise ValueError(f"agent {agent_id} not found")
         if agent["status"] != "Active":
             raise ValueError(f"agent {agent_id} is {agent['status']}, not Active")
+    for s in workflow["steps"]:
+        reviewer_role = _reviewer_role(s)
+        if reviewer_role and agents[reviewer_role] == agents[s["role"]]:
+            raise ValueError(
+                f"role {reviewer_role} reviews role {s['role']} and must be a different agent"
+            )
     run_id = str(uuid.uuid4())
     now = db.now_iso()
     run_row = {
@@ -366,14 +415,19 @@ def on_approval_decided(approval):
     requested for the step's current attempt are acted on."""
     if not approval or approval.get("operation") not in WORKFLOW_OPERATIONS:
         return
-    run_id, _, order_text = (approval.get("target") or "").rpartition(":")
-    if not run_id or not order_text.isdigit():
+    run_id, order = _approval_step_ref(approval)
+    if run_id is None:
         return
     run = db.get_workflow_run(run_id)
     if run is None or run["tenant_id"] != approval["tenant_id"]:
         return
-    step = db.get_workflow_step(run_id, int(order_text))
+    step = db.get_workflow_step(run_id, order)
     if step is None or step["approval_id"] != approval["approval_id"]:
+        return
+    if approval["operation"] == OP_REVIEW:
+        # The decision is applied by advance() (_settle_review), so a
+        # reconcile after a lost hook applies it the same way.
+        advance(run_id)
         return
     note = f"：{approval['reason']}" if approval.get("reason") else ""
     if approval["operation"] == OP_DISPATCH:
@@ -420,6 +474,10 @@ def advance(run_id):
         if step["status"] in (STEP_PENDING, STEP_NEEDS_APPROVAL):
             _try_dispatch(run, workflow, steps, step, step_def)
             return
+        if step["status"] == STEP_AWAITING_REVIEW:
+            if not _settle_review(run, workflow, step, step_def):
+                return
+            continue
         if step["status"] != STEP_DISPATCHED:
             return
         task = db.get_task(step["current_task_id"]) if step["current_task_id"] else None
@@ -714,6 +772,10 @@ def _settle(run, workflow, step, step_def, task):
     expect = {"status": STEP_DISPATCHED, "current_task_id": task["task_id"]}
     if task["status"] == "completed":
         result, verified = _evaluate(step, step_def, task)
+        if result["passed"] and _reviewer_role(step_def):
+            # Mechanical acceptance is necessary, not sufficient: the
+            # designated reviewer agent decides before the run moves on.
+            return _request_review(run, step, step_def, task, result, verified)
         if result["passed"]:
             if not db.update_workflow_step(
                 run["run_id"], order, expect=expect,
@@ -726,11 +788,7 @@ def _settle(run, workflow, step, step_def, task):
                 "artifacts": [v["artifact_id"] for v in verified],
                 "principal": ENGINE_PRINCIPAL,
             })
-            if order == len(workflow["steps"]):
-                _set_run(run, RUN_COMPLETED, None)
-                return False
-            return _set_run(run, RUN_RUNNING, None,
-                            expect_index=run["current_step_index"], index=order)
+            return _advance_past(run, workflow, order)
         reason = "验收未通过：" + "；".join(result["problems"])
         # The task itself stays completed; the reason goes on its card.
         db.set_task_failure_reason(task["task_id"], reason)
@@ -747,8 +805,27 @@ def _settle(run, workflow, step, step_def, task):
         result = {"attempt": step["attempt"], "task_id": task["task_id"], "passed": False,
                   "problems": [reason], "checklist": [], "artifact_shas": []}
         retryable = False
+    return _reject(run, step, step_def, expect, task["task_id"], reason, result, retryable)
+
+
+def _advance_past(run, workflow, order):
+    """Step `order` passed: complete the run or move to the next step."""
+    if order == len(workflow["steps"]):
+        _set_run(run, RUN_COMPLETED, None)
+        return False
+    return _set_run(run, RUN_RUNNING, None,
+                    expect_index=run["current_step_index"], index=order)
+
+
+def _reject(run, step, step_def, expect, task_id, reason, result, retryable,
+            extra_changes=None):
+    """G-11 for a step attempt that did not pass (mechanical failure, failed
+    or cancelled task, or reviewer denial). Returns True when the run
+    changed and should be driven again."""
+    order = step["step_order"]
+    extra = dict(extra_changes or {})
     audit.record(run["tenant_id"], "workflow.step.rejected", run["run_id"], {
-        "run_id": run["run_id"], "step_order": order, "task_id": task["task_id"],
+        "run_id": run["run_id"], "step_order": order, "task_id": task_id,
         "attempt": step["attempt"], "reason": reason, "principal": ENGINE_PRINCIPAL,
     })
     if retryable and step["attempt"] < _max_attempts(step_def):
@@ -757,18 +834,23 @@ def _settle(run, workflow, step, step_def, task):
         if not db.update_workflow_step(
             run["run_id"], order, expect=expect,
             changes={"status": STEP_PENDING, "failure_reason": reason,
-                     "acceptance": json.dumps(result), "approval_id": None},
+                     "acceptance": json.dumps(result), "approval_id": None, **extra},
         ):
             return False
-        db.update_workflow_run(
-            run["run_id"], expect={"status": run["status"]},
-            changes={"status_reason": f"第 {order} 步「{step['name']}」第 {step['attempt']} 次未通过，已自动重试：{reason}"},
-        )
+        retry_reason = f"第 {order} 步「{step['name']}」第 {step['attempt']} 次未通过，已自动重试：{reason}"
+        if run["status"] != RUN_RUNNING:
+            # Parked for review: back to running, keeping the reason visible.
+            _set_run(run, RUN_RUNNING, retry_reason)
+        else:
+            db.update_workflow_run(
+                run["run_id"], expect={"status": run["status"]},
+                changes={"status_reason": retry_reason},
+            )
         return True
     if not db.update_workflow_step(
         run["run_id"], order, expect=expect,
         changes={"status": STEP_FAILED, "failure_reason": reason,
-                 "acceptance": json.dumps(result)},
+                 "acceptance": json.dumps(result), **extra},
     ):
         return False
     stopped = f"失败（已试 {step['attempt']} 次）：{reason}"
@@ -786,3 +868,152 @@ def _settle(run, workflow, step, step_def, task):
         return False
     _stop_run(run, step, RUN_FAILED, stopped)
     return False
+
+
+# --- review (spec §3: reviewer approves via the approvals table) ----------
+
+
+def _request_review(run, step, step_def, task, result, verified):
+    """Mechanical acceptance passed on a step with a reviewer: open a
+    workflow.step.review approval that names the bound reviewer agent, and
+    park the run until it is decided. The run never moves past the step
+    here (returns False)."""
+    order = step["step_order"]
+    tenant_id = run["tenant_id"]
+    reviewer_role = _reviewer_role(step_def)
+    # A run created before reviewers existed has no binding for the role:
+    # fail closed, the approval then names no agent and only a human
+    # authority (tenant admin / operator) can decide it.
+    reviewer_agent_id = _loads(run["bindings"], {}).get(reviewer_role) or None
+    who = f"复核 Agent {reviewer_agent_id}" if reviewer_agent_id else "未绑定复核 Agent，仅限人工"
+    links = "；".join(f"{v['link']} (sha256={v['sha256']})" for v in verified)
+    approval = approvals_service.request_approval(
+        tenant_id, OP_REVIEW, f"{run['run_id']}:{order}",
+        run["created_by"] or tenant_id,
+        reason=(f"工作流 {run['run_id']} 第 {order} 步「{step['name']}」第 {step['attempt']} 次"
+                f"交付已通过机械验收，等待复核（{who}）：{links}"),
+        reviewer_agent_id=reviewer_agent_id,
+    )
+    pending = dict(result, passed=None, mechanical_passed=True, review={
+        "status": "pending",
+        "approval_id": approval["approval_id"],
+        "reviewer_role": reviewer_role,
+        "reviewer_agent_id": reviewer_agent_id,
+    })
+    if not db.update_workflow_step(
+        run["run_id"], order,
+        expect={"status": STEP_DISPATCHED, "current_task_id": task["task_id"]},
+        changes={"status": STEP_AWAITING_REVIEW, "approval_id": approval["approval_id"],
+                 "acceptance": json.dumps(pending), "artifacts": json.dumps(verified),
+                 "failure_reason": None},
+    ):
+        # A concurrent driver settled this attempt first; this approval is
+        # never the step's approval_id, so nobody can act on it.
+        return False
+    audit.record(tenant_id, "approval.request", approval["approval_id"], {
+        "tenant_id": tenant_id,
+        "operation": OP_REVIEW,
+        "target": approval["target"],
+        "workflow_run_id": run["run_id"],
+        "step_order": order,
+        "task_id": task["task_id"],
+        "reviewer_agent_id": reviewer_agent_id,
+        "principal": ENGINE_PRINCIPAL,
+    })
+    _set_run(run, RUN_NEEDS_APPROVAL,
+             f"第 {order} 步「{step['name']}」机械验收通过，等待复核（{who}）")
+    return False
+
+
+def _settle_review(run, workflow, step, step_def):
+    """Apply the decision on the step's review approval, if any yet.
+    Returns True when the run changed and should be driven again."""
+    approval = None
+    if step["approval_id"]:
+        approval = db.get_approval(step["approval_id"], tenant_id=run["tenant_id"])
+    if (
+        approval is None
+        or approval["operation"] != OP_REVIEW
+        or approval["status"] not in ("granted", "denied")
+    ):
+        return False
+    order = step["step_order"]
+    expect = {"status": STEP_AWAITING_REVIEW, "approval_id": approval["approval_id"]}
+    note = (approval.get("reason") or "")[:500]
+    result = _loads(step["acceptance"], {})
+    result["review"] = dict(result.get("review") or {}, status=approval["status"],
+                            decided_by=approval["decided_by"], note=note)
+    if approval["status"] == "granted":
+        result["passed"] = True
+        if not db.update_workflow_step(
+            run["run_id"], order, expect=expect,
+            changes={"status": STEP_PASSED, "acceptance": json.dumps(result),
+                     "failure_reason": None},
+        ):
+            return False
+        audit.record(run["tenant_id"], "workflow.step.accepted", run["run_id"], {
+            "run_id": run["run_id"], "step_order": order,
+            "task_id": step["current_task_id"],
+            "artifacts": [a["artifact_id"] for a in _loads(step["artifacts"], [])],
+            "review_approval_id": approval["approval_id"],
+            "reviewed_by": approval["decided_by"],
+            "principal": ENGINE_PRINCIPAL,
+        })
+        return _advance_past(run, workflow, order)
+    reason = f"复核未通过（{approval['decided_by'] or '复核方'}）：{note or '未给出原因'}"
+    result["passed"] = False
+    result["problems"] = list(result.get("problems") or []) + [reason]
+    if step["current_task_id"]:
+        # The task itself stays completed; the reason goes on its card.
+        db.set_task_failure_reason(step["current_task_id"], reason)
+    # Same G-11 path as a mechanical failure. result keeps artifact_shas,
+    # so a retry that re-delivers the rejected bytes fails as unchanged.
+    # The rejected artifacts no longer count as the step's output.
+    return _reject(run, step, step_def, expect, step["current_task_id"], reason,
+                   result, True, extra_changes={"artifacts": "[]"})
+
+
+def is_designated_reviewer(approval, auth):
+    """The one bounded exception to "only a human authority decides an
+    approval" (spec §3): True only when `auth` is an agent key of the
+    approval's tenant, the approval is the pending workflow.step.review of a
+    step that is awaiting review right now, the approval names exactly this
+    agent as reviewer, the agent is the one bound to the step's reviewer
+    role, and it is not the step's executor. Anything else is False, and
+    the route answers 403 as before."""
+    if not approval or approval.get("operation") != OP_REVIEW:
+        return False
+    if approval.get("status") != "pending":
+        return False
+    agent_id = auth.get("agent_id")
+    if auth.get("auth_kind") != "agent" or not agent_id:
+        return False
+    if auth.get("tenant_id") != approval.get("tenant_id"):
+        return False
+    if approval.get("reviewer_agent_id") != agent_id:
+        return False
+    run_id, order = _approval_step_ref(approval)
+    if run_id is None:
+        return False
+    run = db.get_workflow_run(run_id)
+    if run is None or run["tenant_id"] != approval["tenant_id"] or run["status"] in RUN_FINAL:
+        return False
+    step = db.get_workflow_step(run_id, order)
+    if (
+        step is None
+        or step["status"] != STEP_AWAITING_REVIEW
+        or step["approval_id"] != approval["approval_id"]
+    ):
+        return False
+    # Never self-approval: the executor of the step cannot review it, even
+    # if it were somehow also named as the reviewer.
+    if step["agent_id"] == agent_id:
+        return False
+    task = db.get_task(step["current_task_id"]) if step["current_task_id"] else None
+    if task is not None and task.get("agent_id") == agent_id:
+        return False
+    workflow = get_workflow(run["workflow_id"])
+    if workflow is None or not 1 <= order <= len(workflow["steps"]):
+        return False
+    reviewer_role = _reviewer_role(workflow["steps"][order - 1])
+    return bool(reviewer_role) and _loads(run["bindings"], {}).get(reviewer_role) == agent_id

@@ -216,7 +216,11 @@ class _WorkflowsPageState extends ConsumerState<WorkflowsPage> {
                       ],
                     ),
                   ),
-                  Chip(label: Text(runStatusLabel(run.status))),
+                  Chip(
+                    label: Text(
+                      runStatusLabel(run.status, currentStepStatus: current?.status),
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -264,12 +268,22 @@ class _WorkflowsPageState extends ConsumerState<WorkflowsPage> {
             ' · ${step.agentId} · 第 ${step.attempt}/${step.maxAttempts} 次',
             style: theme.textTheme.titleSmall,
           ),
+          if (step.reviewerAgentId != null && step.reviewerAgentId!.isNotEmpty)
+            Text(
+              '复核: ${step.reviewerAgentId}',
+              style: theme.textTheme.bodySmall,
+            ),
           if (step.failureReason != null && step.failureReason!.isNotEmpty)
             Text(
               '原因: ${step.failureReason}',
               style: TextStyle(color: theme.colorScheme.error),
             ),
-          if (step.acceptancePassed != null)
+          if (step.reviewStatus == 'pending')
+            Text(
+              '验收: 机械验收通过, 等待复核',
+              style: theme.textTheme.bodySmall,
+            )
+          else if (step.acceptancePassed != null)
             Text(
               step.acceptancePassed! ? '验收: 通过' : '验收: 未通过',
               style: theme.textTheme.bodySmall,
@@ -335,7 +349,8 @@ String _usd(int cents) {
 }
 
 /// run 状态的中文标签; 未知值原样显示, 不编造含义。
-String runStatusLabel(String status) {
+/// run 停在 needs_approval 且当前步在等复核时显示「等待复核」。
+String runStatusLabel(String status, {String? currentStepStatus}) {
   switch (status) {
     case 'running':
       return '进行中';
@@ -346,7 +361,7 @@ String runStatusLabel(String status) {
     case 'paused':
       return '已转人工';
     case 'needs_approval':
-      return '等待审批';
+      return currentStepStatus == 'awaiting_review' ? '等待复核' : '等待审批';
     default:
       return status;
   }
@@ -361,6 +376,8 @@ String stepStatusLabel(String status) {
       return '等待审批';
     case 'dispatched':
       return '执行中';
+    case 'awaiting_review':
+      return '等待复核';
     case 'passed':
       return '已通过';
     case 'failed':
@@ -400,6 +417,7 @@ const Map<String, String> _roleLabels = <String, String>{
   'storyboard': '分镜',
   'video': '视频',
   'voice': '配音',
+  'reviewer': '复核',
 };
 
 class _StartRunDialog extends StatefulWidget {
@@ -487,7 +505,9 @@ class _StartRunDialogState extends State<_StartRunDialog> {
                       key: ValueKey<String>('${template.workflowId}:$role'),
                       initialValue: _agents[role],
                       decoration: InputDecoration(
-                        labelText: '${_roleLabels[role] ?? role} 由谁执行',
+                        labelText: template.rolesReviewedBy(role).isEmpty
+                            ? '${_roleLabels[role] ?? role} 由谁执行'
+                            : '${_roleLabels[role] ?? role} 由谁负责',
                       ),
                       items: <DropdownMenuItem<String>>[
                         for (final Agent a in widget.agents)
@@ -499,8 +519,14 @@ class _StartRunDialogState extends State<_StartRunDialog> {
                       onChanged: (String? value) {
                         if (value != null) setState(() => _agents[role] = value);
                       },
-                      validator: (String? value) =>
-                          (value == null || value.isEmpty) ? '请选择 Agent' : null,
+                      validator: (String? value) {
+                        if (value == null || value.isEmpty) return '请选择 Agent';
+                        // 与 Hub 校验一致: 复核 Agent 不能复核自己执行的步骤。
+                        final bool reviewsOwnStep = template
+                            .rolesReviewedBy(role)
+                            .any((String executor) => _agents[executor] == value);
+                        return reviewsOwnStep ? '复核 Agent 不能是被复核步骤的执行 Agent' : null;
+                      },
                     ),
                   ),
               ],

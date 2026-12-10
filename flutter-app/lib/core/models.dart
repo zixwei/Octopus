@@ -441,17 +441,22 @@ class WorkflowStepDef {
     required this.order,
     this.name = '',
     this.role = '',
+    this.reviewer = '',
   });
 
   final int order;
   final String name;
   final String role;
 
+  /// 机械验收通过后复核本步的角色 (acceptance.reviewer); 空串 = 无复核。
+  final String reviewer;
+
   factory WorkflowStepDef.fromJson(Map<String, dynamic> json) {
     return WorkflowStepDef(
       order: readInt(json, 'order') ?? 0,
       name: readString(json, 'name') ?? '',
       role: readString(json, 'role') ?? '',
+      reviewer: readString(asJsonMap(json['acceptance']), 'reviewer') ?? '',
     );
   }
 }
@@ -470,13 +475,27 @@ class WorkflowTemplate {
   final int version;
   final List<WorkflowStepDef> steps;
 
-  /// 模板里出现的角色, 按首次出现的顺序去重; 新建运行时每个角色绑一个 Agent。
+  /// 模板里出现的角色 (先执行角色, 再复核角色), 按首次出现的顺序去重;
+  /// 新建运行时每个角色绑一个 Agent (与 Hub 的校验一致, 缺一个 Hub 返回 400)。
   List<String> get roles {
     final List<String> out = <String>[];
     for (final WorkflowStepDef step in steps) {
       if (!out.contains(step.role)) out.add(step.role);
     }
+    for (final WorkflowStepDef step in steps) {
+      if (step.reviewer.isNotEmpty && !out.contains(step.reviewer)) {
+        out.add(step.reviewer);
+      }
+    }
     return out;
+  }
+
+  /// 由 [reviewerRole] 复核的执行角色; 复核 Agent 不能与其中任一执行 Agent 相同。
+  List<String> rolesReviewedBy(String reviewerRole) {
+    return <String>[
+      for (final WorkflowStepDef step in steps)
+        if (step.reviewer == reviewerRole) step.role,
+    ];
   }
 
   factory WorkflowTemplate.fromJson(Map<String, dynamic> json) {
@@ -545,7 +564,7 @@ class WorkflowChecklistResult {
 }
 
 /// run 里一步的状态 (run.steps 元素; status 为 pending / needs_approval /
-/// dispatched / passed / failed)。
+/// dispatched / awaiting_review / passed / failed)。
 class WorkflowStepRun {
   const WorkflowStepRun({
     required this.order,
@@ -563,6 +582,9 @@ class WorkflowStepRun {
     this.checklist = const <WorkflowChecklistResult>[],
     this.problems = const <String>[],
     this.acceptancePassed,
+    this.reviewerRole,
+    this.reviewerAgentId,
+    this.reviewStatus,
   });
 
   final int order;
@@ -580,8 +602,15 @@ class WorkflowStepRun {
   final List<WorkflowChecklistResult> checklist;
   final List<String> problems;
 
-  /// 最近一次验收是否通过; 还没验收过为 null。
+  /// 最近一次验收是否通过; 还没验收过或正在等待复核为 null。
   final bool? acceptancePassed;
+
+  /// 复核本步的角色与绑定的复核 Agent (无复核为 null)。
+  final String? reviewerRole;
+  final String? reviewerAgentId;
+
+  /// 最近一次复核状态: pending / granted / denied; 未进入复核为 null。
+  final String? reviewStatus;
 
   factory WorkflowStepRun.fromJson(Map<String, dynamic> json) {
     final Map<String, dynamic> acceptance = asJsonMap(json['acceptance']);
@@ -605,6 +634,9 @@ class WorkflowStepRun {
           .toList(),
       problems: _parseStringList(acceptance['problems']),
       acceptancePassed: readBool(acceptance, 'passed'),
+      reviewerRole: readString(json, 'reviewer_role'),
+      reviewerAgentId: readString(json, 'reviewer_agent_id'),
+      reviewStatus: readString(asJsonMap(acceptance['review']), 'status'),
     );
   }
 }

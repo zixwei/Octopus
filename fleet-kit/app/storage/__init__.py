@@ -49,7 +49,8 @@ CREATE TABLE IF NOT EXISTS approvals (
     reason TEXT NOT NULL DEFAULT '',
     used INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
-    decided_at TEXT
+    decided_at TEXT,
+    reviewer_agent_id TEXT
 );
 CREATE TABLE IF NOT EXISTS tasks (
     task_id TEXT PRIMARY KEY,
@@ -415,6 +416,14 @@ def init_db() -> None:
         for col in MESSAGE_TRACE_COLUMNS:
             if col not in msg_cols:
                 conn.execute(f"ALTER TABLE messages ADD COLUMN {col} TEXT")
+        # Workflow review (spec §3): a workflow.step.review approval names
+        # the one reviewer agent that may decide it. NULL = none (every
+        # other approval, and rows from before the migration).
+        approval_cols = {
+            r[1] for r in conn.execute("PRAGMA table_info(approvals)").fetchall()
+        }
+        if "reviewer_agent_id" not in approval_cols:
+            conn.execute("ALTER TABLE approvals ADD COLUMN reviewer_agent_id TEXT")
         conn.commit()
 
 
@@ -1026,11 +1035,13 @@ def set_connector_status(connector_id, status, tenant_id=None):
         return cur.rowcount > 0
 
 
-def insert_approval(approval_id, tenant_id, operation, target, requested_by, reason, status, created_at):
+def insert_approval(approval_id, tenant_id, operation, target, requested_by, reason, status, created_at,
+                    reviewer_agent_id=None):
     with connect() as conn:
         conn.execute(
-            "INSERT INTO approvals (approval_id, tenant_id, operation, target, requested_by, reason, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (approval_id, tenant_id, operation, target, requested_by, reason, status, created_at),
+            "INSERT INTO approvals (approval_id, tenant_id, operation, target, requested_by, reason, status, created_at, reviewer_agent_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (approval_id, tenant_id, operation, target, requested_by, reason, status, created_at,
+             reviewer_agent_id),
         )
         # #yrqyzz: approval.requested, same transaction (legacy issue 2).
         # task_id per legacy issue 7: `target` when it resolves to a real
