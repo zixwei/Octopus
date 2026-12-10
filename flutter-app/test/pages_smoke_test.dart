@@ -209,6 +209,48 @@ class _FakeApiClient extends ApiClient {
   }
 }
 
+/// 第 1 步机械验收已通过、停在等待复核的 run (spec §3 reviewer)。
+class _ReviewFakeApiClient extends _FakeApiClient {
+  @override
+  Future<List<WorkflowRun>> listWorkflowRuns() async {
+    return <WorkflowRun>[
+      const WorkflowRun(
+        runId: 'run-2',
+        workflowId: 'pilot-research-produce',
+        workflowName: '2 步试点',
+        goal: '研究猫',
+        status: 'needs_approval',
+        statusReason: '第 1 步「研究」机械验收通过，等待复核（复核 Agent rev）',
+        currentStepIndex: 0,
+        steps: <WorkflowStepRun>[
+          WorkflowStepRun(
+            order: 1,
+            name: '研究',
+            role: 'researcher',
+            agentId: 'console',
+            status: 'awaiting_review',
+            attempt: 1,
+            maxAttempts: 2,
+            reviewerRole: 'reviewer',
+            reviewerAgentId: 'rev',
+            reviewStatus: 'pending',
+          ),
+          WorkflowStepRun(
+            order: 2,
+            name: '产出',
+            role: 'producer',
+            agentId: 'console',
+            status: 'pending',
+            maxAttempts: 2,
+            reviewerRole: 'reviewer',
+            reviewerAgentId: 'rev',
+          ),
+        ],
+      ),
+    ];
+  }
+}
+
 class _FakeAuthStore extends AuthStore {
   @override
   Future<String?> readTenantId() async => 'tenant-1';
@@ -327,5 +369,61 @@ void main() {
     expect(find.text('2. 分镜 · 失败 · console · 第 2/2 次'), findsOneWidget);
     expect(find.text('原因: 验收未通过'), findsOneWidget);
     expect(find.text('产物 /tasks/task-1/artifacts/art-1 · sha256 0123456789ab…'), findsOneWidget);
+  });
+
+  testWidgets('WorkflowsPage shows a step waiting for review',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(_wrap(const WorkflowsPage(), _ReviewFakeApiClient()));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('等待复核'), findsOneWidget); // run 状态徽章
+    expect(find.text('当前步: 第 1/2 步「研究」 · 等待复核'), findsOneWidget);
+    expect(find.text('卡点: 第 1 步「研究」机械验收通过，等待复核（复核 Agent rev）'), findsOneWidget);
+    await tester.tap(find.text('2 步试点'));
+    await tester.pump();
+    expect(find.text('1. 研究 · 等待复核 · console · 第 1/2 次'), findsOneWidget);
+    expect(find.text('复核: rev'), findsNWidgets(2));
+    expect(find.text('验收: 机械验收通过, 等待复核'), findsOneWidget);
+  });
+
+  test('WorkflowTemplate roles include the reviewer role', () {
+    final WorkflowTemplate template = WorkflowTemplate.fromJson(<String, dynamic>{
+      'id': 'pilot-research-produce',
+      'name': '2 步试点',
+      'version': 1,
+      'steps': <dynamic>[
+        <String, dynamic>{
+          'order': 1,
+          'name': '研究',
+          'role': 'researcher',
+          'acceptance': <String, dynamic>{'reviewer': 'reviewer'},
+        },
+        <String, dynamic>{
+          'order': 2,
+          'name': '产出',
+          'role': 'producer',
+          'acceptance': <String, dynamic>{'reviewer': 'reviewer'},
+        },
+      ],
+    });
+    expect(template.roles, <String>['researcher', 'producer', 'reviewer']);
+    expect(template.rolesReviewedBy('reviewer'), <String>['researcher', 'producer']);
+    final WorkflowStepRun step = WorkflowStepRun.fromJson(<String, dynamic>{
+      'order': 1,
+      'status': 'awaiting_review',
+      'reviewer_role': 'reviewer',
+      'reviewer_agent_id': 'rev',
+      'acceptance': <String, dynamic>{
+        'passed': null,
+        'mechanical_passed': true,
+        'review': <String, dynamic>{'status': 'pending'},
+      },
+    });
+    expect(step.reviewerAgentId, 'rev');
+    expect(step.reviewStatus, 'pending');
+    expect(step.acceptancePassed, isNull);
+    expect(stepStatusLabel('awaiting_review'), '等待复核');
+    expect(runStatusLabel('needs_approval'), '等待审批');
+    expect(runStatusLabel('needs_approval', currentStepStatus: 'awaiting_review'), '等待复核');
   });
 }

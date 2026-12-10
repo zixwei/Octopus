@@ -1741,10 +1741,16 @@ def _decide_approval_route(approval_id: str, body: ApprovalDecisionBody,
         raise HTTPException(status_code=404, detail="not_found")
     # Only a human authority decides: operator or the owning tenant's key.
     # Agent keys can request but never approve their own request.
+    # One bounded exception (workflow-spec §3): the reviewer agent the
+    # workflow engine named on a pending workflow.step.review approval may
+    # decide that approval. The step's executor, any other agent, and every
+    # other approval stay 403.
     if auth.get("auth_kind") == "operator":
         decided_by = "operator"
     elif auth.get("auth_kind") == "agent":
-        raise HTTPException(status_code=403, detail="tenant admin credential required")
+        if not workflow_service.is_designated_reviewer(row, auth):
+            raise HTTPException(status_code=403, detail="tenant admin credential required")
+        decided_by = auth["agent_id"]
     elif auth["tenant_id"] != row["tenant_id"]:
         raise HTTPException(status_code=404, detail="not_found")
     else:
@@ -1755,19 +1761,26 @@ def _decide_approval_route(approval_id: str, body: ApprovalDecisionBody,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    detail = {
+        "tenant_id": row["tenant_id"],
+        "operation": row["operation"],
+        "target": row["target"],
+        "principal": audit.principal(auth),
+    }
+    if row["operation"] == workflow_service.OP_REVIEW:
+        # Who decided the review, and whom the engine had designated.
+        detail["decided_by"] = decided_by
+        detail["reviewer_agent_id"] = row.get("reviewer_agent_id")
+        detail["reason"] = body.reason
     audit.record(
         row["tenant_id"],
         "approval.grant" if granted else "approval.deny",
         approval_id,
-        {
-            "tenant_id": row["tenant_id"],
-            "operation": row["operation"],
-            "target": row["target"],
-            "principal": audit.principal(auth),
-        },
+        detail,
     )
     # Workflow v0.1: a decision on an approval the workflow engine
-    # requested (paid / over-budget step) resumes or stops its run.
+    # requested (paid / over-budget step, or a step review) resumes or
+    # stops its run.
     _advance_workflow_approval(updated)
     return updated
 
