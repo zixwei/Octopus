@@ -399,6 +399,18 @@ class _NewTaskFormResult {
   final String body;
 }
 
+/// 下拉框选项: agent_id 安全转字符串, 空的跳过, 重复 id 以第一个为准, name 取不到时用 id。
+List<MapEntry<String, String>> _agentOptions(List<Map<String, dynamic>> agents) {
+  final Map<String, String> out = <String, String>{};
+  for (final Map<String, dynamic> agent in agents) {
+    final String? id = agent['agent_id']?.toString();
+    if (id == null || id.isEmpty || out.containsKey(id)) continue;
+    final String? name = agent['name']?.toString();
+    out[id] = (name == null || name.isEmpty) ? id : name;
+  }
+  return out.entries.toList();
+}
+
 class _NewTaskDialog extends StatefulWidget {
   const _NewTaskDialog({required this.agents, this.defaultAgentId});
 
@@ -419,12 +431,13 @@ class _NewTaskDialogState extends State<_NewTaskDialog> {
   @override
   void initState() {
     super.initState();
-    final bool slotActive = widget.agents
-        .any((Map<String, dynamic> a) => a['agent_id'] == widget.defaultAgentId);
+    final List<MapEntry<String, String>> options = _agentOptions(widget.agents);
+    final bool slotActive =
+        options.any((MapEntry<String, String> o) => o.key == widget.defaultAgentId);
     if (slotActive) {
       _selectedAgentId = widget.defaultAgentId;
-    } else if (widget.agents.isNotEmpty) {
-      _selectedAgentId = widget.agents.first['agent_id'] as String?;
+    } else if (options.isNotEmpty) {
+      _selectedAgentId = options.first.key;
     }
   }
 
@@ -451,11 +464,10 @@ class _NewTaskDialogState extends State<_NewTaskDialog> {
                 DropdownButtonFormField<String>(
                   initialValue: _selectedAgentId,
                   decoration: const InputDecoration(labelText: '指派给'),
-                  items: widget.agents.map((agent) {
-                    final id = agent['agent_id'] as String;
-                    final name = (agent['name'] as String?) ?? id;
-                    return DropdownMenuItem(value: id, child: Text(name));
-                  }).toList(),
+                  items: <DropdownMenuItem<String>>[
+                    for (final MapEntry<String, String> o in _agentOptions(widget.agents))
+                      DropdownMenuItem<String>(value: o.key, child: Text(o.value)),
+                  ],
                   onChanged: (value) =>
                       setState(() => _selectedAgentId = value),
                   validator: (value) =>

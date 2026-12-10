@@ -89,13 +89,13 @@ BEGIN
     BEGIN
         BLOCK "040904e4"
         BEGIN
-            VALUE "CompanyName", "com.example" "\0"
-            VALUE "FileDescription", "agent_fleet" "\0"
+            VALUE "CompanyName", "Agent Fleet" "\0"
+            VALUE "FileDescription", "Agent Fleet" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
             VALUE "InternalName", "agent_fleet" "\0"
-            VALUE "LegalCopyright", "Copyright (C) 2026 com.example. All rights reserved." "\0"
+            VALUE "LegalCopyright", "Copyright (C) 2026 Agent Fleet. All rights reserved." "\0"
             VALUE "OriginalFilename", "agent_fleet.exe" "\0"
-            VALUE "ProductName", "agent_fleet" "\0"
+            VALUE "ProductName", "Agent Fleet" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END
