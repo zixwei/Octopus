@@ -189,4 +189,106 @@ void main() {
       expect(stream.lastSeq, 99);
     });
   });
+
+  // PR #51 P2-3 / P2-4 / P2-5
+  group('EventStream PR #51 修复', () {
+    test('P2-3: EventStreamHttpException.isRetryable 只放行 5xx/408/429', () {
+      for (final int s in <int>[500, 502, 503, 504, 408, 429]) {
+        expect(EventStreamHttpException(s).isRetryable, isTrue, reason: '$s');
+      }
+      for (final int s in <int>[400, 401, 403, 404, 422]) {
+        expect(EventStreamHttpException(s).isRetryable, isFalse, reason: '$s');
+      }
+    });
+
+    test('P2-3: 503 退避重连, 恢复后 connected', () async {
+      int calls = 0;
+      Future<Stream<List<int>>> opener(
+          Uri uri, Map<String, String> headers) async {
+        calls++;
+        if (calls <= 2) throw EventStreamHttpException(503);
+        return StreamController<List<int>>().stream;
+      }
+
+      final EventStream stream = EventStream(
+        authStore: _FakeAuthStore(),
+        streamOpener: opener,
+        reconnectBase: const Duration(milliseconds: 10),
+        reconnectMax: const Duration(milliseconds: 20),
+      );
+      final List<EventStreamStatus> statuses = <EventStreamStatus>[];
+      stream.status.listen(statuses.add);
+      stream.connect();
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      await stream.dispose();
+      expect(calls, greaterThanOrEqualTo(3));
+      expect(statuses, contains(EventStreamStatus.connected));
+    });
+
+    test('P2-4: connect(since: 0) 首连即带 since=0', () async {
+      final List<Uri> opened = <Uri>[];
+      Future<Stream<List<int>>> opener(
+          Uri uri, Map<String, String> headers) async {
+        opened.add(uri);
+        return StreamController<List<int>>().stream;
+      }
+
+      final EventStream stream = EventStream(
+        authStore: _FakeAuthStore(),
+        streamOpener: opener,
+      );
+      stream.connect(tasks: <String>['t1'], since: 0);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await stream.dispose();
+      expect(opened.first.queryParameters['since'], '0');
+      expect(opened.first.queryParameters['tasks'], 't1');
+    });
+
+    test('P2-5: 静默超 idleTimeout 判断开并重连', () async {
+      int calls = 0;
+      Future<Stream<List<int>>> opener(
+          Uri uri, Map<String, String> headers) async {
+        calls++;
+        return StreamController<List<int>>().stream; // 永不发数据、永不关闭
+      }
+
+      final EventStream stream = EventStream(
+        authStore: _FakeAuthStore(),
+        streamOpener: opener,
+        reconnectBase: const Duration(milliseconds: 10),
+        reconnectMax: const Duration(milliseconds: 20),
+        idleTimeout: const Duration(milliseconds: 50),
+      );
+      final List<EventStreamStatus> statuses = <EventStreamStatus>[];
+      stream.status.listen(statuses.add);
+      stream.connect();
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      await stream.dispose();
+      expect(calls, greaterThanOrEqualTo(2));
+      expect(statuses, contains(EventStreamStatus.disconnected));
+    });
+
+    test('P2-5: 心跳持续到达时不触发看门狗', () async {
+      int calls = 0;
+      Future<Stream<List<int>>> opener(
+          Uri uri, Map<String, String> headers) async {
+        calls++;
+        return Stream<List<int>>.periodic(
+          const Duration(milliseconds: 20),
+          (_) => utf8.encode(': ping\n\n'),
+        );
+      }
+
+      final EventStream stream = EventStream(
+        authStore: _FakeAuthStore(),
+        streamOpener: opener,
+        idleTimeout: const Duration(milliseconds: 80),
+      );
+      stream.connect();
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(stream.currentStatus, EventStreamStatus.connected);
+      await stream.dispose();
+      expect(calls, 1);
+    });
+  });
 }

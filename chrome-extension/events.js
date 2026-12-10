@@ -68,7 +68,13 @@ class SseParser {
   }
 }
 
-// 一条常驻 SSE 连接: 自动重连 (since 断线续传), 4xx 视为致命错误停连。
+// PR #51 P2-3: 只有客户端错误 (4xx, 408/429 除外) 是终态;
+// 5xx 与 408/429 是服务端/临时错误, 带退避重试。
+function isRetryableStatus(status) {
+  return status >= 500 || status === 408 || status === 429;
+}
+
+// 一条常驻 SSE 连接: 自动重连 (since 断线续传), 4xx 视为致命错误停连 (5xx/408/429 退避重试)。
 // onEvent(event): 收到事件 (含 resync); onStatus(status, error?): 连接状态变化,
 // status 为 connecting | connected | disconnected | error。
 // 页面用法: connect() 后在 onEvent 里按事件类型刷新页面, 在 onStatus 里
@@ -83,6 +89,9 @@ class EventStream {
     fetchFn = fetch,
     reconnectBaseMs = 1000,
     reconnectMaxMs = 30000,
+    // PR #51 P2-5: 读看门狗。Hub 空闲每 25s 发 `: ping`, 超过该时长
+    // 一个字节都没收到 (网络/代理静默停发但不关连接) 就判定断开并重连。
+    idleTimeoutMs = 60000,
   } = {}) {
     this.baseUrl = (baseUrl || '').trim().replace(/\/+$/, '');
     this.apiKey = apiKey || '';
@@ -92,6 +101,8 @@ class EventStream {
     this.fetchFn = fetchFn;
     this.reconnectBaseMs = reconnectBaseMs;
     this.reconnectMaxMs = reconnectMaxMs;
+    this.idleTimeoutMs = idleTimeoutMs;
+    this.lastDataAt = null;
     this.lastSeq = null;
     this.lastError = null;
     this.status = 'disconnected';
@@ -102,8 +113,12 @@ class EventStream {
     this._backoffResolve = null;
   }
 
-  connect(tasks) {
+  // since: 初始续传游标 (PR #51 P2-4)。先取 REST 快照、后建流的页面传 0,
+  // 让 Hub 从头回放本过滤范围内的事件 (超 500 条发 resync), 快照与订阅
+  // 生效之间的变化不会丢。只配合 tasks 过滤使用。
+  connect(tasks, { since } = {}) {
     if (tasks !== undefined) this.tasks = tasks;
+    if (typeof since === 'number') this.lastSeq = since;
     this.lastError = null;
     this._generation++;
     this._runLoop(this._generation);
@@ -157,6 +172,23 @@ class EventStream {
       }
       const abort = new AbortController();
       this._abort = abort;
+      // 看门狗: 建连等待响应头、以及之后每个读到的 chunk (含心跳注释) 都重置;
+      // 到期即 abort 本次连接, 走下面的断开 + 退避重连。
+      let stalled = false;
+      let watchdog = null;
+      const armWatchdog = () => {
+        if (watchdog) clearTimeout(watchdog);
+        if (!(this.idleTimeoutMs > 0)) return;
+        watchdog = setTimeout(() => {
+          stalled = true;
+          abort.abort();
+        }, this.idleTimeoutMs);
+      };
+      const clearWatchdog = () => {
+        if (watchdog) clearTimeout(watchdog);
+        watchdog = null;
+      };
+      armWatchdog();
       let res;
       try {
         res = await this.fetchFn(this._buildUrl(), {
@@ -168,10 +200,11 @@ class EventStream {
           signal: abort.signal,
         });
       } catch (err) {
+        clearWatchdog();
         if (this._disposed || generation !== this._generation) return;
-        // 网络中断 / 主动 abort 外的中断: 退避后重连。
-        if (err && err.name === 'AbortError') return;
-        this._setStatus('disconnected', err && err.message ? err.message : String(err));
+        // 网络中断 / 主动 abort 外的中断: 退避后重连。看门狗触发的 abort 也重连。
+        if (err && err.name === 'AbortError' && !stalled) return;
+        this._setStatus('disconnected', stalled ? 'SSE 心跳超时' : (err && err.message ? err.message : String(err)));
         await this._sleep(backoffMs, generation);
         backoffMs = Math.min(backoffMs * 2, this.reconnectMaxMs);
         if (!this._disposed && generation === this._generation) {
@@ -179,11 +212,32 @@ class EventStream {
         }
         continue;
       }
-      if (this._disposed || generation !== this._generation) return;
+      if (this._disposed || generation !== this._generation) {
+        clearWatchdog();
+        return;
+      }
       if (!res.ok) {
-        // 400/401/403: 密钥不对或任务过滤非法, 重连也没用, 停连;
-        // 页面靠轮询回退继续工作, 不在这里死循环刷 Hub。
+        clearWatchdog();
         const msg = `Hub 拒绝 SSE 连接 (${res.status})`;
+        if (isRetryableStatus(res.status)) {
+          // PR #51 P2-3: 5xx / 408 / 429 是服务端或临时错误, 按退避重连,
+          // 不当终态; 页面照常在断开超阈值后启用轮询回退。
+          try {
+            if (res.body && typeof res.body.cancel === 'function') await res.body.cancel();
+          } catch (e) {
+            // 丢弃响应体失败不影响重连。
+          }
+          if (this._disposed || generation !== this._generation) return;
+          this._setStatus('disconnected', msg);
+          await this._sleep(backoffMs, generation);
+          backoffMs = Math.min(backoffMs * 2, this.reconnectMaxMs);
+          if (!this._disposed && generation === this._generation) {
+            this._setStatus('connecting');
+          }
+          continue;
+        }
+        // 其余 4xx (400/401/403/404...): 密钥不对或任务过滤非法, 重连也没用, 停连;
+        // 页面靠轮询回退继续工作, 不在这里死循环刷 Hub。
         this._setStatus('error', msg);
         return;
       }
@@ -192,11 +246,19 @@ class EventStream {
       this._setStatus('connected');
       const parser = new SseParser();
       const decoder = new TextDecoder('utf-8');
+      // reader 必须在 try 外声明: try 块里的 const 在 finally 中不可见,
+      // 直接写在 finally 里会 ReferenceError, 还会被下面的 catch 吞掉。
+      let reader = null;
       try {
-        const reader = res.body.getReader();
+        reader = res.body.getReader();
+        armWatchdog();
+        this.lastDataAt = Date.now();
         for (;;) {
           const { done, value } = await reader.read();
           if (done) break;
+          // 任何字节 (事件或 `: ping` 心跳) 都说明连接活着。
+          this.lastDataAt = Date.now();
+          armWatchdog();
           const text = decoder.decode(value, { stream: true });
           for (const event of parser.feed(text)) {
             this._handleEvent(event);
@@ -208,8 +270,20 @@ class EventStream {
         decoder.decode();
       } catch (err) {
         if (this._disposed || generation !== this._generation) return;
-        if (err && err.name === 'AbortError') return;
-        this._setStatus('disconnected', err && err.message ? err.message : String(err));
+        if (err && err.name === 'AbortError' && !stalled) return;
+        this._setStatus('disconnected', stalled ? 'SSE 心跳超时' : (err && err.message ? err.message : String(err)));
+      } finally {
+        clearWatchdog();
+        // 读循环退出后必须取消 reader, 否则底层的流 (如测试里用
+        // setInterval 发心跳的假流, 或真实网络流) 会一直占着事件循环,
+        // node --test 永远退不出去。abort 本身不保证替身流会停。
+        if (reader) {
+          try {
+            await reader.cancel();
+          } catch (e) {
+            // 流已结束或已取消时 cancel 会抛, 不影响退出与重连。
+          }
+        }
       }
       if (this._disposed || generation !== this._generation) return;
       // 流正常结束 (服务端断开慢消费者、网络中断): 退避后重连,
@@ -251,4 +325,4 @@ class EventStream {
   }
 }
 
-export { SseParser, EventStream };
+export { SseParser, EventStream, isRetryableStatus };

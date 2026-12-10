@@ -90,7 +90,9 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
           event.type == 'resync') {
         _scheduleRefresh();
       }
-      if (event.type.startsWith('approval.') && _pendingApproval != null) {
+      // PR #51 P2-2: resync 时中间的 approval.* 可能整段丢失, 待执行审批也要重拉。
+      if ((event.type.startsWith('approval.') || event.type == 'resync') &&
+          _pendingApproval != null) {
         _refreshPendingApproval();
       }
     });
@@ -99,8 +101,9 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
       if (status == EventStreamStatus.connected) {
         _stopFallbackPolling();
       } else if (status == EventStreamStatus.disconnected) {
-        _fallbackTimer?.cancel();
-        _fallbackTimer = Timer(AppConfig.eventStreamFallbackAfter, () {
+        // PR #51 P2-6: 截止时间从首次断开算起, 直到流重连; 反复断开不重启定时器。
+        _fallbackTimer ??= Timer(AppConfig.eventStreamFallbackAfter, () {
+          _fallbackTimer = null;
           if (!mounted) return;
           if (_eventStream?.currentStatus == EventStreamStatus.connected) {
             return;
@@ -129,6 +132,7 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
 
   void _stopFallbackPolling() {
     _fallbackTimer?.cancel();
+    _fallbackTimer = null;
     _pollTimer?.cancel();
     _pollTimer = null;
     if (mounted && _fallbackPolling) setState(() => _fallbackPolling = false);

@@ -78,8 +78,9 @@ class _TasksPageState extends ConsumerState<TasksPage> {
       if (status == EventStreamStatus.connected) {
         _stopFallbackPolling();
       } else if (status == EventStreamStatus.disconnected) {
-        _fallbackTimer?.cancel();
-        _fallbackTimer = Timer(AppConfig.eventStreamFallbackAfter, () {
+        // PR #51 P2-6: 截止时间从首次断开算起, 直到流重连; 反复断开不重启定时器。
+        _fallbackTimer ??= Timer(AppConfig.eventStreamFallbackAfter, () {
+          _fallbackTimer = null;
           if (!mounted) return;
           if (_eventStream?.currentStatus == EventStreamStatus.connected) {
             return;
@@ -109,6 +110,7 @@ class _TasksPageState extends ConsumerState<TasksPage> {
 
   void _stopFallbackPolling() {
     _fallbackTimer?.cancel();
+    _fallbackTimer = null;
     _pollTimer?.cancel();
     _pollTimer = null;
     if (mounted && _fallbackPolling) setState(() => _fallbackPolling = false);

@@ -1735,6 +1735,11 @@ function handleHubEvent(event) {
   }
   if (resync || type.startsWith('connector.')) scheduleRefresh('connectors');
   if (resync || type.startsWith('budget.') || type.startsWith('task.')) scheduleRefresh('budgets');
+  // PR #51 P2-2: resync (回放溢出/超出保留窗口) 时中间的 approval.* 可能整段丢失,
+  // 待执行的限额审批卡片也要重拉状态, 否则一直显示旧的 pending。
+  if ((resync || type.startsWith('approval.')) && pendingBudgetLimit.approvalId) {
+    handleRefreshBudgetApprovalStatus();
+  }
 }
 
 function handleStreamStatus(status) {
@@ -1756,8 +1761,9 @@ function handleStreamStatus(status) {
     return;
   }
   // disconnected / error: 30s 内恢复就不打扰用户; 超时仍未恢复才启用轮询回退。
-  if (fallbackDue) return;
-  if (fallbackTimer) clearTimeout(fallbackTimer);
+  // PR #51 P2-6: 截止时间从首次断开算起, 直到流重连 (connected 分支清掉);
+  // 反复 disconnected/connecting 不重启定时器, 回退不会被退避拖到 ~60s。
+  if (fallbackDue || fallbackTimer) return;
   fallbackTimer = setTimeout(() => {
     fallbackTimer = null;
     if (!streamLive) {

@@ -1051,11 +1051,41 @@ def subscription_status_for_agent(tenant_id, agent_id):
     return "missing"  # superseded / released: no binding in force
 
 
+def _insert_tenant_level_hub_event(conn, *, tenant_id, task_id, event_type, payload):
+    """Outbox row for a tenant-level (non-task) change, on the caller's
+    open transaction (same pattern as approval.requested in
+    insert_approval: sender/recipient "console", task_id is the
+    resource's own id since hub_events.task_id is NOT NULL). Clients
+    filtering by `tasks=` never match these ids (the filter only accepts
+    real task ids of the tenant), so task-scoped streams are unaffected;
+    the unfiltered tenant stream receives them."""
+    from app.messaging import build_envelope
+
+    envelope = build_envelope(
+        tenant_id=tenant_id,
+        sender_agent_id="console",
+        recipient_agent_id="console",
+        task_id=task_id,
+        event_type=event_type,
+        payload=payload,
+    )
+    return insert_hub_event(
+        conn, tenant_id=tenant_id, task_id=task_id,
+        event_type=event_type, envelope=envelope,
+    )
+
+
 def insert_connector(connector_id, tenant_id, vendor, api_type, protocol_version, sdk_version, connector_version, auth_method, endpoint, test_evidence, known_limits, status, created_at):
     with connect() as conn:
         conn.execute(
             "INSERT INTO connectors (connector_id, tenant_id, vendor, api_type, protocol_version, sdk_version, connector_version, auth_method, endpoint, test_evidence, known_limits, status, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (connector_id, tenant_id, vendor, api_type, protocol_version, sdk_version, connector_version, auth_method, endpoint, test_evidence, known_limits, status, created_at),
+        )
+        # PR #51 P2-1: connector.registered in the same transaction.
+        _insert_tenant_level_hub_event(
+            conn, tenant_id=tenant_id, task_id=connector_id,
+            event_type="connector.registered",
+            payload={"connector_id": connector_id, "status": status},
         )
         conn.commit()
 
@@ -1081,9 +1111,20 @@ def list_connectors(tenant_id=None):
 def set_connector_status(connector_id, status, tenant_id=None):
     with connect() as conn:
         if tenant_id is None:
+            before = conn.execute("SELECT tenant_id, status FROM connectors WHERE connector_id = ?", (connector_id,)).fetchone()
             cur = conn.execute("UPDATE connectors SET status = ? WHERE connector_id = ?", (status, connector_id))
         else:
+            before = conn.execute("SELECT tenant_id, status FROM connectors WHERE connector_id = ? AND tenant_id = ?", (connector_id, tenant_id)).fetchone()
             cur = conn.execute("UPDATE connectors SET status = ? WHERE connector_id = ? AND tenant_id = ?", (status, connector_id, tenant_id))
+        # PR #51 P2-1: connector.status.changed in the same transaction,
+        # scoped to the connector's own tenant; a no-op (from == to) or a
+        # miss writes nothing.
+        if cur.rowcount > 0 and before is not None and before["status"] != status:
+            _insert_tenant_level_hub_event(
+                conn, tenant_id=before["tenant_id"], task_id=connector_id,
+                event_type="connector.status.changed",
+                payload={"connector_id": connector_id, "from": before["status"], "to": status},
+            )
         conn.commit()
         return cur.rowcount > 0
 
@@ -2492,6 +2533,12 @@ def set_budget_limit(tenant_id, limit_cents):
                                                     updated_at = excluded.updated_at""",
             (tenant_id, limit_cents, now),
         )
+        # PR #51 P2-1: budget.limit.changed in the same transaction.
+        _insert_tenant_level_hub_event(
+            conn, tenant_id=tenant_id, task_id=f"budget:{tenant_id}",
+            event_type="budget.limit.changed",
+            payload={"tenant_id": tenant_id, "limit_cents": limit_cents},
+        )
         conn.commit()
     return get_budget(tenant_id)
 
@@ -2533,6 +2580,20 @@ def insert_budget_event(tenant_id, event_type, task_id=None, trace_id=None,
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (event_id, tenant_id, task_id, trace_id, event_type, int(amount_cents),
              int(usage_after_cents), limit_cents, json.dumps(detail or {}), _now_iso()),
+        )
+        # PR #51 P2-1: budget.<cost|pause> in the same transaction. Only
+        # ids and integer cents, no detail blob.
+        _insert_tenant_level_hub_event(
+            conn, tenant_id=tenant_id, task_id=f"budget:{tenant_id}",
+            event_type=f"budget.{event_type}",
+            payload={
+                "budget_event_id": event_id,
+                "event_type": event_type,
+                "task_id": task_id,
+                "amount_cents": int(amount_cents),
+                "usage_after_cents": int(usage_after_cents),
+                "limit_cents": limit_cents,
+            },
         )
         conn.commit()
     return event_id
