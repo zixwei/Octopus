@@ -1,18 +1,18 @@
-# Agent-Fleet Open Source Version
+# Octopus
 
-Agent Fleet cross-vendor agent collaboration platform — open-source, self-hostable. A2A + MCP.
+Octopus cross-vendor agent collaboration platform — open-source, self-hostable. A2A + MCP.
 
 ## The Problem
 
 ![A man overwhelmed because the AI agents around him do not share context](docs/problem-illustration.webp)
 
-Different AI agents work in isolation: they do not know what the others are doing, they duplicate work, and they have no shared context — leaving one person to carry the confusion. Agent Fleet connects them.
+Different AI agents work in isolation: they do not know what the others are doing, they duplicate work, and they have no shared context — leaving one person to carry the confusion. Octopus connects them.
 
 ## The Solution
 
-![Agent Fleet in action: every agent in sync, sharing context on the same task](docs/solution-illustration.webp)
+![Octopus in action: every agent in sync, sharing context on the same task](docs/solution-illustration.webp)
 
-Agent Fleet in action: every agent in sync, sharing context on the same task.
+Octopus in action: every agent in sync, sharing context on the same task.
 
 ## Contents
 

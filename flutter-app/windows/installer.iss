@@ -1,4 +1,4 @@
-; Agent Fleet Windows installer (Inno Setup 6).
+; Octopus Windows installer (Inno Setup 6).
 ; All relative paths below are resolved against the directory of this
 ; .iss file (flutter-app/windows/).
 ; Compile:  ISCC.exe flutter-app\windows\installer.iss
@@ -18,18 +18,18 @@
 [Setup]
 ; AppId must stay constant across versions so updates install in place.
 AppId={{E54AA968-F2DB-4527-B17F-E579CC0E69CE}
-AppName=Agent Fleet
+AppName=Octopus
 AppVersion={#AppVersion}
 VersionInfoVersion={#AppVersion}
-AppPublisher=Agent Fleet
-DefaultDirName={localappdata}\Agent Fleet
-DefaultGroupName=Agent Fleet
+AppPublisher=Octopus
+DefaultDirName={localappdata}\Octopus
+DefaultGroupName=Octopus
 DisableProgramGroupPage=yes
 DisableDirPage=yes
 PrivilegesRequired=lowest
 ; 预期行为: 卸载不删 flutter_secure_storage 里的设置和凭据 (Hub tenant key、hub_url 等), 重装后沿用同一个 Hub, 所以不加 [UninstallDelete]。
 Uninstallable=yes
-UninstallDisplayName=Agent Fleet
+UninstallDisplayName=Octopus
 UninstallDisplayIcon={app}\agent_fleet.exe
 SetupIconFile=runner\resources\app_icon.ico
 OutputDir=..\build\installer
@@ -53,12 +53,12 @@ Type: files; Name: "{app}\*.dll"
 Source: "..\build\windows\x64\runner\Release\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\Agent Fleet"; Filename: "{app}\agent_fleet.exe"; AppUserModelID: "AgentFleet.Desktop"
-Name: "{autodesktop}\Agent Fleet"; Filename: "{app}\agent_fleet.exe"; AppUserModelID: "AgentFleet.Desktop"; Tasks: desktopicon
+Name: "{autoprograms}\Octopus"; Filename: "{app}\agent_fleet.exe"; AppUserModelID: "AgentFleet.Desktop"
+Name: "{autodesktop}\Octopus"; Filename: "{app}\agent_fleet.exe"; AppUserModelID: "AgentFleet.Desktop"; Tasks: desktopicon
 
 [Run]
 ; 静默更新 (/VERYSILENT) 也要在装完后自动重新打开应用, 所以不加 skipifsilent。
-Filename: "{app}\agent_fleet.exe"; Description: "Launch Agent Fleet"; Flags: nowait postinstall
+Filename: "{app}\agent_fleet.exe"; Description: "Launch Octopus"; Flags: nowait postinstall
 
 [Code]
 const
@@ -115,7 +115,7 @@ begin
   if RegQueryStringValue(HKCU, UninstallKey, 'DisplayVersion', Installed) or
      RegQueryStringValue(HKLM, UninstallKey, 'DisplayVersion', Installed) then
     if CompareVersions(Installed, '{#AppVersion}') > 0 then begin
-      SuppressibleMsgBox('已安装更高版本的 Agent Fleet (' + Installed + '), 本安装包版本为 {#AppVersion}, 不能降级安装。' +
+      SuppressibleMsgBox('已安装更高版本的 Octopus (' + Installed + '), 本安装包版本为 {#AppVersion}, 不能降级安装。' +
         '如需降级, 请先卸载当前版本。', mbError, MB_OK, IDOK);
       Result := False;
     end;

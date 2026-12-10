@@ -2,7 +2,7 @@
 
 ## 这是什么
 
-fleet-kit 是 Agent Fleet Hub 的一键自托管部署方式：只运行一个 FastAPI
+fleet-kit 是 Octopus Hub 的一键自托管部署方式：只运行一个 FastAPI
 服务（`api`），数据保存在 SQLite 文件中。
 
 镜像基于 Python 3.12.3，服务监听 `0.0.0.0:8000`，健康检查为

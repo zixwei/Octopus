@@ -1,4 +1,4 @@
-"""Agent Fleet Hub - Core API (modular monolith, Stage 0 deliverable #1).
+"""Octopus Hub - Core API (modular monolith, Stage 0 deliverable #1).
 
 Endpoints (all except /health require X-API-Key):
   POST /agents              register an agent (manual registration, Pending)
@@ -30,7 +30,7 @@ from app.messaging.bus import bus
 from app import orchestration
 from app import storage as db
 
-app = FastAPI(title="Agent Fleet Hub", version="0.1.0-stage0")
+app = FastAPI(title="Octopus Hub", version="0.1.0-stage0")
 
 
 @app.on_event("startup")

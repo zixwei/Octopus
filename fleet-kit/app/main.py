@@ -1,4 +1,4 @@
-"""Agent Fleet Hub - Core API (modular monolith, Stage 0 deliverable #1).
+"""Octopus Hub - Core API (modular monolith, Stage 0 deliverable #1).
 
 Endpoints (all except /health require X-API-Key; /ops/* take the operator key):
   POST /agents              register an agent (manual registration, Pending)
@@ -114,7 +114,7 @@ from app import events as events_service
 from app import subscriptions
 from app import workflows as workflow_service
 
-app = FastAPI(title="Agent Fleet Hub", version="1.0.0-fleet-kit")
+app = FastAPI(title="Octopus Hub", version="1.0.0-fleet-kit")
 logger = logging.getLogger("agent_fleet_hub")
 
 
