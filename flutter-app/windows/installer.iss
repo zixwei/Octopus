@@ -62,7 +62,7 @@ Filename: "{app}\agent_fleet.exe"; Description: "Launch Agent Fleet"; Flags: now
 
 [Code]
 const
-  UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{E54AA968-F2DB-4527-B17F-E579CC0E69CE}';
+  UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{E54AA968-F2DB-4527-B17F-E579CC0E69CE}_is1';
 
 function NextVersionPart(var S: String): Integer;
 var
