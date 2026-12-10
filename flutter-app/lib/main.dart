@@ -1155,7 +1155,7 @@ class UpdateService extends ChangeNotifier {
     if (info.sizeMb != null) {
       final double? expected = double.tryParse(info.sizeMb!);
       if (expected != null) {
-        final double actualMb = bytes / 1024 / 1024;
+        final double actualMb = bytes / 1000 / 1000;
         if ((actualMb - expected).abs() > 0.1) {
           return '安装器大小校验失败 (期望 ${expected.toStringAsFixed(1)} MB, 实际 ${actualMb.toStringAsFixed(1)} MB)';
         }
