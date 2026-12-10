@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: subosito/flutter-action@v2
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
         with:
           flutter-version: "3.50.2"
           channel: stable
@@ -58,7 +58,7 @@ jobs:
           if ($m -ne "${{ steps.version.outputs.version }}") {
             throw "update-manifest.json version '$m' != pubspec version '${{ steps.version.outputs.version }}'"
           }
-      - uses: subosito/flutter-action@v2
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
         with:
           flutter-version: "3.50.2"
           channel: stable
@@ -72,7 +72,7 @@ jobs:
         # 真机测试要把编译好的程序交给主人在真 Windows 机上直接跑, CI
         # 只验编译不留产物是不够的; 上传整个 Release 文件夹 (exe +
         # 依赖 dll / 数据文件), 主人在 main 的 CI 产物里下载。
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: windows-client
           path: flutter-app/build/windows/x64/runner/Release/
@@ -100,7 +100,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
       - name: Upload Windows installer
         # 程序内更新下载的就是这个安装器 (发 Release 时挂到 v<version> 上)。
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: windows-setup
           path: flutter-app/build/installer/agent-fleet-setup-${{ steps.version.outputs.version }}.exe
