@@ -671,6 +671,18 @@ class _RelayFormResult {
   final String? title;
 }
 
+/// 下拉框选项: agent_id 安全转字符串, 空的跳过, 重复 id 以第一个为准, name 取不到时用 id。
+List<MapEntry<String, String>> _agentOptions(List<Map<String, dynamic>> agents) {
+  final Map<String, String> out = <String, String>{};
+  for (final Map<String, dynamic> agent in agents) {
+    final String? id = agent['agent_id']?.toString();
+    if (id == null || id.isEmpty || out.containsKey(id)) continue;
+    final String? name = agent['name']?.toString();
+    out[id] = (name == null || name.isEmpty) ? id : name;
+  }
+  return out.entries.toList();
+}
+
 class _RelayDialog extends StatefulWidget {
   const _RelayDialog({required this.agents});
 
@@ -687,8 +699,9 @@ class _RelayDialogState extends State<_RelayDialog> {
   @override
   void initState() {
     super.initState();
-    if (widget.agents.isNotEmpty) {
-      _selectedAgentId = widget.agents.first['agent_id'] as String?;
+    final List<MapEntry<String, String>> options = _agentOptions(widget.agents);
+    if (options.isNotEmpty) {
+      _selectedAgentId = options.first.key;
     }
   }
 
@@ -711,11 +724,10 @@ class _RelayDialogState extends State<_RelayDialog> {
             DropdownButtonFormField<String>(
               initialValue: _selectedAgentId,
               decoration: const InputDecoration(labelText: '目标 Agent'),
-              items: widget.agents.map((agent) {
-                final id = agent['agent_id'] as String;
-                final name = (agent['name'] as String?) ?? id;
-                return DropdownMenuItem(value: id, child: Text(name));
-              }).toList(),
+              items: <DropdownMenuItem<String>>[
+                for (final MapEntry<String, String> o in _agentOptions(widget.agents))
+                  DropdownMenuItem<String>(value: o.key, child: Text(o.value)),
+              ],
               onChanged: (value) => setState(() => _selectedAgentId = value),
             ),
             const SizedBox(height: AppSpacing.md),

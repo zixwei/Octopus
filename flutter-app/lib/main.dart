@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -33,7 +34,10 @@ void showGlobalError(String message) {
 }
 
 /// 当前版本: 与 pubspec.yaml 的 version 一致 (本补丁不改版本号)。
-const String kAppVersion = '0.1.0';
+const String kAppVersion = String.fromEnvironment(
+  'APP_VERSION',
+  defaultValue: '0.1.0',
+);
 
 /// 版本清单 URL (Windows 与 Chrome 共用, §4.12 / §9 第 4 条)。
 /// 清单尚未建立: 留空 = "未找到版本清单"; xuse 建好后只改这一处。
@@ -69,6 +73,8 @@ class PrefsStore {
   static const FlutterSecureStorage _storage = FlutterSecureStorage();
   static const String _key = 'app_prefs';
   static const String _keyPendingInstaller = 'pending_installer';
+  static const String _keyPendingInstallerVersion = 'pending_installer_version';
+  static const String _keyLastLaunchedUpdate = 'last_launched_update_version';
 
   static Future<Map<String, dynamic>> read() async {
     final Map<String, dynamic> out = Map<String, dynamic>.of(kDefaultPrefs);
@@ -89,22 +95,63 @@ class PrefsStore {
   static Future<void> write(Map<String, dynamic> prefs) =>
       _storage.write(key: _key, value: jsonEncode(prefs));
 
-  static Future<String?> readPendingInstaller() =>
-      _storage.read(key: _keyPendingInstaller);
+  static Future<String?> readPendingInstaller() async {
+    try {
+      return await _storage.read(key: _keyPendingInstaller);
+    } catch (_) {
+      return null;
+    }
+  }
 
-  static Future<void> writePendingInstaller(String? path) => path == null
-      ? _storage.delete(key: _keyPendingInstaller)
-      : _storage.write(key: _keyPendingInstaller, value: path);
+  static Future<void> writePendingInstaller(String? path, [String? version]) async {
+    if (path == null) {
+      await _storage.delete(key: _keyPendingInstaller);
+      await _storage.delete(key: _keyPendingInstallerVersion);
+      return;
+    }
+    await _storage.write(key: _keyPendingInstaller, value: path);
+    if (version != null) {
+      await _storage.write(key: _keyPendingInstallerVersion, value: version);
+    }
+  }
+
+  static Future<void> clearPendingInstaller() async {
+    await _storage.delete(key: _keyPendingInstaller);
+    await _storage.delete(key: _keyPendingInstallerVersion);
+  }
+
+  static Future<String?> readPendingInstallerVersion() =>
+      _storage.read(key: _keyPendingInstallerVersion);
+
+  static Future<void> markUpdateLaunched(String version) =>
+      _storage.write(key: _keyLastLaunchedUpdate, value: version);
+
+  static Future<bool> wasUpdateLaunched(String version) async =>
+      await _storage.read(key: _keyLastLaunchedUpdate) == version;
 }
 
 final ValueNotifier<Map<String, dynamic>> appPrefs =
     ValueNotifier<Map<String, dynamic>>(Map<String, dynamic>.of(kDefaultPrefs));
 
+/// 先改内存再写存储; 写入失败时把该键恢复成旧值并抛出, 由调用方提示。
 Future<void> updatePref(String key, dynamic value) async {
+  final bool hadOld = appPrefs.value.containsKey(key);
+  final dynamic old = appPrefs.value[key];
   final Map<String, dynamic> next = Map<String, dynamic>.of(appPrefs.value)
     ..[key] = value;
   appPrefs.value = next;
-  await PrefsStore.write(next);
+  try {
+    await PrefsStore.write(next);
+  } catch (_) {
+    final Map<String, dynamic> restored = Map<String, dynamic>.of(appPrefs.value);
+    if (hadOld) {
+      restored[key] = old;
+    } else {
+      restored.remove(key);
+    }
+    appPrefs.value = restored;
+    rethrow;
+  }
 }
 
 final FlutterLocalNotificationsPlugin notifications =
@@ -119,11 +166,25 @@ Future<void> main() async {
   appPrefs.value = await PrefsStore.read();
   // 自动更新: 上次已下载好的安装包, 本次启动时安装 (§4.12 "重启时安装")。
   final String? pending = await PrefsStore.readPendingInstaller();
+  final String? pendingVersion =
+      await PrefsStore.readPendingInstallerVersion();
   if (pending != null && pending.isNotEmpty) {
-    await PrefsStore.writePendingInstaller(null);
-    if (File(pending).existsSync()) {
-      await Process.start(pending, <String>[], mode: ProcessStartMode.detached);
-      exit(0);
+    try {
+      final bool newer = pendingVersion == null || pendingVersion.isEmpty
+          ? true
+          : UpdateService.compareVersions(pendingVersion, kAppVersion) > 0;
+      if (newer && File(pending).existsSync()) {
+        if (pendingVersion != null && pendingVersion.isNotEmpty) {
+          await PrefsStore.markUpdateLaunched(pendingVersion);
+        }
+        await Process.start(pending, <String>['/VERYSILENT'],
+            mode: ProcessStartMode.detached);
+        exit(0);
+      }
+    } catch (_) {
+      // 启动 pending 安装包失败也不影响应用正常打开。
+    } finally {
+      await PrefsStore.clearPendingInstaller();
     }
   }
   try {
@@ -904,12 +965,13 @@ class _AuroraPainter extends CustomPainter {
 /// 版本清单 (§4.12)。清单格式由 xuse 建立; 本端只读这几个键,
 /// 键名为暂定, 须与实际清单对齐: version / notes / windows_url / windows_size_mb。
 class UpdateInfo {
-  const UpdateInfo({required this.version, required this.notes, required this.url, this.sizeMb});
+  const UpdateInfo({required this.version, required this.notes, required this.url, this.sizeMb, this.sha256});
 
   final String version;
   final String notes;
   final String url;
   final String? sizeMb;
+  final String? sha256;
 }
 
 enum UpdateState { idle, checking, upToDate, available, notFound, downloading, ready, failed }
@@ -921,15 +983,30 @@ class UpdateService extends ChangeNotifier {
   double? progress;
 
   static int _cmp(String a, String b) {
-    final List<int> pa = a.split('.').map((String s) => int.tryParse(s) ?? 0).toList();
-    final List<int> pb = b.split('.').map((String s) => int.tryParse(s) ?? 0).toList();
+    final List<String> sa = a.trim().split('+').first.split('-');
+    final List<String> sb = b.trim().split('+').first.split('-');
+    final List<int> pa = sa.first.split('.').map((String s) => int.tryParse(s) ?? 0).toList();
+    final List<int> pb = sb.first.split('.').map((String s) => int.tryParse(s) ?? 0).toList();
     for (int i = 0; i < max(pa.length, pb.length); i++) {
       final int x = i < pa.length ? pa[i] : 0;
       final int y = i < pb.length ? pb[i] : 0;
       if (x != y) return x.compareTo(y);
     }
-    return 0;
+    final bool preA = sa.length > 1;
+    final bool preB = sb.length > 1;
+    if (preA == preB) return 0;
+    return preA ? -1 : 1;
   }
+
+  static int compareVersions(String a, String b) => _cmp(a, b);
+
+  final Dio _dio = Dio(
+    BaseOptions(
+      connectTimeout: const Duration(seconds: 15),
+      sendTimeout: const Duration(seconds: 15),
+      receiveTimeout: const Duration(seconds: 120),
+    ),
+  );
 
   void _set(UpdateState s) {
     state = s;
@@ -945,12 +1022,12 @@ class UpdateService extends ChangeNotifier {
     }
     _set(UpdateState.checking);
     try {
-      final Response<dynamic> res = await Dio().get<dynamic>(kUpdateManifestUrl);
+      final Response<dynamic> res = await _dio.get<dynamic>(kUpdateManifestUrl);
       final Map<String, dynamic> m = asJsonMap(
           res.data is String ? jsonDecode(res.data as String) : res.data);
       final String? version = readString(m, 'version');
       final String? url = readString(m, 'windows_url');
-      if (version == null || url == null) {
+      if (version == null || version.isEmpty || url == null || url.isEmpty) {
         available = null;
         _set(UpdateState.notFound);
         return;
@@ -966,41 +1043,137 @@ class UpdateService extends ChangeNotifier {
         notes: readString(m, 'notes') ?? '',
         url: url,
         sizeMb: size?.toString(),
+        sha256: readString(m, 'windows_sha256'),
       );
       _set(UpdateState.available);
-      if (autoDownload) await download(installNow: false);
-    } catch (_) {
+      if (autoDownload) {
+        if (await PrefsStore.wasUpdateLaunched(version)) {
+          return;
+        }
+        await download(installNow: false);
+      }
+    } on DioException catch (e) {
       available = null;
-      _set(UpdateState.notFound);
+      error = e.type == DioExceptionType.connectionTimeout ||
+              e.type == DioExceptionType.receiveTimeout ||
+              e.type == DioExceptionType.sendTimeout
+          ? '检查更新超时, 请检查网络后重试'
+          : '网络错误: ${e.message ?? e.type.name}';
+      _set(UpdateState.failed);
+    } on FormatException catch (e) {
+      available = null;
+      error = '更新清单格式错误: ${e.message}';
+      _set(UpdateState.failed);
+    } catch (e) {
+      available = null;
+      error = e.toString();
+      _set(UpdateState.failed);
     }
   }
 
   /// 下载安装包; installNow = 下载完立即运行安装器并退出 (重启生效),
   /// 否则记下路径, 下次启动时安装。失败保留旧版、报原因、不自动重试。
-  Future<void> download({required bool installNow}) async {
+  Future<void> download({required bool installNow, VoidCallback? beforeInstall}) async {
     final UpdateInfo? info = available;
     if (info == null) return;
     _set(UpdateState.downloading);
+    String? path;
     try {
       final String name = Uri.parse(info.url).pathSegments.isEmpty
           ? 'agent_fleet_setup.exe'
           : Uri.parse(info.url).pathSegments.last;
-      final String path = '${Directory.systemTemp.path}${Platform.pathSeparator}$name';
-      await Dio().download(info.url, path, onReceiveProgress: (int r, int t) {
-        progress = t > 0 ? r / t : null;
-        notifyListeners();
-      });
+      path = '${Directory.systemTemp.path}${Platform.pathSeparator}$name';
+      final Response<dynamic> res = await _dio.download(
+        info.url,
+        path,
+        onReceiveProgress: (int r, int t) {
+          progress = t > 0 ? r / t : null;
+          notifyListeners();
+        },
+      );
+      final String? bad = await _verifyInstaller(File(path), info, res);
+      if (bad != null) {
+        await _deleteQuietly(path);
+        error = bad;
+        _set(UpdateState.failed);
+        return;
+      }
       if (installNow) {
-        await Process.start(path, <String>[], mode: ProcessStartMode.detached);
+        await PrefsStore.markUpdateLaunched(info.version);
+        beforeInstall?.call();
+        // 让安装提示先画出一帧, 再起安装器退出; 否则提示根本来不及显示。
+        await Future<void>.delayed(const Duration(milliseconds: 1200));
+        await Process.start(path, <String>['/VERYSILENT'],
+            mode: ProcessStartMode.detached);
         exit(0);
       }
-      await PrefsStore.writePendingInstaller(path);
+      await PrefsStore.writePendingInstaller(path, info.version);
       _set(UpdateState.ready);
+    } on DioException catch (e) {
+      await _deleteQuietly(path);
+      error = e.type == DioExceptionType.connectionTimeout ||
+              e.type == DioExceptionType.receiveTimeout ||
+              e.type == DioExceptionType.sendTimeout
+          ? '下载超时, 请检查网络后重试'
+          : '下载失败: ${e.message ?? e.type.name}';
+      _set(UpdateState.failed);
     } catch (e) {
-      error = e is DioException ? (e.message ?? e.type.name) : e.toString();
+      await _deleteQuietly(path);
+      error = e.toString();
       _set(UpdateState.failed);
     }
   }
+
+  Future<void> _deleteQuietly(String? path) async {
+    if (path == null || path.isEmpty) return;
+    try {
+      final File f = File(path);
+      if (await f.exists()) await f.delete();
+    } catch (_) {}
+  }
+
+  /// 校验下载的安装器: 内容类型不得是 text/html; 有 sha256 时必须一致;
+  /// 无 sha256 时用 windows_size_mb 校验 (±0.1 MB); 两者都没有就拒绝安装。
+  /// 返回 null 表示通过, 否则返回失败原因。
+  Future<String?> _verifyInstaller(
+      File file, UpdateInfo info, Response<dynamic> res) async {
+    final String? contentType =
+        res.headers.value(Headers.contentTypeHeader);
+    if (contentType != null &&
+        contentType.toLowerCase().contains('text/html')) {
+      return '下载的文件是网页不是安装器, 请检查更新地址';
+    }
+    if (!await file.exists()) return '下载的文件不存在';
+    final int bytes = await file.length();
+    if (info.sha256 != null && info.sha256!.isNotEmpty) {
+      final String actual = sha256.convert(await file.readAsBytes()).toString();
+      if (actual.toLowerCase() != info.sha256!.toLowerCase()) {
+        return '安装器哈希校验失败, 文件可能被篡改或下载不完整';
+      }
+      return null;
+    }
+    if (info.sizeMb != null) {
+      final double? expected = double.tryParse(info.sizeMb!);
+      if (expected != null) {
+        final double actualMb = bytes / 1000 / 1000;
+        if ((actualMb - expected).abs() > 0.1) {
+          return '安装器大小校验失败 (期望 ${expected.toStringAsFixed(1)} MB, 实际 ${actualMb.toStringAsFixed(1)} MB)';
+        }
+        return null;
+      }
+    }
+    return '更新清单缺少校验信息 (sha256 / 大小), 拒绝安装';
+  }
+}
+
+/// 安装前提示: 正在安装更新, 应用将退出, 安装完成后自动重新打开。
+void _noticeInstalling() {
+  rootScaffoldMessengerKey.currentState?.showSnackBar(
+    const SnackBar(
+      content: Text('正在安装更新, 应用将退出, 安装完成后自动重新打开'),
+      duration: Duration(seconds: 3),
+    ),
+  );
 }
 
 Future<void> showUpdateDialog(BuildContext context, UpdateService updates) {
@@ -1036,7 +1209,10 @@ Future<void> showUpdateDialog(BuildContext context, UpdateService updates) {
             FilledButton(
               onPressed: info == null || updates.state == UpdateState.downloading
                   ? null
-                  : () => updates.download(installNow: true),
+                  : () => updates.download(
+                        installNow: true,
+                        beforeInstall: _noticeInstalling,
+                      ),
               child: const Text('立即更新'),
             ),
           ],
@@ -1160,7 +1336,11 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
       title: Text(label),
       value: appPrefs.value[key] == true,
       onChanged: (bool v) async {
-        await updatePref(key, v);
+        try {
+          await updatePref(key, v);
+        } catch (_) {
+          showGlobalError('保存设置失败, 已恢复原值');
+        }
         if (mounted) setState(() {});
       },
     );
@@ -1178,7 +1358,11 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
           ],
           onChanged: (String? v) async {
             if (v == null) return;
-            await updatePref(key, v);
+            try {
+              await updatePref(key, v);
+            } catch (_) {
+              showGlobalError('保存设置失败, 已恢复原值');
+            }
             if (mounted) setState(() {});
           },
         ),
@@ -1325,7 +1509,8 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
                       TextField(
                         controller: _displayName,
                         decoration: const InputDecoration(labelText: '显示名称'),
-                        onChanged: (String v) => updatePref('displayName', v),
+                        onChanged: (String v) => updatePref('displayName', v)
+                            .catchError((Object _) => showGlobalError('保存设置失败')),
                       ),
                       const SizedBox(height: AppSpacing.sm),
                       _choice('启动时打开', 'startPage', const <MapEntry<String, String>>[

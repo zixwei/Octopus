@@ -82,14 +82,14 @@ class ApiClient {
   Future<List<Agent>> listAgents() async {
     final List<dynamic> data = await getList('/agents');
     return data
-        .map((dynamic item) => Agent.fromJson(item as Map<String, dynamic>))
+        .map((dynamic item) => Agent.fromJson(_asListItem(item)))
         .toList();
   }
 
   Future<List<Connector>> listConnectors() async {
     final List<dynamic> data = await getList('/connectors');
     return data
-        .map((dynamic item) => Connector.fromJson(item as Map<String, dynamic>))
+        .map((dynamic item) => Connector.fromJson(_asListItem(item)))
         .toList();
   }
 
@@ -401,6 +401,19 @@ List<dynamic> asJsonList(dynamic data) {
     return data['items'] as List<dynamic>;
   }
   return <dynamic>[];
+}
+
+/// 列表元素必须是 JSON 对象, 否则按数据格式错误抛 ApiException (不抛 TypeError)。
+Map<String, dynamic> _asListItem(dynamic item) {
+  if (item is Map<String, dynamic>) return item;
+  if (item is Map) {
+    return item.map((dynamic k, dynamic v) => MapEntry<String, dynamic>(k.toString(), v));
+  }
+  throw const ApiException(
+    statusCode: null,
+    code: 'bad_format',
+    message: 'Hub 返回的数据格式错误, 请稍后重试',
+  );
 }
 
 /// 从 Map 中安全读取字符串字段。

@@ -36,9 +36,28 @@ jobs:
   build-windows:
     # Windows 真机编译验证: 本机是 Linux VM, 编译 Windows 只能靠 CI 的
     # Windows runner (含 Visual Studio C++ 工具链)。
+    needs: analyze-test
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Read version
+        # 版本号唯一来源: pubspec.yaml 的 version (去掉 +build 号)。
+        id: version
+        shell: pwsh
+        run: |
+          $line = Select-String -Path flutter-app/pubspec.yaml -Pattern '^version:\s*(\S+)' | Select-Object -First 1
+          if ($null -eq $line) { throw "version not found in flutter-app/pubspec.yaml" }
+          $v = $line.Matches[0].Groups[1].Value.Split('+')[0]
+          Write-Host "pubspec version: $v"
+          "version=$v" >> $env:GITHUB_OUTPUT
+      - name: Assert update-manifest version
+        # 清单 version 必须与 pubspec 一致, 否则构建失败。
+        shell: pwsh
+        run: |
+          $m = (Get-Content -Raw update-manifest.json | ConvertFrom-Json).version
+          if ($m -ne "${{ steps.version.outputs.version }}") {
+            throw "update-manifest.json version '$m' != pubspec version '${{ steps.version.outputs.version }}'"
+          }
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: "3.50.2"
@@ -47,7 +66,7 @@ jobs:
         run: flutter pub get
         working-directory: flutter-app
       - name: Build Windows
-        run: flutter build windows --release
+        run: flutter build windows --release --dart-define=APP_VERSION=${{ steps.version.outputs.version }}
         working-directory: flutter-app
       - name: Upload Windows build
         # 真机测试要把编译好的程序交给主人在真 Windows 机上直接跑, CI
@@ -63,7 +82,7 @@ jobs:
         run: choco install innosetup -y
         shell: pwsh
       - name: Build Windows installer
-        # 把 Release 文件夹打成 agent-fleet-setup-0.1.0.exe (脚本见
+        # 把 Release 文件夹打成 agent-fleet-setup-<version>.exe (脚本见
         # flutter-app/windows/installer.iss, 输出到 flutter-app/build/installer/)。
         # ISCC 先用默认路径, 找不到再按 choco 实际安装位置查找; 找不到或编译
         # 失败都直接报错, 不静默跳过。
@@ -76,12 +95,13 @@ jobs:
             $iscc = $found.FullName
           }
           Write-Host "Using ISCC: $iscc"
-          & $iscc flutter-app\windows\installer.iss
+          $v = "${{ steps.version.outputs.version }}"
+          & $iscc "/DAppVersion=$v" "/DOutputBaseFilename=agent-fleet-setup-$v" flutter-app\windows\installer.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
       - name: Upload Windows installer
-        # 程序内更新下载的就是这个安装器 (发 Release 时挂到 v0.1.0 上)。
+        # 程序内更新下载的就是这个安装器 (发 Release 时挂到 v<version> 上)。
         uses: actions/upload-artifact@v4
         with:
           name: windows-setup
-          path: flutter-app/build/installer/agent-fleet-setup-0.1.0.exe
+          path: flutter-app/build/installer/agent-fleet-setup-${{ steps.version.outputs.version }}.exe
           if-no-files-found: error
