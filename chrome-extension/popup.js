@@ -1038,7 +1038,7 @@ function renderUpdateModal() {
   if (updateState.status === 'downloading') status = '正在下载新包…';
   if (updateState.status === 'downloaded') {
     status = '新包 ZIP 已下载。请手动重载插件: 1) 把 ZIP 解压, 覆盖当前插件所在目录; '
-      + '2) 打开 chrome://extensions; 3) 找到 Agent Fleet, 点「重载」。';
+      + '2) 打开 chrome://extensions; 3) 找到 Octopus, 点「重载」。';
   }
   if (updateState.status === 'failed') status = `下载失败, 当前版本保持不变: ${updateState.error || '未知原因'}`;
   updateStatusEl.textContent = status;

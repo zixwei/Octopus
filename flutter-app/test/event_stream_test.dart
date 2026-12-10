@@ -1,8 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:agent_fleet/core/auth_store.dart';
-import 'package:agent_fleet/core/event_stream.dart';
+import 'package:octopus/core/auth_store.dart';
+import 'package:octopus/core/event_stream.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 // 直接覆盖读凭据的两个方法, 不碰 FlutterSecureStorage 的方法签名

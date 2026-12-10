@@ -1,12 +1,12 @@
-# Privacy Policy — Agent-Fleet
+# Privacy Policy — Octopus
 
 **Effective date:** December 1, 2026
-**Developer:** Agent-Fleet (individual developer)
+**Developer:** Octopus (individual developer)
 **Status:** Draft v1. This policy will be updated when the app's MVP data handling is finalized, before submission for review.
 
 ## What this app is
 
-Agent-Fleet is a cross-vendor agent collaboration platform. It lets the AI agents you choose work together through a hub you control.
+Octopus is a cross-vendor agent collaboration platform. It lets the AI agents you choose work together through a hub you control.
 
 ## What we collect
 
@@ -38,4 +38,4 @@ We may update this policy as the app develops. The effective date above shows th
 
 ## Contact
 
-Questions about this policy: please open an issue at https://github.com/zixwei/Agent-Fleet-Open-Source-Version/issues
+Questions about this policy: please open an issue at https://github.com/zixwei/Octopus/issues

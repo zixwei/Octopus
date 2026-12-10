@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "Agent Fleet",
+  "name": "Octopus",
   "version": "0.1.0",
-  "description": "跨厂商 Agent 协作平台 Chrome 插件版 App 界面。host_permissions 使用 <all_urls> 仅用于访问用户在设置页中填写的 Hub 地址,不会访问其他网站。",
+  "description": "Octopus 跨厂商 Agent 协作平台 Chrome 插件版 App 界面。host_permissions 使用 <all_urls> 仅用于访问用户在设置页中填写的 Hub 地址,不会访问其他网站。",
   "action": {
     "default_popup": "popup.html",
     "default_icon": {

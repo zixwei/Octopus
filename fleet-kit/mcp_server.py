@@ -41,7 +41,7 @@ if os.environ.get("FLEET_API_KEY"):
 mcp = FastMCP(
     "fleet-kit",
     instructions=(
-        "Agent Fleet Kit 1.0 task ledger. Tools talk to a local Hub. "
+        "Octopus Kit 1.0 task ledger. Tools talk to a local Hub. "
         "Not A2A-certified. Dispatch with create_task and move on; results "
         "come back as events, never by waiting. Realtime means checking "
         "events on your next turn (one get_events call from your last "

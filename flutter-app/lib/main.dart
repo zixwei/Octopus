@@ -42,7 +42,7 @@ const String kAppVersion = String.fromEnvironment(
 
 /// 版本清单 URL (Windows 与 Chrome 共用, §4.12 / §9 第 4 条)。
 /// 清单尚未建立: 留空 = "未找到版本清单"; xuse 建好后只改这一处。
-const String kUpdateManifestUrl = 'https://raw.githubusercontent.com/zixwei/Agent-Fleet-Open-Source-Version/main/update-manifest.json';
+const String kUpdateManifestUrl = 'https://raw.githubusercontent.com/zixwei/Octopus/main/update-manifest.json';
 
 /// 设置面板各组 (§4.6) 的默认值, 键名与 Chrome storage.js 的 DEFAULT_PREFS 一致。
 const Map<String, dynamic> kDefaultPrefs = <String, dynamic>{
@@ -196,7 +196,7 @@ Future<void> main() async {
       settings: const InitializationSettings(
         // 暂定: appUserModelId / guid 需与 MSIX/安装器身份一致, 待 xuse 核定。
         windows: WindowsInitializationSettings(
-          appName: 'Agent Fleet',
+          appName: 'Octopus',
           appUserModelId: 'AgentFleet.Desktop',
           guid: '6f1c2a8e-3b4d-4e5f-9a7b-1c2d3e4f5a6b',
         ),
@@ -213,7 +213,7 @@ Future<void> main() async {
   const WindowOptions windowOptions = WindowOptions(
     size: Size(1280, 800),
     minimumSize: Size(1120, 720),
-    title: 'Agent Fleet',
+    title: 'Octopus',
     center: true,
     // 自绘标题栏: 右侧放 SSE 状态胶囊 (§4.1 / §4.9)。
     titleBarStyle: TitleBarStyle.hidden,
@@ -235,7 +235,7 @@ class AgentFleetApp extends StatelessWidget {
       builder: (BuildContext context, Map<String, dynamic> prefs, _) {
         final String theme = prefs['theme'] as String? ?? 'dark';
         return MaterialApp(
-          title: 'Agent Fleet',
+          title: 'Octopus',
           debugShowCheckedModeBanner: false,
           scaffoldMessengerKey: rootScaffoldMessengerKey,
           theme: AppTheme.light,
@@ -794,7 +794,7 @@ class _TitleBarState extends State<_TitleBar> {
                 padding: const EdgeInsets.only(left: AppSpacing.lg),
                 child: Align(
                   alignment: Alignment.centerLeft,
-                  child: Text('Agent Fleet',
+                  child: Text('Octopus',
                       style: Theme.of(context).textTheme.labelMedium),
                 ),
               ),
