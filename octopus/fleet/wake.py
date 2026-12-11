@@ -54,6 +54,7 @@ def choose_model_tier(step_kind: str, failures: int = 0) -> str:
 
 def event_wake_targets(board, event) -> list:
     """Map a board event to the (role, reason) pairs allowed to wake."""
+    from .constants import LEAD_ROLE
     out = []
     task_id = event.ref.split("#")[0]
     t = board.tasks.get(task_id)
@@ -63,8 +64,15 @@ def event_wake_targets(board, event) -> list:
         q = board.questions.get(event.ref)
         if q and q.raised_by != event.role:
             out.append((q.raised_by, "own_q_or_card_reply"))
+    if event.ref.startswith("A-"):
+        # B6: an action-card decision wakes its proposer.
+        c = board.cards.get(event.ref)
+        if c and c.proposed_by != event.role:
+            out.append((c.proposed_by, "own_q_or_card_reply"))
     if event.verb == "accept_done":
         for other in board.tasks.values():
-            if task_id in other.depends_on and other.attempts:
-                out.append((other.attempts[-1].role, "dependency_done"))
+            if task_id in other.depends_on:
+                # B6: wake the dependent task's current holder; if it has
+                # none, wake the lead instead of a stale last-attempt role.
+                out.append(((other.holder or LEAD_ROLE), "dependency_done"))
     return out
