@@ -84,8 +84,9 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
       if (status == EventStreamStatus.connected) {
         _stopFallbackPolling();
       } else if (status == EventStreamStatus.disconnected) {
-        _fallbackTimer?.cancel();
-        _fallbackTimer = Timer(AppConfig.eventStreamFallbackAfter, () {
+        // PR #51 P2-6: 截止时间从首次断开算起, 直到流重连; 反复断开不重启定时器。
+        _fallbackTimer ??= Timer(AppConfig.eventStreamFallbackAfter, () {
+          _fallbackTimer = null;
           if (!mounted) return;
           if (_eventStream?.currentStatus == EventStreamStatus.connected) {
             return;
@@ -94,7 +95,11 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
         });
       }
     });
-    stream.connect(tasks: <String>[widget.taskId]);
+    // PR #51 P2-4: initState 里 REST 快照先于建流, 两者之间变化的事件
+    // 原先会丢。以 since=0 建立续传游标: Hub 先登记订阅再回放本任务的
+    // 全部事件 (超 500 条发 resync), 回放触发一次防抖刷新, 覆盖快照之后、
+    // 订阅生效之前的空窗。
+    stream.connect(tasks: <String>[widget.taskId], since: 0);
   }
 
   void _scheduleRefresh() {
@@ -119,6 +124,7 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
 
   void _stopFallbackPolling() {
     _fallbackTimer?.cancel();
+    _fallbackTimer = null;
     _pollTimer?.cancel();
     _pollTimer = null;
     if (mounted && _fallbackPolling) setState(() => _fallbackPolling = false);

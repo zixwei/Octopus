@@ -1,6 +1,7 @@
 import { getSettings } from './storage.js';
 import { HubClient } from './api.js';
 import { EventStream } from './events.js';
+import { createEventRefreshScheduler } from './event-refresh.js';
 
 (function () {
   const params = new URLSearchParams(location.search);
@@ -392,14 +393,30 @@ import { EventStream } from './events.js';
     setPollBadge(false);
   }
 
+  // PR #51 P2-7: 重连回放最多 500 帧, 原先每帧一次 refreshAll, 造成数百次
+  // 重复 REST 读与重叠渲染。改为 300ms 尾随防抖 + 单飞: 一批事件只刷一次;
+  // 刷新进行中再来事件则只记一笔, 当前刷新结束后补刷一次。resync / 产出物
+  // 事件需要连产出物一起刷, 这个标记在合并期内保持。调度逻辑在
+  // event-refresh.js (可单测); PR #66 复审: 另加 1000ms 最大等待,
+  // 事件间隔持续小于 300ms 时纯尾随防抖会无限重置、详情页迟迟不刷新,
+  // 而 SSE 在线时轮询回退已停, 没有别的刷新路径。
+  const EVENT_REFRESH_DEBOUNCE_MS = 300;
+  const EVENT_REFRESH_MAX_WAIT_MS = 1000;
+  const eventRefresh = createEventRefreshScheduler({
+    debounceMs: EVENT_REFRESH_DEBOUNCE_MS,
+    maxWaitMs: EVENT_REFRESH_MAX_WAIT_MS,
+    refresh: (full) => refreshAll(full),
+  });
+
+  function scheduleEventRefresh(full) {
+    eventRefresh.schedule(full);
+  }
+
   function handleHubEvent(event) {
     // 本连接已按 tasks=<本任务> 过滤: 任何事件都说明本任务有新动态。
     // resync 表示游标超出保留窗口, 全量刷新一次 (含产出物)。
-    if (event && event.type === 'resync') {
-      refreshAll(true);
-    } else {
-      refreshAll(false);
-    }
+    const type = event && event.type ? String(event.type) : '';
+    scheduleEventRefresh(type === 'resync');
   }
 
   function handleStreamStatus(status) {
@@ -414,8 +431,9 @@ import { EventStream } from './events.js';
       return;
     }
     // disconnected / error: 30s 内恢复就不打扰用户; 超时仍未恢复才启用轮询回退。
-    if (fallbackDue) return;
-    if (fallbackTimer) clearTimeout(fallbackTimer);
+    // PR #51 P2-6: 截止时间从首次断开算起, 直到流重连 (connected 分支清掉);
+    // 反复 disconnected/connecting 不重启定时器, 回退不会被退避拖到 ~60s。
+    if (fallbackDue || fallbackTimer) return;
     fallbackTimer = setTimeout(() => {
       fallbackTimer = null;
       if (!streamLive) {
@@ -434,7 +452,9 @@ import { EventStream } from './events.js';
       onEvent: handleHubEvent,
       onStatus: handleStreamStatus,
     });
-    eventStream.connect();
+    // PR #51 P2-4: init() 里快照先于建流; since=0 从头回放本任务事件,
+    // 补上快照之后、订阅生效之前的空窗 (回放由 scheduleRefresh 合并)。
+    eventStream.connect(undefined, { since: 0 });
   }
 
   function stopEventStream() {
@@ -638,6 +658,7 @@ import { EventStream } from './events.js';
     startEventStream(settings.hubUrl, settings.apiKey);
     startPolling();
     window.addEventListener('unload', () => {
+      eventRefresh.cancel();
       stopPolling();
       stopEventStream();
     });

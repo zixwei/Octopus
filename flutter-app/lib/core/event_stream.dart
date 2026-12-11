@@ -120,6 +120,11 @@ class EventStreamHttpException implements Exception {
 
   final int statusCode;
 
+  /// PR #51 P2-3: 5xx 与 408/429 是服务端/临时错误, 应退避重试;
+  /// 其余 4xx (密钥不对、任务过滤非法) 才是终态。
+  bool get isRetryable =>
+      statusCode >= 500 || statusCode == 408 || statusCode == 429;
+
   @override
   String toString() => 'EventStreamHttpException($statusCode)';
 }
@@ -135,16 +140,23 @@ class EventStream {
     StreamOpener? streamOpener,
     this.reconnectBase = const Duration(seconds: 1),
     this.reconnectMax = const Duration(seconds: 30),
+    this.idleTimeout = const Duration(seconds: 60),
   })  : _authStore = authStore,
-        _httpClient = httpClient ?? HttpClient(),
-        _ownsHttpClient = httpClient == null,
+        _httpClient = httpClient,
         _streamOpener = streamOpener;
 
   final AuthStore _authStore;
-  final HttpClient _httpClient;
-  final bool _ownsHttpClient;
 
-  /// 测试注入的 opener; 为空时用实例的 HttpClient 直连。
+  /// 外部注入的 client (测试用): 不归我们关, 建流失败/超时后仍按旧行为,
+  /// 悬空的尝试无法从外部关。为空时每次建流新建一个 client (见 _attemptClient)。
+  final HttpClient? _httpClient;
+
+  /// 本次建流尝试独占的 client (自有 client 时每尝试一个): 超时、失败
+  /// 或流结束时关掉, 让卡住的 getUrl / 等响应头真正结束。
+  /// Future.timeout 只丢弃 Future, 不取消原操作 (PR #66 复审)。
+  HttpClient? _attemptClient;
+
+  /// 测试注入的 opener; 为空时用 _instanceOpener 直连。
   final StreamOpener? _streamOpener;
 
   /// 重连退避起点, 每次翻倍。
@@ -152,6 +164,15 @@ class EventStream {
 
   /// 重连退避上限。
   final Duration reconnectMax;
+
+  /// PR #51 P2-5: 读看门狗。Hub 空闲每 25s 发 `: ping`; 超过该时长一个
+  /// 字节都没收到 (网络/代理静默停发但不关连接) 就判定断开并重连。
+  /// Duration.zero 关闭看门狗。
+  final Duration idleTimeout;
+
+  /// 最近一次收到字节 (事件或心跳) 的时间, 供诊断。
+  DateTime? get lastDataAt => _lastDataAt;
+  DateTime? _lastDataAt;
 
   final StreamController<HubEvent> _eventsController =
       StreamController<HubEvent>.broadcast();
@@ -177,12 +198,28 @@ class EventStream {
   /// await done.future 上 (取消订阅不会触发 onDone)。
   Completer<void>? _streamDone;
 
-  /// 默认 opener: 一个 HttpClient 管整条连接生命周期, 重连复用同一 client。
+  /// 关掉一次建流尝试独占的 client (自有 client 时才有; 注入 opener
+  /// 或注入 client 时传 null, 什么都不做)。HttpClient.close 是幂等的。
+  void _closeAttemptClient(HttpClient? client) {
+    if (client == null) return;
+    if (identical(_attemptClient, client)) {
+      _attemptClient = null;
+    }
+    client.close(force: true);
+  }
+
+  /// 默认 opener: 每次建流用一个新 client (自有 client 时), 失败或
+  /// 超时后由 _runLoop 关掉本次尝试 (见 _closeAttemptClient); 外部
+  /// 注入的 client 不归我们关, 沿用。
   Future<Stream<List<int>>> _instanceOpener(
     Uri uri,
     Map<String, String> headers,
   ) async {
-    final HttpClientRequest request = await _httpClient.getUrl(uri);
+    final HttpClient client = _httpClient ?? HttpClient();
+    if (_httpClient == null) {
+      _attemptClient = client;
+    }
+    final HttpClientRequest request = await client.getUrl(uri);
     headers.forEach(request.headers.set);
     final HttpClientResponse response = await request.close();
     if (response.statusCode != HttpStatus.ok) {
@@ -193,8 +230,16 @@ class EventStream {
   }
 
   /// 开始连接 (可重复调用: 换 tasks 过滤会重建连接)。
-  void connect({List<String>? tasks}) {
+  ///
+  /// [since]: 初始续传游标 (PR #51 P2-4)。页面先取 REST 快照、后建流时,
+  /// 传 0 让 Hub 从头回放本过滤范围内的事件 (超 500 条会发 resync),
+  /// 快照与订阅生效之间发生的变化不会丢; 只应配合 tasks 过滤使用,
+  /// 不带过滤的全租户流不要传 (会回放整个租户)。
+  void connect({List<String>? tasks, int? since}) {
     _tasks = tasks;
+    if (since != null) {
+      _lastSeq = since;
+    }
     _lastError = null;
     _generation++;
     _runLoop(_generation);
@@ -210,9 +255,9 @@ class EventStream {
       _streamDone!.complete();
     }
     _streamDone = null;
-    if (_ownsHttpClient) {
-      _httpClient.close(force: true);
-    }
+    // 可能还在建流的尝试: 关掉它独占的 client, 让卡住的 getUrl /
+    // 等响应头真正结束; 注入的 client 不归我们关, 这里不动它。
+    _closeAttemptClient(_attemptClient);
     await _eventsController.close();
     await _statusController.close();
   }
@@ -259,13 +304,31 @@ class EventStream {
           return;
         }
         final StreamOpener opener = _streamOpener ?? _instanceOpener;
-        final Stream<List<int>> byteStream =
-            await opener(_buildUri(hubUrl), <String, String>{
+        Future<Stream<List<int>>> opening =
+            opener(_buildUri(hubUrl), <String, String>{
           'X-API-Key': tenantKey,
           'Accept': 'text/event-stream',
           'Cache-Control': 'no-cache',
         });
+        // 本次尝试独占的 client (注入 opener 时为 null): 超时、失败或
+        // 流结束时关掉, 见 _closeAttemptClient。
+        final HttpClient? attemptClient = _attemptClient;
+        if (idleTimeout > Duration.zero) {
+          // 等响应头也受看门狗约束: 超时抛 TimeoutException, 走断线重连。
+          opening = opening.timeout(idleTimeout);
+        }
+        final Stream<List<int>> byteStream;
+        try {
+          byteStream = await opening;
+        } catch (_) {
+          // 建流失败 (含超时): Future.timeout 不取消原操作, 迟到的
+          // 尝试没人接了; 关掉它独占的 client, 让卡住的 getUrl /
+          // 等响应头真正结束, 不留悬空连接 (PR #66 复审)。
+          _closeAttemptClient(attemptClient);
+          rethrow;
+        }
         if (_disposed || generation != _generation) {
+          _closeAttemptClient(attemptClient);
           return;
         }
         backoff = reconnectBase;
@@ -274,8 +337,26 @@ class EventStream {
         final SseParser parser = SseParser();
         final Completer<void> done = Completer<void>();
         _streamDone = done;
+        Timer? watchdog;
+        bool stalled = false;
+        void armWatchdog() {
+          watchdog?.cancel();
+          if (idleTimeout <= Duration.zero) return;
+          watchdog = Timer(idleTimeout, () {
+            stalled = true;
+            if (!done.isCompleted) {
+              done.complete();
+            }
+          });
+        }
+
+        _lastDataAt = DateTime.now();
+        armWatchdog();
         _subscription = byteStream.transform(utf8.decoder).listen(
           (String chunk) {
+            // 任何字节 (事件或 `: ping` 心跳) 都说明连接活着。
+            _lastDataAt = DateTime.now();
+            armWatchdog();
             for (final HubEvent event in parser.add(chunk)) {
               if (event.seq != null) {
                 _lastSeq = event.seq;
@@ -304,21 +385,29 @@ class EventStream {
           cancelOnError: true,
         );
         await done.future;
+        watchdog?.cancel();
         await _subscription?.cancel();
         _subscription = null;
         _streamDone = null;
+        _closeAttemptClient(attemptClient);
         if (_disposed || generation != _generation) {
           return;
+        }
+        if (stalled) {
+          _lastError = 'SSE 心跳超时';
         }
         // 流正常结束 (服务端断开慢消费者、网络中断): 退避后重连,
         // since 已记到 _lastSeq, 重连自动补齐。
         _setStatus(EventStreamStatus.disconnected);
       } on EventStreamHttpException catch (error) {
-        // 400/401/403: 密钥不对或任务过滤非法, 重连也没用, 停连;
-        // 页面靠轮询回退继续工作, 不在这里死循环刷 Hub。
         _lastError = 'Hub 拒绝 SSE 连接 (${error.statusCode})';
         _setStatus(EventStreamStatus.disconnected);
-        return;
+        if (!error.isRetryable) {
+          // 400/401/403/404: 密钥不对或任务过滤非法, 重连也没用, 停连;
+          // 页面靠轮询回退继续工作, 不在这里死循环刷 Hub。
+          return;
+        }
+        // PR #51 P2-3: 5xx/408/429 落到下面的退避重连。
       } catch (error) {
         _lastError = error.toString();
         _setStatus(EventStreamStatus.disconnected);

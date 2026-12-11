@@ -3,7 +3,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { SseParser, EventStream } from '../events.js';
+import { SseParser, EventStream, isRetryableStatus } from '../events.js';
 
 const enc = new TextEncoder();
 
@@ -192,12 +192,23 @@ describe('EventStream', () => {
     // 在“你”的 UTF-8 字节中间切一刀。
     const cut = full.indexOf(0xbd);
     let calls = 0;
-    const fetchFn = async () => {
+    const fetchFn = async (url, { signal } = {}) => {
       calls += 1;
       if (calls > 1) {
-        // 重连后保持空闲打开, 不再重放同一事件。
+        // 重连后保持空闲打开, 不再重放同一事件。流必须认 abort 信号,
+        // 否则 disconnect() 停不掉读循环, 进程要等默认 60s 看门狗才退出。
         return new Response(
-          new ReadableStream({ type: 'bytes', pull() {} }),
+          new ReadableStream({
+            type: 'bytes',
+            start(controller) {
+              if (signal) {
+                signal.addEventListener('abort', () =>
+                  controller.error(new DOMException('aborted', 'AbortError')),
+                );
+              }
+            },
+            pull() {},
+          }),
           { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
         );
       }
@@ -217,5 +228,141 @@ describe('EventStream', () => {
 
     assert.equal(received.length, 1);
     assert.equal(received[0].data.text, '你好');
+  });
+});
+
+// PR #51 P2-3 / P2-4 / P2-5
+describe('EventStream PR #51 修复', () => {
+  // idle 流必须认 abort 信号: 否则 disconnect() 停不掉读循环, 进程要等
+  // 默认 60s 看门狗到期才退出, node --test 会拖满一分钟。
+  const idle = (signal) =>
+    new Response(
+      new ReadableStream({
+        type: 'bytes',
+        start(controller) {
+          if (signal) {
+            signal.addEventListener('abort', () =>
+              controller.error(new DOMException('aborted', 'AbortError')),
+            );
+          }
+        },
+        pull() {},
+      }),
+      {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream' },
+      },
+    );
+
+  it('P2-3: isRetryableStatus 只放行 5xx/408/429', () => {
+    for (const s of [500, 502, 503, 504, 408, 429]) assert.equal(isRetryableStatus(s), true, String(s));
+    for (const s of [400, 401, 403, 404, 422]) assert.equal(isRetryableStatus(s), false, String(s));
+  });
+
+  it('P2-3: 503 退避重连, 恢复后 connected', async () => {
+    let calls = 0;
+    const fetchFn = async (url, { signal } = {}) => {
+      calls += 1;
+      if (calls <= 2) return new Response('busy', { status: 503 });
+      return idle(signal);
+    };
+    const stream = new EventStream({
+      baseUrl: 'http://127.0.0.1:8000',
+      apiKey: 'tenant-key-for-test',
+      fetchFn,
+      reconnectBaseMs: 10,
+      reconnectMaxMs: 20,
+    });
+    const statuses = [];
+    stream.onStatus = (status) => statuses.push(status);
+    stream.connect();
+    await sleep(200);
+    stream.disconnect();
+    assert.ok(calls >= 3);
+    assert.ok(!statuses.includes('error'));
+    assert.ok(statuses.includes('connected'));
+  });
+
+  it('P2-4: connect(tasks, { since: 0 }) 首连即带 since=0', async () => {
+    const urls = [];
+    const fetchFn = async (url, { signal } = {}) => {
+      urls.push(url);
+      return idle(signal);
+    };
+    const stream = new EventStream({
+      baseUrl: 'http://127.0.0.1:8000',
+      apiKey: 'tenant-key-for-test',
+      tasks: ['t1'],
+      fetchFn,
+    });
+    stream.connect(undefined, { since: 0 });
+    await sleep(50);
+    stream.disconnect();
+    assert.equal(new URL(urls[0]).searchParams.get('since'), '0');
+    assert.equal(new URL(urls[0]).searchParams.get('tasks'), 't1');
+  });
+
+  it('P2-5: 静默不发数据超 idleTimeoutMs 判断开并重连', async () => {
+    let calls = 0;
+    const fetchFn = async (url, { signal }) => {
+      calls += 1;
+      return new Response(
+        new ReadableStream({
+          type: 'bytes',
+          start(controller) {
+            signal.addEventListener('abort', () => controller.error(new DOMException('aborted', 'AbortError')));
+          },
+          pull() {},
+        }),
+        { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+      );
+    };
+    const stream = new EventStream({
+      baseUrl: 'http://127.0.0.1:8000',
+      apiKey: 'tenant-key-for-test',
+      fetchFn,
+      reconnectBaseMs: 10,
+      reconnectMaxMs: 20,
+      idleTimeoutMs: 50,
+    });
+    const statuses = [];
+    stream.onStatus = (status) => statuses.push(status);
+    stream.connect();
+    await sleep(300);
+    stream.disconnect();
+    assert.ok(calls >= 2, `calls=${calls}`);
+    assert.ok(statuses.filter((s) => s === 'connected').length >= 2);
+    assert.ok(statuses.includes('disconnected'));
+  });
+
+  it('P2-5: 心跳持续到达时不触发看门狗', async () => {
+    let calls = 0;
+    const fetchFn = async () => {
+      calls += 1;
+      let timer = null;
+      return new Response(
+        new ReadableStream({
+          type: 'bytes',
+          start(controller) {
+            timer = setInterval(() => controller.enqueue(enc.encode(': ping\n\n')), 20);
+          },
+          cancel() {
+            clearInterval(timer);
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+      );
+    };
+    const stream = new EventStream({
+      baseUrl: 'http://127.0.0.1:8000',
+      apiKey: 'tenant-key-for-test',
+      fetchFn,
+      idleTimeoutMs: 80,
+    });
+    stream.connect();
+    await sleep(300);
+    assert.equal(stream.status, 'connected');
+    stream.disconnect();
+    assert.equal(calls, 1);
   });
 });
