@@ -1,7 +1,7 @@
 {
-  "version": "0.1.0",
-  "notes": "首个带程序内更新的 Windows 版本: 安装器 + 版本清单已就绪。",
-  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.0/agent-fleet-setup-0.1.0.exe",
-  "windows_size_mb": 11.7,
-  "windows_sha256": "6bbc8ecdf649cf235c8e402f203fd449fe664efd476b5317210186305ca1f97c"
+  "version": "0.1.1",
+  "notes": "0.1.1: 群聊 v0.1, PR #51 七条 P2 修复, P0 舰队协调。已装 0.1.0 可程序内升级。",
+  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.1/agent-fleet-setup-0.1.1.exe",
+  "windows_size_mb": 11.8,
+  "windows_sha256": "e5740e135be953b1930668268c586c0c74996d6b9a7e6de8fd85172af0670c23"
 }
