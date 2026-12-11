@@ -318,6 +318,146 @@ class ApiClient {
     return WorkflowRun.fromJson(data);
   }
 
+  /// 类型化接口: 群聊 v0.1 (docs/group-chat-spec-v0.1.md §3.1)。动作一律
+  /// POST 子路径, 只用现有 get/post, 不引入 PATCH/DELETE; 全走租户密钥。
+  Future<List<GroupChat>> listGroupChats() async {
+    final List<dynamic> data = await getList('/group-chats');
+    return data
+        .map((dynamic item) => GroupChat.fromJson(_asListItem(item)))
+        .toList();
+  }
+
+  Future<GroupChat> getGroupChat(String chatId) async {
+    final Map<String, dynamic> data = await get('/group-chats/${_enc(chatId)}');
+    return GroupChat.fromJson(data);
+  }
+
+  /// POST /group-chats: 同一 [clientIdempotencyKey] 重发返回原群 (stored=false)。
+  Future<GroupChat> createGroupChat({
+    String? name,
+    required List<String> agentIds,
+    required String clientIdempotencyKey,
+  }) async {
+    final Map<String, dynamic> data = await post('/group-chats', data: <String, dynamic>{
+      if (name != null && name.trim().isNotEmpty) 'name': name.trim(),
+      'agent_ids': agentIds,
+      'client_idempotency_key': clientIdempotencyKey,
+    });
+    return GroupChat.fromJson(data);
+  }
+
+  Future<GroupChat> renameGroupChat(String chatId, String name) async {
+    final Map<String, dynamic> data = await post(
+      '/group-chats/${_enc(chatId)}/rename',
+      data: <String, dynamic>{'name': name},
+    );
+    return GroupChat.fromJson(data);
+  }
+
+  Future<GroupChat> pinGroupChat(String chatId) async {
+    final Map<String, dynamic> data = await post(
+      '/group-chats/${_enc(chatId)}/pin',
+      data: <String, dynamic>{},
+    );
+    return GroupChat.fromJson(data);
+  }
+
+  Future<GroupChat> unpinGroupChat(String chatId) async {
+    final Map<String, dynamic> data = await post(
+      '/group-chats/${_enc(chatId)}/unpin',
+      data: <String, dynamic>{},
+    );
+    return GroupChat.fromJson(data);
+  }
+
+  Future<GroupChat> addGroupChatMember(String chatId, String agentId) async {
+    final Map<String, dynamic> data = await post(
+      '/group-chats/${_enc(chatId)}/members',
+      data: <String, dynamic>{'agent_id': agentId},
+    );
+    return GroupChat.fromJson(data);
+  }
+
+  Future<GroupChat> removeGroupChatMember(String chatId, String agentId) async {
+    final Map<String, dynamic> data = await post(
+      '/group-chats/${_enc(chatId)}/members/${_enc(agentId)}/remove',
+      data: <String, dynamic>{},
+    );
+    return GroupChat.fromJson(data);
+  }
+
+  /// 软删; [cancelOpenTasks] 默认 false (未完成的群任务继续跑)。
+  Future<Map<String, dynamic>> deleteGroupChat(
+    String chatId, {
+    bool cancelOpenTasks = false,
+  }) async {
+    return post(
+      '/group-chats/${_enc(chatId)}/delete',
+      data: <String, dynamic>{'cancel_open_tasks': cancelOpenTasks},
+    );
+  }
+
+  /// 发群消息: 不带 [mentions] = 投给全部现成员; 带 = 只投被 @ 的成员。
+  Future<GroupMessageSendResult> sendGroupMessage(
+    String chatId, {
+    required String text,
+    List<String>? mentions,
+    required String clientIdempotencyKey,
+  }) async {
+    final Map<String, dynamic> data = await post(
+      '/group-chats/${_enc(chatId)}/messages',
+      data: <String, dynamic>{
+        'text': text,
+        if (mentions != null && mentions.isNotEmpty) 'mentions': mentions,
+        'client_idempotency_key': clientIdempotencyKey,
+      },
+    );
+    return GroupMessageSendResult.fromJson(data);
+  }
+
+  Future<List<GroupTimelineEntry>> getGroupTimeline(
+    String chatId, {
+    int? limit,
+  }) async {
+    final Map<String, dynamic> data = await get(
+      '/group-chats/${_enc(chatId)}/timeline',
+      queryParameters: limit == null
+          ? null
+          : <String, dynamic>{'limit': limit.clamp(1, 500)},
+    );
+    final dynamic entries = data['entries'];
+    if (entries is! List) return <GroupTimelineEntry>[];
+    return entries
+        .map((dynamic item) => GroupTimelineEntry.fromJson(asJsonMap(item)))
+        .toList();
+  }
+
+  Future<List<GroupFile>> listGroupFiles(String chatId) async {
+    final List<dynamic> data = await getList('/group-chats/${_enc(chatId)}/files');
+    return data
+        .map((dynamic item) => GroupFile.fromJson(_asListItem(item)))
+        .toList();
+  }
+
+  /// 转交 (只由主人在群里发起, 规则沿用 /tasks/{id}/relay)。
+  Future<Map<String, dynamic>> createGroupHandoff(
+    String chatId, {
+    required String fromTaskId,
+    required String toAgentId,
+    String? note,
+    required String clientIdempotencyKey,
+  }) async {
+    return post(
+      '/group-chats/${_enc(chatId)}/handoffs',
+      data: <String, dynamic>{
+        'from_task_id': fromTaskId,
+        'to_agent_id': toAgentId,
+        if (note != null && note.trim().isNotEmpty) 'note': note.trim(),
+        'client_idempotency_key': clientIdempotencyKey,
+      },
+    );
+  }
+
   Future<Response<dynamic>> _request(
     Future<Response<dynamic>> Function() action,
   ) async {

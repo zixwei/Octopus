@@ -28,6 +28,10 @@ class _FakeApiClient extends ApiClient {
     ];
   }
 
+  // 群聊 v0.1: Agents 页会单独拉群聊列表; 这里没有群聊。
+  @override
+  Future<List<GroupChat>> listGroupChats() async => <GroupChat>[];
+
   @override
   Future<List<Connector>> listConnectors() async {
     return <Connector>[

@@ -1,0 +1,433 @@
+import 'package:octopus/core/api_client.dart';
+import 'package:octopus/core/auth_store.dart';
+import 'package:octopus/core/models.dart';
+import 'package:octopus/pages/agents_page.dart';
+import 'package:octopus/pages/group_chat_pane.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+/// 群聊 v0.1 (docs/group-chat-spec-v0.1.md §7 Flutter) 的 widget / 模型测试。
+/// 真机项 (SSE 推入、两端同步、Files sha 对得上) 见 PR 验收清单, 这里覆盖:
+/// "+" 菜单、创建对话框过滤与禁用、群聊分区置顶在前、右键 / 长按与 "..." 菜单、
+/// 只剩 1 个成员时移出禁用、"转交给…" 只对 completed 可点、@ 选成员、
+/// 单聊面板不再把群任务当当前会话、模型防御式解析。
+
+const Agent _console = Agent(agentId: 'console', name: 'Console', status: 'Active');
+const Agent _alice = Agent(agentId: 'alice', name: 'ALICE', status: 'Active');
+const Agent _bob = Agent(agentId: 'bob', name: 'BOB', status: 'Active');
+const Agent _pending = Agent(agentId: 'pend', name: 'PEND', status: 'Pending');
+const Agent _suspended = Agent(agentId: 'sus', name: 'SUS', status: 'Suspended');
+const List<Agent> _agents = <Agent>[_console, _alice, _bob, _pending, _suspended];
+
+GroupChatMember _member(String id, String name) => GroupChatMember(
+      agentId: id,
+      name: name,
+      status: 'member',
+      agentStatus: 'Active',
+    );
+
+final GroupChat _pinned = GroupChat(
+  chatId: 'gc-1',
+  name: '置顶群',
+  status: 'active',
+  pinnedAt: DateTime.utc(2026, 12, 10, 9),
+  members: <GroupChatMember>[_member('alice', 'ALICE'), _member('bob', 'BOB')],
+  taskIds: const <String>['gt-1', 'gt-2'],
+  openTaskCount: 1,
+);
+
+final GroupChat _normal = GroupChat(
+  chatId: 'gc-2',
+  name: '普通群',
+  status: 'active',
+  members: <GroupChatMember>[_member('alice', 'ALICE'), _member('bob', 'BOB')],
+);
+
+class _GroupFakeApiClient extends ApiClient {
+  _GroupFakeApiClient() : super(authStore: AuthStore());
+
+  List<String>? lastMentions;
+  String? lastText;
+  String? lastKey;
+
+  @override
+  Future<List<Agent>> listAgents() async => _agents;
+
+  @override
+  Future<List<TaskItem>> listTasks({String? groupId}) async => <TaskItem>[
+        // alice 只有一个群任务: 单聊面板不能把它当当前会话。
+        TaskItem(
+          taskId: 'gt-1',
+          agentId: 'alice',
+          title: '置顶群 · 大家好',
+          status: 'submitted',
+          groupId: 'gc-1',
+          createdAt: DateTime.utc(2026, 12, 10, 9, 5),
+        ),
+        // bob: 一个已删群留下的群任务 (列表里没有映射, 靠 gc- 前缀兜底) +
+        // 一个普通单聊任务。
+        TaskItem(
+          taskId: 'gt-old',
+          agentId: 'bob',
+          title: '旧群任务',
+          status: 'working',
+          groupId: 'gc-deleted',
+          createdAt: DateTime.utc(2026, 12, 10, 9, 9),
+        ),
+        TaskItem(
+          taskId: 'task-b',
+          agentId: 'bob',
+          title: '普通任务',
+          status: 'submitted',
+          createdAt: DateTime.utc(2026, 12, 10, 9, 1),
+        ),
+      ];
+
+  @override
+  Future<List<Approval>> listApprovals() async => <Approval>[];
+
+  @override
+  Future<Map<String, dynamic>> getAgentSubscription(String agentId) async =>
+      <String, dynamic>{'subscription': null};
+
+  @override
+  Future<List<TaskMessage>> listTaskMessages(String taskId) async =>
+      <TaskMessage>[];
+
+  @override
+  Future<List<GroupChat>> listGroupChats() async => <GroupChat>[_pinned, _normal];
+
+  @override
+  Future<GroupChat> getGroupChat(String chatId) async =>
+      chatId == _pinned.chatId ? _pinned : _normal;
+
+  @override
+  Future<List<GroupFile>> listGroupFiles(String chatId) async => <GroupFile>[];
+
+  @override
+  Future<List<GroupTimelineEntry>> getGroupTimeline(String chatId,
+          {int? limit}) async =>
+      <GroupTimelineEntry>[
+        GroupTimelineEntry(
+          kind: 'message',
+          entryId: 'gm-1',
+          groupMessageId: 'gm-1',
+          text: '大家好, 帮我看看',
+          createdAt: DateTime.utc(2026, 12, 10, 9, 5),
+          awaitingReplyAgentIds: const <String>['bob'],
+          deliveries: const <GroupDelivery>[
+            GroupDelivery(agentId: 'alice', mode: 'dispatched', taskId: 'gt-1'),
+            GroupDelivery(agentId: 'bob', mode: 'dispatched', taskId: 'gt-2'),
+          ],
+        ),
+        GroupTimelineEntry(
+          kind: 'reply',
+          entryId: 'm-1',
+          agentId: 'alice',
+          agentName: 'ALICE',
+          text: '第一部分看完了',
+          taskId: 'gt-1',
+          taskStatus: 'completed',
+          inReplyTo: 'gm-1',
+          createdAt: DateTime.utc(2026, 12, 10, 9, 6),
+        ),
+        GroupTimelineEntry(
+          kind: 'reply',
+          entryId: 'm-2',
+          agentId: 'bob',
+          agentName: 'BOB',
+          text: '我还在看',
+          taskId: 'gt-2',
+          taskStatus: 'working',
+          inReplyTo: 'gm-1',
+          createdAt: DateTime.utc(2026, 12, 10, 9, 7),
+        ),
+        GroupTimelineEntry(
+          kind: 'system',
+          entryId: 'gt-3:failed',
+          agentId: 'bob',
+          agentName: 'BOB',
+          status: 'failed',
+          failureReason: '宿主超时',
+          createdAt: DateTime.utc(2026, 12, 10, 9, 8),
+        ),
+      ];
+
+  @override
+  Future<GroupMessageSendResult> sendGroupMessage(
+    String chatId, {
+    required String text,
+    List<String>? mentions,
+    required String clientIdempotencyKey,
+  }) async {
+    lastText = text;
+    lastMentions = mentions;
+    lastKey = clientIdempotencyKey;
+    return const GroupMessageSendResult(groupMessageId: 'gm-2');
+  }
+}
+
+Widget _wrap(Widget child, ApiClient client) {
+  return ProviderScope(
+    overrides: <Override>[apiClientProvider.overrideWithValue(client)],
+    child: MaterialApp(home: Scaffold(body: child)),
+  );
+}
+
+Future<void> _settle(WidgetTester tester) async {
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 300));
+  await tester.pump(const Duration(milliseconds: 300));
+}
+
+void main() {
+  testWidgets('"+" offers 添加成员 / 创建群聊, 添加成员 still opens registration',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(_wrap(const AgentsPage(), _GroupFakeApiClient()));
+    await _settle(tester);
+    // 列表底部 "添加成员" 行是 ListView 懒加载: 有群聊时列表变长,
+    // 该行在首屏外不会被构建; 先把成员列表往上拖一段让它建出来, 再开菜单断言。
+    // 不用 scrollUntilVisible: 页内多个 Scrollable (搜索框里也有一个),
+    // 默认取第一个会拖错地方; 直接拖成员列表本身 (探针验证过)。
+    await tester.drag(find.byType(ListView).first, const Offset(0, -500));
+    await _settle(tester);
+    await _settle(tester);
+    await tester.tap(find.byTooltip('添加成员 / 创建群聊'));
+    await _settle(tester);
+    expect(find.text('创建群聊'), findsOneWidget);
+    // 菜单项 + 列表底部原有的 "添加成员" 行。
+    expect(find.text('添加成员'), findsNWidgets(2));
+    expect(find.text('创建 Agent'), findsNothing);
+    await tester.tap(find.text('添加成员').last);
+    await _settle(tester);
+    expect(find.text('注册新 agent'), findsOneWidget);
+  });
+
+  testWidgets('"+" → 创建群聊 opens the create dialog',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(_wrap(const AgentsPage(), _GroupFakeApiClient()));
+    await _settle(tester);
+    await tester.tap(find.byTooltip('添加成员 / 创建群聊'));
+    await _settle(tester);
+    await tester.tap(find.text('创建群聊'));
+    await _settle(tester);
+    expect(find.text('群名 (可空)'), findsOneWidget);
+  });
+
+  testWidgets('create dialog: no console / Pending / Suspended, 创建 disabled at 0',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(_wrap(
+        const CreateGroupChatDialog(agents: _agents), _GroupFakeApiClient()));
+    await tester.pump();
+    expect(find.text('ALICE'), findsOneWidget);
+    expect(find.text('BOB'), findsOneWidget);
+    expect(find.text('Console'), findsNothing);
+    expect(find.text('PEND'), findsNothing);
+    expect(find.text('SUS'), findsNothing);
+    FilledButton button() =>
+        tester.widget<FilledButton>(find.widgetWithText(FilledButton, '创建'));
+    expect(button().onPressed, isNull);
+    await tester.tap(find.text('ALICE'));
+    await tester.pump();
+    expect(button().onPressed, isNotNull);
+    await tester.tap(find.text('ALICE'));
+    await tester.pump();
+    expect(button().onPressed, isNull);
+  });
+
+  testWidgets('群聊 section sits above 成员, pinned first',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(_wrap(const AgentsPage(), _GroupFakeApiClient()));
+    await _settle(tester);
+    expect(find.text('群聊'), findsOneWidget);
+    expect(find.text('成员'), findsOneWidget);
+    double y(Finder f) => tester.getTopLeft(f).dy;
+    expect(y(find.text('群聊')), lessThan(y(find.text('置顶群'))));
+    expect(y(find.text('置顶群')), lessThan(y(find.text('普通群'))));
+    expect(y(find.text('普通群')), lessThan(y(find.text('成员'))));
+    expect(y(find.text('成员')), lessThan(y(find.text('ALICE'))));
+    expect(find.byTooltip('已置顶'), findsOneWidget);
+  });
+
+  testWidgets('right-click a group: 改名 / Unpin / 删除群聊',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(_wrap(const AgentsPage(), _GroupFakeApiClient()));
+    await _settle(tester);
+    await tester.tap(find.text('置顶群'),
+        buttons: kSecondaryButton, kind: PointerDeviceKind.mouse);
+    await _settle(tester);
+    expect(find.text('改名'), findsOneWidget);
+    expect(find.text('Unpin'), findsOneWidget);
+    expect(find.text('删除群聊'), findsOneWidget);
+  });
+
+  testWidgets('long-press a group (touch) shows the same menu with Pin',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(_wrap(const AgentsPage(), _GroupFakeApiClient()));
+    await _settle(tester);
+    await tester.longPress(find.text('普通群'));
+    await _settle(tester);
+    expect(find.text('改名'), findsOneWidget);
+    expect(find.text('Pin'), findsOneWidget);
+    expect(find.text('删除群聊'), findsOneWidget);
+  });
+
+  testWidgets('group pane: timeline, "..." menu and 转交给… only for completed',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(_wrap(const AgentsPage(), _GroupFakeApiClient()));
+    await _settle(tester);
+    await tester.tap(find.text('普通群'));
+    await _settle(tester);
+    expect(find.text('大家好, 帮我看看'), findsOneWidget);
+    expect(find.text('第一部分看完了'), findsOneWidget);
+    expect(find.text('已投递未回复: BOB'), findsOneWidget);
+    expect(find.textContaining('BOB 的任务失败: 宿主超时'), findsOneWidget);
+    expect(find.text('将投递给 2 个成员'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('更多'));
+    await _settle(tester);
+    expect(find.text('群聊信息'), findsOneWidget);
+    expect(find.text('删除群聊'), findsOneWidget);
+    await tester.tapAt(const Offset(5, 5));
+    await _settle(tester);
+
+    PopupMenuItem<String> handoffItem() => tester.widget<PopupMenuItem<String>>(
+        find.ancestor(
+            of: find.text('转交给…'),
+            matching: find.byType(PopupMenuItem<String>)));
+    await tester.tap(find.byTooltip('回复菜单').first); // ALICE: completed
+    await _settle(tester);
+    expect(handoffItem().enabled, isTrue);
+    await tester.tapAt(const Offset(5, 5));
+    await _settle(tester);
+    await tester.tap(find.byTooltip('回复菜单').last); // BOB: working
+    await _settle(tester);
+    expect(handoffItem().enabled, isFalse);
+  });
+
+  testWidgets('@ picks a member: only the mentioned get the message',
+      (WidgetTester tester) async {
+    final _GroupFakeApiClient api = _GroupFakeApiClient();
+    await tester.pumpWidget(_wrap(const AgentsPage(), api));
+    await _settle(tester);
+    await tester.tap(find.text('普通群'));
+    await _settle(tester);
+    await tester.tap(find.byTooltip('@ 选成员'));
+    await _settle(tester);
+    await tester.tap(find.widgetWithText(SimpleDialogOption, 'ALICE'));
+    await _settle(tester);
+    expect(find.text('@ALICE'), findsOneWidget);
+    expect(find.text('将投递给 1 个成员'), findsOneWidget);
+    await tester.enterText(find.byType(TextField).last, '只问 alice');
+    await tester.tap(find.widgetWithText(FilledButton, '发送'));
+    await _settle(tester);
+    expect(api.lastText, '只问 alice');
+    expect(api.lastMentions, <String>['alice']);
+    expect(api.lastKey, isNotEmpty);
+    expect(find.text('@ALICE'), findsNothing);
+  });
+
+  testWidgets('info dialog: 移出 disabled when only one member is left',
+      (WidgetTester tester) async {
+    final GroupChat solo = GroupChat(
+      chatId: 'gc-3',
+      name: '单人群',
+      members: <GroupChatMember>[_member('alice', 'ALICE')],
+    );
+    await tester.pumpWidget(_wrap(
+      GroupChatInfoDialog(
+          key: const ValueKey<String>('solo'),
+          chat: solo,
+          agents: _agents,
+          vendorFor: (_) => null),
+      _GroupFakeApiClient(),
+    ));
+    await _settle(tester);
+    expect(
+        tester.widget<TextButton>(find.widgetWithText(TextButton, '移出')).onPressed,
+        isNull);
+    expect(find.text('暂无已完成的产物'), findsOneWidget);
+    await tester.pumpWidget(_wrap(
+      GroupChatInfoDialog(
+          key: const ValueKey<String>('normal'),
+          chat: _normal,
+          agents: _agents,
+          vendorFor: (_) => null),
+      _GroupFakeApiClient(),
+    ));
+    await _settle(tester);
+    expect(
+        tester
+            .widget<TextButton>(find.widgetWithText(TextButton, '移出').first)
+            .onPressed,
+        isNotNull);
+  });
+
+  testWidgets('single-chat pane never treats a group task as the conversation',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(_wrap(const AgentsPage(), _GroupFakeApiClient()));
+    await _settle(tester);
+    // 有群聊时成员列表变长, ALICE/BOB 可能在首屏外 (ListView 懒加载):
+    // 点之前先滚到可见, 否则 tap 落在窗口外打不开会话。
+    await tester.ensureVisible(find.text('ALICE'));
+    await _settle(tester);
+    await tester.tap(find.text('ALICE'));
+    await _settle(tester);
+    expect(find.text('暂无进行中任务'), findsOneWidget);
+    await tester.ensureVisible(find.text('BOB'));
+    await _settle(tester);
+    await tester.tap(find.text('BOB'));
+    await _settle(tester);
+    // 较新的 gt-old 是已删群留下的群任务, 也不能当当前会话。
+    expect(find.text('当前任务: 普通任务 · 待处理'), findsOneWidget);
+  });
+
+  test('group models parse defensively', () {
+    final GroupChat chat = GroupChat.fromJson(<String, dynamic>{
+      'chat_id': 'gc-9',
+      'name': 7,
+      'pinned_at': 'not-a-date',
+      'members': 'oops',
+      'task_ids': <dynamic>['t1', 2],
+      'open_task_count': '3',
+      'last_message_preview': <String, dynamic>{'who': 'ALICE', 'text': 'hi'},
+    });
+    expect(chat.chatId, 'gc-9');
+    expect(chat.name, '');
+    expect(chat.isPinned, isFalse);
+    expect(chat.members, isEmpty);
+    expect(chat.taskIds, <String>['t1', '2']);
+    expect(chat.openTaskCount, 3);
+    expect(chat.preview, 'ALICE: hi');
+
+    final GroupTimelineEntry entry = GroupTimelineEntry.fromJson(<String, dynamic>{
+      'kind': 'message',
+      'mentions': null,
+      'deliveries': <dynamic>[
+        <String, dynamic>{'agent_id': 'bob', 'mode': 'skipped', 'reason': 'member is Suspended'},
+        'garbage',
+      ],
+      'member_removed': 1,
+    });
+    expect(entry.isMessage, isTrue);
+    expect(entry.mentions, isEmpty);
+    expect(entry.deliveries.first.skipped, isTrue);
+    expect(entry.deliveries.length, 2);
+    expect(entry.memberRemoved, isTrue);
+
+    final GroupFile file = GroupFile.fromJson(<String, dynamic>{
+      'artifact_id': 'a1',
+      'task_id': 't1',
+      'total_size': 'x',
+    });
+    expect(file.totalSize, 0);
+    final GroupMessageSendResult sent =
+        GroupMessageSendResult.fromJson(<String, dynamic>{'stored': 'no'});
+    expect(sent.stored, isTrue);
+    expect(isGroupEligible(_console), isFalse);
+    expect(isGroupEligible(_suspended), isFalse);
+    expect(isGroupEligible(_alice), isTrue);
+  });
+}

@@ -1,0 +1,1260 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:crypto/crypto.dart';
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../core/api_client.dart';
+import '../core/errors.dart';
+import '../core/models.dart';
+import '../core/vendor_logos.dart';
+import '../theme/app_theme.dart';
+import 'agents_page.dart' show newDispatchKey, taskStatusLabel;
+
+/// 群聊 v0.1 (docs/group-chat-spec-v0.1.md §5) 的客户端部件。单独成文件,
+/// agents_page.dart 只接入口、左侧分区与右侧面板, 少改以免冲突。
+///
+/// 群聊 = 主人把已有的多个成员放进同一会话; 它不是任务也不是 agent。
+/// 每条群消息在 Hub 内扇出成每个成员各自一份普通任务, 这里只负责展示与操作,
+/// 投递 / 幂等 / 预算 / 推送全在 Hub, 客户端不持有任何新密钥。
+
+/// 客户端代发身份, 永远不能当群成员 (§2)。
+const String kConsoleAgentId = 'console';
+
+/// 每群成员上限 (§2 [Q定]), 与 Hub 一致; 超出由 Hub 返回 409。
+const int kGroupMembersMax = 8;
+
+/// 群名上限 (§2 [Q定])。
+const int kGroupNameMaxLength = 64;
+
+/// 单条群消息上限 (§2 [Q定])。
+const int kGroupTextMaxLength = 4000;
+
+/// 可以拉进群的成员: 本租户 Active, 且不是 console (不列 Pending/Suspended)。
+bool isGroupEligible(Agent agent) =>
+    agent.agentId != kConsoleAgentId && agent.status.toLowerCase() == 'active';
+
+String _agentLabel(Agent a) => a.name.isEmpty ? a.agentId : a.name;
+
+String _formatTime(DateTime? t) {
+  if (t == null) return '';
+  final DateTime l = t.toLocal();
+  String two(int v) => v.toString().padLeft(2, '0');
+  return '${l.month}/${l.day} ${two(l.hour)}:${two(l.minute)}';
+}
+
+void _snack(BuildContext context, String text) {
+  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+}
+
+String _errorText(Object e, String fallback) {
+  if (e is ApiException) {
+    if (e.message == 'budget_exceeded') return '预算已达限额, 未发送';
+    return e.message;
+  }
+  return fallback;
+}
+
+/// 超时 / 网络错误 (结果未知) 时用同一个幂等键再试一次; 有状态码的错误不重试。
+Future<T> _withRetry<T>(Future<T> Function() action) async {
+  try {
+    return await action();
+  } on ApiException catch (e) {
+    if (e.statusCode != null) rethrow;
+    return action();
+  }
+}
+
+/// 左侧栏 "群聊" 分区里的一行 (置顶在前由 Hub 排好)。右键 / 触屏长按出菜单。
+class GroupChatRow extends StatelessWidget {
+  const GroupChatRow({
+    super.key,
+    required this.chat,
+    required this.selected,
+    required this.compact,
+    required this.onTap,
+    required this.onMenu,
+  });
+
+  final GroupChat chat;
+  final bool selected;
+  final bool compact;
+  final VoidCallback onTap;
+
+  /// 右键或长按位置 (全局坐标)。
+  final ValueChanged<Offset> onMenu;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final String sub = chat.preview.isEmpty
+        ? '${chat.members.length} 个成员'
+        : chat.preview;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: AppSpacing.xs),
+      child: GestureDetector(
+        onLongPressStart: (LongPressStartDetails d) => onMenu(d.globalPosition),
+        child: PressScale(
+          onTap: onTap,
+          onSecondaryTapDown: (TapDownDetails d) => onMenu(d.globalPosition),
+          child: Container(
+            padding: EdgeInsets.all(compact ? AppSpacing.sm : AppSpacing.md),
+            decoration: BoxDecoration(
+              color: selected ? AppColors.accentMuted : Colors.transparent,
+              borderRadius: BorderRadius.circular(AppRadius.md),
+            ),
+            child: Row(
+              children: <Widget>[
+                GroupAvatar(size: compact ? 32 : 40),
+                const SizedBox(width: AppSpacing.md),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Row(
+                        children: <Widget>[
+                          Expanded(
+                            // 注意: 这里不能包 Tooltip —— Tooltip 自带长按识别器,
+                            // 会在手势竞技场里抢赢本行的 onLongPressStart, 导致
+                            // 触屏长按只弹出名字提示、不出菜单 (group_chat_test
+                            // long-press 用例曾因此失败)。
+                            child: Text(
+                              chat.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.bodyMedium
+                                  ?.copyWith(fontWeight: FontWeight.w600),
+                            ),
+                          ),
+                          if (chat.isPinned)
+                            const Tooltip(
+                              message: '已置顶',
+                              child: Icon(Icons.push_pin,
+                                  size: 14, color: AppColors.accent),
+                            ),
+                        ],
+                      ),
+                      // 同上: 副标题也不包 Tooltip, 否则同样抢长按。
+                      Text(sub,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelMedium),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 群头像: 群聊没有厂商, 用统一图标。
+class GroupAvatar extends StatelessWidget {
+  const GroupAvatar({super.key, this.size = 40});
+
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: size,
+      height: size,
+      decoration: const BoxDecoration(
+        shape: BoxShape.circle,
+        color: AppColors.accentMuted,
+      ),
+      child: Icon(Icons.groups,
+          size: size * 0.55, color: AppColors.accent),
+    );
+  }
+}
+
+/// 创建群聊对话框 (§5): 群名可空 + 勾选本租户 Active 成员 (不列 console /
+/// Pending / Suspended); 0 个勾选时"创建"禁用; 每次打开生成一个派发键,
+/// 超时重试复用。成功返回新群, 取消返回 null。
+class CreateGroupChatDialog extends ConsumerStatefulWidget {
+  const CreateGroupChatDialog({super.key, required this.agents});
+
+  final List<Agent> agents;
+
+  @override
+  ConsumerState<CreateGroupChatDialog> createState() =>
+      _CreateGroupChatDialogState();
+}
+
+class _CreateGroupChatDialogState extends ConsumerState<CreateGroupChatDialog> {
+  final TextEditingController _name = TextEditingController();
+  final List<String> _picked = <String>[];
+  late final String _key = newDispatchKey();
+  bool _busy = false;
+  String? _error;
+
+  List<Agent> get _eligible => widget.agents.where(isGroupEligible).toList();
+
+  @override
+  void dispose() {
+    _name.dispose();
+    super.dispose();
+  }
+
+  Future<void> _create() async {
+    if (_picked.isEmpty || _busy) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final GroupChat chat = await _withRetry<GroupChat>(
+        () => ref.read(apiClientProvider).createGroupChat(
+              name: _name.text,
+              agentIds: List<String>.of(_picked),
+              clientIdempotencyKey: _key,
+            ),
+      );
+      if (!mounted) return;
+      Navigator.of(context).pop(chat);
+    } catch (e) {
+      if (mounted) setState(() => _error = _errorText(e, '创建群聊失败, 请重试'));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final List<Agent> eligible = _eligible;
+    return AlertDialog(
+      title: const Text('创建群聊'),
+      content: SizedBox(
+        width: 420,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            TextField(
+              controller: _name,
+              maxLength: kGroupNameMaxLength,
+              decoration: const InputDecoration(
+                labelText: '群名 (可空)',
+                hintText: '留空则用成员名拼接',
+              ),
+            ),
+            const SizedBox(height: AppSpacing.sm),
+            Text('选择成员 (最多 $kGroupMembersMax 个, 已选 ${_picked.length})',
+                style: theme.textTheme.labelMedium),
+            if (eligible.isEmpty)
+              Padding(
+                padding: const EdgeInsets.all(AppSpacing.md),
+                child: Text('暂无可拉进群的 Active 成员',
+                    style: theme.textTheme.labelMedium),
+              ),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 320),
+              child: ListView(
+                shrinkWrap: true,
+                children: <Widget>[
+                  for (final Agent a in eligible)
+                    CheckboxListTile(
+                      dense: true,
+                      value: _picked.contains(a.agentId),
+                      title: Text(_agentLabel(a)),
+                      subtitle: Text(a.agentId),
+                      onChanged: _busy ||
+                              (!_picked.contains(a.agentId) &&
+                                  _picked.length >= kGroupMembersMax)
+                          ? null
+                          : (bool? v) => setState(() {
+                                if (v == true) {
+                                  _picked.add(a.agentId);
+                                } else {
+                                  _picked.remove(a.agentId);
+                                }
+                              }),
+                    ),
+                ],
+              ),
+            ),
+            if (_error != null)
+              Padding(
+                padding: const EdgeInsets.only(top: AppSpacing.sm),
+                child: Text(_error!,
+                    style: TextStyle(color: theme.colorScheme.error)),
+              ),
+          ],
+        ),
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: _busy ? null : () => Navigator.of(context).pop(),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          onPressed: (_picked.isEmpty || _busy) ? null : _create,
+          child: const Text('创建'),
+        ),
+      ],
+    );
+  }
+}
+
+/// 改名对话框, 返回新名字 (取消为 null; 空串 = 恢复默认名)。
+Future<String?> showRenameGroupChatDialog(
+    BuildContext context, GroupChat chat) {
+  return showDialog<String>(
+    context: context,
+    builder: (_) => _RenameGroupChatDialog(initial: chat.name),
+  );
+}
+
+class _RenameGroupChatDialog extends StatefulWidget {
+  const _RenameGroupChatDialog({required this.initial});
+
+  final String initial;
+
+  @override
+  State<_RenameGroupChatDialog> createState() => _RenameGroupChatDialogState();
+}
+
+class _RenameGroupChatDialogState extends State<_RenameGroupChatDialog> {
+  late final TextEditingController _name =
+      TextEditingController(text: widget.initial);
+
+  @override
+  void dispose() {
+    _name.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('改名'),
+      content: TextField(
+        controller: _name,
+        autofocus: true,
+        maxLength: kGroupNameMaxLength,
+        decoration: const InputDecoration(
+          labelText: '群名',
+          hintText: '留空则用成员名拼接',
+        ),
+        onSubmitted: (String v) => Navigator.of(context).pop(v.trim()),
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(_name.text.trim()),
+          child: const Text('保存'),
+        ),
+      ],
+    );
+  }
+}
+
+/// 改名流程 (左侧右键与群面板共用)。成功返回 true; 变化由 SSE 推回各端。
+Future<bool> renameGroupChatFlow(
+    BuildContext context, WidgetRef ref, GroupChat chat) async {
+  final String? name = await showRenameGroupChatDialog(context, chat);
+  if (name == null || !context.mounted) return false;
+  try {
+    await ref.read(apiClientProvider).renameGroupChat(chat.chatId, name);
+    return true;
+  } catch (e) {
+    if (context.mounted) _snack(context, _errorText(e, '改名失败, 请重试'));
+    return false;
+  }
+}
+
+/// Pin / Unpin 流程。
+Future<bool> togglePinGroupChatFlow(
+    BuildContext context, WidgetRef ref, GroupChat chat) async {
+  final ApiClient api = ref.read(apiClientProvider);
+  try {
+    if (chat.isPinned) {
+      await api.unpinGroupChat(chat.chatId);
+    } else {
+      await api.pinGroupChat(chat.chatId);
+    }
+    return true;
+  } catch (e) {
+    if (context.mounted) _snack(context, _errorText(e, '操作失败, 请重试'));
+    return false;
+  }
+}
+
+/// 删除群聊流程 (§4): 确认框显示未完成数并给"同时取消"勾选 (默认不勾,
+/// 未完成的群任务继续跑, 仍可在"任务"页看到)。删除成功返回 true。
+Future<bool> deleteGroupChatFlow(
+    BuildContext context, WidgetRef ref, GroupChat chat) async {
+  GroupChat fresh = chat;
+  try {
+    fresh = await ref.read(apiClientProvider).getGroupChat(chat.chatId);
+  } catch (_) {
+    // 取不到最新未完成数就用列表里的值, 不挡删除。
+  }
+  if (!context.mounted) return false;
+  final bool? cancelOpen = await showDialog<bool>(
+    context: context,
+    builder: (_) => DeleteGroupChatDialog(chat: fresh),
+  );
+  if (cancelOpen == null || !context.mounted) return false;
+  try {
+    await ref
+        .read(apiClientProvider)
+        .deleteGroupChat(chat.chatId, cancelOpenTasks: cancelOpen);
+    return true;
+  } catch (e) {
+    if (context.mounted) _snack(context, _errorText(e, '删除群聊失败, 请重试'));
+    return false;
+  }
+}
+
+/// 删群确认框: pop(false) = 删除但不取消任务, pop(true) = 删除并取消未完成
+/// 的群任务, pop(null) = 不删。
+class DeleteGroupChatDialog extends StatefulWidget {
+  const DeleteGroupChatDialog({super.key, required this.chat});
+
+  final GroupChat chat;
+
+  @override
+  State<DeleteGroupChatDialog> createState() => _DeleteGroupChatDialogState();
+}
+
+class _DeleteGroupChatDialogState extends State<DeleteGroupChatDialog> {
+  bool _cancelOpen = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final int open = widget.chat.openTaskCount;
+    return AlertDialog(
+      title: const Text('删除群聊'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text('删除「${widget.chat.name}」? 群从列表消失; 任务、消息、产物与审计都保留。'),
+          const SizedBox(height: AppSpacing.sm),
+          Text('未完成的群任务: $open 个'),
+          CheckboxListTile(
+            contentPadding: EdgeInsets.zero,
+            value: _cancelOpen,
+            onChanged: open == 0
+                ? null
+                : (bool? v) => setState(() => _cancelOpen = v ?? false),
+            title: const Text('同时取消未完成的群任务'),
+          ),
+        ],
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('不删除'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(_cancelOpen),
+          child: const Text('删除'),
+        ),
+      ],
+    );
+  }
+}
+
+/// 群聊信息 (§5): 成员列表 (加成员、移出; 只剩 1 个时移出按钮禁用) 与 Files
+/// (调 /group-chats/{id}/files, 下载复用读产物接口并核对 sha256)。
+class GroupChatInfoDialog extends ConsumerStatefulWidget {
+  const GroupChatInfoDialog({
+    super.key,
+    required this.chat,
+    required this.agents,
+    required this.vendorFor,
+  });
+
+  final GroupChat chat;
+  final List<Agent> agents;
+  final String? Function(String agentId) vendorFor;
+
+  @override
+  ConsumerState<GroupChatInfoDialog> createState() =>
+      _GroupChatInfoDialogState();
+}
+
+class _GroupChatInfoDialogState extends ConsumerState<GroupChatInfoDialog> {
+  late GroupChat _chat = widget.chat;
+  List<GroupFile> _files = <GroupFile>[];
+  bool _loadingFiles = true;
+  bool _busy = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadFiles();
+  }
+
+  Future<void> _loadFiles() async {
+    try {
+      final List<GroupFile> files =
+          await ref.read(apiClientProvider).listGroupFiles(_chat.chatId);
+      if (!mounted) return;
+      setState(() {
+        _files = files;
+        _loadingFiles = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loadingFiles = false;
+        _error = _errorText(e, '加载 Files 失败');
+      });
+    }
+  }
+
+  Future<void> _run(Future<GroupChat> Function(ApiClient api) action) async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final GroupChat updated = await action(ref.read(apiClientProvider));
+      if (mounted) setState(() => _chat = updated);
+    } catch (e) {
+      if (mounted) setState(() => _error = _errorText(e, '操作失败, 请重试'));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _download(GroupFile file) async {
+    try {
+      final Map<String, dynamic> raw = await ref
+          .read(apiClientProvider)
+          .readTaskArtifact(file.taskId, file.artifactId);
+      final String? data = readString(raw, 'data');
+      if (data == null) {
+        if (mounted) _snack(context, '下载失败: Hub 未返回内容');
+        return;
+      }
+      final Uint8List bytes = base64Decode(data);
+      final String local = sha256.convert(bytes).toString();
+      final String? remote = readString(raw, 'sha256');
+      if (remote != null && remote != local) {
+        if (mounted) _snack(context, '下载失败: sha256 不一致');
+        return;
+      }
+      final String? path = await FilePicker.platform.saveFile(
+        dialogTitle: '保存群文件',
+        fileName: file.artifactId,
+        bytes: bytes,
+      );
+      if (!mounted) return;
+      if (path != null && path.isNotEmpty) {
+        _snack(context, '已保存到 $path · sha256 ${local.substring(0, 12)}… 已核对');
+      }
+    } catch (e) {
+      if (mounted) _snack(context, _errorText(e, '下载失败, 请重试'));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final Set<String> memberIds =
+        _chat.members.map((GroupChatMember m) => m.agentId).toSet();
+    final List<Agent> addable = widget.agents
+        .where((Agent a) => isGroupEligible(a) && !memberIds.contains(a.agentId))
+        .toList();
+    final bool canRemove = _chat.members.length > 1 && !_busy;
+    final bool canAdd =
+        !_busy && addable.isNotEmpty && _chat.members.length < kGroupMembersMax;
+    return AlertDialog(
+      title: Text('群聊信息 · ${_chat.name}'),
+      content: SizedBox(
+        width: 480,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Text(
+                        '成员 (${_chat.members.length}/$kGroupMembersMax)',
+                        style: theme.textTheme.titleSmall),
+                  ),
+                  PopupMenuButton<String>(
+                    tooltip: '加成员',
+                    enabled: canAdd,
+                    onSelected: (String id) => _run(
+                        (ApiClient api) => api.addGroupChatMember(_chat.chatId, id)),
+                    itemBuilder: (_) => <PopupMenuEntry<String>>[
+                      for (final Agent a in addable)
+                        PopupMenuItem<String>(
+                            value: a.agentId, child: Text(_agentLabel(a))),
+                    ],
+                    child: const Padding(
+                      padding: EdgeInsets.all(AppSpacing.sm),
+                      child: Text('+ 加成员',
+                          style: TextStyle(color: AppColors.accent)),
+                    ),
+                  ),
+                ],
+              ),
+              for (final GroupChatMember m in _chat.members)
+                ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: VendorAvatar(
+                      vendor: widget.vendorFor(m.agentId),
+                      name: m.displayName,
+                      size: 32),
+                  title: Text(m.displayName),
+                  subtitle: Text(m.isActiveAgent
+                      ? m.agentId
+                      : '${m.agentId} · ${m.agentStatus}'),
+                  trailing: TextButton(
+                    onPressed: canRemove
+                        ? () => _run((ApiClient api) =>
+                            api.removeGroupChatMember(_chat.chatId, m.agentId))
+                        : null,
+                    child: const Text('移出'),
+                  ),
+                ),
+              const Divider(),
+              Text('Files', style: theme.textTheme.titleSmall),
+              if (_loadingFiles)
+                const Padding(
+                  padding: EdgeInsets.all(AppSpacing.md),
+                  child: Center(child: CircularProgressIndicator()),
+                )
+              else if (_files.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.all(AppSpacing.sm),
+                  child: Text('暂无已完成的产物', style: theme.textTheme.labelMedium),
+                ),
+              for (final GroupFile f in _files)
+                ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.insert_drive_file_outlined),
+                  title: Text(f.artifactId,
+                      maxLines: 1, overflow: TextOverflow.ellipsis),
+                  subtitle: Text(
+                      '${f.agentName.isEmpty ? f.agentId : f.agentName} · '
+                      '${f.contentType} · ${f.totalSize} B'),
+                  trailing: IconButton(
+                    tooltip: '下载',
+                    icon: const Icon(Icons.download),
+                    onPressed: () => _download(f),
+                  ),
+                ),
+              if (_error != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: AppSpacing.sm),
+                  child: Text(_error!,
+                      style: TextStyle(color: theme.colorScheme.error)),
+                ),
+            ],
+          ),
+        ),
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('关闭'),
+        ),
+      ],
+    );
+  }
+}
+
+/// 群会话面板 (§5): 时间线 (主人消息、各成员回复带头像与名字、"已投递未回复"、
+/// 失败系统行) + 支持 @ 选成员的输入框; 成员回复菜单里有"转交给…"
+/// (只对 completed 任务可点)。v0.1 群里不发文件。
+///
+/// 实时: 不新开 EventStream、不新增轮询; Agents 页收到 group.* / task.*
+/// 后防抖 300ms 刷新并递增 [refreshTick], 面板随之重读时间线。
+class GroupChatPane extends ConsumerStatefulWidget {
+  const GroupChatPane({
+    super.key,
+    required this.chat,
+    required this.agents,
+    required this.vendorFor,
+    required this.refreshTick,
+    required this.fallbackPolling,
+    required this.onChanged,
+    required this.onDeleted,
+  });
+
+  final GroupChat chat;
+  final List<Agent> agents;
+  final String? Function(String agentId) vendorFor;
+  final int refreshTick;
+  final bool fallbackPolling;
+
+  /// 群信息有变 (改名 / 成员 / Pin), 让 Agents 页刷新群列表。
+  final VoidCallback onChanged;
+  final VoidCallback onDeleted;
+
+  @override
+  ConsumerState<GroupChatPane> createState() => _GroupChatPaneState();
+}
+
+class _GroupChatPaneState extends ConsumerState<GroupChatPane> {
+  final TextEditingController _input = TextEditingController();
+  final ScrollController _scroll = ScrollController();
+  final List<String> _mentions = <String>[];
+  List<GroupTimelineEntry> _entries = <GroupTimelineEntry>[];
+  bool _loading = true;
+  bool _sending = false;
+  String? _error;
+
+  /// 本条消息的幂等键: 超时重试复用, 发送成功后清空。
+  String? _pendingKey;
+
+  GroupChat get _chat => widget.chat;
+
+  String _nameOf(String agentId) {
+    for (final GroupChatMember m in _chat.members) {
+      if (m.agentId == agentId) return m.displayName;
+    }
+    for (final GroupChatMember m in _chat.removedMembers) {
+      if (m.agentId == agentId) return m.displayName;
+    }
+    return agentId;
+  }
+
+  /// 发送前显示的收件人数: @ 了就是被 @ 的人, 否则是全部 Active 现成员
+  /// (非 Active 的 Hub 会标 skipped 并写明原因)。
+  int get _recipientCount => _mentions.isNotEmpty
+      ? _mentions.length
+      : _chat.members.where((GroupChatMember m) => m.isActiveAgent).length;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _load());
+  }
+
+  @override
+  void didUpdateWidget(GroupChatPane oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.refreshTick != widget.refreshTick) _load();
+    // 被移出的成员不能再被 @。
+    final Set<String> ids =
+        _chat.members.map((GroupChatMember m) => m.agentId).toSet();
+    _mentions.removeWhere((String id) => !ids.contains(id));
+  }
+
+  @override
+  void dispose() {
+    _input.dispose();
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    try {
+      final List<GroupTimelineEntry> entries =
+          await ref.read(apiClientProvider).getGroupTimeline(_chat.chatId);
+      if (!mounted) return;
+      setState(() {
+        _entries = entries;
+        _loading = false;
+        _error = null;
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _scroll.hasClients) {
+          _scroll.jumpTo(_scroll.position.maxScrollExtent);
+        }
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = _errorText(e, '加载群消息失败, 请重试');
+      });
+    }
+  }
+
+  Future<void> _pickMention() async {
+    final List<GroupChatMember> choices = _chat.members
+        .where((GroupChatMember m) => !_mentions.contains(m.agentId))
+        .toList();
+    if (choices.isEmpty) return;
+    final String? picked = await showDialog<String>(
+      context: context,
+      builder: (BuildContext ctx) => SimpleDialog(
+        title: const Text('@ 选成员'),
+        children: <Widget>[
+          for (final GroupChatMember m in choices)
+            SimpleDialogOption(
+              onPressed: () => Navigator.of(ctx).pop(m.agentId),
+              child: Text(m.displayName),
+            ),
+        ],
+      ),
+    );
+    if (picked == null || !mounted) return;
+    setState(() => _mentions.add(picked));
+  }
+
+  /// 在输入框末尾敲 "@" 时直接弹出选人, 选中后去掉这个 "@"。
+  void _onInputChanged(String value) {
+    if (value.endsWith('@')) {
+      _input.text = value.substring(0, value.length - 1);
+      _input.selection =
+          TextSelection.collapsed(offset: _input.text.length);
+      _pickMention();
+    }
+  }
+
+  Future<void> _send() async {
+    final String text = _input.text.trim();
+    if (text.isEmpty || _sending) return;
+    if (text.length > kGroupTextMaxLength) {
+      _snack(context, '单条消息最多 $kGroupTextMaxLength 字');
+      return;
+    }
+    final String key = _pendingKey ??= newDispatchKey();
+    final List<String> mentions = List<String>.of(_mentions);
+    setState(() => _sending = true);
+    try {
+      final GroupMessageSendResult result =
+          await _withRetry<GroupMessageSendResult>(
+        () => ref.read(apiClientProvider).sendGroupMessage(
+              _chat.chatId,
+              text: text,
+              mentions: mentions,
+              clientIdempotencyKey: key,
+            ),
+      );
+      if (!mounted) return;
+      _pendingKey = null;
+      _input.clear();
+      setState(() => _mentions.clear());
+      final List<GroupDelivery> skipped =
+          result.deliveries.where((GroupDelivery d) => d.skipped).toList();
+      if (skipped.isNotEmpty) {
+        _snack(
+            context,
+            '未投递: ${skipped.map((GroupDelivery d) => '${_nameOf(d.agentId)} (${d.reason ?? '不可投'})').join('、')}');
+      }
+      await _load();
+    } on ApiException catch (e) {
+      // 有状态码 = Hub 明确拒绝 (什么都没写), 下次用新键; 无状态码 = 结果未知, 保留键。
+      if (e.statusCode != null) _pendingKey = null;
+      if (mounted) _snack(context, _errorText(e, '发送失败, 请重试'));
+    } catch (_) {
+      if (mounted) _snack(context, '发送失败, 请重试');
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
+  }
+
+  Future<void> _handoff(GroupTimelineEntry reply) async {
+    final String? taskId = reply.taskId;
+    if (taskId == null) return;
+    final List<GroupChatMember> targets = _chat.members
+        .where((GroupChatMember m) =>
+            m.agentId != reply.agentId && m.isActiveAgent)
+        .toList();
+    if (targets.isEmpty) {
+      _snack(context, '没有可转交的其他 Active 成员');
+      return;
+    }
+    final _HandoffChoice? choice = await showDialog<_HandoffChoice>(
+      context: context,
+      builder: (_) => _HandoffDialog(from: reply, targets: targets),
+    );
+    if (choice == null || !mounted) return;
+    final String key = newDispatchKey();
+    try {
+      await _withRetry<Map<String, dynamic>>(
+        () => ref.read(apiClientProvider).createGroupHandoff(
+              _chat.chatId,
+              fromTaskId: taskId,
+              toAgentId: choice.agentId,
+              note: choice.note,
+              clientIdempotencyKey: key,
+            ),
+      );
+      if (!mounted) return;
+      _snack(context, '已转交给 ${_nameOf(choice.agentId)}');
+      await _load();
+    } catch (e) {
+      if (mounted) _snack(context, _errorText(e, '转交失败, 请重试'));
+    }
+  }
+
+  Future<void> _openInfo() async {
+    await showDialog<void>(
+      context: context,
+      builder: (_) => GroupChatInfoDialog(
+        chat: _chat,
+        agents: widget.agents,
+        vendorFor: widget.vendorFor,
+      ),
+    );
+    widget.onChanged();
+  }
+
+  Future<void> _onHeaderMenu(String choice) async {
+    if (choice == 'info') {
+      await _openInfo();
+    } else if (choice == 'delete') {
+      final bool deleted = await deleteGroupChatFlow(context, ref, _chat);
+      if (deleted) widget.onDeleted();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Padding(
+          padding: const EdgeInsets.all(AppSpacing.md),
+          child: Row(
+            children: <Widget>[
+              const GroupAvatar(size: 40),
+              const SizedBox(width: AppSpacing.md),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(_chat.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.titleMedium),
+                    Text(
+                      '${_chat.members.length} 个成员 · '
+                      '${_chat.members.map((GroupChatMember m) => m.displayName).join('、')}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.labelMedium,
+                    ),
+                  ],
+                ),
+              ),
+              if (widget.fallbackPolling)
+                Padding(
+                  padding: const EdgeInsets.only(right: AppSpacing.sm),
+                  child: Text('离线-轮询中', style: theme.textTheme.labelMedium),
+                ),
+              PopupMenuButton<String>(
+                tooltip: '更多',
+                icon: const Icon(Icons.more_horiz),
+                onSelected: _onHeaderMenu,
+                itemBuilder: (_) => const <PopupMenuEntry<String>>[
+                  PopupMenuItem<String>(value: 'info', child: Text('群聊信息')),
+                  PopupMenuItem<String>(value: 'delete', child: Text('删除群聊')),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const Divider(),
+        Expanded(
+          child: _loading && _entries.isEmpty
+              ? const Center(child: CircularProgressIndicator())
+              : (_error != null && _entries.isEmpty)
+                  ? Center(child: Text(_error!))
+                  : _entries.isEmpty
+                      ? Center(
+                          child: Text('还没有消息, 发一条给全员或 @ 某个成员',
+                              style: theme.textTheme.labelMedium))
+                      : ListView(
+                          controller: _scroll,
+                          padding: const EdgeInsets.all(AppSpacing.md),
+                          children: <Widget>[
+                            for (final GroupTimelineEntry e in _entries)
+                              _GroupEntryView(
+                                entry: e,
+                                nameOf: _nameOf,
+                                vendorFor: widget.vendorFor,
+                                onHandoff: () => _handoff(e),
+                              ),
+                          ],
+                        ),
+        ),
+        const Divider(),
+        if (_mentions.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+                AppSpacing.md, AppSpacing.xs, AppSpacing.md, 0),
+            child: Wrap(
+              spacing: AppSpacing.xs,
+              runSpacing: AppSpacing.xs,
+              children: <Widget>[
+                for (final String id in _mentions)
+                  InputChip(
+                    label: Text('@${_nameOf(id)}'),
+                    onDeleted: () => setState(() => _mentions.remove(id)),
+                  ),
+              ],
+            ),
+          ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(
+              AppSpacing.md, AppSpacing.xs, AppSpacing.md, 0),
+          child: Text('将投递给 $_recipientCount 个成员',
+              style: theme.textTheme.labelMedium),
+        ),
+        Padding(
+          padding: const EdgeInsets.all(AppSpacing.sm),
+          child: Row(
+            children: <Widget>[
+              IconButton(
+                tooltip: '@ 选成员',
+                onPressed: _sending ? null : _pickMention,
+                icon: const Icon(Icons.alternate_email),
+              ),
+              Expanded(
+                child: TextField(
+                  controller: _input,
+                  minLines: 1,
+                  maxLines: 4,
+                  decoration: InputDecoration(
+                    isDense: true,
+                    hintText: '发到「${_chat.name}」, 输入 @ 选成员',
+                  ),
+                  onChanged: _onInputChanged,
+                  onSubmitted: (_) => _send(),
+                ),
+              ),
+              const SizedBox(width: AppSpacing.sm),
+              FilledButton(
+                onPressed: _sending ? null : _send,
+                child: const Text('发送'),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _GroupEntryView extends StatelessWidget {
+  const _GroupEntryView({
+    required this.entry,
+    required this.nameOf,
+    required this.vendorFor,
+    required this.onHandoff,
+  });
+
+  final GroupTimelineEntry entry;
+  final String Function(String agentId) nameOf;
+  final String? Function(String agentId) vendorFor;
+  final VoidCallback onHandoff;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    if (entry.isSystem) {
+      final String what = entry.status == 'failed' ? '任务失败' : '任务已取消';
+      final String reason = (entry.failureReason ?? '').isEmpty
+          ? ''
+          : ': ${entry.failureReason}';
+      return Padding(
+        padding: const EdgeInsets.only(bottom: AppSpacing.sm),
+        child: Center(
+          child: Text('${entry.displayName} 的$what$reason · ${_formatTime(entry.createdAt)}',
+              style: theme.textTheme.labelMedium
+                  ?.copyWith(color: AppColors.statusRed)),
+        ),
+      );
+    }
+    if (entry.isMessage) {
+      final List<GroupDelivery> skipped =
+          entry.deliveries.where((GroupDelivery d) => d.skipped).toList();
+      return Align(
+        alignment: Alignment.centerRight,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 520),
+          child: Container(
+            margin: const EdgeInsets.only(bottom: AppSpacing.sm),
+            padding: const EdgeInsets.all(AppSpacing.md),
+            decoration: BoxDecoration(
+              color: AppColors.accentMuted,
+              borderRadius: BorderRadius.circular(AppRadius.md),
+              border: Border.all(color: AppColors.glassBorderDark),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  entry.mentions.isEmpty
+                      ? '我 · 全员 · ${_formatTime(entry.createdAt)}'
+                      : '我 · @${entry.mentions.map(nameOf).join(' @')} · '
+                          '${_formatTime(entry.createdAt)}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.labelMedium,
+                ),
+                SelectableText(entry.text),
+                if (entry.awaitingReplyAgentIds.isNotEmpty)
+                  Text(
+                    '已投递未回复: ${entry.awaitingReplyAgentIds.map(nameOf).join('、')}',
+                    style: theme.textTheme.labelMedium,
+                  ),
+                for (final GroupDelivery d in skipped)
+                  Text('未投递 ${nameOf(d.agentId)}: ${d.reason ?? '不可投'}',
+                      style: theme.textTheme.labelMedium
+                          ?.copyWith(color: AppColors.statusAmber)),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+    final bool canHandoff = entry.taskStatus == 'completed';
+    final String header = <String>[
+      entry.memberRemoved ? '${entry.displayName} (已移出)' : entry.displayName,
+      if (entry.taskKind == 'handoff') '转交任务',
+      taskStatusLabel(entry.taskStatus),
+      _formatTime(entry.createdAt),
+    ].join(' · ');
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 560),
+        child: Padding(
+          padding: const EdgeInsets.only(bottom: AppSpacing.sm),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              VendorAvatar(
+                  vendor: vendorFor(entry.agentId),
+                  name: entry.displayName,
+                  size: 32),
+              const SizedBox(width: AppSpacing.sm),
+              Flexible(
+                child: Container(
+                  padding: const EdgeInsets.all(AppSpacing.md),
+                  decoration: BoxDecoration(
+                    color: AppColors.glassFillDark,
+                    borderRadius: BorderRadius.circular(AppRadius.md),
+                    border: Border.all(color: AppColors.glassBorderDark),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Row(
+                        children: <Widget>[
+                          Flexible(
+                            child: Text(header,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.labelMedium),
+                          ),
+                          PopupMenuButton<String>(
+                            tooltip: '回复菜单',
+                            padding: EdgeInsets.zero,
+                            icon: const Icon(Icons.more_vert, size: 16),
+                            onSelected: (String v) {
+                              if (v == 'handoff') onHandoff();
+                            },
+                            itemBuilder: (_) => <PopupMenuEntry<String>>[
+                              PopupMenuItem<String>(
+                                value: 'handoff',
+                                enabled: canHandoff,
+                                child: const Text('转交给…'),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                      SelectableText(entry.text),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _HandoffChoice {
+  const _HandoffChoice(this.agentId, this.note);
+
+  final String agentId;
+  final String note;
+}
+
+class _HandoffDialog extends StatefulWidget {
+  const _HandoffDialog({required this.from, required this.targets});
+
+  final GroupTimelineEntry from;
+  final List<GroupChatMember> targets;
+
+  @override
+  State<_HandoffDialog> createState() => _HandoffDialogState();
+}
+
+class _HandoffDialogState extends State<_HandoffDialog> {
+  final TextEditingController _note = TextEditingController();
+  late String _target = widget.targets.first.agentId;
+
+  @override
+  void dispose() {
+    _note.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text('转交 ${widget.from.displayName} 的结果'),
+      content: SizedBox(
+        width: 420,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            DropdownButtonFormField<String>(
+              initialValue: _target,
+              decoration: const InputDecoration(labelText: '转交给'),
+              items: <DropdownMenuItem<String>>[
+                for (final GroupChatMember m in widget.targets)
+                  DropdownMenuItem<String>(
+                      value: m.agentId, child: Text(m.displayName)),
+              ],
+              onChanged: (String? v) => setState(() => _target = v ?? _target),
+            ),
+            const SizedBox(height: AppSpacing.md),
+            TextField(
+              controller: _note,
+              maxLines: 3,
+              maxLength: kGroupTextMaxLength,
+              decoration: const InputDecoration(labelText: '附言 (可空)'),
+            ),
+          ],
+        ),
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          onPressed: () =>
+              Navigator.of(context).pop(_HandoffChoice(_target, _note.text)),
+          child: const Text('转交'),
+        ),
+      ],
+    );
+  }
+}

@@ -323,6 +323,59 @@ CREATE TABLE IF NOT EXISTS workflow_steps (
     updated_at TEXT NOT NULL,
     PRIMARY KEY (run_id, step_order)
 );
+-- Group chat v0.1 (docs/group-chat-spec-v0.1.md §2). Four tables, only
+-- status changes, never physical deletes. The chat timeline and Files
+-- rely ONLY on group_chat_tasks, never on tasks.group_id (anyone can put
+-- an arbitrary group_id on tasks through /tasks/batch).
+CREATE TABLE IF NOT EXISTS group_chats (
+    chat_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active',
+    pinned_at TEXT,
+    created_by TEXT NOT NULL DEFAULT '',
+    client_idempotency_key TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    deleted_at TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_group_chats_key
+    ON group_chats (tenant_id, client_idempotency_key);
+CREATE INDEX IF NOT EXISTS idx_group_chats_tenant_status
+    ON group_chats (tenant_id, status);
+CREATE TABLE IF NOT EXISTS group_chat_members (
+    chat_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'member',
+    added_at TEXT NOT NULL,
+    removed_at TEXT,
+    PRIMARY KEY (chat_id, agent_id)
+);
+CREATE TABLE IF NOT EXISTS group_messages (
+    group_message_id TEXT PRIMARY KEY,
+    chat_id TEXT NOT NULL,
+    tenant_id TEXT NOT NULL,
+    text TEXT NOT NULL,
+    mentions TEXT,
+    client_idempotency_key TEXT NOT NULL,
+    deliveries TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_group_messages_key
+    ON group_messages (chat_id, client_idempotency_key);
+CREATE INDEX IF NOT EXISTS idx_group_messages_chat_created
+    ON group_messages (chat_id, created_at);
+CREATE TABLE IF NOT EXISTS group_chat_tasks (
+    chat_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    group_message_id TEXT,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (chat_id, task_id)
+);
+CREATE INDEX IF NOT EXISTS idx_group_chat_tasks_agent
+    ON group_chat_tasks (chat_id, agent_id);
 """
 
 
@@ -1728,6 +1781,326 @@ def update_workflow_step(run_id, step_order, expect, changes):
 def now_iso() -> str:
     from app.messaging import now_iso as _now_iso
     return _now_iso()
+
+
+# --- Group chat v0.1 (docs/group-chat-spec-v0.1.md) ---
+#
+# Every mutator writes its group.* outbox row with insert_hub_event on the
+# SAME connection, before the one commit (design §1.4), and writes it only
+# when the business row actually changed, so a no-op never emits an event.
+
+GROUP_CHAT_COLUMNS = ("name", "status", "pinned_at", "deleted_at")
+
+
+def _group_chat_row(row):
+    return dict(row) if row else None
+
+
+def _group_message_row(row):
+    if not row:
+        return None
+    d = dict(row)
+    d["mentions"] = json.loads(d["mentions"]) if d["mentions"] else None
+    d["deliveries"] = json.loads(d["deliveries"]) if d["deliveries"] else []
+    return d
+
+
+def insert_group_chat(chat, member_ids, envelope):
+    """Insert a chat, its members (join order = list order) and its
+    group.created event in one transaction. Returns (chat_id, stored): a
+    (tenant_id, client_idempotency_key) already taken writes nothing and
+    returns the existing chat id with stored=False."""
+    with connect() as conn:
+        try:
+            conn.execute(
+                "INSERT INTO group_chats (chat_id, tenant_id, name, status, pinned_at, created_by, client_idempotency_key, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                (chat["chat_id"], chat["tenant_id"], chat["name"], chat["status"],
+                 chat["pinned_at"], chat["created_by"], chat["client_idempotency_key"],
+                 chat["created_at"], chat["updated_at"]),
+            )
+        except sqlite3.IntegrityError:
+            conn.rollback()
+            row = conn.execute(
+                "SELECT chat_id FROM group_chats WHERE tenant_id = ? AND client_idempotency_key = ?",
+                (chat["tenant_id"], chat["client_idempotency_key"]),
+            ).fetchone()
+            if row is None:
+                raise
+            return row["chat_id"], False
+        for agent_id in member_ids:
+            conn.execute(
+                "INSERT INTO group_chat_members (chat_id, agent_id, status, added_at) VALUES (?,?,?,?)",
+                (chat["chat_id"], agent_id, "member", chat["created_at"]),
+            )
+        insert_hub_event(conn, tenant_id=chat["tenant_id"], task_id=chat["chat_id"],
+                         event_type="group.created", envelope=envelope)
+        conn.commit()
+        return chat["chat_id"], True
+
+
+def get_group_chat(chat_id):
+    with connect() as conn:
+        row = conn.execute("SELECT * FROM group_chats WHERE chat_id = ?", (chat_id,)).fetchone()
+    return _group_chat_row(row)
+
+
+def get_group_chat_by_key(tenant_id, client_idempotency_key):
+    """Scoped by tenant first: another tenant's identical key is never found."""
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM group_chats WHERE tenant_id = ? AND client_idempotency_key = ?",
+            (tenant_id, client_idempotency_key),
+        ).fetchone()
+    return _group_chat_row(row)
+
+
+def list_group_chats(tenant_id):
+    """Not-deleted chats of one tenant (ordering is done by the service)."""
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM group_chats WHERE tenant_id = ? AND status = 'active' ORDER BY created_at, rowid",
+            (tenant_id,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def update_group_chat(chat_id, changes, event_type, envelope):
+    """UPDATE the given chat columns (fixed allowlist) + updated_at and write
+    the event in the same transaction, only on an active chat. Returns True
+    if the row moved."""
+    for col in changes:
+        if col not in GROUP_CHAT_COLUMNS:
+            raise ValueError(f"column {col} not allowed for group_chats")
+    sets = [f"{col} = ?" for col in changes] + ["updated_at = ?"]
+    params = list(changes.values()) + [now_iso(), chat_id]
+    with connect() as conn:
+        cur = conn.execute(
+            f"UPDATE group_chats SET {', '.join(sets)} WHERE chat_id = ? AND status = 'active'",
+            tuple(params),
+        )
+        moved = cur.rowcount > 0
+        if moved:
+            row = conn.execute(
+                "SELECT tenant_id FROM group_chats WHERE chat_id = ?", (chat_id,)
+            ).fetchone()
+            insert_hub_event(conn, tenant_id=row["tenant_id"], task_id=chat_id,
+                             event_type=event_type, envelope=envelope)
+        conn.commit()
+        return moved
+
+
+def list_group_chat_members(chat_id):
+    """Members and removed members, in join order."""
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM group_chat_members WHERE chat_id = ? ORDER BY added_at, rowid",
+            (chat_id,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def add_group_chat_member(chat_id, agent_id, added_at, envelope, max_members):
+    """Returns "added" (new or re-added; event written), "noop" (already a
+    member; nothing written) or "full" (cap reached; nothing written). The
+    count and the write share one transaction (BEGIN IMMEDIATE), so two
+    concurrent adds cannot both pass the cap."""
+    with connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT status FROM group_chat_members WHERE chat_id = ? AND agent_id = ?",
+            (chat_id, agent_id),
+        ).fetchone()
+        if row is not None and row["status"] == "member":
+            conn.rollback()
+            return "noop"
+        count = conn.execute(
+            "SELECT COUNT(*) AS n FROM group_chat_members WHERE chat_id = ? AND status = 'member'",
+            (chat_id,),
+        ).fetchone()["n"]
+        if count >= max_members:
+            conn.rollback()
+            return "full"
+        if row is None:
+            conn.execute(
+                "INSERT INTO group_chat_members (chat_id, agent_id, status, added_at) VALUES (?,?,?,?)",
+                (chat_id, agent_id, "member", added_at),
+            )
+        else:
+            # Coming back after a removal only flips the status (spec §2).
+            conn.execute(
+                "UPDATE group_chat_members SET status = 'member', added_at = ?, removed_at = NULL "
+                "WHERE chat_id = ? AND agent_id = ?",
+                (added_at, chat_id, agent_id),
+            )
+        conn.execute("UPDATE group_chats SET updated_at = ? WHERE chat_id = ?", (added_at, chat_id))
+        tenant = conn.execute(
+            "SELECT tenant_id FROM group_chats WHERE chat_id = ?", (chat_id,)
+        ).fetchone()
+        insert_hub_event(conn, tenant_id=tenant["tenant_id"], task_id=chat_id,
+                         event_type="group.member.added", envelope=envelope)
+        conn.commit()
+        return "added"
+
+
+def remove_group_chat_member(chat_id, agent_id, removed_at, envelope):
+    """Returns "removed" (event written), "noop" (already removed),
+    "absent" (never a member) or "last" (the only member left; nothing
+    written -- a chat always keeps at least one agent)."""
+    with connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT status FROM group_chat_members WHERE chat_id = ? AND agent_id = ?",
+            (chat_id, agent_id),
+        ).fetchone()
+        if row is None:
+            conn.rollback()
+            return "absent"
+        if row["status"] != "member":
+            conn.rollback()
+            return "noop"
+        count = conn.execute(
+            "SELECT COUNT(*) AS n FROM group_chat_members WHERE chat_id = ? AND status = 'member'",
+            (chat_id,),
+        ).fetchone()["n"]
+        if count <= 1:
+            conn.rollback()
+            return "last"
+        conn.execute(
+            "UPDATE group_chat_members SET status = 'removed', removed_at = ? "
+            "WHERE chat_id = ? AND agent_id = ?",
+            (removed_at, chat_id, agent_id),
+        )
+        conn.execute("UPDATE group_chats SET updated_at = ? WHERE chat_id = ?", (removed_at, chat_id))
+        tenant = conn.execute(
+            "SELECT tenant_id FROM group_chats WHERE chat_id = ?", (chat_id,)
+        ).fetchone()
+        insert_hub_event(conn, tenant_id=tenant["tenant_id"], task_id=chat_id,
+                         event_type="group.member.removed", envelope=envelope)
+        conn.commit()
+        return "removed"
+
+
+def insert_group_message(row, envelope):
+    """Insert a group message (with its delivery plan) and its group.message
+    event in one transaction. Returns (group_message_id, stored): a
+    (chat_id, client_idempotency_key) already taken writes nothing."""
+    with connect() as conn:
+        try:
+            conn.execute(
+                "INSERT INTO group_messages (group_message_id, chat_id, tenant_id, text, mentions, client_idempotency_key, deliveries, created_at) VALUES (?,?,?,?,?,?,?,?)",
+                (row["group_message_id"], row["chat_id"], row["tenant_id"], row["text"],
+                 json.dumps(row["mentions"]) if row["mentions"] else None,
+                 row["client_idempotency_key"], json.dumps(row["deliveries"]),
+                 row["created_at"]),
+            )
+        except sqlite3.IntegrityError:
+            conn.rollback()
+            existing = conn.execute(
+                "SELECT group_message_id FROM group_messages WHERE chat_id = ? AND client_idempotency_key = ?",
+                (row["chat_id"], row["client_idempotency_key"]),
+            ).fetchone()
+            if existing is None:
+                raise
+            return existing["group_message_id"], False
+        conn.execute("UPDATE group_chats SET updated_at = ? WHERE chat_id = ?",
+                     (row["created_at"], row["chat_id"]))
+        insert_hub_event(conn, tenant_id=row["tenant_id"], task_id=row["chat_id"],
+                         event_type="group.message", envelope=envelope)
+        conn.commit()
+        return row["group_message_id"], True
+
+
+def get_group_message(group_message_id):
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM group_messages WHERE group_message_id = ?", (group_message_id,)
+        ).fetchone()
+    return _group_message_row(row)
+
+
+def get_group_message_by_key(chat_id, client_idempotency_key):
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM group_messages WHERE chat_id = ? AND client_idempotency_key = ?",
+            (chat_id, client_idempotency_key),
+        ).fetchone()
+    return _group_message_row(row)
+
+
+def list_group_messages(chat_id):
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM group_messages WHERE chat_id = ? ORDER BY created_at, rowid",
+            (chat_id,),
+        ).fetchall()
+    return [_group_message_row(r) for r in rows]
+
+
+def update_group_message_deliveries(group_message_id, deliveries):
+    """Record what a delivery run actually did (a planned dispatch that had
+    to be skipped, or a task id resolved through the derived key)."""
+    with connect() as conn:
+        conn.execute(
+            "UPDATE group_messages SET deliveries = ? WHERE group_message_id = ?",
+            (json.dumps(deliveries), group_message_id),
+        )
+        conn.commit()
+
+
+def insert_group_chat_task(chat_id, task_id, agent_id, kind, group_message_id,
+                           created_at, envelope=None):
+    """Map a task to a chat (idempotent on (chat_id, task_id)). When an
+    envelope is given (group.handoff), the event is written in the same
+    transaction and only if the mapping row is new. Returns True if new."""
+    with connect() as conn:
+        cur = conn.execute(
+            "INSERT OR IGNORE INTO group_chat_tasks (chat_id, task_id, agent_id, kind, group_message_id, created_at) VALUES (?,?,?,?,?,?)",
+            (chat_id, task_id, agent_id, kind, group_message_id, created_at),
+        )
+        inserted = cur.rowcount > 0
+        if inserted and envelope is not None:
+            tenant = conn.execute(
+                "SELECT tenant_id FROM group_chats WHERE chat_id = ?", (chat_id,)
+            ).fetchone()
+            insert_hub_event(conn, tenant_id=tenant["tenant_id"], task_id=chat_id,
+                             event_type=envelope["event_type"], envelope=envelope)
+        if inserted:
+            conn.execute("UPDATE group_chats SET updated_at = ? WHERE chat_id = ?",
+                         (created_at, chat_id))
+        conn.commit()
+        return inserted
+
+
+def get_group_chat_task(chat_id, task_id):
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM group_chat_tasks WHERE chat_id = ? AND task_id = ?",
+            (chat_id, task_id),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def list_group_chat_tasks(chat_id):
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM group_chat_tasks WHERE chat_id = ? ORDER BY created_at, rowid",
+            (chat_id,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def find_open_group_chat_task(chat_id, agent_id):
+    """The member's latest mapped task in this chat that is still
+    submitted/working, or None (spec §3.2: append instead of dispatch)."""
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT t.* FROM group_chat_tasks g JOIN tasks t ON t.task_id = g.task_id "
+            "WHERE g.chat_id = ? AND g.agent_id = ? AND t.agent_id = ? "
+            "AND t.status IN ('submitted', 'working') "
+            "ORDER BY t.created_at DESC, g.rowid DESC LIMIT 1",
+            (chat_id, agent_id, agent_id),
+        ).fetchone()
+    return dict(row) if row else None
 
 
 def insert_hub_event(conn, *, tenant_id, task_id, event_type, envelope) -> int:
