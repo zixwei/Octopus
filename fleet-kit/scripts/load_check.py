@@ -46,11 +46,14 @@ def pct(values: list[float], q: float) -> float:
     return round(values[idx] * 1000, 1)  # ms
 
 
-def summarize(name: str, latencies: list[float], errors: int) -> dict:
+def summarize(name: str, latencies: list[float], errors) -> dict:
+    codes = errors if isinstance(errors, list) else []
+    errors = len(codes)
     return {
         "phase": name,
         "requests": len(latencies) + errors,
         "errors": errors,
+        "error_codes": sorted(set(codes)),
         "p50_ms": pct(latencies, 0.50),
         "p95_ms": pct(latencies, 0.95),
         "p99_ms": pct(latencies, 0.99),
@@ -129,10 +132,11 @@ async def main() -> int:
 
             # Phase 1: concurrent reads
             lat, err = [], []
-            await asyncio.gather(*[
-                timed(lambda: client.get("/agents"), lat, err)
-                for _ in range(args.workers * args.rounds)])
-            results.append(summarize("concurrent_get_agents", lat, len(err)))
+            for _ in range(args.rounds):
+                await asyncio.gather(*[
+                    timed(lambda: client.get("/agents"), lat, err)
+                    for _ in range(args.workers)])
+            results.append(summarize("concurrent_get_agents", lat, err))
 
             # Phase 2: concurrent task creation
             lat, err, task_ids = [], [], []
@@ -150,14 +154,16 @@ async def main() -> int:
                         pass
 
             await asyncio.gather(*[create(i) for i in range(args.tasks)])
-            results.append(summarize("concurrent_create_tasks", lat, len(err)))
+            results.append(summarize("concurrent_create_tasks", lat, err))
 
             # Phase 3: read tasks back
             lat, err = [], []
             await asyncio.gather(*[
                 timed(lambda tid=tid: client.get(f"/tasks/{tid}"), lat, err)
                 for tid in task_ids if tid])
-            results.append(summarize("read_tasks_back", lat, len(err)))
+            if len([tid for tid in task_ids if tid]) != args.tasks:
+                err.append(-2)  # created tasks missing ids: count mismatch
+            results.append(summarize("read_tasks_back", lat, err))
     finally:
         proc.terminate()
         try:

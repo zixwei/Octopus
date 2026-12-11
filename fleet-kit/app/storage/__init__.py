@@ -426,8 +426,12 @@ def connect() -> sqlite3.Connection:
     path = Path(config.DATABASE_PATH)
     if path.parent != Path("."):
         path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(path))
+    # Stage 2 (#bvcn0u): concurrent writers must wait, not 500 with
+    # "database is locked" (load_check 40-way create reproduced it).
+    conn = sqlite3.connect(str(path), timeout=30)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout = 30000")
+    conn.execute("PRAGMA journal_mode = WAL")
     return conn
 
 
