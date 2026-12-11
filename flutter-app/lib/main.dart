@@ -405,6 +405,12 @@ class _EmbeddedHubStartingPage extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
+            ClipRRect(
+              borderRadius: BorderRadius.circular(24),
+              child: Image.asset('assets/octopus-mark.png',
+                  width: 96, height: 96),
+            ),
+            const SizedBox(height: 20),
             const CircularProgressIndicator(),
             const SizedBox(height: 16),
             Text('正在启动 Octopus…', style: Theme.of(context).textTheme.titleMedium),
@@ -990,8 +996,19 @@ class _TitleBarState extends State<_TitleBar> {
                 padding: const EdgeInsets.only(left: AppSpacing.lg),
                 child: Align(
                   alignment: Alignment.centerLeft,
-                  child: Text('Octopus',
-                      style: Theme.of(context).textTheme.labelMedium),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(5),
+                        child: Image.asset('assets/octopus-mark.png',
+                            width: 18, height: 18),
+                      ),
+                      const SizedBox(width: 8),
+                      Text('Octopus',
+                          style: Theme.of(context).textTheme.labelMedium),
+                    ],
+                  ),
                 ),
               ),
             ),

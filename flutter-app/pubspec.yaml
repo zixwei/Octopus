@@ -36,6 +36,7 @@ flutter:
   uses-material-design: true
   # 六个厂商官方 logo (§4.14), 二进制文件由 xuse 本地放入, 不在 diff 内。
   assets:
+    - assets/octopus-mark.png
     - assets/vendor/logo-muse.png
     - assets/vendor/logo-claude.png
     - assets/vendor/logo-gemini.png
