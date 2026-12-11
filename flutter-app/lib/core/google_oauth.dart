@@ -166,8 +166,11 @@ class LoopbackReceiver {
 
   /// 等第一个 state 匹配的回调, 返回它的查询参数 (code 或 error)。
   /// close() 先于回调发生时以 cancelled 结束。
+  Completer<Map<String, String>>? _pending;
+
   Future<Map<String, String>> waitForCallback({required String expectedState}) {
     final Completer<Map<String, String>> completer = Completer<Map<String, String>>();
+    _pending = completer;
     _sub = _server.listen(
       (HttpRequest request) async {
         if (request.method != 'GET' || request.uri.path != callbackPath) {
@@ -210,6 +213,13 @@ class LoopbackReceiver {
   Future<void> close() async {
     if (_closed) return;
     _closed = true;
+    // 先结束等待者: 只关 server 时 onDone 不保证触发 (订阅随后被取消),
+    // 等待者会一直挂到超时。xuse 本地测试实测 cancel 变 timeout。
+    final Completer<Map<String, String>>? pending = _pending;
+    if (pending != null && !pending.isCompleted) {
+      pending.completeError(const GoogleSignInException(
+          GoogleSignInError.cancelled, '已取消 Google 登录'));
+    }
     await _server.close(force: true);
     await _sub?.cancel();
   }

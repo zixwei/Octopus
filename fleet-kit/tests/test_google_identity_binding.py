@@ -304,7 +304,7 @@ def test_renewal_makes_binding_stale_and_rebind_replaces_it(client):
     assert [row[0] for row in rows] == ["released", "bound"]
     bound = [e for e in db.list_audit(limit=10000, actor=TENANT)
              if e["action"] == "identity.bound"]
-    assert bound[-1]["detail"]["released_stale"] == 1
+    assert bound[0]["detail"]["released_stale"] == 1  # list_audit is newest-first
 
 
 def test_revoke_makes_binding_stale_member_suspended_as_before(client):
