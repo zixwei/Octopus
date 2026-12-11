@@ -163,7 +163,11 @@ class _TasksPageState extends ConsumerState<TasksPage> {
     final rawList = await apiClient.getList('/agents');
     return rawList
         .map((e) => Map<String, dynamic>.from(e as Map))
-        .where((m) => (m['status'] as String?)?.toLowerCase() == 'active')
+        .where((m) {
+          final String s = (m['status'] as String?)?.toLowerCase() ?? '';
+          // suspended 也放行进弹窗, 显示拦截原因 (校验会拦下派发)。
+          return s == 'active' || s == 'suspended';
+        })
         .toList();
   }
 
@@ -528,10 +532,19 @@ class _NewTaskDialogState extends State<_NewTaskDialog> {
     final List<MapEntry<String, String>> options = _agentOptions(widget.agents);
     final bool slotActive =
         options.any((MapEntry<String, String> o) => o.key == widget.defaultAgentId);
-    if (slotActive) {
+    bool blocked(String id) => widget.agents.any((Map<String, dynamic> a) =>
+        a['agent_id']?.toString() == id &&
+        assignmentBlockReason(a['status']?.toString() ?? '') != null);
+    if (slotActive && !blocked(widget.defaultAgentId!)) {
       _selectedAgentId = widget.defaultAgentId;
-    } else if (options.isNotEmpty) {
-      _selectedAgentId = options.first.key;
+    } else {
+      for (final MapEntry<String, String> o in options) {
+        if (!blocked(o.key)) {
+          _selectedAgentId = o.key;
+          break;
+        }
+      }
+      _selectedAgentId ??= options.isEmpty ? null : options.first.key;
     }
   }
 
