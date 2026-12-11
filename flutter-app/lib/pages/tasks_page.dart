@@ -10,6 +10,7 @@ import '../core/config.dart';
 import '../core/errors.dart';
 import '../core/event_stream.dart';
 import '../core/models.dart';
+import '../core/subscription_status.dart';
 import '../core/vendor_logos.dart';
 import '../theme/app_theme.dart';
 import 'task_detail_page.dart';
@@ -496,7 +497,10 @@ List<MapEntry<String, String>> _agentOptions(List<Map<String, dynamic>> agents) 
     final String? id = agent['agent_id']?.toString();
     if (id == null || id.isEmpty || out.containsKey(id)) continue;
     final String? name = agent['name']?.toString();
-    out[id] = (name == null || name.isEmpty) ? id : name;
+    final String label = (name == null || name.isEmpty) ? id : name;
+    final String? blocked =
+        assignmentBlockReason(agent['status']?.toString() ?? '');
+    out[id] = blocked == null ? label : '$label ($blocked)';
   }
   return out.entries.toList();
 }
@@ -560,8 +564,16 @@ class _NewTaskDialogState extends State<_NewTaskDialog> {
                   ],
                   onChanged: (value) =>
                       setState(() => _selectedAgentId = value),
-                  validator: (value) =>
-                      (value == null || value.isEmpty) ? '请选择 Agent' : null,
+                  validator: (value) {
+                    if (value == null || value.isEmpty) return '请选择 Agent';
+                    for (final Map<String, dynamic> a in widget.agents) {
+                      if (a['agent_id']?.toString() == value) {
+                        return assignmentBlockReason(
+                            a['status']?.toString() ?? '');
+                      }
+                    }
+                    return null;
+                  },
                 ),
                 const SizedBox(height: AppSpacing.md),
                 TextFormField(
