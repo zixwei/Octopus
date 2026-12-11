@@ -92,4 +92,106 @@ class MessageBus:
         return db.list_messages(task_id)
 
 
+    # --- P0 wake discipline (octopus.fleet.wake) ---
+
+    def publish_fleet_events_in_txn(self, conn, *, tenant_id, board, events,
+                                    resolver_role, lead_agent):
+        """Route the events a P0 board write produced, on the SAME open
+        connection as that write (no commit here).
+
+        - wake: every (role, reason) pair from wake.event_wake_targets that
+          wake.should_wake allows becomes one fleet.wake outbox row
+          addressed to that role (the agent id). Nothing else wakes an
+          agent: the whitelist is the P0 package's, not ours.
+        - user: wake.should_notify_user gates fleet.decision_needed rows,
+          which are the only fleet events addressed to the user
+          ("console"): a question the user must answer, an action card
+          the user must confirm, an escalation no lead agent can take, a
+          task waiting for the user's review. Progress is never pushed.
+        Returns the number of rows written."""
+        from octopus.fleet.constants import LEAD_ROLE, USER_ROLE
+        from octopus.fleet.wake import event_wake_targets, should_notify_user, should_wake
+
+        written = 0
+        for ev in events:
+            task_id = _fleet_event_task_id(board, ev)
+            base = {
+                "verb": ev.verb, "ref": ev.ref, "role": ev.role, "detail": ev.detail,
+                "at": ev.at.isoformat() if ev.at else None,
+            }
+            for role, reason in event_wake_targets(board, ev):
+                if not should_wake(role, reason):
+                    continue
+                if role == LEAD_ROLE:
+                    # The P0 lead role is played by the tenant's lead agent;
+                    # with none configured there is nobody to wake (the user
+                    # is only ever told about decisions, below).
+                    if lead_agent is None:
+                        continue
+                    role = lead_agent
+                if role == USER_ROLE:
+                    continue
+                envelope = build_envelope(
+                    tenant_id=tenant_id, sender_agent_id=ev.role or "sweeper",
+                    recipient_agent_id=role, task_id=task_id, event_type="fleet.wake",
+                    payload=dict(base, wake_role=role, reason=reason),
+                )
+                db.insert_hub_event(conn, tenant_id=tenant_id, task_id=task_id,
+                                    event_type="fleet.wake", envelope=envelope)
+                written += 1
+            for reason, subject in _fleet_decision_reasons(board, ev, resolver_role, lead_agent):
+                if not should_notify_user(reason):
+                    continue
+                envelope = build_envelope(
+                    tenant_id=tenant_id, sender_agent_id=ev.role or "sweeper",
+                    recipient_agent_id="console", task_id=task_id,
+                    event_type="fleet.decision_needed",
+                    payload=dict(base, reason=reason, subject=subject),
+                )
+                db.insert_hub_event(conn, tenant_id=tenant_id, task_id=task_id,
+                                    event_type="fleet.decision_needed", envelope=envelope)
+                written += 1
+        return written
+
+
+def _fleet_event_task_id(board, ev):
+    """hub_events.task_id for a fleet event: the P0 task id, or for a Q /
+    action-card ref the task the Q or card was raised on."""
+    ref = ev.ref or ""
+    if ref.startswith("Q-") and ref in board.questions:
+        return board.questions[ref].attempt_id.partition("#")[0]
+    if ref.startswith("A-") and ref in board.cards:
+        return board.cards[ref].attempt_id.partition("#")[0]
+    return ref.partition("#")[0] or "fleet"
+
+
+def _fleet_decision_reasons(board, ev, resolver_role, lead_agent):
+    """(reason, subject) pairs for the user. Reasons are the P0 package's
+    USER_NOTIFY_REASONS names; only decisions qualify."""
+    from octopus.fleet.constants import USER_ROLE
+    from octopus.fleet.models import CardStatus, TaskStatus
+
+    out = []
+    detail = ev.detail or ""
+    if ev.verb in ("block", "escalate"):
+        for word in detail.replace("(", " ").replace(")", " ").split():
+            q = board.questions.get(word) if word.startswith("Q-") else None
+            if q is None or q.resolution:
+                continue
+            if ev.verb == "escalate" and lead_agent is None:
+                out.append(("escalation_unresolved", q.id))
+            elif resolver_role(q.resolver) == USER_ROLE:
+                out.append(("question_for_user", q.id))
+    if ev.verb == "action_card" and not (ev.ref or "").startswith("A-"):
+        card_id = detail.split(" ", 1)[0]
+        c = board.cards.get(card_id)
+        if c is not None and c.status == CardStatus.PENDING:
+            out.append(("action_card_for_user", c.id))
+    if ev.verb == "deliver" and "stale" not in detail:
+        t = board.tasks.get((ev.ref or "").partition("#")[0])
+        if t is not None and t.status == TaskStatus.IN_REVIEW:
+            out.append(("awaiting_user_review", t.id))
+    return out
+
+
 bus = MessageBus()
