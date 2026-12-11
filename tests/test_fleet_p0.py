@@ -126,5 +126,136 @@ class P0(unittest.TestCase):
         self.assertEqual(choose_model_tier("unknown"), "medium")
 
 
+    # --- B1-B6 fixes ---
+    def test_b1_wrong_role_delivery_rejected_not_stale(self):
+        a = self.b.claim("T-040", "coder")
+        with self.assertRaises(FleetError):
+            self.b.deliver(a, "researcher", "out-x")
+        # The live attempt is untouched: the real holder can still deliver.
+        self.assertEqual(self.b.tasks["T-040"].attempts[0].status.name, "ACTIVE")
+        self.assertTrue(self.b.deliver(a, "coder", "out-v1"))
+        # A stale delivery after expiry keeps the EXPIRED record, not STALE.
+        self.b.tasks["T-040"].status = TaskStatus.DONE  # not used, just guard
+
+    def test_b1_stale_delivery_keeps_expired_status(self):
+        a = self.b.claim("T-040", "coder")
+        self.c.tick(hours=2)
+        self.b.sweep("researcher")
+        self.assertEqual(self.b.tasks["T-040"].attempts[0].status.name, "EXPIRED")
+        self.assertFalse(self.b.deliver(a, "coder", "out-late"))
+        self.assertEqual(self.b.tasks["T-040"].attempts[0].status.name, "EXPIRED")
+
+    def test_b2_action_card_only_user_confirms(self):
+        a = self.b.claim("T-040", "coder")
+        with self.assertRaises(FleetError):
+            self.b.propose_action(a, "coder", "merge main", "irreversible", "-", "-", "-", "coder")
+        with self.assertRaises(FleetError):
+            self.b.propose_action(a, "coder", "merge main", "irreversible", "-", "-", "-", "lead")
+        cid = self.b.propose_action(a, "coder", "merge main", "irreversible", "-", "-", "-", "user")
+        with self.assertRaises(FleetError):
+            self.b.decide_action(cid, "lead", True)
+        self.b.decide_action(cid, "user", True)
+
+    def test_b3_snapshot_limit_enforced_on_internal_appends(self):
+        a = self.b.claim("T-040", "coder")
+        for i in range(30):
+            # record_failure would ban the method after 2, so use distinct methods
+            self.b.record_failure(a, "coder", f"method-{i}", "timeout")
+        card = self.b.handoff_view("T-040")
+        self.assertLessEqual(len(card.splitlines()), 40)  # snapshot part stays capped
+        snap_lines = len(self.b.handoff_view("T-040").split("## Handoff snapshot")[1].splitlines())
+        self.assertLessEqual(snap_lines, 25)
+
+    def test_b4_blocked_task_reopens_after_q_resolved(self):
+        a = self.b.claim("T-040", "coder")
+        r = self.b.raise_question(a, "coder", "which?", {"A": "x", "B": "y"}, "B", "lead",
+                                  reversible=True)
+        self.assertEqual(self.b.tasks["T-040"].status, TaskStatus.BLOCKED)
+        self.assertEqual(self.b.status_table["coder"].status, AgentStatus.BLOCKED)
+        self.assertEqual(r["next_claimable"], [])  # no second task while blocked
+        self.b.resolve_question(r["question"], "B", "lead")
+        self.assertEqual(self.b.tasks["T-040"].status, TaskStatus.OPEN)
+        self.assertIn(self.b.tasks["T-040"], self.b.claimable())
+
+    def test_b4_fail_attempt_escalation_creates_q_and_unblocks(self):
+        a = self.b.claim("T-040", "coder")
+        for i in range(3):
+            if i:
+                a = self.b.claim("T-040", "coder")
+            r = self.b.fail_attempt(a, "coder", "nope")
+        self.assertEqual(r["escalated_to"], "lead")
+        qid = r["escalation_question"]
+        self.assertIsNotNone(qid)
+        self.assertEqual(self.b.tasks["T-040"].status, TaskStatus.BLOCKED)
+        self.b.resolve_question(qid, "retry", "lead")
+        self.assertEqual(self.b.tasks["T-040"].status, TaskStatus.OPEN)
+        self.assertIn(self.b.tasks["T-040"], self.b.claimable())
+
+    def test_b5_store_json_roundtrip_and_rejects_bad_file(self):
+        import os, tempfile
+        from octopus.fleet.store import FileStore
+        a = self.b.claim("T-040", "coder")
+        self.b.update_snapshot(a, "coder", goal="x")
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "fleet_state.json")
+            s = FileStore(p)
+            fp = s.save(self.b)
+            b2 = Board(clock=self.c)
+            fp2 = s.load(b2)
+            self.assertEqual(fp, fp2)
+            self.assertEqual(b2.tasks["T-040"].snapshot.goal, "x")
+            self.assertEqual(b2.tasks["T-040"].holder, "coder")
+            # Corrupt file is rejected, never loaded in part.
+            with open(p, "w") as f:
+                f.write("not json {")
+            with self.assertRaises(ValueError):
+                FileStore(p).load(Board(clock=self.c))
+            # Pickle bytes are rejected as non-JSON.
+            with open(p, "wb") as f:
+                f.write(b"\x80\x04\x95\x00\x00\x00\x00\x00\x00\x00.")
+            with self.assertRaises(ValueError):
+                FileStore(p).load(Board(clock=self.c))
+
+    def test_b6_wake_on_decide_action_and_resolve_question(self):
+        from octopus.fleet.wake import event_wake_targets
+        events = []
+        b = Board(clock=self.c, on_event=events.append)
+        b.add_task("T-040", "x")
+        a = b.claim("T-040", "coder")
+        cid = b.propose_action(a, "coder", "merge main", "irreversible", "-", "-", "-", "user")
+        b.decide_action(cid, "user", True)
+        targets = [t for ev in events for t in event_wake_targets(b, ev)]
+        self.assertIn(("coder", "own_q_or_card_reply"), targets)
+        r = b.raise_question(a, "coder", "which?", {"A": "x", "B": "y"}, "B", "lead",
+                             reversible=True)
+        events.clear()
+        b.resolve_question(r["question"], "B", "lead")
+        targets = [t for ev in events for t in event_wake_targets(b, ev)]
+        self.assertIn(("coder", "own_q_or_card_reply"), targets)
+
+    def test_b6_dependency_done_wakes_holder_not_stale_role(self):
+        from octopus.fleet.wake import event_wake_targets
+        from octopus.fleet.models import Event
+        self.b.tasks["T-040"].status = TaskStatus.DONE
+        a = self.b.claim("T-042", "researcher")
+        ev = Event(self.c.t, "reviewer", "accept_done", "T-040")
+        self.assertIn(("researcher", "dependency_done"), event_wake_targets(self.b, ev))
+
+    def test_lease_zero_rejected_and_idle_heartbeat_no_renew(self):
+        with self.assertRaises(FleetError):
+            self.b.claim("T-040", "x", lease=timedelta(0))
+        a = self.b.claim("T-040", "x", lease=timedelta(hours=2))
+        exp = self.b.tasks["T-040"].lease_expires
+        self.c.tick(minutes=10)
+        self.b.heartbeat("x", AgentStatus.IDLE, a)
+        self.assertEqual(self.b.tasks["T-040"].lease_expires, exp)
+
+    def test_unknown_ids_raise_fleet_error(self):
+        with self.assertRaises(FleetError):
+            self.b.resolve_question("Q-999", "A", "lead")
+        with self.assertRaises(FleetError):
+            self.b.decide_action("A-999", "user", True)
+
+
 if __name__ == "__main__":
     unittest.main()
