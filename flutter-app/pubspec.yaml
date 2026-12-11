@@ -2,7 +2,7 @@ name: octopus
 description: Octopus 跨厂商 Agent 协作平台 Windows 桌面客户端
 publish_to: 'none'
 # 版本号唯一来源: 发版只改这里的 version, 其余版本号由 CI 与代码自动带上。
-version: 0.1.2
+version: 0.1.3
 
 environment:
   sdk: '>=3.4.0 <4.0.0'
@@ -36,6 +36,7 @@ flutter:
   uses-material-design: true
   # 六个厂商官方 logo (§4.14), 二进制文件由 xuse 本地放入, 不在 diff 内。
   assets:
+    - assets/octopus-mark.png
     - assets/vendor/logo-muse.png
     - assets/vendor/logo-claude.png
     - assets/vendor/logo-gemini.png
