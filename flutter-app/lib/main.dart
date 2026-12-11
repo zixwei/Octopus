@@ -17,6 +17,7 @@ import 'core/embedded_hub.dart';
 import 'core/errors.dart';
 import 'core/event_stream.dart';
 import 'core/models.dart';
+import 'core/subscription_status.dart';
 import 'pages/agents_page.dart';
 import 'pages/approvals_page.dart';
 import 'pages/budget_page.dart';
@@ -1472,21 +1473,6 @@ String formatEt(DateTime? utc) {
   return '${et.year}-${two(et.month)}-${two(et.day)} ${two(et.hour)}:${two(et.minute)} ET';
 }
 
-String subscriptionStatusLabel(String s) {
-  switch (s) {
-    case 'valid':
-      return '有效';
-    case 'missing':
-      return '缺失';
-    case 'expired':
-      return '已过期';
-    case '':
-      return '未知';
-    default:
-      return '待核验 ($s)';
-  }
-}
-
 /// 设置面板 (§4.6): 语言 / 外观 / 权限 / 通知 / 个性化 / 订阅 / 软件更新 / 高级设置。
 /// "连接 Hub" 移进高级设置: 默认内置 Hub 不显示地址 / 密钥 / 租户 ID。
 class SettingsPanel extends ConsumerStatefulWidget {
@@ -1836,7 +1822,21 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
                             dense: true,
                             title: Text(a.name.isEmpty ? a.agentId : a.name,
                                 overflow: TextOverflow.ellipsis),
-                            trailing: Text(subscriptionStatusLabel(a.subscriptionStatus)),
+                            trailing: Builder(builder: (BuildContext _) {
+                              final SubscriptionReminder r = subscriptionReminder(
+                                  a.subscriptionStatus, a.subscriptionExpiresAt);
+                              final Color? c = switch (r.level) {
+                                SubscriptionReminderLevel.expiringSoon =>
+                                  Colors.amber,
+                                SubscriptionReminderLevel.expired => Colors.red,
+                                _ => null,
+                              };
+                              return Text(
+                                  r.text.isEmpty
+                                      ? subscriptionStatusLabel(a.subscriptionStatus)
+                                      : r.text,
+                                  style: TextStyle(color: c));
+                            }),
                             onTap: () => _showSubscription(a),
                           ),
                       ],

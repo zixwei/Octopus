@@ -37,6 +37,7 @@ class Agent {
     this.presence = '',
     this.lastSeenAt,
     this.subscriptionStatus = '',
+    this.subscriptionExpiresAt,
     this.isDemo = false,
   });
 
@@ -49,6 +50,8 @@ class Agent {
   final DateTime? lastSeenAt;
   /// GET /agents 派生字段, 取值以 Hub 为准 (valid / missing / expired / ...), 缺失为空串。
   final String subscriptionStatus;
+  /// GET /agents 派生字段 subscription_expires_at, 缺失为 null。
+  final DateTime? subscriptionExpiresAt;
   /// GET /agents 派生字段, 缺失为 false; is_demo 成员照常显示。
   final bool isDemo;
 
@@ -63,6 +66,7 @@ class Agent {
       presence: readString(json, 'presence') ?? '',
       lastSeenAt: _parseDateTime(json['last_seen_at']),
       subscriptionStatus: readString(json, 'subscription_status') ?? '',
+      subscriptionExpiresAt: _parseDateTime(json['subscription_expires_at']),
       isDemo: rawDemo is bool
           ? rawDemo
           : rawDemo is num
@@ -80,6 +84,7 @@ class Agent {
         'presence': presence,
         'last_seen_at': lastSeenAt?.toIso8601String(),
         'subscription_status': subscriptionStatus,
+        'subscription_expires_at': subscriptionExpiresAt?.toIso8601String(),
         'is_demo': isDemo,
       };
 }
