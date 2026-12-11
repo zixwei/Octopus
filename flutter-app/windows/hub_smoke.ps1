@@ -109,3 +109,7 @@ try {
   if ($null -ne $blocker) { $blocker.Stop() }
   Remove-Item -LiteralPath $data -Recurse -Force -ErrorAction SilentlyContinue
 }
+
+# The second-launcher check leaves $LASTEXITCODE=75; without this the
+# pwsh step wrapper reports failure even though every check passed.
+exit 0
