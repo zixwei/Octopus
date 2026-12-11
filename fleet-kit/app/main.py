@@ -79,6 +79,20 @@ Endpoints (all except /health require X-API-Key; /ops/* take the operator key):
   GET  /group-chats/{id}/timeline?limit=      merged timeline (default 100, max 500)
   GET  /group-chats/{id}/files                COMPLETED artifacts of the chat's tasks
   POST /group-chats/{id}/handoffs             owner-started handoff (relay rules)
+  GET  /fleet/board          P0 fleet (octopus.fleet): tasks + leases + snapshots,
+                            heartbeat table, questions, action cards, in-review list
+  POST /fleet/tasks          add a P0 task (tenant admin; optional hub_task_id link)
+  POST /fleet/tasks/{id}/claim       claim (agent key; lease 60 min default, max 4 h)
+  POST /fleet/heartbeat              heartbeat (agent key; renews the lease it holds)
+  POST /fleet/attempts/{id}/release | /deliver | /snapshot | /failure | /fail
+  POST /fleet/tasks/{id}/review      accept / return (never the executor itself)
+  POST /fleet/questions              raise a Q (blocked handling: split, move on)
+  POST /fleet/questions/{id}/resolve answer a Q (only the principal it names)
+  POST /fleet/action-cards           propose an action card -> an approval
+                                     (decided via /approvals/{id}/approve|deny)
+  POST /fleet/action-cards/{id}/execute  one-use guard before the action
+  GET  /fleet/wakes                  an agent's own fleet.wake rows (five wake reasons only)
+  POST /fleet/sweep                  run the no-AI lease/default sweep now (tenant admin)
 
 Run:  uvicorn app.main:app --host 127.0.0.1 --port 8000
 """
@@ -126,6 +140,8 @@ from app import events as events_service
 from app import subscriptions
 from app import workflows as workflow_service
 from app import group_chats as group_chat_service
+from app import fleet as fleet_service
+from octopus.fleet import FleetError  # importable via app._p0_path (imported by app.fleet)
 
 app = FastAPI(title="Octopus Hub", version="1.0.0-fleet-kit")
 logger = logging.getLogger("agent_fleet_hub")
@@ -192,6 +208,21 @@ async def _start_subscription_review():
     if _REVIEW_TASK is not None and not _REVIEW_TASK.done():
         _REVIEW_TASK.cancel()
     _REVIEW_TASK = asyncio.create_task(subscriptions.review_loop())
+
+
+_FLEET_SWEEP_TASK: asyncio.Task | None = None
+
+
+@app.on_event("startup")
+async def _start_fleet_sweep():
+    """P0 fleet: start (or restart) the no-AI sweep loop (lease expiry ->
+    holder lost + task back to open; due defaults of reversible questions;
+    lost action-card decisions). Same shape as _start_event_forwarder. It
+    only runs inside the Hub process; no external scheduler is configured."""
+    global _FLEET_SWEEP_TASK
+    if _FLEET_SWEEP_TASK is not None and not _FLEET_SWEEP_TASK.done():
+        _FLEET_SWEEP_TASK.cancel()
+    _FLEET_SWEEP_TASK = asyncio.create_task(fleet_service.sweep_loop())
 
 
 @app.on_event("shutdown")
@@ -1713,6 +1744,10 @@ def create_approval(body: ApprovalRequestBody, auth=Depends(require_task_auth)):
         tenant_id = auth["tenant_id"]
         if body.tenant_id is not None and body.tenant_id != tenant_id:
             raise HTTPException(status_code=404, detail="not_found")
+    if body.operation in approvals_service.RESERVED_OPERATIONS:
+        # P0 action cards create their own approval with the card; a
+        # hand-made one could otherwise pose as a card confirmation.
+        raise HTTPException(status_code=400, detail=f"operation {body.operation} is reserved")
     if auth.get("auth_kind") == "operator":
         requested_by = "operator"
     else:
@@ -1758,6 +1793,13 @@ def _decide_approval_route(approval_id: str, body: ApprovalDecisionBody,
     # workflow engine named on a pending workflow.step.review approval may
     # decide that approval. The step's executor, any other agent, and every
     # other approval stay 403.
+    if approvals_service.is_action_card(row) and auth.get("auth_kind") != "tenant":
+        # P0 action cards (R-01 class actions) are confirmed by the user
+        # only: the owning tenant's own key, never an agent key and never
+        # the cross-tenant operator key.
+        if auth.get("auth_kind") == "operator":
+            raise HTTPException(status_code=403, detail="action cards are decided by the tenant's user only")
+        raise HTTPException(status_code=403, detail="tenant admin credential required")
     if auth.get("auth_kind") == "operator":
         decided_by = "operator"
     elif auth.get("auth_kind") == "agent":
@@ -1795,6 +1837,9 @@ def _decide_approval_route(approval_id: str, body: ApprovalDecisionBody,
     # requested (paid / over-budget step, or a step review) resumes or
     # stops its run.
     _advance_workflow_approval(updated)
+    # P0 fleet: a decision on an action card's approval confirms or
+    # rejects the card on the board (Board.decide_action as the user).
+    _advance_fleet_action_card(updated, body.reason)
     return updated
 
 
@@ -1921,6 +1966,18 @@ def _advance_workflow(task):
         workflow_service.on_task_changed(task)
     except Exception:
         logger.exception("workflow advance failed for task %s", task.get("task_id"))
+
+
+def _advance_fleet_action_card(approval, reason):
+    """Never turns an approval decision into an error: a failure is logged
+    and the card is reconciled on the next fleet sweep (the decided
+    approval is the durable record)."""
+    try:
+        if approvals_service.is_action_card(approval):
+            fleet_service.on_approval_decided(dict(approval, decision_reason=reason))
+    except Exception:
+        logger.exception("fleet action card update failed for approval %s",
+                         approval.get("approval_id"))
 
 
 def _advance_workflow_approval(approval):
@@ -2587,3 +2644,285 @@ def ops_list_audit(
     requests, which no tenant can read."""
     _flush_denials()
     return audit.list_audit(limit, actor=actor)
+
+
+# --- P0 fleet coordination (octopus.fleet, wired in app/fleet.py) ---
+#
+# Who may call what (least privilege, same split as the task routes):
+# - agent key: acts as itself (its agent_id is its P0 role) on claim,
+#   heartbeat, release, deliver, snapshot, failure, Q, action cards, and
+#   may review / resolve only what names it;
+# - tenant/admin key: acts as the user -- adds tasks, reviews as the user,
+#   answers Qs addressed to the user (or the lead when no lead agent is
+#   configured), and is the only key that can confirm an action card (via
+#   POST /approvals/{id}/approve|deny);
+# - operator key: none of these (401 from require_api_key, as elsewhere).
+# P0 rule violations are 409 (the request was well-formed, the board's
+# state refuses it); unknown ids 404; a lost compare-and-set beyond the
+# retries 409.
+
+def _fleet_call(fn, *args, **kwargs):
+    try:
+        return fn(*args, **kwargs)
+    except fleet_service.FleetNotFound as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except fleet_service.FleetConflict as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    except FleetError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+def _fleet_audit(auth, action, target, detail=None):
+    d = {"principal": audit.principal(auth)}
+    d.update(detail or {})
+    audit.record(auth["tenant_id"], action, target, d)
+
+
+def _require_fleet_agent(auth):
+    if auth.get("agent_id") is None:
+        raise HTTPException(status_code=401, detail="agent credential required")
+
+
+FLEET_ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+ATTEMPT_ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}#[0-9]{1,6}$"
+
+
+class FleetTaskIn(BaseModel):
+    task_id: str = Field(pattern=FLEET_ID_PATTERN)
+    title: str = Field(min_length=1, max_length=500)
+    depends_on: list[str] = []
+    hub_task_id: str | None = None
+
+
+class FleetClaimIn(BaseModel):
+    lease_minutes: int | None = Field(default=None, ge=1)
+    expected_version: int | None = Field(default=None, ge=0)
+
+
+class FleetHeartbeatIn(BaseModel):
+    status: str = Field(min_length=1)
+    attempt_id: str | None = Field(default=None, pattern=ATTEMPT_ID_PATTERN)
+    progress: str = Field(default="", max_length=500)
+
+
+class FleetReasonIn(BaseModel):
+    reason: str = Field(default="", max_length=2000)
+
+
+class FleetDeliverIn(BaseModel):
+    output_ref: str = Field(min_length=1, max_length=2000)
+
+
+class FleetReviewIn(BaseModel):
+    accept: bool
+    note: str = Field(default="", max_length=2000)
+
+
+class FleetSnapshotIn(BaseModel):
+    goal: str | None = Field(default=None, max_length=2000)
+    acceptance: list[str] | None = None
+    done: list[str] | None = None
+    failed: list[str] | None = None
+    decisions: list[str] | None = None
+    blocker: str | None = Field(default=None, max_length=500)
+    next_steps: list[str] | None = None
+    cautions: list[str] | None = None
+
+
+class FleetFailureIn(BaseModel):
+    method: str = Field(min_length=1, max_length=200)
+    why: str = Field(default="", max_length=2000)
+
+
+class FleetQuestionIn(BaseModel):
+    attempt_id: str = Field(pattern=ATTEMPT_ID_PATTERN)
+    text: str = Field(min_length=1, max_length=2000)
+    options: dict[str, str]
+    recommendation: str = Field(default="", max_length=200)
+    resolver: str = Field(min_length=1, max_length=128)
+    reversible: bool
+    default_option: str | None = None
+    blocked_part: str | None = Field(default=None, max_length=500)
+    hand_off_part: bool = False
+    release_parent: bool = False
+
+
+class FleetResolveIn(BaseModel):
+    option: str = Field(min_length=1, max_length=200)
+
+
+class FleetActionCardIn(BaseModel):
+    attempt_id: str = Field(pattern=ATTEMPT_ID_PATTERN)
+    action: str = Field(min_length=1, max_length=2000)
+    kind: str = Field(min_length=1)
+    impact: str = Field(default="", max_length=2000)
+    if_not_done: str = Field(default="", max_length=2000)
+    rollback: str = Field(default="", max_length=2000)
+
+
+class FleetExecuteIn(BaseModel):
+    action: str = Field(min_length=1, max_length=2000)
+
+
+@app.get("/fleet/board")
+def fleet_board(auth=Depends(require_api_key)):
+    return fleet_service.board_view(auth["tenant_id"])
+
+
+@app.post("/fleet/tasks")
+def fleet_add_task(body: FleetTaskIn, auth=Depends(require_tenant_auth)):
+    t = _fleet_call(fleet_service.add_task, auth["tenant_id"], auth, body.task_id,
+                    body.title, body.depends_on, body.hub_task_id)
+    _fleet_audit(auth, "fleet.task.add", t.id, {"hub_task_id": body.hub_task_id})
+    return fleet_service.task_view(t, {t.id: body.hub_task_id} if body.hub_task_id else None)
+
+
+@app.post("/fleet/tasks/{task_id}/claim")
+def fleet_claim(task_id: str, body: FleetClaimIn | None = None, auth=Depends(require_api_key)):
+    _require_fleet_agent(auth)
+    body = body or FleetClaimIn()
+    attempt_id = _fleet_call(fleet_service.claim, auth["tenant_id"], auth, task_id,
+                             body.lease_minutes, body.expected_version)
+    _fleet_audit(auth, "fleet.claim", attempt_id, {"task_id": task_id})
+    return {"attempt_id": attempt_id,
+            "task": fleet_service.task_view(fleet_service.read_board(auth["tenant_id"]).tasks[task_id])}
+
+
+@app.post("/fleet/heartbeat")
+def fleet_heartbeat(body: FleetHeartbeatIn, auth=Depends(require_api_key)):
+    _require_fleet_agent(auth)
+    hb = _fleet_call(fleet_service.heartbeat, auth["tenant_id"], auth, body.status,
+                     body.attempt_id, body.progress)
+    from datetime import datetime as _dt, timezone as _tz
+    return fleet_service.heartbeat_view(hb, _dt.now(_tz.utc))
+
+
+@app.post("/fleet/attempts/{attempt_id}/release")
+def fleet_release(attempt_id: str, body: FleetReasonIn | None = None, auth=Depends(require_api_key)):
+    _require_fleet_agent(auth)
+    _fleet_call(fleet_service.release, auth["tenant_id"], auth, attempt_id,
+                (body or FleetReasonIn()).reason)
+    _fleet_audit(auth, "fleet.release", attempt_id)
+    return {"attempt_id": attempt_id, "released": True}
+
+
+@app.post("/fleet/attempts/{attempt_id}/deliver")
+def fleet_deliver(attempt_id: str, body: FleetDeliverIn, auth=Depends(require_api_key)):
+    _require_fleet_agent(auth)
+    accepted = _fleet_call(fleet_service.deliver, auth["tenant_id"], auth, attempt_id, body.output_ref)
+    _fleet_audit(auth, "fleet.deliver", attempt_id, {"in_review": accepted})
+    return {"attempt_id": attempt_id, "in_review": accepted,
+            "stale": not accepted}
+
+
+@app.post("/fleet/tasks/{task_id}/review")
+def fleet_review(task_id: str, body: FleetReviewIn, auth=Depends(require_api_key)):
+    _fleet_call(fleet_service.review, auth["tenant_id"], auth, task_id, body.accept, body.note)
+    _fleet_audit(auth, "fleet.review", task_id, {"accept": body.accept})
+    return fleet_service.task_view(fleet_service.read_board(auth["tenant_id"]).tasks[task_id],
+                                   db.list_fleet_task_links(auth["tenant_id"]))
+
+
+@app.post("/fleet/attempts/{attempt_id}/snapshot")
+def fleet_snapshot(attempt_id: str, body: FleetSnapshotIn, auth=Depends(require_api_key)):
+    _require_fleet_agent(auth)
+    fields = {k: v for k, v in body.model_dump().items() if v is not None}
+    _fleet_call(fleet_service.update_snapshot, auth["tenant_id"], auth, attempt_id, fields)
+    task_id = attempt_id.partition("#")[0]
+    return fleet_service.task_view(fleet_service.read_board(auth["tenant_id"]).tasks[task_id])
+
+
+@app.post("/fleet/attempts/{attempt_id}/failure")
+def fleet_failure(attempt_id: str, body: FleetFailureIn, auth=Depends(require_api_key)):
+    _require_fleet_agent(auth)
+    res = _fleet_call(fleet_service.record_failure, auth["tenant_id"], auth, attempt_id,
+                      body.method, body.why)
+    if res.get("breaker_tripped"):
+        _fleet_audit(auth, "fleet.breaker", attempt_id, {"method": body.method})
+    return res
+
+
+@app.post("/fleet/attempts/{attempt_id}/fail")
+def fleet_fail(attempt_id: str, body: FleetReasonIn, auth=Depends(require_api_key)):
+    _require_fleet_agent(auth)
+    res = _fleet_call(fleet_service.fail_attempt, auth["tenant_id"], auth, attempt_id, body.reason)
+    _fleet_audit(auth, "fleet.attempt.fail", attempt_id,
+                 {"escalated_to": res.get("escalated_to")})
+    return res
+
+
+@app.post("/fleet/questions")
+def fleet_raise_question(body: FleetQuestionIn, auth=Depends(require_api_key)):
+    _require_fleet_agent(auth)
+    res = _fleet_call(fleet_service.raise_question, auth["tenant_id"], auth, body.attempt_id,
+                      body.text, body.options, body.recommendation, body.resolver,
+                      body.reversible, body.default_option, body.blocked_part,
+                      body.hand_off_part, body.release_parent)
+    _fleet_audit(auth, "fleet.question", res["question"], {"attempt_id": body.attempt_id})
+    return res
+
+
+@app.post("/fleet/questions/{question_id}/resolve")
+def fleet_resolve_question(question_id: str, body: FleetResolveIn, auth=Depends(require_api_key)):
+    reopened = _fleet_call(fleet_service.resolve_question, auth["tenant_id"], auth,
+                           question_id, body.option)
+    _fleet_audit(auth, "fleet.question.resolve", question_id, {"option": body.option})
+    return {"question_id": question_id, "option": body.option, "reopened": reopened}
+
+
+@app.post("/fleet/action-cards")
+def fleet_propose_action(body: FleetActionCardIn, auth=Depends(require_api_key)):
+    _require_fleet_agent(auth)
+    card_id, approval = _fleet_call(fleet_service.propose_action, auth["tenant_id"], auth,
+                                    body.attempt_id, body.action, body.kind, body.impact,
+                                    body.if_not_done, body.rollback)
+    _fleet_audit(auth, "fleet.action_card", card_id,
+                 {"approval_id": approval["approval_id"] if approval else None, "kind": body.kind})
+    return {"card_id": card_id, "approval": approval}
+
+
+@app.post("/fleet/action-cards/{card_id}/execute")
+def fleet_execute_action(card_id: str, body: FleetExecuteIn, auth=Depends(require_api_key)):
+    _require_fleet_agent(auth)
+    card = _fleet_call(fleet_service.execute_action, auth["tenant_id"], auth, card_id, body.action)
+    _fleet_audit(auth, "fleet.action_card.execute", card_id, {"action": body.action})
+    return {"card_id": card.id, "status": card.status.value}
+
+
+@app.get("/fleet/wakes")
+def fleet_wakes(
+    since: int | None = Query(default=None, ge=0),
+    limit: int = Query(default=100, ge=1, le=500),
+    auth=Depends(require_api_key),
+):
+    """P0 wake discipline: an agent reads ONLY the fleet.wake rows addressed
+    to itself (one of the five wake reasons, already filtered by
+    wake.should_wake when written). Same outbox and cursor as GET /events
+    (tenant_seq), so a client can keep one cursor for both. has_more is
+    true when the page scanned `limit` outbox rows; continue from
+    latest_seq."""
+    _require_fleet_agent(auth)
+    role = fleet_service.role_of(auth)
+    rows = db.list_hub_events_after(since or 0, tenant_id=auth["tenant_id"], limit=limit + 1)
+    has_more = len(rows) > limit
+    rows = rows[:limit]
+    wakes = []
+    for r in rows:
+        if r["event_type"] != "fleet.wake":
+            continue
+        env = json.loads(r["envelope_json"])
+        if env.get("recipient_agent_id") != role:
+            continue
+        wakes.append({"seq": r["tenant_seq"], "envelope": env})
+    return {
+        "wakes": wakes,
+        "latest_seq": rows[-1]["tenant_seq"] if rows else (since or 0),
+        "has_more": has_more,
+    }
+
+
+@app.post("/fleet/sweep")
+def fleet_sweep(auth=Depends(require_tenant_auth)):
+    return _fleet_call(fleet_service.sweep_tenant, auth["tenant_id"])
