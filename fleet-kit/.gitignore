@@ -10,3 +10,6 @@ __pycache__/
 # Generated demo keys (scripts/gen_keys.py demo): never commit.
 .demo-keys.env
 mcp-host.json
+*.db-wal
+*.db-shm
+*.db-journal
