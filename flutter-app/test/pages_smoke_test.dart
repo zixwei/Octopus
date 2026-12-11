@@ -1,6 +1,7 @@
 import 'package:octopus/core/api_client.dart';
 import 'package:octopus/core/auth_store.dart';
 import 'package:octopus/core/models.dart';
+import 'package:octopus/core/vendor_logos.dart';
 import 'package:octopus/pages/agents_page.dart';
 import 'package:octopus/pages/approvals_page.dart';
 import 'package:octopus/pages/budget_page.dart';
@@ -323,6 +324,39 @@ class _FleetFakeApiClient extends _FakeApiClient {
   }
 }
 
+/// 新建任务弹窗的 Agent 列表走 getList('/agents'): suspended 在前、
+/// active 其次、pending 最后, 用来验放行与过滤。
+class _SuspendedFakeApiClient extends _FakeApiClient {
+  @override
+  Future<List<dynamic>> getList(String path,
+      {Map<String, dynamic>? queryParameters}) async {
+    if (path != '/agents') return <dynamic>[];
+    return <dynamic>[
+      <String, dynamic>{
+        'agent_id': 'sus',
+        'name': 'Sus Agent',
+        'status': 'Suspended',
+      },
+      <String, dynamic>{
+        'agent_id': 'console',
+        'name': 'Console Agent',
+        'status': 'Active',
+      },
+      <String, dynamic>{
+        'agent_id': 'pend',
+        'name': 'Pend Agent',
+        'status': 'Pending',
+      },
+    ];
+  }
+}
+
+/// 主聊槽位指向 suspended 成员: 默认选中必须跳过被拦项。
+class _FakeVendorStore extends VendorStore {
+  @override
+  Future<String> readMainSlot() async => 'sus';
+}
+
 class _FakeAuthStore extends AuthStore {
   @override
   Future<String?> readTenantId() async => 'tenant-1';
@@ -388,6 +422,32 @@ void main() {
     expect(find.text('art-1'), findsOneWidget);
     expect(find.textContaining('做这件事'), findsOneWidget);
     expect(find.text('产出物'), findsOneWidget);
+  });
+
+  testWidgets('New task dialog shows suspended agent with block reason',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: <Override>[
+          apiClientProvider.overrideWithValue(_SuspendedFakeApiClient()),
+          vendorStoreProvider.overrideWithValue(_FakeVendorStore()),
+        ],
+        child: const MaterialApp(home: Scaffold(body: TasksPage())),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.tap(find.text('+ 新建任务'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    // 默认选中跳过 suspended 的主聊槽位, 落到 active 成员。
+    expect(find.text('Console Agent'), findsOneWidget);
+    await tester.tap(find.byType(DropdownButtonFormField<String>).first);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    // suspended 进下拉并带拦截原因; pending 仍被滤掉。
+    expect(find.textContaining('Sus Agent (该成员已暂停'), findsOneWidget);
+    expect(find.textContaining('Pend Agent'), findsNothing);
   });
 
   testWidgets('ApprovalsPage renders pending approvals and filters',

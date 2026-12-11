@@ -14,6 +14,7 @@ import '../core/config.dart';
 import '../core/errors.dart';
 import '../core/event_stream.dart';
 import '../core/models.dart';
+import '../core/subscription_status.dart';
 import '../core/vendor_logos.dart';
 import '../theme/app_theme.dart';
 import 'group_chat_pane.dart';
@@ -415,6 +416,17 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
       .length;
 
   String _statusLine(Agent agent) {
+    final SubscriptionReminder reminder = subscriptionReminder(
+        agent.subscriptionStatus, agent.subscriptionExpiresAt);
+    final String suffix = (reminder.level ==
+                SubscriptionReminderLevel.expiringSoon ||
+            reminder.level == SubscriptionReminderLevel.expired)
+        ? ' · ${reminder.text}'
+        : '';
+    return '${_baseStatusLine(agent)}$suffix';
+  }
+
+  String _baseStatusLine(Agent agent) {
     final AgentState state = _stateOf(agent);
     switch (state) {
       case AgentState.running:

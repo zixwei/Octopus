@@ -1067,24 +1067,32 @@ def approve_agent_with_subscription(tenant_id, agent_id, consume_approval_id=Non
     return "race", None
 
 
-def subscription_status_for_agent(tenant_id, agent_id):
-    """Derived status for GET /agents (brief §4.5, ruling 2); never
-    written. Judges the effective row when the member has one, else its
-    latest row."""
+def subscription_summary_for_agent(tenant_id, agent_id):
+    """(derived status, expires_at|None) for GET /agents (#c98gun part 2).
+    Same judging as subscription_status_for_agent; expiry is the judged
+    row's expires_at so clients can show the date and 7-day reminder."""
     from app.messaging import now_iso as _now_iso
 
     now_dt = _sub_parse_ts(_now_iso())
     with connect() as conn:
         row = _effective_or_latest_row(conn, tenant_id, agent_id, now_dt)
     if row is None:
-        return "missing"
+        return "missing", None
     status = row["status"]
     if status == "valid":
         expires = _sub_parse_ts(row["expires_at"])
-        return "valid" if expires is not None and expires >= now_dt else "expired"
+        derived = "valid" if expires is not None and expires >= now_dt else "expired"
+        return derived, row["expires_at"]
     if status in ("pending_verification", "expired", "revoked"):
-        return status
-    return "missing"  # superseded / released: no binding in force
+        return status, row["expires_at"]
+    return "missing", None  # superseded / released: no binding in force
+
+
+def subscription_status_for_agent(tenant_id, agent_id):
+    """Derived status for GET /agents (brief §4.5, ruling 2); never
+    written. Judges the effective row when the member has one, else its
+    latest row."""
+    return subscription_summary_for_agent(tenant_id, agent_id)[0]
 
 
 def _insert_tenant_level_hub_event(conn, *, tenant_id, task_id, event_type, payload):

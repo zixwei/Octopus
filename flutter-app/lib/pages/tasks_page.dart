@@ -10,6 +10,7 @@ import '../core/config.dart';
 import '../core/errors.dart';
 import '../core/event_stream.dart';
 import '../core/models.dart';
+import '../core/subscription_status.dart';
 import '../core/vendor_logos.dart';
 import '../theme/app_theme.dart';
 import 'task_detail_page.dart';
@@ -162,7 +163,11 @@ class _TasksPageState extends ConsumerState<TasksPage> {
     final rawList = await apiClient.getList('/agents');
     return rawList
         .map((e) => Map<String, dynamic>.from(e as Map))
-        .where((m) => (m['status'] as String?)?.toLowerCase() == 'active')
+        .where((m) {
+          final String s = (m['status'] as String?)?.toLowerCase() ?? '';
+          // suspended 也放行进弹窗, 显示拦截原因 (校验会拦下派发)。
+          return s == 'active' || s == 'suspended';
+        })
         .toList();
   }
 
@@ -496,7 +501,10 @@ List<MapEntry<String, String>> _agentOptions(List<Map<String, dynamic>> agents) 
     final String? id = agent['agent_id']?.toString();
     if (id == null || id.isEmpty || out.containsKey(id)) continue;
     final String? name = agent['name']?.toString();
-    out[id] = (name == null || name.isEmpty) ? id : name;
+    final String label = (name == null || name.isEmpty) ? id : name;
+    final String? blocked =
+        assignmentBlockReason(agent['status']?.toString() ?? '');
+    out[id] = blocked == null ? label : '$label ($blocked)';
   }
   return out.entries.toList();
 }
@@ -524,10 +532,19 @@ class _NewTaskDialogState extends State<_NewTaskDialog> {
     final List<MapEntry<String, String>> options = _agentOptions(widget.agents);
     final bool slotActive =
         options.any((MapEntry<String, String> o) => o.key == widget.defaultAgentId);
-    if (slotActive) {
+    bool blocked(String id) => widget.agents.any((Map<String, dynamic> a) =>
+        a['agent_id']?.toString() == id &&
+        assignmentBlockReason(a['status']?.toString() ?? '') != null);
+    if (slotActive && !blocked(widget.defaultAgentId!)) {
       _selectedAgentId = widget.defaultAgentId;
-    } else if (options.isNotEmpty) {
-      _selectedAgentId = options.first.key;
+    } else {
+      for (final MapEntry<String, String> o in options) {
+        if (!blocked(o.key)) {
+          _selectedAgentId = o.key;
+          break;
+        }
+      }
+      _selectedAgentId ??= options.isEmpty ? null : options.first.key;
     }
   }
 
@@ -552,6 +569,8 @@ class _NewTaskDialogState extends State<_NewTaskDialog> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 DropdownButtonFormField<String>(
+                  // suspended 标签带拦截原因较长, 不展开会溢出。
+                  isExpanded: true,
                   initialValue: _selectedAgentId,
                   decoration: const InputDecoration(labelText: '指派给'),
                   items: <DropdownMenuItem<String>>[
@@ -560,8 +579,16 @@ class _NewTaskDialogState extends State<_NewTaskDialog> {
                   ],
                   onChanged: (value) =>
                       setState(() => _selectedAgentId = value),
-                  validator: (value) =>
-                      (value == null || value.isEmpty) ? '请选择 Agent' : null,
+                  validator: (value) {
+                    if (value == null || value.isEmpty) return '请选择 Agent';
+                    for (final Map<String, dynamic> a in widget.agents) {
+                      if (a['agent_id']?.toString() == value) {
+                        return assignmentBlockReason(
+                            a['status']?.toString() ?? '');
+                      }
+                    }
+                    return null;
+                  },
                 ),
                 const SizedBox(height: AppSpacing.md),
                 TextFormField(
