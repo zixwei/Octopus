@@ -10,3 +10,26 @@
 
 Roles only (resolved via ROSTER), never member names.
 Run tests: `python -m unittest discover -s tests -v`
+
+## Wired into fleet-kit
+
+The package above is unchanged; `fleet-kit/app/fleet.py` wires it in. No P0
+threshold is redefined in fleet-kit: every number comes from
+`octopus.fleet.constants` and every rule is enforced by `octopus.fleet.Board`.
+
+| Hook point | Where | What |
+|---|---|---|
+| API | `fleet-kit/app/main.py` `/fleet/*` | board view, add task, claim, heartbeat, release, deliver, review, snapshot, failure, fail, Q raise/resolve, action cards, execute, wakes, sweep |
+| States + sweep | `fleet-kit/app/orchestration/__init__.py` | `P0_TO_HUB_STATUS` (open/suspended -> submitted; claimed/in_progress/blocked/in_review -> working; done -> completed; void -> cancelled); linked Hub tasks only move forward; `fleet_lease_sweep()` |
+| Storage | `fleet-kit/app/storage/__init__.py` | `fleet_boards` (one JSON board per tenant, compare-and-set on `version`), `fleet_action_approvals`, `fleet_task_links`; a restart keeps the state |
+| Wake | `fleet-kit/app/messaging/bus.py` | `Board.on_event` -> `wake.event_wake_targets` -> `fleet.wake` rows (`should_wake`) and `fleet.decision_needed` rows (`should_notify_user`), in the same transaction as the board write |
+| Approvals | `fleet-kit/app/approvals.py` | an action card **is** an approval (`fleet.action_card`), decided by the existing `/approvals/{id}/approve` or `/deny`, tenant key only (not agents, not the operator); `fleet.action_card` cannot be requested by hand |
+| UI | `flutter-app/lib/pages/*` | Agents: heartbeat table (overdue / lost in red). Tasks: in-review and leased fleet tasks with lease expiry. Approvals: action cards in the same list |
+
+Identity: a P0 role is the agent credential's `agent_id`; the tenant key is
+the user. The lead role is `AI_FLEET_FLEET_LEAD_AGENT` (`{"tenant": "agent_id"}`);
+unset, the lead's questions go to the user. Attempt ids contain `#`, so
+clients must percent-encode them in paths (`T-042%233`).
+
+Sweep: lazily on every board write, plus an in-process, no-AI loop every
+`AI_FLEET_FLEET_SWEEP_SECONDS` (default 60). No external scheduler is added.

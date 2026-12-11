@@ -267,6 +267,18 @@ class ApiClient {
     return Approval.fromJson(data);
   }
 
+  /// P0 舰队协调: 心跳表、租约、待审任务、操作卡 (GET /fleet/board)。
+  /// 老 Hub 没有这条路由 (404) 时返回空板, 页面照常显示其余内容。
+  Future<FleetBoard> getFleetBoard() async {
+    try {
+      final Map<String, dynamic> data = await get('/fleet/board');
+      return FleetBoard.fromJson(data);
+    } on ApiException catch (e) {
+      if (e.statusCode == 404) return FleetBoard.empty;
+      rethrow;
+    }
+  }
+
   Future<BudgetSummary> getBudgetSummary(String tenantId) async {
     final Map<String, dynamic> data = await get('/budgets/${_enc(tenantId)}');
     return BudgetSummary.fromJson(data);

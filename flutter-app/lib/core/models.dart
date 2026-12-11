@@ -983,3 +983,232 @@ class GroupMessageSendResult {
     );
   }
 }
+
+/// P0 舰队协调 (GET /fleet/board, octopus.fleet): 心跳表一行。
+/// 状态五种: working / blocked / idle / done / lost; lost 只能由别人判。
+class FleetHeartbeat {
+  const FleetHeartbeat({
+    required this.role,
+    this.status = '',
+    this.attemptId,
+    this.at,
+    this.leaseExpires,
+    this.progress = '',
+    this.overdue = false,
+  });
+
+  final String role;
+  final String status;
+  final String? attemptId;
+  final DateTime? at;
+  final DateTime? leaseExpires;
+  final String progress;
+
+  /// 持有租约却超过 30 分钟没心跳 (Hub 按 P0 常量算好, 客户端不重算)。
+  final bool overdue;
+
+  factory FleetHeartbeat.fromJson(Map<String, dynamic> json) {
+    return FleetHeartbeat(
+      role: readString(json, 'role') ?? '',
+      status: readString(json, 'status') ?? '',
+      attemptId: readString(json, 'attempt_id'),
+      at: _parseDateTime(json['at']),
+      leaseExpires: _parseDateTime(json['lease_expires']),
+      progress: readString(json, 'progress') ?? '',
+      overdue: readBool(json, 'overdue') ?? false,
+    );
+  }
+}
+
+/// P0 舰队任务卡 (与 Hub 任务分开; hubTaskId 为关联的 Hub 任务)。
+class FleetTask {
+  const FleetTask({
+    required this.taskId,
+    this.title = '',
+    this.status = '',
+    this.hubStatus,
+    this.hubTaskId,
+    this.holder,
+    this.currentAttempt,
+    this.leaseExpires,
+    this.leaseMinutes,
+    this.goal = '',
+    this.blocker = '',
+  });
+
+  final String taskId;
+  final String title;
+
+  /// P0 状态: open / claimed / in_progress / blocked / in_review / done /
+  /// suspended / void。
+  final String status;
+
+  /// 映射到的 Hub 状态 (submitted / working / completed / cancelled)。
+  final String? hubStatus;
+  final String? hubTaskId;
+  final String? holder;
+  final String? currentAttempt;
+  final DateTime? leaseExpires;
+  final int? leaseMinutes;
+  final String goal;
+  final String blocker;
+
+  factory FleetTask.fromJson(Map<String, dynamic> json) {
+    final Map<String, dynamic> snapshot = asJsonMap(json['snapshot']);
+    return FleetTask(
+      taskId: readString(json, 'task_id') ?? '',
+      title: readString(json, 'title') ?? '',
+      status: readString(json, 'status') ?? '',
+      hubStatus: readString(json, 'hub_status'),
+      hubTaskId: readString(json, 'hub_task_id'),
+      holder: readString(json, 'holder'),
+      currentAttempt: readString(json, 'current_attempt'),
+      leaseExpires: _parseDateTime(json['lease_expires']),
+      leaseMinutes: readInt(json, 'lease_minutes'),
+      goal: readString(snapshot, 'goal') ?? '',
+      blocker: readString(snapshot, 'blocker') ?? '',
+    );
+  }
+}
+
+/// P0 操作卡: 即 Hub 现有审批 (operation = fleet.action_card)。
+class FleetActionCard {
+  const FleetActionCard({
+    required this.cardId,
+    this.approvalId,
+    this.kind = '',
+    this.action = '',
+    this.proposedBy = '',
+    this.status = '',
+  });
+
+  final String cardId;
+  final String? approvalId;
+  final String kind;
+  final String action;
+  final String proposedBy;
+  final String status;
+
+  factory FleetActionCard.fromJson(Map<String, dynamic> json) {
+    return FleetActionCard(
+      cardId: readString(json, 'card_id') ?? '',
+      approvalId: readString(json, 'approval_id'),
+      kind: readString(json, 'kind') ?? '',
+      action: readString(json, 'action') ?? '',
+      proposedBy: readString(json, 'proposed_by') ?? '',
+      status: readString(json, 'status') ?? '',
+    );
+  }
+}
+
+/// GET /fleet/board 的只读视图。Hub 未升级 (404) 时用 FleetBoard.empty。
+class FleetBoard {
+  const FleetBoard({
+    this.tasks = const <FleetTask>[],
+    this.heartbeats = const <FleetHeartbeat>[],
+    this.actionCards = const <FleetActionCard>[],
+    this.inReview = const <String>[],
+  });
+
+  static const FleetBoard empty = FleetBoard();
+
+  final List<FleetTask> tasks;
+  final List<FleetHeartbeat> heartbeats;
+  final List<FleetActionCard> actionCards;
+  final List<String> inReview;
+
+  List<FleetTask> get inReviewTasks =>
+      tasks.where((FleetTask t) => t.status == 'in_review').toList();
+
+  /// 持有租约的任务 (claimed / in_progress / blocked), 按到期时间排序。
+  List<FleetTask> get leasedTasks {
+    final List<FleetTask> out =
+        tasks.where((FleetTask t) => t.leaseExpires != null).toList();
+    out.sort((FleetTask a, FleetTask b) =>
+        a.leaseExpires!.compareTo(b.leaseExpires!));
+    return out;
+  }
+
+  FleetHeartbeat? heartbeatFor(String role) {
+    final String key = role.trim().toLowerCase();
+    for (final FleetHeartbeat h in heartbeats) {
+      if (h.role == key) return h;
+    }
+    return null;
+  }
+
+  FleetActionCard? cardForApproval(String approvalId) {
+    for (final FleetActionCard c in actionCards) {
+      if (c.approvalId == approvalId) return c;
+    }
+    return null;
+  }
+
+  factory FleetBoard.fromJson(Map<String, dynamic> json) {
+    List<T> list<T>(String key, T Function(Map<String, dynamic>) f) =>
+        asJsonList(json[key])
+            .map((dynamic e) => f(asJsonMap(e)))
+            .toList();
+    return FleetBoard(
+      tasks: list<FleetTask>('tasks', FleetTask.fromJson),
+      heartbeats: list<FleetHeartbeat>('heartbeats', FleetHeartbeat.fromJson),
+      actionCards: list<FleetActionCard>('action_cards', FleetActionCard.fromJson),
+      inReview: asJsonList(json['in_review'])
+          .map((dynamic e) => e.toString())
+          .toList(),
+    );
+  }
+}
+
+/// 中文标签: P0 心跳状态。
+String fleetHeartbeatLabel(String status) {
+  switch (status) {
+    case 'working':
+      return '工作中';
+    case 'blocked':
+      return '卡住';
+    case 'idle':
+      return '空闲';
+    case 'done':
+      return '完成';
+    case 'lost':
+      return '失联';
+    default:
+      return status;
+  }
+}
+
+/// 中文标签: P0 任务状态。
+String fleetTaskStatusLabel(String status) {
+  switch (status) {
+    case 'open':
+      return '待领';
+    case 'claimed':
+      return '已领';
+    case 'in_progress':
+      return '进行中';
+    case 'blocked':
+      return '卡住';
+    case 'in_review':
+      return '待审';
+    case 'done':
+      return '完成';
+    case 'suspended':
+      return '挂起';
+    case 'void':
+      return '作废';
+    default:
+      return status;
+  }
+}
+
+/// 租约剩余时间的大白话 (已过期 / 剩 N 分钟 / 剩 H 小时 M 分)。
+String fleetLeaseText(DateTime? expires, {DateTime? now}) {
+  if (expires == null) return '无租约';
+  final DateTime n = (now ?? DateTime.now()).toUtc();
+  final Duration left = expires.toUtc().difference(n);
+  if (left.isNegative) return '租约已过期';
+  final int minutes = left.inMinutes;
+  if (minutes < 60) return '租约剩 $minutes 分钟';
+  return '租约剩 ${minutes ~/ 60} 小时 ${minutes % 60} 分';
+}

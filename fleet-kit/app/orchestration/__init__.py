@@ -296,3 +296,68 @@ def transition(
             f"task {task_id} changed concurrently (was {current}); re-read and retry"
         )
     return current, get_task(task_id)
+
+
+# --- P0 fleet coordination (octopus.fleet) <-> Hub task lifecycle ---
+#
+# The P0 board (app/fleet.py) has its own task states. A Hub task linked to
+# a P0 task (POST /fleet/tasks with hub_task_id) is moved FORWARD along
+# VALID_TRANSITIONS to the mapped state; it is never moved backwards (a P0
+# task returned to open after a lost lease leaves its Hub task working, the
+# backup claims it and finishes it) and P0 states are never written into
+# the Hub tasks table.
+P0_TO_HUB_STATUS = {
+    "open": "submitted",
+    "claimed": "working",
+    "in_progress": "working",
+    "blocked": "working",
+    "in_review": "working",
+    "done": "completed",
+    "suspended": "submitted",
+    "void": "cancelled",
+}
+
+# Forward paths only, each step a VALID_TRANSITIONS edge.
+_FORWARD_PATHS = {
+    ("submitted", "working"): ["working"],
+    ("submitted", "completed"): ["working", "completed"],
+    ("working", "completed"): ["completed"],
+    ("submitted", "cancelled"): ["cancelled"],
+    ("working", "cancelled"): ["cancelled"],
+}
+
+
+def hub_status_for(p0_status: str):
+    return P0_TO_HUB_STATUS.get(p0_status)
+
+
+def sync_hub_task_from_fleet(hub_task_id: str, p0_status: str, acting_agent_id: str | None = None):
+    """Move one linked Hub task forward to the state its P0 task maps to.
+    Returns the list of (from, to) transitions performed. A lost CAS race
+    stops quietly (the winner already moved it); nothing here raises."""
+    target = hub_status_for(p0_status)
+    done = []
+    if target is None:
+        return done
+    task = db.get_task(hub_task_id)
+    if not task:
+        return done
+    for step in _FORWARD_PATHS.get((task["status"], target), []):
+        try:
+            previous, task = transition(hub_task_id, step, acting_agent_id=acting_agent_id)
+        except (TransitionConflict, ValueError):
+            break
+        done.append((previous, step))
+    return done
+
+
+def fleet_lease_sweep():
+    """No-AI routine pass over every tenant's P0 board: expired leases are
+    returned (holder lost, attempt expired, task back to open), due
+    defaults of reversible questions are applied, and action cards whose
+    approval was decided but whose board write was lost are reconciled.
+    Called from the Hub's background loop (main._start_fleet_sweep) and
+    from POST /fleet/sweep."""
+    from app import fleet
+
+    return fleet.sweep_all()

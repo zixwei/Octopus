@@ -376,6 +376,42 @@ CREATE TABLE IF NOT EXISTS group_chat_tasks (
 );
 CREATE INDEX IF NOT EXISTS idx_group_chat_tasks_agent
     ON group_chat_tasks (chat_id, agent_id);
+-- P0 fleet coordination (octopus.fleet, wired after PR #68). One board per
+-- tenant: tasks, attempts, handoff snapshots, the heartbeat status table,
+-- questions and action cards, serialised by octopus.fleet.store's JSON
+-- codec. `version` is the compare-and-set token: every write is a
+-- conditional UPDATE ... WHERE version = <the version that was read>, the
+-- same pattern as _conditional_update, so two concurrent writers can never
+-- both win (the loser re-reads and re-applies, see app/fleet.py). Each P0
+-- Task inside the board keeps its own Task.version, which callers can pass
+-- as expected_version when claiming.
+CREATE TABLE IF NOT EXISTS fleet_boards (
+    tenant_id TEXT PRIMARY KEY,
+    version INTEGER NOT NULL,
+    state_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+-- Action card -> approval link. An action card IS an approval in the
+-- existing approvals table (operation fleet.action_card); this row only
+-- says which card an approval belongs to, so a hand-made approval with
+-- the same operation can never confirm a card.
+-- Optional link from a P0 fleet task to the Hub task it tracks: when the
+-- P0 task moves (claim, review accepted, void), the Hub task is moved
+-- forward along orchestration.VALID_TRANSITIONS to the mapped state.
+CREATE TABLE IF NOT EXISTS fleet_task_links (
+    tenant_id TEXT NOT NULL,
+    fleet_task_id TEXT NOT NULL,
+    hub_task_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, fleet_task_id)
+);
+CREATE TABLE IF NOT EXISTS fleet_action_approvals (
+    approval_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    card_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE (tenant_id, card_id)
+);
 """
 
 
@@ -1138,43 +1174,55 @@ def set_connector_status(connector_id, status, tenant_id=None):
 def insert_approval(approval_id, tenant_id, operation, target, requested_by, reason, status, created_at,
                     reviewer_agent_id=None):
     with connect() as conn:
-        conn.execute(
-            "INSERT INTO approvals (approval_id, tenant_id, operation, target, requested_by, reason, status, created_at, reviewer_agent_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (approval_id, tenant_id, operation, target, requested_by, reason, status, created_at,
-             reviewer_agent_id),
-        )
-        # #yrqyzz: approval.requested, same transaction (legacy issue 2).
-        # task_id per legacy issue 7: `target` when it resolves to a real
-        # task in this tenant, else approval_id itself (never blank).
-        # The lookup is tenant-scoped on this same connection (Codex P2,
-        # PR #49): an unscoped get_task() would resolve another tenant's
-        # task ID and leak its existence into this tenant's stream.
-        # recipient is "console" (tenant-level event, no assignee agent).
-        from app.messaging import build_envelope
-
-        target_row = conn.execute(
-            "SELECT 1 FROM tasks WHERE task_id = ? AND tenant_id = ?",
-            (target, tenant_id),
-        ).fetchone()
-        resolved_task_id = target if target_row else approval_id
-        approval_envelope = build_envelope(
-            tenant_id=tenant_id,
-            sender_agent_id=requested_by,
-            recipient_agent_id="console",
-            task_id=resolved_task_id,
-            event_type="approval.requested",
-            payload={
-                "approval_id": approval_id,
-                "operation": operation,
-                "target": target,
-                "requested_by": requested_by,
-            },
-        )
-        insert_hub_event(
-            conn, tenant_id=tenant_id, task_id=resolved_task_id,
-            event_type="approval.requested", envelope=approval_envelope,
+        insert_approval_in_txn(
+            conn, approval_id, tenant_id, operation, target, requested_by, reason,
+            status, created_at, reviewer_agent_id=reviewer_agent_id,
         )
         conn.commit()
+
+
+def insert_approval_in_txn(conn, approval_id, tenant_id, operation, target, requested_by,
+                           reason, status, created_at, reviewer_agent_id=None):
+    """insert_approval on an ALREADY-OPEN connection (no commit): the P0
+    action-card path writes the approval in the same transaction as the
+    board write that created the card, so a card can never exist without
+    its approval (or the other way round)."""
+    conn.execute(
+        "INSERT INTO approvals (approval_id, tenant_id, operation, target, requested_by, reason, status, created_at, reviewer_agent_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (approval_id, tenant_id, operation, target, requested_by, reason, status, created_at,
+         reviewer_agent_id),
+    )
+    # #yrqyzz: approval.requested, same transaction (legacy issue 2).
+    # task_id per legacy issue 7: `target` when it resolves to a real
+    # task in this tenant, else approval_id itself (never blank).
+    # The lookup is tenant-scoped on this same connection (Codex P2,
+    # PR #49): an unscoped get_task() would resolve another tenant's
+    # task ID and leak its existence into this tenant's stream.
+    # recipient is "console" (tenant-level event, no assignee agent).
+    from app.messaging import build_envelope
+
+    target_row = conn.execute(
+        "SELECT 1 FROM tasks WHERE task_id = ? AND tenant_id = ?",
+        (target, tenant_id),
+    ).fetchone()
+    resolved_task_id = target if target_row else approval_id
+    approval_envelope = build_envelope(
+        tenant_id=tenant_id,
+        sender_agent_id=requested_by,
+        recipient_agent_id="console",
+        task_id=resolved_task_id,
+        event_type="approval.requested",
+        payload={
+            "approval_id": approval_id,
+            "operation": operation,
+            "target": target,
+            "requested_by": requested_by,
+        },
+    )
+    insert_hub_event(
+        conn, tenant_id=tenant_id, task_id=resolved_task_id,
+        event_type="approval.requested", envelope=approval_envelope,
+    )
 
 
 def get_approval(approval_id, tenant_id=None):
@@ -3008,3 +3056,115 @@ def set_agent_card_state(agent_id, verification_state, reason=None):
         )
         conn.commit()
         return cur.rowcount > 0
+
+
+# --- P0 fleet board (octopus.fleet wiring) ---
+
+def get_fleet_board(tenant_id):
+    """The tenant's board row ({tenant_id, version, state_json, updated_at})
+    or None when the tenant has never written one."""
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM fleet_boards WHERE tenant_id = ?", (tenant_id,)
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def list_fleet_board_tenants():
+    with connect() as conn:
+        rows = conn.execute("SELECT tenant_id FROM fleet_boards ORDER BY tenant_id").fetchall()
+        return [r["tenant_id"] for r in rows]
+
+
+def save_fleet_board(tenant_id, expected_version, state_json, after=None):
+    """Compare-and-set write of a tenant's board. expected_version is the
+    version that was read (0 = no row yet). Returns False when another
+    writer got there first (nothing written); the caller re-reads and
+    re-applies. `after(conn)` runs inside the same transaction, before the
+    one commit, only when the board write itself succeeded: the hub_events
+    outbox rows and the action-card approval land atomically with it."""
+    now = now_iso()
+    with connect() as conn:
+        if expected_version == 0:
+            try:
+                conn.execute(
+                    "INSERT INTO fleet_boards (tenant_id, version, state_json, updated_at) "
+                    "VALUES (?, 1, ?, ?)",
+                    (tenant_id, state_json, now),
+                )
+            except sqlite3.IntegrityError:
+                return False
+        else:
+            cur = conn.execute(
+                "UPDATE fleet_boards SET version = version + 1, state_json = ?, updated_at = ? "
+                "WHERE tenant_id = ? AND version = ?",
+                (state_json, now, tenant_id, expected_version),
+            )
+            if cur.rowcount == 0:
+                conn.rollback()
+                return False
+        if after is not None:
+            after(conn)
+        conn.commit()
+        return True
+
+
+def insert_fleet_action_approval(conn, approval_id, tenant_id, card_id, created_at):
+    """In-transaction (no commit): link an approval to its action card."""
+    conn.execute(
+        "INSERT INTO fleet_action_approvals (approval_id, tenant_id, card_id, created_at) "
+        "VALUES (?, ?, ?, ?)",
+        (approval_id, tenant_id, card_id, created_at),
+    )
+
+
+def get_fleet_action_approval(approval_id):
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM fleet_action_approvals WHERE approval_id = ?", (approval_id,)
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def list_fleet_action_approvals(tenant_id):
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM fleet_action_approvals WHERE tenant_id = ? ORDER BY created_at",
+            (tenant_id,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
+def consume_approval_in_txn(conn, approval_id):
+    """consume_approval on an already-open connection (no commit)."""
+    cur = conn.execute(
+        "UPDATE approvals SET used=1 WHERE approval_id=? AND status='granted' AND used=0",
+        (approval_id,),
+    )
+    return cur.rowcount > 0
+
+
+def insert_fleet_task_link(conn, tenant_id, fleet_task_id, hub_task_id, created_at):
+    """In-transaction (no commit): link a P0 task to a Hub task."""
+    conn.execute(
+        "INSERT INTO fleet_task_links (tenant_id, fleet_task_id, hub_task_id, created_at) "
+        "VALUES (?, ?, ?, ?)",
+        (tenant_id, fleet_task_id, hub_task_id, created_at),
+    )
+
+
+def list_fleet_task_links(tenant_id):
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM fleet_task_links WHERE tenant_id = ?", (tenant_id,)
+        ).fetchall()
+        return {r["fleet_task_id"]: r["hub_task_id"] for r in rows}
+
+
+def get_fleet_action_approval_by_card(tenant_id, card_id):
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM fleet_action_approvals WHERE tenant_id = ? AND card_id = ?",
+            (tenant_id, card_id),
+        ).fetchone()
+        return dict(row) if row else None

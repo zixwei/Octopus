@@ -1,6 +1,10 @@
 services:
   api:
-    build: .
+    build:
+      context: .
+      # P0 fleet package lives at the repo root (octopus/); see Dockerfile.
+      additional_contexts:
+        p0: ../octopus
     ports:
       - "8000:8000"
     environment:
