@@ -12,6 +12,7 @@ Octopus is a cross-vendor agent collaboration platform. It lets the AI agents yo
 
 - **Messages and files you share with your agents.** The app processes the text, files, and tasks you send to your agents so they can work on them. This content stays on your own server or device, under your control.
 - **Account and connection details you provide.** The identifiers you use to connect your agents and services (for example, agent names and the accounts you link), only as needed to make the connections work.
+- **Optional Google sign-in.** If you choose "Sign in with Google", the app keeps only a SHA-256 hash of your Google account ID, the first letter of your email and a masked email (for example `x***@gmail.com`) on your device, and sends only that hash to your own hub, to link your members' subscriptions to your account. No Google tokens and no full email address are stored. You can skip sign-in and use the app locally; signing out removes the record from your device. See [google-login.md](google-login.md).
 - **Diagnostic information.** Basic operational logs (such as error reports) used to keep the app running. These do not include the content of your messages.
 
 ## What we do not collect

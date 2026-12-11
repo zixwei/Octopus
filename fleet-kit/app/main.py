@@ -9,6 +9,11 @@ Endpoints (all except /health require X-API-Key; /ops/* take the operator key):
   POST /agents/{id}/subscription/verify verify a subscription declaration (tenant admin)
   POST /agents/{id}/subscription/revoke revoke a subscription; suspends the member if Active
   GET  /agents/{id}/subscription        read a member's subscription status (tenant admin or self)
+  POST /agents/{id}/identity            bind the app owner's login identity (vendor + SHA-256 of
+                                        the account id) to the member's effective subscription (tenant admin)
+  GET  /agents/{id}/identity            read the member's identity binding (tenant admin or self)
+  POST /agents/{id}/identity/release    release the member's identity binding (tenant admin)
+  GET  /identity/bindings               one login identity's bindings in force in this tenant (tenant admin)
   POST /tasks               create a task for an Active agent
   GET  /tasks               list tasks
   GET  /tasks/{id}          get task status
@@ -684,6 +689,108 @@ def get_agent_subscription(agent_id: str, auth=Depends(require_api_key)):
             tenant_id, agent_id, datetime.now(timezone.utc)
         ),
         "subscription_status": db.subscription_status_for_agent(tenant_id, agent_id),
+    }
+
+
+# --- Google sign-in identity binding (docs/google-login.md) ---
+# Metadata only: the app sends vendor + SHA-256 of the vendor's stable
+# account id (Google `sub`). No token, no email, no raw id is accepted or
+# stored. Binding never admits, suspends or re-checks anyone: approve and
+# the subscription review do not read it (storage block comment).
+
+
+class IdentityBindIn(BaseModel):
+    vendor: str = Field(min_length=1)
+    account_ref_hash: str = Field(min_length=1)
+
+
+def _check_identity_ref(vendor: str, account_ref_hash: str) -> None:
+    if vendor not in db.IDENTITY_VENDORS:
+        raise HTTPException(
+            status_code=400,
+            detail="vendor must be one of: " + ", ".join(db.IDENTITY_VENDORS),
+        )
+    if re.fullmatch(ACCOUNT_REF_HASH_PATTERN, account_ref_hash) is None:
+        raise HTTPException(status_code=400, detail="account_ref_hash must be 64 lowercase hex")
+
+
+@app.post("/agents/{agent_id}/identity")
+def bind_agent_identity(agent_id: str, body: IdentityBindIn,
+                        auth=Depends(require_tenant_auth)):
+    """Bind the signed-in owner to this member's effective subscription.
+    200 with created=false when this identity already holds it (idempotent;
+    the app re-binds on every sign-in). 409 when the member has no
+    subscription in force (detail = the admission verdict, rule unchanged)
+    or another identity holds it (identity_bound_to_other)."""
+    tenant_id = auth["tenant_id"]
+    _agent_in_tenant_or_404(agent_id, tenant_id)
+    _check_identity_ref(body.vendor, body.account_ref_hash)
+    outcome, row, released = db.bind_login_identity(
+        tenant_id, agent_id, body.vendor, body.account_ref_hash
+    )
+    if outcome == "not_found":
+        raise HTTPException(status_code=404, detail="not_found")
+    if outcome in ("subscription_missing", "subscription_expired", "subscription_bound"):
+        raise HTTPException(status_code=409, detail=outcome)
+    if outcome == "identity_conflict":
+        raise HTTPException(status_code=409, detail="identity_bound_to_other")
+    if outcome == "ok":
+        audit.record(tenant_id, "identity.bound", agent_id, {
+            "agent_id": agent_id,
+            "vendor": body.vendor,
+            "account_ref_hash": body.account_ref_hash,
+            "subscription_id": row["subscription_id"],
+            "released_stale": released,
+            "principal": audit.principal(auth),
+        })
+    return {"binding": row, "binding_status": "bound", "created": outcome == "ok"}
+
+
+@app.get("/agents/{agent_id}/identity")
+def get_agent_identity(agent_id: str, auth=Depends(require_api_key)):
+    """Tenant key, or the member's own agent key (same rule as GET
+    /agents/{id}/subscription). No binding is 200 with binding null."""
+    if auth.get("agent_id") is not None and auth["agent_id"] != agent_id:
+        raise HTTPException(status_code=403, detail="tenant admin credential required")
+    tenant_id = auth["tenant_id"]
+    _agent_in_tenant_or_404(agent_id, tenant_id)
+    binding, status = db.get_login_identity_binding(tenant_id, agent_id)
+    return {
+        "agent_id": agent_id,
+        "tenant_id": tenant_id,
+        "binding": binding,
+        "binding_status": status,
+    }
+
+
+@app.post("/agents/{agent_id}/identity/release")
+def release_agent_identity(agent_id: str, auth=Depends(require_tenant_auth)):
+    """Release the member's binding (stale ones included). The member's
+    status and subscription are untouched."""
+    tenant_id = auth["tenant_id"]
+    _agent_in_tenant_or_404(agent_id, tenant_id)
+    released = db.release_login_identity(tenant_id, agent_id)
+    if released == 0:
+        raise HTTPException(status_code=409, detail="identity_not_bound")
+    audit.record(tenant_id, "identity.released", agent_id, {
+        "agent_id": agent_id,
+        "released": released,
+        "principal": audit.principal(auth),
+    })
+    return {"agent_id": agent_id, "released": released}
+
+
+@app.get("/identity/bindings")
+def list_identity_bindings(vendor: str = Query(...), account_ref_hash: str = Query(...),
+                           auth=Depends(require_tenant_auth)):
+    """The members this login identity owns in this tenant (bindings in
+    force only). Other tenants' bindings are never listed."""
+    _check_identity_ref(vendor, account_ref_hash)
+    tenant_id = auth["tenant_id"]
+    return {
+        "vendor": vendor,
+        "account_ref_hash": account_ref_hash,
+        "bindings": db.list_login_identity_bindings(tenant_id, vendor, account_ref_hash),
     }
 
 
