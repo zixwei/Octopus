@@ -114,6 +114,8 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
   List<Agent> _agents = <Agent>[];
   List<TaskItem> _tasks = <TaskItem>[];
   List<Approval> _approvals = <Approval>[];
+  // P0 舰队心跳表 (GET /fleet/board): 单独拉, 失败不挡成员列表。
+  FleetBoard _fleet = FleetBoard.empty;
   Map<String, String> _vendorMap = <String, String>{};
   Map<String, String> _roleMap = <String, String>{};
   final Map<String, String> _subscriptionVendor = <String, String>{};
@@ -179,6 +181,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
           event.type.startsWith('task.') ||
           event.type.startsWith('approval.') ||
           event.type.startsWith('group.') ||
+          event.type.startsWith('fleet.') ||
           event.type == 'resync') {
         _scheduleRefresh();
       }
@@ -248,12 +251,23 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
       });
       unawaited(_fillSubscriptionVendors());
       unawaited(_refreshGroupChats());
+      unawaited(_refreshFleet());
     } catch (e) {
       if (!mounted) return;
       setState(() {
         _loading = false;
         _error = e is ApiException ? e.message : '加载成员列表失败, 请重试';
       });
+    }
+  }
+
+  Future<void> _refreshFleet() async {
+    try {
+      final FleetBoard board = await ref.read(apiClientProvider).getFleetBoard();
+      if (!mounted) return;
+      setState(() => _fleet = board);
+    } catch (_) {
+      // 保持现有心跳表。
     }
   }
 
@@ -709,6 +723,11 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                         onSecondaryTapDown: (TapDownDetails d) =>
                             _showMemberMenu(a, d.globalPosition),
                       ),
+                    if (_fleet.heartbeats.isNotEmpty) ...<Widget>[
+                      const _SectionLabel('心跳表'),
+                      for (final FleetHeartbeat h in _fleet.heartbeats)
+                        _HeartbeatRow(heartbeat: h),
+                    ],
                     PressScale(
                       onTap: _openRegister,
                       child: const Padding(
@@ -727,6 +746,51 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                 ),
         ),
       ],
+    );
+  }
+}
+
+/// P0 心跳表一行: 角色、五态、当前尝试、租约; 超过 30 分钟没心跳标红。
+class _HeartbeatRow extends StatelessWidget {
+  const _HeartbeatRow({required this.heartbeat});
+
+  final FleetHeartbeat heartbeat;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final FleetHeartbeat h = heartbeat;
+    final bool alarm = h.overdue || h.status == 'lost';
+    final String detail = <String>[
+      fleetHeartbeatLabel(h.status),
+      if (h.attemptId != null) h.attemptId!,
+      if (h.leaseExpires != null) fleetLeaseText(h.leaseExpires),
+      if (h.overdue) '心跳超时',
+      if (h.progress.isNotEmpty) h.progress,
+    ].join(' · ');
+    return Padding(
+      padding: const EdgeInsets.symmetric(
+          horizontal: AppSpacing.sm, vertical: AppSpacing.xs),
+      child: Row(
+        children: <Widget>[
+          Icon(
+            alarm ? Icons.error_outline : Icons.favorite_border,
+            size: 16,
+            color: alarm ? theme.colorScheme.error : AppColors.accent,
+          ),
+          const SizedBox(width: AppSpacing.sm),
+          Expanded(
+            child: Text(
+              '心跳 ${h.role} · $detail',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.labelMedium?.copyWith(
+                color: alarm ? theme.colorScheme.error : null,
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
