@@ -36,6 +36,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 ENV_FILE = ROOT / ".demo-keys.env"
 TENANT = "demo-tenant"
+# The agents both clients need (see the module docstring), seeded Active.
+DEMO_AGENTS = ("console", "orchestrator", "worker")
+# Both clients send task bodies as 'console'; the Hub refuses unlisted
+# senders, so the allowlist must name it (plus the demo agents). Shared with
+# embedded_hub.py (the Windows app's built-in Hub).
+SEND_AS_ALLOWLIST = {TENANT: list(DEMO_AGENTS)}
 HOST = "127.0.0.1"
 PORT = 8000
 
@@ -82,7 +88,7 @@ def _seed_demo_agents() -> None:
     from app.messaging import now_iso
 
     db.init_db()
-    for agent_id in ("console", "orchestrator", "worker"):
+    for agent_id in DEMO_AGENTS:
         row = db.get_agent(agent_id, tenant_id=TENANT)
         if row:
             if row["status"] != "Active":
@@ -135,12 +141,8 @@ def main() -> None:
         os.environ.setdefault(name, value)
     os.environ.setdefault("AI_FLEET_HOST", host)
     os.environ.setdefault("AI_FLEET_PORT", str(port))
-    # Both clients send task bodies as 'console'; the Hub refuses unlisted
-    # senders, so the allowlist must name it (plus the demo agents).
-    os.environ.setdefault(
-        "AI_FLEET_TENANT_SEND_AS",
-        json.dumps({TENANT: ["console", "orchestrator", "worker"]}),
-    )
+    # Both clients send task bodies as 'console' (see SEND_AS_ALLOWLIST).
+    os.environ.setdefault("AI_FLEET_TENANT_SEND_AS", json.dumps(SEND_AS_ALLOWLIST))
 
     print(f"Hub starting on http://{host}:{port} (tenant {TENANT})")
     print(f"Clients use Hub URL http://{host}:{port}, tenant ID demo-tenant,")

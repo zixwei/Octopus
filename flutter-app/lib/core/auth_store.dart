@@ -2,33 +2,71 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'config.dart';
+import 'embedded_hub.dart';
 
 final Provider<AuthStore> authStoreProvider = Provider<AuthStore>(
-  (ref) => AuthStore(),
+  (ref) => AuthStore(embeddedHub: embeddedHub),
 );
 
-/// 使用系统安全存储持久化租户凭据与 Hub 地址。
+/// 租户凭据与 Hub 地址的唯一读取入口 (ApiClient / EventStream 每次请求现读)。
+///
+/// 两种连接方式 (hub_mode):
+/// - 内嵌 (默认): 地址 / 密钥 / 租户 ID 来自本机内置 Hub, 只在内存里,
+///   不写安全存储, 也不回落到安全存储里的远程凭据。
+/// - 远程 (高级设置): 沿用原来的安全存储 (tenant_key / hub_url / tenant_id)。
 class AuthStore {
-  AuthStore({FlutterSecureStorage? storage})
-      : _storage = storage ?? const FlutterSecureStorage();
+  AuthStore({FlutterSecureStorage? storage, EmbeddedHubController? embeddedHub})
+      : _storage = storage ?? const FlutterSecureStorage(),
+        _embedded = embeddedHub;
 
   final FlutterSecureStorage _storage;
+
+  /// 为空 = 只有远程模式 (测试里直接 new AuthStore() 的情形)。
+  final EmbeddedHubController? _embedded;
 
   static const String _keyTenantKey = 'tenant_key';
   static const String _keyHubUrl = 'hub_url';
   static const String _keyTenantId = 'tenant_id';
+  static const String _keyHubMode = 'hub_mode';
 
-  Future<String?> readTenantKey() => _storage.read(key: _keyTenantKey);
+  bool get _isEmbedded => _embedded?.mode == HubMode.embedded;
 
-  Future<String?> readTenantId() => _storage.read(key: _keyTenantId);
+  Future<String?> readTenantKey() async {
+    if (_isEmbedded) return _embedded!.credentials?.tenantKey;
+    return _storage.read(key: _keyTenantKey);
+  }
+
+  Future<String?> readTenantId() async {
+    if (_isEmbedded) return _embedded!.credentials?.tenantId;
+    return _storage.read(key: _keyTenantId);
+  }
 
   Future<String> readHubUrl() async {
+    if (_isEmbedded) {
+      return _embedded!.credentials?.hubUrl ?? AppConfig.defaultHubUrl;
+    }
     final String? value = await _storage.read(key: _keyHubUrl);
     return (value == null || value.trim().isEmpty)
         ? AppConfig.defaultHubUrl
         : value;
   }
 
+  /// 已保存的连接方式; 从没保存过时按旧凭据判定 (见 decideInitialHubMode)。
+  Future<HubMode> readHubMode() async {
+    final HubMode? saved = parseHubMode(await _storage.read(key: _keyHubMode));
+    if (saved != null) return saved;
+    return decideInitialHubMode(
+      savedTenantKey: await _storage.read(key: _keyTenantKey),
+      savedHubUrl: await _storage.read(key: _keyHubUrl),
+    );
+  }
+
+  Future<void> setHubMode(HubMode mode) async {
+    _embedded?.mode = mode;
+    await _storage.write(key: _keyHubMode, value: mode.name);
+  }
+
+  /// 远程 Hub 凭据 (高级设置里的"连接远程 Hub"表单)。
   Future<void> saveCredentials({
     required String tenantKey,
     required String hubUrl,
@@ -50,7 +88,7 @@ class AuthStore {
     return tenantKey != null && tenantKey.trim().isNotEmpty;
   }
 
-  /// 清除所有已保存的凭据与 Hub 地址。
+  /// 清除所有已保存的远程凭据与 Hub 地址 (不动连接方式, 不影响内嵌 Hub)。
   Future<void> clear() async {
     await _storage.delete(key: _keyTenantKey);
     await _storage.delete(key: _keyHubUrl);

@@ -13,6 +13,7 @@ import 'package:window_manager/window_manager.dart';
 
 import 'core/api_client.dart';
 import 'core/auth_store.dart';
+import 'core/embedded_hub.dart';
 import 'core/errors.dart';
 import 'core/event_stream.dart';
 import 'core/models.dart';
@@ -164,6 +165,9 @@ final ValueNotifier<int?> notificationNavTarget = ValueNotifier<int?>(null);
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await windowManager.ensureInitialized();
+  // 关窗 (标题栏 ×、Alt+F4、安装器 / 系统要求关闭) 先停内置 Hub 再退出。
+  await windowManager.setPreventClose(true);
+  windowManager.addListener(_StopHubOnClose());
   appPrefs.value = await PrefsStore.read();
   // 自动更新: 上次已下载好的安装包, 本次启动时安装 (§4.12 "重启时安装")。
   final String? pending = await PrefsStore.readPendingInstaller();
@@ -225,6 +229,23 @@ Future<void> main() async {
   runApp(const ProviderScope(child: AgentFleetApp()));
 }
 
+/// 窗口关闭时停掉内置 Hub 子进程, 再销毁窗口 (main.cpp: 关窗即退出)。
+class _StopHubOnClose with WindowListener {
+  bool _closing = false;
+
+  @override
+  void onWindowClose() async {
+    if (_closing) return;
+    _closing = true;
+    try {
+      await embeddedHub.stop();
+    } catch (_) {
+      // 停不掉也要退出: Hub 会因 stdin EOF / 父进程退出自行停止。
+    }
+    await windowManager.destroy();
+  }
+}
+
 class AgentFleetApp extends StatelessWidget {
   const AgentFleetApp({super.key});
 
@@ -258,7 +279,8 @@ class AgentFleetApp extends StatelessWidget {
   }
 }
 
-/// 根据是否存在凭据决定进入设置页或主壳。
+/// 启动门: 默认 (内嵌) 先拉起本机内置 Hub, 就绪后直接进主壳, 用户不填任何
+/// 连接信息; 远程模式 (高级设置) 沿用原来的"有凭据进主壳, 否则进连接表单"。
 class RootGate extends ConsumerStatefulWidget {
   const RootGate({super.key});
 
@@ -269,20 +291,48 @@ class RootGate extends ConsumerStatefulWidget {
 class _RootGateState extends ConsumerState<RootGate> {
   bool _loading = true;
   bool _hasCredentials = false;
+  HubMode _mode = HubMode.embedded;
 
   @override
   void initState() {
     super.initState();
-    _checkCredentials();
+    embeddedHub.addListener(_onEmbeddedHubChanged);
+    _bootstrap();
   }
 
-  Future<void> _checkCredentials() async {
+  @override
+  void dispose() {
+    embeddedHub.removeListener(_onEmbeddedHubChanged);
+    super.dispose();
+  }
+
+  void _onEmbeddedHubChanged() {
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _bootstrap() async {
     final AuthStore authStore = ref.read(authStoreProvider);
-    final bool hasCredentials = await authStore.hasCredentials();
+    HubMode mode = HubMode.embedded;
+    try {
+      mode = await authStore.readHubMode();
+      // 持久化首次判定 (旧版本升级时按旧凭据定), 以后不再猜。
+      await authStore.setHubMode(mode);
+    } catch (_) {
+      // 安全存储不可用: 走默认的内嵌 Hub, 不需要任何已存凭据。
+      embeddedHub.mode = mode;
+    }
+    bool hasCredentials = false;
+    if (mode == HubMode.remote) {
+      unawaited(embeddedHub.stop());
+      hasCredentials = await authStore.hasCredentials();
+    } else {
+      unawaited(embeddedHub.start());
+    }
     if (!mounted) {
       return;
     }
     setState(() {
+      _mode = mode;
       _hasCredentials = hasCredentials;
       _loading = false;
     });
@@ -292,7 +342,23 @@ class _RootGateState extends ConsumerState<RootGate> {
     setState(() {
       _loading = true;
     });
-    _checkCredentials();
+    _bootstrap();
+  }
+
+  Future<void> _useEmbedded() async {
+    await ref.read(authStoreProvider).setHubMode(HubMode.embedded);
+    _onCredentialsChanged();
+  }
+
+  Future<void> _openRemoteForm() async {
+    await Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (BuildContext ctx) => SettingsPage(
+        onCredentialsSaved: () {
+          Navigator.of(ctx).pop();
+          _onCredentialsChanged();
+        },
+      ),
+    ));
   }
 
   @override
@@ -302,18 +368,107 @@ class _RootGateState extends ConsumerState<RootGate> {
         body: Center(child: CircularProgressIndicator()),
       );
     }
-    if (!_hasCredentials) {
-      return SettingsPage(onCredentialsSaved: _onCredentialsChanged);
+    if (_mode == HubMode.remote) {
+      if (!_hasCredentials) {
+        return SettingsPage(
+          onCredentialsSaved: _onCredentialsChanged,
+          onUseEmbedded: _useEmbedded,
+        );
+      }
+      return MainShell(onCredentialsCleared: _onCredentialsChanged);
     }
-    return MainShell(onCredentialsCleared: _onCredentialsChanged);
+    final EmbeddedHubPhase phase = embeddedHub.phase;
+    if (phase == EmbeddedHubPhase.failed) {
+      return _EmbeddedHubErrorPage(
+        message: embeddedHub.error ?? '本地 Hub 启动失败',
+        onRetry: () => unawaited(embeddedHub.restart()),
+        onUseRemote: _openRemoteForm,
+      );
+    }
+    // 崩溃后自动重启期间 (restarting) 保留主壳, 只在标题栏显示重连。
+    final bool usable = embeddedHub.credentials != null &&
+        (phase == EmbeddedHubPhase.ready || phase == EmbeddedHubPhase.restarting);
+    if (usable) {
+      return MainShell(onCredentialsCleared: _onCredentialsChanged);
+    }
+    return const _EmbeddedHubStartingPage();
   }
 }
 
-/// 设置页: 填写 Hub 地址与租户密钥, 保存后用带密钥的 /agents 校验, 支持清除凭据。
+class _EmbeddedHubStartingPage extends StatelessWidget {
+  const _EmbeddedHubStartingPage();
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            const CircularProgressIndicator(),
+            const SizedBox(height: 16),
+            Text('正在启动 Octopus…', style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 4),
+            const Text('首次启动需要多等几秒'),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _EmbeddedHubErrorPage extends StatelessWidget {
+  const _EmbeddedHubErrorPage({
+    required this.message,
+    required this.onRetry,
+    required this.onUseRemote,
+  });
+
+  final String message;
+  final VoidCallback onRetry;
+  final VoidCallback onUseRemote;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 480),
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Text('本地 Hub 未能启动', style: Theme.of(context).textTheme.titleLarge),
+                const SizedBox(height: 12),
+                SelectableText(message),
+                const SizedBox(height: 20),
+                FilledButton(onPressed: onRetry, child: const Text('重试')),
+                const SizedBox(height: 8),
+                TextButton(
+                  onPressed: onUseRemote,
+                  child: const Text('改为连接远程 Hub (高级)'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 连接远程 Hub (高级设置, 给自托管远程 Hub 的用户): 填写 Hub 地址与租户密钥,
+/// 保存后切到远程模式并用带密钥的 /agents 校验, 失败则恢复原连接方式; 支持清除凭据。
+/// 默认的内置 Hub 不经过这个表单。
 class SettingsPage extends ConsumerStatefulWidget {
-  const SettingsPage({super.key, this.onCredentialsSaved});
+  const SettingsPage({super.key, this.onCredentialsSaved, this.onUseEmbedded});
 
   final VoidCallback? onCredentialsSaved;
+
+  /// 非空时显示"使用内置 Hub"按钮 (远程模式下还没有凭据时)。
+  final VoidCallback? onUseEmbedded;
 
   @override
   ConsumerState<SettingsPage> createState() => _SettingsPageState();
@@ -375,11 +530,14 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     });
     final AuthStore authStore = ref.read(authStoreProvider);
     final String tenantId = _tenantIdController.text.trim();
+    final HubMode previousMode = await authStore.readHubMode();
     await authStore.saveCredentials(
       tenantKey: tenantKey,
       hubUrl: hubUrl,
       tenantId: tenantId.isEmpty ? null : tenantId,
     );
+    // 先切到远程, 下面的校验请求才会发往刚填的地址 (而不是内置 Hub)。
+    await authStore.setHubMode(HubMode.remote);
     try {
       final ApiClient apiClient = ref.read(apiClientProvider);
       // 用带密钥的 /agents 校验: /health 无鉴权, 错密钥也能过。
@@ -390,6 +548,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
       widget.onCredentialsSaved?.call();
     } on ApiException catch (error) {
       await authStore.clear();
+      await authStore.setHubMode(previousMode);
       if (!mounted) {
         return;
       }
@@ -426,7 +585,9 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
-                Text('连接 Hub', style: Theme.of(context).textTheme.titleLarge),
+                Text('连接远程 Hub', style: Theme.of(context).textTheme.titleLarge),
+                const SizedBox(height: 4),
+                const Text('高级: 连接自托管的远程 Hub。默认使用本机内置 Hub, 无需填写。'),
                 const SizedBox(height: 16),
                 TextField(
                   controller: _hubUrlController,
@@ -471,6 +632,11 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                   onPressed: _verifying ? null : _clear,
                   child: const Text('清除凭据'),
                 ),
+                if (widget.onUseEmbedded != null)
+                  TextButton(
+                    onPressed: _verifying ? null : widget.onUseEmbedded,
+                    child: const Text('使用内置 Hub (默认)'),
+                  ),
               ],
             ),
           ),
@@ -516,10 +682,13 @@ class _MainShellState extends ConsumerState<MainShell> {
 
   final UpdateService _updates = UpdateService();
   bool _bannerDismissed = false;
+  String? _embeddedHubUrl;
 
   @override
   void initState() {
     super.initState();
+    _embeddedHubUrl = embeddedHub.credentials?.hubUrl;
+    embeddedHub.addListener(_onEmbeddedHubChanged);
     final String start = appPrefs.value['startPage'] as String? ?? 'agents';
     final int idx = _pageKeys.indexOf(start == 'budgets' ? 'budget' : start);
     _selectedIndex = idx < 0 ? 0 : idx;
@@ -533,6 +702,7 @@ class _MainShellState extends ConsumerState<MainShell> {
   @override
   void dispose() {
     notificationNavTarget.removeListener(_onNotificationNav);
+    embeddedHub.removeListener(_onEmbeddedHubChanged);
     _updates.removeListener(_onUpdateChanged);
     _approvalDebounce?.cancel();
     unawaited(_eventSub?.cancel());
@@ -543,6 +713,22 @@ class _MainShellState extends ConsumerState<MainShell> {
 
   void _onUpdateChanged() {
     if (mounted) setState(() {});
+  }
+
+  /// 内置 Hub 崩溃自动重启: 提示用户; 重启后端口可能变了, 立即重连 SSE。
+  void _onEmbeddedHubChanged() {
+    final String? notice = embeddedHub.takeNotice();
+    if (notice != null) showGlobalError(notice);
+    if (embeddedHub.mode != HubMode.embedded ||
+        embeddedHub.phase != EmbeddedHubPhase.ready) {
+      return;
+    }
+    final String? url = embeddedHub.credentials?.hubUrl;
+    if (url != null && url != _embeddedHubUrl) {
+      _embeddedHubUrl = url;
+      _connectStream();
+      _refreshApprovals();
+    }
   }
 
   void _onNotificationNav() {
@@ -630,17 +816,27 @@ class _MainShellState extends ConsumerState<MainShell> {
         streamStatus: _status,
         streamError: _stream?.lastError,
         updates: _updates,
+        hubMode: embeddedHub.mode,
+        // 远程: 重新配对; 内嵌: 改连远程 Hub。保存成功后由启动门按新方式重进。
         onRepair: () async {
           Navigator.of(context, rootNavigator: true).pop();
           await Navigator.of(context).push(MaterialPageRoute<void>(
             builder: (BuildContext ctx) => SettingsPage(
               onCredentialsSaved: () {
                 Navigator.of(ctx).pop();
-                _connectStream();
-                _refreshApprovals();
+                widget.onCredentialsCleared?.call();
               },
             ),
           ));
+        },
+        onUseEmbedded: () async {
+          Navigator.of(context, rootNavigator: true).pop();
+          await ref.read(authStoreProvider).setHubMode(HubMode.embedded);
+          widget.onCredentialsCleared?.call();
+        },
+        onRestartEmbedded: () {
+          Navigator.of(context, rootNavigator: true).pop();
+          unawaited(embeddedHub.restart());
         },
       ),
     );
@@ -1110,8 +1306,18 @@ class UpdateService extends ChangeNotifier {
         beforeInstall?.call();
         // 让安装提示先画出一帧, 再起安装器退出; 否则提示根本来不及显示。
         await Future<void>.delayed(const Duration(milliseconds: 1200));
-        await Process.start(path, <String>['/VERYSILENT'],
-            mode: ProcessStartMode.detached);
+        // 内置 Hub 的文件在安装目录里: 先停掉它, 安装器才能覆盖, 不靠
+        // Restart Manager 去关一个没有窗口的进程。
+        await embeddedHub.stop();
+        try {
+          await Process.start(path, <String>['/VERYSILENT'],
+              mode: ProcessStartMode.detached);
+        } catch (_) {
+          if (embeddedHub.mode == HubMode.embedded) {
+            unawaited(embeddedHub.start());
+          }
+          rethrow;
+        }
         exit(0);
       }
       await PrefsStore.writePendingInstaller(path, info.version);
@@ -1264,7 +1470,8 @@ String subscriptionStatusLabel(String s) {
   }
 }
 
-/// 设置面板 (§4.6): 语言 / 外观 / 权限 / 通知 / 个性化 / 连接 Hub / 订阅 / 软件更新。
+/// 设置面板 (§4.6): 语言 / 外观 / 权限 / 通知 / 个性化 / 订阅 / 软件更新 / 高级设置。
+/// "连接 Hub" 移进高级设置: 默认内置 Hub 不显示地址 / 密钥 / 租户 ID。
 class SettingsPanel extends ConsumerStatefulWidget {
   const SettingsPanel({
     super.key,
@@ -1272,12 +1479,20 @@ class SettingsPanel extends ConsumerStatefulWidget {
     required this.streamError,
     required this.updates,
     required this.onRepair,
+    this.hubMode = HubMode.remote,
+    this.onUseEmbedded,
+    this.onRestartEmbedded,
   });
 
   final EventStreamStatus streamStatus;
   final String? streamError;
   final UpdateService updates;
+
+  /// 远程: 重新配对; 内嵌: 打开"连接远程 Hub"表单。
   final VoidCallback onRepair;
+  final HubMode hubMode;
+  final VoidCallback? onUseEmbedded;
+  final VoidCallback? onRestartEmbedded;
 
   @override
   ConsumerState<SettingsPanel> createState() => _SettingsPanelState();
@@ -1304,13 +1519,16 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
   }
 
   Future<void> _load() async {
-    final AuthStore auth = ref.read(authStoreProvider);
-    final String hub = await auth.readHubUrl();
-    final String? tenant = await auth.readTenantId();
-    if (mounted) setState(() {
-      _hubUrl = hub;
-      _tenantId = tenant ?? '';
-    });
+    // 内置 Hub 的地址 / 租户 ID 不展示, 只有远程模式才读。
+    if (widget.hubMode == HubMode.remote) {
+      final AuthStore auth = ref.read(authStoreProvider);
+      final String hub = await auth.readHubUrl();
+      final String? tenant = await auth.readTenantId();
+      if (mounted) setState(() {
+        _hubUrl = hub;
+        _tenantId = tenant ?? '';
+      });
+    }
     try {
       final List<Agent> agents = await ref.read(apiClientProvider).listAgents();
       if (mounted) setState(() => _agents = agents);
@@ -1428,6 +1646,63 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
     }
   }
 
+  Future<void> _openHubLogs() async {
+    final String? dir = embeddedHub.logDir;
+    if (dir == null) return;
+    try {
+      await Process.start('explorer.exe', <String>[dir]);
+    } catch (_) {
+      showGlobalError('无法打开日志文件夹: $dir');
+    }
+  }
+
+  /// 高级设置: 连接方式。内嵌只显示状态与操作, 不显示地址 / 密钥 / 租户 ID。
+  Widget _advancedGroup() {
+    final bool embedded = widget.hubMode == HubMode.embedded;
+    return _group('高级设置', <Widget>[
+      Text(embedded ? '连接方式: 本机内置 Hub (默认, 无需配置)' : '连接方式: 远程 Hub (自托管)'),
+      if (embedded)
+        ListenableBuilder(
+          listenable: embeddedHub,
+          builder: (BuildContext context, _) =>
+              Text('内置 Hub: ${embeddedHubPhaseLabel(embeddedHub.phase)}'),
+        )
+      else ...<Widget>[
+        Text('Hub 地址: $_hubUrl', overflow: TextOverflow.ellipsis),
+        Text('租户 ID: ${_tenantId.isEmpty ? '未填写' : _tenantId}',
+            overflow: TextOverflow.ellipsis),
+      ],
+      Tooltip(
+        message: _pairingText,
+        child: Text('配对状态: $_pairingText',
+            maxLines: 2, overflow: TextOverflow.ellipsis),
+      ),
+      const SizedBox(height: AppSpacing.sm),
+      Wrap(
+        spacing: AppSpacing.sm,
+        runSpacing: AppSpacing.sm,
+        children: <Widget>[
+          if (embedded && widget.onRestartEmbedded != null)
+            OutlinedButton(
+              onPressed: widget.onRestartEmbedded,
+              child: const Text('重启内置 Hub'),
+            ),
+          if (embedded)
+            TextButton(onPressed: _openHubLogs, child: const Text('打开日志文件夹')),
+          OutlinedButton(
+            onPressed: widget.onRepair,
+            child: Text(embedded ? '连接远程 Hub…' : '重新配对'),
+          ),
+          if (!embedded && widget.onUseEmbedded != null)
+            FilledButton(
+              onPressed: widget.onUseEmbedded,
+              child: const Text('切换回内置 Hub'),
+            ),
+        ],
+      ),
+    ]);
+  }
+
   String _updateStateText(UpdateService u) {
     switch (u.state) {
       case UpdateState.idle:
@@ -1531,24 +1806,6 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
                       _switch('桌面通知', 'desktopNotifications'),
                       _switch('提示音', 'sound'),
                     ]),
-                    _group('连接 Hub', <Widget>[
-                      Text('Hub 地址: $_hubUrl', overflow: TextOverflow.ellipsis),
-                      Text('租户 ID: ${_tenantId.isEmpty ? '未填写' : _tenantId}',
-                          overflow: TextOverflow.ellipsis),
-                      Tooltip(
-                        message: _pairingText,
-                        child: Text('配对状态: $_pairingText',
-                            maxLines: 2, overflow: TextOverflow.ellipsis),
-                      ),
-                      const SizedBox(height: AppSpacing.sm),
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: OutlinedButton(
-                          onPressed: widget.onRepair,
-                          child: const Text('重新配对'),
-                        ),
-                      ),
-                    ]),
                     _group('订阅', <Widget>[
                       if (_agentsError != null)
                         Text(_agentsError!)
@@ -1592,6 +1849,7 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
                         ),
                       ]),
                     ),
+                    _advancedGroup(),
                   ],
                 ),
               ),
