@@ -4,10 +4,15 @@ on:
   push:
     paths:
       - "flutter-app/**"
+      # 内置 Hub 载荷来自 fleet-kit/ 与 octopus/: 它们变了安装器也要重打。
+      - "fleet-kit/**"
+      - "octopus/**"
       - ".github/workflows/flutter-app.yml"
   pull_request:
     paths:
       - "flutter-app/**"
+      - "fleet-kit/**"
+      - "octopus/**"
       - ".github/workflows/flutter-app.yml"
 
 jobs:
@@ -79,6 +84,21 @@ jobs:
       - name: Build Windows
         run: flutter build windows --release --dart-define=APP_VERSION=${{ steps.version.outputs.version }}
         working-directory: flutter-app
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        # 只给 pip 下 wheel 用 (与内嵌运行时同为 3.12); 用户机器不需要 Python。
+        with:
+          python-version: "3.12"
+      - name: Build embedded Hub payload
+        # 内置 Hub: CPython 3.12.10 embeddable (SHA-256 固定) + requirements.txt
+        # 的 wheel (不含 pytest / mcp) + fleet-kit 代码 + octopus/, 放进
+        # Release\hub, 下面的 windows-client 产物和安装器都带上它。
+        shell: pwsh
+        run: ./flutter-app/windows/build_hub_payload.ps1 -OutDir flutter-app/build/windows/x64/runner/Release/hub
+      - name: Smoke test embedded Hub
+        # 只用载荷 (PATH 里没有 Python): 预置 3 个 agent、密钥文件权限、
+        # 8000 被占时换端口、不重复启动、带密钥列 agent、建任务。
+        shell: pwsh
+        run: ./flutter-app/windows/hub_smoke.ps1 -HubDir flutter-app/build/windows/x64/runner/Release/hub
       - name: Upload Windows build
         # 真机测试要把编译好的程序交给主人在真 Windows 机上直接跑, CI
         # 只验编译不留产物是不够的; 上传整个 Release 文件夹 (exe +
@@ -115,4 +135,44 @@ jobs:
         with:
           name: windows-setup
           path: flutter-app/build/installer/agent-fleet-setup-${{ steps.version.outputs.version }}.exe
+          if-no-files-found: error
+      - name: Report installer size
+        # 如实报告: 安装器字节数 / MB (与 update-manifest windows_size_mb 同口径,
+        # 1 MB = 1000*1000 字节) / SHA-256, 以及安装后体积和其中 Hub 载荷体积。
+        # 写进本次运行的 Summary, 并单独上传 installer-report.json。
+        shell: pwsh
+        run: |
+          $v = "${{ steps.version.outputs.version }}"
+          $exe = Get-Item "flutter-app/build/installer/agent-fleet-setup-$v.exe"
+          $release = "flutter-app/build/windows/x64/runner/Release"
+          $installed = (Get-ChildItem -Recurse -File $release | Measure-Object -Sum Length).Sum
+          $hub = (Get-ChildItem -Recurse -File "$release/hub" | Measure-Object -Sum Length).Sum
+          $report = [ordered]@{
+            version              = $v
+            installer            = $exe.Name
+            installer_bytes      = $exe.Length
+            installer_mb         = [math]::Round($exe.Length / 1000 / 1000, 1)
+            installer_sha256     = (Get-FileHash -Algorithm SHA256 $exe.FullName).Hash.ToLowerInvariant()
+            installed_bytes      = $installed
+            hub_payload_bytes    = $hub
+            previous_release_mb  = (Get-Content -Raw update-manifest.json | ConvertFrom-Json).windows_size_mb
+          }
+          $report | ConvertTo-Json | Set-Content -Encoding utf8 flutter-app/build/installer/installer-report.json
+          @(
+            "### Windows installer (with embedded Hub)",
+            "",
+            "| | |",
+            "|---|---|",
+            "| installer | ``$($report.installer)`` |",
+            "| installer size | $($report.installer_mb) MB ($($report.installer_bytes) bytes) |",
+            "| sha256 | ``$($report.installer_sha256)`` |",
+            "| installed size | $([math]::Round($installed / 1000 / 1000, 1)) MB, of which Hub payload $([math]::Round($hub / 1000 / 1000, 1)) MB |",
+            "| previous release (update-manifest) | $($report.previous_release_mb) MB |"
+          ) | Add-Content -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+          Write-Host "::notice title=Installer size::$($report.installer) is $($report.installer_mb) MB ($($report.installer_bytes) bytes); Hub payload $([math]::Round($hub / 1000 / 1000, 1)) MB unpacked"
+      - name: Upload installer size report
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-setup-report
+          path: flutter-app/build/installer/installer-report.json
           if-no-files-found: error

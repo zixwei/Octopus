@@ -4,6 +4,11 @@
 ; Compile:  ISCC.exe flutter-app\windows\installer.iss
 ; Output:   flutter-app\build\installer\agent-fleet-setup-<version>.exe
 ; Per-user install into %LOCALAPPDATA%, no UAC prompt.
+;
+; Built-in Hub: the Release folder contains hub\ (embedded CPython + Hub code,
+; built by build_hub_payload.ps1), so [Files] below ships it as-is. The app
+; starts it from {app}\hub; its data (keys, database, logs) lives in
+; %APPDATA%\Octopus\hub, never in {app}.
 
 ; 版本号唯一来源: pubspec.yaml 的 version。
 ; CI 用 /DAppVersion=<version> /DOutputBaseFilename=agent-fleet-setup-<version> 传入;
@@ -27,7 +32,9 @@ DefaultGroupName=Octopus
 DisableProgramGroupPage=yes
 DisableDirPage=yes
 PrivilegesRequired=lowest
-; 预期行为: 卸载不删 flutter_secure_storage 里的设置和凭据 (Hub tenant key、hub_url 等), 重装后沿用同一个 Hub, 所以不加 [UninstallDelete]。
+; 预期行为: 卸载不删 flutter_secure_storage 里的设置和凭据 (远程 Hub 的 tenant key、hub_url 等),
+; 也不删内置 Hub 的数据目录 %APPDATA%\Octopus\hub (密钥、数据库、日志), 重装后沿用, 所以不加 [UninstallDelete]。
+; {app}\hub 里的文件 (含预编译的 __pycache__) 都是安装器装的, 卸载时照常删除。
 Uninstallable=yes
 UninstallDisplayName=Octopus
 UninstallDisplayIcon={app}\agent_fleet.exe
@@ -40,6 +47,8 @@ Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
 CloseApplications=yes
+; 默认只查 *.exe,*.dll,*.chm; 内置 Hub 的 pythonw.exe 还占着 hub\python 下的 .pyd。
+CloseApplicationsFilter=*.exe,*.dll,*.chm,*.pyd
 AppMutex=AgentFleetMutex
 UsePreviousTasks=yes
 
@@ -48,6 +57,8 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [InstallDelete]
 Type: files; Name: "{app}\*.dll"
+; 内置 Hub 整目录替换: 旧版本残留的包 / 模块不能被新 Hub 导入。
+Type: filesandordirs; Name: "{app}\hub"
 
 [Files]
 Source: "..\build\windows\x64\runner\Release\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
