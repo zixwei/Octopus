@@ -22,6 +22,8 @@ class ApprovalsPage extends ConsumerStatefulWidget {
 
 class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
   List<Approval> _approvals = [];
+  // P0 操作卡 (fleet.action_card) 走同一个审批流; 这里只用来补卡片详情。
+  FleetBoard _fleet = FleetBoard.empty;
   bool _loading = true;
   String? _error;
   _ApprovalFilter _filter = _ApprovalFilter.all;
@@ -61,7 +63,9 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
     );
     _eventStream = stream;
     _eventSubscription = stream.events.listen((HubEvent event) {
-      if (event.type.startsWith('approval.') || event.type == 'resync') {
+      if (event.type.startsWith('approval.') ||
+          event.type == 'fleet.decision_needed' ||
+          event.type == 'resync') {
         _scheduleRefresh();
       }
     });
@@ -123,12 +127,27 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
         _loading = false;
         _error = null;
       });
+      if (approvals.any((Approval a) => a.operation == _actionCardOperation)) {
+        unawaited(_loadFleet());
+      }
     } catch (e) {
       if (!mounted) return;
       setState(() {
         _loading = false;
         _error = e is ApiException ? e.message : '加载审批列表失败';
       });
+    }
+  }
+
+  static const String _actionCardOperation = 'fleet.action_card';
+
+  Future<void> _loadFleet() async {
+    try {
+      final FleetBoard board = await ref.read(apiClientProvider).getFleetBoard();
+      if (!mounted) return;
+      setState(() => _fleet = board);
+    } catch (_) {
+      // 卡片详情拿不到时仍按普通审批显示。
     }
   }
 
@@ -209,6 +228,19 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
     }
   }
 
+  String _kindLabel(String? kind) {
+    switch (kind) {
+      case 'irreversible':
+        return '不可逆';
+      case 'spend':
+        return '花钱';
+      case 'overreach':
+        return '越权';
+      default:
+        return '高风险动作';
+    }
+  }
+
   String _formatDateTime(DateTime? dt) {
     if (dt == null) return '-';
     final DateTime local = dt.toLocal();
@@ -221,6 +253,11 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
     switch (a.operation) {
       case 'budget.limit.set':
         return '批准后, 可以把租户 ${a.target} 的预算限额改成申请里的金额。';
+      case _actionCardOperation:
+        final FleetActionCard? card = _fleet.cardForApproval(a.approvalId);
+        final String what = card?.action ?? a.reason;
+        return '操作卡 ${a.target}: 批准后, ${a.requestedBy} 可以执行一次「$what」。'
+            '只有你能批准; 卡片只是记录。';
       default:
         return '批准后, 将允许对「${a.target}」执行「${a.operation}」。';
     }
@@ -329,7 +366,10 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(approval.operation,
+                        Text(
+                            approval.operation == _actionCardOperation
+                                ? '操作卡 · ${_kindLabel(_fleet.cardForApproval(approval.approvalId)?.kind)}'
+                                : approval.operation,
                             style: theme.textTheme.titleMedium),
                         const SizedBox(height: AppSpacing.xs),
                         Text(approval.target, style: theme.textTheme.bodySmall),
