@@ -51,12 +51,23 @@ jobs:
           Write-Host "pubspec version: $v"
           "version=$v" >> $env:GITHUB_OUTPUT
       - name: Assert update-manifest version
-        # 清单 version 必须与 pubspec 一致, 否则构建失败。
+        # 清单 version 是已发布版本, 客户端从 main 拉清单查更新; pubspec
+        # 是正在构建的版本。bump 先合入, Release 发布后才更新清单, 两者
+        # 之间清单允许落后; 清单超前于 pubspec 才是错误 (会让已装客户端
+        # 下到不存在的安装器)。
         shell: pwsh
         run: |
           $m = (Get-Content -Raw update-manifest.json | ConvertFrom-Json).version
-          if ($m -ne "${{ steps.version.outputs.version }}") {
-            throw "update-manifest.json version '$m' != pubspec version '${{ steps.version.outputs.version }}'"
+          if ([version]$m -gt [version]"${{ steps.version.outputs.version }}") {
+            throw "update-manifest.json version '$m' > pubspec version '${{ steps.version.outputs.version }}'"
+          }
+      - name: Ensure unzip for flutter-action
+        # flutter-action 的 setup.sh 在缓存未命中时用 unzip 解压 Flutter SDK;
+        # 当前 windows runner 镜像不带 unzip (2026-12-11 实测 exit 127), 先装好。
+        shell: pwsh
+        run: |
+          if (-not (Get-Command unzip -ErrorAction SilentlyContinue)) {
+            choco install unzip -y --no-progress
           }
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
         with:
