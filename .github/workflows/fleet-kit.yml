@@ -5,14 +5,14 @@ on:
   pull_request:
     paths:
       - "fleet-kit/**"
-            - "octopus/**"
+      - "octopus/**"
       - ".github/workflows/fleet-kit.yml"
       - "docs/**"
   push:
     branches: [main]
     paths:
       - "fleet-kit/**"
-            - "octopus/**"
+      - "octopus/**"
       - ".github/workflows/fleet-kit.yml"
       - "docs/**"
 
