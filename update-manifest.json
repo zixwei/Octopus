@@ -1,6 +1,6 @@
 {
   "version": "0.1.4",
-  "notes": "0.1.4: 订阅状态到期显示 + 7 天到期提醒。内置 Hub, 装完零配置首启。已装旧版可程序内升级。",
+  "notes": "0.1.4: 订阅状态到期显示+7天提醒。Hub 并发写锁修复。内置 Hub, 装完零配置首启。已装旧版可程序内升级。",
   "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.4/agent-fleet-setup-0.1.4.exe",
   "windows_size_mb": 28.4,
   "windows_sha256": "8b2248d3dc735126871ad26233d89d4eed392396df8f40cdb27b7ded20b9f55b"
