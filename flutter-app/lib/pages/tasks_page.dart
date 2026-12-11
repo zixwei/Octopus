@@ -23,6 +23,8 @@ class TasksPage extends ConsumerStatefulWidget {
 
 class _TasksPageState extends ConsumerState<TasksPage> {
   List<TaskItem> _tasks = [];
+  // P0 舰队: 心跳表 / 租约 / 待审 (GET /fleet/board); 拉取失败不挡任务列表。
+  FleetBoard _fleet = FleetBoard.empty;
   bool _loading = true;
   String? _errorMessage;
 
@@ -66,6 +68,7 @@ class _TasksPageState extends ConsumerState<TasksPage> {
       // 防抖后刷新一次。审批/Agent 事件与本页无关, 忽略。
       if (event.type.startsWith('task.') ||
           event.type.startsWith('artifact.') ||
+          event.type.startsWith('fleet.') ||
           event.type == 'resync') {
         _scheduleRefresh();
       }
@@ -132,6 +135,7 @@ class _TasksPageState extends ConsumerState<TasksPage> {
         _loading = false;
         _errorMessage = null;
       });
+      unawaited(_loadFleet());
     } catch (e) {
       if (!mounted) return;
       final message = e is ApiException ? e.message : '加载任务列表失败, 请重试';
@@ -139,6 +143,17 @@ class _TasksPageState extends ConsumerState<TasksPage> {
         _loading = false;
         _errorMessage = message;
       });
+    }
+  }
+
+  /// 舰队板单独拉: 失败只保留旧数据, 不挡任务列表 (Hub 未升级时为空板)。
+  Future<void> _loadFleet() async {
+    try {
+      final FleetBoard board = await ref.read(apiClientProvider).getFleetBoard();
+      if (!mounted) return;
+      setState(() => _fleet = board);
+    } catch (_) {
+      // 保持现有数据。
     }
   }
 
@@ -311,14 +326,29 @@ class _TasksPageState extends ConsumerState<TasksPage> {
         ),
       );
     }
-    if (_tasks.isEmpty) {
+    final List<FleetTask> inReview = _fleet.inReviewTasks;
+    final List<FleetTask> leased = _fleet.leasedTasks;
+    final bool hasFleet = inReview.isNotEmpty || leased.isNotEmpty;
+    if (_tasks.isEmpty && !hasFleet) {
       return const Center(child: Text('暂无任务'));
     }
+    final List<Widget> fleetRows = <Widget>[
+      if (inReview.isNotEmpty) ...<Widget>[
+        _FleetSectionLabel('待审 (${inReview.length})'),
+        for (final FleetTask t in inReview) _FleetTaskRow(task: t),
+      ],
+      if (leased.isNotEmpty) ...<Widget>[
+        const _FleetSectionLabel('租约中'),
+        for (final FleetTask t in leased) _FleetTaskRow(task: t),
+      ],
+      if (hasFleet && _tasks.isNotEmpty) const _FleetSectionLabel('全部任务'),
+    ];
     return ListView.separated(
-      itemCount: _tasks.length,
+      itemCount: fleetRows.length + _tasks.length,
       separatorBuilder: (_, __) => const SizedBox(height: AppSpacing.sm),
       itemBuilder: (context, index) {
-        final task = _tasks[index];
+        if (index < fleetRows.length) return fleetRows[index];
+        final task = _tasks[index - fleetRows.length];
         return _TaskListItem(
           task: task,
           onTap: () async {
@@ -331,6 +361,64 @@ class _TasksPageState extends ConsumerState<TasksPage> {
           },
         );
       },
+    );
+  }
+}
+
+class _FleetSectionLabel extends StatelessWidget {
+  const _FleetSectionLabel(this.text);
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(top: AppSpacing.xs),
+      child: Text(text, style: Theme.of(context).textTheme.labelMedium),
+    );
+  }
+}
+
+/// P0 舰队任务一行: 状态、持有人与当前尝试、租约到期。只读。
+class _FleetTaskRow extends StatelessWidget {
+  const _FleetTaskRow({required this.task});
+
+  final FleetTask task;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final String holder = task.holder == null
+        ? ''
+        : '${task.holder} · ${task.currentAttempt ?? '-'} · ';
+    return Card(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.all(AppSpacing.md),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: Text(
+                    task.title.isEmpty ? task.taskId : task.title,
+                    style: theme.textTheme.titleMedium,
+                  ),
+                ),
+                Chip(label: Text(fleetTaskStatusLabel(task.status))),
+              ],
+            ),
+            const SizedBox(height: AppSpacing.xs),
+            Text(
+              '舰队 ${task.taskId} · $holder${fleetLeaseText(task.leaseExpires)}',
+              style: theme.textTheme.bodySmall,
+            ),
+            if (task.blocker.isNotEmpty && task.blocker != 'none')
+              Text('卡点: ${task.blocker}', style: theme.textTheme.bodySmall),
+          ],
+        ),
+      ),
     );
   }
 }
