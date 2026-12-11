@@ -53,6 +53,23 @@ class Board:
             self.on_event(ev)
         return ev
 
+    def _norm(self, role):
+        return role.strip().lower() if isinstance(role, str) else role
+
+    def _snapshot_lines(self, snapshot) -> int:
+        return len(render_snapshot(snapshot).splitlines()) - 1  # minus header
+
+    def _trim_snapshot(self, snapshot) -> None:
+        # Enforce the 20-line cap on internal appends: drop the oldest
+        # entries from the longest list until the rendered snapshot fits.
+        # Latest entries are kept; nothing here raises.
+        while self._snapshot_lines(snapshot) > SNAPSHOT_MAX_LINES:
+            lists = [snapshot.failed, snapshot.decisions, snapshot.done, snapshot.next_steps]
+            longest = max(lists, key=len)
+            if not longest:
+                break
+            longest.pop(0)
+
     def _task(self, task_id) -> Task:
         t = self.tasks.get(task_id)
         if not t:
@@ -69,6 +86,7 @@ class Board:
 
     def _require_current(self, attempt_id, role) -> Task:
         t, a = self._attempt(attempt_id)
+        role = self._norm(role)
         if t.current_attempt != attempt_id or a.status != AttemptStatus.ACTIVE:
             raise FleetError(f"{attempt_id} is not the current attempt of {t.id}; re-read the board")
         if t.holder != role:
@@ -108,6 +126,7 @@ class Board:
     def claim(self, task_id, role, lease: Optional[timedelta] = None,
               expected_version: Optional[int] = None) -> str:
         with self._lock:
+            role = self._norm(role)
             t = self._task(task_id)
             if expected_version is not None and t.version != expected_version:
                 raise FleetError(f"{task_id} changed since read; someone claimed first, back off")
@@ -116,7 +135,9 @@ class Board:
             missing = [d for d in t.depends_on if not self._dep_done(d)]
             if missing:
                 raise FleetError(f"{task_id} has unfinished deps {missing}")
-            lease = lease or LEASE_DEFAULT
+            lease = LEASE_DEFAULT if lease is None else lease
+            if lease <= timedelta(0):
+                raise FleetError("lease must be positive")
             if lease > LEASE_MAX:
                 raise FleetError("lease longer than 4h")
             aid = f"{t.id}#{len(t.attempts) + 1}"   # attempt numbers only grow
@@ -140,6 +161,7 @@ class Board:
     # ---------- 1. heartbeat + status ----------
     def heartbeat(self, role, status: AgentStatus, attempt_id=None, progress="") -> Heartbeat:
         with self._lock:
+            role = self._norm(role)
             status = AgentStatus(status)
             if status == AgentStatus.LOST:
                 raise FleetError("'lost' can only be set by others (sweep)")
@@ -148,10 +170,16 @@ class Board:
                 t = self._require_current(attempt_id, role)
                 if t.lease_expires and self.clock() > t.lease_expires:
                     raise FleetError(f"lease on {attempt_id} already expired; re-read the board")
-                t.lease_expires = self.clock() + (t.lease_length or LEASE_DEFAULT)
-                lease = t.lease_expires
+                # Only WORKING / BLOCKED heartbeats renew the lease; IDLE / DONE do not.
+                if status in (AgentStatus.WORKING, AgentStatus.BLOCKED):
+                    t.lease_expires = self.clock() + (t.lease_length or LEASE_DEFAULT)
+                    lease = t.lease_expires
+                else:
+                    lease = t.lease_expires
                 if t.status == TaskStatus.CLAIMED and status == AgentStatus.WORKING:
                     t.status = TaskStatus.IN_PROGRESS
+                if status == AgentStatus.BLOCKED:
+                    t.status = TaskStatus.BLOCKED
                 t.version += 1
             elif status in (AgentStatus.WORKING, AgentStatus.BLOCKED):
                 raise FleetError("working/blocked heartbeats must carry an attempt id")
@@ -161,10 +189,11 @@ class Board:
 
     def overdue_heartbeats(self):
         """Lease holders past the 30-min heartbeat gap (warning; not lost until lease expiry)."""
-        now = self.clock()
-        return [r for r, hb in self.status_table.items()
-                if hb.status in (AgentStatus.WORKING, AgentStatus.BLOCKED)
-                and now - hb.at > HEARTBEAT_MAX_GAP]
+        with self._lock:
+            now = self.clock()
+            return [r for r, hb in self.status_table.items()
+                    if hb.status in (AgentStatus.WORKING, AgentStatus.BLOCKED)
+                    and now - hb.at > HEARTBEAT_MAX_GAP]
 
     def sweep(self, actor="sweeper") -> dict:
         """Lazy check run by any agent on wake (or a no-AI scheduled script).
@@ -177,7 +206,11 @@ class Board:
                     _, a = self._attempt(t.current_attempt)
                     a.status, a.ended_at = AttemptStatus.EXPIRED, now
                     lost.append((t.holder, a.id))
-                    self._set_status(t.holder, AgentStatus.LOST, a.id, t.lease_expires, "lease expired")
+                    # Do not overwrite the status row if the role has since
+                    # claimed a different task; the new row is current.
+                    hb = self.status_table.get(t.holder) if t.holder else None
+                    if not hb or not hb.attempt_id or hb.attempt_id == a.id:
+                        self._set_status(t.holder, AgentStatus.LOST, a.id, t.lease_expires, "lease expired")
                     self._event(t, actor, "mark_lost_and_return", a.id)
                     self._reopen(t)
             for q in list(self.questions.values()):
@@ -189,11 +222,19 @@ class Board:
 
     # ---------- delivery / review ----------
     def deliver(self, attempt_id, role, output_ref) -> bool:
-        """True: task moved to review. False: stale attempt, kept as reference only."""
+        """True: task moved to review. False: stale attempt, kept as reference only.
+        B1: a wrong-role delivery on the live, current attempt is rejected,
+        not marked stale; only attempts that are no longer current take the
+        stale path, and an already-expired attempt keeps its EXPIRED status."""
         with self._lock:
+            role = self._norm(role)
             t, a = self._attempt(attempt_id)
-            if t.current_attempt != attempt_id or a.status != AttemptStatus.ACTIVE or t.holder != role:
-                a.status = AttemptStatus.STALE_DELIVERY
+            if t.current_attempt == attempt_id and a.status == AttemptStatus.ACTIVE:
+                if t.holder != role:
+                    raise FleetError(f"{role} does not hold {t.id}; only the holder may deliver {attempt_id}")
+            else:
+                if a.status != AttemptStatus.EXPIRED:
+                    a.status = AttemptStatus.STALE_DELIVERY
                 t.reference_outputs.append(f"{attempt_id}: {output_ref}")
                 self._event(t, role, "deliver", attempt_id, "stale: reference only")
                 return False
@@ -232,7 +273,7 @@ class Board:
                     raise FleetError(f"unknown snapshot field {k}")
                 setattr(new, k, v)
             new.updated_at, new.updated_by, new.attempt_id = self.clock(), role, attempt_id
-            body = len(render_snapshot(new).splitlines()) - 1   # minus header
+            body = self._snapshot_lines(new)
             if body > SNAPSHOT_MAX_LINES:
                 raise FleetError(f"snapshot is {body} lines; keep it within {SNAPSHOT_MAX_LINES}")
             t.snapshot = new   # overwrite as a whole
@@ -248,13 +289,18 @@ class Board:
         with self._lock:
             t = self._require_current(attempt_id, role)
             m = method.strip().lower()
+            # Circuit breaker is enforced here, not advisory: a banned
+            # method may not be tried again, so it stops counting.
+            self.check_method(t.id, m)
             t.method_failures[m] = t.method_failures.get(m, 0) + 1
             n = t.method_failures[m]
             t.snapshot.failed.append(f"[{m}] {why} (#{n})")
+            self._trim_snapshot(t.snapshot)
             tripped = n >= BREAKER_SAME_METHOD and m not in t.banned_methods
             if tripped:
                 t.banned_methods.append(m)
                 t.snapshot.failed[-1] += " - breaker tripped"
+                self._trim_snapshot(t.snapshot)
                 self._event(t, role, "breaker_switch", attempt_id, f"[{m}] banned")
             t.version += 1
             return {"method_failures": n, "breaker_tripped": tripped, "banned": list(t.banned_methods)}
@@ -264,7 +310,10 @@ class Board:
             raise FleetError(f"method [{method}] is banned on {task_id} by circuit breaker; switch route")
 
     def fail_attempt(self, attempt_id, role, why) -> dict:
-        """Whole attempt failed. 3 failed attempts on one task -> blocked + escalate to lead."""
+        """Whole attempt failed. 3 failed attempts on one task -> blocked + escalate to lead.
+        B4: the escalated task gets a Q for the lead and a way back: when
+        that Q is resolved the task reopens to OPEN and is claimable again,
+        instead of staying BLOCKED forever."""
         with self._lock:
             t = self._require_current(attempt_id, role)
             _, a = self._attempt(attempt_id)
@@ -272,13 +321,25 @@ class Board:
             failed = sum(1 for x in t.attempts if x.status == AttemptStatus.FAILED)
             self._reopen(t)
             escalated = failed >= BREAKER_TASK_ATTEMPTS
+            escalation_question = None
             if escalated:
                 t.status = TaskStatus.BLOCKED
-                self._event(t, role, "escalate", attempt_id, f"{failed} failed attempts -> {LEAD_ROLE}")
+                self._q_seq += 1
+                escalation_question = f"Q-{self._q_seq:03d}"
+                now = self.clock()
+                q = Question(escalation_question, attempt_id, role,
+                             f"Task {t.id} failed {failed} attempts; what next?",
+                             {"retry": "retry with a new route", "abandon": "abandon the task"},
+                             "retry", LEAD_ROLE, True, None, None, raised_at=now)
+                self.questions[escalation_question] = q
+                t.snapshot.blocker = escalation_question
+                self._trim_snapshot(t.snapshot)
+                self._event(t, role, "escalate", attempt_id, f"{failed} failed attempts -> {LEAD_ROLE} ({escalation_question})")
             else:
                 self._event(t, role, "release", attempt_id, f"failed: {why}")
             self._set_status(role, AgentStatus.IDLE)
-            return {"failed_attempts": failed, "escalated_to": LEAD_ROLE if escalated else None}
+            return {"failed_attempts": failed, "escalated_to": LEAD_ROLE if escalated else None,
+                    "escalation_question": escalation_question}
 
     def raise_question(self, attempt_id, role, text, options: dict, recommendation, resolver,
                        reversible: bool, default_option=None, blocked_part=None,
@@ -315,15 +376,21 @@ class Board:
             if release_parent:
                 self.release(attempt_id, role, f"whole task blocked on {qid}")
             else:
-                self._set_status(role, AgentStatus.WORKING, attempt_id, t.lease_expires,
+                # B4: the blocked task and its holder are BLOCKED, not working.
+                # The holder keeps the lease and works the unblocked part;
+                # it must not also claim a new task (G-06, one task at a time).
+                t.status = TaskStatus.BLOCKED
+                self._set_status(role, AgentStatus.BLOCKED, attempt_id, t.lease_expires,
                                  f"{qid} raised; continuing unblocked part")
-            nxt = [x.id for x in self.claimable() if x.id != t.id]
+            nxt = [x.id for x in self.claimable() if x.id != t.id] if release_parent else []
             q.switched_to = nxt[0] if (nxt and release_parent) else None
             return {"question": qid, "subtask": sub_id, "next_claimable": nxt}
 
     def resolve_question(self, qid, option, resolver_role, _default=False):
         with self._lock:
-            q = self.questions[qid]
+            q = self.questions.get(qid)
+            if q is None:
+                raise FleetError(f"unknown question {qid}")
             if q.resolution:
                 raise FleetError(f"{qid} already resolved ({q.resolution}); first answer wins")
             if not _default and resolver_role != q.resolver:
@@ -338,14 +405,34 @@ class Board:
                     reopened.append(t.id)
                     self._event(t, q.resolved_by, "unblock", qid, f"option {option}")
                 if t.snapshot.blocker == qid:
+                    # B4: a task blocked on this Q reopens and is claimable again.
+                    if t.status == TaskStatus.BLOCKED:
+                        t.status, t.holder, t.current_attempt, t.lease_expires = TaskStatus.OPEN, None, None, None
+                        reopened.append(t.id)
                     t.snapshot.blocker = "none"
                     t.snapshot.decisions.append(f"{qid} -> {option} (by {q.resolved_by})")
+                    self._trim_snapshot(t.snapshot)
+            # B6: always wake the asker, even when no subtask was split off.
+            # The event ref is the Q id, so event_wake_targets routes it to
+            # the role that raised the Q.
+            task_id, _, _ = q.attempt_id.partition("#")
+            origin = self.tasks.get(task_id)
+            if origin is not None:
+                self._event(origin, q.resolved_by, "unblock", qid, f"option {option}")
             return reopened
 
     # action cards: hard guard for irreversible / spend / overreach
     def propose_action(self, attempt_id, role, action, kind, impact, if_not_done,
                        rollback, confirmer) -> str:
         with self._lock:
+            # B2: only the user may confirm an action card, never the
+            # proposer, never another agent. USER_ROLE is defined in
+            # constants and is the only acceptable confirmer.
+            from .constants import USER_ROLE
+            if self._norm(confirmer) != USER_ROLE:
+                raise FleetError(f"action card confirmer must be {USER_ROLE!r}, not {confirmer!r}")
+            if self._norm(role) == USER_ROLE:
+                raise FleetError("the user may not propose an action card for themselves")
             t = self._require_current(attempt_id, role)
             self._a_seq += 1
             cid = f"A-{self._a_seq:03d}"
@@ -356,7 +443,14 @@ class Board:
 
     def decide_action(self, card_id, who, confirm: bool, reason="") -> None:
         with self._lock:
-            c = self.cards[card_id]
+            from .constants import USER_ROLE
+            c = self.cards.get(card_id)
+            if c is None:
+                raise FleetError(f"unknown action card {card_id}")
+            if self._norm(who) != USER_ROLE or self._norm(c.confirmer) != USER_ROLE:
+                raise FleetError(f"{card_id} must be decided by {USER_ROLE!r} only")
+            if self._norm(who) == self._norm(c.proposed_by):
+                raise FleetError(f"{card_id} may not be decided by its proposer")
             if who != c.confirmer:
                 raise FleetError(f"{card_id} must be decided by {c.confirmer}")
             if c.status != CardStatus.PENDING:
@@ -366,6 +460,13 @@ class Board:
             if not confirm and reason:
                 t, _ = self._attempt(c.attempt_id)
                 t.snapshot.decisions.append(f"{card_id} rejected: {reason} -> switch route")
+                self._trim_snapshot(t.snapshot)
+            # B6: deciding an action card wakes its proposer, even though
+            # no subtask exists. The event ref is the card id, so
+            # event_wake_targets routes it to the proposer.
+            t, _ = self._attempt(c.attempt_id)
+            self._event(t, who, "action_card", card_id,
+                        f"{card_id} {'confirmed' if confirm else 'rejected'}")
 
     def guard_action(self, card_id, action) -> ActionCard:
         """Call right before executing any irreversible/spend/overreach tool.
@@ -386,14 +487,16 @@ def _ts(d):
 
 
 def render_snapshot(s: Snapshot) -> str:
+    # B3: empty sections carry no placeholder lines, so the 20-line cap
+    # leaves room for real content instead of ~12 lines of "- -".
     L = [f"## Handoff snapshot (updated {_ts(s.updated_at)} by {s.updated_by or '-'} @ {s.attempt_id or '-'})",
          f"**Goal**: {s.goal or '-'}", "**Acceptance**:"]
-    L += [f"- [ ] {x}" for x in s.acceptance] or ["- -"]
-    L += ["**Done**:"] + ([f"- {x}" for x in s.done] or ["- -"])
-    L += ["**Tried and failed**:"] + ([f"- {x}" for x in s.failed] or ["- -"])
-    L += ["**Decisions**:"] + ([f"- {x}" for x in s.decisions] or ["- -"])
+    L += [f"- [ ] {x}" for x in s.acceptance]
+    L += ["**Done**:"] + [f"- {x}" for x in s.done]
+    L += ["**Tried and failed**:"] + [f"- {x}" for x in s.failed]
+    L += ["**Decisions**:"] + [f"- {x}" for x in s.decisions]
     L += [f"**Blocker**: {s.blocker}", "**Next**:"]
-    L += [f"{i}. {x}" for i, x in enumerate(s.next_steps, 1)] or ["1. -"]
+    L += [f"{i}. {x}" for i, x in enumerate(s.next_steps, 1)]
     if s.cautions:
         L += ["**Cautions**:"] + [f"- {x}" for x in s.cautions]
     return "\n".join(L)
