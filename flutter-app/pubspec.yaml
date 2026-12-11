@@ -37,6 +37,8 @@ flutter:
   # 六个厂商官方 logo (§4.14), 二进制文件由 xuse 本地放入, 不在 diff 内。
   assets:
     - assets/octopus-mark.png
+    # Google 登录客户端配置 (docs/google-login.md): 仓库里只有占位符。
+    - assets/oauth_config.json
     - assets/vendor/logo-muse.png
     - assets/vendor/logo-claude.png
     - assets/vendor/logo-gemini.png

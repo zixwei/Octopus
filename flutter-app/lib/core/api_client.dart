@@ -135,6 +135,29 @@ class ApiClient {
     return get('/agents/${_enc(agentId)}/subscription');
   }
 
+  /// POST /agents/{id}/identity: 把登录身份 (vendor + SHA-256 账号哈希) 绑到
+  /// 该成员当前有效的订阅; 已绑定同一身份时 created 为 false (幂等)。
+  Future<Map<String, dynamic>> bindAgentIdentity(
+    String agentId,
+    String vendor,
+    String accountRefHash,
+  ) async {
+    return post(
+      '/agents/${_enc(agentId)}/identity',
+      data: <String, dynamic>{'vendor': vendor, 'account_ref_hash': accountRefHash},
+    );
+  }
+
+  /// GET /agents/{id}/identity: binding 为 null 表示未绑定 (binding_status: none)。
+  Future<Map<String, dynamic>> getAgentIdentity(String agentId) async {
+    return get('/agents/${_enc(agentId)}/identity');
+  }
+
+  /// POST /agents/{id}/identity/release: 解除该成员的身份绑定。
+  Future<Map<String, dynamic>> releaseAgentIdentity(String agentId) async {
+    return post('/agents/${_enc(agentId)}/identity/release', data: <String, dynamic>{});
+  }
+
   /// GET /events?since=&limit= (REST 补齐, limit 1-500)。
   Future<Map<String, dynamic>> getEvents({int? since, int? limit}) async {
     final Map<String, dynamic> query = <String, dynamic>{

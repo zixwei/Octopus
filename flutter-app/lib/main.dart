@@ -16,12 +16,16 @@ import 'core/auth_store.dart';
 import 'core/embedded_hub.dart';
 import 'core/errors.dart';
 import 'core/event_stream.dart';
+import 'core/google_oauth.dart';
+import 'core/identity_binding.dart';
+import 'core/login_controller.dart';
 import 'core/models.dart';
 import 'core/subscription_status.dart';
 import 'pages/agents_page.dart';
 import 'pages/approvals_page.dart';
 import 'pages/budget_page.dart';
 import 'pages/connectors_page.dart';
+import 'pages/login_page.dart';
 import 'pages/tasks_page.dart';
 import 'pages/workflows_page.dart';
 import 'theme/app_theme.dart';
@@ -163,6 +167,11 @@ final FlutterLocalNotificationsPlugin notifications =
 /// 点系统通知跳批准页: 主壳监听这个通知器。
 final ValueNotifier<int?> notificationNavTarget = ValueNotifier<int?>(null);
 
+/// 首启登录 (docs/google-login.md): 全局一个, 用法同 embeddedHub。
+/// Client ID / Secret 只从 assets/oauth_config.json 读, 代码里没有任何密钥。
+final LoginController loginController =
+    LoginController(flow: GoogleDesktopSignIn());
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await windowManager.ensureInitialized();
@@ -227,6 +236,8 @@ Future<void> main() async {
     await windowManager.show();
     await windowManager.focus();
   });
+  // 读本地登录记录 (只读安全存储, 不连 Google): 已登录 / 已选本地使用则不弹登录页。
+  await loginController.restore();
   runApp(const ProviderScope(child: AgentFleetApp()));
 }
 
@@ -294,21 +305,71 @@ class _RootGateState extends ConsumerState<RootGate> {
   bool _hasCredentials = false;
   HubMode _mode = HubMode.embedded;
 
+  /// 本次运行已同步过绑定的身份 (account_ref_hash), 避免每次重建都请求 Hub。
+  String? _identitySyncedFor;
+
   @override
   void initState() {
     super.initState();
     embeddedHub.addListener(_onEmbeddedHubChanged);
+    loginController.addListener(_onLoginChanged);
+    loginController.onIdentityReady = _bindIdentity;
     _bootstrap();
   }
 
   @override
   void dispose() {
     embeddedHub.removeListener(_onEmbeddedHubChanged);
+    loginController.removeListener(_onLoginChanged);
+    loginController.onIdentityReady = null;
     super.dispose();
   }
 
   void _onEmbeddedHubChanged() {
     if (mounted) setState(() {});
+  }
+
+  void _onLoginChanged() {
+    if (!loginController.isSignedIn) _identitySyncedFor = null;
+    if (mounted) setState(() {});
+  }
+
+  bool get _hubUsable {
+    if (_mode == HubMode.remote) return _hasCredentials;
+    return embeddedHub.credentials != null &&
+        embeddedHub.phase == EmbeddedHubPhase.ready;
+  }
+
+  /// 登录身份 -> 成员订阅绑定 (尽力而为)。Hub 还没就绪时什么也不做,
+  /// 等主壳出现时 build 里再触发一次。
+  Future<void> _bindIdentity(LoginIdentity identity) async {
+    if (!_hubUsable || _identitySyncedFor == identity.accountRefHash) return;
+    _identitySyncedFor = identity.accountRefHash;
+    final ApiClient api = ref.read(apiClientProvider);
+    final IdentityBindingReport report = await bindIdentityToMembers(
+      identity,
+      listAgents: api.listAgents,
+      bind: api.bindAgentIdentity,
+    );
+    if (report.listFailed) {
+      _identitySyncedFor = null;
+      return;
+    }
+    if (report.conflicts > 0) {
+      showGlobalError('有 ${report.conflicts} 个成员的订阅已绑定到其他 Google 账号, 未作改动');
+    }
+  }
+
+  void _maybeSyncIdentity() {
+    final LoginIdentity? identity = loginController.identity;
+    if (!loginController.isSignedIn ||
+        identity == null ||
+        _identitySyncedFor == identity.accountRefHash) {
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(loginController.syncIdentity());
+    });
   }
 
   Future<void> _bootstrap() async {
@@ -364,10 +425,14 @@ class _RootGateState extends ConsumerState<RootGate> {
 
   @override
   Widget build(BuildContext context) {
-    if (_loading) {
+    if (_loading || loginController.phase == LoginPhase.restoring) {
       return const Scaffold(
         body: Center(child: CircularProgressIndicator()),
       );
+    }
+    // 首启 / 退出登录后: 先选登录方式。内置 Hub 已在后台启动, 选完通常已就绪。
+    if (loginController.showsLoginPage) {
+      return LoginPage(controller: loginController);
     }
     if (_mode == HubMode.remote) {
       if (!_hasCredentials) {
@@ -376,6 +441,7 @@ class _RootGateState extends ConsumerState<RootGate> {
           onUseEmbedded: _useEmbedded,
         );
       }
+      _maybeSyncIdentity();
       return MainShell(onCredentialsCleared: _onCredentialsChanged);
     }
     final EmbeddedHubPhase phase = embeddedHub.phase;
@@ -390,6 +456,7 @@ class _RootGateState extends ConsumerState<RootGate> {
     final bool usable = embeddedHub.credentials != null &&
         (phase == EmbeddedHubPhase.ready || phase == EmbeddedHubPhase.restarting);
     if (usable) {
+      _maybeSyncIdentity();
       return MainShell(onCredentialsCleared: _onCredentialsChanged);
     }
     return const _EmbeddedHubStartingPage();
@@ -935,6 +1002,29 @@ class _MainShellState extends ConsumerState<MainShell> {
                             child: Column(
                               mainAxisSize: MainAxisSize.min,
                               children: <Widget>[
+                                ListenableBuilder(
+                                  listenable: loginController,
+                                  builder: (BuildContext context, Widget? child) {
+                                    final LoginIdentity? identity =
+                                        loginController.identity;
+                                    return Tooltip(
+                                      message: identity == null
+                                          ? '未登录 (本地模式)'
+                                          : (identity.maskedEmail.isEmpty
+                                              ? '已用 Google 登录'
+                                              : identity.maskedEmail),
+                                      child: InkWell(
+                                        customBorder: const CircleBorder(),
+                                        onTap: _openSettings,
+                                        child: AccountAvatar(
+                                          initial: identity?.avatarInitial,
+                                          radius: 14,
+                                        ),
+                                      ),
+                                    );
+                                  },
+                                ),
+                                const SizedBox(height: AppSpacing.sm),
                                 _HubStatusLine(status: _status),
                                 const SizedBox(height: AppSpacing.sm),
                                 IconButton(
@@ -1659,6 +1749,51 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
     }
   }
 
+  /// 账号: 已登录显示首字母头像 + 打码邮箱 + 退出登录; 未登录可回到登录页。
+  Widget _accountGroup() {
+    return ListenableBuilder(
+      listenable: loginController,
+      builder: (BuildContext context, Widget? child) {
+        final LoginIdentity? identity = loginController.identity;
+        if (loginController.isSignedIn && identity != null) {
+          return _group('账号', <Widget>[
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: AccountAvatar(initial: identity.avatarInitial),
+              title: Text(identity.maskedEmail.isEmpty ? 'Google 账号' : identity.maskedEmail,
+                  overflow: TextOverflow.ellipsis),
+              subtitle: const Text('已用 Google 登录 · 成员订阅与该账号绑定'),
+            ),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: OutlinedButton(
+                onPressed: () {
+                  Navigator.of(context).pop();
+                  unawaited(loginController.signOut());
+                },
+                child: const Text('退出登录'),
+              ),
+            ),
+          ]);
+        }
+        return _group('账号', <Widget>[
+          const Text('未登录 · 本地模式 (内置 Hub 不需要登录)'),
+          const SizedBox(height: AppSpacing.sm),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: FilledButton(
+              onPressed: () {
+                Navigator.of(context).pop();
+                unawaited(loginController.openLoginPage());
+              },
+              child: const Text('使用 Google 登录…'),
+            ),
+          ),
+        ]);
+      },
+    );
+  }
+
   /// 高级设置: 连接方式。内嵌只显示状态与操作, 不显示地址 / 密钥 / 租户 ID。
   Widget _advancedGroup() {
     final bool embedded = widget.hubMode == HubMode.embedded;
@@ -1746,6 +1881,7 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
               Expanded(
                 child: ListView(
                   children: <Widget>[
+                    _accountGroup(),
                     _group('语言', <Widget>[
                       // 本次只实现中文文案; 选 English / 繁體中文 时界面保持中文。
                       _choice('界面语言', 'language', const <MapEntry<String, String>>[
