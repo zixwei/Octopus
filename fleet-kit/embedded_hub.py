@@ -172,9 +172,14 @@ def restrict_to_current_user(data_dir: Path) -> None:
         return
     sid = _current_user_sid()
     # The directory: protected (no inherited ACEs), user + SYSTEM, inherited
-    # by everything created inside it later.
-    _icacls(str(data_dir), "/inheritance:r", "/grant:r",
-            f"*{sid}:(OI)(CI)F", f"*{SYSTEM_SID}:(OI)(CI)F")
+    # by everything created inside it later. /inheritance:r only strips
+    # inherited ACEs and /grant:r only replaces the named users, so groups
+    # that arrived as explicit ACEs (CI runners grant BUILTIN\Administrators
+    # on temp dirs) must be removed by SID explicitly.
+    _icacls(str(data_dir), "/inheritance:r",
+            "/remove:g", "*S-1-5-32-544", "*S-1-5-32-545",
+            "*S-1-5-11", "*S-1-1-0",
+            "/grant:r", f"*{sid}:(OI)(CI)F", f"*{SYSTEM_SID}:(OI)(CI)F")
     # Whatever already exists (at least hub.lock): back to "inherit only".
     _icacls(str(data_dir / "*"), "/reset", "/T")
 
