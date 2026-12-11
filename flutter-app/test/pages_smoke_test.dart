@@ -255,6 +255,74 @@ class _ReviewFakeApiClient extends _FakeApiClient {
   }
 }
 
+/// P0 舰队板: 一个待审任务、一个租约中任务、两行心跳 (一行超时)、一张操作卡。
+class _FleetFakeApiClient extends _FakeApiClient {
+  @override
+  Future<FleetBoard> getFleetBoard() async {
+    return FleetBoard.fromJson(<String, dynamic>{
+      'tasks': <dynamic>[
+        <String, dynamic>{
+          'task_id': 'T-042',
+          'title': '七工具报告',
+          'status': 'in_review',
+          'hub_status': 'working',
+          'holder': 'researcher',
+          'current_attempt': 'T-042#3',
+          'snapshot': <String, dynamic>{'goal': 'g', 'blocker': 'none'},
+        },
+        <String, dynamic>{
+          'task_id': 'T-043',
+          'title': '迁移表',
+          'status': 'in_progress',
+          'hub_status': 'working',
+          'holder': 'coder',
+          'current_attempt': 'T-043#1',
+          'lease_expires':
+              DateTime.now().toUtc().add(const Duration(minutes: 45)).toIso8601String(),
+          'lease_minutes': 60,
+          'snapshot': <String, dynamic>{'goal': 'g', 'blocker': 'Q-007'},
+        },
+      ],
+      'heartbeats': <dynamic>[
+        <String, dynamic>{
+          'role': 'coder',
+          'status': 'working',
+          'attempt_id': 'T-043#1',
+          'overdue': true,
+          'progress': '',
+        },
+        <String, dynamic>{'role': 'researcher', 'status': 'done', 'overdue': false},
+      ],
+      'action_cards': <dynamic>[
+        <String, dynamic>{
+          'card_id': 'A-001',
+          'approval_id': 'ap-card',
+          'kind': 'irreversible',
+          'action': 'merge feat/x into main',
+          'proposed_by': 'coder',
+          'status': 'pending',
+        },
+      ],
+      'in_review': <dynamic>['T-042'],
+    });
+  }
+
+  @override
+  Future<List<Approval>> listApprovals() async {
+    return <Approval>[
+      Approval(
+        approvalId: 'ap-card',
+        operation: 'fleet.action_card',
+        target: 'A-001',
+        status: 'pending',
+        requestedBy: 'coder',
+        reason: '[irreversible] merge feat/x into main',
+        createdAt: DateTime.utc(2026, 12, 11, 8, 0),
+      ),
+    ];
+  }
+}
+
 class _FakeAuthStore extends AuthStore {
   @override
   Future<String?> readTenantId() async => 'tenant-1';
@@ -388,6 +456,56 @@ void main() {
     expect(find.text('1. 研究 · 等待复核 · console · 第 1/2 次'), findsOneWidget);
     expect(find.text('复核: rev'), findsNWidgets(2));
     expect(find.text('验收: 机械验收通过, 等待复核'), findsOneWidget);
+  });
+
+  testWidgets('TasksPage shows P0 in-review and leased fleet tasks',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(_wrap(const TasksPage(), _FleetFakeApiClient()));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('待审 (1)'), findsOneWidget);
+    expect(find.text('七工具报告'), findsOneWidget);
+    expect(find.text('租约中'), findsOneWidget);
+    expect(find.text('迁移表'), findsOneWidget);
+    expect(find.textContaining('T-043#1 · 租约剩'), findsOneWidget);
+    expect(find.text('卡点: Q-007'), findsOneWidget);
+    // Hub 任务列表照常显示。
+    expect(find.text('测试任务'), findsOneWidget);
+  });
+
+  testWidgets('AgentsPage shows the P0 heartbeat table with overdue rows',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(_wrap(const AgentsPage(), _FleetFakeApiClient()));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('心跳表'), findsOneWidget);
+    expect(find.text('心跳 coder · 工作中 · T-043#1 · 心跳超时'), findsOneWidget);
+    expect(find.text('心跳 researcher · 完成'), findsOneWidget);
+  });
+
+  testWidgets('ApprovalsPage shows a P0 action card as a normal approval',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(_wrap(const ApprovalsPage(), _FleetFakeApiClient()));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('操作卡 · 不可逆'), findsOneWidget);
+    expect(find.textContaining('coder 可以执行一次「merge feat/x into main」'), findsOneWidget);
+    // 同一个批准/拒绝按钮, 不是另一套审批。
+    expect(find.text('批准'), findsOneWidget);
+    expect(find.text('拒绝'), findsOneWidget);
+  });
+
+  test('FleetBoard parses leases, labels and an old Hub without the route', () {
+    final FleetBoard empty = FleetBoard.fromJson(<String, dynamic>{});
+    expect(empty.tasks, isEmpty);
+    expect(fleetHeartbeatLabel('lost'), '失联');
+    expect(fleetTaskStatusLabel('in_review'), '待审');
+    final DateTime now = DateTime.utc(2026, 12, 11, 8, 0);
+    expect(fleetLeaseText(null, now: now), '无租约');
+    expect(fleetLeaseText(now.subtract(const Duration(minutes: 1)), now: now), '租约已过期');
+    expect(fleetLeaseText(now.add(const Duration(minutes: 59, seconds: 30)), now: now), '租约剩 59 分钟');
+    expect(fleetLeaseText(now.add(const Duration(hours: 4)), now: now), '租约剩 4 小时 0 分');
   });
 
   test('WorkflowTemplate roles include the reviewer role', () {
