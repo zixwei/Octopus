@@ -142,15 +142,21 @@ class EventStream {
     this.reconnectMax = const Duration(seconds: 30),
     this.idleTimeout = const Duration(seconds: 60),
   })  : _authStore = authStore,
-        _httpClient = httpClient ?? HttpClient(),
-        _ownsHttpClient = httpClient == null,
+        _httpClient = httpClient,
         _streamOpener = streamOpener;
 
   final AuthStore _authStore;
-  final HttpClient _httpClient;
-  final bool _ownsHttpClient;
 
-  /// 测试注入的 opener; 为空时用实例的 HttpClient 直连。
+  /// 外部注入的 client (测试用): 不归我们关, 建流失败/超时后仍按旧行为,
+  /// 悬空的尝试无法从外部关。为空时每次建流新建一个 client (见 _attemptClient)。
+  final HttpClient? _httpClient;
+
+  /// 本次建流尝试独占的 client (自有 client 时每尝试一个): 超时、失败
+  /// 或流结束时关掉, 让卡住的 getUrl / 等响应头真正结束。
+  /// Future.timeout 只丢弃 Future, 不取消原操作 (PR #66 复审)。
+  HttpClient? _attemptClient;
+
+  /// 测试注入的 opener; 为空时用 _instanceOpener 直连。
   final StreamOpener? _streamOpener;
 
   /// 重连退避起点, 每次翻倍。
@@ -192,12 +198,28 @@ class EventStream {
   /// await done.future 上 (取消订阅不会触发 onDone)。
   Completer<void>? _streamDone;
 
-  /// 默认 opener: 一个 HttpClient 管整条连接生命周期, 重连复用同一 client。
+  /// 关掉一次建流尝试独占的 client (自有 client 时才有; 注入 opener
+  /// 或注入 client 时传 null, 什么都不做)。HttpClient.close 是幂等的。
+  void _closeAttemptClient(HttpClient? client) {
+    if (client == null) return;
+    if (identical(_attemptClient, client)) {
+      _attemptClient = null;
+    }
+    client.close(force: true);
+  }
+
+  /// 默认 opener: 每次建流用一个新 client (自有 client 时), 失败或
+  /// 超时后由 _runLoop 关掉本次尝试 (见 _closeAttemptClient); 外部
+  /// 注入的 client 不归我们关, 沿用。
   Future<Stream<List<int>>> _instanceOpener(
     Uri uri,
     Map<String, String> headers,
   ) async {
-    final HttpClientRequest request = await _httpClient.getUrl(uri);
+    final HttpClient client = _httpClient ?? HttpClient();
+    if (_httpClient == null) {
+      _attemptClient = client;
+    }
+    final HttpClientRequest request = await client.getUrl(uri);
     headers.forEach(request.headers.set);
     final HttpClientResponse response = await request.close();
     if (response.statusCode != HttpStatus.ok) {
@@ -233,9 +255,9 @@ class EventStream {
       _streamDone!.complete();
     }
     _streamDone = null;
-    if (_ownsHttpClient) {
-      _httpClient.close(force: true);
-    }
+    // 可能还在建流的尝试: 关掉它独占的 client, 让卡住的 getUrl /
+    // 等响应头真正结束; 注入的 client 不归我们关, 这里不动它。
+    _closeAttemptClient(_attemptClient);
     await _eventsController.close();
     await _statusController.close();
   }
@@ -288,12 +310,25 @@ class EventStream {
           'Accept': 'text/event-stream',
           'Cache-Control': 'no-cache',
         });
+        // 本次尝试独占的 client (注入 opener 时为 null): 超时、失败或
+        // 流结束时关掉, 见 _closeAttemptClient。
+        final HttpClient? attemptClient = _attemptClient;
         if (idleTimeout > Duration.zero) {
           // 等响应头也受看门狗约束: 超时抛 TimeoutException, 走断线重连。
           opening = opening.timeout(idleTimeout);
         }
-        final Stream<List<int>> byteStream = await opening;
+        final Stream<List<int>> byteStream;
+        try {
+          byteStream = await opening;
+        } catch (_) {
+          // 建流失败 (含超时): Future.timeout 不取消原操作, 迟到的
+          // 尝试没人接了; 关掉它独占的 client, 让卡住的 getUrl /
+          // 等响应头真正结束, 不留悬空连接 (PR #66 复审)。
+          _closeAttemptClient(attemptClient);
+          rethrow;
+        }
         if (_disposed || generation != _generation) {
+          _closeAttemptClient(attemptClient);
           return;
         }
         backoff = reconnectBase;
@@ -354,6 +389,7 @@ class EventStream {
         await _subscription?.cancel();
         _subscription = null;
         _streamDone = null;
+        _closeAttemptClient(attemptClient);
         if (_disposed || generation != _generation) {
           return;
         }

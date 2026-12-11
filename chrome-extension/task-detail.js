@@ -1,6 +1,7 @@
 import { getSettings } from './storage.js';
 import { HubClient } from './api.js';
 import { EventStream } from './events.js';
+import { createEventRefreshScheduler } from './event-refresh.js';
 
 (function () {
   const params = new URLSearchParams(location.search);
@@ -395,37 +396,20 @@ import { EventStream } from './events.js';
   // PR #51 P2-7: 重连回放最多 500 帧, 原先每帧一次 refreshAll, 造成数百次
   // 重复 REST 读与重叠渲染。改为 300ms 尾随防抖 + 单飞: 一批事件只刷一次;
   // 刷新进行中再来事件则只记一笔, 当前刷新结束后补刷一次。resync / 产出物
-  // 事件需要连产出物一起刷, 这个标记在合并期内保持。
+  // 事件需要连产出物一起刷, 这个标记在合并期内保持。调度逻辑在
+  // event-refresh.js (可单测); PR #66 复审: 另加 1000ms 最大等待,
+  // 事件间隔持续小于 300ms 时纯尾随防抖会无限重置、详情页迟迟不刷新,
+  // 而 SSE 在线时轮询回退已停, 没有别的刷新路径。
   const EVENT_REFRESH_DEBOUNCE_MS = 300;
-  let eventRefreshTimer = null;
-  let eventRefreshRunning = false;
-  let eventRefreshPending = false;
-  let eventRefreshFull = false;
+  const EVENT_REFRESH_MAX_WAIT_MS = 1000;
+  const eventRefresh = createEventRefreshScheduler({
+    debounceMs: EVENT_REFRESH_DEBOUNCE_MS,
+    maxWaitMs: EVENT_REFRESH_MAX_WAIT_MS,
+    refresh: (full) => refreshAll(full),
+  });
 
   function scheduleEventRefresh(full) {
-    if (full) eventRefreshFull = true;
-    if (eventRefreshRunning) {
-      eventRefreshPending = true;
-      return;
-    }
-    if (eventRefreshTimer) clearTimeout(eventRefreshTimer);
-    eventRefreshTimer = setTimeout(runEventRefresh, EVENT_REFRESH_DEBOUNCE_MS);
-  }
-
-  async function runEventRefresh() {
-    eventRefreshTimer = null;
-    eventRefreshRunning = true;
-    const full = eventRefreshFull;
-    eventRefreshFull = false;
-    try {
-      await refreshAll(full);
-    } finally {
-      eventRefreshRunning = false;
-      if (eventRefreshPending) {
-        eventRefreshPending = false;
-        scheduleEventRefresh(false);
-      }
-    }
+    eventRefresh.schedule(full);
   }
 
   function handleHubEvent(event) {
@@ -674,7 +658,7 @@ import { EventStream } from './events.js';
     startEventStream(settings.hubUrl, settings.apiKey);
     startPolling();
     window.addEventListener('unload', () => {
-      if (eventRefreshTimer) clearTimeout(eventRefreshTimer);
+      eventRefresh.cancel();
       stopPolling();
       stopEventStream();
     });

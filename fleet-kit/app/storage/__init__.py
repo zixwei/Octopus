@@ -1110,6 +1110,12 @@ def list_connectors(tenant_id=None):
 
 def set_connector_status(connector_id, status, tenant_id=None):
     with connect() as conn:
+        # PR #66 复审: 读-改-写必须原子化。两个并发更新都先读到 A 时,
+        # 后写 A 的一方按旧值判断为 no-op 而不发事件, 事件流最后一条
+        # 却称到了 B, 与库里实际的 A 不一致 (隔离复现 45/200)。
+        # BEGIN IMMEDIATE 让读改写串行化: 后到的写者在前者提交后才
+        # 读到最新值再决定, 事件链始终连续、末条 to 等于库里状态。
+        conn.execute("BEGIN IMMEDIATE")
         if tenant_id is None:
             before = conn.execute("SELECT tenant_id, status FROM connectors WHERE connector_id = ?", (connector_id,)).fetchone()
             cur = conn.execute("UPDATE connectors SET status = ? WHERE connector_id = ?", (status, connector_id))

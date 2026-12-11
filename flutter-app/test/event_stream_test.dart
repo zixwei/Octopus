@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:octopus/core/auth_store.dart';
 import 'package:octopus/core/event_stream.dart';
@@ -13,6 +14,19 @@ class _FakeAuthStore extends AuthStore {
 
   @override
   Future<String> readHubUrl() async => 'http://127.0.0.1:8000';
+}
+
+// 按指定 Hub 地址返回凭据, 供黑洞服务端测试用。
+class _UrlAuthStore extends AuthStore {
+  _UrlAuthStore(this.url);
+
+  final String url;
+
+  @override
+  Future<String?> readTenantKey() async => 'tenant-key-for-test';
+
+  @override
+  Future<String> readHubUrl() async => url;
 }
 
 void main() {
@@ -289,6 +303,50 @@ void main() {
       expect(stream.currentStatus, EventStreamStatus.connected);
       await stream.dispose();
       expect(calls, 1);
+    });
+  });
+
+  // PR #66 复审 (3): Future.timeout 不取消原异步操作, 迟到响应无显式处理。
+  // 修前: 超时后循环重试, 但悬空的建流尝试 (卡住的 getUrl / 等响应头)
+  // 一直留着, 每个重试周期多一个悬空连接。修后: 每次建流用独占 client,
+  // 超时即关掉, 悬空连接真正结束。
+  group('EventStream PR #66 复审', () {
+    test('建流超时后悬空的连接尝试被真正关掉', () async {
+      // 黑洞服务端: 接受连接但永远不发响应头。
+      final ServerSocket server =
+          await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      final List<Socket> accepted = <Socket>[];
+      final List<Completer<void>> closed = <Completer<void>>[];
+      server.listen((Socket socket) {
+        accepted.add(socket);
+        final Completer<void> done = Completer<void>();
+        closed.add(done);
+        // 必须挂 listener, 否则 Dart 不派发 socket 的关闭事件。
+        socket.listen((List<int> _) {}, onDone: () {
+          if (!done.isCompleted) done.complete();
+        });
+      });
+
+      final EventStream stream = EventStream(
+        authStore: _UrlAuthStore('http://127.0.0.1:${server.port}'),
+        reconnectBase: const Duration(milliseconds: 10),
+        reconnectMax: const Duration(milliseconds: 20),
+        idleTimeout: const Duration(milliseconds: 100),
+      );
+      stream.connect();
+      await Future<void>.delayed(const Duration(milliseconds: 600));
+      // 在 dispose() 之前断言: dispose 本来就会关 client, 放之后查
+      // 会把 bug 掩盖掉。修前首个 socket 在此仍开着。
+      expect(accepted.length, greaterThanOrEqualTo(2));
+      final bool firstClosed = await closed.first.future
+          .then((_) => true)
+          .timeout(const Duration(seconds: 1), onTimeout: () => false);
+      expect(firstClosed, isTrue, reason: '首个悬空连接在超时后仍开着');
+      await stream.dispose();
+      for (final Socket socket in accepted) {
+        socket.destroy();
+      }
+      await server.close();
     });
   });
 }
