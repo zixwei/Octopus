@@ -569,6 +569,8 @@ class _NewTaskDialogState extends State<_NewTaskDialog> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 DropdownButtonFormField<String>(
+                  // suspended 标签带拦截原因较长, 不展开会溢出。
+                  isExpanded: true,
                   initialValue: _selectedAgentId,
                   decoration: const InputDecoration(labelText: '指派给'),
                   items: <DropdownMenuItem<String>>[
