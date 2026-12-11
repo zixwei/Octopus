@@ -66,3 +66,66 @@ def decide_approval(tenant_id, approval_id, granted, decided_by, reason=""):
 
 def consume_approval(approval_id):
     return db.consume_approval(approval_id)
+
+
+# --- P0 action cards (octopus.fleet) ride on this approval flow ---
+#
+# An action card is an approval with operation fleet.action_card, target =
+# the card id, requested_by = the proposing agent. It is written in the
+# same transaction as the board write that created the card and linked in
+# fleet_action_approvals, so a hand-made approval with that operation can
+# never confirm a card. It is decided through the normal
+# POST /approvals/{id}/approve|deny routes, by the tenant's own key only
+# (the user; never an agent, never the operator), and consumed exactly
+# once by POST /fleet/action-cards/{card_id}/execute.
+
+ACTION_CARD_OPERATION = "fleet.action_card"
+RESERVED_OPERATIONS = frozenset({ACTION_CARD_OPERATION})
+
+
+def is_action_card(row) -> bool:
+    return bool(row) and row.get("operation") == ACTION_CARD_OPERATION
+
+
+def action_card_reason(card) -> str:
+    """Plain-language request line shown on the approvals page."""
+    parts = [f"[{card.kind.value}] {card.action}"]
+    if card.impact:
+        parts.append(f"impact: {card.impact}")
+    if card.if_not_done:
+        parts.append(f"if not done: {card.if_not_done}")
+    if card.rollback:
+        parts.append(f"rollback: {card.rollback}")
+    parts.append(f"attempt: {card.attempt_id}")
+    return " | ".join(parts)
+
+
+def request_action_card_approval_in_txn(conn, tenant_id, card):
+    """Create the card's approval and its link on an open connection
+    (no commit; the caller's board write owns the transaction)."""
+    approval_id = uuid.uuid4().hex
+    created_at = now_iso()
+    db.insert_approval_in_txn(
+        conn, approval_id, tenant_id, ACTION_CARD_OPERATION, card.id,
+        card.proposed_by, action_card_reason(card), "pending", created_at,
+    )
+    db.insert_fleet_action_approval(conn, approval_id, tenant_id, card.id, created_at)
+    return approval_id
+
+
+def approval_for_card(tenant_id, card_id):
+    link = db.get_fleet_action_approval_by_card(tenant_id, card_id)
+    if link is None:
+        return None
+    return db.get_approval(link["approval_id"], tenant_id=tenant_id)
+
+
+def card_for_approval(row):
+    """The card id a decided approval confirms, or None when the approval
+    is not a linked action card of its own tenant."""
+    if not is_action_card(row):
+        return None
+    link = db.get_fleet_action_approval(row["approval_id"])
+    if link is None or link["tenant_id"] != row["tenant_id"]:
+        return None
+    return link["card_id"]
