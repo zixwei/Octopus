@@ -191,6 +191,8 @@ def test_send_bound_to_authenticated_agent():
         headers=HEADERS_AGENT_A,
     )
     assert r.status_code == 403
+    # #axb1ea: assignee B loops A in so A is a participant.
+    _send(client, task_id, "agent-b", "agent-a", headers=HEADERS_AGENT_B)
     # Agent A's credential sending as A: 200.
     r = client.post(
         f"/tasks/{task_id}/messages",
@@ -208,6 +210,8 @@ def test_full_round_trip_with_agent_credentials():
 
     client = TestClient(app)
     task_id = _setup_task(client)
+    # #axb1ea: assignee B loops A in first.
+    _send(client, task_id, "agent-b", "agent-a", headers=HEADERS_AGENT_B)
     m1 = _send(client, task_id, "agent-a", "agent-b", headers=HEADERS_AGENT_A)
     r = client.post(_receipt_url(task_id, m1["message_id"]), json={}, headers=HEADERS_AGENT_B)
     assert r.status_code == 200 and r.json()["stored"] is True
@@ -215,6 +219,7 @@ def test_full_round_trip_with_agent_credentials():
     r = client.post(_receipt_url(task_id, m2["message_id"]), json={}, headers=HEADERS_AGENT_A)
     assert r.status_code == 200 and r.json()["stored"] is True
     msgs = client.get(f"/tasks/{task_id}/messages", headers=HEADERS_A).json()
-    assert len(msgs) == 2
-    assert msgs[0]["receipt"]["recipient_agent_id"] == "agent-b"
-    assert msgs[1]["receipt"]["recipient_agent_id"] == "agent-a"
+    # Loop-in message plus the two round-trip messages.
+    assert len(msgs) == 3
+    assert msgs[1]["receipt"]["recipient_agent_id"] == "agent-b"
+    assert msgs[2]["receipt"]["recipient_agent_id"] == "agent-a"

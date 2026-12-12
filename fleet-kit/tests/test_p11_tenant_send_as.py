@@ -204,6 +204,9 @@ class TestSendMessageEndpoint:
     def test_agent_self_send_unchanged(self, monkeypatch, client):
         monkeypatch.delenv("AI_FLEET_TENANT_SEND_AS", raising=False)
         task_id = _setup_task(client)
+        # #axb1ea: assignee agent-2 loops agent-1 in first.
+        assert _send(client, task_id, "agent-2", "agent-1",
+                     HEADERS_AGENT_2).status_code == 200
         r = _send(client, task_id, "agent-1", "agent-2", HEADERS_AGENT_1)
         assert r.status_code == 200, r.text
 
