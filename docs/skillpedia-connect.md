@@ -1,7 +1,15 @@
-# Skillpedia 接入 Octopus (第一片, #wh7dgs)
+# Skillpedia 接入 Octopus (第一片 #wh7dgs + 内嵌页 0.1.19)
 
 Hub 侧 Python 核心: 一处配置 -> 索引解析 -> 搜/取全文缓存 -> agent 统一接口。
-UI 后置, 本片不改 Flutter。
+
+## 内嵌页 (0.1.19, 主人 2026-12-12 定: 内嵌, 不是丝滑接入)
+
+Octopus 程序内左侧导航「技能库」就是 Skillpedia: 按关键词 / 分类搜技能,
+结果列表点开直接在程序里看全文, 不跳网站、不打开浏览器。数据只走下面
+已有的 Hub 端点 (`GET /skills/status|search|{slug}`, `X-API-Key` 由
+客户端自动带), agent 侧接口 (MCP `search_skills` / `get_skill`) 不动。
+加载中、没找到、连不上、旧清单 (stale) 四种状态都在页内用大白话说明,
+失败可点重试。
 
 ## 配置 (一处)
 

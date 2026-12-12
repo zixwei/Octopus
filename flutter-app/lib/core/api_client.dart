@@ -504,6 +504,38 @@ class ApiClient {
     );
   }
 
+  /// Skillpedia 内嵌页: 只走 Hub 已有 /skills/* 端点 (X-API-Key 由
+  /// _onRequest 自动带, agent key / 租户 key 均可), 不直连 Skillpedia
+  /// 网站, agent 侧接口 (MCP search_skills / get_skill) 不动。
+  Future<SkillIndexStatus> getSkillpediaStatus() async {
+    final Map<String, dynamic> data = await get('/skills/status');
+    return SkillIndexStatus.fromJson(data);
+  }
+
+  /// GET /skills/search?q=&category=&limit= (limit 1-100)。
+  Future<SkillSearchResult> searchSkills({
+    String query = '',
+    String? category,
+    int limit = 30,
+  }) async {
+    final String cat = (category ?? '').trim();
+    final Map<String, dynamic> data = await get(
+      '/skills/search',
+      queryParameters: <String, dynamic>{
+        'q': query.trim(),
+        if (cat.isNotEmpty) 'category': cat,
+        'limit': limit.clamp(1, 100),
+      },
+    );
+    return SkillSearchResult.fromJson(data);
+  }
+
+  /// GET /skills/{slug}: 取技能全文 (Hub 侧缓存 + 完整性校验)。
+  Future<SkillDetail> getSkill(String slug) async {
+    final Map<String, dynamic> data = await get('/skills/${_enc(slug)}');
+    return SkillDetail.fromJson(data);
+  }
+
   Future<Response<dynamic>> _request(
     Future<Response<dynamic>> Function() action,
   ) async {

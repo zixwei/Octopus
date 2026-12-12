@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'api_client.dart';
+import 'errors.dart';
 
 DateTime? _parseDateTime(dynamic value) {
   if (value is String && value.isNotEmpty) {
@@ -1238,4 +1239,161 @@ String fleetLeaseText(DateTime? expires, {DateTime? now}) {
   final int minutes = left.inMinutes;
   if (minutes < 60) return '租约剩 $minutes 分钟';
   return '租约剩 ${minutes ~/ 60} 小时 ${minutes % 60} 分';
+}
+
+/// Skillpedia 内嵌页 (主人 2026-12-12: 内嵌在 Octopus 里, 不跳网站)。
+/// 数据只走 Hub 已有端点 (GET /skills/status|search|{slug}, X-API-Key
+/// 由 ApiClient 自动带), agent 侧接口不动。字段形状以
+/// fleet-kit/app/skillpedia.py 的 _entry_view / _status / search /
+/// get_skill 为准, 缺字段一律按空处理, 不编造。
+class SkillEntry {
+  const SkillEntry({
+    required this.slug,
+    this.name = '',
+    this.description = '',
+    this.category = '',
+    this.tags = const <String>[],
+    this.risk = '',
+    this.score,
+  });
+
+  final String slug;
+  final String name;
+  final String description;
+  final String category;
+  final List<String> tags;
+  final String risk;
+  final int? score;
+
+  String get displayName => name.isEmpty ? slug : name;
+
+  factory SkillEntry.fromJson(Map<String, dynamic> json) {
+    return SkillEntry(
+      slug: readString(json, 'slug') ?? '',
+      name: readString(json, 'name') ?? '',
+      description: readString(json, 'description') ?? '',
+      category: readString(json, 'category') ?? '',
+      tags: _parseStringList(json['tags']),
+      risk: readString(json, 'risk') ?? '',
+      score: readInt(json, 'score'),
+    );
+  }
+}
+
+/// GET /skills/status, 以及 search / get_skill 响应里的 index 字段 (同形状)。
+class SkillIndexStatus {
+  const SkillIndexStatus({
+    this.count = 0,
+    this.generatedAt = '',
+    this.stale = false,
+    this.error = '',
+  });
+
+  final int count;
+  final String generatedAt;
+
+  /// true = Hub 拉不到新清单, 现在给的是上次存好的旧清单。
+  final bool stale;
+  final String error;
+
+  factory SkillIndexStatus.fromJson(Map<String, dynamic> json) {
+    return SkillIndexStatus(
+      count: readInt(json, 'count') ?? 0,
+      generatedAt: readString(json, 'generated_at') ?? '',
+      stale: readBool(json, 'stale') ?? false,
+      error: readString(json, 'error') ?? '',
+    );
+  }
+}
+
+/// GET /skills/search 的响应。
+class SkillSearchResult {
+  const SkillSearchResult({
+    this.query = '',
+    this.category,
+    this.total = 0,
+    this.results = const <SkillEntry>[],
+    this.index = const SkillIndexStatus(),
+  });
+
+  final String query;
+  final String? category;
+  final int total;
+  final List<SkillEntry> results;
+  final SkillIndexStatus index;
+
+  factory SkillSearchResult.fromJson(Map<String, dynamic> json) {
+    return SkillSearchResult(
+      query: readString(json, 'query') ?? '',
+      category: readString(json, 'category'),
+      total: readInt(json, 'total') ?? 0,
+      results: asJsonList(json['results'])
+          .map((dynamic e) => SkillEntry.fromJson(asJsonMap(e)))
+          .where((SkillEntry e) => e.slug.isNotEmpty)
+          .toList(),
+      index: SkillIndexStatus.fromJson(asJsonMap(json['index'])),
+    );
+  }
+}
+
+/// GET /skills/{slug} 的响应: 全文在 content, 只当资料看, 不执行。
+class SkillDetail {
+  const SkillDetail({
+    required this.skill,
+    this.content = '',
+    this.stale = false,
+    this.index = const SkillIndexStatus(),
+    this.notice = '',
+  });
+
+  final SkillEntry skill;
+  final String content;
+
+  /// true = 全文拉不到新的, 现在给的是上次存好的旧版本。
+  final bool stale;
+  final SkillIndexStatus index;
+  final String notice;
+
+  factory SkillDetail.fromJson(Map<String, dynamic> json) {
+    return SkillDetail(
+      skill: SkillEntry.fromJson(asJsonMap(json['skill'])),
+      content: readString(json, 'content') ?? '',
+      stale: readBool(json, 'stale') ?? false,
+      index: SkillIndexStatus.fromJson(asJsonMap(json['index'])),
+      notice: readString(json, 'notice') ?? '',
+    );
+  }
+}
+
+/// 技能库状态的大白话 (页眉一行)。stale 不说术语, 直接讲后果。
+String skillpediaStatusText(SkillIndexStatus status) {
+  final String base = '技能库里共 ${status.count} 个技能';
+  if (status.stale) {
+    return '$base。现在看的是上次存好的旧清单, 新的暂时拉不到, '
+        '内容可能不是最新, 能正常搜和看。';
+  }
+  return '$base, 清单是最新的。';
+}
+
+/// 技能库失败的大白话: 不把 Hub 的英文报错原样甩给用户。
+String skillpediaErrorText(Object error) {
+  if (error is ApiException) {
+    final int? code = error.statusCode;
+    if (code == 401 || code == 403) {
+      return '没权限看技能库。请先确认 Octopus 已经连上 Hub, 再点重试。';
+    }
+    if (code == 404) {
+      return '这个技能找不到了, 可能已经下架。回到列表重新搜一下。';
+    }
+    if (code != null && code >= 500) {
+      return '技能库暂时连不上, 不是你操作错了。等一会儿点重试。';
+    }
+    if (error.code == 'timeout') {
+      return '等太久没回应。第一次打开技能库要先拉清单, 可能慢一点, 再点重试。';
+    }
+    if (error.code == 'network_error') {
+      return '连不上 Hub, 技能库打不开。确认 Hub 在运行后点重试。';
+    }
+  }
+  return '技能库打开失败。点重试再试一次, 还不行就重启 Octopus。';
 }
