@@ -1,7 +1,7 @@
 {
-  "version": "0.1.8",
-  "notes": "0.1.8: Google 头像本地缓存兜底, 升级后验头像 (仍是字母先重登一次)。已装旧版可程序内升级。",
-  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.8/agent-fleet-setup-0.1.8.exe",
+  "version": "0.1.10",
+  "notes": "0.1.10: 窗口按钮 + Skillpedia 接入 Hub 核心。已装旧版可程序内升级, 升级后验窗口按钮与 Google 头像。",
+  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.10/agent-fleet-setup-0.1.10.exe",
   "windows_size_mb": 40.1,
-  "windows_sha256": "1e112de507e182a2fdb5974df4fdec77e080515ed1074d4549eaf4ed509f8fa2"
+  "windows_sha256": "8c4caf144a9b2ad1eec0121c4de7d7cfb20eca7ffb3ce42b422001c35754d51f"
 }
