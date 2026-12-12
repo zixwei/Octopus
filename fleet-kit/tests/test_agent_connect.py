@@ -180,3 +180,36 @@ def test_inbox_self_dm_not_duplicated(monkeypatch, capsys):
     out = json.loads(capsys.readouterr().out)
     assert [t["task_id"] for t in out["open_tasks"]] == [task_id]
     assert out["sent_tasks"] == []
+
+
+def test_request_carries_serveo_skip_warning_header(monkeypatch):
+    """#95 follow-up R4: serveo anonymous tunnels show a browser warning
+    page; API requests must carry serveo-skip-browser-warning or redeem /
+    heartbeat via a serveo address can be answered by the warning page."""
+    mod = _load()
+    captured = {}
+
+    class FakeResp:
+        status = 200
+
+        def read(self):
+            return b"{}"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    class FakeOpener:
+        def open(self, req, timeout=None):
+            captured["headers"] = dict(req.header_items())
+            return FakeResp()
+
+    monkeypatch.setattr(
+        mod.urllib.request, "build_opener", lambda *a, **k: FakeOpener())
+    status, _ = mod.request("POST", "/agents/redeem", {"code": "x"},
+                            hub="https://x.serveousercontent.com")
+    assert status == 200
+    # urllib capitalizes header names.
+    assert captured["headers"].get("Serveo-skip-browser-warning") == "true"

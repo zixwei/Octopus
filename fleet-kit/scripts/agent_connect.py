@@ -109,7 +109,12 @@ def save_state(path, state):
 def request(method: str, path: str, body: dict | None = None,
             hub: str | None = None, key: str | None = None):
     data = None if body is None else json.dumps(body).encode("utf-8")
-    headers = {"Content-Type": "application/json"}
+    # serveo 匿名隧道对浏览器显示警告页, API 请求带此头绕过 (官方口径,
+    # #95 跟进 R4); 对 cloudflare/pinggy/直连无害, 统一带。
+    headers = {
+        "Content-Type": "application/json",
+        "serveo-skip-browser-warning": "true",
+    }
     api_key = AGENT_KEY if key is None else key
     if api_key:
         headers["X-API-Key"] = api_key

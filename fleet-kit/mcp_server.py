@@ -58,7 +58,14 @@ def _headers() -> dict[str, str]:
             "FLEET_AGENT_API_KEY is still the mcp-host.example.json placeholder; "
             "generate keys with: python3 scripts/gen_keys.py demo --mcp-host mcp-host.json"
         )
-    return {"X-API-Key": AGENT_KEY, "Content-Type": "application/json"}
+    # serveo-skip-browser-warning: bypass serveo's anonymous-tunnel
+    # browser warning page when the Hub is reached via serveo (#95 R4);
+    # harmless on other tunnels / loopback.
+    return {
+        "X-API-Key": AGENT_KEY,
+        "Content-Type": "application/json",
+        "serveo-skip-browser-warning": "true",
+    }
 
 
 def _client() -> httpx.Client:
