@@ -63,12 +63,14 @@ class AppTopBar extends StatelessWidget {
                 ),
                 child: Row(
                   children: <Widget>[
+                    // 新 LOGO 落统一顶栏: 26px 在顶栏内居中,
+                    // 顶栏高 = WindowControls.height, 与窗口按钮同线。
                     ClipRRect(
-                      borderRadius: BorderRadius.circular(5),
+                      borderRadius: BorderRadius.circular(7),
                       child: Image.asset(
                         'assets/octopus-mark.png',
-                        width: 18,
-                        height: 18,
+                        width: 26,
+                        height: 26,
                       ),
                     ),
                     const SizedBox(width: AppSpacing.sm),

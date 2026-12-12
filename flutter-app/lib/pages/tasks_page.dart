@@ -325,7 +325,7 @@ class _TasksPageState extends ConsumerState<TasksPage> {
     final List<FleetTask> leased = _fleet.leasedTasks;
     final bool hasFleet = inReview.isNotEmpty || leased.isNotEmpty;
     if (_tasks.isEmpty && !hasFleet) {
-      return const Center(child: Text('暂无任务'));
+      return const EmptyState(icon: Icons.task_alt_outlined, title: '暂无任务', hint: '连接 agent 后, 在这里派任务');
     }
     final List<Widget> fleetRows = <Widget>[
       if (inReview.isNotEmpty) ...<Widget>[

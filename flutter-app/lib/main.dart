@@ -1317,12 +1317,12 @@ class _AuroraBackgroundState extends State<_AuroraBackground>
     duration: const Duration(seconds: 40),
   );
 
+  // 紫罗兰 + 青蓝光晕 (主人选定配色)。
   static const List<Color> _colors = <Color>[
-    Color(0x5522C55E),
-    Color(0x4410B981),
-    Color(0x443B82F6),
-    Color(0x338B5CF6),
-    Color(0x3314B8A6),
+    Color(0x4D5B4DFF),
+    Color(0x3338BDF8),
+    Color(0x3D8B5CFF),
+    Color(0x1F38BDF8),
   ];
 
   @override
@@ -1374,7 +1374,7 @@ class _AuroraPainter extends CustomPainter {
     // 细磨砂颗粒: 固定种子, 不随帧变化。
     final Random rnd = Random(7);
     final Paint grain = Paint()..color = const Color(0x08FFFFFF);
-    for (int i = 0; i < 1200; i++) {
+    for (int i = 0; i < 500; i++) {
       canvas.drawRect(
         Rect.fromLTWH(rnd.nextDouble() * size.width, rnd.nextDouble() * size.height, 1, 1),
         grain,
@@ -2194,7 +2194,7 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
                       const ListTile(
                         contentPadding: EdgeInsets.zero,
                         title: Text('强调色'),
-                        trailing: Text('翡翠绿 #22C55E', style: TextStyle(color: AppColors.accent)),
+                        trailing: Text('紫罗兰 #8B5CFF', style: TextStyle(color: AppColors.accent)),
                       ),
                       _switch('减少动态', 'reduceMotion'),
                       _switch('紧凑列表', 'compactList'),
