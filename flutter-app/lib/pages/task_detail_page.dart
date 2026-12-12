@@ -12,6 +12,7 @@ import '../core/errors.dart';
 import '../core/event_stream.dart';
 import '../core/models.dart';
 import '../theme/app_theme.dart';
+import '../widgets/window_controls.dart';
 import 'agents_page.dart' show kSeedAgentIds;
 
 class TaskDetailPage extends ConsumerStatefulWidget {
@@ -454,6 +455,8 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
               ),
             ),
           ),
+          // 全局窗口控制覆盖层在右上角, 状态文字后留位避免被三按钮压住。
+          const SizedBox(width: WindowControls.totalWidth),
         ],
       ),
       body: _loadingTask
