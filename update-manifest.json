@@ -1,7 +1,7 @@
 {
-  "version": "0.1.7",
-  "notes": "0.1.7: Agents 页空状态修复, 预置种子不再冒充成员; 新增隧道远程连接 + 一键连接码, agent 可凭码连本地 Hub。安装器含 cloudflared, 体积变大属预期。真隧道待主人家宽真机确认。已装旧版可程序内升级。",
-  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.7/agent-fleet-setup-0.1.7.exe",
-  "windows_size_mb": 42.1,
-  "windows_sha256": "ae855d6a75186eb4425da27e9dbf74f43dc6d4bf7f472d54c5b12c0f526f8830"
+  "version": "0.1.8",
+  "notes": "0.1.8: Google 头像本地缓存兜底, 升级后验头像 (仍是字母先重登一次)。已装旧版可程序内升级。",
+  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.8/agent-fleet-setup-0.1.8.exe",
+  "windows_size_mb": 40.1,
+  "windows_sha256": "1e112de507e182a2fdb5974df4fdec77e080515ed1074d4549eaf4ed509f8fa2"
 }
