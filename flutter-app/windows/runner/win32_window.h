@@ -52,6 +52,11 @@ class Win32Window {
   // If true, closing this window will quit the application.
   void SetQuitOnClose(bool quit_on_close);
 
+  // Paint the native frame (resize border/caption) dark or light to match
+  // the app theme, not the Windows system theme: the app defaults to a
+  // dark UI, and following a light system theme left white side borders.
+  void SetDarkFrame(bool dark);
+
   // Return a RECT representing the bounds of the current client area.
   RECT GetClientArea();
 
@@ -87,10 +92,14 @@ class Win32Window {
   // Retrieves a class instance pointer for |window|
   static Win32Window* GetThisFromHandle(HWND const window) noexcept;
 
-  // Update the window frame's theme to match the system theme.
-  static void UpdateTheme(HWND const window);
+  // Apply dark_frame_ to the DWM border/caption colors.
+  void ApplyFrameTheme();
 
   bool quit_on_close_ = false;
+
+  // App theme is dark by default; Dart updates this via method channel
+  // when the user picks a light/system theme in settings.
+  bool dark_frame_ = true;
 
   // window handle for top level window.
   HWND window_handle_ = nullptr;

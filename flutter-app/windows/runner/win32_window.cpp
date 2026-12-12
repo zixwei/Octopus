@@ -28,16 +28,10 @@ namespace {
 // the native window background and border blend into the dark UI instead
 // of showing white edges (including the 1px seam under DPI scaling).
 constexpr COLORREF kDarkBackground = RGB(0x08, 0x09, 0x0A);
+// Matches AppColors.lightBackground (0xFFFAFAFA) for the light app theme.
+constexpr COLORREF kLightBackground = RGB(0xFA, 0xFA, 0xFA);
 
 constexpr const wchar_t kWindowClassName[] = L"FLUTTER_RUNNER_WIN32_WINDOW";
-
-/// Registry key for app theme preference.
-///
-/// A value of 0 indicates apps should use dark mode. A non-zero or missing
-/// value indicates apps should use light mode.
-constexpr const wchar_t kGetPreferredBrightnessRegKey[] =
-  L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
-constexpr const wchar_t kGetPreferredBrightnessRegValue[] = L"AppsUseLightTheme";
 
 // The number of Win32Window objects that currently exist.
 static int g_active_window_count = 0;
@@ -157,7 +151,7 @@ bool Win32Window::Create(const std::wstring& title,
     return false;
   }
 
-  UpdateTheme(window);
+  ApplyFrameTheme();
 
   return OnCreate();
 }
@@ -225,7 +219,8 @@ Win32Window::MessageHandler(HWND hwnd,
       // white edge shows before/around the Flutter surface.
       RECT rect;
       GetClientRect(hwnd, &rect);
-      HBRUSH brush = CreateSolidBrush(kDarkBackground);
+      HBRUSH brush =
+          CreateSolidBrush(dark_frame_ ? kDarkBackground : kLightBackground);
       FillRect(reinterpret_cast<HDC>(wparam), &rect, brush);
       DeleteObject(brush);
       return 1;
@@ -238,7 +233,10 @@ Win32Window::MessageHandler(HWND hwnd,
       return 0;
 
     case WM_DWMCOLORIZATIONCOLORCHANGED:
-      UpdateTheme(hwnd);
+    case WM_SETTINGCHANGE:
+      // System theme/accent changes must not repaint the frame white
+      // around the dark UI: reapply the app-theme frame colors.
+      ApplyFrameTheme();
       return 0;
   }
 
@@ -296,25 +294,31 @@ void Win32Window::OnDestroy() {
   // No-op; provided for subclasses.
 }
 
-void Win32Window::UpdateTheme(HWND const window) {
-  DWORD light_mode;
-  DWORD light_mode_size = sizeof(light_mode);
-  LSTATUS result = RegGetValue(HKEY_CURRENT_USER, kGetPreferredBrightnessRegKey,
-                               kGetPreferredBrightnessRegValue,
-                               RRF_RT_REG_DWORD, nullptr, &light_mode,
-                               &light_mode_size);
-
-  if (result == ERROR_SUCCESS) {
-    BOOL enable_dark_mode = light_mode == 0;
-    DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE,
-                          &enable_dark_mode, sizeof(enable_dark_mode));
-    // Dark UI: border/caption match the app background, no white frame.
-    // Light mode: restore the system default colors.
-    const COLORREF border_color =
-        enable_dark_mode ? kDarkBackground : 0xFFFFFFFF;
-    DwmSetWindowAttribute(window, DWMWA_BORDER_COLOR, &border_color,
-                          sizeof(border_color));
-    DwmSetWindowAttribute(window, DWMWA_CAPTION_COLOR, &border_color,
-                          sizeof(border_color));
+void Win32Window::SetDarkFrame(bool dark) {
+  dark_frame_ = dark;
+  ApplyFrameTheme();
+  if (window_handle_) {
+    // Repaint the non-client frame and any exposed client edge.
+    RedrawWindow(window_handle_, nullptr, nullptr,
+                 RDW_FRAME | RDW_INVALIDATE | RDW_UPDATENOW);
   }
+}
+
+void Win32Window::ApplyFrameTheme() {
+  if (!window_handle_) {
+    return;
+  }
+  // The frame follows the app theme (dark by default), never the Windows
+  // system theme: with a light system theme the old code set a white
+  // border, which showed as white strips on both sides of the dark UI
+  // (the 8px resize frame window_manager leaves as non-client area).
+  BOOL enable_dark_mode = dark_frame_ ? TRUE : FALSE;
+  DwmSetWindowAttribute(window_handle_, DWMWA_USE_IMMERSIVE_DARK_MODE,
+                        &enable_dark_mode, sizeof(enable_dark_mode));
+  const COLORREF border_color =
+      dark_frame_ ? kDarkBackground : kLightBackground;
+  DwmSetWindowAttribute(window_handle_, DWMWA_BORDER_COLOR, &border_color,
+                        sizeof(border_color));
+  DwmSetWindowAttribute(window_handle_, DWMWA_CAPTION_COLOR, &border_color,
+                        sizeof(border_color));
 }

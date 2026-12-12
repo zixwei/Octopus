@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:screen_retriever/screen_retriever.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'core/api_client.dart';
@@ -23,6 +24,7 @@ import 'core/login_controller.dart';
 import 'core/models.dart';
 import 'core/subscription_status.dart';
 import 'core/tunnel.dart';
+import 'core/window_bounds.dart';
 import 'pages/agents_page.dart';
 import 'pages/approvals_page.dart';
 import 'pages/budget_page.dart';
@@ -86,6 +88,7 @@ class PrefsStore {
   static const String _keyPendingInstaller = 'pending_installer';
   static const String _keyPendingInstallerVersion = 'pending_installer_version';
   static const String _keyLastLaunchedUpdate = 'last_launched_update_version';
+  static const String _keyWindowBounds = 'window_bounds';
 
   static Future<Map<String, dynamic>> read() async {
     final Map<String, dynamic> out = Map<String, dynamic>.of(kDefaultPrefs);
@@ -139,6 +142,111 @@ class PrefsStore {
 
   static Future<bool> wasUpdateLaunched(String version) async =>
       await _storage.read(key: _keyLastLaunchedUpdate) == version;
+
+  static Future<WindowBounds?> readWindowBounds() async {
+    try {
+      return WindowBounds.decode(await _storage.read(key: _keyWindowBounds));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<void> writeWindowBounds(WindowBounds bounds) =>
+      _storage.write(key: _keyWindowBounds, value: bounds.encode());
+}
+
+/// 原生窗口边框跟随应用主题, 不跟 Windows 系统主题: 系统浅色 + 应用深色
+/// 时旧逻辑把 8px 缩放边框涂白, 左右两条白边。通道在 runner 里实现,
+/// 测试/非 Windows 环境没有实现时静默跳过。
+const MethodChannel _windowFrameChannel =
+    MethodChannel('octopus/window_frame');
+bool? _lastFrameDark;
+
+void syncWindowFrameTheme(bool dark) {
+  if (_lastFrameDark == dark) return;
+  _lastFrameDark = dark;
+  () async {
+    try {
+      await _windowFrameChannel.invokeMethod<void>('setDark', dark);
+      await windowManager.setBackgroundColor(
+          dark ? AppColors.darkBackground : AppColors.lightBackground);
+    } catch (_) {
+      // 无原生实现 (测试) 不影响界面; 清掉标记, 下次 build 再试,
+      // 免得通道瞬时失败后边框颜色永远停在旧值。
+      if (_lastFrameDark == dark) _lastFrameDark = null;
+    }
+  }();
+}
+
+/// 读上次窗口位置并按当前显示器可见区校验: 第二屏拔掉后坐标落在不存在的
+/// 屏上时钳回主屏内, 不让窗口恢复到屏幕外。拿不到显示器信息时回退 null
+/// (默认 16:9 居中), 同样不冒开到屏外的险。
+Future<WindowBounds?> readValidatedWindowBounds() async {
+  final WindowBounds? saved = await PrefsStore.readWindowBounds();
+  if (saved == null) return null;
+  Rect visibleAreaOf(Display display) => Rect.fromLTWH(
+        display.visiblePosition?.dx ?? 0,
+        display.visiblePosition?.dy ?? 0,
+        display.visibleSize?.width ?? display.size.width,
+        display.visibleSize?.height ?? display.size.height,
+      );
+  try {
+    final List<Rect> areas =
+        (await screenRetriever.getAllDisplays()).map(visibleAreaOf).toList();
+    Rect? primaryArea;
+    try {
+      primaryArea = visibleAreaOf(await screenRetriever.getPrimaryDisplay());
+    } catch (_) {
+      // 主屏拿不到就钳进第一块可见区 (clampToVisibleAreas 内回退)。
+    }
+    return saved.clampToVisibleAreas(areas, primaryArea: primaryArea);
+  } catch (_) {
+    return null;
+  }
+}
+
+/// 记住窗口尺寸/位置/最大化, 下次启动恢复; 最大化时保留还原尺寸。
+class _RememberWindowBounds with WindowListener {
+  _RememberWindowBounds(this._lastNormal);
+
+  Rect? _lastNormal;
+  Timer? _debounce;
+
+  void _schedule() {
+    _debounce?.cancel();
+    _debounce = Timer(const Duration(milliseconds: 500), _save);
+  }
+
+  Future<void> _save() async {
+    try {
+      if (await windowManager.isMinimized() ||
+          await windowManager.isFullScreen()) {
+        return;
+      }
+      final bool maximized = await windowManager.isMaximized();
+      if (!maximized) {
+        _lastNormal = await windowManager.getBounds();
+      }
+      final Rect? rect = _lastNormal;
+      if (rect == null) return;
+      await PrefsStore.writeWindowBounds(
+          WindowBounds(rect: rect, maximized: maximized));
+    } catch (_) {
+      // 存不上不影响使用, 下次回退默认尺寸。
+    }
+  }
+
+  @override
+  void onWindowResized() => _schedule();
+
+  @override
+  void onWindowMoved() => _schedule();
+
+  @override
+  void onWindowMaximize() => _schedule();
+
+  @override
+  void onWindowUnmaximize() => _schedule();
 }
 
 final ValueNotifier<Map<String, dynamic>> appPrefs =
@@ -228,17 +336,26 @@ Future<void> main() async {
   } catch (_) {
     // 通知通道不可用不影响主流程。
   }
-  const WindowOptions windowOptions = WindowOptions(
+  // 默认 16:9 (1280x720); 有上次尺寸/位置就恢复, 最大化状态一并恢复。
+  final WindowBounds? savedBounds = await readValidatedWindowBounds();
+  windowManager.addListener(_RememberWindowBounds(savedBounds?.rect));
+  final WindowOptions windowOptions = WindowOptions(
     // 窗口底色与深色界面底色一致, 消除边缘白线 (含 DPI 缩放 1px 缝)。
     backgroundColor: AppColors.darkBackground,
-    size: Size(1280, 800),
-    minimumSize: Size(1120, 720),
+    size: savedBounds?.rect.size ?? kDefaultWindowSize,
+    minimumSize: kMinimumWindowSize,
     title: 'Octopus',
-    center: true,
+    center: savedBounds == null,
     // 自绘标题栏: 右侧放 SSE 状态胶囊 (§4.1 / §4.9)。
     titleBarStyle: TitleBarStyle.hidden,
   );
   await windowManager.waitUntilReadyToShow(windowOptions, () async {
+    if (savedBounds != null) {
+      await windowManager.setPosition(savedBounds.rect.topLeft);
+      if (savedBounds.maximized) {
+        await windowManager.maximize();
+      }
+    }
     await windowManager.show();
     await windowManager.focus();
   });
@@ -285,23 +402,44 @@ class AgentFleetApp extends StatelessWidget {
               : theme == 'light'
                   ? ThemeMode.light
                   : ThemeMode.dark,
-          builder: (BuildContext context, Widget? child) => GlassScope(
-            glass: prefs['glass'] != false,
-            reduceMotion: prefs['reduceMotion'] == true,
-            compact: prefs['compactList'] == true,
-            // 无边框窗口: 最小化/最大化/关闭以覆盖层固定右上角,
-            // 登录、启动、报错等无标题栏页面也有关窗按钮。
-            child: Stack(
-              children: <Widget>[
-                child ?? const SizedBox.shrink(),
-                const Positioned(
-                  top: 0,
-                  right: 0,
-                  child: WindowControls(),
-                ),
-              ],
-            ),
-          ),
+          builder: (BuildContext context, Widget? child) {
+            // 边框跟应用主题走: 深色界面配深色边框, 不管系统是浅是深。
+            // 必须在 MaterialApp.builder 里同步: 这里的 context 已在
+            // MediaQuery/Theme 之下, Theme.brightness 已按
+            // light/dark/system 解析完 (含系统亮度实时翻转)。在
+            // MaterialApp 之上取 MediaQuery.of 必抛 FlutterError,
+            // theme=system 时首帧即崩且持久化后无法自救 (wuse 复核 B1)。
+            syncWindowFrameTheme(
+                Theme.of(context).brightness == Brightness.dark);
+            return GlassScope(
+              glass: prefs['glass'] != false,
+              reduceMotion: prefs['reduceMotion'] == true,
+              compact: prefs['compactList'] == true,
+              // 无边框窗口: 最小化/最大化/关闭以覆盖层固定右上角,
+              // 登录、启动、报错等无标题栏页面也有关窗按钮。
+              // WindowControls 的 Tooltip 需要 Overlay 祖先; builder 层
+              // 在 Navigator 之外, 须自带一个 Overlay, 否则首帧断言抛错。
+              child: Stack(
+                children: <Widget>[
+                  child ?? const SizedBox.shrink(),
+                  Positioned(
+                    top: 0,
+                    right: 0,
+                    width: WindowControls.totalWidth,
+                    height: WindowControls.height,
+                    child: Overlay(
+                      initialEntries: <OverlayEntry>[
+                        OverlayEntry(
+                          builder: (BuildContext context) =>
+                              const WindowControls(),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
           home: const RootGate(),
         );
       },
