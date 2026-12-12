@@ -10,7 +10,7 @@ import 'package:flutter/services.dart' show AssetBundle, rootBundle;
 /// Google 登录 (Windows 桌面, docs/google-login.md):
 /// 系统浏览器打开 Google 授权页 -> 本机 loopback
 /// (http://127.0.0.1:<随机端口>/callback) 收授权码 -> PKCE (S256) 换 token
-/// -> 只取 id_token 里的 sub / email, 其余 token 用完即丢, 不落盘、不发给 Hub。
+/// -> 只取 id_token 里的 sub / email / picture, 其余 token 用完即丢, 不发给 Hub。
 ///
 /// 不新增依赖: 浏览器用 rundll32 拉起, 回调用 dart:io HttpServer,
 /// 换 token 用一个独立的 Dio (不带 ApiClient 的租户密钥拦截器)。
@@ -121,7 +121,7 @@ String randomUrlToken([Random? random]) {
 const String googleAuthorizationHost = 'accounts.google.com';
 const String googleAuthorizationPath = '/o/oauth2/v2/auth';
 
-/// 只要 openid + email: 拿到稳定的 sub 和用于本地头像的邮箱即可。
+/// openid + email + profile: 稳定的 sub、本地头像首字母邮箱、头像 picture。
 Uri buildGoogleAuthorizationUrl({
   required String clientId,
   required String redirectUri,
@@ -133,7 +133,7 @@ Uri buildGoogleAuthorizationUrl({
     'client_id': clientId,
     'redirect_uri': redirectUri,
     'response_type': 'code',
-    'scope': 'openid email',
+    'scope': 'openid email profile',
     'code_challenge': codeChallenge,
     'code_challenge_method': 'S256',
     'state': state,
@@ -310,13 +310,25 @@ class DioGoogleTokenClient implements GoogleTokenClient {
 // --- id_token ------------------------------------------------------------------
 
 class GoogleAccount {
-  const GoogleAccount({required this.sub, this.email});
+  const GoogleAccount({required this.sub, this.email, this.pictureUrl});
 
   /// Google 账号的稳定 ID (不会随改名 / 改邮箱变化)。只在内存里用来算哈希。
   final String sub;
 
   /// 只用于本地头像首字母与打码显示, 不发给 Hub。
   final String? email;
+
+  /// Google 头像 URL (id_token picture claim)。只存本地 secure storage
+  /// 显示头像, 不发给 Hub; 非 https 或缺失为 null, 回退字母占位。
+  final String? pictureUrl;
+}
+
+/// 头像 URL 只接受 https, 其余一律当没有 (回退字母占位)。
+String? validAvatarUrl(dynamic value) {
+  if (value is! String || value.isEmpty) return null;
+  final Uri? uri = Uri.tryParse(value);
+  if (uri == null || uri.scheme != 'https' || uri.host.isEmpty) return null;
+  return value;
 }
 
 const Set<String> googleIssuers = <String>{
@@ -362,7 +374,11 @@ GoogleAccount parseGoogleIdToken(
   final dynamic sub = claims['sub'];
   if (sub is! String || sub.isEmpty) throw invalid;
   final dynamic email = claims['email'];
-  return GoogleAccount(sub: sub, email: email is String && email.isNotEmpty ? email : null);
+  return GoogleAccount(
+    sub: sub,
+    email: email is String && email.isNotEmpty ? email : null,
+    pictureUrl: validAvatarUrl(claims['picture']),
+  );
 }
 
 // --- 系统浏览器 ----------------------------------------------------------------

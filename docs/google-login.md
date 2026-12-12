@@ -61,7 +61,7 @@ Octopus 首次打开时有一个登录页: **使用 Google 登录**, 或者 **�
 
 1. 登录页点 **使用 Google 登录**。
 2. Octopus 在 `127.0.0.1` 上开一个随机端口, 生成 PKCE `code_verifier` / `code_challenge` (S256)、`state`、`nonce`,
-   用系统默认浏览器打开 Google 授权页 (`scope=openid email`)。
+   用系统默认浏览器打开 Google 授权页 (`scope=openid email profile` (profile 只为头像 picture, 头像 URL 只存本地, 不发 Hub))。
 3. 你在浏览器里选账号、同意; Google 把浏览器重定向到 `http://127.0.0.1:<端口>/callback?code=...&state=...`。
    Octopus 只接受 `state` 匹配的回调, 其他请求一律拒绝并继续等; 5 分钟没回调按超时处理; 登录页可随时 **取消**。
 4. Octopus 用授权码 + `code_verifier` 向 `https://oauth2.googleapis.com/token` 换 token,

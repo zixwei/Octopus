@@ -356,7 +356,9 @@ def health():
 class AgentIn(BaseModel):
     agent_id: str = Field(min_length=1)
     name: str = Field(min_length=1)
-    endpoint: str = Field(min_length=1)
+    # 连接流程: 先在 Hub 挂名, agent 真连上时才有 endpoint, 故可空/可省略。
+    # 此前 min_length=1 让桌面端表单 (endpoint 传空串) 每次连接都 422。
+    endpoint: str = ""
     capabilities: list[str] = []
 
 

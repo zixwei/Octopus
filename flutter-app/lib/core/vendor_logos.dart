@@ -18,7 +18,7 @@ const Map<String, String> VENDOR_LOGOS = <String, String>{
   'cue': 'assets/vendor/logo-cue.png',
 };
 
-/// 注册面板厂商下拉 (§4.5 原文六项); 'other' = 其他, 回退字母圆。
+/// 连接面板厂商下拉 (§4.5 原文六项); 'other' = 其他, 回退字母圆。
 const List<MapEntry<String, String>> kVendorChoices = <MapEntry<String, String>>[
   MapEntry<String, String>('gemini', 'Gemini'),
   MapEntry<String, String>('claude', 'Claude'),
@@ -28,7 +28,7 @@ const List<MapEntry<String, String>> kVendorChoices = <MapEntry<String, String>>
   MapEntry<String, String>('other', '其他'),
 ];
 
-/// 注册面板角色下拉 (§4.5)。
+/// 职责选项 (§4.5); 连接表单不选角色, 连好后用户自行定职责时用。
 const List<String> kRoleChoices = <String>['执行', '复核', '军师', '监督', '总协调'];
 
 String? vendorKey(String? raw) {

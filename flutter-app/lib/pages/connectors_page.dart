@@ -51,6 +51,7 @@ class _ConnectorsPageState extends ConsumerState<ConnectorsPage> {
     unawaited(_eventStream?.dispose());
     super.dispose();
   }
+
   void _startEventStream() {
     final EventStream stream = EventStream(
       authStore: ref.read(authStoreProvider),
@@ -102,7 +103,6 @@ class _ConnectorsPageState extends ConsumerState<ConnectorsPage> {
     _pollTimer = null;
     if (mounted && _fallbackPolling) setState(() => _fallbackPolling = false);
   }
-
 
   Future<void> _fetchConnectors({required bool showLoading}) async {
     if (showLoading) {
@@ -183,7 +183,8 @@ class _ConnectorsPageState extends ConsumerState<ConnectorsPage> {
     });
   }
 
-  Future<void> _runAction(String connectorId, Future<void> Function() action) async {
+  Future<void> _runAction(
+      String connectorId, Future<void> Function() action) async {
     setState(() {
       _busyConnectorIds.add(connectorId);
     });
@@ -235,7 +236,8 @@ class _ConnectorsPageState extends ConsumerState<ConnectorsPage> {
               child: Row(
                 children: <Widget>[
                   Expanded(
-                    child: Text('连接器', style: Theme.of(context).textTheme.titleMedium),
+                    child: Text('连接器',
+                        style: Theme.of(context).textTheme.titleMedium),
                   ),
                   if (_fallbackPolling)
                     Padding(
@@ -314,9 +316,10 @@ class _ConnectorsPageState extends ConsumerState<ConnectorsPage> {
           busy: _busyConnectorIds.contains(connector.connectorId),
           onTap: () {
             setState(() {
-              _expandedConnectorId = _expandedConnectorId == connector.connectorId
-                  ? null
-                  : connector.connectorId;
+              _expandedConnectorId =
+                  _expandedConnectorId == connector.connectorId
+                      ? null
+                      : connector.connectorId;
             });
           },
           onEnable: () => _enable(connector),
@@ -372,14 +375,16 @@ class _ConnectorCard extends StatelessWidget {
                         const SizedBox(height: 4),
                         Text(
                           connector.connectorId,
-                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                                color: colorScheme.onSurfaceVariant,
-                              ),
+                          style:
+                              Theme.of(context).textTheme.bodySmall?.copyWith(
+                                    color: colorScheme.onSurfaceVariant,
+                                  ),
                         ),
                       ],
                     ),
                   ),
-                  Text(connector.apiType, style: Theme.of(context).textTheme.bodySmall),
+                  Text(connector.apiType,
+                      style: Theme.of(context).textTheme.bodySmall),
                   const SizedBox(width: 8),
                   _StatusChip(label: connector.status),
                   const SizedBox(width: 8),
@@ -396,19 +401,19 @@ class _ConnectorCard extends StatelessWidget {
                 children: <Widget>[
                   Divider(color: colorScheme.outlineVariant),
                   const SizedBox(height: 12),
-                  _DetailRow(label: 'Protocol', value: connector.protocolVersion),
+                  _DetailRow(label: '协议版本', value: connector.protocolVersion),
                   const SizedBox(height: 8),
-                  _DetailRow(label: 'SDK Version', value: connector.sdkVersion),
+                  _DetailRow(label: 'SDK 版本', value: connector.sdkVersion),
                   const SizedBox(height: 8),
-                  _DetailRow(label: 'Connector Version', value: connector.connectorVersion),
+                  _DetailRow(label: '连接器版本', value: connector.connectorVersion),
                   const SizedBox(height: 8),
-                  _DetailRow(label: 'Auth Method', value: connector.authMethod),
+                  _DetailRow(label: '认证方式', value: connector.authMethod),
                   const SizedBox(height: 8),
-                  _DetailRow(label: 'Endpoint', value: connector.endpoint),
+                  _DetailRow(label: '地址', value: connector.endpoint),
                   const SizedBox(height: 8),
-                  _DetailRow(label: 'Test Evidence', value: connector.testEvidence),
+                  _DetailRow(label: '测试说明', value: connector.testEvidence),
                   const SizedBox(height: 8),
-                  _DetailRow(label: 'Known Limits', value: connector.knownLimits),
+                  _DetailRow(label: '已知限制', value: connector.knownLimits),
                   const SizedBox(height: 16),
                   Row(
                     children: <Widget>[
@@ -418,7 +423,8 @@ class _ConnectorCard extends StatelessWidget {
                             ? const SizedBox(
                                 width: 16,
                                 height: 16,
-                                child: CircularProgressIndicator(strokeWidth: 2),
+                                child:
+                                    CircularProgressIndicator(strokeWidth: 2),
                               )
                             : const Text('启用'),
                       ),
@@ -498,9 +504,11 @@ class _CreateConnectorDialogState extends State<_CreateConnectorDialog> {
   final TextEditingController _connectorIdController = TextEditingController();
   final TextEditingController _vendorController = TextEditingController();
   final TextEditingController _apiTypeController = TextEditingController();
-  final TextEditingController _protocolVersionController = TextEditingController();
+  final TextEditingController _protocolVersionController =
+      TextEditingController();
   final TextEditingController _sdkVersionController = TextEditingController();
-  final TextEditingController _connectorVersionController = TextEditingController();
+  final TextEditingController _connectorVersionController =
+      TextEditingController();
   final TextEditingController _authMethodController = TextEditingController();
   final TextEditingController _endpointController = TextEditingController();
   final TextEditingController _testEvidenceController = TextEditingController();
@@ -539,10 +547,14 @@ class _CreateConnectorDialogState extends State<_CreateConnectorDialog> {
     putIfNotEmpty('connector_id', _connectorIdController.text);
     putIfNotEmpty('vendor', _vendorController.text);
     putIfNotEmpty('api_type', _apiTypeController.text);
-    putIfNotEmpty('protocol_version', _protocolVersionController.text);
-    putIfNotEmpty('sdk_version', _sdkVersionController.text);
-    putIfNotEmpty('connector_version', _connectorVersionController.text);
-    putIfNotEmpty('auth_method', _authMethodController.text);
+    // 高级字段默认折叠, 留空时给默认值 (Hub 要求非空), 用户不用填。
+    String orDefault(TextEditingController c, String fallback) =>
+        c.text.trim().isEmpty ? fallback : c.text.trim();
+    payload['protocol_version'] = orDefault(_protocolVersionController, '1.0');
+    payload['sdk_version'] = orDefault(_sdkVersionController, '1.0');
+    payload['connector_version'] =
+        orDefault(_connectorVersionController, '0.1.0');
+    payload['auth_method'] = orDefault(_authMethodController, 'api-key');
     putIfNotEmpty('endpoint', _endpointController.text);
     putIfNotEmpty('test_evidence', _testEvidenceController.text);
     putIfNotEmpty('known_limits', _knownLimitsController.text);
@@ -563,58 +575,90 @@ class _CreateConnectorDialogState extends State<_CreateConnectorDialog> {
               children: <Widget>[
                 TextFormField(
                   controller: _connectorIdController,
-                  decoration: const InputDecoration(labelText: 'Connector ID *'),
+                  decoration: const InputDecoration(
+                    labelText: '名称 *',
+                    hintText: '给连接器起个名字, 如 my-connector',
+                  ),
                   validator: _requiredValidator,
                 ),
                 const SizedBox(height: 12),
                 TextFormField(
                   controller: _vendorController,
-                  decoration: const InputDecoration(labelText: 'Vendor *'),
+                  decoration: const InputDecoration(
+                    labelText: '厂商 *',
+                    hintText: '如 Muse / OpenAI',
+                  ),
                   validator: _requiredValidator,
                 ),
                 const SizedBox(height: 12),
                 TextFormField(
                   controller: _apiTypeController,
-                  decoration: const InputDecoration(labelText: 'API Type *'),
+                  decoration: const InputDecoration(
+                    labelText: '类型 *',
+                    hintText: '如 REST / MCP',
+                  ),
                   validator: _requiredValidator,
                 ),
                 const SizedBox(height: 12),
                 TextFormField(
                   controller: _endpointController,
-                  decoration: const InputDecoration(labelText: 'Endpoint *'),
+                  decoration: const InputDecoration(
+                    labelText: '地址 *',
+                    hintText: 'https://...',
+                  ),
                   validator: _requiredValidator,
                 ),
                 const SizedBox(height: 12),
-                TextFormField(
-                  controller: _protocolVersionController,
-                  decoration: const InputDecoration(labelText: 'Protocol Version'),
-                ),
-                const SizedBox(height: 12),
-                TextFormField(
-                  controller: _sdkVersionController,
-                  decoration: const InputDecoration(labelText: 'SDK Version'),
-                ),
-                const SizedBox(height: 12),
-                TextFormField(
-                  controller: _connectorVersionController,
-                  decoration: const InputDecoration(labelText: 'Connector Version'),
-                ),
-                const SizedBox(height: 12),
-                TextFormField(
-                  controller: _authMethodController,
-                  decoration: const InputDecoration(labelText: 'Auth Method'),
-                ),
-                const SizedBox(height: 12),
-                TextFormField(
-                  controller: _testEvidenceController,
-                  decoration: const InputDecoration(labelText: 'Test Evidence'),
-                  maxLines: 2,
-                ),
-                const SizedBox(height: 12),
-                TextFormField(
-                  controller: _knownLimitsController,
-                  decoration: const InputDecoration(labelText: 'Known Limits'),
-                  maxLines: 2,
+                ExpansionTile(
+                  title: const Text('高级选项'),
+                  tilePadding: EdgeInsets.zero,
+                  childrenPadding: EdgeInsets.zero,
+                  children: <Widget>[
+                    TextFormField(
+                      controller: _protocolVersionController,
+                      decoration: const InputDecoration(
+                        labelText: '协议版本',
+                        hintText: '不填默认 1.0',
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      controller: _sdkVersionController,
+                      decoration: const InputDecoration(
+                        labelText: 'SDK 版本',
+                        hintText: '不填默认 1.0',
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      controller: _connectorVersionController,
+                      decoration: const InputDecoration(
+                        labelText: '连接器版本',
+                        hintText: '不填默认 0.1.0',
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      controller: _authMethodController,
+                      decoration: const InputDecoration(
+                        labelText: '认证方式',
+                        hintText: '不填默认 api-key',
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      controller: _testEvidenceController,
+                      decoration: const InputDecoration(labelText: '测试说明'),
+                      maxLines: 2,
+                    ),
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      controller: _knownLimitsController,
+                      decoration: const InputDecoration(labelText: '已知限制'),
+                      maxLines: 2,
+                    ),
+                    const SizedBox(height: 12),
+                  ],
                 ),
               ],
             ),

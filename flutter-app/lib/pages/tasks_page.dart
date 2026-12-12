@@ -13,6 +13,7 @@ import '../core/models.dart';
 import '../core/subscription_status.dart';
 import '../core/vendor_logos.dart';
 import '../theme/app_theme.dart';
+import 'agents_page.dart' show kSeedAgentIds;
 import 'task_detail_page.dart';
 
 class TasksPage extends ConsumerStatefulWidget {
@@ -150,7 +151,8 @@ class _TasksPageState extends ConsumerState<TasksPage> {
   /// 舰队板单独拉: 失败只保留旧数据, 不挡任务列表 (Hub 未升级时为空板)。
   Future<void> _loadFleet() async {
     try {
-      final FleetBoard board = await ref.read(apiClientProvider).getFleetBoard();
+      final FleetBoard board =
+          await ref.read(apiClientProvider).getFleetBoard();
       if (!mounted) return;
       setState(() => _fleet = board);
     } catch (_) {
@@ -161,14 +163,13 @@ class _TasksPageState extends ConsumerState<TasksPage> {
   Future<List<Map<String, dynamic>>> _loadAgents() async {
     final apiClient = ref.read(apiClientProvider);
     final rawList = await apiClient.getList('/agents');
-    return rawList
-        .map((e) => Map<String, dynamic>.from(e as Map))
-        .where((m) {
-          final String s = (m['status'] as String?)?.toLowerCase() ?? '';
-          // suspended 也放行进弹窗, 显示拦截原因 (校验会拦下派发)。
-          return s == 'active' || s == 'suspended';
-        })
-        .toList();
+    return rawList.map((e) => Map<String, dynamic>.from(e as Map)).where((m) {
+      // Hub 预置种子不是用户连接的成员, 不进指派下拉 (同 Agents 页)。
+      if (kSeedAgentIds.contains(m['agent_id']?.toString())) return false;
+      final String s = (m['status'] as String?)?.toLowerCase() ?? '';
+      // suspended 也放行进弹窗, 显示拦截原因 (校验会拦下派发)。
+      return s == 'active' || s == 'suspended';
+    }).toList();
   }
 
   Future<void> _openNewTaskDialog() async {
@@ -190,12 +191,6 @@ class _TasksPageState extends ConsumerState<TasksPage> {
     }
     if (!mounted) return;
     Navigator.of(context, rootNavigator: true).pop();
-    if (agents.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('暂无可用 Agent, 无法创建任务')),
-      );
-      return;
-    }
     // 指派给默认当前主聊成员 (§4.11)。
     final String mainSlot = await ref.read(vendorStoreProvider).readMainSlot();
     if (!mounted) return;
@@ -300,7 +295,7 @@ class _TasksPageState extends ConsumerState<TasksPage> {
                 FilledButton.icon(
                   onPressed: _openNewTaskDialog,
                   icon: const Icon(Icons.add),
-                  label: const Text('+ 新建任务'),
+                  label: const Text('新建任务'),
                 ),
               ],
             ),
@@ -495,7 +490,8 @@ class _NewTaskFormResult {
 }
 
 /// 下拉框选项: agent_id 安全转字符串, 空的跳过, 重复 id 以第一个为准, name 取不到时用 id。
-List<MapEntry<String, String>> _agentOptions(List<Map<String, dynamic>> agents) {
+List<MapEntry<String, String>> _agentOptions(
+    List<Map<String, dynamic>> agents) {
   final Map<String, String> out = <String, String>{};
   for (final Map<String, dynamic> agent in agents) {
     final String? id = agent['agent_id']?.toString();
@@ -530,8 +526,8 @@ class _NewTaskDialogState extends State<_NewTaskDialog> {
   void initState() {
     super.initState();
     final List<MapEntry<String, String>> options = _agentOptions(widget.agents);
-    final bool slotActive =
-        options.any((MapEntry<String, String> o) => o.key == widget.defaultAgentId);
+    final bool slotActive = options
+        .any((MapEntry<String, String> o) => o.key == widget.defaultAgentId);
     bool blocked(String id) => widget.agents.any((Map<String, dynamic> a) =>
         a['agent_id']?.toString() == id &&
         assignmentBlockReason(a['status']?.toString() ?? '') != null);
@@ -557,6 +553,22 @@ class _NewTaskDialogState extends State<_NewTaskDialog> {
 
   @override
   Widget build(BuildContext context) {
+    if (widget.agents.isEmpty) {
+      return AlertDialog(
+        title: const Text('新建任务'),
+        content: const Text('还没有连接 agent, 先连接一个再派任务'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('取消'),
+          ),
+          const FilledButton(
+            onPressed: null,
+            child: Text('创建并派发'),
+          ),
+        ],
+      );
+    }
     return AlertDialog(
       title: const Text('新建任务'),
       content: SizedBox(
@@ -574,8 +586,10 @@ class _NewTaskDialogState extends State<_NewTaskDialog> {
                   initialValue: _selectedAgentId,
                   decoration: const InputDecoration(labelText: '指派给'),
                   items: <DropdownMenuItem<String>>[
-                    for (final MapEntry<String, String> o in _agentOptions(widget.agents))
-                      DropdownMenuItem<String>(value: o.key, child: Text(o.value)),
+                    for (final MapEntry<String, String> o
+                        in _agentOptions(widget.agents))
+                      DropdownMenuItem<String>(
+                          value: o.key, child: Text(o.value)),
                   ],
                   onChanged: (value) =>
                       setState(() => _selectedAgentId = value),
@@ -602,10 +616,9 @@ class _NewTaskDialogState extends State<_NewTaskDialog> {
                   initialValue: _taskClass,
                   decoration: const InputDecoration(labelText: '任务类别'),
                   items: const [
+                    DropdownMenuItem(value: 'REQUIRED', child: Text('必需')),
                     DropdownMenuItem(
-                        value: 'REQUIRED', child: Text('REQUIRED')),
-                    DropdownMenuItem(
-                        value: 'NON_ESSENTIAL', child: Text('NON_ESSENTIAL')),
+                        value: 'NON_ESSENTIAL', child: Text('非必需')),
                   ],
                   onChanged: (value) {
                     if (value != null) setState(() => _taskClass = value);

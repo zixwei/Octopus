@@ -1,4 +1,7 @@
 import 'package:octopus/core/api_client.dart';
+import 'package:octopus/core/event_stream.dart';
+import 'package:octopus/theme/app_theme.dart' show GlassPanel;
+import 'package:octopus/main.dart' show SettingsPanel, UpdateService;
 import 'package:octopus/core/auth_store.dart';
 import 'package:octopus/core/models.dart';
 import 'package:octopus/core/vendor_logos.dart';
@@ -6,6 +9,7 @@ import 'package:octopus/pages/agents_page.dart';
 import 'package:octopus/pages/approvals_page.dart';
 import 'package:octopus/pages/budget_page.dart';
 import 'package:octopus/pages/connectors_page.dart';
+import 'package:octopus/pages/login_page.dart';
 import 'package:octopus/pages/tasks_page.dart';
 import 'package:octopus/pages/workflows_page.dart';
 import 'package:flutter/material.dart';
@@ -19,8 +23,8 @@ class _FakeApiClient extends ApiClient {
   Future<List<Agent>> listAgents() async {
     return <Agent>[
       const Agent(
-        agentId: 'console',
-        name: 'Console Agent',
+        agentId: 'alice',
+        name: 'Alice Agent',
         endpoint: 'http://127.0.0.1:9000',
         capabilities: <String>['tasks', 'messages'],
         status: 'Active',
@@ -57,7 +61,7 @@ class _FakeApiClient extends ApiClient {
     return <TaskItem>[
       TaskItem(
         taskId: 'task-1',
-        agentId: 'console',
+        agentId: 'alice',
         title: '测试任务',
         status: 'submitted',
         taskClass: 'REQUIRED',
@@ -71,7 +75,7 @@ class _FakeApiClient extends ApiClient {
   Future<TaskItem> getTask(String id) async {
     return TaskItem(
       taskId: 'task-1',
-      agentId: 'console',
+      agentId: 'alice',
       title: '测试任务',
       status: 'submitted',
       taskClass: 'REQUIRED',
@@ -278,8 +282,10 @@ class _FleetFakeApiClient extends _FakeApiClient {
           'hub_status': 'working',
           'holder': 'coder',
           'current_attempt': 'T-043#1',
-          'lease_expires':
-              DateTime.now().toUtc().add(const Duration(minutes: 45)).toIso8601String(),
+          'lease_expires': DateTime.now()
+              .toUtc()
+              .add(const Duration(minutes: 45))
+              .toIso8601String(),
           'lease_minutes': 60,
           'snapshot': <String, dynamic>{'goal': 'g', 'blocker': 'Q-007'},
         },
@@ -292,7 +298,11 @@ class _FleetFakeApiClient extends _FakeApiClient {
           'overdue': true,
           'progress': '',
         },
-        <String, dynamic>{'role': 'researcher', 'status': 'done', 'overdue': false},
+        <String, dynamic>{
+          'role': 'researcher',
+          'status': 'done',
+          'overdue': false
+        },
       ],
       'action_cards': <dynamic>[
         <String, dynamic>{
@@ -338,8 +348,14 @@ class _SuspendedFakeApiClient extends _FakeApiClient {
         'status': 'Suspended',
       },
       <String, dynamic>{
+        'agent_id': 'alice',
+        'name': 'Alice Agent',
+        'status': 'Active',
+      },
+      // 种子不进指派下拉。
+      <String, dynamic>{
         'agent_id': 'console',
-        'name': 'Console Agent',
+        'name': 'console',
         'status': 'Active',
       },
       <String, dynamic>{
@@ -351,10 +367,105 @@ class _SuspendedFakeApiClient extends _FakeApiClient {
   }
 }
 
+/// 只有内嵌 Hub 预置种子 (console/orchestrator/worker), 没有真实成员。
+class _SeedOnlyFakeApiClient extends _FakeApiClient {
+  @override
+  Future<List<Agent>> listAgents() async {
+    return <Agent>[
+      const Agent(agentId: 'console', name: 'console', status: 'Active'),
+      const Agent(
+          agentId: 'orchestrator', name: 'orchestrator', status: 'Active'),
+      const Agent(agentId: 'worker', name: 'worker', status: 'Active'),
+    ];
+  }
+
+  @override
+  Future<List<TaskItem>> listTasks({String? groupId}) async => <TaskItem>[];
+
+  @override
+  Future<List<Approval>> listApprovals() async => <Approval>[];
+
+  @override
+  Future<List<dynamic>> getList(String path,
+      {Map<String, dynamic>? queryParameters}) async {
+    if (path != '/agents') return <dynamic>[];
+    return <dynamic>[
+      <String, dynamic>{
+        'agent_id': 'console',
+        'name': 'console',
+        'status': 'Active',
+      },
+      <String, dynamic>{
+        'agent_id': 'orchestrator',
+        'name': 'orchestrator',
+        'status': 'Active',
+      },
+      <String, dynamic>{
+        'agent_id': 'worker',
+        'name': 'worker',
+        'status': 'Active',
+      },
+    ];
+  }
+}
+
+/// 种子 + 一个真实成员: 只显示真实成员, 计数只算它。
+class _SeedPlusMemberFakeApiClient extends _SeedOnlyFakeApiClient {
+  @override
+  Future<List<Agent>> listAgents() async {
+    return <Agent>[
+      ...await super.listAgents(),
+      const Agent(agentId: 'alice', name: 'Alice Agent', status: 'Active'),
+    ];
+  }
+}
+
 /// 主聊槽位指向 suspended 成员: 默认选中必须跳过被拦项。
 class _FakeVendorStore extends VendorStore {
   @override
   Future<String> readMainSlot() async => 'sus';
+
+  @override
+  Future<void> setVendor(String id, String vendor) async {}
+
+  @override
+  Future<void> setRole(String id, String role) async {}
+}
+
+/// 连接 agent 表单: 捕获 POST /agents 的请求体。
+class _ConnectFakeApiClient extends _SeedOnlyFakeApiClient {
+  Map<String, dynamic>? lastPostBody;
+  String? lastPostPath;
+
+  @override
+  Future<Map<String, dynamic>> post(String path, {Object? data}) async {
+    lastPostPath = path;
+    lastPostBody = (data as Map).cast<String, dynamic>();
+    return <String, dynamic>{'agent_id': lastPostBody!['agent_id']};
+  }
+}
+
+/// 新建连接器: 捕获提交的 payload。
+class _CreateConnectorFakeApiClient extends _FakeApiClient {
+  Map<String, dynamic>? lastBody;
+
+  @override
+  Future<Connector> createConnector(Map<String, dynamic> body) async {
+    lastBody = body;
+    return Connector(
+      connectorId: body['connector_id'] as String,
+      vendor: body['vendor'] as String,
+      apiType: body['api_type'] as String,
+      protocolVersion: body['protocol_version'] as String,
+      sdkVersion: body['sdk_version'] as String,
+      connectorVersion: body['connector_version'] as String,
+      authMethod: body['auth_method'] as String,
+      endpoint: body['endpoint'] as String,
+      testEvidence: '',
+      knownLimits: '',
+      status: 'Active',
+    );
+  }
 }
 
 class _FakeAuthStore extends AuthStore {
@@ -375,21 +486,144 @@ Widget _wrap(Widget page, ApiClient client) {
 }
 
 void main() {
+  for (final Size size in <Size>[const Size(1280, 720), const Size(1920, 1080)]) {
+    testWidgets('SettingsPanel fits ${size.width}x${size.height} without overflow',
+        (WidgetTester tester) async {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: <Override>[
+            apiClientProvider.overrideWithValue(_SeedOnlyFakeApiClient()),
+          ],
+          child: MaterialApp(
+            home: Scaffold(
+              body: SettingsPanel(
+                streamStatus: EventStreamStatus.connected,
+                streamError: null,
+                updates: UpdateService(),
+                onRepair: () {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(tester.takeException(), isNull);
+      final Size dialog = tester.getSize(find.byType(GlassPanel).first);
+      expect(dialog.width, lessThanOrEqualTo(size.width * 0.9 + 1));
+      expect(dialog.height, lessThanOrEqualTo(size.height * 0.9 + 1));
+      // 底部按钮固定可见, 不被内容顶出屏幕。
+      final Rect done = tester.getRect(find.text('完成'));
+      expect(done.bottom, lessThanOrEqualTo(size.height));
+      // 订阅区不列种子。
+      expect(find.text('console'), findsNothing);
+    });
+  }
+
+  testWidgets('AccountAvatar falls back to letter when image fails',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(const MaterialApp(
+      home: Scaffold(
+        body: AccountAvatar(
+          initial: 'Z',
+          imageUrl: 'https://example.invalid/avatar.png',
+        ),
+      ),
+    ));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Z'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('AgentsPage renders the agent list', (WidgetTester tester) async {
     await tester.pumpWidget(_wrap(const AgentsPage(), _FakeApiClient()));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
-    expect(find.text('Console Agent'), findsOneWidget);
+    expect(find.text('Alice Agent'), findsOneWidget);
     // 重建后的成员行只显示名字、角色与四态状态, 不再显示原始 agentId / status /
     // presence / 能力数 (§4.1 四态: Active 且无进行中任务、无待批准 = 空闲)。
     expect(find.text('角色未知'), findsOneWidget);
     expect(find.text('空闲'), findsNWidgets(2)); // 行内状态徽章 + 状态行
     // 点开行: 打开该成员的会话面板, 显示当前 submitted 任务与消息。
-    await tester.tap(find.text('Console Agent'));
+    await tester.tap(find.text('Alice Agent'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('当前任务: 测试任务 · 待处理'), findsOneWidget);
     expect(find.textContaining('做这件事'), findsOneWidget);
+  });
+
+  testWidgets('AgentsPage seed-only shows empty state, no fake members',
+      (WidgetTester tester) async {
+    await tester
+        .pumpWidget(_wrap(const AgentsPage(), _SeedOnlyFakeApiClient()));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    // 种子不冒充成员, 计数为 0, 大圆说未连接, 有添加成员入口。
+    expect(find.text('console'), findsNothing);
+    expect(find.text('orchestrator'), findsNothing);
+    expect(find.text('worker'), findsNothing);
+    expect(find.text('muse'), findsNothing);
+    expect(find.text('未注册'), findsNothing);
+    expect(find.text('未连接'), findsOneWidget);
+    expect(find.text('还没有连接 agent'), findsNWidgets(2));
+    expect(find.text('0 运行中 · 0 空闲 · 0 等批准 · 0 离线'), findsOneWidget);
+    expect(find.text('添加成员'), findsOneWidget);
+  });
+
+  testWidgets('连接 agent: 中文名自动生成 agent_id, 请求不带空 endpoint',
+      (WidgetTester tester) async {
+    final _ConnectFakeApiClient client = _ConnectFakeApiClient();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: <Override>[
+          apiClientProvider.overrideWithValue(client),
+          vendorStoreProvider.overrideWithValue(_FakeVendorStore()),
+        ],
+        child: const MaterialApp(home: Scaffold(body: AgentsPage())),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.tap(find.text('添加成员'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('连接 agent'), findsOneWidget);
+    expect(find.text('注册成员'), findsNothing);
+    // 连接表单不选角色, 只留名称与厂商。
+    expect(find.text('角色'), findsNothing);
+    expect(find.text('厂商'), findsOneWidget);
+    await tester.enterText(find.byType(TextField).last, '测试');
+    await tester.pump();
+    // 中文名预览自动生成 agent-<短码>, 不再提示需含字母数字。
+    expect(find.textContaining('agent_id: agent-'), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, '连接'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(client.lastPostPath, '/agents');
+    expect(client.lastPostBody!['name'], '测试');
+    expect(client.lastPostBody!['agent_id'], startsWith('agent-'));
+    // 回归: 此前传 endpoint: '' 被 Hub min_length=1 拦下报英文 422。
+    expect(client.lastPostBody!.containsKey('endpoint'), isFalse);
+    expect(find.textContaining('String should have'), findsNothing);
+  });
+
+  testWidgets('AgentsPage hides seeds when a real member exists',
+      (WidgetTester tester) async {
+    await tester
+        .pumpWidget(_wrap(const AgentsPage(), _SeedPlusMemberFakeApiClient()));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('Alice Agent'), findsOneWidget);
+    expect(find.text('console'), findsNothing);
+    expect(find.text('orchestrator'), findsNothing);
+    expect(find.text('worker'), findsNothing);
+    expect(find.text('0 运行中 · 1 空闲 · 0 等批准 · 0 离线'), findsOneWidget);
+    // 添加成员入口不丢 (底部行)。
+    expect(find.text('添加成员'), findsOneWidget);
   });
 
   testWidgets('ConnectorsPage renders the connector list',
@@ -407,14 +641,46 @@ void main() {
     expect(find.text('https://example.invalid/v1'), findsOneWidget);
   });
 
+  testWidgets('新建连接器: 中文标签, 高级选项默认折叠, 只填必填可提交', (WidgetTester tester) async {
+    final _CreateConnectorFakeApiClient client =
+        _CreateConnectorFakeApiClient();
+    await tester.pumpWidget(_wrap(const ConnectorsPage(), client));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.tap(find.text('新建连接器'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('名称 *'), findsOneWidget);
+    expect(find.text('厂商 *'), findsOneWidget);
+    expect(find.text('类型 *'), findsOneWidget);
+    expect(find.text('地址 *'), findsOneWidget);
+    expect(find.text('Connector ID *'), findsNothing);
+    expect(find.text('高级选项'), findsOneWidget);
+    // 高级字段默认折叠, 不可见。
+    expect(find.text('协议版本'), findsNothing);
+    expect(find.text('测试说明'), findsNothing);
+    final Finder fields = find.byType(TextFormField);
+    await tester.enterText(fields.at(0), 'my-connector');
+    await tester.enterText(fields.at(1), 'Muse');
+    await tester.enterText(fields.at(2), 'REST');
+    await tester.enterText(fields.at(3), 'https://example.invalid/v1');
+    await tester.tap(find.widgetWithText(FilledButton, '创建'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(client.lastBody?['connector_id'], 'my-connector');
+    // 高级字段留空带默认值, 不会被 Hub 非空校验拦下。
+    expect(client.lastBody?['protocol_version'], '1.0');
+    expect(client.lastBody?['auth_method'], 'api-key');
+  });
+
   testWidgets('TasksPage renders the task list and opens the detail',
       (WidgetTester tester) async {
     await tester.pumpWidget(_wrap(const TasksPage(), _FakeApiClient()));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
     expect(find.text('测试任务'), findsOneWidget);
-    // 重建后的派发入口按钮文案是 "+ 新建任务" (与预览一致), 不是 "新建任务"。
-    expect(find.text('+ 新建任务'), findsOneWidget);
+    expect(find.text('新建任务'), findsOneWidget);
+    expect(find.text('+ 新建任务'), findsNothing);
     await tester.tap(find.text('测试任务'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
@@ -437,17 +703,46 @@ void main() {
     );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
-    await tester.tap(find.text('+ 新建任务'));
+    await tester.tap(find.text('新建任务'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     // 默认选中跳过 suspended 的主聊槽位, 落到 active 成员。
-    expect(find.text('Console Agent'), findsOneWidget);
+    expect(find.text('Alice Agent'), findsOneWidget);
+    expect(find.text('console'), findsNothing);
+    // 任务类别中文标签, 值仍是 REQUIRED。
+    expect(find.text('必需'), findsOneWidget);
+    expect(find.text('REQUIRED'), findsNothing);
     await tester.tap(find.byType(DropdownButtonFormField<String>).first);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     // suspended 进下拉并带拦截原因; pending 仍被滤掉。
     expect(find.textContaining('Sus Agent (该成员已暂停'), findsOneWidget);
     expect(find.textContaining('Pend Agent'), findsNothing);
+  });
+
+  testWidgets('New task dialog seed-only prompts to connect an agent',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: <Override>[
+          apiClientProvider.overrideWithValue(_SeedOnlyFakeApiClient()),
+          vendorStoreProvider.overrideWithValue(_FakeVendorStore()),
+        ],
+        child: const MaterialApp(home: Scaffold(body: TasksPage())),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.tap(find.text('新建任务'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('还没有连接 agent, 先连接一个再派任务'), findsOneWidget);
+    expect(find.text('console'), findsNothing);
+    expect(find.text('orchestrator'), findsNothing);
+    expect(find.text('worker'), findsNothing);
+    final FilledButton create =
+        tester.widget(find.widgetWithText(FilledButton, '创建并派发'));
+    expect(create.onPressed, isNull);
   });
 
   testWidgets('ApprovalsPage renders pending approvals and filters',
@@ -464,8 +759,7 @@ void main() {
     expect(find.text('暂无审批'), findsOneWidget);
   });
 
-  testWidgets('BudgetPage renders summary cards',
-      (WidgetTester tester) async {
+  testWidgets('BudgetPage renders summary cards', (WidgetTester tester) async {
     final fakeClient = _FakeApiClient();
     await tester.pumpWidget(
       ProviderScope(
@@ -500,12 +794,14 @@ void main() {
     await tester.pump();
     expect(find.text('2. 分镜 · 失败 · console · 第 2/2 次'), findsOneWidget);
     expect(find.text('原因: 验收未通过'), findsOneWidget);
-    expect(find.text('产物 /tasks/task-1/artifacts/art-1 · sha256 0123456789ab…'), findsOneWidget);
+    expect(find.text('产物 /tasks/task-1/artifacts/art-1 · sha256 0123456789ab…'),
+        findsOneWidget);
   });
 
   testWidgets('WorkflowsPage shows a step waiting for review',
       (WidgetTester tester) async {
-    await tester.pumpWidget(_wrap(const WorkflowsPage(), _ReviewFakeApiClient()));
+    await tester
+        .pumpWidget(_wrap(const WorkflowsPage(), _ReviewFakeApiClient()));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
     expect(find.text('等待复核'), findsOneWidget); // run 状态徽章
@@ -545,12 +841,14 @@ void main() {
 
   testWidgets('ApprovalsPage shows a P0 action card as a normal approval',
       (WidgetTester tester) async {
-    await tester.pumpWidget(_wrap(const ApprovalsPage(), _FleetFakeApiClient()));
+    await tester
+        .pumpWidget(_wrap(const ApprovalsPage(), _FleetFakeApiClient()));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
     await tester.pump(const Duration(milliseconds: 200));
     expect(find.text('操作卡 · 不可逆'), findsOneWidget);
-    expect(find.textContaining('coder 可以执行一次「merge feat/x into main」'), findsOneWidget);
+    expect(find.textContaining('coder 可以执行一次「merge feat/x into main」'),
+        findsOneWidget);
     // 同一个批准/拒绝按钮, 不是另一套审批。
     expect(find.text('批准'), findsOneWidget);
     expect(find.text('拒绝'), findsOneWidget);
@@ -563,13 +861,19 @@ void main() {
     expect(fleetTaskStatusLabel('in_review'), '待审');
     final DateTime now = DateTime.utc(2026, 12, 11, 8, 0);
     expect(fleetLeaseText(null, now: now), '无租约');
-    expect(fleetLeaseText(now.subtract(const Duration(minutes: 1)), now: now), '租约已过期');
-    expect(fleetLeaseText(now.add(const Duration(minutes: 59, seconds: 30)), now: now), '租约剩 59 分钟');
-    expect(fleetLeaseText(now.add(const Duration(hours: 4)), now: now), '租约剩 4 小时 0 分');
+    expect(fleetLeaseText(now.subtract(const Duration(minutes: 1)), now: now),
+        '租约已过期');
+    expect(
+        fleetLeaseText(now.add(const Duration(minutes: 59, seconds: 30)),
+            now: now),
+        '租约剩 59 分钟');
+    expect(fleetLeaseText(now.add(const Duration(hours: 4)), now: now),
+        '租约剩 4 小时 0 分');
   });
 
   test('WorkflowTemplate roles include the reviewer role', () {
-    final WorkflowTemplate template = WorkflowTemplate.fromJson(<String, dynamic>{
+    final WorkflowTemplate template =
+        WorkflowTemplate.fromJson(<String, dynamic>{
       'id': 'pilot-research-produce',
       'name': '2 步试点',
       'version': 1,
@@ -589,7 +893,8 @@ void main() {
       ],
     });
     expect(template.roles, <String>['researcher', 'producer', 'reviewer']);
-    expect(template.rolesReviewedBy('reviewer'), <String>['researcher', 'producer']);
+    expect(template.rolesReviewedBy('reviewer'),
+        <String>['researcher', 'producer']);
     final WorkflowStepRun step = WorkflowStepRun.fromJson(<String, dynamic>{
       'order': 1,
       'status': 'awaiting_review',
@@ -606,6 +911,8 @@ void main() {
     expect(step.acceptancePassed, isNull);
     expect(stepStatusLabel('awaiting_review'), '等待复核');
     expect(runStatusLabel('needs_approval'), '等待审批');
-    expect(runStatusLabel('needs_approval', currentStepStatus: 'awaiting_review'), '等待复核');
+    expect(
+        runStatusLabel('needs_approval', currentStepStatus: 'awaiting_review'),
+        '等待复核');
   });
 }

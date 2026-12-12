@@ -183,7 +183,7 @@ Future<void> _settle(WidgetTester tester) async {
 }
 
 void main() {
-  testWidgets('"+" offers 添加成员 / 创建群聊, 添加成员 still opens registration',
+  testWidgets('"+" offers 添加成员 / 创建群聊, 添加成员 still opens connect dialog',
       (WidgetTester tester) async {
     await tester.pumpWidget(_wrap(const AgentsPage(), _GroupFakeApiClient()));
     await _settle(tester);
@@ -202,7 +202,7 @@ void main() {
     expect(find.text('创建 Agent'), findsNothing);
     await tester.tap(find.text('添加成员').last);
     await _settle(tester);
-    expect(find.text('注册新 agent'), findsOneWidget);
+    expect(find.text('连接 agent'), findsOneWidget);
   });
 
   testWidgets('"+" → 创建群聊 opens the create dialog',

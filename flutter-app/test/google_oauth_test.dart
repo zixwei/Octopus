@@ -130,7 +130,7 @@ void main() {
       expect(generateCodeVerifier(Random(1)), generateCodeVerifier(Random(1)));
     });
 
-    test('authorization URL carries code + S256 + state + nonce, scope openid email', () {
+    test('authorization URL carries code + S256 + state + nonce, scope openid email profile', () {
       final Uri u = buildGoogleAuthorizationUrl(
         clientId: kClientId,
         redirectUri: 'http://127.0.0.1:5555/callback',
@@ -146,7 +146,7 @@ void main() {
       expect(q['code_challenge_method'], 'S256');
       expect(q['code_challenge'], 'chal');
       expect(q['redirect_uri'], 'http://127.0.0.1:5555/callback');
-      expect(q['scope'], 'openid email');
+      expect(q['scope'], 'openid email profile');
       expect(q['state'], 'st');
       expect(q['nonce'], 'nn');
       expect(q.containsKey('client_secret'), isFalse);
@@ -190,6 +190,20 @@ void main() {
           clientId: kClientId, nonce: 'n1');
       expect(a.sub, '109876543210987654321');
       expect(a.email, 'xuse@example.com');
+    });
+
+    test('picture claim is parsed, non-https picture is dropped', () {
+      final Map<String, dynamic> c = goodClaims(nonce: 'n1')
+        ..['picture'] = 'https://lh3.googleusercontent.com/a/photo=s96-c';
+      expect(parseGoogleIdToken(fakeIdToken(c), clientId: kClientId, nonce: 'n1').pictureUrl,
+          'https://lh3.googleusercontent.com/a/photo=s96-c');
+      final Map<String, dynamic> bad = goodClaims(nonce: 'n1')
+        ..['picture'] = 'http://evil.example/photo.png';
+      expect(parseGoogleIdToken(fakeIdToken(bad), clientId: kClientId, nonce: 'n1').pictureUrl,
+          isNull);
+      expect(parseGoogleIdToken(fakeIdToken(goodClaims(nonce: 'n1')),
+              clientId: kClientId, nonce: 'n1')
+          .pictureUrl, isNull);
     });
 
     test('aud as list is accepted', () {

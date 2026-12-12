@@ -143,7 +143,7 @@ class _WorkflowsPageState extends ConsumerState<WorkflowsPage> {
             ),
             const SizedBox(height: AppSpacing.xs),
             Text(
-              '只读看板: 进页面或点刷新时查询一次, 不自动推送。',
+              '查看工作流运行进度, 点右上角刷新看最新状态。',
               style: theme.textTheme.labelMedium,
             ),
             const SizedBox(height: AppSpacing.md),

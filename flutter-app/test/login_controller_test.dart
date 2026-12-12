@@ -40,8 +40,12 @@ class FakeFlow implements GoogleSignInFlow {
   }
 
   /// 模拟 loopback 收到授权码并换到 id_token。
-  void succeed({String sub = '109876543210987654321', String? email = 'xuse@example.com'}) =>
-      pending!.complete(GoogleAccount(sub: sub, email: email));
+  void succeed(
+          {String sub = '109876543210987654321',
+          String? email = 'xuse@example.com',
+          String? pictureUrl}) =>
+      pending!.complete(
+          GoogleAccount(sub: sub, email: email, pictureUrl: pictureUrl));
 
   void fail(GoogleSignInException e) => pending!.completeError(e);
 }
@@ -146,6 +150,28 @@ void main() {
       expect(again.phase, LoginPhase.signedIn);
       expect(again.identity!.accountRefHash, kHash);
       expect(flow2.signInCalls, 0);
+    });
+
+    test('avatar url persists locally, invalid stored url falls back', () async {
+      final FakeFlow flow = FakeFlow();
+      final MemoryLoginStorage s = MemoryLoginStorage();
+      final LoginController c = await restored(flow, s);
+      final Future<void> f = c.signInWithGoogle();
+      flow.succeed(pictureUrl: 'https://lh3.googleusercontent.com/a/photo=s96-c');
+      await f;
+      expect(c.identity!.avatarUrl,
+          'https://lh3.googleusercontent.com/a/photo=s96-c');
+      final LoginController again = await restored(FakeFlow(), s);
+      expect(again.identity!.avatarUrl,
+          'https://lh3.googleusercontent.com/a/photo=s96-c');
+      final Map<String, dynamic> stored =
+          jsonDecode(s.values[LoginController.keyIdentity]!) as Map<String, dynamic>;
+      stored['avatar_url'] = 'http://evil.example/photo.png';
+      s.values[LoginController.keyIdentity] = jsonEncode(stored);
+      final LoginController third = await restored(FakeFlow(), s);
+      expect(third.phase, LoginPhase.signedIn);
+      expect(third.identity!.avatarUrl, '');
+      expect(third.identity!.avatarInitial, 'X');
     });
 
     test('cancel while waiting -> back to login page with a notice', () async {
