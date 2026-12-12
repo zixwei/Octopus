@@ -417,13 +417,24 @@ class AgentFleetApp extends StatelessWidget {
               compact: prefs['compactList'] == true,
               // 无边框窗口: 最小化/最大化/关闭以覆盖层固定右上角,
               // 登录、启动、报错等无标题栏页面也有关窗按钮。
+              // WindowControls 的 Tooltip 需要 Overlay 祖先; builder 层
+              // 在 Navigator 之外, 须自带一个 Overlay, 否则首帧断言抛错。
               child: Stack(
                 children: <Widget>[
                   child ?? const SizedBox.shrink(),
-                  const Positioned(
+                  Positioned(
                     top: 0,
                     right: 0,
-                    child: WindowControls(),
+                    width: WindowControls.totalWidth,
+                    height: WindowControls.height,
+                    child: Overlay(
+                      initialEntries: <OverlayEntry>[
+                        OverlayEntry(
+                          builder: (BuildContext context) =>
+                              const WindowControls(),
+                        ),
+                      ],
+                    ),
                   ),
                 ],
               ),
