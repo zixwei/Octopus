@@ -451,7 +451,14 @@ def redeem_connect_code(body: ConnectRedeemIn):
         display_name=body.display_name, product=body.product,
     )
     if outcome == "agent_conflict":
+        # Self-reported name collides with an existing agent (or the
+        # owner-prefilled id belongs to another tenant). The code is
+        # NOT spent: retry with a different name, or have the owner
+        # prefill the existing agent_id to reconnect/rotate it.
         raise HTTPException(status_code=409, detail="agent_id_taken")
+    if outcome == "invalid_name":
+        raise HTTPException(status_code=400,
+                            detail="invalid_display_name_or_product")
     if outcome != "ok":
         raise HTTPException(status_code=401, detail="invalid_connect_code")
     audit.record(row["tenant_id"], "connect_code.redeem", row["agent_id"],

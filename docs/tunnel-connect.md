@@ -30,6 +30,14 @@ SHA-256 校验才进安装包 (`flutter-app/windows/build_hub_payload.ps1`)。
 - 每个 agent 一把自己的钥匙; 重连 (重新生成连接码) 自动轮换旧钥匙;
   设置里可撤销 (`POST /agents/{id}/connect/revoke`); 停用成员
   (Suspended) 钥匙立即失效; 冒充他人心跳/发消息仍被拒。
+- 自报名不能接管已有成员: 只有主人发码时预填了 agent_id, 兑换才算
+  重连 (更新名字/产品, 恢复 Active, 轮换旧钥匙)。留空的码靠自报名
+  派生 id, 与已有成员撞名 (含已停用成员, 含同名显示) 一律 409
+  `agent_id_taken` 拒绝, 不触碰已有成员与它的钥匙, 也不花掉连接码,
+  换个名字可在过期前重试; 要让已有 agent 重连, 主人预填它的
+  agent_id 再发码。自报名字/产品含控制字符, 双向文本或零宽字符,
+  或自报保留名 (console/orchestrator/worker) 一律 400 拒绝, 同样
+  不花码。
 - 连接即 Active 的对齐说明: 主人亲手生成连接码 = 主人确认, 替代
   卡片/订阅/批准四步准入; Hub 同时记一条标注清楚的自有订阅行
   (plan_label「自有 agent (连接码)」, verified_by

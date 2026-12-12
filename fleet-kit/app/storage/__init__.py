@@ -3469,13 +3469,24 @@ def redeem_connect_code(code_hash, agent_key_hash, now_iso, now_dt,
     """Atomically spend a connect code and issue the agent key.
 
     Returns (outcome, row): outcome is 'ok', 'invalid' (unknown, used or
-    expired -- deliberately indistinguishable), or 'agent_conflict' (the
-    agent id already belongs to another tenant). On 'ok' the agent exists
-    and is Active: the owner issuing the code is the owner confirmation,
-    so the card/subscription/approval admission chain is replaced by a
-    clearly labelled self-owned subscription row when none is in force
-    (docs/tunnel-connect.md). Any previously issued key for the agent is
-    revoked in the same transaction (reconnect = key rotation).
+    expired -- deliberately indistinguishable), 'agent_conflict', or
+    'invalid_name' (unsafe or reserved self-reported name/product).
+    Neither conflict nor invalid_name spends the code: the holder may
+    retry before expiry with a different self-reported name. On 'ok'
+    the agent exists and is Active: the owner issuing the code is the
+    owner confirmation, so the card/subscription/approval admission
+    chain is replaced by a clearly labelled self-owned subscription row
+    when none is in force (docs/tunnel-connect.md).
+
+    Reconnect semantics: only an owner-prefilled agent_id (the code row
+    carries one) may touch an existing same-tenant agent -- update its
+    name/product, revive it to Active, and revoke its previously issued
+    keys in the same transaction (key rotation). A self-derived id
+    (owner left agent_id blank, id slugified from the self-reported
+    name) that collides with ANY existing agent, same tenant or not,
+    is rejected as 'agent_conflict' and never updates, revives, or
+    rotates that agent: the code holder must not choose whose identity
+    to take over by self-reporting their name.
     """
     import hashlib
     from datetime import timedelta
@@ -3499,14 +3510,38 @@ def redeem_connect_code(code_hash, agent_key_hash, now_iso, now_dt,
         # either; derive it from the self-reported name (slug), or an
         # auto-numbered id when the agent reports nothing.
         self_name = (display_name or "").strip()[:128]
-        self_product = (product or "").strip()[:64] or row["vendor"]
+        raw_product = (product or "").strip()[:64]
+        self_product = raw_product or row["vendor"]
+        # Self-reported strings land in the member list, logs and the
+        # connect script's output: reject C0/C1 controls, bidi overrides
+        # and zero-width characters instead of storing them verbatim.
+        def _unsafe(s):
+            return any(
+                ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F
+                or ord(c) in (0x00AD, 0x061C, 0x2060, 0xFEFF)
+                or 0x200B <= ord(c) <= 0x200F
+                or 0x202A <= ord(c) <= 0x202E
+                or 0x2066 <= ord(c) <= 0x2069
+                for c in s
+            )
+        if _unsafe(self_name) or _unsafe(raw_product):
+            conn.rollback()
+            return "invalid_name", None
         name = row["name"] or self_name
+        self_derived = False
         if not agent_id:
             import re as _re
             slug = _re.sub(r"[^a-z0-9._-]+", "-", self_name.lower()).strip("-._")
             slug = slug[:64].strip("-._")
+            if slug in ("console", "orchestrator", "worker") and not row["name"]:
+                # Reserved system role: do not let the display name claim
+                # it either (previously fell back to agent-N while still
+                # displaying e.g. 'orchestrator').
+                conn.rollback()
+                return "invalid_name", None
             if slug and slug not in ("console", "orchestrator", "worker"):
                 agent_id = slug
+                self_derived = True
             else:
                 n = conn.execute(
                     "SELECT COUNT(*) AS c FROM agents WHERE tenant_id=?",
@@ -3524,19 +3559,30 @@ def redeem_connect_code(code_hash, agent_key_hash, now_iso, now_dt,
             "SELECT tenant_id, status, name FROM agents WHERE agent_id=?",
             (agent_id,),
         ).fetchone()
-        if existing is not None and existing["tenant_id"] != tenant_id:
-            if row["agent_id"]:
+        if existing is not None and (self_derived
+                                     or existing["tenant_id"] != tenant_id):
+            # Self-derived collision (any tenant, any status incl.
+            # Suspended): reject without spending the code and without
+            # touching the existing row or its keys. Suffixing was
+            # rejected as a design: it mints a second member displaying
+            # the same name, which the owner cannot tell apart. To
+            # reconnect an existing agent the owner prefills its
+            # agent_id when issuing the code. Owner-prefilled id owned
+            # by another tenant conflicts the same way.
+            conn.rollback()
+            return "agent_conflict", None
+        if not row["agent_id"] and self_name and not row["name"]:
+            # Same-tenant display-name claim: a blank code must not mint
+            # a second member displaying an existing member's name even
+            # when the slug differs (e.g. non-ASCII name -> auto id).
+            dupe = conn.execute(
+                "SELECT 1 FROM agents WHERE tenant_id=?"
+                " AND lower(name)=lower(?)",
+                (tenant_id, self_name),
+            ).fetchone()
+            if dupe is not None:
                 conn.rollback()
                 return "agent_conflict", None
-            # Self-derived id collides with another tenant: suffix it
-            # instead of failing the owner's connect flow.
-            base, k = agent_id, 2
-            while conn.execute(
-                "SELECT 1 FROM agents WHERE agent_id=?", (agent_id,)
-            ).fetchone():
-                agent_id = f"{base}-{k}"[:64]
-                k += 1
-            existing = None
         conn.execute(
             "UPDATE connect_codes SET used_at=? WHERE code_hash=? AND used_at IS NULL",
             (now_iso, code_hash),
