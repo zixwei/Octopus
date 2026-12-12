@@ -52,10 +52,10 @@ Octopus 首次打开时有一个登录页: **使用 Google 登录**, 或者 **�
 
 然后照常让 CI 打安装包 (或本地 `flutter build windows`), 新装的 Octopus 就能用 Google 登录了。
 
-> 提交到仓库前想一想: 这两个值进安装包就会被任何人看到 (所有桌面 OAuth 应用都一样), 所以直接提交是
-> 可以接受的做法。若不想让它们出现在 git 历史里, 也可以只在 CI 里写入: 在仓库 Secrets 里存
-> `GOOGLE_OAUTH_CLIENT_ID` / `GOOGLE_OAUTH_CLIENT_SECRET`, 在 `build-windows` 的 `flutter build` 之前加一步
-> 生成这个文件。本补丁没有改 CI, 用哪种由主人决定。
+> 实际采用的是 CI 写入: GitHub push protection 会拦下直接提交的客户端 ID/密钥, 所以两个值存在仓库
+> Secrets (`GOOGLE_OAUTH_CLIENT_ID` / `GOOGLE_OAUTH_CLIENT_SECRET`, 2026-12-11 已设置, 项目
+> octopus-517503), `build-windows` 在 `flutter build` 之前生成 `oauth_config.json` 写进安装包;
+> 仓库里保留占位符。Secrets 缺失时安装包保持占位符, 登录按钮置灰, 本地模式照常。
 
 ## 登录流程 (实现说明)
 
