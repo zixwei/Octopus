@@ -1319,9 +1319,10 @@ class _AuroraBackgroundState extends State<_AuroraBackground>
 
   // 单色系光晕 (翡翠绿同族), 不用紫蓝彩虹渐变。
   static const List<Color> _colors = <Color>[
-    Color(0x2E22C55E),
+    Color(0x4D5B4DFF),
+    Color(0x332EE66B),
+    Color(0x3D965CFF),
     Color(0x1F14B8A6),
-    Color(0x1710B981),
   ];
 
   @override

@@ -6,20 +6,22 @@ import 'package:flutter/material.dart';
 class AppColors {
   AppColors._();
 
-  static const Color darkBackground = Color(0xFF0B0E13);
-  static const Color darkSurface = Color(0xFF12161E);
-  static const Color darkBorder = Color(0x14FFFFFF);
+  static const Color darkBackground = Color(0xFF060913);
+  static const Color darkSurface = Color(0xFF10172B);
+  static const Color darkBorder = Color(0x2E8B7CFF);
   // 翡翠绿 accent (定样 v3), 固定不可改。
-  static const Color accent = Color(0xFF22C55E);
-  static const Color accentMuted = Color(0x2422C55E);
+  static const Color accent = Color(0xFF2EE66B);
+  static const Color accentMuted = Color(0x402EE66B);
   // 毛玻璃: 半透明面板 + 1px 浅色边框; 关闭毛玻璃时用 darkSurface 实色。
-  static const Color glassFillDark = Color(0x0FFFFFFF);
-  static const Color glassBorderDark = Color(0x1AFFFFFF);
+  static const Color brandNavy = Color(0xFF1C1366);
+  static const Color brandPurple = Color(0xFF965CFF);
+  static const Color glassFillDark = Color(0x1F7C6CFF);
+  static const Color glassBorderDark = Color(0x3D9D8CFF);
   static const Color statusAmber = Color(0xFFF59E0B);
   static const Color statusRed = Color(0xFFEF4444);
-  static const double glassBlurSigma = 12;
-  static const Color textPrimaryDark = Color(0xFFF2F4F7);
-  static const Color textSecondaryDark = Color(0xFF9AA3B2);
+  static const double glassBlurSigma = 18;
+  static const Color textPrimaryDark = Color(0xFFF6F7FF);
+  static const Color textSecondaryDark = Color(0xFFA7AED6);
   static const Color lightBackground = Color(0xFFFAFAFA);
   static const Color lightSurface = Color(0xFFFFFFFF);
   static const Color lightBorder = Color(0x1F08090A);
@@ -32,8 +34,8 @@ class AppColors {
 class AppRadius {
   AppRadius._();
 
-  static const double small = 10;
-  static const double large = 16;
+  static const double small = 12;
+  static const double large = 20;
   // 语义别名: md=12 (与 large 同值)。
   static const double md = large;
 }
@@ -113,23 +115,24 @@ class AppTheme {
     final TextTheme textTheme = TextTheme(
       titleLarge: TextStyle(
         fontFamily: fontFamily,
-        fontWeight: FontWeight.w600,
-        fontSize: 20,
-        height: 1.4,
+        fontWeight: FontWeight.w700,
+        fontSize: 28,
+        height: 1.25,
+        letterSpacing: -0.5,
         color: textPrimary,
       ),
       titleMedium: TextStyle(
         fontFamily: fontFamily,
-        fontWeight: FontWeight.w600,
-        fontSize: 16,
-        height: 1.4,
+        fontWeight: FontWeight.w700,
+        fontSize: 17,
+        height: 1.35,
         color: textPrimary,
       ),
       bodyMedium: TextStyle(
         fontFamily: fontFamily,
         fontWeight: FontWeight.w400,
-        fontSize: 14,
-        height: 1.55,
+        fontSize: 14.5,
+        height: 1.6,
         color: textPrimary,
       ),
       labelMedium: TextStyle(
@@ -156,7 +159,7 @@ class AppTheme {
         elevation: 0,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(AppRadius.large),
-          side: BorderSide(color: border, width: 0.5),
+          side: BorderSide(color: border, width: 1),
         ),
         margin: EdgeInsets.zero,
       ),
@@ -169,13 +172,15 @@ class AppTheme {
       ),
       navigationRailTheme: NavigationRailThemeData(
         backgroundColor: background,
-        indicatorColor: AppColors.accentMuted,
-        selectedIconTheme: const IconThemeData(color: AppColors.accent),
-        unselectedIconTheme: IconThemeData(color: textSecondary),
+        indicatorColor: AppColors.accent,
+        indicatorShape: const StadiumBorder(),
+        selectedIconTheme: const IconThemeData(color: AppColors.darkBackground, size: 24),
+        unselectedIconTheme: IconThemeData(color: textSecondary, size: 22),
         selectedLabelTextStyle: TextStyle(
           fontFamily: fontFamily,
           color: textPrimary,
           fontSize: 12,
+          fontWeight: FontWeight.w700,
         ),
         unselectedLabelTextStyle: TextStyle(
           fontFamily: fontFamily,
@@ -207,10 +212,20 @@ class AppTheme {
           elevation: 0,
           shadowColor: Colors.transparent,
           shape: const RoundedRectangleBorder(
-            borderRadius: BorderRadius.all(Radius.circular(AppRadius.small)),
+            borderRadius: BorderRadius.all(Radius.circular(999)),
           ),
           textStyle: const TextStyle(fontFamily: fontFamily, fontSize: 14, fontWeight: FontWeight.w600),
-          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+          padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 14),
+        ),
+      ),
+      filledButtonTheme: FilledButtonThemeData(
+        style: FilledButton.styleFrom(
+          backgroundColor: AppColors.accent,
+          foregroundColor: AppColors.darkBackground,
+          elevation: 0,
+          shape: const StadiumBorder(),
+          textStyle: const TextStyle(fontFamily: fontFamily, fontSize: 14, fontWeight: FontWeight.w700),
+          padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 14),
         ),
       ),
       textButtonTheme: TextButtonThemeData(
@@ -224,10 +239,9 @@ class AppTheme {
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(
           foregroundColor: textPrimary,
-          side: BorderSide(color: border, width: 0.5),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(AppRadius.small),
-          ),
+          side: BorderSide(color: border, width: 1),
+          shape: const StadiumBorder(),
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
         ),
       ),
       dialogTheme: DialogThemeData(
@@ -310,6 +324,9 @@ class GlassPanel extends StatelessWidget {
     final BorderRadius br = BorderRadius.circular(radius);
     final Widget box = DecoratedBox(
       decoration: BoxDecoration(
+        boxShadow: const <BoxShadow>[
+          BoxShadow(color: Color(0x2E5B4DFF), blurRadius: 28, offset: Offset(0, 10)),
+        ],
         borderRadius: br,
         border: Border.all(color: AppColors.glassBorderDark, width: 1),
         color: glass ? null : AppColors.darkSurface,
@@ -317,7 +334,7 @@ class GlassPanel extends StatelessWidget {
             ? const LinearGradient(
                 begin: Alignment.topLeft,
                 end: Alignment.bottomRight,
-                colors: <Color>[Color(0x14FFFFFF), Color(0x08FFFFFF)],
+                colors: <Color>[Color(0x337C6CFF), Color(0x142EE66B)],
               )
             : null,
       ),
@@ -379,6 +396,40 @@ class _PressScaleState extends State<PressScale> {
           duration: Duration(milliseconds: _down ? 100 : 180),
           child: widget.child,
         ),
+      ),
+    );
+  }
+}
+
+/// 空状态: 大图标光晕圆 + 标题 + 说明, 各页统一。
+class EmptyState extends StatelessWidget {
+  const EmptyState({super.key, required this.icon, required this.title, this.hint});
+  final IconData icon;
+  final String title;
+  final String? hint;
+  @override
+  Widget build(BuildContext context) {
+    final TextTheme text = Theme.of(context).textTheme;
+    return Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Container(
+            width: 84, height: 84,
+            decoration: const BoxDecoration(
+              shape: BoxShape.circle,
+              gradient: LinearGradient(colors: <Color>[Color(0x405B4DFF), Color(0x262EE66B)]),
+              border: Border.fromBorderSide(BorderSide(color: AppColors.glassBorderDark)),
+            ),
+            child: Icon(icon, size: 38, color: AppColors.brandPurple),
+          ),
+          const SizedBox(height: AppSpacing.lg),
+          Text(title, style: text.titleMedium, textAlign: TextAlign.center),
+          if (hint != null) ...<Widget>[
+            const SizedBox(height: AppSpacing.sm),
+            Text(hint!, style: text.labelMedium, textAlign: TextAlign.center),
+          ],
+        ],
       ),
     );
   }

@@ -171,9 +171,7 @@ class _WorkflowsPageState extends ConsumerState<WorkflowsPage> {
       );
     }
     if (_runs.isEmpty) {
-      return Center(
-        child: Text('还没有工作流运行', style: theme.textTheme.bodyMedium),
-      );
+      return const EmptyState(icon: Icons.account_tree_outlined, title: '还没有工作流运行', hint: '点右上角新建运行, 进度会显示在这里');
     }
     return ListView.separated(
       itemCount: _runs.length,
