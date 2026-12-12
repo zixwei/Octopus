@@ -39,21 +39,21 @@
 
 ## 3. 触发和推进
 
-### 3.1 建群与管理 (全部租户 Key; agent Key 403; 跨租户 id 404) **[Q定: 路由形状]**
+### 3.1 建群与管理 (建群/列表/单群/发消息/时间线: 租户或成员 agent Key; 改名/置顶/成员/删除/文件/转交: 租户 Key; 跨租户或非成员 id 404) **[Q定: 路由形状]**
 
 沿用仓库现有风格 (动作用 POST 子路径, ApiClient 现有 get/post/put 即可, 不引入 PATCH/DELETE):
 
 | 路由 | 作用 |
 |---|---|
-| `POST /group-chats` | body `{name?, agent_ids[], client_idempotency_key}`; 0 个成员 400; 有未知 / 非 Active / 他租户 / `console` 400; 同键重发返回原群 `stored=false` |
-| `GET /group-chats` | 本租户未删除的群: 成员、pinned_at、last_activity_at、最后一条预览; 排序 = 置顶在前 (pinned_at 倒序), 其余按 last_activity_at 倒序 |
+| `POST /group-chats` | body `{name?, agent_ids[], client_idempotency_key}`; 租户 Key 0 个成员 400, agent Key 建群时创建者自动加入 (可只给其他人); 有未知 / 非 Active / 他租户 / `console` 400; 同键重发返回原群 `stored=false` |
+| `GET /group-chats` | 本租户未删除的群 (agent Key 只看自己是成员的): 成员、pinned_at、last_activity_at、最后一条预览; 排序 = 置顶在前 (pinned_at 倒序), 其余按 last_activity_at 倒序 |
 | `GET /group-chats/{id}` | 单群; 已删除 404 |
 | `POST /group-chats/{id}/rename` | `{name}` |
 | `POST /group-chats/{id}/pin`, `/unpin` | 重复置顶/取消是 no-op, 不发事件 |
 | `POST /group-chats/{id}/members` | `{agent_id}` 加人; 已是成员 no-op; 超 8 人 409 |
 | `POST /group-chats/{id}/members/{agent_id}/remove` | 移出; **移的是最后一个成员 409, 什么都不改** (群至少保留 1 个 Agent) |
 | `POST /group-chats/{id}/delete` | `{cancel_open_tasks: bool=false}` 软删; 见 §4 |
-| `POST /group-chats/{id}/messages` | 发群消息, 见 §3.2 |
+| `POST /group-chats/{id}/messages` | 发群消息, 见 §3.2; 成员 agent 可发, 记录 `sender_agent_id`, 不投递给发送者本人 (@ 本人也排除), 非成员 404 |
 | `GET /group-chats/{id}/timeline?limit=` | 合并时间线, 默认 100, 上限 500 |
 | `GET /group-chats/{id}/files` | 本群映射任务上的 COMPLETED 产物 (带 agent_id、task_id), 下载仍走现有 `GET /tasks/{task_id}/artifacts/{artifact_id}` |
 | `POST /group-chats/{id}/handoffs` | 转交, 见 §3.4 |
@@ -82,13 +82,13 @@
 
 另定:
 
-- **Agent 之间不互相触发**: 只有主人的群消息会扇出; 成员的回复不会再派任务给其他成员, 杜绝群内回复风暴和预算空转。成员要看彼此的话, 靠下一轮群消息带的上下文。
-- **成员不能主动在群里开口**: 没有映射任务就进不了群时间线。
+- **成员在自己任务上的回复不触发新任务**: 回复只进时间线, 不再派任务给其他成员。
+- **成员可以主动在群里开口**: 成员主动发的群消息会扇出给其他成员 (排除本人, @ 只达被 @ 者; 只 @ 本人或单人聊天无可投递对象时 409, 什么都不写)。回复风暴靠预算上限 (`budget_exceeded` 整条拒绝) 与宿主纪律约束。
 
 ### 3.4 群成员的回复、时间线与转交 **[Q定]**
 
 - 回复: 成员在自己的群任务上照常 `POST /tasks/{id}/messages`, 会话正常结束 -> completed, 最后一条即报告 (现有 §7.3 生命周期, 不改)。
-- 时间线 (`GET /group-chats/{id}/timeline`) 合并三类: `group_messages` (主人发言, 只出一次); 映射任务上 **sender = 该任务 assignee** 的消息 (成员回复); 映射任务的失败/取消 (系统行, 带 failure_reason)。不收录: 映射任务上 `console` 写的 `task.body` 副本 (它们是投递副本, 不重复显示); 其他 agent 在别人任务上发的消息 (现有 API 允许同租户 agent 往任意任务发消息, 群时间线不认)。回复归属到它之前最近一条投给该任务的群消息。已移出成员在未完成任务上的回复照常显示, 标"(已移出)"。
+- 时间线 (`GET /group-chats/{id}/timeline`) 合并三类: `group_messages` (群消息, 主人或成员发言, 带 `sender_agent_id`/`sender_name`, 只出一次); 映射任务上 **sender = 该任务 assignee** 的消息 (成员回复); 映射任务的失败/取消 (系统行, 带 failure_reason)。不收录: 映射任务上 `console` 写的 `task.body` 副本 (它们是投递副本, 不重复显示); 其他 agent 在别人任务上发的消息 (现有 API 允许同租户 agent 往任意任务发消息, 群时间线不认)。回复归属到它之前最近一条投给该任务的群消息。已移出成员在未完成任务上的回复照常显示, 标"(已移出)"。
 - **转交**: 只由主人在群里发起: `POST /group-chats/{id}/handoffs {from_task_id, to_agent_id, note?, client_idempotency_key}`。规则沿用 `/tasks/{id}/relay`: 源任务必须是本群映射任务且 completed; 目标必须是本群现成员、Active、不是源任务的 agent; 先查预算; 新任务 `group_id` = chat_id、`relayed_from_task_id` = 源任务, body = note + 源任务报告 + 源任务 COMPLETED 产物清单; 映射表记 `kind=handoff`; 同键幂等。不改现有 `/relay` 路由的行为 (它仍写 `group_id=None`)。转交出来的任务, 主聊就是接收的那个 agent (§1 口径不变)。转交算一次新派发, 计预算、记 `task.create` + `group.handoff` 审计。
 
 ### 3.5 群消息的 SSE 事件 **[Q定]**
@@ -97,21 +97,21 @@
 
 | event | payload |
 |---|---|
-| `group.created` | chat_id, name, members[], pinned_at |
+| `group.created` | chat_id, name, members[], pinned_at, created_by_agent_id |
 | `group.updated` | chat_id, name, pinned_at, changed ("name" / "pinned") |
 | `group.member.added` / `group.member.removed` | chat_id, agent_id |
 | `group.deleted` | chat_id, cancelled_task_ids[] |
-| `group.message` | chat_id, group_message_id, text, mentions, deliveries[] |
+| `group.message` | chat_id, group_message_id, text, mentions, deliveries[], sender_agent_id |
 | `group.handoff` | chat_id, from_task_id, task_id, to_agent_id |
 
-- 成员回复、任务状态不新造事件: 继续走现有 `task.created` / `task.message` / `task.status.changed`; 客户端用 `group.message.deliveries[].task_id` 和 `GET /group-chats` 返回的映射把 task_id 归到群。**不改任何现有事件的 payload。**
+- 成员回复、任务状态不新造事件: 继续走现有 `task.created` / `task.message` / `task.status.changed`; 客户端用 `group.message.deliveries[].task_id` 和 `GET /group-chats` 返回的映射把 task_id 归到群。现有事件 payload **只加字段, 不删字段、不改义** (如 `group.created` 加 `created_by_agent_id`, `group.message` 加 `sender_agent_id`)。
 - `group.*` 只推给租户 Key 的 SSE / 补查。agent Key 的 `GET /events?tasks=` 列 chat_id 会按 D16 规则 400 (chat_id 不是它的任务), 这是有意的: agent 只通过自己的群任务参与。
 - 事件 7 天后清理不影响群数据, 群列表、时间线全从表里读; 收到 `resync` 客户端全量刷新。
 
 ## 4. 护栏
 
 - 预算: 每份扇出、每次转交都在建任务前查预算, 超限整条拒绝 (403, 什么都不写), 客户端发送前显示"将投递给 N 个成员"。v0.1 不做付费步审批 (工作流那套 needs_approval 不搬过来)。
-- 权限: 所有 `/group-chats` 路由要租户 Key (`require_tenant_auth`, agent Key 403); 跨租户 404 不泄露存在。成员必须同租户。
+- 权限: 建群/列表/单群/发消息/时间线接受租户 Key 或成员 agent Key (`require_api_key`, agent 只见自己所在的群, 非成员 404); 改名/置顶/成员增删/删除/文件/转交要租户 Key (`require_tenant_auth`, agent Key 403); 跨租户 404 不泄露存在。成员必须同租户。连接方式见 docs/connect-agents.md。
 - 不静默丢: 跳过的成员写进 deliveries 并显示; 投递中断可同键重发补齐; 删群不删任务、消息、产物、审计。
 - 删群: 软删, 群从列表消失, `GET` 404; `cancel_open_tasks=false` (默认) 时未完成的群任务继续跑, 仍可在"任务"页看到; `true` 时把它们走现有状态机转 cancelled (submitted/working -> cancelled 本来合法), 每条照常审计。客户端删除确认框显示未完成数并给这个勾选。
 - 移出成员: 不自动取消它手上的群任务 (取消由主人决定), 只是之后不再投递给它。
@@ -152,7 +152,7 @@
 Hub (pytest, 新增 tests/test_group_chat.py):
 
 - 建群: 0 成员、未知成员、非 Active、他租户成员、`console` 都 400 且什么都不写; 合法建群 200, 同一事务出一条 `group.created`; 同键重发返回同一 chat_id、`stored=false`、不出第二条事件。
-- 凭证: agent Key 调任一 `/group-chats` 路由 403; 跨租户 chat_id 404。
+- 凭证: 成员 agent Key 可建群 (自动加入)、列自己的群、读单群/时间线、发消息 (不投本人, @ 只达被 @ 者); 非成员 agent 404; 管理类路由 agent Key 403; 跨租户 chat_id 404。
 - 改名、Pin、Unpin 落库并各出一条 `group.updated`; 重复 Pin 不出事件; 第二个客户端 `GET` 立即看到。
 - 移出最后一个成员 409 且成员不变; 第 9 个成员 409; 重复加人 no-op。
 - 3 人群发 1 条消息 -> 3 个任务, `group_id`=chat_id, body 含原文和上下文; 同键重发任务数、消息数、事件数都不变; 中途注入失败后同键重发补齐, 无重复。
@@ -160,12 +160,12 @@ Hub (pytest, 新增 tests/test_group_chat.py):
 - `mentions` 只投被 @ 的人; @ 非成员 400。
 - 预算超限 403 `budget_exceeded`, 0 任务、0 群消息、0 计费。
 - 一个成员 Suspended: deliveries 里 skipped 带原因, 其余照投; 全部不可投 409, 什么都不写。
-- 成员回复出现在时间线并归属正确; 别的 agent 往群任务上发的消息不进时间线; `console` 的 body 副本不进时间线; 成员回复不产生任何新任务 (agent 间不互相触发)。
+- 成员回复出现在时间线并归属正确; 别的 agent 往群任务上发的消息不进时间线; `console` 的 body 副本不进时间线; 成员在自己任务上的回复不产生任何新任务; 成员主动发的群消息扇出给其他成员 (排除本人, @ 只达被 @ 者)。
 - 转交: 源任务未完成 400; 目标非成员 400; 合法转交新任务 `group_id`=chat_id、`relayed_from_task_id` 正确、body 列出源 COMPLETED 产物; 同键幂等; 预算超限 403。
 - Files 只含映射任务的 COMPLETED 产物; 用 `/tasks/batch` 带同一 group_id 塞进来的任务不出现在时间线和 Files。
 - 删群: 软删后 `GET` 404、列表不见, 任务/消息/产物/审计都在; `cancel_open_tasks=true` 把未完成群任务转 cancelled, `false` 不动; 出一条 `group.deleted`。
 - 每个写操作都有审计, `GET /audit/verify` ok。
-- 现有测试全过; 现有路由、字段、事件 payload 不变 (`/relay` 仍写 `group_id=None`)。
+- 现有测试全过; 现有路由不变, 字段与事件 payload 只加字段、不删不改义 (`/relay` 仍写 `group_id=None`)。
 
 Flutter (flutter test + 真机):
 
@@ -199,9 +199,9 @@ Flutter (flutter test + 真机):
 6. 全员投递、各自可回; @ 只投被 @ 者; 未回不伪造。
 7. 并行回复, 按落库时间显示, 不保证顺序。
 8. 不共享长期记忆, 只共享群上下文。
-9. agent 之间不互相触发; 成员不能主动开口。
+9. 成员在自己任务上的回复不触发新任务; 成员可主动发群消息, 扇出给其他成员 (排除本人, @ 只达被 @ 者), 风暴靠预算上限与宿主纪律约束。
 10. 转交只由主人在群内发起, 规则沿用 relay, 不改现有 `/relay`。
-11. SSE 新增 6 类 `group.*` 事件, 不改现有事件。
+11. SSE 新增 6 类 `group.*` 事件; 现有事件 payload 只加字段, 不删不改义。
 12. 删群软删, 默认不取消未完成任务; 移出成员不取消任务。
 13. v0.1 群内不发文件, 只看 Files; 不做付费步审批。
 14. 入口文案用"添加成员 / 创建群聊", 不新增"创建 Agent"。
