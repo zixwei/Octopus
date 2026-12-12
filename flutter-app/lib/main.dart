@@ -1317,12 +1317,11 @@ class _AuroraBackgroundState extends State<_AuroraBackground>
     duration: const Duration(seconds: 40),
   );
 
+  // 单色系光晕 (翡翠绿同族), 不用紫蓝彩虹渐变。
   static const List<Color> _colors = <Color>[
-    Color(0x5522C55E),
-    Color(0x4410B981),
-    Color(0x443B82F6),
-    Color(0x338B5CF6),
-    Color(0x3314B8A6),
+    Color(0x2E22C55E),
+    Color(0x1F14B8A6),
+    Color(0x1710B981),
   ];
 
   @override
@@ -1374,7 +1373,7 @@ class _AuroraPainter extends CustomPainter {
     // 细磨砂颗粒: 固定种子, 不随帧变化。
     final Random rnd = Random(7);
     final Paint grain = Paint()..color = const Color(0x08FFFFFF);
-    for (int i = 0; i < 1200; i++) {
+    for (int i = 0; i < 500; i++) {
       canvas.drawRect(
         Rect.fromLTWH(rnd.nextDouble() * size.width, rnd.nextDouble() * size.height, 1, 1),
         grain,

@@ -6,20 +6,20 @@ import 'package:flutter/material.dart';
 class AppColors {
   AppColors._();
 
-  static const Color darkBackground = Color(0xFF08090A);
-  static const Color darkSurface = Color(0xFF0F1011);
-  static const Color darkBorder = Color(0x1FFFFFFF);
+  static const Color darkBackground = Color(0xFF0B0E13);
+  static const Color darkSurface = Color(0xFF12161E);
+  static const Color darkBorder = Color(0x14FFFFFF);
   // 翡翠绿 accent (定样 v3), 固定不可改。
   static const Color accent = Color(0xFF22C55E);
-  static const Color accentMuted = Color(0x2922C55E);
+  static const Color accentMuted = Color(0x2422C55E);
   // 毛玻璃: 半透明面板 + 1px 浅色边框; 关闭毛玻璃时用 darkSurface 实色。
-  static const Color glassFillDark = Color(0x1AFFFFFF);
-  static const Color glassBorderDark = Color(0x29FFFFFF);
+  static const Color glassFillDark = Color(0x0FFFFFFF);
+  static const Color glassBorderDark = Color(0x1AFFFFFF);
   static const Color statusAmber = Color(0xFFF59E0B);
   static const Color statusRed = Color(0xFFEF4444);
   static const double glassBlurSigma = 12;
-  static const Color textPrimaryDark = Color(0xFFFAFAFA);
-  static const Color textSecondaryDark = Color(0x99FAFAFA);
+  static const Color textPrimaryDark = Color(0xFFF2F4F7);
+  static const Color textSecondaryDark = Color(0xFF9AA3B2);
   static const Color lightBackground = Color(0xFFFAFAFA);
   static const Color lightSurface = Color(0xFFFFFFFF);
   static const Color lightBorder = Color(0x1F08090A);
@@ -32,8 +32,8 @@ class AppColors {
 class AppRadius {
   AppRadius._();
 
-  static const double small = 6;
-  static const double large = 12;
+  static const double small = 10;
+  static const double large = 16;
   // 语义别名: md=12 (与 large 同值)。
   static const double md = large;
 }
@@ -114,22 +114,22 @@ class AppTheme {
       titleLarge: TextStyle(
         fontFamily: fontFamily,
         fontWeight: FontWeight.w600,
-        fontSize: 22,
-        height: 1.5,
+        fontSize: 20,
+        height: 1.4,
         color: textPrimary,
       ),
       titleMedium: TextStyle(
         fontFamily: fontFamily,
         fontWeight: FontWeight.w600,
-        fontSize: 20,
-        height: 1.5,
+        fontSize: 16,
+        height: 1.4,
         color: textPrimary,
       ),
       bodyMedium: TextStyle(
         fontFamily: fontFamily,
         fontWeight: FontWeight.w400,
         fontSize: 14,
-        height: 1.75,
+        height: 1.55,
         color: textPrimary,
       ),
       labelMedium: TextStyle(
@@ -209,7 +209,8 @@ class AppTheme {
           shape: const RoundedRectangleBorder(
             borderRadius: BorderRadius.all(Radius.circular(AppRadius.small)),
           ),
-          textStyle: const TextStyle(fontFamily: fontFamily, fontSize: 14),
+          textStyle: const TextStyle(fontFamily: fontFamily, fontSize: 14, fontWeight: FontWeight.w600),
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
         ),
       ),
       textButtonTheme: TextButtonThemeData(
@@ -227,6 +228,21 @@ class AppTheme {
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(AppRadius.small),
           ),
+        ),
+      ),
+      dialogTheme: DialogThemeData(
+        backgroundColor: surface,
+        elevation: 0,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(AppRadius.large),
+          side: BorderSide(color: border),
+        ),
+      ),
+      chipTheme: ChipThemeData(
+        backgroundColor: surface,
+        side: BorderSide(color: border),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(999),
         ),
       ),
       snackBarTheme: SnackBarThemeData(
@@ -301,7 +317,7 @@ class GlassPanel extends StatelessWidget {
             ? const LinearGradient(
                 begin: Alignment.topLeft,
                 end: Alignment.bottomRight,
-                colors: <Color>[Color(0x29FFFFFF), Color(0x0DFFFFFF)],
+                colors: <Color>[Color(0x14FFFFFF), Color(0x08FFFFFF)],
               )
             : null,
       ),
