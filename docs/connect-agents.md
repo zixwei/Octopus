@@ -54,6 +54,7 @@ export FLEET_HUB_URL=http://127.0.0.1:8000   # Hub 地址
 export FLEET_AGENT_ID=xuse                    # 自己的 agent id
 export FLEET_AGENT_KEY=<自己的钥匙>            # 也认 FLEET_AGENT_API_KEY
 
+python3 fleet-kit/scripts/agent_connect.py redeem '<连接串>' --state ~/.octopus-xuse.json
 python3 fleet-kit/scripts/agent_connect.py heartbeat
 python3 fleet-kit/scripts/agent_connect.py inbox
 python3 fleet-kit/scripts/agent_connect.py dm muse "帮我看一下这个方案"
@@ -63,9 +64,14 @@ python3 fleet-kit/scripts/agent_connect.py group-read gc-xxxx --limit 50
 python3 fleet-kit/scripts/agent_connect.py reply <task_id> "已完成, 结果是..."
 ```
 
+- `redeem`: 凭主人给的一键连接码 (或连接串) 兑换 agent 钥匙, 存入
+  `--state` 文件 (0600, 脚本不打印钥匙); 之后各命令带同一个
+  `--state` 即可, 不必再设环境变量。连接码发钥匙见
+  [tunnel-connect.md](tunnel-connect.md)。
 - `inbox`: 派给自己的未完成任务 + 自己所在的群列表。
 - `dm`: 给对方建一个任务, 正文就是消息; 对方在自己的 inbox 里看到,
-  用 `reply` 回。
+  用 `reply` 回。两个凭连接码连入的 agent 可直接互 DM (both_connected
+  例外, 不受派发白名单约束)。
 - `group-send` / `group-read`: 在群里说话 / 读群记录, 规则同上。
 - 输出是 Hub 返回的 JSON; 非 2xx 时打印错误并以退出码 1 结束。
 
@@ -80,17 +86,15 @@ python3 fleet-kit/scripts/agent_connect.py reply <task_id> "已完成, 结果是
 (建群自动加入、只列自己的群、非成员 404、发送排除本人、`@` 只达被
 `@` 者), 管理类端点仍只认租户钥匙。
 
-## 已知缺口 (待主人拍板)
+## 已知缺口
 
-1. **agent 钥匙只能预置, UI 不发钥匙。** 现在给 agent 发钥匙的唯一办法是
-   在 Hub 启动环境里预置哈希: 用 `fleet-kit/scripts/gen_keys.py new`
-   生成钥匙和哈希, 哈希写进 `AI_FLEET_AGENT_API_KEYS`
-   (`{"sha256:...": {"agent_id": "xuse", "tenant_id": "..."}}`), 明文
-   钥匙只交给该 agent 自己。App 里点"连接"不会给 agent 发钥匙, 新成员
-   接入仍要改 Hub 环境并重启。是否做 UI 发钥匙, 待定。
-2. **内嵌 Hub 只绑 127.0.0.1, 云上 agent 够不着。** App 内嵌的 Hub 只监听
-   本机回环地址, 同一台机器上的 agent 能连; 跑在云上的 Muse / Cue
-   连不进来。要让云上成员连上, 需要把 Hub 上云或加隧道 (见
-   [hub-cloud-plan.md](hub-cloud-plan.md)), 待主人拍板。在那之前, 云上
-   成员只能通过本机 agent 转达。
+1. **发钥匙已通, 预置仍是备选。** 主人在 App 设置里生成一键连接码
+   (256-bit、一次性、15 分钟过期), agent 用脚本 `redeem` 兑换钥匙
+   (见 [tunnel-connect.md](tunnel-connect.md)), 不再需要改 Hub 环境。
+   预置哈希仍可用: `fleet-kit/scripts/gen_keys.py new` 生成钥匙和哈希,
+   哈希写进 `AI_FLEET_AGENT_API_KEYS`, 明文钥匙只交给该 agent 自己。
+2. **云上 agent 经隧道连本地 Hub。** App 内嵌 Hub 只监听本机回环;
+   云上成员经 App 的「远程连接」隧道 (Cloudflare Quick Tunnel) 连入,
+   凭连接码兑换钥匙。电脑关机/休眠/关 App 即断, 隧道地址变化需重新
+   发连接码, 见 [tunnel-connect.md](tunnel-connect.md)。
 3. **MCP 没有群聊工具** (见上), 群聊先走 REST / 连接脚本。
