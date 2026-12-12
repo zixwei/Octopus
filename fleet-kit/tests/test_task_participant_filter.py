@@ -3,7 +3,8 @@
 Real TestClient, three connect-code agents A/B/C in one tenant: A DMs B.
 A (creator) and B (assignee) list and read the task; C (same tenant,
 not a participant) does not see it in GET /tasks, gets 404 on the
-detail (no title leak) and 403 posting a message. The tenant key still
+detail and on correlation (no title/status/count leak) and 403
+posting a message. The tenant key still
 sees everything. A message-only participant (recipient of a message on
 a task they neither created nor are assigned) also sees the task.
 """
@@ -123,3 +124,15 @@ def test_message_only_participant_sees_task(client, thread):
         "event_type": "task.message", "payload": {"text": "thanks"},
         "idempotency_key": "thanks-1"})
     assert ok.status_code == 200, ok.text
+
+
+def test_correlation_nonparticipant_404_no_status_or_counts(client, thread):
+    tid, ha, hb, hc, secret = thread
+    for headers in (ha, hb, TENANT):
+        resp = client.get(f"/tasks/{tid}/correlation", headers=headers)
+        assert resp.status_code == 200, resp.text
+        assert "status" in resp.json()
+    denied = client.get(f"/tasks/{tid}/correlation", headers=hc)
+    assert denied.status_code == 404, denied.text
+    for leaked in ("status", "messages_total", "receipts_total", secret):
+        assert leaked not in denied.text
