@@ -155,6 +155,21 @@ def test_dm_roundtrip_sender_reads_reply(monkeypatch, capsys):
     assert [m["text"] for m in out["messages"]] == [long_dm, long_reply]
 
 
+def test_messages_error_path_surfaces(monkeypatch, capsys):
+    # Non-participant 403 (Hub participant check) and unknown-task 404
+    # must surface as a nonzero exit with the Hub detail, not empty text.
+    mod = _load()
+    for status, detail in (
+        (403, "agent is not a participant of this task"),
+        (404, "task not found"),
+    ):
+        monkeypatch.setattr(
+            mod, "request",
+            lambda *a, s=status, d=detail, **k: (s, {"detail": d}))
+        assert mod.cmd_messages(SimpleNamespace(task_id="t9")) == 1
+        assert detail in capsys.readouterr().out
+
+
 def test_inbox_self_dm_not_duplicated(monkeypatch, capsys):
     mod = _load()
     monkeypatch.setattr(mod, "request", _FakeHub(mod).request)

@@ -1884,8 +1884,24 @@ def send_message(task_id: str, body: MessageIn, auth=Depends(require_task_auth))
 
 @app.get("/tasks/{task_id}/messages")
 def list_messages(task_id: str, auth=Depends(require_api_key)):
-    _get_task_for_tenant(task_id, auth["tenant_id"])
-    return bus.list_for_task(task_id)
+    task = _get_task_for_tenant(task_id, auth["tenant_id"])
+    messages = bus.list_for_task(task_id)
+    # Participant check (#99 review): a tenant key reads its whole
+    # tenant, but an agent credential may only read a task it takes
+    # part in -- assignee, creator, or sender/recipient of one of its
+    # messages. Any other agent in the tenant gets 403 and no text.
+    agent_id = auth.get("agent_id")
+    if agent_id is not None and agent_id not in (
+        task["agent_id"], task.get("created_by_agent_id")
+    ) and not any(
+        agent_id in (m.get("sender_agent_id"), m.get("recipient_agent_id"))
+        for m in messages
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="agent is not a participant of this task",
+        )
+    return messages
 
 
 class ReceiptIn(BaseModel):
