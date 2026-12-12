@@ -516,4 +516,56 @@ void main() {
     expect(c.notice, isNull);
     await c.stop();
   });
+
+  test('ensureStarted: 开关开但未启动/已失败时拉起, 已连接不重复拉', () async {
+    int starts = 0;
+    final List<_FakeProcess> procs = <_FakeProcess>[];
+    final TunnelController c = TunnelController(
+      starter: (String exe, List<String> args) async {
+        starts++;
+        final _FakeProcess p = _FakeProcess();
+        procs.add(p);
+        return p;
+      },
+      resolveExe: () => 'cloudflared.exe',
+      resolvePort: () => 8000,
+      providers: const <TunnelProvider>[TunnelProvider.cloudflare],
+    );
+    // 启动对账: phase off -> 拉起。
+    await c.ensureStarted();
+    expect(starts, 1);
+    expect(c.phase, TunnelPhase.starting);
+    expect(c.wantOn, isTrue);
+    // 连接中再对账不重复拉。
+    await c.ensureStarted();
+    expect(starts, 1);
+    procs.single.err.add(
+        utf8.encode('INF | https://calm-river-99.trycloudflare.com |\n'));
+    await Future<void>.delayed(Duration.zero);
+    expect(c.phase, TunnelPhase.connected);
+    await c.ensureStarted();
+    expect(starts, 1);
+    // 失败后 (进程没连上就退出, 无备选) ensureStarted 可重试拉起。
+    await c.stop();
+    await c.ensureStarted();
+    expect(starts, 2);
+    procs.last.kill();
+    await Future<void>.delayed(Duration.zero);
+    expect(c.phase, TunnelPhase.failed);
+    await c.ensureStarted();
+    expect(starts, 3);
+    expect(c.phase, TunnelPhase.starting);
+    await c.stop();
+  });
+
+  test('tunnelStatusLabel: 开关开+未启动不写已关闭', () {
+    expect(
+        tunnelStatusLabel(switchOn: true, phase: TunnelPhase.off), '未启动');
+    expect(
+        tunnelStatusLabel(switchOn: false, phase: TunnelPhase.off), '已关闭');
+    expect(tunnelStatusLabel(switchOn: true, phase: TunnelPhase.connected),
+        '已连接');
+    expect(tunnelStatusLabel(switchOn: true, phase: TunnelPhase.failed),
+        '连接失败');
+  });
 }

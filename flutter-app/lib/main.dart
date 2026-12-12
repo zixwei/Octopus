@@ -482,6 +482,15 @@ class _RootGateState extends ConsumerState<RootGate> {
   }
 
   void _onEmbeddedHubChanged() {
+    // 远程连接开关开着时, Hub 一就绪 (含自动重启后) 就对账拉起隧道。
+    // 旧逻辑只在启动 then 里拉一次, Hub 当时没就绪/后来重启就再没人拉,
+    // 开关开着状态却"已关闭" (真机 0.1.15)。
+    if (embeddedHub.phase == EmbeddedHubPhase.ready &&
+        appPrefs.value['remoteTunnel'] == true &&
+        (tunnel.phase == TunnelPhase.off ||
+            tunnel.phase == TunnelPhase.failed)) {
+      unawaited(tunnel.ensureStarted());
+    }
     if (mounted) setState(() {});
   }
 
@@ -547,7 +556,7 @@ class _RootGateState extends ConsumerState<RootGate> {
       unawaited(embeddedHub.start().then((_) {
         if (appPrefs.value['remoteTunnel'] == true &&
             embeddedHub.phase == EmbeddedHubPhase.ready) {
-          unawaited(tunnel.start());
+          unawaited(tunnel.ensureStarted());
         }
       }));
     }
@@ -1918,16 +1927,37 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
                   imageBytes: identity.avatarBytes),
               title: Text(identity.maskedEmail.isEmpty ? 'Google 账号' : identity.maskedEmail,
                   overflow: TextOverflow.ellipsis),
-              subtitle: const Text('已用 Google 登录 · 成员订阅与该账号绑定'),
+              subtitle: Text(loginController.needsAvatarRefresh
+                  ? '已用 Google 登录 · 头像还没同步, 重新登录一次即可显示'
+                  : '已用 Google 登录 · 成员订阅与该账号绑定'),
             ),
             Align(
               alignment: Alignment.centerLeft,
-              child: OutlinedButton(
-                onPressed: () {
-                  Navigator.of(context).pop();
-                  unawaited(loginController.signOut());
-                },
-                child: const Text('退出登录'),
+              child: Wrap(
+                spacing: AppSpacing.sm,
+                children: <Widget>[
+                  if (loginController.needsAvatarRefresh)
+                    FilledButton(
+                      onPressed: () {
+                        Navigator.of(context).pop();
+                        unawaited(loginController.signInWithGoogle());
+                      },
+                      child: const Text('重新登录刷新头像'),
+                    ),
+                  if (loginController.needsAvatarBackfill)
+                    OutlinedButton(
+                      onPressed: () =>
+                          unawaited(loginController.retryAvatarBackfill()),
+                      child: const Text('重试获取头像'),
+                    ),
+                  OutlinedButton(
+                    onPressed: () {
+                      Navigator.of(context).pop();
+                      unawaited(loginController.signOut());
+                    },
+                    child: const Text('退出登录'),
+                  ),
+                ],
               ),
             ),
           ]);
@@ -1975,8 +2005,10 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
               if (mounted) setState(() {});
             },
           ),
-          Text('隧道状态: ${tunnelPhaseLabel(tunnel.phase)}'
+          Text('隧道状态: ${tunnelStatusLabel(switchOn: on, phase: tunnel.phase)}'
               '${tunnel.provider != null && tunnel.phase != TunnelPhase.off ? ' (${tunnelProviderLabel(tunnel.provider!)})' : ''}'),
+          if (on && tunnel.phase == TunnelPhase.off)
+            const Text('开关已开但隧道还没启动, 点重新连接即可。'),
           if (tunnel.url != null)
             SelectableText('隧道地址: ${tunnel.url}'),
           if (tunnel.notice != null) Text(tunnel.notice!),
@@ -1984,9 +2016,25 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
           const SizedBox(height: AppSpacing.sm),
           Align(
             alignment: Alignment.centerLeft,
-            child: FilledButton(
-              onPressed: tunnel.isConnected ? _showConnectCodeDialog : null,
-              child: const Text('生成连接码'),
+            child: Wrap(
+              spacing: AppSpacing.sm,
+              children: <Widget>[
+                FilledButton(
+                  onPressed: tunnel.isConnected ? _showConnectCodeDialog : null,
+                  child: const Text('生成连接码'),
+                ),
+                if (on &&
+                    (tunnel.phase == TunnelPhase.off ||
+                        tunnel.phase == TunnelPhase.failed))
+                  OutlinedButton(
+                    onPressed: () async {
+                      await embeddedHub.start();
+                      await tunnel.ensureStarted();
+                      if (mounted) setState(() {});
+                    },
+                    child: const Text('重新连接'),
+                  ),
+              ],
             ),
           ),
         ]);

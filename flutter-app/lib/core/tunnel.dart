@@ -29,6 +29,12 @@ String tunnelPhaseLabel(TunnelPhase phase) => switch (phase) {
       TunnelPhase.failed => '连接失败',
     };
 
+/// 设置页状态文案: 开关开着但隧道没跑起来时不能写"已关闭" (与开关
+/// 脱节, 真机 0.1.15 实测), 写"未启动"并由界面给重试入口。
+String tunnelStatusLabel(
+        {required bool switchOn, required TunnelPhase phase}) =>
+    switchOn && phase == TunnelPhase.off ? '未启动' : tunnelPhaseLabel(phase);
+
 String tunnelProviderLabel(TunnelProvider provider) => switch (provider) {
       TunnelProvider.cloudflare => 'Cloudflare 隧道',
       TunnelProvider.pinggy => 'Pinggy 隧道 (SSH 443 端口)',
@@ -197,6 +203,9 @@ class TunnelController extends ChangeNotifier {
   String? get notice => _notice;
   bool get isConnected => _phase == TunnelPhase.connected && _url != null;
 
+  /// 用户是否打开了远程连接 (与持久化开关一致的意图)。
+  bool get wantOn => _wantOn;
+
   static String? _defaultExe() {
     final EmbeddedHubPaths? paths = EmbeddedHubPaths.resolve();
     if (paths == null) return null;
@@ -296,6 +305,19 @@ class TunnelController extends ChangeNotifier {
     _providerIndex = 0;
     _failures.clear();
     await _spawn();
+  }
+
+  /// 开关为开时确保隧道在跑 (启动/Hub 重启后对账): 已在连接/已连接/
+  /// 重连中不动; 没启动 (off) 或已失败 (failed) 就 (重新) 拉起。
+  /// 旧逻辑只在启动那一次 then 里拉, Hub 当时没就绪或后来自动重启,
+  /// 开关开着隧道却永远是"已关闭"且无重试入口 (真机 0.1.15)。
+  Future<void> ensureStarted() async {
+    if (_phase == TunnelPhase.starting ||
+        _phase == TunnelPhase.connected ||
+        _phase == TunnelPhase.reconnecting) {
+      return;
+    }
+    await start();
   }
 
   Future<void> stop() async {
