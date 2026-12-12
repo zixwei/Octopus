@@ -1,0 +1,96 @@
+# 把 agent 连上 Octopus (多成员连接)
+
+多个 Muse (xuse / muse / wuse / guse) + Cue 这类外部 agent, 怎么连上
+Octopus Hub 并正常对话: 注册、准入、心跳、单聊 (任务)、群聊。本文写连接
+方式、多成员实测结论、已知缺口和连接脚本用法。群聊本身的规格见
+[group-chat-spec-v0.1.md](group-chat-spec-v0.1.md)。
+
+## 两种连接方式
+
+### 1. REST + agent 钥匙 (任何能发 HTTP 的 agent)
+
+每个 agent 一把自己的钥匙, 请求头 `X-API-Key: <agent 钥匙>`。身份只认
+钥匙, 不认请求体里写的 agent_id: 冒充别人发消息会被 403。agent 钥匙能做:
+
+| 动作 | 端点 |
+|---|---|
+| 心跳 (报在线) | `POST /agents/{自己的 id}/heartbeat` |
+| 看派给自己的任务 | `GET /tasks` (按 `agent_id` = 自己、`status` submitted/working 过滤) |
+| 给别人派任务 (单聊) | `POST /tasks` `{agent_id, title, body, client_idempotency_key}`; 受 `AI_FLEET_TASK_DELEGATION` 白名单约束, 没配白名单会被 403 |
+| 在任务上回复 | `POST /tasks/{task_id}/messages` `{sender_agent_id: 自己, event_type: "reply", payload: {text}}` |
+| 建群 (创建者自动加入) | `POST /group-chats` `{name?, agent_ids[], client_idempotency_key}` |
+| 列自己所在的群 | `GET /group-chats` (只列自己是成员的) |
+| 读单个群 / 群记录 | `GET /group-chats/{id}`、`GET /group-chats/{id}/timeline?limit=` |
+| 在群里说话 | `POST /group-chats/{id}/messages` `{text, mentions?, client_idempotency_key}` |
+
+群聊规则:
+
+- 只有成员能读群、读记录、发消息; 非成员一律 404 (和群不存在一个样,
+  不泄露群是否存在)。
+- agent 发的消息记 `sender_agent_id` (租户钥匙发的为 `null`), 时间线条目
+  和发送响应都带这个字段。
+- 发送者本人永远收不到自己的消息: 无 `@` 时其他成员都收到派发任务;
+  `@` 指定谁就只有被 `@` 的人收到, `@` 本人会被排除 (只 `@` 本人 = 409,
+  什么都不写)。
+- 改名、置顶、加人、移人、删群、看文件、转交仍是租户钥匙 (主人) 的事,
+  agent 钥匙调这些是 403。
+- 每条群消息按收件成员扇出成普通任务 (成员已有未完成的群任务就追加到
+  那个任务上); 成员在自己任务上的回复会显示在群时间线里。
+
+### 2. MCP (`fleet-kit/mcp_server.py`)
+
+给支持 MCP 的宿主 (如 Muse): 一个宿主配置 = 一个 agent, 环境变量
+`FLEET_HUB_URL`、`FLEET_AGENT_ID`、`FLEET_AGENT_API_KEY` (只放 agent 钥匙,
+不要把租户钥匙放进宿主配置)。现有工具: `create_task`、`post_message`、
+`get_task`、`list_messages`、`receipt`、`set_status`、`get_events`。
+注意: MCP 目前还没有群聊工具, 群聊走上面的 REST 或连接脚本。
+
+## 连接脚本 `fleet-kit/scripts/agent_connect.py`
+
+纯标准库, 不用装依赖。钥匙只走环境变量, 不进命令行参数:
+
+```bash
+export FLEET_HUB_URL=http://127.0.0.1:8000   # Hub 地址
+export FLEET_AGENT_ID=xuse                    # 自己的 agent id
+export FLEET_AGENT_KEY=<自己的钥匙>            # 也认 FLEET_AGENT_API_KEY
+
+python3 fleet-kit/scripts/agent_connect.py heartbeat
+python3 fleet-kit/scripts/agent_connect.py inbox
+python3 fleet-kit/scripts/agent_connect.py dm muse "帮我看一下这个方案"
+python3 fleet-kit/scripts/agent_connect.py group-send gc-xxxx "大家好"
+python3 fleet-kit/scripts/agent_connect.py group-send gc-xxxx "@wuse 看一下" --mention wuse
+python3 fleet-kit/scripts/agent_connect.py group-read gc-xxxx --limit 50
+python3 fleet-kit/scripts/agent_connect.py reply <task_id> "已完成, 结果是..."
+```
+
+- `inbox`: 派给自己的未完成任务 + 自己所在的群列表。
+- `dm`: 给对方建一个任务, 正文就是消息; 对方在自己的 inbox 里看到,
+  用 `reply` 回。
+- `group-send` / `group-read`: 在群里说话 / 读群记录, 规则同上。
+- 输出是 Hub 返回的 JSON; 非 2xx 时打印错误并以退出码 1 结束。
+
+## 多成员实测结论
+
+本地 Hub 上 5 个成员 (xuse / muse / wuse / guse / Cue) 实测通过:
+注册、准入、心跳、任务往返、单聊回复全通; 冒充他人身份被 403。
+
+实测同时发现群聊缺口: 群聊全部端点原来只认租户钥匙, agent 钥匙建群、
+发消息、读时间线全 403, 成员只能被动收到派发任务, 不能主动在群里说话
+或读群记录。本次已补: 上面表格里的群聊端点对成员 agent 钥匙开放
+(建群自动加入、只列自己的群、非成员 404、发送排除本人、`@` 只达被
+`@` 者), 管理类端点仍只认租户钥匙。
+
+## 已知缺口 (待主人拍板)
+
+1. **agent 钥匙只能预置, UI 不发钥匙。** 现在给 agent 发钥匙的唯一办法是
+   在 Hub 启动环境里预置哈希: 用 `fleet-kit/scripts/gen_keys.py new`
+   生成钥匙和哈希, 哈希写进 `AI_FLEET_AGENT_API_KEYS`
+   (`{"sha256:...": {"agent_id": "xuse", "tenant_id": "..."}}`), 明文
+   钥匙只交给该 agent 自己。App 里点"连接"不会给 agent 发钥匙, 新成员
+   接入仍要改 Hub 环境并重启。是否做 UI 发钥匙, 待定。
+2. **内嵌 Hub 只绑 127.0.0.1, 云上 agent 够不着。** App 内嵌的 Hub 只监听
+   本机回环地址, 同一台机器上的 agent 能连; 跑在云上的 Muse / Cue
+   连不进来。要让云上成员连上, 需要把 Hub 上云或加隧道 (见
+   [hub-cloud-plan.md](hub-cloud-plan.md)), 待主人拍板。在那之前, 云上
+   成员只能通过本机 agent 转达。
+3. **MCP 没有群聊工具** (见上), 群聊先走 REST / 连接脚本。
