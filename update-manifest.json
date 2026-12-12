@@ -1,7 +1,7 @@
 {
-  "version": "0.1.15",
-  "notes": "0.1.15: 任务参与隔离 (agent 只看/发自己参与的任务); 含 0.1.14 inbox reply 可读 + 隧道修复。已装旧版可程序内升级。",
-  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.15/agent-fleet-setup-0.1.15.exe",
+  "version": "0.1.16",
+  "notes": "0.1.16: 远程连接开关开着隧道自动拉起+可重试, 旧身份重新登录刷新头像; 含 0.1.15 任务参与隔离。已装旧版可程序内升级。",
+  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.16/agent-fleet-setup-0.1.16.exe",
   "windows_size_mb": 40.2,
-  "windows_sha256": "29eb22617e0970be33ee55c42ec8914c1920665edddb1c5549b193fa6877c09d"
+  "windows_sha256": "ff69fd65294a654a1a4a272113da789e6563511febde29a06b428d6f43e4c708"
 }
