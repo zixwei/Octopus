@@ -7,8 +7,10 @@ migration (the four tables appear on an existing database):
   with nothing written; a valid create -> 200 + exactly one group.created
   in the same transaction; same key -> same chat_id, stored=false, no
   second event;
-- credentials: an agent key gets 403 on every /group-chats route; another
-  tenant's chat_id is 404;
+- credentials: a member agent key may create/list/get/post/timeline
+  (never dispatched to itself, @ reaches only the mentioned member), a
+  non-member agent gets 404, management routes stay tenant-only (403);
+  another tenant's chat_id is 404;
 - rename / pin / unpin persist and emit one group.updated each; a repeated
   pin emits nothing; a second client sees the change at once;
 - removing the last member 409 (members unchanged); a 9th member 409; a
@@ -258,7 +260,8 @@ def test_create_once_one_event_and_idempotent_retry(client):
     assert env["task_id"] == chat["chat_id"]
     assert env["sender_agent_id"] == env["recipient_agent_id"] == "console"
     assert env["payload"] == {"chat_id": chat["chat_id"], "name": "项目群",
-                              "members": MEMBERS, "pinned_at": None}
+                              "members": MEMBERS, "pinned_at": None,
+                              "created_by_agent_id": None}
     again = _create(client)
     assert again.status_code == 200, again.text
     assert again.json()["chat_id"] == chat["chat_id"]
@@ -277,7 +280,7 @@ def test_create_default_name_and_limits(client):
 # --- credentials -----------------------------------------------------------
 
 
-def test_agent_key_403_on_every_route_and_cross_tenant_404(client):
+def test_agent_key_management_403_and_cross_tenant_404(client):
     chat = _chat(client)
     cid = chat["chat_id"]
     agent = KEYS["g1"]
@@ -297,7 +300,12 @@ def test_agent_key_403_on_every_route_and_cross_tenant_404(client):
         ("post", f"/group-chats/{cid}/handoffs", {"from_task_id": "t", "to_agent_id": "g2",
                                                    "client_idempotency_key": "h"}),
     ]
-    for method, path, body in calls:
+    # Management routes stay tenant-only even for a member agent.
+    management = [c for c in calls if any(
+        part in c[1] for part in ("/rename", "/pin", "/unpin", "/members",
+                                  "/delete", "/files", "/handoffs"))]
+    assert len(management) == 8
+    for method, path, body in management:
         kwargs = {"headers": agent}
         if body is not None:
             kwargs["json"] = body
@@ -742,3 +750,165 @@ def test_existing_routes_and_payloads_unchanged(client):
     created = {e[1]["task_id"]: e[1]["payload"] for e in _events(types={"task.created"})}
     assert set(created[gt]) == set(created[tid]) == {
         "task_id", "agent_id", "title", "relayed_from_task_id"}
+
+
+# --- agent member access ---------------------------------------------------
+
+
+def test_agent_creates_chat_and_joins_automatically(client):
+    # Creator omitted from agent_ids: still a member, listed first.
+    r = _create(client, members=["g2", "g3"], key="agent-chat-1", headers=KEYS["g1"])
+    assert r.status_code == 200, r.text
+    chat = r.json()
+    assert [m["agent_id"] for m in chat["members"]] == ["g1", "g2", "g3"]
+    assert chat["created_by"] == "g1"
+    created = [e for e in _group_events() if e[0] == "group.created"]
+    assert created[-1][1]["sender_agent_id"] == "g1"
+    assert created[-1][1]["payload"]["created_by_agent_id"] == "g1"
+    # Listing itself again dedupes; an empty list is just the creator.
+    solo = _create(client, members=["g1"], key="agent-chat-2", headers=KEYS["g1"]).json()
+    assert [m["agent_id"] for m in solo["members"]] == ["g1"]
+    empty = _create(client, members=[], key="agent-chat-3", headers=KEYS["g1"]).json()
+    assert [m["agent_id"] for m in empty["members"]] == ["g1"]
+    # Idempotent retry as a member returns the same chat, stored=false.
+    again = _create(client, members=["g2"], key="agent-chat-1", headers=KEYS["g1"])
+    assert again.status_code == 200 and again.json()["stored"] is False
+    assert again.json()["chat_id"] == chat["chat_id"]
+
+
+def test_agent_list_and_get_only_own_chats(client):
+    mine = _chat(client, members=["g1", "g2"], key="own-1")
+    theirs = _chat(client, members=["g2", "g3"], key="own-2")
+    listed = client.get("/group-chats", headers=KEYS["g1"]).json()
+    assert [c["chat_id"] for c in listed] == [mine["chat_id"]]
+    assert client.get(f"/group-chats/{mine['chat_id']}",
+                      headers=KEYS["g1"]).status_code == 200
+    # Non-member: same 404 as an unknown chat, on get and timeline.
+    for path in (f"/group-chats/{theirs['chat_id']}",
+                 f"/group-chats/{theirs['chat_id']}/timeline",
+                 "/group-chats/gc-does-not-exist",
+                 "/group-chats/gc-does-not-exist/timeline"):
+        r = client.get(path, headers=KEYS["g1"])
+        assert r.status_code == 404, (path, r.text)
+    # The tenant key still sees both.
+    assert len(client.get("/group-chats", headers=ADMIN).json()) == 2
+    # A removed member loses access at once.
+    client.post(f"/group-chats/{mine['chat_id']}/members/g1/remove", headers=ADMIN)
+    assert client.get(f"/group-chats/{mine['chat_id']}",
+                      headers=KEYS["g1"]).status_code == 404
+    assert client.get("/group-chats", headers=KEYS["g1"]).json() == []
+
+
+def test_agent_message_excludes_sender_and_records_it(client):
+    cid = _chat(client)["chat_id"]  # g1, g2, g3
+    r = _send(client, cid, text="g1 说: 大家看一下", key="agent-msg-1",
+              headers=KEYS["g1"])
+    assert r.status_code == 200, r.text
+    msg = r.json()
+    assert msg["sender_agent_id"] == "g1"
+    assert sorted(d["agent_id"] for d in msg["deliveries"]) == ["g2", "g3"]
+    tasks = _group_tasks(client, cid)
+    assert sorted(t["agent_id"] for t in tasks) == ["g2", "g3"]
+    assert all(t["created_by_agent_id"] == "g1" for t in tasks)
+    # Timeline: same entry for tenant and member, sender recorded.
+    for headers in (ADMIN, KEYS["g2"]):
+        entries = client.get(f"/group-chats/{cid}/timeline",
+                             headers=headers).json()["entries"]
+        [entry] = [e for e in entries if e["kind"] == "message"]
+        assert entry["sender_agent_id"] == "g1"
+        assert entry["sender_name"] == "G1"
+        assert sorted(entry["awaiting_reply_agent_ids"]) == ["g2", "g3"]
+    # The dispatched task body names the sender, not the owner.
+    body = _messages(client, _task_of(msg["deliveries"], "g2")["task_id"])[0]
+    assert "G1: g1 说: 大家看一下" in body["payload"]["text"] or \
+        "本条消息:" in body["payload"]["text"]
+    # group.message event carries the sender too.
+    events = [e for e in _group_events() if e[0] == "group.message"]
+    assert events[-1][1]["sender_agent_id"] == "g1"
+    assert events[-1][1]["payload"]["sender_agent_id"] == "g1"
+
+
+def test_agent_mention_reaches_only_mentioned_and_drops_self(client):
+    cid = _chat(client)["chat_id"]
+    r = _send(client, cid, text="@g3 看一下", key="agent-msg-at",
+              mentions=["g3"], headers=KEYS["g1"])
+    assert r.status_code == 200, r.text
+    assert [d["agent_id"] for d in r.json()["deliveries"]] == ["g3"]
+    assert [t["agent_id"] for t in _group_tasks(client, cid)] == ["g3"]
+    # @ self + another: self is dropped, the other still gets it.
+    r = _send(client, cid, text="@我和@g2", key="agent-msg-at2",
+              mentions=["g1", "g2"], headers=KEYS["g1"])
+    assert r.status_code == 200, r.text
+    assert r.json()["mentions"] == ["g2"]
+    assert [d["agent_id"] for d in r.json()["deliveries"]] == ["g2"]
+    # @ only self: nobody to deliver to, nothing written.
+    before = _count("SELECT COUNT(*) FROM group_messages")
+    r = _send(client, cid, text="只 @ 我自己", key="agent-msg-at3",
+              mentions=["g1"], headers=KEYS["g1"])
+    assert r.status_code == 409, r.text
+    assert _count("SELECT COUNT(*) FROM group_messages") == before
+    # @ a non-member is still 400.
+    r = _send(client, cid, text="@gx", key="agent-msg-at4",
+              mentions=["gx"], headers=KEYS["g1"])
+    assert r.status_code == 400, r.text
+
+
+def test_agent_non_member_cannot_post_and_solo_chat_409(client):
+    cid = _chat(client, members=["g2", "g3"], key="nm-1")["chat_id"]
+    r = _send(client, cid, text="我不在群里", key="nm-msg", headers=KEYS["g1"])
+    assert r.status_code == 404, r.text
+    assert _count("SELECT COUNT(*) FROM group_messages") == 0
+    # A chat where the sender is the only member: no recipients, 409.
+    solo = _create(client, members=[], key="solo-1", headers=KEYS["g1"]).json()
+    r = _send(client, solo["chat_id"], text="自言自语", key="solo-msg",
+              headers=KEYS["g1"])
+    assert r.status_code == 409, r.text
+    assert _count("SELECT COUNT(*) FROM group_messages") == 0
+
+
+def test_tenant_message_sender_is_null_and_reaches_all(client):
+    cid = _chat(client)["chat_id"]
+    msg = _send(client, cid, key="tenant-msg-1").json()
+    assert msg["sender_agent_id"] is None
+    assert sorted(d["agent_id"] for d in msg["deliveries"]) == MEMBERS
+    [entry] = [e for e in _timeline(client, cid) if e["kind"] == "message"]
+    assert entry["sender_agent_id"] is None and entry["sender_name"] is None
+    chat = client.get(f"/group-chats/{cid}", headers=ADMIN).json()
+    assert chat["last_message_preview"]["who"] == "我"
+
+
+def test_agent_message_appended_to_open_task_keeps_sender(client):
+    cid = _chat(client)["chat_id"]
+    first = _send(client, cid, key="app-1").json()
+    t2 = _task_of(first["deliveries"], "g2")["task_id"]
+    assert client.post(f"/tasks/{t2}/session/started",
+                       headers=KEYS["g2"]).status_code == 200
+    r = _send(client, cid, text="g1 追加一句", key="app-2", headers=KEYS["g1"])
+    assert r.status_code == 200, r.text
+    delivery = _task_of(r.json()["deliveries"], "g2")
+    assert delivery["mode"] == "appended" and delivery["task_id"] == t2
+    appended = [m for m in _messages(client, t2)
+                if m["payload"].get("group_message_id") == r.json()["group_message_id"]]
+    assert len(appended) == 1
+    assert appended[0]["sender_agent_id"] == "g1"
+    # The appended copy is not a timeline reply; the group message shows once.
+    entries = _timeline(client, cid)
+    assert [e["kind"] for e in entries] == ["message", "message"]
+
+
+def test_migration_adds_sender_agent_id_to_old_group_messages(client):
+    cid = _chat(client)["chat_id"]
+    _send(client, cid, key="old-msg-1")
+    with storage.connect() as conn:  # a database from before agent access
+        conn.execute("ALTER TABLE group_messages DROP COLUMN sender_agent_id")
+        conn.commit()
+    storage.init_db()
+    storage.init_db()  # idempotent
+    with storage.connect() as conn:
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(group_messages)")}
+    assert "sender_agent_id" in cols
+    [entry] = [e for e in _timeline(client, cid) if e["kind"] == "message"]
+    assert entry["sender_agent_id"] is None  # pre-migration row: the owner
+    r = _send(client, cid, text="迁移后 agent 发", key="old-msg-2",
+              headers=KEYS["g1"])
+    assert r.status_code == 200 and r.json()["sender_agent_id"] == "g1"

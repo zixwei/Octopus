@@ -28,8 +28,16 @@ The chat timeline and Files rely ONLY on the group_chat_tasks mapping
 table, never on tasks.group_id: anyone can create tasks with an arbitrary
 group_id through /tasks/batch, and those must not leak into a chat.
 
-Members never trigger each other (§3.3): only the owner's group messages
-fan out; a member reply is a message on its own task and creates nothing.
+Member access (agent keys): a member agent may create a chat (it joins
+automatically), list/read the chats it belongs to, read their timelines
+and post group messages; a non-member agent gets the same 404 as an
+unknown chat, so existence is never leaked. Rename/pin/members/delete/
+handoff/files stay tenant-key only (enforced in app/main.py). An
+agent-sent message records sender_agent_id, never dispatches to the
+sender itself (mentions of the sender are dropped too), and otherwise
+fans out exactly like an owner's: @ one member reaches only that member,
+no @ reaches every other member. A member reply on its own task still
+creates nothing.
 Long-term memory is not shared (principle 3): the only shared thing is the
 group context rendered into a newly dispatched task's body.
 """
@@ -85,12 +93,13 @@ class GroupChatConflict(Exception):
 # --- helpers ---------------------------------------------------------------
 
 
-def _envelope(tenant_id, chat_id, event_type, payload):
+def _envelope(tenant_id, chat_id, event_type, payload, sender_agent_id=None):
     """Hub-initiated group event envelope: same build_envelope as every
-    other event, sender = recipient = "console", task_id column = chat_id."""
+    other event, recipient = "console", task_id column = chat_id. The
+    sender is the acting member for agent-key writes, else "console"."""
     return build_envelope(
         tenant_id=tenant_id,
-        sender_agent_id=CONSOLE_AGENT_ID,
+        sender_agent_id=sender_agent_id or CONSOLE_AGENT_ID,
         recipient_agent_id=CONSOLE_AGENT_ID,
         task_id=chat_id,
         event_type=event_type,
@@ -152,9 +161,21 @@ def _check_member_candidate(tenant_id, agent_id):
     return agent
 
 
-def _get_chat_or_404(tenant_id, chat_id):
+def _acting_agent_id(auth):
+    """The member behind an agent key, or None for the tenant key. The
+    identity always comes from the credential, never from the body."""
+    if auth and auth.get("auth_kind") == "agent":
+        return auth.get("agent_id")
+    return None
+
+
+def _get_chat_or_404(tenant_id, chat_id, agent_id=None):
+    """Unknown, deleted, other-tenant -- and, for an agent key, a chat the
+    agent is not a current member of -- all read the same: 404."""
     chat = db.get_group_chat(chat_id)
     if not chat or chat["tenant_id"] != tenant_id or chat["status"] != "active":
+        raise GroupChatNotFound(chat_id)
+    if agent_id is not None and agent_id not in _current_member_ids(chat_id):
         raise GroupChatNotFound(chat_id)
     return chat
 
@@ -232,7 +253,7 @@ def chat_view(chat, timeline=None):
 
 def _preview(entry):
     if entry["kind"] == "message":
-        who = "我"
+        who = entry.get("sender_name") or "我"
         text = entry["text"]
     elif entry["kind"] == "reply":
         who = entry["agent_name"]
@@ -251,6 +272,7 @@ def _message_view(row):
     return {
         "group_message_id": row["group_message_id"],
         "chat_id": row["chat_id"],
+        "sender_agent_id": row.get("sender_agent_id"),
         "text": row["text"],
         "mentions": row["mentions"],
         "deliveries": row["deliveries"],
@@ -261,10 +283,14 @@ def _message_view(row):
 # --- chats -----------------------------------------------------------------
 
 
-def list_chats(tenant_id):
+def list_chats(tenant_id, agent_id=None):
     """Not-deleted chats of the tenant: pinned first (pinned_at desc), the
-    rest by last_activity_at desc."""
-    views = [chat_view(c) for c in db.list_group_chats(tenant_id)]
+    rest by last_activity_at desc. With an agent key, only the chats that
+    agent is a current member of."""
+    chats = db.list_group_chats(tenant_id)
+    if agent_id is not None:
+        chats = [c for c in chats if agent_id in _current_member_ids(c["chat_id"])]
+    views = [chat_view(c) for c in chats]
     pinned = sorted((v for v in views if v["pinned_at"]),
                     key=lambda v: v["pinned_at"], reverse=True)
     rest = sorted((v for v in views if not v["pinned_at"]),
@@ -272,26 +298,40 @@ def list_chats(tenant_id):
     return pinned + rest
 
 
-def get_chat(tenant_id, chat_id):
-    return chat_view(_get_chat_or_404(tenant_id, chat_id))
+def get_chat(tenant_id, chat_id, agent_id=None):
+    return chat_view(_get_chat_or_404(tenant_id, chat_id, agent_id))
 
 
 def create_chat(tenant_id, name, agent_ids, client_key, auth):
-    """POST /group-chats. A retry with the same key (tenant-scoped) returns
+    """POST /group-chats (tenant key, or an agent key -- the creator
+    joins automatically). A retry with the same key (tenant-scoped) returns
     the original chat with stored=False and writes nothing -- no second
     group.created. Otherwise every member is validated before anything is
     written (400 on the first bad one)."""
+    creator_agent_id = _acting_agent_id(auth)
     existing = db.get_group_chat_by_key(tenant_id, client_key)
     if existing is not None:
+        if creator_agent_id is not None and (
+            existing["status"] != "active"
+            or creator_agent_id not in _current_member_ids(existing["chat_id"])
+        ):
+            # An agent must not learn about a chat it does not belong to,
+            # not even by colliding with its idempotency key.
+            raise GroupChatNotFound(existing["chat_id"])
         view = chat_view(existing)
         audit.record(tenant_id, "group.create.duplicate", existing["chat_id"], {
             "chat_id": existing["chat_id"], "stored": False,
             "principal": audit.principal(auth),
         })
         return view, False
-    if not isinstance(agent_ids, list) or not agent_ids:
+    if not isinstance(agent_ids, list) or (not agent_ids and creator_agent_id is None):
         raise ValueError("a group chat needs at least one member")
+    # An agent creator joins its own chat automatically (first member);
+    # listing itself again is a no-op through the dedupe below.
     member_ids = []
+    if creator_agent_id is not None:
+        _check_member_candidate(tenant_id, creator_agent_id)
+        member_ids.append(creator_agent_id)
     for agent_id in agent_ids:
         _check_member_candidate(tenant_id, agent_id)
         if agent_id not in member_ids:
@@ -306,12 +346,14 @@ def create_chat(tenant_id, name, agent_ids, client_key, auth):
     now = db.now_iso()
     chat = {
         "chat_id": chat_id, "tenant_id": tenant_id, "name": clean,
-        "status": "active", "pinned_at": None, "created_by": tenant_id,
+        "status": "active", "pinned_at": None,
+        "created_by": creator_agent_id or tenant_id,
         "client_idempotency_key": client_key, "created_at": now, "updated_at": now,
     }
     envelope = _envelope(tenant_id, chat_id, "group.created", {
         "chat_id": chat_id, "name": clean, "members": member_ids, "pinned_at": None,
-    })
+        "created_by_agent_id": creator_agent_id,
+    }, sender_agent_id=creator_agent_id)
     stored_id, stored = db.insert_group_chat(chat, member_ids, envelope)
     view = chat_view(db.get_group_chat(stored_id))
     audit.record(tenant_id, "group.create" if stored else "group.create.duplicate",
@@ -447,7 +489,9 @@ def delete_chat(tenant_id, chat_id, cancel_open_tasks, auth):
 
 
 def send_message(tenant_id, chat_id, text, mentions, client_key, auth):
-    """POST /group-chats/{id}/messages (spec §3.2).
+    """POST /group-chats/{id}/messages (spec §3.2; tenant key, or a
+    member agent key -- non-members get 404, the sender is never a
+    recipient).
 
     Phase 1 validates everything and writes nothing on any failure:
     chat exists; text 1-4000; mentions only current members (400); a
@@ -463,7 +507,8 @@ def send_message(tenant_id, chat_id, text, mentions, client_key, auth):
     delivered members resolve to the same task / message (derived keys),
     missing ones are delivered now. A retry never adds a group message, a
     task, a task body or a group.message event."""
-    chat = _get_chat_or_404(tenant_id, chat_id)
+    sender_agent_id = _acting_agent_id(auth)
+    chat = _get_chat_or_404(tenant_id, chat_id, sender_agent_id)
     existing = db.get_group_message_by_key(chat_id, client_key)
     if existing is not None:
         deliveries = _deliver(chat, existing, auth, recheck_budget=True)
@@ -485,9 +530,13 @@ def send_message(tenant_id, chat_id, text, mentions, client_key, auth):
     for agent_id in mentions or []:
         if agent_id not in member_ids:
             raise ValueError(f"agent {agent_id} is not a member of this group chat")
-        if agent_id not in mention_ids:
+        # The sender never receives its own message, @ itself included.
+        if agent_id != sender_agent_id and agent_id not in mention_ids:
             mention_ids.append(agent_id)
-    recipients = mention_ids or member_ids
+    if mentions and not mention_ids:
+        raise GroupChatConflict(
+            "the only mentioned member is the sender; nobody to deliver to")
+    recipients = mention_ids or [a for a in member_ids if a != sender_agent_id]
 
     group_message_id = GROUP_MESSAGE_ID_PREFIX + str(uuid.uuid4())
     plan = []
@@ -516,14 +565,16 @@ def send_message(tenant_id, chat_id, text, mentions, client_key, auth):
 
     row = {
         "group_message_id": group_message_id, "chat_id": chat_id,
-        "tenant_id": tenant_id, "text": text,
+        "tenant_id": tenant_id, "sender_agent_id": sender_agent_id,
+        "text": text,
         "mentions": mention_ids or None, "client_idempotency_key": client_key,
         "deliveries": plan, "created_at": db.now_iso(),
     }
     envelope = _envelope(tenant_id, chat_id, "group.message", {
         "chat_id": chat_id, "group_message_id": group_message_id, "text": text,
+        "sender_agent_id": sender_agent_id,
         "mentions": mention_ids or None, "deliveries": plan,
-    })
+    }, sender_agent_id=sender_agent_id)
     stored_id, stored = db.insert_group_message(row, envelope)
     message = db.get_group_message(stored_id)
     # Audited as soon as the message row exists, so a send interrupted
@@ -531,6 +582,7 @@ def send_message(tenant_id, chat_id, text, mentions, client_key, auth):
     audit.record(tenant_id, "group.message.send" if stored else "group.message.send.duplicate",
                  chat_id, {
                      "chat_id": chat_id, "group_message_id": stored_id,
+                     "sender_agent_id": message.get("sender_agent_id"),
                      "mentions": message["mentions"],
                      "planned_deliveries": [
                          {k: d.get(k) for k in ("agent_id", "mode", "task_id", "reason")}
@@ -571,7 +623,7 @@ def _deliver(chat, message, auth, recheck_budget):
                     task = orchestration.create_task(
                         tenant_id, d["agent_id"],
                         _task_title(chat["name"], message["text"]),
-                        created_by_agent_id=None,
+                        created_by_agent_id=message.get("sender_agent_id"),
                         task_class=GROUP_TASK_CLASS,
                         task_id=d["task_id"],
                         group_id=chat_id,
@@ -594,7 +646,7 @@ def _deliver(chat, message, auth, recheck_budget):
             task = db.get_task(d["task_id"])
             result = bus.send(
                 tenant_id=tenant_id,
-                sender_agent_id=CONSOLE_AGENT_ID,
+                sender_agent_id=message.get("sender_agent_id") or CONSOLE_AGENT_ID,
                 recipient_agent_id=d["agent_id"],
                 task_id=d["task_id"],
                 event_type="task.body",
@@ -634,7 +686,8 @@ def _audit_dispatch(tenant_id, task, agent_id, auth, chat_id, group_message_id,
     stored = task.get("stored", True)
     detail = {
         "task_id": task["task_id"], "agent_id": agent_id,
-        "created_by_agent_id": None, "trace_id": task["trace_id"],
+        "created_by_agent_id": task.get("created_by_agent_id"),
+        "trace_id": task["trace_id"],
         "principal": audit.principal(auth), "stored": stored,
         "chat_id": chat_id, "group_message_id": group_message_id, "kind": kind,
     }
@@ -662,7 +715,10 @@ def render_dispatch_body(chat, message, agent_id):
             continue
         if entry["created_at"] >= message["created_at"]:
             continue
-        who = "主人" if entry["kind"] == "message" else entry["agent_name"]
+        if entry["kind"] == "message":
+            who = entry.get("sender_name") or "主人"
+        else:
+            who = entry["agent_name"]
         history.append(f"- {who}: {' '.join(entry['text'].split())}")
     picked, used = [], 0
     for line in reversed(history[-CONTEXT_MAX_ENTRIES:]):
@@ -690,12 +746,13 @@ def render_dispatch_body(chat, message, agent_id):
 
 def _timeline_entries(chat):
     """Merged timeline, oldest first (spec §3.4). Three kinds only:
-    - message: the owner's group message (once, not its per-task copies);
+    - message: a group message (owner or member; once, not its per-task
+      copies), carrying sender_agent_id (None for the owner);
     - reply: a message on a MAPPED task whose sender is that task's
       assignee, attributed to the latest group message delivered to that
       task before it (handoff tasks have none);
     - system: a mapped task that is failed/cancelled (with failure_reason).
-    Not included: the console-written task.body copies on mapped tasks,
+    Not included: the task.body copies on mapped tasks,
     and messages other agents post on someone else's group task. A reply
     of a member removed since stays, flagged member_removed."""
     chat_id = chat["chat_id"]
@@ -775,10 +832,13 @@ def _timeline_entries(chat):
             if task["status"] in SYSTEM_ROW_STATUSES:
                 continue
             awaiting.append(d["agent_id"])
+        sender_agent_id = gm.get("sender_agent_id")
         entries.append({
             "kind": "message",
             "entry_id": gm["group_message_id"],
             "group_message_id": gm["group_message_id"],
+            "sender_agent_id": sender_agent_id,
+            "sender_name": name_of(sender_agent_id) if sender_agent_id else None,
             "created_at": gm["created_at"],
             "text": gm["text"],
             "mentions": gm["mentions"],
@@ -791,8 +851,8 @@ def _timeline_entries(chat):
     return entries
 
 
-def timeline(tenant_id, chat_id, limit=TIMELINE_DEFAULT_LIMIT):
-    chat = _get_chat_or_404(tenant_id, chat_id)
+def timeline(tenant_id, chat_id, limit=TIMELINE_DEFAULT_LIMIT, agent_id=None):
+    chat = _get_chat_or_404(tenant_id, chat_id, agent_id)
     limit = max(1, min(int(limit), TIMELINE_MAX_LIMIT))
     entries = _timeline_entries(chat)
     return {

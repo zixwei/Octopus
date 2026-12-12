@@ -39,21 +39,21 @@
 
 ## 3. 触发和推进
 
-### 3.1 建群与管理 (全部租户 Key; agent Key 403; 跨租户 id 404) **[Q定: 路由形状]**
+### 3.1 建群与管理 (建群/列表/单群/发消息/时间线: 租户或成员 agent Key; 改名/置顶/成员/删除/文件/转交: 租户 Key; 跨租户或非成员 id 404) **[Q定: 路由形状]**
 
 沿用仓库现有风格 (动作用 POST 子路径, ApiClient 现有 get/post/put 即可, 不引入 PATCH/DELETE):
 
 | 路由 | 作用 |
 |---|---|
-| `POST /group-chats` | body `{name?, agent_ids[], client_idempotency_key}`; 0 个成员 400; 有未知 / 非 Active / 他租户 / `console` 400; 同键重发返回原群 `stored=false` |
-| `GET /group-chats` | 本租户未删除的群: 成员、pinned_at、last_activity_at、最后一条预览; 排序 = 置顶在前 (pinned_at 倒序), 其余按 last_activity_at 倒序 |
+| `POST /group-chats` | body `{name?, agent_ids[], client_idempotency_key}`; 租户 Key 0 个成员 400, agent Key 建群时创建者自动加入 (可只给其他人); 有未知 / 非 Active / 他租户 / `console` 400; 同键重发返回原群 `stored=false` |
+| `GET /group-chats` | 本租户未删除的群 (agent Key 只看自己是成员的): 成员、pinned_at、last_activity_at、最后一条预览; 排序 = 置顶在前 (pinned_at 倒序), 其余按 last_activity_at 倒序 |
 | `GET /group-chats/{id}` | 单群; 已删除 404 |
 | `POST /group-chats/{id}/rename` | `{name}` |
 | `POST /group-chats/{id}/pin`, `/unpin` | 重复置顶/取消是 no-op, 不发事件 |
 | `POST /group-chats/{id}/members` | `{agent_id}` 加人; 已是成员 no-op; 超 8 人 409 |
 | `POST /group-chats/{id}/members/{agent_id}/remove` | 移出; **移的是最后一个成员 409, 什么都不改** (群至少保留 1 个 Agent) |
 | `POST /group-chats/{id}/delete` | `{cancel_open_tasks: bool=false}` 软删; 见 §4 |
-| `POST /group-chats/{id}/messages` | 发群消息, 见 §3.2 |
+| `POST /group-chats/{id}/messages` | 发群消息, 见 §3.2; 成员 agent 可发, 记录 `sender_agent_id`, 不投递给发送者本人 (@ 本人也排除), 非成员 404 |
 | `GET /group-chats/{id}/timeline?limit=` | 合并时间线, 默认 100, 上限 500 |
 | `GET /group-chats/{id}/files` | 本群映射任务上的 COMPLETED 产物 (带 agent_id、task_id), 下载仍走现有 `GET /tasks/{task_id}/artifacts/{artifact_id}` |
 | `POST /group-chats/{id}/handoffs` | 转交, 见 §3.4 |
@@ -111,7 +111,7 @@
 ## 4. 护栏
 
 - 预算: 每份扇出、每次转交都在建任务前查预算, 超限整条拒绝 (403, 什么都不写), 客户端发送前显示"将投递给 N 个成员"。v0.1 不做付费步审批 (工作流那套 needs_approval 不搬过来)。
-- 权限: 所有 `/group-chats` 路由要租户 Key (`require_tenant_auth`, agent Key 403); 跨租户 404 不泄露存在。成员必须同租户。
+- 权限: 建群/列表/单群/发消息/时间线接受租户 Key 或成员 agent Key (`require_api_key`, agent 只见自己所在的群, 非成员 404); 改名/置顶/成员增删/删除/文件/转交要租户 Key (`require_tenant_auth`, agent Key 403); 跨租户 404 不泄露存在。成员必须同租户。连接方式见 docs/connect-agents.md。
 - 不静默丢: 跳过的成员写进 deliveries 并显示; 投递中断可同键重发补齐; 删群不删任务、消息、产物、审计。
 - 删群: 软删, 群从列表消失, `GET` 404; `cancel_open_tasks=false` (默认) 时未完成的群任务继续跑, 仍可在"任务"页看到; `true` 时把它们走现有状态机转 cancelled (submitted/working -> cancelled 本来合法), 每条照常审计。客户端删除确认框显示未完成数并给这个勾选。
 - 移出成员: 不自动取消它手上的群任务 (取消由主人决定), 只是之后不再投递给它。
@@ -152,7 +152,7 @@
 Hub (pytest, 新增 tests/test_group_chat.py):
 
 - 建群: 0 成员、未知成员、非 Active、他租户成员、`console` 都 400 且什么都不写; 合法建群 200, 同一事务出一条 `group.created`; 同键重发返回同一 chat_id、`stored=false`、不出第二条事件。
-- 凭证: agent Key 调任一 `/group-chats` 路由 403; 跨租户 chat_id 404。
+- 凭证: 成员 agent Key 可建群 (自动加入)、列自己的群、读单群/时间线、发消息 (不投本人, @ 只达被 @ 者); 非成员 agent 404; 管理类路由 agent Key 403; 跨租户 chat_id 404。
 - 改名、Pin、Unpin 落库并各出一条 `group.updated`; 重复 Pin 不出事件; 第二个客户端 `GET` 立即看到。
 - 移出最后一个成员 409 且成员不变; 第 9 个成员 409; 重复加人 no-op。
 - 3 人群发 1 条消息 -> 3 个任务, `group_id`=chat_id, body 含原文和上下文; 同键重发任务数、消息数、事件数都不变; 中途注入失败后同键重发补齐, 无重复。
