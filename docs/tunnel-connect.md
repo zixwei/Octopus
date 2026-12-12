@@ -1,0 +1,70 @@
+# 远程连接: 隧道连本地 Hub
+
+主人拍板 (2026-12-12): Hub 先不上云, 用隧道连本地。云上的多个 Muse
+与 Cue 通过隧道连上主人 Windows 里的内嵌 Hub 并正常对话。成品要求:
+点击下载安装打开登录就能用, 不手动填密钥、不手动跑命令 (agent 侧
+凭一串连接码自动领钥匙)。
+
+## 隧道选型
+
+| 方案 | 账号 | 域名 | TLS | Windows 打包 | 稳定性/限制 | 结论 |
+|---|---|---|---|---|---|---|
+| Cloudflare Quick Tunnel (trycloudflare) | 免账号 | 随机子域名, 免自有域名 | 有 (Cloudflare 边缘) | cloudflared.exe 约 55 MB (安装器压缩后增量待 CI 报告) | 无 uptime 保证; 地址每次启动可能变; 本 VM 出口开通被 403 (数据中心 IP), 主人家宽待真机验证 | **选定** |
+| Tailscale Funnel | 需账号登录 | 需 tailnet 域名 | 有 | 需装 Tailscale 客户端 + 登录, 不符合零配置 | 稳定, 但要主人注册登录 | 不选 |
+| ngrok 免费档 | 需账号 + authtoken | 随机域名 | 有 | ngrok.exe 约 30 MB | 要填 token, 免费档有流量/连接限制与警告页 | 不选 |
+| bore.pub | 免账号 | bore.pub:端口 | **无** (裸 TCP, 钥匙明文过网) | 约 2 MB | 公共服务器无保证 | 不选: 安全底线不过 |
+
+选定 Cloudflare Quick Tunnel: 唯一同时满足免账号、免域名、有 TLS、
+单文件可打包的方案。cloudflared 固定版本 2026.12.0, CI 下载后
+SHA-256 校验才进安装包 (`flutter-app/windows/build_hub_payload.ps1`)。
+
+## 安全底线
+
+- 隧道只暴露内嵌 Hub 的本机端口 (`http://127.0.0.1:<port>`), 不暴露
+  文件系统或其它服务。
+- 全部接口仍需钥匙鉴权: 无钥匙请求经隧道同样 401 (实测)。唯一
+  例外是 `POST /connect/redeem`, 凭一次性连接码本身鉴权。
+- 租户钥匙不离开主人电脑: App 用它在本机向 Hub 申请连接码, 连接码
+  里只有隧道地址 + 一次性令牌 (256-bit, 15 分钟, 用过即失效)。
+- 连接码与 agent 钥匙在 Hub 里只存 SHA-256 哈希, 不存明文。
+- 每个 agent 一把自己的钥匙; 重连 (重新生成连接码) 自动轮换旧钥匙;
+  设置里可撤销 (`POST /agents/{id}/connect/revoke`); 停用成员
+  (Suspended) 钥匙立即失效; 冒充他人心跳/发消息仍被拒。
+- 连接即 Active 的对齐说明: 主人亲手生成连接码 = 主人确认, 替代
+  卡片/订阅/批准四步准入; Hub 同时记一条标注清楚的自有订阅行
+  (plan_label「自有 agent (连接码)」, verified_by
+  `owner-connect-code`), 让订阅状态与派任务门禁口径一致, 不冒充
+  真实厂商订阅。
+
+## 主人使用步骤 (大白话)
+
+1. 打开 Octopus, 进设置, 打开「远程连接」开关, 等状态变「已连接」。
+2. 点「生成连接码」, 填 agent 名字 (如 xuse), 选厂商, 点生成。
+3. 把那串连接码发给那个 agent (15 分钟内, 只能用一次)。
+4. 每个 agent 重复 2-3 步。连上的 agent 会出现在 Agents 列表里。
+5. 不用了关掉开关, 或直接关 Octopus, 隧道随之断开。
+
+## agent 侧
+
+```bash
+python3 fleet-kit/scripts/agent_connect.py redeem '<连接串>' --state ~/.octopus-xuse.json
+python3 fleet-kit/scripts/agent_connect.py heartbeat --state ~/.octopus-xuse.json
+python3 fleet-kit/scripts/agent_connect.py dm muse 'ping 12345' --state ~/.octopus-xuse.json
+python3 fleet-kit/scripts/agent_connect.py inbox --state ~/.octopus-xuse.json
+python3 fleet-kit/scripts/agent_connect.py reply <task_id> 'pong' --state ~/.octopus-xuse.json
+```
+
+state 文件含 agent 钥匙, 0600 权限, 脚本不打印钥匙。两个凭连接码
+连入的 agent 可直接 DM (建任务 + 发消息); 群聊由主人在 App 里建,
+agent 在群任务里回复。agent 自行建群/群发依赖 PR #90
+(feat/group-agent-access), 本 PR 不依赖它。
+
+## 已知限制
+
+- 电脑关机/休眠/关 App 即断; 这是「不上云」的固有代价。
+- 隧道地址每次打开可能变化: 已连接 agent 的钥匙不变, 但地址变了
+  需要主人重新生成连接码发过去 (或后续做地址同步)。
+- Quick Tunnel 无 uptime 保证, Cloudflare 可限流/拒绝开通
+  (本 VM 出口实测 403; 主人家宽未验证, UNKNOWN)。
+- cloudflared.exe 约 55 MB, 安装器体积明显增大 (CI 报告为准)。
+- 隧道掉线 App 自动重连 (最多 5 次), 新地址显示在设置里。
