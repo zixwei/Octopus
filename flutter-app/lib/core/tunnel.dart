@@ -156,7 +156,7 @@ class TunnelController extends ChangeNotifier {
     String Function()? resolveKnownHostsPath,
     this.maxRestarts = 5,
     this.restartDelay = const Duration(seconds: 3),
-    this.attemptTimeout = const Duration(seconds: 25),
+    this.attemptTimeout = const Duration(seconds: 60),
     this.providers = const <TunnelProvider>[
       TunnelProvider.cloudflare,
       TunnelProvider.pinggy,
@@ -267,17 +267,22 @@ class TunnelController extends ChangeNotifier {
       '-o', 'PubkeyAuthentication=no',
       '-o', 'ForwardAgent=no',
       '-o', 'ForwardX11=no',
-      '-o', 'ConnectTimeout=10',
+      '-o', 'ConnectTimeout=20',
       '-o', 'ServerAliveInterval=15',
       '-o', 'ServerAliveCountMax=3',
       '-o', 'ExitOnForwardFailure=yes',
     ];
     return switch (provider) {
       // 只转发 Hub 本机端口。显式 free@ 用户, 不把 Windows 用户名
-      // 发给第三方; pinggy 匿名认证不需交互, BatchMode=yes 实测可通。
+      // 发给第三方。真机 (Windows OpenSSH) BatchMode=yes 被拒
+      // Permission denied (publickey,password): 匿名认证走
+      // keyboard-interactive 空应答, 与 serveo 同口径关 BatchMode,
+      // stdin 由调用方关闭, 不会卡在密码提示。
       TunnelProvider.pinggy => <String>[
           ...base,
-          '-o', 'BatchMode=yes',
+          '-o', 'BatchMode=no',
+          '-o', 'PreferredAuthentications=keyboard-interactive',
+          '-o', 'PasswordAuthentication=no',
           '-p', '443', '-R', '0:127.0.0.1:$port', 'free@a.pinggy.io',
         ],
       // Serveo 匿名认证走 keyboard-interactive: BatchMode=yes 实测
@@ -382,6 +387,8 @@ class TunnelController extends ChangeNotifier {
       return;
     }
     _process = process;
+    // 关 stdin: 匿名认证空应答, 不让 ssh 卡在交互提示。
+    try { unawaited(process.stdin.close().catchError((_) {})); } catch (_) {}
     bool gotUrl = false;
     String lastReason = '';
     void onLine(String line) {
@@ -397,11 +404,12 @@ class TunnelController extends ChangeNotifier {
         // 指纹不符: ssh 已拒绝连接, 进程随即退出, 原因带进失败汇总。
         lastReason = hostKeyReason;
       }
-      if (line.contains('Permission denied') ||
-          line.contains('Connection refused') ||
+      if (line.contains('Permission denied')) {
+        lastReason = '对方拒绝匿名连接 (可能被限流, 稍后再试)';
+      } else if (line.contains('Connection refused') ||
           line.contains('Connection timed out') ||
           line.contains('Could not resolve hostname')) {
-        lastReason = line.trim();
+        lastReason = '连不上对方服务器 (网络可能拦截了这条隧道)';
       }
       final String? url = parseTunnelUrl(line, provider);
       // 同一进程只认首个地址: pinggy 横幅先后打两个域名 (同一条隧道的
@@ -432,7 +440,7 @@ class TunnelController extends ChangeNotifier {
     _attemptTimer = Timer(attemptTimeout, () {
       if (!gotUrl && identical(process, _process) && _wantOn) {
         _killAndAdvance(process, provider,
-            lastReason.isEmpty ? '${attemptTimeout.inSeconds} 秒内没拿到隧道地址' : lastReason);
+            lastReason.isEmpty ? '等了 ${attemptTimeout.inSeconds} 秒对方没给地址 (网络太慢或被拦)' : lastReason);
       }
     });
     unawaited(process.exitCode.then((int code) {

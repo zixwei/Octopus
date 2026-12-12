@@ -72,7 +72,7 @@ void main() {
     }
 
     expect(await hoverBackground('关闭'), const Color(0xFFE81123));
-    expect(await hoverBackground('最小化'), const Color(0x1AFFFFFF));
+    expect(await hoverBackground('最小化'), const Color(0x33FFFFFF));
   });
 
   testWidgets('按钮区尺寸固定, 标题栏可按 totalWidth 留位',
