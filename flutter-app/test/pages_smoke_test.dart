@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:octopus/core/api_client.dart';
 import 'package:octopus/core/event_stream.dart';
 import 'package:octopus/theme/app_theme.dart' show GlassPanel;
@@ -553,6 +555,20 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('Z'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('AccountAvatar shows local cached bytes without network',
+      (WidgetTester tester) async {
+    // 1x1 透明 PNG。
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: AccountAvatar(initial: 'Z', imageBytes: base64Decode(
+            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=')),
+      ),
+    ));
+    await tester.pump();
+    expect(find.byType(Image), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
