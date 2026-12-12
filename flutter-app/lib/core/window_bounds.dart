@@ -40,7 +40,8 @@ class WindowBounds {
       if (left == null || top == null || width == null || height == null) {
         return null;
       }
-      // 位置离谱 (显示器已拔掉等) 不恢复, 免得窗口开到屏幕外找不回。
+      // 位置离谱先粗筛掉; 拔屏后落在不存在的屏上 (如 left=1920) 靠恢复前的
+      // clampToVisibleAreas 按当前显示器可见区校验, 这里的粗筛查不出来。
       if (left < -16000 || left > 16000 || top < -16000 || top > 16000) {
         return null;
       }
@@ -56,5 +57,48 @@ class WindowBounds {
     } catch (_) {
       return null;
     }
+  }
+
+  /// 恢复前按当前显示器可见区 (工作区) 校验位置:
+  /// - 与任一可见区有交叠: 钳进交叠最大的那块, 半截在屏外也拉回全可见
+  ///   (含负坐标的左侧副屏, 交叠成立就原样保留);
+  /// - 与所有可见区都无交叠 (第二屏已拔掉, 坐标落在不存在的屏上):
+  ///   钳回主屏可见区 [primaryArea] 内, 没给主屏时钳进第一块可见区;
+  /// - 窗口比目标可见区大: 尺寸一并缩到放得下。
+  /// [visibleAreas] 为空或全是无效矩形 (拿不到显示器信息) 返回 null,
+  /// 调用方回退默认 16:9 居中, 不把窗口放到看不见的地方。
+  WindowBounds? clampToVisibleAreas(
+    List<Rect> visibleAreas, {
+    Rect? primaryArea,
+  }) {
+    final List<Rect> areas =
+        visibleAreas.where((Rect a) => a.width > 0 && a.height > 0).toList();
+    if (areas.isEmpty) return null;
+    Rect? best;
+    double bestOverlap = 0;
+    for (final Rect area in areas) {
+      final Rect overlap = rect.intersect(area);
+      if (overlap.width <= 0 || overlap.height <= 0) continue;
+      final double overlapArea = overlap.width * overlap.height;
+      if (overlapArea > bestOverlap) {
+        bestOverlap = overlapArea;
+        best = area;
+      }
+    }
+    final Rect target = best ??
+        (primaryArea != null && primaryArea.width > 0 && primaryArea.height > 0
+            ? primaryArea
+            : areas.first);
+    final double width = rect.width.clamp(0, target.width);
+    final double height = rect.height.clamp(0, target.height);
+    return WindowBounds(
+      rect: Rect.fromLTWH(
+        rect.left.clamp(target.left, target.right - width),
+        rect.top.clamp(target.top, target.bottom - height),
+        width,
+        height,
+      ),
+      maximized: maximized,
+    );
   }
 }

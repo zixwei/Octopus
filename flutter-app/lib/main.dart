@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:screen_retriever/screen_retriever.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'core/api_client.dart';
@@ -169,9 +170,38 @@ void syncWindowFrameTheme(bool dark) {
       await windowManager.setBackgroundColor(
           dark ? AppColors.darkBackground : AppColors.lightBackground);
     } catch (_) {
-      // 无原生实现 (测试) 不影响界面。
+      // 无原生实现 (测试) 不影响界面; 清掉标记, 下次 build 再试,
+      // 免得通道瞬时失败后边框颜色永远停在旧值。
+      if (_lastFrameDark == dark) _lastFrameDark = null;
     }
   }();
+}
+
+/// 读上次窗口位置并按当前显示器可见区校验: 第二屏拔掉后坐标落在不存在的
+/// 屏上时钳回主屏内, 不让窗口恢复到屏幕外。拿不到显示器信息时回退 null
+/// (默认 16:9 居中), 同样不冒开到屏外的险。
+Future<WindowBounds?> readValidatedWindowBounds() async {
+  final WindowBounds? saved = await PrefsStore.readWindowBounds();
+  if (saved == null) return null;
+  Rect visibleAreaOf(Display display) => Rect.fromLTWH(
+        display.visiblePosition?.dx ?? 0,
+        display.visiblePosition?.dy ?? 0,
+        display.visibleSize?.width ?? display.size.width,
+        display.visibleSize?.height ?? display.size.height,
+      );
+  try {
+    final List<Rect> areas =
+        (await screenRetriever.getAllDisplays()).map(visibleAreaOf).toList();
+    Rect? primaryArea;
+    try {
+      primaryArea = visibleAreaOf(await screenRetriever.getPrimaryDisplay());
+    } catch (_) {
+      // 主屏拿不到就钳进第一块可见区 (clampToVisibleAreas 内回退)。
+    }
+    return saved.clampToVisibleAreas(areas, primaryArea: primaryArea);
+  } catch (_) {
+    return null;
+  }
 }
 
 /// 记住窗口尺寸/位置/最大化, 下次启动恢复; 最大化时保留还原尺寸。
@@ -306,7 +336,7 @@ Future<void> main() async {
     // 通知通道不可用不影响主流程。
   }
   // 默认 16:9 (1280x720); 有上次尺寸/位置就恢复, 最大化状态一并恢复。
-  final WindowBounds? savedBounds = await PrefsStore.readWindowBounds();
+  final WindowBounds? savedBounds = await readValidatedWindowBounds();
   windowManager.addListener(_RememberWindowBounds(savedBounds?.rect));
   final WindowOptions windowOptions = WindowOptions(
     // 窗口底色与深色界面底色一致, 消除边缘白线 (含 DPI 缩放 1px 缝)。
@@ -360,13 +390,6 @@ class AgentFleetApp extends StatelessWidget {
       valueListenable: appPrefs,
       builder: (BuildContext context, Map<String, dynamic> prefs, _) {
         final String theme = prefs['theme'] as String? ?? 'dark';
-        // 边框跟应用主题走: 深色界面配深色边框, 不管系统是浅是深。
-        syncWindowFrameTheme(theme == 'light'
-            ? false
-            : theme == 'system'
-                ? MediaQuery.of(context).platformBrightness ==
-                    Brightness.dark
-                : true);
         return MaterialApp(
           title: 'Octopus',
           debugShowCheckedModeBanner: false,
@@ -378,12 +401,22 @@ class AgentFleetApp extends StatelessWidget {
               : theme == 'light'
                   ? ThemeMode.light
                   : ThemeMode.dark,
-          builder: (BuildContext context, Widget? child) => GlassScope(
-            glass: prefs['glass'] != false,
-            reduceMotion: prefs['reduceMotion'] == true,
-            compact: prefs['compactList'] == true,
-            child: child ?? const SizedBox.shrink(),
-          ),
+          builder: (BuildContext context, Widget? child) {
+            // 边框跟应用主题走: 深色界面配深色边框, 不管系统是浅是深。
+            // 必须在 MaterialApp.builder 里同步: 这里的 context 已在
+            // MediaQuery/Theme 之下, Theme.brightness 已按
+            // light/dark/system 解析完 (含系统亮度实时翻转)。在
+            // MaterialApp 之上取 MediaQuery.of 必抛 FlutterError,
+            // theme=system 时首帧即崩且持久化后无法自救 (wuse 复核 B1)。
+            syncWindowFrameTheme(
+                Theme.of(context).brightness == Brightness.dark);
+            return GlassScope(
+              glass: prefs['glass'] != false,
+              reduceMotion: prefs['reduceMotion'] == true,
+              compact: prefs['compactList'] == true,
+              child: child ?? const SizedBox.shrink(),
+            );
+          },
           home: const RootGate(),
         );
       },

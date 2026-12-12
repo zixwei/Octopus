@@ -14,6 +14,9 @@ dependencies:
   dio: ^5.4.3
   flutter_secure_storage: ^9.2.2
   window_manager: ^0.4.2
+  # 恢复窗口位置前查当前显示器可见区 (拔屏后不恢复到屏外);
+  # 本就是 window_manager 的 transitive 依赖, 直接引用不新增包。
+  screen_retriever: ^0.2.2
   file_picker: ^8.1.0
   # 分块上传每块的 SHA-256 (#ejjauf); 已是 transitive 依赖 (lock 3.0.8),
   # 直接引用替代手写 SHA-256 实现。
