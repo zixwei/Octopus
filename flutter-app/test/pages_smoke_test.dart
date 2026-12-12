@@ -611,6 +611,33 @@ void main() {
     expect(find.textContaining('String should have'), findsNothing);
   });
 
+  testWidgets('连接 agent: 种子名本地拦截, 给中文改名提示不发请求',
+      (WidgetTester tester) async {
+    final _ConnectFakeApiClient client = _ConnectFakeApiClient();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: <Override>[
+          apiClientProvider.overrideWithValue(client),
+          vendorStoreProvider.overrideWithValue(_FakeVendorStore()),
+        ],
+        child: const MaterialApp(home: Scaffold(body: AgentsPage())),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.tap(find.text('添加成员'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.enterText(find.byType(TextField).last, 'Worker');
+    await tester.pump();
+    await tester.tap(find.widgetWithText(FilledButton, '连接'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('这个名字是系统预留的, 换个名字再连接'), findsOneWidget);
+    expect(find.textContaining('already registered'), findsNothing);
+    expect(client.lastPostPath, isNull);
+  });
+
   testWidgets('AgentsPage hides seeds when a real member exists',
       (WidgetTester tester) async {
     await tester

@@ -579,7 +579,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                         ? GroupChatPane(
                             key: ValueKey<String>(openChat.chatId),
                             chat: openChat,
-                            agents: _agents,
+                            agents: _members,
                             vendorFor: _vendorFor,
                             refreshTick: _refreshTick,
                             fallbackPolling: _fallbackPolling,
@@ -1712,6 +1712,12 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
       setState(() => _error = '请填写成员名称');
       return;
     }
+    if (kSeedAgentIds.contains(id)) {
+      // 种子 id 是系统预留行, 撞名会拿到 Hub 英文 already registered;
+      // 本地先拦下, 给中文改名提示。
+      setState(() => _error = '这个名字是系统预留的, 换个名字再连接');
+      return;
+    }
     setState(() {
       _busy = true;
       _error = null;
@@ -1735,7 +1741,11 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
         _registerResponse = const JsonEncoder.withIndent('  ').convert(res);
       });
     } on ApiException catch (e) {
-      if (mounted) setState(() => _error = e.message);
+      if (mounted) {
+        setState(() => _error = e.message.contains('already registered')
+            ? '这个名字已被占用, 换个名字再连接'
+            : e.message);
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
