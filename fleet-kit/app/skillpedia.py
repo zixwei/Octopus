@@ -7,9 +7,21 @@
 
 只读文本: 索引与 SKILL.md 全文只当资料返回给 agent, Hub 不执行其中
 任何内容。索引拉不到且无缓存时明确报错, 不编造条目。
+
+完整性校验 (全文拉取与缓存命中都验, 验不过不服务、不入缓存):
+索引条目带 sha256/hash 就按 hash 验 (真站语义: md 页脚
+`<!-- skillpedia-api v1` 行之前是原文, 原文 = 页脚前字节减 1 个分隔
+换行, sha256 与 bytes 都对原文计算; 兼容 hash 对整文件计算的索引),
+同时带 bytes/size 就一并验长度; 没有 hash 时退而验 bytes/size 长度
+(若有) 与 markdown 文本格式 (UTF-8、非空、无二进制控制字符)。
+校验元数据本身畸形 (hash 不是合法 hex、长度不是非负整数) 直接拒绝,
+不降级放行。拉取内容验不过按拉取失败处理: 有已验缓存则 stale 回退,
+否则报错; 缓存内容验不过视为无缓存, 重新拉取。
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import os
 import re
@@ -24,10 +36,16 @@ from . import config
 DEFAULT_INDEX_URL = "https://zixwei.github.io/Skillpedia/api/index.json"
 INDEX_SCHEMA = "skillpedia-index/1"
 _SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+_FOOTER_MARKER = b"<!-- skillpedia-api v1"
+_HASH_ALGOS = ("sha256", "sha512", "sha1", "md5")
 
 
 class SkillpediaUnavailable(Exception):
     """索引/全文拉不到且无可用缓存。"""
+
+
+class SkillpediaIntegrityError(SkillpediaUnavailable):
+    """全文与索引条目的 hash/长度/格式对不上, 拒绝服务。"""
 
 
 class SkillNotFound(Exception):
@@ -133,8 +151,10 @@ def _status(doc: dict, fetched_at: float, stale: bool, error: str | None = None)
 
 
 def _entry_view(entry: dict, score: int | None = None) -> dict:
+    # sha256/hash/size 一并透出, agent 可拿返回全文自验完整性。
     view = {k: entry.get(k) for k in
-            ("slug", "name", "description", "category", "tags", "risk", "url", "md", "bytes")}
+            ("slug", "name", "description", "category", "tags", "risk", "url", "md",
+             "bytes", "sha256", "hash", "size")}
     if score is not None:
         view["score"] = score
     return view
@@ -196,6 +216,143 @@ def _md_url(entry: dict) -> str:
     return f"{root}/api/skills/{urllib.parse.quote(slug)}.md"
 
 
+def _declared_hash(entry: dict) -> tuple[str, str] | None:
+    """索引条目声明的 (算法, hex 摘要); 没声明返回 None, 畸形直接拒绝。"""
+    for key in ("sha256", "hash", "sha-256"):
+        raw = entry.get(key)
+        if raw is None or (isinstance(raw, str) and not raw.strip()):
+            continue
+        if not isinstance(raw, str):
+            raise SkillpediaIntegrityError(
+                f"skill {entry.get('slug')}: index {key} is not a string")
+        value = raw.strip().lower()
+        algo, sep, digest = value.partition(":")
+        if sep:
+            algo = algo.replace("-", "")
+            if algo not in _HASH_ALGOS:
+                raise SkillpediaIntegrityError(
+                    f"skill {entry.get('slug')}: unsupported index hash algo {algo!r}")
+        else:
+            digest = value
+            if key in ("sha256", "sha-256"):
+                algo = "sha256"
+            else:  # 裸 hash 按 hex 长度推断算法
+                algo = {32: "md5", 40: "sha1", 64: "sha256", 128: "sha512"}.get(len(digest), "")
+                if not algo:
+                    raise SkillpediaIntegrityError(
+                        f"skill {entry.get('slug')}: index hash has unknown length {len(digest)}")
+        if len(digest) != hashlib.new(algo).digest_size * 2 or not re.fullmatch(r"[0-9a-f]+", digest):
+            raise SkillpediaIntegrityError(
+                f"skill {entry.get('slug')}: index {key} is not a valid {algo} hex digest")
+        return algo, digest
+    return None
+
+
+def _declared_size(entry: dict) -> int | None:
+    """索引条目声明的原文长度 (bytes 优先, 其次 size); 畸形直接拒绝。"""
+    for key in ("bytes", "size"):
+        raw = entry.get(key)
+        if raw is None or (isinstance(raw, str) and not raw.strip()):
+            continue
+        if isinstance(raw, bool) or not isinstance(raw, (int, str)):
+            raise SkillpediaIntegrityError(
+                f"skill {entry.get('slug')}: index {key} is not an integer")
+        try:
+            size = int(raw)
+        except ValueError:
+            raise SkillpediaIntegrityError(
+                f"skill {entry.get('slug')}: index {key} is not an integer: {raw!r}") from None
+        if size < 0:
+            raise SkillpediaIntegrityError(
+                f"skill {entry.get('slug')}: index {key} is negative: {size}")
+        return size
+    return None
+
+
+def _strip_footer(raw: bytes) -> bytes | None:
+    """按真站页脚语义剥尾注: 原文 = 页脚行前字节减 1 个分隔换行。
+
+    页脚标记须在行首; 正文里偶然出现的同名字符串不算页脚。无页脚返回 None。
+    """
+    end = len(raw)
+    while True:
+        idx = raw.rfind(_FOOTER_MARKER, 0, end)
+        if idx < 0:
+            return None
+        if idx == 0 or raw[idx - 1:idx] == b"\n":
+            prefix = raw[:idx]
+            if prefix.endswith(b"\n"):
+                prefix = prefix[:-1]
+            return prefix
+        end = idx
+
+
+def _check_markdown(data: bytes, slug: object) -> None:
+    """无 hash 时的格式关 (有 hash 时也过): 须为非空 UTF-8 markdown 文本。"""
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as e:
+        raise SkillpediaIntegrityError(
+            f"skill {slug}: content is not valid UTF-8 markdown text: {e}") from e
+    if not text.strip():
+        raise SkillpediaIntegrityError(f"skill {slug}: content is empty")
+    if any(ord(c) < 0x20 and c not in "\t\n\r" or ord(c) == 0x7F for c in text):
+        raise SkillpediaIntegrityError(
+            f"skill {slug}: content contains binary control characters, not markdown text")
+
+
+def _verify_skill_content(entry: dict, raw: bytes) -> bytes:
+    """验全文完整性, 返回可服务/可入缓存的原文字节; 验不过抛 IntegrityError。
+
+    有 hash: hash (及声明长度, 若有) 须与候选原文一致。候选先按页脚
+    语义剥尾注的原文, 再整文件 (兼容 hash 对整文件计算的索引); 任一
+    候选全部命中才放行, 篡改正文两候选都对不上, 必拒。
+    无 hash: 验声明长度 (bytes/size, 若有) + markdown 文本格式。
+    """
+    slug = entry.get("slug")
+    declared_hash = _declared_hash(entry)
+    declared_size = _declared_size(entry)
+    if declared_hash is None and declared_size is None:
+        _check_markdown(raw, slug)
+        return raw
+    candidates: list[bytes] = []
+    stripped = _strip_footer(raw)
+    if stripped is not None:
+        candidates.append(stripped)
+    if not candidates or candidates[0] != raw:
+        candidates.append(raw)
+    for cand in candidates:
+        if declared_size is not None and len(cand) != declared_size:
+            continue
+        if declared_hash is not None:
+            algo, digest = declared_hash
+            if not hmac.compare_digest(hashlib.new(algo, cand).hexdigest(), digest):
+                continue
+        _check_markdown(cand, slug)
+        return cand
+    expected = []
+    if declared_hash is not None:
+        expected.append(f"{declared_hash[0]}={declared_hash[1]}")
+    if declared_size is not None:
+        expected.append(f"bytes={declared_size}")
+    raise SkillpediaIntegrityError(
+        f"skill {slug}: content failed integrity check against index "
+        f"({', '.join(expected)}); fetched {len(raw)} bytes, refusing tampered/truncated content")
+
+
+def _integrity_view(entry: dict, content: bytes) -> dict:
+    declared_hash = _declared_hash(entry)
+    declared_size = _declared_size(entry)
+    if declared_hash is not None:
+        method = declared_hash[0] + ("+bytes" if declared_size is not None else "")
+    elif declared_size is not None:
+        method = "bytes+markdown-format"
+    else:
+        method = "markdown-format"
+    return {"method": method, "sha256": hashlib.sha256(content).hexdigest(),
+            "bytes": len(content)}
+
+
 def get_skill(slug: str) -> dict:
     if not _SLUG_RE.match(slug or ""):
         raise SkillNotFound(f"invalid skill slug: {slug!r}")
@@ -207,21 +364,33 @@ def get_skill(slug: str) -> dict:
     cache_file = cache_dir() / "skills" / f"{slug}.md"
     cached = _read_cache(cache_file)
     now = time.time()
-    if cached is not None and (now - cached[1]) < _ttl_seconds():
-        content, stale = cached[0], False
+    # 缓存命中同样验: 验不过视为无缓存 (重拉, 且绝不拿它 stale 回退)。
+    verified_cache: bytes | None = None
+    if cached is not None:
+        try:
+            verified_cache = _verify_skill_content(entry, cached[0])
+        except SkillpediaIntegrityError:
+            verified_cache = None
+    if verified_cache is not None and (now - cached[1]) < _ttl_seconds():
+        content, stale = verified_cache, False
     else:
         try:
-            content = _fetch(_md_url(entry))
-            _write_cache(cache_file, content)
-            stale = False
+            # 先验后入缓存: 篡改/截断的拉取不写缓存、不服务。
+            content = _verify_skill_content(entry, _fetch(_md_url(entry)))
         except (OSError, urllib.error.URLError, SkillpediaUnavailable) as e:
-            if cached is None:
+            if verified_cache is None:
+                if isinstance(e, SkillpediaIntegrityError):
+                    raise
                 raise SkillpediaUnavailable(
                     f"cannot fetch skill {slug}: {e}") from e
-            content, stale = cached[0], True
+            content, stale = verified_cache, True
+        else:
+            _write_cache(cache_file, content)
+            stale = False
     return {
         "skill": _entry_view(entry),
-        "content": content.decode("utf-8", errors="replace"),
+        "content": content.decode("utf-8"),
+        "integrity": _integrity_view(entry, content),
         "stale": stale,
         "index": status,
         "notice": doc.get("notice"),

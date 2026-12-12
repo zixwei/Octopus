@@ -29,6 +29,16 @@ MCP 工具: `search_skills(query, category, limit)`、`get_skill(slug)`
 - 只读文本: 技能内容是社区资料, Hub 不执行其中任何内容, 返回带索引的
   notice 提醒核对后再用。
 - 全文地址只允许与索引同源, 索引里指向站外的 md 一律拒绝 (防 SSRF)。
+- 全文完整性校验: 拉取与缓存命中都验, 验不过不服务、不入缓存。索引
+  条目带 `sha256`/`hash` 就按 hash 验 (真站语义: md 页脚
+  `<!-- skillpedia-api v1` 行之前是原文, 原文 = 页脚前字节减 1 个分隔
+  换行, `sha256` 与 `bytes` 都对原文计算, 返回内容为剥尾注后的原文;
+  兼容 hash 对整文件计算的索引), 带 `bytes`/`size` 一并验长度; 没有
+  hash 时验长度 (若有) + markdown 文本格式 (UTF-8、非空、无二进制
+  控制字符)。校验元数据畸形直接拒绝, 不降级。拉取验不过按拉取失败
+  处理 (有已验缓存标 `stale` 回退, 否则 502); 缓存验不过视为无缓存
+  重拉。搜索/全文响应透出 `sha256`, 全文响应带 `integrity`
+  (校验方式与实算 sha256/bytes), agent 可自验。
 - 索引拉不到且无缓存: 502 明确报错, 不编造条目; 有旧缓存则标
   `stale: true` 继续服务。
 - 新 agent 从零接入: 连上 Hub 后直接调 `search_skills` / `GET /skills/search`
