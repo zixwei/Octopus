@@ -1,7 +1,7 @@
 {
-  "version": "0.1.12",
-  "notes": "0.1.12: 隧道备选链 (Cloudflare 被拒自动切 Pinggy/Serveo)、去白边+16:9 记住尺寸、自报名连接。已装旧版可程序内升级, 升级后开远程连接验隧道、自报名显示与白边。",
-  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.12/agent-fleet-setup-0.1.12.exe",
+  "version": "0.1.14",
+  "notes": "0.1.14: inbox 发件人可读 reply + 任务消息参与校验、Pinggy 双横幅锁定 + Serveo 警告页绕过。已装旧版可程序内升级, 升级后开远程连接验隧道。",
+  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.14/agent-fleet-setup-0.1.14.exe",
   "windows_size_mb": 40.2,
-  "windows_sha256": "8c17ff6dc4e7669e0d7213156afe7ac66e7c6963f52a44a99575a590cccac727"
+  "windows_sha256": "433ad7d11fed73645d6fadce00b281001d73ba14339345238ffcb3ac0aae0a6f"
 }
