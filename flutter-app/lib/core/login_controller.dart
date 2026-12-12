@@ -9,7 +9,7 @@ import 'google_oauth.dart';
 
 /// App 首启登录 (docs/google-login.md): 登录页 -> Google 登录 / 跳过先本地使用。
 ///
-/// 本地只存一条登录身份 (vendor=google + SHA-256(sub) + 头像首字母 + 打码邮箱),
+/// 本地只存一条登录身份 (vendor=google + SHA-256(sub) + 头像首字母/URL + 打码邮箱),
 /// 不存任何 token, 也不存完整邮箱; 重启时读这条记录即视为已登录, 不再连 Google。
 /// 发给 Hub 的只有 vendor + account_ref_hash (见 identity_binding.dart)。
 
@@ -42,6 +42,7 @@ class LoginIdentity {
     required this.vendor,
     required this.accountRefHash,
     required this.avatarInitial,
+    this.avatarUrl = '',
     this.maskedEmail = '',
     required this.signedInAt,
   });
@@ -51,6 +52,7 @@ class LoginIdentity {
       vendor: kLoginVendorGoogle,
       accountRefHash: accountRefHashOf(account.sub),
       avatarInitial: avatarInitialOf(account.email),
+      avatarUrl: account.pictureUrl ?? '',
       maskedEmail: maskEmail(account.email),
       signedInAt: now.toUtc(),
     );
@@ -59,6 +61,9 @@ class LoginIdentity {
   final String vendor;
   final String accountRefHash;
   final String avatarInitial;
+
+  /// Google 头像 URL, 只存本地显示; 空串 = 无头像, 回退字母占位。
+  final String avatarUrl;
   final String maskedEmail;
   final DateTime signedInAt;
 
@@ -66,6 +71,7 @@ class LoginIdentity {
         'vendor': vendor,
         'account_ref_hash': accountRefHash,
         'avatar_initial': avatarInitial,
+        'avatar_url': avatarUrl,
         'masked_email': maskedEmail,
         'signed_in_at': signedInAt.toIso8601String(),
       };
@@ -82,12 +88,14 @@ class LoginIdentity {
         return null;
       }
       final dynamic initial = decoded['avatar_initial'];
+      final dynamic avatarUrl = decoded['avatar_url'];
       final dynamic masked = decoded['masked_email'];
       final dynamic at = decoded['signed_in_at'];
       return LoginIdentity(
         vendor: kLoginVendorGoogle,
         accountRefHash: hash,
         avatarInitial: initial is String && initial.isNotEmpty ? initial : '?',
+        avatarUrl: validAvatarUrl(avatarUrl) ?? '',
         maskedEmail: masked is String ? masked : '',
         signedInAt: (at is String ? DateTime.tryParse(at) : null) ??
             DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),

@@ -16,6 +16,19 @@ namespace {
 #define DWMWA_USE_IMMERSIVE_DARK_MODE 20
 #endif
 
+// Windows 11 window border/caption colors; older SDKs may not define them.
+#ifndef DWMWA_BORDER_COLOR
+#define DWMWA_BORDER_COLOR 34
+#endif
+#ifndef DWMWA_CAPTION_COLOR
+#define DWMWA_CAPTION_COLOR 35
+#endif
+
+// Matches AppColors.darkBackground (0xFF08090A) in the Flutter theme, so
+// the native window background and border blend into the dark UI instead
+// of showing white edges (including the 1px seam under DPI scaling).
+constexpr COLORREF kDarkBackground = RGB(0x08, 0x09, 0x0A);
+
 constexpr const wchar_t kWindowClassName[] = L"FLUTTER_RUNNER_WIN32_WINDOW";
 
 /// Registry key for app theme preference.
@@ -97,7 +110,7 @@ const wchar_t* WindowClassRegistrar::GetWindowClass() {
     window_class.hInstance = GetModuleHandle(nullptr);
     window_class.hIcon =
         LoadIcon(window_class.hInstance, MAKEINTRESOURCE(IDI_APP_ICON));
-    window_class.hbrBackground = 0;
+    window_class.hbrBackground = CreateSolidBrush(kDarkBackground);
     window_class.lpszMenuName = nullptr;
     window_class.lpfnWndProc = Win32Window::WndProc;
     RegisterClass(&window_class);
@@ -207,6 +220,17 @@ Win32Window::MessageHandler(HWND hwnd,
       return 0;
     }
 
+    case WM_ERASEBKGND: {
+      // Paint the client area dark instead of the default white, so no
+      // white edge shows before/around the Flutter surface.
+      RECT rect;
+      GetClientRect(hwnd, &rect);
+      HBRUSH brush = CreateSolidBrush(kDarkBackground);
+      FillRect(reinterpret_cast<HDC>(wparam), &rect, brush);
+      DeleteObject(brush);
+      return 1;
+    }
+
     case WM_ACTIVATE:
       if (child_content_ != nullptr) {
         SetFocus(child_content_);
@@ -284,5 +308,13 @@ void Win32Window::UpdateTheme(HWND const window) {
     BOOL enable_dark_mode = light_mode == 0;
     DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE,
                           &enable_dark_mode, sizeof(enable_dark_mode));
+    // Dark UI: border/caption match the app background, no white frame.
+    // Light mode: restore the system default colors.
+    const COLORREF border_color =
+        enable_dark_mode ? kDarkBackground : 0xFFFFFFFF;
+    DwmSetWindowAttribute(window, DWMWA_BORDER_COLOR, &border_color,
+                          sizeof(border_color));
+    DwmSetWindowAttribute(window, DWMWA_CAPTION_COLOR, &border_color,
+                          sizeof(border_color));
   }
 }

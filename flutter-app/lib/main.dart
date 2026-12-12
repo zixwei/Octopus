@@ -225,6 +225,8 @@ Future<void> main() async {
     // 通知通道不可用不影响主流程。
   }
   const WindowOptions windowOptions = WindowOptions(
+    // 窗口底色与深色界面底色一致, 消除边缘白线 (含 DPI 缩放 1px 缝)。
+    backgroundColor: AppColors.darkBackground,
     size: Size(1280, 800),
     minimumSize: Size(1120, 720),
     title: 'Octopus',
@@ -974,6 +976,8 @@ class _MainShellState extends ConsumerState<MainShell> {
                 child: Row(
                   children: <Widget>[
                     NavigationRail(
+                      // 放宽到 Hub 状态文字能完整显示, 不截断成省略号。
+                      minWidth: 92,
                       backgroundColor: Colors.transparent,
                       selectedIndex: _selectedIndex,
                       onDestinationSelected: (int i) =>
@@ -1018,6 +1022,7 @@ class _MainShellState extends ConsumerState<MainShell> {
                                         onTap: _openSettings,
                                         child: AccountAvatar(
                                           initial: identity?.avatarInitial,
+                                          imageUrl: identity?.avatarUrl,
                                           radius: 14,
                                         ),
                                       ),
@@ -1176,12 +1181,14 @@ class _HubStatusLine extends StatelessWidget {
             decoration: BoxDecoration(shape: BoxShape.circle, color: color),
           ),
           const SizedBox(width: AppSpacing.xs),
-          SizedBox(
-            width: 52,
-            child: Text('Hub $label',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: Theme.of(context).textTheme.labelMedium),
+          Flexible(
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text('Hub $label',
+                  maxLines: 1,
+                  softWrap: false,
+                  style: Theme.of(context).textTheme.labelMedium),
+            ),
           ),
         ],
       ),
@@ -1624,7 +1631,10 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
     }
     try {
       final List<Agent> agents = await ref.read(apiClientProvider).listAgents();
-      if (mounted) setState(() => _agents = agents);
+      // Hub 预置种子不是成员, 订阅区不列 (同 Agents 页)。
+      if (mounted) {
+        setState(() => _agents = agents.where(isDisplayMember).toList());
+      }
     } catch (e) {
       if (mounted) {
         setState(() => _agentsError = e is ApiException ? e.message : '加载订阅失败');
@@ -1749,7 +1759,7 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
     }
   }
 
-  /// 账号: 已登录显示首字母头像 + 打码邮箱 + 退出登录; 未登录可回到登录页。
+  /// 账号: 已登录显示 Google 头像 (失败回退首字母) + 打码邮箱 + 退出登录。
   Widget _accountGroup() {
     return ListenableBuilder(
       listenable: loginController,
@@ -1759,7 +1769,8 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
           return _group('账号', <Widget>[
             ListTile(
               contentPadding: EdgeInsets.zero,
-              leading: AccountAvatar(initial: identity.avatarInitial),
+              leading: AccountAvatar(
+                  initial: identity.avatarInitial, imageUrl: identity.avatarUrl),
               title: Text(identity.maskedEmail.isEmpty ? 'Google 账号' : identity.maskedEmail,
                   overflow: TextOverflow.ellipsis),
               subtitle: const Text('已用 Google 登录 · 成员订阅与该账号绑定'),
@@ -1868,10 +1879,17 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
         .where((Agent a) =>
             a.status.toLowerCase() == 'active' && a.subscriptionStatus == 'valid')
         .length;
+    final Size window = MediaQuery.sizeOf(context);
     return Dialog(
       backgroundColor: Colors.transparent,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 640, maxHeight: 720),
+        // 响应式上限: 宽不超过 560/窗口 90%, 高不超过 720/窗口 90%,
+        // 内容区滚动、底部按钮固定可见 (DPI 缩放下逻辑高度变小也不贴边)。
+        constraints: BoxConstraints(
+          maxWidth: min(560.0, window.width * 0.9),
+          maxHeight: min(720.0, window.height * 0.9),
+        ),
         child: GlassPanel(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,

@@ -1,4 +1,7 @@
 import 'package:octopus/core/api_client.dart';
+import 'package:octopus/core/event_stream.dart';
+import 'package:octopus/theme/app_theme.dart' show GlassPanel;
+import 'package:octopus/main.dart' show SettingsPanel, UpdateService;
 import 'package:octopus/core/auth_store.dart';
 import 'package:octopus/core/models.dart';
 import 'package:octopus/core/vendor_logos.dart';
@@ -6,6 +9,7 @@ import 'package:octopus/pages/agents_page.dart';
 import 'package:octopus/pages/approvals_page.dart';
 import 'package:octopus/pages/budget_page.dart';
 import 'package:octopus/pages/connectors_page.dart';
+import 'package:octopus/pages/login_page.dart';
 import 'package:octopus/pages/tasks_page.dart';
 import 'package:octopus/pages/workflows_page.dart';
 import 'package:flutter/material.dart';
@@ -482,6 +486,59 @@ Widget _wrap(Widget page, ApiClient client) {
 }
 
 void main() {
+  for (final Size size in <Size>[const Size(1280, 720), const Size(1920, 1080)]) {
+    testWidgets('SettingsPanel fits ${size.width}x${size.height} without overflow',
+        (WidgetTester tester) async {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: <Override>[
+            apiClientProvider.overrideWithValue(_SeedOnlyFakeApiClient()),
+          ],
+          child: MaterialApp(
+            home: Scaffold(
+              body: SettingsPanel(
+                streamStatus: EventStreamStatus.connected,
+                streamError: null,
+                updates: UpdateService(),
+                onRepair: () {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(tester.takeException(), isNull);
+      final Size dialog = tester.getSize(find.byType(GlassPanel).first);
+      expect(dialog.width, lessThanOrEqualTo(size.width * 0.9 + 1));
+      expect(dialog.height, lessThanOrEqualTo(size.height * 0.9 + 1));
+      // 底部按钮固定可见, 不被内容顶出屏幕。
+      final Rect done = tester.getRect(find.text('完成'));
+      expect(done.bottom, lessThanOrEqualTo(size.height));
+      // 订阅区不列种子。
+      expect(find.text('console'), findsNothing);
+    });
+  }
+
+  testWidgets('AccountAvatar falls back to letter when image fails',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(const MaterialApp(
+      home: Scaffold(
+        body: AccountAvatar(
+          initial: 'Z',
+          imageUrl: 'https://example.invalid/avatar.png',
+        ),
+      ),
+    ));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Z'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('AgentsPage renders the agent list', (WidgetTester tester) async {
     await tester.pumpWidget(_wrap(const AgentsPage(), _FakeApiClient()));
     await tester.pump();
