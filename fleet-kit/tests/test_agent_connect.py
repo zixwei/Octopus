@@ -437,6 +437,91 @@ def test_skills_install_refuses_symlink_target(monkeypatch, tmp_path):
     assert victim.read_text(encoding="utf-8") == "keep"
 
 
+def test_skills_install_refuses_symlinked_target_dir(monkeypatch, tmp_path):
+    mod = _load()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    parent = tmp_path / "skills"
+    parent.mkdir()
+    (parent / "demo-skill").symlink_to(outside, target_is_directory=True)
+    monkeypatch.setattr(mod, "request",
+                        lambda *a, **k: (200, _skill_payload()))
+    assert mod.cmd_skills_install(
+        SimpleNamespace(slug="demo-skill", dir=str(parent),
+                        force=True)) == 1
+    assert list(outside.iterdir()) == []
+
+
+def test_skills_install_refuses_symlink_swapped_in_during_fetch(
+        monkeypatch, tmp_path):
+    """Race: SKILL.md / <slug> become symlinks while the Hub request
+    is in flight; the post-fetch re-check (and O_NOFOLLOW) must still
+    refuse and leave the victim untouched."""
+    mod = _load()
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep", encoding="utf-8")
+    target_dir = tmp_path / "demo-skill"
+    target_dir.mkdir()
+    (target_dir / "SKILL.md").write_text("old", encoding="utf-8")
+
+    def swap_file(*a, **k):
+        (target_dir / "SKILL.md").unlink()
+        (target_dir / "SKILL.md").symlink_to(victim)
+        return 200, _skill_payload()
+
+    monkeypatch.setattr(mod, "request", swap_file)
+    assert mod.cmd_skills_install(
+        SimpleNamespace(slug="demo-skill", dir=str(tmp_path),
+                        force=True)) == 1
+    assert victim.read_text(encoding="utf-8") == "keep"
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    parent = tmp_path / "skills"
+    parent.mkdir()
+
+    def swap_dir(*a, **k):
+        (parent / "demo-skill").symlink_to(
+            outside, target_is_directory=True)
+        return 200, _skill_payload()
+
+    monkeypatch.setattr(mod, "request", swap_dir)
+    assert mod.cmd_skills_install(
+        SimpleNamespace(slug="demo-skill", dir=str(parent),
+                        force=True)) == 1
+    assert list(outside.iterdir()) == []
+
+
+def test_skills_install_missing_integrity_writes_nothing(
+        monkeypatch, tmp_path):
+    mod = _load()
+    for mutate in (
+            lambda p: p.pop("integrity"),
+            lambda p: p.update(integrity={}),
+            lambda p: p.update(integrity={"sha256": None}),
+            lambda p: p.update(integrity="sha256")):
+        payload = _skill_payload()
+        mutate(payload)
+        monkeypatch.setattr(mod, "request",
+                            lambda *a, p=payload, **k: (200, p))
+        assert mod.cmd_skills_install(
+            SimpleNamespace(slug="demo-skill", dir=str(tmp_path),
+                            force=True)) == 1
+        assert not (tmp_path / "demo-skill" / "SKILL.md").exists()
+
+
+def test_skills_install_dir_pointing_at_file_exits_cleanly(
+        monkeypatch, tmp_path):
+    mod = _load()
+    not_a_dir = tmp_path / "file.txt"
+    not_a_dir.write_text("x", encoding="utf-8")
+    monkeypatch.setattr(mod, "request",
+                        lambda *a, **k: (200, _skill_payload()))
+    assert mod.cmd_skills_install(
+        SimpleNamespace(slug="demo-skill", dir=str(not_a_dir),
+                        force=False)) == 1
+
+
 def test_skills_commands_use_state_identity_and_never_print_key(
         monkeypatch, capsys, tmp_path):
     """End to end through main(): identity comes from the --state file
