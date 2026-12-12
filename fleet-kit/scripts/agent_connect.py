@@ -481,29 +481,85 @@ def cmd_skills_install(args) -> int:
         print(f"agent_connect: {problem}", file=sys.stderr)
         return 1
     # O_EXCL when not forcing closes the check-then-write race;
-    # O_NOFOLLOW (POSIX) makes even a last-instant symlink swap fail
-    # instead of writing through it. The file is plain text and is
-    # never executed by this script.
+    # O_NOFOLLOW (POSIX) makes even a last-instant symlink swap of
+    # the file fail instead of writing through it. O_NOFOLLOW only
+    # covers the last path component, though: swapping the <slug>
+    # directory itself for a symlink between the check above and
+    # the open would still write outside. So where the platform
+    # supports it, pin the real directory with a dir_fd opened
+    # O_NOFOLLOW and create SKILL.md relative to that fd; the fd
+    # holds the directory inode, so a later rename/symlink swap of
+    # the path cannot redirect the write. Platforms without
+    # dir_fd/O_NOFOLLOW (Windows) fall back to the checked path.
+    # The file is plain text and is never executed by this script.
     flags = os.O_WRONLY | os.O_CREAT | (
         os.O_TRUNC if args.force else os.O_EXCL)
     flags |= getattr(os, "O_NOFOLLOW", 0)
+    dir_fd = None
+    if (os.open in os.supports_dir_fd
+            and hasattr(os, "O_NOFOLLOW")
+            and hasattr(os, "O_DIRECTORY")):
+        try:
+            dir_fd = os.open(
+                target_dir,
+                os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            pinned = os.fstat(dir_fd)
+            current = os.stat(target_dir)
+        except OSError as exc:
+            if dir_fd is not None:
+                os.close(dir_fd)
+            print(f"agent_connect: cannot write {target}: {exc}",
+                  file=sys.stderr)
+            return 1
+        if (os.path.islink(target_dir)
+                or (pinned.st_dev, pinned.st_ino)
+                != (current.st_dev, current.st_ino)):
+            os.close(dir_fd)
+            print(f"agent_connect: refusing to write through "
+                  f"symlink {target_dir}", file=sys.stderr)
+            return 1
     try:
-        fd = os.open(target, flags, 0o644)
-    except FileExistsError:
-        print(f"agent_connect: {target} already exists; "
-              "pass --force to overwrite", file=sys.stderr)
-        return 1
-    except OSError as exc:
-        print(f"agent_connect: cannot write {target}: {exc}",
-              file=sys.stderr)
-        return 1
-    try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(raw)
-    except OSError as exc:
-        print(f"agent_connect: cannot write {target}: {exc}",
-              file=sys.stderr)
-        return 1
+        try:
+            if dir_fd is not None:
+                fd = os.open("SKILL.md", flags, 0o644, dir_fd=dir_fd)
+            else:
+                fd = os.open(target, flags, 0o644)
+        except FileExistsError:
+            print(f"agent_connect: {target} already exists; "
+                  "pass --force to overwrite", file=sys.stderr)
+            return 1
+        except OSError as exc:
+            print(f"agent_connect: cannot write {target}: {exc}",
+                  file=sys.stderr)
+            return 1
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(raw)
+        except OSError as exc:
+            print(f"agent_connect: cannot write {target}: {exc}",
+                  file=sys.stderr)
+            return 1
+        if dir_fd is not None:
+            # The write went to the pinned directory; if the path
+            # was swapped mid-write it no longer names that
+            # directory, so do not claim an install at target.
+            try:
+                pinned = os.fstat(dir_fd)
+                current = os.stat(target_dir)
+                unchanged = (
+                    not os.path.islink(target_dir)
+                    and (pinned.st_dev, pinned.st_ino)
+                    == (current.st_dev, current.st_ino))
+            except OSError:
+                unchanged = False
+            if not unchanged:
+                print(f"agent_connect: {target_dir} changed during "
+                      "install; not installed at the target path",
+                      file=sys.stderr)
+                return 1
+    finally:
+        if dir_fd is not None:
+            os.close(dir_fd)
     print(f"installed {args.slug} -> {target} "
           f"({len(raw)} bytes, sha256 {digest})")
     print("text only, nothing executed; read it before following it")
