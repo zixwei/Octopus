@@ -1,7 +1,7 @@
 {
-  "version": "0.1.10",
-  "notes": "0.1.10: 窗口按钮 + Skillpedia 接入 Hub 核心。已装旧版可程序内升级, 升级后验窗口按钮与 Google 头像。",
-  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.10/agent-fleet-setup-0.1.10.exe",
-  "windows_size_mb": 40.1,
-  "windows_sha256": "8c4caf144a9b2ad1eec0121c4de7d7cfb20eca7ffb3ce42b422001c35754d51f"
+  "version": "0.1.12",
+  "notes": "0.1.12: 隧道备选链 (Cloudflare 被拒自动切 Pinggy/Serveo)、去白边+16:9 记住尺寸、自报名连接。已装旧版可程序内升级, 升级后开远程连接验隧道、自报名显示与白边。",
+  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.12/agent-fleet-setup-0.1.12.exe",
+  "windows_size_mb": 40.2,
+  "windows_sha256": "8c17ff6dc4e7669e0d7213156afe7ac66e7c6963f52a44a99575a590cccac727"
 }
