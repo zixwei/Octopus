@@ -7,6 +7,7 @@ import '../core/api_client.dart';
 import '../core/errors.dart';
 import '../core/models.dart';
 import '../theme/app_theme.dart';
+import '../widgets/app_top_bar.dart';
 import 'agents_page.dart' show isDisplayMember;
 import 'task_detail_page.dart';
 
@@ -123,31 +124,24 @@ class _WorkflowsPageState extends ConsumerState<WorkflowsPage> {
     final ThemeData theme = Theme.of(context);
     return Scaffold(
       body: Padding(
-        padding: const EdgeInsets.all(AppSpacing.md),
+        padding: PageHeader.pagePadding,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            Row(
-              children: <Widget>[
-                Expanded(
-                  child: Text('工作流', style: theme.textTheme.titleLarge),
-                ),
+            PageHeader(
+              title: '工作流',
+              subtitle: '查看工作流运行进度, 点右上角刷新看最新状态。',
+              actions: <Widget>[
                 IconButton(
                   tooltip: '刷新',
                   onPressed: _loading ? null : () => _load(),
                   icon: const Icon(Icons.refresh),
                 ),
-                const SizedBox(width: AppSpacing.sm),
                 FilledButton(
                   onPressed: _loading || _templates.isEmpty ? null : _startRun,
                   child: const Text('+ 新建运行'),
                 ),
               ],
-            ),
-            const SizedBox(height: AppSpacing.xs),
-            Text(
-              '查看工作流运行进度, 点右上角刷新看最新状态。',
-              style: theme.textTheme.labelMedium,
             ),
             const SizedBox(height: AppSpacing.md),
             Expanded(child: _buildBody(theme)),

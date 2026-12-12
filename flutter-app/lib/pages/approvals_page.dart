@@ -10,6 +10,7 @@ import '../core/errors.dart';
 import '../core/event_stream.dart';
 import '../core/models.dart';
 import '../theme/app_theme.dart';
+import '../widgets/app_top_bar.dart';
 
 enum _ApprovalFilter { all, pending, granted, denied }
 
@@ -272,19 +273,18 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
     final items = _filtered;
     return Scaffold(
       body: Padding(
-        padding: const EdgeInsets.all(AppSpacing.md),
+        padding: PageHeader.pagePadding,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              _pendingCount > 0 ? '待批准、$_pendingCount 项 · 需你处理' : '待批准',
-              style: theme.textTheme.titleLarge,
+            PageHeader(
+              title: _pendingCount > 0
+                  ? '待批准、$_pendingCount 项 · 需你处理'
+                  : '待批准',
+              subtitle: (!_loading && _error == null && _pendingCount == 0)
+                  ? '全部处理完了'
+                  : null,
             ),
-            if (!_loading && _error == null && _pendingCount == 0)
-              Padding(
-                padding: const EdgeInsets.only(top: AppSpacing.xs),
-                child: Text('全部处理完了', style: theme.textTheme.labelMedium),
-              ),
             const SizedBox(height: AppSpacing.md),
             Wrap(
               spacing: AppSpacing.sm,
