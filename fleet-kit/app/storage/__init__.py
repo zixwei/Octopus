@@ -376,6 +376,7 @@ CREATE TABLE IF NOT EXISTS group_messages (
     group_message_id TEXT PRIMARY KEY,
     chat_id TEXT NOT NULL,
     tenant_id TEXT NOT NULL,
+    sender_agent_id TEXT,
     text TEXT NOT NULL,
     mentions TEXT,
     client_idempotency_key TEXT NOT NULL,
@@ -538,6 +539,14 @@ def init_db() -> None:
         }
         if "reviewer_agent_id" not in approval_cols:
             conn.execute("ALTER TABLE approvals ADD COLUMN reviewer_agent_id TEXT")
+        # Agent group access: group_messages records which member sent a
+        # message. NULL = sent with the tenant key (the owner / console),
+        # which is also what every pre-migration row keeps.
+        group_message_cols = {
+            r[1] for r in conn.execute("PRAGMA table_info(group_messages)").fetchall()
+        }
+        if "sender_agent_id" not in group_message_cols:
+            conn.execute("ALTER TABLE group_messages ADD COLUMN sender_agent_id TEXT")
         conn.commit()
 
 
@@ -2098,6 +2107,7 @@ def _group_message_row(row):
     if not row:
         return None
     d = dict(row)
+    d.setdefault("sender_agent_id", None)
     d["mentions"] = json.loads(d["mentions"]) if d["mentions"] else None
     d["deliveries"] = json.loads(d["deliveries"]) if d["deliveries"] else []
     return d
@@ -2285,8 +2295,9 @@ def insert_group_message(row, envelope):
     with connect() as conn:
         try:
             conn.execute(
-                "INSERT INTO group_messages (group_message_id, chat_id, tenant_id, text, mentions, client_idempotency_key, deliveries, created_at) VALUES (?,?,?,?,?,?,?,?)",
-                (row["group_message_id"], row["chat_id"], row["tenant_id"], row["text"],
+                "INSERT INTO group_messages (group_message_id, chat_id, tenant_id, sender_agent_id, text, mentions, client_idempotency_key, deliveries, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                (row["group_message_id"], row["chat_id"], row["tenant_id"],
+                 row.get("sender_agent_id"), row["text"],
                  json.dumps(row["mentions"]) if row["mentions"] else None,
                  row["client_idempotency_key"], json.dumps(row["deliveries"]),
                  row["created_at"]),
