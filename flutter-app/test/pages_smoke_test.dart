@@ -626,9 +626,10 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('连接 agent'), findsOneWidget);
     expect(find.text('注册成员'), findsNothing);
-    // 连接表单不选角色, 只留名称与厂商。
+    // 连接表单不选角色也不选厂商: agent 连上后自报产品。
     expect(find.text('角色'), findsNothing);
-    expect(find.text('厂商'), findsOneWidget);
+    expect(find.text('厂商'), findsNothing);
+    expect(find.textContaining('自报产品'), findsOneWidget);
     await tester.enterText(find.byType(TextField).last, '测试');
     await tester.pump();
     // 中文名预览自动生成 agent-<短码>, 不再提示需含字母数字。

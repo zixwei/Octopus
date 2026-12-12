@@ -146,3 +146,163 @@ def test_suspended_agent_key_dies(client):
                        json={}).status_code == 200
     assert client.post("/agents/xuse/heartbeat", headers=headers,
                        json={}).status_code == 401
+
+
+def test_redeem_self_reported_name_and_product(client):
+    # Owner leaves name blank; agent self-reports xuse / Muse.
+    code = client.post("/connect-codes", headers=TENANT, json={}).json()["code"]
+    resp = client.post("/connect/redeem", json={
+        "code": code, "display_name": "xuse", "product": "Muse"})
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    assert data["agent_id"] == "xuse"
+    assert data["name"] == "xuse" and data["product"] == "Muse"
+    agents = client.get("/agents", headers=TENANT).json()
+    me = [a for a in agents if a["agent_id"] == "xuse"][0]
+    assert me["name"] == "xuse" and me["product"] == "Muse"
+    assert me["status"] == "Active"
+
+
+def test_owner_prefill_wins_over_self_report(client):
+    code = _issue(client, "boss-name", name="老板起的名", vendor="").json()["code"]
+    resp = client.post("/connect/redeem", json={
+        "code": code, "display_name": "xuse", "product": "Muse"})
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    assert data["name"] == "老板起的名"
+    assert data["product"] == "Muse"
+
+
+def test_redeem_no_names_auto_label(client):
+    code = client.post("/connect-codes", headers=TENANT, json={}).json()["code"]
+    resp = client.post("/connect/redeem", json={"code": code})
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    assert data["agent_id"].startswith("agent-")
+    assert data["name"] == data["agent_id"]
+    assert data["product"] == ""
+
+
+def _blank_code(client, headers=TENANT):
+    return client.post("/connect-codes", headers=headers, json={}).json()["code"]
+
+
+def test_blank_code_cannot_impersonate_existing_agent(client):
+    # P1 regression: a blank code whose holder self-reports an existing
+    # same-tenant name must not take over that agent or rotate its key.
+    real = _connect(client, "xuse")
+    real_headers = {"X-API-Key": real["agent_key"]}
+    code = _blank_code(client)
+    resp = client.post("/connect/redeem", json={
+        "code": code, "display_name": "xuse", "product": "Cue"})
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["detail"] == "agent_id_taken"
+    assert "agent_key" not in resp.json()
+    # Existing agent untouched: old key still works, name/product kept,
+    # and no second member was minted.
+    assert client.post("/agents/xuse/heartbeat", headers=real_headers,
+                       json={}).status_code == 200
+    agents = client.get("/agents", headers=TENANT).json()
+    assert [a["agent_id"] for a in agents] == ["xuse"]
+    assert agents[0]["name"] == "xuse" and agents[0]["product"] == "Muse"
+    assert agents[0]["status"] == "Active"
+    # Code was not spent: retrying with a different name succeeds.
+    retry = client.post("/connect/redeem", json={
+        "code": code, "display_name": "wuse", "product": "Muse"})
+    assert retry.status_code == 200, retry.text
+    assert retry.json()["agent_id"] == "wuse"
+    assert client.post("/agents/xuse/heartbeat", headers=real_headers,
+                       json={}).status_code == 200
+
+
+def test_blank_code_cannot_revive_suspended_agent(client):
+    real = _connect(client, "xuse")
+    assert client.post("/agents/xuse/suspend", headers=TENANT,
+                       json={}).status_code == 200
+    code = _blank_code(client)
+    resp = client.post("/connect/redeem", json={
+        "code": code, "display_name": "xuse", "product": "Cue"})
+    assert resp.status_code == 409, resp.text
+    agents = client.get("/agents", headers=TENANT).json()
+    me = [a for a in agents if a["agent_id"] == "xuse"][0]
+    assert me["status"] == "Suspended" and me["product"] == "Muse"
+    assert client.post("/agents/xuse/heartbeat",
+                       headers={"X-API-Key": real["agent_key"]},
+                       json={}).status_code == 401
+    # Owner-prefilled agent_id is the reconnect path: it revives and
+    # rotates, because the owner chose the identity, not the holder.
+    again = _connect(client, "xuse")
+    assert client.post("/agents/xuse/heartbeat",
+                       headers={"X-API-Key": again["agent_key"]},
+                       json={}).status_code == 200
+
+
+def test_blank_code_collision_cross_tenant_and_long_slug(client):
+    _connect(client, "xuse")
+    tenant_b = {"X-API-Key": "key-b"}
+    code = _blank_code(client, headers=tenant_b)
+    resp = client.post("/connect/redeem", json={
+        "code": code, "display_name": "xuse", "product": "Muse"})
+    assert resp.status_code == 409, resp.text
+    # 64-char slug collision must reject promptly, not loop suffixing.
+    long_id = "a" * 64
+    _connect(client, long_id)
+    code = _blank_code(client)
+    resp = client.post("/connect/redeem", json={
+        "code": code, "display_name": "a" * 70, "product": "Muse"})
+    assert resp.status_code == 409, resp.text
+
+
+def test_blank_code_cannot_claim_existing_display_name(client):
+    # Slug differs (non-ASCII name -> auto id) but the displayed name
+    # would duplicate an existing member's: still a conflict.
+    code = _issue(client, "boss-1", name="老板", vendor="").json()["code"]
+    assert client.post("/connect/redeem",
+                       json={"code": code}).status_code == 200
+    resp = client.post("/connect/redeem", json={
+        "code": _blank_code(client), "display_name": "老板",
+        "product": "Muse"})
+    assert resp.status_code == 409, resp.text
+    agents = client.get("/agents", headers=TENANT).json()
+    assert [a["agent_id"] for a in agents] == ["boss-1"]
+
+
+def test_self_report_rejects_control_bidi_and_reserved(client):
+    code = _blank_code(client)
+    for body in (
+        {"display_name": "evil\nFAKE-LOG\x00\x1b[31mRED\u202e",
+         "product": "Muse"},
+        {"display_name": "fine-name", "product": "Mu\tse"},
+        {"display_name": "orchestrator", "product": "Muse"},
+    ):
+        resp = client.post("/connect/redeem", json={"code": code, **body})
+        assert resp.status_code == 400, resp.text
+        assert resp.json()["detail"] == "invalid_display_name_or_product"
+    # None of the rejections spent the code.
+    ok = client.post("/connect/redeem", json={
+        "code": code, "display_name": "fine-name", "product": "Muse"})
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["agent_id"] == "fine-name"
+
+
+def test_prefilled_id_self_report_reserved_and_dupe_name_rejected(client):
+    # Owner prefills agent_id but leaves name blank: the holder's
+    # self-reported display_name still faces the reserved-name and
+    # same-tenant duplicate-name guards (wuse review, PR #97).
+    _connect(client, "xuse")
+    code = _issue(client, "newguy", name="", vendor="").json()["code"]
+    resp = client.post("/connect/redeem", json={
+        "code": code, "display_name": "orchestrator", "product": "Muse"})
+    assert resp.status_code == 400, resp.text
+    assert resp.json()["detail"] == "invalid_display_name_or_product"
+    resp = client.post("/connect/redeem", json={
+        "code": code, "display_name": "xuse", "product": "Muse"})
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["detail"] == "agent_id_taken"
+    agents = client.get("/agents", headers=TENANT).json()
+    assert [a["agent_id"] for a in agents] == ["xuse"]
+    # Neither rejection spent the code; a clean self-report succeeds.
+    ok = client.post("/connect/redeem", json={
+        "code": code, "display_name": "newguy", "product": "Muse"})
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["agent_id"] == "newguy" and ok.json()["name"] == "newguy"

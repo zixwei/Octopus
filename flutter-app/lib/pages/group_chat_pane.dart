@@ -616,7 +616,9 @@ class _GroupChatInfoDialogState extends ConsumerState<GroupChatInfoDialog> {
                       vendor: widget.vendorFor(m.agentId),
                       name: m.displayName,
                       size: 32),
-                  title: Text(m.displayName),
+                  title: Text(m.productLabel.isEmpty
+                      ? m.displayName
+                      : '${m.displayName} · ${m.productLabel}'),
                   subtitle: Text(m.isActiveAgent
                       ? m.agentId
                       : '${m.agentId} · ${m.agentStatus}'),

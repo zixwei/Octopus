@@ -1996,55 +1996,46 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
 
   Future<void> _showConnectCodeDialog() async {
     final TextEditingController name = TextEditingController();
-    String vendor = 'Muse';
     final bool? go = await showDialog<bool>(
       context: context,
-      builder: (BuildContext ctx) => StatefulBuilder(
-        builder: (BuildContext ctx, StateSetter setLocal) => AlertDialog(
-          title: const Text('连接 agent'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              TextField(
-                controller: name,
-                decoration: const InputDecoration(
-                    labelText: 'agent 名字', hintText: '如 xuse / muse / cue'),
-              ),
-              DropdownButton<String>(
-                value: vendor,
-                isExpanded: true,
-                items: const <DropdownMenuItem<String>>[
-                  DropdownMenuItem<String>(value: 'Muse', child: Text('Muse')),
-                  DropdownMenuItem<String>(value: 'cue', child: Text('Cue')),
-                  DropdownMenuItem<String>(value: '', child: Text('其他')),
-                ],
-                onChanged: (String? v) => setLocal(() => vendor = v ?? ''),
-              ),
-            ],
-          ),
-          actions: <Widget>[
-            TextButton(
-                onPressed: () => Navigator.of(ctx).pop(false),
-                child: const Text('取消')),
-            FilledButton(
-                onPressed: () => Navigator.of(ctx).pop(true),
-                child: const Text('生成')),
+      builder: (BuildContext ctx) => AlertDialog(
+        title: const Text('连接 agent'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            TextField(
+              controller: name,
+              decoration: const InputDecoration(
+                  labelText: 'agent 名字 (可选)',
+                  hintText: '留空则 agent 连上后自动显示它的名字'),
+            ),
+            const SizedBox(height: AppSpacing.sm),
+            const Text('不用选产品: agent 连上时会自报名字和产品, 界面自动显示。'),
           ],
         ),
+        actions: <Widget>[
+          TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('取消')),
+          FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('生成')),
+        ],
       ),
     );
     if (go != true || !mounted) return;
     final String agentName = name.text.trim();
-    if (agentName.isEmpty) {
-      showGlobalError('先填 agent 名字');
-      return;
-    }
     try {
       final Map<String, dynamic> res =
           await ref.read(apiClientProvider).createConnectCode(
-                agentId: agentName.toLowerCase(),
+                // 中文名等不能作 agent_id 时留空, Hub 兑换时再定 id,
+                // 预填名字照样优先显示。
+                agentId: RegExp(r'^[a-z0-9][a-z0-9._-]{0,63}$')
+                        .hasMatch(agentName.toLowerCase())
+                    ? agentName.toLowerCase()
+                    : '',
                 name: agentName,
-                vendor: vendor,
               );
       final String connectString =
           buildConnectString(tunnel.url!, res['code'] as String);
@@ -2052,12 +2043,12 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
       await showDialog<void>(
         context: context,
         builder: (BuildContext ctx) => AlertDialog(
-          title: Text('把这串发给 $agentName'),
+          title: Text(agentName.isEmpty ? '把这串发给你的 agent' : '把这串发给 $agentName'),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              const Text('15 分钟内有效, 只能用一次。它凭这串领自己的钥匙连进来。'),
+              const Text('15 分钟内有效, 只能用一次。它凭这串领自己的钥匙连进来, 连上后自动显示它的名字。'),
               const SizedBox(height: AppSpacing.sm),
               SelectableText(connectString),
             ],

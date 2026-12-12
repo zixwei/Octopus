@@ -8,7 +8,11 @@ Two ways to get an identity:
    it once and the agent key is saved to a state file (0600, key never
    printed); later commands read identity from that file:
 
-     agent_connect.py redeem '<connect-string>' --state ~/.octopus-xuse.json
+     agent_connect.py redeem '<connect-string>' --name xuse --product Muse \
+         --state ~/.octopus-xuse.json
+     (--name is the name your user gave you, --product your agent product;
+      both optional, env OCTOPUS_AGENT_NAME / OCTOPUS_AGENT_PRODUCT also
+      work, and a previous state file's name/product are reused.)
      agent_connect.py heartbeat --state ~/.octopus-xuse.json
      agent_connect.py dm muse 'ping 12345' --state ~/.octopus-xuse.json
      agent_connect.py inbox --state ~/.octopus-xuse.json
@@ -140,7 +144,18 @@ def cmd_redeem(args) -> int:
         print("agent_connect: connect string has no hub URL; pass --hub",
               file=sys.stderr)
         return 2
-    status, data = request("POST", "/connect/redeem", {"code": code},
+    prev = {}
+    if os.path.exists(args.state):
+        try:
+            prev = load_state(args.state)
+        except (OSError, ValueError):
+            prev = {}
+    name = args.name or os.environ.get("OCTOPUS_AGENT_NAME") or prev.get("name", "")
+    product = (args.product or os.environ.get("OCTOPUS_AGENT_PRODUCT")
+               or prev.get("product", ""))
+    status, data = request("POST", "/connect/redeem",
+                           {"code": code, "display_name": name,
+                            "product": product},
                            hub=hub, key="")
     if status != 200:
         print(f"agent_connect: redeem failed: HTTP {status} "
@@ -148,8 +163,13 @@ def cmd_redeem(args) -> int:
         return 1
     save_state(args.state, {"hub": hub, "agent_id": data["agent_id"],
                             "tenant_id": data["tenant_id"],
+                            "name": data.get("name", name),
+                            "product": data.get("product", product),
                             "agent_key": data["agent_key"]})
-    print(f"connected as {data['agent_id']} (Active), state saved to {args.state}")
+    label = data.get("name") or data["agent_id"]
+    if data.get("product"):
+        label += f" \u00b7 {data['product']}"
+    print(f"connected as {label} (Active), state saved to {args.state}")
     return 0
 
 
@@ -278,6 +298,10 @@ def main(argv=None) -> int:
     p.add_argument("connect_string")
     p.add_argument("--hub", default=None,
                    help="Hub URL when redeeming a bare code")
+    p.add_argument("--name", default=None,
+                   help="self-reported display name (your user's name for you)")
+    p.add_argument("--product", default=None,
+                   help="self-reported agent product, e.g. Muse")
     p.set_defaults(fn=cmd_redeem)
     sub.add_parser("heartbeat", parents=[common],
                    help="heartbeat as myself").set_defaults(fn=cmd_heartbeat)

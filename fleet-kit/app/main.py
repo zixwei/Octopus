@@ -395,8 +395,10 @@ def list_agents(auth=Depends(require_api_key)):
 # owner's machine. Only hashes of code and issued key are stored.
 
 class ConnectCodeIn(BaseModel):
-    agent_id: str = Field(min_length=1, max_length=64)
-    name: str = Field(min_length=1, max_length=128)
+    # Both optional: leave blank and the agent self-reports its name
+    # (and product) when it redeems; the owner's prefill wins if given.
+    agent_id: str = Field(default="", max_length=64)
+    name: str = Field(default="", max_length=128)
     vendor: str = Field(default="", max_length=64)
     capabilities: list[str] = []
     ttl_minutes: int = Field(default=15, ge=1, le=60)
@@ -404,18 +406,23 @@ class ConnectCodeIn(BaseModel):
 
 class ConnectRedeemIn(BaseModel):
     code: str = Field(min_length=1, max_length=256)
+    # Self-reported identity: display_name is the name the user gave
+    # this agent (e.g. xuse), product the agent product (e.g. Muse).
+    display_name: str = Field(default="", max_length=128)
+    product: str = Field(default="", max_length=64)
 
 
 @app.post("/connect-codes")
 def create_connect_code(body: ConnectCodeIn, auth=Depends(require_tenant_auth)):
     agent_id = body.agent_id.strip().lower()
-    if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", agent_id):
-        raise HTTPException(status_code=400, detail="invalid_agent_id")
-    if agent_id in ("console", "orchestrator", "worker"):
-        raise HTTPException(status_code=400, detail="reserved_agent_id")
-    existing = db.get_agent(agent_id)
-    if existing is not None and existing["tenant_id"] != auth["tenant_id"]:
-        raise HTTPException(status_code=409, detail="agent_id_taken")
+    if agent_id:
+        if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", agent_id):
+            raise HTTPException(status_code=400, detail="invalid_agent_id")
+        if agent_id in ("console", "orchestrator", "worker"):
+            raise HTTPException(status_code=400, detail="reserved_agent_id")
+        existing = db.get_agent(agent_id)
+        if existing is not None and existing["tenant_id"] != auth["tenant_id"]:
+            raise HTTPException(status_code=409, detail="agent_id_taken")
     code = secrets.token_urlsafe(32)
     now = datetime.now(timezone.utc)
     expires = now + timedelta(minutes=body.ttl_minutes)
@@ -441,15 +448,24 @@ def redeem_connect_code(body: ConnectRedeemIn):
         identity.keyhash.hash_key(body.code.strip()),
         identity.keyhash.hash_key(agent_key, identity._pepper()),
         now.isoformat(), now,
+        display_name=body.display_name, product=body.product,
     )
     if outcome == "agent_conflict":
+        # Self-reported name collides with an existing agent (or the
+        # owner-prefilled id belongs to another tenant). The code is
+        # NOT spent: retry with a different name, or have the owner
+        # prefill the existing agent_id to reconnect/rotate it.
         raise HTTPException(status_code=409, detail="agent_id_taken")
+    if outcome == "invalid_name":
+        raise HTTPException(status_code=400,
+                            detail="invalid_display_name_or_product")
     if outcome != "ok":
         raise HTTPException(status_code=401, detail="invalid_connect_code")
     audit.record(row["tenant_id"], "connect_code.redeem", row["agent_id"],
                  {"principal": {"kind": "connect_code"}})
     return {"agent_id": row["agent_id"], "tenant_id": row["tenant_id"],
             "name": row["name"], "vendor": row["vendor"],
+            "product": row.get("product", ""),
             "agent_key": agent_key, "status": "Active"}
 
 

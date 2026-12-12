@@ -21,7 +21,8 @@ CREATE TABLE IF NOT EXISTS agents (
     capabilities TEXT NOT NULL DEFAULT '[]',
     status TEXT NOT NULL DEFAULT 'Pending',
     created_at TEXT NOT NULL,
-    last_seen_at TEXT
+    last_seen_at TEXT,
+    product TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS connectors (
     connector_id TEXT PRIMARY KEY,
@@ -510,6 +511,12 @@ def init_db() -> None:
         # from it (online iff seen within ONLINE_THRESHOLD_SECONDS).
         if "last_seen_at" not in cols:
             conn.execute("ALTER TABLE agents ADD COLUMN last_seen_at TEXT")
+        # Agent self-reported product (e.g. Muse / Cue) shown as a
+        # subtitle next to the user-given name; '' = unknown, no subtitle.
+        if "product" not in cols:
+            conn.execute(
+                "ALTER TABLE agents ADD COLUMN product TEXT NOT NULL DEFAULT ''"
+            )
         # Migrate older tasks tables (no creator column). NULL = created
         # with a tenant/admin credential.
         task_cols = {
@@ -3457,17 +3464,29 @@ def revoke_issued_agent_keys(tenant_id, agent_id, revoked_at) -> int:
         return cur.rowcount
 
 
-def redeem_connect_code(code_hash, agent_key_hash, now_iso, now_dt):
+def redeem_connect_code(code_hash, agent_key_hash, now_iso, now_dt,
+                        display_name="", product=""):
     """Atomically spend a connect code and issue the agent key.
 
     Returns (outcome, row): outcome is 'ok', 'invalid' (unknown, used or
-    expired -- deliberately indistinguishable), or 'agent_conflict' (the
-    agent id already belongs to another tenant). On 'ok' the agent exists
-    and is Active: the owner issuing the code is the owner confirmation,
-    so the card/subscription/approval admission chain is replaced by a
-    clearly labelled self-owned subscription row when none is in force
-    (docs/tunnel-connect.md). Any previously issued key for the agent is
-    revoked in the same transaction (reconnect = key rotation).
+    expired -- deliberately indistinguishable), 'agent_conflict', or
+    'invalid_name' (unsafe or reserved self-reported name/product).
+    Neither conflict nor invalid_name spends the code: the holder may
+    retry before expiry with a different self-reported name. On 'ok'
+    the agent exists and is Active: the owner issuing the code is the
+    owner confirmation, so the card/subscription/approval admission
+    chain is replaced by a clearly labelled self-owned subscription row
+    when none is in force (docs/tunnel-connect.md).
+
+    Reconnect semantics: only an owner-prefilled agent_id (the code row
+    carries one) may touch an existing same-tenant agent -- update its
+    name/product, revive it to Active, and revoke its previously issued
+    keys in the same transaction (key rotation). A self-derived id
+    (owner left agent_id blank, id slugified from the self-reported
+    name) that collides with ANY existing agent, same tenant or not,
+    is rejected as 'agent_conflict' and never updates, revives, or
+    rotates that agent: the code holder must not choose whose identity
+    to take over by self-reporting their name.
     """
     import hashlib
     from datetime import timedelta
@@ -3485,12 +3504,87 @@ def redeem_connect_code(code_hash, agent_key_hash, now_iso, now_dt):
             conn.rollback()
             return "invalid", None
         tenant_id, agent_id = row["tenant_id"], row["agent_id"]
+        # Name resolution: the owner's prefilled name wins, then the
+        # agent's self-reported display_name, then an auto label. When
+        # the owner left the name blank the code carries no agent_id
+        # either; derive it from the self-reported name (slug), or an
+        # auto-numbered id when the agent reports nothing.
+        self_name = (display_name or "").strip()[:128]
+        raw_product = (product or "").strip()[:64]
+        self_product = raw_product or row["vendor"]
+        # Self-reported strings land in the member list, logs and the
+        # connect script's output: reject C0/C1 controls, bidi overrides
+        # and zero-width characters instead of storing them verbatim.
+        def _unsafe(s):
+            return any(
+                ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F
+                or ord(c) in (0x00AD, 0x061C, 0x2060, 0xFEFF)
+                or 0x200B <= ord(c) <= 0x200F
+                or 0x202A <= ord(c) <= 0x202E
+                or 0x2066 <= ord(c) <= 0x2069
+                for c in s
+            )
+        if _unsafe(self_name) or _unsafe(raw_product):
+            conn.rollback()
+            return "invalid_name", None
+        name = row["name"] or self_name
+        self_derived = False
+        import re as _re
+        slug = _re.sub(r"[^a-z0-9._-]+", "-", self_name.lower()).strip("-._")
+        slug = slug[:64].strip("-._")
+        if self_name and not row["name"] and slug in (
+                "console", "orchestrator", "worker"):
+            # Reserved system role: a self-reported display name must
+            # not claim it, whether or not the owner prefilled an
+            # agent_id (owner-prefilled name wins and is unaffected).
+            conn.rollback()
+            return "invalid_name", None
+        if not agent_id:
+            if slug and slug not in ("console", "orchestrator", "worker"):
+                agent_id = slug
+                self_derived = True
+            else:
+                n = conn.execute(
+                    "SELECT COUNT(*) AS c FROM agents WHERE tenant_id=?",
+                    (tenant_id,),
+                ).fetchone()["c"]
+                agent_id = f"agent-{n + 1}"
+                while conn.execute(
+                    "SELECT 1 FROM agents WHERE agent_id=?", (agent_id,)
+                ).fetchone():
+                    n += 1
+                    agent_id = f"agent-{n + 1}"
+            if not name:
+                name = agent_id
         existing = conn.execute(
-            "SELECT tenant_id, status FROM agents WHERE agent_id=?", (agent_id,)
+            "SELECT tenant_id, status, name FROM agents WHERE agent_id=?",
+            (agent_id,),
         ).fetchone()
-        if existing is not None and existing["tenant_id"] != tenant_id:
+        if existing is not None and (self_derived
+                                     or existing["tenant_id"] != tenant_id):
+            # Self-derived collision (any tenant, any status incl.
+            # Suspended): reject without spending the code and without
+            # touching the existing row or its keys. Suffixing was
+            # rejected as a design: it mints a second member displaying
+            # the same name, which the owner cannot tell apart. To
+            # reconnect an existing agent the owner prefills its
+            # agent_id when issuing the code. Owner-prefilled id owned
+            # by another tenant conflicts the same way.
             conn.rollback()
             return "agent_conflict", None
+        if self_name and not row["name"]:
+            # Same-tenant display-name claim: a self-reported name must
+            # not duplicate another member's display name, whether the
+            # code is blank or carries an owner-prefilled agent_id
+            # (reconnecting that same agent under its own name is fine).
+            dupe = conn.execute(
+                "SELECT 1 FROM agents WHERE tenant_id=?"
+                " AND lower(name)=lower(?) AND agent_id<>?",
+                (tenant_id, self_name, agent_id),
+            ).fetchone()
+            if dupe is not None:
+                conn.rollback()
+                return "agent_conflict", None
         conn.execute(
             "UPDATE connect_codes SET used_at=? WHERE code_hash=? AND used_at IS NULL",
             (now_iso, code_hash),
@@ -3498,14 +3592,16 @@ def redeem_connect_code(code_hash, agent_key_hash, now_iso, now_dt):
         if existing is None:
             conn.execute(
                 "INSERT INTO agents (agent_id, tenant_id, name, endpoint,"
-                " capabilities, status, created_at) VALUES (?,?,?,?,?,?,?)",
-                (agent_id, tenant_id, row["name"], "remote-agent",
-                 row["capabilities"], "Active", now_iso),
+                " capabilities, status, created_at, product)"
+                " VALUES (?,?,?,?,?,?,?,?)",
+                (agent_id, tenant_id, name, "remote-agent",
+                 row["capabilities"], "Active", now_iso, self_product),
             )
         else:
             conn.execute(
-                "UPDATE agents SET name=?, status='Active' WHERE agent_id=?",
-                (row["name"], agent_id),
+                "UPDATE agents SET name=?, product=?, status='Active'"
+                " WHERE agent_id=?",
+                (name, self_product, agent_id),
             )
         # Subscription alignment: keep an in-force valid row; otherwise
         # record the owner-issued self-owned row so admission-derived
@@ -3537,7 +3633,7 @@ def redeem_connect_code(code_hash, agent_key_hash, now_iso, now_dt):
                 " status, verified_by, verified_at, expires_at, created_at,"
                 " notes) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (str(uuid.uuid4()), tenant_id, agent_id,
-                 row["vendor"] or "self", "自有 agent (连接码)", ref, "",
+                 self_product or "self", "自有 agent (连接码)", ref, "",
                  "valid", "owner-connect-code", now_iso,
                  (now_dt + timedelta(days=3650)).isoformat(), now_iso,
                  "owner issued a one-time connect code"),
@@ -3554,4 +3650,5 @@ def redeem_connect_code(code_hash, agent_key_hash, now_iso, now_dt):
         )
         conn.commit()
         return "ok", {"tenant_id": tenant_id, "agent_id": agent_id,
-                      "name": row["name"], "vendor": row["vendor"]}
+                      "name": name, "vendor": self_product,
+                      "product": self_product}

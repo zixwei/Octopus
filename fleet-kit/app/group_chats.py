@@ -201,6 +201,7 @@ def _member_view(row, agent):
     return {
         "agent_id": row["agent_id"],
         "name": _display_name(row["agent_id"], agent),
+        "product": (agent.get("product") or "") if agent else "",
         "status": row["status"],
         "agent_status": agent["status"] if agent else None,
         "added_at": row["added_at"],
