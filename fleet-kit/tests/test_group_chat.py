@@ -540,13 +540,14 @@ def test_timeline_replies_attribution_and_exclusions(client):
     t2 = _task_of(msg["deliveries"], "g2")["task_id"]
     tasks_before = len(client.get("/tasks", headers=ADMIN).json())
     _reply_and_complete(client, t1, "g1", "我先看第一部分")
-    # Another agent posting on g1's group task: allowed by the existing
-    # API, never shown on the group timeline.
+    # Another agent posting on g1's group task: #axb1ea participant
+    # gate rejects a non-participant with 403, and nothing reaches
+    # the group timeline.
     r = client.post(f"/tasks/{t1}/messages", json={
         "sender_agent_id": "gx", "recipient_agent_id": "g1", "event_type": "note",
         "payload": {"text": "外人插话"},
     }, headers=KEYS["gx"])
-    assert r.status_code == 200, r.text
+    assert r.status_code == 403, r.text
     entries = _timeline(client, cid)
     kinds = [e["kind"] for e in entries]
     assert kinds == ["message", "reply"]
