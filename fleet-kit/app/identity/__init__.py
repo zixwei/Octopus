@@ -426,6 +426,16 @@ def _check_client_key(request: Request, x_api_key: str) -> dict:
     presented = keyhash.presented_hashes(x_api_key, _pepper())
     # All three lookups always run (no short-circuit), each over every entry.
     entry = keyhash.find(presented, _hashed_entries(_agent_key_map()))
+    if entry is None:
+        # Tunnel connect codes issue agent keys stored (hashed) in the DB
+        # instead of the env map (docs/tunnel-connect.md). Same rules:
+        # hash-only, live only while the agent is Active (checked below).
+        try:
+            from app import storage as _db
+
+            entry = _db.find_issued_agent_key(list(presented.values()))
+        except Exception:
+            entry = None  # DB not initialised yet: fail closed
     tenant_id = keyhash.find(presented, _hashed_entries(_tenant_key_map()))
     single = _single_key_hash()
     single_ok = keyhash.find(presented, [(single, True)] if single else []) is True

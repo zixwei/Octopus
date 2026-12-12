@@ -29,7 +29,11 @@ param(
   # SHA-256 of python-3.12.10-embed-amd64.zip (python.org; its published MD5
   # fe8ef205f2e9c3ba44d0cf9954e1abd3 matches the same file).
   [string] $PythonSha256 = '4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3',
-  [string] $HostPython = 'python'
+  [string] $HostPython = 'python',
+  # 远程连接隧道 (docs/tunnel-connect.md): Cloudflare Quick Tunnel 客户端,
+  # 固定版本 + SHA-256 校验 (digest 与 GitHub release 资产一致)。
+  [string] $CloudflaredVersion = '2026.12.0',
+  [string] $CloudflaredSha256 = 'd0e5ea55d46d0d28e5b55029f5a960b08751594634eb75e43652aeeb0082bcba'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -134,6 +138,16 @@ try {
     Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue
   }
 
+  # 6b. Tunnel client (cloudflared), verified before it ships.
+  $cfUrl = "https://github.com/cloudflare/cloudflared/releases/download/$CloudflaredVersion/cloudflared-windows-amd64.exe"
+  $cfExe = Join-Path $OutDir 'cloudflared.exe'
+  Write-Host "Downloading $cfUrl"
+  Invoke-WebRequest -Uri $cfUrl -OutFile $cfExe -UseBasicParsing
+  $cfActual = (Get-FileHash -Algorithm SHA256 -LiteralPath $cfExe).Hash.ToLowerInvariant()
+  if ($cfActual -ne $CloudflaredSha256.ToLowerInvariant()) {
+    throw "SHA-256 mismatch for cloudflared.exe: expected $CloudflaredSha256, got $cfActual"
+  }
+
   # 7. Manifest.
   $listPy = Join-Path $tmp 'list_dists.py'
   Set-Content -LiteralPath $listPy -Encoding ascii -Value @'
@@ -147,6 +161,8 @@ print(json.dumps(sorted(f"{d.metadata['Name']}=={d.version}" for d in md.distrib
   $bytes = ($files | Measure-Object -Sum Length).Sum
   $manifest = [ordered]@{
     python          = $PythonVersion
+    cloudflared     = $CloudflaredVersion
+    cloudflared_sha256 = $CloudflaredSha256
     python_sha256   = $PythonSha256
     packages        = @($dists)
     excluded        = $Excluded

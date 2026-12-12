@@ -86,6 +86,19 @@ class ApiClient {
         .toList();
   }
 
+  /// 一键连接码: 凭码的 agent 向 Hub 领自己的钥匙 (docs/tunnel-connect.md)。
+  Future<Map<String, dynamic>> createConnectCode({
+    required String agentId,
+    required String name,
+    String vendor = '',
+  }) {
+    return post('/connect-codes', data: <String, dynamic>{
+      'agent_id': agentId,
+      'name': name,
+      'vendor': vendor,
+    });
+  }
+
   Future<List<Connector>> listConnectors() async {
     final List<dynamic> data = await getList('/connectors');
     return data

@@ -105,9 +105,10 @@ import asyncio
 import json
 import logging
 import re
+import secrets
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exception_handlers import http_exception_handler
@@ -378,6 +379,81 @@ def create_agent(body: AgentIn, auth=Depends(require_tenant_auth)):
 @app.get("/agents")
 def list_agents(auth=Depends(require_api_key)):
     return registry.list_agents(tenant_id=auth["tenant_id"])
+
+
+# --- Tunnel connect codes (docs/tunnel-connect.md) ---
+# The owner (tenant key, from the app) issues a one-time, short-lived
+# code; the external agent redeems it over the tunnel for its own agent
+# key and is Active immediately. The tenant key itself never leaves the
+# owner's machine. Only hashes of code and issued key are stored.
+
+class ConnectCodeIn(BaseModel):
+    agent_id: str = Field(min_length=1, max_length=64)
+    name: str = Field(min_length=1, max_length=128)
+    vendor: str = Field(default="", max_length=64)
+    capabilities: list[str] = []
+    ttl_minutes: int = Field(default=15, ge=1, le=60)
+
+
+class ConnectRedeemIn(BaseModel):
+    code: str = Field(min_length=1, max_length=256)
+
+
+@app.post("/connect-codes")
+def create_connect_code(body: ConnectCodeIn, auth=Depends(require_tenant_auth)):
+    agent_id = body.agent_id.strip().lower()
+    if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", agent_id):
+        raise HTTPException(status_code=400, detail="invalid_agent_id")
+    if agent_id in ("console", "orchestrator", "worker"):
+        raise HTTPException(status_code=400, detail="reserved_agent_id")
+    existing = db.get_agent(agent_id)
+    if existing is not None and existing["tenant_id"] != auth["tenant_id"]:
+        raise HTTPException(status_code=409, detail="agent_id_taken")
+    code = secrets.token_urlsafe(32)
+    now = datetime.now(timezone.utc)
+    expires = now + timedelta(minutes=body.ttl_minutes)
+    db.create_connect_code(
+        identity.keyhash.hash_key(code), auth["tenant_id"], agent_id,
+        body.name.strip(), body.vendor.strip(), body.capabilities,
+        expires.isoformat(), now.isoformat(),
+    )
+    audit.record(auth["tenant_id"], "connect_code.create", agent_id,
+                 {"ttl_minutes": body.ttl_minutes,
+                  "principal": audit.principal(auth)})
+    return {"code": code, "agent_id": agent_id,
+            "expires_at": expires.isoformat()}
+
+
+@app.post("/connect/redeem")
+def redeem_connect_code(body: ConnectRedeemIn):
+    # No API key: the one-time code (256-bit, <=60 min, single use) is
+    # the credential. Unknown / used / expired are indistinguishable.
+    agent_key = "oct_" + secrets.token_urlsafe(32)
+    now = datetime.now(timezone.utc)
+    outcome, row = db.redeem_connect_code(
+        identity.keyhash.hash_key(body.code.strip()),
+        identity.keyhash.hash_key(agent_key, identity._pepper()),
+        now.isoformat(), now,
+    )
+    if outcome == "agent_conflict":
+        raise HTTPException(status_code=409, detail="agent_id_taken")
+    if outcome != "ok":
+        raise HTTPException(status_code=401, detail="invalid_connect_code")
+    audit.record(row["tenant_id"], "connect_code.redeem", row["agent_id"],
+                 {"principal": {"kind": "connect_code"}})
+    return {"agent_id": row["agent_id"], "tenant_id": row["tenant_id"],
+            "name": row["name"], "vendor": row["vendor"],
+            "agent_key": agent_key, "status": "Active"}
+
+
+@app.post("/agents/{agent_id}/connect/revoke")
+def revoke_connect_keys(agent_id: str, auth=Depends(require_tenant_auth)):
+    _agent_in_tenant_or_404(agent_id, auth["tenant_id"])
+    revoked = db.revoke_issued_agent_keys(
+        auth["tenant_id"], agent_id, datetime.now(timezone.utc).isoformat())
+    audit.record(auth["tenant_id"], "connect_code.revoke", agent_id,
+                 {"revoked": revoked, "principal": audit.principal(auth)})
+    return {"agent_id": agent_id, "revoked": revoked}
 
 
 # --- #c98gun subscription admission ---
@@ -1030,7 +1106,14 @@ def create_task(body: TaskIn, auth=Depends(require_task_auth)):
     else:
         tenant_id = auth["tenant_id"]
     if auth.get("auth_kind") == "agent":
-        if not orchestration.can_delegate_task(
+        # Owner-connected agents (connect code, issued key) may DM each
+        # other by creating a task; env-whitelist delegation still applies
+        # to everyone else.
+        both_connected = (
+            db.has_issued_agent_key(tenant_id, auth.get("agent_id"))
+            and db.has_issued_agent_key(tenant_id, body.agent_id)
+        )
+        if not both_connected and not orchestration.can_delegate_task(
             tenant_id, auth.get("agent_id"), body.agent_id
         ):
             raise HTTPException(

@@ -426,6 +426,29 @@ CREATE TABLE IF NOT EXISTS fleet_task_links (
     created_at TEXT NOT NULL,
     PRIMARY KEY (tenant_id, fleet_task_id)
 );
+-- Tunnel connect codes (docs/tunnel-connect.md): owner-issued one-time
+-- codes an external agent redeems for its own agent key. Only hashes of
+-- the code and of the issued key are stored, never plaintext.
+CREATE TABLE IF NOT EXISTS connect_codes (
+    code_hash TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    vendor TEXT NOT NULL DEFAULT '',
+    capabilities TEXT NOT NULL DEFAULT '[]',
+    expires_at TEXT NOT NULL,
+    used_at TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS issued_agent_keys (
+    key_hash TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    revoked_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_issued_keys_agent
+    ON issued_agent_keys (tenant_id, agent_id, revoked_at);
 CREATE TABLE IF NOT EXISTS fleet_action_approvals (
     approval_id TEXT PRIMARY KEY,
     tenant_id TEXT NOT NULL,
@@ -3371,3 +3394,153 @@ def get_fleet_action_approval_by_card(tenant_id, card_id):
             (tenant_id, card_id),
         ).fetchone()
         return dict(row) if row else None
+
+
+# --- Tunnel connect codes + issued agent keys (docs/tunnel-connect.md) ---
+
+def create_connect_code(code_hash, tenant_id, agent_id, name, vendor,
+                        capabilities, expires_at, created_at):
+    with connect() as conn:
+        conn.execute(
+            "INSERT INTO connect_codes (code_hash, tenant_id, agent_id, name,"
+            " vendor, capabilities, expires_at, created_at)"
+            " VALUES (?,?,?,?,?,?,?,?)",
+            (code_hash, tenant_id, agent_id, name, vendor,
+             json.dumps(capabilities), expires_at, created_at),
+        )
+        conn.commit()
+
+
+def find_issued_agent_key(key_hashes):
+    """Live issued key row for any presented hash form, else None."""
+    if not key_hashes:
+        return None
+    marks = ",".join("?" for _ in key_hashes)
+    with connect() as conn:
+        row = conn.execute(
+            f"SELECT tenant_id, agent_id FROM issued_agent_keys"
+            f" WHERE key_hash IN ({marks}) AND revoked_at IS NULL",
+            list(key_hashes),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def has_issued_agent_key(tenant_id, agent_id) -> bool:
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT 1 FROM issued_agent_keys WHERE tenant_id=? AND agent_id=?"
+            " AND revoked_at IS NULL LIMIT 1",
+            (tenant_id, agent_id),
+        ).fetchone()
+    return row is not None
+
+
+def revoke_issued_agent_keys(tenant_id, agent_id, revoked_at) -> int:
+    with connect() as conn:
+        cur = conn.execute(
+            "UPDATE issued_agent_keys SET revoked_at=? WHERE tenant_id=?"
+            " AND agent_id=? AND revoked_at IS NULL",
+            (revoked_at, tenant_id, agent_id),
+        )
+        conn.commit()
+        return cur.rowcount
+
+
+def redeem_connect_code(code_hash, agent_key_hash, now_iso, now_dt):
+    """Atomically spend a connect code and issue the agent key.
+
+    Returns (outcome, row): outcome is 'ok', 'invalid' (unknown, used or
+    expired -- deliberately indistinguishable), or 'agent_conflict' (the
+    agent id already belongs to another tenant). On 'ok' the agent exists
+    and is Active: the owner issuing the code is the owner confirmation,
+    so the card/subscription/approval admission chain is replaced by a
+    clearly labelled self-owned subscription row when none is in force
+    (docs/tunnel-connect.md). Any previously issued key for the agent is
+    revoked in the same transaction (reconnect = key rotation).
+    """
+    import hashlib
+    from datetime import timedelta
+
+    with connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT * FROM connect_codes WHERE code_hash=?", (code_hash,)
+        ).fetchone()
+        if row is None or row["used_at"] is not None:
+            conn.rollback()
+            return "invalid", None
+        expires = _sub_parse_ts(row["expires_at"])
+        if expires is None or expires < now_dt:
+            conn.rollback()
+            return "invalid", None
+        tenant_id, agent_id = row["tenant_id"], row["agent_id"]
+        existing = conn.execute(
+            "SELECT tenant_id, status FROM agents WHERE agent_id=?", (agent_id,)
+        ).fetchone()
+        if existing is not None and existing["tenant_id"] != tenant_id:
+            conn.rollback()
+            return "agent_conflict", None
+        conn.execute(
+            "UPDATE connect_codes SET used_at=? WHERE code_hash=? AND used_at IS NULL",
+            (now_iso, code_hash),
+        )
+        if existing is None:
+            conn.execute(
+                "INSERT INTO agents (agent_id, tenant_id, name, endpoint,"
+                " capabilities, status, created_at) VALUES (?,?,?,?,?,?,?)",
+                (agent_id, tenant_id, row["name"], "remote-agent",
+                 row["capabilities"], "Active", now_iso),
+            )
+        else:
+            conn.execute(
+                "UPDATE agents SET name=?, status='Active' WHERE agent_id=?",
+                (row["name"], agent_id),
+            )
+        # Subscription alignment: keep an in-force valid row; otherwise
+        # record the owner-issued self-owned row so admission-derived
+        # views (subscription_status, assignment gates) stay consistent.
+        valid = conn.execute(
+            "SELECT subscription_id, expires_at FROM subscriptions"
+            " WHERE tenant_id=? AND agent_id=? AND status='valid'",
+            (tenant_id, agent_id),
+        ).fetchone()
+        valid_in_force = valid is not None and (
+            (_sub_parse_ts(valid["expires_at"]) or now_dt) >= now_dt
+        )
+        if not valid_in_force:
+            if valid is not None:
+                conn.execute(
+                    "UPDATE subscriptions SET status='expired'"
+                    " WHERE subscription_id=?",
+                    (valid["subscription_id"],),
+                )
+            ref = hashlib.sha256(
+                f"{tenant_id}:{agent_id}:connect-code".encode()
+            ).hexdigest()
+            # A released/expired row may already hold this ref; the unique
+            # index only covers status='valid', so reuse is safe unless
+            # another agent holds it valid (cannot: ref is per agent).
+            conn.execute(
+                "INSERT INTO subscriptions (subscription_id, tenant_id,"
+                " agent_id, vendor, plan_label, account_ref_hash, reference,"
+                " status, verified_by, verified_at, expires_at, created_at,"
+                " notes) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (str(uuid.uuid4()), tenant_id, agent_id,
+                 row["vendor"] or "self", "自有 agent (连接码)", ref, "",
+                 "valid", "owner-connect-code", now_iso,
+                 (now_dt + timedelta(days=3650)).isoformat(), now_iso,
+                 "owner issued a one-time connect code"),
+            )
+        conn.execute(
+            "UPDATE issued_agent_keys SET revoked_at=? WHERE tenant_id=?"
+            " AND agent_id=? AND revoked_at IS NULL",
+            (now_iso, tenant_id, agent_id),
+        )
+        conn.execute(
+            "INSERT INTO issued_agent_keys (key_hash, tenant_id, agent_id,"
+            " created_at) VALUES (?,?,?,?)",
+            (agent_key_hash, tenant_id, agent_id, now_iso),
+        )
+        conn.commit()
+        return "ok", {"tenant_id": tenant_id, "agent_id": agent_id,
+                      "name": row["name"], "vendor": row["vendor"]}

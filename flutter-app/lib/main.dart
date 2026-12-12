@@ -6,6 +6,7 @@ import 'dart:math';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -21,6 +22,7 @@ import 'core/identity_binding.dart';
 import 'core/login_controller.dart';
 import 'core/models.dart';
 import 'core/subscription_status.dart';
+import 'core/tunnel.dart';
 import 'pages/agents_page.dart';
 import 'pages/approvals_page.dart';
 import 'pages/budget_page.dart';
@@ -73,6 +75,7 @@ const Map<String, dynamic> kDefaultPrefs = <String, dynamic>{
   'desktopNotifications': true,
   'sound': false,
   'autoUpdate': true,
+  'remoteTunnel': false,
 };
 
 /// 设置真实存取 (flutter_secure_storage), 与凭据分键。
@@ -250,6 +253,7 @@ class _StopHubOnClose with WindowListener {
     if (_closing) return;
     _closing = true;
     try {
+      await tunnel.stop();
       await embeddedHub.stop();
     } catch (_) {
       // 停不掉也要退出: Hub 会因 stdin EOF / 父进程退出自行停止。
@@ -388,7 +392,12 @@ class _RootGateState extends ConsumerState<RootGate> {
       unawaited(embeddedHub.stop());
       hasCredentials = await authStore.hasCredentials();
     } else {
-      unawaited(embeddedHub.start());
+      unawaited(embeddedHub.start().then((_) {
+        if (appPrefs.value['remoteTunnel'] == true &&
+            embeddedHub.phase == EmbeddedHubPhase.ready) {
+          unawaited(tunnel.start());
+        }
+      }));
     }
     if (!mounted) {
       return;
@@ -1416,6 +1425,7 @@ class UpdateService extends ChangeNotifier {
         await Future<void>.delayed(const Duration(milliseconds: 1200));
         // 内置 Hub 的文件在安装目录里: 先停掉它, 安装器才能覆盖, 不靠
         // Restart Manager 去关一个没有窗口的进程。
+        await tunnel.stop();
         await embeddedHub.stop();
         try {
           await Process.start(path, <String>['/VERYSILENT'],
@@ -1794,6 +1804,132 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
     );
   }
 
+  /// 远程连接 (隧道): 打开后云上的 agent 凭一次性连接码连进来。
+  /// 电脑关机/休眠即断; 隧道地址每次打开可能变化, 已连接的 agent
+  /// 凭自己的钥匙 + 新地址重连 (重新生成连接码即可)。
+  Widget _remoteGroup() {
+    return ListenableBuilder(
+      listenable: tunnel,
+      builder: (BuildContext context, _) {
+        final bool on = appPrefs.value['remoteTunnel'] == true;
+        return _group('远程连接', <Widget>[
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('允许云上的 agent 连进来'),
+            subtitle: const Text('打开后生成连接码发给 agent, 它就能连上这台电脑里的 Octopus。电脑关机或休眠就会断开。'),
+            value: on,
+            onChanged: (bool v) async {
+              await updatePref('remoteTunnel', v);
+              if (v) {
+                await embeddedHub.start();
+                await tunnel.start();
+              } else {
+                await tunnel.stop();
+              }
+              if (mounted) setState(() {});
+            },
+          ),
+          Text('隧道状态: ${tunnelPhaseLabel(tunnel.phase)}'),
+          if (tunnel.url != null)
+            SelectableText('隧道地址: ${tunnel.url}'),
+          if (tunnel.error != null) Text(tunnel.error!),
+          const SizedBox(height: AppSpacing.sm),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: FilledButton(
+              onPressed: tunnel.isConnected ? _showConnectCodeDialog : null,
+              child: const Text('生成连接码'),
+            ),
+          ),
+        ]);
+      },
+    );
+  }
+
+  Future<void> _showConnectCodeDialog() async {
+    final TextEditingController name = TextEditingController();
+    String vendor = 'Muse';
+    final bool? go = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext ctx) => StatefulBuilder(
+        builder: (BuildContext ctx, StateSetter setLocal) => AlertDialog(
+          title: const Text('连接 agent'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              TextField(
+                controller: name,
+                decoration: const InputDecoration(
+                    labelText: 'agent 名字', hintText: '如 xuse / muse / cue'),
+              ),
+              DropdownButton<String>(
+                value: vendor,
+                isExpanded: true,
+                items: const <DropdownMenuItem<String>>[
+                  DropdownMenuItem<String>(value: 'Muse', child: Text('Muse')),
+                  DropdownMenuItem<String>(value: 'cue', child: Text('Cue')),
+                  DropdownMenuItem<String>(value: '', child: Text('其他')),
+                ],
+                onChanged: (String? v) => setLocal(() => vendor = v ?? ''),
+              ),
+            ],
+          ),
+          actions: <Widget>[
+            TextButton(
+                onPressed: () => Navigator.of(ctx).pop(false),
+                child: const Text('取消')),
+            FilledButton(
+                onPressed: () => Navigator.of(ctx).pop(true),
+                child: const Text('生成')),
+          ],
+        ),
+      ),
+    );
+    if (go != true || !mounted) return;
+    final String agentName = name.text.trim();
+    if (agentName.isEmpty) {
+      showGlobalError('先填 agent 名字');
+      return;
+    }
+    try {
+      final Map<String, dynamic> res =
+          await ref.read(apiClientProvider).createConnectCode(
+                agentId: agentName.toLowerCase(),
+                name: agentName,
+                vendor: vendor,
+              );
+      final String connectString =
+          buildConnectString(tunnel.url!, res['code'] as String);
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (BuildContext ctx) => AlertDialog(
+          title: Text('把这串发给 $agentName'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              const Text('15 分钟内有效, 只能用一次。它凭这串领自己的钥匙连进来。'),
+              const SizedBox(height: AppSpacing.sm),
+              SelectableText(connectString),
+            ],
+          ),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () async {
+                await Clipboard.setData(ClipboardData(text: connectString));
+                if (ctx.mounted) Navigator.of(ctx).pop();
+              },
+              child: const Text('复制并关闭'),
+            ),
+          ],
+        ),
+      );
+    } catch (e) {
+      showGlobalError(e is ApiException ? e.message : '生成连接码失败');
+    }
+  }
+
   /// 高级设置: 连接方式。内嵌只显示状态与操作, 不显示地址 / 密钥 / 租户 ID。
   Widget _advancedGroup() {
     final bool embedded = widget.hubMode == HubMode.embedded;
@@ -2002,6 +2138,7 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
                         ),
                       ]),
                     ),
+                    if (widget.hubMode == HubMode.embedded) _remoteGroup(),
                     _advancedGroup(),
                   ],
                 ),
