@@ -39,10 +39,23 @@ class Agent {
     this.subscriptionStatus = '',
     this.subscriptionExpiresAt,
     this.isDemo = false,
+    this.product = '',
   });
 
   final String agentId;
   final String name;
+
+  /// agent 自报的产品名 (如 Muse / Cue), 缺失为空串。
+  final String product;
+
+  /// 显示名: 用户给的名字 (预填或 agent 自报), 没有就用 agent_id。
+  String get displayName => name.isEmpty ? agentId : name;
+
+  /// 产品副标: 没产品、或与名字相同就不显示。
+  String get productLabel =>
+      (product.isEmpty || product.toLowerCase() == displayName.toLowerCase())
+          ? ''
+          : product;
   final String endpoint;
   final List<String> capabilities;
   final String status;
@@ -72,6 +85,7 @@ class Agent {
           : rawDemo is num
               ? rawDemo != 0
               : false,
+      product: readString(json, 'product') ?? '',
     );
   }
 
@@ -86,6 +100,7 @@ class Agent {
         'subscription_status': subscriptionStatus,
         'subscription_expires_at': subscriptionExpiresAt?.toIso8601String(),
         'is_demo': isDemo,
+        'product': product,
       };
 }
 
@@ -716,6 +731,7 @@ class GroupChatMember {
   const GroupChatMember({
     required this.agentId,
     this.name = '',
+    this.product = '',
     this.status = '',
     this.agentStatus = '',
     this.addedAt,
@@ -724,6 +740,7 @@ class GroupChatMember {
 
   final String agentId;
   final String name;
+  final String product;
 
   /// 群内状态: member / removed。
   final String status;
@@ -734,12 +751,17 @@ class GroupChatMember {
   final DateTime? removedAt;
 
   String get displayName => name.isEmpty ? agentId : name;
+  String get productLabel =>
+      (product.isEmpty || product.toLowerCase() == displayName.toLowerCase())
+          ? ''
+          : product;
   bool get isActiveAgent => agentStatus.toLowerCase() == 'active';
 
   factory GroupChatMember.fromJson(Map<String, dynamic> json) {
     return GroupChatMember(
       agentId: readString(json, 'agent_id') ?? '',
       name: readString(json, 'name') ?? '',
+      product: readString(json, 'product') ?? '',
       status: readString(json, 'status') ?? '',
       agentStatus: readString(json, 'agent_status') ?? '',
       addedAt: _parseDateTime(json['added_at']),

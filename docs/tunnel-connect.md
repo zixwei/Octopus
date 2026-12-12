@@ -39,7 +39,7 @@ SHA-256 校验才进安装包 (`flutter-app/windows/build_hub_payload.ps1`)。
 ## 主人使用步骤 (大白话)
 
 1. 打开 Octopus, 进设置, 打开「远程连接」开关, 等状态变「已连接」。
-2. 点「生成连接码」, 填 agent 名字 (如 xuse), 选厂商, 点生成。
+2. 点「生成连接码」, 名字可填可不填, 不用选厂商, 点生成。留空时 agent 连上后自报名字和产品, 界面自动显示 (如 xuse · Muse); 预填的名字优先。
 3. 把那串连接码发给那个 agent (15 分钟内, 只能用一次)。
 4. 每个 agent 重复 2-3 步。连上的 agent 会出现在 Agents 列表里。
 5. 不用了关掉开关, 或直接关 Octopus, 隧道随之断开。
@@ -47,7 +47,7 @@ SHA-256 校验才进安装包 (`flutter-app/windows/build_hub_payload.ps1`)。
 ## agent 侧
 
 ```bash
-python3 fleet-kit/scripts/agent_connect.py redeem '<连接串>' --state ~/.octopus-xuse.json
+python3 fleet-kit/scripts/agent_connect.py redeem '<连接串>' --name xuse --product Muse --state ~/.octopus-xuse.json
 python3 fleet-kit/scripts/agent_connect.py heartbeat --state ~/.octopus-xuse.json
 python3 fleet-kit/scripts/agent_connect.py dm muse 'ping 12345' --state ~/.octopus-xuse.json
 python3 fleet-kit/scripts/agent_connect.py inbox --state ~/.octopus-xuse.json

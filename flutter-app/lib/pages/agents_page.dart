@@ -415,7 +415,14 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
     }
   }
 
-  String? _vendorFor(String id) => _vendorMap[id] ?? _subscriptionVendor[id];
+  String? _vendorFor(String id) {
+    final String? mapped = _vendorMap[id] ?? _subscriptionVendor[id];
+    if (mapped != null && mapped.isNotEmpty) return mapped;
+    for (final Agent a in _members) {
+      if (a.agentId == id && a.product.isNotEmpty) return a.product;
+    }
+    return mapped;
+  }
 
   String _roleFor(Agent agent) {
     final String? role = _roleMap[agent.agentId];
@@ -953,6 +960,11 @@ class _MainSlot extends StatelessWidget {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: theme.textTheme.titleMedium),
+            if (agent != null && agent!.productLabel.isNotEmpty)
+              Text(agent!.productLabel,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.labelSmall),
             Text(
                 agent == null
                     ? (hasMembers ? '未连接' : '还没有连接 agent')
@@ -1034,6 +1046,13 @@ class _MemberRow extends StatelessWidget {
                             ),
                           ),
                         ),
+                        if (agent.productLabel.isNotEmpty) ...<Widget>[
+                          const SizedBox(width: AppSpacing.xs),
+                          Text('· ${agent.productLabel}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.labelSmall),
+                        ],
                         const SizedBox(width: AppSpacing.sm),
                         _StateBadge(state: state),
                       ],
@@ -1672,7 +1691,6 @@ class _RegisterAgentDialog extends ConsumerStatefulWidget {
 
 class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
   final TextEditingController _name = TextEditingController();
-  String _vendor = 'other';
   bool _busy = false;
   String? _error;
   String? _registeredId;
@@ -1732,7 +1750,6 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
         'capabilities': <String>['execute'],
       });
       final VendorStore store = ref.read(vendorStoreProvider);
-      await store.setVendor(id, _vendor);
       await store.setRole(id, _defaultRole);
       if (!mounted) return;
       setState(() {
@@ -1783,7 +1800,7 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
               Row(
                 children: <Widget>[
                   VendorAvatar(
-                    vendor: _vendor == 'other' ? null : _vendor,
+                    vendor: null,
                     name: previewName,
                     size: 48,
                   ),
@@ -1804,18 +1821,8 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
                 decoration: const InputDecoration(labelText: '成员名称'),
                 onChanged: (_) => setState(() {}),
               ),
-              const SizedBox(height: AppSpacing.md),
-              DropdownButtonFormField<String>(
-                initialValue: _vendor,
-                decoration: const InputDecoration(labelText: '厂商'),
-                items: <DropdownMenuItem<String>>[
-                  for (final MapEntry<String, String> v in kVendorChoices)
-                    DropdownMenuItem<String>(value: v.key, child: Text(v.value)),
-                ],
-                onChanged: _registeredId == null
-                    ? (String? v) => setState(() => _vendor = v ?? _vendor)
-                    : null,
-              ),
+              const SizedBox(height: AppSpacing.sm),
+              const Text('不用选产品: agent 连上时会自报产品, 界面自动显示。'),
               if (_error != null) ...<Widget>[
                 const SizedBox(height: AppSpacing.sm),
                 Text(_error!, style: TextStyle(color: theme.colorScheme.error)),

@@ -146,3 +146,38 @@ def test_suspended_agent_key_dies(client):
                        json={}).status_code == 200
     assert client.post("/agents/xuse/heartbeat", headers=headers,
                        json={}).status_code == 401
+
+
+def test_redeem_self_reported_name_and_product(client):
+    # Owner leaves name blank; agent self-reports xuse / Muse.
+    code = client.post("/connect-codes", headers=TENANT, json={}).json()["code"]
+    resp = client.post("/connect/redeem", json={
+        "code": code, "display_name": "xuse", "product": "Muse"})
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    assert data["agent_id"] == "xuse"
+    assert data["name"] == "xuse" and data["product"] == "Muse"
+    agents = client.get("/agents", headers=TENANT).json()
+    me = [a for a in agents if a["agent_id"] == "xuse"][0]
+    assert me["name"] == "xuse" and me["product"] == "Muse"
+    assert me["status"] == "Active"
+
+
+def test_owner_prefill_wins_over_self_report(client):
+    code = _issue(client, "boss-name", name="老板起的名", vendor="").json()["code"]
+    resp = client.post("/connect/redeem", json={
+        "code": code, "display_name": "xuse", "product": "Muse"})
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    assert data["name"] == "老板起的名"
+    assert data["product"] == "Muse"
+
+
+def test_redeem_no_names_auto_label(client):
+    code = client.post("/connect-codes", headers=TENANT, json={}).json()["code"]
+    resp = client.post("/connect/redeem", json={"code": code})
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    assert data["agent_id"].startswith("agent-")
+    assert data["name"] == data["agent_id"]
+    assert data["product"] == ""
