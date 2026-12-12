@@ -1,7 +1,7 @@
 {
-  "version": "0.1.16",
-  "notes": "0.1.16: 远程连接开关开着隧道自动拉起+可重试, 旧身份重新登录刷新头像; 含 0.1.15 任务参与隔离。已装旧版可程序内升级。",
-  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.16/agent-fleet-setup-0.1.16.exe",
-  "windows_size_mb": 40.2,
-  "windows_sha256": "ff69fd65294a654a1a4a272113da789e6563511febde29a06b428d6f43e4c708"
+  "version": "0.1.21",
+  "notes": "0.1.21: UI 紫罗兰+青蓝新 LOGO, 统一顶栏, Skillpedia 内嵌技能库页, 连接器 GitHub/Crosswalk 真连, 隧道 Pinggy/Serveo 修, 去左右边框, 窗口按钮常显, 连接表单说明。大陆隧道真机 UNKNOWN 待验。已装旧版可程序内升级。",
+  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.21/agent-fleet-setup-0.1.21.exe",
+  "windows_size_mb": 40.0,
+  "windows_sha256": "539709ae30da2fa5a07326f3cd35dea56d3c64e2dc92eff72446908425a124f4"
 }
