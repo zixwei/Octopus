@@ -82,7 +82,13 @@ failed)。改备选链自动切换, 状态文案写清当前隧道与失败真�
 
 localhost.run 实测 35 秒未给地址 (疑似需钥匙), 不进链。单条 25 秒
 拿不到地址或开通被拒即切下一条; 已连上掉线先重连同一条 (最多
-5 次)。SSH 主机钥匙首次 accept-new 记录到 %APPDATA%\Octopus\
-tunnel_known_hosts, 之后钥匙变化拒绝连接; 只转发 Hub 本机端口。
+5 次)。SSH 主机钥匙写死固定 (pinning, 不 accept-new 盲信): pinggy
+a.pinggy.io:443 RSA 指纹 SHA256:nFd5rfJMGuZXvfeRzJ/BtT3TfksAxTWMajcrHRcI7AM,
+serveo serveo.net:22 ED25519 指纹
+SHA256:GnmVK+70U6GqbupoV+gg7LnHHUsW1IjrK0cLqvDJxIk (与 serveo 官方文档
+公布一致) 及 RSA 指纹 SHA256:07jcXlJ4SkBnyTmaVnmTpXuBiRx2+Q2adxbttO9gt0M,
+均为 2026-12-12 实测。每次连接把固定条目覆写到 %APPDATA%\Octopus\
+tunnel_known_hosts 并开 StrictHostKeyChecking=yes, 指纹不符直接拒绝
+连接并报错; 只转发 Hub 本机端口。
 主人中国大陆网络对 pinggy/serveo 的可达性待真机验证 (UNKNOWN),
 443 端口走法与普通 HTTPS 同端口, 相对 22 端口更不易被拦。

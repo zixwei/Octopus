@@ -33,6 +33,62 @@ String tunnelProviderLabel(TunnelProvider provider) => switch (provider) {
       TunnelProvider.serveo => 'Serveo 隧道 (SSH 22 端口)',
     };
 
+/// SSH 隧道主机钥匙固定 (pinning): 不再 accept-new 盲信首次连接的钥匙。
+/// 下列公钥 2026-12-12 实测取得 (ssh 协商各 HostKeyAlgorithms 后记录):
+/// - pinggy a.pinggy.io:443 只提供 RSA, 指纹
+///   SHA256:nFd5rfJMGuZXvfeRzJ/BtT3TfksAxTWMajcrHRcI7AM
+/// - serveo serveo.net:22 提供 ED25519 与 RSA, 指纹
+///   SHA256:GnmVK+70U6GqbupoV+gg7LnHHUsW1IjrK0cLqvDJxIk (与 serveo.net/docs
+///   官方公布一致) 与 SHA256:07jcXlJ4SkBnyTmaVnmTpXuBiRx2+Q2adxbttO9gt0M
+/// 连接时把固定条目写入 Octopus 自己的 known_hosts 并开
+/// StrictHostKeyChecking=yes: 对方钥匙与固定指纹不符 (含中间人换钥匙)
+/// ssh 直接拒绝连接。对方正常轮换钥匙时需更新这里的固定条目发新版,
+/// 不自动接受新钥匙。
+const Map<TunnelProvider, List<String>> pinnedHostKeys =
+    <TunnelProvider, List<String>>{
+  TunnelProvider.pinggy: <String>[
+    '[a.pinggy.io]:443 ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAACAQDF0YJigZJU62vn4rsKGRjIRTtMe/suc3d4YDe0iIvFzLMuaN78oxhWn9Uqefe1gN++dYVssspsgsvTXTTBcxxo3WoFeNr1z/+osJ45+Yxoa0pbaJdAwbr8CqjDa96r9/AhAXHoKncAByEOSiXfdWCXf84YC+Hu48/gZOqSZ3VqPz+nNGFByJcqYJ+jSELSqCNWVLWFxx7vH270Kymw2XkdOW47zzDNO7X4uByxHfaZMgI6phoaNglGizM0VNMQPL5GbspVGejFQE85QJbX3oF8vuCYnM+OMkwopHG+muh6Tro8+fm6G/fcmu34YJNbU3oaTdW1YPqvcKFX1AuIY9CA5lLZR9A1rOJ+fd4JEYaoTxwUN2ZPcrf7JEnvHmcV9hmupTSllJzLk4smDpl5PSknDm68/h/z/ZmaDlunGsHnn397fwCwS7sO9Q1yIuZ+Bri0td7+N2EK1mvM/qsnrSauOymcmqYVy6TLiejHdoVl8+lKqatkTxyFf/3MP8ylCKSoP0SJZratcU1n+0EciG+IjEzdPZ/1tuJZhBWqOUbYfUl+WgovH+J+AQKtoNzPP+fLtLNcmLEhx99N2y5l7A8IOlyy41Minq4N7V5X8Q7QHhEoocatNNn5JRYe/25P9aQelF0ItMD0PEmf8rIHWMqbwnwQ8pVVdDhE6mwhDskBIw==',
+  ],
+  TunnelProvider.serveo: <String>[
+    'serveo.net ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGX8CMtRKSA58fmA3I6oat6+7Z6VUwGbzYUE5FVrA3g1',
+    'serveo.net ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQDxYGqSKVwJpQD1F0YIhz+bd5lpl7YesKjtrn1QD1RjQcSj724lJdCwlv4J8PcLuFFtlAA8AbGQju7qWdMN9ihdHvRcWf0tSjZ+bzwYkxaCydq4JnCrbvLJPwLFaqV1NdcOzY2NVLuX5CfY8VTHrps49LnO0QpGaavqrbk+wTWDD9MHklNfJ1zSFpQAkSQnSNSYi/M2J3hX7P0G2R7dsUvNov+UgNKpc4n9+Lq5Vmcqjqo2KhFyHP0NseDLpgjaqGJq2Kvit3QowhqZkK4K77AA65CxZjdDfpjwZSuX075F9vNi0IFpFkGJW9KlrXzI4lIzSAjPZBURhUb8nZSiPuzj',
+  ],
+};
+
+/// 只允许协商已固定的钥匙类型, 不给未固定类型留口子。
+const Map<TunnelProvider, String> _pinnedHostKeyAlgorithms =
+    <TunnelProvider, String>{
+  TunnelProvider.pinggy: 'rsa-sha2-512,rsa-sha2-256',
+  TunnelProvider.serveo: 'ssh-ed25519,rsa-sha2-512,rsa-sha2-256',
+};
+
+/// 写入 known_hosts 文件的固定条目全文 (每行一条)。
+String pinnedKnownHostsContent() =>
+    '${pinnedHostKeys.values.expand((List<String> lines) => lines).join('\n')}\n';
+
+/// 校验一把主机公钥是否就是该隧道固定的那把; 不符一律拒绝。
+bool isPinnedHostKey(
+    TunnelProvider provider, String keyType, String base64Key) {
+  final List<String>? lines = pinnedHostKeys[provider];
+  if (lines == null) return false;
+  return lines.any((String line) {
+    final List<String> parts = line.split(' ');
+    return parts.length >= 3 && parts[1] == keyType && parts[2] == base64Key;
+  });
+}
+
+/// ssh 输出表明主机钥匙与固定指纹不符时, 返回给用户看的拒绝原因;
+/// 不是主机钥匙问题返回 null。
+String? hostKeyFailureReason(String line) {
+  if (line.contains('REMOTE HOST IDENTIFICATION HAS CHANGED') ||
+      line.contains('Host key verification failed') ||
+      line.contains('you have requested strict checking')) {
+    return 'SSH 主机钥匙与固定指纹不符, 已拒绝连接 (防中间人换钥匙)。'
+        '若对方确已轮换钥匙, 需更新 Octopus 固定指纹后再连';
+  }
+  return null;
+}
+
 final Map<TunnelProvider, RegExp> _urlPatterns = <TunnelProvider, RegExp>{
   TunnelProvider.cloudflare:
       RegExp(r'https://[a-z0-9-]+\.trycloudflare\.com'),
@@ -77,6 +133,7 @@ class TunnelController extends ChangeNotifier {
     String? Function()? resolveExe,
     String? Function()? resolveSshExe,
     int? Function()? resolvePort,
+    String Function()? resolveKnownHostsPath,
     this.maxRestarts = 5,
     this.restartDelay = const Duration(seconds: 3),
     this.attemptTimeout = const Duration(seconds: 25),
@@ -89,12 +146,14 @@ class TunnelController extends ChangeNotifier {
             ((String exe, List<String> args) => Process.start(exe, args)),
         _resolveExe = resolveExe ?? _defaultExe,
         _resolveSshExe = resolveSshExe ?? _defaultSshExe,
-        _resolvePort = resolvePort ?? _defaultPort;
+        _resolvePort = resolvePort ?? _defaultPort,
+        _resolveKnownHostsPath = resolveKnownHostsPath ?? _knownHostsPath;
 
   final TunnelProcessStarter _starter;
   final String? Function() _resolveExe;
   final String? Function() _resolveSshExe;
   final int? Function() _resolvePort;
+  final String Function() _resolveKnownHostsPath;
   final int maxRestarts;
   final Duration restartDelay;
 
@@ -152,13 +211,30 @@ class TunnelController extends ChangeNotifier {
     return hubUrl == null ? null : Uri.tryParse(hubUrl)?.port;
   }
 
-  List<String> _sshArgs(TunnelProvider provider, int port) {
+  /// 每次连接前把固定主机钥匙条目覆写进 Octopus 自己的 known_hosts
+  /// (旧版 accept-new 记录的条目一并清掉)。写不进去返回 null,
+  /// 调用方拒绝连接, 绝不退回盲信。
+  String? _writePinnedKnownHosts() {
+    final String path = _resolveKnownHostsPath();
+    try {
+      File(path).writeAsStringSync(pinnedKnownHostsContent(), flush: true);
+    } catch (_) {
+      return null;
+    }
+    return path;
+  }
+
+  List<String>? _sshArgs(TunnelProvider provider, int port) {
+    final String? knownHosts = _writePinnedKnownHosts();
+    if (knownHosts == null) return null;
     final List<String> base = <String>[
       '-T',
-      // 首次连接自动记录主机钥匙到 Octopus 自己的 known_hosts,
-      // 之后钥匙变了 ssh 会拒绝 (防中间人换钥匙)。
-      '-o', 'StrictHostKeyChecking=accept-new',
-      '-o', 'UserKnownHostsFile=${_knownHostsPath()}',
+      // 只认写死的固定主机钥匙: 指纹不符 ssh 直接拒绝 (见 pinnedHostKeys)。
+      '-o', 'StrictHostKeyChecking=yes',
+      '-o', 'UserKnownHostsFile=$knownHosts',
+      '-o', 'GlobalKnownHostsFile=none',
+      '-o', 'CheckHostIP=no',
+      '-o', 'HostKeyAlgorithms=${_pinnedHostKeyAlgorithms[provider] ?? ''}',
       '-o', 'ConnectTimeout=10',
       '-o', 'ServerAliveInterval=15',
       '-o', 'ServerAliveCountMax=3',
@@ -223,12 +299,16 @@ class TunnelController extends ChangeNotifier {
           : '未找到 Windows 自带 ssh 客户端');
       return;
     }
-    final List<String> args = provider == TunnelProvider.cloudflare
+    final List<String>? args = provider == TunnelProvider.cloudflare
         ? <String>[
             'tunnel', '--no-autoupdate', '--protocol', 'http2',
             '--url', 'http://127.0.0.1:$port',
           ]
         : _sshArgs(provider, port);
+    if (args == null) {
+      _advance(provider, '无法写入固定主机钥匙文件, 已拒绝连接 (不盲信主机钥匙)');
+      return;
+    }
     _error = null;
     _setPhase(_restarts == 0 && _failures.isEmpty
         ? TunnelPhase.starting
@@ -254,6 +334,11 @@ class TunnelController extends ChangeNotifier {
         lastReason = 'Cloudflare 拒绝开通隧道 (provisioning failed)';
         _killAndAdvance(process, provider, lastReason);
         return;
+      }
+      final String? hostKeyReason = hostKeyFailureReason(line);
+      if (hostKeyReason != null) {
+        // 指纹不符: ssh 已拒绝连接, 进程随即退出, 原因带进失败汇总。
+        lastReason = hostKeyReason;
       }
       if (line.contains('Permission denied') ||
           line.contains('Connection refused') ||

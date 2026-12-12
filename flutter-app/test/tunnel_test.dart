@@ -117,6 +117,13 @@ void main() {
   test('Cloudflare 开通被拒自动切 pinggy SSH 隧道', () async {
     final List<_FakeProcess> procs = <_FakeProcess>[];
     final List<List<String>> calls = <List<String>>[];
+    final Directory tmp =
+        await Directory.systemTemp.createTemp('octopus-tunnel-test');
+    addTearDown(() => tmp.delete(recursive: true));
+    final String knownHosts = '${tmp.path}/tunnel_known_hosts';
+    // 旧版 accept-new 盲信记录的条目必须被固定条目覆写清掉。
+    await File(knownHosts)
+        .writeAsString('[a.pinggy.io]:443 ssh-rsa ATTACKERKEY\n');
     final TunnelController c = TunnelController(
       starter: (String exe, List<String> args) async {
         calls.add(<String>[exe, ...args]);
@@ -127,6 +134,7 @@ void main() {
       resolveExe: () => 'cloudflared.exe',
       resolveSshExe: () => 'ssh.exe',
       resolvePort: () => 8000,
+      resolveKnownHostsPath: () => knownHosts,
     );
     await c.start();
     expect(c.provider, TunnelProvider.cloudflare);
@@ -138,7 +146,17 @@ void main() {
     expect(calls[1], contains('a.pinggy.io'));
     expect(calls[1], contains('443'));
     expect(calls[1].join(' '), contains('0:127.0.0.1:8000'));
-    expect(calls[1].join(' '), contains('StrictHostKeyChecking=accept-new'));
+    // 主机钥匙固定校验: strict, 不盲信首次连接 (无 accept-new)。
+    expect(calls[1].join(' '), contains('StrictHostKeyChecking=yes'));
+    expect(calls[1].join(' '), isNot(contains('accept-new')));
+    expect(calls[1].join(' '), contains('UserKnownHostsFile=$knownHosts'));
+    expect(calls[1].join(' '),
+        contains('HostKeyAlgorithms=rsa-sha2-512,rsa-sha2-256'));
+    final String pinned = await File(knownHosts).readAsString();
+    expect(pinned, pinnedKnownHostsContent());
+    expect(pinned, contains('[a.pinggy.io]:443 ssh-rsa '));
+    expect(pinned, contains('serveo.net ssh-ed25519 '));
+    expect(pinned, isNot(contains('ATTACKERKEY')));
     procs[1].out.add(
         utf8.encode('https://xy-1-2-3-4.run.pinggy-free.link\n'));
     await Future<void>.delayed(Duration.zero);
@@ -185,5 +203,84 @@ void main() {
     expect(c.url, 'https://two.trycloudflare.com');
     expect(c.notice, contains('重新生成连接码'));
     await c.stop();
+  });
+
+  test('isPinnedHostKey 只认固定指纹, 不符拒绝', () {
+    final List<String> pinggy =
+        pinnedHostKeys[TunnelProvider.pinggy]!.single.split(' ');
+    expect(pinggy[0], '[a.pinggy.io]:443');
+    expect(isPinnedHostKey(TunnelProvider.pinggy, pinggy[1], pinggy[2]),
+        isTrue);
+    // 同类型但钥匙内容被换 (中间人): 拒绝。
+    final String tampered =
+        '${pinggy[2].substring(0, 20)}AAAA${pinggy[2].substring(24)}';
+    expect(isPinnedHostKey(TunnelProvider.pinggy, pinggy[1], tampered),
+        isFalse);
+    // serveo 的钥匙冒充 pinggy: 拒绝。
+    final List<String> serveoEd =
+        pinnedHostKeys[TunnelProvider.serveo]!.first.split(' ');
+    expect(serveoEd[0], 'serveo.net');
+    expect(
+        isPinnedHostKey(TunnelProvider.serveo, serveoEd[1], serveoEd[2]),
+        isTrue);
+    expect(
+        isPinnedHostKey(TunnelProvider.pinggy, serveoEd[1], serveoEd[2]),
+        isFalse);
+    // 未固定类型 / 非 SSH 隧道: 拒绝。
+    expect(
+        isPinnedHostKey(
+            TunnelProvider.serveo, 'ecdsa-sha2-nistp256', serveoEd[2]),
+        isFalse);
+    expect(
+        isPinnedHostKey(
+            TunnelProvider.cloudflare, pinggy[1], pinggy[2]),
+        isFalse);
+    // 固定条目格式: pinggy 1 条 RSA, serveo ED25519 + RSA。
+    expect(pinnedHostKeys[TunnelProvider.pinggy], hasLength(1));
+    expect(pinnedHostKeys[TunnelProvider.serveo], hasLength(2));
+    for (final String line
+        in pinnedHostKeys.values.expand((List<String> l) => l)) {
+      expect(line.split(' '), hasLength(3), reason: line);
+    }
+  });
+
+  test('hostKeyFailureReason 识别指纹不符拒绝', () {
+    expect(
+        hostKeyFailureReason(
+            '@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @'),
+        contains('已拒绝连接'));
+    expect(hostKeyFailureReason('Host key verification failed.'),
+        contains('固定指纹不符'));
+    expect(
+        hostKeyFailureReason(
+            'No ED25519 host key is known for serveo.net and you have '
+            'requested strict checking.'),
+        contains('已拒绝连接'));
+    expect(hostKeyFailureReason('https://x.run.pinggy-free.link'), isNull);
+  });
+
+  test('主机钥匙指纹不符拒绝连接并报错', () async {
+    final _FakeProcess proc = _FakeProcess();
+    final Directory tmp =
+        await Directory.systemTemp.createTemp('octopus-tunnel-test');
+    addTearDown(() => tmp.delete(recursive: true));
+    final TunnelController c = TunnelController(
+      starter: (String exe, List<String> args) async => proc,
+      resolveSshExe: () => 'ssh.exe',
+      resolvePort: () => 8000,
+      resolveKnownHostsPath: () => '${tmp.path}/tunnel_known_hosts',
+      providers: const <TunnelProvider>[TunnelProvider.pinggy],
+    );
+    await c.start();
+    proc.err.add(utf8.encode(
+        '@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\n'
+        'Host key verification failed.\n'));
+    await Future<void>.delayed(Duration.zero);
+    proc.kill(); // ssh 校验失败后自行退出
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(c.phase, TunnelPhase.failed);
+    expect(c.url, isNull);
+    expect(c.error, contains('主机钥匙与固定指纹不符'));
+    expect(c.error, contains('已拒绝连接'));
   });
 }
