@@ -1987,7 +1987,15 @@ def receipt_message(task_id: str, message_id: str, body: ReceiptIn, auth=Depends
 def task_correlation(task_id: str, auth=Depends(require_api_key)):
     """T09: does every message, receipt and the current status of this task
     trace back to this tenant's audit entries? See observability.correlate_task."""
-    _get_task_for_tenant(task_id, auth["tenant_id"])
+    task = _get_task_for_tenant(task_id, auth["tenant_id"])
+    # Participant check (wuse non-blocking observation on #101): a tenant
+    # key reads its whole tenant, but an agent credential may only read
+    # correlation for a task it takes part in. A non-participant gets
+    # the same 404 as an unknown or cross-tenant id, so status and
+    # message/receipt counts never leak.
+    agent_id = auth.get("agent_id")
+    if agent_id is not None and not _is_task_participant(task, agent_id):
+        raise HTTPException(status_code=404, detail="task not found")
     return audit.correlate_task(auth["tenant_id"], task_id)
 
 
