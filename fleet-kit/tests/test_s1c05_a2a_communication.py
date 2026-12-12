@@ -200,6 +200,18 @@ def test_bidirectional_messages_with_explicit_recipients(client):
 def test_task_agent_reply_defaults_to_latest_other_sender_when_recipient_omitted(client):
     task_id = _setup_two_agents_and_task(client)
 
+    # #axb1ea: helper must be a participant before posting; worker
+    # (assignee) loops helper in first.
+    r = _send_message(
+        client,
+        WORKER_HEADERS,
+        task_id,
+        sender_agent_id="worker",
+        recipient_agent_id="helper",
+        payload={"text": "looping you in"},
+    )
+    assert r.status_code == 200, r.text
+
     r = _send_message(
         client,
         HELPER_HEADERS,

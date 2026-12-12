@@ -218,8 +218,10 @@ def get_task(task_id: str):
     return db.get_task(task_id)
 
 
-def list_tasks(tenant_id: str | None = None, group_id: str | None = None):
-    return db.list_tasks(tenant_id, group_id=group_id)
+def list_tasks(tenant_id: str | None = None, group_id: str | None = None,
+               participant_agent_id: str | None = None):
+    return db.list_tasks(tenant_id, group_id=group_id,
+                         participant_agent_id=participant_agent_id)
 
 
 def can_request_status(task: dict, auth: dict, status: str) -> bool:

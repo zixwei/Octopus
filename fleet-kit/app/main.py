@@ -1323,9 +1323,25 @@ def create_batch(body: BatchTaskIn, auth=Depends(require_task_auth)):
     return {"group_id": group_id, "tasks": created}
 
 
+def _is_task_participant(task: dict, agent_id: str) -> bool:
+    """#qela9z/#axb1ea: an agent takes part in a task as its assignee,
+    its creator, or the sender/recipient of one of its messages."""
+    if agent_id in (task["agent_id"], task.get("created_by_agent_id")):
+        return True
+    return any(
+        agent_id in (m.get("sender_agent_id"), m.get("recipient_agent_id"))
+        for m in bus.list_for_task(task["task_id"])
+    )
+
+
 @app.get("/tasks")
 def list_tasks(group_id: str | None = None, auth=Depends(require_api_key)):
-    return orchestration.list_tasks(auth["tenant_id"], group_id=group_id)
+    # #qela9z: tenant key sees its whole tenant; an agent credential
+    # only sees tasks it participates in.
+    return orchestration.list_tasks(
+        auth["tenant_id"], group_id=group_id,
+        participant_agent_id=auth.get("agent_id"),
+    )
 
 
 def _get_task_for_tenant(task_id: str, tenant_id: str) -> dict:
@@ -1340,7 +1356,13 @@ def _get_task_for_tenant(task_id: str, tenant_id: str) -> dict:
 
 @app.get("/tasks/{task_id}")
 def get_task(task_id: str, auth=Depends(require_api_key)):
-    return _get_task_for_tenant(task_id, auth["tenant_id"])
+    task = _get_task_for_tenant(task_id, auth["tenant_id"])
+    # #axb1ea: a non-participant agent gets the same 404 as an unknown
+    # or cross-tenant id, so existence/title never leak.
+    agent_id = auth.get("agent_id")
+    if agent_id is not None and not _is_task_participant(task, agent_id):
+        raise HTTPException(status_code=404, detail="task not found")
+    return task
 
 
 @app.post("/tasks/{task_id}/approvals")
@@ -1815,6 +1837,13 @@ def send_message(task_id: str, body: MessageIn, auth=Depends(require_task_auth))
             raise HTTPException(
                 status_code=403, detail="sender does not match authenticated agent"
             )
+        # #axb1ea: only a participant agent may post to a task.
+        # Tenant/operator credentials keep their existing rules.
+        if not _is_task_participant(task, auth["agent_id"]):
+            raise HTTPException(
+                status_code=403,
+                detail="agent is not a participant of this task",
+            )
     elif auth.get("auth_kind") == "tenant":
         if not orchestration.can_send_as(tenant_id, body.sender_agent_id):
             raise HTTPException(
@@ -1891,12 +1920,7 @@ def list_messages(task_id: str, auth=Depends(require_api_key)):
     # part in -- assignee, creator, or sender/recipient of one of its
     # messages. Any other agent in the tenant gets 403 and no text.
     agent_id = auth.get("agent_id")
-    if agent_id is not None and agent_id not in (
-        task["agent_id"], task.get("created_by_agent_id")
-    ) and not any(
-        agent_id in (m.get("sender_agent_id"), m.get("recipient_agent_id"))
-        for m in messages
-    ):
+    if agent_id is not None and not _is_task_participant(task, agent_id):
         raise HTTPException(
             status_code=403,
             detail="agent is not a participant of this task",

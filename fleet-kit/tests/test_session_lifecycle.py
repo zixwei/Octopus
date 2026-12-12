@@ -167,6 +167,19 @@ def test_normal_end_report_is_agents_own_last_message(client):
     # from anyone else landing after the agent's final reply is not the
     # report, even though it is the last message on the task.
     task_id = _new_task(client)
+    # #axb1ea: worker loops "other" in first so other is a participant
+    # allowed to post the later note.
+    r = client.post(
+        f"/tasks/{task_id}/messages",
+        json={
+            "sender_agent_id": "worker",
+            "recipient_agent_id": "other",
+            "event_type": "note",
+            "payload": {"text": "looping you in"},
+        },
+        headers=WORKER,
+    )
+    assert r.status_code == 200, r.text
     agent_last = _send(client, task_id, "done: here is the result")
     r = client.post(
         f"/tasks/{task_id}/messages",

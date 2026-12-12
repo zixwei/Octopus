@@ -1966,7 +1966,7 @@ def set_task_status(task_id, status, updated_at):
         conn.commit()
 
 
-def list_tasks(tenant_id=None, group_id=None):
+def list_tasks(tenant_id=None, group_id=None, participant_agent_id=None):
     with connect() as conn:
         conditions = []
         params = []
@@ -1976,6 +1976,16 @@ def list_tasks(tenant_id=None, group_id=None):
         if group_id is not None:
             conditions.append("group_id = ?")
             params.append(group_id)
+        if participant_agent_id is not None:
+            # #qela9z: an agent credential only sees tasks it takes part
+            # in -- assignee, creator, or sender/recipient of a message.
+            conditions.append(
+                "(agent_id = ? OR created_by_agent_id = ? OR EXISTS ("
+                "SELECT 1 FROM messages WHERE messages.task_id = tasks.task_id"
+                " AND (messages.sender_agent_id = ?"
+                " OR messages.recipient_agent_id = ?)))"
+            )
+            params.extend([participant_agent_id] * 4)
         where = f" WHERE {' AND '.join(conditions)}" if conditions else ""
         rows = conn.execute(
             f"SELECT * FROM tasks{where} ORDER BY created_at",
