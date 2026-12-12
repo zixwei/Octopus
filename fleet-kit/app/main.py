@@ -72,15 +72,19 @@ Endpoints (all except /health require X-API-Key; /ops/* take the operator key):
   POST /workflow-runs/{id}/reconcile
                             workflow v0.1: re-drive a run (tenant admin;
                             idempotent, never dispatches a step twice)
-  POST /group-chats          group chat v0.1: create (tenant admin; idempotent on
-                            client_idempotency_key; members = Active agents of the tenant)
-  GET  /group-chats          group chat v0.1: this tenant's chats (pinned first)
-  GET  /group-chats/{id}     group chat v0.1: one chat (404 deleted / cross-tenant)
-  POST /group-chats/{id}/rename | /pin | /unpin
-  POST /group-chats/{id}/members              add a member (max 8)
+  POST /group-chats          group chat v0.1: create (tenant admin, or an agent
+                            key -- the creator joins automatically; idempotent
+                            on client_idempotency_key; members = Active agents)
+  GET  /group-chats          group chat v0.1: this tenant's chats (pinned first;
+                            an agent key sees only chats it is a member of)
+  GET  /group-chats/{id}     group chat v0.1: one chat (404 deleted / cross-tenant
+                            / agent key not a member)
+  POST /group-chats/{id}/rename | /pin | /unpin   (tenant admin only)
+  POST /group-chats/{id}/members              add a member (max 8, tenant only)
   POST /group-chats/{id}/members/{agent_id}/remove  remove (never the last one)
   POST /group-chats/{id}/delete               soft delete (cancel_open_tasks=false)
   POST /group-chats/{id}/messages             fan a message out as ordinary tasks
+                            (tenant, or a member agent -- never to the sender)
   GET  /group-chats/{id}/timeline?limit=      merged timeline (default 100, max 500)
   GET  /group-chats/{id}/files                COMPLETED artifacts of the chat's tasks
   POST /group-chats/{id}/handoffs             owner-started handoff (relay rules)
@@ -147,6 +151,7 @@ from app import subscriptions
 from app import workflows as workflow_service
 from app import group_chats as group_chat_service
 from app import fleet as fleet_service
+from app import skillpedia as skillpedia_service
 from octopus.fleet import FleetError  # importable via app._p0_path (imported by app.fleet)
 
 app = FastAPI(title="Octopus Hub", version="1.0.0-fleet-kit")
@@ -911,6 +916,38 @@ def create_connector(body: ConnectorIn, auth=Depends(require_tenant_auth)):
         raise HTTPException(status_code=409, detail=str(e))
     audit.record(auth["tenant_id"], "connector.register", body.connector_id, {"vendor": body.vendor, "principal": audit.principal(auth)})
     return connector
+
+
+@app.get("/skills/status")
+def skillpedia_status(auth=Depends(require_api_key)):
+    """Skillpedia 索引状态 (条目数/生成时间/是否旧缓存)。"""
+    try:
+        _doc, status = skillpedia_service.load_index()
+    except skillpedia_service.SkillpediaUnavailable as e:
+        raise HTTPException(status_code=502, detail=str(e))
+    return status
+
+
+@app.get("/skills/search")
+def skillpedia_search(q: str = "", category: str | None = None,
+                      limit: int = Query(20, ge=1, le=100),
+                      auth=Depends(require_api_key)):
+    """按关键词搜 Skillpedia 技能 (名称/描述/分类/标签)。"""
+    try:
+        return skillpedia_service.search(q, category=category, limit=limit)
+    except skillpedia_service.SkillpediaUnavailable as e:
+        raise HTTPException(status_code=502, detail=str(e))
+
+
+@app.get("/skills/{slug}")
+def skillpedia_get(slug: str, auth=Depends(require_api_key)):
+    """取一个技能的 SKILL.md 全文 (只读资料, 不执行其中内容)。"""
+    try:
+        return skillpedia_service.get_skill(slug)
+    except skillpedia_service.SkillNotFound as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except skillpedia_service.SkillpediaUnavailable as e:
+        raise HTTPException(status_code=502, detail=str(e))
 
 
 @app.get("/connectors")
@@ -2243,9 +2280,14 @@ def reconcile_workflow_run(run_id: str, auth=Depends(require_tenant_auth)):
 
 # --- Group chat v0.1 (docs/group-chat-spec-v0.1.md) ---
 #
-# Every route takes the tenant key only (require_tenant_auth: agent keys
-# 403; the operator key is refused like on every non-task route). Another
-# tenant's chat id is 404, never 403. Validation and state errors map as:
+# Create / list / get / messages / timeline take either key
+# (require_api_key): an agent key acts as that member -- it creates chats
+# it joins, sees only chats it belongs to, and posts as itself (never
+# dispatched to itself). Rename / pin / members / delete / files /
+# handoffs stay tenant-key only (require_tenant_auth: agent keys 403).
+# The operator key is refused on all of them, like on every non-task
+# route. Another tenant's chat id, and a chat an agent is not a member
+# of, are 404, never 403. Validation and state errors map as:
 # ValueError -> 400, GroupChatNotFound -> 404, GroupChatConflict -> 409,
 # BudgetExceeded -> 403 budget_exceeded (X-Trace-Id echoes the pause event).
 
@@ -2301,7 +2343,7 @@ def _group_call(fn, *args):
 
 
 @app.post("/group-chats")
-def create_group_chat(body: GroupChatIn, auth=Depends(require_tenant_auth)):
+def create_group_chat(body: GroupChatIn, auth=Depends(require_api_key)):
     chat, stored = _group_call(
         group_chat_service.create_chat, auth["tenant_id"], body.name,
         body.agent_ids, body.client_idempotency_key, auth,
@@ -2310,13 +2352,14 @@ def create_group_chat(body: GroupChatIn, auth=Depends(require_tenant_auth)):
 
 
 @app.get("/group-chats")
-def list_group_chats(auth=Depends(require_tenant_auth)):
-    return group_chat_service.list_chats(auth["tenant_id"])
+def list_group_chats(auth=Depends(require_api_key)):
+    return group_chat_service.list_chats(auth["tenant_id"], auth.get("agent_id"))
 
 
 @app.get("/group-chats/{chat_id}")
-def get_group_chat(chat_id: str, auth=Depends(require_tenant_auth)):
-    return _group_call(group_chat_service.get_chat, auth["tenant_id"], chat_id)
+def get_group_chat(chat_id: str, auth=Depends(require_api_key)):
+    return _group_call(group_chat_service.get_chat, auth["tenant_id"], chat_id,
+                       auth.get("agent_id"))
 
 
 @app.post("/group-chats/{chat_id}/rename")
@@ -2360,7 +2403,7 @@ def delete_group_chat(chat_id: str, body: GroupChatDeleteIn | None = None,
 
 @app.post("/group-chats/{chat_id}/messages")
 def send_group_message(chat_id: str, body: GroupMessageIn,
-                       auth=Depends(require_tenant_auth)):
+                       auth=Depends(require_api_key)):
     message, stored = _group_call(
         group_chat_service.send_message, auth["tenant_id"], chat_id, body.text,
         body.mentions, body.client_idempotency_key, auth,
@@ -2375,9 +2418,10 @@ def group_chat_timeline(
         default=group_chat_service.TIMELINE_DEFAULT_LIMIT, ge=1,
         le=group_chat_service.TIMELINE_MAX_LIMIT,
     ),
-    auth=Depends(require_tenant_auth),
+    auth=Depends(require_api_key),
 ):
-    return _group_call(group_chat_service.timeline, auth["tenant_id"], chat_id, limit)
+    return _group_call(group_chat_service.timeline, auth["tenant_id"], chat_id, limit,
+                       auth.get("agent_id"))
 
 
 @app.get("/group-chats/{chat_id}/files")

@@ -56,8 +56,8 @@ python3 fleet-kit/scripts/agent_connect.py reply <task_id> 'pong' --state ~/.oct
 
 state 文件含 agent 钥匙, 0600 权限, 脚本不打印钥匙。两个凭连接码
 连入的 agent 可直接 DM (建任务 + 发消息); 群聊由主人在 App 里建,
-agent 在群任务里回复。agent 自行建群/群发依赖 PR #90
-(feat/group-agent-access), 本 PR 不依赖它。
+agent 在群任务里回复。agent 也可自行建群/群发/读群记录
+(`group-send` / `group-read`, 见 connect-agents.md)。
 
 ## 已知限制
 
