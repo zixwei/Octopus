@@ -244,6 +244,19 @@ class LoginController extends ChangeNotifier {
   bool get configured => _configured;
   bool get isSignedIn => _phase == LoginPhase.signedIn && _identity != null;
 
+  /// 已登录但本地身份里没有头像 URL: 旧版本 (profile scope 上线前)
+  /// 登录存下的身份就是这样, 启动补抓无 URL 可抓, 永远只显示字母
+  /// (真机 0.1.15 仍是字母 Z)。只能重新登录一次拿 picture。
+  bool get needsAvatarRefresh =>
+      isSignedIn && _identity!.avatarUrl.isEmpty;
+
+  /// 有头像 URL 但本地字节还没抓到 (CDN 当时不可达): 可重试补抓,
+  /// 不必重新登录。
+  bool get needsAvatarBackfill =>
+      isSignedIn &&
+      _identity!.avatarUrl.isNotEmpty &&
+      _identity!.avatarBytesBase64.isEmpty;
+
   /// 启动门据此决定是否先显示登录页。
   bool get showsLoginPage =>
       _phase == LoginPhase.needsChoice || _phase == LoginPhase.signingIn;
@@ -298,8 +311,21 @@ class LoginController extends ChangeNotifier {
     }
   }
 
+  /// 设置页"重试获取头像": 有 URL 没字节时手动再抓一次。
+  Future<void> retryAvatarBackfill() async {
+    final LoginIdentity? identity = _identity;
+    if (identity == null || !needsAvatarBackfill) return;
+    await _backfillAvatar(identity);
+  }
+
   Future<void> signInWithGoogle() async {
-    if (_phase != LoginPhase.needsChoice && _phase != LoginPhase.localOnly) return;
+    // 已登录但缺头像 URL 的旧身份允许重新登录刷新 (needsAvatarRefresh);
+    // 失败/取消回 signedIn, 原身份不丢。其他已登录状态不重复登录。
+    if (_phase != LoginPhase.needsChoice &&
+        _phase != LoginPhase.localOnly &&
+        !needsAvatarRefresh) {
+      return;
+    }
     if (!_configured) {
       _message = 'Google 登录尚未配置 (见 docs/google-login.md), 可先本地使用';
       notifyListeners();

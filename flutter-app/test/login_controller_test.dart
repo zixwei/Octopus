@@ -228,6 +228,53 @@ void main() {
       expect(third.identity!.avatarInitial, 'X');
     });
 
+    test('old identity without avatar url: re-login refreshes picture',
+        () async {
+      final MemoryLoginStorage s = MemoryLoginStorage();
+      final FakeFlow flow = FakeFlow();
+      final LoginController c = await restored(flow, s);
+      // 旧版本登录: id_token 无 picture, 存下身份 avatar_url 为空。
+      await signInOk(c, flow);
+      expect(c.identity!.avatarUrl, '');
+      expect(c.needsAvatarRefresh, isTrue);
+      // 重启恢复后仍标记需刷新 (启动补抓无 URL 可抓)。
+      final FakeFlow flow2 = FakeFlow();
+      final Uint8List png = Uint8List.fromList(<int>[137, 80, 78, 71]);
+      final LoginController again =
+          await restored(flow2, s, avatarFetcher: (_) async => png);
+      expect(again.isSignedIn, isTrue);
+      expect(again.needsAvatarRefresh, isTrue);
+      // 重新登录拿到 picture 后头像 URL + 本地字节齐, 不再需刷新。
+      final Future<void> f = again.signInWithGoogle();
+      expect(again.phase, LoginPhase.signingIn);
+      flow2.succeed(
+          pictureUrl: 'https://lh3.googleusercontent.com/a/photo=s96-c');
+      await f;
+      await Future<void>.delayed(Duration.zero);
+      expect(again.isSignedIn, isTrue);
+      expect(again.identity!.avatarUrl,
+          'https://lh3.googleusercontent.com/a/photo=s96-c');
+      expect(again.identity!.avatarBytes, png);
+      expect(again.needsAvatarRefresh, isFalse);
+      // 已有头像时不重复登录。
+      await again.signInWithGoogle();
+      expect(flow2.signInCalls, 1);
+    });
+
+    test('avatar refresh cancel keeps signed-in old identity', () async {
+      final MemoryLoginStorage s = MemoryLoginStorage();
+      final FakeFlow flow = FakeFlow();
+      final LoginController c = await restored(flow, s);
+      await signInOk(c, flow);
+      expect(c.needsAvatarRefresh, isTrue);
+      final Future<void> f = c.signInWithGoogle();
+      c.cancelSignIn();
+      await f;
+      expect(c.phase, LoginPhase.signedIn);
+      expect(c.identity, isNotNull);
+      expect(c.needsAvatarRefresh, isTrue);
+    });
+
     test('cancel while waiting -> back to login page with a notice', () async {
       final FakeFlow flow = FakeFlow();
       final LoginController c = await restored(flow, MemoryLoginStorage());
