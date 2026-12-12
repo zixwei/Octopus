@@ -11,6 +11,7 @@ import '../core/event_stream.dart';
 import '../core/models.dart';
 import '../theme/app_theme.dart';
 import '../widgets/app_top_bar.dart';
+import 'third_party_connectors_section.dart';
 
 class ConnectorsPage extends ConsumerStatefulWidget {
   const ConnectorsPage({super.key});
@@ -278,52 +279,77 @@ class _ConnectorsPageState extends ConsumerState<ConnectorsPage> {
   }
 
   Widget _buildBody(BuildContext context) {
+    return SingleChildScrollView(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          const ThirdPartyConnectorsSection(),
+          const SizedBox(height: 16),
+          Text('Hub 连接器', style: Theme.of(context).textTheme.titleSmall),
+          const SizedBox(height: 12),
+          _buildHubConnectors(context),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildHubConnectors(BuildContext context) {
     if (_isLoading && _connectors.isEmpty && _errorMessage == null) {
-      return const Center(child: CircularProgressIndicator());
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 24),
+        child: Center(child: CircularProgressIndicator()),
+      );
     }
     if (_errorMessage != null && _connectors.isEmpty) {
-      return Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            Text(_errorMessage!, style: Theme.of(context).textTheme.bodyMedium),
-            const SizedBox(height: 12),
-            OutlinedButton(
-              onPressed: () => _fetchConnectors(showLoading: true),
-              child: const Text('重试'),
-            ),
-          ],
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 24),
+        child: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Text(_errorMessage!,
+                  style: Theme.of(context).textTheme.bodyMedium),
+              const SizedBox(height: 12),
+              OutlinedButton(
+                onPressed: () => _fetchConnectors(showLoading: true),
+                child: const Text('重试'),
+              ),
+            ],
+          ),
         ),
       );
     }
     if (_connectors.isEmpty) {
-      return Center(
-        child: Text('暂无连接器', style: Theme.of(context).textTheme.bodyMedium),
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 24),
+        child: Center(
+          child:
+              Text('暂无连接器', style: Theme.of(context).textTheme.bodyMedium),
+        ),
       );
     }
-    return ListView.separated(
-      padding: const EdgeInsets.symmetric(
-          horizontal: AppSpacing.lg, vertical: AppSpacing.sm),
-      itemCount: _connectors.length,
-      separatorBuilder: (_, __) => const SizedBox(height: 8),
-      itemBuilder: (BuildContext context, int index) {
-        final Connector connector = _connectors[index];
-        return _ConnectorCard(
-          connector: connector,
-          expanded: _expandedConnectorId == connector.connectorId,
-          busy: _busyConnectorIds.contains(connector.connectorId),
-          onTap: () {
-            setState(() {
-              _expandedConnectorId =
-                  _expandedConnectorId == connector.connectorId
-                      ? null
-                      : connector.connectorId;
-            });
-          },
-          onEnable: () => _enable(connector),
-          onDisable: () => _disable(connector),
-        );
-      },
+    return Column(
+      children: <Widget>[
+        for (final Connector connector in _connectors) ...<Widget>[
+          _ConnectorCard(
+            connector: connector,
+            expanded: _expandedConnectorId == connector.connectorId,
+            busy: _busyConnectorIds.contains(connector.connectorId),
+            onTap: () {
+              setState(() {
+                _expandedConnectorId =
+                    _expandedConnectorId == connector.connectorId
+                        ? null
+                        : connector.connectorId;
+              });
+            },
+            onEnable: () => _enable(connector),
+            onDisable: () => _disable(connector),
+          ),
+          const SizedBox(height: 8),
+        ],
+      ],
     );
   }
 }

@@ -1,0 +1,197 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:octopus/core/third_party_connectors.dart';
+import 'package:octopus/pages/third_party_connectors_section.dart';
+
+class _MemorySecretStore implements SecretStore {
+  final Map<String, String> values = <String, String>{};
+
+  @override
+  Future<String?> read(String key) async => values[key];
+
+  @override
+  Future<void> write(String key, String value) async {
+    values[key] = value;
+  }
+
+  @override
+  Future<void> delete(String key) async {
+    values.remove(key);
+  }
+}
+
+void main() {
+  group('目录', () {
+    test('GitHub 与 Crosswalk 可真连, 其余标即将支持', () {
+      final Map<String, ThirdPartyConnectorDef> byId =
+          <String, ThirdPartyConnectorDef>{
+            for (final ThirdPartyConnectorDef def in thirdPartyConnectorCatalog)
+              def.id: def,
+          };
+      expect(byId['github']!.canConnect, isTrue);
+      expect(byId['crosswalk']!.canConnect, isTrue);
+      expect(byId['google-workspace']!.canConnect, isFalse);
+      expect(byId['notion']!.canConnect, isFalse);
+      expect(byId['slack']!.canConnect, isFalse);
+    });
+  });
+
+  group('连接与断开', () {
+    test('校验通过才落盘, 状态可见, 断开删密钥', () async {
+      final _MemorySecretStore secrets = _MemorySecretStore();
+      final ThirdPartyConnectorStore store = ThirdPartyConnectorStore(
+        secrets: secrets,
+        verifier: (ThirdPartyConnectorDef def, String key) async =>
+            def.id == 'crosswalk' ? 'fleet-room' : null,
+      );
+      final ThirdPartyConnectorDef crosswalk = thirdPartyDefById('crosswalk')!;
+
+      List<ThirdPartyConnection> list = await store.listConnections();
+      expect(
+        list.firstWhere((c) => c.def.id == 'crosswalk').connected,
+        isFalse,
+      );
+
+      final ThirdPartyConnection connected = await store.connect(
+        crosswalk,
+        '  test-key-123  ',
+      );
+      expect(connected.connected, isTrue);
+      expect(connected.accountLabel, 'fleet-room');
+      expect(await store.readKey('crosswalk'), 'test-key-123');
+
+      list = await store.listConnections();
+      final ThirdPartyConnection shown = list.firstWhere(
+        (c) => c.def.id == 'crosswalk',
+      );
+      expect(shown.connected, isTrue);
+      expect(shown.accountLabel, 'fleet-room');
+      expect(shown.connectedAt, isNotNull);
+
+      await store.disconnect(crosswalk);
+      expect(await store.readKey('crosswalk'), isNull);
+      expect(
+        secrets.values.keys.where((k) => k.contains('crosswalk')),
+        isEmpty,
+      );
+      list = await store.listConnections();
+      expect(
+        list.firstWhere((c) => c.def.id == 'crosswalk').connected,
+        isFalse,
+      );
+    });
+
+    test('校验失败不保存密钥, 报错不带密钥', () async {
+      final _MemorySecretStore secrets = _MemorySecretStore();
+      final ThirdPartyConnectorStore store = ThirdPartyConnectorStore(
+        secrets: secrets,
+        verifier: (ThirdPartyConnectorDef def, String key) async {
+          throw const ThirdPartyConnectException('Crosswalk 拒绝了这个密钥');
+        },
+      );
+      await expectLater(
+        store.connect(thirdPartyDefById('crosswalk')!, 'secret-xyz'),
+        throwsA(
+          isA<ThirdPartyConnectException>().having(
+            (ThirdPartyConnectException e) => e.message,
+            'message',
+            isNot(contains('secret-xyz')),
+          ),
+        ),
+      );
+      expect(secrets.values, isEmpty);
+    });
+
+    test('空密钥与即将支持的厂商都拒绝连接', () async {
+      final ThirdPartyConnectorStore store = ThirdPartyConnectorStore(
+        secrets: _MemorySecretStore(),
+        verifier: (ThirdPartyConnectorDef def, String key) async => null,
+      );
+      await expectLater(
+        store.connect(thirdPartyDefById('github')!, '   '),
+        throwsA(isA<ThirdPartyConnectException>()),
+      );
+      await expectLater(
+        store.connect(thirdPartyDefById('google-workspace')!, 'whatever'),
+        throwsA(isA<ThirdPartyConnectException>()),
+      );
+    });
+  });
+
+  group('账号标识解析', () {
+    test('GitHub login / Crosswalk 字段', () {
+      expect(githubAccountLabel(<String, Object>{'login': 'octo'}), 'octo');
+      expect(githubAccountLabel(<String, Object>{'id': 1}), isNull);
+      expect(githubAccountLabel('nope'), isNull);
+      expect(
+        crosswalkAccountLabel(<String, Object>{'account': 'fleet'}),
+        'fleet',
+      );
+      expect(
+        crosswalkAccountLabel(<String, Object>{
+          'user': <String, Object>{'name': 'zixwei'},
+        }),
+        'zixwei',
+      );
+      expect(crosswalkAccountLabel(<String, Object>{'text': 'hi'}), isNull);
+    });
+  });
+
+  testWidgets('第三方连接区: 真连入口与即将支持并存, 连接后状态变已连接', (WidgetTester tester) async {
+    final _MemorySecretStore secrets = _MemorySecretStore();
+    final ThirdPartyConnectorStore store = ThirdPartyConnectorStore(
+      secrets: secrets,
+      verifier: (ThirdPartyConnectorDef def, String key) async =>
+          def.id == 'github' ? 'octo-user' : null,
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: <Override>[
+          thirdPartyConnectorStoreProvider.overrideWithValue(store),
+        ],
+        child: const MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(child: ThirdPartyConnectorsSection()),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+
+    expect(find.text('第三方连接'), findsOneWidget);
+    expect(find.text('GitHub'), findsOneWidget);
+    expect(find.text('Crosswalk'), findsOneWidget);
+    expect(find.text('Google Workspace'), findsOneWidget);
+    // 即将支持: 状态徽标 + 禁用按钮, 不造假已连接。
+    expect(find.text('即将支持'), findsWidgets);
+    expect(find.text('已连接'), findsNothing);
+
+    // 连 GitHub: 点第一个"连接", 填令牌, 校验并连接。
+    await tester.tap(find.widgetWithText(FilledButton, '连接').first);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('连接 GitHub'), findsOneWidget);
+    await tester.enterText(find.byType(TextFormField), 'ghp-test-token');
+    await tester.tap(find.text('校验并连接'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.text('已连接'), findsOneWidget);
+    expect(find.textContaining('octo-user'), findsOneWidget);
+    // 密钥不回显在页面上。
+    expect(find.textContaining('ghp-test-token'), findsNothing);
+    expect(await store.readKey('github'), 'ghp-test-token');
+
+    // 断开删密钥。
+    await tester.tap(find.widgetWithText(OutlinedButton, '断开'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.widgetWithText(FilledButton, '断开'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('已连接'), findsNothing);
+    expect(await store.readKey('github'), isNull);
+  });
+}
