@@ -58,8 +58,9 @@ python3 fleet-kit/scripts/agent_connect.py skills-install <slug> --dir ~/workspa
   并打印路径、字节数、sha256。已存在不覆盖
   (退出码 1, 且不发请求), `--force` 才覆盖; slug 走与 Hub 相同的
   白名单 (`^[A-Za-z0-9][A-Za-z0-9._-]*$`), 含 `/`、`..` 等一律拒绝,
-  写不出去目标目录; 目标是符号链接也拒绝。Hub 返回的
-  `integrity.sha256` 与本地实算不一致时不落盘。只写文本, 脚本不执行
+  写不出去目标目录; `<slug>` 目录或 `SKILL.md` 是符号链接也拒绝
+  (含请求期间被换成符号链接)。Hub 返回缺 `integrity.sha256`, 或与
+  本地实算不一致时不落盘。只写文本, 脚本不执行
   技能里的任何内容。
 
 ## 新 agent 7 步流程 (从零到用上技能)

@@ -394,6 +394,35 @@ def cmd_skills_get(args) -> int:
     return 0
 
 
+def _install_target_problem(parent: str, target_dir: str,
+                            target: str):
+    """Why skills-install must not write to this target, or None.
+
+    Checked before the Hub fetch and again right before writing, so a
+    symlink swapped in during the fetch is still refused; the open
+    itself also uses O_NOFOLLOW where the platform has it.
+    """
+    if os.path.lexists(parent) and not os.path.isdir(parent):
+        return f"--dir {parent} is not a directory"
+    if os.path.islink(target_dir):
+        return f"refusing to write through symlink {target_dir}"
+    if os.path.lexists(target_dir) and not os.path.isdir(target_dir):
+        return f"{target_dir} is not a directory"
+    # Containment on resolved paths: a symlinked <dir>/<slug> (or any
+    # symlinked component below the parent) resolves outside
+    # realpath(parent)/<slug> even though abspath looks contained.
+    expected = os.path.join(os.path.realpath(parent),
+                            os.path.basename(target_dir))
+    if os.path.realpath(target_dir) != expected:
+        return (f"refusing to write outside {parent}: "
+                f"{target_dir} resolves elsewhere")
+    if os.path.islink(target):
+        return f"refusing to write through symlink {target}"
+    if os.path.lexists(target) and not os.path.isfile(target):
+        return f"{target} is not a regular file"
+    return None
+
+
 def cmd_skills_install(args) -> int:
     if not _valid_slug(args.slug):
         print(f"agent_connect: invalid skill slug: {args.slug!r} "
@@ -402,12 +431,13 @@ def cmd_skills_install(args) -> int:
         return 2
     # --dir is the parent skills directory; the skill always lands in
     # <dir>/<slug>/SKILL.md (slug is whitelisted, so no traversal).
-    target_dir = os.path.abspath(os.path.join(
-        os.path.expanduser(args.dir or DEFAULT_SKILLS_DIR), args.slug))
+    parent = os.path.abspath(
+        os.path.expanduser(args.dir or DEFAULT_SKILLS_DIR))
+    target_dir = os.path.join(parent, args.slug)
     target = os.path.join(target_dir, "SKILL.md")
-    if os.path.islink(target):
-        print(f"agent_connect: refusing to write through symlink {target}",
-              file=sys.stderr)
+    problem = _install_target_problem(parent, target_dir, target)
+    if problem:
+        print(f"agent_connect: {problem}", file=sys.stderr)
         return 1
     if os.path.exists(target) and not args.force:
         print(f"agent_connect: {target} already exists; "
@@ -423,24 +453,57 @@ def cmd_skills_install(args) -> int:
         return 1
     raw = content.encode("utf-8")
     digest = hashlib.sha256(raw).hexdigest()
-    declared = (data.get("integrity") or {}).get("sha256")
-    if declared and declared != digest:
+    integrity = data.get("integrity") if isinstance(data, dict) else None
+    declared = integrity.get("sha256") if isinstance(integrity, dict) \
+        else None
+    if not isinstance(declared, str) or not declared:
+        print("agent_connect: Hub response has no integrity.sha256; "
+              "refusing to write unverified content", file=sys.stderr)
+        return 1
+    if declared != digest:
         print("agent_connect: content sha256 does not match the Hub's "
               "integrity record; nothing written", file=sys.stderr)
         return 1
-    os.makedirs(target_dir, exist_ok=True)
-    # O_EXCL when not forcing closes the check-then-write race; the
-    # file is plain text and is never executed by this script.
+    # Re-check after the fetch: the target may have been swapped for a
+    # symlink while the request was in flight.
+    problem = _install_target_problem(parent, target_dir, target)
+    if problem:
+        print(f"agent_connect: {problem}", file=sys.stderr)
+        return 1
+    try:
+        os.makedirs(target_dir, exist_ok=True)
+    except OSError as exc:
+        print(f"agent_connect: cannot create {target_dir}: {exc}",
+              file=sys.stderr)
+        return 1
+    problem = _install_target_problem(parent, target_dir, target)
+    if problem:
+        print(f"agent_connect: {problem}", file=sys.stderr)
+        return 1
+    # O_EXCL when not forcing closes the check-then-write race;
+    # O_NOFOLLOW (POSIX) makes even a last-instant symlink swap fail
+    # instead of writing through it. The file is plain text and is
+    # never executed by this script.
     flags = os.O_WRONLY | os.O_CREAT | (
         os.O_TRUNC if args.force else os.O_EXCL)
+    flags |= getattr(os, "O_NOFOLLOW", 0)
     try:
         fd = os.open(target, flags, 0o644)
     except FileExistsError:
         print(f"agent_connect: {target} already exists; "
               "pass --force to overwrite", file=sys.stderr)
         return 1
-    with os.fdopen(fd, "wb") as f:
-        f.write(raw)
+    except OSError as exc:
+        print(f"agent_connect: cannot write {target}: {exc}",
+              file=sys.stderr)
+        return 1
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(raw)
+    except OSError as exc:
+        print(f"agent_connect: cannot write {target}: {exc}",
+              file=sys.stderr)
+        return 1
     print(f"installed {args.slug} -> {target} "
           f"({len(raw)} bytes, sha256 {digest})")
     print("text only, nothing executed; read it before following it")
