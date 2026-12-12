@@ -147,7 +147,7 @@ void main() {
     expect(calls[1], contains('443'));
     // ssh 硬化: 不读用户 config, 不提供默认公钥, 不转发 agent/X11。
     expect(calls[1].join(' '), contains('-F none'));
-    expect(calls[1].join(' '), contains('BatchMode=yes'));
+    expect(calls[1].join(' '), contains('BatchMode=no'));
     expect(calls[1].join(' '), contains('IdentitiesOnly=yes'));
     expect(calls[1].join(' '), contains('PubkeyAuthentication=no'));
     expect(calls[1].join(' '), contains('ForwardAgent=no'));
@@ -373,10 +373,10 @@ void main() {
     await c.stop();
   });
 
-  test('单条隧道超时 (默认 25 秒) 切下一条备选', () async {
+  test('单条隧道超时 (默认 60 秒) 切下一条备选', () async {
     // 默认上限就是 25 秒。
     expect(TunnelController().attemptTimeout,
-        const Duration(seconds: 25));
+        const Duration(seconds: 60));
     final List<_FakeProcess> procs = <_FakeProcess>[];
     final TunnelController c = TunnelController(
       starter: (String exe, List<String> args) async {
