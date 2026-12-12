@@ -382,7 +382,10 @@ class TunnelController extends ChangeNotifier {
         lastReason = line.trim();
       }
       final String? url = parseTunnelUrl(line, provider);
-      if (url != null) {
+      // 同一进程只认首个地址: pinggy 横幅先后打两个域名 (同一条隧道的
+      // 两个主机名), 后到的那行若覆写 _url, 地址会翻转且误报连接码作废
+      // (#95 跟进 R3)。真换地址只发生在重连的新进程, 那时 gotUrl 已重置。
+      if (url != null && !gotUrl) {
         gotUrl = true;
         _attemptTimer?.cancel();
         if (_url != null && _url != url) {

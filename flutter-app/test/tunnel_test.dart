@@ -492,4 +492,28 @@ void main() {
     expect(c.url, 'https://bzstn-1-2-3-4.free.pinggy.net');
     await c.stop();
   });
+
+  test('pinggy 双横幅: 地址锁定首个, 不翻转不误报作废', () async {
+    final _FakeProcess proc = _FakeProcess();
+    final Directory tmp =
+        await Directory.systemTemp.createTemp('octopus-tunnel-test');
+    addTearDown(() => tmp.delete(recursive: true));
+    final TunnelController c = TunnelController(
+      starter: (String exe, List<String> args) async => proc,
+      resolveSshExe: () => 'ssh.exe',
+      resolvePort: () => 8000,
+      resolveKnownHostsPath: () => '${tmp.path}/tunnel_known_hosts',
+      providers: const <TunnelProvider>[TunnelProvider.pinggy],
+    );
+    await c.start();
+    // 实测横幅两行先后到 (同一条隧道的两个域名), 顺序不定。
+    proc.out.add(utf8.encode(
+        'https://bzstn-1-2-3-4.free.pinggy.net\n'
+        'https://bzstn-1-2-3-4.run.pinggy-free.link\n'));
+    await Future<void>.delayed(Duration.zero);
+    expect(c.phase, TunnelPhase.connected);
+    expect(c.url, 'https://bzstn-1-2-3-4.free.pinggy.net');
+    expect(c.notice, isNull);
+    await c.stop();
+  });
 }
