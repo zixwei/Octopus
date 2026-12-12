@@ -1,7 +1,7 @@
 {
-  "version": "0.1.14",
-  "notes": "0.1.14: inbox 发件人可读 reply + 任务消息参与校验、Pinggy 双横幅锁定 + Serveo 警告页绕过。已装旧版可程序内升级, 升级后开远程连接验隧道。",
-  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.14/agent-fleet-setup-0.1.14.exe",
+  "version": "0.1.15",
+  "notes": "0.1.15: 任务参与隔离 (agent 只看/发自己参与的任务); 含 0.1.14 inbox reply 可读 + 隧道修复。已装旧版可程序内升级。",
+  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.15/agent-fleet-setup-0.1.15.exe",
   "windows_size_mb": 40.2,
-  "windows_sha256": "433ad7d11fed73645d6fadce00b281001d73ba14339345238ffcb3ac0aae0a6f"
+  "windows_sha256": "29eb22617e0970be33ee55c42ec8914c1920665edddb1c5549b193fa6877c09d"
 }
