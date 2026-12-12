@@ -12,6 +12,7 @@ import '../core/errors.dart';
 import '../core/event_stream.dart';
 import '../core/models.dart';
 import '../theme/app_theme.dart';
+import 'agents_page.dart' show kSeedAgentIds;
 
 class TaskDetailPage extends ConsumerStatefulWidget {
   const TaskDetailPage({super.key, required this.taskId});
@@ -221,7 +222,9 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
     final rawList = await apiClient.getList('/agents');
     return rawList
         .map((e) => Map<String, dynamic>.from(e as Map))
-        .where((m) => (m['status'] as String?)?.toLowerCase() == 'active')
+        .where((m) =>
+            (m['status'] as String?)?.toLowerCase() == 'active' &&
+            !kSeedAgentIds.contains(m['agent_id']?.toString()))
         .toList();
   }
 
@@ -683,6 +686,7 @@ List<MapEntry<String, String>> _agentOptions(List<Map<String, dynamic>> agents) 
   for (final Map<String, dynamic> agent in agents) {
     final String? id = agent['agent_id']?.toString();
     if (id == null || id.isEmpty || out.containsKey(id)) continue;
+    if (kSeedAgentIds.contains(id)) continue;
     final String? name = agent['name']?.toString();
     out[id] = (name == null || name.isEmpty) ? id : name;
   }

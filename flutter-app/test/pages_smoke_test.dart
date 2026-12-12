@@ -10,6 +10,7 @@ import 'package:octopus/pages/approvals_page.dart';
 import 'package:octopus/pages/budget_page.dart';
 import 'package:octopus/pages/connectors_page.dart';
 import 'package:octopus/pages/login_page.dart';
+import 'package:octopus/pages/task_detail_page.dart';
 import 'package:octopus/pages/tasks_page.dart';
 import 'package:octopus/pages/workflows_page.dart';
 import 'package:flutter/material.dart';
@@ -417,6 +418,22 @@ class _SeedPlusMemberFakeApiClient extends _SeedOnlyFakeApiClient {
       ...await super.listAgents(),
       const Agent(agentId: 'alice', name: 'Alice Agent', status: 'Active'),
     ];
+  }
+}
+
+/// 种子-only + 已完成任务: 转交弹窗不得把种子当目标 Agent。
+class _SeedOnlyCompletedFakeApiClient extends _SeedOnlyFakeApiClient {
+  @override
+  Future<TaskItem> getTask(String id) async {
+    return TaskItem(
+      taskId: 'task-1',
+      agentId: 'alice',
+      title: '测试任务',
+      status: 'completed',
+      taskClass: 'REQUIRED',
+      createdAt: DateTime.utc(2026, 12, 7, 7, 0),
+      updatedAt: DateTime.utc(2026, 12, 7, 7, 0),
+    );
   }
 }
 
@@ -941,5 +958,40 @@ void main() {
     expect(
         runStatusLabel('needs_approval', currentStepStatus: 'awaiting_review'),
         '等待复核');
+  });
+
+  testWidgets('WorkflowsPage start-run seed-only cannot bind seeds',
+      (WidgetTester tester) async {
+    await tester
+        .pumpWidget(_wrap(const WorkflowsPage(), _SeedOnlyFakeApiClient()));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.tap(find.text('+ 新建运行'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('没有 Active 的 Agent, 无法绑定角色。'), findsOneWidget);
+    expect(find.text('console'), findsNothing);
+    expect(find.text('orchestrator'), findsNothing);
+    expect(find.text('worker'), findsNothing);
+    final FilledButton start =
+        tester.widget(find.widgetWithText(FilledButton, '开始'));
+    expect(start.onPressed, isNull);
+  });
+
+  testWidgets('TaskDetail relay seed-only has no target agent',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(_wrap(
+        const TaskDetailPage(taskId: 'task-1'),
+        _SeedOnlyCompletedFakeApiClient()));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('转交'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('暂无可用 Agent, 无法转交'), findsOneWidget);
+    expect(find.text('转交任务'), findsNothing);
+    expect(find.text('console'), findsNothing);
+    expect(find.text('orchestrator'), findsNothing);
+    expect(find.text('worker'), findsNothing);
   });
 }

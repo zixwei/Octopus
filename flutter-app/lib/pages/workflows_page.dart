@@ -7,6 +7,7 @@ import '../core/api_client.dart';
 import '../core/errors.dart';
 import '../core/models.dart';
 import '../theme/app_theme.dart';
+import 'agents_page.dart' show isDisplayMember;
 import 'task_detail_page.dart';
 
 /// 工作流看板 (workflow-spec-v0.1 §5)。
@@ -73,7 +74,9 @@ class _WorkflowsPageState extends ConsumerState<WorkflowsPage> {
     }
     if (!mounted) return;
     final List<Agent> active =
-        agents.where((Agent a) => a.status == 'Active').toList();
+        agents
+            .where((Agent a) => a.status == 'Active' && isDisplayMember(a))
+            .toList();
     final _StartRunRequest? request = await showDialog<_StartRunRequest>(
       context: context,
       builder: (BuildContext dialogContext) =>
