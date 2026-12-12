@@ -9,9 +9,10 @@ class AppColors {
   static const Color darkBackground = Color(0xFF060913);
   static const Color darkSurface = Color(0xFF10172B);
   static const Color darkBorder = Color(0x2E8B7CFF);
-  // 翡翠绿 accent (定样 v3), 固定不可改。
-  static const Color accent = Color(0xFF2EE66B);
-  static const Color accentMuted = Color(0x402EE66B);
+  // 紫罗兰主色 + 青蓝辅色 (主人 2026-12-12 选定, 替换翡翠绿)。
+  static const Color accent = Color(0xFF8B5CFF);
+  static const Color accentMuted = Color(0x408B5CFF);
+  static const Color accentCyan = Color(0xFF38BDF8);
   // 毛玻璃: 半透明面板 + 1px 浅色边框; 关闭毛玻璃时用 darkSurface 实色。
   static const Color brandNavy = Color(0xFF1C1366);
   static const Color brandPurple = Color(0xFF965CFF);
@@ -104,8 +105,8 @@ class AppTheme {
       brightness: brightness,
     ).copyWith(
       primary: AppColors.accent,
-      onPrimary: AppColors.darkBackground,
-      secondary: AppColors.accent,
+      onPrimary: Colors.white,
+      secondary: AppColors.accentCyan,
       onSecondary: AppColors.darkBackground,
       surface: surface,
       onSurface: textPrimary,
@@ -174,7 +175,7 @@ class AppTheme {
         backgroundColor: background,
         indicatorColor: AppColors.accent,
         indicatorShape: const StadiumBorder(),
-        selectedIconTheme: const IconThemeData(color: AppColors.darkBackground, size: 24),
+        selectedIconTheme: const IconThemeData(color: Colors.white, size: 24),
         unselectedIconTheme: IconThemeData(color: textSecondary, size: 22),
         selectedLabelTextStyle: TextStyle(
           fontFamily: fontFamily,
@@ -208,7 +209,7 @@ class AppTheme {
       elevatedButtonTheme: ElevatedButtonThemeData(
         style: ElevatedButton.styleFrom(
           backgroundColor: AppColors.accent,
-          foregroundColor: AppColors.darkBackground,
+          foregroundColor: Colors.white,
           elevation: 0,
           shadowColor: Colors.transparent,
           shape: const RoundedRectangleBorder(
@@ -221,7 +222,7 @@ class AppTheme {
       filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
           backgroundColor: AppColors.accent,
-          foregroundColor: AppColors.darkBackground,
+          foregroundColor: Colors.white,
           elevation: 0,
           shape: const StadiumBorder(),
           textStyle: const TextStyle(fontFamily: fontFamily, fontSize: 14, fontWeight: FontWeight.w700),
@@ -334,7 +335,7 @@ class GlassPanel extends StatelessWidget {
             ? const LinearGradient(
                 begin: Alignment.topLeft,
                 end: Alignment.bottomRight,
-                colors: <Color>[Color(0x337C6CFF), Color(0x142EE66B)],
+                colors: <Color>[Color(0x337C6CFF), Color(0x1438BDF8)],
               )
             : null,
       ),
@@ -418,7 +419,7 @@ class EmptyState extends StatelessWidget {
             width: 84, height: 84,
             decoration: const BoxDecoration(
               shape: BoxShape.circle,
-              gradient: LinearGradient(colors: <Color>[Color(0x405B4DFF), Color(0x262EE66B)]),
+              gradient: LinearGradient(colors: <Color>[Color(0x405B4DFF), Color(0x2638BDF8)]),
               border: Border.fromBorderSide(BorderSide(color: AppColors.glassBorderDark)),
             ),
             child: Icon(icon, size: 38, color: AppColors.brandPurple),
