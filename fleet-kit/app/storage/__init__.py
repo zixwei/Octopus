@@ -3529,16 +3529,17 @@ def redeem_connect_code(code_hash, agent_key_hash, now_iso, now_dt,
             return "invalid_name", None
         name = row["name"] or self_name
         self_derived = False
+        import re as _re
+        slug = _re.sub(r"[^a-z0-9._-]+", "-", self_name.lower()).strip("-._")
+        slug = slug[:64].strip("-._")
+        if self_name and not row["name"] and slug in (
+                "console", "orchestrator", "worker"):
+            # Reserved system role: a self-reported display name must
+            # not claim it, whether or not the owner prefilled an
+            # agent_id (owner-prefilled name wins and is unaffected).
+            conn.rollback()
+            return "invalid_name", None
         if not agent_id:
-            import re as _re
-            slug = _re.sub(r"[^a-z0-9._-]+", "-", self_name.lower()).strip("-._")
-            slug = slug[:64].strip("-._")
-            if slug in ("console", "orchestrator", "worker") and not row["name"]:
-                # Reserved system role: do not let the display name claim
-                # it either (previously fell back to agent-N while still
-                # displaying e.g. 'orchestrator').
-                conn.rollback()
-                return "invalid_name", None
             if slug and slug not in ("console", "orchestrator", "worker"):
                 agent_id = slug
                 self_derived = True
@@ -3571,14 +3572,15 @@ def redeem_connect_code(code_hash, agent_key_hash, now_iso, now_dt,
             # by another tenant conflicts the same way.
             conn.rollback()
             return "agent_conflict", None
-        if not row["agent_id"] and self_name and not row["name"]:
-            # Same-tenant display-name claim: a blank code must not mint
-            # a second member displaying an existing member's name even
-            # when the slug differs (e.g. non-ASCII name -> auto id).
+        if self_name and not row["name"]:
+            # Same-tenant display-name claim: a self-reported name must
+            # not duplicate another member's display name, whether the
+            # code is blank or carries an owner-prefilled agent_id
+            # (reconnecting that same agent under its own name is fine).
             dupe = conn.execute(
                 "SELECT 1 FROM agents WHERE tenant_id=?"
-                " AND lower(name)=lower(?)",
-                (tenant_id, self_name),
+                " AND lower(name)=lower(?) AND agent_id<>?",
+                (tenant_id, self_name, agent_id),
             ).fetchone()
             if dupe is not None:
                 conn.rollback()

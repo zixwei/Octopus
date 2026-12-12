@@ -283,3 +283,26 @@ def test_self_report_rejects_control_bidi_and_reserved(client):
         "code": code, "display_name": "fine-name", "product": "Muse"})
     assert ok.status_code == 200, ok.text
     assert ok.json()["agent_id"] == "fine-name"
+
+
+def test_prefilled_id_self_report_reserved_and_dupe_name_rejected(client):
+    # Owner prefills agent_id but leaves name blank: the holder's
+    # self-reported display_name still faces the reserved-name and
+    # same-tenant duplicate-name guards (wuse review, PR #97).
+    _connect(client, "xuse")
+    code = _issue(client, "newguy", name="", vendor="").json()["code"]
+    resp = client.post("/connect/redeem", json={
+        "code": code, "display_name": "orchestrator", "product": "Muse"})
+    assert resp.status_code == 400, resp.text
+    assert resp.json()["detail"] == "invalid_display_name_or_product"
+    resp = client.post("/connect/redeem", json={
+        "code": code, "display_name": "xuse", "product": "Muse"})
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["detail"] == "agent_id_taken"
+    agents = client.get("/agents", headers=TENANT).json()
+    assert [a["agent_id"] for a in agents] == ["xuse"]
+    # Neither rejection spent the code; a clean self-report succeeds.
+    ok = client.post("/connect/redeem", json={
+        "code": code, "display_name": "newguy", "product": "Muse"})
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["agent_id"] == "newguy" and ok.json()["name"] == "newguy"
