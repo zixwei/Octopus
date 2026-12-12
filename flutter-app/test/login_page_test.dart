@@ -41,7 +41,9 @@ void main() {
   testWidgets('shows logo, Google button and skip entry', (WidgetTester tester) async {
     final LoginController c = await _controller(true);
     await tester.pumpWidget(_app(c));
-    expect(find.byType(Image), findsOneWidget);
+    // 统一顶栏小 logo + 登录页大 logo, 共两张。
+    expect(find.byType(Image), findsNWidgets(2));
+    expect(find.text('Octopus'), findsOneWidget);
     expect(find.text('使用 Google 登录'), findsOneWidget);
     expect(find.text('跳过, 先本地使用'), findsOneWidget);
     expect(find.text('Google 登录尚未配置, 可先本地使用'), findsNothing);

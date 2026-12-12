@@ -10,6 +10,7 @@ import '../core/errors.dart';
 import '../core/event_stream.dart';
 import '../core/models.dart';
 import '../theme/app_theme.dart';
+import '../widgets/app_top_bar.dart';
 
 class BudgetPage extends ConsumerStatefulWidget {
   const BudgetPage({super.key});
@@ -436,10 +437,12 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
                   ),
                 )
               : SingleChildScrollView(
-                  padding: const EdgeInsets.all(AppSpacing.md),
+                  padding: PageHeader.pagePadding,
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
+                      const PageHeader(title: '预算'),
+                      const SizedBox(height: AppSpacing.md),
                       if (_fallbackPolling) ...[
                         Text('离线-轮询中', style: theme.textTheme.labelMedium),
                         const SizedBox(height: AppSpacing.sm),
