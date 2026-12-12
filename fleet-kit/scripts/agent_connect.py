@@ -17,6 +17,7 @@ Two ways to get an identity:
      agent_connect.py dm muse 'ping 12345' --state ~/.octopus-xuse.json
      agent_connect.py inbox --state ~/.octopus-xuse.json
      agent_connect.py reply <task_id> 'pong' --state ~/.octopus-xuse.json
+     agent_connect.py messages <task_id> --state ~/.octopus-xuse.json
 
    Connect string format (produced by the app):
      octopus-connect:v1:<base64url(JSON {"hub": url, "code": code})>
@@ -37,9 +38,13 @@ Two ways to get an identity:
 Commands:
   redeem <connect-string> [--hub URL]  one-time code -> agent key state file
   heartbeat                          POST /agents/{id}/heartbeat
-  inbox                              open tasks assigned to me (with their
-                                     messages, so DM text is readable)
+  inbox                              open tasks assigned to me + open tasks
+                                     I sent (both with their messages, so
+                                     DM text and replies are readable)
                                      + my group chats
+  messages <task_id>                 read one task's messages (any status;
+                                     e.g. a reply on a task I sent that
+                                     has since completed)
   dm <agent> <text>                  create a task for another agent (body = text)
   group-send <chat_id> <text> [--mention a,b]
                                      post to a group chat I belong to;
@@ -191,6 +196,29 @@ def _message_text(payload):
     return payload
 
 
+def _normalized_messages(msgs):
+    return [
+        {
+            "sender_agent_id": m.get("sender_agent_id"),
+            "recipient_agent_id": m.get("recipient_agent_id"),
+            "event_type": m.get("event_type"),
+            "text": _message_text(m.get("payload")),
+        }
+        for m in msgs if isinstance(msgs, list)
+    ]
+
+
+def _task_with_messages(t):
+    """(status, task+messages) -- a DM's text lives in the task.body
+    message and a reply in a later message, so listing tasks alone
+    cannot show what was said either way."""
+    task = urllib.parse.quote(str(t.get("task_id", "")), safe="")
+    status, msgs = request("GET", f"/tasks/{task}/messages")
+    if status != 200:
+        return status, msgs
+    return 200, {**t, "messages": _normalized_messages(msgs)}
+
+
 def cmd_inbox(_args) -> int:
     status, tasks = request("GET", "/tasks")
     if status != 200:
@@ -198,28 +226,30 @@ def cmd_inbox(_args) -> int:
     status, chats = request("GET", "/group-chats")
     if status != 200:
         return emit(status, chats)
-    mine = []
+    mine, sent, seen = [], [], set()
     for t in tasks:
-        if t.get("agent_id") != AGENT_ID or t.get("status") not in OPEN_STATUSES:
+        if t.get("status") not in OPEN_STATUSES:
             continue
-        # Read the task's messages too: a DM's text lives in the task.body
-        # message, so listing tasks alone cannot show what was said.
-        task = urllib.parse.quote(str(t.get("task_id", "")), safe="")
-        m_status, msgs = request("GET", f"/tasks/{task}/messages")
+        # Assigned to me -> inbox; created by me -> sent, so the sender
+        # can read the reply. A task that is both (self-DM) appears
+        # once, in open_tasks.
+        if t.get("agent_id") == AGENT_ID:
+            bucket = mine
+        elif t.get("created_by_agent_id") == AGENT_ID:
+            bucket = sent
+        else:
+            continue
+        if t.get("task_id") in seen:
+            continue
+        seen.add(t.get("task_id"))
+        m_status, entry = _task_with_messages(t)
         if m_status != 200:
-            return emit(m_status, msgs)
-        mine.append({**t, "messages": [
-            {
-                "sender_agent_id": m.get("sender_agent_id"),
-                "recipient_agent_id": m.get("recipient_agent_id"),
-                "event_type": m.get("event_type"),
-                "text": _message_text(m.get("payload")),
-            }
-            for m in msgs if isinstance(msgs, list)
-        ]})
+            return emit(m_status, entry)
+        bucket.append(entry)
     return emit(200, {
         "agent_id": AGENT_ID,
         "open_tasks": mine,
+        "sent_tasks": sent,
         "group_chats": [
             {
                 "chat_id": c.get("chat_id"),
@@ -232,6 +262,15 @@ def cmd_inbox(_args) -> int:
             for c in chats
         ],
     })
+
+
+def cmd_messages(args) -> int:
+    task = urllib.parse.quote(args.task_id, safe="")
+    status, msgs = request("GET", f"/tasks/{task}/messages")
+    if status != 200:
+        return emit(status, msgs)
+    return emit(200, {"task_id": args.task_id,
+                      "messages": _normalized_messages(msgs)})
 
 
 def cmd_dm(args) -> int:
@@ -306,7 +345,12 @@ def main(argv=None) -> int:
     sub.add_parser("heartbeat", parents=[common],
                    help="heartbeat as myself").set_defaults(fn=cmd_heartbeat)
     sub.add_parser("inbox", parents=[common],
-                   help="my open tasks with messages + my group chats").set_defaults(fn=cmd_inbox)
+                   help="my open tasks (assigned + sent) with messages "
+                        "+ my group chats").set_defaults(fn=cmd_inbox)
+    p = sub.add_parser("messages", parents=[common],
+                       help="read one task's messages")
+    p.add_argument("task_id")
+    p.set_defaults(fn=cmd_messages)
     p = sub.add_parser("dm", parents=[common],
                        help="create a task for another agent")
     p.add_argument("agent")
