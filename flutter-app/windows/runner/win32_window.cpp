@@ -315,8 +315,9 @@ void Win32Window::ApplyFrameTheme() {
   BOOL enable_dark_mode = dark_frame_ ? TRUE : FALSE;
   DwmSetWindowAttribute(window_handle_, DWMWA_USE_IMMERSIVE_DARK_MODE,
                         &enable_dark_mode, sizeof(enable_dark_mode));
-  const COLORREF border_color =
-      dark_frame_ ? kDarkBackground : kLightBackground;
+  // DWMWA_COLOR_NONE: Win11 直接去掉窗口边框 (真机两侧边框依旧
+  // 存在, 与背景同色仍有一条缝); 旧系统忽略此值, 回退同色边框。
+  const COLORREF border_color = static_cast<COLORREF>(0xFFFFFFFE);
   DwmSetWindowAttribute(window_handle_, DWMWA_BORDER_COLOR, &border_color,
                         sizeof(border_color));
   DwmSetWindowAttribute(window_handle_, DWMWA_CAPTION_COLOR, &border_color,

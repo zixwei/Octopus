@@ -1822,7 +1822,7 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
                 onChanged: (_) => setState(() {}),
               ),
               const SizedBox(height: AppSpacing.sm),
-              const Text('不用选产品: agent 连上时会自报产品, 界面自动显示。'),
+              const Text('原理: 先在这里给成员起个名字建档案 (如 xuse)。云上的 agent 还要在设置里开远程连接、生成连接码发给它, 它凭连接码连进来, 自报产品, 界面自动显示。'),
               if (_error != null) ...<Widget>[
                 const SizedBox(height: AppSpacing.sm),
                 Text(_error!, style: TextStyle(color: theme.colorScheme.error)),
@@ -1850,7 +1850,7 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
         if (_registeredId == null)
           FilledButton(
             onPressed: _busy ? null : _register,
-            child: const Text('连接'),
+            child: const Text('创建成员'),
           )
         else
           FilledButton(

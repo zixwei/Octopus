@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:window_manager/window_manager.dart';
 
-import '../theme/app_theme.dart';
 
 /// 窗口控制按钮: 最小化 / 最大化-还原 / 关闭。
 ///
@@ -132,9 +131,9 @@ class _CaptionButtonState extends State<_CaptionButton> {
 
   @override
   Widget build(BuildContext context) {
-    final bool dark = Theme.of(context).brightness == Brightness.dark;
-    final Color baseIcon =
-        dark ? AppColors.textPrimaryDark : AppColors.textPrimaryLight;
+    // 常显: 图标固定浅色 + 半透明深底。真机系统浅色主题时旧逻辑
+    // 给深色图标, 在深色毛玻璃 UI 上隐形, 盲点/悬停才看得见。
+    const Color baseIcon = Color(0xE6FFFFFF);
     final Color background;
     final Color iconColor;
     if (_hovered && widget.isClose) {
@@ -142,12 +141,10 @@ class _CaptionButtonState extends State<_CaptionButton> {
       background = const Color(0xFFE81123);
       iconColor = Colors.white;
     } else if (_hovered) {
-      background = dark
-          ? const Color(0x1AFFFFFF)
-          : const Color(0x1408090A);
-      iconColor = baseIcon;
+      background = const Color(0x33FFFFFF);
+      iconColor = Colors.white;
     } else {
-      background = Colors.transparent;
+      background = const Color(0x5908090A);
       iconColor = baseIcon;
     }
     return Tooltip(
