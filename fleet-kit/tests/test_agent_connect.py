@@ -5,6 +5,7 @@ It must also surface tasks I sent (created_by_agent_id == me) with their
 messages, or the DM sender can never read the reply (#90 review)."""
 import importlib.util
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -489,6 +490,42 @@ def test_skills_install_refuses_symlink_swapped_in_during_fetch(
     assert mod.cmd_skills_install(
         SimpleNamespace(slug="demo-skill", dir=str(parent),
                         force=True)) == 1
+    assert list(outside.iterdir()) == []
+
+
+def test_skills_install_dir_swapped_after_last_check_never_writes_out(
+        monkeypatch, tmp_path):
+    """Narrow TOCTOU: <slug> is swapped for a symlink after the last
+    pre-write check, before the file open. O_NOFOLLOW alone only
+    guards the file component; the dir_fd pin must keep the write
+    out of the external directory (refuse or write the real dir)."""
+    if not (os.open in os.supports_dir_fd
+            and hasattr(os, "O_NOFOLLOW")):
+        return  # platform fallback path; nothing to pin with
+    mod = _load()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    parent = tmp_path / "skills"
+    parent.mkdir()
+    monkeypatch.setattr(mod, "request",
+                        lambda *a, **k: (200, _skill_payload()))
+    original = mod._install_target_problem
+    calls = {"n": 0}
+
+    def swap_after_last_check(parent_arg, target_dir, target):
+        problem = original(parent_arg, target_dir, target)
+        calls["n"] += 1
+        if calls["n"] == 3 and problem is None:
+            os.rmdir(target_dir)
+            os.symlink(outside, target_dir, target_is_directory=True)
+        return problem
+
+    monkeypatch.setattr(mod, "_install_target_problem",
+                        swap_after_last_check)
+    rc = mod.cmd_skills_install(
+        SimpleNamespace(slug="demo-skill", dir=str(parent),
+                        force=True))
+    assert rc == 1
     assert list(outside.iterdir()) == []
 
 
