@@ -324,3 +324,33 @@ def test_list_requires_auth_401(client):
 
     resp_wrong = client.get("/agents", headers=HEADERS_WRONG)
     assert resp_wrong.status_code == 401, resp_wrong.text
+
+
+def test_register_without_endpoint_connect_flow(client):
+    """连接流程先挂名后连上: endpoint 可省略/可空, 中文显示名可注册。
+
+    回归: 桌面端表单传 endpoint="" 被 min_length=1 拦下 422
+    "String should have at least 1 character", 添加成员每次都失败。
+    """
+    resp = client.post(
+        "/agents",
+        json={"agent_id": "xuse", "name": "xuse", "capabilities": ["execute"]},
+        headers=HEADERS_A,
+    )
+    assert resp.status_code in (200, 201), resp.text
+    assert resp.json()["endpoint"] == ""
+
+    resp_empty = client.post(
+        "/agents",
+        json={
+            "agent_id": "agent-abc123",
+            "name": "测试",
+            "endpoint": "",
+            "capabilities": ["execute"],
+        },
+        headers=HEADERS_A,
+    )
+    assert resp_empty.status_code in (200, 201), resp_empty.text
+    stored = _get_agent(client, "agent-abc123", HEADERS_A)
+    assert stored is not None
+    assert stored["name"] == "测试"

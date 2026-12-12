@@ -338,7 +338,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
         _openAgentId = null;
       });
 
-  /// "+" 菜单 (§5): 两项并排 "添加成员" (原注册流程, 行为不变) / "创建群聊"。
+  /// "+" 菜单 (§5): 两项并排 "添加成员" (连接流程, 行为不变) / "创建群聊"。
   /// 不新增 "创建 Agent" 文案 (原则 8: Octopus 不造 agent)。
   Future<void> _onAddMenu(String choice) async {
     if (choice == 'member') {
@@ -1661,7 +1661,7 @@ class _MessageBubble extends StatelessWidget {
   }
 }
 
-/// 注册新 agent (§4.5, 仅 Windows)。返回新 agent_id, 取消返回 null。
+/// 连接 agent (§4.5, 仅 Windows)。返回新 agent_id, 取消返回 null。
 class _RegisterAgentDialog extends ConsumerStatefulWidget {
   const _RegisterAgentDialog();
 
@@ -1672,7 +1672,6 @@ class _RegisterAgentDialog extends ConsumerStatefulWidget {
 
 class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
   final TextEditingController _name = TextEditingController();
-  String _role = kRoleChoices.first;
   String _vendor = 'other';
   bool _busy = false;
   String? _error;
@@ -1680,17 +1679,26 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
   String? _registerResponse;
   String? _approveResult;
 
-  // 暂定: §4.5 只说"按角色给默认值", 未给具体值, 待 xuse 核定。
-  static const Map<String, String> _roleCapability = <String, String>{
-    '执行': 'execute',
-    '复核': 'review',
-    '军师': 'advise',
-    '监督': 'supervise',
-    '总协调': 'coordinate',
-  };
+  // 连接表单不选角色 (主人 2026-12-12 定): 连好后用户自行取名定职责,
+  // 这里内部默认执行能力与角色标签, 不让用户在连接时选。
+  static const String _defaultRole = '执行';
 
-  String get _slug =>
-      _name.text.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
+  /// agent_id 预览: 英文名按原规则取全小写字母数字; 纯中文等取不到
+  /// 字母数字时自动生成 agent-<短码> (名称的 FNV-1a 哈希, 同名同码,
+  /// 预览稳定), 显示名照填中文不受影响。
+  String get _slug {
+    final String name = _name.text.trim();
+    if (name.isEmpty) return '';
+    final String slug =
+        name.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
+    if (slug.isNotEmpty) return slug;
+    int hash = 0x811c9dc5;
+    for (final int unit in name.codeUnits) {
+      hash ^= unit;
+      hash = (hash * 0x01000193) & 0xffffffff;
+    }
+    return 'agent-${hash.toRadixString(36).padLeft(6, '0')}';
+  }
 
   @override
   void dispose() {
@@ -1701,7 +1709,7 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
   Future<void> _register() async {
     final String id = _slug;
     if (id.isEmpty) {
-      setState(() => _error = '成员名称需含字母或数字 (agent_id 取全小写字母数字)');
+      setState(() => _error = '请填写成员名称');
       return;
     }
     setState(() {
@@ -1713,12 +1721,13 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
           await ref.read(apiClientProvider).post('/agents', data: <String, dynamic>{
         'agent_id': id,
         'name': _name.text.trim(),
-        'endpoint': '',
-        'capabilities': <String>[_roleCapability[_role]!],
+        // endpoint 连接时才有, 不传 (Hub 侧可选); 此前传空串被
+        // Hub 的 min_length=1 拦下, 每次连接都报英文 422。
+        'capabilities': <String>['execute'],
       });
       final VendorStore store = ref.read(vendorStoreProvider);
       await store.setVendor(id, _vendor);
-      await store.setRole(id, _role);
+      await store.setRole(id, _defaultRole);
       if (!mounted) return;
       setState(() {
         _registeredId = id;
@@ -1753,7 +1762,7 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
     final ThemeData theme = Theme.of(context);
     final String previewName = _name.text.trim().isEmpty ? '?' : _name.text.trim();
     return AlertDialog(
-      title: const Text('注册新 agent'),
+      title: const Text('连接 agent'),
       content: SizedBox(
         width: 420,
         child: SingleChildScrollView(
@@ -1787,18 +1796,6 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
               ),
               const SizedBox(height: AppSpacing.md),
               DropdownButtonFormField<String>(
-                initialValue: _role,
-                decoration: const InputDecoration(labelText: '角色'),
-                items: <DropdownMenuItem<String>>[
-                  for (final String r in kRoleChoices)
-                    DropdownMenuItem<String>(value: r, child: Text(r)),
-                ],
-                onChanged: _registeredId == null
-                    ? (String? v) => setState(() => _role = v ?? _role)
-                    : null,
-              ),
-              const SizedBox(height: AppSpacing.md),
-              DropdownButtonFormField<String>(
                 initialValue: _vendor,
                 decoration: const InputDecoration(labelText: '厂商'),
                 items: <DropdownMenuItem<String>>[
@@ -1817,7 +1814,7 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
                 const SizedBox(height: AppSpacing.md),
                 const Text('新成员拿令牌连上 Hub, 就会出现在左侧列表里'),
                 const SizedBox(height: AppSpacing.xs),
-                Text('Hub 注册返回:', style: theme.textTheme.labelMedium),
+                Text('Hub 返回:', style: theme.textTheme.labelMedium),
                 SelectableText(_registerResponse ?? '',
                     style: theme.textTheme.labelMedium),
                 const SizedBox(height: AppSpacing.sm),
@@ -1836,7 +1833,7 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
         if (_registeredId == null)
           FilledButton(
             onPressed: _busy ? null : _register,
-            child: const Text('注册成员'),
+            child: const Text('连接'),
           )
         else
           FilledButton(

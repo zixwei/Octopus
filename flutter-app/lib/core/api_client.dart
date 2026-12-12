@@ -566,7 +566,7 @@ String? _readBackendMessage(Map<String, dynamic> body) {
     for (final dynamic item in detail) {
       if (item is Map) {
         final dynamic msg = item['msg'];
-        if (msg != null) msgs.add(msg.toString());
+        if (msg != null) msgs.add(_zhFieldError(item['loc'], msg.toString()));
       } else if (item != null) {
         msgs.add(item.toString());
       }
@@ -582,6 +582,32 @@ String? _readBackendMessage(Map<String, dynamic> body) {
   final String? error = readString(body, 'error');
   if (error != null && error.isNotEmpty) return error;
   return null;
+}
+
+/// FastAPI 422 的一条校验错误翻成中文并指明字段:
+/// loc 形如 ["body", "endpoint"], msg 是英文原文。只翻常见句式,
+/// 其余保留原文但带上字段名, 不让用户对着一句英文猜哪个字段错了。
+String _zhFieldError(dynamic loc, String msg) {
+  String? field;
+  if (loc is List && loc.isNotEmpty) {
+    final dynamic last = loc.last;
+    if (last is String && last != 'body') field = last;
+  }
+  const Map<String, String> labels = <String, String>{
+    'agent_id': 'agent_id',
+    'name': '成员名称',
+    'endpoint': '连接地址',
+    'capabilities': '能力',
+    'title': '标题',
+    'body': '内容',
+  };
+  final String label = field == null ? '' : (labels[field] ?? field);
+  final String zh = switch (msg) {
+    'String should have at least 1 character' => '不能为空',
+    'Field required' => '必填, 不能空着',
+    _ => msg,
+  };
+  return label.isEmpty ? zh : '$label: $zh';
 }
 
 /// 将任意响应体防御式解析为 Map, 不符合预期时返回空 Map。

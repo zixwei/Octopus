@@ -386,6 +386,25 @@ class _SeedPlusMemberFakeApiClient extends _SeedOnlyFakeApiClient {
 class _FakeVendorStore extends VendorStore {
   @override
   Future<String> readMainSlot() async => 'sus';
+
+  @override
+  Future<void> setVendor(String id, String vendor) async {}
+
+  @override
+  Future<void> setRole(String id, String role) async {}
+}
+
+/// 连接 agent 表单: 捕获 POST /agents 的请求体。
+class _ConnectFakeApiClient extends _SeedOnlyFakeApiClient {
+  Map<String, dynamic>? lastPostBody;
+  String? lastPostPath;
+
+  @override
+  Future<Map<String, dynamic>> post(String path, {Object? data}) async {
+    lastPostPath = path;
+    lastPostBody = (data as Map).cast<String, dynamic>();
+    return <String, dynamic>{'agent_id': lastPostBody!['agent_id']};
+  }
 }
 
 class _FakeAuthStore extends AuthStore {
@@ -439,6 +458,43 @@ void main() {
     expect(find.text('还没有连接 agent'), findsNWidgets(2));
     expect(find.text('0 运行中 · 0 空闲 · 0 等批准 · 0 离线'), findsOneWidget);
     expect(find.text('添加成员'), findsOneWidget);
+  });
+
+  testWidgets('连接 agent: 中文名自动生成 agent_id, 请求不带空 endpoint',
+      (WidgetTester tester) async {
+    final _ConnectFakeApiClient client = _ConnectFakeApiClient();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: <Override>[
+          apiClientProvider.overrideWithValue(client),
+          vendorStoreProvider.overrideWithValue(_FakeVendorStore()),
+        ],
+        child: const MaterialApp(home: Scaffold(body: AgentsPage())),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.tap(find.text('添加成员'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('连接 agent'), findsOneWidget);
+    expect(find.text('注册成员'), findsNothing);
+    // 连接表单不选角色, 只留名称与厂商。
+    expect(find.text('角色'), findsNothing);
+    expect(find.text('厂商'), findsOneWidget);
+    await tester.enterText(find.byType(TextField).last, '测试');
+    await tester.pump();
+    // 中文名预览自动生成 agent-<短码>, 不再提示需含字母数字。
+    expect(find.textContaining('agent_id: agent-'), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, '连接'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(client.lastPostPath, '/agents');
+    expect(client.lastPostBody!['name'], '测试');
+    expect(client.lastPostBody!['agent_id'], startsWith('agent-'));
+    // 回归: 此前传 endpoint: '' 被 Hub min_length=1 拦下报英文 422。
+    expect(client.lastPostBody!.containsKey('endpoint'), isFalse);
+    expect(find.textContaining('String should have'), findsNothing);
   });
 
   testWidgets('AgentsPage hides seeds when a real member exists',
