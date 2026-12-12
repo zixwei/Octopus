@@ -81,6 +81,29 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
         working-directory: flutter-app
+      - name: Inject Google OAuth config
+        # 桌面 OAuth 客户端配置不进 git (GitHub push protection 会拦),
+        # 存在仓库 Secrets 里, 打包前生成 oauth_config.json 写进安装包。
+        # Secrets 缺失时 (如 fork 的 PR) 保持仓库里的占位符, 登录按钮置灰,
+        # 本地模式照常。绝不打印这两个值。
+        shell: pwsh
+        env:
+          GOOGLE_OAUTH_CLIENT_ID: ${{ secrets.GOOGLE_OAUTH_CLIENT_ID }}
+          GOOGLE_OAUTH_CLIENT_SECRET: ${{ secrets.GOOGLE_OAUTH_CLIENT_SECRET }}
+        run: |
+          if ($env:GOOGLE_OAUTH_CLIENT_ID -and $env:GOOGLE_OAUTH_CLIENT_SECRET) {
+            $cfg = [ordered]@{
+              "_说明" = "CI 生成: Google 桌面 OAuth 客户端 (项目 octopus-517503, 测试状态)。public client, 随安装包分发。"
+              google = [ordered]@{
+                client_id     = $env:GOOGLE_OAUTH_CLIENT_ID
+                client_secret = $env:GOOGLE_OAUTH_CLIENT_SECRET
+              }
+            }
+            $cfg | ConvertTo-Json -Depth 3 | Set-Content -Encoding utf8 flutter-app/assets/oauth_config.json
+            Write-Host "oauth_config.json generated from repository secrets"
+          } else {
+            Write-Host "::warning::Google OAuth secrets not set; installer keeps placeholder config (login button disabled)"
+          }
       - name: Build Windows
         run: flutter build windows --release --dart-define=APP_VERSION=${{ steps.version.outputs.version }}
         working-directory: flutter-app
