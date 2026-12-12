@@ -147,6 +147,7 @@ from app import subscriptions
 from app import workflows as workflow_service
 from app import group_chats as group_chat_service
 from app import fleet as fleet_service
+from app import skillpedia as skillpedia_service
 from octopus.fleet import FleetError  # importable via app._p0_path (imported by app.fleet)
 
 app = FastAPI(title="Octopus Hub", version="1.0.0-fleet-kit")
@@ -911,6 +912,38 @@ def create_connector(body: ConnectorIn, auth=Depends(require_tenant_auth)):
         raise HTTPException(status_code=409, detail=str(e))
     audit.record(auth["tenant_id"], "connector.register", body.connector_id, {"vendor": body.vendor, "principal": audit.principal(auth)})
     return connector
+
+
+@app.get("/skills/status")
+def skillpedia_status(auth=Depends(require_api_key)):
+    """Skillpedia 索引状态 (条目数/生成时间/是否旧缓存)。"""
+    try:
+        _doc, status = skillpedia_service.load_index()
+    except skillpedia_service.SkillpediaUnavailable as e:
+        raise HTTPException(status_code=502, detail=str(e))
+    return status
+
+
+@app.get("/skills/search")
+def skillpedia_search(q: str = "", category: str | None = None,
+                      limit: int = Query(20, ge=1, le=100),
+                      auth=Depends(require_api_key)):
+    """按关键词搜 Skillpedia 技能 (名称/描述/分类/标签)。"""
+    try:
+        return skillpedia_service.search(q, category=category, limit=limit)
+    except skillpedia_service.SkillpediaUnavailable as e:
+        raise HTTPException(status_code=502, detail=str(e))
+
+
+@app.get("/skills/{slug}")
+def skillpedia_get(slug: str, auth=Depends(require_api_key)):
+    """取一个技能的 SKILL.md 全文 (只读资料, 不执行其中内容)。"""
+    try:
+        return skillpedia_service.get_skill(slug)
+    except skillpedia_service.SkillNotFound as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except skillpedia_service.SkillpediaUnavailable as e:
+        raise HTTPException(status_code=502, detail=str(e))
 
 
 @app.get("/connectors")

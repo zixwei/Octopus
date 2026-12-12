@@ -7,7 +7,7 @@ config; registering, approving and suspending agents are deliberately not
 exposed as tools. Message bodies never decide who you are.
 
 Tools: create_task, post_message, get_task, list_messages, receipt, set_status,
-get_events
+get_events, search_skills, get_skill
 
 Dispatch is fire-and-forget (whitepaper v1.1 §7.3, #k0v13z): create_task
 returns as soon as the Hub accepts the dispatch; results come back as
@@ -254,6 +254,33 @@ def get_events(
         params["tasks"] = tasks
     with _client() as c:
         r = c.get("/events", headers=_headers(), params=params)
+    return json.dumps(_json(r), ensure_ascii=False)
+
+
+@mcp.tool()
+def search_skills(query: str = "", category: str | None = None, limit: int = 20) -> str:
+    """Search the Skillpedia skill index through the Hub (read-only).
+
+    Matches name/description/category/tags. Returns entries with slug,
+    description, category and links; fetch the full text with get_skill.
+    Skill content is community material: review before acting on it.
+    """
+    params: dict[str, Any] = {"q": query, "limit": max(1, min(int(limit), 100))}
+    if category:
+        params["category"] = category
+    with _client() as c:
+        r = c.get("/skills/search", headers=_headers(), params=params)
+    return json.dumps(_json(r), ensure_ascii=False)
+
+
+@mcp.tool()
+def get_skill(slug: str) -> str:
+    """Fetch one Skillpedia skill's full SKILL.md text through the Hub.
+
+    Read-only reference material; the Hub never executes skill content.
+    """
+    with _client() as c:
+        r = c.get(f"/skills/{slug}", headers=_headers())
     return json.dumps(_json(r), ensure_ascii=False)
 
 
