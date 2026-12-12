@@ -9,6 +9,8 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "agent_connect.py"
 
 
@@ -501,7 +503,7 @@ def test_skills_install_dir_swapped_after_last_check_never_writes_out(
     out of the external directory (refuse or write the real dir)."""
     if not (os.open in os.supports_dir_fd
             and hasattr(os, "O_NOFOLLOW")):
-        return  # platform fallback path; nothing to pin with
+        pytest.skip("platform fallback path; nothing to pin with")
     mod = _load()
     outside = tmp_path / "outside"
     outside.mkdir()
@@ -527,6 +529,66 @@ def test_skills_install_dir_swapped_after_last_check_never_writes_out(
                         force=True))
     assert rc == 1
     assert list(outside.iterdir()) == []
+
+
+def test_skills_install_parent_swapped_never_writes_out(
+        monkeypatch, tmp_path):
+    """Parent-component TOCTOU: --dir itself is swapped for a
+    symlink to an external directory, once during the Hub fetch
+    and once after the last pre-write check. The parent fd pinned
+    before the fetch must keep slug creation/open/write out of
+    the external directory in both cases."""
+    if not (os.open in os.supports_dir_fd
+            and os.mkdir in os.supports_dir_fd
+            and hasattr(os, "O_NOFOLLOW")):
+        pytest.skip("platform fallback path; nothing to pin with")
+    mod = _load()
+
+    def swap_parent(parent, outside):
+        os.rename(parent, str(parent) + "-real")
+        os.symlink(outside, parent, target_is_directory=True)
+
+    # Swap during the fetch.
+    outside = tmp_path / "outside-fetch"
+    outside.mkdir()
+    parent = tmp_path / "skills-fetch"
+    parent.mkdir()
+
+    def swap_during_fetch(*a, **k):
+        swap_parent(parent, outside)
+        return 200, _skill_payload()
+
+    monkeypatch.setattr(mod, "request", swap_during_fetch)
+    rc = mod.cmd_skills_install(
+        SimpleNamespace(slug="demo-skill", dir=str(parent),
+                        force=True))
+    assert rc == 1
+    assert list(outside.iterdir()) == []
+
+    # Swap after the last pre-write check.
+    outside2 = tmp_path / "outside-check"
+    outside2.mkdir()
+    parent2 = tmp_path / "skills-check"
+    parent2.mkdir()
+    monkeypatch.setattr(mod, "request",
+                        lambda *a, **k: (200, _skill_payload()))
+    original = mod._install_target_problem
+    calls = {"n": 0}
+
+    def swap_after_last_check(parent_arg, target_dir, target):
+        problem = original(parent_arg, target_dir, target)
+        calls["n"] += 1
+        if calls["n"] == 3 and problem is None:
+            swap_parent(parent2, outside2)
+        return problem
+
+    monkeypatch.setattr(mod, "_install_target_problem",
+                        swap_after_last_check)
+    rc = mod.cmd_skills_install(
+        SimpleNamespace(slug="demo-skill", dir=str(parent2),
+                        force=True))
+    assert rc == 1
+    assert list(outside2.iterdir()) == []
 
 
 def test_skills_install_missing_integrity_writes_nothing(

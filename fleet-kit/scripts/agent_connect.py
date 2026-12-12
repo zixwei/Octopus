@@ -423,6 +423,37 @@ def _install_target_problem(parent: str, target_dir: str,
     return None
 
 
+def _pin_install_parent(parent: str):
+    """Pin the --dir parent directory before the Hub fetch.
+
+    Returns (fd, None) when pinned, (None, None) when the platform
+    cannot pin (no dir_fd/O_NOFOLLOW, e.g. Windows: caller falls
+    back to the checked path), or (None, message) on error. Pinning
+    only the <slug> directory still left the parent component
+    exposed: swapping --dir itself for a symlink after the last
+    check redirected a full-path open outside. With the parent fd
+    held from before the fetch, slug creation/open/write are all
+    relative to it, so a later rename/symlink swap of any path
+    component cannot redirect the write. realpath first so an
+    intentionally symlinked --dir pins its real directory.
+    """
+    if not (os.open in os.supports_dir_fd
+            and os.mkdir in os.supports_dir_fd
+            and hasattr(os, "O_NOFOLLOW")
+            and hasattr(os, "O_DIRECTORY")):
+        return None, None
+    try:
+        os.makedirs(parent, exist_ok=True)
+    except OSError as exc:
+        return None, f"cannot create {parent}: {exc}"
+    try:
+        fd = os.open(os.path.realpath(parent),
+                     os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as exc:
+        return None, f"cannot open {parent}: {exc}"
+    return fd, None
+
+
 def cmd_skills_install(args) -> int:
     if not _valid_slug(args.slug):
         print(f"agent_connect: invalid skill slug: {args.slug!r} "
@@ -443,6 +474,20 @@ def cmd_skills_install(args) -> int:
         print(f"agent_connect: {target} already exists; "
               "pass --force to overwrite", file=sys.stderr)
         return 1
+    parent_fd, pin_error = _pin_install_parent(parent)
+    if pin_error:
+        print(f"agent_connect: {pin_error}", file=sys.stderr)
+        return 1
+    try:
+        return _skills_install_fetch_and_write(
+            args, parent, target_dir, target, parent_fd)
+    finally:
+        if parent_fd is not None:
+            os.close(parent_fd)
+
+
+def _skills_install_fetch_and_write(args, parent, target_dir, target,
+                                    parent_fd) -> int:
     status, data = _fetch_skill(args.slug)
     if status != 200:
         return emit(status, data)
@@ -471,7 +516,16 @@ def cmd_skills_install(args) -> int:
         print(f"agent_connect: {problem}", file=sys.stderr)
         return 1
     try:
-        os.makedirs(target_dir, exist_ok=True)
+        if parent_fd is not None:
+            # Create <slug> relative to the pinned parent, never by
+            # full path: the path may have been swapped for a
+            # symlink during the fetch.
+            try:
+                os.mkdir(args.slug, 0o755, dir_fd=parent_fd)
+            except FileExistsError:
+                pass
+        else:
+            os.makedirs(target_dir, exist_ok=True)
     except OSError as exc:
         print(f"agent_connect: cannot create {target_dir}: {exc}",
               file=sys.stderr)
@@ -485,24 +539,25 @@ def cmd_skills_install(args) -> int:
     # the file fail instead of writing through it. O_NOFOLLOW only
     # covers the last path component, though: swapping the <slug>
     # directory itself for a symlink between the check above and
-    # the open would still write outside. So where the platform
-    # supports it, pin the real directory with a dir_fd opened
-    # O_NOFOLLOW and create SKILL.md relative to that fd; the fd
-    # holds the directory inode, so a later rename/symlink swap of
-    # the path cannot redirect the write. Platforms without
+    # the open would still write outside, and pinning <slug> by
+    # full path still left the parent component exposed. So the
+    # parent was pinned before the fetch (parent_fd) and <slug>
+    # is opened relative to it, O_NOFOLLOW; SKILL.md is created
+    # relative to that slug fd. The fds hold the directory
+    # inodes, so a later rename/symlink swap of any path
+    # component cannot redirect the write. Platforms without
     # dir_fd/O_NOFOLLOW (Windows) fall back to the checked path.
     # The file is plain text and is never executed by this script.
     flags = os.O_WRONLY | os.O_CREAT | (
         os.O_TRUNC if args.force else os.O_EXCL)
     flags |= getattr(os, "O_NOFOLLOW", 0)
     dir_fd = None
-    if (os.open in os.supports_dir_fd
-            and hasattr(os, "O_NOFOLLOW")
-            and hasattr(os, "O_DIRECTORY")):
+    if parent_fd is not None:
         try:
             dir_fd = os.open(
-                target_dir,
-                os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                args.slug,
+                os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                dir_fd=parent_fd)
             pinned = os.fstat(dir_fd)
             current = os.stat(target_dir)
         except OSError as exc:
@@ -540,14 +595,20 @@ def cmd_skills_install(args) -> int:
                   file=sys.stderr)
             return 1
         if dir_fd is not None:
-            # The write went to the pinned directory; if the path
-            # was swapped mid-write it no longer names that
-            # directory, so do not claim an install at target.
+            # The write went to the pinned directories; if either
+            # path component was swapped mid-write it no longer
+            # names the pinned inode, so do not claim an install
+            # at target. Both inodes are re-checked: parent and
+            # <slug>.
             try:
+                pinned_parent = os.fstat(parent_fd)
+                current_parent = os.stat(parent)
                 pinned = os.fstat(dir_fd)
                 current = os.stat(target_dir)
                 unchanged = (
                     not os.path.islink(target_dir)
+                    and (pinned_parent.st_dev, pinned_parent.st_ino)
+                    == (current_parent.st_dev, current_parent.st_ino)
                     and (pinned.st_dev, pinned.st_ino)
                     == (current.st_dev, current.st_ino))
             except OSError:
