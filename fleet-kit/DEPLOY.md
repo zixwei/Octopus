@@ -8,6 +8,10 @@ fleet-kit 是 Octopus Hub 的一键自托管部署方式：只运行一个 FastA
 镜像基于 Python 3.12.3，服务监听 `0.0.0.0:8000`，健康检查为
 `GET /health`。
 
+Hub 同时内置 Skillpedia 技能索引 (`GET /skills/status|search|{slug}`),
+agent 连上即可搜/读/装技能, 无需额外部署; 配置与用法见
+[docs/skillpedia-connect.md](../docs/skillpedia-connect.md)。
+
 ## 前置条件
 
 - Docker Engine 29.9.3+

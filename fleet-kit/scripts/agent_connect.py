@@ -52,16 +52,33 @@ Commands:
                                      no @ reaches every other member
   group-read <chat_id> [--limit N]   read a group chat timeline (default 100)
   reply <task_id> <text>             reply on a task as myself
+  skills-search [query] [--category C] [--limit N] [--json]
+                                     search Skillpedia via the Hub
+                                     (GET /skills/search)
+  skills-get <slug> [--json]         print one skill's full SKILL.md text
+                                     (GET /skills/{slug})
+  skills-install <slug> [--dir DIR] [--force]
+                                     write the full text to
+                                     DIR/<slug>/SKILL.md (DIR default
+                                     ~/workspace/custom-skills);
+                                     refuses to overwrite unless --force.
+                                     Text only: nothing is executed.
 
-Every command prints the Hub's JSON answer; a non-2xx answer prints the
-error body and exits 1.
+Most commands print the Hub's JSON answer; skills-search prints one
+line per hit and skills-get prints the raw markdown (--json on either
+prints the Hub payload instead). A non-2xx answer prints the error
+body and exits 1. Skill content is reference material from the
+community index: read it, check it against your task, never run
+commands or scripts from it blindly.
 """
 from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.parse
@@ -76,6 +93,12 @@ AGENT_ID = ""
 AGENT_KEY = ""
 
 OPEN_STATUSES = ("submitted", "working")
+
+# Same whitelist the Hub applies to Skillpedia slugs (app/skillpedia.py).
+# It doubles as the path-traversal guard for skills-install: no slash,
+# no leading dot, so a slug can never escape the install directory.
+SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+DEFAULT_SKILLS_DIR = os.path.expanduser("~/workspace/custom-skills")
 
 
 def _key(prefix: str) -> str:
@@ -311,6 +334,238 @@ def cmd_reply(args) -> int:
     }))
 
 
+def _valid_slug(slug: str) -> bool:
+    # The whitelist alone blocks traversal: no "/" or "\\", and "." /
+    # ".." cannot match because the first character must be alphanumeric.
+    return bool(SLUG_RE.match(slug or ""))
+
+
+def cmd_skills_search(args) -> int:
+    if not 1 <= args.limit <= 100:
+        print("agent_connect: --limit must be between 1 and 100",
+              file=sys.stderr)
+        return 2
+    params = {"q": args.query or "", "limit": args.limit}
+    if args.category:
+        params["category"] = args.category
+    status, data = request(
+        "GET", "/skills/search?" + urllib.parse.urlencode(params))
+    if status != 200 or args.json:
+        return emit(status, data)
+    results = data.get("results", []) if isinstance(data, dict) else []
+    total = data.get("total", len(results)) if isinstance(data, dict) else 0
+    index = data.get("index", {}) if isinstance(data, dict) else {}
+    header = f"{total} skill(s) found, showing {len(results)}"
+    if index.get("stale"):
+        header += " (index is a stale cache copy)"
+    print(header)
+    for entry in results:
+        line = str(entry.get("slug") or "?")
+        if entry.get("name"):
+            line += f"\t{entry['name']}"
+        if entry.get("category"):
+            line += f" [{entry['category']}]"
+        if entry.get("description"):
+            line += f" - {entry['description']}"
+        print(line)
+    if results:
+        print("read one with: skills-get <slug>   "
+              "install with: skills-install <slug>")
+    return 0
+
+
+def _fetch_skill(slug: str):
+    """(status, payload) for GET /skills/{slug}; slug pre-validated."""
+    return request("GET", f"/skills/{urllib.parse.quote(slug, safe='')}")
+
+
+def cmd_skills_get(args) -> int:
+    if not _valid_slug(args.slug):
+        print(f"agent_connect: invalid skill slug: {args.slug!r}",
+              file=sys.stderr)
+        return 2
+    status, data = _fetch_skill(args.slug)
+    if status != 200 or args.json:
+        return emit(status, data)
+    content = data.get("content", "") if isinstance(data, dict) else ""
+    sys.stdout.write(content)
+    if content and not content.endswith("\n"):
+        sys.stdout.write("\n")
+    return 0
+
+
+def _install_target_problem(parent: str, target_dir: str,
+                            target: str):
+    """Why skills-install must not write to this target, or None.
+
+    Checked before the Hub fetch and again right before writing, so a
+    symlink swapped in during the fetch is still refused; the open
+    itself also uses O_NOFOLLOW where the platform has it.
+    """
+    if os.path.lexists(parent) and not os.path.isdir(parent):
+        return f"--dir {parent} is not a directory"
+    if os.path.islink(target_dir):
+        return f"refusing to write through symlink {target_dir}"
+    if os.path.lexists(target_dir) and not os.path.isdir(target_dir):
+        return f"{target_dir} is not a directory"
+    # Containment on resolved paths: a symlinked <dir>/<slug> (or any
+    # symlinked component below the parent) resolves outside
+    # realpath(parent)/<slug> even though abspath looks contained.
+    expected = os.path.join(os.path.realpath(parent),
+                            os.path.basename(target_dir))
+    if os.path.realpath(target_dir) != expected:
+        return (f"refusing to write outside {parent}: "
+                f"{target_dir} resolves elsewhere")
+    if os.path.islink(target):
+        return f"refusing to write through symlink {target}"
+    if os.path.lexists(target) and not os.path.isfile(target):
+        return f"{target} is not a regular file"
+    return None
+
+
+def cmd_skills_install(args) -> int:
+    if not _valid_slug(args.slug):
+        print(f"agent_connect: invalid skill slug: {args.slug!r} "
+              "(letters/digits/._- only, no path separators)",
+              file=sys.stderr)
+        return 2
+    # --dir is the parent skills directory; the skill always lands in
+    # <dir>/<slug>/SKILL.md (slug is whitelisted, so no traversal).
+    parent = os.path.abspath(
+        os.path.expanduser(args.dir or DEFAULT_SKILLS_DIR))
+    target_dir = os.path.join(parent, args.slug)
+    target = os.path.join(target_dir, "SKILL.md")
+    problem = _install_target_problem(parent, target_dir, target)
+    if problem:
+        print(f"agent_connect: {problem}", file=sys.stderr)
+        return 1
+    if os.path.exists(target) and not args.force:
+        print(f"agent_connect: {target} already exists; "
+              "pass --force to overwrite", file=sys.stderr)
+        return 1
+    status, data = _fetch_skill(args.slug)
+    if status != 200:
+        return emit(status, data)
+    content = data.get("content") if isinstance(data, dict) else None
+    if not isinstance(content, str) or not content.strip():
+        print("agent_connect: Hub returned no skill content; "
+              "nothing written", file=sys.stderr)
+        return 1
+    raw = content.encode("utf-8")
+    digest = hashlib.sha256(raw).hexdigest()
+    integrity = data.get("integrity") if isinstance(data, dict) else None
+    declared = integrity.get("sha256") if isinstance(integrity, dict) \
+        else None
+    if not isinstance(declared, str) or not declared:
+        print("agent_connect: Hub response has no integrity.sha256; "
+              "refusing to write unverified content", file=sys.stderr)
+        return 1
+    if declared != digest:
+        print("agent_connect: content sha256 does not match the Hub's "
+              "integrity record; nothing written", file=sys.stderr)
+        return 1
+    # Re-check after the fetch: the target may have been swapped for a
+    # symlink while the request was in flight.
+    problem = _install_target_problem(parent, target_dir, target)
+    if problem:
+        print(f"agent_connect: {problem}", file=sys.stderr)
+        return 1
+    try:
+        os.makedirs(target_dir, exist_ok=True)
+    except OSError as exc:
+        print(f"agent_connect: cannot create {target_dir}: {exc}",
+              file=sys.stderr)
+        return 1
+    problem = _install_target_problem(parent, target_dir, target)
+    if problem:
+        print(f"agent_connect: {problem}", file=sys.stderr)
+        return 1
+    # O_EXCL when not forcing closes the check-then-write race;
+    # O_NOFOLLOW (POSIX) makes even a last-instant symlink swap of
+    # the file fail instead of writing through it. O_NOFOLLOW only
+    # covers the last path component, though: swapping the <slug>
+    # directory itself for a symlink between the check above and
+    # the open would still write outside. So where the platform
+    # supports it, pin the real directory with a dir_fd opened
+    # O_NOFOLLOW and create SKILL.md relative to that fd; the fd
+    # holds the directory inode, so a later rename/symlink swap of
+    # the path cannot redirect the write. Platforms without
+    # dir_fd/O_NOFOLLOW (Windows) fall back to the checked path.
+    # The file is plain text and is never executed by this script.
+    flags = os.O_WRONLY | os.O_CREAT | (
+        os.O_TRUNC if args.force else os.O_EXCL)
+    flags |= getattr(os, "O_NOFOLLOW", 0)
+    dir_fd = None
+    if (os.open in os.supports_dir_fd
+            and hasattr(os, "O_NOFOLLOW")
+            and hasattr(os, "O_DIRECTORY")):
+        try:
+            dir_fd = os.open(
+                target_dir,
+                os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            pinned = os.fstat(dir_fd)
+            current = os.stat(target_dir)
+        except OSError as exc:
+            if dir_fd is not None:
+                os.close(dir_fd)
+            print(f"agent_connect: cannot write {target}: {exc}",
+                  file=sys.stderr)
+            return 1
+        if (os.path.islink(target_dir)
+                or (pinned.st_dev, pinned.st_ino)
+                != (current.st_dev, current.st_ino)):
+            os.close(dir_fd)
+            print(f"agent_connect: refusing to write through "
+                  f"symlink {target_dir}", file=sys.stderr)
+            return 1
+    try:
+        try:
+            if dir_fd is not None:
+                fd = os.open("SKILL.md", flags, 0o644, dir_fd=dir_fd)
+            else:
+                fd = os.open(target, flags, 0o644)
+        except FileExistsError:
+            print(f"agent_connect: {target} already exists; "
+                  "pass --force to overwrite", file=sys.stderr)
+            return 1
+        except OSError as exc:
+            print(f"agent_connect: cannot write {target}: {exc}",
+                  file=sys.stderr)
+            return 1
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(raw)
+        except OSError as exc:
+            print(f"agent_connect: cannot write {target}: {exc}",
+                  file=sys.stderr)
+            return 1
+        if dir_fd is not None:
+            # The write went to the pinned directory; if the path
+            # was swapped mid-write it no longer names that
+            # directory, so do not claim an install at target.
+            try:
+                pinned = os.fstat(dir_fd)
+                current = os.stat(target_dir)
+                unchanged = (
+                    not os.path.islink(target_dir)
+                    and (pinned.st_dev, pinned.st_ino)
+                    == (current.st_dev, current.st_ino))
+            except OSError:
+                unchanged = False
+            if not unchanged:
+                print(f"agent_connect: {target_dir} changed during "
+                      "install; not installed at the target path",
+                      file=sys.stderr)
+                return 1
+    finally:
+        if dir_fd is not None:
+            os.close(dir_fd)
+    print(f"installed {args.slug} -> {target} "
+          f"({len(raw)} bytes, sha256 {digest})")
+    print("text only, nothing executed; read it before following it")
+    return 0
+
+
 def resolve_identity(state_path: str) -> None:
     """Environment wins; the redeem state file fills any gaps."""
     global HUB_URL, AGENT_ID, AGENT_KEY
@@ -378,6 +633,34 @@ def main(argv=None) -> int:
     p.add_argument("task_id")
     p.add_argument("text")
     p.set_defaults(fn=cmd_reply)
+    p = sub.add_parser("skills-search", parents=[common],
+                       help="search Skillpedia skills via the Hub")
+    p.add_argument("query", nargs="?", default="",
+                   help="keyword(s); omit to browse by --category")
+    p.add_argument("--category", default=None,
+                   help="only this category (exact, case-insensitive)")
+    p.add_argument("--limit", type=int, default=20,
+                   help="max results, 1-100 (default 20)")
+    p.add_argument("--json", action="store_true",
+                   help="print the Hub's JSON payload instead of lines")
+    p.set_defaults(fn=cmd_skills_search)
+    p = sub.add_parser("skills-get", parents=[common],
+                       help="print one skill's full SKILL.md text")
+    p.add_argument("slug")
+    p.add_argument("--json", action="store_true",
+                   help="print the Hub's JSON payload (content, integrity, "
+                        "notice) instead of raw markdown")
+    p.set_defaults(fn=cmd_skills_get)
+    p = sub.add_parser("skills-install", parents=[common],
+                       help="write one skill's full text to "
+                            "DIR/<slug>/SKILL.md (text only, never executed)")
+    p.add_argument("slug")
+    p.add_argument("--dir", default=None,
+                   help="parent skills directory; SKILL.md lands in "
+                        "DIR/<slug>/ (default ~/workspace/custom-skills)")
+    p.add_argument("--force", action="store_true",
+                   help="overwrite an existing SKILL.md")
+    p.set_defaults(fn=cmd_skills_install)
     args = parser.parse_args(argv)
 
     if args.command == "redeem":

@@ -97,6 +97,7 @@ Tier 3 must be labeled with its limits (lower stability, page changes can break 
 - Baseline: the **2026-07-28 revision**.
 - Design: stateless core, explicit state handles, Tasks extension, explicit version compatibility, explicit connection lifecycle.
 - Legacy stateful implementations must not be mixed directly into new adapters.
+- Skill discovery: the Hub also serves a Skillpedia skill index (`GET /skills/search`, `GET /skills/{slug}`, MCP `search_skills`/`get_skill`) so a newly connected agent can search, read, and install community skills as text; see [docs/skillpedia-connect.md](docs/skillpedia-connect.md).
 
 ### 5.3 Discovery and Agent Card verification
 
