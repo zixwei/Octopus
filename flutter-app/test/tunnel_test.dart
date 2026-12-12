@@ -244,7 +244,7 @@ void main() {
         isFalse);
     // 固定条目格式: pinggy 1 条 RSA, serveo ED25519 + RSA。
     expect(pinnedHostKeys[TunnelProvider.pinggy], hasLength(1));
-    expect(pinnedHostKeys[TunnelProvider.serveo], hasLength(2));
+    expect(pinnedHostKeys[TunnelProvider.serveo], hasLength(1));
     for (final String line
         in pinnedHostKeys.values.expand((List<String> l) => l)) {
       expect(line.split(' '), hasLength(3), reason: line);
@@ -298,11 +298,18 @@ void main() {
           TunnelProvider.pinggy),
       'https://xuatq-1-2-3-4.free.pinggy.net',
     );
-    // 两个都打时先认 run.pinggy-free.link, 不管出现顺序。
+    // 两域名都认, 先到先用 (实测 free 先到): 谁先出现用谁。
     expect(
       parseTunnelUrl(
           'https://b-1-2-3-4.free.pinggy.net\n'
           'https://a-1-2-3-4.run.pinggy-free.link',
+          TunnelProvider.pinggy),
+      'https://b-1-2-3-4.free.pinggy.net',
+    );
+    expect(
+      parseTunnelUrl(
+          'https://a-1-2-3-4.run.pinggy-free.link '
+          'https://b-1-2-3-4.free.pinggy.net',
           TunnelProvider.pinggy),
       'https://a-1-2-3-4.run.pinggy-free.link',
     );
@@ -353,7 +360,10 @@ void main() {
         contains('PreferredAuthentications=keyboard-interactive'));
     final String pinned = await File(knownHosts).readAsString();
     expect(pinned, contains('[serveo.net]:443 ssh-ed25519 '));
-    expect(pinned, contains('[serveo.net]:443 ssh-rsa '));
+    // Serveo 只固定 ED25519, RSA 条目已删 (wuse 清单 R1)。
+    expect(pinned, isNot(contains('[serveo.net]:443 ssh-rsa')));
+    expect(joined, contains('HostKeyAlgorithms=ssh-ed25519'));
+    expect(joined, isNot(contains('rsa-sha2')));
     proc.out.add(utf8.encode(
         'Forwarding HTTP traffic from '
         'https://deadbeef-1-2-3-4.serveousercontent.com\n'));
@@ -413,4 +423,73 @@ void main() {
   }, skip: Platform.isWindows
       ? 'Windows 上 System32 ssh 存在时会真启动, 只在非 Windows 验 fail-closed'
       : false);
+  test('完整链路: Cloudflare 被拒 -> Pinggy 失败 -> Serveo 443 连通',
+      () async {
+    final List<_FakeProcess> procs = <_FakeProcess>[];
+    final List<List<String>> calls = <List<String>>[];
+    final Directory tmp =
+        await Directory.systemTemp.createTemp('octopus-tunnel-test');
+    addTearDown(() => tmp.delete(recursive: true));
+    final TunnelController c = TunnelController(
+      starter: (String exe, List<String> args) async {
+        calls.add(<String>[exe, ...args]);
+        final _FakeProcess p = _FakeProcess();
+        procs.add(p);
+        return p;
+      },
+      resolveExe: () => 'cloudflared.exe',
+      resolveSshExe: () => 'ssh.exe',
+      resolvePort: () => 8000,
+      resolveKnownHostsPath: () => '${tmp.path}/tunnel_known_hosts',
+    );
+    await c.start();
+    procs[0].err.add(utf8.encode(
+        'ERR failed to request quick Tunnel: provisioning failed\n'));
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(procs.length, 2);
+    expect(c.provider, TunnelProvider.pinggy);
+    procs[1].err.add(utf8.encode('Connection refused\n'));
+    procs[1].kill();
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(procs.length, 3);
+    expect(c.provider, TunnelProvider.serveo);
+    expect(calls[2].join(' '), contains('-p 443'));
+    expect(calls[2], contains('octopus@serveo.net'));
+    procs[2].out.add(utf8.encode(
+        'Forwarding HTTP traffic from '
+        'https://ee3c4437-1-2-3-4.serveousercontent.com\n'));
+    await Future<void>.delayed(Duration.zero);
+    expect(c.phase, TunnelPhase.connected);
+    expect(c.url, 'https://ee3c4437-1-2-3-4.serveousercontent.com');
+    await c.stop();
+  });
+
+  test('完整链路: Cloudflare 被拒 -> Pinggy free 域名先到先连通', () async {
+    final List<_FakeProcess> procs = <_FakeProcess>[];
+    final Directory tmp =
+        await Directory.systemTemp.createTemp('octopus-tunnel-test');
+    addTearDown(() => tmp.delete(recursive: true));
+    final TunnelController c = TunnelController(
+      starter: (String exe, List<String> args) async {
+        final _FakeProcess p = _FakeProcess();
+        procs.add(p);
+        return p;
+      },
+      resolveExe: () => 'cloudflared.exe',
+      resolveSshExe: () => 'ssh.exe',
+      resolvePort: () => 8000,
+      resolveKnownHostsPath: () => '${tmp.path}/tunnel_known_hosts',
+    );
+    await c.start();
+    procs[0].err.add(utf8.encode(
+        'ERR failed to request quick Tunnel: provisioning failed\n'));
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(c.provider, TunnelProvider.pinggy);
+    procs[1].out.add(
+        utf8.encode('https://bzstn-1-2-3-4.free.pinggy.net\n'));
+    await Future<void>.delayed(Duration.zero);
+    expect(c.phase, TunnelPhase.connected);
+    expect(c.url, 'https://bzstn-1-2-3-4.free.pinggy.net');
+    await c.stop();
+  });
 }

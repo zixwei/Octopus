@@ -39,10 +39,10 @@ String tunnelProviderLabel(TunnelProvider provider) => switch (provider) {
 /// 下列公钥 2026-12-12 实测取得 (ssh 协商各 HostKeyAlgorithms 后记录):
 /// - pinggy a.pinggy.io:443 只提供 RSA, 指纹
 ///   SHA256:nFd5rfJMGuZXvfeRzJ/BtT3TfksAxTWMajcrHRcI7AM
-/// - serveo serveo.net:443 提供 ED25519 与 RSA (与 22 端口同一把
-///   主机钥匙, 2026-12-12 以固定条目实连 443 校验通过), 指纹
+/// - serveo serveo.net:443 只固定 ED25519 (与 22 端口同一把主机钥匙,
+///   2026-12-12 以固定条目实连 443 校验通过), 指纹
 ///   SHA256:GnmVK+70U6GqbupoV+gg7LnHHUsW1IjrK0cLqvDJxIk (与 serveo.net/docs
-///   官方公布一致) 与 SHA256:07jcXlJ4SkBnyTmaVnmTpXuBiRx2+Q2adxbttO9gt0M
+///   官方公布一致); RSA 条目已删 (wuse 清单 R1), 不给第二把钥匙留口子
 /// 连接时把固定条目写入 Octopus 自己的 known_hosts 并开
 /// StrictHostKeyChecking=yes: 对方钥匙与固定指纹不符 (含中间人换钥匙)
 /// ssh 直接拒绝连接。对方正常轮换钥匙时需更新这里的固定条目发新版,
@@ -54,7 +54,6 @@ const Map<TunnelProvider, List<String>> pinnedHostKeys =
   ],
   TunnelProvider.serveo: <String>[
     '[serveo.net]:443 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGX8CMtRKSA58fmA3I6oat6+7Z6VUwGbzYUE5FVrA3g1',
-    '[serveo.net]:443 ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQDxYGqSKVwJpQD1F0YIhz+bd5lpl7YesKjtrn1QD1RjQcSj724lJdCwlv4J8PcLuFFtlAA8AbGQju7qWdMN9ihdHvRcWf0tSjZ+bzwYkxaCydq4JnCrbvLJPwLFaqV1NdcOzY2NVLuX5CfY8VTHrps49LnO0QpGaavqrbk+wTWDD9MHklNfJ1zSFpQAkSQnSNSYi/M2J3hX7P0G2R7dsUvNov+UgNKpc4n9+Lq5Vmcqjqo2KhFyHP0NseDLpgjaqGJq2Kvit3QowhqZkK4K77AA65CxZjdDfpjwZSuX075F9vNi0IFpFkGJW9KlrXzI4lIzSAjPZBURhUb8nZSiPuzj',
   ],
 };
 
@@ -62,7 +61,7 @@ const Map<TunnelProvider, List<String>> pinnedHostKeys =
 const Map<TunnelProvider, String> _pinnedHostKeyAlgorithms =
     <TunnelProvider, String>{
   TunnelProvider.pinggy: 'rsa-sha2-512,rsa-sha2-256',
-  TunnelProvider.serveo: 'ssh-ed25519,rsa-sha2-512,rsa-sha2-256',
+  TunnelProvider.serveo: 'ssh-ed25519',
 };
 
 /// 写入 known_hosts 文件的固定条目全文 (每行一条)。
@@ -92,37 +91,41 @@ String? hostKeyFailureReason(String line) {
   return null;
 }
 
-final Map<TunnelProvider, RegExp> _urlPatterns = <TunnelProvider, RegExp>{
-  TunnelProvider.cloudflare:
-      RegExp(r'https://[a-z0-9-]+\.trycloudflare\.com'),
-  // pinggy 同时打两个地址, 优先 run.pinggy-free.link。
-  TunnelProvider.pinggy:
-      RegExp(r'https://[a-z0-9-]+\.run\.pinggy-free\.link'),
-  TunnelProvider.serveo:
-      RegExp(r'https://[a-z0-9-]+\.serveousercontent\.com'),
+final Map<TunnelProvider, List<RegExp>> _urlPatterns =
+    <TunnelProvider, List<RegExp>>{
+  TunnelProvider.cloudflare: <RegExp>[
+    RegExp(r'https://[a-z0-9-]+\.trycloudflare\.com'),
+  ],
+  // pinggy 同时打两个地址 (实测 free.pinggy.net 先到, run.pinggy-free.link
+  // 后到): 两域名都认, 先到先用, 只打一个也能连上 (wuse 清单 R3)。
+  TunnelProvider.pinggy: <RegExp>[
+    RegExp(r'https://[a-z0-9-]+\.run\.pinggy-free\.link'),
+    RegExp(r'https://[a-z0-9-]+\.free\.pinggy\.net'),
+  ],
+  TunnelProvider.serveo: <RegExp>[
+    RegExp(r'https://[a-z0-9-]+\.serveousercontent\.com'),
+  ],
 };
 
-final RegExp _pinggyFallbackPattern =
-    RegExp(r'https://[a-z0-9-]+\.free\.pinggy\.net');
-
 /// 从隧道进程输出里解析公网地址 (各家打在 stdout/stderr 横幅里)。
-/// pinggy 同时打两个地址, 先认 run.pinggy-free.link, 只打备用域名
-/// free.pinggy.net 时也要认 (生产调用带 provider, 不能只在无
-/// provider 时回退)。
+/// 同一段文本出现多个候选地址时取位置最靠前的 (先到先用);
+/// 生产调用带 provider, pinggy 备用域名 free.pinggy.net 同样要认。
 String? parseTunnelUrl(String text, [TunnelProvider? provider]) {
-  if (provider != null) {
-    final String? url = _urlPatterns[provider]!.firstMatch(text)?.group(0);
-    if (url != null) return url;
-    if (provider == TunnelProvider.pinggy) {
-      return _pinggyFallbackPattern.firstMatch(text)?.group(0);
+  final Iterable<List<RegExp>> groups = provider != null
+      ? <List<RegExp>>[_urlPatterns[provider]!]
+      : _urlPatterns.values;
+  String? best;
+  int bestStart = -1;
+  for (final List<RegExp> patterns in groups) {
+    for (final RegExp pattern in patterns) {
+      final RegExpMatch? match = pattern.firstMatch(text);
+      if (match != null && (bestStart < 0 || match.start < bestStart)) {
+        best = match.group(0);
+        bestStart = match.start;
+      }
     }
-    return null;
   }
-  for (final RegExp pattern in _urlPatterns.values) {
-    final String? url = pattern.firstMatch(text)?.group(0);
-    if (url != null) return url;
-  }
-  return _pinggyFallbackPattern.firstMatch(text)?.group(0);
+  return best;
 }
 
 /// 一键连接串: agent 凭它向 Hub 领自己的钥匙 (fleet-kit/scripts/

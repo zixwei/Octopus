@@ -84,10 +84,10 @@ localhost.run 实测 35 秒未给地址 (疑似需钥匙), 不进链。单条 25
 拿不到地址或开通被拒即切下一条; 已连上掉线先重连同一条 (最多
 5 次)。SSH 主机钥匙写死固定 (pinning, 不 accept-new 盲信): pinggy
 a.pinggy.io:443 RSA 指纹 SHA256:nFd5rfJMGuZXvfeRzJ/BtT3TfksAxTWMajcrHRcI7AM,
-serveo serveo.net:443 ED25519 指纹
+serveo serveo.net:443 只固定 ED25519 指纹
 SHA256:GnmVK+70U6GqbupoV+gg7LnHHUsW1IjrK0cLqvDJxIk (与 serveo 官方文档
-公布一致, 443 与 22 端口同一把主机钥匙, 固定条目写 [serveo.net]:443)
-及 RSA 指纹 SHA256:07jcXlJ4SkBnyTmaVnmTpXuBiRx2+Q2adxbttO9gt0M,
+公布一致, 443 与 22 端口同一把主机钥匙, 固定条目写 [serveo.net]:443),
+RSA 条目已删不留第二把钥匙 (wuse 清单 R1),
 均为 2026-12-12 实测。每次连接把固定条目覆写到 %APPDATA%\Octopus\
 tunnel_known_hosts 并开 StrictHostKeyChecking=yes, 指纹不符直接拒绝
 连接并报错; 只转发 Hub 本机端口。ssh 参数硬化: -F none 不读用户
