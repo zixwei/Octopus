@@ -33,7 +33,9 @@ Two ways to get an identity:
 Commands:
   redeem <connect-string> [--hub URL]  one-time code -> agent key state file
   heartbeat                          POST /agents/{id}/heartbeat
-  inbox                              open tasks assigned to me + my group chats
+  inbox                              open tasks assigned to me (with their
+                                     messages, so DM text is readable)
+                                     + my group chats
   dm <agent> <text>                  create a task for another agent (body = text)
   group-send <chat_id> <text> [--mention a,b]
                                      post to a group chat I belong to;
@@ -156,6 +158,19 @@ def cmd_heartbeat(_args) -> int:
     return emit(*request("POST", f"/agents/{agent}/heartbeat"))
 
 
+def _message_text(payload):
+    """Task message payloads arrive as dicts or JSON strings; surface the
+    human text either way (the #91 script printed payload text)."""
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except ValueError:
+            return payload
+    if isinstance(payload, dict):
+        return payload.get("text", payload)
+    return payload
+
+
 def cmd_inbox(_args) -> int:
     status, tasks = request("GET", "/tasks")
     if status != 200:
@@ -163,10 +178,25 @@ def cmd_inbox(_args) -> int:
     status, chats = request("GET", "/group-chats")
     if status != 200:
         return emit(status, chats)
-    mine = [
-        t for t in tasks
-        if t.get("agent_id") == AGENT_ID and t.get("status") in OPEN_STATUSES
-    ]
+    mine = []
+    for t in tasks:
+        if t.get("agent_id") != AGENT_ID or t.get("status") not in OPEN_STATUSES:
+            continue
+        # Read the task's messages too: a DM's text lives in the task.body
+        # message, so listing tasks alone cannot show what was said.
+        task = urllib.parse.quote(str(t.get("task_id", "")), safe="")
+        m_status, msgs = request("GET", f"/tasks/{task}/messages")
+        if m_status != 200:
+            return emit(m_status, msgs)
+        mine.append({**t, "messages": [
+            {
+                "sender_agent_id": m.get("sender_agent_id"),
+                "recipient_agent_id": m.get("recipient_agent_id"),
+                "event_type": m.get("event_type"),
+                "text": _message_text(m.get("payload")),
+            }
+            for m in msgs if isinstance(msgs, list)
+        ]})
     return emit(200, {
         "agent_id": AGENT_ID,
         "open_tasks": mine,
@@ -252,7 +282,7 @@ def main(argv=None) -> int:
     sub.add_parser("heartbeat", parents=[common],
                    help="heartbeat as myself").set_defaults(fn=cmd_heartbeat)
     sub.add_parser("inbox", parents=[common],
-                   help="my open tasks + my group chats").set_defaults(fn=cmd_inbox)
+                   help="my open tasks with messages + my group chats").set_defaults(fn=cmd_inbox)
     p = sub.add_parser("dm", parents=[common],
                        help="create a task for another agent")
     p.add_argument("agent")
