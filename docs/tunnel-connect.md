@@ -68,3 +68,52 @@ agent 在群任务里回复。agent 也可自行建群/群发/读群记录
   (本 VM 出口实测 403; 主人家宽未验证, UNKNOWN)。
 - cloudflared.exe 约 55 MB, 安装器体积明显增大 (CI 报告为准)。
 - 隧道掉线 App 自动重连 (最多 5 次), 新地址显示在设置里。
+
+## 备选链 (2026-12-12 主人真机 Cloudflare 被拒后)
+
+主人 0.1.7 真机: Cloudflare Quick Tunnel 开通被拒绝 (provisioning
+failed)。改备选链自动切换, 状态文案写清当前隧道与失败真实原因:
+
+| 顺序 | 隧道 | 方式 | 限制 | 实测 |
+|---|---|---|---|---|
+| 1 | Cloudflare Quick | cloudflared 打包 | 中国大陆网络开通可能被拒/不稳 | 主人真机被拒; VM 出口 403 |
+| 2 | Pinggy | Windows 自带 ssh -p 443 -R0:127.0.0.1:<port> free@a.pinggy.io | 免费 60 分钟到期, 到期自动重连, 地址变化提示重新生成连接码 | VM 实测开通 (free@ + 硬化参数) + 外网 GET 200 |
+| 3 | Serveo | ssh -p 443 -R 80:127.0.0.1:<port> octopus@serveo.net | 匿名隧道官方口径 10 分钟到期 (serveo.net/docs), 公共服务无保证 | VM 实测 443 开通 + agent 经 Serveo 地址 redeem + heartbeat 端到端通过 |
+
+localhost.run 实测 35 秒未给地址 (疑似需钥匙), 不进链。单条 25 秒
+拿不到地址或开通被拒即切下一条; 已连上掉线先重连同一条 (最多
+5 次)。SSH 主机钥匙写死固定 (pinning, 不 accept-new 盲信): pinggy
+a.pinggy.io:443 RSA 指纹 SHA256:nFd5rfJMGuZXvfeRzJ/BtT3TfksAxTWMajcrHRcI7AM,
+serveo serveo.net:443 只固定 ED25519 指纹
+SHA256:GnmVK+70U6GqbupoV+gg7LnHHUsW1IjrK0cLqvDJxIk (与 serveo 官方文档
+公布一致, 443 与 22 端口同一把主机钥匙, 固定条目写 [serveo.net]:443),
+RSA 条目已删不留第二把钥匙 (wuse 清单 R1),
+均为 2026-12-12 实测。每次连接把固定条目覆写到 %APPDATA%\Octopus\
+tunnel_known_hosts 并开 StrictHostKeyChecking=yes, 指纹不符直接拒绝
+连接并报错; 只转发 Hub 本机端口。ssh 参数硬化: -F none 不读用户
+~/.ssh/config, IdentitiesOnly=yes + PubkeyAuthentication=no 不向
+第三方提供用户默认公钥, ForwardAgent=no / ForwardX11=no, 目标显式
+free@ / octopus@ 用户不发 Windows 用户名; 找不到 System32 自带
+ssh.exe 时 fail-closed 报错, 不回退 PATH 里的裸 ssh。pinggy 加
+BatchMode=yes; serveo 匿名认证走 keyboard-interactive,
+BatchMode=yes 实测被拒 (Permission denied), 故 serveo 用
+BatchMode=no + PreferredAuthentications=keyboard-interactive +
+PasswordAuthentication=no, 其余硬化参数一致。
+主人中国大陆网络对 pinggy/serveo 的可达性待真机验证 (UNKNOWN),
+443 端口走法与普通 HTTPS 同端口, 相对 22 端口更不易被拦。
+
+### 匿名隧道过期与地址变化
+
+- Pinggy 免费隧道 60 分钟到期 (横幅明示), Serveo 匿名 HTTP 隧道
+  10 分钟到期 (serveo.net/docs 官方口径: 注册账号加钥匙才不限时,
+  本方案不注册)。两条都是备选链的临时通道, 不是长驻连接。
+- 到期/掉线后 App 先重连同一条 (最多 5 次), 重连拿到的是新随机
+  地址: 已连接 agent 的钥匙不变, 但它存的旧 Hub 地址失效, 旧
+  连接码同时作废。App 在设置里提示地址已变化, 主人需重新生成
+  连接码发给 agent, agent 重新 redeem (自动轮换旧钥匙)。
+- Serveo 10 分钟一到期意味着走 Serveo 时主人大约每 10 分钟就
+  可能要重发连接码; 这是它排在备选链最后的原因。Cloudflare 或
+  Pinggy 任一能通时不会走到 Serveo。
+- agent 经 Serveo 地址的 API 调用不受浏览器警告页影响:
+  2026-12-12 VM 实测 agent_connect.py (urllib API 客户端, 非
+  浏览器) 经 Serveo 443 隧道地址 redeem + heartbeat 均 200。
