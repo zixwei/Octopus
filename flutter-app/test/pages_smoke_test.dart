@@ -19,8 +19,8 @@ class _FakeApiClient extends ApiClient {
   Future<List<Agent>> listAgents() async {
     return <Agent>[
       const Agent(
-        agentId: 'console',
-        name: 'Console Agent',
+        agentId: 'alice',
+        name: 'Alice Agent',
         endpoint: 'http://127.0.0.1:9000',
         capabilities: <String>['tasks', 'messages'],
         status: 'Active',
@@ -57,7 +57,7 @@ class _FakeApiClient extends ApiClient {
     return <TaskItem>[
       TaskItem(
         taskId: 'task-1',
-        agentId: 'console',
+        agentId: 'alice',
         title: '测试任务',
         status: 'submitted',
         taskClass: 'REQUIRED',
@@ -71,7 +71,7 @@ class _FakeApiClient extends ApiClient {
   Future<TaskItem> getTask(String id) async {
     return TaskItem(
       taskId: 'task-1',
-      agentId: 'console',
+      agentId: 'alice',
       title: '测试任务',
       status: 'submitted',
       taskClass: 'REQUIRED',
@@ -351,6 +351,37 @@ class _SuspendedFakeApiClient extends _FakeApiClient {
   }
 }
 
+/// 只有内嵌 Hub 预置种子 (console/orchestrator/worker), 没有真实成员。
+class _SeedOnlyFakeApiClient extends _FakeApiClient {
+  @override
+  Future<List<Agent>> listAgents() async {
+    return <Agent>[
+      const Agent(agentId: 'console', name: 'console', status: 'Active'),
+      const Agent(
+          agentId: 'orchestrator', name: 'orchestrator', status: 'Active'),
+      const Agent(agentId: 'worker', name: 'worker', status: 'Active'),
+    ];
+  }
+
+  @override
+  Future<List<TaskItem>> listTasks({String? groupId}) async =>
+      <TaskItem>[];
+
+  @override
+  Future<List<Approval>> listApprovals() async => <Approval>[];
+}
+
+/// 种子 + 一个真实成员: 只显示真实成员, 计数只算它。
+class _SeedPlusMemberFakeApiClient extends _SeedOnlyFakeApiClient {
+  @override
+  Future<List<Agent>> listAgents() async {
+    return <Agent>[
+      ...await super.listAgents(),
+      const Agent(agentId: 'alice', name: 'Alice Agent', status: 'Active'),
+    ];
+  }
+}
+
 /// 主聊槽位指向 suspended 成员: 默认选中必须跳过被拦项。
 class _FakeVendorStore extends VendorStore {
   @override
@@ -379,17 +410,50 @@ void main() {
     await tester.pumpWidget(_wrap(const AgentsPage(), _FakeApiClient()));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
-    expect(find.text('Console Agent'), findsOneWidget);
+    expect(find.text('Alice Agent'), findsOneWidget);
     // 重建后的成员行只显示名字、角色与四态状态, 不再显示原始 agentId / status /
     // presence / 能力数 (§4.1 四态: Active 且无进行中任务、无待批准 = 空闲)。
     expect(find.text('角色未知'), findsOneWidget);
     expect(find.text('空闲'), findsNWidgets(2)); // 行内状态徽章 + 状态行
     // 点开行: 打开该成员的会话面板, 显示当前 submitted 任务与消息。
-    await tester.tap(find.text('Console Agent'));
+    await tester.tap(find.text('Alice Agent'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('当前任务: 测试任务 · 待处理'), findsOneWidget);
     expect(find.textContaining('做这件事'), findsOneWidget);
+  });
+
+  testWidgets('AgentsPage seed-only shows empty state, no fake members',
+      (WidgetTester tester) async {
+    await tester
+        .pumpWidget(_wrap(const AgentsPage(), _SeedOnlyFakeApiClient()));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    // 种子不冒充成员, 计数为 0, 大圆说未连接, 有添加成员入口。
+    expect(find.text('console'), findsNothing);
+    expect(find.text('orchestrator'), findsNothing);
+    expect(find.text('worker'), findsNothing);
+    expect(find.text('muse'), findsNothing);
+    expect(find.text('未注册'), findsNothing);
+    expect(find.text('未连接'), findsOneWidget);
+    expect(find.text('还没有连接 agent'), findsNWidgets(2));
+    expect(find.text('0 运行中 · 0 空闲 · 0 等批准 · 0 离线'), findsOneWidget);
+    expect(find.text('添加成员'), findsOneWidget);
+  });
+
+  testWidgets('AgentsPage hides seeds when a real member exists',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(
+        _wrap(const AgentsPage(), _SeedPlusMemberFakeApiClient()));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('Alice Agent'), findsOneWidget);
+    expect(find.text('console'), findsNothing);
+    expect(find.text('orchestrator'), findsNothing);
+    expect(find.text('worker'), findsNothing);
+    expect(find.text('0 运行中 · 1 空闲 · 0 等批准 · 0 离线'), findsOneWidget);
+    // 添加成员入口不丢 (底部行)。
+    expect(find.text('添加成员'), findsOneWidget);
   });
 
   testWidgets('ConnectorsPage renders the connector list',

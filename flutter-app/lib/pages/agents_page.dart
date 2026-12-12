@@ -51,6 +51,21 @@ Color agentStateColor(AgentState s) {
 /// 负载上限 (§4.3: 进行中任务数 / 上限 5)。
 const int kAgentLoadLimit = 5;
 
+/// 内嵌 Hub 预置的系统/演示种子 (fleet-kit/start_hub.py DEMO_AGENTS):
+/// console 是客户端的系统发送者, orchestrator/worker 是 demo 键对应的
+/// 占位行。它们不是用户连接的成员, 不进成员列表、不计数、不占主聊
+/// 槽位。Hub 侧预置保留 (冒烟与建任务流程依赖), 只在 UI 层隐藏;
+/// 已装用户数据库里的旧种子行也一并藏掉。注意不能按 is_demo 过滤:
+/// is_demo 标的是整个 demo-tenant, 用户自己添加的成员也在该租户。
+const Set<String> kSeedAgentIds = <String>{
+  'console',
+  'orchestrator',
+  'worker',
+};
+
+/// 是否作为真实成员展示。
+bool isDisplayMember(Agent agent) => !kSeedAgentIds.contains(agent.agentId);
+
 /// 只用 GET /agents、/tasks、/approvals 派生 (§4.3)。
 AgentState deriveAgentState(
   Agent agent,
@@ -290,6 +305,9 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
     }
   }
 
+  /// 真实成员 (排除 Hub 预置种子): 列表、计数、槽位、群聊选人都用它。
+  List<Agent> get _members => _agents.where(isDisplayMember).toList();
+
   /// 本租户群聊映射的任务 (单聊面板要排除, §5 单聊面板修正)。
   Set<String> get _groupTaskIds => <String>{
         for (final GroupChat c in _groupChats) ...c.taskIds,
@@ -333,7 +351,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
   Future<void> _openCreateGroup() async {
     final GroupChat? chat = await showDialog<GroupChat>(
       context: context,
-      builder: (_) => CreateGroupChatDialog(agents: _agents),
+      builder: (_) => CreateGroupChatDialog(agents: _members),
     );
     if (chat == null || !mounted) return;
     await _refreshGroupChats();
@@ -376,7 +394,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
   /// 本地映射里没有的成员, 用订阅记录的 vendor 补位 (无记录 = 200 + null)。
   Future<void> _fillSubscriptionVendors() async {
     final ApiClient api = ref.read(apiClientProvider);
-    for (final Agent agent in _agents) {
+    for (final Agent agent in _members) {
       final String id = agent.agentId;
       if (_vendorMap.containsKey(id) || _subscriptionLookedUp.contains(id)) {
         continue;
@@ -450,7 +468,8 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
 
   Agent? _agentById(String? id) {
     if (id == null) return null;
-    for (final Agent a in _agents) {
+    // 只认真实成员: 主聊槽位或旧会话指向种子时按未连接处理。
+    for (final Agent a in _members) {
       if (a.agentId == id) return a;
     }
     return null;
@@ -458,7 +477,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
 
   List<Agent> get _listAgents {
     final String q = _query.trim().toLowerCase();
-    final List<Agent> list = _agents
+    final List<Agent> list = _members
         .where((Agent a) => a.agentId != _mainSlotId)
         .where((Agent a) =>
             q.isEmpty ||
@@ -483,7 +502,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
     final Map<AgentState, int> counts = <AgentState, int>{
       for (final AgentState s in AgentState.values) s: 0,
     };
-    for (final Agent a in _agents) {
+    for (final Agent a in _members) {
       counts[_stateOf(a)] = counts[_stateOf(a)]! + 1;
     }
     return '${counts[AgentState.running]} 运行中 · ${counts[AgentState.idle]} 空闲 · '
@@ -609,6 +628,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
           padding: const EdgeInsets.all(AppSpacing.md),
           child: _MainSlot(
             agent: slot,
+            hasMembers: _members.isNotEmpty,
             slotId: _mainSlotId,
             vendor: slot == null ? null : _vendorFor(slot.agentId),
             role: slot == null ? '' : _roleFor(slot),
@@ -712,7 +732,35 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                         ),
                       const _SectionLabel('成员'),
                     ],
-                    if (list.isEmpty)
+                    if (_members.isEmpty && chats.isEmpty && _query.isEmpty)
+                      // 空状态: 一个真实 agent 都没连接时说清楚, 不拿
+                      // Hub 预置种子冒充成员。
+                      Padding(
+                        padding: const EdgeInsets.all(AppSpacing.lg),
+                        child: Column(
+                          children: <Widget>[
+                            Text(
+                              '还没有连接 agent',
+                              textAlign: TextAlign.center,
+                              style: theme.textTheme.titleMedium,
+                            ),
+                            const SizedBox(height: AppSpacing.sm),
+                            Text(
+                              '连接你的第一个 agent 后, 它会出现在这里, '
+                              '你就可以给它派任务了。',
+                              textAlign: TextAlign.center,
+                              style: theme.textTheme.labelMedium,
+                            ),
+                            const SizedBox(height: AppSpacing.md),
+                            FilledButton.icon(
+                              onPressed: _openRegister,
+                              icon: const Icon(Icons.add, size: 18),
+                              label: const Text('添加成员'),
+                            ),
+                          ],
+                        ),
+                      )
+                    else if (list.isEmpty)
                       Padding(
                         padding: const EdgeInsets.all(AppSpacing.lg),
                         child: Text(
@@ -740,20 +788,23 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                       for (final FleetHeartbeat h in _fleet.heartbeats)
                         _HeartbeatRow(heartbeat: h),
                     ],
-                    PressScale(
-                      onTap: _openRegister,
-                      child: const Padding(
-                        padding: EdgeInsets.all(AppSpacing.md),
-                        child: Row(
-                          children: <Widget>[
-                            Icon(Icons.add, size: 18, color: AppColors.accent),
-                            SizedBox(width: AppSpacing.sm),
-                            Text('添加成员',
-                                style: TextStyle(color: AppColors.accent)),
-                          ],
+                    // 空状态里已有添加成员按钮, 底部入口只在有成员时显示。
+                    if (_members.isNotEmpty || chats.isNotEmpty)
+                      PressScale(
+                        onTap: _openRegister,
+                        child: const Padding(
+                          padding: EdgeInsets.all(AppSpacing.md),
+                          child: Row(
+                            children: <Widget>[
+                              Icon(Icons.add,
+                                  size: 18, color: AppColors.accent),
+                              SizedBox(width: AppSpacing.sm),
+                              Text('添加成员',
+                                  style: TextStyle(color: AppColors.accent)),
+                            ],
+                          ),
                         ),
                       ),
-                    ),
                   ],
                 ),
         ),
@@ -852,6 +903,7 @@ class _StateBadge extends StatelessWidget {
 class _MainSlot extends StatelessWidget {
   const _MainSlot({
     required this.agent,
+    required this.hasMembers,
     required this.slotId,
     required this.vendor,
     required this.role,
@@ -860,6 +912,9 @@ class _MainSlot extends StatelessWidget {
   });
 
   final Agent? agent;
+
+  /// 是否已有真实成员: 没有时大圆只说"未连接", 不突出假槽位名字。
+  final bool hasMembers;
   final String slotId;
   final String? vendor;
   final String role;
@@ -870,10 +925,14 @@ class _MainSlot extends StatelessWidget {
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
     final String name = agent == null
-        ? slotId
+        ? (hasMembers ? slotId : '未连接')
         : (agent!.name.isEmpty ? agent!.agentId : agent!.name);
     return Tooltip(
-      message: agent == null ? '主聊成员 $slotId 尚未在 Hub 注册' : '打开与 $name 的会话',
+      message: agent == null
+          ? (hasMembers
+              ? '主聊成员 $slotId 还没有连接, 右键成员可换主聊'
+              : '还没有连接 agent, 点下方添加成员连接第一个')
+          : '打开与 $name 的会话',
       child: PressScale(
         onTap: onTap,
         child: Column(
@@ -894,7 +953,10 @@ class _MainSlot extends StatelessWidget {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: theme.textTheme.titleMedium),
-            Text(agent == null ? '未注册' : role,
+            Text(
+                agent == null
+                    ? (hasMembers ? '未连接' : '还没有连接 agent')
+                    : role,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: theme.textTheme.labelMedium),
