@@ -23,6 +23,7 @@ import 'core/login_controller.dart';
 import 'core/models.dart';
 import 'core/subscription_status.dart';
 import 'core/tunnel.dart';
+import 'core/window_bounds.dart';
 import 'pages/agents_page.dart';
 import 'pages/approvals_page.dart';
 import 'pages/budget_page.dart';
@@ -85,6 +86,7 @@ class PrefsStore {
   static const String _keyPendingInstaller = 'pending_installer';
   static const String _keyPendingInstallerVersion = 'pending_installer_version';
   static const String _keyLastLaunchedUpdate = 'last_launched_update_version';
+  static const String _keyWindowBounds = 'window_bounds';
 
   static Future<Map<String, dynamic>> read() async {
     final Map<String, dynamic> out = Map<String, dynamic>.of(kDefaultPrefs);
@@ -138,6 +140,82 @@ class PrefsStore {
 
   static Future<bool> wasUpdateLaunched(String version) async =>
       await _storage.read(key: _keyLastLaunchedUpdate) == version;
+
+  static Future<WindowBounds?> readWindowBounds() async {
+    try {
+      return WindowBounds.decode(await _storage.read(key: _keyWindowBounds));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<void> writeWindowBounds(WindowBounds bounds) =>
+      _storage.write(key: _keyWindowBounds, value: bounds.encode());
+}
+
+/// 原生窗口边框跟随应用主题, 不跟 Windows 系统主题: 系统浅色 + 应用深色
+/// 时旧逻辑把 8px 缩放边框涂白, 左右两条白边。通道在 runner 里实现,
+/// 测试/非 Windows 环境没有实现时静默跳过。
+const MethodChannel _windowFrameChannel =
+    MethodChannel('octopus/window_frame');
+bool? _lastFrameDark;
+
+void syncWindowFrameTheme(bool dark) {
+  if (_lastFrameDark == dark) return;
+  _lastFrameDark = dark;
+  () async {
+    try {
+      await _windowFrameChannel.invokeMethod<void>('setDark', dark);
+      await windowManager.setBackgroundColor(
+          dark ? AppColors.darkBackground : AppColors.lightBackground);
+    } catch (_) {
+      // 无原生实现 (测试) 不影响界面。
+    }
+  }();
+}
+
+/// 记住窗口尺寸/位置/最大化, 下次启动恢复; 最大化时保留还原尺寸。
+class _RememberWindowBounds with WindowListener {
+  _RememberWindowBounds(this._lastNormal);
+
+  Rect? _lastNormal;
+  Timer? _debounce;
+
+  void _schedule() {
+    _debounce?.cancel();
+    _debounce = Timer(const Duration(milliseconds: 500), _save);
+  }
+
+  Future<void> _save() async {
+    try {
+      if (await windowManager.isMinimized() ||
+          await windowManager.isFullScreen()) {
+        return;
+      }
+      final bool maximized = await windowManager.isMaximized();
+      if (!maximized) {
+        _lastNormal = await windowManager.getBounds();
+      }
+      final Rect? rect = _lastNormal;
+      if (rect == null) return;
+      await PrefsStore.writeWindowBounds(
+          WindowBounds(rect: rect, maximized: maximized));
+    } catch (_) {
+      // 存不上不影响使用, 下次回退默认尺寸。
+    }
+  }
+
+  @override
+  void onWindowResized() => _schedule();
+
+  @override
+  void onWindowMoved() => _schedule();
+
+  @override
+  void onWindowMaximize() => _schedule();
+
+  @override
+  void onWindowUnmaximize() => _schedule();
 }
 
 final ValueNotifier<Map<String, dynamic>> appPrefs =
@@ -227,17 +305,26 @@ Future<void> main() async {
   } catch (_) {
     // 通知通道不可用不影响主流程。
   }
-  const WindowOptions windowOptions = WindowOptions(
+  // 默认 16:9 (1280x720); 有上次尺寸/位置就恢复, 最大化状态一并恢复。
+  final WindowBounds? savedBounds = await PrefsStore.readWindowBounds();
+  windowManager.addListener(_RememberWindowBounds(savedBounds?.rect));
+  final WindowOptions windowOptions = WindowOptions(
     // 窗口底色与深色界面底色一致, 消除边缘白线 (含 DPI 缩放 1px 缝)。
     backgroundColor: AppColors.darkBackground,
-    size: Size(1280, 800),
-    minimumSize: Size(1120, 720),
+    size: savedBounds?.rect.size ?? kDefaultWindowSize,
+    minimumSize: kMinimumWindowSize,
     title: 'Octopus',
-    center: true,
+    center: savedBounds == null,
     // 自绘标题栏: 右侧放 SSE 状态胶囊 (§4.1 / §4.9)。
     titleBarStyle: TitleBarStyle.hidden,
   );
   await windowManager.waitUntilReadyToShow(windowOptions, () async {
+    if (savedBounds != null) {
+      await windowManager.setPosition(savedBounds.rect.topLeft);
+      if (savedBounds.maximized) {
+        await windowManager.maximize();
+      }
+    }
     await windowManager.show();
     await windowManager.focus();
   });
@@ -273,6 +360,13 @@ class AgentFleetApp extends StatelessWidget {
       valueListenable: appPrefs,
       builder: (BuildContext context, Map<String, dynamic> prefs, _) {
         final String theme = prefs['theme'] as String? ?? 'dark';
+        // 边框跟应用主题走: 深色界面配深色边框, 不管系统是浅是深。
+        syncWindowFrameTheme(theme == 'light'
+            ? false
+            : theme == 'system'
+                ? MediaQuery.of(context).platformBrightness ==
+                    Brightness.dark
+                : true);
         return MaterialApp(
           title: 'Octopus',
           debugShowCheckedModeBanner: false,
