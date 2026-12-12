@@ -9,9 +9,11 @@ import 'embedded_hub.dart';
 /// 远程连接隧道 (docs/tunnel-connect.md): 备选链自动切换。
 /// 1) Cloudflare Quick Tunnel (trycloudflare), 免账号免域名,
 ///    cloudflared 随安装包打包; 主人真机实测在中国大陆网络开通被拒。
-/// 2) Pinggy SSH 隧道 (ssh -p 443, Windows 自带 OpenSSH), 免账号,
-///    免费 60 分钟到期自动重连 (地址会变)。
-/// 3) Serveo SSH 隧道 (ssh 22 端口), 免账号。
+/// 2) Pinggy SSH 隧道 (ssh -p 443 free@a.pinggy.io, Windows 自带
+///    OpenSSH), 免账号, 免费 60 分钟到期自动重连 (地址会变)。
+/// 3) Serveo SSH 隧道 (ssh -p 443 octopus@serveo.net), 免账号,
+///    匿名隧道官方口径 10 分钟到期, 重连后地址会变 (见
+///    docs/tunnel-connect.md)。
 /// 隧道只暴露内嵌 Hub 的本机端口; 全部接口仍需钥匙鉴权, 租户钥匙
 /// 不离开本机, 外部 agent 凭一次性连接码领自己的 agent key。
 
@@ -30,14 +32,15 @@ String tunnelPhaseLabel(TunnelPhase phase) => switch (phase) {
 String tunnelProviderLabel(TunnelProvider provider) => switch (provider) {
       TunnelProvider.cloudflare => 'Cloudflare 隧道',
       TunnelProvider.pinggy => 'Pinggy 隧道 (SSH 443 端口)',
-      TunnelProvider.serveo => 'Serveo 隧道 (SSH 22 端口)',
+      TunnelProvider.serveo => 'Serveo 隧道 (SSH 443 端口)',
     };
 
 /// SSH 隧道主机钥匙固定 (pinning): 不再 accept-new 盲信首次连接的钥匙。
 /// 下列公钥 2026-12-12 实测取得 (ssh 协商各 HostKeyAlgorithms 后记录):
 /// - pinggy a.pinggy.io:443 只提供 RSA, 指纹
 ///   SHA256:nFd5rfJMGuZXvfeRzJ/BtT3TfksAxTWMajcrHRcI7AM
-/// - serveo serveo.net:22 提供 ED25519 与 RSA, 指纹
+/// - serveo serveo.net:443 提供 ED25519 与 RSA (与 22 端口同一把
+///   主机钥匙, 2026-12-12 以固定条目实连 443 校验通过), 指纹
 ///   SHA256:GnmVK+70U6GqbupoV+gg7LnHHUsW1IjrK0cLqvDJxIk (与 serveo.net/docs
 ///   官方公布一致) 与 SHA256:07jcXlJ4SkBnyTmaVnmTpXuBiRx2+Q2adxbttO9gt0M
 /// 连接时把固定条目写入 Octopus 自己的 known_hosts 并开
@@ -50,8 +53,8 @@ const Map<TunnelProvider, List<String>> pinnedHostKeys =
     '[a.pinggy.io]:443 ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAACAQDF0YJigZJU62vn4rsKGRjIRTtMe/suc3d4YDe0iIvFzLMuaN78oxhWn9Uqefe1gN++dYVssspsgsvTXTTBcxxo3WoFeNr1z/+osJ45+Yxoa0pbaJdAwbr8CqjDa96r9/AhAXHoKncAByEOSiXfdWCXf84YC+Hu48/gZOqSZ3VqPz+nNGFByJcqYJ+jSELSqCNWVLWFxx7vH270Kymw2XkdOW47zzDNO7X4uByxHfaZMgI6phoaNglGizM0VNMQPL5GbspVGejFQE85QJbX3oF8vuCYnM+OMkwopHG+muh6Tro8+fm6G/fcmu34YJNbU3oaTdW1YPqvcKFX1AuIY9CA5lLZR9A1rOJ+fd4JEYaoTxwUN2ZPcrf7JEnvHmcV9hmupTSllJzLk4smDpl5PSknDm68/h/z/ZmaDlunGsHnn397fwCwS7sO9Q1yIuZ+Bri0td7+N2EK1mvM/qsnrSauOymcmqYVy6TLiejHdoVl8+lKqatkTxyFf/3MP8ylCKSoP0SJZratcU1n+0EciG+IjEzdPZ/1tuJZhBWqOUbYfUl+WgovH+J+AQKtoNzPP+fLtLNcmLEhx99N2y5l7A8IOlyy41Minq4N7V5X8Q7QHhEoocatNNn5JRYe/25P9aQelF0ItMD0PEmf8rIHWMqbwnwQ8pVVdDhE6mwhDskBIw==',
   ],
   TunnelProvider.serveo: <String>[
-    'serveo.net ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGX8CMtRKSA58fmA3I6oat6+7Z6VUwGbzYUE5FVrA3g1',
-    'serveo.net ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQDxYGqSKVwJpQD1F0YIhz+bd5lpl7YesKjtrn1QD1RjQcSj724lJdCwlv4J8PcLuFFtlAA8AbGQju7qWdMN9ihdHvRcWf0tSjZ+bzwYkxaCydq4JnCrbvLJPwLFaqV1NdcOzY2NVLuX5CfY8VTHrps49LnO0QpGaavqrbk+wTWDD9MHklNfJ1zSFpQAkSQnSNSYi/M2J3hX7P0G2R7dsUvNov+UgNKpc4n9+Lq5Vmcqjqo2KhFyHP0NseDLpgjaqGJq2Kvit3QowhqZkK4K77AA65CxZjdDfpjwZSuX075F9vNi0IFpFkGJW9KlrXzI4lIzSAjPZBURhUb8nZSiPuzj',
+    '[serveo.net]:443 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGX8CMtRKSA58fmA3I6oat6+7Z6VUwGbzYUE5FVrA3g1',
+    '[serveo.net]:443 ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQDxYGqSKVwJpQD1F0YIhz+bd5lpl7YesKjtrn1QD1RjQcSj724lJdCwlv4J8PcLuFFtlAA8AbGQju7qWdMN9ihdHvRcWf0tSjZ+bzwYkxaCydq4JnCrbvLJPwLFaqV1NdcOzY2NVLuX5CfY8VTHrps49LnO0QpGaavqrbk+wTWDD9MHklNfJ1zSFpQAkSQnSNSYi/M2J3hX7P0G2R7dsUvNov+UgNKpc4n9+Lq5Vmcqjqo2KhFyHP0NseDLpgjaqGJq2Kvit3QowhqZkK4K77AA65CxZjdDfpjwZSuX075F9vNi0IFpFkGJW9KlrXzI4lIzSAjPZBURhUb8nZSiPuzj',
   ],
 };
 
@@ -99,19 +102,27 @@ final Map<TunnelProvider, RegExp> _urlPatterns = <TunnelProvider, RegExp>{
       RegExp(r'https://[a-z0-9-]+\.serveousercontent\.com'),
 };
 
+final RegExp _pinggyFallbackPattern =
+    RegExp(r'https://[a-z0-9-]+\.free\.pinggy\.net');
+
 /// 从隧道进程输出里解析公网地址 (各家打在 stdout/stderr 横幅里)。
+/// pinggy 同时打两个地址, 先认 run.pinggy-free.link, 只打备用域名
+/// free.pinggy.net 时也要认 (生产调用带 provider, 不能只在无
+/// provider 时回退)。
 String? parseTunnelUrl(String text, [TunnelProvider? provider]) {
   if (provider != null) {
-    return _urlPatterns[provider]!.firstMatch(text)?.group(0);
+    final String? url = _urlPatterns[provider]!.firstMatch(text)?.group(0);
+    if (url != null) return url;
+    if (provider == TunnelProvider.pinggy) {
+      return _pinggyFallbackPattern.firstMatch(text)?.group(0);
+    }
+    return null;
   }
   for (final RegExp pattern in _urlPatterns.values) {
     final String? url = pattern.firstMatch(text)?.group(0);
     if (url != null) return url;
   }
-  // pinggy 备用域名。
-  return RegExp(r'https://[a-z0-9-]+\.free\.pinggy\.net')
-      .firstMatch(text)
-      ?.group(0);
+  return _pinggyFallbackPattern.firstMatch(text)?.group(0);
 }
 
 /// 一键连接串: agent 凭它向 Hub 领自己的钥匙 (fleet-kit/scripts/
@@ -191,10 +202,11 @@ class TunnelController extends ChangeNotifier {
   }
 
   static String? _defaultSshExe() {
-    // Windows 10/11 自带 OpenSSH 客户端。
+    // Windows 10/11 自带 OpenSSH 客户端。找不到就 fail-closed 返回
+    // null (与 cloudflared 的 _defaultExe 一致), 不回退裸 ssh 走
+    // PATH, 免得跑到来历不明的 ssh。
     const String winSsh = r'C:\Windows\System32\OpenSSH\ssh.exe';
-    if (File(winSsh).existsSync()) return winSsh;
-    return 'ssh';
+    return File(winSsh).existsSync() ? winSsh : null;
   }
 
   static String _knownHostsPath() {
@@ -228,6 +240,9 @@ class TunnelController extends ChangeNotifier {
     final String? knownHosts = _writePinnedKnownHosts();
     if (knownHosts == null) return null;
     final List<String> base = <String>[
+      // -F none: 不读用户 ~/.ssh/config, config 里的 ForwardAgent /
+      // LocalForward / ProxyJump 等不能扩大暴露面。
+      '-F', 'none',
       '-T',
       // 只认写死的固定主机钥匙: 指纹不符 ssh 直接拒绝 (见 pinnedHostKeys)。
       '-o', 'StrictHostKeyChecking=yes',
@@ -235,18 +250,35 @@ class TunnelController extends ChangeNotifier {
       '-o', 'GlobalKnownHostsFile=none',
       '-o', 'CheckHostIP=no',
       '-o', 'HostKeyAlgorithms=${_pinnedHostKeyAlgorithms[provider] ?? ''}',
+      // 不向第三方隧道提供用户默认公钥, 不转发 agent / X11。
+      '-o', 'IdentitiesOnly=yes',
+      '-o', 'PubkeyAuthentication=no',
+      '-o', 'ForwardAgent=no',
+      '-o', 'ForwardX11=no',
       '-o', 'ConnectTimeout=10',
       '-o', 'ServerAliveInterval=15',
       '-o', 'ServerAliveCountMax=3',
       '-o', 'ExitOnForwardFailure=yes',
     ];
     return switch (provider) {
-      // 只转发 Hub 本机端口。
+      // 只转发 Hub 本机端口。显式 free@ 用户, 不把 Windows 用户名
+      // 发给第三方; pinggy 匿名认证不需交互, BatchMode=yes 实测可通。
       TunnelProvider.pinggy => <String>[
-          ...base, '-p', '443', '-R', '0:127.0.0.1:$port', 'a.pinggy.io',
+          ...base,
+          '-o', 'BatchMode=yes',
+          '-p', '443', '-R', '0:127.0.0.1:$port', 'free@a.pinggy.io',
         ],
+      // Serveo 匿名认证走 keyboard-interactive: BatchMode=yes 实测
+      // 被拒 (Permission denied), 故只对 serveo 关 BatchMode 并限定
+      // 认证方式; 其余硬化参数与 pinggy 一致。显式 octopus@ 用户,
+      // 不把 Windows 用户名发给第三方。443 端口与 HTTPS 同端口,
+      // 大陆网络相对 22 端口更不易被拦, 主机钥匙与 22 端口同一把。
       TunnelProvider.serveo => <String>[
-          ...base, '-R', '80:127.0.0.1:$port', 'serveo.net',
+          ...base,
+          '-o', 'BatchMode=no',
+          '-o', 'PreferredAuthentications=keyboard-interactive',
+          '-o', 'PasswordAuthentication=no',
+          '-p', '443', '-R', '80:127.0.0.1:$port', 'octopus@serveo.net',
         ],
       TunnelProvider.cloudflare => base,
     };

@@ -143,8 +143,15 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 20));
     expect(procs.length, 2);
     expect(c.provider, TunnelProvider.pinggy);
-    expect(calls[1], contains('a.pinggy.io'));
+    expect(calls[1], contains('free@a.pinggy.io'));
     expect(calls[1], contains('443'));
+    // ssh 硬化: 不读用户 config, 不提供默认公钥, 不转发 agent/X11。
+    expect(calls[1].join(' '), contains('-F none'));
+    expect(calls[1].join(' '), contains('BatchMode=yes'));
+    expect(calls[1].join(' '), contains('IdentitiesOnly=yes'));
+    expect(calls[1].join(' '), contains('PubkeyAuthentication=no'));
+    expect(calls[1].join(' '), contains('ForwardAgent=no'));
+    expect(calls[1].join(' '), contains('ForwardX11=no'));
     expect(calls[1].join(' '), contains('0:127.0.0.1:8000'));
     // 主机钥匙固定校验: strict, 不盲信首次连接 (无 accept-new)。
     expect(calls[1].join(' '), contains('StrictHostKeyChecking=yes'));
@@ -155,7 +162,7 @@ void main() {
     final String pinned = await File(knownHosts).readAsString();
     expect(pinned, pinnedKnownHostsContent());
     expect(pinned, contains('[a.pinggy.io]:443 ssh-rsa '));
-    expect(pinned, contains('serveo.net ssh-ed25519 '));
+    expect(pinned, contains('[serveo.net]:443 ssh-ed25519 '));
     expect(pinned, isNot(contains('ATTACKERKEY')));
     procs[1].out.add(
         utf8.encode('https://xy-1-2-3-4.run.pinggy-free.link\n'));
@@ -219,7 +226,7 @@ void main() {
     // serveo 的钥匙冒充 pinggy: 拒绝。
     final List<String> serveoEd =
         pinnedHostKeys[TunnelProvider.serveo]!.first.split(' ');
-    expect(serveoEd[0], 'serveo.net');
+    expect(serveoEd[0], '[serveo.net]:443');
     expect(
         isPinnedHostKey(TunnelProvider.serveo, serveoEd[1], serveoEd[2]),
         isTrue);
@@ -283,4 +290,127 @@ void main() {
     expect(c.error, contains('主机钥匙与固定指纹不符'));
     expect(c.error, contains('已拒绝连接'));
   });
+
+  test('parseTunnelUrl pinggy 备用域名 free.pinggy.net 也认', () {
+    // 只打备用域名 (生产调用带 provider): 必须认, 不能误判失败。
+    expect(
+      parseTunnelUrl('https://xuatq-1-2-3-4.free.pinggy.net',
+          TunnelProvider.pinggy),
+      'https://xuatq-1-2-3-4.free.pinggy.net',
+    );
+    // 两个都打时先认 run.pinggy-free.link, 不管出现顺序。
+    expect(
+      parseTunnelUrl(
+          'https://b-1-2-3-4.free.pinggy.net\n'
+          'https://a-1-2-3-4.run.pinggy-free.link',
+          TunnelProvider.pinggy),
+      'https://a-1-2-3-4.run.pinggy-free.link',
+    );
+    // 备用域名不串给其他 provider。
+    expect(
+      parseTunnelUrl('https://x-1-2-3-4.free.pinggy.net',
+          TunnelProvider.serveo),
+      isNull,
+    );
+  });
+
+  test('Serveo 参数: 443 端口 + 硬化 + 固定条目 [serveo.net]:443',
+      () async {
+    final _FakeProcess proc = _FakeProcess();
+    final List<List<String>> calls = <List<String>>[];
+    final Directory tmp =
+        await Directory.systemTemp.createTemp('octopus-tunnel-test');
+    addTearDown(() => tmp.delete(recursive: true));
+    final String knownHosts = '${tmp.path}/tunnel_known_hosts';
+    final TunnelController c = TunnelController(
+      starter: (String exe, List<String> args) async {
+        calls.add(<String>[exe, ...args]);
+        return proc;
+      },
+      resolveSshExe: () => 'ssh.exe',
+      resolvePort: () => 8000,
+      resolveKnownHostsPath: () => knownHosts,
+      providers: const <TunnelProvider>[TunnelProvider.serveo],
+    );
+    await c.start();
+    expect(c.provider, TunnelProvider.serveo);
+    final String joined = calls.single.join(' ');
+    expect(calls.single, contains('-p'));
+    expect(calls.single, contains('443'));
+    expect(calls.single, contains('octopus@serveo.net'));
+    expect(joined, contains('80:127.0.0.1:8000'));
+    expect(joined, contains('-F none'));
+    expect(joined, contains('IdentitiesOnly=yes'));
+    expect(joined, contains('PubkeyAuthentication=no'));
+    expect(joined, contains('ForwardAgent=no'));
+    expect(joined, contains('ForwardX11=no'));
+    expect(joined, contains('StrictHostKeyChecking=yes'));
+    expect(joined, isNot(contains('accept-new')));
+    // Serveo 匿名认证走 keyboard-interactive, BatchMode=yes 实测被拒。
+    expect(joined, contains('BatchMode=no'));
+    expect(joined, isNot(contains('BatchMode=yes')));
+    expect(joined,
+        contains('PreferredAuthentications=keyboard-interactive'));
+    final String pinned = await File(knownHosts).readAsString();
+    expect(pinned, contains('[serveo.net]:443 ssh-ed25519 '));
+    expect(pinned, contains('[serveo.net]:443 ssh-rsa '));
+    proc.out.add(utf8.encode(
+        'Forwarding HTTP traffic from '
+        'https://deadbeef-1-2-3-4.serveousercontent.com\n'));
+    await Future<void>.delayed(Duration.zero);
+    expect(c.phase, TunnelPhase.connected);
+    expect(c.url, 'https://deadbeef-1-2-3-4.serveousercontent.com');
+    await c.stop();
+  });
+
+  test('单条隧道超时 (默认 25 秒) 切下一条备选', () async {
+    // 默认上限就是 25 秒。
+    expect(TunnelController().attemptTimeout,
+        const Duration(seconds: 25));
+    final List<_FakeProcess> procs = <_FakeProcess>[];
+    final TunnelController c = TunnelController(
+      starter: (String exe, List<String> args) async {
+        final _FakeProcess p = _FakeProcess();
+        procs.add(p);
+        return p; // 一直不给地址, 等超时切换
+      },
+      resolveExe: () => 'cloudflared.exe',
+      resolveSshExe: () => 'ssh.exe',
+      resolvePort: () => 8000,
+      resolveKnownHostsPath: () =>
+          '${Directory.systemTemp.path}/octopus-tunnel-timeout-known-hosts',
+      attemptTimeout: const Duration(milliseconds: 150),
+    );
+    await c.start();
+    expect(c.provider, TunnelProvider.cloudflare);
+    // 等超时切换发生 (轮询, 不睡死, 免得第二条也超时切走)。
+    for (int i = 0; i < 100 && procs.length < 2; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    // 超时杀掉第一条并切到 pinggy。
+    expect(procs.length, 2);
+    expect(procs[0].killed, isTrue);
+    expect(c.provider, TunnelProvider.pinggy);
+    expect(c.phase, TunnelPhase.reconnecting);
+    procs[1].out.add(
+        utf8.encode('https://xy-1-2-3-4.run.pinggy-free.link\n'));
+    await Future<void>.delayed(Duration.zero);
+    expect(c.phase, TunnelPhase.connected);
+    await c.stop();
+  });
+
+  test('找不到 System32 ssh 时 fail-closed, 不回退裸 ssh', () async {
+    final TunnelController c = TunnelController(
+      starter: (String exe, List<String> args) async =>
+          throw StateError('不该启动任何进程: $exe'),
+      resolvePort: () => 8000,
+      providers: const <TunnelProvider>[TunnelProvider.pinggy],
+    );
+    await c.start();
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(c.phase, TunnelPhase.failed);
+    expect(c.error, contains('未找到 Windows 自带 ssh'));
+  }, skip: Platform.isWindows
+      ? 'Windows 上 System32 ssh 存在时会真启动, 只在非 Windows 验 fail-closed'
+      : false);
 }
