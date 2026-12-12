@@ -25,10 +25,10 @@ namespace {
 #define DWMWA_CAPTION_COLOR 35
 #endif
 
-// Matches AppColors.darkBackground (0xFF08090A) in the Flutter theme, so
+// Matches AppColors.darkBackground (0xFF060913) in the Flutter theme, so
 // the native window background and border blend into the dark UI instead
 // of showing white edges (including the 1px seam under DPI scaling).
-constexpr COLORREF kDarkBackground = RGB(0x08, 0x09, 0x0A);
+constexpr COLORREF kDarkBackground = RGB(0x06, 0x09, 0x13);
 // Matches AppColors.lightBackground (0xFFFAFAFA) for the light app theme.
 constexpr COLORREF kLightBackground = RGB(0xFA, 0xFA, 0xFA);
 

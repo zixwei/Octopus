@@ -334,8 +334,8 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
       );
     }
     if (items.isEmpty) {
-      return Center(
-        child: Text('暂无审批', style: theme.textTheme.bodyMedium),
+      return const Center(
+        child: EmptyState(icon: Icons.verified_outlined, title: '暂无审批', hint: '需要你批准的事项会出现在这里'),
       );
     }
     return ListView.separated(
