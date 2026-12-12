@@ -1,6 +1,7 @@
 #include "win32_window.h"
 
 #include <dwmapi.h>
+#include <windowsx.h>
 #include <flutter_windows.h>
 
 #include "resource.h"
@@ -212,6 +213,55 @@ Win32Window::MessageHandler(HWND hwnd,
                    rect.bottom - rect.top, TRUE);
       }
       return 0;
+    }
+
+    case WM_NCCALCSIZE: {
+      // Client area = whole window: no non-client resize frame for DWM
+      // to paint in the (light) system theme. DWMWA_BORDER_COLOR alone
+      // did not take effect on the owner's machine (light side borders
+      // remained in 0.1.15). Resize edges are handled in WM_NCHITTEST.
+      if (wparam == TRUE) {
+        auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam);
+        if (IsZoomed(hwnd)) {
+          // Maximized: inset by the frame thickness so content is not
+          // clipped off-screen.
+          const int frame_x = GetSystemMetrics(SM_CXFRAME) +
+                              GetSystemMetrics(SM_CXPADDEDBORDER);
+          const int frame_y = GetSystemMetrics(SM_CYFRAME) +
+                              GetSystemMetrics(SM_CXPADDEDBORDER);
+          params->rgrc[0].left += frame_x;
+          params->rgrc[0].right -= frame_x;
+          params->rgrc[0].top += frame_y;
+          params->rgrc[0].bottom -= frame_y;
+        }
+        return 0;
+      }
+      break;
+    }
+
+    case WM_NCHITTEST: {
+      // Manual resize edges (8px) replacing the removed frame.
+      if (IsZoomed(hwnd)) {
+        break;
+      }
+      RECT rect;
+      GetWindowRect(hwnd, &rect);
+      const int x = GET_X_LPARAM(lparam);
+      const int y = GET_Y_LPARAM(lparam);
+      constexpr int kEdge = 8;
+      const bool left = x < rect.left + kEdge;
+      const bool right = x >= rect.right - kEdge;
+      const bool top = y < rect.top + kEdge;
+      const bool bottom = y >= rect.bottom - kEdge;
+      if (top && left) return HTTOPLEFT;
+      if (top && right) return HTTOPRIGHT;
+      if (bottom && left) return HTBOTTOMLEFT;
+      if (bottom && right) return HTBOTTOMRIGHT;
+      if (left) return HTLEFT;
+      if (right) return HTRIGHT;
+      if (top) return HTTOP;
+      if (bottom) return HTBOTTOM;
+      break;
     }
 
     case WM_ERASEBKGND: {
