@@ -1,7 +1,7 @@
 {
-  "version": "0.1.6",
-  "notes": "0.1.6: Google 登录配置已填入安装包 (测试状态, 仅测试用户可登录), 首启页可跳过本地使用。内置 Hub 零配置, 订阅状态到期提醒。已装旧版可程序内升级。",
-  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.6/agent-fleet-setup-0.1.6.exe",
-  "windows_size_mb": 28.4,
-  "windows_sha256": "051f94f6f45ae78e9a98c42d39804c91c58d3c26bc3fd3b89ebdb1292258ea8a"
+  "version": "0.1.7",
+  "notes": "0.1.7: Agents 页空状态修复, 预置种子不再冒充成员; 新增隧道远程连接 + 一键连接码, agent 可凭码连本地 Hub。安装器含 cloudflared, 体积变大属预期。真隧道待主人家宽真机确认。已装旧版可程序内升级。",
+  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.7/agent-fleet-setup-0.1.7.exe",
+  "windows_size_mb": 42.1,
+  "windows_sha256": "ae855d6a75186eb4425da27e9dbf74f43dc6d4bf7f472d54c5b12c0f526f8830"
 }
