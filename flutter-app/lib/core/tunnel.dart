@@ -6,13 +6,18 @@ import 'package:flutter/foundation.dart';
 
 import 'embedded_hub.dart';
 
-/// 远程连接隧道 (docs/tunnel-connect.md): Cloudflare Quick Tunnel
-/// (trycloudflare), 免账号免域名。cloudflared 随安装包打包在
-/// <安装目录>\hub\cloudflared.exe (CI 固定版本 + SHA-256 校验下载)。
+/// 远程连接隧道 (docs/tunnel-connect.md): 备选链自动切换。
+/// 1) Cloudflare Quick Tunnel (trycloudflare), 免账号免域名,
+///    cloudflared 随安装包打包; 主人真机实测在中国大陆网络开通被拒。
+/// 2) Pinggy SSH 隧道 (ssh -p 443, Windows 自带 OpenSSH), 免账号,
+///    免费 60 分钟到期自动重连 (地址会变)。
+/// 3) Serveo SSH 隧道 (ssh 22 端口), 免账号。
 /// 隧道只暴露内嵌 Hub 的本机端口; 全部接口仍需钥匙鉴权, 租户钥匙
 /// 不离开本机, 外部 agent 凭一次性连接码领自己的 agent key。
 
 enum TunnelPhase { off, starting, connected, reconnecting, failed }
+
+enum TunnelProvider { cloudflare, pinggy, serveo }
 
 String tunnelPhaseLabel(TunnelPhase phase) => switch (phase) {
       TunnelPhase.off => '已关闭',
@@ -22,11 +27,36 @@ String tunnelPhaseLabel(TunnelPhase phase) => switch (phase) {
       TunnelPhase.failed => '连接失败',
     };
 
-final RegExp _tunnelUrlPattern =
-    RegExp(r'https://[a-z0-9-]+\.trycloudflare\.com');
+String tunnelProviderLabel(TunnelProvider provider) => switch (provider) {
+      TunnelProvider.cloudflare => 'Cloudflare 隧道',
+      TunnelProvider.pinggy => 'Pinggy 隧道 (SSH 443 端口)',
+      TunnelProvider.serveo => 'Serveo 隧道 (SSH 22 端口)',
+    };
 
-/// 从 cloudflared 输出里解析隧道地址 (它打在 stderr 的横幅里)。
-String? parseTunnelUrl(String text) => _tunnelUrlPattern.firstMatch(text)?.group(0);
+final Map<TunnelProvider, RegExp> _urlPatterns = <TunnelProvider, RegExp>{
+  TunnelProvider.cloudflare:
+      RegExp(r'https://[a-z0-9-]+\.trycloudflare\.com'),
+  // pinggy 同时打两个地址, 优先 run.pinggy-free.link。
+  TunnelProvider.pinggy:
+      RegExp(r'https://[a-z0-9-]+\.run\.pinggy-free\.link'),
+  TunnelProvider.serveo:
+      RegExp(r'https://[a-z0-9-]+\.serveousercontent\.com'),
+};
+
+/// 从隧道进程输出里解析公网地址 (各家打在 stdout/stderr 横幅里)。
+String? parseTunnelUrl(String text, [TunnelProvider? provider]) {
+  if (provider != null) {
+    return _urlPatterns[provider]!.firstMatch(text)?.group(0);
+  }
+  for (final RegExp pattern in _urlPatterns.values) {
+    final String? url = pattern.firstMatch(text)?.group(0);
+    if (url != null) return url;
+  }
+  // pinggy 备用域名。
+  return RegExp(r'https://[a-z0-9-]+\.free\.pinggy\.net')
+      .firstMatch(text)
+      ?.group(0);
+}
 
 /// 一键连接串: agent 凭它向 Hub 领自己的钥匙 (fleet-kit/scripts/
 /// agent_connect.py redeem)。含隧道地址 + 一次性短时效连接码。
@@ -45,31 +75,53 @@ class TunnelController extends ChangeNotifier {
   TunnelController({
     TunnelProcessStarter? starter,
     String? Function()? resolveExe,
+    String? Function()? resolveSshExe,
     int? Function()? resolvePort,
     this.maxRestarts = 5,
     this.restartDelay = const Duration(seconds: 3),
+    this.attemptTimeout = const Duration(seconds: 25),
+    this.providers = const <TunnelProvider>[
+      TunnelProvider.cloudflare,
+      TunnelProvider.pinggy,
+      TunnelProvider.serveo,
+    ],
   })  : _starter = starter ??
             ((String exe, List<String> args) => Process.start(exe, args)),
         _resolveExe = resolveExe ?? _defaultExe,
+        _resolveSshExe = resolveSshExe ?? _defaultSshExe,
         _resolvePort = resolvePort ?? _defaultPort;
 
   final TunnelProcessStarter _starter;
   final String? Function() _resolveExe;
+  final String? Function() _resolveSshExe;
   final int? Function() _resolvePort;
   final int maxRestarts;
   final Duration restartDelay;
 
+  /// 单条隧道等地址的上限, 超时切下一条。
+  final Duration attemptTimeout;
+  final List<TunnelProvider> providers;
+
   TunnelPhase _phase = TunnelPhase.off;
+  TunnelProvider? _provider;
   String? _url;
   String? _error;
+  String? _notice;
   Process? _process;
   bool _wantOn = false;
   int _restarts = 0;
+  int _providerIndex = 0;
   Timer? _restartTimer;
+  Timer? _attemptTimer;
+  final List<String> _failures = <String>[];
 
   TunnelPhase get phase => _phase;
+  TunnelProvider? get provider => _provider;
   String? get url => _url;
   String? get error => _error;
+
+  /// 地址变化提示: 旧连接码作废, 需重新生成。
+  String? get notice => _notice;
   bool get isConnected => _phase == TunnelPhase.connected && _url != null;
 
   static String? _defaultExe() {
@@ -79,9 +131,49 @@ class TunnelController extends ChangeNotifier {
     return File(exe).existsSync() ? exe : null;
   }
 
+  static String? _defaultSshExe() {
+    // Windows 10/11 自带 OpenSSH 客户端。
+    const String winSsh = r'C:\Windows\System32\OpenSSH\ssh.exe';
+    if (File(winSsh).existsSync()) return winSsh;
+    return 'ssh';
+  }
+
+  static String _knownHostsPath() {
+    final String? appData = Platform.environment['APPDATA'];
+    final String dir = appData != null ? '$appData\\Octopus' : Directory.systemTemp.path;
+    try {
+      Directory(dir).createSync(recursive: true);
+    } catch (_) {}
+    return '$dir\\tunnel_known_hosts';
+  }
+
   static int? _defaultPort() {
     final String? hubUrl = embeddedHub.credentials?.hubUrl;
     return hubUrl == null ? null : Uri.tryParse(hubUrl)?.port;
+  }
+
+  List<String> _sshArgs(TunnelProvider provider, int port) {
+    final List<String> base = <String>[
+      '-T',
+      // 首次连接自动记录主机钥匙到 Octopus 自己的 known_hosts,
+      // 之后钥匙变了 ssh 会拒绝 (防中间人换钥匙)。
+      '-o', 'StrictHostKeyChecking=accept-new',
+      '-o', 'UserKnownHostsFile=${_knownHostsPath()}',
+      '-o', 'ConnectTimeout=10',
+      '-o', 'ServerAliveInterval=15',
+      '-o', 'ServerAliveCountMax=3',
+      '-o', 'ExitOnForwardFailure=yes',
+    ];
+    return switch (provider) {
+      // 只转发 Hub 本机端口。
+      TunnelProvider.pinggy => <String>[
+          ...base, '-p', '443', '-R', '0:127.0.0.1:$port', 'a.pinggy.io',
+        ],
+      TunnelProvider.serveo => <String>[
+          ...base, '-R', '80:127.0.0.1:$port', 'serveo.net',
+        ],
+      TunnelProvider.cloudflare => base,
+    };
   }
 
   /// 打开远程连接。Hub 没就绪时等它就绪 (调用方在 Hub ready 后再调,
@@ -90,6 +182,8 @@ class TunnelController extends ChangeNotifier {
     if (_wantOn && _process != null) return;
     _wantOn = true;
     _restarts = 0;
+    _providerIndex = 0;
+    _failures.clear();
     await _spawn();
   }
 
@@ -97,9 +191,12 @@ class TunnelController extends ChangeNotifier {
     _wantOn = false;
     _restartTimer?.cancel();
     _restartTimer = null;
+    _attemptTimer?.cancel();
+    _attemptTimer = null;
     final Process? process = _process;
     _process = null;
     _url = null;
+    _notice = null;
     _setPhase(TunnelPhase.off);
     if (process != null) {
       process.kill();
@@ -110,25 +207,37 @@ class TunnelController extends ChangeNotifier {
 
   Future<void> _spawn() async {
     if (!_wantOn) return;
-    final String? exe = _resolveExe();
-    if (exe == null) {
-      _fail('未找到隧道组件, 请重新安装 Octopus。');
-      return;
-    }
     final int? port = _resolvePort();
     if (port == null) {
       _fail('本地 Hub 还没就绪, 稍后再开远程连接。');
       return;
     }
+    final TunnelProvider provider = providers[_providerIndex];
+    _provider = provider;
+    final String? exe = provider == TunnelProvider.cloudflare
+        ? _resolveExe()
+        : _resolveSshExe();
+    if (exe == null) {
+      _advance(provider, provider == TunnelProvider.cloudflare
+          ? '未找到 cloudflared 组件'
+          : '未找到 Windows 自带 ssh 客户端');
+      return;
+    }
+    final List<String> args = provider == TunnelProvider.cloudflare
+        ? <String>[
+            'tunnel', '--no-autoupdate', '--protocol', 'http2',
+            '--url', 'http://127.0.0.1:$port',
+          ]
+        : _sshArgs(provider, port);
     _error = null;
-    _setPhase(_restarts == 0 ? TunnelPhase.starting : TunnelPhase.reconnecting);
+    _setPhase(_restarts == 0 && _failures.isEmpty
+        ? TunnelPhase.starting
+        : TunnelPhase.reconnecting);
     final Process process;
     try {
-      process = await _starter(exe, <String>[
-        'tunnel', '--no-autoupdate', '--url', 'http://127.0.0.1:$port',
-      ]);
+      process = await _starter(exe, args);
     } on ProcessException catch (e) {
-      _fail('无法启动隧道: ${e.message}');
+      _advance(provider, '无法启动: ${e.message}');
       return;
     }
     if (!_wantOn) {
@@ -136,14 +245,32 @@ class TunnelController extends ChangeNotifier {
       return;
     }
     _process = process;
+    bool gotUrl = false;
+    String lastReason = '';
     void onLine(String line) {
+      if (!identical(process, _process)) return;
       if (line.contains('provisioning failed')) {
-        _error = '隧道开通被拒绝, 请检查网络后重试。';
+        // Cloudflare 拒绝开通 (主人网络实测): 不等进程退出, 直接切备选。
+        lastReason = 'Cloudflare 拒绝开通隧道 (provisioning failed)';
+        _killAndAdvance(process, provider, lastReason);
+        return;
       }
-      final String? url = parseTunnelUrl(line);
-      if (url != null && identical(process, _process)) {
+      if (line.contains('Permission denied') ||
+          line.contains('Connection refused') ||
+          line.contains('Connection timed out') ||
+          line.contains('Could not resolve hostname')) {
+        lastReason = line.trim();
+      }
+      final String? url = parseTunnelUrl(line, provider);
+      if (url != null) {
+        gotUrl = true;
+        _attemptTimer?.cancel();
+        if (_url != null && _url != url) {
+          _notice = '隧道地址已变化, 之前生成的连接码已作废, 请重新生成连接码发给 agent。';
+        }
         _url = url;
         _restarts = 0;
+        _failures.clear();
         _setPhase(TunnelPhase.connected);
       }
     }
@@ -156,19 +283,58 @@ class TunnelController extends ChangeNotifier {
         .transform(utf8.decoder)
         .transform(const LineSplitter())
         .listen(onLine, onError: (_) {});
+    _attemptTimer?.cancel();
+    _attemptTimer = Timer(attemptTimeout, () {
+      if (!gotUrl && identical(process, _process) && _wantOn) {
+        _killAndAdvance(process, provider,
+            lastReason.isEmpty ? '${attemptTimeout.inSeconds} 秒内没拿到隧道地址' : lastReason);
+      }
+    });
     unawaited(process.exitCode.then((int code) {
       if (!identical(process, _process)) return;
       _process = null;
-      _url = null;
+      _attemptTimer?.cancel();
       if (!_wantOn) return;
+      if (!gotUrl) {
+        // 还没连上就退出: 切下一条备选。
+        _url = null;
+        _advance(provider,
+            lastReason.isEmpty ? '进程退出 (退出码 $code)' : lastReason);
+        return;
+      }
+      // 已连上后掉线 (含 pinggy 免费 60 分钟到期): 先重连同一条。
       if (_restarts >= maxRestarts) {
-        _fail('隧道多次掉线 (退出码 $code), 已停止重连。关掉再打开远程连接重试。');
+        _url = null;
+        _fail('${tunnelProviderLabel(provider)} 多次掉线 (退出码 $code), 已停止重连。关掉再打开远程连接重试。');
         return;
       }
       _restarts++;
       _setPhase(TunnelPhase.reconnecting);
       _restartTimer = Timer(restartDelay, () => unawaited(_spawn()));
     }));
+  }
+
+  void _killAndAdvance(Process process, TunnelProvider provider, String reason) {
+    if (!identical(process, _process)) return;
+    _process = null;
+    _attemptTimer?.cancel();
+    process.kill();
+    _advance(provider, reason);
+  }
+
+  /// 当前隧道失败, 切下一条; 全失败报真实原因汇总。
+  void _advance(TunnelProvider provider, String reason) {
+    if (!_wantOn) return;
+    _failures.add('${tunnelProviderLabel(provider)}: $reason');
+    if (_providerIndex + 1 < providers.length) {
+      _providerIndex++;
+      _error = '${_failures.last}, 正在换 ${tunnelProviderLabel(providers[_providerIndex])}…';
+      _setPhase(TunnelPhase.reconnecting);
+      unawaited(_spawn());
+      return;
+    }
+    _url = null;
+    _fail('所有隧道都连不上。${_failures.join('; ')}。关掉再打开远程连接重试。');
   }
 
   void _fail(String message) {

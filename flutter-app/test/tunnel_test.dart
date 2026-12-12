@@ -100,13 +100,90 @@ void main() {
     await c.stop();
   });
 
-  test('缺组件时 failed 并给出中文错误', () async {
+  test('parseTunnelUrl 解析 pinggy 与 serveo 地址', () {
+    expect(
+      parseTunnelUrl('https://abc-1-2-3-4.run.pinggy-free.link',
+          TunnelProvider.pinggy),
+      'https://abc-1-2-3-4.run.pinggy-free.link',
+    );
+    expect(
+      parseTunnelUrl(
+          'Forwarding HTTP traffic from https://deadbeef-1-2-3-4.serveousercontent.com',
+          TunnelProvider.serveo),
+      'https://deadbeef-1-2-3-4.serveousercontent.com',
+    );
+  });
+
+  test('Cloudflare 开通被拒自动切 pinggy SSH 隧道', () async {
+    final List<_FakeProcess> procs = <_FakeProcess>[];
+    final List<List<String>> calls = <List<String>>[];
     final TunnelController c = TunnelController(
-      resolveExe: () => null,
+      starter: (String exe, List<String> args) async {
+        calls.add(<String>[exe, ...args]);
+        final _FakeProcess p = _FakeProcess();
+        procs.add(p);
+        return p;
+      },
+      resolveExe: () => 'cloudflared.exe',
+      resolveSshExe: () => 'ssh.exe',
       resolvePort: () => 8000,
     );
     await c.start();
+    expect(c.provider, TunnelProvider.cloudflare);
+    procs[0].err.add(utf8.encode(
+        'ERR failed to request quick Tunnel: provisioning failed\n'));
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(procs.length, 2);
+    expect(c.provider, TunnelProvider.pinggy);
+    expect(calls[1], contains('a.pinggy.io'));
+    expect(calls[1], contains('443'));
+    expect(calls[1].join(' '), contains('0:127.0.0.1:8000'));
+    expect(calls[1].join(' '), contains('StrictHostKeyChecking=accept-new'));
+    procs[1].out.add(
+        utf8.encode('https://xy-1-2-3-4.run.pinggy-free.link\n'));
+    await Future<void>.delayed(Duration.zero);
+    expect(c.phase, TunnelPhase.connected);
+    expect(c.url, 'https://xy-1-2-3-4.run.pinggy-free.link');
+    await c.stop();
+  });
+
+  test('全部隧道失败报真实原因汇总', () async {
+    final TunnelController c = TunnelController(
+      starter: (String exe, List<String> args) async => _FakeProcess(),
+      resolveExe: () => null,
+      resolveSshExe: () => null,
+      resolvePort: () => 8000,
+    );
+    await c.start();
+    await Future<void>.delayed(const Duration(milliseconds: 20));
     expect(c.phase, TunnelPhase.failed);
-    expect(c.error, contains('重新安装'));
+    expect(c.error, contains('Cloudflare'));
+    expect(c.error, contains('Pinggy'));
+    expect(c.error, contains('Serveo'));
+  });
+
+  test('重连地址变化给出连接码作废提示', () async {
+    final List<_FakeProcess> procs = <_FakeProcess>[];
+    final TunnelController c = TunnelController(
+      starter: (String exe, List<String> args) async {
+        final _FakeProcess p = _FakeProcess();
+        procs.add(p);
+        return p;
+      },
+      resolveExe: () => 'cloudflared.exe',
+      resolvePort: () => 8000,
+      restartDelay: const Duration(milliseconds: 10),
+    );
+    await c.start();
+    procs[0].err.add(utf8.encode('https://one.trycloudflare.com\n'));
+    await Future<void>.delayed(Duration.zero);
+    expect(c.notice, isNull);
+    procs[0].kill();
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    procs[1].err.add(utf8.encode('https://two.trycloudflare.com\n'));
+    await Future<void>.delayed(Duration.zero);
+    expect(c.url, 'https://two.trycloudflare.com');
+    expect(c.notice, contains('重新生成连接码'));
+    await c.stop();
   });
 }

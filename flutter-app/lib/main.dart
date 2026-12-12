@@ -1837,9 +1837,11 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
               if (mounted) setState(() {});
             },
           ),
-          Text('隧道状态: ${tunnelPhaseLabel(tunnel.phase)}'),
+          Text('隧道状态: ${tunnelPhaseLabel(tunnel.phase)}'
+              '${tunnel.provider != null && tunnel.phase != TunnelPhase.off ? ' (${tunnelProviderLabel(tunnel.provider!)})' : ''}'),
           if (tunnel.url != null)
             SelectableText('隧道地址: ${tunnel.url}'),
+          if (tunnel.notice != null) Text(tunnel.notice!),
           if (tunnel.error != null) Text(tunnel.error!),
           const SizedBox(height: AppSpacing.sm),
           Align(

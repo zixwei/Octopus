@@ -68,3 +68,21 @@ agent 在群任务里回复。agent 自行建群/群发依赖 PR #90
   (本 VM 出口实测 403; 主人家宽未验证, UNKNOWN)。
 - cloudflared.exe 约 55 MB, 安装器体积明显增大 (CI 报告为准)。
 - 隧道掉线 App 自动重连 (最多 5 次), 新地址显示在设置里。
+
+## 备选链 (2026-12-12 主人真机 Cloudflare 被拒后)
+
+主人 0.1.7 真机: Cloudflare Quick Tunnel 开通被拒绝 (provisioning
+failed)。改备选链自动切换, 状态文案写清当前隧道与失败真实原因:
+
+| 顺序 | 隧道 | 方式 | 限制 | 实测 |
+|---|---|---|---|---|
+| 1 | Cloudflare Quick | cloudflared 打包 | 中国大陆网络开通可能被拒/不稳 | 主人真机被拒; VM 出口 403 |
+| 2 | Pinggy | Windows 自带 ssh -p 443 -R0:127.0.0.1:<port> a.pinggy.io | 免费 60 分钟到期, 到期自动重连, 地址变化提示重新生成连接码 | VM 实测开通 + 外网 curl 200 |
+| 3 | Serveo | ssh -R 80:127.0.0.1:<port> serveo.net (22 端口) | 公共服务无保证 | VM 实测开通 + 外网 curl 200 |
+
+localhost.run 实测 35 秒未给地址 (疑似需钥匙), 不进链。单条 25 秒
+拿不到地址或开通被拒即切下一条; 已连上掉线先重连同一条 (最多
+5 次)。SSH 主机钥匙首次 accept-new 记录到 %APPDATA%\Octopus\
+tunnel_known_hosts, 之后钥匙变化拒绝连接; 只转发 Hub 本机端口。
+主人中国大陆网络对 pinggy/serveo 的可达性待真机验证 (UNKNOWN),
+443 端口走法与普通 HTTPS 同端口, 相对 22 端口更不易被拦。
