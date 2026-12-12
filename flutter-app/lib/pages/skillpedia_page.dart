@@ -133,18 +133,14 @@ class _SkillpediaPageState extends ConsumerState<SkillpediaPage> {
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
     return Padding(
-      padding: const EdgeInsets.all(AppSpacing.md),
+      padding: PageHeader.pagePadding,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          Row(
-            children: <Widget>[
-              Expanded(
-                child: Text(
-                  'Skillpedia 技能库',
-                  style: theme.textTheme.titleLarge,
-                ),
-              ),
+          PageHeader(
+            title: 'Skillpedia 技能库',
+            subtitle: '不用跳网站, 在 Octopus 里直接搜技能、点开看全文。',
+            actions: <Widget>[
               IconButton(
                 tooltip: '刷新',
                 onPressed: _loading || _searching ? null : () => _load(),
@@ -152,8 +148,6 @@ class _SkillpediaPageState extends ConsumerState<SkillpediaPage> {
               ),
             ],
           ),
-          const SizedBox(height: AppSpacing.xs),
-          const Text('不用跳网站, 在 Octopus 里直接搜技能、点开看全文。'),
           if (_status != null) ...<Widget>[
             const SizedBox(height: AppSpacing.xs),
             Text(
