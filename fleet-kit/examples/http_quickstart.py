@@ -142,7 +142,25 @@ def main() -> None:
     )
     task_id = body["task_id"]
 
-    # 4. Orchestrator (FLEET_AGENT_A_KEY) posts a task.assign message.
+    # 4. Worker (assignee, a participant) loops orchestrator in first:
+    # only task participants may post messages (#axb1ea).
+    status, body = req(
+        "POST",
+        f"/tasks/{task_id}/messages",
+        AGENT_B_KEY,
+        {
+            "sender_agent_id": "worker",
+            "recipient_agent_id": "orchestrator",
+            "event_type": "task.note",
+            "payload": {"instruction": "ready"},
+        },
+    )
+    must(
+        status == 200 and isinstance(body, dict) and body.get("stored") is True,
+        "POST /tasks/{task_id}/messages (worker loop-in) -> 200",
+    )
+
+    # Orchestrator (FLEET_AGENT_A_KEY) posts a task.assign message.
     # The response nests the message under "message": {"stored": ..., "message": {...}}.
     status, body = req(
         "POST",
