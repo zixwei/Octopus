@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
@@ -36,6 +37,18 @@ String maskEmail(String? email) {
   return '${String.fromCharCode(value.runes.first)}***${value.substring(at)}';
 }
 
+/// 本地缓存头像的 base64 校验: 能解码且不超上限才留, 其余当没有。
+String validAvatarBase64(dynamic value) {
+  if (value is! String || value.isEmpty) return '';
+  try {
+    final Uint8List bytes = base64Decode(value);
+    if (bytes.isEmpty || bytes.length > kMaxAvatarBytes) return '';
+    return value;
+  } on FormatException {
+    return '';
+  }
+}
+
 @immutable
 class LoginIdentity {
   const LoginIdentity({
@@ -43,6 +56,7 @@ class LoginIdentity {
     required this.accountRefHash,
     required this.avatarInitial,
     this.avatarUrl = '',
+    this.avatarBytesBase64 = '',
     this.maskedEmail = '',
     required this.signedInAt,
   });
@@ -64,6 +78,29 @@ class LoginIdentity {
 
   /// Google 头像 URL, 只存本地显示; 空串 = 无头像, 回退字母占位。
   final String avatarUrl;
+
+  /// 头像图片的本地缓存 (base64), 登录/启动时抓一次存下; 显示优先用它,
+  /// 不依赖头像 CDN 当场可达。空串 = 还没抓到, 显示走 URL 再回退字母。
+  final String avatarBytesBase64;
+
+  Uint8List? get avatarBytes {
+    if (avatarBytesBase64.isEmpty) return null;
+    try {
+      return base64Decode(avatarBytesBase64);
+    } on FormatException {
+      return null;
+    }
+  }
+
+  LoginIdentity withAvatarBytes(Uint8List bytes) => LoginIdentity(
+        vendor: vendor,
+        accountRefHash: accountRefHash,
+        avatarInitial: avatarInitial,
+        avatarUrl: avatarUrl,
+        avatarBytesBase64: base64Encode(bytes),
+        maskedEmail: maskedEmail,
+        signedInAt: signedInAt,
+      );
   final String maskedEmail;
   final DateTime signedInAt;
 
@@ -72,6 +109,7 @@ class LoginIdentity {
         'account_ref_hash': accountRefHash,
         'avatar_initial': avatarInitial,
         'avatar_url': avatarUrl,
+        'avatar_bytes': avatarBytesBase64,
         'masked_email': maskedEmail,
         'signed_in_at': signedInAt.toIso8601String(),
       };
@@ -89,6 +127,7 @@ class LoginIdentity {
       }
       final dynamic initial = decoded['avatar_initial'];
       final dynamic avatarUrl = decoded['avatar_url'];
+      final dynamic avatarBytes = decoded['avatar_bytes'];
       final dynamic masked = decoded['masked_email'];
       final dynamic at = decoded['signed_in_at'];
       return LoginIdentity(
@@ -96,6 +135,7 @@ class LoginIdentity {
         accountRefHash: hash,
         avatarInitial: initial is String && initial.isNotEmpty ? initial : '?',
         avatarUrl: validAvatarUrl(avatarUrl) ?? '',
+        avatarBytesBase64: validAvatarBase64(avatarBytes),
         maskedEmail: masked is String ? masked : '',
         signedInAt: (at is String ? DateTime.tryParse(at) : null) ??
             DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
@@ -163,14 +203,19 @@ enum LoginPhase { restoring, needsChoice, signingIn, signedIn, localOnly }
 /// 登录成功 (以及已登录状态下进入主壳) 后调用, 用于把身份绑到 Hub 成员订阅。
 typedef LoginIdentityHook = Future<void> Function(LoginIdentity identity);
 
+/// 抓头像字节 (默认 fetchAvatarBytes); 测试注入假实现。
+typedef AvatarFetcher = Future<Uint8List?> Function(String url);
+
 class LoginController extends ChangeNotifier {
   LoginController({
     required GoogleSignInFlow flow,
     LoginStorage? storage,
     DateTime Function()? clock,
+    AvatarFetcher? avatarFetcher,
   })  : _flow = flow,
         _storage = storage ?? SecureLoginStorage(),
-        _clock = clock ?? DateTime.now;
+        _clock = clock ?? DateTime.now,
+        _avatarFetcher = avatarFetcher ?? fetchAvatarBytes;
 
   static const String keyIdentity = 'login_identity_v1';
   static const String keySkipped = 'login_skipped_v1';
@@ -178,6 +223,7 @@ class LoginController extends ChangeNotifier {
   final GoogleSignInFlow _flow;
   final LoginStorage _storage;
   final DateTime Function() _clock;
+  final AvatarFetcher _avatarFetcher;
 
   LoginPhase _phase = LoginPhase.restoring;
   LoginPhase _phaseBeforeSignIn = LoginPhase.needsChoice;
@@ -225,6 +271,31 @@ class LoginController extends ChangeNotifier {
     _identity = identity;
     _phase = next;
     notifyListeners();
+    if (identity != null) unawaited(_backfillAvatar(identity));
+  }
+
+  /// 有头像 URL 但还没本地缓存时抓一次存下 (旧版本登录的身份、或上次
+  /// 没抓到)。尽力而为: 失败就继续字母/URL 显示, 下次启动再试。
+  Future<void> _backfillAvatar(LoginIdentity identity) async {
+    if (identity.avatarUrl.isEmpty || identity.avatarBytesBase64.isNotEmpty) {
+      return;
+    }
+    final Uint8List? bytes = await _avatarFetcher(identity.avatarUrl);
+    if (bytes == null || bytes.isEmpty || bytes.length > kMaxAvatarBytes) {
+      return;
+    }
+    final LoginIdentity? current = _identity;
+    if (current == null || current.accountRefHash != identity.accountRefHash) {
+      return;
+    }
+    final LoginIdentity updated = current.withAvatarBytes(bytes);
+    _identity = updated;
+    notifyListeners();
+    try {
+      await _storage.write(keyIdentity, jsonEncode(updated.toJson()));
+    } catch (_) {
+      // 存不下只影响下次启动, 本次显示已用上。
+    }
   }
 
   Future<void> signInWithGoogle() async {
@@ -262,6 +333,7 @@ class LoginController extends ChangeNotifier {
     _identity = identity;
     _phase = LoginPhase.signedIn;
     notifyListeners();
+    unawaited(_backfillAvatar(identity));
     unawaited(syncIdentity());
   }
 

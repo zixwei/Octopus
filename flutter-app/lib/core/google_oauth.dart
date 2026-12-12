@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
@@ -329,6 +330,38 @@ String? validAvatarUrl(dynamic value) {
   final Uri? uri = Uri.tryParse(value);
   if (uri == null || uri.scheme != 'https' || uri.host.isEmpty) return null;
   return value;
+}
+
+/// 头像本地缓存上限: s96 头像只有几 KB, 超过 512KB 一律不缓存。
+const int kMaxAvatarBytes = 512 * 1024;
+
+/// 登录时 (或启动补抓时) 把 picture 头像抓成本地字节, 显示时不再依赖
+/// 头像 CDN 当场可达 (真机网络/代理下 lh3.googleusercontent.com 常打不开,
+/// 而登录换 token 那一刻 Google 是通的)。失败/非图片/过大一律返回 null,
+/// 调用方回退字母占位, 不影响登录。
+Future<Uint8List?> fetchAvatarBytes(String url, {Dio? dio}) async {
+  if (validAvatarUrl(url) == null) return null;
+  try {
+    final Response<List<int>> response = await (dio ?? Dio()).get<List<int>>(
+      url,
+      options: Options(
+        responseType: ResponseType.bytes,
+        sendTimeout: const Duration(seconds: 10),
+        receiveTimeout: const Duration(seconds: 10),
+        validateStatus: (int? status) => status == 200,
+      ),
+    );
+    final List<int>? data = response.data;
+    if (data == null || data.isEmpty || data.length > kMaxAvatarBytes) {
+      return null;
+    }
+    final String contentType =
+        response.headers.value(Headers.contentTypeHeader) ?? '';
+    if (!contentType.startsWith('image/')) return null;
+    return Uint8List.fromList(data);
+  } catch (_) {
+    return null;
+  }
 }
 
 const Set<String> googleIssuers = <String>{

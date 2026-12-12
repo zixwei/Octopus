@@ -1032,6 +1032,7 @@ class _MainShellState extends ConsumerState<MainShell> {
                                         child: AccountAvatar(
                                           initial: identity?.avatarInitial,
                                           imageUrl: identity?.avatarUrl,
+                                          imageBytes: identity?.avatarBytes,
                                           radius: 14,
                                         ),
                                       ),
@@ -1780,7 +1781,9 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
             ListTile(
               contentPadding: EdgeInsets.zero,
               leading: AccountAvatar(
-                  initial: identity.avatarInitial, imageUrl: identity.avatarUrl),
+                  initial: identity.avatarInitial,
+                  imageUrl: identity.avatarUrl,
+                  imageBytes: identity.avatarBytes),
               title: Text(identity.maskedEmail.isEmpty ? 'Google 账号' : identity.maskedEmail,
                   overflow: TextOverflow.ellipsis),
               subtitle: const Text('已用 Google 登录 · 成员订阅与该账号绑定'),

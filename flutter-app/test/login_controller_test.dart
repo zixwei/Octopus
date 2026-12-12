@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -53,11 +54,14 @@ class FakeFlow implements GoogleSignInFlow {
 const String kSub = '109876543210987654321';
 final String kHash = sha256.convert(utf8.encode(kSub)).toString();
 
-Future<LoginController> restored(FakeFlow flow, MemoryLoginStorage storage) async {
+Future<LoginController> restored(FakeFlow flow, MemoryLoginStorage storage,
+    {AvatarFetcher? avatarFetcher}) async {
   final LoginController c = LoginController(
     flow: flow,
     storage: storage,
     clock: () => DateTime.utc(2026, 12, 11, 15),
+    // 测试默认不真抓头像 (CDN 不可达), 需要时注入假抓取。
+    avatarFetcher: avatarFetcher ?? (_) async => null,
   );
   await c.restore();
   return c;
@@ -171,6 +175,56 @@ void main() {
       final LoginController third = await restored(FakeFlow(), s);
       expect(third.phase, LoginPhase.signedIn);
       expect(third.identity!.avatarUrl, '');
+      expect(third.identity!.avatarInitial, 'X');
+    });
+
+    test('avatar bytes are cached locally at sign-in and survive restart',
+        () async {
+      final Uint8List png = Uint8List.fromList(<int>[137, 80, 78, 71]);
+      int fetches = 0;
+      final FakeFlow flow = FakeFlow();
+      final MemoryLoginStorage s = MemoryLoginStorage();
+      final LoginController c = await restored(flow, s,
+          avatarFetcher: (String url) async {
+        fetches++;
+        expect(url, 'https://lh3.googleusercontent.com/a/photo=s96-c');
+        return png;
+      });
+      final Future<void> f = c.signInWithGoogle();
+      flow.succeed(pictureUrl: 'https://lh3.googleusercontent.com/a/photo=s96-c');
+      await f;
+      await Future<void>.delayed(Duration.zero);
+      expect(fetches, 1);
+      expect(c.identity!.avatarBytes, png);
+      final LoginController again = await restored(FakeFlow(), s,
+          avatarFetcher: (_) async => throw StateError('must not fetch'));
+      expect(again.identity!.avatarBytes, png);
+    });
+
+    test('restore backfills local avatar for an old identity; failure is ok',
+        () async {
+      final MemoryLoginStorage s = MemoryLoginStorage();
+      final FakeFlow flow = FakeFlow();
+      final LoginController c = await restored(flow, s);
+      final Future<void> f = c.signInWithGoogle();
+      flow.succeed(pictureUrl: 'https://lh3.googleusercontent.com/a/photo=s96-c');
+      await f;
+      expect(c.identity!.avatarBytes, isNull);
+      final Uint8List png = Uint8List.fromList(<int>[137, 80, 78, 71]);
+      final LoginController again =
+          await restored(FakeFlow(), s, avatarFetcher: (_) async => png);
+      await Future<void>.delayed(Duration.zero);
+      expect(again.identity!.avatarBytes, png);
+      // 抓不到 (CDN 不可达) 不踢登录, 字母兜底照常。
+      final Map<String, dynamic> stored =
+          jsonDecode(s.values[LoginController.keyIdentity]!)
+              as Map<String, dynamic>;
+      stored['avatar_bytes'] = 'not-base64!!';
+      s.values[LoginController.keyIdentity] = jsonEncode(stored);
+      final LoginController third = await restored(FakeFlow(), s);
+      await Future<void>.delayed(Duration.zero);
+      expect(third.phase, LoginPhase.signedIn);
+      expect(third.identity!.avatarBytes, isNull);
       expect(third.identity!.avatarInitial, 'X');
     });
 
