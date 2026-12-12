@@ -31,6 +31,7 @@ import 'pages/login_page.dart';
 import 'pages/tasks_page.dart';
 import 'pages/workflows_page.dart';
 import 'theme/app_theme.dart';
+import 'widgets/window_controls.dart';
 
 final GlobalKey<ScaffoldMessengerState> rootScaffoldMessengerKey =
     GlobalKey<ScaffoldMessengerState>();
@@ -288,7 +289,18 @@ class AgentFleetApp extends StatelessWidget {
             glass: prefs['glass'] != false,
             reduceMotion: prefs['reduceMotion'] == true,
             compact: prefs['compactList'] == true,
-            child: child ?? const SizedBox.shrink(),
+            // 无边框窗口: 最小化/最大化/关闭以覆盖层固定右上角,
+            // 登录、启动、报错等无标题栏页面也有关窗按钮。
+            child: Stack(
+              children: <Widget>[
+                child ?? const SizedBox.shrink(),
+                const Positioned(
+                  top: 0,
+                  right: 0,
+                  child: WindowControls(),
+                ),
+              ],
+            ),
           ),
           home: const RootGate(),
         );
@@ -1145,27 +1157,9 @@ class _TitleBarState extends State<_TitleBar> {
               ),
             ),
           ),
-          const SizedBox(width: AppSpacing.sm),
-          IconButton(
-            tooltip: '最小化',
-            iconSize: 16,
-            onPressed: () => windowManager.minimize(),
-            icon: const Icon(Icons.remove),
-          ),
-          IconButton(
-            tooltip: '最大化',
-            iconSize: 16,
-            onPressed: () async => await windowManager.isMaximized()
-                ? windowManager.unmaximize()
-                : windowManager.maximize(),
-            icon: const Icon(Icons.crop_square),
-          ),
-          IconButton(
-            tooltip: '关闭',
-            iconSize: 16,
-            onPressed: () => windowManager.close(),
-            icon: const Icon(Icons.close),
-          ),
+          // 给右上角窗口按钮覆盖层留位, SSE 胶囊不被遮挡;
+          // 左侧 DragToMoveArea 拖拽区不受影响。
+          const SizedBox(width: WindowControls.totalWidth + AppSpacing.sm),
         ],
       ),
     );
