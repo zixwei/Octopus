@@ -10,6 +10,7 @@ import '../core/errors.dart';
 import '../core/event_stream.dart';
 import '../core/models.dart';
 import '../theme/app_theme.dart';
+import '../widgets/app_top_bar.dart';
 
 class ConnectorsPage extends ConsumerStatefulWidget {
   const ConnectorsPage({super.key});
@@ -232,19 +233,15 @@ class _ConnectorsPageState extends ConsumerState<ConnectorsPage> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-              child: Row(
-                children: <Widget>[
-                  Expanded(
-                    child: Text('连接器',
-                        style: Theme.of(context).textTheme.titleMedium),
-                  ),
-                  if (_fallbackPolling)
-                    Padding(
-                      padding: const EdgeInsets.only(right: AppSpacing.sm),
-                      child: Text('离线-轮询中',
-                          style: Theme.of(context).textTheme.labelMedium),
-                    ),
+              padding: const EdgeInsets.fromLTRB(
+                  AppSpacing.lg, AppSpacing.lg, AppSpacing.lg, AppSpacing.md),
+              child: PageHeader(
+                title: '连接器',
+                titleTrailing: _fallbackPolling
+                    ? Text('离线-轮询中',
+                        style: Theme.of(context).textTheme.labelMedium)
+                    : null,
+                actions: <Widget>[
                   FilledButton.icon(
                     onPressed: _openCreateDialog,
                     icon: const Icon(Icons.add),
@@ -305,7 +302,8 @@ class _ConnectorsPageState extends ConsumerState<ConnectorsPage> {
       );
     }
     return ListView.separated(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      padding: const EdgeInsets.symmetric(
+          horizontal: AppSpacing.lg, vertical: AppSpacing.sm),
       itemCount: _connectors.length,
       separatorBuilder: (_, __) => const SizedBox(height: 8),
       itemBuilder: (BuildContext context, int index) {

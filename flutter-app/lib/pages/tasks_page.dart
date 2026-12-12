@@ -13,6 +13,7 @@ import '../core/models.dart';
 import '../core/subscription_status.dart';
 import '../core/vendor_logos.dart';
 import '../theme/app_theme.dart';
+import '../widgets/app_top_bar.dart';
 import 'agents_page.dart' show kSeedAgentIds;
 import 'task_detail_page.dart';
 
@@ -272,26 +273,20 @@ class _TasksPageState extends ConsumerState<TasksPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       body: Padding(
-        padding: const EdgeInsets.all(AppSpacing.lg),
+        padding: PageHeader.pagePadding,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Row(
-                  children: [
-                    Text('任务', style: Theme.of(context).textTheme.titleLarge),
-                    const SizedBox(width: AppSpacing.sm),
-                    // 连接模式指示: 实时 = 事件驱动; 离线-轮询中 = SSE 断开超 30s 的回退。
-                    Text(
-                      _streamLive
-                          ? '实时'
-                          : (_fallbackPolling ? '离线-轮询中' : '重连中'),
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                  ],
-                ),
+            PageHeader(
+              title: '任务',
+              // 连接模式指示: 实时 = 事件驱动; 离线-轮询中 = SSE 断开超 30s 的回退。
+              titleTrailing: Text(
+                _streamLive
+                    ? '实时'
+                    : (_fallbackPolling ? '离线-轮询中' : '重连中'),
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+              actions: <Widget>[
                 FilledButton.icon(
                   onPressed: _openNewTaskDialog,
                   icon: const Icon(Icons.add),

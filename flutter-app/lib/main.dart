@@ -33,6 +33,7 @@ import 'pages/login_page.dart';
 import 'pages/tasks_page.dart';
 import 'pages/workflows_page.dart';
 import 'theme/app_theme.dart';
+import 'widgets/app_top_bar.dart';
 import 'widgets/window_controls.dart';
 
 final GlobalKey<ScaffoldMessengerState> rootScaffoldMessengerKey =
@@ -639,23 +640,30 @@ class _EmbeddedHubStartingPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      body: Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            ClipRRect(
-              borderRadius: BorderRadius.circular(24),
-              child: Image.asset('assets/octopus-mark.png',
-                  width: 96, height: 96),
+      body: Column(
+        children: <Widget>[
+          const AppTopBar(pageTitle: '启动'),
+          Expanded(
+            child: Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(24),
+                    child: Image.asset('assets/octopus-mark.png',
+                        width: 96, height: 96),
+                  ),
+                  const SizedBox(height: 20),
+                  const CircularProgressIndicator(),
+                  const SizedBox(height: 16),
+                  Text('正在启动 Octopus…', style: Theme.of(context).textTheme.titleMedium),
+                  const SizedBox(height: 4),
+                  const Text('首次启动需要多等几秒'),
+                ],
+              ),
             ),
-            const SizedBox(height: 20),
-            const CircularProgressIndicator(),
-            const SizedBox(height: 16),
-            Text('正在启动 Octopus…', style: Theme.of(context).textTheme.titleMedium),
-            const SizedBox(height: 4),
-            const Text('首次启动需要多等几秒'),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
@@ -675,29 +683,36 @@ class _EmbeddedHubErrorPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      body: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 480),
-          child: Padding(
-            padding: const EdgeInsets.all(24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                Text('本地 Hub 未能启动', style: Theme.of(context).textTheme.titleLarge),
-                const SizedBox(height: 12),
-                SelectableText(message),
-                const SizedBox(height: 20),
-                FilledButton(onPressed: onRetry, child: const Text('重试')),
-                const SizedBox(height: 8),
-                TextButton(
-                  onPressed: onUseRemote,
-                  child: const Text('改为连接远程 Hub (高级)'),
+      body: Column(
+        children: <Widget>[
+          const AppTopBar(pageTitle: '本地 Hub'),
+          Expanded(
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 480),
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      Text('本地 Hub 未能启动', style: Theme.of(context).textTheme.titleLarge),
+                      const SizedBox(height: 12),
+                      SelectableText(message),
+                      const SizedBox(height: 20),
+                      FilledButton(onPressed: onRetry, child: const Text('重试')),
+                      const SizedBox(height: 8),
+                      TextButton(
+                        onPressed: onUseRemote,
+                        child: const Text('改为连接远程 Hub (高级)'),
+                      ),
+                    ],
+                  ),
                 ),
-              ],
+              ),
             ),
           ),
-        ),
+        ],
       ),
     );
   }
@@ -820,77 +835,85 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      body: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 420),
-          child: Padding(
-            padding: const EdgeInsets.all(24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                Text('连接远程 Hub', style: Theme.of(context).textTheme.titleLarge),
-                const SizedBox(height: 4),
-                const Text('高级: 连接自托管的远程 Hub。默认使用本机内置 Hub, 无需填写。'),
-                const SizedBox(height: 16),
-                TextField(
-                  controller: _hubUrlController,
-                  decoration: const InputDecoration(labelText: 'Hub 地址'),
-                ),
-                if (_isPlainHttpNonLoopback) ...[
-                  const SizedBox(height: 8),
-                  Text(
-                    '注意: 该地址为明文 http 且非本机, 租户密钥将明文传输, '
-                    '建议使用 https 或本机地址。',
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.error,
-                    ),
+      body: Column(
+        children: <Widget>[
+          const AppTopBar(pageTitle: '连接远程 Hub'),
+          Expanded(
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 420),
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      Text('连接远程 Hub', style: Theme.of(context).textTheme.titleLarge),
+                      const SizedBox(height: 4),
+                      const Text('高级: 连接自托管的远程 Hub。默认使用本机内置 Hub, 无需填写。'),
+                      const SizedBox(height: 16),
+                      TextField(
+                        controller: _hubUrlController,
+                        decoration: const InputDecoration(labelText: 'Hub 地址'),
+                      ),
+                      if (_isPlainHttpNonLoopback) ...[
+                        const SizedBox(height: 8),
+                        Text(
+                          '注意: 该地址为明文 http 且非本机, 租户密钥将明文传输, '
+                          '建议使用 https 或本机地址。',
+                          style: TextStyle(
+                            color: Theme.of(context).colorScheme.error,
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: _tenantKeyController,
+                        obscureText: true,
+                        decoration: const InputDecoration(labelText: '租户密钥'),
+                      ),
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: _tenantIdController,
+                        decoration: const InputDecoration(
+                          labelText: '租户 ID (预算页用, 可空)',
+                        ),
+                      ),
+                      const SizedBox(height: 20),
+                      ElevatedButton(
+                        onPressed: _verifying ? null : _save,
+                        child: _verifying
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : const Text('保存并验证'),
+                      ),
+                      const SizedBox(height: 8),
+                      TextButton(
+                        onPressed: _verifying ? null : _clear,
+                        child: const Text('清除凭据'),
+                      ),
+                      if (widget.onUseEmbedded != null)
+                        TextButton(
+                          onPressed: _verifying ? null : widget.onUseEmbedded,
+                          child: const Text('使用内置 Hub (默认)'),
+                        ),
+                    ],
                   ),
-                ],
-                const SizedBox(height: 12),
-                TextField(
-                  controller: _tenantKeyController,
-                  obscureText: true,
-                  decoration: const InputDecoration(labelText: '租户密钥'),
                 ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: _tenantIdController,
-                  decoration: const InputDecoration(
-                    labelText: '租户 ID (预算页用, 可空)',
-                  ),
-                ),
-                const SizedBox(height: 20),
-                ElevatedButton(
-                  onPressed: _verifying ? null : _save,
-                  child: _verifying
-                      ? const SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Text('保存并验证'),
-                ),
-                const SizedBox(height: 8),
-                TextButton(
-                  onPressed: _verifying ? null : _clear,
-                  child: const Text('清除凭据'),
-                ),
-                if (widget.onUseEmbedded != null)
-                  TextButton(
-                    onPressed: _verifying ? null : widget.onUseEmbedded,
-                    child: const Text('使用内置 Hub (默认)'),
-                  ),
-              ],
+              ),
             ),
           ),
-        ),
+        ],
       ),
     );
   }
 }
 
-/// 主壳: 自绘标题栏 (SSE 胶囊) + 左侧窄图标栏 + 内容区 + 光斑背景。
+/// 主壳: 统一顶栏 (AppTopBar: 品牌 + 当前页 + SSE + 窗口按钮同线)
+/// + 左侧窄图标栏 + 内容区 + 光斑背景。
 class MainShell extends ConsumerStatefulWidget {
   const MainShell({super.key, this.onCredentialsCleared});
 
@@ -1139,7 +1162,11 @@ class _MainShellState extends ConsumerState<MainShell> {
           const Positioned.fill(child: _AuroraBackground()),
           Column(
             children: <Widget>[
-              _TitleBar(status: _status),
+              AppTopBar(
+                pageTitle: _entries[_selectedIndex].label,
+                sseLabel: streamStatusView(_status).$1,
+                sseColor: streamStatusView(_status).$2,
+              ),
               Expanded(
                 child: Row(
                   children: <Widget>[
@@ -1233,83 +1260,6 @@ class _MainShellState extends ConsumerState<MainShell> {
       return ('重连中', AppColors.statusAmber);
     case EventStreamStatus.disconnected:
       return ('已断开', AppColors.statusRed);
-  }
-}
-
-/// 自绘标题栏: 拖动区 + SSE 胶囊 + 窗口按钮。
-class _TitleBar extends StatefulWidget {
-  const _TitleBar({required this.status});
-
-  final EventStreamStatus status;
-
-  @override
-  State<_TitleBar> createState() => _TitleBarState();
-}
-
-class _TitleBarState extends State<_TitleBar> {
-  @override
-  Widget build(BuildContext context) {
-    final (String label, Color color) = streamStatusView(widget.status);
-    final String text = 'SSE $label';
-    return SizedBox(
-      height: 36,
-      child: Row(
-        children: <Widget>[
-          Expanded(
-            child: DragToMoveArea(
-              child: Padding(
-                padding: const EdgeInsets.only(left: AppSpacing.lg),
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(5),
-                        child: Image.asset('assets/octopus-mark.png',
-                            width: 18, height: 18),
-                      ),
-                      const SizedBox(width: 8),
-                      Text('Octopus',
-                          style: Theme.of(context).textTheme.labelMedium),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ),
-          Tooltip(
-            message: '真实连接状态',
-            child: PressScale(
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                    horizontal: AppSpacing.md, vertical: AppSpacing.xs),
-                decoration: BoxDecoration(
-                  color: AppColors.glassFillDark,
-                  borderRadius: BorderRadius.circular(999),
-                  border: Border.all(color: AppColors.glassBorderDark),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    Container(
-                      width: 8,
-                      height: 8,
-                      decoration: BoxDecoration(shape: BoxShape.circle, color: color),
-                    ),
-                    const SizedBox(width: AppSpacing.xs),
-                    Text(text, style: Theme.of(context).textTheme.labelMedium),
-                  ],
-                ),
-              ),
-            ),
-          ),
-          // 给右上角窗口按钮覆盖层留位, SSE 胶囊不被遮挡;
-          // 左侧 DragToMoveArea 拖拽区不受影响。
-          const SizedBox(width: WindowControls.totalWidth + AppSpacing.sm),
-        ],
-      ),
-    );
   }
 }
 

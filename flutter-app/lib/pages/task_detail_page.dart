@@ -12,7 +12,7 @@ import '../core/errors.dart';
 import '../core/event_stream.dart';
 import '../core/models.dart';
 import '../theme/app_theme.dart';
-import '../widgets/window_controls.dart';
+import '../widgets/app_top_bar.dart';
 import 'agents_page.dart' show kSeedAgentIds;
 
 class TaskDetailPage extends ConsumerStatefulWidget {
@@ -440,42 +440,49 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        title: Text(_task?.title ?? '任务详情'),
-        // 连接模式指示: 实时 = 事件驱动, 轮询 = SSE 已断开超 30s 的回退。
-        actions: <Widget>[
-          Padding(
-            padding: const EdgeInsets.only(right: AppSpacing.md),
-            child: Center(
-              child: Text(
-                _streamLive
-                    ? '实时'
-                    : (_fallbackPolling ? '离线-轮询中' : '重连中'),
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
+      body: Column(
+        children: <Widget>[
+          // 统一顶栏替代系统 AppBar: 不再与窗口按钮覆盖层叠第二层,
+          // 返回 + 品牌 + 任务标题 + SSE 胶囊 + 窗口按钮同一行。
+          // 连接模式: 实时 = SSE 已连接; 轮询回退 = 已断开超 30s。
+          AppTopBar(
+            pageTitle: _task?.title ?? '任务详情',
+            leading: IconButton(
+              tooltip: '返回',
+              icon: const Icon(Icons.arrow_back, size: 18),
+              onPressed: () => Navigator.of(context).maybePop(),
             ),
+            sseLabel: _streamLive
+                ? '已连接'
+                : (_fallbackPolling ? '已断开' : '重连中'),
+            sseColor: _streamLive
+                ? AppColors.accent
+                : (_fallbackPolling
+                    ? AppColors.statusRed
+                    : AppColors.statusAmber),
           ),
-          // 全局窗口控制覆盖层在右上角, 状态文字后留位避免被三按钮压住。
-          const SizedBox(width: WindowControls.totalWidth),
+          Expanded(
+            child: _loadingTask
+                ? const Center(child: CircularProgressIndicator())
+                : _taskError != null && _task == null
+                    ? Center(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            Text(_taskError!),
+                            const SizedBox(height: AppSpacing.md),
+                            FilledButton(
+                              onPressed: () =>
+                                  _loadTaskDetail(showSpinner: true),
+                              child: const Text('重试'),
+                            ),
+                          ],
+                        ),
+                      )
+                    : _buildContent(),
+          ),
         ],
       ),
-      body: _loadingTask
-          ? const Center(child: CircularProgressIndicator())
-          : _taskError != null && _task == null
-              ? Center(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(_taskError!),
-                      const SizedBox(height: AppSpacing.md),
-                      FilledButton(
-                        onPressed: () => _loadTaskDetail(showSpinner: true),
-                        child: const Text('重试'),
-                      ),
-                    ],
-                  ),
-                )
-              : _buildContent(),
     );
   }
 
