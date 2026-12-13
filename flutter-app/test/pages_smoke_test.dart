@@ -579,8 +579,8 @@ void main() {
     expect(find.text('Alice Agent'), findsOneWidget);
     // 重建后的成员行只显示名字、角色与四态状态, 不再显示原始 agentId / status /
     // presence / 能力数 (§4.1 四态: Active 且无进行中任务、无待批准 = 空闲)。
-    expect(find.text('角色未知'), findsOneWidget);
-    expect(find.text('空闲'), findsNWidgets(2)); // 行内状态徽章 + 状态行
+    expect(find.textContaining('角色未知'), findsOneWidget); // 角色与状态行合并一行 (2026-12-13 紧凑列表)
+    expect(find.text('空闲'), findsOneWidget); // 状态徽章 (状态行已并入角色行)
     // 点开行: 打开该成员的会话面板, 显示当前 submitted 任务与消息。
     await tester.tap(find.text('Alice Agent'));
     await tester.pump();
