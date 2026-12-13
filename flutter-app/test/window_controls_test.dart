@@ -75,6 +75,34 @@ void main() {
     expect(await hoverBackground('最小化'), const Color(0x33FFFFFF));
   });
 
+  testWidgets('悬浮提示是深色底, 不弹白框', (WidgetTester tester) async {
+    await tester.pumpWidget(_host());
+    // 主题层锁定: tooltipTheme 底色必须是深色 surface, 不是 M3 默认
+    // inverseSurface (深色主题下为浅色, 真机悬浮最大化按钮弹白框)。
+    final TooltipThemeData tooltipTheme =
+        Theme.of(tester.element(find.byType(WindowControls))).tooltipTheme;
+    final BoxDecoration decoration =
+        tooltipTheme.decoration! as BoxDecoration;
+    expect(decoration.color, AppColors.darkSurface);
+    expect(tooltipTheme.textStyle?.color, AppColors.textPrimaryDark);
+
+    // 行为层: 鼠标悬浮最大化按钮, 提示文字出现且底色深色。
+    final TestGesture gesture =
+        await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await gesture.addPointer(location: Offset.zero);
+    addTearDown(gesture.removePointer);
+    await gesture.moveTo(tester.getCenter(find.byTooltip('最大化')));
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    expect(find.text('最大化'), findsOneWidget);
+    final Container tip = tester.widget<Container>(
+      find
+          .ancestor(of: find.text('最大化'), matching: find.byType(Container))
+          .first,
+    );
+    expect((tip.decoration! as BoxDecoration).color, AppColors.darkSurface);
+  });
+
   testWidgets('按钮区尺寸固定, 标题栏可按 totalWidth 留位',
       (WidgetTester tester) async {
     await tester.pumpWidget(_host());
