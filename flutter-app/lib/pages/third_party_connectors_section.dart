@@ -8,8 +8,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../core/third_party_connectors.dart';
 import '../theme/app_theme.dart';
 
-/// 连接器页顶部的"第三方连接"区: GitHub / Crosswalk 填密钥真连,
-/// 其余明确标"即将支持"。密钥只进本机安全存储, 页面不回显明文。
+/// 连接器页顶部的"第三方连接"区: 每家填密钥/令牌真连, 同一家可连
+/// 多个账号, 每账号独立条目独立断开。密钥只进本机安全存储,
+/// 页面不回显明文。
 class ThirdPartyConnectorsSection extends ConsumerStatefulWidget {
   const ThirdPartyConnectorsSection({super.key});
 
@@ -34,8 +35,9 @@ class _ThirdPartyConnectorsSectionState
 
   Future<void> _load() async {
     try {
-      final List<ThirdPartyConnection> connections =
-          await ref.read(thirdPartyConnectorStoreProvider).listConnections();
+      final List<ThirdPartyConnection> connections = await ref
+          .read(thirdPartyConnectorStoreProvider)
+          .listConnections();
       if (!mounted) return;
       setState(() {
         _connections = connections;
@@ -51,20 +53,21 @@ class _ThirdPartyConnectorsSectionState
     }
     // 自定义连接器后补, 读不到不挡第三方目录。
     try {
-      final List<CustomConnector> custom =
-          await ref.read(customConnectorStoreProvider).list();
+      final List<CustomConnector> custom = await ref
+          .read(customConnectorStoreProvider)
+          .list();
       if (!mounted) return;
       setState(() => _custom = custom);
     } catch (_) {}
   }
 
   Future<void> _connect(ThirdPartyConnection connection) async {
-    final ({String key, String baseUrl})? result =
-        await showDialog<({String key, String baseUrl})>(
-      context: context,
-      builder: (BuildContext dialogContext) =>
-          _ConnectDialog(def: connection.def),
-    );
+    final ({String key, String baseUrl, String accountLabel})? result =
+        await showDialog<({String key, String baseUrl, String accountLabel})>(
+          context: context,
+          builder: (BuildContext dialogContext) =>
+              _ConnectDialog(def: connection.def, again: connection.connected),
+        );
     if (result == null || !mounted) return;
     setState(() => _busyIds.add(connection.def.id));
     try {
@@ -89,13 +92,19 @@ class _ThirdPartyConnectorsSectionState
     }
   }
 
-  Future<void> _disconnect(ThirdPartyConnection connection) async {
+  Future<void> _disconnect(
+    ThirdPartyConnection connection,
+    ThirdPartyAccount account,
+  ) async {
     final bool? confirmed = await showDialog<bool>(
       context: context,
       builder: (BuildContext dialogContext) {
         return AlertDialog(
-          title: Text('断开 ${connection.def.name}'),
-          content: const Text('断开后会删掉存在这台电脑上的密钥, 需要时重新粘贴即可。'),
+          title: Text('断开 ${connection.def.name} · ${account.displayLabel}'),
+          content: const Text(
+            '断开后会删掉这个账号存在这台电脑上的密钥, '
+            '其他账号不受影响, 需要时重新粘贴即可。',
+          ),
           actions: <Widget>[
             TextButton(
               onPressed: () => Navigator.of(dialogContext).pop(false),
@@ -114,7 +123,7 @@ class _ThirdPartyConnectorsSectionState
     try {
       await ref
           .read(thirdPartyConnectorStoreProvider)
-          .disconnect(connection.def);
+          .disconnectAccount(connection.def, account.accountId);
       await _load();
     } catch (_) {
       if (!mounted) return;
@@ -134,9 +143,7 @@ class _ThirdPartyConnectorsSectionState
         const SizedBox(height: 4),
         Text(
           '连上后 agent 可以用这些服务干活。密钥只存在这台电脑的安全存储里, 不会发给 Hub。',
-          style: Theme.of(context)
-              .textTheme
-              .bodySmall
+          style: Theme.of(context).textTheme.bodySmall
               ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
         ),
         const SizedBox(height: 12),
@@ -159,7 +166,8 @@ class _ThirdPartyConnectorsSectionState
               connection: connection,
               busy: _busyIds.contains(connection.def.id),
               onConnect: () => _connect(connection),
-              onDisconnect: () => _disconnect(connection),
+              onDisconnectAccount: (ThirdPartyAccount account) =>
+                  _disconnect(connection, account),
             ),
             const SizedBox(height: 8),
           ],
@@ -184,16 +192,16 @@ class _ThirdPartyConnectorsSectionState
           Text(
             '自己加的服务: 填名称、服务地址和密钥, 密钥只存在这台电脑的安全存储里。',
             style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
-                ),
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
           ),
           const SizedBox(height: 12),
           if (_custom.isEmpty)
             Text(
               '还没有自定义连接器',
               style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
             )
           else
             for (final CustomConnector custom in _custom) ...<Widget>[
@@ -201,7 +209,8 @@ class _ThirdPartyConnectorsSectionState
                 custom: custom,
                 busy: _busyIds.contains(custom.id),
                 onConnect: () => _connectCustom(custom),
-                onDisconnect: () => _disconnectCustom(custom),
+                onDisconnectAccount: (ThirdPartyAccount account) =>
+                    _disconnectCustom(custom, account),
                 onDelete: () => _deleteCustom(custom),
               ),
               const SizedBox(height: 8),
@@ -218,18 +227,20 @@ class _ThirdPartyConnectorsSectionState
     );
     if (result == null || !mounted) return;
     try {
-      await ref.read(customConnectorStoreProvider).add(
+      await ref
+          .read(customConnectorStoreProvider)
+          .add(
             name: result.name,
             description: result.description,
             baseUrl: result.baseUrl,
             iconBase64: result.iconBase64,
             key: result.key,
+            accountLabel: result.accountLabel,
           );
       await _load();
       if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('${result.name} 已添加')));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('${result.name} 已添加')));
     } catch (error) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -243,16 +254,18 @@ class _ThirdPartyConnectorsSectionState
   }
 
   Future<void> _connectCustom(CustomConnector custom) async {
-    final ({String key, String baseUrl})? result =
-        await showDialog<({String key, String baseUrl})>(
-      context: context,
-      builder: (BuildContext dialogContext) =>
-          _ConnectDialog(def: _customDef(custom)),
-    );
+    final ({String key, String baseUrl, String accountLabel})? result =
+        await showDialog<({String key, String baseUrl, String accountLabel})>(
+          context: context,
+          builder: (BuildContext dialogContext) =>
+              _ConnectDialog(def: _customDef(custom), askAccountLabel: true),
+        );
     if (result == null || !mounted) return;
     setState(() => _busyIds.add(custom.id));
     try {
-      await ref.read(customConnectorStoreProvider).connect(custom.id, result.key);
+      await ref
+          .read(customConnectorStoreProvider)
+          .connect(custom.id, result.key, accountLabel: result.accountLabel);
       await _load();
     } catch (error) {
       if (!mounted) return;
@@ -279,10 +292,15 @@ class _ThirdPartyConnectorsSectionState
     );
   }
 
-  Future<void> _disconnectCustom(CustomConnector custom) async {
+  Future<void> _disconnectCustom(
+    CustomConnector custom,
+    ThirdPartyAccount account,
+  ) async {
     setState(() => _busyIds.add(custom.id));
     try {
-      await ref.read(customConnectorStoreProvider).disconnect(custom.id);
+      await ref
+          .read(customConnectorStoreProvider)
+          .disconnect(custom.id, accountId: account.accountId);
       await _load();
     } finally {
       if (mounted) setState(() => _busyIds.remove(custom.id));
@@ -320,24 +338,20 @@ class _ThirdPartyCard extends StatelessWidget {
     required this.connection,
     required this.busy,
     required this.onConnect,
-    required this.onDisconnect,
+    required this.onDisconnectAccount,
   });
 
   final ThirdPartyConnection connection;
   final bool busy;
   final VoidCallback onConnect;
-  final VoidCallback onDisconnect;
+  final void Function(ThirdPartyAccount account) onDisconnectAccount;
 
   String get _statusLabel {
     if (connection.comingSoon) return '即将支持';
-    return connection.connected ? '已连接' : '未连接';
-  }
-
-  String get _subtitle {
-    final String base = connection.def.description;
-    if (!connection.connected) return base;
-    final String? label = connection.accountLabel;
-    return label == null || label.isEmpty ? base : '$base · $label';
+    if (!connection.connected) return '未连接';
+    return connection.accounts.length > 1
+        ? '已连接 ${connection.accounts.length} 个账号'
+        : '已连接';
   }
 
   @override
@@ -351,61 +365,77 @@ class _ThirdPartyCard extends StatelessWidget {
       ),
       child: Padding(
         padding: const EdgeInsets.all(16),
-        child: Row(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            _ConnectorLogo(logoAsset: connection.def.logoAsset),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Text(
-                    connection.def.name,
-                    style: Theme.of(context).textTheme.titleSmall,
+            Row(
+              children: <Widget>[
+                _ConnectorLogo(logoAsset: connection.def.logoAsset),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        connection.def.name,
+                        style: Theme.of(context).textTheme.titleSmall,
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        connection.def.description,
+                        style: Theme.of(context).textTheme.bodySmall
+                            ?.copyWith(color: colorScheme.onSurfaceVariant),
+                      ),
+                    ],
                   ),
-                  const SizedBox(height: 4),
-                  Text(
-                    _subtitle,
-                    style: Theme.of(context)
-                        .textTheme
-                        .bodySmall
-                        ?.copyWith(color: colorScheme.onSurfaceVariant),
+                ),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
                   ),
-                ],
-              ),
+                  decoration: BoxDecoration(
+                    color: connection.connected
+                        ? colorScheme.primaryContainer
+                        : colorScheme.surfaceContainerHighest,
+                    borderRadius: BorderRadius.circular(AppRadius.small),
+                  ),
+                  child: Text(
+                    _statusLabel,
+                    style: Theme.of(context).textTheme.labelSmall,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                if (connection.comingSoon)
+                  const OutlinedButton(onPressed: null, child: Text('即将支持'))
+                else if (connection.connected)
+                  OutlinedButton.icon(
+                    onPressed: busy ? null : onConnect,
+                    icon: const Icon(Icons.add, size: 18),
+                    label: const Text('再连接一个'),
+                  )
+                else
+                  FilledButton(
+                    onPressed: busy ? null : onConnect,
+                    child: busy
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Text('连接'),
+                  ),
+              ],
             ),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-              decoration: BoxDecoration(
-                color: connection.connected
-                    ? colorScheme.primaryContainer
-                    : colorScheme.surfaceContainerHighest,
-                borderRadius: BorderRadius.circular(AppRadius.small),
+            for (final ThirdPartyAccount account
+                in connection.accounts) ...<Widget>[
+              const SizedBox(height: 10),
+              _AccountRow(
+                account: account,
+                busy: busy,
+                onDisconnect: () => onDisconnectAccount(account),
               ),
-              child: Text(
-                _statusLabel,
-                style: Theme.of(context).textTheme.labelSmall,
-              ),
-            ),
-            const SizedBox(width: 12),
-            if (connection.comingSoon)
-              const OutlinedButton(onPressed: null, child: Text('即将支持'))
-            else if (connection.connected)
-              OutlinedButton(
-                onPressed: busy ? null : onDisconnect,
-                child: const Text('断开'),
-              )
-            else
-              FilledButton(
-                onPressed: busy ? null : onConnect,
-                child: busy
-                    ? const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Text('连接'),
-              ),
+            ],
           ],
         ),
       ),
@@ -413,10 +443,76 @@ class _ThirdPartyCard extends StatelessWidget {
   }
 }
 
+/// 已连接账号一行: 头像首字 + 账号名 + 独立断开。
+class _AccountRow extends StatelessWidget {
+  const _AccountRow({
+    required this.account,
+    required this.busy,
+    required this.onDisconnect,
+  });
+
+  final ThirdPartyAccount account;
+  final bool busy;
+  final VoidCallback onDisconnect;
+
+  @override
+  Widget build(BuildContext context) {
+    final ColorScheme colorScheme = Theme.of(context).colorScheme;
+    final String label = account.displayLabel;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.5),
+        borderRadius: BorderRadius.circular(AppRadius.small),
+      ),
+      child: Row(
+        children: <Widget>[
+          CircleAvatar(
+            radius: 14,
+            backgroundColor: colorScheme.primaryContainer,
+            child: Text(
+              label.isEmpty ? '?' : label.characters.first.toUpperCase(),
+              style: Theme.of(context).textTheme.labelMedium,
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              label,
+              style: Theme.of(context).textTheme.bodyMedium,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          Text(
+            '已连接',
+            style: Theme.of(context).textTheme.labelSmall
+                ?.copyWith(color: colorScheme.onSurfaceVariant),
+          ),
+          const SizedBox(width: 8),
+          OutlinedButton(
+            onPressed: busy ? null : onDisconnect,
+            child: const Text('断开'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _ConnectDialog extends StatefulWidget {
-  const _ConnectDialog({required this.def});
+  const _ConnectDialog({
+    required this.def,
+    this.again = false,
+    this.askAccountLabel = false,
+  });
 
   final ThirdPartyConnectorDef def;
+
+  /// 已有账号时再连一个, 标题明示不会覆盖已有账号。
+  final bool again;
+
+  /// 自定义连接器没有探活标识, 让用户给账号起备注名。
+  final bool askAccountLabel;
 
   @override
   State<_ConnectDialog> createState() => _ConnectDialogState();
@@ -425,13 +521,16 @@ class _ConnectDialog extends StatefulWidget {
 class _ConnectDialogState extends State<_ConnectDialog> {
   final GlobalKey<FormState> _formKey = GlobalKey<FormState>();
   final TextEditingController _keyController = TextEditingController();
-  late final TextEditingController _urlController =
-      TextEditingController(text: widget.def.defaultBaseUrl);
+  final TextEditingController _labelController = TextEditingController();
+  late final TextEditingController _urlController = TextEditingController(
+    text: widget.def.defaultBaseUrl,
+  );
   bool _obscure = true;
 
   @override
   void dispose() {
     _keyController.dispose();
+    _labelController.dispose();
     _urlController.dispose();
     super.dispose();
   }
@@ -439,7 +538,9 @@ class _ConnectDialogState extends State<_ConnectDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      title: Text('连接 ${widget.def.name}'),
+      title: Text(
+        widget.again ? '再连接一个 ${widget.def.name} 账号' : '连接 ${widget.def.name}',
+      ),
       content: SizedBox(
         width: 420,
         child: Form(
@@ -449,9 +550,21 @@ class _ConnectDialogState extends State<_ConnectDialog> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
               Text(
-                widget.def.keyHelp,
+                widget.again
+                    ? '${widget.def.keyHelp}\n这是新增一个账号, 已连接的账号不会被覆盖。'
+                    : widget.def.keyHelp,
                 style: Theme.of(context).textTheme.bodySmall,
               ),
+              if (widget.askAccountLabel) ...<Widget>[
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: _labelController,
+                  decoration: const InputDecoration(
+                    labelText: '账号备注名 (可选)',
+                    hintText: '如 工作账号 / 个人账号',
+                  ),
+                ),
+              ],
               if (widget.def.hasBaseUrl) ...<Widget>[
                 const SizedBox(height: 12),
                 TextFormField(
@@ -486,7 +599,8 @@ class _ConnectDialogState extends State<_ConnectDialog> {
                     onPressed: () => setState(() => _obscure = !_obscure),
                   ),
                 ),
-                validator: (String? value) => (!widget.def.keyOptional &&
+                validator: (String? value) =>
+                    (!widget.def.keyOptional &&
                         (value == null || value.trim().isEmpty))
                     ? '请先粘贴密钥'
                     : null,
@@ -503,7 +617,11 @@ class _ConnectDialogState extends State<_ConnectDialog> {
         FilledButton(
           onPressed: () {
             if (!_formKey.currentState!.validate()) return;
-            Navigator.of(context).pop((key: _keyController.text, baseUrl: _urlController.text.trim()));
+            Navigator.of(context).pop((
+              key: _keyController.text,
+              baseUrl: _urlController.text.trim(),
+              accountLabel: _labelController.text.trim(),
+            ));
           },
           child: const Text('校验并连接'),
         ),
@@ -556,14 +674,14 @@ class _CustomCard extends StatelessWidget {
     required this.custom,
     required this.busy,
     required this.onConnect,
-    required this.onDisconnect,
+    required this.onDisconnectAccount,
     required this.onDelete,
   });
 
   final CustomConnector custom;
   final bool busy;
   final VoidCallback onConnect;
-  final VoidCallback onDisconnect;
+  final void Function(ThirdPartyAccount account) onDisconnectAccount;
   final VoidCallback onDelete;
 
   Uint8List? get _iconBytes {
@@ -584,6 +702,13 @@ class _CustomCard extends StatelessWidget {
     return parts.isEmpty ? '自定义连接器' : parts.join(' · ');
   }
 
+  String get _statusLabel {
+    if (!custom.connected) return '未连接';
+    return custom.accounts.length > 1
+        ? '已连接 ${custom.accounts.length} 个账号'
+        : '已连接';
+  }
+
   @override
   Widget build(BuildContext context) {
     final ColorScheme colorScheme = Theme.of(context).colorScheme;
@@ -595,58 +720,74 @@ class _CustomCard extends StatelessWidget {
       ),
       child: Padding(
         padding: const EdgeInsets.all(16),
-        child: Row(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            _ConnectorLogo(iconBytes: _iconBytes),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Text(
-                    custom.name,
-                    style: Theme.of(context).textTheme.titleSmall,
+            Row(
+              children: <Widget>[
+                _ConnectorLogo(iconBytes: _iconBytes),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        custom.name,
+                        style: Theme.of(context).textTheme.titleSmall,
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        _subtitle,
+                        style: Theme.of(context).textTheme.bodySmall
+                            ?.copyWith(color: colorScheme.onSurfaceVariant),
+                      ),
+                    ],
                   ),
-                  const SizedBox(height: 4),
-                  Text(
-                    _subtitle,
-                    style: Theme.of(context)
-                        .textTheme
-                        .bodySmall
-                        ?.copyWith(color: colorScheme.onSurfaceVariant),
+                ),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
                   ),
-                ],
-              ),
+                  decoration: BoxDecoration(
+                    color: custom.connected
+                        ? colorScheme.primaryContainer
+                        : colorScheme.surfaceContainerHighest,
+                    borderRadius: BorderRadius.circular(AppRadius.small),
+                  ),
+                  child: Text(
+                    _statusLabel,
+                    style: Theme.of(context).textTheme.labelSmall,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                if (custom.connected)
+                  OutlinedButton.icon(
+                    onPressed: busy ? null : onConnect,
+                    icon: const Icon(Icons.add, size: 18),
+                    label: const Text('再连接一个'),
+                  )
+                else
+                  FilledButton(
+                    onPressed: busy ? null : onConnect,
+                    child: const Text('连接'),
+                  ),
+                IconButton(
+                  tooltip: '删除',
+                  onPressed: busy ? null : onDelete,
+                  icon: const Icon(Icons.delete_outline),
+                ),
+              ],
             ),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-              decoration: BoxDecoration(
-                color: custom.connected
-                    ? colorScheme.primaryContainer
-                    : colorScheme.surfaceContainerHighest,
-                borderRadius: BorderRadius.circular(AppRadius.small),
+            for (final ThirdPartyAccount account
+                in custom.accounts) ...<Widget>[
+              const SizedBox(height: 10),
+              _AccountRow(
+                account: account,
+                busy: busy,
+                onDisconnect: () => onDisconnectAccount(account),
               ),
-              child: Text(
-                custom.connected ? '已连接' : '未连接',
-                style: Theme.of(context).textTheme.labelSmall,
-              ),
-            ),
-            const SizedBox(width: 12),
-            if (custom.connected)
-              OutlinedButton(
-                onPressed: busy ? null : onDisconnect,
-                child: const Text('断开'),
-              )
-            else
-              FilledButton(
-                onPressed: busy ? null : onConnect,
-                child: const Text('连接'),
-              ),
-            IconButton(
-              tooltip: '删除',
-              onPressed: busy ? null : onDelete,
-              icon: const Icon(Icons.delete_outline),
-            ),
+            ],
           ],
         ),
       ),
@@ -661,6 +802,7 @@ class _CustomFormResult {
     required this.baseUrl,
     required this.key,
     this.iconBase64,
+    this.accountLabel = '',
   });
 
   final String name;
@@ -668,6 +810,7 @@ class _CustomFormResult {
   final String baseUrl;
   final String key;
   final String? iconBase64;
+  final String accountLabel;
 }
 
 /// 新建自定义连接器表单: 名称必填, 说明/服务地址/密钥可选,
@@ -685,6 +828,7 @@ class _CustomConnectorDialogState extends State<_CustomConnectorDialog> {
   final TextEditingController _descController = TextEditingController();
   final TextEditingController _urlController = TextEditingController();
   final TextEditingController _keyController = TextEditingController();
+  final TextEditingController _labelController = TextEditingController();
   Uint8List? _iconBytes;
   String? _iconError;
 
@@ -694,6 +838,7 @@ class _CustomConnectorDialogState extends State<_CustomConnectorDialog> {
     _descController.dispose();
     _urlController.dispose();
     _keyController.dispose();
+    _labelController.dispose();
     super.dispose();
   }
 
@@ -758,8 +903,8 @@ class _CustomConnectorDialogState extends State<_CustomConnectorDialog> {
                   decoration: const InputDecoration(labelText: '名称'),
                   validator: (String? value) =>
                       (value == null || value.trim().isEmpty)
-                          ? '请先填连接器名称'
-                          : null,
+                      ? '请先填连接器名称'
+                      : null,
                 ),
                 const SizedBox(height: 12),
                 TextFormField(
@@ -777,6 +922,14 @@ class _CustomConnectorDialogState extends State<_CustomConnectorDialog> {
                     hintText: 'https://api.example.com',
                   ),
                   keyboardType: TextInputType.url,
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: _labelController,
+                  decoration: const InputDecoration(
+                    labelText: '账号备注名 (可选)',
+                    hintText: '如 工作账号 / 个人账号',
+                  ),
                 ),
                 const SizedBox(height: 12),
                 TextFormField(
@@ -808,8 +961,10 @@ class _CustomConnectorDialogState extends State<_CustomConnectorDialog> {
                 description: _descController.text.trim(),
                 baseUrl: _urlController.text.trim(),
                 key: _keyController.text.trim(),
-                iconBase64:
-                    _iconBytes == null ? null : base64Encode(_iconBytes!),
+                iconBase64: _iconBytes == null
+                    ? null
+                    : base64Encode(_iconBytes!),
+                accountLabel: _labelController.text.trim(),
               ),
             );
           },
