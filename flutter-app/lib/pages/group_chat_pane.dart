@@ -1090,7 +1090,7 @@ class _GroupEntryView extends StatelessWidget {
             decoration: BoxDecoration(
               color: AppColors.accentMuted,
               borderRadius: BorderRadius.circular(AppRadius.md),
-              border: Border.all(color: AppColors.glassBorderDark),
+              border: Border.all(color: AppColors.glassBorder(context)),
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -1145,9 +1145,9 @@ class _GroupEntryView extends StatelessWidget {
                 child: Container(
                   padding: const EdgeInsets.all(AppSpacing.md),
                   decoration: BoxDecoration(
-                    color: AppColors.glassFillDark,
+                    color: AppColors.glassFill(context),
                     borderRadius: BorderRadius.circular(AppRadius.md),
-                    border: Border.all(color: AppColors.glassBorderDark),
+                    border: Border.all(color: AppColors.glassBorder(context)),
                   ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,

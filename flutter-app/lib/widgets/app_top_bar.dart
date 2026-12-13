@@ -72,7 +72,7 @@ class AppTopBar extends StatelessWidget {
                     ClipRRect(
                       borderRadius: BorderRadius.circular(7),
                       child: Image.asset(
-                        'assets/octopus-mark.png',
+                        AppColors.logoAsset(context),
                         width: 26,
                         height: 26,
                       ),
