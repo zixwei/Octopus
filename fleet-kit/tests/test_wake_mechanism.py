@@ -237,15 +237,19 @@ def test_webhook_failure_never_blocks_main_flow(client):
 def test_throttle_merges_burst(client, receiver):
     _put(client, "g1", {"webhook_url": receiver.url})
     assert wake_notify.notify("tenant-a", "g1", "message") == "queued"
-    assert wake_notify.notify("tenant-a", "g1", "task_assigned") == "coalesced"
+    # Urgent tier (task assignment) bypasses the coalesce window.
+    assert wake_notify.notify("tenant-a", "g1", "task_assigned") == "queued"
     assert wake_notify.notify("tenant-a", "g1", "message") == "coalesced"
     assert wake_notify.notify("tenant-a", "g2", "message") == "no_channel"
-    assert len(receiver.posts) == 1
-    wake_notify.flush_pending()
+    # Notice tier is ledger-only: never dispatched.
+    assert wake_notify.notify("tenant-a", "g1", "group_message") == "ledger_only"
     assert len(receiver.posts) == 2
-    merged = receiver.payloads()[1]
-    assert merged["count"] == 2
-    assert merged["reasons"] == ["task_assigned", "message"]
+    wake_notify.flush_pending()
+    assert len(receiver.posts) == 3
+    merged = receiver.payloads()[2]
+    assert merged["count"] == 1
+    assert merged["reasons"] == ["message"]
+    assert merged["priority"] == "normal"
 
 
 def test_agent_connect_wake_commands(monkeypatch, capsys):
