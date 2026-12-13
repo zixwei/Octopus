@@ -273,6 +273,50 @@ def test_private_era_revisions_hidden_after_sharing(client):
     assert any(rev["content"] == "私有第一版" for rev in full)
 
 
+def test_pending_era_revisions_hidden_after_confirm(client):
+    # v1 is written pending (important + shared by an agent), edited
+    # to a harmless v2 while still pending, then confirmed. The
+    # never-confirmed v1 must not leak to other agents through the
+    # revision history.
+    entry = _add(client, M1, title="重要决定", content="未确认的v1内容",
+                 layer="shared", important=True).json()
+    mid = entry["memory_id"]
+    assert entry["status"] == "pending"
+    r = client.patch(f"/memories/{mid}", json={"content": "无害v2"},
+                     headers=M1)
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "pending"
+    assert client.post(f"/memories/{mid}/confirm",
+                       headers=ADMIN).status_code == 200
+    assert client.get(f"/memories/{mid}", headers=M2).json()["content"] \
+        == "无害v2"
+    revs = client.get(f"/memories/{mid}/revisions",
+                      headers=M2).json()["revisions"]
+    assert all("未确认" not in rev["content"] for rev in revs)
+    assert all(rev["layer"] == "shared" and rev["status"] == "active"
+               for rev in revs)
+    # Author and tenant still see the pending-era snapshot, marked
+    # with the status it held.
+    own = client.get(f"/memories/{mid}/revisions",
+                     headers=M1).json()["revisions"]
+    pending_rev = [rev for rev in own if rev["content"] == "未确认的v1内容"]
+    assert len(pending_rev) == 1
+    assert pending_rev[0]["status"] == "pending"
+    full = client.get(f"/memories/{mid}/revisions",
+                      headers=ADMIN).json()["revisions"]
+    assert any(rev["content"] == "未确认的v1内容" for rev in full)
+    # A confirmed-era revision stays visible to other agents: edit
+    # after confirm (back to pending), confirm again, and the
+    # previously confirmed v2 snapshot is shared+active history.
+    client.patch(f"/memories/{mid}", json={"content": "v3"}, headers=M1)
+    assert client.post(f"/memories/{mid}/confirm",
+                       headers=ADMIN).status_code == 200
+    revs = client.get(f"/memories/{mid}/revisions",
+                      headers=M2).json()["revisions"]
+    assert any(rev["content"] == "无害v2" for rev in revs)
+    assert all("未确认" not in rev["content"] for rev in revs)
+
+
 def test_secret_shaped_category_and_task_id_refused(client):
     fake = "sk-abcdefghijklmnopqrstuvwxyz0123456789"
     r = _add(client, M1, title="分类藏密钥", category=fake, layer="shared")
