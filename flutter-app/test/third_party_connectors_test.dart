@@ -26,9 +26,9 @@ void main() {
     test('GitHub 与 Crosswalk 可真连, 其余标即将支持', () {
       final Map<String, ThirdPartyConnectorDef> byId =
           <String, ThirdPartyConnectorDef>{
-            for (final ThirdPartyConnectorDef def in thirdPartyConnectorCatalog)
-              def.id: def,
-          };
+        for (final ThirdPartyConnectorDef def in thirdPartyConnectorCatalog)
+          def.id: def,
+      };
       expect(byId['github']!.canConnect, isTrue);
       expect(byId['crosswalk']!.canConnect, isTrue);
       expect(byId['google-workspace']!.canConnect, isFalse);
@@ -149,6 +149,9 @@ void main() {
       ProviderScope(
         overrides: <Override>[
           thirdPartyConnectorStoreProvider.overrideWithValue(store),
+          customConnectorStoreProvider.overrideWithValue(
+            CustomConnectorStore(secrets: _MemorySecretStore()),
+          ),
         ],
         child: const MaterialApp(
           home: Scaffold(
@@ -193,5 +196,61 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('已连接'), findsNothing);
     expect(await store.readKey('github'), isNull);
+  });
+
+  group('官方 logo 与自定义连接器', () {
+    test('目录每家都有官方 logo 资产', () {
+      for (final ThirdPartyConnectorDef def in thirdPartyConnectorCatalog) {
+        expect(def.logoAsset, isNotNull, reason: def.id);
+        expect(def.logoAsset, startsWith('assets/connectors/'));
+      }
+    });
+
+    test('自定义连接器新建/连接/断开/删除, 密钥只存本机', () async {
+      final _MemorySecretStore secrets = _MemorySecretStore();
+      final CustomConnectorStore store = CustomConnectorStore(
+        secrets: secrets,
+      );
+      final CustomConnector added = await store.add(
+        name: '我的服务',
+        description: '测试',
+        baseUrl: 'https://api.example.com',
+        key: 'custom-key-1',
+      );
+      expect(added.connected, isTrue);
+      List<CustomConnector> list = await store.list();
+      expect(list.single.name, '我的服务');
+      expect(list.single.connected, isTrue);
+      expect(await store.readKey(added.id), 'custom-key-1');
+
+      await store.disconnect(added.id);
+      list = await store.list();
+      expect(list.single.connected, isFalse);
+      expect(await store.readKey(added.id), isNull);
+
+      await store.connect(added.id, 'custom-key-2');
+      expect((await store.list()).single.connected, isTrue);
+
+      await store.delete(added.id);
+      expect(await store.list(), isEmpty);
+      expect(await store.readKey(added.id), isNull);
+    });
+
+    test('自定义连接器名称必填, 图标过大拒绝', () async {
+      final CustomConnectorStore store = CustomConnectorStore(
+        secrets: _MemorySecretStore(),
+      );
+      expect(
+        () => store.add(name: '  '),
+        throwsA(isA<ThirdPartyConnectException>()),
+      );
+      expect(
+        () => store.add(
+          name: 'x',
+          iconBase64: 'a' * (CustomConnectorStore.maxIconBase64Length + 1),
+        ),
+        throwsA(isA<ThirdPartyConnectException>()),
+      );
+    });
   });
 }
