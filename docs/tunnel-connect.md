@@ -77,18 +77,22 @@ agent 在群任务里回复。agent 也可自行建群/群发/读群记录
 - cloudflared.exe 约 55 MB, 安装器体积明显增大 (CI 报告为准)。
 - 隧道掉线 App 自动重连 (最多 5 次), 新地址显示在设置里。
 
-## 备选链 (2026-12-12 主人真机 Cloudflare 被拒后)
+## 备选链 (2026-12-12 23:40 ET 真机后改序)
 
 主人 0.1.7 真机: Cloudflare Quick Tunnel 开通被拒绝 (provisioning
-failed)。改备选链自动切换, 状态文案写清当前隧道与失败真实原因:
+failed); 2026-12-12 23:40 ET 真机: Cloudflare 本机开通成功, 但云端
+agent 出口被 Cloudflare 403 全拦 (Your request was blocked, VM 与云
+浏览器均拦, 本机 health ok), 连接码 redeem 不了。故改序 SSH 两家
+优先, Cloudflare 垫底; 状态文案写清当前隧道商, 生成连接码前提示
+当前隧道商 (Cloudflare 时提醒可能被拦):
 
 | 顺序 | 隧道 | 方式 | 限制 | 实测 |
 |---|---|---|---|---|
-| 1 | Cloudflare Quick | cloudflared 打包 | 中国大陆网络开通可能被拒/不稳 | 主人真机被拒; VM 出口 403 |
-| 2 | Pinggy | Windows 自带 ssh -p 443 -R0:127.0.0.1:<port> free@a.pinggy.io | 免费 60 分钟到期, 到期自动重连, 地址变化提示重新生成连接码 | VM 实测开通 (free@ + 硬化参数) + 外网 GET 200 |
-| 3 | Serveo | ssh -p 443 -R 80:127.0.0.1:<port> octopus@serveo.net | 匿名隧道官方口径 10 分钟到期 (serveo.net/docs), 公共服务无保证 | VM 实测 443 开通 + agent 经 Serveo 地址 redeem + heartbeat 端到端通过 |
+| 1 | Pinggy | Windows 自带 ssh -p 443 -R0:127.0.0.1:<port> free@a.pinggy.io | 免费 60 分钟到期, 到期自动重连, 地址变化提示重新生成连接码 | VM 实测开通 (free@ + 硬化参数) + 外网 GET 200 |
+| 2 | Serveo | ssh -p 443 -R 80:127.0.0.1:<port> octopus@serveo.net | 匿名隧道官方口径 10 分钟到期 (serveo.net/docs), 公共服务无保证 | VM 实测 443 开通 + agent 经 Serveo 地址 redeem + heartbeat 端到端通过 |
+| 3 | Cloudflare Quick | cloudflared 打包 | 云端 agent 出口可能被 Cloudflare 403 拦; 大陆网络开通可能被拒 | 真机本机开通成功但云端 redeem 被 403 拦 |
 
-localhost.run 实测 35 秒未给地址 (疑似需钥匙), 不进链。单条 25 秒
+localhost.run 实测 35 秒未给地址 (疑似需钥匙), 不进链。单条 60 秒
 拿不到地址或开通被拒即切下一条; 已连上掉线先重连同一条 (最多
 5 次)。SSH 主机钥匙写死固定 (pinning, 不 accept-new 盲信): pinggy
 a.pinggy.io:443 RSA 指纹 SHA256:nFd5rfJMGuZXvfeRzJ/BtT3TfksAxTWMajcrHRcI7AM,
