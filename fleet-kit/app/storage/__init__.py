@@ -493,6 +493,28 @@ CREATE TABLE IF NOT EXISTS fleet_action_approvals (
     created_at TEXT NOT NULL,
     UNIQUE (tenant_id, card_id)
 );
+-- Secret vault (docs/secret-vault.md): AES-256-GCM ciphertext only --
+-- nonce + ciphertext + master-key fingerprint, never plaintext.
+-- secret_grants is the per-agent read allowlist, tenant-scoped.
+CREATE TABLE IF NOT EXISTS secrets (
+    tenant_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    nonce TEXT NOT NULL,
+    ciphertext TEXT NOT NULL,
+    key_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, name)
+);
+CREATE TABLE IF NOT EXISTS secret_grants (
+    tenant_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    granted_at TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, name, agent_id)
+);
+CREATE INDEX IF NOT EXISTS idx_secret_grants_agent
+    ON secret_grants (tenant_id, agent_id);
 """
 
 
@@ -3833,3 +3855,176 @@ def delete_shared_file(file_id, tenant_id):
         )
         conn.commit()
     return dict(row)
+# --- Secret vault (docs/secret-vault.md) ---
+# Rows hold AES-256-GCM nonce + ciphertext + key fingerprint only; this
+# layer never sees plaintext (app/secret_vault.py encrypts/decrypts).
+# Metadata reads exclude the ciphertext columns unless asked, so a
+# management response cannot carry them by accident.
+
+_SECRET_META_COLS = "tenant_id, name, key_id, created_at, updated_at"
+
+
+def upsert_secret(tenant_id, name, nonce, ciphertext, key_id, now_iso,
+                  agent_ids=None):
+    """Insert or replace one secret's ciphertext. Returns True when the
+    row is new (created_at set), False on replace (created_at kept).
+
+    agent_ids=None keeps existing grants on replace; a list replaces
+    them in the same transaction, so a new value is never readable
+    under a grant set the owner meant to revoke with it. A brand-new
+    row with agent_ids=None starts with no grants: any stale grant
+    rows for the name are cleared, never inherited."""
+    with connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        exists = conn.execute(
+            "SELECT 1 FROM secrets WHERE tenant_id=? AND name=?",
+            (tenant_id, name)).fetchone()
+        if exists:
+            conn.execute(
+                "UPDATE secrets SET nonce=?, ciphertext=?, key_id=?,"
+                " updated_at=? WHERE tenant_id=? AND name=?",
+                (nonce, ciphertext, key_id, now_iso, tenant_id, name))
+        else:
+            conn.execute(
+                "INSERT INTO secrets (tenant_id, name, nonce, ciphertext,"
+                " key_id, created_at, updated_at) VALUES (?,?,?,?,?,?,?)",
+                (tenant_id, name, nonce, ciphertext, key_id, now_iso, now_iso))
+        if agent_ids is not None or not exists:
+            conn.execute(
+                "DELETE FROM secret_grants WHERE tenant_id=? AND name=?",
+                (tenant_id, name))
+            conn.executemany(
+                "INSERT INTO secret_grants (tenant_id, name, agent_id,"
+                " granted_at) VALUES (?,?,?,?)",
+                [(tenant_id, name, a, now_iso) for a in (agent_ids or [])])
+        conn.commit()
+        return exists is None
+
+
+def get_secret(tenant_id, name, with_ciphertext=True):
+    cols = "*" if with_ciphertext else _SECRET_META_COLS
+    with connect() as conn:
+        row = conn.execute(
+            f"SELECT {cols} FROM secrets WHERE tenant_id=? AND name=?",
+            (tenant_id, name)).fetchone()
+    return dict(row) if row else None
+
+
+def list_secrets(tenant_id, with_ciphertext=False):
+    cols = "*" if with_ciphertext else _SECRET_META_COLS
+    with connect() as conn:
+        rows = conn.execute(
+            f"SELECT {cols} FROM secrets WHERE tenant_id=? ORDER BY name",
+            (tenant_id,)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def delete_secret(tenant_id, name):
+    """Delete the secret and its grants in one transaction."""
+    with connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        cur = conn.execute(
+            "DELETE FROM secrets WHERE tenant_id=? AND name=?",
+            (tenant_id, name))
+        conn.execute(
+            "DELETE FROM secret_grants WHERE tenant_id=? AND name=?",
+            (tenant_id, name))
+        conn.commit()
+        return cur.rowcount > 0
+
+
+def set_secret_grants(tenant_id, name, agent_ids, now_iso):
+    """Replace the grant set for one secret (one transaction). Returns
+    False when the secret does not exist: grants are never written for
+    a missing secret, so a later secret created under the same name
+    cannot inherit them."""
+    with connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        exists = conn.execute(
+            "SELECT 1 FROM secrets WHERE tenant_id=? AND name=?",
+            (tenant_id, name)).fetchone()
+        if not exists:
+            conn.rollback()
+            return False
+        conn.execute(
+            "DELETE FROM secret_grants WHERE tenant_id=? AND name=?",
+            (tenant_id, name))
+        conn.executemany(
+            "INSERT INTO secret_grants (tenant_id, name, agent_id,"
+            " granted_at) VALUES (?,?,?,?)",
+            [(tenant_id, name, a, now_iso) for a in agent_ids])
+        conn.commit()
+        return True
+
+
+def list_secret_grants(tenant_id, name):
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT agent_id FROM secret_grants"
+            " WHERE tenant_id=? AND name=? ORDER BY agent_id",
+            (tenant_id, name)).fetchall()
+    return [r["agent_id"] for r in rows]
+
+
+def list_all_secret_grants(tenant_id):
+    """{secret name: [agent_id, ...]} for the whole tenant."""
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT name, agent_id FROM secret_grants"
+            " WHERE tenant_id=? ORDER BY name, agent_id",
+            (tenant_id,)).fetchall()
+    out = {}
+    for r in rows:
+        out.setdefault(r["name"], []).append(r["agent_id"])
+    return out
+
+
+
+
+def list_granted_secrets(tenant_id, agent_id):
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT s.tenant_id, s.name, s.key_id, s.created_at,"
+            " s.updated_at FROM secrets s"
+            " JOIN secret_grants g"
+            "   ON g.tenant_id=s.tenant_id AND g.name=s.name"
+            " WHERE s.tenant_id=? AND g.agent_id=? ORDER BY s.name",
+            (tenant_id, agent_id)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_granted_secret(tenant_id, name, agent_id):
+    """The secret row (with ciphertext) iff this agent is granted it,
+    in one query: no check-then-read window for a revoke to slip
+    through. None covers ungranted and nonexistent alike."""
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT s.* FROM secrets s"
+            " JOIN secret_grants g"
+            "   ON g.tenant_id=s.tenant_id AND g.name=s.name"
+            " WHERE s.tenant_id=? AND s.name=? AND g.agent_id=?",
+            (tenant_id, name, agent_id)).fetchone()
+    return dict(row) if row else None
+
+
+def update_secret_ciphertext(tenant_id, name, nonce, ciphertext, key_id,
+                             now_iso, expected_ciphertext=None):
+    """Rotation: swap in ciphertext under the current master key.
+    With expected_ciphertext the swap is a compare-and-set: a value
+    written after rotation read the row is never overwritten by the
+    re-encryption of the old one. Returns True when the row changed."""
+    with connect() as conn:
+        if expected_ciphertext is None:
+            cur = conn.execute(
+                "UPDATE secrets SET nonce=?, ciphertext=?, key_id=?,"
+                " updated_at=? WHERE tenant_id=? AND name=?",
+                (nonce, ciphertext, key_id, now_iso, tenant_id, name))
+        else:
+            cur = conn.execute(
+                "UPDATE secrets SET nonce=?, ciphertext=?, key_id=?,"
+                " updated_at=? WHERE tenant_id=? AND name=?"
+                " AND ciphertext=?",
+                (nonce, ciphertext, key_id, now_iso, tenant_id, name,
+                 expected_ciphertext))
+        conn.commit()
+        return cur.rowcount > 0

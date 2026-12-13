@@ -119,6 +119,19 @@ String? friendlyErrorMessage(String? raw) {
       return '成员名字不合法, 换个名字再连接。';
     case 'invalid_connect_code':
       return '连接码无效或已过期, 重新生成一个再发给 agent。';
+    case 'invalid_secret_name':
+      return '密钥名字不合法: 用字母或数字开头, 只用字母、数字、点、下划线、连字符。';
+    case 'invalid_secret_value':
+      return '密钥内容不能为空。';
+    case 'secret_value_too_large':
+      return '密钥内容太长了, 超过上限。';
+    case 'unknown_agent':
+      return '授权名单里有还没接入的成员, 先让它接入再授权。';
+    case 'secret_not_found':
+      return '这条密钥已经不在了, 刷新列表再看。';
+    case 'secret_vault_unavailable':
+    case 'secret_decrypt_failed':
+      return '密钥库暂时打不开, 不是你操作错了。重启 Octopus 后再试。';
     default:
       return null;
   }

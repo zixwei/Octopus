@@ -66,6 +66,14 @@ Commands:
                                      (GET /skills/search)
   skills-get <slug> [--json]         print one skill's full SKILL.md text
                                      (GET /skills/{slug})
+  secrets list                       names of secrets granted to me
+                                     (GET /agent/secrets; names only)
+  secrets get <name>                 print one granted secret's value to
+                                     stdout (GET /agent/secrets/{name});
+                                     capture it into a variable/env of
+                                     the calling process -- never log it,
+                                     never put it in argv or a file.
+                                     403 when not granted to me.
   skills-install <slug> [--dir DIR] [--force]
                                      write the full text to
                                      DIR/<slug>/SKILL.md (DIR default
@@ -834,6 +842,46 @@ def _skills_install_fetch_and_write(args, parent, target_dir, target,
     return 0
 
 
+# Secret names the Hub accepts (app/secret_vault.py NAME_PATTERN).
+SECRET_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+
+def cmd_secrets_list(args) -> int:
+    status, data = request("GET", "/agent/secrets")
+    if status != 200 or args.json:
+        return emit(status, data)
+    for entry in data if isinstance(data, list) else []:
+        print(entry.get("name", "?"))
+    return 0
+
+
+def cmd_secrets_get(args) -> int:
+    if not SECRET_NAME_RE.match(args.name or ""):
+        print(f"agent_connect: invalid secret name: {args.name!r}",
+              file=sys.stderr)
+        return 2
+    status, data = request(
+        "GET", f"/agent/secrets/{urllib.parse.quote(args.name, safe='')}")
+    if status != 200:
+        # Error body carries only the Hub's fixed code, never a value.
+        detail = data.get("detail", data) if isinstance(data, dict) else data
+        print(f"agent_connect: secrets get failed: HTTP {status} {detail}",
+              file=sys.stderr)
+        return 1
+    value = data.get("value") if isinstance(data, dict) else None
+    if not isinstance(value, str):
+        print("agent_connect: Hub returned no secret value",
+              file=sys.stderr)
+        return 1
+    # The value goes to stdout only, for the calling process to capture
+    # (e.g. KEY=$(agent_connect.py secrets get my-key)). It is never
+    # written to a log or state file by this script.
+    sys.stdout.write(value)
+    if not value.endswith("\n"):
+        sys.stdout.write("\n")
+    return 0
+
+
 def resolve_identity(state_path: str) -> None:
     """Environment wins; the redeem state file fills any gaps."""
     global HUB_URL, AGENT_ID, AGENT_KEY
@@ -972,6 +1020,21 @@ def main(argv=None) -> int:
                              help="delete one file by id")
     p.add_argument("file_id")
     p.set_defaults(fn=cmd_files_delete)
+    p = sub.add_parser("secrets",
+                       help="secret vault: list names granted to me, or "
+                            "get one value to stdout (never logged)")
+    secrets_sub = p.add_subparsers(dest="secrets_command", required=True)
+    sp = secrets_sub.add_parser(
+        "list", parents=[common],
+        help="print names of secrets granted to me")
+    sp.add_argument("--json", action="store_true",
+                    help="print the Hub's JSON payload instead of names")
+    sp.set_defaults(fn=cmd_secrets_list)
+    sp = secrets_sub.add_parser(
+        "get", parents=[common],
+        help="print one granted secret's value to stdout")
+    sp.add_argument("name")
+    sp.set_defaults(fn=cmd_secrets_get)
     args = parser.parse_args(argv)
 
     if args.command == "redeem":

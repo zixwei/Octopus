@@ -81,6 +81,13 @@ class ApiClient {
     return asJsonMap(response.data);
   }
 
+  Future<Map<String, dynamic>> delete(String path) async {
+    final Response<dynamic> response = await _request(
+      () => _dio.delete<dynamic>(path),
+    );
+    return asJsonMap(response.data);
+  }
+
   /// 类型化接口: Agents 与连接器。
   Future<List<Agent>> listAgents() async {
     final List<dynamic> data = await getList('/agents');
@@ -98,6 +105,48 @@ class ApiClient {
       'agent_id': agentId,
       'name': name,
     });
+  }
+
+  /// 密钥库 (docs/secret-vault.md): 管理端只见名字与授权名单,
+  /// Hub 从不把密钥原文发回来; value 只写不读。
+  Future<List<SecretEntry>> listSecrets() async {
+    final List<dynamic> data = await getList('/secrets');
+    return data
+        .map((dynamic item) => SecretEntry.fromJson(_asListItem(item)))
+        .toList();
+  }
+
+  /// 新增或更新一条密钥; agentIds 非空时同时替换授权名单,
+  /// 传 null 表示保持原授权不变。
+  Future<SecretEntry> putSecret({
+    required String name,
+    required String value,
+    List<String>? agentIds,
+  }) async {
+    final Map<String, dynamic> data = await post(
+      '/secrets',
+      data: <String, dynamic>{
+        'name': name,
+        'value': value,
+        if (agentIds != null) 'agent_ids': agentIds,
+      },
+    );
+    return SecretEntry.fromJson(data);
+  }
+
+  Future<SecretEntry> setSecretGrants(
+    String name,
+    List<String> agentIds,
+  ) async {
+    final Map<String, dynamic> data = await put(
+      '/secrets/${_enc(name)}/grants',
+      data: <String, dynamic>{'agent_ids': agentIds},
+    );
+    return SecretEntry.fromJson(data);
+  }
+
+  Future<void> deleteSecret(String name) async {
+    await delete('/secrets/${_enc(name)}');
   }
 
   Future<List<Connector>> listConnectors() async {

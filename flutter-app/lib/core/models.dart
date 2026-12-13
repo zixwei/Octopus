@@ -1555,3 +1555,30 @@ String skillpediaErrorText(Object error) {
   }
   return '技能库打开失败。点重试再试一次, 还不行就重启 Octopus。';
 }
+
+/// 密钥库一条 (GET /secrets 行, docs/secret-vault.md): 只有名字、授权
+/// 名单和时间 -- Hub 从不把密钥原文发给管理端, 这里也没有值字段。
+class SecretEntry {
+  const SecretEntry({
+    required this.name,
+    this.agentIds = const <String>[],
+    this.createdAt,
+    this.updatedAt,
+  });
+
+  final String name;
+
+  /// 被授权可取用这条密钥的 agent_id 列表。
+  final List<String> agentIds;
+  final DateTime? createdAt;
+  final DateTime? updatedAt;
+
+  factory SecretEntry.fromJson(Map<String, dynamic> json) {
+    return SecretEntry(
+      name: readString(json, 'name') ?? '',
+      agentIds: _parseStringList(json['agent_ids']),
+      createdAt: _parseDateTime(json['created_at']),
+      updatedAt: _parseDateTime(json['updated_at']),
+    );
+  }
+}

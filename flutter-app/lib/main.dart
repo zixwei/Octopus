@@ -31,6 +31,7 @@ import 'pages/budget_page.dart';
 import 'pages/connectors_page.dart';
 import 'pages/files_page.dart';
 import 'pages/login_page.dart';
+import 'pages/secrets_page.dart';
 import 'pages/skillpedia_page.dart';
 import 'pages/tasks_page.dart';
 import 'pages/workflows_page.dart';
@@ -943,6 +944,7 @@ class _MainShellState extends ConsumerState<MainShell> {
     _NavEntry(label: '批准', icon: Icons.fact_check_outlined),
     _NavEntry(label: '预算', icon: Icons.account_balance_wallet_outlined),
     _NavEntry(label: '工作流', icon: Icons.account_tree_outlined),
+    _NavEntry(label: '密钥库', icon: Icons.key_outlined),
     _NavEntry(label: 'Skillpedia', icon: Icons.menu_book_outlined,
         assetIcon: 'assets/skillpedia-ball.png'),
     _NavEntry(label: '文件', icon: Icons.folder_outlined),
@@ -1167,6 +1169,8 @@ class _MainShellState extends ConsumerState<MainShell> {
     } else if (_selectedIndex == 5) {
       page = const WorkflowsPage();
     } else if (_selectedIndex == 6) {
+      page = const SecretsPage();
+    } else if (_selectedIndex == 7) {
       page = const SkillpediaPage();
     } else {
       page = const FilesPage();
