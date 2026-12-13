@@ -423,6 +423,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
 
     expect(find.textContaining('octo-user-1'), findsOneWidget);
+    // "已连接"只在卡片头出现一次, 账号行不重复 (主人 2026-12-13)。
+    expect(find.text('已连接'), findsOneWidget);
     // 密钥不回显在页面上。
     expect(find.textContaining('ghp-test-token'), findsNothing);
     expect(await store.readKey('github'), 'ghp-test-token');
@@ -439,6 +441,7 @@ void main() {
     expect(find.textContaining('octo-user-1'), findsOneWidget);
     expect(find.textContaining('octo-user-2'), findsOneWidget);
     expect(find.text('已连接 2 个账号'), findsOneWidget);
+    expect(find.text('已连接'), findsNothing);
 
     // 独立断开第一个账号, 第二个还在。
     await tester.tap(find.widgetWithText(OutlinedButton, '断开').first);
