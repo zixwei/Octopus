@@ -168,6 +168,11 @@ const String googleWorkspaceScope = 'openid email profile '
     'https://www.googleapis.com/auth/gmail.readonly '
     'https://www.googleapis.com/auth/calendar.readonly';
 
+/// Gmail 连接器申请的权限: 只读起步, 表单里明示给用户。复用
+/// Workspace 桌面客户端, 只申请 Gmail 一项, 不连带 Drive/Calendar。
+const String googleGmailScope = 'openid email profile '
+    'https://www.googleapis.com/auth/gmail.readonly';
+
 // --- loopback 回调 -------------------------------------------------------------
 
 /// 只监听 127.0.0.1 的随机端口, 只认 GET /callback 且 state 匹配的请求;
@@ -178,13 +183,16 @@ class LoopbackReceiver {
   static const String callbackPath = '/callback';
 
   final HttpServer _server;
+
+  /// 重定向 URI 里的主机名。Google 用 127.0.0.1; Notion 要求回调地址
+  /// 与登记的逐字一致 (固定端口 + localhost)。监听仍绑 127.0.0.1。
   final String _host;
+
+  /// 服务名, 取消/失败文案按它区分 (Google / Notion)。
   final String _providerName;
   StreamSubscription<HttpRequest>? _sub;
   bool _closed = false;
 
-  /// 默认随机端口 + 127.0.0.1 (Google 桌面流程); Notion 要求回调地址
-  /// 与登记的逐字一致, 传固定 port + host=localhost。
   static Future<LoopbackReceiver> start(
       {int port = 0, String host = '127.0.0.1', String providerName = 'Google'}) async {
     final HttpServer server =
@@ -693,7 +701,9 @@ class GoogleWorkspaceSignIn {
     Duration timeout = const Duration(minutes: 5),
     Random? random,
     DateTime Function()? clock,
-  })  : _loadConfig = loadConfig ?? GoogleOAuthConfig.loadWorkspaceFromAssets,
+    String scope = googleWorkspaceScope,
+  })  : _scope = scope,
+        _loadConfig = loadConfig ?? GoogleOAuthConfig.loadWorkspaceFromAssets,
         _tokenClient = tokenClient ?? DioGoogleTokenClient(),
         _launchBrowser = launchBrowser ?? launchSystemBrowser,
         _dio = dio ?? Dio(),
@@ -708,6 +718,9 @@ class GoogleWorkspaceSignIn {
   final Duration _timeout;
   final Random? _random;
   final DateTime Function() _clock;
+
+  /// 申请的权限范围: Workspace 全套只读, Gmail 连接器只申请 Gmail。
+  final String _scope;
 
   LoopbackReceiver? _receiver;
 
@@ -740,7 +753,7 @@ class GoogleWorkspaceSignIn {
         codeChallenge: codeChallengeS256(verifier),
         state: state,
         nonce: nonce,
-        scope: googleWorkspaceScope,
+        scope: _scope,
         offlineAccess: true,
       );
       try {

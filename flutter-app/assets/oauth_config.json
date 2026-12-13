@@ -1,5 +1,5 @@
 {
-  "_说明": "Google 登录与 Notion 一键登录配置。google 段 Octopus 本体登录, google_workspace 段 Workspace 连接器, notion 段 Notion 连接器 (公开连接)。仓库只放占位符, CI 从仓库 Secrets 注入真值; 占位符时对应一键登录不可用, 本地模式与粘贴令牌照常。",
+  "_说明": "Google 登录与 Notion 一键登录配置。google 段 Octopus 本体登录, google_workspace 段 Workspace/Gmail 连接器, notion 段 Notion 连接器 (公开连接)。仓库只放占位符, CI 从仓库 Secrets 注入真值; 占位符时对应一键登录不可用, 本地模式与粘贴令牌照常。",
   "google": {
     "client_id": "REPLACE_WITH_YOUR_CLIENT_ID.apps.googleusercontent.com",
     "client_secret": "REPLACE_WITH_YOUR_CLIENT_SECRET"
