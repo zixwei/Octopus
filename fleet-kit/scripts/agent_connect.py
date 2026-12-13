@@ -46,7 +46,11 @@ Commands:
   deliver <attempt_id> <output_ref>  交付 -> 待审 (never completes by itself)
   complete <task_id> [--note T]      验收完成 (dispatcher/reviewer only)
   return-expired <task_id>           租约过期退回待领
-  inbox                              open tasks assigned to me + open tasks
+  ack <delivery_id>                  ACK a delivery (idempotent; claiming a
+                                     task ACKs its dispatch too)
+  ledger <task_id> [--fleet]         one task ledger chain (dispatch ->
+                                     claim -> deliver -> accept/rework + ack)
+  inbox [--ack]                      open tasks assigned to me + open tasks
                                      I sent (both with their messages, so
                                      DM text and replies are readable)
                                      + my group chats
@@ -365,7 +369,34 @@ def _task_with_messages(t):
     return 200, {**t, "messages": _normalized_messages(msgs)}
 
 
-def cmd_inbox(_args) -> int:
+def cmd_ack(args) -> int:
+    delivery = urllib.parse.quote(args.delivery_id, safe="")
+    return emit(*request("POST", f"/deliveries/{delivery}/ack"))
+
+
+def cmd_ledger(args) -> int:
+    task = urllib.parse.quote(args.task_id, safe="")
+    path = f"/fleet/tasks/{task}/ledger" if args.fleet else f"/tasks/{task}/ledger"
+    return emit(*request("GET", path))
+
+
+def _ack_pending_deliveries():
+    """inbox --ack: ACK every pending delivery addressed to me.
+    Returns (acked_ids, error) -- error is (status, data) or None."""
+    status, deliveries = request("GET", "/deliveries/mine?status=pending")
+    if status != 200:
+        return [], (status, deliveries)
+    acked = []
+    for d in deliveries if isinstance(deliveries, list) else []:
+        did = urllib.parse.quote(str(d.get("delivery_id", "")), safe="")
+        a_status, a_data = request("POST", f"/deliveries/{did}/ack")
+        if a_status != 200:
+            return acked, (a_status, a_data)
+        acked.append(d.get("delivery_id"))
+    return acked, None
+
+
+def cmd_inbox(args) -> int:
     status, tasks = request("GET", "/tasks")
     if status != 200:
         return emit(status, tasks)
@@ -392,8 +423,14 @@ def cmd_inbox(_args) -> int:
         if m_status != 200:
             return emit(m_status, entry)
         bucket.append(entry)
+    acked = []
+    if getattr(args, "ack", False):
+        acked, error = _ack_pending_deliveries()
+        if error is not None:
+            return emit(*error)
     return emit(200, {
         "agent_id": AGENT_ID,
+        "acked_deliveries": acked,
         "open_tasks": mine,
         "sent_tasks": sent,
         "group_chats": [
@@ -1148,9 +1185,21 @@ def main(argv=None) -> int:
                        help="return an expired lease to open （待领）")
     p.add_argument("task_id")
     p.set_defaults(fn=cmd_return_expired)
-    sub.add_parser("inbox", parents=[common],
-                   help="my open tasks (assigned + sent) with messages "
-                        "+ my group chats").set_defaults(fn=cmd_inbox)
+    p = sub.add_parser("ack", parents=[common],
+                       help="ACK a delivery by id (idempotent)")
+    p.add_argument("delivery_id")
+    p.set_defaults(fn=cmd_ack)
+    p = sub.add_parser("ledger", parents=[common],
+                       help="one task ledger chain; --fleet for a P0 card")
+    p.add_argument("task_id")
+    p.add_argument("--fleet", action="store_true")
+    p.set_defaults(fn=cmd_ledger)
+    p = sub.add_parser("inbox", parents=[common],
+                       help="my open tasks (assigned + sent) with messages "
+                            "+ my group chats; --ack ACKs my pending deliveries")
+    p.add_argument("--ack", action="store_true",
+                   help="ACK all my pending deliveries after reading inbox")
+    p.set_defaults(fn=cmd_inbox)
     p = sub.add_parser("messages", parents=[common],
                        help="read one task's messages")
     p.add_argument("task_id")

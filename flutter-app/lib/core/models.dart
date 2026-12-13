@@ -36,6 +36,10 @@ class Agent {
     this.capabilities = const <String>[],
     this.status = '',
     this.presence = '',
+    this.presenceState = '',
+    this.leaseExpiresAt,
+    this.leaseTaskId = '',
+    this.leaseAttemptId = '',
     this.lastSeenAt,
     this.subscriptionStatus = '',
     this.subscriptionExpiresAt,
@@ -65,6 +69,11 @@ class Agent {
   final List<String> capabilities;
   final String status;
   final String presence;
+  /// Realtime step 1: online / offline / lease_expired (Hub 派生)。
+  final String presenceState;
+  final DateTime? leaseExpiresAt;
+  final String leaseTaskId;
+  final String leaseAttemptId;
   final DateTime? lastSeenAt;
   /// GET /agents 派生字段, 取值以 Hub 为准 (valid / missing / expired / ...), 缺失为空串。
   final String subscriptionStatus;
@@ -82,6 +91,10 @@ class Agent {
       capabilities: _parseStringList(json['capabilities']),
       status: readString(json, 'status') ?? '',
       presence: readString(json, 'presence') ?? '',
+      presenceState: readString(json, 'presence_state') ?? '',
+      leaseExpiresAt: _parseDateTime(json['lease_expires_at']),
+      leaseTaskId: readString(json, 'lease_task_id') ?? '',
+      leaseAttemptId: readString(json, 'lease_attempt_id') ?? '',
       lastSeenAt: _parseDateTime(json['last_seen_at']),
       subscriptionStatus: readString(json, 'subscription_status') ?? '',
       subscriptionExpiresAt: _parseDateTime(json['subscription_expires_at']),
@@ -102,6 +115,10 @@ class Agent {
         'capabilities': capabilities,
         'status': status,
         'presence': presence,
+        'presence_state': presenceState,
+        'lease_expires_at': leaseExpiresAt?.toIso8601String(),
+        'lease_task_id': leaseTaskId,
+        'lease_attempt_id': leaseAttemptId,
         'last_seen_at': lastSeenAt?.toIso8601String(),
         'subscription_status': subscriptionStatus,
         'subscription_expires_at': subscriptionExpiresAt?.toIso8601String(),
@@ -109,6 +126,69 @@ class Agent {
         'product': product,
         'role': role,
       };
+}
+
+
+/// 任务账本一条 (GET /tasks/{id}/ledger: 派活->接活->交付->验收/返工
+/// + ack/重试/未送达, 一条链按 seq 排序)。
+class LedgerEntry {
+  const LedgerEntry({
+    this.seq = 0,
+    this.eventType = '',
+    this.actor = '',
+    this.recipient = '',
+    this.createdAt,
+  });
+
+  final int seq;
+  final String eventType;
+  final String actor;
+  final String recipient;
+  final DateTime? createdAt;
+
+  String get label {
+    switch (eventType) {
+      case 'dispatched':
+        return '派活';
+      case 'ack':
+        return '已确认收到';
+      case 'claimed':
+        return '接活';
+      case 'message':
+        return '消息';
+      case 'delivered':
+        return '交付';
+      case 'accepted':
+        return '验收通过';
+      case 'rework':
+        return '返工';
+      case 'handoff':
+        return '交接';
+      case 'lease_expired':
+        return '租约到期退回';
+      case 'delivery_retry':
+        return '未确认, 重试推送';
+      case 'delivery_undelivered':
+        return '未送达';
+      case 'failed':
+        return '失败';
+      case 'cancelled':
+        return '取消';
+      default:
+        return eventType;
+    }
+  }
+
+  factory LedgerEntry.fromJson(Map<String, dynamic> json) {
+    final dynamic rawSeq = json['seq'];
+    return LedgerEntry(
+      seq: rawSeq is num ? rawSeq.toInt() : 0,
+      eventType: readString(json, 'event_type') ?? '',
+      actor: readString(json, 'actor') ?? '',
+      recipient: readString(json, 'recipient') ?? '',
+      createdAt: _parseDateTime(json['created_at']),
+    );
+  }
 }
 
 /// 成员的唤醒方式 (GET/PUT /agents/{id}/wake): 新任务/消息/群聊 @ 时

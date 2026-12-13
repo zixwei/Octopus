@@ -372,6 +372,9 @@ def fleet_lease_sweep():
     approval was decided but whose board write was lost are reconciled.
     Called from the Hub's background loop (main._start_fleet_sweep) and
     from POST /fleet/sweep."""
-    from app import fleet
+    from app import fleet, ledger
 
-    return fleet.sweep_all()
+    result = fleet.sweep_all()
+    # Delivery retries also cover tenants with no fleet board yet.
+    ledger.retry_due()
+    return result
