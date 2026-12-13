@@ -6,7 +6,7 @@ import '../core/login_controller.dart';
 import '../theme/app_theme.dart';
 import '../widgets/app_top_bar.dart';
 
-/// 首启登录页: Octopus logo、"使用 Google 登录"、"跳过, 先本地使用"。
+/// 首启登录页: Octopus logo、"使用 Google 登录"、"用微软账号登录"、"跳过, 先本地使用"。
 /// 内嵌 Hub 本地模式不登录也能用; 登录只为身份与订阅绑定。
 class LoginPage extends StatelessWidget {
   const LoginPage({super.key, required this.controller});
@@ -47,7 +47,7 @@ class LoginPage extends StatelessWidget {
                               textAlign: TextAlign.center, style: text.titleLarge),
                           const SizedBox(height: AppSpacing.sm),
                           Text(
-                            '登录后, 你名下成员的订阅会与 Google 账号绑定。\n'
+                            '登录后, 你名下成员的订阅会与登录账号绑定。\n'
                             '不登录也可以直接在本机使用。',
                             textAlign: TextAlign.center,
                             style: text.bodyMedium,
@@ -63,7 +63,11 @@ class LoginPage extends StatelessWidget {
                                   child: CircularProgressIndicator(strokeWidth: 2),
                                 ),
                                 SizedBox(width: AppSpacing.sm),
-                                Flexible(child: Text('已在浏览器中打开 Google 登录页, 完成后回到这里…')),
+                                Flexible(
+                                    child: Text(controller.signingInVendor ==
+                                            kLoginVendorMicrosoft
+                                        ? '已在浏览器中打开 Microsoft 登录页, 完成后回到这里…'
+                                        : '已在浏览器中打开 Google 登录页, 完成后回到这里…')),
                               ],
                             ),
                             const SizedBox(height: AppSpacing.md),
@@ -84,6 +88,20 @@ class LoginPage extends StatelessWidget {
                             if (!controller.configured) ...<Widget>[
                               const SizedBox(height: AppSpacing.xs),
                               Text('Google 登录尚未配置, 可先本地使用',
+                                  textAlign: TextAlign.center, style: text.bodySmall),
+                            ],
+                            const SizedBox(height: AppSpacing.sm),
+                            OutlinedButton.icon(
+                              key: const Key('login-microsoft'),
+                              onPressed: controller.microsoftConfigured
+                                  ? () => controller.signInWithMicrosoft()
+                                  : null,
+                              icon: const _MicrosoftMark(),
+                              label: const Text('用微软账号登录'),
+                            ),
+                            if (!controller.microsoftConfigured) ...<Widget>[
+                              const SizedBox(height: AppSpacing.xs),
+                              Text('微软登录尚未配置, 可先本地使用',
                                   textAlign: TextAlign.center, style: text.bodySmall),
                             ],
                             const SizedBox(height: AppSpacing.sm),
@@ -127,6 +145,39 @@ class _GoogleMark extends StatelessWidget {
       child: const Text('G',
           style: TextStyle(
               color: Color(0xFF4285F4), fontWeight: FontWeight.w700, fontSize: 13)),
+    );
+  }
+}
+
+/// 按钮里的微软四色方块标记 (纯色块, 不引入额外图片资源)。
+class _MicrosoftMark extends StatelessWidget {
+  const _MicrosoftMark();
+
+  @override
+  Widget build(BuildContext context) {
+    Widget cell(Color color) => Container(width: 8, height: 8, color: color);
+    return SizedBox(
+      width: 18,
+      height: 18,
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: <Widget>[
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: <Widget>[
+              cell(const Color(0xFFF25022)),
+              cell(const Color(0xFF7FBA00)),
+            ],
+          ),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: <Widget>[
+              cell(const Color(0xFF00A4EF)),
+              cell(const Color(0xFFFFB900)),
+            ],
+          ),
+        ],
+      ),
     );
   }
 }

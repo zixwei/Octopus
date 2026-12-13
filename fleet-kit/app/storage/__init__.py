@@ -1286,7 +1286,7 @@ def subscription_status_for_agent(tenant_id, agent_id):
 # kept Active exactly as before. Same transaction discipline as the
 # subscription block above: BEGIN IMMEDIATE, every read on the block's conn.
 
-IDENTITY_VENDORS = ("google",)
+IDENTITY_VENDORS = ("google", "microsoft")
 
 
 def _effective_valid_row(conn, tenant_id, agent_id, now_dt):

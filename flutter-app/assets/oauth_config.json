@@ -1,5 +1,5 @@
 {
-  "_说明": "Google 登录 (桌面应用类型 OAuth 客户端) 与 Microsoft 登录 (桌面公共客户端) 配置。google 段是 Octopus 本体登录, google_workspace 段是 Workspace/Gmail 连接器一键登录, microsoft 段是 Outlook 连接器一键登录 (只需 client_id, 公共客户端无 secret)。仓库里只放占位符, CI 打包时从仓库 Secrets 注入真值; client_id 是占位符时对应登录按钮不可用, 本地模式与粘贴令牌照常。",
+  "_说明": "Google 登录 (桌面应用类型 OAuth 客户端) 与 Microsoft 登录 (桌面公共客户端) 配置。google 段是 Octopus 本体登录, google_workspace 段是 Workspace/Gmail 连接器一键登录, microsoft 段是 Octopus 本体微软登录与 Outlook 连接器一键登录共用 (只需 client_id, 公共客户端无 secret)。仓库里只放占位符, CI 打包时从仓库 Secrets 注入真值; client_id 是占位符时对应登录按钮不可用, 本地模式与粘贴令牌照常。",
   "google": {
     "client_id": "REPLACE_WITH_YOUR_CLIENT_ID.apps.googleusercontent.com",
     "client_secret": "REPLACE_WITH_YOUR_CLIENT_SECRET"

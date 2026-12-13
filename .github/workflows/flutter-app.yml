@@ -85,7 +85,8 @@ jobs:
         # 桌面 OAuth 客户端配置不进 git (GitHub push protection 会拦),
         # 存在仓库 Secrets 里, 打包前生成 oauth_config.json 写进安装包。
         # google 段 = Octopus 本体登录, google_workspace 段 = Workspace
-        # 连接器一键登录 (同一项目 octopus-517503 两个桌面客户端)。
+        # 连接器一键登录 (同一项目 octopus-517503 两个桌面客户端);
+        # microsoft 段 = 本体微软登录 + Outlook 连接器共用公共客户端。
         # 任一对 Secrets 缺失时 (如 fork 的 PR) 该段保持占位符, 对应
         # 登录不可用, 本地模式与粘贴令牌照常。绝不打印这些值。
         shell: pwsh
