@@ -310,6 +310,7 @@ def transition(
 # the Hub tasks table.
 P0_TO_HUB_STATUS = {
     "open": "submitted",
+    "pending_handoff": "submitted",
     "claimed": "working",
     "in_progress": "working",
     "blocked": "working",
@@ -317,6 +318,17 @@ P0_TO_HUB_STATUS = {
     "done": "completed",
     "suspended": "submitted",
     "void": "cancelled",
+}
+
+# Legacy Hub status -> nine-state card label, for display/migration only.
+# The Hub lifecycle itself is unchanged; a failed Hub task is an attempt
+# outcome, so its card reads 待领 (open) again, never a tenth state.
+HUB_TO_CARD_STATUS = {
+    "submitted": "open",
+    "working": "in_progress",
+    "completed": "done",
+    "failed": "open",
+    "cancelled": "void",
 }
 
 # Forward paths only, each step a VALID_TRANSITIONS edge.

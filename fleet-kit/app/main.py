@@ -106,7 +106,11 @@ Endpoints (all except /health require X-API-Key; /ops/* take the operator key):
   POST /fleet/tasks/{id}/claim       claim (agent key; lease 60 min default, max 4 h)
   POST /fleet/heartbeat              heartbeat (agent key; renews the lease it holds)
   POST /fleet/attempts/{id}/release | /deliver | /snapshot | /failure | /fail
-  POST /fleet/tasks/{id}/review      accept / return (never the executor itself)
+  POST /fleet/tasks/{id}/review      accept / return (dispatcher/reviewer only)
+  POST /fleet/tasks/{id}/complete    验收完成 = review accept (same guard)
+  POST /fleet/tasks/{id}/handoff     交接 -> pending_handoff 待接手 (snapshot required)
+  POST /fleet/tasks/{id}/transition  validated move: suspended/void/open (挂起/作废/恢复)
+  POST /fleet/tasks/{id}/return-expired  租约过期退回待领 (attempt record kept)
   POST /fleet/questions              raise a Q (blocked handling: split, move on)
   POST /fleet/questions/{id}/resolve answer a Q (only the principal it names)
   POST /fleet/action-cards           propose an action card -> an approval
@@ -3357,6 +3361,8 @@ class FleetTaskIn(BaseModel):
     title: str = Field(min_length=1, max_length=500)
     depends_on: list[str] = []
     hub_task_id: str | None = None
+    reviewer: str | None = Field(default=None, max_length=128)
+    assignee: str | None = Field(default=None, max_length=128)
 
 
 class FleetClaimIn(BaseModel):
@@ -3381,6 +3387,17 @@ class FleetDeliverIn(BaseModel):
 class FleetReviewIn(BaseModel):
     accept: bool
     note: str = Field(default="", max_length=2000)
+
+
+class FleetHandoffIn(BaseModel):
+    to: str = Field(min_length=1, max_length=128)
+    note: str = Field(default="", max_length=2000)
+    snapshot: "FleetSnapshotIn | None" = None
+
+
+class FleetTransitionIn(BaseModel):
+    target: str = Field(min_length=1, max_length=64)
+    reason: str = Field(default="", max_length=2000)
 
 
 class FleetSnapshotIn(BaseModel):
@@ -3437,7 +3454,8 @@ def fleet_board(auth=Depends(require_api_key)):
 @app.post("/fleet/tasks")
 def fleet_add_task(body: FleetTaskIn, auth=Depends(require_tenant_auth)):
     t = _fleet_call(fleet_service.add_task, auth["tenant_id"], auth, body.task_id,
-                    body.title, body.depends_on, body.hub_task_id)
+                    body.title, body.depends_on, body.hub_task_id,
+                    reviewer=body.reviewer, assignee=body.assignee)
     _fleet_audit(auth, "fleet.task.add", t.id, {"hub_task_id": body.hub_task_id})
     return fleet_service.task_view(t, {t.id: body.hub_task_id} if body.hub_task_id else None)
 
@@ -3486,6 +3504,47 @@ def fleet_review(task_id: str, body: FleetReviewIn, auth=Depends(require_api_key
     _fleet_audit(auth, "fleet.review", task_id, {"accept": body.accept})
     return fleet_service.task_view(fleet_service.read_board(auth["tenant_id"]).tasks[task_id],
                                    db.list_fleet_task_links(auth["tenant_id"]))
+
+
+@app.post("/fleet/tasks/{task_id}/complete")
+def fleet_complete(task_id: str, body: FleetReasonIn | None = None,
+                   auth=Depends(require_api_key)):
+    _fleet_call(fleet_service.complete, auth["tenant_id"], auth, task_id,
+                (body or FleetReasonIn()).reason)
+    _fleet_audit(auth, "fleet.complete", task_id)
+    return fleet_service.task_view(fleet_service.read_board(auth["tenant_id"]).tasks[task_id],
+                                   db.list_fleet_task_links(auth["tenant_id"]))
+
+
+@app.post("/fleet/tasks/{task_id}/handoff")
+def fleet_handoff(task_id: str, body: FleetHandoffIn, auth=Depends(require_api_key)):
+    fields = None
+    if body.snapshot is not None:
+        fields = {k: v for k, v in body.snapshot.model_dump().items() if v is not None}
+    _fleet_call(fleet_service.handoff, auth["tenant_id"], auth, task_id,
+                body.to, fields, body.note)
+    _fleet_audit(auth, "fleet.handoff", task_id, {"to": body.to})
+    return fleet_service.task_view(fleet_service.read_board(auth["tenant_id"]).tasks[task_id],
+                                   db.list_fleet_task_links(auth["tenant_id"]))
+
+
+@app.post("/fleet/tasks/{task_id}/transition")
+def fleet_transition(task_id: str, body: FleetTransitionIn, auth=Depends(require_api_key)):
+    _fleet_call(fleet_service.transition, auth["tenant_id"], auth, task_id,
+                body.target, body.reason)
+    _fleet_audit(auth, "fleet.transition", task_id, {"target": body.target})
+    return fleet_service.task_view(fleet_service.read_board(auth["tenant_id"]).tasks[task_id],
+                                   db.list_fleet_task_links(auth["tenant_id"]))
+
+
+@app.post("/fleet/tasks/{task_id}/return-expired")
+def fleet_return_expired(task_id: str, auth=Depends(require_api_key)):
+    _require_fleet_agent(auth)
+    returned = _fleet_call(fleet_service.return_expired, auth["tenant_id"], auth, task_id)
+    _fleet_audit(auth, "fleet.return_expired", task_id, {"returned": returned})
+    return {"task_id": task_id, "returned": returned,
+            "task": fleet_service.task_view(
+                fleet_service.read_board(auth["tenant_id"]).tasks[task_id])}
 
 
 @app.post("/fleet/attempts/{attempt_id}/snapshot")

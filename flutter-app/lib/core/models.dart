@@ -1187,6 +1187,10 @@ class FleetTask {
     this.hubStatus,
     this.hubTaskId,
     this.holder,
+    this.dispatcher,
+    this.reviewer,
+    this.assignee,
+    this.statusLabel,
     this.currentAttempt,
     this.leaseExpires,
     this.leaseMinutes,
@@ -1197,9 +1201,18 @@ class FleetTask {
   final String taskId;
   final String title;
 
-  /// P0 状态: open / claimed / in_progress / blocked / in_review / done /
-  /// suspended / void。
+  /// 九态: open 待领 / pending_handoff 待接手 / claimed 已领 /
+  /// in_progress 进行中 / blocked 卡住 / in_review 待审 / done 完成 /
+  /// suspended 挂起 / void 作废。
   final String status;
+
+  /// Hub 给的中文状态 (旧 Hub 没有时为 null, 本地标签兜底)。
+  final String? statusLabel;
+  final String? dispatcher;
+  final String? reviewer;
+
+  /// 待接手人 (pending_handoff 时只有他能认领)。
+  final String? assignee;
 
   /// 映射到的 Hub 状态 (submitted / working / completed / cancelled)。
   final String? hubStatus;
@@ -1220,6 +1233,10 @@ class FleetTask {
       hubStatus: readString(json, 'hub_status'),
       hubTaskId: readString(json, 'hub_task_id'),
       holder: readString(json, 'holder'),
+      dispatcher: readString(json, 'dispatcher'),
+      reviewer: readString(json, 'reviewer'),
+      assignee: readString(json, 'assignee'),
+      statusLabel: readString(json, 'status_label'),
       currentAttempt: readString(json, 'current_attempt'),
       leaseExpires: _parseDateTime(json['lease_expires']),
       leaseMinutes: readInt(json, 'lease_minutes'),
@@ -1277,6 +1294,17 @@ class FleetBoard {
 
   List<FleetTask> get inReviewTasks =>
       tasks.where((FleetTask t) => t.status == 'in_review').toList();
+
+  List<FleetTask> get pendingHandoffTasks =>
+      tasks.where((FleetTask t) => t.status == 'pending_handoff').toList();
+
+  /// 其余舰队任务卡 (待领/挂起/完成/作废等), 任务页也要看得见状态。
+  List<FleetTask> get otherTasks => tasks
+      .where((FleetTask t) =>
+          t.status != 'in_review' &&
+          t.status != 'pending_handoff' &&
+          t.leaseExpires == null)
+      .toList();
 
   /// 持有租约的任务 (claimed / in_progress / blocked), 按到期时间排序。
   List<FleetTask> get leasedTasks {
@@ -1341,6 +1369,8 @@ String fleetTaskStatusLabel(String status) {
   switch (status) {
     case 'open':
       return '待领';
+    case 'pending_handoff':
+      return '待接手';
     case 'claimed':
       return '已领';
     case 'in_progress':

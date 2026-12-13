@@ -7,7 +7,8 @@ from typing import Callable, Optional
 from .constants import (LEASE_DEFAULT, LEASE_MAX, HEARTBEAT_MAX_GAP, BREAKER_SAME_METHOD,
                         BREAKER_TASK_ATTEMPTS, SNAPSHOT_MAX_LINES, QUESTION_DEFAULT_AFTER,
                         LEAD_ROLE)
-from .models import (AgentStatus, TaskStatus, AttemptStatus, ActionKind, CardStatus,
+from .models import (AgentStatus, TaskStatus, TASK_STATUS_LABELS, TASK_TRANSITIONS,
+                     AttemptStatus, ActionKind, CardStatus,
                      Attempt, Snapshot, Event, Task, Heartbeat, Question, ActionCard)
 
 
@@ -107,13 +108,43 @@ class Board:
     def _reopen(self, t: Task):
         # snapshot is deliberately kept so the next claimer continues from it
         t.status, t.holder, t.current_attempt, t.lease_expires = TaskStatus.OPEN, None, None, None
+        t.assignee = None
+
+    def check_transition(self, t: Task, target: TaskStatus):
+        target = TaskStatus(target)
+        if target not in TASK_TRANSITIONS.get(t.status, set()):
+            raise FleetError(
+                f"illegal transition {t.id}: {t.status.value} ({TASK_STATUS_LABELS[t.status]})"
+                f" -> {target.value} ({TASK_STATUS_LABELS[target]})")
+        return target
+
+    def _can_close(self, t: Task, role) -> bool:
+        """Only the dispatcher （派单方） or reviewer （验收方） may complete.
+        Legacy cards recorded neither: any non-executor may review (the
+        pre-nine-state rule), so old boards do not deadlock."""
+        role = self._norm(role)
+        if role == t.holder:
+            return False
+        if t.dispatcher is None and t.reviewer is None:
+            return True
+        return role in {self._norm(t.dispatcher), self._norm(t.reviewer)}
 
     # ---------- tasks ----------
-    def add_task(self, task_id, title, depends_on=(), parent=None, status=TaskStatus.OPEN) -> Task:
+    def add_task(self, task_id, title, depends_on=(), parent=None, status=TaskStatus.OPEN,
+                 dispatcher=None, reviewer=None, assignee=None) -> Task:
         with self._lock:
             if task_id in self.tasks:
                 raise FleetError(f"{task_id} exists")
-            t = Task(task_id, title, list(depends_on), status=status, parent=parent)
+            status = TaskStatus(status)
+            assignee = self._norm(assignee) if assignee else None
+            if assignee and status == TaskStatus.OPEN:
+                status = TaskStatus.PENDING_HANDOFF
+            if status == TaskStatus.PENDING_HANDOFF and not assignee:
+                raise FleetError("pending_handoff （待接手） needs a designated assignee")
+            t = Task(task_id, title, list(depends_on), status=status, parent=parent,
+                     dispatcher=self._norm(dispatcher) if dispatcher else None,
+                     reviewer=self._norm(reviewer) if reviewer else None,
+                     assignee=assignee)
             self.tasks[task_id] = t
             return t
 
@@ -130,8 +161,18 @@ class Board:
             t = self._task(task_id)
             if expected_version is not None and t.version != expected_version:
                 raise FleetError(f"{task_id} changed since read; someone claimed first, back off")
-            if t.status != TaskStatus.OPEN:
-                raise FleetError(f"{task_id} is {t.status.value}, not open")
+            if t.status == TaskStatus.PENDING_HANDOFF:
+                # G-20: a 待接手 card is claimed (ACK) only by its designated
+                # next holder; anyone else gets a conflict, not the card.
+                if role != t.assignee:
+                    raise FleetError(
+                        f"{task_id} is pending_handoff （待接手） for {t.assignee}; "
+                        f"{role} may not claim it")
+            elif t.status != TaskStatus.OPEN:
+                raise FleetError(
+                    f"{task_id} is {t.status.value} ({TASK_STATUS_LABELS[t.status]}), "
+                    f"already claimed by {t.holder}" if t.holder else
+                    f"{task_id} is {t.status.value} ({TASK_STATUS_LABELS[t.status]}), not open （待领）")
             missing = [d for d in t.depends_on if not self._dep_done(d)]
             if missing:
                 raise FleetError(f"{task_id} has unfinished deps {missing}")
@@ -144,6 +185,7 @@ class Board:
             now = self.clock()
             t.attempts.append(Attempt(aid, role, now))
             t.status, t.holder, t.current_attempt = TaskStatus.CLAIMED, role, aid
+            t.assignee = None
             t.lease_length, t.lease_expires = lease, now + lease
             self._event(t, role, "claim", aid)
             self._set_status(role, AgentStatus.WORKING, aid, t.lease_expires, "claimed")
@@ -250,8 +292,13 @@ class Board:
             t = self._task(task_id)
             if t.status != TaskStatus.IN_REVIEW:
                 raise FleetError(f"{task_id} is not in review")
+            reviewer = self._norm(reviewer)
             if reviewer == t.holder:
-                raise FleetError("executor may not accept own task")
+                raise FleetError("executor may not accept own task （执行者不能自己标完成）")
+            if not self._can_close(t, reviewer):
+                raise FleetError(
+                    f"only the dispatcher ({t.dispatcher}) or reviewer ({t.reviewer}) "
+                    f"may complete {task_id}; {reviewer} may not")
             ref = t.current_attempt or t.id
             if accept:
                 t.status = TaskStatus.DONE
@@ -259,6 +306,154 @@ class Board:
             else:
                 self._event(t, reviewer, "return_for_changes", ref, note)
                 self._reopen(t)
+
+    # ---------- handoff / suspend / void / generic transition ----------
+    def handoff(self, task_id, role, to, snapshot_fields=None, note="") -> Task:
+        """Hand the card to a designated next holder: status becomes
+        pending_handoff （待接手）, only `to` may claim (ACK) it. The handoff
+        snapshot （目标/验收标准/已完成/卡点/下一步） must be on the card:
+        goal, acceptance and next_steps are required after merging any
+        fields passed here. The current attempt is released, kept in the
+        attempt record; the lease ends."""
+        with self._lock:
+            role, to = self._norm(role), self._norm(to)
+            if not to:
+                raise FleetError("handoff needs a designated next holder")
+            t = self._task(task_id)
+            self.check_transition(t, TaskStatus.PENDING_HANDOFF)
+            if t.holder is not None and role not in {t.holder, self._norm(t.dispatcher)}:
+                raise FleetError(f"only the holder ({t.holder}) or dispatcher may hand off {task_id}")
+            if t.holder is None and t.dispatcher is not None and role != self._norm(t.dispatcher):
+                raise FleetError(f"only the dispatcher ({t.dispatcher}) may assign {task_id}")
+            if snapshot_fields:
+                fields = {k: v for k, v in snapshot_fields.items() if v is not None}
+                if fields:
+                    if t.current_attempt and t.holder == role:
+                        self.update_snapshot(t.current_attempt, role, **fields)
+                    else:
+                        allowed = {f.name for f in dc_fields(Snapshot)} - {
+                            "updated_at", "updated_by", "attempt_id"}
+                        for k, v in fields.items():
+                            if k not in allowed:
+                                raise FleetError(f"unknown snapshot field {k}")
+                            setattr(t.snapshot, k, v)
+                        t.snapshot.updated_at = self.clock()
+                        t.snapshot.updated_by = role
+            s = t.snapshot
+            missing = [name for name, val in
+                       (("goal （目标）", s.goal), ("acceptance （验收标准）", s.acceptance),
+                        ("next_steps （下一步）", s.next_steps)) if not val]
+            if missing:
+                raise FleetError("handoff snapshot incomplete, missing: " + ", ".join(missing))
+            if t.current_attempt:
+                _, a = self._attempt(t.current_attempt)
+                if a.status == AttemptStatus.ACTIVE:
+                    a.status, a.ended_at = AttemptStatus.RELEASED, self.clock()
+                    a.note = note or f"handoff to {to}"
+            t.status, t.assignee = TaskStatus.PENDING_HANDOFF, to
+            t.holder, t.current_attempt, t.lease_expires = None, None, None
+            self._event(t, role, "handoff", t.id, f"-> {to}" + (f": {note}" if note else ""))
+            self._set_status(role, AgentStatus.IDLE)
+            return t
+
+    def _end_attempt(self, t, status, note=""):
+        if t.current_attempt:
+            _, a = self._attempt(t.current_attempt)
+            if a.status == AttemptStatus.ACTIVE:
+                a.status, a.ended_at, a.note = status, self.clock(), note or a.note
+
+    def suspend(self, task_id, role, reason="") -> Task:
+        with self._lock:
+            role = self._norm(role)
+            t = self._task(task_id)
+            self.check_transition(t, TaskStatus.SUSPENDED)
+            if role not in {t.holder, self._norm(t.dispatcher), self._norm(t.reviewer)} \
+                    and not (t.dispatcher is None and t.reviewer is None):
+                raise FleetError(f"only holder/dispatcher/reviewer may suspend {task_id}")
+            self._end_attempt(t, AttemptStatus.RELEASED, reason or "suspended")
+            t.status, t.holder, t.current_attempt, t.lease_expires = \
+                TaskStatus.SUSPENDED, None, None, None
+            t.assignee = None
+            self._event(t, role, "suspend", t.id, reason)
+            return t
+
+    def resume(self, task_id, role) -> Task:
+        """挂起 -> 待领 (attempt record and snapshot kept)."""
+        with self._lock:
+            role = self._norm(role)
+            t = self._task(task_id)
+            if t.status != TaskStatus.SUSPENDED:
+                self.check_transition(t, TaskStatus.OPEN)  # raises with the table
+                raise FleetError(f"{task_id} is {t.status.value}, not suspended （挂起）")
+            t.status = TaskStatus.OPEN
+            self._event(t, role, "resume", t.id)
+            return t
+
+    def void(self, task_id, role, reason="") -> Task:
+        with self._lock:
+            role = self._norm(role)
+            t = self._task(task_id)
+            self.check_transition(t, TaskStatus.VOID)
+            if not self._can_close(t, role) and role != t.holder:
+                raise FleetError(f"only dispatcher/reviewer may void {task_id}")
+            if role == t.holder and (t.dispatcher or t.reviewer):
+                raise FleetError("executor may not void own task; dispatcher/reviewer decides")
+            self._end_attempt(t, AttemptStatus.RELEASED, reason or "void")
+            t.status, t.holder, t.current_attempt, t.lease_expires = \
+                TaskStatus.VOID, None, None, None
+            t.assignee = None
+            self._event(t, role, "void", t.id, reason)
+            return t
+
+    def transition(self, task_id, target, role, reason="") -> Task:
+        """Generic validated move for the states that have no dedicated
+        verb endpoint. Claim/deliver/complete keep their own guards and
+        are refused here so nobody bypasses them."""
+        with self._lock:
+            target = TaskStatus(target)
+            t = self._task(task_id)
+            self.check_transition(t, target)
+            if target == TaskStatus.SUSPENDED:
+                return self.suspend(task_id, role, reason)
+            if target == TaskStatus.VOID:
+                return self.void(task_id, role, reason)
+            if target == TaskStatus.OPEN and t.status == TaskStatus.SUSPENDED:
+                return self.resume(task_id, role)
+            if target == TaskStatus.OPEN and t.status == TaskStatus.PENDING_HANDOFF:
+                role = self._norm(role)
+                if t.dispatcher is not None and role != self._norm(t.dispatcher):
+                    raise FleetError("only the dispatcher may unassign a pending_handoff card")
+                t.status, t.assignee = TaskStatus.OPEN, None
+                self._event(t, role, "release", t.id, reason or "unassigned")
+                return t
+            raise FleetError(
+                f"use the dedicated endpoint for {t.status.value} -> {target.value} "
+                "(claim / heartbeat / deliver / complete / handoff)")
+
+    def return_expired(self, task_id, role) -> bool:
+        """租约过期退回待领: any agent may return an expired lease (G-36).
+        Attempt record and snapshot are kept. True if this call (or an
+        earlier sweep) returned it; False/raise if the lease is live."""
+        with self._lock:
+            role = self._norm(role)
+            t = self._task(task_id)
+            if t.status == TaskStatus.OPEN and t.attempts and \
+                    t.attempts[-1].status == AttemptStatus.EXPIRED:
+                return True  # sweep already returned it
+            if not t.current_attempt or not t.lease_expires:
+                raise FleetError(f"{task_id} holds no lease to return")
+            if self.clock() <= t.lease_expires:
+                raise FleetError(
+                    f"lease on {task_id} is live until {t.lease_expires.isoformat()}; "
+                    "not returnable yet")
+            self.check_transition(t, TaskStatus.OPEN)
+            _, a = self._attempt(t.current_attempt)
+            a.status, a.ended_at = AttemptStatus.EXPIRED, self.clock()
+            holder = t.holder
+            self._event(t, role, "return_expired", a.id, f"holder {holder} lease expired")
+            self._set_status(holder, AgentStatus.LOST, a.id, t.lease_expires, "lease expired")
+            self._reopen(t)
+            return True
 
     # ---------- 3. handoff snapshot ----------
     def update_snapshot(self, attempt_id, role, **fields) -> Snapshot:
@@ -503,9 +698,12 @@ def render_snapshot(s: Snapshot) -> str:
 
 
 def render_task_card(t: Task) -> str:
-    head = [f"Task: {t.id}  Title: {t.title}", f"Status: {t.status.value}",
+    head = [f"Task: {t.id}  Title: {t.title}",
+            f"Status: {t.status.value} ({TASK_STATUS_LABELS[t.status]})",
             f"Depends on: {', '.join(t.depends_on) or '-'}", f"Holder: {t.holder or '-'}",
             f"Current attempt: {t.current_attempt or '-'}", f"Lease expires: {_ts(t.lease_expires)}",
+            f"Dispatcher: {t.dispatcher or '-'}  Reviewer: {t.reviewer or '-'}  "
+            f"Assignee （待接手）: {t.assignee or '-'}",
             "Attempts:"]
     head += [f"  {a.id} {a.role} {_ts(a.started_at)} {a.status.value}" + (f" ({a.note})" if a.note else "")
              for a in t.attempts] or ["  -"]
