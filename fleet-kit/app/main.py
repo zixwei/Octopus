@@ -91,6 +91,14 @@ Endpoints (all except /health require X-API-Key; /ops/* take the operator key):
                             (tenant, or a member agent -- never to the sender)
   GET  /group-chats/{id}/timeline?limit=      merged timeline (default 100, max 500)
   GET  /group-chats/{id}/files                COMPLETED artifacts of the chat's tasks
+  GET  /files               shared file library: this tenant's files +
+                            usage + limits (tenant key or agent key)
+  POST /files?name=<name>   upload one file (raw body; <=25 MiB, type
+                            allowlist, tenant quota 500 MiB / 1000 files;
+                            over-limit refusals are Chinese, 400/409/413)
+  GET  /files/{id}          one file's metadata (404 cross-tenant)
+  GET  /files/{id}/download download by id (attachment, nosniff)
+  DELETE /files/{id}        delete metadata + bytes (404 cross-tenant)
   POST /group-chats/{id}/handoffs             owner-started handoff (relay rules)
   GET  /fleet/board          P0 fleet (octopus.fleet): tasks + leases + snapshots,
                             heartbeat table, questions, action cards, in-review list
@@ -110,6 +118,7 @@ Endpoints (all except /health require X-API-Key; /ops/* take the operator key):
 Run:  uvicorn app.main:app --host 127.0.0.1 --port 8000
 """
 import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -120,7 +129,7 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exception_handlers import http_exception_handler
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -155,6 +164,7 @@ from app import subscriptions
 from app import workflows as workflow_service
 from app import group_chats as group_chat_service
 from app import fleet as fleet_service
+from app import shared_files as shared_file_service
 from app import skillpedia as skillpedia_service
 from app import wake_notify
 from octopus.fleet import FleetError  # importable via app._p0_path (imported by app.fleet)
@@ -2594,6 +2604,119 @@ def create_group_handoff(chat_id: str, body: GroupHandoffIn,
         group_chat_service.handoff, auth["tenant_id"], chat_id, body.from_task_id,
         body.to_agent_id, body.note, body.client_idempotency_key, auth,
     )
+
+
+# --- Shared file library (app/shared_files.py) ---
+#
+# Tenant-scoped files both sides can use: the app with the tenant key,
+# any Active agent with its agent key (require_api_key accepts both).
+# Another tenant's file id is 404, never 403. Limits (single file
+# 25 MiB, tenant 500 MiB / 1000 files, extension allowlist) are
+# enforced here with Chinese errors; bytes live in the Hub data
+# directory, metadata in the shared_files table.
+
+
+def _file_call(fn, *args):
+    try:
+        return fn(*args)
+    except shared_file_service.FileLibraryError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.message)
+
+
+@app.get("/files")
+def list_shared_files(auth=Depends(require_api_key)):
+    """This tenant's files (newest first) + usage + the enforced limits,
+    so clients render the real caps instead of hard-coding them."""
+    return shared_file_service.list_files(auth["tenant_id"])
+
+
+@app.post("/files", status_code=201)
+async def upload_shared_file(request: Request,
+                             name: str = Query(default=""),
+                             auth=Depends(require_api_key)):
+    """Upload one file as the raw request body; the display name rides
+    in ?name= and the declared type in Content-Type. The body streams
+    to a temp file in the tenant directory with a hard byte counter --
+    an over-limit upload is refused mid-stream (413, Chinese) and the
+    temp bytes are removed, so nothing partial ever lands."""
+    try:
+        clean_name = shared_file_service.sanitize_filename(name)
+        shared_file_service.check_extension(clean_name)
+        declared = request.headers.get("content-length")
+        shared_file_service.check_declared_size(
+            int(declared) if declared and declared.isdigit() else None)
+    except shared_file_service.FileLibraryError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.message)
+    content_type = shared_file_service.normalize_content_type(
+        request.headers.get("content-type"))
+    temp_path = shared_file_service.new_upload_temp(auth["tenant_id"])
+    size = 0
+    digest = hashlib.sha256()
+    try:
+        with open(temp_path, "wb") as fh:
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > config.FILE_MAX_BYTES:
+                    raise shared_file_service.too_large(size)
+                digest.update(chunk)
+                fh.write(chunk)
+    except shared_file_service.FileLibraryError as exc:
+        temp_path.unlink(missing_ok=True)
+        raise HTTPException(status_code=exc.status, detail=exc.message)
+    except Exception:
+        temp_path.unlink(missing_ok=True)
+        raise
+    meta = await run_in_threadpool(
+        _file_call, shared_file_service.finalize_upload, auth, clean_name,
+        content_type, temp_path, size, digest.hexdigest())
+    audit.record(auth["tenant_id"], "file.upload", meta["file_id"], {
+        "tenant_id": auth["tenant_id"],
+        "principal": audit.principal(auth),
+        "name": meta["name"], "size": meta["size"],
+        "content_type": meta["content_type"], "sha256": meta["sha256"],
+    })
+    return meta
+
+
+@app.get("/files/{file_id}")
+def get_shared_file(file_id: str, auth=Depends(require_api_key)):
+    row = _file_call(shared_file_service.get_file, auth["tenant_id"], file_id)
+    return shared_file_service.public(row)
+
+
+@app.get("/files/{file_id}/download")
+def download_shared_file(file_id: str, auth=Depends(require_api_key)):
+    """Download by id only -- the display name never becomes a path.
+    Always an attachment served as application/octet-stream with
+    nosniff, whatever type was declared at upload."""
+    row, path = _file_call(
+        shared_file_service.download_path, auth["tenant_id"], file_id)
+    audit.record(auth["tenant_id"], "file.download", file_id, {
+        "tenant_id": auth["tenant_id"],
+        "principal": audit.principal(auth),
+        "name": row["name"], "size": row["size"],
+    })
+    return FileResponse(
+        path,
+        media_type="application/octet-stream",
+        filename=row["name"],
+        headers={
+            "X-Content-Type-Options": "nosniff",
+            "ETag": f'"{row["sha256"]}"',
+        },
+    )
+
+
+@app.delete("/files/{file_id}")
+def delete_shared_file(file_id: str, auth=Depends(require_api_key)):
+    meta = _file_call(
+        shared_file_service.delete_file, auth["tenant_id"], file_id)
+    audit.record(auth["tenant_id"], "file.delete", file_id, {
+        "tenant_id": auth["tenant_id"],
+        "principal": audit.principal(auth),
+        "name": meta["name"], "size": meta["size"],
+    })
+    return {"deleted": True, "file_id": file_id}
 
 
 # --- T14 artifacts ---

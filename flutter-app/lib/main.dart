@@ -29,6 +29,7 @@ import 'pages/agents_page.dart';
 import 'pages/approvals_page.dart';
 import 'pages/budget_page.dart';
 import 'pages/connectors_page.dart';
+import 'pages/files_page.dart';
 import 'pages/login_page.dart';
 import 'pages/skillpedia_page.dart';
 import 'pages/tasks_page.dart';
@@ -933,7 +934,7 @@ class MainShell extends ConsumerStatefulWidget {
 class _MainShellState extends ConsumerState<MainShell> {
   static const List<String> _pageKeys = <String>[
     'agents', 'connectors', 'tasks', 'approvals', 'budget', 'workflows',
-    'skillpedia',
+    'skillpedia', 'files',
   ];
   static const List<_NavEntry> _entries = <_NavEntry>[
     _NavEntry(label: 'Agents', icon: Icons.smart_toy_outlined),
@@ -944,6 +945,7 @@ class _MainShellState extends ConsumerState<MainShell> {
     _NavEntry(label: '工作流', icon: Icons.account_tree_outlined),
     _NavEntry(label: 'Skillpedia', icon: Icons.menu_book_outlined,
         assetIcon: 'assets/skillpedia-ball.png'),
+    _NavEntry(label: '文件', icon: Icons.folder_outlined),
   ];
 
   late int _selectedIndex;
@@ -1164,8 +1166,10 @@ class _MainShellState extends ConsumerState<MainShell> {
       page = const BudgetPage();
     } else if (_selectedIndex == 5) {
       page = const WorkflowsPage();
-    } else {
+    } else if (_selectedIndex == 6) {
       page = const SkillpediaPage();
+    } else {
+      page = const FilesPage();
     }
     return Scaffold(
       backgroundColor: AppColors.darkBackground,
@@ -2292,6 +2296,7 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
                         MapEntry<String, String>('budgets', '预算'),
                         MapEntry<String, String>('workflows', '工作流'),
                         MapEntry<String, String>('skillpedia', 'Skillpedia'),
+                        MapEntry<String, String>('files', '文件'),
                       ]),
                       _switch('恢复上次会话', 'restoreLastSession'),
                       _switch('桌面通知', 'desktopNotifications'),

@@ -13,3 +13,6 @@ mcp-host.json
 *.db-wal
 *.db-shm
 *.db-journal
+
+# Shared file library bytes (Hub data directory, never in git).
+shared-files/

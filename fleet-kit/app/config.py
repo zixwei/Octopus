@@ -84,3 +84,14 @@ AUTH_MAX_TRACKED = _int_env("AI_FLEET_AUTH_MAX_TRACKED", 10000, 1)
 # delivery timeout so a dead webhook never piles up threads.
 WAKE_MIN_INTERVAL_SECONDS = _int_env("AI_FLEET_WAKE_MIN_INTERVAL_SECONDS", 60, 0)
 WAKE_TIMEOUT_SECONDS = _int_env("AI_FLEET_WAKE_TIMEOUT_SECONDS", 5, 1)
+# Shared file library (app/shared_files.py): tenant-scoped files uploaded
+# by the app (tenant key) or any Active agent (agent key). Bytes live on
+# disk under FILES_DIR (default: a "shared-files" directory next to the
+# database file, i.e. the Hub data directory -- never in git); metadata
+# lives in the shared_files table. Limits are enforced at the API with
+# Chinese error messages; the defaults are the product limits.
+FILES_DIR = os.environ.get("AI_FLEET_FILES_DIR", "")
+FILE_MAX_BYTES = _int_env("AI_FLEET_FILE_MAX_BYTES", 25 * 1024 * 1024, 1)
+FILE_TENANT_MAX_BYTES = _int_env(
+    "AI_FLEET_FILE_TENANT_MAX_BYTES", 500 * 1024 * 1024, 1)
+FILE_TENANT_MAX_COUNT = _int_env("AI_FLEET_FILE_TENANT_MAX_COUNT", 1000, 1)
