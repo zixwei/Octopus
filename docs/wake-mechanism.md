@@ -58,3 +58,23 @@ so an email address is stored and returned, `email_delivery` reports
 `last_status=email_not_configured` instead of pretending to send.
 `app.wake_notify.send_email_wake` is the seam a future transport plugs
 into; the stored address and API shape do not change when it lands.
+
+## Wake priority tiers + anti-storm budget (#160)
+
+Not every message deserves a wake. Each wake carries a priority tier
+(caller-set, else the reason's default):
+
+| Tier | Default reasons | Behavior |
+|---|---|---|
+| urgent | task_assigned, group_mention | push immediately (throttle still coalesces bursts) |
+| normal | message | coalesce; delivered as one batch on the agent's next heartbeat, or after `AI_FLEET_WAKE_NORMAL_MAX_DELAY_SECONDS` (default 900) |
+| notice | group_message | never pushes; recorded in the wake ledger only |
+
+Anti wake-storm: each agent has a dispatch budget
+(`AI_FLEET_WAKE_BUDGET_PER_WINDOW`, default 30 per
+`AI_FLEET_WAKE_BUDGET_WINDOW_SECONDS`, default 3600). Over-budget wakes
+coalesce into the pending batch instead of being dropped, and the
+decision lands in the ledger. Same-batch duplicates (same
+reason/task/group/sender inside `AI_FLEET_WAKE_DEDUP_WINDOW_SECONDS`,
+default 300) merge into one wake. The webhook payload carries
+`priority`; the wake-channel view reports the budget settings.

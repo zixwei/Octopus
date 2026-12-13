@@ -84,6 +84,14 @@ AUTH_MAX_TRACKED = _int_env("AI_FLEET_AUTH_MAX_TRACKED", 10000, 1)
 # delivery timeout so a dead webhook never piles up threads.
 WAKE_MIN_INTERVAL_SECONDS = _int_env("AI_FLEET_WAKE_MIN_INTERVAL_SECONDS", 60, 0)
 WAKE_TIMEOUT_SECONDS = _int_env("AI_FLEET_WAKE_TIMEOUT_SECONDS", 5, 1)
+# Wake priority tiers (#160): urgent pushes now, normal coalesces until
+# the agent's next heartbeat (or this max delay), notice is ledger-only.
+# Per-agent budget caps dispatches per rolling window (anti wake-storm);
+# over-budget wakes coalesce into pending instead of being dropped.
+WAKE_NORMAL_MAX_DELAY_SECONDS = _int_env("AI_FLEET_WAKE_NORMAL_MAX_DELAY_SECONDS", 900, 0)
+WAKE_BUDGET_PER_WINDOW = _int_env("AI_FLEET_WAKE_BUDGET_PER_WINDOW", 30, 1)
+WAKE_BUDGET_WINDOW_SECONDS = _int_env("AI_FLEET_WAKE_BUDGET_WINDOW_SECONDS", 3600, 1)
+WAKE_DEDUP_WINDOW_SECONDS = _int_env("AI_FLEET_WAKE_DEDUP_WINDOW_SECONDS", 300, 0)
 # Shared file library (app/shared_files.py): tenant-scoped files uploaded
 # by the app (tenant key) or any Active agent (agent key). Bytes live on
 # disk under FILES_DIR (default: a "shared-files" directory next to the

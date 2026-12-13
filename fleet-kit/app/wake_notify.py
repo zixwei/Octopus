@@ -41,6 +41,19 @@ from app import storage as db
 
 logger = logging.getLogger("agent_fleet_hub.wake")
 
+# Wake priority tiers (#160, guse wake-rights grading): urgent pushes
+# immediately, normal coalesces until the agent's next heartbeat (or a
+# max-delay fallback), notice never pushes -- it only lands in the wake
+# ledger. Callers may pass priority explicitly; otherwise the reason's
+# default tier applies.
+PRIORITIES = ("urgent", "normal", "notice")
+REASON_PRIORITY = {
+    "task_assigned": "urgent",   # assigned work: wake now
+    "group_mention": "urgent",   # @mentioned: wake now
+    "message": "normal",         # task message: batch to next heartbeat
+    "group_message": "notice",   # unmentioned group traffic: ledger only
+}
+
 REASONS = frozenset({
     "task_assigned",   # POST /tasks (single, batch, relay) named this agent
     "message",         # a task message addressed to this agent
@@ -114,6 +127,10 @@ def public_view(tenant_id, agent_id, row=None):
         "email_delivery": EMAIL_DELIVERY,
         "webhook_delivery": "enabled" if row.get("webhook_url") else "not_registered",
         "min_interval_seconds": _min_interval(),
+        "budget_per_window": max(1, int(getattr(
+            config, "WAKE_BUDGET_PER_WINDOW", 30))),
+        "budget_window_seconds": max(1, int(getattr(
+            config, "WAKE_BUDGET_WINDOW_SECONDS", 3600))),
         "updated_at": row.get("updated_at"),
         "last_wake_at": row.get("last_wake_at"),
         "last_status": row.get("last_status"),
@@ -160,6 +177,8 @@ _last_sent = {}    # (tenant_id, agent_id) -> monotonic time of last dispatch
 _pending = {}      # (tenant_id, agent_id) -> merged wake dict
 _timers = {}       # (tenant_id, agent_id) -> threading.Timer
 _threads = []      # in-flight dispatch threads (tests join via wait_idle)
+_dispatch_log = {}  # key -> [monotonic dispatch times] (budget window)
+_seen = {}          # (key, reason, task_id, group_chat_id, sender) -> monotonic
 
 # Tests flip this to run delivery inline; production always threads so a
 # slow webhook can never stall a message/task request.
@@ -177,6 +196,8 @@ def reset_for_tests():
         _timers.clear()
         _pending.clear()
         _last_sent.clear()
+        _dispatch_log.clear()
+        _seen.clear()
         del _threads[:]
 
 
@@ -192,47 +213,122 @@ def wait_idle(timeout=5.0):
             t.join(max(0.0, deadline - time.monotonic()))
 
 
+def _budget_left(key, now):
+    window = max(1, int(getattr(config, "WAKE_BUDGET_WINDOW_SECONDS", 3600)))
+    cap = max(1, int(getattr(config, "WAKE_BUDGET_PER_WINDOW", 30)))
+    log = [t for t in _dispatch_log.get(key, []) if now - t < window]
+    _dispatch_log[key] = log
+    return cap - len(log)
+
+
+def _ledger(key, reason, priority, outcome, task_id, group_chat_id, sender):
+    try:
+        db.record_wake_ledger(key[0], key[1], reason, priority, outcome,
+                              task_id=task_id, group_chat_id=group_chat_id,
+                              sender_agent_id=sender)
+    except Exception:
+        logger.exception("wake ledger write failed")
+
+
+def _queue_pending(key, reason, priority, task_id, group_chat_id, sender,
+                   delay):
+    """Merge into the pending wake; one timer flushes the whole batch."""
+    pending = _pending.get(key)
+    if pending is None:
+        pending = {"count": 0, "reasons": [], "priority": priority}
+        _pending[key] = pending
+        if delay is not None:
+            timer = threading.Timer(delay, _flush_one, args=(key,))
+            timer.daemon = True
+            _timers[key] = timer
+            timer.start()
+    pending["count"] += 1
+    if reason not in pending["reasons"]:
+        pending["reasons"].append(reason)
+    if PRIORITIES.index(priority) < PRIORITIES.index(pending["priority"]):
+        pending["priority"] = priority
+    pending.update(task_id=task_id, group_chat_id=group_chat_id,
+                   sender_agent_id=sender)
+
+
 def notify(tenant_id, agent_id, reason, *, task_id=None, group_chat_id=None,
-           sender_agent_id=None):
+           sender_agent_id=None, priority=None):
     """Queue a wake for one agent. Never raises, never blocks on I/O.
 
-    Returns "queued" (dispatching now), "coalesced" (merged into the
-    pending wake for this window), "no_channel" (nothing registered)
-    or "ignored" (unknown reason / self-wake handled by callers)."""
+    Priority tiers (#160): urgent dispatches now (still budget-capped),
+    normal coalesces until the agent's next heartbeat or the max-delay
+    fallback, notice only lands in the wake ledger. Same-batch
+    duplicates (same reason/task/group/sender inside the dedup window)
+    merge instead of re-waking. Returns "queued", "coalesced",
+    "ledger" (notice), "deduped", "budget" (over budget, coalesced),
+    "no_channel" or "ignored"."""
     try:
         if reason not in REASONS or not agent_id:
             return "ignored"
+        if priority is None:
+            priority = REASON_PRIORITY[reason]
+        if priority not in PRIORITIES:
+            return "ignored"
+        key = (tenant_id, agent_id)
+        if priority == "notice":
+            _ledger(key, reason, priority, "notice_only", task_id,
+                    group_chat_id, sender_agent_id)
+            return "ledger"
         row = db.get_wake_channel(tenant_id, agent_id)
         if not row or not (row.get("webhook_url") or row.get("email")):
             return "no_channel"
-        key = (tenant_id, agent_id)
         now = time.monotonic()
+        dedup_key = (key, reason, task_id, group_chat_id, sender_agent_id)
+        dedup_window = max(0, int(getattr(
+            config, "WAKE_DEDUP_WINDOW_SECONDS", 300)))
         with _lock:
+            seen_at = _seen.get(dedup_key)
+            if seen_at is not None and now - seen_at < dedup_window:
+                _ledger(key, reason, priority, "deduped", task_id,
+                        group_chat_id, sender_agent_id)
+                return "deduped"
+            _seen[dedup_key] = now
+            # opportunistic prune so _seen cannot grow without bound
+            if len(_seen) > 4096:
+                for k in [k for k, t in _seen.items()
+                          if now - t >= dedup_window]:
+                    del _seen[k]
+            if _budget_left(key, now) <= 0:
+                delay = max(1, int(getattr(
+                    config, "WAKE_BUDGET_WINDOW_SECONDS", 3600)))
+                _queue_pending(key, reason, priority, task_id,
+                               group_chat_id, sender_agent_id, delay)
+                _ledger(key, reason, priority, "over_budget_coalesced",
+                        task_id, group_chat_id, sender_agent_id)
+                return "budget"
+            if priority == "normal":
+                delay = max(0, int(getattr(
+                    config, "WAKE_NORMAL_MAX_DELAY_SECONDS", 900)))
+                _queue_pending(key, reason, priority, task_id,
+                               group_chat_id, sender_agent_id,
+                               delay or None)
+                return "coalesced"
             last = _last_sent.get(key)
             if last is not None and now - last < _min_interval():
-                pending = _pending.get(key)
-                if pending is None:
-                    pending = {"count": 0, "reasons": []}
-                    _pending[key] = pending
-                    delay = _min_interval() - (now - last)
-                    timer = threading.Timer(delay, _flush_one, args=(key,))
-                    timer.daemon = True
-                    _timers[key] = timer
-                    timer.start()
-                pending["count"] += 1
-                if reason not in pending["reasons"]:
-                    pending["reasons"].append(reason)
-                pending.update(task_id=task_id, group_chat_id=group_chat_id,
-                               sender_agent_id=sender_agent_id)
+                _queue_pending(key, reason, priority, task_id,
+                               group_chat_id, sender_agent_id,
+                               _min_interval() - (now - last))
                 return "coalesced"
             _last_sent[key] = now
-        _dispatch(key, {"count": 1, "reasons": [reason], "task_id": task_id,
+            _dispatch_log.setdefault(key, []).append(now)
+        _dispatch(key, {"count": 1, "reasons": [reason],
+                        "priority": priority, "task_id": task_id,
                         "group_chat_id": group_chat_id,
                         "sender_agent_id": sender_agent_id})
         return "queued"
     except Exception:  # wake must never break the main flow
         logger.exception("wake notify failed for %s/%s", tenant_id, agent_id)
         return "ignored"
+
+
+def flush_for_agent(tenant_id, agent_id):
+    """Heartbeat hook: deliver the agent's coalesced normal-tier batch."""
+    _flush_one((tenant_id, agent_id))
 
 
 def flush_pending():
@@ -253,6 +349,7 @@ def _flush_one(key):
         if pending is None:
             return
         _last_sent[key] = time.monotonic()
+        _dispatch_log.setdefault(key, []).append(_last_sent[key])
     _dispatch(key, pending)
 
 
@@ -278,6 +375,7 @@ def _deliver(key, wake):
             "agent_id": agent_id,
             "tenant_id": tenant_id,
             "reasons": wake["reasons"],
+            "priority": wake.get("priority", "urgent"),
             "count": wake["count"],
             "task_id": wake.get("task_id"),
             "group_chat_id": wake.get("group_chat_id"),

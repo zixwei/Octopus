@@ -1238,6 +1238,8 @@ def heartbeat_agent(agent_id: str, auth=Depends(require_agent_auth)):
     except ValueError:
         raise HTTPException(status_code=404, detail="agent not found")
     audit.record(auth["tenant_id"], "agent.heartbeat", agent_id, {"principal": audit.principal(auth)})
+    # #160: normal-tier wakes coalesce until this heartbeat.
+    wake_notify.flush_for_agent(auth["tenant_id"], agent_id)
     return result
 
 

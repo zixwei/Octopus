@@ -236,9 +236,16 @@ def test_webhook_failure_never_blocks_main_flow(client):
 
 def test_throttle_merges_burst(client, receiver):
     _put(client, "g1", {"webhook_url": receiver.url})
-    assert wake_notify.notify("tenant-a", "g1", "message") == "queued"
-    assert wake_notify.notify("tenant-a", "g1", "task_assigned") == "coalesced"
-    assert wake_notify.notify("tenant-a", "g1", "message") == "coalesced"
+    # #160 tiers: task_assigned is urgent (pushes now, then throttles);
+    # message is normal (coalesces to heartbeat/flush, deduped in-batch).
+    assert wake_notify.notify("tenant-a", "g1", "task_assigned",
+                              task_id="t1") == "queued"
+    assert wake_notify.notify("tenant-a", "g1", "task_assigned",
+                              task_id="t2") == "coalesced"
+    assert wake_notify.notify("tenant-a", "g1", "message",
+                              task_id="t1") == "coalesced"
+    assert wake_notify.notify("tenant-a", "g1", "message",
+                              task_id="t1") == "deduped"
     assert wake_notify.notify("tenant-a", "g2", "message") == "no_channel"
     assert len(receiver.posts) == 1
     wake_notify.flush_pending()
@@ -246,6 +253,46 @@ def test_throttle_merges_burst(client, receiver):
     merged = receiver.payloads()[1]
     assert merged["count"] == 2
     assert merged["reasons"] == ["task_assigned", "message"]
+    assert merged["priority"] == "urgent"
+
+
+def test_notice_tier_ledger_only(client, receiver):
+    _put(client, "g1", {"webhook_url": receiver.url})
+    assert wake_notify.notify("tenant-a", "g1", "group_message",
+                              group_chat_id="c1") == "ledger"
+    assert receiver.posts == []
+    rows = storage.list_wake_ledger("tenant-a", "g1")
+    assert rows[0]["outcome"] == "notice_only"
+    assert rows[0]["priority"] == "notice"
+
+
+def test_normal_tier_flushes_on_heartbeat(client, receiver):
+    _put(client, "g1", {"webhook_url": receiver.url})
+    assert wake_notify.notify("tenant-a", "g1", "message",
+                              task_id="t9") == "coalesced"
+    assert receiver.posts == []
+    r = client.post("/agents/g1/heartbeat", headers=KEYS["g1"])
+    assert r.status_code == 200, r.text
+    assert len(receiver.posts) == 1
+    assert receiver.payloads()[0]["priority"] == "normal"
+
+
+def test_wake_budget_coalesces_over_limit(client, receiver, monkeypatch):
+    monkeypatch.setattr(config, "WAKE_BUDGET_PER_WINDOW", 2)
+    monkeypatch.setattr(config, "WAKE_MIN_INTERVAL_SECONDS", 0)
+    _put(client, "g1", {"webhook_url": receiver.url})
+    assert wake_notify.notify("tenant-a", "g1", "task_assigned",
+                              task_id="a") == "queued"
+    assert wake_notify.notify("tenant-a", "g1", "task_assigned",
+                              task_id="b") == "queued"
+    assert wake_notify.notify("tenant-a", "g1", "task_assigned",
+                              task_id="c") == "budget"
+    assert len(receiver.posts) == 2
+    rows = storage.list_wake_ledger("tenant-a", "g1")
+    assert rows[0]["outcome"] == "over_budget_coalesced"
+    # Over-budget wake is coalesced, not dropped: flush delivers it.
+    wake_notify.flush_pending()
+    assert len(receiver.posts) == 3
 
 
 def test_agent_connect_wake_commands(monkeypatch, capsys):
