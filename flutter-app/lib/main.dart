@@ -935,7 +935,7 @@ class MainShell extends ConsumerStatefulWidget {
 class _MainShellState extends ConsumerState<MainShell> {
   static const List<String> _pageKeys = <String>[
     'agents', 'connectors', 'tasks', 'approvals', 'budget', 'workflows',
-    'skillpedia', 'files',
+    'secrets', 'skillpedia', 'files',
   ];
   static const List<_NavEntry> _entries = <_NavEntry>[
     _NavEntry(label: 'Agents', icon: Icons.smart_toy_outlined),
@@ -2299,6 +2299,7 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
                         MapEntry<String, String>('approvals', '批准'),
                         MapEntry<String, String>('budgets', '预算'),
                         MapEntry<String, String>('workflows', '工作流'),
+                        MapEntry<String, String>('secrets', '密钥库'),
                         MapEntry<String, String>('skillpedia', 'Skillpedia'),
                         MapEntry<String, String>('files', '文件'),
                       ]),
