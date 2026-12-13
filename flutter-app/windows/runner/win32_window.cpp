@@ -217,9 +217,14 @@ Win32Window::MessageHandler(HWND hwnd,
 
     case WM_NCCALCSIZE: {
       // Client area = whole window: no non-client resize frame for DWM
-      // to paint in the (light) system theme. DWMWA_BORDER_COLOR alone
-      // did not take effect on the owner's machine (light side borders
-      // remained in 0.1.15). Resize edges are handled in WM_NCHITTEST.
+      // to paint in the (light) system theme. NOTE: window_manager's
+      // top-level proc delegate runs before this handler and consumes
+      // WM_NCCALCSIZE in TitleBarStyle.hidden mode (keeping 8px side
+      // frames), which is why this alone never fixed the white edges;
+      // Dart now uses setAsFrameless so the plugin also returns the
+      // whole window as client area. This handler stays as the
+      // fallback for when the plugin is absent. Resize edges are
+      // handled in WM_NCHITTEST below.
       if (wparam == TRUE) {
         auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam);
         if (IsZoomed(hwnd)) {
@@ -365,9 +370,14 @@ void Win32Window::ApplyFrameTheme() {
   BOOL enable_dark_mode = dark_frame_ ? TRUE : FALSE;
   DwmSetWindowAttribute(window_handle_, DWMWA_USE_IMMERSIVE_DARK_MODE,
                         &enable_dark_mode, sizeof(enable_dark_mode));
-  // DWMWA_COLOR_NONE: Win11 直接去掉窗口边框 (真机两侧边框依旧
-  // 存在, 与背景同色仍有一条缝); 旧系统忽略此值, 回退同色边框。
-  const COLORREF border_color = static_cast<COLORREF>(0xFFFFFFFE);
+  // DWM 仍会给窗口画 1px 边框 (含圆角外缘): 颜色与界面背景一致,
+  // 这条缝就融进背景。不要用 DWMWA_COLOR_NONE (0xFFFFFFFE): 去掉
+  // 边框后 DWM 阴影/圆角外露的底色在浅色系统上仍是一条浅边。
+  // 注: 左右 8px 白边的真根因不在这里, 是 window_manager hidden
+  // 模式保留的非客户区边框, 已在 Dart 侧改 setAsFrameless 解决;
+  // 本函数只管剩下这 1px。旧系统忽略这两个值, 无副作用。
+  const COLORREF border_color =
+      dark_frame_ ? kDarkBackground : kLightBackground;
   DwmSetWindowAttribute(window_handle_, DWMWA_BORDER_COLOR, &border_color,
                         sizeof(border_color));
   DwmSetWindowAttribute(window_handle_, DWMWA_CAPTION_COLOR, &border_color,
