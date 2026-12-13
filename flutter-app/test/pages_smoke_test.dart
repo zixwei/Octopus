@@ -934,6 +934,12 @@ void main() {
     await tester.pumpWidget(_wrap(const AgentsPage(), _FleetFakeApiClient()));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
+    // 可连接 agent 目录变高后心跳表在首屏外, 滚到再断言。
+    await tester.scrollUntilVisible(
+      find.text('心跳 coder · 工作中 · T-043#1 · 心跳超时'),
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
     expect(find.text('心跳表'), findsOneWidget);
     expect(find.text('心跳 coder · 工作中 · T-043#1 · 心跳超时'), findsOneWidget);
     expect(find.text('心跳 researcher · 完成'), findsOneWidget);
