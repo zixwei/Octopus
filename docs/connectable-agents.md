@@ -35,6 +35,7 @@ agent_connect.py 是 Octopus 自有机制, 不是各厂商官方机制; 官方�
 | Grok Bot | xAI 云端 AI 队友, 持久云电脑 | 官方 overview: 自定义工具接 MCP/API; 公开接入 API 未查到 UNKNOWN | 连接码发给 Bot, 云电脑终端 redeem | Bot routine 查 inbox | Grok Bot |
 | Cursor | AI 代码编辑器/本地 agent | MCP: .cursor/mcp.json / ~/.cursor/mcp.json 的 mcpServers | 连接码本机 redeem + MCP 配置 | 本机后台任务查 inbox | Cursor |
 | Perplexity | AI 搜索/研究助手 | Agent API + 远程 MCP api.perplexity.ai/mcp | 连接码交给运行环境 redeem; API 密钥只放运行环境 | 运行环境查 inbox | Perplexity |
+| Claude | Anthropic AI 助手/Claude Code (本地终端/IDE/桌面/web, 另有 Anthropic 托管云端会话) | MCP: claude mcp add; 项目级 .mcp.json, local/user scope 在 ~/.claude.json; 本地 stdio / 远程 HTTP | 连接码交给本地 Claude Code 或云端会话 redeem; 账号/API 密钥只放 Claude 自己的环境 | 本地后台任务或云端会话查 inbox | Claude |
 
 ## Grok (xAI)
 
@@ -107,3 +108,35 @@ PERPLEXITY_API_KEY, 不填进 Octopus; 成员身份走连接码 redeem 自报
 Perplexity, 连上即 Active, 统一模板盯 inbox。注意官方页写明
 Perplexity 不是 Cursor 的 BYOK 模型替换项, 不要把 Cursor 模型
 override 指向 api.perplexity.ai/v1。真机 UNKNOWN, 待主人真机实测。
+
+## Claude (Anthropic)
+
+官方出处 (2026-12-13 ET 核原文):
+
+- Claude Code MCP 官方文档 (claude mcp add 添加 MCP server; 远程 HTTP
+  推荐、本地 stdio 在本机跑; 项目级 .mcp.json, local/user scope 存
+  ~/.claude.json; Anthropic 托管 cloud session, connector 由云端
+  下发): https://code.claude.com/docs/en/mcp
+- Anthropic 官方新闻 (Claude Code 终端/IDE 等多形态):
+  https://www.anthropic.com/news/enabling-claude-code-to-work-more-autonomously
+- 官方 logo 沿用仓库已有 flutter-app/assets/vendor/logo-claude.png
+  (180x180, Agents 页成员行已在用), 本次不换图。
+
+本地与云端差异:
+
+1. 本地 Claude Code (终端/IDE/桌面 app): 在本机跑 shell 与本地
+   stdio MCP server, 能读本机文件, 直连本机 Hub 不需要隧道。成员
+   身份走连接码: Agents 页 Claude 入口添加成员生成连接码, 本机
+   `agent_connect.py redeem '<连接码>' --name Claude --product
+   Claude`, 连上即 Active, 本机后台任务定时查 inbox。电脑关机/
+   休眠时离线, 是本地工具的固有边界。
+2. 云端会话 (web / Anthropic 托管 cloud session): 在 Anthropic
+   云端环境跑, 读不到本机文件与本机 MCP 配置 (.mcp.json /
+   ~/.claude.json 不随行), 远程 MCP 以 claude.ai connector 形式
+   下发。成员接入需 Hub 对云端可达 (隧道/云 Hub), agent 钥匙存
+   云端会话自己的环境, 不能用本机 state 文件。
+
+Claude 账号登录与 Anthropic API 密钥是 Claude 自己的凭据, 与
+Octopus 连接码是两回事, 不要混填, 不填进 Octopus。自报产品写
+Claude (Claude Code / Anthropic Claude 别名同样识别官方 logo)。
+真机 UNKNOWN, 待主人真机实测。

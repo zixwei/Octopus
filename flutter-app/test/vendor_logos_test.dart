@@ -16,6 +16,9 @@ void main() {
     expect(vendorKey('Cursor AI'), 'cursor');
     expect(vendorKey('Perplexity'), 'perplexity');
     expect(vendorKey('Perplexity AI'), 'perplexity');
+    expect(vendorKey('Claude'), 'claude');
+    expect(vendorKey('Claude Code'), 'claude');
+    expect(vendorKey('Anthropic Claude'), 'claude');
     expect(vendorKey('unknown'), isNull);
   });
 }
