@@ -95,3 +95,32 @@ def heartbeat(tenant_id: str, agent_id: str) -> dict:
         raise ValueError(f"agent {agent_id} not found")
     db.set_agent_last_seen(agent_id, now_iso(), tenant_id=tenant_id)
     return get_agent(agent_id, tenant_id)
+
+
+def _unsafe_text(s):
+    return any(
+        ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F
+        or ord(c) in (0x00AD, 0x061C, 0x2060, 0xFEFF)
+        or 0x200B <= ord(c) <= 0x200F
+        or 0x202A <= ord(c) <= 0x202E
+        or 0x2066 <= ord(c) <= 0x2069
+        for c in s
+    )
+
+
+def update_agent_profile(tenant_id: str, agent_id: str, name, role) -> dict:
+    """Owner edits display name / duty. None = leave unchanged; name may
+    not become empty; role may be cleared to ''. Chinese names allowed.
+    agent_id/product untouched, so the connection stays valid."""
+    current = db.get_agent(agent_id, tenant_id=tenant_id)
+    if not current:
+        raise ValueError(f"agent {agent_id} not found")
+    new_name = current["name"] if name is None else name.strip()
+    new_role = current.get("role", "") if role is None else role.strip()
+    if not new_name or len(new_name) > 128 or _unsafe_text(new_name):
+        raise ValueError("invalid_name")
+    if len(new_role) > 128 or _unsafe_text(new_role):
+        raise ValueError("invalid_role")
+    if not db.update_agent_profile(agent_id, tenant_id, new_name, new_role):
+        raise ValueError(f"agent {agent_id} not found")
+    return get_agent(agent_id, tenant_id)

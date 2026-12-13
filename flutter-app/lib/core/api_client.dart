@@ -71,6 +71,16 @@ class ApiClient {
     return asJsonMap(response.data);
   }
 
+  Future<Map<String, dynamic>> patch(
+    String path, {
+    Object? data,
+  }) async {
+    final Response<dynamic> response = await _request(
+      () => _dio.patch<dynamic>(path, data: data),
+    );
+    return asJsonMap(response.data);
+  }
+
   Future<Map<String, dynamic>> put(
     String path, {
     Object? data,
@@ -181,6 +191,20 @@ class ApiClient {
     final Map<String, dynamic> data = await post(
       '/agents/${_enc(agentId)}/approve',
       data: <String, dynamic>{},
+    );
+    return Agent.fromJson(data);
+  }
+
+  /// PATCH /agents/{id}: 主人改成员显示名/职责。agent_id 与产品名
+  /// 不变, 连接不断; 名字不能为空, 职责可清空。
+  Future<Agent> updateAgentProfile(
+    String agentId, {
+    required String name,
+    required String role,
+  }) async {
+    final Map<String, dynamic> data = await patch(
+      '/agents/${_enc(agentId)}',
+      data: <String, dynamic>{'name': name, 'role': role},
     );
     return Agent.fromJson(data);
   }
