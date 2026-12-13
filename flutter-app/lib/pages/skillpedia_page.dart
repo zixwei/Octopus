@@ -138,7 +138,7 @@ class _SkillpediaPageState extends ConsumerState<SkillpediaPage> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           PageHeader(
-            title: 'Skillpedia 技能库',
+            title: 'Skillpedia',
             subtitle: '不用跳网站, 在 Octopus 里直接搜技能、点开看全文。',
             actions: <Widget>[
               IconButton(
