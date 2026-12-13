@@ -1,7 +1,7 @@
 {
-  "version": "0.1.40",
-  "notes": "0.1.40: Manus/Cue 适配, Magpie 连接器, 多账号连接器 (第二个 GitHub), Workspace Google 一键登录。已装旧版可程序内升级。",
-  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.40/agent-fleet-setup-0.1.40.exe",
-  "windows_size_mb": 42.1,
-  "windows_sha256": "6973f8a3c55db648dfab4e75b0d0c5bab5baac03178f922041445936bb50b854"
+  "version": "0.1.45",
+  "notes": "0.1.45: Agents 页可连接目录, logo v6, Grok/Grok Bot/Cursor 适配入口。已装旧版可程序内升级。",
+  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.45/agent-fleet-setup-0.1.45.exe",
+  "windows_size_mb": 42.2,
+  "windows_sha256": "325659747af667ab1ea2ece88fa78aaa2fae364378794cfb5a61e5f7fbd119a2"
 }
