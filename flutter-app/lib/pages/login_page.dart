@@ -54,15 +54,15 @@ class LoginPage extends StatelessWidget {
                           ),
                           const SizedBox(height: AppSpacing.x6),
                           if (signingIn) ...<Widget>[
-                            const Row(
+                            Row(
                               mainAxisAlignment: MainAxisAlignment.center,
                               children: <Widget>[
-                                SizedBox(
+                                const SizedBox(
                                   width: 18,
                                   height: 18,
                                   child: CircularProgressIndicator(strokeWidth: 2),
                                 ),
-                                SizedBox(width: AppSpacing.sm),
+                                const SizedBox(width: AppSpacing.sm),
                                 Flexible(
                                     child: Text(controller.signingInVendor ==
                                             kLoginVendorMicrosoft
