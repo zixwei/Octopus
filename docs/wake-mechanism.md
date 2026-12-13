@@ -58,3 +58,13 @@ so an email address is stored and returned, `email_delivery` reports
 `last_status=email_not_configured` instead of pretending to send.
 `app.wake_notify.send_email_wake` is the seam a future transport plugs
 into; the stored address and API shape do not change when it lands.
+
+## Levels, long-poll, budget (0.1.66)
+
+See `docs/realtime-longpoll-wake.md`: urgent wakes now, normal (the
+dispatch default) batches to the next heartbeat / `GET
+/deliveries/watch` long-poll with no webhook, notice is ledger-only.
+A per-agent wake budget (`AI_FLEET_WAKE_BUDGET_MAX` per
+`AI_FLEET_WAKE_BUDGET_WINDOW_SECONDS`) plus same-batch dedup caps
+wake storms; over-budget urgent wakes downgrade to a batched normal
+delivery and record `wake_downgraded` in the task ledger.

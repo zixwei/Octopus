@@ -233,7 +233,7 @@ def _ledger_fleet_event(conn, tenant_id, board, ev):
 # ---------- the five capabilities ----------
 
 def add_task(tenant_id, auth, task_id, title, depends_on=(), hub_task_id=None,
-             reviewer=None, assignee=None):
+             reviewer=None, assignee=None, level="normal"):
     if hub_task_id is not None:
         hub = db.get_task(hub_task_id)
         if hub is None or hub["tenant_id"] != tenant_id:
@@ -251,13 +251,14 @@ def add_task(tenant_id, auth, task_id, title, depends_on=(), hub_task_id=None,
             event_type="dispatched", actor=role_of(auth),
             recipient=assignee or "",
             detail={"title": title, "hub_task_id": hub_task_id,
-                    "reviewer": reviewer},
+                    "reviewer": reviewer,
+                    "level": db.normalize_level(level)},
             idempotency_key=f"fleet-dispatch:{tenant_id}:{task_id}")
         if assignee:
             db.create_delivery_in_txn(
                 conn, tenant_id=tenant_id, task_id=task_id,
                 recipient_agent_id=assignee, kind="fleet_dispatch",
-                ref_id=task_id)
+                ref_id=task_id, level=level)
     return mutate(tenant_id, lambda b: b.add_task(
         task_id, title, depends_on=list(depends_on), dispatcher=role_of(auth),
         reviewer=reviewer, assignee=assignee), after_extra=after)

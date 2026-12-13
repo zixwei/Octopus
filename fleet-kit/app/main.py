@@ -152,6 +152,13 @@ Endpoints (all except /health require X-API-Key; /ops/* take the operator key):
                                      delivered -> accepted/rework + ack/retry rows
   GET  /fleet/tasks/{id}/ledger      same chain for a P0 fleet task
   GET  /deliveries/mine              my pending deliveries to ACK (agent key)
+  GET  /deliveries/watch?wait=&since= long-poll: hang until my next pending
+                                     deliveries land (urgent/normal merged,
+                                     notice never pushed) or wait times out
+                                     empty; replaces high-frequency inbox
+                                     polling. Levels: urgent wakes now,
+                                     normal batches to heartbeat/watch,
+                                     notice is ledger-only
   POST /deliveries/{id}/ack          ACK a delivery (agent key, idempotent)
   POST /deliveries/retry-due         retry due un-ACKed deliveries now (tenant admin)
   POST /secrets                      secret vault (docs/secret-vault.md): create/replace
@@ -1256,6 +1263,16 @@ def heartbeat_agent(agent_id: str, auth=Depends(require_agent_auth)):
     except ValueError:
         raise HTTPException(status_code=404, detail="agent not found")
     audit.record(auth["tenant_id"], "agent.heartbeat", agent_id, {"principal": audit.principal(auth)})
+    # Realtime step 2: normal wakes batch to the next heartbeat -- hand
+    # over the merged pending deliveries + batched wake summary here
+    # (still pending until ACK; heartbeat delivers, it does not ACK).
+    pending = db.watch_deliveries(auth["tenant_id"], agent_id, since=0,
+                                  limit=50)
+    result = dict(result)
+    result["pending_deliveries"] = pending
+    result["pending_count"] = len(pending)
+    result["batched_wakes"] = wake_notify.take_batched(
+        auth["tenant_id"], agent_id)
     return result
 
 
@@ -1411,6 +1428,11 @@ class TaskIn(BaseModel):
     client_idempotency_key: str | None = Field(
         default=None, pattern=r"^[A-Za-z0-9._:-]{1,128}$"
     )
+    # Realtime step 2 wake level: urgent wakes now, normal (default)
+    # batches to the assignee's next heartbeat / long-poll watch,
+    # notice is ledger-only and never pushed.
+    level: str = Field(default="normal",
+                       pattern=r"^(urgent|normal|notice)$")
 
 
 class BatchTaskIn(BaseModel):
@@ -1422,6 +1444,8 @@ class RelayTaskIn(BaseModel):
     agent_id: str = Field(min_length=1)
     title: str | None = None
     task_class: str | None = None
+    level: str = Field(default="normal",
+                       pattern=r"^(urgent|normal|notice)$")
 
 
 @app.post("/tasks")
@@ -1504,6 +1528,7 @@ def create_task(body: TaskIn, auth=Depends(require_task_auth)):
             task_id=task_id,
             body=body.body or None,
             client_idempotency_key=body.client_idempotency_key,
+            level=body.level,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -1511,7 +1536,8 @@ def create_task(body: TaskIn, auth=Depends(require_task_auth)):
     if body.agent_id != auth.get("agent_id"):
         wake_notify.notify(tenant_id, body.agent_id, "task_assigned",
                            task_id=task["task_id"],
-                           sender_agent_id=auth.get("agent_id"))
+                           sender_agent_id=auth.get("agent_id"),
+                           level=body.level)
     return task
 
 
@@ -1609,6 +1635,7 @@ def create_batch(body: BatchTaskIn, auth=Depends(require_task_auth)):
                     group_id=group_id,
                     body=subtask.body or None,
                     client_idempotency_key=subtask.client_idempotency_key,
+                    level=subtask.level,
                 )
             except ValueError as e:
                 raise HTTPException(status_code=400, detail=str(e))
@@ -1616,7 +1643,8 @@ def create_batch(body: BatchTaskIn, auth=Depends(require_task_auth)):
         if task.get("stored", True) and subtask.agent_id != auth.get("agent_id"):
             wake_notify.notify(tenant_id, subtask.agent_id, "task_assigned",
                                task_id=task["task_id"],
-                               sender_agent_id=auth.get("agent_id"))
+                               sender_agent_id=auth.get("agent_id"),
+                               level=subtask.level)
         created.append(task)
     return {"group_id": group_id, "tasks": created}
 
@@ -1704,6 +1732,78 @@ def my_deliveries(status: str | None = None, auth=Depends(require_agent_auth)):
     return db.list_deliveries(auth["tenant_id"],
                               recipient_agent_id=auth["agent_id"],
                               status=status)
+
+
+def _watch_batch(events, batched):
+    """Merged view of one long-poll batch: deduped task ids / kinds /
+    levels plus the highest level, so one wake carries the whole batch
+    instead of one wake per message."""
+    rank = {"notice": 0, "normal": 1, "urgent": 2}
+    task_ids, kinds, levels = [], [], []
+    for e in events:
+        if e["task_id"] not in task_ids:
+            task_ids.append(e["task_id"])
+        if e["kind"] not in kinds:
+            kinds.append(e["kind"])
+        if e.get("level", "normal") not in levels:
+            levels.append(e.get("level", "normal"))
+    return {
+        "count": len(events),
+        "task_ids": task_ids,
+        "kinds": kinds,
+        "levels": levels,
+        "highest_level": max(levels, key=lambda lv: rank.get(lv, 1),
+                             default=None),
+        "batched_wakes": batched,
+    }
+
+
+@app.get("/deliveries/watch")
+async def watch_deliveries(
+    wait: float = Query(default=25, ge=0, le=3600),
+    since: int = Query(default=0, ge=0),
+    limit: int = Query(default=50, ge=1, le=200),
+    auth=Depends(require_agent_auth),
+):
+    """Realtime step 2 long-poll: one hanging connection replaces
+    high-frequency inbox polling. Returns as soon as pending deliveries
+    (urgent + normal, merged into one batch) land past the `since`
+    cursor; with nothing new it hangs up to `wait` seconds (clamped to
+    AI_FLEET_LONGPOLL_MAX_WAIT_SECONDS, default 55) and then returns an
+    empty batch -- a timeout consumes nothing (no wake budget, no
+    ledger row, cursor unchanged). Notice deliveries are ledger-only
+    and never appear here. Deliveries stay pending until ACK; pass the
+    returned next_cursor as the next `since` so the same un-ACKed batch
+    is not handed out twice. A batched normal wake with no delivery row
+    (e.g. a downgraded urgent) also returns immediately, merged."""
+    tenant_id, agent_id = auth["tenant_id"], auth["agent_id"]
+    max_wait = max(0, int(getattr(config, "LONGPOLL_MAX_WAIT_SECONDS", 55)))
+    wait = min(float(wait), float(max_wait))
+    deadline = time.monotonic() + wait
+    started = time.monotonic()
+    while True:
+        events = await run_in_threadpool(
+            db.watch_deliveries, tenant_id, agent_id, since, limit)
+        batched_peek = wake_notify.peek_batched(tenant_id, agent_id)
+        if events or batched_peek:
+            batched = wake_notify.take_batched(tenant_id, agent_id)
+            return {
+                "events": events,
+                "batch": _watch_batch(events, batched),
+                "next_cursor": events[-1]["cursor"] if events else since,
+                "timed_out": False,
+                "waited_seconds": round(time.monotonic() - started, 3),
+            }
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return {
+                "events": [],
+                "batch": _watch_batch([], None),
+                "next_cursor": since,
+                "timed_out": True,
+                "waited_seconds": round(time.monotonic() - started, 3),
+            }
+        await asyncio.sleep(min(0.2, remaining))
 
 
 @app.post("/deliveries/{delivery_id}/ack")
@@ -1869,6 +1969,7 @@ def relay_task(task_id: str, body: RelayTaskIn, auth=Depends(require_task_auth))
             task_id=follow_up_id,
             group_id=None,
             relayed_from_task_id=source["task_id"],
+            level=body.level,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -1899,7 +2000,8 @@ def relay_task(task_id: str, body: RelayTaskIn, auth=Depends(require_task_auth))
     if body.agent_id != auth.get("agent_id"):
         wake_notify.notify(tenant_id, body.agent_id, "task_assigned",
                            task_id=task["task_id"],
-                           sender_agent_id=auth.get("agent_id"))
+                           sender_agent_id=auth.get("agent_id"),
+                           level=body.level)
     return {
         "task": task,
         "relayed_from": source["task_id"],
@@ -2204,6 +2306,9 @@ class MessageIn(BaseModel):
     # the message_id being answered; defaults to the message's own id.
     trace_id: str | None = Field(default=None, pattern=TRACE_ID_PATTERN)
     correlation_id: str | None = Field(default=None, pattern=TRACE_ID_PATTERN)
+    # Wake level for the recipient (see TaskIn.level); default normal.
+    level: str = Field(default="normal",
+                       pattern=r"^(urgent|normal|notice)$")
 
 
 @app.post("/tasks/{task_id}/messages")
@@ -2276,6 +2381,7 @@ def send_message(task_id: str, body: MessageIn, auth=Depends(require_task_auth))
         client_idempotency_key=body.idempotency_key,
         trace_id=body.trace_id or task.get("trace_id"),
         correlation_id=body.correlation_id,
+        level=body.level,
     )
     stored_msg = result["message"]
     # On a duplicate, stored_msg is the original message, so the duplicate
@@ -2304,7 +2410,8 @@ def send_message(task_id: str, body: MessageIn, auth=Depends(require_task_auth))
     if result["stored"] and recipient_id != body.sender_agent_id:
         wake_notify.notify(tenant_id, recipient_id, "message",
                            task_id=task_id,
-                           sender_agent_id=body.sender_agent_id)
+                           sender_agent_id=body.sender_agent_id,
+                           level=body.level)
     return {"stored": result["stored"], "message": result["message"]}
 
 
@@ -2778,6 +2885,9 @@ class GroupMessageIn(BaseModel):
     text: str
     mentions: list[str] | None = None
     client_idempotency_key: str = Field(pattern=GROUP_KEY_PATTERN)
+    # None = per-recipient default (@mention urgent, plain normal).
+    level: str | None = Field(default=None,
+                              pattern=r"^(urgent|normal|notice)$")
 
 
 class GroupHandoffIn(BaseModel):
@@ -2867,7 +2977,7 @@ def send_group_message(chat_id: str, body: GroupMessageIn,
                        auth=Depends(require_api_key)):
     message, stored = _group_call(
         group_chat_service.send_message, auth["tenant_id"], chat_id, body.text,
-        body.mentions, body.client_idempotency_key, auth,
+        body.mentions, body.client_idempotency_key, auth, body.level,
     )
     if stored:
         # Wake each member the message was actually delivered to; an
@@ -2882,7 +2992,10 @@ def send_group_message(chat_id: str, body: GroupMessageIn,
                 "group_mention" if delivery["agent_id"] in mentions
                 else "group_message",
                 task_id=delivery.get("task_id"), group_chat_id=chat_id,
-                sender_agent_id=message.get("sender_agent_id"))
+                sender_agent_id=message.get("sender_agent_id"),
+                level=delivery.get("level") or (
+                    "urgent" if delivery["agent_id"] in mentions
+                    else "normal"))
     return {**message, "stored": stored}
 
 
@@ -3685,6 +3798,8 @@ class FleetTaskIn(BaseModel):
     hub_task_id: str | None = None
     reviewer: str | None = Field(default=None, max_length=128)
     assignee: str | None = Field(default=None, max_length=128)
+    level: str = Field(default="normal",
+                       pattern=r"^(urgent|normal|notice)$")
 
 
 class FleetClaimIn(BaseModel):
@@ -3777,7 +3892,15 @@ def fleet_board(auth=Depends(require_api_key)):
 def fleet_add_task(body: FleetTaskIn, auth=Depends(require_tenant_auth)):
     t = _fleet_call(fleet_service.add_task, auth["tenant_id"], auth, body.task_id,
                     body.title, body.depends_on, body.hub_task_id,
-                    reviewer=body.reviewer, assignee=body.assignee)
+                    reviewer=body.reviewer, assignee=body.assignee,
+                    level=body.level)
+    if body.assignee:
+        # urgent wakes now, normal batches, notice never pushes; the
+        # fleet_dispatch delivery itself is the watch/heartbeat payload.
+        wake_notify.notify(auth["tenant_id"], body.assignee,
+                           "task_assigned", task_id=body.task_id,
+                           sender_agent_id=auth.get("agent_id"),
+                           level=body.level)
     _fleet_audit(auth, "fleet.task.add", t.id, {"hub_task_id": body.hub_task_id})
     return fleet_service.task_view(t, {t.id: body.hub_task_id} if body.hub_task_id else None)
 
@@ -3799,7 +3922,15 @@ def fleet_heartbeat(body: FleetHeartbeatIn, auth=Depends(require_api_key)):
     hb = _fleet_call(fleet_service.heartbeat, auth["tenant_id"], auth, body.status,
                      body.attempt_id, body.progress)
     from datetime import datetime as _dt, timezone as _tz
-    return fleet_service.heartbeat_view(hb, _dt.now(_tz.utc))
+    view = fleet_service.heartbeat_view(hb, _dt.now(_tz.utc))
+    # Normal wakes batch to the next heartbeat (merged, still un-ACKed).
+    pending = db.watch_deliveries(auth["tenant_id"], auth["agent_id"],
+                                  since=0, limit=50)
+    view["pending_deliveries"] = pending
+    view["pending_count"] = len(pending)
+    view["batched_wakes"] = wake_notify.take_batched(
+        auth["tenant_id"], auth["agent_id"])
+    return view
 
 
 @app.post("/fleet/attempts/{attempt_id}/release")

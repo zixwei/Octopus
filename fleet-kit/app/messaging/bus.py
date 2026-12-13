@@ -35,6 +35,7 @@ class MessageBus:
         client_idempotency_key: str | None = None,
         trace_id: str | None = None,
         correlation_id: str | None = None,
+        level: str = "normal",
     ) -> dict:
         envelope = build_envelope(
             tenant_id=tenant_id,
@@ -46,6 +47,7 @@ class MessageBus:
             client_idempotency_key=client_idempotency_key,
             trace_id=trace_id,
             correlation_id=correlation_id,
+            level=level,
         )
         return self.publish(envelope)
 
@@ -144,7 +146,9 @@ class MessageBus:
                     conn, tenant_id=tenant_id, task_id=task_id,
                     recipient_agent_id=role, kind="fleet_wake",
                     ref_id=f"{task_id}:{ev.verb}:{base['at']}:{reason}",
-                    created_at=base["at"])
+                    created_at=base["at"],
+                    level="urgent" if ev.verb in ("escalate", "block")
+                    else "normal")
                 written += 1
             for reason, subject in _fleet_decision_reasons(board, ev, resolver_role, lead_agent):
                 if not should_notify_user(reason):
