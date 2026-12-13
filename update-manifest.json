@@ -1,7 +1,7 @@
 {
-  "version": "0.1.60",
-  "notes": "0.1.60: 新 logo, Claude 入口, 唤醒方式, 共享文件库, 密钥库, 任务卡九态, 全局搜索 (含文件), 成员编辑姓名职责, 各官方图标。已装旧版可程序内升级。",
-  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.60/agent-fleet-setup-0.1.60.exe",
+  "version": "0.1.64",
+  "notes": "0.1.64: 共享记忆库, Notion 网页授权, Gmail 连接器, 日间/夜间模式, 工作流模板 6 个加一键添加。已装旧版可程序内升级。",
+  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.64/agent-fleet-setup-0.1.64.exe",
   "windows_size_mb": 42.3,
-  "windows_sha256": "6eb88e3ce4d1b1ba0cffe01a8c080998c21921a96c82472e591d1aa21637192f"
+  "windows_sha256": "777342797d4730ec89421838f7cccad3bc351bb751569acafdd09951fd1425df"
 }
