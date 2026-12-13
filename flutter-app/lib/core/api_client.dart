@@ -169,6 +169,31 @@ class ApiClient {
     return post('/agents/${_enc(agentId)}/identity/release', data: <String, dynamic>{});
   }
 
+  /// GET /agents/{id}/wake: 该成员登记的唤醒邮箱/webhook (密钥不回读)。
+  Future<AgentWakeChannel> getAgentWake(String agentId) async {
+    final Map<String, dynamic> data = await get('/agents/${_enc(agentId)}/wake');
+    return AgentWakeChannel.fromJson(data);
+  }
+
+  /// PUT /agents/{id}/wake: 部分更新, 传 null 清除该字段; 不传的字段不动。
+  /// webhookSecret 为 null 表示不动现有密钥 (清除 webhook 时 Hub 一并清)。
+  Future<AgentWakeChannel> updateAgentWake(
+    String agentId, {
+    required String? email,
+    required String? webhookUrl,
+    String? webhookSecret,
+  }) async {
+    final Map<String, dynamic> data = await put(
+      '/agents/${_enc(agentId)}/wake',
+      data: <String, dynamic>{
+        'email': email,
+        'webhook_url': webhookUrl,
+        if (webhookSecret != null) 'webhook_secret': webhookSecret,
+      },
+    );
+    return AgentWakeChannel.fromJson(data);
+  }
+
   /// GET /events?since=&limit= (REST 补齐, limit 1-500)。
   Future<Map<String, dynamic>> getEvents({int? since, int? limit}) async {
     final Map<String, dynamic> query = <String, dynamic>{
