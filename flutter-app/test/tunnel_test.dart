@@ -60,6 +60,7 @@ void main() {
       },
       resolveExe: () => 'cloudflared.exe',
       resolvePort: () => 8000,
+      providers: const <TunnelProvider>[TunnelProvider.cloudflare],
     );
     await c.start();
     expect(c.phase, TunnelPhase.starting);
@@ -85,6 +86,7 @@ void main() {
       resolveExe: () => 'cloudflared.exe',
       resolvePort: () => 8000,
       restartDelay: const Duration(milliseconds: 10),
+      providers: const <TunnelProvider>[TunnelProvider.cloudflare],
     );
     await c.start();
     procs[0].err.add(utf8.encode('https://one.trycloudflare.com\n'));
@@ -135,6 +137,10 @@ void main() {
       resolveSshExe: () => 'ssh.exe',
       resolvePort: () => 8000,
       resolveKnownHostsPath: () => knownHosts,
+      providers: const <TunnelProvider>[
+        TunnelProvider.cloudflare,
+        TunnelProvider.pinggy,
+      ],
     );
     await c.start();
     expect(c.provider, TunnelProvider.cloudflare);
@@ -198,6 +204,7 @@ void main() {
       resolveExe: () => 'cloudflared.exe',
       resolvePort: () => 8000,
       restartDelay: const Duration(milliseconds: 10),
+      providers: const <TunnelProvider>[TunnelProvider.cloudflare],
     );
     await c.start();
     procs[0].err.add(utf8.encode('https://one.trycloudflare.com\n'));
@@ -392,18 +399,19 @@ void main() {
       attemptTimeout: const Duration(milliseconds: 150),
     );
     await c.start();
-    expect(c.provider, TunnelProvider.cloudflare);
+    expect(c.provider, TunnelProvider.pinggy);
     // 等超时切换发生 (轮询, 不睡死, 免得第二条也超时切走)。
     for (int i = 0; i < 100 && procs.length < 2; i++) {
       await Future<void>.delayed(const Duration(milliseconds: 10));
     }
-    // 超时杀掉第一条并切到 pinggy。
+    // 超时杀掉第一条并切到 serveo。
     expect(procs.length, 2);
     expect(procs[0].killed, isTrue);
-    expect(c.provider, TunnelProvider.pinggy);
+    expect(c.provider, TunnelProvider.serveo);
     expect(c.phase, TunnelPhase.reconnecting);
-    procs[1].out.add(
-        utf8.encode('https://xy-1-2-3-4.run.pinggy-free.link\n'));
+    procs[1].out.add(utf8.encode(
+        'Forwarding HTTP traffic from '
+        'https://xy-1-2-3-4.serveousercontent.com\n'));
     await Future<void>.delayed(Duration.zero);
     expect(c.phase, TunnelPhase.connected);
     await c.stop();
@@ -423,7 +431,7 @@ void main() {
   }, skip: Platform.isWindows
       ? 'Windows 上 System32 ssh 存在时会真启动, 只在非 Windows 验 fail-closed'
       : false);
-  test('完整链路: Cloudflare 被拒 -> Pinggy 失败 -> Serveo 443 连通',
+  test('完整链路: Pinggy 失败 -> Serveo 失败 -> Cloudflare 垫底连通',
       () async {
     final List<_FakeProcess> procs = <_FakeProcess>[];
     final List<List<String>> calls = <List<String>>[];
@@ -443,28 +451,30 @@ void main() {
       resolveKnownHostsPath: () => '${tmp.path}/tunnel_known_hosts',
     );
     await c.start();
-    procs[0].err.add(utf8.encode(
-        'ERR failed to request quick Tunnel: provisioning failed\n'));
+    expect(c.provider, TunnelProvider.pinggy);
+    expect(calls[0], contains('free@a.pinggy.io'));
+    procs[0].err.add(utf8.encode('Connection refused\n'));
+    procs[0].kill();
     await Future<void>.delayed(const Duration(milliseconds: 20));
     expect(procs.length, 2);
-    expect(c.provider, TunnelProvider.pinggy);
-    procs[1].err.add(utf8.encode('Connection refused\n'));
+    expect(c.provider, TunnelProvider.serveo);
+    expect(calls[1].join(' '), contains('-p 443'));
+    expect(calls[1], contains('octopus@serveo.net'));
+    procs[1].err.add(utf8.encode('Connection timed out\n'));
     procs[1].kill();
     await Future<void>.delayed(const Duration(milliseconds: 20));
     expect(procs.length, 3);
-    expect(c.provider, TunnelProvider.serveo);
-    expect(calls[2].join(' '), contains('-p 443'));
-    expect(calls[2], contains('octopus@serveo.net'));
-    procs[2].out.add(utf8.encode(
-        'Forwarding HTTP traffic from '
-        'https://ee3c4437-1-2-3-4.serveousercontent.com\n'));
+    expect(c.provider, TunnelProvider.cloudflare);
+    expect(calls[2], contains('cloudflared.exe'));
+    procs[2].err.add(
+        utf8.encode('INF | https://calm-river-99.trycloudflare.com |\n'));
     await Future<void>.delayed(Duration.zero);
     expect(c.phase, TunnelPhase.connected);
-    expect(c.url, 'https://ee3c4437-1-2-3-4.serveousercontent.com');
+    expect(c.url, 'https://calm-river-99.trycloudflare.com');
     await c.stop();
   });
 
-  test('完整链路: Cloudflare 被拒 -> Pinggy free 域名先到先连通', () async {
+  test('完整链路: 默认先 Pinggy, free 域名先到先连通', () async {
     final List<_FakeProcess> procs = <_FakeProcess>[];
     final Directory tmp =
         await Directory.systemTemp.createTemp('octopus-tunnel-test');
@@ -481,11 +491,8 @@ void main() {
       resolveKnownHostsPath: () => '${tmp.path}/tunnel_known_hosts',
     );
     await c.start();
-    procs[0].err.add(utf8.encode(
-        'ERR failed to request quick Tunnel: provisioning failed\n'));
-    await Future<void>.delayed(const Duration(milliseconds: 20));
     expect(c.provider, TunnelProvider.pinggy);
-    procs[1].out.add(
+    procs[0].out.add(
         utf8.encode('https://bzstn-1-2-3-4.free.pinggy.net\n'));
     await Future<void>.delayed(Duration.zero);
     expect(c.phase, TunnelPhase.connected);
@@ -567,5 +574,22 @@ void main() {
         '已连接');
     expect(tunnelStatusLabel(switchOn: true, phase: TunnelPhase.failed),
         '连接失败');
+  });
+
+  test('默认链顺序 Pinggy -> Serveo -> Cloudflare 垫底', () {
+    expect(defaultTunnelProviders, <TunnelProvider>[
+      TunnelProvider.pinggy,
+      TunnelProvider.serveo,
+      TunnelProvider.cloudflare,
+    ]);
+    expect(TunnelController().providers, defaultTunnelProviders);
+  });
+
+  test('connectCodeHint 写清当前隧道商, Cloudflare 提醒可能被拦', () {
+    expect(connectCodeHint(TunnelProvider.pinggy), contains('Pinggy'));
+    expect(connectCodeHint(TunnelProvider.serveo), contains('Serveo'));
+    expect(connectCodeHint(TunnelProvider.cloudflare), contains('Cloudflare'));
+    expect(connectCodeHint(TunnelProvider.cloudflare), contains('拦截'));
+    expect(connectCodeHint(null), contains('15 分钟'));
   });
 }
