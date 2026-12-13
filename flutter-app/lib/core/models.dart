@@ -485,6 +485,100 @@ class ArtifactMeta {
       };
 }
 
+/// 共享文件库里的一个文件 (GET /files 行, fleet-kit/app/shared_files.py)。
+/// 程序端用租户 key、agent 用 agent key, 同一租户共用一个库。
+class SharedFile {
+  const SharedFile({
+    required this.fileId,
+    this.name = '',
+    this.contentType = '',
+    this.size = 0,
+    this.sha256 = '',
+    this.uploadedByKind = '',
+    this.uploadedByAgentId,
+    this.createdAt,
+  });
+
+  final String fileId;
+  final String name;
+  final String contentType;
+  final int size;
+  final String sha256;
+
+  /// tenant (程序端上传) / agent (某个 agent 上传)。
+  final String uploadedByKind;
+  final String? uploadedByAgentId;
+  final DateTime? createdAt;
+
+  /// 上传者显示名: agent 显示 agent_id, 程序端显示「我」。
+  String get uploaderLabel {
+    final String? agentId = uploadedByAgentId;
+    if (agentId != null && agentId.isNotEmpty) return agentId;
+    return uploadedByKind == 'agent' ? 'agent' : '我';
+  }
+
+  factory SharedFile.fromJson(Map<String, dynamic> json) {
+    return SharedFile(
+      fileId: readString(json, 'file_id') ?? '',
+      name: readString(json, 'name') ?? '',
+      contentType: readString(json, 'content_type') ?? '',
+      size: readInt(json, 'size') ?? 0,
+      sha256: readString(json, 'sha256') ?? '',
+      uploadedByKind: readString(json, 'uploaded_by_kind') ?? '',
+      uploadedByAgentId: readString(json, 'uploaded_by_agent_id'),
+      createdAt: _parseDateTime(json['created_at']),
+    );
+  }
+}
+
+/// GET /files 全量响应: 文件列表 + 已用额度 + Hub 实际执行的上限。
+/// 上限以 Hub 返回为准, 客户端不写死 (老 Hub 没这条路由时页面报错提示)。
+class SharedFilesSnapshot {
+  const SharedFilesSnapshot({
+    this.files = const <SharedFile>[],
+    this.fileCount = 0,
+    this.totalBytes = 0,
+    this.maxFileBytes = 25 * 1024 * 1024,
+    this.maxTenantBytes = 500 * 1024 * 1024,
+    this.maxTenantFiles = 1000,
+    this.allowedExtensions = const <String>[],
+  });
+
+  final List<SharedFile> files;
+  final int fileCount;
+  final int totalBytes;
+  final int maxFileBytes;
+  final int maxTenantBytes;
+  final int maxTenantFiles;
+  final List<String> allowedExtensions;
+
+  factory SharedFilesSnapshot.fromJson(Map<String, dynamic> json) {
+    final Map<String, dynamic> usage = asJsonMap(json['usage']);
+    final Map<String, dynamic> limits = asJsonMap(json['limits']);
+    final List<SharedFile> files = _parseMapList(json['files'])
+        .map(SharedFile.fromJson)
+        .where((SharedFile f) => f.fileId.isNotEmpty)
+        .toList();
+    return SharedFilesSnapshot(
+      files: files,
+      fileCount: readInt(usage, 'file_count') ?? files.length,
+      totalBytes: readInt(usage, 'total_bytes') ?? 0,
+      maxFileBytes: readInt(limits, 'max_file_bytes') ?? 25 * 1024 * 1024,
+      maxTenantBytes:
+          readInt(limits, 'max_tenant_bytes') ?? 500 * 1024 * 1024,
+      maxTenantFiles: readInt(limits, 'max_tenant_files') ?? 1000,
+      allowedExtensions: _parseStringList(limits['allowed_extensions']),
+    );
+  }
+}
+
+/// 文件大小显示 (B / KB / MB), 文件页与上限提示共用。
+String formatFileSize(int bytes) {
+  if (bytes < 1024) return '$bytes B';
+  if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
+  return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+}
+
 List<Map<String, dynamic>> _parseMapList(dynamic value) {
   if (value is List) {
     return value.map((dynamic item) => asJsonMap(item)).toList();

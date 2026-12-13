@@ -72,6 +72,18 @@ Commands:
                                      ~/workspace/custom-skills);
                                      refuses to overwrite unless --force.
                                      Text only: nothing is executed.
+  files list [--json]                shared file library of my tenant
+                                     (GET /files; limits + usage shown)
+  files upload <path> [--name NAME]  upload one file (raw body POST
+                                     /files?name=...; Hub limits: one
+                                     file <= 25 MiB, tenant <= 500 MiB /
+                                     1000 files, type allowlist --
+                                     executables refused, Chinese error)
+  files download <file_id> [--out PATH] [--force]
+                                     download by id, verify sha256,
+                                     write PATH (default ./<file name>);
+                                     refuses to overwrite unless --force
+  files delete <file_id>             delete one file (metadata + bytes)
 
 Most commands print the Hub's JSON answer; skills-search prints one
 line per hit and skills-get prints the raw markdown (--json on either
@@ -86,6 +98,7 @@ import argparse
 import base64
 import hashlib
 import json
+import mimetypes
 import os
 import re
 import sys
@@ -379,6 +392,153 @@ def cmd_reply(args) -> int:
         "payload": {"text": args.text},
         "idempotency_key": _key("reply"),
     }))
+
+
+def request_bytes(method: str, path: str, data: bytes | None = None,
+                  content_type: str = "application/octet-stream"):
+    """Raw-body sibling of request() for the shared file library:
+    upload sends file bytes, download receives them. Returns
+    (status, headers, raw_bytes); a non-2xx body is the Hub's JSON
+    error (Chinese detail), decoded by the caller."""
+    headers = {
+        "Content-Type": content_type,
+        "serveo-skip-browser-warning": "true",
+    }
+    if AGENT_KEY:
+        headers["X-API-Key"] = AGENT_KEY
+    req = urllib.request.Request(
+        f"{HUB_URL}{path}", data=data, method=method, headers=headers)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        # 25 MiB uploads over a tunnel need more than request()'s 30s.
+        with opener.open(req, timeout=180) as resp:
+            return resp.status, resp.headers, resp.read()
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.headers, exc.read()
+    except urllib.error.URLError as exc:
+        body = json.dumps(
+            {"detail": f"cannot reach Hub at {HUB_URL}: {exc.reason}"}
+        ).encode("utf-8")
+        return 0, {}, body
+
+
+def _file_error(status: int, raw: bytes) -> int:
+    try:
+        payload = json.loads(raw.decode("utf-8")) if raw else {}
+    except ValueError:
+        payload = {"detail": raw.decode("utf-8", errors="replace")}
+    return emit(status if status else 502, payload)
+
+
+def _fmt_size(nbytes) -> str:
+    try:
+        n = int(nbytes)
+    except (TypeError, ValueError):
+        return "?"
+    if n < 1024:
+        return f"{n} B"
+    if n < 1024 * 1024:
+        return f"{n / 1024:.1f} KB"
+    return f"{n / (1024 * 1024):.1f} MB"
+
+
+def cmd_files_list(args) -> int:
+    status, data = request("GET", "/files")
+    if status != 200 or args.json:
+        return emit(status, data)
+    files = data.get("files", []) if isinstance(data, dict) else []
+    usage = data.get("usage", {}) if isinstance(data, dict) else {}
+    limits = data.get("limits", {}) if isinstance(data, dict) else {}
+    print(f"{usage.get('file_count', len(files))} file(s), "
+          f"{_fmt_size(usage.get('total_bytes', 0))} used "
+          f"(limits: one file <= {_fmt_size(limits.get('max_file_bytes'))}, "
+          f"tenant <= {_fmt_size(limits.get('max_tenant_bytes'))} / "
+          f"{limits.get('max_tenant_files', '?')} files)")
+    for entry in files:
+        who = entry.get("uploaded_by_agent_id") or entry.get(
+            "uploaded_by_kind") or "?"
+        print(f"{entry.get('file_id')}\t{entry.get('name')}\t"
+              f"{_fmt_size(entry.get('size'))}\tby {who}\t"
+              f"{entry.get('created_at') or ''}")
+    if files:
+        print("download one with: files download <file_id>")
+    return 0
+
+
+def cmd_files_upload(args) -> int:
+    path = os.path.expanduser(args.path)
+    if not os.path.isfile(path):
+        print(f"agent_connect: no such file: {path}", file=sys.stderr)
+        return 2
+    name = args.name or os.path.basename(path)
+    try:
+        with open(path, "rb") as fh:
+            data = fh.read()
+    except OSError as exc:
+        print(f"agent_connect: cannot read {path}: {exc}", file=sys.stderr)
+        return 1
+    content_type = mimetypes.guess_type(name)[0] or "application/octet-stream"
+    status, _headers, raw = request_bytes(
+        "POST", "/files?" + urllib.parse.urlencode({"name": name}),
+        data=data, content_type=content_type)
+    if not 200 <= status < 300:
+        return _file_error(status, raw)
+    meta = json.loads(raw.decode("utf-8"))
+    print(f"uploaded {meta.get('name')} ({_fmt_size(meta.get('size'))}) "
+          f"file_id {meta.get('file_id')} sha256 {meta.get('sha256')}")
+    return 0
+
+
+def cmd_files_download(args) -> int:
+    file_id = urllib.parse.quote(args.file_id, safe="")
+    status, meta = request("GET", f"/files/{file_id}")
+    if status != 200:
+        return emit(status, meta)
+    # The server-side display name is metadata, never a path: keep only
+    # its final component so a crafted name cannot escape the cwd.
+    safe_name = os.path.basename(
+        str(meta.get("name") or "download").replace("\\", "/")) or "download"
+    out = os.path.expanduser(args.out) if args.out else os.path.join(
+        os.getcwd(), safe_name)
+    if os.path.lexists(out) and not args.force:
+        print(f"agent_connect: {out} already exists; "
+              "pass --force to overwrite", file=sys.stderr)
+        return 1
+    status, _headers, raw = request_bytes("GET", f"/files/{file_id}/download")
+    if not 200 <= status < 300:
+        return _file_error(status, raw)
+    digest = hashlib.sha256(raw).hexdigest()
+    declared = meta.get("sha256")
+    if declared and declared != digest:
+        print("agent_connect: downloaded bytes sha256 does not match the "
+              "Hub metadata; nothing written", file=sys.stderr)
+        return 1
+    flags = os.O_WRONLY | os.O_CREAT | (
+        os.O_TRUNC if args.force else os.O_EXCL)
+    flags |= getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(out, flags, 0o644)
+    except FileExistsError:
+        print(f"agent_connect: {out} already exists; "
+              "pass --force to overwrite", file=sys.stderr)
+        return 1
+    except OSError as exc:
+        print(f"agent_connect: cannot write {out}: {exc}", file=sys.stderr)
+        return 1
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(raw)
+    except OSError as exc:
+        print(f"agent_connect: cannot write {out}: {exc}", file=sys.stderr)
+        return 1
+    print(f"downloaded {meta.get('name')} -> {out} "
+          f"({_fmt_size(len(raw))}, sha256 {digest})")
+    return 0
+
+
+def cmd_files_delete(args) -> int:
+    file_id = urllib.parse.quote(args.file_id, safe="")
+    return emit(*request("DELETE", f"/files/{file_id}"))
 
 
 def _valid_slug(slug: str) -> bool:
@@ -782,6 +942,36 @@ def main(argv=None) -> int:
     p.add_argument("--force", action="store_true",
                    help="overwrite an existing SKILL.md")
     p.set_defaults(fn=cmd_skills_install)
+    p_files = sub.add_parser(
+        "files", help="shared file library of my tenant "
+                      "(list/upload/download/delete)")
+    files_sub = p_files.add_subparsers(dest="files_command", required=True)
+    p = files_sub.add_parser("list", parents=[common],
+                             help="list files + usage + limits (GET /files)")
+    p.add_argument("--json", action="store_true",
+                   help="print the Hub's JSON payload instead of lines")
+    p.set_defaults(fn=cmd_files_list)
+    p = files_sub.add_parser(
+        "upload", parents=[common],
+        help="upload one file (<=25 MiB, type allowlist; Hub enforces)")
+    p.add_argument("path", help="local file to upload")
+    p.add_argument("--name", default=None,
+                   help="display name in the library "
+                        "(default: the file's base name)")
+    p.set_defaults(fn=cmd_files_upload)
+    p = files_sub.add_parser(
+        "download", parents=[common],
+        help="download one file by id (sha256 verified before writing)")
+    p.add_argument("file_id")
+    p.add_argument("--out", default=None,
+                   help="where to write (default: ./<file name>)")
+    p.add_argument("--force", action="store_true",
+                   help="overwrite an existing output file")
+    p.set_defaults(fn=cmd_files_download)
+    p = files_sub.add_parser("delete", parents=[common],
+                             help="delete one file by id")
+    p.add_argument("file_id")
+    p.set_defaults(fn=cmd_files_delete)
     args = parser.parse_args(argv)
 
     if args.command == "redeem":
