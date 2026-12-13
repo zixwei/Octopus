@@ -2002,6 +2002,93 @@ def events_catchup(
     }
 
 
+class EventAckIn(BaseModel):
+    up_to_seq: int = Field(ge=0)
+
+
+def _event_principal(auth):
+    """ACK/pending principal for a credential: the agent itself, or the
+    tenant principal for a tenant credential (primary client). Each
+    principal ACKs independently -- one agent confirming delivery never
+    confirms it for another."""
+    agent_id = auth.get("agent_id")
+    return (agent_id or db.TENANT_PRINCIPAL), agent_id
+
+
+def _retry_after_seconds(attempts: int) -> int:
+    """Backoff hint for an un-ACKed event: 5s doubling per delivery
+    attempt, capped at 300s. A hint, not a gate -- pending reads are
+    never withheld, so a client that ignores it still recovers; the
+    hint exists so well-behaved clients do not turn retry into a
+    polling storm."""
+    return min(300, 5 * (2 ** max(0, attempts - 1)))
+
+
+@app.get("/events/pending")
+def events_pending(
+    limit: int = Query(default=100, ge=1, le=500),
+    auth=Depends(require_api_key),
+):
+    """#158 delivery retry: events pushed to this principal but not yet
+    ACKed, oldest first. Fetching records a delivery attempt per event
+    (returned as `attempts` with a `retry_after_seconds` backoff hint);
+    un-ACKed events reappear on the next fetch, so a lost push or a
+    crashed client recovers by re-reading pending instead of losing
+    the event. Agent credentials see only their own tasks' events (the
+    GET /events participant scope); a tenant credential sees the whole
+    tenant stream. `resync` mirrors GET /events: the ACK cursor fell
+    out of the 7-day retention window, so pending is only the retained
+    remainder and the client must full-refresh before ACKing."""
+    tenant_id = auth["tenant_id"]
+    principal_id, agent_id = _event_principal(auth)
+    acked_seq, rows = db.list_pending_events(
+        tenant_id, principal_id, agent_id=agent_id, limit=limit + 1
+    )
+    has_more = len(rows) > limit
+    rows = rows[:limit]
+    return {
+        "acked_seq": acked_seq,
+        "pending": [
+            {
+                "event_type": r["event_type"],
+                "seq": r["tenant_seq"],
+                "envelope": json.loads(r["envelope_json"]),
+                "attempts": r["attempts"],
+                "retry_after_seconds": _retry_after_seconds(r["attempts"]),
+            }
+            for r in rows
+        ],
+        "has_more": has_more,
+        "resync": db.hub_event_seq_is_outside_retention(tenant_id, acked_seq),
+    }
+
+
+@app.post("/events/ack")
+def events_ack(body: EventAckIn, auth=Depends(require_api_key)):
+    """#158 delivery confirmation: confirm this principal received
+    every event up to `up_to_seq`. Monotonic and idempotent (ACKing
+    an older seq is a no-op), so a retried ACK is safe. ACKing past
+    the newest issued seq is 400 -- it would swallow unseen events.
+    Returns the stored cursor and how many retained events remain
+    pending for this principal."""
+    tenant_id = auth["tenant_id"]
+    principal_id, agent_id = _event_principal(auth)
+    try:
+        acked_seq = db.ack_events(tenant_id, principal_id, body.up_to_seq)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    audit.record(
+        tenant_id, "event.ack", principal_id,
+        {"acked_seq": acked_seq, "principal": audit.principal(auth)},
+    )
+    return {
+        "acked_seq": acked_seq,
+        "pending_count": db.count_pending_events(
+            tenant_id, principal_id, agent_id=agent_id
+        ),
+    }
+
+
 class SessionEndedIn(BaseModel):
     outcome: str = Field(min_length=1)
 

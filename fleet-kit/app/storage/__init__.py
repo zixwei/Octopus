@@ -347,6 +347,32 @@ CREATE TABLE IF NOT EXISTS tenant_cursors (
     tenant_id TEXT PRIMARY KEY,
     last_tenant_seq INTEGER NOT NULL DEFAULT 0
 );
+-- #158 delivery ACK + retry: pushing an event is not proof it arrived.
+-- One row per (tenant, principal): principal is an agent_id, or
+-- '__tenant__' for the tenant credential (the primary client). acked_seq
+-- only moves forward; everything after it is pending and is re-delivered
+-- (at-least-once) until ACKed. Never purged with hub_events: the cursor
+-- must survive the 7-day outbox purge the same way tenant_cursors does.
+CREATE TABLE IF NOT EXISTS event_acks (
+    tenant_id TEXT NOT NULL,
+    principal_id TEXT NOT NULL,
+    acked_seq INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, principal_id)
+);
+-- #158: one row per (tenant, principal, event) ever handed out as
+-- pending, so a retry is visible (attempts / first / last delivery)
+-- instead of a silent re-push. Rows at or below the ACK cursor are
+-- pruned when the ACK advances.
+CREATE TABLE IF NOT EXISTS event_delivery_attempts (
+    tenant_id TEXT NOT NULL,
+    principal_id TEXT NOT NULL,
+    tenant_seq INTEGER NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    first_delivered_at TEXT NOT NULL,
+    last_delivered_at TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, principal_id, tenant_seq)
+);
 -- #k0v13z (whitepaper v1.1 §7.3, design §2.4): task-level dispatch
 -- idempotency. One row per (tenant, client key); written in the SAME
 -- transaction as the task it maps to. Purged after 7 days (same window as
@@ -2771,6 +2797,138 @@ def purge_hub_events_older_than(days: int = 7) -> int:
         cur = conn.execute("DELETE FROM hub_events WHERE created_at < ?", (cutoff,))
         conn.commit()
         return cur.rowcount
+
+
+TENANT_PRINCIPAL = "__tenant__"
+
+
+def get_event_ack(tenant_id, principal_id) -> int:
+    """Highest tenant_seq this principal has confirmed receiving.
+    0 = nothing ACKed yet (every retained event is pending)."""
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT acked_seq FROM event_acks "
+            "WHERE tenant_id = ? AND principal_id = ?",
+            (tenant_id, principal_id),
+        ).fetchone()
+        return row["acked_seq"] if row else 0
+
+
+def ack_events(tenant_id, principal_id, up_to_seq) -> int:
+    """Confirm delivery of every event up to `up_to_seq` for this
+    principal. Monotonic and idempotent: ACKing an older or equal seq
+    is a no-op returning the stored cursor, so a retried ACK (or two
+    racing clients of the same principal) can never rewind delivery
+    and re-deliver confirmed events as if new. ACKing past the newest
+    seq this tenant has ever issued is rejected (ValueError): that
+    would silently swallow events the principal has not seen yet.
+    Attempt rows at or below the new cursor are pruned in the same
+    transaction. Returns the stored acked_seq."""
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT last_tenant_seq FROM tenant_cursors WHERE tenant_id = ?",
+            (tenant_id,),
+        ).fetchone()
+        latest = row["last_tenant_seq"] if row else 0
+        if up_to_seq > latest:
+            raise ValueError(
+                f"up_to_seq {up_to_seq} is beyond the latest event seq {latest}"
+            )
+        conn.execute(
+            "INSERT INTO event_acks (tenant_id, principal_id, acked_seq, updated_at) "
+            "VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(tenant_id, principal_id) DO UPDATE SET "
+            "acked_seq = MAX(acked_seq, excluded.acked_seq), "
+            "updated_at = excluded.updated_at",
+            (tenant_id, principal_id, up_to_seq, now_iso()),
+        )
+        acked = conn.execute(
+            "SELECT acked_seq FROM event_acks "
+            "WHERE tenant_id = ? AND principal_id = ?",
+            (tenant_id, principal_id),
+        ).fetchone()["acked_seq"]
+        conn.execute(
+            "DELETE FROM event_delivery_attempts "
+            "WHERE tenant_id = ? AND principal_id = ? AND tenant_seq <= ?",
+            (tenant_id, principal_id, acked),
+        )
+        conn.commit()
+        return acked
+
+
+def list_pending_events(tenant_id, principal_id, *, agent_id=None, limit=100):
+    """Un-ACKed events for this principal, oldest first -- the retry
+    path: an event that was pushed but never ACKed reappears here on
+    every fetch until it is ACKed, so a lost push is recovered by the
+    next pending read instead of being silently dropped. Each fetch
+    records a delivery attempt (attempts/first/last) in the same
+    transaction, so how many times an event has been handed out is
+    observable rather than guessed.
+
+    Scope: agent_id=None is the tenant principal (whole tenant stream,
+    same scope as GET /events with a tenant credential). With an
+    agent_id, only events on tasks that agent is assignee or creator
+    of -- the same participant scope GET /events enforces for agent
+    credentials; pending must never deliver what catch-up withholds.
+
+    Returns (acked_seq, rows) where each row is a hub_events row plus
+    its `attempts` count after this delivery."""
+    acked = get_event_ack(tenant_id, principal_id)
+    sql = (
+        "SELECT e.* FROM hub_events e "
+        "WHERE e.tenant_id = ? AND e.tenant_seq > ?"
+    )
+    params = [tenant_id, acked]
+    if agent_id is not None:
+        sql += (
+            " AND EXISTS (SELECT 1 FROM tasks t WHERE t.task_id = e.task_id "
+            "AND t.tenant_id = e.tenant_id "
+            "AND (t.agent_id = ? OR t.created_by_agent_id = ?))"
+        )
+        params.extend([agent_id, agent_id])
+    sql += " ORDER BY e.tenant_seq LIMIT ?"
+    params.append(limit)
+    now = now_iso()
+    with connect() as conn:
+        rows = conn.execute(sql, params).fetchall()
+        out = []
+        for r in rows:
+            conn.execute(
+                "INSERT INTO event_delivery_attempts "
+                "(tenant_id, principal_id, tenant_seq, attempts, "
+                "first_delivered_at, last_delivered_at) VALUES (?, ?, ?, 1, ?, ?) "
+                "ON CONFLICT(tenant_id, principal_id, tenant_seq) DO UPDATE SET "
+                "attempts = attempts + 1, last_delivered_at = excluded.last_delivered_at",
+                (tenant_id, principal_id, r["tenant_seq"], now, now),
+            )
+            attempts = conn.execute(
+                "SELECT attempts FROM event_delivery_attempts "
+                "WHERE tenant_id = ? AND principal_id = ? AND tenant_seq = ?",
+                (tenant_id, principal_id, r["tenant_seq"]),
+            ).fetchone()["attempts"]
+            out.append({**dict(r), "attempts": attempts})
+        conn.commit()
+        return acked, out
+
+
+def count_pending_events(tenant_id, principal_id, *, agent_id=None) -> int:
+    """How many retained events sit after this principal's ACK cursor
+    (same scope as list_pending_events, without recording attempts)."""
+    acked = get_event_ack(tenant_id, principal_id)
+    sql = (
+        "SELECT COUNT(*) AS c FROM hub_events e "
+        "WHERE e.tenant_id = ? AND e.tenant_seq > ?"
+    )
+    params = [tenant_id, acked]
+    if agent_id is not None:
+        sql += (
+            " AND EXISTS (SELECT 1 FROM tasks t WHERE t.task_id = e.task_id "
+            "AND t.tenant_id = e.tenant_id "
+            "AND (t.agent_id = ? OR t.created_by_agent_id = ?))"
+        )
+        params.extend([agent_id, agent_id])
+    with connect() as conn:
+        return conn.execute(sql, params).fetchone()["c"]
 
 
 def _iso_days_ago(days: int) -> str:

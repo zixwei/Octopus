@@ -404,6 +404,19 @@ def cmd_inbox(_args) -> int:
     })
 
 
+def cmd_pending(args) -> int:
+    # #158: un-ACKed events for me. Reappears until ACKed (retry path
+    # for a lost push); each fetch records a delivery attempt.
+    status, body = request("GET", f"/events/pending?limit={args.limit}")
+    return emit(status, body)
+
+
+def cmd_ack(args) -> int:
+    # #158: confirm delivery up to a seq (monotonic, idempotent).
+    status, body = request("POST", "/events/ack", {"up_to_seq": args.seq})
+    return emit(status, body)
+
+
 def cmd_messages(args) -> int:
     task = urllib.parse.quote(args.task_id, safe="")
     status, msgs = request("GET", f"/tasks/{task}/messages")
@@ -1130,6 +1143,14 @@ def main(argv=None) -> int:
     sub.add_parser("inbox", parents=[common],
                    help="my open tasks (assigned + sent) with messages "
                         "+ my group chats").set_defaults(fn=cmd_inbox)
+    p = sub.add_parser("pending", parents=[common],
+                       help="my un-ACKed events (re-delivered until ACKed)")
+    p.add_argument("--limit", type=int, default=100)
+    p.set_defaults(fn=cmd_pending)
+    p = sub.add_parser("ack", parents=[common],
+                       help="confirm delivery of events up to a seq")
+    p.add_argument("seq", type=int)
+    p.set_defaults(fn=cmd_ack)
     p = sub.add_parser("messages", parents=[common],
                        help="read one task's messages")
     p.add_argument("task_id")
