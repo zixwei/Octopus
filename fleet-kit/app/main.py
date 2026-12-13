@@ -149,6 +149,20 @@ Endpoints (all except /health require X-API-Key; /ops/* take the operator key):
   GET  /agent/secrets                names granted to the calling agent (agent key)
   GET  /agent/secrets/{name}         read one granted secret (agent key; 403 when not
                                      granted or nonexistent; audited by name only)
+  PUT  /agents/{id}/adapter          API adapter identity (docs/api-adapter.md):
+                                     tier process/api/web_daily, static capability
+                                     table + permissions + instructions, tenant
+                                     maintained only; secret_name is a vault ref
+  GET  /agents/{id}/adapter          read it (tenant admin or self)
+  GET  /capabilities                 static capability table, every member
+  POST /agents/{id}/invoke           tenant admin: api tier runs synchronously
+                                     with the Hub identity packet fed in;
+                                     web_daily batches for the daily digest
+                                     (honestly not realtime); process refused
+  GET  /adapter-runs                 invocation records (tenant, or own agent key)
+  GET  /agents/{id}/digest           web_daily daily batch + identity packet
+  POST /agents/{id}/digest/collect   mark the batch delivered
+  POST /adapter-runs/{id}/result     post a batched run's result back
 
 Run:  uvicorn app.main:app --host 127.0.0.1 --port 8000
 """
@@ -203,6 +217,7 @@ from app import shared_files as shared_file_service
 from app import secret_vault as vault_service
 from app import search as search_service
 from app import memory_store as memory_service
+from app import api_adapter as adapter_service
 from app import skillpedia as skillpedia_service
 from app import wake_notify
 from octopus.fleet import FleetError  # importable via app._p0_path (imported by app.fleet)
@@ -3049,6 +3064,115 @@ def rollback_memory(memory_id: str, body: dict = Body(...),
     entry = _memory_call(memory_service.rollback, auth, memory_id, version)
     _memory_audit(auth, "memory.rollback", entry)
     return entry
+
+
+# --- API adapter + identity feeding (app/api_adapter.py) ---
+#
+# Identity lives in the Hub (instructions / static capability table /
+# permissions / memories); execution bodies swap. Invoke is tenant
+# only because an api-tier run spends the tenant's money. Audits
+# carry ids/tier/status only -- never prompts, results or secrets.
+
+
+def _adapter_call(fn, *args, **kwargs):
+    try:
+        return fn(*args, **kwargs)
+    except adapter_service.AdapterError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.message)
+
+
+def _adapter_self_or_tenant(auth, agent_id):
+    if auth.get("agent_id") is not None and auth["agent_id"] != agent_id:
+        raise HTTPException(status_code=404, detail="成员不存在或不属于当前租户")
+
+
+@app.put("/agents/{agent_id}/adapter")
+def put_agent_adapter(agent_id: str, body: dict = Body(...),
+                      auth=Depends(require_tenant_auth)):
+    entry = _adapter_call(
+        adapter_service.put_adapter, auth["tenant_id"], agent_id, body)
+    audit.record(auth["tenant_id"], "adapter.update", agent_id, {
+        "tenant_id": auth["tenant_id"],
+        "principal": audit.principal(auth),
+        "tier": entry["tier"], "enabled": entry["enabled"],
+    })
+    return entry
+
+
+@app.get("/agents/{agent_id}/adapter")
+def get_agent_adapter(agent_id: str, auth=Depends(require_api_key)):
+    _adapter_self_or_tenant(auth, agent_id)
+    return _adapter_call(
+        adapter_service.get_adapter, auth["tenant_id"], agent_id)
+
+
+@app.get("/capabilities")
+def get_capabilities(auth=Depends(require_api_key)):
+    return adapter_service.capability_table(auth["tenant_id"])
+
+
+@app.post("/agents/{agent_id}/invoke")
+def invoke_agent(agent_id: str, body: dict = Body(...),
+                 auth=Depends(require_tenant_auth)):
+    run = _adapter_call(
+        adapter_service.invoke, auth["tenant_id"], agent_id, body)
+    audit.record(auth["tenant_id"], "adapter.invoke", run["run_id"], {
+        "tenant_id": auth["tenant_id"],
+        "principal": audit.principal(auth),
+        "agent_id": agent_id, "tier": run["tier"],
+        "status": run["status"],
+    })
+    return run
+
+
+@app.get("/adapter-runs")
+def list_adapter_runs(agent_id: str = Query(default=""),
+                      status: str = Query(default=""),
+                      auth=Depends(require_api_key)):
+    if auth.get("agent_id") is not None:
+        agent_id = auth["agent_id"]
+    return adapter_service.list_runs(
+        auth["tenant_id"], agent_id=agent_id or None,
+        status=status or None)
+
+
+@app.get("/agents/{agent_id}/digest")
+def get_agent_digest(agent_id: str, auth=Depends(require_api_key)):
+    _adapter_self_or_tenant(auth, agent_id)
+    return _adapter_call(
+        adapter_service.digest, auth["tenant_id"], agent_id)
+
+
+@app.post("/agents/{agent_id}/digest/collect")
+def collect_agent_digest(agent_id: str, auth=Depends(require_api_key)):
+    _adapter_self_or_tenant(auth, agent_id)
+    result = _adapter_call(
+        adapter_service.collect_digest, auth["tenant_id"], agent_id)
+    audit.record(auth["tenant_id"], "adapter.digest_collect", agent_id, {
+        "tenant_id": auth["tenant_id"],
+        "principal": audit.principal(auth),
+        "collected": len(result["collected"]),
+    })
+    return result
+
+
+@app.post("/adapter-runs/{run_id}/result")
+def submit_adapter_result(run_id: str, body: dict = Body(...),
+                          auth=Depends(require_api_key)):
+    if auth.get("agent_id") is not None:
+        run = _adapter_call(
+            adapter_service.get_run, auth["tenant_id"], run_id)
+        if run["agent_id"] != auth["agent_id"]:
+            raise HTTPException(
+                status_code=404, detail="运行记录不存在或不属于当前租户")
+    run = _adapter_call(
+        adapter_service.submit_result, auth["tenant_id"], run_id, body)
+    audit.record(auth["tenant_id"], "adapter.result", run_id, {
+        "tenant_id": auth["tenant_id"],
+        "principal": audit.principal(auth),
+        "agent_id": run["agent_id"], "status": run["status"],
+    })
+    return run
 
 
 # --- T14 artifacts ---

@@ -76,6 +76,11 @@ Commands:
                                      (GET /skills/{slug})
   secrets list                       names of secrets granted to me
                                      (GET /agent/secrets; names only)
+  digest                             my web_daily batch + identity packet
+                                     (GET /agents/{me}/digest)
+  digest-collect                     mark my batch delivered
+  digest-result <run_id> <text>      post a batched run's result back
+  capabilities                       static capability table (GET /capabilities)
   secrets get <name>                 print one granted secret's value to
                                      stdout (GET /agent/secrets/{name});
                                      capture it into a variable/env of
@@ -1048,6 +1053,33 @@ def cmd_secrets_get(args) -> int:
     return 0
 
 
+def cmd_digest(_args) -> int:
+    status, data = request(
+        "GET", f"/agents/{urllib.parse.quote(AGENT_ID, safe='')}/digest")
+    return emit(status, data)
+
+
+def cmd_digest_collect(_args) -> int:
+    status, data = request(
+        "POST",
+        f"/agents/{urllib.parse.quote(AGENT_ID, safe='')}/digest/collect",
+        {})
+    return emit(status, data)
+
+
+def cmd_digest_result(args) -> int:
+    status, data = request(
+        "POST",
+        f"/adapter-runs/{urllib.parse.quote(args.run_id, safe='')}/result",
+        {"result": args.text})
+    return emit(status, data)
+
+
+def cmd_capabilities(_args) -> int:
+    status, data = request("GET", "/capabilities")
+    return emit(status, data)
+
+
 def resolve_identity(state_path: str) -> None:
     """Environment wins; the redeem state file fills any gaps."""
     global HUB_URL, AGENT_ID, AGENT_KEY
@@ -1242,6 +1274,20 @@ def main(argv=None) -> int:
         help="print one granted secret's value to stdout")
     sp.add_argument("name")
     sp.set_defaults(fn=cmd_secrets_get)
+    p = sub.add_parser("digest", parents=[common],
+                       help="my web_daily batch + identity packet")
+    p.set_defaults(fn=cmd_digest)
+    p = sub.add_parser("digest-collect", parents=[common],
+                       help="mark my daily batch delivered")
+    p.set_defaults(fn=cmd_digest_collect)
+    p = sub.add_parser("digest-result", parents=[common],
+                       help="post a batched run's result back")
+    p.add_argument("run_id")
+    p.add_argument("text")
+    p.set_defaults(fn=cmd_digest_result)
+    p = sub.add_parser("capabilities", parents=[common],
+                       help="static capability table, every member")
+    p.set_defaults(fn=cmd_capabilities)
     p = sub.add_parser(
         "memory", help="shared memory library: shared layer + my own "
                        "private/ephemeral (default private, shared is "

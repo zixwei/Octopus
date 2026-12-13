@@ -574,6 +574,50 @@ CREATE TABLE IF NOT EXISTS secret_grants (
 );
 CREATE INDEX IF NOT EXISTS idx_secret_grants_agent
     ON secret_grants (tenant_id, agent_id);
+-- API adapter + identity feeding (app/api_adapter.py): the agent's
+-- identity (instructions / static capability table / permissions /
+-- response tier) lives in the Hub; the execution body is swappable.
+-- secret_name is a vault reference only -- never a key value.
+CREATE TABLE IF NOT EXISTS agent_adapters (
+    tenant_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    tier TEXT NOT NULL DEFAULT 'process',
+    provider TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL DEFAULT '',
+    base_url TEXT NOT NULL DEFAULT '',
+    secret_name TEXT NOT NULL DEFAULT '',
+    capabilities TEXT NOT NULL DEFAULT '[]',
+    permissions TEXT NOT NULL DEFAULT '[]',
+    instructions TEXT NOT NULL DEFAULT '',
+    daily_batch_time TEXT NOT NULL DEFAULT '09:00',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, agent_id)
+);
+-- One invocation of an adapter agent. tier=api runs complete
+-- synchronously through the provider; tier=web_daily runs sit in
+-- status=batched until the agent's daily digest collects them
+-- (delivered), then the result comes back through the result
+-- endpoint. No fake realtime for web agents.
+CREATE TABLE IF NOT EXISTS adapter_runs (
+    run_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    task_id TEXT,
+    tier TEXT NOT NULL,
+    prompt TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'queued',
+    result TEXT,
+    error TEXT,
+    usage TEXT NOT NULL DEFAULT '{}',
+    identity_memory_ids TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    delivered_at TEXT,
+    completed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_adapter_runs_agent
+    ON adapter_runs (tenant_id, agent_id, status, created_at);
 """
 
 
@@ -4414,3 +4458,121 @@ def get_memory_revision(memory_id, tenant_id, version):
             (memory_id, tenant_id, version),
         ).fetchone()
     return dict(row) if row is not None else None
+
+
+# --- API adapter + identity feeding (app/api_adapter.py) -------------------
+#
+# Plain row access only; tier rules, identity-packet assembly and the
+# provider call live in app.api_adapter. Tenant-scoped throughout.
+
+def upsert_agent_adapter(row):
+    with connect() as conn:
+        conn.execute(
+            "INSERT INTO agent_adapters (tenant_id, agent_id, tier, "
+            "provider, model, base_url, secret_name, capabilities, "
+            "permissions, instructions, daily_batch_time, enabled, "
+            "updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT (tenant_id, agent_id) DO UPDATE SET "
+            "tier=excluded.tier, provider=excluded.provider, "
+            "model=excluded.model, base_url=excluded.base_url, "
+            "secret_name=excluded.secret_name, "
+            "capabilities=excluded.capabilities, "
+            "permissions=excluded.permissions, "
+            "instructions=excluded.instructions, "
+            "daily_batch_time=excluded.daily_batch_time, "
+            "enabled=excluded.enabled, updated_at=excluded.updated_at",
+            (row["tenant_id"], row["agent_id"], row["tier"],
+             row["provider"], row["model"], row["base_url"],
+             row["secret_name"], json.dumps(row["capabilities"]),
+             json.dumps(row["permissions"]), row["instructions"],
+             row["daily_batch_time"], 1 if row["enabled"] else 0,
+             row["updated_at"]),
+        )
+        conn.commit()
+    return get_agent_adapter(row["tenant_id"], row["agent_id"])
+
+
+def get_agent_adapter(tenant_id, agent_id):
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM agent_adapters "
+            "WHERE tenant_id = ? AND agent_id = ?",
+            (tenant_id, agent_id),
+        ).fetchone()
+    return dict(row) if row is not None else None
+
+
+def list_agent_adapters(tenant_id):
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM agent_adapters WHERE tenant_id = ? "
+            "ORDER BY agent_id",
+            (tenant_id,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def insert_adapter_run(row):
+    with connect() as conn:
+        conn.execute(
+            "INSERT INTO adapter_runs (run_id, tenant_id, agent_id, "
+            "task_id, tier, prompt, status, result, error, usage, "
+            "identity_memory_ids, created_at, updated_at, delivered_at, "
+            "completed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
+            "?, ?, ?)",
+            (row["run_id"], row["tenant_id"], row["agent_id"],
+             row.get("task_id"), row["tier"], row["prompt"],
+             row["status"], row.get("result"), row.get("error"),
+             json.dumps(row.get("usage") or {}),
+             json.dumps(row.get("identity_memory_ids") or []),
+             row["created_at"], row["updated_at"],
+             row.get("delivered_at"), row.get("completed_at")),
+        )
+        conn.commit()
+    return get_adapter_run(row["tenant_id"], row["run_id"])
+
+
+def get_adapter_run(tenant_id, run_id):
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM adapter_runs "
+            "WHERE tenant_id = ? AND run_id = ?",
+            (tenant_id, run_id),
+        ).fetchone()
+    return dict(row) if row is not None else None
+
+
+def list_adapter_runs(tenant_id, agent_id=None, status=None, limit=100):
+    sql = "SELECT * FROM adapter_runs WHERE tenant_id = ?"
+    args = [tenant_id]
+    if agent_id:
+        sql += " AND agent_id = ?"
+        args.append(agent_id)
+    if status:
+        sql += " AND status = ?"
+        args.append(status)
+    sql += " ORDER BY created_at DESC, run_id DESC LIMIT ?"
+    args.append(max(1, min(int(limit), 500)))
+    with connect() as conn:
+        rows = conn.execute(sql, args).fetchall()
+    return [dict(r) for r in rows]
+
+
+def update_adapter_run(tenant_id, run_id, fields):
+    if not fields:
+        return get_adapter_run(tenant_id, run_id)
+    assignments = ", ".join(f"{k} = ?" for k in fields)
+    values = [
+        json.dumps(v) if k in ("usage", "identity_memory_ids") else v
+        for k, v in fields.items()
+    ]
+    with connect() as conn:
+        cur = conn.execute(
+            f"UPDATE adapter_runs SET {assignments} "
+            "WHERE tenant_id = ? AND run_id = ?",
+            (*values, tenant_id, run_id),
+        )
+        conn.commit()
+        if cur.rowcount == 0:
+            return None
+    return get_adapter_run(tenant_id, run_id)
