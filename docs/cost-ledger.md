@@ -1,0 +1,27 @@
+# 成本账三档
+
+派活前要知道谁还有额度、谁便宜, 但各家没有统一账单接口。账先有,
+精度后补, 每行标明可信度, 估算不冒充实测。
+
+| 档 | 谁记 | 可信度 | 说明 |
+|---|---|---|---|
+| `hub_metered` Hub 实测 | 主人/Hub (租户钥匙) | 已核 `verified=true` | Hub 自己直调 API 量到的实数 |
+| `self_reported` 自报 | 成员自己 (成员钥匙) | 未核 `verified=false` | 任务回执里自报消耗, 只能报自己的 |
+| `subscription` 订阅固定 | 主人 (租户钥匙) | 固定成本 | 订阅席位月费, 不算额度消耗 |
+
+成员不能记 Hub 实测或订阅档, 也不能替别人报; 额度档案只有主人能设。
+
+## 接口
+
+- `POST /costs` 记一笔: `tier`、`agent_id`、`task_id`、`amount_cents`
+  (美分整数)、`tokens_in/out`、`model`、`note`、`period`。
+  成员钥匙不带 `tier` 默认自报档。
+- `GET /costs?agent_id=&tier=` 账本明细。
+- `PUT /costs/agents/{id}/profile` 主人设额度档案:
+  `quota_cents`、`quota_period`、`subscription_cents` (月固定)。
+- `GET /costs/summary` 派活视图: 每成员三档消耗、额度剩余
+  (实测+自报算消耗, 订阅固定不算)、单均成本、便宜在前;
+  额度用完的排最后。程序预算页同表展示。
+
+成员命令: `agent_connect.py costs report <美分> [--task-id T]`,
+`agent_connect.py costs summary`。

@@ -24,6 +24,7 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
   bool _checkingTenant = true;
   BudgetSummary? _summary;
   List<dynamic> _events = const [];
+  List<dynamic> _costAgents = const [];
   bool _loading = true;
   String? _error;
   final TextEditingController _limitController = TextEditingController();
@@ -154,10 +155,19 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
       final summary = await client.getBudgetSummary(tenantId);
       final eventsData = await client.listBudgetEvents(tenantId);
       final events = eventsData['events'];
+      List<dynamic> costAgents = const [];
+      try {
+        final costData = await client.getCostSummary();
+        final agents = costData['agents'];
+        costAgents = agents is List ? agents : const [];
+      } catch (_) {
+        // 旧 Hub 没有成本账接口时不挡预算页, 该区显示暂无。
+      }
       if (!mounted) return;
       setState(() {
         _summary = summary;
         _events = events is List ? events : const [];
+        _costAgents = costAgents;
         _loading = false;
         _error = null;
       });
@@ -483,6 +493,11 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
                         ],
                       ),
                       const SizedBox(height: AppSpacing.lg),
+                      Text('成本账 (派活前看谁有额度、谁便宜)',
+                          style: theme.textTheme.titleMedium),
+                      const SizedBox(height: AppSpacing.sm),
+                      _buildCostAgents(theme),
+                      const SizedBox(height: AppSpacing.lg),
                       Text('使用记录', style: theme.textTheme.titleMedium),
                       const SizedBox(height: AppSpacing.sm),
                       _buildEventsList(theme),
@@ -518,6 +533,53 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
           ],
         ),
       ),
+    );
+  }
+
+  Widget _buildCostAgents(ThemeData theme) {
+    if (_costAgents.isEmpty) {
+      return Text('暂无成本记录', style: theme.textTheme.bodyMedium);
+    }
+    return Column(
+      children: _costAgents.map((raw) {
+        final a = raw is Map<String, dynamic> ? raw : <String, dynamic>{};
+        final name = _readString(a, 'name');
+        final metered = _formatCents(_readInt(a, 'hub_metered_cents'));
+        final reported = _formatCents(_readInt(a, 'self_reported_cents'));
+        final fixed =
+            _formatCents(_readInt(a, 'subscription_fixed_cents'));
+        final remaining = _readInt(a, 'quota_remaining_cents');
+        final avg = _readInt(a, 'avg_cents_per_task');
+        final hasQuota = a['has_quota'] != false;
+        return Card(
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(AppRadius.md),
+          ),
+          margin: const EdgeInsets.only(bottom: AppSpacing.sm),
+          child: Padding(
+            padding: const EdgeInsets.all(AppSpacing.md),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(hasQuota ? name : '$name (额度已用完)',
+                    style: theme.textTheme.bodyMedium),
+                const SizedBox(height: AppSpacing.xs),
+                Text(
+                  'Hub 实测 $metered · 自报未核 $reported · '
+                  '订阅固定 $fixed/月',
+                  style: theme.textTheme.bodySmall,
+                ),
+                const SizedBox(height: AppSpacing.xs),
+                Text(
+                  '额度剩余 ${remaining == null ? '未设额度' : _formatCents(remaining)}'
+                  ' · 单均 ${avg == null ? '暂无' : _formatCents(avg)}',
+                  style: theme.textTheme.bodySmall,
+                ),
+              ],
+            ),
+          ),
+        );
+      }).toList(),
     );
   }
 
