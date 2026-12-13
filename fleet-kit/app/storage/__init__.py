@@ -185,6 +185,24 @@ CREATE TABLE IF NOT EXISTS artifact_chunks (
     UNIQUE(artifact_id, chunk_index)
 );
 CREATE INDEX IF NOT EXISTS idx_artifact_chunks_artifact_id ON artifact_chunks(artifact_id);
+-- Shared file library: tenant-scoped files (app + agents). Bytes live on
+-- disk under the Hub data directory (app/shared_files.py), never in git;
+-- this table is the metadata. storage_name is the on-disk name (the file
+-- id itself, no user-controlled path component ever reaches the disk).
+CREATE TABLE IF NOT EXISTS shared_files (
+    file_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    content_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+    size INTEGER NOT NULL CHECK (size >= 0),
+    sha256 TEXT NOT NULL,
+    storage_name TEXT NOT NULL,
+    uploaded_by_kind TEXT NOT NULL DEFAULT 'tenant',
+    uploaded_by_agent_id TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_shared_files_tenant
+    ON shared_files(tenant_id, created_at);
 -- T11 A2A push: per-task TaskPushNotificationConfig (Bearer/Basic).
 CREATE TABLE IF NOT EXISTS push_configs (
     task_id TEXT PRIMARY KEY,
@@ -3721,3 +3739,97 @@ def record_wake_result(tenant_id, agent_id, status, error):
             (now_iso(), status, error, tenant_id, agent_id),
         )
         conn.commit()
+# --- Shared file library (metadata; bytes on disk, see app/shared_files.py) ---
+
+
+class SharedFileQuotaError(ValueError):
+    """Tenant file quota refused the insert; ``kind`` is "count" or "bytes"."""
+
+    def __init__(self, kind):
+        super().__init__(kind)
+        self.kind = kind
+
+
+def shared_files_usage(tenant_id):
+    """{"file_count", "total_bytes"} for one tenant (0/0 when empty)."""
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS total "
+            "FROM shared_files WHERE tenant_id = ?",
+            (tenant_id,),
+        ).fetchone()
+    return {"file_count": int(row["n"]), "total_bytes": int(row["total"])}
+
+
+def insert_shared_file(file_id, tenant_id, name, content_type, size, sha256,
+                       storage_name, uploaded_by_kind, uploaded_by_agent_id,
+                       max_count, max_total_bytes):
+    """Insert one shared-file row, enforcing the tenant count/byte quotas
+    in the same write transaction (BEGIN IMMEDIATE) so two concurrent
+    uploads cannot both pass the check and overshoot the quota.
+    Raises SharedFileQuotaError; returns the stored row."""
+    now = _now_iso()
+    with connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS total "
+            "FROM shared_files WHERE tenant_id = ?",
+            (tenant_id,),
+        ).fetchone()
+        if int(row["n"]) + 1 > max_count:
+            conn.rollback()
+            raise SharedFileQuotaError("count")
+        if int(row["total"]) + size > max_total_bytes:
+            conn.rollback()
+            raise SharedFileQuotaError("bytes")
+        conn.execute(
+            "INSERT INTO shared_files "
+            "(file_id, tenant_id, name, content_type, size, sha256, "
+            " storage_name, uploaded_by_kind, uploaded_by_agent_id, "
+            " created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (file_id, tenant_id, name, content_type, size, sha256,
+             storage_name, uploaded_by_kind, uploaded_by_agent_id, now),
+        )
+        conn.commit()
+    return get_shared_file(file_id, tenant_id)
+
+
+def get_shared_file(file_id, tenant_id):
+    """One file's metadata, scoped to the tenant: another tenant's file
+    is indistinguishable from a missing one (None -> 404 at the API)."""
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM shared_files WHERE file_id = ? AND tenant_id = ?",
+            (file_id, tenant_id),
+        ).fetchone()
+    return dict(row) if row is not None else None
+
+
+def list_shared_files(tenant_id):
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM shared_files WHERE tenant_id = ? "
+            "ORDER BY created_at DESC, file_id DESC",
+            (tenant_id,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def delete_shared_file(file_id, tenant_id):
+    """Delete the metadata row (tenant-scoped); returns the deleted row
+    so the caller can unlink the bytes, or None when nothing matched."""
+    with connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT * FROM shared_files WHERE file_id = ? AND tenant_id = ?",
+            (file_id, tenant_id),
+        ).fetchone()
+        if row is None:
+            conn.rollback()
+            return None
+        conn.execute(
+            "DELETE FROM shared_files WHERE file_id = ? AND tenant_id = ?",
+            (file_id, tenant_id),
+        )
+        conn.commit()
+    return dict(row)
