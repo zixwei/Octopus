@@ -46,6 +46,7 @@ class Agent {
     this.isDemo = false,
     this.product = '',
     this.role = '',
+    this.responseTier = 'realtime',
   });
 
   final String agentId;
@@ -56,6 +57,17 @@ class Agent {
 
   /// 主人定的职责 (Hub agents.role, 编辑成员时改), 缺失为空串。
   final String role;
+
+  /// 响应等级 (Hub agent_adapters, 主人维护): realtime 实时 /
+  /// near_realtime 准实时 (Hub 直调 API) / daily 日询 (网页攒批)。
+  /// 缺失按 realtime (有自己进程, 推送唤醒)。
+  final String responseTier;
+
+  String get responseTierLabel => switch (responseTier) {
+        'near_realtime' => '准实时',
+        'daily' => '日询',
+        _ => '实时',
+      };
 
   /// 显示名: 用户给的名字 (预填或 agent 自报), 没有就用 agent_id。
   String get displayName => name.isEmpty ? agentId : name;
@@ -105,6 +117,7 @@ class Agent {
               : false,
       product: readString(json, 'product') ?? '',
       role: readString(json, 'role') ?? '',
+      responseTier: readString(json, 'response_tier') ?? 'realtime',
     );
   }
 
@@ -125,6 +138,7 @@ class Agent {
         'is_demo': isDemo,
         'product': product,
         'role': role,
+        'response_tier': responseTier,
       };
 }
 

@@ -301,7 +301,9 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
   }
 
   String _quotaLine(Agent agent) {
-    final List<String> parts = <String>[];
+    final List<String> parts = <String>[
+      '响应: ${agent.responseTierLabel}',
+    ];
     if (agent.capabilities.isNotEmpty) {
       parts.add('能力: ${agent.capabilities.join('/')}');
     }
@@ -1855,6 +1857,7 @@ class _EditMemberDialogState extends ConsumerState<_EditMemberDialog> {
       TextEditingController(text: widget.initialRole);
   late final TextEditingController _capabilities = TextEditingController(
       text: widget.agent.capabilities.join(', '));
+  late String _responseTier = widget.agent.responseTier;
   bool _busy = false;
   String? _error;
 
@@ -1887,6 +1890,7 @@ class _EditMemberDialogState extends ConsumerState<_EditMemberDialog> {
                 .map((String t) => t.trim())
                 .where((String t) => t.isNotEmpty)
                 .toList(),
+            responseTier: _responseTier,
           );
       // 本地旧映射同步一份, 兜底显示与 Hub 一致。
       await ref.read(vendorStoreProvider).setRole(widget.agent.agentId, role);
@@ -1928,6 +1932,28 @@ class _EditMemberDialogState extends ConsumerState<_EditMemberDialog> {
                 labelText: '职责',
                 hintText: '如 总协调 · 主脑',
               ),
+            ),
+            const SizedBox(height: AppSpacing.md),
+            DropdownButtonFormField<String>(
+              initialValue: _responseTier,
+              decoration: const InputDecoration(
+                labelText: '响应等级',
+                helperText: '实时=自己进程推送唤醒; 准实时=Hub 直调 API; '
+                    '日询=网页类攒批',
+              ),
+              items: const <DropdownMenuItem<String>>[
+                DropdownMenuItem<String>(
+                    value: 'realtime', child: Text('实时')),
+                DropdownMenuItem<String>(
+                    value: 'near_realtime', child: Text('准实时')),
+                DropdownMenuItem<String>(
+                    value: 'daily', child: Text('日询')),
+              ],
+              onChanged: _busy
+                  ? null
+                  : (String? v) {
+                      if (v != null) setState(() => _responseTier = v);
+                    },
             ),
             const SizedBox(height: AppSpacing.md),
             Text(

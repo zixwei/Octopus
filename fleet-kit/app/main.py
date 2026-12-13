@@ -54,6 +54,25 @@ Endpoints (all except /health require X-API-Key; /ops/* take the operator key):
                             hub_measured/subscription are tenant-only
   PUT  /costs/agents/{id}/profile
                             tenant sets quota + subscription fixed cost
+  GET  /capabilities        static capability table + response tier
+                            (realtime/near_realtime/daily) per member
+  GET  /agents/{id}/hub-identity
+                            identity stored in the Hub (memory summary,
+                            capabilities, permissions, task context) +
+                            assembled identity packet preview
+  PUT  /agents/{id}/adapter tenant sets identity/adapter config; key is
+                            a vault reference or env var name, never a value
+  POST /agents/{id}/invoke  tenant: near_realtime = Hub calls the
+                            OpenAI-compatible API as that agent (identity
+                            packet fed in, hub_measured cost, result to
+                            the task ledger, budget cap stops); daily =
+                            batched digest; realtime = refused (push)
+  GET  /agents/{id}/digest  daily-tier batched summary + due flag
+  POST /agents/{id}/digest/collect
+                            claim the batch once (batched -> delivered)
+  GET  /adapter/runs        adapter run records (filter agent_id/status)
+  POST /adapter/runs/{id}/result
+                            post a daily-batch result back per run
   POST /tasks/{task_id}/artifacts
        T14: create an artifact (content-type / task_id / total size fixed)
   POST /tasks/{task_id}/artifacts/{artifact_id}/chunks
@@ -228,6 +247,7 @@ from app import secret_vault as vault_service
 from app import search as search_service
 from app import memory_store as memory_service
 from app import cost_ledger as cost_service
+from app import api_adapter as adapter_service
 from app import skillpedia as skillpedia_service
 from app import wake_notify
 from octopus.fleet import FleetError  # importable via app._p0_path (imported by app.fleet)
@@ -469,6 +489,8 @@ class AgentProfileIn(BaseModel):
     role: str | None = Field(default=None, max_length=256)
     # Static capability tags, owner-maintained; None = unchanged.
     capabilities: list[str] | None = Field(default=None, max_length=32)
+    # Response tier (realtime/near_realtime/daily); None = unchanged.
+    response_tier: str | None = Field(default=None, max_length=32)
 
 
 @app.patch("/agents/{agent_id}")
@@ -482,18 +504,33 @@ def update_agent_profile(agent_id: str, body: AgentProfileIn,
         detail = str(e)
         code = 404 if detail.endswith("not found") else 400
         raise HTTPException(status_code=code, detail=detail)
+    if body.response_tier is not None:
+        try:
+            adapter_service.set_response_tier(
+                auth["tenant_id"], agent_id, body.response_tier)
+        except adapter_service.AdapterError as exc:
+            raise HTTPException(status_code=exc.status, detail=exc.message)
     audit.record(
         auth["tenant_id"], "agent.update_profile", agent_id,
         {"name": agent["name"], "role": agent.get("role", ""),
          "capabilities": agent.get("capabilities", []),
+         "response_tier": body.response_tier,
          "principal": audit.principal(auth)},
     )
+    return _with_response_tier(auth["tenant_id"], agent)
+
+
+def _with_response_tier(tenant_id, agent):
+    tier = adapter_service.tier_of(tenant_id, agent["agent_id"])
+    agent["response_tier"] = tier
+    agent["response_tier_label"] = adapter_service.TIER_LABELS[tier]
     return agent
 
 
 @app.get("/agents")
 def list_agents(auth=Depends(require_api_key)):
-    return registry.list_agents(tenant_id=auth["tenant_id"])
+    return [_with_response_tier(auth["tenant_id"], agent)
+            for agent in registry.list_agents(tenant_id=auth["tenant_id"])]
 
 
 # --- Tunnel connect codes (docs/tunnel-connect.md) ---
@@ -3331,6 +3368,127 @@ def set_cost_profile(agent_id: str, body: dict = Body(...),
         "subscription_cents": profile["subscription_cents"],
     })
     return profile
+
+
+# --- Realtime step 4: API adapter + identity feeding + web batch ---
+#
+# Identity lives in the Hub (memory summary / capability table /
+# permissions / task context, owner-editable); near_realtime agents are
+# executed by the Hub calling an OpenAI-compatible API with the
+# identity packet fed in, daily (web) agents get a batched digest,
+# realtime agents are woken by push and refused here. Keys are vault
+# references or env var names only, never values.
+
+def _adapter_call(fn, *args, **kwargs):
+    try:
+        return fn(*args, **kwargs)
+    except adapter_service.AdapterError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.message)
+
+
+def _adapter_self_or_tenant(auth, agent_id):
+    if auth.get("agent_id") is not None and auth["agent_id"] != agent_id:
+        raise HTTPException(
+            status_code=403, detail="成员只能看自己的身份/日询批次")
+
+
+@app.get("/capabilities")
+def capability_table(auth=Depends(require_api_key)):
+    return adapter_service.capability_table(auth["tenant_id"])
+
+
+@app.get("/agents/{agent_id}/hub-identity")
+def get_hub_identity(agent_id: str, auth=Depends(require_api_key)):
+    _adapter_self_or_tenant(auth, agent_id)
+    return _adapter_call(
+        adapter_service.get_identity, auth["tenant_id"], agent_id)
+
+
+@app.get("/agents/{agent_id}/adapter")
+def get_agent_adapter(agent_id: str, auth=Depends(require_api_key)):
+    _adapter_self_or_tenant(auth, agent_id)
+    return {"adapter": _adapter_call(
+        adapter_service.get_adapter, auth["tenant_id"], agent_id)}
+
+
+@app.put("/agents/{agent_id}/adapter")
+def put_agent_adapter(agent_id: str, body: dict = Body(...),
+                      auth=Depends(require_tenant_auth)):
+    adapter = _adapter_call(
+        adapter_service.put_adapter, auth["tenant_id"], agent_id, body)
+    audit.record(auth["tenant_id"], "adapter.put", agent_id, {
+        "principal": audit.principal(auth),
+        "response_tier": adapter["response_tier"],
+        "provider": adapter["provider"], "model": adapter["model"],
+        "key_source": adapter["key_source"],
+        "configured": adapter["configured"],
+    })
+    return adapter
+
+
+@app.post("/agents/{agent_id}/invoke")
+def invoke_agent(agent_id: str, body: dict = Body(...),
+                 auth=Depends(require_tenant_auth)):
+    run = _adapter_call(
+        adapter_service.invoke, auth["tenant_id"], agent_id, body)
+    audit.record(auth["tenant_id"], "adapter.invoke", run["run_id"], {
+        "principal": audit.principal(auth), "agent_id": agent_id,
+        "response_tier": run["response_tier"], "status": run["status"],
+        "cost_cents": run["cost_cents"],
+    })
+    return run
+
+
+@app.get("/agents/{agent_id}/digest")
+def agent_digest(agent_id: str, auth=Depends(require_api_key)):
+    _adapter_self_or_tenant(auth, agent_id)
+    return _adapter_call(
+        adapter_service.digest, auth["tenant_id"], agent_id)
+
+
+@app.post("/agents/{agent_id}/digest/collect")
+def collect_agent_digest(agent_id: str, auth=Depends(require_api_key)):
+    _adapter_self_or_tenant(auth, agent_id)
+    out = _adapter_call(
+        adapter_service.collect_digest, auth["tenant_id"], agent_id)
+    audit.record(auth["tenant_id"], "adapter.digest_collect", agent_id, {
+        "principal": audit.principal(auth), "claimed": out["claimed"],
+    })
+    return out
+
+
+@app.get("/adapter/runs")
+def list_adapter_runs(agent_id: str = Query(default=""),
+                      status: str = Query(default=""),
+                      auth=Depends(require_api_key)):
+    if auth.get("agent_id") is not None:
+        agent_id = auth["agent_id"]
+    return adapter_service.list_runs(
+        auth["tenant_id"], agent_id=agent_id or None,
+        status=status or None)
+
+
+@app.get("/adapter/runs/{run_id}")
+def get_adapter_run(run_id: str, auth=Depends(require_api_key)):
+    run = _adapter_call(
+        adapter_service.get_run, auth["tenant_id"], run_id)
+    _adapter_self_or_tenant(auth, run["agent_id"])
+    return run
+
+
+@app.post("/adapter/runs/{run_id}/result")
+def submit_adapter_result(run_id: str, body: dict = Body(...),
+                          auth=Depends(require_api_key)):
+    existing = _adapter_call(
+        adapter_service.get_run, auth["tenant_id"], run_id)
+    _adapter_self_or_tenant(auth, existing["agent_id"])
+    run = _adapter_call(
+        adapter_service.submit_result, auth["tenant_id"], run_id, body)
+    audit.record(auth["tenant_id"], "adapter.result", run_id, {
+        "principal": audit.principal(auth),
+        "agent_id": run["agent_id"], "status": run["status"],
+    })
+    return run
 
 
 # --- T14 artifacts ---
