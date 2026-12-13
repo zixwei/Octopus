@@ -40,6 +40,8 @@ const Map<String, String> kVendorAliases = <String, String>{
   'cursor ai': 'cursor',
   'cursor editor': 'cursor',
   'perplexity ai': 'perplexity',
+  'claude code': 'claude',
+  'anthropic claude': 'claude',
 };
 
 /// 连接面板厂商下拉 (§4.5 原文六项); 'other' = 其他, 回退字母圆。
