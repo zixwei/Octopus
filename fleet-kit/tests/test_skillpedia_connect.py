@@ -314,3 +314,72 @@ def test_refresh_endpoint(skillpedia_env):
     assert r.json()["count"] == 3 and r.json()["checked_at"]
     r = client.get("/skills/status", params={"check": "true"}, headers=headers)
     assert r.status_code == 200 and r.json()["unchanged"] is True
+
+
+def test_corrupt_index_cache_self_heals_by_refetch(skillpedia_env):
+    skillpedia.load_index()
+    cache_file = skillpedia.cache_dir() / "index.json"
+    cache_file.write_bytes(b"{corrupt partial write")
+    # 坏缓存不服务、不报错卡死: 无条件重拉 (不带旧 ETag) 并覆盖自愈。
+    doc, status = skillpedia.load_index()
+    assert status["count"] == 3 and doc["skills"][0]["slug"] == "video-editing"
+    assert json.loads(cache_file.read_text())["schema"] == "skillpedia-index/1"
+    assert len(skillpedia_env) == 2
+
+
+def test_304_without_cache_refetches_unconditionally(skillpedia_env, monkeypatch):
+    skillpedia.load_index()
+    (skillpedia.cache_dir() / "index.json").unlink()  # meta 还留着旧 ETag
+    seen_etags = []
+
+    def fake_fetch(url, timeout=30.0, etag=None, last_modified=None):
+        seen_etags.append(etag)
+        if etag is not None:
+            return b"", {}, True  # 服务端对条件请求回 304
+        return json.dumps(INDEX).encode(), {"etag": '"v1"'}, False
+
+    monkeypatch.setattr(skillpedia, "_fetch_full", fake_fetch)
+    status = skillpedia.refresh_index()
+    assert status["count"] == 3 and status["stale"] is False
+    # 无可用缓存时不该带 ETag; 若仍 304 必须无条件重拉, 不能拿空正文解析。
+    assert seen_etags[-1] is None
+    doc, _ = skillpedia.load_index()
+    assert doc["skills"][0]["slug"] == "video-editing"
+
+
+def test_load_index_survives_cache_write_failure(skillpedia_env, monkeypatch):
+    # 缓存写不进去 (磁盘满等) 时本次拉到的索引仍要服务, 不读回空缓存 500。
+    monkeypatch.setattr(skillpedia, "_write_cache", lambda path, data: None)
+    doc, status = skillpedia.load_index()
+    assert status["count"] == 3
+    assert doc["skills"][0]["slug"] == "video-editing"
+    assert skillpedia.search("ffmpeg")["results"][0]["slug"] == "video-editing"
+
+
+def test_concurrent_refresh_serialized_and_cache_intact(skillpedia_env, monkeypatch):
+    import threading
+    import time as _time
+    skillpedia.load_index()
+    active = {"now": 0, "peak": 0}
+    guard = threading.Lock()
+
+    def slow_fetch(url, timeout=30.0, etag=None, last_modified=None):
+        with guard:
+            active["now"] += 1
+            active["peak"] = max(active["peak"], active["now"])
+        _time.sleep(0.05)
+        with guard:
+            active["now"] -= 1
+        return json.dumps(INDEX).encode(), {"etag": '"v1"'}, False
+
+    monkeypatch.setattr(skillpedia, "_fetch_full", slow_fetch)
+    threads = [threading.Thread(target=skillpedia.refresh_index)
+               for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(10)
+    assert active["peak"] == 1  # 刷新串行, 不交错写共用 tmp
+    cache_file = skillpedia.cache_dir() / "index.json"
+    assert json.loads(cache_file.read_text())["schema"] == "skillpedia-index/1"
+    assert not list(skillpedia.cache_dir().glob("*.tmp"))
