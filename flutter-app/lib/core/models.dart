@@ -1612,3 +1612,171 @@ class SecretEntry {
     );
   }
 }
+/// 全局搜索 (GET /search): 一个搜索框搜任务 (标题+正文)、任务消息、
+/// 群聊消息、共享文件 (type=file 按文件名)。字段形状以
+/// fleet-kit/app/search.py 为准。
+const List<String> kSearchTypeOrder = <String>[
+  'task',
+  'task_message',
+  'group_message',
+  'file',
+];
+
+String searchTypeLabel(String type) {
+  switch (type) {
+    case 'task':
+      return '任务';
+    case 'task_message':
+      return '任务消息';
+    case 'group_message':
+      return '群聊消息';
+    case 'file':
+      return '文件';
+    default:
+      return type;
+  }
+}
+
+class SearchHit {
+  const SearchHit({
+    required this.type,
+    required this.id,
+    this.title = '',
+    this.snippet = '',
+    this.createdAt,
+    this.taskId = '',
+    this.chatId = '',
+    this.fileId = '',
+    this.senderAgentId = '',
+    this.status = '',
+    this.matchedIn = '',
+  });
+
+  /// task / task_message / group_message / file。
+  final String type;
+  final String id;
+
+  /// 任务标题, 或消息所在任务/群聊的名字。
+  final String title;
+  final String snippet;
+  final DateTime? createdAt;
+
+  /// task 与 task_message 点进任务详情用。
+  final String taskId;
+
+  /// group_message 点进群聊用。
+  final String chatId;
+
+  /// file 点进文件页用 (共享文件库 file_id)。
+  final String fileId;
+  final String senderAgentId;
+
+  /// 任务状态 (只有 type=task 有)。
+  final String status;
+
+  /// title / body / title+body (只有 type=task 有)。
+  final String matchedIn;
+
+  String get displayTitle => title.isEmpty ? id : title;
+
+  factory SearchHit.fromJson(Map<String, dynamic> json) {
+    return SearchHit(
+      type: readString(json, 'type') ?? '',
+      id: readString(json, 'id') ?? '',
+      title: readString(json, 'title') ?? '',
+      snippet: readString(json, 'snippet') ?? '',
+      createdAt: _parseDateTime(json['created_at']),
+      taskId: readString(json, 'task_id') ?? '',
+      chatId: readString(json, 'chat_id') ?? '',
+      fileId: readString(json, 'file_id') ?? '',
+      senderAgentId: readString(json, 'sender_agent_id') ?? '',
+      status: readString(json, 'status') ?? '',
+      matchedIn: readString(json, 'matched_in') ?? '',
+    );
+  }
+}
+
+/// GET /search 的响应: results 按类型顺序排好, counts/has_more 按类型
+/// 给 (limit 是每类上限, has_more=true 表示这类还有更多没显示)。
+class GlobalSearchResult {
+  const GlobalSearchResult({
+    this.query = '',
+    this.results = const <SearchHit>[],
+    this.counts = const <String, int>{},
+    this.hasMore = const <String, bool>{},
+  });
+
+  final String query;
+  final List<SearchHit> results;
+  final Map<String, int> counts;
+  final Map<String, bool> hasMore;
+
+  bool get isEmpty => results.isEmpty;
+
+  /// 按 kSearchTypeOrder 分组, 空组不返回 (没结果的组不占位)。
+  List<MapEntry<String, List<SearchHit>>> get grouped {
+    final List<MapEntry<String, List<SearchHit>>> out =
+        <MapEntry<String, List<SearchHit>>>[];
+    for (final String type in kSearchTypeOrder) {
+      final List<SearchHit> hits =
+          results.where((SearchHit h) => h.type == type).toList();
+      if (hits.isNotEmpty) out.add(MapEntry<String, List<SearchHit>>(type, hits));
+    }
+    // Hub 将来加的新类型也不丢: 排在已知类型后面。
+    final Set<String> known = kSearchTypeOrder.toSet();
+    final List<SearchHit> rest =
+        results.where((SearchHit h) => !known.contains(h.type)).toList();
+    if (rest.isNotEmpty) {
+      out.add(MapEntry<String, List<SearchHit>>(rest.first.type, rest));
+    }
+    return out;
+  }
+
+  factory GlobalSearchResult.fromJson(Map<String, dynamic> json) {
+    Map<String, int> parseCounts(dynamic raw) {
+      final Map<String, dynamic> map = asJsonMap(raw);
+      return <String, int>{
+        for (final MapEntry<String, dynamic> e in map.entries)
+          e.key: (e.value as num?)?.toInt() ?? 0,
+      };
+    }
+
+    Map<String, bool> parseHasMore(dynamic raw) {
+      final Map<String, dynamic> map = asJsonMap(raw);
+      return <String, bool>{
+        for (final MapEntry<String, dynamic> e in map.entries)
+          e.key: e.value == true,
+      };
+    }
+
+    return GlobalSearchResult(
+      query: readString(json, 'query') ?? '',
+      results: asJsonList(json['results'])
+          .map((dynamic e) => SearchHit.fromJson(asJsonMap(e)))
+          .where((SearchHit h) => h.id.isNotEmpty && h.type.isNotEmpty)
+          .toList(),
+      counts: parseCounts(json['counts']),
+      hasMore: parseHasMore(json['has_more']),
+    );
+  }
+}
+
+/// 搜索失败的大白话: 不把 Hub 的英文报错原样甩给用户。
+String globalSearchErrorText(Object error) {
+  if (error is ApiException) {
+    final int? code = error.statusCode;
+    if (code == 401 || code == 403) {
+      return '没权限搜索。请先确认 Octopus 已经连上 Hub, 再点重试。';
+    }
+    if (code != null && code >= 500) {
+      return 'Hub 暂时出问题, 不是你操作错了。等一会儿点重试。';
+    }
+    if (error.code == 'timeout') {
+      return '等太久没回应。点重试再试一次。';
+    }
+    if (error.code == 'network_error') {
+      return '连不上 Hub, 搜不了。确认 Hub 在运行后点重试。';
+    }
+  }
+  return '搜索失败。点重试再试一次, 还不行就重启 Octopus。';
+}

@@ -23,6 +23,7 @@ class AppTopBar extends StatelessWidget {
     this.sseLabel,
     this.sseColor,
     this.leading,
+    this.actions,
   });
 
   /// 当前页标题 (如 '任务'); 为空时只显示品牌。
@@ -36,6 +37,9 @@ class AppTopBar extends StatelessWidget {
 
   /// 左侧附加按钮 (如任务详情的返回), 放在 logo 之前。
   final Widget? leading;
+
+  /// 右侧附加操作 (如主壳的全局搜索按钮), 放在 SSE 胶囊之前。
+  final Widget? actions;
 
   /// 顶栏高与窗口按钮同高, 保证右端同线。
   static const double height = WindowControls.height;
@@ -99,6 +103,7 @@ class AppTopBar extends StatelessWidget {
               ),
             ),
           ),
+          if (actions != null) actions!,
           if (sseLabel != null)
             SseStatusPill(label: sseLabel!, color: sseColor ?? AppColors.accent),
           // 给右上角窗口按钮覆盖层留位: SSE 胶囊常显且不被三按钮遮挡,

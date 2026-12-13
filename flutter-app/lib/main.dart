@@ -31,6 +31,7 @@ import 'pages/budget_page.dart';
 import 'pages/connectors_page.dart';
 import 'pages/files_page.dart';
 import 'pages/login_page.dart';
+import 'pages/search_page.dart';
 import 'pages/secrets_page.dart';
 import 'pages/skillpedia_page.dart';
 import 'pages/tasks_page.dart';
@@ -935,7 +936,7 @@ class MainShell extends ConsumerStatefulWidget {
 class _MainShellState extends ConsumerState<MainShell> {
   static const List<String> _pageKeys = <String>[
     'agents', 'connectors', 'tasks', 'approvals', 'budget', 'workflows',
-    'secrets', 'skillpedia', 'files',
+    'secrets', 'skillpedia', 'files', 'search',
   ];
   static const List<_NavEntry> _entries = <_NavEntry>[
     _NavEntry(label: 'Agents', icon: Icons.smart_toy_outlined),
@@ -948,6 +949,7 @@ class _MainShellState extends ConsumerState<MainShell> {
     _NavEntry(label: 'Skillpedia', icon: Icons.menu_book_outlined,
         assetIcon: 'assets/skillpedia-ball.png'),
     _NavEntry(label: '文件', icon: Icons.folder_outlined),
+    _NavEntry(label: '搜索', icon: Icons.search),
   ];
 
   late int _selectedIndex;
@@ -1172,8 +1174,10 @@ class _MainShellState extends ConsumerState<MainShell> {
       page = const SecretsPage();
     } else if (_selectedIndex == 7) {
       page = const SkillpediaPage();
-    } else {
+    } else if (_selectedIndex == 8) {
       page = const FilesPage();
+    } else {
+      page = const SearchPage();
     }
     return Scaffold(
       backgroundColor: AppColors.darkBackground,
@@ -1199,6 +1203,20 @@ class _MainShellState extends ConsumerState<MainShell> {
                     pageTitle: _entries[_selectedIndex].label,
                     sseLabel: label,
                     sseColor: color,
+                    // 全局搜索入口放顶栏: 左侧栏在最小窗口高 (630) 下
+                    // 塞不下第 8 个目的地 (实测溢出约 62px), 顶栏按钮
+                    // 任何页面都能点, 才是全局入口。
+                    actions: IconButton(
+                      key: const Key('global-search-button'),
+                      tooltip: '全局搜索',
+                      iconSize: 20,
+                      color: _selectedIndex == _entries.length - 1
+                          ? AppColors.accent
+                          : null,
+                      onPressed: () => setState(
+                          () => _selectedIndex = _entries.length - 1),
+                      icon: const Icon(Icons.search),
+                    ),
                   );
                 },
               ),
@@ -1209,12 +1227,16 @@ class _MainShellState extends ConsumerState<MainShell> {
                       // 放宽到 Hub 状态文字能完整显示, 不截断成省略号。
                       minWidth: 92,
                       backgroundColor: Colors.transparent,
-                      selectedIndex: _selectedIndex,
+                      // 最后一项 (搜索) 不进左侧栏, 入口在顶栏 (见上);
+                      // 停在搜索页时左侧栏无选中项。
+                      selectedIndex: _selectedIndex < _entries.length - 1
+                          ? _selectedIndex
+                          : null,
                       onDestinationSelected: (int i) =>
                           setState(() => _selectedIndex = i),
                       labelType: NavigationRailLabelType.all,
                       destinations: <NavigationRailDestination>[
-                        for (int i = 0; i < _entries.length; i++)
+                        for (int i = 0; i < _entries.length - 1; i++)
                           NavigationRailDestination(
                             icon: i == 3 && _pendingCount > 0
                                 ? Badge(
@@ -2302,6 +2324,7 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
                         MapEntry<String, String>('secrets', '密钥库'),
                         MapEntry<String, String>('skillpedia', 'Skillpedia'),
                         MapEntry<String, String>('files', '文件'),
+                        MapEntry<String, String>('search', '搜索'),
                       ]),
                       _switch('恢复上次会话', 'restoreLastSession'),
                       _switch('桌面通知', 'desktopNotifications'),

@@ -21,6 +21,14 @@ Endpoints (all except /health require X-API-Key; /ops/* take the operator key):
   POST /tasks               create a task for an Active agent
   GET  /tasks               list tasks
   GET  /tasks/{id}          get task status
+  GET  /search?q=&types=&limit=
+                            global search: tasks (title + body), task
+                            messages, group-chat messages and shared
+                            files by name (type=file); tenant key sees
+                            its tenant, an agent key only tasks it
+                            participates in and group chats it is a
+                            member of (files tenant-scoped for both);
+                            limit is per type
   POST /tasks/{id}/status   move a task (submitted->working->completed/failed/cancelled;
                             agent keys: assignee, or creator for cancel; 409 on a lost race)
   POST /tasks/{id}/session/started  #y8q360 §7.3: session start derives working (idempotent)
@@ -181,6 +189,7 @@ from app import group_chats as group_chat_service
 from app import fleet as fleet_service
 from app import shared_files as shared_file_service
 from app import secret_vault as vault_service
+from app import search as search_service
 from app import skillpedia as skillpedia_service
 from app import wake_notify
 from octopus.fleet import FleetError  # importable via app._p0_path (imported by app.fleet)
@@ -1595,6 +1604,29 @@ def get_task(task_id: str, auth=Depends(require_api_key)):
     if agent_id is not None and not _is_task_participant(task, agent_id):
         raise HTTPException(status_code=404, detail="task not found")
     return task
+
+
+@app.get("/search")
+def global_search(q: str = Query(default="", max_length=200),
+                  types: str | None = Query(default=None),
+                  limit: int = Query(default=search_service.DEFAULT_LIMIT,
+                                     ge=1, le=search_service.MAX_LIMIT),
+                  auth=Depends(require_api_key)):
+    """Global search over tasks (title + body), task messages,
+    group-chat messages and shared files by display name (type=file).
+    A tenant key searches its whole tenant; an agent key only tasks it
+    participates in and group chats it is a current member of, while
+    files stay tenant-scoped for both keys (GET /files parity) -- the
+    same isolation as the read routes, so a hit can never leak a title
+    or snippet the caller could not open. Blank q returns no results;
+    unknown types are a 400."""
+    try:
+        return search_service.global_search(
+            auth["tenant_id"], auth.get("agent_id"), q,
+            types=types, limit=limit,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 
 @app.post("/tasks/{task_id}/approvals")
