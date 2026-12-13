@@ -105,6 +105,42 @@ class Agent {
       };
 }
 
+/// 成员的唤醒方式 (GET/PUT /agents/{id}/wake): 新任务/消息/群聊 @ 时
+/// Hub 怎么叫醒它。webhook 密钥只写不读, 这里只有 hasWebhookSecret;
+/// emailDelivery 为 not_configured 时邮箱只是登记, Hub 还不会发信。
+class AgentWakeChannel {
+  const AgentWakeChannel({
+    this.email,
+    this.webhookUrl,
+    this.hasWebhookSecret = false,
+    this.emailDelivery = '',
+    this.lastStatus,
+    this.lastError,
+  });
+
+  final String? email;
+  final String? webhookUrl;
+  final bool hasWebhookSecret;
+  final String emailDelivery;
+  final String? lastStatus;
+  final String? lastError;
+
+  bool get hasAny =>
+      (email != null && email!.isNotEmpty) ||
+      (webhookUrl != null && webhookUrl!.isNotEmpty);
+
+  factory AgentWakeChannel.fromJson(Map<String, dynamic> json) {
+    return AgentWakeChannel(
+      email: readString(json, 'email'),
+      webhookUrl: readString(json, 'webhook_url'),
+      hasWebhookSecret: json['has_webhook_secret'] == true,
+      emailDelivery: readString(json, 'email_delivery') ?? '',
+      lastStatus: readString(json, 'last_status'),
+      lastError: readString(json, 'last_error'),
+    );
+  }
+}
+
 /// 已配置的连接器信息 (GET /connectors 行: connectors 表全部列 + status)。
 class Connector {
   const Connector({

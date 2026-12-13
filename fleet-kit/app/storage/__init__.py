@@ -24,6 +24,23 @@ CREATE TABLE IF NOT EXISTS agents (
     last_seen_at TEXT,
     product TEXT NOT NULL DEFAULT ''
 );
+-- Agent wake channels (app/wake_notify.py): how the Hub wakes an agent
+-- when new work lands. One row per (tenant, agent). webhook_secret is
+-- the HMAC signing secret; it is stored to sign deliveries and is never
+-- returned by the API. email is registered only until a mail transport
+-- exists (last_status then records email_not_configured honestly).
+CREATE TABLE IF NOT EXISTS agent_wake_channels (
+    tenant_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    email TEXT,
+    webhook_url TEXT,
+    webhook_secret TEXT,
+    updated_at TEXT NOT NULL,
+    last_wake_at TEXT,
+    last_status TEXT,
+    last_error TEXT,
+    PRIMARY KEY (tenant_id, agent_id)
+);
 CREATE TABLE IF NOT EXISTS connectors (
     connector_id TEXT PRIMARY KEY,
     tenant_id TEXT NOT NULL DEFAULT 'default',
@@ -3662,3 +3679,45 @@ def redeem_connect_code(code_hash, agent_key_hash, now_iso, now_dt,
         return "ok", {"tenant_id": tenant_id, "agent_id": agent_id,
                       "name": name, "vendor": self_product,
                       "product": self_product}
+
+
+# --- Agent wake channels (app/wake_notify.py) ---
+
+def get_wake_channel(tenant_id, agent_id):
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM agent_wake_channels "
+            "WHERE tenant_id = ? AND agent_id = ?",
+            (tenant_id, agent_id),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def upsert_wake_channel(tenant_id, agent_id, *, email, webhook_url,
+                        webhook_secret):
+    with connect() as conn:
+        conn.execute(
+            "INSERT INTO agent_wake_channels (tenant_id, agent_id, email, "
+            "webhook_url, webhook_secret, updated_at) VALUES (?,?,?,?,?,?) "
+            "ON CONFLICT(tenant_id, agent_id) DO UPDATE SET "
+            "email=excluded.email, webhook_url=excluded.webhook_url, "
+            "webhook_secret=excluded.webhook_secret, "
+            "updated_at=excluded.updated_at",
+            (tenant_id, agent_id, email, webhook_url, webhook_secret,
+             now_iso()),
+        )
+        conn.commit()
+    return get_wake_channel(tenant_id, agent_id)
+
+
+def record_wake_result(tenant_id, agent_id, status, error):
+    """Stamp the last delivery outcome; a missing row is a no-op (the
+    channel was cleared while a wake was in flight)."""
+    with connect() as conn:
+        conn.execute(
+            "UPDATE agent_wake_channels SET last_wake_at = ?, "
+            "last_status = ?, last_error = ? "
+            "WHERE tenant_id = ? AND agent_id = ?",
+            (now_iso(), status, error, tenant_id, agent_id),
+        )
+        conn.commit()

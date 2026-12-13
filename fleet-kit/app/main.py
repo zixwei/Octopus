@@ -13,6 +13,10 @@ Endpoints (all except /health require X-API-Key; /ops/* take the operator key):
                                         the account id) to the member's effective subscription (tenant admin)
   GET  /agents/{id}/identity            read the member's identity binding (tenant admin or self)
   POST /agents/{id}/identity/release    release the member's identity binding (tenant admin)
+  GET  /agents/{id}/wake       read the member's wake channel (tenant admin or self;
+                               secret never returned, email_delivery honest)
+  PUT  /agents/{id}/wake       register/update wake email and/or webhook (tenant
+                               admin or self; null clears a field)
   GET  /identity/bindings               one login identity's bindings in force in this tenant (tenant admin)
   POST /tasks               create a task for an Active agent
   GET  /tasks               list tasks
@@ -152,6 +156,7 @@ from app import workflows as workflow_service
 from app import group_chats as group_chat_service
 from app import fleet as fleet_service
 from app import skillpedia as skillpedia_service
+from app import wake_notify
 from octopus.fleet import FleetError  # importable via app._p0_path (imported by app.fleet)
 
 app = FastAPI(title="Octopus Hub", version="1.0.0-fleet-kit")
@@ -1028,6 +1033,54 @@ def heartbeat_agent(agent_id: str, auth=Depends(require_agent_auth)):
     return result
 
 
+class WakeChannelIn(BaseModel):
+    # Partial update: only fields actually sent change; null/"" clears.
+    # webhook_secret is write-only (never returned); clearing the URL
+    # clears the secret too unless a new secret rides along.
+    email: str | None = None
+    webhook_url: str | None = None
+    webhook_secret: str | None = None
+
+
+def _wake_channel_auth(agent_id: str, auth) -> str:
+    """Tenant key: any member of its tenant (the app). Agent key: only
+    itself -- an agent can never read or move another agent's wake
+    channel. Unknown / cross-tenant member -> 404."""
+    if auth.get("agent_id") is not None and auth["agent_id"] != agent_id:
+        raise HTTPException(
+            status_code=403,
+            detail="agent key may only manage its own wake channel")
+    _agent_in_tenant_or_404(agent_id, auth["tenant_id"])
+    return auth["tenant_id"]
+
+
+@app.get("/agents/{agent_id}/wake")
+def get_agent_wake(agent_id: str, auth=Depends(require_api_key)):
+    tenant_id = _wake_channel_auth(agent_id, auth)
+    return wake_notify.public_view(tenant_id, agent_id)
+
+
+@app.put("/agents/{agent_id}/wake")
+def put_agent_wake(agent_id: str, body: WakeChannelIn,
+                   auth=Depends(require_api_key)):
+    tenant_id = _wake_channel_auth(agent_id, auth)
+    fields = {name: getattr(body, name) for name in body.model_fields_set}
+    try:
+        view = wake_notify.register(tenant_id, agent_id, fields)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    # Audit shape only: which channels exist now, never the secret (and
+    # not the address/URL either -- the row itself is the record).
+    audit.record(tenant_id, "agent.wake.register", agent_id, {
+        "fields": sorted(fields),
+        "has_email": bool(view["email"]),
+        "has_webhook": bool(view["webhook_url"]),
+        "has_webhook_secret": view["has_webhook_secret"],
+        "principal": audit.principal(auth),
+    })
+    return view
+
+
 @app.post("/agents/{agent_id}/card")
 def submit_agent_card(agent_id: str, body: dict, auth=Depends(require_api_key)):
     """T13: submit an agent card (detached JWS RFC 7797 over canonical JSON).
@@ -1229,6 +1282,10 @@ def create_task(body: TaskIn, auth=Depends(require_task_auth)):
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     _audit_task_create(tenant_id, task, body.agent_id, auth)
+    if body.agent_id != auth.get("agent_id"):
+        wake_notify.notify(tenant_id, body.agent_id, "task_assigned",
+                           task_id=task["task_id"],
+                           sender_agent_id=auth.get("agent_id"))
     return task
 
 
@@ -1330,6 +1387,10 @@ def create_batch(body: BatchTaskIn, auth=Depends(require_task_auth)):
             except ValueError as e:
                 raise HTTPException(status_code=400, detail=str(e))
         _audit_task_create(tenant_id, task, subtask.agent_id, auth)
+        if task.get("stored", True) and subtask.agent_id != auth.get("agent_id"):
+            wake_notify.notify(tenant_id, subtask.agent_id, "task_assigned",
+                               task_id=task["task_id"],
+                               sender_agent_id=auth.get("agent_id"))
         created.append(task)
     return {"group_id": group_id, "tasks": created}
 
@@ -1518,6 +1579,10 @@ def relay_task(task_id: str, body: RelayTaskIn, auth=Depends(require_task_auth))
             "principal": audit.principal(auth),
         },
     )
+    if body.agent_id != auth.get("agent_id"):
+        wake_notify.notify(tenant_id, body.agent_id, "task_assigned",
+                           task_id=task["task_id"],
+                           sender_agent_id=auth.get("agent_id"))
     return {
         "task": task,
         "relayed_from": source["task_id"],
@@ -1919,6 +1984,10 @@ def send_message(task_id: str, body: MessageIn, auth=Depends(require_task_auth))
             "send_as_sender_agent_id": body.sender_agent_id,
         },
     )
+    if result["stored"] and recipient_id != body.sender_agent_id:
+        wake_notify.notify(tenant_id, recipient_id, "message",
+                           task_id=task_id,
+                           sender_agent_id=body.sender_agent_id)
     return {"stored": result["stored"], "message": result["message"]}
 
 
@@ -2483,6 +2552,20 @@ def send_group_message(chat_id: str, body: GroupMessageIn,
         group_chat_service.send_message, auth["tenant_id"], chat_id, body.text,
         body.mentions, body.client_idempotency_key, auth,
     )
+    if stored:
+        # Wake each member the message was actually delivered to; an
+        # @mention is its own reason so receivers can prioritize it.
+        # A duplicate send (stored=False) wakes nobody again.
+        mentions = set(message.get("mentions") or [])
+        for delivery in message.get("deliveries") or []:
+            if delivery.get("mode") == "skipped":
+                continue
+            wake_notify.notify(
+                auth["tenant_id"], delivery["agent_id"],
+                "group_mention" if delivery["agent_id"] in mentions
+                else "group_message",
+                task_id=delivery.get("task_id"), group_chat_id=chat_id,
+                sender_agent_id=message.get("sender_agent_id"))
     return {**message, "stored": stored}
 
 
