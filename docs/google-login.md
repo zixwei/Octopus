@@ -123,3 +123,17 @@ cd flutter-app && flutter pub get && flutter analyze --no-fatal-infos && flutter
 - **浏览器显示 "Access blocked / 应用未完成验证" 或只有自己能登录**: 目标对象还在"测试"状态且你不在测试用户里;
   加测试用户, 或者发布应用。
 - **防火墙弹窗**: 回调只监听 `127.0.0.1`, 不对外开放端口; 一般不会弹, 弹了选"取消"也不影响本机回调。
+
+## Google Workspace 连接器一键登录
+
+连接器页 Google Workspace 卡点「连接」后, 表单顶部有「用 Google 登录连接」:
+系统浏览器选 Google 账号 -> loopback PKCE 回调 -> 连上显示邮箱。申请权限
+只读起步: openid/email/profile + Drive/Gmail/Calendar readonly, 表单明示。
+offline access 拿 refresh_token, 令牌包只存本机安全存储 (连接器账号密钥位),
+不发 Hub; access_token 过期可续期。支持多账号: 「再连接一个」选另一个
+Google 账号, 按邮箱分条目独立断开。粘贴访问令牌备路保留。
+
+客户端是同一项目 octopus-517503 的桌面客户端 Octopus Workspace, 配置在
+oauth_config.json 的 google_workspace 段, CI 从仓库 Secrets
+GOOGLE_WORKSPACE_OAUTH_CLIENT_ID / GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET
+注入, 不进 git。同意屏幕仍是测试状态时只有测试用户能登。

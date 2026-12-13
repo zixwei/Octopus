@@ -67,11 +67,12 @@ class GoogleOAuthConfig {
       value.trim().isNotEmpty && !value.contains('REPLACE_WITH');
 
   /// 解析失败一律按未配置处理, 不抛异常 (配置坏了也要能"跳过, 先本地使用")。
-  factory GoogleOAuthConfig.fromJsonString(String raw) {
+  factory GoogleOAuthConfig.fromJsonString(String raw,
+      {String section = 'google'}) {
     try {
       final dynamic decoded = jsonDecode(raw);
       if (decoded is! Map) return empty;
-      final dynamic google = decoded['google'];
+      final dynamic google = decoded[section];
       if (google is! Map) return empty;
       final dynamic id = google['client_id'];
       final dynamic secret = google['client_secret'];
@@ -88,6 +89,19 @@ class GoogleOAuthConfig {
     try {
       final String raw = await (bundle ?? rootBundle).loadString(assetPath);
       return GoogleOAuthConfig.fromJsonString(raw);
+    } catch (_) {
+      return empty;
+    }
+  }
+
+  /// Google Workspace 连接器专用客户端 (同一项目 octopus-517503 的
+  /// Octopus Workspace 桌面客户端), 配置在 oauth_config.json 的
+  /// google_workspace 段, 与 Octopus 本体登录客户端分开。
+  static Future<GoogleOAuthConfig> loadWorkspaceFromAssets(
+      {AssetBundle? bundle}) async {
+    try {
+      final String raw = await (bundle ?? rootBundle).loadString(assetPath);
+      return GoogleOAuthConfig.fromJsonString(raw, section: 'google_workspace');
     } catch (_) {
       return empty;
     }
@@ -129,19 +143,30 @@ Uri buildGoogleAuthorizationUrl({
   required String codeChallenge,
   required String state,
   required String nonce,
+  String scope = 'openid email profile',
+  bool offlineAccess = false,
 }) {
   return Uri.https(googleAuthorizationHost, googleAuthorizationPath, <String, String>{
     'client_id': clientId,
     'redirect_uri': redirectUri,
     'response_type': 'code',
-    'scope': 'openid email profile',
+    'scope': scope,
     'code_challenge': codeChallenge,
     'code_challenge_method': 'S256',
     'state': state,
     'nonce': nonce,
-    'prompt': 'select_account',
+    // offline 时带 consent 才能拿到 refresh_token; select_account 让
+    // 多账号用户每次能选连哪个 Google 账号。
+    'prompt': offlineAccess ? 'select_account consent' : 'select_account',
+    if (offlineAccess) 'access_type': 'offline',
   });
 }
+
+/// Workspace 连接器申请的权限: 只读起步, 表单里明示给用户。
+const String googleWorkspaceScope = 'openid email profile '
+    'https://www.googleapis.com/auth/drive.readonly '
+    'https://www.googleapis.com/auth/gmail.readonly '
+    'https://www.googleapis.com/auth/calendar.readonly';
 
 // --- loopback 回调 -------------------------------------------------------------
 
@@ -558,5 +583,246 @@ class GoogleDesktopSignIn implements GoogleSignInFlow {
       _receiver = null;
       await receiver.close();
     }
+  }
+}
+
+// --- Google Workspace 连接器一键登录 -------------------------------------------
+//
+// 与 Octopus 本体登录的区别: 这里要长期用 Drive/Gmail/Calendar 只读权限,
+// 所以申请 offline access 拿 refresh_token, 令牌包只存本机安全存储
+// (连接器账号密钥位), 绝不发给 Hub。access_token 过期用 refresh_token
+// 续期, 不用用户重新登录。
+
+/// Workspace 登录拿到的一包令牌。序列化后存进连接器账号密钥位。
+class GoogleWorkspaceTokens {
+  const GoogleWorkspaceTokens({
+    required this.accessToken,
+    this.refreshToken,
+    this.expiresAt,
+    this.scope = '',
+    this.email,
+  });
+
+  final String accessToken;
+  final String? refreshToken;
+  final DateTime? expiresAt;
+  final String scope;
+  final String? email;
+
+  bool get expired =>
+      expiresAt != null && DateTime.now().isAfter(expiresAt!);
+
+  String toJsonString() => jsonEncode(<String, Object?>{
+        'kind': 'google_workspace_oauth',
+        'access_token': accessToken,
+        if (refreshToken != null) 'refresh_token': refreshToken,
+        if (expiresAt != null) 'expires_at': expiresAt!.toIso8601String(),
+        'scope': scope,
+        if (email != null) 'email': email,
+      });
+
+  /// 解析存下的令牌包; 不是令牌包 (如用户粘贴的裸 access token) 返回 null。
+  static GoogleWorkspaceTokens? tryParse(String raw) {
+    try {
+      final dynamic decoded = jsonDecode(raw);
+      if (decoded is! Map || decoded['kind'] != 'google_workspace_oauth') {
+        return null;
+      }
+      final dynamic access = decoded['access_token'];
+      if (access is! String || access.isEmpty) return null;
+      String? text(String k) {
+        final dynamic v = decoded[k];
+        return v is String && v.isNotEmpty ? v : null;
+      }
+
+      return GoogleWorkspaceTokens(
+        accessToken: access,
+        refreshToken: text('refresh_token'),
+        expiresAt: DateTime.tryParse(text('expires_at') ?? ''),
+        scope: text('scope') ?? '',
+        email: text('email'),
+      );
+    } on FormatException {
+      return null;
+    }
+  }
+}
+
+/// 从 token 端点响应组装令牌包; 缺 access_token 抛中文错误。
+GoogleWorkspaceTokens workspaceTokensFromResponse(
+  Map<String, dynamic> tokens, {
+  String? email,
+  DateTime? now,
+  String? fallbackRefreshToken,
+}) {
+  final dynamic access = tokens['access_token'];
+  if (access is! String || access.isEmpty) {
+    throw const GoogleSignInException(
+        GoogleSignInError.tokenExchangeFailed, 'Google 没有返回访问令牌, 请重试');
+  }
+  final dynamic expiresIn = tokens['expires_in'];
+  final dynamic refresh = tokens['refresh_token'];
+  final dynamic scope = tokens['scope'];
+  return GoogleWorkspaceTokens(
+    accessToken: access,
+    refreshToken: refresh is String && refresh.isNotEmpty
+        ? refresh
+        : fallbackRefreshToken,
+    expiresAt: expiresIn is num
+        ? (now ?? DateTime.now()).add(Duration(seconds: expiresIn.toInt()))
+        : null,
+    scope: scope is String ? scope : '',
+    email: email,
+  );
+}
+
+class GoogleWorkspaceSignIn {
+  GoogleWorkspaceSignIn({
+    Future<GoogleOAuthConfig> Function()? loadConfig,
+    GoogleTokenClient? tokenClient,
+    BrowserLauncher? launchBrowser,
+    Dio? dio,
+    Duration timeout = const Duration(minutes: 5),
+    Random? random,
+    DateTime Function()? clock,
+  })  : _loadConfig = loadConfig ?? GoogleOAuthConfig.loadWorkspaceFromAssets,
+        _tokenClient = tokenClient ?? DioGoogleTokenClient(),
+        _launchBrowser = launchBrowser ?? launchSystemBrowser,
+        _dio = dio ?? Dio(),
+        _timeout = timeout,
+        _random = random,
+        _clock = clock ?? DateTime.now;
+
+  final Future<GoogleOAuthConfig> Function() _loadConfig;
+  final GoogleTokenClient _tokenClient;
+  final BrowserLauncher _launchBrowser;
+  final Dio _dio;
+  final Duration _timeout;
+  final Random? _random;
+  final DateTime Function() _clock;
+
+  LoopbackReceiver? _receiver;
+
+  Future<bool> isConfigured() async => (await _loadConfig()).isConfigured;
+
+  void cancel() => unawaited(_receiver?.close());
+
+  /// 打开系统浏览器登录, 返回令牌包 (含邮箱)。多账号靠
+  /// prompt=select_account 每次选账号, 调用方按邮箱分条目保存。
+  Future<GoogleWorkspaceTokens> signIn() async {
+    if (_receiver != null) {
+      throw const GoogleSignInException(GoogleSignInError.inProgress, '登录进行中');
+    }
+    final GoogleOAuthConfig config = await _loadConfig();
+    if (!config.isConfigured) {
+      throw const GoogleSignInException(GoogleSignInError.notConfigured,
+          'Google 一键登录尚未配置, 请先粘贴令牌连接');
+    }
+    final String verifier = generateCodeVerifier(_random);
+    final String state = randomUrlToken(_random);
+    final String nonce = randomUrlToken(_random);
+    final LoopbackReceiver receiver = await LoopbackReceiver.start();
+    _receiver = receiver;
+    try {
+      final Future<Map<String, String>> callback =
+          receiver.waitForCallback(expectedState: state);
+      final Uri url = buildGoogleAuthorizationUrl(
+        clientId: config.clientId,
+        redirectUri: receiver.redirectUri,
+        codeChallenge: codeChallengeS256(verifier),
+        state: state,
+        nonce: nonce,
+        scope: googleWorkspaceScope,
+        offlineAccess: true,
+      );
+      try {
+        await _launchBrowser(url);
+      } catch (_) {
+        callback.ignore();
+        throw const GoogleSignInException(
+            GoogleSignInError.browserFailed, '无法打开系统浏览器, 请检查默认浏览器设置');
+      }
+      final Map<String, String> params;
+      try {
+        params = await callback.timeout(_timeout);
+      } on TimeoutException {
+        throw const GoogleSignInException(
+            GoogleSignInError.timeout, '等待 Google 登录超时, 请重试');
+      }
+      final String? error = params['error'];
+      if (error != null) {
+        if (error == 'access_denied') {
+          throw const GoogleSignInException(
+              GoogleSignInError.cancelled, '已取消 Google 登录');
+        }
+        throw GoogleSignInException(
+            GoogleSignInError.authFailed, 'Google 登录未完成 ($error)');
+      }
+      final String code = params['code'] ?? '';
+      if (code.isEmpty) {
+        throw const GoogleSignInException(
+            GoogleSignInError.authFailed, 'Google 没有返回授权码, 请重试');
+      }
+      final Map<String, dynamic> tokens = await _tokenClient.exchangeCode(
+        code: code,
+        codeVerifier: verifier,
+        redirectUri: receiver.redirectUri,
+        config: config,
+      );
+      String? email;
+      final dynamic idToken = tokens['id_token'];
+      if (idToken is String && idToken.isNotEmpty) {
+        email = parseGoogleIdToken(idToken,
+                clientId: config.clientId, nonce: nonce, now: _clock())
+            .email;
+      }
+      return workspaceTokensFromResponse(tokens, email: email, now: _clock());
+    } finally {
+      _receiver = null;
+      await receiver.close();
+    }
+  }
+
+  /// access_token 过期后用 refresh_token 续期; 没 refresh_token 或
+  /// Google 拒绝时抛中文错误, 调用方提示重新登录连接。
+  Future<GoogleWorkspaceTokens> refresh(GoogleWorkspaceTokens current) async {
+    final String? refreshToken = current.refreshToken;
+    if (refreshToken == null || refreshToken.isEmpty) {
+      throw const GoogleSignInException(GoogleSignInError.tokenExchangeFailed,
+          '这个 Google 账号的令牌已过期, 请重新用 Google 登录连接');
+    }
+    final GoogleOAuthConfig config = await _loadConfig();
+    final Response<dynamic> response;
+    try {
+      response = await _dio.post<dynamic>(
+        DioGoogleTokenClient.tokenEndpoint,
+        data: <String, String>{
+          'client_id': config.clientId,
+          if (config.hasClientSecret) 'client_secret': config.clientSecret,
+          'grant_type': 'refresh_token',
+          'refresh_token': refreshToken,
+        },
+        options: Options(
+          contentType: Headers.formUrlEncodedContentType,
+          responseType: ResponseType.json,
+          sendTimeout: const Duration(seconds: 15),
+          receiveTimeout: const Duration(seconds: 15),
+          validateStatus: (int? status) => status != null && status < 500,
+        ),
+      );
+    } on DioException {
+      throw const GoogleSignInException(
+          GoogleSignInError.network, '无法连接 Google, 请检查网络后重试');
+    }
+    if (response.statusCode != 200 || response.data is! Map) {
+      throw const GoogleSignInException(GoogleSignInError.tokenExchangeFailed,
+          'Google 令牌续期失败, 请重新用 Google 登录连接');
+    }
+    return workspaceTokensFromResponse(
+      Map<String, dynamic>.from(response.data as Map),
+      email: current.email,
+      now: _clock(),
+      fallbackRefreshToken: refreshToken,
+    );
   }
 }
