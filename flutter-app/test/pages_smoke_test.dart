@@ -59,6 +59,22 @@ class _FakeApiClient extends ApiClient {
   }
 
   @override
+  Future<Map<String, dynamic>> getQuota() async {
+    return <String, dynamic>{
+      'agents': <dynamic>[
+        <String, dynamic>{
+          'agent_id': 'alice',
+          'quota_remaining_cents': 600,
+          'quota_used_cents': 400,
+          'quota_period': 'month',
+          'can_accept': true,
+          'capabilities': <String>['tasks'],
+        },
+      ],
+    };
+  }
+
+  @override
   Future<List<Connector>> listConnectors() async {
     return <Connector>[
       const Connector(
