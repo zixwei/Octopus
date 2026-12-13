@@ -292,6 +292,22 @@ class _FleetFakeApiClient extends _FakeApiClient {
           'lease_minutes': 60,
           'snapshot': <String, dynamic>{'goal': 'g', 'blocker': 'Q-007'},
         },
+        <String, dynamic>{
+          'task_id': 'T-044',
+          'title': '交接卡',
+          'status': 'pending_handoff',
+          'status_label': '待接手',
+          'assignee': 'wuse',
+          'dispatcher': 'user',
+          'reviewer': 'muse',
+          'snapshot': <String, dynamic>{'goal': 'g', 'blocker': 'none'},
+        },
+        <String, dynamic>{
+          'task_id': 'T-045',
+          'title': '待领卡',
+          'status': 'open',
+          'snapshot': <String, dynamic>{'goal': 'g', 'blocker': 'none'},
+        },
       ],
       'heartbeats': <dynamic>[
         <String, dynamic>{
@@ -932,6 +948,9 @@ void main() {
 
   testWidgets('TasksPage shows P0 in-review and leased fleet tasks',
       (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1400, 3000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
     await tester.pumpWidget(_wrap(const TasksPage(), _FleetFakeApiClient()));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
@@ -940,6 +959,12 @@ void main() {
     expect(find.text('租约中'), findsOneWidget);
     expect(find.text('迁移表'), findsOneWidget);
     expect(find.textContaining('T-043#1 · 租约剩'), findsOneWidget);
+    expect(find.textContaining('租约到期:'), findsOneWidget);
+    expect(find.text('待接手 (1)'), findsOneWidget);
+    expect(find.text('交接卡'), findsOneWidget);
+    expect(find.textContaining('待接手: wuse'), findsOneWidget);
+    expect(find.text('舰队任务卡 (1)'), findsOneWidget);
+    expect(find.text('待领卡'), findsOneWidget);
     expect(find.text('卡点: Q-007'), findsOneWidget);
     // Hub 任务列表照常显示。
     expect(find.text('测试任务'), findsOneWidget);
@@ -979,6 +1004,14 @@ void main() {
     expect(empty.tasks, isEmpty);
     expect(fleetHeartbeatLabel('lost'), '失联');
     expect(fleetTaskStatusLabel('in_review'), '待审');
+    expect(fleetTaskStatusLabel('pending_handoff'), '待接手');
+    expect(fleetTaskStatusLabel('open'), '待领');
+    expect(fleetTaskStatusLabel('claimed'), '已领');
+    expect(fleetTaskStatusLabel('in_progress'), '进行中');
+    expect(fleetTaskStatusLabel('blocked'), '卡住');
+    expect(fleetTaskStatusLabel('done'), '完成');
+    expect(fleetTaskStatusLabel('suspended'), '挂起');
+    expect(fleetTaskStatusLabel('void'), '作废');
     final DateTime now = DateTime.utc(2026, 12, 11, 8, 0);
     expect(fleetLeaseText(null, now: now), '无租约');
     expect(fleetLeaseText(now.subtract(const Duration(minutes: 1)), now: now),

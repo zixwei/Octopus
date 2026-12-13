@@ -322,8 +322,10 @@ class _TasksPageState extends ConsumerState<TasksPage> {
       );
     }
     final List<FleetTask> inReview = _fleet.inReviewTasks;
+    final List<FleetTask> pendingHandoff = _fleet.pendingHandoffTasks;
     final List<FleetTask> leased = _fleet.leasedTasks;
-    final bool hasFleet = inReview.isNotEmpty || leased.isNotEmpty;
+    final List<FleetTask> otherFleet = _fleet.otherTasks;
+    final bool hasFleet = _fleet.tasks.isNotEmpty;
     if (_tasks.isEmpty && !hasFleet) {
       return const EmptyState(icon: Icons.task_alt_outlined, title: '暂无任务', hint: '连接 agent 后, 在这里派任务');
     }
@@ -332,9 +334,17 @@ class _TasksPageState extends ConsumerState<TasksPage> {
         _FleetSectionLabel('待审 (${inReview.length})'),
         for (final FleetTask t in inReview) _FleetTaskRow(task: t),
       ],
+      if (pendingHandoff.isNotEmpty) ...<Widget>[
+        _FleetSectionLabel('待接手 (${pendingHandoff.length})'),
+        for (final FleetTask t in pendingHandoff) _FleetTaskRow(task: t),
+      ],
       if (leased.isNotEmpty) ...<Widget>[
         const _FleetSectionLabel('租约中'),
         for (final FleetTask t in leased) _FleetTaskRow(task: t),
+      ],
+      if (otherFleet.isNotEmpty) ...<Widget>[
+        _FleetSectionLabel('舰队任务卡 (${otherFleet.length})'),
+        for (final FleetTask t in otherFleet) _FleetTaskRow(task: t),
       ],
       if (hasFleet && _tasks.isNotEmpty) const _FleetSectionLabel('全部任务'),
     ];
@@ -384,8 +394,8 @@ class _FleetTaskRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
     final String holder = task.holder == null
-        ? ''
-        : '${task.holder} · ${task.currentAttempt ?? '-'} · ';
+        ? (task.assignee == null ? '持有人: 无 · ' : '待接手: ${task.assignee} · ')
+        : '持有人: ${task.holder} · ${task.currentAttempt ?? '-'} · ';
     return Card(
       margin: EdgeInsets.zero,
       child: Padding(
@@ -401,7 +411,9 @@ class _FleetTaskRow extends StatelessWidget {
                     style: theme.textTheme.titleMedium,
                   ),
                 ),
-                Chip(label: Text(fleetTaskStatusLabel(task.status))),
+                Chip(
+                    label: Text(task.statusLabel ??
+                        fleetTaskStatusLabel(task.status))),
               ],
             ),
             const SizedBox(height: AppSpacing.xs),
@@ -409,6 +421,16 @@ class _FleetTaskRow extends StatelessWidget {
               '舰队 ${task.taskId} · $holder${fleetLeaseText(task.leaseExpires)}',
               style: theme.textTheme.bodySmall,
             ),
+            if (task.leaseExpires != null)
+              Text(
+                '租约到期: ${task.leaseExpires!.toLocal().toString().substring(0, 16)}',
+                style: theme.textTheme.bodySmall,
+              ),
+            if (task.dispatcher != null || task.reviewer != null)
+              Text(
+                '派单: ${task.dispatcher ?? '-'} · 验收: ${task.reviewer ?? '-'}',
+                style: theme.textTheme.bodySmall,
+              ),
             if (task.blocker.isNotEmpty && task.blocker != 'none')
               Text('卡点: ${task.blocker}', style: theme.textTheme.bodySmall),
           ],
