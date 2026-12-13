@@ -44,6 +44,7 @@ void main() {
         'slack',
         'crosswalk',
         'magpie',
+        'outlook',
       });
       for (final String agentId in <String>[
         'gemini',
@@ -456,8 +457,13 @@ void main() {
   });
 
   group('官方 logo 与自定义连接器', () {
-    test('目录每家都有官方 logo 资产', () {
+    test('目录每家都有官方 logo 资产 (Outlook 除外)', () {
       for (final ThirdPartyConnectorDef def in thirdPartyConnectorCatalog) {
+        // Outlook 官方 logo 资产未拿到, 不放假 logo, 页面用兜底图标。
+        if (def.id == 'outlook') {
+          expect(def.logoAsset, isNull);
+          continue;
+        }
         expect(def.logoAsset, isNotNull, reason: def.id);
         expect(def.logoAsset, startsWith('assets/connectors/'));
       }

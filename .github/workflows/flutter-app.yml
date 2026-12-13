@@ -81,11 +81,13 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
         working-directory: flutter-app
-      - name: Inject Google OAuth config
+      - name: Inject OAuth config
         # 桌面 OAuth 客户端配置不进 git (GitHub push protection 会拦),
         # 存在仓库 Secrets 里, 打包前生成 oauth_config.json 写进安装包。
         # google 段 = Octopus 本体登录, google_workspace 段 = Workspace
-        # 连接器一键登录 (同一项目 octopus-517503 两个桌面客户端)。
+        # 连接器一键登录 (同一项目 octopus-517503 两个桌面客户端),
+        # microsoft 段 = 微软登录 + Outlook 连接器 (Entra 公开客户端,
+        # 无 client_secret, docs/microsoft-login.md)。
         # 任一对 Secrets 缺失时 (如 fork 的 PR) 该段保持占位符, 对应
         # 登录不可用, 本地模式与粘贴令牌照常。绝不打印这些值。
         shell: pwsh
@@ -93,6 +95,7 @@ jobs:
           GOOGLE_OAUTH_CLIENT_ID: ${{ secrets.GOOGLE_OAUTH_CLIENT_ID }}
           GOOGLE_OAUTH_CLIENT_SECRET: ${{ secrets.GOOGLE_OAUTH_CLIENT_SECRET }}
           GOOGLE_WORKSPACE_OAUTH_CLIENT_ID: ${{ secrets.GOOGLE_WORKSPACE_OAUTH_CLIENT_ID }}
+          MICROSOFT_OAUTH_CLIENT_ID: ${{ secrets.MICROSOFT_OAUTH_CLIENT_ID }}
           GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET: ${{ secrets.GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET }}
         run: |
           function Section($id, $secret) {
@@ -106,16 +109,20 @@ jobs:
           }
           $hasGoogle = $env:GOOGLE_OAUTH_CLIENT_ID -and $env:GOOGLE_OAUTH_CLIENT_SECRET
           $hasWorkspace = $env:GOOGLE_WORKSPACE_OAUTH_CLIENT_ID -and $env:GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET
-          if ($hasGoogle -or $hasWorkspace) {
+          $hasMicrosoft = [bool]$env:MICROSOFT_OAUTH_CLIENT_ID
+          if ($hasGoogle -or $hasWorkspace -or $hasMicrosoft) {
             $cfg = [ordered]@{
               "_说明" = "CI 生成: Google 桌面 OAuth 客户端 (项目 octopus-517503, 测试状态)。public client, 随安装包分发。"
               google = Section $env:GOOGLE_OAUTH_CLIENT_ID $env:GOOGLE_OAUTH_CLIENT_SECRET
               google_workspace = Section $env:GOOGLE_WORKSPACE_OAUTH_CLIENT_ID $env:GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET
+              microsoft = [ordered]@{
+                client_id = if ($hasMicrosoft) { $env:MICROSOFT_OAUTH_CLIENT_ID } else { "REPLACE_WITH_YOUR_MICROSOFT_CLIENT_ID" }
+              }
             }
             $cfg | ConvertTo-Json -Depth 3 | Set-Content -Encoding utf8 flutter-app/assets/oauth_config.json
             Write-Host "oauth_config.json generated from repository secrets"
           } else {
-            Write-Host "::warning::Google OAuth secrets not set; installer keeps placeholder config (login button disabled)"
+            Write-Host "::warning::OAuth secrets not set; installer keeps placeholder config (login buttons disabled)"
           }
       - name: Build Windows
         run: flutter build windows --release --dart-define=APP_VERSION=${{ steps.version.outputs.version }}

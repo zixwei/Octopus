@@ -1974,11 +1974,13 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
                   initial: identity.avatarInitial,
                   imageUrl: identity.avatarUrl,
                   imageBytes: identity.avatarBytes),
-              title: Text(identity.maskedEmail.isEmpty ? 'Google 账号' : identity.maskedEmail,
+              title: Text(identity.maskedEmail.isEmpty ? (identity.vendor == 'microsoft' ? '微软账号' : 'Google 账号') : identity.maskedEmail,
                   overflow: TextOverflow.ellipsis),
               subtitle: Text(loginController.needsAvatarRefresh
                   ? '已用 Google 登录 · 头像还没同步, 重新登录一次即可显示'
-                  : '已用 Google 登录 · 成员订阅与该账号绑定'),
+                  : identity.vendor == 'microsoft'
+                      ? '已用微软登录 · 成员订阅与该账号绑定'
+                      : '已用 Google 登录 · 成员订阅与该账号绑定'),
             ),
             Align(
               alignment: Alignment.centerLeft,
@@ -2021,7 +2023,7 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
                 Navigator.of(context).pop();
                 unawaited(loginController.openLoginPage());
               },
-              child: const Text('使用 Google 登录…'),
+              child: const Text('登录…'),
             ),
           ),
         ]);

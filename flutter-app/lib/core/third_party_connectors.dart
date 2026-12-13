@@ -41,6 +41,7 @@ class ThirdPartyConnectorDef {
     this.keyOptional = false,
     this.loopbackOnly = false,
     this.googleSignIn = false,
+    this.microsoftSignIn = false,
   });
 
   final String id;
@@ -66,6 +67,9 @@ class ThirdPartyConnectorDef {
   final bool loopbackOnly;
   /// 支持「用 Google 登录连接」一键登录 (Google Workspace)。
   final bool googleSignIn;
+
+  /// 支持「用微软登录连接」一键登录 (Outlook)。
+  final bool microsoftSignIn;
 
   bool get hasBaseUrl => defaultBaseUrl.isNotEmpty;
 
@@ -124,6 +128,22 @@ const List<ThirdPartyConnectorDef> thirdPartyConnectorCatalog =
         '申请的权限是 Drive、Gmail、Calendar 只读, 连上显示邮箱, '
         '可再连第二个 Google 账号。也可以粘贴 Google OAuth 访问令牌 '
         '(access token) 连接: 可用 gcloud auth print-access-token 获取, '
+        '有效期较短, 过期后重新粘贴。'
+        '令牌只存在这台电脑的安全存储里, 不会发给 Hub。',
+  ),
+  ThirdPartyConnectorDef(
+    id: 'outlook',
+    // 官方 Outlook logo 资产未拿到, 不放假 logo, 页面用兜底图标。
+    name: 'Outlook',
+    description: 'Outlook 邮箱 (只读)',
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: 'Microsoft Graph 访问令牌 (备路)',
+    microsoftSignIn: true,
+    keyHelp:
+        '推荐点「用微软登录连接」: 在浏览器登录微软账号即可, '
+        '申请的权限是邮箱只读 (Mail.Read), 本期不能发邮件, '
+        '连上显示邮箱, 可再连第二个微软账号。也可以粘贴 '
+        'Microsoft Graph 访问令牌 (access token) 连接, '
         '有效期较短, 过期后重新粘贴。'
         '令牌只存在这台电脑的安全存储里, 不会发给 Hub。',
   ),
@@ -643,6 +663,17 @@ String? googleAccountLabel(Object? data) {
   return null;
 }
 
+/// Microsoft Graph /me 响应 -> 邮箱 (mail 优先, 其次 userPrincipalName)。
+String? outlookAccountLabel(Object? data) {
+  if (data is Map) {
+    for (final String field in <String>['mail', 'userPrincipalName']) {
+      final Object? value = data[field];
+      if (value is String && value.trim().isNotEmpty) return value.trim();
+    }
+  }
+  return null;
+}
+
 /// 默认校验: 直连对方官方接口, 密钥只进 Authorization 头,
 /// 不进 URL、不进日志。报错文案不带密钥与响应原文。
 Future<String?> verifyThirdPartyKey(
@@ -758,6 +789,20 @@ Future<String?> verifyThirdPartyKey(
         }
         _throwForStatus(def, resp.statusCode);
         return googleAccountLabel(resp.data);
+      case 'outlook':
+        final Response<dynamic> resp = await client.get<dynamic>(
+          'https://graph.microsoft.com/v1.0/me',
+          options: Options(
+            headers: <String, String>{'Authorization': 'Bearer $key'},
+          ),
+        );
+        if (resp.statusCode == 401 || resp.statusCode == 403) {
+          throw const ThirdPartyConnectException(
+            '微软拒绝了这个令牌, 访问令牌可能已过期, 请重新获取后粘贴',
+          );
+        }
+        _throwForStatus(def, resp.statusCode);
+        return outlookAccountLabel(resp.data);
       default:
         throw ThirdPartyConnectException('${def.name} 即将支持, 还不能连接');
     }
