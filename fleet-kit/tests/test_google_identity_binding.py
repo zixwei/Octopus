@@ -359,7 +359,7 @@ def test_bind_microsoft_identity(client):
     _admitted(client, "worker", "acct-1")
     r = _bind(client, "worker", vendor="microsoft")
     assert r.status_code == 200, r.text
-    assert r.json()["vendor"] == "microsoft"
+    assert r.json()["binding"]["vendor"] == "microsoft"
 
 
 def test_unknown_member_404(client):

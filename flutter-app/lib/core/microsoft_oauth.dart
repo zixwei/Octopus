@@ -370,6 +370,13 @@ class MicrosoftSignIn implements MicrosoftSignInFlow {
         params = await callback.timeout(_timeout);
       } on TimeoutException {
         throw const MicrosoftSignInException('等待 Microsoft 登录超时, 请重试');
+      } on GoogleSignInException catch (e) {
+        // LoopbackReceiver 的取消/回调错误文案写的是 Google, 在这里
+        // 换成 Microsoft 文案, 不把 Google 字样露给微软登录用户。
+        if (e.error == GoogleSignInError.cancelled) {
+          throw const MicrosoftSignInException('已取消 Microsoft 登录');
+        }
+        throw const MicrosoftSignInException('本机登录回调出错, 请重试');
       }
       final String? error = params['error'];
       if (error != null) {

@@ -106,6 +106,25 @@ void main() {
     expect(c.message, contains('尚未配置'));
   });
 
+  test('cancelling microsoft sign-in says Microsoft, not Google', () async {
+    late final MicrosoftSignIn signIn;
+    signIn = MicrosoftSignIn(
+      loadConfig: () async =>
+          const MicrosoftOAuthConfig(clientId: 'test-client-id'),
+      launchBrowser: (Uri url) async {
+        // 浏览器已拉起、loopback 在等回调时用户点取消。
+        signIn.cancel();
+      },
+    );
+    await expectLater(
+      signIn.signInAccount(),
+      throwsA(isA<MicrosoftSignInException>().having(
+          (MicrosoftSignInException e) => e.message,
+          'message',
+          '已取消 Microsoft 登录')),
+    );
+  });
+
   testWidgets('login page shows microsoft button; disabled when unconfigured', (
     WidgetTester tester,
   ) async {
