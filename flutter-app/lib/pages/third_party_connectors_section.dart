@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/google_oauth.dart';
+import '../core/microsoft_oauth.dart';
 import '../core/third_party_connectors.dart';
 import '../theme/app_theme.dart';
 
@@ -63,9 +64,9 @@ class _ThirdPartyConnectorsSectionState
   }
 
   Future<void> _connect(ThirdPartyConnection connection) async {
-    final ({String key, String baseUrl, String accountLabel, bool googleLogin})?
+    final ({String key, String baseUrl, String accountLabel, bool googleLogin, bool microsoftLogin})?
         result = await showDialog<
-            ({String key, String baseUrl, String accountLabel, bool googleLogin})>(
+            ({String key, String baseUrl, String accountLabel, bool googleLogin, bool microsoftLogin})>(
           context: context,
           builder: (BuildContext dialogContext) =>
               _ConnectDialog(def: connection.def, again: connection.connected),
@@ -75,9 +76,22 @@ class _ThirdPartyConnectorsSectionState
     try {
       if (result.googleLogin) {
         // Google 一键登录: 浏览器选账号 -> 令牌包存本机, 按邮箱分条目,
-        // 再连第二个 Google 账号不会覆盖第一个。
-        final GoogleWorkspaceTokens tokens =
-            await GoogleWorkspaceSignIn().signIn();
+        // 再连第二个 Google 账号不会覆盖第一个。Gmail 只申请 Gmail
+        // 只读, Workspace 申请 Drive/Gmail/Calendar 只读。
+        final GoogleWorkspaceTokens tokens = await GoogleWorkspaceSignIn(
+          scope: connection.def.googleScope.isEmpty
+              ? googleWorkspaceScope
+              : connection.def.googleScope,
+        ).signIn();
+        await ref.read(thirdPartyConnectorStoreProvider).connectVerified(
+              connection.def,
+              tokens.toJsonString(),
+              label: tokens.email,
+            );
+      } else if (result.microsoftLogin) {
+        // Microsoft 一键登录 (Outlook): 浏览器选账号 -> 令牌包存本机,
+        // 按邮箱分条目, 再连第二个 Microsoft 账号不会覆盖第一个。
+        final MicrosoftTokens tokens = await MicrosoftSignIn().signIn();
         await ref.read(thirdPartyConnectorStoreProvider).connectVerified(
               connection.def,
               tokens.toJsonString(),
@@ -101,7 +115,9 @@ class _ThirdPartyConnectorsSectionState
                 ? error.message
                 : error is GoogleSignInException
                     ? error.message
-                    : '连接失败, 请重试',
+                    : error is MicrosoftSignInException
+                        ? error.message
+                        : '连接失败, 请重试',
           ),
         ),
       );
@@ -272,9 +288,9 @@ class _ThirdPartyConnectorsSectionState
   }
 
   Future<void> _connectCustom(CustomConnector custom) async {
-    final ({String key, String baseUrl, String accountLabel, bool googleLogin})?
+    final ({String key, String baseUrl, String accountLabel, bool googleLogin, bool microsoftLogin})?
         result = await showDialog<
-            ({String key, String baseUrl, String accountLabel, bool googleLogin})>(
+            ({String key, String baseUrl, String accountLabel, bool googleLogin, bool microsoftLogin})>(
           context: context,
           builder: (BuildContext dialogContext) =>
               _ConnectDialog(def: _customDef(custom), askAccountLabel: true),
@@ -573,17 +589,21 @@ class _ConnectDialogState extends State<_ConnectDialog> {
                     : widget.def.keyHelp,
                 style: Theme.of(context).textTheme.bodySmall,
               ),
-              if (widget.def.googleSignIn) ...<Widget>[
+              if (widget.def.googleSignIn ||
+                  widget.def.microsoftSignIn) ...<Widget>[
                 const SizedBox(height: 16),
                 FilledButton.icon(
                   onPressed: () => Navigator.of(context).pop((
                     key: '',
                     baseUrl: '',
                     accountLabel: '',
-                    googleLogin: true,
+                    googleLogin: widget.def.googleSignIn,
+                    microsoftLogin: widget.def.microsoftSignIn,
                   )),
                   icon: const Icon(Icons.login, size: 18),
-                  label: const Text('用 Google 登录连接'),
+                  label: Text(widget.def.microsoftSignIn
+                      ? '用 Microsoft 登录连接'
+                      : '用 Google 登录连接'),
                 ),
                 const SizedBox(height: 12),
                 const Row(
@@ -664,6 +684,7 @@ class _ConnectDialogState extends State<_ConnectDialog> {
               baseUrl: _urlController.text.trim(),
               accountLabel: _labelController.text.trim(),
               googleLogin: false,
+              microsoftLogin: false,
             ));
           },
           child: const Text('校验并连接'),

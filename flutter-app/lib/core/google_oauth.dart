@@ -168,27 +168,38 @@ const String googleWorkspaceScope = 'openid email profile '
     'https://www.googleapis.com/auth/gmail.readonly '
     'https://www.googleapis.com/auth/calendar.readonly';
 
+/// Gmail 连接器申请的权限: 只读起步, 表单里明示给用户。复用
+/// Workspace 桌面客户端, 只申请 Gmail 一项, 不连带 Drive/Calendar。
+const String googleGmailScope = 'openid email profile '
+    'https://www.googleapis.com/auth/gmail.readonly';
+
 // --- loopback 回调 -------------------------------------------------------------
 
 /// 只监听 127.0.0.1 的随机端口, 只认 GET /callback 且 state 匹配的请求;
 /// 其余请求回 404 / 400 并继续等 (本机其他程序乱打回调地址不会中断登录)。
 class LoopbackReceiver {
-  LoopbackReceiver._(this._server);
+  LoopbackReceiver._(this._server, {this.redirectHost = '127.0.0.1'});
 
   static const String callbackPath = '/callback';
 
   final HttpServer _server;
+
+  /// 重定向 URI 里的主机名。Google 用 127.0.0.1; Microsoft 桌面公共
+  /// 客户端的回环重定向认 http://localhost (端口任意), 故 Outlook
+  /// 登录传 'localhost', 监听仍绑 127.0.0.1。
+  final String redirectHost;
   StreamSubscription<HttpRequest>? _sub;
   bool _closed = false;
 
-  static Future<LoopbackReceiver> start() async {
+  static Future<LoopbackReceiver> start(
+      {String redirectHost = '127.0.0.1'}) async {
     final HttpServer server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    return LoopbackReceiver._(server);
+    return LoopbackReceiver._(server, redirectHost: redirectHost);
   }
 
   int get port => _server.port;
 
-  String get redirectUri => 'http://127.0.0.1:$port$callbackPath';
+  String get redirectUri => 'http://$redirectHost:$port$callbackPath';
 
   /// 等第一个 state 匹配的回调, 返回它的查询参数 (code 或 error)。
   /// close() 先于回调发生时以 cancelled 结束。
@@ -685,7 +696,9 @@ class GoogleWorkspaceSignIn {
     Duration timeout = const Duration(minutes: 5),
     Random? random,
     DateTime Function()? clock,
-  })  : _loadConfig = loadConfig ?? GoogleOAuthConfig.loadWorkspaceFromAssets,
+    String scope = googleWorkspaceScope,
+  })  : _scope = scope,
+        _loadConfig = loadConfig ?? GoogleOAuthConfig.loadWorkspaceFromAssets,
         _tokenClient = tokenClient ?? DioGoogleTokenClient(),
         _launchBrowser = launchBrowser ?? launchSystemBrowser,
         _dio = dio ?? Dio(),
@@ -700,6 +713,9 @@ class GoogleWorkspaceSignIn {
   final Duration _timeout;
   final Random? _random;
   final DateTime Function() _clock;
+
+  /// 申请的权限范围: Workspace 全套只读, Gmail 连接器只申请 Gmail。
+  final String _scope;
 
   LoopbackReceiver? _receiver;
 
@@ -732,7 +748,7 @@ class GoogleWorkspaceSignIn {
         codeChallenge: codeChallengeS256(verifier),
         state: state,
         nonce: nonce,
-        scope: googleWorkspaceScope,
+        scope: _scope,
         offlineAccess: true,
       );
       try {
