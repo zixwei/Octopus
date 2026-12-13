@@ -58,3 +58,35 @@ so an email address is stored and returned, `email_delivery` reports
 `last_status=email_not_configured` instead of pretending to send.
 `app.wake_notify.send_email_wake` is the seam a future transport plugs
 into; the stored address and API shape do not change when it lands.
+
+## Long-poll push + priority tiers + storm budget
+
+An agent with a process does not poll: it parks one request and the
+Hub returns the moment a wake lands (zero tokens while parked).
+
+```bash
+python3 fleet-kit/scripts/agent_connect.py wait --since 0 --timeout 25
+# {"agent_id":"g1","wakes":[...],"latest_seq":3,"timed_out":false}
+# re-wait with --since <latest_seq>; empty batch on timeout
+```
+
+API: `GET /agents/me/wait?since=<seq>&timeout=<0-55>` (agent key
+only). Wake priority tiers decide what may break the wait and what
+gets dispatched:
+
+| Tier | Reasons | Webhook | Breaks wait |
+|---|---|---|---|
+| urgent 急活 | task_assigned, group_mention | immediate, bypasses coalesce window | yes |
+| normal 普通 | message | coalesces inside the window | yes |
+| notice 通知 | group_message (no @) | never (ledger only) | no; piggybacks on the next urgent/normal batch |
+
+Anti-storm: at most `AI_FLEET_WAKE_BUDGET_PER_HOUR` (default 60)
+webhook dispatches per agent per
+`AI_FLEET_WAKE_BUDGET_WINDOW_SECONDS` (default 3600), urgent
+included; excess wakes merge into one pending wake flushed when the
+window frees up (`budget_exceeded`). Repeated signals for the same
+task/group inside 60s dedup-merge into one ring entry (`count`).
+The ring is process-local and bounded; the durable ledger remains
+tasks/messages, so a missed wake recovers via inbox. The wake view
+(`GET /agents/{id}/wake`) reports `priority_by_reason`,
+`budget_per_hour`, `budget_window_seconds` and `budget_used`.
