@@ -78,3 +78,9 @@ AUTH_BACKOFF_BASE_SECONDS = _int_env("AI_FLEET_AUTH_BACKOFF_BASE_SECONDS", 1, 1)
 AUTH_BACKOFF_MAX_SECONDS = _int_env("AI_FLEET_AUTH_BACKOFF_MAX_SECONDS", 300, 1)
 AUTH_KNOWN_GOOD_TTL_SECONDS = _int_env("AI_FLEET_AUTH_KNOWN_GOOD_TTL_SECONDS", 86400, 1)
 AUTH_MAX_TRACKED = _int_env("AI_FLEET_AUTH_MAX_TRACKED", 10000, 1)
+
+# Agent wake channels (app/wake_notify.py): at most one webhook wake per
+# agent per interval (bursts coalesce into one pending wake), and a short
+# delivery timeout so a dead webhook never piles up threads.
+WAKE_MIN_INTERVAL_SECONDS = _int_env("AI_FLEET_WAKE_MIN_INTERVAL_SECONDS", 60, 0)
+WAKE_TIMEOUT_SECONDS = _int_env("AI_FLEET_WAKE_TIMEOUT_SECONDS", 5, 1)

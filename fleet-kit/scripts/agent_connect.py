@@ -52,6 +52,15 @@ Commands:
                                      no @ reaches every other member
   group-read <chat_id> [--limit N]   read a group chat timeline (default 100)
   reply <task_id> <text>             reply on a task as myself
+  wake-register [--email E] [--webhook-url U] [--clear-email]
+                [--clear-webhook]
+                                     register how the Hub wakes me on new
+                                     work (task/message/group @); webhook
+                                     secret, if any, comes from env
+                                     OCTOPUS_WAKE_SECRET (never argv).
+                                     Email is stored only until the Hub
+                                     gains a mail transport.
+  wake-show                          show my registered wake channel
   skills-search [query] [--category C] [--limit N] [--json]
                                      search Skillpedia via the Hub
                                      (GET /skills/search)
@@ -322,6 +331,44 @@ def cmd_group_send(args) -> int:
 def cmd_group_read(args) -> int:
     chat = urllib.parse.quote(args.chat_id, safe="")
     return emit(*request("GET", f"/group-chats/{chat}/timeline?limit={args.limit}"))
+
+
+def cmd_wake_show(_args) -> int:
+    agent = urllib.parse.quote(AGENT_ID, safe="")
+    return emit(*request("GET", f"/agents/{agent}/wake"))
+
+
+def cmd_wake_register(args) -> int:
+    body = {}
+    if args.clear_email and args.email:
+        print("agent_connect: --email and --clear-email conflict",
+              file=sys.stderr)
+        return 2
+    if args.clear_webhook and args.webhook_url:
+        print("agent_connect: --webhook-url and --clear-webhook conflict",
+              file=sys.stderr)
+        return 2
+    if args.email:
+        body["email"] = args.email
+    elif args.clear_email:
+        body["email"] = None
+    if args.webhook_url:
+        body["webhook_url"] = args.webhook_url
+    elif args.clear_webhook:
+        body["webhook_url"] = None
+    secret = os.environ.get("OCTOPUS_WAKE_SECRET", "")
+    if secret:
+        if args.clear_webhook:
+            print("agent_connect: OCTOPUS_WAKE_SECRET set but "
+                  "--clear-webhook given", file=sys.stderr)
+            return 2
+        body["webhook_secret"] = secret
+    if not body:
+        print("agent_connect: nothing to register; pass --email and/or "
+              "--webhook-url (or a --clear-* flag)", file=sys.stderr)
+        return 2
+    agent = urllib.parse.quote(AGENT_ID, safe="")
+    return emit(*request("PUT", f"/agents/{agent}/wake", body))
 
 
 def cmd_reply(args) -> int:
@@ -694,6 +741,19 @@ def main(argv=None) -> int:
     p.add_argument("task_id")
     p.add_argument("text")
     p.set_defaults(fn=cmd_reply)
+    p = sub.add_parser("wake-register", parents=[common],
+                       help="register my wake email/webhook with the Hub")
+    p.add_argument("--email", default=None, help="wake email address")
+    p.add_argument("--webhook-url", default=None,
+                   help="wake webhook URL (secret via OCTOPUS_WAKE_SECRET)")
+    p.add_argument("--clear-email", action="store_true",
+                   help="remove the registered email")
+    p.add_argument("--clear-webhook", action="store_true",
+                   help="remove the registered webhook (and its secret)")
+    p.set_defaults(fn=cmd_wake_register)
+    sub.add_parser("wake-show", parents=[common],
+                   help="show my registered wake channel"
+                   ).set_defaults(fn=cmd_wake_show)
     p = sub.add_parser("skills-search", parents=[common],
                        help="search Skillpedia skills via the Hub")
     p.add_argument("query", nargs="?", default="",
