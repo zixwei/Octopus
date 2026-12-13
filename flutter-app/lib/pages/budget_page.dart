@@ -155,28 +155,32 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
       final summary = await client.getBudgetSummary(tenantId);
       final eventsData = await client.listBudgetEvents(tenantId);
       final events = eventsData['events'];
-      List<dynamic> costAgents = const [];
-      try {
-        final costData = await client.getCostSummary();
-        final agents = costData['agents'];
-        costAgents = agents is List ? agents : const [];
-      } catch (_) {
-        // 旧 Hub 没有成本账接口时不挡预算页, 该区显示暂无。
-      }
       if (!mounted) return;
       setState(() {
         _summary = summary;
         _events = events is List ? events : const [];
-        _costAgents = costAgents;
         _loading = false;
         _error = null;
       });
+      // 成本账单独拉, 不挡预算主体; 旧 Hub 没这接口时该区显示暂无。
+      unawaited(_loadCostAgents());
     } catch (e) {
       if (!mounted) return;
       setState(() {
         _loading = false;
         _error = e is ApiException ? e.message : '加载预算信息失败';
       });
+    }
+  }
+
+  Future<void> _loadCostAgents() async {
+    try {
+      final costData = await ref.read(apiClientProvider).getCostSummary();
+      final agents = costData['agents'];
+      if (!mounted) return;
+      setState(() => _costAgents = agents is List ? agents : const []);
+    } catch (_) {
+      // 旧 Hub 没有成本账接口, 保持暂无。
     }
   }
 
