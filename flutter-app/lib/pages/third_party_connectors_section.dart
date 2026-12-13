@@ -506,12 +506,7 @@ class _AccountRow extends StatelessWidget {
               overflow: TextOverflow.ellipsis,
             ),
           ),
-          Text(
-            '已连接',
-            style: Theme.of(context).textTheme.labelSmall
-                ?.copyWith(color: colorScheme.onSurfaceVariant),
-          ),
-          const SizedBox(width: 8),
+          // 状态只在卡片头显示, 账号行不重复"已连接" (主人 2026-12-13)。
           OutlinedButton(
             onPressed: busy ? null : onDisconnect,
             child: const Text('断开'),
