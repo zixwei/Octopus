@@ -5,6 +5,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../core/google_oauth.dart';
 import '../core/third_party_connectors.dart';
 import '../theme/app_theme.dart';
 
@@ -62,8 +63,9 @@ class _ThirdPartyConnectorsSectionState
   }
 
   Future<void> _connect(ThirdPartyConnection connection) async {
-    final ({String key, String baseUrl, String accountLabel})? result =
-        await showDialog<({String key, String baseUrl, String accountLabel})>(
+    final ({String key, String baseUrl, String accountLabel, bool googleLogin})?
+        result = await showDialog<
+            ({String key, String baseUrl, String accountLabel, bool googleLogin})>(
           context: context,
           builder: (BuildContext dialogContext) =>
               _ConnectDialog(def: connection.def, again: connection.connected),
@@ -71,9 +73,21 @@ class _ThirdPartyConnectorsSectionState
     if (result == null || !mounted) return;
     setState(() => _busyIds.add(connection.def.id));
     try {
-      await ref
-          .read(thirdPartyConnectorStoreProvider)
-          .connect(connection.def, result.key, baseUrl: result.baseUrl);
+      if (result.googleLogin) {
+        // Google 一键登录: 浏览器选账号 -> 令牌包存本机, 按邮箱分条目,
+        // 再连第二个 Google 账号不会覆盖第一个。
+        final GoogleWorkspaceTokens tokens =
+            await GoogleWorkspaceSignIn().signIn();
+        await ref.read(thirdPartyConnectorStoreProvider).connectVerified(
+              connection.def,
+              tokens.toJsonString(),
+              label: tokens.email,
+            );
+      } else {
+        await ref
+            .read(thirdPartyConnectorStoreProvider)
+            .connect(connection.def, result.key, baseUrl: result.baseUrl);
+      }
       await _load();
       if (!mounted) return;
       ScaffoldMessenger.of(context)
@@ -83,7 +97,11 @@ class _ThirdPartyConnectorsSectionState
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            error is ThirdPartyConnectException ? error.message : '连接失败, 请重试',
+            error is ThirdPartyConnectException
+                ? error.message
+                : error is GoogleSignInException
+                    ? error.message
+                    : '连接失败, 请重试',
           ),
         ),
       );
@@ -254,8 +272,9 @@ class _ThirdPartyConnectorsSectionState
   }
 
   Future<void> _connectCustom(CustomConnector custom) async {
-    final ({String key, String baseUrl, String accountLabel})? result =
-        await showDialog<({String key, String baseUrl, String accountLabel})>(
+    final ({String key, String baseUrl, String accountLabel, bool googleLogin})?
+        result = await showDialog<
+            ({String key, String baseUrl, String accountLabel, bool googleLogin})>(
           context: context,
           builder: (BuildContext dialogContext) =>
               _ConnectDialog(def: _customDef(custom), askAccountLabel: true),
@@ -272,7 +291,11 @@ class _ThirdPartyConnectorsSectionState
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            error is ThirdPartyConnectException ? error.message : '连接失败, 请重试',
+            error is ThirdPartyConnectException
+                ? error.message
+                : error is GoogleSignInException
+                    ? error.message
+                    : '连接失败, 请重试',
           ),
         ),
       );
@@ -555,6 +578,30 @@ class _ConnectDialogState extends State<_ConnectDialog> {
                     : widget.def.keyHelp,
                 style: Theme.of(context).textTheme.bodySmall,
               ),
+              if (widget.def.googleSignIn) ...<Widget>[
+                const SizedBox(height: 16),
+                FilledButton.icon(
+                  onPressed: () => Navigator.of(context).pop((
+                    key: '',
+                    baseUrl: '',
+                    accountLabel: '',
+                    googleLogin: true,
+                  )),
+                  icon: const Icon(Icons.login, size: 18),
+                  label: const Text('用 Google 登录连接'),
+                ),
+                const SizedBox(height: 12),
+                const Row(
+                  children: <Widget>[
+                    Expanded(child: Divider()),
+                    Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 8),
+                      child: Text('或粘贴令牌'),
+                    ),
+                    Expanded(child: Divider()),
+                  ],
+                ),
+              ],
               if (widget.askAccountLabel) ...<Widget>[
                 const SizedBox(height: 12),
                 TextFormField(
@@ -621,6 +668,7 @@ class _ConnectDialogState extends State<_ConnectDialog> {
               key: _keyController.text,
               baseUrl: _urlController.text.trim(),
               accountLabel: _labelController.text.trim(),
+              googleLogin: false,
             ));
           },
           child: const Text('校验并连接'),
