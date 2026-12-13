@@ -131,9 +131,10 @@ class _CaptionButtonState extends State<_CaptionButton> {
 
   @override
   Widget build(BuildContext context) {
-    // 常显: 图标固定浅色 + 半透明深底。真机系统浅色主题时旧逻辑
-    // 给深色图标, 在深色毛玻璃 UI 上隐形, 盲点/悬停才看得见。
-    const Color baseIcon = Color(0xE6FFFFFF);
+    // 常显且跟应用亮度走: 夜间浅色图标 + 半透明深底; 日间米白底上
+    // 深色图标 + 透明底, 悬停淡紫底。跟应用主题不跟系统主题
+    // (系统浅色 + 应用深色时旧逻辑图标隐形的教训)。
+    final bool dark = Theme.of(context).brightness == Brightness.dark;
     final Color background;
     final Color iconColor;
     if (_hovered && widget.isClose) {
@@ -141,11 +142,13 @@ class _CaptionButtonState extends State<_CaptionButton> {
       background = const Color(0xFFE81123);
       iconColor = Colors.white;
     } else if (_hovered) {
-      background = const Color(0x33FFFFFF);
-      iconColor = Colors.white;
+      background =
+          dark ? const Color(0x33FFFFFF) : const Color(0x268B5CFF);
+      iconColor = dark ? Colors.white : const Color(0xFF241E33);
     } else {
-      background = const Color(0x5908090A);
-      iconColor = baseIcon;
+      background =
+          dark ? const Color(0x5908090A) : Colors.transparent;
+      iconColor = dark ? const Color(0xE6FFFFFF) : const Color(0xE6241E33);
     }
     // 不包 Tooltip: 真机悬浮时 Tooltip 在按钮下方绘制深色块遮挡
     // (2026-12-13 v0.1.30 截图), 窗口按钮图标自明, 无障碍走 Semantics。

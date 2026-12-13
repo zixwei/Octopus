@@ -24,12 +24,33 @@ class AppColors {
   static const double glassBlurSigma = 18;
   static const Color textPrimaryDark = Color(0xFFF6F7FF);
   static const Color textSecondaryDark = Color(0xFFA7AED6);
-  static const Color lightBackground = Color(0xFFFAFAFA);
-  static const Color lightSurface = Color(0xFFFFFFFF);
-  static const Color lightBorder = Color(0x1F08090A);
-  static const Color textPrimaryLight = Color(0xFF08090A);
-  static const Color textSecondaryLight = Color(0x9908090A);
+  // 日间模式 (主人 2026-12-13 定): 米白主体, 紫罗兰主按钮, 青蓝点缀。
+  static const Color lightBackground = Color(0xFFF7F3EA);
+  static const Color lightSurface = Color(0xFFFFFDF7);
+  static const Color lightBorder = Color(0x2E8B5CFF);
+  static const Color textPrimaryLight = Color(0xFF241E33);
+  static const Color textSecondaryLight = Color(0xFF6B6580);
   static const Color error = Color(0xFFE05B4F);
+  // 日间毛玻璃/次要按钮: 米白深一号底 + 深色字, 悬停边框变紫。
+  static const Color glassFillLight = Color(0x1F8B5CFF);
+  static const Color glassBorderLight = Color(0x338B5CFF);
+  static const Color secondaryButtonLight = Color(0xFFEFE7D8);
+
+  /// 按当前亮度取毛玻璃填充/边框, 各页不再硬编码深色版。
+  static Color glassFill(BuildContext context) =>
+      Theme.of(context).brightness == Brightness.dark
+          ? glassFillDark
+          : glassFillLight;
+  static Color glassBorder(BuildContext context) =>
+      Theme.of(context).brightness == Brightness.dark
+          ? glassBorderDark
+          : glassBorderLight;
+
+  /// Logo 随模式切换: 夜间深底版 / 日间米白版 (紫圈四点不变)。
+  static String logoAsset(BuildContext context) =>
+      Theme.of(context).brightness == Brightness.dark
+          ? 'assets/octopus-mark.png'
+          : 'assets/octopus-mark-day.png';
 }
 
 /// 设计 token: 圆角。
@@ -230,20 +251,50 @@ class AppTheme {
           padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 14),
         ),
       ),
+      // 次要按钮: 日间米白深一号底 + 深色字, 悬停边框变紫 (主人定);
+      // 夜间保持透明底。主按钮 (Elevated/Filled) 两模式均为紫罗兰。
       textButtonTheme: TextButtonThemeData(
-        style: TextButton.styleFrom(
-          foregroundColor: textPrimary,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(AppRadius.small),
+        style: ButtonStyle(
+          foregroundColor: WidgetStatePropertyAll<Color>(textPrimary),
+          backgroundColor: brightness == Brightness.light
+              ? const WidgetStatePropertyAll<Color>(
+                  AppColors.secondaryButtonLight)
+              : null,
+          side: WidgetStateProperty.resolveWith<BorderSide?>(
+            (Set<WidgetState> states) => BorderSide(
+              color: states.contains(WidgetState.hovered)
+                  ? AppColors.accent
+                  : border,
+              width: 1,
+            ),
+          ),
+          shape: WidgetStatePropertyAll<OutlinedBorder>(
+            RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(AppRadius.small),
+            ),
           ),
         ),
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
-        style: OutlinedButton.styleFrom(
-          foregroundColor: textPrimary,
-          side: BorderSide(color: border, width: 1),
-          shape: const StadiumBorder(),
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+        style: ButtonStyle(
+          foregroundColor: WidgetStatePropertyAll<Color>(textPrimary),
+          backgroundColor: brightness == Brightness.light
+              ? const WidgetStatePropertyAll<Color>(
+                  AppColors.secondaryButtonLight)
+              : null,
+          side: WidgetStateProperty.resolveWith<BorderSide?>(
+            (Set<WidgetState> states) => BorderSide(
+              color: states.contains(WidgetState.hovered)
+                  ? AppColors.accent
+                  : border,
+              width: 1,
+            ),
+          ),
+          shape: const WidgetStatePropertyAll<OutlinedBorder>(
+              StadiumBorder()),
+          padding: const WidgetStatePropertyAll<EdgeInsetsGeometry>(
+            EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+          ),
         ),
       ),
       dialogTheme: DialogThemeData(
@@ -339,6 +390,7 @@ class GlassPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final bool glass = GlassScope.of(context).glass;
+    final bool dark = Theme.of(context).brightness == Brightness.dark;
     final BorderRadius br = BorderRadius.circular(radius);
     final Widget box = DecoratedBox(
       decoration: BoxDecoration(
@@ -346,13 +398,15 @@ class GlassPanel extends StatelessWidget {
           BoxShadow(color: Color(0x2E5B4DFF), blurRadius: 28, offset: Offset(0, 10)),
         ],
         borderRadius: br,
-        border: Border.all(color: AppColors.glassBorderDark, width: 1),
-        color: glass ? null : AppColors.darkSurface,
+        border: Border.all(color: AppColors.glassBorder(context), width: 1),
+        color: glass ? null : (dark ? AppColors.darkSurface : AppColors.lightSurface),
         gradient: glass
-            ? const LinearGradient(
+            ? LinearGradient(
                 begin: Alignment.topLeft,
                 end: Alignment.bottomRight,
-                colors: <Color>[Color(0x337C6CFF), Color(0x1438BDF8)],
+                colors: dark
+                    ? const <Color>[Color(0x337C6CFF), Color(0x1438BDF8)]
+                    : const <Color>[Color(0x26FFFFFF), Color(0x148B5CFF)],
               )
             : null,
       ),
@@ -434,10 +488,10 @@ class EmptyState extends StatelessWidget {
         children: <Widget>[
           Container(
             width: 84, height: 84,
-            decoration: const BoxDecoration(
+            decoration: BoxDecoration(
               shape: BoxShape.circle,
-              gradient: LinearGradient(colors: <Color>[Color(0x405B4DFF), Color(0x2638BDF8)]),
-              border: Border.fromBorderSide(BorderSide(color: AppColors.glassBorderDark)),
+              gradient: const LinearGradient(colors: <Color>[Color(0x405B4DFF), Color(0x2638BDF8)]),
+              border: Border.fromBorderSide(BorderSide(color: AppColors.glassBorder(context))),
             ),
             child: Icon(icon, size: 38, color: AppColors.brandPurple),
           ),
