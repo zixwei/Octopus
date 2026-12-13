@@ -225,7 +225,6 @@ class MicrosoftAccount {
 
 /// 登录状态机只依赖这个接口; 测试里换成假实现, 不连 Microsoft。
 abstract class MicrosoftSignInFlow {
-  @override
   Future<bool> isConfigured();
 
   Future<MicrosoftAccount> signInAccount();
