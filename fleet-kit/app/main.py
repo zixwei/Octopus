@@ -423,6 +423,32 @@ def create_agent(body: AgentIn, auth=Depends(require_tenant_auth)):
     return agent
 
 
+class AgentProfileIn(BaseModel):
+    # None = leave unchanged. name may not become empty; role may be
+    # cleared. agent_id and product are not editable here.
+    name: str | None = Field(default=None, max_length=256)
+    role: str | None = Field(default=None, max_length=256)
+
+
+@app.patch("/agents/{agent_id}")
+def update_agent_profile(agent_id: str, body: AgentProfileIn,
+                         auth=Depends(require_tenant_auth)):
+    try:
+        agent = registry.update_agent_profile(
+            auth["tenant_id"], agent_id, body.name, body.role
+        )
+    except ValueError as e:
+        detail = str(e)
+        code = 404 if detail.endswith("not found") else 400
+        raise HTTPException(status_code=code, detail=detail)
+    audit.record(
+        auth["tenant_id"], "agent.update_profile", agent_id,
+        {"name": agent["name"], "role": agent.get("role", ""),
+         "principal": audit.principal(auth)},
+    )
+    return agent
+
+
 @app.get("/agents")
 def list_agents(auth=Depends(require_api_key)):
     return registry.list_agents(tenant_id=auth["tenant_id"])
