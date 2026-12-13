@@ -246,6 +246,12 @@ CREATE TABLE IF NOT EXISTS memory_revisions (
     tenant_id TEXT NOT NULL,
     version INTEGER NOT NULL,
     layer TEXT NOT NULL,
+    -- Status the version held when snapshotted. A pending-era version
+    -- was never confirmed, so other agents must not read it through
+    -- the history channel after a later version is confirmed.
+    -- Default 'pending' fails closed for pre-column snapshots.
+    status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('active', 'pending', 'archived')),
     category TEXT NOT NULL DEFAULT '',
     title TEXT NOT NULL,
     content TEXT NOT NULL,
@@ -693,6 +699,20 @@ def init_db() -> None:
         }
         if "sender_agent_id" not in group_message_cols:
             conn.execute("ALTER TABLE group_messages ADD COLUMN sender_agent_id TEXT")
+        # Shared memory revisions record the status the version held
+        # when snapshotted, so pending-era (never confirmed) versions
+        # stay hidden from other agents. Snapshots from before the
+        # column keep the 'pending' default: unknown status fails
+        # closed, never published through the history channel.
+        revision_cols = {
+            r[1] for r in conn.execute(
+                "PRAGMA table_info(memory_revisions)").fetchall()
+        }
+        if revision_cols and "status" not in revision_cols:
+            conn.execute(
+                "ALTER TABLE memory_revisions ADD COLUMN status TEXT "
+                "NOT NULL DEFAULT 'pending'"
+            )
         conn.commit()
 
 
@@ -4363,11 +4383,13 @@ def insert_memory_revision(row):
     with connect() as conn:
         conn.execute(
             "INSERT OR REPLACE INTO memory_revisions "
-            "(memory_id, tenant_id, version, layer, category, title, "
-            " content, source, editor_kind, editor_agent_id, valid_until, "
-            " created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "(memory_id, tenant_id, version, layer, status, category, "
+            " title, content, source, editor_kind, editor_agent_id, "
+            " valid_until, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (row["memory_id"], row["tenant_id"], row["version"],
-             row["layer"], row["category"], row["title"], row["content"],
+             row["layer"], row.get("status") or "pending",
+             row["category"], row["title"], row["content"],
              row["source"], row["editor_kind"], row["editor_agent_id"],
              row["valid_until"], row["created_at"]),
         )

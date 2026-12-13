@@ -255,6 +255,10 @@ def _snapshot(row, auth):
         "tenant_id": row["tenant_id"],
         "version": row["version"],
         "layer": row["layer"],
+        # Status at snapshot time: a pending-era version was never
+        # confirmed and must stay hidden from other agents even after
+        # a later version is confirmed (see revisions()).
+        "status": row["status"],
         "category": row["category"],
         "title": row["title"],
         "content": row["content"],
@@ -379,11 +383,15 @@ def revisions(auth, memory_id):
     revs = storage.list_memory_revisions(memory_id, auth["tenant_id"])
     if auth.get("agent_id") is not None and not _editable(auth, row):
         # Sharing the current version does not publish the private-era
-        # draft history: other agents only see shared-era revisions.
-        revs = [r for r in revs if r["layer"] == "shared"]
+        # draft history, and confirming a later version does not
+        # publish the pending-era one: other agents only see revisions
+        # that were shared AND active (confirmed) when snapshotted.
+        revs = [r for r in revs
+                if r["layer"] == "shared" and r.get("status") == "active"]
     return {"revisions": [
         {
             "version": r["version"], "layer": r["layer"],
+            "status": r.get("status"),
             "category": r["category"], "title": r["title"],
             "content": r["content"], "source": r["source"],
             "editor_kind": r["editor_kind"],
