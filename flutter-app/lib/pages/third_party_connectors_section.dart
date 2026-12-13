@@ -461,10 +461,14 @@ class _ConnectDialogState extends State<_ConnectDialog> {
                     labelText: '服务地址',
                     hintText: 'http://127.0.0.1:8321',
                   ),
-                  validator: (String? value) =>
-                      (value == null || value.trim().isEmpty)
-                          ? '请填服务地址'
-                          : null,
+                  validator: (String? value) {
+                    if (value == null || value.trim().isEmpty) {
+                      return '请填服务地址';
+                    }
+                    return widget.def.loopbackOnly
+                        ? loopbackBaseUrlError(value)
+                        : null;
+                  },
                 ),
               ],
               const SizedBox(height: 12),

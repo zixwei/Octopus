@@ -35,6 +35,7 @@ class ThirdPartyConnectorDef {
     this.logoAsset,
     this.defaultBaseUrl = '',
     this.keyOptional = false,
+    this.loopbackOnly = false,
   });
 
   final String id;
@@ -54,6 +55,10 @@ class ThirdPartyConnectorDef {
 
   /// 密钥可选 (本机网关可无密钥探活)。
   final bool keyOptional;
+
+  /// 服务地址只许本机回环 (Magpie 本机网关): 防密钥随 Authorization
+  /// 头被发往任意主机。
+  final bool loopbackOnly;
 
   bool get hasBaseUrl => defaultBaseUrl.isNotEmpty;
 
@@ -140,6 +145,7 @@ const List<ThirdPartyConnectorDef> thirdPartyConnectorCatalog =
         '安全存储里, 不会发给 Hub。连接时会探活模型列表。',
     defaultBaseUrl: 'http://127.0.0.1:8321',
     keyOptional: true,
+    loopbackOnly: true,
   ),
   ThirdPartyConnectorDef(
     id: 'google-workspace',
@@ -235,6 +241,22 @@ typedef ThirdPartyVerifier = Future<String?> Function(
   String baseUrl,
 });
 
+/// 本机回环地址校验: 只许 http/https + 127.0.0.1/localhost/::1
+/// (端口可改), 带用户信息的一律拒。合法返回 null, 否则返回中文提示。
+String? loopbackBaseUrlError(String rawUrl) {
+  const String message =
+      'Magpie 是本机网关, 服务地址只能填本机地址 (127.0.0.1、localhost 或 ::1), 端口可改';
+  final Uri? uri = Uri.tryParse(rawUrl.trim());
+  if (uri == null ||
+      (uri.scheme != 'http' && uri.scheme != 'https') ||
+      uri.userInfo.isNotEmpty ||
+      !<String>{'127.0.0.1', 'localhost', '::1'}
+          .contains(uri.host.toLowerCase())) {
+    return message;
+  }
+  return null;
+}
+
 class ThirdPartyConnectorStore {
   ThirdPartyConnectorStore({SecretStore? secrets, ThirdPartyVerifier? verifier})
       : _secrets = secrets ?? FlutterSecureSecretStore(),
@@ -289,6 +311,10 @@ class ThirdPartyConnectorStore {
     }
     final String url =
         baseUrl.trim().isEmpty ? def.defaultBaseUrl : baseUrl.trim();
+    if (def.loopbackOnly) {
+      final String? error = loopbackBaseUrlError(url);
+      if (error != null) throw ThirdPartyConnectException(error);
+    }
     final String? label = await _verifier(def, key, baseUrl: url);
     final DateTime now = DateTime.now();
     if (key.isEmpty) {
@@ -431,10 +457,15 @@ Future<String?> verifyThirdPartyKey(
         _throwForStatus(def, resp.statusCode);
         return geminiAccountLabel(resp.data);
       case 'magpie':
-        final String root = (baseUrl.trim().isEmpty
-                ? def.defaultBaseUrl
-                : baseUrl.trim())
-            .replaceAll(RegExp(r'/+$'), '');
+        final String? loopbackError = loopbackBaseUrlError(
+          baseUrl.trim().isEmpty ? def.defaultBaseUrl : baseUrl.trim(),
+        );
+        if (loopbackError != null) {
+          throw ThirdPartyConnectException(loopbackError);
+        }
+        final String root =
+            (baseUrl.trim().isEmpty ? def.defaultBaseUrl : baseUrl.trim())
+                .replaceAll(RegExp(r'/+$'), '');
         final String modelsUrl =
             root.endsWith('/v1') ? '$root/models' : '$root/v1/models';
         final Response<dynamic> resp = await client.get<dynamic>(
