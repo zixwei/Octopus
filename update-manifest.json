@@ -1,7 +1,7 @@
 {
-  "version": "0.1.30",
-  "notes": "0.1.30: 连接器官方 logo+自定义连接器, Skillpedia 实时更新。已装旧版可程序内升级。",
-  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.30/agent-fleet-setup-0.1.30.exe",
-  "windows_size_mb": 40.1,
-  "windows_sha256": "58a5e2cd7fc1b96fc2508dae473a19461883440614b4424deb9d9410e5be527e"
+  "version": "0.1.36",
+  "notes": "0.1.36: Tailscale Funnel 固定地址远程连接, Gemini/Antigravity 适配, Agents 紧凑列表, 状态灯三色, 图标刷新, 窗口按钮修复。已装旧版可程序内升级。",
+  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.36/agent-fleet-setup-0.1.36.exe",
+  "windows_size_mb": 42.1,
+  "windows_sha256": "6fd8ba3afe8571bfcf438eb6b623ff1032d347d9f42e9c0f3c388ffe53758903"
 }
