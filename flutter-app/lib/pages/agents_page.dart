@@ -573,7 +573,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
                 SizedBox(
-                  width: 340,
+                  width: 308,
                   child: GlassPanel(
                     padding: EdgeInsets.zero,
                     child: _buildContacts(context, slot),
@@ -600,7 +600,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                         : open == null
                         ? Center(
                             child: Text(
-                              '点大圆或左侧成员打开会话',
+                              '点左侧成员打开会话',
                               style: Theme.of(context).textTheme.labelMedium,
                             ),
                           )
@@ -907,7 +907,8 @@ class _StateBadge extends StatelessWidget {
   }
 }
 
-/// 大圆主聊槽位 (§4.2): 整个大圆是一个按钮。
+/// 主聊槽位 (§4.2, 2026-12-13 紧凑化): 列表顶部一行, 小圆头像 + 名字/角色/状态,
+/// 不再占大圆面积, 左侧主要高度留给成员列表 (参考 OpenBot 左侧紧凑列表)。
 class _MainSlot extends StatelessWidget {
   const _MainSlot({
     required this.agent,
@@ -921,7 +922,7 @@ class _MainSlot extends StatelessWidget {
 
   final Agent? agent;
 
-  /// 是否已有真实成员: 没有时大圆只说"未连接", 不突出假槽位名字。
+  /// 是否已有真实成员: 没有时只说"未连接", 不突出假槽位名字。
   final bool hasMembers;
   final String slotId;
   final String? vendor;
@@ -935,6 +936,12 @@ class _MainSlot extends StatelessWidget {
     final String name = agent == null
         ? (hasMembers ? slotId : '未连接')
         : (agent!.name.isEmpty ? agent!.agentId : agent!.name);
+    final String sub = agent == null
+        ? (hasMembers ? '主聊成员未连接' : '还没有连接 agent')
+        : <String>[
+            if (agent!.productLabel.isNotEmpty) agent!.productLabel,
+            if (role.isNotEmpty) role,
+          ].join(' · ');
     return Tooltip(
       message: agent == null
           ? (hasMembers
@@ -943,42 +950,53 @@ class _MainSlot extends StatelessWidget {
           : '打开与 $name 的会话',
       child: PressScale(
         onTap: onTap,
-        child: Column(
-          children: <Widget>[
-            Container(
-              width: 128,
-              height: 128,
-              padding: const EdgeInsets.all(6),
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: AppColors.glassFillDark,
-                border: Border.all(color: AppColors.accent, width: 2),
+        child: Container(
+          padding: const EdgeInsets.symmetric(
+              horizontal: AppSpacing.md, vertical: AppSpacing.sm),
+          decoration: BoxDecoration(
+            color: AppColors.accentMuted,
+            borderRadius: BorderRadius.circular(AppRadius.md),
+            border: Border.all(color: AppColors.accent, width: 1),
+          ),
+          child: Row(
+            children: <Widget>[
+              Container(
+                width: 48,
+                height: 48,
+                padding: const EdgeInsets.all(3),
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: AppColors.glassFillDark,
+                  border: Border.all(color: AppColors.accent, width: 2),
+                ),
+                child: VendorAvatar(vendor: vendor, name: name, size: 40),
               ),
-              child: VendorAvatar(vendor: vendor, name: name, size: 112),
-            ),
-            const SizedBox(height: AppSpacing.sm),
-            Text(name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.titleMedium),
-            if (agent != null && agent!.productLabel.isNotEmpty)
-              Text(agent!.productLabel,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.labelSmall),
-            Text(
-                agent == null
-                    ? (hasMembers ? '未连接' : '还没有连接 agent')
-                    : role,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.labelMedium),
-            if (state != null)
-              Padding(
-                padding: const EdgeInsets.only(top: AppSpacing.xs),
-                child: _StateBadge(state: state!),
+              const SizedBox(width: AppSpacing.md),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Row(
+                      children: <Widget>[
+                        Expanded(
+                          child: Text(name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.titleMedium),
+                        ),
+                        if (state != null) _StateBadge(state: state!),
+                      ],
+                    ),
+                    if (sub.isNotEmpty)
+                      Text(sub,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelMedium),
+                  ],
+                ),
               ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -1020,14 +1038,14 @@ class _MemberRow extends StatelessWidget {
         onTap: onTap,
         onSecondaryTapDown: onSecondaryTapDown,
         child: Container(
-          padding: EdgeInsets.all(compact ? AppSpacing.sm : AppSpacing.md),
+          padding: EdgeInsets.symmetric(horizontal: AppSpacing.md, vertical: compact ? AppSpacing.xs : AppSpacing.sm),
           decoration: BoxDecoration(
             color: selected ? AppColors.accentMuted : Colors.transparent,
             borderRadius: BorderRadius.circular(AppRadius.md),
           ),
           child: Row(
             children: <Widget>[
-              VendorAvatar(vendor: vendor, name: name, size: compact ? 32 : 40),
+              VendorAvatar(vendor: vendor, name: name, size: compact ? 30 : 36),
               const SizedBox(width: AppSpacing.md),
               Expanded(
                 child: Column(
@@ -1059,15 +1077,9 @@ class _MemberRow extends StatelessWidget {
                       ],
                     ),
                     Tooltip(
-                      message: role,
-                      child: Text(role,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.labelMedium),
-                    ),
-                    Tooltip(
-                      message: statusLine,
-                      child: Text(statusLine,
+                      message: '$role · $statusLine',
+                      child: Text(
+                          statusLine.isEmpty ? role : '$role · $statusLine',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: theme.textTheme.labelMedium),
