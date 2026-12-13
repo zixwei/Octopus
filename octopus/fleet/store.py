@@ -15,7 +15,7 @@ import os
 import tempfile
 from datetime import datetime, timezone
 
-from .models import (AgentStatus, TaskStatus, AttemptStatus, ActionKind, CardStatus,
+from .models import (AgentStatus, TaskStatus, migrate_task_status, AttemptStatus, ActionKind, CardStatus,
                      Attempt, Snapshot, Event, Task, Heartbeat, Question, ActionCard)
 
 _KEYS = ("tasks", "status_table", "questions", "cards", "_q_seq", "_a_seq")
@@ -69,21 +69,25 @@ def _enc_task(t):
                         "ref": e.ref, "detail": e.detail} for e in t.events],
             "method_failures": t.method_failures, "banned_methods": t.banned_methods,
             "reference_outputs": t.reference_outputs, "parent": t.parent,
-            "version": t.version}
+            "dispatcher": t.dispatcher, "reviewer": t.reviewer,
+            "assignee": t.assignee, "version": t.version}
 
 
 def _dec_task(d):
-    t = Task(d["id"], d["title"], list(d["depends_on"]), status=TaskStatus(d["status"]),
-             holder=d["holder"], current_attempt=d["current_attempt"],
-             lease_expires=_parse_dt(d["lease_expires"]),
-             lease_length=_parse_td(d["lease_length"]),
+    t = Task(d["id"], d["title"], list(d.get("depends_on", [])),
+             status=migrate_task_status(d["status"]),
+             holder=d.get("holder"), current_attempt=d.get("current_attempt"),
+             lease_expires=_parse_dt(d.get("lease_expires")),
+             lease_length=_parse_td(d.get("lease_length")),
              snapshot=_dec_snapshot(d["snapshot"]),
-             events=[Event(_parse_dt(e["at"]), e["role"], e["verb"], e["ref"], e["detail"])
-                     for e in d["events"]],
-             method_failures=dict(d["method_failures"]),
-             banned_methods=list(d["banned_methods"]),
-             reference_outputs=list(d["reference_outputs"]),
-             parent=d["parent"], version=d["version"])
+             events=[Event(_parse_dt(e["at"]), e["role"], e["verb"], e["ref"], e.get("detail", ""))
+                     for e in d.get("events", [])],
+             method_failures=dict(d.get("method_failures", {})),
+             banned_methods=list(d.get("banned_methods", [])),
+             reference_outputs=list(d.get("reference_outputs", [])),
+             parent=d.get("parent"), dispatcher=d.get("dispatcher"),
+             reviewer=d.get("reviewer"), assignee=d.get("assignee"),
+             version=d.get("version", 0))
     t.attempts = [Attempt(a["id"], a["role"], _parse_dt(a["started_at"]),
                           status=AttemptStatus(a["status"]),
                           ended_at=_parse_dt(a["ended_at"]), note=a["note"])

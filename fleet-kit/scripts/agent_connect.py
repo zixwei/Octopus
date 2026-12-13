@@ -37,7 +37,15 @@ Two ways to get an identity:
 
 Commands:
   redeem <connect-string> [--hub URL]  one-time code -> agent key state file
-  heartbeat                          POST /agents/{id}/heartbeat
+  heartbeat [--attempt T#k]          POST /agents/{id}/heartbeat; with
+                                     --attempt also fleet heartbeat (renews lease)
+  board                              GET /fleet/board (nine-state task cards)
+  claim <task_id> [--lease-minutes N]  认领 (default lease 60, max 240; conflict = 409)
+  handoff <task_id> <to> --goal G --acceptance A --next N [--done D] [--blocker B]
+                                     交接 -> 待接手, only <to> may claim
+  deliver <attempt_id> <output_ref>  交付 -> 待审 (never completes by itself)
+  complete <task_id> [--note T]      验收完成 (dispatcher/reviewer only)
+  return-expired <task_id>           租约过期退回待领
   inbox                              open tasks assigned to me + open tasks
                                      I sent (both with their messages, so
                                      DM text and replies are readable)
@@ -236,9 +244,59 @@ def cmd_redeem(args) -> int:
     return 0
 
 
-def cmd_heartbeat(_args) -> int:
+def cmd_heartbeat(args) -> int:
     agent = urllib.parse.quote(AGENT_ID, safe="")
-    return emit(*request("POST", f"/agents/{agent}/heartbeat"))
+    status, data = request("POST", f"/agents/{agent}/heartbeat")
+    if status != 200 or not getattr(args, "attempt", None):
+        return emit(status, data)
+    # Fleet heartbeat renews the lease held by this attempt (G-35/G-36).
+    return emit(*request("POST", "/fleet/heartbeat", {
+        "status": args.status or "working",
+        "attempt_id": args.attempt,
+        "progress": args.progress or "",
+    }))
+
+
+def cmd_board(_args) -> int:
+    return emit(*request("GET", "/fleet/board"))
+
+
+def cmd_claim(args) -> int:
+    task = urllib.parse.quote(args.task_id, safe="")
+    body = {}
+    if args.lease_minutes is not None:
+        body["lease_minutes"] = args.lease_minutes
+    return emit(*request("POST", f"/fleet/tasks/{task}/claim", body or None))
+
+
+def cmd_handoff(args) -> int:
+    task = urllib.parse.quote(args.task_id, safe="")
+    snapshot = {"goal": args.goal, "acceptance": args.acceptance,
+                "next_steps": args.next_steps}
+    if args.done:
+        snapshot["done"] = args.done
+    if args.blocker:
+        snapshot["blocker"] = args.blocker
+    return emit(*request("POST", f"/fleet/tasks/{task}/handoff",
+                         {"to": args.to, "note": args.note or "",
+                          "snapshot": snapshot}))
+
+
+def cmd_deliver(args) -> int:
+    attempt = urllib.parse.quote(args.attempt_id, safe="")
+    return emit(*request("POST", f"/fleet/attempts/{attempt}/deliver",
+                         {"output_ref": args.output_ref}))
+
+
+def cmd_complete(args) -> int:
+    task = urllib.parse.quote(args.task_id, safe="")
+    return emit(*request("POST", f"/fleet/tasks/{task}/complete",
+                         {"reason": args.note or ""}))
+
+
+def cmd_return_expired(args) -> int:
+    task = urllib.parse.quote(args.task_id, safe="")
+    return emit(*request("POST", f"/fleet/tasks/{task}/return-expired"))
 
 
 def _message_text(payload):
@@ -918,8 +976,49 @@ def main(argv=None) -> int:
     p.add_argument("--product", default=None,
                    help="self-reported agent product, e.g. Muse")
     p.set_defaults(fn=cmd_redeem)
-    sub.add_parser("heartbeat", parents=[common],
-                   help="heartbeat as myself").set_defaults(fn=cmd_heartbeat)
+    p = sub.add_parser("heartbeat", parents=[common],
+                       help="heartbeat as myself; --attempt also renews the fleet lease")
+    p.add_argument("--attempt", default=None, help="fleet attempt id T-NNN#k")
+    p.add_argument("--status", default=None,
+                   help="fleet agent status: working/blocked/idle/done")
+    p.add_argument("--progress", default=None, help="one-line progress")
+    p.set_defaults(fn=cmd_heartbeat)
+    sub.add_parser("board", parents=[common],
+                   help="fleet board: nine-state task cards").set_defaults(fn=cmd_board)
+    p = sub.add_parser("claim", parents=[common],
+                       help="claim a task card （认领）; conflict if already claimed")
+    p.add_argument("task_id")
+    p.add_argument("--lease-minutes", type=int, default=None,
+                   help="declared lease, default 60, max 240")
+    p.set_defaults(fn=cmd_claim)
+    p = sub.add_parser("handoff", parents=[common],
+                       help="hand a card to the designated next holder （待接手）")
+    p.add_argument("task_id")
+    p.add_argument("to", help="designated next holder agent id")
+    p.add_argument("--goal", required=True, help="snapshot goal （目标）")
+    p.add_argument("--acceptance", action="append", required=True,
+                   help="acceptance criterion （验收标准）, repeatable")
+    p.add_argument("--next", dest="next_steps", action="append", required=True,
+                   help="next step （下一步）, repeatable")
+    p.add_argument("--done", action="append", default=None,
+                   help="already done （已完成）, repeatable")
+    p.add_argument("--blocker", default=None, help="blocker （卡点）")
+    p.add_argument("--note", default=None)
+    p.set_defaults(fn=cmd_handoff)
+    p = sub.add_parser("deliver", parents=[common],
+                       help="deliver an attempt into review （待审）")
+    p.add_argument("attempt_id")
+    p.add_argument("output_ref")
+    p.set_defaults(fn=cmd_deliver)
+    p = sub.add_parser("complete", parents=[common],
+                       help="accept/complete a task in review (dispatcher/reviewer only)")
+    p.add_argument("task_id")
+    p.add_argument("--note", default=None)
+    p.set_defaults(fn=cmd_complete)
+    p = sub.add_parser("return-expired", parents=[common],
+                       help="return an expired lease to open （待领）")
+    p.add_argument("task_id")
+    p.set_defaults(fn=cmd_return_expired)
     sub.add_parser("inbox", parents=[common],
                    help="my open tasks (assigned + sent) with messages "
                         "+ my group chats").set_defaults(fn=cmd_inbox)

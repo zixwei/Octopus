@@ -39,7 +39,7 @@ from app.messaging.bus import bus
 
 from octopus.fleet import Board, FleetError
 from octopus.fleet.constants import HEARTBEAT_MAX_GAP, LEAD_ROLE, USER_ROLE
-from octopus.fleet.models import AgentStatus, CardStatus, TaskStatus
+from octopus.fleet.models import AgentStatus, CardStatus, TASK_STATUS_LABELS, TaskStatus
 from octopus.fleet.store import _dec_board, _enc_board
 
 logger = logging.getLogger(__name__)
@@ -190,12 +190,16 @@ def _sync_linked_hub_tasks(tenant_id, board, before, acting_agent_id):
 
 # ---------- the five capabilities ----------
 
-def add_task(tenant_id, auth, task_id, title, depends_on=(), hub_task_id=None):
+def add_task(tenant_id, auth, task_id, title, depends_on=(), hub_task_id=None,
+             reviewer=None, assignee=None):
     if hub_task_id is not None:
         hub = db.get_task(hub_task_id)
         if hub is None or hub["tenant_id"] != tenant_id:
             raise FleetNotFound(f"unknown hub task {hub_task_id}")
-    task = mutate(tenant_id, lambda b: b.add_task(task_id, title, depends_on=list(depends_on)))
+    # The caller is the dispatcher （派单方）; only dispatcher/reviewer complete.
+    task = mutate(tenant_id, lambda b: b.add_task(
+        task_id, title, depends_on=list(depends_on), dispatcher=role_of(auth),
+        reviewer=reviewer, assignee=assignee))
     if hub_task_id is not None:
         with db.connect() as conn:
             db.insert_fleet_task_link(conn, tenant_id, task_id, hub_task_id, now_iso())
@@ -233,6 +237,30 @@ def review(tenant_id, auth, task_id, accept, note=""):
     role = role_of(auth)
     return mutate(tenant_id, lambda b: b.review(task_id, role, accept, note),
                   acting_agent_id=auth.get("agent_id"))
+
+
+def handoff(tenant_id, auth, task_id, to, snapshot_fields=None, note=""):
+    role = role_of(auth)
+    return mutate(tenant_id, lambda b: b.handoff(task_id, role, to, snapshot_fields, note),
+                  acting_agent_id=auth.get("agent_id"))
+
+
+def transition(tenant_id, auth, task_id, target, reason=""):
+    role = role_of(auth)
+    return mutate(tenant_id, lambda b: b.transition(task_id, target, role, reason),
+                  acting_agent_id=auth.get("agent_id"))
+
+
+def return_expired(tenant_id, auth, task_id):
+    role = role_of(auth)
+    return mutate(tenant_id, lambda b: b.return_expired(task_id, role),
+                  acting_agent_id=auth.get("agent_id"))
+
+
+def complete(tenant_id, auth, task_id, note=""):
+    """验收完成 = review accept; Board refuses executor and non
+    dispatcher/reviewer. Delivery alone only reaches 待审."""
+    return review(tenant_id, auth, task_id, True, note)
 
 
 def update_snapshot(tenant_id, auth, attempt_id, fields):
@@ -413,6 +441,10 @@ def task_view(t, links=None):
         "task_id": t.id,
         "title": t.title,
         "status": t.status.value,
+        "status_label": TASK_STATUS_LABELS[t.status],
+        "dispatcher": t.dispatcher,
+        "reviewer": t.reviewer,
+        "assignee": t.assignee,
         "hub_status": orchestration.hub_status_for(t.status.value),
         "hub_task_id": (links or {}).get(t.id),
         "holder": t.holder,
@@ -489,5 +521,7 @@ def board_view(tenant_id):
             for c in sorted(board.cards.values(), key=lambda x: x.id)
         ],
         "in_review": [t.id for t in tasks if t.status == TaskStatus.IN_REVIEW],
+        "pending_handoff": [t.id for t in tasks
+                            if t.status == TaskStatus.PENDING_HANDOFF],
         "claimable": sorted(t.id for t in board.claimable()),
     }

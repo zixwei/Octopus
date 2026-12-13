@@ -14,14 +14,96 @@ class AgentStatus(str, Enum):
 
 
 class TaskStatus(str, Enum):
-    OPEN = "open"
-    CLAIMED = "claimed"
+    # The nine task-card states (RULES G-05), English enum + Chinese label.
+    OPEN = "open"                          # 待领
+    PENDING_HANDOFF = "pending_handoff"    # 待接手 (designated next holder only)
+    CLAIMED = "claimed"                    # 已领
     IN_PROGRESS = "in_progress"
-    BLOCKED = "blocked"
-    IN_REVIEW = "in_review"
-    DONE = "done"
-    SUSPENDED = "suspended"
-    VOID = "void"
+    BLOCKED = "blocked"                    # 卡住
+    IN_REVIEW = "in_review"                # 待审
+    DONE = "done"                          # 完成
+    SUSPENDED = "suspended"                # 挂起
+    VOID = "void"                          # 作废
+
+
+TASK_STATUS_LABELS = {
+    TaskStatus.OPEN: "待领",
+    TaskStatus.PENDING_HANDOFF: "待接手",
+    TaskStatus.CLAIMED: "已领",
+    TaskStatus.IN_PROGRESS: "进行中",
+    TaskStatus.BLOCKED: "卡住",
+    TaskStatus.IN_REVIEW: "待审",
+    TaskStatus.DONE: "完成",
+    TaskStatus.SUSPENDED: "挂起",
+    TaskStatus.VOID: "作废",
+}
+
+# Legacy status migration (old Hub / board vocabularies -> nine states).
+# Hub tasks keep their own submitted/working/completed/failed/cancelled
+# lifecycle; this map is only for reading old fleet-board JSON and for
+# labelling a Hub status in nine-state terms. "failed" is an attempt
+# outcome, not a card state: the card goes back to 待领 for a new attempt.
+LEGACY_STATUS_MAP = {
+    "submitted": TaskStatus.OPEN,
+    "working": TaskStatus.IN_PROGRESS,
+    "completed": TaskStatus.DONE,
+    "failed": TaskStatus.OPEN,
+    "cancelled": TaskStatus.VOID,
+    "canceled": TaskStatus.VOID,
+    "pending": TaskStatus.OPEN,
+    "todo": TaskStatus.OPEN,
+    "待领": TaskStatus.OPEN,
+    "待接手": TaskStatus.PENDING_HANDOFF,
+    "已领": TaskStatus.CLAIMED,
+    "进行中": TaskStatus.IN_PROGRESS,
+    "卡住": TaskStatus.BLOCKED,
+    "待审": TaskStatus.IN_REVIEW,
+    "完成": TaskStatus.DONE,
+    "挂起": TaskStatus.SUSPENDED,
+    "作废": TaskStatus.VOID,
+}
+
+
+def migrate_task_status(value) -> "TaskStatus":
+    """Nine-state value, legacy English, or Chinese label -> TaskStatus."""
+    if isinstance(value, TaskStatus):
+        return value
+    key = str(value).strip()
+    try:
+        return TaskStatus(key.lower())
+    except ValueError:
+        pass
+    if key in LEGACY_STATUS_MAP:
+        return LEGACY_STATUS_MAP[key]
+    if key.lower() in LEGACY_STATUS_MAP:
+        return LEGACY_STATUS_MAP[key.lower()]
+    raise ValueError(f"unknown task status {value!r}")
+
+
+# Legal card transitions (G-05/G-20/G-36/G-37). Anything not listed is
+# rejected: e.g. open -> done (must claim, deliver, be reviewed),
+# done/void -> anything (terminal), in_review -> claimed.
+TASK_TRANSITIONS = {
+    TaskStatus.OPEN: {TaskStatus.PENDING_HANDOFF, TaskStatus.CLAIMED,
+                      TaskStatus.SUSPENDED, TaskStatus.VOID},
+    TaskStatus.PENDING_HANDOFF: {TaskStatus.CLAIMED, TaskStatus.OPEN,
+                                 TaskStatus.SUSPENDED, TaskStatus.VOID},
+    TaskStatus.CLAIMED: {TaskStatus.IN_PROGRESS, TaskStatus.BLOCKED,
+                         TaskStatus.PENDING_HANDOFF, TaskStatus.OPEN,
+                         TaskStatus.IN_REVIEW, TaskStatus.SUSPENDED,
+                         TaskStatus.VOID},
+    TaskStatus.IN_PROGRESS: {TaskStatus.BLOCKED, TaskStatus.PENDING_HANDOFF,
+                             TaskStatus.OPEN, TaskStatus.IN_REVIEW,
+                             TaskStatus.SUSPENDED, TaskStatus.VOID},
+    TaskStatus.BLOCKED: {TaskStatus.IN_PROGRESS, TaskStatus.PENDING_HANDOFF,
+                         TaskStatus.OPEN, TaskStatus.IN_REVIEW,
+                         TaskStatus.SUSPENDED, TaskStatus.VOID},
+    TaskStatus.IN_REVIEW: {TaskStatus.DONE, TaskStatus.OPEN, TaskStatus.VOID},
+    TaskStatus.SUSPENDED: {TaskStatus.OPEN, TaskStatus.PENDING_HANDOFF,
+                           TaskStatus.VOID},
+    TaskStatus.DONE: set(),
+    TaskStatus.VOID: set(),
+}
 
 
 class AttemptStatus(str, Enum):
@@ -48,7 +130,8 @@ class CardStatus(str, Enum):
 
 EVENT_VERBS = ("claim", "release", "mark_lost_and_return", "block", "unblock",
                "breaker_switch", "split", "deliver", "return_for_changes",
-               "accept_done", "suspend", "void", "escalate", "action_card")
+               "accept_done", "suspend", "resume", "void", "handoff",
+               "return_expired", "escalate", "action_card")
 
 
 @dataclass
@@ -106,6 +189,9 @@ class Task:
     banned_methods: list = field(default_factory=list)
     reference_outputs: list = field(default_factory=list)
     parent: Optional[str] = None
+    dispatcher: Optional[str] = None   # 派单方: may accept/complete
+    reviewer: Optional[str] = None     # 验收方: may accept/complete
+    assignee: Optional[str] = None     # 待接手人 while PENDING_HANDOFF
     version: int = 0   # bumped on every write; use as compare-and-swap in a DB
 
 
@@ -159,6 +245,8 @@ class ActionCard:
     reason: str = ""
 
 
-__all__ = ["AgentStatus", "TaskStatus", "AttemptStatus", "ActionKind", "CardStatus",
+__all__ = ["AgentStatus", "TaskStatus", "TASK_STATUS_LABELS", "LEGACY_STATUS_MAP",
+           "TASK_TRANSITIONS", "migrate_task_status",
+           "AttemptStatus", "ActionKind", "CardStatus",
            "EVENT_VERBS", "Attempt", "Snapshot", "Event", "Task", "Heartbeat",
            "Question", "ActionCard"]

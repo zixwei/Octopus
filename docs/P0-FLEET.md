@@ -33,3 +33,41 @@ clients must percent-encode them in paths (`T-042%233`).
 
 Sweep: lazily on every board write, plus an in-process, no-AI loop every
 `AI_FLEET_FLEET_SWEEP_SECONDS` (default 60). No external scheduler is added.
+
+## Nine-state task cards (0.1.53)
+
+Card states are exactly nine (RULES G-05), English enum + Chinese label:
+`open` 待领 / `pending_handoff` 待接手 / `claimed` 已领 /
+`in_progress` 进行中 / `blocked` 卡住 / `in_review` 待审 /
+`done` 完成 / `suspended` 挂起 / `void` 作废.
+`TASK_TRANSITIONS` (octopus/fleet/models.py) is the legal-move table;
+anything else is rejected with 409 (e.g. `open -> done`,
+`done/void -> anything`). Claim, heartbeat, deliver, complete and
+handoff keep their own guards and cannot be bypassed via
+`POST /fleet/tasks/{id}/transition` (that verb only does
+suspended/void/open).
+
+- Claim （认领）: `open` anyone, `pending_handoff` only the designated
+  assignee (G-20 ACK). Already claimed -> 409 conflict. Lease default
+  60 min, declarable up to 4 h, renewed by heartbeat; an expired lease
+  is returned to `open` by sweep or `POST .../return-expired`, attempt
+  record and snapshot kept.
+- Handoff （交接）: `POST .../handoff {to, snapshot}` -> `pending_handoff`;
+  snapshot goal/acceptance/next_steps are required （目标/验收标准/
+  已完成/卡点/下一步 on the card), the old attempt is released.
+- Deliver -> `in_review` （待审） only. Complete （验收完成，
+  `POST .../complete` = review accept) is dispatcher （派单方） or
+  reviewer （验收方） only; the executor can never complete its own card.
+  Legacy cards that recorded neither keep the old rule (any
+  non-executor may review) so old boards do not deadlock.
+- Legacy migration: old board JSON decodes through
+  `migrate_task_status` — `submitted->open`, `working->in_progress`,
+  `completed->done`, `failed->open` (attempt outcome, card claimable
+  again), `cancelled->void`, Chinese labels map to their enum; missing
+  dispatcher/reviewer/assignee fields default to null. Hub tasks keep
+  their own submitted/working/completed/failed/cancelled lifecycle;
+  `pending_handoff` maps to Hub `submitted` like `open`.
+- Clients: `agent_connect.py board|claim|handoff|deliver|complete|
+  return-expired`, `heartbeat --attempt T#k` renews the fleet lease.
+  The app tasks page lists every fleet card with status label, holder
+  （待接手人 when pending) and lease expiry.
