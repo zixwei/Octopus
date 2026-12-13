@@ -7,19 +7,43 @@ import 'package:flutter/foundation.dart';
 import 'embedded_hub.dart';
 
 /// 远程连接隧道 (docs/tunnel-connect.md): 备选链自动切换。
-/// 1) Cloudflare Quick Tunnel (trycloudflare), 免账号免域名,
-///    cloudflared 随安装包打包; 主人真机实测在中国大陆网络开通被拒。
-/// 2) Pinggy SSH 隧道 (ssh -p 443 free@a.pinggy.io, Windows 自带
+/// 1) Pinggy SSH 隧道 (ssh -p 443 free@a.pinggy.io, Windows 自带
 ///    OpenSSH), 免账号, 免费 60 分钟到期自动重连 (地址会变)。
-/// 3) Serveo SSH 隧道 (ssh -p 443 octopus@serveo.net), 免账号,
+/// 2) Serveo SSH 隧道 (ssh -p 443 octopus@serveo.net), 免账号,
 ///    匿名隧道官方口径 10 分钟到期, 重连后地址会变 (见
 ///    docs/tunnel-connect.md)。
+/// 3) Cloudflare Quick Tunnel (trycloudflare) 垫底, 免账号免域名,
+///    cloudflared 随安装包打包。垫底原因: 2026-12-12 23:40 ET 真机
+///    实测本机开通成功, 但云端 agent 出口被 Cloudflare 403 全拦
+///    (Your request was blocked), 连接码 redeem 不了; SSH 两家无此
+///    拦截, 故优先。
 /// 隧道只暴露内嵌 Hub 的本机端口; 全部接口仍需钥匙鉴权, 租户钥匙
 /// 不离开本机, 外部 agent 凭一次性连接码领自己的 agent key。
 
 enum TunnelPhase { off, starting, connected, reconnecting, failed }
 
 enum TunnelProvider { cloudflare, pinggy, serveo }
+
+/// 默认备选链顺序: Pinggy -> Serveo -> Cloudflare (垫底, 见文件头)。
+const List<TunnelProvider> defaultTunnelProviders = <TunnelProvider>[
+  TunnelProvider.pinggy,
+  TunnelProvider.serveo,
+  TunnelProvider.cloudflare,
+];
+
+/// 生成连接码前的提示: 写清当前隧道商; Cloudflare 垫底连上时提醒
+/// 云端 agent 可能被 Cloudflare 403 拦下连不进来。
+String connectCodeHint(TunnelProvider? provider) => switch (provider) {
+      TunnelProvider.pinggy =>
+        '当前隧道: Pinggy。连接码 15 分钟内有效, 只能用一次, 发给 agent 即可。',
+      TunnelProvider.serveo =>
+        '当前隧道: Serveo。连接码 15 分钟内有效, 只能用一次, 发给 agent 即可。',
+      TunnelProvider.cloudflare =>
+        '当前隧道: Cloudflare (垫底备选)。云端 agent 可能被 Cloudflare '
+            '拦截连不进来; 若 agent 连不上, 关掉再打开远程连接, 优先换 '
+            'Pinggy/Serveo 后重新生成连接码。',
+      null => '连接码 15 分钟内有效, 只能用一次, 发给 agent 即可。',
+    };
 
 String tunnelPhaseLabel(TunnelPhase phase) => switch (phase) {
       TunnelPhase.off => '已关闭',
@@ -157,11 +181,7 @@ class TunnelController extends ChangeNotifier {
     this.maxRestarts = 5,
     this.restartDelay = const Duration(seconds: 3),
     this.attemptTimeout = const Duration(seconds: 60),
-    this.providers = const <TunnelProvider>[
-      TunnelProvider.cloudflare,
-      TunnelProvider.pinggy,
-      TunnelProvider.serveo,
-    ],
+    this.providers = defaultTunnelProviders,
   })  : _starter = starter ??
             ((String exe, List<String> args) => Process.start(exe, args)),
         _resolveExe = resolveExe ?? _defaultExe,
