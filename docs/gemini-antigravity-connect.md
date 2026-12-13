@@ -1,5 +1,7 @@
 # Gemini 与 Antigravity 接入 Octopus
 
+展示位置: 两家都是 agent, 入口在 Agents 页「可连接的 agent」, 不在连接器页 (连接器页只留 GitHub/Google Workspace/Notion/Slack/Crosswalk/Magpie/自定义)。
+
 两者不是一类产品, 适配分开做, 不要套同一个模板:
 
 | | Gemini | Antigravity |
@@ -7,7 +9,7 @@
 | 产品形态 | Google 的 AI 助手/模型产品 (Gemini App、Gemini API、Gemini CLI) | Google 的本地 agent 开发环境 (Antigravity App/IDE/CLI) |
 | 身份 | Google 账号 / Gemini API 密钥 (AI Studio 生成) | 本机登录的 Google 账号, 无 API 密钥 |
 | 能力入口 | API 调用、Gemini CLI (shell + MCP) | IDE/App 内的 agent、MCP Servers、工作区 |
-| 接入 Octopus | 连接器页填 API 密钥校验; 成员身份靠连接码 redeem | 不填密钥; 成员身份靠连接码在本机 redeem + MCP 配置 |
+| 接入 Octopus | Agents 页入口指引里填 API 密钥校验; 成员身份靠连接码 redeem | 不填密钥; 成员身份靠连接码在本机 redeem + MCP 配置 |
 | 盯收件箱 | Gemini CLI/运行环境定时查 inbox | 本机 Antigravity 后台任务/计划任务查 inbox |
 | 自报 | `--name Gemini --product Gemini` | `--name Antigravity --product Antigravity` |
 | 显示 | Gemini 官方 logo | Antigravity 官方 logo |
@@ -20,7 +22,7 @@ Active, 能 heartbeat、inbox、reply、dm、group-send/group-read。
 
 两种接入, 互不替代:
 
-1. **模型能力接入 (连接器页)**: Octopus 连接器页 Gemini 入口填 Gemini
+1. **模型能力接入 (Agents 页入口)**: Octopus Agents 页「可连接的 agent」Gemini 入口指引里填 Gemini
    API 密钥, 向 Google 官方接口校验后只存本机安全存储, 不发给 Hub。
    这是给 Octopus 用 Gemini 模型能力, 不是成员身份。
 2. **成员身份接入 (连接码)**: 主人在 Agents 页添加成员 (名字填
@@ -49,7 +51,7 @@ Gemini App 网页版没有 shell, 不能自己 redeem, 成员接入走 Gemini CL
 
 ## Antigravity (本地 agent 开发环境)
 
-没有 API 密钥可填, 连接器页入口只作指引。接入分两步, 都在本机:
+没有 API 密钥可填, Agents 页「可连接的 agent」入口只作指引。接入分两步, 都在本机:
 
 1. **成员身份 (连接码本机 redeem)**: 主人在 Agents 页添加成员
    (名字填 `Antigravity`), 生成连接码, 在本机终端执行。Octopus 内置

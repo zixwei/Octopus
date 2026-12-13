@@ -1,0 +1,59 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:octopus/core/connectable_agents.dart';
+import 'package:octopus/core/third_party_connectors.dart';
+import 'package:octopus/core/vendor_logos.dart';
+
+void main() {
+  test('可连接 agent 目录: 4 家按厂商列出, 指引与形态齐全', () {
+    expect(
+      connectableAgentCatalog.map((ConnectableAgentDef d) => d.id),
+      <String>['gemini', 'antigravity', 'manus', 'cue'],
+    );
+    for (final ConnectableAgentDef def in connectableAgentCatalog) {
+      expect(def.name, isNotEmpty, reason: def.id);
+      expect(def.vendorLabel, isNotEmpty, reason: def.id);
+      expect(def.form, isNotEmpty, reason: def.id);
+      expect(def.guide, contains('连接码'), reason: def.id);
+      expect(def.guide, contains('Active'), reason: def.id);
+      expect(def.docPath, startsWith('docs/'), reason: def.id);
+      // 官方 logo 走 vendor 表, 自报名能识别。
+      expect(VENDOR_LOGOS[def.id], 'assets/vendor/logo-${def.id}.png',
+          reason: def.id);
+      expect(vendorKey(def.name), def.id, reason: def.id);
+    }
+    expect(connectableAgentById('gemini')!.vendorLabel, 'Google');
+    expect(connectableAgentById('antigravity')!.vendorLabel, 'Google');
+    expect(connectableAgentById('cue')!.vendorLabel, 'Manus');
+    // 只有 Gemini 另有模型 API 密钥可选区。
+    expect(connectableAgentById('gemini')!.hasApiKeyOption, isTrue);
+    expect(connectableAgentById('antigravity')!.hasApiKeyOption, isFalse);
+    expect(connectableAgentById('manus')!.hasApiKeyOption, isFalse);
+    expect(connectableAgentById('cue')!.hasApiKeyOption, isFalse);
+  });
+
+  test('agent 不进连接器目录, 连接器页只留第三方应用', () {
+    expect(
+      thirdPartyConnectorCatalog.map((ThirdPartyConnectorDef d) => d.id).toSet(),
+      <String>{
+        'github',
+        'google-workspace',
+        'notion',
+        'slack',
+        'crosswalk',
+        'magpie',
+      },
+    );
+    for (final ConnectableAgentDef def in connectableAgentCatalog) {
+      expect(thirdPartyDefById(def.id), isNull, reason: def.id);
+    }
+  });
+
+  test('现有指引内容迁移保留', () {
+    expect(connectableAgentById('gemini')!.guide, contains('Gemini CLI'));
+    expect(connectableAgentById('gemini')!.guide, contains('不要混填'));
+    expect(connectableAgentById('antigravity')!.guide, contains('MCP'));
+    expect(connectableAgentById('antigravity')!.guide, contains('本机'));
+    expect(connectableAgentById('manus')!.guide, contains('Custom MCP'));
+    expect(connectableAgentById('cue')!.guide, contains('cue.im'));
+  });
+}
