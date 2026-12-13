@@ -31,6 +31,7 @@ import 'pages/budget_page.dart';
 import 'pages/connectors_page.dart';
 import 'pages/files_page.dart';
 import 'pages/login_page.dart';
+import 'pages/capability_page.dart';
 import 'pages/memory_page.dart';
 import 'pages/search_page.dart';
 import 'pages/secrets_page.dart';
@@ -937,7 +938,7 @@ class MainShell extends ConsumerStatefulWidget {
 class _MainShellState extends ConsumerState<MainShell> {
   static const List<String> _pageKeys = <String>[
     'agents', 'connectors', 'tasks', 'approvals', 'budget', 'workflows',
-    'secrets', 'skillpedia', 'files', 'search', 'memory',
+    'secrets', 'skillpedia', 'files', 'search', 'memory', 'capability',
   ];
   static const List<_NavEntry> _entries = <_NavEntry>[
     _NavEntry(label: 'Agents', icon: Icons.smart_toy_outlined),
@@ -952,6 +953,7 @@ class _MainShellState extends ConsumerState<MainShell> {
     _NavEntry(label: '文件', icon: Icons.folder_outlined),
     _NavEntry(label: '搜索', icon: Icons.search),
     _NavEntry(label: '记忆', icon: Icons.menu_book_outlined),
+    _NavEntry(label: '能力表', icon: Icons.table_chart_outlined),
   ];
 
   late int _selectedIndex;
@@ -1180,8 +1182,10 @@ class _MainShellState extends ConsumerState<MainShell> {
       page = const FilesPage();
     } else if (_selectedIndex == 9) {
       page = const SearchPage();
-    } else {
+    } else if (_selectedIndex == 10) {
       page = const MemoryPage();
+    } else {
+      page = const CapabilityPage();
     }
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
@@ -1239,23 +1243,34 @@ class _MainShellState extends ConsumerState<MainShell> {
                           key: const Key('memory-button'),
                           tooltip: '共享记忆库',
                           iconSize: 20,
-                          color: _selectedIndex == _entries.length - 1
+                          color: _selectedIndex == _entries.length - 2
                               ? AppColors.accent
                               : null,
                           onPressed: () => setState(
-                              () => _selectedIndex = _entries.length - 1),
+                              () => _selectedIndex = _entries.length - 2),
                           icon: const Icon(Icons.menu_book_outlined),
                         ),
                         IconButton(
                           key: const Key('global-search-button'),
                           tooltip: '全局搜索',
                           iconSize: 20,
-                          color: _selectedIndex == _entries.length - 2
+                          color: _selectedIndex == _entries.length - 3
                               ? AppColors.accent
                               : null,
                           onPressed: () => setState(
-                              () => _selectedIndex = _entries.length - 2),
+                              () => _selectedIndex = _entries.length - 3),
                           icon: const Icon(Icons.search),
+                        ),
+                        IconButton(
+                          key: const Key('capability-button'),
+                          tooltip: '能力表',
+                          iconSize: 20,
+                          color: _selectedIndex == _entries.length - 1
+                              ? AppColors.accent
+                              : null,
+                          onPressed: () => setState(
+                              () => _selectedIndex = _entries.length - 1),
+                          icon: const Icon(Icons.table_chart_outlined),
                         ),
                       ],
                     ),
@@ -1269,16 +1284,16 @@ class _MainShellState extends ConsumerState<MainShell> {
                       // 放宽到 Hub 状态文字能完整显示, 不截断成省略号。
                       minWidth: 92,
                       backgroundColor: Colors.transparent,
-                      // 最后两项 (搜索/记忆) 不进左侧栏, 入口在顶栏 (见上);
+                      // 最后三项 (搜索/记忆/能力表) 不进左侧栏, 入口在顶栏 (见上);
                       // 停在搜索页时左侧栏无选中项。
-                      selectedIndex: _selectedIndex < _entries.length - 2
+                      selectedIndex: _selectedIndex < _entries.length - 3
                           ? _selectedIndex
                           : null,
                       onDestinationSelected: (int i) =>
                           setState(() => _selectedIndex = i),
                       labelType: NavigationRailLabelType.all,
                       destinations: <NavigationRailDestination>[
-                        for (int i = 0; i < _entries.length - 2; i++)
+                        for (int i = 0; i < _entries.length - 3; i++)
                           NavigationRailDestination(
                             icon: i == 3 && _pendingCount > 0
                                 ? Badge(

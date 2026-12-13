@@ -203,6 +203,7 @@ from app import shared_files as shared_file_service
 from app import secret_vault as vault_service
 from app import search as search_service
 from app import memory_store as memory_service
+from app import capability_table as capability_service
 from app import skillpedia as skillpedia_service
 from app import wake_notify
 from octopus.fleet import FleetError  # importable via app._p0_path (imported by app.fleet)
@@ -3049,6 +3050,59 @@ def rollback_memory(memory_id: str, body: dict = Body(...),
     entry = _memory_call(memory_service.rollback, auth, memory_id, version)
     _memory_audit(auth, "memory.rollback", entry)
     return entry
+
+
+# --- Static capability table (app/capability_table.py, #164) ---
+#
+# Owner-maintained who-can-do-what, separate from the capabilities an
+# agent self-reported at registration. Reads are open to any credential
+# in the tenant (dispatch needs it); writes are tenant-key only, so an
+# agent can never edit its own row back into self-report.
+
+
+def _capability_call(fn, *args, **kwargs):
+    try:
+        return fn(*args, **kwargs)
+    except capability_service.CapabilityError_ as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.message)
+
+
+@app.get("/capability-table")
+def get_capability_table(capability: str = Query(default=""),
+                         auth=Depends(require_api_key)):
+    return capability_service.get_table(
+        auth["tenant_id"], capability=capability or None)
+
+
+@app.get("/capability-table/{agent_id}")
+def get_capability_agent(agent_id: str, auth=Depends(require_api_key)):
+    return _capability_call(
+        capability_service.get_agent_entries, auth["tenant_id"], agent_id)
+
+
+@app.put("/capability-table/{agent_id}")
+def put_capability_agent(agent_id: str, body: dict = Body(...),
+                         auth=Depends(require_tenant_auth)):
+    view = _capability_call(
+        capability_service.replace_agent_entries,
+        auth["tenant_id"], agent_id, body.get("entries"))
+    audit.record(auth["tenant_id"], "capability_table.replace", agent_id, {
+        "principal": audit.principal(auth),
+        "entries": len(view["entries"]),
+    })
+    return view
+
+
+@app.delete("/capability-table/{agent_id}/{capability}")
+def delete_capability_entry(agent_id: str, capability: str,
+                            auth=Depends(require_tenant_auth)):
+    view = _capability_call(
+        capability_service.delete_entry,
+        auth["tenant_id"], agent_id, capability)
+    audit.record(auth["tenant_id"], "capability_table.delete", agent_id, {
+        "principal": audit.principal(auth), "capability": capability,
+    })
+    return view
 
 
 # --- T14 artifacts ---
