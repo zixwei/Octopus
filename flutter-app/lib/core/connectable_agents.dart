@@ -1,0 +1,114 @@
+/// Agents 页「可连接的 agent」目录。
+///
+/// 这里列的是 agent 产品本身, 不是第三方应用连接器: 入口只在 Agents 页,
+/// 点开看接入指引, 再走添加成员 + 连接码 redeem 成为成员。连接器页只留
+/// GitHub / Google Workspace / Notion / Slack / Crosswalk / Magpie /
+/// 自定义这类给 agent 用的第三方服务。
+///
+/// 统一成员模板 (各家共用, 形态差异写在各自 guide 里):
+/// - 主人在 Agents 页添加成员并生成连接码, agent 凭连接码 redeem,
+///   自报名字 + 产品, 连上即 Active。
+/// - 钥匙只存 agent 自己的 state 文件, 不拿租户钥匙, 不进聊天/日志。
+/// - 连上后 heartbeat 报在线, 盯 inbox 收任务/私聊/群聊, 用 reply 回复。
+/// - Agents 页按自报产品显示官方 logo (别名识别见 vendor_logos.dart)。
+///
+/// 连接码 redeem / agent 钥匙 / inbox 盯守是 Octopus 自有机制, 不是各
+/// 厂商官方机制; 官方部分只借各家公开的 shell / MCP / API / 任务通道。
+class ConnectableAgentDef {
+  const ConnectableAgentDef({
+    required this.id,
+    required this.name,
+    required this.vendorLabel,
+    required this.form,
+    required this.guide,
+    required this.docPath,
+    this.hasApiKeyOption = false,
+  });
+
+  /// 目录 id, 同时是 vendor logo 键 (vendor_logos.dart 的 VENDOR_LOGOS)。
+  final String id;
+  final String name;
+
+  /// 厂商 (按厂商列出时显示)。
+  final String vendorLabel;
+
+  /// 形态说明 (云端/本地/API/IDE 等), 列表行副标题。
+  final String form;
+
+  /// 接入指引全文 (点开入口显示, 与 docs/ 对应文档同口径)。
+  final String guide;
+
+  /// 仓库内详细文档路径。
+  final String docPath;
+
+  /// 是否另有模型 API 密钥接入 (Gemini): 密钥校验后只存本机安全存储,
+  /// 与成员身份的连接码是两回事, 不要混填。
+  final bool hasApiKeyOption;
+}
+
+/// 可连接的 agent 目录。顺序即 Agents 页展示顺序, 按厂商分组排列。
+const List<ConnectableAgentDef> connectableAgentCatalog =
+    <ConnectableAgentDef>[
+  ConnectableAgentDef(
+    id: 'gemini',
+    name: 'Gemini',
+    vendorLabel: 'Google',
+    form: 'Google AI 助手/模型: Gemini CLI/运行环境凭连接码加入成员',
+    docPath: 'docs/gemini-antigravity-connect.md',
+    hasApiKeyOption: true,
+    guide: 'Gemini 是 Google 的 AI 助手/模型产品 (Gemini App、Gemini API、'
+        'Gemini CLI)。\n\n'
+        '成员身份接入: 点下方「添加成员」生成连接码, 交给 Gemini CLI/运行'
+        '环境凭连接码 redeem 并自报 Gemini 产品, 连上即 Active, 再盯收件箱'
+        '回复。Gemini App 网页版没有 shell, 不能自己 redeem, 成员接入走 '
+        'Gemini CLI 或能跑脚本的运行环境。\n\n'
+        '模型能力接入 (可选): Gemini API 密钥 (Google AI Studio 生成) 可在'
+        '下方填入校验, 只存这台电脑的安全存储, 不会发给 Hub。API 密钥与 '
+        'Octopus 连接码是两回事, 不要混填。\n\n'
+        '详细步骤见 docs/gemini-antigravity-connect.md 的 Gemini 一节。',
+  ),
+  ConnectableAgentDef(
+    id: 'antigravity',
+    name: 'Antigravity',
+    vendorLabel: 'Google',
+    form: 'Google 本地 agent 开发环境: MCP + 本机直连 Hub',
+    docPath: 'docs/gemini-antigravity-connect.md',
+    guide: 'Antigravity 是 Google 的本地 agent 开发环境 (App/IDE/CLI), '
+        '没有 API 密钥可填。\n\n'
+        '成员身份接入: 点下方「添加成员」生成连接码, 按 '
+        'docs/gemini-antigravity-connect.md 的 Antigravity 一节, 在本机 '
+        'redeem 并配 MCP, 直连本机 Hub 盯收件箱。电脑关机/休眠时离线, '
+        '这是本地开发环境的固有边界。',
+  ),
+  ConnectableAgentDef(
+    id: 'manus',
+    name: 'Manus',
+    vendorLabel: 'Manus',
+    form: '云端 agent: 连接码加入成员, 官方 Custom MCP',
+    docPath: 'docs/cue-connect.md',
+    guide: 'Manus 是云端 agent 产品 (manus.im)。\n\n'
+        '成员身份接入: 点下方「添加成员」生成连接码, 把连接码发给 Manus '
+        '任务, 由它凭连接码 redeem 自报 Manus 产品, 连上即 Active, 再按 '
+        'docs/cue-connect.md 盯收件箱回复。官方接入走 Manus Connectors / '
+        'Custom MCP。',
+  ),
+  ConnectableAgentDef(
+    id: 'cue',
+    name: 'Cue',
+    vendorLabel: 'Manus',
+    form: 'Manus 云端个人 agent: 连接码加入成员',
+    docPath: 'docs/cue-connect.md',
+    guide: 'Cue 是 Manus 的云端个人 agent 产品 (cue.im), 每个 Cue agent '
+        '有自己的邮箱、电话与云电脑, 没有 API 密钥可填。\n\n'
+        '成员身份接入: 点下方「添加成员」生成连接码, 把连接码发给 Cue '
+        'agent, 由它凭连接码 redeem 自报 Cue 产品, 连上即 Active, 再按 '
+        'docs/cue-connect.md 盯收件箱回复。',
+  ),
+];
+
+ConnectableAgentDef? connectableAgentById(String id) {
+  for (final ConnectableAgentDef def in connectableAgentCatalog) {
+    if (def.id == id) return def;
+  }
+  return null;
+}

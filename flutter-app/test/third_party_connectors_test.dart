@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:octopus/core/connectable_agents.dart';
 import 'package:octopus/core/third_party_connectors.dart';
 import 'package:octopus/pages/third_party_connectors_section.dart';
 
@@ -34,15 +35,28 @@ void main() {
       expect(byId['google-workspace']!.canConnect, isTrue);
       expect(byId['notion']!.canConnect, isTrue);
       expect(byId['slack']!.canConnect, isTrue);
-      // Gemini 云端 agent: API 密钥可真连校验; Antigravity 本地 agent
-      // 走本机直连指引, 不填密钥。
-      expect(byId['gemini']!.canConnect, isTrue);
-      expect(byId['gemini']!.logoAsset, 'assets/connectors/logo-gemini.png');
-      expect(byId['antigravity']!.canConnect, isFalse);
-      expect(byId['antigravity']!.logoAsset,
-          'assets/connectors/logo-antigravity.png');
-      expect(byId['cue']!.logoAsset, 'assets/connectors/logo-cue.png');
-      expect(byId['manus']!.logoAsset, 'assets/connectors/logo-manus.png');
+      // agent 产品不在连接器目录: Gemini/Antigravity/Manus/Cue 移到
+      // Agents 页「可连接的 agent」入口。连接器页只留第三方应用。
+      expect(byId.keys.toSet(), <String>{
+        'github',
+        'google-workspace',
+        'notion',
+        'slack',
+        'crosswalk',
+        'magpie',
+      });
+      for (final String agentId in <String>[
+        'gemini',
+        'antigravity',
+        'manus',
+        'cue',
+      ]) {
+        expect(byId.containsKey(agentId), isFalse, reason: agentId);
+        expect(connectableAgentById(agentId), isNotNull, reason: agentId);
+      }
+      // Gemini API 密钥定义保留给 Agents 页指引, 不进目录。
+      expect(geminiApiKeyDef.canConnect, isTrue);
+      expect(geminiApiKeyDef.logoAsset, 'assets/vendor/logo-gemini.png');
       expect(byId['google-workspace']!.canConnect, isTrue);
       expect(byId['notion']!.canConnect, isTrue);
       expect(byId['slack']!.canConnect, isTrue);
@@ -374,8 +388,12 @@ void main() {
     expect(find.text('Google Workspace'), findsOneWidget);
     expect(find.text('Notion'), findsOneWidget);
     expect(find.text('Slack'), findsOneWidget);
-    // 令牌直连的都可连; Antigravity/Cue/Manus 走连接码, 标即将支持。
-    expect(find.text('即将支持'), findsWidgets);
+    // agent 产品不在连接器页, 目录里也没有即将支持占位。
+    expect(find.text('Gemini'), findsNothing);
+    expect(find.text('Antigravity'), findsNothing);
+    expect(find.text('Manus'), findsNothing);
+    expect(find.text('Cue'), findsNothing);
+    expect(find.text('即将支持'), findsNothing);
     expect(find.text('已连接'), findsNothing);
 
     // 连 GitHub: 点第一个"连接", 填令牌, 校验并连接。
