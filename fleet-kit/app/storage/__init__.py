@@ -42,6 +42,20 @@ CREATE TABLE IF NOT EXISTS agent_wake_channels (
     last_error TEXT,
     PRIMARY KEY (tenant_id, agent_id)
 );
+-- Wake ledger (#160): notice-tier wakes and budget/dedup decisions land
+-- here instead of pushing. Content-free: ids + reason + outcome only.
+CREATE TABLE IF NOT EXISTS wake_ledger (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tenant_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    priority TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    task_id TEXT,
+    group_chat_id TEXT,
+    sender_agent_id TEXT,
+    created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS connectors (
     connector_id TEXT PRIMARY KEY,
     tenant_id TEXT NOT NULL DEFAULT 'default',
@@ -3877,6 +3891,27 @@ def record_wake_result(tenant_id, agent_id, status, error):
             (now_iso(), status, error, tenant_id, agent_id),
         )
         conn.commit()
+def record_wake_ledger(tenant_id, agent_id, reason, priority, outcome,
+                       task_id=None, group_chat_id=None, sender_agent_id=None):
+    with connect() as conn:
+        conn.execute(
+            "INSERT INTO wake_ledger (tenant_id, agent_id, reason, priority,"
+            " outcome, task_id, group_chat_id, sender_agent_id, created_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?)",
+            (tenant_id, agent_id, reason, priority, outcome, task_id,
+             group_chat_id, sender_agent_id, now_iso()))
+        conn.commit()
+
+
+def list_wake_ledger(tenant_id, agent_id, limit=100):
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM wake_ledger WHERE tenant_id=? AND agent_id=?"
+            " ORDER BY id DESC LIMIT ?", (tenant_id, agent_id, int(limit))
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
 # --- Shared file library (metadata; bytes on disk, see app/shared_files.py) ---
 
 
