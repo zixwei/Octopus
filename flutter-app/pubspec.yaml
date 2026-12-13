@@ -2,7 +2,7 @@ name: octopus
 description: Octopus 跨厂商 Agent 协作平台 Windows 桌面客户端
 publish_to: 'none'
 # 版本号唯一来源: 发版只改这里的 version, 其余版本号由 CI 与代码自动带上。
-version: 0.1.37
+version: 0.1.38
 
 environment:
   sdk: '>=3.4.0 <4.0.0'
@@ -62,6 +62,7 @@ flutter:
     - assets/connectors/logo-antigravity.png
     - assets/connectors/logo-cue.png
     - assets/connectors/logo-manus.png
+    - assets/connectors/logo-magpie.png
   fonts:
     # Inter 4.1 只提供可变字体文件, 同一文件按字重声明, 引擎插值取字重。
     - family: Inter
