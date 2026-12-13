@@ -138,6 +138,13 @@ class MessageBus:
                 )
                 db.insert_hub_event(conn, tenant_id=tenant_id, task_id=task_id,
                                     event_type="fleet.wake", envelope=envelope)
+                # Realtime step 1: the wake is a push the agent ACKs
+                # (claiming the card ACKs it too); un-ACKed wakes retry.
+                db.create_delivery_in_txn(
+                    conn, tenant_id=tenant_id, task_id=task_id,
+                    recipient_agent_id=role, kind="fleet_wake",
+                    ref_id=f"{task_id}:{ev.verb}:{base['at']}:{reason}",
+                    created_at=base["at"])
                 written += 1
             for reason, subject in _fleet_decision_reasons(board, ev, resolver_role, lead_agent):
                 if not should_notify_user(reason):

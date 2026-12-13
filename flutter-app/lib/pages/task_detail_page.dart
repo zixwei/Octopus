@@ -29,6 +29,7 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
   String? _taskError;
   bool _loadingTask = true;
   List<TaskMessage> _messages = [];
+  List<LedgerEntry> _ledger = [];
   String? _messagesError;
   List<ArtifactMeta> _artifacts = [];
   String? _artifactsError;
@@ -52,6 +53,7 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
     super.initState();
     _loadTaskDetail(showSpinner: true);
     _loadMessages();
+    _loadLedger();
     _loadArtifacts();
     _startEventStream();
   }
@@ -110,6 +112,7 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
       if (!mounted) return;
       _loadTaskDetail(showSpinner: false);
       _loadMessages();
+      _loadLedger();
       _loadArtifacts();
     });
   }
@@ -119,6 +122,7 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
     _pollTimer ??= Timer.periodic(_fallbackPollInterval, (_) {
       _loadTaskDetail(showSpinner: false);
       _loadMessages();
+      _loadLedger();
       _loadArtifacts();
     });
     if (mounted) setState(() => _fallbackPolling = true);
@@ -175,6 +179,18 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
       if (!mounted) return;
       final message = e is ApiException ? e.message : '加载消息失败, 请重试';
       setState(() => _messagesError = message);
+    }
+  }
+
+
+  Future<void> _loadLedger() async {
+    try {
+      final apiClient = ref.read(apiClientProvider);
+      final ledger = await apiClient.listTaskLedger(widget.taskId);
+      if (!mounted) return;
+      setState(() => _ledger = ledger);
+    } catch (_) {
+      // 账本是辅助时间线: 拉不到不挡任务详情本身。
     }
   }
 
@@ -551,6 +567,26 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
             flex: 3,
             child: _buildMessages(),
           ),
+          if (_ledger.isNotEmpty) ...[
+            const SizedBox(height: AppSpacing.md),
+            Text('任务账本', style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: AppSpacing.sm),
+            SizedBox(
+              height: 96,
+              child: ListView.builder(
+                itemCount: _ledger.length,
+                itemBuilder: (context, index) {
+                  final LedgerEntry e = _ledger[index];
+                  final String who = e.actor.isEmpty ? '' : ' · ${e.actor}';
+                  final String when = e.createdAt == null
+                      ? ''
+                      : ' · ${e.createdAt!.toLocal().toString().substring(0, 19)}';
+                  return Text('${e.label}$who$when',
+                      style: Theme.of(context).textTheme.labelMedium);
+                },
+              ),
+            ),
+          ],
           const SizedBox(height: AppSpacing.md),
           Row(
             children: [

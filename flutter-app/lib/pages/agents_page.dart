@@ -457,6 +457,10 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
   }
 
   String _baseStatusLine(Agent agent) {
+    // Realtime step 1: 在线/离线/租约到期以 Hub presence_state 为准。
+    if (agent.presenceState == 'lease_expired') {
+      return '租约已到期: ${agent.leaseAttemptId} 待退回';
+    }
     final AgentState state = _stateOf(agent);
     switch (state) {
       case AgentState.running:
@@ -474,7 +478,10 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
       case AgentState.offline:
         return agent.status.toLowerCase() == 'suspended' ? '已暂停' : '离线';
       case AgentState.idle:
-        return '空闲';
+        if (agent.leaseTaskId.isNotEmpty) {
+          return '在线 · 持有租约 ${agent.leaseAttemptId}';
+        }
+        return agent.presenceState == 'online' ? '在线 · 空闲' : '离线 · 空闲';
     }
   }
 
