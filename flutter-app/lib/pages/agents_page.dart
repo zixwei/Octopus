@@ -2123,7 +2123,9 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
   }
 }
 
-/// 「可连接的 agent」一行: 官方 logo + 名字 (厂商) + 形态说明, 点开指引。
+/// 「可连接的 agent」一行: 官方 logo + 产品名 + 形态说明, 点开指引。
+/// 标题只显示产品名, 不带公司名 (主人 2026-12-13 定); 公司名只留
+/// 搜索匹配与指引弹窗。
 class _ConnectableAgentRow extends StatelessWidget {
   const _ConnectableAgentRow({
     required this.def,
@@ -2158,7 +2160,7 @@ class _ConnectableAgentRow extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
-                    Text('${def.name} · ${def.vendorLabel}',
+                    Text(def.name,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.bodyMedium

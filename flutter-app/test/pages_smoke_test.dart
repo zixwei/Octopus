@@ -621,28 +621,30 @@ void main() {
     await tester.pumpWidget(_wrap(const AgentsPage(), _FakeApiClient()));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
-    // 已连接成员照常成员行; 入口区按厂商列出 agent 产品。
+    // 已连接成员照常成员行; 入口区只显示产品名, 不带公司名。
     expect(find.text('Alice Agent'), findsOneWidget);
     expect(find.text('可连接的 agent'), findsOneWidget);
     for (final String label in <String>[
-      'Gemini · Google',
-      'Antigravity · Google',
-      'Manus · Manus',
-      'Cue · Manus',
-      'Grok · xAI',
-      'Grok Bot · xAI',
-      'Cursor · Cursor',
-      'Perplexity · Perplexity',
-      'Claude · Anthropic',
+      'Gemini',
+      'Antigravity',
+      'Manus',
+      'Cue',
+      'Grok',
+      'Grok Bot',
+      'Cursor',
+      'Perplexity',
+      'Claude',
     ]) {
       await tester.scrollUntilVisible(find.text(label), 120,
           scrollable: find.byType(Scrollable).first);
       expect(find.text(label), findsOneWidget, reason: label);
     }
+    expect(find.text('Gemini · Google'), findsNothing);
+    expect(find.text('Grok · xAI'), findsNothing);
     // 点开 Gemini 指引: 形态、连接码、API 密钥可选区都在。
-    await tester.scrollUntilVisible(find.text('Gemini · Google'), -120,
+    await tester.scrollUntilVisible(find.text('Gemini'), -120,
         scrollable: find.byType(Scrollable).first);
-    await tester.tap(find.text('Gemini · Google'));
+    await tester.tap(find.text('Gemini'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('连接 Gemini'), findsOneWidget);
