@@ -1,3 +1,7 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -20,6 +24,7 @@ class _ThirdPartyConnectorsSectionState
   bool _loading = true;
   String? _error;
   final Set<String> _busyIds = <String>{};
+  List<CustomConnector> _custom = <CustomConnector>[];
 
   @override
   void initState() {
@@ -29,9 +34,8 @@ class _ThirdPartyConnectorsSectionState
 
   Future<void> _load() async {
     try {
-      final List<ThirdPartyConnection> connections = await ref
-          .read(thirdPartyConnectorStoreProvider)
-          .listConnections();
+      final List<ThirdPartyConnection> connections =
+          await ref.read(thirdPartyConnectorStoreProvider).listConnections();
       if (!mounted) return;
       setState(() {
         _connections = connections;
@@ -45,6 +49,13 @@ class _ThirdPartyConnectorsSectionState
         _error = '读不到本机连接记录, 请重试';
       });
     }
+    // 自定义连接器后补, 读不到不挡第三方目录。
+    try {
+      final List<CustomConnector> custom =
+          await ref.read(customConnectorStoreProvider).list();
+      if (!mounted) return;
+      setState(() => _custom = custom);
+    } catch (_) {}
   }
 
   Future<void> _connect(ThirdPartyConnection connection) async {
@@ -122,7 +133,9 @@ class _ThirdPartyConnectorsSectionState
         const SizedBox(height: 4),
         Text(
           '连上后 agent 可以用这些服务干活。密钥只存在这台电脑的安全存储里, 不会发给 Hub。',
-          style: Theme.of(context).textTheme.bodySmall
+          style: Theme.of(context)
+              .textTheme
+              .bodySmall
               ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
         ),
         const SizedBox(height: 12),
@@ -149,8 +162,154 @@ class _ThirdPartyConnectorsSectionState
             ),
             const SizedBox(height: 8),
           ],
+        if (!_loading && _error == null) ...<Widget>[
+          const SizedBox(height: 16),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: Text(
+                  '自定义连接器',
+                  style: Theme.of(context).textTheme.titleSmall,
+                ),
+              ),
+              OutlinedButton.icon(
+                onPressed: _addCustom,
+                icon: const Icon(Icons.add, size: 18),
+                label: const Text('新建自定义连接器'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            '自己加的服务: 填名称、服务地址和密钥, 密钥只存在这台电脑的安全存储里。',
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+          ),
+          const SizedBox(height: 12),
+          if (_custom.isEmpty)
+            Text(
+              '还没有自定义连接器',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+            )
+          else
+            for (final CustomConnector custom in _custom) ...<Widget>[
+              _CustomCard(
+                custom: custom,
+                busy: _busyIds.contains(custom.id),
+                onConnect: () => _connectCustom(custom),
+                onDisconnect: () => _disconnectCustom(custom),
+                onDelete: () => _deleteCustom(custom),
+              ),
+              const SizedBox(height: 8),
+            ],
+        ],
       ],
     );
+  }
+
+  Future<void> _addCustom() async {
+    final _CustomFormResult? result = await showDialog<_CustomFormResult>(
+      context: context,
+      builder: (BuildContext dialogContext) => const _CustomConnectorDialog(),
+    );
+    if (result == null || !mounted) return;
+    try {
+      await ref.read(customConnectorStoreProvider).add(
+            name: result.name,
+            description: result.description,
+            baseUrl: result.baseUrl,
+            iconBase64: result.iconBase64,
+            key: result.key,
+          );
+      await _load();
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('${result.name} 已添加')));
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            error is ThirdPartyConnectException ? error.message : '添加失败, 请重试',
+          ),
+        ),
+      );
+    }
+  }
+
+  Future<void> _connectCustom(CustomConnector custom) async {
+    final String? key = await showDialog<String>(
+      context: context,
+      builder: (BuildContext dialogContext) =>
+          _ConnectDialog(def: _customDef(custom)),
+    );
+    if (key == null || !mounted) return;
+    setState(() => _busyIds.add(custom.id));
+    try {
+      await ref.read(customConnectorStoreProvider).connect(custom.id, key);
+      await _load();
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            error is ThirdPartyConnectException ? error.message : '连接失败, 请重试',
+          ),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _busyIds.remove(custom.id));
+    }
+  }
+
+  ThirdPartyConnectorDef _customDef(CustomConnector custom) {
+    return ThirdPartyConnectorDef(
+      id: custom.id,
+      name: custom.name,
+      description: custom.description,
+      authKind: ThirdPartyAuthKind.apiKey,
+      keyHint: '密钥 / 令牌',
+      keyHelp: '粘贴 ${custom.name} 的密钥。密钥只存在这台电脑的安全存储里, 不会发给 Hub。',
+    );
+  }
+
+  Future<void> _disconnectCustom(CustomConnector custom) async {
+    setState(() => _busyIds.add(custom.id));
+    try {
+      await ref.read(customConnectorStoreProvider).disconnect(custom.id);
+      await _load();
+    } finally {
+      if (mounted) setState(() => _busyIds.remove(custom.id));
+    }
+  }
+
+  Future<void> _deleteCustom(CustomConnector custom) async {
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext dialogContext) {
+        return AlertDialog(
+          title: Text('删除 ${custom.name}'),
+          content: const Text('删除后这个自定义连接器和存在这台电脑上的密钥都会删掉。'),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('删除'),
+            ),
+          ],
+        );
+      },
+    );
+    if (confirmed != true || !mounted) return;
+    await ref.read(customConnectorStoreProvider).delete(custom.id);
+    await _load();
   }
 }
 
@@ -192,6 +351,8 @@ class _ThirdPartyCard extends StatelessWidget {
         padding: const EdgeInsets.all(16),
         child: Row(
           children: <Widget>[
+            _ConnectorLogo(logoAsset: connection.def.logoAsset),
+            const SizedBox(width: 14),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -203,7 +364,9 @@ class _ThirdPartyCard extends StatelessWidget {
                   const SizedBox(height: 4),
                   Text(
                     _subtitle,
-                    style: Theme.of(context).textTheme.bodySmall
+                    style: Theme.of(context)
+                        .textTheme
+                        .bodySmall
                         ?.copyWith(color: colorScheme.onSurfaceVariant),
                   ),
                 ],
@@ -317,6 +480,314 @@ class _ConnectDialogState extends State<_ConnectDialog> {
             Navigator.of(context).pop(_keyController.text);
           },
           child: const Text('校验并连接'),
+        ),
+      ],
+    );
+  }
+}
+
+/// 官方 logo 瓦片: 44px 圆角, 深色底可辨; 无 logo 时用插头图标。
+class _ConnectorLogo extends StatelessWidget {
+  const _ConnectorLogo({this.logoAsset, this.iconBytes});
+
+  final String? logoAsset;
+  final Uint8List? iconBytes;
+
+  @override
+  Widget build(BuildContext context) {
+    final ColorScheme colorScheme = Theme.of(context).colorScheme;
+    Widget child;
+    if (iconBytes != null) {
+      child = Image.memory(iconBytes!, fit: BoxFit.cover);
+    } else if (logoAsset != null) {
+      child = Padding(
+        padding: const EdgeInsets.all(6),
+        child: Image.asset(logoAsset!, fit: BoxFit.contain),
+      );
+    } else {
+      // 自定义连接器默认专属图标。
+      child = Icon(
+        Icons.extension,
+        size: 24,
+        color: colorScheme.onPrimaryContainer,
+      );
+    }
+    return Container(
+      width: 44,
+      height: 44,
+      decoration: BoxDecoration(
+        color: colorScheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(AppRadius.small),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: child,
+    );
+  }
+}
+
+class _CustomCard extends StatelessWidget {
+  const _CustomCard({
+    required this.custom,
+    required this.busy,
+    required this.onConnect,
+    required this.onDisconnect,
+    required this.onDelete,
+  });
+
+  final CustomConnector custom;
+  final bool busy;
+  final VoidCallback onConnect;
+  final VoidCallback onDisconnect;
+  final VoidCallback onDelete;
+
+  Uint8List? get _iconBytes {
+    final String? icon = custom.iconBase64;
+    if (icon == null) return null;
+    try {
+      return base64Decode(icon);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  String get _subtitle {
+    final List<String> parts = <String>[
+      if (custom.description.isNotEmpty) custom.description,
+      if (custom.baseUrl.isNotEmpty) custom.baseUrl,
+    ];
+    return parts.isEmpty ? '自定义连接器' : parts.join(' · ');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ColorScheme colorScheme = Theme.of(context).colorScheme;
+    return Card(
+      elevation: 0,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppRadius.large),
+        side: BorderSide(color: colorScheme.outlineVariant),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Row(
+          children: <Widget>[
+            _ConnectorLogo(iconBytes: _iconBytes),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    custom.name,
+                    style: Theme.of(context).textTheme.titleSmall,
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    _subtitle,
+                    style: Theme.of(context)
+                        .textTheme
+                        .bodySmall
+                        ?.copyWith(color: colorScheme.onSurfaceVariant),
+                  ),
+                ],
+              ),
+            ),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              decoration: BoxDecoration(
+                color: custom.connected
+                    ? colorScheme.primaryContainer
+                    : colorScheme.surfaceContainerHighest,
+                borderRadius: BorderRadius.circular(AppRadius.small),
+              ),
+              child: Text(
+                custom.connected ? '已连接' : '未连接',
+                style: Theme.of(context).textTheme.labelSmall,
+              ),
+            ),
+            const SizedBox(width: 12),
+            if (custom.connected)
+              OutlinedButton(
+                onPressed: busy ? null : onDisconnect,
+                child: const Text('断开'),
+              )
+            else
+              FilledButton(
+                onPressed: busy ? null : onConnect,
+                child: const Text('连接'),
+              ),
+            IconButton(
+              tooltip: '删除',
+              onPressed: busy ? null : onDelete,
+              icon: const Icon(Icons.delete_outline),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _CustomFormResult {
+  const _CustomFormResult({
+    required this.name,
+    required this.description,
+    required this.baseUrl,
+    required this.key,
+    this.iconBase64,
+  });
+
+  final String name;
+  final String description;
+  final String baseUrl;
+  final String key;
+  final String? iconBase64;
+}
+
+/// 新建自定义连接器表单: 名称必填, 说明/服务地址/密钥可选,
+/// 图标可上传图片, 不上传用默认专属图标。
+class _CustomConnectorDialog extends StatefulWidget {
+  const _CustomConnectorDialog();
+
+  @override
+  State<_CustomConnectorDialog> createState() => _CustomConnectorDialogState();
+}
+
+class _CustomConnectorDialogState extends State<_CustomConnectorDialog> {
+  final GlobalKey<FormState> _formKey = GlobalKey<FormState>();
+  final TextEditingController _nameController = TextEditingController();
+  final TextEditingController _descController = TextEditingController();
+  final TextEditingController _urlController = TextEditingController();
+  final TextEditingController _keyController = TextEditingController();
+  Uint8List? _iconBytes;
+  String? _iconError;
+
+  @override
+  void dispose() {
+    _nameController.dispose();
+    _descController.dispose();
+    _urlController.dispose();
+    _keyController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pickIcon() async {
+    final FilePickerResult? picked = await FilePicker.platform.pickFiles(
+      type: FileType.image,
+      withData: true,
+    );
+    final Uint8List? bytes = picked?.files.single.bytes;
+    if (bytes == null || !mounted) return;
+    if (base64Encode(bytes).length > CustomConnectorStore.maxIconBase64Length) {
+      setState(() => _iconError = '图标图片太大了, 换一张小一点的');
+      return;
+    }
+    setState(() {
+      _iconBytes = bytes;
+      _iconError = null;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('新建自定义连接器'),
+      content: SizedBox(
+        width: 440,
+        child: Form(
+          key: _formKey,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Row(
+                  children: <Widget>[
+                    _ConnectorLogo(iconBytes: _iconBytes),
+                    const SizedBox(width: 12),
+                    OutlinedButton.icon(
+                      onPressed: _pickIcon,
+                      icon: const Icon(Icons.image_outlined, size: 18),
+                      label: Text(_iconBytes == null ? '上传图标' : '换图标'),
+                    ),
+                    if (_iconBytes != null)
+                      TextButton(
+                        onPressed: () => setState(() => _iconBytes = null),
+                        child: const Text('用默认图标'),
+                      ),
+                  ],
+                ),
+                if (_iconError != null) ...<Widget>[
+                  const SizedBox(height: 6),
+                  Text(
+                    _iconError!,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: _nameController,
+                  decoration: const InputDecoration(labelText: '名称'),
+                  validator: (String? value) =>
+                      (value == null || value.trim().isEmpty)
+                          ? '请先填连接器名称'
+                          : null,
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: _descController,
+                  decoration: const InputDecoration(
+                    labelText: '说明 (可选)',
+                    hintText: '这个服务是干什么的',
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: _urlController,
+                  decoration: const InputDecoration(
+                    labelText: '服务地址 (可选)',
+                    hintText: 'https://api.example.com',
+                  ),
+                  keyboardType: TextInputType.url,
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: _keyController,
+                  obscureText: true,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  decoration: const InputDecoration(
+                    labelText: '密钥 / 令牌 (可选)',
+                    hintText: '填了即已连接, 只存在这台电脑的安全存储里',
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          onPressed: () {
+            if (!_formKey.currentState!.validate()) return;
+            Navigator.of(context).pop(
+              _CustomFormResult(
+                name: _nameController.text.trim(),
+                description: _descController.text.trim(),
+                baseUrl: _urlController.text.trim(),
+                key: _keyController.text.trim(),
+                iconBase64:
+                    _iconBytes == null ? null : base64Encode(_iconBytes!),
+              ),
+            );
+          },
+          child: const Text('添加'),
         ),
       ],
     );
