@@ -91,6 +91,16 @@ class ApiClient {
     return asJsonMap(response.data);
   }
 
+  Future<Map<String, dynamic>> patch(
+    String path, {
+    Object? data,
+  }) async {
+    final Response<dynamic> response = await _request(
+      () => _dio.patch<dynamic>(path, data: data),
+    );
+    return asJsonMap(response.data);
+  }
+
   Future<Map<String, dynamic>> delete(String path) async {
     final Response<dynamic> response = await _request(
       () => _dio.delete<dynamic>(path),
@@ -417,6 +427,54 @@ class ApiClient {
   Future<void> deleteSharedFile(String fileId) async {
     await _request(
       () => _dio.delete<dynamic>('/files/${_enc(fileId)}'),
+    );
+  }
+
+  /// 共享记忆库 (docs/shared-memory.md): 程序端用租户 key 管理三层;
+  /// agent 用自己的 key 只见共享层 + 自己的私有/临时。
+  Future<List<MemoryEntry>> listMemories({
+    String layer = '',
+    String query = '',
+    bool includeArchived = false,
+  }) async {
+    final Map<String, dynamic> data = await get(
+      '/memories',
+      queryParameters: <String, dynamic>{
+        if (layer.isNotEmpty) 'layer': layer,
+        if (query.isNotEmpty) 'q': query,
+        if (includeArchived) 'include_archived': true,
+      },
+    );
+    final dynamic raw = data['memories'];
+    if (raw is! List) return const <MemoryEntry>[];
+    return raw
+        .map((dynamic item) => MemoryEntry.fromJson(asJsonMap(item)))
+        .where((MemoryEntry entry) => entry.memoryId.isNotEmpty)
+        .toList();
+  }
+
+  Future<MemoryEntry> createMemory(Map<String, dynamic> body) async {
+    return MemoryEntry.fromJson(await post('/memories', data: body));
+  }
+
+  Future<MemoryEntry> updateMemory(
+    String memoryId,
+    Map<String, dynamic> body,
+  ) async {
+    return MemoryEntry.fromJson(
+      await patch('/memories/${_enc(memoryId)}', data: body),
+    );
+  }
+
+  Future<void> deleteMemory(String memoryId) async {
+    await delete('/memories/${_enc(memoryId)}');
+  }
+
+  /// 确认一条待确认的重要决定 (agent 写的共享重要条目)。
+  Future<MemoryEntry> confirmMemory(String memoryId) async {
+    return MemoryEntry.fromJson(
+      await post('/memories/${_enc(memoryId)}/confirm',
+          data: <String, dynamic>{}),
     );
   }
 
