@@ -31,9 +31,13 @@ class ApiException implements Exception {
     String? traceId,
     Duration? retryAfter,
   }) {
-    final String message = backendMessage?.trim().isNotEmpty == true
-        ? backendMessage!
-        : _defaultMessageFor(statusCode, retryAfter);
+    // Hub 的 detail 常是裸英文错误码 (如 subscription_missing),
+    // 直接展示用户看不懂还以为没反应; 已知码翻成人话 + 下一步。
+    final String? friendly = friendlyErrorMessage(backendMessage ?? code);
+    final String message = friendly ??
+        (backendMessage?.trim().isNotEmpty == true
+            ? backendMessage!
+            : _defaultMessageFor(statusCode, retryAfter));
     return ApiException(
       statusCode: statusCode,
       code: code,
@@ -91,4 +95,31 @@ class ApiException implements Exception {
   @override
   String toString() => 'ApiException(statusCode: $statusCode, code: $code, '
       'message: $message, traceId: $traceId, retryAfter: $retryAfter)';
+}
+
+/// Hub 裸错误码 -> 中文人话 (含下一步)。未知码返回 null, 走原文。
+String? friendlyErrorMessage(String? raw) {
+  switch (raw?.trim()) {
+    case 'subscription_missing':
+      return '这个成员还没有绑定订阅, 不能直接批准。云上的 agent 不用批准: '
+          '在设置里打开远程连接、生成连接码发给它, 它凭连接码连进来就会自动接入。';
+    case 'subscription_expired':
+      return '这个成员的订阅已过期, 续费或重新绑定后再批准。';
+    case 'subscription_bound':
+      return '这份订阅已经绑给别的成员了, 一个订阅只能绑一个成员。';
+    case 'admission_not_confirmed':
+      return '还差主人确认这一步, 确认后再批准接入。';
+    case 'card_not_verified':
+      return '这个成员的身份还没核验通过, 核验后再批准接入。';
+    case 'agent_id_taken':
+      return '这个名字已被占用, 换个名字再连接。';
+    case 'reserved_agent_id':
+      return '这个名字是系统预留的, 换个名字再连接。';
+    case 'invalid_agent_id':
+      return '成员名字不合法, 换个名字再连接。';
+    case 'invalid_connect_code':
+      return '连接码无效或已过期, 重新生成一个再发给 agent。';
+    default:
+      return null;
+  }
 }
