@@ -173,22 +173,28 @@ const String googleWorkspaceScope = 'openid email profile '
 /// 只监听 127.0.0.1 的随机端口, 只认 GET /callback 且 state 匹配的请求;
 /// 其余请求回 404 / 400 并继续等 (本机其他程序乱打回调地址不会中断登录)。
 class LoopbackReceiver {
-  LoopbackReceiver._(this._server);
+  LoopbackReceiver._(this._server, this._host, this._providerName);
 
   static const String callbackPath = '/callback';
 
   final HttpServer _server;
+  final String _host;
+  final String _providerName;
   StreamSubscription<HttpRequest>? _sub;
   bool _closed = false;
 
-  static Future<LoopbackReceiver> start() async {
-    final HttpServer server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    return LoopbackReceiver._(server);
+  /// 默认随机端口 + 127.0.0.1 (Google 桌面流程); Notion 要求回调地址
+  /// 与登记的逐字一致, 传固定 port + host=localhost。
+  static Future<LoopbackReceiver> start(
+      {int port = 0, String host = '127.0.0.1', String providerName = 'Google'}) async {
+    final HttpServer server =
+        await HttpServer.bind(InternetAddress.loopbackIPv4, port);
+    return LoopbackReceiver._(server, host, providerName);
   }
 
   int get port => _server.port;
 
-  String get redirectUri => 'http://127.0.0.1:$port$callbackPath';
+  String get redirectUri => 'http://$_host:$port$callbackPath';
 
   /// 等第一个 state 匹配的回调, 返回它的查询参数 (code 或 error)。
   /// close() 先于回调发生时以 cancelled 结束。
@@ -228,8 +234,8 @@ class LoopbackReceiver {
       },
       onDone: () {
         if (!completer.isCompleted) {
-          completer.completeError(const GoogleSignInException(
-              GoogleSignInError.cancelled, '已取消 Google 登录'));
+          completer.completeError(GoogleSignInException(
+              GoogleSignInError.cancelled, '已取消 $_providerName 登录'));
         }
       },
     );
@@ -243,18 +249,20 @@ class LoopbackReceiver {
     // 等待者会一直挂到超时。xuse 本地测试实测 cancel 变 timeout。
     final Completer<Map<String, String>>? pending = _pending;
     if (pending != null && !pending.isCompleted) {
-      pending.completeError(const GoogleSignInException(
-          GoogleSignInError.cancelled, '已取消 Google 登录'));
+      pending.completeError(GoogleSignInException(
+          GoogleSignInError.cancelled, '已取消 $_providerName 登录'));
     }
     await _server.close(force: true);
     await _sub?.cancel();
   }
 
-  static String _resultPage(bool ok) {
+  String _resultPage(bool ok) {
     final String title = ok ? '登录完成' : '登录未完成';
     final String body = ok
         ? '可以关闭此页面, 返回 Octopus。'
-        : '没有拿到授权, 请回到 Octopus 重试或选择"跳过, 先本地使用"。';
+        : _providerName == 'Google'
+            ? '没有拿到授权, 请回到 Octopus 重试或选择"跳过, 先本地使用"。'
+            : '没有拿到授权, 请回到 Octopus 重试。';
     return '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
         '<title>Octopus · $title</title></head>'
         '<body style="font-family:sans-serif;text-align:center;padding-top:15vh">'
