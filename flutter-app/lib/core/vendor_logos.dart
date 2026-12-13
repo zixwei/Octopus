@@ -17,6 +17,7 @@ const Map<String, String> VENDOR_LOGOS = <String, String>{
   'grok': 'assets/vendor/logo-grok.png',
   'cue': 'assets/vendor/logo-cue.png',
   'antigravity': 'assets/vendor/logo-antigravity.png',
+  'manus': 'assets/vendor/logo-manus.png',
 };
 
 /// 产品自报名别名 -> vendor 键 (agent redeem 时 product 写法不一)。
@@ -26,6 +27,8 @@ const Map<String, String> kVendorAliases = <String, String>{
   'google antigravity': 'antigravity',
   'antigravity ide': 'antigravity',
   'antigravity cli': 'antigravity',
+  'cue by manus': 'cue',
+  'manus cue': 'cue',
 };
 
 /// 连接面板厂商下拉 (§4.5 原文六项); 'other' = 其他, 回退字母圆。
@@ -36,6 +39,8 @@ const List<MapEntry<String, String>> kVendorChoices = <MapEntry<String, String>>
   MapEntry<String, String>('chatgpt', 'ChatGPT'),
   MapEntry<String, String>('grok', 'Grok'),
   MapEntry<String, String>('antigravity', 'Antigravity'),
+  MapEntry<String, String>('cue', 'Cue'),
+  MapEntry<String, String>('manus', 'Manus'),
   MapEntry<String, String>('other', '其他'),
 ];
 
