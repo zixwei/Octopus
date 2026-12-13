@@ -348,10 +348,16 @@ Future<void> main() async {
     minimumSize: kMinimumWindowSize,
     title: 'Octopus',
     center: savedBounds == null,
-    // 自绘标题栏: 右侧放 SSE 状态胶囊 (§4.1 / §4.9)。
-    titleBarStyle: TitleBarStyle.hidden,
+    // 不用 TitleBarStyle.hidden: window_manager 插件在 hidden 模式下
+    // 故意保留左右下各 8px 非客户区边框 (给缩放用), DWM 按 Windows
+    // 系统主题涂色, 系统浅色时就是左右两条白边, 且插件的窗口过程
+    // delegate 先于 runner 处理 WM_NCCALCSIZE, 原生侧改客户区根本
+    // 轮不到执行 (前两轮修复无效的根因)。改走 setAsFrameless:
+    // 插件让客户区等于整窗, 缩放靠 runner 的 WM_NCHITTEST 手动边缘,
+    // 拖动靠顶栏 DragToMoveArea, 自绘标题栏 (§4.1 / §4.9) 不变。
   );
   await windowManager.waitUntilReadyToShow(windowOptions, () async {
+    await windowManager.setAsFrameless();
     if (savedBounds != null) {
       await windowManager.setPosition(savedBounds.rect.topLeft);
       if (savedBounds.maximized) {
@@ -936,7 +942,8 @@ class _MainShellState extends ConsumerState<MainShell> {
     _NavEntry(label: '批准', icon: Icons.fact_check_outlined),
     _NavEntry(label: '预算', icon: Icons.account_balance_wallet_outlined),
     _NavEntry(label: '工作流', icon: Icons.account_tree_outlined),
-    _NavEntry(label: '技能库', icon: Icons.menu_book_outlined),
+    _NavEntry(label: 'Skillpedia', icon: Icons.menu_book_outlined,
+        assetIcon: 'assets/skillpedia-ball.png'),
   ];
 
   late int _selectedIndex;
@@ -1191,9 +1198,9 @@ class _MainShellState extends ConsumerState<MainShell> {
                                     backgroundColor: AppColors.accent,
                                     textColor: AppColors.darkBackground,
                                     label: Text('$_pendingCount'),
-                                    child: Icon(_entries[i].icon),
+                                    child: _navIcon(_entries[i]),
                                   )
-                                : Icon(_entries[i].icon),
+                                : _navIcon(_entries[i]),
                             label: Text(_entries[i].label,
                                 maxLines: 1, overflow: TextOverflow.ellipsis),
                           ),
@@ -2227,7 +2234,7 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
                         MapEntry<String, String>('approvals', '批准'),
                         MapEntry<String, String>('budgets', '预算'),
                         MapEntry<String, String>('workflows', '工作流'),
-                        MapEntry<String, String>('skillpedia', '技能库'),
+                        MapEntry<String, String>('skillpedia', 'Skillpedia'),
                       ]),
                       _switch('恢复上次会话', 'restoreLastSession'),
                       _switch('桌面通知', 'desktopNotifications'),
@@ -2323,8 +2330,20 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
 }
 
 class _NavEntry {
-  const _NavEntry({required this.label, required this.icon});
+  const _NavEntry({required this.label, required this.icon, this.assetIcon});
 
   final String label;
   final IconData icon;
+
+  /// 单色剪影资产图标 (Skillpedia 拼图球), 颜色由导航主题染色, 与
+  /// Material 图标同风格; 为空时用 [icon]。
+  final String? assetIcon;
+}
+
+Widget _navIcon(_NavEntry entry) {
+  final String? asset = entry.assetIcon;
+  if (asset != null) {
+    return ImageIcon(AssetImage(asset), size: 24);
+  }
+  return Icon(entry.icon);
 }
