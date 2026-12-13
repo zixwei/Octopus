@@ -15,8 +15,8 @@ const Map<String, String> VENDOR_LOGOS = <String, String>{
   'gemini': 'assets/vendor/logo-gemini.png',
   'chatgpt': 'assets/vendor/logo-chatgpt.png',
   'grok': 'assets/vendor/logo-grok.png',
-  // Grok Bot 与 Grok 同品牌 mark, 共用官方 logo 文件。
-  'grok-bot': 'assets/vendor/logo-grok.png',
+  // Grok Bot 官方 mark 是圆脸双眼, 与 Grok 黑洞标不同 (x.ai/bot)。
+  'grok-bot': 'assets/vendor/logo-grok-bot.png',
   'cue': 'assets/vendor/logo-cue.png',
   'antigravity': 'assets/vendor/logo-antigravity.png',
   'manus': 'assets/vendor/logo-manus.png',
