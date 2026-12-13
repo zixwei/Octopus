@@ -942,7 +942,8 @@ class _MainShellState extends ConsumerState<MainShell> {
     _NavEntry(label: '批准', icon: Icons.fact_check_outlined),
     _NavEntry(label: '预算', icon: Icons.account_balance_wallet_outlined),
     _NavEntry(label: '工作流', icon: Icons.account_tree_outlined),
-    _NavEntry(label: '技能库', icon: Icons.menu_book_outlined),
+    _NavEntry(label: 'Skillpedia', icon: Icons.menu_book_outlined,
+        assetIcon: 'assets/skillpedia-ball.png'),
   ];
 
   late int _selectedIndex;
@@ -1197,9 +1198,9 @@ class _MainShellState extends ConsumerState<MainShell> {
                                     backgroundColor: AppColors.accent,
                                     textColor: AppColors.darkBackground,
                                     label: Text('$_pendingCount'),
-                                    child: Icon(_entries[i].icon),
+                                    child: _navIcon(_entries[i]),
                                   )
-                                : Icon(_entries[i].icon),
+                                : _navIcon(_entries[i]),
                             label: Text(_entries[i].label,
                                 maxLines: 1, overflow: TextOverflow.ellipsis),
                           ),
@@ -2233,7 +2234,7 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
                         MapEntry<String, String>('approvals', '批准'),
                         MapEntry<String, String>('budgets', '预算'),
                         MapEntry<String, String>('workflows', '工作流'),
-                        MapEntry<String, String>('skillpedia', '技能库'),
+                        MapEntry<String, String>('skillpedia', 'Skillpedia'),
                       ]),
                       _switch('恢复上次会话', 'restoreLastSession'),
                       _switch('桌面通知', 'desktopNotifications'),
@@ -2329,8 +2330,20 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
 }
 
 class _NavEntry {
-  const _NavEntry({required this.label, required this.icon});
+  const _NavEntry({required this.label, required this.icon, this.assetIcon});
 
   final String label;
   final IconData icon;
+
+  /// 单色剪影资产图标 (Skillpedia 拼图球), 颜色由导航主题染色, 与
+  /// Material 图标同风格; 为空时用 [icon]。
+  final String? assetIcon;
+}
+
+Widget _navIcon(_NavEntry entry) {
+  final String? asset = entry.assetIcon;
+  if (asset != null) {
+    return ImageIcon(AssetImage(asset), size: 24);
+  }
+  return Icon(entry.icon);
 }

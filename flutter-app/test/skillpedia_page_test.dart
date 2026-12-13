@@ -48,10 +48,27 @@ class _FakeSkillApiClient extends ApiClient {
   String? lastSlug;
   int searchCalls = 0;
 
+  SkillIndexStatus checkStatus = const SkillIndexStatus(count: 2);
+  SkillIndexStatus refreshStatus = const SkillIndexStatus(count: 2);
+  Object? refreshError;
+  int checkCalls = 0;
+  int refreshCalls = 0;
+
   @override
-  Future<SkillIndexStatus> getSkillpediaStatus() async {
+  Future<SkillIndexStatus> getSkillpediaStatus({bool check = false}) async {
+    if (check) {
+      checkCalls++;
+      return checkStatus;
+    }
     if (statusError != null) throw statusError!;
     return status;
+  }
+
+  @override
+  Future<SkillIndexStatus> refreshSkillpedia() async {
+    refreshCalls++;
+    if (refreshError != null) throw refreshError!;
+    return refreshStatus;
   }
 
   @override
@@ -169,7 +186,7 @@ void main() {
     client.searchGate = null;
     await tester.pumpAndSettle();
 
-    expect(find.text('Skillpedia 技能库'), findsOneWidget);
+    expect(find.text('Skillpedia'), findsOneWidget);
     expect(find.textContaining('共 2 个技能'), findsOneWidget);
     expect(find.text('Video Editing'), findsOneWidget);
     expect(find.text('Stock Options'), findsOneWidget);
@@ -236,6 +253,7 @@ void main() {
       (WidgetTester tester) async {
     final _FakeSkillApiClient client = _FakeSkillApiClient()
       ..status = const SkillIndexStatus(count: 2, stale: true)
+      ..checkStatus = const SkillIndexStatus(count: 2, stale: true)
       ..searchResult = const SkillSearchResult(
         total: 1,
         results: <SkillEntry>[
@@ -272,5 +290,35 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('这个技能找不到了'), findsOneWidget);
     expect(find.text('重试'), findsOneWidget);
+  });
+
+  testWidgets('打开页面自动查新, 有新清单悄悄刷新列表',
+      (WidgetTester tester) async {
+    final _FakeSkillApiClient client = _FakeSkillApiClient()
+      ..checkStatus = const SkillIndexStatus(
+        count: 3,
+        generatedAt: '2026-12-13T00:00:00Z',
+        updated: true,
+      );
+    await tester.pumpWidget(_wrap(client));
+    await tester.pumpAndSettle();
+    expect(client.checkCalls, 1);
+    expect(client.searchCalls, greaterThanOrEqualTo(2));
+    expect(find.textContaining('共 3 个技能'), findsOneWidget);
+    expect(find.textContaining('清单更新于'), findsOneWidget);
+  });
+
+  testWidgets('手动刷新失败保留旧列表并中文提示',
+      (WidgetTester tester) async {
+    final _FakeSkillApiClient client = _FakeSkillApiClient()
+      ..refreshError =
+          const ApiException(statusCode: 502, message: 'cannot fetch');
+    await tester.pumpWidget(_wrap(client));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.refresh));
+    await tester.pumpAndSettle();
+    expect(client.refreshCalls, 1);
+    expect(find.textContaining('刷新失败, 先用旧清单'), findsOneWidget);
+    expect(find.text('Video Editing'), findsOneWidget);
   });
 }

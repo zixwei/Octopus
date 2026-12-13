@@ -1,7 +1,7 @@
 {
-  "version": "0.1.22",
-  "notes": "0.1.22: Skillpedia agent 三命令 skills-search/get/install 开箱能搜能装, install parent_fd 安全修复, G5 七步验收 PASS。已装旧版可程序内升级。",
-  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.22/agent-fleet-setup-0.1.22.exe",
+  "version": "0.1.28",
+  "notes": "0.1.28: 连接弹窗人话/隧道链改序 Pinggy 优先/白边 setAsFrameless/悬浮白框深色/技能库图标更名 Skillpedia。已装旧版可程序内升级。",
+  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.28/agent-fleet-setup-0.1.28.exe",
   "windows_size_mb": 40.0,
-  "windows_sha256": "a3a3984b6844511e92c91717969f021834481be53ffe0500f88219f2148f9352"
+  "windows_sha256": "709a809b89c4a7ebc779de54c92e8982eb009aed4d24f3cfd618158a72c7fe3f"
 }
