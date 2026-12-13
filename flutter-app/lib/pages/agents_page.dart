@@ -1,11 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
-import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/api_client.dart';
@@ -15,6 +15,7 @@ import '../core/errors.dart';
 import '../core/event_stream.dart';
 import '../core/models.dart';
 import '../core/subscription_status.dart';
+import '../core/tunnel.dart';
 import '../core/vendor_logos.dart';
 import '../theme/app_theme.dart';
 import 'group_chat_pane.dart';
@@ -464,7 +465,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
           (Approval a) => a.status == 'pending' && a.target == agent.agentId,
         );
         return pending.isEmpty
-            ? '等批准: 成员准入'
+            ? '还没连上: 发连接码给它'
             : '等批准: ${pending.first.operation}';
       case AgentState.offline:
         return agent.status.toLowerCase() == 'suspended' ? '已暂停' : '离线';
@@ -1694,8 +1695,8 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
   bool _busy = false;
   String? _error;
   String? _registeredId;
-  String? _registerResponse;
-  String? _approveResult;
+  String? _connectString;
+  String? _codeError;
 
   // 连接表单不选角色 (主人 2026-12-12 定): 连好后用户自行取名定职责,
   // 这里内部默认执行能力与角色标签, 不让用户在连接时选。
@@ -1741,8 +1742,7 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
       _error = null;
     });
     try {
-      final Map<String, dynamic> res =
-          await ref.read(apiClientProvider).post('/agents', data: <String, dynamic>{
+      await ref.read(apiClientProvider).post('/agents', data: <String, dynamic>{
         'agent_id': id,
         'name': _name.text.trim(),
         // endpoint 连接时才有, 不传 (Hub 侧可选); 此前传空串被
@@ -1752,11 +1752,8 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
       final VendorStore store = ref.read(vendorStoreProvider);
       await store.setRole(id, _defaultRole);
       if (!mounted) return;
-      setState(() {
-        _registeredId = id;
-        // 接入令牌: §5 未定义令牌字段, 原样展示 Hub 响应, 不猜键名。
-        _registerResponse = const JsonEncoder.withIndent('  ').convert(res);
-      });
+      // 只给人话状态, 不展示 Hub 原始 JSON (真机反馈看不懂)。
+      setState(() => _registeredId = id);
     } on ApiException catch (e) {
       if (mounted) {
         setState(() => _error = e.message.contains('already registered')
@@ -1768,17 +1765,25 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
     }
   }
 
-  Future<void> _approve() async {
+  /// 批准接入是死路: Hub 准入要订阅+确认, 无订阅必被拦 (真机
+  /// subscription_missing 点了像没反应)。云 agent 的正路是连接码:
+  /// 兑换即 Active, 不用批准。隧道已连就在弹窗里直接生成。
+  Future<void> _makeCode() async {
     setState(() {
       _busy = true;
-      _approveResult = null;
+      _codeError = null;
     });
     try {
-      await ref.read(apiClientProvider).approveAgent(_registeredId!);
-      if (mounted) setState(() => _approveResult = '已批准');
+      final Map<String, dynamic> res =
+          await ref.read(apiClientProvider).createConnectCode(
+                agentId: _registeredId!,
+                name: _name.text.trim(),
+              );
+      if (!mounted) return;
+      setState(() =>
+          _connectString = buildConnectString(tunnel.url!, res['code'] as String));
     } on ApiException catch (e) {
-      // #c98gun 三查失败: 按 Hub 403 detail 原样显示。
-      if (mounted) setState(() => _approveResult = e.message);
+      if (mounted) setState(() => _codeError = e.message);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -1829,14 +1834,43 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
               ],
               if (_registeredId != null) ...<Widget>[
                 const SizedBox(height: AppSpacing.md),
-                const Text('新成员拿令牌连上 Hub, 就会出现在左侧列表里'),
+                Text('档案已建好: ${_name.text.trim()}',
+                    style: theme.textTheme.titleSmall),
                 const SizedBox(height: AppSpacing.xs),
-                Text('Hub 返回:', style: theme.textTheme.labelMedium),
-                SelectableText(_registerResponse ?? '',
-                    style: theme.textTheme.labelMedium),
+                const Text('状态: 还没连上。不用批准接入, 下一步把连接码发给它, '
+                    '它凭连接码连进来就会自动出现在左侧列表里, 并自报产品。'),
                 const SizedBox(height: AppSpacing.sm),
-                if (_approveResult != null)
-                  Text(_approveResult!, style: theme.textTheme.bodyMedium),
+                ListenableBuilder(
+                  listenable: tunnel,
+                  builder: (BuildContext context, _) {
+                    if (_connectString != null) {
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          const Text('把这串发给它 (15 分钟内有效, 只能用一次):'),
+                          const SizedBox(height: AppSpacing.xs),
+                          SelectableText(_connectString!),
+                          const SizedBox(height: AppSpacing.xs),
+                          OutlinedButton(
+                            onPressed: () => Clipboard.setData(
+                                ClipboardData(text: _connectString!)),
+                            child: const Text('复制连接码'),
+                          ),
+                        ],
+                      );
+                    }
+                    if (!tunnel.isConnected) {
+                      return const Text('远程连接还没打开: 先到设置里打开'
+                          '「远程连接」, 连上后再回来生成连接码。');
+                    }
+                    return const SizedBox.shrink();
+                  },
+                ),
+                if (_codeError != null) ...<Widget>[
+                  const SizedBox(height: AppSpacing.sm),
+                  Text(_codeError!,
+                      style: TextStyle(color: theme.colorScheme.error)),
+                ],
               ],
             ],
           ),
@@ -1852,10 +1886,13 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
             onPressed: _busy ? null : _register,
             child: const Text('创建成员'),
           )
-        else
-          FilledButton(
-            onPressed: _busy ? null : _approve,
-            child: const Text('批准接入'),
+        else if (_connectString == null)
+          ListenableBuilder(
+            listenable: tunnel,
+            builder: (BuildContext context, _) => FilledButton(
+              onPressed: (_busy || !tunnel.isConnected) ? null : _makeCode,
+              child: const Text('生成连接码'),
+            ),
           ),
       ],
     );
