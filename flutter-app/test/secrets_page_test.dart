@@ -115,7 +115,9 @@ void main() {
     await tester.pump();
     await tester.tap(find.text('保存'));
     await tester.pump();
-    await tester.pump(const Duration(milliseconds: 300));
+    // 等对话框退出动画 + 控制器延迟释放 (400ms) 走完, 否则
+    // fake async 报 Timer still pending。
+    await tester.pump(const Duration(milliseconds: 600));
     expect(client.putName, 'new-key');
     expect(client.putValueSeen, isTrue);
     expect(client.putAgentIds, <String>['muse']);
