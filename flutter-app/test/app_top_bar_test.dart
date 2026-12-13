@@ -47,8 +47,8 @@ void main() {
     expect(find.text('任务'), findsOneWidget);
     expect(find.byKey(const Key('sse-status-pill')), findsOneWidget);
     expect(find.text('SSE 已连接'), findsOneWidget);
-    expect(find.byTooltip('最小化'), findsOneWidget);
-    expect(find.byTooltip('关闭'), findsOneWidget);
+    expect(find.bySemanticsLabel('最小化'), findsOneWidget);
+    expect(find.bySemanticsLabel('关闭'), findsOneWidget);
 
     // 顶栏高与窗口按钮同高; 品牌、胶囊、按钮中心在同一水平线。
     expect(
@@ -58,7 +58,7 @@ void main() {
     final double brandY = tester.getCenter(find.text('Octopus')).dy;
     final double pillY =
         tester.getCenter(find.byKey(const Key('sse-status-pill'))).dy;
-    final double closeY = tester.getCenter(find.byTooltip('关闭')).dy;
+    final double closeY = tester.getCenter(find.bySemanticsLabel('关闭')).dy;
     expect(pillY, closeTo(brandY, 1));
     expect(closeY, closeTo(brandY, 1));
 
@@ -79,7 +79,7 @@ void main() {
     expect(find.byType(DragToMoveArea), findsOneWidget);
     expect(find.byKey(const Key('sse-status-pill')), findsNothing);
     expect(find.text('Octopus'), findsOneWidget);
-    expect(find.byTooltip('关闭'), findsOneWidget);
+    expect(find.bySemanticsLabel('关闭'), findsOneWidget);
   });
 
   testWidgets('PageHeader: 标题/副标题/操作统一排布',

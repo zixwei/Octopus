@@ -147,8 +147,11 @@ class _CaptionButtonState extends State<_CaptionButton> {
       background = const Color(0x5908090A);
       iconColor = baseIcon;
     }
-    return Tooltip(
-      message: widget.tooltip,
+    // 不包 Tooltip: 真机悬浮时 Tooltip 在按钮下方绘制深色块遮挡
+    // (2026-12-13 v0.1.30 截图), 窗口按钮图标自明, 无障碍走 Semantics。
+    return Semantics(
+      label: widget.tooltip,
+      button: true,
       child: MouseRegion(
         onEnter: (_) => setState(() => _hovered = true),
         onExit: (_) => setState(() => _hovered = false),
