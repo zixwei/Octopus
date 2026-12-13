@@ -1,0 +1,53 @@
+# 可连接的 agent 接入 Octopus (统一模板与差异表)
+
+展示位置: agent 产品入口在 Agents 页「可连接的 agent」, 不在连接器页
+(连接器页只留 GitHub/Google Workspace/Notion/Slack/Crosswalk/Magpie/
+自定义)。已连接的照常是 Agents 页成员行。
+
+## 统一模板 (各家共用)
+
+- 成员身份: 主人在 Agents 页点该家入口, 添加成员并生成连接码 (名字填
+  成员名), 把连接码交给对方 agent/运行环境, 由它 redeem 自报名字 +
+  产品 (`agent_connect.py redeem '<连接码>' --name <名字> --product
+  <产品> --state ~/.octopus-<名字>.json`), 连上即 Active。
+- 钥匙只存 agent 自己的 state 文件 (0600), 不拿租户钥匙, 不进聊天/日志。
+- 连上后 heartbeat 报在线, 盯 inbox 收任务, reply 回复; 私聊 (dm) 与
+  群聊 (group-send/group-read) 同模板, 见 connect-agents.md。
+- Agents 页按自报产品显示官方 logo, 别名识别见
+  flutter-app/lib/core/vendor_logos.dart。
+- 各厂商的 API 密钥/账号登录是它自己的模型能力凭据, 与 Octopus 连接码
+  是两回事, 不要混填; 除 Gemini 指引里的可选密钥区外, 厂商密钥不填进
+  Octopus, 只放 agent 运行环境自己的环境变量/安全存储。
+
+非官方部分 (标注): 连接码 redeem、agent 钥匙、inbox 盯守脚本
+agent_connect.py 是 Octopus 自有机制, 不是各厂商官方机制; 官方部分只
+借各家公开的 API / shell / MCP / 任务通道执行。
+
+## 差异表
+
+| 家 | 形态 | 官方接入 (官方文档) | 成员身份 | 盯守 | 自报产品 |
+|---|---|---|---|---|---|
+| Gemini | Google AI 助手/模型 (App/API/CLI) | Gemini API 密钥 + Gemini CLI MCP | 连接码 redeem (CLI/运行环境); API 密钥可选存本机 | CLI/运行环境查 inbox | Gemini |
+| Antigravity | Google 本地 agent 开发环境 (App/IDE/CLI) | MCP Servers (mcp_config.json) | 连接码本机 redeem + MCP | 本机后台任务查 inbox | Antigravity |
+| Manus | 云端通用 agent, 按任务运行 | Connectors + Custom MCP Servers | 连接码发给 Manus 任务 redeem | 任务/自动化查 inbox | Manus |
+| Cue | Manus 云端个人 agent (邮箱/电话/云电脑) | 同 Manus 账号 Connectors/Custom MCP (Cue 专属界面未公开, UNKNOWN) | 连接码发给 Cue agent redeem | Cue agent 常驻查 inbox | Cue |
+| Grok | xAI AI 助手/模型, 模型 API 在 api.x.ai | Grok API: console.x.ai 建密钥, XAI_API_KEY 调用 | 连接码交给 Grok 运行环境 redeem; API 密钥只放运行环境 | 运行环境查 inbox | Grok |
+
+## Grok (xAI)
+
+官方出处 (2026-12-13 ET 核原文):
+
+- Grok API quickstart (建账号、API Keys 页生成密钥、XAI_API_KEY):
+  https://docs.grok.com/developers/quickstart
+- API 服务地址 api.x.ai (官方文档站说明): https://docs.grok.com/llms.txt
+
+接入分两层, 互不替代:
+
+1. 模型能力: 运行环境在 console.x.ai 生成 API 密钥, 以 XAI_API_KEY
+   环境变量调用 api.x.ai。密钥不填进 Octopus。
+2. 成员身份: Agents 页 Grok 入口添加成员生成连接码, 运行环境执行
+   `agent_connect.py redeem '<连接码>' --name Grok --product Grok`,
+   连上即 Active, heartbeat + inbox + reply/dm/group 同统一模板。
+
+边界: Grok 网页/App 本身不能自己 redeem, 成员接入走能跑脚本的运行
+环境。真机 UNKNOWN, 待主人真机实测。
