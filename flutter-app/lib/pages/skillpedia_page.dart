@@ -29,6 +29,8 @@ class _SkillpediaPageState extends ConsumerState<SkillpediaPage> {
   List<SkillEntry> _results = const <SkillEntry>[];
   int _total = 0;
   bool _searched = false;
+  bool _refreshing = false;
+  String? _refreshNote;
 
   /// 搜索竞态: 只认最后一次请求的结果, 慢的旧请求回来不覆盖新结果。
   int _requestSeq = 0;
@@ -63,6 +65,62 @@ class _SkillpediaPageState extends ConsumerState<SkillpediaPage> {
     if (!mounted || seq != _requestSeq) return;
     if (status != null) setState(() => _status = status);
     await _search(seq: seq, firstLoad: true);
+    // 打开页面自动查新: 后台条件请求, 有新清单再悄悄刷新列表,
+    // 不打断正在看的搜索结果。
+    unawaited(_checkForUpdates());
+  }
+
+  Future<void> _checkForUpdates() async {
+    if (_refreshing) return;
+    setState(() => _refreshing = true);
+    try {
+      final SkillIndexStatus status = await ref
+          .read(apiClientProvider)
+          .getSkillpediaStatus(check: true);
+      if (!mounted) return;
+      setState(() {
+        _status = status;
+        _refreshNote = status.stale
+            ? '查新失败, 先用旧清单, 能正常搜和看。稍后点刷新再试。'
+            : null;
+      });
+      if (status.updated) {
+        await _search();
+        if (mounted) setState(() => _status = status);
+      }
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _refreshNote = '查新失败, 先用旧清单, 能正常搜和看。');
+    } finally {
+      if (mounted) setState(() => _refreshing = false);
+    }
+  }
+
+  Future<void> _manualRefresh() async {
+    if (_refreshing) return;
+    setState(() {
+      _refreshing = true;
+      _refreshNote = null;
+    });
+    try {
+      final SkillIndexStatus status = await ref
+          .read(apiClientProvider)
+          .refreshSkillpedia();
+      if (!mounted) return;
+      setState(() {
+        _status = status;
+        _refreshNote = status.stale
+            ? '刷新失败, 先用旧清单, 能正常搜和看。稍后再试。'
+            : (status.updated ? '已更新到最新清单。' : '已经是最新清单。');
+      });
+      await _search();
+      if (mounted) setState(() => _status = status);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _refreshNote = '刷新失败, 先用旧清单, 能正常搜和看。');
+    } finally {
+      if (mounted) setState(() => _refreshing = false);
+    }
   }
 
   Future<void> _search({int? seq, bool firstLoad = false}) async {
@@ -142,9 +200,17 @@ class _SkillpediaPageState extends ConsumerState<SkillpediaPage> {
             subtitle: '不用跳网站, 在 Octopus 里直接搜技能、点开看全文。',
             actions: <Widget>[
               IconButton(
-                tooltip: '刷新',
-                onPressed: _loading || _searching ? null : () => _load(),
-                icon: const Icon(Icons.refresh),
+                tooltip: '刷新清单',
+                onPressed: _loading || _refreshing
+                    ? null
+                    : () => _manualRefresh(),
+                icon: _refreshing
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.refresh),
               ),
             ],
           ),
@@ -154,6 +220,10 @@ class _SkillpediaPageState extends ConsumerState<SkillpediaPage> {
               skillpediaStatusText(_status!),
               style: theme.textTheme.bodySmall,
             ),
+          ],
+          if (_refreshNote != null) ...<Widget>[
+            const SizedBox(height: AppSpacing.xs),
+            Text(_refreshNote!, style: theme.textTheme.bodySmall),
           ],
           if (_status?.stale == true) ...<Widget>[
             const SizedBox(height: AppSpacing.sm),

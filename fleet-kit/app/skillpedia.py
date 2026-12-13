@@ -25,6 +25,7 @@ import hmac
 import json
 import os
 import re
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -57,13 +58,21 @@ def index_url() -> str:
 
 
 def _ttl_seconds() -> int:
+    """索引查新间隔: 默认 60 秒 (Skillpedia 不断收录, 要实时); env 可覆盖。"""
     raw = os.environ.get("AI_FLEET_SKILLPEDIA_TTL_SECONDS", "").strip()
     if not raw:
-        return 3600
+        return 60
     try:
         return max(0, int(raw))
     except ValueError:
-        return 3600
+        return 60
+
+
+def _skill_ttl_seconds() -> int:
+    raw = os.environ.get("AI_FLEET_SKILLPEDIA_TTL_SECONDS", "").strip()
+    if raw:
+        return _ttl_seconds()
+    return 3600
 
 
 def cache_dir() -> Path:
@@ -76,10 +85,36 @@ def cache_dir() -> Path:
 
 
 def _fetch(url: str, timeout: float = 30.0) -> bytes:
-    req = urllib.request.Request(url, headers={"User-Agent": "octopus-hub/skillpedia"})
+    data, _headers, _not_modified = _fetch_full(url, timeout=timeout)
+    return data
+
+
+def _fetch_full(url: str, timeout: float = 30.0, etag: str | None = None,
+                last_modified: str | None = None) -> tuple[bytes, dict, bool]:
+    """条件请求: 带 ETag/Last-Modified 时服务端无变化回 304, 省整份索引流量。
+
+    返回 (正文, 响应头小写 dict, 是否 304 未变化)。
+    """
+    headers = {"User-Agent": "octopus-hub/skillpedia",
+               "Accept-Encoding": "gzip"}
+    if etag:
+        headers["If-None-Match"] = etag
+    if last_modified:
+        headers["If-Modified-Since"] = last_modified
+    req = urllib.request.Request(url, headers=headers)
     # 尊重系统代理设置 (部分网络出口只能走代理); 无代理环境直连。
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return resp.read()
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = resp.read()
+            resp_headers = {k.lower(): v for k, v in resp.headers.items()}
+    except urllib.error.HTTPError as e:
+        if e.code == 304:
+            return b"", {}, True
+        raise
+    if resp_headers.get("content-encoding", "").lower() == "gzip":
+        import gzip
+        data = gzip.decompress(data)
+    return data, resp_headers, False
 
 
 def _read_cache(path: Path) -> tuple[bytes, float] | None:
@@ -113,27 +148,124 @@ def _parse_index(data: bytes) -> dict:
     return doc
 
 
-def load_index(force_refresh: bool = False) -> tuple[dict, dict]:
-    """返回 (索引文档, 状态)。状态含 stale/count/generated_at/fetched_at。"""
+def _meta_file() -> Path:
+    return cache_dir() / "index.meta.json"
+
+
+def _read_meta() -> dict:
+    try:
+        doc = json.loads(_meta_file().read_text(encoding="utf-8"))
+        return doc if isinstance(doc, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_meta(meta: dict) -> None:
+    try:
+        _meta_file().parent.mkdir(parents=True, exist_ok=True)
+        tmp = _meta_file().with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(meta), encoding="utf-8")
+        tmp.replace(_meta_file())
+    except OSError:
+        pass
+
+
+_refresh_lock = threading.Lock()
+_refresh_state: dict = {"refreshing": False, "checked_at": None,
+                        "error": None, "updated": None}
+
+
+def _do_refresh() -> dict:
+    """同步条件查新一次。无变化 304 只更新 checked_at; 失败保留旧索引。
+
+    返回状态 dict (含 updated/unchanged/error); 无缓存且失败抛 Unavailable。
+    """
     url = index_url()
     cache_file = cache_dir() / "index.json"
     cached = _read_cache(cache_file)
+    meta = _read_meta()
     now = time.time()
-    fresh = cached is not None and (now - cached[1]) < _ttl_seconds()
-    if cached is not None and fresh and not force_refresh:
-        doc = _parse_index(cached[0])
-        return doc, _status(doc, fetched_at=cached[1], stale=False)
+    with _refresh_lock:
+        _refresh_state.update(refreshing=True)
     try:
-        data = _fetch(url)
+        data, headers, not_modified = _fetch_full(
+            url, etag=meta.get("etag"), last_modified=meta.get("last_modified"))
+        if not_modified and cached is not None:
+            meta["checked_at"] = now
+            _write_meta(meta)
+            try:
+                os.utime(cache_file, (now, now))
+            except OSError:
+                pass
+            doc = _parse_index(cached[0])
+            status = _status(doc, fetched_at=cached[1], stale=False)
+            status.update(updated=False, unchanged=True, checked_at=now)
+            _refresh_state.update(checked_at=now, error=None, updated=False)
+            return status
         doc = _parse_index(data)
     except (OSError, urllib.error.URLError, SkillpediaUnavailable) as e:
+        _refresh_state.update(checked_at=now, error=str(e))
         if cached is not None:
             doc = _parse_index(cached[0])
-            return doc, _status(doc, fetched_at=cached[1], stale=True,
-                                error=f"refresh failed, serving cache: {e}")
+            status = _status(doc, fetched_at=cached[1], stale=True,
+                             error=f"refresh failed, serving cache: {e}")
+            status.update(updated=False, unchanged=False, checked_at=now)
+            return status
         raise SkillpediaUnavailable(f"cannot fetch skillpedia index {url}: {e}") from e
+    finally:
+        with _refresh_lock:
+            _refresh_state.update(refreshing=False)
+    changed = cached is None or cached[0] != data
     _write_cache(cache_file, data)
-    return doc, _status(doc, fetched_at=now, stale=False)
+    _write_meta({"etag": headers.get("etag"),
+                 "last_modified": headers.get("last-modified"),
+                 "checked_at": now, "fetched_at": now})
+    status = _status(doc, fetched_at=now, stale=False)
+    status.update(updated=changed, unchanged=not changed, checked_at=now)
+    _refresh_state.update(checked_at=now, error=None, updated=changed)
+    return status
+
+
+def refresh_index() -> dict:
+    """手动/打开页面查新 (同步, 条件请求省流量)。"""
+    return _do_refresh()
+
+
+def _trigger_background_refresh() -> None:
+    with _refresh_lock:
+        if _refresh_state["refreshing"]:
+            return
+        _refresh_state["refreshing"] = True
+
+    def run() -> None:
+        try:
+            _do_refresh()
+        except SkillpediaUnavailable:
+            pass  # 已记 error; 旧索引继续服务
+
+    threading.Thread(target=run, daemon=True,
+                     name="skillpedia-refresh").start()
+
+
+def load_index(force_refresh: bool = False) -> tuple[dict, dict]:
+    """返回 (索引文档, 状态)。有缓存且过期时后台查新, 不打断搜索。"""
+    cache_file = cache_dir() / "index.json"
+    cached = _read_cache(cache_file)
+    now = time.time()
+    if cached is not None and not force_refresh:
+        doc = _parse_index(cached[0])
+        fresh = (now - cached[1]) < _ttl_seconds()
+        if not fresh:
+            _trigger_background_refresh()
+        status = _status(doc, fetched_at=cached[1],
+                         stale=bool(_refresh_state.get("error")) and not fresh,
+                         error=(f"refresh failed, serving cache: "
+                                f"{_refresh_state['error']}")
+                         if _refresh_state.get("error") and not fresh else None)
+        return doc, status
+    status = _do_refresh()
+    doc = _parse_index(_read_cache(cache_file)[0])
+    return doc, status
 
 
 def _status(doc: dict, fetched_at: float, stale: bool, error: str | None = None) -> dict:
@@ -143,6 +275,8 @@ def _status(doc: dict, fetched_at: float, stale: bool, error: str | None = None)
         "generated_at": doc.get("generatedAt"),
         "commit": doc.get("commit"),
         "fetched_at": fetched_at,
+        "checked_at": _refresh_state.get("checked_at") or _read_meta().get("checked_at"),
+        "refreshing": bool(_refresh_state.get("refreshing")),
         "stale": stale,
     }
     if error:
@@ -371,7 +505,7 @@ def get_skill(slug: str) -> dict:
             verified_cache = _verify_skill_content(entry, cached[0])
         except SkillpediaIntegrityError:
             verified_cache = None
-    if verified_cache is not None and (now - cached[1]) < _ttl_seconds():
+    if verified_cache is not None and (now - cached[1]) < _skill_ttl_seconds():
         content, stale = verified_cache, False
     else:
         try:
