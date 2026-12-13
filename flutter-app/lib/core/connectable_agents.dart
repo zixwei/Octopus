@@ -77,7 +77,7 @@ const List<ConnectableAgentDef> connectableAgentCatalog =
         '没有 API 密钥可填。\n\n'
         '成员身份接入: 点下方「添加成员」生成连接码, 按 '
         'docs/gemini-antigravity-connect.md 的 Antigravity 一节, 在本机 '
-        'redeem 并配 MCP, 直连本机 Hub 盯收件箱。电脑关机/休眠时离线, '
+        'redeem 并配 MCP, 连上即 Active, 直连本机 Hub 盯收件箱。电脑关机/休眠时离线, '
         '这是本地开发环境的固有边界。',
   ),
   ConnectableAgentDef(

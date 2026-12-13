@@ -606,11 +606,13 @@ void main() {
       'Manus · Manus',
       'Cue · Manus',
     ]) {
-      await tester.scrollUntilVisible(find.text(label), 120);
+      await tester.scrollUntilVisible(find.text(label), 120,
+          scrollable: find.byType(Scrollable).first);
       expect(find.text(label), findsOneWidget, reason: label);
     }
     // 点开 Gemini 指引: 形态、连接码、API 密钥可选区都在。
-    await tester.scrollUntilVisible(find.text('Gemini · Google'), -120);
+    await tester.scrollUntilVisible(find.text('Gemini · Google'), -120,
+        scrollable: find.byType(Scrollable).first);
     await tester.tap(find.text('Gemini · Google'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
