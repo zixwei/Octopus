@@ -169,7 +169,7 @@ void main() {
     client.searchGate = null;
     await tester.pumpAndSettle();
 
-    expect(find.text('Skillpedia 技能库'), findsOneWidget);
+    expect(find.text('Skillpedia'), findsOneWidget);
     expect(find.textContaining('共 2 个技能'), findsOneWidget);
     expect(find.text('Video Editing'), findsOneWidget);
     expect(find.text('Stock Options'), findsOneWidget);
