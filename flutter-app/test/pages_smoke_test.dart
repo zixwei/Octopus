@@ -931,15 +931,13 @@ void main() {
 
   testWidgets('AgentsPage shows the P0 heartbeat table with overdue rows',
       (WidgetTester tester) async {
+    // 可连接 agent 目录变高后心跳表在默认首屏外, 用高视口一屏看全。
+    tester.view.physicalSize = const Size(1400, 2600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
     await tester.pumpWidget(_wrap(const AgentsPage(), _FleetFakeApiClient()));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
-    // 可连接 agent 目录变高后心跳表在首屏外, 滚到再断言。
-    await tester.scrollUntilVisible(
-      find.text('心跳 coder · 工作中 · T-043#1 · 心跳超时'),
-      300,
-      scrollable: find.byType(Scrollable).first,
-    );
     expect(find.text('心跳表'), findsOneWidget);
     expect(find.text('心跳 coder · 工作中 · T-043#1 · 心跳超时'), findsOneWidget);
     expect(find.text('心跳 researcher · 完成'), findsOneWidget);
