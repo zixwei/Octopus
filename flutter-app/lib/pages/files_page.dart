@@ -1,0 +1,381 @@
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:crypto/crypto.dart';
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../core/api_client.dart';
+import '../core/errors.dart';
+import '../core/models.dart';
+import '../theme/app_theme.dart';
+import '../widgets/app_top_bar.dart';
+import 'agents_page.dart' show uploadMimeFor;
+
+/// 共享文件库页: 本租户的文件列表 / 上传 / 下载 / 删除。
+/// 程序端用租户 key, agent 用 agent key, 同一个库; 上限以 Hub
+/// GET /files 返回为准 (单文件 25 MiB / 租户 500 MiB / 1000 个 /
+/// 类型白名单), 超限时 Hub 返回中文原因, 这里原样提示。
+class FilesPage extends ConsumerStatefulWidget {
+  const FilesPage({super.key});
+
+  @override
+  ConsumerState<FilesPage> createState() => _FilesPageState();
+}
+
+class _FilesPageState extends ConsumerState<FilesPage> {
+  SharedFilesSnapshot? _snapshot;
+  bool _loading = true;
+  String? _error;
+  bool _uploading = false;
+  final Set<String> _busyIds = <String>{};
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final SharedFilesSnapshot snapshot =
+          await ref.read(apiClientProvider).listSharedFiles();
+      if (!mounted) return;
+      setState(() {
+        _snapshot = snapshot;
+        _loading = false;
+      });
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = e.statusCode == 404
+            ? '当前 Hub 还没有共享文件库, 升级 Hub 后再试'
+            : e.message;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = '加载文件列表失败, 请重试';
+      });
+    }
+  }
+
+  void _snack(String text) {
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  Future<void> _upload() async {
+    if (_uploading) return;
+    final FilePickerResult? picked;
+    try {
+      picked = await FilePicker.platform
+          .pickFiles(allowMultiple: false, withData: true);
+    } catch (_) {
+      if (mounted) _snack('上传失败: 无法打开文件选择');
+      return;
+    }
+    if (picked == null || picked.files.isEmpty || !mounted) return;
+    final PlatformFile file = picked.files.single;
+    final SharedFilesSnapshot? snapshot = _snapshot;
+    if (snapshot != null && file.size > snapshot.maxFileBytes) {
+      _snack('文件太大: 单个文件最多 ${formatFileSize(snapshot.maxFileBytes)}, '
+          '这个文件有 ${formatFileSize(file.size)}');
+      return;
+    }
+    final Uint8List? bytes = file.bytes;
+    if (bytes == null) {
+      _snack('上传失败: 无法读取文件内容');
+      return;
+    }
+    setState(() => _uploading = true);
+    try {
+      final SharedFile saved = await ref.read(apiClientProvider).uploadSharedFile(
+            name: file.name,
+            bytes: bytes,
+            contentType: uploadMimeFor(file.name),
+          );
+      if (!mounted) return;
+      _snack('已上传 ${saved.name} (${formatFileSize(saved.size)})');
+      await _load();
+    } on ApiException catch (e) {
+      if (mounted) _snack('上传失败: ${e.message}');
+    } catch (_) {
+      if (mounted) _snack('上传失败, 请重试');
+    } finally {
+      if (mounted) setState(() => _uploading = false);
+    }
+  }
+
+  Future<void> _download(SharedFile file) async {
+    if (_busyIds.contains(file.fileId)) return;
+    setState(() => _busyIds.add(file.fileId));
+    try {
+      final Uint8List bytes =
+          await ref.read(apiClientProvider).downloadSharedFile(file.fileId);
+      if (file.sha256.isNotEmpty &&
+          sha256.convert(bytes).toString() != file.sha256) {
+        if (mounted) _snack('下载失败: 文件校验不通过, 请重试');
+        return;
+      }
+      final String? path = await FilePicker.platform.saveFile(
+        dialogTitle: '保存文件',
+        fileName: file.name,
+      );
+      if (path == null || !mounted) return;
+      await File(path).writeAsBytes(bytes, flush: true);
+      if (mounted) _snack('已保存到 $path');
+    } on ApiException catch (e) {
+      if (mounted) _snack('下载失败: ${e.message}');
+    } catch (_) {
+      if (mounted) _snack('下载失败, 请重试');
+    } finally {
+      if (mounted) setState(() => _busyIds.remove(file.fileId));
+    }
+  }
+
+  Future<void> _delete(SharedFile file) async {
+    final bool? ok = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext ctx) => AlertDialog(
+        title: const Text('删除文件'),
+        content: Text('确定删除「${file.name}」吗? 删掉后 agent 也下载不到了。'),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('删除'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    setState(() => _busyIds.add(file.fileId));
+    try {
+      await ref.read(apiClientProvider).deleteSharedFile(file.fileId);
+      if (!mounted) return;
+      _snack('已删除 ${file.name}');
+      await _load();
+    } on ApiException catch (e) {
+      if (mounted) _snack('删除失败: ${e.message}');
+    } catch (_) {
+      if (mounted) _snack('删除失败, 请重试');
+    } finally {
+      if (mounted) setState(() => _busyIds.remove(file.fileId));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    return Scaffold(
+      body: Padding(
+        padding: PageHeader.pagePadding,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            PageHeader(
+              title: '文件',
+              subtitle: '共享文件库: 你和所有 agent 共用, 上传后 agent 能直接下载。',
+              actions: <Widget>[
+                IconButton(
+                  tooltip: '刷新',
+                  onPressed: _loading ? null : _load,
+                  icon: const Icon(Icons.refresh),
+                ),
+                FilledButton.icon(
+                  onPressed: _uploading ? null : _upload,
+                  icon: _uploading
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.upload_file_outlined),
+                  label: Text(_uploading ? '上传中' : '上传文件'),
+                ),
+              ],
+            ),
+            const SizedBox(height: AppSpacing.md),
+            Expanded(child: _buildBody(theme)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBody(ThemeData theme) {
+    if (_loading && _snapshot == null) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (_error != null && _snapshot == null) {
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Text(_error!, style: TextStyle(color: theme.colorScheme.error)),
+            const SizedBox(height: AppSpacing.sm),
+            FilledButton(onPressed: _load, child: const Text('重试')),
+          ],
+        ),
+      );
+    }
+    final SharedFilesSnapshot snapshot = _snapshot ?? const SharedFilesSnapshot();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        _buildLimitsPanel(theme, snapshot),
+        const SizedBox(height: AppSpacing.md),
+        Expanded(
+          child: snapshot.files.isEmpty
+              ? const EmptyState(
+                  icon: Icons.folder_outlined,
+                  title: '还没有文件',
+                  hint: '点右上角上传文件, agent 也能往这里放文件',
+                )
+              : ListView.separated(
+                  itemCount: snapshot.files.length,
+                  separatorBuilder: (_, __) =>
+                      const SizedBox(height: AppSpacing.sm),
+                  itemBuilder: (BuildContext context, int index) =>
+                      _buildFileRow(theme, snapshot.files[index]),
+                ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildLimitsPanel(ThemeData theme, SharedFilesSnapshot snapshot) {
+    final double ratio = snapshot.maxTenantBytes <= 0
+        ? 0
+        : (snapshot.totalBytes / snapshot.maxTenantBytes).clamp(0.0, 1.0);
+    return GlassPanel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              const Icon(Icons.folder_shared_outlined,
+                  color: AppColors.accentCyan),
+              const SizedBox(width: AppSpacing.sm),
+              Expanded(
+                child: Text(
+                  '已用 ${formatFileSize(snapshot.totalBytes)} / '
+                  '${formatFileSize(snapshot.maxTenantBytes)} · '
+                  '${snapshot.fileCount} / ${snapshot.maxTenantFiles} 个文件',
+                  style: theme.textTheme.titleSmall,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(4),
+            child: LinearProgressIndicator(
+              value: ratio,
+              minHeight: 6,
+              backgroundColor: AppColors.accentMuted,
+              valueColor:
+                  const AlwaysStoppedAnimation<Color>(AppColors.accent),
+            ),
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          Text(
+            '单个文件最多 ${formatFileSize(snapshot.maxFileBytes)}; '
+            '只允许文档、图片、文本、代码、压缩包、音频和视频, '
+            '可执行文件和安装包不能上传。',
+            style: theme.textTheme.labelMedium,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildFileRow(ThemeData theme, SharedFile file) {
+    final bool busy = _busyIds.contains(file.fileId);
+    return GlassPanel(
+      padding: const EdgeInsets.symmetric(
+        horizontal: AppSpacing.md,
+        vertical: AppSpacing.sm,
+      ),
+      child: Row(
+        children: <Widget>[
+          Icon(_iconFor(file.name), color: AppColors.brandPurple),
+          const SizedBox(width: AppSpacing.md),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  file.name,
+                  style: theme.textTheme.titleSmall,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  '${formatFileSize(file.size)} · ${file.uploaderLabel} 上传'
+                  '${file.createdAt == null ? '' : ' · ${_formatTime(file.createdAt!)}'}',
+                  style: theme.textTheme.labelMedium,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+            ),
+          ),
+          IconButton(
+            tooltip: '下载',
+            onPressed: busy ? null : () => _download(file),
+            icon: busy
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.download_outlined),
+          ),
+          IconButton(
+            tooltip: '删除',
+            onPressed: busy ? null : () => _delete(file),
+            icon: const Icon(Icons.delete_outline),
+          ),
+        ],
+      ),
+    );
+  }
+
+  static IconData _iconFor(String name) {
+    final int dot = name.lastIndexOf('.');
+    final String ext =
+        dot < 0 ? '' : name.substring(dot + 1).toLowerCase();
+    return switch (ext) {
+      'png' || 'jpg' || 'jpeg' || 'gif' || 'webp' || 'svg' || 'bmp' =>
+        Icons.image_outlined,
+      'mp3' || 'wav' || 'ogg' || 'm4a' || 'flac' => Icons.audio_file_outlined,
+      'mp4' || 'mov' || 'webm' || 'mkv' => Icons.video_file_outlined,
+      'zip' || 'tar' || 'gz' || 'tgz' || 'bz2' || 'xz' || '7z' || 'rar' =>
+        Icons.folder_zip_outlined,
+      'pdf' => Icons.picture_as_pdf_outlined,
+      'csv' || 'xls' || 'xlsx' => Icons.table_chart_outlined,
+      'py' || 'js' || 'ts' || 'dart' || 'html' || 'css' || 'sh' || 'json' =>
+        Icons.code_outlined,
+      _ => Icons.description_outlined,
+    };
+  }
+
+  static String _formatTime(DateTime time) {
+    final DateTime local = time.toLocal();
+    String two(int value) => value.toString().padLeft(2, '0');
+    return '${local.year}-${two(local.month)}-${two(local.day)} '
+        '${two(local.hour)}:${two(local.minute)}';
+  }
+}

@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -286,6 +289,61 @@ class ApiClient {
     return post(
       '/tasks/${_enc(taskId)}/artifacts/${_enc(artifactId)}/complete',
       data: <String, dynamic>{},
+    );
+  }
+
+  /// 共享文件库: GET /files (列表 + 已用额度 + Hub 上限)。
+  Future<SharedFilesSnapshot> listSharedFiles() async {
+    final Map<String, dynamic> data = await get('/files');
+    return SharedFilesSnapshot.fromJson(data);
+  }
+
+  /// POST /files?name=<文件名>: 原始字节直传 (无 multipart)。
+  /// 上限 (单文件 25 MiB / 租户 500 MiB / 1000 个 / 类型白名单) 由 Hub
+  /// 强制, 超限返回中文 detail, 经 _mapError 原样展示。
+  Future<SharedFile> uploadSharedFile({
+    required String name,
+    required Uint8List bytes,
+    required String contentType,
+  }) async {
+    final Response<dynamic> response = await _request(
+      () => _dio.post<dynamic>(
+        '/files',
+        queryParameters: <String, dynamic>{'name': name},
+        data: Stream<List<int>>.fromIterable(<List<int>>[bytes]),
+        options: Options(
+          headers: <String, dynamic>{
+            Headers.contentLengthHeader: bytes.length,
+          },
+          contentType: contentType,
+        ),
+      ),
+    );
+    return SharedFile.fromJson(asJsonMap(response.data));
+  }
+
+  /// GET /files/{id}/download: 按 id 下载原始字节。
+  Future<Uint8List> downloadSharedFile(String fileId) async {
+    final Response<dynamic> response = await _request(
+      () => _dio.get<dynamic>(
+        '/files/${_enc(fileId)}/download',
+        options: Options(responseType: ResponseType.bytes),
+      ),
+    );
+    final dynamic data = response.data;
+    if (data is Uint8List) return data;
+    if (data is List<int>) return Uint8List.fromList(data);
+    throw const ApiException(
+      statusCode: null,
+      code: 'bad_format',
+      message: 'Hub 返回的文件内容格式错误, 请稍后重试',
+    );
+  }
+
+  /// DELETE /files/{id}: 删元数据 + 字节。
+  Future<void> deleteSharedFile(String fileId) async {
+    await _request(
+      () => _dio.delete<dynamic>('/files/${_enc(fileId)}'),
     );
   }
 
@@ -599,7 +657,23 @@ class ApiClient {
         return ApiException.network(message: '请求已取消', traceId: traceId);
       case DioExceptionType.badResponse:
         final int statusCode = error.response?.statusCode ?? 0;
-        final Map<String, dynamic> body = asJsonMap(error.response?.data);
+        // 下载类请求 responseType=bytes, 错误体也是字节: 先解码再读
+        // detail, 不然 Hub 的中文超限/不存在提示会被默认文案盖掉。
+        dynamic rawBody = error.response?.data;
+        if (rawBody is List<int>) {
+          try {
+            rawBody = jsonDecode(utf8.decode(rawBody));
+          } catch (_) {
+            rawBody = null;
+          }
+        } else if (rawBody is String && rawBody.trim().startsWith('{')) {
+          try {
+            rawBody = jsonDecode(rawBody);
+          } catch (_) {
+            // 保留字符串, _readBackendMessage 读不到就走默认文案。
+          }
+        }
+        final Map<String, dynamic> body = asJsonMap(rawBody);
         final String? backendMessage = _readBackendMessage(body);
         final String? code = readString(body, 'code');
         Duration? retryAfter;
