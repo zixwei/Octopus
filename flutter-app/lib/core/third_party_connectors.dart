@@ -18,7 +18,9 @@ import 'config.dart';
 ///   同一账号重连只更新它自己的密钥, 不覆盖别的账号。
 /// - Google Workspace 支持官方 OAuth 一键登录 (loopback PKCE,
 ///   Drive/Gmail/Calendar 只读起步), 令牌包只存本机; 也保留粘贴
-///   访问令牌备路。Notion / Slack 走令牌直连官方探活接口。
+///   访问令牌备路。Notion 支持官方 OAuth 一键登录 (固定 localhost 回调,
+/// 见 notion_oauth.dart), 也保留粘贴令牌备路, 旧连接兼容不迁移。
+/// Slack 走令牌直连官方探活接口。
 
 enum ThirdPartyAuthKind {
   /// 填密钥/令牌即可真连 (已实现校验)。
@@ -41,6 +43,7 @@ class ThirdPartyConnectorDef {
     this.keyOptional = false,
     this.loopbackOnly = false,
     this.googleSignIn = false,
+    this.notionSignIn = false,
   });
 
   final String id;
@@ -66,6 +69,9 @@ class ThirdPartyConnectorDef {
   final bool loopbackOnly;
   /// 支持「用 Google 登录连接」一键登录 (Google Workspace)。
   final bool googleSignIn;
+
+  /// 支持「用 Notion 登录连接」一键登录 (Notion 官方 OAuth)。
+  final bool notionSignIn;
 
   bool get hasBaseUrl => defaultBaseUrl.isNotEmpty;
 
@@ -133,12 +139,15 @@ const List<ThirdPartyConnectorDef> thirdPartyConnectorCatalog =
     name: 'Notion',
     description: '页面与数据库',
     authKind: ThirdPartyAuthKind.apiKey,
-    keyHint: 'Notion Integration 令牌',
+    keyHint: 'Notion Integration 令牌 (备路)',
+    notionSignIn: true,
     keyHelp:
+        '推荐点「用 Notion 登录连接」: 在浏览器登录 Notion 并选要共享的'
+        '工作区和页面即可, 可再连第二个工作区。也可以粘贴令牌连接: '
         '在 notion.so/my-integrations 新建 integration, 复制 '
         'Internal Integration Secret 粘贴到这里; 再到要用的 Notion 页面 '
         '右上角「...」>「连接」里把这个 integration 加上。'
-        '官方 OAuth 一键登录需要先注册应用, 后续支持。'
+        '已粘贴连接的账号不受影响, 继续可用。'
         '令牌只存在这台电脑的安全存储里, 不会发给 Hub。',
   ),
   ThirdPartyConnectorDef(

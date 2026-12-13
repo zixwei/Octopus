@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/google_oauth.dart';
+import '../core/notion_oauth.dart';
 import '../core/third_party_connectors.dart';
 import '../theme/app_theme.dart';
 
@@ -63,9 +64,9 @@ class _ThirdPartyConnectorsSectionState
   }
 
   Future<void> _connect(ThirdPartyConnection connection) async {
-    final ({String key, String baseUrl, String accountLabel, bool googleLogin})?
+    final ({String key, String baseUrl, String accountLabel, bool googleLogin, bool notionLogin})?
         result = await showDialog<
-            ({String key, String baseUrl, String accountLabel, bool googleLogin})>(
+            ({String key, String baseUrl, String accountLabel, bool googleLogin, bool notionLogin})>(
           context: context,
           builder: (BuildContext dialogContext) =>
               _ConnectDialog(def: connection.def, again: connection.connected),
@@ -73,7 +74,16 @@ class _ThirdPartyConnectorsSectionState
     if (result == null || !mounted) return;
     setState(() => _busyIds.add(connection.def.id));
     try {
-      if (result.googleLogin) {
+      if (result.notionLogin) {
+        // Notion 一键登录: 浏览器选工作区 -> 令牌包存本机, 按工作区名
+        // 分条目, 再连第二个工作区不会覆盖第一个; 旧粘贴令牌条目保留。
+        final NotionTokens tokens = await NotionSignIn().signIn();
+        await ref.read(thirdPartyConnectorStoreProvider).connectVerified(
+              connection.def,
+              tokens.toJsonString(),
+              label: tokens.workspaceName,
+            );
+      } else if (result.googleLogin) {
         // Google 一键登录: 浏览器选账号 -> 令牌包存本机, 按邮箱分条目,
         // 再连第二个 Google 账号不会覆盖第一个。
         final GoogleWorkspaceTokens tokens =
@@ -272,9 +282,9 @@ class _ThirdPartyConnectorsSectionState
   }
 
   Future<void> _connectCustom(CustomConnector custom) async {
-    final ({String key, String baseUrl, String accountLabel, bool googleLogin})?
+    final ({String key, String baseUrl, String accountLabel, bool googleLogin, bool notionLogin})?
         result = await showDialog<
-            ({String key, String baseUrl, String accountLabel, bool googleLogin})>(
+            ({String key, String baseUrl, String accountLabel, bool googleLogin, bool notionLogin})>(
           context: context,
           builder: (BuildContext dialogContext) =>
               _ConnectDialog(def: _customDef(custom), askAccountLabel: true),
@@ -573,17 +583,20 @@ class _ConnectDialogState extends State<_ConnectDialog> {
                     : widget.def.keyHelp,
                 style: Theme.of(context).textTheme.bodySmall,
               ),
-              if (widget.def.googleSignIn) ...<Widget>[
+              if (widget.def.googleSignIn || widget.def.notionSignIn) ...<Widget>[
                 const SizedBox(height: 16),
                 FilledButton.icon(
                   onPressed: () => Navigator.of(context).pop((
                     key: '',
                     baseUrl: '',
                     accountLabel: '',
-                    googleLogin: true,
+                    googleLogin: widget.def.googleSignIn,
+                    notionLogin: widget.def.notionSignIn,
                   )),
                   icon: const Icon(Icons.login, size: 18),
-                  label: const Text('用 Google 登录连接'),
+                  label: Text(widget.def.notionSignIn
+                      ? '用 Notion 登录连接'
+                      : '用 Google 登录连接'),
                 ),
                 const SizedBox(height: 12),
                 const Row(
@@ -664,6 +677,7 @@ class _ConnectDialogState extends State<_ConnectDialog> {
               baseUrl: _urlController.text.trim(),
               accountLabel: _labelController.text.trim(),
               googleLogin: false,
+              notionLogin: false,
             ));
           },
           child: const Text('校验并连接'),

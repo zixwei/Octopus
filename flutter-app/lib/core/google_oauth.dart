@@ -173,22 +173,27 @@ const String googleWorkspaceScope = 'openid email profile '
 /// 只监听 127.0.0.1 的随机端口, 只认 GET /callback 且 state 匹配的请求;
 /// 其余请求回 404 / 400 并继续等 (本机其他程序乱打回调地址不会中断登录)。
 class LoopbackReceiver {
-  LoopbackReceiver._(this._server);
+  LoopbackReceiver._(this._server, this._host);
 
   static const String callbackPath = '/callback';
 
   final HttpServer _server;
+  final String _host;
   StreamSubscription<HttpRequest>? _sub;
   bool _closed = false;
 
-  static Future<LoopbackReceiver> start() async {
-    final HttpServer server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    return LoopbackReceiver._(server);
+  /// 默认随机端口 + 127.0.0.1 (Google 桌面流程); Notion 要求回调地址
+  /// 与登记的逐字一致, 传固定 port + host=localhost。
+  static Future<LoopbackReceiver> start(
+      {int port = 0, String host = '127.0.0.1'}) async {
+    final HttpServer server =
+        await HttpServer.bind(InternetAddress.loopbackIPv4, port);
+    return LoopbackReceiver._(server, host);
   }
 
   int get port => _server.port;
 
-  String get redirectUri => 'http://127.0.0.1:$port$callbackPath';
+  String get redirectUri => 'http://$_host:$port$callbackPath';
 
   /// 等第一个 state 匹配的回调, 返回它的查询参数 (code 或 error)。
   /// close() 先于回调发生时以 cancelled 结束。
