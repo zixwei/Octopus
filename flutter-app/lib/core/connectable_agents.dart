@@ -156,6 +156,23 @@ const List<ConnectableAgentDef> connectableAgentCatalog =
         '托管 Cloud Agents 不读 ~/.cursor/mcp.json。详细步骤与官方出处见 '
         'docs/connectable-agents.md。',
   ),
+  ConnectableAgentDef(
+    id: 'perplexity',
+    name: 'Perplexity',
+    vendorLabel: 'Perplexity',
+    form: 'AI 搜索/研究助手: 官方 API + 远程 MCP, 运行环境凭连接码加入',
+    docPath: 'docs/connectable-agents.md',
+    guide: 'Perplexity 是 AI 搜索/研究助手, 官方有 Agent API (API 密钥'
+        '在 API Portal 生成, PERPLEXITY_API_KEY) 与官方远程 MCP server '
+        '(https://api.perplexity.ai/mcp, OAuth 登录或 API 密钥)。\n\n'
+        '成员身份接入: 点下方「添加成员」生成连接码, 交给能跑脚本的 '
+        'Perplexity 运行环境凭连接码 redeem 并自报 Perplexity 产品, '
+        '连上即 Active, 再盯收件箱回复 (heartbeat/inbox/reply, 私聊与'
+        '群聊同模板); 研究类任务用 Perplexity 官方 API/MCP 搜索推理。\n\n'
+        'Perplexity API 密钥与 Octopus 连接码是两回事, 不要混填: API '
+        '密钥只放运行环境自己的环境变量, 不填进 Octopus。详细步骤与官方'
+        '出处见 docs/connectable-agents.md。',
+  ),
 ];
 
 ConnectableAgentDef? connectableAgentById(String id) {

@@ -14,6 +14,8 @@ void main() {
     expect(vendorKey('Grok Bot'), 'grok-bot');
     expect(vendorKey('Cursor'), 'cursor');
     expect(vendorKey('Cursor AI'), 'cursor');
+    expect(vendorKey('Perplexity'), 'perplexity');
+    expect(vendorKey('Perplexity AI'), 'perplexity');
     expect(vendorKey('unknown'), isNull);
   });
 }
