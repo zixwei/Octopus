@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/api_client.dart';
@@ -9,6 +10,8 @@ import '../core/config.dart';
 import '../core/errors.dart';
 import '../core/event_stream.dart';
 import '../core/models.dart';
+import '../core/tunnel.dart';
+import 'agents_page.dart' show kSeedAgentIds;
 import '../theme/app_theme.dart';
 import '../widgets/app_top_bar.dart';
 
@@ -23,6 +26,9 @@ class ApprovalsPage extends ConsumerStatefulWidget {
 
 class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
   List<Approval> _approvals = [];
+  // 待接入成员 (Pending) 没有审批记录, 单独列出, 免得 Agents 页
+  // 显示等批准、批准页却说全部处理完了 (真机 2026-12-12 23:44 ET)。
+  List<Agent> _pendingMembers = [];
   // P0 操作卡 (fleet.action_card) 走同一个审批流; 这里只用来补卡片详情。
   FleetBoard _fleet = FleetBoard.empty;
   bool _loading = true;
@@ -65,6 +71,7 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
     _eventStream = stream;
     _eventSubscription = stream.events.listen((HubEvent event) {
       if (event.type.startsWith('approval.') ||
+          event.type.startsWith('agent.') ||
           event.type == 'fleet.decision_needed' ||
           event.type == 'resync') {
         _scheduleRefresh();
@@ -121,10 +128,22 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
       });
     }
     try {
-      final approvals = await ref.read(apiClientProvider).listApprovals();
+      final client = ref.read(apiClientProvider);
+      final approvals = await client.listApprovals();
+      List<Agent> pendingMembers = const <Agent>[];
+      try {
+        pendingMembers = (await client.listAgents())
+            .where((Agent a) =>
+                a.status.toLowerCase() == 'pending' &&
+                !kSeedAgentIds.contains(a.agentId))
+            .toList();
+      } catch (_) {
+        // 成员列表拿不到时仍显示审批记录, 不整页报错。
+      }
       if (!mounted) return;
       setState(() {
         _approvals = approvals;
+        _pendingMembers = pendingMembers;
         _loading = false;
         _error = null;
       });
@@ -265,7 +284,97 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
   }
 
   int get _pendingCount =>
-      _approvals.where((Approval a) => a.status == 'pending').length;
+      _approvals.where((Approval a) => a.status == 'pending').length +
+      _pendingMembers.length;
+
+  bool get _showPendingMembers =>
+      _filter == _ApprovalFilter.all || _filter == _ApprovalFilter.pending;
+
+  Future<void> _makeCodeFor(Agent agent) async {
+    try {
+      final Map<String, dynamic> res =
+          await ref.read(apiClientProvider).createConnectCode(
+                agentId: agent.agentId,
+                name: agent.displayName,
+              );
+      if (!mounted) return;
+      final String connectString =
+          buildConnectString(tunnel.url!, res['code'] as String);
+      await showDialog<void>(
+        context: context,
+        builder: (BuildContext ctx) => AlertDialog(
+          title: Text('把这串发给 ${agent.displayName}'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              const Text('15 分钟内有效, 只能用一次。它凭这串连进来就会自动接入, 不用再批准。'),
+              const SizedBox(height: AppSpacing.sm),
+              SelectableText(connectString),
+            ],
+          ),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () async {
+                await Clipboard.setData(ClipboardData(text: connectString));
+                if (ctx.mounted) Navigator.of(ctx).pop();
+              },
+              child: const Text('复制并关闭'),
+            ),
+          ],
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(e is ApiException ? e.message : '生成连接码失败')));
+    }
+  }
+
+  Widget _buildPendingMemberCard(ThemeData theme, Agent agent) {
+    return Card(
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppRadius.md),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(AppSpacing.md),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: Text('成员准入 · ${agent.displayName}',
+                      style: theme.textTheme.titleMedium),
+                ),
+                const Chip(label: Text('还没连上')),
+              ],
+            ),
+            const SizedBox(height: AppSpacing.xs),
+            const Text('档案已建好, 它还没连进来。不用批准接入: '
+                '生成连接码发给它, 它凭连接码连进来就会自动接入。'),
+            const SizedBox(height: AppSpacing.sm),
+            ListenableBuilder(
+              listenable: tunnel,
+              builder: (BuildContext context, _) => Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: <Widget>[
+                  if (!tunnel.isConnected)
+                    const Expanded(
+                        child: Text('远程连接还没打开: 先到设置里打开「远程连接」。')),
+                  FilledButton(
+                    onPressed:
+                        tunnel.isConnected ? () => _makeCodeFor(agent) : null,
+                    child: const Text('生成连接码'),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -333,15 +442,19 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
         ),
       );
     }
-    if (items.isEmpty) {
+    final List<Agent> members =
+        _showPendingMembers ? _pendingMembers : const <Agent>[];
+    if (items.isEmpty && members.isEmpty) {
       return const Center(
         child: EmptyState(icon: Icons.verified_outlined, title: '暂无审批', hint: '需要你批准的事项会出现在这里'),
       );
     }
     return ListView.separated(
-      itemCount: items.length,
+      itemCount: members.length + items.length,
       separatorBuilder: (_, __) => const SizedBox(height: AppSpacing.sm),
-      itemBuilder: (context, index) => _buildApprovalCard(theme, items[index]),
+      itemBuilder: (context, index) => index < members.length
+          ? _buildPendingMemberCard(theme, members[index])
+          : _buildApprovalCard(theme, items[index - members.length]),
     );
   }
 

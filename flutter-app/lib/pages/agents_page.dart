@@ -465,7 +465,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
           (Approval a) => a.status == 'pending' && a.target == agent.agentId,
         );
         return pending.isEmpty
-            ? '等批准: 成员准入'
+            ? '还没连上: 发连接码给它'
             : '等批准: ${pending.first.operation}';
       case AgentState.offline:
         return agent.status.toLowerCase() == 'suspended' ? '已暂停' : '离线';
