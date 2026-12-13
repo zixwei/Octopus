@@ -204,6 +204,58 @@ CREATE TABLE IF NOT EXISTS shared_files (
 );
 CREATE INDEX IF NOT EXISTS idx_shared_files_tenant
     ON shared_files(tenant_id, created_at);
+-- Shared memory library (app/memory_store.py, docs/shared-memory.md):
+-- three layers in one table, isolation enforced in the service layer.
+-- layer: shared (whole tenant reads) / private (owner agent only, the
+-- default) / ephemeral (one task's context, archived or destroyed at
+-- task end). Every write is signed (author_kind/author_agent_id) with
+-- source + verified_at + optional valid_until (expiry is computed, the
+-- row is never silently deleted). Important shared writes by an agent
+-- land as status='pending' until the tenant confirms. Each update
+-- snapshots the prior version into memory_revisions for rollback.
+CREATE TABLE IF NOT EXISTS memories (
+    memory_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    layer TEXT NOT NULL DEFAULT 'private'
+        CHECK (layer IN ('shared', 'private', 'ephemeral')),
+    owner_agent_id TEXT,
+    category TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL,
+    content TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT '',
+    author_kind TEXT NOT NULL DEFAULT 'tenant',
+    author_agent_id TEXT,
+    important INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'active'
+        CHECK (status IN ('active', 'pending', 'archived')),
+    task_id TEXT,
+    verified_at TEXT NOT NULL,
+    valid_until TEXT,
+    confirmed_by TEXT,
+    confirmed_at TEXT,
+    version INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_memories_tenant_layer
+    ON memories(tenant_id, layer, updated_at);
+CREATE INDEX IF NOT EXISTS idx_memories_owner
+    ON memories(tenant_id, owner_agent_id, layer);
+CREATE TABLE IF NOT EXISTS memory_revisions (
+    memory_id TEXT NOT NULL,
+    tenant_id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    layer TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL,
+    content TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT '',
+    editor_kind TEXT NOT NULL DEFAULT 'tenant',
+    editor_agent_id TEXT,
+    valid_until TEXT,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (memory_id, version)
+);
 -- T11 A2A push: per-task TaskPushNotificationConfig (Bearer/Basic).
 CREATE TABLE IF NOT EXISTS push_configs (
     task_id TEXT PRIMARY KEY,
@@ -4217,3 +4269,126 @@ def search_group_messages(tenant_id, pattern, member_agent_id=None,
             tuple(params),
         ).fetchall()
     return [dict(r) for r in rows]
+
+
+# --- Shared memory library (app/memory_store.py) ---------------------------
+#
+# Plain row access only; layer visibility, signing, confirmation and
+# expiry rules live in app.memory_store. Every query is tenant-scoped:
+# another tenant's memory id is indistinguishable from a missing one.
+
+_MEMORY_COLUMNS = (
+    "memory_id, tenant_id, layer, owner_agent_id, category, title, "
+    "content, source, author_kind, author_agent_id, important, status, "
+    "task_id, verified_at, valid_until, confirmed_by, confirmed_at, "
+    "version, created_at, updated_at"
+)
+
+
+def insert_memory(row):
+    with connect() as conn:
+        conn.execute(
+            f"INSERT INTO memories ({_MEMORY_COLUMNS}) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            tuple(row[k] for k in (
+                "memory_id", "tenant_id", "layer", "owner_agent_id",
+                "category", "title", "content", "source", "author_kind",
+                "author_agent_id", "important", "status", "task_id",
+                "verified_at", "valid_until", "confirmed_by",
+                "confirmed_at", "version", "created_at", "updated_at")),
+        )
+        conn.commit()
+    return get_memory(row["memory_id"], row["tenant_id"])
+
+
+def get_memory(memory_id, tenant_id):
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM memories WHERE memory_id = ? AND tenant_id = ?",
+            (memory_id, tenant_id),
+        ).fetchone()
+    return dict(row) if row is not None else None
+
+
+def list_memories(tenant_id):
+    """All rows of the tenant, newest update first. The service layer
+    filters by layer visibility for the caller."""
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM memories WHERE tenant_id = ? "
+            "ORDER BY updated_at DESC, memory_id DESC",
+            (tenant_id,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def update_memory_row(memory_id, tenant_id, fields):
+    """Apply `fields` (column -> value) and return the fresh row, or
+    None when the id is not in this tenant."""
+    if not fields:
+        return get_memory(memory_id, tenant_id)
+    assignments = ", ".join(f"{k} = ?" for k in fields)
+    with connect() as conn:
+        cur = conn.execute(
+            f"UPDATE memories SET {assignments} "
+            "WHERE memory_id = ? AND tenant_id = ?",
+            (*fields.values(), memory_id, tenant_id),
+        )
+        conn.commit()
+        if cur.rowcount == 0:
+            return None
+    return get_memory(memory_id, tenant_id)
+
+
+def delete_memory(memory_id, tenant_id):
+    """Delete the row and its revisions; returns the deleted row or None."""
+    row = get_memory(memory_id, tenant_id)
+    if row is None:
+        return None
+    with connect() as conn:
+        conn.execute(
+            "DELETE FROM memory_revisions "
+            "WHERE memory_id = ? AND tenant_id = ?",
+            (memory_id, tenant_id),
+        )
+        conn.execute(
+            "DELETE FROM memories WHERE memory_id = ? AND tenant_id = ?",
+            (memory_id, tenant_id),
+        )
+        conn.commit()
+    return row
+
+
+def insert_memory_revision(row):
+    with connect() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO memory_revisions "
+            "(memory_id, tenant_id, version, layer, category, title, "
+            " content, source, editor_kind, editor_agent_id, valid_until, "
+            " created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (row["memory_id"], row["tenant_id"], row["version"],
+             row["layer"], row["category"], row["title"], row["content"],
+             row["source"], row["editor_kind"], row["editor_agent_id"],
+             row["valid_until"], row["created_at"]),
+        )
+        conn.commit()
+
+
+def list_memory_revisions(memory_id, tenant_id):
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM memory_revisions "
+            "WHERE memory_id = ? AND tenant_id = ? ORDER BY version DESC",
+            (memory_id, tenant_id),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_memory_revision(memory_id, tenant_id, version):
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM memory_revisions WHERE memory_id = ? "
+            "AND tenant_id = ? AND version = ?",
+            (memory_id, tenant_id, version),
+        ).fetchone()
+    return dict(row) if row is not None else None

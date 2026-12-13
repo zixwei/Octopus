@@ -107,6 +107,18 @@ Endpoints (all except /health require X-API-Key; /ops/* take the operator key):
   GET  /files/{id}          one file's metadata (404 cross-tenant)
   GET  /files/{id}/download download by id (attachment, nosniff)
   DELETE /files/{id}        delete metadata + bytes (404 cross-tenant)
+  GET  /memories            shared memory library (docs/shared-memory.md):
+                            shared layer for the whole tenant, private
+                            layer owner-only (default), ephemeral per task;
+                            expired marked + sorted last
+  POST /memories            write one memory (signed, source + verified_at;
+                            agent's important shared write -> pending until
+                            the tenant confirms; secrets refused)
+  GET|PATCH|DELETE /memories/{id}  read / edit (author or tenant) / delete
+  POST /memories/{id}/confirm   tenant confirms a pending important entry
+  POST /memories/{id}/archive   archive one ephemeral entry
+  POST /memories/archive-task   archive/destroy a task's ephemeral context
+  GET  /memories/{id}/revisions version history; POST .../rollback restores
   POST /group-chats/{id}/handoffs             owner-started handoff (relay rules)
   GET  /fleet/board          P0 fleet (octopus.fleet): tasks + leases + snapshots,
                             heartbeat table, questions, action cards, in-review list
@@ -190,6 +202,7 @@ from app import fleet as fleet_service
 from app import shared_files as shared_file_service
 from app import secret_vault as vault_service
 from app import search as search_service
+from app import memory_store as memory_service
 from app import skillpedia as skillpedia_service
 from app import wake_notify
 from octopus.fleet import FleetError  # importable via app._p0_path (imported by app.fleet)
@@ -2925,6 +2938,117 @@ def delete_shared_file(file_id: str, auth=Depends(require_api_key)):
         "name": meta["name"], "size": meta["size"],
     })
     return {"deleted": True, "file_id": file_id}
+
+
+# --- Shared memory library (app/memory_store.py) ---
+#
+# Three layers (shared / private-default / ephemeral-per-task) with
+# isolation hard-coded in the service: an agent reads the shared layer
+# plus its own rows, another agent's private row is 404, and an
+# agent's important shared write waits as pending for the tenant to
+# confirm. The tenant key (the user in the app) manages every layer.
+# Writes are signed + audited by id/layer/title only -- never content.
+
+
+def _memory_call(fn, *args, **kwargs):
+    try:
+        return fn(*args, **kwargs)
+    except memory_service.MemoryError_ as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.message)
+
+
+def _memory_audit(auth, action, entry):
+    audit.record(auth["tenant_id"], action, entry["memory_id"], {
+        "tenant_id": auth["tenant_id"],
+        "principal": audit.principal(auth),
+        "layer": entry["layer"], "title": entry["title"],
+        "status": entry["status"], "version": entry["version"],
+    })
+
+
+@app.get("/memories")
+def list_memories(layer: str = Query(default=""),
+                  category: str = Query(default=""),
+                  q: str = Query(default=""),
+                  include_archived: bool = Query(default=False),
+                  auth=Depends(require_api_key)):
+    return _memory_call(
+        memory_service.list_memories, auth,
+        layer=layer or None, category=category or None, query=q or None,
+        include_archived=include_archived)
+
+
+@app.post("/memories", status_code=201)
+def create_memory(body: dict = Body(...), auth=Depends(require_api_key)):
+    entry = _memory_call(memory_service.create, auth, body)
+    _memory_audit(auth, "memory.create", entry)
+    return entry
+
+
+@app.post("/memories/archive-task")
+def archive_task_memories(body: dict = Body(...),
+                          auth=Depends(require_api_key)):
+    task_id = str(body.get("task_id") or "").strip()
+    if not task_id:
+        raise HTTPException(status_code=400, detail="task_id 不能为空")
+    result = _memory_call(memory_service.archive_task, auth, task_id,
+                          destroy=bool(body.get("destroy")))
+    audit.record(auth["tenant_id"], "memory.archive_task", task_id, {
+        "tenant_id": auth["tenant_id"],
+        "principal": audit.principal(auth), **result,
+    })
+    return result
+
+
+@app.get("/memories/{memory_id}")
+def get_memory(memory_id: str, auth=Depends(require_api_key)):
+    return _memory_call(memory_service.get, auth, memory_id)
+
+
+@app.patch("/memories/{memory_id}")
+def update_memory(memory_id: str, body: dict = Body(...),
+                  auth=Depends(require_api_key)):
+    entry = _memory_call(memory_service.update, auth, memory_id, body)
+    _memory_audit(auth, "memory.update", entry)
+    return entry
+
+
+@app.delete("/memories/{memory_id}")
+def delete_memory(memory_id: str, auth=Depends(require_api_key)):
+    entry = _memory_call(memory_service.get, auth, memory_id)
+    result = _memory_call(memory_service.delete, auth, memory_id)
+    _memory_audit(auth, "memory.delete", entry)
+    return result
+
+
+@app.post("/memories/{memory_id}/confirm")
+def confirm_memory(memory_id: str, auth=Depends(require_api_key)):
+    entry = _memory_call(memory_service.confirm, auth, memory_id)
+    _memory_audit(auth, "memory.confirm", entry)
+    return entry
+
+
+@app.post("/memories/{memory_id}/archive")
+def archive_memory(memory_id: str, auth=Depends(require_api_key)):
+    entry = _memory_call(memory_service.archive, auth, memory_id)
+    _memory_audit(auth, "memory.archive", entry)
+    return entry
+
+
+@app.get("/memories/{memory_id}/revisions")
+def memory_revisions(memory_id: str, auth=Depends(require_api_key)):
+    return _memory_call(memory_service.revisions, auth, memory_id)
+
+
+@app.post("/memories/{memory_id}/rollback")
+def rollback_memory(memory_id: str, body: dict = Body(...),
+                    auth=Depends(require_api_key)):
+    version = body.get("version")
+    if not isinstance(version, int):
+        raise HTTPException(status_code=400, detail="version 必须是整数")
+    entry = _memory_call(memory_service.rollback, auth, memory_id, version)
+    _memory_audit(auth, "memory.rollback", entry)
+    return entry
 
 
 # --- T14 artifacts ---

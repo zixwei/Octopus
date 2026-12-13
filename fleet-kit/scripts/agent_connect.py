@@ -100,6 +100,30 @@ Commands:
                                      write PATH (default ./<file name>);
                                      refuses to overwrite unless --force
   files delete <file_id>             delete one file (metadata + bytes)
+  memory list [--layer L] [--category C] [--q TEXT] [--json]
+                                     shared memory library as I may see it:
+                                     shared layer + my own private/ephemeral
+                                     (expired marked, sorted last)
+  memory add <title> <content> [--layer shared|private|ephemeral]
+             [--category C] [--source S] [--task-id T] [--important]
+             [--valid-until ISO]
+                                     write one memory; default layer is
+                                     private -- shared must be explicit, and
+                                     an important shared write waits for the
+                                     user to confirm. Secrets are refused:
+                                     they belong in the secret vault.
+  memory get <memory_id>             read one memory I may see
+  memory update <memory_id> [--title T] [--content C] [--category C]
+             [--source S] [--layer L] [--valid-until ISO]
+                                     edit my own memory (prior version kept
+                                     for rollback)
+  memory delete <memory_id>          delete my own memory
+  memory revisions <memory_id>       version history of one memory
+  memory rollback <memory_id> <version>
+                                     restore an earlier version
+  memory archive-task <task_id> [--destroy]
+                                     task end: archive (or destroy) my
+                                     ephemeral context for that task
 
 Most commands print the Hub's JSON answer; skills-search prints one
 line per hit and skills-get prints the raw markdown (--json on either
@@ -605,6 +629,90 @@ def cmd_files_download(args) -> int:
 def cmd_files_delete(args) -> int:
     file_id = urllib.parse.quote(args.file_id, safe="")
     return emit(*request("DELETE", f"/files/{file_id}"))
+
+
+def cmd_memory_list(args) -> int:
+    params = {}
+    if args.layer:
+        params["layer"] = args.layer
+    if args.category:
+        params["category"] = args.category
+    if args.q:
+        params["q"] = args.q
+    if args.include_archived:
+        params["include_archived"] = "true"
+    path = "/memories"
+    if params:
+        path += "?" + urllib.parse.urlencode(params)
+    status, data = request("GET", path)
+    if status != 200 or args.json:
+        return emit(status, data)
+    entries = data.get("memories", []) if isinstance(data, dict) else []
+    print(f"{len(entries)} memory entry(ies) visible to me")
+    for entry in entries:
+        marks = entry.get("layer", "?")
+        if entry.get("status") != "active":
+            marks += f"/{entry['status']}"
+        if entry.get("expired"):
+            marks += "/expired"
+        print(f"[{marks}] {entry.get('title', '')} "
+              f"({entry.get('memory_id', '')})")
+    return 0
+
+
+def cmd_memory_add(args) -> int:
+    body = {"title": args.title, "content": args.content}
+    for key, value in (("layer", args.layer), ("category", args.category),
+                       ("source", args.source), ("task_id", args.task_id),
+                       ("valid_until", args.valid_until)):
+        if value:
+            body[key] = value
+    if args.important:
+        body["important"] = True
+    return emit(*request("POST", "/memories", body))
+
+
+def cmd_memory_get(args) -> int:
+    memory_id = urllib.parse.quote(args.memory_id, safe="")
+    return emit(*request("GET", f"/memories/{memory_id}"))
+
+
+def cmd_memory_update(args) -> int:
+    body = {}
+    for key, value in (("title", args.title), ("content", args.content),
+                       ("category", args.category), ("source", args.source),
+                       ("layer", args.layer),
+                       ("valid_until", args.valid_until),
+                       ("task_id", args.task_id)):
+        if value is not None:
+            body[key] = value
+    if not body:
+        print("agent_connect: nothing to update", file=sys.stderr)
+        return 2
+    memory_id = urllib.parse.quote(args.memory_id, safe="")
+    return emit(*request("PATCH", f"/memories/{memory_id}", body))
+
+
+def cmd_memory_delete(args) -> int:
+    memory_id = urllib.parse.quote(args.memory_id, safe="")
+    return emit(*request("DELETE", f"/memories/{memory_id}"))
+
+
+def cmd_memory_revisions(args) -> int:
+    memory_id = urllib.parse.quote(args.memory_id, safe="")
+    return emit(*request("GET", f"/memories/{memory_id}/revisions"))
+
+
+def cmd_memory_rollback(args) -> int:
+    memory_id = urllib.parse.quote(args.memory_id, safe="")
+    return emit(*request("POST", f"/memories/{memory_id}/rollback",
+                         {"version": args.version}))
+
+
+def cmd_memory_archive_task(args) -> int:
+    return emit(*request("POST", "/memories/archive-task",
+                         {"task_id": args.task_id,
+                          "destroy": bool(args.destroy)}))
 
 
 def _valid_slug(slug: str) -> bool:
@@ -1134,6 +1242,64 @@ def main(argv=None) -> int:
         help="print one granted secret's value to stdout")
     sp.add_argument("name")
     sp.set_defaults(fn=cmd_secrets_get)
+    p = sub.add_parser(
+        "memory", help="shared memory library: shared layer + my own "
+                       "private/ephemeral (default private, shared is "
+                       "explicit; important shared waits for user confirm)")
+    memory_sub = p.add_subparsers(dest="memory_command", required=True)
+    mp = memory_sub.add_parser("list", parents=[common],
+                               help="list memories visible to me")
+    mp.add_argument("--layer", choices=("shared", "private", "ephemeral"))
+    mp.add_argument("--category")
+    mp.add_argument("--q")
+    mp.add_argument("--include-archived", action="store_true")
+    mp.add_argument("--json", action="store_true")
+    mp.set_defaults(fn=cmd_memory_list)
+    mp = memory_sub.add_parser("add", parents=[common],
+                               help="write one memory (default private)")
+    mp.add_argument("title")
+    mp.add_argument("content")
+    mp.add_argument("--layer", choices=("shared", "private", "ephemeral"))
+    mp.add_argument("--category")
+    mp.add_argument("--source")
+    mp.add_argument("--task-id")
+    mp.add_argument("--important", action="store_true")
+    mp.add_argument("--valid-until")
+    mp.set_defaults(fn=cmd_memory_add)
+    mp = memory_sub.add_parser("get", parents=[common],
+                               help="read one memory")
+    mp.add_argument("memory_id")
+    mp.set_defaults(fn=cmd_memory_get)
+    mp = memory_sub.add_parser("update", parents=[common],
+                               help="edit my own memory")
+    mp.add_argument("memory_id")
+    mp.add_argument("--title")
+    mp.add_argument("--content")
+    mp.add_argument("--category")
+    mp.add_argument("--source")
+    mp.add_argument("--layer", choices=("shared", "private", "ephemeral"))
+    mp.add_argument("--task-id")
+    mp.add_argument("--valid-until")
+    mp.set_defaults(fn=cmd_memory_update)
+    mp = memory_sub.add_parser("delete", parents=[common],
+                               help="delete my own memory")
+    mp.add_argument("memory_id")
+    mp.set_defaults(fn=cmd_memory_delete)
+    mp = memory_sub.add_parser("revisions", parents=[common],
+                               help="version history of one memory")
+    mp.add_argument("memory_id")
+    mp.set_defaults(fn=cmd_memory_revisions)
+    mp = memory_sub.add_parser("rollback", parents=[common],
+                               help="restore an earlier version")
+    mp.add_argument("memory_id")
+    mp.add_argument("version", type=int)
+    mp.set_defaults(fn=cmd_memory_rollback)
+    mp = memory_sub.add_parser(
+        "archive-task", parents=[common],
+        help="archive (or --destroy) my ephemeral context for a task")
+    mp.add_argument("task_id")
+    mp.add_argument("--destroy", action="store_true")
+    mp.set_defaults(fn=cmd_memory_archive_task)
     args = parser.parse_args(argv)
 
     if args.command == "redeem":

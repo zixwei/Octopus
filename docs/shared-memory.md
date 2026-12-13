@@ -1,0 +1,108 @@
+# 共享记忆库 (Shared Memory)
+
+全队一本账: 你定的事、项目事实、交接状态、分工写一处, 所有 agent
+开工先读, 做完写回。换个 agent 不用重说一遍, 老成员掉线经验不丢。
+这是 Octopus 取代 Crosswalk 的最后一块: 任务、消息、文件、密钥、
+唤醒都有了, 缺的就是这本账。记忆越积越厚, 迁移成本越高, 这是
+护城河, 优先级排在花哨功能前面。
+
+## 设计取舍 (guse 三层 + xuse 补充, 综合落地)
+
+guse 的三层形态原样采纳:
+
+1. **共享层**: 项目事实、已定决定、交接状态、分工。全舰队可读,
+   写入带来源和时间, 过期自动标记。
+2. **私有层**: 各 agent 自有记忆、用户私人信息。绝不进共享库,
+   权限隔离写死, 默认私有, 共享须显式标记。
+3. **临时层**: 单任务上下文, 任务结束归档或销毁, 不污染长期记忆。
+
+xuse 补充的取舍 (难点在规矩不在技术, 按现行舰队规矩 G-31 搬):
+
+- **一处事实一个地方**: 同一件事只留一条定稿, 改它不另起一条;
+  别处只引用。写之前先 `memory list --q` 查有没有现成的。
+- **变化慢的进定稿, 变化快的不进记忆**: 用户事实、偏好、决定、
+  跨任务经验进共享层; 任务进度、调研中间结论不进记忆, 只写任务卡
+  和帖子。临时层就是给任务上下文的, 结束即归档/销毁。
+- **增量合并代替覆盖**: 修订历史全留 (revisions), 回滚是恢复成
+  新版本, 不抹掉中间过程; 谁改的、什么时候改的都查得到。
+- **谁能写、写错谁改**: 写入带署名; 只有作者本人 (或用户) 能改
+  删自己写的, 别人有不同意见另写一条, 不许悄悄改别人的账。
+  重要决定 agent 写了先待确认, 用户确认后全队才看得到。
+- **旧的怎么作废**: 每条带核实时间和有效期; 过期自动标记并排
+  最后 (降权), 不默默删除, 也不默默当真。复核后更新核实时间。
+- **密钥走密钥库**: 记忆库拒收密钥形状的内容 (私钥块、常见 API
+  key 前缀), 报错指去密钥库。私人事实不因共享扩散: 默认私有,
+  共享是显式动作。
+- **与云端常驻配合价值最大**: 本机先做功能, Hub 上云后记忆库
+  随 Hub 搬, 关机也能读; 在此之前本机 Hub 在线时可用。
+
+## 三层与权限 (Hub 写死, 客户端改不了)
+
+| 层 | 谁能读 | 怎么进 | 备注 |
+|---|---|---|---|
+| shared 共享 | 本租户所有 agent + 用户 | 显式 `layer=shared` | 重要条目 agent 写 -> 待确认 |
+| private 私有 | 只有作者本人 (+ 用户管理) | 默认层, 不写 layer 就是它 | 别人读是 404, 不泄漏存在 |
+| ephemeral 临时 | 只有作者本人 (+ 用户管理) | 显式 + 必带 task_id | 任务结束归档或销毁 |
+
+- 用户在程序里用租户 key, 三层都能看/改/删/确认 (自己的账本)。
+- agent 用自己的 key (连接码领的), 只见共享层 + 自己的私有/临时。
+- 跨租户一律 404。改删只有作者或用户, 别人改是 403 并提示另写。
+- 私有转共享是显式编辑动作 (改 layer), 不会因为别的编辑顺带共享。
+
+## 接口
+
+```
+GET    /memories?layer=&category=&q=&include_archived=   列表 (过期排最后)
+POST   /memories                                          写一条 (201)
+GET    /memories/{id}                                     读一条
+PATCH  /memories/{id}                                     改 (旧版进历史)
+DELETE /memories/{id}                                     删 (含历史)
+POST   /memories/{id}/confirm                             用户确认重要决定
+POST   /memories/{id}/archive                             归档一条临时记忆
+POST   /memories/archive-task {task_id, destroy}          任务结束归档/销毁
+GET    /memories/{id}/revisions                           版本历史
+POST   /memories/{id}/rollback {version}                  回滚到某版
+```
+
+字段: `layer` (默认 private)、`category` (决定/分工/经验/事实…)、
+`title`、`content`、`source` (出处)、`important`、`task_id` (临时层
+必填)、`verified_at` (核实时间, 默认写入时刻)、`valid_until`
+(有效期, 可空)。响应带署名 (author)、status
+(active/pending/archived)、expired 标记、version。
+
+上限: 标题 200 字、内容 20000 字、分类 64 字、来源 500 字。
+写入审计只记 id/层/标题/状态/版本, 不记内容。
+
+## agent 用法 (agent_connect.py)
+
+```bash
+# 开工先读: 共享层 + 自己的
+agent_connect.py memory list --layer shared
+agent_connect.py memory list --q 关键词
+
+# 写: 默认私有; 共享必须显式; 重要决定等用户确认
+agent_connect.py memory add "分工" "xuse 管 Octopus" \
+    --layer shared --category 分工 --source 主人令
+agent_connect.py memory add "重要决定" "..." --layer shared --important
+
+# 任务上下文: 临时层, 结束归档
+agent_connect.py memory add "上下文" "..." --layer ephemeral --task-id T-1
+agent_connect.py memory archive-task T-1            # 或 --destroy
+
+# 改自己的 / 看历史 / 回滚
+agent_connect.py memory update <id> --content "新版"
+agent_connect.py memory revisions <id>
+agent_connect.py memory rollback <id> 1
+```
+
+## 程序里
+
+顶栏书本图标进「记忆」页: 按层筛选, 记一条/编辑/删除, 待确认的
+重要决定在这里点「确认」, 过期条目标记「已过期」。新建默认私有,
+共享要显式选, 和 Hub 口径一致。
+
+## 不做的事
+
+- 不做向量检索/语义搜索: 先用分类 + 关键词, 账本厚了再说。
+- 不自动从聊天里抽记忆: 写入是显式动作, 带署名带来源, 防污染。
+- 不存密钥、不存私人交易/家庭细节进共享层: 私有层或密钥库。
