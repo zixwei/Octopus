@@ -1,7 +1,7 @@
 {
-  "version": "0.1.28",
-  "notes": "0.1.28: 连接弹窗人话/隧道链改序 Pinggy 优先/白边 setAsFrameless/悬浮白框深色/技能库图标更名 Skillpedia。已装旧版可程序内升级。",
-  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.28/agent-fleet-setup-0.1.28.exe",
-  "windows_size_mb": 40.0,
-  "windows_sha256": "709a809b89c4a7ebc779de54c92e8982eb009aed4d24f3cfd618158a72c7fe3f"
+  "version": "0.1.30",
+  "notes": "0.1.30: 连接器官方 logo+自定义连接器, Skillpedia 实时更新。已装旧版可程序内升级。",
+  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.30/agent-fleet-setup-0.1.30.exe",
+  "windows_size_mb": 40.1,
+  "windows_sha256": "58a5e2cd7fc1b96fc2508dae473a19461883440614b4424deb9d9410e5be527e"
 }
