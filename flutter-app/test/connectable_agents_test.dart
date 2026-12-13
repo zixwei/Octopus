@@ -4,10 +4,10 @@ import 'package:octopus/core/third_party_connectors.dart';
 import 'package:octopus/core/vendor_logos.dart';
 
 void main() {
-  test('可连接 agent 目录: 4 家按厂商列出, 指引与形态齐全', () {
+  test('可连接 agent 目录: 按厂商列出, 指引与形态齐全', () {
     expect(
       connectableAgentCatalog.map((ConnectableAgentDef d) => d.id),
-      <String>['gemini', 'antigravity', 'manus', 'cue'],
+      <String>['gemini', 'antigravity', 'manus', 'cue', 'grok'],
     );
     for (final ConnectableAgentDef def in connectableAgentCatalog) {
       expect(def.name, isNotEmpty, reason: def.id);
@@ -29,6 +29,9 @@ void main() {
     expect(connectableAgentById('antigravity')!.hasApiKeyOption, isFalse);
     expect(connectableAgentById('manus')!.hasApiKeyOption, isFalse);
     expect(connectableAgentById('cue')!.hasApiKeyOption, isFalse);
+    expect(connectableAgentById('grok')!.vendorLabel, 'xAI');
+    expect(connectableAgentById('grok')!.guide, contains('api.x.ai'));
+    expect(connectableAgentById('grok')!.guide, contains('不要混填'));
   });
 
   test('agent 不进连接器目录, 连接器页只留第三方应用', () {
