@@ -40,11 +40,24 @@ void main() {
       expect(byId.keys.toSet(), <String>{
         'github',
         'google-workspace',
+        'gmail',
+        'outlook',
         'notion',
         'slack',
         'crosswalk',
         'magpie',
       });
+      // Gmail/Outlook: 网页 OAuth 一键登录 + 官方 logo + 只读明示。
+      expect(byId['gmail']!.googleSignIn, isTrue);
+      expect(byId['gmail']!.googleScope, contains('gmail.readonly'));
+      expect(byId['gmail']!.googleScope, isNot(contains('drive')));
+      expect(byId['gmail']!.logoAsset, 'assets/connectors/logo-gmail.png');
+      expect(byId['gmail']!.keyHelp, contains('只申请 Gmail 只读'));
+      expect(byId['gmail']!.keyHelp, contains('agent 还不能经 Octopus 读邮件'));
+      expect(byId['outlook']!.microsoftSignIn, isTrue);
+      expect(byId['outlook']!.logoAsset, 'assets/connectors/logo-outlook.png');
+      expect(byId['outlook']!.keyHelp, contains('Mail.Read'));
+      expect(byId['outlook']!.keyHelp, contains('agent 还不能经 Octopus 读邮件'));
       for (final String agentId in <String>[
         'gemini',
         'antigravity',
