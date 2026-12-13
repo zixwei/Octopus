@@ -62,10 +62,13 @@ Type: filesandordirs; Name: "{app}\hub"
 
 [Files]
 Source: "..\build\windows\x64\runner\Release\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+; 图标单独一份带版本号的文件名: Windows 图标缓存按路径钉住旧图, 同路径换图不刷新;
+; 每版新文件名迫使 Explorer/任务栏重新读图标。
+Source: "runner\resources\app_icon.ico"; DestDir: "{app}"; DestName: "octopus-icon-{#AppVersion}.ico"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\Octopus"; Filename: "{app}\agent_fleet.exe"; AppUserModelID: "AgentFleet.Desktop"
-Name: "{autodesktop}\Octopus"; Filename: "{app}\agent_fleet.exe"; AppUserModelID: "AgentFleet.Desktop"; Tasks: desktopicon
+Name: "{autoprograms}\Octopus"; Filename: "{app}\agent_fleet.exe"; IconFilename: "{app}\octopus-icon-{#AppVersion}.ico"; AppUserModelID: "AgentFleet.Desktop"
+Name: "{autodesktop}\Octopus"; Filename: "{app}\agent_fleet.exe"; IconFilename: "{app}\octopus-icon-{#AppVersion}.ico"; AppUserModelID: "AgentFleet.Desktop"; Tasks: desktopicon
 
 [Run]
 ; 静默更新 (/VERYSILENT) 也要在装完后自动重新打开应用, 所以不加 skipifsilent。
@@ -130,4 +133,16 @@ begin
         '如需降级, 请先卸载当前版本。', mbError, MB_OK, IDOK);
       Result := False;
     end;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  ResultCode: Integer;
+begin
+  if CurStep = ssPostInstall then
+  begin
+    { 刷新 Windows 图标缓存, 让任务栏/快捷方式立刻换新图标 (免管理员)。 }
+    Exec(ExpandConstant('{sys}\ie4uinit.exe'), '-show', '', SW_HIDE,
+      ewNoWait, ResultCode);
+  end;
 end;
