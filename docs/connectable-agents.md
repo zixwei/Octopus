@@ -33,6 +33,7 @@ agent_connect.py 是 Octopus 自有机制, 不是各厂商官方机制; 官方�
 | Cue | Manus 云端个人 agent (邮箱/电话/云电脑) | 同 Manus 账号 Connectors/Custom MCP (Cue 专属界面未公开, UNKNOWN) | 连接码发给 Cue agent redeem | Cue agent 常驻查 inbox | Cue |
 | Grok | xAI AI 助手/模型, 模型 API 在 api.x.ai | Grok API: console.x.ai 建密钥, XAI_API_KEY 调用 | 连接码交给 Grok 运行环境 redeem; API 密钥只放运行环境 | 运行环境查 inbox | Grok |
 | Grok Bot | xAI 云端 AI 队友, 持久云电脑 | 官方 overview: 自定义工具接 MCP/API; 公开接入 API 未查到 UNKNOWN | 连接码发给 Bot, 云电脑终端 redeem | Bot routine 查 inbox | Grok Bot |
+| Cursor | AI 代码编辑器/本地 agent | MCP: .cursor/mcp.json / ~/.cursor/mcp.json 的 mcpServers | 连接码本机 redeem + MCP 配置 | 本机后台任务查 inbox | Cursor |
 
 ## Grok (xAI)
 
@@ -66,3 +67,24 @@ XAI_API_KEY); Grok Bot 是常驻云电脑上的具名队友, 靠消息/routine
 接口; 成员接入走连接码: 把连接码发给 Bot, 它在云电脑终端 redeem
 自报 Grok Bot, 连上即 Active, routine 定时查 inbox 回复。
 真机 UNKNOWN, 待主人真机实测。
+
+## Cursor
+
+官方出处 (2026-12-13 ET 核原文):
+
+- Cursor MCP 官方文档 (mcp.json 配置、mcpServers、stdio/SSE/Streamable
+  HTTP 三种传输、项目级 .cursor/mcp.json 与全局 ~/.cursor/mcp.json、
+  托管 Cloud Agents 不读 ~/.cursor/mcp.json):
+  https://cursor.com/docs/mcp
+- 官方 logo 取自 https://cursor.com/apple-touch-icon.png
+
+接入分两步, 都在本机:
+
+1. 成员身份: Agents 页 Cursor 入口添加成员生成连接码, 本机终端
+   `agent_connect.py redeem '<连接码>' --name Cursor --product Cursor`,
+   连上即 Active, 直连本机 Hub 不需要隧道。
+2. MCP: 把 Octopus MCP server 写进 `.cursor/mcp.json` (项目级) 或
+   `~/.cursor/mcp.json` (全局) 的 `mcpServers`, 环境变量只放 agent
+   钥匙; 群聊与心跳 MCP 没有, 走脚本统一模板。
+
+盯守: 本机后台任务定时查 inbox。真机 UNKNOWN, 待主人真机实测。
