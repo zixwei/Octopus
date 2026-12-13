@@ -195,7 +195,7 @@ class NotionSignIn {
     final LoopbackReceiver receiver;
     try {
       receiver = await LoopbackReceiver.start(
-          port: notionCallbackPort, host: 'localhost');
+          port: notionCallbackPort, host: 'localhost', providerName: 'Notion');
     } catch (_) {
       throw const GoogleSignInException(GoogleSignInError.authFailed,
           '本机回调端口 $notionCallbackPort 被占用, 请关掉占用它的程序后重试');
