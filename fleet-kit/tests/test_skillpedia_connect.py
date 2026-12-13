@@ -55,15 +55,22 @@ def skillpedia_env(tmp_path, monkeypatch):
     monkeypatch.setenv("AI_FLEET_SKILLPEDIA_TTL_SECONDS", "3600")
     calls = []
 
-    def fake_fetch(url, timeout=30.0):
+    skillpedia._refresh_state.update(
+        refreshing=False, checked_at=None, error=None, updated=None)
+
+    def fake_fetch(url, timeout=30.0, etag=None, last_modified=None):
         calls.append(url)
         if url.endswith("/api/index.json"):
-            return json.dumps(INDEX).encode()
+            if etag == '"v1"':
+                return b"", {}, True
+            return json.dumps(INDEX).encode(), {"etag": '"v1"'}, False
         if url.endswith("/api/skills/video-editing.md"):
-            return MD_WIRE.encode()
+            return MD_WIRE.encode(), {}, False
         raise OSError(f"unexpected fetch {url}")
 
-    monkeypatch.setattr(skillpedia, "_fetch", fake_fetch)
+    monkeypatch.setattr(skillpedia, "_fetch_full", fake_fetch)
+    monkeypatch.setattr(skillpedia, "_fetch",
+                        lambda url, timeout=30.0: fake_fetch(url)[0])
     return calls
 
 
@@ -99,10 +106,14 @@ def test_offline_falls_back_to_stale_cache(skillpedia_env, monkeypatch):
     skillpedia.get_skill("video-editing")
     monkeypatch.setenv("AI_FLEET_SKILLPEDIA_TTL_SECONDS", "0")
 
-    def dead_fetch(url, timeout=30.0):
+    def dead_fetch(url, timeout=30.0, etag=None, last_modified=None):
         raise OSError("network down")
 
-    monkeypatch.setattr(skillpedia, "_fetch", dead_fetch)
+    monkeypatch.setattr(skillpedia, "_fetch_full", dead_fetch)
+    monkeypatch.setattr(skillpedia, "_fetch",
+                        lambda url, timeout=30.0: dead_fetch(url)[0])
+    status = skillpedia.refresh_index()
+    assert status["stale"] is True and status["count"] == 3
     out = skillpedia.search("ffmpeg")
     assert out["index"]["stale"] is True
     assert out["results"][0]["slug"] == "video-editing"
@@ -111,10 +122,10 @@ def test_offline_falls_back_to_stale_cache(skillpedia_env, monkeypatch):
 
 
 def test_no_cache_and_fetch_fails_is_explicit_error(monkeypatch):
-    def dead_fetch(url, timeout=30.0):
+    def dead_fetch(url, timeout=30.0, etag=None, last_modified=None):
         raise OSError("network down")
 
-    monkeypatch.setattr(skillpedia, "_fetch", dead_fetch)
+    monkeypatch.setattr(skillpedia, "_fetch_full", dead_fetch)
     with pytest.raises(skillpedia.SkillpediaUnavailable):
         skillpedia.load_index()
 
@@ -145,16 +156,19 @@ def _serve(monkeypatch, index, md_by_slug):
     """换一套索引+全文拉取桩, 返回调用记录。"""
     calls = []
 
-    def fake_fetch(url, timeout=30.0):
+    def fake_fetch(url, timeout=30.0, etag=None, last_modified=None):
         calls.append(url)
         if url.endswith("/api/index.json"):
-            return json.dumps(index).encode()
+            return json.dumps(index).encode(), {}, False
         for slug, body in md_by_slug.items():
             if url.endswith(f"/api/skills/{slug}.md"):
-                return body if isinstance(body, bytes) else body.encode()
+                body = body if isinstance(body, bytes) else body.encode()
+                return body, {}, False
         raise OSError(f"unexpected fetch {url}")
 
-    monkeypatch.setattr(skillpedia, "_fetch", fake_fetch)
+    monkeypatch.setattr(skillpedia, "_fetch_full", fake_fetch)
+    monkeypatch.setattr(skillpedia, "_fetch",
+                        lambda url, timeout=30.0: fake_fetch(url)[0])
     return calls
 
 
@@ -224,3 +238,79 @@ def test_hash_field_and_malformed_hash_not_downgraded():
     # 畸形 hash 直接拒绝, 不降级成只验格式放行。
     with pytest.raises(skillpedia.SkillpediaIntegrityError):
         skillpedia._verify_skill_content({"slug": "x", "sha256": "not-hex"}, MD.encode())
+
+
+def test_refresh_304_unchanged_keeps_index(skillpedia_env):
+    skillpedia.load_index()
+    status = skillpedia.refresh_index()
+    assert status["unchanged"] is True and status["updated"] is False
+    assert status["count"] == 3 and status["checked_at"]
+    assert status["stale"] is False
+
+
+def test_refresh_picks_up_new_skills(skillpedia_env, monkeypatch):
+    skillpedia.load_index()
+    bigger = copy.deepcopy(INDEX)
+    bigger["skills"].append(
+        {"slug": "brand-new", "name": "brand-new", "description": "new",
+         "category": "misc", "tags": [], "risk": "unreviewed",
+         "url": "https://example.test/skills/brand-new/",
+         "md": "https://example.test/api/skills/brand-new.md", "bytes": 10})
+
+    def fake_fetch(url, timeout=30.0, etag=None, last_modified=None):
+        assert etag == '"v1"'  # 条件请求带上旧 ETag
+        return json.dumps(bigger).encode(), {"etag": '"v2"'}, False
+
+    monkeypatch.setattr(skillpedia, "_fetch_full", fake_fetch)
+    status = skillpedia.refresh_index()
+    assert status["updated"] is True and status["count"] == 4
+    out = skillpedia.search("brand-new")
+    assert [r["slug"] for r in out["results"]] == ["brand-new"]
+
+
+def test_refresh_failure_keeps_old_index(skillpedia_env, monkeypatch):
+    skillpedia.load_index()
+
+    def dead_fetch(url, timeout=30.0, etag=None, last_modified=None):
+        raise OSError("network down")
+
+    monkeypatch.setattr(skillpedia, "_fetch_full", dead_fetch)
+    status = skillpedia.refresh_index()
+    assert status["stale"] is True and status["count"] == 3
+    assert "refresh failed" in status["error"]
+    out = skillpedia.search("ffmpeg")
+    assert out["results"][0]["slug"] == "video-editing"
+
+
+def test_search_background_refresh_does_not_block(skillpedia_env, monkeypatch):
+    import threading
+    import time as _time
+    skillpedia.load_index()
+    monkeypatch.setenv("AI_FLEET_SKILLPEDIA_TTL_SECONDS", "0")
+    gate = threading.Event()
+
+    def slow_fetch(url, timeout=30.0, etag=None, last_modified=None):
+        gate.wait(5)
+        return b"", {}, True
+
+    monkeypatch.setattr(skillpedia, "_fetch_full", slow_fetch)
+    start = _time.time()
+    out = skillpedia.search("ffmpeg")
+    assert _time.time() - start < 2  # 不等后台刷新
+    assert out["results"][0]["slug"] == "video-editing"
+    gate.set()
+    for _ in range(50):
+        if not skillpedia._refresh_state["refreshing"]:
+            break
+        _time.sleep(0.1)
+
+
+def test_refresh_endpoint(skillpedia_env):
+    client = TestClient(app)
+    assert client.post("/skills/refresh").status_code == 401
+    headers = {"X-API-Key": "smoke-test-key"}
+    r = client.post("/skills/refresh", headers=headers)
+    assert r.status_code == 200, r.text
+    assert r.json()["count"] == 3 and r.json()["checked_at"]
+    r = client.get("/skills/status", params={"check": "true"}, headers=headers)
+    assert r.status_code == 200 and r.json()["unchanged"] is True
