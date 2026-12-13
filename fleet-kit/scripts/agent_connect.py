@@ -69,6 +69,11 @@ Commands:
                                      Email is stored only until the Hub
                                      gains a mail transport.
   wake-show                          show my registered wake channel
+  wait [--since N] [--timeout S]     long-poll: park until the Hub pushes
+                                     a wake for me (urgent/normal), then
+                                     print it; empty batch on timeout.
+                                     Re-run with --since <latest_seq>.
+                                     Zero polling while parked.
   skills-search [query] [--category C] [--limit N] [--json]
                                      search Skillpedia via the Hub
                                      (GET /skills/search)
@@ -192,7 +197,8 @@ def save_state(path, state):
 
 
 def request(method: str, path: str, body: dict | None = None,
-            hub: str | None = None, key: str | None = None):
+            hub: str | None = None, key: str | None = None,
+            timeout: int = 30):
     data = None if body is None else json.dumps(body).encode("utf-8")
     # serveo 匿名隧道对浏览器显示警告页, API 请求带此头绕过 (官方口径,
     # #95 跟进 R4); 对 cloudflare/pinggy/直连无害, 统一带。
@@ -214,7 +220,7 @@ def request(method: str, path: str, body: dict | None = None,
     # trust_env=False.
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        with opener.open(req, timeout=30) as resp:
+        with opener.open(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8")
             return resp.status, json.loads(raw) if raw else {}
     except urllib.error.HTTPError as exc:
@@ -439,6 +445,13 @@ def cmd_group_read(args) -> int:
 def cmd_wake_show(_args) -> int:
     agent = urllib.parse.quote(AGENT_ID, safe="")
     return emit(*request("GET", f"/agents/{agent}/wake"))
+
+
+def cmd_wait(args) -> int:
+    timeout = max(0, min(args.timeout, 55))
+    return emit(*request(
+        "GET", f"/agents/me/wait?since={args.since}&timeout={timeout}",
+        timeout=timeout + 10))
 
 
 def cmd_wake_register(args) -> int:
@@ -1169,6 +1182,13 @@ def main(argv=None) -> int:
     sub.add_parser("wake-show", parents=[common],
                    help="show my registered wake channel"
                    ).set_defaults(fn=cmd_wake_show)
+    p = sub.add_parser("wait", parents=[common],
+                       help="long-poll until the Hub pushes a wake for me")
+    p.add_argument("--since", type=int, default=0,
+                   help="wake seq cursor from the previous wait")
+    p.add_argument("--timeout", type=int, default=25,
+                   help="park seconds, 0-55 (default 25)")
+    p.set_defaults(fn=cmd_wait)
     p = sub.add_parser("skills-search", parents=[common],
                        help="search Skillpedia skills via the Hub")
     p.add_argument("query", nargs="?", default="",
