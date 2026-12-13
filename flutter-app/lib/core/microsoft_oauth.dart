@@ -9,6 +9,8 @@ import 'package:flutter/services.dart' show AssetBundle, rootBundle;
 import 'google_oauth.dart'
     show
         BrowserLauncher,
+        GoogleSignInError,
+        GoogleSignInException,
         LoopbackReceiver,
         codeChallengeS256,
         generateCodeVerifier,
