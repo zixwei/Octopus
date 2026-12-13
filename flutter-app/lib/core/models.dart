@@ -1786,3 +1786,81 @@ String globalSearchErrorText(Object error) {
   }
   return '搜索失败。点重试再试一次, 还不行就重启 Octopus。';
 }
+
+/// 共享记忆库一条 (GET /memories 行, docs/shared-memory.md)。
+/// 三层: shared 全队可读 / private 默认私有只有本人 / ephemeral 单任务临时。
+class MemoryEntry {
+  const MemoryEntry({
+    required this.memoryId,
+    this.layer = 'private',
+    this.ownerAgentId,
+    this.category = '',
+    this.title = '',
+    this.content = '',
+    this.source = '',
+    this.authorKind = '',
+    this.authorAgentId,
+    this.important = false,
+    this.status = 'active',
+    this.taskId,
+    this.verifiedAt,
+    this.validUntil,
+    this.expired = false,
+    this.version = 1,
+    this.updatedAt,
+  });
+
+  final String memoryId;
+  final String layer;
+  final String? ownerAgentId;
+  final String category;
+  final String title;
+  final String content;
+  final String source;
+  final String authorKind;
+  final String? authorAgentId;
+  final bool important;
+
+  /// active / pending (重要决定待用户确认) / archived (临时层已归档)。
+  final String status;
+  final String? taskId;
+  final DateTime? verifiedAt;
+  final DateTime? validUntil;
+  final bool expired;
+  final int version;
+  final DateTime? updatedAt;
+
+  String get layerLabel => switch (layer) {
+        'shared' => '共享',
+        'ephemeral' => '临时',
+        _ => '私有',
+      };
+
+  String get authorLabel {
+    final String? agentId = authorAgentId;
+    if (agentId != null && agentId.isNotEmpty) return agentId;
+    return authorKind == 'agent' ? 'agent' : '我';
+  }
+
+  factory MemoryEntry.fromJson(Map<String, dynamic> json) {
+    return MemoryEntry(
+      memoryId: readString(json, 'memory_id') ?? '',
+      layer: readString(json, 'layer') ?? 'private',
+      ownerAgentId: readString(json, 'owner_agent_id'),
+      category: readString(json, 'category') ?? '',
+      title: readString(json, 'title') ?? '',
+      content: readString(json, 'content') ?? '',
+      source: readString(json, 'source') ?? '',
+      authorKind: readString(json, 'author_kind') ?? '',
+      authorAgentId: readString(json, 'author_agent_id'),
+      important: readBool(json, 'important') ?? false,
+      status: readString(json, 'status') ?? 'active',
+      taskId: readString(json, 'task_id'),
+      verifiedAt: _parseDateTime(json['verified_at']),
+      validUntil: _parseDateTime(json['valid_until']),
+      expired: readBool(json, 'expired') ?? false,
+      version: readInt(json, 'version') ?? 1,
+      updatedAt: _parseDateTime(json['updated_at']),
+    );
+  }
+}

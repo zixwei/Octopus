@@ -1,0 +1,465 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../core/api_client.dart';
+import '../core/errors.dart';
+import '../core/models.dart';
+import '../theme/app_theme.dart';
+import '../widgets/app_top_bar.dart';
+
+/// 共享记忆库页 (docs/shared-memory.md): 全队一本账, 分三层。
+/// 共享层所有 agent 可读; 私有层默认私有只有本人; 临时层是单任务
+/// 上下文, 任务结束归档。过期条目标记「已过期」排最后; agent 写的
+/// 重要决定先待确认, 在这里点确认后全队才看得到。密钥不进记忆库。
+class MemoryPage extends ConsumerStatefulWidget {
+  const MemoryPage({super.key});
+
+  @override
+  ConsumerState<MemoryPage> createState() => _MemoryPageState();
+}
+
+class _MemoryPageState extends ConsumerState<MemoryPage> {
+  List<MemoryEntry> _entries = const <MemoryEntry>[];
+  bool _loading = true;
+  String? _error;
+  String _layerFilter = '';
+  final Set<String> _busyIds = <String>{};
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final List<MemoryEntry> entries = await ref
+          .read(apiClientProvider)
+          .listMemories(layer: _layerFilter, includeArchived: true);
+      if (!mounted) return;
+      setState(() {
+        _entries = entries;
+        _loading = false;
+      });
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = e.statusCode == 404
+            ? '当前 Hub 还没有共享记忆库, 升级 Hub 后再试'
+            : e.message;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = '加载记忆失败, 请重试';
+      });
+    }
+  }
+
+  void _snack(String text) {
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  Future<void> _edit({MemoryEntry? entry}) async {
+    final Map<String, dynamic>? body = await showDialog<Map<String, dynamic>>(
+      context: context,
+      builder: (BuildContext ctx) => _MemoryEditDialog(entry: entry),
+    );
+    if (body == null || !mounted) return;
+    try {
+      if (entry == null) {
+        await ref.read(apiClientProvider).createMemory(body);
+        _snack('已记下');
+      } else {
+        await ref.read(apiClientProvider).updateMemory(entry.memoryId, body);
+        _snack('已保存, 旧版留了历史可回滚');
+      }
+      await _load();
+    } on ApiException catch (e) {
+      if (mounted) _snack('保存失败: ${e.message}');
+    } catch (_) {
+      if (mounted) _snack('保存失败, 请重试');
+    }
+  }
+
+  Future<void> _confirm(MemoryEntry entry) async {
+    if (_busyIds.contains(entry.memoryId)) return;
+    setState(() => _busyIds.add(entry.memoryId));
+    try {
+      await ref.read(apiClientProvider).confirmMemory(entry.memoryId);
+      if (!mounted) return;
+      _snack('已确认, 全队都能看到了');
+      await _load();
+    } on ApiException catch (e) {
+      if (mounted) _snack('确认失败: ${e.message}');
+    } catch (_) {
+      if (mounted) _snack('确认失败, 请重试');
+    } finally {
+      if (mounted) setState(() => _busyIds.remove(entry.memoryId));
+    }
+  }
+
+  Future<void> _delete(MemoryEntry entry) async {
+    final bool? ok = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext ctx) => AlertDialog(
+        title: const Text('删除记忆'),
+        content: Text('确定删除「${entry.title}」吗? 历史版本也会一起删掉。'),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('删除'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    try {
+      await ref.read(apiClientProvider).deleteMemory(entry.memoryId);
+      if (!mounted) return;
+      _snack('已删除');
+      await _load();
+    } on ApiException catch (e) {
+      if (mounted) _snack('删除失败: ${e.message}');
+    } catch (_) {
+      if (mounted) _snack('删除失败, 请重试');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    return Scaffold(
+      body: Padding(
+        padding: PageHeader.pagePadding,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            PageHeader(
+              title: '记忆',
+              subtitle: '共享记忆库: 定过的事写一处, 所有 agent 开工先读。'
+                  '默认私有, 共享要显式选; 密钥不要放这里, 放密钥库。',
+              actions: <Widget>[
+                IconButton(
+                  tooltip: '刷新',
+                  onPressed: _loading ? null : _load,
+                  icon: const Icon(Icons.refresh),
+                ),
+                FilledButton.icon(
+                  onPressed: () => _edit(),
+                  icon: const Icon(Icons.add),
+                  label: const Text('记一条'),
+                ),
+              ],
+            ),
+            const SizedBox(height: AppSpacing.md),
+            Wrap(
+              spacing: AppSpacing.sm,
+              children: <Widget>[
+                for (final (String value, String label) in const <(String, String)>[
+                  ('', '全部'),
+                  ('shared', '共享'),
+                  ('private', '私有'),
+                  ('ephemeral', '临时'),
+                ])
+                  ChoiceChip(
+                    label: Text(label),
+                    selected: _layerFilter == value,
+                    onSelected: (_) {
+                      setState(() => _layerFilter = value);
+                      _load();
+                    },
+                  ),
+              ],
+            ),
+            const SizedBox(height: AppSpacing.md),
+            Expanded(child: _buildBody(theme)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBody(ThemeData theme) {
+    if (_loading && _entries.isEmpty) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (_error != null && _entries.isEmpty) {
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Text(_error!, style: TextStyle(color: theme.colorScheme.error)),
+            const SizedBox(height: AppSpacing.sm),
+            FilledButton(onPressed: _load, child: const Text('重试')),
+          ],
+        ),
+      );
+    }
+    if (_entries.isEmpty) {
+      return const EmptyState(
+        icon: Icons.menu_book_outlined,
+        title: '还没有记忆',
+        hint: '点右上角记一条, 或让 agent 把定过的事写进来',
+      );
+    }
+    return ListView.separated(
+      itemCount: _entries.length,
+      separatorBuilder: (_, __) => const SizedBox(height: AppSpacing.sm),
+      itemBuilder: (BuildContext context, int index) =>
+          _buildRow(theme, _entries[index]),
+    );
+  }
+
+  Widget _buildRow(ThemeData theme, MemoryEntry entry) {
+    final bool busy = _busyIds.contains(entry.memoryId);
+    final List<String> meta = <String>[
+      entry.layerLabel,
+      if (entry.category.isNotEmpty) entry.category,
+      '${entry.authorLabel} 写的',
+      if (entry.source.isNotEmpty) '来源: ${entry.source}',
+      if (entry.verifiedAt != null) '核实 ${_formatTime(entry.verifiedAt!)}',
+      if (entry.validUntil != null)
+        '有效期至 ${_formatTime(entry.validUntil!)}',
+      if (entry.expired) '已过期',
+      if (entry.status == 'pending') '待确认',
+      if (entry.status == 'archived') '已归档',
+      if (entry.important) '重要',
+    ];
+    return GlassPanel(
+      padding: const EdgeInsets.symmetric(
+        horizontal: AppSpacing.md,
+        vertical: AppSpacing.sm,
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Icon(
+            entry.layer == 'shared'
+                ? Icons.groups_outlined
+                : entry.layer == 'ephemeral'
+                    ? Icons.timer_outlined
+                    : Icons.lock_outline,
+            color: entry.expired
+                ? theme.colorScheme.error
+                : AppColors.brandPurple,
+          ),
+          const SizedBox(width: AppSpacing.md),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  entry.title,
+                  style: theme.textTheme.titleSmall,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  entry.content,
+                  style: theme.textTheme.bodyMedium,
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  meta.join(' · '),
+                  style: theme.textTheme.labelMedium,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+            ),
+          ),
+          if (entry.status == 'pending')
+            FilledButton(
+              onPressed: busy ? null : () => _confirm(entry),
+              child: const Text('确认'),
+            ),
+          IconButton(
+            tooltip: '编辑',
+            onPressed: () => _edit(entry: entry),
+            icon: const Icon(Icons.edit_outlined),
+          ),
+          IconButton(
+            tooltip: '删除',
+            onPressed: () => _delete(entry),
+            icon: const Icon(Icons.delete_outline),
+          ),
+        ],
+      ),
+    );
+  }
+
+  static String _formatTime(DateTime time) {
+    final DateTime local = time.toLocal();
+    String two(int value) => value.toString().padLeft(2, '0');
+    return '${local.year}-${two(local.month)}-${two(local.day)}';
+  }
+}
+
+class _MemoryEditDialog extends StatefulWidget {
+  const _MemoryEditDialog({this.entry});
+
+  final MemoryEntry? entry;
+
+  @override
+  State<_MemoryEditDialog> createState() => _MemoryEditDialogState();
+}
+
+class _MemoryEditDialogState extends State<_MemoryEditDialog> {
+  late final TextEditingController _title;
+  late final TextEditingController _content;
+  late final TextEditingController _category;
+  late final TextEditingController _source;
+  late final TextEditingController _taskId;
+  late String _layer;
+  late bool _important;
+
+  @override
+  void initState() {
+    super.initState();
+    final MemoryEntry? entry = widget.entry;
+    _title = TextEditingController(text: entry?.title ?? '');
+    _content = TextEditingController(text: entry?.content ?? '');
+    _category = TextEditingController(text: entry?.category ?? '');
+    _source = TextEditingController(text: entry?.source ?? '');
+    _taskId = TextEditingController(text: entry?.taskId ?? '');
+    // 新建默认私有: 共享必须显式选, 和 Hub 口径一致。
+    _layer = entry?.layer ?? 'private';
+    _important = entry?.important ?? false;
+  }
+
+  @override
+  void dispose() {
+    _title.dispose();
+    _content.dispose();
+    _category.dispose();
+    _source.dispose();
+    _taskId.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bool isNew = widget.entry == null;
+    return AlertDialog(
+      title: Text(isNew ? '记一条' : '编辑记忆'),
+      content: SizedBox(
+        width: 460,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            TextField(
+              controller: _title,
+              decoration: const InputDecoration(labelText: '标题'),
+            ),
+            const SizedBox(height: AppSpacing.sm),
+            TextField(
+              controller: _content,
+              minLines: 3,
+              maxLines: 6,
+              decoration: const InputDecoration(labelText: '内容'),
+            ),
+            const SizedBox(height: AppSpacing.sm),
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: TextField(
+                    controller: _category,
+                    decoration: const InputDecoration(
+                      labelText: '分类 (如 决定 / 分工 / 经验)',
+                    ),
+                  ),
+                ),
+                const SizedBox(width: AppSpacing.sm),
+                Expanded(
+                  child: TextField(
+                    controller: _source,
+                    decoration: const InputDecoration(labelText: '来源'),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: AppSpacing.md),
+            Wrap(
+              spacing: AppSpacing.sm,
+              children: <Widget>[
+                for (final (String value, String label) in const <(String, String)>[
+                  ('private', '私有 (只有我)'),
+                  ('shared', '共享 (全队可读)'),
+                  ('ephemeral', '临时 (单任务)'),
+                ])
+                  ChoiceChip(
+                    label: Text(label),
+                    selected: _layer == value,
+                    onSelected: (_) => setState(() => _layer = value),
+                  ),
+              ],
+            ),
+            if (_layer == 'ephemeral') ...<Widget>[
+              const SizedBox(height: AppSpacing.sm),
+              TextField(
+                controller: _taskId,
+                decoration: const InputDecoration(
+                  labelText: '任务编号 task_id (临时层必填)',
+                  hintText: '如 T-123, 任务结束按它归档',
+                ),
+              ),
+            ],
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('重要决定'),
+              subtitle: const Text('agent 写的共享重要条目要你确认后全队才看得到'),
+              value: _important,
+              onChanged: (bool? value) =>
+                  setState(() => _important = value ?? false),
+            ),
+          ],
+        ),
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          onPressed: () {
+            if (_title.text.trim().isEmpty ||
+                _content.text.trim().isEmpty) {
+              return;
+            }
+            if (_layer == 'ephemeral' && _taskId.text.trim().isEmpty) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('临时层要填任务编号 task_id')),
+              );
+              return;
+            }
+            Navigator.of(context).pop(<String, dynamic>{
+              'title': _title.text.trim(),
+              'content': _content.text.trim(),
+              'category': _category.text.trim(),
+              'source': _source.text.trim(),
+              'layer': _layer,
+              if (_layer == 'ephemeral') 'task_id': _taskId.text.trim(),
+              if (isNew) 'important': _important,
+            });
+          },
+          child: const Text('保存'),
+        ),
+      ],
+    );
+  }
+}
