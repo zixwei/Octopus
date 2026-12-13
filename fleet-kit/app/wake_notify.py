@@ -50,6 +50,18 @@ REASONS = frozenset({
 
 EMAIL_DELIVERY = "not_configured"
 
+# #163 response tiers. realtime: push now (process agents). api: the
+# Hub calls the vendor API itself (adapter lands separately; wake
+# delivery behaves like realtime until then). web_batch: web-only
+# member with no wakeable process -- wakes accumulate in the batch
+# queue and one digest per interval is the honest contract; dispatch
+# must not pretend this member is realtime.
+RESPONSE_TIERS = frozenset({"realtime", "api", "web_batch"})
+DEFAULT_TIER = "realtime"
+BATCH_INTERVAL_MIN_HOURS = 1
+BATCH_INTERVAL_MAX_HOURS = 168
+OPEN_TASK_STATUSES = ("submitted", "working")
+
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
@@ -99,13 +111,43 @@ def validate_secret(value):
     return value
 
 
+def validate_tier(value):
+    if value is None or str(value).strip() == "":
+        return DEFAULT_TIER
+    tier = str(value).strip()
+    if tier not in RESPONSE_TIERS:
+        raise ValueError(
+            f"response_tier must be one of {sorted(RESPONSE_TIERS)}")
+    return tier
+
+
+def validate_batch_interval(value):
+    if value is None:
+        return 24
+    try:
+        hours = int(value)
+    except (TypeError, ValueError):
+        raise ValueError("batch_interval_hours must be an integer")
+    if not BATCH_INTERVAL_MIN_HOURS <= hours <= BATCH_INTERVAL_MAX_HOURS:
+        raise ValueError(
+            f"batch_interval_hours must be "
+            f"{BATCH_INTERVAL_MIN_HOURS}-{BATCH_INTERVAL_MAX_HOURS}")
+    return hours
+
+
+def tier_of(row):
+    tier = (row or {}).get("response_tier") or DEFAULT_TIER
+    return tier if tier in RESPONSE_TIERS else DEFAULT_TIER
+
+
 def public_view(tenant_id, agent_id, row=None):
     """API shape. Never includes the secret; email_delivery is honest
     about the missing mail transport."""
     if row is None:
         row = db.get_wake_channel(tenant_id, agent_id)
     row = row or {}
-    return {
+    tier = tier_of(row)
+    view = {
         "agent_id": agent_id,
         "tenant_id": tenant_id,
         "email": row.get("email"),
@@ -114,10 +156,81 @@ def public_view(tenant_id, agent_id, row=None):
         "email_delivery": EMAIL_DELIVERY,
         "webhook_delivery": "enabled" if row.get("webhook_url") else "not_registered",
         "min_interval_seconds": _min_interval(),
+        "response_tier": tier,
+        "batch_interval_hours": row.get("batch_interval_hours") or 24,
+        "last_batch_at": row.get("last_batch_at"),
         "updated_at": row.get("updated_at"),
         "last_wake_at": row.get("last_wake_at"),
         "last_status": row.get("last_status"),
         "last_error": row.get("last_error"),
+    }
+    if tier == "web_batch":
+        view["batch_pending"] = len(db.list_wake_batch(tenant_id, agent_id))
+        view["next_batch_due_at"] = _next_batch_due(row)
+    return view
+
+
+def _parse_iso(value):
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def _next_batch_due(row):
+    """When the next digest is due (ISO) or None if due now / never
+    batched. Digest timing is pull-based: the member (or owner)
+    collects via GET .../wake/batch; nothing pretends to push."""
+    last = _parse_iso((row or {}).get("last_batch_at"))
+    if last is None:
+        return None
+    from datetime import timedelta
+    hours = (row or {}).get("batch_interval_hours") or 24
+    due = last + timedelta(hours=int(hours))
+    if due <= datetime.now(timezone.utc):
+        return None
+    return due.isoformat()
+
+
+def batch_digest(tenant_id, agent_id, *, drain=False):
+    """One-shot digest for a web_batch member: queued wake reasons
+    plus its open tasks, collected in a single read when it wakes.
+    drain=True clears the queue and stamps last_batch_at (the member
+    has now seen it); the default peek leaves everything queued."""
+    row = db.get_wake_channel(tenant_id, agent_id) or {}
+    queued = (db.drain_wake_batch(tenant_id, agent_id) if drain
+              else db.list_wake_batch(tenant_id, agent_id))
+    reasons = {}
+    for item in queued:
+        reasons[item["reason"]] = reasons.get(item["reason"], 0) + 1
+    open_tasks = [
+        {"task_id": t["task_id"], "title": t["title"],
+         "status": t["status"], "created_at": t["created_at"]}
+        for t in db.list_tasks(tenant_id=tenant_id)
+        if t.get("agent_id") == agent_id
+        and t.get("status") in OPEN_TASK_STATUSES
+    ]
+    fresh = db.get_wake_channel(tenant_id, agent_id) or row
+    return {
+        "agent_id": agent_id,
+        "tenant_id": tenant_id,
+        "response_tier": tier_of(fresh),
+        "batch_interval_hours": fresh.get("batch_interval_hours") or 24,
+        "queued_wakes": len(queued),
+        "reasons": reasons,
+        "queued": [
+            {"reason": q["reason"], "task_id": q.get("task_id"),
+             "group_chat_id": q.get("group_chat_id"),
+             "sender_agent_id": q.get("sender_agent_id"),
+             "created_at": q["created_at"]}
+            for q in queued
+        ],
+        "open_tasks": open_tasks,
+        "last_batch_at": fresh.get("last_batch_at"),
+        "next_batch_due_at": _next_batch_due(fresh),
+        "drained": bool(drain),
     }
 
 
@@ -130,6 +243,8 @@ def register(tenant_id, agent_id, fields):
     email = current.get("email")
     webhook_url = current.get("webhook_url")
     secret = current.get("webhook_secret")
+    tier = tier_of(current)
+    interval = current.get("batch_interval_hours") or 24
     if "email" in fields:
         email = validate_email(fields["email"])
     if "webhook_url" in fields:
@@ -138,11 +253,16 @@ def register(tenant_id, agent_id, fields):
             secret = None
     if "webhook_secret" in fields:
         secret = validate_secret(fields["webhook_secret"])
+    if "response_tier" in fields:
+        tier = validate_tier(fields["response_tier"])
+    if "batch_interval_hours" in fields:
+        interval = validate_batch_interval(fields["batch_interval_hours"])
     if secret and not webhook_url:
         raise ValueError("webhook_secret requires a webhook_url")
     row = db.upsert_wake_channel(
         tenant_id, agent_id, email=email, webhook_url=webhook_url,
-        webhook_secret=secret)
+        webhook_secret=secret, response_tier=tier,
+        batch_interval_hours=interval)
     return public_view(tenant_id, agent_id, row)
 
 
@@ -197,12 +317,21 @@ def notify(tenant_id, agent_id, reason, *, task_id=None, group_chat_id=None,
     """Queue a wake for one agent. Never raises, never blocks on I/O.
 
     Returns "queued" (dispatching now), "coalesced" (merged into the
-    pending wake for this window), "no_channel" (nothing registered)
-    or "ignored" (unknown reason / self-wake handled by callers)."""
+    pending wake for this window), "batched" (#163 web_batch member:
+    accumulated for the next digest, no push attempted), "no_channel"
+    (nothing registered) or "ignored" (unknown reason)."""
     try:
         if reason not in REASONS or not agent_id:
             return "ignored"
         row = db.get_wake_channel(tenant_id, agent_id)
+        if tier_of(row) == "web_batch":
+            # No wakeable process: accumulate, never push. Works even
+            # with no email/webhook registered -- the digest is pulled.
+            db.enqueue_wake_batch(
+                tenant_id, agent_id, reason, task_id=task_id,
+                group_chat_id=group_chat_id,
+                sender_agent_id=sender_agent_id)
+            return "batched"
         if not row or not (row.get("webhook_url") or row.get("email")):
             return "no_channel"
         key = (tenant_id, agent_id)

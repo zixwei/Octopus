@@ -40,8 +40,27 @@ CREATE TABLE IF NOT EXISTS agent_wake_channels (
     last_wake_at TEXT,
     last_status TEXT,
     last_error TEXT,
+    -- #163 response tier: realtime (push now) / api (Hub calls) /
+    -- web_batch (web-only member, Hub accumulates, daily digest).
+    response_tier TEXT NOT NULL DEFAULT 'realtime',
+    batch_interval_hours INTEGER NOT NULL DEFAULT 24,
+    last_batch_at TEXT,
     PRIMARY KEY (tenant_id, agent_id)
 );
+-- #163 web-batch queue: wakes for web_batch members accumulate here
+-- instead of pushing; one digest per interval drains them.
+CREATE TABLE IF NOT EXISTS wake_batch_queue (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tenant_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    task_id TEXT,
+    group_chat_id TEXT,
+    sender_agent_id TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_wake_batch_queue_agent
+    ON wake_batch_queue (tenant_id, agent_id, id);
 CREATE TABLE IF NOT EXISTS connectors (
     connector_id TEXT PRIMARY KEY,
     tenant_id TEXT NOT NULL DEFAULT 'default',
@@ -712,6 +731,27 @@ def init_db() -> None:
             conn.execute(
                 "ALTER TABLE memory_revisions ADD COLUMN status TEXT "
                 "NOT NULL DEFAULT 'pending'"
+            )
+        # #163: response tier + batch bookkeeping on wake channels.
+        # Existing rows keep 'realtime': behaviour unchanged until the
+        # owner marks a member web_batch.
+        wake_cols = {
+            r[1] for r in conn.execute(
+                "PRAGMA table_info(agent_wake_channels)").fetchall()
+        }
+        if wake_cols and "response_tier" not in wake_cols:
+            conn.execute(
+                "ALTER TABLE agent_wake_channels ADD COLUMN response_tier "
+                "TEXT NOT NULL DEFAULT 'realtime'"
+            )
+        if wake_cols and "batch_interval_hours" not in wake_cols:
+            conn.execute(
+                "ALTER TABLE agent_wake_channels ADD COLUMN "
+                "batch_interval_hours INTEGER NOT NULL DEFAULT 24"
+            )
+        if wake_cols and "last_batch_at" not in wake_cols:
+            conn.execute(
+                "ALTER TABLE agent_wake_channels ADD COLUMN last_batch_at TEXT"
             )
         conn.commit()
 
@@ -3850,20 +3890,73 @@ def get_wake_channel(tenant_id, agent_id):
 
 
 def upsert_wake_channel(tenant_id, agent_id, *, email, webhook_url,
-                        webhook_secret):
+                        webhook_secret, response_tier="realtime",
+                        batch_interval_hours=24):
     with connect() as conn:
         conn.execute(
             "INSERT INTO agent_wake_channels (tenant_id, agent_id, email, "
-            "webhook_url, webhook_secret, updated_at) VALUES (?,?,?,?,?,?) "
+            "webhook_url, webhook_secret, updated_at, response_tier, "
+            "batch_interval_hours) VALUES (?,?,?,?,?,?,?,?) "
             "ON CONFLICT(tenant_id, agent_id) DO UPDATE SET "
             "email=excluded.email, webhook_url=excluded.webhook_url, "
             "webhook_secret=excluded.webhook_secret, "
-            "updated_at=excluded.updated_at",
+            "updated_at=excluded.updated_at, "
+            "response_tier=excluded.response_tier, "
+            "batch_interval_hours=excluded.batch_interval_hours",
             (tenant_id, agent_id, email, webhook_url, webhook_secret,
-             now_iso()),
+             now_iso(), response_tier, batch_interval_hours),
         )
         conn.commit()
     return get_wake_channel(tenant_id, agent_id)
+
+
+# --- #163 web-batch queue (web-only members, daily digest) ---
+
+def enqueue_wake_batch(tenant_id, agent_id, reason, *, task_id=None,
+                       group_chat_id=None, sender_agent_id=None):
+    with connect() as conn:
+        conn.execute(
+            "INSERT INTO wake_batch_queue (tenant_id, agent_id, reason, "
+            "task_id, group_chat_id, sender_agent_id, created_at) "
+            "VALUES (?,?,?,?,?,?,?)",
+            (tenant_id, agent_id, reason, task_id, group_chat_id,
+             sender_agent_id, now_iso()),
+        )
+        conn.commit()
+
+
+def list_wake_batch(tenant_id, agent_id):
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM wake_batch_queue "
+            "WHERE tenant_id = ? AND agent_id = ? ORDER BY id",
+            (tenant_id, agent_id),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def drain_wake_batch(tenant_id, agent_id):
+    """Return queued rows and clear them, stamping last_batch_at.
+    Rows enqueued after the snapshot stay queued (id bound)."""
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM wake_batch_queue "
+            "WHERE tenant_id = ? AND agent_id = ? ORDER BY id",
+            (tenant_id, agent_id),
+        ).fetchall()
+        if rows:
+            conn.execute(
+                "DELETE FROM wake_batch_queue "
+                "WHERE tenant_id = ? AND agent_id = ? AND id <= ?",
+                (tenant_id, agent_id, rows[-1]["id"]),
+            )
+        conn.execute(
+            "UPDATE agent_wake_channels SET last_batch_at = ? "
+            "WHERE tenant_id = ? AND agent_id = ?",
+            (now_iso(), tenant_id, agent_id),
+        )
+        conn.commit()
+    return [dict(r) for r in rows]
 
 
 def record_wake_result(tenant_id, agent_id, status, error):

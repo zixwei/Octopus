@@ -1245,8 +1245,12 @@ class WakeChannelIn(BaseModel):
     # Partial update: only fields actually sent change; null/"" clears.
     # webhook_secret is write-only (never returned); clearing the URL
     # clears the secret too unless a new secret rides along.
+    # response_tier (#163): realtime / api / web_batch; web_batch
+    # members accumulate wakes for a periodic digest instead of pushes.
     email: str | None = None
     webhook_url: str | None = None
+    response_tier: str | None = None
+    batch_interval_hours: int | None = None
     webhook_secret: str | None = None
 
 
@@ -1284,9 +1288,22 @@ def put_agent_wake(agent_id: str, body: WakeChannelIn,
         "has_email": bool(view["email"]),
         "has_webhook": bool(view["webhook_url"]),
         "has_webhook_secret": view["has_webhook_secret"],
+        "response_tier": view["response_tier"],
         "principal": audit.principal(auth),
     })
     return view
+
+
+@app.get("/agents/{agent_id}/wake/batch")
+def get_agent_wake_batch(agent_id: str, drain: bool = False,
+                         auth=Depends(require_api_key)):
+    """#163 web-batch digest: a web-only member collects everything
+    accumulated since its last visit in one read (queued wake reasons
+    + open tasks). drain=true clears the queue and stamps
+    last_batch_at; the default peek changes nothing. Same auth as the
+    wake channel: tenant key any member, agent key only itself."""
+    tenant_id = _wake_channel_auth(agent_id, auth)
+    return wake_notify.batch_digest(tenant_id, agent_id, drain=drain)
 
 
 @app.post("/agents/{agent_id}/card")
