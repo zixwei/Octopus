@@ -536,9 +536,26 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
       ),
       items: const <PopupMenuEntry<String>>[
         PopupMenuItem<String>(value: 'main', child: Text('设为主聊')),
+        PopupMenuItem<String>(value: 'wake', child: Text('唤醒方式')),
       ],
     );
     if (choice == 'main') await _setMainSlot(agent.agentId);
+    if (choice == 'wake' && mounted) await _openWakeChannel(agent);
+  }
+
+  /// 成员右键菜单「唤醒方式」: 看/改该成员登记的唤醒邮箱与 webhook。
+  Future<void> _openWakeChannel(Agent agent) async {
+    final ApiClient api = ref.read(apiClientProvider);
+    await showDialog<void>(
+      context: context,
+      builder: (_) => WakeChannelDialog(
+        agentName: agent.displayName,
+        load: () => api.getAgentWake(agent.agentId),
+        save: (String? email, String? webhookUrl, String? secret) =>
+            api.updateAgentWake(agent.agentId,
+                email: email, webhookUrl: webhookUrl, webhookSecret: secret),
+      ),
+    );
   }
 
   /// 「可连接的 agent」入口: 点开看该家接入指引, 指引里可直接添加成员。
@@ -2194,6 +2211,188 @@ class _ConnectableAgentGuideDialogState
         FilledButton(
           onPressed: () => Navigator.of(context).pop(true),
           child: const Text('添加成员'),
+        ),
+      ],
+    );
+  }
+}
+
+/// 唤醒方式对话框: 新任务/消息/群聊 @ 时 Hub 怎么叫醒这个成员。
+/// webhook 立即生效 (带签名 POST, 不带消息内容); 邮箱目前只是登记,
+/// Hub 还没有发信通道, 界面如实标注, 不假装能发。密钥只写不读:
+/// 留空表示不动现有密钥, 清空 webhook 会一并清掉密钥。
+class WakeChannelDialog extends StatefulWidget {
+  const WakeChannelDialog({
+    super.key,
+    required this.agentName,
+    required this.load,
+    required this.save,
+  });
+
+  final String agentName;
+  final Future<AgentWakeChannel> Function() load;
+  final Future<AgentWakeChannel> Function(
+      String? email, String? webhookUrl, String? webhookSecret) save;
+
+  @override
+  State<WakeChannelDialog> createState() => _WakeChannelDialogState();
+}
+
+class _WakeChannelDialogState extends State<WakeChannelDialog> {
+  final TextEditingController _email = TextEditingController();
+  final TextEditingController _webhook = TextEditingController();
+  final TextEditingController _secret = TextEditingController();
+  AgentWakeChannel? _current;
+  bool _loading = true;
+  bool _busy = false;
+  String? _error;
+  String? _notice;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _email.dispose();
+    _webhook.dispose();
+    _secret.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    try {
+      final AgentWakeChannel channel = await widget.load();
+      if (!mounted) return;
+      setState(() {
+        _current = channel;
+        _email.text = channel.email ?? '';
+        _webhook.text = channel.webhookUrl ?? '';
+        _loading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = '读不到唤醒方式: $e';
+      });
+    }
+  }
+
+  Future<void> _save() async {
+    setState(() {
+      _busy = true;
+      _error = null;
+      _notice = null;
+    });
+    try {
+      final String email = _email.text.trim();
+      final String webhook = _webhook.text.trim();
+      final String secret = _secret.text.trim();
+      final AgentWakeChannel saved = await widget.save(
+        email.isEmpty ? null : email,
+        webhook.isEmpty ? null : webhook,
+        secret.isEmpty ? null : secret,
+      );
+      if (!mounted) return;
+      setState(() {
+        _current = saved;
+        _secret.clear();
+        _busy = false;
+        _notice = saved.hasAny ? '已保存' : '已清除, 不再唤醒';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _error = '保存失败: $e';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final AgentWakeChannel? current = _current;
+    return AlertDialog(
+      title: Text('${widget.agentName} 的唤醒方式'),
+      content: SizedBox(
+        width: 440,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              const Text('有新任务、新消息或群聊里 @ 它时, Hub 按这里登记的'
+                  '方式叫醒它。webhook 只发提醒本身, 不带消息内容。'),
+              const SizedBox(height: AppSpacing.md),
+              if (_loading)
+                const Center(child: CircularProgressIndicator())
+              else ...<Widget>[
+                TextField(
+                  controller: _webhook,
+                  decoration: const InputDecoration(
+                    labelText: 'Webhook 地址',
+                    hintText: 'https://... (留空清除)',
+                  ),
+                ),
+                const SizedBox(height: AppSpacing.sm),
+                TextField(
+                  controller: _secret,
+                  obscureText: true,
+                  decoration: InputDecoration(
+                    labelText: 'Webhook 签名密钥',
+                    hintText: (current?.hasWebhookSecret ?? false)
+                        ? '已设置, 留空不改'
+                        : '可选, 设置后请求带签名',
+                  ),
+                ),
+                const SizedBox(height: AppSpacing.sm),
+                TextField(
+                  controller: _email,
+                  decoration: const InputDecoration(
+                    labelText: '唤醒邮箱',
+                    hintText: 'name@example.com (留空清除)',
+                  ),
+                ),
+                const SizedBox(height: AppSpacing.sm),
+                Text(
+                  current != null && current.emailDelivery == 'not_configured'
+                      ? '邮箱目前只是登记: Hub 还没有发信通道, 不会真的发邮件; '
+                          'webhook 立即生效。'
+                      : '邮箱与 webhook 都会收到唤醒提醒。',
+                  style: theme.textTheme.labelMedium,
+                ),
+                if (current?.lastStatus != null) ...<Widget>[
+                  const SizedBox(height: AppSpacing.sm),
+                  Text(
+                      '上次唤醒: ${current!.lastStatus}'
+                      '${current.lastError == null ? '' : ' (${current.lastError})'}',
+                      style: theme.textTheme.labelMedium),
+                ],
+              ],
+              if (_notice != null) ...<Widget>[
+                const SizedBox(height: AppSpacing.sm),
+                Text(_notice!, style: theme.textTheme.labelMedium),
+              ],
+              if (_error != null) ...<Widget>[
+                const SizedBox(height: AppSpacing.sm),
+                Text(_error!, style: TextStyle(color: theme.colorScheme.error)),
+              ],
+            ],
+          ),
+        ),
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('关闭'),
+        ),
+        FilledButton(
+          onPressed: (_loading || _busy) ? null : _save,
+          child: const Text('保存'),
         ),
       ],
     );
