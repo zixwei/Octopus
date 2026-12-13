@@ -55,6 +55,7 @@ void main() {
       <String>{
         'github',
         'google-workspace',
+        'gmail',
         'notion',
         'slack',
         'crosswalk',
