@@ -16,6 +16,16 @@ const Map<String, String> VENDOR_LOGOS = <String, String>{
   'chatgpt': 'assets/vendor/logo-chatgpt.png',
   'grok': 'assets/vendor/logo-grok.png',
   'cue': 'assets/vendor/logo-cue.png',
+  'antigravity': 'assets/vendor/logo-antigravity.png',
+};
+
+/// 产品自报名别名 -> vendor 键 (agent redeem 时 product 写法不一)。
+const Map<String, String> kVendorAliases = <String, String>{
+  'google gemini': 'gemini',
+  'gemini cli': 'gemini',
+  'google antigravity': 'antigravity',
+  'antigravity ide': 'antigravity',
+  'antigravity cli': 'antigravity',
 };
 
 /// 连接面板厂商下拉 (§4.5 原文六项); 'other' = 其他, 回退字母圆。
@@ -25,6 +35,7 @@ const List<MapEntry<String, String>> kVendorChoices = <MapEntry<String, String>>
   MapEntry<String, String>('muse', 'Muse'),
   MapEntry<String, String>('chatgpt', 'ChatGPT'),
   MapEntry<String, String>('grok', 'Grok'),
+  MapEntry<String, String>('antigravity', 'Antigravity'),
   MapEntry<String, String>('other', '其他'),
 ];
 
@@ -34,7 +45,8 @@ const List<String> kRoleChoices = <String>['执行', '复核', '军师', '监督
 String? vendorKey(String? raw) {
   if (raw == null) return null;
   final String v = raw.trim().toLowerCase();
-  return VENDOR_LOGOS.containsKey(v) ? v : null;
+  if (VENDOR_LOGOS.containsKey(v)) return v;
+  return kVendorAliases[v];
 }
 
 String initialsFor(String name) {

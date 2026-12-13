@@ -74,6 +74,29 @@ const List<ThirdPartyConnectorDef> thirdPartyConnectorCatalog =
         '密钥只存在这台电脑的安全存储里, 不会发给 Hub。',
   ),
   ThirdPartyConnectorDef(
+    id: 'gemini',
+    logoAsset: 'assets/connectors/logo-gemini.png',
+    name: 'Gemini',
+    description: 'Google AI 助手/模型: API 密钥接入, 连接码加入成员',
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: 'Gemini API 密钥',
+    keyHelp: 'Gemini 是 Google 的 AI 助手/模型产品: 这里填 Gemini API 密钥'
+        '(Google AI Studio 生成) 做校验与本机保存, 不会发给 Hub。'
+        '让 Gemini 成为 Octopus 成员: 在 Agents 页添加成员并生成连接码, '
+        '由 Gemini CLI/运行环境凭连接码 redeem 并盯收件箱。',
+  ),
+  ThirdPartyConnectorDef(
+    id: 'antigravity',
+    logoAsset: 'assets/connectors/logo-antigravity.png',
+    name: 'Antigravity',
+    description: 'Google 本地 agent 开发环境: MCP + 本机直连 Hub',
+    authKind: ThirdPartyAuthKind.comingSoon,
+    keyHelp: 'Antigravity 是 Google 的本地 agent 开发环境 (App/IDE/CLI), '
+        '没有 API 密钥可填: 在 Agents 页添加成员生成连接码, 按 '
+        'docs/gemini-antigravity-connect.md 的 Antigravity 一节, '
+        '在本机 redeem 并配 MCP, 直连本机 Hub 盯收件箱。',
+  ),
+  ThirdPartyConnectorDef(
     id: 'google-workspace',
     logoAsset: 'assets/connectors/logo-google-workspace.png',
     name: 'Google Workspace',
@@ -275,6 +298,14 @@ String? crosswalkAccountLabel(Object? data) {
   return null;
 }
 
+/// Gemini models 响应 -> 可用模型数标识; 形状不对返回 null。
+String? geminiAccountLabel(Object? data) {
+  if (data is Map && data['models'] is List) {
+    return '可用模型 ${(data['models'] as List).length} 个';
+  }
+  return null;
+}
+
 /// 默认校验: 直连对方官方接口, 密钥只进 Authorization 头,
 /// 不进 URL、不进日志。报错文案不带密钥与响应原文。
 Future<String?> verifyThirdPartyKey(
@@ -318,6 +349,15 @@ Future<String?> verifyThirdPartyKey(
         );
         _throwForStatus(def, resp.statusCode);
         return crosswalkAccountLabel(resp.data);
+      case 'gemini':
+        final Response<dynamic> resp = await client.get<dynamic>(
+          'https://generativelanguage.googleapis.com/v1beta/models',
+          options: Options(
+            headers: <String, String>{'x-goog-api-key': key},
+          ),
+        );
+        _throwForStatus(def, resp.statusCode);
+        return geminiAccountLabel(resp.data);
       default:
         throw ThirdPartyConnectException('${def.name} 即将支持, 还不能连接');
     }
