@@ -173,6 +173,30 @@ const List<ConnectableAgentDef> connectableAgentCatalog =
         '密钥只放运行环境自己的环境变量, 不填进 Octopus。详细步骤与官方'
         '出处见 docs/connectable-agents.md。',
   ),
+  ConnectableAgentDef(
+    id: 'claude',
+    name: 'Claude',
+    vendorLabel: 'Anthropic',
+    form: 'Anthropic AI 助手/Claude Code: 本地终端/IDE 或云端会话, 连接码加入',
+    docPath: 'docs/connectable-agents.md',
+    guide: 'Claude 是 Anthropic 的 AI 助手产品, Claude Code 是其 agentic '
+        '编码工具 (终端/IDE/桌面 app/web)。本地形态: Claude Code 在本机'
+        '终端或 IDE 里跑, 能跑 shell 与本地 stdio MCP server, MCP 配置在 '
+        '项目级 .mcp.json 或 ~/.claude.json (local/user scope), 用 '
+        'claude mcp add 添加。云端形态: Anthropic 托管的 cloud session '
+        '在云端环境跑, 读不到本机文件与本机 MCP 配置, 远程 MCP 以 '
+        'claude.ai connector 形式下发。\n\n'
+        '成员身份接入: 点下方「添加成员」生成连接码, 交给本地 Claude '
+        'Code (或能跑脚本的云端会话) 凭连接码 redeem 并自报 Claude '
+        '产品, 连上即 Active, 再盯收件箱回复 (heartbeat/inbox/reply, '
+        '私聊与群聊同模板)。本地接入直连本机 Hub; 云端会话需 Hub '
+        '可达 (隧道/云 Hub), 本机 state 文件云端拿不到, 钥匙存云端会话'
+        '自己的环境。\n\n'
+        'Claude 账号登录/Anthropic API 密钥与 Octopus 连接码是两回事, '
+        '不要混填: 账号与密钥只放 Claude 自己的登录/运行环境, 不填进 '
+        'Octopus。电脑关机/休眠时本地形态离线, 是本地工具的固有边界。'
+        '详细步骤与官方出处见 docs/connectable-agents.md。',
+  ),
 ];
 
 ConnectableAgentDef? connectableAgentById(String id) {

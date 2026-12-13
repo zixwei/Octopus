@@ -7,7 +7,7 @@ void main() {
   test('可连接 agent 目录: 按厂商列出, 指引与形态齐全', () {
     expect(
       connectableAgentCatalog.map((ConnectableAgentDef d) => d.id),
-      <String>['gemini', 'antigravity', 'manus', 'cue', 'grok', 'grok-bot', 'cursor', 'perplexity'],
+      <String>['gemini', 'antigravity', 'manus', 'cue', 'grok', 'grok-bot', 'cursor', 'perplexity', 'claude'],
     );
     for (final ConnectableAgentDef def in connectableAgentCatalog) {
       expect(def.name, isNotEmpty, reason: def.id);
@@ -41,6 +41,12 @@ void main() {
         contains('api.perplexity.ai/mcp'));
     expect(VENDOR_LOGOS['perplexity'],
         'assets/vendor/logo-perplexity.png');
+    expect(connectableAgentById('claude')!.vendorLabel, 'Anthropic');
+    expect(connectableAgentById('claude')!.guide, contains('Claude Code'));
+    expect(connectableAgentById('claude')!.guide, contains('.mcp.json'));
+    expect(connectableAgentById('claude')!.guide, contains('云端'));
+    expect(connectableAgentById('claude')!.guide, contains('不要混填'));
+    expect(VENDOR_LOGOS['claude'], 'assets/vendor/logo-claude.png');
   });
 
   test('agent 不进连接器目录, 连接器页只留第三方应用', () {

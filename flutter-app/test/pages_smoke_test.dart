@@ -617,6 +617,7 @@ void main() {
       'Grok Bot · xAI',
       'Cursor · Cursor',
       'Perplexity · Perplexity',
+      'Claude · Anthropic',
     ]) {
       await tester.scrollUntilVisible(find.text(label), 120,
           scrollable: find.byType(Scrollable).first);
