@@ -14,7 +14,10 @@ import 'config.dart';
 /// - 连接 = 先拿密钥向对方官方接口验一次 (whoami), 验通才落盘;
 ///   验不通不保存, 报错只说原因类别, 不带密钥与响应原文。
 /// - 断开 = 删掉本地密钥与连接记录, 不留残留。
-/// - 还没做通的厂商明确标"即将支持", 不造假连接状态。
+/// - 同一连接器可连多个账号: 每账号独立条目、独立密钥、独立断开;
+///   同一账号重连只更新它自己的密钥, 不覆盖别的账号。
+/// - Google Workspace / Notion / Slack 走令牌直连官方探活接口;
+///   官方 OAuth 一键登录要先注册应用, 属后续, 表单里已注明。
 
 enum ThirdPartyAuthKind {
   /// 填密钥/令牌即可真连 (已实现校验)。
@@ -152,21 +155,42 @@ const List<ThirdPartyConnectorDef> thirdPartyConnectorCatalog =
     logoAsset: 'assets/connectors/logo-google-workspace.png',
     name: 'Google Workspace',
     description: 'Gmail、Calendar 与 Drive',
-    authKind: ThirdPartyAuthKind.comingSoon,
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: 'Google OAuth 访问令牌',
+    keyHelp:
+        '粘贴 Google OAuth 访问令牌 (access token) 即可连接: '
+        '可用 gcloud auth print-access-token 获取, 或在 OAuth Playground '
+        '授权后复制。访问令牌有效期较短, 过期后重新粘贴即可; '
+        '官方 OAuth 一键登录需要先注册应用, 后续支持。'
+        '令牌只存在这台电脑的安全存储里, 不会发给 Hub。',
   ),
   ThirdPartyConnectorDef(
     id: 'notion',
     logoAsset: 'assets/connectors/logo-notion.png',
     name: 'Notion',
     description: '页面与数据库',
-    authKind: ThirdPartyAuthKind.comingSoon,
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: 'Notion Integration 令牌',
+    keyHelp:
+        '在 notion.so/my-integrations 新建 integration, 复制 '
+        'Internal Integration Secret 粘贴到这里; 再到要用的 Notion 页面 '
+        '右上角「...」>「连接」里把这个 integration 加上。'
+        '官方 OAuth 一键登录需要先注册应用, 后续支持。'
+        '令牌只存在这台电脑的安全存储里, 不会发给 Hub。',
   ),
   ThirdPartyConnectorDef(
     id: 'slack',
     logoAsset: 'assets/connectors/logo-slack.png',
     name: 'Slack',
     description: '频道消息',
-    authKind: ThirdPartyAuthKind.comingSoon,
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: 'Slack Bot / User 令牌',
+    keyHelp:
+        '在 api.slack.com/apps 新建 app, 在 OAuth & Permissions '
+        '里把 app 装到工作区, 复制 Bot User OAuth Token (xoxb- 开头) '
+        '或 User OAuth Token 粘贴到这里。'
+        '官方 OAuth 一键登录需要先注册应用, 后续支持。'
+        '令牌只存在这台电脑的安全存储里, 不会发给 Hub。',
   ),
 ];
 
@@ -177,26 +201,52 @@ ThirdPartyConnectorDef? thirdPartyDefById(String id) {
   return null;
 }
 
-/// 一条第三方连接的可见状态。绝不携带密钥本身。
-class ThirdPartyConnection {
-  const ThirdPartyConnection({
-    required this.def,
-    required this.connected,
+/// 一个已连接账号的可见状态。绝不携带密钥本身。
+class ThirdPartyAccount {
+  const ThirdPartyAccount({
+    required this.accountId,
     this.accountLabel,
     this.connectedAt,
     this.baseUrl,
   });
 
-  final ThirdPartyConnectorDef def;
-  final bool connected;
+  /// 本机生成的账号条目 id (只用于区分条目与存密钥, 不是对方账号 id)。
+  final String accountId;
 
-  /// 校验时对方返回的账号标识 (GitHub 登录名 / Crosswalk 账号名),
+  /// 校验时对方返回的账号标识 (GitHub 登录名 / 工作区名 / 邮箱等),
   /// 只用于展示"连的是谁", 不是密钥。
   final String? accountLabel;
   final DateTime? connectedAt;
   final String? baseUrl;
 
+  String get displayLabel {
+    final String? label = accountLabel;
+    if (label != null && label.trim().isNotEmpty) return label.trim();
+    final String? url = baseUrl;
+    if (url != null && url.trim().isNotEmpty) return url.trim();
+    return '账号';
+  }
+}
+
+/// 一家第三方连接器的可见状态: 可含多个已连接账号。
+class ThirdPartyConnection {
+  const ThirdPartyConnection({
+    required this.def,
+    this.accounts = const <ThirdPartyAccount>[],
+  });
+
+  final ThirdPartyConnectorDef def;
+  final List<ThirdPartyAccount> accounts;
+
+  bool get connected => accounts.isNotEmpty;
   bool get comingSoon => !def.canConnect;
+
+  /// 第一个账号的标识 (旧单账号展示兼容)。
+  String? get accountLabel =>
+      accounts.isEmpty ? null : accounts.first.accountLabel;
+  DateTime? get connectedAt =>
+      accounts.isEmpty ? null : accounts.first.connectedAt;
+  String? get baseUrl => accounts.isEmpty ? null : accounts.first.baseUrl;
 }
 
 /// 连接失败 (文案可直接给用户看, 不含密钥与响应原文)。
@@ -218,7 +268,7 @@ abstract class SecretStore {
 
 class FlutterSecureSecretStore implements SecretStore {
   FlutterSecureSecretStore([FlutterSecureStorage? storage])
-      : _storage = storage ?? const FlutterSecureStorage();
+    : _storage = storage ?? const FlutterSecureStorage();
 
   final FlutterSecureStorage _storage;
 
@@ -259,44 +309,119 @@ String? loopbackBaseUrlError(String rawUrl) {
 
 class ThirdPartyConnectorStore {
   ThirdPartyConnectorStore({SecretStore? secrets, ThirdPartyVerifier? verifier})
-      : _secrets = secrets ?? FlutterSecureSecretStore(),
-        _verifier = verifier ?? verifyThirdPartyKey;
+    : _secrets = secrets ?? FlutterSecureSecretStore(),
+      _verifier = verifier ?? verifyThirdPartyKey;
 
   final SecretStore _secrets;
   final ThirdPartyVerifier _verifier;
 
+  // 旧单账号存储键 (迁移用, 新连接不再写)。
   static String _keyKey(String id) => 'third_party_connector.$id.key';
   static String _labelKey(String id) => 'third_party_connector.$id.label';
   static String _atKey(String id) => 'third_party_connector.$id.connected_at';
   static String _urlKey(String id) => 'third_party_connector.$id.base_url';
 
-  /// 目录里每家的当前状态 (即将支持的永远未连接)。
+  // 多账号存储: 索引 JSON + 每账号一把密钥。
+  static String _accountsKey(String id) => 'third_party_connector.$id.accounts';
+  static String _accountKeyKey(String id, String accountId) =>
+      'third_party_connector.$id.account.$accountId.key';
+
+  Future<List<ThirdPartyAccount>> _readAccounts(
+    ThirdPartyConnectorDef def,
+  ) async {
+    final String? raw = await _secrets.read(_accountsKey(def.id));
+    if (raw != null && raw.trim().isNotEmpty) {
+      try {
+        final Object? decoded = jsonDecode(raw);
+        if (decoded is List) {
+          return decoded
+              .whereType<Map>()
+              .map((Map<dynamic, dynamic> m) {
+                String? text(String k) {
+                  final Object? v = m[k];
+                  return v is String && v.trim().isNotEmpty ? v.trim() : null;
+                }
+
+                return ThirdPartyAccount(
+                  accountId: text('id') ?? '',
+                  accountLabel: text('label'),
+                  connectedAt: DateTime.tryParse(text('at') ?? ''),
+                  baseUrl: text('baseUrl'),
+                );
+              })
+              .where((ThirdPartyAccount a) => a.accountId.isNotEmpty)
+              .toList();
+        }
+      } catch (_) {
+        return <ThirdPartyAccount>[];
+      }
+      return <ThirdPartyAccount>[];
+    }
+    // 旧单账号迁移: 有旧记录就合成一个账号条目展示, 密钥仍在旧键下,
+    // 下次连接/断开时正式落进多账号索引。
+    final String? key = await _secrets.read(_keyKey(def.id));
+    final String? at = await _secrets.read(_atKey(def.id));
+    final bool legacy =
+        (key != null && key.trim().isNotEmpty) ||
+        (def.keyOptional && at != null && at.isNotEmpty);
+    if (!legacy) return <ThirdPartyAccount>[];
+    return <ThirdPartyAccount>[
+      ThirdPartyAccount(
+        accountId: 'legacy',
+        accountLabel: await _secrets.read(_labelKey(def.id)),
+        connectedAt: DateTime.tryParse(at ?? ''),
+        baseUrl: await _secrets.read(_urlKey(def.id)),
+      ),
+    ];
+  }
+
+  Future<void> _writeAccounts(
+    ThirdPartyConnectorDef def,
+    List<ThirdPartyAccount> accounts,
+  ) {
+    return _secrets.write(
+      _accountsKey(def.id),
+      jsonEncode(
+        accounts
+            .map(
+              (ThirdPartyAccount a) => <String, Object?>{
+                'id': a.accountId,
+                if (a.accountLabel != null) 'label': a.accountLabel,
+                if (a.connectedAt != null)
+                  'at': a.connectedAt!.toIso8601String(),
+                if (a.baseUrl != null) 'baseUrl': a.baseUrl,
+              },
+            )
+            .toList(),
+      ),
+    );
+  }
+
+  Future<void> _clearLegacy(ThirdPartyConnectorDef def) async {
+    await _secrets.delete(_keyKey(def.id));
+    await _secrets.delete(_labelKey(def.id));
+    await _secrets.delete(_atKey(def.id));
+    await _secrets.delete(_urlKey(def.id));
+  }
+
+  /// 目录里每家的当前状态 (含各自的账号列表)。
   Future<List<ThirdPartyConnection>> listConnections() async {
     final List<ThirdPartyConnection> out = <ThirdPartyConnection>[];
     for (final ThirdPartyConnectorDef def in thirdPartyConnectorCatalog) {
-      if (!def.canConnect) {
-        out.add(ThirdPartyConnection(def: def, connected: false));
-        continue;
-      }
-      final String? key = await _secrets.read(_keyKey(def.id));
-      final String? at = await _secrets.read(_atKey(def.id));
-      final bool connected = (key != null && key.trim().isNotEmpty) ||
-          (def.keyOptional && at != null && at.isNotEmpty);
       out.add(
         ThirdPartyConnection(
           def: def,
-          connected: connected,
-          accountLabel:
-              connected ? await _secrets.read(_labelKey(def.id)) : null,
-          connectedAt: connected ? DateTime.tryParse(at ?? '') : null,
-          baseUrl: connected ? await _secrets.read(_urlKey(def.id)) : null,
+          accounts: def.canConnect
+              ? await _readAccounts(def)
+              : <ThirdPartyAccount>[],
         ),
       );
     }
     return out;
   }
 
-  /// 校验通过才保存密钥; 校验失败什么都不落盘。
+  /// 校验通过才保存; 新增一个账号条目, 同一账号 (标识+地址相同)
+  /// 重连只更新它自己的密钥。校验失败什么都不落盘。
   Future<ThirdPartyConnection> connect(
     ThirdPartyConnectorDef def,
     String rawKey, {
@@ -316,41 +441,97 @@ class ThirdPartyConnectorStore {
       if (error != null) throw ThirdPartyConnectException(error);
     }
     final String? label = await _verifier(def, key, baseUrl: url);
+    final String? cleanLabel = label == null || label.trim().isEmpty
+        ? null
+        : label.trim();
     final DateTime now = DateTime.now();
-    if (key.isEmpty) {
-      await _secrets.delete(_keyKey(def.id));
-    } else {
-      await _secrets.write(_keyKey(def.id), key);
-    }
-    if (url.isNotEmpty) {
-      await _secrets.write(_urlKey(def.id), url);
-    }
-    if (label != null && label.trim().isNotEmpty) {
-      await _secrets.write(_labelKey(def.id), label.trim());
-    } else {
-      await _secrets.delete(_labelKey(def.id));
-    }
-    await _secrets.write(_atKey(def.id), now.toIso8601String());
-    return ThirdPartyConnection(
-      def: def,
-      connected: true,
-      accountLabel: label?.trim().isEmpty ?? true ? null : label!.trim(),
+    final List<ThirdPartyAccount> accounts = await _readAccounts(def);
+    final int existing = accounts.indexWhere(
+      (ThirdPartyAccount a) =>
+          a.accountLabel == cleanLabel &&
+          (a.baseUrl ?? '') == url &&
+          cleanLabel != null,
+    );
+    final String accountId = existing >= 0
+        ? accounts[existing].accountId
+        : 'acct-${now.microsecondsSinceEpoch.toRadixString(36)}';
+    final ThirdPartyAccount account = ThirdPartyAccount(
+      accountId: accountId,
+      accountLabel: cleanLabel,
       connectedAt: now,
       baseUrl: url.isEmpty ? null : url,
     );
+    if (existing >= 0) {
+      accounts[existing] = account;
+    } else {
+      accounts.add(account);
+    }
+    // 旧单账号密钥搬进它自己的账号键, 再清旧键。
+    if (accounts.any((ThirdPartyAccount a) => a.accountId == 'legacy') &&
+        accountId != 'legacy') {
+      final String? legacyKey = await _secrets.read(_keyKey(def.id));
+      if (legacyKey != null && legacyKey.trim().isNotEmpty) {
+        await _secrets.write(
+          _accountKeyKey(def.id, 'legacy'),
+          legacyKey.trim(),
+        );
+      }
+    }
+    if (key.isEmpty) {
+      await _secrets.delete(_accountKeyKey(def.id, accountId));
+    } else {
+      await _secrets.write(_accountKeyKey(def.id, accountId), key);
+    }
+    await _writeAccounts(def, accounts);
+    await _clearLegacy(def);
+    return ThirdPartyConnection(def: def, accounts: accounts);
   }
 
-  /// 断开: 删密钥与连接记录。
+  /// 断开单个账号: 只删这个账号的密钥与条目, 别的账号不受影响。
+  Future<void> disconnectAccount(
+    ThirdPartyConnectorDef def,
+    String accountId,
+  ) async {
+    final List<ThirdPartyAccount> accounts = await _readAccounts(def);
+    accounts.removeWhere((ThirdPartyAccount a) => a.accountId == accountId);
+    await _secrets.delete(_accountKeyKey(def.id, accountId));
+    if (accountId == 'legacy') await _clearLegacy(def);
+    if (accounts.isEmpty) {
+      await _secrets.delete(_accountsKey(def.id));
+      await _clearLegacy(def);
+    } else {
+      await _writeAccounts(def, accounts);
+    }
+  }
+
+  /// 断开这家全部账号 (兼容旧调用)。
   Future<void> disconnect(ThirdPartyConnectorDef def) async {
-    await _secrets.delete(_keyKey(def.id));
-    await _secrets.delete(_labelKey(def.id));
-    await _secrets.delete(_atKey(def.id));
-    await _secrets.delete(_urlKey(def.id));
+    final List<ThirdPartyAccount> accounts = await _readAccounts(def);
+    for (final ThirdPartyAccount a in accounts) {
+      await _secrets.delete(_accountKeyKey(def.id, a.accountId));
+    }
+    await _secrets.delete(_accountsKey(def.id));
+    await _clearLegacy(def);
   }
 
   /// 供本机后续调用取密钥 (只在本机进程内使用, 不外发 Hub)。
-  Future<String?> readKey(String connectorId) =>
-      _secrets.read(_keyKey(connectorId));
+  /// 不指定账号时取第一个账号的密钥。
+  Future<String?> readKey(String connectorId, {String? accountId}) async {
+    final ThirdPartyConnectorDef? def = thirdPartyDefById(connectorId);
+    if (def == null) return null;
+    final List<ThirdPartyAccount> accounts = await _readAccounts(def);
+    final String? target =
+        accountId ?? (accounts.isEmpty ? null : accounts.first.accountId);
+    if (target == null) return null;
+    if (target == 'legacy') {
+      final String? moved = await _secrets.read(
+        _accountKeyKey(def.id, 'legacy'),
+      );
+      if (moved != null) return moved;
+      return _secrets.read(_keyKey(def.id));
+    }
+    return _secrets.read(_accountKeyKey(def.id, target));
+  }
 }
 
 final Provider<ThirdPartyConnectorStore> thirdPartyConnectorStoreProvider =
@@ -403,6 +584,47 @@ String? magpieAccountLabel(Object? data) {
   return null;
 }
 
+/// Notion /v1/users/me 响应 -> integration 名 (或 bot 所属人)。
+String? notionAccountLabel(Object? data) {
+  if (data is Map) {
+    final Object? name = data['name'];
+    if (name is String && name.trim().isNotEmpty) return name.trim();
+    final Object? bot = data['bot'];
+    if (bot is Map) {
+      final Object? workspace = bot['workspace_name'];
+      if (workspace is String && workspace.trim().isNotEmpty) {
+        return workspace.trim();
+      }
+    }
+  }
+  return null;
+}
+
+/// Slack auth.test 响应 -> "工作区 · 用户"; ok 不为 true 返回 null。
+String? slackAccountLabel(Object? data) {
+  if (data is Map && data['ok'] == true) {
+    final Object? team = data['team'];
+    final Object? user = data['user'];
+    final List<String> parts = <String>[
+      if (team is String && team.trim().isNotEmpty) team.trim(),
+      if (user is String && user.trim().isNotEmpty) user.trim(),
+    ];
+    return parts.isEmpty ? null : parts.join(' · ');
+  }
+  return null;
+}
+
+/// Google userinfo 响应 -> 邮箱 (或姓名)。
+String? googleAccountLabel(Object? data) {
+  if (data is Map) {
+    for (final String field in <String>['email', 'name']) {
+      final Object? value = data[field];
+      if (value is String && value.trim().isNotEmpty) return value.trim();
+    }
+  }
+  return null;
+}
+
 /// 默认校验: 直连对方官方接口, 密钥只进 Authorization 头,
 /// 不进 URL、不进日志。报错文案不带密钥与响应原文。
 Future<String?> verifyThirdPartyKey(
@@ -411,7 +633,8 @@ Future<String?> verifyThirdPartyKey(
   Dio? dio,
   String baseUrl = '',
 }) async {
-  final Dio client = dio ??
+  final Dio client =
+      dio ??
       Dio(
         BaseOptions(
           connectTimeout: AppConfig.connectTimeout,
@@ -478,6 +701,45 @@ Future<String?> verifyThirdPartyKey(
         );
         _throwForStatus(def, resp.statusCode);
         return magpieAccountLabel(resp.data);
+      case 'notion':
+        final Response<dynamic> resp = await client.get<dynamic>(
+          'https://api.notion.com/v1/users/me',
+          options: Options(
+            headers: <String, String>{
+              'Authorization': 'Bearer $key',
+              'Notion-Version': '2022-06-28',
+            },
+          ),
+        );
+        _throwForStatus(def, resp.statusCode);
+        return notionAccountLabel(resp.data);
+      case 'slack':
+        final Response<dynamic> resp = await client.post<dynamic>(
+          'https://slack.com/api/auth.test',
+          options: Options(
+            headers: <String, String>{'Authorization': 'Bearer $key'},
+          ),
+        );
+        _throwForStatus(def, resp.statusCode);
+        // Slack 令牌无效也回 HTTP 200 + ok:false, 必须自己判。
+        if (resp.data is! Map || (resp.data as Map)['ok'] != true) {
+          throw const ThirdPartyConnectException('Slack 拒绝了这个令牌, 请确认令牌没填错、没过期');
+        }
+        return slackAccountLabel(resp.data);
+      case 'google-workspace':
+        final Response<dynamic> resp = await client.get<dynamic>(
+          'https://www.googleapis.com/oauth2/v3/userinfo',
+          options: Options(
+            headers: <String, String>{'Authorization': 'Bearer $key'},
+          ),
+        );
+        if (resp.statusCode == 401 || resp.statusCode == 403) {
+          throw const ThirdPartyConnectException(
+            'Google 拒绝了这个令牌, 访问令牌可能已过期, 请重新获取后粘贴',
+          );
+        }
+        _throwForStatus(def, resp.statusCode);
+        return googleAccountLabel(resp.data);
       default:
         throw ThirdPartyConnectException('${def.name} 即将支持, 还不能连接');
     }
@@ -485,7 +747,11 @@ Future<String?> verifyThirdPartyKey(
     rethrow;
   } on DioException {
     // 不透传 Dio 异常细节 (可能带请求头), 只给类别文案。
-    throw ThirdPartyConnectException(def.id == 'magpie' ? '连不上 Magpie 本机网关, 请确认它已启动、地址没填错' : '连不上 ${def.name}, 请检查网络后重试');
+    throw ThirdPartyConnectException(
+      def.id == 'magpie'
+          ? '连不上 Magpie 本机网关, 请确认它已启动、地址没填错'
+          : '连不上 ${def.name}, 请检查网络后重试',
+    );
   }
 }
 
@@ -509,7 +775,7 @@ class CustomConnector {
     this.description = '',
     this.baseUrl = '',
     this.iconBase64,
-    this.connected = false,
+    this.accounts = const <ThirdPartyAccount>[],
   });
 
   final String id;
@@ -522,27 +788,38 @@ class CustomConnector {
   /// 用户上传图标的 base64 (png/jpg), 为空用默认图标。
   final String? iconBase64;
 
-  /// 是否已保存密钥 (已连接)。
-  final bool connected;
+  /// 已连接账号列表 (可多个, 每账号独立密钥)。
+  final List<ThirdPartyAccount> accounts;
 
-  CustomConnector copyWith({bool? connected}) {
+  bool get connected => accounts.isNotEmpty;
+
+  CustomConnector copyWith({List<ThirdPartyAccount>? accounts}) {
     return CustomConnector(
       id: id,
       name: name,
       description: description,
       baseUrl: baseUrl,
       iconBase64: iconBase64,
-      connected: connected ?? this.connected,
+      accounts: accounts ?? this.accounts,
     );
   }
 
   Map<String, Object?> toJson() => <String, Object?>{
-        'id': id,
-        'name': name,
-        'description': description,
-        'baseUrl': baseUrl,
-        if (iconBase64 != null) 'iconBase64': iconBase64,
-      };
+    'id': id,
+    'name': name,
+    'description': description,
+    'baseUrl': baseUrl,
+    if (iconBase64 != null) 'iconBase64': iconBase64,
+    'accounts': accounts
+        .map(
+          (ThirdPartyAccount a) => <String, Object?>{
+            'id': a.accountId,
+            if (a.accountLabel != null) 'label': a.accountLabel,
+            if (a.connectedAt != null) 'at': a.connectedAt!.toIso8601String(),
+          },
+        )
+        .toList(),
+  };
 
   static CustomConnector? fromJson(Object? data) {
     if (data is! Map) return null;
@@ -553,12 +830,33 @@ class CustomConnector {
     }
     String text(Object? v) => v is String ? v : '';
     final Object? icon = data['iconBase64'];
+    final Object? rawAccounts = data['accounts'];
+    final List<ThirdPartyAccount> accounts = <ThirdPartyAccount>[];
+    if (rawAccounts is List) {
+      for (final Object? item in rawAccounts) {
+        if (item is! Map) continue;
+        final Object? aid = item['id'];
+        if (aid is! String || aid.isEmpty) continue;
+        final Object? label = item['label'];
+        final Object? at = item['at'];
+        accounts.add(
+          ThirdPartyAccount(
+            accountId: aid,
+            accountLabel: label is String && label.trim().isNotEmpty
+                ? label.trim()
+                : null,
+            connectedAt: DateTime.tryParse(at is String ? at : ''),
+          ),
+        );
+      }
+    }
     return CustomConnector(
       id: id,
       name: name,
       description: text(data['description']),
       baseUrl: text(data['baseUrl']),
       iconBase64: icon is String && icon.isNotEmpty ? icon : null,
+      accounts: accounts,
     );
   }
 }
@@ -566,12 +864,14 @@ class CustomConnector {
 /// 自定义连接器存储: 定义列表 + 每家一把密钥, 全在本机安全存储。
 class CustomConnectorStore {
   CustomConnectorStore({SecretStore? secrets})
-      : _secrets = secrets ?? FlutterSecureSecretStore();
+    : _secrets = secrets ?? FlutterSecureSecretStore();
 
   final SecretStore _secrets;
 
   static const String _defsKey = 'custom_connectors.defs';
   static String _keyKey(String id) => 'custom_connectors.$id.key';
+  static String _accountKeyKey(String id, String accountId) =>
+      'custom_connectors.$id.account.$accountId.key';
 
   /// 图标 base64 上限 (约 384KB 原图), 防安全存储塞爆。
   static const int maxIconBase64Length = 512 * 1024;
@@ -602,10 +902,23 @@ class CustomConnectorStore {
     final List<CustomConnector> defs = await _readDefs();
     final List<CustomConnector> out = <CustomConnector>[];
     for (final CustomConnector def in defs) {
+      if (def.accounts.isNotEmpty) {
+        out.add(def);
+        continue;
+      }
+      // 旧单账号迁移: 旧密钥合成一个账号条目。
       final String? key = await _secrets.read(_keyKey(def.id));
-      out.add(
-        def.copyWith(connected: key != null && key.trim().isNotEmpty),
-      );
+      if (key != null && key.trim().isNotEmpty) {
+        out.add(
+          def.copyWith(
+            accounts: const <ThirdPartyAccount>[
+              ThirdPartyAccount(accountId: 'legacy'),
+            ],
+          ),
+        );
+      } else {
+        out.add(def);
+      }
     }
     return out;
   }
@@ -617,6 +930,7 @@ class CustomConnectorStore {
     String baseUrl = '',
     String? iconBase64,
     String key = '',
+    String accountLabel = '',
   }) async {
     final String trimmedName = name.trim();
     if (trimmedName.isEmpty) {
@@ -635,35 +949,127 @@ class CustomConnectorStore {
       baseUrl: baseUrl.trim(),
       iconBase64: iconBase64,
     );
+    if (key.trim().isNotEmpty) {
+      final String accountId =
+          'acct-${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}';
+      final CustomConnector withAccount = def.copyWith(
+        accounts: <ThirdPartyAccount>[
+          ThirdPartyAccount(
+            accountId: accountId,
+            accountLabel: accountLabel.trim().isEmpty
+                ? null
+                : accountLabel.trim(),
+            connectedAt: DateTime.now(),
+          ),
+        ],
+      );
+      defs.add(withAccount);
+      await _writeDefs(defs);
+      await _secrets.write(_accountKeyKey(id, accountId), key.trim());
+      return withAccount;
+    }
     defs.add(def);
     await _writeDefs(defs);
-    if (key.trim().isNotEmpty) {
-      await _secrets.write(_keyKey(id), key.trim());
-      return def.copyWith(connected: true);
-    }
     return def;
   }
 
-  Future<void> connect(String id, String rawKey) async {
+  /// 再连接一个账号 (或第一个): 新增独立条目与密钥。
+  Future<void> connect(
+    String id,
+    String rawKey, {
+    String accountLabel = '',
+  }) async {
     final String key = rawKey.trim();
     if (key.isEmpty) {
       throw const ThirdPartyConnectException('请先粘贴密钥');
     }
-    await _secrets.write(_keyKey(id), key);
+    final List<CustomConnector> defs = await list();
+    final int index = defs.indexWhere((CustomConnector d) => d.id == id);
+    if (index < 0) {
+      throw const ThirdPartyConnectException('这个自定义连接器不存在了');
+    }
+    final String accountId =
+        'acct-${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}';
+    final List<ThirdPartyAccount> accounts =
+        List<ThirdPartyAccount>.of(defs[index].accounts)..add(
+          ThirdPartyAccount(
+            accountId: accountId,
+            accountLabel: accountLabel.trim().isEmpty
+                ? null
+                : accountLabel.trim(),
+            connectedAt: DateTime.now(),
+          ),
+        );
+    // 旧单账号密钥搬进它自己的账号键。
+    if (accounts.any((ThirdPartyAccount a) => a.accountId == 'legacy')) {
+      final String? legacyKey = await _secrets.read(_keyKey(id));
+      if (legacyKey != null && legacyKey.trim().isNotEmpty) {
+        await _secrets.write(_accountKeyKey(id, 'legacy'), legacyKey.trim());
+      }
+      await _secrets.delete(_keyKey(id));
+    }
+    defs[index] = defs[index].copyWith(accounts: accounts);
+    await _writeDefs(defs);
+    await _secrets.write(_accountKeyKey(id, accountId), key);
   }
 
-  /// 断开: 只删密钥, 定义保留, 需要时重新粘贴。
-  Future<void> disconnect(String id) => _secrets.delete(_keyKey(id));
+  /// 断开单个账号; 不指定时断开全部。定义保留, 需要时重新粘贴。
+  Future<void> disconnect(String id, {String? accountId}) async {
+    final List<CustomConnector> defs = await list();
+    final int index = defs.indexWhere((CustomConnector d) => d.id == id);
+    if (index < 0) return;
+    final List<ThirdPartyAccount> removed = accountId == null
+        ? defs[index].accounts
+        : defs[index].accounts
+              .where((ThirdPartyAccount a) => a.accountId == accountId)
+              .toList();
+    for (final ThirdPartyAccount a in removed) {
+      await _secrets.delete(_accountKeyKey(id, a.accountId));
+    }
+    if (accountId == null || accountId == 'legacy') {
+      await _secrets.delete(_keyKey(id));
+    }
+    final List<ThirdPartyAccount> kept = accountId == null
+        ? <ThirdPartyAccount>[]
+        : defs[index].accounts
+              .where((ThirdPartyAccount a) => a.accountId != accountId)
+              .toList();
+    defs[index] = defs[index].copyWith(accounts: kept);
+    await _writeDefs(defs);
+  }
 
-  /// 删除: 定义与密钥一起删。
+  /// 删除: 定义与全部账号密钥一起删。
   Future<void> delete(String id) async {
-    final List<CustomConnector> defs = await _readDefs();
+    final List<CustomConnector> defs = await list();
+    for (final CustomConnector d in defs.where(
+      (CustomConnector d) => d.id == id,
+    )) {
+      for (final ThirdPartyAccount a in d.accounts) {
+        await _secrets.delete(_accountKeyKey(id, a.accountId));
+      }
+    }
     defs.removeWhere((CustomConnector d) => d.id == id);
     await _writeDefs(defs);
     await _secrets.delete(_keyKey(id));
   }
 
-  Future<String?> readKey(String id) => _secrets.read(_keyKey(id));
+  Future<String?> readKey(String id, {String? accountId}) async {
+    if (accountId != null) {
+      if (accountId == 'legacy') {
+        final String? moved = await _secrets.read(_accountKeyKey(id, 'legacy'));
+        if (moved != null) return moved;
+        return _secrets.read(_keyKey(id));
+      }
+      return _secrets.read(_accountKeyKey(id, accountId));
+    }
+    final List<CustomConnector> defs = await list();
+    for (final CustomConnector d in defs) {
+      if (d.id == id && d.accounts.isNotEmpty) {
+        return readKey(id, accountId: d.accounts.first.accountId);
+      }
+    }
+    return null;
+  }
 }
 
 final Provider<CustomConnectorStore> customConnectorStoreProvider =

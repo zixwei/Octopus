@@ -23,7 +23,7 @@ class _MemorySecretStore implements SecretStore {
 
 void main() {
   group('目录', () {
-    test('GitHub 与 Crosswalk 可真连, 其余标即将支持', () {
+    test('目录全部可真连 (令牌直连), 无即将支持', () {
       final Map<String, ThirdPartyConnectorDef> byId =
           <String, ThirdPartyConnectorDef>{
         for (final ThirdPartyConnectorDef def in thirdPartyConnectorCatalog)
@@ -31,9 +31,9 @@ void main() {
       };
       expect(byId['github']!.canConnect, isTrue);
       expect(byId['crosswalk']!.canConnect, isTrue);
-      expect(byId['google-workspace']!.canConnect, isFalse);
-      expect(byId['notion']!.canConnect, isFalse);
-      expect(byId['slack']!.canConnect, isFalse);
+      expect(byId['google-workspace']!.canConnect, isTrue);
+      expect(byId['notion']!.canConnect, isTrue);
+      expect(byId['slack']!.canConnect, isTrue);
       // Gemini 云端 agent: API 密钥可真连校验; Antigravity 本地 agent
       // 走本机直连指引, 不填密钥。
       expect(byId['gemini']!.canConnect, isTrue);
@@ -43,6 +43,12 @@ void main() {
           'assets/connectors/logo-antigravity.png');
       expect(byId['cue']!.logoAsset, 'assets/connectors/logo-cue.png');
       expect(byId['manus']!.logoAsset, 'assets/connectors/logo-manus.png');
+      expect(byId['google-workspace']!.canConnect, isTrue);
+      expect(byId['notion']!.canConnect, isTrue);
+      expect(byId['slack']!.canConnect, isTrue);
+      expect(byId['notion']!.keyHelp, contains('my-integrations'));
+      expect(byId['slack']!.keyHelp, contains('api.slack.com/apps'));
+      expect(byId['google-workspace']!.keyHelp, contains('OAuth'));
       expect(byId['magpie']!.canConnect, isTrue);
       expect(byId['magpie']!.defaultBaseUrl, 'http://127.0.0.1:8321');
       expect(byId['magpie']!.keyOptional, isTrue);
@@ -54,7 +60,8 @@ void main() {
       final _MemorySecretStore secrets = _MemorySecretStore();
       final ThirdPartyConnectorStore store = ThirdPartyConnectorStore(
         secrets: secrets,
-        verifier: (ThirdPartyConnectorDef def, String key, {String baseUrl = ''}) async =>
+        verifier: (ThirdPartyConnectorDef def, String key,
+                {String baseUrl = ''}) async =>
             def.id == 'crosswalk' ? 'fleet-room' : null,
       );
       final ThirdPartyConnectorDef crosswalk = thirdPartyDefById('crosswalk')!;
@@ -98,7 +105,8 @@ void main() {
       final _MemorySecretStore secrets = _MemorySecretStore();
       final ThirdPartyConnectorStore store = ThirdPartyConnectorStore(
         secrets: secrets,
-        verifier: (ThirdPartyConnectorDef def, String key, {String baseUrl = ''}) async {
+        verifier: (ThirdPartyConnectorDef def, String key,
+            {String baseUrl = ''}) async {
           throw const ThirdPartyConnectException('Crosswalk 拒绝了这个密钥');
         },
       );
@@ -115,18 +123,93 @@ void main() {
       expect(secrets.values, isEmpty);
     });
 
-    test('空密钥与即将支持的厂商都拒绝连接', () async {
+    test('空密钥拒绝连接', () async {
       final ThirdPartyConnectorStore store = ThirdPartyConnectorStore(
         secrets: _MemorySecretStore(),
-        verifier: (ThirdPartyConnectorDef def, String key, {String baseUrl = ''}) async => null,
+        verifier: (ThirdPartyConnectorDef def, String key,
+                {String baseUrl = ''}) async =>
+            null,
       );
       await expectLater(
         store.connect(thirdPartyDefById('github')!, '   '),
         throwsA(isA<ThirdPartyConnectException>()),
       );
-      await expectLater(
-        store.connect(thirdPartyDefById('google-workspace')!, 'whatever'),
-        throwsA(isA<ThirdPartyConnectException>()),
+    });
+
+    test('同一连接器多账号: 第二个不覆盖第一个, 独立断开', () async {
+      final _MemorySecretStore secrets = _MemorySecretStore();
+      final Map<String, String> labels = <String, String>{
+        'key-a': 'octo-a',
+        'key-b': 'octo-b',
+        'key-a2': 'octo-a',
+      };
+      final ThirdPartyConnectorStore store = ThirdPartyConnectorStore(
+        secrets: secrets,
+        verifier: (ThirdPartyConnectorDef def, String key,
+                {String baseUrl = ''}) async =>
+            labels[key],
+      );
+      final ThirdPartyConnectorDef github = thirdPartyDefById('github')!;
+      await store.connect(github, 'key-a');
+      ThirdPartyConnection conn = await store.connect(github, 'key-b');
+      expect(conn.accounts.length, 2);
+      expect(
+        conn.accounts.map((a) => a.accountLabel),
+        containsAll(<String>['octo-a', 'octo-b']),
+      );
+      final String idA =
+          conn.accounts.firstWhere((a) => a.accountLabel == 'octo-a').accountId;
+      final String idB =
+          conn.accounts.firstWhere((a) => a.accountLabel == 'octo-b').accountId;
+      expect(await store.readKey('github', accountId: idA), 'key-a');
+      expect(await store.readKey('github', accountId: idB), 'key-b');
+
+      // 同一账号重连只更新自己的密钥, 不新增条目。
+      conn = await store.connect(github, 'key-a2');
+      expect(conn.accounts.length, 2);
+      expect(await store.readKey('github', accountId: idA), 'key-a2');
+      expect(await store.readKey('github', accountId: idB), 'key-b');
+
+      // 独立断开一个, 另一个还在。
+      await store.disconnectAccount(github, idA);
+      final List<ThirdPartyConnection> list = await store.listConnections();
+      final ThirdPartyConnection shown =
+          list.firstWhere((c) => c.def.id == 'github');
+      expect(shown.accounts.single.accountLabel, 'octo-b');
+      expect(await store.readKey('github', accountId: idA), isNull);
+      expect(await store.readKey('github'), 'key-b');
+    });
+
+    test('旧单账号记录迁移为一个账号, 再连第二个不丢旧的', () async {
+      final _MemorySecretStore secrets = _MemorySecretStore();
+      secrets.values['third_party_connector.github.key'] = 'legacy-key';
+      secrets.values['third_party_connector.github.label'] = 'old-octo';
+      secrets.values['third_party_connector.github.connected_at'] =
+          DateTime.now().toIso8601String();
+      final ThirdPartyConnectorStore store = ThirdPartyConnectorStore(
+        secrets: secrets,
+        verifier: (ThirdPartyConnectorDef def, String key,
+                {String baseUrl = ''}) async =>
+            'new-octo',
+      );
+      List<ThirdPartyConnection> list = await store.listConnections();
+      expect(
+        list
+            .firstWhere((c) => c.def.id == 'github')
+            .accounts
+            .single
+            .accountLabel,
+        'old-octo',
+      );
+      expect(await store.readKey('github'), 'legacy-key');
+      final ThirdPartyConnection conn =
+          await store.connect(thirdPartyDefById('github')!, 'new-key');
+      expect(conn.accounts.length, 2);
+      expect(await store.readKey('github', accountId: 'legacy'), 'legacy-key');
+      list = await store.listConnections();
+      expect(
+        list.firstWhere((c) => c.def.id == 'github').accounts.length,
+        2,
       );
     });
   });
@@ -227,15 +310,45 @@ void main() {
       );
       expect(crosswalkAccountLabel(<String, Object>{'text': 'hi'}), isNull);
     });
+
+    test('Notion / Slack / Google 标识解析', () {
+      expect(
+        notionAccountLabel(<String, Object>{'name': 'Fleet Bot'}),
+        'Fleet Bot',
+      );
+      expect(
+        notionAccountLabel(<String, Object>{
+          'bot': <String, Object>{'workspace_name': 'My WS'},
+        }),
+        'My WS',
+      );
+      expect(
+        slackAccountLabel(<String, Object>{
+          'ok': true,
+          'team': 'Fleet',
+          'user': 'octo',
+        }),
+        'Fleet · octo',
+      );
+      expect(
+        slackAccountLabel(<String, Object>{'ok': false, 'error': 'x'}),
+        isNull,
+      );
+      expect(
+        googleAccountLabel(<String, Object>{'email': 'a@example.com'}),
+        'a@example.com',
+      );
+    });
   });
 
-  testWidgets('第三方连接区: 真连入口与即将支持并存, 连接后状态变已连接', (WidgetTester tester) async {
+  testWidgets('第三方连接区: 连接后可再连接一个账号, 独立断开', (WidgetTester tester) async {
     final _MemorySecretStore secrets = _MemorySecretStore();
+    int githubSeq = 0;
     final ThirdPartyConnectorStore store = ThirdPartyConnectorStore(
       secrets: secrets,
       verifier: (ThirdPartyConnectorDef def, String key,
               {String baseUrl = ''}) async =>
-          def.id == 'github' ? 'octo-user' : null,
+          def.id == 'github' ? 'octo-user-${++githubSeq}' : null,
     );
     await tester.pumpWidget(
       ProviderScope(
@@ -259,7 +372,9 @@ void main() {
     expect(find.text('GitHub'), findsOneWidget);
     expect(find.text('Crosswalk'), findsOneWidget);
     expect(find.text('Google Workspace'), findsOneWidget);
-    // 即将支持: 状态徽标 + 禁用按钮, 不造假已连接。
+    expect(find.text('Notion'), findsOneWidget);
+    expect(find.text('Slack'), findsOneWidget);
+    // 令牌直连的都可连; Antigravity/Cue/Manus 走连接码, 标即将支持。
     expect(find.text('即将支持'), findsWidgets);
     expect(find.text('已连接'), findsNothing);
 
@@ -273,21 +388,34 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
 
-    expect(find.text('已连接'), findsOneWidget);
-    expect(find.textContaining('octo-user'), findsOneWidget);
+    expect(find.textContaining('octo-user-1'), findsOneWidget);
     // 密钥不回显在页面上。
     expect(find.textContaining('ghp-test-token'), findsNothing);
     expect(await store.readKey('github'), 'ghp-test-token');
 
-    // 断开删密钥。
-    await tester.tap(find.widgetWithText(OutlinedButton, '断开'));
+    // 再连接一个 GitHub 账号, 不覆盖第一个。
+    await tester.tap(find.widgetWithText(OutlinedButton, '再连接一个').first);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('再连接一个 GitHub 账号'), findsOneWidget);
+    await tester.enterText(find.byType(TextFormField), 'ghp-second-token');
+    await tester.tap(find.text('校验并连接'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.textContaining('octo-user-1'), findsOneWidget);
+    expect(find.textContaining('octo-user-2'), findsOneWidget);
+    expect(find.text('已连接 2 个账号'), findsOneWidget);
+
+    // 独立断开第一个账号, 第二个还在。
+    await tester.tap(find.widgetWithText(OutlinedButton, '断开').first);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.widgetWithText(FilledButton, '断开'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
-    expect(find.text('已连接'), findsNothing);
-    expect(await store.readKey('github'), isNull);
+    expect(find.textContaining('octo-user-1'), findsNothing);
+    expect(find.textContaining('octo-user-2'), findsOneWidget);
+    expect(await store.readKey('github'), 'ghp-second-token');
   });
 
   group('官方 logo 与自定义连接器', () {
@@ -320,8 +448,21 @@ void main() {
       expect(list.single.connected, isFalse);
       expect(await store.readKey(added.id), isNull);
 
-      await store.connect(added.id, 'custom-key-2');
+      await store.connect(added.id, 'custom-key-2', accountLabel: '工作账号');
       expect((await store.list()).single.connected, isTrue);
+      // 再连接一个账号, 两条独立。
+      await store.connect(added.id, 'custom-key-3', accountLabel: '个人账号');
+      List<CustomConnector> multi = await store.list();
+      expect(multi.single.accounts.length, 2);
+      expect(
+        multi.single.accounts.map((a) => a.accountLabel),
+        containsAll(<String>['工作账号', '个人账号']),
+      );
+      final String firstId = multi.single.accounts.first.accountId;
+      await store.disconnect(added.id, accountId: firstId);
+      multi = await store.list();
+      expect(multi.single.accounts.single.accountLabel, '个人账号');
+      expect(await store.readKey(added.id), 'custom-key-3');
 
       await store.delete(added.id);
       expect(await store.list(), isEmpty);
