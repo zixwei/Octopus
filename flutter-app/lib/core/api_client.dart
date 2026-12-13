@@ -468,6 +468,32 @@ class ApiClient {
     );
   }
 
+  /// 静态能力表 (docs/capability-table.md, #164): 主人手工维护谁能干
+  /// 什么, 程序端用租户 key 读写; agent 只能读, 改不了自己的行。
+  Future<List<CapabilityAgent>> listCapabilityTable() async {
+    final Map<String, dynamic> data = await get('/capability-table');
+    final dynamic raw = data['agents'];
+    if (raw is! List) return const <CapabilityAgent>[];
+    return raw
+        .map((dynamic item) => CapabilityAgent.fromJson(asJsonMap(item)))
+        .where((CapabilityAgent agent) => agent.agentId.isNotEmpty)
+        .toList();
+  }
+
+  /// 整表替换一个成员的条目; 空列表清空。
+  Future<CapabilityAgent> replaceCapabilityEntries(
+    String agentId,
+    List<CapabilityEntry> entries,
+  ) async {
+    final Map<String, dynamic> data = await put(
+      '/capability-table/${_enc(agentId)}',
+      data: <String, dynamic>{
+        'entries': entries.map((CapabilityEntry e) => e.toJson()).toList(),
+      },
+    );
+    return CapabilityAgent.fromJson(data);
+  }
+
   /// 类型化接口: 审批与预算。
   Future<List<Approval>> listApprovals() async {
     final List<dynamic> data = await getList('/approvals');

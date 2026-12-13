@@ -574,6 +574,22 @@ CREATE TABLE IF NOT EXISTS secret_grants (
 );
 CREATE INDEX IF NOT EXISTS idx_secret_grants_agent
     ON secret_grants (tenant_id, agent_id);
+-- Static capability table (docs/capability-table.md, #164): the owner's
+-- hand-maintained who-can-do-what table. Deliberately separate from
+-- agents.capabilities (agent self-reported at registration, unverified):
+-- only the tenant key writes here, agents only read it for dispatch.
+-- level: primary (擅长) / secondary (能做) / excluded (不接).
+CREATE TABLE IF NOT EXISTS capability_table (
+    tenant_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    capability TEXT NOT NULL,
+    level TEXT NOT NULL DEFAULT 'secondary',
+    note TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, agent_id, capability)
+);
+CREATE INDEX IF NOT EXISTS idx_capability_table_lookup
+    ON capability_table (tenant_id, capability, level);
 """
 
 

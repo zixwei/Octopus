@@ -1864,3 +1864,82 @@ class MemoryEntry {
     );
   }
 }
+
+/// 静态能力表一项 (docs/capability-table.md, #164): 主人手工维护,
+/// 不是 agent 自报。level: primary 擅长 / secondary 能做 / excluded 不接。
+class CapabilityEntry {
+  const CapabilityEntry({
+    required this.capability,
+    this.level = 'secondary',
+    this.note = '',
+  });
+
+  final String capability;
+  final String level;
+  final String note;
+
+  String get levelLabel => switch (level) {
+        'primary' => '擅长',
+        'excluded' => '不接',
+        _ => '能做',
+      };
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'capability': capability,
+        'level': level,
+        'note': note,
+      };
+
+  factory CapabilityEntry.fromJson(Map<String, dynamic> json) {
+    return CapabilityEntry(
+      capability: readString(json, 'capability') ?? '',
+      level: readString(json, 'level') ?? 'secondary',
+      note: readString(json, 'note') ?? '',
+    );
+  }
+}
+
+/// 能力表里一个成员 (GET /capability-table 的 agents 行)。
+/// selfReported 是 agent 注册时自报的, 未核实, 只供对照。
+class CapabilityAgent {
+  const CapabilityAgent({
+    required this.agentId,
+    this.name = '',
+    this.product = '',
+    this.role = '',
+    this.presence = 'offline',
+    this.selfReported = const <String>[],
+    this.entries = const <CapabilityEntry>[],
+  });
+
+  final String agentId;
+  final String name;
+  final String product;
+  final String role;
+  final String presence;
+  final List<String> selfReported;
+  final List<CapabilityEntry> entries;
+
+  String get displayName => name.isEmpty ? agentId : name;
+
+  factory CapabilityAgent.fromJson(Map<String, dynamic> json) {
+    final dynamic rawEntries = json['entries'];
+    final dynamic rawSelf = json['self_reported_capabilities'];
+    return CapabilityAgent(
+      agentId: readString(json, 'agent_id') ?? '',
+      name: readString(json, 'name') ?? '',
+      product: readString(json, 'product') ?? '',
+      role: readString(json, 'role') ?? '',
+      presence: readString(json, 'presence') ?? 'offline',
+      selfReported: rawSelf is List
+          ? rawSelf.map((dynamic e) => '$e').toList()
+          : const <String>[],
+      entries: rawEntries is List
+          ? rawEntries
+              .map((dynamic e) => CapabilityEntry.fromJson(asJsonMap(e)))
+              .where((CapabilityEntry e) => e.capability.isNotEmpty)
+              .toList()
+          : const <CapabilityEntry>[],
+    );
+  }
+}
