@@ -492,6 +492,13 @@ class _FakeAuthStore extends AuthStore {
   Future<String?> readTenantId() async => 'tenant-1';
 }
 
+// Agents 页目录变高后底部内容在默认首屏外, 相关测试用高视口一屏看全。
+void _tallView(WidgetTester tester) {
+  tester.view.physicalSize = const Size(1400, 3000);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+}
+
 Widget _wrap(Widget page, ApiClient client) {
   return ProviderScope(
     overrides: <Override>[
@@ -573,6 +580,7 @@ void main() {
   });
 
   testWidgets('AgentsPage renders the agent list', (WidgetTester tester) async {
+    _tallView(tester);
     await tester.pumpWidget(_wrap(const AgentsPage(), _FakeApiClient()));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
@@ -631,6 +639,7 @@ void main() {
 
   testWidgets('AgentsPage seed-only shows empty state, no fake members',
       (WidgetTester tester) async {
+    _tallView(tester);
     await tester
         .pumpWidget(_wrap(const AgentsPage(), _SeedOnlyFakeApiClient()));
     await tester.pump();
@@ -649,6 +658,7 @@ void main() {
 
   testWidgets('连接 agent: 中文名自动生成 agent_id, 请求不带空 endpoint',
       (WidgetTester tester) async {
+    _tallView(tester);
     final _ConnectFakeApiClient client = _ConnectFakeApiClient();
     await tester.pumpWidget(
       ProviderScope(
@@ -687,6 +697,7 @@ void main() {
 
   testWidgets('连接 agent: 种子名本地拦截, 给中文改名提示不发请求',
       (WidgetTester tester) async {
+    _tallView(tester);
     final _ConnectFakeApiClient client = _ConnectFakeApiClient();
     await tester.pumpWidget(
       ProviderScope(
@@ -714,6 +725,7 @@ void main() {
 
   testWidgets('AgentsPage hides seeds when a real member exists',
       (WidgetTester tester) async {
+    _tallView(tester);
     await tester
         .pumpWidget(_wrap(const AgentsPage(), _SeedPlusMemberFakeApiClient()));
     await tester.pump();
