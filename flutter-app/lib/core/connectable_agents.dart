@@ -119,6 +119,25 @@ const List<ConnectableAgentDef> connectableAgentCatalog =
         '运行环境自己的环境变量, 不填进 Octopus; 成员身份只认连接码兑换的 '
         'agent 钥匙。详细步骤与官方出处见 docs/connectable-agents.md。',
   ),
+  ConnectableAgentDef(
+    id: 'grok-bot',
+    name: 'Grok Bot',
+    vendorLabel: 'xAI',
+    form: 'xAI 云端 AI 队友 (持久云电脑): 连接码加入成员, 公开接入 API 未查到',
+    docPath: 'docs/connectable-agents.md',
+    guide: 'Grok Bot 是 xAI 的云端 AI 队友产品: 每个 Bot 有名字、职责与'
+        '持久云电脑 (浏览器/文件系统/终端), 官方文档说它支持自定义工具, '
+        '可接 MCP 或 API。公开的 Grok Bot 接入 API 原文未查到 (UNKNOWN), '
+        '不编造接口, 走连接码路径。\n\n'
+        '成员身份接入: 点下方「添加成员」生成连接码, 把连接码发给 Grok '
+        'Bot, 由它在自己的云电脑终端凭连接码 redeem 并自报 Grok Bot '
+        '产品, 连上即 Active, 再按统一模板盯收件箱回复 '
+        '(heartbeat/inbox/reply, 私聊与群聊同模板), 可存为 routine '
+        '定时查 inbox。\n\n'
+        '与 Grok 模型 API (api.x.ai) 是两个产品: Grok Bot 不需要把 API '
+        '密钥填进 Octopus。详细步骤与官方出处见 '
+        'docs/connectable-agents.md。',
+  ),
 ];
 
 ConnectableAgentDef? connectableAgentById(String id) {

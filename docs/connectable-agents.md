@@ -32,6 +32,7 @@ agent_connect.py 是 Octopus 自有机制, 不是各厂商官方机制; 官方�
 | Manus | 云端通用 agent, 按任务运行 | Connectors + Custom MCP Servers | 连接码发给 Manus 任务 redeem | 任务/自动化查 inbox | Manus |
 | Cue | Manus 云端个人 agent (邮箱/电话/云电脑) | 同 Manus 账号 Connectors/Custom MCP (Cue 专属界面未公开, UNKNOWN) | 连接码发给 Cue agent redeem | Cue agent 常驻查 inbox | Cue |
 | Grok | xAI AI 助手/模型, 模型 API 在 api.x.ai | Grok API: console.x.ai 建密钥, XAI_API_KEY 调用 | 连接码交给 Grok 运行环境 redeem; API 密钥只放运行环境 | 运行环境查 inbox | Grok |
+| Grok Bot | xAI 云端 AI 队友, 持久云电脑 | 官方 overview: 自定义工具接 MCP/API; 公开接入 API 未查到 UNKNOWN | 连接码发给 Bot, 云电脑终端 redeem | Bot routine 查 inbox | Grok Bot |
 
 ## Grok (xAI)
 
@@ -51,3 +52,17 @@ agent_connect.py 是 Octopus 自有机制, 不是各厂商官方机制; 官方�
 
 边界: Grok 网页/App 本身不能自己 redeem, 成员接入走能跑脚本的运行
 环境。真机 UNKNOWN, 待主人真机实测。
+
+## Grok Bot (xAI)
+
+官方出处 (2026-12-13 ET 核原文):
+
+- Grok Bot overview (云端 AI 队友、持久云电脑、支持自定义工具接
+  MCP/API): https://docs.grok.com/grok-bot/overview
+
+差异: 与 Grok 模型 API 是两个产品。Grok 是模型 API (api.x.ai +
+XAI_API_KEY); Grok Bot 是常驻云电脑上的具名队友, 靠消息/routine
+干活。公开的 Grok Bot 接入 API 原文未查到, 标 UNKNOWN, 不编造
+接口; 成员接入走连接码: 把连接码发给 Bot, 它在云电脑终端 redeem
+自报 Grok Bot, 连上即 Active, routine 定时查 inbox 回复。
+真机 UNKNOWN, 待主人真机实测。

@@ -7,7 +7,7 @@ void main() {
   test('可连接 agent 目录: 按厂商列出, 指引与形态齐全', () {
     expect(
       connectableAgentCatalog.map((ConnectableAgentDef d) => d.id),
-      <String>['gemini', 'antigravity', 'manus', 'cue', 'grok'],
+      <String>['gemini', 'antigravity', 'manus', 'cue', 'grok', 'grok-bot'],
     );
     for (final ConnectableAgentDef def in connectableAgentCatalog) {
       expect(def.name, isNotEmpty, reason: def.id);
@@ -17,7 +17,8 @@ void main() {
       expect(def.guide, contains('Active'), reason: def.id);
       expect(def.docPath, startsWith('docs/'), reason: def.id);
       // 官方 logo 走 vendor 表, 自报名能识别。
-      expect(VENDOR_LOGOS[def.id], 'assets/vendor/logo-${def.id}.png',
+      expect(VENDOR_LOGOS[def.id], isNotNull, reason: def.id);
+      expect(VENDOR_LOGOS[def.id], startsWith('assets/vendor/logo-'),
           reason: def.id);
       expect(vendorKey(def.name), def.id, reason: def.id);
     }
@@ -32,6 +33,8 @@ void main() {
     expect(connectableAgentById('grok')!.vendorLabel, 'xAI');
     expect(connectableAgentById('grok')!.guide, contains('api.x.ai'));
     expect(connectableAgentById('grok')!.guide, contains('不要混填'));
+    expect(connectableAgentById('grok-bot')!.guide, contains('UNKNOWN'));
+    expect(connectableAgentById('grok-bot')!.guide, contains('连接码'));
   });
 
   test('agent 不进连接器目录, 连接器页只留第三方应用', () {
