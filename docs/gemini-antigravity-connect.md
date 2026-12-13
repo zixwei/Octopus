@@ -79,3 +79,17 @@ python3 agent_connect.py reply <task_id> '收到' \
 - Antigravity 真连需在主人电脑上 redeem + MCP Restart 实测; CI 只能
   验脚本、模板与 logo 映射。
 - 两家都不拿租户钥匙; 只用各自连接码兑换的 agent 钥匙。
+
+## 官方出处 (适配走官方支持的接法)
+
+- Gemini API 官方文档 (API 密钥、x-goog-api-key 头、模型列表):
+  https://ai.google.dev/gemini-api/docs
+- Gemini CLI 官方 MCP 文档 (settings.json 的 mcpServers):
+  https://geminicli.com/docs/tools/mcp-server/
+- Antigravity 官方 MCP 文档 (mcp_config.json、MCP Servers 页):
+  https://antigravity.google/docs/mcp/
+- Antigravity 官方 logo 取自 https://antigravity.google/ 官方图标。
+
+非官方部分 (Octopus 自有机制, 标注清楚): 连接码 redeem、agent 钥匙、
+inbox 盯守脚本 agent_connect.py 是 Octopus 的成员接入方式, 不是
+Google 官方机制; 它只借用两家官方支持的 shell/MCP 能力执行。
