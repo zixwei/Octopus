@@ -932,6 +932,25 @@ void main() {
         findsOneWidget);
   });
 
+  testWidgets('WorkflowsPage template card one-click preselects template',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1400, 3000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(_wrap(const WorkflowsPage(), _FakeApiClient()));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('模板（一键添加）'), findsOneWidget);
+    expect(find.text('用这个模板'), findsOneWidget);
+    await tester.tap(find.text('用这个模板'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    // 对话框预选该模板, 目标可改, 角色按模板出现。
+    expect(find.text('新建工作流运行'), findsOneWidget);
+    expect(find.text('一句话目标'), findsOneWidget);
+    expect(find.text('剧本 由谁执行'), findsOneWidget);
+  });
+
   testWidgets('WorkflowsPage shows a step waiting for review',
       (WidgetTester tester) async {
     await tester

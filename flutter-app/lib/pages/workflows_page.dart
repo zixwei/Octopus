@@ -64,7 +64,12 @@ class _WorkflowsPageState extends ConsumerState<WorkflowsPage> {
     }
   }
 
-  Future<void> _startRun() async {
+  /// 一键加模板: 点模板卡片的「用这个模板」, 对话框预选该模板,
+  /// 目标和角色绑定仍可改, 确认后才建运行。
+  Future<void> _startRunFromTemplate(WorkflowTemplate template) =>
+      _startRun(preselected: template);
+
+  Future<void> _startRun({WorkflowTemplate? preselected}) async {
     List<Agent> agents;
     try {
       agents = await ref.read(apiClientProvider).listAgents();
@@ -80,8 +85,11 @@ class _WorkflowsPageState extends ConsumerState<WorkflowsPage> {
             .toList();
     final _StartRunRequest? request = await showDialog<_StartRunRequest>(
       context: context,
-      builder: (BuildContext dialogContext) =>
-          _StartRunDialog(templates: _templates, agents: active),
+      builder: (BuildContext dialogContext) => _StartRunDialog(
+        templates: _templates,
+        agents: active,
+        initialWorkflowId: preselected?.workflowId,
+      ),
     );
     if (request == null || !mounted) return;
     await _submit(request);
@@ -144,10 +152,59 @@ class _WorkflowsPageState extends ConsumerState<WorkflowsPage> {
               ],
             ),
             const SizedBox(height: AppSpacing.md),
+            if (!_loading && _error == null && _templates.isNotEmpty) ...<Widget>[
+              _buildTemplateStrip(theme),
+              const SizedBox(height: AppSpacing.md),
+            ],
             Expanded(child: _buildBody(theme)),
           ],
         ),
       ),
+    );
+  }
+
+  /// 模板一键添加区: 每张卡一个模板, 点「用这个模板」预选打开新建对话框。
+  Widget _buildTemplateStrip(ThemeData theme) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Text('模板（一键添加）', style: theme.textTheme.titleSmall),
+        const SizedBox(height: AppSpacing.sm),
+        Wrap(
+          spacing: AppSpacing.sm,
+          runSpacing: AppSpacing.sm,
+          children: <Widget>[
+            for (final WorkflowTemplate template in _templates)
+              Card(
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(AppRadius.md),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(AppSpacing.md),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Text(template.name, style: theme.textTheme.titleSmall),
+                      const SizedBox(height: AppSpacing.xs),
+                      Text(
+                        template.steps
+                            .map((WorkflowStepDef s) => s.name)
+                            .join(' -> '),
+                        style: theme.textTheme.bodySmall,
+                      ),
+                      const SizedBox(height: AppSpacing.sm),
+                      FilledButton.tonal(
+                        onPressed: () => _startRunFromTemplate(template),
+                        child: const Text('用这个模板'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ],
     );
   }
 
@@ -412,14 +469,33 @@ const Map<String, String> _roleLabels = <String, String>{
   'storyboard': '分镜',
   'video': '视频',
   'voice': '配音',
+  'planner': '需求拆解',
+  'coder': '编码',
+  'tester': '测试',
+  'outliner': '选题大纲',
+  'author': '成稿',
+  'illustrator': '配图',
+  'collector': '采集',
+  'analyst': '分析',
+  'reporter': '报告',
+  'triage': '问题归类',
+  'drafter': '回复草稿',
+  'followup': '跟进确认',
   'reviewer': '复核',
 };
 
 class _StartRunDialog extends StatefulWidget {
-  const _StartRunDialog({required this.templates, required this.agents});
+  const _StartRunDialog({
+    required this.templates,
+    required this.agents,
+    this.initialWorkflowId,
+  });
 
   final List<WorkflowTemplate> templates;
   final List<Agent> agents;
+
+  /// 一键加模板时预选的模板 id; 为空或不在列表里时选第一个。
+  final String? initialWorkflowId;
 
   @override
   State<_StartRunDialog> createState() => _StartRunDialogState();
@@ -436,7 +512,12 @@ class _StartRunDialogState extends State<_StartRunDialog> {
   @override
   void initState() {
     super.initState();
-    _workflowId = widget.templates.first.workflowId;
+    final String? initial = widget.initialWorkflowId;
+    _workflowId = widget.templates.any(
+      (WorkflowTemplate t) => t.workflowId == initial,
+    )
+        ? initial!
+        : widget.templates.first.workflowId;
   }
 
   @override

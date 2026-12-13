@@ -618,7 +618,7 @@ class WorkflowStepDef {
   }
 }
 
-/// 工作流模板 (GET /workflows 行: Hub 内置模板, v0.1 只有两个, 客户端不能自定义)。
+/// 工作流模板 (GET /workflows 行: Hub 内置模板共 6 个, 客户端不能自定义)。
 class WorkflowTemplate {
   const WorkflowTemplate({
     required this.workflowId,

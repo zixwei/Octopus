@@ -20,9 +20,14 @@
 - step: order, name, agent_id/role, input_from(previous_artifact|user_input|fixed_text), prompt_template, acceptance, retry_max, budget_guard, on_fail(stop|retry|escalate)
 - run: id, workflow_id, status(running|completed|failed|paused|needs_approval), current_step_index, group_id = run id, 每步状态和产物链接
 
-内置模板 v0.1 只给两个:
+内置模板 v0.1 只给两个 (2026-12-13 主人令扩到 6 个, 见下):
 - 2 步试点:研究 -> 产出,用于先接两个 Agent 测通.
 - 4 步漫剧:剧本 -> 分镜 -> 视频 -> 配音,上一步产物进下一步.
+- 3 步代码开发:需求拆解 -> 编码 -> 测试.
+- 3 步内容创作:选题大纲 -> 成稿 -> 配图.
+- 3 步数据调研:采集 -> 分析 -> 报告.
+- 3 步客服跟进:问题归类 -> 回复草稿 -> 跟进确认.
+工作流页模板卡片一键添加:点「用这个模板」预选打开新建对话框,目标和角色绑定可改.
 
 ## 3. 触发和推进
 
@@ -35,7 +40,7 @@
 
 - 每步派发前先查 budgets,超预算或要付费的步先建审批,run 停在 needs_approval,等用户批了再派,没批不调付费接口.
 - 密钥不放客户端,不放前端,只走 Hub 已有连接器和授权路径.
-- 试点期只跑上面两个模板,不开放任意多步、任意 Agent 组合.
+- 只跑内置模板,不开放任意多步、任意 Agent 组合.
 
 ## 5. 看板
 
