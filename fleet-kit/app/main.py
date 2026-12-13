@@ -23,11 +23,12 @@ Endpoints (all except /health require X-API-Key; /ops/* take the operator key):
   GET  /tasks/{id}          get task status
   GET  /search?q=&types=&limit=
                             global search: tasks (title + body), task
-                            messages, group-chat messages (type=file
-                            reserved until the file library lands);
-                            tenant key sees its tenant, an agent key
-                            only tasks it participates in and group
-                            chats it is a member of; limit is per type
+                            messages, group-chat messages and shared
+                            files by name (type=file); tenant key sees
+                            its tenant, an agent key only tasks it
+                            participates in and group chats it is a
+                            member of (files tenant-scoped for both);
+                            limit is per type
   POST /tasks/{id}/status   move a task (submitted->working->completed/failed/cancelled;
                             agent keys: assignee, or creator for cancel; 409 on a lost race)
   POST /tasks/{id}/session/started  #y8q360 §7.3: session start derives working (idempotent)
@@ -1611,13 +1612,14 @@ def global_search(q: str = Query(default="", max_length=200),
                   limit: int = Query(default=search_service.DEFAULT_LIMIT,
                                      ge=1, le=search_service.MAX_LIMIT),
                   auth=Depends(require_api_key)):
-    """Global search over tasks (title + body), task messages and
-    group-chat messages; type=file is reserved (file library not landed
-    yet, returns no rows). A tenant key searches its whole tenant; an
-    agent key only tasks it participates in and group chats it is a
-    current member of -- the same isolation as the read routes, so a
-    hit can never leak a title or snippet the caller could not open.
-    Blank q returns no results; unknown types are a 400."""
+    """Global search over tasks (title + body), task messages,
+    group-chat messages and shared files by display name (type=file).
+    A tenant key searches its whole tenant; an agent key only tasks it
+    participates in and group chats it is a current member of, while
+    files stay tenant-scoped for both keys (GET /files parity) -- the
+    same isolation as the read routes, so a hit can never leak a title
+    or snippet the caller could not open. Blank q returns no results;
+    unknown types are a 400."""
     try:
         return search_service.global_search(
             auth["tenant_id"], auth.get("agent_id"), q,

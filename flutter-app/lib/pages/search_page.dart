@@ -7,12 +7,13 @@ import '../core/api_client.dart';
 import '../core/models.dart';
 import '../theme/app_theme.dart';
 import '../widgets/app_top_bar.dart';
+import 'files_page.dart';
 import 'group_chat_pane.dart';
 import 'task_detail_page.dart';
 
-/// 全局搜索: 一个搜索框搜任务 (标题+正文)、任务消息、群聊消息,
-/// 结果按类型分组, 点一条进对应详情 (任务详情 / 群聊)。文件组是
-/// 预留类型, 文件库合入前 Hub 返回空, 这里不占位。
+/// 全局搜索: 一个搜索框搜任务 (标题+正文)、任务消息、群聊消息、
+/// 共享文件 (按文件名), 结果按类型分组, 点一条进对应详情
+/// (任务详情 / 群聊 / 文件页)。
 /// 数据走 Hub GET /search (X-API-Key 自动带), 隔离在 Hub 侧做。
 class SearchPage extends ConsumerStatefulWidget {
   const SearchPage({super.key});
@@ -109,8 +110,14 @@ class _SearchPageState extends ConsumerState<SearchPage> {
               GroupChatDetailPage(chatId: hit.chatId, title: hit.title),
         ),
       ));
+    } else if (hit.type == 'file' && hit.fileId.isNotEmpty) {
+      // 文件页是共享文件库列表 (按时间倒序), 命中文件在列表里可下载/删除。
+      unawaited(Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => const Scaffold(body: SafeArea(child: FilesPage())),
+        ),
+      ));
     }
-    // file 是预留类型, 文件库合入前没有结果可点。
   }
 
   @override
@@ -123,7 +130,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
         children: <Widget>[
           const PageHeader(
             title: '搜索',
-            subtitle: '一个框搜全部: 任务、任务消息、群聊消息, 点结果进详情。',
+            subtitle: '一个框搜全部: 任务、任务消息、群聊消息、文件, 点结果进详情。',
           ),
           const SizedBox(height: AppSpacing.md),
           Row(

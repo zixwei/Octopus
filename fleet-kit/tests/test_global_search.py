@@ -13,7 +13,8 @@
 - deleted group chats never surface;
 - %, _ and \\ in the query match literally, JSON payload keys/ids do
   not match, blank q is empty, unknown types are 400, types/limit
-  (per type, with exact has_more) work, type=file is reserved empty;
+  (per type, with exact has_more) work; type=file matches shared-
+  library file names (tenant-scoped for tenant and agent keys);
 - no key is 401.
 
 Run: python -m pytest tests/test_global_search.py -q
@@ -269,7 +270,7 @@ def test_blank_query_unknown_type_and_no_key(client):
     assert r.status_code == 401, r.text
 
 
-def test_types_limit_has_more_and_file_reserved(client):
+def test_types_limit_has_more_and_file_search(client):
     for i in range(3):
         _task(client, "g1", f"批量任务 {i}", body="批量正文")
     body = _search(client, "批量", types="task", limit=2)
@@ -277,16 +278,44 @@ def test_types_limit_has_more_and_file_reserved(client):
     assert body["has_more"] == {"task": True}
     assert all(r["type"] == "task" for r in body["results"])
 
+    # No files yet: the file group is present and empty.
     body = _search(client, "批量", types="file")
     assert body["results"] == []
     assert body["counts"] == {"file": 0}
     assert body["has_more"] == {"file": False}
 
-    # Default search reports the reserved file group as empty too.
+    # Upload two files (one matching by name) into tenant-a's library.
+    r = client.post("/files", params={"name": "批量报表.txt"},
+                    content="数据".encode("utf-8"),
+                    headers={**ADMIN, "Content-Type": "text/plain"})
+    assert r.status_code == 201, r.text
+    file_id = r.json()["file_id"]
+    r = client.post("/files", params={"name": "无关说明.txt"},
+                    content=b"other",
+                    headers={**ADMIN, "Content-Type": "text/plain"})
+    assert r.status_code == 201, r.text
+
+    body = _search(client, "批量", types="file")
+    assert body["counts"] == {"file": 1}
+    assert body["has_more"] == {"file": False}
+    hit = body["results"][0]
+    assert hit["type"] == "file"
+    assert hit["file_id"] == file_id and hit["id"] == file_id
+    assert hit["title"] == "批量报表.txt" and hit["name"] == "批量报表.txt"
+    assert hit["size"] > 0 and hit["created_at"]
+
+    # Default search includes the file group alongside tasks.
     body = _search(client, "批量")
-    assert body["counts"]["file"] == 0
+    assert body["counts"]["file"] == 1
     assert body["counts"]["task"] == 3
     assert body["has_more"]["task"] is False
+
+    # Tenant isolation: tenant-b sees no file hit; an agent key of
+    # tenant-a sees the tenant's shared library (GET /files parity).
+    body = _search(client, "批量", headers=ADMIN_B, types="file")
+    assert body["results"] == []
+    body = _search(client, "批量", headers=KEYS["g1"], types="file")
+    assert [h["file_id"] for h in body["results"]] == [file_id]
 
 
 def test_snippet_centres_on_hit():

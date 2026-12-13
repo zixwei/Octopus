@@ -172,6 +172,15 @@ void main() {
       );
       expect(r.grouped.first.value.single.matchedIn, 'body');
       expect(searchTypeLabel('file'), '文件');
+      final SearchHit fileHit = SearchHit.fromJson(<String, dynamic>{
+        'type': 'file',
+        'id': 'file-1',
+        'file_id': 'file-1',
+        'title': '华东区报表.txt',
+        'name': '华东区报表.txt',
+      });
+      expect(fileHit.fileId, 'file-1');
+      expect(fileHit.displayTitle, '华东区报表.txt');
     });
   });
 
@@ -190,7 +199,7 @@ void main() {
     expect(find.text('任务 (1)'), findsOneWidget);
     expect(find.text('任务消息 (1)'), findsOneWidget);
     expect(find.text('群聊消息 (1)'), findsOneWidget);
-    // file 预留组没有结果时不占位。
+    // file 组没有结果时不占位。
     expect(find.textContaining('文件 ('), findsNothing);
     expect(find.textContaining('还有更多'), findsOneWidget);
     expect(find.text('请把华东区的销售数据汇总成表'), findsOneWidget);
