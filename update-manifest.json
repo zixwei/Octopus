@@ -1,7 +1,7 @@
 {
-  "version": "0.1.45",
-  "notes": "0.1.45: Agents 页可连接目录, logo v6, Grok/Grok Bot/Cursor 适配入口。已装旧版可程序内升级。",
-  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.45/agent-fleet-setup-0.1.45.exe",
-  "windows_size_mb": 42.2,
-  "windows_sha256": "325659747af667ab1ea2ece88fa78aaa2fae364378794cfb5a61e5f7fbd119a2"
+  "version": "0.1.60",
+  "notes": "0.1.60: 新 logo, Claude 入口, 唤醒方式, 共享文件库, 密钥库, 任务卡九态, 全局搜索 (含文件), 成员编辑姓名职责, 各官方图标。已装旧版可程序内升级。",
+  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.60/agent-fleet-setup-0.1.60.exe",
+  "windows_size_mb": 42.3,
+  "windows_sha256": "6eb88e3ce4d1b1ba0cffe01a8c080998c21921a96c82472e591d1aa21637192f"
 }
