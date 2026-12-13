@@ -1,3 +1,4 @@
+import 'package:octopus/core/google_oauth.dart';
 import 'package:octopus/core/notion_oauth.dart';
 import 'package:octopus/core/third_party_connectors.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -74,5 +75,34 @@ void main() {
         loadConfig: () async => NotionOAuthConfig.empty);
     expect(await flow.isConfigured(), isFalse);
     await expectLater(flow.signIn(), throwsA(isA<Exception>()));
+  });
+
+  // 回归: 取消文案曾串话 (取消 Notion 登录显示「已取消 Google 登录」)。
+  group('LoopbackReceiver 取消文案按服务区分', () {
+    Future<void> expectCancelMessage(
+        LoopbackReceiver receiver, String message) async {
+      final Future<Map<String, String>> pending =
+          receiver.waitForCallback(expectedState: 'st');
+      await receiver.close();
+      await expectLater(
+        pending,
+        throwsA(isA<GoogleSignInException>()
+            .having((GoogleSignInException e) => e.error, 'error',
+                GoogleSignInError.cancelled)
+            .having((GoogleSignInException e) => e.message, 'message',
+                message)),
+      );
+    }
+
+    test('Notion 路径取消显示 Notion', () async {
+      final LoopbackReceiver receiver =
+          await LoopbackReceiver.start(providerName: 'Notion');
+      await expectCancelMessage(receiver, '已取消 Notion 登录');
+    });
+
+    test('默认 (Google) 路径取消显示 Google', () async {
+      final LoopbackReceiver receiver = await LoopbackReceiver.start();
+      await expectCancelMessage(receiver, '已取消 Google 登录');
+    });
   });
 }
