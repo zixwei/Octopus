@@ -41,6 +41,8 @@ void main() {
       expect(byId['antigravity']!.canConnect, isFalse);
       expect(byId['antigravity']!.logoAsset,
           'assets/connectors/logo-antigravity.png');
+      expect(byId['cue']!.logoAsset, 'assets/connectors/logo-cue.png');
+      expect(byId['manus']!.logoAsset, 'assets/connectors/logo-manus.png');
     });
   });
 
