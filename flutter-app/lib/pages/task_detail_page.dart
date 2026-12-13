@@ -615,9 +615,9 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
               margin: const EdgeInsets.only(bottom: AppSpacing.sm),
               padding: const EdgeInsets.all(AppSpacing.md),
               decoration: BoxDecoration(
-                color: fromUser ? AppColors.accentMuted : AppColors.glassFillDark,
+                color: fromUser ? AppColors.accentMuted : AppColors.glassFill(context),
                 borderRadius: BorderRadius.circular(AppRadius.md),
-                border: Border.all(color: AppColors.glassBorderDark),
+                border: Border.all(color: AppColors.glassBorder(context)),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
