@@ -11,6 +11,7 @@ void main() {
     expect(VENDOR_LOGOS['antigravity'], 'assets/vendor/logo-antigravity.png');
     expect(vendorKey('Grok'), 'grok');
     expect(vendorKey('xAI Grok'), 'grok');
+    expect(vendorKey('Grok Bot'), 'grok-bot');
     expect(vendorKey('unknown'), isNull);
   });
 }
