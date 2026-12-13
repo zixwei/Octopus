@@ -606,6 +606,7 @@ void main() {
       'Manus · Manus',
       'Cue · Manus',
       'Grok · xAI',
+      'Grok Bot · xAI',
     ]) {
       await tester.scrollUntilVisible(find.text(label), 120,
           scrollable: find.byType(Scrollable).first);

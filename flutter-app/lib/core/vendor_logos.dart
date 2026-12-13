@@ -15,6 +15,8 @@ const Map<String, String> VENDOR_LOGOS = <String, String>{
   'gemini': 'assets/vendor/logo-gemini.png',
   'chatgpt': 'assets/vendor/logo-chatgpt.png',
   'grok': 'assets/vendor/logo-grok.png',
+  // Grok Bot 与 Grok 同品牌 mark, 共用官方 logo 文件。
+  'grok-bot': 'assets/vendor/logo-grok.png',
   'cue': 'assets/vendor/logo-cue.png',
   'antigravity': 'assets/vendor/logo-antigravity.png',
   'manus': 'assets/vendor/logo-manus.png',
@@ -31,6 +33,8 @@ const Map<String, String> kVendorAliases = <String, String>{
   'manus cue': 'cue',
   'xai grok': 'grok',
   'grok api': 'grok',
+  'grok bot': 'grok-bot',
+  'grokbot': 'grok-bot',
 };
 
 /// 连接面板厂商下拉 (§4.5 原文六项); 'other' = 其他, 回退字母圆。
@@ -40,6 +44,7 @@ const List<MapEntry<String, String>> kVendorChoices = <MapEntry<String, String>>
   MapEntry<String, String>('muse', 'Muse'),
   MapEntry<String, String>('chatgpt', 'ChatGPT'),
   MapEntry<String, String>('grok', 'Grok'),
+  MapEntry<String, String>('grok-bot', 'Grok Bot'),
   MapEntry<String, String>('antigravity', 'Antigravity'),
   MapEntry<String, String>('cue', 'Cue'),
   MapEntry<String, String>('manus', 'Manus'),
