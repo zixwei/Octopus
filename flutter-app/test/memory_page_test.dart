@@ -39,6 +39,13 @@ class _FakeMemoryApiClient extends ApiClient {
     ),
   ];
   final List<String> confirmedIds = <String>[];
+  final List<Map<String, dynamic>> createdBodies = <Map<String, dynamic>>[];
+
+  @override
+  Future<MemoryEntry> createMemory(Map<String, dynamic> body) async {
+    createdBodies.add(body);
+    return const MemoryEntry(memoryId: 'm-new');
+  }
 
   @override
   Future<List<MemoryEntry>> listMemories({
@@ -94,5 +101,36 @@ void main() {
     await tester.tap(find.text('确认'));
     await tester.pumpAndSettle();
     expect(client.confirmedIds, <String>['m-2']);
+  });
+
+  testWidgets('新建临时层: 必填 task_id 且随保存发出', (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    final _FakeMemoryApiClient client = _FakeMemoryApiClient();
+    await tester.pumpWidget(_wrap(client));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('记一条'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+        find.widgetWithText(TextField, '标题'), '任务上下文');
+    await tester.enterText(find.widgetWithText(TextField, '内容'), '临时内容');
+    await tester.tap(find.text('临时 (单任务)'));
+    await tester.pumpAndSettle();
+    // 选了临时层才出现 task_id 输入; 不填保存被拦下。
+    expect(find.textContaining('task_id'), findsWidgets);
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    expect(client.createdBodies, isEmpty);
+    expect(find.text('临时层要填任务编号 task_id'), findsOneWidget);
+
+    await tester.enterText(
+        find.byType(TextField).last, 'T-123');
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    expect(client.createdBodies, hasLength(1));
+    expect(client.createdBodies.single['layer'], 'ephemeral');
+    expect(client.createdBodies.single['task_id'], 'T-123');
   });
 }
