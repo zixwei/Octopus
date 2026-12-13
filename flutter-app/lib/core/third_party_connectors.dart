@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -30,6 +32,7 @@ class ThirdPartyConnectorDef {
     required this.authKind,
     this.keyHint = '',
     this.keyHelp = '',
+    this.logoAsset,
   });
 
   final String id;
@@ -41,51 +44,57 @@ class ThirdPartyConnectorDef {
   final String keyHint;
   final String keyHelp;
 
+  /// 官方品牌 logo 资产路径 (assets/connectors/), 深色底可辨。
+  final String? logoAsset;
+
   bool get canConnect => authKind == ThirdPartyAuthKind.apiKey;
 }
 
 /// 可添加的第三方连接目录。顺序即页面展示顺序。
 const List<ThirdPartyConnectorDef> thirdPartyConnectorCatalog =
     <ThirdPartyConnectorDef>[
-      ThirdPartyConnectorDef(
-        id: 'github',
-        name: 'GitHub',
-        description: '仓库、Issue 与 PR',
-        authKind: ThirdPartyAuthKind.apiKey,
-        keyHint: 'Personal Access Token',
-        keyHelp:
-            '在 GitHub 设置里生成 Personal Access Token 后粘贴到这里。'
-            '令牌只存在这台电脑的安全存储里, 不会发给 Hub。',
-      ),
-      ThirdPartyConnectorDef(
-        id: 'crosswalk',
-        name: 'Crosswalk',
-        description: '消息板、任务与共享文件',
-        authKind: ThirdPartyAuthKind.apiKey,
-        keyHint: 'Crosswalk API 密钥',
-        keyHelp:
-            '在 Crosswalk 的密钥页生成 API 密钥后粘贴到这里。'
-            '密钥只存在这台电脑的安全存储里, 不会发给 Hub。',
-      ),
-      ThirdPartyConnectorDef(
-        id: 'google-workspace',
-        name: 'Google Workspace',
-        description: 'Gmail、Calendar 与 Drive',
-        authKind: ThirdPartyAuthKind.comingSoon,
-      ),
-      ThirdPartyConnectorDef(
-        id: 'notion',
-        name: 'Notion',
-        description: '页面与数据库',
-        authKind: ThirdPartyAuthKind.comingSoon,
-      ),
-      ThirdPartyConnectorDef(
-        id: 'slack',
-        name: 'Slack',
-        description: '频道消息',
-        authKind: ThirdPartyAuthKind.comingSoon,
-      ),
-    ];
+  ThirdPartyConnectorDef(
+    id: 'github',
+    logoAsset: 'assets/connectors/logo-github.png',
+    name: 'GitHub',
+    description: '仓库、Issue 与 PR',
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: 'Personal Access Token',
+    keyHelp: '在 GitHub 设置里生成 Personal Access Token 后粘贴到这里。'
+        '令牌只存在这台电脑的安全存储里, 不会发给 Hub。',
+  ),
+  ThirdPartyConnectorDef(
+    id: 'crosswalk',
+    logoAsset: 'assets/connectors/logo-crosswalk.png',
+    name: 'Crosswalk',
+    description: '消息板、任务与共享文件',
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: 'Crosswalk API 密钥',
+    keyHelp: '在 Crosswalk 的密钥页生成 API 密钥后粘贴到这里。'
+        '密钥只存在这台电脑的安全存储里, 不会发给 Hub。',
+  ),
+  ThirdPartyConnectorDef(
+    id: 'google-workspace',
+    logoAsset: 'assets/connectors/logo-google-workspace.png',
+    name: 'Google Workspace',
+    description: 'Gmail、Calendar 与 Drive',
+    authKind: ThirdPartyAuthKind.comingSoon,
+  ),
+  ThirdPartyConnectorDef(
+    id: 'notion',
+    logoAsset: 'assets/connectors/logo-notion.png',
+    name: 'Notion',
+    description: '页面与数据库',
+    authKind: ThirdPartyAuthKind.comingSoon,
+  ),
+  ThirdPartyConnectorDef(
+    id: 'slack',
+    logoAsset: 'assets/connectors/logo-slack.png',
+    name: 'Slack',
+    description: '频道消息',
+    authKind: ThirdPartyAuthKind.comingSoon,
+  ),
+];
 
 ThirdPartyConnectorDef? thirdPartyDefById(String id) {
   for (final ThirdPartyConnectorDef def in thirdPartyConnectorCatalog) {
@@ -133,7 +142,7 @@ abstract class SecretStore {
 
 class FlutterSecureSecretStore implements SecretStore {
   FlutterSecureSecretStore([FlutterSecureStorage? storage])
-    : _storage = storage ?? const FlutterSecureStorage();
+      : _storage = storage ?? const FlutterSecureStorage();
 
   final FlutterSecureStorage _storage;
 
@@ -157,8 +166,8 @@ typedef ThirdPartyVerifier = Future<String?> Function(
 
 class ThirdPartyConnectorStore {
   ThirdPartyConnectorStore({SecretStore? secrets, ThirdPartyVerifier? verifier})
-    : _secrets = secrets ?? FlutterSecureSecretStore(),
-      _verifier = verifier ?? verifyThirdPartyKey;
+      : _secrets = secrets ?? FlutterSecureSecretStore(),
+        _verifier = verifier ?? verifyThirdPartyKey;
 
   final SecretStore _secrets;
   final ThirdPartyVerifier _verifier;
@@ -181,9 +190,8 @@ class ThirdPartyConnectorStore {
         ThirdPartyConnection(
           def: def,
           connected: connected,
-          accountLabel: connected
-              ? await _secrets.read(_labelKey(def.id))
-              : null,
+          accountLabel:
+              connected ? await _secrets.read(_labelKey(def.id)) : null,
           connectedAt: connected
               ? DateTime.tryParse(await _secrets.read(_atKey(def.id)) ?? '')
               : null,
@@ -274,8 +282,7 @@ Future<String?> verifyThirdPartyKey(
   String key, {
   Dio? dio,
 }) async {
-  final Dio client =
-      dio ??
+  final Dio client = dio ??
       Dio(
         BaseOptions(
           connectTimeout: AppConfig.connectTimeout,
@@ -331,3 +338,173 @@ void _throwForStatus(ThirdPartyConnectorDef def, int? statusCode) {
     '${def.name} 校验失败 (HTTP ${statusCode ?? '未知'}), 请稍后重试',
   );
 }
+
+/// 自定义连接器: 用户自己加的服务 (名称/说明/服务地址/图标)。
+/// 定义与密钥都只存本机安全存储; 图标为用户上传图片的 base64
+/// (限大小), 没上传时页面用默认专属图标。
+class CustomConnector {
+  const CustomConnector({
+    required this.id,
+    required this.name,
+    this.description = '',
+    this.baseUrl = '',
+    this.iconBase64,
+    this.connected = false,
+  });
+
+  final String id;
+  final String name;
+  final String description;
+
+  /// 服务地址 (可选, 如 https://api.example.com), 只作记录与展示。
+  final String baseUrl;
+
+  /// 用户上传图标的 base64 (png/jpg), 为空用默认图标。
+  final String? iconBase64;
+
+  /// 是否已保存密钥 (已连接)。
+  final bool connected;
+
+  CustomConnector copyWith({bool? connected}) {
+    return CustomConnector(
+      id: id,
+      name: name,
+      description: description,
+      baseUrl: baseUrl,
+      iconBase64: iconBase64,
+      connected: connected ?? this.connected,
+    );
+  }
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'id': id,
+        'name': name,
+        'description': description,
+        'baseUrl': baseUrl,
+        if (iconBase64 != null) 'iconBase64': iconBase64,
+      };
+
+  static CustomConnector? fromJson(Object? data) {
+    if (data is! Map) return null;
+    final Object? id = data['id'];
+    final Object? name = data['name'];
+    if (id is! String || id.isEmpty || name is! String || name.isEmpty) {
+      return null;
+    }
+    String text(Object? v) => v is String ? v : '';
+    final Object? icon = data['iconBase64'];
+    return CustomConnector(
+      id: id,
+      name: name,
+      description: text(data['description']),
+      baseUrl: text(data['baseUrl']),
+      iconBase64: icon is String && icon.isNotEmpty ? icon : null,
+    );
+  }
+}
+
+/// 自定义连接器存储: 定义列表 + 每家一把密钥, 全在本机安全存储。
+class CustomConnectorStore {
+  CustomConnectorStore({SecretStore? secrets})
+      : _secrets = secrets ?? FlutterSecureSecretStore();
+
+  final SecretStore _secrets;
+
+  static const String _defsKey = 'custom_connectors.defs';
+  static String _keyKey(String id) => 'custom_connectors.$id.key';
+
+  /// 图标 base64 上限 (约 384KB 原图), 防安全存储塞爆。
+  static const int maxIconBase64Length = 512 * 1024;
+
+  Future<List<CustomConnector>> _readDefs() async {
+    final String? raw = await _secrets.read(_defsKey);
+    if (raw == null || raw.trim().isEmpty) return <CustomConnector>[];
+    try {
+      final Object? decoded = jsonDecode(raw);
+      if (decoded is! List) return <CustomConnector>[];
+      return decoded
+          .map(CustomConnector.fromJson)
+          .whereType<CustomConnector>()
+          .toList();
+    } catch (_) {
+      return <CustomConnector>[];
+    }
+  }
+
+  Future<void> _writeDefs(List<CustomConnector> defs) {
+    return _secrets.write(
+      _defsKey,
+      jsonEncode(defs.map((CustomConnector d) => d.toJson()).toList()),
+    );
+  }
+
+  Future<List<CustomConnector>> list() async {
+    final List<CustomConnector> defs = await _readDefs();
+    final List<CustomConnector> out = <CustomConnector>[];
+    for (final CustomConnector def in defs) {
+      final String? key = await _secrets.read(_keyKey(def.id));
+      out.add(
+        def.copyWith(connected: key != null && key.trim().isNotEmpty),
+      );
+    }
+    return out;
+  }
+
+  /// 新建自定义连接器; [key] 非空时同时保存密钥 (即已连接)。
+  Future<CustomConnector> add({
+    required String name,
+    String description = '',
+    String baseUrl = '',
+    String? iconBase64,
+    String key = '',
+  }) async {
+    final String trimmedName = name.trim();
+    if (trimmedName.isEmpty) {
+      throw const ThirdPartyConnectException('请先填连接器名称');
+    }
+    if (iconBase64 != null && iconBase64.length > maxIconBase64Length) {
+      throw const ThirdPartyConnectException('图标图片太大了, 换一张小一点的');
+    }
+    final List<CustomConnector> defs = await _readDefs();
+    final String id =
+        'custom-${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}';
+    final CustomConnector def = CustomConnector(
+      id: id,
+      name: trimmedName,
+      description: description.trim(),
+      baseUrl: baseUrl.trim(),
+      iconBase64: iconBase64,
+    );
+    defs.add(def);
+    await _writeDefs(defs);
+    if (key.trim().isNotEmpty) {
+      await _secrets.write(_keyKey(id), key.trim());
+      return def.copyWith(connected: true);
+    }
+    return def;
+  }
+
+  Future<void> connect(String id, String rawKey) async {
+    final String key = rawKey.trim();
+    if (key.isEmpty) {
+      throw const ThirdPartyConnectException('请先粘贴密钥');
+    }
+    await _secrets.write(_keyKey(id), key);
+  }
+
+  /// 断开: 只删密钥, 定义保留, 需要时重新粘贴。
+  Future<void> disconnect(String id) => _secrets.delete(_keyKey(id));
+
+  /// 删除: 定义与密钥一起删。
+  Future<void> delete(String id) async {
+    final List<CustomConnector> defs = await _readDefs();
+    defs.removeWhere((CustomConnector d) => d.id == id);
+    await _writeDefs(defs);
+    await _secrets.delete(_keyKey(id));
+  }
+
+  Future<String?> readKey(String id) => _secrets.read(_keyKey(id));
+}
+
+final Provider<CustomConnectorStore> customConnectorStoreProvider =
+    Provider<CustomConnectorStore>((ref) => CustomConnectorStore());
