@@ -1,6 +1,10 @@
 {
-  "_说明": "Google 登录 (桌面应用类型 OAuth 客户端) 配置。把下面两个占位符换成你在 Google Cloud Console 建的客户端 ID 与客户端密钥; 步骤见 docs/google-login.md。client_id 保留占位符时登录按钮置灰, 本地模式照常可用; client_secret 可选 (桌面应用是 public client), 建议填上。",
+  "_说明": "Google 登录 (桌面应用类型 OAuth 客户端) 配置。google 段是 Octopus 本体登录, google_workspace 段是 Workspace 连接器一键登录。仓库里只放占位符, CI 打包时从仓库 Secrets 注入真值; client_id 是占位符时对应登录按钮不可用, 本地模式与粘贴令牌照常。",
   "google": {
+    "client_id": "REPLACE_WITH_YOUR_CLIENT_ID.apps.googleusercontent.com",
+    "client_secret": "REPLACE_WITH_YOUR_CLIENT_SECRET"
+  },
+  "google_workspace": {
     "client_id": "REPLACE_WITH_YOUR_CLIENT_ID.apps.googleusercontent.com",
     "client_secret": "REPLACE_WITH_YOUR_CLIENT_SECRET"
   }
