@@ -16,8 +16,9 @@ import 'config.dart';
 /// - 断开 = 删掉本地密钥与连接记录, 不留残留。
 /// - 同一连接器可连多个账号: 每账号独立条目、独立密钥、独立断开;
 ///   同一账号重连只更新它自己的密钥, 不覆盖别的账号。
-/// - Google Workspace / Notion / Slack 走令牌直连官方探活接口;
-///   官方 OAuth 一键登录要先注册应用, 属后续, 表单里已注明。
+/// - Google Workspace 支持官方 OAuth 一键登录 (loopback PKCE,
+///   Drive/Gmail/Calendar 只读起步), 令牌包只存本机; 也保留粘贴
+///   访问令牌备路。Notion / Slack 走令牌直连官方探活接口。
 
 enum ThirdPartyAuthKind {
   /// 填密钥/令牌即可真连 (已实现校验)。
@@ -39,6 +40,7 @@ class ThirdPartyConnectorDef {
     this.defaultBaseUrl = '',
     this.keyOptional = false,
     this.loopbackOnly = false,
+    this.googleSignIn = false,
   });
 
   final String id;
@@ -62,6 +64,8 @@ class ThirdPartyConnectorDef {
   /// 服务地址只许本机回环 (Magpie 本机网关): 防密钥随 Authorization
   /// 头被发往任意主机。
   final bool loopbackOnly;
+  /// 支持「用 Google 登录连接」一键登录 (Google Workspace)。
+  final bool googleSignIn;
 
   bool get hasBaseUrl => defaultBaseUrl.isNotEmpty;
 
@@ -156,12 +160,14 @@ const List<ThirdPartyConnectorDef> thirdPartyConnectorCatalog =
     name: 'Google Workspace',
     description: 'Gmail、Calendar 与 Drive',
     authKind: ThirdPartyAuthKind.apiKey,
-    keyHint: 'Google OAuth 访问令牌',
+    keyHint: 'Google OAuth 访问令牌 (备路)',
+    googleSignIn: true,
     keyHelp:
-        '粘贴 Google OAuth 访问令牌 (access token) 即可连接: '
-        '可用 gcloud auth print-access-token 获取, 或在 OAuth Playground '
-        '授权后复制。访问令牌有效期较短, 过期后重新粘贴即可; '
-        '官方 OAuth 一键登录需要先注册应用, 后续支持。'
+        '推荐点「用 Google 登录连接」: 在浏览器登录 Google 账号即可, '
+        '申请的权限是 Drive、Gmail、Calendar 只读, 连上显示邮箱, '
+        '可再连第二个 Google 账号。也可以粘贴 Google OAuth 访问令牌 '
+        '(access token) 连接: 可用 gcloud auth print-access-token 获取, '
+        '有效期较短, 过期后重新粘贴。'
         '令牌只存在这台电脑的安全存储里, 不会发给 Hub。',
   ),
   ThirdPartyConnectorDef(
@@ -441,6 +447,32 @@ class ThirdPartyConnectorStore {
       if (error != null) throw ThirdPartyConnectException(error);
     }
     final String? label = await _verifier(def, key, baseUrl: url);
+    return _saveAccount(def, key, label: label, url: url);
+  }
+
+  /// 已在别处完成校验的连接直接落盘 (如 Google 一键登录拿到的令牌包:
+  /// secretValue 是令牌包 JSON, label 是邮箱)。多账号规则与 connect
+  /// 相同: 同标识重连只更新自己的条目, 新账号新增条目。
+  Future<ThirdPartyConnection> connectVerified(
+    ThirdPartyConnectorDef def,
+    String secretValue, {
+    required String? label,
+  }) {
+    if (!def.canConnect) {
+      throw ThirdPartyConnectException('${def.name} 即将支持, 还不能连接');
+    }
+    if (secretValue.trim().isEmpty) {
+      throw const ThirdPartyConnectException('没有拿到令牌, 请重试');
+    }
+    return _saveAccount(def, secretValue.trim(), label: label, url: '');
+  }
+
+  Future<ThirdPartyConnection> _saveAccount(
+    ThirdPartyConnectorDef def,
+    String key, {
+    required String? label,
+    required String url,
+  }) async {
     final String? cleanLabel = label == null || label.trim().isEmpty
         ? null
         : label.trim();
