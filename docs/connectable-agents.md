@@ -131,10 +131,12 @@ override 指向 api.perplexity.ai/v1。真机 UNKNOWN, 待主人真机实测。
    Claude`, 连上即 Active, 本机后台任务定时查 inbox。电脑关机/
    休眠时离线, 是本地工具的固有边界。
 2. 云端会话 (web / Anthropic 托管 cloud session): 在 Anthropic
-   云端环境跑, 读不到本机文件与本机 MCP 配置 (.mcp.json /
-   ~/.claude.json 不随行), 远程 MCP 以 claude.ai connector 形式
-   下发。成员接入需 Hub 对云端可达 (隧道/云 Hub), agent 钥匙存
-   云端会话自己的环境, 不能用本机 state 文件。
+   云端环境跑, 读不到本机文件; MCP 配置分 scope: 随仓库提交的
+   项目级 .mcp.json (project scope) 云端会话会加载, 本机
+   ~/.claude.json (local/user scope) 不随行。远程 MCP 以
+   claude.ai connector 形式下发。成员接入需 Hub 对云端可达
+   (隧道/云 Hub), agent 钥匙存云端会话自己的环境, 不能用本机
+   state 文件。
 
 Claude 账号登录与 Anthropic API 密钥是 Claude 自己的凭据, 与
 Octopus 连接码是两回事, 不要混填, 不填进 Octopus。自报产品写
