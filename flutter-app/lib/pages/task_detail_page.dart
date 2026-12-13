@@ -455,8 +455,9 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
             sseLabel: _streamLive
                 ? '已连接'
                 : (_fallbackPolling ? '已断开' : '重连中'),
+            // 三色同 Hub 状态灯: 正常绿 / 已断开红 / 重连中黄。
             sseColor: _streamLive
-                ? AppColors.accent
+                ? AppColors.statusGreen
                 : (_fallbackPolling
                     ? AppColors.statusRed
                     : AppColors.statusAmber),

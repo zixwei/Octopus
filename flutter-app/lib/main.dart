@@ -1174,10 +1174,25 @@ class _MainShellState extends ConsumerState<MainShell> {
           const Positioned.fill(child: _AuroraBackground()),
           Column(
             children: <Widget>[
-              AppTopBar(
-                pageTitle: _entries[_selectedIndex].label,
-                sseLabel: streamStatusView(_status).$1,
-                sseColor: streamStatusView(_status).$2,
+              // SSE 胶囊与 Hub 状态灯同一套三色判定 (绿/黄/红)。
+              ListenableBuilder(
+                listenable:
+                    Listenable.merge(<Listenable>[embeddedHub, tunnel]),
+                builder: (BuildContext context, Widget? child) {
+                  final (String label, Color color, String _) =
+                      hubStatusView(
+                    sse: _status,
+                    hubMode: embeddedHub.mode,
+                    hubPhase: embeddedHub.phase,
+                    tunnelOn: appPrefs.value['remoteTunnel'] == true,
+                    tunnelPhase: tunnel.phase,
+                  );
+                  return AppTopBar(
+                    pageTitle: _entries[_selectedIndex].label,
+                    sseLabel: label,
+                    sseColor: color,
+                  );
+                },
               ),
               Expanded(
                 child: Row(
@@ -1263,16 +1278,50 @@ class _MainShellState extends ConsumerState<MainShell> {
   }
 }
 
-/// SSE 三态文案与颜色 (绿 / 琥珀 / 红)。
+/// SSE 三态文案与颜色 (绿=正常 / 黄=重连中 / 红=已断开)。
 (String, Color) streamStatusView(EventStreamStatus s) {
   switch (s) {
     case EventStreamStatus.connected:
-      return ('已连接', AppColors.accent);
+      return ('已连接', AppColors.statusGreen);
     case EventStreamStatus.connecting:
       return ('重连中', AppColors.statusAmber);
     case EventStreamStatus.disconnected:
       return ('已断开', AppColors.statusRed);
   }
+}
+
+/// Hub 状态灯三态 (主人 2026-12-13 定):
+/// 绿 = 已连接且正常; 红 = 未连接 (Hub 没起来/已停/启动失败);
+/// 黄 = 已连接但无法正常使用 (SSE 重连/断开、Hub 重启中、隧道异常)。
+(String, Color, String) hubStatusView({
+  required EventStreamStatus sse,
+  required HubMode hubMode,
+  required EmbeddedHubPhase hubPhase,
+  required bool tunnelOn,
+  required TunnelPhase tunnelPhase,
+}) {
+  final bool hubDown = hubMode == HubMode.embedded &&
+      (hubPhase == EmbeddedHubPhase.failed ||
+          hubPhase == EmbeddedHubPhase.stopped ||
+          hubPhase == EmbeddedHubPhase.idle);
+  if (hubDown) {
+    return ('未连接', AppColors.statusRed, 'Hub 未连接: ${embeddedHubPhaseLabel(hubPhase)}');
+  }
+  if (sse == EventStreamStatus.disconnected) {
+    // Hub 在跑但实时连接断了: 已连接但无法正常使用 -> 黄灯。
+    return ('连接异常', AppColors.statusAmber, 'Hub 已连接但实时连接已断开, 正在恢复');
+  }
+  if (sse == EventStreamStatus.connecting ||
+      hubPhase == EmbeddedHubPhase.restarting ||
+      hubPhase == EmbeddedHubPhase.starting) {
+    return ('连接中', AppColors.statusAmber, 'Hub 连接中, 请稍等');
+  }
+  if (tunnelOn &&
+      (tunnelPhase == TunnelPhase.failed ||
+          tunnelPhase == TunnelPhase.reconnecting)) {
+    return ('隧道异常', AppColors.statusAmber, 'Hub 已连接, 但远程隧道异常, 外部 agent 可能连不上');
+  }
+  return ('已连接', AppColors.statusGreen, 'Hub 已连接, 一切正常');
 }
 
 class _HubStatusLine extends StatelessWidget {
@@ -1282,29 +1331,41 @@ class _HubStatusLine extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final (String label, Color color) = streamStatusView(status);
-    return Tooltip(
-      message: 'Hub $label',
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          Container(
-            width: 8,
-            height: 8,
-            decoration: BoxDecoration(shape: BoxShape.circle, color: color),
+    return ListenableBuilder(
+      listenable: Listenable.merge(<Listenable>[embeddedHub, tunnel]),
+      builder: (BuildContext context, Widget? child) {
+        final (String label, Color color, String tip) = hubStatusView(
+          sse: status,
+          hubMode: embeddedHub.mode,
+          hubPhase: embeddedHub.phase,
+          tunnelOn: appPrefs.value['remoteTunnel'] == true,
+          tunnelPhase: tunnel.phase,
+        );
+        return Tooltip(
+          message: tip,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Container(
+                width: 8,
+                height: 8,
+                decoration:
+                    BoxDecoration(shape: BoxShape.circle, color: color),
+              ),
+              const SizedBox(width: AppSpacing.xs),
+              Flexible(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text('Hub $label',
+                      maxLines: 1,
+                      softWrap: false,
+                      style: Theme.of(context).textTheme.labelMedium),
+                ),
+              ),
+            ],
           ),
-          const SizedBox(width: AppSpacing.xs),
-          Flexible(
-            child: FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Text('Hub $label',
-                  maxLines: 1,
-                  softWrap: false,
-                  style: Theme.of(context).textTheme.labelMedium),
-            ),
-          ),
-        ],
-      ),
+        );
+      },
     );
   }
 }
