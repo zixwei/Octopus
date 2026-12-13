@@ -91,7 +91,9 @@ def _check_secret_free(*texts):
 
 
 def _clean(value, field, max_chars, required=False):
-    text = (value or "").strip() if isinstance(value, str) else value
+    if value is not None and not isinstance(value, str):
+        raise MemoryError_(400, f"{field}格式不对")
+    text = (value or "").strip()
     if required and not text:
         raise MemoryError_(400, f"{field}不能为空")
     if text and len(text) > max_chars:
@@ -169,6 +171,10 @@ def _get_editable(auth, memory_id):
 
 
 def create(auth, body):
+    if body.get("layer") is not None and not isinstance(body["layer"], str):
+        raise MemoryError_(400, "层级只能是 shared / private / ephemeral")
+    if body.get("task_id") is not None and not isinstance(body["task_id"], str):
+        raise MemoryError_(400, "task_id 格式不对")
     layer = (body.get("layer") or "private").strip().lower()
     if layer not in LAYERS:
         raise MemoryError_(400, "层级只能是 shared / private / ephemeral")
@@ -177,8 +183,8 @@ def create(auth, body):
                      required=True)
     category = _clean(body.get("category"), "分类", MAX_CATEGORY_CHARS)
     source = _clean(body.get("source"), "来源", MAX_SOURCE_CHARS)
-    _check_secret_free(title, content, source)
     task_id = (body.get("task_id") or "").strip() or None
+    _check_secret_free(title, content, source, category, task_id or "")
     if layer == "ephemeral" and not task_id:
         raise MemoryError_(400, "临时层记忆要带 task_id, 任务结束才好归档")
     if layer != "ephemeral":
@@ -279,6 +285,12 @@ def update(auth, memory_id, body):
     if "verified_at" in body:
         fields["verified_at"] = (
             _parse_iso(body["verified_at"], "核实时间") or _now_iso())
+    if "task_id" in body and body["task_id"] is not None \
+            and not isinstance(body["task_id"], str):
+        raise MemoryError_(400, "task_id 格式不对")
+    if "layer" in body and body["layer"] is not None \
+            and not isinstance(body["layer"], str):
+        raise MemoryError_(400, "层级只能是 shared / private / ephemeral")
     if "layer" in body and body["layer"] != row["layer"]:
         # Moving private -> shared is the explicit share act; moving
         # shared -> private is the author retracting it. Either way it
@@ -292,15 +304,24 @@ def update(auth, memory_id, body):
         fields["task_id"] = (
             (body.get("task_id") or row["task_id"]) if layer == "ephemeral"
             else None)
-        if (layer == "shared" and row["important"]
-                and auth.get("agent_id") is not None):
-            fields["status"] = "pending"
-            fields["confirmed_by"] = None
-            fields["confirmed_at"] = None
     _check_secret_free(fields.get("title", ""), fields.get("content", ""),
-                       fields.get("source", ""))
+                       fields.get("source", ""), fields.get("category", ""),
+                       fields.get("task_id") or body.get("task_id") or "")
     if not fields:
         return public(row)
+    # Editing is writing: an agent changing an important shared entry
+    # (title/content/source/category/layer) goes back to pending and
+    # loses its confirmation, so "confirm a harmless version, then
+    # swap the content" cannot bypass the user's confirmation.
+    effective_layer = fields.get("layer", row["layer"])
+    content_changed = any(
+        key in fields and fields[key] != row[key]
+        for key in ("title", "content", "source", "category", "layer"))
+    if (auth.get("agent_id") is not None and row["important"]
+            and effective_layer == "shared" and content_changed):
+        fields["status"] = "pending"
+        fields["confirmed_by"] = None
+        fields["confirmed_at"] = None
     _snapshot(row, auth)
     fields["version"] = row["version"] + 1
     fields["updated_at"] = _now_iso()
@@ -354,7 +375,12 @@ def archive_task(auth, task_id, destroy=False):
 
 
 def revisions(auth, memory_id):
-    _get_visible(auth, memory_id)
+    row = _get_visible(auth, memory_id)
+    revs = storage.list_memory_revisions(memory_id, auth["tenant_id"])
+    if auth.get("agent_id") is not None and not _editable(auth, row):
+        # Sharing the current version does not publish the private-era
+        # draft history: other agents only see shared-era revisions.
+        revs = [r for r in revs if r["layer"] == "shared"]
     return {"revisions": [
         {
             "version": r["version"], "layer": r["layer"],
@@ -365,7 +391,7 @@ def revisions(auth, memory_id):
             "valid_until": r["valid_until"],
             "created_at": r["created_at"],
         }
-        for r in storage.list_memory_revisions(memory_id, auth["tenant_id"])
+        for r in revs
     ]}
 
 
@@ -375,10 +401,19 @@ def rollback(auth, memory_id, version):
     if rev is None:
         raise MemoryError_(404, "这个版本不存在")
     _snapshot(row, auth)
-    return public(storage.update_memory_row(memory_id, auth["tenant_id"], {
+    fields = {
         "layer": rev["layer"], "category": rev["category"],
         "title": rev["title"], "content": rev["content"],
         "source": rev["source"], "valid_until": rev["valid_until"],
         "task_id": row["task_id"] if rev["layer"] == "ephemeral" else None,
         "version": row["version"] + 1, "updated_at": _now_iso(),
-    }))
+    }
+    # Rollback is writing too: restoring an important entry into the
+    # shared layer waits for the user's confirmation again.
+    if (auth.get("agent_id") is not None and row["important"]
+            and rev["layer"] == "shared"):
+        fields["status"] = "pending"
+        fields["confirmed_by"] = None
+        fields["confirmed_at"] = None
+    return public(storage.update_memory_row(
+        memory_id, auth["tenant_id"], fields))

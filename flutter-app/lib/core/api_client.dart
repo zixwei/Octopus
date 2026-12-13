@@ -71,16 +71,6 @@ class ApiClient {
     return asJsonMap(response.data);
   }
 
-  Future<Map<String, dynamic>> patch(
-    String path, {
-    Object? data,
-  }) async {
-    final Response<dynamic> response = await _request(
-      () => _dio.patch<dynamic>(path, data: data),
-    );
-    return asJsonMap(response.data);
-  }
-
   Future<Map<String, dynamic>> put(
     String path, {
     Object? data,

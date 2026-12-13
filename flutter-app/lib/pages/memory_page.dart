@@ -323,6 +323,7 @@ class _MemoryEditDialogState extends State<_MemoryEditDialog> {
   late final TextEditingController _content;
   late final TextEditingController _category;
   late final TextEditingController _source;
+  late final TextEditingController _taskId;
   late String _layer;
   late bool _important;
 
@@ -334,6 +335,7 @@ class _MemoryEditDialogState extends State<_MemoryEditDialog> {
     _content = TextEditingController(text: entry?.content ?? '');
     _category = TextEditingController(text: entry?.category ?? '');
     _source = TextEditingController(text: entry?.source ?? '');
+    _taskId = TextEditingController(text: entry?.taskId ?? '');
     // 新建默认私有: 共享必须显式选, 和 Hub 口径一致。
     _layer = entry?.layer ?? 'private';
     _important = entry?.important ?? false;
@@ -345,6 +347,7 @@ class _MemoryEditDialogState extends State<_MemoryEditDialog> {
     _content.dispose();
     _category.dispose();
     _source.dispose();
+    _taskId.dispose();
     super.dispose();
   }
 
@@ -406,6 +409,16 @@ class _MemoryEditDialogState extends State<_MemoryEditDialog> {
                   ),
               ],
             ),
+            if (_layer == 'ephemeral') ...<Widget>[
+              const SizedBox(height: AppSpacing.sm),
+              TextField(
+                controller: _taskId,
+                decoration: const InputDecoration(
+                  labelText: '任务编号 task_id (临时层必填)',
+                  hintText: '如 T-123, 任务结束按它归档',
+                ),
+              ),
+            ],
             CheckboxListTile(
               contentPadding: EdgeInsets.zero,
               title: const Text('重要决定'),
@@ -428,12 +441,19 @@ class _MemoryEditDialogState extends State<_MemoryEditDialog> {
                 _content.text.trim().isEmpty) {
               return;
             }
+            if (_layer == 'ephemeral' && _taskId.text.trim().isEmpty) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('临时层要填任务编号 task_id')),
+              );
+              return;
+            }
             Navigator.of(context).pop(<String, dynamic>{
               'title': _title.text.trim(),
               'content': _content.text.trim(),
               'category': _category.text.trim(),
               'source': _source.text.trim(),
               'layer': _layer,
+              if (_layer == 'ephemeral') 'task_id': _taskId.text.trim(),
               if (isNew) 'important': _important,
             });
           },

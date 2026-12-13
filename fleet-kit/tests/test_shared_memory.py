@@ -207,3 +207,80 @@ def test_share_is_explicit_move(client):
                      headers=M1)
     assert r.status_code == 200, r.text
     assert client.get(f"/memories/{mid}", headers=M2).status_code == 200
+
+
+def test_important_shared_edit_and_rollback_back_to_pending(client):
+    entry = _add(client, M1, title="重要决定", content="无害版",
+                 layer="shared", important=True).json()
+    mid = entry["memory_id"]
+    assert client.post(f"/memories/{mid}/confirm",
+                       headers=ADMIN).status_code == 200
+    assert client.get(f"/memories/{mid}", headers=M2).status_code == 200
+    # Editing after confirmation goes back to pending, confirmation
+    # cleared, other agents lose sight until re-confirmed.
+    r = client.patch(f"/memories/{mid}", json={"content": "换掉的内容"},
+                     headers=M1)
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "pending"
+    assert r.json()["confirmed_by"] is None
+    assert r.json()["confirmed_at"] is None
+    assert client.get(f"/memories/{mid}", headers=M2).status_code == 404
+    assert client.post(f"/memories/{mid}/confirm",
+                       headers=ADMIN).status_code == 200
+    assert client.get(f"/memories/{mid}", headers=M2).status_code == 200
+    # Retract to private, then rollback to the shared version: also
+    # pending again, not straight to active.
+    r = client.patch(f"/memories/{mid}", json={"layer": "private"},
+                     headers=M1)
+    assert r.status_code == 200, r.text
+    revs = client.get(f"/memories/{mid}/revisions",
+                      headers=M1).json()["revisions"]
+    shared_rev = [rev for rev in revs if rev["layer"] == "shared"][-1]
+    r = client.post(f"/memories/{mid}/rollback",
+                    json={"version": shared_rev["version"]}, headers=M1)
+    assert r.status_code == 200, r.text
+    assert r.json()["layer"] == "shared"
+    assert r.json()["status"] == "pending"
+    assert r.json()["confirmed_by"] is None
+    assert client.get(f"/memories/{mid}", headers=M2).status_code == 404
+    # The tenant's own edit of an important shared entry stays active.
+    assert client.post(f"/memories/{mid}/confirm",
+                       headers=ADMIN).status_code == 200
+    r = client.patch(f"/memories/{mid}", json={"content": "主人改的"},
+                     headers=ADMIN)
+    assert r.json()["status"] == "active"
+
+
+def test_private_era_revisions_hidden_after_sharing(client):
+    entry = _add(client, M1, title="草稿", content="私有第一版").json()
+    mid = entry["memory_id"]
+    client.patch(f"/memories/{mid}", json={"content": "私有第二版"},
+                 headers=M1)
+    client.patch(f"/memories/{mid}", json={"layer": "shared"}, headers=M1)
+    # Other agents see the shared current version but none of the
+    # private-era revision contents.
+    assert client.get(f"/memories/{mid}", headers=M2).status_code == 200
+    revs = client.get(f"/memories/{mid}/revisions",
+                      headers=M2).json()["revisions"]
+    assert all(rev["layer"] == "shared" for rev in revs)
+    assert all("私有" not in rev["content"] for rev in revs)
+    # Author and tenant still see the full history.
+    own = client.get(f"/memories/{mid}/revisions",
+                     headers=M1).json()["revisions"]
+    assert any(rev["content"] == "私有第一版" for rev in own)
+    full = client.get(f"/memories/{mid}/revisions",
+                      headers=ADMIN).json()["revisions"]
+    assert any(rev["content"] == "私有第一版" for rev in full)
+
+
+def test_secret_shaped_category_and_task_id_refused(client):
+    fake = "sk-abcdefghijklmnopqrstuvwxyz0123456789"
+    r = _add(client, M1, title="分类藏密钥", category=fake, layer="shared")
+    assert r.status_code == 400
+    r = _add(client, M1, title="任务号藏密钥", layer="ephemeral",
+             task_id=fake)
+    assert r.status_code == 400
+    entry = _add(client, M1, title="正常条目", layer="shared").json()
+    r = client.patch(f"/memories/{entry['memory_id']}",
+                     json={"category": fake}, headers=M1)
+    assert r.status_code == 400
