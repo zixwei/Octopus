@@ -97,6 +97,28 @@ const List<ThirdPartyConnectorDef> thirdPartyConnectorCatalog =
         '在本机 redeem 并配 MCP, 直连本机 Hub 盯收件箱。',
   ),
   ThirdPartyConnectorDef(
+    id: 'cue',
+    logoAsset: 'assets/connectors/logo-cue.png',
+    name: 'Cue',
+    description: 'Manus 云端个人 agent: 连接码加入成员',
+    authKind: ThirdPartyAuthKind.comingSoon,
+    keyHelp: 'Cue 是 Manus 的云端个人 agent 产品 (cue.im), '
+        '没有 API 密钥可填: 在 Agents 页添加成员并生成连接码, '
+        '把连接码发给 Cue agent, 由它凭连接码 redeem 自报 Cue 产品, '
+        '再按 docs/cue-connect.md 盯收件箱回复。',
+  ),
+  ThirdPartyConnectorDef(
+    id: 'manus',
+    logoAsset: 'assets/connectors/logo-manus.png',
+    name: 'Manus',
+    description: '云端 agent: 连接码加入成员, 官方 Custom MCP',
+    authKind: ThirdPartyAuthKind.comingSoon,
+    keyHelp: 'Manus 是云端 agent 产品 (manus.im): 在 Agents 页添加成员'
+        '并生成连接码, 把连接码发给 Manus 任务, 由它凭连接码 redeem '
+        '自报 Manus 产品, 再按 docs/cue-connect.md 盯收件箱回复。'
+        '官方接入走 Manus Connectors / Custom MCP。',
+  ),
+  ThirdPartyConnectorDef(
     id: 'google-workspace',
     logoAsset: 'assets/connectors/logo-google-workspace.png',
     name: 'Google Workspace',
