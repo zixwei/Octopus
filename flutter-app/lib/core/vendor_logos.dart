@@ -21,6 +21,7 @@ const Map<String, String> VENDOR_LOGOS = <String, String>{
   'antigravity': 'assets/vendor/logo-antigravity.png',
   'manus': 'assets/vendor/logo-manus.png',
   'cursor': 'assets/vendor/logo-cursor.png',
+  'perplexity': 'assets/vendor/logo-perplexity.png',
 };
 
 /// 产品自报名别名 -> vendor 键 (agent redeem 时 product 写法不一)。
@@ -38,6 +39,7 @@ const Map<String, String> kVendorAliases = <String, String>{
   'grokbot': 'grok-bot',
   'cursor ai': 'cursor',
   'cursor editor': 'cursor',
+  'perplexity ai': 'perplexity',
 };
 
 /// 连接面板厂商下拉 (§4.5 原文六项); 'other' = 其他, 回退字母圆。
@@ -52,6 +54,7 @@ const List<MapEntry<String, String>> kVendorChoices = <MapEntry<String, String>>
   MapEntry<String, String>('cue', 'Cue'),
   MapEntry<String, String>('manus', 'Manus'),
   MapEntry<String, String>('cursor', 'Cursor'),
+  MapEntry<String, String>('perplexity', 'Perplexity'),
   MapEntry<String, String>('other', '其他'),
 ];
 

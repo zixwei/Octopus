@@ -185,6 +185,10 @@ Future<void> _settle(WidgetTester tester) async {
 void main() {
   testWidgets('"+" offers 添加成员 / 创建群聊, 添加成员 still opens connect dialog',
       (WidgetTester tester) async {
+    // 可连接 agent 目录变高后底部行更靠下, 用高视口一屏看全。
+    tester.view.physicalSize = const Size(1400, 3000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
     await tester.pumpWidget(_wrap(const AgentsPage(), _GroupFakeApiClient()));
     await _settle(tester);
     // 列表底部 "添加成员" 行是 ListView 懒加载: 有群聊时列表变长,
