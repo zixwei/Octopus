@@ -18,6 +18,7 @@ class AppColors {
   static const Color brandPurple = Color(0xFF965CFF);
   static const Color glassFillDark = Color(0x1F7C6CFF);
   static const Color glassBorderDark = Color(0x3D9D8CFF);
+  static const Color statusGreen = Color(0xFF22C55E);
   static const Color statusAmber = Color(0xFFF59E0B);
   static const Color statusRed = Color(0xFFEF4444);
   static const double glassBlurSigma = 18;
