@@ -1,7 +1,7 @@
 {
-  "version": "0.1.36",
-  "notes": "0.1.36: Tailscale Funnel 固定地址远程连接, Gemini/Antigravity 适配, Agents 紧凑列表, 状态灯三色, 图标刷新, 窗口按钮修复。已装旧版可程序内升级。",
-  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.36/agent-fleet-setup-0.1.36.exe",
+  "version": "0.1.40",
+  "notes": "0.1.40: Manus/Cue 适配, Magpie 连接器, 多账号连接器 (第二个 GitHub), Workspace Google 一键登录。已装旧版可程序内升级。",
+  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.40/agent-fleet-setup-0.1.40.exe",
   "windows_size_mb": 42.1,
-  "windows_sha256": "6fd8ba3afe8571bfcf438eb6b623ff1032d347d9f42e9c0f3c388ffe53758903"
+  "windows_sha256": "6973f8a3c55db648dfab4e75b0d0c5bab5baac03178f922041445936bb50b854"
 }
