@@ -2015,6 +2015,8 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
             ),
             const SizedBox(height: AppSpacing.sm),
             const Text('不用选产品: agent 连上时会自报名字和产品, 界面自动显示。'),
+            const SizedBox(height: AppSpacing.sm),
+            Text(connectCodeHint(tunnel.provider)),
           ],
         ),
         actions: <Widget>[
