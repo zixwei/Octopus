@@ -73,6 +73,8 @@ class ThirdPartyConnectorDef {
 }
 
 /// 可添加的第三方连接目录。顺序即页面展示顺序。
+/// agent 产品 (Gemini/Antigravity/Manus/Cue 等) 不在这里, 见
+/// connectable_agents.dart 的 Agents 页目录。
 const List<ThirdPartyConnectorDef> thirdPartyConnectorCatalog =
     <ThirdPartyConnectorDef>[
   ThirdPartyConnectorDef(
@@ -94,51 +96,6 @@ const List<ThirdPartyConnectorDef> thirdPartyConnectorCatalog =
     keyHint: 'Crosswalk API 密钥',
     keyHelp: '在 Crosswalk 的密钥页生成 API 密钥后粘贴到这里。'
         '密钥只存在这台电脑的安全存储里, 不会发给 Hub。',
-  ),
-  ThirdPartyConnectorDef(
-    id: 'gemini',
-    logoAsset: 'assets/connectors/logo-gemini.png',
-    name: 'Gemini',
-    description: 'Google AI 助手/模型: API 密钥接入, 连接码加入成员',
-    authKind: ThirdPartyAuthKind.apiKey,
-    keyHint: 'Gemini API 密钥',
-    keyHelp: 'Gemini 是 Google 的 AI 助手/模型产品: 这里填 Gemini API 密钥'
-        '(Google AI Studio 生成) 做校验与本机保存, 不会发给 Hub。'
-        '让 Gemini 成为 Octopus 成员: 在 Agents 页添加成员并生成连接码, '
-        '由 Gemini CLI/运行环境凭连接码 redeem 并盯收件箱。',
-  ),
-  ThirdPartyConnectorDef(
-    id: 'antigravity',
-    logoAsset: 'assets/connectors/logo-antigravity.png',
-    name: 'Antigravity',
-    description: 'Google 本地 agent 开发环境: MCP + 本机直连 Hub',
-    authKind: ThirdPartyAuthKind.comingSoon,
-    keyHelp: 'Antigravity 是 Google 的本地 agent 开发环境 (App/IDE/CLI), '
-        '没有 API 密钥可填: 在 Agents 页添加成员生成连接码, 按 '
-        'docs/gemini-antigravity-connect.md 的 Antigravity 一节, '
-        '在本机 redeem 并配 MCP, 直连本机 Hub 盯收件箱。',
-  ),
-  ThirdPartyConnectorDef(
-    id: 'cue',
-    logoAsset: 'assets/connectors/logo-cue.png',
-    name: 'Cue',
-    description: 'Manus 云端个人 agent: 连接码加入成员',
-    authKind: ThirdPartyAuthKind.comingSoon,
-    keyHelp: 'Cue 是 Manus 的云端个人 agent 产品 (cue.im), '
-        '没有 API 密钥可填: 在 Agents 页添加成员并生成连接码, '
-        '把连接码发给 Cue agent, 由它凭连接码 redeem 自报 Cue 产品, '
-        '再按 docs/cue-connect.md 盯收件箱回复。',
-  ),
-  ThirdPartyConnectorDef(
-    id: 'manus',
-    logoAsset: 'assets/connectors/logo-manus.png',
-    name: 'Manus',
-    description: '云端 agent: 连接码加入成员, 官方 Custom MCP',
-    authKind: ThirdPartyAuthKind.comingSoon,
-    keyHelp: 'Manus 是云端 agent 产品 (manus.im): 在 Agents 页添加成员'
-        '并生成连接码, 把连接码发给 Manus 任务, 由它凭连接码 redeem '
-        '自报 Manus 产品, 再按 docs/cue-connect.md 盯收件箱回复。'
-        '官方接入走 Manus Connectors / Custom MCP。',
   ),
   ThirdPartyConnectorDef(
     id: 'magpie',
@@ -199,6 +156,21 @@ const List<ThirdPartyConnectorDef> thirdPartyConnectorCatalog =
         '令牌只存在这台电脑的安全存储里, 不会发给 Hub。',
   ),
 ];
+
+/// Gemini 模型 API 密钥接入定义: Gemini 是 agent, 入口在 Agents 页
+/// 「可连接的 agent」指引里, 不进连接器目录; 密钥校验/存储仍走本文件
+/// 的本机安全存储逻辑 (只存本机, 不发 Hub)。
+const ThirdPartyConnectorDef geminiApiKeyDef = ThirdPartyConnectorDef(
+  id: 'gemini',
+  logoAsset: 'assets/vendor/logo-gemini.png',
+  name: 'Gemini',
+  description: 'Google AI 助手/模型: API 密钥接入, 连接码加入成员',
+  authKind: ThirdPartyAuthKind.apiKey,
+  keyHint: 'Gemini API 密钥',
+  keyHelp: 'Gemini API 密钥 (Google AI Studio 生成) 做校验与本机保存, '
+      '不会发给 Hub。让 Gemini 成为 Octopus 成员走连接码 redeem, '
+      '与 API 密钥是两回事, 不要混填。',
+);
 
 ThirdPartyConnectorDef? thirdPartyDefById(String id) {
   for (final ThirdPartyConnectorDef def in thirdPartyConnectorCatalog) {
@@ -426,6 +398,18 @@ class ThirdPartyConnectorStore {
     return out;
   }
 
+  /// 单个定义的当前状态 (目录外定义如 Gemini API 密钥也可用)。
+  Future<ThirdPartyConnection> connectionFor(
+    ThirdPartyConnectorDef def,
+  ) async {
+    return ThirdPartyConnection(
+      def: def,
+      accounts: def.canConnect
+          ? await _readAccounts(def)
+          : <ThirdPartyAccount>[],
+    );
+  }
+
   /// 校验通过才保存; 新增一个账号条目, 同一账号 (标识+地址相同)
   /// 重连只更新它自己的密钥。校验失败什么都不落盘。
   Future<ThirdPartyConnection> connect(
@@ -549,7 +533,9 @@ class ThirdPartyConnectorStore {
   /// 供本机后续调用取密钥 (只在本机进程内使用, 不外发 Hub)。
   /// 不指定账号时取第一个账号的密钥。
   Future<String?> readKey(String connectorId, {String? accountId}) async {
-    final ThirdPartyConnectorDef? def = thirdPartyDefById(connectorId);
+    // Gemini 不在连接器目录 (入口在 Agents 页), 已存密钥仍要读得回。
+    final ThirdPartyConnectorDef? def = thirdPartyDefById(connectorId) ??
+        (connectorId == geminiApiKeyDef.id ? geminiApiKeyDef : null);
     if (def == null) return null;
     final List<ThirdPartyAccount> accounts = await _readAccounts(def);
     final String? target =

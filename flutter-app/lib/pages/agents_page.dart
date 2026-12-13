@@ -11,10 +11,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../core/api_client.dart';
 import '../core/auth_store.dart';
 import '../core/config.dart';
+import '../core/connectable_agents.dart';
 import '../core/errors.dart';
 import '../core/event_stream.dart';
 import '../core/models.dart';
 import '../core/subscription_status.dart';
+import '../core/third_party_connectors.dart';
 import '../core/tunnel.dart';
 import '../core/vendor_logos.dart';
 import '../theme/app_theme.dart';
@@ -539,10 +541,22 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
     if (choice == 'main') await _setMainSlot(agent.agentId);
   }
 
-  Future<void> _openRegister() async {
+  /// 「可连接的 agent」入口: 点开看该家接入指引, 指引里可直接添加成员。
+  Future<void> _openConnectableGuide(ConnectableAgentDef def) async {
+    final bool? add = await showDialog<bool>(
+      context: context,
+      builder: (_) => _ConnectableAgentGuideDialog(def: def),
+    );
+    if (add == true && mounted) await _openRegister(entry: def);
+  }
+
+  Future<void> _openRegister({ConnectableAgentDef? entry}) async {
     final String? newId = await showDialog<String>(
       context: context,
-      builder: (_) => const _RegisterAgentDialog(),
+      builder: (_) => _RegisterAgentDialog(
+        initialName: entry?.name ?? '',
+        vendor: entry?.id,
+      ),
     );
     if (newId == null || !mounted) return;
     await _loadLocal();
@@ -790,6 +804,26 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                         onTap: () => _openAgent(a.agentId),
                         onSecondaryTapDown: (TapDownDetails d) =>
                             _showMemberMenu(a, d.globalPosition),
+                      ),
+                    // 可连接的 agent 入口区: agent 产品不在连接器页,
+                    // 在这里按厂商列出, 点开走各自接入指引; 已连接的
+                    // 照常是上面的成员行。
+                    const _SectionLabel('可连接的 agent'),
+                    for (final ConnectableAgentDef def
+                        in connectableAgentCatalog.where(
+                      (ConnectableAgentDef d) =>
+                          _query.trim().isEmpty ||
+                          d.name.toLowerCase().contains(
+                              _query.trim().toLowerCase()) ||
+                          d.vendorLabel.toLowerCase().contains(
+                              _query.trim().toLowerCase()) ||
+                          d.form.toLowerCase().contains(
+                              _query.trim().toLowerCase()),
+                    ))
+                      _ConnectableAgentRow(
+                        def: def,
+                        compact: compact,
+                        onTap: () => _openConnectableGuide(def),
                       ),
                     if (_fleet.heartbeats.isNotEmpty) ...<Widget>[
                       const _SectionLabel('心跳表'),
@@ -1695,7 +1729,11 @@ class _MessageBubble extends StatelessWidget {
 
 /// 连接 agent (§4.5, 仅 Windows)。返回新 agent_id, 取消返回 null。
 class _RegisterAgentDialog extends ConsumerStatefulWidget {
-  const _RegisterAgentDialog();
+  const _RegisterAgentDialog({this.initialName = '', this.vendor});
+
+  /// 从「可连接的 agent」入口进来时预填成员名 (可改) 与厂商 logo。
+  final String initialName;
+  final String? vendor;
 
   @override
   ConsumerState<_RegisterAgentDialog> createState() =>
@@ -1703,7 +1741,8 @@ class _RegisterAgentDialog extends ConsumerStatefulWidget {
 }
 
 class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
-  final TextEditingController _name = TextEditingController();
+  late final TextEditingController _name =
+      TextEditingController(text: widget.initialName);
   bool _busy = false;
   String? _error;
   String? _registeredId;
@@ -1763,6 +1802,7 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
       });
       final VendorStore store = ref.read(vendorStoreProvider);
       await store.setRole(id, _defaultRole);
+      if (widget.vendor != null) await store.setVendor(id, widget.vendor!);
       if (!mounted) return;
       // 只给人话状态, 不展示 Hub 原始 JSON (真机反馈看不懂)。
       setState(() => _registeredId = id);
@@ -1817,7 +1857,7 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
               Row(
                 children: <Widget>[
                   VendorAvatar(
-                    vendor: null,
+                    vendor: widget.vendor,
                     name: previewName,
                     size: 48,
                   ),
@@ -1906,6 +1946,255 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
               child: const Text('生成连接码'),
             ),
           ),
+      ],
+    );
+  }
+}
+
+/// 「可连接的 agent」一行: 官方 logo + 名字 (厂商) + 形态说明, 点开指引。
+class _ConnectableAgentRow extends StatelessWidget {
+  const _ConnectableAgentRow({
+    required this.def,
+    required this.compact,
+    required this.onTap,
+  });
+
+  final ConnectableAgentDef def;
+  final bool compact;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: AppSpacing.xs),
+      child: PressScale(
+        onTap: onTap,
+        child: Container(
+          padding: EdgeInsets.symmetric(
+              horizontal: AppSpacing.md,
+              vertical: compact ? AppSpacing.xs : AppSpacing.sm),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(AppRadius.md),
+          ),
+          child: Row(
+            children: <Widget>[
+              VendorAvatar(
+                  vendor: def.id, name: def.name, size: compact ? 30 : 36),
+              const SizedBox(width: AppSpacing.md),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text('${def.name} · ${def.vendorLabel}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodyMedium
+                            ?.copyWith(fontWeight: FontWeight.w600)),
+                    Tooltip(
+                      message: def.form,
+                      child: Text(def.form,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelMedium),
+                    ),
+                  ],
+                ),
+              ),
+              const Icon(Icons.chevron_right, size: 18),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 接入指引弹窗: 形态 + 指引全文 + 添加成员入口。Gemini 另有可选的
+/// 模型 API 密钥区 (校验后只存本机, 与连接码分开)。
+class _ConnectableAgentGuideDialog extends ConsumerStatefulWidget {
+  const _ConnectableAgentGuideDialog({required this.def});
+
+  final ConnectableAgentDef def;
+
+  @override
+  ConsumerState<_ConnectableAgentGuideDialog> createState() =>
+      _ConnectableAgentGuideDialogState();
+}
+
+class _ConnectableAgentGuideDialogState
+    extends ConsumerState<_ConnectableAgentGuideDialog> {
+  final TextEditingController _key = TextEditingController();
+  ThirdPartyConnection? _apiKeyConnection;
+  bool _busy = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.def.hasApiKeyOption) _loadApiKey();
+  }
+
+  @override
+  void dispose() {
+    _key.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadApiKey() async {
+    try {
+      final ThirdPartyConnection conn = await ref
+          .read(thirdPartyConnectorStoreProvider)
+          .connectionFor(geminiApiKeyDef);
+      if (mounted) setState(() => _apiKeyConnection = conn);
+    } catch (_) {
+      // 读不到本机记录不挡指引。
+    }
+  }
+
+  Future<void> _connectApiKey() async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final ThirdPartyConnection conn = await ref
+          .read(thirdPartyConnectorStoreProvider)
+          .connect(geminiApiKeyDef, _key.text);
+      _key.clear();
+      if (mounted) setState(() => _apiKeyConnection = conn);
+    } catch (e) {
+      if (mounted) {
+        setState(() => _error =
+            e is ThirdPartyConnectException ? e.message : '连接失败, 请重试');
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _disconnectApiKey() async {
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext dialogContext) {
+        return AlertDialog(
+          title: const Text('断开 Gemini API 密钥'),
+          content: const Text(
+            '断开后会删掉存在这台电脑上的 Gemini API 密钥, '
+            '需要时重新粘贴即可。成员身份 (连接码) 不受影响。',
+          ),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('断开'),
+            ),
+          ],
+        );
+      },
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await ref
+          .read(thirdPartyConnectorStoreProvider)
+          .disconnect(geminiApiKeyDef);
+      await _loadApiKey();
+    } catch (e) {
+      if (mounted) {
+        setState(() => _error =
+            e is ThirdPartyConnectException ? e.message : '断开失败, 请重试');
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final ConnectableAgentDef def = widget.def;
+    final bool keyConnected = _apiKeyConnection?.connected ?? false;
+    return AlertDialog(
+      title: Row(
+        children: <Widget>[
+          VendorAvatar(vendor: def.id, name: def.name, size: 36),
+          const SizedBox(width: AppSpacing.md),
+          Expanded(child: Text('连接 ${def.name}')),
+        ],
+      ),
+      content: SizedBox(
+        width: 460,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Text('${def.vendorLabel} · ${def.form}',
+                  style: theme.textTheme.labelMedium),
+              const SizedBox(height: AppSpacing.md),
+              SelectableText(def.guide),
+              if (def.hasApiKeyOption) ...<Widget>[
+                const SizedBox(height: AppSpacing.lg),
+                Text('Gemini API 密钥 (可选, 模型能力)',
+                    style: theme.textTheme.titleSmall),
+                const SizedBox(height: AppSpacing.xs),
+                Text(
+                  keyConnected
+                      ? '已保存${_apiKeyConnection!.accountLabel == null ? '' : ': ${_apiKeyConnection!.accountLabel}'}'
+                      : '未保存。填入后向 Google 官方接口校验, 只存本机。',
+                  style: theme.textTheme.labelMedium,
+                ),
+                const SizedBox(height: AppSpacing.sm),
+                TextField(
+                  controller: _key,
+                  obscureText: true,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  decoration:
+                      const InputDecoration(labelText: 'Gemini API 密钥'),
+                ),
+                if (_error != null) ...<Widget>[
+                  const SizedBox(height: AppSpacing.sm),
+                  Text(_error!,
+                      style: TextStyle(color: theme.colorScheme.error)),
+                ],
+                const SizedBox(height: AppSpacing.sm),
+                Row(
+                  children: <Widget>[
+                    OutlinedButton(
+                      onPressed: _busy ? null : _connectApiKey,
+                      child: const Text('校验并保存密钥'),
+                    ),
+                    if (keyConnected) ...<Widget>[
+                      const SizedBox(width: AppSpacing.sm),
+                      TextButton(
+                        onPressed: _busy ? null : _disconnectApiKey,
+                        child: const Text('断开并删除密钥'),
+                      ),
+                    ],
+                  ],
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(false),
+          child: const Text('关闭'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(true),
+          child: const Text('添加成员'),
+        ),
       ],
     );
   }

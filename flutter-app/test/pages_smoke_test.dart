@@ -589,6 +589,44 @@ void main() {
     expect(find.textContaining('做这件事'), findsOneWidget);
   });
 
+  testWidgets('AgentsPage 可连接的 agent 入口: 列出 4 家, 点开指引可添加成员',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1280, 1000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(_wrap(const AgentsPage(), _FakeApiClient()));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    // 已连接成员照常成员行; 入口区按厂商列出 agent 产品。
+    expect(find.text('Alice Agent'), findsOneWidget);
+    expect(find.text('可连接的 agent'), findsOneWidget);
+    for (final String label in <String>[
+      'Gemini · Google',
+      'Antigravity · Google',
+      'Manus · Manus',
+      'Cue · Manus',
+    ]) {
+      await tester.scrollUntilVisible(find.text(label), 120,
+          scrollable: find.byType(Scrollable).first);
+      expect(find.text(label), findsOneWidget, reason: label);
+    }
+    // 点开 Gemini 指引: 形态、连接码、API 密钥可选区都在。
+    await tester.scrollUntilVisible(find.text('Gemini · Google'), -120,
+        scrollable: find.byType(Scrollable).first);
+    await tester.tap(find.text('Gemini · Google'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('连接 Gemini'), findsOneWidget);
+    expect(find.textContaining('凭连接码 redeem'), findsOneWidget);
+    expect(find.text('Gemini API 密钥 (可选, 模型能力)'), findsOneWidget);
+    // 指引里添加成员: 预填名字 Gemini。
+    await tester.tap(find.widgetWithText(FilledButton, '添加成员'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('连接 agent'), findsOneWidget);
+    expect(find.text('agent_id: gemini'), findsOneWidget);
+  });
+
   testWidgets('AgentsPage seed-only shows empty state, no fake members',
       (WidgetTester tester) async {
     await tester
