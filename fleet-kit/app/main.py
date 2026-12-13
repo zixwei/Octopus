@@ -204,6 +204,7 @@ from app import secret_vault as vault_service
 from app import search as search_service
 from app import memory_store as memory_service
 from app import skillpedia as skillpedia_service
+from app import push as push_service
 from app import wake_notify
 from octopus.fleet import FleetError  # importable via app._p0_path (imported by app.fleet)
 
@@ -1287,6 +1288,23 @@ def put_agent_wake(agent_id: str, body: WakeChannelIn,
         "principal": audit.principal(auth),
     })
     return view
+
+
+@app.get("/agents/me/wait")
+def agent_wait(since: int = Query(default=0, ge=0),
+               timeout: int = Query(default=25, ge=0, le=55),
+               auth=Depends(require_api_key)):
+    """Long-poll push for agents (realtime tier): park one request
+    instead of polling. Returns as soon as an urgent/normal wake for
+    this agent lands (notice-tier signals never break the wait; they
+    piggyback on the next batch), or an empty batch on timeout --
+    re-wait with the returned latest_seq. Agent credential only: the
+    ring is addressed to one agent, a tenant key has no ring."""
+    if auth.get("agent_id") is None:
+        raise HTTPException(status_code=401, detail="agent credential required")
+    result = push_service.wait(auth["tenant_id"], auth["agent_id"],
+                               since=since, timeout=timeout)
+    return {"agent_id": auth["agent_id"], **result}
 
 
 @app.post("/agents/{agent_id}/card")
