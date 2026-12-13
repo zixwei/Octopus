@@ -3833,6 +3833,25 @@ def list_shared_files(tenant_id):
             "SELECT * FROM shared_files WHERE tenant_id = ? "
             "ORDER BY created_at DESC, file_id DESC",
             (tenant_id,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def search_shared_files(tenant_id, pattern, limit=20):
+    """Shared files whose display name matches `pattern` (a LIKE pattern
+    with ESCAPE '\\'), newest first. Tenant-scoped like every file-library
+    read: the library is shared by the whole tenant, so an agent key sees
+    the same files as the tenant key (GET /files parity)."""
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM shared_files WHERE tenant_id = ? "
+            "AND name LIKE ? ESCAPE '\\' "
+            "ORDER BY created_at DESC, file_id DESC LIMIT ?",
+            (tenant_id, pattern, limit),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
 # --- Global search (GET /search) -------------------------------------------
 #
 # Read-only LIKE search across tasks (title + task.body text), task

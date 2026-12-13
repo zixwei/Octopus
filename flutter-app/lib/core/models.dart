@@ -1613,8 +1613,8 @@ class SecretEntry {
   }
 }
 /// 全局搜索 (GET /search): 一个搜索框搜任务 (标题+正文)、任务消息、
-/// 群聊消息; type=file 是预留类型, 文件库合入前 Hub 返回空组, 客户端
-/// 先把分组位置留好。字段形状以 fleet-kit/app/search.py 为准。
+/// 群聊消息、共享文件 (type=file 按文件名)。字段形状以
+/// fleet-kit/app/search.py 为准。
 const List<String> kSearchTypeOrder = <String>[
   'task',
   'task_message',
@@ -1646,12 +1646,13 @@ class SearchHit {
     this.createdAt,
     this.taskId = '',
     this.chatId = '',
+    this.fileId = '',
     this.senderAgentId = '',
     this.status = '',
     this.matchedIn = '',
   });
 
-  /// task / task_message / group_message / file (预留)。
+  /// task / task_message / group_message / file。
   final String type;
   final String id;
 
@@ -1665,6 +1666,9 @@ class SearchHit {
 
   /// group_message 点进群聊用。
   final String chatId;
+
+  /// file 点进文件页用 (共享文件库 file_id)。
+  final String fileId;
   final String senderAgentId;
 
   /// 任务状态 (只有 type=task 有)。
@@ -1684,6 +1688,7 @@ class SearchHit {
       createdAt: _parseDateTime(json['created_at']),
       taskId: readString(json, 'task_id') ?? '',
       chatId: readString(json, 'chat_id') ?? '',
+      fileId: readString(json, 'file_id') ?? '',
       senderAgentId: readString(json, 'sender_agent_id') ?? '',
       status: readString(json, 'status') ?? '',
       matchedIn: readString(json, 'matched_in') ?? '',
@@ -1708,7 +1713,7 @@ class GlobalSearchResult {
 
   bool get isEmpty => results.isEmpty;
 
-  /// 按 kSearchTypeOrder 分组, 空组不返回 (file 预留组没结果时不占位)。
+  /// 按 kSearchTypeOrder 分组, 空组不返回 (没结果的组不占位)。
   List<MapEntry<String, List<SearchHit>>> get grouped {
     final List<MapEntry<String, List<SearchHit>>> out =
         <MapEntry<String, List<SearchHit>>>[];

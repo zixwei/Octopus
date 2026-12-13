@@ -1,18 +1,17 @@
-"""Global search (GET /search): one query across tasks, task messages
-and group-chat messages.
+"""Global search (GET /search): one query across tasks, task messages,
+group-chat messages and shared-library files.
 
 Matching is a plain substring LIKE (Chinese included); %, _ and \\
 in the query are escaped and matched literally. Results carry
 type / title / snippet / created_at plus the ids the client needs to
 open the detail (task_id for task + task_message, chat_id for
-group_message). Isolation lives in the storage queries: tenant key
-sees its whole tenant, an agent key only tasks it participates in
-and group chats it is a current member of.
+group_message, file_id for file). Isolation lives in the storage
+queries: tenant key sees its whole tenant, an agent key only tasks it
+participates in and group chats it is a current member of; files are
+tenant-scoped for both keys, mirroring GET /files.
 
-type=file is reserved: the file library has not landed yet (artifacts
-carry no file name), so file searches return no rows instead of
-pretending artifact content types are file names. The type is part of
-the contract now so the client can group it the day files land.
+type=file matches the shared file library's display name
+(shared_files.name); file bytes/content are not searched.
 
 Dedupe: a task body is searched as part of its task, never again as a
 task_message; the per-member dispatch tasks a group message fans out
@@ -102,9 +101,9 @@ def global_search(tenant_id, agent_id, query, types=None,
             rows = db.search_group_messages(tenant_id, pattern, agent_id,
                                             fetch)
             items = [_group_message_result(row, q) for row in rows[:limit]]
-        else:  # file: reserved until the file library lands.
-            rows = []
-            items = []
+        else:  # file: shared-library display name (tenant-scoped).
+            rows = db.search_shared_files(tenant_id, pattern, fetch)
+            items = [_file_result(row, q) for row in rows[:limit]]
         counts[search_type] = len(items)
         has_more[search_type] = len(rows) > limit
         results.extend(items)
@@ -156,5 +155,20 @@ def _group_message_result(row, q):
         "title": row.get("chat_name") or "",
         "snippet": make_snippet(row.get("text") or "", q),
         "sender_agent_id": row.get("sender_agent_id") or "",
+        "created_at": row.get("created_at") or "",
+    }
+
+
+def _file_result(row, q):
+    return {
+        "type": "file",
+        "id": row["file_id"],
+        "file_id": row["file_id"],
+        "title": row.get("name") or "",
+        "name": row.get("name") or "",
+        "snippet": make_snippet(row.get("name") or "", q),
+        "content_type": row.get("content_type") or "",
+        "size": row.get("size") or 0,
+        "uploaded_by_agent_id": row.get("uploaded_by_agent_id") or "",
         "created_at": row.get("created_at") or "",
     }

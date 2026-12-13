@@ -678,7 +678,7 @@ class ApiClient {
   }
 
   /// GET /search?q=&types=&limit=: 全局搜索任务 (标题+正文)、任务
-  /// 消息、群聊消息 (file 预留)。limit 是每类上限 (1-100)。
+  /// 消息、群聊消息、共享文件 (按文件名)。limit 是每类上限 (1-100)。
   Future<GlobalSearchResult> globalSearch({
     required String query,
     List<String>? types,
