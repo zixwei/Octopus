@@ -632,6 +632,9 @@ CREATE TABLE IF NOT EXISTS deliveries (
     recipient_agent_id TEXT NOT NULL,
     kind TEXT NOT NULL,
     ref_id TEXT NOT NULL,
+    -- Realtime step 2 (0.1.66): wake level urgent/normal/notice. Notice
+    -- rows carry status 'notice': ledger-only, never pushed/retried/watched.
+    level TEXT NOT NULL DEFAULT 'normal',
     status TEXT NOT NULL DEFAULT 'pending',
     attempts INTEGER NOT NULL DEFAULT 1,
     max_attempts INTEGER NOT NULL DEFAULT 5,
@@ -778,6 +781,15 @@ def init_db() -> None:
             r[1] for r in conn.execute(
                 "PRAGMA table_info(memory_revisions)").fetchall()
         }
+        # Realtime step 2: deliveries gain the wake level column.
+        delivery_cols = {
+            r[1] for r in conn.execute("PRAGMA table_info(deliveries)").fetchall()
+        }
+        if delivery_cols and "level" not in delivery_cols:
+            conn.execute(
+                "ALTER TABLE deliveries ADD COLUMN level TEXT "
+                "NOT NULL DEFAULT 'normal'"
+            )
         if revision_cols and "status" not in revision_cols:
             conn.execute(
                 "ALTER TABLE memory_revisions ADD COLUMN status TEXT "
@@ -2139,7 +2151,7 @@ def insert_task(
     task_id, tenant_id, agent_id, title, status, created_at, updated_at,
     created_by_agent_id=None, trace_id=None, task_class="REQUIRED",
     group_id=None, relayed_from_task_id=None,
-    dispatch_key=None, body_envelope=None,
+    dispatch_key=None, body_envelope=None, level="normal",
 ):
     """Insert a task and its task.created outbox row in one transaction.
 
@@ -2233,13 +2245,14 @@ def insert_task(
             conn, tenant_id=tenant_id, task_id=task_id,
             event_type="dispatched",
             actor=created_by_agent_id or "console", recipient=agent_id,
-            detail={"title": title, "relayed_from_task_id": relayed_from_task_id},
+            detail={"title": title, "relayed_from_task_id": relayed_from_task_id,
+                    "level": normalize_level(level)},
             idempotency_key=f"dispatch:{tenant_id}:{task_id}",
             created_at=created_at)
         create_delivery_in_txn(
             conn, tenant_id=tenant_id, task_id=task_id,
             recipient_agent_id=agent_id, kind="dispatch", ref_id=task_id,
-            created_at=created_at)
+            created_at=created_at, level=level)
         # #k0v13z: the task body rides the same transaction (design §2.2).
         if body_envelope is not None:
             _insert_message_row(conn, body_envelope)
@@ -2834,20 +2847,39 @@ def delivery_id_for(tenant_id, kind, ref_id, recipient_agent_id):
     return "dlv-" + hashlib.sha256(raw).hexdigest()[:32]
 
 
+WAKE_LEVELS = ("urgent", "normal", "notice")
+
+
+def normalize_level(level):
+    """Wake level, default normal (dispatch default). Raises ValueError
+    on anything outside urgent/normal/notice -- callers at the API edge
+    validate with a pattern too, this is the storage-side guard."""
+    level = (level or "normal").strip().lower()
+    if level not in WAKE_LEVELS:
+        raise ValueError(f"invalid level {level!r}")
+    return level
+
+
 def create_delivery_in_txn(conn, *, tenant_id, task_id, recipient_agent_id,
-                           kind, ref_id, created_at=None):
-    """Create (or fold into) the pending delivery for one push. Attempt 1
-    is the original push; the first retry is due after one backoff."""
+                           kind, ref_id, created_at=None, level="normal"):
+    """Create (or fold into) the delivery for one push. Attempt 1 is the
+    original push; the first retry is due after one backoff. A notice
+    delivery is ledger-only: status 'notice', no retry is ever due and
+    the long-poll watch never returns it."""
+    level = normalize_level(level)
     now = created_at or _ledger_now()
     did = delivery_id_for(tenant_id, kind, ref_id, recipient_agent_id)
+    status = "notice" if level == "notice" else "pending"
+    next_retry = None if level == "notice" else _plus_seconds(
+        now, ack_backoff_seconds(1))
     conn.execute(
         "INSERT OR IGNORE INTO deliveries "
         "(delivery_id, tenant_id, task_id, recipient_agent_id, kind, ref_id, "
-        "status, attempts, max_attempts, next_retry_at, last_attempt_at, "
-        "created_at, updated_at) VALUES (?,?,?,?,?,?,'pending',1,?,?,?,?,?)",
-        (did, tenant_id, task_id, recipient_agent_id, kind, ref_id,
-         ack_max_attempts(), _plus_seconds(now, ack_backoff_seconds(1)),
-         now, now, now))
+        "level, status, attempts, max_attempts, next_retry_at, "
+        "last_attempt_at, created_at, updated_at) "
+        "VALUES (?,?,?,?,?,?,?,?,1,?,?,?,?,?)",
+        (did, tenant_id, task_id, recipient_agent_id, kind, ref_id, level,
+         status, ack_max_attempts(), next_retry, now, now, now))
     return did
 
 
@@ -2883,6 +2915,23 @@ def list_deliveries(tenant_id, recipient_agent_id=None, status=None,
     params.append(limit)
     with connect() as conn:
         return [dict(r) for r in conn.execute(sql, params).fetchall()]
+
+
+def watch_deliveries(tenant_id, recipient_agent_id, since=0, limit=50):
+    """Pending push deliveries for one agent past a rowid cursor, oldest
+    first -- the long-poll (GET /deliveries/watch) event source. Notice
+    rows never appear (status 'notice', not 'pending'). Each row carries
+    `cursor` (its rowid): pass the last one back as `since` so an
+    un-ACKed batch is not re-delivered by the next watch, while the
+    delivery itself stays pending until ACK (at-least-once)."""
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT rowid AS cursor, * FROM deliveries "
+            "WHERE tenant_id = ? AND recipient_agent_id = ? "
+            "AND status = 'pending' AND rowid > ? "
+            "ORDER BY rowid LIMIT ?",
+            (tenant_id, recipient_agent_id, int(since or 0), limit)).fetchall()
+    return [dict(r) for r in rows]
 
 
 def ack_delivery(tenant_id, delivery_id, recipient_agent_id, now=None):
@@ -3189,7 +3238,8 @@ def insert_message(envelope):
                 actor=envelope["sender_agent_id"],
                 recipient=envelope["recipient_agent_id"],
                 detail={"message_id": envelope["message_id"],
-                        "message_event_type": envelope["event_type"]},
+                        "message_event_type": envelope["event_type"],
+                        "level": normalize_level(envelope.get("level"))},
                 idempotency_key=f"message:{envelope['message_id']}",
                 created_at=envelope.get("created_at"))
             if envelope["recipient_agent_id"] != envelope["sender_agent_id"]:
@@ -3198,7 +3248,8 @@ def insert_message(envelope):
                     task_id=envelope["task_id"],
                     recipient_agent_id=envelope["recipient_agent_id"],
                     kind="message", ref_id=envelope["message_id"],
-                    created_at=envelope.get("created_at"))
+                    created_at=envelope.get("created_at"),
+                    level=envelope.get("level") or "normal")
             conn.commit()
             return True
         except sqlite3.IntegrityError:

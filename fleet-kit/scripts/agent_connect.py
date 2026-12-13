@@ -50,6 +50,14 @@ Commands:
                                      task ACKs its dispatch too)
   ledger <task_id> [--fleet]         one task ledger chain (dispatch ->
                                      claim -> deliver -> accept/rework + ack)
+  watch [--wait 25] [--since CURSOR] [--ack] [--loop]
+                                     long-poll: hang one connection until
+                                     my next deliveries land (urgent +
+                                     normal merged) or wait times out
+                                     empty; replaces high-frequency inbox
+                                     polling. --ack ACKs the batch,
+                                     --loop re-hangs with the next cursor
+                                     (one JSON batch per line)
   inbox [--ack]                      open tasks assigned to me + open tasks
                                      I sent (both with their messages, so
                                      DM text and replies are readable)
@@ -57,7 +65,11 @@ Commands:
   messages <task_id>                 read one task's messages (any status;
                                      e.g. a reply on a task I sent that
                                      has since completed)
-  dm <agent> <text>                  create a task for another agent (body = text)
+  dm <agent> <text> [--level L]      create a task for another agent (body =
+                                     text; level urgent|normal|notice,
+                                     default normal: batched to their next
+                                     heartbeat/watch, urgent wakes now,
+                                     notice is ledger-only)
   group-send <chat_id> <text> [--mention a,b]
                                      post to a group chat I belong to;
                                      @ reaches only the mentioned members,
@@ -202,7 +214,8 @@ def save_state(path, state):
 
 
 def request(method: str, path: str, body: dict | None = None,
-            hub: str | None = None, key: str | None = None):
+            hub: str | None = None, key: str | None = None,
+            timeout: float = 30):
     data = None if body is None else json.dumps(body).encode("utf-8")
     # serveo 匿名隧道对浏览器显示警告页, API 请求带此头绕过 (官方口径,
     # #95 跟进 R4); 对 cloudflare/pinggy/直连无害, 统一带。
@@ -224,7 +237,7 @@ def request(method: str, path: str, body: dict | None = None,
     # trust_env=False.
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        with opener.open(req, timeout=30) as resp:
+        with opener.open(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8")
             return resp.status, json.loads(raw) if raw else {}
     except urllib.error.HTTPError as exc:
@@ -447,6 +460,35 @@ def cmd_inbox(args) -> int:
     })
 
 
+def cmd_watch(args) -> int:
+    """One long-poll hang (or --loop forever): the Hub holds the request
+    until deliveries land or `wait` seconds pass empty, so an idle agent
+    costs one connection, not a polling loop. Prints the merged batch;
+    --ack ACKs every delivery in it."""
+    since = args.since or 0
+    while True:
+        path = (f"/deliveries/watch?wait={args.wait}&since={since}"
+                f"&limit={args.limit}")
+        status, data = request("GET", path, timeout=args.wait + 15)
+        if status != 200:
+            return emit(status, data)
+        acked = []
+        if args.ack:
+            for event in data.get("events") or []:
+                did = urllib.parse.quote(
+                    str(event.get("delivery_id", "")), safe="")
+                a_status, a_data = request(
+                    "POST", f"/deliveries/{did}/ack")
+                if a_status != 200:
+                    return emit(a_status, a_data)
+                acked.append(event.get("delivery_id"))
+            data = {**data, "acked_deliveries": acked}
+        if not args.loop:
+            return emit(200, data)
+        print(json.dumps(data, ensure_ascii=False), flush=True)
+        since = data.get("next_cursor", since)
+
+
 def cmd_messages(args) -> int:
     task = urllib.parse.quote(args.task_id, safe="")
     status, msgs = request("GET", f"/tasks/{task}/messages")
@@ -458,16 +500,21 @@ def cmd_messages(args) -> int:
 
 def cmd_dm(args) -> int:
     title = " ".join(args.text.split())[:80] or "dm"
-    return emit(*request("POST", "/tasks", {
+    body = {
         "agent_id": args.agent,
         "title": title,
         "body": args.text,
         "client_idempotency_key": _key("dm"),
-    }))
+    }
+    if getattr(args, "level", None):
+        body["level"] = args.level
+    return emit(*request("POST", "/tasks", body))
 
 
 def cmd_group_send(args) -> int:
     body = {"text": args.text, "client_idempotency_key": _key("grp")}
+    if getattr(args, "level", None):
+        body["level"] = args.level
     if args.mention:
         body["mentions"] = [a.strip() for a in args.mention.split(",") if a.strip()]
     chat = urllib.parse.quote(args.chat_id, safe="")
@@ -519,12 +566,15 @@ def cmd_wake_register(args) -> int:
 
 def cmd_reply(args) -> int:
     task = urllib.parse.quote(args.task_id, safe="")
-    return emit(*request("POST", f"/tasks/{task}/messages", {
+    body = {
         "sender_agent_id": AGENT_ID,
         "event_type": "reply",
         "payload": {"text": args.text},
         "idempotency_key": _key("reply"),
-    }))
+    }
+    if getattr(args, "level", None):
+        body["level"] = args.level
+    return emit(*request("POST", f"/tasks/{task}/messages", body))
 
 
 def request_bytes(method: str, path: str, data: bytes | None = None,
@@ -1200,6 +1250,19 @@ def main(argv=None) -> int:
     p.add_argument("--ack", action="store_true",
                    help="ACK all my pending deliveries after reading inbox")
     p.set_defaults(fn=cmd_inbox)
+    p = sub.add_parser("watch", parents=[common],
+                       help="long-poll for my next deliveries (replaces "
+                            "inbox polling); empty batch on timeout")
+    p.add_argument("--wait", type=float, default=25,
+                   help="seconds to hang waiting (Hub clamps to its cap)")
+    p.add_argument("--since", type=int, default=0,
+                   help="cursor from the previous watch's next_cursor")
+    p.add_argument("--limit", type=int, default=50)
+    p.add_argument("--ack", action="store_true",
+                   help="ACK every delivery in the returned batch")
+    p.add_argument("--loop", action="store_true",
+                   help="re-hang forever, one JSON batch per line")
+    p.set_defaults(fn=cmd_watch)
     p = sub.add_parser("messages", parents=[common],
                        help="read one task's messages")
     p.add_argument("task_id")
@@ -1208,6 +1271,9 @@ def main(argv=None) -> int:
                        help="create a task for another agent")
     p.add_argument("agent")
     p.add_argument("text")
+    p.add_argument("--level", choices=("urgent", "normal", "notice"),
+                   default=None,
+                   help="wake level (default normal)")
     p.set_defaults(fn=cmd_dm)
     p = sub.add_parser("group-send", parents=[common],
                        help="post to a group chat I belong to")
@@ -1215,6 +1281,9 @@ def main(argv=None) -> int:
     p.add_argument("text")
     p.add_argument("--mention", default=None,
                    help="comma-separated agent ids; only they receive it")
+    p.add_argument("--level", choices=("urgent", "normal", "notice"),
+                   default=None,
+                   help="wake level (default: @mention urgent, else normal)")
     p.set_defaults(fn=cmd_group_send)
     p = sub.add_parser("group-read", parents=[common],
                        help="read a group chat timeline")
@@ -1225,6 +1294,9 @@ def main(argv=None) -> int:
                        help="reply on a task as myself")
     p.add_argument("task_id")
     p.add_argument("text")
+    p.add_argument("--level", choices=("urgent", "normal", "notice"),
+                   default=None,
+                   help="wake level (default normal)")
     p.set_defaults(fn=cmd_reply)
     p = sub.add_parser("wake-register", parents=[common],
                        help="register my wake email/webhook with the Hub")

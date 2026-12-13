@@ -20,6 +20,20 @@ group-chat message / @mention. Delivery rules:
   ``AI_FLEET_WAKE_MIN_INTERVAL_SECONDS`` (default 60). Wakes inside the
   window merge into one pending wake (count + reasons) flushed when the
   window ends, so a burst becomes one extra POST, never a flood.
+- Levels (realtime step 2, 0.1.66): ``urgent`` pushes + wakes now;
+  ``normal`` (the dispatch default) is batched and delivered merged at
+  the agent's next heartbeat / long-poll watch, with no webhook wake;
+  ``notice`` is ledger-only and never pushed. Callers that do not name
+  a level keep the pre-step-2 behaviour (urgent); the API edge passes
+  the dispatch/message level explicitly.
+- Wake-storm budget: at most ``AI_FLEET_WAKE_BUDGET_MAX`` (default 10)
+  dispatched wakes per agent per ``AI_FLEET_WAKE_BUDGET_WINDOW_SECONDS``
+  (default 300). Same-batch duplicates (reason + task + group + sender)
+  dedup into one wake. An urgent wake past the budget downgrades to a
+  batched normal delivery and records ``wake_downgraded`` in the task
+  ledger (deduped per window/task/reason, so the ledger cannot flood
+  either). Budget/throttle state is process-local, like the throttle
+  above (single uvicorn worker).
 - Failure never blocks the caller: delivery runs on a daemon thread,
   every error is swallowed into the channel's last_status/last_error,
   and ``notify`` itself never raises into the message/task path.
@@ -46,7 +60,10 @@ REASONS = frozenset({
     "message",         # a task message addressed to this agent
     "group_mention",   # group chat @mentioned this agent
     "group_message",   # group chat message delivered to this agent (no @)
+    "delivery_retry",  # un-ACKed delivery retry escalation (step 1)
 })
+
+LEVELS = ("urgent", "normal", "notice")
 
 EMAIL_DELIVERY = "not_configured"
 
@@ -114,6 +131,11 @@ def public_view(tenant_id, agent_id, row=None):
         "email_delivery": EMAIL_DELIVERY,
         "webhook_delivery": "enabled" if row.get("webhook_url") else "not_registered",
         "min_interval_seconds": _min_interval(),
+        "wake_budget_max": _budget_max(),
+        "wake_budget_window_seconds": _budget_window(),
+        "wake_budget_used": budget_used(tenant_id, agent_id),
+        "wake_budget_remaining": max(
+            0, _budget_max() - budget_used(tenant_id, agent_id)),
         "updated_at": row.get("updated_at"),
         "last_wake_at": row.get("last_wake_at"),
         "last_status": row.get("last_status"),
@@ -160,6 +182,8 @@ _last_sent = {}    # (tenant_id, agent_id) -> monotonic time of last dispatch
 _pending = {}      # (tenant_id, agent_id) -> merged wake dict
 _timers = {}       # (tenant_id, agent_id) -> threading.Timer
 _threads = []      # in-flight dispatch threads (tests join via wait_idle)
+_history = {}      # (tenant_id, agent_id) -> [monotonic dispatch times]
+_batched = {}      # (tenant_id, agent_id) -> merged normal/downgraded batch
 
 # Tests flip this to run delivery inline; production always threads so a
 # slow webhook can never stall a message/task request.
@@ -170,6 +194,107 @@ def _min_interval():
     return max(0, int(getattr(config, "WAKE_MIN_INTERVAL_SECONDS", 60)))
 
 
+def _budget_max():
+    return max(0, int(getattr(config, "WAKE_BUDGET_MAX", 10)))
+
+
+def _budget_window():
+    return max(1, int(getattr(config, "WAKE_BUDGET_WINDOW_SECONDS", 300)))
+
+
+def _prune_history(key, now):
+    window = _budget_window()
+    hist = [t for t in _history.get(key, []) if now - t < window]
+    _history[key] = hist
+    return hist
+
+
+def budget_used(tenant_id, agent_id):
+    """Dispatched wakes for this agent inside the current budget window."""
+    with _lock:
+        return len(_prune_history((tenant_id, agent_id), time.monotonic()))
+
+
+def _dedup_key(reason, task_id, group_chat_id, sender_agent_id):
+    return (reason, task_id or "", group_chat_id or "",
+            sender_agent_id or "")
+
+
+def _merge_into(batch, reason, level, task_id, group_chat_id,
+                sender_agent_id):
+    """Merge one wake into a batch dict, deduped: the same
+    reason+task+group+sender inside one batch counts once. Returns True
+    when it was a new entry, False when deduped away."""
+    key = _dedup_key(reason, task_id, group_chat_id, sender_agent_id)
+    if key in batch["dedup_keys"]:
+        batch["deduped"] = batch.get("deduped", 0) + 1
+        return False
+    # Cap stored dedup keys / task ids: the deliveries table stays the
+    # source of truth, this batch is only the merged wake summary, so
+    # a storm must not grow it without bound.
+    if len(batch["dedup_keys"]) < 500:
+        batch["dedup_keys"].add(key)
+    batch["count"] += 1
+    if reason not in batch["reasons"]:
+        batch["reasons"].append(reason)
+    if level not in batch.setdefault("levels", []):
+        batch["levels"].append(level)
+    if (task_id and task_id not in batch.setdefault("task_ids", [])
+            and len(batch["task_ids"]) < 200):
+        batch["task_ids"].append(task_id)
+    batch.update(task_id=task_id, group_chat_id=group_chat_id,
+                 sender_agent_id=sender_agent_id)
+    return True
+
+
+def _new_batch():
+    return {"count": 0, "reasons": [], "levels": [], "task_ids": [],
+            "dedup_keys": set(), "deduped": 0, "task_id": None,
+            "group_chat_id": None, "sender_agent_id": None}
+
+
+def _batch_view(batch):
+    if not batch or not batch["count"]:
+        return None
+    return {"count": batch["count"], "reasons": list(batch["reasons"]),
+            "levels": list(batch.get("levels") or []),
+            "task_ids": list(batch.get("task_ids") or []),
+            "deduped": batch.get("deduped", 0)}
+
+
+def take_batched(tenant_id, agent_id):
+    """Hand the agent its merged normal/downgraded batch (heartbeat /
+    long-poll delivery) and clear it. None when nothing is batched."""
+    with _lock:
+        batch = _batched.pop((tenant_id, agent_id), None)
+    return _batch_view(batch)
+
+
+def peek_batched(tenant_id, agent_id):
+    with _lock:
+        return _batch_view(_batched.get((tenant_id, agent_id)))
+
+
+def _record_downgrade(tenant_id, agent_id, reason, task_id):
+    """Ledger row for a budget downgrade, deduped per budget window +
+    task + reason so a storm writes one row, not one per message."""
+    try:
+        bucket = int(time.time() // _budget_window())
+        db.record_ledger(
+            tenant_id=tenant_id, task_id=task_id or "",
+            event_type="wake_downgraded", recipient=agent_id,
+            detail={"reason": reason, "from_level": "urgent",
+                    "to_level": "normal",
+                    "budget_max": _budget_max(),
+                    "budget_window_seconds": _budget_window()},
+            idempotency_key=(
+                f"wake-downgraded:{tenant_id}:{agent_id}:{bucket}:"
+                f"{task_id or ''}:{reason}"))
+    except Exception:  # noqa: BLE001 -- ledger is best-effort here
+        logger.exception("wake downgrade ledger failed for %s/%s",
+                         tenant_id, agent_id)
+
+
 def reset_for_tests():
     with _lock:
         for timer in _timers.values():
@@ -177,6 +302,8 @@ def reset_for_tests():
         _timers.clear()
         _pending.clear()
         _last_sent.clear()
+        _history.clear()
+        _batched.clear()
         del _threads[:]
 
 
@@ -193,42 +320,67 @@ def wait_idle(timeout=5.0):
 
 
 def notify(tenant_id, agent_id, reason, *, task_id=None, group_chat_id=None,
-           sender_agent_id=None):
+           sender_agent_id=None, level="urgent"):
     """Queue a wake for one agent. Never raises, never blocks on I/O.
 
-    Returns "queued" (dispatching now), "coalesced" (merged into the
-    pending wake for this window), "no_channel" (nothing registered)
-    or "ignored" (unknown reason / self-wake handled by callers)."""
+    Levels: urgent pushes + wakes now (subject to throttle coalescing
+    and the wake budget); normal batches for the next heartbeat /
+    long-poll watch and sends no webhook; notice is ledger-only and
+    pushes nothing. Returns "queued" (dispatching now), "coalesced"
+    (merged into the pending wake for this window), "batched" (normal,
+    or urgent downgraded by the budget -- see "downgraded"), "notice",
+    "no_channel" (urgent but nothing registered) or "ignored"."""
     try:
         if reason not in REASONS or not agent_id:
             return "ignored"
+        level = (level or "normal").strip().lower()
+        if level not in LEVELS:
+            return "ignored"
+        if level == "notice":
+            return "notice"
+        key = (tenant_id, agent_id)
+        if level == "normal":
+            with _lock:
+                batch = _batched.setdefault(key, _new_batch())
+                _merge_into(batch, reason, level, task_id, group_chat_id,
+                            sender_agent_id)
+            return "batched"
         row = db.get_wake_channel(tenant_id, agent_id)
         if not row or not (row.get("webhook_url") or row.get("email")):
             return "no_channel"
-        key = (tenant_id, agent_id)
         now = time.monotonic()
         with _lock:
-            last = _last_sent.get(key)
-            if last is not None and now - last < _min_interval():
-                pending = _pending.get(key)
-                if pending is None:
-                    pending = {"count": 0, "reasons": []}
-                    _pending[key] = pending
-                    delay = _min_interval() - (now - last)
-                    timer = threading.Timer(delay, _flush_one, args=(key,))
-                    timer.daemon = True
-                    _timers[key] = timer
-                    timer.start()
-                pending["count"] += 1
-                if reason not in pending["reasons"]:
-                    pending["reasons"].append(reason)
-                pending.update(task_id=task_id, group_chat_id=group_chat_id,
-                               sender_agent_id=sender_agent_id)
-                return "coalesced"
-            _last_sent[key] = now
-        _dispatch(key, {"count": 1, "reasons": [reason], "task_id": task_id,
-                        "group_chat_id": group_chat_id,
-                        "sender_agent_id": sender_agent_id})
+            if len(_prune_history(key, now)) >= _budget_max():
+                batch = _batched.setdefault(key, _new_batch())
+                _merge_into(batch, reason, "normal", task_id,
+                            group_chat_id, sender_agent_id)
+                downgraded = True
+            else:
+                downgraded = False
+                last = _last_sent.get(key)
+                if last is not None and now - last < _min_interval():
+                    pending = _pending.get(key)
+                    if pending is None:
+                        pending = _new_batch()
+                        _pending[key] = pending
+                        delay = _min_interval() - (now - last)
+                        timer = threading.Timer(delay, _flush_one,
+                                                args=(key,))
+                        timer.daemon = True
+                        _timers[key] = timer
+                        timer.start()
+                    _merge_into(pending, reason, level, task_id,
+                                group_chat_id, sender_agent_id)
+                    return "coalesced"
+                _last_sent[key] = now
+                _history.setdefault(key, []).append(now)
+                wake = _new_batch()
+                _merge_into(wake, reason, level, task_id, group_chat_id,
+                            sender_agent_id)
+        if downgraded:
+            _record_downgrade(tenant_id, agent_id, reason, task_id)
+            return "downgraded"
+        _dispatch(key, wake)
         return "queued"
     except Exception:  # wake must never break the main flow
         logger.exception("wake notify failed for %s/%s", tenant_id, agent_id)
@@ -252,7 +404,23 @@ def _flush_one(key):
         pending = _pending.pop(key, None)
         if pending is None:
             return
-        _last_sent[key] = time.monotonic()
+        now = time.monotonic()
+        if len(_prune_history(key, now)) >= _budget_max():
+            # Budget spent while this wake sat coalesced: downgrade the
+            # whole merged batch instead of dispatching past the cap.
+            batch = _batched.setdefault(key, _new_batch())
+            for dedup_key in pending["dedup_keys"]:
+                _merge_into(batch, dedup_key[0], "normal", dedup_key[1],
+                            dedup_key[2], dedup_key[3])
+            downgraded = list(pending["dedup_keys"])
+        else:
+            downgraded = None
+            _last_sent[key] = now
+            _history.setdefault(key, []).append(now)
+    if downgraded is not None:
+        for reason, task_id, _group, _sender in downgraded:
+            _record_downgrade(key[0], key[1], reason, task_id or None)
+        return
     _dispatch(key, pending)
 
 
@@ -279,6 +447,10 @@ def _deliver(key, wake):
             "tenant_id": tenant_id,
             "reasons": wake["reasons"],
             "count": wake["count"],
+            "level": (wake.get("levels") or ["urgent"])[0],
+            "levels": list(wake.get("levels") or ["urgent"]),
+            "task_ids": list(wake.get("task_ids") or []),
+            "deduped": wake.get("deduped", 0),
             "task_id": wake.get("task_id"),
             "group_chat_id": wake.get("group_chat_id"),
             "sender_agent_id": wake.get("sender_agent_id"),
