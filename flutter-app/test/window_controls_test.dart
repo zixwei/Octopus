@@ -34,16 +34,16 @@ void main() {
       onToggleMaximize: () => toggled++,
       onClose: () => closed++,
     ));
-    expect(find.byTooltip('最小化'), findsOneWidget);
-    expect(find.byTooltip('最大化'), findsOneWidget);
-    expect(find.byTooltip('关闭'), findsOneWidget);
+    expect(find.bySemanticsLabel('最小化'), findsOneWidget);
+    expect(find.bySemanticsLabel('最大化'), findsOneWidget);
+    expect(find.bySemanticsLabel('关闭'), findsOneWidget);
     expect(find.byIcon(Icons.remove), findsOneWidget);
     expect(find.byIcon(Icons.crop_square), findsOneWidget);
     expect(find.byIcon(Icons.close), findsOneWidget);
 
-    await tester.tap(find.byTooltip('最小化'));
-    await tester.tap(find.byTooltip('最大化'));
-    await tester.tap(find.byTooltip('关闭'));
+    await tester.tap(find.bySemanticsLabel('最小化'));
+    await tester.tap(find.bySemanticsLabel('最大化'));
+    await tester.tap(find.bySemanticsLabel('关闭'));
     expect(minimized, 1);
     expect(toggled, 1);
     expect(closed, 1);
@@ -58,12 +58,12 @@ void main() {
     addTearDown(gesture.removePointer);
 
     Future<Color?> hoverBackground(String tooltip) async {
-      await gesture.moveTo(tester.getCenter(find.byTooltip(tooltip)));
+      await gesture.moveTo(tester.getCenter(find.bySemanticsLabel(tooltip)));
       await tester.pump();
       final Container container = tester.widget<Container>(
         find
             .descendant(
-              of: find.byTooltip(tooltip),
+              of: find.bySemanticsLabel(tooltip),
               matching: find.byType(Container),
             )
             .first,
@@ -75,32 +75,26 @@ void main() {
     expect(await hoverBackground('最小化'), const Color(0x33FFFFFF));
   });
 
-  testWidgets('悬浮提示是深色底, 不弹白框', (WidgetTester tester) async {
+  testWidgets('悬浮不弹 Tooltip 遮挡块', (WidgetTester tester) async {
     await tester.pumpWidget(_host());
-    // 主题层锁定: tooltipTheme 底色必须是深色 surface, 不是 M3 默认
-    // inverseSurface (深色主题下为浅色, 真机悬浮最大化按钮弹白框)。
-    final TooltipThemeData tooltipTheme =
-        Theme.of(tester.element(find.byType(WindowControls))).tooltipTheme;
-    final BoxDecoration decoration =
-        tooltipTheme.decoration! as BoxDecoration;
-    expect(decoration.color, AppColors.darkSurface);
-    expect(tooltipTheme.textStyle?.color, AppColors.textPrimaryDark);
-
-    // 行为层: 鼠标悬浮最大化按钮, 提示文字出现且底色深色。
+    // 窗口按钮不包 Tooltip: 真机悬浮时 Tooltip 在按钮下方绘制深色块
+    // 遮挡 (2026-12-13 v0.1.30 截图)。无障碍标签走 Semantics。
+    expect(
+      find.descendant(
+        of: find.byType(WindowControls),
+        matching: find.byType(Tooltip),
+      ),
+      findsNothing,
+    );
     final TestGesture gesture =
         await tester.createGesture(kind: PointerDeviceKind.mouse);
     await gesture.addPointer(location: Offset.zero);
     addTearDown(gesture.removePointer);
-    await gesture.moveTo(tester.getCenter(find.byTooltip('最大化')));
+    await gesture.moveTo(tester.getCenter(find.bySemanticsLabel('关闭')));
     await tester.pump(const Duration(seconds: 1));
     await tester.pumpAndSettle();
-    expect(find.text('最大化'), findsOneWidget);
-    final Container tip = tester.widget<Container>(
-      find
-          .ancestor(of: find.text('最大化'), matching: find.byType(Container))
-          .first,
-    );
-    expect((tip.decoration! as BoxDecoration).color, AppColors.darkSurface);
+    expect(find.text('关闭'), findsNothing);
+    expect(find.text('最大化'), findsNothing);
   });
 
   testWidgets('按钮区尺寸固定, 标题栏可按 totalWidth 留位',
