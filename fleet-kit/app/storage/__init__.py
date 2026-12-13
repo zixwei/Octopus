@@ -577,7 +577,8 @@ CREATE TABLE IF NOT EXISTS secret_grants (
 CREATE INDEX IF NOT EXISTS idx_secret_grants_agent
     ON secret_grants (tenant_id, agent_id);
 -- Cost ledger, three tiers (app/cost_ledger.py, docs/cost-ledger.md):
--- hub_metered = Hub-measured real numbers (verified), self_reported =
+-- hub_measured = Hub-measured real numbers (verified; legacy
+-- hub_metered rows read as the same tier), self_reported =
 -- agent-reported spend (always unverified), subscription = fixed
 -- monthly seat cost. Tier rules are enforced in the service layer.
 CREATE TABLE IF NOT EXISTS cost_ledger (
@@ -586,7 +587,7 @@ CREATE TABLE IF NOT EXISTS cost_ledger (
     agent_id TEXT,
     task_id TEXT,
     tier TEXT NOT NULL
-        CHECK (tier IN ('hub_metered', 'self_reported', 'subscription')),
+        CHECK (tier IN ('hub_measured', 'hub_metered', 'self_reported', 'subscription')),
     amount_cents INTEGER NOT NULL CHECK (amount_cents >= 0),
     tokens_in INTEGER,
     tokens_out INTEGER,
@@ -906,24 +907,28 @@ def set_agent_status(agent_id, status, tenant_id=None):
     return False
 
 
-def update_agent_profile(agent_id, tenant_id, name, role):
+def update_agent_profile(agent_id, tenant_id, name, role, capabilities=None):
     """Owner edits a member's display name / duty. agent_id and product
     never change here, so the agent's key and connection stay valid.
     Emits agent.updated in the same transaction when something actually
     changes. Returns False only when the agent is not in the tenant."""
     with connect() as conn:
         before = conn.execute(
-            "SELECT name, role FROM agents WHERE agent_id = ? AND tenant_id = ?",
+            "SELECT name, role, capabilities FROM agents WHERE agent_id = ? AND tenant_id = ?",
             (agent_id, tenant_id),
         ).fetchone()
         if before is None:
             return False
-        if before["name"] == name and before["role"] == role:
+        import json as _json
+        new_caps = (before["capabilities"] if capabilities is None
+                    else _json.dumps(capabilities, ensure_ascii=False))
+        if (before["name"] == name and before["role"] == role
+                and before["capabilities"] == new_caps):
             return True
         conn.execute(
-            "UPDATE agents SET name = ?, role = ?"
+            "UPDATE agents SET name = ?, role = ?, capabilities = ?"
             " WHERE agent_id = ? AND tenant_id = ?",
-            (name, role, agent_id, tenant_id),
+            (name, role, new_caps, agent_id, tenant_id),
         )
         from app.messaging import build_envelope
 
@@ -933,7 +938,8 @@ def update_agent_profile(agent_id, tenant_id, name, role):
             recipient_agent_id="console",
             task_id=agent_id,
             event_type="agent.updated",
-            payload={"agent_id": agent_id, "name": name, "role": role},
+            payload={"agent_id": agent_id, "name": name, "role": role,
+                         "capabilities": _json.loads(new_caps)},
         )
         insert_hub_event(
             conn, tenant_id=tenant_id, task_id=agent_id,

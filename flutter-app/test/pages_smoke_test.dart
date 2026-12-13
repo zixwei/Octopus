@@ -47,7 +47,7 @@ class _FakeApiClient extends ApiClient {
         <String, dynamic>{
           'agent_id': 'alice',
           'name': 'Alice Agent',
-          'hub_metered_cents': 300,
+          'hub_measured_cents': 300,
           'self_reported_cents': 100,
           'subscription_fixed_cents': 2000,
           'quota_remaining_cents': 600,

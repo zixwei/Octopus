@@ -135,6 +135,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
   List<Approval> _approvals = <Approval>[];
   // P0 舰队心跳表 (GET /fleet/board): 单独拉, 失败不挡成员列表。
   FleetBoard _fleet = FleetBoard.empty;
+  Map<String, Map<String, dynamic>> _quota = <String, Map<String, dynamic>>{};
   Map<String, String> _vendorMap = <String, String>{};
   Map<String, String> _roleMap = <String, String>{};
   final Map<String, String> _subscriptionVendor = <String, String>{};
@@ -271,6 +272,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
       unawaited(_fillSubscriptionVendors());
       unawaited(_refreshGroupChats());
       unawaited(_refreshFleet());
+      unawaited(_refreshQuota());
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -278,6 +280,44 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
         _error = e is ApiException ? e.message : '加载成员列表失败, 请重试';
       });
     }
+  }
+
+  /// 额度单独拉: 失败保留旧数据, 不挡成员列表。
+  Future<void> _refreshQuota() async {
+    try {
+      final Map<String, dynamic> data =
+          await ref.read(apiClientProvider).getQuota();
+      final Map<String, Map<String, dynamic>> out =
+          <String, Map<String, dynamic>>{};
+      for (final dynamic a in (data['agents'] as List<dynamic>? ?? <dynamic>[])) {
+        if (a is Map && a['agent_id'] != null) {
+          out[a['agent_id'].toString()] = Map<String, dynamic>.from(a);
+        }
+      }
+      if (mounted) setState(() => _quota = out);
+    } catch (_) {
+      // 保持现有额度显示。
+    }
+  }
+
+  String _quotaLine(Agent agent) {
+    final List<String> parts = <String>[];
+    if (agent.capabilities.isNotEmpty) {
+      parts.add('能力: ${agent.capabilities.join('/')}');
+    }
+    final Map<String, dynamic>? q = _quota[agent.agentId];
+    if (q != null) {
+      final Object? remaining = q['quota_remaining_cents'];
+      final Object? used = q['quota_used_cents'];
+      final String period = q['quota_period']?.toString() ?? 'month';
+      parts.add(remaining == null
+          ? '额度: 不限 (已用 $used 分/$period)'
+          : '额度: 剩 $remaining 分 (已用 $used 分/$period)');
+      if (q['can_accept'] == false) {
+        parts.add('不可接活: ${q['accept_block_reason'] ?? '额度不足'}');
+      }
+    }
+    return parts.join(' · ');
   }
 
   Future<void> _refreshFleet() async {
@@ -453,7 +493,8 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
             reminder.level == SubscriptionReminderLevel.expired)
         ? ' · ${reminder.text}'
         : '';
-    return '${_baseStatusLine(agent)}$suffix';
+    final String quota = _quotaLine(agent);
+    return '${_baseStatusLine(agent)}$suffix${quota.isEmpty ? '' : ' · $quota'}';
   }
 
   String _baseStatusLine(Agent agent) {
@@ -1812,6 +1853,8 @@ class _EditMemberDialogState extends ConsumerState<_EditMemberDialog> {
       TextEditingController(text: widget.agent.displayName);
   late final TextEditingController _role =
       TextEditingController(text: widget.initialRole);
+  late final TextEditingController _capabilities = TextEditingController(
+      text: widget.agent.capabilities.join(', '));
   bool _busy = false;
   String? _error;
 
@@ -1819,6 +1862,7 @@ class _EditMemberDialogState extends ConsumerState<_EditMemberDialog> {
   void dispose() {
     _name.dispose();
     _role.dispose();
+    _capabilities.dispose();
     super.dispose();
   }
 
@@ -1838,6 +1882,11 @@ class _EditMemberDialogState extends ConsumerState<_EditMemberDialog> {
             widget.agent.agentId,
             name: name,
             role: role,
+            capabilities: _capabilities.text
+                .split(RegExp(r'[,，/]'))
+                .map((String t) => t.trim())
+                .where((String t) => t.isNotEmpty)
+                .toList(),
           );
       // 本地旧映射同步一份, 兜底显示与 Hub 一致。
       await ref.read(vendorStoreProvider).setRole(widget.agent.agentId, role);

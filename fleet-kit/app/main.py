@@ -45,13 +45,13 @@ Endpoints (all except /health require X-API-Key; /ops/* take the operator key):
   GET  /budgets/{tenant_id}/events
        T10: cost and pause records
   GET  /costs/summary       cost ledger dispatch view: per-agent burn
-                            by tier (hub_metered verified / self_reported
+                            by tier (hub_measured verified / self_reported
                             unverified / subscription fixed), quota
                             remaining, avg per task, cheapest first
   GET  /costs               ledger entries (filter agent_id / tier)
   POST /costs               record one entry; agent keys may only
                             self-report their own spend (unverified),
-                            hub_metered/subscription are tenant-only
+                            hub_measured/subscription are tenant-only
   PUT  /costs/agents/{id}/profile
                             tenant sets quota + subscription fixed cost
   POST /tasks/{task_id}/artifacts
@@ -466,6 +466,8 @@ class AgentProfileIn(BaseModel):
     # cleared. agent_id and product are not editable here.
     name: str | None = Field(default=None, max_length=256)
     role: str | None = Field(default=None, max_length=256)
+    # Static capability tags, owner-maintained; None = unchanged.
+    capabilities: list[str] | None = Field(default=None, max_length=32)
 
 
 @app.patch("/agents/{agent_id}")
@@ -473,7 +475,7 @@ def update_agent_profile(agent_id: str, body: AgentProfileIn,
                          auth=Depends(require_tenant_auth)):
     try:
         agent = registry.update_agent_profile(
-            auth["tenant_id"], agent_id, body.name, body.role
+            auth["tenant_id"], agent_id, body.name, body.role, body.capabilities
         )
     except ValueError as e:
         detail = str(e)
@@ -3254,7 +3256,7 @@ def rollback_memory(memory_id: str, body: dict = Body(...),
 
 # --- Cost ledger, three tiers (app/cost_ledger.py) ---
 #
-# hub_metered = Hub-measured real numbers (verified), self_reported =
+# hub_measured = Hub-measured real numbers (verified), self_reported =
 # agent-reported spend (always unverified, agent keys may only report
 # their own), subscription = fixed monthly seat cost. The summary is
 # the dispatch-time view: who still has quota, who is cheap.
@@ -3269,6 +3271,13 @@ def _cost_call(fn, *args, **kwargs):
 
 @app.get("/costs/summary")
 def cost_summary(auth=Depends(require_api_key)):
+    return _cost_call(cost_service.summary, auth)
+
+
+@app.get("/quota")
+def quota_status(auth=Depends(require_api_key)):
+    """Per-agent quota before dispatch: remaining/used/period/
+    can_accept + static capability tags (same data as /costs/summary)."""
     return _cost_call(cost_service.summary, auth)
 
 
@@ -3821,6 +3830,12 @@ class FleetReasonIn(BaseModel):
 
 class FleetDeliverIn(BaseModel):
     output_ref: str = Field(min_length=1, max_length=2000)
+    # Optional self-reported spend in the task receipt (未核,
+    # self_reported tier); recorded against the attempt's task.
+    cost_cents: int | None = Field(default=None, ge=0)
+    tokens_in: int | None = Field(default=None, ge=0)
+    tokens_out: int | None = Field(default=None, ge=0)
+    model: str = Field(default="", max_length=128)
 
 
 class FleetReviewIn(BaseModel):
@@ -3951,8 +3966,19 @@ def fleet_deliver(attempt_id: str, body: FleetDeliverIn, auth=Depends(require_ap
     _require_fleet_agent(auth)
     accepted = _fleet_call(fleet_service.deliver, auth["tenant_id"], auth, attempt_id, body.output_ref)
     _fleet_audit(auth, "fleet.deliver", attempt_id, {"in_review": accepted})
-    return {"attempt_id": attempt_id, "in_review": accepted,
-            "stale": not accepted}
+    cost_entry = None
+    if body.cost_cents is not None:
+        task_id = attempt_id.rsplit("#", 1)[0]
+        cost_entry = _cost_call(cost_service.record, auth, {
+            "tier": "self_reported", "task_id": task_id,
+            "amount_cents": body.cost_cents,
+            "tokens_in": body.tokens_in, "tokens_out": body.tokens_out,
+            "model": body.model, "note": f"deliver {attempt_id}"})
+    out = {"attempt_id": attempt_id, "in_review": accepted,
+           "stale": not accepted}
+    if cost_entry is not None:
+        out["cost_entry"] = cost_entry
+    return out
 
 
 @app.post("/fleet/tasks/{task_id}/review")
