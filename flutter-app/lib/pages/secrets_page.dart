@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -324,8 +326,13 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
         );
       },
     );
-    nameController.dispose();
-    valueController.dispose();
+    // showDialog 的 Future 在 pop 时就完成, 但退出动画还会重建
+    // 对话框里的 TextField; 立即 dispose 会报 used after disposed。
+    // 等动画结束再释放 (值也随之清掉)。
+    unawaited(Future<void>.delayed(const Duration(milliseconds: 400), () {
+      nameController.dispose();
+      valueController.dispose();
+    }));
   }
 
   Future<void> _openUpdateValueDialog(SecretEntry secret) async {
@@ -399,7 +406,9 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
         );
       },
     );
-    valueController.dispose();
+    unawaited(Future<void>.delayed(const Duration(milliseconds: 400), () {
+      valueController.dispose();
+    }));
   }
 
   Future<void> _openGrantsDialog(SecretEntry secret) async {
