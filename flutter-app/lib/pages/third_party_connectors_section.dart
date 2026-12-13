@@ -85,9 +85,13 @@ class _ThirdPartyConnectorsSectionState
             );
       } else if (result.googleLogin) {
         // Google 一键登录: 浏览器选账号 -> 令牌包存本机, 按邮箱分条目,
-        // 再连第二个 Google 账号不会覆盖第一个。
-        final GoogleWorkspaceTokens tokens =
-            await GoogleWorkspaceSignIn().signIn();
+        // 再连第二个 Google 账号不会覆盖第一个。Gmail 只申请 Gmail
+        // 只读, Workspace 申请 Drive/Gmail/Calendar 只读。
+        final GoogleWorkspaceTokens tokens = await GoogleWorkspaceSignIn(
+          scope: connection.def.googleScope.isEmpty
+              ? googleWorkspaceScope
+              : connection.def.googleScope,
+        ).signIn();
         await ref.read(thirdPartyConnectorStoreProvider).connectVerified(
               connection.def,
               tokens.toJsonString(),

@@ -16,11 +16,12 @@ import 'config.dart';
 /// - 断开 = 删掉本地密钥与连接记录, 不留残留。
 /// - 同一连接器可连多个账号: 每账号独立条目、独立密钥、独立断开;
 ///   同一账号重连只更新它自己的密钥, 不覆盖别的账号。
-/// - Google Workspace 支持官方 OAuth 一键登录 (loopback PKCE,
-///   Drive/Gmail/Calendar 只读起步), 令牌包只存本机; 也保留粘贴
-///   访问令牌备路。Notion 支持官方 OAuth 一键登录 (固定 localhost 回调,
-/// 见 notion_oauth.dart), 也保留粘贴令牌备路, 旧连接兼容不迁移。
-/// Slack 走令牌直连官方探活接口。
+/// - Google Workspace / Gmail 支持官方 OAuth 一键登录 (loopback PKCE,
+///   只读起步), Notion 支持官方 OAuth 一键登录 (固定 localhost 回调,
+///   见 notion_oauth.dart), 令牌包只存本机; 也保留粘贴访问
+///   令牌备路, 旧连接兼容不迁移。Slack 走令牌直连官方探活接口。
+/// - 邮箱连接器当前只做连接与账号状态: 令牌不发 Hub, agent 还不能
+///   经 Octopus 读邮件, 页面文案如实标注, 不冒充已打通。
 
 enum ThirdPartyAuthKind {
   /// 填密钥/令牌即可真连 (已实现校验)。
@@ -44,6 +45,7 @@ class ThirdPartyConnectorDef {
     this.loopbackOnly = false,
     this.googleSignIn = false,
     this.notionSignIn = false,
+    this.googleScope = '',
   });
 
   final String id;
@@ -67,11 +69,15 @@ class ThirdPartyConnectorDef {
   /// 服务地址只许本机回环 (Magpie 本机网关): 防密钥随 Authorization
   /// 头被发往任意主机。
   final bool loopbackOnly;
-  /// 支持「用 Google 登录连接」一键登录 (Google Workspace)。
+  /// 支持「用 Google 登录连接」一键登录 (Google Workspace / Gmail)。
   final bool googleSignIn;
 
   /// 支持「用 Notion 登录连接」一键登录 (Notion 官方 OAuth)。
   final bool notionSignIn;
+
+  /// Google 一键登录申请的权限范围 (空 = Workspace 全套只读;
+  /// Gmail 只申请 gmail.readonly)。
+  final String googleScope;
 
   bool get hasBaseUrl => defaultBaseUrl.isNotEmpty;
 
@@ -132,6 +138,24 @@ const List<ThirdPartyConnectorDef> thirdPartyConnectorCatalog =
         '(access token) 连接: 可用 gcloud auth print-access-token 获取, '
         '有效期较短, 过期后重新粘贴。'
         '令牌只存在这台电脑的安全存储里, 不会发给 Hub。',
+  ),
+  ThirdPartyConnectorDef(
+    id: 'gmail',
+    logoAsset: 'assets/connectors/logo-gmail.png',
+    name: 'Gmail',
+    description: 'Google 邮箱 (只读)',
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: 'Google OAuth 访问令牌 (备路)',
+    googleSignIn: true,
+    googleScope: 'openid email profile '
+        'https://www.googleapis.com/auth/gmail.readonly',
+    keyHelp:
+        '推荐点「用 Google 登录连接」: 在浏览器登录 Google 账号即可, '
+        '只申请 Gmail 只读权限, 连上显示邮箱, 可再连第二个 Google 账号。'
+        '也可以粘贴 Google OAuth 访问令牌 (access token) 连接, '
+        '有效期较短, 过期后重新粘贴。'
+        '令牌只存在这台电脑的安全存储里, 不会发给 Hub; '
+        '目前只做连接与账号状态, agent 还不能经 Octopus 读邮件。',
   ),
   ThirdPartyConnectorDef(
     id: 'notion',
@@ -652,6 +676,15 @@ String? googleAccountLabel(Object? data) {
   return null;
 }
 
+/// Gmail profile 响应 -> 邮箱地址。
+String? gmailAccountLabel(Object? data) {
+  if (data is Map) {
+    final Object? email = data['emailAddress'];
+    if (email is String && email.trim().isNotEmpty) return email.trim();
+  }
+  return null;
+}
+
 /// 默认校验: 直连对方官方接口, 密钥只进 Authorization 头,
 /// 不进 URL、不进日志。报错文案不带密钥与响应原文。
 Future<String?> verifyThirdPartyKey(
@@ -728,6 +761,20 @@ Future<String?> verifyThirdPartyKey(
         );
         _throwForStatus(def, resp.statusCode);
         return magpieAccountLabel(resp.data);
+      case 'gmail':
+        final Response<dynamic> resp = await client.get<dynamic>(
+          'https://gmail.googleapis.com/gmail/v1/users/me/profile',
+          options: Options(
+            headers: <String, String>{'Authorization': 'Bearer $key'},
+          ),
+        );
+        if (resp.statusCode == 401 || resp.statusCode == 403) {
+          throw const ThirdPartyConnectException(
+            'Google 拒绝了这个令牌, 访问令牌可能已过期, 请重新获取后粘贴',
+          );
+        }
+        _throwForStatus(def, resp.statusCode);
+        return gmailAccountLabel(resp.data);
       case 'notion':
         final Response<dynamic> resp = await client.get<dynamic>(
           'https://api.notion.com/v1/users/me',
