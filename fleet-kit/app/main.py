@@ -44,6 +44,16 @@ Endpoints (all except /health require X-API-Key; /ops/* take the operator key):
        T10: set the tenant's budget LIMIT (tenant admin or operator)
   GET  /budgets/{tenant_id}/events
        T10: cost and pause records
+  GET  /costs/summary       cost ledger dispatch view: per-agent burn
+                            by tier (hub_metered verified / self_reported
+                            unverified / subscription fixed), quota
+                            remaining, avg per task, cheapest first
+  GET  /costs               ledger entries (filter agent_id / tier)
+  POST /costs               record one entry; agent keys may only
+                            self-report their own spend (unverified),
+                            hub_metered/subscription are tenant-only
+  PUT  /costs/agents/{id}/profile
+                            tenant sets quota + subscription fixed cost
   POST /tasks/{task_id}/artifacts
        T14: create an artifact (content-type / task_id / total size fixed)
   POST /tasks/{task_id}/artifacts/{artifact_id}/chunks
@@ -203,6 +213,7 @@ from app import shared_files as shared_file_service
 from app import secret_vault as vault_service
 from app import search as search_service
 from app import memory_store as memory_service
+from app import cost_ledger as cost_service
 from app import skillpedia as skillpedia_service
 from app import wake_notify
 from octopus.fleet import FleetError  # importable via app._p0_path (imported by app.fleet)
@@ -3049,6 +3060,60 @@ def rollback_memory(memory_id: str, body: dict = Body(...),
     entry = _memory_call(memory_service.rollback, auth, memory_id, version)
     _memory_audit(auth, "memory.rollback", entry)
     return entry
+
+
+# --- Cost ledger, three tiers (app/cost_ledger.py) ---
+#
+# hub_metered = Hub-measured real numbers (verified), self_reported =
+# agent-reported spend (always unverified, agent keys may only report
+# their own), subscription = fixed monthly seat cost. The summary is
+# the dispatch-time view: who still has quota, who is cheap.
+
+
+def _cost_call(fn, *args, **kwargs):
+    try:
+        return fn(*args, **kwargs)
+    except cost_service.CostError_ as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.message)
+
+
+@app.get("/costs/summary")
+def cost_summary(auth=Depends(require_api_key)):
+    return _cost_call(cost_service.summary, auth)
+
+
+@app.get("/costs")
+def list_costs(agent_id: str = Query(default=""),
+               tier: str = Query(default=""),
+               auth=Depends(require_api_key)):
+    return _cost_call(cost_service.list_entries, auth,
+                      agent_id=agent_id or None, tier=tier or None)
+
+
+@app.post("/costs", status_code=201)
+def record_cost_entry(body: dict = Body(...),
+                      auth=Depends(require_api_key)):
+    entry = _cost_call(cost_service.record, auth, body)
+    audit.record(auth["tenant_id"], "cost.record", entry["entry_id"], {
+        "tenant_id": auth["tenant_id"],
+        "principal": audit.principal(auth),
+        "agent_id": entry["agent_id"], "tier": entry["tier"],
+        "amount_cents": entry["amount_cents"],
+    })
+    return entry
+
+
+@app.put("/costs/agents/{agent_id}/profile")
+def set_cost_profile(agent_id: str, body: dict = Body(...),
+                     auth=Depends(require_api_key)):
+    profile = _cost_call(cost_service.set_profile, auth, agent_id, body)
+    audit.record(auth["tenant_id"], "cost.profile", agent_id, {
+        "tenant_id": auth["tenant_id"],
+        "principal": audit.principal(auth),
+        "quota_cents": profile["quota_cents"],
+        "subscription_cents": profile["subscription_cents"],
+    })
+    return profile
 
 
 # --- T14 artifacts ---

@@ -41,6 +41,24 @@ class _FakeApiClient extends ApiClient {
   Future<List<GroupChat>> listGroupChats() async => <GroupChat>[];
 
   @override
+  Future<Map<String, dynamic>> getCostSummary() async {
+    return <String, dynamic>{
+      'agents': <dynamic>[
+        <String, dynamic>{
+          'agent_id': 'alice',
+          'name': 'Alice Agent',
+          'hub_metered_cents': 300,
+          'self_reported_cents': 100,
+          'subscription_fixed_cents': 2000,
+          'quota_remaining_cents': 600,
+          'avg_cents_per_task': 400,
+          'has_quota': true,
+        },
+      ],
+    };
+  }
+
+  @override
   Future<List<Connector>> listConnectors() async {
     return <Connector>[
       const Connector(
@@ -911,6 +929,8 @@ void main() {
     expect(find.text('\$100.00'), findsOneWidget);
     expect(find.text('\$87.66'), findsOneWidget);
     expect(find.text('设置限额'), findsOneWidget);
+    expect(find.textContaining('Hub 实测'), findsOneWidget);
+    expect(find.textContaining('自报未核'), findsOneWidget);
   });
 
   testWidgets('WorkflowsPage shows runs, the stuck step and step details',
