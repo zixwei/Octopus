@@ -2074,12 +2074,43 @@ class _ConnectableAgentGuideDialogState
   }
 
   Future<void> _disconnectApiKey() async {
-    setState(() => _busy = true);
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext dialogContext) {
+        return AlertDialog(
+          title: const Text('断开 Gemini API 密钥'),
+          content: const Text(
+            '断开后会删掉存在这台电脑上的 Gemini API 密钥, '
+            '需要时重新粘贴即可。成员身份 (连接码) 不受影响。',
+          ),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('断开'),
+            ),
+          ],
+        );
+      },
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
     try {
       await ref
           .read(thirdPartyConnectorStoreProvider)
           .disconnect(geminiApiKeyDef);
       await _loadApiKey();
+    } catch (e) {
+      if (mounted) {
+        setState(() => _error =
+            e is ThirdPartyConnectException ? e.message : '断开失败, 请重试');
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }

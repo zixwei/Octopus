@@ -228,6 +228,22 @@ void main() {
     });
   });
 
+  test('Gemini 移出目录后已存密钥仍读得回 (readKey 回退)', () async {
+    final _MemorySecretStore secrets = _MemorySecretStore();
+    final ThirdPartyConnectorStore store = ThirdPartyConnectorStore(
+      secrets: secrets,
+      verifier: (ThirdPartyConnectorDef def, String key,
+              {String baseUrl = ''}) async =>
+          '可用模型 3 个',
+    );
+    expect(thirdPartyDefById('gemini'), isNull);
+    await store.connect(geminiApiKeyDef, 'gemini-test-key');
+    expect(await store.readKey('gemini'), 'gemini-test-key');
+    expect((await store.connectionFor(geminiApiKeyDef)).connected, isTrue);
+    await store.disconnect(geminiApiKeyDef);
+    expect(await store.readKey('gemini'), isNull);
+  });
+
   group('Magpie 本机网关', () {
     test('无密钥可连, 显示模型数, 地址可改, 断开删记录', () async {
       final _MemorySecretStore secrets = _MemorySecretStore();
