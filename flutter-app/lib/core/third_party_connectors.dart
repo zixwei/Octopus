@@ -533,7 +533,9 @@ class ThirdPartyConnectorStore {
   /// 供本机后续调用取密钥 (只在本机进程内使用, 不外发 Hub)。
   /// 不指定账号时取第一个账号的密钥。
   Future<String?> readKey(String connectorId, {String? accountId}) async {
-    final ThirdPartyConnectorDef? def = thirdPartyDefById(connectorId);
+    // Gemini 不在连接器目录 (入口在 Agents 页), 已存密钥仍要读得回。
+    final ThirdPartyConnectorDef? def = thirdPartyDefById(connectorId) ??
+        (connectorId == geminiApiKeyDef.id ? geminiApiKeyDef : null);
     if (def == null) return null;
     final List<ThirdPartyAccount> accounts = await _readAccounts(def);
     final String? target =
