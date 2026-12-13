@@ -198,10 +198,11 @@ def _pass_step(client, run_id, data):
     return artifacts
 
 
-def test_only_two_builtin_templates(client):
+def test_builtin_templates_listed(client):
     r = client.get("/workflows", headers=ADMIN)
     assert r.status_code == 200, r.text
-    assert [w["id"] for w in r.json()] == [PILOT, COMIC]
+    assert [w["id"] for w in r.json()] == [PILOT, COMIC, "code-dev-3step",
+        "content-3step", "data-research-3step", "support-followup-3step"]
     assert [s["name"] for s in r.json()[1]["steps"]] == ["剧本", "分镜", "视频", "配音"]
     assert client.get("/workflows/nope", headers=ADMIN).status_code == 404
 
@@ -528,3 +529,32 @@ def test_review_denied_then_unchanged_artifact_fails_without_new_review(client):
     reviews = [a for a in client.get("/approvals", headers=ADMIN).json()
                if a["operation"] == "workflow.step.review"]
     assert len(reviews) == 1 and reviews[0]["status"] == "denied"
+
+
+def test_six_builtin_templates_listed_and_new_one_starts(client):
+    templates = client.get("/workflows", headers=ADMIN).json()
+    ids = [t["id"] for t in templates]
+    assert ids == [
+        "pilot-research-produce", "comic-4step", "code-dev-3step",
+        "content-3step", "data-research-3step", "support-followup-3step",
+    ]
+    for template in templates:
+        steps = template["steps"]
+        assert [s["order"] for s in steps] == list(range(1, len(steps) + 1))
+        assert steps[0]["input_from"] == "user_input"
+        for step in steps[1:]:
+            assert step["input_from"] == "previous_artifact"
+            assert "{previous_artifacts}" in step["prompt_template"]
+        for step in steps:
+            assert step["acceptance"]["checklist"]
+            assert step["acceptance"]["reviewer"] == "reviewer"
+    # A new template starts like the pilot ones: step 1 dispatched.
+    run = _start(
+        client, workflow_id="code-dev-3step", key="code-run-1",
+        agents={"planner": "worker", "coder": "other", "tester": "other",
+                "reviewer": "rev"},
+    ).json()
+    assert run["workflow_id"] == "code-dev-3step"
+    assert run["status"] == "running"
+    assert [s["name"] for s in run["steps"]] == ["需求拆解", "编码", "测试"]
+    assert run["steps"][0]["status"] == "dispatched"

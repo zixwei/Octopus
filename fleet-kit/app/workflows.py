@@ -3,10 +3,11 @@ existing single-task dispatch.
 
 A workflow is a fixed, ordered list of steps; the verified artifacts of one
 step are the input of the next, and a run is done only when every step has
-passed. v0.1 ships exactly two built-in templates; there are no
-user-defined workflows and no arbitrary step / agent combinations during
-the pilot (spec §4). The only per-run choice is which Active agent of the
-tenant fills each role of the template.
+passed. Six built-in templates ship (the two v0.1 pilot templates plus
+code development, content creation, data research and support follow-up);
+there are no user-defined workflows and no arbitrary step / agent
+combinations (spec §4). The only per-run choice is which Active agent of
+the tenant fills each role of the template.
 
 The engine reuses, and never bypasses, the existing primitives:
 
@@ -185,6 +186,106 @@ TEMPLATES = (
                 "请为视频完成配音。",
                 ["已读取上一步视频产物并以其为依据", "配音产物已上传到本任务"],
                 paid=True,
+            ),
+        ],
+    },
+    {
+        "id": "code-dev-3step",
+        "name": "3 步代码开发：需求拆解 -> 编码 -> 测试",
+        "version": 1,
+        "created_by": "builtin",
+        "steps": [
+            _step(
+                1, "需求拆解", "planner", "user_input",
+                "目标：{user_input}\n请把需求拆成可执行的开发任务清单，写明验收标准。",
+                ["任务清单产物已上传到本任务", "每个任务都写明验收标准"],
+            ),
+            _step(
+                2, "编码", "coder", "previous_artifact",
+                "目标：{user_input}\n上一步的任务清单产物：\n{previous_artifacts}\n"
+                "请按清单完成编码，交付代码变更说明。",
+                ["已读取上一步任务清单产物并以其为依据", "代码变更说明产物已上传到本任务"],
+            ),
+            _step(
+                3, "测试", "tester", "previous_artifact",
+                "目标：{user_input}\n上一步的代码变更产物：\n{previous_artifacts}\n"
+                "请运行测试并整理测试报告，失败项写明原因。",
+                ["已读取上一步代码变更产物并以其为依据", "测试报告产物已上传到本任务"],
+            ),
+        ],
+    },
+    {
+        "id": "content-3step",
+        "name": "3 步内容创作：选题大纲 -> 成稿 -> 配图",
+        "version": 1,
+        "created_by": "builtin",
+        "steps": [
+            _step(
+                1, "选题大纲", "outliner", "user_input",
+                "目标：{user_input}\n请定选题并写出内容大纲。",
+                ["大纲产物已上传到本任务", "大纲覆盖目标中的主题与受众"],
+            ),
+            _step(
+                2, "成稿", "author", "previous_artifact",
+                "目标：{user_input}\n上一步的大纲产物：\n{previous_artifacts}\n"
+                "请按大纲写成完整稿件。",
+                ["已读取上一步大纲产物并以其为依据", "成稿产物已上传到本任务"],
+            ),
+            _step(
+                3, "配图", "illustrator", "previous_artifact",
+                "目标：{user_input}\n上一步的成稿产物：\n{previous_artifacts}\n"
+                "请为稿件配图并说明每张图的位置。",
+                ["已读取上一步成稿产物并以其为依据", "配图产物已上传到本任务"],
+            ),
+        ],
+    },
+    {
+        "id": "data-research-3step",
+        "name": "3 步数据调研：采集 -> 分析 -> 报告",
+        "version": 1,
+        "created_by": "builtin",
+        "steps": [
+            _step(
+                1, "采集", "collector", "user_input",
+                "目标：{user_input}\n请采集相关数据并注明来源与时间。",
+                ["数据产物已上传到本任务", "每条数据都注明来源与时间"],
+            ),
+            _step(
+                2, "分析", "analyst", "previous_artifact",
+                "目标：{user_input}\n上一步的数据产物：\n{previous_artifacts}\n"
+                "请分析数据，给出结论和依据。",
+                ["已读取上一步数据产物并以其为依据", "分析产物已上传到本任务"],
+            ),
+            _step(
+                3, "报告", "reporter", "previous_artifact",
+                "目标：{user_input}\n上一步的分析产物：\n{previous_artifacts}\n"
+                "请整理成调研报告，结论、依据、未知分开写。",
+                ["已读取上一步分析产物并以其为依据", "报告产物已上传到本任务"],
+            ),
+        ],
+    },
+    {
+        "id": "support-followup-3step",
+        "name": "3 步客服跟进：问题归类 -> 回复草稿 -> 跟进确认",
+        "version": 1,
+        "created_by": "builtin",
+        "steps": [
+            _step(
+                1, "问题归类", "triage", "user_input",
+                "目标：{user_input}\n请把客户问题归类并标出紧急程度。",
+                ["归类产物已上传到本任务", "每个问题都标了类别与紧急程度"],
+            ),
+            _step(
+                2, "回复草稿", "drafter", "previous_artifact",
+                "目标：{user_input}\n上一步的归类产物：\n{previous_artifacts}\n"
+                "请逐条写回复草稿，只写草稿不直接发送。",
+                ["已读取上一步归类产物并以其为依据", "回复草稿产物已上传到本任务"],
+            ),
+            _step(
+                3, "跟进确认", "followup", "previous_artifact",
+                "目标：{user_input}\n上一步的回复草稿产物：\n{previous_artifacts}\n"
+                "请整理跟进清单：谁、跟进什么、何时确认。",
+                ["已读取上一步回复草稿产物并以其为依据", "跟进清单产物已上传到本任务"],
             ),
         ],
     },

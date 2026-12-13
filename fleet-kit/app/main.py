@@ -74,7 +74,7 @@ Endpoints (all except /health require X-API-Key; /ops/* take the operator key):
   GET  /ops/audit/verify    operator: full / incremental verification with checkpoint
   GET  /ops/audit           operator: audit log across tenants (actor filter)
   GET  /health              health check (no auth)
-  GET  /workflows           workflow v0.1: the two built-in templates
+  GET  /workflows           workflow: the six built-in templates
   GET  /workflows/{id}      workflow v0.1: one template
   POST /workflows/{id}/runs workflow v0.1: start a run (tenant admin; idempotent
                             on client_idempotency_key); step 1 is dispatched via
