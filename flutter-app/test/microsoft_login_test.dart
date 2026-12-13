@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -112,8 +113,10 @@ void main() {
       loadConfig: () async =>
           const MicrosoftOAuthConfig(clientId: 'test-client-id'),
       launchBrowser: (Uri url) async {
-        // 浏览器已拉起、loopback 在等回调时用户点取消。
-        signIn.cancel();
+        // 浏览器已拉起、loopback 在等回调时用户点取消 (等回调 future
+        // 被 await 上再取消, 与真机点取消按钮的时序一致)。
+        Future<void>.delayed(
+            const Duration(milliseconds: 50), signIn.cancel);
       },
     );
     await expectLater(
