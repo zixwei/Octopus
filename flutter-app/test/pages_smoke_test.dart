@@ -589,7 +589,7 @@ void main() {
     expect(find.textContaining('做这件事'), findsOneWidget);
   });
 
-  testWidgets('AgentsPage 可连接的 agent 入口: 列出 4 家, 点开指引可添加成员',
+  testWidgets('AgentsPage 可连接的 agent 入口: 列出各家, 点开指引可添加成员',
       (WidgetTester tester) async {
     tester.view.physicalSize = const Size(1280, 1000);
     tester.view.devicePixelRatio = 1.0;
@@ -605,6 +605,7 @@ void main() {
       'Antigravity · Google',
       'Manus · Manus',
       'Cue · Manus',
+      'Grok · xAI',
     ]) {
       await tester.scrollUntilVisible(find.text(label), 120,
           scrollable: find.byType(Scrollable).first);
@@ -930,6 +931,10 @@ void main() {
 
   testWidgets('AgentsPage shows the P0 heartbeat table with overdue rows',
       (WidgetTester tester) async {
+    // 可连接 agent 目录变高后心跳表在默认首屏外, 用高视口一屏看全。
+    tester.view.physicalSize = const Size(1400, 2600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
     await tester.pumpWidget(_wrap(const AgentsPage(), _FleetFakeApiClient()));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));

@@ -29,6 +29,8 @@ const Map<String, String> kVendorAliases = <String, String>{
   'antigravity cli': 'antigravity',
   'cue by manus': 'cue',
   'manus cue': 'cue',
+  'xai grok': 'grok',
+  'grok api': 'grok',
 };
 
 /// 连接面板厂商下拉 (§4.5 原文六项); 'other' = 其他, 回退字母圆。

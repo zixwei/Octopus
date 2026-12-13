@@ -104,6 +104,21 @@ const List<ConnectableAgentDef> connectableAgentCatalog =
         'agent, 由它凭连接码 redeem 自报 Cue 产品, 连上即 Active, 再按 '
         'docs/cue-connect.md 盯收件箱回复。',
   ),
+  ConnectableAgentDef(
+    id: 'grok',
+    name: 'Grok',
+    vendorLabel: 'xAI',
+    form: 'xAI 模型 API (api.x.ai): 运行环境凭连接码加入成员',
+    docPath: 'docs/connectable-agents.md',
+    guide: 'Grok 是 xAI 的 AI 助手/模型产品, 官方模型 API 在 api.x.ai, '
+        'API 密钥在 console.x.ai 生成, 运行环境用 XAI_API_KEY 调用。\n\n'
+        '成员身份接入: 点下方「添加成员」生成连接码, 交给能跑脚本的 Grok '
+        '运行环境凭连接码 redeem 并自报 Grok 产品, 连上即 Active, 再盯'
+        '收件箱回复 (heartbeat/inbox/reply, 私聊与群聊同模板)。\n\n'
+        'Grok API 密钥与 Octopus 连接码是两回事, 不要混填: API 密钥只放'
+        '运行环境自己的环境变量, 不填进 Octopus; 成员身份只认连接码兑换的 '
+        'agent 钥匙。详细步骤与官方出处见 docs/connectable-agents.md。',
+  ),
 ];
 
 ConnectableAgentDef? connectableAgentById(String id) {
