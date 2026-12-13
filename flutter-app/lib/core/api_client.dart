@@ -201,10 +201,15 @@ class ApiClient {
     String agentId, {
     required String name,
     required String role,
+    List<String>? capabilities,
   }) async {
     final Map<String, dynamic> data = await patch(
       '/agents/${_enc(agentId)}',
-      data: <String, dynamic>{'name': name, 'role': role},
+      data: <String, dynamic>{
+        'name': name,
+        'role': role,
+        if (capabilities != null) 'capabilities': capabilities,
+      },
     );
     return Agent.fromJson(data);
   }
@@ -539,6 +544,11 @@ class ApiClient {
   /// 额度剩余与单均成本, 便宜在前 (docs/cost-ledger.md)。
   Future<Map<String, dynamic>> getCostSummary() async {
     return get('/costs/summary');
+  }
+
+  /// GET /quota: 派活前额度 (剩余/已用/周期/能不能接活) + 能力标签。
+  Future<Map<String, dynamic>> getQuota() async {
+    return get('/quota');
   }
 
   Future<void> setBudgetLimit(

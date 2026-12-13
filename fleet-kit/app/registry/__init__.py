@@ -156,7 +156,7 @@ def _unsafe_text(s):
     )
 
 
-def update_agent_profile(tenant_id: str, agent_id: str, name, role) -> dict:
+def update_agent_profile(tenant_id: str, agent_id: str, name, role, capabilities=None) -> dict:
     """Owner edits display name / duty. None = leave unchanged; name may
     not become empty; role may be cleared to ''. Chinese names allowed.
     agent_id/product untouched, so the connection stays valid."""
@@ -169,6 +169,19 @@ def update_agent_profile(tenant_id: str, agent_id: str, name, role) -> dict:
         raise ValueError("invalid_name")
     if len(new_role) > 128 or _unsafe_text(new_role):
         raise ValueError("invalid_role")
-    if not db.update_agent_profile(agent_id, tenant_id, new_name, new_role):
+    # Static capability table: owner-maintained tags, no probe
+    # verification (realtime step 3). None = leave unchanged.
+    new_caps = None
+    if capabilities is not None:
+        new_caps = []
+        for cap in capabilities:
+            tag = str(cap).strip()
+            if not tag or len(tag) > 64 or _unsafe_text(tag):
+                raise ValueError("invalid_capability")
+            if tag not in new_caps:
+                new_caps.append(tag)
+        if len(new_caps) > 32:
+            raise ValueError("invalid_capability")
+    if not db.update_agent_profile(agent_id, tenant_id, new_name, new_role, new_caps):
         raise ValueError(f"agent {agent_id} not found")
     return get_agent(agent_id, tenant_id)
