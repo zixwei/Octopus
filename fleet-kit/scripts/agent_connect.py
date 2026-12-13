@@ -124,6 +124,12 @@ Commands:
   memory archive-task <task_id> [--destroy]
                                      task end: archive (or destroy) my
                                      ephemeral context for that task
+  costs report <amount_cents> [--task-id T] [--model M] [--note N]
+                                     self-report my spend (unverified;
+                                     Hub-measured and subscription rows
+                                     are recorded by the owner)
+  costs summary                      dispatch view: per-agent burn by
+                                     tier, quota remaining, cheapest first
 
 Most commands print the Hub's JSON answer; skills-search prints one
 line per hit and skills-get prints the raw markdown (--json on either
@@ -715,6 +721,21 @@ def cmd_memory_archive_task(args) -> int:
                           "destroy": bool(args.destroy)}))
 
 
+def cmd_costs_report(args) -> int:
+    body = {"amount_cents": args.amount_cents}
+    if args.task_id:
+        body["task_id"] = args.task_id
+    if args.model:
+        body["model"] = args.model
+    if args.note:
+        body["note"] = args.note
+    return emit(*request("POST", "/costs", body))
+
+
+def cmd_costs_summary(args) -> int:
+    return emit(*request("GET", "/costs/summary"))
+
+
 def _valid_slug(slug: str) -> bool:
     # The whitelist alone blocks traversal: no "/" or "\\", and "." /
     # ".." cannot match because the first character must be alphanumeric.
@@ -1300,6 +1321,20 @@ def main(argv=None) -> int:
     mp.add_argument("task_id")
     mp.add_argument("--destroy", action="store_true")
     mp.set_defaults(fn=cmd_memory_archive_task)
+    costs = sub.add_parser(
+        "costs", parents=[common],
+        help="cost ledger: self-report spend, read the dispatch summary")
+    costs_sub = costs.add_subparsers(dest="costs_command", required=True)
+    cp = costs_sub.add_parser("report", parents=[common],
+                              help="self-report my spend (unverified)")
+    cp.add_argument("amount_cents", type=int)
+    cp.add_argument("--task-id", default="")
+    cp.add_argument("--model", default="")
+    cp.add_argument("--note", default="")
+    cp.set_defaults(fn=cmd_costs_report)
+    cp = costs_sub.add_parser("summary", parents=[common],
+                              help="per-agent burn, quota, cheapest first")
+    cp.set_defaults(fn=cmd_costs_summary)
     args = parser.parse_args(argv)
 
     if args.command == "redeem":
