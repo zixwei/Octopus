@@ -25,6 +25,7 @@ import hmac
 import json
 import os
 import re
+import tempfile
 import threading
 import time
 import urllib.error
@@ -124,12 +125,24 @@ def _read_cache(path: Path) -> tuple[bytes, float] | None:
         return None
 
 
+def _atomic_write(path: Path, data: bytes) -> None:
+    """唯一 tmp 名原子写: 并发写同一缓存不共用 tmp, 不互相写坏。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent,
+                                    prefix=path.name + ".", suffix=".tmp")
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        tmp.replace(path)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def _write_cache(path: Path, data: bytes) -> None:
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(path.suffix + ".tmp")
-        tmp.write_bytes(data)
-        tmp.replace(path)
+        _atomic_write(path, data)
     except OSError:
         pass  # 缓存写失败不阻塞本次返回
 
@@ -148,6 +161,20 @@ def _parse_index(data: bytes) -> dict:
     return doc
 
 
+def _usable_cached_index(cache_file: Path) -> tuple[dict, tuple[bytes, float]] | None:
+    """读缓存索引; 缺失或坏缓存 (写坏/截断/非 JSON) 一律视为无缓存。
+
+    坏缓存不服务、不拿来 stale 回退, 调用方走无条件重拉自愈并覆盖。
+    """
+    cached = _read_cache(cache_file)
+    if cached is None:
+        return None
+    try:
+        return _parse_index(cached[0]), cached
+    except SkillpediaUnavailable:
+        return None
+
+
 def _meta_file() -> Path:
     return cache_dir() / "index.meta.json"
 
@@ -162,55 +189,67 @@ def _read_meta() -> dict:
 
 def _write_meta(meta: dict) -> None:
     try:
-        _meta_file().parent.mkdir(parents=True, exist_ok=True)
-        tmp = _meta_file().with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(meta), encoding="utf-8")
-        tmp.replace(_meta_file())
+        _atomic_write(_meta_file(), json.dumps(meta).encode("utf-8"))
     except OSError:
         pass
 
 
 _refresh_lock = threading.Lock()
+# 串行化整次刷新: 并发 refresh 不交错 fetch/写缓存/meta。
+_refresh_exec_lock = threading.Lock()
 _refresh_state: dict = {"refreshing": False, "checked_at": None,
                         "error": None, "updated": None}
 
 
-def _do_refresh() -> dict:
-    """同步条件查新一次。无变化 304 只更新 checked_at; 失败保留旧索引。
+def _do_refresh_with_doc() -> tuple[dict, dict]:
+    """同步条件查新一次, 返回 (索引文档, 状态)。
 
-    返回状态 dict (含 updated/unchanged/error); 无缓存且失败抛 Unavailable。
+    无变化 304 只更新 checked_at; 失败保留旧索引; 无可用缓存且失败
+    抛 Unavailable。坏缓存视为无缓存: 不带 ETag 无条件重拉自愈;
+    服务端仍回 304 (无缓存却 304) 时无条件重拉一次。文档直接返回
+    调用方, 不靠读回缓存文件 (缓存写失败也不丢本次结果)。
     """
+    with _refresh_exec_lock:
+        return _do_refresh_locked()
+
+
+def _do_refresh_locked() -> tuple[dict, dict]:
     url = index_url()
     cache_file = cache_dir() / "index.json"
-    cached = _read_cache(cache_file)
-    meta = _read_meta()
+    usable = _usable_cached_index(cache_file)
+    cached_doc, cached = usable if usable is not None else (None, None)
+    meta = _read_meta() if usable is not None else {}
     now = time.time()
     with _refresh_lock:
         _refresh_state.update(refreshing=True)
     try:
         data, headers, not_modified = _fetch_full(
             url, etag=meta.get("etag"), last_modified=meta.get("last_modified"))
-        if not_modified and cached is not None:
+        if not_modified and cached is None:
+            # 无缓存却 304: 没有可服务的旧索引, 无条件重拉整份。
+            data, headers, not_modified = _fetch_full(url)
+            if not_modified:
+                raise SkillpediaUnavailable(
+                    "skillpedia index returned 304 with no usable cache")
+        if not_modified:
             meta["checked_at"] = now
             _write_meta(meta)
             try:
                 os.utime(cache_file, (now, now))
             except OSError:
                 pass
-            doc = _parse_index(cached[0])
-            status = _status(doc, fetched_at=cached[1], stale=False)
+            status = _status(cached_doc, fetched_at=cached[1], stale=False)
             status.update(updated=False, unchanged=True, checked_at=now)
             _refresh_state.update(checked_at=now, error=None, updated=False)
-            return status
+            return cached_doc, status
         doc = _parse_index(data)
     except (OSError, urllib.error.URLError, SkillpediaUnavailable) as e:
         _refresh_state.update(checked_at=now, error=str(e))
-        if cached is not None:
-            doc = _parse_index(cached[0])
-            status = _status(doc, fetched_at=cached[1], stale=True,
+        if cached_doc is not None:
+            status = _status(cached_doc, fetched_at=cached[1], stale=True,
                              error=f"refresh failed, serving cache: {e}")
             status.update(updated=False, unchanged=False, checked_at=now)
-            return status
+            return cached_doc, status
         raise SkillpediaUnavailable(f"cannot fetch skillpedia index {url}: {e}") from e
     finally:
         with _refresh_lock:
@@ -223,7 +262,11 @@ def _do_refresh() -> dict:
     status = _status(doc, fetched_at=now, stale=False)
     status.update(updated=changed, unchanged=not changed, checked_at=now)
     _refresh_state.update(checked_at=now, error=None, updated=changed)
-    return status
+    return doc, status
+
+
+def _do_refresh() -> dict:
+    return _do_refresh_with_doc()[1]
 
 
 def refresh_index() -> dict:
@@ -250,10 +293,10 @@ def _trigger_background_refresh() -> None:
 def load_index(force_refresh: bool = False) -> tuple[dict, dict]:
     """返回 (索引文档, 状态)。有缓存且过期时后台查新, 不打断搜索。"""
     cache_file = cache_dir() / "index.json"
-    cached = _read_cache(cache_file)
+    usable = _usable_cached_index(cache_file)
     now = time.time()
-    if cached is not None and not force_refresh:
-        doc = _parse_index(cached[0])
+    if usable is not None and not force_refresh:
+        doc, cached = usable
         fresh = (now - cached[1]) < _ttl_seconds()
         if not fresh:
             _trigger_background_refresh()
@@ -263,8 +306,9 @@ def load_index(force_refresh: bool = False) -> tuple[dict, dict]:
                                 f"{_refresh_state['error']}")
                          if _refresh_state.get("error") and not fresh else None)
         return doc, status
-    status = _do_refresh()
-    doc = _parse_index(_read_cache(cache_file)[0])
+    # 无缓存/坏缓存/强制刷新: 文档由刷新直接返回, 不读回缓存文件
+    # (缓存写失败时读回为空, 旧写法在此 TypeError 冒成 500)。
+    doc, status = _do_refresh_with_doc()
     return doc, status
 
 
