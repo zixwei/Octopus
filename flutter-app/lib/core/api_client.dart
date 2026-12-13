@@ -677,6 +677,24 @@ class ApiClient {
     return SkillDetail.fromJson(data);
   }
 
+  /// GET /search?q=&types=&limit=: 全局搜索任务 (标题+正文)、任务
+  /// 消息、群聊消息、共享文件 (按文件名)。limit 是每类上限 (1-100)。
+  Future<GlobalSearchResult> globalSearch({
+    required String query,
+    List<String>? types,
+    int limit = 20,
+  }) async {
+    final Map<String, dynamic> data = await get(
+      '/search',
+      queryParameters: <String, dynamic>{
+        'q': query.trim(),
+        if (types != null && types.isNotEmpty) 'types': types.join(','),
+        'limit': limit.clamp(1, 100),
+      },
+    );
+    return GlobalSearchResult.fromJson(data);
+  }
+
   Future<Response<dynamic>> _request(
     Future<Response<dynamic>> Function() action,
   ) async {
