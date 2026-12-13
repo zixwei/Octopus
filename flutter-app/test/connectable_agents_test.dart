@@ -7,7 +7,7 @@ void main() {
   test('可连接 agent 目录: 按厂商列出, 指引与形态齐全', () {
     expect(
       connectableAgentCatalog.map((ConnectableAgentDef d) => d.id),
-      <String>['gemini', 'antigravity', 'manus', 'cue', 'grok', 'grok-bot', 'cursor'],
+      <String>['gemini', 'antigravity', 'manus', 'cue', 'grok', 'grok-bot', 'cursor', 'perplexity'],
     );
     for (final ConnectableAgentDef def in connectableAgentCatalog) {
       expect(def.name, isNotEmpty, reason: def.id);
@@ -37,6 +37,10 @@ void main() {
     expect(connectableAgentById('grok-bot')!.guide, contains('连接码'));
     expect(connectableAgentById('cursor')!.guide, contains('.cursor/mcp.json'));
     expect(VENDOR_LOGOS['cursor'], 'assets/vendor/logo-cursor.png');
+    expect(connectableAgentById('perplexity')!.guide,
+        contains('api.perplexity.ai/mcp'));
+    expect(VENDOR_LOGOS['perplexity'],
+        'assets/vendor/logo-perplexity.png');
   });
 
   test('agent 不进连接器目录, 连接器页只留第三方应用', () {
