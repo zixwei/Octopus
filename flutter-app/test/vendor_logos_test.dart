@@ -12,6 +12,8 @@ void main() {
     expect(vendorKey('Grok'), 'grok');
     expect(vendorKey('xAI Grok'), 'grok');
     expect(vendorKey('Grok Bot'), 'grok-bot');
+    expect(VENDOR_LOGOS['grok-bot'], 'assets/vendor/logo-grok-bot.png');
+    expect(VENDOR_LOGOS['grok'], 'assets/vendor/logo-grok.png');
     expect(vendorKey('Cursor'), 'cursor');
     expect(vendorKey('Cursor AI'), 'cursor');
     expect(vendorKey('Perplexity'), 'perplexity');
