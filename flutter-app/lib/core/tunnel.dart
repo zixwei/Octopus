@@ -7,6 +7,11 @@ import 'package:flutter/foundation.dart';
 import 'embedded_hub.dart';
 
 /// 远程连接隧道 (docs/tunnel-connect.md): 备选链自动切换。
+/// 0) Tailscale Funnel (首选, 用户 2026-12-13 选定): 需本机装
+///    Tailscale 并由用户本人登录, 地址 https://<机器名>.<tailnet>.ts.net
+///    固定不变, 连接码可长期复用。前置: 管理后台开 MagicDNS +
+///    HTTPS Certificates + Funnel 权限 (首次跑 funnel 命令会给
+///    批准链接)。未装/未登录/未开权限时给出中文指引并切备选。
 /// 1) Pinggy SSH 隧道 (ssh -p 443 free@a.pinggy.io, Windows 自带
 ///    OpenSSH), 免账号, 免费 60 分钟到期自动重连 (地址会变)。
 /// 2) Serveo SSH 隧道 (ssh -p 443 octopus@serveo.net), 免账号,
@@ -22,10 +27,11 @@ import 'embedded_hub.dart';
 
 enum TunnelPhase { off, starting, connected, reconnecting, failed }
 
-enum TunnelProvider { cloudflare, pinggy, serveo }
+enum TunnelProvider { tailscale, cloudflare, pinggy, serveo }
 
-/// 默认备选链顺序: Pinggy -> Serveo -> Cloudflare (垫底, 见文件头)。
+/// 默认备选链顺序: Tailscale Funnel -> Pinggy -> Serveo -> Cloudflare。
 const List<TunnelProvider> defaultTunnelProviders = <TunnelProvider>[
+  TunnelProvider.tailscale,
   TunnelProvider.pinggy,
   TunnelProvider.serveo,
   TunnelProvider.cloudflare,
@@ -34,6 +40,9 @@ const List<TunnelProvider> defaultTunnelProviders = <TunnelProvider>[
 /// 生成连接码前的提示: 写清当前隧道商; Cloudflare 垫底连上时提醒
 /// 云端 agent 可能被 Cloudflare 403 拦下连不进来。
 String connectCodeHint(TunnelProvider? provider) => switch (provider) {
+      TunnelProvider.tailscale =>
+        '当前隧道: Tailscale Funnel, 地址固定不变。连接码 15 分钟内有效, '
+            '只能用一次; agent 连上后钥匙长期有效, 隧道重开不用重新发码。',
       TunnelProvider.pinggy =>
         '当前隧道: Pinggy。连接码 15 分钟内有效, 只能用一次, 发给 agent 即可。',
       TunnelProvider.serveo =>
@@ -60,6 +69,7 @@ String tunnelStatusLabel(
     switchOn && phase == TunnelPhase.off ? '未启动' : tunnelPhaseLabel(phase);
 
 String tunnelProviderLabel(TunnelProvider provider) => switch (provider) {
+      TunnelProvider.tailscale => 'Tailscale Funnel (固定地址)',
       TunnelProvider.cloudflare => 'Cloudflare 隧道',
       TunnelProvider.pinggy => 'Pinggy 隧道 (SSH 443 端口)',
       TunnelProvider.serveo => 'Serveo 隧道 (SSH 443 端口)',
@@ -123,6 +133,9 @@ String? hostKeyFailureReason(String line) {
 
 final Map<TunnelProvider, List<RegExp>> _urlPatterns =
     <TunnelProvider, List<RegExp>>{
+  TunnelProvider.tailscale: <RegExp>[
+    RegExp(r'https://[a-z0-9-]+\.[a-z0-9-]+\.ts\.net'),
+  ],
   TunnelProvider.cloudflare: <RegExp>[
     RegExp(r'https://[a-z0-9-]+\.trycloudflare\.com'),
   ],
@@ -166,6 +179,27 @@ String buildConnectString(String tunnelUrl, String code) {
   return 'octopus-connect:v1:$payload';
 }
 
+/// Tailscale 输出表明未装/未登录/未开 Funnel 权限时给用户的中文指引。
+String? tailscaleFailureReason(String line) {
+  final String lower = line.toLowerCase();
+  if (lower.contains('not logged in') || lower.contains('needslogin') ||
+      lower.contains('login.tailscale.com')) {
+    return 'Tailscale 还没登录: 打开任务栏 Tailscale 图标, 用你自己的账号登录后再开远程连接 (密码只由你本人输入)';
+  }
+  if (lower.contains('funnel not available') ||
+      lower.contains('https must be enabled') ||
+      lower.contains('node attribute')) {
+    return 'Tailscale Funnel 权限还没开: 打开 login.tailscale.com 管理后台, '
+        'DNS 页开启 MagicDNS 和 HTTPS Certificates, Access controls 页展开 '
+        'Funnel 点 Add Funnel to policy, 然后重新打开远程连接';
+  }
+  return null;
+}
+
+const String tailscaleInstallHint =
+    '本机还没装 Tailscale: 到 tailscale.com/download/windows 下载安装, '
+    '或在终端运行 winget install Tailscale.Tailscale, 装好登录后再开远程连接';
+
 typedef TunnelProcessStarter = Future<Process> Function(
   String executable,
   List<String> arguments,
@@ -176,6 +210,7 @@ class TunnelController extends ChangeNotifier {
     TunnelProcessStarter? starter,
     String? Function()? resolveExe,
     String? Function()? resolveSshExe,
+    String? Function()? resolveTailscaleExe,
     int? Function()? resolvePort,
     String Function()? resolveKnownHostsPath,
     this.maxRestarts = 5,
@@ -186,12 +221,14 @@ class TunnelController extends ChangeNotifier {
             ((String exe, List<String> args) => Process.start(exe, args)),
         _resolveExe = resolveExe ?? _defaultExe,
         _resolveSshExe = resolveSshExe ?? _defaultSshExe,
+        _resolveTailscaleExe = resolveTailscaleExe ?? _defaultTailscaleExe,
         _resolvePort = resolvePort ?? _defaultPort,
         _resolveKnownHostsPath = resolveKnownHostsPath ?? _knownHostsPath;
 
   final TunnelProcessStarter _starter;
   final String? Function() _resolveExe;
   final String? Function() _resolveSshExe;
+  final String? Function() _resolveTailscaleExe;
   final int? Function() _resolvePort;
   final String Function() _resolveKnownHostsPath;
   final int maxRestarts;
@@ -239,6 +276,16 @@ class TunnelController extends ChangeNotifier {
     // PATH, 免得跑到来历不明的 ssh。
     const String winSsh = r'C:\Windows\System32\OpenSSH\ssh.exe';
     return File(winSsh).existsSync() ? winSsh : null;
+  }
+
+  static String? _defaultTailscaleExe() {
+    for (final String exe in <String>[
+      r'C:\Program Files\Tailscale\tailscale.exe',
+      r'C:\Program Files (x86)\Tailscale\tailscale.exe',
+    ]) {
+      if (File(exe).existsSync()) return exe;
+    }
+    return null;
   }
 
   static String _knownHostsPath() {
@@ -318,6 +365,7 @@ class TunnelController extends ChangeNotifier {
           '-p', '443', '-R', '80:127.0.0.1:$port', 'octopus@serveo.net',
         ],
       TunnelProvider.cloudflare => base,
+      TunnelProvider.tailscale => base,
     };
   }
 
@@ -346,6 +394,8 @@ class TunnelController extends ChangeNotifier {
   }
 
   Future<void> stop() async {
+    final bool wasTailscale =
+        _provider == TunnelProvider.tailscale && _url != null;
     _wantOn = false;
     _restartTimer?.cancel();
     _restartTimer = null;
@@ -361,6 +411,17 @@ class TunnelController extends ChangeNotifier {
       await process.exitCode
           .timeout(const Duration(seconds: 5), onTimeout: () => -1);
     }
+    if (wasTailscale) {
+      final String? exe = _resolveTailscaleExe();
+      if (exe != null) {
+        try {
+          final Process off =
+              await _starter(exe, <String>['funnel', '--https=443', 'off']);
+          await off.exitCode
+              .timeout(const Duration(seconds: 5), onTimeout: () => -1);
+        } catch (_) {}
+      }
+    }
   }
 
   Future<void> _spawn() async {
@@ -372,21 +433,31 @@ class TunnelController extends ChangeNotifier {
     }
     final TunnelProvider provider = providers[_providerIndex];
     _provider = provider;
-    final String? exe = provider == TunnelProvider.cloudflare
-        ? _resolveExe()
-        : _resolveSshExe();
+    final String? exe = switch (provider) {
+      TunnelProvider.cloudflare => _resolveExe(),
+      TunnelProvider.tailscale => _resolveTailscaleExe(),
+      _ => _resolveSshExe(),
+    };
     if (exe == null) {
-      _advance(provider, provider == TunnelProvider.cloudflare
-          ? '未找到 cloudflared 组件'
-          : '未找到 Windows 自带 ssh 客户端');
+      _advance(
+          provider,
+          switch (provider) {
+            TunnelProvider.cloudflare => '未找到 cloudflared 组件',
+            TunnelProvider.tailscale => tailscaleInstallHint,
+            _ => '未找到 Windows 自带 ssh 客户端',
+          });
       return;
     }
-    final List<String>? args = provider == TunnelProvider.cloudflare
-        ? <String>[
-            'tunnel', '--no-autoupdate', '--protocol', 'http2',
-            '--url', 'http://127.0.0.1:$port',
-          ]
-        : _sshArgs(provider, port);
+    // funnel --bg 由 Tailscale 守护进程托管, 命令本身打印固定地址后
+    // 退出, 隧道继续在后台跑; 关闭时跑 funnel --https=443 off。
+    final List<String>? args = switch (provider) {
+      TunnelProvider.cloudflare => <String>[
+          'tunnel', '--no-autoupdate', '--protocol', 'http2',
+          '--url', 'http://127.0.0.1:$port',
+        ],
+      TunnelProvider.tailscale => <String>['funnel', '--bg', '$port'],
+      _ => _sshArgs(provider, port),
+    };
     if (args == null) {
       _advance(provider, '无法写入固定主机钥匙文件, 已拒绝连接 (不盲信主机钥匙)');
       return;
@@ -418,6 +489,10 @@ class TunnelController extends ChangeNotifier {
         lastReason = 'Cloudflare 拒绝开通隧道 (provisioning failed)';
         _killAndAdvance(process, provider, lastReason);
         return;
+      }
+      if (provider == TunnelProvider.tailscale) {
+        final String? tsReason = tailscaleFailureReason(line);
+        if (tsReason != null) lastReason = tsReason;
       }
       final String? hostKeyReason = hostKeyFailureReason(line);
       if (hostKeyReason != null) {
@@ -468,6 +543,10 @@ class TunnelController extends ChangeNotifier {
       _process = null;
       _attemptTimer?.cancel();
       if (!_wantOn) return;
+      if (provider == TunnelProvider.tailscale && gotUrl && code == 0) {
+        // funnel --bg 命令退出但守护进程继续托管固定地址, 保持已连接。
+        return;
+      }
       if (!gotUrl) {
         // 还没连上就退出: 切下一条备选。
         _url = null;
