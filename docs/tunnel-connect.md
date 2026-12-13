@@ -88,6 +88,7 @@ agent 出口被 Cloudflare 403 全拦 (Your request was blocked, VM 与云
 
 | 顺序 | 隧道 | 方式 | 限制 | 实测 |
 |---|---|---|---|---|
+| 0 | Tailscale Funnel | tailscale funnel --bg <port>, 地址 https://<机器名>.<tailnet>.ts.net 固定 | 需装 Tailscale 并本人登录; 管理后台开 MagicDNS + HTTPS Certificates + Funnel 权限 (Access controls 展开 Funnel 点 Add Funnel to policy, 或首次命令给批准链接); 地址固定, agent 钥匙长期有效不用反复发码 | 待真机验证 (用户 2026-12-13 选定, Serveo 几分钟一断) |
 | 1 | Pinggy | Windows 自带 ssh -p 443 -R0:127.0.0.1:<port> free@a.pinggy.io | 免费 60 分钟到期, 到期自动重连, 地址变化提示重新生成连接码 | VM 实测开通 (free@ + 硬化参数) + 外网 GET 200 |
 | 2 | Serveo | ssh -p 443 -R 80:127.0.0.1:<port> octopus@serveo.net | 匿名隧道官方口径 10 分钟到期 (serveo.net/docs), 公共服务无保证 | VM 实测 443 开通 + agent 经 Serveo 地址 redeem + heartbeat 端到端通过 |
 | 3 | Cloudflare Quick | cloudflared 打包 | 云端 agent 出口可能被 Cloudflare 403 拦; 大陆网络开通可能被拒 | 真机本机开通成功但云端 redeem 被 403 拦 |

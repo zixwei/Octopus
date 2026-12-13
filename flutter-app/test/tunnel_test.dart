@@ -576,8 +576,9 @@ void main() {
         '连接失败');
   });
 
-  test('默认链顺序 Pinggy -> Serveo -> Cloudflare 垫底', () {
+  test('默认链顺序 Tailscale -> Pinggy -> Serveo -> Cloudflare 垫底', () {
     expect(defaultTunnelProviders, <TunnelProvider>[
+      TunnelProvider.tailscale,
       TunnelProvider.pinggy,
       TunnelProvider.serveo,
       TunnelProvider.cloudflare,
@@ -586,10 +587,22 @@ void main() {
   });
 
   test('connectCodeHint 写清当前隧道商, Cloudflare 提醒可能被拦', () {
+    expect(connectCodeHint(TunnelProvider.tailscale), contains('固定'));
     expect(connectCodeHint(TunnelProvider.pinggy), contains('Pinggy'));
     expect(connectCodeHint(TunnelProvider.serveo), contains('Serveo'));
     expect(connectCodeHint(TunnelProvider.cloudflare), contains('Cloudflare'));
     expect(connectCodeHint(TunnelProvider.cloudflare), contains('拦截'));
     expect(connectCodeHint(null), contains('15 分钟'));
+  });
+
+  test('Tailscale 地址解析与失败指引', () {
+    expect(
+        parseTunnelUrl('Available on the internet:\nhttps://thinkbook.tail1234.ts.net',
+            TunnelProvider.tailscale),
+        'https://thinkbook.tail1234.ts.net');
+    expect(tailscaleFailureReason('You are not logged in'), contains('登录'));
+    expect(tailscaleFailureReason('Funnel not available; HTTPS must be enabled'),
+        contains('MagicDNS'));
+    expect(tailscaleInstallHint, contains('winget'));
   });
 }
