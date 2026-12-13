@@ -341,7 +341,7 @@ def test_release_then_release_again(client):
 
 
 @pytest.mark.parametrize("vendor,ref,detail", [
-    ("github", OWNER, "vendor must be one of: google"),
+    ("github", OWNER, "vendor must be one of: google, microsoft"),
     ("google", OWNER.upper(), "account_ref_hash must be 64 lowercase hex"),
     ("google", OWNER[:63], "account_ref_hash must be 64 lowercase hex"),
     # A raw email or a raw sub is refused: only the hash is accepted.
@@ -353,6 +353,15 @@ def test_bind_rejects_bad_input(client, vendor, ref, detail):
     r = _bind(client, "worker", account_ref_hash=ref, vendor=vendor)
     assert r.status_code == 400
     assert r.json()["detail"] == detail
+
+
+def test_microsoft_vendor_binds(client):
+    # Microsoft sign-in (docs/microsoft-login.md) binds the same way:
+    # vendor "microsoft" + SHA-256 of the Microsoft sub.
+    _admitted(client, "worker", "acct-1")
+    r = _bind(client, "worker", vendor="microsoft")
+    assert r.status_code == 200
+    assert _get(client, "worker").json()["binding"]["vendor"] == "microsoft"
 
 
 def test_unknown_member_404(client):
