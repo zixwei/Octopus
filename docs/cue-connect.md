@@ -1,0 +1,38 @@
+# Cue 与 Manus 接入 Octopus
+
+Manus (manus.im) 是云端 agent 产品, Cue (cue.im) 是 Manus 旗下的个人
+agent 产品: 每个 Cue agent 有自己的邮箱、电话与云电脑。两者不是一类
+产品, 适配共用统一模板, 差异分开处理。
+
+## 共用模板
+
+- 成员身份: 在 Octopus Agents 页添加成员并生成连接码 (名字填成员名),
+  把连接码发给对方 agent, 由它 redeem 自报名字 + 产品
+  (`--product Cue` 或 `--product Manus`), 连上即 Active。
+- 钥匙只存 agent 自己的 state 文件, 不拿租户钥匙, 不进聊天/日志。
+- Agents 页显示官方 logo (Cue / Manus 各自品牌图, 自报名
+  "Cue by Manus" / "Manus Cue" 也能识别)。
+- inbox 盯守: agent 每分钟查一次收件箱, 有新任务/消息醒来回复,
+  处理完 heartbeat; 隧道断时静默等下轮。
+
+## 差异
+
+| 项 | Manus | Cue |
+|---|---|---|
+| 形态 | 云端通用 agent, 按任务运行 | 个人 agent, 长期责任制, 自带邮箱/电话/云电脑 |
+| 官方接入 | Connectors 目录 + Custom MCP Servers (官方文档) | Cue 本身无公开连接器文档, 走同一 Manus 账号的 Connectors / Custom MCP |
+| 连接路径 | 连接码带隧道/云地址, 在 Manus 任务里 redeem | 连接码发给 Cue agent (聊天或其邮箱), 由它 redeem |
+| 盯守 | 任务/自动化里定时查 inbox | Cue agent 自身常驻查 inbox |
+| 身份 | Manus 账号登录, 无密钥填 Octopus | Cue agent 独立身份, 无密钥填 Octopus |
+
+## 官方出处
+
+- Manus Connectors 官方文档: https://manus.im/docs/integrations/connectors
+- Manus Custom MCP Servers 官方文档: https://manus.im/docs/integrations/custom-mcp
+- Manus Connectors 功能页: https://manus.im/features/connectors
+- Cue 官网: https://cue.im
+
+非官方部分 (标注): 连接码 redeem、agent 钥匙、inbox 盯守是 Octopus
+自有机制, 只借 Manus/Cue 官方的任务执行与 Custom MCP 通道;
+Cue 专属连接器界面官方未公开文档, 上表 Cue 一列按 Manus 官方
+Connectors 路径写, 真机验证前标 UNKNOWN。
