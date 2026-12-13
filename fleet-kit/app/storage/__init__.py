@@ -574,6 +574,41 @@ CREATE TABLE IF NOT EXISTS secret_grants (
 );
 CREATE INDEX IF NOT EXISTS idx_secret_grants_agent
     ON secret_grants (tenant_id, agent_id);
+-- Cost ledger, three tiers (app/cost_ledger.py, docs/cost-ledger.md):
+-- hub_metered = Hub-measured real numbers (verified), self_reported =
+-- agent-reported spend (always unverified), subscription = fixed
+-- monthly seat cost. Tier rules are enforced in the service layer.
+CREATE TABLE IF NOT EXISTS cost_ledger (
+    entry_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    agent_id TEXT,
+    task_id TEXT,
+    tier TEXT NOT NULL
+        CHECK (tier IN ('hub_metered', 'self_reported', 'subscription')),
+    amount_cents INTEGER NOT NULL CHECK (amount_cents >= 0),
+    tokens_in INTEGER,
+    tokens_out INTEGER,
+    model TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    period TEXT NOT NULL DEFAULT '',
+    reported_by_kind TEXT NOT NULL DEFAULT 'tenant',
+    reported_by_agent_id TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_cost_ledger_tenant
+    ON cost_ledger (tenant_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_cost_ledger_agent
+    ON cost_ledger (tenant_id, agent_id, tier);
+-- Per-agent quota profile: dispatch-time "who still has quota".
+CREATE TABLE IF NOT EXISTS agent_cost_profiles (
+    tenant_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    quota_cents INTEGER,
+    quota_period TEXT NOT NULL DEFAULT 'month',
+    subscription_cents INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, agent_id)
+);
 """
 
 
@@ -4414,3 +4449,82 @@ def get_memory_revision(memory_id, tenant_id, version):
             (memory_id, tenant_id, version),
         ).fetchone()
     return dict(row) if row is not None else None
+
+
+# --- Cost ledger (app/cost_ledger.py) ---
+
+_COST_COLUMNS = (
+    "entry_id, tenant_id, agent_id, task_id, tier, amount_cents, "
+    "tokens_in, tokens_out, model, note, period, reported_by_kind, "
+    "reported_by_agent_id, created_at"
+)
+
+
+def insert_cost_entry(row):
+    with connect() as conn:
+        conn.execute(
+            f"INSERT INTO cost_ledger ({_COST_COLUMNS}) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            tuple(row[k] for k in (
+                "entry_id", "tenant_id", "agent_id", "task_id", "tier",
+                "amount_cents", "tokens_in", "tokens_out", "model",
+                "note", "period", "reported_by_kind",
+                "reported_by_agent_id", "created_at")),
+        )
+        conn.commit()
+        fresh = conn.execute(
+            "SELECT * FROM cost_ledger WHERE entry_id = ?",
+            (row["entry_id"],),
+        ).fetchone()
+    return dict(fresh)
+
+
+def list_cost_entries(tenant_id, agent_id=None, tier=None, limit=200):
+    clauses = ["tenant_id = ?"]
+    params = [tenant_id]
+    if agent_id:
+        clauses.append("agent_id = ?")
+        params.append(agent_id)
+    if tier:
+        clauses.append("tier = ?")
+        params.append(tier)
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM cost_ledger WHERE " + " AND ".join(clauses) +
+            " ORDER BY created_at DESC, entry_id DESC LIMIT ?",
+            (*params, int(limit)),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def upsert_cost_profile(row):
+    with connect() as conn:
+        conn.execute(
+            "INSERT INTO agent_cost_profiles (tenant_id, agent_id, "
+            "quota_cents, quota_period, subscription_cents, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(tenant_id, agent_id) DO UPDATE SET "
+            "quota_cents = excluded.quota_cents, "
+            "quota_period = excluded.quota_period, "
+            "subscription_cents = excluded.subscription_cents, "
+            "updated_at = excluded.updated_at",
+            (row["tenant_id"], row["agent_id"], row["quota_cents"],
+             row["quota_period"], row["subscription_cents"],
+             row["updated_at"]),
+        )
+        conn.commit()
+        fresh = conn.execute(
+            "SELECT * FROM agent_cost_profiles "
+            "WHERE tenant_id = ? AND agent_id = ?",
+            (row["tenant_id"], row["agent_id"]),
+        ).fetchone()
+    return dict(fresh)
+
+
+def list_cost_profiles(tenant_id):
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM agent_cost_profiles WHERE tenant_id = ?",
+            (tenant_id,),
+        ).fetchall()
+    return [dict(r) for r in rows]

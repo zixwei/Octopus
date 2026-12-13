@@ -526,6 +526,12 @@ class ApiClient {
     return get('/budgets/${_enc(tenantId)}/events');
   }
 
+  /// 成本账三档汇总: 每成员 Hub 实测 / 自报未核 / 订阅固定,
+  /// 额度剩余与单均成本, 便宜在前 (docs/cost-ledger.md)。
+  Future<Map<String, dynamic>> getCostSummary() async {
+    return get('/costs/summary');
+  }
+
   Future<void> setBudgetLimit(
       String tenantId, int limitCents, String approvalId) async {
     await put(
