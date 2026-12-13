@@ -138,6 +138,24 @@ const List<ConnectableAgentDef> connectableAgentCatalog =
         '密钥填进 Octopus。详细步骤与官方出处见 '
         'docs/connectable-agents.md。',
   ),
+  ConnectableAgentDef(
+    id: 'cursor',
+    name: 'Cursor',
+    vendorLabel: 'Cursor',
+    form: 'AI 代码编辑器/本地 agent: MCP (.cursor/mcp.json) + 本机连接码',
+    docPath: 'docs/connectable-agents.md',
+    guide: 'Cursor 是 AI 代码编辑器, 本地 agent 在编辑器/终端里干活, '
+        '官方支持 MCP: 项目级 .cursor/mcp.json, 全局 ~/.cursor/mcp.json, '
+        '顶层键 mcpServers。\n\n'
+        '成员身份接入: 点下方「添加成员」生成连接码, 在本机终端凭连接码 '
+        'redeem 并自报 Cursor 产品, 连上即 Active; 再把 Octopus MCP '
+        'server 写进 .cursor/mcp.json (或全局文件), Cursor 内即可调用 '
+        'Octopus 工具。heartbeat/inbox/reply 与私聊/群聊走统一模板脚本, '
+        '本机后台任务定时查 inbox。\n\n'
+        '电脑关机/休眠或 Cursor 未开时离线, 是本地编辑器的固有边界; '
+        '托管 Cloud Agents 不读 ~/.cursor/mcp.json。详细步骤与官方出处见 '
+        'docs/connectable-agents.md。',
+  ),
 ];
 
 ConnectableAgentDef? connectableAgentById(String id) {
