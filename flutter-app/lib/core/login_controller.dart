@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'google_oauth.dart';
+import 'microsoft_oauth.dart';
 
 /// App 首启登录 (docs/google-login.md): 登录页 -> Google 登录 / 跳过先本地使用。
 ///
@@ -15,6 +16,7 @@ import 'google_oauth.dart';
 /// 发给 Hub 的只有 vendor + account_ref_hash (见 identity_binding.dart)。
 
 const String kLoginVendorGoogle = 'google';
+const String kLoginVendorMicrosoft = 'microsoft';
 
 final RegExp _hex64 = RegExp(r'^[0-9a-f]{64}$');
 
@@ -58,8 +60,24 @@ class LoginIdentity {
     this.avatarUrl = '',
     this.avatarBytesBase64 = '',
     this.maskedEmail = '',
+    this.displayName = '',
     required this.signedInAt,
   });
+
+  factory LoginIdentity.fromMicrosoftAccount(
+      MicrosoftAccount account, DateTime now) {
+    return LoginIdentity(
+      vendor: kLoginVendorMicrosoft,
+      accountRefHash: accountRefHashOf(account.id),
+      avatarInitial: avatarInitialOf(account.email),
+      avatarBytesBase64: account.avatarBytes == null
+          ? ''
+          : base64Encode(account.avatarBytes!),
+      maskedEmail: maskEmail(account.email),
+      displayName: account.displayName,
+      signedInAt: now.toUtc(),
+    );
+  }
 
   factory LoginIdentity.fromGoogleAccount(GoogleAccount account, DateTime now) {
     return LoginIdentity(
@@ -99,9 +117,13 @@ class LoginIdentity {
         avatarUrl: avatarUrl,
         avatarBytesBase64: base64Encode(bytes),
         maskedEmail: maskedEmail,
+        displayName: displayName,
         signedInAt: signedInAt,
       );
   final String maskedEmail;
+
+  /// 账号显示名 (微软登录有, Google 登录为空); 只存本地显示。
+  final String displayName;
   final DateTime signedInAt;
 
   Map<String, dynamic> toJson() => <String, dynamic>{
@@ -111,6 +133,7 @@ class LoginIdentity {
         'avatar_url': avatarUrl,
         'avatar_bytes': avatarBytesBase64,
         'masked_email': maskedEmail,
+        'display_name': displayName,
         'signed_in_at': signedInAt.toIso8601String(),
       };
 
@@ -122,21 +145,25 @@ class LoginIdentity {
       if (decoded is! Map) return null;
       final dynamic vendor = decoded['vendor'];
       final dynamic hash = decoded['account_ref_hash'];
-      if (vendor != kLoginVendorGoogle || hash is! String || !_hex64.hasMatch(hash)) {
+      if ((vendor != kLoginVendorGoogle && vendor != kLoginVendorMicrosoft) ||
+          hash is! String ||
+          !_hex64.hasMatch(hash)) {
         return null;
       }
       final dynamic initial = decoded['avatar_initial'];
       final dynamic avatarUrl = decoded['avatar_url'];
       final dynamic avatarBytes = decoded['avatar_bytes'];
       final dynamic masked = decoded['masked_email'];
+      final dynamic displayName = decoded['display_name'];
       final dynamic at = decoded['signed_in_at'];
       return LoginIdentity(
-        vendor: kLoginVendorGoogle,
+        vendor: vendor as String,
         accountRefHash: hash,
         avatarInitial: initial is String && initial.isNotEmpty ? initial : '?',
         avatarUrl: validAvatarUrl(avatarUrl) ?? '',
         avatarBytesBase64: validAvatarBase64(avatarBytes),
         maskedEmail: masked is String ? masked : '',
+        displayName: displayName is String ? displayName : '',
         signedInAt: (at is String ? DateTime.tryParse(at) : null) ??
             DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
       );
@@ -209,10 +236,12 @@ typedef AvatarFetcher = Future<Uint8List?> Function(String url);
 class LoginController extends ChangeNotifier {
   LoginController({
     required GoogleSignInFlow flow,
+    MicrosoftSignInFlow? microsoftFlow,
     LoginStorage? storage,
     DateTime Function()? clock,
     AvatarFetcher? avatarFetcher,
   })  : _flow = flow,
+        _microsoftFlow = microsoftFlow,
         _storage = storage ?? SecureLoginStorage(),
         _clock = clock ?? DateTime.now,
         _avatarFetcher = avatarFetcher ?? fetchAvatarBytes;
@@ -221,6 +250,7 @@ class LoginController extends ChangeNotifier {
   static const String keySkipped = 'login_skipped_v1';
 
   final GoogleSignInFlow _flow;
+  final MicrosoftSignInFlow? _microsoftFlow;
   final LoginStorage _storage;
   final DateTime Function() _clock;
   final AvatarFetcher _avatarFetcher;
@@ -230,6 +260,8 @@ class LoginController extends ChangeNotifier {
   LoginIdentity? _identity;
   String? _message;
   bool _configured = false;
+  bool _microsoftConfigured = false;
+  String _signingInVendor = kLoginVendorGoogle;
 
   /// 由 App 注入 (main.dart): 把登录身份绑到成员订阅。失败不影响登录状态。
   LoginIdentityHook? onIdentityReady;
@@ -242,13 +274,21 @@ class LoginController extends ChangeNotifier {
 
   /// oauth_config.json 是否已填入真实 client (占位符 = false)。
   bool get configured => _configured;
+
+  /// 微软登录是否已配置 (client_id 已注入)。
+  bool get microsoftConfigured => _microsoftConfigured;
+
+  /// 进行中的登录是哪家 (登录页文案用)。
+  String get signingInVendor => _signingInVendor;
   bool get isSignedIn => _phase == LoginPhase.signedIn && _identity != null;
 
   /// 已登录但本地身份里没有头像 URL: 旧版本 (profile scope 上线前)
   /// 登录存下的身份就是这样, 启动补抓无 URL 可抓, 永远只显示字母
   /// (真机 0.1.15 仍是字母 Z)。只能重新登录一次拿 picture。
   bool get needsAvatarRefresh =>
-      isSignedIn && _identity!.avatarUrl.isEmpty;
+      isSignedIn &&
+      _identity!.vendor == kLoginVendorGoogle &&
+      _identity!.avatarUrl.isEmpty;
 
   /// 有头像 URL 但本地字节还没抓到 (CDN 当时不可达): 可重试补抓,
   /// 不必重新登录。
@@ -266,6 +306,12 @@ class LoginController extends ChangeNotifier {
       _configured = await _flow.isConfigured();
     } catch (_) {
       _configured = false;
+    }
+    try {
+      _microsoftConfigured =
+          await _microsoftFlow?.isConfigured() ?? false;
+    } catch (_) {
+      _microsoftConfigured = false;
     }
     LoginPhase next = LoginPhase.needsChoice;
     LoginIdentity? identity;
@@ -333,6 +379,7 @@ class LoginController extends ChangeNotifier {
     }
     _phaseBeforeSignIn = _phase;
     _phase = LoginPhase.signingIn;
+    _signingInVendor = kLoginVendorGoogle;
     _message = null;
     notifyListeners();
     final GoogleAccount account;
@@ -363,9 +410,58 @@ class LoginController extends ChangeNotifier {
     unawaited(syncIdentity());
   }
 
-  /// 进行中的登录: 关闭本机回调, signInWithGoogle 以"已取消"回到原状态。
+  Future<void> signInWithMicrosoft() async {
+    if (_phase != LoginPhase.needsChoice &&
+        _phase != LoginPhase.localOnly) {
+      return;
+    }
+    final MicrosoftSignInFlow? flow = _microsoftFlow;
+    if (flow == null || !_microsoftConfigured) {
+      _message = '微软登录尚未配置, 可先本地使用';
+      notifyListeners();
+      return;
+    }
+    _phaseBeforeSignIn = _phase;
+    _phase = LoginPhase.signingIn;
+    _signingInVendor = kLoginVendorMicrosoft;
+    _message = null;
+    notifyListeners();
+    final MicrosoftAccount account;
+    try {
+      account = await flow.signInAccount();
+    } on MicrosoftSignInException catch (e) {
+      _phase = _phaseBeforeSignIn;
+      _message = e.message;
+      notifyListeners();
+      return;
+    } catch (_) {
+      _phase = _phaseBeforeSignIn;
+      _message = '微软登录失败, 请重试';
+      notifyListeners();
+      return;
+    }
+    final LoginIdentity identity =
+        LoginIdentity.fromMicrosoftAccount(account, _clock());
+    try {
+      await _storage.write(keyIdentity, jsonEncode(identity.toJson()));
+      await _storage.delete(keySkipped);
+    } catch (_) {
+      _message = '已登录, 但无法保存登录状态, 下次启动需要重新登录';
+    }
+    _identity = identity;
+    _phase = LoginPhase.signedIn;
+    notifyListeners();
+    unawaited(syncIdentity());
+  }
+
+  /// 进行中的登录: 关闭本机回调, 登录以"已取消"回到原状态。
   void cancelSignIn() {
-    if (_phase == LoginPhase.signingIn) _flow.cancel();
+    if (_phase != LoginPhase.signingIn) return;
+    if (_signingInVendor == kLoginVendorMicrosoft) {
+      _microsoftFlow?.cancel();
+    } else {
+      _flow.cancel();
+    }
   }
 
   /// "跳过, 先本地使用": 内嵌 Hub 本地模式不需要登录; 记住选择, 下次不再弹登录页。

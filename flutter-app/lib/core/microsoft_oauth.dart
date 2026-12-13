@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/services.dart' show AssetBundle, rootBundle;
@@ -28,6 +29,10 @@ import 'google_oauth.dart'
 
 const String microsoftScope =
     'openid profile email offline_access User.Read Mail.Read';
+
+/// Octopus 本体微软登录申请的权限: 只拿身份 (名字/邮箱/头像),
+/// 不申请 Mail.Read, 不拿 refresh_token (登录态靠本地身份记录)。
+const String microsoftLoginScope = 'openid profile email User.Read';
 
 const String microsoftAuthorizeUrl =
     'https://login.microsoftonline.com/common/oauth2/v2.0/authorize';
@@ -198,7 +203,62 @@ String? microsoftAccountLabel(Object? data) {
   return null;
 }
 
-class MicrosoftSignIn {
+/// 微软登录拿到的账号身份。id 只在内存里用来算哈希, 不发给 Hub 原文。
+class MicrosoftAccount {
+  const MicrosoftAccount({
+    required this.id,
+    this.email,
+    this.displayName = '',
+    this.avatarBytes,
+  });
+
+  /// Microsoft 账号稳定 ID (id_token oid, 缺失时 Graph id)。
+  final String id;
+  final String? email;
+  final String displayName;
+
+  /// Graph 头像字节 (尽力而为, 没有为 null, 回退首字母)。
+  final Uint8List? avatarBytes;
+}
+
+/// 登录状态机只依赖这个接口; 测试里换成假实现, 不连 Microsoft。
+abstract class MicrosoftSignInFlow {
+  @override
+  Future<bool> isConfigured();
+
+  Future<MicrosoftAccount> signInAccount();
+
+  void cancel();
+}
+
+/// 解析 id_token 的 oid/sub/name/preferred_username (不验签名:
+/// 与 Google 登录同理, id_token 是本进程直接从 Microsoft token
+/// 端点经 TLS 拿到的)。解析不出稳定 ID 返回 null。
+MicrosoftAccount? microsoftAccountFromIdToken(String idToken) {
+  final List<String> parts = idToken.split('.');
+  if (parts.length != 3) return null;
+  try {
+    final dynamic decoded =
+        jsonDecode(utf8.decode(base64Url.decode(base64Url.normalize(parts[1]))));
+    if (decoded is! Map) return null;
+    String? text(String k) {
+      final dynamic v = decoded[k];
+      return v is String && v.trim().isNotEmpty ? v.trim() : null;
+    }
+
+    final String? id = text('oid') ?? text('sub');
+    if (id == null) return null;
+    return MicrosoftAccount(
+      id: id,
+      email: text('email') ?? text('preferred_username'),
+      displayName: text('name') ?? '',
+    );
+  } on FormatException {
+    return null;
+  }
+}
+
+class MicrosoftSignIn implements MicrosoftSignInFlow {
   MicrosoftSignIn({
     Future<MicrosoftOAuthConfig> Function()? loadConfig,
     BrowserLauncher? launchBrowser,
@@ -222,21 +282,67 @@ class MicrosoftSignIn {
 
   LoopbackReceiver? _receiver;
 
+  @override
   Future<bool> isConfigured() async => (await _loadConfig()).isConfigured;
 
+  @override
   void cancel() => unawaited(_receiver?.close());
 
   /// 打开系统浏览器登录, 返回令牌包 (含邮箱)。多账号靠
   /// prompt=select_account 每次选账号, 调用方按邮箱分条目保存。
   Future<MicrosoftTokens> signIn() async {
+    final Map<String, dynamic> tokens = await _authorize(microsoftScope);
+    final String accessToken =
+        microsoftTokensFromResponse(tokens, now: _clock()).accessToken;
+    final String? email = await _fetchEmail(accessToken);
+    return microsoftTokensFromResponse(tokens, email: email, now: _clock());
+  }
+
+  /// Octopus 本体微软登录: 只申请身份权限, token 用完即丢不保存,
+  /// 只带回账号 ID/邮箱/名字/头像。
+  @override
+  Future<MicrosoftAccount> signInAccount() async {
+    final Map<String, dynamic> tokens = await _authorize(microsoftLoginScope);
+    final String accessToken =
+        microsoftTokensFromResponse(tokens, now: _clock()).accessToken;
+    MicrosoftAccount? account;
+    final dynamic idToken = tokens['id_token'];
+    if (idToken is String && idToken.isNotEmpty) {
+      account = microsoftAccountFromIdToken(idToken);
+    }
+    final Map<String, dynamic>? me = await _fetchMe(accessToken);
+    final String? graphId =
+        me?['id'] is String && (me!['id'] as String).isNotEmpty
+            ? me['id'] as String
+            : null;
+    final String? id = account?.id ?? graphId;
+    if (id == null) {
+      throw const MicrosoftSignInException(
+          'Microsoft 没有返回账号身份信息, 请重试');
+    }
+    final String displayName = (me?['displayName'] is String &&
+            (me!['displayName'] as String).trim().isNotEmpty)
+        ? (me['displayName'] as String).trim()
+        : (account?.displayName ?? '');
+    final Uint8List? avatar = await _fetchPhoto(accessToken);
+    return MicrosoftAccount(
+      id: id,
+      email: microsoftAccountLabel(me) ?? account?.email,
+      displayName: displayName,
+      avatarBytes: avatar,
+    );
+  }
+
+  Future<Map<String, dynamic>> _authorize(String scope) async {
     if (_receiver != null) {
       throw const MicrosoftSignInException('登录进行中');
     }
     final MicrosoftOAuthConfig config = await _loadConfig();
     if (!config.isConfigured) {
-      throw const MicrosoftSignInException(
-          'Outlook 一键登录尚未配置 (缺 Microsoft 应用 client_id), '
-          '请先粘贴令牌连接');
+      throw MicrosoftSignInException(scope == microsoftScope
+          ? 'Outlook 一键登录尚未配置 (缺 Microsoft 应用 client_id), '
+              '请先粘贴令牌连接'
+          : '微软登录尚未配置 (缺 Microsoft 应用 client_id), 可先本地使用');
     }
     final String verifier = generateCodeVerifier(_random);
     final String state = randomUrlToken(_random);
@@ -251,6 +357,7 @@ class MicrosoftSignIn {
         redirectUri: receiver.redirectUri,
         codeChallenge: codeChallengeS256(verifier),
         state: state,
+        scope: scope,
       );
       try {
         await _launchBrowser(url);
@@ -275,18 +382,14 @@ class MicrosoftSignIn {
       if (code.isEmpty) {
         throw const MicrosoftSignInException('Microsoft 没有返回授权码, 请重试');
       }
-      final Map<String, dynamic> tokens = await _postToken(<String, String>{
+      return await _postToken(<String, String>{
         'client_id': config.clientId,
         'grant_type': 'authorization_code',
         'code': code,
         'redirect_uri': receiver.redirectUri,
         'code_verifier': verifier,
-        'scope': microsoftScope,
+        'scope': scope,
       });
-      final String accessToken =
-          microsoftTokensFromResponse(tokens, now: _clock()).accessToken;
-      final String? email = await _fetchEmail(accessToken);
-      return microsoftTokensFromResponse(tokens, email: email, now: _clock());
     } finally {
       _receiver = null;
       await receiver.close();
@@ -338,7 +441,10 @@ class MicrosoftSignIn {
     return Map<String, dynamic>.from(response.data as Map);
   }
 
-  Future<String?> _fetchEmail(String accessToken) async {
+  Future<String?> _fetchEmail(String accessToken) async =>
+      microsoftAccountLabel(await _fetchMe(accessToken));
+
+  Future<Map<String, dynamic>?> _fetchMe(String accessToken) async {
     try {
       final Response<dynamic> response = await _dio.get<dynamic>(
         microsoftGraphMeUrl,
@@ -349,9 +455,32 @@ class MicrosoftSignIn {
           validateStatus: (int? status) => status != null,
         ),
       );
-      if (response.statusCode != 200) return null;
-      return microsoftAccountLabel(response.data);
+      if (response.statusCode != 200 || response.data is! Map) return null;
+      return Map<String, dynamic>.from(response.data as Map);
     } on DioException {
+      return null;
+    }
+  }
+
+  /// Graph 头像: 没设头像时 404, 尽力而为返回 null 回退首字母。
+  Future<Uint8List?> _fetchPhoto(String accessToken) async {
+    try {
+      final Response<List<int>> response = await _dio.get<List<int>>(
+        '$microsoftGraphMeUrl/photo/\$value',
+        options: Options(
+          headers: <String, String>{'Authorization': 'Bearer $accessToken'},
+          responseType: ResponseType.bytes,
+          sendTimeout: const Duration(seconds: 10),
+          receiveTimeout: const Duration(seconds: 10),
+          validateStatus: (int? status) => status == 200,
+        ),
+      );
+      final List<int>? data = response.data;
+      if (data == null || data.isEmpty || data.length > 512 * 1024) {
+        return null;
+      }
+      return Uint8List.fromList(data);
+    } catch (_) {
       return null;
     }
   }

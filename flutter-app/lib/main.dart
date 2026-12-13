@@ -21,6 +21,7 @@ import 'core/event_stream.dart';
 import 'core/google_oauth.dart';
 import 'core/identity_binding.dart';
 import 'core/login_controller.dart';
+import 'core/microsoft_oauth.dart';
 import 'core/models.dart';
 import 'core/subscription_status.dart';
 import 'core/tunnel.dart';
@@ -287,7 +288,8 @@ final ValueNotifier<int?> notificationNavTarget = ValueNotifier<int?>(null);
 /// 首启登录 (docs/google-login.md): 全局一个, 用法同 embeddedHub。
 /// Client ID / Secret 只从 assets/oauth_config.json 读, 代码里没有任何密钥。
 final LoginController loginController =
-    LoginController(flow: GoogleDesktopSignIn());
+    LoginController(
+        flow: GoogleDesktopSignIn(), microsoftFlow: MicrosoftSignIn());
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -1974,11 +1976,20 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
                   initial: identity.avatarInitial,
                   imageUrl: identity.avatarUrl,
                   imageBytes: identity.avatarBytes),
-              title: Text(identity.maskedEmail.isEmpty ? 'Google 账号' : identity.maskedEmail,
+              title: Text(
+                  identity.displayName.isNotEmpty
+                      ? identity.displayName
+                      : (identity.maskedEmail.isEmpty
+                          ? (identity.vendor == kLoginVendorMicrosoft
+                              ? '微软账号'
+                              : 'Google 账号')
+                          : identity.maskedEmail),
                   overflow: TextOverflow.ellipsis),
               subtitle: Text(loginController.needsAvatarRefresh
                   ? '已用 Google 登录 · 头像还没同步, 重新登录一次即可显示'
-                  : '已用 Google 登录 · 成员订阅与该账号绑定'),
+                  : '已用${identity.vendor == kLoginVendorMicrosoft ? '微软' : ' Google'}登录'
+                      '${identity.displayName.isNotEmpty && identity.maskedEmail.isNotEmpty ? ' · ${identity.maskedEmail}' : ''}'
+                      ' · 成员订阅与该账号绑定'),
             ),
             Align(
               alignment: Alignment.centerLeft,
@@ -2021,7 +2032,7 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
                 Navigator.of(context).pop();
                 unawaited(loginController.openLoginPage());
               },
-              child: const Text('使用 Google 登录…'),
+              child: const Text('登录账号…'),
             ),
           ),
         ]);
