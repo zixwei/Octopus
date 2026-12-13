@@ -269,6 +269,22 @@ class AppTheme {
         ),
         behavior: SnackBarBehavior.floating,
       ),
+      // Tooltip 必须跟主题走: 不设时 Material 3 默认 inverseSurface,
+      // 深色主题下是浅色底, 悬浮窗口按钮时在下方弹出一个白框
+      // (真机 0.1.22 实测)。统一 surface 底 + 主文字色 + 主题边框。
+      tooltipTheme: TooltipThemeData(
+        decoration: BoxDecoration(
+          color: surface,
+          border: Border.all(color: border),
+          borderRadius: BorderRadius.circular(8),
+        ),
+        textStyle: TextStyle(
+          color: textPrimary,
+          fontFamily: fontFamily,
+          fontSize: 12,
+        ),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      ),
       iconTheme: IconThemeData(color: textPrimary),
       dividerTheme: DividerThemeData(color: border, thickness: 0.5, space: 0.5),
     );
