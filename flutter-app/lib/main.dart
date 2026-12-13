@@ -661,7 +661,7 @@ class _EmbeddedHubStartingPage extends StatelessWidget {
                 children: <Widget>[
                   ClipRRect(
                     borderRadius: BorderRadius.circular(24),
-                    child: Image.asset('assets/octopus-mark.png',
+                    child: Image.asset(AppColors.logoAsset(context),
                         width: 96, height: 96),
                   ),
                   const SizedBox(height: 20),
@@ -1184,7 +1184,7 @@ class _MainShellState extends ConsumerState<MainShell> {
       page = const MemoryPage();
     }
     return Scaffold(
-      backgroundColor: AppColors.darkBackground,
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       body: Stack(
         children: <Widget>[
           const Positioned.fill(child: _AuroraBackground()),
@@ -1213,6 +1213,28 @@ class _MainShellState extends ConsumerState<MainShell> {
                     actions: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: <Widget>[
+                        // 日间/夜间切换 (主人 2026-12-13 定): 点一下翻转,
+                        // 选择记进 prefs['theme'], 设置面板同步。
+                        IconButton(
+                          key: const Key('theme-toggle-button'),
+                          tooltip: Theme.of(context).brightness ==
+                                  Brightness.dark
+                              ? '切换到日间模式'
+                              : '切换到夜间模式',
+                          iconSize: 20,
+                          onPressed: () {
+                            final bool dark = Theme.of(context).brightness ==
+                                Brightness.dark;
+                            updatePref('theme', dark ? 'light' : 'dark')
+                                .catchError((Object _) =>
+                                    showGlobalError('保存设置失败'));
+                          },
+                          icon: Icon(
+                            Theme.of(context).brightness == Brightness.dark
+                                ? Icons.light_mode_outlined
+                                : Icons.dark_mode_outlined,
+                          ),
+                        ),
                         IconButton(
                           key: const Key('memory-button'),
                           tooltip: '共享记忆库',
@@ -1261,7 +1283,7 @@ class _MainShellState extends ConsumerState<MainShell> {
                             icon: i == 3 && _pendingCount > 0
                                 ? Badge(
                                     backgroundColor: AppColors.accent,
-                                    textColor: AppColors.darkBackground,
+                                    textColor: Colors.white,
                                     label: Text('$_pendingCount'),
                                     child: _navIcon(_entries[i]),
                                   )
@@ -1431,12 +1453,19 @@ class _AuroraBackgroundState extends State<_AuroraBackground>
     duration: const Duration(seconds: 40),
   );
 
-  // 紫罗兰 + 青蓝光晕 (主人选定配色)。
-  static const List<Color> _colors = <Color>[
+  // 紫罗兰 + 青蓝光晕 (主人选定配色); 日间米白底上降透明度,
+  // 只留淡淡点缀, 不抢主体。
+  static const List<Color> _colorsDark = <Color>[
     Color(0x4D5B4DFF),
     Color(0x3338BDF8),
     Color(0x3D8B5CFF),
     Color(0x1F38BDF8),
+  ];
+  static const List<Color> _colorsLight = <Color>[
+    Color(0x1F8B5CFF),
+    Color(0x1438BDF8),
+    Color(0x178B5CFF),
+    Color(0x0F38BDF8),
   ];
 
   @override
@@ -1453,20 +1482,23 @@ class _AuroraBackgroundState extends State<_AuroraBackground>
     } else if (!_c.isAnimating) {
       _c.repeat();
     }
+    final bool dark = Theme.of(context).brightness == Brightness.dark;
     return AnimatedBuilder(
       animation: _c,
       builder: (BuildContext context, _) => CustomPaint(
-        painter: _AuroraPainter(reduce ? 0 : _c.value, _colors),
+        painter: _AuroraPainter(
+            reduce ? 0 : _c.value, dark ? _colorsDark : _colorsLight, dark),
       ),
     );
   }
 }
 
 class _AuroraPainter extends CustomPainter {
-  _AuroraPainter(this.t, this.colors);
+  _AuroraPainter(this.t, this.colors, this.dark);
 
   final double t;
   final List<Color> colors;
+  final bool dark;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -1487,7 +1519,8 @@ class _AuroraPainter extends CustomPainter {
     }
     // 细磨砂颗粒: 固定种子, 不随帧变化。
     final Random rnd = Random(7);
-    final Paint grain = Paint()..color = const Color(0x08FFFFFF);
+    final Paint grain = Paint()
+      ..color = dark ? const Color(0x08FFFFFF) : const Color(0x0A241E33);
     for (int i = 0; i < 500; i++) {
       canvas.drawRect(
         Rect.fromLTWH(rnd.nextDouble() * size.width, rnd.nextDouble() * size.height, 1, 1),
@@ -1497,7 +1530,7 @@ class _AuroraPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_AuroraPainter old) => old.t != t;
+  bool shouldRepaint(_AuroraPainter old) => old.t != t || old.dark != dark;
 }
 
 /// 版本清单 (§4.12)。清单格式由 xuse 建立; 本端只读这几个键,
@@ -2302,9 +2335,9 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
                     ]),
                     _group('外观', <Widget>[
                       _choice('主题', 'theme', const <MapEntry<String, String>>[
+                        MapEntry<String, String>('dark', '夜间模式'),
+                        MapEntry<String, String>('light', '日间模式'),
                         MapEntry<String, String>('system', '跟随系统'),
-                        MapEntry<String, String>('dark', '深色'),
-                        MapEntry<String, String>('light', '浅色'),
                       ]),
                       _switch('毛玻璃', 'glass'),
                       const ListTile(

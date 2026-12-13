@@ -133,14 +133,14 @@ class _VendorAvatarState extends State<VendorAvatar> {
       decoration: BoxDecoration(
         shape: BoxShape.circle,
         color: AppColors.accentMuted,
-        border: Border.all(color: AppColors.glassBorderDark),
+        border: Border.all(color: AppColors.glassBorder(context)),
       ),
       child: Text(
         initialsFor(widget.name),
         style: TextStyle(
           fontSize: widget.size * 0.36,
           fontWeight: FontWeight.w600,
-          color: AppColors.textPrimaryDark,
+          color: Theme.of(context).colorScheme.onSurface,
         ),
       ),
     );

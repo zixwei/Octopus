@@ -767,7 +767,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                     color: AppColors.accent,
                     borderRadius: BorderRadius.circular(AppRadius.small),
                   ),
-                  child: const Icon(Icons.add, color: AppColors.darkBackground),
+                  child: const Icon(Icons.add, color: Colors.white),
                 ),
               ),
             ],
@@ -1041,7 +1041,7 @@ class _MainSlot extends StatelessWidget {
                 padding: const EdgeInsets.all(3),
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
-                  color: AppColors.glassFillDark,
+                  color: AppColors.glassFill(context),
                   border: Border.all(color: AppColors.accent, width: 2),
                 ),
                 child: VendorAvatar(vendor: vendor, name: name, size: 40),
@@ -1186,7 +1186,7 @@ class _MemberRow extends StatelessWidget {
                         child: LinearProgressIndicator(
                           value: (load / kAgentLoadLimit).clamp(0.0, 1.0),
                           minHeight: 3,
-                          backgroundColor: AppColors.glassFillDark,
+                          backgroundColor: AppColors.glassFill(context),
                           color: AppColors.accent,
                         ),
                       ),
@@ -1759,9 +1759,9 @@ class _MessageBubble extends StatelessWidget {
           margin: const EdgeInsets.only(bottom: AppSpacing.sm),
           padding: const EdgeInsets.all(AppSpacing.md),
           decoration: BoxDecoration(
-            color: fromUser ? AppColors.accentMuted : AppColors.glassFillDark,
+            color: fromUser ? AppColors.accentMuted : AppColors.glassFill(context),
             borderRadius: BorderRadius.circular(AppRadius.md),
-            border: Border.all(color: AppColors.glassBorderDark),
+            border: Border.all(color: AppColors.glassBorder(context)),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,

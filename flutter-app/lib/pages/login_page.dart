@@ -38,7 +38,7 @@ class LoginPage extends StatelessWidget {
                           Center(
                             child: ClipRRect(
                               borderRadius: BorderRadius.circular(24),
-                              child: Image.asset('assets/octopus-mark.png',
+                              child: Image.asset(AppColors.logoAsset(context),
                                   width: 96, height: 96),
                             ),
                           ),
@@ -147,8 +147,8 @@ class AccountAvatar extends StatelessWidget {
     final String? letter = initial;
     final Widget fallback = CircleAvatar(
       radius: radius,
-      backgroundColor: letter == null ? AppColors.glassFillDark : AppColors.accent,
-      foregroundColor: letter == null ? AppColors.textPrimaryDark : AppColors.darkBackground,
+      backgroundColor: letter == null ? AppColors.glassFill(context) : AppColors.accent,
+      foregroundColor: letter == null ? Theme.of(context).colorScheme.onSurface : Colors.white,
       child: letter == null
           ? Icon(Icons.person_outline, size: radius)
           : Text(letter,
