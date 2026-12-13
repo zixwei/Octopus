@@ -59,17 +59,18 @@ class _ThirdPartyConnectorsSectionState
   }
 
   Future<void> _connect(ThirdPartyConnection connection) async {
-    final String? key = await showDialog<String>(
+    final ({String key, String baseUrl})? result =
+        await showDialog<({String key, String baseUrl})>(
       context: context,
       builder: (BuildContext dialogContext) =>
           _ConnectDialog(def: connection.def),
     );
-    if (key == null || !mounted) return;
+    if (result == null || !mounted) return;
     setState(() => _busyIds.add(connection.def.id));
     try {
       await ref
           .read(thirdPartyConnectorStoreProvider)
-          .connect(connection.def, key);
+          .connect(connection.def, result.key, baseUrl: result.baseUrl);
       await _load();
       if (!mounted) return;
       ScaffoldMessenger.of(context)
@@ -242,15 +243,16 @@ class _ThirdPartyConnectorsSectionState
   }
 
   Future<void> _connectCustom(CustomConnector custom) async {
-    final String? key = await showDialog<String>(
+    final ({String key, String baseUrl})? result =
+        await showDialog<({String key, String baseUrl})>(
       context: context,
       builder: (BuildContext dialogContext) =>
           _ConnectDialog(def: _customDef(custom)),
     );
-    if (key == null || !mounted) return;
+    if (result == null || !mounted) return;
     setState(() => _busyIds.add(custom.id));
     try {
-      await ref.read(customConnectorStoreProvider).connect(custom.id, key);
+      await ref.read(customConnectorStoreProvider).connect(custom.id, result.key);
       await _load();
     } catch (error) {
       if (!mounted) return;
@@ -423,11 +425,14 @@ class _ConnectDialog extends StatefulWidget {
 class _ConnectDialogState extends State<_ConnectDialog> {
   final GlobalKey<FormState> _formKey = GlobalKey<FormState>();
   final TextEditingController _keyController = TextEditingController();
+  late final TextEditingController _urlController =
+      TextEditingController(text: widget.def.defaultBaseUrl);
   bool _obscure = true;
 
   @override
   void dispose() {
     _keyController.dispose();
+    _urlController.dispose();
     super.dispose();
   }
 
@@ -447,6 +452,21 @@ class _ConnectDialogState extends State<_ConnectDialog> {
                 widget.def.keyHelp,
                 style: Theme.of(context).textTheme.bodySmall,
               ),
+              if (widget.def.hasBaseUrl) ...<Widget>[
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: _urlController,
+                  keyboardType: TextInputType.url,
+                  decoration: const InputDecoration(
+                    labelText: '服务地址',
+                    hintText: 'http://127.0.0.1:8321',
+                  ),
+                  validator: (String? value) =>
+                      (value == null || value.trim().isEmpty)
+                          ? '请填服务地址'
+                          : null,
+                ),
+              ],
               const SizedBox(height: 12),
               TextFormField(
                 controller: _keyController,
@@ -462,8 +482,10 @@ class _ConnectDialogState extends State<_ConnectDialog> {
                     onPressed: () => setState(() => _obscure = !_obscure),
                   ),
                 ),
-                validator: (String? value) =>
-                    (value == null || value.trim().isEmpty) ? '请先粘贴密钥' : null,
+                validator: (String? value) => (!widget.def.keyOptional &&
+                        (value == null || value.trim().isEmpty))
+                    ? '请先粘贴密钥'
+                    : null,
               ),
             ],
           ),
@@ -477,7 +499,7 @@ class _ConnectDialogState extends State<_ConnectDialog> {
         FilledButton(
           onPressed: () {
             if (!_formKey.currentState!.validate()) return;
-            Navigator.of(context).pop(_keyController.text);
+            Navigator.of(context).pop((key: _keyController.text, baseUrl: _urlController.text.trim()));
           },
           child: const Text('校验并连接'),
         ),
