@@ -34,6 +34,7 @@ agent_connect.py 是 Octopus 自有机制, 不是各厂商官方机制; 官方�
 | Grok | xAI AI 助手/模型, 模型 API 在 api.x.ai | Grok API: console.x.ai 建密钥, XAI_API_KEY 调用 | 连接码交给 Grok 运行环境 redeem; API 密钥只放运行环境 | 运行环境查 inbox | Grok |
 | Grok Bot | xAI 云端 AI 队友, 持久云电脑 | 官方 overview: 自定义工具接 MCP/API; 公开接入 API 未查到 UNKNOWN | 连接码发给 Bot, 云电脑终端 redeem | Bot routine 查 inbox | Grok Bot |
 | Cursor | AI 代码编辑器/本地 agent | MCP: .cursor/mcp.json / ~/.cursor/mcp.json 的 mcpServers | 连接码本机 redeem + MCP 配置 | 本机后台任务查 inbox | Cursor |
+| Perplexity | AI 搜索/研究助手 | Agent API + 远程 MCP api.perplexity.ai/mcp | 连接码交给运行环境 redeem; API 密钥只放运行环境 | 运行环境查 inbox | Perplexity |
 
 ## Grok (xAI)
 
@@ -88,3 +89,21 @@ XAI_API_KEY); Grok Bot 是常驻云电脑上的具名队友, 靠消息/routine
    钥匙; 群聊与心跳 MCP 没有, 走脚本统一模板。
 
 盯守: 本机后台任务定时查 inbox。真机 UNKNOWN, 待主人真机实测。
+
+## Perplexity
+
+官方出处 (2026-12-13 ET 核原文):
+
+- Perplexity with Cursor 集成页 (Agent API、OpenAI 兼容 baseURL
+  https://api.perplexity.ai/v1、Docs MCP):
+  https://docs.perplexity.ai/docs/getting-started/integrations/cursor
+- Perplexity MCP Server 官方页 (远程 MCP https://api.perplexity.ai/mcp
+  推荐, OAuth 或 API 密钥; 本地 stdio 备选, PERPLEXITY_API_KEY):
+  https://docs.perplexity.ai/docs/getting-started/integrations/mcp-server
+- 官方 logo 取自 https://www.perplexity.ai/apple-touch-icon.png
+
+接入分两层: 模型/搜索能力走官方 API 或远程 MCP, 密钥只放运行环境
+PERPLEXITY_API_KEY, 不填进 Octopus; 成员身份走连接码 redeem 自报
+Perplexity, 连上即 Active, 统一模板盯 inbox。注意官方页写明
+Perplexity 不是 Cursor 的 BYOK 模型替换项, 不要把 Cursor 模型
+override 指向 api.perplexity.ai/v1。真机 UNKNOWN, 待主人真机实测。
