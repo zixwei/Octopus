@@ -83,8 +83,8 @@ void main() {
         LoopbackReceiver receiver, String message) async {
       final Future<Map<String, String>> pending =
           receiver.waitForCallback(expectedState: 'st');
-      await receiver.close();
-      await expectLater(
+      // 先挂断言再 close: close 同步 completeError, 晚挂会变未处理错误。
+      final Future<void> expectation = expectLater(
         pending,
         throwsA(isA<GoogleSignInException>()
             .having((GoogleSignInException e) => e.error, 'error',
@@ -92,6 +92,8 @@ void main() {
             .having((GoogleSignInException e) => e.message, 'message',
                 message)),
       );
+      await receiver.close();
+      await expectation;
     }
 
     test('Notion 路径取消显示 Notion', () async {
