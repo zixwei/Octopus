@@ -454,13 +454,12 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
             ),
             sseLabel: _streamLive
                 ? '已连接'
-                : (_fallbackPolling ? '已断开' : '重连中'),
-            // 三色同 Hub 状态灯: 正常绿 / 已断开红 / 重连中黄。
+                : (_fallbackPolling ? '连接异常' : '重连中'),
+            // 与 hubStatusView 同语义: 正常绿; 降级轮询/重连中 =
+            // 已连接但异常, 黄 (页面仍可工作, 不是未连接的红)。
             sseColor: _streamLive
                 ? AppColors.statusGreen
-                : (_fallbackPolling
-                    ? AppColors.statusRed
-                    : AppColors.statusAmber),
+                : AppColors.statusAmber,
           ),
           Expanded(
             child: _loadingTask

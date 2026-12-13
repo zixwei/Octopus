@@ -1278,18 +1278,6 @@ class _MainShellState extends ConsumerState<MainShell> {
   }
 }
 
-/// SSE 三态文案与颜色 (绿=正常 / 黄=重连中 / 红=已断开)。
-(String, Color) streamStatusView(EventStreamStatus s) {
-  switch (s) {
-    case EventStreamStatus.connected:
-      return ('已连接', AppColors.statusGreen);
-    case EventStreamStatus.connecting:
-      return ('重连中', AppColors.statusAmber);
-    case EventStreamStatus.disconnected:
-      return ('已断开', AppColors.statusRed);
-  }
-}
-
 /// Hub 状态灯三态 (主人 2026-12-13 定):
 /// 绿 = 已连接且正常; 红 = 未连接 (Hub 没起来/已停/启动失败);
 /// 黄 = 已连接但无法正常使用 (SSE 重连/断开、Hub 重启中、隧道异常)。
@@ -1309,12 +1297,20 @@ class _MainShellState extends ConsumerState<MainShell> {
   }
   if (sse == EventStreamStatus.disconnected) {
     // Hub 在跑但实时连接断了: 已连接但无法正常使用 -> 黄灯。
-    return ('连接异常', AppColors.statusAmber, 'Hub 已连接但实时连接已断开, 正在恢复');
+    return ('连接异常', AppColors.statusAmber, 'Hub 已连接但实时连接已断开');
   }
   if (sse == EventStreamStatus.connecting ||
       hubPhase == EmbeddedHubPhase.restarting ||
       hubPhase == EmbeddedHubPhase.starting) {
     return ('连接中', AppColors.statusAmber, 'Hub 连接中, 请稍等');
+  }
+  if (tunnelOn && tunnelPhase == TunnelPhase.starting) {
+    return ('隧道连接中', AppColors.statusAmber, 'Hub 已连接, 远程隧道正在连接');
+  }
+  if (tunnelOn && tunnelPhase == TunnelPhase.off) {
+    // 开关开着但隧道没跑起来 (tunnelStatusLabel 的「未启动」):
+    // 已连接但外部 agent 进不来, 黄灯, 不能报一切正常。
+    return ('隧道未启动', AppColors.statusAmber, 'Hub 已连接, 但远程隧道未启动, 外部 agent 连不上');
   }
   if (tunnelOn &&
       (tunnelPhase == TunnelPhase.failed ||
