@@ -114,6 +114,17 @@ Endpoints (all except /health require X-API-Key; /ops/* take the operator key):
   POST /fleet/action-cards/{id}/execute  one-use guard before the action
   GET  /fleet/wakes                  an agent's own fleet.wake rows (five wake reasons only)
   POST /fleet/sweep                  run the no-AI lease/default sweep now (tenant admin)
+  POST /secrets                      secret vault (docs/secret-vault.md): create/replace
+                                     a secret (tenant admin; value write-only, never
+                                     returned; optional agent_ids replaces grants)
+  GET  /secrets                      list secret names + grants (tenant admin, no values)
+  DELETE /secrets/{name}             delete a secret and its grants (tenant admin)
+  PUT  /secrets/{name}/grants        replace which agents may read it (tenant admin)
+  POST /secrets/rotate               re-encrypt all secrets under the current master
+                                     key (tenant admin; master-key rotation)
+  GET  /agent/secrets                names granted to the calling agent (agent key)
+  GET  /agent/secrets/{name}         read one granted secret (agent key; 403 when not
+                                     granted or nonexistent; audited by name only)
 
 Run:  uvicorn app.main:app --host 127.0.0.1 --port 8000
 """
@@ -165,6 +176,7 @@ from app import workflows as workflow_service
 from app import group_chats as group_chat_service
 from app import fleet as fleet_service
 from app import shared_files as shared_file_service
+from app import secret_vault as vault_service
 from app import skillpedia as skillpedia_service
 from app import wake_notify
 from octopus.fleet import FleetError  # importable via app._p0_path (imported by app.fleet)
@@ -492,6 +504,140 @@ def revoke_connect_keys(agent_id: str, auth=Depends(require_tenant_auth)):
     audit.record(auth["tenant_id"], "connect_code.revoke", agent_id,
                  {"revoked": revoked, "principal": audit.principal(auth)})
     return {"agent_id": agent_id, "revoked": revoked}
+
+
+# --- Secret vault (docs/secret-vault.md) ---
+# Owner (tenant key) writes secrets and grants; only a granted agent,
+# with its own agent credential, can read a value back. The tenant key
+# never reads values. Body fields are untyped on purpose: a pydantic
+# 422 echoes the offending input, and a secret value must never be
+# echoed in any response -- validation is manual and error details are
+# fixed codes (app/secret_vault.py).
+
+_VAULT_ERROR_STATUS = {
+    "invalid_secret_name": 400,
+    "invalid_secret_value": 400,
+    "invalid_agent_id": 400,
+    "unknown_agent": 400,
+    "secret_value_too_large": 413,
+    "secret_not_found": 404,
+    "secret_not_granted": 403,
+    "secret_vault_unavailable": 503,
+    "secret_decrypt_failed": 503,
+}
+
+
+def _vault_http(exc: vault_service.VaultError) -> HTTPException:
+    code = str(exc)
+    return HTTPException(
+        status_code=_VAULT_ERROR_STATUS.get(code, 400), detail=code)
+
+
+class SecretIn(BaseModel):
+    name: object = None
+    value: object = None
+    # None = keep existing grants (create: grant nobody); a list
+    # replaces the grant set.
+    agent_ids: object = None
+
+
+class SecretGrantsIn(BaseModel):
+    agent_ids: object = None
+
+
+def _agent_id_list(raw):
+    if raw is None:
+        return None
+    if not isinstance(raw, list):
+        raise HTTPException(status_code=400, detail="invalid_agent_id")
+    return raw
+
+
+@app.post("/secrets")
+def put_secret(body: SecretIn, auth=Depends(require_tenant_auth)):
+    try:
+        meta, created = vault_service.put_secret(
+            auth["tenant_id"], body.name, body.value,
+            _agent_id_list(body.agent_ids))
+    except vault_service.VaultError as exc:
+        raise _vault_http(exc)
+    audit.record(auth["tenant_id"],
+                 "secret.create" if created else "secret.update",
+                 meta["name"],
+                 {"agent_ids": meta["agent_ids"],
+                  "principal": audit.principal(auth)})
+    return {**meta, "created": created}
+
+
+@app.get("/secrets")
+def list_secrets(auth=Depends(require_tenant_auth)):
+    return vault_service.list_secrets(auth["tenant_id"])
+
+
+@app.post("/secrets/rotate")
+def rotate_secrets(auth=Depends(require_tenant_auth)):
+    try:
+        result = vault_service.rotate(auth["tenant_id"])
+    except vault_service.VaultError as exc:
+        raise _vault_http(exc)
+    audit.record(auth["tenant_id"], "secret.rotate", auth["tenant_id"],
+                 {"rotated": result["rotated"],
+                  "failed": result["failed"],
+                  "principal": audit.principal(auth)})
+    return result
+
+
+@app.delete("/secrets/{name}")
+def delete_secret(name: str, auth=Depends(require_tenant_auth)):
+    try:
+        deleted = vault_service.delete_secret(auth["tenant_id"], name)
+    except vault_service.VaultError as exc:
+        raise _vault_http(exc)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="secret_not_found")
+    audit.record(auth["tenant_id"], "secret.delete", name,
+                 {"principal": audit.principal(auth)})
+    return {"name": name, "deleted": True}
+
+
+@app.put("/secrets/{name}/grants")
+def set_secret_grants(name: str, body: SecretGrantsIn,
+                      auth=Depends(require_tenant_auth)):
+    agent_ids = _agent_id_list(body.agent_ids)
+    if agent_ids is None:
+        raise HTTPException(status_code=400, detail="invalid_agent_id")
+    try:
+        meta = vault_service.set_grants(auth["tenant_id"], name, agent_ids)
+    except vault_service.VaultError as exc:
+        raise _vault_http(exc)
+    audit.record(auth["tenant_id"], "secret.grants", name,
+                 {"agent_ids": meta["agent_ids"],
+                  "principal": audit.principal(auth)})
+    return meta
+
+
+@app.get("/agent/secrets")
+def list_agent_secrets(auth=Depends(require_agent_auth)):
+    return vault_service.list_for_agent(auth["tenant_id"], auth["agent_id"])
+
+
+@app.get("/agent/secrets/{name}")
+def get_agent_secret(name: str, auth=Depends(require_agent_auth)):
+    try:
+        value = vault_service.get_for_agent(
+            auth["tenant_id"], auth["agent_id"], name)
+    except vault_service.VaultError as exc:
+        # 403 for ungranted and nonexistent alike (no existence oracle);
+        # the denial audit records who asked for which name.
+        raise _vault_http(exc)
+    # Audit who took which secret name, when (entry timestamp) -- never
+    # the value. Recorded before the value is returned: if the audit
+    # write fails, the read fails with it (fail closed).
+    audit.record(auth["tenant_id"], "secret.access", name,
+                 {"principal": audit.principal(auth)})
+    return JSONResponse(
+        {"name": name, "value": value},
+        headers={"Cache-Control": "no-store"})
 
 
 # --- #c98gun subscription admission ---
