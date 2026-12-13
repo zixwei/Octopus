@@ -1287,6 +1287,10 @@ class SkillIndexStatus {
     this.generatedAt = '',
     this.stale = false,
     this.error = '',
+    this.checkedAt = 0,
+    this.updated = false,
+    this.unchanged = false,
+    this.refreshing = false,
   });
 
   final int count;
@@ -1296,12 +1300,22 @@ class SkillIndexStatus {
   final bool stale;
   final String error;
 
+  /// 上次查新时间 (epoch 秒); updated/unchanged 只在查新响应里有。
+  final double checkedAt;
+  final bool updated;
+  final bool unchanged;
+  final bool refreshing;
+
   factory SkillIndexStatus.fromJson(Map<String, dynamic> json) {
     return SkillIndexStatus(
       count: readInt(json, 'count') ?? 0,
       generatedAt: readString(json, 'generated_at') ?? '',
       stale: readBool(json, 'stale') ?? false,
       error: readString(json, 'error') ?? '',
+      checkedAt: (json['checked_at'] as num?)?.toDouble() ?? 0,
+      updated: readBool(json, 'updated') ?? false,
+      unchanged: readBool(json, 'unchanged') ?? false,
+      refreshing: readBool(json, 'refreshing') ?? false,
     );
   }
 }
@@ -1368,11 +1382,25 @@ class SkillDetail {
 /// 技能库状态的大白话 (页眉一行)。stale 不说术语, 直接讲后果。
 String skillpediaStatusText(SkillIndexStatus status) {
   final String base = '技能库里共 ${status.count} 个技能';
+  final String when = _skillpediaTimeText(status);
   if (status.stale) {
-    return '$base。现在看的是上次存好的旧清单, 新的暂时拉不到, '
+    return '$base$when。现在看的是上次存好的旧清单, 新的暂时拉不到, '
         '内容可能不是最新, 能正常搜和看。';
   }
-  return '$base, 清单是最新的。';
+  if (status.refreshing) return '$base$when, 正在查有没有新技能...';
+  return '$base$when, 清单是最新的。';
+}
+
+String _skillpediaTimeText(SkillIndexStatus status) {
+  DateTime? t = DateTime.tryParse(status.generatedAt)?.toLocal();
+  if (t == null && status.checkedAt > 0) {
+    t = DateTime.fromMillisecondsSinceEpoch(
+      (status.checkedAt * 1000).round(),
+    );
+  }
+  if (t == null) return '';
+  String two(int v) => v.toString().padLeft(2, '0');
+  return ', 清单更新于 ${t.month}月${t.day}日 ${two(t.hour)}:${two(t.minute)}';
 }
 
 /// 技能库失败的大白话: 不把 Hub 的英文报错原样甩给用户。

@@ -935,13 +935,24 @@ def create_connector(body: ConnectorIn, auth=Depends(require_tenant_auth)):
 
 
 @app.get("/skills/status")
-def skillpedia_status(auth=Depends(require_api_key)):
-    """Skillpedia 索引状态 (条目数/生成时间/是否旧缓存)。"""
+def skillpedia_status(check: bool = False, auth=Depends(require_api_key)):
+    """Skillpedia 索引状态; check=1 时条件查新 (打开页面自动查)。"""
     try:
+        if check:
+            return skillpedia_service.refresh_index()
         _doc, status = skillpedia_service.load_index()
     except skillpedia_service.SkillpediaUnavailable as e:
         raise HTTPException(status_code=502, detail=str(e))
     return status
+
+
+@app.post("/skills/refresh")
+def skillpedia_refresh(auth=Depends(require_api_key)):
+    """手动查新: ETag 条件请求, 失败保留旧索引并在 error 里说明。"""
+    try:
+        return skillpedia_service.refresh_index()
+    except skillpedia_service.SkillpediaUnavailable as e:
+        raise HTTPException(status_code=502, detail=str(e))
 
 
 @app.get("/skills/search")

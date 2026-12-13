@@ -507,8 +507,17 @@ class ApiClient {
   /// Skillpedia 内嵌页: 只走 Hub 已有 /skills/* 端点 (X-API-Key 由
   /// _onRequest 自动带, agent key / 租户 key 均可), 不直连 Skillpedia
   /// 网站, agent 侧接口 (MCP search_skills / get_skill) 不动。
-  Future<SkillIndexStatus> getSkillpediaStatus() async {
-    final Map<String, dynamic> data = await get('/skills/status');
+  Future<SkillIndexStatus> getSkillpediaStatus({bool check = false}) async {
+    final Map<String, dynamic> data = await get(
+      '/skills/status',
+      queryParameters: check ? <String, dynamic>{'check': true} : null,
+    );
+    return SkillIndexStatus.fromJson(data);
+  }
+
+  /// POST /skills/refresh: 手动查新 (Hub 条件请求, 失败保留旧清单)。
+  Future<SkillIndexStatus> refreshSkillpedia() async {
+    final Map<String, dynamic> data = await post('/skills/refresh');
     return SkillIndexStatus.fromJson(data);
   }
 
