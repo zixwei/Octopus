@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:octopus/core/models.dart';
 
 void main() {
+  editProfileTests();
   test('agent 自报名与产品副标', () {
     final Agent a = Agent.fromJson(<String, dynamic>{
       'agent_id': 'xuse',
@@ -29,5 +30,20 @@ void main() {
     });
     expect(m.displayName, '小葵');
     expect(m.productLabel, 'Cue');
+  });
+}
+
+void editProfileTests() {
+  test('agent 职责从 Hub role 字段解析', () {
+    final Agent a = Agent.fromJson(<String, dynamic>{
+      'agent_id': 'muse',
+      'name': '总协调小慕',
+      'product': 'Muse',
+      'role': '总协调 · 主脑',
+    });
+    expect(a.displayName, '总协调小慕');
+    expect(a.role, '总协调 · 主脑');
+    expect(a.toJson()['role'], '总协调 · 主脑');
+    expect(const Agent(agentId: 'x').role, '');
   });
 }

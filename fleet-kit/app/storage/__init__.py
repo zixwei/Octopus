@@ -22,7 +22,8 @@ CREATE TABLE IF NOT EXISTS agents (
     status TEXT NOT NULL DEFAULT 'Pending',
     created_at TEXT NOT NULL,
     last_seen_at TEXT,
-    product TEXT NOT NULL DEFAULT ''
+    product TEXT NOT NULL DEFAULT '',
+    role TEXT NOT NULL DEFAULT ''
 );
 -- Agent wake channels (app/wake_notify.py): how the Hub wakes an agent
 -- when new work lands. One row per (tenant, agent). webhook_secret is
@@ -574,6 +575,12 @@ def init_db() -> None:
             conn.execute(
                 "ALTER TABLE agents ADD COLUMN product TEXT NOT NULL DEFAULT ''"
             )
+        # Owner-set duty/role shown next to the member name (e.g. 总协调).
+        # '' = not set; the app falls back to its local role map.
+        if "role" not in cols:
+            conn.execute(
+                "ALTER TABLE agents ADD COLUMN role TEXT NOT NULL DEFAULT ''"
+            )
         # Migrate older tasks tables (no creator column). NULL = created
         # with a tenant/admin credential.
         task_cols = {
@@ -743,6 +750,43 @@ def set_agent_status(agent_id, status, tenant_id=None):
             conn.commit()
             return True
     return False
+
+
+def update_agent_profile(agent_id, tenant_id, name, role):
+    """Owner edits a member's display name / duty. agent_id and product
+    never change here, so the agent's key and connection stay valid.
+    Emits agent.updated in the same transaction when something actually
+    changes. Returns False only when the agent is not in the tenant."""
+    with connect() as conn:
+        before = conn.execute(
+            "SELECT name, role FROM agents WHERE agent_id = ? AND tenant_id = ?",
+            (agent_id, tenant_id),
+        ).fetchone()
+        if before is None:
+            return False
+        if before["name"] == name and before["role"] == role:
+            return True
+        conn.execute(
+            "UPDATE agents SET name = ?, role = ?"
+            " WHERE agent_id = ? AND tenant_id = ?",
+            (name, role, agent_id, tenant_id),
+        )
+        from app.messaging import build_envelope
+
+        envelope = build_envelope(
+            tenant_id=tenant_id,
+            sender_agent_id="console",
+            recipient_agent_id="console",
+            task_id=agent_id,
+            event_type="agent.updated",
+            payload={"agent_id": agent_id, "name": name, "role": role},
+        )
+        insert_hub_event(
+            conn, tenant_id=tenant_id, task_id=agent_id,
+            event_type="agent.updated", envelope=envelope,
+        )
+        conn.commit()
+        return True
 
 
 # --- #c98gun subscription admission (whitepaper v1.2 §3 principle 8, §5.3) ---

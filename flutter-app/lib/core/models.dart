@@ -41,6 +41,7 @@ class Agent {
     this.subscriptionExpiresAt,
     this.isDemo = false,
     this.product = '',
+    this.role = '',
   });
 
   final String agentId;
@@ -48,6 +49,9 @@ class Agent {
 
   /// agent 自报的产品名 (如 Muse / Cue), 缺失为空串。
   final String product;
+
+  /// 主人定的职责 (Hub agents.role, 编辑成员时改), 缺失为空串。
+  final String role;
 
   /// 显示名: 用户给的名字 (预填或 agent 自报), 没有就用 agent_id。
   String get displayName => name.isEmpty ? agentId : name;
@@ -87,6 +91,7 @@ class Agent {
               ? rawDemo != 0
               : false,
       product: readString(json, 'product') ?? '',
+      role: readString(json, 'role') ?? '',
     );
   }
 
@@ -102,6 +107,7 @@ class Agent {
         'subscription_expires_at': subscriptionExpiresAt?.toIso8601String(),
         'is_demo': isDemo,
         'product': product,
+        'role': role,
       };
 }
 

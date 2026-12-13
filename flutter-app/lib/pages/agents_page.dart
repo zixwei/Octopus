@@ -428,6 +428,8 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
   }
 
   String _roleFor(Agent agent) {
+    // Hub 上的职责为准 (编辑成员存那里, 各处同步); 本地旧映射只兜底。
+    if (agent.role.isNotEmpty) return agent.role;
     final String? role = _roleMap[agent.agentId];
     if (role != null && role.isNotEmpty) return role;
     if (agent.agentId == VendorStore.defaultMainSlot) {
@@ -535,12 +537,14 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
         Offset.zero & overlay.size,
       ),
       items: const <PopupMenuEntry<String>>[
+        PopupMenuItem<String>(value: 'edit', child: Text('编辑成员')),
         PopupMenuItem<String>(value: 'main', child: Text('设为主聊')),
         PopupMenuItem<String>(value: 'wake', child: Text('唤醒方式')),
       ],
     );
     if (choice == 'main') await _setMainSlot(agent.agentId);
     if (choice == 'wake' && mounted) await _openWakeChannel(agent);
+    if (choice == 'edit' && mounted) await _openEditMember(agent);
   }
 
   /// 成员右键菜单「唤醒方式」: 看/改该成员登记的唤醒邮箱与 webhook。
@@ -556,6 +560,22 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                 email: email, webhookUrl: webhookUrl, webhookSecret: secret),
       ),
     );
+  }
+
+  /// 编辑成员: 改显示名/职责存 Hub, agent_id 不变连接不断;
+  /// 保存后刷新列表, 主槽/群聊/任务指派都读同一份成员数据。
+  Future<void> _openEditMember(Agent agent) async {
+    final bool? saved = await showDialog<bool>(
+      context: context,
+      builder: (_) => _EditMemberDialog(
+        agent: agent,
+        initialRole: _roleFor(agent) == '角色未知' ? '' : _roleFor(agent),
+      ),
+    );
+    if (saved == true && mounted) {
+      await _loadLocal();
+      await _refresh();
+    }
   }
 
   /// 「可连接的 agent」入口: 点开看该家接入指引, 指引里可直接添加成员。
@@ -673,6 +693,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
             role: slot == null ? '' : _roleFor(slot),
             state: slot == null ? null : _stateOf(slot),
             onTap: slot == null ? null : () => _openAgent(slot.agentId),
+            onEdit: slot == null ? null : () => _openEditMember(slot),
           ),
         ),
         Padding(
@@ -819,6 +840,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                         selected: a.agentId == _openAgentId,
                         compact: compact,
                         onTap: () => _openAgent(a.agentId),
+                        onEdit: () => _openEditMember(a),
                         onSecondaryTapDown: (TapDownDetails d) =>
                             _showMemberMenu(a, d.globalPosition),
                       ),
@@ -969,9 +991,11 @@ class _MainSlot extends StatelessWidget {
     required this.role,
     required this.state,
     required this.onTap,
+    this.onEdit,
   });
 
   final Agent? agent;
+  final VoidCallback? onEdit;
 
   /// 是否已有真实成员: 没有时只说"未连接", 不突出假槽位名字。
   final bool hasMembers;
@@ -1036,6 +1060,13 @@ class _MainSlot extends StatelessWidget {
                               style: theme.textTheme.titleMedium),
                         ),
                         if (state != null) _StateBadge(state: state!),
+                        if (onEdit != null)
+                          IconButton(
+                            tooltip: '编辑成员',
+                            icon: const Icon(Icons.edit_outlined, size: 16),
+                            visualDensity: VisualDensity.compact,
+                            onPressed: onEdit,
+                          ),
                       ],
                     ),
                     if (sub.isNotEmpty)
@@ -1066,9 +1097,11 @@ class _MemberRow extends StatelessWidget {
     required this.compact,
     required this.onTap,
     required this.onSecondaryTapDown,
+    this.onEdit,
   });
 
   final Agent agent;
+  final VoidCallback? onEdit;
   final String? vendor;
   final String role;
   final AgentState state;
@@ -1125,6 +1158,16 @@ class _MemberRow extends StatelessWidget {
                         ],
                         const SizedBox(width: AppSpacing.sm),
                         _StateBadge(state: state),
+                        if (onEdit != null)
+                          IconButton(
+                            tooltip: '编辑成员',
+                            icon: const Icon(Icons.edit_outlined, size: 15),
+                            visualDensity: VisualDensity.compact,
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(
+                                minWidth: 28, minHeight: 28),
+                            onPressed: onEdit,
+                          ),
                       ],
                     ),
                     Tooltip(
@@ -1745,6 +1788,118 @@ class _MessageBubble extends StatelessWidget {
 }
 
 /// 连接 agent (§4.5, 仅 Windows)。返回新 agent_id, 取消返回 null。
+/// 编辑成员 (主人 2026-12-13 定): 改显示名/职责, 存 Hub 各处同步;
+/// agent_id 不变 (连接不断), 产品名是 agent 自报的, 不在这里改。
+class _EditMemberDialog extends ConsumerStatefulWidget {
+  const _EditMemberDialog({required this.agent, required this.initialRole});
+
+  final Agent agent;
+  final String initialRole;
+
+  @override
+  ConsumerState<_EditMemberDialog> createState() => _EditMemberDialogState();
+}
+
+class _EditMemberDialogState extends ConsumerState<_EditMemberDialog> {
+  late final TextEditingController _name =
+      TextEditingController(text: widget.agent.displayName);
+  late final TextEditingController _role =
+      TextEditingController(text: widget.initialRole);
+  bool _busy = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _role.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    final String name = _name.text.trim();
+    if (name.isEmpty) {
+      setState(() => _error = '名字不能为空');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final String role = _role.text.trim();
+      await ref.read(apiClientProvider).updateAgentProfile(
+            widget.agent.agentId,
+            name: name,
+            role: role,
+          );
+      // 本地旧映射同步一份, 兜底显示与 Hub 一致。
+      await ref.read(vendorStoreProvider).setRole(widget.agent.agentId, role);
+      if (mounted) Navigator.of(context).pop(true);
+    } on ApiException catch (e) {
+      if (mounted) {
+        setState(() => _error = e.message.contains('invalid_name')
+            ? '名字不能用, 换个名字'
+            : e.message.contains('invalid_role')
+                ? '职责不能用, 改一下'
+                : e.message);
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    return AlertDialog(
+      title: const Text('编辑成员'),
+      content: SizedBox(
+        width: 420,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            TextField(
+              controller: _name,
+              enabled: !_busy,
+              decoration: const InputDecoration(labelText: '姓名'),
+            ),
+            const SizedBox(height: AppSpacing.md),
+            TextField(
+              controller: _role,
+              enabled: !_busy,
+              decoration: const InputDecoration(
+                labelText: '职责',
+                hintText: '如 总协调 · 主脑',
+              ),
+            ),
+            const SizedBox(height: AppSpacing.md),
+            Text(
+              'agent_id: ${widget.agent.agentId} (不变, 连接不断)'
+              '${widget.agent.productLabel.isEmpty ? '' : '\n产品: ${widget.agent.productLabel} (agent 自报, 不在这里改)'}',
+              style: theme.textTheme.labelMedium,
+            ),
+            if (_error != null) ...<Widget>[
+              const SizedBox(height: AppSpacing.sm),
+              Text(_error!, style: TextStyle(color: theme.colorScheme.error)),
+            ],
+          ],
+        ),
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: _busy ? null : () => Navigator.of(context).pop(false),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          onPressed: _busy ? null : _save,
+          child: Text(_busy ? '保存中…' : '保存'),
+        ),
+      ],
+    );
+  }
+}
+
 class _RegisterAgentDialog extends ConsumerStatefulWidget {
   const _RegisterAgentDialog({this.initialName = '', this.vendor});
 
