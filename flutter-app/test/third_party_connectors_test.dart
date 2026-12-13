@@ -34,6 +34,13 @@ void main() {
       expect(byId['google-workspace']!.canConnect, isFalse);
       expect(byId['notion']!.canConnect, isFalse);
       expect(byId['slack']!.canConnect, isFalse);
+      // Gemini 云端 agent: API 密钥可真连校验; Antigravity 本地 agent
+      // 走本机直连指引, 不填密钥。
+      expect(byId['gemini']!.canConnect, isTrue);
+      expect(byId['gemini']!.logoAsset, 'assets/connectors/logo-gemini.png');
+      expect(byId['antigravity']!.canConnect, isFalse);
+      expect(byId['antigravity']!.logoAsset,
+          'assets/connectors/logo-antigravity.png');
     });
   });
 

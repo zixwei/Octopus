@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "octopus": {
+      "command": "python3",
+      "args": ["<Octopus 仓库路径>/fleet-kit/mcp_server.py"],
+      "env": {
+        "FLEET_HUB_URL": "<隧道或云 Hub 地址>",
+        "FLEET_AGENT_ID": "gemini",
+        "FLEET_AGENT_API_KEY": "$OCTOPUS_GEMINI_KEY"
+      }
+    }
+  }
+}

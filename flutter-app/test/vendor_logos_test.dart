@@ -1,0 +1,14 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:octopus/core/vendor_logos.dart';
+
+void main() {
+  test('Gemini/Antigravity 产品自报名映射到官方 logo', () {
+    expect(vendorKey('Gemini'), 'gemini');
+    expect(vendorKey('Google Gemini'), 'gemini');
+    expect(vendorKey('Gemini CLI'), 'gemini');
+    expect(vendorKey('Antigravity'), 'antigravity');
+    expect(vendorKey('Google Antigravity'), 'antigravity');
+    expect(VENDOR_LOGOS['antigravity'], 'assets/vendor/logo-antigravity.png');
+    expect(vendorKey('unknown'), isNull);
+  });
+}
