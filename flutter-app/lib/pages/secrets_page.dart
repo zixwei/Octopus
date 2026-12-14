@@ -213,9 +213,27 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
     if (_agents.isEmpty) {
       return const Text('还没有接入的成员, 先在 Agents 页接入, 再回来授权。');
     }
+    final bool allSelected =
+        _agents.every((Agent a) => selected.contains(a.agentId));
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
+        CheckboxListTile(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          title: Text(allSelected ? '全不选' : '全选'),
+          value: allSelected,
+          onChanged: (bool? checked) {
+            setDialogState(() {
+              if (checked ?? false) {
+                selected.addAll(_agents.map((Agent a) => a.agentId));
+              } else {
+                selected.clear();
+              }
+            });
+          },
+        ),
+        const Divider(height: 1),
         for (final Agent agent in _agents)
           CheckboxListTile(
             dense: true,
@@ -295,13 +313,25 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
                   onPressed: saving
                       ? null
                       : () async {
+                          final String name = nameController.text.trim();
+                          if (!RegExp(r'^[A-Za-z0-9][A-Za-z0-9._-]*$')
+                              .hasMatch(name)) {
+                            setDialogState(() => dialogError =
+                                '名字不合法: 用字母或数字开头, 只用字母、数字、点、下划线、连字符 (如 test-key)。');
+                            return;
+                          }
+                          if (valueController.text.isEmpty) {
+                            setDialogState(
+                                () => dialogError = '密钥内容不能为空。');
+                            return;
+                          }
                           setDialogState(() {
                             saving = true;
                             dialogError = null;
                           });
                           try {
                             await ref.read(apiClientProvider).putSecret(
-                                  name: nameController.text.trim(),
+                                  name: name,
                                   value: valueController.text,
                                   agentIds: selected.toList(),
                                 );
@@ -310,6 +340,7 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
                             }
                             await _load();
                           } catch (e) {
+                            if (!dialogContext.mounted) return;
                             setDialogState(() {
                               saving = false;
                               dialogError = e is ApiException

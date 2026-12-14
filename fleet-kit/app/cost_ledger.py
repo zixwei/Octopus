@@ -342,9 +342,19 @@ def summary(auth):
             can_accept, reason = False, "额度已用完"
         else:
             can_accept, reason = True, None
+        product = (agent or {}).get("product") or ""
+        # Counting unit differs by product (owner 2026-12-14): credits
+        # products bill points, API products bill tokens, subscription
+        # seats bill dollars. Label it, never pretend one unit.
+        unit = ("积分" if product.lower() in ("manus", "cue")
+                else "token" if "api" in product.lower()
+                else "美元")
         out.append({
             "agent_id": agent_id,
             "name": b["name"],
+            "product": product,
+            "unit": unit,
+            "has_data": b["entries"] > 0,
             "hub_measured_cents": b["hub_measured_cents"],
             "self_reported_cents": b["self_reported_cents"],
             "subscription_cents": b["subscription_cents"],
