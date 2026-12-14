@@ -1077,7 +1077,7 @@ def _auto_wake_job(payload):
             sender_agent_id=payload.get("sender_agent_id"),
             run_id=run.get("run_id"),
         )
-    elif run.get("status") not in ("completed",):
+    elif run.get("status") not in ("completed", "batched"):
         raise RuntimeError(
             f"adapter run {run.get('run_id')} status={run.get('status')} "
             f"error={run.get('error')}")

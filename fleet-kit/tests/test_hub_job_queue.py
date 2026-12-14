@@ -109,3 +109,9 @@ def test_router_split_routes_still_registered():
                      "/agents/{agent_id}/invoke", "/adapter/runs",
                      "/agents/{agent_id}/digest"):
         assert expected in paths, expected
+
+
+def test_auto_wake_batched_is_terminal(monkeypatch):
+    from app import api_adapter
+    monkeypatch.setattr(api_adapter, "invoke", lambda *a, **k: {"status": "batched", "run_id": "r1"})
+    api_adapter._auto_wake_job({"tenant_id": "t", "agent_id": "a", "prompt": "hi"})
