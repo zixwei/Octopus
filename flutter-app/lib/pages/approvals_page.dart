@@ -299,7 +299,7 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
               );
       if (!mounted) return;
       final String connectString =
-          buildConnectString(tunnel.url!, res['code'] as String);
+          buildConnectString((await ref.read(authStoreProvider).connectHubUrl(tunnel.url))!, res['code'] as String);
       await showDialog<void>(
         context: context,
         builder: (BuildContext ctx) => AlertDialog(
@@ -359,12 +359,12 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
               builder: (BuildContext context, _) => Row(
                 mainAxisAlignment: MainAxisAlignment.end,
                 children: <Widget>[
-                  if (!tunnel.isConnected)
+                  if (!tunnel.isConnected && !ref.read(authStoreProvider).isRemote)
                     const Expanded(
                         child: Text('远程连接还没打开: 先到设置里打开「远程连接」。')),
                   FilledButton(
                     onPressed:
-                        tunnel.isConnected ? () => _makeCodeFor(agent) : null,
+                        (tunnel.isConnected || ref.read(authStoreProvider).isRemote) ? () => _makeCodeFor(agent) : null,
                     child: const Text('生成连接码'),
                   ),
                 ],

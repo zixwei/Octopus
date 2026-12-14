@@ -2190,7 +2190,7 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
                 name: agentName,
               );
       final String connectString =
-          buildConnectString(tunnel.url!, res['code'] as String);
+          buildConnectString((await ref.read(authStoreProvider).connectHubUrl(tunnel.url))!, res['code'] as String);
       if (!mounted) return;
       await showDialog<void>(
         context: context,
