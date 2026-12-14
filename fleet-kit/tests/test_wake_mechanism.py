@@ -153,9 +153,16 @@ def test_task_and_message_wake_signed_content_free_and_coalesced(
                        json.dumps({'tenant-a': ['g1', 'g2', 'console']}))
     _put(client, "g1", {"webhook_url": receiver.url,
                         "webhook_secret": "s3cret-value"})
+    # Step 2 levels: a default (normal) dispatch batches to the next
+    # heartbeat/watch and sends no webhook wake.
+    r = client.post("/tasks", json={"agent_id": "g1", "title": "normal"},
+                    headers=ADMIN)
+    assert r.status_code == 200, r.text
+    assert receiver.posts == []
     r = client.post("/tasks", json={"agent_id": "g1",
                                     "title": "SECRET TITLE",
-                                    "body": "SECRET BODY"},
+                                    "body": "SECRET BODY",
+                                    "level": "urgent"},
                     headers=ADMIN)
     assert r.status_code == 200, r.text
     task_id = r.json()["task_id"]
@@ -176,7 +183,7 @@ def test_task_and_message_wake_signed_content_free_and_coalesced(
     # one merged wake; a duplicate message wakes nobody.
     body = {"sender_agent_id": "g2", "event_type": "reply",
             "recipient_agent_id": "g1", "payload": {"text": "SECRET2"},
-            "idempotency_key": "wake-msg-1"}
+            "idempotency_key": "wake-msg-1", "level": "urgent"}
     r = client.post(f"/tasks/{task_id}/messages", json=body, headers=ADMIN)
     assert r.status_code == 200, r.text
     assert len(receiver.posts) == 1  # coalesced, not sent yet
@@ -216,7 +223,8 @@ def test_group_mention_wakes_only_mentioned(client, receiver, monkeypatch):
 
 def test_email_only_records_not_configured(client, receiver):
     _put(client, "g1", {"email": "g1@example.com"})
-    r = client.post("/tasks", json={"agent_id": "g1", "title": "hi"},
+    r = client.post("/tasks", json={"agent_id": "g1", "title": "hi",
+                                    "level": "urgent"},
                     headers=ADMIN)
     assert r.status_code == 200, r.text
     assert receiver.posts == []
@@ -226,7 +234,8 @@ def test_email_only_records_not_configured(client, receiver):
 
 def test_webhook_failure_never_blocks_main_flow(client):
     _put(client, "g1", {"webhook_url": "http://127.0.0.1:9/wake"})
-    r = client.post("/tasks", json={"agent_id": "g1", "title": "hi"},
+    r = client.post("/tasks", json={"agent_id": "g1", "title": "hi",
+                                    "level": "urgent"},
                     headers=ADMIN)
     assert r.status_code == 200, r.text
     view = client.get("/agents/g1/wake", headers=ADMIN).json()

@@ -138,6 +138,7 @@ def create_task(
     task_class: str = "REQUIRED", task_id: str | None = None,
     group_id: str | None = None, relayed_from_task_id: str | None = None,
     body: str | None = None, client_idempotency_key: str | None = None,
+    level: str = "normal",
 ) -> dict:
     """Create (dispatch) a task. Returns the task dict plus "stored".
 
@@ -180,6 +181,7 @@ def create_task(
                 if client_idempotency_key else None
             ),
             trace_id=trace_id,
+            level=level,
         )
     stored_task_id, stored = db.insert_task(
         task_id, tenant_id, agent_id, title, "submitted", now, now,
@@ -192,6 +194,7 @@ def create_task(
         relayed_from_task_id=relayed_from_task_id,
         dispatch_key=client_idempotency_key,
         body_envelope=body_envelope,
+        level=level,
     )
     task = dict(get_task(stored_task_id))
     # "stored" only appears for keyed dispatches, so responses of legacy

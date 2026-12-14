@@ -95,8 +95,12 @@ def retry_due(tenant_id=None, now=None):
                              d["delivery_id"])
         try:
             from app import wake_notify
+            # A retry is an escalation of an un-ACKed push: urgent, but
+            # still subject to the per-agent wake budget (downgrade is
+            # recorded in the ledger by wake_notify).
             wake_notify.notify(d["tenant_id"], d["recipient_agent_id"],
-                               "delivery_retry", task_id=d["task_id"])
+                               "delivery_retry", task_id=d["task_id"],
+                               level="urgent")
         except Exception:  # noqa: BLE001 -- wake is best-effort
             logger.exception("delivery retry wake failed for %s",
                              d["delivery_id"])

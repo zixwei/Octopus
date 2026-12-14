@@ -476,7 +476,8 @@ def test_open_group_task_gets_the_message_appended(client):
     assert client.post(f"/tasks/{t1}/session/started", headers=KEYS["g1"]).status_code == 200
     second = _send(client, cid, text="补充一句", key="m2", mentions=["g1"]).json()
     d = second["deliveries"]
-    assert d == [{"agent_id": "g1", "mode": "appended", "task_id": t1}]
+    assert d == [{"agent_id": "g1", "mode": "appended", "level": "urgent",
+                  "task_id": t1}]  # @mention defaults to urgent (step 2)
     assert len(_group_tasks(client, cid)) == 3
     bodies = [m for m in _messages(client, t1) if m["event_type"] == "task.body"]
     assert [b["payload"]["text"] for b in bodies][-1] == "补充一句"
