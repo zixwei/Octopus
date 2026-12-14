@@ -33,7 +33,7 @@ from app import storage
 
 LAYERS = ("shared", "private", "ephemeral")
 MAX_TITLE_CHARS = 200
-MAX_CONTENT_CHARS = 20000
+MAX_CONTENT_CHARS = 100000
 MAX_CATEGORY_CHARS = 64
 MAX_SOURCE_CHARS = 500
 
