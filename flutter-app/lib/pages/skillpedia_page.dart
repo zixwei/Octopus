@@ -7,6 +7,7 @@ import '../core/api_client.dart';
 import '../core/models.dart';
 import '../theme/app_theme.dart';
 import '../widgets/app_top_bar.dart';
+import '../widgets/markdown_view.dart';
 
 /// Skillpedia 技能库, 内嵌在 Octopus 里 (主人 2026-12-12: 不是丝滑接入,
 /// 是内嵌)。搜技能、看列表、点开看全文全在本页完成, 不跳网站;
@@ -547,14 +548,7 @@ class _SkillDetailPageState extends ConsumerState<SkillDetailPage> {
                         if (detail == null || detail.content.trim().isEmpty)
                           const Text('这个技能暂时没有全文内容, 回列表看别的技能。')
                         else
-                          SelectableText(
-                            detail.content,
-                            style: const TextStyle(
-                              fontFamily: 'monospace',
-                              fontSize: 13,
-                              height: 1.5,
-                            ),
-                          ),
+                          MarkdownView(markdown: detail.content),
                       ],
                     ),
                   ),
