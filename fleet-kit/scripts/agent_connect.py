@@ -834,6 +834,31 @@ def cmd_quota(args) -> int:
     return emit(*request("GET", "/quota"))
 
 
+def _me():
+    return urllib.parse.quote(AGENT_ID, safe="")
+
+
+def cmd_identity(args) -> int:
+    # Identity stored in the Hub + the packet an API instance is fed.
+    return emit(*request("GET", f"/agents/{_me()}/hub-identity"))
+
+
+def cmd_digest(args) -> int:
+    # Daily-tier (web) batched summary; due flag + identity packet.
+    return emit(*request("GET", f"/agents/{_me()}/digest"))
+
+
+def cmd_digest_collect(args) -> int:
+    # Claim the batch once (batched -> delivered).
+    return emit(*request("POST", f"/agents/{_me()}/digest/collect"))
+
+
+def cmd_adapter_result(args) -> int:
+    run = urllib.parse.quote(args.run_id, safe="")
+    return emit(*request("POST", f"/adapter/runs/{run}/result",
+                         {"result": args.result}))
+
+
 def _valid_slug(slug: str) -> bool:
     # The whitelist alone blocks traversal: no "/" or "\\", and "." /
     # ".." cannot match because the first character must be alphanumeric.
@@ -1487,6 +1512,24 @@ def main(argv=None) -> int:
         "quota", parents=[common],
         help="per-agent quota remaining/used/period/can_accept")
     qp.set_defaults(fn=cmd_quota)
+    ip = sub.add_parser(
+        "identity", parents=[common],
+        help="my Hub-stored identity + assembled identity packet")
+    ip.set_defaults(fn=cmd_identity)
+    dp = sub.add_parser(
+        "digest", parents=[common],
+        help="daily-tier batched digest summary + due flag")
+    dp.set_defaults(fn=cmd_digest)
+    dcp = sub.add_parser(
+        "digest-collect", parents=[common],
+        help="claim the daily batch once (batched -> delivered)")
+    dcp.set_defaults(fn=cmd_digest_collect)
+    arp = sub.add_parser(
+        "adapter-result", parents=[common],
+        help="post a daily-batch result back for one run")
+    arp.add_argument("run_id")
+    arp.add_argument("result")
+    arp.set_defaults(fn=cmd_adapter_result)
     args = parser.parse_args(argv)
 
     if args.command == "redeem":
