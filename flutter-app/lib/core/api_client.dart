@@ -541,7 +541,7 @@ class ApiClient {
     }
   }
 
-  /// 新建舰队卡 (POST /fleet/tasks, tenant admin)。
+  /// 新建任务卡 (POST /fleet/tasks, tenant admin)。
   Future<Map<String, dynamic>> createFleetTask({
     required String taskId,
     required String title,

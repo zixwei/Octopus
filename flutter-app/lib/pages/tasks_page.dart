@@ -300,7 +300,7 @@ class _TasksPageState extends ConsumerState<TasksPage> {
       context: context,
       builder: (dialogContext) => StatefulBuilder(
         builder: (context, setLocal) => AlertDialog(
-          title: const Text('新建舰队卡'),
+          title: const Text('新建任务卡'),
           content: SingleChildScrollView(
             child: Column(mainAxisSize: MainAxisSize.min, children: [
               TextField(controller: titleCtl, decoration: const InputDecoration(labelText: '标题')),
@@ -353,7 +353,7 @@ class _TasksPageState extends ConsumerState<TasksPage> {
           );
       await _loadTasks(showSpinner: false);
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('舰队卡已建')));
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('任务卡已建')));
       }
     } catch (e) {
       if (mounted) {
@@ -383,7 +383,7 @@ class _TasksPageState extends ConsumerState<TasksPage> {
                 OutlinedButton.icon(
                   onPressed: _openNewFleetCardDialog,
                   icon: const Icon(Icons.assignment_add),
-                  label: const Text('新建舰队卡'),
+                  label: const Text('新建任务卡'),
                 ),
                 FilledButton.icon(
                   onPressed: _openNewTaskDialog,
@@ -441,7 +441,7 @@ class _TasksPageState extends ConsumerState<TasksPage> {
         for (final FleetTask t in leased) _FleetTaskRow(task: t),
       ],
       if (otherFleet.isNotEmpty) ...<Widget>[
-        _FleetSectionLabel('舰队任务卡 (${otherFleet.length})'),
+        _FleetSectionLabel('任务卡 (${otherFleet.length})'),
         for (final FleetTask t in otherFleet) _FleetTaskRow(task: t),
       ],
       if (hasFleet && _tasks.isNotEmpty) const _FleetSectionLabel('全部任务'),
