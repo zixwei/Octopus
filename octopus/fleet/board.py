@@ -131,7 +131,7 @@ class Board:
 
     # ---------- tasks ----------
     def add_task(self, task_id, title, depends_on=(), parent=None, status=TaskStatus.OPEN,
-                 dispatcher=None, reviewer=None, assignee=None) -> Task:
+                 dispatcher=None, reviewer=None, assignee=None, acceptance=()) -> Task:
         with self._lock:
             if task_id in self.tasks:
                 raise FleetError(f"{task_id} exists")
@@ -145,6 +145,8 @@ class Board:
                      dispatcher=self._norm(dispatcher) if dispatcher else None,
                      reviewer=self._norm(reviewer) if reviewer else None,
                      assignee=assignee)
+            if acceptance:
+                t.snapshot.acceptance = list(acceptance)
             self.tasks[task_id] = t
             return t
 

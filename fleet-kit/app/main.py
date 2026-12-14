@@ -1490,7 +1490,6 @@ class TaskIn(BaseModel):
     # Realtime step 2 wake level: urgent wakes now, normal (default)
     # batches to the assignee's next heartbeat / long-poll watch,
     # notice is ledger-only and never pushed.
-    acceptance: str = Field(default="", max_length=2000)
     level: str = Field(default="normal",
                        pattern=r"^(urgent|normal|notice)$")
 
@@ -1504,7 +1503,6 @@ class RelayTaskIn(BaseModel):
     agent_id: str = Field(min_length=1)
     title: str | None = None
     task_class: str | None = None
-    acceptance: str = Field(default="", max_length=2000)
     level: str = Field(default="normal",
                        pattern=r"^(urgent|normal|notice)$")
 
@@ -2474,7 +2472,6 @@ class MessageIn(BaseModel):
     trace_id: str | None = Field(default=None, pattern=TRACE_ID_PATTERN)
     correlation_id: str | None = Field(default=None, pattern=TRACE_ID_PATTERN)
     # Wake level for the recipient (see TaskIn.level); default normal.
-    acceptance: str = Field(default="", max_length=2000)
     level: str = Field(default="normal",
                        pattern=r"^(urgent|normal|notice)$")
 
