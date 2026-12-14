@@ -1,4 +1,6 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 /// Minimal Markdown renderer for skill detail pages (owner 2026-12-14):
 /// headings, tables, code blocks, lists, quotes, bold/code inline.
@@ -100,8 +102,10 @@ class MarkdownView extends StatelessWidget {
       }
       blocks.add(Padding(
         padding: const EdgeInsets.only(bottom: 8),
-        child: SelectableText(_inlineText(trimmed),
-            style: theme.textTheme.bodyMedium?.copyWith(height: 1.5)),
+        child: SelectableText.rich(
+          TextSpan(children: _linkSpans(context, trimmed)),
+          style: theme.textTheme.bodyMedium?.copyWith(height: 1.5),
+        ),
       ));
       i++;
     }
@@ -112,13 +116,14 @@ class MarkdownView extends StatelessWidget {
   }
 
   bool _isTableRow(String line) =>
-      line.startsWith('|') && line.endsWith('|') && line.length > 2;
+      line.contains('|') && line.length > 2;
 
   bool _isTableSeparator(String line) =>
       _isTableRow(line) && RegExp(r'^[\|\s:\-]+$').hasMatch(line);
 
   List<String> _cells(String line) => line
-      .substring(1, line.length - 1)
+      .replaceFirst(RegExp(r'^\|'), '')
+      .replaceFirst(RegExp(r'\|$'), '')
       .split('|')
       .map((String c) => _inlineText(c.trim()))
       .toList();
@@ -153,6 +158,37 @@ class MarkdownView extends StatelessWidget {
         ],
       ),
     );
+  }
+
+  /// Link segments are tappable: tap copies the URL (no launcher pkg).
+  List<TextSpan> _linkSpans(BuildContext context, String text) {
+    final List<TextSpan> spans = <TextSpan>[];
+    final RegExp linkRe = RegExp(r'\[([^\]]+)\]\(([^)]+)\)');
+    int last = 0;
+    for (final RegExpMatch m in linkRe.allMatches(text)) {
+      if (m.start > last) {
+        spans.add(TextSpan(text: _inlineText(text.substring(last, m.start))));
+      }
+      final String url = m.group(2)!;
+      spans.add(TextSpan(
+        text: m.group(1),
+        style: TextStyle(
+          color: Theme.of(context).colorScheme.primary,
+          decoration: TextDecoration.underline,
+        ),
+        recognizer: TapGestureRecognizer()
+          ..onTap = () {
+            Clipboard.setData(ClipboardData(text: url));
+            ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(content: Text('链接已复制: $url')));
+          },
+      ));
+      last = m.end;
+    }
+    if (last < text.length) {
+      spans.add(TextSpan(text: _inlineText(text.substring(last))));
+    }
+    return spans;
   }
 
   /// Strip inline markers, keep link text with its URL visible.
