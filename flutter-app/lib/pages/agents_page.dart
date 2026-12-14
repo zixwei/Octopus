@@ -2087,9 +2087,11 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
                 agentId: _registeredId!,
                 name: _name.text.trim(),
               );
+      final String? hubUrl =
+          await ref.read(authStoreProvider).connectHubUrl(tunnel.url);
       if (!mounted) return;
       setState(() =>
-          _connectString = buildConnectString(tunnel.url!, res['code'] as String));
+          _connectString = buildConnectString(hubUrl!, res['code'] as String));
     } on ApiException catch (e) {
       if (mounted) setState(() => _codeError = e.message);
     } finally {
@@ -2167,7 +2169,7 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
                         ],
                       );
                     }
-                    if (!tunnel.isConnected) {
+                    if (!tunnel.isConnected && !ref.read(authStoreProvider).isRemote) {
                       return const Text('远程连接还没打开: 先到设置里打开'
                           '「远程连接」, 连上后再回来生成连接码。');
                     }
@@ -2198,7 +2200,7 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
           ListenableBuilder(
             listenable: tunnel,
             builder: (BuildContext context, _) => FilledButton(
-              onPressed: (_busy || !tunnel.isConnected) ? null : _makeCode,
+              onPressed: (_busy || (!tunnel.isConnected && !ref.read(authStoreProvider).isRemote)) ? null : _makeCode,
               child: const Text('生成连接码'),
             ),
           ),
