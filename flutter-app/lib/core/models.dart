@@ -1809,7 +1809,7 @@ class FleetHeartbeat {
   }
 }
 
-/// P0 舰队任务卡 (与 Hub 任务分开; hubTaskId 为关联的 Hub 任务)。
+/// P0 任务卡 (与 Hub 任务分开; hubTaskId 为关联的 Hub 任务)。
 class FleetTask {
   const FleetTask({
     required this.taskId,
@@ -1929,7 +1929,7 @@ class FleetBoard {
   List<FleetTask> get pendingHandoffTasks =>
       tasks.where((FleetTask t) => t.status == 'pending_handoff').toList();
 
-  /// 其余舰队任务卡 (待领/挂起/完成/作废等), 任务页也要看得见状态。
+  /// 其余任务卡 (待领/挂起/完成/作废等), 任务页也要看得见状态。
   List<FleetTask> get otherTasks => tasks
       .where((FleetTask t) =>
           t.status != 'in_review' &&

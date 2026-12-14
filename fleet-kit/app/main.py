@@ -4104,6 +4104,7 @@ class FleetTaskIn(BaseModel):
     hub_task_id: str | None = None
     reviewer: str | None = Field(default=None, max_length=128)
     assignee: str | None = Field(default=None, max_length=128)
+    acceptance: str = Field(default="", max_length=2000)
     level: str = Field(default="normal",
                        pattern=r"^(urgent|normal|notice)$")
 
@@ -4212,7 +4213,7 @@ def fleet_add_task(body: FleetTaskIn, auth=Depends(require_tenant_auth)):
     t = _fleet_call(fleet_service.add_task, auth["tenant_id"], auth, body.task_id,
                     body.title, body.depends_on, body.hub_task_id,
                     reviewer=body.reviewer, assignee=body.assignee,
-                    level=body.level)
+                    level=body.level, acceptance=body.acceptance)
     if body.assignee:
         # urgent wakes now, normal batches, notice never pushes; the
         # fleet_dispatch delivery itself is the watch/heartbeat payload.

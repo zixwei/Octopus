@@ -300,8 +300,35 @@ class _ReviewFakeApiClient extends _FakeApiClient {
   }
 }
 
-/// P0 舰队板: 一个待审任务、一个租约中任务、两行心跳 (一行超时)、一张操作卡。
+/// P0 任务板: 一个待审任务、一个租约中任务、两行心跳 (一行超时)、一张操作卡。
 class _FleetFakeApiClient extends _FakeApiClient {
+  Map<String, dynamic>? createdFleet;
+  String? reviewedTask;
+  bool? reviewedAccept;
+
+  @override
+  Future<Map<String, dynamic>> createFleetTask({
+    required String taskId,
+    required String title,
+    String? hubTaskId,
+    String? assignee,
+    String? reviewer,
+    String acceptance = '',
+  }) async {
+    createdFleet = <String, dynamic>{
+      'task_id': taskId, 'title': title, 'hub_task_id': hubTaskId,
+      'assignee': assignee, 'reviewer': reviewer, 'acceptance': acceptance,
+    };
+    return <String, dynamic>{'task_id': taskId};
+  }
+
+  @override
+  Future<Map<String, dynamic>> reviewFleetTask(String taskId, bool accept) async {
+    reviewedTask = taskId;
+    reviewedAccept = accept;
+    return <String, dynamic>{'task_id': taskId};
+  }
+
   @override
   Future<FleetBoard> getFleetBoard() async {
     return FleetBoard.fromJson(<String, dynamic>{
@@ -1025,11 +1052,28 @@ void main() {
     expect(find.text('待接手 (1)'), findsOneWidget);
     expect(find.text('交接卡'), findsOneWidget);
     expect(find.textContaining('待接手: wuse'), findsOneWidget);
-    expect(find.text('舰队任务卡 (1)'), findsOneWidget);
+    expect(find.text('任务卡 (1)'), findsOneWidget);
     expect(find.text('待领卡'), findsOneWidget);
     expect(find.text('卡点: Q-007'), findsOneWidget);
     // Hub 任务列表照常显示。
     expect(find.text('测试任务'), findsOneWidget);
+    expect(find.text('验收通过'), findsOneWidget);
+    expect(find.text('新建任务卡'), findsOneWidget);
+  });
+
+  testWidgets('fleet card dialog defaults reviewer to user and creates',
+      (WidgetTester tester) async {
+    final _FleetFakeApiClient api = _FleetFakeApiClient();
+    await tester.pumpWidget(_wrap(const TasksPage(), api));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('新建任务卡'));
+    await tester.pumpAndSettle();
+    expect(find.text('验收标准 (可空)'), findsOneWidget);
+    await tester.enterText(find.byType(TextField).first, '新卡标题');
+    await tester.tap(find.text('建卡'));
+    await tester.pumpAndSettle();
+    expect(api.createdFleet?['title'], '新卡标题');
+    expect(api.createdFleet?['reviewer'], 'user');
   });
 
   testWidgets('AgentsPage shows the P0 heartbeat table with overdue rows',
