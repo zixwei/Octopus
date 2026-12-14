@@ -69,7 +69,8 @@ def retry_due(tenant_id=None, now=None):
         next_retry = (now_dt + timedelta(
             seconds=db.ack_backoff_seconds(attempts))).isoformat()
         if not db.mark_delivery_retry(d["delivery_id"], attempts, next_retry,
-                                      now_iso_str):
+                                      now_iso_str,
+                                      expected_attempts=d["attempts"]):
             continue  # ACKed concurrently; not ours to retry
         db.record_ledger(
             tenant_id=d["tenant_id"], task_id=d["task_id"],

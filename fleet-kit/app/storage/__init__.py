@@ -2866,9 +2866,13 @@ def get_delivery(tenant_id, delivery_id):
     return dict(row) if row else None
 
 
-def list_deliveries(tenant_id, recipient_agent_id=None, status=None, limit=200):
+def list_deliveries(tenant_id, recipient_agent_id=None, status=None,
+                    task_id=None, limit=200):
     sql = "SELECT * FROM deliveries WHERE tenant_id = ?"
     params = [tenant_id]
+    if task_id:
+        sql += " AND task_id = ?"
+        params.append(task_id)
     if recipient_agent_id:
         sql += " AND recipient_agent_id = ?"
         params.append(recipient_agent_id)
@@ -2897,10 +2901,18 @@ def ack_delivery(tenant_id, delivery_id, recipient_agent_id, now=None):
             raise ValueError("recipient mismatch")
         if row["status"] == "acked":
             return dict(row), False
-        conn.execute(
+        cur = conn.execute(
             "UPDATE deliveries SET status = 'acked', acked_at = ?, "
-            "next_retry_at = NULL, updated_at = ? WHERE delivery_id = ?",
+            "next_retry_at = NULL, updated_at = ? "
+            "WHERE delivery_id = ? AND status != 'acked'",
             (now, now, delivery_id))
+        if cur.rowcount == 0:
+            # Lost a concurrent ACK race: the other writer flipped it and
+            # wrote the one ledger ack row; we are the duplicate.
+            fresh = conn.execute(
+                "SELECT * FROM deliveries WHERE delivery_id = ?",
+                (delivery_id,)).fetchone()
+            return dict(fresh), False
         insert_ledger_in_txn(
             conn, tenant_id=tenant_id, task_id=row["task_id"],
             event_type="ack", actor=recipient_agent_id,
@@ -2928,18 +2940,23 @@ def ack_deliveries_for_task_in_txn(conn, *, tenant_id, task_id,
         sql += f" AND kind IN ({','.join('?' for _ in kinds)})"
         params.extend(kinds)
     rows = conn.execute(sql, params).fetchall()
+    flipped = 0
     for row in rows:
-        conn.execute(
+        cur = conn.execute(
             "UPDATE deliveries SET status = 'acked', acked_at = ?, "
-            "next_retry_at = NULL, updated_at = ? WHERE delivery_id = ?",
+            "next_retry_at = NULL, updated_at = ? "
+            "WHERE delivery_id = ? AND status = 'pending'",
             (now, now, row["delivery_id"]))
+        if cur.rowcount == 0:
+            continue  # concurrently ACKed; its writer owns the ledger row
+        flipped += 1
         insert_ledger_in_txn(
             conn, tenant_id=tenant_id, task_id=task_id, event_type="ack",
             actor=recipient_agent_id, recipient=recipient_agent_id,
             detail={"delivery_id": row["delivery_id"], "kind": row["kind"],
                     "ref_id": row["ref_id"], "via": "claim"},
             idempotency_key=f"ack:{row['delivery_id']}", created_at=now)
-    return len(rows)
+    return flipped
 
 
 def due_deliveries(now, tenant_id=None, limit=200):
@@ -2955,13 +2972,21 @@ def due_deliveries(now, tenant_id=None, limit=200):
         return [dict(r) for r in conn.execute(sql, params).fetchall()]
 
 
-def mark_delivery_retry(delivery_id, attempts, next_retry_at, now):
+def mark_delivery_retry(delivery_id, attempts, next_retry_at, now,
+                        expected_attempts=None):
+    # Guard on the attempts value the caller read: a concurrent sweep /
+    # retry-due that already bumped it makes rowcount 0, so the loser
+    # does not re-emit delivery.retry / re-wake for the same attempt.
+    if expected_attempts is None:
+        expected_attempts = attempts - 1
     with connect() as conn:
         cur = conn.execute(
             "UPDATE deliveries SET attempts = ?, next_retry_at = ?, "
             "last_attempt_at = ?, updated_at = ? "
-            "WHERE delivery_id = ? AND status = 'pending'",
-            (attempts, next_retry_at, now, now, delivery_id))
+            "WHERE delivery_id = ? AND status = 'pending' "
+            "AND attempts = ?",
+            (attempts, next_retry_at, now, now, delivery_id,
+             expected_attempts))
         conn.commit()
         return cur.rowcount > 0
 

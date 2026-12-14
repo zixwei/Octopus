@@ -1676,8 +1676,8 @@ def task_ledger(task_id: str, auth=Depends(require_api_key)):
         raise HTTPException(status_code=404, detail="task not found")
     return {"task_id": task_id,
             "ledger": db.list_task_ledger(auth["tenant_id"], task_id),
-            "deliveries": [d for d in db.list_deliveries(auth["tenant_id"])
-                           if d["task_id"] == task_id]}
+            "deliveries": db.list_deliveries(auth["tenant_id"],
+                                             task_id=task_id)}
 
 
 @app.get("/fleet/tasks/{task_id}/ledger")
@@ -1695,8 +1695,8 @@ def fleet_task_ledger(task_id: str, auth=Depends(require_api_key)):
             raise HTTPException(status_code=404, detail="task not found")
     return {"task_id": task_id,
             "ledger": db.list_task_ledger(auth["tenant_id"], task_id),
-            "deliveries": [d for d in db.list_deliveries(auth["tenant_id"])
-                           if d["task_id"] == task_id]}
+            "deliveries": db.list_deliveries(auth["tenant_id"],
+                                             task_id=task_id)}
 
 
 @app.get("/deliveries/mine")

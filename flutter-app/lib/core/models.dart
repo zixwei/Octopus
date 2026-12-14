@@ -170,6 +170,24 @@ class LedgerEntry {
         return '未确认, 重试推送';
       case 'delivery_undelivered':
         return '未送达';
+      case 'released':
+        return '释放';
+      case 'suspended':
+        return '暂停';
+      case 'resumed':
+        return '恢复';
+      case 'blocked':
+        return '卡住';
+      case 'unblocked':
+        return '解除卡住';
+      case 'escalated':
+        return '升级处理';
+      case 'method_banned':
+        return '方法禁用';
+      case 'action_card':
+        return '行动卡';
+      case 'fleet_event':
+        return '舰队事件';
       case 'failed':
         return '失败';
       case 'cancelled':
