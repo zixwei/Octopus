@@ -336,6 +336,7 @@ def test_rework_deliver_stale_and_retry_idempotent(client):
     r = client.post(path, json={"output_ref": "pr-9", "cost_cents": 33},
                     headers=C1)
     assert r.status_code == 200, r.text
-    assert r.json()["stale"] is True and r.json()["cost_entry"] is None
+    # No ledger row on stale: cost_entry key absent (old shape kept).
+    assert r.json()["stale"] is True and "cost_entry" not in r.json()
     entries = client.get("/costs", headers=ADMIN).json()["entries"]
     assert len([e for e in entries if e["task_id"] == "T-9"]) == 1

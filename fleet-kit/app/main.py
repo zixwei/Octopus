@@ -4003,8 +4003,13 @@ def fleet_deliver(attempt_id: str, body: FleetDeliverIn, auth=Depends(require_ap
                 "tokens_in": body.tokens_in, "tokens_out": body.tokens_out,
                 "model": body.model, "note": f"deliver {attempt_id}"},
             idempotency_key=f"deliver:{auth['tenant_id']}:{attempt_id}")
-    return {"attempt_id": attempt_id, "in_review": accepted,
-            "stale": not accepted, "cost_entry": cost_entry}
+    # Keep the pre-cost response shape {attempt_id, in_review, stale};
+    # cost_entry rides along only when a ledger row was recorded.
+    view = {"attempt_id": attempt_id, "in_review": accepted,
+            "stale": not accepted}
+    if cost_entry is not None:
+        view["cost_entry"] = cost_entry
+    return view
 
 
 @app.post("/fleet/tasks/{task_id}/review")
