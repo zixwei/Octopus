@@ -726,7 +726,7 @@ CREATE INDEX IF NOT EXISTS idx_adapter_runs_agent
 
 -- Multi-device physical runners for a logical agent_id (Mac / Windows / Linux).
 CREATE TABLE IF NOT EXISTS agent_runners (
-    runner_id TEXT PRIMARY KEY,
+    runner_id TEXT NOT NULL,
     tenant_id TEXT NOT NULL DEFAULT 'default',
     agent_id TEXT NOT NULL,
     device_name TEXT NOT NULL DEFAULT '',
@@ -739,7 +739,8 @@ CREATE TABLE IF NOT EXISTS agent_runners (
     is_active INTEGER NOT NULL DEFAULT 1,
     last_seen_at TEXT NOT NULL,
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, runner_id)
 );
 CREATE INDEX IF NOT EXISTS idx_agent_runners_tenant_agent
     ON agent_runners(tenant_id, agent_id, is_active, last_seen_at);
@@ -791,6 +792,41 @@ def connect() -> sqlite3.Connection:
 def init_db() -> None:
     with connect() as conn:
         conn.executescript(SCHEMA)
+        # agent_runners shipped briefly with a global runner_id PRIMARY KEY;
+        # runner ids are only unique per tenant, so rebuild with the
+        # composite (tenant_id, runner_id) key when the old shape is found.
+        runner_sql_row = conn.execute(
+            "SELECT sql FROM sqlite_master "
+            "WHERE type = 'table' AND name = 'agent_runners'"
+        ).fetchone()
+        if runner_sql_row and "runner_id TEXT PRIMARY KEY" in (runner_sql_row[0] or ""):
+            conn.executescript(
+                """
+                ALTER TABLE agent_runners RENAME TO agent_runners_old_pk;
+                CREATE TABLE agent_runners (
+                    runner_id TEXT NOT NULL,
+                    tenant_id TEXT NOT NULL DEFAULT 'default',
+                    agent_id TEXT NOT NULL,
+                    device_name TEXT NOT NULL DEFAULT '',
+                    os_name TEXT NOT NULL DEFAULT '',
+                    workspace_path TEXT NOT NULL DEFAULT '',
+                    repo TEXT NOT NULL DEFAULT '',
+                    branch TEXT NOT NULL DEFAULT '',
+                    commit_sha TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'online',
+                    is_active INTEGER NOT NULL DEFAULT 1,
+                    last_seen_at TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (tenant_id, runner_id)
+                );
+                INSERT OR IGNORE INTO agent_runners
+                    SELECT * FROM agent_runners_old_pk;
+                DROP TABLE agent_runners_old_pk;
+                CREATE INDEX IF NOT EXISTS idx_agent_runners_tenant_agent
+                    ON agent_runners(tenant_id, agent_id, is_active, last_seen_at);
+                """
+            )
         # Migrate older 6-column agents tables (no tenant_id).
         cols = {
             r[1] for r in conn.execute("PRAGMA table_info(agents)").fetchall()
@@ -5480,21 +5516,27 @@ def upsert_agent_runner(
                 (now_iso, tenant_id, agent_id, runner_id),
             )
         existing = conn.execute(
-            "SELECT runner_id FROM agent_runners "
+            "SELECT runner_id, agent_id FROM agent_runners "
             "WHERE tenant_id = ? AND runner_id = ?",
             (tenant_id, runner_id),
         ).fetchone()
+        if existing and existing["agent_id"] != agent_id:
+            # A runner_id belongs to the agent that first registered it;
+            # another agent reusing the id must not hijack the runner.
+            raise ValueError(
+                f"runner_id {runner_id!r} is already registered to another agent"
+            )
         if existing:
             conn.execute(
-                "UPDATE agent_runners SET agent_id = ?, device_name = ?, "
+                "UPDATE agent_runners SET device_name = ?, "
                 "os_name = ?, workspace_path = ?, repo = ?, branch = ?, "
                 "commit_sha = ?, status = 'online', is_active = ?, "
                 "last_seen_at = ?, updated_at = ? "
-                "WHERE tenant_id = ? AND runner_id = ?",
+                "WHERE tenant_id = ? AND runner_id = ? AND agent_id = ?",
                 (
-                    agent_id, device_name, os_name, workspace_path,
+                    device_name, os_name, workspace_path,
                     repo, branch, commit_sha, 1 if takeover else 0,
-                    now_iso, now_iso, tenant_id, runner_id,
+                    now_iso, now_iso, tenant_id, runner_id, agent_id,
                 ),
             )
         else:
@@ -5554,6 +5596,7 @@ def touch_agent_runner(
     branch: str | None = None,
     commit_sha: str | None = None,
     status: str = "online",
+    agent_id: str | None = None,
 ) -> dict | None:
     with connect() as conn:
         row = conn.execute(
@@ -5561,6 +5604,8 @@ def touch_agent_runner(
             (tenant_id, runner_id),
         ).fetchone()
         if not row:
+            return None
+        if agent_id is not None and row["agent_id"] != agent_id:
             return None
         conn.execute(
             "UPDATE agent_runners SET repo = ?, branch = ?, commit_sha = ?, "

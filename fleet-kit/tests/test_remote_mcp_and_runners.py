@@ -281,3 +281,101 @@ def test_remote_mcp_group_send_auto_wakes_cloud_gemini(hub, monkeypatch):
     tl = _call_tool(hub, "group_read", {"chat_id": chat_id, "limit": 20})
     assert tl["ok"] is True
     assert "[Gemini云端]" in json.dumps(tl["data"]["entries"], ensure_ascii=False)
+
+
+def _call_tool_raw(client, name, arguments=None, headers=None, req_id=20):
+    r = _mcp(
+        client,
+        "tools/call",
+        {"name": name, "arguments": arguments or {}},
+        headers=headers,
+        req_id=req_id,
+    )
+    assert r.status_code == 200, r.text
+    res = r.json()["result"]
+    return res["isError"], json.loads(res["content"][0]["text"])
+
+
+def test_send_task_dispatches_and_respects_delegation(hub, monkeypatch):
+    # Tenant credential dispatches as console; task really lands.
+    sent = _call_tool(
+        hub,
+        "send_task",
+        {"agent_id": "antigravity", "title": "MCP 派单", "body": "做完回报"},
+        headers=ADMIN,
+    )
+    assert sent["ok"] is True
+    task_id = sent["data"]["task_id"]
+    got = _call_tool(hub, "get_task", {"task_id": task_id})
+    assert got["data"]["task"]["agent_id"] == "antigravity"
+
+    # Agent credential without delegation whitelist / issued-key pairing
+    # is refused, same boundary as REST POST /tasks.
+    monkeypatch.setattr(storage, "has_issued_agent_key", lambda *a, **k: False)
+    monkeypatch.delenv("AI_FLEET_TASK_DELEGATION", raising=False)
+    is_err, payload = _call_tool_raw(
+        hub, "send_task", {"agent_id": "muse", "title": "越权派单"}
+    )
+    assert is_err is True
+    assert "not permitted" in payload["error"]
+
+    # Non-string arguments are a clean tool error, never a 500.
+    is_err, _ = _call_tool_raw(
+        hub, "send_task", {"agent_id": "muse", "title": 123}, headers=ADMIN
+    )
+    assert is_err is True
+
+
+def test_runner_hijack_and_cross_tenant_id_reuse(hub):
+    _call_tool(hub, "register_runner", {"runner_id": "runner-shared",
+                                        "device_name": "AntiMac"})
+    # Another agent in the same tenant cannot take over the runner_id.
+    is_err, payload = _call_tool_raw(
+        hub,
+        "register_runner",
+        {"runner_id": "runner-shared", "device_name": "MuseBox"},
+        headers=MUSE_BEARER,
+    )
+    assert is_err is True
+    rows = hub.get("/runners?agent_id=antigravity", headers=ADMIN).json()["runners"]
+    assert {r["runner_id"]: r["device_name"] for r in rows}["runner-shared"] == "AntiMac"
+
+    # The same runner_id in another tenant is a different runner (composite PK).
+    other = storage.upsert_agent_runner(
+        tenant_id="tenant-b", agent_id="antigravity", runner_id="runner-shared",
+        device_name="OtherTenant", os_name="", workspace_path="", repo="",
+        branch="", commit_sha="", now_iso="2026-12-14T00:00:00+00:00",
+    )
+    assert other["tenant_id"] == "tenant-b"
+    assert other["device_name"] == "OtherTenant"
+
+
+def test_handoff_and_task_reads_require_participation(hub):
+    task = hub.post(
+        "/tasks",
+        headers=ADMIN,
+        json={"agent_id": "antigravity", "title": "参与者边界"},
+    ).json()
+    task_id = task["task_id"]
+
+    # muse is neither assignee nor creator: no read, no handoff write.
+    is_err, _ = _call_tool_raw(
+        hub, "get_task", {"task_id": task_id}, headers=MUSE_BEARER
+    )
+    assert is_err is True
+    is_err, _ = _call_tool_raw(
+        hub,
+        "save_handoff",
+        {"task_id": task_id, "summary": "旁观者污染"},
+        headers=MUSE_BEARER,
+    )
+    assert is_err is True
+    assert hub.get(
+        f"/tasks/{task_id}/handoff", headers=MUSE_BEARER
+    ).status_code == 404
+
+    # The assignee can do both.
+    ok = _call_tool(
+        hub, "save_handoff", {"task_id": task_id, "summary": "本人快照"}
+    )
+    assert ok["ok"] is True

@@ -34,7 +34,11 @@ def _now_iso() -> str:
 
 
 def _clean(val: str | None, limit: int = MAX_FIELD) -> str:
-    return (val or "").strip()[:limit]
+    if val is None:
+        return ""
+    if not isinstance(val, str):
+        raise HTTPException(status_code=400, detail="expected a string value")
+    return val.strip()[:limit]
 
 
 def _resolve_target_agent(auth: dict, requested_agent_id: str | None) -> str:
@@ -71,19 +75,22 @@ def register_runner_record(
         raise HTTPException(status_code=404, detail="agent not found")
     now = _now_iso()
     rid = _clean(runner_id, 128) or f"runner-{uuid.uuid4().hex[:12]}"
-    runner = db.upsert_agent_runner(
-        tenant_id=tenant_id,
-        agent_id=agent_id,
-        runner_id=rid,
-        device_name=_clean(device_name, 128),
-        os_name=_clean(os_name, 64),
-        workspace_path=_clean(workspace_path, 512),
-        repo=_clean(repo, 256),
-        branch=_clean(branch, 256),
-        commit_sha=_clean(commit_sha, 64),
-        now_iso=now,
-        takeover=bool(takeover),
-    )
+    try:
+        runner = db.upsert_agent_runner(
+            tenant_id=tenant_id,
+            agent_id=agent_id,
+            runner_id=rid,
+            device_name=_clean(device_name, 128),
+            os_name=_clean(os_name, 64),
+            workspace_path=_clean(workspace_path, 512),
+            repo=_clean(repo, 256),
+            branch=_clean(branch, 256),
+            commit_sha=_clean(commit_sha, 64),
+            now_iso=now,
+            takeover=bool(takeover),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
     db.set_agent_last_seen(agent_id, now, tenant_id=tenant_id)
     handoffs = db.list_task_handoffs(tenant_id, agent_id=agent_id, limit=1)
     return {
@@ -109,12 +116,26 @@ def save_handoff_record(
     task = db.get_task(task_id)
     if not task or task.get("tenant_id") != tenant_id:
         raise HTTPException(status_code=404, detail="task not found")
+    # Only a task participant (assignee or creator) may write its handoff
+    # snapshot; a same-tenant bystander must not pollute it.
+    if agent_id not in (task.get("agent_id"), task.get("created_by_agent_id")):
+        raise HTTPException(
+            status_code=403,
+            detail="only a task participant can save its handoff snapshot",
+        )
     if not _clean(summary, MAX_LONG_FIELD):
         raise HTTPException(status_code=400, detail="summary is required")
+    if artifacts is not None and not isinstance(artifacts, list):
+        raise HTTPException(status_code=400, detail="artifacts must be a list")
     now = _now_iso()
-    if runner_id and not device_name:
-        r_row = db.get_agent_runner(tenant_id, runner_id)
-        if r_row:
+    if runner_id:
+        r_row = db.get_agent_runner(tenant_id, _clean(runner_id, 128))
+        if r_row and r_row.get("agent_id") != agent_id:
+            raise HTTPException(
+                status_code=403,
+                detail="runner_id belongs to another agent",
+            )
+        if r_row and not device_name:
             device_name = r_row.get("device_name", "")
             repo = repo or r_row.get("repo", "")
             branch = branch or r_row.get("branch", "")
@@ -131,15 +152,19 @@ def save_handoff_record(
         commit_sha=_clean(commit_sha, 64),
         summary=_clean(summary, MAX_LONG_FIELD),
         next_steps=_clean(next_steps, MAX_LONG_FIELD),
-        artifacts=list(artifacts or [])[:50],
+        artifacts=[
+            _clean(a, 512) for a in list(artifacts or [])[:50]
+            if isinstance(a, str) and a.strip()
+        ],
         created_at=now,
     )
     if runner_id:
         db.touch_agent_runner(
-            tenant_id, runner_id, now,
+            tenant_id, _clean(runner_id, 128), now,
             repo=handoff["repo"],
             branch=handoff["branch"],
             commit_sha=handoff["commit_sha"],
+            agent_id=agent_id,
         )
     db.record_ledger(
         tenant_id=tenant_id,
@@ -228,6 +253,7 @@ def runner_heartbeat(
         branch=_clean(payload.branch, 256) if payload.branch is not None else None,
         commit_sha=_clean(payload.commit_sha, 64) if payload.commit_sha is not None else None,
         status=_clean(payload.status, 32) or "online",
+        agent_id=existing["agent_id"],
     )
     db.set_agent_last_seen(existing["agent_id"], now, tenant_id=auth["tenant_id"])
     return updated
@@ -276,6 +302,11 @@ def get_task_handoffs(
 ):
     task = db.get_task(task_id)
     if not task or task.get("tenant_id") != auth["tenant_id"]:
+        raise HTTPException(status_code=404, detail="task not found")
+    caller = auth.get("agent_id")
+    if caller and caller not in (
+        task.get("agent_id"), task.get("created_by_agent_id")
+    ):
         raise HTTPException(status_code=404, detail="task not found")
     rows = db.list_task_handoffs(auth["tenant_id"], task_id=task_id, limit=limit)
     return {
