@@ -300,7 +300,7 @@ class _ReviewFakeApiClient extends _FakeApiClient {
   }
 }
 
-/// P0 舰队板: 一个待审任务、一个租约中任务、两行心跳 (一行超时)、一张操作卡。
+/// P0 任务板: 一个待审任务、一个租约中任务、两行心跳 (一行超时)、一张操作卡。
 class _FleetFakeApiClient extends _FakeApiClient {
   @override
   Future<FleetBoard> getFleetBoard() async {
@@ -1025,7 +1025,7 @@ void main() {
     expect(find.text('待接手 (1)'), findsOneWidget);
     expect(find.text('交接卡'), findsOneWidget);
     expect(find.textContaining('待接手: wuse'), findsOneWidget);
-    expect(find.text('舰队任务卡 (1)'), findsOneWidget);
+    expect(find.text('任务卡 (1)'), findsOneWidget);
     expect(find.text('待领卡'), findsOneWidget);
     expect(find.text('卡点: Q-007'), findsOneWidget);
     // Hub 任务列表照常显示。

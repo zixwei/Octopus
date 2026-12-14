@@ -149,7 +149,7 @@ class _TasksPageState extends ConsumerState<TasksPage> {
     }
   }
 
-  /// 舰队板单独拉: 失败只保留旧数据, 不挡任务列表 (Hub 未升级时为空板)。
+  /// 任务板单独拉: 失败只保留旧数据, 不挡任务列表 (Hub 未升级时为空板)。
   Future<void> _loadFleet() async {
     try {
       final FleetBoard board =
@@ -285,13 +285,26 @@ class _TasksPageState extends ConsumerState<TasksPage> {
     );
   }
 
+  Future<void> _reviewFleetTask(FleetTask task, bool accept) async {
+    try {
+      await ref.read(apiClientProvider).reviewFleetTask(task.taskId, accept);
+      await _loadTasks(showSpinner: false);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('验收操作失败: $e')));
+      }
+    }
+  }
+
   Future<void> _openNewFleetCardDialog() async {
     final titleCtl = TextEditingController();
+    final acceptanceCtl = TextEditingController();
     final idCtl = TextEditingController(
         text: 'T-${DateTime.now().millisecondsSinceEpoch % 100000}');
     String? hubTaskId;
     String? assignee;
-    String? reviewer = 'owner';
+    String? reviewer = 'user';
     final members = <String>{
       for (final h in _fleet.heartbeats) h.role,
       'muse', 'xuse', 'wuse', 'guse',
@@ -304,6 +317,7 @@ class _TasksPageState extends ConsumerState<TasksPage> {
           content: SingleChildScrollView(
             child: Column(mainAxisSize: MainAxisSize.min, children: [
               TextField(controller: titleCtl, decoration: const InputDecoration(labelText: '标题')),
+              TextField(controller: acceptanceCtl, decoration: const InputDecoration(labelText: '验收标准 (可空)')),
               TextField(controller: idCtl, decoration: const InputDecoration(labelText: '卡号 (如 T-101)')),
               DropdownButtonFormField<String?>(
                 value: hubTaskId,
@@ -328,7 +342,7 @@ class _TasksPageState extends ConsumerState<TasksPage> {
                 value: reviewer,
                 decoration: const InputDecoration(labelText: '验收人'),
                 items: [
-                  const DropdownMenuItem<String?>(value: 'owner', child: Text('主人')),
+                  const DropdownMenuItem<String?>(value: 'user', child: Text('主人')),
                   for (final m in members) DropdownMenuItem<String?>(value: m, child: Text(m)),
                 ],
                 onChanged: (v) => setLocal(() => reviewer = v),
@@ -350,6 +364,7 @@ class _TasksPageState extends ConsumerState<TasksPage> {
             hubTaskId: hubTaskId,
             assignee: assignee,
             reviewer: reviewer,
+            acceptance: acceptanceCtl.text.trim(),
           );
       await _loadTasks(showSpinner: false);
       if (mounted) {
@@ -430,7 +445,7 @@ class _TasksPageState extends ConsumerState<TasksPage> {
     final List<Widget> fleetRows = <Widget>[
       if (inReview.isNotEmpty) ...<Widget>[
         _FleetSectionLabel('待审 (${inReview.length})'),
-        for (final FleetTask t in inReview) _FleetTaskRow(task: t),
+        for (final FleetTask t in inReview) _FleetTaskRow(task: t, onReview: _reviewFleetTask),
       ],
       if (pendingHandoff.isNotEmpty) ...<Widget>[
         _FleetSectionLabel('待接手 (${pendingHandoff.length})'),
@@ -484,9 +499,10 @@ class _FleetSectionLabel extends StatelessWidget {
 
 /// P0 舰队任务一行: 状态、持有人与当前尝试、租约到期。只读。
 class _FleetTaskRow extends StatelessWidget {
-  const _FleetTaskRow({required this.task});
+  const _FleetTaskRow({required this.task, this.onReview});
 
   final FleetTask task;
+  final void Function(FleetTask, bool)? onReview;
 
   @override
   Widget build(BuildContext context) {
@@ -529,6 +545,12 @@ class _FleetTaskRow extends StatelessWidget {
                 '派单: ${task.dispatcher ?? '-'} · 验收: ${task.reviewer ?? '-'}',
                 style: theme.textTheme.bodySmall,
               ),
+            if (task.status == 'in_review' && onReview != null)
+              Row(children: [
+                FilledButton(onPressed: () => onReview!(task, true), child: const Text('验收通过')),
+                const SizedBox(width: AppSpacing.sm),
+                OutlinedButton(onPressed: () => onReview!(task, false), child: const Text('退回')),
+              ]),
             if (task.blocker.isNotEmpty && task.blocker != 'none')
               Text('卡点: ${task.blocker}', style: theme.textTheme.bodySmall),
           ],
