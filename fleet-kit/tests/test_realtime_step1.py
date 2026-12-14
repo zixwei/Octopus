@@ -180,10 +180,8 @@ def test_fleet_chain_dispatch_claim_deliver_rework_accept(client):
     assert r.status_code == 200, r.text
 
     kinds = [e["event_type"] for e in _events(client, "T-1", fleet=True)["ledger"]]
-    assert kinds[0] == "dispatched"
-    for expected in ("ack", "claimed", "delivered", "rework", "accepted"):
-        assert expected in kinds, kinds
-    assert kinds.index("rework") < kinds.index("accepted")
+    assert kinds == ["dispatched", "claimed", "ack", "delivered",
+                     "rework", "claimed", "delivered", "accepted"], kinds
 
 
 def test_presence_online_offline_lease_expired(client):
@@ -216,3 +214,39 @@ def test_presence_online_offline_lease_expired(client):
     agents = {a["agent_id"]: a for a in client.get("/agents", headers=ADMIN).json()}
     assert agents["coder"]["presence_state"] == "lease_expired"
     assert agents["coder"]["lease_expires_at"] is not None
+
+
+def test_guards_retry_attempts_task_filter_and_done_heartbeat(client):
+    """wuse #172 rework: retry attempts guard, list_deliveries task_id
+    pushdown, DONE heartbeat with stale lease is not lease_expired."""
+    from app import storage as db
+    r = client.post("/tasks", json={"agent_id": "coder", "title": "job"},
+                    headers=ADMIN)
+    task_id = r.json()["task_id"]
+    d = db.list_deliveries("tenant-a", task_id=task_id)
+    assert len(d) == 1
+    assert db.list_deliveries("tenant-a", task_id="no-such-task") == []
+    did = d[0]["delivery_id"]
+    now = datetime.now(timezone.utc).isoformat()
+    # Stale expected_attempts (concurrent sweep already bumped): no-op.
+    assert db.mark_delivery_retry(did, 2, now, now,
+                                  expected_attempts=99) is False
+    assert db.list_deliveries("tenant-a", task_id=task_id)[0]["attempts"] == 1
+    assert db.mark_delivery_retry(did, 2, now, now,
+                                  expected_attempts=1) is True
+    # Second writer with the same read value loses.
+    assert db.mark_delivery_retry(did, 2, now, now,
+                                  expected_attempts=1) is False
+
+    from app import fleet as fleet_service
+    from octopus.fleet.models import AgentStatus, Heartbeat
+    past = datetime.now(timezone.utc) - timedelta(hours=2)
+    hb = Heartbeat(role="coder", status=AgentStatus.DONE,
+                   attempt_id="T-1#1", at=past, lease_expires=past)
+    view = fleet_service.heartbeat_view(hb, datetime.now(timezone.utc))
+    assert view["lease_expired"] is False
+    assert view["presence_state"] != "lease_expired"
+    hb2 = Heartbeat(role="coder", status=AgentStatus.WORKING,
+                    attempt_id="T-1#1", at=past, lease_expires=past)
+    view2 = fleet_service.heartbeat_view(hb2, datetime.now(timezone.utc))
+    assert view2["lease_expired"] is True
