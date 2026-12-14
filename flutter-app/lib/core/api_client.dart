@@ -541,6 +541,23 @@ class ApiClient {
     }
   }
 
+  /// 新建舰队卡 (POST /fleet/tasks, tenant admin)。
+  Future<Map<String, dynamic>> createFleetTask({
+    required String taskId,
+    required String title,
+    String? hubTaskId,
+    String? assignee,
+    String? reviewer,
+  }) {
+    return post('/fleet/tasks', data: <String, dynamic>{
+      'task_id': taskId,
+      'title': title,
+      if (hubTaskId != null && hubTaskId.isNotEmpty) 'hub_task_id': hubTaskId,
+      if (assignee != null && assignee.isNotEmpty) 'assignee': assignee,
+      if (reviewer != null && reviewer.isNotEmpty) 'reviewer': reviewer,
+    });
+  }
+
   Future<BudgetSummary> getBudgetSummary(String tenantId) async {
     final Map<String, dynamic> data = await get('/budgets/${_enc(tenantId)}');
     return BudgetSummary.fromJson(data);
