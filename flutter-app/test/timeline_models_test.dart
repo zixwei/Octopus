@@ -63,6 +63,30 @@ void main() {
           'lease_expired': false,
           'presence_state': 'online',
         },
+        'heartbeat_history': <dynamic>[
+          <String, dynamic>{
+            'seq': 1,
+            'at': '2026-12-14T12:00:05+00:00',
+            'role': 'coder',
+            'status': 'working',
+            'status_label': '工作中',
+            'attempt_id': 'T-1#1',
+            'task_id': 'T-1',
+            'lease_expires': '2026-12-14T13:00:00+00:00',
+            'progress': 'claimed',
+          },
+          <String, dynamic>{
+            'seq': 2,
+            'at': '2026-12-14T12:10:00+00:00',
+            'role': 'coder',
+            'status': 'working',
+            'status_label': '工作中',
+            'attempt_id': 'T-1#1',
+            'task_id': 'T-1',
+            'lease_expires': '2026-12-14T13:10:00+00:00',
+            'progress': 'halfway',
+          },
+        ],
         'ack_summary': <String, dynamic>{
           'total': 1,
           'acked': 1,
@@ -109,11 +133,28 @@ void main() {
       expect(tl.lease.secondsRemaining, 1800.0);
       expect(tl.attempts.single.attemptId, 'T-1#1');
       expect(tl.heartbeatCurrent?.progress, 'halfway');
+      expect(tl.heartbeatHistory.length, 2);
+      expect(tl.heartbeatHistory.first.summary, '工作中 · claimed');
+      expect(tl.heartbeatHistory.last.seq, 2);
+      expect(tl.heartbeatHistory.last.attemptId, 'T-1#1');
+      expect(tl.heartbeatHistory.last.taskId, 'T-1');
       expect(tl.ackSummary.firstAckLatencySeconds, 12.0);
       expect(tl.result.statusLabel, '进行中');
       expect(tl.auditSummary.latestSeq, 7);
       expect(tl.costSummary.totalLabel, r'$2.00');
       expect(tl.gaps, contains('heartbeat_history_missing'));
+    });
+
+    test('heartbeat beat summary falls back to raw status', () {
+      final TimelineHeartbeatBeat beat =
+          TimelineHeartbeatBeat.fromJson(<String, dynamic>{
+        'seq': 'bad',
+        'status': 'lost',
+        'progress': '',
+      });
+      expect(beat.seq, 0);
+      expect(beat.summary, 'lost');
+      expect(beat.attemptId, isNull);
     });
 
     test('tolerates missing and mistyped fields', () {
@@ -131,6 +172,7 @@ void main() {
       expect(tl.ackSummary.total, 0);
       expect(tl.costSummary.byTier, isEmpty);
       expect(tl.heartbeatCurrent, isNull);
+      expect(tl.heartbeatHistory, isEmpty);
       expect(tl.gaps, isEmpty);
     });
   });
