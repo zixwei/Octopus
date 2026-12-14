@@ -792,6 +792,46 @@ CREATE INDEX IF NOT EXISTS idx_task_handoffs_task
 CREATE INDEX IF NOT EXISTS idx_task_handoffs_agent
     ON task_handoffs(tenant_id, agent_id, created_at);
 
+-- P3 GitHub native linkage (app/github_link.py, docs/github-link.md):
+-- webhook deliveries (idempotency on the GitHub delivery id), PR ->
+-- fleet-task links, and repo/branch edit locks with conflict warnings.
+-- The webhook secret is env-only and never enters these tables.
+CREATE TABLE IF NOT EXISTS github_events (
+    delivery_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    action TEXT NOT NULL DEFAULT '',
+    repo TEXT NOT NULL DEFAULT '',
+    pr_number INTEGER,
+    summary_json TEXT NOT NULL DEFAULT '{}',
+    result_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS github_pr_links (
+    tenant_id TEXT NOT NULL,
+    repo TEXT NOT NULL,
+    pr_number INTEGER NOT NULL,
+    fleet_task_id TEXT,
+    agent_id TEXT,
+    branch TEXT NOT NULL DEFAULT '',
+    state TEXT NOT NULL DEFAULT 'open',
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, repo, pr_number)
+);
+CREATE TABLE IF NOT EXISTS repo_locks (
+    lock_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    repo TEXT NOT NULL,
+    branch TEXT NOT NULL DEFAULT '',
+    paths_json TEXT NOT NULL DEFAULT '[]',
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    released_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_repo_locks_tenant_repo
+    ON repo_locks (tenant_id, repo, released_at);
 """
 
 
