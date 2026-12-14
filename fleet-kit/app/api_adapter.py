@@ -288,9 +288,14 @@ def put_adapter(tenant_id, agent_id, body):
         # Write through to the sole source so /capabilities, the
         # identity packet and the dispatch summary agree; an empty
         # list really clears.
+        # Preserve level/note for names that already exist; only
+        # genuinely new names land as secondary.
+        prior = {r["capability"]: (r["level"], r["note"])
+                 for r in storage.capability_rows(tenant_id, agent_id)}
         storage.replace_capabilities(
             tenant_id, agent_id,
-            [(c, "secondary", "") for c in row["capabilities"]],
+            [(c, *prior.get(c, ("secondary", "")))
+             for c in row["capabilities"]],
             row["updated_at"])
     return _public_adapter(saved)
 
@@ -317,9 +322,11 @@ def set_response_tier(tenant_id, agent_id, tier_value):
                  "(准实时) / daily (日询)")
     existing = _public_adapter(
         storage.get_agent_adapter(tenant_id, agent_id)) or {}
+    # No "capabilities" key: tier switch must not rewrite the
+    # capability table (level/note/excluded rows are owner data).
     body = {k: existing.get(k) for k in (
         "provider", "model", "base_url", "key_source", "secret_name",
-        "env_var", "capabilities", "permissions", "instructions",
+        "env_var", "permissions", "instructions",
         "memory_summary", "task_context", "daily_batch_time",
         "price_in_cents_per_1k", "price_out_cents_per_1k",
         "budget_cap_cents", "enabled")}

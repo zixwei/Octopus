@@ -449,3 +449,20 @@ def test_env_whitelist_and_ssrf_and_capability_sole_source(client):
     packet = client.get("/agents/api1/hub-identity",
                         headers=ADMIN).json()["identity_packet"]
     assert packet["capabilities"] == []
+
+
+def test_tier_switch_preserves_capability_metadata(client):
+    put_api_adapter(client, capabilities=["code", "review"])
+    storage.replace_capabilities(
+        "tenant-a", "api1",
+        [("code", "primary", "主力"), ("review", "secondary", ""),
+         ("deploy", "excluded", "不派")],
+        "2026-12-14T00:00:00+00:00")
+    r = client.patch("/agents/api1", json={"response_tier": "daily"},
+                     headers=ADMIN)
+    assert r.status_code == 200, r.text
+    rows = {r["capability"]: (r["level"], r["note"])
+            for r in storage.capability_rows("tenant-a", "api1")}
+    assert rows == {"code": ("primary", "主力"),
+                    "review": ("secondary", ""),
+                    "deploy": ("excluded", "不派")}
