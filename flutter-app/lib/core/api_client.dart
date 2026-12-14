@@ -324,6 +324,14 @@ class ApiClient {
         .toList();
   }
 
+  /// 派单时间线 (Buildathon #b9f7g0): 账本链 + ACK + 租约/尝试 +
+  /// 心跳 + 审计/成本摘要, 一次拉全。
+  Future<TaskTimeline> getTaskTimeline(String taskId) async {
+    final Map<String, dynamic> data =
+        await get('/tasks/${_enc(taskId)}/timeline');
+    return TaskTimeline.fromJson(data);
+  }
+
   Future<TaskMessage> sendTaskMessage(
       String taskId, Map<String, dynamic> body) async {
     final Map<String, dynamic> data =

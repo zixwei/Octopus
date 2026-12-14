@@ -223,6 +223,488 @@ class LedgerEntry {
   }
 }
 
+
+/// 派单时间线读模型 (GET /tasks/{id}/timeline, Buildathon #b9f7g0):
+/// 账本链 + ACK + 租约/尝试 + 心跳 + 审计/成本摘要一次返回。
+/// 生成草稿: AMD Token Lab DeepSeek-V4-Flash; wuse 复核改定。
+/// 派单时间线 (GET /tasks/{id}/timeline)。
+class TaskTimeline {
+  const TaskTimeline({
+    this.taskId = '',
+    this.fleetTaskId,
+    this.hubTaskId,
+    this.entries = const [],
+    this.lease = const TimelineLease(),
+    this.attempts = const [],
+    this.heartbeatCurrent,
+    this.ackSummary = const TimelineAckSummary(),
+    this.result = const TimelineResult(),
+    this.auditSummary = const TimelineAuditSummary(),
+    this.costSummary = const TimelineCostSummary(),
+    this.gaps = const [],
+  });
+
+  final String taskId;
+  final String? fleetTaskId;
+  final String? hubTaskId;
+  final List<TimelineEntry> entries;
+  final TimelineLease lease;
+  final List<TimelineAttempt> attempts;
+  final TimelineHeartbeat? heartbeatCurrent;
+  final TimelineAckSummary ackSummary;
+  final TimelineResult result;
+  final TimelineAuditSummary auditSummary;
+  final TimelineCostSummary costSummary;
+  final List<String> gaps;
+
+  factory TaskTimeline.fromJson(Map<String, dynamic> json) {
+    return TaskTimeline(
+      taskId: readString(json, 'task_id') ?? '',
+      fleetTaskId: readString(json, 'fleet_task_id'),
+      hubTaskId: readString(json, 'hub_task_id'),
+      entries: (json['entries'] is List)
+          ? (json['entries'] as List)
+              .map((dynamic item) => TimelineEntry.fromJson(asJsonMap(item)))
+              .toList()
+          : const [],
+      lease: json['lease'] is Map
+          ? TimelineLease.fromJson(asJsonMap(json['lease']))
+          : const TimelineLease(),
+      attempts: (json['attempts'] is List)
+          ? (json['attempts'] as List)
+              .map((dynamic item) => TimelineAttempt.fromJson(asJsonMap(item)))
+              .toList()
+          : const [],
+      heartbeatCurrent: json['heartbeat_current'] is Map
+          ? TimelineHeartbeat.fromJson(asJsonMap(json['heartbeat_current']))
+          : null,
+      ackSummary: json['ack_summary'] is Map
+          ? TimelineAckSummary.fromJson(asJsonMap(json['ack_summary']))
+          : const TimelineAckSummary(),
+      result: json['result'] is Map
+          ? TimelineResult.fromJson(asJsonMap(json['result']))
+          : const TimelineResult(),
+      auditSummary: json['audit_summary'] is Map
+          ? TimelineAuditSummary.fromJson(asJsonMap(json['audit_summary']))
+          : const TimelineAuditSummary(),
+      costSummary: json['cost_summary'] is Map
+          ? TimelineCostSummary.fromJson(asJsonMap(json['cost_summary']))
+          : const TimelineCostSummary(),
+      gaps: _parseStringList(json['gaps']),
+    );
+  }
+}
+
+/// 时间线条目。
+class TimelineEntry {
+  const TimelineEntry({
+    this.seq = 0,
+    this.at,
+    this.eventType = '',
+    this.category = '',
+    this.label = '',
+    this.actor = '',
+    this.recipient = '',
+    this.detail = const {},
+  });
+
+  final int seq;
+  final DateTime? at;
+  final String eventType;
+  final String category;
+  final String label;
+  final String actor;
+  final String recipient;
+  final Map<String, dynamic> detail;
+
+  /// 从 detail 中提取关键字段生成简短摘要。
+  String get detailSummary {
+    const keys = [
+      'slug',
+      'summary',
+      'query',
+      'reason',
+      'risk',
+      'title',
+      'verb',
+      'note',
+      'output_ref',
+    ];
+    final parts = <String>[];
+    for (final key in keys) {
+      final value = detail[key];
+      if (value is String && value.isNotEmpty) {
+        parts.add(value);
+      }
+    }
+    return parts.join(' · ');
+  }
+
+  factory TimelineEntry.fromJson(Map<String, dynamic> json) {
+    return TimelineEntry(
+      seq: (json['seq'] is num) ? (json['seq'] as num).toInt() : 0,
+      at: _parseDateTime(json['at']),
+      eventType: readString(json, 'event_type') ?? '',
+      category: readString(json, 'category') ?? '',
+      label: readString(json, 'label') ?? '',
+      actor: readString(json, 'actor') ?? '',
+      recipient: readString(json, 'recipient') ?? '',
+      detail: asJsonMap(json['detail']),
+    );
+  }
+}
+
+/// 租约信息。
+class TimelineLease {
+  const TimelineLease({
+    this.holder,
+    this.currentAttempt,
+    this.leaseExpires,
+    this.leaseMinutes,
+    this.leaseState = 'none',
+    this.secondsRemaining,
+  });
+
+  final String? holder;
+  final String? currentAttempt;
+  final DateTime? leaseExpires;
+  final int? leaseMinutes;
+  final String leaseState;
+  final double? secondsRemaining;
+
+  factory TimelineLease.fromJson(Map<String, dynamic> json) {
+    return TimelineLease(
+      holder: readString(json, 'holder'),
+      currentAttempt: readString(json, 'current_attempt'),
+      leaseExpires: _parseDateTime(json['lease_expires']),
+      leaseMinutes: (json['lease_minutes'] is num)
+          ? (json['lease_minutes'] as num).toInt()
+          : null,
+      leaseState: readString(json, 'lease_state') ?? 'none',
+      secondsRemaining: (json['seconds_remaining'] is num)
+          ? (json['seconds_remaining'] as num).toDouble()
+          : null,
+    );
+  }
+}
+
+/// 尝试记录。
+class TimelineAttempt {
+  const TimelineAttempt({
+    this.attemptId = '',
+    this.role = '',
+    this.status = '',
+    this.startedAt,
+    this.endedAt,
+    this.note = '',
+  });
+
+  final String attemptId;
+  final String role;
+  final String status;
+  final DateTime? startedAt;
+  final DateTime? endedAt;
+  final String note;
+
+  factory TimelineAttempt.fromJson(Map<String, dynamic> json) {
+    return TimelineAttempt(
+      attemptId: readString(json, 'attempt_id') ?? '',
+      role: readString(json, 'role') ?? '',
+      status: readString(json, 'status') ?? '',
+      startedAt: _parseDateTime(json['started_at']),
+      endedAt: _parseDateTime(json['ended_at']),
+      note: readString(json, 'note') ?? '',
+    );
+  }
+}
+
+/// 心跳信息。
+class TimelineHeartbeat {
+  const TimelineHeartbeat({
+    this.role = '',
+    this.status = '',
+    this.attemptId = '',
+    this.at,
+    this.leaseExpires,
+    this.progress = '',
+    this.overdue = false,
+    this.leaseExpired = false,
+    this.presenceState = '',
+  });
+
+  final String role;
+  final String status;
+  final String attemptId;
+  final DateTime? at;
+  final DateTime? leaseExpires;
+  final String progress;
+  final bool overdue;
+  final bool leaseExpired;
+  final String presenceState;
+
+  factory TimelineHeartbeat.fromJson(Map<String, dynamic> json) {
+    return TimelineHeartbeat(
+      role: readString(json, 'role') ?? '',
+      status: readString(json, 'status') ?? '',
+      attemptId: readString(json, 'attempt_id') ?? '',
+      at: _parseDateTime(json['at']),
+      leaseExpires: _parseDateTime(json['lease_expires']),
+      progress: readString(json, 'progress') ?? '',
+      overdue: json['overdue'] == true,
+      leaseExpired: json['lease_expired'] == true,
+      presenceState: readString(json, 'presence_state') ?? '',
+    );
+  }
+}
+
+/// 确认汇总。
+class TimelineAckSummary {
+  const TimelineAckSummary({
+    this.total = 0,
+    this.acked = 0,
+    this.pending = 0,
+    this.undelivered = 0,
+    this.firstAckLatencySeconds,
+    this.deliveries = const [],
+  });
+
+  final int total;
+  final int acked;
+  final int pending;
+  final int undelivered;
+  final double? firstAckLatencySeconds;
+  final List<TimelineDelivery> deliveries;
+
+  factory TimelineAckSummary.fromJson(Map<String, dynamic> json) {
+    return TimelineAckSummary(
+      total: (json['total'] is num) ? (json['total'] as num).toInt() : 0,
+      acked: (json['acked'] is num) ? (json['acked'] as num).toInt() : 0,
+      pending: (json['pending'] is num) ? (json['pending'] as num).toInt() : 0,
+      undelivered: (json['undelivered'] is num)
+          ? (json['undelivered'] as num).toInt()
+          : 0,
+      firstAckLatencySeconds: (json['first_ack_latency_seconds'] is num)
+          ? (json['first_ack_latency_seconds'] as num).toDouble()
+          : null,
+      deliveries: (json['deliveries'] is List)
+          ? (json['deliveries'] as List)
+              .map((dynamic item) => TimelineDelivery.fromJson(asJsonMap(item)))
+              .toList()
+          : const [],
+    );
+  }
+}
+
+/// 投递记录。
+class TimelineDelivery {
+  const TimelineDelivery({
+    this.deliveryId = '',
+    this.kind = '',
+    this.recipientAgentId = '',
+    this.level = '',
+    this.status = '',
+    this.attempts = 0,
+    this.maxAttempts = 0,
+    this.nextRetryAt,
+    this.ackedAt,
+  });
+
+  final String deliveryId;
+  final String kind;
+  final String recipientAgentId;
+  final String level;
+  final String status;
+  final int attempts;
+  final int maxAttempts;
+  final DateTime? nextRetryAt;
+  final DateTime? ackedAt;
+
+  factory TimelineDelivery.fromJson(Map<String, dynamic> json) {
+    return TimelineDelivery(
+      deliveryId: readString(json, 'delivery_id') ?? '',
+      kind: readString(json, 'kind') ?? '',
+      recipientAgentId: readString(json, 'recipient_agent_id') ?? '',
+      level: readString(json, 'level') ?? '',
+      status: readString(json, 'status') ?? '',
+      attempts: (json['attempts'] is num)
+          ? (json['attempts'] as num).toInt()
+          : 0,
+      maxAttempts: (json['max_attempts'] is num)
+          ? (json['max_attempts'] as num).toInt()
+          : 0,
+      nextRetryAt: _parseDateTime(json['next_retry_at']),
+      ackedAt: _parseDateTime(json['acked_at']),
+    );
+  }
+}
+
+/// 结果信息。
+class TimelineResult {
+  const TimelineResult({
+    this.eventType,
+    this.label,
+    this.at,
+    this.actor,
+    this.detail = const {},
+    this.status,
+    this.statusLabel,
+    this.snapshot,
+  });
+
+  final String? eventType;
+  final String? label;
+  final DateTime? at;
+  final String? actor;
+  final Map<String, dynamic> detail;
+  final String? status;
+  final String? statusLabel;
+  final TimelineSnapshot? snapshot;
+
+  factory TimelineResult.fromJson(Map<String, dynamic> json) {
+    return TimelineResult(
+      eventType: readString(json, 'event_type'),
+      label: readString(json, 'label'),
+      at: _parseDateTime(json['at']),
+      actor: readString(json, 'actor'),
+      detail: asJsonMap(json['detail']),
+      status: readString(json, 'status'),
+      statusLabel: readString(json, 'status_label'),
+      snapshot: json['snapshot'] is Map
+          ? TimelineSnapshot.fromJson(asJsonMap(json['snapshot']))
+          : null,
+    );
+  }
+}
+
+/// 快照信息。
+class TimelineSnapshot {
+  const TimelineSnapshot({
+    this.goal = '',
+    this.done = const [],
+    this.blocker = '',
+    this.nextSteps = const [],
+    this.updatedAt,
+    this.updatedBy = '',
+  });
+
+  final String goal;
+  final List<String> done;
+  final String blocker;
+  final List<String> nextSteps;
+  final DateTime? updatedAt;
+  final String updatedBy;
+
+  factory TimelineSnapshot.fromJson(Map<String, dynamic> json) {
+    return TimelineSnapshot(
+      goal: readString(json, 'goal') ?? '',
+      done: _parseStringList(json['done']),
+      blocker: readString(json, 'blocker') ?? '',
+      nextSteps: _parseStringList(json['next_steps']),
+      updatedAt: _parseDateTime(json['updated_at']),
+      updatedBy: readString(json, 'updated_by') ?? '',
+    );
+  }
+}
+
+/// 审计汇总。
+class TimelineAuditSummary {
+  const TimelineAuditSummary({
+    this.count = 0,
+    this.latestSeq,
+    this.latestAt,
+    this.latestHash,
+    this.actions = const [],
+    this.entries = const [],
+  });
+
+  final int count;
+  final int? latestSeq;
+  final DateTime? latestAt;
+  final String? latestHash;
+  final List<String> actions;
+  final List<TimelineAuditEntry> entries;
+
+  factory TimelineAuditSummary.fromJson(Map<String, dynamic> json) {
+    return TimelineAuditSummary(
+      count: (json['count'] is num) ? (json['count'] as num).toInt() : 0,
+      latestSeq: (json['latest_seq'] is num)
+          ? (json['latest_seq'] as num).toInt()
+          : null,
+      latestAt: _parseDateTime(json['latest_at']),
+      latestHash: readString(json, 'latest_hash'),
+      actions: _parseStringList(json['actions']),
+      entries: (json['entries'] is List)
+          ? (json['entries'] as List)
+              .map((dynamic item) => TimelineAuditEntry.fromJson(asJsonMap(item)))
+              .toList()
+          : const [],
+    );
+  }
+}
+
+/// 审计条目。
+class TimelineAuditEntry {
+  const TimelineAuditEntry({
+    this.seq = 0,
+    this.action = '',
+    this.target = '',
+    this.at,
+    this.principal = const {},
+  });
+
+  final int seq;
+  final String action;
+  final String target;
+  final DateTime? at;
+  final Map<String, dynamic> principal;
+
+  factory TimelineAuditEntry.fromJson(Map<String, dynamic> json) {
+    return TimelineAuditEntry(
+      seq: (json['seq'] is num) ? (json['seq'] as num).toInt() : 0,
+      action: readString(json, 'action') ?? '',
+      target: readString(json, 'target') ?? '',
+      at: _parseDateTime(json['at']),
+      principal: asJsonMap(json['principal']),
+    );
+  }
+}
+
+/// 成本汇总。
+class TimelineCostSummary {
+  const TimelineCostSummary({
+    this.totalCents = 0,
+    this.byTier = const {},
+    this.count = 0,
+  });
+
+  final int totalCents;
+  final Map<String, int> byTier;
+  final int count;
+
+  /// 格式化总金额为美元字符串，如 $2.00。
+  String get totalLabel {
+    final dollars = totalCents / 100;
+    return '\$${dollars.toStringAsFixed(2)}';
+  }
+
+  factory TimelineCostSummary.fromJson(Map<String, dynamic> json) {
+    final byTierRaw = asJsonMap(json['by_tier']);
+    final byTier = <String, int>{};
+    byTierRaw.forEach((key, value) {
+      if (value is num) {
+        byTier[key] = value.toInt();
+      }
+    });
+    return TimelineCostSummary(
+      totalCents: (json['total_cents'] is num)
+          ? (json['total_cents'] as num).toInt()
+          : 0,
+      byTier: byTier,
+      count: (json['count'] is num) ? (json['count'] as num).toInt() : 0,
+    );
+  }
+}
+
 /// 成员的唤醒方式 (GET/PUT /agents/{id}/wake): 新任务/消息/群聊 @ 时
 /// Hub 怎么叫醒它。webhook 密钥只写不读, 这里只有 hasWebhookSecret;
 /// emailDelivery 为 not_configured 时邮箱只是登记, Hub 还不会发信。
