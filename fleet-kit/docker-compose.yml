@@ -13,6 +13,11 @@ services:
       AI_FLEET_PORT: "8000"
       AI_FLEET_TENANT_API_KEYS: "${AI_FLEET_TENANT_API_KEYS:?AI_FLEET_TENANT_API_KEYS is required}"
       AI_FLEET_AGENT_API_KEYS: "${AI_FLEET_AGENT_API_KEYS:?AI_FLEET_AGENT_API_KEYS is required}"
+      # Cloud adapter auto-wake (Gemini near_realtime): without these two
+      # passthroughs the host values never reach the container and
+      # auto-wake silently stays off.
+      AI_FLEET_ADAPTER_AUTO_WAKE: "${AI_FLEET_ADAPTER_AUTO_WAKE:-0}"
+      OCTOPUS_AGENT_KEY_GEMINI: "${OCTOPUS_AGENT_KEY_GEMINI:-}"
     volumes:
       - fleet-data:/data
     healthcheck:

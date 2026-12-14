@@ -55,6 +55,38 @@ def _require_agent(auth: dict) -> str:
     return agent_id
 
 
+def _s(args: dict, key: str, default: str = "") -> str:
+    """String argument or a clean ValueError (never an AttributeError 500)."""
+    val = args.get(key)
+    if val is None:
+        return default
+    if not isinstance(val, str):
+        raise ValueError(f"{key} must be a string")
+    return val.strip()
+
+
+def _i(args: dict, key: str, default: int) -> int:
+    val = args.get(key, default)
+    if val is None:
+        return default
+    if isinstance(val, bool) or not isinstance(val, int):
+        raise ValueError(f"{key} must be an integer")
+    return val
+
+
+def _task_for_caller(tenant_id: str, caller_agent: str | None, task_id: str) -> dict:
+    """Tenant-scoped task lookup; an agent credential only sees tasks it
+    participates in (assignee or creator), same boundary as REST."""
+    task = db.get_task(task_id)
+    if not task or task.get("tenant_id") != tenant_id:
+        raise ValueError("task not found")
+    if caller_agent and caller_agent not in (
+        task.get("agent_id"), task.get("created_by_agent_id")
+    ):
+        raise ValueError("task not found")
+    return task
+
+
 TOOLS_SPEC = [
     {
         "name": "list_agents",
@@ -248,17 +280,38 @@ def _call_tool(name: str, args: dict, auth: dict) -> dict:
         return res
 
     if name == "send_task":
-        target = (args.get("agent_id") or "").strip()
-        title = (args.get("title") or "").strip()
-        body_text = args.get("body") or None
-        level = (args.get("level") or "normal").strip()
+        target = _s(args, "agent_id")
+        title = _s(args, "title")
+        body_text = _s(args, "body") or None
+        level = _s(args, "level", "normal") or "normal"
         if not target or not title:
             raise ValueError("agent_id and title are required")
+        if level not in ("normal", "urgent", "notice"):
+            raise ValueError("level must be normal, urgent, or notice")
+        # Same delegation boundary as REST POST /tasks: an agent credential
+        # may only dispatch to whitelisted assignees (owner-connected agents
+        # with issued keys may DM each other). Tenant credentials dispatch
+        # as the operator/console, never impersonating an agent.
+        if caller_agent:
+            both_connected = (
+                db.has_issued_agent_key(tenant_id, caller_agent)
+                and db.has_issued_agent_key(tenant_id, target)
+            )
+            if not both_connected and not orchestrator.can_delegate_task(
+                tenant_id, caller_agent, target
+            ):
+                raise HTTPException(
+                    status_code=403,
+                    detail=(
+                        f"agent '{caller_agent}' not permitted to create "
+                        f"task for agent '{target}'"
+                    ),
+                )
         task = orchestrator.create_task(
+            tenant_id,
             target,
             title,
-            tenant_id=tenant_id,
-            sender_agent_id=caller_agent or "console",
+            created_by_agent_id=caller_agent,
             body=body_text,
             level=level,
         )
@@ -280,20 +333,19 @@ def _call_tool(name: str, args: dict, auth: dict) -> dict:
         return task
 
     if name == "get_task":
-        task_id = (args.get("task_id") or "").strip()
-        task = db.get_task(task_id)
-        if not task or task.get("tenant_id") != tenant_id:
-            raise ValueError("task not found")
+        task_id = _s(args, "task_id")
+        task = _task_for_caller(tenant_id, caller_agent, task_id)
         return {"task": task, "messages": bus.list_for_task(task_id)}
 
     if name == "send_message":
         agent_id = _require_agent(auth)
-        recipient = (args.get("recipient_agent_id") or "").strip()
-        task_id = (args.get("task_id") or "").strip()
-        text = (args.get("text") or "").strip()
-        event_type = (args.get("event_type") or "message").strip()
+        recipient = _s(args, "recipient_agent_id")
+        task_id = _s(args, "task_id")
+        text = _s(args, "text")
+        event_type = _s(args, "event_type", "message") or "message"
         if not recipient or not task_id or not text:
             raise ValueError("recipient_agent_id, task_id, and text are required")
+        _task_for_caller(tenant_id, agent_id, task_id)
         return bus.send(
             tenant_id=tenant_id,
             sender_agent_id=agent_id,
@@ -306,11 +358,9 @@ def _call_tool(name: str, args: dict, auth: dict) -> dict:
 
     if name == "reply":
         agent_id = _require_agent(auth)
-        task_id = (args.get("task_id") or "").strip()
-        text = (args.get("text") or "").strip()
-        task = db.get_task(task_id)
-        if not task or task.get("tenant_id") != tenant_id:
-            raise ValueError("task not found")
+        task_id = _s(args, "task_id")
+        text = _s(args, "text")
+        task = _task_for_caller(tenant_id, agent_id, task_id)
         prior = sorted(bus.list_for_task(task_id), key=lambda m: m["created_at"])
         recipient = next(
             (
@@ -333,15 +383,13 @@ def _call_tool(name: str, args: dict, auth: dict) -> dict:
         )
 
     if name == "get_messages":
-        task_id = (args.get("task_id") or "").strip()
-        task = db.get_task(task_id)
-        if not task or task.get("tenant_id") != tenant_id:
-            raise ValueError("task not found")
+        task_id = _s(args, "task_id")
+        _task_for_caller(tenant_id, caller_agent, task_id)
         return {"messages": bus.list_for_task(task_id)}
 
     if name == "get_events":
-        after_seq = max(0, int(args.get("after_seq", 0) or 0))
-        limit = max(1, min(int(args.get("limit", 50) or 50), 200))
+        after_seq = max(0, _i(args, "after_seq", 0))
+        limit = max(1, min(_i(args, "limit", 50), 200))
         rows = db.list_hub_events_after(after_seq, tenant_id=tenant_id, limit=limit)
         events = [
             {
@@ -358,12 +406,12 @@ def _call_tool(name: str, args: dict, auth: dict) -> dict:
 
     if name == "list_deliveries":
         agent_id = _require_agent(auth)
-        limit = max(1, min(int(args.get("limit", 50) or 50), 200))
+        limit = max(1, min(_i(args, "limit", 50), 200))
         items = db.watch_deliveries(tenant_id, agent_id, since=0, limit=limit)
         return {"deliveries": items, "count": len(items)}
 
     if name == "list_approvals":
-        status = args.get("status")
+        status = _s(args, "status") or None
         return {"approvals": db.list_approvals(tenant_id=tenant_id, status=status)}
 
     if name == "list_group_chats":
@@ -376,9 +424,13 @@ def _call_tool(name: str, args: dict, auth: dict) -> dict:
         return {"group_chats": chats}
 
     if name == "group_send":
-        chat_id = (args.get("chat_id") or "").strip()
-        text = (args.get("text") or "").strip()
-        mentions = list(args.get("mentions") or [])
+        chat_id = _s(args, "chat_id")
+        text = _s(args, "text")
+        mentions = args.get("mentions") or []
+        if not isinstance(mentions, list) or not all(
+            isinstance(m, str) for m in mentions
+        ):
+            raise ValueError("mentions must be a list of strings")
         if not chat_id or not text:
             raise ValueError("chat_id and text are required")
         message, stored = group_chat_service.send_message(
@@ -422,8 +474,8 @@ def _call_tool(name: str, args: dict, auth: dict) -> dict:
         return {**message, "stored": stored}
 
     if name == "group_read":
-        chat_id = (args.get("chat_id") or "").strip()
-        limit = max(1, min(int(args.get("limit", 30) or 30), 200))
+        chat_id = _s(args, "chat_id")
+        limit = max(1, min(_i(args, "limit", 30), 200))
         return group_chat_service.timeline(
             tenant_id, chat_id, limit=limit, agent_id=caller_agent
         )
@@ -448,7 +500,7 @@ def _call_tool(name: str, args: dict, auth: dict) -> dict:
         return runner_service.save_handoff_record(
             tenant_id,
             agent_id,
-            task_id=(args.get("task_id") or "").strip(),
+            task_id=_s(args, "task_id"),
             summary=args.get("summary", ""),
             next_steps=args.get("next_steps", ""),
             repo=args.get("repo", ""),
@@ -460,12 +512,10 @@ def _call_tool(name: str, args: dict, auth: dict) -> dict:
         )
 
     if name == "get_handoff":
-        task_id = (args.get("task_id") or "").strip() or None
-        limit = max(1, min(int(args.get("limit", 5) or 5), 50))
+        task_id = _s(args, "task_id") or None
+        limit = max(1, min(_i(args, "limit", 5), 50))
         if task_id:
-            task = db.get_task(task_id)
-            if not task or task.get("tenant_id") != tenant_id:
-                raise ValueError("task not found")
+            _task_for_caller(tenant_id, caller_agent, task_id)
             rows = db.list_task_handoffs(tenant_id, task_id=task_id, limit=limit)
         else:
             agent_id = _require_agent(auth)
