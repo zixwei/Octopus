@@ -549,10 +549,15 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
       children: _costAgents.map((raw) {
         final a = raw is Map<String, dynamic> ? raw : <String, dynamic>{};
         final name = _readString(a, 'name');
-        final metered = _formatCents(_readInt(a, 'hub_measured_cents'));
-        final reported = _formatCents(_readInt(a, 'self_reported_cents'));
-        final fixed =
-            _formatCents(_readInt(a, 'subscription_fixed_cents'));
+        final String unitLabel = _readString(a, 'unit');
+        String fmt(int? cents) => unitLabel == '美元' || unitLabel == '-'
+            ? _formatCents(cents)
+            : '${cents ?? 0} $unitLabel';
+        final metered = fmt(_readInt(a, 'hub_measured_cents'));
+        final reported = fmt(_readInt(a, 'self_reported_cents'));
+        final fixed = fmt(_readInt(a, 'subscription_fixed_cents'));
+        final int fixedCents =
+            _readInt(a, 'subscription_fixed_cents') ?? 0;
         final remaining = _readInt(a, 'quota_remaining_cents');
         final avg = _readInt(a, 'avg_cents_per_task');
         final hasQuota = a['has_quota'] != false;
@@ -590,7 +595,9 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
                   hasData
                       ? 'Hub 实测 $metered · 自报未核 $reported · '
                           '订阅固定 $fixed/月'
-                      : '暂无数据 (还没有真实用量记录, 不是 $0)',
+                      : fixedCents > 0
+                          ? '暂无用量数据 · 订阅固定 $fixed/月'
+                          : '暂无数据 (还没有真实用量记录)',
                   style: theme.textTheme.bodySmall,
                 ),
                 const SizedBox(height: AppSpacing.xs),
