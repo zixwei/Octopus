@@ -249,10 +249,15 @@ from app import memory_store as memory_service
 from app import cost_ledger as cost_service
 from app import api_adapter as adapter_service
 from app import skillpedia as skillpedia_service
+from app import remote_mcp as remote_mcp_service
 from app import wake_notify
 from octopus.fleet import FleetError  # importable via app._p0_path (imported by app.fleet)
 
 app = FastAPI(title="Octopus Hub", version="1.0.0-fleet-kit")
+# P1 Remote MCP: native Streamable HTTP endpoint at POST /mcp
+# (app/remote_mcp.py). Tools dispatch through this app's own routes.
+remote_mcp_service.bind_hub_app(app)
+app.include_router(remote_mcp_service.router)
 logger = logging.getLogger("agent_fleet_hub")
 
 
