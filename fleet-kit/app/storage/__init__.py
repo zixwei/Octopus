@@ -3556,11 +3556,39 @@ def list_messages(task_id):
             (task_id,),
         ).fetchall()
     out = []
+    first_at = None
+    agent_steps = 0
     for r in rows:
         d = dict(r)
         d["payload"] = json.loads(d["payload"])
         # Delivery receipt, if the recipient has confirmed receipt.
         d["receipt"] = get_receipt(d["message_id"])
+        # Reply meta for the bubble footer (owner 2026-12-14: steps /
+        # duration must be real, not "未知"): steps = agent messages
+        # in this task up to and including this one; duration =
+        # seconds from the task's first message to this one. An
+        # agent-reported payload steps/duration_seconds wins.
+        try:
+            created = datetime.fromisoformat(
+                str(d["created_at"]).replace("Z", "+00:00"))
+        except (TypeError, ValueError):
+            created = None
+        if first_at is None:
+            first_at = created
+        if d.get("sender_agent_id") not in (None, "", "console"):
+            agent_steps += 1
+        duration = None
+        if created is not None and first_at is not None:
+            duration = max(0, int((created - first_at).total_seconds()))
+        payload = d["payload"] if isinstance(d["payload"], dict) else {}
+        steps = payload.get("steps")
+        if not isinstance(steps, int) or isinstance(steps, bool):
+            steps = agent_steps
+        reported = payload.get("duration_seconds")
+        if isinstance(reported, (int, float)) and not isinstance(
+                reported, bool):
+            duration = int(reported)
+        d["meta"] = {"steps": steps, "duration_seconds": duration}
         out.append(d)
     return out
 
