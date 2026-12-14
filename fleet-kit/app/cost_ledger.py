@@ -374,16 +374,18 @@ def summary(auth):
 
 
 def assert_can_accept(tenant_id, agent_id):
-    """Server-side dispatch gate: raise CostError_(403) when the
-    assignee cannot accept work (quota exhausted in the current
-    window, suspended, or pending). Unknown agents are the caller's
-    existence check, not this gate's."""
+    """Server-side dispatch gate: raise when the assignee cannot
+    accept work. Quota exhaustion is the new 403 semantic; member
+    state (suspended/pending/missing) keeps the pre-existing 400
+    contract orchestration already returned. Unknown agents are
+    the caller's existence check, not this gate's."""
     auth = {"tenant_id": tenant_id}
     for a in summary(auth)["agents"]:
         if a["agent_id"] == agent_id:
             if not a["can_accept"]:
+                status = 403 if a["accept_block_reason"] == "额度已用完" else 400
                 raise CostError_(
-                    403, f"成员 {agent_id} 现在不能接活: "
-                         f"{a['accept_block_reason']}")
+                    status, f"成员 {agent_id} 现在不能接活: "
+                            f"{a['accept_block_reason']}")
             return a
     return None
