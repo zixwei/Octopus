@@ -1,7 +1,7 @@
 {
-  "notes": "0.1.71: 真机批修复(气泡步骤时长, 密钥全选/不闪退, 预算单位logo, 记忆10万字, 技能Markdown, 回复自动ACK) + 派单时间线 + 新建任务卡入口与验收按钮。已装旧版可程序内升级。",
-  "version": "0.1.71",
-  "windows_sha256": "8451b4cff884aeec2d1bee2128df4a306a1fb4367ad766eb77d5620d88e2ab60",
+  "notes": "0.1.72: 心跳历史时间线 + P0-P3 (多端, MCP, 路由拆分队列, GitHub 联动)。已装旧版可程序内升级。",
+  "version": "0.1.72",
+  "windows_sha256": "315e9c9dd01dff86ca29a6060579294bda317366f9b107cd23362d500257fb03",
   "windows_size_mb": 42.5,
-  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.71/agent-fleet-setup-0.1.71.exe"
+  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.72/agent-fleet-setup-0.1.72.exe"
 }
