@@ -61,6 +61,7 @@ REASONS = frozenset({
     "group_mention",   # group chat @mentioned this agent
     "group_message",   # group chat message delivered to this agent (no @)
     "delivery_retry",  # un-ACKed delivery retry escalation (step 1)
+    "fleet_urgent",    # fleet block/escalate urgent wake (step 2)
 })
 
 LEVELS = ("urgent", "normal", "notice")
@@ -184,6 +185,7 @@ _timers = {}       # (tenant_id, agent_id) -> threading.Timer
 _threads = []      # in-flight dispatch threads (tests join via wait_idle)
 _history = {}      # (tenant_id, agent_id) -> [monotonic dispatch times]
 _batched = {}      # (tenant_id, agent_id) -> merged normal/downgraded batch
+_downgrade_seen = {}  # (tenant, agent, task, reason) -> monotonic last row
 
 # Tests flip this to run delivery inline; production always threads so a
 # slow webhook can never stall a message/task request.
@@ -276,10 +278,19 @@ def peek_batched(tenant_id, agent_id):
 
 
 def _record_downgrade(tenant_id, agent_id, reason, task_id):
-    """Ledger row for a budget downgrade, deduped per budget window +
-    task + reason so a storm writes one row, not one per message."""
+    """Ledger row for a budget downgrade, deduped on the same sliding
+    window the budget itself uses (not a wall-clock fixed bucket, which
+    could write two rows inside one sliding window across a bucket
+    edge): at most one row per task+reason per window, process-local
+    like the budget state."""
+    key = (tenant_id, agent_id, task_id or "", reason)
+    now = time.monotonic()
+    with _lock:
+        last = _downgrade_seen.get(key)
+        if last is not None and now - last < _budget_window():
+            return
+        _downgrade_seen[key] = now
     try:
-        bucket = int(time.time() // _budget_window())
         db.record_ledger(
             tenant_id=tenant_id, task_id=task_id or "",
             event_type="wake_downgraded", recipient=agent_id,
@@ -288,8 +299,8 @@ def _record_downgrade(tenant_id, agent_id, reason, task_id):
                     "budget_max": _budget_max(),
                     "budget_window_seconds": _budget_window()},
             idempotency_key=(
-                f"wake-downgraded:{tenant_id}:{agent_id}:{bucket}:"
-                f"{task_id or ''}:{reason}"))
+                f"wake-downgraded:{tenant_id}:{agent_id}:"
+                f"{int(time.time())}:{task_id or ''}:{reason}"))
     except Exception:  # noqa: BLE001 -- ledger is best-effort here
         logger.exception("wake downgrade ledger failed for %s/%s",
                          tenant_id, agent_id)
@@ -304,6 +315,7 @@ def reset_for_tests():
         _last_sent.clear()
         _history.clear()
         _batched.clear()
+        _downgrade_seen.clear()
         del _threads[:]
 
 

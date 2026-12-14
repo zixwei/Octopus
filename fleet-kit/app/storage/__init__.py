@@ -2934,6 +2934,17 @@ def watch_deliveries(tenant_id, recipient_agent_id, since=0, limit=50):
     return [dict(r) for r in rows]
 
 
+def count_pending_deliveries(tenant_id, recipient_agent_id):
+    """True pending total for heartbeat pending_count (the delivered
+    batch itself stays capped at 50)."""
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) AS n FROM deliveries WHERE tenant_id = ? "
+            "AND recipient_agent_id = ? AND status = 'pending'",
+            (tenant_id, recipient_agent_id)).fetchone()
+    return int(row["n"])
+
+
 def ack_delivery(tenant_id, delivery_id, recipient_agent_id, now=None):
     """Idempotent ACK. Returns (delivery, first) or (None, False) when the
     delivery is unknown in this tenant; raises ValueError('recipient
@@ -3029,9 +3040,11 @@ def mark_delivery_retry(delivery_id, attempts, next_retry_at, now,
     if expected_attempts is None:
         expected_attempts = attempts - 1
     with connect() as conn:
+        # A retry escalates the row itself to urgent, so watch batches
+        # report the true highest_level instead of the original level.
         cur = conn.execute(
             "UPDATE deliveries SET attempts = ?, next_retry_at = ?, "
-            "last_attempt_at = ?, updated_at = ? "
+            "last_attempt_at = ?, updated_at = ?, level = 'urgent' "
             "WHERE delivery_id = ? AND status = 'pending' "
             "AND attempts = ?",
             (attempts, next_retry_at, now, now, delivery_id,

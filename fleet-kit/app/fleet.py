@@ -141,6 +141,8 @@ def mutate(tenant_id, fn, *, sweep=True, acting_agent_id=None,
                      if e.verb == "action_card" and not (e.ref or "").startswith("A-")]
         state_json = json.dumps(_enc_board(board), ensure_ascii=False, sort_keys=True)
 
+        urgent_wakes = []
+
         def after(conn, _board=board, _events=events, _cards=new_cards,
                   _result=result):
             # Realtime step 1: every board event joins the one task
@@ -155,13 +157,24 @@ def mutate(tenant_id, fn, *, sweep=True, acting_agent_id=None,
             for card_id in _cards:
                 approvals_service.request_action_card_approval_in_txn(
                     conn, tenant_id, _board.cards[card_id])
-            bus.publish_fleet_events_in_txn(
+            urgent_wakes.extend(bus.publish_fleet_events_in_txn(
                 conn, tenant_id=tenant_id, board=_board, events=_events,
                 resolver_role=resolve, lead_agent=lead,
-            )
+            ))
 
         if db.save_fleet_board(tenant_id, version, state_json, after=after):
             _sync_linked_hub_tasks(tenant_id, board, before, acting_agent_id)
+            # Fleet urgent (block/escalate) gets the same webhook wake
+            # path as hub urgent, after commit; watch still delivers
+            # the delivery row itself.
+            if urgent_wakes:
+                try:
+                    from app import wake_notify
+                    for role, task_id in urgent_wakes:
+                        wake_notify.notify(tenant_id, role, "fleet_urgent",
+                                           task_id=task_id, level="urgent")
+                except Exception:  # noqa: BLE001 -- wake is best-effort
+                    logger.exception("fleet urgent wake failed")
             return result
     raise FleetConflict("fleet board changed concurrently; re-read and retry")
 
