@@ -634,7 +634,7 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
     }
     final ThemeData theme = Theme.of(context);
     // 会话渲染 (§4.4): 正文取 payload.text; 推理过程 / 结果 / 派发等其余字段
-    // 按 Hub 返回原样逐项列出, 不猜键名; 步骤数 / 时长 Hub 未定义, 显示"未知"。
+    // 按 Hub 返回原样逐项列出, 不猜键名; 步骤数 / 时长取 Hub meta, 无 meta 不显示。
     return ListView.builder(
       itemCount: _messages.length,
       itemBuilder: (context, index) {
@@ -642,7 +642,10 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
         final bool fromUser = message.senderAgentId == 'console';
         final dynamic text = message.payload['text'];
         final Map<String, dynamic> extra =
-            Map<String, dynamic>.of(message.payload)..remove('text');
+            Map<String, dynamic>.of(message.payload)
+              ..remove('text')
+              ..remove('steps')
+              ..remove('duration_seconds');
         return Align(
           alignment: fromUser ? Alignment.centerRight : Alignment.centerLeft,
           child: ConstrainedBox(
@@ -675,8 +678,8 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
                       '${e.key}: ${e.value is String ? e.value : jsonEncode(e.value)}',
                       style: theme.textTheme.labelMedium,
                     ),
-                  if (!fromUser && extra.isEmpty)
-                    Text('步骤数 · 时长: 未知', style: theme.textTheme.labelMedium),
+                  if (!fromUser && message.metaLine != null)
+                    Text(message.metaLine!, style: theme.textTheme.labelMedium),
                 ],
               ),
             ),

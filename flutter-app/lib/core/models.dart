@@ -398,6 +398,8 @@ class TaskMessage {
     this.correlationId,
     this.receipt,
     this.createdAt,
+    this.steps,
+    this.durationSeconds,
   });
 
   final String messageId;
@@ -411,9 +413,34 @@ class TaskMessage {
   final Map<String, dynamic>? receipt;
   final DateTime? createdAt;
 
+  /// Hub meta: agent steps in this task up to this message, and
+  /// seconds from the task's first message to this one.
+  final int? steps;
+  final int? durationSeconds;
+
+  /// Bubble footer, e.g. "步骤 3 · 用时 2分05秒". Null when the Hub
+  /// sent no meta (old Hub), so the UI shows nothing instead of 未知.
+  String? get metaLine {
+    if (steps == null && durationSeconds == null) return null;
+    final parts = <String>[
+      if (steps != null) '步骤 $steps',
+      if (durationSeconds != null) '用时 ${_formatDuration(durationSeconds!)}',
+    ];
+    return parts.join(' · ');
+  }
+
+  static String _formatDuration(int seconds) {
+    if (seconds < 60) return '$seconds秒';
+    final m = seconds ~/ 60;
+    final s = seconds % 60;
+    if (m < 60) return '$m分${s.toString().padLeft(2, '0')}秒';
+    return '${m ~/ 60}时${(m % 60).toString().padLeft(2, '0')}分';
+  }
+
   factory TaskMessage.fromJson(Map<String, dynamic> json) {
     final dynamic rawPayload = json['payload'];
     final dynamic rawReceipt = json['receipt'];
+    final Map<String, dynamic>? meta = asJsonMap(json['meta']);
     return TaskMessage(
       messageId: readString(json, 'message_id') ?? '',
       taskId: readString(json, 'task_id') ?? '',
@@ -428,6 +455,10 @@ class TaskMessage {
       receipt:
           rawReceipt is Map<String, dynamic> ? rawReceipt : asJsonMap(rawReceipt),
       createdAt: _parseDateTime(json['created_at']),
+      steps: meta?['steps'] is num ? (meta!['steps'] as num).toInt() : null,
+      durationSeconds: meta?['duration_seconds'] is num
+          ? (meta!['duration_seconds'] as num).toInt()
+          : null,
     );
   }
 
