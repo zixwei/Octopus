@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from app import config
+from app.storage import job_queue  # noqa: F401  (P2 split)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS agents (

@@ -258,6 +258,12 @@ from app import wake_notify
 from octopus.fleet import FleetError  # importable via app._p0_path (imported by app.fleet)
 
 app = FastAPI(title="Octopus Hub", version="1.0.0-fleet-kit")
+from app.routers import adapters as _adapters_router
+from app.routers import costs as _costs_router
+
+app.include_router(_costs_router.router)
+app.include_router(_adapters_router.router)
+from app.routers.costs import _cost_call  # noqa: E402,F401  (fleet deliver path)
 logger = logging.getLogger("agent_fleet_hub")
 
 
@@ -269,6 +275,12 @@ def startup():
     if problems:
         raise RuntimeError("invalid key configuration: " + "; ".join(problems))
     db.init_db()
+    # P2: persistent job queue worker (adapter auto-wake etc.);
+    # recovers expired leases from before a restart/release.
+    from app import job_runner as _job_runner
+
+    adapter_service.register_job_handlers()
+    _job_runner.start()
     # #c98gun: log (never refuse) Active members without a valid
     # subscription. The periodic review is NOT started here -- no running
     # event loop in this sync hook (D1); see _start_subscription_review.
@@ -3437,186 +3449,8 @@ def rollback_memory(memory_id: str, body: dict = Body(...),
     return entry
 
 
-# --- Cost ledger, three tiers (app/cost_ledger.py) ---
-#
-# hub_measured = Hub-measured real numbers (verified), self_reported =
-# agent-reported spend (always unverified, agent keys may only report
-# their own), subscription = fixed monthly seat cost. The summary is
-# the dispatch-time view: who still has quota, who is cheap.
-
-
-def _cost_call(fn, *args, **kwargs):
-    try:
-        return fn(*args, **kwargs)
-    except cost_service.CostError_ as exc:
-        raise HTTPException(status_code=exc.status, detail=exc.message)
-
-
-@app.get("/costs/summary")
-def cost_summary(auth=Depends(require_api_key)):
-    return _cost_call(cost_service.summary, auth)
-
-
-@app.get("/quota")
-def quota_status(auth=Depends(require_api_key)):
-    """Per-agent quota before dispatch: remaining/used/period/
-    can_accept + static capability tags (same data as /costs/summary)."""
-    return _cost_call(cost_service.summary, auth)
-
-
-@app.get("/costs")
-def list_costs(agent_id: str = Query(default=""),
-               tier: str = Query(default=""),
-               auth=Depends(require_api_key)):
-    return _cost_call(cost_service.list_entries, auth,
-                      agent_id=agent_id or None, tier=tier or None)
-
-
-@app.post("/costs", status_code=201)
-def record_cost_entry(body: dict = Body(...),
-                      auth=Depends(require_api_key)):
-    entry = _cost_call(cost_service.record, auth, body)
-    audit.record(auth["tenant_id"], "cost.record", entry["entry_id"], {
-        "tenant_id": auth["tenant_id"],
-        "principal": audit.principal(auth),
-        "agent_id": entry["agent_id"], "tier": entry["tier"],
-        "amount_cents": entry["amount_cents"],
-    })
-    return entry
-
-
-@app.put("/costs/agents/{agent_id}/profile")
-def set_cost_profile(agent_id: str, body: dict = Body(...),
-                     auth=Depends(require_api_key)):
-    profile = _cost_call(cost_service.set_profile, auth, agent_id, body)
-    audit.record(auth["tenant_id"], "cost.profile", agent_id, {
-        "tenant_id": auth["tenant_id"],
-        "principal": audit.principal(auth),
-        "quota_cents": profile["quota_cents"],
-        "subscription_cents": profile["subscription_cents"],
-    })
-    return profile
-
-
-# --- Realtime step 4: API adapter + identity feeding + web batch ---
-#
-# Identity lives in the Hub (memory summary / capability table /
-# permissions / task context, owner-editable); near_realtime agents are
-# executed by the Hub calling an OpenAI-compatible API with the
-# identity packet fed in, daily (web) agents get a batched digest,
-# realtime agents are woken by push and refused here. Keys are vault
-# references or env var names only, never values.
-
-def _adapter_call(fn, *args, **kwargs):
-    try:
-        return fn(*args, **kwargs)
-    except adapter_service.AdapterError as exc:
-        raise HTTPException(status_code=exc.status, detail=exc.message)
-
-
-def _adapter_self_or_tenant(auth, agent_id):
-    if auth.get("agent_id") is not None and auth["agent_id"] != agent_id:
-        raise HTTPException(
-            status_code=403, detail="成员只能看自己的身份/日询批次")
-
-
-@app.get("/capabilities")
-def capability_table(auth=Depends(require_api_key)):
-    return adapter_service.capability_table(auth["tenant_id"])
-
-
-@app.get("/agents/{agent_id}/hub-identity")
-def get_hub_identity(agent_id: str, auth=Depends(require_api_key)):
-    _adapter_self_or_tenant(auth, agent_id)
-    return _adapter_call(
-        adapter_service.get_identity, auth["tenant_id"], agent_id)
-
-
-@app.get("/agents/{agent_id}/adapter")
-def get_agent_adapter(agent_id: str, auth=Depends(require_api_key)):
-    _adapter_self_or_tenant(auth, agent_id)
-    return {"adapter": _adapter_call(
-        adapter_service.get_adapter, auth["tenant_id"], agent_id)}
-
-
-@app.put("/agents/{agent_id}/adapter")
-def put_agent_adapter(agent_id: str, body: dict = Body(...),
-                      auth=Depends(require_tenant_auth)):
-    adapter = _adapter_call(
-        adapter_service.put_adapter, auth["tenant_id"], agent_id, body)
-    audit.record(auth["tenant_id"], "adapter.put", agent_id, {
-        "principal": audit.principal(auth),
-        "response_tier": adapter["response_tier"],
-        "provider": adapter["provider"], "model": adapter["model"],
-        "key_source": adapter["key_source"],
-        "configured": adapter["configured"],
-    })
-    return adapter
-
-
-@app.post("/agents/{agent_id}/invoke")
-def invoke_agent(agent_id: str, body: dict = Body(...),
-                 auth=Depends(require_tenant_auth)):
-    run = _adapter_call(
-        adapter_service.invoke, auth["tenant_id"], agent_id, body)
-    audit.record(auth["tenant_id"], "adapter.invoke", run["run_id"], {
-        "principal": audit.principal(auth), "agent_id": agent_id,
-        "response_tier": run["response_tier"], "status": run["status"],
-        "cost_cents": run["cost_cents"],
-    })
-    return run
-
-
-@app.get("/agents/{agent_id}/digest")
-def agent_digest(agent_id: str, auth=Depends(require_api_key)):
-    _adapter_self_or_tenant(auth, agent_id)
-    return _adapter_call(
-        adapter_service.digest, auth["tenant_id"], agent_id)
-
-
-@app.post("/agents/{agent_id}/digest/collect")
-def collect_agent_digest(agent_id: str, auth=Depends(require_api_key)):
-    _adapter_self_or_tenant(auth, agent_id)
-    out = _adapter_call(
-        adapter_service.collect_digest, auth["tenant_id"], agent_id)
-    audit.record(auth["tenant_id"], "adapter.digest_collect", agent_id, {
-        "principal": audit.principal(auth), "claimed": out["claimed"],
-    })
-    return out
-
-
-@app.get("/adapter/runs")
-def list_adapter_runs(agent_id: str = Query(default=""),
-                      status: str = Query(default=""),
-                      auth=Depends(require_api_key)):
-    if auth.get("agent_id") is not None:
-        agent_id = auth["agent_id"]
-    return adapter_service.list_runs(
-        auth["tenant_id"], agent_id=agent_id or None,
-        status=status or None)
-
-
-@app.get("/adapter/runs/{run_id}")
-def get_adapter_run(run_id: str, auth=Depends(require_api_key)):
-    run = _adapter_call(
-        adapter_service.get_run, auth["tenant_id"], run_id)
-    _adapter_self_or_tenant(auth, run["agent_id"])
-    return run
-
-
-@app.post("/adapter/runs/{run_id}/result")
-def submit_adapter_result(run_id: str, body: dict = Body(...),
-                          auth=Depends(require_api_key)):
-    existing = _adapter_call(
-        adapter_service.get_run, auth["tenant_id"], run_id)
-    _adapter_self_or_tenant(auth, existing["agent_id"])
-    run = _adapter_call(
-        adapter_service.submit_result, auth["tenant_id"], run_id, body)
-    audit.record(auth["tenant_id"], "adapter.result", run_id, {
-        "principal": audit.principal(auth),
-        "agent_id": run["agent_id"], "status": run["status"],
-    })
-    return run
+# Cost ledger + adapter routes live in app/routers/costs.py and
+# app/routers/adapters.py (P2 split); included near app creation.
 
 
 # --- T14 artifacts ---

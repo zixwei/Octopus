@@ -1022,6 +1022,34 @@ def maybe_auto_invoke(
     if sync:
         _run()
         return True
+    # P2: durable queue instead of a fire-and-forget thread, so a Hub
+    # restart/release does not lose the wake. The in-memory dedup set
+    # above stays as the fast path; the queue's active-dedup index is
+    # the durable one. Fall back to the legacy thread if the queue is
+    # disabled or enqueue fails -- never drop the wake silently.
+    try:
+        from app import job_runner
+        from app.storage import job_queue
+
+        if job_runner.enabled():
+            job_id = job_queue.enqueue(
+                "adapter_auto_wake",
+                {"tenant_id": tenant_id, "agent_id": agent_id,
+                 "prompt": prompt_text, "task_id": task_id,
+                 "sender_agent_id": sender_agent_id,
+                 "context": context},
+                dedup_key=f"adapter-wake:{tenant_id}:{agent_id}:"
+                          f"{task_id or reason}")
+            if job_id is None:
+                with _auto_wake_lock:
+                    _inflight_auto_wakes.discard(dedup_key)
+                return False
+            job_runner.start()
+            with _auto_wake_lock:
+                _inflight_auto_wakes.discard(dedup_key)
+            return True
+    except Exception as exc:
+        logger.warning("job queue enqueue failed, thread fallback: %s", exc)
     t = threading.Thread(
         target=_run,
         name=f"adapter-wake-{agent_id}",
@@ -1029,3 +1057,33 @@ def maybe_auto_invoke(
     )
     t.start()
     return True
+
+
+def _auto_wake_job(payload):
+    """job_runner handler for kind=adapter_auto_wake (P2). Raises on
+    failure so the queue retries with backoff."""
+    tenant_id = payload["tenant_id"]
+    agent_id = payload["agent_id"]
+    task_id = payload.get("task_id")
+    body = {
+        "prompt": (payload.get("prompt") or "")[:MAX_PROMPT_CHARS],
+        "task_id": task_id,
+        "context": (payload.get("context") or "")[:MAX_TEXT_CHARS],
+    }
+    run = invoke(tenant_id, agent_id, body)
+    if run.get("status") == "completed" and run.get("result") and task_id:
+        _post_adapter_reply(
+            tenant_id, agent_id, task_id, run["result"],
+            sender_agent_id=payload.get("sender_agent_id"),
+            run_id=run.get("run_id"),
+        )
+    elif run.get("status") not in ("completed", "batched"):
+        raise RuntimeError(
+            f"adapter run {run.get('run_id')} status={run.get('status')} "
+            f"error={run.get('error')}")
+
+
+def register_job_handlers():
+    from app import job_runner
+
+    job_runner.register("adapter_auto_wake", _auto_wake_job)
