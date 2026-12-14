@@ -37,7 +37,9 @@ CLI: `agent_connect.py identity`。
 1. 组装身份包作 system prompt, Hub 直调 `{base_url}/chat/completions`
    (OpenAI 兼容), 以该成员身份执行;
 2. 密钥走密钥库 (授权给该成员的 `secret_name`) 或环境配置 (`key_source=env`
-   + `env_var` 变量名); 配置里只存引用, 密钥值不落表、不回显、不进日志/报错;
+   + `env_var` 变量名, 只认 `OCTOPUS_AGENT_KEY_` 前缀的专用变量, Hub 自身
+   变量读不到); `base_url` 不能指向内网/本机地址 (本机模型用 localhost);
+   配置里只存引用, 密钥值不落表、不回显、不进日志/报错;
    未配置 (缺模型/接口地址/密钥) 时运行记录明说"未配置…不冒充这个成员执行",
    服务商一次都不调;
 3. 结果回账本: 运行记录 `adapter_runs` + 任务账本事件
@@ -56,7 +58,7 @@ CLI: `agent_connect.py identity`。
 - `GET /agents/{id}/digest`: 攒批摘要 (条数/每条首行/run_id) + 身份包 +
   `due` (是否已到 `daily_batch_time`, UTC); CLI `digest`;
 - `POST /agents/{id}/digest/collect`: 一次性领取 (batched -> delivered,
-  CAS 只领一次, 再领为空); 到点自动领或手动领都走这条; CLI `digest-collect`;
+  CAS 只领一次, 再领为空); 到点后手动或成员领取都走这条 (无自动领取机制); CLI `digest-collect`;
 - 贴进网页会话处理完, `POST /adapter/runs/{run_id}/result` 逐条回填,
   账本记 `adapter_completed (via=daily_batch)`; CLI `adapter-result`。
 

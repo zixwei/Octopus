@@ -27,10 +27,13 @@ Response tiers, honest by construction (shown on the Agents page):
                  digest, claimed once at the daily time or manually,
                  results posted back per run. Not realtime, labelled so.
 """
+import ipaddress
 import json
 import math
 import os
 import re
+import socket
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -52,6 +55,13 @@ MAX_IDENTITY_MEMORIES = 50
 PROVIDER_TIMEOUT_SECONDS = 120
 _BATCH_TIME = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 _ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]{0,127}$")
+# Env-key path is operator-whitelisted by dedicated prefix: a tenant
+# admin naming an arbitrary Hub variable (vault master key, database
+# credentials) must never get its value sent to a provider address.
+ENV_KEY_PREFIX = "OCTOPUS_AGENT_KEY_"
+MAX_PROVIDER_RESPONSE_BYTES = 2 * 1024 * 1024
+DEFAULT_MAX_TOKENS = 4096
+MAX_MAX_TOKENS = 200000
 
 
 class AdapterError(ValueError):
@@ -117,6 +127,36 @@ def _check_base_url(url):
         raise AdapterError(400, "接口地址要用 https, 本机地址除外")
     if parts.username or parts.password:
         raise AdapterError(400, "接口地址里不要带账号密码, 密钥放密钥库")
+    if not local:
+        # SSRF guard: a public https endpoint must not resolve into
+        # private/loopback/link-local space. Unresolvable names pass
+        # config (the call itself then fails plainly); literal IPs
+        # and resolved addresses are checked here.
+        host = parts.hostname
+        addrs = []
+        try:
+            addrs = [ipaddress.ip_address(host)]
+        except ValueError:
+            try:
+                addrs = [ipaddress.ip_address(info[4][0])
+                         for info in socket.getaddrinfo(
+                             host, parts.port or 443,
+                             proto=socket.IPPROTO_TCP)]
+            except (OSError, ValueError):
+                addrs = []
+        blocked_nets = [ipaddress.ip_network(n) for n in (
+            "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
+            "100.64.0.0/10", "169.254.0.0/16", "192.0.0.0/24",
+            "192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24",
+            "240.0.0.0/4", "fc00::/7", "fe80::/10")]
+        for addr in addrs:
+            if (addr.is_loopback or addr.is_link_local
+                    or addr.is_multicast or addr.is_unspecified
+                    or any(addr in net for net in blocked_nets
+                           if addr.version == net.version)):
+                raise AdapterError(
+                    400, "接口地址不能指向内网/本机地址, "
+                         "本机模型请用 localhost")
     return url.rstrip("/")
 
 
@@ -161,7 +201,10 @@ def _public_adapter(row):
         "key_source": row["key_source"],
         "secret_name": row["secret_name"],
         "env_var": row["env_var"],
-        "capabilities": json.loads(row["capabilities"] or "[]"),
+        # Sole source: capability_table (#171 ruling). The adapter
+        # row's own column is legacy storage, never read back.
+        "capabilities": storage.capability_names_map(
+            row["tenant_id"]).get(row["agent_id"], []),
         "permissions": json.loads(row["permissions"] or "[]"),
         "instructions": row["instructions"],
         "memory_summary": row["memory_summary"],
@@ -191,6 +234,8 @@ def put_adapter(tenant_id, agent_id, body):
             400, "响应等级只能是 realtime (实时) / near_realtime "
                  "(准实时) / daily (日询)")
     enabled = body.get("enabled", True)
+    if enabled is None:  # bare-row tier switch passes None through
+        enabled = True
     if not isinstance(enabled, bool):
         raise AdapterError(400, "enabled 要是 true 或 false")
     key_source = _clean(body.get("key_source"), "密钥来源", 16) or "vault"
@@ -202,6 +247,10 @@ def put_adapter(tenant_id, agent_id, body):
     env_var = _clean(body.get("env_var"), "环境变量名", 128)
     if env_var and not _ENV_NAME.match(env_var):
         raise AdapterError(400, "环境变量名格式不对 (大写字母/数字/下划线)")
+    if env_var and not env_var.startswith(ENV_KEY_PREFIX):
+        raise AdapterError(
+            400, f"环境变量密钥只认 {ENV_KEY_PREFIX} 前缀的专用变量, "
+                 "其他密钥请放密钥库并授权给这个成员")
     daily = _clean(body.get("daily_batch_time"), "日询时间", 5) or "09:00"
     if not _BATCH_TIME.match(daily):
         raise AdapterError(400, "日询时间要用 HH:MM 格式")
@@ -234,7 +283,27 @@ def put_adapter(tenant_id, agent_id, body):
         "enabled": enabled,
         "updated_at": _now_iso(),
     }
-    return _public_adapter(storage.upsert_agent_adapter(row))
+    saved = storage.upsert_agent_adapter(row)
+    if "capabilities" in body:
+        # Write through to the sole source so /capabilities, the
+        # identity packet and the dispatch summary agree; an empty
+        # list really clears.
+        storage.replace_capabilities(
+            tenant_id, agent_id,
+            [(c, "secondary", "") for c in row["capabilities"]],
+            row["updated_at"])
+    return _public_adapter(saved)
+
+
+def validate_tier(tier_value):
+    """Tier check alone, so PATCH can validate before writing
+    anything (no half-landed profile edits)."""
+    tier = normalize_tier(_clean(tier_value, "响应等级", 32))
+    if tier not in TIERS:
+        raise AdapterError(
+            400, "响应等级只能是 realtime (实时) / near_realtime "
+                 "(准实时) / daily (日询)")
+    return tier
 
 
 def set_response_tier(tenant_id, agent_id, tier_value):
@@ -274,15 +343,11 @@ def capability_table(tenant_id):
     capabilities, stated plainly."""
     adapters = {r["agent_id"]: r
                 for r in storage.list_agent_adapters(tenant_id)}
+    caps_map = storage.capability_names_map(tenant_id)
     rows = []
     for agent in storage.list_agents(tenant_id):
         adapter = _public_adapter(adapters.get(agent["agent_id"]))
-        caps = adapter["capabilities"] if adapter else []
-        if not caps:
-            try:
-                caps = json.loads(agent.get("capabilities") or "[]")
-            except ValueError:
-                caps = []
+        caps = caps_map.get(agent["agent_id"], [])
         tier = adapter["response_tier"] if adapter else "realtime"
         rows.append({
             "agent_id": agent["agent_id"],
@@ -343,12 +408,7 @@ def build_identity_packet(tenant_id, agent_id, task_id=None,
     adapter = _public_adapter(
         storage.get_agent_adapter(tenant_id, agent_id))
     memories = _identity_memories(tenant_id, agent_id, task_id)
-    caps = adapter["capabilities"] if adapter else []
-    if not caps:
-        try:
-            caps = json.loads(agent.get("capabilities") or "[]")
-        except ValueError:
-            caps = []
+    caps = storage.capability_names_map(tenant_id).get(agent_id, [])
     lines = [
         f"你是 {agent['name']}"
         + (f" ({agent['product']})" if agent.get("product") else "")
@@ -451,7 +511,8 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _provider_call(base_url, model, secret, system_prompt, prompt):
+def _provider_call(base_url, model, secret, system_prompt, prompt,
+                   max_tokens=DEFAULT_MAX_TOKENS):
     """One OpenAI-compatible chat completion. Split out so tests
     substitute a fake transport; the secret only ever rides the
     Authorization header of this one request."""
@@ -460,6 +521,7 @@ def _provider_call(base_url, model, secret, system_prompt, prompt):
         url += "/chat/completions"
     payload = json.dumps({
         "model": model,
+        "max_tokens": max_tokens,
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": prompt},
@@ -470,7 +532,10 @@ def _provider_call(base_url, model, secret, system_prompt, prompt):
     request.add_header("Authorization", "Bearer " + secret)
     opener = urllib.request.build_opener(_NoRedirect)
     with opener.open(request, timeout=PROVIDER_TIMEOUT_SECONDS) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+        raw = resp.read(MAX_PROVIDER_RESPONSE_BYTES + 1)
+        if len(raw) > MAX_PROVIDER_RESPONSE_BYTES:
+            raise ValueError("provider response too large")
+        return json.loads(raw.decode("utf-8"))
 
 
 # Tests replace this; production uses the real provider call.
@@ -481,7 +546,10 @@ def _resolve_key(tenant_id, agent_id, adapter):
     """Vault grant or named environment variable. Returns the value
     or None; the value is never logged or returned to callers."""
     if adapter["key_source"] == "env":
-        value = os.environ.get(adapter["env_var"] or "", "")
+        name = adapter["env_var"] or ""
+        if not name.startswith(ENV_KEY_PREFIX):
+            return None  # legacy rows outside the whitelist: no read
+        value = os.environ.get(name, "")
         return value or None
     try:
         return secret_vault.get_for_agent(
@@ -521,18 +589,34 @@ def _record_measured_cost(tenant_id, agent_id, task_id, adapter,
     provider response, cents from the owner-configured unit prices.
     No price configured = tokens recorded, amount 0, note says so --
     never an invented price."""
-    tokens_in = usage.get("prompt_tokens")
-    tokens_out = usage.get("completion_tokens")
-    tokens_in = tokens_in if isinstance(tokens_in, int) else None
-    tokens_out = tokens_out if isinstance(tokens_out, int) else None
+    def _tokens(value):
+        # bool is an int subclass; negative usage must never offset
+        # measured burn or slip past the budget cap.
+        if isinstance(value, bool) or not isinstance(value, int) \
+                or value < 0:
+            return None
+        return value
+
+    tokens_in = _tokens(usage.get("prompt_tokens"))
+    tokens_out = _tokens(usage.get("completion_tokens"))
     price_in = adapter["price_in_cents_per_1k"]
     price_out = adapter["price_out_cents_per_1k"]
-    if price_in is None and price_out is None:
-        amount, note = 0, "API 适配器调用 (未配单价, 只记 token 实数)"
+    missing = []
+    if tokens_in is None:
+        missing.append("输入 token 数")
+    if tokens_out is None:
+        missing.append("输出 token 数")
+    if price_in is None:
+        missing.append("输入单价")
+    if price_out is None:
+        missing.append("输出单价")
+    amount = math.ceil(
+        ((tokens_in or 0) * (price_in or 0)
+         + (tokens_out or 0) * (price_out or 0)) / 1000)
+    if missing:
+        note = ("API 适配器调用 (缺" + "、".join(missing)
+                + ", 缺项按 0 计, 金额不完整)")
     else:
-        amount = math.ceil(
-            ((tokens_in or 0) * (price_in or 0)
-             + (tokens_out or 0) * (price_out or 0)) / 1000)
         note = "API 适配器调用 (Hub 实测 token x 主人配的单价)"
     entry = storage.insert_cost_entry({
         "entry_id": str(uuid.uuid4()),
@@ -563,7 +647,22 @@ def _fail_run(tenant_id, run, agent_id, task_id, error):
     return _public_run(updated)
 
 
+_invoke_locks = {}
+_invoke_locks_guard = threading.Lock()
+
+
 def invoke(tenant_id, agent_id, body):
+    """Serialize per agent: budget check + provider call + cost
+    record are one critical section, so parallel invokes cannot
+    all pass the cap check before any of them records spend."""
+    with _invoke_locks_guard:
+        lock = _invoke_locks.setdefault(
+            (tenant_id, agent_id), threading.Lock())
+    with lock:
+        return _invoke_locked(tenant_id, agent_id, body)
+
+
+def _invoke_locked(tenant_id, agent_id, body):
     """Owner-only (an API run spends the owner's money).
 
     near_realtime: synchronous, identity-fed, cost measured, result
@@ -580,6 +679,11 @@ def invoke(tenant_id, agent_id, body):
         if task is None or task["tenant_id"] != tenant_id:
             raise AdapterError(404, "任务不存在或不属于当前租户")
     extra = _clean(body.get("context"), "任务上下文", MAX_PROMPT_CHARS)
+    max_tokens = body.get("max_tokens", DEFAULT_MAX_TOKENS)
+    if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) \
+            or not 1 <= max_tokens <= MAX_MAX_TOKENS:
+        raise AdapterError(
+            400, f"max_tokens 要是 1 到 {MAX_MAX_TOKENS} 的整数")
     adapter = _public_adapter(
         storage.get_agent_adapter(tenant_id, agent_id))
     if adapter is None:
@@ -638,16 +742,19 @@ def invoke(tenant_id, agent_id, body):
              "provider": adapter["provider"]}, run["run_id"])
     try:
         reply = transport(adapter["base_url"], adapter["model"], secret,
-                          packet["system_prompt"], prompt)
+                          packet["system_prompt"], prompt,
+                          max_tokens=max_tokens)
         content = reply["choices"][0]["message"]["content"]
         if not isinstance(content, str) or not content.strip():
             raise ValueError("empty content")
         usage = reply.get("usage") if isinstance(reply, dict) else None
     except Exception as exc:  # provider/network/shape: honest failure
-        detail = f"{type(exc).__name__}: {exc}"[:300]
-        # The key must never ride an error back out.
-        if secret and secret in detail:
+        detail = f"{type(exc).__name__}: {exc}"
+        # Redact before truncating: a secret straddling the cut
+        # would otherwise leave a readable prefix behind.
+        if secret:
             detail = detail.replace(secret, "***")
+        detail = detail[:300]
         return _fail_run(tenant_id, run, agent_id, task_id,
                          "API 调用失败: " + detail)
     usage = usage if isinstance(usage, dict) else {}
@@ -693,13 +800,21 @@ def digest(tenant_id, agent_id, now=None):
     adapter = _public_adapter(
         storage.get_agent_adapter(tenant_id, agent_id))
     runs = storage.list_adapter_runs(
-        tenant_id, agent_id=agent_id, status="batched")
+        tenant_id, agent_id=agent_id, status="batched", limit=500)
+    truncated = len(runs) >= 500
     runs.reverse()  # oldest first: the order they were queued
     public_runs = [_public_run(r) for r in runs]
     batch_time = adapter["daily_batch_time"] if adapter else None
     now_dt = now or datetime.now(timezone.utc)
-    due = bool(batch_time
-               and now_dt.strftime("%H:%M") >= batch_time)
+    # Date-aware due: yesterday's batch is due this morning even
+    # before today's batch time; only same-day batches wait.
+    due = False
+    if batch_time and public_runs:
+        oldest = public_runs[0]["created_at"][:10]
+        due = (oldest < now_dt.strftime("%Y-%m-%d")
+               or now_dt.strftime("%H:%M") >= batch_time)
+    elif batch_time:
+        due = now_dt.strftime("%H:%M") >= batch_time
     summary_lines = [
         f"日询攒批摘要: {len(public_runs)} 条待处理"
         + (f", 每天 {batch_time} (UTC) 投递" if batch_time else "")
@@ -719,6 +834,7 @@ def digest(tenant_id, agent_id, now=None):
         "summary": "\n".join(summary_lines),
         "identity_packet": build_identity_packet(tenant_id, agent_id),
         "batched": public_runs,
+        "truncated": truncated,
         "note": "日询档攒批, 不是实时; 领取后逐条回填结果",
     }
 
@@ -729,14 +845,22 @@ def collect_digest(tenant_id, agent_id):
     _agent_or_404(tenant_id, agent_id)
     now = _now_iso()
     collected = []
-    for row in storage.list_adapter_runs(
-            tenant_id, agent_id=agent_id, status="batched"):
-        updated = storage.claim_adapter_run(
-            tenant_id, row["run_id"], now)
-        if updated is not None:
-            collected.append(_public_run(updated))
-            _ledger(tenant_id, row["task_id"], "adapter_delivered",
-                    agent_id, {"run_id": row["run_id"]}, row["run_id"])
+    while True:  # claim until empty: no silent 100-row truncation
+        rows = storage.list_adapter_runs(
+            tenant_id, agent_id=agent_id, status="batched", limit=500)
+        if not rows:
+            break
+        progressed = False
+        for row in rows:
+            updated = storage.claim_adapter_run(
+                tenant_id, row["run_id"], now)
+            if updated is not None:
+                progressed = True
+                collected.append(_public_run(updated))
+                _ledger(tenant_id, row["task_id"], "adapter_delivered",
+                        agent_id, {"run_id": row["run_id"]}, row["run_id"])
+        if not progressed:
+            break
     return {"agent_id": agent_id, "collected": collected,
             "claimed": len(collected)}
 
@@ -752,11 +876,13 @@ def submit_result(tenant_id, run_id, body):
     result = _clean(body.get("result"), "结果", MAX_PROMPT_CHARS * 2,
                     required=True)
     now = _now_iso()
-    updated = storage.update_adapter_run(tenant_id, run_id, {
-        "status": "completed", "result": result,
-        "updated_at": now, "completed_at": now,
-        "delivered_at": row["delivered_at"] or now,
-    })
+    if row["status"] == "batched":
+        # Direct submit without collect still records delivery.
+        _ledger(tenant_id, row["task_id"], "adapter_delivered",
+                row["agent_id"], {"run_id": run_id}, run_id)
+    updated = storage.complete_adapter_run(tenant_id, run_id, result, now)
+    if updated is None:
+        raise AdapterError(409, "这条运行已经有结果了")
     _ledger(tenant_id, row["task_id"], "adapter_completed",
             row["agent_id"],
             {"run_id": run_id, "via": "daily_batch",

@@ -49,7 +49,7 @@ def fresh_db(tmp_path, monkeypatch):
     monkeypatch.setenv("AI_FLEET_AGENT_API_KEYS",
                        json.dumps(hash_key_map(AGENT_KEYS)))
     monkeypatch.setattr(config, "DATABASE_PATH", str(db_path))
-    monkeypatch.delenv("OCTOPUS_TEST_PROVIDER_KEY", raising=False)
+    monkeypatch.delenv("OCTOPUS_AGENT_KEY_TEST_PROVIDER", raising=False)
     storage.init_db()
     yield
 
@@ -76,7 +76,7 @@ def put_api_adapter(client, **over):
         "model": "fake-model-1",
         "base_url": "https://api.example.test/v1",
         "key_source": "env",
-        "env_var": "OCTOPUS_TEST_PROVIDER_KEY",
+        "env_var": "OCTOPUS_AGENT_KEY_TEST_PROVIDER",
         "capabilities": ["code", "review"],
         "permissions": ["只读仓库"],
         "instructions": "你是审查员",
@@ -92,10 +92,11 @@ def put_api_adapter(client, **over):
 
 
 def fake_transport(calls, usage=None):
-    def _call(base_url, model, secret, system_prompt, prompt):
+    def _call(base_url, model, secret, system_prompt, prompt,
+              max_tokens=None):
         calls.append({"base_url": base_url, "model": model,
                       "secret": secret, "system": system_prompt,
-                      "prompt": prompt})
+                      "prompt": prompt, "max_tokens": max_tokens})
         return {"choices": [{"message": {"content": "做完了: 结果在此"}}],
                 "usage": usage or {"prompt_tokens": 1000,
                                    "completion_tokens": 500}}
@@ -144,7 +145,7 @@ def test_identity_stored_queryable_and_tier_on_agents(client):
 def test_near_realtime_invoke_feeds_identity_costs_and_ledger(
         client, monkeypatch):
     put_api_adapter(client)
-    monkeypatch.setenv("OCTOPUS_TEST_PROVIDER_KEY", FAKE_KEY)
+    monkeypatch.setenv("OCTOPUS_AGENT_KEY_TEST_PROVIDER", FAKE_KEY)
     calls = []
     monkeypatch.setattr(api_adapter, "transport", fake_transport(calls))
 
@@ -230,7 +231,7 @@ def test_vault_key_source(client, monkeypatch):
 
 def test_budget_cap_and_quota_stop_before_spending(client, monkeypatch):
     put_api_adapter(client, budget_cap_cents=150)
-    monkeypatch.setenv("OCTOPUS_TEST_PROVIDER_KEY", FAKE_KEY)
+    monkeypatch.setenv("OCTOPUS_AGENT_KEY_TEST_PROVIDER", FAKE_KEY)
     calls = []
     monkeypatch.setattr(api_adapter, "transport", fake_transport(calls))
     run1 = client.post("/agents/api1/invoke", json={"prompt": "一"},
@@ -334,3 +335,117 @@ def test_realtime_refused_and_tier_switch_keeps_identity(client):
         "name": "API1", "role": "", "response_tier": "bogus"},
         headers=ADMIN)
     assert r.status_code == 400
+
+
+def _memory(mid, layer, owner, status, content):
+    storage.insert_memory({
+        "memory_id": mid, "tenant_id": "tenant-a", "layer": layer,
+        "owner_agent_id": owner, "category": "fact", "title": mid,
+        "content": content, "source": "test", "author_kind": "agent",
+        "author_agent_id": owner, "important": 0, "status": status,
+        "task_id": None, "verified_at": "2026-12-14T00:00:00+00:00",
+        "valid_until": None, "confirmed_by": None, "confirmed_at": None,
+        "version": 1, "created_at": "2026-12-14T00:00:00+00:00",
+        "updated_at": "2026-12-14T00:00:00+00:00"})
+
+
+def test_identity_memory_isolation(client):
+    put_api_adapter(client)
+    _memory("m-shared", "shared", "web1", "active", "共享事实")
+    _memory("m-pending", "shared", "web1", "pending", "未确认共享")
+    _memory("m-own", "private", "api1", "active", "自己的私人层")
+    _memory("m-other", "private", "web1", "active", "别人的私人层")
+    packet = client.get("/agents/api1/hub-identity",
+                        headers=ADMIN).json()["identity_packet"]
+    prompt = packet["system_prompt"]
+    assert "共享事实" in prompt and "自己的私人层" in prompt
+    assert "未确认共享" not in prompt and "别人的私人层" not in prompt
+
+
+def test_agent_key_cannot_invoke(client, monkeypatch):
+    put_api_adapter(client)
+    monkeypatch.setenv("OCTOPUS_AGENT_KEY_TEST_PROVIDER", FAKE_KEY)
+    calls = []
+    monkeypatch.setattr(api_adapter, "transport", fake_transport(calls))
+    r = client.post("/agents/api1/invoke", json={"prompt": "干活"},
+                    headers=API1)
+    assert r.status_code in (401, 403), r.text
+    assert calls == []
+
+
+def test_tier_patch_without_adapter_row(client):
+    # Default member, no adapter row: PATCH tier + name lands whole.
+    r = client.patch("/agents/web1", json={
+        "name": "WEB1改", "response_tier": "daily"}, headers=ADMIN)
+    assert r.status_code == 200, r.text
+    assert r.json()["response_tier"] == "daily"
+    assert r.json()["name"] == "WEB1改"
+    # Bad tier: nothing lands, name unchanged.
+    r = client.patch("/agents/web1", json={
+        "name": "不该落盘", "response_tier": "bogus"}, headers=ADMIN)
+    assert r.status_code == 400
+    agents = {a["agent_id"]: a
+              for a in client.get("/agents", headers=ADMIN).json()}
+    assert agents["web1"]["name"] == "WEB1改"
+
+
+def test_concurrent_budget_cap_serialized(client, monkeypatch):
+    import threading
+    import time
+
+    # Cap 150, one call costs 200: parallel invokes must not all
+    # pass the check before any records spend.
+    put_api_adapter(client, budget_cap_cents=150)
+    monkeypatch.setenv("OCTOPUS_AGENT_KEY_TEST_PROVIDER", FAKE_KEY)
+    calls = []
+
+    def slow(base_url, model, secret, system_prompt, prompt,
+             max_tokens=None):
+        calls.append(prompt)
+        time.sleep(0.2)
+        return {"choices": [{"message": {"content": "done"}}],
+                "usage": {"prompt_tokens": 1000,
+                          "completion_tokens": 500}}
+
+    monkeypatch.setattr(api_adapter, "transport", slow)
+    results = []
+
+    def run():
+        r = client.post("/agents/api1/invoke", json={"prompt": "干活"},
+                        headers=ADMIN)
+        results.append(r.json()["status"])
+
+    threads = [threading.Thread(target=run) for _ in range(3)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert results.count("completed") == 1, results
+    assert len(calls) == 1
+
+
+def test_env_whitelist_and_ssrf_and_capability_sole_source(client):
+    # Arbitrary env var names are refused at config time.
+    body = {"response_tier": "near_realtime", "model": "m",
+            "base_url": "https://api.example.test/v1",
+            "key_source": "env", "env_var": "AI_FLEET_VAULT_MASTER_KEY"}
+    r = client.put("/agents/api1/adapter", json=body, headers=ADMIN)
+    assert r.status_code == 400
+    # Private literal base_url refused.
+    body["env_var"] = "OCTOPUS_AGENT_KEY_X"
+    body["base_url"] = "https://169.254.169.254/latest"
+    r = client.put("/agents/api1/adapter", json=body, headers=ADMIN)
+    assert r.status_code == 400
+    # Capabilities: adapter PUT writes through to the sole source,
+    # empty list clears everywhere.
+    put_api_adapter(client, capabilities=["code"])
+    table = client.get("/capabilities", headers=ADMIN).json()["agents"]
+    row = next(a for a in table if a["agent_id"] == "api1")
+    assert row["capabilities"] == ["code"]
+    put_api_adapter(client, capabilities=[])
+    table = client.get("/capabilities", headers=ADMIN).json()["agents"]
+    row = next(a for a in table if a["agent_id"] == "api1")
+    assert row["capabilities"] == []
+    packet = client.get("/agents/api1/hub-identity",
+                        headers=ADMIN).json()["identity_packet"]
+    assert packet["capabilities"] == []

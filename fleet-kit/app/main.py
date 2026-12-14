@@ -496,6 +496,13 @@ class AgentProfileIn(BaseModel):
 @app.patch("/agents/{agent_id}")
 def update_agent_profile(agent_id: str, body: AgentProfileIn,
                          auth=Depends(require_tenant_auth)):
+    if body.response_tier is not None:
+        # Validate before any write: a bad tier must not leave the
+        # profile half-landed.
+        try:
+            adapter_service.validate_tier(body.response_tier)
+        except adapter_service.AdapterError as exc:
+            raise HTTPException(status_code=exc.status, detail=exc.message)
     try:
         agent = registry.update_agent_profile(
             auth["tenant_id"], agent_id, body.name, body.role, body.capabilities

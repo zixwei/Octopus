@@ -5314,6 +5314,24 @@ def update_adapter_run(tenant_id, run_id, fields):
     return get_adapter_run(tenant_id, run_id)
 
 
+def complete_adapter_run(tenant_id, run_id, result, now_iso):
+    """CAS batched/delivered -> completed; a racing second submit
+    gets None instead of overwriting the first result."""
+    with connect() as conn:
+        cur = conn.execute(
+            "UPDATE adapter_runs SET status = 'completed', "
+            "result = ?, updated_at = ?, completed_at = ?, "
+            "delivered_at = COALESCE(delivered_at, ?) "
+            "WHERE tenant_id = ? AND run_id = ? "
+            "AND status IN ('batched', 'delivered')",
+            (result, now_iso, now_iso, now_iso, tenant_id, run_id),
+        )
+        conn.commit()
+        if cur.rowcount == 0:
+            return None
+    return get_adapter_run(tenant_id, run_id)
+
+
 def claim_adapter_run(tenant_id, run_id, now_iso):
     """Daily-batch claim, once only: batched -> delivered as a CAS, so
     a second claim (or a racing one) gets None, never the same run."""
