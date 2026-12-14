@@ -524,6 +524,31 @@ CREATE TABLE IF NOT EXISTS fleet_task_links (
     created_at TEXT NOT NULL,
     PRIMARY KEY (tenant_id, fleet_task_id)
 );
+-- Heartbeat history (Buildathon #b9f7g0 attempt 2): append-only record
+-- of every fleet status_table write. The Board keeps only the current
+-- row per role (overwritten); this table keeps the sequence so the
+-- dispatch timeline can draw heartbeat history. Rows land in the same
+-- transaction as the board write (app/fleet.mutate diffs status_table),
+-- so history and current row can never disagree. Beats recorded before
+-- this table existed are absent and stay absent: the timeline reports
+-- that as a gap instead of backfilling invented beats. Retention:
+-- latest 1000 rows per (tenant, role), pruned on insert
+-- (HEARTBEAT_HISTORY_KEEP_PER_ROLE in storage).
+CREATE TABLE IF NOT EXISTS fleet_heartbeat_history (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    tenant_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    status TEXT NOT NULL,
+    attempt_id TEXT,
+    task_id TEXT,
+    lease_expires TEXT,
+    progress TEXT NOT NULL DEFAULT '',
+    at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_fleet_hb_history_task
+    ON fleet_heartbeat_history (tenant_id, task_id, seq);
+CREATE INDEX IF NOT EXISTS idx_fleet_hb_history_role
+    ON fleet_heartbeat_history (tenant_id, role, seq);
 -- Tunnel connect codes (docs/tunnel-connect.md): owner-issued one-time
 -- codes an external agent redeems for its own agent key. Only hashes of
 -- the code and of the issued key are stored, never plaintext.
@@ -4333,6 +4358,59 @@ def save_fleet_board(tenant_id, expected_version, state_json, after=None):
             after(conn)
         conn.commit()
         return True
+
+
+HEARTBEAT_HISTORY_KEEP_PER_ROLE = 1000
+
+
+def insert_heartbeat_history_in_txn(conn, *, tenant_id, role, status,
+                                    attempt_id, task_id, lease_expires,
+                                    progress, at):
+    """In-transaction (no commit): one append-only heartbeat history row.
+    Called from app/fleet.mutate's after() so the row commits atomically
+    with the board write that produced the beat. Retention: keep the
+    latest HEARTBEAT_HISTORY_KEEP_PER_ROLE rows per (tenant, role);
+    older rows are pruned in the same transaction. Generated draft: AMD
+    Token Lab DeepSeek-V4.1-Flash; reviewed by wuse."""
+    conn.execute(
+        "INSERT INTO fleet_heartbeat_history "
+        "(tenant_id, role, status, attempt_id, task_id, lease_expires, "
+        "progress, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (tenant_id, role, status, attempt_id, task_id, lease_expires,
+         progress or "", at),
+    )
+    conn.execute(
+        "DELETE FROM fleet_heartbeat_history WHERE tenant_id = ? "
+        "AND role = ? AND seq NOT IN (SELECT seq FROM "
+        "fleet_heartbeat_history WHERE tenant_id = ? AND role = ? "
+        "ORDER BY seq DESC LIMIT ?)",
+        (tenant_id, role, tenant_id, role,
+         HEARTBEAT_HISTORY_KEEP_PER_ROLE),
+    )
+
+
+def list_heartbeat_history(tenant_id, *, task_id=None, role=None,
+                           limit=200):
+    """Heartbeat history rows for one tenant, oldest first. Keeps the
+    LATEST `limit` rows (a long task's recent beats matter most) and
+    returns them in ascending seq order. limit=None returns all."""
+    clauses = ["tenant_id = ?"]
+    params = [tenant_id]
+    if task_id is not None:
+        clauses.append("task_id = ?")
+        params.append(task_id)
+    if role is not None:
+        clauses.append("role = ?")
+        params.append(role)
+    where = " AND ".join(clauses)
+    sql = (f"SELECT * FROM fleet_heartbeat_history WHERE {where} "
+           "ORDER BY seq DESC")
+    if limit is not None:
+        sql += " LIMIT ?"
+        params.append(int(limit))
+    with connect() as conn:
+        rows = conn.execute(sql, tuple(params)).fetchall()
+    return [dict(r) for r in reversed(rows)]
 
 
 def insert_fleet_action_approval(conn, approval_id, tenant_id, card_id, created_at):

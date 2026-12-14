@@ -237,6 +237,7 @@ class TaskTimeline {
     this.lease = const TimelineLease(),
     this.attempts = const [],
     this.heartbeatCurrent,
+    this.heartbeatHistory = const [],
     this.ackSummary = const TimelineAckSummary(),
     this.result = const TimelineResult(),
     this.auditSummary = const TimelineAuditSummary(),
@@ -251,6 +252,7 @@ class TaskTimeline {
   final TimelineLease lease;
   final List<TimelineAttempt> attempts;
   final TimelineHeartbeat? heartbeatCurrent;
+  final List<TimelineHeartbeatBeat> heartbeatHistory;
   final TimelineAckSummary ackSummary;
   final TimelineResult result;
   final TimelineAuditSummary auditSummary;
@@ -278,6 +280,12 @@ class TaskTimeline {
       heartbeatCurrent: json['heartbeat_current'] is Map
           ? TimelineHeartbeat.fromJson(asJsonMap(json['heartbeat_current']))
           : null,
+      heartbeatHistory: (json['heartbeat_history'] is List)
+          ? (json['heartbeat_history'] as List)
+              .map((dynamic item) =>
+                  TimelineHeartbeatBeat.fromJson(asJsonMap(item)))
+              .toList()
+          : const [],
       ackSummary: json['ack_summary'] is Map
           ? TimelineAckSummary.fromJson(asJsonMap(json['ack_summary']))
           : const TimelineAckSummary(),
@@ -329,6 +337,7 @@ class TimelineEntry {
       'verb',
       'note',
       'output_ref',
+      'progress',
     ];
     final parts = <String>[];
     for (final key in keys) {
@@ -453,6 +462,53 @@ class TimelineHeartbeat {
       overdue: json['overdue'] == true,
       leaseExpired: json['lease_expired'] == true,
       presenceState: readString(json, 'presence_state') ?? '',
+    );
+  }
+}
+
+/// 心跳历史一拍 (fleet_heartbeat_history 一行, #b9f7g0 尝试 2)。
+/// 生成草稿: AMD Token Lab DeepSeek-V4.1-Flash; wuse 复核改定。
+class TimelineHeartbeatBeat {
+  const TimelineHeartbeatBeat({
+    this.seq = 0,
+    this.at,
+    this.role = '',
+    this.status = '',
+    this.statusLabel = '',
+    this.attemptId,
+    this.taskId,
+    this.leaseExpires,
+    this.progress = '',
+  });
+
+  final int seq;
+  final DateTime? at;
+  final String role;
+  final String status;
+  final String statusLabel;
+  final String? attemptId;
+  final String? taskId;
+  final DateTime? leaseExpires;
+  final String progress;
+
+  /// 状态 + 一句话进度, 如 "工作中 · halfway"。
+  String get summary {
+    final String label = statusLabel.isNotEmpty ? statusLabel : status;
+    if (progress.isEmpty) return label;
+    return '$label · $progress';
+  }
+
+  factory TimelineHeartbeatBeat.fromJson(Map<String, dynamic> json) {
+    return TimelineHeartbeatBeat(
+      seq: (json['seq'] is num) ? (json['seq'] as num).toInt() : 0,
+      at: _parseDateTime(json['at']),
+      role: readString(json, 'role') ?? '',
+      status: readString(json, 'status') ?? '',
+      statusLabel: readString(json, 'status_label') ?? '',
+      attemptId: readString(json, 'attempt_id'),
+      taskId: readString(json, 'task_id'),
+      leaseExpires: _parseDateTime(json['lease_expires']),
+      progress: readString(json, 'progress') ?? '',
     );
   }
 }

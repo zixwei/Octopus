@@ -23,11 +23,15 @@ docs/buildathon-timeline-audit.md. Unknown event types are tolerated:
 category "other", label = the raw event_type, so a new router event
 never breaks the page.
 
-Known data gap, reported in ``gaps`` instead of papered over: the
-fleet heartbeat status table keeps only the current row per role
-(octopus.fleet.board.status_table is overwritten), so there is no
-heartbeat history to draw yet. ``heartbeat_current`` carries the live
-row; a history table is a follow-up slice.
+Heartbeat history (#b9f7g0 attempt 2): every fleet status_table write
+also appends a row to fleet_heartbeat_history (same transaction, see
+app/fleet.mutate). ``heartbeat_history`` carries those rows for the
+task and the same beats join ``entries`` as category "heartbeat", so
+the event flow shows claim -> beats -> deliver in time order.
+``heartbeat_current`` still carries the live row. Beats written
+before the history table existed have no rows: when a live heartbeat
+exists but no history row does, ``gaps`` still reports
+``heartbeat_history_missing`` instead of backfilling invented beats.
 
 Detail dicts are sanitised before they leave: keys that look like
 credentials (secret/token/password/key/cookie, case-insensitive,
@@ -43,7 +47,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 __all__ = ["build_timeline", "ROUTER_EVENT_TYPES", "EVENT_LABELS",
-           "EVENT_CATEGORIES", "sanitize_detail"]
+           "EVENT_CATEGORIES", "HEARTBEAT_STATUS_LABELS", "sanitize_detail"]
 
 # Skill Router ledger contract (see module docstring).
 ROUTER_EVENT_TYPES = (
@@ -77,7 +81,18 @@ EVENT_CATEGORIES = {
     "failed": "result",
     "cancelled": "result",
     "fleet_event": "other",
+    "heartbeat": "heartbeat",
     **{t: "router" for t in ROUTER_EVENT_TYPES},
+}
+
+# AgentStatus value -> label shown on heartbeat history beats (G-35
+# five states). Unknown statuses fall back to the raw value.
+HEARTBEAT_STATUS_LABELS = {
+    "working": "工作中",
+    "blocked": "卡住",
+    "idle": "空闲",
+    "done": "完成",
+    "lost": "失联",
 }
 
 # Labels mirror flutter-app LedgerEntry.label so the ledger list and
@@ -103,6 +118,7 @@ EVENT_LABELS = {
     "method_banned": "方法禁用",
     "action_card": "行动卡",
     "fleet_event": "舰队事件",
+    "heartbeat": "心跳",
     "failed": "失败",
     "cancelled": "取消",
     "task_understood": "任务理解",
@@ -174,6 +190,69 @@ def _entries(ledger):
     return out
 
 
+def _heartbeat_history_entries(rows):
+    """History rows -> (normalized beats, timeline entries).
+
+    Generated draft: AMD Token Lab DeepSeek-V4.1-Flash; reviewed by
+    wuse (entries re-sorted with the beats so both lists agree)."""
+    beats = []
+    for r in rows or []:
+        status = _get(r, "status") or ""
+        raw_progress = _get(r, "progress", "")
+        progress = str(raw_progress)[:200] if raw_progress else ""
+        beats.append({
+            "seq": _get(r, "seq"),
+            "at": _get(r, "at"),
+            "role": _get(r, "role") or "",
+            "status": status,
+            "status_label": HEARTBEAT_STATUS_LABELS.get(status, status),
+            "attempt_id": _get(r, "attempt_id"),
+            "task_id": _get(r, "task_id"),
+            "lease_expires": _get(r, "lease_expires"),
+            "progress": progress,
+        })
+
+    def _key(b):
+        ts = _parse_ts(b["at"])
+        return (0 if b["seq"] is not None else 1, b["seq"] or 0,
+                ts.timestamp() if ts is not None else float("inf"))
+
+    beats.sort(key=_key)
+    entries = [{
+        "seq": None,
+        "at": b["at"],
+        "event_type": "heartbeat",
+        "category": "heartbeat",
+        "label": "心跳 · " + b["status_label"],
+        "actor": b["role"],
+        "recipient": "",
+        "detail": {"status": b["status"], "attempt_id": b["attempt_id"],
+                   "progress": b["progress"],
+                   "lease_expires": b["lease_expires"],
+                   "heartbeat_seq": b["seq"]},
+    } for b in beats]
+    return beats, entries
+
+
+def _merge_entries(ledger_entries, heartbeat_entries):
+    """One time-ordered flow: ledger + heartbeat beats by `at`.
+    Ties keep the ledger row first (a claim and its first beat share
+    a timestamp; the claim explains the beat). Rows with an
+    unparseable timestamp go last, relative order preserved."""
+    def _key(is_ledger, idx, entry):
+        ts = _parse_ts(_get(entry, "at"))
+        if ts is None:
+            return (1, 0.0, 0 if is_ledger else 1, idx)
+        return (0, ts.timestamp(), 0 if is_ledger else 1, idx)
+
+    combined = [(_key(True, i, e), e)
+                for i, e in enumerate(ledger_entries or [])]
+    combined += [(_key(False, i, e), e)
+                 for i, e in enumerate(heartbeat_entries or [])]
+    combined.sort(key=lambda pair: pair[0])
+    return [pair[1] for pair in combined]
+
+
 def _first_at(entries, event_type):
     for e in entries:
         if e["event_type"] == event_type:
@@ -226,6 +305,12 @@ def _lease(fleet_task, heartbeat, now):
     expires = _parse_ts(expires_raw)
     if holder and expires is not None and expires <= now:
         state = "expired"
+    elif holder and expires is not None:
+        state = "active"
+    elif holder and _get(fleet_task, "status") in ("in_review", "done"):
+        # Deliver ends the lease (lease_expires cleared) but keeps the
+        # holder for the record: the lease ended, it is not active.
+        state = "ended"
     elif holder:
         state = "active"
     else:
@@ -309,17 +394,22 @@ def _cost_summary(cost_entries):
 
 
 def build_timeline(*, task_id, ledger=None, deliveries=None,
-                   fleet_task=None, heartbeat=None, audit_entries=None,
-                   cost_entries=None, now=None):
+                   fleet_task=None, heartbeat=None, heartbeat_history=None,
+                   audit_entries=None, cost_entries=None, now=None):
     """Merge one task's dispatch data into the timeline read model."""
     now_dt = _parse_ts(now) or datetime.now(timezone.utc)
-    entries = _entries(ledger)
+    ledger_entries = _entries(ledger)
+    beats, beat_entries = _heartbeat_history_entries(heartbeat_history)
+    entries = _merge_entries(ledger_entries, beat_entries)
     gaps = []
-    if heartbeat is not None:
+    if heartbeat is not None and not beats:
+        # A live heartbeat row with no history rows: the beats predate
+        # the history table (or none was recorded for this task yet).
+        # Report the gap; never invent beats.
         gaps.append("heartbeat_history_missing")
     if fleet_task is None:
         gaps.append("no_fleet_task")
-    if not any(e["category"] == "router" for e in entries):
+    if not any(e["category"] == "router" for e in ledger_entries):
         gaps.append("no_router_events")
     return {
         "task_id": task_id,
@@ -346,8 +436,9 @@ def build_timeline(*, task_id, ledger=None, deliveries=None,
             "lease_expired": bool(_get(heartbeat, "lease_expired")),
             "presence_state": _get(heartbeat, "presence_state"),
         } if heartbeat is not None else None,
-        "ack_summary": _ack_summary(entries, deliveries),
-        "result": _result(entries, fleet_task),
+        "heartbeat_history": beats,
+        "ack_summary": _ack_summary(ledger_entries, deliveries),
+        "result": _result(ledger_entries, fleet_task),
         "audit_summary": _audit_summary(audit_entries),
         "cost_summary": _cost_summary(cost_entries),
         "gaps": gaps,

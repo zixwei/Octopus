@@ -166,9 +166,14 @@ def test_fleet_lease_attempts_heartbeat_and_hub_link_merge(client):
     assert [a["attempt_id"] for a in tl["attempts"]] == [attempt]
     assert tl["heartbeat_current"]["role"] == "coder"
     assert tl["heartbeat_current"]["progress"] == "halfway"
-    assert "heartbeat_history_missing" in tl["gaps"]
+    # Attempt 2: claim + heartbeat beats are in history, so the gap is
+    # gone and the beats join the entry flow.
+    assert "heartbeat_history_missing" not in tl["gaps"]
+    assert [b["progress"] for b in tl["heartbeat_history"]] == [
+        "claimed", "halfway"]
     kinds = [e["event_type"] for e in tl["entries"]]
     assert "dispatched" in kinds and "claimed" in kinds
+    assert kinds.count("heartbeat") == 2
 
     # The hub side sees the same merged chain through the link.
     hub_tl = _timeline(client, hub_id)
@@ -177,6 +182,8 @@ def test_fleet_lease_attempts_heartbeat_and_hub_link_merge(client):
     assert [a["attempt_id"] for a in hub_tl["attempts"]] == [attempt]
     hub_kinds = [e["event_type"] for e in hub_tl["entries"]]
     assert "claimed" in hub_kinds  # fleet rows merged in
+    assert [b["progress"] for b in hub_tl["heartbeat_history"]] == [
+        "claimed", "halfway"]  # fleet heartbeat history merged in too
 
 
 def test_audit_and_cost_summaries_merge(client):
