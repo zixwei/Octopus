@@ -5171,12 +5171,16 @@ def insert_cost_entry(row):
     return dict(fresh)
 
 
-def list_cost_entries(tenant_id, agent_id=None, tier=None, limit=200):
+def list_cost_entries(tenant_id, agent_id=None, tier=None, limit=200,
+                      task_id=None):
     clauses = ["tenant_id = ?"]
     params = [tenant_id]
     if agent_id:
         clauses.append("agent_id = ?")
         params.append(agent_id)
+    if task_id:
+        clauses.append("task_id = ?")
+        params.append(task_id)
     if tier:
         if tier == "hub_measured":
             # Legacy hub_metered rows are the same tier.
