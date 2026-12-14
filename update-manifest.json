@@ -1,7 +1,7 @@
 {
-  "version": "0.1.64",
-  "notes": "0.1.64: 共享记忆库, Notion 网页授权, Gmail 连接器, 日间/夜间模式, 工作流模板 6 个加一键添加。已装旧版可程序内升级。",
-  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.64/agent-fleet-setup-0.1.64.exe",
-  "windows_size_mb": 42.3,
-  "windows_sha256": "777342797d4730ec89421838f7cccad3bc351bb751569acafdd09951fd1425df"
+    "notes": "0.1.68: 实时通讯八件批: 任务账本一条链+在线租约+ACK重试, 长轮询推送+唤醒分级, 成本账三档+额度可见+能力表唯一来源, API适配器+身份喂入+网页类攒批日询。已装旧版可程序内升级。",
+    "version": "0.1.68",
+    "windows_sha256": "ee564857fe75e2f94c5a2d80c959d1406d543df329c14c8b942e09495587e836",
+    "windows_size_mb": 42.4,
+    "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.68/agent-fleet-setup-0.1.68.exe"
 }
