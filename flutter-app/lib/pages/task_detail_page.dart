@@ -29,7 +29,7 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
   String? _taskError;
   bool _loadingTask = true;
   List<TaskMessage> _messages = [];
-  List<LedgerEntry> _ledger = [];
+  TaskTimeline? _timeline;
   String? _messagesError;
   List<ArtifactMeta> _artifacts = [];
   String? _artifactsError;
@@ -53,7 +53,7 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
     super.initState();
     _loadTaskDetail(showSpinner: true);
     _loadMessages();
-    _loadLedger();
+    _loadTimeline();
     _loadArtifacts();
     _startEventStream();
   }
@@ -112,7 +112,7 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
       if (!mounted) return;
       _loadTaskDetail(showSpinner: false);
       _loadMessages();
-      _loadLedger();
+      _loadTimeline();
       _loadArtifacts();
     });
   }
@@ -122,7 +122,7 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
     _pollTimer ??= Timer.periodic(_fallbackPollInterval, (_) {
       _loadTaskDetail(showSpinner: false);
       _loadMessages();
-      _loadLedger();
+      _loadTimeline();
       _loadArtifacts();
     });
     if (mounted) setState(() => _fallbackPolling = true);
@@ -183,14 +183,14 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
   }
 
 
-  Future<void> _loadLedger() async {
+  Future<void> _loadTimeline() async {
     try {
       final apiClient = ref.read(apiClientProvider);
-      final ledger = await apiClient.listTaskLedger(widget.taskId);
+      final timeline = await apiClient.getTaskTimeline(widget.taskId);
       if (!mounted) return;
-      setState(() => _ledger = ledger);
+      setState(() => _timeline = timeline);
     } catch (_) {
-      // 账本是辅助时间线: 拉不到不挡任务详情本身。
+      // 时间线是辅助区: 拉不到不挡任务详情本身。
     }
   }
 
@@ -567,25 +567,11 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
             flex: 3,
             child: _buildMessages(),
           ),
-          if (_ledger.isNotEmpty) ...[
+          if (_timeline != null && _timeline!.entries.isNotEmpty) ...[
             const SizedBox(height: AppSpacing.md),
-            Text('任务账本', style: Theme.of(context).textTheme.titleMedium),
+            Text('派单时间线', style: Theme.of(context).textTheme.titleMedium),
             const SizedBox(height: AppSpacing.sm),
-            SizedBox(
-              height: 96,
-              child: ListView.builder(
-                itemCount: _ledger.length,
-                itemBuilder: (context, index) {
-                  final LedgerEntry e = _ledger[index];
-                  final String who = e.actor.isEmpty ? '' : ' · ${e.actor}';
-                  final String when = e.createdAt == null
-                      ? ''
-                      : ' · ${e.createdAt!.toLocal().toString().substring(0, 19)}';
-                  return Text('${e.label}$who$when',
-                      style: Theme.of(context).textTheme.labelMedium);
-                },
-              ),
-            ),
+            _buildTimeline(_timeline!),
           ],
           const SizedBox(height: AppSpacing.md),
           Row(
@@ -614,6 +600,165 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
         ],
       ),
     );
+  }
+
+  // 派单时间线 (Buildathon #b9f7g0): 租约横幅 + 竖向事件流 +
+  // ACK/结果/审计/成本摘要。数据缺口 (心跳无历史等) 如实标注, 不造假。
+  Widget _buildTimeline(TaskTimeline tl) {
+    final ThemeData theme = Theme.of(context);
+    final ColorScheme scheme = theme.colorScheme;
+    final TimelineLease lease = tl.lease;
+    final bool leaseExpired = lease.leaseState == 'expired';
+    String leaseText;
+    if (lease.leaseState == 'none' || lease.holder == null) {
+      leaseText = '暂无持有者';
+    } else {
+      final String attempt =
+          lease.currentAttempt == null ? '' : ' · ${lease.currentAttempt}';
+      final String until = lease.leaseExpires == null
+          ? ''
+          : ' · 租约至 ${_fmtTime(lease.leaseExpires)}';
+      final String left = lease.secondsRemaining == null
+          ? ''
+          : leaseExpired
+              ? ' · 已过期'
+              : ' · 剩 ${(lease.secondsRemaining! / 60).ceil()} 分钟';
+      leaseText = '持有 ${lease.holder}$attempt$until$left';
+    }
+    final TimelineAckSummary ack = tl.ackSummary;
+    final String latency = ack.firstAckLatencySeconds == null
+        ? ''
+        : ' · 首个 ACK ${ack.firstAckLatencySeconds!.toStringAsFixed(0)}s';
+    final List<String> summary = <String>[
+      'ACK ${ack.acked}/${ack.total} 已确认 · 待确认 ${ack.pending} · 未送达 ${ack.undelivered}$latency',
+      if (tl.result.label != null)
+        '结果: ${tl.result.label}${tl.result.statusLabel == null ? '' : ' · ${tl.result.statusLabel}'}',
+      if (tl.auditSummary.count > 0)
+        '审计 ${tl.auditSummary.count} 条 · 最新 seq ${tl.auditSummary.latestSeq ?? '-'}',
+      if (tl.costSummary.count > 0)
+        '成本 ${tl.costSummary.totalLabel} (${tl.costSummary.count} 条)',
+      if (tl.heartbeatCurrent != null)
+        '心跳: ${tl.heartbeatCurrent!.role} ${tl.heartbeatCurrent!.status}'
+            '${tl.heartbeatCurrent!.progress.isEmpty ? '' : ' · ${tl.heartbeatCurrent!.progress}'}'
+            ' · ${_fmtTime(tl.heartbeatCurrent!.at)}',
+    ];
+    final List<String> gapNotes = <String>[
+      if (tl.gaps.contains('heartbeat_history_missing')) '心跳暂只有当前状态, 无历史序列',
+      if (tl.gaps.contains('no_router_events')) '暂无路由器事件',
+    ];
+    return Container(
+      padding: const EdgeInsets.all(AppSpacing.sm),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHighest.withValues(alpha: 0.35),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(leaseText,
+              style: theme.textTheme.labelMedium?.copyWith(
+                  color: leaseExpired ? scheme.error : scheme.primary,
+                  fontWeight: FontWeight.w600)),
+          if (tl.attempts.isNotEmpty) ...[
+            const SizedBox(height: AppSpacing.xs),
+            Wrap(
+              spacing: AppSpacing.xs,
+              runSpacing: AppSpacing.xs,
+              children: [
+                for (final TimelineAttempt a in tl.attempts)
+                  Chip(
+                    label: Text('${a.attemptId} ${a.role} ${a.status}',
+                        style: theme.textTheme.labelSmall),
+                    visualDensity: VisualDensity.compact,
+                  ),
+              ],
+            ),
+          ],
+          const SizedBox(height: AppSpacing.sm),
+          SizedBox(
+            height: 200,
+            child: ListView.builder(
+              itemCount: tl.entries.length,
+              itemBuilder: (context, index) {
+                final TimelineEntry e = tl.entries[index];
+                final bool blocked = e.eventType == 'risk_blocked' ||
+                    e.category == 'block';
+                final String detail = e.detailSummary;
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: AppSpacing.xs),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.only(top: 5),
+                        child: Container(
+                          width: 8,
+                          height: 8,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: _categoryColor(scheme, e.category),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: AppSpacing.sm),
+                      Expanded(
+                        child: Text(
+                          '${e.label}'
+                          '${e.actor.isEmpty ? '' : ' · ${e.actor}'}'
+                          '${e.recipient.isEmpty ? '' : ' → ${e.recipient}'}'
+                          ' · ${_fmtTime(e.at)}'
+                          '${detail.isEmpty ? '' : '\n$detail'}',
+                          style: theme.textTheme.labelMedium?.copyWith(
+                              color: blocked ? scheme.error : null),
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ),
+          for (final String line in summary)
+            Padding(
+              padding: const EdgeInsets.only(top: AppSpacing.xs),
+              child: Text(line, style: theme.textTheme.labelSmall),
+            ),
+          for (final String note in gapNotes)
+            Padding(
+              padding: const EdgeInsets.only(top: AppSpacing.xs),
+              child: Text(note,
+                  style: theme.textTheme.labelSmall
+                      ?.copyWith(color: scheme.outline)),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Color _categoryColor(ColorScheme scheme, String category) {
+    switch (category) {
+      case 'dispatch':
+        return scheme.primary;
+      case 'ack':
+        return scheme.tertiary;
+      case 'claim':
+      case 'lease':
+        return scheme.secondary;
+      case 'router':
+        return scheme.primaryContainer;
+      case 'result':
+      case 'review':
+        return scheme.tertiaryContainer;
+      case 'block':
+        return scheme.error;
+      default:
+        return scheme.outline;
+    }
+  }
+
+  String _fmtTime(DateTime? value) {
+    if (value == null) return '';
+    return value.toLocal().toString().substring(0, 19);
   }
 
   Widget _buildMessages() {
