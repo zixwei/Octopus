@@ -1,7 +1,7 @@
 {
-  "notes": "0.1.72: 心跳历史时间线 + 路由拆分与持久任务队列 + GitHub 联动。已装旧版可程序内升级。",
-  "version": "0.1.72",
-  "windows_sha256": "315e9c9dd01dff86ca29a6060579294bda317366f9b107cd23362d500257fb03",
-  "windows_size_mb": 42.5,
-  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.72/agent-fleet-setup-0.1.72.exe"
+  "notes": "0.1.73: 结果+审计独立页。已装旧版可程序内升级。",
+  "version": "0.1.73",
+  "windows_sha256": "4166084dacafae41af5242cd775450347cfcd5b26b169b164709edd59e78030c",
+  "windows_size_mb": 42.6,
+  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.73/agent-fleet-setup-0.1.73.exe"
 }
