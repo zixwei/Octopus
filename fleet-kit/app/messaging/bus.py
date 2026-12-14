@@ -110,11 +110,14 @@ class MessageBus:
           ("console"): a question the user must answer, an action card
           the user must confirm, an escalation no lead agent can take, a
           task waiting for the user's review. Progress is never pushed.
-        Returns the number of rows written."""
+        Returns urgent wakes [(role, task_id)] for the caller to push
+        through wake_notify AFTER commit (no webhook I/O in the txn).
+        """
         from octopus.fleet.constants import LEAD_ROLE, USER_ROLE
         from octopus.fleet.wake import event_wake_targets, should_notify_user, should_wake
 
         written = 0
+        urgent_wakes = []
         for ev in events:
             task_id = _fleet_event_task_id(board, ev)
             base = {
@@ -149,6 +152,8 @@ class MessageBus:
                     created_at=base["at"],
                     level="urgent" if ev.verb in ("escalate", "block")
                     else "normal")
+                if ev.verb in ("escalate", "block"):
+                    urgent_wakes.append((role, task_id))
                 written += 1
             for reason, subject in _fleet_decision_reasons(board, ev, resolver_role, lead_agent):
                 if not should_notify_user(reason):
@@ -162,7 +167,7 @@ class MessageBus:
                 db.insert_hub_event(conn, tenant_id=tenant_id, task_id=task_id,
                                     event_type="fleet.decision_needed", envelope=envelope)
                 written += 1
-        return written
+        return urgent_wakes
 
 
 def _fleet_event_task_id(board, ev):

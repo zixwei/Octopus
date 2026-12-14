@@ -1270,7 +1270,9 @@ def heartbeat_agent(agent_id: str, auth=Depends(require_agent_auth)):
                                   limit=50)
     result = dict(result)
     result["pending_deliveries"] = pending
-    result["pending_count"] = len(pending)
+    result["pending_count"] = db.count_pending_deliveries(
+        auth["tenant_id"], agent_id)
+    result["pending_truncated"] = result["pending_count"] > len(pending)
     result["batched_wakes"] = wake_notify.take_batched(
         auth["tenant_id"], agent_id)
     return result
@@ -3927,7 +3929,9 @@ def fleet_heartbeat(body: FleetHeartbeatIn, auth=Depends(require_api_key)):
     pending = db.watch_deliveries(auth["tenant_id"], auth["agent_id"],
                                   since=0, limit=50)
     view["pending_deliveries"] = pending
-    view["pending_count"] = len(pending)
+    view["pending_count"] = db.count_pending_deliveries(
+        auth["tenant_id"], auth["agent_id"])
+    view["pending_truncated"] = view["pending_count"] > len(pending)
     view["batched_wakes"] = wake_notify.take_batched(
         auth["tenant_id"], auth["agent_id"])
     return view
