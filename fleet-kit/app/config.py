@@ -98,6 +98,18 @@ LONGPOLL_MAX_WAIT_SECONDS = _int_env("AI_FLEET_LONGPOLL_MAX_WAIT_SECONDS", 55, 0
 # database file, i.e. the Hub data directory -- never in git); metadata
 # lives in the shared_files table. Limits are enforced at the API with
 # Chinese error messages; the defaults are the product limits.
+# Nexus proof plug-in (Buildathon #b9f7g0, 12-18 slice; app/nexus_proof.py).
+# Disabled by default: the coupon/key arrives later and is injected via
+# environment/vault only -- the key is never committed, logged or
+# returned by any endpoint. NEXUS_PROOF_PATH points at the proof-log
+# JSON written by scripts/nexus_proof.py (outside git).
+NEXUS_ENABLED = _bool_env("AI_FLEET_NEXUS_ENABLED", False)
+NEXUS_BASE_URL = os.environ.get("AI_FLEET_NEXUS_BASE_URL", "")
+NEXUS_API_KEY = os.environ.get("AI_FLEET_NEXUS_API_KEY", "")
+NEXUS_PROOF_PATH = os.environ.get("AI_FLEET_NEXUS_PROOF_PATH", "")
+NEXUS_CALL_PATH = os.environ.get("AI_FLEET_NEXUS_CALL_PATH", "/v1/ping")
+NEXUS_CALL_METHOD = os.environ.get("AI_FLEET_NEXUS_CALL_METHOD", "POST")
+
 FILES_DIR = os.environ.get("AI_FLEET_FILES_DIR", "")
 FILE_MAX_BYTES = _int_env("AI_FLEET_FILE_MAX_BYTES", 25 * 1024 * 1024, 1)
 FILE_TENANT_MAX_BYTES = _int_env(

@@ -174,6 +174,11 @@ Endpoints (all except /health require X-API-Key; /ops/* take the operator key):
                                      fleet lease/attempts + heartbeat +
                                      audit/cost summaries (Buildathon)
   GET  /fleet/tasks/{id}/timeline    same read model for a fleet task
+  GET  /tasks/{id}/audit-page        result + audit page: result events,
+                                     attempts, deliveries, chain status,
+                                     cost tiers, event export, Nexus proof
+  GET  /fleet/tasks/{id}/audit-page  same read model for a fleet task
+  GET  /nexus/status                 Nexus proof plug-in status (no secrets)
   GET  /deliveries/mine              my pending deliveries to ACK (agent key)
   GET  /deliveries/watch?wait=&since= long-poll: hang until my next pending
                                      deliveries land (urgent/normal merged,
@@ -258,6 +263,8 @@ from app import group_chats as group_chat_service
 from app import fleet as fleet_service
 from app import ledger as ledger_service
 from app import timeline as timeline_service
+from app import audit_page as audit_page_service
+from app import nexus_proof as nexus_service
 from app import shared_files as shared_file_service
 from app import secret_vault as vault_service
 from app import search as search_service
@@ -1923,6 +1930,107 @@ def fleet_task_timeline(task_id: str, auth=Depends(require_api_key)):
         if role not in parties:
             raise HTTPException(status_code=404, detail="task not found")
     return _timeline_payload(auth["tenant_id"], task_id, fleet_task_obj=t)
+
+
+def _audit_page_payload(auth, task_id, fleet_task_obj=None):
+    """Result + audit page read model for one task (Buildathon
+    #b9f7g0 attempt 4). Rows are gathered under both the hub and
+    fleet ids of a linked pair, like _timeline_payload. The chain
+    verdict follows the /audit/verify split: tenant keys get the
+    whole-chain verdict reduced to ok/broken_at_seq; agent keys get
+    a per-task-entry recomputation so an agent cannot trigger a
+    full-chain scan through this page."""
+    tenant_id = auth["tenant_id"]
+    fleet_id = fleet_task_obj.id if fleet_task_obj is not None else None
+    if fleet_id is None:
+        links = db.list_fleet_task_links(tenant_id)
+        for fid, hid in links.items():
+            if hid == task_id:
+                fleet_id = fid
+                break
+    targets = [task_id] + ([fleet_id] if fleet_id and fleet_id != task_id
+                           else [])
+    ledger_rows = {}
+    delivery_rows = {}
+    audit_rows = {}
+    cost_rows = {}
+    for target in targets:
+        for row in db.list_task_ledger(tenant_id, target):
+            ledger_rows[row["seq"]] = row
+        for row in db.list_deliveries(tenant_id, task_id=target):
+            delivery_rows[row["delivery_id"]] = row
+        for row in db.list_audit_for_target(tenant_id, target):
+            audit_rows[row["seq"]] = row
+        for row in db.list_cost_entries(tenant_id, task_id=target,
+                                        limit=None):
+            cost_rows[row["entry_id"]] = row
+    audit_sorted = [{
+        **row,
+        "hash_ok": audit.entry_hash_matches(row),
+    } for row in sorted(audit_rows.values(), key=lambda r: r["seq"])]
+    if auth.get("agent_id") is None:
+        _flush_denials()
+        verdict = audit.verify_chain()
+        chain_result = {"ok": verdict["ok"]}
+        if not verdict["ok"] and verdict.get("broken_at_seq") is not None:
+            chain_result["broken_at_seq"] = verdict["broken_at_seq"]
+        chain_scope = "tenant_chain"
+    else:
+        chain_result = audit.verify_task_entries(audit_sorted)
+        chain_scope = "task_entries"
+    # Timeline read model contributes attempts, the full event export
+    # (router events included) and the result snapshot. It re-gathers
+    # the same rows; the overlap is deliberate so the two read models
+    # can never disagree about linkage or visibility inputs.
+    timeline = _timeline_payload(tenant_id, task_id, fleet_task_obj)
+    return audit_page_service.build_audit_page(
+        task_id=task_id,
+        ledger=sorted(ledger_rows.values(), key=lambda r: r["seq"]),
+        deliveries=list(delivery_rows.values()),
+        audit_entries=audit_sorted,
+        cost_entries=list(cost_rows.values()),
+        chain_result=chain_result,
+        chain_scope=chain_scope,
+        timeline=timeline,
+        nexus=nexus_service.nexus_status(),
+    )
+
+
+@app.get("/tasks/{task_id}/audit-page")
+def task_audit_page(task_id: str, auth=Depends(require_api_key)):
+    """Result + audit page for a hub task. Same visibility as
+    GET /tasks/{id}/timeline."""
+    task = _get_task_for_tenant(task_id, auth["tenant_id"])
+    agent_id = auth.get("agent_id")
+    if agent_id is not None and not _is_task_participant(task, agent_id):
+        raise HTTPException(status_code=404, detail="task not found")
+    return _audit_page_payload(auth, task_id)
+
+
+@app.get("/fleet/tasks/{task_id}/audit-page")
+def fleet_task_audit_page(task_id: str, auth=Depends(require_api_key)):
+    """Result + audit page for a P0 fleet task. Same visibility as
+    GET /fleet/tasks/{id}/timeline."""
+    board = fleet_service.read_board(auth["tenant_id"])
+    t = board.tasks.get(task_id)
+    if t is None:
+        raise HTTPException(status_code=404, detail="task not found")
+    agent_id = auth.get("agent_id")
+    if agent_id is not None:
+        role = agent_id.strip().lower()
+        parties = {t.dispatcher, t.reviewer, t.assignee, t.holder}
+        parties.update(a.role for a in t.attempts)
+        if role not in parties:
+            raise HTTPException(status_code=404, detail="task not found")
+    return _audit_page_payload(auth, task_id, fleet_task_obj=t)
+
+
+@app.get("/nexus/status")
+def nexus_status(auth=Depends(require_api_key)):
+    """Nexus proof plug-in status (Buildathon #b9f7g0): enabled /
+    configured / proof recorded. Never returns the key or base URL;
+    configuration comes from env/vault only (app/nexus_proof.py)."""
+    return nexus_service.nexus_status()
 
 
 @app.get("/deliveries/mine")
