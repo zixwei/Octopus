@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#1e1b4b"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#818cf8"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <circle cx="256" cy="210" r="108" fill="url(#accent)"/>
+  <circle cx="218" cy="204" r="16" fill="#0f172a"/>
+  <circle cx="294" cy="204" r="16" fill="#0f172a"/>
+  <path d="M164 294c-20 42-48 58-48 92 0 18 14 30 30 30 22 0 34-22 44-52" fill="none" stroke="url(#accent)" stroke-width="28" stroke-linecap="round"/>
+  <path d="M214 306c-10 48-20 74-20 104 0 18 12 30 28 30 18 0 28-18 30-56" fill="none" stroke="url(#accent)" stroke-width="28" stroke-linecap="round"/>
+  <path d="M298 306c10 48 20 74 20 104 0 18-12 30-28 30-18 0-28-18-30-56" fill="none" stroke="url(#accent)" stroke-width="28" stroke-linecap="round"/>
+  <path d="M348 294c20 42 48 58 48 92 0 18-14 30-30 30-22 0-34-22-44-52" fill="none" stroke="url(#accent)" stroke-width="28" stroke-linecap="round"/>
+</svg>
