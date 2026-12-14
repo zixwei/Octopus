@@ -1,7 +1,7 @@
 {
-    "notes": "0.1.68: 实时通讯八件批: 任务账本一条链+在线租约+ACK重试, 长轮询推送+唤醒分级, 成本账三档+额度可见+能力表唯一来源, API适配器+身份喂入+网页类攒批日询。已装旧版可程序内升级。",
-    "version": "0.1.68",
-    "windows_sha256": "ee564857fe75e2f94c5a2d80c959d1406d543df329c14c8b942e09495587e836",
-    "windows_size_mb": 42.4,
-    "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.68/agent-fleet-setup-0.1.68.exe"
+  "notes": "0.1.68: 实时通讯八件批: 任务账本一条链+在线租约+ACK重试, 长轮询推送+唤醒分级, 成本账三档+额度可见+能力表唯一来源, API适配器+身份喂入+网页类攒批日询。已装旧版可程序内升级。",
+  "version": "0.1.71",
+  "windows_sha256": "8451b4cff884aeec2d1bee2128df4a306a1fb4367ad766eb77d5620d88e2ab60",
+  "windows_size_mb": 42.5,
+  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.71/agent-fleet-setup-0.1.71.exe"
 }
