@@ -3188,7 +3188,8 @@ def ack_delivery(tenant_id, delivery_id, recipient_agent_id, now=None):
 
 
 def ack_deliveries_for_task_in_txn(conn, *, tenant_id, task_id,
-                                   recipient_agent_id, kinds=None, now=None):
+                                   recipient_agent_id, kinds=None, now=None,
+                                   via="claim"):
     """Claiming / starting a task is itself the ACK for its dispatch and
     wake deliveries. Returns how many flipped pending -> acked."""
     now = now or _ledger_now()
@@ -3213,7 +3214,7 @@ def ack_deliveries_for_task_in_txn(conn, *, tenant_id, task_id,
             conn, tenant_id=tenant_id, task_id=task_id, event_type="ack",
             actor=recipient_agent_id, recipient=recipient_agent_id,
             detail={"delivery_id": row["delivery_id"], "kind": row["kind"],
-                    "ref_id": row["ref_id"], "via": "claim"},
+                    "ref_id": row["ref_id"], "via": via},
             idempotency_key=f"ack:{row['delivery_id']}", created_at=now)
     return flipped
 
@@ -3454,6 +3455,15 @@ def insert_message(envelope):
                         "level": normalize_level(envelope.get("level"))},
                 idempotency_key=f"message:{envelope['message_id']}",
                 created_at=envelope.get("created_at"))
+            # Replying is proof of receipt: implicitly ACK the sender's
+            # pending deliveries on this task so retries stop (owner
+            # 2026-12-14 ledger noise after replies).
+            if envelope["sender_agent_id"] not in (None, "", "console"):
+                ack_deliveries_for_task_in_txn(
+                    conn, tenant_id=envelope["tenant_id"],
+                    task_id=envelope["task_id"],
+                    recipient_agent_id=envelope["sender_agent_id"],
+                    via="reply")
             if envelope["recipient_agent_id"] != envelope["sender_agent_id"]:
                 create_delivery_in_txn(
                     conn, tenant_id=envelope["tenant_id"],

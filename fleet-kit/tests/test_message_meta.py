@@ -47,3 +47,29 @@ def test_meta_naive_timestamp_and_negative_clamp():
          {"text": "x", "steps": -3, "duration_seconds": -12.7})
     rows = storage.list_messages("t-meta")
     assert rows[1]["meta"] == {"steps": 0, "duration_seconds": 0}
+
+
+def test_reply_implicitly_acks_pending_delivery():
+    from app.messaging import build_envelope
+    env = build_envelope(
+        tenant_id="tenant-a", sender_agent_id="console",
+        recipient_agent_id="wuse", task_id="t-ack",
+        event_type="task.message", payload={"text": "hi"})
+    assert storage.insert_message(env)
+    with storage.connect() as conn:
+        pending = conn.execute(
+            "SELECT COUNT(*) c FROM deliveries WHERE task_id='t-ack' "
+            "AND recipient_agent_id='wuse' AND status='pending'"
+        ).fetchone()["c"]
+    assert pending == 1
+    reply = build_envelope(
+        tenant_id="tenant-a", sender_agent_id="wuse",
+        recipient_agent_id="console", task_id="t-ack",
+        event_type="task.message", payload={"text": "done"})
+    assert storage.insert_message(reply)
+    with storage.connect() as conn:
+        pending = conn.execute(
+            "SELECT COUNT(*) c FROM deliveries WHERE task_id='t-ack' "
+            "AND recipient_agent_id='wuse' AND status='pending'"
+        ).fetchone()["c"]
+    assert pending == 0

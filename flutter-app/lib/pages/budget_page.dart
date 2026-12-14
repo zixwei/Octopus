@@ -9,6 +9,7 @@ import '../core/config.dart';
 import '../core/errors.dart';
 import '../core/event_stream.dart';
 import '../core/models.dart';
+import '../core/vendor_logos.dart';
 import '../theme/app_theme.dart';
 import '../widgets/app_top_bar.dart';
 
@@ -548,13 +549,21 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
       children: _costAgents.map((raw) {
         final a = raw is Map<String, dynamic> ? raw : <String, dynamic>{};
         final name = _readString(a, 'name');
-        final metered = _formatCents(_readInt(a, 'hub_measured_cents'));
-        final reported = _formatCents(_readInt(a, 'self_reported_cents'));
-        final fixed =
-            _formatCents(_readInt(a, 'subscription_fixed_cents'));
+        final String unitLabel = _readString(a, 'unit');
+        String fmt(int? cents) => unitLabel == '美元' || unitLabel == '-'
+            ? _formatCents(cents)
+            : '${cents ?? 0} $unitLabel';
+        final metered = fmt(_readInt(a, 'hub_measured_cents'));
+        final reported = fmt(_readInt(a, 'self_reported_cents'));
+        final fixed = fmt(_readInt(a, 'subscription_fixed_cents'));
+        final int fixedCents =
+            _readInt(a, 'subscription_fixed_cents') ?? 0;
         final remaining = _readInt(a, 'quota_remaining_cents');
         final avg = _readInt(a, 'avg_cents_per_task');
         final hasQuota = a['has_quota'] != false;
+        final bool hasData = a['has_data'] == true;
+        final String unit = _readString(a, 'unit');
+        final String product = _readString(a, 'product');
         return Card(
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(AppRadius.md),
@@ -565,12 +574,30 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(hasQuota ? name : '$name (额度已用完)',
-                    style: theme.textTheme.bodyMedium),
+                Row(
+                  children: [
+                    VendorAvatar(
+                        vendor: product == '-' ? null : product,
+                        name: name,
+                        size: 28),
+                    const SizedBox(width: AppSpacing.sm),
+                    Expanded(
+                      child: Text(
+                          hasQuota ? name : '$name (额度已用完)',
+                          style: theme.textTheme.bodyMedium),
+                    ),
+                    if (unit != '-')
+                      Text('单位: $unit', style: theme.textTheme.bodySmall),
+                  ],
+                ),
                 const SizedBox(height: AppSpacing.xs),
                 Text(
-                  'Hub 实测 $metered · 自报未核 $reported · '
-                  '订阅固定 $fixed/月',
+                  hasData
+                      ? 'Hub 实测 $metered · 自报未核 $reported · '
+                          '订阅固定 $fixed/月'
+                      : fixedCents > 0
+                          ? '暂无用量数据 · 订阅固定 $fixed/月'
+                          : '暂无数据 (还没有真实用量记录)',
                   style: theme.textTheme.bodySmall,
                 ),
                 const SizedBox(height: AppSpacing.xs),
