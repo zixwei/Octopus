@@ -4,10 +4,13 @@ Dispatch needs to know who still has quota and who is cheap before
 assigning work, but no vendor exposes a common billing feed. So the
 ledger records what it can, labelled by how much to trust it:
 
-  hub_measured    the Hub itself called the API and measured the cost.
-                 Real numbers, verified=true. Only the tenant key (the
-                 Hub / the user in the app) may write this tier -- an
-                 agent claiming it would be grading its own homework.
+  hub_measured    measured numbers the owner verified and recorded
+                 with the tenant key (and, from realtime step 4, real
+                 Hub adapter calls priced by the owner). verified=true.
+                 Only the tenant key may write this tier -- an agent
+                 claiming it would be grading its own homework. This
+                 module itself has no metering path; the label means
+                 "owner-verified", not "this code measured it".
   self_reported  an agent reports its own spend in its task receipt.
                  Always verified=false (未核); shown, never silently
                  merged into the verified total.
@@ -15,14 +18,14 @@ ledger records what it can, labelled by how much to trust it:
                  once per period by the tenant; counts as fixed cost,
                  not per-task burn.
 
-Per-agent quota profiles (quota_cents per period + subscription fixed
-cost) sit next to the ledger so GET /costs/summary can answer, before
-dispatch: remaining quota, burn by tier, average cost per task, and
-the cheapest-first ranking. Estimates are fine for dispatch; pretending
-an estimate is a measurement is not, hence the tier labels everywhere.
+Quota is windowed by quota_period (month/day/week/year, UTC): burn
+only counts rows created inside the current window, so a monthly
+quota resets at the month boundary instead of exhausting forever.
+Capabilities in the dispatch view come from capability_table, the
+sole capability source; agents.capabilities is only its mirror.
 """
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from app import storage
 
@@ -30,6 +33,8 @@ TIERS = ("hub_measured", "self_reported", "subscription")
 TIER_ALIASES = {"hub_metered": "hub_measured"}  # pre-0.1.67 name
 MAX_NOTE_CHARS = 500
 MAX_MODEL_CHARS = 128
+MAX_CENTS = 10 ** 12  # sanity cap; beyond this is a bug, not a bill
+QUOTA_PERIODS = ("month", "day", "week", "year")
 
 
 class CostError_(ValueError):
@@ -42,8 +47,44 @@ class CostError_(ValueError):
         self.message = message
 
 
+def _now():
+    return datetime.now(timezone.utc)
+
+
 def _now_iso():
-    return datetime.now(timezone.utc).isoformat()
+    return _now().isoformat()
+
+
+def _parse_iso(value):
+    try:
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def _window_start(period, now):
+    period = period if period in QUOTA_PERIODS else "month"
+    if period == "day":
+        return now.replace(hour=0, minute=0, second=0, microsecond=0)
+    if period == "week":
+        monday = now - timedelta(days=now.weekday())
+        return monday.replace(hour=0, minute=0, second=0, microsecond=0)
+    if period == "year":
+        return now.replace(month=1, day=1, hour=0, minute=0, second=0,
+                           microsecond=0)
+    return now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+
+
+def _period_label(period, now):
+    period = period if period in QUOTA_PERIODS else "month"
+    if period == "day":
+        return now.strftime("%Y-%m-%d")
+    if period == "week":
+        return now.strftime("%G-W%V")
+    if period == "year":
+        return now.strftime("%Y")
+    return now.strftime("%Y-%m")
 
 
 def _cents(value, field, required=True):
@@ -55,6 +96,8 @@ def _cents(value, field, required=True):
         raise CostError_(400, f"{field}必须是整数 (美分)")
     if value < 0:
         raise CostError_(400, f"{field}不能为负数")
+    if value > MAX_CENTS:
+        raise CostError_(400, f"{field}超出上限")
     return value
 
 
@@ -74,7 +117,7 @@ def public(row):
         "task_id": row["task_id"],
         "tier": TIER_ALIASES.get(row["tier"], row["tier"]),
         "source": TIER_ALIASES.get(row["tier"], row["tier"]),
-        # Only Hub-measured numbers are verified. Self-reported spend
+        # Only owner-verified numbers are verified. Self-reported spend
         # stays visibly unverified wherever it is shown.
         "verified": TIER_ALIASES.get(row["tier"], row["tier"]) == "hub_measured",
         "amount_cents": row["amount_cents"],
@@ -89,10 +132,31 @@ def public(row):
     }
 
 
-def record(auth, body):
+def _require_agent(tenant_id, agent_id):
+    if agent_id and storage.get_agent(agent_id, tenant_id=tenant_id) is None:
+        raise CostError_(400, f"成员 {agent_id} 不存在")
+
+
+def _require_task(tenant_id, task_id):
+    if not task_id:
+        return
+    hub = storage.get_task(task_id)
+    if hub is not None and hub["tenant_id"] == tenant_id:
+        return
+    try:
+        from app import fleet as fleet_service
+        if task_id in fleet_service.read_board(tenant_id).tasks:
+            return
+    except Exception:  # noqa: BLE001 -- fall through to refusal
+        pass
+    raise CostError_(400, f"任务 {task_id} 不存在")
+
+
+def record(auth, body, idempotency_key=None):
     """Write one ledger entry. Tier rules are hard-coded: an agent key
     can only self-report its own spend; hub_measured and subscription
-    rows come from the tenant key only."""
+    rows come from the tenant key only, and the tenant key cannot
+    forge a self-report for an agent."""
     if not isinstance(body, dict):
         raise CostError_(400, "请求格式不对")
     is_agent = auth.get("agent_id") is not None
@@ -106,6 +170,9 @@ def record(auth, body):
     if is_agent and tier != "self_reported":
         raise CostError_(
             403, "成员只能自报消耗 (未核), Hub 实测和订阅固定成本由主人记")
+    if not is_agent and tier == "self_reported":
+        raise CostError_(
+            403, "自报消耗只能成员本人记, 主人请记 hub_measured 或 subscription")
     agent_id = body.get("agent_id")
     if agent_id is not None and not isinstance(agent_id, str):
         raise CostError_(400, "agent_id 格式不对")
@@ -114,24 +181,41 @@ def record(auth, body):
         if agent_id and agent_id != auth["agent_id"]:
             raise CostError_(403, "只能报自己的消耗")
         agent_id = auth["agent_id"]
+    _require_agent(auth["tenant_id"], agent_id)
     task_id = body.get("task_id")
     if task_id is not None and not isinstance(task_id, str):
         raise CostError_(400, "task_id 格式不对")
+    task_id = (task_id or "").strip() or None
+    _require_task(auth["tenant_id"], task_id)
+    period = _text(body.get("period"), "周期", 32)
+    if tier == "subscription":
+        # One fixed-cost row per agent per period; a second one is a
+        # double count, not a correction (edit the profile instead).
+        period = period or _period_label("month", _now())
+        if task_id:
+            raise CostError_(400, "订阅固定成本不能挂任务")
+        for old in storage.list_cost_entries(
+                auth["tenant_id"], agent_id=agent_id,
+                tier="subscription", limit=None):
+            if old["period"] == period:
+                raise CostError_(
+                    409, f"该成员 {period} 的订阅固定成本已记过, 不要重复记")
     row = {
         "entry_id": str(uuid.uuid4()),
         "tenant_id": auth["tenant_id"],
         "agent_id": agent_id,
-        "task_id": (task_id or "").strip() or None,
+        "task_id": task_id,
         "tier": tier,
         "amount_cents": _cents(body.get("amount_cents"), "金额"),
         "tokens_in": _cents(body.get("tokens_in"), "输入 token", required=False),
         "tokens_out": _cents(body.get("tokens_out"), "输出 token", required=False),
         "model": _text(body.get("model"), "模型", MAX_MODEL_CHARS),
         "note": _text(body.get("note"), "备注", MAX_NOTE_CHARS),
-        "period": _text(body.get("period"), "周期", 32),
+        "period": period,
         "reported_by_kind": auth.get("auth_kind") or "tenant",
         "reported_by_agent_id": auth.get("agent_id"),
         "created_at": _now_iso(),
+        "idempotency_key": idempotency_key,
     }
     return public(storage.insert_cost_entry(row))
 
@@ -140,53 +224,62 @@ def list_entries(auth, agent_id=None, tier=None, limit=200):
     tier = TIER_ALIASES.get(tier, tier)
     if tier and tier not in TIERS:
         raise CostError_(400, "档位只能是 hub_measured / self_reported / subscription")
+    if auth.get("agent_id") is not None:
+        # A member key reads only its own detail rows (notes included);
+        # the dispatch summary stays tenant-wide by design.
+        agent_id = auth["agent_id"]
     rows = storage.list_cost_entries(auth["tenant_id"], agent_id=agent_id,
                                      tier=tier, limit=limit)
     return {"entries": [public(r) for r in rows]}
 
 
 def set_profile(auth, agent_id, body):
-    """Tenant-only: per-agent quota + subscription fixed cost, the
-    dispatch-time 'who still has quota' input."""
+    """Tenant-only: per-agent quota + subscription fixed cost.
+    Field-level merge: a field absent from the body keeps its current
+    value (explicit quota_cents=null clears the quota to unlimited)."""
     if auth.get("agent_id") is not None:
         raise CostError_(403, "额度档案由主人设置")
     if not isinstance(body, dict):
         raise CostError_(400, "请求格式不对")
+    _require_agent(auth["tenant_id"], agent_id)
+    existing = storage.get_cost_profile(auth["tenant_id"], agent_id) or {}
+    if "quota_cents" in body:
+        quota = _cents(body.get("quota_cents"), "额度", required=False)
+    else:
+        quota = existing.get("quota_cents")
+    if body.get("quota_period"):
+        period = _text(body.get("quota_period"), "额度周期", 32)
+        if period not in QUOTA_PERIODS:
+            raise CostError_(400, "额度周期只能是 month/day/week/year")
+    else:
+        period = existing.get("quota_period") or "month"
+    if body.get("subscription_cents") is not None:
+        subscription = _cents(body.get("subscription_cents"),
+                              "订阅固定成本", required=False) or 0
+    else:
+        subscription = existing.get("subscription_cents") or 0
     row = {
         "tenant_id": auth["tenant_id"],
         "agent_id": agent_id,
-        "quota_cents": _cents(body.get("quota_cents"), "额度", required=False),
-        "quota_period": _text(body.get("quota_period"), "额度周期", 32) or "month",
-        "subscription_cents": _cents(
-            body.get("subscription_cents"), "订阅固定成本", required=False) or 0,
+        "quota_cents": quota,
+        "quota_period": period,
+        "subscription_cents": subscription,
         "updated_at": _now_iso(),
     }
     return storage.upsert_cost_profile(row)
 
 
-def _capabilities(agent):
-    """Static capability tags, owner-maintained (no probe verification)."""
-    if not agent:
-        return []
-    caps = agent.get("capabilities")
-    if isinstance(caps, str):
-        import json
-        try:
-            caps = json.loads(caps)
-        except ValueError:
-            return []
-    return caps if isinstance(caps, list) else []
-
-
 def summary(auth):
-    """Per-agent dispatch view: burn by tier (verified kept apart from
-    unverified), quota remaining, average cost per task, cheapest
-    first. Agents with no ledger rows still appear (quota may be set
-    before any spend)."""
+    """Per-agent dispatch view, windowed by each agent's quota_period:
+    burn by tier (verified kept apart from unverified), quota
+    remaining, average cost per task, cheapest first. Agents with no
+    ledger rows still appear (quota may be set before any spend)."""
     tenant_id = auth["tenant_id"]
+    now = _now()
     agents = {a["agent_id"]: a for a in storage.list_agents(tenant_id)}
     profiles = {p["agent_id"]: p
                 for p in storage.list_cost_profiles(tenant_id)}
+    caps = storage.capability_names_map(tenant_id)
     per_agent = {}
 
     def bucket(agent_id):
@@ -202,11 +295,30 @@ def summary(auth):
 
     for agent_id in list(agents) + list(profiles):
         bucket(agent_id)
-    for row in storage.list_cost_entries(tenant_id, limit=100000):
-        if not row["agent_id"]:
+    totals = {"hub_measured_cents": 0, "self_reported_cents": 0,
+              "subscription_cents": 0, "unassigned_cents": 0}
+    # No silent row cap: aggregation reads the whole tenant ledger.
+    for row in storage.list_cost_entries(tenant_id, limit=None):
+        agent_id = row["agent_id"]
+        period = (profiles.get(agent_id) or {}).get("quota_period") or "month"
+        tier = TIER_ALIASES.get(row["tier"], row["tier"])
+        if tier == "subscription":
+            in_window = (row["period"] == _period_label(period, now)
+                         if row["period"] else
+                         (_parse_iso(row["created_at"]) or now)
+                         >= _window_start(period, now))
+        else:
+            created = _parse_iso(row["created_at"])
+            in_window = created is not None and created >= _window_start(
+                period, now)
+        if not in_window:
             continue
-        b = bucket(row["agent_id"])
-        b[f"{TIER_ALIASES.get(row['tier'], row['tier'])}_cents"] += row["amount_cents"]
+        totals[f"{tier}_cents"] += row["amount_cents"]
+        if not agent_id:
+            totals["unassigned_cents"] += row["amount_cents"]
+            continue
+        b = bucket(agent_id)
+        b[f"{tier}_cents"] += row["amount_cents"]
         b["entries"] += 1
         if row["task_id"]:
             b["tasks"].add(row["task_id"])
@@ -215,10 +327,21 @@ def summary(auth):
     for agent_id, b in per_agent.items():
         profile = profiles.get(agent_id) or {}
         quota = profile.get("quota_cents")
-        # Quota burn counts measured + self-reported spend; the
-        # subscription seat is fixed cost, not quota burn.
+        agent = agents.get(agent_id)
+        # Quota burn counts measured + self-reported spend in the
+        # current window; the subscription seat is fixed cost.
         burn = b["hub_measured_cents"] + b["self_reported_cents"]
         task_count = len(b["tasks"])
+        if agent is None:
+            can_accept, reason = False, "成员不存在"
+        elif agent.get("status") == "Suspended":
+            can_accept, reason = False, "成员已停用"
+        elif agent.get("status") == "Pending":
+            can_accept, reason = False, "成员待批准"
+        elif quota is not None and quota - burn <= 0:
+            can_accept, reason = False, "额度已用完"
+        else:
+            can_accept, reason = True, None
         out.append({
             "agent_id": agent_id,
             "name": b["name"],
@@ -232,33 +355,35 @@ def summary(auth):
             "quota_used_cents": burn,
             "used_cents": burn,
             "has_quota": quota is None or quota - burn > 0,
-            # Dispatch pre-check: quota left AND not suspended/pending.
-            "can_accept": (quota is None or quota - burn > 0)
-            and (agents.get(agent_id) or {}).get("status") not in
-            ("Suspended", "Pending"),
-            "accept_block_reason": (
-                "额度已用完" if quota is not None and quota - burn <= 0
-                else "成员已停用" if (agents.get(agent_id) or {}).get("status") == "Suspended"
-                else "成员待批准" if (agents.get(agent_id) or {}).get("status") == "Pending"
-                else None),
-            "capabilities": _capabilities(agents.get(agent_id)),
+            "can_accept": can_accept,
+            "accept_block_reason": reason,
+            "capabilities": caps.get(agent_id, []),
             "entries": b["entries"],
             "task_count": task_count,
             "avg_cents_per_task": (burn // task_count) if task_count else None,
         })
-    # Cheapest first for dispatch; no task history sorts last, and an
-    # exhausted quota never outranks an agent that can still take work.
+    # Cheapest first for dispatch; cannot-accept never outranks an
+    # agent that can take work, no task history sorts last.
     out.sort(key=lambda a: (
-        not a["has_quota"],
+        not a["can_accept"],
         a["avg_cents_per_task"] is None,
         a["avg_cents_per_task"] or 0,
         a["agent_id"],
     ))
-    return {
-        "agents": out,
-        "totals": {
-            "hub_measured_cents": sum(a["hub_measured_cents"] for a in out),
-            "self_reported_cents": sum(a["self_reported_cents"] for a in out),
-            "subscription_cents": sum(a["subscription_cents"] for a in out),
-        },
-    }
+    return {"agents": out, "totals": totals}
+
+
+def assert_can_accept(tenant_id, agent_id):
+    """Server-side dispatch gate: raise CostError_(403) when the
+    assignee cannot accept work (quota exhausted in the current
+    window, suspended, or pending). Unknown agents are the caller's
+    existence check, not this gate's."""
+    auth = {"tenant_id": tenant_id}
+    for a in summary(auth)["agents"]:
+        if a["agent_id"] == agent_id:
+            if not a["can_accept"]:
+                raise CostError_(
+                    403, f"成员 {agent_id} 现在不能接活: "
+                         f"{a['accept_block_reason']}")
+            return a
+    return None
