@@ -170,6 +170,10 @@ Endpoints (all except /health require X-API-Key; /ops/* take the operator key):
   GET  /tasks/{id}/ledger            one task ledger chain: dispatched -> claimed ->
                                      delivered -> accepted/rework + ack/retry rows
   GET  /fleet/tasks/{id}/ledger      same chain for a P0 fleet task
+  GET  /tasks/{id}/timeline          dispatch timeline: ledger + ACK +
+                                     fleet lease/attempts + heartbeat +
+                                     audit/cost summaries (Buildathon)
+  GET  /fleet/tasks/{id}/timeline    same read model for a fleet task
   GET  /deliveries/mine              my pending deliveries to ACK (agent key)
   GET  /deliveries/watch?wait=&since= long-poll: hang until my next pending
                                      deliveries land (urgent/normal merged,
@@ -242,6 +246,7 @@ from app import workflows as workflow_service
 from app import group_chats as group_chat_service
 from app import fleet as fleet_service
 from app import ledger as ledger_service
+from app import timeline as timeline_service
 from app import shared_files as shared_file_service
 from app import secret_vault as vault_service
 from app import search as search_service
@@ -1791,6 +1796,92 @@ def fleet_task_ledger(task_id: str, auth=Depends(require_api_key)):
             "ledger": db.list_task_ledger(auth["tenant_id"], task_id),
             "deliveries": db.list_deliveries(auth["tenant_id"],
                                              task_id=task_id)}
+
+
+def _timeline_payload(tenant_id, task_id, fleet_task_obj=None):
+    """Merge ledger + deliveries + fleet lease/attempts + heartbeat +
+    audit + cost for one task (Buildathon #b9f7g0). A hub task linked
+    to a fleet task picks up the fleet side automatically; audit and
+    cost rows are gathered under both ids and de-duplicated."""
+    board = fleet_service.read_board(tenant_id)
+    links = db.list_fleet_task_links(tenant_id)  # fleet_id -> hub_id
+    fleet_task = None
+    fleet_id = None
+    if fleet_task_obj is not None:
+        fleet_id = fleet_task_obj.id
+        fleet_task = fleet_service.task_view(fleet_task_obj, links)
+    else:
+        for fid, hid in links.items():
+            if hid == task_id and fid in board.tasks:
+                fleet_id = fid
+                fleet_task = fleet_service.task_view(board.tasks[fid], links)
+                break
+    heartbeat = None
+    holder = (fleet_task or {}).get("holder")
+    if holder:
+        hb = board.status_table.get(holder)
+        if hb is not None:
+            heartbeat = fleet_service.heartbeat_view(
+                hb, fleet_service._utc_now())
+    targets = [task_id] + ([fleet_id] if fleet_id and fleet_id != task_id
+                           else [])
+    # Fleet ledger rows are written under the fleet task id, hub rows
+    # under the hub id: a linked pair is one chain, merge both.
+    ledger_rows = {}
+    delivery_rows = {}
+    for target in targets:
+        for row in db.list_task_ledger(tenant_id, target):
+            ledger_rows[row["seq"]] = row
+        for row in db.list_deliveries(tenant_id, task_id=target):
+            delivery_rows[row["delivery_id"]] = row
+    audit_rows = {}
+    for target in targets:
+        for row in db.list_audit_for_target(tenant_id, target):
+            audit_rows[row["seq"]] = row
+    cost_rows = {}
+    for target in targets:
+        for row in db.list_cost_entries(tenant_id, task_id=target,
+                                        limit=None):
+            cost_rows[row["entry_id"]] = row
+    return timeline_service.build_timeline(
+        task_id=task_id,
+        ledger=sorted(ledger_rows.values(), key=lambda r: r["seq"]),
+        deliveries=list(delivery_rows.values()),
+        fleet_task=fleet_task,
+        heartbeat=heartbeat,
+        audit_entries=sorted(audit_rows.values(), key=lambda r: r["seq"]),
+        cost_entries=list(cost_rows.values()),
+    )
+
+
+@app.get("/tasks/{task_id}/timeline")
+def task_timeline(task_id: str, auth=Depends(require_api_key)):
+    """Dispatch timeline for a hub task (ledger chain + ACK + fleet
+    lease/attempts + heartbeat + audit/cost summaries). Same
+    visibility as GET /tasks/{id}/ledger."""
+    task = _get_task_for_tenant(task_id, auth["tenant_id"])
+    agent_id = auth.get("agent_id")
+    if agent_id is not None and not _is_task_participant(task, agent_id):
+        raise HTTPException(status_code=404, detail="task not found")
+    return _timeline_payload(auth["tenant_id"], task_id)
+
+
+@app.get("/fleet/tasks/{task_id}/timeline")
+def fleet_task_timeline(task_id: str, auth=Depends(require_api_key)):
+    """Dispatch timeline for a P0 fleet task. Same visibility as
+    GET /fleet/tasks/{id}/ledger."""
+    board = fleet_service.read_board(auth["tenant_id"])
+    t = board.tasks.get(task_id)
+    if t is None:
+        raise HTTPException(status_code=404, detail="task not found")
+    agent_id = auth.get("agent_id")
+    if agent_id is not None:
+        role = agent_id.strip().lower()
+        parties = {t.dispatcher, t.reviewer, t.assignee, t.holder}
+        parties.update(a.role for a in t.attempts)
+        if role not in parties:
+            raise HTTPException(status_code=404, detail="task not found")
+    return _timeline_payload(auth["tenant_id"], task_id, fleet_task_obj=t)
 
 
 @app.get("/deliveries/mine")
