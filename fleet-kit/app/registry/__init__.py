@@ -52,12 +52,52 @@ def register_agent(
     return get_agent(agent_id, tenant_id)
 
 
+def _enrich_presence(row, board="unset"):
+    """Realtime step 1: online / offline / lease_expired in one place.
+    presence keeps its old online|offline contract; presence_state adds
+    lease_expired when the agent holds a fleet lease past its expiry,
+    with the lease task/attempt/expiry the Agents page shows."""
+    row["presence"] = presence_for(row)
+    row["presence_state"] = row["presence"]
+    row["lease_expires_at"] = None
+    row["lease_task_id"] = None
+    row["lease_attempt_id"] = None
+    row["heartbeat_status"] = None
+    row["heartbeat_at"] = None
+    if board == "unset":
+        try:
+            from app import fleet as fleet_service
+            board = fleet_service.read_board(row["tenant_id"])
+        except Exception:  # noqa: BLE001 -- presence must never break listing
+            return row
+    if board is None:
+        return row
+    hb = board.status_table.get(row["agent_id"].lower())
+    if hb is not None:
+        row["heartbeat_status"] = hb.status.value
+        row["heartbeat_at"] = hb.at.isoformat() if hb.at else None
+    now = datetime.now(timezone.utc)
+    # Holding several cards: report the earliest-expiring lease, so an
+    # expired one is never masked by a later-expiring card listed first.
+    held = [t for t in board.tasks.values()
+            if (t.holder or "").lower() == row["agent_id"].lower()
+            and t.lease_expires]
+    if held:
+        t = min(held, key=lambda x: x.lease_expires)
+        row["lease_expires_at"] = t.lease_expires.isoformat()
+        row["lease_task_id"] = t.id
+        row["lease_attempt_id"] = t.current_attempt
+        if t.lease_expires <= now:
+            row["presence_state"] = "lease_expired"
+    return row
+
+
 def get_agent(agent_id: str, tenant_id: str | None = None):
     row = db.get_agent(agent_id, tenant_id=tenant_id)
     if not row:
         return None
     row["capabilities"] = json.loads(row["capabilities"])
-    row["presence"] = presence_for(row)
+    _enrich_presence(row)
     row["subscription_status"], row["subscription_expires_at"] = db.subscription_summary_for_agent(row["tenant_id"], row["agent_id"])
     row["is_demo"] = row["tenant_id"] == "demo-tenant"
     return row
@@ -65,9 +105,17 @@ def get_agent(agent_id: str, tenant_id: str | None = None):
 
 def list_agents(tenant_id: str | None = None):
     out = []
+    boards = {}  # one board read per tenant, not one per agent row
     for row in db.list_agents(tenant_id=tenant_id):
         row["capabilities"] = json.loads(row["capabilities"])
-        row["presence"] = presence_for(row)
+        tid = row["tenant_id"]
+        if tid not in boards:
+            try:
+                from app import fleet as fleet_service
+                boards[tid] = fleet_service.read_board(tid)
+            except Exception:  # noqa: BLE001 -- presence must never break listing
+                boards[tid] = None
+        _enrich_presence(row, board=boards[tid])
         row["subscription_status"], row["subscription_expires_at"] = db.subscription_summary_for_agent(row["tenant_id"], row["agent_id"])
         row["is_demo"] = row["tenant_id"] == "demo-tenant"
         out.append(row)

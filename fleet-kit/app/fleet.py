@@ -115,7 +115,8 @@ def read_board(tenant_id):
     return _load(tenant_id)[0]
 
 
-def mutate(tenant_id, fn, *, sweep=True, acting_agent_id=None):
+def mutate(tenant_id, fn, *, sweep=True, acting_agent_id=None,
+           after_extra=None):
     """Apply fn(board) to the tenant's board under compare-and-set.
 
     Runs Board.sweep() first (lazy lease expiry and due question defaults),
@@ -140,7 +141,17 @@ def mutate(tenant_id, fn, *, sweep=True, acting_agent_id=None):
                      if e.verb == "action_card" and not (e.ref or "").startswith("A-")]
         state_json = json.dumps(_enc_board(board), ensure_ascii=False, sort_keys=True)
 
-        def after(conn, _board=board, _events=events, _cards=new_cards):
+        def after(conn, _board=board, _events=events, _cards=new_cards,
+                  _result=result):
+            # Realtime step 1: every board event joins the one task
+            # ledger chain, in the same transaction as the board write.
+            for ev in _events:
+                _ledger_fleet_event(conn, tenant_id, _board, ev)
+            if after_extra is not None:
+                # Caller writes that belong to the same chain (dispatched
+                # row, deliveries, claim ACK) land in this transaction
+                # too -- no crash window between board and ledger.
+                after_extra(conn, _board, _result)
             for card_id in _cards:
                 approvals_service.request_action_card_approval_in_txn(
                     conn, tenant_id, _board.cards[card_id])
@@ -188,6 +199,37 @@ def _sync_linked_hub_tasks(tenant_id, board, before, acting_agent_id):
             logger.exception("hub task sync failed for %s -> %s", fleet_task_id, hub_task_id)
 
 
+
+_FLEET_LEDGER_EVENT = {
+    "claim": "claimed", "deliver": "delivered", "accept_done": "accepted",
+    "return_for_changes": "rework", "handoff": "handoff",
+    "return_expired": "lease_expired", "mark_lost_and_return": "lease_expired",
+    "release": "released", "suspend": "suspended", "resume": "resumed",
+    "void": "cancelled", "block": "blocked", "unblock": "unblocked",
+    "escalate": "escalated", "breaker_switch": "method_banned",
+    "action_card": "action_card",
+}
+
+
+def _ledger_fleet_event(conn, tenant_id, board, ev):
+    ref = ev.ref or ""
+    if ref.startswith("Q-") and ref in board.questions:
+        task_id = board.questions[ref].attempt_id.partition("#")[0]
+    elif ref.startswith("A-") and ref in board.cards:
+        task_id = board.cards[ref].attempt_id.partition("#")[0]
+    else:
+        task_id = ref.partition("#")[0] or "fleet"
+    at = ev.at.isoformat() if ev.at else None
+    db.insert_ledger_in_txn(
+        conn, tenant_id=tenant_id, task_id=task_id,
+        # Unmapped verbs normalize to fleet_event (verb kept in detail)
+        # so the app never shows a raw English verb as the label.
+        event_type=_FLEET_LEDGER_EVENT.get(ev.verb, "fleet_event"),
+        actor=ev.role or "", detail={"verb": ev.verb, "ref": ref,
+                                     "detail": ev.detail},
+        idempotency_key=f"fleet:{tenant_id}:{task_id}:{ev.verb}:{ref}:{at}:{ev.detail}",
+        created_at=at)
+
 # ---------- the five capabilities ----------
 
 def add_task(tenant_id, auth, task_id, title, depends_on=(), hub_task_id=None,
@@ -197,28 +239,52 @@ def add_task(tenant_id, auth, task_id, title, depends_on=(), hub_task_id=None,
         if hub is None or hub["tenant_id"] != tenant_id:
             raise FleetNotFound(f"unknown hub task {hub_task_id}")
     # The caller is the dispatcher （派单方）; only dispatcher/reviewer complete.
-    task = mutate(tenant_id, lambda b: b.add_task(
+    def after(conn, board, _result):
+        if hub_task_id is not None:
+            db.insert_fleet_task_link(conn, tenant_id, task_id, hub_task_id,
+                                      now_iso())
+        # Realtime step 1: dispatch opens the ledger chain; a named
+        # assignee gets a delivery to ACK (claiming ACKs it too). Same
+        # transaction as the board write.
+        db.insert_ledger_in_txn(
+            conn, tenant_id=tenant_id, task_id=task_id,
+            event_type="dispatched", actor=role_of(auth),
+            recipient=assignee or "",
+            detail={"title": title, "hub_task_id": hub_task_id,
+                    "reviewer": reviewer},
+            idempotency_key=f"fleet-dispatch:{tenant_id}:{task_id}")
+        if assignee:
+            db.create_delivery_in_txn(
+                conn, tenant_id=tenant_id, task_id=task_id,
+                recipient_agent_id=assignee, kind="fleet_dispatch",
+                ref_id=task_id)
+    return mutate(tenant_id, lambda b: b.add_task(
         task_id, title, depends_on=list(depends_on), dispatcher=role_of(auth),
-        reviewer=reviewer, assignee=assignee))
-    if hub_task_id is not None:
-        with db.connect() as conn:
-            db.insert_fleet_task_link(conn, tenant_id, task_id, hub_task_id, now_iso())
-            conn.commit()
-    return task
+        reviewer=reviewer, assignee=assignee), after_extra=after)
 
 
 def claim(tenant_id, auth, task_id, lease_minutes=None, expected_version=None):
     role = role_of(auth)
     lease = timedelta(minutes=lease_minutes) if lease_minutes is not None else None
+    def after(conn, board, _result):
+        # Claiming is the ACK for the dispatch / handoff wake (G-20),
+        # in the same transaction as the claim itself.
+        db.ack_deliveries_for_task_in_txn(
+            conn, tenant_id=tenant_id, task_id=task_id,
+            recipient_agent_id=role,
+            kinds=("fleet_dispatch", "fleet_wake", "dispatch"))
     return mutate(tenant_id, lambda b: b.claim(task_id, role, lease=lease,
                                                expected_version=expected_version),
-                  acting_agent_id=auth.get("agent_id"))
+                  acting_agent_id=auth.get("agent_id"), after_extra=after)
 
 
 def heartbeat(tenant_id, auth, status, attempt_id=None, progress=""):
     role = role_of(auth)
-    return mutate(tenant_id, lambda b: b.heartbeat(role, AgentStatus(status), attempt_id, progress),
+    hb = mutate(tenant_id, lambda b: b.heartbeat(role, AgentStatus(status), attempt_id, progress),
                   acting_agent_id=auth.get("agent_id"))
+    if auth.get("agent_id"):
+        db.set_agent_last_seen(auth["agent_id"], now_iso(), tenant_id=tenant_id)
+    return hb
 
 
 def release(tenant_id, auth, attempt_id, reason=""):
@@ -229,14 +295,33 @@ def release(tenant_id, auth, attempt_id, reason=""):
 
 def deliver(tenant_id, auth, attempt_id, output_ref):
     role = role_of(auth)
+    def after(conn, board, accepted):
+        if not accepted:
+            return
+        task_id = attempt_id.partition("#")[0]
+        t = board.tasks.get(task_id)
+        recipient = (t.reviewer or t.dispatcher) if t else None
+        if recipient and recipient != role and recipient != USER_ROLE:
+            db.create_delivery_in_txn(
+                conn, tenant_id=tenant_id, task_id=task_id,
+                recipient_agent_id=recipient, kind="fleet_review",
+                ref_id=attempt_id)
     return mutate(tenant_id, lambda b: b.deliver(attempt_id, role, output_ref),
-                  acting_agent_id=auth.get("agent_id"))
+                  acting_agent_id=auth.get("agent_id"), after_extra=after)
 
 
 def review(tenant_id, auth, task_id, accept, note=""):
     role = role_of(auth)
+    def after(conn, board, _result):
+        t = board.tasks.get(task_id)
+        executor = t.attempts[-1].role if t and t.attempts else None
+        if executor and executor != role:
+            db.create_delivery_in_txn(
+                conn, tenant_id=tenant_id, task_id=task_id,
+                recipient_agent_id=executor, kind="fleet_review_result",
+                ref_id=f"{task_id}:{'accepted' if accept else 'rework'}:{now_iso()}")
     return mutate(tenant_id, lambda b: b.review(task_id, role, accept, note),
-                  acting_agent_id=auth.get("agent_id"))
+                  acting_agent_id=auth.get("agent_id"), after_extra=after)
 
 
 def handoff(tenant_id, auth, task_id, to, snapshot_fields=None, note=""):
@@ -393,7 +478,10 @@ def sweep_tenant(tenant_id):
         res = dict(board.sweep(actor=SWEEP_ACTOR))
         res["overdue_heartbeats"] = board.overdue_heartbeats()
         return res
-    return mutate(tenant_id, apply, sweep=False)
+    result = mutate(tenant_id, apply, sweep=False)
+    from app import ledger as ledger_service
+    result["deliveries"] = ledger_service.retry_due(tenant_id=tenant_id)
+    return result
 
 
 def sweep_all():
@@ -485,6 +573,14 @@ def heartbeat_view(hb, now):
         "lease_expires": _iso(hb.lease_expires),
         "progress": hb.progress,
         "overdue": bool(holds and hb.at is not None and now - hb.at > HEARTBEAT_MAX_GAP),
+        # Only a held attempt can expire: a DONE/IDLE heartbeat keeps
+        # its old lease_expires value and must not read as expired.
+        "lease_expired": bool(holds and hb.lease_expires is not None
+                              and hb.lease_expires <= now),
+        "presence_state": (
+            "lease_expired" if holds and hb.lease_expires is not None and hb.lease_expires <= now
+            else "online" if hb.at is not None and now - hb.at <= HEARTBEAT_MAX_GAP
+            else "offline"),
         "line": hb.line(),
     }
 
