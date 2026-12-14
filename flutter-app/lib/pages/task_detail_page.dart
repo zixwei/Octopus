@@ -641,9 +641,14 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
         '心跳: ${tl.heartbeatCurrent!.role} ${tl.heartbeatCurrent!.status}'
             '${tl.heartbeatCurrent!.progress.isEmpty ? '' : ' · ${tl.heartbeatCurrent!.progress}'}'
             ' · ${_fmtTime(tl.heartbeatCurrent!.at)}',
+      if (tl.heartbeatHistory.isNotEmpty)
+        '心跳历史 ${tl.heartbeatHistory.length} 条 · 最新 '
+            '${tl.heartbeatHistory.last.summary} · '
+            '${_fmtTime(tl.heartbeatHistory.last.at)}',
     ];
     final List<String> gapNotes = <String>[
-      if (tl.gaps.contains('heartbeat_history_missing')) '心跳暂只有当前状态, 无历史序列',
+      if (tl.gaps.contains('heartbeat_history_missing'))
+        '心跳暂只有当前状态, 无历史序列 (历史记录上线前的任务)',
       if (tl.gaps.contains('no_router_events')) '暂无路由器事件',
     ];
     return Container(
@@ -744,6 +749,8 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
       case 'claim':
       case 'lease':
         return scheme.secondary;
+      case 'heartbeat':
+        return scheme.secondaryContainer;
       case 'router':
         return scheme.primaryContainer;
       case 'result':
