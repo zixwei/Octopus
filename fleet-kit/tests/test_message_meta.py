@@ -39,3 +39,11 @@ def test_meta_steps_and_duration():
     assert rows[1]["meta"] == {"steps": 1, "duration_seconds": 90}
     # Agent-reported values win over Hub-derived counts.
     assert rows[2]["meta"] == {"steps": 7, "duration_seconds": 42}
+
+
+def test_meta_naive_timestamp_and_negative_clamp():
+    _msg("n1", "console", "2026-12-14T11:00:00+00:00")
+    _msg("n2", "wuse", "2026-12-14T11:01:30",
+         {"text": "x", "steps": -3, "duration_seconds": -12.7})
+    rows = storage.list_messages("t-meta")
+    assert rows[1]["meta"] == {"steps": 0, "duration_seconds": 0}
