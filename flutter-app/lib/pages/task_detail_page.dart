@@ -14,6 +14,7 @@ import '../core/models.dart';
 import '../theme/app_theme.dart';
 import '../widgets/app_top_bar.dart';
 import 'agents_page.dart' show kSeedAgentIds;
+import 'audit_page.dart';
 
 class TaskDetailPage extends ConsumerStatefulWidget {
   const TaskDetailPage({super.key, required this.taskId});
@@ -567,11 +568,34 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
             flex: 3,
             child: _buildMessages(),
           ),
-          if (_timeline != null && _timeline!.entries.isNotEmpty) ...[
+          if (_timeline != null) ...[
             const SizedBox(height: AppSpacing.md),
-            Text('派单时间线', style: Theme.of(context).textTheme.titleMedium),
-            const SizedBox(height: AppSpacing.sm),
-            _buildTimeline(_timeline!),
+            Row(
+              children: [
+                Expanded(
+                  child: Text('派单时间线',
+                      style: Theme.of(context).textTheme.titleMedium),
+                ),
+                TextButton.icon(
+                  icon: const Icon(Icons.fact_check_outlined, size: 18),
+                  label: const Text('结果与审计'),
+                  onPressed: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (context) => AuditPage(
+                          taskId: widget.taskId,
+                          taskTitle: _task?.title,
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ],
+            ),
+            if (_timeline!.entries.isNotEmpty) ...[
+              const SizedBox(height: AppSpacing.sm),
+              _buildTimeline(_timeline!),
+            ],
           ],
           const SizedBox(height: AppSpacing.md),
           Row(

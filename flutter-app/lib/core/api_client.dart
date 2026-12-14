@@ -332,6 +332,14 @@ class ApiClient {
     return TaskTimeline.fromJson(data);
   }
 
+  /// 结果 + 审计页 (Buildathon #b9f7g0 attempt 4): 结果事件 +
+  /// 投递结果 + 审计链状态 + 成本三档, 一次拉全。
+  Future<TaskAuditPage> getTaskAuditPage(String taskId) async {
+    final Map<String, dynamic> data =
+        await get('/tasks/${_enc(taskId)}/audit-page');
+    return TaskAuditPage.fromJson(data);
+  }
+
   Future<TaskMessage> sendTaskMessage(
       String taskId, Map<String, dynamic> body) async {
     final Map<String, dynamic> data =
