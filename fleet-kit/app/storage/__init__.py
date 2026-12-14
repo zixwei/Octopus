@@ -1105,11 +1105,24 @@ def update_agent_profile(agent_id, tenant_id, name, role, capabilities=None):
         )
         if capabilities is not None:
             # Sole source: PATCH writes the table; the column above is
-            # only its mirror (same transaction).
+            # only its mirror (same transaction). Preserve owner
+            # level/note by name and keep excluded rows the name list
+            # does not mention -- the edit dialog always sends the
+            # visible names, and a rename must not wipe metadata.
             from app.messaging import now_iso as _now_iso
+            prior = {
+                r["capability"]: (r["level"], r["note"])
+                for r in conn.execute(
+                    "SELECT capability, level, note FROM capability_table "
+                    "WHERE tenant_id = ? AND agent_id = ?",
+                    (tenant_id, agent_id)).fetchall()}
+            entries = [(c, *prior.get(c, ("secondary", "")))
+                       for c in capabilities]
+            entries += [(c, level, note)
+                        for c, (level, note) in prior.items()
+                        if level == "excluded" and c not in capabilities]
             _replace_capabilities_in_txn(
-                conn, tenant_id, agent_id,
-                [(c, "secondary", "") for c in capabilities], _now_iso())
+                conn, tenant_id, agent_id, entries, _now_iso())
         from app.messaging import build_envelope
 
         envelope = build_envelope(
