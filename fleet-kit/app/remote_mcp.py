@@ -1,0 +1,594 @@
+"""Native Remote MCP (Streamable HTTP JSON-RPC 2.0) endpoint for Octopus Hub.
+
+Exposes POST /mcp and GET /mcp directly on the Hub so Antigravity, Gemini CLI,
+and cloud agents can connect over Tailscale Funnel HTTPS (or any HTTPS URL)
+using only a URL and Bearer/API key -- zero local Python or repo setup needed.
+
+Auth: accepts `Authorization: Bearer <key>` or `X-API-Key: <key>`, delegating
+to Octopus's standard `identity.require_api_key` so tenant/agent isolation,
+key hashing, and audit boundaries stay identical to REST endpoints.
+"""
+from datetime import datetime, timezone
+import json
+import uuid
+
+from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
+
+from app import api_adapter as adapter_service
+from app import group_chats as group_chat_service
+from app import runners as runner_service
+from app import storage as db
+from app import wake_notify
+from app.identity import require_api_key
+from app.messaging.bus import bus
+from app import orchestration as orchestrator
+from app import registry
+
+router = APIRouter(tags=["remote-mcp"])
+
+PROTOCOL_VERSION = "2025-03-26"
+SERVER_INFO = {"name": "octopus-remote-mcp", "version": "1.0.0"}
+
+
+def _extract_api_key(request: Request) -> str | None:
+    x_key = request.headers.get("x-api-key")
+    if x_key:
+        return x_key.strip()
+    auth_hdr = request.headers.get("authorization") or ""
+    if auth_hdr.lower().startswith("bearer "):
+        return auth_hdr[7:].strip()
+    return None
+
+
+def _authenticate(request: Request) -> dict:
+    return require_api_key(request, x_api_key=_extract_api_key(request))
+
+
+def _require_agent(auth: dict) -> str:
+    agent_id = auth.get("agent_id")
+    if not agent_id:
+        raise HTTPException(
+            status_code=403,
+            detail="agent credential required for this MCP tool",
+        )
+    return agent_id
+
+
+TOOLS_SPEC = [
+    {
+        "name": "list_agents",
+        "description": "List all agents registered in this tenant and their current online status.",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
+        "name": "heartbeat",
+        "description": "Send a heartbeat for this agent and return pending deliveries count and items.",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
+        "name": "send_task",
+        "description": "Assign a task to another agent. Returns immediately with task_id.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "agent_id": {"type": "string", "description": "Target agent ID"},
+                "title": {"type": "string", "description": "Task title"},
+                "body": {"type": "string", "description": "Optional task description/instructions"},
+                "level": {"type": "string", "enum": ["normal", "urgent", "notice"], "default": "normal"},
+            },
+            "required": ["agent_id", "title"],
+        },
+    },
+    {
+        "name": "get_task",
+        "description": "Fetch full details and message history for a task by task_id.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"task_id": {"type": "string"}},
+            "required": ["task_id"],
+        },
+    },
+    {
+        "name": "send_message",
+        "description": "Send a message to another agent on a task.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "recipient_agent_id": {"type": "string"},
+                "task_id": {"type": "string"},
+                "text": {"type": "string"},
+                "event_type": {"type": "string", "default": "message"},
+            },
+            "required": ["recipient_agent_id", "task_id", "text"],
+        },
+    },
+    {
+        "name": "reply",
+        "description": "Post a reply on a task back to the task sender or console.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "task_id": {"type": "string"},
+                "text": {"type": "string"},
+            },
+            "required": ["task_id", "text"],
+        },
+    },
+    {
+        "name": "get_messages",
+        "description": "List messages on a task.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"task_id": {"type": "string"}},
+            "required": ["task_id"],
+        },
+    },
+    {
+        "name": "get_events",
+        "description": "Fetch Hub events after a cursor sequence number (non-blocking).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "after_seq": {"type": "integer", "default": 0},
+                "limit": {"type": "integer", "default": 50},
+            },
+        },
+    },
+    {
+        "name": "list_deliveries",
+        "description": "List pending inbox deliveries addressed to this agent.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"limit": {"type": "integer", "default": 50}},
+        },
+    },
+    {
+        "name": "list_approvals",
+        "description": "List approval requests in this tenant.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"status": {"type": "string", "default": "Pending"}},
+        },
+    },
+    {
+        "name": "list_group_chats",
+        "description": "List group chats this agent belongs to.",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
+        "name": "group_send",
+        "description": "Send a message to a group chat (supports @mentions and auto-wakes near_realtime members).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "chat_id": {"type": "string"},
+                "text": {"type": "string"},
+                "mentions": {"type": "array", "items": {"type": "string"}},
+            },
+            "required": ["chat_id", "text"],
+        },
+    },
+    {
+        "name": "group_read",
+        "description": "Read recent timeline entries of a group chat.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "chat_id": {"type": "string"},
+                "limit": {"type": "integer", "default": 30},
+            },
+            "required": ["chat_id"],
+        },
+    },
+    {
+        "name": "register_runner",
+        "description": "Register or switch the active physical device (Mac/Windows/Linux) for this agent and fetch the latest handoff snapshot.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "runner_id": {"type": "string", "description": "Stable device runner ID (auto-generated if omitted)"},
+                "device_name": {"type": "string", "description": "Human-friendly device name, e.g. MacBook-Pro"},
+                "os_name": {"type": "string", "description": "OS name, e.g. macOS / Windows / Linux"},
+                "workspace_path": {"type": "string"},
+                "repo": {"type": "string", "description": "Current GitHub repo, e.g. zixwei/Octopus"},
+                "branch": {"type": "string", "description": "Current git branch"},
+                "commit_sha": {"type": "string", "description": "Current git commit SHA"},
+                "takeover": {"type": "boolean", "default": True},
+            },
+        },
+    },
+    {
+        "name": "save_handoff",
+        "description": "Save a structured task handoff snapshot (repo, branch, commit, summary, next_steps) so another device can continue seamlessly.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "task_id": {"type": "string"},
+                "summary": {"type": "string"},
+                "next_steps": {"type": "string"},
+                "repo": {"type": "string"},
+                "branch": {"type": "string"},
+                "commit_sha": {"type": "string"},
+                "runner_id": {"type": "string"},
+                "device_name": {"type": "string"},
+                "artifacts": {"type": "array", "items": {"type": "string"}},
+            },
+            "required": ["task_id", "summary"],
+        },
+    },
+    {
+        "name": "get_handoff",
+        "description": "Fetch the latest handoff snapshot for a specific task_id or for this agent across tasks.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "task_id": {"type": "string"},
+                "limit": {"type": "integer", "default": 5},
+            },
+        },
+    },
+]
+
+
+def _call_tool(name: str, args: dict, auth: dict) -> dict:
+    tenant_id = auth["tenant_id"]
+    caller_agent = auth.get("agent_id")
+
+    if name == "list_agents":
+        return {"agents": db.list_agents(tenant_id=tenant_id)}
+
+    if name == "heartbeat":
+        agent_id = _require_agent(auth)
+        res = dict(registry.heartbeat(tenant_id, agent_id))
+        res["pending_deliveries"] = db.watch_deliveries(
+            tenant_id, agent_id, since=0, limit=50
+        )
+        res["pending_count"] = db.count_pending_deliveries(tenant_id, agent_id)
+        return res
+
+    if name == "send_task":
+        target = (args.get("agent_id") or "").strip()
+        title = (args.get("title") or "").strip()
+        body_text = args.get("body") or None
+        level = (args.get("level") or "normal").strip()
+        if not target or not title:
+            raise ValueError("agent_id and title are required")
+        task = orchestrator.create_task(
+            target,
+            title,
+            tenant_id=tenant_id,
+            sender_agent_id=caller_agent or "console",
+            body=body_text,
+            level=level,
+        )
+        if target != caller_agent:
+            wake_notify.notify(
+                tenant_id, target, "task_assigned",
+                task_id=task["task_id"],
+                sender_agent_id=caller_agent,
+                level=level,
+            )
+            adapter_service.maybe_auto_invoke(
+                tenant_id, target,
+                reason="task_assigned",
+                prompt=body_text or title,
+                task_id=task["task_id"],
+                sender_agent_id=caller_agent,
+                level=level,
+            )
+        return task
+
+    if name == "get_task":
+        task_id = (args.get("task_id") or "").strip()
+        task = db.get_task(task_id)
+        if not task or task.get("tenant_id") != tenant_id:
+            raise ValueError("task not found")
+        return {"task": task, "messages": bus.list_for_task(task_id)}
+
+    if name == "send_message":
+        agent_id = _require_agent(auth)
+        recipient = (args.get("recipient_agent_id") or "").strip()
+        task_id = (args.get("task_id") or "").strip()
+        text = (args.get("text") or "").strip()
+        event_type = (args.get("event_type") or "message").strip()
+        if not recipient or not task_id or not text:
+            raise ValueError("recipient_agent_id, task_id, and text are required")
+        return bus.send(
+            tenant_id=tenant_id,
+            sender_agent_id=agent_id,
+            recipient_agent_id=recipient,
+            task_id=task_id,
+            event_type=event_type,
+            payload={"text": text},
+            client_idempotency_key=f"rmcp:{uuid.uuid4().hex}",
+        )
+
+    if name == "reply":
+        agent_id = _require_agent(auth)
+        task_id = (args.get("task_id") or "").strip()
+        text = (args.get("text") or "").strip()
+        task = db.get_task(task_id)
+        if not task or task.get("tenant_id") != tenant_id:
+            raise ValueError("task not found")
+        prior = sorted(bus.list_for_task(task_id), key=lambda m: m["created_at"])
+        recipient = next(
+            (
+                m["sender_agent_id"]
+                for m in reversed(prior)
+                if m["sender_agent_id"] != agent_id
+                and db.get_agent(m["sender_agent_id"], tenant_id=tenant_id)
+            ),
+            "console" if db.get_agent("console", tenant_id=tenant_id) else agent_id,
+        )
+        return bus.send(
+            tenant_id=tenant_id,
+            sender_agent_id=agent_id,
+            recipient_agent_id=recipient,
+            task_id=task_id,
+            event_type="reply",
+            payload={"text": text},
+            client_idempotency_key=f"rmcp-reply:{uuid.uuid4().hex}",
+            trace_id=task.get("trace_id"),
+        )
+
+    if name == "get_messages":
+        task_id = (args.get("task_id") or "").strip()
+        task = db.get_task(task_id)
+        if not task or task.get("tenant_id") != tenant_id:
+            raise ValueError("task not found")
+        return {"messages": bus.list_for_task(task_id)}
+
+    if name == "get_events":
+        after_seq = max(0, int(args.get("after_seq", 0) or 0))
+        limit = max(1, min(int(args.get("limit", 50) or 50), 200))
+        rows = db.list_hub_events_after(after_seq, tenant_id=tenant_id, limit=limit)
+        events = [
+            {
+                "seq": r["tenant_seq"],
+                "event_type": r["event_type"],
+                "envelope": json.loads(r["envelope_json"]),
+            }
+            for r in rows
+        ]
+        return {
+            "events": events,
+            "latest_seq": events[-1]["seq"] if events else after_seq,
+        }
+
+    if name == "list_deliveries":
+        agent_id = _require_agent(auth)
+        limit = max(1, min(int(args.get("limit", 50) or 50), 200))
+        items = db.watch_deliveries(tenant_id, agent_id, since=0, limit=limit)
+        return {"deliveries": items, "count": len(items)}
+
+    if name == "list_approvals":
+        status = args.get("status")
+        return {"approvals": db.list_approvals(tenant_id=tenant_id, status=status)}
+
+    if name == "list_group_chats":
+        chats = db.list_group_chats(tenant_id)
+        if caller_agent:
+            chats = [
+                c for c in chats
+                if caller_agent in (c.get("agent_ids") or [])
+            ]
+        return {"group_chats": chats}
+
+    if name == "group_send":
+        chat_id = (args.get("chat_id") or "").strip()
+        text = (args.get("text") or "").strip()
+        mentions = list(args.get("mentions") or [])
+        if not chat_id or not text:
+            raise ValueError("chat_id and text are required")
+        message, stored = group_chat_service.send_message(
+            tenant_id,
+            chat_id,
+            text,
+            mentions,
+            f"rmcp-gc:{uuid.uuid4().hex}",
+            auth,
+        )
+        if stored:
+            mention_set = set(message.get("mentions") or mentions)
+            for delivery in message.get("deliveries") or []:
+                wake_reason = (
+                    "group_mention"
+                    if delivery["agent_id"] in mention_set
+                    else "group_message"
+                )
+                wake_level = delivery.get("level") or (
+                    "urgent" if delivery["agent_id"] in mention_set else "normal"
+                )
+                wake_notify.notify(
+                    tenant_id,
+                    delivery["agent_id"],
+                    wake_reason,
+                    task_id=delivery.get("task_id"),
+                    group_chat_id=chat_id,
+                    sender_agent_id=message.get("sender_agent_id"),
+                    level=wake_level,
+                )
+                adapter_service.maybe_auto_invoke(
+                    tenant_id,
+                    delivery["agent_id"],
+                    reason=wake_reason,
+                    prompt=text,
+                    task_id=delivery.get("task_id"),
+                    sender_agent_id=message.get("sender_agent_id"),
+                    context=f"群聊 {chat_id} 消息 (发送者: {message.get('sender_agent_id') or '主人'})",
+                    level=wake_level,
+                )
+        return {**message, "stored": stored}
+
+    if name == "group_read":
+        chat_id = (args.get("chat_id") or "").strip()
+        limit = max(1, min(int(args.get("limit", 30) or 30), 200))
+        return group_chat_service.timeline(
+            tenant_id, chat_id, limit=limit, agent_id=caller_agent
+        )
+
+    if name == "register_runner":
+        agent_id = _require_agent(auth)
+        return runner_service.register_runner_record(
+            tenant_id,
+            agent_id,
+            runner_id=args.get("runner_id"),
+            device_name=args.get("device_name", ""),
+            os_name=args.get("os_name", ""),
+            workspace_path=args.get("workspace_path", ""),
+            repo=args.get("repo", ""),
+            branch=args.get("branch", ""),
+            commit_sha=args.get("commit_sha", ""),
+            takeover=bool(args.get("takeover", True)),
+        )
+
+    if name == "save_handoff":
+        agent_id = _require_agent(auth)
+        return runner_service.save_handoff_record(
+            tenant_id,
+            agent_id,
+            task_id=(args.get("task_id") or "").strip(),
+            summary=args.get("summary", ""),
+            next_steps=args.get("next_steps", ""),
+            repo=args.get("repo", ""),
+            branch=args.get("branch", ""),
+            commit_sha=args.get("commit_sha", ""),
+            runner_id=args.get("runner_id"),
+            device_name=args.get("device_name", ""),
+            artifacts=args.get("artifacts") or [],
+        )
+
+    if name == "get_handoff":
+        task_id = (args.get("task_id") or "").strip() or None
+        limit = max(1, min(int(args.get("limit", 5) or 5), 50))
+        if task_id:
+            task = db.get_task(task_id)
+            if not task or task.get("tenant_id") != tenant_id:
+                raise ValueError("task not found")
+            rows = db.list_task_handoffs(tenant_id, task_id=task_id, limit=limit)
+        else:
+            agent_id = _require_agent(auth)
+            rows = db.list_task_handoffs(tenant_id, agent_id=agent_id, limit=limit)
+        return {"latest": rows[0] if rows else None, "handoffs": rows}
+
+    raise KeyError(f"unknown tool: {name}")
+
+
+def _jsonrpc_ok(req_id, result):
+    return {"jsonrpc": "2.0", "id": req_id, "result": result}
+
+
+def _jsonrpc_err(req_id, code: int, message: str):
+    return {
+        "jsonrpc": "2.0",
+        "id": req_id,
+        "error": {"code": code, "message": message},
+    }
+
+
+@router.get("/mcp")
+def remote_mcp_info(request: Request):
+    auth = _authenticate(request)
+    proto = request.headers.get("x-forwarded-proto") or request.url.scheme
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host") or ""
+    endpoint = f"{proto}://{host}/mcp" if host else "/mcp"
+    return {
+        "status": "ok",
+        "transport": "streamable-http",
+        "protocolVersion": PROTOCOL_VERSION,
+        "serverInfo": SERVER_INFO,
+        "endpoint": endpoint,
+        "agent_id": auth.get("agent_id"),
+        "tool_count": len(TOOLS_SPEC),
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+@router.post("/mcp")
+async def remote_mcp_rpc(request: Request):
+    auth = _authenticate(request)
+    try:
+        payload = await request.json()
+    except Exception:
+        return JSONResponse(_jsonrpc_err(None, -32700, "Parse error"), status_code=400)
+
+    if not isinstance(payload, dict) or payload.get("jsonrpc") != "2.0":
+        return JSONResponse(
+            _jsonrpc_err(payload.get("id") if isinstance(payload, dict) else None,
+                         -32600, "Invalid Request"),
+            status_code=400,
+        )
+
+    req_id = payload.get("id")
+    method = payload.get("method")
+    params = payload.get("params") or {}
+
+    if method == "notifications/initialized":
+        return Response(status_code=202)
+
+    if method == "ping":
+        return JSONResponse(_jsonrpc_ok(req_id, {}))
+
+    if method == "initialize":
+        return JSONResponse(
+            _jsonrpc_ok(
+                req_id,
+                {
+                    "protocolVersion": PROTOCOL_VERSION,
+                    "capabilities": {"tools": {"listChanged": False}},
+                    "serverInfo": SERVER_INFO,
+                },
+            )
+        )
+
+    if method == "tools/list":
+        return JSONResponse(_jsonrpc_ok(req_id, {"tools": TOOLS_SPEC}))
+
+    if method == "tools/call":
+        tool_name = params.get("name")
+        tool_args = params.get("arguments") or {}
+        if not isinstance(tool_name, str) or not isinstance(tool_args, dict):
+            return JSONResponse(_jsonrpc_err(req_id, -32602, "Invalid params"))
+        try:
+            data = _call_tool(tool_name, tool_args, auth)
+            return JSONResponse(
+                _jsonrpc_ok(
+                    req_id,
+                    {
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": json.dumps(
+                                    {"ok": True, "data": data},
+                                    ensure_ascii=False,
+                                ),
+                            }
+                        ],
+                        "isError": False,
+                    },
+                )
+            )
+        except KeyError as exc:
+            return JSONResponse(_jsonrpc_err(req_id, -32601, str(exc)))
+        except (ValueError, HTTPException) as exc:
+            detail = exc.detail if isinstance(exc, HTTPException) else str(exc)
+            return JSONResponse(
+                _jsonrpc_ok(
+                    req_id,
+                    {
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": json.dumps(
+                                    {"ok": False, "error": str(detail)},
+                                    ensure_ascii=False,
+                                ),
+                            }
+                        ],
+                        "isError": True,
+                    },
+                )
+            )
+
+    return JSONResponse(_jsonrpc_err(req_id, -32601, f"Method not found: {method}"))
