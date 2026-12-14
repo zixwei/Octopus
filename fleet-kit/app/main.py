@@ -4348,3 +4348,9 @@ def fleet_wakes(
 @app.post("/fleet/sweep")
 def fleet_sweep(auth=Depends(require_tenant_auth)):
     return _fleet_call(fleet_service.sweep_tenant, auth["tenant_id"])
+
+from app import remote_mcp as _remote_mcp_mod
+from app import runners as _runners_mod
+
+app.include_router(_runners_mod.router)
+app.include_router(_remote_mcp_mod.router)
