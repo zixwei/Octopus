@@ -453,7 +453,8 @@ def create_agent(body: AgentIn, auth=Depends(require_tenant_auth)):
             auth["tenant_id"], body.agent_id, body.name, body.endpoint, body.capabilities
         )
     except ValueError as e:
-        raise HTTPException(status_code=409, detail=str(e))
+        code = 400 if str(e) == "invalid_capability" else 409
+        raise HTTPException(status_code=code, detail=str(e))
     audit.record(
         auth["tenant_id"], "agent.register", body.agent_id,
         {"name": body.name, "principal": audit.principal(auth)},
@@ -484,6 +485,7 @@ def update_agent_profile(agent_id: str, body: AgentProfileIn,
     audit.record(
         auth["tenant_id"], "agent.update_profile", agent_id,
         {"name": agent["name"], "role": agent.get("role", ""),
+         "capabilities": agent.get("capabilities", []),
          "principal": audit.principal(auth)},
     )
     return agent
@@ -529,6 +531,10 @@ def create_connect_code(body: ConnectCodeIn, auth=Depends(require_tenant_auth)):
         existing = db.get_agent(agent_id)
         if existing is not None and existing["tenant_id"] != auth["tenant_id"]:
             raise HTTPException(status_code=409, detail="agent_id_taken")
+    try:
+        body.capabilities = registry.validate_capabilities(body.capabilities)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="invalid_capability")
     code = secrets.token_urlsafe(32)
     now = datetime.now(timezone.utc)
     expires = now + timedelta(minutes=body.ttl_minutes)
@@ -1524,6 +1530,13 @@ def create_task(body: TaskIn, auth=Depends(require_task_auth)):
             task["stored"] = False
             _audit_task_create(tenant_id, task, body.agent_id, auth)
             return task
+    # Server-side can_accept gate (quota window / suspended / pending):
+    # the UI validator is only a hint, API/CLI dispatch is blocked here.
+    # Idempotent retries returned above never reach this gate.
+    try:
+        cost_service.assert_can_accept(tenant_id, body.agent_id)
+    except cost_service.CostError_ as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.message)
     try:
         task = orchestration.create_task(
             tenant_id, body.agent_id, body.title,
@@ -1630,6 +1643,11 @@ def create_batch(body: BatchTaskIn, auth=Depends(require_task_auth)):
             task = dict(existing)
             task["stored"] = False
         else:
+            try:
+                cost_service.assert_can_accept(tenant_id, subtask.agent_id)
+            except cost_service.CostError_ as exc:
+                raise HTTPException(status_code=exc.status,
+                                    detail=exc.message)
             try:
                 task = orchestration.create_task(
                     tenant_id, subtask.agent_id, subtask.title,
@@ -3832,9 +3850,9 @@ class FleetDeliverIn(BaseModel):
     output_ref: str = Field(min_length=1, max_length=2000)
     # Optional self-reported spend in the task receipt (未核,
     # self_reported tier); recorded against the attempt's task.
-    cost_cents: int | None = Field(default=None, ge=0)
-    tokens_in: int | None = Field(default=None, ge=0)
-    tokens_out: int | None = Field(default=None, ge=0)
+    cost_cents: int | None = Field(default=None, ge=0, le=10 ** 12)
+    tokens_in: int | None = Field(default=None, ge=0, le=10 ** 12)
+    tokens_out: int | None = Field(default=None, ge=0, le=10 ** 12)
     model: str = Field(default="", max_length=128)
 
 
@@ -3907,6 +3925,13 @@ def fleet_board(auth=Depends(require_api_key)):
 
 @app.post("/fleet/tasks")
 def fleet_add_task(body: FleetTaskIn, auth=Depends(require_tenant_auth)):
+    if body.assignee:
+        # Same server-side can_accept gate as POST /tasks; an assignee
+        # role with no agent/profile row is not this gate's business.
+        try:
+            cost_service.assert_can_accept(auth["tenant_id"], body.assignee)
+        except cost_service.CostError_ as exc:
+            raise HTTPException(status_code=exc.status, detail=exc.message)
     t = _fleet_call(fleet_service.add_task, auth["tenant_id"], auth, body.task_id,
                     body.title, body.depends_on, body.hub_task_id,
                     reviewer=body.reviewer, assignee=body.assignee,
@@ -3967,18 +3992,19 @@ def fleet_deliver(attempt_id: str, body: FleetDeliverIn, auth=Depends(require_ap
     accepted = _fleet_call(fleet_service.deliver, auth["tenant_id"], auth, attempt_id, body.output_ref)
     _fleet_audit(auth, "fleet.deliver", attempt_id, {"in_review": accepted})
     cost_entry = None
-    if body.cost_cents is not None:
+    if body.cost_cents is not None and accepted:
+        # Stale/invalid delivery never burns quota; a retry of the same
+        # attempt folds into the one idempotency-keyed ledger row.
         task_id = attempt_id.rsplit("#", 1)[0]
-        cost_entry = _cost_call(cost_service.record, auth, {
-            "tier": "self_reported", "task_id": task_id,
-            "amount_cents": body.cost_cents,
-            "tokens_in": body.tokens_in, "tokens_out": body.tokens_out,
-            "model": body.model, "note": f"deliver {attempt_id}"})
-    out = {"attempt_id": attempt_id, "in_review": accepted,
-           "stale": not accepted}
-    if cost_entry is not None:
-        out["cost_entry"] = cost_entry
-    return out
+        cost_entry = _cost_call(
+            cost_service.record, auth, {
+                "tier": "self_reported", "task_id": task_id,
+                "amount_cents": body.cost_cents,
+                "tokens_in": body.tokens_in, "tokens_out": body.tokens_out,
+                "model": body.model, "note": f"deliver {attempt_id}"},
+            idempotency_key=f"deliver:{auth['tenant_id']}:{attempt_id}")
+    return {"attempt_id": attempt_id, "in_review": accepted,
+            "stale": not accepted, "cost_entry": cost_entry}
 
 
 @app.post("/fleet/tasks/{task_id}/review")
