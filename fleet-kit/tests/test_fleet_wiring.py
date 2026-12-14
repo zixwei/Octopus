@@ -531,3 +531,11 @@ def test_idle_heartbeat_needs_no_attempt_and_never_goes_overdue(client, clock):
     clock.tick(hours=10)
     row = next(h for h in _board(client)["heartbeats"] if h["role"] == "researcher")
     assert row["status"] == "idle" and row["overdue"] is False
+
+
+def test_create_task_acceptance_and_user_reviewer(client):
+    r = client.post("/fleet/tasks", json={
+        "task_id": "T-099", "title": "acceptance probe",
+        "reviewer": "user", "acceptance": "owner sees button"}, headers=ADMIN)
+    assert r.status_code == 200, r.text
+    assert _task(_board(client), "T-099")["reviewer"] == "user"

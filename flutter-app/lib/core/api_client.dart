@@ -548,6 +548,7 @@ class ApiClient {
     String? hubTaskId,
     String? assignee,
     String? reviewer,
+    String acceptance = '',
   }) {
     return post('/fleet/tasks', data: <String, dynamic>{
       'task_id': taskId,
@@ -555,7 +556,13 @@ class ApiClient {
       if (hubTaskId != null && hubTaskId.isNotEmpty) 'hub_task_id': hubTaskId,
       if (assignee != null && assignee.isNotEmpty) 'assignee': assignee,
       if (reviewer != null && reviewer.isNotEmpty) 'reviewer': reviewer,
+      if (acceptance.isNotEmpty) 'acceptance': acceptance,
     });
+  }
+
+  Future<Map<String, dynamic>> reviewFleetTask(String taskId, bool accept) {
+    return post('/fleet/tasks/${_enc(taskId)}/review',
+        data: <String, dynamic>{'accept': accept});
   }
 
   Future<BudgetSummary> getBudgetSummary(String tenantId) async {
