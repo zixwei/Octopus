@@ -538,4 +538,6 @@ def test_create_task_acceptance_and_user_reviewer(client):
         "task_id": "T-099", "title": "acceptance probe",
         "reviewer": "user", "acceptance": "owner sees button"}, headers=ADMIN)
     assert r.status_code == 200, r.text
-    assert _task(_board(client), "T-099")["reviewer"] == "user"
+    t=_task(_board(client), "T-099")
+    assert t["reviewer"] == "user"
+    assert t["snapshot"]["acceptance"] == ["owner sees button"]

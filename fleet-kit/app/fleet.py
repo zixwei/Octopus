@@ -274,7 +274,8 @@ def add_task(tenant_id, auth, task_id, title, depends_on=(), hub_task_id=None,
                 ref_id=task_id, level=level)
     return mutate(tenant_id, lambda b: b.add_task(
         task_id, title, depends_on=list(depends_on), dispatcher=role_of(auth),
-        reviewer=reviewer, assignee=assignee), after_extra=after)
+        reviewer=reviewer, assignee=assignee,
+        acceptance=[acceptance] if acceptance else []), after_extra=after)
 
 
 def claim(tenant_id, auth, task_id, lease_minutes=None, expected_version=None):
