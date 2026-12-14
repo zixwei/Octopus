@@ -21,10 +21,11 @@ def fresh_db(tmp_path, monkeypatch):
 def _msg(mid, sender, created, payload=None):
     with storage.connect() as conn:
         conn.execute(
-            "INSERT INTO messages (message_id, task_id, tenant_id, "
+            "INSERT INTO messages (message_id, event_id, task_id, tenant_id, "
             "sender_agent_id, recipient_agent_id, event_type, payload, "
-            "idempotency_key, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (mid, "t-meta", "tenant-a", sender, "console", "task.message",
+            "idempotency_key, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (mid, f"ev-{mid}", "t-meta", "tenant-a", sender, "console",
+             "task.message",
              json.dumps(payload or {"text": "x"}), f"meta:{mid}", created))
         conn.commit()
 
