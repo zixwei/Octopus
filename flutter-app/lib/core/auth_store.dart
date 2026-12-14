@@ -31,6 +31,9 @@ class AuthStore {
 
   bool get _isEmbedded => _embedded?.mode == HubMode.embedded;
 
+  /// 远程模式下连接码直连远程 Hub, 不需要本机隧道。
+  bool get isRemote => !_isEmbedded;
+
   Future<String?> readTenantKey() async {
     if (_isEmbedded) return _embedded!.credentials?.tenantKey;
     return _storage.read(key: _keyTenantKey);
@@ -80,6 +83,16 @@ class AuthStore {
       // 租户 ID 留空 = 清除旧值, 不能静默保留。
       await _storage.delete(key: _keyTenantId);
     }
+  }
+
+  /// 连接码里写的 Hub 地址: 远程模式用远程 Hub 地址 (队员直连云端,
+  /// 不经本机隧道); 内嵌模式用隧道地址。远程地址为空返回 null。
+  Future<String?> connectHubUrl(String? tunnelUrl) async {
+    if (!_isEmbedded) {
+      final String url = await readHubUrl();
+      return url.trim().isEmpty ? null : url;
+    }
+    return tunnelUrl;
   }
 
   /// 是否已存在可用凭据。

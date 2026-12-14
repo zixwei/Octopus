@@ -2654,7 +2654,10 @@ def send_message(task_id: str, body: MessageIn, auth=Depends(require_task_auth))
                 status_code=403,
                 detail=f"tenant key not permitted to send as agent '{body.sender_agent_id}'",
             )
-    if not registry.get_agent(body.sender_agent_id, tenant_id=tenant_id):
+    # console 是客户端调度身份, 不是注册成员 (见 group_chats.CONSOLE_AGENT_ID);
+    # 远程 Hub 上没有 console 行, 回复给 console 不能因此被拦。
+    if body.sender_agent_id != "console" and not registry.get_agent(
+            body.sender_agent_id, tenant_id=tenant_id):
         raise HTTPException(
             status_code=400, detail=f"sender agent {body.sender_agent_id} not found"
         )
@@ -2673,7 +2676,8 @@ def send_message(task_id: str, body: MessageIn, auth=Depends(require_task_auth))
         )
     else:
         recipient_id = task["agent_id"]
-    if not registry.get_agent(recipient_id, tenant_id=tenant_id):
+    if recipient_id != "console" and not registry.get_agent(
+            recipient_id, tenant_id=tenant_id):
         raise HTTPException(
             status_code=400, detail=f"recipient agent {recipient_id} not found"
         )
