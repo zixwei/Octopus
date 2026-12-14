@@ -4348,3 +4348,7 @@ def fleet_wakes(
 @app.post("/fleet/sweep")
 def fleet_sweep(auth=Depends(require_tenant_auth)):
     return _fleet_call(fleet_service.sweep_tenant, auth["tenant_id"])
+
+from app import pwa as _pwa_mod
+
+app.include_router(_pwa_mod.router)
