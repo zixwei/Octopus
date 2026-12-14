@@ -489,7 +489,7 @@ def delete_chat(tenant_id, chat_id, cancel_open_tasks, auth):
 # --- messages --------------------------------------------------------------
 
 
-def send_message(tenant_id, chat_id, text, mentions, client_key, auth):
+def send_message(tenant_id, chat_id, text, mentions, client_key, auth, level=None):
     """POST /group-chats/{id}/messages (spec §3.2; tenant key, or a
     member agent key -- non-members get 404, the sender is never a
     recipient).
@@ -540,20 +540,31 @@ def send_message(tenant_id, chat_id, text, mentions, client_key, auth):
     recipients = mention_ids or [a for a in member_ids if a != sender_agent_id]
 
     group_message_id = GROUP_MESSAGE_ID_PREFIX + str(uuid.uuid4())
+    # Wake level per recipient: explicit level wins; otherwise an
+    # @mention is urgent and a plain group message is normal (batched
+    # to the next heartbeat / long-poll watch).
+    if level is not None:
+        level = db.normalize_level(level)
     plan = []
     for agent_id in recipients:
         agent = db.get_agent(agent_id, tenant_id=tenant_id)
         if not agent or agent["status"] != "Active":
             status = agent["status"] if agent else "missing"
             plan.append({"agent_id": agent_id, "mode": MODE_SKIPPED,
+                         "level": level or ("urgent" if agent_id in mention_ids
+                                            else "normal"),
                          "reason": f"member is {status}, not Active"})
             continue
         open_task = db.find_open_group_chat_task(chat_id, agent_id)
         if open_task is not None:
             plan.append({"agent_id": agent_id, "mode": MODE_APPENDED,
+                         "level": level or ("urgent" if agent_id in mention_ids
+                                            else "normal"),
                          "task_id": open_task["task_id"]})
         else:
             plan.append({"agent_id": agent_id, "mode": MODE_DISPATCHED,
+                         "level": level or ("urgent" if agent_id in mention_ids
+                                            else "normal"),
                          "task_id": str(uuid.uuid4())})
     deliverable = [d for d in plan if d["mode"] != MODE_SKIPPED]
     if not deliverable:
@@ -630,6 +641,7 @@ def _deliver(chat, message, auth, recheck_budget):
                         group_id=chat_id,
                         body=render_dispatch_body(chat, message, d["agent_id"]),
                         client_idempotency_key=key,
+                        level=d.get("level") or "normal",
                     )
                 except ValueError as exc:
                     d = {"agent_id": d["agent_id"], "mode": MODE_SKIPPED, "reason": str(exc)}
@@ -655,6 +667,7 @@ def _deliver(chat, message, auth, recheck_budget):
                          "group_message_id": message["group_message_id"]},
                 client_idempotency_key=f"grp:{message['group_message_id']}:{d['agent_id']}",
                 trace_id=task.get("trace_id") if task else None,
+                level=d.get("level") or "normal",
             )
             stored_msg = result["message"]
             audit.record(tenant_id, "message.send" if result["stored"] else "message.duplicate",

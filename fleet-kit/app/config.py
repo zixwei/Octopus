@@ -84,6 +84,14 @@ AUTH_MAX_TRACKED = _int_env("AI_FLEET_AUTH_MAX_TRACKED", 10000, 1)
 # delivery timeout so a dead webhook never piles up threads.
 WAKE_MIN_INTERVAL_SECONDS = _int_env("AI_FLEET_WAKE_MIN_INTERVAL_SECONDS", 60, 0)
 WAKE_TIMEOUT_SECONDS = _int_env("AI_FLEET_WAKE_TIMEOUT_SECONDS", 5, 1)
+# Realtime step 2 (0.1.66): wake-storm budget + long-poll cap. At most
+# WAKE_BUDGET_MAX dispatched wakes per agent per WAKE_BUDGET_WINDOW_SECONDS;
+# urgent wakes past the budget downgrade to a batched (normal) delivery and
+# land in the task ledger as wake_downgraded. LONGPOLL_MAX_WAIT_SECONDS caps
+# one GET /deliveries/watch hang (the wait param is clamped to it).
+WAKE_BUDGET_MAX = _int_env("AI_FLEET_WAKE_BUDGET_MAX", 10, 0)
+WAKE_BUDGET_WINDOW_SECONDS = _int_env("AI_FLEET_WAKE_BUDGET_WINDOW_SECONDS", 300, 1)
+LONGPOLL_MAX_WAIT_SECONDS = _int_env("AI_FLEET_LONGPOLL_MAX_WAIT_SECONDS", 55, 0)
 # Shared file library (app/shared_files.py): tenant-scoped files uploaded
 # by the app (tenant key) or any Active agent (agent key). Bytes live on
 # disk under FILES_DIR (default: a "shared-files" directory next to the

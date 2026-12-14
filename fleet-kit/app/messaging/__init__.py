@@ -64,6 +64,7 @@ def build_envelope(
     protocol_version: str = "1.0",
     client_idempotency_key: str | None = None,
     trace_id: str | None = None,
+    level: str = "normal",
 ) -> dict:
     message_id = str(uuid.uuid4())
     event_id = str(uuid.uuid4())
@@ -91,5 +92,7 @@ def build_envelope(
         # a fresh id is only a fallback for callers without a task trace.
         "trace_id": trace_id or str(uuid.uuid4()),
         "signature": None,
+        # Realtime step 2: wake level urgent/normal/notice (default normal).
+        "level": level or "normal",
         "payload": payload,
     }
