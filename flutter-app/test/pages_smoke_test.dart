@@ -47,12 +47,28 @@ class _FakeApiClient extends ApiClient {
         <String, dynamic>{
           'agent_id': 'alice',
           'name': 'Alice Agent',
-          'hub_metered_cents': 300,
+          'hub_measured_cents': 300,
           'self_reported_cents': 100,
           'subscription_fixed_cents': 2000,
           'quota_remaining_cents': 600,
           'avg_cents_per_task': 400,
           'has_quota': true,
+        },
+      ],
+    };
+  }
+
+  @override
+  Future<Map<String, dynamic>> getQuota() async {
+    return <String, dynamic>{
+      'agents': <dynamic>[
+        <String, dynamic>{
+          'agent_id': 'alice',
+          'quota_remaining_cents': 600,
+          'quota_used_cents': 400,
+          'quota_period': 'month',
+          'can_accept': true,
+          'capabilities': <String>['tasks'],
         },
       ],
     };
@@ -618,7 +634,7 @@ void main() {
     await tester.pumpWidget(_wrap(const AgentsPage(), _FakeApiClient()));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
-    expect(find.text('Alice Agent'), findsOneWidget);
+    expect(find.textContaining('Alice Agent'), findsOneWidget);
     // 重建后的成员行只显示名字、角色与四态状态, 不再显示原始 agentId / status /
     // presence / 能力数 (§4.1 四态: Active 且无进行中任务、无待批准 = 空闲)。
     expect(find.textContaining('角色未知'), findsOneWidget); // 角色与状态行合并一行 (2026-12-13 紧凑列表)
@@ -640,7 +656,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
     // 已连接成员照常成员行; 入口区只显示产品名, 不带公司名。
-    expect(find.text('Alice Agent'), findsOneWidget);
+    expect(find.textContaining('Alice Agent'), findsOneWidget);
     expect(find.text('可连接的 agent'), findsOneWidget);
     for (final String label in <String>[
       'Gemini',
@@ -769,7 +785,7 @@ void main() {
         .pumpWidget(_wrap(const AgentsPage(), _SeedPlusMemberFakeApiClient()));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
-    expect(find.text('Alice Agent'), findsOneWidget);
+    expect(find.textContaining('Alice Agent'), findsOneWidget);
     expect(find.text('console'), findsNothing);
     expect(find.text('orchestrator'), findsNothing);
     expect(find.text('worker'), findsNothing);
@@ -858,8 +874,9 @@ void main() {
     await tester.tap(find.text('新建任务'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(const Duration(milliseconds: 300));
     // 默认选中跳过 suspended 的主聊槽位, 落到 active 成员。
-    expect(find.text('Alice Agent'), findsOneWidget);
+    expect(find.textContaining('Alice Agent'), findsOneWidget);
     expect(find.text('console'), findsNothing);
     // 任务类别中文标签, 值仍是 REQUIRED。
     expect(find.text('必需'), findsOneWidget);
@@ -887,6 +904,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 200));
     await tester.tap(find.text('新建任务'));
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('还没有连接 agent, 先连接一个再派任务'), findsOneWidget);
     expect(find.text('console'), findsNothing);

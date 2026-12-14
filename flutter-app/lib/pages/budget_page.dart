@@ -548,7 +548,7 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
       children: _costAgents.map((raw) {
         final a = raw is Map<String, dynamic> ? raw : <String, dynamic>{};
         final name = _readString(a, 'name');
-        final metered = _formatCents(_readInt(a, 'hub_metered_cents'));
+        final metered = _formatCents(_readInt(a, 'hub_measured_cents'));
         final reported = _formatCents(_readInt(a, 'self_reported_cents'));
         final fixed =
             _formatCents(_readInt(a, 'subscription_fixed_cents'));
