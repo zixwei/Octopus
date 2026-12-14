@@ -1807,10 +1807,11 @@ def fleet_task_ledger(task_id: str, auth=Depends(require_api_key)):
 
 
 def _timeline_payload(tenant_id, task_id, fleet_task_obj=None):
-    """Merge ledger + deliveries + fleet lease/attempts + heartbeat +
-    audit + cost for one task (Buildathon #b9f7g0). A hub task linked
-    to a fleet task picks up the fleet side automatically; audit and
-    cost rows are gathered under both ids and de-duplicated."""
+    """Merge ledger + deliveries + fleet lease/attempts + heartbeat
+    (current row and append-only history) + audit + cost for one task
+    (Buildathon #b9f7g0). A hub task linked to a fleet task picks up
+    the fleet side automatically; ledger, audit, cost and heartbeat
+    history rows are gathered under both ids and de-duplicated."""
     board = fleet_service.read_board(tenant_id)
     links = db.list_fleet_task_links(tenant_id)  # fleet_id -> hub_id
     fleet_task = None
@@ -1851,12 +1852,20 @@ def _timeline_payload(tenant_id, task_id, fleet_task_obj=None):
         for row in db.list_cost_entries(tenant_id, task_id=target,
                                         limit=None):
             cost_rows[row["entry_id"]] = row
+    # Heartbeat history rows are keyed by the fleet task id (the beat's
+    # attempt); gather under both ids like the ledger rows above.
+    history_rows = {}
+    for target in targets:
+        for row in db.list_heartbeat_history(tenant_id, task_id=target):
+            history_rows[row["seq"]] = row
     return timeline_service.build_timeline(
         task_id=task_id,
         ledger=sorted(ledger_rows.values(), key=lambda r: r["seq"]),
         deliveries=list(delivery_rows.values()),
         fleet_task=fleet_task,
         heartbeat=heartbeat,
+        heartbeat_history=sorted(history_rows.values(),
+                                 key=lambda r: r["seq"]),
         audit_entries=sorted(audit_rows.values(), key=lambda r: r["seq"]),
         cost_entries=list(cost_rows.values()),
     )

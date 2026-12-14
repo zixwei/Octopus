@@ -133,10 +133,34 @@ def mutate(tenant_id, fn, *, sweep=True, acting_agent_id=None,
         events = []
         board.on_event = events.append
         before = {tid: t.status.value for tid, t in board.tasks.items()}
+        # Heartbeat history (#b9f7g0 attempt 2): snapshot the current
+        # status rows (by identity) before sweep+fn. Every Board write
+        # path that touches a row (heartbeat, claim, release, deliver,
+        # sweep-lost, blocked, ...) replaces the Heartbeat object, so
+        # an identity change is exactly "a beat was written". The new
+        # beats land in fleet_heartbeat_history inside the same CAS
+        # transaction below; a lost race writes nothing and re-diffs
+        # on the fresh board.
+        hb_before = dict(board.status_table)
         if sweep:
             board.sweep(actor=SWEEP_ACTOR)
         result = fn(board)
         board.on_event = None
+        new_beats = []
+        for role, hb in board.status_table.items():
+            if hb_before.get(role) is hb:
+                continue
+            prev = hb_before.get(role)
+            if hb.attempt_id:
+                beat_task = hb.attempt_id.partition("#")[0]
+            elif prev is not None and prev.attempt_id:
+                # Tail beat of the previous attempt (release/handoff/
+                # fail set IDLE with no attempt): attribute it to that
+                # attempt's task so the task timeline keeps its ending.
+                beat_task = prev.attempt_id.partition("#")[0]
+            else:
+                beat_task = None
+            new_beats.append((hb, beat_task))
         new_cards = [e.detail.split(" ", 1)[0] for e in events
                      if e.verb == "action_card" and not (e.ref or "").startswith("A-")]
         state_json = json.dumps(_enc_board(board), ensure_ascii=False, sort_keys=True)
@@ -144,11 +168,20 @@ def mutate(tenant_id, fn, *, sweep=True, acting_agent_id=None,
         urgent_wakes = []
 
         def after(conn, _board=board, _events=events, _cards=new_cards,
-                  _result=result):
+                  _result=result, _beats=new_beats):
             # Realtime step 1: every board event joins the one task
             # ledger chain, in the same transaction as the board write.
             for ev in _events:
                 _ledger_fleet_event(conn, tenant_id, _board, ev)
+            # Heartbeat history: append-only, same transaction, so the
+            # history sequence and the current status row never split.
+            for hb, beat_task in _beats:
+                db.insert_heartbeat_history_in_txn(
+                    conn, tenant_id=tenant_id, role=hb.role,
+                    status=hb.status.value, attempt_id=hb.attempt_id,
+                    task_id=beat_task,
+                    lease_expires=_iso(hb.lease_expires),
+                    progress=hb.progress, at=_iso(hb.at))
             if after_extra is not None:
                 # Caller writes that belong to the same chain (dispatched
                 # row, deliveries, claim ACK) land in this transaction
