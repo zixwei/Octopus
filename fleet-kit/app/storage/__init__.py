@@ -3571,6 +3571,10 @@ def list_messages(task_id):
         try:
             created = datetime.fromisoformat(
                 str(d["created_at"]).replace("Z", "+00:00"))
+            if created.tzinfo is None:
+                # Agent envelopes may carry naive ISO times; treat as
+                # UTC so mixed rows never crash the whole list.
+                created = created.replace(tzinfo=timezone.utc)
         except (TypeError, ValueError):
             created = None
         if first_at is None:
@@ -3584,10 +3588,11 @@ def list_messages(task_id):
         steps = payload.get("steps")
         if not isinstance(steps, int) or isinstance(steps, bool):
             steps = agent_steps
+        steps = max(0, steps)
         reported = payload.get("duration_seconds")
         if isinstance(reported, (int, float)) and not isinstance(
                 reported, bool):
-            duration = int(reported)
+            duration = max(0, int(reported))
         d["meta"] = {"steps": steps, "duration_seconds": duration}
         out.append(d)
     return out
