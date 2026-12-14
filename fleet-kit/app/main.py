@@ -196,6 +196,17 @@ Endpoints (all except /health require X-API-Key; /ops/* take the operator key):
   GET  /agent/secrets/{name}         read one granted secret (agent key; 403 when not
                                      granted or nonexistent; audited by name only)
 
+  POST /webhooks/github     P3 GitHub webhook (HMAC X-Hub-Signature-256,
+                            env secret; pull_request/issue_comment/
+                            check_run -> group timeline + task ledger,
+                            CI failure @responsible, merged PR closes
+                            linked in-review fleet task; idempotent)
+  POST /github/locks        register repo+branch+paths edit lock
+                            (conflicts warned, never blocking)
+  GET  /github/locks        live locks (optional ?repo=)
+  POST /github/locks/{id}/release  release own lock (tenant: any)
+  POST /github/pr-links     link PR -> fleet task / responsible agent
+
 Run:  uvicorn app.main:app --host 127.0.0.1 --port 8000
 """
 import asyncio
@@ -254,6 +265,7 @@ from app import memory_store as memory_service
 from app import cost_ledger as cost_service
 from app import api_adapter as adapter_service
 from app import skillpedia as skillpedia_service
+from app import github_link as github_service
 from app import wake_notify
 from octopus.fleet import FleetError  # importable via app._p0_path (imported by app.fleet)
 
@@ -4291,3 +4303,106 @@ from app import runners as _runners_mod
 app.include_router(_pwa_mod.router)
 app.include_router(_runners_mod.router)
 app.include_router(_remote_mcp_mod.router)
+
+# --- P3 GitHub native linkage (app/github_link.py, docs/github-link.md) ---
+# Webhook auth is GitHub's HMAC (X-Hub-Signature-256, env secret), not an
+# API key. Locks/PR-links take the usual tenant/agent keys.
+
+class GithubLockIn(BaseModel):
+    repo: str = Field(min_length=3, max_length=200)
+    branch: str = Field(default="", max_length=200)
+    paths: list[str] = []
+    note: str = Field(default="", max_length=500)
+    ttl_minutes: int | None = Field(default=None, ge=1, le=24 * 60)
+
+
+class GithubPrLinkIn(BaseModel):
+    repo: str = Field(min_length=3, max_length=200)
+    pr_number: int = Field(ge=1)
+    fleet_task_id: str | None = Field(default=None, max_length=128)
+    agent_id: str | None = Field(default=None, max_length=128)
+    branch: str = Field(default="", max_length=200)
+
+
+def _github_call(fn, *args, **kwargs):
+    try:
+        return fn(*args, **kwargs)
+    except github_service.GithubLinkError as e:
+        raise HTTPException(status_code=e.status, detail=e.detail)
+
+
+@app.post("/webhooks/github")
+async def webhook_github(request: Request):
+    """GitHub webhook: pull_request / issue_comment / check_run land in
+    the configured group-chat timeline + task ledger; CI failure @s the
+    responsible agent; a merged PR closes its linked in-review fleet
+    task through the review gate. Signature first, idempotent on the
+    delivery id, fail-closed when no secret is configured."""
+    secret = github_service.webhook_secret()
+    if not secret:
+        raise HTTPException(status_code=503,
+                            detail="github webhook not configured")
+    raw_body = await request.body()
+    if not github_service.verify_signature(
+            secret, raw_body, request.headers.get("X-Hub-Signature-256")):
+        audit.record(github_service.tenant_id(), "github.webhook.rejected",
+                     request.headers.get("X-GitHub-Delivery") or "unknown",
+                     {"reason": "bad_signature",
+                      "principal": {"kind": "webhook", "agent_id": None}})
+        raise HTTPException(status_code=401, detail="bad_signature")
+    try:
+        payload = json.loads(raw_body.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        raise HTTPException(status_code=400, detail="malformed_json")
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="malformed_json")
+    delivery_id = request.headers.get("X-GitHub-Delivery") or (
+        "gh-" + hashlib.sha256(raw_body).hexdigest()[:32])
+    event_type = request.headers.get("X-GitHub-Event") or ""
+    result = await run_in_threadpool(
+        github_service.handle_event, delivery_id, event_type, payload)
+    return JSONResponse(status_code=200 if result.get("duplicate") else 202,
+                        content=result)
+
+
+@app.post("/github/locks")
+def github_register_lock(body: GithubLockIn,
+                         auth=Depends(require_api_key)):
+    """Register my repo+branch+paths edit lock; overlapping live locks
+    of other agents come back as conflicts (warn, never block). Agent
+    keys lock as themselves; the tenant key must name no agent -- it
+    locks as 'console' only for owner-side scripts."""
+    agent_id = auth.get("agent_id") or "console"
+    lock, conflicts = _github_call(
+        github_service.register_lock, auth["tenant_id"], agent_id,
+        body.repo, body.branch, body.paths, body.note, body.ttl_minutes)
+    return {"lock": lock, "conflicts": conflicts,
+            "conflict_warning": (
+                "已有其他成员在改同一仓库/分支/路径, 先协调再动手"
+                if conflicts else None)}
+
+
+@app.get("/github/locks")
+def github_list_locks(repo: str | None = None,
+                      auth=Depends(require_api_key)):
+    return {"locks": github_service.list_locks(auth["tenant_id"], repo=repo)}
+
+
+@app.post("/github/locks/{lock_id}/release")
+def github_release_lock(lock_id: str, auth=Depends(require_api_key)):
+    lock = github_service.release_lock(
+        auth["tenant_id"], lock_id, agent_id=auth.get("agent_id"))
+    if lock is None:
+        raise HTTPException(status_code=404, detail="lock not found")
+    return {"lock": lock}
+
+
+@app.post("/github/pr-links")
+def github_link_pr(body: GithubPrLinkIn, auth=Depends(require_api_key)):
+    """Link a PR to its fleet task / responsible agent so webhook
+    events route and a merge can close the task."""
+    link = _github_call(
+        github_service.link_pr, auth["tenant_id"], body.repo,
+        body.pr_number, body.fleet_task_id,
+        body.agent_id or auth.get("agent_id"), body.branch)
+    return {"link": link}
