@@ -563,6 +563,7 @@ class TimelineDelivery {
     this.maxAttempts = 0,
     this.nextRetryAt,
     this.ackedAt,
+    this.terminal = '',
   });
 
   final String deliveryId;
@@ -574,6 +575,31 @@ class TimelineDelivery {
   final int maxAttempts;
   final DateTime? nextRetryAt;
   final DateTime? ackedAt;
+
+  /// ACK 终态 (审计页下发 acked/undelivered/pending; 时间线不下发时
+  /// 按 status/ackedAt 推导, 与 Hub delivery_terminal 同口径)。
+  final String terminal;
+
+  String get terminalState {
+    if (terminal.isNotEmpty) return terminal;
+    if (status == 'acked' || ackedAt != null) return 'acked';
+    if (status == 'undelivered' || status == 'failed' ||
+        status == 'exhausted') {
+      return 'undelivered';
+    }
+    return 'pending';
+  }
+
+  String get terminalLabel {
+    switch (terminalState) {
+      case 'acked':
+        return '已确认';
+      case 'undelivered':
+        return '未送达';
+      default:
+        return '待确认';
+    }
+  }
 
   factory TimelineDelivery.fromJson(Map<String, dynamic> json) {
     return TimelineDelivery(
@@ -590,6 +616,7 @@ class TimelineDelivery {
           : 0,
       nextRetryAt: _parseDateTime(json['next_retry_at']),
       ackedAt: _parseDateTime(json['acked_at']),
+      terminal: readString(json, 'terminal') ?? '',
     );
   }
 }
@@ -706,6 +733,7 @@ class TimelineAuditEntry {
     this.target = '',
     this.at,
     this.principal = const {},
+    this.hashOk,
   });
 
   final int seq;
@@ -714,6 +742,9 @@ class TimelineAuditEntry {
   final DateTime? at;
   final Map<String, dynamic> principal;
 
+  /// 本条哈希复算是否对得上 (审计页下发; 时间线摘要不下发时为 null)。
+  final bool? hashOk;
+
   factory TimelineAuditEntry.fromJson(Map<String, dynamic> json) {
     return TimelineAuditEntry(
       seq: (json['seq'] is num) ? (json['seq'] as num).toInt() : 0,
@@ -721,6 +752,7 @@ class TimelineAuditEntry {
       target: readString(json, 'target') ?? '',
       at: _parseDateTime(json['at']),
       principal: asJsonMap(json['principal']),
+      hashOk: json['hash_ok'] is bool ? json['hash_ok'] as bool : null,
     );
   }
 }
@@ -757,6 +789,413 @@ class TimelineCostSummary {
           : 0,
       byTier: byTier,
       count: (json['count'] is num) ? (json['count'] as num).toInt() : 0,
+    );
+  }
+}
+
+/// 结果 + 审计页读模型 (GET /tasks/{id}/audit-page, Buildathon
+/// #b9f7g0 attempt 4): 结果事件 + 投递结果 + 审计链状态 + 成本三档。
+/// 自报成本恒未核 (verified=false), 页面明示, 不与实测合并。
+class TaskAuditPage {
+  const TaskAuditPage({
+    this.taskId = '',
+    this.fleetTaskId,
+    this.chain = const AuditChainStatus(),
+    this.results = const [],
+    this.statusLabel,
+    this.snapshotDone = const [],
+    this.snapshotNextSteps = const [],
+    this.attempts = const [],
+    this.deliveries = const AuditDeliveries(),
+    this.auditEntries = const [],
+    this.costs = const AuditCosts(),
+    this.events = const [],
+    this.routerEvents = const [],
+    this.nexus = const NexusProofStatus(),
+    this.gaps = const [],
+    this.exportText = '',
+  });
+
+  final String taskId;
+  final String? fleetTaskId;
+  final AuditChainStatus chain;
+  final List<AuditResultEntry> results;
+  final String? statusLabel;
+  final List<String> snapshotDone;
+  final List<String> snapshotNextSteps;
+  final List<TimelineAttempt> attempts;
+  final AuditDeliveries deliveries;
+  final List<TimelineAuditEntry> auditEntries;
+  final AuditCosts costs;
+  final List<TimelineEntry> events;
+  final List<TimelineEntry> routerEvents;
+  final NexusProofStatus nexus;
+  final List<String> gaps;
+  final String exportText;
+
+  factory TaskAuditPage.fromJson(Map<String, dynamic> json) {
+    final Map<String, dynamic> resultStatus = asJsonMap(json['result_status']);
+    final Map<String, dynamic> snapshot = asJsonMap(resultStatus['snapshot']);
+    return TaskAuditPage(
+      taskId: readString(json, 'task_id') ?? '',
+      fleetTaskId: readString(json, 'fleet_task_id'),
+      chain: json['chain'] is Map
+          ? AuditChainStatus.fromJson(asJsonMap(json['chain']))
+          : const AuditChainStatus(),
+      results: (json['results'] is List)
+          ? (json['results'] as List)
+              .map((dynamic item) =>
+                  AuditResultEntry.fromJson(asJsonMap(item)))
+              .toList()
+          : const [],
+      statusLabel: readString(resultStatus, 'status_label') ??
+          readString(resultStatus, 'status'),
+      snapshotDone: _parseStringList(snapshot['done']),
+      snapshotNextSteps: _parseStringList(snapshot['next_steps']),
+      attempts: (json['attempts'] is List)
+          ? (json['attempts'] as List)
+              .map((dynamic item) =>
+                  TimelineAttempt.fromJson(asJsonMap(item)))
+              .toList()
+          : const [],
+      deliveries: json['deliveries'] is Map
+          ? AuditDeliveries.fromJson(asJsonMap(json['deliveries']))
+          : const AuditDeliveries(),
+      auditEntries: (json['audit_entries'] is List)
+          ? (json['audit_entries'] as List)
+              .map((dynamic item) =>
+                  TimelineAuditEntry.fromJson(asJsonMap(item)))
+              .toList()
+          : const [],
+      costs: json['costs'] is Map
+          ? AuditCosts.fromJson(asJsonMap(json['costs']))
+          : const AuditCosts(),
+      events: (json['events'] is List)
+          ? (json['events'] as List)
+              .map((dynamic item) => TimelineEntry.fromJson(asJsonMap(item)))
+              .toList()
+          : const [],
+      routerEvents: (json['router_events'] is List)
+          ? (json['router_events'] as List)
+              .map((dynamic item) => TimelineEntry.fromJson(asJsonMap(item)))
+              .toList()
+          : const [],
+      nexus: json['nexus'] is Map
+          ? NexusProofStatus.fromJson(asJsonMap(json['nexus']))
+          : const NexusProofStatus(),
+      gaps: _parseStringList(json['gaps']),
+      exportText: readString(json, 'export_text') ?? '',
+    );
+  }
+}
+
+/// Nexus 证明状态 (GET /nexus/status 与审计页 nexus 区同形)。
+/// 密钥与地址永不下发, 这里只有开关与证明留存状态。
+class NexusProofStatus {
+  const NexusProofStatus({
+    this.enabled = false,
+    this.configured = false,
+    this.proofRecorded = false,
+    this.proofAt,
+    this.proofHash,
+  });
+
+  final bool enabled;
+  final bool configured;
+  final bool proofRecorded;
+  final DateTime? proofAt;
+  final String? proofHash;
+
+  String get statusLabel {
+    if (proofRecorded) return '证明已留存';
+    if (configured) return '已配置, 待跑证明';
+    if (enabled) return '已启用未配置';
+    return '未配置 (coupon 待到)';
+  }
+
+  String get proofHashShort {
+    final String? h = proofHash;
+    if (h == null || h.isEmpty) return '-';
+    return h.length > 12 ? h.substring(0, 12) : h;
+  }
+
+  factory NexusProofStatus.fromJson(Map<String, dynamic> json) {
+    return NexusProofStatus(
+      enabled: json['enabled'] == true,
+      configured: json['configured'] == true,
+      proofRecorded: json['proof_recorded'] == true,
+      proofAt: _parseDateTime(json['proof_at']),
+      proofHash: readString(json, 'proof_hash'),
+    );
+  }
+}
+
+/// 审计链状态。ok 为 null 表示本轮没有校验结论 (不猜);
+/// scope: tenant_chain (全链校验, 主人) / task_entries (本任务条目复算, 成员)。
+class AuditChainStatus {
+  const AuditChainStatus({
+    this.ok,
+    this.scope = '',
+    this.taskEntryCount = 0,
+    this.latestSeq,
+    this.latestAt,
+    this.latestHash,
+    this.brokenAtSeq,
+    this.entriesHashOk = false,
+  });
+
+  final bool? ok;
+  final String scope;
+  final int taskEntryCount;
+  final int? latestSeq;
+  final DateTime? latestAt;
+  final String? latestHash;
+  final int? brokenAtSeq;
+
+  /// 本任务全部审计条目哈希复算是否全对 (无条目时为 false)。
+  final bool entriesHashOk;
+
+  String get statusLabel {
+    if (ok == true) return '审计链完整';
+    if (ok == false) {
+      return brokenAtSeq == null ? '审计链已断' : '审计链已断 (seq $brokenAtSeq)';
+    }
+    return '审计链未校验';
+  }
+
+  String get scopeLabel =>
+      scope == 'task_entries' ? '本任务条目复算' : '全链校验';
+
+  factory AuditChainStatus.fromJson(Map<String, dynamic> json) {
+    return AuditChainStatus(
+      ok: json['ok'] is bool ? json['ok'] as bool : null,
+      scope: readString(json, 'scope') ?? '',
+      taskEntryCount: (json['task_entry_count'] is num)
+          ? (json['task_entry_count'] as num).toInt()
+          : 0,
+      latestSeq: (json['latest_seq'] is num)
+          ? (json['latest_seq'] as num).toInt()
+          : null,
+      latestAt: _parseDateTime(json['latest_at']),
+      latestHash: readString(json, 'latest_hash'),
+      brokenAtSeq: (json['broken_at_seq'] is num)
+          ? (json['broken_at_seq'] as num).toInt()
+          : null,
+      entriesHashOk: json['entries_hash_ok'] == true,
+    );
+  }
+}
+
+/// 结果事件 (交付/验收/返工/失败/取消)。
+class AuditResultEntry {
+  const AuditResultEntry({
+    this.seq = 0,
+    this.at,
+    this.eventType = '',
+    this.label = '',
+    this.actor = '',
+    this.recipient = '',
+    this.detail = const {},
+  });
+
+  final int seq;
+  final DateTime? at;
+  final String eventType;
+  final String label;
+  final String actor;
+  final String recipient;
+  final Map<String, dynamic> detail;
+
+  String get detailSummary {
+    const keys = ['output_ref', 'note', 'summary', 'reason', 'title'];
+    final parts = <String>[];
+    for (final key in keys) {
+      final value = detail[key];
+      if (value is String && value.isNotEmpty) {
+        parts.add(value);
+      }
+    }
+    return parts.join(' · ');
+  }
+
+  factory AuditResultEntry.fromJson(Map<String, dynamic> json) {
+    return AuditResultEntry(
+      seq: (json['seq'] is num) ? (json['seq'] as num).toInt() : 0,
+      at: _parseDateTime(json['at']),
+      eventType: readString(json, 'event_type') ?? '',
+      label: readString(json, 'label') ?? '',
+      actor: readString(json, 'actor') ?? '',
+      recipient: readString(json, 'recipient') ?? '',
+      detail: asJsonMap(json['detail']),
+    );
+  }
+}
+
+/// 投递结果汇总 (ACK 状态)。
+class AuditDeliveries {
+  const AuditDeliveries({
+    this.total = 0,
+    this.acked = 0,
+    this.pending = 0,
+    this.undelivered = 0,
+    this.items = const [],
+  });
+
+  final int total;
+  final int acked;
+  final int pending;
+  final int undelivered;
+  final List<TimelineDelivery> items;
+
+  factory AuditDeliveries.fromJson(Map<String, dynamic> json) {
+    return AuditDeliveries(
+      total: (json['total'] is num) ? (json['total'] as num).toInt() : 0,
+      acked: (json['acked'] is num) ? (json['acked'] as num).toInt() : 0,
+      pending:
+          (json['pending'] is num) ? (json['pending'] as num).toInt() : 0,
+      undelivered: (json['undelivered'] is num)
+          ? (json['undelivered'] as num).toInt()
+          : 0,
+      items: (json['items'] is List)
+          ? (json['items'] as List)
+              .map((dynamic item) =>
+                  TimelineDelivery.fromJson(asJsonMap(item)))
+              .toList()
+          : const [],
+    );
+  }
+}
+
+/// 成本三档汇总。self_reported 恒未核。
+class AuditCosts {
+  const AuditCosts({
+    this.totalCents = 0,
+    this.count = 0,
+    this.tiers = const [],
+    this.entries = const [],
+  });
+
+  final int totalCents;
+  final int count;
+  final List<AuditCostTier> tiers;
+  final List<AuditCostEntry> entries;
+
+  String get totalLabel {
+    final dollars = totalCents / 100;
+    return '\$${dollars.toStringAsFixed(2)}';
+  }
+
+  factory AuditCosts.fromJson(Map<String, dynamic> json) {
+    return AuditCosts(
+      totalCents: (json['total_cents'] is num)
+          ? (json['total_cents'] as num).toInt()
+          : 0,
+      count: (json['count'] is num) ? (json['count'] as num).toInt() : 0,
+      tiers: (json['tiers'] is List)
+          ? (json['tiers'] as List)
+              .map((dynamic item) => AuditCostTier.fromJson(asJsonMap(item)))
+              .toList()
+          : const [],
+      entries: (json['entries'] is List)
+          ? (json['entries'] as List)
+              .map((dynamic item) =>
+                  AuditCostEntry.fromJson(asJsonMap(item)))
+              .toList()
+          : const [],
+    );
+  }
+}
+
+/// 成本档位 (hub_measured 已核 / self_reported 未核 / subscription 固定)。
+class AuditCostTier {
+  const AuditCostTier({
+    this.tier = '',
+    this.totalCents = 0,
+    this.count = 0,
+    this.verified = false,
+  });
+
+  final String tier;
+  final int totalCents;
+  final int count;
+  final bool verified;
+
+  String get label {
+    switch (tier) {
+      case 'hub_measured':
+        return 'Hub 实测 (已核)';
+      case 'self_reported':
+        return '成员自报 (未核)';
+      case 'subscription':
+        return '订阅固定成本';
+      default:
+        return tier;
+    }
+  }
+
+  String get totalLabel {
+    final dollars = totalCents / 100;
+    return '\$${dollars.toStringAsFixed(2)}';
+  }
+
+  factory AuditCostTier.fromJson(Map<String, dynamic> json) {
+    return AuditCostTier(
+      tier: readString(json, 'tier') ?? '',
+      totalCents: (json['total_cents'] is num)
+          ? (json['total_cents'] as num).toInt()
+          : 0,
+      count: (json['count'] is num) ? (json['count'] as num).toInt() : 0,
+      verified: json['verified'] == true,
+    );
+  }
+}
+
+/// 成本条目 (不含备注)。
+class AuditCostEntry {
+  const AuditCostEntry({
+    this.entryId = '',
+    this.agentId,
+    this.tier = '',
+    this.verified = false,
+    this.amountCents = 0,
+    this.tokensIn,
+    this.tokensOut,
+    this.model = '',
+    this.createdAt,
+  });
+
+  final String entryId;
+  final String? agentId;
+  final String tier;
+  final bool verified;
+  final int amountCents;
+  final int? tokensIn;
+  final int? tokensOut;
+  final String model;
+  final DateTime? createdAt;
+
+  String get amountLabel {
+    final dollars = amountCents / 100;
+    return '\$${dollars.toStringAsFixed(2)}';
+  }
+
+  factory AuditCostEntry.fromJson(Map<String, dynamic> json) {
+    return AuditCostEntry(
+      entryId: readString(json, 'entry_id') ?? '',
+      agentId: readString(json, 'agent_id'),
+      tier: readString(json, 'tier') ?? '',
+      verified: json['verified'] == true,
+      amountCents: (json['amount_cents'] is num)
+          ? (json['amount_cents'] as num).toInt()
+          : 0,
+      tokensIn: (json['tokens_in'] is num)
+          ? (json['tokens_in'] as num).toInt()
+          : null,
+      tokensOut: (json['tokens_out'] is num)
+          ? (json['tokens_out'] as num).toInt()
+          : null,
+      model: readString(json, 'model') ?? '',
+      createdAt: _parseDateTime(json['created_at']),
     );
   }
 }

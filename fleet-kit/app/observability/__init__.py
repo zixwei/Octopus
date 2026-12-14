@@ -139,6 +139,47 @@ def verify_chain(after_seq: int = 0, anchor_hash: str | None = None, batch: int 
     return {"ok": True, "checked": checked, "head_seq": last_seq, "head_hash": prev}
 
 
+def verify_task_entries(entries) -> dict:
+    """Re-hash one task's own audit entries from their stored fields.
+
+    Cheap per-task integrity check for agent-visible reads (the audit
+    page): tampering with any of these entries' content breaks its
+    recomputed hash. It does not prove the platform chain around
+    them is intact -- deletions of other entries are only visible to
+    verify_chain(), which stays tenant/operator work. Returns
+    {"ok": True, "checked": n} or {"ok": False, "broken_at_seq": s,
+    "checked": n} at the first entry that does not re-hash.
+    """
+    checked = 0
+    for e in entries or []:
+        recomputed = _entry_hash(
+            e["prev_hash"], e["created_at"], e["actor"], e["action"],
+            e["target"], e["detail"],
+        )
+        if recomputed != e["entry_hash"]:
+            return {"ok": False, "broken_at_seq": e["seq"],
+                    "checked": checked}
+        checked += 1
+    return {"ok": True, "checked": checked}
+
+
+def entry_hash_matches(entry: dict) -> bool:
+    """True when one stored entry still recomputes to its entry_hash.
+
+    Per-entry integrity flag for the audit page (#b9f7g0): complements
+    verify_task_entries()/verify_chain() by naming exactly which of a
+    task's entries no longer recompute. Never claims contiguity.
+    """
+    try:
+        recomputed = _entry_hash(
+            entry["prev_hash"], entry["created_at"], entry["actor"],
+            entry["action"], entry["target"], entry["detail"],
+        )
+    except (KeyError, TypeError):
+        return False
+    return recomputed == entry.get("entry_hash")
+
+
 def principal(auth: dict) -> dict:
     """The acting credential as recorded in audit detail (never the key).
     kind: "tenant" | "agent" | "operator"."""

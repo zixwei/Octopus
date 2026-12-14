@@ -202,8 +202,34 @@ def main() -> None:
         print("  note: router events not integrated yet "
               "(no_router_events gap is the honest state)")
 
+    # 6. Result + audit page (12-18 slice): same task, audit read model.
+    code, page = req("GET", f"/fleet/tasks/{TASK_ID}/audit-page", TENANT_KEY)
+    must(code == 200, f"GET audit-page ({code} {page})")
+    print("\n== 6. audit page: chain verdict + attempts + export ==")
+    print(f"  chain ok: {page['chain']['ok']} "
+          f"(scope {page['chain']['scope']}, "
+          f"entries {page['chain']['task_entry_count']}, "
+          f"hashes all-ok: {page['chain']['entries_hash_ok']})")
+    print(f"  attempts: {[a['attempt_id'] for a in page['attempts']]}")
+    print(f"  deliveries acked: {page['deliveries']['acked']}"
+          f"/{page['deliveries']['total']}")
+    print(f"  costs: {page['costs']['total_cents']} cents, "
+          f"tiers: {[(t['tier'], t['total_cents'], t['verified']) for t in page['costs']['tiers'] if t['count']]}")
+    print(f"  nexus: {page['nexus']} (coupon pending is the honest state)")
+    must(page["chain"]["ok"] is True, "audit chain intact")
+    must(page["chain"]["entries_hash_ok"] is True,
+         "task audit entries re-hash clean")
+    must(page["attempts"] and page["attempts"][0]["attempt_id"] == attempt,
+         "attempt on the audit page")
+    must(page["deliveries"]["acked"] >= 1, "ACK end state on the page")
+    must(page["costs"]["total_cents"] == 120, "cost detail on the page")
+    must("Audit chain: OK" in page["export_text"],
+         "export text carries the verdict")
+    must("nexus_not_configured" in page["gaps"],
+         "nexus gap is honest until the coupon lands")
+
     print("\nDEMO PASS: dispatch -> claim/ACK -> lease -> heartbeat "
-          "history -> deliver -> accept -> audit, one timeline.")
+          "history -> deliver -> accept -> audit page, one chain.")
 
 
 if __name__ == "__main__":
