@@ -53,6 +53,9 @@ class _FakeApiClient extends ApiClient {
           'quota_remaining_cents': 600,
           'avg_cents_per_task': 400,
           'has_quota': true,
+          'has_data': true,
+          'unit': '美元',
+          'product': 'claude',
         },
       ],
     };
