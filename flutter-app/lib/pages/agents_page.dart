@@ -1788,7 +1788,7 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
 }
 
 /// 消息气泡: 正文取 payload.text, 其余字段按 Hub 返回原样列出;
-/// 步骤数 / 时长: §5 未定义字段, 一律"未知"。
+/// 步骤数 / 时长: Hub meta 字段 (真实计数), 无 meta 不显示。
 class _MessageBubble extends StatelessWidget {
   const _MessageBubble({required this.message, required this.fromUser});
 
@@ -1800,7 +1800,9 @@ class _MessageBubble extends StatelessWidget {
     final ThemeData theme = Theme.of(context);
     final dynamic text = message.payload['text'];
     final Map<String, dynamic> extra = Map<String, dynamic>.of(message.payload)
-      ..remove('text');
+      ..remove('text')
+      ..remove('steps')
+      ..remove('duration_seconds');
     return Align(
       alignment: fromUser ? Alignment.centerRight : Alignment.centerLeft,
       child: ConstrainedBox(
@@ -1827,8 +1829,8 @@ class _MessageBubble extends StatelessWidget {
               for (final MapEntry<String, dynamic> e in extra.entries)
                 Text('${e.key}: ${e.value is String ? e.value : jsonEncode(e.value)}',
                     style: theme.textTheme.labelMedium),
-              if (!fromUser && extra.isEmpty)
-                Text('步骤数 · 时长: 未知', style: theme.textTheme.labelMedium),
+              if (!fromUser && message.metaLine != null)
+                Text(message.metaLine!, style: theme.textTheme.labelMedium),
             ],
           ),
         ),
