@@ -40,7 +40,12 @@ import urllib.request
 import uuid
 from datetime import datetime, timezone
 
+import logging
+
 from app import secret_vault, storage
+from app.messaging.bus import bus
+
+logger = logging.getLogger("agent_fleet_hub.adapter")
 
 TIERS = ("realtime", "near_realtime", "daily")
 TIER_ALIASES = {"process": "realtime", "api": "near_realtime",
@@ -895,3 +900,132 @@ def submit_result(tenant_id, run_id, body):
             {"run_id": run_id, "via": "daily_batch",
              "result_preview": result[:500]}, run_id)
     return _public_run(updated)
+
+
+# --- Event-driven auto-wake for near_realtime adapters ---------------------
+
+_auto_wake_lock = threading.Lock()
+_inflight_auto_wakes: set[tuple[str, str, str]] = set()
+
+
+def _auto_wake_enabled() -> bool:
+    raw = os.environ.get("AI_FLEET_ADAPTER_AUTO_WAKE", "0").strip().lower()
+    return raw in ("1", "true", "yes", "on")
+
+
+def _post_adapter_reply(tenant_id, agent_id, task_id, text,
+                        sender_agent_id=None, run_id=None):
+    """Write a completed near_realtime adapter output back onto the task
+    as a normal agent reply so single-chat and group-chat timelines show
+    it immediately."""
+    if not task_id or not text:
+        return None
+    task = storage.get_task(task_id)
+    if not task or task["tenant_id"] != tenant_id:
+        return None
+    recipient_id = sender_agent_id if (
+        sender_agent_id and sender_agent_id != agent_id
+        and storage.get_agent(sender_agent_id, tenant_id=tenant_id)
+    ) else None
+    if not recipient_id:
+        prior = sorted(bus.list_for_task(task_id), key=lambda m: m["created_at"])
+        recipient_id = next(
+            (m["sender_agent_id"] for m in reversed(prior)
+             if m["sender_agent_id"] != agent_id
+             and storage.get_agent(m["sender_agent_id"], tenant_id=tenant_id)),
+            None,
+        )
+    if not recipient_id:
+        if storage.get_agent("console", tenant_id=tenant_id):
+            recipient_id = "console"
+        else:
+            recipient_id = agent_id
+    return bus.send(
+        tenant_id=tenant_id,
+        sender_agent_id=agent_id,
+        recipient_agent_id=recipient_id,
+        task_id=task_id,
+        event_type="reply",
+        payload={"text": text},
+        client_idempotency_key=f"adapter-reply:{run_id or uuid.uuid4().hex}",
+        trace_id=task.get("trace_id"),
+    )
+
+
+def maybe_auto_invoke(
+    tenant_id,
+    agent_id,
+    *,
+    reason,
+    prompt,
+    task_id=None,
+    sender_agent_id=None,
+    context="",
+    level="normal",
+    sync=False,
+):
+    """Non-blocking auto-wake for configured near_realtime API adapters.
+
+    Fires when a task or group-chat message lands for a near_realtime
+    member that is enabled, fully configured, and has a resolved key.
+    Never blocks the caller, never wakes the sender itself, ignores
+    notice-level events, deduplicates concurrent runs on the same task,
+    and posts completed replies back to the task timeline.
+    """
+    if not _auto_wake_enabled():
+        return False
+    if level == "notice":
+        return False
+    if sender_agent_id and sender_agent_id == agent_id:
+        return False
+    if reason not in ("task_assigned", "group_mention", "group_message"):
+        return False
+    prompt_text = (prompt or "").strip()
+    if not prompt_text:
+        return False
+    row = storage.get_agent_adapter(tenant_id, agent_id)
+    if row is None or not row["enabled"] or row["response_tier"] != "near_realtime":
+        return False
+    adapter = _public_adapter(row)
+    if adapter["missing_config"]:
+        return False
+    if not _resolve_key(tenant_id, agent_id, adapter):
+        return False
+    dedup_key = (tenant_id, agent_id, task_id or f"reason:{reason}")
+    with _auto_wake_lock:
+        if dedup_key in _inflight_auto_wakes:
+            return False
+        _inflight_auto_wakes.add(dedup_key)
+
+    def _run():
+        try:
+            body = {
+                "prompt": prompt_text[:MAX_PROMPT_CHARS],
+                "task_id": task_id,
+                "context": (context or "")[:MAX_TEXT_CHARS],
+            }
+            run = invoke(tenant_id, agent_id, body)
+            if run.get("status") == "completed" and run.get("result") and task_id:
+                _post_adapter_reply(
+                    tenant_id, agent_id, task_id, run["result"],
+                    sender_agent_id=sender_agent_id, run_id=run.get("run_id"),
+                )
+        except Exception as exc:  # never crash caller or background thread
+            logger.warning(
+                "auto_invoke failed tenant=%s agent=%s task=%s: %s",
+                tenant_id, agent_id, task_id, exc,
+            )
+        finally:
+            with _auto_wake_lock:
+                _inflight_auto_wakes.discard(dedup_key)
+
+    if sync:
+        _run()
+        return True
+    t = threading.Thread(
+        target=_run,
+        name=f"adapter-wake-{agent_id}",
+        daemon=True,
+    )
+    t.start()
+    return True

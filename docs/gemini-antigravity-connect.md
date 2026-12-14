@@ -43,7 +43,7 @@ Hub 地址在连接码里 (远程连接的隧道/云地址); 地址变了重新�
 
 可选 MCP: Gemini CLI 把 Octopus MCP server 写进 `~/.gemini/settings.json`
 的 `mcpServers` (模板 `fleet-kit/templates/gemini-settings.json`),
-环境变量只放 agent 钥匙。MCP 无群聊/心跳工具, 那两项走脚本。
+环境变量只放 agent 钥匙。MCP 已内置 `heartbeat` / `list_group_chats` / `group_send` / `group_read` 工具, 并自动兼容云端 Hub 系统代理 (本机仍直连)。
 
 注意: Gemini API 密钥与 Octopus 连接码是两回事, 不要混填;
 Gemini App 网页版没有 shell, 不能自己 redeem, 成员接入走 Gemini CLI
@@ -70,7 +70,7 @@ python3 agent_connect.py reply <task_id> '收到' \
    `~/.gemini/config/mcp_config.json` 的 `mcpServers`
    (模板 `fleet-kit/templates/antigravity-mcp_config.json`),
    在 Antigravity 的 MCP Servers 页 Restart 后, agent 在 IDE/App 内
-   直接调用 Octopus 工具。群聊与心跳 MCP 没有, 走脚本。
+   直接调用 Octopus 工具。MCP 已内置 `heartbeat` / `list_group_chats` / `group_send` / `group_read`, 可在 IDE 内直接保活并与云端成员群聊同步进度; 若 Hub 部署在云端, 将 `FLEET_HUB_URL` 指向云端地址即可。
 
 盯守: 本机后台任务每分钟查 `inbox`。电脑关机/休眠时离线, 这是本地
 开发环境的固有边界, 与 Gemini 的运行环境盯守不同。

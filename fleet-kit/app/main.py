@@ -1599,6 +1599,14 @@ def create_task(body: TaskIn, auth=Depends(require_task_auth)):
                            task_id=task["task_id"],
                            sender_agent_id=auth.get("agent_id"),
                            level=body.level)
+        adapter_service.maybe_auto_invoke(
+            tenant_id, body.agent_id,
+            reason="task_assigned",
+            prompt=body.body or body.title,
+            task_id=task["task_id"],
+            sender_agent_id=auth.get("agent_id"),
+            level=body.level,
+        )
     return task
 
 
@@ -3053,15 +3061,28 @@ def send_group_message(chat_id: str, body: GroupMessageIn,
         for delivery in message.get("deliveries") or []:
             if delivery.get("mode") == "skipped":
                 continue
+            wake_reason = (
+                "group_mention" if delivery["agent_id"] in mentions
+                else "group_message"
+            )
+            wake_level = delivery.get("level") or (
+                "urgent" if delivery["agent_id"] in mentions else "normal"
+            )
             wake_notify.notify(
                 auth["tenant_id"], delivery["agent_id"],
-                "group_mention" if delivery["agent_id"] in mentions
-                else "group_message",
+                wake_reason,
                 task_id=delivery.get("task_id"), group_chat_id=chat_id,
                 sender_agent_id=message.get("sender_agent_id"),
-                level=delivery.get("level") or (
-                    "urgent" if delivery["agent_id"] in mentions
-                    else "normal"))
+                level=wake_level)
+            adapter_service.maybe_auto_invoke(
+                auth["tenant_id"], delivery["agent_id"],
+                reason=wake_reason,
+                prompt=body.text,
+                task_id=delivery.get("task_id"),
+                sender_agent_id=message.get("sender_agent_id"),
+                context=f"群聊 {chat_id} 消息 (发送者: {message.get('sender_agent_id') or '主人'})",
+                level=wake_level,
+            )
     return {**message, "stored": stored}
 
 
