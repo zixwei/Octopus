@@ -246,7 +246,7 @@ def _ledger_fleet_event(conn, tenant_id, board, ev):
 # ---------- the five capabilities ----------
 
 def add_task(tenant_id, auth, task_id, title, depends_on=(), hub_task_id=None,
-             reviewer=None, assignee=None, level="normal"):
+             reviewer=None, assignee=None, level="normal", acceptance=""):
     if hub_task_id is not None:
         hub = db.get_task(hub_task_id)
         if hub is None or hub["tenant_id"] != tenant_id:
@@ -265,7 +265,7 @@ def add_task(tenant_id, auth, task_id, title, depends_on=(), hub_task_id=None,
             recipient=assignee or "",
             detail={"title": title, "hub_task_id": hub_task_id,
                     "reviewer": reviewer,
-                    "level": db.normalize_level(level)},
+                    "level": db.normalize_level(level), "acceptance": acceptance},
             idempotency_key=f"fleet-dispatch:{tenant_id}:{task_id}")
         if assignee:
             db.create_delivery_in_txn(
@@ -274,7 +274,8 @@ def add_task(tenant_id, auth, task_id, title, depends_on=(), hub_task_id=None,
                 ref_id=task_id, level=level)
     return mutate(tenant_id, lambda b: b.add_task(
         task_id, title, depends_on=list(depends_on), dispatcher=role_of(auth),
-        reviewer=reviewer, assignee=assignee), after_extra=after)
+        reviewer=reviewer, assignee=assignee,
+        acceptance=[acceptance] if acceptance else []), after_extra=after)
 
 
 def claim(tenant_id, auth, task_id, lease_minutes=None, expected_version=None):
