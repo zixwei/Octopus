@@ -466,3 +466,25 @@ def test_tier_switch_preserves_capability_metadata(client):
     assert rows == {"code": ("primary", "主力"),
                     "review": ("secondary", ""),
                     "deploy": ("excluded", "不派")}
+
+
+def test_dialog_payload_preserves_capability_metadata(client):
+    # Edit-dialog shape: name change + visible capability names +
+    # response_tier in one PATCH must not wipe level/note/excluded.
+    put_api_adapter(client, capabilities=["code", "review"])
+    storage.replace_capabilities(
+        "tenant-a", "api1",
+        [("code", "primary", "主力"), ("review", "secondary", "复核"),
+         ("deploy", "excluded", "不派")],
+        "2026-12-14T00:00:00+00:00")
+    r = client.patch("/agents/api1", json={
+        "name": "API1改名", "role": "",
+        "capabilities": ["code", "review", "docs"],
+        "response_tier": "daily"}, headers=ADMIN)
+    assert r.status_code == 200, r.text
+    rows = {r["capability"]: (r["level"], r["note"])
+            for r in storage.capability_rows("tenant-a", "api1")}
+    assert rows == {"code": ("primary", "主力"),
+                    "review": ("secondary", "复核"),
+                    "docs": ("secondary", ""),
+                    "deploy": ("excluded", "不派")}

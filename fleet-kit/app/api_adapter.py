@@ -284,7 +284,7 @@ def put_adapter(tenant_id, agent_id, body):
         "updated_at": _now_iso(),
     }
     saved = storage.upsert_agent_adapter(row)
-    if "capabilities" in body:
+    if body.get("capabilities") is not None:
         # Write through to the sole source so /capabilities, the
         # identity packet and the dispatch summary agree; an empty
         # list really clears.
