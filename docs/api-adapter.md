@@ -50,6 +50,14 @@ CLI: `agent_connect.py identity`。
 5. 预算封顶超限停: 适配器 `budget_cap_cents` (对 Hub 实测累计) 和第 3 步
    额度档案 (实测+自报累计) 任一到顶, 调用前就停, 不先花再说。
 
+### 事件自动唤醒 (准实时档)
+
+当 `near_realtime` 成员已启用、配置完整且密钥就绪时, Hub 在收到以下事件后会自动在后台线程触发 `invoke_agent` 并把模型回复写回对应任务/群聊时间线 (可通过 `AI_FLEET_ADAPTER_AUTO_WAKE=0` 关闭):
+
+- `POST /tasks` 给该成员派发新任务 (不含 `notice` 级别或自发任务);
+- `POST /group-chats/{chat_id}/messages` 在群聊中 `@` 该成员或广播到该成员 (不含自发消息或 `notice` 级别)。
+- 同一 `(tenant, agent, task)` 并发去重, 避免重复调用或循环唤醒。
+
 ## 网页类攒批日询 (日询档)
 
 网页会话没有进程可叫醒, 就不假装实时:

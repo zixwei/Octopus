@@ -7,7 +7,8 @@ config; registering, approving and suspending agents are deliberately not
 exposed as tools. Message bodies never decide who you are.
 
 Tools: create_task, post_message, get_task, list_messages, receipt, set_status,
-get_events, search_skills, get_skill
+get_events, search_skills, get_skill, heartbeat, list_group_chats, group_send,
+group_read
 
 Dispatch is fire-and-forget (whitepaper v1.1 §7.3, #k0v13z): create_task
 returns as soon as the Hub accepts the dispatch; results come back as
@@ -21,6 +22,8 @@ from __future__ import annotations
 import json
 import os
 import sys
+import urllib.parse
+import uuid
 from typing import Any
 
 import httpx
@@ -68,9 +71,19 @@ def _headers() -> dict[str, str]:
     }
 
 
+def _is_local_hub(url: str) -> bool:
+    host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    return host in ("", "localhost", "127.0.0.1", "::1")
+
+
 def _client() -> httpx.Client:
-    # The server only talks to a local Hub, so proxy env vars must not apply.
-    return httpx.Client(base_url=HUB_URL, timeout=30.0, trust_env=False)
+    # Local Hub stays direct (trust_env=False); remote/cloud Hub honours
+    # system proxy env vars so agents behind a proxy can reach it.
+    return httpx.Client(
+        base_url=HUB_URL,
+        timeout=30.0,
+        trust_env=not _is_local_hub(HUB_URL),
+    )
 
 
 def _json(resp: httpx.Response) -> Any:
@@ -288,6 +301,74 @@ def get_skill(slug: str) -> str:
     """
     with _client() as c:
         r = c.get(f"/skills/{slug}", headers=_headers())
+    return json.dumps(_json(r), ensure_ascii=False)
+
+
+@mcp.tool()
+def heartbeat(agent_id: str | None = None) -> str:
+    """Send one agent heartbeat to stay online and collect pending deliveries.
+
+    Wraps POST /agents/{agent_id}/heartbeat once and returns online status
+    plus pending_deliveries and batched_wakes.
+    """
+    target = (agent_id or AGENT_ID).strip()
+    if not target:
+        return json.dumps(
+            {"ok": False, "error": "set agent_id or FLEET_AGENT_ID"}
+        )
+    encoded = urllib.parse.quote(target, safe="")
+    with _client() as c:
+        r = c.post(f"/agents/{encoded}/heartbeat", headers=_headers(), json={})
+    return json.dumps(_json(r), ensure_ascii=False)
+
+
+@mcp.tool()
+def list_group_chats() -> str:
+    """List group chats this agent belongs to."""
+    with _client() as c:
+        r = c.get("/group-chats", headers=_headers())
+    return json.dumps(_json(r), ensure_ascii=False)
+
+
+@mcp.tool()
+def group_send(
+    chat_id: str,
+    text: str,
+    mentions: list[str] | None = None,
+    level: str = "normal",
+    client_idempotency_key: str | None = None,
+) -> str:
+    """Post a message to a group chat this agent belongs to.
+
+    mentions: optional list of member agent_ids to @mention (reaches only
+    those members); omit to reach every other member in the chat.
+    level: urgent | normal | notice (default normal).
+    """
+    body: dict[str, Any] = {
+        "text": text,
+        "client_idempotency_key": client_idempotency_key or f"mcp-grp:{uuid.uuid4().hex}",
+    }
+    if mentions:
+        body["mentions"] = [m.strip() for m in mentions if str(m).strip()]
+    if level:
+        body["level"] = level
+    encoded = urllib.parse.quote(chat_id, safe="")
+    with _client() as c:
+        r = c.post(f"/group-chats/{encoded}/messages", headers=_headers(), json=body)
+    return json.dumps(_json(r), ensure_ascii=False)
+
+
+@mcp.tool()
+def group_read(chat_id: str, limit: int = 50) -> str:
+    """Read recent timeline entries of a group chat (1-500, default 50)."""
+    limit = max(1, min(int(limit), 500))
+    encoded = urllib.parse.quote(chat_id, safe="")
+    with _client() as c:
+        r = c.get(
+            f"/group-chats/{encoded}/timeline",
+            headers=_headers(),
+            params={"limit": limit},
+        )
     return json.dumps(_json(r), ensure_ascii=False)
 
 
