@@ -4,7 +4,9 @@ Thin SQLite layer. Every table write goes through here so the PostgreSQL
 adapter (planned, plan v0.2.6 §23) can replace this module without touching
 the other five modules. No ORM: plain SQL, one connection per call.
 """
+import hashlib
 import json
+import os
 import sqlite3
 import uuid
 from datetime import datetime, timezone
@@ -609,6 +611,39 @@ CREATE TABLE IF NOT EXISTS agent_cost_profiles (
     updated_at TEXT NOT NULL,
     PRIMARY KEY (tenant_id, agent_id)
 );
+
+-- Realtime step 1 (0.1.65): one task ledger chain + delivery ACK/retry.
+CREATE TABLE IF NOT EXISTS task_ledger (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    tenant_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    actor TEXT NOT NULL DEFAULT '',
+    recipient TEXT NOT NULL DEFAULT '',
+    detail_json TEXT NOT NULL DEFAULT '{}',
+    idempotency_key TEXT UNIQUE,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_task_ledger_task ON task_ledger (tenant_id, task_id, seq);
+CREATE TABLE IF NOT EXISTS deliveries (
+    delivery_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    recipient_agent_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    ref_id TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    attempts INTEGER NOT NULL DEFAULT 1,
+    max_attempts INTEGER NOT NULL DEFAULT 5,
+    next_retry_at TEXT,
+    last_attempt_at TEXT NOT NULL,
+    acked_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (tenant_id, kind, ref_id, recipient_agent_id)
+);
+CREATE INDEX IF NOT EXISTS idx_deliveries_due ON deliveries (status, next_retry_at);
+CREATE INDEX IF NOT EXISTS idx_deliveries_recipient ON deliveries (tenant_id, recipient_agent_id, status);
 """
 
 
@@ -1785,6 +1820,38 @@ def set_agent_last_seen(agent_id, last_seen_at, tenant_id=None):
         return cur.rowcount > 0
 
 
+
+_LEDGER_STATUS_EVENT = {
+    "working": "claimed", "completed": "delivered", "failed": "failed",
+    "cancelled": "cancelled", "submitted": "rework",
+}
+
+
+def _ledger_status_event(conn, *, tenant_id, task_id, from_status, to_status,
+                         actor, assignee, reason=None, updated_at=None):
+    """One ledger row per hub status move, in the CAS transaction.
+    Starting work ACKs the dispatch; a rework (failed -> submitted)
+    opens a fresh delivery the assignee must ACK again."""
+    event_type = _LEDGER_STATUS_EVENT.get(to_status, to_status)
+    insert_ledger_in_txn(
+        conn, tenant_id=tenant_id, task_id=task_id, event_type=event_type,
+        actor=actor, recipient=assignee,
+        detail={"from": from_status, "to": to_status,
+                **({"reason": reason} if reason else {})},
+        created_at=updated_at)
+    if to_status == "working":
+        ack_deliveries_for_task_in_txn(
+            conn, tenant_id=tenant_id, task_id=task_id,
+            recipient_agent_id=assignee,
+            kinds=("dispatch", "fleet_dispatch", "fleet_wake"),
+            now=updated_at)
+    elif to_status == "submitted" and from_status == "failed":
+        create_delivery_in_txn(
+            conn, tenant_id=tenant_id, task_id=task_id,
+            recipient_agent_id=assignee, kind="dispatch",
+            ref_id=f"{task_id}:rework:{updated_at}", created_at=updated_at)
+
+
 def set_task_status_atomic(
     task_id, from_status, to_status, updated_at, acting_agent_id=None,
     reason=None,
@@ -1871,6 +1938,12 @@ def set_task_status_atomic(
                 event_type="task.status.changed",
                 envelope=envelope,
             )
+            _ledger_status_event(
+                conn, tenant_id=row["tenant_id"], task_id=task_id,
+                from_status=from_status, to_status=to_status,
+                actor=acting_agent_id or "console",
+                assignee=row["agent_id"], reason=reason,
+                updated_at=updated_at)
         conn.commit()
         return moved
 
@@ -1937,6 +2010,10 @@ def complete_task_with_report(task_id, agent_id, from_status, updated_at):
                 event_type="task.status.changed",
                 envelope=envelope,
             )
+            _ledger_status_event(
+                conn, tenant_id=row["tenant_id"], task_id=task_id,
+                from_status=from_status, to_status="completed",
+                actor=agent_id, assignee=agent_id, updated_at=updated_at)
         conn.commit()
         return cur.rowcount > 0
 
@@ -2150,6 +2227,19 @@ def insert_task(
                 conn, tenant_id=tenant_id, task_id=relayed_from_task_id,
                 event_type="task.relayed", envelope=relayed_envelope,
             )
+        # Realtime step 1: dispatch lands in the task ledger and opens a
+        # pending delivery the assignee must ACK, same transaction.
+        insert_ledger_in_txn(
+            conn, tenant_id=tenant_id, task_id=task_id,
+            event_type="dispatched",
+            actor=created_by_agent_id or "console", recipient=agent_id,
+            detail={"title": title, "relayed_from_task_id": relayed_from_task_id},
+            idempotency_key=f"dispatch:{tenant_id}:{task_id}",
+            created_at=created_at)
+        create_delivery_in_txn(
+            conn, tenant_id=tenant_id, task_id=task_id,
+            recipient_agent_id=agent_id, kind="dispatch", ref_id=task_id,
+            created_at=created_at)
         # #k0v13z: the task body rides the same transaction (design §2.2).
         if body_envelope is not None:
             _insert_message_row(conn, body_envelope)
@@ -2660,6 +2750,258 @@ def find_open_group_chat_task(chat_id, agent_id):
     return dict(row) if row else None
 
 
+
+# ---------- task ledger + delivery ACK (realtime step 1) ----------
+
+def _ledger_now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def ack_retry_base_seconds():
+    try:
+        return max(0, int(os.environ.get("AI_FLEET_ACK_RETRY_BASE_SECONDS", "30")))
+    except ValueError:
+        return 30
+
+
+def ack_max_attempts():
+    try:
+        return max(1, int(os.environ.get("AI_FLEET_ACK_MAX_ATTEMPTS", "5")))
+    except ValueError:
+        return 5
+
+
+def ack_backoff_seconds(attempt):
+    """Exponential backoff for the retry after `attempt` (1-based)."""
+    return min(ack_retry_base_seconds() * (2 ** max(0, attempt - 1)), 900)
+
+
+def _plus_seconds(iso, seconds):
+    from datetime import timedelta
+    try:
+        base = datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
+    except ValueError:
+        base = datetime.now(timezone.utc)
+    if base.tzinfo is None:
+        base = base.replace(tzinfo=timezone.utc)
+    return (base + timedelta(seconds=seconds)).isoformat()
+
+
+def insert_ledger_in_txn(conn, *, tenant_id, task_id, event_type, actor="",
+                         recipient="", detail=None, idempotency_key=None,
+                         created_at=None):
+    """Append one ledger row on an open transaction. Idempotent when a
+    key is given (INSERT OR IGNORE); returns True if a row landed."""
+    cur = conn.execute(
+        "INSERT OR IGNORE INTO task_ledger "
+        "(tenant_id, task_id, event_type, actor, recipient, detail_json, "
+        "idempotency_key, created_at) VALUES (?,?,?,?,?,?,?,?)",
+        (tenant_id, task_id, event_type, actor or "", recipient or "",
+         json.dumps(detail or {}, ensure_ascii=False), idempotency_key,
+         created_at or _ledger_now()),
+    )
+    return cur.rowcount > 0
+
+
+def record_ledger(*, tenant_id, task_id, event_type, actor="", recipient="",
+                  detail=None, idempotency_key=None, created_at=None):
+    with connect() as conn:
+        landed = insert_ledger_in_txn(
+            conn, tenant_id=tenant_id, task_id=task_id, event_type=event_type,
+            actor=actor, recipient=recipient, detail=detail,
+            idempotency_key=idempotency_key, created_at=created_at)
+        conn.commit()
+        return landed
+
+
+def list_task_ledger(tenant_id, task_id, limit=500):
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM task_ledger WHERE tenant_id = ? AND task_id = ? "
+            "ORDER BY seq LIMIT ?",
+            (tenant_id, task_id, limit)).fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        d["detail"] = json.loads(d.pop("detail_json") or "{}")
+        d.pop("idempotency_key", None)
+        out.append(d)
+    return out
+
+
+def delivery_id_for(tenant_id, kind, ref_id, recipient_agent_id):
+    raw = f"{tenant_id}|{kind}|{ref_id}|{recipient_agent_id}".encode()
+    return "dlv-" + hashlib.sha256(raw).hexdigest()[:32]
+
+
+def create_delivery_in_txn(conn, *, tenant_id, task_id, recipient_agent_id,
+                           kind, ref_id, created_at=None):
+    """Create (or fold into) the pending delivery for one push. Attempt 1
+    is the original push; the first retry is due after one backoff."""
+    now = created_at or _ledger_now()
+    did = delivery_id_for(tenant_id, kind, ref_id, recipient_agent_id)
+    conn.execute(
+        "INSERT OR IGNORE INTO deliveries "
+        "(delivery_id, tenant_id, task_id, recipient_agent_id, kind, ref_id, "
+        "status, attempts, max_attempts, next_retry_at, last_attempt_at, "
+        "created_at, updated_at) VALUES (?,?,?,?,?,?,'pending',1,?,?,?,?,?)",
+        (did, tenant_id, task_id, recipient_agent_id, kind, ref_id,
+         ack_max_attempts(), _plus_seconds(now, ack_backoff_seconds(1)),
+         now, now, now))
+    return did
+
+
+def create_delivery(**kw):
+    with connect() as conn:
+        did = create_delivery_in_txn(conn, **kw)
+        conn.commit()
+        return did
+
+
+def get_delivery(tenant_id, delivery_id):
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM deliveries WHERE tenant_id = ? AND delivery_id = ?",
+            (tenant_id, delivery_id)).fetchone()
+    return dict(row) if row else None
+
+
+def list_deliveries(tenant_id, recipient_agent_id=None, status=None,
+                    task_id=None, limit=200):
+    sql = "SELECT * FROM deliveries WHERE tenant_id = ?"
+    params = [tenant_id]
+    if task_id:
+        sql += " AND task_id = ?"
+        params.append(task_id)
+    if recipient_agent_id:
+        sql += " AND recipient_agent_id = ?"
+        params.append(recipient_agent_id)
+    if status:
+        sql += " AND status = ?"
+        params.append(status)
+    sql += " ORDER BY created_at, delivery_id LIMIT ?"
+    params.append(limit)
+    with connect() as conn:
+        return [dict(r) for r in conn.execute(sql, params).fetchall()]
+
+
+def ack_delivery(tenant_id, delivery_id, recipient_agent_id, now=None):
+    """Idempotent ACK. Returns (delivery, first) or (None, False) when the
+    delivery is unknown in this tenant; raises ValueError('recipient
+    mismatch') when another agent tries to ack it. A late ACK after the
+    retry cap still counts (status undelivered -> acked)."""
+    now = now or _ledger_now()
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM deliveries WHERE tenant_id = ? AND delivery_id = ?",
+            (tenant_id, delivery_id)).fetchone()
+        if row is None:
+            return None, False
+        if row["recipient_agent_id"] != recipient_agent_id:
+            raise ValueError("recipient mismatch")
+        if row["status"] == "acked":
+            return dict(row), False
+        cur = conn.execute(
+            "UPDATE deliveries SET status = 'acked', acked_at = ?, "
+            "next_retry_at = NULL, updated_at = ? "
+            "WHERE delivery_id = ? AND status != 'acked'",
+            (now, now, delivery_id))
+        if cur.rowcount == 0:
+            # Lost a concurrent ACK race: the other writer flipped it and
+            # wrote the one ledger ack row; we are the duplicate.
+            fresh = conn.execute(
+                "SELECT * FROM deliveries WHERE delivery_id = ?",
+                (delivery_id,)).fetchone()
+            return dict(fresh), False
+        insert_ledger_in_txn(
+            conn, tenant_id=tenant_id, task_id=row["task_id"],
+            event_type="ack", actor=recipient_agent_id,
+            recipient=recipient_agent_id,
+            detail={"delivery_id": delivery_id, "kind": row["kind"],
+                    "ref_id": row["ref_id"], "attempts": row["attempts"],
+                    "late": row["status"] == "undelivered"},
+            idempotency_key=f"ack:{delivery_id}", created_at=now)
+        conn.commit()
+        fresh = conn.execute(
+            "SELECT * FROM deliveries WHERE delivery_id = ?",
+            (delivery_id,)).fetchone()
+        return dict(fresh), True
+
+
+def ack_deliveries_for_task_in_txn(conn, *, tenant_id, task_id,
+                                   recipient_agent_id, kinds=None, now=None):
+    """Claiming / starting a task is itself the ACK for its dispatch and
+    wake deliveries. Returns how many flipped pending -> acked."""
+    now = now or _ledger_now()
+    sql = ("SELECT * FROM deliveries WHERE tenant_id = ? AND task_id = ? "
+           "AND recipient_agent_id = ? AND status = 'pending'")
+    params = [tenant_id, task_id, recipient_agent_id]
+    if kinds:
+        sql += f" AND kind IN ({','.join('?' for _ in kinds)})"
+        params.extend(kinds)
+    rows = conn.execute(sql, params).fetchall()
+    flipped = 0
+    for row in rows:
+        cur = conn.execute(
+            "UPDATE deliveries SET status = 'acked', acked_at = ?, "
+            "next_retry_at = NULL, updated_at = ? "
+            "WHERE delivery_id = ? AND status = 'pending'",
+            (now, now, row["delivery_id"]))
+        if cur.rowcount == 0:
+            continue  # concurrently ACKed; its writer owns the ledger row
+        flipped += 1
+        insert_ledger_in_txn(
+            conn, tenant_id=tenant_id, task_id=task_id, event_type="ack",
+            actor=recipient_agent_id, recipient=recipient_agent_id,
+            detail={"delivery_id": row["delivery_id"], "kind": row["kind"],
+                    "ref_id": row["ref_id"], "via": "claim"},
+            idempotency_key=f"ack:{row['delivery_id']}", created_at=now)
+    return flipped
+
+
+def due_deliveries(now, tenant_id=None, limit=200):
+    sql = ("SELECT * FROM deliveries WHERE status = 'pending' "
+           "AND next_retry_at IS NOT NULL AND next_retry_at <= ?")
+    params = [now]
+    if tenant_id:
+        sql += " AND tenant_id = ?"
+        params.append(tenant_id)
+    sql += " ORDER BY next_retry_at LIMIT ?"
+    params.append(limit)
+    with connect() as conn:
+        return [dict(r) for r in conn.execute(sql, params).fetchall()]
+
+
+def mark_delivery_retry(delivery_id, attempts, next_retry_at, now,
+                        expected_attempts=None):
+    # Guard on the attempts value the caller read: a concurrent sweep /
+    # retry-due that already bumped it makes rowcount 0, so the loser
+    # does not re-emit delivery.retry / re-wake for the same attempt.
+    if expected_attempts is None:
+        expected_attempts = attempts - 1
+    with connect() as conn:
+        cur = conn.execute(
+            "UPDATE deliveries SET attempts = ?, next_retry_at = ?, "
+            "last_attempt_at = ?, updated_at = ? "
+            "WHERE delivery_id = ? AND status = 'pending' "
+            "AND attempts = ?",
+            (attempts, next_retry_at, now, now, delivery_id,
+             expected_attempts))
+        conn.commit()
+        return cur.rowcount > 0
+
+
+def mark_delivery_undelivered(delivery_id, now):
+    with connect() as conn:
+        cur = conn.execute(
+            "UPDATE deliveries SET status = 'undelivered', "
+            "next_retry_at = NULL, updated_at = ? "
+            "WHERE delivery_id = ? AND status = 'pending'",
+            (now, delivery_id))
+        conn.commit()
+        return cur.rowcount > 0
+
+
 def insert_hub_event(conn, *, tenant_id, task_id, event_type, envelope) -> int:
     """Write one outbox row using an ALREADY-OPEN connection/transaction
     (does not call connect() or commit() itself) -- the caller's own
@@ -2839,6 +3181,24 @@ def insert_message(envelope):
                 return False
         try:
             _insert_message_row(conn, envelope)
+            # Realtime step 1: a stored message is a push the recipient
+            # ACKs (receipt or delivery ACK); ledger keeps the chain.
+            insert_ledger_in_txn(
+                conn, tenant_id=envelope["tenant_id"],
+                task_id=envelope["task_id"], event_type="message",
+                actor=envelope["sender_agent_id"],
+                recipient=envelope["recipient_agent_id"],
+                detail={"message_id": envelope["message_id"],
+                        "message_event_type": envelope["event_type"]},
+                idempotency_key=f"message:{envelope['message_id']}",
+                created_at=envelope.get("created_at"))
+            if envelope["recipient_agent_id"] != envelope["sender_agent_id"]:
+                create_delivery_in_txn(
+                    conn, tenant_id=envelope["tenant_id"],
+                    task_id=envelope["task_id"],
+                    recipient_agent_id=envelope["recipient_agent_id"],
+                    kind="message", ref_id=envelope["message_id"],
+                    created_at=envelope.get("created_at"))
             conn.commit()
             return True
         except sqlite3.IntegrityError:
@@ -2891,6 +3251,26 @@ def record_receipt(message_id, recipient_agent_id, tenant_id, received_at):
                 "INSERT INTO message_receipts VALUES (?,?,?,?)",
                 (message_id, recipient_agent_id, tenant_id, received_at),
             )
+            # A receipt IS the delivery ACK for that message (idempotent:
+            # this whole block only runs for the first receipt).
+            msg = conn.execute(
+                "SELECT task_id FROM messages WHERE message_id = ?",
+                (message_id,)).fetchone()
+            if msg is not None:
+                did = delivery_id_for(tenant_id, "message", message_id,
+                                      recipient_agent_id)
+                conn.execute(
+                    "UPDATE deliveries SET status = 'acked', acked_at = ?, "
+                    "next_retry_at = NULL, updated_at = ? "
+                    "WHERE delivery_id = ? AND status != 'acked'",
+                    (received_at, received_at, did))
+                insert_ledger_in_txn(
+                    conn, tenant_id=tenant_id, task_id=msg["task_id"],
+                    event_type="ack", actor=recipient_agent_id,
+                    recipient=recipient_agent_id,
+                    detail={"delivery_id": did, "kind": "message",
+                            "ref_id": message_id, "via": "receipt"},
+                    idempotency_key=f"ack:{did}", created_at=received_at)
             conn.commit()
             return True
         except sqlite3.IntegrityError:

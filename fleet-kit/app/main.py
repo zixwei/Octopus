@@ -148,6 +148,12 @@ Endpoints (all except /health require X-API-Key; /ops/* take the operator key):
   POST /fleet/action-cards/{id}/execute  one-use guard before the action
   GET  /fleet/wakes                  an agent's own fleet.wake rows (five wake reasons only)
   POST /fleet/sweep                  run the no-AI lease/default sweep now (tenant admin)
+  GET  /tasks/{id}/ledger            one task ledger chain: dispatched -> claimed ->
+                                     delivered -> accepted/rework + ack/retry rows
+  GET  /fleet/tasks/{id}/ledger      same chain for a P0 fleet task
+  GET  /deliveries/mine              my pending deliveries to ACK (agent key)
+  POST /deliveries/{id}/ack          ACK a delivery (agent key, idempotent)
+  POST /deliveries/retry-due         retry due un-ACKed deliveries now (tenant admin)
   POST /secrets                      secret vault (docs/secret-vault.md): create/replace
                                      a secret (tenant admin; value write-only, never
                                      returned; optional agent_ids replaces grants)
@@ -209,6 +215,7 @@ from app import subscriptions
 from app import workflows as workflow_service
 from app import group_chats as group_chat_service
 from app import fleet as fleet_service
+from app import ledger as ledger_service
 from app import shared_files as shared_file_service
 from app import secret_vault as vault_service
 from app import search as search_service
@@ -1654,6 +1661,74 @@ def get_task(task_id: str, auth=Depends(require_api_key)):
     if agent_id is not None and not _is_task_participant(task, agent_id):
         raise HTTPException(status_code=404, detail="task not found")
     return task
+
+
+
+# --- Realtime step 1: task ledger + delivery ACK ---
+
+@app.get("/tasks/{task_id}/ledger")
+def task_ledger(task_id: str, auth=Depends(require_api_key)):
+    """The one chain for a hub task. Same visibility as GET /tasks/{id}:
+    tenant sees its own, an agent only tasks it participates in."""
+    task = _get_task_for_tenant(task_id, auth["tenant_id"])
+    agent_id = auth.get("agent_id")
+    if agent_id is not None and not _is_task_participant(task, agent_id):
+        raise HTTPException(status_code=404, detail="task not found")
+    return {"task_id": task_id,
+            "ledger": db.list_task_ledger(auth["tenant_id"], task_id),
+            "deliveries": db.list_deliveries(auth["tenant_id"],
+                                             task_id=task_id)}
+
+
+@app.get("/fleet/tasks/{task_id}/ledger")
+def fleet_task_ledger(task_id: str, auth=Depends(require_api_key)):
+    board = fleet_service.read_board(auth["tenant_id"])
+    t = board.tasks.get(task_id)
+    if t is None:
+        raise HTTPException(status_code=404, detail="task not found")
+    agent_id = auth.get("agent_id")
+    if agent_id is not None:
+        role = agent_id.strip().lower()
+        parties = {t.dispatcher, t.reviewer, t.assignee, t.holder}
+        parties.update(a.role for a in t.attempts)
+        if role not in parties:
+            raise HTTPException(status_code=404, detail="task not found")
+    return {"task_id": task_id,
+            "ledger": db.list_task_ledger(auth["tenant_id"], task_id),
+            "deliveries": db.list_deliveries(auth["tenant_id"],
+                                             task_id=task_id)}
+
+
+@app.get("/deliveries/mine")
+def my_deliveries(status: str | None = None, auth=Depends(require_agent_auth)):
+    return db.list_deliveries(auth["tenant_id"],
+                              recipient_agent_id=auth["agent_id"],
+                              status=status)
+
+
+@app.post("/deliveries/{delivery_id}/ack")
+def ack_delivery(delivery_id: str, auth=Depends(require_agent_auth)):
+    """ACK is idempotent: a repeat returns stored=false with the same
+    delivery; another agent's delivery is 403, unknown is 404."""
+    try:
+        delivery, first = ledger_service.ack(
+            auth["tenant_id"], delivery_id, auth["agent_id"])
+    except ValueError:
+        raise HTTPException(status_code=403,
+                            detail="authenticated agent is not the delivery recipient")
+    if delivery is None:
+        raise HTTPException(status_code=404, detail="delivery not found")
+    audit.record(auth["tenant_id"],
+                 "delivery.ack" if first else "delivery.ack.duplicate",
+                 delivery["task_id"],
+                 {"delivery_id": delivery_id, "stored": first,
+                  "principal": audit.principal(auth)})
+    return {"stored": first, "delivery": delivery}
+
+
+@app.post("/deliveries/retry-due")
+def retry_deliveries(auth=Depends(require_tenant_auth)):
+    return ledger_service.retry_due(tenant_id=auth["tenant_id"])
 
 
 @app.get("/search")

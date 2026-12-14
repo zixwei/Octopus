@@ -308,6 +308,15 @@ class ApiClient {
         .toList();
   }
 
+  Future<List<LedgerEntry>> listTaskLedger(String taskId) async {
+    final Map<String, dynamic> data = await get('/tasks/${_enc(taskId)}/ledger');
+    final dynamic raw = data['ledger'];
+    if (raw is! List) return <LedgerEntry>[];
+    return raw
+        .map((dynamic item) => LedgerEntry.fromJson(asJsonMap(item)))
+        .toList();
+  }
+
   Future<TaskMessage> sendTaskMessage(
       String taskId, Map<String, dynamic> body) async {
     final Map<String, dynamic> data =
