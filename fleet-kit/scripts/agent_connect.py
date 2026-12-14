@@ -146,6 +146,10 @@ Commands:
                                      are recorded by the owner)
   costs summary                      dispatch view: per-agent burn by
                                      tier, quota remaining, cheapest first
+  cost report|summary                alias of costs report|summary
+  quota                              per-agent quota: remaining/used/
+                                     period/can_accept + capability tags
+                                     (check before dispatch)
 
 Most commands print the Hub's JSON answer; skills-search prints one
 line per hit and skills-get prints the raw markdown (--json on either
@@ -330,9 +334,12 @@ def cmd_handoff(args) -> int:
 
 
 def cmd_deliver(args) -> int:
+    body_extra = {}
+    if getattr(args, "cost_cents", None) is not None:
+        body_extra["cost_cents"] = args.cost_cents
     attempt = urllib.parse.quote(args.attempt_id, safe="")
     return emit(*request("POST", f"/fleet/attempts/{attempt}/deliver",
-                         {"output_ref": args.output_ref}))
+                         {"output_ref": args.output_ref, **body_extra}))
 
 
 def cmd_complete(args) -> int:
@@ -823,6 +830,10 @@ def cmd_costs_summary(args) -> int:
     return emit(*request("GET", "/costs/summary"))
 
 
+def cmd_quota(args) -> int:
+    return emit(*request("GET", "/quota"))
+
+
 def _valid_slug(slug: str) -> bool:
     # The whitelist alone blocks traversal: no "/" or "\\", and "." /
     # ".." cannot match because the first character must be alphanumeric.
@@ -1225,6 +1236,8 @@ def main(argv=None) -> int:
                        help="deliver an attempt into review （待审）")
     p.add_argument("attempt_id")
     p.add_argument("output_ref")
+    p.add_argument("--cost-cents", type=int, default=None,
+                   help="self-reported spend for this receipt (unverified)")
     p.set_defaults(fn=cmd_deliver)
     p = sub.add_parser("complete", parents=[common],
                        help="accept/complete a task in review (dispatcher/reviewer only)")
@@ -1456,6 +1469,24 @@ def main(argv=None) -> int:
     cp = costs_sub.add_parser("summary", parents=[common],
                               help="per-agent burn, quota, cheapest first")
     cp.set_defaults(fn=cmd_costs_summary)
+    cost = sub.add_parser(
+        "cost", parents=[common],
+        help="alias of costs: report spend / read the summary")
+    cost_sub = cost.add_subparsers(dest="cost_command", required=True)
+    cp = cost_sub.add_parser("report", parents=[common],
+                             help="self-report my spend (unverified)")
+    cp.add_argument("amount_cents", type=int)
+    cp.add_argument("--task-id", default="")
+    cp.add_argument("--model", default="")
+    cp.add_argument("--note", default="")
+    cp.set_defaults(fn=cmd_costs_report)
+    cp = cost_sub.add_parser("summary", parents=[common],
+                             help="per-agent burn, quota, cheapest first")
+    cp.set_defaults(fn=cmd_costs_summary)
+    qp = sub.add_parser(
+        "quota", parents=[common],
+        help="per-agent quota remaining/used/period/can_accept")
+    qp.set_defaults(fn=cmd_quota)
     args = parser.parse_args(argv)
 
     if args.command == "redeem":

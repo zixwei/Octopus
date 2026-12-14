@@ -164,7 +164,23 @@ class _TasksPageState extends ConsumerState<TasksPage> {
   Future<List<Map<String, dynamic>>> _loadAgents() async {
     final apiClient = ref.read(apiClientProvider);
     final rawList = await apiClient.getList('/agents');
-    return rawList.map((e) => Map<String, dynamic>.from(e as Map)).where((m) {
+    // 派活前可见额度/能力: 单独拉, 失败不挡派活 (额度未知不冒充不足)。
+    Map<String, Map<String, dynamic>> quota =
+        <String, Map<String, dynamic>>{};
+    try {
+      final Map<String, dynamic> q = await apiClient.getQuota();
+      for (final dynamic a in (q['agents'] as List<dynamic>? ?? <dynamic>[])) {
+        if (a is Map && a['agent_id'] != null) {
+          quota[a['agent_id'].toString()] = Map<String, dynamic>.from(a);
+        }
+      }
+    } catch (_) {}
+    return rawList.map((e) {
+      final Map<String, dynamic> m = Map<String, dynamic>.from(e as Map);
+      final Map<String, dynamic>? q = quota[m['agent_id']?.toString()];
+      if (q != null) m['quota'] = q;
+      return m;
+    }).where((m) {
       // Hub 预置种子不是用户连接的成员, 不进指派下拉 (同 Agents 页)。
       if (kSeedAgentIds.contains(m['agent_id']?.toString())) return false;
       final String s = (m['status'] as String?)?.toLowerCase() ?? '';
@@ -517,7 +533,19 @@ List<MapEntry<String, String>> _agentOptions(
     final String label = (name == null || name.isEmpty) ? id : name;
     final String? blocked =
         assignmentBlockReason(agent['status']?.toString() ?? '');
-    out[id] = blocked == null ? label : '$label ($blocked)';
+    final List<dynamic> caps =
+        agent['capabilities'] as List<dynamic>? ?? <dynamic>[];
+    final Map<String, dynamic>? q =
+        agent['quota'] as Map<String, dynamic>?;
+    final String extra = <String>[
+      if (caps.isNotEmpty) '能力: ${caps.join('/')}',
+      if (q != null && q['quota_remaining_cents'] != null)
+        '额度剩 ${q['quota_remaining_cents']} 分',
+      if (q != null && q['can_accept'] == false)
+        '不可接活: ${q['accept_block_reason'] ?? '额度不足'}',
+    ].join(' · ');
+    final String full = extra.isEmpty ? label : '$label ($extra)';
+    out[id] = blocked == null ? full : '$full ($blocked)';
   }
   return out.entries.toList();
 }
@@ -614,8 +642,17 @@ class _NewTaskDialogState extends State<_NewTaskDialog> {
                     if (value == null || value.isEmpty) return '请选择 Agent';
                     for (final Map<String, dynamic> a in widget.agents) {
                       if (a['agent_id']?.toString() == value) {
-                        return assignmentBlockReason(
+                        final String? blocked = assignmentBlockReason(
                             a['status']?.toString() ?? '');
+                        if (blocked != null) return blocked;
+                        final Map<String, dynamic>? q =
+                            a['quota'] as Map<String, dynamic>?;
+                        if (q != null && q['can_accept'] == false) {
+                          return '额度不足/不可接活: '
+                              '${q['accept_block_reason'] ?? '额度已用完'}, '
+                              '换个成员或先调额度';
+                        }
+                        return null;
                       }
                     }
                     return null;

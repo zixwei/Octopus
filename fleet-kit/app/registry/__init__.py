@@ -39,9 +39,30 @@ def presence_for(row):
     return "offline"
 
 
+def validate_capabilities(capabilities) -> list:
+    """One validation for every capability write path (registration,
+    connect code, PATCH): <=32 tags, each non-empty, <=64 chars, no
+    unsafe text, de-duplicated keeping order."""
+    if capabilities is None:
+        return []
+    if not isinstance(capabilities, list) or len(capabilities) > 32:
+        raise ValueError("invalid_capability")
+    out = []
+    for cap in capabilities:
+        if not isinstance(cap, str):
+            raise ValueError("invalid_capability")
+        tag = cap.strip()
+        if not tag or len(tag) > 64 or _unsafe_text(tag):
+            raise ValueError("invalid_capability")
+        if tag not in out:
+            out.append(tag)
+    return out
+
+
 def register_agent(
     tenant_id: str, agent_id: str, name: str, endpoint: str, capabilities: list
 ) -> dict:
+    capabilities = validate_capabilities(capabilities)
     existing = db.get_agent(agent_id)
     if existing:
         raise ValueError(f"agent {agent_id} already registered")
@@ -96,7 +117,9 @@ def get_agent(agent_id: str, tenant_id: str | None = None):
     row = db.get_agent(agent_id, tenant_id=tenant_id)
     if not row:
         return None
-    row["capabilities"] = json.loads(row["capabilities"])
+    # Sole source: capability_table; agents.capabilities is a mirror.
+    row["capabilities"] = db.capability_names_map(
+        row["tenant_id"]).get(row["agent_id"], [])
     _enrich_presence(row)
     row["subscription_status"], row["subscription_expires_at"] = db.subscription_summary_for_agent(row["tenant_id"], row["agent_id"])
     row["is_demo"] = row["tenant_id"] == "demo-tenant"
@@ -106,8 +129,13 @@ def get_agent(agent_id: str, tenant_id: str | None = None):
 def list_agents(tenant_id: str | None = None):
     out = []
     boards = {}  # one board read per tenant, not one per agent row
+    caps_by_tenant = {}
     for row in db.list_agents(tenant_id=tenant_id):
-        row["capabilities"] = json.loads(row["capabilities"])
+        if row["tenant_id"] not in caps_by_tenant:
+            caps_by_tenant[row["tenant_id"]] = db.capability_names_map(
+                row["tenant_id"])
+        row["capabilities"] = caps_by_tenant[row["tenant_id"]].get(
+            row["agent_id"], [])
         tid = row["tenant_id"]
         if tid not in boards:
             try:
@@ -156,7 +184,7 @@ def _unsafe_text(s):
     )
 
 
-def update_agent_profile(tenant_id: str, agent_id: str, name, role) -> dict:
+def update_agent_profile(tenant_id: str, agent_id: str, name, role, capabilities=None) -> dict:
     """Owner edits display name / duty. None = leave unchanged; name may
     not become empty; role may be cleared to ''. Chinese names allowed.
     agent_id/product untouched, so the connection stays valid."""
@@ -169,6 +197,11 @@ def update_agent_profile(tenant_id: str, agent_id: str, name, role) -> dict:
         raise ValueError("invalid_name")
     if len(new_role) > 128 or _unsafe_text(new_role):
         raise ValueError("invalid_role")
-    if not db.update_agent_profile(agent_id, tenant_id, new_name, new_role):
+    # Static capability table: owner-maintained tags, no probe
+    # verification (realtime step 3). None = leave unchanged.
+    new_caps = None
+    if capabilities is not None:
+        new_caps = validate_capabilities(capabilities)
+    if not db.update_agent_profile(agent_id, tenant_id, new_name, new_role, new_caps):
         raise ValueError(f"agent {agent_id} not found")
     return get_agent(agent_id, tenant_id)

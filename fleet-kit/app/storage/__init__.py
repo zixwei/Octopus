@@ -576,8 +576,25 @@ CREATE TABLE IF NOT EXISTS secret_grants (
 );
 CREATE INDEX IF NOT EXISTS idx_secret_grants_agent
     ON secret_grants (tenant_id, agent_id);
+-- Static capability table (#164, same schema as PR #171): the SOLE
+-- capability source (muse ruling). agents.capabilities is only a
+-- mirror kept in sync for legacy readers; every write path
+-- (registration, PATCH, adapter PUT) writes through here.
+-- level: primary (擅长) / secondary (能做) / excluded (不接).
+CREATE TABLE IF NOT EXISTS capability_table (
+    tenant_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    capability TEXT NOT NULL,
+    level TEXT NOT NULL DEFAULT 'secondary',
+    note TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, agent_id, capability)
+);
+CREATE INDEX IF NOT EXISTS idx_capability_table_lookup
+    ON capability_table (tenant_id, capability, level);
 -- Cost ledger, three tiers (app/cost_ledger.py, docs/cost-ledger.md):
--- hub_metered = Hub-measured real numbers (verified), self_reported =
+-- hub_measured = Hub-measured real numbers (verified; legacy
+-- hub_metered rows read as the same tier), self_reported =
 -- agent-reported spend (always unverified), subscription = fixed
 -- monthly seat cost. Tier rules are enforced in the service layer.
 CREATE TABLE IF NOT EXISTS cost_ledger (
@@ -586,7 +603,7 @@ CREATE TABLE IF NOT EXISTS cost_ledger (
     agent_id TEXT,
     task_id TEXT,
     tier TEXT NOT NULL
-        CHECK (tier IN ('hub_metered', 'self_reported', 'subscription')),
+        CHECK (tier IN ('hub_measured', 'hub_metered', 'self_reported', 'subscription')),
     amount_cents INTEGER NOT NULL CHECK (amount_cents >= 0),
     tokens_in INTEGER,
     tokens_out INTEGER,
@@ -595,8 +612,12 @@ CREATE TABLE IF NOT EXISTS cost_ledger (
     period TEXT NOT NULL DEFAULT '',
     reported_by_kind TEXT NOT NULL DEFAULT 'tenant',
     reported_by_agent_id TEXT,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    idempotency_key TEXT
 );
+CREATE UNIQUE INDEX IF NOT EXISTS idx_cost_ledger_idem
+    ON cost_ledger (tenant_id, idempotency_key)
+    WHERE idempotency_key IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_cost_ledger_tenant
     ON cost_ledger (tenant_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_cost_ledger_agent
@@ -790,6 +811,44 @@ def init_db() -> None:
                 "ALTER TABLE deliveries ADD COLUMN level TEXT "
                 "NOT NULL DEFAULT 'normal'"
             )
+        cost_cols = {
+            r[1] for r in conn.execute(
+                "PRAGMA table_info(cost_ledger)").fetchall()
+        }
+        if cost_cols and "idempotency_key" not in cost_cols:
+            conn.execute(
+                "ALTER TABLE cost_ledger ADD COLUMN idempotency_key TEXT")
+            conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_cost_ledger_idem "
+                "ON cost_ledger (tenant_id, idempotency_key) "
+                "WHERE idempotency_key IS NOT NULL")
+        # Capability sole-source backfill: agents registered before the
+        # table existed keep their tags, once, as secondary entries.
+        try:
+            for a in conn.execute(
+                    "SELECT tenant_id, agent_id, capabilities, created_at "
+                    "FROM agents").fetchall():
+                have = conn.execute(
+                    "SELECT COUNT(*) AS n FROM capability_table "
+                    "WHERE tenant_id = ? AND agent_id = ?",
+                    (a["tenant_id"], a["agent_id"])).fetchone()["n"]
+                if have:
+                    continue
+                try:
+                    caps = json.loads(a["capabilities"] or "[]")
+                except ValueError:
+                    caps = []
+                for cap in caps if isinstance(caps, list) else []:
+                    cap = str(cap).strip()
+                    if cap:
+                        conn.execute(
+                            "INSERT OR IGNORE INTO capability_table "
+                            "(tenant_id, agent_id, capability, level, note, "
+                            "updated_at) VALUES (?, ?, ?, 'secondary', '', ?)",
+                            (a["tenant_id"], a["agent_id"], cap,
+                             a["created_at"] or ""))
+        except Exception:  # noqa: BLE001 -- backfill must not block boot
+            pass
         if revision_cols and "status" not in revision_cols:
             conn.execute(
                 "ALTER TABLE memory_revisions ADD COLUMN status TEXT "
@@ -798,12 +857,72 @@ def init_db() -> None:
         conn.commit()
 
 
+def _replace_capabilities_in_txn(conn, tenant_id, agent_id, entries, now):
+    """Replace one agent's capability_table rows and mirror the
+    primary/secondary names into agents.capabilities, same txn.
+    entries: [(capability, level, note)]."""
+    conn.execute(
+        "DELETE FROM capability_table WHERE tenant_id = ? AND agent_id = ?",
+        (tenant_id, agent_id))
+    for capability, level, note in entries:
+        conn.execute(
+            "INSERT INTO capability_table (tenant_id, agent_id, "
+            "capability, level, note, updated_at) VALUES (?,?,?,?,?,?)",
+            (tenant_id, agent_id, capability, level, note, now))
+    names = [c for c, level, _ in entries if level != "excluded"]
+    conn.execute(
+        "UPDATE agents SET capabilities = ? "
+        "WHERE agent_id = ? AND tenant_id = ?",
+        (json.dumps(names, ensure_ascii=False), agent_id, tenant_id))
+    return names
+
+
+def replace_capabilities(tenant_id, agent_id, entries, now):
+    with connect() as conn:
+        names = _replace_capabilities_in_txn(
+            conn, tenant_id, agent_id, entries, now)
+        conn.commit()
+        return names
+
+
+def capability_rows(tenant_id, agent_id=None):
+    sql = ("SELECT * FROM capability_table WHERE tenant_id = ?")
+    params = [tenant_id]
+    if agent_id is not None:
+        sql += " AND agent_id = ?"
+        params.append(agent_id)
+    with connect() as conn:
+        return [dict(r) for r in conn.execute(sql, params).fetchall()]
+
+
+def capability_names_map(tenant_id):
+    """agent_id -> [capability names] from the sole source, primary
+    first then secondary; excluded never listed as a capability."""
+    order = {"primary": 0, "secondary": 1}
+    grouped = {}
+    for row in capability_rows(tenant_id):
+        if row["level"] == "excluded":
+            continue
+        grouped.setdefault(row["agent_id"], []).append(row)
+    return {
+        agent_id: [r["capability"] for r in sorted(
+            rows, key=lambda r: (order.get(r["level"], 9),
+                                 r["capability"].casefold()))]
+        for agent_id, rows in grouped.items()
+    }
+
+
 def insert_agent(agent_id, tenant_id, name, endpoint, capabilities, status, created_at):
     with connect() as conn:
         conn.execute(
             "INSERT INTO agents (agent_id, tenant_id, name, endpoint, capabilities, status, created_at) VALUES (?,?,?,?,?,?,?)",
             (agent_id, tenant_id, name, endpoint, json.dumps(capabilities), status, created_at),
         )
+        _replace_capabilities_in_txn(
+            conn, tenant_id, agent_id,
+            [(str(c).strip(), "secondary", "") for c in capabilities
+             if str(c).strip()],
+            created_at)
         conn.commit()
 
 
@@ -906,25 +1025,36 @@ def set_agent_status(agent_id, status, tenant_id=None):
     return False
 
 
-def update_agent_profile(agent_id, tenant_id, name, role):
+def update_agent_profile(agent_id, tenant_id, name, role, capabilities=None):
     """Owner edits a member's display name / duty. agent_id and product
     never change here, so the agent's key and connection stay valid.
     Emits agent.updated in the same transaction when something actually
     changes. Returns False only when the agent is not in the tenant."""
     with connect() as conn:
         before = conn.execute(
-            "SELECT name, role FROM agents WHERE agent_id = ? AND tenant_id = ?",
+            "SELECT name, role, capabilities FROM agents WHERE agent_id = ? AND tenant_id = ?",
             (agent_id, tenant_id),
         ).fetchone()
         if before is None:
             return False
-        if before["name"] == name and before["role"] == role:
+        import json as _json
+        new_caps = (before["capabilities"] if capabilities is None
+                    else _json.dumps(capabilities, ensure_ascii=False))
+        if (before["name"] == name and before["role"] == role
+                and before["capabilities"] == new_caps):
             return True
         conn.execute(
-            "UPDATE agents SET name = ?, role = ?"
+            "UPDATE agents SET name = ?, role = ?, capabilities = ?"
             " WHERE agent_id = ? AND tenant_id = ?",
-            (name, role, agent_id, tenant_id),
+            (name, role, new_caps, agent_id, tenant_id),
         )
+        if capabilities is not None:
+            # Sole source: PATCH writes the table; the column above is
+            # only its mirror (same transaction).
+            from app.messaging import now_iso as _now_iso
+            _replace_capabilities_in_txn(
+                conn, tenant_id, agent_id,
+                [(c, "secondary", "") for c in capabilities], _now_iso())
         from app.messaging import build_envelope
 
         envelope = build_envelope(
@@ -933,7 +1063,8 @@ def update_agent_profile(agent_id, tenant_id, name, role):
             recipient_agent_id="console",
             task_id=agent_id,
             event_type="agent.updated",
-            payload={"agent_id": agent_id, "name": name, "role": role},
+            payload={"agent_id": agent_id, "name": name, "role": role,
+                         "capabilities": _json.loads(new_caps)},
         )
         insert_hub_event(
             conn, tenant_id=tenant_id, task_id=agent_id,
@@ -4259,6 +4390,15 @@ def redeem_connect_code(code_hash, agent_key_hash, now_iso, now_dt,
                 (agent_id, tenant_id, name, "remote-agent",
                  row["capabilities"], "Active", now_iso, self_product),
             )
+            try:
+                _caps = json.loads(row["capabilities"] or "[]")
+            except ValueError:
+                _caps = []
+            _replace_capabilities_in_txn(
+                conn, tenant_id, agent_id,
+                [(str(c).strip(), "secondary", "")
+                 for c in _caps if str(c).strip()],
+                now_iso)
         else:
             conn.execute(
                 "UPDATE agents SET name=?, product=?, status='Active'"
@@ -4900,26 +5040,33 @@ def get_memory_revision(memory_id, tenant_id, version):
 _COST_COLUMNS = (
     "entry_id, tenant_id, agent_id, task_id, tier, amount_cents, "
     "tokens_in, tokens_out, model, note, period, reported_by_kind, "
-    "reported_by_agent_id, created_at"
+    "reported_by_agent_id, created_at, idempotency_key"
 )
 
 
 def insert_cost_entry(row):
     with connect() as conn:
         conn.execute(
-            f"INSERT INTO cost_ledger ({_COST_COLUMNS}) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            tuple(row[k] for k in (
+            f"INSERT OR IGNORE INTO cost_ledger ({_COST_COLUMNS}) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            tuple(row.get(k) for k in (
                 "entry_id", "tenant_id", "agent_id", "task_id", "tier",
                 "amount_cents", "tokens_in", "tokens_out", "model",
                 "note", "period", "reported_by_kind",
-                "reported_by_agent_id", "created_at")),
+                "reported_by_agent_id", "created_at", "idempotency_key")),
         )
         conn.commit()
-        fresh = conn.execute(
-            "SELECT * FROM cost_ledger WHERE entry_id = ?",
-            (row["entry_id"],),
-        ).fetchone()
+        if row.get("idempotency_key"):
+            fresh = conn.execute(
+                "SELECT * FROM cost_ledger WHERE tenant_id = ? "
+                "AND idempotency_key = ?",
+                (row["tenant_id"], row["idempotency_key"]),
+            ).fetchone()
+        else:
+            fresh = conn.execute(
+                "SELECT * FROM cost_ledger WHERE entry_id = ?",
+                (row["entry_id"],),
+            ).fetchone()
     return dict(fresh)
 
 
@@ -4930,15 +5077,29 @@ def list_cost_entries(tenant_id, agent_id=None, tier=None, limit=200):
         clauses.append("agent_id = ?")
         params.append(agent_id)
     if tier:
-        clauses.append("tier = ?")
-        params.append(tier)
+        if tier == "hub_measured":
+            # Legacy hub_metered rows are the same tier.
+            clauses.append("tier IN ('hub_measured', 'hub_metered')")
+        else:
+            clauses.append("tier = ?")
+            params.append(tier)
+    sql = ("SELECT * FROM cost_ledger WHERE " + " AND ".join(clauses) +
+           " ORDER BY created_at DESC, entry_id DESC")
+    if limit is not None:
+        sql += " LIMIT ?"
+        params.append(int(limit))
     with connect() as conn:
-        rows = conn.execute(
-            "SELECT * FROM cost_ledger WHERE " + " AND ".join(clauses) +
-            " ORDER BY created_at DESC, entry_id DESC LIMIT ?",
-            (*params, int(limit)),
-        ).fetchall()
+        rows = conn.execute(sql, params).fetchall()
     return [dict(r) for r in rows]
+
+
+def get_cost_profile(tenant_id, agent_id):
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM agent_cost_profiles "
+            "WHERE tenant_id = ? AND agent_id = ?",
+            (tenant_id, agent_id)).fetchone()
+    return dict(row) if row else None
 
 
 def upsert_cost_profile(row):
