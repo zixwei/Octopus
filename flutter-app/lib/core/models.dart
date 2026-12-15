@@ -3225,6 +3225,7 @@ class ProjectItem {
     this.activeTaskCount = 0,
     this.boardPostCount = 0,
     this.archived = false,
+    this.sortOrder,
     this.createdAt,
     this.updatedAt,
   });
@@ -3236,6 +3237,7 @@ class ProjectItem {
   final int activeTaskCount;
   final int boardPostCount;
   final bool archived;
+  final int? sortOrder;
   final DateTime? createdAt;
   final DateTime? updatedAt;
 
@@ -3256,6 +3258,9 @@ class ProjectItem {
       activeTaskCount: readInt(json, 'active_task_count') ?? 0,
       boardPostCount: readInt(json, 'board_post_count') ?? 0,
       archived: readBool(json, 'archived') ?? false,
+      sortOrder: json['sort_order'] is num
+          ? (json['sort_order'] as num).toInt()
+          : null,
       createdAt: _parseDateTime(json['created_at']),
       updatedAt: _parseDateTime(json['updated_at']),
     );
