@@ -310,6 +310,38 @@ def test_project_membership_permission_boundary(project_client):
         headers=GUSE_BEARER,
     ).status_code == 200
 
+    # MCP read_blackboard & classroom_brief must also respect visible_agent_id
+    r_mcp_bb = client.post(
+        "/mcp",
+        headers=MUSE_BEARER,
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "read_blackboard", "arguments": {"limit": 20}},
+        },
+    )
+    assert r_mcp_bb.status_code == 200, r_mcp_bb.text
+    mcp_bb_data = json.loads(r_mcp_bb.json()["result"]["content"][0]["text"])["data"]
+    assert all(p["title"] != "YPP 机密" for p in mcp_bb_data["posts"])
+    assert any(p["title"] == "Octopus 内部" for p in mcp_bb_data["posts"])
+
+    r_mcp_brief = client.post(
+        "/mcp",
+        headers=MUSE_BEARER,
+        json={
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "classroom_brief", "arguments": {"limit": 12}},
+        },
+    )
+    assert r_mcp_brief.status_code == 200, r_mcp_brief.text
+    mcp_brief_data = json.loads(r_mcp_brief.json()["result"]["content"][0]["text"])["data"]
+    assert all(p["title"] != "YPP 机密" for p in mcp_brief_data["blackboard"])
+    assert all(t["title"] != "YPP 专属任务" for t in mcp_brief_data["active_tasks"])
+    assert "YPP 机密" not in mcp_brief_data["formatted_context"]
+
 
 def test_project_agent_ids_validation(project_client):
     """Blocking 2: reject unknown, cross-tenant, and oversized agent_ids."""
