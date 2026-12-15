@@ -454,7 +454,7 @@ MAX_IMPORT_ITEMS = 500
 _ENTRY_MARKER_RE = re.compile(
     r"^<!-- octopus-memory-entry(?::v1:([A-Za-z0-9_-]+))? -->$")
 _FENCE_RE = re.compile(r"^(`{3,}|~{3,})(.*)$")
-_ESCAPED_HEADING_RE = re.compile(r"^\\+#{1,2} ")
+_ESCAPED_HEADING_RE = re.compile(r"^\\+[ \t]*#{1,2} ")
 
 
 def _escape_title(title):
@@ -472,7 +472,7 @@ def _needs_escape(stripped):
     return (stripped.startswith(("# ", "## "))
             or _ESCAPED_HEADING_RE.match(stripped)
             or stripped.startswith("<!-- octopus-memory-entry")
-            or re.match(r"^\\+<!-- octopus-memory-entry", stripped))
+            or re.match(r"^\\+[ \t]*<!-- octopus-memory-entry", stripped))
 
 
 def _escape_content(content):

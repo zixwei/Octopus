@@ -387,6 +387,8 @@ def test_export_markdown_round_trips_verbatim(client):
         {"title": "# 井号标题", "content": "标题以井号开头"},
         {"title": "标题\n换行", "content": "正文",
          "valid_until": "2027-01-01T00:00:00+00:00"},
+        {"title": "反斜杠空格",
+         "content": "\\ ## x\n\\ <!-- octopus-memory-entry -->"},
     ]
     r = client.post("/memories/import", headers=ADMIN,
                     json={"items": samples, "layer": "shared"})
