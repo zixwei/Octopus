@@ -1,0 +1,655 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../core/api_client.dart';
+import '../core/errors.dart';
+import '../core/models.dart';
+import '../theme/app_theme.dart';
+
+/// 全局看板右侧抽屉 (双区: 共识与进度 + 任务板)。
+///
+/// 挂在工作台 (AgentsPage) 第三栏, 群聊与私聊时随时对照或一键复制引用;
+/// 仅在宽屏桌面默认展开, 窄屏可手动展开/收起, 旧版 Hub 404 时温和降级。
+class GlobalBoardPane extends ConsumerStatefulWidget {
+  const GlobalBoardPane({
+    super.key,
+    required this.tasks,
+    required this.onClose,
+    this.refreshTick = 0,
+  });
+
+  final List<TaskItem> tasks;
+  final VoidCallback onClose;
+  final int refreshTick;
+
+  @override
+  ConsumerState<GlobalBoardPane> createState() => _GlobalBoardPaneState();
+}
+
+class _GlobalBoardPaneState extends ConsumerState<GlobalBoardPane> {
+  BlackboardData? _data;
+  bool _loading = true;
+  bool _unsupportedHub = false;
+  String? _error;
+  int _zoneIndex = 0; // 0: 共识与进度, 1: 任务板
+  String _selectedKind = 'fact';
+  bool _posting = false;
+  bool _composerOpen = false;
+
+  final TextEditingController _composer = TextEditingController();
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void didUpdateWidget(GlobalBoardPane oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.refreshTick != widget.refreshTick) {
+      _load(silent: true);
+    }
+  }
+
+  @override
+  void dispose() {
+    _composer.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load({bool silent = false}) async {
+    if (!silent && mounted) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
+    try {
+      final ApiClient api = ref.read(apiClientProvider);
+      final BlackboardData data = await api.listBlackboard(limit: 30);
+      if (!mounted) return;
+      setState(() {
+        _data = data;
+        _loading = false;
+        _unsupportedHub = false;
+        _error = null;
+      });
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      if (e.statusCode == 404) {
+        setState(() {
+          _loading = false;
+          _unsupportedHub = true;
+          _error = null;
+        });
+        return;
+      }
+      setState(() {
+        _loading = false;
+        _error = e.message;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = e.toString();
+      });
+    }
+  }
+
+  Future<void> _submitPost() async {
+    final String text = _composer.text.trim();
+    if (text.isEmpty || _posting) return;
+    setState(() => _posting = true);
+    try {
+      final ApiClient api = ref.read(apiClientProvider);
+      final String key =
+          'ui-bb-${DateTime.now().microsecondsSinceEpoch}-${text.hashCode}';
+      await api.createBlackboardPost(
+        content: text,
+        kind: _selectedKind,
+        clientIdempotencyKey: key,
+      );
+      if (!mounted) return;
+      _composer.clear();
+      _composerOpen = false;
+      await _load(silent: true);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('已发布到全局看板'),
+          duration: Duration(seconds: 2),
+        ),
+      );
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('发布失败: ${e.message}')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('发布失败: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _posting = false);
+    }
+  }
+
+  Future<void> _togglePin(BlackboardPost post) async {
+    try {
+      final ApiClient api = ref.read(apiClientProvider);
+      await api.pinBlackboardPost(post.postId, pinned: !post.pinned);
+      await _load(silent: true);
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('操作失败: ${e.message}')),
+      );
+    }
+  }
+
+  Future<void> _copyQuote(BlackboardPost post) async {
+    final String snippet = post.content.length > 120
+        ? '${post.content.substring(0, 120)}...'
+        : post.content;
+    final String quote = '[看板引用 · ${post.kindLabel}] $snippet';
+    await Clipboard.setData(ClipboardData(text: quote));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('已复制引用内容，可直接粘贴到当前群聊或私聊'),
+        duration: Duration(seconds: 2),
+      ),
+    );
+  }
+
+  List<TaskItem> get _activeTasks {
+    const Set<String> closed = <String>{'completed', 'failed', 'cancelled'};
+    return widget.tasks
+        .where((TaskItem t) => !closed.contains(t.status.toLowerCase()))
+        .toList();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final List<BlackboardPost> consensus =
+        _data?.consensusProgress ?? const <BlackboardPost>[];
+    final List<BlackboardPost> notices =
+        _data?.taskNotices ?? const <BlackboardPost>[];
+    final List<TaskItem> activeTasks = _activeTasks;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        // Header
+        Padding(
+          padding: const EdgeInsets.fromLTRB(
+              AppSpacing.md, AppSpacing.sm, AppSpacing.xs, AppSpacing.sm),
+          child: Row(
+            children: <Widget>[
+              const Icon(Icons.dashboard_outlined,
+                  size: 18, color: AppColors.accent),
+              const SizedBox(width: AppSpacing.xs),
+              Expanded(
+                child: Text(
+                  '全局看板',
+                  style: theme.textTheme.titleSmall,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              IconButton(
+                key: const Key('global-board-refresh'),
+                tooltip: '刷新全局看板',
+                iconSize: 18,
+                visualDensity: VisualDensity.compact,
+                onPressed: () => _load(),
+                icon: const Icon(Icons.refresh),
+              ),
+              IconButton(
+                key: const Key('global-board-close'),
+                tooltip: '收起全局看板',
+                iconSize: 18,
+                visualDensity: VisualDensity.compact,
+                onPressed: widget.onClose,
+                icon: const Icon(Icons.close),
+              ),
+            ],
+          ),
+        ),
+        // Two-zone tab switcher
+        Padding(
+          padding: const EdgeInsets.fromLTRB(
+              AppSpacing.md, 0, AppSpacing.md, AppSpacing.sm),
+          child: Row(
+            children: <Widget>[
+              Expanded(
+                child: _ZoneTabButton(
+                  key: const Key('board-zone-consensus'),
+                  label: '共识与进度 (${consensus.length})',
+                  selected: _zoneIndex == 0,
+                  onTap: () => setState(() => _zoneIndex = 0),
+                ),
+              ),
+              const SizedBox(width: AppSpacing.sm),
+              Expanded(
+                child: _ZoneTabButton(
+                  key: const Key('board-zone-tasks'),
+                  label: '任务板 (${activeTasks.length})',
+                  selected: _zoneIndex == 1,
+                  onTap: () => setState(() => _zoneIndex = 1),
+                ),
+              ),
+            ],
+          ),
+        ),
+        Divider(height: 1, color: theme.dividerColor),
+        // Body
+        Expanded(
+          child: _loading
+              ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
+              : _unsupportedHub
+                  ? Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(AppSpacing.lg),
+                        child: Text(
+                          '当前连接的 Hub 版本暂不支持全局看板接口，升级 Hub 后自动启用。',
+                          textAlign: TextAlign.center,
+                          style: theme.textTheme.labelMedium,
+                        ),
+                      ),
+                    )
+                  : _error != null
+                      ? Center(
+                          child: Padding(
+                            padding: const EdgeInsets.all(AppSpacing.lg),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: <Widget>[
+                                Text(_error!,
+                                    textAlign: TextAlign.center,
+                                    style: theme.textTheme.labelMedium),
+                                const SizedBox(height: AppSpacing.sm),
+                                OutlinedButton(
+                                  onPressed: _load,
+                                  child: const Text('重试'),
+                                ),
+                              ],
+                            ),
+                          ),
+                        )
+                      : _zoneIndex == 0
+                          ? _buildConsensusList(context, consensus)
+                          : _buildTaskBoardList(context, activeTasks, notices),
+        ),
+        // Bottom Composer (collapsible so reading space is maximized)
+        if (_zoneIndex == 0 && !_unsupportedHub) ...<Widget>[
+          Divider(height: 1, color: theme.dividerColor),
+          Padding(
+            padding: const EdgeInsets.all(AppSpacing.sm),
+            child: !_composerOpen
+                ? OutlinedButton.icon(
+                    key: const Key('board-composer-open'),
+                    onPressed: () => setState(() => _composerOpen = true),
+                    icon: const Icon(Icons.add, size: 16),
+                    label: const Text('发布共识 / 进度'),
+                  )
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      Row(
+                        children: <Widget>[
+                          _KindChip(
+                            label: '共识',
+                            selected: _selectedKind == 'fact',
+                            onTap: () => setState(() => _selectedKind = 'fact'),
+                          ),
+                          const SizedBox(width: AppSpacing.xs),
+                          _KindChip(
+                            label: '规范',
+                            selected: _selectedKind == 'rule',
+                            onTap: () => setState(() => _selectedKind = 'rule'),
+                          ),
+                          const SizedBox(width: AppSpacing.xs),
+                          _KindChip(
+                            label: '交接',
+                            selected: _selectedKind == 'handoff_note',
+                            onTap: () => setState(
+                                () => _selectedKind = 'handoff_note'),
+                          ),
+                          const Spacer(),
+                          IconButton(
+                            tooltip: '收起输入',
+                            iconSize: 16,
+                            visualDensity: VisualDensity.compact,
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(
+                                minWidth: 24, minHeight: 24),
+                            onPressed: () =>
+                                setState(() => _composerOpen = false),
+                            icon: const Icon(Icons.close),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: AppSpacing.xs),
+                      Row(
+                        children: <Widget>[
+                          Expanded(
+                            child: TextField(
+                              key: const Key('board-composer-input'),
+                              controller: _composer,
+                              minLines: 1,
+                              maxLines: 3,
+                              textInputAction: TextInputAction.send,
+                              onSubmitted: (_) => _submitPost(),
+                              decoration: const InputDecoration(
+                                isDense: true,
+                                hintText: '发布共识、项目进度或规范...',
+                                contentPadding: EdgeInsets.symmetric(
+                                  horizontal: AppSpacing.sm,
+                                  vertical: AppSpacing.sm,
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: AppSpacing.xs),
+                          FilledButton(
+                            key: const Key('board-composer-submit'),
+                            onPressed: _posting ? null : _submitPost,
+                            style: FilledButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: AppSpacing.md,
+                                vertical: AppSpacing.sm,
+                              ),
+                            ),
+                            child: Text(_posting ? '...' : '发布'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildConsensusList(BuildContext context, List<BlackboardPost> posts) {
+    final ThemeData theme = Theme.of(context);
+    if (posts.isEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(AppSpacing.lg),
+          child: Text(
+            '暂无共识与进度记录。\n在下方发布后，所有成员与群聊小组均可对照查看。',
+            textAlign: TextAlign.center,
+            style: theme.textTheme.labelMedium,
+          ),
+        ),
+      );
+    }
+    return ListView.separated(
+      padding: const EdgeInsets.all(AppSpacing.sm),
+      itemCount: posts.length,
+      separatorBuilder: (_, __) => const SizedBox(height: AppSpacing.sm),
+      itemBuilder: (BuildContext context, int index) {
+        final BlackboardPost p = posts[index];
+        return Container(
+          padding: const EdgeInsets.all(AppSpacing.sm),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(AppRadius.small),
+            border: Border.all(
+              color: p.pinned
+                  ? AppColors.accent.withValues(alpha: 0.45)
+                  : theme.dividerColor,
+            ),
+            color: p.pinned
+                ? AppColors.accent.withValues(alpha: 0.08)
+                : theme.colorScheme.surface.withValues(alpha: 0.35),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Row(
+                children: <Widget>[
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(6),
+                      color: AppColors.accent.withValues(alpha: 0.16),
+                    ),
+                    child: Text(
+                      p.pinned ? '置顶 · ${p.kindLabel}' : p.kindLabel,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: AppColors.accent,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: AppSpacing.xs),
+                  Expanded(
+                    child: Text(
+                      p.author == 'owner' ? '主人' : p.author,
+                      style: theme.textTheme.labelSmall,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: p.pinned ? '取消置顶' : '置顶',
+                    iconSize: 15,
+                    visualDensity: VisualDensity.compact,
+                    padding: EdgeInsets.zero,
+                    constraints:
+                        const BoxConstraints(minWidth: 24, minHeight: 24),
+                    onPressed: () => _togglePin(p),
+                    icon: Icon(
+                      p.pinned ? Icons.push_pin : Icons.push_pin_outlined,
+                      color: p.pinned ? AppColors.accent : null,
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: '复制引用到当前对话',
+                    iconSize: 15,
+                    visualDensity: VisualDensity.compact,
+                    padding: EdgeInsets.zero,
+                    constraints:
+                        const BoxConstraints(minWidth: 24, minHeight: 24),
+                    onPressed: () => _copyQuote(p),
+                    icon: const Icon(Icons.format_quote_outlined),
+                  ),
+                ],
+              ),
+              if (p.title.isNotEmpty) ...<Widget>[
+                const SizedBox(height: AppSpacing.xs),
+                Text(
+                  p.title,
+                  style: theme.textTheme.bodyMedium
+                      ?.copyWith(fontWeight: FontWeight.w600),
+                ),
+              ],
+              const SizedBox(height: AppSpacing.xs),
+              SelectableText(
+                p.content,
+                style: theme.textTheme.bodySmall,
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildTaskBoardList(
+    BuildContext context,
+    List<TaskItem> activeTasks,
+    List<BlackboardPost> notices,
+  ) {
+    final ThemeData theme = Theme.of(context);
+    if (activeTasks.isEmpty && notices.isEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(AppSpacing.lg),
+          child: Text(
+            '当前没有进行中的任务。',
+            textAlign: TextAlign.center,
+            style: theme.textTheme.labelMedium,
+          ),
+        ),
+      );
+    }
+    return ListView(
+      padding: const EdgeInsets.all(AppSpacing.sm),
+      children: <Widget>[
+        for (final TaskItem t in activeTasks) ...<Widget>[
+          Container(
+            margin: const EdgeInsets.only(bottom: AppSpacing.sm),
+            padding: const EdgeInsets.all(AppSpacing.sm),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(AppRadius.small),
+              border: Border.all(
+                color: AppColors.statusAmber.withValues(alpha: 0.35),
+              ),
+              color: AppColors.statusAmber.withValues(alpha: 0.08),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Row(
+                  children: <Widget>[
+                    Text(
+                      t.status,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: AppColors.statusAmber,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const Spacer(),
+                    Text(
+                      '@${t.agentId}',
+                      style: theme.textTheme.labelSmall,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: AppSpacing.xs),
+                Text(
+                  t.title,
+                  style: theme.textTheme.bodySmall
+                      ?.copyWith(fontWeight: FontWeight.w600),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+            ),
+          ),
+        ],
+        if (notices.isNotEmpty) ...<Widget>[
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: AppSpacing.xs),
+            child: Text('看板点名记录', style: theme.textTheme.labelSmall),
+          ),
+          for (final BlackboardPost n in notices)
+            Container(
+              margin: const EdgeInsets.only(bottom: AppSpacing.sm),
+              padding: const EdgeInsets.all(AppSpacing.sm),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(AppRadius.small),
+                border: Border.all(color: theme.dividerColor),
+              ),
+              child: Text(n.content, style: theme.textTheme.bodySmall),
+            ),
+        ],
+      ],
+    );
+  }
+}
+
+class _ZoneTabButton extends StatelessWidget {
+  const _ZoneTabButton({
+    super.key,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    return InkWell(
+      borderRadius: BorderRadius.circular(AppRadius.small),
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(
+            horizontal: AppSpacing.sm, vertical: 6),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(AppRadius.small),
+          color: selected
+              ? AppColors.accent
+              : theme.colorScheme.surface.withValues(alpha: 0.4),
+          border: Border.all(
+            color: selected ? AppColors.accent : theme.dividerColor,
+          ),
+        ),
+        alignment: Alignment.center,
+        child: Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: theme.textTheme.labelSmall?.copyWith(
+            color: selected ? Colors.white : theme.textTheme.bodySmall?.color,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _KindChip extends StatelessWidget {
+  const _KindChip({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    return InkWell(
+      borderRadius: BorderRadius.circular(8),
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(8),
+          color: selected
+              ? AppColors.accent.withValues(alpha: 0.20)
+              : Colors.transparent,
+          border: Border.all(
+            color: selected ? AppColors.accent : theme.dividerColor,
+          ),
+        ),
+        child: Text(
+          label,
+          style: theme.textTheme.labelSmall?.copyWith(
+            color: selected ? AppColors.accent : null,
+            fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
+          ),
+        ),
+      ),
+    );
+  }
+}
