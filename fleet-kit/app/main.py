@@ -1565,10 +1565,14 @@ def create_task(body: TaskIn, auth=Depends(require_task_auth)):
     # (GET /events?since= or one GET /tasks/{id}), never a polling loop.
     # An agent credential may create tasks in its own tenant; that agent is
     # recorded as the creator (it may later cancel the task, nothing more).
-    # Q2 (P1-1b): an agent credential may only create tasks for assignees
-    # explicitly whitelisted for it in AI_FLEET_TASK_DELEGATION. Tenant and
-    # operator credentials are not subject to the whitelist. A 403 here is
-    # recorded as request.denied by the exception handler (no manual audit).
+    # #qsbm6z (supersedes Q2/P1-1b): same-tenant agents dispatch to each
+    # other by default; the AI_FLEET_TASK_DELEGATION whitelist no longer
+    # gates this. The gate is check_agent_dispatch below (owner
+    # can_dispatch switch + rate limit + chain depth cap, with the
+    # parent inferred server-side when parent_task_id is omitted).
+    # Tenant and operator credentials are not subject to that gate. A
+    # 403 here is recorded as request.denied by the exception handler
+    # (no manual audit).
     # Operator (cross-tenant): the task lives in the assignee agent's tenant,
     # resolved with a global registry lookup; no agents live in "sys:operator".
     if auth.get("auth_kind") == "operator":
@@ -1579,14 +1583,18 @@ def create_task(body: TaskIn, auth=Depends(require_task_auth)):
     else:
         tenant_id = auth["tenant_id"]
     dispatch_depth = 0
+    effective_parent_id = body.parent_task_id
     if auth.get("auth_kind") == "agent":
         # #qsbm6z: same-tenant agents dispatch to each other by default
         # (issued key or env key alike); the owner's can_dispatch switch,
-        # the rate limit and the chain depth cap are the gate.
+        # the rate limit and the chain depth cap are the gate. The gate
+        # runs before the idempotency-key lookup below, so a replayed
+        # key never bypasses a since-disabled can_dispatch.
         try:
-            dispatch_depth = orchestration.check_agent_dispatch(
-                tenant_id, auth.get("agent_id"), body.agent_id,
-                parent_task_id=body.parent_task_id)
+            dispatch_depth, effective_parent_id = \
+                orchestration.check_agent_dispatch(
+                    tenant_id, auth.get("agent_id"), body.agent_id,
+                    parent_task_id=body.parent_task_id)
         except orchestration.DispatchDenied as exc:
             raise HTTPException(status_code=exc.status, detail=exc.detail)
     # T10: over-budget refusal happens BEFORE any side effect (no task, no
@@ -1637,7 +1645,7 @@ def create_task(body: TaskIn, auth=Depends(require_task_auth)):
             client_idempotency_key=body.client_idempotency_key,
             level=body.level,
             acceptance_criteria=body.acceptance_criteria,
-            parent_task_id=body.parent_task_id,
+            parent_task_id=effective_parent_id,
             dispatch_depth=dispatch_depth,
         )
     except ValueError as e:
@@ -1696,7 +1704,7 @@ def create_batch(body: BatchTaskIn, auth=Depends(require_task_auth)):
     group_id = body.group_id if body.group_id is not None else str(uuid.uuid4())
     # Phase 1: validate ALL subtasks first; create nothing on any failure.
     # Order per subtask mirrors single POST /tasks: resolve tenant,
-    # delegation (before existence), task_class, budget, then
+    # dispatch gate (before existence), task_class, budget, then
     # existence + Active (same check as orchestration.create_task).
     resolved = []
     for subtask in body.tasks:
@@ -1708,12 +1716,14 @@ def create_batch(body: BatchTaskIn, auth=Depends(require_task_auth)):
         else:
             tenant_id = auth["tenant_id"]
         dispatch_depth = 0
+        effective_parent_id = subtask.parent_task_id
         if auth.get("auth_kind") == "agent":
             try:
-                dispatch_depth = orchestration.check_agent_dispatch(
-                    tenant_id, auth.get("agent_id"), subtask.agent_id,
-                    parent_task_id=subtask.parent_task_id,
-                    extra_pending=len(resolved))
+                dispatch_depth, effective_parent_id = \
+                    orchestration.check_agent_dispatch(
+                        tenant_id, auth.get("agent_id"), subtask.agent_id,
+                        parent_task_id=subtask.parent_task_id,
+                        extra_pending=len(resolved))
             except orchestration.DispatchDenied as exc:
                 raise HTTPException(status_code=exc.status,
                                     detail=exc.detail)
@@ -1739,14 +1749,15 @@ def create_batch(body: BatchTaskIn, auth=Depends(require_task_auth)):
                 status_code=400,
                 detail=f"agent {subtask.agent_id} is {existing['status']}, not Active",
             )
-        resolved.append((tenant_id, subtask, task_id, dispatch_depth))
+        resolved.append((tenant_id, subtask, task_id, dispatch_depth,
+                         effective_parent_id))
     # Phase 2: only now create all, in request order, one audit per subtask.
     # #k0v13z: each subtask may carry body / client_idempotency_key and is
     # dispatched atomically on its own (task + body in one transaction);
     # a subtask whose key already maps to a task in this tenant returns
     # that task with stored=false.
     created = []
-    for tenant_id, subtask, task_id, dispatch_depth in resolved:
+    for tenant_id, subtask, task_id, dispatch_depth, effective_parent_id in resolved:
         existing = None
         if subtask.client_idempotency_key:
             existing = orchestration.find_dispatched_task(
@@ -1772,7 +1783,7 @@ def create_batch(body: BatchTaskIn, auth=Depends(require_task_auth)):
                     client_idempotency_key=subtask.client_idempotency_key,
                     level=subtask.level,
                     acceptance_criteria=subtask.acceptance_criteria,
-                    parent_task_id=subtask.parent_task_id,
+                    parent_task_id=effective_parent_id,
                     dispatch_depth=dispatch_depth,
                 )
             except ValueError as e:
@@ -2269,11 +2280,13 @@ def relay_task(task_id: str, body: RelayTaskIn, auth=Depends(require_task_auth))
     # Agent credential: same dispatch gate as POST /tasks, with the
     # source task as the chain parent (depth cap applies).
     dispatch_depth = int(source.get("dispatch_depth") or 0) + 1
+    effective_parent_id = source["task_id"]
     if auth.get("auth_kind") == "agent":
         try:
-            dispatch_depth = orchestration.check_agent_dispatch(
-                tenant_id, auth.get("agent_id"), body.agent_id,
-                parent_task_id=source["task_id"])
+            dispatch_depth, effective_parent_id = \
+                orchestration.check_agent_dispatch(
+                    tenant_id, auth.get("agent_id"), body.agent_id,
+                    parent_task_id=source["task_id"])
         except orchestration.DispatchDenied as exc:
             raise HTTPException(status_code=exc.status, detail=exc.detail)
     task_class = body.task_class if body.task_class is not None else source["task_class"]
@@ -2308,7 +2321,7 @@ def relay_task(task_id: str, body: RelayTaskIn, auth=Depends(require_task_auth))
             group_id=None,
             relayed_from_task_id=source["task_id"],
             level=body.level,
-            parent_task_id=source["task_id"],
+            parent_task_id=effective_parent_id,
             dispatch_depth=dispatch_depth,
         )
     except ValueError as e:
@@ -4263,10 +4276,19 @@ def fleet_board(auth=Depends(require_api_key)):
 def fleet_add_task(body: FleetTaskIn, auth=Depends(require_api_key)):
     # #qsbm6z: an agent key may create a task card and assign it to a
     # same-tenant member (acceptance criteria included); the owner's
-    # can_dispatch switch + rate cap gate it exactly like POST /tasks.
-    # Tenant key behaviour is unchanged.
+    # can_dispatch switch + rate/depth caps gate it exactly like
+    # POST /tasks. Tenant key behaviour is unchanged. No-assignee
+    # cards are explicitly allowed for agents too: the card enters the
+    # open claim pool （待领池）, claimable by any same-tenant member;
+    # reviewer == assignee is refused on every creation path
+    # (fleet_service.add_task / Board.add_task), and Board.review
+    # refuses the holder accepting its own card, so a pool card cannot
+    # become self-acceptance. assignee/reviewer are normalized once
+    # here (strip + lower) and that normalized form is used for the
+    # gate, delivery, wake, audit and the stored card alike.
+    assignee = (body.assignee or "").strip().lower() or None
+    reviewer = (body.reviewer or "").strip().lower() or None
     if auth.get("agent_id") is not None:
-        assignee = (body.assignee or "").strip().lower() or None
         try:
             orchestration.check_agent_dispatch(
                 auth["tenant_id"], auth["agent_id"], assignee)
@@ -4278,33 +4300,33 @@ def fleet_add_task(body: FleetTaskIn, auth=Depends(require_api_key)):
                 raise HTTPException(
                     status_code=400,
                     detail=f"agent {assignee} is {row['status']}, not Active")
-    if body.assignee:
+    if assignee:
         # Same server-side can_accept gate as POST /tasks; an assignee
         # role with no agent/profile row is not this gate's business.
         try:
-            cost_service.assert_can_accept(auth["tenant_id"], body.assignee)
+            cost_service.assert_can_accept(auth["tenant_id"], assignee)
         except cost_service.CostError_ as exc:
             raise HTTPException(status_code=exc.status, detail=exc.message)
     t = _fleet_call(fleet_service.add_task, auth["tenant_id"], auth, body.task_id,
                     body.title, body.depends_on, body.hub_task_id,
-                    reviewer=body.reviewer, assignee=body.assignee,
+                    reviewer=reviewer, assignee=assignee,
                     level=body.level, acceptance=body.acceptance)
-    if body.assignee:
+    if assignee:
         # urgent wakes now, normal batches, notice never pushes; the
         # fleet_dispatch delivery itself is the watch/heartbeat payload.
-        wake_notify.notify(auth["tenant_id"], body.assignee,
+        wake_notify.notify(auth["tenant_id"], assignee,
                            "task_assigned", task_id=body.task_id,
                            sender_agent_id=auth.get("agent_id"),
                            level=body.level)
     if auth.get("agent_id") is not None:
         orchestration.record_agent_dispatch(
-            auth["tenant_id"], auth["agent_id"],
-            (body.assignee or "").strip().lower() or None,
+            auth["tenant_id"], auth["agent_id"], assignee,
             "fleet_card", t.id)
     _fleet_audit(auth, "fleet.task.add", t.id, {
         "hub_task_id": body.hub_task_id,
         "created_by_agent_id": auth.get("agent_id"),
-        "assignee": body.assignee,
+        "assignee": assignee,
+        "reviewer": reviewer,
         "acceptance": (body.acceptance or "")[:500],
         "title_summary": body.title[:200],
     })

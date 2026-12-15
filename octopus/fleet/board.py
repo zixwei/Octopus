@@ -137,13 +137,18 @@ class Board:
                 raise FleetError(f"{task_id} exists")
             status = TaskStatus(status)
             assignee = self._norm(assignee) if assignee else None
+            reviewer = self._norm(reviewer) if reviewer else None
+            if assignee and reviewer and assignee == reviewer:
+                raise FleetError(
+                    "reviewer may not be the assignee "
+                    "(执行者不能自验收: reviewer must differ from assignee)")
             if assignee and status == TaskStatus.OPEN:
                 status = TaskStatus.PENDING_HANDOFF
             if status == TaskStatus.PENDING_HANDOFF and not assignee:
                 raise FleetError("pending_handoff （待接手） needs a designated assignee")
             t = Task(task_id, title, list(depends_on), status=status, parent=parent,
                      dispatcher=self._norm(dispatcher) if dispatcher else None,
-                     reviewer=self._norm(reviewer) if reviewer else None,
+                     reviewer=reviewer,
                      assignee=assignee)
             if acceptance:
                 t.snapshot.acceptance = list(acceptance)

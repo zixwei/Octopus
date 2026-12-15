@@ -163,10 +163,12 @@ def tenant_send_as_map() -> dict:
 
 
 def task_delegation_map() -> dict:
-    """P1-1b (Q2): tenant_id -> {creator_agent_id: [assignee_agent_ids]}.
+    """Legacy P1-1b (Q2) whitelist map: tenant_id -> {creator: [assignees]}.
 
-    Read fresh per call. Malformed JSON or an invalid entry fails closed:
-    that entry is dropped (the creator may delegate to nobody).
+    #qsbm6z superseded the whitelist gate (same-tenant dispatch by
+    default, gated by can_dispatch + rate/depth caps); this parser is
+    kept only for the legacy can_delegate_task helper and no longer
+    gates dispatch. Read fresh per call; malformed entries are dropped.
     """
     raw = os.environ.get(TASK_DELEGATION_ENV, "")
     if not raw:

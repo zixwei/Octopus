@@ -297,11 +297,13 @@ def _call_tool(name: str, args: dict, auth: dict) -> dict:
         acceptance = _s(args, "acceptance_criteria")
         parent_task_id = _s(args, "parent_task_id") or None
         dispatch_depth = 0
+        effective_parent_id = parent_task_id
         if caller_agent:
             try:
-                dispatch_depth = orchestrator.check_agent_dispatch(
-                    tenant_id, caller_agent, target,
-                    parent_task_id=parent_task_id)
+                dispatch_depth, effective_parent_id = \
+                    orchestrator.check_agent_dispatch(
+                        tenant_id, caller_agent, target,
+                        parent_task_id=parent_task_id)
             except orchestrator.DispatchDenied as exc:
                 raise HTTPException(status_code=exc.status,
                                     detail=exc.detail)
@@ -313,7 +315,7 @@ def _call_tool(name: str, args: dict, auth: dict) -> dict:
             body=body_text,
             level=level,
             acceptance_criteria=acceptance,
-            parent_task_id=parent_task_id,
+            parent_task_id=effective_parent_id,
             dispatch_depth=dispatch_depth,
         )
         if caller_agent:
@@ -325,7 +327,7 @@ def _call_tool(name: str, args: dict, auth: dict) -> dict:
                 "task_id": task["task_id"], "agent_id": target,
                 "created_by_agent_id": caller_agent,
                 "dispatch_depth": dispatch_depth,
-                "parent_task_id": parent_task_id,
+                "parent_task_id": effective_parent_id,
                 "acceptance_criteria": acceptance[:500],
                 "title_summary": title[:200],
                 "principal": {"kind": "agent", "agent_id": caller_agent},
