@@ -286,7 +286,7 @@ void main() {
     expect(find.text('记忆'), findsOneWidget);
 
     await tester.pumpWidget(_wrap(const AdminHubPage(), api));
-    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 200));
     expect(find.text('连接器'), findsAtLeastNWidgets(1));
     expect(find.text('预算'), findsOneWidget);
     expect(find.text('密钥库'), findsOneWidget);
