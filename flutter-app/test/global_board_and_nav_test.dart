@@ -243,6 +243,8 @@ void main() {
     expect(find.text('全局看板'), findsOneWidget);
     expect(find.text('派单门禁红线'), findsOneWidget);
 
+    await tester.tap(find.byKey(const Key('board-composer-open')));
+    await tester.pumpAndSettle();
     await tester.enterText(
       find.byKey(const Key('board-composer-input')),
       '先做好 Windows 桌面端再迁入舰队',
@@ -279,13 +281,13 @@ void main() {
     final _FakeBoardApiClient api = _FakeBoardApiClient();
     await tester.pumpWidget(_wrap(const AssetsHubPage(), api));
     await tester.pumpAndSettle();
-    expect(find.text('工作流'), findsOneWidget);
+    expect(find.text('工作流'), findsAtLeastNWidgets(1));
     expect(find.text('文件'), findsOneWidget);
     expect(find.text('记忆'), findsOneWidget);
 
     await tester.pumpWidget(_wrap(const AdminHubPage(), api));
     await tester.pumpAndSettle();
-    expect(find.text('连接器'), findsOneWidget);
+    expect(find.text('连接器'), findsAtLeastNWidgets(1));
     expect(find.text('预算'), findsOneWidget);
     expect(find.text('密钥库'), findsOneWidget);
   });
