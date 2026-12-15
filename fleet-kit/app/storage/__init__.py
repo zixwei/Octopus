@@ -109,6 +109,19 @@ CREATE TABLE IF NOT EXISTS messages (
     protocol TEXT,
     protocol_version TEXT
 );
+-- Read/unread inbox (#lag7yd): per-message read marks for the owner
+-- console, Hub-side so every device agrees. A row = read; deleting
+-- the latest row = manually marked unread again.
+CREATE TABLE IF NOT EXISTS message_reads (
+    tenant_id TEXT NOT NULL,
+    reader_agent_id TEXT NOT NULL DEFAULT 'console',
+    message_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    read_at TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, reader_agent_id, message_id)
+);
+CREATE INDEX IF NOT EXISTS idx_message_reads_agent
+    ON message_reads (tenant_id, reader_agent_id, agent_id);
 CREATE TABLE IF NOT EXISTS message_receipts (
     message_id TEXT NOT NULL,
     recipient_agent_id TEXT NOT NULL,
@@ -5919,3 +5932,80 @@ def list_task_handoffs(
     with connect() as conn:
         rows = conn.execute(sql, params).fetchall()
     return [_handoff_row_to_dict(r) for r in rows]
+
+
+# --- Read/unread inbox (#lag7yd) -------------------------------------
+# Unread = messages an agent sent to the owner console that have no
+# read mark. Task and plain messages share one口径; dispatch/approval
+# flavoured events count as high priority.
+
+_HIGH_PRIORITY_EVENTS = ("dispatched", "task.created", "approval.requested",
+                         "fleet.decision_needed")
+
+
+def inbox_unread(tenant_id, reader="console"):
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT m.sender_agent_id AS agent_id, COUNT(*) AS unread, "
+            "SUM(CASE WHEN m.event_type IN (%s) THEN 1 ELSE 0 END) "
+            "AS high_priority, MAX(m.created_at) AS latest_at "
+            "FROM messages m LEFT JOIN message_reads r "
+            "ON r.tenant_id = m.tenant_id AND r.reader_agent_id = ? "
+            "AND r.message_id = m.message_id "
+            "WHERE m.tenant_id = ? AND m.recipient_agent_id = ? "
+            "AND m.sender_agent_id != ? AND r.message_id IS NULL "
+            "GROUP BY m.sender_agent_id ORDER BY latest_at DESC"
+            % ",".join("?" * len(_HIGH_PRIORITY_EVENTS)),
+            (*_HIGH_PRIORITY_EVENTS, reader, tenant_id, reader, reader),
+        ).fetchall()
+    agents = [dict(r) for r in rows]
+    return {"total": sum(a["unread"] for a in agents), "agents": agents}
+
+
+def inbox_mark_read(tenant_id, agent_id, reader="console", message_ids=None):
+    from datetime import datetime, timezone
+    now = datetime.now(timezone.utc).isoformat()
+    with connect() as conn:
+        if message_ids:
+            marks = ",".join("?" * len(message_ids))
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO message_reads "
+                "(tenant_id, reader_agent_id, message_id, agent_id, read_at) "
+                "SELECT tenant_id, ?, message_id, sender_agent_id, ? "
+                "FROM messages WHERE tenant_id = ? "
+                "AND sender_agent_id = ? AND recipient_agent_id = ? "
+                f"AND message_id IN ({marks})",
+                (reader, now, tenant_id, agent_id, reader, *message_ids))
+        else:
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO message_reads "
+                "(tenant_id, reader_agent_id, message_id, agent_id, read_at) "
+                "SELECT tenant_id, ?, message_id, sender_agent_id, ? "
+                "FROM messages WHERE tenant_id = ? "
+                "AND sender_agent_id = ? AND recipient_agent_id = ?",
+                (reader, now, tenant_id, agent_id, reader))
+        conn.commit()
+        return cur.rowcount
+
+
+def inbox_mark_unread(tenant_id, agent_id, reader="console", message_id=None):
+    """Manual unread: drop the read mark of one message (default the
+    latest read one from this agent). Returns rows removed."""
+    with connect() as conn:
+        if not message_id:
+            row = conn.execute(
+                "SELECT r.message_id FROM message_reads r "
+                "JOIN messages m ON m.message_id = r.message_id "
+                "AND m.tenant_id = r.tenant_id "
+                "WHERE r.tenant_id = ? AND r.reader_agent_id = ? "
+                "AND r.agent_id = ? ORDER BY m.created_at DESC LIMIT 1",
+                (tenant_id, reader, agent_id)).fetchone()
+            if row is None:
+                return 0
+            message_id = row["message_id"]
+        cur = conn.execute(
+            "DELETE FROM message_reads WHERE tenant_id = ? "
+            "AND reader_agent_id = ? AND agent_id = ? AND message_id = ?",
+            (tenant_id, reader, agent_id, message_id))
+        conn.commit()
+        return cur.rowcount

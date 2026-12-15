@@ -282,8 +282,10 @@ from octopus.fleet import FleetError  # importable via app._p0_path (imported by
 app = FastAPI(title="Octopus Hub", version="1.0.0-fleet-kit")
 from app.routers import adapters as _adapters_router
 from app.routers import costs as _costs_router
+from app.routers import inbox as _inbox_router
 
 app.include_router(_costs_router.router)
+app.include_router(_inbox_router.router)
 app.include_router(_adapters_router.router)
 from app.routers.costs import _cost_call  # noqa: E402,F401  (fleet deliver path)
 logger = logging.getLogger("agent_fleet_hub")

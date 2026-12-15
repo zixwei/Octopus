@@ -606,6 +606,15 @@ class ApiClient {
     return get('/quota');
   }
 
+  /// 已读未读收件箱 (#lag7yd): Hub 按消息粒度存已读, 多端同步。
+  Future<Map<String, dynamic>> getUnread() => get('/inbox/unread');
+
+  Future<Map<String, dynamic>> markRead(String agentId) =>
+      post('/inbox/read', data: <String, dynamic>{'agent_id': agentId});
+
+  Future<Map<String, dynamic>> markUnread(String agentId) =>
+      post('/inbox/unread', data: <String, dynamic>{'agent_id': agentId});
+
   Future<void> setBudgetLimit(
       String tenantId, int limitCents, String approvalId) async {
     await put(
