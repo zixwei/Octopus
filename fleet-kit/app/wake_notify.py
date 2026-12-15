@@ -62,6 +62,7 @@ REASONS = frozenset({
     "group_message",   # group chat message delivered to this agent (no @)
     "delivery_retry",  # un-ACKed delivery retry escalation (step 1)
     "fleet_urgent",    # fleet block/escalate urgent wake (step 2)
+    "task_returned",   # #qsbm6z: assignee returned a dispatched task
 })
 
 LEVELS = ("urgent", "normal", "notice")

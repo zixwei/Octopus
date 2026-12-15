@@ -173,15 +173,14 @@ def test_group_isolation_across_tenants(fresh_db):
     assert got.json() == []
 
 
-def test_agent_creator_non_whitelisted_assignee_403_nothing_created(
-    fresh_db, monkeypatch
-):
+def test_agent_creator_can_dispatch_off_403_nothing_created(fresh_db):
+    # #qsbm6z: the old AI_FLEET_TASK_DELEGATION whitelist no longer
+    # gates same-tenant dispatch; the owner's can_dispatch switch does.
     client = fresh_db
-    monkeypatch.setenv(
-        "AI_FLEET_TASK_DELEGATION",
-        json.dumps({"tenant-a": {"orch": ["worker"]}}),
-    )
     _register_agents(client, ["orch", "worker", "helper"])
+    r = client.patch("/agents/orch", headers=_tenant_headers(),
+                     json={"can_dispatch": False})
+    assert r.status_code == 200, r.text
     r = _batch(
         client,
         [_task("worker"), _task("helper")],

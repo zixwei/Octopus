@@ -27,7 +27,14 @@ CREATE TABLE IF NOT EXISTS agents (
     last_seen_at TEXT,
     product TEXT NOT NULL DEFAULT '',
     role TEXT NOT NULL DEFAULT '',
-    sort_order INTEGER
+    -- #qsbm6z: owner switch for agent-to-agent dispatch. Default ON:
+    -- same-tenant agents may dispatch to each other unless the owner
+    -- turns this off in the app (PATCH /agents/{id}).
+    can_dispatch INTEGER NOT NULL DEFAULT 1,
+    sort_order INTEGER,
+    -- #jwwcpv: owner disconnected this agent (keys revoked, offline).
+    -- NULL = never disconnected / reconnected since.
+    disconnected_at TEXT
 );
 -- Agent wake channels (app/wake_notify.py): how the Hub wakes an agent
 -- when new work lands. One row per (tenant, agent). webhook_secret is
@@ -91,8 +98,28 @@ CREATE TABLE IF NOT EXISTS tasks (
     failure_reason TEXT,
     attempt_count INTEGER NOT NULL DEFAULT 0,
     report_message_id TEXT,
-    archived_at TEXT
+    archived_at TEXT,
+    -- #qsbm6z: agent dispatch chain. acceptance_criteria is what the
+    -- dispatcher wrote for the assignee; parent_task_id + dispatch_depth
+    -- bound A->B->A loops (root agent dispatch = depth 1).
+    acceptance_criteria TEXT NOT NULL DEFAULT '',
+    parent_task_id TEXT,
+    dispatch_depth INTEGER NOT NULL DEFAULT 0
 );
+-- #qsbm6z: one row per agent dispatch (hub task / batch item / relay /
+-- fleet card / remote MCP send_task). Backs the per-agent rate limit;
+-- the audit log remains the full who->whom record.
+CREATE TABLE IF NOT EXISTS agent_dispatch_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tenant_id TEXT NOT NULL,
+    creator_agent_id TEXT NOT NULL,
+    assignee_agent_id TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL,
+    ref_id TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_dispatch_log_creator
+    ON agent_dispatch_log (tenant_id, creator_agent_id, created_at);
 CREATE TABLE IF NOT EXISTS messages (
     idempotency_key TEXT PRIMARY KEY,
     message_id TEXT NOT NULL,
@@ -967,10 +994,20 @@ def init_db() -> None:
             conn.execute(
                 "ALTER TABLE agents ADD COLUMN role TEXT NOT NULL DEFAULT ''"
             )
+        # #qsbm6z: dispatch switch, default ON for existing members.
+        if "can_dispatch" not in cols:
+            conn.execute(
+                "ALTER TABLE agents ADD COLUMN can_dispatch "
+                "INTEGER NOT NULL DEFAULT 1"
+            )
         # #yta086 owner drag-reorder: NULL = never ordered (falls back to
         # created_at, after every explicitly ordered row).
         if "sort_order" not in cols:
             conn.execute("ALTER TABLE agents ADD COLUMN sort_order INTEGER")
+        if "disconnected_at" not in cols:
+            conn.execute(
+                "ALTER TABLE agents ADD COLUMN disconnected_at TEXT"
+            )
         # Migrate older tasks tables (no creator column). NULL = created
         # with a tenant/admin credential.
         task_cols = {
@@ -1010,6 +1047,19 @@ def init_db() -> None:
         # changes status, it only moves the task out of the active list.
         if "archived_at" not in task_cols:
             conn.execute("ALTER TABLE tasks ADD COLUMN archived_at TEXT")
+        # #qsbm6z: dispatch chain fields (see SCHEMA comment).
+        if "acceptance_criteria" not in task_cols:
+            conn.execute(
+                "ALTER TABLE tasks ADD COLUMN acceptance_criteria "
+                "TEXT NOT NULL DEFAULT ''"
+            )
+        if "parent_task_id" not in task_cols:
+            conn.execute("ALTER TABLE tasks ADD COLUMN parent_task_id TEXT")
+        if "dispatch_depth" not in task_cols:
+            conn.execute(
+                "ALTER TABLE tasks ADD COLUMN dispatch_depth "
+                "INTEGER NOT NULL DEFAULT 0"
+            )
         # T09: persist the envelope's correlation fields (they used to be
         # built and then dropped). Rows from before the migration keep
         # NULL and are reported as unattributed, never back-filled.
@@ -1315,14 +1365,15 @@ def set_agent_status(agent_id, status, tenant_id=None):
     return False
 
 
-def update_agent_profile(agent_id, tenant_id, name, role, capabilities=None):
+def update_agent_profile(agent_id, tenant_id, name, role, capabilities=None,
+                         can_dispatch=None):
     """Owner edits a member's display name / duty. agent_id and product
     never change here, so the agent's key and connection stay valid.
     Emits agent.updated in the same transaction when something actually
     changes. Returns False only when the agent is not in the tenant."""
     with connect() as conn:
         before = conn.execute(
-            "SELECT name, role, capabilities FROM agents WHERE agent_id = ? AND tenant_id = ?",
+            "SELECT name, role, capabilities, can_dispatch FROM agents WHERE agent_id = ? AND tenant_id = ?",
             (agent_id, tenant_id),
         ).fetchone()
         if before is None:
@@ -1330,13 +1381,18 @@ def update_agent_profile(agent_id, tenant_id, name, role, capabilities=None):
         import json as _json
         new_caps = (before["capabilities"] if capabilities is None
                     else _json.dumps(capabilities, ensure_ascii=False))
+        new_can_dispatch = (
+            before["can_dispatch"] if can_dispatch is None
+            else (1 if can_dispatch else 0))
         if (before["name"] == name and before["role"] == role
-                and before["capabilities"] == new_caps):
+                and before["capabilities"] == new_caps
+                and before["can_dispatch"] == new_can_dispatch):
             return True
         conn.execute(
-            "UPDATE agents SET name = ?, role = ?, capabilities = ?"
+            "UPDATE agents SET name = ?, role = ?, capabilities = ?,"
+            " can_dispatch = ?"
             " WHERE agent_id = ? AND tenant_id = ?",
-            (name, role, new_caps, agent_id, tenant_id),
+            (name, role, new_caps, new_can_dispatch, agent_id, tenant_id),
         )
         if capabilities is not None:
             # Sole source: PATCH writes the table; the column above is
@@ -1367,7 +1423,8 @@ def update_agent_profile(agent_id, tenant_id, name, role, capabilities=None):
             task_id=agent_id,
             event_type="agent.updated",
             payload={"agent_id": agent_id, "name": name, "role": role,
-                         "capabilities": _json.loads(new_caps)},
+                         "capabilities": _json.loads(new_caps),
+                         "can_dispatch": bool(new_can_dispatch)},
         )
         insert_hub_event(
             conn, tenant_id=tenant_id, task_id=agent_id,
@@ -2317,7 +2374,9 @@ def set_task_status_atomic(
     unchanged). Fields are omitted, never null placeholders.
     """
     with connect() as conn:
-        if to_status == "failed":
+        if to_status in ("failed", "cancelled"):
+            # #qsbm6z: a returned dispatch lands as cancelled with the
+            # assignee's reason in failure_reason (same column, same CAS).
             cur = conn.execute(
                 "UPDATE tasks SET status = ?, updated_at = ?, "
                 "failure_reason = COALESCE(?, failure_reason) "
@@ -2364,7 +2423,7 @@ def set_task_status_atomic(
                 "to": to_status,
                 "agent_id": row["agent_id"],
             }
-            if to_status == "failed" and row["failure_reason"] is not None:
+            if to_status in ("failed", "cancelled") and row["failure_reason"] is not None:
                 payload["reason"] = row["failure_reason"]
             if to_status == "completed" and row["report_message_id"] is not None:
                 payload["report_message_id"] = row["report_message_id"]
@@ -2586,6 +2645,7 @@ def insert_task(
     created_by_agent_id=None, trace_id=None, task_class="REQUIRED",
     group_id=None, relayed_from_task_id=None,
     dispatch_key=None, body_envelope=None, level="normal",
+    acceptance_criteria="", parent_task_id=None, dispatch_depth=0,
 ):
     """Insert a task and its task.created outbox row in one transaction.
 
@@ -2623,10 +2683,11 @@ def insert_task(
                 ).fetchone()
                 return row["task_id"], False
         conn.execute(
-            "INSERT INTO tasks (task_id, tenant_id, agent_id, title, status, created_at, updated_at, created_by_agent_id, trace_id, task_class, group_id, relayed_from_task_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO tasks (task_id, tenant_id, agent_id, title, status, created_at, updated_at, created_by_agent_id, trace_id, task_class, group_id, relayed_from_task_id, acceptance_criteria, parent_task_id, dispatch_depth) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (task_id, tenant_id, agent_id, title, status, created_at, updated_at,
              created_by_agent_id, trace_id, task_class, group_id,
-             relayed_from_task_id),
+             relayed_from_task_id, acceptance_criteria or "",
+             parent_task_id, int(dispatch_depth or 0)),
         )
         # #yrqyzz: task.created in the same transaction as the INSERT
         # (design §1.4; legacy issue 2). Sender = created_by_agent_id when
@@ -4675,6 +4736,26 @@ def has_issued_agent_key(tenant_id, agent_id) -> bool:
     return row is not None
 
 
+def record_dispatch_log(tenant_id, creator_agent_id, assignee_agent_id,
+                        kind, ref_id, created_at):
+    with connect() as conn:
+        conn.execute(
+            "INSERT INTO agent_dispatch_log (tenant_id, creator_agent_id,"
+            " assignee_agent_id, kind, ref_id, created_at)"
+            " VALUES (?,?,?,?,?,?)",
+            (tenant_id, creator_agent_id, assignee_agent_id or "", kind,
+             ref_id or "", created_at))
+        conn.commit()
+
+
+def count_recent_dispatches(tenant_id, creator_agent_id, since_iso) -> int:
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) AS n FROM agent_dispatch_log"
+            " WHERE tenant_id = ? AND creator_agent_id = ?"
+            " AND created_at >= ?",
+            (tenant_id, creator_agent_id, since_iso)).fetchone()
+    return int(row["n"]) if row else 0
 def register_nexus_proof(tenant_id, record, source_agent_id, registered_at):
     """Insert one proof registration; same (tenant, proof_hash) returns
     the existing row with stored=False (idempotent)."""
@@ -4706,6 +4787,48 @@ def latest_nexus_proof(tenant_id):
             " ORDER BY registered_at DESC, proof_hash DESC LIMIT 1",
             (tenant_id,)).fetchone()
     return dict(row) if row else None
+def disconnect_agent(tenant_id, agent_id, now_iso):
+    """#jwwcpv: owner disconnects a connected agent, atomically.
+
+    Revokes every issued agent key, suspends the member (so env-key
+    credentials are refused too -- identity requires Active), clears
+    last_seen (presence offline immediately), marks runners offline and
+    stamps disconnected_at. Returns {previous_status, revoked_keys} or
+    None when the agent is not in this tenant. Reconnect is the normal
+    new-connect-code redeem, which reactivates and clears the stamp."""
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT status FROM agents WHERE agent_id=? AND tenant_id=?",
+            (agent_id, tenant_id)).fetchone()
+        if row is None:
+            return None
+        previous = row["status"]
+        cur = conn.execute(
+            "UPDATE issued_agent_keys SET revoked_at=? WHERE tenant_id=?"
+            " AND agent_id=? AND revoked_at IS NULL",
+            (now_iso, tenant_id, agent_id))
+        revoked = cur.rowcount
+        conn.execute(
+            "UPDATE agents SET status='Suspended', last_seen_at=NULL,"
+            " disconnected_at=? WHERE agent_id=? AND tenant_id=?",
+            (now_iso, agent_id, tenant_id))
+        conn.execute(
+            "UPDATE agent_runners SET status='offline', is_active=0,"
+            " updated_at=? WHERE tenant_id=? AND agent_id=?",
+            (now_iso, tenant_id, agent_id))
+        if previous != "Suspended":
+            from app.messaging import build_envelope
+            envelope = build_envelope(
+                tenant_id=tenant_id, sender_agent_id="console",
+                recipient_agent_id="console", task_id=agent_id,
+                event_type="agent.status.changed",
+                payload={"agent_id": agent_id, "from": previous,
+                         "to": "Suspended", "reason": "disconnected"})
+            insert_hub_event(
+                conn, tenant_id=tenant_id, task_id=agent_id,
+                event_type="agent.status.changed", envelope=envelope)
+        conn.commit()
+    return {"previous_status": previous, "revoked_keys": revoked}
 
 
 def revoke_issued_agent_keys(tenant_id, agent_id, revoked_at) -> int:
@@ -4863,7 +4986,8 @@ def redeem_connect_code(code_hash, agent_key_hash, now_iso, now_dt,
                 now_iso)
         else:
             conn.execute(
-                "UPDATE agents SET name=?, product=?, status='Active'"
+                "UPDATE agents SET name=?, product=?, status='Active',"
+                " disconnected_at=NULL"
                 " WHERE agent_id=?",
                 (name, self_product, agent_id),
             )

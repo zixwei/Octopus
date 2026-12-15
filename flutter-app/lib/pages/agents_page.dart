@@ -672,6 +672,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
             ? '还没连上: 发连接码给它'
             : '等批准: ${pending.first.operation}';
       case AgentState.offline:
+        if (agent.isDisconnected) return '已断开';
         return agent.status.toLowerCase() == 'suspended' ? '已暂停' : '离线';
       case AgentState.idle:
         if (agent.leaseTaskId.isNotEmpty) {
@@ -780,13 +781,18 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
         position & const Size(1, 1),
         Offset.zero & overlay.size,
       ),
-      items: const <PopupMenuEntry<String>>[
-        PopupMenuItem<String>(value: 'edit', child: Text('编辑成员')),
-        PopupMenuItem<String>(value: 'main', child: Text('设为主聊')),
-        PopupMenuItem<String>(value: 'wake', child: Text('唤醒方式')),
-        PopupMenuItem<String>(value: 'unread', child: Text('标为未读')),
+      items: <PopupMenuEntry<String>>[
+        const PopupMenuItem<String>(value: 'edit', child: Text('编辑成员')),
+        const PopupMenuItem<String>(value: 'main', child: Text('设为主聊')),
+        const PopupMenuItem<String>(value: 'wake', child: Text('唤醒方式')),
+        // #jwwcpv: 已连接成员可断开 (二次确认在 _disconnectMember)。
+        if (agent.status.toLowerCase() == 'active')
+          const PopupMenuItem<String>(
+              value: 'disconnect', child: Text('断开连接')),
+        const PopupMenuItem<String>(value: 'unread', child: Text('标为未读')),
       ],
     );
+    if (choice == 'disconnect' && mounted) await _disconnectMember(agent);
     if (choice == 'main') await _setMainSlot(agent.agentId);
     if (choice == 'wake' && mounted) await _openWakeChannel(agent);
     if (choice == 'edit' && mounted) await _openEditMember(agent);
@@ -809,6 +815,44 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                 email: email, webhookUrl: webhookUrl, webhookSecret: secret),
       ),
     );
+  }
+
+  /// #jwwcpv: 断开已连接成员。二次确认防误点; 断开后立即离线且
+  /// agent_key 失效, 之后重新发连接码可连回同一成员。
+  Future<void> _disconnectMember(Agent agent) async {
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext dialogContext) => AlertDialog(
+        title: Text('断开 ${agent.displayName}?'),
+        content: const Text(
+            '断开后它会立即离线, 现在的连接密钥失效, 不能再接活或回报。'
+            '之后重新发一个连接码, 还能连回这个成员。'),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('断开连接'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      await ref.read(apiClientProvider).disconnectAgent(agent.agentId);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('已断开 ${agent.displayName}')),
+      );
+      await _refresh();
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('断开失败: ${e.message}')),
+      );
+    }
   }
 
   /// 编辑成员: 改显示名/职责存 Hub, agent_id 不变连接不断;
@@ -2305,6 +2349,7 @@ class _EditMemberDialogState extends ConsumerState<_EditMemberDialog> {
   late final TextEditingController _capabilities = TextEditingController(
       text: widget.agent.capabilities.join(', '));
   late String _responseTier = widget.agent.responseTier;
+  late bool _canDispatch = widget.agent.canDispatch;
   bool _busy = false;
   String? _error;
 
@@ -2338,6 +2383,7 @@ class _EditMemberDialogState extends ConsumerState<_EditMemberDialog> {
                 .where((String t) => t.isNotEmpty)
                 .toList(),
             responseTier: _responseTier,
+            canDispatch: _canDispatch,
           );
       // 本地旧映射同步一份, 兜底显示与 Hub 一致。
       await ref.read(vendorStoreProvider).setRole(widget.agent.agentId, role);
@@ -2401,6 +2447,16 @@ class _EditMemberDialogState extends ConsumerState<_EditMemberDialog> {
                   : (String? v) {
                       if (v != null) setState(() => _responseTier = v);
                     },
+            ),
+            const SizedBox(height: AppSpacing.md),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('允许派活给其他成员'),
+              subtitle: const Text('关掉后该成员派活会被拒绝, 并收到明确提示'),
+              value: _canDispatch,
+              onChanged: _busy
+                  ? null
+                  : (bool v) => setState(() => _canDispatch = v),
             ),
             const SizedBox(height: AppSpacing.md),
             Text(

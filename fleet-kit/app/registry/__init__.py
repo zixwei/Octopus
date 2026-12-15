@@ -123,6 +123,8 @@ def get_agent(agent_id: str, tenant_id: str | None = None):
     _enrich_presence(row)
     row["subscription_status"], row["subscription_expires_at"] = db.subscription_summary_for_agent(row["tenant_id"], row["agent_id"])
     row["is_demo"] = row["tenant_id"] == "demo-tenant"
+    # #qsbm6z: dispatch switch as a real bool (default ON).
+    row["can_dispatch"] = bool(row.get("can_dispatch", 1))
     return row
 
 
@@ -146,6 +148,7 @@ def list_agents(tenant_id: str | None = None):
         _enrich_presence(row, board=boards[tid])
         row["subscription_status"], row["subscription_expires_at"] = db.subscription_summary_for_agent(row["tenant_id"], row["agent_id"])
         row["is_demo"] = row["tenant_id"] == "demo-tenant"
+        row["can_dispatch"] = bool(row.get("can_dispatch", 1))
         out.append(row)
     return out
 
@@ -184,7 +187,8 @@ def _unsafe_text(s):
     )
 
 
-def update_agent_profile(tenant_id: str, agent_id: str, name, role, capabilities=None) -> dict:
+def update_agent_profile(tenant_id: str, agent_id: str, name, role, capabilities=None,
+                         can_dispatch=None) -> dict:
     """Owner edits display name / duty. None = leave unchanged; name may
     not become empty; role may be cleared to ''. Chinese names allowed.
     agent_id/product untouched, so the connection stays valid."""
@@ -202,6 +206,7 @@ def update_agent_profile(tenant_id: str, agent_id: str, name, role, capabilities
     new_caps = None
     if capabilities is not None:
         new_caps = validate_capabilities(capabilities)
-    if not db.update_agent_profile(agent_id, tenant_id, new_name, new_role, new_caps):
+    if not db.update_agent_profile(agent_id, tenant_id, new_name, new_role, new_caps,
+                                   can_dispatch=can_dispatch):
         raise ValueError(f"agent {agent_id} not found")
     return get_agent(agent_id, tenant_id)

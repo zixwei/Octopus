@@ -309,15 +309,14 @@ def test_send_task_dispatches_and_respects_delegation(hub, monkeypatch):
     got = _call_tool(hub, "get_task", {"task_id": task_id})
     assert got["data"]["task"]["agent_id"] == "antigravity"
 
-    # Agent credential without delegation whitelist / issued-key pairing
-    # is refused, same boundary as REST POST /tasks.
+    # #qsbm6z: same-tenant agent dispatch is open by default (no
+    # whitelist / issued-key pairing needed), same gate as REST.
     monkeypatch.setattr(storage, "has_issued_agent_key", lambda *a, **k: False)
     monkeypatch.delenv("AI_FLEET_TASK_DELEGATION", raising=False)
     is_err, payload = _call_tool_raw(
-        hub, "send_task", {"agent_id": "muse", "title": "越权派单"}
+        hub, "send_task", {"agent_id": "muse", "title": "同租户派单"}
     )
-    assert is_err is True
-    assert "not permitted" in payload["error"]
+    assert is_err is False, payload
 
     # Non-string arguments are a clean tool error, never a 500.
     is_err, _ = _call_tool_raw(
