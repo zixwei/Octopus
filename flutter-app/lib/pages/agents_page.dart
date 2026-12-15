@@ -92,6 +92,15 @@ AgentState deriveAgentState(
   );
   if (status == 'pending' || hasPendingApproval) return AgentState.waiting;
   if (status != 'active') return AgentState.offline;
+  // Single source of truth (#hm5vqj): Hub presence decides online/offline
+  // for row text, status dot and top counts alike. An Active agent whose
+  // presence is offline/lease_expired is offline everywhere, never
+  // counted idle while its row says 离线. Empty presence (old Hub)
+  // falls back to task-derived state.
+  if (agent.presenceState == 'offline' ||
+      agent.presenceState == 'lease_expired') {
+    return AgentState.offline;
+  }
   final bool working = tasks.any(
     (TaskItem t) => t.agentId == agent.agentId && t.status == 'working',
   );
@@ -534,7 +543,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
         if (agent.leaseTaskId.isNotEmpty) {
           return '在线 · 持有租约 ${agent.leaseAttemptId}';
         }
-        return agent.presenceState == 'online' ? '在线 · 空闲' : '离线 · 空闲';
+        return agent.presenceState == 'online' ? '在线 · 空闲' : '空闲';
     }
   }
 
