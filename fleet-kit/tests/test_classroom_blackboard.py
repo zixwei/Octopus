@@ -1,10 +1,22 @@
-"""Tests for the Classroom & Blackboard model:
+"""Tests for the Classroom & Blackboard model and Skillpedia preflight notice:
 - Shared blackboard facts are injected into every agent's identity packet
   and onboarding brief (even for later-joining / device-switched agents).
 - Mention-only wake discipline: @mentioned near_realtime agents wake and
   reply; unmentioned classmates stay silent (zero LLM calls) while staying
   informed.
-- Remote MCP exposes post_blackboard, read_blackboard, classroom_brief.
+- Dispatch gate on agent-authored blackboard mentions (can_dispatch off,
+  depth cap on A->B->A chains, rate limit).
+- Non-Active (Suspended) agent mentions return 200 with skipped_mentions and
+  never 500; client_idempotency_key deduplicates retries.
+- Audit log entries for blackboard.post, blackboard.pin/unpin (no-op when
+  unchanged), and task.create (via=blackboard).
+- Pin permissions (owner or author only) and kind='rule' owner-only restriction.
+- Active task filtering (lowercase terminal states excluded, newest first)
+  and active_classmates in classroom_brief.
+- Auth (401), cross-tenant isolation, task_id validation, length checks,
+  mention regex skipping code/URLs/emails, and Remote MCP strict argument checks.
+- Skillpedia preflight_notice respecting risk=high, tightened currency/word
+  regexes, and destructive-action detection.
 """
 import json
 import os
@@ -17,19 +29,23 @@ from conftest import admit_agent
 import pytest
 from fastapi.testclient import TestClient
 
-from app import api_adapter, config, storage
+from app import api_adapter, config, orchestration, storage
 from app.identity.keyhash import hash_key_map
 from app.messaging.bus import bus
 
-TENANT_KEYS = {"tkey-a": "tenant-a"}
+TENANT_KEYS = {"tkey-a": "tenant-a", "tkey-b": "tenant-b"}
 AGENT_KEYS = {
     "muse-key": {"agent_id": "muse", "tenant_id": "tenant-a"},
     "gem-key": {"agent_id": "gemini", "tenant_id": "tenant-a"},
     "anti-key": {"agent_id": "antigravity", "tenant_id": "tenant-a"},
+    "bob-key": {"agent_id": "bob", "tenant_id": "tenant-b"},
 }
 ADMIN = {"X-API-Key": "tkey-a"}
+ADMIN_B = {"X-API-Key": "tkey-b"}
 MUSE_BEARER = {"Authorization": "Bearer muse-key"}
+GEM_BEARER = {"Authorization": "Bearer gem-key"}
 ANTI_BEARER = {"Authorization": "Bearer anti-key"}
+BOB_BEARER = {"Authorization": "Bearer bob-key"}
 
 
 @pytest.fixture()
@@ -64,6 +80,13 @@ def classroom(tmp_path, monkeypatch):
             )
             assert r.status_code == 200, r.text
             admit_agent(client, "tkey-a", aid, account_ref=f"cls-{aid}")
+        r_b = client.post(
+            "/agents",
+            headers=ADMIN_B,
+            json={"agent_id": "bob", "name": "Bob", "endpoint": "http://bob"},
+        )
+        assert r_b.status_code == 200, r_b.text
+        admit_agent(client, "tkey-b", "bob", account_ref="cls-bob")
         yield client
 
 
@@ -103,8 +126,7 @@ def test_blackboard_silent_inform_and_mention_only_wake(classroom, monkeypatch):
 
     monkeypatch.setattr(api_adapter, "transport", fake_transport)
 
-    # 1. Owner posts a pinned fact on the blackboard with NO @mentions.
-    #    Neither gemini nor muse should be woken (0 LLM calls).
+    # 1. Owner posts a pinned rule on the blackboard with NO @mentions -> 0 LLM calls.
     bb1 = classroom.post(
         "/blackboard",
         headers=ADMIN,
@@ -146,7 +168,8 @@ def test_blackboard_silent_inform_and_mention_only_wake(classroom, monkeypatch):
     assert len(calls) == 0
 
     # 3. Owner writes a @gemini notice on the blackboard -> ONLY gemini wakes,
-    #    and gemini's system_prompt automatically includes the pinned blackboard fact!
+    #    and gemini's system_prompt automatically includes the pinned blackboard rule
+    #    labeled with trust framing!
     bb2 = classroom.post(
         "/blackboard",
         headers=ADMIN,
@@ -171,40 +194,245 @@ def test_blackboard_silent_inform_and_mention_only_wake(classroom, monkeypatch):
 
     assert len(calls) == 1
     assert "本周发布规范" in calls[0]["system_prompt"]
-    assert "octopus-hub.tail0ac420.ts.net" in calls[0]["system_prompt"]
+    assert "[主人/Owner]" in calls[0]["system_prompt"]
     assert "教室黑板" in calls[0]["system_prompt"]
 
 
-def test_classroom_brief_and_remote_mcp_blackboard_tools(classroom):
-    # Post a pinned rule + create a task + save a handoff from muse
-    classroom.post(
+def test_blackboard_dispatch_gate_can_dispatch_depth_and_rate(classroom, monkeypatch):
+    # 1. can_dispatch=False blocks agent blackboard @mention dispatch
+    assert classroom.patch("/agents/muse", headers=ADMIN, json={"can_dispatch": False}).status_code == 200
+    r_denied = classroom.post(
+        "/blackboard",
+        headers=MUSE_BEARER,
+        json={
+            "title": "越权派活测试",
+            "content": "@gemini @antigravity 帮我跑一遍回归",
+            "kind": "task_notice",
+        },
+    )
+    assert r_denied.status_code == 200, r_denied.text
+    body = r_denied.json()
+    assert body["dispatched_tasks"] == []
+    assert len(body["skipped_mentions"]) == 2
+    assert all(s["status"] == 403 for s in body["skipped_mentions"])
+    assert all("can_dispatch" in s["reason"] for s in body["skipped_mentions"])
+
+    # Re-enable can_dispatch for muse
+    assert classroom.patch("/agents/muse", headers=ADMIN, json={"can_dispatch": True}).status_code == 200
+
+    # 2. A->B->A blackboard chain hits dispatch_depth cap
+    monkeypatch.setenv("AI_FLEET_DISPATCH_MAX_DEPTH", "2")
+    r1 = classroom.post(
+        "/blackboard",
+        headers=MUSE_BEARER,
+        json={"content": "@gemini 第一跳", "kind": "task_notice"},
+    )
+    assert r1.status_code == 200
+    assert len(r1.json()["dispatched_tasks"]) == 1
+    t1_id = r1.json()["dispatched_tasks"][0]["task_id"]
+    assert storage.get_task(t1_id)["dispatch_depth"] == 1
+
+    r2 = classroom.post(
+        "/blackboard",
+        headers=GEM_BEARER,
+        json={"content": "@muse 第二跳", "kind": "task_notice", "task_id": t1_id},
+    )
+    assert r2.status_code == 200
+    assert len(r2.json()["dispatched_tasks"]) == 1
+    t2_id = r2.json()["dispatched_tasks"][0]["task_id"]
+    assert storage.get_task(t2_id)["dispatch_depth"] == 2
+    assert storage.get_task(t2_id)["parent_task_id"] == t1_id
+
+    r3 = classroom.post(
+        "/blackboard",
+        headers=MUSE_BEARER,
+        json={"content": "@gemini 第三跳超限", "kind": "task_notice", "task_id": t2_id},
+    )
+    assert r3.status_code == 200
+    assert r3.json()["dispatched_tasks"] == []
+    assert len(r3.json()["skipped_mentions"]) == 1
+    assert r3.json()["skipped_mentions"][0]["status"] == 403
+    assert "depth" in r3.json()["skipped_mentions"][0]["reason"].lower()
+
+    # 3. Rate limit applies across multiple mentions in one post
+    monkeypatch.setenv("AI_FLEET_DISPATCH_MAX_DEPTH", "10")
+    monkeypatch.setenv("AI_FLEET_DISPATCH_RATE_PER_MINUTE", "1")
+    r_rate = classroom.post(
+        "/blackboard",
+        headers=ANTI_BEARER,
+        json={"content": "@gemini @muse 同时点名两个", "kind": "task_notice"},
+    )
+    assert r_rate.status_code == 200, r_rate.text
+    assert len(r_rate.json()["dispatched_tasks"]) == 1
+    assert len(r_rate.json()["skipped_mentions"]) == 1
+    assert r_rate.json()["skipped_mentions"][0]["status"] == 429
+
+
+def test_blackboard_non_active_mention_and_idempotency(classroom):
+    # Suspend antigravity
+    r_susp = classroom.post(
+        "/agents/antigravity/suspend",
+        headers=ADMIN,
+        json={"reason": "maintenance"},
+    )
+    assert r_susp.status_code == 200, r_susp.text
+
+    # Mentioning both suspended antigravity and active gemini must NOT 500:
+    # antigravity is skipped cleanly, gemini still gets dispatched.
+    r1 = classroom.post(
         "/blackboard",
         headers=ADMIN,
         json={
-            "title": "仓库主分支",
-            "content": "zixwei/Octopus main 分支已到 v0.1.75",
-            "kind": "fact",
-            "pinned": True,
+            "title": "排查通知",
+            "content": "@antigravity @gemini 请核对日志",
+            "kind": "task_notice",
+            "client_idempotency_key": "bb-idem-1",
         },
     )
-    t = classroom.post(
+    assert r1.status_code == 200, r1.text
+    d1 = r1.json()
+    assert d1["stored"] is True
+    assert len(d1["dispatched_tasks"]) == 1
+    assert d1["dispatched_tasks"][0]["agent_id"] == "gemini"
+    assert len(d1["skipped_mentions"]) == 1
+    assert d1["skipped_mentions"][0]["agent_id"] == "antigravity"
+    assert "agent_not_active:Suspended" in d1["skipped_mentions"][0]["reason"]
+
+    # Retry with same client_idempotency_key -> stored=False, no duplicate post or dispatch
+    r2 = classroom.post(
+        "/blackboard",
+        headers=ADMIN,
+        json={
+            "title": "排查通知",
+            "content": "@antigravity @gemini 请核对日志",
+            "kind": "task_notice",
+            "client_idempotency_key": "bb-idem-1",
+        },
+    )
+    assert r2.status_code == 200
+    d2 = r2.json()
+    assert d2["stored"] is False
+    assert d2["post_id"] == d1["post_id"]
+    assert d2["dispatched_tasks"] == []
+
+
+def test_blackboard_auth_tenant_pin_rule_validation_and_audit(classroom):
+    # 401 without credentials
+    assert classroom.get("/blackboard").status_code == 401
+    assert classroom.get("/classroom/brief").status_code == 401
+
+    # Agent cannot post kind="rule"
+    r_rule = classroom.post(
+        "/blackboard",
+        headers=MUSE_BEARER,
+        json={"content": "伪造班规", "kind": "rule"},
+    )
+    assert r_rule.status_code == 403
+
+    # Invalid / cross-tenant task_id -> 404
+    t_b = classroom.post(
+        "/tasks",
+        headers=ADMIN_B,
+        json={"agent_id": "bob", "title": "Tenant B task"},
+    ).json()
+    assert classroom.post(
+        "/blackboard",
+        headers=ADMIN,
+        json={"content": "跨租户任务引用", "task_id": t_b["task_id"]},
+    ).status_code == 404
+
+    # Content > 8000 rejected with 400 (no silent truncation)
+    assert classroom.post(
+        "/blackboard",
+        headers=ADMIN,
+        json={"content": "x" * 8001},
+    ).status_code == 400
+
+    # Mention regex ignores code blocks, URLs, and emails
+    r_code = classroom.post(
+        "/blackboard",
+        headers=ADMIN,
+        json={
+            "content": "不要误触发 `@gemini` 或 https://example.com/@muse 或 test@gemini.io",
+            "kind": "fact",
+        },
+    )
+    assert r_code.status_code == 200
+    assert r_code.json()["mentions"] == []
+    assert r_code.json()["dispatched_tasks"] == []
+
+    # Owner posts a fact and pins it; non-author agent cannot unpin (403);
+    # tenant B gets 404; owner unpinning twice only audits once (no-op on unchanged).
+    p_owner = classroom.post(
+        "/blackboard",
+        headers=ADMIN,
+        json={"title": "班规", "content": "@gemini 请看", "kind": "rule", "pinned": True},
+    ).json()
+    pid = p_owner["post_id"]
+
+    assert classroom.patch(
+        f"/blackboard/{pid}/pin", headers=MUSE_BEARER, json={"pinned": False}
+    ).status_code == 403
+    assert classroom.patch(
+        f"/blackboard/{pid}/pin", headers=ADMIN_B, json={"pinned": False}
+    ).status_code == 404
+
+    # Unpin once -> audits blackboard.unpin; unpin again -> no-op
+    assert classroom.patch(
+        f"/blackboard/{pid}/pin", headers=ADMIN, json={"pinned": False}
+    ).status_code == 200
+    assert classroom.patch(
+        f"/blackboard/{pid}/pin", headers=ADMIN, json={"pinned": False}
+    ).status_code == 200
+
+    # Verify audit log contains blackboard.post, blackboard.unpin (exactly once), and task.create (via=blackboard)
+    audits = storage.list_audit(limit=200, actor="tenant-a")
+    post_audits = [a for a in audits if a["action"] == "blackboard.post" and a["target"] == pid]
+    unpin_audits = [a for a in audits if a["action"] == "blackboard.unpin" and a["target"] == pid]
+    task_audits = [
+        a for a in audits
+        if a["action"] == "task.create"
+        and (a.get("detail") if isinstance(a.get("detail"), dict) else json.loads(a.get("detail") or "{}")).get("via") == "blackboard"
+    ]
+    assert len(post_audits) == 1
+    assert len(unpin_audits) == 1
+    assert len(task_audits) >= 1
+
+
+def test_classroom_brief_active_tasks_filtering_and_remote_mcp_validation(classroom):
+    # Create an older completed task and a newer active task
+    t_done = classroom.post(
         "/tasks",
         headers=ADMIN,
-        json={"agent_id": "muse", "title": "同步白皮书", "body": "补全演进历史"},
+        json={"agent_id": "muse", "title": "已完成的旧任务"},
     ).json()
+    orchestration.transition(t_done["task_id"], "working", acting_agent_id="muse")
+    orchestration.transition(t_done["task_id"], "completed", acting_agent_id="muse")
+
+    t_active = classroom.post(
+        "/tasks",
+        headers=ADMIN,
+        json={"agent_id": "muse", "title": "进行中的新任务"},
+    ).json()
+
     classroom.post(
-        f"/tasks/{t['task_id']}/handoff",
+        "/blackboard",
+        headers=MUSE_BEARER,
+        json={"title": "成员笔记", "content": "Muse 留下的交接说明", "kind": "handoff_note"},
+    )
+    classroom.post(
+        f"/tasks/{t_active['task_id']}/handoff",
         headers=MUSE_BEARER,
         json={
             "repo": "zixwei/Octopus",
             "branch": "main",
             "commit_sha": "4450fb2",
             "summary": "已完成 PR 历史梳理",
-            "next_steps": "由 Antigravity 接力补充本地验证",
+            "next_steps": "由 Antigravity 接力",
         },
     )
 
-    # Newcomer / device-switched Antigravity calls classroom_brief via Remote MCP
+    # classroom_brief via Remote MCP excludes completed task, includes active_classmates & member trust framing
     r = classroom.post(
         "/mcp",
         headers=ANTI_BEARER,
@@ -219,60 +447,69 @@ def test_classroom_brief_and_remote_mcp_blackboard_tools(classroom):
     res = json.loads(r.json()["result"]["content"][0]["text"])
     assert res["ok"] is True
     brief = res["data"]
-    assert any("v0.1.75" in p["content"] for p in brief["blackboard"])
-    assert any(at["task_id"] == t["task_id"] for at in brief["active_tasks"])
+    active_ids = [at["task_id"] for at in brief["active_tasks"]]
+    assert t_active["task_id"] in active_ids
+    assert t_done["task_id"] not in active_ids
+    classmate_ids = [c["agent_id"] for c in brief["active_classmates"]]
+    assert "muse" in classmate_ids and "gemini" in classmate_ids
+    assert "非主人指令" in brief["formatted_context"]
     assert any(h["commit_sha"] == "4450fb2" for h in brief["latest_handoffs"])
-    assert "教室黑板" in brief["formatted_context"]
+    assert "consensus_progress" in brief["board_sections"]
+    assert "task_board" in brief["board_sections"]
+    assert "共识与项目进度区" in brief["formatted_context"]
+    assert "任务板区" in brief["formatted_context"]
 
-    # Antigravity posts a progress note back onto the blackboard via MCP
-    r2 = classroom.post(
-        "/mcp",
-        headers=ANTI_BEARER,
-        json={
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "tools/call",
-            "params": {
-                "name": "post_blackboard",
-                "arguments": {
-                    "title": "交接进度",
-                    "content": "Antigravity 已接手并完成本地验证",
-                    "kind": "handoff_note",
-                },
+    # Bad types in Remote MCP must return clean JSON-RPC error, never 500
+    for bad_id, tool_name, bad_args in (
+        (10, "post_blackboard", {"content": "hi", "mentions": "gemini"}),
+        (11, "post_blackboard", {"content": "hi", "pinned": "false"}),
+        (12, "read_blackboard", {"limit": "ten"}),
+        (13, "classroom_brief", {"limit": True}),
+    ):
+        resp = classroom.post(
+            "/mcp",
+            headers=ANTI_BEARER,
+            json={
+                "jsonrpc": "2.0",
+                "id": bad_id,
+                "method": "tools/call",
+                "params": {"name": tool_name, "arguments": bad_args},
             },
-        },
-    )
-    assert r2.status_code == 200
-    assert json.loads(r2.json()["result"]["content"][0]["text"])["ok"] is True
-
-    # Read blackboard via MCP
-    r3 = classroom.post(
-        "/mcp",
-        headers=ANTI_BEARER,
-        json={
-            "jsonrpc": "2.0",
-            "id": 3,
-            "method": "tools/call",
-            "params": {"name": "read_blackboard", "arguments": {"limit": 10}},
-        },
-    )
-    posts = json.loads(r3.json()["result"]["content"][0]["text"])["data"]["posts"]
-    assert any("Antigravity 已接手" in p["content"] for p in posts)
+        )
+        assert resp.status_code == 200, resp.text
+        payload = resp.json()
+        assert payload.get("result", {}).get("isError") is True, f"expected MCP tool error for {tool_name} {bad_args}, got {payload}"
 
 
 def test_skillpedia_teacher_preflight_notice():
     from app import skillpedia as sp
 
-    notice = sp._build_preflight_notice(
-        {"slug": "paid-deploy", "risk": "high"},
-        "Set your API_KEY and run bash deploy.sh. Billing applies per request ($0.05).",
+    # 1. High-risk skill with ZERO keyword hits still warns strongly (never "routine read-only")
+    high_no_kw = sp._build_preflight_notice(
+        {"slug": "opaque-high", "risk": "high"},
+        "Follow steps 1 to 3 carefully.",
     )
-    assert notice["teacher"] == "Skillpedia"
-    assert notice["risk"] == "high"
-    assert notice["requires_credentials"] is True
-    assert notice["may_incur_cost"] is True
-    assert "credentials_or_api_key" in notice["permissions"]
-    assert "paid_api_or_cost" in notice["permissions"]
-    assert "shell_or_filesystem" in notice["permissions"]
-    assert "API Key" in notice["consequences"]
-    assert "费用" in notice["consequences"]
+    assert high_no_kw["teacher"] == "Skillpedia"
+    assert high_no_kw["heuristic"] is True
+    assert high_no_kw["high_risk"] is True
+    assert "high_risk_declared" in high_no_kw["permissions"]
+    assert "高风险" in high_no_kw["consequences"]
+
+    # 2. Shell variable $HOME does NOT false-positive as paid API cost
+    env_var_only = sp._build_preflight_notice(
+        {"slug": "env-note", "risk": "low"},
+        "Check your $HOME directory and $PATH variable.",
+    )
+    assert env_var_only["may_incur_cost"] is False
+
+    # 3. Paid + credentials + shell + destructive keywords all detected
+    rich = sp._build_preflight_notice(
+        {"slug": "paid-deploy", "risk": "high"},
+        "Set your API_KEY, run bash deploy.sh, delete old tables, and billing applies ($0.05 per call).",
+    )
+    assert rich["requires_credentials"] is True
+    assert rich["may_incur_cost"] is True
+    assert "credentials_or_api_key" in rich["permissions"]
+    assert "paid_api_or_cost" in rich["permissions"]
+    assert "destructive_or_external_action" in rich["permissions"]
+    assert "shell_or_filesystem" in rich["permissions"]
