@@ -287,6 +287,23 @@ from app import wake_notify
 from octopus.fleet import FleetError  # importable via app._p0_path (imported by app.fleet)
 
 app = FastAPI(title="Octopus Hub", version="1.0.0-fleet-kit")
+
+# 远程 Hub 经 Funnel/隧道中继, 大响应中途被掐截断的概率随字节数
+# 上升 (2026-12-15 实测: 9KB inbox 截断率最高, 2B 响应从不截断)。
+# 响应 gzip 后小一个量级, 截断概率大降。客户端不带 Accept-Encoding
+# 时不压 (urllib 脚本不受影响); SSE 流永不压缩, 免得被缓冲。
+from starlette.middleware.gzip import GZipMiddleware as _GZipMiddleware
+
+
+class _HubGZipMiddleware(_GZipMiddleware):
+    async def __call__(self, scope, receive, send):
+        if scope.get("path", "").endswith("/events/stream"):
+            await self.app(scope, receive, send)
+            return
+        await super().__call__(scope, receive, send)
+
+
+app.add_middleware(_HubGZipMiddleware, minimum_size=512)
 from app.routers import adapters as _adapters_router
 from app.routers import costs as _costs_router
 from app.routers import inbox as _inbox_router
