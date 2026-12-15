@@ -389,7 +389,7 @@ void main() {
     ));
     await tester.pumpAndSettle();
 
-    expect(find.text('YPP 项目 · 看板'), findsOneWidget);
+    expect(find.text('项目看板 · YPP 项目'), findsOneWidget);
     expect(api.lastListProjectId, 'proj-ypp');
 
     await tester.tap(find.byKey(const Key('board-composer-open')));
