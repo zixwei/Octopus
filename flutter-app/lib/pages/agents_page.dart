@@ -1974,6 +1974,8 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
   Future<void> _sendChain = Future<void>.value();
   bool _uploading = false;
   String? _uploadStatus;
+  // 派发记录默认折叠 (#n02bww): 不占会话区, 点标题展开。
+  bool _dispatchExpanded = false;
 
   String get _agentId => widget.agent.agentId;
 
@@ -2469,32 +2471,50 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
         ),
         if (dispatched.isNotEmpty) ...<Widget>[
           const Divider(),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(
-                AppSpacing.md, AppSpacing.sm, AppSpacing.md, 0),
-            child: Text('派发记录', style: theme.textTheme.labelMedium),
-          ),
-          ConstrainedBox(
-            constraints: const BoxConstraints(maxHeight: 132),
-            child: ListView(
-              shrinkWrap: true,
-              padding: const EdgeInsets.symmetric(
-                  horizontal: AppSpacing.md, vertical: AppSpacing.xs),
-              children: <Widget>[
-                for (final TaskItem t in dispatched)
-                  Tooltip(
-                    message: '派发 ${t.agentId} · ${t.title} #${t.taskId}',
-                    child: Text(
-                      '派发 ${t.agentId} · ${t.title} #${t.taskId} · '
-                      '${taskStatusLabel(t.status)}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.bodyMedium,
-                    ),
+          InkWell(
+            key: const Key('dispatch-records-toggle'),
+            onTap: () =>
+                setState(() => _dispatchExpanded = !_dispatchExpanded),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(AppSpacing.md,
+                  AppSpacing.sm, AppSpacing.md, AppSpacing.sm),
+              child: Row(
+                children: <Widget>[
+                  Icon(
+                    _dispatchExpanded
+                        ? Icons.expand_less
+                        : Icons.expand_more,
+                    size: 18,
                   ),
-              ],
+                  const SizedBox(width: AppSpacing.xs),
+                  Text('派发记录 (${dispatched.length})',
+                      style: theme.textTheme.labelMedium),
+                ],
+              ),
             ),
           ),
+          if (_dispatchExpanded)
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 132),
+              child: ListView(
+                shrinkWrap: true,
+                padding: const EdgeInsets.symmetric(
+                    horizontal: AppSpacing.md, vertical: AppSpacing.xs),
+                children: <Widget>[
+                  for (final TaskItem t in dispatched)
+                    Tooltip(
+                      message: '派发 ${t.agentId} · ${t.title} #${t.taskId}',
+                      child: Text(
+                        '派发 ${t.agentId} · ${t.title} #${t.taskId} · '
+                        '${taskStatusLabel(t.status)}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodyMedium,
+                      ),
+                    ),
+                ],
+              ),
+            ),
         ],
         const Divider(),
         Padding(
