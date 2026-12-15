@@ -4822,3 +4822,7 @@ def github_link_pr(body: GithubPrLinkIn, auth=Depends(require_api_key)):
         body.pr_number, body.fleet_task_id,
         body.agent_id or auth.get("agent_id"), body.branch)
     return {"link": link}
+
+from app import blackboard as _blackboard_mod
+
+app.include_router(_blackboard_mod.router)

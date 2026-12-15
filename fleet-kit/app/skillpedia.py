@@ -531,6 +531,51 @@ def _integrity_view(entry: dict, content: bytes) -> dict:
             "bytes": len(content)}
 
 
+
+def _build_preflight_notice(entry: dict, content_text: str) -> dict:
+    """教室老师 (Skillpedia) 事前提醒：标注所需权限、密钥、费用与潜在后果。"""
+    lower = content_text.lower()
+    risk = str(entry.get("risk") or "standard").strip()
+    permissions: list[str] = []
+    warnings: list[str] = []
+
+    requires_credentials = any(
+        kw in lower
+        for kw in ("api_key", "api key", "token", "secret", "password", "credential", "密钥", "oauth", "bearer ")
+    )
+    if requires_credentials:
+        permissions.append("credentials_or_api_key")
+        warnings.append("可能需要 API Key / Token / 密钥或账号凭证，请勿将明文凭证写入公共黑板或未加密日志。")
+
+    may_incur_cost = any(
+        kw in lower
+        for kw in ("billing", "paid", "price", "cost", "credit", "quota", "fee", "收费", "付费", "扣费", "额度", "usd", "$")
+    )
+    if may_incur_cost:
+        permissions.append("paid_api_or_cost")
+        warnings.append("可能产生外部 API 调用费用或消耗付费额度，执行前请确认预算上限。")
+
+    if any(kw in lower for kw in ("bash", "shell", "exec", "subprocess", "rm ", "write_file", "filesystem", "sudo", "chmod")):
+        permissions.append("shell_or_filesystem")
+        warnings.append("包含本地命令或文件读写操作，可能修改工作区文件或触发系统副作用。")
+
+    if any(kw in lower for kw in ("http://", "https://", "curl ", "webhook", "fetch", "requests.")):
+        permissions.append("external_network")
+        warnings.append("可能发起外部网络请求或调用第三方服务接口。")
+
+    if not warnings:
+        warnings.append("常规只读/指导类技能；仍请按最小权限原则执行并核对输入。")
+
+    return {
+        "teacher": "Skillpedia",
+        "risk": risk,
+        "requires_credentials": requires_credentials,
+        "may_incur_cost": may_incur_cost,
+        "permissions": permissions,
+        "consequences": " ".join(warnings),
+    }
+
+
 def get_skill(slug: str) -> dict:
     if not _SLUG_RE.match(slug or ""):
         raise SkillNotFound(f"invalid skill slug: {slug!r}")
@@ -565,10 +610,12 @@ def get_skill(slug: str) -> dict:
         else:
             _write_cache(cache_file, content)
             stale = False
+    decoded = content.decode("utf-8")
     return {
         "skill": _entry_view(entry),
-        "content": content.decode("utf-8"),
+        "content": decoded,
         "integrity": _integrity_view(entry, content),
+        "preflight_notice": _build_preflight_notice(entry, decoded),
         "stale": stale,
         "index": status,
         "notice": doc.get("notice"),
