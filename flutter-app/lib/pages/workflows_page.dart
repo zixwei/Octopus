@@ -189,10 +189,38 @@ class _WorkflowsPageState extends ConsumerState<WorkflowsPage> {
                       const SizedBox(height: AppSpacing.xs),
                       Text(
                         template.steps
-                            .map((WorkflowStepDef s) => s.name)
+                            .map(
+                              (WorkflowStepDef s) =>
+                                  s.paid ? '${s.name}（付费）' : s.name,
+                            )
                             .join(' -> '),
                         style: theme.textTheme.bodySmall,
                       ),
+                      if (template.hasPaidSteps)
+                        Padding(
+                          padding: const EdgeInsets.only(top: AppSpacing.xs),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: <Widget>[
+                              Icon(
+                                Icons.warning_amber_outlined,
+                                size: 16,
+                                color: theme.colorScheme.error,
+                              ),
+                              const SizedBox(width: AppSpacing.xs),
+                              Flexible(
+                                child: Text(
+                                  '含付费步骤: '
+                                  '${template.paidSteps.map((WorkflowStepDef s) => s.name).join('、')}'
+                                  ' · 执行前需批准',
+                                  style: theme.textTheme.bodySmall?.copyWith(
+                                    color: theme.colorScheme.error,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                       const SizedBox(height: AppSpacing.sm),
                       FilledButton.tonal(
                         onPressed: () => _startRunFromTemplate(template),
@@ -563,6 +591,33 @@ class _StartRunDialogState extends State<_StartRunDialog> {
                     });
                   },
                 ),
+                if (template.hasPaidSteps) ...<Widget>[
+                  const SizedBox(height: AppSpacing.md),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Icon(
+                        Icons.warning_amber_outlined,
+                        size: 18,
+                        color: Theme.of(context).colorScheme.error,
+                      ),
+                      const SizedBox(width: AppSpacing.xs),
+                      Expanded(
+                        child: Text(
+                          '付费步骤: '
+                          '${template.paidSteps.map((WorkflowStepDef s) => '第 ${s.order} 步「${s.name}」').join('、')}'
+                          ' · 执行前需批准, 未批准不会执行。',
+                          style: Theme.of(context)
+                              .textTheme
+                              .bodySmall
+                              ?.copyWith(
+                                color: Theme.of(context).colorScheme.error,
+                              ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
                 const SizedBox(height: AppSpacing.md),
                 TextFormField(
                   controller: _goalController,

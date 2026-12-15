@@ -217,6 +217,8 @@ class _FakeApiClient extends ApiClient {
         steps: <WorkflowStepDef>[
           WorkflowStepDef(order: 1, name: '剧本', role: 'writer'),
           WorkflowStepDef(order: 2, name: '分镜', role: 'storyboard'),
+          WorkflowStepDef(order: 3, name: '视频', role: 'video', paid: true),
+          WorkflowStepDef(order: 4, name: '配音', role: 'voice', paid: true),
         ],
       ),
     ];
@@ -311,6 +313,24 @@ class _ReviewFakeApiClient extends _FakeApiClient {
             reviewerRole: 'reviewer',
             reviewerAgentId: 'rev',
           ),
+        ],
+      ),
+    ];
+  }
+}
+
+/// 无付费步的模板 (#lc3st2 负例: 卡片与弹窗都不应出现付费提示)。
+class _UnpaidFakeApiClient extends _FakeApiClient {
+  @override
+  Future<List<WorkflowTemplate>> listWorkflows() async {
+    return <WorkflowTemplate>[
+      const WorkflowTemplate(
+        workflowId: 'pilot-research-produce',
+        name: '2 步试点：研究 -> 产出',
+        version: 1,
+        steps: <WorkflowStepDef>[
+          WorkflowStepDef(order: 1, name: '研究', role: 'researcher'),
+          WorkflowStepDef(order: 2, name: '产出', role: 'producer'),
         ],
       ),
     ];
@@ -1037,6 +1057,46 @@ void main() {
     expect(find.text('剧本 由谁执行'), findsOneWidget);
   });
 
+  testWidgets('WorkflowsPage marks paid steps on card and start dialog',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1400, 3000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(_wrap(const WorkflowsPage(), _FakeApiClient()));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    // 模板卡片: 付费步带标记, 并提示执行前需批准 (#lc3st2)。
+    expect(find.text('剧本 -> 分镜 -> 视频（付费） -> 配音（付费）'),
+        findsOneWidget);
+    expect(find.text('含付费步骤: 视频、配音 · 执行前需批准'), findsOneWidget);
+    await tester.tap(find.text('用这个模板'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    // 新建运行弹窗: 明细到第几步, 并提示未批准不会执行。
+    expect(find.text('新建工作流运行'), findsOneWidget);
+    expect(
+        find.text('付费步骤: 第 3 步「视频」、第 4 步「配音」 · 执行前需批准, 未批准不会执行。'),
+        findsOneWidget);
+  });
+
+  testWidgets('WorkflowsPage shows no paid notice without paid steps',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1400, 3000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester
+        .pumpWidget(_wrap(const WorkflowsPage(), _UnpaidFakeApiClient()));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('研究 -> 产出'), findsOneWidget);
+    expect(find.textContaining('付费'), findsNothing);
+    await tester.tap(find.text('用这个模板'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('新建工作流运行'), findsOneWidget);
+    expect(find.textContaining('付费'), findsNothing);
+  });
+
   testWidgets('WorkflowsPage shows a step waiting for review',
       (WidgetTester tester) async {
     await tester
@@ -1170,6 +1230,8 @@ void main() {
       ],
     });
     expect(template.roles, <String>['researcher', 'producer', 'reviewer']);
+    expect(template.hasPaidSteps, isFalse);
+    expect(template.paidSteps, isEmpty);
     expect(template.rolesReviewedBy('reviewer'),
         <String>['researcher', 'producer']);
     final WorkflowStepRun step = WorkflowStepRun.fromJson(<String, dynamic>{
@@ -1191,6 +1253,42 @@ void main() {
     expect(
         runStatusLabel('needs_approval', currentStepStatus: 'awaiting_review'),
         '等待复核');
+  });
+
+  test('WorkflowStepDef parses budget_guard.paid (#lc3st2)', () {
+    final WorkflowTemplate comic =
+        WorkflowTemplate.fromJson(<String, dynamic>{
+      'id': 'comic-4step',
+      'name': '4 步漫剧：剧本 -> 分镜 -> 视频 -> 配音',
+      'version': 1,
+      'steps': <dynamic>[
+        <String, dynamic>{
+          'order': 1,
+          'name': '剧本',
+          'role': 'writer',
+          'budget_guard': <String, dynamic>{'paid': false},
+        },
+        <String, dynamic>{
+          'order': 3,
+          'name': '视频',
+          'role': 'video',
+          'budget_guard': <String, dynamic>{'paid': true},
+        },
+        <String, dynamic>{
+          'order': 4,
+          'name': '配音',
+          'role': 'voice',
+          'budget_guard': <String, dynamic>{'paid': true},
+        },
+        // budget_guard 缺失按未付费, 不崩。
+        <String, dynamic>{'order': 5, 'name': '收尾', 'role': 'producer'},
+      ],
+    });
+    expect(comic.steps.map((WorkflowStepDef s) => s.paid).toList(),
+        <bool>[false, true, true, false]);
+    expect(comic.hasPaidSteps, isTrue);
+    expect(comic.paidSteps.map((WorkflowStepDef s) => s.name).toList(),
+        <String>['视频', '配音']);
   });
 
   testWidgets('WorkflowsPage start-run seed-only cannot bind seeds',
