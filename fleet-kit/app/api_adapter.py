@@ -462,8 +462,8 @@ def build_identity_packet(tenant_id, agent_id, task_id=None,
         bb_ctx = _bb.build_blackboard_context(tenant_id)
         if bb_ctx:
             lines.append(bb_ctx)
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("build_blackboard_context failed for tenant=%s: %s", tenant_id, exc)
     tier = adapter["response_tier"] if adapter else "realtime"
     return {
         "agent_id": agent_id,

@@ -906,10 +906,14 @@ CREATE TABLE IF NOT EXISTS blackboard_posts (
     mentions_json TEXT NOT NULL DEFAULT '[]',
     pinned INTEGER NOT NULL DEFAULT 0,
     task_id TEXT,
+    client_idempotency_key TEXT,
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_blackboard_tenant_pinned
     ON blackboard_posts(tenant_id, pinned, created_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_blackboard_tenant_idem
+    ON blackboard_posts(tenant_id, client_idempotency_key)
+    WHERE client_idempotency_key IS NOT NULL;
 
 """
 
@@ -6208,6 +6212,51 @@ def _blackboard_row_to_dict(row) -> dict:
     return d
 
 
+def get_blackboard_post(tenant_id: str, post_id: str) -> dict | None:
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM blackboard_posts WHERE tenant_id = ? AND post_id = ?",
+            (tenant_id, post_id),
+        ).fetchone()
+    return _blackboard_row_to_dict(row) if row else None
+
+
+def get_blackboard_by_idempotency_key(
+    tenant_id: str, client_idempotency_key: str
+) -> dict | None:
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM blackboard_posts "
+            "WHERE tenant_id = ? AND client_idempotency_key = ?",
+            (tenant_id, client_idempotency_key),
+        ).fetchone()
+    return _blackboard_row_to_dict(row) if row else None
+
+
+def count_pinned_blackboard_posts(tenant_id: str) -> int:
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) AS cnt FROM blackboard_posts "
+            "WHERE tenant_id = ? AND pinned = 1",
+            (tenant_id,),
+        ).fetchone()
+    return int(row["cnt"]) if row else 0
+
+
+def list_active_tasks(tenant_id: str, *, limit: int = 12) -> list[dict]:
+    lim = max(1, min(int(limit), 100))
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM tasks "
+            "WHERE tenant_id = ? "
+            "AND LOWER(status) NOT IN ('completed', 'failed', 'cancelled') "
+            "AND archived_at IS NULL "
+            "ORDER BY updated_at DESC, created_at DESC LIMIT ?",
+            (tenant_id, lim),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
 def insert_blackboard_post(
     *,
     post_id: str,
@@ -6220,25 +6269,45 @@ def insert_blackboard_post(
     pinned: bool,
     task_id: str | None,
     created_at: str,
-) -> dict:
+    client_idempotency_key: str | None = None,
+) -> tuple[dict, bool]:
     with connect() as conn:
-        conn.execute(
-            "INSERT INTO blackboard_posts ("
-            "post_id, tenant_id, author, kind, title, content, "
-            "mentions_json, pinned, task_id, created_at"
-            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                post_id, tenant_id, author, kind, title, content,
-                json.dumps(mentions or [], ensure_ascii=False),
-                1 if pinned else 0, task_id, created_at,
-            ),
-        )
-        conn.commit()
+        if client_idempotency_key:
+            existing = conn.execute(
+                "SELECT * FROM blackboard_posts "
+                "WHERE tenant_id = ? AND client_idempotency_key = ?",
+                (tenant_id, client_idempotency_key),
+            ).fetchone()
+            if existing:
+                return _blackboard_row_to_dict(existing), False
+        try:
+            conn.execute(
+                "INSERT INTO blackboard_posts ("
+                "post_id, tenant_id, author, kind, title, content, "
+                "mentions_json, pinned, task_id, client_idempotency_key, created_at"
+                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    post_id, tenant_id, author, kind, title, content,
+                    json.dumps(mentions or [], ensure_ascii=False),
+                    1 if pinned else 0, task_id, client_idempotency_key, created_at,
+                ),
+            )
+            conn.commit()
+        except sqlite3.IntegrityError:
+            if client_idempotency_key:
+                existing = conn.execute(
+                    "SELECT * FROM blackboard_posts "
+                    "WHERE tenant_id = ? AND client_idempotency_key = ?",
+                    (tenant_id, client_idempotency_key),
+                ).fetchone()
+                if existing:
+                    return _blackboard_row_to_dict(existing), False
+            raise
         row = conn.execute(
             "SELECT * FROM blackboard_posts WHERE tenant_id = ? AND post_id = ?",
             (tenant_id, post_id),
         ).fetchone()
-    return _blackboard_row_to_dict(row)
+    return _blackboard_row_to_dict(row), True
 
 
 def list_blackboard_posts(

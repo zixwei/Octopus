@@ -75,6 +75,24 @@ def _i(args: dict, key: str, default: int) -> int:
     return val
 
 
+def _b(args: dict, key: str, default: bool = False) -> bool:
+    val = args.get(key, default)
+    if val is None:
+        return default
+    if not isinstance(val, bool):
+        raise ValueError(f"{key} must be a boolean")
+    return val
+
+
+def _str_list(args: dict, key: str) -> list[str]:
+    val = args.get(key)
+    if val is None:
+        return []
+    if not isinstance(val, list) or not all(isinstance(x, str) for x in val):
+        raise ValueError(f"{key} must be a list of strings")
+    return [x.strip() for x in val if x.strip()]
+
+
 def _task_for_caller(tenant_id: str, caller_agent: str | None, task_id: str) -> dict:
     """Tenant-scoped task lookup; an agent credential only sees tasks it
     participates in (assignee or creator), same boundary as REST."""
@@ -274,6 +292,8 @@ TOOLS_SPEC = [
                 "kind": {"type": "string", "enum": ["fact", "task_notice", "rule", "handoff_note"], "default": "fact"},
                 "mentions": {"type": "array", "items": {"type": "string"}},
                 "pinned": {"type": "boolean", "default": False},
+                "task_id": {"type": "string"},
+                "client_idempotency_key": {"type": "string"},
             },
             "required": ["content"],
         },
@@ -579,23 +599,25 @@ def _call_tool(name: str, args: dict, auth: dict) -> dict:
         return blackboard_service.post_to_blackboard(
             tenant_id,
             author=author,
-            content=args.get("content", ""),
-            title=args.get("title", ""),
-            kind=args.get("kind", "fact"),
-            mentions=args.get("mentions") or [],
-            pinned=bool(args.get("pinned", False)),
+            content=_s(args, "content"),
+            title=_s(args, "title"),
+            kind=_s(args, "kind", "fact") or "fact",
+            mentions=_str_list(args, "mentions"),
+            pinned=_b(args, "pinned", False),
+            task_id=_s(args, "task_id") or None,
+            client_idempotency_key=_s(args, "client_idempotency_key") or None,
         )
 
     if name == "read_blackboard":
-        limit = max(1, min(int(args.get("limit", 20) or 20), 100))
-        pinned_only = bool(args.get("pinned_only", False))
+        limit = max(1, min(_i(args, "limit", 20), 100))
+        pinned_only = _b(args, "pinned_only", False)
         posts = db.list_blackboard_posts(
             tenant_id, limit=limit, pinned_only=pinned_only
         )
         return {"posts": posts, "count": len(posts)}
 
     if name == "classroom_brief":
-        limit = max(1, min(int(args.get("limit", 12) or 12), 50))
+        limit = max(1, min(_i(args, "limit", 12), 50))
         return blackboard_service.get_classroom_brief_data(
             tenant_id, limit=limit
         )
