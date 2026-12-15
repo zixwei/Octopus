@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
@@ -123,6 +124,57 @@ class _WorkflowsPageState extends ConsumerState<WorkflowsPage> {
     }
   }
 
+  /// 添加模板: 粘贴模板 JSON 一键进列表 (模板库安装与导入分享文件同一条路)。
+  Future<void> _addTemplate() async {
+    final TextEditingController controller = TextEditingController();
+    final String? text = await showDialog<String>(
+      context: context,
+      builder: (BuildContext dialogContext) => AlertDialog(
+        title: const Text('添加模板'),
+        content: TextField(
+          controller: controller,
+          maxLines: 10,
+          decoration: const InputDecoration(
+            hintText: '粘贴模板 JSON: {"name": "...", "steps": [{"name": "...", "role": "maker", "prompt": "...", "checklist": ["..."]}]}',
+          ),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, controller.text),
+            child: const Text('添加'),
+          ),
+        ],
+      ),
+    );
+    if (text == null || text.trim().isEmpty || !mounted) return;
+    try {
+      final dynamic decoded = jsonDecode(text);
+      if (decoded is! Map) throw const FormatException('模板须是 JSON 对象');
+      await ref.read(apiClientProvider).addWorkflowTemplate(
+            Map<String, dynamic>.from(decoded),
+          );
+      await _load(silent: true);
+      _toast('模板已添加');
+    } catch (e) {
+      _toast(e is ApiException ? e.message : '模板格式不对, 未添加');
+    }
+  }
+
+  Future<void> _deleteTemplate(WorkflowTemplate template) async {
+    try {
+      await ref
+          .read(apiClientProvider)
+          .deleteWorkflowTemplate(template.workflowId);
+      await _load(silent: true);
+    } catch (e) {
+      _toast(e is ApiException ? e.message : '删除模板失败');
+    }
+  }
+
   void _toast(String message) {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
   }
@@ -145,6 +197,11 @@ class _WorkflowsPageState extends ConsumerState<WorkflowsPage> {
                   onPressed: _loading ? null : () => _load(),
                   icon: const Icon(Icons.refresh),
                 ),
+                OutlinedButton(
+                  onPressed: _loading ? null : _addTemplate,
+                  child: const Text('添加模板'),
+                ),
+                const SizedBox(width: AppSpacing.sm),
                 FilledButton(
                   onPressed: _loading || _templates.isEmpty ? null : _startRun,
                   child: const Text('+ 新建运行'),
@@ -222,9 +279,20 @@ class _WorkflowsPageState extends ConsumerState<WorkflowsPage> {
                           ),
                         ),
                       const SizedBox(height: AppSpacing.sm),
-                      FilledButton.tonal(
-                        onPressed: () => _startRunFromTemplate(template),
-                        child: const Text('用这个模板'),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          FilledButton.tonal(
+                            onPressed: () => _startRunFromTemplate(template),
+                            child: const Text('用这个模板'),
+                          ),
+                          if (template.isUserTemplate)
+                            IconButton(
+                              tooltip: '删除模板',
+                              onPressed: () => _deleteTemplate(template),
+                              icon: const Icon(Icons.delete_outline),
+                            ),
+                        ],
                       ),
                     ],
                   ),

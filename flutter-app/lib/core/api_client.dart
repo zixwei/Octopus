@@ -719,6 +719,18 @@ class ApiClient {
         .toList();
   }
 
+  /// POST /workflows/templates: 一键添加/导入用户模板 JSON, 坏格式 Hub 拒绝。
+  Future<WorkflowTemplate> addWorkflowTemplate(
+      Map<String, dynamic> body) async {
+    final Map<String, dynamic> data =
+        await post('/workflows/templates', data: body);
+    return WorkflowTemplate.fromJson(data);
+  }
+
+  Future<void> deleteWorkflowTemplate(String workflowId) async {
+    await delete('/workflows/${_enc(workflowId)}');
+  }
+
   Future<List<WorkflowRun>> listWorkflowRuns() async {
     final List<dynamic> data = await getList('/workflow-runs');
     return data
