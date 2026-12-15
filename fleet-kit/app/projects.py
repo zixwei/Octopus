@@ -95,6 +95,10 @@ class ProjectCreateIn(BaseModel):
     agent_ids: list[str] = Field(default_factory=list)
 
 
+class ProjectOrderIn(BaseModel):
+    project_ids: list[str] = Field(..., max_length=1000)
+
+
 class ProjectUpdateIn(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=120)
     description: str | None = Field(default=None, max_length=500)
@@ -113,6 +117,26 @@ def list_projects(
         member_agent_id=auth.get("agent_id"),
     )
     return {"projects": items, "count": len(items)}
+
+
+@router.put("/projects/order")
+def reorder_projects(
+    body: ProjectOrderIn,
+    auth=Depends(bb._require_api_or_bearer),
+):
+    """Persist the owner's project-pill drag order (tenant-key only)."""
+    _require_owner(auth)
+    ids = [pid.strip() for pid in body.project_ids]
+    if not ids or any(not pid for pid in ids) or len(set(ids)) != len(ids):
+        raise HTTPException(status_code=400, detail="invalid_project_ids")
+    ordered = db.set_project_order(auth["tenant_id"], ids)
+    if ordered is None:
+        raise HTTPException(status_code=404, detail="project not found")
+    audit.record(
+        auth["tenant_id"], "project.reorder", "projects-order",
+        {"project_ids": ids, "principal": audit.principal(auth)},
+    )
+    return {"project_ids": ordered}
 
 
 @router.post("/projects")

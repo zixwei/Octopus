@@ -548,3 +548,48 @@ def test_batch_task_project_atomic_acl_and_archived(project_client):
     )
     assert r_arch.status_code == 409
     assert len(client.get(f"/tasks?project_id={p_ypp['project_id']}", headers=ADMIN_A).json()) == before_count
+
+
+def test_project_pill_drag_order_persists(project_client):
+    client = project_client
+    ids = []
+    for name in ("YPP项目", "X创作者收益", "Skillpedia", "Octopus"):
+        r = client.post("/projects", json={"name": name}, headers=ADMIN_A)
+        assert r.status_code == 200, r.text
+        ids.append(r.json()["project_id"])
+    # Default: creation order.
+    listed = client.get("/projects", headers=ADMIN_A).json()["projects"]
+    assert [p["project_id"] for p in listed] == ids
+
+    # Drag Octopus to the front; order persists in list + sort_order.
+    dragged = [ids[3], ids[0], ids[1], ids[2]]
+    r = client.put("/projects/order", json={"project_ids": dragged}, headers=ADMIN_A)
+    assert r.status_code == 200, r.text
+    assert r.json()["project_ids"] == dragged
+    listed = client.get("/projects", headers=ADMIN_A).json()["projects"]
+    assert [p["project_id"] for p in listed] == dragged
+    assert [p["sort_order"] for p in listed] == [0, 1, 2, 3]
+
+    # New project lands after explicitly ordered ones.
+    r = client.post("/projects", json={"name": "新项目"}, headers=ADMIN_A)
+    assert r.status_code == 200, r.text
+    listed = client.get("/projects", headers=ADMIN_A).json()["projects"]
+    assert listed[-1]["project_id"] == r.json()["project_id"]
+
+    # Duplicate / unknown / empty rejected without half-applying.
+    assert client.put(
+        "/projects/order", json={"project_ids": [ids[0], ids[0]]}, headers=ADMIN_A
+    ).status_code == 400
+    assert client.put(
+        "/projects/order", json={"project_ids": [ids[0], "proj-nope"]}, headers=ADMIN_A
+    ).status_code == 404
+    assert client.put(
+        "/projects/order", json={"project_ids": []}, headers=ADMIN_A
+    ).status_code == 400
+    listed = client.get("/projects", headers=ADMIN_A).json()["projects"]
+    assert [p["project_id"] for p in listed[:4]] == dragged
+
+    # Agent key must not reshuffle the owner's pills.
+    assert client.put(
+        "/projects/order", json={"project_ids": ids}, headers=GUSE_BEARER
+    ).status_code == 403
