@@ -6,6 +6,7 @@ import 'package:octopus/core/auth_store.dart';
 import 'package:octopus/core/errors.dart';
 import 'package:octopus/core/models.dart';
 import 'package:octopus/pages/global_board_pane.dart';
+import 'package:octopus/pages/project_dialog.dart';
 import 'package:octopus/pages/workspace_hubs.dart';
 import 'package:octopus/theme/app_theme.dart';
 
@@ -411,5 +412,58 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('YPP 专属任务'), findsOneWidget);
     expect(find.text('Octopus 专属任务'), findsNothing);
+  });
+
+  testWidgets('project rename entry: board pencil and dialog validation',
+      (WidgetTester tester) async {
+    final _FakeBoardApiClient api = _FakeBoardApiClient();
+    const ProjectItem ypp = ProjectItem(
+      projectId: 'proj-ypp',
+      name: 'YPP项目',
+      memberAgentIds: <String>['guse'],
+    );
+    int renameCalls = 0;
+    await tester.pumpWidget(_wrap(
+      SizedBox(
+        width: 320,
+        height: 600,
+        child: GlobalBoardPane(
+          tasks: const <TaskItem>[],
+          project: ypp,
+          onRenameProject: () => renameCalls++,
+          onClose: () {},
+        ),
+      ),
+      api,
+    ));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('project-rename-button')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('project-rename-button')));
+    expect(renameCalls, 1);
+
+    String? result = 'unset';
+    await tester.pumpWidget(_wrap(
+      Builder(
+        builder: (BuildContext context) => TextButton(
+          onPressed: () async {
+            result = await showProjectRenameDialog(context, project: ypp);
+          },
+          child: const Text('open-rename'),
+        ),
+      ),
+      api,
+    ));
+    await tester.tap(find.text('open-rename'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+        find.byKey(const Key('project-rename-input')), '   ');
+    await tester.tap(find.byKey(const Key('project-rename-save-button')));
+    await tester.pumpAndSettle();
+    expect(find.text('请输入项目名称'), findsOneWidget);
+    await tester.enterText(
+        find.byKey(const Key('project-rename-input')), '  YPP 项目  ');
+    await tester.tap(find.byKey(const Key('project-rename-save-button')));
+    await tester.pumpAndSettle();
+    expect(result, 'YPP 项目');
   });
 }

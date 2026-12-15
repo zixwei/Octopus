@@ -594,6 +594,28 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
     }
   }
 
+  /// 已建项目更名：专用弹窗 + PATCH /projects/{id} 只改 name。
+  Future<void> _renameProject(ProjectItem project) async {
+    final String? name =
+        await showProjectRenameDialog(context, project: project);
+    if (name == null || !mounted) return;
+    try {
+      await ref
+          .read(apiClientProvider)
+          .updateProject(project.projectId, name: name);
+      await _refreshProjects();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('项目已更名为「$name」')),
+      );
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('项目更名失败: ${e.message}')),
+      );
+    }
+  }
+
   List<GroupChat> get _listGroupChats {
     final String q = _query.trim().toLowerCase();
     final ProjectItem? proj = _selectedProject;
@@ -1084,6 +1106,9 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                                         .contains(a.agentId))
                                     .toList(),
                             onTaskCreated: () => unawaited(_refresh()),
+                            onRenameProject: _selectedProject == null
+                                ? null
+                                : () => _renameProject(_selectedProject!),
                             onClose: () =>
                                 setState(() => _boardVisibleOverride = false),
                           ),
@@ -1131,6 +1156,17 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
             ),
           ),
           if (active != null) ...<Widget>[
+            const SizedBox(width: AppSpacing.xs),
+            OutlinedButton.icon(
+              key: const Key('project-rename-bar-button'),
+              onPressed: () => _renameProject(active),
+              style: OutlinedButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+              ),
+              icon: const Icon(Icons.edit_outlined, size: 15),
+              label: Text('更名', style: theme.textTheme.labelSmall),
+            ),
             const SizedBox(width: AppSpacing.xs),
             OutlinedButton.icon(
               key: const Key('project-manage-members-button'),
