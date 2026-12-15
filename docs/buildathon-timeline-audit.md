@@ -65,6 +65,13 @@ agent, task_id 为目标任务), 展示层按 `category=router` 渲染。未知
 detail 脱敏: 键名含 secret/token/password/api_key/cookie/credential 的键
 递归剔除后才出接口, 账本里误写的密钥不会进时间线页。
 
+联调 harness: `fleet-kit/scripts/router_event_harness.py` 把路由器 JSON
+输出映射成上表五类事件并校验 (`map`), 用明确标注的合成样本在进程内
+Hub 上验证事件落时间线与审计页 (`selftest`), 真路由器输出到位后用
+`emit` 同进程写入。账本没有 HTTP 写接口 (`record_ledger` 是进程内
+storage API), 真联调须路由器与 Hub 同进程, 或后续新增 HTTP 写接口时
+复用 harness 的映射与校验。
+
 ## 页面 (12-17 切片已落地)
 
 Flutter 任务详情页「派单时间线」区: 顶部租约横幅 (持有者 / 尝试编号 /
