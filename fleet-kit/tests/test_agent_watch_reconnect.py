@@ -62,3 +62,30 @@ def test_watch_loop_exits_immediately_on_401_without_backoff(monkeypatch):
     rc = ac.cmd_watch(args)
     assert rc == 1
     assert sleeps == []
+
+
+def test_watch_loop_heartbeats_every_idle_cycle(monkeypatch):
+    # #n02bww: idle watcher must stay online (60s threshold), so each
+    # successful empty watch cycle sends a heartbeat, not only the
+    # first cycle after a disconnect.
+    calls = []
+    responses = iter([
+        (200, {"events": [], "next_cursor": 1}),
+        (200, {"ok": True}),  # heartbeat cycle 1
+        (200, {"events": [], "next_cursor": 2}),
+        (200, {"ok": True}),  # heartbeat cycle 2
+        (401, {"detail": "revoked"}),
+    ])
+
+    def fake_request(method, path, body=None, hub=None, key=None, timeout=30):
+        calls.append((method, path))
+        return next(responses)
+
+    monkeypatch.setattr(ac, "request", fake_request)
+    monkeypatch.setattr(ac, "_watch_sleep", lambda s: None)
+    monkeypatch.setattr(ac, "AGENT_ID", "cue")
+    args = SimpleNamespace(wait=25, since=0, limit=50, ack=False,
+                           loop=True, mark_working=False)
+    assert ac.cmd_watch(args) == 1
+    heartbeats = [c for c in calls if c == ("POST", "/agents/cue/heartbeat")]
+    assert len(heartbeats) == 2
