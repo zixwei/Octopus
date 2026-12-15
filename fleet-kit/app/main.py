@@ -1658,8 +1658,22 @@ def create_task(body: TaskIn, auth=Depends(require_task_auth)):
     else:
         tenant_id = auth["tenant_id"]
     clean_project_id = (body.project_id or "").strip() or None
-    if clean_project_id is not None and not db.get_project(tenant_id, clean_project_id):
-        raise HTTPException(status_code=404, detail="project not found")
+    if clean_project_id is not None:
+        proj = db.get_project(tenant_id, clean_project_id)
+        if not proj:
+            raise HTTPException(status_code=404, detail="project not found")
+        if proj.get("archived"):
+            raise HTTPException(status_code=409, detail="project is archived and read-only")
+        if (
+            auth.get("auth_kind") == "agent"
+            and auth.get("agent_id") not in proj["member_agent_ids"]
+        ):
+            raise HTTPException(status_code=403, detail="not a member of this project")
+        if body.agent_id not in proj["member_agent_ids"]:
+            raise HTTPException(
+                status_code=403,
+                detail="assignee agent is not a member of this project",
+            )
     dispatch_depth = 0
     effective_parent_id = body.parent_task_id
     if auth.get("auth_kind") == "agent":
@@ -1725,6 +1739,7 @@ def create_task(body: TaskIn, auth=Depends(require_task_auth)):
             acceptance_criteria=body.acceptance_criteria,
             parent_task_id=effective_parent_id,
             dispatch_depth=dispatch_depth,
+            project_id=clean_project_id,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -1746,9 +1761,6 @@ def create_task(body: TaskIn, auth=Depends(require_task_auth)):
             sender_agent_id=auth.get("agent_id"),
             level=body.level,
         )
-    if clean_project_id is not None and task.get("stored", True):
-        db.set_task_project(tenant_id, task["task_id"], clean_project_id)
-        task["project_id"] = clean_project_id
     return task
 
 
@@ -1766,6 +1778,7 @@ def _audit_task_create(tenant_id, task, agent_id, auth):
         # chain depth and a title summary (never the body).
         "dispatch_depth": task.get("dispatch_depth", 0),
         "parent_task_id": task.get("parent_task_id"),
+        "project_id": task.get("project_id"),
         "acceptance_criteria": (task.get("acceptance_criteria") or "")[:500],
         "title_summary": (task.get("title") or "")[:200],
         "principal": audit.principal(auth),
@@ -1902,10 +1915,17 @@ def list_tasks(
 ):
     # #qela9z: tenant key sees its whole tenant; an agent credential
     # only sees tasks it participates in.
+    clean_pid = (project_id or "").strip() or None
+    if clean_pid is not None and auth.get("agent_id") is not None:
+        proj = db.get_project(auth["tenant_id"], clean_pid)
+        if not proj:
+            raise HTTPException(status_code=404, detail="project not found")
+        if auth["agent_id"] not in proj["member_agent_ids"]:
+            raise HTTPException(status_code=403, detail="not a member of this project")
     return orchestration.list_tasks(
         auth["tenant_id"], group_id=group_id,
         participant_agent_id=auth.get("agent_id"),
-        project_id=(project_id or "").strip() or None,
+        project_id=clean_pid,
     )
 
 

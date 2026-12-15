@@ -94,8 +94,16 @@ def post_to_blackboard(
     clean_author = (author or "owner").strip()[:128] or "owner"
     clean_content = (content or "").strip()
     clean_project_id = (project_id or "").strip() or None
-    if clean_project_id is not None and not db.get_project(tenant_id, clean_project_id):
-        raise HTTPException(status_code=404, detail="project not found")
+    proj_members: set[str] | None = None
+    if clean_project_id is not None:
+        proj = db.get_project(tenant_id, clean_project_id)
+        if not proj:
+            raise HTTPException(status_code=404, detail="project not found")
+        if proj.get("archived"):
+            raise HTTPException(status_code=409, detail="project is archived and read-only")
+        proj_members = set(proj["member_agent_ids"])
+        if clean_author != "owner" and clean_author not in proj_members:
+            raise HTTPException(status_code=403, detail="not a member of this project")
     if not clean_content:
         raise HTTPException(status_code=400, detail="content is required")
     if len(clean_content) > MAX_CONTENT_LEN:
@@ -210,6 +218,11 @@ def post_to_blackboard(
                     {"agent_id": target, "reason": "agent_not_found", "status": 404}
                 )
                 continue
+            if proj_members is not None and target not in proj_members:
+                skipped_mentions.append(
+                    {"agent_id": target, "reason": "target_not_project_member", "status": 403}
+                )
+                continue
             if target_agent.get("status") != "Active":
                 skipped_mentions.append(
                     {
@@ -253,6 +266,7 @@ def post_to_blackboard(
                     level="urgent",
                     parent_task_id=effective_parent_id,
                     dispatch_depth=dispatch_depth,
+                    project_id=clean_project_id,
                 )
             except ValueError as exc:
                 skipped_mentions.append(
@@ -376,12 +390,18 @@ def _format_post_line(p: dict) -> str:
     return f"- {pin_tag} {author_label}: {head}{p['content'][:280]}{m_tag}"
 
 
-def build_blackboard_context(tenant_id: str, *, limit: int = 8) -> str:
+def build_blackboard_context(
+    tenant_id: str, *, limit: int = 8, visible_agent_id: str | None = None
+) -> str:
     """Build a two-zone classroom-blackboard summary for identity packets,
     group-chat discussions, and onboarding briefs so every agent stays
     silently informed."""
-    posts = db.list_blackboard_posts(tenant_id, limit=limit)
-    active_tasks = db.list_active_tasks(tenant_id, limit=6)
+    posts = db.list_blackboard_posts(
+        tenant_id, limit=limit, visible_agent_id=visible_agent_id
+    )
+    active_tasks = db.list_active_tasks(
+        tenant_id, limit=6, visible_agent_id=visible_agent_id
+    )
     consensus_posts, task_notices = _split_board_zones(posts)
 
     sections: list[str] = []
@@ -408,10 +428,16 @@ def build_blackboard_context(tenant_id: str, *, limit: int = 8) -> str:
     return "\n\n".join(sections)
 
 
-def get_classroom_brief_data(tenant_id: str, *, limit: int = 12) -> dict:
-    posts = db.list_blackboard_posts(tenant_id, limit=limit)
+def get_classroom_brief_data(
+    tenant_id: str, *, limit: int = 12, visible_agent_id: str | None = None
+) -> dict:
+    posts = db.list_blackboard_posts(
+        tenant_id, limit=limit, visible_agent_id=visible_agent_id
+    )
     consensus_posts, task_notices = _split_board_zones(posts)
-    active_tasks_rows = db.list_active_tasks(tenant_id, limit=limit)
+    active_tasks_rows = db.list_active_tasks(
+        tenant_id, limit=limit, visible_agent_id=visible_agent_id
+    )
     active_tasks = [
         {
             "task_id": t["task_id"],
@@ -447,7 +473,7 @@ def get_classroom_brief_data(tenant_id: str, *, limit: int = 12) -> dict:
         "active_classmates": active_classmates,
         "active_tasks": active_tasks,
         "latest_handoffs": handoffs,
-        "formatted_context": build_blackboard_context(tenant_id, limit=min(limit, 10)),
+        "formatted_context": build_blackboard_context(tenant_id, limit=min(limit, 10), visible_agent_id=visible_agent_id),
     }
 
 
@@ -496,8 +522,19 @@ def read_blackboard(
     auth=Depends(_require_api_or_bearer),
 ):
     clean_pid = (project_id or "").strip() or None
+    caller_agent_id = auth.get("agent_id")
+    if clean_pid is not None:
+        proj = db.get_project(auth["tenant_id"], clean_pid)
+        if not proj:
+            raise HTTPException(status_code=404, detail="project not found")
+        if caller_agent_id is not None and caller_agent_id not in proj["member_agent_ids"]:
+            raise HTTPException(status_code=403, detail="not a member of this project")
     posts = db.list_blackboard_posts(
-        auth["tenant_id"], limit=limit, pinned_only=pinned_only, project_id=clean_pid
+        auth["tenant_id"],
+        limit=limit,
+        pinned_only=pinned_only,
+        project_id=clean_pid,
+        visible_agent_id=caller_agent_id if clean_pid is None else None,
     )
     consensus_posts, task_notices = _split_board_zones(posts)
     return {
@@ -527,4 +564,6 @@ def classroom_brief(
     limit: int = Query(default=12, ge=1, le=50),
     auth=Depends(_require_api_or_bearer),
 ):
-    return get_classroom_brief_data(auth["tenant_id"], limit=limit)
+    return get_classroom_brief_data(
+        auth["tenant_id"], limit=limit, visible_agent_id=auth.get("agent_id")
+    )

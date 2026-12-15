@@ -18,10 +18,13 @@ from app.identity.keyhash import hash_key_map
 TENANT_KEYS = {"tkey-a": "tenant-a", "tkey-b": "tenant-b"}
 AGENT_KEYS = {
     "guse-key": {"agent_id": "guse", "tenant_id": "tenant-a"},
+    "muse-key": {"agent_id": "muse", "tenant_id": "tenant-a"},
 }
 ADMIN_A = {"X-API-Key": "tkey-a"}
 ADMIN_B = {"X-API-Key": "tkey-b"}
 GUSE_BEARER = {"Authorization": "Bearer guse-key"}
+MUSE_BEARER = {"Authorization": "Bearer muse-key"}
+MUSE_KEY = {"X-API-Key": "muse-key"}
 
 
 @pytest.fixture()
@@ -44,6 +47,13 @@ def project_client(tmp_path, monkeypatch):
             )
             assert r.status_code == 200, r.text
             admit_agent(client, "tkey-a", aid, account_ref=f"proj-{aid}")
+        r_b = client.post(
+            "/agents",
+            headers=ADMIN_B,
+            json={"agent_id": "other-b", "name": "other-b", "endpoint": "http://other-b"},
+        )
+        assert r_b.status_code == 200, r_b.text
+        admit_agent(client, "tkey-b", "other-b", account_ref="proj-other-b")
         yield client
 
 
@@ -144,7 +154,7 @@ def test_projects_custom_members_and_scoped_boards(project_client):
     assert oct_bb.json()["count"] == 1
     assert oct_bb.json()["posts"][0]["title"] == "Octopus 规范"
 
-    # Global /blackboard without project_id returns both
+    # Global /blackboard without project_id returns both for owner
     assert client.get("/blackboard", headers=ADMIN_A).json()["count"] == 2
 
     # 4. Per-project task creation & filtering
@@ -200,3 +210,225 @@ def test_projects_custom_members_and_scoped_boards(project_client):
     assert r_del.json()["deleted"] is True
     assert client.get(f"/projects/{p_ypp['project_id']}", headers=ADMIN_A).status_code == 404
     assert client.get("/blackboard", headers=ADMIN_A).json()["count"] == 2
+
+
+def test_project_membership_permission_boundary(project_client):
+    """Blocking 1: non-member agents cannot list, read, post, or dispatch into a project."""
+    client = project_client
+    p_oct = client.post(
+        "/projects",
+        json={"name": "Octopus", "agent_ids": ["guse", "muse"]},
+        headers=ADMIN_A,
+    ).json()
+    p_ypp = client.post(
+        "/projects",
+        json={"name": "YPP", "agent_ids": ["guse"]},
+        headers=ADMIN_A,
+    ).json()
+
+    # Global post + Octopus post + YPP post
+    client.post(
+        "/blackboard",
+        json={"title": "全局公告", "content": "全员可见", "kind": "fact"},
+        headers=ADMIN_A,
+    )
+    client.post(
+        "/blackboard",
+        json={
+            "title": "Octopus 内部",
+            "content": "Octopus 成员可见",
+            "kind": "fact",
+            "project_id": p_oct["project_id"],
+        },
+        headers=ADMIN_A,
+    )
+    client.post(
+        "/blackboard",
+        json={
+            "title": "YPP 机密",
+            "content": "仅 guse 可见",
+            "kind": "fact",
+            "project_id": p_ypp["project_id"],
+        },
+        headers=ADMIN_A,
+    )
+    client.post(
+        "/tasks",
+        json={"agent_id": "guse", "title": "YPP 专属任务", "project_id": p_ypp["project_id"]},
+        headers=ADMIN_A,
+    )
+
+    # muse only sees Octopus in GET /projects
+    muse_projects = client.get("/projects", headers=MUSE_BEARER).json()
+    assert [p["project_id"] for p in muse_projects["projects"]] == [p_oct["project_id"]]
+
+    # muse gets 403 on YPP detail, board, scoped blackboard, post, dispatch, and scoped tasks
+    assert client.get(f"/projects/{p_ypp['project_id']}", headers=MUSE_BEARER).status_code == 403
+    assert client.get(f"/projects/{p_ypp['project_id']}/board", headers=MUSE_BEARER).status_code == 403
+    assert client.get(
+        f"/blackboard?project_id={p_ypp['project_id']}", headers=MUSE_BEARER
+    ).status_code == 403
+    assert client.post(
+        "/blackboard",
+        json={"content": "偷发帖子", "project_id": p_ypp["project_id"]},
+        headers=MUSE_BEARER,
+    ).status_code == 403
+    assert client.post(
+        "/tasks",
+        json={"agent_id": "guse", "title": "偷派任务", "project_id": p_ypp["project_id"]},
+        headers=MUSE_KEY,
+    ).status_code == 403
+    assert client.get(
+        f"/tasks?project_id={p_ypp['project_id']}", headers=MUSE_KEY
+    ).status_code == 403
+
+    # muse unscoped /blackboard and /classroom/brief must NOT leak YPP posts or tasks
+    muse_bb_titles = [
+        p["title"] for p in client.get("/blackboard", headers=MUSE_BEARER).json()["posts"]
+    ]
+    assert "YPP 机密" not in muse_bb_titles
+    assert "全局公告" in muse_bb_titles
+    assert "Octopus 内部" in muse_bb_titles
+
+    muse_brief = client.get("/classroom/brief", headers=MUSE_BEARER).json()
+    assert all(p["title"] != "YPP 机密" for p in muse_brief["blackboard"])
+    assert "YPP 机密" not in muse_brief["formatted_context"]
+    assert all(t["title"] != "YPP 专属任务" for t in muse_brief["active_tasks"])
+
+    # Owner cannot dispatch a YPP project task to non-member muse
+    assert client.post(
+        "/tasks",
+        json={"agent_id": "muse", "title": "错派非成员", "project_id": p_ypp["project_id"]},
+        headers=ADMIN_A,
+    ).status_code == 403
+
+    # guse (member of YPP) can read YPP board and post into YPP
+    assert client.get(f"/projects/{p_ypp['project_id']}/board", headers=GUSE_BEARER).status_code == 200
+    assert client.post(
+        "/blackboard",
+        json={"content": "guse 正常汇报", "project_id": p_ypp["project_id"]},
+        headers=GUSE_BEARER,
+    ).status_code == 200
+
+
+def test_project_agent_ids_validation(project_client):
+    """Blocking 2: reject unknown, cross-tenant, and oversized agent_ids."""
+    client = project_client
+
+    # Unknown agent id
+    r_unknown = client.post(
+        "/projects",
+        json={"name": "Bad1", "agent_ids": ["guse", "ghost-agent"]},
+        headers=ADMIN_A,
+    )
+    assert r_unknown.status_code == 400
+    assert "ghost-agent" in r_unknown.text
+
+    # Cross-tenant agent id (other-b belongs to tenant-b)
+    r_cross = client.post(
+        "/projects",
+        json={"name": "Bad2", "agent_ids": ["other-b"]},
+        headers=ADMIN_A,
+    )
+    assert r_cross.status_code == 400
+    assert "other-b" in r_cross.text
+
+    # Oversized agent_ids list
+    r_huge = client.post(
+        "/projects",
+        json={"name": "Bad3", "agent_ids": [f"a-{i}" for i in range(105)]},
+        headers=ADMIN_A,
+    )
+    assert r_huge.status_code == 400
+
+    # Valid create then invalid PATCH rejected
+    p = client.post(
+        "/projects",
+        json={"name": "Valid", "agent_ids": ["guse"]},
+        headers=ADMIN_A,
+    ).json()
+    assert client.patch(
+        f"/projects/{p['project_id']}",
+        json={"agent_ids": ["other-b"]},
+        headers=ADMIN_A,
+    ).status_code == 400
+
+
+def test_project_task_atomic_and_idempotent_retry(project_client):
+    """Blocking 3: project_id is written atomically in create_task and preserved on retry."""
+    client = project_client
+    p = client.post(
+        "/projects",
+        json={"name": "AtomicProj", "agent_ids": ["guse"]},
+        headers=ADMIN_A,
+    ).json()
+    payload = {
+        "agent_id": "guse",
+        "title": "幂等派单",
+        "project_id": p["project_id"],
+        "client_idempotency_key": "idem-proj-task-1",
+    }
+    r1 = client.post("/tasks", json=payload, headers=ADMIN_A)
+    assert r1.status_code == 200, r1.text
+    t1 = r1.json()
+    assert t1["stored"] is True
+    assert t1["project_id"] == p["project_id"]
+
+    # Idempotent retry returns same task with stored=False and project_id intact
+    r2 = client.post("/tasks", json=payload, headers=ADMIN_A)
+    assert r2.status_code == 200, r2.text
+    t2 = r2.json()
+    assert t2["task_id"] == t1["task_id"]
+    assert t2["stored"] is False
+    assert t2["project_id"] == p["project_id"]
+
+
+def test_archived_project_is_read_only(project_client):
+    """Blocking 4: archived projects reject blackboard posts, task dispatch, and field edits."""
+    client = project_client
+    p = client.post(
+        "/projects",
+        json={"name": "OldProj", "agent_ids": ["guse"]},
+        headers=ADMIN_A,
+    ).json()
+    pid = p["project_id"]
+
+    # Archive project
+    r_arch = client.patch(f"/projects/{pid}", json={"archived": True}, headers=ADMIN_A)
+    assert r_arch.status_code == 200
+    assert r_arch.json()["archived"] is True
+
+    # Reading archived project still works
+    assert client.get(f"/projects/{pid}", headers=ADMIN_A).status_code == 200
+
+    # Writes to archived project are rejected with 409
+    assert client.post(
+        "/blackboard",
+        json={"content": "archived post", "project_id": pid},
+        headers=ADMIN_A,
+    ).status_code == 409
+    assert client.post(
+        "/tasks",
+        json={"agent_id": "guse", "title": "archived task", "project_id": pid},
+        headers=ADMIN_A,
+    ).status_code == 409
+    assert client.patch(
+        f"/projects/{pid}",
+        json={"name": "CannotRename"},
+        headers=ADMIN_A,
+    ).status_code == 409
+
+    # Unarchiving restores writability
+    r_unarch = client.patch(f"/projects/{pid}", json={"archived": False}, headers=ADMIN_A)
+    assert r_unarch.status_code == 200
+    assert r_unarch.json()["archived"] is False
+    assert client.post(
+        "/blackboard",
+        json={"content": "resumed post", "project_id": pid},
+        headers=ADMIN_A,
+    ).status_code == 200
+    assert client.post(
+        "/tasks",
+        json={"agent_id": "guse", "title": "resumed task", "project_id": pid},
+        headers=ADMIN_A,
+    ).status_code == 200

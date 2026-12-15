@@ -601,7 +601,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
         proj?.memberAgentIds.toSet();
     return _groupChats.where((GroupChat c) {
       if (q.isNotEmpty && !c.name.toLowerCase().contains(q)) return false;
-      if (allowed != null && allowed.isNotEmpty) {
+      if (allowed != null) {
         return c.members.any((GroupChatMember m) => allowed.contains(m.agentId));
       }
       return true;
