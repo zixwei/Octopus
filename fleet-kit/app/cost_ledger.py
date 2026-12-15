@@ -35,6 +35,9 @@ MAX_NOTE_CHARS = 500
 MAX_MODEL_CHARS = 128
 MAX_CENTS = 10 ** 12  # sanity cap; beyond this is a bug, not a bill
 QUOTA_PERIODS = ("month", "day", "week", "year")
+USAGE_UNITS = ("token", "积分", "美元")  # 美元 usage_amount 以美分计
+TOKEN_AGENT_IDS = {"muse", "xuse", "wuse", "guse"}
+POINTS_HINTS = ("manus", "cue", "amd token lab", "token lab")
 
 
 class CostError_(ValueError):
@@ -121,6 +124,8 @@ def public(row):
         # stays visibly unverified wherever it is shown.
         "verified": TIER_ALIASES.get(row["tier"], row["tier"]) == "hub_measured",
         "amount_cents": row["amount_cents"],
+        "usage_amount": row.get("usage_amount"),
+        "usage_unit": row.get("usage_unit") or "",
         "tokens_in": row["tokens_in"],
         "tokens_out": row["tokens_out"],
         "model": row["model"],
@@ -150,6 +155,37 @@ def _require_task(tenant_id, task_id):
     except Exception:  # noqa: BLE001 -- fall through to refusal
         pass
     raise CostError_(400, f"任务 {task_id} 不存在")
+
+
+def billing_unit(agent_id, product=""):
+    """Actual billing unit for one row; never default Muse rows to USD."""
+    aid = (agent_id or "").strip().lower()
+    prod = (product or "").strip().lower()
+    if any(h in aid or h in prod for h in POINTS_HINTS):
+        return "积分"
+    if aid in TOKEN_AGENT_IDS or "muse" in prod or "api" in prod:
+        return "token"
+    return "美元"
+
+
+def _usage(body, agent_id, product=""):
+    unit = body.get("usage_unit")
+    if unit is not None and not isinstance(unit, str):
+        raise CostError_(400, "用量单位只能是 token / 积分 / 美元")
+    unit = (unit or "").strip()
+    if unit and unit not in USAGE_UNITS:
+        raise CostError_(400, "用量单位只能是 token / 积分 / 美元")
+    amount = _cents(body.get("usage_amount"), "用量", required=False)
+    if amount is not None and not unit:
+        unit = billing_unit(agent_id, product)
+    if unit and amount is None:
+        # Token rows may carry tokens_in/out instead of a total.
+        if unit == "token" and (body.get("tokens_in") is not None
+                                or body.get("tokens_out") is not None):
+            pass
+        else:
+            raise CostError_(400, "填了用量单位就要填用量")
+    return amount, unit
 
 
 def record(auth, body, idempotency_key=None):
@@ -187,6 +223,8 @@ def record(auth, body, idempotency_key=None):
         raise CostError_(400, "task_id 格式不对")
     task_id = (task_id or "").strip() or None
     _require_task(auth["tenant_id"], task_id)
+    _agent = storage.get_agent(agent_id, tenant_id=auth["tenant_id"]) if agent_id else None
+    usage_amount, usage_unit = _usage(body, agent_id, (_agent or {}).get("product") or "")
     period = _text(body.get("period"), "周期", 32)
     if tier == "subscription":
         # One fixed-cost row per agent per period; a second one is a
@@ -206,7 +244,9 @@ def record(auth, body, idempotency_key=None):
         "agent_id": agent_id,
         "task_id": task_id,
         "tier": tier,
-        "amount_cents": _cents(body.get("amount_cents"), "金额"),
+        "amount_cents": _cents(body.get("amount_cents"), "金额", required=usage_amount is None and body.get("tokens_in") is None and body.get("tokens_out") is None) or 0,
+        "usage_amount": usage_amount,
+        "usage_unit": usage_unit,
         "tokens_in": _cents(body.get("tokens_in"), "输入 token", required=False),
         "tokens_out": _cents(body.get("tokens_out"), "输出 token", required=False),
         "model": _text(body.get("model"), "模型", MAX_MODEL_CHARS),
@@ -291,12 +331,14 @@ def summary(auth):
             "subscription_cents": 0,
             "entries": 0,
             "tasks": set(),
+            "usage_by_unit": {},
         })
 
     for agent_id in list(agents) + list(profiles):
         bucket(agent_id)
     totals = {"hub_measured_cents": 0, "self_reported_cents": 0,
-              "subscription_cents": 0, "unassigned_cents": 0}
+              "subscription_cents": 0, "unassigned_cents": 0,
+              "usage_by_unit": {}}
     # No silent row cap: aggregation reads the whole tenant ledger.
     for row in storage.list_cost_entries(tenant_id, limit=None):
         agent_id = row["agent_id"]
@@ -314,11 +356,21 @@ def summary(auth):
         if not in_window:
             continue
         totals[f"{tier}_cents"] += row["amount_cents"]
+        _unit = row.get("usage_unit") or ""
+        _amount = row.get("usage_amount")
+        if _amount is None and (row.get("tokens_in") or row.get("tokens_out")):
+            _unit, _amount = "token", (row.get("tokens_in") or 0) + (row.get("tokens_out") or 0)
+        elif _amount is None and tier == "subscription" and row["amount_cents"]:
+            _unit, _amount = "美元", row["amount_cents"]
+        if _unit in USAGE_UNITS and _amount:
+            totals["usage_by_unit"][_unit] = totals["usage_by_unit"].get(_unit, 0) + _amount
         if not agent_id:
             totals["unassigned_cents"] += row["amount_cents"]
             continue
         b = bucket(agent_id)
         b[f"{tier}_cents"] += row["amount_cents"]
+        if _unit in USAGE_UNITS and _amount:
+            b["usage_by_unit"][_unit] = b["usage_by_unit"].get(_unit, 0) + _amount
         b["entries"] += 1
         if row["task_id"]:
             b["tasks"].add(row["task_id"])
@@ -346,15 +398,14 @@ def summary(auth):
         # Counting unit differs by product (owner 2026-12-14): credits
         # products bill points, API products bill tokens, subscription
         # seats bill dollars. Label it, never pretend one unit.
-        unit = ("积分" if product.lower() in ("manus", "cue")
-                else "token" if "api" in product.lower()
-                else "美元")
+        unit = billing_unit(agent_id, product)
         out.append({
             "agent_id": agent_id,
             "name": b["name"],
             "product": product,
             "unit": unit,
             "has_data": b["entries"] > 0,
+            "usage_by_unit": b["usage_by_unit"],
             "hub_measured_cents": b["hub_measured_cents"],
             "self_reported_cents": b["self_reported_cents"],
             "subscription_cents": b["subscription_cents"],

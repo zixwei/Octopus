@@ -136,10 +136,10 @@ def test_summary_quota_ranking_and_tier_separation(client):
     assert c1["avg_cents_per_task"] == 400
     assert by_id["c2"]["has_quota"] is False
     assert body["agents"][0]["agent_id"] == "c1"
-    assert body["totals"] == {"hub_measured_cents": 300,
-                              "self_reported_cents": 600,
-                              "subscription_cents": 2000,
-                              "unassigned_cents": 0}
+    assert body["totals"]["hub_measured_cents"] == 300
+    assert body["totals"]["self_reported_cents"] == 600
+    assert body["totals"]["subscription_cents"] == 2000
+    assert body["totals"]["unassigned_cents"] == 0
 
 
 def test_profile_is_tenant_only_and_cross_tenant_isolated(client):
@@ -340,3 +340,46 @@ def test_rework_deliver_stale_and_retry_idempotent(client):
     assert r.json()["stale"] is True and "cost_entry" not in r.json()
     entries = client.get("/costs", headers=ADMIN).json()["entries"]
     assert len([e for e in entries if e["task_id"] == "T-9"]) == 1
+
+
+def test_usage_units_token_points_dollar_separate(client):
+    # Muse seat rows are token, points rows stay 积分, USD stays 美元;
+    # totals split by unit, never hard-added into one dollar number.
+    r = client.post("/costs", json={"tier": "hub_measured", "agent_id": "c1",
+                                    "usage_amount": 1200, "usage_unit": "token"},
+                    headers=ADMIN)
+    assert r.status_code == 201, r.text
+    assert r.json()["usage_unit"] == "token"
+    r = client.post("/costs", json={"usage_amount": 55, "usage_unit": "积分"},
+                    headers=C2)
+    assert r.status_code == 201, r.text
+    r = client.post("/costs", json={"tier": "subscription", "agent_id": "c1",
+                                    "amount_cents": 2000, "period": "2026-12"},
+                    headers=ADMIN)
+    assert r.status_code == 201, r.text
+    r = client.post("/costs", json={"usage_amount": 1, "usage_unit": "欧元"},
+                    headers=C1)
+    assert r.status_code == 400, r.text
+    body = client.get("/costs/summary", headers=ADMIN).json()
+    assert body["totals"]["usage_by_unit"] == {
+        "token": 1200, "积分": 55, "美元": 2000}
+    by_id = {a["agent_id"]: a for a in body["agents"]}
+    assert by_id["c1"]["usage_by_unit"] == {"token": 1200, "美元": 2000}
+    assert by_id["c2"]["usage_by_unit"] == {"积分": 55}
+
+
+def test_billing_unit_muse_agents_token():
+    from app.cost_ledger import billing_unit
+    for aid in ("muse", "xuse", "wuse", "guse"):
+        assert billing_unit(aid, "Muse") == "token"
+    assert billing_unit("amd", "AMD Token Lab") == "积分"
+    assert billing_unit("other", "Subscription") == "美元"
+
+
+def test_token_only_write_without_amount_cents(client):
+    r = client.post("/costs", json={"tier": "hub_measured", "agent_id": "c1",
+                                    "usage_unit": "token", "tokens_in": 100,
+                                    "tokens_out": 20}, headers=ADMIN)
+    assert r.status_code == 201, r.text
+    body = client.get("/costs/summary", headers=ADMIN).json()
+    assert body["totals"]["usage_by_unit"]["token"] == 120

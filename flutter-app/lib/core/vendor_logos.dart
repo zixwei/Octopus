@@ -41,6 +41,9 @@ const Map<String, String> kVendorAliases = <String, String>{
   'cursor editor': 'cursor',
   'perplexity ai': 'perplexity',
   'claude code': 'claude',
+  'guse': 'muse',
+  'xuse': 'muse',
+  'wuse': 'muse',
   'anthropic claude': 'claude',
 };
 
