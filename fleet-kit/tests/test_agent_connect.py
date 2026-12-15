@@ -879,3 +879,45 @@ def test_request_http_error_body_truncated_no_crash(monkeypatch):
     status, data = mod.request("GET", "/tasks")
     assert status == 502 and "detail" in data
     assert calls["n"] == 1
+
+
+def test_request_deflate_corrupt_gzip_zlib_error_retries(monkeypatch):
+    import gzip as _gzip
+    import zlib as _zlib
+    mod = _load()
+    good = _gzip.compress(b'{"ok": true, "pad": "' + b'x'*500 + b'"}')
+    # 在 deflate 区找一个翻转后抛 zlib.error 的字节 (非截断/非 CRC)
+    bad = None
+    for i in range(10, len(good) - 8):
+        cand = bytearray(good)
+        cand[i] ^= 0xFF
+        try:
+            _gzip.decompress(bytes(cand))
+        except _zlib.error:
+            bad = bytes(cand)
+            break
+        except Exception:
+            continue
+    assert bad is not None
+    calls = _opener_seq(mod, monkeypatch, [
+        _FakeResp(bad, {"Content-Encoding": "gzip"}),
+        _FakeResp(good, {"Content-Encoding": "gzip"}),
+    ])
+    status, data = mod.request("GET", "/tasks")
+    assert status == 200 and data["ok"] is True
+    assert calls["n"] == 2
+
+
+def test_request_bytes_download_read_ssl_eof_retries(monkeypatch):
+    import ssl
+    mod = _load()
+
+    class _BoomResp(_FakeResp):
+        def read(self):
+            raise ssl.SSLEOFError("EOF occurred in violation of protocol")
+
+    calls = _opener_seq(mod, monkeypatch, [
+        _BoomResp(b""), _FakeResp(b"file-bytes")])
+    status, headers, body = mod.request_bytes("GET", "/files/f-1/download")
+    assert (status, body) == (200, b"file-bytes")
+    assert calls["n"] == 2

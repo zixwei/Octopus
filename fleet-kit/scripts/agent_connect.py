@@ -175,6 +175,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+import zlib
 
 DEFAULT_STATE = os.path.expanduser("~/.octopus-agent.json")
 
@@ -273,7 +274,7 @@ def request(method: str, path: str, body: dict | None = None,
                 return exc.code, {"detail": raw}
         except (urllib.error.URLError, http.client.HTTPException,
                 ConnectionError, TimeoutError, OSError, EOFError,
-                ValueError) as exc:
+                ValueError, zlib.error) as exc:
             # 传输损坏以干净 EOF 到达时: 损坏 gzip 抛 EOFError/
             # OSError, 截断 JSON 抛 JSONDecodeError, 截断 utf-8
             # 抛 UnicodeDecodeError (后两者都是 ValueError)。
@@ -667,7 +668,8 @@ def request_bytes(method: str, path: str, data: bytes | None = None,
                 ).encode("utf-8")
                 return exc.code, exc.headers, body
         except (urllib.error.URLError, http.client.HTTPException,
-                ConnectionError, TimeoutError) as exc:
+                ConnectionError, TimeoutError, OSError, EOFError,
+                ValueError, zlib.error) as exc:
             if attempt >= len(delays):
                 reason = getattr(exc, "reason", exc)
                 body = json.dumps(
