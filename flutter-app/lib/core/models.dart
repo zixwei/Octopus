@@ -1377,6 +1377,7 @@ class TaskMessage {
     this.createdAt,
     this.steps,
     this.durationSeconds,
+    this.idempotencyKey,
   });
 
   final String messageId;
@@ -1394,6 +1395,10 @@ class TaskMessage {
   /// seconds from the task's first message to this one.
   final int? steps;
   final int? durationSeconds;
+
+  /// 发送方幂等键 (Hub messages.idempotency_key): 本地乐观气泡靠它
+  /// 与服务端回声对账去重 (#udc1vb)。
+  final String? idempotencyKey;
 
   /// User-facing kind label. Internal Hub event names such as
   /// `task.body` and `reply` must never be shown in a chat bubble.
@@ -1467,6 +1472,7 @@ class TaskMessage {
       durationSeconds: meta?['duration_seconds'] is num
           ? (meta!['duration_seconds'] as num).toInt()
           : null,
+      idempotencyKey: readString(json, 'idempotency_key'),
     );
   }
 
