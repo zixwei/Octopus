@@ -231,10 +231,13 @@ List<LocalSend> reconcileLocalSends(
 }
 
 class AgentsPage extends ConsumerStatefulWidget {
-  const AgentsPage({super.key, this.topBanner});
+  const AgentsPage({super.key, this.topBanner, this.eventStream});
 
   /// 更新横条 (§4.12), 由主壳传入, 有新版时出现在本页顶部。
   final Widget? topBanner;
+
+  /// 测试可注入假 SSE 流; 为空时默认按 AuthStore 新建真实 EventStream。
+  final EventStream? eventStream;
 
   @override
   ConsumerState<AgentsPage> createState() => _AgentsPageState();
@@ -289,7 +292,9 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
     _pollTimer?.cancel();
     unawaited(_eventSubscription?.cancel());
     unawaited(_statusSubscription?.cancel());
-    unawaited(_eventStream?.dispose());
+    if (widget.eventStream == null) {
+      unawaited(_eventStream?.dispose());
+    }
     super.dispose();
   }
 
@@ -307,9 +312,10 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
   }
 
   void _startEventStream() {
-    final EventStream stream = EventStream(
-      authStore: ref.read(authStoreProvider),
-    );
+    final EventStream stream = widget.eventStream ??
+        EventStream(
+          authStore: ref.read(authStoreProvider),
+        );
     _eventStream = stream;
     _eventSubscription = stream.events.listen((HubEvent event) {
       if (event.type.startsWith('agent.') ||
@@ -1663,7 +1669,11 @@ class _ConversationPane extends ConsumerStatefulWidget {
 
 class _ConversationPaneState extends ConsumerState<_ConversationPane> {
   final TextEditingController _input = TextEditingController();
+  final ScrollController _scroll = ScrollController();
   List<TaskMessage> _messages = <TaskMessage>[];
+  bool _hasInitialScroll = false;
+  String? _lastTaskId;
+  String? _lastTaskStatus;
   String? _error;
   // 乐观发送 (#udc1vb): 本地气泡先上屏; 投递串行排队保序, 渲染不等。
   final List<LocalSend> _localSends = <LocalSend>[];
@@ -1704,33 +1714,68 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _loadMessages());
+    _lastTaskId = _current?.taskId;
+    _lastTaskStatus = _current?.status;
+    WidgetsBinding.instance
+        .addPostFrameCallback((_) => _loadMessages(forceScroll: true));
   }
 
   @override
   void didUpdateWidget(_ConversationPane oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.refreshTick != widget.refreshTick) _loadMessages();
+    final TaskItem? cur = _current;
+    final bool taskChanged = cur?.taskId != _lastTaskId;
+    final bool becameWorking =
+        cur != null && cur.status == 'working' && _lastTaskStatus != 'working';
+    _lastTaskId = cur?.taskId;
+    _lastTaskStatus = cur?.status;
+    if (taskChanged) {
+      _hasInitialScroll = false;
+      _loadMessages(forceScroll: true);
+    } else if (oldWidget.refreshTick != widget.refreshTick) {
+      _loadMessages(forceScroll: becameWorking && _isNearBottom());
+    } else if (becameWorking && _isNearBottom()) {
+      _scrollToBottom();
+    }
   }
 
   @override
   void dispose() {
     _input.dispose();
+    _scroll.dispose();
     super.dispose();
   }
 
-  Future<void> _loadMessages() async {
+  bool _isNearBottom() {
+    if (!_scroll.hasClients) return true;
+    return (_scroll.position.maxScrollExtent - _scroll.offset) <= 80.0;
+  }
+
+  void _scrollToBottom() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _scroll.hasClients) {
+        _scroll.jumpTo(_scroll.position.maxScrollExtent);
+      }
+    });
+  }
+
+  Future<void> _loadMessages({bool forceScroll = false}) async {
     final TaskItem? task = _current;
     if (task == null) {
       if (mounted) setState(() => _messages = <TaskMessage>[]);
       return;
     }
+    final bool wasNearBottom = _isNearBottom();
+    final int prevCount = _messages.length;
     try {
       final List<TaskMessage> msgs =
           await ref.read(apiClientProvider).listTaskMessages(task.taskId);
       msgs.sort((TaskMessage a, TaskMessage b) =>
           (a.createdAt ?? DateTime(0)).compareTo(b.createdAt ?? DateTime(0)));
       if (!mounted) return;
+      final bool shouldScroll = forceScroll ||
+          !_hasInitialScroll ||
+          (msgs.length > prevCount && wasNearBottom);
       setState(() {
         _messages = msgs;
         _error = null;
@@ -1740,6 +1785,10 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
           ..clear()
           ..addAll(kept);
       });
+      if (shouldScroll) {
+        _hasInitialScroll = true;
+        _scrollToBottom();
+      }
     } catch (e) {
       if (!mounted) return;
       setState(() =>
@@ -1771,6 +1820,7 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       local.localRenderMs = local.clock.elapsedMilliseconds;
       if (mounted) setState(() {});
+      _scrollToBottom();
     });
     _enqueueDeliver(local);
   }
@@ -1849,6 +1899,8 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
           ..clear()
           ..addAll(kept);
       });
+      // 拉回声对账撤本地气泡, 待回复提示随即接上 (#204)。
+      unawaited(_loadMessages(forceScroll: true));
     } on ApiException catch (e) {
       _markLocalFailed(local, e.message);
     } catch (_) {
@@ -2093,6 +2145,8 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
               : (_error != null && _messages.isEmpty && _localSends.isEmpty)
                   ? Center(child: Text(_error!))
                   : ListView(
+                      key: const Key('conversation-message-list'),
+                      controller: _scroll,
                       padding: const EdgeInsets.all(AppSpacing.md),
                       children: <Widget>[
                         for (final TaskMessage m in _messages)
@@ -2105,6 +2159,16 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
                             key: ValueKey<String>(local.localId),
                             local: local,
                             onRetry: () => _retryLocal(local),
+                          ),
+                        if (task != null &&
+                            _messages.isNotEmpty &&
+                            _messages.last.senderAgentId == 'console' &&
+                            (task.status == 'working' ||
+                                task.status == 'submitted') &&
+                            _localSends.isEmpty)
+                          _PendingReplyHint(
+                            name: name,
+                            working: task.status == 'working',
                           ),
                       ],
                     ),
@@ -2265,6 +2329,55 @@ class _LocalSendBubble extends StatelessWidget {
               ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 等候/处理中提示条: 主人发出最新消息后在气泡底部即时给出反馈,
+/// 让用户区分「已送达待接收」与「agent 正在处理中」, 避免误判漏收。
+/// 使用静态图标而非无限动画, 保持界面克制且不阻塞测试 pumpAndSettle。
+class _PendingReplyHint extends StatelessWidget {
+  const _PendingReplyHint({required this.name, required this.working});
+
+  final String name;
+  final bool working;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final Color? color =
+        working ? AppColors.accent : theme.textTheme.labelMedium?.color;
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: Container(
+        margin: const EdgeInsets.only(top: AppSpacing.xs, bottom: AppSpacing.sm),
+        padding: const EdgeInsets.symmetric(
+          horizontal: AppSpacing.md,
+          vertical: AppSpacing.sm,
+        ),
+        decoration: BoxDecoration(
+          color: AppColors.glassFill(context),
+          borderRadius: BorderRadius.circular(AppRadius.md),
+          border: Border.all(
+            color: working ? AppColors.accent : AppColors.glassBorder(context),
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Icon(
+              working ? Icons.hourglass_top_rounded : Icons.schedule_rounded,
+              size: 14,
+              color: color,
+            ),
+            const SizedBox(width: AppSpacing.xs),
+            Text(
+              working ? '$name 正在处理中…' : '已发送，等待 $name 接收…',
+              style: theme.textTheme.labelMedium?.copyWith(color: color),
+            ),
+          ],
         ),
       ),
     );
