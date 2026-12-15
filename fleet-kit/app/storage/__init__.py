@@ -26,7 +26,8 @@ CREATE TABLE IF NOT EXISTS agents (
     created_at TEXT NOT NULL,
     last_seen_at TEXT,
     product TEXT NOT NULL DEFAULT '',
-    role TEXT NOT NULL DEFAULT ''
+    role TEXT NOT NULL DEFAULT '',
+    sort_order INTEGER
 );
 -- Agent wake channels (app/wake_notify.py): how the Hub wakes an agent
 -- when new work lands. One row per (tenant, agent). webhook_secret is
@@ -932,6 +933,10 @@ def init_db() -> None:
             conn.execute(
                 "ALTER TABLE agents ADD COLUMN role TEXT NOT NULL DEFAULT ''"
             )
+        # #yta086 owner drag-reorder: NULL = never ordered (falls back to
+        # created_at, after every explicitly ordered row).
+        if "sort_order" not in cols:
+            conn.execute("ALTER TABLE agents ADD COLUMN sort_order INTEGER")
         # Migrate older tasks tables (no creator column). NULL = created
         # with a tenant/admin credential.
         task_cols = {
@@ -1139,16 +1144,58 @@ def get_agent(agent_id, tenant_id=None):
     return dict(row) if row else None
 
 
+_AGENT_ORDER = ("ORDER BY (sort_order IS NULL), sort_order, "
+                "created_at, agent_id")
+
+
 def list_agents(tenant_id=None):
     with connect() as conn:
         if tenant_id is None:
-            rows = conn.execute("SELECT * FROM agents ORDER BY created_at").fetchall()
+            rows = conn.execute(
+                f"SELECT * FROM agents {_AGENT_ORDER}").fetchall()
         else:
             rows = conn.execute(
-                "SELECT * FROM agents WHERE tenant_id = ? ORDER BY created_at",
+                f"SELECT * FROM agents WHERE tenant_id = ? {_AGENT_ORDER}",
                 (tenant_id,),
             ).fetchall()
     return [dict(r) for r in rows]
+
+
+def set_agent_order(tenant_id, agent_ids):
+    """Persist the owner's member order (#yta086): listed agents get
+    sort_order 0..n-1 in the given sequence, in one transaction, with an
+    agent.reordered hub event so other clients refresh. Agents not listed
+    keep their previous sort_order. Returns the tenant's full ordered id
+    list, or None when any listed id is not an agent of this tenant
+    (nothing is written then -- a stale/foreign id must not half-apply)."""
+    with connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        known = {r[0] for r in conn.execute(
+            "SELECT agent_id FROM agents WHERE tenant_id = ?",
+            (tenant_id,)).fetchall()}
+        if any(a not in known for a in agent_ids):
+            return None
+        for i, agent_id in enumerate(agent_ids):
+            conn.execute(
+                "UPDATE agents SET sort_order = ? "
+                "WHERE agent_id = ? AND tenant_id = ?",
+                (i, agent_id, tenant_id))
+        from app.messaging import build_envelope
+
+        envelope = build_envelope(
+            tenant_id=tenant_id,
+            sender_agent_id="console",
+            recipient_agent_id="console",
+            task_id="agents-order",
+            event_type="agent.reordered",
+            payload={"agent_ids": list(agent_ids)},
+        )
+        insert_hub_event(
+            conn, tenant_id=tenant_id, task_id="agents-order",
+            event_type="agent.reordered", envelope=envelope,
+        )
+        conn.commit()
+    return [r["agent_id"] for r in list_agents(tenant_id=tenant_id)]
 
 
 def set_agent_status(agent_id, status, tenant_id=None):

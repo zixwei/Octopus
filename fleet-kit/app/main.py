@@ -570,6 +570,30 @@ def _with_response_tier(tenant_id, agent):
     return agent
 
 
+class AgentOrderIn(BaseModel):
+    # Full visible member sequence after a drag (#yta086). Bounded so a
+    # malformed client cannot write an unbounded order list.
+    agent_ids: list[str] = Field(default_factory=list, max_length=512)
+
+
+@app.put("/agents/order")
+def reorder_agents(body: AgentOrderIn, auth=Depends(require_tenant_auth)):
+    """Owner drag-reorder: persist member order on the Hub so every
+    client (and a restart) shows the same sequence. Tenant-key only --
+    an agent key must not reshuffle the owner's list."""
+    ids = [a.strip() for a in body.agent_ids]
+    if not ids or any(not a for a in ids) or len(set(ids)) != len(ids):
+        raise HTTPException(status_code=400, detail="invalid_agent_ids")
+    ordered = db.set_agent_order(auth["tenant_id"], ids)
+    if ordered is None:
+        raise HTTPException(status_code=404, detail="agent not found")
+    audit.record(
+        auth["tenant_id"], "agent.reorder", "agents-order",
+        {"agent_ids": ids, "principal": audit.principal(auth)},
+    )
+    return {"agent_ids": ordered}
+
+
 @app.get("/agents")
 def list_agents(auth=Depends(require_api_key)):
     return [_with_response_tier(auth["tenant_id"], agent)
