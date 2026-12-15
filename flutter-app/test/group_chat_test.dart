@@ -46,6 +46,19 @@ final GroupChat _normal = GroupChat(
 );
 
 class _GroupFakeApiClient extends ApiClient {
+
+  @override
+  Future<BlackboardData> listBlackboard({
+    int limit = 30,
+    bool pinnedOnly = false,
+  }) async =>
+      const BlackboardData(
+        posts: <BlackboardPost>[],
+        consensusProgress: <BlackboardPost>[],
+        taskNotices: <BlackboardPost>[],
+        count: 0,
+      );
+
   _GroupFakeApiClient() : super(authStore: AuthStore());
 
   List<String>? lastMentions;

@@ -51,11 +51,6 @@ class AppTopBar extends StatelessWidget {
     return Container(
       key: const Key('app-top-bar'),
       height: height,
-      decoration: BoxDecoration(
-        border: Border(
-          bottom: BorderSide(color: theme.dividerColor, width: 0.5),
-        ),
-      ),
       child: Row(
         children: <Widget>[
           if (leading != null) leading!,

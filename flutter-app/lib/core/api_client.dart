@@ -881,6 +881,58 @@ class ApiClient {
     );
   }
 
+  /// 全局看板 (PR #217): 双区读写与置顶。
+  Future<BlackboardData> listBlackboard({
+    int limit = 30,
+    bool pinnedOnly = false,
+  }) async {
+    final Map<String, dynamic> data = await get(
+      '/blackboard',
+      queryParameters: <String, dynamic>{
+        'limit': limit.clamp(1, 100),
+        if (pinnedOnly) 'pinned_only': true,
+      },
+    );
+    return BlackboardData.fromJson(data);
+  }
+
+  Future<Map<String, dynamic>> createBlackboardPost({
+    String title = '',
+    required String content,
+    String kind = 'fact',
+    List<String> mentions = const <String>[],
+    bool pinned = false,
+    String? taskId,
+    bool notifyMentioned = true,
+    String? clientIdempotencyKey,
+  }) async {
+    return post(
+      '/blackboard',
+      data: <String, dynamic>{
+        if (title.trim().isNotEmpty) 'title': title.trim(),
+        'content': content,
+        'kind': kind,
+        if (mentions.isNotEmpty) 'mentions': mentions,
+        'pinned': pinned,
+        if (taskId != null && taskId.isNotEmpty) 'task_id': taskId,
+        'notify_mentioned': notifyMentioned,
+        if (clientIdempotencyKey != null && clientIdempotencyKey.isNotEmpty)
+          'client_idempotency_key': clientIdempotencyKey,
+      },
+    );
+  }
+
+  Future<BlackboardPost> pinBlackboardPost(
+    String postId, {
+    required bool pinned,
+  }) async {
+    final Map<String, dynamic> data = await patch(
+      '/blackboard/${_enc(postId)}/pin',
+      data: <String, dynamic>{'pinned': pinned},
+    );
+    return BlackboardPost.fromJson(data);
+  }
+
   /// Skillpedia 内嵌页: 只走 Hub 已有 /skills/* 端点 (X-API-Key 由
   /// _onRequest 自动带, agent key / 租户 key 均可), 不直连 Skillpedia
   /// 网站, agent 侧接口 (MCP search_skills / get_skill) 不动。
