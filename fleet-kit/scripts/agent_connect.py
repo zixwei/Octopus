@@ -162,16 +162,20 @@ from __future__ import annotations
 
 import argparse
 import base64
+import gzip
 import hashlib
+import http.client
 import json
 import mimetypes
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+import zlib
 
 DEFAULT_STATE = os.path.expanduser("~/.octopus-agent.json")
 
@@ -226,6 +230,8 @@ def request(method: str, path: str, body: dict | None = None,
     headers = {
         "Content-Type": "application/json",
         "serveo-skip-browser-warning": "true",
+        # Hub 支持 gzip 时响应小一个量级, 中继掐连接截断概率大降。
+        "Accept-Encoding": "gzip",
     }
     api_key = AGENT_KEY if key is None else key
     if api_key:
@@ -240,18 +246,45 @@ def request(method: str, path: str, body: dict | None = None,
     # env vars must not reroute it -- same choice as mcp_server.py's
     # trust_env=False.
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    try:
-        with opener.open(req, timeout=timeout) as resp:
-            raw = resp.read().decode("utf-8")
-            return resp.status, json.loads(raw) if raw else {}
-    except urllib.error.HTTPError as exc:
-        raw = exc.read().decode("utf-8", errors="replace")
+    # Funnel/隧道中继偶发掐连接: 响应中途截断 (IncompleteRead) 或
+    # 无响应断开 (RemoteDisconnected), 且这类 http.client 异常不
+    # 是 URLError 子类, 此前直接穿透崩溃 (2026-12-15 inbox 全挂)。
+    # GET 幂等, 自动重试 2 次退避; 写请求结果未知不重试。
+    delays = (0.8, 2.0) if method == "GET" else ()
+    attempt = 0
+    while True:
         try:
-            return exc.code, json.loads(raw) if raw else {}
-        except ValueError:
-            return exc.code, {"detail": raw}
-    except urllib.error.URLError as exc:
-        return 0, {"detail": f"cannot reach Hub at {hub or HUB_URL}: {exc.reason}"}
+            with opener.open(req, timeout=timeout) as resp:
+                body = resp.read()
+                if (getattr(resp, "headers", None) or {}).get(
+                        "Content-Encoding") == "gzip":
+                    body = gzip.decompress(body)
+                raw = body.decode("utf-8")
+                return resp.status, json.loads(raw) if raw else {}
+        except urllib.error.HTTPError as exc:
+            # 错误体读取也可能被中继掐断 (IncompleteRead 等):
+            # 状态码已拿到, 读不到体就回占位 detail, 不崩 (F2c)。
+            try:
+                raw = exc.read().decode("utf-8", errors="replace")
+            except (OSError, http.client.HTTPException, ValueError):
+                return exc.code, {"detail": f"HTTP {exc.code} (error body unreadable)"}
+            try:
+                return exc.code, json.loads(raw) if raw else {}
+            except ValueError:
+                return exc.code, {"detail": raw}
+        except (urllib.error.URLError, http.client.HTTPException,
+                ConnectionError, TimeoutError, OSError, EOFError,
+                ValueError, zlib.error) as exc:
+            # 传输损坏以干净 EOF 到达时: 损坏 gzip 抛 EOFError/
+            # OSError, 截断 JSON 抛 JSONDecodeError, 截断 utf-8
+            # 抛 UnicodeDecodeError (后两者都是 ValueError)。
+            # 与掐连接同等按瞬时错误处理: GET 重试, 非 GET
+            # 直接回 (0, detail), 不穿透崩溃 (PR #219 复核 F2)。
+            if attempt >= len(delays):
+                reason = getattr(exc, "reason", exc)
+                return 0, {"detail": f"cannot reach Hub at {hub or HUB_URL}: {reason}"}
+            time.sleep(delays[attempt])
+            attempt += 1
 
 
 def emit(status: int, payload) -> int:
@@ -618,17 +651,33 @@ def request_bytes(method: str, path: str, data: bytes | None = None,
     req = urllib.request.Request(
         f"{HUB_URL}{path}", data=data, method=method, headers=headers)
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    try:
-        # 25 MiB uploads over a tunnel need more than request()'s 30s.
-        with opener.open(req, timeout=180) as resp:
-            return resp.status, resp.headers, resp.read()
-    except urllib.error.HTTPError as exc:
-        return exc.code, exc.headers, exc.read()
-    except urllib.error.URLError as exc:
-        body = json.dumps(
-            {"detail": f"cannot reach Hub at {HUB_URL}: {exc.reason}"}
-        ).encode("utf-8")
-        return 0, {}, body
+    # 同 request(): GET (下载) 掐连接自动重试, 上传不重试。
+    delays = (0.8, 2.0) if method == "GET" else ()
+    attempt = 0
+    while True:
+        try:
+            # 25 MiB uploads over a tunnel need more than request()'s 30s.
+            with opener.open(req, timeout=180) as resp:
+                return resp.status, resp.headers, resp.read()
+        except urllib.error.HTTPError as exc:
+            try:
+                return exc.code, exc.headers, exc.read()
+            except (OSError, http.client.HTTPException, ValueError):
+                body = json.dumps(
+                    {"detail": f"HTTP {exc.code} (error body unreadable)"}
+                ).encode("utf-8")
+                return exc.code, exc.headers, body
+        except (urllib.error.URLError, http.client.HTTPException,
+                ConnectionError, TimeoutError, OSError, EOFError,
+                ValueError, zlib.error) as exc:
+            if attempt >= len(delays):
+                reason = getattr(exc, "reason", exc)
+                body = json.dumps(
+                    {"detail": f"cannot reach Hub at {HUB_URL}: {reason}"}
+                ).encode("utf-8")
+                return 0, {}, body
+            time.sleep(delays[attempt])
+            attempt += 1
 
 
 def _file_error(status: int, raw: bytes) -> int:
