@@ -5,6 +5,7 @@ import 'dart:math';
 
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -452,6 +453,11 @@ class AgentFleetApp extends StatelessWidget {
               countryCode: 'CN',
             ),
             Locale('en', 'US'),
+          ],
+          localizationsDelegates: const <LocalizationsDelegate<dynamic>>[
+            _ZhHansMaterialLocalizationsDelegate(),
+            _ZhHansCupertinoLocalizationsDelegate(),
+            _ZhHansWidgetsLocalizationsDelegate(),
           ],
           scaffoldMessengerKey: rootScaffoldMessengerKey,
           theme: AppTheme.light,
