@@ -216,6 +216,19 @@ class ApiClient {
     return Agent.fromJson(data);
   }
 
+  /// PUT /agents/order: 拖动排序落位后把完整成员顺序存 Hub (#yta086),
+  /// 重启与多端都按这个顺序。返回 Hub 排好的完整 id 顺序。
+  Future<List<String>> reorderAgents(List<String> agentIds) async {
+    final Map<String, dynamic> data = await put(
+      '/agents/order',
+      data: <String, dynamic>{'agent_ids': agentIds},
+    );
+    final dynamic ids = data['agent_ids'];
+    return ids is List
+        ? ids.map((dynamic e) => e.toString()).toList()
+        : <String>[];
+  }
+
   Future<Agent> suspendAgent(String agentId) async {
     final Map<String, dynamic> data = await post(
       '/agents/${_enc(agentId)}/suspend',

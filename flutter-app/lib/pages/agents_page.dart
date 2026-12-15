@@ -79,6 +79,33 @@ bool connectRegisterCountsAsDone(ApiException e) =>
 /// 是否作为真实成员展示。
 bool isDisplayMember(Agent agent) => !kSeedAgentIds.contains(agent.agentId);
 
+/// 拖动落位 (#yta086): ReorderableListView 的 newIndex 是移除前坐标,
+/// 向下拖时要减一。越界/原地不动都原样返回。
+List<String> reorderVisibleIds(
+    List<String> visibleIds, int oldIndex, int newIndex) {
+  final List<String> out = List<String>.of(visibleIds);
+  if (oldIndex < 0 || oldIndex >= out.length) return out;
+  int target = newIndex;
+  if (target > oldIndex) target -= 1;
+  target = target.clamp(0, out.length - 1);
+  if (target == oldIndex) return out;
+  out.insert(target, out.removeAt(oldIndex));
+  return out;
+}
+
+/// 把可见段的新顺序并回完整成员顺序: 不可见的成员 (主聊槽位) 位置
+/// 不动, 可见成员按新顺序填回它们原来占的槽位。存 Hub 的是完整顺序,
+/// 多端与重启一致。
+List<String> mergeReorderedIds(List<String> fullIds, List<String> visibleIds,
+    List<String> newVisibleIds) {
+  final Set<String> visible = visibleIds.toSet();
+  int next = 0;
+  return <String>[
+    for (final String id in fullIds)
+      if (visible.contains(id)) newVisibleIds[next++] else id,
+  ];
+}
+
 /// 只用 GET /agents、/tasks、/approvals 派生 (§4.3)。
 AgentState deriveAgentState(
   Agent agent,
@@ -150,7 +177,6 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
   Map<String, String> _roleMap = <String, String>{};
   final Map<String, String> _subscriptionVendor = <String, String>{};
   final Set<String> _subscriptionLookedUp = <String>{};
-  final List<String> _recentRegistered = <String>[];
   String _mainSlotId = VendorStore.defaultMainSlot;
   String? _openAgentId;
   // 群聊 v0.1: Hub 排好序 (置顶在前); 右侧同一时间只开一个成员或一个群。
@@ -547,9 +573,12 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
     return null;
   }
 
+  /// 列表顺序 = Hub 顺序 (#yta086 拖动排序存 Hub sort_order, 未排过
+  /// 的按创建时间在后); 这里只过滤主聊槽位与搜索词, 不再本地重排,
+  /// 否则拖完落位会被本地规则盖回去。
   List<Agent> get _listAgents {
     final String q = _query.trim().toLowerCase();
-    final List<Agent> list = _members
+    return _members
         .where((Agent a) => a.agentId != _mainSlotId)
         .where((Agent a) =>
             q.isEmpty ||
@@ -557,17 +586,45 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
             a.agentId.toLowerCase().contains(q) ||
             _roleFor(a).toLowerCase().contains(q))
         .toList();
-    int rank(Agent a) {
-      final int i = _recentRegistered.indexOf(a.agentId);
-      return i == -1 ? _recentRegistered.length : i;
-    }
+  }
 
-    final List<Agent> ordered = List<Agent>.of(list);
-    ordered.sort((Agent a, Agent b) {
-      final int r = rank(a).compareTo(rank(b));
-      return r != 0 ? r : list.indexOf(a).compareTo(list.indexOf(b));
+  /// 拖动手柄落位: 先本地乐观换位, 再把完整成员顺序存 Hub; 存失败
+  /// 回滚到拖前顺序并显式报错, 不静默假装已保存。
+  Future<void> _onReorderMembers(
+      List<Agent> visible, int oldIndex, int newIndex) async {
+    final List<String> visibleIds =
+        visible.map((Agent a) => a.agentId).toList();
+    final List<String> newVisible =
+        reorderVisibleIds(visibleIds, oldIndex, newIndex);
+    if (newVisible.join('\u0000') == visibleIds.join('\u0000')) return;
+    final List<String> full = mergeReorderedIds(
+      _members.map((Agent a) => a.agentId).toList(),
+      visibleIds,
+      newVisible,
+    );
+    final List<Agent> previous = _agents;
+    final Map<String, Agent> byId = <String, Agent>{
+      for (final Agent a in _agents) a.agentId: a,
+    };
+    setState(() {
+      _agents = <Agent>[
+        for (final Agent a in previous)
+          if (!full.contains(a.agentId)) a,
+        for (final String id in full)
+          if (byId[id] != null) byId[id]!,
+      ];
     });
-    return ordered;
+    try {
+      await ref.read(apiClientProvider).reorderAgents(full);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _agents = previous;
+        _error = e is ApiException
+            ? '排序保存失败: ${e.message}'
+            : '排序保存失败, 已恢复原顺序, 请重试';
+      });
+    }
   }
 
   String get _summaryText {
@@ -658,10 +715,6 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
     if (newId == null || !mounted) return;
     await _loadLocal();
     if (!mounted) return;
-    setState(() {
-      _recentRegistered.remove(newId);
-      _recentRegistered.insert(0, newId);
-    });
     await _refresh();
   }
 
@@ -889,21 +942,53 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                           style: theme.textTheme.labelMedium,
                         ),
                       ),
-                    for (final Agent a in list)
-                      _MemberRow(
-                        agent: a,
-                        vendor: _vendorFor(a.agentId),
-                        role: _roleFor(a),
-                        state: _stateOf(a),
-                        statusLine: _statusLine(a),
-                        load: _loadOf(a),
-                        selected: a.agentId == _openAgentId,
-                        compact: compact,
-                        onTap: () => _openAgent(a.agentId),
-                        onEdit: () => _openEditMember(a),
-                        onSecondaryTapDown: (TapDownDetails d) =>
-                            _showMemberMenu(a, d.globalPosition),
-                      ),
+                    // 拖动排序 (#yta086): 搜索过滤时是子集, 不给拖
+                    // (落位语义不清); 手柄独立于行内编辑按钮, 不误触。
+                    if (_query.trim().isEmpty && list.length > 1)
+                      ReorderableListView.builder(
+                        shrinkWrap: true,
+                        physics: const NeverScrollableScrollPhysics(),
+                        buildDefaultDragHandles: false,
+                        itemCount: list.length,
+                        onReorder: (int oldIndex, int newIndex) =>
+                            unawaited(
+                                _onReorderMembers(list, oldIndex, newIndex)),
+                        itemBuilder: (BuildContext context, int index) {
+                          final Agent a = list[index];
+                          return _MemberRow(
+                            key: ValueKey<String>(a.agentId),
+                            agent: a,
+                            vendor: _vendorFor(a.agentId),
+                            role: _roleFor(a),
+                            state: _stateOf(a),
+                            statusLine: _statusLine(a),
+                            load: _loadOf(a),
+                            selected: a.agentId == _openAgentId,
+                            compact: compact,
+                            dragIndex: index,
+                            onTap: () => _openAgent(a.agentId),
+                            onEdit: () => _openEditMember(a),
+                            onSecondaryTapDown: (TapDownDetails d) =>
+                                _showMemberMenu(a, d.globalPosition),
+                          );
+                        },
+                      )
+                    else
+                      for (final Agent a in list)
+                        _MemberRow(
+                          agent: a,
+                          vendor: _vendorFor(a.agentId),
+                          role: _roleFor(a),
+                          state: _stateOf(a),
+                          statusLine: _statusLine(a),
+                          load: _loadOf(a),
+                          selected: a.agentId == _openAgentId,
+                          compact: compact,
+                          onTap: () => _openAgent(a.agentId),
+                          onEdit: () => _openEditMember(a),
+                          onSecondaryTapDown: (TapDownDetails d) =>
+                              _showMemberMenu(a, d.globalPosition),
+                        ),
                     // 可连接的 agent 入口区: agent 产品不在连接器页,
                     // 在这里按厂商列出, 点开走各自接入指引; 已连接的
                     // 照常是上面的成员行。
@@ -1147,6 +1232,7 @@ class _MainSlot extends StatelessWidget {
 
 class _MemberRow extends StatelessWidget {
   const _MemberRow({
+    super.key,
     required this.agent,
     required this.vendor,
     required this.role,
@@ -1158,10 +1244,15 @@ class _MemberRow extends StatelessWidget {
     required this.onTap,
     required this.onSecondaryTapDown,
     this.onEdit,
+    this.dragIndex,
   });
 
   final Agent agent;
   final VoidCallback? onEdit;
+
+  /// 非空时行尾显示拖动手柄 (#yta086); 只有手柄能起拖, 行内编辑
+  /// 按钮与整行点击不受影响。
+  final int? dragIndex;
   final String? vendor;
   final String role;
   final AgentState state;
@@ -1227,6 +1318,22 @@ class _MemberRow extends StatelessWidget {
                             constraints: const BoxConstraints(
                                 minWidth: 28, minHeight: 28),
                             onPressed: onEdit,
+                          ),
+                        if (dragIndex != null)
+                          ReorderableDragStartListener(
+                            index: dragIndex!,
+                            child: Tooltip(
+                              message: '拖动排序',
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 2, vertical: 6),
+                                child: Icon(
+                                  Icons.drag_indicator,
+                                  size: 18,
+                                  color: theme.textTheme.labelMedium?.color,
+                                ),
+                              ),
+                            ),
                           ),
                       ],
                     ),
