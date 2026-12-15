@@ -6,6 +6,7 @@ import '../core/api_client.dart';
 import '../core/errors.dart';
 import '../core/models.dart';
 import '../theme/app_theme.dart';
+import 'project_dialog.dart';
 
 /// 全局看板右侧抽屉 (双区: 共识与进度 + 任务板)。
 ///
@@ -17,11 +18,17 @@ class GlobalBoardPane extends ConsumerStatefulWidget {
     required this.tasks,
     required this.onClose,
     this.refreshTick = 0,
+    this.project,
+    this.projectAgents = const <Agent>[],
+    this.onTaskCreated,
   });
 
   final List<TaskItem> tasks;
   final VoidCallback onClose;
   final int refreshTick;
+  final ProjectItem? project;
+  final List<Agent> projectAgents;
+  final VoidCallback? onTaskCreated;
 
   @override
   ConsumerState<GlobalBoardPane> createState() => _GlobalBoardPaneState();
@@ -48,7 +55,9 @@ class _GlobalBoardPaneState extends ConsumerState<GlobalBoardPane> {
   @override
   void didUpdateWidget(GlobalBoardPane oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.refreshTick != widget.refreshTick) {
+    if (oldWidget.project?.projectId != widget.project?.projectId) {
+      _load(silent: false);
+    } else if (oldWidget.refreshTick != widget.refreshTick) {
       _load(silent: true);
     }
   }
@@ -68,7 +77,10 @@ class _GlobalBoardPaneState extends ConsumerState<GlobalBoardPane> {
     }
     try {
       final ApiClient api = ref.read(apiClientProvider);
-      final BlackboardData data = await api.listBlackboard(limit: 30);
+      final BlackboardData data = await api.listBlackboard(
+        limit: 30,
+        projectId: widget.project?.projectId,
+      );
       if (!mounted) return;
       setState(() {
         _data = data;
@@ -110,6 +122,7 @@ class _GlobalBoardPaneState extends ConsumerState<GlobalBoardPane> {
       await api.createBlackboardPost(
         content: text,
         kind: _selectedKind,
+        projectId: widget.project?.projectId,
         clientIdempotencyKey: key,
       );
       if (!mounted) return;
@@ -168,9 +181,47 @@ class _GlobalBoardPaneState extends ConsumerState<GlobalBoardPane> {
 
   List<TaskItem> get _activeTasks {
     const Set<String> closed = <String>{'completed', 'failed', 'cancelled'};
+    final String? pid = widget.project?.projectId;
     return widget.tasks
         .where((TaskItem t) => !closed.contains(t.status.toLowerCase()))
+        .where((TaskItem t) => pid == null || t.projectId == pid)
         .toList();
+  }
+
+  Future<void> _openQuickTask() async {
+    final List<Agent> candidates = widget.projectAgents;
+    if (candidates.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('当前项目暂无成员，请先在顶部「管理成员」中添加 Agent')),
+      );
+      return;
+    }
+    final ProjectTaskFormResult? res = await showProjectQuickTaskDialog(
+      context,
+      project: widget.project,
+      candidateAgents: candidates,
+    );
+    if (res == null || !mounted) return;
+    try {
+      final ApiClient api = ref.read(apiClientProvider);
+      await api.createTask(<String, dynamic>{
+        'agent_id': res.agentId,
+        'title': res.title,
+        if (res.body.isNotEmpty) 'body': res.body,
+        if (widget.project != null) 'project_id': widget.project!.projectId,
+      });
+      widget.onTaskCreated?.call();
+      await _load(silent: true);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('已派发任务给 @${res.agentId}')),
+      );
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('派单失败: ${e.message}')),
+      );
+    }
   }
 
   @override
@@ -196,7 +247,9 @@ class _GlobalBoardPaneState extends ConsumerState<GlobalBoardPane> {
               const SizedBox(width: AppSpacing.xs),
               Expanded(
                 child: Text(
-                  '全局看板',
+                  widget.project != null
+                      ? '项目看板 · ${widget.project!.name}'
+                      : '全局看板',
                   style: theme.textTheme.titleSmall,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
@@ -372,6 +425,18 @@ class _GlobalBoardPaneState extends ConsumerState<GlobalBoardPane> {
                       ),
                     ],
                   ),
+          ),
+        ],
+        if (_zoneIndex == 1 && !_unsupportedHub) ...<Widget>[
+          Divider(height: 1, color: theme.dividerColor),
+          Padding(
+            padding: const EdgeInsets.all(AppSpacing.sm),
+            child: OutlinedButton.icon(
+              key: const Key('board-quick-task-button'),
+              onPressed: _openQuickTask,
+              icon: const Icon(Icons.add_task, size: 16),
+              label: Text(widget.project != null ? '发布项目任务' : '快速发布任务'),
+            ),
           ),
         ],
       ],

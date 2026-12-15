@@ -41,9 +41,13 @@ class _FakeApiClient extends ApiClient {
   Future<List<GroupChat>> listGroupChats() async => <GroupChat>[];
 
   @override
+  Future<List<ProjectItem>> listProjects() async => const <ProjectItem>[];
+
+  @override
   Future<BlackboardData> listBlackboard({
     int limit = 30,
     bool pinnedOnly = false,
+    String? projectId,
   }) async =>
       const BlackboardData(
         posts: <BlackboardPost>[],

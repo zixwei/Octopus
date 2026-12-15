@@ -885,12 +885,15 @@ class ApiClient {
   Future<BlackboardData> listBlackboard({
     int limit = 30,
     bool pinnedOnly = false,
+    String? projectId,
   }) async {
+    final String pid = (projectId ?? '').trim();
     final Map<String, dynamic> data = await get(
       '/blackboard',
       queryParameters: <String, dynamic>{
         'limit': limit.clamp(1, 100),
         if (pinnedOnly) 'pinned_only': true,
+        if (pid.isNotEmpty) 'project_id': pid,
       },
     );
     return BlackboardData.fromJson(data);
@@ -903,9 +906,11 @@ class ApiClient {
     List<String> mentions = const <String>[],
     bool pinned = false,
     String? taskId,
+    String? projectId,
     bool notifyMentioned = true,
     String? clientIdempotencyKey,
   }) async {
+    final String pid = (projectId ?? '').trim();
     return post(
       '/blackboard',
       data: <String, dynamic>{
@@ -915,11 +920,67 @@ class ApiClient {
         if (mentions.isNotEmpty) 'mentions': mentions,
         'pinned': pinned,
         if (taskId != null && taskId.isNotEmpty) 'task_id': taskId,
+        if (pid.isNotEmpty) 'project_id': pid,
         'notify_mentioned': notifyMentioned,
         if (clientIdempotencyKey != null && clientIdempotencyKey.isNotEmpty)
           'client_idempotency_key': clientIdempotencyKey,
       },
     );
+  }
+
+  /// 自定义项目与项目成员 (GET/POST/PATCH/DELETE /projects)。
+  Future<List<ProjectItem>> listProjects({bool includeArchived = false}) async {
+    final Map<String, dynamic> data = await get(
+      '/projects',
+      queryParameters: includeArchived
+          ? <String, dynamic>{'include_archived': true}
+          : null,
+    );
+    final dynamic raw = data['projects'];
+    if (raw is! List) return const <ProjectItem>[];
+    return raw
+        .map((dynamic item) => ProjectItem.fromJson(_asListItem(item)))
+        .where((ProjectItem p) => p.projectId.isNotEmpty)
+        .toList();
+  }
+
+  Future<ProjectItem> createProject({
+    required String name,
+    String description = '',
+    List<String> agentIds = const <String>[],
+  }) async {
+    final Map<String, dynamic> data = await post(
+      '/projects',
+      data: <String, dynamic>{
+        'name': name.trim(),
+        'description': description.trim(),
+        'agent_ids': agentIds,
+      },
+    );
+    return ProjectItem.fromJson(data);
+  }
+
+  Future<ProjectItem> updateProject(
+    String projectId, {
+    String? name,
+    String? description,
+    bool? archived,
+    List<String>? agentIds,
+  }) async {
+    final Map<String, dynamic> data = await patch(
+      '/projects/${_enc(projectId)}',
+      data: <String, dynamic>{
+        if (name != null) 'name': name.trim(),
+        if (description != null) 'description': description.trim(),
+        if (archived != null) 'archived': archived,
+        if (agentIds != null) 'agent_ids': agentIds,
+      },
+    );
+    return ProjectItem.fromJson(data);
+  }
+
+  Future<void> deleteProject(String projectId) async {
+    await delete('/projects/${_enc(projectId)}');
   }
 
   Future<BlackboardPost> pinBlackboardPost(

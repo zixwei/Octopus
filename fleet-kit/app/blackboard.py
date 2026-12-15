@@ -89,9 +89,13 @@ def post_to_blackboard(
     task_id: str | None = None,
     notify_mentioned: bool = True,
     client_idempotency_key: str | None = None,
+    project_id: str | None = None,
 ) -> dict:
     clean_author = (author or "owner").strip()[:128] or "owner"
     clean_content = (content or "").strip()
+    clean_project_id = (project_id or "").strip() or None
+    if clean_project_id is not None and not db.get_project(tenant_id, clean_project_id):
+        raise HTTPException(status_code=404, detail="project not found")
     if not clean_content:
         raise HTTPException(status_code=400, detail="content is required")
     if len(clean_content) > MAX_CONTENT_LEN:
@@ -159,6 +163,7 @@ def post_to_blackboard(
         task_id=clean_task_id,
         created_at=now,
         client_idempotency_key=clean_idem,
+        project_id=clean_project_id,
     )
     if not stored:
         return {
@@ -453,6 +458,7 @@ class BlackboardPostIn(BaseModel):
     mentions: list[str] = Field(default_factory=list)
     pinned: bool = False
     task_id: str | None = None
+    project_id: str | None = None
     notify_mentioned: bool = True
     client_idempotency_key: str | None = None
 
@@ -478,6 +484,7 @@ def create_blackboard_post(
         task_id=body.task_id,
         notify_mentioned=body.notify_mentioned,
         client_idempotency_key=body.client_idempotency_key,
+        project_id=body.project_id,
     )
 
 
@@ -485,10 +492,12 @@ def create_blackboard_post(
 def read_blackboard(
     limit: int = Query(default=20, ge=1, le=100),
     pinned_only: bool = Query(default=False),
+    project_id: str | None = Query(default=None),
     auth=Depends(_require_api_or_bearer),
 ):
+    clean_pid = (project_id or "").strip() or None
     posts = db.list_blackboard_posts(
-        auth["tenant_id"], limit=limit, pinned_only=pinned_only
+        auth["tenant_id"], limit=limit, pinned_only=pinned_only, project_id=clean_pid
     )
     consensus_posts, task_notices = _split_board_zones(posts)
     return {
