@@ -2163,12 +2163,12 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
                         if (task != null &&
                             _messages.isNotEmpty &&
                             _messages.last.senderAgentId == 'console' &&
-                            (task!.status == 'working' ||
-                                task!.status == 'submitted') &&
+                            (task.status == 'working' ||
+                                task.status == 'submitted') &&
                             _localSends.isEmpty)
                           _PendingReplyHint(
                             name: name,
-                            working: task!.status == 'working',
+                            working: task.status == 'working',
                           ),
                       ],
                     ),
