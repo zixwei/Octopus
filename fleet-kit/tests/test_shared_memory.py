@@ -328,3 +328,44 @@ def test_secret_shaped_category_and_task_id_refused(client):
     r = client.patch(f"/memories/{entry['memory_id']}",
                      json={"category": fake}, headers=M1)
     assert r.status_code == 400
+
+
+def test_bulk_import_markdown_idempotent_and_export(client):
+    md = "# 舰队记忆\n\n总则内容\n\n## 分工\n\nxuse 管 Octopus\n\n## 决定\n\n先 Windows\n"
+    r = client.post("/memories/import", headers=ADMIN, json={
+        "markdown": md, "title": "舰队记忆", "layer": "shared",
+        "category": "导入", "source": "GitHub AI-Fleet-memories"})
+    assert r.status_code == 200, r.text
+    assert r.json() == {"created": 3, "updated": 0, "skipped": 0,
+                        "errors": [], "total": 3}
+    # Re-import identical: all skipped, no duplicates.
+    r = client.post("/memories/import", headers=ADMIN, json={
+        "markdown": md, "title": "舰队记忆", "layer": "shared"})
+    assert r.json()["skipped"] == 3 and r.json()["created"] == 0
+    # Changed section updates in place.
+    r = client.post("/memories/import", headers=ADMIN, json={
+        "items": [{"title": "分工", "content": "xuse 管 Octopus, wuse 复核"}],
+        "layer": "shared"})
+    assert r.json()["updated"] == 1
+    listed = client.get("/memories?layer=shared", headers=M2).json()["memories"]
+    assert len(listed) == 3
+    # Export round-trips.
+    exp = client.get("/memories/export?layer=shared", headers=ADMIN).json()
+    assert exp["total"] == 3
+    assert "## 分工" in exp["markdown"]
+    r = client.post("/memories/import", headers=ADMIN,
+                    json={"items": exp["items"], "layer": "shared"})
+    assert r.json()["skipped"] == 3
+
+
+def test_bulk_import_per_item_errors_not_fatal(client):
+    r = client.post("/memories/import", headers=M1, json={
+        "layer": "shared",
+        "items": [{"title": "好条目", "content": "ok"},
+                  {"title": "", "content": "no title"},
+                  {"title": "坏条目", "content": ""}]})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["created"] == 1 and len(body["errors"]) == 2
+    r = client.post("/memories/import", headers=M1, json={"items": []})
+    assert r.status_code == 400
