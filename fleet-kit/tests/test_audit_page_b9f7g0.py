@@ -242,7 +242,9 @@ def test_nexus_disabled_by_default_and_call_refuses(monkeypatch):
     status = nexus_proof.nexus_status()
     assert status == {"enabled": False, "configured": False,
                       "proof_recorded": False, "proof_at": None,
-                      "proof_hash": None}
+                      "proof_hash": None, "proof_source": None,
+                      "proof_source_agent": None,
+                      "proof_registered_at": None}
     plan = nexus_proof.proof_plan()
     assert plan["enabled"] is False
     assert plan["steps"] and plan["evidence"]

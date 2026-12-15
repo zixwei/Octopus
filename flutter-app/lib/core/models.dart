@@ -898,6 +898,9 @@ class NexusProofStatus {
     this.proofRecorded = false,
     this.proofAt,
     this.proofHash,
+    this.proofSource,
+    this.proofSourceAgent,
+    this.proofRegisteredAt,
   });
 
   final bool enabled;
@@ -905,6 +908,12 @@ class NexusProofStatus {
   final bool proofRecorded;
   final DateTime? proofAt;
   final String? proofHash;
+
+  /// #fnhoki: registered (agent 登记) / file (本地证明文件); 登记来源
+  /// agent 与登记时间, 文件方式为 null。
+  final String? proofSource;
+  final String? proofSourceAgent;
+  final DateTime? proofRegisteredAt;
 
   String get statusLabel {
     if (proofRecorded) return '证明已留存';
@@ -926,6 +935,9 @@ class NexusProofStatus {
       proofRecorded: json['proof_recorded'] == true,
       proofAt: _parseDateTime(json['proof_at']),
       proofHash: readString(json, 'proof_hash'),
+      proofSource: readString(json, 'proof_source'),
+      proofSourceAgent: readString(json, 'proof_source_agent'),
+      proofRegisteredAt: _parseDateTime(json['proof_registered_at']),
     );
   }
 }
