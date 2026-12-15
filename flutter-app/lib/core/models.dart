@@ -1825,6 +1825,7 @@ class WorkflowStepDef {
     this.name = '',
     this.role = '',
     this.reviewer = '',
+    this.paid = false,
   });
 
   final int order;
@@ -1834,12 +1835,17 @@ class WorkflowStepDef {
   /// 机械验收通过后复核本步的角色 (acceptance.reviewer); 空串 = 无复核。
   final String reviewer;
 
+  /// 付费步 (budget_guard.paid); Hub 执行前会先建审批, 未批准不派发
+  /// (如 comic-4step 的视频、配音步)。缺失按 false, 与 Hub 默认一致。
+  final bool paid;
+
   factory WorkflowStepDef.fromJson(Map<String, dynamic> json) {
     return WorkflowStepDef(
       order: readInt(json, 'order') ?? 0,
       name: readString(json, 'name') ?? '',
       role: readString(json, 'role') ?? '',
       reviewer: readString(asJsonMap(json['acceptance']), 'reviewer') ?? '',
+      paid: readBool(asJsonMap(json['budget_guard']), 'paid') ?? false,
     );
   }
 }
@@ -1872,6 +1878,14 @@ class WorkflowTemplate {
     }
     return out;
   }
+
+  /// 模板里的付费步骤 (budget_guard.paid), 按模板顺序; 执行前需批准。
+  List<WorkflowStepDef> get paidSteps => <WorkflowStepDef>[
+        for (final WorkflowStepDef step in steps)
+          if (step.paid) step,
+      ];
+
+  bool get hasPaidSteps => steps.any((WorkflowStepDef step) => step.paid);
 
   /// 由 [reviewerRole] 复核的执行角色; 复核 Agent 不能与其中任一执行 Agent 相同。
   List<String> rolesReviewedBy(String reviewerRole) {
