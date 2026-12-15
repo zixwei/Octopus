@@ -300,6 +300,52 @@ def test_nexus_configured_call_writes_proof_without_key(
     assert "nexus.example" not in r.text
 
 
+def test_nexus_chat_completions_body_and_served_model(monkeypatch):
+    import app.config as config
+    from app import nexus_proof
+    monkeypatch.setattr(config, "NEXUS_ENABLED", True)
+    monkeypatch.setattr(config, "NEXUS_BASE_URL",
+                        "https://api.fireworks.ai/inference/v1")
+    monkeypatch.setattr(config, "NEXUS_API_KEY", "test-key-must-not-leak")
+    monkeypatch.setattr(config, "NEXUS_CALL_PATH", "/chat/completions")
+    monkeypatch.setattr(config, "NEXUS_CALL_METHOD", "POST")
+    monkeypatch.setattr(config, "NEXUS_MODEL", "nexus-auto-test")
+
+    class _Resp:
+        def getcode(self):
+            return 200
+
+        def read(self):
+            return (b'{"model": "served-model-x", "choices": '
+                    b'[{"message": {"content": "pong"}}]}')
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    seen = {}
+
+    def _fake_urlopen(request, timeout=None):
+        seen["url"] = request.full_url
+        seen["body"] = json.loads(request.data.decode("utf-8"))
+        return _Resp()
+
+    monkeypatch.setattr(nexus_proof, "urlopen", _fake_urlopen)
+    record = nexus_proof.run_minimal_call()
+    assert seen["url"].endswith("/inference/v1/chat/completions")
+    assert seen["body"]["model"] == "nexus-auto-test"
+    assert seen["body"]["messages"] == [
+        {"role": "user", "content": "ping"}]
+    assert seen["body"]["max_tokens"] == 8
+    assert record["ok"] is True and record["status_code"] == 200
+    assert record["requested_model"] == "nexus-auto-test"
+    assert record["served_model"] == "served-model-x"
+    assert "pong" not in json.dumps(record)
+    assert "test-key-must-not-leak" not in json.dumps(record)
+
+
 def test_audit_page_attempts_router_events_and_export(client):
     from app import storage as db
     _delivered_task(client)

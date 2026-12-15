@@ -76,9 +76,23 @@ def run_minimal_call(timeout: int = 15) -> dict[str, Any]:
         "Authorization": f"Bearer {config.NEXUS_API_KEY}",
         "Content-Type": "application/json",
     }
+    is_chat = config.NEXUS_CALL_PATH.rstrip("/").endswith("/chat/completions")
+    requested_model = (getattr(config, "NEXUS_MODEL", "") or "") if is_chat else ""
     body = None
     if method == "POST":
-        body = json.dumps({"ping": True}).encode("utf-8")
+        if is_chat:
+            # OpenAI-compatible minimal chat call (Fireworks Nexus):
+            # a ping body is rejected by chat endpoints, so send the
+            # smallest valid completion request instead.
+            payload: dict[str, Any] = {
+                "messages": [{"role": "user", "content": "ping"}],
+                "max_tokens": 8,
+            }
+            if requested_model:
+                payload["model"] = requested_model
+            body = json.dumps(payload).encode("utf-8")
+        else:
+            body = json.dumps({"ping": True}).encode("utf-8")
 
     request = Request(url, data=body, headers=headers, method=method)
 
@@ -107,11 +121,24 @@ def run_minimal_call(timeout: int = 15) -> dict[str, Any]:
             "response_sha256": hashlib.sha256(b"").hexdigest(),
             "ok": False,
             "error": type(e).__name__,
+            "requested_model": requested_model or None,
+            "served_model": None,
         }
 
     end = datetime.now(timezone.utc)
     latency_ms = int((end - start).total_seconds() * 1000)
     response_hash = hashlib.sha256(response_body).hexdigest()
+
+    # Served model name only (never response text): chat providers
+    # report the model that actually answered, e.g. an auto-router
+    # resolving to a concrete model.
+    served_model = None
+    try:
+        parsed = json.loads(response_body.decode("utf-8"))
+        if isinstance(parsed, dict) and isinstance(parsed.get("model"), str):
+            served_model = parsed["model"].strip()[:120] or None
+    except (ValueError, UnicodeDecodeError):
+        served_model = None
 
     # Host only for the record: no scheme, port or userinfo.
     host = urlparse(url).hostname or ""
@@ -125,6 +152,8 @@ def run_minimal_call(timeout: int = 15) -> dict[str, Any]:
         "latency_ms": latency_ms,
         "response_sha256": response_hash,
         "ok": 200 <= status_code < 300 if status_code else False,
+        "requested_model": requested_model or None,
+        "served_model": served_model,
     }
 
 
