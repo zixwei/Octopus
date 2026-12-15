@@ -109,6 +109,10 @@ NEXUS_API_KEY = os.environ.get("AI_FLEET_NEXUS_API_KEY", "")
 NEXUS_PROOF_PATH = os.environ.get("AI_FLEET_NEXUS_PROOF_PATH", "")
 NEXUS_CALL_PATH = os.environ.get("AI_FLEET_NEXUS_CALL_PATH", "/v1/ping")
 NEXUS_CALL_METHOD = os.environ.get("AI_FLEET_NEXUS_CALL_METHOD", "POST")
+# Model id for OpenAI-compatible chat calls (path ending in
+# /chat/completions), e.g. the Nexus Auto id from GET /models.
+# Empty = omit the model field and let the provider default.
+NEXUS_MODEL = os.environ.get("AI_FLEET_NEXUS_MODEL", "")
 
 FILES_DIR = os.environ.get("AI_FLEET_FILES_DIR", "")
 FILE_MAX_BYTES = _int_env("AI_FLEET_FILE_MAX_BYTES", 25 * 1024 * 1024, 1)
