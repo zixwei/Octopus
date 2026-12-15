@@ -63,6 +63,7 @@ import logging
 import math
 import os
 import re
+import time
 
 from fastapi import Header, HTTPException, Request
 
@@ -104,6 +105,35 @@ attempt_limiter = AuthAttemptLimiter(
     known_good_ttl_seconds=config.AUTH_KNOWN_GOOD_TTL_SECONDS,
     max_tracked=config.AUTH_MAX_TRACKED,
 )
+
+
+# Presence (2026-12-15): last_seen_at was only refreshed by heartbeat /
+# fleet calls, so a member actively using the API (tasks, messages,
+# files) still showed offline after 60s -- Cue never heartbeats and
+# xuse/muse went stale while working. Any successful agent-key auth is
+# proof of life; refresh last_seen_at, throttled per agent so hot paths
+# do not write on every request. Best-effort: presence must never break
+# authentication.
+_PRESENCE_TOUCH_INTERVAL_SECONDS = 30
+_presence_touched_at: dict = {}
+
+
+def _touch_presence(tenant_id, agent_id) -> None:
+    now = time.monotonic()
+    key = (tenant_id, agent_id)
+    if now - _presence_touched_at.get(key, 0.0) < _PRESENCE_TOUCH_INTERVAL_SECONDS:
+        return
+    _presence_touched_at[key] = now
+    try:
+        from datetime import datetime, timezone
+
+        from app import storage as _db
+
+        _db.set_agent_last_seen(
+            agent_id, datetime.now(timezone.utc).isoformat(),
+            tenant_id=tenant_id)
+    except Exception:  # noqa: BLE001 -- presence is best-effort
+        pass
 
 
 def valid_tenant_id(tenant_id) -> bool:
@@ -460,6 +490,7 @@ def _check_client_key(request: Request, x_api_key: str) -> dict:
             request.state.claimed = {"tenant_id": tenant_id, "agent_id": agent_id}
             raise HTTPException(status_code=401, detail="invalid agent credential")
         auth = {"tenant_id": tenant_id, "agent_id": agent_id, "auth_kind": "agent"}
+        _touch_presence(tenant_id, agent_id)
     else:
         if tenant_id is not None and not valid_tenant_id(tenant_id):
             logger.error("tenant key with malformed tenant id %r refused", tenant_id)
