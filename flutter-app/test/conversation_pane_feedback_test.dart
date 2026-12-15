@@ -251,7 +251,17 @@ void main() {
     expect(find.text('已发送，等待 Alice Agent 接收…'), findsNothing);
 
     // agent 回复落库经 SSE 推送：气泡出现且处理中提示消失。
-    api.messages.add(_msg(3, sender: 'alice', text: '可以，我在本机待命。'));
+    api.messages.add(
+      TaskMessage(
+        messageId: 'm-reply-3',
+        taskId: 'task-1',
+        senderAgentId: 'alice',
+        recipientAgentId: 'console',
+        eventType: 'reply',
+        payload: const <String, dynamic>{'text': '可以，我在本机待命。'},
+        createdAt: DateTime.utc(2026, 12, 15, 7, 10, 5),
+      ),
+    );
     sse.add(utf8.encode(
       'id: 202\nevent: task.message\ndata: {"task_id":"task-1"}\n\n',
     ));
