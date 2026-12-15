@@ -369,3 +369,104 @@ def test_bulk_import_per_item_errors_not_fatal(client):
     assert body["created"] == 1 and len(body["errors"]) == 2
     r = client.post("/memories/import", headers=M1, json={"items": []})
     assert r.status_code == 400
+
+
+
+def test_export_markdown_round_trips_verbatim(client):
+    # F1: heading-shaped content, fenced headings, an unclosed fence,
+    # the marker line itself, an already-escaped heading and a title
+    # newline must survive export -> re-import byte for byte, both
+    # into the same library (all skipped, nothing truncated) and
+    # into an emptied one (recreated identical).
+    samples = [
+        {"title": "含节", "content": "开头\n\n## 内容里的节\n\n节正文",
+         "category": "决定", "source": "主人令"},
+        {"title": "围栏", "content": "代码:\n\n```\n## 围栏注释\n```\n\n完"},
+        {"title": "未闭合", "content": "```\n## 围栏里没闭合"},
+        {"title": "标记行",
+         "content": "<!-- octopus-memory-entry -->\n\\## 已转义标题"},
+        {"title": "标题\n换行", "content": "正文",
+         "valid_until": "2027-01-01T00:00:00+00:00"},
+    ]
+    r = client.post("/memories/import", headers=ADMIN,
+                    json={"items": samples, "layer": "shared"})
+    assert r.json()["created"] == len(samples), r.text
+    exp = client.get("/memories/export?layer=shared", headers=ADMIN).json()
+    assert exp["total"] == len(samples)
+    # Same library: every entry recognised identical, none truncated
+    # or duplicated.
+    r = client.post("/memories/import", headers=ADMIN,
+                    json={"markdown": exp["markdown"], "layer": "shared"})
+    assert r.json() == {"created": 0, "updated": 0,
+                        "skipped": len(samples), "errors": [],
+                        "total": len(samples)}, r.text
+    # Emptied library: recreated verbatim, fields included.
+    for m in exp["items"]:
+        listed = client.get("/memories?layer=shared",
+                            headers=ADMIN).json()["memories"]
+        mid = next(x["memory_id"] for x in listed
+                   if x["title"] == m["title"])
+        assert client.delete(f"/memories/{mid}",
+                             headers=ADMIN).status_code == 200
+    r = client.post("/memories/import", headers=ADMIN,
+                    json={"markdown": exp["markdown"], "layer": "shared"})
+    assert r.json()["created"] == len(samples), r.text
+    back = {m["title"]: m for m in client.get(
+        "/memories/export?layer=shared", headers=ADMIN).json()["items"]}
+    for want in samples:
+        got = back[want["title"]]
+        assert got["content"] == want["content"]
+        assert got["category"] == want.get("category", "")
+        assert got["source"] == want.get("source", "")
+        assert got["valid_until"] == want.get("valid_until")
+
+
+def test_import_field_only_changes_are_not_skipped(client):
+    # F2: category/source/valid_until/important changes land even
+    # when the content is unchanged; unmentioned fields are kept.
+    base = {"title": "字段", "content": "正文", "category": "旧类",
+            "source": "旧源"}
+    r = client.post("/memories/import", headers=ADMIN,
+                    json={"items": [base], "layer": "shared"})
+    assert r.json()["created"] == 1
+    changed = dict(base, category="新类", source="新源",
+                   valid_until="2027-06-01T00:00:00+00:00",
+                   important=True)
+    r = client.post("/memories/import", headers=ADMIN,
+                    json={"items": [changed], "layer": "shared"})
+    assert r.json()["updated"] == 1 and r.json()["skipped"] == 0, r.text
+    got = client.get("/memories/export?layer=shared",
+                     headers=ADMIN).json()["items"][0]
+    assert got["category"] == "新类" and got["source"] == "新源"
+    assert got["valid_until"] == "2027-06-01T00:00:00+00:00"
+    assert got["important"] is True
+    # Identical re-import skips; content-only change keeps fields.
+    r = client.post("/memories/import", headers=ADMIN,
+                    json={"items": [changed], "layer": "shared"})
+    assert r.json()["skipped"] == 1
+    r = client.post("/memories/import", headers=ADMIN, json={
+        "items": [{"title": "字段", "content": "新正文"}], "layer": "shared"})
+    assert r.json()["updated"] == 1
+    got = client.get("/memories/export?layer=shared",
+                     headers=ADMIN).json()["items"][0]
+    assert got["content"] == "新正文" and got["category"] == "新类"
+    assert got["important"] is True
+    assert got["valid_until"] == "2027-06-01T00:00:00+00:00"
+
+
+def test_import_important_flip_by_agent_waits_pending(client):
+    # F2 pending口径: an agent raising important on a shared entry
+    # via import goes pending until the tenant confirms.
+    entry = _add(client, M1, title="升重要", layer="shared").json()
+    r = client.post("/memories/import", headers=M1, json={
+        "items": [{"title": "升重要", "content": "内容",
+                   "important": True}], "layer": "shared"})
+    assert r.json()["updated"] == 1, r.text
+    titles = [m["title"] for m in
+              client.get("/memories", headers=M2).json()["memories"]]
+    assert "升重要" not in titles
+    r = client.post(f"/memories/{entry['memory_id']}/confirm",
+                    headers=ADMIN)
+    assert r.status_code == 200, r.text
+    got = client.get(f"/memories/{entry['memory_id']}", headers=M2).json()
+    assert got["important"] is True and got["status"] == "active"

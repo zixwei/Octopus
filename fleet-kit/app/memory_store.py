@@ -25,6 +25,8 @@ Privacy: secrets never enter the memory library -- content matching
 obvious credential shapes is refused with a pointer to the secret
 vault (app/secret_vault.py).
 """
+import base64
+import json
 import re
 import uuid
 from datetime import datetime, timezone
@@ -286,6 +288,10 @@ def update(auth, memory_id, body):
         fields["source"] = _clean(body["source"], "来源", MAX_SOURCE_CHARS)
     if "valid_until" in body:
         fields["valid_until"] = _parse_iso(body["valid_until"], "有效期")
+    if "important" in body:
+        fields["important"] = 1 if body["important"] else 0
+    if "important" in body:
+        fields["important"] = 1 if body["important"] else 0
     if "verified_at" in body:
         fields["verified_at"] = (
             _parse_iso(body["verified_at"], "核实时间") or _now_iso())
@@ -320,12 +326,21 @@ def update(auth, memory_id, body):
     effective_layer = fields.get("layer", row["layer"])
     content_changed = any(
         key in fields and fields[key] != row[key]
-        for key in ("title", "content", "source", "category", "layer"))
-    if (auth.get("agent_id") is not None and row["important"]
+        for key in ("title", "content", "source", "category", "layer",
+                    "valid_until", "important"))
+    # Raising *or* lowering the important flag is itself a substantive
+    # change: an agent flipping it on a shared entry (either way) goes
+    # through the same pending confirmation as an important write.
+    if (auth.get("agent_id") is not None
+            and (row["important"] or fields.get("important"))
             and effective_layer == "shared" and content_changed):
         fields["status"] = "pending"
         fields["confirmed_by"] = None
         fields["confirmed_at"] = None
+    elif (auth.get("agent_id") is None and fields.get("important")
+            and not row["important"]):
+        fields["confirmed_by"] = "tenant"
+        fields["confirmed_at"] = _now_iso()
     _snapshot(row, auth)
     fields["version"] = row["version"] + 1
     fields["updated_at"] = _now_iso()
@@ -430,28 +445,120 @@ def rollback(auth, memory_id, version):
 MAX_IMPORT_ITEMS = 500
 
 
+# Export writes one marker comment per entry carrying the fields a
+# heading cannot (layer/category/source/important/valid_until) as
+# base64url JSON, escapes heading-shaped content lines with a leading
+# backslash, and escapes title newlines -- so the markdown rendering
+# re-imports verbatim instead of splitting on "##" lines that live
+# inside an entry's content. Plain fleet markdown (no markers) still
+# imports by level-1/2 headings, fence-aware: a "##" inside a code
+# fence is content, not a new entry.
+_ENTRY_MARKER_RE = re.compile(
+    r"^<!-- octopus-memory-entry(?::v1:([A-Za-z0-9_-]+))? -->$")
+_FENCE_RE = re.compile(r"^(`{3,}|~{3,})(.*)$")
+_ESCAPED_HEADING_RE = re.compile(r"^\\+#{1,2} ")
+
+
+def _escape_title(title):
+    return (title.replace("\\", "\\\\")
+            .replace("\r", "\\r").replace("\n", "\\n"))
+
+
+def _unescape_title(title):
+    return re.sub(r"\\(\\|n|r)",
+                  lambda m: {"\\": "\\", "n": "\n", "r": "\r"}[m.group(1)],
+                  title)
+
+
+def _needs_escape(stripped):
+    return (stripped.startswith(("# ", "## "))
+            or _ESCAPED_HEADING_RE.match(stripped)
+            or stripped.startswith("<!-- octopus-memory-entry")
+            or re.match(r"^\\+<!-- octopus-memory-entry", stripped))
+
+
+def _escape_content(content):
+    return "\n".join(
+        "\\" + line if _needs_escape(line.strip()) else line
+        for line in content.splitlines())
+
+
+def _unescape_line(line):
+    if line.startswith("\\") and _needs_escape(line[1:].strip()):
+        return line[1:]
+    return line
+
+
 def _split_markdown(text, default_title):
-    """Split a markdown document into (title, content) entries on
-    level-1/2 headings, so a fleet memory file (GitHub
-    AI-Fleet-memories, MEMORY.md, topic files) imports as one entry
-    per section instead of one giant blob. Content before the first
-    heading keeps the document title."""
+    """Split markdown into item dicts. Exported entries (marker +
+    heading) round-trip verbatim; plain documents split on level-1/2
+    headings outside code fences, content before the first heading
+    keeping the document title."""
     entries = []
     title = default_title
+    meta = {}
+    marked = False
+    awaiting_title = False
     buf = []
+    fence = None  # (char, length) while inside a code fence
+
+    def flush():
+        body = "\n".join(buf).strip()
+        if body:
+            entries.append({"title": title, "content": body, **meta})
+
     for line in text.splitlines():
         stripped = line.strip()
-        if stripped.startswith("# ") or stripped.startswith("## "):
-            body = "\n".join(buf).strip()
-            if body:
-                entries.append((title, body))
-            title = stripped.lstrip("#").strip()[:MAX_TITLE_CHARS] or default_title
+        marker = _ENTRY_MARKER_RE.match(stripped)
+        if marker:
+            # A marker is an entry boundary even inside an unclosed
+            # fence in the previous entry's content.
+            flush()
             buf = []
-        else:
+            fence = None
+            title = default_title
+            meta = {}
+            if marker.group(1):
+                try:
+                    decoded = json.loads(base64.urlsafe_b64decode(
+                        marker.group(1) + "=" * (-len(marker.group(1)) % 4)))
+                    if isinstance(decoded, dict):
+                        meta = {k: decoded[k] for k in
+                                ("layer", "category", "source",
+                                 "important", "valid_until")
+                                if k in decoded}
+                except (ValueError, UnicodeDecodeError):
+                    meta = {}
+            marked = True
+            awaiting_title = True
+            continue
+        if fence is not None:
+            buf.append(_unescape_line(line) if marked else line)
+            close = _FENCE_RE.match(stripped)
+            if (close and close.group(1)[0] == fence[0]
+                    and len(close.group(1)) >= fence[1]
+                    and not close.group(2).strip()):
+                fence = None
+            continue
+        opened = _FENCE_RE.match(stripped)
+        if opened and not (opened.group(1)[0] == "`"
+                           and "`" in opened.group(2)):
+            fence = (opened.group(1)[0], len(opened.group(1)))
             buf.append(line)
-    body = "\n".join(buf).strip()
-    if body:
-        entries.append((title, body))
+            continue
+        if stripped.startswith("# ") or stripped.startswith("## "):
+            if not awaiting_title:
+                flush()
+                meta = {}
+                marked = False
+            heading = stripped.lstrip("#").strip()
+            title = ((_unescape_title(heading) if marked else heading)
+                     [:MAX_TITLE_CHARS] or default_title)
+            awaiting_title = False
+            buf = []
+            continue
+        buf.append(_unescape_line(line) if marked else line)
+    flush()
     return entries
 
 
@@ -460,10 +567,13 @@ def import_memories(auth, body):
     {"markdown": "...", "title": "doc title"} (split on headings).
     Layer/category/source defaults apply to every item unless the
     item overrides them. Idempotent by (layer, title): an existing
-    visible entry with the same title is updated when the content
-    changed (old version goes to revisions) and skipped when
-    identical, so re-importing the same file never duplicates.
-    Per-item failures are reported, not fatal to the batch."""
+    visible entry with the same title is skipped only when every
+    field (content/category/source/valid_until/important) matches,
+    and updated when any of them changed (old version goes to
+    revisions), so re-importing the same file never duplicates and
+    a field-only change is never silently dropped. Fields an item
+    does not mention keep their existing values instead of being
+    cleared. Per-item failures are reported, not fatal to the batch."""
     if not isinstance(body, dict):
         raise MemoryError_(400, "导入内容格式不对")
     layer = (body.get("layer") or "shared")
@@ -473,8 +583,7 @@ def import_memories(auth, body):
     items = body.get("items")
     if items is None and isinstance(body.get("markdown"), str):
         doc_title = _clean(body.get("title"), "标题", MAX_TITLE_CHARS) or "导入记忆"
-        items = [{"title": t, "content": c}
-                 for t, c in _split_markdown(body["markdown"], doc_title)]
+        items = _split_markdown(body["markdown"], doc_title)
     if not isinstance(items, list) or not items:
         raise MemoryError_(400, "没有可导入的条目")
     if len(items) > MAX_IMPORT_ITEMS:
@@ -489,38 +598,72 @@ def import_memories(auth, body):
         if not isinstance(item, dict):
             errors.append({"index": index, "error": "条目格式不对"})
             continue
-        merged = {
-            "layer": item.get("layer") or layer,
-            "category": item.get("category", body.get("category", "")),
-            "source": item.get("source", body.get("source", "")),
-            "title": item.get("title", ""),
-            "content": item.get("content", ""),
-            "important": item.get("important", body.get("important", False)),
-            "task_id": item.get("task_id", body.get("task_id")),
-            "valid_until": item.get("valid_until"),
-        }
-        title = str(merged["title"] or "").strip()
-        prior = existing.get((str(merged["layer"]).strip().lower(), title))
+
+        def pick(key, default=None):
+            if key in item:
+                return item[key], True
+            if key in body:
+                return body[key], True
+            return default, False
+
+        item_layer, _ = pick("layer", layer)
+        category, has_category = pick("category", "")
+        source, has_source = pick("source", "")
+        important, has_important = pick("important", False)
+        valid_until, has_valid_until = pick("valid_until")
+        task_id, _ = pick("task_id")
+        title = str(item.get("title") or "").strip()
         try:
+            if (not isinstance(item_layer, str)
+                    or item_layer.strip().lower() not in LAYERS):
+                raise MemoryError_(400, "层级只能是 shared / private / ephemeral")
+            item_layer = item_layer.strip().lower()
+            prior = existing.get((item_layer, title))
             if prior is not None:
-                if prior["content"] == str(merged["content"] or "").strip():
+                # Full-field comparison; unmentioned fields keep the
+                # existing value, mentioned ones must match exactly
+                # (normalized the way create/update store them).
+                effective = {
+                    "content": _clean(item.get("content"), "内容",
+                                      MAX_CONTENT_CHARS, required=True),
+                    "category": (_clean(category, "分类", MAX_CATEGORY_CHARS)
+                                 if has_category else prior["category"]),
+                    "source": (_clean(source, "来源", MAX_SOURCE_CHARS)
+                               if has_source else prior["source"]),
+                    "valid_until": (_parse_iso(valid_until, "有效期")
+                                    if has_valid_until
+                                    else prior["valid_until"]),
+                    "important": (bool(important) if has_important
+                                  else bool(prior["important"])),
+                }
+                if (effective["content"] == prior["content"]
+                        and effective["category"] == prior["category"]
+                        and effective["source"] == prior["source"]
+                        and effective["valid_until"] == prior["valid_until"]
+                        and effective["important"] == bool(prior["important"])):
                     skipped += 1
                     continue
                 if not _editable(auth, prior):
                     errors.append({"index": index, "title": title,
                                    "error": "同名条目是别人写的, 不能覆盖"})
                     continue
-                update(auth, prior["memory_id"], {
-                    "content": merged["content"],
-                    "category": merged["category"],
-                    "source": merged["source"],
-                })
+                update(auth, prior["memory_id"], effective)
                 updated += 1
             else:
-                entry = create(auth, merged)
+                entry = create(auth, {
+                    "layer": item_layer, "category": category,
+                    "source": source, "title": item.get("title", ""),
+                    "content": item.get("content", ""),
+                    "important": important, "task_id": task_id,
+                    "valid_until": valid_until,
+                })
                 existing[(entry["layer"], entry["title"])] = {
                     "layer": entry["layer"], "title": entry["title"],
                     "content": entry["content"],
+                    "category": entry["category"],
+                    "source": entry["source"],
+                    "valid_until": entry["valid_until"],
+                    "important": 1 if entry["important"] else 0,
                     "memory_id": entry["memory_id"],
                     "author_agent_id": entry["author_agent_id"],
                     "owner_agent_id": entry["owner_agent_id"],
@@ -535,8 +678,10 @@ def import_memories(auth, body):
 
 def export_memories(auth, layer=None):
     """Everything the caller can see, as import-shaped items plus a
-    markdown rendering, so the notebook round-trips to GitHub files
-    and back without loss."""
+    markdown rendering. Both forms round-trip without loss: the
+    markdown carries a per-entry marker with the non-heading fields,
+    escapes heading-shaped content lines and title newlines, and
+    re-imports verbatim (see _split_markdown)."""
     result = list_memories(auth, layer=layer, include_archived=True)
     items = [{
         "layer": m["layer"], "category": m["category"],
@@ -546,9 +691,14 @@ def export_memories(auth, layer=None):
     } for m in result["memories"]]
     lines = []
     for m in result["memories"]:
-        lines.append(f"## {m['title']}")
+        meta = {k: m[k] for k in ("layer", "category", "source",
+                                  "important", "valid_until")}
+        encoded = base64.urlsafe_b64encode(
+            json.dumps(meta, ensure_ascii=False).encode()).decode()
+        lines.append(f"<!-- octopus-memory-entry:v1:{encoded.rstrip('=')} -->")
+        lines.append(f"## {_escape_title(m['title'])}")
         lines.append("")
-        lines.append(m["content"])
+        lines.append(_escape_content(m["content"]))
         lines.append("")
     return {"items": items, "markdown": "\n".join(lines),
             "total": len(items)}
