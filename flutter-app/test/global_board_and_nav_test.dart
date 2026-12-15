@@ -34,6 +34,15 @@ class _FakeBoardApiClient extends ApiClient {
 
   int pinCalls = 0;
   int createCalls = 0;
+  String? lastCreatedKind;
+
+  // Mirrors server VALID_KINDS in fleet-kit/app/blackboard.py.
+  static const Set<String> validKinds = <String>{
+    'fact',
+    'task_notice',
+    'rule',
+    'handoff_note',
+  };
 
   @override
   Future<BlackboardData> listBlackboard({
@@ -70,7 +79,15 @@ class _FakeBoardApiClient extends ApiClient {
     bool notifyMentioned = true,
     String? clientIdempotencyKey,
   }) async {
+    if (!validKinds.contains(kind)) {
+      throw ApiException.fromStatusCode(
+        statusCode: 400,
+        code: 'invalid_kind',
+        backendMessage: 'kind must be one of ${validKinds.join(', ')}',
+      );
+    }
     createCalls++;
+    lastCreatedKind = kind;
     final BlackboardPost created = BlackboardPost(
       postId: 'bb-new-$createCalls',
       author: 'owner',
@@ -208,6 +225,16 @@ void main() {
     });
     expect(data.consensusProgress.length, 1);
     expect(data.consensusProgress.first.kindLabel, '规范');
+    expect(
+      const BlackboardPost(
+        postId: 'p3',
+        author: 'xuse',
+        title: '',
+        content: '交接说明',
+        kind: 'handoff_note',
+      ).kindLabel,
+      '交接',
+    );
     expect(data.taskNotices.length, 1);
     expect(data.taskNotices.first.mentions, <String>['guse']);
   });
@@ -245,6 +272,8 @@ void main() {
 
     await tester.tap(find.byKey(const Key('board-composer-open')));
     await tester.pumpAndSettle();
+    await tester.tap(find.text('交接'));
+    await tester.pumpAndSettle();
     await tester.enterText(
       find.byKey(const Key('board-composer-input')),
       '先做好 Windows 桌面端再迁入舰队',
@@ -252,6 +281,9 @@ void main() {
     await tester.tap(find.byKey(const Key('board-composer-submit')));
     await tester.pumpAndSettle();
     expect(api.createCalls, 1);
+    expect(api.lastCreatedKind, 'handoff_note');
+    expect(_FakeBoardApiClient.validKinds.contains(api.lastCreatedKind),
+        isTrue);
     expect(find.text('先做好 Windows 桌面端再迁入舰队'), findsOneWidget);
 
     await tester.tap(find.byKey(const Key('board-zone-tasks')));
