@@ -260,6 +260,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
   final Set<String> _subscriptionLookedUp = <String>{};
   String _mainSlotId = VendorStore.defaultMainSlot;
   String? _openAgentId;
+  String? _pendingAutoMarkReadAgentId;
   // 群聊 v0.1: Hub 排好序 (置顶在前); 右侧同一时间只开一个成员或一个群。
   List<GroupChat> _groupChats = <GroupChat>[];
   List<ProjectItem> _projects = <ProjectItem>[];
@@ -395,7 +396,11 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
         _loading = false;
         _error = null;
         _refreshTick++;
-        _ensureDefaultSelection();
+        final String? autoOpened = _ensureDefaultSelection();
+        if (autoOpened != null && _unreadOf(autoOpened) > 0) {
+          _pendingAutoMarkReadAgentId = null;
+          _markReadIfUnread(autoOpened);
+        }
       });
       unawaited(_fillSubscriptionVendors());
       unawaited(_refreshGroupChats());
@@ -442,10 +447,21 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
         }
       }
       if (mounted) {
+        String? autoMarkId;
         setState(() {
           _unread = out;
           _unreadTotal = (data['total'] as num?)?.toInt() ?? 0;
+          if (_pendingAutoMarkReadAgentId != null &&
+              _openChatId == null &&
+              _openAgentId == _pendingAutoMarkReadAgentId) {
+            autoMarkId = _pendingAutoMarkReadAgentId;
+            _pendingAutoMarkReadAgentId = null;
+          }
         });
+        final String? toMark = autoMarkId;
+        if (toMark != null) {
+          _markReadIfUnread(toMark);
+        }
       }
     } catch (_) {
       // 旧 Hub 无收件箱接口时保持无角标。
@@ -496,14 +512,23 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
       final List<GroupChat> chats =
           await ref.read(apiClientProvider).listGroupChats();
       if (!mounted) return;
+      String? autoOpened;
       setState(() {
         _groupChats = chats;
         if (_openChatId != null &&
             !chats.any((GroupChat c) => c.chatId == _openChatId)) {
           _openChatId = null; // 别的端删了这个群
         }
-        _ensureDefaultSelection();
+        final String? picked = _ensureDefaultSelection();
+        autoOpened = picked;
+        if (picked != null && _unreadOf(picked) > 0) {
+          _pendingAutoMarkReadAgentId = null;
+        }
       });
+      final String? toMark = autoOpened;
+      if (toMark != null) {
+        _markReadIfUnread(toMark);
+      }
     } catch (_) {
       // 保持现有列表。
     }
@@ -628,25 +653,36 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
     }
   }
 
+  /// 仅按当前项目范围过滤的群聊列表（忽略搜索词 _query），用于校验已打开群聊有效性。
+  List<GroupChat> get _scopedGroupChats {
+    final ProjectItem? proj = _selectedProject;
+    final Set<String>? allowed = proj?.memberAgentIds.toSet();
+    if (allowed == null) return _groupChats;
+    return _groupChats
+        .where((GroupChat c) =>
+            c.members.any((GroupChatMember m) => allowed.contains(m.agentId)))
+        .toList();
+  }
+
+  /// 仅按当前项目范围过滤的成员列表（忽略搜索词 _query 与 _onlyUnread）。
+  List<Agent> get _scopedMembers {
+    final ProjectItem? proj = _selectedProject;
+    final Set<String>? allowed = proj?.memberAgentIds.toSet();
+    return _members
+        .where((Agent a) => a.agentId != _mainSlotId)
+        .where((Agent a) => allowed == null || allowed.contains(a.agentId))
+        .toList();
+  }
+
   List<GroupChat> get _listGroupChats {
     final String q = _query.trim().toLowerCase();
-    final ProjectItem? proj = _selectedProject;
-    final Set<String>? allowed =
-        proj?.memberAgentIds.toSet();
-    return _groupChats.where((GroupChat c) {
+    return _scopedGroupChats.where((GroupChat c) {
       if (q.isNotEmpty && !c.name.toLowerCase().contains(q)) return false;
-      if (allowed != null) {
-        return c.members.any((GroupChatMember m) => allowed.contains(m.agentId));
-      }
       return true;
     }).toList();
   }
 
-  void _openAgent(String agentId) {
-    setState(() {
-      _openAgentId = agentId;
-      _openChatId = null;
-    });
+  void _markReadIfUnread(String agentId) {
     if (_unreadOf(agentId) > 0) {
       unawaited(ref
           .read(apiClientProvider)
@@ -656,18 +692,30 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
     }
   }
 
+  void _openAgent(String agentId) {
+    setState(() {
+      _openAgentId = agentId;
+      _openChatId = null;
+      _pendingAutoMarkReadAgentId = null;
+    });
+    _markReadIfUnread(agentId);
+  }
+
   void _openGroup(String chatId) => setState(() {
         _openChatId = chatId;
         _openAgentId = null;
+        _pendingAutoMarkReadAgentId = null;
       });
 
   /// 工作台首屏/切项目时自动打开一个有效会话，避免中间最大版面长期空置：
-  /// 优先主聊槽位（如 muse），其次当前项目/全局下的第一个群聊，最后第一个可见成员。
-  void _ensureDefaultSelection() {
+  /// 有效性校验与默认兜底均基于当前项目范围内未受 _query / _onlyUnread 过滤的列表，
+  /// 避免在左侧搜索框打字时刷新把当前正在阅读的群聊或单聊踢掉。
+  /// 返回本次新自动打开的 agentId（若有），供调用方同步清未读。
+  String? _ensureDefaultSelection() {
     final ProjectItem? proj = _selectedProject;
     final Set<String>? allowed = proj?.memberAgentIds.toSet();
-    final List<GroupChat> chats = _listGroupChats;
-    final List<Agent> members = _listAgents;
+    final List<GroupChat> chats = _scopedGroupChats;
+    final List<Agent> members = _scopedMembers;
 
     if (_openChatId != null &&
         !chats.any((GroupChat c) => c.chatId == _openChatId)) {
@@ -681,20 +729,25 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
         _openAgentId = null;
       }
     }
-    if (_openChatId != null || _openAgentId != null) return;
+    if (_openChatId != null || _openAgentId != null) return null;
 
     final Agent? slot = _agentById(_mainSlotId);
     if (slot != null && (allowed == null || allowed.contains(slot.agentId))) {
       _openAgentId = slot.agentId;
-      return;
+      _pendingAutoMarkReadAgentId = slot.agentId;
+      return slot.agentId;
     }
     if (chats.isNotEmpty) {
       _openChatId = chats.first.chatId;
-      return;
+      _pendingAutoMarkReadAgentId = null;
+      return null;
     }
     if (members.isNotEmpty) {
       _openAgentId = members.first.agentId;
+      _pendingAutoMarkReadAgentId = members.first.agentId;
+      return members.first.agentId;
     }
+    return null;
   }
 
   /// "+" 菜单 (§5): 两项并排 "添加成员" (连接流程, 行为不变) / "创建群聊"。
@@ -1185,10 +1238,19 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
             key: const Key('project-pill-all'),
             label: '全部项目',
             selected: active == null,
-            onTap: () => setState(() {
-              _selectedProjectId = null;
-              _ensureDefaultSelection();
-            }),
+            onTap: () {
+              String? autoOpened;
+              setState(() {
+                _selectedProjectId = null;
+                final String? picked = _ensureDefaultSelection();
+                autoOpened = picked;
+                if (picked != null && _unreadOf(picked) > 0) {
+                  _pendingAutoMarkReadAgentId = null;
+                }
+              });
+              final String? toMark = autoOpened;
+              if (toMark != null) _markReadIfUnread(toMark);
+            },
           ),
           const SizedBox(width: AppSpacing.xs),
           Expanded(
@@ -1210,10 +1272,19 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                       child: _ProjectPill(
                         label: '${p.name} · ${p.memberAgentIds.length}',
                         selected: active?.projectId == p.projectId,
-                        onTap: () => setState(() {
-                          _selectedProjectId = p.projectId;
-                          _ensureDefaultSelection();
-                        }),
+                        onTap: () {
+                          String? autoOpened;
+                          setState(() {
+                            _selectedProjectId = p.projectId;
+                            final String? picked = _ensureDefaultSelection();
+                            autoOpened = picked;
+                            if (picked != null && _unreadOf(picked) > 0) {
+                              _pendingAutoMarkReadAgentId = null;
+                            }
+                          });
+                          final String? toMark = autoOpened;
+                          if (toMark != null) _markReadIfUnread(toMark);
+                        },
                       ),
                     ),
                   ),
