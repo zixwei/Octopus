@@ -47,6 +47,7 @@ class Agent {
     this.product = '',
     this.role = '',
     this.responseTier = 'realtime',
+    this.sortOrder,
   });
 
   final String agentId;
@@ -62,6 +63,10 @@ class Agent {
   /// near_realtime 准实时 (Hub 直调 API) / daily 日询 (网页攒批)。
   /// 缺失按 realtime (有自己进程, 推送唤醒)。
   final String responseTier;
+
+  /// 主人拖动排序位 (Hub agents.sort_order, #yta086); null = 未排过,
+  /// Hub 按创建时间排在已排序成员之后。列表顺序以 Hub 返回为准。
+  final int? sortOrder;
 
   String get responseTierLabel => switch (responseTier) {
         'near_realtime' => '准实时',
@@ -118,6 +123,9 @@ class Agent {
       product: readString(json, 'product') ?? '',
       role: readString(json, 'role') ?? '',
       responseTier: readString(json, 'response_tier') ?? 'realtime',
+      sortOrder: json['sort_order'] is num
+          ? (json['sort_order'] as num).toInt()
+          : null,
     );
   }
 
@@ -139,6 +147,7 @@ class Agent {
         'product': product,
         'role': role,
         'response_tier': responseTier,
+        'sort_order': sortOrder,
       };
 }
 
