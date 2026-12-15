@@ -391,6 +391,10 @@ class _TasksPageState extends ConsumerState<TasksPage> {
       case _TaskFilter.open:
         return !t.isArchived &&
             (t.status == 'submitted' || t.status == 'working');
+      case _TaskFilter.submitted:
+        return !t.isArchived && t.status == 'submitted';
+      case _TaskFilter.working:
+        return !t.isArchived && t.status == 'working';
       case _TaskFilter.completed:
         return !t.isArchived && t.status == 'completed';
       case _TaskFilter.failed:
@@ -420,7 +424,14 @@ class _TasksPageState extends ConsumerState<TasksPage> {
         list.sort((a, b) => byTime(b.updatedAt, a.updatedAt));
         break;
       default:
-        list.sort((a, b) => byTime(b.createdAt, a.createdAt));
+        // #wff3cu F3: terminal tabs sort by completion (updated_at) desc.
+        if (_filter == _TaskFilter.completed ||
+            _filter == _TaskFilter.failed ||
+            _filter == _TaskFilter.cancelled) {
+          list.sort((a, b) => byTime(b.updatedAt, a.updatedAt));
+        } else {
+          list.sort((a, b) => byTime(b.createdAt, a.createdAt));
+        }
     }
     return list;
   }
@@ -522,7 +533,7 @@ class _TasksPageState extends ConsumerState<TasksPage> {
                 child: ChoiceChip(
                   label: Text('${f.label} (${_countFor(f)})'),
                   selected: _filter == f,
-                  onSelected: (_) => setState(() => _filter = f),
+                  onSelected: (_) => setState(() { _filter = f; _selected.clear(); }),
                 ),
               ),
           ]),
@@ -709,6 +720,8 @@ class _TasksPageState extends ConsumerState<TasksPage> {
 
 enum _TaskFilter {
   open('未完成'),
+  submitted('待处理'),
+  working('进行中'),
   completed('已完成'),
   failed('失败'),
   cancelled('已取消'),
