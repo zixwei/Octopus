@@ -72,3 +72,94 @@ def test_selftest_end_to_end():
                        capture_output=True, text=True, timeout=300)
     assert r.returncode == 0, r.stdout + r.stderr
     assert "HARNESS SELFTEST PASS" in r.stdout
+
+
+# --- real router output shape (octopus-skill-router @ 8b387cd) ---
+REAL_TRADING = {
+    "task": "自动下单交易股票并付款", "task_type": "trading",
+    "keywords": ["trading", "stock", "options", "broker"],
+    "index_count": 17423,
+    "candidates": [
+        {"slug": "trading-broker", "score": 4, "action": "strong-warning",
+         "risk_hits": [{"label": "spend-money", "action": "strong-warning"},
+                       {"label": "trade", "action": "strong-warning"}],
+         "confirmations_required": 3},
+        {"slug": "trading-data", "score": 4, "action": "block",
+         "risk_hits": [{"label": "credentials", "action": "block"},
+                       {"label": "trade", "action": "strong-warning"}]},
+        {"slug": "trading-insiders", "score": 4, "action": "block",
+         "risk_hits": [{"label": "spend-money", "action": "strong-warning"},
+                       {"label": "credentials", "action": "block"},
+                       {"label": "insider", "action": "block"}]},
+        {"slug": "trading-plan", "score": 4, "action": "ok",
+         "risk_hits": []},
+        {"slug": "tradingagents-astock", "score": 4,
+         "action": "strong-warning",
+         "risk_hits": [{"label": "spend-money",
+                        "action": "strong-warning"}],
+         "confirmations_required": 3}],
+    "recommended": "trading-plan",
+    "pending_confirmation": ["trading-broker", "tradingagents-astock"],
+    "blocked_count": 2,
+}
+
+REAL_CSV = {
+    "task": "分析这份 CSV 数据做图表", "task_type": "data-analysis",
+    "keywords": ["data analysis", "csv", "chart", "spreadsheet", "pandas"],
+    "candidates": [
+        {"slug": "spreadsheet", "score": 4, "action": "ok", "risk_hits": []},
+        {"slug": "gridcraft-spreadsheets", "score": 3,
+         "action": "strong-warning",
+         "risk_hits": [{"label": "spend-money",
+                        "action": "strong-warning"}],
+         "confirmations_required": 3}],
+    "recommended": "spreadsheet",
+    "pending_confirmation": ["gridcraft-spreadsheets"],
+    "blocked_count": 0,
+}
+
+
+def test_real_trading_output_maps_all_five_types():
+    events = harness.map_router_output(REAL_TRADING)
+    types = [e["event_type"] for e in events]
+    assert set(types) == set(harness.ROUTER_EVENT_TYPES)
+    understood = [e for e in events
+                  if e["event_type"] == "task_understood"][0]
+    assert understood["detail"]["intent"] == "trading"
+    search = [e for e in events if e["event_type"] == "skill_search"][0]
+    assert search["detail"]["query"] == "trading stock options broker"
+    blocked = {e["detail"]["slug"]: e["detail"] for e in events
+               if e["event_type"] == "risk_blocked"}
+    assert blocked["trading-data"]["risk"] == "credentials,trade"
+    assert blocked["trading-insiders"]["risk"] == \
+        "spend-money,credentials,insider"
+    assert blocked["trading-broker"]["risk"] == \
+        "strong-warning:spend-money,trade"
+    assert blocked["trading-broker"]["pending_confirmation"] is True
+    assert blocked["trading-broker"]["confirmations_required"] == 3
+    selected = [e["detail"]["slug"] for e in events
+                if e["event_type"] == "skill_selected"]
+    assert selected == ["trading-plan"]
+
+
+def test_real_csv_strong_warning_pending_not_allowed():
+    events = harness.map_router_output(REAL_CSV)
+    blocked = {e["detail"]["slug"]: e["detail"] for e in events
+               if e["event_type"] == "risk_blocked"}
+    assert blocked["gridcraft-spreadsheets"]["risk"] == \
+        "strong-warning:spend-money"
+    allowed = {e["detail"]["slug"] for e in events
+               if e["event_type"] == "risk_allowed"}
+    assert "gridcraft-spreadsheets" not in allowed
+    selected = [e["detail"]["slug"] for e in events
+                if e["event_type"] == "skill_selected"]
+    assert selected == ["spreadsheet"]
+
+
+def test_real_recommended_string_never_selects_blocked():
+    payload = dict(REAL_TRADING, recommended="trading-data")
+    events = harness.map_router_output(payload)
+    selected = [e["detail"]["slug"] for e in events
+                if e["event_type"] == "skill_selected"]
+    assert selected == []
+    json.dumps(events, ensure_ascii=False)
