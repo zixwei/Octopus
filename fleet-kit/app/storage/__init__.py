@@ -31,7 +31,10 @@ CREATE TABLE IF NOT EXISTS agents (
     -- same-tenant agents may dispatch to each other unless the owner
     -- turns this off in the app (PATCH /agents/{id}).
     can_dispatch INTEGER NOT NULL DEFAULT 1,
-    sort_order INTEGER
+    sort_order INTEGER,
+    -- #jwwcpv: owner disconnected this agent (keys revoked, offline).
+    -- NULL = never disconnected / reconnected since.
+    disconnected_at TEXT
 );
 -- Agent wake channels (app/wake_notify.py): how the Hub wakes an agent
 -- when new work lands. One row per (tenant, agent). webhook_secret is
@@ -1000,6 +1003,10 @@ def init_db() -> None:
         # created_at, after every explicitly ordered row).
         if "sort_order" not in cols:
             conn.execute("ALTER TABLE agents ADD COLUMN sort_order INTEGER")
+        if "disconnected_at" not in cols:
+            conn.execute(
+                "ALTER TABLE agents ADD COLUMN disconnected_at TEXT"
+            )
         # Migrate older tasks tables (no creator column). NULL = created
         # with a tenant/admin credential.
         task_cols = {
@@ -4745,6 +4752,48 @@ def latest_nexus_proof(tenant_id):
             " ORDER BY registered_at DESC, proof_hash DESC LIMIT 1",
             (tenant_id,)).fetchone()
     return dict(row) if row else None
+def disconnect_agent(tenant_id, agent_id, now_iso):
+    """#jwwcpv: owner disconnects a connected agent, atomically.
+
+    Revokes every issued agent key, suspends the member (so env-key
+    credentials are refused too -- identity requires Active), clears
+    last_seen (presence offline immediately), marks runners offline and
+    stamps disconnected_at. Returns {previous_status, revoked_keys} or
+    None when the agent is not in this tenant. Reconnect is the normal
+    new-connect-code redeem, which reactivates and clears the stamp."""
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT status FROM agents WHERE agent_id=? AND tenant_id=?",
+            (agent_id, tenant_id)).fetchone()
+        if row is None:
+            return None
+        previous = row["status"]
+        cur = conn.execute(
+            "UPDATE issued_agent_keys SET revoked_at=? WHERE tenant_id=?"
+            " AND agent_id=? AND revoked_at IS NULL",
+            (now_iso, tenant_id, agent_id))
+        revoked = cur.rowcount
+        conn.execute(
+            "UPDATE agents SET status='Suspended', last_seen_at=NULL,"
+            " disconnected_at=? WHERE agent_id=? AND tenant_id=?",
+            (now_iso, agent_id, tenant_id))
+        conn.execute(
+            "UPDATE agent_runners SET status='offline', is_active=0,"
+            " updated_at=? WHERE tenant_id=? AND agent_id=?",
+            (now_iso, tenant_id, agent_id))
+        if previous != "Suspended":
+            from app.messaging import build_envelope
+            envelope = build_envelope(
+                tenant_id=tenant_id, sender_agent_id="console",
+                recipient_agent_id="console", task_id=agent_id,
+                event_type="agent.status.changed",
+                payload={"agent_id": agent_id, "from": previous,
+                         "to": "Suspended", "reason": "disconnected"})
+            insert_hub_event(
+                conn, tenant_id=tenant_id, task_id=agent_id,
+                event_type="agent.status.changed", envelope=envelope)
+        conn.commit()
+    return {"previous_status": previous, "revoked_keys": revoked}
 
 
 def revoke_issued_agent_keys(tenant_id, agent_id, revoked_at) -> int:
@@ -4902,7 +4951,8 @@ def redeem_connect_code(code_hash, agent_key_hash, now_iso, now_dt,
                 now_iso)
         else:
             conn.execute(
-                "UPDATE agents SET name=?, product=?, status='Active'"
+                "UPDATE agents SET name=?, product=?, status='Active',"
+                " disconnected_at=NULL"
                 " WHERE agent_id=?",
                 (name, self_product, agent_id),
             )
