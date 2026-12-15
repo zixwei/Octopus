@@ -1427,9 +1427,12 @@ class _MainShellState extends ConsumerState<MainShell> {
   }
 }
 
-/// Hub 状态灯三态 (主人 2026-12-13 定):
-/// 绿 = 已连接且正常; 红 = 未连接 (Hub 没起来/已停/启动失败);
-/// 黄 = 已连接但无法正常使用 (SSE 重连/断开、Hub 重启中、隧道异常)。
+/// Hub 状态灯三态 (主人 2026-12-13 定, 2026-12-15 补):
+/// 绿 = 已连接且正常, 后面备注连的是什么 (云端 Hub/隧道/本地 Hub),
+/// 不管连隧道还是云, 正常一律绿灯; 红 = 未连接 (Hub 没起来/已停/
+/// 启动失败); 黄 = 已连接但无法正常使用 (SSE 重连/断开、Hub 重启中、
+/// 隧道异常)。云端模式直连云端 Hub, 本地隧道开关与相位一律不参与
+/// 判定 (上云后隧道未启动是正常状态, 不能报黄)。
 (String, Color, String) hubStatusView({
   required EventStreamStatus sse,
   required HubMode hubMode,
@@ -1444,29 +1447,37 @@ class _MainShellState extends ConsumerState<MainShell> {
   if (hubDown) {
     return ('未连接', AppColors.statusRed, 'Hub 未连接: ${embeddedHubPhaseLabel(hubPhase)}');
   }
+  // 连的是什么: 云端直连 / 本地 Hub 经隧道对外 / 纯本地 Hub。
+  final String via = hubMode == HubMode.remote
+      ? '云端 Hub'
+      : (tunnelOn && tunnelPhase == TunnelPhase.connected ? '隧道' : '本地 Hub');
   if (sse == EventStreamStatus.disconnected) {
     // Hub 在跑但实时连接断了: 已连接但无法正常使用 -> 黄灯。
-    return ('连接异常', AppColors.statusAmber, 'Hub 已连接但实时连接已断开');
+    return ('连接异常', AppColors.statusAmber, '$via 实时连接已断开');
   }
   if (sse == EventStreamStatus.connecting ||
-      hubPhase == EmbeddedHubPhase.restarting ||
-      hubPhase == EmbeddedHubPhase.starting) {
-    return ('连接中', AppColors.statusAmber, 'Hub 连接中, 请稍等');
+      (hubMode == HubMode.embedded &&
+          (hubPhase == EmbeddedHubPhase.restarting ||
+              hubPhase == EmbeddedHubPhase.starting))) {
+    return ('连接中', AppColors.statusAmber, '$via 连接中, 请稍等');
   }
-  if (tunnelOn && tunnelPhase == TunnelPhase.starting) {
+  // 隧道判定只管本地模式: 云端模式不跑本地隧道, 开关残留 true
+  // 也不能把正常云端直连报成「隧道未启动」黄灯。
+  final bool tunnelMatters = hubMode == HubMode.embedded && tunnelOn;
+  if (tunnelMatters && tunnelPhase == TunnelPhase.starting) {
     return ('隧道连接中', AppColors.statusAmber, 'Hub 已连接, 远程隧道正在连接');
   }
-  if (tunnelOn && tunnelPhase == TunnelPhase.off) {
+  if (tunnelMatters && tunnelPhase == TunnelPhase.off) {
     // 开关开着但隧道没跑起来 (tunnelStatusLabel 的「未启动」):
     // 已连接但外部 agent 进不来, 黄灯, 不能报一切正常。
     return ('隧道未启动', AppColors.statusAmber, 'Hub 已连接, 但远程隧道未启动, 外部 agent 连不上');
   }
-  if (tunnelOn &&
+  if (tunnelMatters &&
       (tunnelPhase == TunnelPhase.failed ||
           tunnelPhase == TunnelPhase.reconnecting)) {
     return ('隧道异常', AppColors.statusAmber, 'Hub 已连接, 但远程隧道异常, 外部 agent 可能连不上');
   }
-  return ('已连接', AppColors.statusGreen, 'Hub 已连接, 一切正常');
+  return ('已连接 · $via', AppColors.statusGreen, '已连接 $via, 一切正常');
 }
 
 class _HubStatusLine extends StatelessWidget {
@@ -1501,7 +1512,7 @@ class _HubStatusLine extends StatelessWidget {
               Flexible(
                 child: FittedBox(
                   fit: BoxFit.scaleDown,
-                  child: Text('Hub $label',
+                  child: Text(label,
                       maxLines: 1,
                       softWrap: false,
                       style: Theme.of(context).textTheme.labelMedium),
