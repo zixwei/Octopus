@@ -1911,6 +1911,8 @@ def _archive_one(task_id: str, tenant_id: str, archived: bool) -> bool:
     task = db.get_task(task_id)
     if not task or task["tenant_id"] != tenant_id:
         return False
+    if bool(task.get("archived_at")) == archived:
+        return True  # idempotent: no state change, no audit row
     db.set_task_archived(task_id, db.now_iso() if archived else None)
     audit.record(tenant_id, "task.archive" if archived else "task.unarchive",
                  task_id, {"title": task["title"], "status": task["status"]})
