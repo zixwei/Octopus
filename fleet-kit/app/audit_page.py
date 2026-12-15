@@ -204,6 +204,10 @@ def _nexus(nexus):
         "proof_recorded": bool(nexus.get("proof_recorded")),
         "proof_at": nexus.get("proof_at"),
         "proof_hash": nexus.get("proof_hash"),
+        # #fnhoki: registered-proof provenance (file proofs: None).
+        "proof_source": nexus.get("proof_source"),
+        "proof_source_agent": nexus.get("proof_source_agent"),
+        "proof_registered_at": nexus.get("proof_registered_at"),
     }
 
 
@@ -303,6 +307,9 @@ def render_export_text(page) -> str:
     if nexus.get("proof_at"):
         lines.append(f"  Proof at: {nexus['proof_at']}"
                      f" (hash {_short_hash(nexus.get('proof_hash'))})")
+    if nexus.get("proof_source_agent"):
+        lines.append(f"  Proof registered by: {nexus['proof_source_agent']}"
+                     f" at {nexus.get('proof_registered_at') or 'unknown'}")
 
     gaps = page.get("gaps") or []
     lines += [
@@ -351,9 +358,13 @@ def build_audit_page(*, task_id, ledger=None, deliveries=None,
     for gap in timeline.get("gaps") or []:
         if gap not in gaps:
             gaps.append(gap)
-    if not nexus["configured"]:
+    # #fnhoki: a registered proof counts even when this Hub has no
+    # Nexus env config (the proof was run by a remote agent).
+    if nexus["proof_recorded"]:
+        pass
+    elif not nexus["configured"]:
         gaps.append("nexus_not_configured")
-    elif not nexus["proof_recorded"]:
+    else:
         gaps.append("nexus_proof_missing")
 
     page = {
