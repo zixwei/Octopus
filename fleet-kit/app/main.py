@@ -1901,6 +1901,74 @@ def get_task(task_id: str, auth=Depends(require_api_key)):
     return task
 
 
+# --- #wff3cu: task archive / delete (tenant credential only) ---
+
+class TaskBatchIn(BaseModel):
+    task_ids: list[str]
+
+
+def _archive_one(task_id: str, tenant_id: str, archived: bool) -> bool:
+    task = db.get_task(task_id)
+    if not task or task["tenant_id"] != tenant_id:
+        return False
+    if bool(task.get("archived_at")) == archived:
+        return True  # idempotent: no state change, no audit row
+    db.set_task_archived(task_id, db.now_iso() if archived else None)
+    audit.record(tenant_id, "task.archive" if archived else "task.unarchive",
+                 task_id, {"title": task["title"], "status": task["status"]})
+    return True
+
+
+def _delete_one(task_id: str, tenant_id: str) -> bool:
+    task = db.get_task(task_id)
+    if not task or task["tenant_id"] != tenant_id:
+        return False
+    if not db.delete_task(task_id):
+        return False
+    audit.record(tenant_id, "task.delete", task_id,
+                 {"title": task["title"], "status": task["status"],
+                  "agent_id": task["agent_id"]})
+    return True
+
+
+@app.post("/tasks/{task_id}/archive")
+def archive_task(task_id: str, auth=Depends(require_tenant_auth)):
+    if not _archive_one(task_id, auth["tenant_id"], True):
+        raise HTTPException(status_code=404, detail="task not found")
+    return db.get_task(task_id)
+
+
+@app.post("/tasks/{task_id}/unarchive")
+def unarchive_task(task_id: str, auth=Depends(require_tenant_auth)):
+    if not _archive_one(task_id, auth["tenant_id"], False):
+        raise HTTPException(status_code=404, detail="task not found")
+    return db.get_task(task_id)
+
+
+@app.delete("/tasks/{task_id}")
+def delete_task(task_id: str, auth=Depends(require_tenant_auth)):
+    if not _delete_one(task_id, auth["tenant_id"]):
+        raise HTTPException(status_code=404, detail="task not found")
+    return {"deleted": task_id}
+
+
+@app.post("/tasks/batch-archive")
+def batch_archive_tasks(body: TaskBatchIn, archived: bool = True,
+                        auth=Depends(require_tenant_auth)):
+    done = [tid for tid in body.task_ids
+            if _archive_one(tid, auth["tenant_id"], archived)]
+    return {"archived" if archived else "unarchived": done,
+            "skipped": [t for t in body.task_ids if t not in done]}
+
+
+@app.post("/tasks/batch-delete")
+def batch_delete_tasks(body: TaskBatchIn, auth=Depends(require_tenant_auth)):
+    done = [tid for tid in body.task_ids
+            if _delete_one(tid, auth["tenant_id"])]
+    return {"deleted": done,
+            "skipped": [t for t in body.task_ids if t not in done]}
+
+
 
 # --- Realtime step 1: task ledger + delivery ACK ---
 
