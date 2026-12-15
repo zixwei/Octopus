@@ -2063,10 +2063,16 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
       // 只给人话状态, 不展示 Hub 原始 JSON (真机反馈看不懂)。
       setState(() => _registeredId = id);
     } on ApiException catch (e) {
-      if (mounted) {
-        setState(() => _error = e.message.contains('already registered')
-            ? '这个名字已被占用, 换个名字再连接'
-            : e.message);
+      // 幂等重试: 超时可能其实已建好 (远程慢), 或成员本就存在
+      // (guse 等批准行)。两种都直接进入生成连接码一步, 不卡死
+      // 在「名字已被占用」。真撞别人名字由连接码兑换时再拦。
+      if (e.message.contains('already registered') || e.code == 'timeout') {
+        final VendorStore store = ref.read(vendorStoreProvider);
+        await store.setRole(id, _defaultRole);
+        if (widget.vendor != null) await store.setVendor(id, widget.vendor!);
+        if (mounted) setState(() => _registeredId = id);
+      } else if (mounted) {
+        setState(() => _error = e.message);
       }
     } finally {
       if (mounted) setState(() => _busy = false);

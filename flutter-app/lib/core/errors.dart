@@ -52,7 +52,7 @@ class ApiException implements Exception {
     return ApiException(
       statusCode: null,
       code: 'timeout',
-      message: '请求超时, 结果未知, 请稍后检查任务状态',
+      message: '请求超时, 结果未知。网络慢时再点一次即可, 已建好的不会重复建',
       traceId: traceId,
     );
   }
