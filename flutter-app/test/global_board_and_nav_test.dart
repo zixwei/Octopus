@@ -318,14 +318,19 @@ void main() {
     expect(find.textContaining('暂不支持全局看板接口'), findsOneWidget);
   });
 
-  testWidgets('AssetsHubPage and AdminHubPage expose all preserved tabs',
+  testWidgets('TasksHubPage, AssetsHubPage, and AdminHubPage expose all preserved tabs',
       (WidgetTester tester) async {
     final _FakeBoardApiClient api = _FakeBoardApiClient();
+    await tester.pumpWidget(_wrap(const TasksHubPage(initialTab: 1), api));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('任务'), findsOneWidget);
+    expect(find.text('工作流'), findsAtLeastNWidgets(1));
+
     await tester.pumpWidget(_wrap(const AssetsHubPage(), api));
     await tester.pumpAndSettle();
-    expect(find.text('工作流'), findsAtLeastNWidgets(1));
-    expect(find.text('文件'), findsOneWidget);
+    expect(find.text('文件'), findsAtLeastNWidgets(1));
     expect(find.text('记忆'), findsOneWidget);
+    expect(find.text('工作流'), findsNothing);
 
     await tester.pumpWidget(_wrap(const AdminHubPage(), api));
     await tester.pump(const Duration(milliseconds: 200));
