@@ -1337,6 +1337,8 @@ class ConnectorIn(BaseModel):
 def create_connector(body: ConnectorIn, auth=Depends(require_tenant_auth)):
     try:
         connector = connectors.register_connector(auth["tenant_id"], body.connector_id, body.vendor, body.api_type, body.protocol_version, body.sdk_version, body.connector_version, body.auth_method, body.endpoint, body.test_evidence, body.known_limits)
+    except connectors.ConnectorValidationError as e:
+        raise HTTPException(status_code=422, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=409, detail=str(e))
     audit.record(auth["tenant_id"], "connector.register", body.connector_id, {"vendor": body.vendor, "principal": audit.principal(auth)})
