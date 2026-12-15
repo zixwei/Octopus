@@ -96,6 +96,16 @@ class AppTheme {
 
   static const String fontFamily = 'Inter';
 
+  /// 仅适配简体中文与英文: 英文优先 Inter, 汉字统一回退到简体中文字体,
+  /// 避免 Windows 英文/混合区域下 DirectWrite 混用日文或繁体字体导致粗细不一与繁体字形。
+  static const List<String> fontFamilyFallback = <String>[
+    'Microsoft YaHei UI',
+    'Microsoft YaHei',
+    'PingFang SC',
+    'Noto Sans CJK SC',
+    'Segoe UI',
+  ];
+
   static ThemeData get dark => _buildTheme(
         brightness: Brightness.dark,
         background: AppColors.darkBackground,
@@ -138,6 +148,7 @@ class AppTheme {
     final TextTheme textTheme = TextTheme(
       titleLarge: TextStyle(
         fontFamily: fontFamily,
+        fontFamilyFallback: fontFamilyFallback,
         fontWeight: FontWeight.w700,
         fontSize: 28,
         height: 1.25,
@@ -146,6 +157,7 @@ class AppTheme {
       ),
       titleMedium: TextStyle(
         fontFamily: fontFamily,
+        fontFamilyFallback: fontFamilyFallback,
         fontWeight: FontWeight.w700,
         fontSize: 17,
         height: 1.35,
@@ -153,6 +165,7 @@ class AppTheme {
       ),
       bodyMedium: TextStyle(
         fontFamily: fontFamily,
+        fontFamilyFallback: fontFamilyFallback,
         fontWeight: FontWeight.w400,
         fontSize: 14.5,
         height: 1.6,
@@ -160,6 +173,7 @@ class AppTheme {
       ),
       labelMedium: TextStyle(
         fontFamily: fontFamily,
+        fontFamilyFallback: fontFamilyFallback,
         fontWeight: FontWeight.w500,
         fontSize: 12,
         height: 1.5,
@@ -173,6 +187,7 @@ class AppTheme {
       scaffoldBackgroundColor: background,
       colorScheme: colorScheme,
       fontFamily: fontFamily,
+        fontFamilyFallback: fontFamilyFallback,
       textTheme: textTheme,
       dividerColor: border,
       splashFactory: NoSplash.splashFactory,
@@ -201,12 +216,14 @@ class AppTheme {
         unselectedIconTheme: IconThemeData(color: textSecondary, size: 22),
         selectedLabelTextStyle: TextStyle(
           fontFamily: fontFamily,
+        fontFamilyFallback: fontFamilyFallback,
           color: textPrimary,
           fontSize: 12,
           fontWeight: FontWeight.w700,
         ),
         unselectedLabelTextStyle: TextStyle(
           fontFamily: fontFamily,
+        fontFamilyFallback: fontFamilyFallback,
           color: textSecondary,
           fontSize: 12,
         ),
@@ -226,7 +243,8 @@ class AppTheme {
           borderRadius: BorderRadius.circular(AppRadius.small),
           borderSide: const BorderSide(color: AppColors.accent, width: 0.5),
         ),
-        labelStyle: TextStyle(color: textSecondary, fontFamily: fontFamily),
+        labelStyle: TextStyle(color: textSecondary, fontFamily: fontFamily, fontFamilyFallback: fontFamilyFallback),
+        hintStyle: TextStyle(color: textSecondary, fontFamily: fontFamily, fontFamilyFallback: fontFamilyFallback),
       ),
       elevatedButtonTheme: ElevatedButtonThemeData(
         style: ElevatedButton.styleFrom(
@@ -237,7 +255,8 @@ class AppTheme {
           shape: const RoundedRectangleBorder(
             borderRadius: BorderRadius.all(Radius.circular(999)),
           ),
-          textStyle: const TextStyle(fontFamily: fontFamily, fontSize: 14, fontWeight: FontWeight.w600),
+          textStyle: const TextStyle(fontFamily: fontFamily,
+        fontFamilyFallback: fontFamilyFallback, fontSize: 14, fontWeight: FontWeight.w600),
           padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 14),
         ),
       ),
@@ -247,7 +266,8 @@ class AppTheme {
           foregroundColor: Colors.white,
           elevation: 0,
           shape: const StadiumBorder(),
-          textStyle: const TextStyle(fontFamily: fontFamily, fontSize: 14, fontWeight: FontWeight.w700),
+          textStyle: const TextStyle(fontFamily: fontFamily,
+        fontFamilyFallback: fontFamilyFallback, fontSize: 14, fontWeight: FontWeight.w700),
           padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 14),
         ),
       ),
@@ -256,6 +276,12 @@ class AppTheme {
       textButtonTheme: TextButtonThemeData(
         style: ButtonStyle(
           foregroundColor: WidgetStatePropertyAll<Color>(textPrimary),
+          textStyle: const WidgetStatePropertyAll<TextStyle>(TextStyle(
+            fontFamily: fontFamily,
+            fontFamilyFallback: fontFamilyFallback,
+            fontSize: 13.5,
+            fontWeight: FontWeight.w500,
+          )),
           backgroundColor: brightness == Brightness.light
               ? const WidgetStatePropertyAll<Color>(
                   AppColors.secondaryButtonLight)
@@ -278,6 +304,12 @@ class AppTheme {
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: ButtonStyle(
           foregroundColor: WidgetStatePropertyAll<Color>(textPrimary),
+          textStyle: const WidgetStatePropertyAll<TextStyle>(TextStyle(
+            fontFamily: fontFamily,
+            fontFamilyFallback: fontFamilyFallback,
+            fontSize: 13.5,
+            fontWeight: FontWeight.w500,
+          )),
           backgroundColor: brightness == Brightness.light
               ? const WidgetStatePropertyAll<Color>(
                   AppColors.secondaryButtonLight)
@@ -308,13 +340,20 @@ class AppTheme {
       chipTheme: ChipThemeData(
         backgroundColor: surface,
         side: BorderSide(color: border),
+        labelStyle: TextStyle(
+          color: textPrimary,
+          fontFamily: fontFamily,
+          fontFamilyFallback: fontFamilyFallback,
+          fontSize: 13,
+          fontWeight: FontWeight.w500,
+        ),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(999),
         ),
       ),
       snackBarTheme: SnackBarThemeData(
         backgroundColor: surface,
-        contentTextStyle: TextStyle(color: textPrimary, fontFamily: fontFamily),
+        contentTextStyle: TextStyle(color: textPrimary, fontFamily: fontFamily, fontFamilyFallback: fontFamilyFallback),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(AppRadius.small),
           side: BorderSide(color: border, width: 0.5),
@@ -333,6 +372,7 @@ class AppTheme {
         textStyle: TextStyle(
           color: textPrimary,
           fontFamily: fontFamily,
+        fontFamilyFallback: fontFamilyFallback,
           fontSize: 12,
         ),
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
