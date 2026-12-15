@@ -20,7 +20,6 @@ import '../core/third_party_connectors.dart';
 import '../core/tunnel.dart';
 import '../core/vendor_logos.dart';
 import '../theme/app_theme.dart';
-import 'global_board_pane.dart';
 import 'group_chat_pane.dart';
 
 /// 两端统一的四种 agent 状态 (§4.3)。
@@ -263,8 +262,6 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
   List<GroupChat> _groupChats = <GroupChat>[];
   String? _openChatId;
   String _query = '';
-  /// 全局看板抽屉展开覆盖: null 时宽屏 (>=980) 默认展开, 窄屏默认收起。
-  bool? _boardVisibleOverride;
   bool _onlyUnread = false;
   Map<String, Map<String, dynamic>> _unread = <String, Map<String, dynamic>>{};
   int _unreadTotal = 0;
@@ -918,84 +915,54 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
             const SizedBox(height: AppSpacing.md),
           ],
           Expanded(
-            child: LayoutBuilder(
-              builder: (BuildContext context, BoxConstraints constraints) {
-                final bool wide = constraints.maxWidth >= 980;
-                final bool boardOpen = _boardVisibleOverride ?? wide;
-                final double contactsWidth = boardOpen ? 276 : 308;
-                final double gap = boardOpen ? AppSpacing.md : AppSpacing.lg;
-                return Row(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: <Widget>[
-                    SizedBox(
-                      width: contactsWidth,
-                      child: GlassPanel(
-                        padding: EdgeInsets.zero,
-                        child: _buildContacts(
-                          context,
-                          slot,
-                          boardOpen: boardOpen,
-                          onToggleBoard: () => setState(
-                              () => _boardVisibleOverride = !boardOpen),
-                        ),
-                      ),
-                    ),
-                    SizedBox(width: gap),
-                    Expanded(
-                      child: GlassPanel(
-                        padding: EdgeInsets.zero,
-                        child: openChat != null
-                            ? GroupChatPane(
-                                key: ValueKey<String>(openChat.chatId),
-                                chat: openChat,
-                                agents: _members,
-                                vendorFor: _vendorFor,
-                                refreshTick: _refreshTick,
-                                fallbackPolling: _fallbackPolling,
-                                onChanged: () =>
-                                    unawaited(_refreshGroupChats()),
-                                onDeleted: () {
-                                  setState(() => _openChatId = null);
-                                  unawaited(_refreshGroupChats());
-                                },
-                              )
-                            : open == null
-                            ? Center(
-                                child: Text(
-                                  '点左侧成员打开会话',
-                                  style: Theme.of(context).textTheme.labelMedium,
-                                ),
-                              )
-                            : _ConversationPane(
-                                key: ValueKey<String>(open.agentId),
-                                agent: open,
-                                state: _stateOf(open),
-                                role: _roleFor(open),
-                                vendor: _vendorFor(open.agentId),
-                                tasks: _tasks,
-                                excludedTaskIds: _groupTaskIds,
-                                refreshTick: _refreshTick,
-                              ),
-                      ),
-                    ),
-                    if (boardOpen) ...<Widget>[
-                      SizedBox(width: gap),
-                      SizedBox(
-                        width: 300,
-                        child: GlassPanel(
-                          padding: EdgeInsets.zero,
-                          child: GlobalBoardPane(
-                            tasks: _tasks,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                SizedBox(
+                  width: 308,
+                  child: GlassPanel(
+                    padding: EdgeInsets.zero,
+                    child: _buildContacts(context, slot),
+                  ),
+                ),
+                const SizedBox(width: AppSpacing.lg),
+                Expanded(
+                  child: GlassPanel(
+                    padding: EdgeInsets.zero,
+                    child: openChat != null
+                        ? GroupChatPane(
+                            key: ValueKey<String>(openChat.chatId),
+                            chat: openChat,
+                            agents: _members,
+                            vendorFor: _vendorFor,
                             refreshTick: _refreshTick,
-                            onClose: () =>
-                                setState(() => _boardVisibleOverride = false),
+                            fallbackPolling: _fallbackPolling,
+                            onChanged: () => unawaited(_refreshGroupChats()),
+                            onDeleted: () {
+                              setState(() => _openChatId = null);
+                              unawaited(_refreshGroupChats());
+                            },
+                          )
+                        : open == null
+                        ? Center(
+                            child: Text(
+                              '点左侧成员打开会话',
+                              style: Theme.of(context).textTheme.labelMedium,
+                            ),
+                          )
+                        : _ConversationPane(
+                            key: ValueKey<String>(open.agentId),
+                            agent: open,
+                            state: _stateOf(open),
+                            role: _roleFor(open),
+                            vendor: _vendorFor(open.agentId),
+                            tasks: _tasks,
+                            excludedTaskIds: _groupTaskIds,
+                            refreshTick: _refreshTick,
                           ),
-                        ),
-                      ),
-                    ],
-                  ],
-                );
-              },
+                  ),
+                ),
+              ],
             ),
           ),
         ],
@@ -1003,12 +970,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
     );
   }
 
-  Widget _buildContacts(
-    BuildContext context,
-    Agent? slot, {
-    required bool boardOpen,
-    required VoidCallback onToggleBoard,
-  }) {
+  Widget _buildContacts(BuildContext context, Agent? slot) {
     final ThemeData theme = Theme.of(context);
     final bool compact = GlassScope.of(context).compact;
     final List<Agent> list = _listAgents;
@@ -1031,34 +993,14 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
         ),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md),
-          child: Row(
-            children: <Widget>[
-              Expanded(
-                child: Tooltip(
-                  message: _summaryText,
-                  child: Text(
-                    _summaryText,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.labelMedium,
-                  ),
-                ),
-              ),
-              IconButton(
-                key: const Key('toggle-global-board-button'),
-                tooltip: boardOpen ? '收起全局看板' : '展开全局看板',
-                iconSize: 18,
-                visualDensity: VisualDensity.compact,
-                padding: EdgeInsets.zero,
-                constraints:
-                    const BoxConstraints(minWidth: 28, minHeight: 28),
-                color: boardOpen ? AppColors.accent : null,
-                onPressed: onToggleBoard,
-                icon: Icon(boardOpen
-                    ? Icons.dashboard
-                    : Icons.dashboard_outlined),
-              ),
-            ],
+          child: Tooltip(
+            message: _summaryText,
+            child: Text(
+              _summaryText,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.labelMedium,
+            ),
           ),
         ),
         if (_fallbackPolling)
