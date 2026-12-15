@@ -395,6 +395,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
         _loading = false;
         _error = null;
         _refreshTick++;
+        _ensureDefaultSelection();
       });
       unawaited(_fillSubscriptionVendors());
       unawaited(_refreshGroupChats());
@@ -501,6 +502,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
             !chats.any((GroupChat c) => c.chatId == _openChatId)) {
           _openChatId = null; // 别的端删了这个群
         }
+        _ensureDefaultSelection();
       });
     } catch (_) {
       // 保持现有列表。
@@ -658,6 +660,42 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
         _openChatId = chatId;
         _openAgentId = null;
       });
+
+  /// 工作台首屏/切项目时自动打开一个有效会话，避免中间最大版面长期空置：
+  /// 优先主聊槽位（如 muse），其次当前项目/全局下的第一个群聊，最后第一个可见成员。
+  void _ensureDefaultSelection() {
+    final ProjectItem? proj = _selectedProject;
+    final Set<String>? allowed = proj?.memberAgentIds.toSet();
+    final List<GroupChat> chats = _listGroupChats;
+    final List<Agent> members = _listAgents;
+
+    if (_openChatId != null &&
+        !chats.any((GroupChat c) => c.chatId == _openChatId)) {
+      _openChatId = null;
+    }
+    if (_openAgentId != null) {
+      final Agent? current = _agentById(_openAgentId);
+      final bool inProject =
+          allowed == null || allowed.contains(_openAgentId);
+      if (current == null || !inProject) {
+        _openAgentId = null;
+      }
+    }
+    if (_openChatId != null || _openAgentId != null) return;
+
+    final Agent? slot = _agentById(_mainSlotId);
+    if (slot != null && (allowed == null || allowed.contains(slot.agentId))) {
+      _openAgentId = slot.agentId;
+      return;
+    }
+    if (chats.isNotEmpty) {
+      _openChatId = chats.first.chatId;
+      return;
+    }
+    if (members.isNotEmpty) {
+      _openAgentId = members.first.agentId;
+    }
+  }
 
   /// "+" 菜单 (§5): 两项并排 "添加成员" (连接流程, 行为不变) / "创建群聊"。
   /// 不新增 "创建 Agent" 文案 (原则 8: Octopus 不造 agent)。
@@ -1042,7 +1080,11 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
               builder: (BuildContext context, BoxConstraints constraints) {
                 final bool wide = constraints.maxWidth >= 980;
                 final bool boardOpen = _boardVisibleOverride ?? wide;
-                final double contactsWidth = boardOpen ? 276 : 308;
+                final double contactsWidth = boardOpen
+                    ? (constraints.maxWidth >= 1160 ? 316 : 292)
+                    : 324;
+                final double boardWidth =
+                    constraints.maxWidth >= 1160 ? 304 : 284;
                 final double gap = boardOpen ? AppSpacing.md : AppSpacing.lg;
                 return Row(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1101,7 +1143,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                     if (boardOpen) ...<Widget>[
                       SizedBox(width: gap),
                       SizedBox(
-                        width: 300,
+                        width: boardWidth,
                         child: GlassPanel(
                           padding: EdgeInsets.zero,
                           child: GlobalBoardPane(
@@ -1143,7 +1185,10 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
             key: const Key('project-pill-all'),
             label: '全部项目',
             selected: active == null,
-            onTap: () => setState(() => _selectedProjectId = null),
+            onTap: () => setState(() {
+              _selectedProjectId = null;
+              _ensureDefaultSelection();
+            }),
           ),
           const SizedBox(width: AppSpacing.xs),
           Expanded(
@@ -1165,8 +1210,10 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                       child: _ProjectPill(
                         label: '${p.name} · ${p.memberAgentIds.length}',
                         selected: active?.projectId == p.projectId,
-                        onTap: () =>
-                            setState(() => _selectedProjectId = p.projectId),
+                        onTap: () => setState(() {
+                          _selectedProjectId = p.projectId;
+                          _ensureDefaultSelection();
+                        }),
                       ),
                     ),
                   ),
@@ -1225,6 +1272,9 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
             vendor: slot == null ? null : _vendorFor(slot.agentId),
             role: slot == null ? '' : _roleFor(slot),
             state: slot == null ? null : _stateOf(slot),
+            selected: slot != null &&
+                _openChatId == null &&
+                _openAgentId == slot.agentId,
             onTap: slot == null ? null : () => _openAgent(slot.agentId),
             onEdit: slot == null ? null : () => _openEditMember(slot),
           ),
@@ -1292,42 +1342,53 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
             ),
           ),
         Padding(
-          padding: const EdgeInsets.all(AppSpacing.md),
-          child: Row(
+          padding: const EdgeInsets.fromLTRB(
+              AppSpacing.md, AppSpacing.sm, AppSpacing.md, AppSpacing.xs),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              Expanded(
-                child: TextField(
-                  decoration: const InputDecoration(
-                    isDense: true,
-                    hintText: '搜索名字或角色',
-                    prefixIcon: Icon(Icons.search, size: 18),
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: TextField(
+                      decoration: const InputDecoration(
+                        isDense: true,
+                        hintText: '搜索名字或角色',
+                        prefixIcon: Icon(Icons.search, size: 18),
+                      ),
+                      onChanged: (String v) => setState(() => _query = v),
+                    ),
                   ),
-                  onChanged: (String v) => setState(() => _query = v),
-                ),
+                  const SizedBox(width: AppSpacing.sm),
+                  PopupMenuButton<String>(
+                    tooltip: '添加成员 / 创建群聊',
+                    onSelected: _onAddMenu,
+                    itemBuilder: (_) => const <PopupMenuEntry<String>>[
+                      PopupMenuItem<String>(
+                          value: 'member', child: Text('添加成员')),
+                      PopupMenuItem<String>(
+                          value: 'group', child: Text('创建群聊')),
+                    ],
+                    child: Container(
+                      width: 38,
+                      height: 38,
+                      decoration: BoxDecoration(
+                        color: AppColors.accent,
+                        borderRadius: BorderRadius.circular(AppRadius.small),
+                      ),
+                      child: const Icon(Icons.add, color: Colors.white, size: 20),
+                    ),
+                  ),
+                ],
               ),
-              const SizedBox(width: AppSpacing.sm),
+              const SizedBox(height: AppSpacing.xs),
               FilterChip(
-                label: Text(_unreadTotal > 0 ? '只看未读 $_unreadTotal' : '只看未读'),
+                visualDensity: VisualDensity.compact,
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                label:
+                    Text(_unreadTotal > 0 ? '只看未读 $_unreadTotal' : '只看未读'),
                 selected: _onlyUnread,
                 onSelected: (bool v) => setState(() => _onlyUnread = v),
-              ),
-              const SizedBox(width: AppSpacing.sm),
-              PopupMenuButton<String>(
-                tooltip: '添加成员 / 创建群聊',
-                onSelected: _onAddMenu,
-                itemBuilder: (_) => const <PopupMenuEntry<String>>[
-                  PopupMenuItem<String>(value: 'member', child: Text('添加成员')),
-                  PopupMenuItem<String>(value: 'group', child: Text('创建群聊')),
-                ],
-                child: Container(
-                  width: 40,
-                  height: 40,
-                  decoration: BoxDecoration(
-                    color: AppColors.accent,
-                    borderRadius: BorderRadius.circular(AppRadius.small),
-                  ),
-                  child: const Icon(Icons.add, color: Colors.white),
-                ),
               ),
             ],
           ),
@@ -1585,6 +1646,7 @@ class _MainSlot extends StatelessWidget {
     required this.vendor,
     required this.role,
     required this.state,
+    this.selected = false,
     required this.onTap,
     this.onEdit,
   });
@@ -1598,6 +1660,7 @@ class _MainSlot extends StatelessWidget {
   final String? vendor;
   final String role;
   final AgentState? state;
+  final bool selected;
   final VoidCallback? onTap;
 
   @override
@@ -1624,9 +1687,16 @@ class _MainSlot extends StatelessWidget {
           padding: const EdgeInsets.symmetric(
               horizontal: AppSpacing.md, vertical: AppSpacing.sm),
           decoration: BoxDecoration(
-            color: AppColors.accentMuted,
+            color: selected
+                ? AppColors.accentMuted
+                : AppColors.accentMuted.withValues(alpha: 0.28),
             borderRadius: BorderRadius.circular(AppRadius.md),
-            border: Border.all(color: AppColors.accent, width: 1),
+            border: Border.all(
+              color: selected
+                  ? AppColors.accent
+                  : AppColors.glassBorder(context),
+              width: selected ? 1.5 : 1,
+            ),
           ),
           child: Row(
             children: <Widget>[
@@ -1732,14 +1802,20 @@ class _MemberRow extends StatelessWidget {
             color: selected
                 ? AppColors.accentMuted
                 : unread > 0
-                    ? AppColors.accentMuted.withValues(alpha: 0.45)
+                    ? AppColors.accentMuted.withValues(alpha: 0.16)
                     : Colors.transparent,
+            border: selected
+                ? Border.all(
+                    color: AppColors.accent.withValues(alpha: 0.65),
+                    width: 1,
+                  )
+                : null,
             borderRadius: BorderRadius.circular(AppRadius.md),
           ),
           child: Row(
             children: <Widget>[
-              VendorAvatar(vendor: vendor, name: name, size: compact ? 30 : 36),
-              const SizedBox(width: AppSpacing.md),
+              VendorAvatar(vendor: vendor, name: name, size: compact ? 30 : 34),
+              const SizedBox(width: AppSpacing.sm),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -1754,28 +1830,21 @@ class _MemberRow extends StatelessWidget {
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: theme.textTheme.bodyMedium?.copyWith(
-                                  fontWeight: unread > 0
-                                      ? FontWeight.w800
+                                  fontWeight: unread > 0 || selected
+                                      ? FontWeight.w700
                                       : FontWeight.w600),
                             ),
                           ),
                         ),
-                        if (agent.productLabel.isNotEmpty) ...<Widget>[
-                          const SizedBox(width: AppSpacing.xs),
-                          Text('· ${agent.productLabel}',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: theme.textTheme.labelSmall),
-                        ],
                         if (unread > 0) ...<Widget>[
-                          const SizedBox(width: AppSpacing.sm),
+                          const SizedBox(width: AppSpacing.xs),
                           Tooltip(
                             message: highPriority > 0
                                 ? '$unread 条未读, 其中 $highPriority 条待确认'
                                 : '$unread 条未读',
                             child: Container(
                               padding: const EdgeInsets.symmetric(
-                                  horizontal: 7, vertical: 2),
+                                  horizontal: 6, vertical: 1),
                               decoration: BoxDecoration(
                                 color: highPriority > 0
                                     ? AppColors.statusRed
@@ -1792,16 +1861,16 @@ class _MemberRow extends StatelessWidget {
                             ),
                           ),
                         ],
-                        const SizedBox(width: AppSpacing.sm),
+                        const SizedBox(width: AppSpacing.xs),
                         _StateBadge(state: state),
                         if (onEdit != null)
                           IconButton(
                             tooltip: '编辑成员',
-                            icon: const Icon(Icons.edit_outlined, size: 15),
+                            icon: const Icon(Icons.edit_outlined, size: 14),
                             visualDensity: VisualDensity.compact,
                             padding: EdgeInsets.zero,
                             constraints: const BoxConstraints(
-                                minWidth: 28, minHeight: 28),
+                                minWidth: 24, minHeight: 24),
                             onPressed: onEdit,
                           ),
                         if (dragIndex != null)
@@ -1811,10 +1880,10 @@ class _MemberRow extends StatelessWidget {
                               message: '拖动排序',
                               child: Padding(
                                 padding: const EdgeInsets.symmetric(
-                                    horizontal: 2, vertical: 6),
+                                    horizontal: 1, vertical: 4),
                                 child: Icon(
                                   Icons.drag_indicator,
-                                  size: 18,
+                                  size: 16,
                                   color: theme.textTheme.labelMedium?.color,
                                 ),
                               ),
@@ -1823,9 +1892,18 @@ class _MemberRow extends StatelessWidget {
                       ],
                     ),
                     Tooltip(
-                      message: '$role · $statusLine',
+                      message: <String>[
+                        if (agent.productLabel.isNotEmpty) agent.productLabel,
+                        if (role.isNotEmpty) role,
+                        if (statusLine.isNotEmpty) statusLine,
+                      ].join(' · '),
                       child: Text(
-                          statusLine.isEmpty ? role : '$role · $statusLine',
+                          <String>[
+                            if (agent.productLabel.isNotEmpty)
+                              agent.productLabel,
+                            if (role.isNotEmpty) role,
+                            if (statusLine.isNotEmpty) statusLine,
+                          ].join(' · '),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: theme.textTheme.labelMedium),
