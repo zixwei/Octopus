@@ -233,12 +233,25 @@ class ApiClient {
 
   /// POST /agents/{id}/disconnect: 主人断开已连接成员 (立即离线,
   /// agent_key 失效, 记审计; 之后发新连接码可连回)。
+  /// 旧版云端 Hub 没有这个接口 (路由 404 "Not Found", 2026-12-15
+  /// 实测): 回退到旧接口组合 connect/revoke (吊销全部已发 key) +
+  /// suspend (暂停成员), 效果等同断开, 轮换 key 不必等 Hub 升级。
+  /// 成员不存在的 404 ("agent not found") 不回退, 原样报错。
   Future<Agent> disconnectAgent(String agentId) async {
-    final Map<String, dynamic> data = await post(
-      '/agents/${_enc(agentId)}/disconnect',
-      data: <String, dynamic>{},
-    );
-    return Agent.fromJson(data);
+    try {
+      final Map<String, dynamic> data = await post(
+        '/agents/${_enc(agentId)}/disconnect',
+        data: <String, dynamic>{},
+      );
+      return Agent.fromJson(data);
+    } on ApiException catch (e) {
+      if (e.statusCode != 404 || e.message != 'Not Found') rethrow;
+      await post(
+        '/agents/${_enc(agentId)}/connect/revoke',
+        data: <String, dynamic>{},
+      );
+      return suspendAgent(agentId);
+    }
   }
 
   Future<Agent> suspendAgent(String agentId) async {
