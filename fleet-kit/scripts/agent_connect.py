@@ -500,19 +500,64 @@ def cmd_inbox(args) -> int:
     })
 
 
+_TRANSIENT_WATCH_STATUSES = frozenset({0, 408, 429, 500, 502, 503, 504})
+
+
+def _watch_sleep(seconds: float) -> None:
+    time.sleep(seconds)
+
+
 def cmd_watch(args) -> int:
     """One long-poll hang (or --loop forever): the Hub holds the request
     until deliveries land or `wait` seconds pass empty, so an idle agent
     costs one connection, not a polling loop. Prints the merged batch;
-    --ack ACKs every delivery in it."""
+    --ack ACKs every delivery in it.
+
+    In --loop mode, transient Hub restart / network errors (0/408/429/5xx)
+    never kill the watcher: it retries with exponential backoff (1s..30s)
+    and sends a recovery heartbeat once the Hub comes back, so agents stay
+    connected across cloud Hub upgrades without manual reconnection.
+    """
     since = args.since or 0
+    backoff = 1.0
+    disconnected = False
     while True:
         path = (f"/deliveries/watch?wait={args.wait}&since={since}"
                 f"&limit={args.limit}")
         status, data = request("GET", path, timeout=args.wait + 15)
         if status != 200:
+            if args.loop and status in _TRANSIENT_WATCH_STATUSES:
+                disconnected = True
+                print(
+                    json.dumps(
+                        {
+                            "reconnecting": True,
+                            "status": status,
+                            "retry_in_seconds": backoff,
+                            "detail": data,
+                        },
+                        ensure_ascii=False,
+                    ),
+                    file=sys.stderr,
+                    flush=True,
+                )
+                _watch_sleep(backoff)
+                backoff = min(backoff * 2.0, 30.0)
+                continue
             return emit(status, data)
+        if disconnected:
+            disconnected = False
+            backoff = 1.0
+            if AGENT_ID:
+                q_aid = urllib.parse.quote(AGENT_ID, safe="")
+                request("POST", f"/agents/{q_aid}/heartbeat", {})
+            print(
+                json.dumps({"reconnected": True, "agent_id": AGENT_ID}, ensure_ascii=False),
+                file=sys.stderr,
+                flush=True,
+            )
         acked = []
+        ack_transient_failed = False
         if args.ack:
             for event in data.get("events") or []:
                 did = urllib.parse.quote(
@@ -520,8 +565,16 @@ def cmd_watch(args) -> int:
                 a_status, a_data = request(
                     "POST", f"/deliveries/{did}/ack")
                 if a_status != 200:
+                    if args.loop and a_status in _TRANSIENT_WATCH_STATUSES:
+                        disconnected = True
+                        ack_transient_failed = True
+                        break
                     return emit(a_status, a_data)
                 acked.append(event.get("delivery_id"))
+            if ack_transient_failed:
+                _watch_sleep(backoff)
+                backoff = min(backoff * 2.0, 30.0)
+                continue
             data = {**data, "acked_deliveries": acked}
         if getattr(args, "mark_working", False):
             marked_working = []
