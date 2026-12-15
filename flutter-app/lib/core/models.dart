@@ -1395,6 +1395,37 @@ class TaskMessage {
   final int? steps;
   final int? durationSeconds;
 
+  /// User-facing kind label. Internal Hub event names such as
+  /// `task.body` and `reply` must never be shown in a chat bubble.
+  String get eventLabel => switch (eventType) {
+        'task.body' => '任务',
+        'reply' => '回复',
+        'note' => '备注',
+        'progress' || 'task.progress' => '进度',
+        'result' || 'task.result' || 'delivered' => '结果',
+        _ => '消息',
+      };
+
+  /// Hub event time in the user's local timezone. Today shows only
+  /// HH:mm; another day also shows the date (and year when needed).
+  String? timestampLabel({DateTime? now}) {
+    final DateTime? created = createdAt;
+    if (created == null) return null;
+    final DateTime local = created.toLocal();
+    final DateTime reference = (now ?? DateTime.now()).toLocal();
+    String two(int value) => value.toString().padLeft(2, '0');
+    final String time = '${two(local.hour)}:${two(local.minute)}';
+    if (local.year == reference.year &&
+        local.month == reference.month &&
+        local.day == reference.day) {
+      return time;
+    }
+    if (local.year == reference.year) {
+      return '${local.month}月${local.day}日 $time';
+    }
+    return '${local.year}年${local.month}月${local.day}日 $time';
+  }
+
   /// Bubble footer, e.g. "步骤 3 · 用时 2分05秒". Null when the Hub
   /// sent no meta (old Hub), so the UI shows nothing instead of 未知.
   String? get metaLine {

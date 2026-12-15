@@ -1829,7 +1829,12 @@ class _MessageBubble extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
               Text(
-                '${fromUser ? '我' : message.senderAgentId} · ${message.eventType}',
+                <String>[
+                  fromUser ? '我' : message.senderAgentId,
+                  message.eventLabel,
+                  if (message.timestampLabel() != null)
+                    message.timestampLabel()!,
+                ].join(' · '),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: theme.textTheme.labelMedium,

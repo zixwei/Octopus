@@ -840,9 +840,15 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
                   Tooltip(
                     message: '${message.senderAgentId} → '
                         '${message.recipientAgentId.isEmpty ? '全部' : message.recipientAgentId}'
-                        ' · ${message.eventType} · ${message.createdAt ?? ''}',
+                        ' · ${message.eventLabel}'
+                        '${message.timestampLabel() == null ? '' : ' · ${message.timestampLabel()}'}',
                     child: Text(
-                      '${fromUser ? '我' : message.senderAgentId} · ${message.eventType}',
+                      <String>[
+                        fromUser ? '我' : message.senderAgentId,
+                        message.eventLabel,
+                        if (message.timestampLabel() != null)
+                          message.timestampLabel()!,
+                      ].join(' · '),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.labelMedium,
