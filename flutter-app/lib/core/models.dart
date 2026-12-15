@@ -48,6 +48,7 @@ class Agent {
     this.role = '',
     this.responseTier = 'realtime',
     this.canDispatch = true,
+    this.sortOrder,
   });
 
   final String agentId;
@@ -67,6 +68,9 @@ class Agent {
   /// #qsbm6z: 主人开关, 该成员能否派活给其他成员 (Hub can_dispatch,
   /// 默认开; 缺失按开, 与 Hub 默认一致)。
   final bool canDispatch;
+  /// 主人拖动排序位 (Hub agents.sort_order, #yta086); null = 未排过,
+  /// Hub 按创建时间排在已排序成员之后。列表顺序以 Hub 返回为准。
+  final int? sortOrder;
 
   String get responseTierLabel => switch (responseTier) {
         'near_realtime' => '准实时',
@@ -128,6 +132,9 @@ class Agent {
           : json['can_dispatch'] is num
               ? (json['can_dispatch'] as num) != 0
               : true,
+      sortOrder: json['sort_order'] is num
+          ? (json['sort_order'] as num).toInt()
+          : null,
     );
   }
 
@@ -150,6 +157,7 @@ class Agent {
         'role': role,
         'response_tier': responseTier,
         'can_dispatch': canDispatch,
+        'sort_order': sortOrder,
       };
 }
 
@@ -909,6 +917,9 @@ class NexusProofStatus {
     this.proofRecorded = false,
     this.proofAt,
     this.proofHash,
+    this.proofSource,
+    this.proofSourceAgent,
+    this.proofRegisteredAt,
   });
 
   final bool enabled;
@@ -916,6 +927,12 @@ class NexusProofStatus {
   final bool proofRecorded;
   final DateTime? proofAt;
   final String? proofHash;
+
+  /// #fnhoki: registered (agent 登记) / file (本地证明文件); 登记来源
+  /// agent 与登记时间, 文件方式为 null。
+  final String? proofSource;
+  final String? proofSourceAgent;
+  final DateTime? proofRegisteredAt;
 
   String get statusLabel {
     if (proofRecorded) return '证明已留存';
@@ -937,6 +954,9 @@ class NexusProofStatus {
       proofRecorded: json['proof_recorded'] == true,
       proofAt: _parseDateTime(json['proof_at']),
       proofHash: readString(json, 'proof_hash'),
+      proofSource: readString(json, 'proof_source'),
+      proofSourceAgent: readString(json, 'proof_source_agent'),
+      proofRegisteredAt: _parseDateTime(json['proof_registered_at']),
     );
   }
 }

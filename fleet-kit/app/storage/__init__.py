@@ -30,7 +30,8 @@ CREATE TABLE IF NOT EXISTS agents (
     -- #qsbm6z: owner switch for agent-to-agent dispatch. Default ON:
     -- same-tenant agents may dispatch to each other unless the owner
     -- turns this off in the app (PATCH /agents/{id}).
-    can_dispatch INTEGER NOT NULL DEFAULT 1
+    can_dispatch INTEGER NOT NULL DEFAULT 1,
+    sort_order INTEGER
 );
 -- Agent wake channels (app/wake_notify.py): how the Hub wakes an agent
 -- when new work lands. One row per (tenant, agent). webhook_secret is
@@ -132,6 +133,19 @@ CREATE TABLE IF NOT EXISTS messages (
     protocol TEXT,
     protocol_version TEXT
 );
+-- Read/unread inbox (#lag7yd): per-message read marks for the owner
+-- console, Hub-side so every device agrees. A row = read; deleting
+-- the latest row = manually marked unread again.
+CREATE TABLE IF NOT EXISTS message_reads (
+    tenant_id TEXT NOT NULL,
+    reader_agent_id TEXT NOT NULL DEFAULT 'console',
+    message_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    read_at TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, reader_agent_id, message_id)
+);
+CREATE INDEX IF NOT EXISTS idx_message_reads_agent
+    ON message_reads (tenant_id, reader_agent_id, agent_id);
 CREATE TABLE IF NOT EXISTS message_receipts (
     message_id TEXT NOT NULL,
     recipient_agent_id TEXT NOT NULL,
@@ -597,6 +611,24 @@ CREATE TABLE IF NOT EXISTS issued_agent_keys (
 );
 CREATE INDEX IF NOT EXISTS idx_issued_keys_agent
     ON issued_agent_keys (tenant_id, agent_id, revoked_at);
+-- #fnhoki: Nexus proof registrations submitted by a connected agent
+-- (restricted fields only; never a key or response body). One row per
+-- (tenant, proof file sha256): re-registering the same proof is
+-- idempotent. The local proof-file path stays as the demo fallback.
+CREATE TABLE IF NOT EXISTS nexus_proof_records (
+    tenant_id TEXT NOT NULL,
+    proof_hash TEXT NOT NULL,
+    recorded_at TEXT NOT NULL,
+    endpoint_host TEXT NOT NULL DEFAULT '',
+    status_code INTEGER,
+    latency_ms INTEGER,
+    response_sha256 TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL DEFAULT '',
+    proof_size_bytes INTEGER,
+    source_agent_id TEXT NOT NULL,
+    registered_at TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, proof_hash)
+);
 CREATE TABLE IF NOT EXISTS fleet_action_approvals (
     approval_id TEXT PRIMARY KEY,
     tenant_id TEXT NOT NULL,
@@ -962,6 +994,10 @@ def init_db() -> None:
                 "ALTER TABLE agents ADD COLUMN can_dispatch "
                 "INTEGER NOT NULL DEFAULT 1"
             )
+        # #yta086 owner drag-reorder: NULL = never ordered (falls back to
+        # created_at, after every explicitly ordered row).
+        if "sort_order" not in cols:
+            conn.execute("ALTER TABLE agents ADD COLUMN sort_order INTEGER")
         # Migrate older tasks tables (no creator column). NULL = created
         # with a tenant/admin credential.
         task_cols = {
@@ -1182,16 +1218,58 @@ def get_agent(agent_id, tenant_id=None):
     return dict(row) if row else None
 
 
+_AGENT_ORDER = ("ORDER BY (sort_order IS NULL), sort_order, "
+                "created_at, agent_id")
+
+
 def list_agents(tenant_id=None):
     with connect() as conn:
         if tenant_id is None:
-            rows = conn.execute("SELECT * FROM agents ORDER BY created_at").fetchall()
+            rows = conn.execute(
+                f"SELECT * FROM agents {_AGENT_ORDER}").fetchall()
         else:
             rows = conn.execute(
-                "SELECT * FROM agents WHERE tenant_id = ? ORDER BY created_at",
+                f"SELECT * FROM agents WHERE tenant_id = ? {_AGENT_ORDER}",
                 (tenant_id,),
             ).fetchall()
     return [dict(r) for r in rows]
+
+
+def set_agent_order(tenant_id, agent_ids):
+    """Persist the owner's member order (#yta086): listed agents get
+    sort_order 0..n-1 in the given sequence, in one transaction, with an
+    agent.reordered hub event so other clients refresh. Agents not listed
+    keep their previous sort_order. Returns the tenant's full ordered id
+    list, or None when any listed id is not an agent of this tenant
+    (nothing is written then -- a stale/foreign id must not half-apply)."""
+    with connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        known = {r[0] for r in conn.execute(
+            "SELECT agent_id FROM agents WHERE tenant_id = ?",
+            (tenant_id,)).fetchall()}
+        if any(a not in known for a in agent_ids):
+            return None
+        for i, agent_id in enumerate(agent_ids):
+            conn.execute(
+                "UPDATE agents SET sort_order = ? "
+                "WHERE agent_id = ? AND tenant_id = ?",
+                (i, agent_id, tenant_id))
+        from app.messaging import build_envelope
+
+        envelope = build_envelope(
+            tenant_id=tenant_id,
+            sender_agent_id="console",
+            recipient_agent_id="console",
+            task_id="agents-order",
+            event_type="agent.reordered",
+            payload={"agent_ids": list(agent_ids)},
+        )
+        insert_hub_event(
+            conn, tenant_id=tenant_id, task_id="agents-order",
+            event_type="agent.reordered", envelope=envelope,
+        )
+        conn.commit()
+    return [r["agent_id"] for r in list_agents(tenant_id=tenant_id)]
 
 
 def set_agent_status(agent_id, status, tenant_id=None):
@@ -4628,6 +4706,37 @@ def count_recent_dispatches(tenant_id, creator_agent_id, since_iso) -> int:
             " AND created_at >= ?",
             (tenant_id, creator_agent_id, since_iso)).fetchone()
     return int(row["n"]) if row else 0
+def register_nexus_proof(tenant_id, record, source_agent_id, registered_at):
+    """Insert one proof registration; same (tenant, proof_hash) returns
+    the existing row with stored=False (idempotent)."""
+    with connect() as conn:
+        cur = conn.execute(
+            "INSERT OR IGNORE INTO nexus_proof_records (tenant_id,"
+            " proof_hash, recorded_at, endpoint_host, status_code,"
+            " latency_ms, response_sha256, model, proof_size_bytes,"
+            " source_agent_id, registered_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (tenant_id, record["proof_hash"], record["recorded_at"],
+             record.get("endpoint_host", ""), record.get("status_code"),
+             record.get("latency_ms"), record.get("response_sha256", ""),
+             record.get("model", ""), record.get("proof_size_bytes"),
+             source_agent_id, registered_at))
+        stored = cur.rowcount > 0
+        row = conn.execute(
+            "SELECT * FROM nexus_proof_records"
+            " WHERE tenant_id=? AND proof_hash=?",
+            (tenant_id, record["proof_hash"])).fetchone()
+        conn.commit()
+    return dict(row), stored
+
+
+def latest_nexus_proof(tenant_id):
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM nexus_proof_records WHERE tenant_id=?"
+            " ORDER BY registered_at DESC, proof_hash DESC LIMIT 1",
+            (tenant_id,)).fetchone()
+    return dict(row) if row else None
 
 
 def revoke_issued_agent_keys(tenant_id, agent_id, revoked_at) -> int:
@@ -5897,3 +6006,80 @@ def list_task_handoffs(
     with connect() as conn:
         rows = conn.execute(sql, params).fetchall()
     return [_handoff_row_to_dict(r) for r in rows]
+
+
+# --- Read/unread inbox (#lag7yd) -------------------------------------
+# Unread = messages an agent sent to the owner console that have no
+# read mark. Task and plain messages share one口径; dispatch/approval
+# flavoured events count as high priority.
+
+_HIGH_PRIORITY_EVENTS = ("dispatched", "task.created", "approval.requested",
+                         "fleet.decision_needed")
+
+
+def inbox_unread(tenant_id, reader="console"):
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT m.sender_agent_id AS agent_id, COUNT(*) AS unread, "
+            "SUM(CASE WHEN m.event_type IN (%s) THEN 1 ELSE 0 END) "
+            "AS high_priority, MAX(m.created_at) AS latest_at "
+            "FROM messages m LEFT JOIN message_reads r "
+            "ON r.tenant_id = m.tenant_id AND r.reader_agent_id = ? "
+            "AND r.message_id = m.message_id "
+            "WHERE m.tenant_id = ? AND m.recipient_agent_id = ? "
+            "AND m.sender_agent_id != ? AND r.message_id IS NULL "
+            "GROUP BY m.sender_agent_id ORDER BY latest_at DESC"
+            % ",".join("?" * len(_HIGH_PRIORITY_EVENTS)),
+            (*_HIGH_PRIORITY_EVENTS, reader, tenant_id, reader, reader),
+        ).fetchall()
+    agents = [dict(r) for r in rows]
+    return {"total": sum(a["unread"] for a in agents), "agents": agents}
+
+
+def inbox_mark_read(tenant_id, agent_id, reader="console", message_ids=None):
+    from datetime import datetime, timezone
+    now = datetime.now(timezone.utc).isoformat()
+    with connect() as conn:
+        if message_ids:
+            marks = ",".join("?" * len(message_ids))
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO message_reads "
+                "(tenant_id, reader_agent_id, message_id, agent_id, read_at) "
+                "SELECT tenant_id, ?, message_id, sender_agent_id, ? "
+                "FROM messages WHERE tenant_id = ? "
+                "AND sender_agent_id = ? AND recipient_agent_id = ? "
+                f"AND message_id IN ({marks})",
+                (reader, now, tenant_id, agent_id, reader, *message_ids))
+        else:
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO message_reads "
+                "(tenant_id, reader_agent_id, message_id, agent_id, read_at) "
+                "SELECT tenant_id, ?, message_id, sender_agent_id, ? "
+                "FROM messages WHERE tenant_id = ? "
+                "AND sender_agent_id = ? AND recipient_agent_id = ?",
+                (reader, now, tenant_id, agent_id, reader))
+        conn.commit()
+        return cur.rowcount
+
+
+def inbox_mark_unread(tenant_id, agent_id, reader="console", message_id=None):
+    """Manual unread: drop the read mark of one message (default the
+    latest read one from this agent). Returns rows removed."""
+    with connect() as conn:
+        if not message_id:
+            row = conn.execute(
+                "SELECT r.message_id FROM message_reads r "
+                "JOIN messages m ON m.message_id = r.message_id "
+                "AND m.tenant_id = r.tenant_id "
+                "WHERE r.tenant_id = ? AND r.reader_agent_id = ? "
+                "AND r.agent_id = ? ORDER BY m.created_at DESC LIMIT 1",
+                (tenant_id, reader, agent_id)).fetchone()
+            if row is None:
+                return 0
+            message_id = row["message_id"]
+        cur = conn.execute(
+            "DELETE FROM message_reads WHERE tenant_id = ? "
+            "AND reader_agent_id = ? AND agent_id = ? AND message_id = ?",
+            (tenant_id, reader, agent_id, message_id))
+        conn.commit()
+        return cur.rowcount
