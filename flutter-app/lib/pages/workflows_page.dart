@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:math';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -124,7 +125,35 @@ class _WorkflowsPageState extends ConsumerState<WorkflowsPage> {
     }
   }
 
-  /// 添加模板: 粘贴模板 JSON 一键进列表 (模板库安装与导入分享文件同一条路)。
+  /// 选模板文件 (.json/.txt), 读文本后走与粘贴相同的导入路。
+  Future<String?> _pickTemplateFile() async {
+    final FilePickerResult? picked;
+    try {
+      picked = await FilePicker.platform.pickFiles(
+        allowMultiple: false,
+        withData: true,
+        type: FileType.custom,
+        allowedExtensions: <String>['json', 'txt'],
+      );
+    } catch (_) {
+      if (mounted) _toast('无法打开文件选择');
+      return null;
+    }
+    if (picked == null || picked.files.isEmpty) return null;
+    final List<int>? bytes = picked.files.single.bytes;
+    if (bytes == null) {
+      if (mounted) _toast('读不到文件内容, 未添加');
+      return null;
+    }
+    try {
+      return utf8.decode(bytes);
+    } catch (_) {
+      if (mounted) _toast('文件不是文本, 未添加');
+      return null;
+    }
+  }
+
+  /// 添加模板: 粘贴 JSON 或选文件, 一键进列表 (同一条导入路)。
   Future<void> _addTemplate() async {
     final TextEditingController controller = TextEditingController();
     final String? text = await showDialog<String>(
@@ -142,6 +171,15 @@ class _WorkflowsPageState extends ConsumerState<WorkflowsPage> {
           TextButton(
             onPressed: () => Navigator.pop(dialogContext),
             child: const Text('取消'),
+          ),
+          OutlinedButton(
+            onPressed: () async {
+              final String? picked = await _pickTemplateFile();
+              if (picked != null && dialogContext.mounted) {
+                Navigator.pop(dialogContext, picked);
+              }
+            },
+            child: const Text('选文件'),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(dialogContext, controller.text),
