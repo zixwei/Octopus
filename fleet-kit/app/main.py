@@ -149,6 +149,8 @@ Endpoints (all except /health require X-API-Key; /ops/* take the operator key):
   POST /memories            write one memory (signed, source + verified_at;
                             agent's important shared write -> pending until
                             the tenant confirms; secrets refused)
+  POST /memories/import   bulk import items/markdown (idempotent by layer+title)
+  GET  /memories/export   export visible memories as items + markdown
   GET|PATCH|DELETE /memories/{id}  read / edit (author or tenant) / delete
   POST /memories/{id}/confirm   tenant confirms a pending important entry
   POST /memories/{id}/archive   archive one ephemeral entry
@@ -3935,6 +3937,24 @@ def archive_task_memories(body: dict = Body(...),
         "principal": audit.principal(auth), **result,
     })
     return result
+
+
+@app.post("/memories/import")
+def import_memories(body: dict = Body(...), auth=Depends(require_api_key)):
+    result = _memory_call(memory_service.import_memories, auth, body)
+    _memory_audit(auth, "memory.import", {
+        "memory_id": "", "layer": str(body.get("layer") or "shared"),
+        "title": f"import created={result['created']} "
+                 f"updated={result['updated']} skipped={result['skipped']}",
+        "status": "active", "version": 1})
+    return result
+
+
+@app.get("/memories/export")
+def export_memories(layer: str = Query(default=""),
+                    auth=Depends(require_api_key)):
+    return _memory_call(memory_service.export_memories, auth,
+                        layer=layer or None)
 
 
 @app.get("/memories/{memory_id}")
