@@ -48,9 +48,13 @@ final GroupChat _normal = GroupChat(
 class _GroupFakeApiClient extends ApiClient {
 
   @override
+  Future<List<ProjectItem>> listProjects({bool includeArchived = false}) async => const <ProjectItem>[];
+
+  @override
   Future<BlackboardData> listBlackboard({
     int limit = 30,
     bool pinnedOnly = false,
+    String? projectId,
   }) async =>
       const BlackboardData(
         posts: <BlackboardPost>[],
