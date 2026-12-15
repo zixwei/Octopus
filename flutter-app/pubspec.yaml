@@ -56,14 +56,13 @@ flutter:
     - assets/vendor/logo-manus.png
     - assets/vendor/logo-cursor.png
     - assets/vendor/logo-perplexity.png
-    # 连接器官方品牌 logo (GitHub/Crosswalk/Google/Gmail/Notion/Slack/Magpie)。
+    # 连接器官方品牌 logo (GitHub/Crosswalk/Google/Gmail/Notion/Slack)。
     # agent 产品 logo 在 assets/vendor/, 入口在 Agents 页不在连接器页。
     - assets/connectors/logo-github.png
     - assets/connectors/logo-crosswalk.png
     - assets/connectors/logo-google-workspace.png
     - assets/connectors/logo-notion.png
     - assets/connectors/logo-slack.png
-    - assets/connectors/logo-magpie.png
     - assets/connectors/logo-gmail.png
   fonts:
     # Inter 4.1 只提供可变字体文件, 同一文件按字重声明, 引擎插值取字重。

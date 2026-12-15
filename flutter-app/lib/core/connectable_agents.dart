@@ -2,7 +2,7 @@
 ///
 /// 这里列的是 agent 产品本身, 不是第三方应用连接器: 入口只在 Agents 页,
 /// 点开看接入指引, 再走添加成员 + 连接码 redeem 成为成员。连接器页只留
-/// GitHub / Google Workspace / Notion / Slack / Crosswalk / Magpie /
+/// GitHub / Google Workspace / Notion / Slack / Crosswalk /
 /// 自定义这类给 agent 用的第三方服务。
 ///
 /// 统一成员模板 (各家共用, 形态差异写在各自 guide 里):

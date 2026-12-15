@@ -44,7 +44,6 @@ void main() {
         'notion',
         'slack',
         'crosswalk',
-        'magpie',
       });
       // Gmail: 网页 OAuth 一键登录 + 官方 logo + 只读明示。
       expect(byId['gmail']!.googleSignIn, isTrue);
@@ -71,10 +70,26 @@ void main() {
       expect(byId['notion']!.keyHelp, contains('my-integrations'));
       expect(byId['slack']!.keyHelp, contains('api.slack.com/apps'));
       expect(byId['google-workspace']!.keyHelp, contains('OAuth'));
-      expect(byId['magpie']!.canConnect, isTrue);
-      expect(byId['magpie']!.defaultBaseUrl, 'http://127.0.0.1:8321');
-      expect(byId['magpie']!.keyOptional, isTrue);
     });
+  });
+
+  test('已移除连接器的本机残留密钥被清理', () async {
+    final _MemorySecretStore secrets = _MemorySecretStore();
+    secrets.values['third_party_connector.magpie.accounts'] =
+        '[{"id":"acct-1","label":"3 个模型"}]';
+    secrets.values['third_party_connector.magpie.account.acct-1.key'] = 'k1';
+    secrets.values['third_party_connector.magpie.key'] = 'legacy-k';
+    secrets.values['third_party_connector.magpie.base_url'] =
+        'http://127.0.0.1:8321';
+    final ThirdPartyConnectorStore store = ThirdPartyConnectorStore(
+      secrets: secrets,
+    );
+    final List<ThirdPartyConnection> list = await store.listConnections();
+    expect(list.map((c) => c.def.id), isNot(contains('magpie')));
+    expect(
+      secrets.values.keys.where((k) => k.contains('magpie')),
+      isEmpty,
+    );
   });
 
   group('连接与断开', () {
@@ -82,8 +97,7 @@ void main() {
       final _MemorySecretStore secrets = _MemorySecretStore();
       final ThirdPartyConnectorStore store = ThirdPartyConnectorStore(
         secrets: secrets,
-        verifier: (ThirdPartyConnectorDef def, String key,
-                {String baseUrl = ''}) async =>
+        verifier: (ThirdPartyConnectorDef def, String key) async =>
             def.id == 'crosswalk' ? 'fleet-room' : null,
       );
       final ThirdPartyConnectorDef crosswalk = thirdPartyDefById('crosswalk')!;
@@ -127,8 +141,7 @@ void main() {
       final _MemorySecretStore secrets = _MemorySecretStore();
       final ThirdPartyConnectorStore store = ThirdPartyConnectorStore(
         secrets: secrets,
-        verifier: (ThirdPartyConnectorDef def, String key,
-            {String baseUrl = ''}) async {
+        verifier: (ThirdPartyConnectorDef def, String key) async {
           throw const ThirdPartyConnectException('Crosswalk 拒绝了这个密钥');
         },
       );
@@ -148,8 +161,7 @@ void main() {
     test('空密钥拒绝连接', () async {
       final ThirdPartyConnectorStore store = ThirdPartyConnectorStore(
         secrets: _MemorySecretStore(),
-        verifier: (ThirdPartyConnectorDef def, String key,
-                {String baseUrl = ''}) async =>
+        verifier: (ThirdPartyConnectorDef def, String key) async =>
             null,
       );
       await expectLater(
@@ -167,8 +179,7 @@ void main() {
       };
       final ThirdPartyConnectorStore store = ThirdPartyConnectorStore(
         secrets: secrets,
-        verifier: (ThirdPartyConnectorDef def, String key,
-                {String baseUrl = ''}) async =>
+        verifier: (ThirdPartyConnectorDef def, String key) async =>
             labels[key],
       );
       final ThirdPartyConnectorDef github = thirdPartyDefById('github')!;
@@ -210,8 +221,7 @@ void main() {
           DateTime.now().toIso8601String();
       final ThirdPartyConnectorStore store = ThirdPartyConnectorStore(
         secrets: secrets,
-        verifier: (ThirdPartyConnectorDef def, String key,
-                {String baseUrl = ''}) async =>
+        verifier: (ThirdPartyConnectorDef def, String key) async =>
             'new-octo',
       );
       List<ThirdPartyConnection> list = await store.listConnections();
@@ -240,8 +250,7 @@ void main() {
     final _MemorySecretStore secrets = _MemorySecretStore();
     final ThirdPartyConnectorStore store = ThirdPartyConnectorStore(
       secrets: secrets,
-      verifier: (ThirdPartyConnectorDef def, String key,
-              {String baseUrl = ''}) async =>
+      verifier: (ThirdPartyConnectorDef def, String key) async =>
           '可用模型 3 个',
     );
     expect(thirdPartyDefById('gemini'), isNull);
@@ -250,85 +259,6 @@ void main() {
     expect((await store.connectionFor(geminiApiKeyDef)).connected, isTrue);
     await store.disconnect(geminiApiKeyDef);
     expect(await store.readKey('gemini'), isNull);
-  });
-
-  group('Magpie 本机网关', () {
-    test('无密钥可连, 显示模型数, 地址可改, 断开删记录', () async {
-      final _MemorySecretStore secrets = _MemorySecretStore();
-      String? seenUrl;
-      final ThirdPartyConnectorStore store = ThirdPartyConnectorStore(
-        secrets: secrets,
-        verifier: (ThirdPartyConnectorDef def, String key,
-            {String baseUrl = ''}) async {
-          seenUrl = baseUrl;
-          return magpieAccountLabel(<String, Object>{
-            'data': <Object>[1, 2, 3],
-          });
-        },
-      );
-      final ThirdPartyConnection connected = await store.connect(
-        thirdPartyDefById('magpie')!,
-        '',
-        baseUrl: 'http://127.0.0.1:9000',
-      );
-      expect(seenUrl, 'http://127.0.0.1:9000');
-      expect(connected.connected, isTrue);
-      expect(connected.accountLabel, '3 个模型');
-      expect(connected.baseUrl, 'http://127.0.0.1:9000');
-      final List<ThirdPartyConnection> list = await store.listConnections();
-      expect(list.firstWhere((c) => c.def.id == 'magpie').connected, isTrue);
-      await store.disconnect(thirdPartyDefById('magpie')!);
-      expect(
-        secrets.values.keys.where((k) => k.contains('magpie')),
-        isEmpty,
-      );
-    });
-
-    test('非回环地址拒绝连接, 不校验不落盘', () async {
-      final _MemorySecretStore secrets = _MemorySecretStore();
-      bool verifierCalled = false;
-      final ThirdPartyConnectorStore store = ThirdPartyConnectorStore(
-        secrets: secrets,
-        verifier: (ThirdPartyConnectorDef def, String key,
-            {String baseUrl = ''}) async {
-          verifierCalled = true;
-          return null;
-        },
-      );
-      for (final String bad in <String>[
-        'http://evil.example.com:8321',
-        'http://192.168.1.10:8321',
-        'http://127.0.0.1.evil.example.com:8321',
-        'http://127.0.0.1@evil.example.com:8321',
-        'ftp://127.0.0.1:8321',
-      ]) {
-        await expectLater(
-          store.connect(thirdPartyDefById('magpie')!, 'k', baseUrl: bad),
-          throwsA(isA<ThirdPartyConnectException>()),
-          reason: bad,
-        );
-      }
-      expect(verifierCalled, isFalse);
-      expect(secrets.values, isEmpty);
-      // 默认校验路径同样拒非回环, 且不发请求。
-      await expectLater(
-        verifyThirdPartyKey(
-          thirdPartyDefById('magpie')!,
-          'k',
-          baseUrl: 'http://evil.example.com:8321',
-        ),
-        throwsA(isA<ThirdPartyConnectException>()),
-      );
-    });
-
-    test('回环地址校验: 三种本机写法可过, 端口可改', () {
-      expect(loopbackBaseUrlError('http://127.0.0.1:8321'), isNull);
-      expect(loopbackBaseUrlError('http://localhost:9000'), isNull);
-      expect(loopbackBaseUrlError('http://[::1]:8321'), isNull);
-      expect(loopbackBaseUrlError('https://LOCALHOST:8321/v1'), isNull);
-      expect(loopbackBaseUrlError('127.0.0.1:8321'), isNotNull);
-      expect(loopbackBaseUrlError(''), isNotNull);
-    });
   });
 
   group('账号标识解析', () {
@@ -384,8 +314,7 @@ void main() {
     int githubSeq = 0;
     final ThirdPartyConnectorStore store = ThirdPartyConnectorStore(
       secrets: secrets,
-      verifier: (ThirdPartyConnectorDef def, String key,
-              {String baseUrl = ''}) async =>
+      verifier: (ThirdPartyConnectorDef def, String key) async =>
           def.id == 'github' ? 'octo-user-${++githubSeq}' : null,
     );
     await tester.pumpWidget(

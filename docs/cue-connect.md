@@ -1,6 +1,6 @@
 # Cue 与 Manus 接入 Octopus
 
-展示位置: 两家都是 agent, 入口在 Agents 页「可连接的 agent」, 不在连接器页 (连接器页只留 GitHub/Google Workspace/Notion/Slack/Crosswalk/Magpie/自定义)。
+展示位置: 两家都是 agent, 入口在 Agents 页「可连接的 agent」, 不在连接器页 (连接器页只留 GitHub/Google Workspace/Notion/Slack/Crosswalk/自定义)。
 
 Manus (manus.im) 是云端 agent 产品, Cue (cue.im) 是 Manus 旗下的个人
 agent 产品: 每个 Cue agent 有自己的邮箱、电话与云电脑。两者不是一类
