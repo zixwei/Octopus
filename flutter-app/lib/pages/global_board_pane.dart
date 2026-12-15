@@ -35,6 +35,7 @@ class _GlobalBoardPaneState extends ConsumerState<GlobalBoardPane> {
   int _zoneIndex = 0; // 0: 共识与进度, 1: 任务板
   String _selectedKind = 'fact';
   bool _posting = false;
+  bool _composerOpen = false;
 
   final TextEditingController _composer = TextEditingController();
 
@@ -113,6 +114,7 @@ class _GlobalBoardPaneState extends ConsumerState<GlobalBoardPane> {
       );
       if (!mounted) return;
       _composer.clear();
+      _composerOpen = false;
       await _load(silent: true);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -284,72 +286,92 @@ class _GlobalBoardPaneState extends ConsumerState<GlobalBoardPane> {
                           ? _buildConsensusList(context, consensus)
                           : _buildTaskBoardList(context, activeTasks, notices),
         ),
-        // Bottom Composer (only in consensus zone and when Hub supports it)
+        // Bottom Composer (collapsible so reading space is maximized)
         if (_zoneIndex == 0 && !_unsupportedHub) ...<Widget>[
           Divider(height: 1, color: theme.dividerColor),
           Padding(
             padding: const EdgeInsets.all(AppSpacing.sm),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                Row(
-                  children: <Widget>[
-                    _KindChip(
-                      label: '共识',
-                      selected: _selectedKind == 'fact',
-                      onTap: () => setState(() => _selectedKind = 'fact'),
-                    ),
-                    const SizedBox(width: AppSpacing.xs),
-                    _KindChip(
-                      label: '规范',
-                      selected: _selectedKind == 'rule',
-                      onTap: () => setState(() => _selectedKind = 'rule'),
-                    ),
-                    const SizedBox(width: AppSpacing.xs),
-                    _KindChip(
-                      label: '交接',
-                      selected: _selectedKind == 'handoff',
-                      onTap: () => setState(() => _selectedKind = 'handoff'),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: AppSpacing.xs),
-                Row(
-                  children: <Widget>[
-                    Expanded(
-                      child: TextField(
-                        key: const Key('board-composer-input'),
-                        controller: _composer,
-                        minLines: 1,
-                        maxLines: 3,
-                        textInputAction: TextInputAction.send,
-                        onSubmitted: (_) => _submitPost(),
-                        decoration: const InputDecoration(
-                          isDense: true,
-                          hintText: '发布共识、项目进度或规范...',
-                          contentPadding: EdgeInsets.symmetric(
-                            horizontal: AppSpacing.sm,
-                            vertical: AppSpacing.sm,
+            child: !_composerOpen
+                ? OutlinedButton.icon(
+                    key: const Key('board-composer-open'),
+                    onPressed: () => setState(() => _composerOpen = true),
+                    icon: const Icon(Icons.add, size: 16),
+                    label: const Text('发布共识 / 进度'),
+                  )
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      Row(
+                        children: <Widget>[
+                          _KindChip(
+                            label: '共识',
+                            selected: _selectedKind == 'fact',
+                            onTap: () => setState(() => _selectedKind = 'fact'),
                           ),
-                        ),
+                          const SizedBox(width: AppSpacing.xs),
+                          _KindChip(
+                            label: '规范',
+                            selected: _selectedKind == 'rule',
+                            onTap: () => setState(() => _selectedKind = 'rule'),
+                          ),
+                          const SizedBox(width: AppSpacing.xs),
+                          _KindChip(
+                            label: '交接',
+                            selected: _selectedKind == 'handoff',
+                            onTap: () =>
+                                setState(() => _selectedKind = 'handoff'),
+                          ),
+                          const Spacer(),
+                          IconButton(
+                            tooltip: '收起输入',
+                            iconSize: 16,
+                            visualDensity: VisualDensity.compact,
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(
+                                minWidth: 24, minHeight: 24),
+                            onPressed: () =>
+                                setState(() => _composerOpen = false),
+                            icon: const Icon(Icons.close),
+                          ),
+                        ],
                       ),
-                    ),
-                    const SizedBox(width: AppSpacing.xs),
-                    FilledButton(
-                      key: const Key('board-composer-submit'),
-                      onPressed: _posting ? null : _submitPost,
-                      style: FilledButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: AppSpacing.md,
-                          vertical: AppSpacing.sm,
-                        ),
+                      const SizedBox(height: AppSpacing.xs),
+                      Row(
+                        children: <Widget>[
+                          Expanded(
+                            child: TextField(
+                              key: const Key('board-composer-input'),
+                              controller: _composer,
+                              minLines: 1,
+                              maxLines: 3,
+                              textInputAction: TextInputAction.send,
+                              onSubmitted: (_) => _submitPost(),
+                              decoration: const InputDecoration(
+                                isDense: true,
+                                hintText: '发布共识、项目进度或规范...',
+                                contentPadding: EdgeInsets.symmetric(
+                                  horizontal: AppSpacing.sm,
+                                  vertical: AppSpacing.sm,
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: AppSpacing.xs),
+                          FilledButton(
+                            key: const Key('board-composer-submit'),
+                            onPressed: _posting ? null : _submitPost,
+                            style: FilledButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: AppSpacing.md,
+                                vertical: AppSpacing.sm,
+                              ),
+                            ),
+                            child: Text(_posting ? '...' : '发布'),
+                          ),
+                        ],
                       ),
-                      child: Text(_posting ? '...' : '发布'),
-                    ),
-                  ],
-                ),
-              ],
-            ),
+                    ],
+                  ),
           ),
         ],
       ],
