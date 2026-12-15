@@ -40,6 +40,19 @@ Router JSON input (tolerant; unknown keys ignored):
   }
 A hit may also carry "decision": "selected"|"blocked"|"allowed"|"warned"
 plus "risk"/"reason"; explicit selected/blocked lists win on conflict.
+
+Real router output (octopus-skill-router @ 8b387cd, #b9f7g0#7) is
+also accepted: {task, task_type, keywords, candidates: [{slug,
+score, action: ok|warn|strong-warning|block, risk_hits: [{label,
+action}], confirmations_required?}], recommended: <slug string>,
+pending_confirmation: [slug]}. intent <- task_type, query <-
+keywords; block -> risk_blocked; strong-warning -> risk_blocked
+with risk "strong-warning:<labels>" plus confirmations_required /
+pending_confirmation detail flags (the five-event contract has no
+pending state, and a pending slug must not read as allowed);
+warn -> risk_allowed "warn:<labels>"; a recommended slug string
+-> skill_selected when its candidate action is ok/warn. Explicit
+selected/blocked/allowed lists and per-hit decision still win.
 """
 from __future__ import annotations
 
@@ -91,13 +104,14 @@ def map_router_output(router: dict) -> list[dict]:
                   or router.get("query") or "").strip()
     if summary:
         detail = {"summary": summary}
-        intent = str(router.get("intent") or "").strip()
+        intent = str(router.get("intent")
+                     or router.get("task_type") or "").strip()
         if intent:
             detail["intent"] = intent
         events.append({"event_type": "task_understood", "detail": detail})
 
     hits_raw = router.get("hits") or router.get("candidates") or []
-    hits, decided = [], {}
+    hits, decided, risk_by_slug = [], {}, {}
     for h in hits_raw if isinstance(hits_raw, list) else []:
         slug, score, reason = _slug_score_reason(h)
         if not slug:
@@ -106,7 +120,25 @@ def map_router_output(router: dict) -> list[dict]:
         decision = str((h or {}).get("decision") or "").strip().lower()
         if decision in ("blocked", "allowed", "warned", "selected"):
             decided[slug] = (decision, h)
-    query = str(router.get("query") or summary or "").strip()
+        # Real router shape: per-candidate action + risk_hits labels.
+        # An explicit decision above still wins on conflict.
+        labels = [str(x.get("label"))
+                  for x in (h or {}).get("risk_hits") or []
+                  if isinstance(x, dict) and x.get("label")]
+        if labels:
+            risk_by_slug[slug] = ",".join(labels)
+        action = str((h or {}).get("action")
+                     or (h or {}).get("risk_verdict") or ""
+                     ).strip().lower()
+        if slug not in decided and action in ("block", "strong-warning",
+                                              "warn"):
+            decided[slug] = ({"block": "blocked",
+                              "strong-warning": "strong-warning",
+                              "warn": "warned"}[action], h)
+    keywords = router.get("keywords")
+    kw_query = (" ".join(str(k) for k in keywords)
+                if isinstance(keywords, list) else "")
+    query = str(router.get("query") or kw_query or summary or "").strip()
     if query or hits:
         events.append({"event_type": "skill_search",
                        "detail": {"query": query, "hits": hits}})
@@ -117,11 +149,32 @@ def map_router_output(router: dict) -> list[dict]:
         slug, score, reason = _slug_score_reason(sel, "selected by router")
         if slug:
             selected[slug] = {"slug": slug, "score": score, "reason": reason}
-    for item in router.get("recommended") or []:
-        slug, score, reason = _slug_score_reason(item, "recommended by router")
-        if slug:
-            selected.setdefault(slug, {"slug": slug, "score": score,
-                                       "reason": reason})
+    rec = router.get("recommended")
+    if isinstance(rec, str) and rec.strip():
+        # Real router shape: recommended is a slug string. Select it
+        # only when its candidate action is ok/warn; a blocked or
+        # strong-warning slug is never selected here.
+        slug = rec.strip()
+        cand = next((h for h in hits_raw
+                     if isinstance(h, dict)
+                     and str(h.get("slug") or "") == slug), None) \
+            if isinstance(hits_raw, list) else None
+        cand_action = str((cand or {}).get("action")
+                          or (cand or {}).get("risk_verdict") or "ok"
+                          ).strip().lower()
+        if cand_action in ("ok", "warn"):
+            _, score, _ = _slug_score_reason(cand or {"slug": slug})
+            selected.setdefault(slug, {
+                "slug": slug, "score": score,
+                "reason": (f"top {cand_action} candidate; "
+                           "recommended by router")})
+    else:
+        for item in rec or []:
+            slug, score, reason = _slug_score_reason(
+                item, "recommended by router")
+            if slug:
+                selected.setdefault(slug, {"slug": slug, "score": score,
+                                           "reason": reason})
     for slug, (decision, h) in decided.items():
         if decision == "selected" and slug not in selected:
             _, score, reason = _slug_score_reason(h, "selected by router")
@@ -138,8 +191,23 @@ def map_router_output(router: dict) -> list[dict]:
         if decision == "blocked" and slug not in blocked:
             _, _, reason = _slug_score_reason(h, "blocked by router")
             blocked[slug] = {"slug": slug,
-                             "risk": str((h or {}).get("risk") or "unspecified"),
+                             "risk": str((h or {}).get("risk")
+                                         or risk_by_slug.get(slug)
+                                         or "unspecified"),
                              "reason": reason}
+        if decision == "strong-warning" and slug not in blocked:
+            # Pending three confirmations: not routed yet, so it
+            # lands as risk_blocked with machine-readable pending
+            # flags rather than risk_allowed.
+            blocked[slug] = {
+                "slug": slug,
+                "risk": ("strong-warning:"
+                         + (risk_by_slug.get(slug) or "unspecified")),
+                "reason": ("strong warning: released only after three "
+                           "confirmations; pending_confirmation"),
+                "confirmations_required": int(
+                    (h or {}).get("confirmations_required") or 3),
+                "pending_confirmation": True}
 
     allowed: dict[str, str] = {}
     for key in ("allowed", "warnings"):
@@ -152,7 +220,8 @@ def map_router_output(router: dict) -> list[dict]:
                 allowed[slug] = risk
     for slug, (decision, h) in decided.items():
         if decision in ("allowed", "warned") and slug not in allowed:
-            risk = str((h or {}).get("risk") or "low")
+            risk = str((h or {}).get("risk")
+                       or risk_by_slug.get(slug) or "low")
             if decision == "warned" and not risk.startswith("warn"):
                 risk = f"warn:{risk}"
             allowed[slug] = risk
