@@ -371,7 +371,6 @@ def test_bulk_import_per_item_errors_not_fatal(client):
     assert r.status_code == 400
 
 
-
 def test_export_markdown_round_trips_verbatim(client):
     # F1: heading-shaped content, fenced headings, an unclosed fence,
     # the marker line itself, an already-escaped heading and a title
@@ -385,6 +384,7 @@ def test_export_markdown_round_trips_verbatim(client):
         {"title": "未闭合", "content": "```\n## 围栏里没闭合"},
         {"title": "标记行",
          "content": "<!-- octopus-memory-entry -->\n\\## 已转义标题"},
+        {"title": "# 井号标题", "content": "标题以井号开头"},
         {"title": "标题\n换行", "content": "正文",
          "valid_until": "2027-01-01T00:00:00+00:00"},
     ]
@@ -452,6 +452,12 @@ def test_import_field_only_changes_are_not_skipped(client):
     assert got["content"] == "新正文" and got["category"] == "新类"
     assert got["important"] is True
     assert got["valid_until"] == "2027-06-01T00:00:00+00:00"
+    # A duplicate later in the same batch compares against the
+    # updated row, not the stale pre-batch snapshot.
+    dup = {"title": "字段", "content": "新正文", "category": "三类"}
+    r = client.post("/memories/import", headers=ADMIN,
+                    json={"items": [dup, dup], "layer": "shared"})
+    assert r.json()["updated"] == 1 and r.json()["skipped"] == 1, r.text
 
 
 def test_import_important_flip_by_agent_waits_pending(client):
