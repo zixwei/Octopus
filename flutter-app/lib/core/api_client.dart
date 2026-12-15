@@ -528,6 +528,9 @@ class ApiClient {
         '/files/${_enc(fileId)}/download',
         options: Options(responseType: ResponseType.bytes),
       ),
+      // 下载是字节数最大的响应, 中继截断概率最高; GET 幂等,
+      // bytes 重放安全, 与 get() 同等重试 (PR #219 复核 F1)。
+      retryable: true,
     );
     final dynamic data = response.data;
     if (data is Uint8List) return data;
