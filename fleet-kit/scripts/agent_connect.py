@@ -490,6 +490,25 @@ def cmd_watch(args) -> int:
                     return emit(a_status, a_data)
                 acked.append(event.get("delivery_id"))
             data = {**data, "acked_deliveries": acked}
+        if getattr(args, "mark_working", False):
+            marked_working = []
+            seen_tasks = set()
+            for event in data.get("events") or []:
+                tid = event.get("task_id")
+                if not tid or tid in seen_tasks:
+                    continue
+                seen_tasks.add(tid)
+                q_tid = urllib.parse.quote(str(tid), safe="")
+                t_status, t_data = request("GET", f"/tasks/{q_tid}")
+                if t_status == 200 and isinstance(t_data, dict) and t_data.get("status") == "submitted":
+                    w_status, _ = request(
+                        "POST",
+                        f"/tasks/{q_tid}/status",
+                        {"status": "working", "reason": "received by agent watcher"},
+                    )
+                    if w_status == 200:
+                        marked_working.append(tid)
+            data = {**data, "marked_working": marked_working}
         if not args.loop:
             return emit(200, data)
         print(json.dumps(data, ensure_ascii=False), flush=True)
@@ -1298,6 +1317,8 @@ def main(argv=None) -> int:
     p.add_argument("--limit", type=int, default=50)
     p.add_argument("--ack", action="store_true",
                    help="ACK every delivery in the returned batch")
+    p.add_argument("--mark-working", action="store_true",
+                   help="transition newly delivered submitted tasks to working immediately")
     p.add_argument("--loop", action="store_true",
                    help="re-hang forever, one JSON batch per line")
     p.set_defaults(fn=cmd_watch)

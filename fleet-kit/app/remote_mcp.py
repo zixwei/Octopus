@@ -169,6 +169,22 @@ TOOLS_SPEC = [
         },
     },
     {
+        "name": "update_task_status",
+        "description": "Update a task's status (e.g. 'working' when starting to handle a message, or 'completed'/'failed').",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "task_id": {"type": "string"},
+                "status": {
+                    "type": "string",
+                    "enum": ["working", "completed", "failed", "cancelled"],
+                },
+                "reason": {"type": "string", "default": ""},
+            },
+            "required": ["task_id", "status"],
+        },
+    },
+    {
         "name": "get_messages",
         "description": "List messages on a task.",
         "inputSchema": {
@@ -432,18 +448,25 @@ def _call_tool(name: str, args: dict, auth: dict) -> dict:
         agent_id = _require_agent(auth)
         task_id = _s(args, "task_id")
         text = _s(args, "text")
+        if not task_id or not text:
+            raise ValueError("task_id and text are required")
         task = _task_for_caller(tenant_id, agent_id, task_id)
         prior = sorted(bus.list_for_task(task_id), key=lambda m: m["created_at"])
+        # console 是客户端调度身份, 不是注册成员 (与 REST POST /tasks/{id}/messages 一致):
+        # 远程 Hub 上没有 console 行, 回复给 console 不应回退成 agent 自己。
         recipient = next(
             (
                 m["sender_agent_id"]
                 for m in reversed(prior)
                 if m["sender_agent_id"] != agent_id
-                and db.get_agent(m["sender_agent_id"], tenant_id=tenant_id)
+                and (
+                    m["sender_agent_id"] == "console"
+                    or db.get_agent(m["sender_agent_id"], tenant_id=tenant_id)
+                )
             ),
-            "console" if db.get_agent("console", tenant_id=tenant_id) else agent_id,
+            "console",
         )
-        return bus.send(
+        result = bus.send(
             tenant_id=tenant_id,
             sender_agent_id=agent_id,
             recipient_agent_id=recipient,
@@ -453,6 +476,44 @@ def _call_tool(name: str, args: dict, auth: dict) -> dict:
             client_idempotency_key=f"rmcp-reply:{uuid.uuid4().hex}",
             trace_id=task.get("trace_id"),
         )
+        if result["stored"] and recipient != agent_id:
+            wake_notify.notify(
+                tenant_id,
+                recipient,
+                "message",
+                task_id=task_id,
+                sender_agent_id=agent_id,
+                level="normal",
+            )
+        return result
+
+    if name == "update_task_status":
+        task_id = _s(args, "task_id")
+        status = _s(args, "status")
+        reason = _s(args, "reason") or None
+        if not task_id or not status:
+            raise ValueError("task_id and status are required")
+        if status not in orchestrator.VALID_TRANSITIONS:
+            raise ValueError(f"unknown status {status}")
+        task = _task_for_caller(tenant_id, caller_agent, task_id)
+        if not orchestrator.can_request_status(task, auth, status):
+            raise HTTPException(
+                status_code=403,
+                detail="this credential may not move this task to that status",
+            )
+        if status == "working" and task.get("status") == "working":
+            return {"previous_status": "working", "task": task, "changed": False}
+        acting_agent_id = caller_agent or "console"
+        try:
+            previous, updated = orchestrator.transition(
+                task_id,
+                status,
+                reason=reason,
+                acting_agent_id=acting_agent_id,
+            )
+        except orchestrator.TransitionConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+        return {"previous_status": previous, "task": updated, "changed": True}
 
     if name == "get_messages":
         task_id = _s(args, "task_id")

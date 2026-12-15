@@ -101,7 +101,7 @@ def test_remote_mcp_auth_and_protocol_lifecycle(hub):
     info_json = info.json()
     assert info_json["endpoint"] == "https://octopus.tailnet.ts.net/mcp"
     assert info_json["agent_id"] == "antigravity"
-    assert info_json["tool_count"] == 19
+    assert info_json["tool_count"] == 20
 
     # initialize + notifications/initialized + ping + tools/list
     init_r = _mcp(hub, "initialize", {"protocolVersion": "2025-03-26"})
@@ -120,6 +120,7 @@ def test_remote_mcp_auth_and_protocol_lifecycle(hub):
     tool_names = {t["name"] for t in tools_r.json()["result"]["tools"]}
     for expected in (
         "heartbeat",
+        "update_task_status",
         "list_group_chats",
         "group_send",
         "group_read",
@@ -378,3 +379,144 @@ def test_handoff_and_task_reads_require_participation(hub):
         hub, "save_handoff", {"task_id": task_id, "summary": "本人快照"}
     )
     assert ok["ok"] is True
+
+
+def test_remote_mcp_reply_console_without_console_row_and_update_status(
+    tmp_path, monkeypatch
+):
+    """Remote cloud Hub has no 'console' row in agents table:
+    - MCP update_task_status lets assignee flip submitted -> working (idempotent)
+      while refusing non-participants.
+    - MCP reply sets recipient_agent_id='console' (matching REST POST /messages),
+      not falling back to the agent itself, and emits task.message to hub_events.
+    """
+    db_path = tmp_path / "remote_no_console.db"
+    monkeypatch.setenv("AI_FLEET_DB", f"sqlite:///{db_path}")
+    monkeypatch.setenv(
+        "AI_FLEET_TENANT_API_KEYS",
+        json.dumps(hash_key_map(TENANT_KEYS)),
+    )
+    monkeypatch.setenv(
+        "AI_FLEET_AGENT_API_KEYS",
+        json.dumps(hash_key_map(AGENT_KEYS)),
+    )
+    monkeypatch.setattr(config, "DATABASE_PATH", str(db_path))
+    storage.init_db()
+
+    from app.main import app
+
+    with TestClient(app) as client:
+        for aid, name in (("antigravity", "Antigravity"), ("muse", "Muse")):
+            r = client.post(
+                "/agents",
+                headers=ADMIN,
+                json={"agent_id": aid, "name": name, "endpoint": f"http://{aid}"},
+            )
+            assert r.status_code == 200, r.text
+            admit_agent(client, "tkey-a", aid, account_ref=f"nc-{aid}")
+
+        # Verify 'console' is NOT a registered agent row on this Hub.
+        assert storage.get_agent("console", tenant_id="tenant-a") is None
+
+        task = client.post(
+            "/tasks",
+            headers=ADMIN,
+            json={
+                "agent_id": "antigravity",
+                "title": "通讯测试",
+                "body": "你是否可以操作我的本机电脑？",
+            },
+        ).json()
+        task_id = task["task_id"]
+        assert task["status"] == "submitted"
+
+        # Non-participant cannot change task status.
+        is_err, _ = _call_tool_raw(
+            client,
+            "update_task_status",
+            {"task_id": task_id, "status": "working"},
+            headers=MUSE_BEARER,
+        )
+        assert is_err is True
+
+        # Assignee immediately marks task working; repeated working call is idempotent.
+        st1 = _call_tool(
+            client,
+            "update_task_status",
+            {"task_id": task_id, "status": "working", "reason": "received"},
+        )
+        assert st1["ok"] is True
+        assert st1["data"]["previous_status"] == "submitted"
+        assert st1["data"]["task"]["status"] == "working"
+        assert st1["data"]["changed"] is True
+
+        st2 = _call_tool(
+            client,
+            "update_task_status",
+            {"task_id": task_id, "status": "working"},
+        )
+        assert st2["ok"] is True
+        assert st2["data"]["changed"] is False
+
+        # Blank reply text rejected cleanly (not a 500).
+        is_err, _ = _call_tool_raw(
+            client, "reply", {"task_id": task_id, "text": "   "}
+        )
+        assert is_err is True
+
+        # Reply goes to 'console', NOT back to 'antigravity'.
+        rep = _call_tool(
+            client,
+            "reply",
+            {"task_id": task_id, "text": "可以，我在本机待命。"},
+        )
+        assert rep["ok"] is True
+        assert rep["data"]["stored"] is True
+        msg = rep["data"]["message"]
+        assert msg["sender_agent_id"] == "antigravity"
+        assert msg["recipient_agent_id"] == "console"
+
+        # Verify hub_events recorded both status change and reply message.
+        evs = _call_tool(client, "get_events", {"after_seq": 0, "limit": 50})
+        ev_types = [e["event_type"] for e in evs["data"]["events"]]
+        assert "task.status.changed" in ev_types
+        assert "task.message" in ev_types
+        reply_evs = [
+            e
+            for e in evs["data"]["events"]
+            if e["event_type"] == "task.message"
+            and e["envelope"].get("message_id") == msg["message_id"]
+        ]
+        assert len(reply_evs) == 1
+        assert reply_evs[0]["envelope"]["recipient_agent_id"] == "console"
+
+
+def test_agent_connect_watch_mark_working(hub, monkeypatch, capsys):
+    """agent_connect.py watch --mark-working flips newly delivered submitted
+    tasks to working immediately so the desktop UI shows '运行中'."""
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
+    import agent_connect
+
+    task = hub.post(
+        "/tasks",
+        headers=ADMIN,
+        json={"agent_id": "antigravity", "title": "即时状态测试", "body": "ping"},
+    ).json()
+    task_id = task["task_id"]
+    assert task["status"] == "submitted"
+
+    def fake_request(method, path, body=None, hub_url=None, key=None, timeout=30, **kw):
+        resp = hub.request(method, path, json=body, headers={"X-API-Key": "anti-key"})
+        return resp.status_code, (resp.json() if resp.content else {})
+
+    monkeypatch.setattr(agent_connect, "resolve_identity", lambda *_a, **_k: None)
+    monkeypatch.setattr(agent_connect, "request", fake_request)
+    monkeypatch.setattr(agent_connect, "AGENT_ID", "antigravity")
+    monkeypatch.setattr(agent_connect, "AGENT_KEY", "anti-key")
+
+    rc = agent_connect.main(["watch", "--wait", "1", "--mark-working"])
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert task_id in out.get("marked_working", [])
+    updated = hub.get(f"/tasks/{task_id}", headers=ADMIN).json()
+    assert updated["status"] == "working"
