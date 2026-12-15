@@ -333,6 +333,26 @@ class ApiClient {
     return TaskItem.fromJson(data);
   }
 
+  /// #wff3cu: 归档/取消归档/删除 (主人钥匙, Hub 记审计)。
+  Future<void> archiveTask(String id, {bool archived = true}) async {
+    await post('/tasks/${_enc(id)}/${archived ? 'archive' : 'unarchive'}');
+  }
+
+  Future<void> deleteTask(String id) async {
+    await delete('/tasks/${_enc(id)}');
+  }
+
+  Future<void> batchArchiveTasks(List<String> ids,
+      {bool archived = true}) async {
+    await post('/tasks/batch-archive?archived=$archived',
+        data: <String, dynamic>{'task_ids': ids});
+  }
+
+  Future<void> batchDeleteTasks(List<String> ids) async {
+    await post('/tasks/batch-delete',
+        data: <String, dynamic>{'task_ids': ids});
+  }
+
   Future<List<TaskMessage>> listTaskMessages(String taskId) async {
     final List<dynamic> data = await getList('/tasks/${_enc(taskId)}/messages');
     return data

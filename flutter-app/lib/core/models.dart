@@ -1335,6 +1335,24 @@ class Connector {
 }
 
 /// 任务条目 (GET /tasks 行: tasks 表)。
+/// #wff3cu: 任务状态中文名 (submitted/working/completed/failed/cancelled)。
+String hubTaskStatusLabel(String status) {
+  switch (status) {
+    case 'submitted':
+      return '待处理';
+    case 'working':
+      return '进行中';
+    case 'completed':
+      return '已完成';
+    case 'failed':
+      return '失败';
+    case 'cancelled':
+      return '已取消';
+    default:
+      return status;
+  }
+}
+
 class TaskItem {
   const TaskItem({
     required this.taskId,
@@ -1350,6 +1368,7 @@ class TaskItem {
     this.traceId,
     this.createdAt,
     this.updatedAt,
+    this.archivedAt,
   });
 
   final String taskId;
@@ -1365,6 +1384,12 @@ class TaskItem {
   final String? traceId;
   final DateTime? createdAt;
   final DateTime? updatedAt;
+  final DateTime? archivedAt;
+
+  bool get isArchived => archivedAt != null;
+
+  /// #wff3cu: 状态中文名, 未知状态原样显示不编造。
+  String get statusLabel => hubTaskStatusLabel(status);
 
   factory TaskItem.fromJson(Map<String, dynamic> json) {
     return TaskItem(
@@ -1381,6 +1406,7 @@ class TaskItem {
       traceId: readString(json, 'trace_id'),
       createdAt: _parseDateTime(json['created_at']),
       updatedAt: _parseDateTime(json['updated_at']),
+      archivedAt: _parseDateTime(json['archived_at']),
     );
   }
 
@@ -1398,6 +1424,7 @@ class TaskItem {
         'trace_id': traceId,
         'created_at': createdAt?.toIso8601String(),
         'updated_at': updatedAt?.toIso8601String(),
+        'archived_at': archivedAt?.toIso8601String(),
       };
 }
 
