@@ -1,7 +1,7 @@
 {
-  "notes": "0.1.73: 结果+审计独立页。已装旧版可程序内升级。",
-  "version": "0.1.73",
-  "windows_sha256": "4166084dacafae41af5242cd775450347cfcd5b26b169b164709edd59e78030c",
+  "notes": "0.1.74: 远程建成员/发消息超时修复, console 发送修复, 路由器 harness 与 Nexus 证明。已装旧版可程序内升级。",
+  "version": "0.1.74",
+  "windows_sha256": "5948f713200143c6d740fa673af1643d36133c18a737b6d845455715eab3d0e9",
   "windows_size_mb": 42.6,
-  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.73/agent-fleet-setup-0.1.73.exe"
+  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.74/agent-fleet-setup-0.1.74.exe"
 }
