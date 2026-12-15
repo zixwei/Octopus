@@ -64,9 +64,9 @@ class _ThirdPartyConnectorsSectionState
   }
 
   Future<void> _connect(ThirdPartyConnection connection) async {
-    final ({String key, String baseUrl, String accountLabel, bool googleLogin, bool notionLogin})?
+    final ({String key, String accountLabel, bool googleLogin, bool notionLogin})?
         result = await showDialog<
-            ({String key, String baseUrl, String accountLabel, bool googleLogin, bool notionLogin})>(
+            ({String key, String accountLabel, bool googleLogin, bool notionLogin})>(
           context: context,
           builder: (BuildContext dialogContext) =>
               _ConnectDialog(def: connection.def, again: connection.connected),
@@ -100,7 +100,7 @@ class _ThirdPartyConnectorsSectionState
       } else {
         await ref
             .read(thirdPartyConnectorStoreProvider)
-            .connect(connection.def, result.key, baseUrl: result.baseUrl);
+            .connect(connection.def, result.key);
       }
       await _load();
       if (!mounted) return;
@@ -286,9 +286,9 @@ class _ThirdPartyConnectorsSectionState
   }
 
   Future<void> _connectCustom(CustomConnector custom) async {
-    final ({String key, String baseUrl, String accountLabel, bool googleLogin, bool notionLogin})?
+    final ({String key, String accountLabel, bool googleLogin, bool notionLogin})?
         result = await showDialog<
-            ({String key, String baseUrl, String accountLabel, bool googleLogin, bool notionLogin})>(
+            ({String key, String accountLabel, bool googleLogin, bool notionLogin})>(
           context: context,
           builder: (BuildContext dialogContext) =>
               _ConnectDialog(def: _customDef(custom), askAccountLabel: true),
@@ -554,16 +554,12 @@ class _ConnectDialogState extends State<_ConnectDialog> {
   final GlobalKey<FormState> _formKey = GlobalKey<FormState>();
   final TextEditingController _keyController = TextEditingController();
   final TextEditingController _labelController = TextEditingController();
-  late final TextEditingController _urlController = TextEditingController(
-    text: widget.def.defaultBaseUrl,
-  );
   bool _obscure = true;
 
   @override
   void dispose() {
     _keyController.dispose();
     _labelController.dispose();
-    _urlController.dispose();
     super.dispose();
   }
 
@@ -592,7 +588,6 @@ class _ConnectDialogState extends State<_ConnectDialog> {
                 FilledButton.icon(
                   onPressed: () => Navigator.of(context).pop((
                     key: '',
-                    baseUrl: '',
                     accountLabel: '',
                     googleLogin: widget.def.googleSignIn,
                     notionLogin: widget.def.notionSignIn,
@@ -624,25 +619,6 @@ class _ConnectDialogState extends State<_ConnectDialog> {
                   ),
                 ),
               ],
-              if (widget.def.hasBaseUrl) ...<Widget>[
-                const SizedBox(height: 12),
-                TextFormField(
-                  controller: _urlController,
-                  keyboardType: TextInputType.url,
-                  decoration: const InputDecoration(
-                    labelText: '服务地址',
-                    hintText: 'http://127.0.0.1:8321',
-                  ),
-                  validator: (String? value) {
-                    if (value == null || value.trim().isEmpty) {
-                      return '请填服务地址';
-                    }
-                    return widget.def.loopbackOnly
-                        ? loopbackBaseUrlError(value)
-                        : null;
-                  },
-                ),
-              ],
               const SizedBox(height: 12),
               TextFormField(
                 controller: _keyController,
@@ -659,8 +635,7 @@ class _ConnectDialogState extends State<_ConnectDialog> {
                   ),
                 ),
                 validator: (String? value) =>
-                    (!widget.def.keyOptional &&
-                        (value == null || value.trim().isEmpty))
+                    (value == null || value.trim().isEmpty)
                     ? '请先粘贴密钥'
                     : null,
               ),
@@ -678,7 +653,6 @@ class _ConnectDialogState extends State<_ConnectDialog> {
             if (!_formKey.currentState!.validate()) return;
             Navigator.of(context).pop((
               key: _keyController.text,
-              baseUrl: _urlController.text.trim(),
               accountLabel: _labelController.text.trim(),
               googleLogin: false,
               notionLogin: false,

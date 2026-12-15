@@ -1,6 +1,6 @@
 # Gemini 与 Antigravity 接入 Octopus
 
-展示位置: 两家都是 agent, 入口在 Agents 页「可连接的 agent」, 不在连接器页 (连接器页只留 GitHub/Google Workspace/Notion/Slack/Crosswalk/Magpie/自定义)。
+展示位置: 两家都是 agent, 入口在 Agents 页「可连接的 agent」, 不在连接器页 (连接器页只留 GitHub/Google Workspace/Notion/Slack/Crosswalk/自定义)。
 
 两者不是一类产品, 适配分开做, 不要套同一个模板:
 

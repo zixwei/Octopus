@@ -40,9 +40,6 @@ class ThirdPartyConnectorDef {
     this.keyHint = '',
     this.keyHelp = '',
     this.logoAsset,
-    this.defaultBaseUrl = '',
-    this.keyOptional = false,
-    this.loopbackOnly = false,
     this.googleSignIn = false,
     this.notionSignIn = false,
     this.googleScope = '',
@@ -60,15 +57,6 @@ class ThirdPartyConnectorDef {
   /// 官方品牌 logo 资产路径 (assets/connectors/), 深色底可辨。
   final String? logoAsset;
 
-  /// 本机服务默认地址 (Magpie 本机模型网关), 非空时连接表单可改。
-  final String defaultBaseUrl;
-
-  /// 密钥可选 (本机网关可无密钥探活)。
-  final bool keyOptional;
-
-  /// 服务地址只许本机回环 (Magpie 本机网关): 防密钥随 Authorization
-  /// 头被发往任意主机。
-  final bool loopbackOnly;
   /// 支持「用 Google 登录连接」一键登录 (Google Workspace / Gmail)。
   final bool googleSignIn;
 
@@ -78,8 +66,6 @@ class ThirdPartyConnectorDef {
   /// Google 一键登录申请的权限范围 (空 = Workspace 全套只读;
   /// Gmail 只申请 gmail.readonly)。
   final String googleScope;
-
-  bool get hasBaseUrl => defaultBaseUrl.isNotEmpty;
 
   bool get canConnect => authKind == ThirdPartyAuthKind.apiKey;
 }
@@ -108,20 +94,6 @@ const List<ThirdPartyConnectorDef> thirdPartyConnectorCatalog =
     keyHint: 'Crosswalk API 密钥',
     keyHelp: '在 Crosswalk 的密钥页生成 API 密钥后粘贴到这里。'
         '密钥只存在这台电脑的安全存储里, 不会发给 Hub。',
-  ),
-  ThirdPartyConnectorDef(
-    id: 'magpie',
-    logoAsset: 'assets/connectors/logo-magpie.png',
-    name: 'Magpie',
-    description: '本机模型网关',
-    authKind: ThirdPartyAuthKind.apiKey,
-    keyHint: '网关密钥 (可选)',
-    keyHelp: 'Magpie 是这台电脑上的本机模型网关, 默认地址 '
-        'http://127.0.0.1:8321, 可改。密钥可不填; 填了只存在这台电脑的'
-        '安全存储里, 不会发给 Hub。连接时会探活模型列表。',
-    defaultBaseUrl: 'http://127.0.0.1:8321',
-    keyOptional: true,
-    loopbackOnly: true,
   ),
   ThirdPartyConnectorDef(
     id: 'google-workspace',
@@ -298,25 +270,8 @@ class FlutterSecureSecretStore implements SecretStore {
 /// [ThirdPartyConnectException]。
 typedef ThirdPartyVerifier = Future<String?> Function(
   ThirdPartyConnectorDef def,
-  String key, {
-  String baseUrl,
-});
-
-/// 本机回环地址校验: 只许 http/https + 127.0.0.1/localhost/::1
-/// (端口可改), 带用户信息的一律拒。合法返回 null, 否则返回中文提示。
-String? loopbackBaseUrlError(String rawUrl) {
-  const String message =
-      'Magpie 是本机网关, 服务地址只能填本机地址 (127.0.0.1、localhost 或 ::1), 端口可改';
-  final Uri? uri = Uri.tryParse(rawUrl.trim());
-  if (uri == null ||
-      (uri.scheme != 'http' && uri.scheme != 'https') ||
-      uri.userInfo.isNotEmpty ||
-      !<String>{'127.0.0.1', 'localhost', '::1'}
-          .contains(uri.host.toLowerCase())) {
-    return message;
-  }
-  return null;
-}
+  String key,
+);
 
 class ThirdPartyConnectorStore {
   ThirdPartyConnectorStore({SecretStore? secrets, ThirdPartyVerifier? verifier})
@@ -372,9 +327,7 @@ class ThirdPartyConnectorStore {
     // 下次连接/断开时正式落进多账号索引。
     final String? key = await _secrets.read(_keyKey(def.id));
     final String? at = await _secrets.read(_atKey(def.id));
-    final bool legacy =
-        (key != null && key.trim().isNotEmpty) ||
-        (def.keyOptional && at != null && at.isNotEmpty);
+    final bool legacy = key != null && key.trim().isNotEmpty;
     if (!legacy) return <ThirdPartyAccount>[];
     return <ThirdPartyAccount>[
       ThirdPartyAccount(
@@ -415,8 +368,38 @@ class ThirdPartyConnectorStore {
     await _secrets.delete(_urlKey(def.id));
   }
 
+  /// 已移除连接器 (Magpie, 主人 2026-12-15 定) 的本机残留清理:
+  /// 账号索引、每账号密钥与旧单账号键一起删, 不留孤儿密钥。
+  Future<void> _purgeRemovedConnectors() async {
+    for (final String id in <String>['magpie']) {
+      final String? raw = await _secrets.read(_accountsKey(id));
+      if (raw != null && raw.trim().isNotEmpty) {
+        try {
+          final Object? decoded = jsonDecode(raw);
+          if (decoded is List) {
+            for (final Object? item in decoded) {
+              if (item is Map && item['id'] is String) {
+                await _secrets.delete(
+                  _accountKeyKey(id, item['id'] as String),
+                );
+              }
+            }
+          }
+        } catch (_) {
+          // 索引损坏也继续清其余键。
+        }
+      }
+      await _secrets.delete(_accountsKey(id));
+      await _secrets.delete(_keyKey(id));
+      await _secrets.delete(_labelKey(id));
+      await _secrets.delete(_atKey(id));
+      await _secrets.delete(_urlKey(id));
+    }
+  }
+
   /// 目录里每家的当前状态 (含各自的账号列表)。
   Future<List<ThirdPartyConnection>> listConnections() async {
+    await _purgeRemovedConnectors();
     final List<ThirdPartyConnection> out = <ThirdPartyConnection>[];
     for (final ThirdPartyConnectorDef def in thirdPartyConnectorCatalog) {
       out.add(
@@ -447,24 +430,17 @@ class ThirdPartyConnectorStore {
   /// 重连只更新它自己的密钥。校验失败什么都不落盘。
   Future<ThirdPartyConnection> connect(
     ThirdPartyConnectorDef def,
-    String rawKey, {
-    String baseUrl = '',
-  }) async {
+    String rawKey,
+  ) async {
     if (!def.canConnect) {
       throw ThirdPartyConnectException('${def.name} 即将支持, 还不能连接');
     }
     final String key = rawKey.trim();
-    if (key.isEmpty && !def.keyOptional) {
+    if (key.isEmpty) {
       throw const ThirdPartyConnectException('请先粘贴密钥');
     }
-    final String url =
-        baseUrl.trim().isEmpty ? def.defaultBaseUrl : baseUrl.trim();
-    if (def.loopbackOnly) {
-      final String? error = loopbackBaseUrlError(url);
-      if (error != null) throw ThirdPartyConnectException(error);
-    }
-    final String? label = await _verifier(def, key, baseUrl: url);
-    return _saveAccount(def, key, label: label, url: url);
+    final String? label = await _verifier(def, key);
+    return _saveAccount(def, key, label: label);
   }
 
   /// 已在别处完成校验的连接直接落盘 (如 Google 一键登录拿到的令牌包:
@@ -481,14 +457,13 @@ class ThirdPartyConnectorStore {
     if (secretValue.trim().isEmpty) {
       throw const ThirdPartyConnectException('没有拿到令牌, 请重试');
     }
-    return _saveAccount(def, secretValue.trim(), label: label, url: '');
+    return _saveAccount(def, secretValue.trim(), label: label);
   }
 
   Future<ThirdPartyConnection> _saveAccount(
     ThirdPartyConnectorDef def,
     String key, {
     required String? label,
-    required String url,
   }) async {
     final String? cleanLabel = label == null || label.trim().isEmpty
         ? null
@@ -497,9 +472,7 @@ class ThirdPartyConnectorStore {
     final List<ThirdPartyAccount> accounts = await _readAccounts(def);
     final int existing = accounts.indexWhere(
       (ThirdPartyAccount a) =>
-          a.accountLabel == cleanLabel &&
-          (a.baseUrl ?? '') == url &&
-          cleanLabel != null,
+          a.accountLabel == cleanLabel && cleanLabel != null,
     );
     final String accountId = existing >= 0
         ? accounts[existing].accountId
@@ -508,7 +481,6 @@ class ThirdPartyConnectorStore {
       accountId: accountId,
       accountLabel: cleanLabel,
       connectedAt: now,
-      baseUrl: url.isEmpty ? null : url,
     );
     if (existing >= 0) {
       accounts[existing] = account;
@@ -626,15 +598,6 @@ String? geminiAccountLabel(Object? data) {
   return null;
 }
 
-/// Magpie /v1/models 响应 -> "N 个模型"; 形状不对返回 null。
-String? magpieAccountLabel(Object? data) {
-  if (data is Map && data['data'] is List) {
-    return '${(data['data'] as List).length} 个模型';
-  }
-  if (data is List) return '${data.length} 个模型';
-  return null;
-}
-
 /// Notion /v1/users/me 响应 -> integration 名 (或 bot 所属人)。
 String? notionAccountLabel(Object? data) {
   if (data is Map) {
@@ -691,7 +654,6 @@ Future<String?> verifyThirdPartyKey(
   ThirdPartyConnectorDef def,
   String key, {
   Dio? dio,
-  String baseUrl = '',
 }) async {
   final Dio client =
       dio ??
@@ -739,28 +701,6 @@ Future<String?> verifyThirdPartyKey(
         );
         _throwForStatus(def, resp.statusCode);
         return geminiAccountLabel(resp.data);
-      case 'magpie':
-        final String? loopbackError = loopbackBaseUrlError(
-          baseUrl.trim().isEmpty ? def.defaultBaseUrl : baseUrl.trim(),
-        );
-        if (loopbackError != null) {
-          throw ThirdPartyConnectException(loopbackError);
-        }
-        final String root =
-            (baseUrl.trim().isEmpty ? def.defaultBaseUrl : baseUrl.trim())
-                .replaceAll(RegExp(r'/+$'), '');
-        final String modelsUrl =
-            root.endsWith('/v1') ? '$root/models' : '$root/v1/models';
-        final Response<dynamic> resp = await client.get<dynamic>(
-          modelsUrl,
-          options: Options(
-            headers: <String, String>{
-              if (key.isNotEmpty) 'Authorization': 'Bearer $key',
-            },
-          ),
-        );
-        _throwForStatus(def, resp.statusCode);
-        return magpieAccountLabel(resp.data);
       case 'gmail':
         final Response<dynamic> resp = await client.get<dynamic>(
           'https://gmail.googleapis.com/gmail/v1/users/me/profile',
@@ -821,11 +761,7 @@ Future<String?> verifyThirdPartyKey(
     rethrow;
   } on DioException {
     // 不透传 Dio 异常细节 (可能带请求头), 只给类别文案。
-    throw ThirdPartyConnectException(
-      def.id == 'magpie'
-          ? '连不上 Magpie 本机网关, 请确认它已启动、地址没填错'
-          : '连不上 ${def.name}, 请检查网络后重试',
-    );
+    throw ThirdPartyConnectException('连不上 ${def.name}, 请检查网络后重试');
   }
 }
 
