@@ -534,7 +534,6 @@ class TimelineHeartbeatBeat {
       statusLabel: readString(json, 'status_label') ?? '',
       attemptId: readString(json, 'attempt_id'),
       taskId: readString(json, 'task_id'),
-      projectId: readString(json, 'project_id'),
       leaseExpires: _parseDateTime(json['lease_expires']),
       progress: readString(json, 'progress') ?? '',
     );
@@ -3145,6 +3144,7 @@ class BlackboardPost {
       mentions: parsedMentions,
       pinned: readBool(json, 'pinned') ?? false,
       taskId: readString(json, 'task_id'),
+      projectId: readString(json, 'project_id'),
       createdAt: _parseDateTime(json['created_at']),
       updatedAt: _parseDateTime(json['updated_at']),
     );

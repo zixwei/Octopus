@@ -598,7 +598,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
     final String q = _query.trim().toLowerCase();
     final ProjectItem? proj = _selectedProject;
     final Set<String>? allowed =
-        proj == null ? null : proj.memberAgentIds.toSet();
+        proj?.memberAgentIds.toSet();
     return _groupChats.where((GroupChat c) {
       if (q.isNotEmpty && !c.name.toLowerCase().contains(q)) return false;
       if (allowed != null && allowed.isNotEmpty) {
@@ -789,7 +789,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
     final String q = _query.trim().toLowerCase();
     final ProjectItem? proj = _selectedProject;
     final Set<String>? allowed =
-        proj == null ? null : proj.memberAgentIds.toSet();
+        proj?.memberAgentIds.toSet();
     final List<Agent> list = _members
         .where((Agent a) => a.agentId != _mainSlotId)
         .where((Agent a) => allowed == null || allowed.contains(a.agentId))

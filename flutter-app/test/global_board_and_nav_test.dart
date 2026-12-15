@@ -47,7 +47,7 @@ class _FakeBoardApiClient extends ApiClient {
   };
 
   @override
-  Future<List<ProjectItem>> listProjects() async => const <ProjectItem>[];
+  Future<List<ProjectItem>> listProjects({bool includeArchived = false}) async => const <ProjectItem>[];
 
   @override
   Future<BlackboardData> listBlackboard({
