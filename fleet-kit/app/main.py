@@ -18,7 +18,10 @@ Endpoints (all except /health require X-API-Key; /ops/* take the operator key):
   PUT  /agents/{id}/wake       register/update wake email and/or webhook (tenant
                                admin or self; null clears a field)
   GET  /identity/bindings               one login identity's bindings in force in this tenant (tenant admin)
-  POST /tasks               create a task for an Active agent
+  POST /tasks               create a task for an Active agent (agent keys:
+                            same-tenant dispatch by default, #qsbm6z;
+                            can_dispatch switch + rate/depth caps)
+  POST /tasks/{id}/return   assignee returns a dispatched task with a reason
   GET  /tasks               list tasks
   GET  /tasks/{id}          get task status
   GET  /search?q=&types=&limit=
@@ -151,7 +154,8 @@ Endpoints (all except /health require X-API-Key; /ops/* take the operator key):
   POST /group-chats/{id}/handoffs             owner-started handoff (relay rules)
   GET  /fleet/board          P0 fleet (octopus.fleet): tasks + leases + snapshots,
                             heartbeat table, questions, action cards, in-review list
-  POST /fleet/tasks          add a P0 task (tenant admin; optional hub_task_id link)
+  POST /fleet/tasks          add a P0 task (tenant admin, or an agent key
+                            dispatching a card; optional hub_task_id link)
   POST /fleet/tasks/{id}/claim       claim (agent key; lease 60 min default, max 4 h)
   POST /fleet/heartbeat              heartbeat (agent key; renews the lease it holds)
   POST /fleet/attempts/{id}/release | /deliver | /snapshot | /failure | /fail
@@ -527,6 +531,9 @@ class AgentProfileIn(BaseModel):
     capabilities: list[str] | None = Field(default=None, max_length=32)
     # Response tier (realtime/near_realtime/daily); None = unchanged.
     response_tier: str | None = Field(default=None, max_length=32)
+    # #qsbm6z: owner switch for agent-to-agent dispatch; None = unchanged,
+    # default ON for every member.
+    can_dispatch: bool | None = None
 
 
 @app.patch("/agents/{agent_id}")
@@ -541,7 +548,8 @@ def update_agent_profile(agent_id: str, body: AgentProfileIn,
             raise HTTPException(status_code=exc.status, detail=exc.message)
     try:
         agent = registry.update_agent_profile(
-            auth["tenant_id"], agent_id, body.name, body.role, body.capabilities
+            auth["tenant_id"], agent_id, body.name, body.role, body.capabilities,
+            can_dispatch=body.can_dispatch,
         )
     except ValueError as e:
         detail = str(e)
@@ -558,6 +566,7 @@ def update_agent_profile(agent_id: str, body: AgentProfileIn,
         {"name": agent["name"], "role": agent.get("role", ""),
          "capabilities": agent.get("capabilities", []),
          "response_tier": body.response_tier,
+         "can_dispatch": agent.get("can_dispatch", True),
          "principal": audit.principal(auth)},
     )
     return _with_response_tier(auth["tenant_id"], agent)
@@ -1523,6 +1532,11 @@ class TaskIn(BaseModel):
     # notice is ledger-only and never pushed.
     level: str = Field(default="normal",
                        pattern=r"^(urgent|normal|notice)$")
+    # #qsbm6z: what the dispatcher will accept as done, stored on the
+    # task and visible to the assignee; parent_task_id links a chain
+    # dispatch (depth-capped) to the task it was dispatched from.
+    acceptance_criteria: str = Field(default="", max_length=4000)
+    parent_task_id: str | None = Field(default=None, max_length=128)
 
 
 class BatchTaskIn(BaseModel):
@@ -1564,21 +1578,17 @@ def create_task(body: TaskIn, auth=Depends(require_task_auth)):
         tenant_id = agent["tenant_id"]
     else:
         tenant_id = auth["tenant_id"]
+    dispatch_depth = 0
     if auth.get("auth_kind") == "agent":
-        # Owner-connected agents (connect code, issued key) may DM each
-        # other by creating a task; env-whitelist delegation still applies
-        # to everyone else.
-        both_connected = (
-            db.has_issued_agent_key(tenant_id, auth.get("agent_id"))
-            and db.has_issued_agent_key(tenant_id, body.agent_id)
-        )
-        if not both_connected and not orchestration.can_delegate_task(
-            tenant_id, auth.get("agent_id"), body.agent_id
-        ):
-            raise HTTPException(
-                status_code=403,
-                detail=f"agent '{auth.get('agent_id')}' not permitted to create task for agent '{body.agent_id}'",
-            )
+        # #qsbm6z: same-tenant agents dispatch to each other by default
+        # (issued key or env key alike); the owner's can_dispatch switch,
+        # the rate limit and the chain depth cap are the gate.
+        try:
+            dispatch_depth = orchestration.check_agent_dispatch(
+                tenant_id, auth.get("agent_id"), body.agent_id,
+                parent_task_id=body.parent_task_id)
+        except orchestration.DispatchDenied as exc:
+            raise HTTPException(status_code=exc.status, detail=exc.detail)
     # T10: over-budget refusal happens BEFORE any side effect (no task, no
     # message, no metering). The task id is generated here so the pause event
     # and the task (when created) share it; the 403 response header echoes
@@ -1626,9 +1636,16 @@ def create_task(body: TaskIn, auth=Depends(require_task_auth)):
             body=body.body or None,
             client_idempotency_key=body.client_idempotency_key,
             level=body.level,
+            acceptance_criteria=body.acceptance_criteria,
+            parent_task_id=body.parent_task_id,
+            dispatch_depth=dispatch_depth,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    if auth.get("auth_kind") == "agent" and task.get("stored", True):
+        orchestration.record_agent_dispatch(
+            tenant_id, auth.get("agent_id"), body.agent_id,
+            "task", task["task_id"])
     _audit_task_create(tenant_id, task, body.agent_id, auth)
     if body.agent_id != auth.get("agent_id"):
         wake_notify.notify(tenant_id, body.agent_id, "task_assigned",
@@ -1656,6 +1673,12 @@ def _audit_task_create(tenant_id, task, agent_id, auth):
         "agent_id": agent_id,
         "created_by_agent_id": auth.get("agent_id"),
         "trace_id": task["trace_id"],
+        # #qsbm6z: full dispatch audit -- who dispatched to whom, the
+        # chain depth and a title summary (never the body).
+        "dispatch_depth": task.get("dispatch_depth", 0),
+        "parent_task_id": task.get("parent_task_id"),
+        "acceptance_criteria": (task.get("acceptance_criteria") or "")[:500],
+        "title_summary": (task.get("title") or "")[:200],
         "principal": audit.principal(auth),
     }
     if "stored" in task:
@@ -1684,14 +1707,16 @@ def create_batch(body: BatchTaskIn, auth=Depends(require_task_auth)):
             tenant_id = agent["tenant_id"]
         else:
             tenant_id = auth["tenant_id"]
+        dispatch_depth = 0
         if auth.get("auth_kind") == "agent":
-            if not orchestration.can_delegate_task(
-                tenant_id, auth.get("agent_id"), subtask.agent_id
-            ):
-                raise HTTPException(
-                    status_code=403,
-                    detail=f"agent '{auth.get('agent_id')}' not permitted to create task for agent '{subtask.agent_id}'",
-                )
+            try:
+                dispatch_depth = orchestration.check_agent_dispatch(
+                    tenant_id, auth.get("agent_id"), subtask.agent_id,
+                    parent_task_id=subtask.parent_task_id,
+                    extra_pending=len(resolved))
+            except orchestration.DispatchDenied as exc:
+                raise HTTPException(status_code=exc.status,
+                                    detail=exc.detail)
         if subtask.task_class not in budget_service.TASK_CLASSES:
             raise HTTPException(status_code=400, detail="invalid task_class")
         task_id = str(uuid.uuid4())
@@ -1714,14 +1739,14 @@ def create_batch(body: BatchTaskIn, auth=Depends(require_task_auth)):
                 status_code=400,
                 detail=f"agent {subtask.agent_id} is {existing['status']}, not Active",
             )
-        resolved.append((tenant_id, subtask, task_id))
+        resolved.append((tenant_id, subtask, task_id, dispatch_depth))
     # Phase 2: only now create all, in request order, one audit per subtask.
     # #k0v13z: each subtask may carry body / client_idempotency_key and is
     # dispatched atomically on its own (task + body in one transaction);
     # a subtask whose key already maps to a task in this tenant returns
     # that task with stored=false.
     created = []
-    for tenant_id, subtask, task_id in resolved:
+    for tenant_id, subtask, task_id, dispatch_depth in resolved:
         existing = None
         if subtask.client_idempotency_key:
             existing = orchestration.find_dispatched_task(
@@ -1746,9 +1771,16 @@ def create_batch(body: BatchTaskIn, auth=Depends(require_task_auth)):
                     body=subtask.body or None,
                     client_idempotency_key=subtask.client_idempotency_key,
                     level=subtask.level,
+                    acceptance_criteria=subtask.acceptance_criteria,
+                    parent_task_id=subtask.parent_task_id,
+                    dispatch_depth=dispatch_depth,
                 )
             except ValueError as e:
                 raise HTTPException(status_code=400, detail=str(e))
+        if auth.get("auth_kind") == "agent" and task.get("stored", True):
+            orchestration.record_agent_dispatch(
+                tenant_id, auth.get("agent_id"), subtask.agent_id,
+                "task_batch", task["task_id"])
         _audit_task_create(tenant_id, task, subtask.agent_id, auth)
         if task.get("stored", True) and subtask.agent_id != auth.get("agent_id"):
             wake_notify.notify(tenant_id, subtask.agent_id, "task_assigned",
@@ -2234,16 +2266,16 @@ def relay_task(task_id: str, body: RelayTaskIn, auth=Depends(require_task_auth))
         if not agent:
             raise HTTPException(status_code=400, detail=f"agent {body.agent_id} not found")
         tenant_id = agent["tenant_id"]
-    # Agent credential: whitelist check BEFORE any existence check
-    # (same order as POST /tasks).
+    # Agent credential: same dispatch gate as POST /tasks, with the
+    # source task as the chain parent (depth cap applies).
+    dispatch_depth = int(source.get("dispatch_depth") or 0) + 1
     if auth.get("auth_kind") == "agent":
-        if not orchestration.can_delegate_task(
-            tenant_id, auth.get("agent_id"), body.agent_id
-        ):
-            raise HTTPException(
-                status_code=403,
-                detail=f"agent '{auth.get('agent_id')}' not permitted to create task for agent '{body.agent_id}'",
-            )
+        try:
+            dispatch_depth = orchestration.check_agent_dispatch(
+                tenant_id, auth.get("agent_id"), body.agent_id,
+                parent_task_id=source["task_id"])
+        except orchestration.DispatchDenied as exc:
+            raise HTTPException(status_code=exc.status, detail=exc.detail)
     task_class = body.task_class if body.task_class is not None else source["task_class"]
     if task_class not in budget_service.TASK_CLASSES:
         raise HTTPException(status_code=400, detail="invalid task_class")
@@ -2276,6 +2308,8 @@ def relay_task(task_id: str, body: RelayTaskIn, auth=Depends(require_task_auth))
             group_id=None,
             relayed_from_task_id=source["task_id"],
             level=body.level,
+            parent_task_id=source["task_id"],
+            dispatch_depth=dispatch_depth,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -2291,6 +2325,10 @@ def relay_task(task_id: str, body: RelayTaskIn, auth=Depends(require_task_auth))
             "principal": audit.principal(auth),
         },
     )
+    if auth.get("auth_kind") == "agent":
+        orchestration.record_agent_dispatch(
+            tenant_id, auth.get("agent_id"), body.agent_id,
+            "task_relay", task["task_id"])
     audit.record(
         tenant_id,
         "task.relay",
@@ -2372,6 +2410,59 @@ def set_task_status(task_id: str, body: StatusIn, auth=Depends(require_api_key))
     # Workflow v0.1: a step task reaching a terminal state drives its run.
     _advance_workflow(task)
     return task
+
+
+class ReturnTaskIn(BaseModel):
+    reason: str = Field(min_length=1, max_length=2000)
+
+
+@app.post("/tasks/{task_id}/return")
+def return_task(task_id: str, body: ReturnTaskIn,
+                auth=Depends(require_agent_auth)):
+    """#qsbm6z: the assignee returns a dispatched task, reason required.
+
+    Lands as cancelled with the reason in failure_reason, a task.return
+    audit entry and a ledger row, so the dispatcher sees why on the
+    timeline. Only the assignee may return; a terminal task is a 409."""
+    task = _get_task_for_tenant(task_id, auth["tenant_id"])
+    if task["agent_id"] != auth["agent_id"]:
+        raise HTTPException(
+            status_code=403,
+            detail="only the assignee may return this task")
+    if task["status"] not in ("submitted", "working"):
+        raise HTTPException(
+            status_code=409,
+            detail=f"task is {task['status']}; only a submitted or "
+                   f"working task can be returned")
+    reason = body.reason.strip()
+    if not reason:
+        raise HTTPException(status_code=400, detail="reason is required")
+    try:
+        previous, updated = orchestration.transition(
+            task_id, "cancelled", reason=reason,
+            acting_agent_id=auth["agent_id"])
+    except orchestration.TransitionConflict as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    db.record_ledger(
+        tenant_id=auth["tenant_id"], task_id=task_id,
+        event_type="returned", actor=auth["agent_id"],
+        recipient=task.get("created_by_agent_id") or "console",
+        detail={"reason": reason, "from": previous},
+        idempotency_key=f"return:{auth['tenant_id']}:{task_id}",
+        created_at=datetime.now(timezone.utc).isoformat())
+    audit.record(auth["tenant_id"], "task.return", task_id, {
+        "task_id": task_id, "from": previous, "reason": reason,
+        "created_by_agent_id": task.get("created_by_agent_id"),
+        "principal": audit.principal(auth),
+    })
+    if task.get("created_by_agent_id") and \
+            task["created_by_agent_id"] != auth["agent_id"]:
+        wake_notify.notify(auth["tenant_id"], task["created_by_agent_id"],
+                           "task_returned", task_id=task_id,
+                           sender_agent_id=auth["agent_id"])
+    return updated
 
 
 @app.get("/events/stream")
@@ -4169,7 +4260,24 @@ def fleet_board(auth=Depends(require_api_key)):
 
 
 @app.post("/fleet/tasks")
-def fleet_add_task(body: FleetTaskIn, auth=Depends(require_tenant_auth)):
+def fleet_add_task(body: FleetTaskIn, auth=Depends(require_api_key)):
+    # #qsbm6z: an agent key may create a task card and assign it to a
+    # same-tenant member (acceptance criteria included); the owner's
+    # can_dispatch switch + rate cap gate it exactly like POST /tasks.
+    # Tenant key behaviour is unchanged.
+    if auth.get("agent_id") is not None:
+        assignee = (body.assignee or "").strip().lower() or None
+        try:
+            orchestration.check_agent_dispatch(
+                auth["tenant_id"], auth["agent_id"], assignee)
+        except orchestration.DispatchDenied as exc:
+            raise HTTPException(status_code=exc.status, detail=exc.detail)
+        if assignee:
+            row = db.get_agent(assignee, tenant_id=auth["tenant_id"])
+            if row is not None and row["status"] != "Active":
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"agent {assignee} is {row['status']}, not Active")
     if body.assignee:
         # Same server-side can_accept gate as POST /tasks; an assignee
         # role with no agent/profile row is not this gate's business.
@@ -4188,7 +4296,18 @@ def fleet_add_task(body: FleetTaskIn, auth=Depends(require_tenant_auth)):
                            "task_assigned", task_id=body.task_id,
                            sender_agent_id=auth.get("agent_id"),
                            level=body.level)
-    _fleet_audit(auth, "fleet.task.add", t.id, {"hub_task_id": body.hub_task_id})
+    if auth.get("agent_id") is not None:
+        orchestration.record_agent_dispatch(
+            auth["tenant_id"], auth["agent_id"],
+            (body.assignee or "").strip().lower() or None,
+            "fleet_card", t.id)
+    _fleet_audit(auth, "fleet.task.add", t.id, {
+        "hub_task_id": body.hub_task_id,
+        "created_by_agent_id": auth.get("agent_id"),
+        "assignee": body.assignee,
+        "acceptance": (body.acceptance or "")[:500],
+        "title_summary": body.title[:200],
+    })
     return fleet_service.task_view(t, {t.id: body.hub_task_id} if body.hub_task_id else None)
 
 

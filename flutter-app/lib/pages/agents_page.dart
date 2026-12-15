@@ -1875,6 +1875,7 @@ class _EditMemberDialogState extends ConsumerState<_EditMemberDialog> {
   late final TextEditingController _capabilities = TextEditingController(
       text: widget.agent.capabilities.join(', '));
   late String _responseTier = widget.agent.responseTier;
+  late bool _canDispatch = widget.agent.canDispatch;
   bool _busy = false;
   String? _error;
 
@@ -1908,6 +1909,7 @@ class _EditMemberDialogState extends ConsumerState<_EditMemberDialog> {
                 .where((String t) => t.isNotEmpty)
                 .toList(),
             responseTier: _responseTier,
+            canDispatch: _canDispatch,
           );
       // 本地旧映射同步一份, 兜底显示与 Hub 一致。
       await ref.read(vendorStoreProvider).setRole(widget.agent.agentId, role);
@@ -1971,6 +1973,16 @@ class _EditMemberDialogState extends ConsumerState<_EditMemberDialog> {
                   : (String? v) {
                       if (v != null) setState(() => _responseTier = v);
                     },
+            ),
+            const SizedBox(height: AppSpacing.md),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('允许派活给其他成员'),
+              subtitle: const Text('关掉后该成员派活会被拒绝, 并收到明确提示'),
+              value: _canDispatch,
+              onChanged: _busy
+                  ? null
+                  : (bool v) => setState(() => _canDispatch = v),
             ),
             const SizedBox(height: AppSpacing.md),
             Text(
