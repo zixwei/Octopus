@@ -16,14 +16,19 @@
    ```bash
    cd fleet-kit
    AI_FLEET_NEXUS_ENABLED=1 \
-   AI_FLEET_NEXUS_BASE_URL=https://<nexus-host> \
+   AI_FLEET_NEXUS_BASE_URL=https://api.fireworks.ai/inference/v1 \
+   AI_FLEET_NEXUS_CALL_PATH=/chat/completions \
+   AI_FLEET_NEXUS_MODEL=<GET /models 里的 Nexus Auto 模型 id> \
    AI_FLEET_NEXUS_API_KEY=<密钥库取> \
    AI_FLEET_NEXUS_PROOF_PATH=<仓库外路径>/nexus-proof.json \
    python3 scripts/nexus_proof.py
    ```
 
    脚本发一次最小请求 (路径/方法可用 `AI_FLEET_NEXUS_CALL_PATH` /
-   `AI_FLEET_NEXUS_CALL_METHOD` 按 Nexus 文档调整), 把证明日志写到
+   `AI_FLEET_NEXUS_CALL_METHOD` 按 Nexus 文档调整; 路径以
+   `/chat/completions` 结尾时自动发 OpenAI 兼容最小 chat 体
+   (messages ping + max_tokens 8, 模型取 `AI_FLEET_NEXUS_MODEL`),
+   证明记录含请求模型与响应报告的实际服务模型名, 不含响应原文), 把证明日志写到
    `AI_FLEET_NEXUS_PROOF_PATH`: 只含时间、host、状态码、延迟与响应哈希,
    不含 key 与响应原文。退出码 0 = 2xx 跑通; 1 = 已调用但非 2xx (日志照写);
    2 = 未配置 (打印剩余步骤, 不写日志)。Hub 侧同一组环境变量生效后,
