@@ -996,7 +996,7 @@ class _MainShellState extends ConsumerState<MainShell> {
     _NavEntry(label: 'Skillpedia', icon: Icons.menu_book_outlined,
         assetIcon: 'assets/skillpedia-ball.png'),
     _NavEntry(label: '资源', icon: Icons.folder_copy_outlined),
-    _NavEntry(label: '管理', icon: Icons.tune_outlined),
+    _NavEntry(label: '连接器', icon: Icons.electrical_services_outlined),
     _NavEntry(label: '搜索', icon: Icons.search),
     _NavEntry(label: '记忆', icon: Icons.menu_book_outlined),
   ];
