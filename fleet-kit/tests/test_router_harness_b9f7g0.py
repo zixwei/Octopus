@@ -62,4 +62,13 @@ def test_map_output_is_json_serialisable():
 
 
 def test_selftest_end_to_end():
-    assert harness._selftest() == 0
+    # Subprocess isolation: the selftest rewires Hub env keys + DB path,
+    # which must not leak into the rest of the suite (CI caught exactly
+    # that leak: later smoke/skillpedia tests 401'd on the harness keys).
+    import subprocess
+    script = os.path.join(os.path.dirname(__file__), "..", "scripts",
+                          "router_event_harness.py")
+    r = subprocess.run([sys.executable, script, "selftest"],
+                       capture_output=True, text=True, timeout=300)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "HARNESS SELFTEST PASS" in r.stdout

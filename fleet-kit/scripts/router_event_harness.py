@@ -264,6 +264,9 @@ def _selftest() -> int:
 
     tmp = tempfile.mkdtemp(prefix="router-harness-")
     db_path = os.path.join(tmp, "hub.db")
+    _env_keys = ("AI_FLEET_DB", "AI_FLEET_TENANT_API_KEYS",
+                 "AI_FLEET_AGENT_API_KEYS", "AI_FLEET_OPERATOR_API_KEY")
+    _saved_env = {k: os.environ.get(k) for k in _env_keys}
     os.environ["AI_FLEET_DB"] = f"sqlite:///{db_path}"
     os.environ["AI_FLEET_TENANT_API_KEYS"] = json.dumps(
         hash_key_map({"key-a": "tenant-a"}))
@@ -271,7 +274,22 @@ def _selftest() -> int:
         {"key-coder": {"agent_id": "coder", "tenant_id": "tenant-a"}}))
     os.environ["AI_FLEET_OPERATOR_API_KEY"] = hash_key("op-key-harness")
     import app.config as config
+    _saved_db_path = config.DATABASE_PATH
     config.DATABASE_PATH = db_path
+    try:
+        return _selftest_body(db_path)
+    finally:
+        # Never leak harness keys/DB into a host process (test suite).
+        for k, v in _saved_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        config.DATABASE_PATH = _saved_db_path
+
+
+def _selftest_body(db_path: str) -> int:
+    from fastapi.testclient import TestClient
     from app import storage as db
     db.init_db()
     from conftest import admit_agent
