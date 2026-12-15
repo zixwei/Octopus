@@ -250,10 +250,10 @@ void main() {
     FilledButton button() =>
         tester.widget<FilledButton>(find.widgetWithText(FilledButton, '创建'));
     expect(button().onPressed, isNull);
-    await tester.tap(find.text('ALICE'));
+    await tester.tap(find.text('ALICE').first);
     await tester.pump();
     expect(button().onPressed, isNotNull);
-    await tester.tap(find.text('ALICE'));
+    await tester.tap(find.text('ALICE').first);
     await tester.pump();
     expect(button().onPressed, isNull);
   });
@@ -265,10 +265,10 @@ void main() {
     expect(find.text('群聊'), findsOneWidget);
     expect(find.text('成员'), findsOneWidget);
     double y(Finder f) => tester.getTopLeft(f).dy;
-    expect(y(find.text('群聊')), lessThan(y(find.text('置顶群'))));
-    expect(y(find.text('置顶群')), lessThan(y(find.text('普通群'))));
-    expect(y(find.text('普通群')), lessThan(y(find.text('成员'))));
-    expect(y(find.text('成员')), lessThan(y(find.text('ALICE'))));
+    expect(y(find.text('群聊')), lessThan(y(find.text('置顶群').first)));
+    expect(y(find.text('置顶群').first), lessThan(y(find.text('普通群').first)));
+    expect(y(find.text('普通群').first), lessThan(y(find.text('成员'))));
+    expect(y(find.text('成员')), lessThan(y(find.text('ALICE').first)));
     expect(find.byTooltip('已置顶'), findsOneWidget);
   });
 
@@ -276,7 +276,7 @@ void main() {
       (WidgetTester tester) async {
     await tester.pumpWidget(_wrap(const AgentsPage(), _GroupFakeApiClient()));
     await _settle(tester);
-    await tester.tap(find.text('置顶群'),
+    await tester.tap(find.text('置顶群').first,
         buttons: kSecondaryButton, kind: PointerDeviceKind.mouse);
     await _settle(tester);
     expect(find.text('改名'), findsOneWidget);
@@ -288,7 +288,7 @@ void main() {
       (WidgetTester tester) async {
     await tester.pumpWidget(_wrap(const AgentsPage(), _GroupFakeApiClient()));
     await _settle(tester);
-    await tester.longPress(find.text('普通群'));
+    await tester.longPress(find.text('普通群').first);
     await _settle(tester);
     expect(find.text('改名'), findsOneWidget);
     expect(find.text('Pin'), findsOneWidget);
@@ -299,7 +299,7 @@ void main() {
       (WidgetTester tester) async {
     await tester.pumpWidget(_wrap(const AgentsPage(), _GroupFakeApiClient()));
     await _settle(tester);
-    await tester.tap(find.text('普通群'));
+    await tester.tap(find.text('普通群').first);
     await _settle(tester);
     expect(find.text('大家好, 帮我看看'), findsOneWidget);
     expect(find.text('第一部分看完了'), findsOneWidget);
@@ -333,7 +333,7 @@ void main() {
     final _GroupFakeApiClient api = _GroupFakeApiClient();
     await tester.pumpWidget(_wrap(const AgentsPage(), api));
     await _settle(tester);
-    await tester.tap(find.text('普通群'));
+    await tester.tap(find.text('普通群').first);
     await _settle(tester);
     await tester.tap(find.byTooltip('@ 选成员'));
     await _settle(tester);
@@ -392,14 +392,14 @@ void main() {
     await _settle(tester);
     // 有群聊时成员列表变长, ALICE/BOB 可能在首屏外 (ListView 懒加载):
     // 点之前先滚到可见, 否则 tap 落在窗口外打不开会话。
-    await tester.ensureVisible(find.text('ALICE'));
+    await tester.ensureVisible(find.text('ALICE').first);
     await _settle(tester);
-    await tester.tap(find.text('ALICE'));
+    await tester.tap(find.text('ALICE').first);
     await _settle(tester);
     expect(find.text('暂无进行中任务'), findsOneWidget);
-    await tester.ensureVisible(find.text('BOB'));
+    await tester.ensureVisible(find.text('BOB').first);
     await _settle(tester);
-    await tester.tap(find.text('BOB'));
+    await tester.tap(find.text('BOB').first);
     await _settle(tester);
     // 较新的 gt-old 是已删群留下的群任务, 也不能当当前会话。
     expect(find.text('当前任务: 普通任务 · 待处理'), findsOneWidget);

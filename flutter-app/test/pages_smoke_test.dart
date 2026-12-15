@@ -702,13 +702,15 @@ void main() {
     await tester.pumpWidget(_wrap(const AgentsPage(), _FakeApiClient()));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
-    expect(find.textContaining('Alice Agent'), findsOneWidget);
+    // 默认自动打开首屏会话, 避免中间主版面空置。
+    expect(find.text('点左侧成员打开会话'), findsNothing);
+    expect(find.textContaining('Alice Agent'), findsAtLeastNWidgets(1));
     // 重建后的成员行只显示名字、角色与四态状态, 不再显示原始 agentId / status /
     // presence / 能力数 (§4.1 四态: Active 且无进行中任务、无待批准 = 空闲)。
-    expect(find.textContaining('角色未知'), findsOneWidget); // 角色与状态行合并一行 (2026-12-13 紧凑列表)
-    expect(find.text('空闲'), findsOneWidget); // 状态徽章 (状态行已并入角色行)
-    // 点开行: 打开该成员的会话面板, 显示当前 submitted 任务与消息。
-    await tester.tap(find.text('Alice Agent'));
+    expect(find.textContaining('角色未知'), findsAtLeastNWidgets(1));
+    expect(find.text('空闲'), findsAtLeastNWidgets(1));
+    // 点击行依然保持打开该成员的会话面板, 显示当前 submitted 任务与消息。
+    await tester.tap(find.text('Alice Agent').first);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('当前任务: 测试任务 · 待处理'), findsOneWidget);
@@ -724,7 +726,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
     // 已连接成员照常成员行; 入口区只显示产品名, 不带公司名。
-    expect(find.textContaining('Alice Agent'), findsOneWidget);
+    expect(find.textContaining('Alice Agent'), findsAtLeastNWidgets(1));
     expect(find.text('可连接的 agent'), findsOneWidget);
     for (final String label in <String>[
       'Gemini',

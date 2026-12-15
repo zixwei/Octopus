@@ -166,7 +166,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 200));
 
     // 点开成员进入单聊会话，打开即自动滚到底部看到最新一条消息。
-    await tester.tap(find.text('Alice Agent'));
+    await tester.tap(find.text('Alice Agent').first);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     await tester.pump();
@@ -238,7 +238,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
 
-    await tester.tap(find.text('Alice Agent'));
+    await tester.tap(find.text('Alice Agent').first);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
 
