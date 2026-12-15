@@ -66,6 +66,16 @@ const Set<String> kSeedAgentIds = <String>{
   'worker',
 };
 
+/// 连接弹窗整条操作 (读安全存储 + 请求 Hub + 写本机记录) 的总超时。
+/// Dio 的连接/接收超时只管网络一段: 安全存储读/写挂住时请求根本没
+/// 发出, 按钮会一直灰着像卡死 (2026-12-15 Gemini 真机)。整条链
+/// 套总超时, 到点给人话错误并复位按钮, 用户可再点一次。
+const Duration kConnectDialogTimeout = Duration(seconds: 45);
+
+/// 已存在/超时都算档案已建好, 直接进生成连接码一步 (幂等重试)。
+bool connectRegisterCountsAsDone(ApiException e) =>
+    e.message.contains('already registered') || e.code == 'timeout';
+
 /// 是否作为真实成员展示。
 bool isDisplayMember(Agent agent) => !kSeedAgentIds.contains(agent.agentId);
 
@@ -2049,31 +2059,39 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
       _error = null;
     });
     try {
-      await ref.read(apiClientProvider).post('/agents', data: <String, dynamic>{
-        'agent_id': id,
-        'name': _name.text.trim(),
-        // endpoint 连接时才有, 不传 (Hub 侧可选); 此前传空串被
-        // Hub 的 min_length=1 拦下, 每次连接都报英文 422。
-        'capabilities': <String>['execute'],
-      });
-      final VendorStore store = ref.read(vendorStoreProvider);
-      await store.setRole(id, _defaultRole);
-      if (widget.vendor != null) await store.setVendor(id, widget.vendor!);
-      if (!mounted) return;
-      // 只给人话状态, 不展示 Hub 原始 JSON (真机反馈看不懂)。
-      setState(() => _registeredId = id);
-    } on ApiException catch (e) {
-      // 幂等重试: 超时可能其实已建好 (远程慢), 或成员本就存在
-      // (guse 等批准行)。两种都直接进入生成连接码一步, 不卡死
-      // 在「名字已被占用」。真撞别人名字由连接码兑换时再拦。
-      if (e.message.contains('already registered') || e.code == 'timeout') {
+      await () async {
+        await ref.read(apiClientProvider).post('/agents',
+            data: <String, dynamic>{
+              'agent_id': id,
+              'name': _name.text.trim(),
+              // endpoint 连接时才有, 不传 (Hub 侧可选); 此前传空串被
+              // Hub 的 min_length=1 拦下, 每次连接都报英文 422。
+              'capabilities': <String>['execute'],
+            });
         final VendorStore store = ref.read(vendorStoreProvider);
         await store.setRole(id, _defaultRole);
         if (widget.vendor != null) await store.setVendor(id, widget.vendor!);
+      }()
+          .timeout(kConnectDialogTimeout);
+      if (!mounted) return;
+      // 只给人话状态, 不展示 Hub 原始 JSON (真机反馈看不懂)。
+      setState(() => _registeredId = id);
+    } on TimeoutException {
+      // 整条链超时: 可能其实已建好, 按幂等进下一步, 不卡死。
+      if (mounted) setState(() => _registeredId = id);
+    } on ApiException catch (e) {
+      // 幂等重试: 超时可能其实已建好 (远程慢), 或成员本就存在
+      // (guse/gemini 等批准行)。两种都直接进入生成连接码一步,
+      // 不卡死在「名字已被占用」。真撞别人名字由兑换时再拦。
+      if (connectRegisterCountsAsDone(e)) {
         if (mounted) setState(() => _registeredId = id);
       } else if (mounted) {
         setState(() => _error = e.message);
       }
+    } catch (_) {
+      // 非 ApiException (安全存储异常等) 以前直接抛掉, 界面毫无
+      // 反应像卡死; 现在给人话错误, 按钮复位可重试。
+      if (mounted) setState(() => _error = '创建失败, 请再点一次; 还不行就重启 Octopus 再试');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -2088,18 +2106,27 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
       _codeError = null;
     });
     try {
-      final Map<String, dynamic> res =
-          await ref.read(apiClientProvider).createConnectCode(
-                agentId: _registeredId!,
-                name: _name.text.trim(),
-              );
-      final String? hubUrl =
-          await ref.read(authStoreProvider).connectHubUrl(tunnel.url);
+      final String connectString = await () async {
+        final Map<String, dynamic> res =
+            await ref.read(apiClientProvider).createConnectCode(
+                  agentId: _registeredId!,
+                  name: _name.text.trim(),
+                );
+        final String? hubUrl =
+            await ref.read(authStoreProvider).connectHubUrl(tunnel.url);
+        return buildConnectString(hubUrl!, res['code'] as String);
+      }()
+          .timeout(kConnectDialogTimeout);
       if (!mounted) return;
-      setState(() =>
-          _connectString = buildConnectString(hubUrl!, res['code'] as String));
+      setState(() => _connectString = connectString);
+    } on TimeoutException {
+      if (mounted) {
+        setState(() => _codeError = '生成连接码超时, 请再点一次');
+      }
     } on ApiException catch (e) {
       if (mounted) setState(() => _codeError = e.message);
+    } catch (_) {
+      if (mounted) setState(() => _codeError = '生成连接码失败, 请再点一次');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -2144,6 +2171,12 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
               ),
               const SizedBox(height: AppSpacing.sm),
               const Text('原理: 先在这里给成员起个名字建档案 (如 xuse)。云上的 agent 还要在设置里开远程连接、生成连接码发给它, 它凭连接码连进来, 自报产品, 界面自动显示。'),
+              if (widget.vendor == 'gemini') ...<Widget>[
+                const SizedBox(height: AppSpacing.sm),
+                const Text('Gemini 云端适配器已在 Hub 配好时不用连接码: '
+                    '直接在群聊里 @gemini 就能自动应答。这里生成连接码'
+                    '是给 Gemini CLI/运行环境以成员身份加入用的。'),
+              ],
               if (_error != null) ...<Widget>[
                 const SizedBox(height: AppSpacing.sm),
                 Text(_error!, style: TextStyle(color: theme.colorScheme.error)),
@@ -2200,14 +2233,14 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
         if (_registeredId == null)
           FilledButton(
             onPressed: _busy ? null : _register,
-            child: const Text('创建成员'),
+            child: Text(_busy ? '创建中…' : '创建成员'),
           )
         else if (_connectString == null)
           ListenableBuilder(
             listenable: tunnel,
             builder: (BuildContext context, _) => FilledButton(
               onPressed: (_busy || (!tunnel.isConnected && !ref.read(authStoreProvider).isRemote)) ? null : _makeCode,
-              child: const Text('生成连接码'),
+              child: Text(_busy ? '生成中…' : '生成连接码'),
             ),
           ),
       ],
