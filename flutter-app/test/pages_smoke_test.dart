@@ -41,6 +41,19 @@ class _FakeApiClient extends ApiClient {
   Future<List<GroupChat>> listGroupChats() async => <GroupChat>[];
 
   @override
+  Future<BlackboardData> listBlackboard({
+    int limit = 30,
+    bool pinnedOnly = false,
+  }) async =>
+      const BlackboardData(
+        posts: <BlackboardPost>[],
+        consensusProgress: <BlackboardPost>[],
+        taskNotices: <BlackboardPost>[],
+        count: 0,
+      );
+
+
+  @override
   Future<Map<String, dynamic>> getCostSummary() async {
     return <String, dynamic>{
       'agents': <dynamic>[
