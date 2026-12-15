@@ -357,7 +357,11 @@ class ApiClient {
       String taskId, Map<String, dynamic> body) async {
     final Map<String, dynamic> data =
         await post('/tasks/${_enc(taskId)}/messages', data: body);
-    return TaskMessage.fromJson(data);
+    // Hub 返回 {stored, message}: 解包 message, 否则 message_id 恒空,
+    // 乐观气泡没法靠它对账 (#udc1vb)。
+    final dynamic message = data['message'];
+    return TaskMessage.fromJson(
+        message is Map ? asJsonMap(message) : data);
   }
 
   Future<TaskItem> relayTask(String taskId, Map<String, dynamic> body) async {
