@@ -47,6 +47,7 @@ class Agent {
     this.product = '',
     this.role = '',
     this.responseTier = 'realtime',
+    this.canDispatch = true,
   });
 
   final String agentId;
@@ -62,6 +63,10 @@ class Agent {
   /// near_realtime 准实时 (Hub 直调 API) / daily 日询 (网页攒批)。
   /// 缺失按 realtime (有自己进程, 推送唤醒)。
   final String responseTier;
+
+  /// #qsbm6z: 主人开关, 该成员能否派活给其他成员 (Hub can_dispatch,
+  /// 默认开; 缺失按开, 与 Hub 默认一致)。
+  final bool canDispatch;
 
   String get responseTierLabel => switch (responseTier) {
         'near_realtime' => '准实时',
@@ -118,6 +123,11 @@ class Agent {
       product: readString(json, 'product') ?? '',
       role: readString(json, 'role') ?? '',
       responseTier: readString(json, 'response_tier') ?? 'realtime',
+      canDispatch: json['can_dispatch'] is bool
+          ? json['can_dispatch'] as bool
+          : json['can_dispatch'] is num
+              ? (json['can_dispatch'] as num) != 0
+              : true,
     );
   }
 
@@ -139,6 +149,7 @@ class Agent {
         'product': product,
         'role': role,
         'response_tier': responseTier,
+        'can_dispatch': canDispatch,
       };
 }
 

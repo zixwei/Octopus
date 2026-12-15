@@ -253,23 +253,34 @@ def test_cancelled_is_terminal(client):
 
 
 def test_delegation_whitelist_deny(client, monkeypatch):
+    # #qsbm6z: same-tenant dispatch is open by default; the whitelist
+    # no longer denies, the owner's can_dispatch switch does.
     _setup_agents(client)
     monkeypatch.setenv(
         "AI_FLEET_TASK_DELEGATION",
         json.dumps({"tenant-a": {"orch": ["helper"]}}),
     )
+    response = client.post(
+        "/tasks",
+        headers=_agent_headers("orch"),
+        json={"agent_id": "worker", "title": "open", "task_class": "REQUIRED"},
+    )
+    assert response.status_code == 200, response.text
 
+    r = client.patch("/agents/orch", headers=_tenant_headers(),
+                     json={"can_dispatch": False})
+    assert r.status_code == 200, r.text
     response = client.post(
         "/tasks",
         headers=_agent_headers("orch"),
         json={"agent_id": "worker", "title": "denied", "task_class": "REQUIRED"},
     )
     assert response.status_code == 403, response.text
+    assert "can_dispatch" in response.json()["detail"]
 
-    monkeypatch.setenv(
-        "AI_FLEET_TASK_DELEGATION",
-        json.dumps({"tenant-a": {"orch": ["worker"]}}),
-    )
+    r = client.patch("/agents/orch", headers=_tenant_headers(),
+                     json={"can_dispatch": True})
+    assert r.status_code == 200, r.text
     task_id = _create_task(
         client, _agent_headers("orch"), "worker", "allowed again"
     )
