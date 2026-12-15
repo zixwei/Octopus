@@ -31,7 +31,6 @@ import 'pages/login_page.dart';
 import 'pages/memory_page.dart';
 import 'pages/search_page.dart';
 import 'pages/skillpedia_page.dart';
-import 'pages/tasks_page.dart';
 import 'pages/workspace_hubs.dart';
 import 'theme/app_theme.dart';
 import 'widgets/app_top_bar.dart';
@@ -439,6 +438,21 @@ class AgentFleetApp extends StatelessWidget {
         return MaterialApp(
           title: 'Octopus',
           debugShowCheckedModeBanner: false,
+          // 仅适配简体中文与英文: 显式传 zh-Hans-CN 给 Skia/DirectWrite 排版器,
+          // 防止 Windows 非中文区域下共享汉字落到日文或繁体字形。
+          locale: const Locale.fromSubtags(
+            languageCode: 'zh',
+            scriptCode: 'Hans',
+            countryCode: 'CN',
+          ),
+          supportedLocales: const <Locale>[
+            Locale.fromSubtags(
+              languageCode: 'zh',
+              scriptCode: 'Hans',
+              countryCode: 'CN',
+            ),
+            Locale('en', 'US'),
+          ],
           scaffoldMessengerKey: rootScaffoldMessengerKey,
           theme: AppTheme.light,
           darkTheme: AppTheme.dark,
@@ -982,6 +996,7 @@ class _MainShellState extends ConsumerState<MainShell> {
   ];
 
   late int _selectedIndex;
+  int _tasksInitialTab = 0;
   int _assetsInitialTab = 0;
   int _adminInitialTab = 0;
 
@@ -1008,16 +1023,17 @@ class _MainShellState extends ConsumerState<MainShell> {
     switch (start) {
       case 'tasks':
         _selectedIndex = 1;
+        _tasksInitialTab = 0;
       case 'approvals':
         _selectedIndex = _approvalsNavIndex;
       case 'skillpedia':
         _selectedIndex = 3;
       case 'workflows':
-        _selectedIndex = 4;
-        _assetsInitialTab = 0;
+        _selectedIndex = 1;
+        _tasksInitialTab = 1;
       case 'files':
         _selectedIndex = 4;
-        _assetsInitialTab = 1;
+        _assetsInitialTab = 0;
       case 'connectors':
         _selectedIndex = 5;
         _adminInitialTab = 0;
@@ -1260,7 +1276,7 @@ class _MainShellState extends ConsumerState<MainShell> {
     if (_selectedIndex == 0) {
       page = AgentsPage(topBanner: _updateBanner());
     } else if (_selectedIndex == 1) {
-      page = const TasksPage();
+      page = TasksHubPage(initialTab: _tasksInitialTab);
     } else if (_selectedIndex == 2) {
       page = const ApprovalsPage();
     } else if (_selectedIndex == 3) {

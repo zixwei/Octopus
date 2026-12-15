@@ -6,13 +6,62 @@ import 'connectors_page.dart';
 import 'files_page.dart';
 import 'memory_page.dart';
 import 'secrets_page.dart';
+import 'tasks_page.dart';
 import 'workflows_page.dart';
 
-/// 资源聚合页: 完整保留原有「工作流」「文件」「记忆」三页, 零删减一键切换。
+/// 任务聚合页: 「任务列表」+「工作流」同属任务编排域, 零删减一键切换。
+class TasksHubPage extends StatefulWidget {
+  const TasksHubPage({super.key, this.initialTab = 0});
+
+  /// 0 = 任务, 1 = 工作流
+  final int initialTab;
+
+  @override
+  State<TasksHubPage> createState() => _TasksHubPageState();
+}
+
+class _TasksHubPageState extends State<TasksHubPage> {
+  late int _tab;
+
+  @override
+  void initState() {
+    super.initState();
+    _tab = widget.initialTab.clamp(0, 1);
+  }
+
+  @override
+  void didUpdateWidget(TasksHubPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.initialTab != widget.initialTab) {
+      _tab = widget.initialTab.clamp(0, 1);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final Widget body = switch (_tab) {
+      1 => const WorkflowsPage(),
+      _ => const TasksPage(),
+    };
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        _HubTabBar(
+          tabs: const <String>['任务', '工作流'],
+          selected: _tab,
+          onSelected: (int i) => setState(() => _tab = i),
+        ),
+        Expanded(child: body),
+      ],
+    );
+  }
+}
+
+/// 资源聚合页: 仅包含「文件」「记忆」两项资源页 (默认打开「文件」), 不混入工作流。
 class AssetsHubPage extends StatefulWidget {
   const AssetsHubPage({super.key, this.initialTab = 0});
 
-  /// 0 = 工作流, 1 = 文件, 2 = 记忆
+  /// 0 = 文件, 1 = 记忆
   final int initialTab;
 
   @override
@@ -25,29 +74,28 @@ class _AssetsHubPageState extends State<AssetsHubPage> {
   @override
   void initState() {
     super.initState();
-    _tab = widget.initialTab.clamp(0, 2);
+    _tab = widget.initialTab.clamp(0, 1);
   }
 
   @override
   void didUpdateWidget(AssetsHubPage oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.initialTab != widget.initialTab) {
-      _tab = widget.initialTab.clamp(0, 2);
+      _tab = widget.initialTab.clamp(0, 1);
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final Widget body = switch (_tab) {
-      1 => const FilesPage(),
-      2 => const MemoryPage(),
-      _ => const WorkflowsPage(),
+      1 => const MemoryPage(),
+      _ => const FilesPage(),
     };
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         _HubTabBar(
-          tabs: const <String>['工作流', '文件', '记忆'],
+          tabs: const <String>['文件', '记忆'],
           selected: _tab,
           onSelected: (int i) => setState(() => _tab = i),
         ),

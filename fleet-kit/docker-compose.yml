@@ -1,5 +1,6 @@
 services:
   api:
+    restart: unless-stopped
     build:
       context: .
       # P0 fleet package lives at the repo root (octopus/); see Dockerfile.
