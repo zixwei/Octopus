@@ -202,7 +202,9 @@ def test_builtin_templates_listed(client):
     r = client.get("/workflows", headers=ADMIN)
     assert r.status_code == 200, r.text
     assert [w["id"] for w in r.json()] == [PILOT, COMIC, "code-dev-3step",
-        "content-3step", "data-research-3step", "support-followup-3step"]
+        "content-3step", "data-research-3step", "support-followup-3step",
+        "comic-full-7step", "lead-parallel-3step", "business-branch-5step",
+        "design-3step", "research-produce-review-3step", "standard-video-5step"]
     assert [s["name"] for s in r.json()[1]["steps"]] == ["剧本", "分镜", "视频", "配音"]
     assert client.get("/workflows/nope", headers=ADMIN).status_code == 404
 
@@ -531,12 +533,14 @@ def test_review_denied_then_unchanged_artifact_fails_without_new_review(client):
     assert len(reviews) == 1 and reviews[0]["status"] == "denied"
 
 
-def test_six_builtin_templates_listed_and_new_one_starts(client):
+def test_builtin_templates_listed_and_new_one_starts(client):
     templates = client.get("/workflows", headers=ADMIN).json()
     ids = [t["id"] for t in templates]
     assert ids == [
         "pilot-research-produce", "comic-4step", "code-dev-3step",
         "content-3step", "data-research-3step", "support-followup-3step",
+        "comic-full-7step", "lead-parallel-3step", "business-branch-5step",
+        "design-3step", "research-produce-review-3step", "standard-video-5step",
     ]
     for template in templates:
         steps = template["steps"]
@@ -558,3 +562,32 @@ def test_six_builtin_templates_listed_and_new_one_starts(client):
     assert run["status"] == "running"
     assert [s["name"] for s in run["steps"]] == ["需求拆解", "编码", "测试"]
     assert run["steps"][0]["status"] == "dispatched"
+
+
+def test_user_template_import_delete_and_tenant_isolation(client):
+    payload = {"id": "my-flow", "name": "我的流程", "steps": [
+        {"name": "做", "role": "maker", "prompt": "做 {user_input}",
+         "checklist": ["产物已上传"]},
+        {"name": "付费步", "role": "maker", "prompt": "继续",
+         "checklist": ["产物已上传"], "paid": True},
+    ]}
+    r = client.post("/workflows/templates", json=payload, headers=ADMIN)
+    assert r.status_code == 200, r.text
+    assert r.json()["created_by"] == "user"
+    assert r.json()["steps"][1]["budget_guard"]["paid"] is True
+    assert "my-flow" in [t["id"] for t in client.get("/workflows", headers=ADMIN).json()]
+    # Tenant isolation: B neither lists nor gets it.
+    assert "my-flow" not in [t["id"] for t in client.get("/workflows", headers=ADMIN_B).json()]
+    assert client.get("/workflows/my-flow", headers=ADMIN_B).status_code == 404
+    # Duplicate id conflicts; bad format refused whole.
+    assert client.post("/workflows/templates", json=payload, headers=ADMIN).status_code == 409
+    bad = {"name": "坏", "steps": [{"name": "x", "role": "Bad Role!", "prompt": "p", "checklist": []}]}
+    assert client.post("/workflows/templates", json=bad, headers=ADMIN).status_code == 400
+    # Built-in cannot be deleted; user template can, and a run started
+    # before deletion keeps its snapshot definition.
+    assert client.delete("/workflows/comic-4step", headers=ADMIN).status_code == 400
+    run = _start(client, workflow_id="my-flow", key="my-flow-1",
+                 agents={"maker": "worker", "reviewer": "rev"}).json()
+    assert client.delete("/workflows/my-flow", headers=ADMIN).status_code == 200
+    again = _run(client, run["run_id"])
+    assert [s["name"] for s in again["steps"]] == ["做", "付费步"]
