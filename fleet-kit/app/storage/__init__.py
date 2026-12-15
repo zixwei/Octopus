@@ -90,7 +90,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     relayed_from_task_id TEXT,
     failure_reason TEXT,
     attempt_count INTEGER NOT NULL DEFAULT 0,
-    report_message_id TEXT
+    report_message_id TEXT,
+    archived_at TEXT
 );
 CREATE TABLE IF NOT EXISTS messages (
     idempotency_key TEXT PRIMARY KEY,
@@ -1005,6 +1006,10 @@ def init_db() -> None:
         # records its last message as the task's report.
         if "report_message_id" not in task_cols:
             conn.execute("ALTER TABLE tasks ADD COLUMN report_message_id TEXT")
+        # #wff3cu: archive marker. NULL = not archived; archiving never
+        # changes status, it only moves the task out of the active list.
+        if "archived_at" not in task_cols:
+            conn.execute("ALTER TABLE tasks ADD COLUMN archived_at TEXT")
         # T09: persist the envelope's correlation fields (they used to be
         # built and then dropped). Rows from before the migration keep
         # NULL and are reported as unattributed, never back-filled.
@@ -2704,6 +2709,36 @@ def set_task_status(task_id, status, updated_at):
             (status, updated_at, task_id),
         )
         conn.commit()
+
+
+def set_task_archived(task_id, archived_at):
+    """#wff3cu: archive/unarchive. archived_at=None restores."""
+    with connect() as conn:
+        cur = conn.execute(
+            "UPDATE tasks SET archived_at = ? WHERE task_id = ?",
+            (archived_at, task_id),
+        )
+        conn.commit()
+        return cur.rowcount > 0
+
+
+def delete_task(task_id):
+    """#wff3cu: hard-delete a task and its messages/deliveries/reads.
+    The audit log keeps the record; returns False when absent."""
+    with connect() as conn:
+        cur = conn.execute("DELETE FROM tasks WHERE task_id = ?", (task_id,))
+        if cur.rowcount == 0:
+            conn.rollback()
+            return False
+        for table in ("messages", "deliveries", "message_reads",
+                      "task_dispatch_keys", "group_chat_tasks"):
+            cols = {r[1] for r in conn.execute(
+                f"PRAGMA table_info({table})").fetchall()}
+            if "task_id" in cols:
+                conn.execute(
+                    f"DELETE FROM {table} WHERE task_id = ?", (task_id,))
+        conn.commit()
+        return True
 
 
 def list_tasks(tenant_id=None, group_id=None, participant_agent_id=None):

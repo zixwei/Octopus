@@ -26,6 +26,12 @@ class TasksPage extends ConsumerStatefulWidget {
 
 class _TasksPageState extends ConsumerState<TasksPage> {
   List<TaskItem> _tasks = [];
+  // #wff3cu: 分类筛选 (默认未完成) + 排序 + Agent 筛选 + 批量选择。
+  _TaskFilter _filter = _TaskFilter.open;
+  String _sort = 'newest';
+  String? _agentFilter;
+  bool _selecting = false;
+  final Set<String> _selected = <String>{};
   // P0 舰队: 心跳表 / 租约 / 待审 (GET /fleet/board); 拉取失败不挡任务列表。
   FleetBoard _fleet = FleetBoard.empty;
   bool _loading = true;
@@ -377,6 +383,206 @@ class _TasksPageState extends ConsumerState<TasksPage> {
     }
   }
 
+  int _countFor(_TaskFilter f) =>
+      _tasks.where((TaskItem t) => _matches(t, f)).length;
+
+  bool _matches(TaskItem t, _TaskFilter f) {
+    switch (f) {
+      case _TaskFilter.open:
+        return !t.isArchived &&
+            (t.status == 'submitted' || t.status == 'working');
+      case _TaskFilter.completed:
+        return !t.isArchived && t.status == 'completed';
+      case _TaskFilter.failed:
+        return !t.isArchived && t.status == 'failed';
+      case _TaskFilter.cancelled:
+        return !t.isArchived && t.status == 'cancelled';
+      case _TaskFilter.archived:
+        return t.isArchived;
+      case _TaskFilter.all:
+        return true;
+    }
+  }
+
+  List<TaskItem> get _visibleTasks {
+    final List<TaskItem> list = _tasks
+        .where((TaskItem t) => _matches(t, _filter))
+        .where((TaskItem t) =>
+            _agentFilter == null || t.agentId == _agentFilter)
+        .toList();
+    int byTime(DateTime? a, DateTime? b) =>
+        (a ?? DateTime(1970)).compareTo(b ?? DateTime(1970));
+    switch (_sort) {
+      case 'oldest':
+        list.sort((a, b) => byTime(a.createdAt, b.createdAt));
+        break;
+      case 'updated':
+        list.sort((a, b) => byTime(b.updatedAt, a.updatedAt));
+        break;
+      default:
+        list.sort((a, b) => byTime(b.createdAt, a.createdAt));
+    }
+    return list;
+  }
+
+  Future<bool> _confirm(String title, String body) async {
+    final bool? ok = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(title),
+        content: Text(body),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('取消')),
+          FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('确定')),
+        ],
+      ),
+    );
+    return ok == true;
+  }
+
+  Future<void> _archiveOne(TaskItem task, bool archived) async {
+    if (!await _confirm(archived ? '归档任务' : '取消归档',
+        archived ? '归档后任务移出未完成列表, 可在已归档里找回。' : '任务将回到原分类。')) {
+      return;
+    }
+    try {
+      await ref.read(apiClientProvider).archiveTask(task.taskId,
+          archived: archived);
+      await _loadTasks(showSpinner: false);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('操作失败: $e')));
+      }
+    }
+  }
+
+  Future<void> _deleteOne(TaskItem task) async {
+    if (!await _confirm('删除任务', '删除后任务和它的消息一起没了, 不能恢复。确定删除「${task.title}」?')) {
+      return;
+    }
+    try {
+      await ref.read(apiClientProvider).deleteTask(task.taskId);
+      await _loadTasks(showSpinner: false);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('删除失败: $e')));
+      }
+    }
+  }
+
+  Future<void> _batch(bool delete) async {
+    final List<String> ids = _selected.toList();
+    if (ids.isEmpty) return;
+    final bool archived = _filter != _TaskFilter.archived;
+    if (!await _confirm(
+        delete ? '批量删除' : (archived ? '批量归档' : '批量取消归档'),
+        delete
+            ? '删除选中的 ${ids.length} 个任务? 不能恢复。'
+            : '对选中的 ${ids.length} 个任务执行${archived ? '归档' : '取消归档'}?')) {
+      return;
+    }
+    try {
+      final api = ref.read(apiClientProvider);
+      if (delete) {
+        await api.batchDeleteTasks(ids);
+      } else {
+        await api.batchArchiveTasks(ids, archived: archived);
+      }
+      setState(() {
+        _selected.clear();
+        _selecting = false;
+      });
+      await _loadTasks(showSpinner: false);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('批量操作失败: $e')));
+      }
+    }
+  }
+
+  Widget _buildToolbar() {
+    final List<String> agents =
+        _tasks.map((TaskItem t) => t.agentId).toSet().toList()..sort();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(children: [
+            for (final _TaskFilter f in _TaskFilter.values)
+              Padding(
+                padding: const EdgeInsets.only(right: AppSpacing.sm),
+                child: ChoiceChip(
+                  label: Text('${f.label} (${_countFor(f)})'),
+                  selected: _filter == f,
+                  onSelected: (_) => setState(() => _filter = f),
+                ),
+              ),
+          ]),
+        ),
+        const SizedBox(height: AppSpacing.sm),
+        Row(children: [
+          DropdownButton<String>(
+            value: _sort,
+            items: const [
+              DropdownMenuItem(value: 'newest', child: Text('最新优先')),
+              DropdownMenuItem(value: 'oldest', child: Text('最旧优先')),
+              DropdownMenuItem(value: 'updated', child: Text('最近更新')),
+            ],
+            onChanged: (v) => setState(() => _sort = v ?? 'newest'),
+          ),
+          const SizedBox(width: AppSpacing.md),
+          DropdownButton<String?>(
+            value: _agentFilter,
+            hint: const Text('全部 Agent'),
+            items: [
+              const DropdownMenuItem<String?>(
+                  value: null, child: Text('全部 Agent')),
+              for (final String a in agents)
+                DropdownMenuItem<String?>(value: a, child: Text(a)),
+            ],
+            onChanged: (v) => setState(() => _agentFilter = v),
+          ),
+          const Spacer(),
+          if (!_selecting)
+            OutlinedButton(
+              onPressed: () => setState(() => _selecting = true),
+              child: const Text('批量操作'),
+            ),
+        ]),
+        if (_selecting)
+          Row(children: [
+            Text('已选 ${_selected.length} 个'),
+            const SizedBox(width: AppSpacing.sm),
+            FilledButton(
+              onPressed: _selected.isEmpty ? null : () => _batch(false),
+              child: Text(_filter == _TaskFilter.archived ? '取消归档' : '归档'),
+            ),
+            const SizedBox(width: AppSpacing.sm),
+            OutlinedButton(
+              onPressed: _selected.isEmpty ? null : () => _batch(true),
+              child: const Text('删除'),
+            ),
+            const SizedBox(width: AppSpacing.sm),
+            TextButton(
+              onPressed: () => setState(() {
+                _selecting = false;
+                _selected.clear();
+              }),
+              child: const Text('取消'),
+            ),
+          ]),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -407,6 +613,8 @@ class _TasksPageState extends ConsumerState<TasksPage> {
                 ),
               ],
             ),
+            const SizedBox(height: AppSpacing.md),
+            _buildToolbar(),
             const SizedBox(height: AppSpacing.md),
             Expanded(child: _buildBody()),
           ],
@@ -442,6 +650,7 @@ class _TasksPageState extends ConsumerState<TasksPage> {
     if (_tasks.isEmpty && !hasFleet) {
       return const EmptyState(icon: Icons.task_alt_outlined, title: '暂无任务', hint: '连接 agent 后, 在这里派任务');
     }
+    final List<TaskItem> visible = _visibleTasks;
     final List<Widget> fleetRows = <Widget>[
       if (inReview.isNotEmpty) ...<Widget>[
         _FleetSectionLabel('待审 (${inReview.length})'),
@@ -459,16 +668,31 @@ class _TasksPageState extends ConsumerState<TasksPage> {
         _FleetSectionLabel('任务卡 (${otherFleet.length})'),
         for (final FleetTask t in otherFleet) _FleetTaskRow(task: t),
       ],
-      if (hasFleet && _tasks.isNotEmpty) const _FleetSectionLabel('全部任务'),
+      if (hasFleet && visible.isNotEmpty) const _FleetSectionLabel('全部任务'),
     ];
+    if (visible.isEmpty && fleetRows.isEmpty) {
+      return const EmptyState(
+          icon: Icons.task_alt_outlined, title: '这一类暂无任务', hint: '换个分类看看');
+    }
     return ListView.separated(
-      itemCount: fleetRows.length + _tasks.length,
+      itemCount: fleetRows.length + visible.length,
       separatorBuilder: (_, __) => const SizedBox(height: AppSpacing.sm),
       itemBuilder: (context, index) {
         if (index < fleetRows.length) return fleetRows[index];
-        final task = _tasks[index - fleetRows.length];
+        final task = visible[index - fleetRows.length];
         return _TaskListItem(
           task: task,
+          selecting: _selecting,
+          selected: _selected.contains(task.taskId),
+          onSelect: (bool? v) => setState(() {
+            if (v == true) {
+              _selected.add(task.taskId);
+            } else {
+              _selected.remove(task.taskId);
+            }
+          }),
+          onArchive: () => _archiveOne(task, !task.isArchived),
+          onDelete: () => _deleteOne(task),
           onTap: () async {
             await Navigator.of(context).push(
               MaterialPageRoute(
@@ -481,6 +705,18 @@ class _TasksPageState extends ConsumerState<TasksPage> {
       },
     );
   }
+}
+
+enum _TaskFilter {
+  open('未完成'),
+  completed('已完成'),
+  failed('失败'),
+  cancelled('已取消'),
+  archived('已归档'),
+  all('全部');
+
+  const _TaskFilter(this.label);
+  final String label;
 }
 
 class _FleetSectionLabel extends StatelessWidget {
@@ -561,10 +797,23 @@ class _FleetTaskRow extends StatelessWidget {
 }
 
 class _TaskListItem extends StatelessWidget {
-  const _TaskListItem({required this.task, required this.onTap});
+  const _TaskListItem({
+    required this.task,
+    required this.onTap,
+    this.selecting = false,
+    this.selected = false,
+    this.onSelect,
+    this.onArchive,
+    this.onDelete,
+  });
 
   final TaskItem task;
   final VoidCallback onTap;
+  final bool selecting;
+  final bool selected;
+  final ValueChanged<bool?>? onSelect;
+  final VoidCallback? onArchive;
+  final VoidCallback? onDelete;
 
   @override
   Widget build(BuildContext context) {
@@ -579,11 +828,32 @@ class _TaskListItem extends StatelessWidget {
             children: [
               Row(
                 children: [
+                  if (selecting)
+                    Checkbox(value: selected, onChanged: onSelect),
                   Expanded(
                     child: Text(task.title,
                         style: Theme.of(context).textTheme.titleMedium),
                   ),
-                  Chip(label: Text(task.status)),
+                  Chip(
+                      label: Text(task.isArchived
+                          ? '已归档'
+                          : task.statusLabel)),
+                  PopupMenuButton<String>(
+                    onSelected: (String v) {
+                      if (v == 'archive') onArchive?.call();
+                      if (v == 'delete') onDelete?.call();
+                    },
+                    itemBuilder: (_) => [
+                      PopupMenuItem<String>(
+                        value: 'archive',
+                        child: Text(task.isArchived ? '取消归档' : '归档'),
+                      ),
+                      const PopupMenuItem<String>(
+                        value: 'delete',
+                        child: Text('删除'),
+                      ),
+                    ],
+                  ),
                 ],
               ),
               const SizedBox(height: AppSpacing.xs),
