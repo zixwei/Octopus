@@ -346,10 +346,12 @@ void main() {
       'description': '舰队协同中心迭代',
       'member_agent_ids': <String>['guse', 'muse', 'xuse'],
       'member_count': 3,
+      'sort_order': 2,
     });
     expect(proj.projectId, 'proj-oct');
     expect(proj.name, 'Octopus 更新维护');
     expect(proj.memberAgentIds, <String>['guse', 'muse', 'xuse']);
+    expect(proj.sortOrder, 2);
   });
 
   testWidgets('GlobalBoardPane scopes queries, posts, and tasks to project',

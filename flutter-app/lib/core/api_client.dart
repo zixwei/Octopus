@@ -991,6 +991,19 @@ class ApiClient {
     return ProjectItem.fromJson(data);
   }
 
+  /// PUT /projects/order: 项目标签拖动落位后把顺序存 Hub,
+  /// 重启与多端都按这个顺序。返回 Hub 排好的完整 id 顺序。
+  Future<List<String>> reorderProjects(List<String> projectIds) async {
+    final Map<String, dynamic> data = await put(
+      '/projects/order',
+      data: <String, dynamic>{'project_ids': projectIds},
+    );
+    final dynamic ids = data['project_ids'];
+    return ids is List
+        ? ids.map((dynamic e) => e.toString()).toList()
+        : <String>[];
+  }
+
   Future<void> deleteProject(String projectId) async {
     await delete('/projects/${_enc(projectId)}');
   }

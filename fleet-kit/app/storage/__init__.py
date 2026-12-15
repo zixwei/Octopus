@@ -913,6 +913,7 @@ CREATE TABLE IF NOT EXISTS projects (
     name TEXT NOT NULL,
     description TEXT NOT NULL DEFAULT '',
     archived INTEGER NOT NULL DEFAULT 0,
+    sort_order INTEGER,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -1118,6 +1119,13 @@ def init_db() -> None:
             )
         if "project_id" not in task_cols:
             conn.execute("ALTER TABLE tasks ADD COLUMN project_id TEXT")
+        project_cols = {
+            r[1] for r in conn.execute("PRAGMA table_info(projects)").fetchall()
+        }
+        if project_cols and "sort_order" not in project_cols:
+            # Owner drag-reorder of project pills: NULL = never ordered
+            # (falls back to created_at, after explicitly ordered rows).
+            conn.execute("ALTER TABLE projects ADD COLUMN sort_order INTEGER")
         bb_cols = {
             r[1] for r in conn.execute("PRAGMA table_info(blackboard_posts)").fetchall()
         }
@@ -6515,6 +6523,7 @@ def _hydrate_project(conn: sqlite3.Connection, row: sqlite3.Row) -> dict:
         "name": row["name"],
         "description": row["description"],
         "archived": bool(row["archived"]),
+        "sort_order": row["sort_order"] if "sort_order" in row.keys() else None,
         "member_agent_ids": [r["agent_id"] for r in m_rows],
         "active_task_count": int(t_cnt),
         "board_post_count": int(b_cnt),
@@ -6584,10 +6593,49 @@ def list_projects(
     where = " AND ".join(conds)
     with connect() as conn:
         rows = conn.execute(
-            f"SELECT * FROM projects WHERE {where} ORDER BY created_at ASC, rowid ASC",
+            f"SELECT * FROM projects WHERE {where} "
+            "ORDER BY (sort_order IS NULL), sort_order, created_at ASC, rowid ASC",
             tuple(params),
         ).fetchall()
         return [_hydrate_project(conn, r) for r in rows]
+
+
+def set_project_order(tenant_id: str, project_ids: list[str]) -> list[str] | None:
+    """Persist the owner's project-pill order: listed projects get
+    sort_order 0..n-1 in the given sequence, in one transaction, with a
+    project.reordered hub event so other clients refresh. Projects not
+    listed keep their previous sort_order. Returns the tenant's full
+    ordered id list, or None when any listed id is not a project of this
+    tenant (nothing is written then)."""
+    with connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        known = {r[0] for r in conn.execute(
+            "SELECT project_id FROM projects WHERE tenant_id = ?",
+            (tenant_id,)).fetchall()}
+        if any(pid not in known for pid in project_ids):
+            return None
+        for i, project_id in enumerate(project_ids):
+            conn.execute(
+                "UPDATE projects SET sort_order = ? "
+                "WHERE project_id = ? AND tenant_id = ?",
+                (i, project_id, tenant_id))
+        from app.messaging import build_envelope
+
+        envelope = build_envelope(
+            tenant_id=tenant_id,
+            sender_agent_id="console",
+            recipient_agent_id="console",
+            task_id="projects-order",
+            event_type="project.reordered",
+            payload={"project_ids": list(project_ids)},
+        )
+        insert_hub_event(
+            conn, tenant_id=tenant_id, task_id="projects-order",
+            event_type="project.reordered", envelope=envelope,
+        )
+        conn.commit()
+    return [p["project_id"] for p in list_projects(
+        tenant_id, include_archived=True)]
 
 
 def get_project(tenant_id: str, project_id: str) -> dict | None:
