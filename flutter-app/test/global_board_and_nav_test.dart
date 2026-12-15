@@ -1,0 +1,292 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:octopus/core/api_client.dart';
+import 'package:octopus/core/auth_store.dart';
+import 'package:octopus/core/errors.dart';
+import 'package:octopus/core/models.dart';
+import 'package:octopus/pages/global_board_pane.dart';
+import 'package:octopus/pages/workspace_hubs.dart';
+import 'package:octopus/theme/app_theme.dart';
+
+class _FakeBoardApiClient extends ApiClient {
+  _FakeBoardApiClient({this.notFound = false}) : super(authStore: AuthStore());
+
+  final bool notFound;
+  final List<BlackboardPost> posts = <BlackboardPost>[
+    const BlackboardPost(
+      postId: 'bb-1',
+      author: 'owner',
+      title: '派单门禁红线',
+      content: '任何 @点名 唤醒都必须经过派单门禁校验。',
+      kind: 'rule',
+      pinned: true,
+    ),
+    const BlackboardPost(
+      postId: 'bb-2',
+      author: 'guse',
+      title: '',
+      content: '@muse 请跟进 Windows 三栏布局。',
+      kind: 'task_notice',
+      mentions: <String>['muse'],
+    ),
+  ];
+
+  int pinCalls = 0;
+  int createCalls = 0;
+
+  @override
+  Future<BlackboardData> listBlackboard({
+    int limit = 30,
+    bool pinnedOnly = false,
+  }) async {
+    if (notFound) {
+      throw ApiException.fromStatusCode(
+        statusCode: 404,
+        code: 'not_found',
+        backendMessage: 'Not Found',
+      );
+    }
+    final List<BlackboardPost> consensus =
+        posts.where((BlackboardPost p) => p.kind != 'task_notice').toList();
+    final List<BlackboardPost> notices =
+        posts.where((BlackboardPost p) => p.kind == 'task_notice').toList();
+    return BlackboardData(
+      posts: List<BlackboardPost>.from(posts),
+      consensusProgress: consensus,
+      taskNotices: notices,
+      count: posts.length,
+    );
+  }
+
+  @override
+  Future<Map<String, dynamic>> createBlackboardPost({
+    String title = '',
+    required String content,
+    String kind = 'fact',
+    List<String> mentions = const <String>[],
+    bool pinned = false,
+    String? taskId,
+    bool notifyMentioned = true,
+    String? clientIdempotencyKey,
+  }) async {
+    createCalls++;
+    final BlackboardPost created = BlackboardPost(
+      postId: 'bb-new-$createCalls',
+      author: 'owner',
+      title: title,
+      content: content,
+      kind: kind,
+      mentions: mentions,
+      pinned: pinned,
+    );
+    posts.insert(0, created);
+    return <String, dynamic>{'post_id': created.postId};
+  }
+
+  @override
+  Future<BlackboardPost> pinBlackboardPost(
+    String postId, {
+    required bool pinned,
+  }) async {
+    pinCalls++;
+    final int idx = posts.indexWhere((BlackboardPost p) => p.postId == postId);
+    final BlackboardPost old = posts[idx];
+    final BlackboardPost updated = BlackboardPost(
+      postId: old.postId,
+      author: old.author,
+      title: old.title,
+      content: old.content,
+      kind: old.kind,
+      mentions: old.mentions,
+      pinned: pinned,
+    );
+    posts[idx] = updated;
+    return updated;
+  }
+
+  @override
+  Future<List<WorkflowTemplate>> listWorkflows() async =>
+      const <WorkflowTemplate>[];
+
+  @override
+  Future<List<WorkflowRun>> listWorkflowRuns() async => const <WorkflowRun>[];
+
+  @override
+  Future<SharedFilesSnapshot> listSharedFiles() async =>
+      const SharedFilesSnapshot();
+
+  @override
+  Future<List<MemoryEntry>> listMemories({
+    String layer = '',
+    String query = '',
+    bool includeArchived = false,
+  }) async =>
+      const <MemoryEntry>[];
+
+  @override
+  Future<List<Connector>> listConnectors() async => const <Connector>[];
+
+  @override
+  Future<BudgetSummary> getBudgetSummary(String tenantId) async =>
+      const BudgetSummary(
+        tenantId: 'demo-tenant',
+        usageCents: 1200,
+        limitCents: 10000,
+        remainingCents: 8800,
+      );
+
+  @override
+  Future<Map<String, dynamic>> getCostSummary() async =>
+      const <String, dynamic>{'agents': <dynamic>[]};
+
+  @override
+  Future<Map<String, dynamic>> getQuota() async =>
+      const <String, dynamic>{'agents': <dynamic>[]};
+
+  @override
+  Future<List<SecretEntry>> listSecrets() async => const <SecretEntry>[];
+
+  @override
+  Future<List<Agent>> listAgents() async => const <Agent>[];
+}
+
+Widget _wrap(Widget child, ApiClient api) {
+  return ProviderScope(
+    overrides: <Override>[apiClientProvider.overrideWithValue(api)],
+    child: MaterialApp(
+      theme: AppTheme.dark,
+      home: Scaffold(body: child),
+    ),
+  );
+}
+
+void main() {
+  test('BlackboardData parses two-zone sections response', () {
+    final BlackboardData data = BlackboardData.fromJson(<String, dynamic>{
+      'count': 2,
+      'posts': <Map<String, dynamic>>[
+        <String, dynamic>{
+          'post_id': 'p1',
+          'author': 'owner',
+          'title': '规范',
+          'content': '保持零删减',
+          'kind': 'rule',
+          'pinned': true,
+        },
+        <String, dynamic>{
+          'post_id': 'p2',
+          'author': 'muse',
+          'title': '',
+          'content': '@guse 复审',
+          'kind': 'task_notice',
+          'mentions': <String>['guse'],
+        },
+      ],
+      'sections': <String, dynamic>{
+        'consensus_progress': <Map<String, dynamic>>[
+          <String, dynamic>{
+            'post_id': 'p1',
+            'author': 'owner',
+            'title': '规范',
+            'content': '保持零删减',
+            'kind': 'rule',
+            'pinned': true,
+          },
+        ],
+        'task_board': <Map<String, dynamic>>[
+          <String, dynamic>{
+            'post_id': 'p2',
+            'author': 'muse',
+            'title': '',
+            'content': '@guse 复审',
+            'kind': 'task_notice',
+            'mentions': <String>['guse'],
+          },
+        ],
+      },
+    });
+    expect(data.consensusProgress.length, 1);
+    expect(data.consensusProgress.first.kindLabel, '规范');
+    expect(data.taskNotices.length, 1);
+    expect(data.taskNotices.first.mentions, <String>['guse']);
+  });
+
+  testWidgets('GlobalBoardPane renders consensus & task zones and posts',
+      (WidgetTester tester) async {
+    final _FakeBoardApiClient api = _FakeBoardApiClient();
+    final List<TaskItem> tasks = <TaskItem>[
+      const TaskItem(
+        taskId: 't-1',
+        agentId: 'muse',
+        title: '完成 Windows 16:9 看板抽屉',
+        status: 'submitted',
+      ),
+      const TaskItem(
+        taskId: 't-2',
+        agentId: 'guse',
+        title: '已完成旧任务',
+        status: 'completed',
+      ),
+    ];
+
+    await tester.pumpWidget(_wrap(
+      SizedBox(
+        width: 320,
+        height: 600,
+        child: GlobalBoardPane(tasks: tasks, onClose: () {}),
+      ),
+      api,
+    ));
+    await tester.pumpAndSettle();
+
+    expect(find.text('全局看板'), findsOneWidget);
+    expect(find.text('派单门禁红线'), findsOneWidget);
+
+    await tester.enterText(
+      find.byKey(const Key('board-composer-input')),
+      '先做好 Windows 桌面端再迁入舰队',
+    );
+    await tester.tap(find.byKey(const Key('board-composer-submit')));
+    await tester.pumpAndSettle();
+    expect(api.createCalls, 1);
+    expect(find.text('先做好 Windows 桌面端再迁入舰队'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('board-zone-tasks')));
+    await tester.pumpAndSettle();
+    expect(find.text('完成 Windows 16:9 看板抽屉'), findsOneWidget);
+    expect(find.text('已完成旧任务'), findsNothing);
+  });
+
+  testWidgets('GlobalBoardPane degrades gracefully on 404 older Hub',
+      (WidgetTester tester) async {
+    final _FakeBoardApiClient api = _FakeBoardApiClient(notFound: true);
+    await tester.pumpWidget(_wrap(
+      SizedBox(
+        width: 320,
+        height: 600,
+        child: GlobalBoardPane(tasks: const <TaskItem>[], onClose: () {}),
+      ),
+      api,
+    ));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('暂不支持全局看板接口'), findsOneWidget);
+  });
+
+  testWidgets('AssetsHubPage and AdminHubPage expose all preserved tabs',
+      (WidgetTester tester) async {
+    final _FakeBoardApiClient api = _FakeBoardApiClient();
+    await tester.pumpWidget(_wrap(const AssetsHubPage(), api));
+    await tester.pumpAndSettle();
+    expect(find.text('工作流'), findsOneWidget);
+    expect(find.text('文件'), findsOneWidget);
+    expect(find.text('记忆'), findsOneWidget);
+
+    await tester.pumpWidget(_wrap(const AdminHubPage(), api));
+    await tester.pumpAndSettle();
+    expect(find.text('连接器'), findsOneWidget);
+    expect(find.text('预算'), findsOneWidget);
+    expect(find.text('密钥库'), findsOneWidget);
+  });
+}

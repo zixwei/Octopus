@@ -3087,3 +3087,107 @@ class MemoryEntry {
     );
   }
 }
+
+/// 全局看板条目 (GET/POST /blackboard, PATCH /blackboard/{post_id}/pin)。
+class BlackboardPost {
+  const BlackboardPost({
+    required this.postId,
+    required this.author,
+    required this.title,
+    required this.content,
+    required this.kind,
+    this.mentions = const <String>[],
+    this.pinned = false,
+    this.taskId,
+    this.createdAt,
+    this.updatedAt,
+  });
+
+  final String postId;
+  final String author;
+  final String title;
+  final String content;
+  final String kind;
+  final List<String> mentions;
+  final bool pinned;
+  final String? taskId;
+  final DateTime? createdAt;
+  final DateTime? updatedAt;
+
+  String get kindLabel => switch (kind) {
+        'rule' => '规范',
+        'handoff' => '交接',
+        'task_notice' => '任务点名',
+        'progress' => '进度',
+        _ => '共识',
+      };
+
+  factory BlackboardPost.fromJson(Map<String, dynamic> json) {
+    final List<String> parsedMentions = <String>[];
+    final dynamic rawMentions = json['mentions'];
+    if (rawMentions is List) {
+      for (final dynamic item in rawMentions) {
+        final String s = item.toString().trim();
+        if (s.isNotEmpty) parsedMentions.add(s);
+      }
+    }
+    return BlackboardPost(
+      postId: readString(json, 'post_id') ?? '',
+      author: readString(json, 'author') ?? 'owner',
+      title: readString(json, 'title') ?? '',
+      content: readString(json, 'content') ?? '',
+      kind: readString(json, 'kind') ?? 'fact',
+      mentions: parsedMentions,
+      pinned: readBool(json, 'pinned') ?? false,
+      taskId: readString(json, 'task_id'),
+      createdAt: _parseDateTime(json['created_at']),
+      updatedAt: _parseDateTime(json['updated_at']),
+    );
+  }
+}
+
+/// 全局看板双区响应 (consensus_progress + task_board)。
+class BlackboardData {
+  const BlackboardData({
+    required this.posts,
+    required this.consensusProgress,
+    required this.taskNotices,
+    required this.count,
+  });
+
+  final List<BlackboardPost> posts;
+  final List<BlackboardPost> consensusProgress;
+  final List<BlackboardPost> taskNotices;
+  final int count;
+
+  factory BlackboardData.fromJson(Map<String, dynamic> json) {
+    List<BlackboardPost> parseList(dynamic raw) {
+      if (raw is! List) return const <BlackboardPost>[];
+      return raw
+          .whereType<Map<dynamic, dynamic>>()
+          .map((Map<dynamic, dynamic> m) =>
+              BlackboardPost.fromJson(Map<String, dynamic>.from(m)))
+          .toList();
+    }
+
+    final List<BlackboardPost> all = parseList(json['posts']);
+    final dynamic sections = json['sections'];
+    List<BlackboardPost> consensus;
+    List<BlackboardPost> notices;
+    if (sections is Map) {
+      consensus = parseList(sections['consensus_progress']);
+      notices = parseList(sections['task_board']);
+    } else {
+      consensus =
+          all.where((BlackboardPost p) => p.kind != 'task_notice').toList();
+      notices =
+          all.where((BlackboardPost p) => p.kind == 'task_notice').toList();
+    }
+    return BlackboardData(
+      posts: all,
+      consensusProgress: consensus,
+      taskNotices: notices,
+      count: readInt(json, 'count') ?? all.length,
+    );
+  }
+}

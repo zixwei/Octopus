@@ -19,6 +19,19 @@ class _TestAuthStore extends AuthStore {
 }
 
 class _ChatFakeApiClient extends ApiClient {
+
+  @override
+  Future<BlackboardData> listBlackboard({
+    int limit = 30,
+    bool pinnedOnly = false,
+  }) async =>
+      const BlackboardData(
+        posts: <BlackboardPost>[],
+        consensusProgress: <BlackboardPost>[],
+        taskNotices: <BlackboardPost>[],
+        count: 0,
+      );
+
   _ChatFakeApiClient({
     required this.taskStatus,
     required List<TaskMessage> initialMessages,
