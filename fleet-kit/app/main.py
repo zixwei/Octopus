@@ -109,7 +109,7 @@ Endpoints (all except /health require X-API-Key; /ops/* take the operator key):
   GET  /ops/audit/verify    operator: full / incremental verification with checkpoint
   GET  /ops/audit           operator: audit log across tenants (actor filter)
   GET  /health              health check (no auth)
-  GET  /workflows           workflow: the six built-in templates
+  GET  /workflows           workflow: built-in + this tenant user templates
   GET  /workflows/{id}      workflow v0.1: one template
   POST /workflows/{id}/runs workflow v0.1: start a run (tenant admin; idempotent
                             on client_idempotency_key); step 1 is dispatched via
@@ -3485,15 +3485,45 @@ def _advance_workflow_approval(approval):
 
 @app.get("/workflows")
 def list_workflows(auth=Depends(require_api_key)):
-    return workflow_service.list_workflows()
+    return workflow_service.list_workflows(auth["tenant_id"])
 
 
 @app.get("/workflows/{workflow_id}")
 def get_workflow(workflow_id: str, auth=Depends(require_api_key)):
-    workflow = workflow_service.get_workflow(workflow_id)
+    workflow = workflow_service.get_workflow(workflow_id, auth["tenant_id"])
     if workflow is None:
         raise HTTPException(status_code=404, detail="workflow not found")
     return workflow
+
+
+@app.post("/workflows/templates")
+def add_workflow_template(body: dict, auth=Depends(require_tenant_auth)):
+    """Import/add a user template (one-click install and shared-file import
+    are the same route). Bad format is refused whole."""
+    try:
+        template = workflow_service.add_template(
+            auth["tenant_id"], body, created_by=auth["tenant_id"])
+    except workflow_service.WorkflowConflict as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    audit.record(auth["tenant_id"], "workflow.template.add", template["id"],
+                 {"template_id": template["id"], "name": template["name"],
+                  "principal": audit.principal(auth)})
+    return template
+
+
+@app.delete("/workflows/{workflow_id}")
+def delete_workflow_template(workflow_id: str, auth=Depends(require_tenant_auth)):
+    try:
+        deleted = workflow_service.delete_template(auth["tenant_id"], workflow_id)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if not deleted:
+        raise HTTPException(status_code=404, detail="workflow not found")
+    audit.record(auth["tenant_id"], "workflow.template.delete", workflow_id,
+                 {"template_id": workflow_id, "principal": audit.principal(auth)})
+    return {"deleted": workflow_id}
 
 
 @app.post("/workflows/{workflow_id}/runs")

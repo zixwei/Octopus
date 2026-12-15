@@ -3,10 +3,9 @@ existing single-task dispatch.
 
 A workflow is a fixed, ordered list of steps; the verified artifacts of one
 step are the input of the next, and a run is done only when every step has
-passed. Six built-in templates ship (the two v0.1 pilot templates plus
-code development, content creation, data research and support follow-up);
-there are no user-defined workflows and no arbitrary step / agent
-combinations (spec §4). The only per-run choice is which Active agent of
+passed. Built-in templates ship with the Hub; a tenant may also import its own
+template JSON (validated, stored per tenant, merged into the list).
+The only per-run choice is which Active agent fills each role. The only per-run choice is which Active agent of
 the tenant fills each role of the template.
 
 The engine reuses, and never bypasses, the existing primitives:
@@ -289,18 +288,231 @@ TEMPLATES = (
             ),
         ],
     },
+    {
+        "id": "comic-full-7step",
+        "name": "漫剧全流程：拆文 -> 资产 -> 剧本 -> 分镜 -> 提示词 -> 审查 -> 成片",
+        "version": 1, "created_by": "builtin",
+        "steps": [
+            _step(1, "拆文", "analyst", "user_input",
+                  "目标：{user_input}\n请拆解原文：人物、情节、冲突与可视化要点。",
+                  ["拆文产物已上传到本任务", "人物与情节要点齐全"]),
+            _step(2, "角色/场景/道具资产", "asset_designer", "previous_artifact",
+                  "目标：{user_input}\n上一步拆文产物：\n{previous_artifacts}\n请产出角色、场景、道具资产清单与设定。",
+                  ["已读取上一步拆文产物", "资产清单产物已上传到本任务"]),
+            _step(3, "剧本", "writer", "previous_artifact",
+                  "目标：{user_input}\n上一步资产产物：\n{previous_artifacts}\n请写出漫剧剧本。",
+                  ["已读取上一步资产产物", "剧本产物已上传到本任务"]),
+            _step(4, "分镜", "storyboard", "previous_artifact",
+                  "目标：{user_input}\n上一步剧本产物：\n{previous_artifacts}\n请产出分镜表。",
+                  ["已读取上一步剧本产物", "分镜产物已上传到本任务"]),
+            _step(5, "图/视频提示词", "prompt_writer", "previous_artifact",
+                  "目标：{user_input}\n上一步分镜产物：\n{previous_artifacts}\n请为每镜写图与视频生成提示词。",
+                  ["已读取上一步分镜产物", "提示词产物已上传到本任务"]),
+            _step(6, "审查", "editor", "previous_artifact",
+                  "目标：{user_input}\n上一步提示词产物：\n{previous_artifacts}\n请审查一致性与合规，列出须改项。",
+                  ["已读取上一步提示词产物", "审查结论产物已上传到本任务"]),
+            _step(7, "成片", "video", "previous_artifact",
+                  "目标：{user_input}\n上一步审查产物：\n{previous_artifacts}\n请按审查结论生成成片并说明文件位置。",
+                  ["已读取上一步审查产物", "成片产物已上传到本任务"], paid=True),
+        ],
+    },
+    {
+        "id": "lead-parallel-3step",
+        "name": "Lead 并行：拆任务 -> 多 worker 并行 -> 汇总复核",
+        "version": 1, "created_by": "builtin",
+        "steps": [
+            _step(1, "拆任务", "lead", "user_input",
+                  "目标：{user_input}\n请拆成可并行的子任务，写明每个子任务的负责人角色与验收标准。",
+                  ["拆分产物已上传到本任务", "每个子任务都有验收标准"]),
+            _step(2, "多 worker 并行", "worker", "previous_artifact",
+                  "目标：{user_input}\n上一步拆分产物：\n{previous_artifacts}\n请组织多 worker 并行完成子任务并汇总各子任务产物。",
+                  ["已读取上一步拆分产物", "并行结果汇总产物已上传到本任务"]),
+            _step(3, "汇总复核", "lead", "previous_artifact",
+                  "目标：{user_input}\n上一步并行结果产物：\n{previous_artifacts}\n请汇总并逐项对照验收标准复核。",
+                  ["已读取上一步并行结果产物", "汇总复核产物已上传到本任务"]),
+        ],
+    },
+    {
+        "id": "business-branch-5step",
+        "name": "业务分支自动化：触发 -> 查数据 -> AI 分诊 -> 护栏 -> 分渠道通知/指派",
+        "version": 1, "created_by": "builtin",
+        "steps": [
+            _step(1, "触发", "trigger", "user_input",
+                  "目标：{user_input}\n请确认触发条件与本次输入，整理成事件说明。",
+                  ["事件说明产物已上传到本任务"]),
+            _step(2, "查数据", "collector", "previous_artifact",
+                  "目标：{user_input}\n上一步事件产物：\n{previous_artifacts}\n请查询相关数据并注明来源。",
+                  ["已读取上一步事件产物", "数据产物已上传到本任务"]),
+            _step(3, "AI 分诊", "triage", "previous_artifact",
+                  "目标：{user_input}\n上一步数据产物：\n{previous_artifacts}\n请分诊：类别、紧急程度、建议分支。",
+                  ["已读取上一步数据产物", "分诊产物已上传到本任务"]),
+            _step(4, "护栏", "guardrail", "previous_artifact",
+                  "目标：{user_input}\n上一步分诊产物：\n{previous_artifacts}\n请按护栏规则核查：付费、对外发送、删数据等动作须先审批，不得直接执行。",
+                  ["已读取上一步分诊产物", "护栏核查产物已上传到本任务"]),
+            _step(5, "分渠道通知/指派", "dispatcher", "previous_artifact",
+                  "目标：{user_input}\n上一步护栏产物：\n{previous_artifacts}\n请按分支整理通知/指派清单，注明渠道与负责人；未经审批不直接对外发送。",
+                  ["已读取上一步护栏产物", "通知/指派清单产物已上传到本任务"]),
+        ],
+    },
+    {
+        "id": "design-3step",
+        "name": "设计：参考采集 -> 风格/VI -> UI 生成",
+        "version": 1, "created_by": "builtin",
+        "steps": [
+            _step(1, "参考采集", "collector", "user_input",
+                  "目标：{user_input}\n请采集设计参考并注明来源。",
+                  ["参考产物已上传到本任务", "每条参考注明来源"]),
+            _step(2, "风格/VI", "designer", "previous_artifact",
+                  "目标：{user_input}\n上一步参考产物：\n{previous_artifacts}\n请定风格与 VI：配色、字体、版式规则。",
+                  ["已读取上一步参考产物", "风格/VI 产物已上传到本任务"]),
+            _step(3, "UI 生成", "ui_generator", "previous_artifact",
+                  "目标：{user_input}\n上一步风格/VI 产物：\n{previous_artifacts}\n请按 VI 生成 UI 并说明每屏用途。",
+                  ["已读取上一步风格/VI 产物", "UI 产物已上传到本任务"], paid=True),
+        ],
+    },
+    {
+        "id": "research-produce-review-3step",
+        "name": "3 步研究产出复核：研究 -> 产出 -> 复核",
+        "version": 1, "created_by": "builtin",
+        "steps": [
+            _step(1, "研究", "researcher", "user_input",
+                  "目标：{user_input}\n请围绕目标完成研究，注明来源。",
+                  ["研究产物已上传到本任务", "结论注明来源"]),
+            _step(2, "产出", "producer", "previous_artifact",
+                  "目标：{user_input}\n上一步研究产物：\n{previous_artifacts}\n请基于研究完成产出。",
+                  ["已读取上一步研究产物", "产出产物已上传到本任务"]),
+            _step(3, "复核", "checker", "previous_artifact",
+                  "目标：{user_input}\n上一步产出产物：\n{previous_artifacts}\n请逐项复核产出与目标是否一致，列出问题。",
+                  ["已读取上一步产出产物", "复核结论产物已上传到本任务"]),
+        ],
+    },
+    {
+        "id": "standard-video-5step",
+        "name": "标准视频制作：定目标 -> 导演规划 -> 能力层并行 -> 审片反馈 -> 经验入记忆",
+        "version": 1, "created_by": "builtin",
+        "steps": [
+            _step(1, "定目标/拍板", "owner_proxy", "user_input",
+                  "目标：{user_input}\n请整理成明确的视频目标与拍板事项：受众、时长、风格、禁区。",
+                  ["目标产物已上传到本任务", "拍板事项逐条列明"]),
+            _step(2, "导演规划", "director", "previous_artifact",
+                  "目标：{user_input}\n上一步目标产物：\n{previous_artifacts}\n开工先读记忆（偏好/规则/skill/账本），再拆任务、写提示词、派活；角色映射到已连接 agent，不绑死具体产品。",
+                  ["已读取上一步目标产物", "规划与派活产物已上传到本任务"]),
+            _step(3, "能力层并行干活", "crew", "previous_artifact",
+                  "目标：{user_input}\n上一步规划产物：\n{previous_artifacts}\n画师/3D布景/演员/作曲/剪辑并行干活，汇总各工种产物。",
+                  ["已读取上一步规划产物", "各工种产物汇总已上传到本任务"], paid=True),
+            _step(4, "审片反馈", "editor", "previous_artifact",
+                  "目标：{user_input}\n上一步能力层产物：\n{previous_artifacts}\n请审剧本/画面/声音/配乐并挑错，不合格项写明打回重做要求；最后一关是主人终审。",
+                  ["已读取上一步能力层产物", "审片反馈产物已上传到本任务"]),
+            _step(5, "经验写进记忆", "archivist", "previous_artifact",
+                  "目标：{user_input}\n上一步审片产物：\n{previous_artifacts}\n请把可复用经验整理成记忆条目（偏好/规则/教训）。",
+                  ["已读取上一步审片产物", "经验条目产物已上传到本任务"]),
+        ],
+    },
 )
 
 _TEMPLATES_BY_ID = {t["id"]: t for t in TEMPLATES}
 
 
-def list_workflows():
-    return [copy.deepcopy(t) for t in TEMPLATES]
+def list_workflows(tenant_id=None):
+    out = [copy.deepcopy(t) for t in TEMPLATES]
+    if tenant_id:
+        for row in db.list_workflow_templates(tenant_id):
+            out.append(_loads(row["definition"], {}))
+    return out
 
 
-def get_workflow(workflow_id):
+def get_workflow(workflow_id, tenant_id=None):
     template = _TEMPLATES_BY_ID.get(workflow_id)
-    return copy.deepcopy(template) if template else None
+    if template:
+        return copy.deepcopy(template)
+    if tenant_id:
+        row = db.get_workflow_template(tenant_id, workflow_id)
+        if row:
+            return _loads(row["definition"], None)
+    return None
+
+
+_SLUG = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
+
+
+def validate_template(payload):
+    """Normalize an imported template JSON or raise ValueError (bad template
+    is refused whole; nothing is stored). Paid steps keep the existing
+    approval guard via _step(paid=True)."""
+    if not isinstance(payload, dict):
+        raise ValueError("template must be a JSON object")
+    name = str(payload.get("name") or "").strip()
+    if not name or len(name) > 120:
+        raise ValueError("template name required (max 120 chars)")
+    raw_steps = payload.get("steps")
+    if not isinstance(raw_steps, list) or not 1 <= len(raw_steps) <= 20:
+        raise ValueError("template steps must be a list of 1-20 steps")
+    steps = []
+    for i, raw in enumerate(raw_steps, start=1):
+        if not isinstance(raw, dict):
+            raise ValueError(f"step {i} must be an object")
+        step_name = str(raw.get("name") or "").strip()
+        role = str(raw.get("role") or "").strip()
+        prompt = str(raw.get("prompt_template") or raw.get("prompt") or "").strip()
+        checklist = raw.get("checklist") or (raw.get("acceptance") or {}).get("checklist")
+        if not step_name or len(step_name) > 80:
+            raise ValueError(f"step {i} name required (max 80 chars)")
+        if not _SLUG.match(role):
+            raise ValueError(f"step {i} role must be a slug")
+        if not prompt or len(prompt) > 4000:
+            raise ValueError(f"step {i} prompt required (max 4000 chars)")
+        if (not isinstance(checklist, list) or not checklist
+                or not all(isinstance(c, str) and c.strip() for c in checklist)):
+            raise ValueError(f"step {i} checklist must be a non-empty string list")
+        reviewer = raw.get("reviewer", REVIEWER_ROLE)
+        if reviewer is not None and not _SLUG.match(str(reviewer)):
+            raise ValueError(f"step {i} reviewer must be a slug or null")
+        paid = raw.get("paid", (raw.get("budget_guard") or {}).get("paid", False))
+        if not isinstance(paid, bool):
+            raise ValueError(f"step {i} paid must be boolean")
+        input_from = "user_input" if i == 1 else "previous_artifact"
+        if "{user_input}" not in prompt:
+            prompt = "目标：{user_input}\n" + prompt
+        if i > 1 and "{previous_artifacts}" not in prompt:
+            prompt += "\n上一步产物：\n{previous_artifacts}"
+        steps.append(_step(i, step_name, role, input_from, prompt,
+                           [c.strip() for c in checklist], paid=paid,
+                           reviewer=reviewer))
+    template_id = str(payload.get("id") or "").strip()
+    if template_id and not _SLUG.match(template_id):
+        raise ValueError("template id must be a slug")
+    if template_id in _TEMPLATES_BY_ID:
+        raise ValueError("template id conflicts with a built-in template")
+    return {"id": template_id or f"user-{uuid.uuid4().hex[:12]}",
+            "name": name, "version": 1, "created_by": "user", "steps": steps}
+
+
+def add_template(tenant_id, payload, created_by=""):
+    template = validate_template(payload)
+    now = db.now_iso()
+    stored = db.insert_workflow_template({
+        "template_id": template["id"], "tenant_id": tenant_id,
+        "name": template["name"], "definition": json.dumps(template),
+        "created_by": created_by, "created_at": now, "updated_at": now,
+    })
+    if not stored:
+        raise WorkflowConflict(f"template {template['id']} already exists")
+    return template
+
+
+def delete_template(tenant_id, workflow_id):
+    if workflow_id in _TEMPLATES_BY_ID:
+        raise ValueError("built-in templates cannot be deleted")
+    return db.delete_workflow_template(tenant_id, workflow_id)
+
+
+def _run_workflow(run):
+    """Template for a run: the snapshot taken at create time wins, so
+    deleting a user template never breaks a running run."""
+    snapshot = _loads(run.get("definition") or "", None)
+    if isinstance(snapshot, dict) and snapshot.get("steps"):
+        return snapshot
+    return get_workflow(run["workflow_id"], run["tenant_id"])
 
 
 def _roles(workflow):
@@ -335,7 +547,7 @@ def _loads(value, default):
         loaded = json.loads(value) if value else default
     except (TypeError, ValueError):
         return default
-    return loaded if isinstance(loaded, type(default)) else default
+    return loaded if default is None or isinstance(loaded, type(default)) else default
 
 
 # --- public views -----------------------------------------------------------
@@ -397,14 +609,14 @@ def get_run(run_id, tenant_id):
     run = db.get_workflow_run(run_id)
     if run is None or run["tenant_id"] != tenant_id:
         return None
-    return _public_run(run, db.list_workflow_steps(run_id), get_workflow(run["workflow_id"]))
+    return _public_run(run, db.list_workflow_steps(run_id), _run_workflow(run))
 
 
 def list_runs(tenant_id, limit=100):
     out = []
     for run in db.list_workflow_runs(tenant_id, limit=limit):
         out.append(_public_run(
-            run, db.list_workflow_steps(run["run_id"]), get_workflow(run["workflow_id"])
+            run, db.list_workflow_steps(run["run_id"]), _run_workflow(run)
         ))
     return out
 
@@ -422,7 +634,7 @@ def create_run(tenant_id, workflow_id, goal, agents, client_idempotency_key, cre
     A reviewer role must be bound to an agent other than the executor of
     every step it reviews: an agent never reviews its own step.
     """
-    workflow = get_workflow(workflow_id)
+    workflow = get_workflow(workflow_id, tenant_id)
     if workflow is None:
         raise WorkflowNotFound(f"workflow {workflow_id} not found")
     existing = db.get_workflow_run_by_key(tenant_id, client_idempotency_key)
@@ -473,6 +685,7 @@ def create_run(tenant_id, workflow_id, goal, agents, client_idempotency_key, cre
         "client_idempotency_key": client_idempotency_key,
         "created_at": now,
         "updated_at": now,
+        "definition": json.dumps(workflow),
     }
     step_rows = [
         {
@@ -565,7 +778,7 @@ def advance(run_id):
         run = db.get_workflow_run(run_id)
         if run is None or run["status"] in RUN_FINAL:
             return
-        workflow = get_workflow(run["workflow_id"])
+        workflow = _run_workflow(run)
         steps = db.list_workflow_steps(run_id)
         index = run["current_step_index"]
         if workflow is None or index >= len(steps):
@@ -1113,7 +1326,7 @@ def is_designated_reviewer(approval, auth):
     task = db.get_task(step["current_task_id"]) if step["current_task_id"] else None
     if task is not None and task.get("agent_id") == agent_id:
         return False
-    workflow = get_workflow(run["workflow_id"])
+    workflow = _run_workflow(run)
     if workflow is None or not 1 <= order <= len(workflow["steps"]):
         return False
     reviewer_role = _reviewer_role(workflow["steps"][order - 1])
