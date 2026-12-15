@@ -47,6 +47,7 @@ class Agent {
     this.product = '',
     this.role = '',
     this.responseTier = 'realtime',
+    this.canDispatch = true,
     this.sortOrder,
   });
 
@@ -64,6 +65,9 @@ class Agent {
   /// 缺失按 realtime (有自己进程, 推送唤醒)。
   final String responseTier;
 
+  /// #qsbm6z: 主人开关, 该成员能否派活给其他成员 (Hub can_dispatch,
+  /// 默认开; 缺失按开, 与 Hub 默认一致)。
+  final bool canDispatch;
   /// 主人拖动排序位 (Hub agents.sort_order, #yta086); null = 未排过,
   /// Hub 按创建时间排在已排序成员之后。列表顺序以 Hub 返回为准。
   final int? sortOrder;
@@ -123,6 +127,11 @@ class Agent {
       product: readString(json, 'product') ?? '',
       role: readString(json, 'role') ?? '',
       responseTier: readString(json, 'response_tier') ?? 'realtime',
+      canDispatch: json['can_dispatch'] is bool
+          ? json['can_dispatch'] as bool
+          : json['can_dispatch'] is num
+              ? (json['can_dispatch'] as num) != 0
+              : true,
       sortOrder: json['sort_order'] is num
           ? (json['sort_order'] as num).toInt()
           : null,
@@ -147,6 +156,7 @@ class Agent {
         'product': product,
         'role': role,
         'response_tier': responseTier,
+        'can_dispatch': canDispatch,
         'sort_order': sortOrder,
       };
 }

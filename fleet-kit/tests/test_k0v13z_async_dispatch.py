@@ -323,7 +323,10 @@ def _row_counts():
 
 
 def test_d14_delegation_gate_not_bypassed(client, monkeypatch):
-    monkeypatch.setenv("AI_FLEET_TASK_DELEGATION", json.dumps({"tenant-a": {"orch": []}}))
+    # #qsbm6z: the dispatch gate is can_dispatch now, not the whitelist.
+    r = client.patch("/agents/orch", headers=ADMIN,
+                     json={"can_dispatch": False})
+    assert r.status_code == 200, r.text
     before = _row_counts()
     r = _dispatch(client, body="x", client_idempotency_key="d14-deleg")
     assert r.status_code == 403
@@ -333,7 +336,9 @@ def test_d14_delegation_gate_not_bypassed(client, monkeypatch):
 def test_d14_delegation_gate_checked_before_key_lookup(client, monkeypatch):
     ok = _dispatch(client, client_idempotency_key="d14-replay")
     assert ok.status_code == 200
-    monkeypatch.setenv("AI_FLEET_TASK_DELEGATION", json.dumps({"tenant-a": {"orch": []}}))
+    r = client.patch("/agents/orch", headers=ADMIN,
+                     json={"can_dispatch": False})
+    assert r.status_code == 200, r.text
     r = _dispatch(client, client_idempotency_key="d14-replay")
     assert r.status_code == 403
 

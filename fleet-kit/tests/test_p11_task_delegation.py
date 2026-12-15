@@ -1,10 +1,11 @@
-"""Q2 (P1-1b): an agent credential may only create tasks for assignees
-listed for it in AI_FLEET_TASK_DELEGATION for its tenant.
+"""Q2 (P1-1b) helper + #qsbm6z dispatch policy.
 
-Fail-closed: a creator absent from the map, or no map at all, means that
-creator may delegate to nobody, including itself (self-assignment is not
-implicitly allowed; it must be listed). Tenant-key and operator
-credentials are not subject to the whitelist.
+The can_delegate_task whitelist helper keeps its fail-closed semantics
+(unit tests below), but since #qsbm6z (owner order 2026-12-15) it no
+longer gates same-tenant dispatch: same-tenant agents dispatch by
+default, gated by the owner's can_dispatch switch. Route tests assert
+the new policy; denial coverage lives in
+tests/test_qsbm6z_agent_dispatch.py.
 
 Run: python -m pytest tests/test_p11_task_delegation.py -q
 """
@@ -159,20 +160,21 @@ class TestCreateTaskEndpoint:
         r = _create(client, "agent-2", HEADERS_AGENT_1)
         assert r.status_code == 200, r.text
 
-    def test_agent_denied_when_pair_not_whitelisted(self, monkeypatch, client):
+    def test_agent_allowed_same_tenant_without_whitelist(self, monkeypatch, client):
+        # #qsbm6z: whitelist absence no longer denies same-tenant pairs.
         monkeypatch.setenv(
             "AI_FLEET_TASK_DELEGATION",
             json.dumps({"tenant-a": {"agent-1": ["agent-2"]}}),
         )
         _setup_agents(client)
         r = _create(client, "agent-3", HEADERS_AGENT_1)
-        assert r.status_code == 403, r.text
+        assert r.status_code == 200, r.text
 
-    def test_agent_denied_when_no_config(self, monkeypatch, client):
+    def test_agent_allowed_when_no_config(self, monkeypatch, client):
         monkeypatch.delenv("AI_FLEET_TASK_DELEGATION", raising=False)
         _setup_agents(client)
         r = _create(client, "agent-1", HEADERS_AGENT_1)
-        assert r.status_code == 403, r.text
+        assert r.status_code == 200, r.text
 
     def test_tenant_key_not_subject_to_whitelist(self, monkeypatch, client):
         monkeypatch.delenv("AI_FLEET_TASK_DELEGATION", raising=False)
@@ -202,7 +204,7 @@ class TestCreateTaskEndpoint:
         )
         _setup_agents(client)
         r = _create(client, "agent-3", HEADERS_AGENT_1)
-        assert r.status_code == 403, r.text
+        assert r.status_code == 200, r.text  # #qsbm6z same-tenant open
         r = _create(client, "agent-3", OP)
         assert r.status_code == 200, r.text
         assert r.json()["agent_id"] == "agent-3"
@@ -231,13 +233,14 @@ class TestCreateTaskEndpoint:
         assert r.status_code == 429, r.text
 
     def test_denial_recorded_in_audit(self, monkeypatch, client):
-        monkeypatch.setenv(
-            "AI_FLEET_TASK_DELEGATION",
-            json.dumps({"tenant-a": {"agent-1": ["agent-2"]}}),
-        )
+        # #qsbm6z: denial now comes from can_dispatch being off.
         _setup_agents(client)
+        r = client.patch("/agents/agent-1", headers=HEADERS_A,
+                         json={"can_dispatch": False})
+        assert r.status_code == 200, r.text
         r = _create(client, "agent-3", HEADERS_AGENT_1)
         assert r.status_code == 403, r.text
+        assert "can_dispatch" in r.json()["detail"]
         r = client.get("/audit", headers=HEADERS_A)
         assert r.status_code == 200, r.text
         denied = [e for e in r.json() if e.get("action") == "request.denied"]

@@ -108,6 +108,8 @@ TOOLS_SPEC = [
                 "title": {"type": "string", "description": "Task title"},
                 "body": {"type": "string", "description": "Optional task description/instructions"},
                 "level": {"type": "string", "enum": ["normal", "urgent", "notice"], "default": "normal"},
+                "acceptance_criteria": {"type": "string", "description": "What counts as done"},
+                "parent_task_id": {"type": "string", "description": "Chain dispatch: task this was dispatched from"},
             },
             "required": ["agent_id", "title"],
         },
@@ -288,25 +290,23 @@ def _call_tool(name: str, args: dict, auth: dict) -> dict:
             raise ValueError("agent_id and title are required")
         if level not in ("normal", "urgent", "notice"):
             raise ValueError("level must be normal, urgent, or notice")
-        # Same delegation boundary as REST POST /tasks: an agent credential
-        # may only dispatch to whitelisted assignees (owner-connected agents
-        # with issued keys may DM each other). Tenant credentials dispatch
-        # as the operator/console, never impersonating an agent.
+        # #qsbm6z: same dispatch gate as REST POST /tasks -- same-tenant
+        # agents dispatch by default; can_dispatch / rate / depth caps
+        # refuse with a clear detail. Tenant credentials dispatch as the
+        # operator/console, never impersonating an agent.
+        acceptance = _s(args, "acceptance_criteria")
+        parent_task_id = _s(args, "parent_task_id") or None
+        dispatch_depth = 0
+        effective_parent_id = parent_task_id
         if caller_agent:
-            both_connected = (
-                db.has_issued_agent_key(tenant_id, caller_agent)
-                and db.has_issued_agent_key(tenant_id, target)
-            )
-            if not both_connected and not orchestrator.can_delegate_task(
-                tenant_id, caller_agent, target
-            ):
-                raise HTTPException(
-                    status_code=403,
-                    detail=(
-                        f"agent '{caller_agent}' not permitted to create "
-                        f"task for agent '{target}'"
-                    ),
-                )
+            try:
+                dispatch_depth, effective_parent_id = \
+                    orchestrator.check_agent_dispatch(
+                        tenant_id, caller_agent, target,
+                        parent_task_id=parent_task_id)
+            except orchestrator.DispatchDenied as exc:
+                raise HTTPException(status_code=exc.status,
+                                    detail=exc.detail)
         task = orchestrator.create_task(
             tenant_id,
             target,
@@ -314,7 +314,24 @@ def _call_tool(name: str, args: dict, auth: dict) -> dict:
             created_by_agent_id=caller_agent,
             body=body_text,
             level=level,
+            acceptance_criteria=acceptance,
+            parent_task_id=effective_parent_id,
+            dispatch_depth=dispatch_depth,
         )
+        if caller_agent:
+            orchestrator.record_agent_dispatch(
+                tenant_id, caller_agent, target, "mcp_task",
+                task["task_id"])
+            from app import observability as audit
+            audit.record(tenant_id, "task.create", task["task_id"], {
+                "task_id": task["task_id"], "agent_id": target,
+                "created_by_agent_id": caller_agent,
+                "dispatch_depth": dispatch_depth,
+                "parent_task_id": effective_parent_id,
+                "acceptance_criteria": acceptance[:500],
+                "title_summary": title[:200],
+                "principal": {"kind": "agent", "agent_id": caller_agent},
+            })
         if target != caller_agent:
             wake_notify.notify(
                 tenant_id, target, "task_assigned",
