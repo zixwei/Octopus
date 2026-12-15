@@ -117,6 +117,17 @@ class TestCanSendAsHelper:
 
         assert orchestration.can_send_as("tenant-a", "agent-1") is False
 
+    def test_console_always_allowed_for_tenant(self, monkeypatch):
+        # console is the tenant owner's own client identity, not an
+        # agent; no whitelist entry needed (remote-Hub desktop sends
+        # as console with the tenant key).
+        monkeypatch.delenv("AI_FLEET_TENANT_SEND_AS", raising=False)
+        from app import orchestration
+
+        assert orchestration.can_send_as("tenant-a", "console") is True
+        monkeypatch.setenv("AI_FLEET_TENANT_SEND_AS", "{not json")
+        assert orchestration.can_send_as("tenant-a", "console") is True
+
     def test_malformed_json_denies(self, monkeypatch):
         monkeypatch.setenv("AI_FLEET_TENANT_SEND_AS", "{not json")
         from app import orchestration
@@ -199,6 +210,22 @@ class TestSendMessageEndpoint:
         monkeypatch.delenv("AI_FLEET_TENANT_SEND_AS", raising=False)
         task_id = _setup_task(client)
         r = _send(client, task_id, "agent-1", "agent-2", HEADERS_A)
+        assert r.status_code == 403, r.text
+
+    def test_tenant_console_send_without_whitelist(self, monkeypatch, client):
+        # Regression: desktop in remote-Hub mode sends as console with
+        # the tenant key; used to 403 "tenant key not permitted to
+        # send as agent 'console'".
+        monkeypatch.delenv("AI_FLEET_TENANT_SEND_AS", raising=False)
+        task_id = _setup_task(client)
+        r = _send(client, task_id, "console", "agent-2", HEADERS_A)
+        assert r.status_code == 200, r.text
+        assert r.json()["stored"] is True
+
+    def test_agent_key_cannot_send_as_console(self, monkeypatch, client):
+        monkeypatch.delenv("AI_FLEET_TENANT_SEND_AS", raising=False)
+        task_id = _setup_task(client)
+        r = _send(client, task_id, "console", "agent-2", HEADERS_AGENT_1)
         assert r.status_code == 403, r.text
 
     def test_agent_self_send_unchanged(self, monkeypatch, client):

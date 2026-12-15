@@ -244,7 +244,12 @@ def can_send_as(tenant_id: str, sender_agent_id: str) -> bool:
     on behalf of `sender_agent_id`? Only consulted for auth_kind == "tenant";
     agent-credential callers keep the "sender must equal self" rule in
     main.py. Fail-closed: a tenant absent from AI_FLEET_TENANT_SEND_AS
-    may not send as any agent."""
+    may not send as any agent. Exception: "console" is the tenant
+    owner's own client identity (not a registered agent), so a tenant
+    key may always send as console; the whitelist only gates sending
+    as real agents."""
+    if sender_agent_id == "console":
+        return True
     allowed = identity.tenant_send_as_map().get(tenant_id)
     if not allowed:
         return False
