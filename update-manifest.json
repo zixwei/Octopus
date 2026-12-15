@@ -1,7 +1,7 @@
 {
-  "notes": "0.1.76: 任务列表分类筛选/归档删除/批量操作 (#215), Classroom & Blackboard 与 Skillpedia 预检提示 (#217), 聊天自动滚到底/工作反馈/Remote MCP 回复修复 (#204), 状态灯绿灯备注连接方式, 云端模式不报隧道未启动 (#218), 断开成员兼容旧版云端 Hub 与成员活动刷新在线 (#220), 幂等请求断连/超时自动重试 (#219), 三栏工作台全局看板双区抽屉与高频分组导航重新落地 (#225), 自定义项目/项目成员名单与项目专属双区看板 (#223)。已装旧版可程序内升级。真机批验待 Antigravity 执行, 本版未声称真机验过。",
-  "version": "0.1.76",
-  "windows_sha256": "4fea1952642447799e2f71d2b9b683bf3798b91243b09d1e50cbbcb191a7374f",
+  "notes": "0.1.77: Magpie 连接器非回环地址后端直接拒绝, 工作流模板与新建弹窗标出付费步及批准提示。已装旧版可程序内升级。",
+  "version": "0.1.77",
+  "windows_sha256": "551146a4c7e9a6ab24a1e4281fcd8c6ea262a8dfef951ffdc95ec4adac4ef857",
   "windows_size_mb": 42.7,
-  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.76/agent-fleet-setup-0.1.76.exe"
+  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.77/agent-fleet-setup-0.1.77.exe"
 }
