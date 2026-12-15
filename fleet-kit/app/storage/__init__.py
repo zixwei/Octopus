@@ -573,6 +573,24 @@ CREATE TABLE IF NOT EXISTS issued_agent_keys (
 );
 CREATE INDEX IF NOT EXISTS idx_issued_keys_agent
     ON issued_agent_keys (tenant_id, agent_id, revoked_at);
+-- #fnhoki: Nexus proof registrations submitted by a connected agent
+-- (restricted fields only; never a key or response body). One row per
+-- (tenant, proof file sha256): re-registering the same proof is
+-- idempotent. The local proof-file path stays as the demo fallback.
+CREATE TABLE IF NOT EXISTS nexus_proof_records (
+    tenant_id TEXT NOT NULL,
+    proof_hash TEXT NOT NULL,
+    recorded_at TEXT NOT NULL,
+    endpoint_host TEXT NOT NULL DEFAULT '',
+    status_code INTEGER,
+    latency_ms INTEGER,
+    response_sha256 TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL DEFAULT '',
+    proof_size_bytes INTEGER,
+    source_agent_id TEXT NOT NULL,
+    registered_at TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, proof_hash)
+);
 CREATE TABLE IF NOT EXISTS fleet_action_approvals (
     approval_id TEXT PRIMARY KEY,
     tenant_id TEXT NOT NULL,
@@ -4552,6 +4570,39 @@ def has_issued_agent_key(tenant_id, agent_id) -> bool:
             (tenant_id, agent_id),
         ).fetchone()
     return row is not None
+
+
+def register_nexus_proof(tenant_id, record, source_agent_id, registered_at):
+    """Insert one proof registration; same (tenant, proof_hash) returns
+    the existing row with stored=False (idempotent)."""
+    with connect() as conn:
+        cur = conn.execute(
+            "INSERT OR IGNORE INTO nexus_proof_records (tenant_id,"
+            " proof_hash, recorded_at, endpoint_host, status_code,"
+            " latency_ms, response_sha256, model, proof_size_bytes,"
+            " source_agent_id, registered_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (tenant_id, record["proof_hash"], record["recorded_at"],
+             record.get("endpoint_host", ""), record.get("status_code"),
+             record.get("latency_ms"), record.get("response_sha256", ""),
+             record.get("model", ""), record.get("proof_size_bytes"),
+             source_agent_id, registered_at))
+        stored = cur.rowcount > 0
+        row = conn.execute(
+            "SELECT * FROM nexus_proof_records"
+            " WHERE tenant_id=? AND proof_hash=?",
+            (tenant_id, record["proof_hash"])).fetchone()
+        conn.commit()
+    return dict(row), stored
+
+
+def latest_nexus_proof(tenant_id):
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM nexus_proof_records WHERE tenant_id=?"
+            " ORDER BY registered_at DESC, proof_hash DESC LIMIT 1",
+            (tenant_id,)).fetchone()
+    return dict(row) if row else None
 
 
 def revoke_issued_agent_keys(tenant_id, agent_id, revoked_at) -> int:

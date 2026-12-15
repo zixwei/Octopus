@@ -461,6 +461,15 @@ class _AuditPageState extends ConsumerState<AuditPage> {
           '证明时间 ${_fmtTime(nexus.proofAt)} · 证明哈希 ${nexus.proofHashShort}',
           style: theme.textTheme.bodySmall,
         ),
+        if (nexus.proofSourceAgent != null &&
+            nexus.proofSourceAgent!.isNotEmpty) ...[
+          const SizedBox(height: AppSpacing.xs),
+          Text(
+            '登记来源 ${nexus.proofSourceAgent} · '
+            '登记时间 ${_fmtTime(nexus.proofRegisteredAt)}',
+            style: theme.textTheme.bodySmall,
+          ),
+        ],
       ],
       const SizedBox(height: AppSpacing.xs),
       Text(
