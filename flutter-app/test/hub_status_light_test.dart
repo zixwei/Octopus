@@ -14,7 +14,7 @@ void main() {
       tunnelOn: false,
       tunnelPhase: TunnelPhase.off,
     );
-    expect(ok.$1, '已连接');
+    expect(ok.$1, '已连接 · 本地 Hub');
     expect(ok.$2, AppColors.statusGreen);
 
     final down = hubStatusView(
@@ -129,6 +129,39 @@ void main() {
       tunnelOn: false,
       tunnelPhase: TunnelPhase.off,
     );
+    expect(remoteOk.$1, '已连接 · 云端 Hub');
     expect(remoteOk.$2, AppColors.statusGreen);
+  });
+
+  test('Hub 状态灯备注连接方式: 云端忽略本地隧道, 隧道通了备注隧道', () {
+    // 上云后本地隧道开关残留 true、隧道没启动是正常状态:
+    // 云端直连正常一律绿灯备注云端 Hub, 不能报「隧道未启动」黄灯。
+    for (final phase in <TunnelPhase>[
+      TunnelPhase.off,
+      TunnelPhase.starting,
+      TunnelPhase.failed,
+      TunnelPhase.reconnecting,
+    ]) {
+      final cloud = hubStatusView(
+        sse: EventStreamStatus.connected,
+        hubMode: HubMode.remote,
+        hubPhase: EmbeddedHubPhase.idle,
+        tunnelOn: true,
+        tunnelPhase: phase,
+      );
+      expect(cloud.$1, '已连接 · 云端 Hub');
+      expect(cloud.$2, AppColors.statusGreen);
+    }
+
+    // 本地 Hub + 隧道已通: 绿灯备注隧道。
+    final viaTunnel = hubStatusView(
+      sse: EventStreamStatus.connected,
+      hubMode: HubMode.embedded,
+      hubPhase: EmbeddedHubPhase.ready,
+      tunnelOn: true,
+      tunnelPhase: TunnelPhase.connected,
+    );
+    expect(viaTunnel.$1, '已连接 · 隧道');
+    expect(viaTunnel.$2, AppColors.statusGreen);
   });
 }
