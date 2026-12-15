@@ -317,9 +317,9 @@ class _GlobalBoardPaneState extends ConsumerState<GlobalBoardPane> {
                           const SizedBox(width: AppSpacing.xs),
                           _KindChip(
                             label: '交接',
-                            selected: _selectedKind == 'handoff',
-                            onTap: () =>
-                                setState(() => _selectedKind = 'handoff'),
+                            selected: _selectedKind == 'handoff_note',
+                            onTap: () => setState(
+                                () => _selectedKind = 'handoff_note'),
                           ),
                           const Spacer(),
                           IconButton(
