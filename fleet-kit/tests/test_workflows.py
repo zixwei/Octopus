@@ -591,3 +591,41 @@ def test_user_template_import_delete_and_tenant_isolation(client):
     assert client.delete("/workflows/my-flow", headers=ADMIN).status_code == 200
     again = _run(client, run["run_id"])
     assert [s["name"] for s in again["steps"]] == ["做", "付费步"]
+
+
+def test_user_template_bad_nested_shapes_refused_400_not_500(client):
+    # #aqgh21 F1: acceptance / budget_guard as a non-object used to 500.
+    base = {"name": "x", "role": "maker", "prompt": "做 {user_input}",
+            "checklist": ["产物已上传"]}
+    for i, bad_step in enumerate([
+            {**base, "acceptance": "nope"},
+            {**base, "acceptance": ["checklist"]},
+            {**base, "budget_guard": 3},
+            {**base, "budget_guard": "paid"},
+            {**base, "name": 42},
+    ]):
+        r = client.post("/workflows/templates", headers=ADMIN, json={
+            "id": f"bad-shape-{i}", "name": "坏形状", "steps": [bad_step]})
+        assert r.status_code == 400, (i, r.status_code, r.text)
+    listed = [t["id"] for t in client.get("/workflows", headers=ADMIN).json()]
+    assert not [t for t in listed if t.startswith("bad-shape-")]
+
+
+def test_user_template_nested_reviewer_round_trips(client):
+    # #aqgh21 F2: reviewer nested in acceptance (the exported shape) must
+    # survive import, including an explicit null meaning no review.
+    payload = {"id": "nested-rev", "name": "嵌套复核", "steps": [
+        {"name": "做", "role": "maker", "prompt": "做 {user_input}",
+         "acceptance": {"checklist": ["产物已上传"], "reviewer": "rev"}},
+        {"name": "不复核", "role": "maker", "prompt": "继续",
+         "acceptance": {"checklist": ["产物已上传"], "reviewer": None}},
+    ]}
+    r = client.post("/workflows/templates", json=payload, headers=ADMIN)
+    assert r.status_code == 200, r.text
+    steps = r.json()["steps"]
+    assert steps[0]["acceptance"]["reviewer"] == "rev"
+    assert steps[1]["acceptance"]["reviewer"] is None
+    # Binding the nested reviewer role starts the run (was 400 unknown role).
+    run = _start(client, workflow_id="nested-rev", key="nested-rev-1",
+                 agents={"maker": "worker", "rev": "other"})
+    assert run.status_code == 200, run.text
