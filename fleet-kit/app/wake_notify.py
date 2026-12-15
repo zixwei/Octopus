@@ -34,6 +34,14 @@ group-chat message / @mention. Delivery rules:
   ledger (deduped per window/task/reason, so the ledger cannot flood
   either). Budget/throttle state is process-local, like the throttle
   above (single uvicorn worker).
+- Isolated test wake (#z6ap7z): ``notify_isolated`` sends exactly one
+  real webhook POST for exactly one test/task id, bypassing throttle
+  coalescing, the wake budget and the batched/pending queues, so a
+  merged production payload can never ride along and no tenant/fleet
+  panel scan is involved. It is stateless (nothing pending in memory),
+  so after a Hub restart the same call simply works again; duplicate
+  calls are duplicate POSTs the receiver dedups/ACKs idempotently.
+  Production notify/Trigger configuration is untouched.
 - Failure never blocks the caller: delivery runs on a daemon thread,
   every error is swallowed into the channel's last_status/last_error,
   and ``notify`` itself never raises into the message/task path.
@@ -400,6 +408,40 @@ def notify(tenant_id, agent_id, reason, *, task_id=None, group_chat_id=None,
         return "ignored"
 
 
+_TEST_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+
+def notify_isolated(tenant_id, agent_id, test_id):
+    """One real webhook wake for exactly one test/task id (#z6ap7z).
+
+    Bypasses throttle coalescing, the wake budget and the pending /
+    batched queues: the payload always carries ``task_ids == [test_id]``
+    and ``count == 1``, never merges with (or flushes) production wakes,
+    and reads only this agent's own wake-channel row -- no tenant or
+    fleet panel scan. Stateless, so restart recovery is just calling
+    again; a repeat call is a repeat POST (duplicate-delivery test).
+    Returns "queued", "no_channel" (no webhook registered; email-only
+    cannot prove a webhook path) or "ignored" (bad id/agent)."""
+    try:
+        if not agent_id or not _TEST_ID_RE.match(str(test_id or "")):
+            return "ignored"
+        row = db.get_wake_channel(tenant_id, agent_id)
+        if not row or not row.get("webhook_url"):
+            return "no_channel"
+        wake = _new_batch()
+        _merge_into(wake, "isolated_test", "urgent", str(test_id),
+                    None, None)
+        wake["isolated"] = True
+        wake["test_id"] = str(test_id)
+        _dispatch((tenant_id, agent_id), wake)
+        return "queued"
+    except Exception:
+        logger.exception("isolated wake failed for %s/%s",
+                         tenant_id, agent_id)
+        return "ignored"
+
+
+
 def flush_pending():
     """Dispatch every coalesced wake now (tests / shutdown)."""
     with _lock:
@@ -469,6 +511,9 @@ def _deliver(key, wake):
             "sender_agent_id": wake.get("sender_agent_id"),
             "occurred_at": datetime.now(timezone.utc).isoformat(),
         }
+        if wake.get("isolated"):
+            payload["isolated"] = True
+            payload["test_id"] = wake.get("test_id")
         if row.get("webhook_url"):
             status, error = _post_webhook(
                 row["webhook_url"], row.get("webhook_secret"), payload)
