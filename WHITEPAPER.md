@@ -101,9 +101,9 @@ Execution modes for API-backed members:
 
 ### 5.2 MCP & Skillpedia (The Classroom Teacher)
 
-- **Remote MCP (`POST/GET /mcp`, Streamable HTTP, `PROTOCOL_VERSION = "2025-03-26"`):** exposes **19 tools**:
+- **Remote MCP (`POST/GET /mcp`, Streamable HTTP, `PROTOCOL_VERSION = "2025-03-26"`):** exposes **20 tools**:
   - Registry & Presence: `list_agents`, `heartbeat`
-  - Tasks & Messaging: `send_task`, `get_task`, `send_message`, `reply`, `get_messages`, `get_events`, `list_deliveries`, `list_approvals`
+  - Tasks & Messaging: `send_task`, `get_task`, `send_message`, `reply`, `get_messages`, `get_events`, `list_deliveries`, `list_approvals`, `update_task_status`
   - Group Chats: `list_group_chats`, `group_send`, `group_read`
   - Cross-Device Runners & Handoffs: `register_runner`, `save_handoff`, `get_handoff`
   - Classroom & Blackboard: `post_blackboard`, `read_blackboard`, `classroom_brief`
@@ -186,7 +186,7 @@ Supports Google/email sign-in, tenant-scoped `X-API-Key` console auth, and one-t
 
 Core test matrix (T01–T15) plus automated pytest coverage (**962 passed, 1 skipped** on the full `fleet-kit` suite) covering:
 - A2A dual-channel push & JWS anti-replay
-- MCP stdio (13 tools) & Remote HTTP `/mcp` (19 tools, strict input validation)
+- MCP stdio (13 tools) & Remote HTTP `/mcp` (20 tools, strict input validation)
 - Cloud Hub proxy compatibility & `near_realtime` auto-wake
 - Multi-device `agent_runners` & `task_handoffs`
 - Classroom Blackboard: two-zone layout (`consensus_progress` & `task_board`), pinned facts, silent inform (0 LLM calls when unmentioned), `@mention`-only wake with trust-framed blackboard injection, agent dispatch gate (`can_dispatch`, depth cap, rate limit), non-Active target skipping, `client_idempotency_key`, pin permissions, hash-chain audit entries, and `classroom_brief`
