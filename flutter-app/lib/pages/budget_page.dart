@@ -26,6 +26,7 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
   BudgetSummary? _summary;
   List<dynamic> _events = const [];
   List<dynamic> _costAgents = const [];
+  Map<String, dynamic> _costTotalsByUnit = const {};
   bool _loading = true;
   String? _error;
   final TextEditingController _limitController = TextEditingController();
@@ -178,8 +179,14 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
     try {
       final costData = await ref.read(apiClientProvider).getCostSummary();
       final agents = costData['agents'];
+      final totals = costData['totals'];
       if (!mounted) return;
-      setState(() => _costAgents = agents is List ? agents : const []);
+      setState(() {
+        _costAgents = agents is List ? agents : const [];
+        final byUnit = totals is Map ? totals['usage_by_unit'] : null;
+        _costTotalsByUnit =
+            byUnit is Map<String, dynamic> ? byUnit : const {};
+      });
     } catch (_) {
       // 旧 Hub 没有成本账接口, 保持暂无。
     }
@@ -545,14 +552,25 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
     if (_costAgents.isEmpty) {
       return Text('暂无成本记录', style: theme.textTheme.bodyMedium);
     }
+    final String totalsLine = _costTotalsByUnit.entries
+        .map((e) => e.key == '美元'
+            ? '美元 \$${(((e.value as num?) ?? 0) / 100).toStringAsFixed(2)}'
+            : '${e.value} ${e.key}')
+        .join(' · ');
     return Column(
-      children: _costAgents.map((raw) {
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (totalsLine.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(bottom: AppSpacing.sm),
+            child: Text('汇总 (分单位): $totalsLine',
+                style: theme.textTheme.bodySmall),
+          ),
+        ..._costAgents.map((raw) {
         final a = raw is Map<String, dynamic> ? raw : <String, dynamic>{};
         final name = _readString(a, 'name');
-        final String unitLabel = _readString(a, 'unit');
-        String fmt(int? cents) => unitLabel == '美元' || unitLabel == '-'
-            ? _formatCents(cents)
-            : '${cents ?? 0} $unitLabel';
+        // 美分字段永远是美元, 不许贴 token/积分标签冒充用量 (#206 打回)。
+        String fmt(int? cents) => _formatCents(cents);
         final metered = fmt(_readInt(a, 'hub_measured_cents'));
         final reported = fmt(_readInt(a, 'self_reported_cents'));
         final fixed = fmt(_readInt(a, 'subscription_fixed_cents'));
@@ -564,6 +582,15 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
         final bool hasData = a['has_data'] == true;
         final String unit = _readString(a, 'unit');
         final String product = _readString(a, 'product');
+        final dynamic usageRaw = a['usage_by_unit'];
+        final String usageLine = usageRaw is Map
+            ? usageRaw.entries
+                .map((e) => e.key == '美元'
+                    ? '\$${(((e.value as num?) ?? 0) / 100).toStringAsFixed(2)}'
+                    : '${e.value} ${e.key}')
+                .join(' · ')
+            : '';
+        final String agentId = _readString(a, 'agent_id');
         return Card(
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(AppRadius.md),
@@ -577,7 +604,7 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
                 Row(
                   children: [
                     VendorAvatar(
-                        vendor: product == '-' ? null : product,
+                        vendor: product == '-' || product.isEmpty ? agentId : product,
                         name: name,
                         size: 28),
                     const SizedBox(width: AppSpacing.sm),
@@ -593,7 +620,8 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
                 const SizedBox(height: AppSpacing.xs),
                 Text(
                   hasData
-                      ? 'Hub 实测 $metered · 自报未核 $reported · '
+                      ? '用量 ${usageLine.isEmpty ? '暂无' : usageLine} · '
+                          'Hub 实测 $metered · 自报未核 $reported · '
                           '订阅固定 $fixed/月'
                       : fixedCents > 0
                           ? '暂无用量数据 · 订阅固定 $fixed/月'
@@ -610,7 +638,8 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
             ),
           ),
         );
-      }).toList(),
+        }),
+      ],
     );
   }
 

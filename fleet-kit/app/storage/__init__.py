@@ -663,6 +663,8 @@ CREATE TABLE IF NOT EXISTS cost_ledger (
     tier TEXT NOT NULL
         CHECK (tier IN ('hub_measured', 'hub_metered', 'self_reported', 'subscription')),
     amount_cents INTEGER NOT NULL CHECK (amount_cents >= 0),
+    usage_amount INTEGER,
+    usage_unit TEXT NOT NULL DEFAULT '',
     tokens_in INTEGER,
     tokens_out INTEGER,
     model TEXT NOT NULL DEFAULT '',
@@ -1050,6 +1052,12 @@ def init_db() -> None:
             r[1] for r in conn.execute(
                 "PRAGMA table_info(cost_ledger)").fetchall()
         }
+        if cost_cols and "usage_amount" not in cost_cols:
+            conn.execute("ALTER TABLE cost_ledger ADD COLUMN usage_amount INTEGER")
+        if cost_cols and "usage_unit" not in cost_cols:
+            conn.execute(
+                "ALTER TABLE cost_ledger ADD COLUMN usage_unit "
+                "TEXT NOT NULL DEFAULT ''")
         if cost_cols and "idempotency_key" not in cost_cols:
             conn.execute(
                 "ALTER TABLE cost_ledger ADD COLUMN idempotency_key TEXT")
@@ -5457,7 +5465,7 @@ def get_memory_revision(memory_id, tenant_id, version):
 # --- Cost ledger (app/cost_ledger.py) ---
 
 _COST_COLUMNS = (
-    "entry_id, tenant_id, agent_id, task_id, tier, amount_cents, "
+    "entry_id, tenant_id, agent_id, task_id, tier, amount_cents, usage_amount, usage_unit, "
     "tokens_in, tokens_out, model, note, period, reported_by_kind, "
     "reported_by_agent_id, created_at, idempotency_key"
 )
@@ -5467,10 +5475,10 @@ def insert_cost_entry(row):
     with connect() as conn:
         conn.execute(
             f"INSERT OR IGNORE INTO cost_ledger ({_COST_COLUMNS}) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            tuple(row.get(k) for k in (
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            tuple((row.get(k) or "") if k == "usage_unit" else row.get(k) for k in (
                 "entry_id", "tenant_id", "agent_id", "task_id", "tier",
-                "amount_cents", "tokens_in", "tokens_out", "model",
+                "amount_cents", "usage_amount", "usage_unit", "tokens_in", "tokens_out", "model",
                 "note", "period", "reported_by_kind",
                 "reported_by_agent_id", "created_at", "idempotency_key")),
         )
