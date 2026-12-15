@@ -1472,6 +1472,60 @@ def _wake_channel_auth(agent_id: str, auth) -> str:
     return auth["tenant_id"]
 
 
+class IsolatedWakeIn(BaseModel):
+    # Exactly one existing task id; no list, so a merged payload is
+    # impossible by construction (#z6ap7z).
+    task_id: str
+
+
+@app.post("/agents/{agent_id}/wake/isolated")
+def post_agent_wake_isolated(agent_id: str, body: IsolatedWakeIn,
+                             auth=Depends(require_api_key)):
+    """Isolated single-test-ID real webhook wake (#z6ap7z).
+
+    Direct primary-key task lookup only (no tenant/fleet panel scan);
+    the task must be assigned to this agent. Self-dispatch normally
+    sends no wake, so an agent may trigger its own isolated test wake.
+    Bypasses throttle/coalesce/budget merging: payload task_ids is
+    exactly [task_id]. Production Trigger config is not read or changed.
+    """
+    tenant_id = _wake_channel_auth(agent_id, auth)
+    task = _get_task_for_tenant(body.task_id, tenant_id)
+    if task["agent_id"] != agent_id:
+        raise HTTPException(
+            status_code=403,
+            detail="isolated wake task is not assigned to this agent")
+    result = wake_notify.notify_isolated(tenant_id, agent_id,
+                                         body.task_id)
+    if result == "ignored":
+        raise HTTPException(status_code=400, detail="invalid task_id")
+    audit.record(tenant_id, "agent.wake.isolated", agent_id, {
+        "task_id": body.task_id, "result": result,
+        "principal": audit.principal(auth),
+    })
+    return {"result": result, "agent_id": agent_id,
+            "task_id": body.task_id, "task_ids": [body.task_id],
+            "isolated": True}
+
+
+@app.get("/agents/{agent_id}/wake/isolated/{task_id}")
+def get_agent_wake_isolated(agent_id: str, task_id: str,
+                            auth=Depends(require_api_key)):
+    """Isolated receive side (#z6ap7z): only this agent's deliveries
+    for exactly this task id -- never the merged watch/mine batch."""
+    tenant_id = _wake_channel_auth(agent_id, auth)
+    task = _get_task_for_tenant(task_id, tenant_id)
+    if task["agent_id"] != agent_id:
+        raise HTTPException(
+            status_code=403,
+            detail="isolated wake task is not assigned to this agent")
+    deliveries = db.list_deliveries(
+        tenant_id, recipient_agent_id=agent_id, task_id=task_id)
+    return {"agent_id": agent_id, "task_id": task_id,
+            "task_ids": [task_id], "isolated": True,
+            "deliveries": deliveries}
+
+
 @app.get("/agents/{agent_id}/wake")
 def get_agent_wake(agent_id: str, auth=Depends(require_api_key)):
     tenant_id = _wake_channel_auth(agent_id, auth)

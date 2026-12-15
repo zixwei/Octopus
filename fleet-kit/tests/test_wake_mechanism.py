@@ -291,3 +291,88 @@ def test_agent_connect_wake_commands(monkeypatch, capsys):
                                clear_email=True, clear_webhook=False)
     assert mod.cmd_wake_register(conflict) == 2
     capsys.readouterr()
+
+
+def test_isolated_wake_single_id_no_merge_no_scan(client, receiver):
+    """#z6ap7z: one test id -> one real POST, task_ids exactly [id],
+    even inside the throttle window with a production wake pending;
+    pending production wake is neither merged nor flushed."""
+    _put(client, "g1", {"webhook_url": receiver.url,
+                        "webhook_secret": "s3cret-value"})
+    # Self-dispatch normally sends no wake; create the test task as g1.
+    r = client.post("/tasks", json={"agent_id": "g1", "title": "iso",
+                                    "level": "urgent"},
+                    headers=KEYS["g1"])
+    assert r.status_code == 200, r.text
+    task_id = r.json()["task_id"]
+    assert receiver.posts == []
+    # Production wake occupies the throttle window, second coalesces.
+    assert wake_notify.notify("tenant-a", "g1", "message",
+                              task_id="prod-1") == "queued"
+    assert wake_notify.notify("tenant-a", "g1", "message",
+                              task_id="prod-2") == "coalesced"
+    assert len(receiver.posts) == 1
+    # Isolated wake bypasses coalescing and carries only the test id.
+    r = client.post("/agents/g1/wake/isolated",
+                    json={"task_id": task_id}, headers=KEYS["g1"])
+    assert r.status_code == 200, r.text
+    assert r.json()["task_ids"] == [task_id]
+    assert len(receiver.posts) == 2
+    payload = receiver.payloads()[1]
+    assert payload["isolated"] is True
+    assert payload["test_id"] == task_id
+    assert payload["task_ids"] == [task_id]
+    assert payload["task_id"] == task_id
+    assert payload["count"] == 1
+    assert payload["reasons"] == ["isolated_test"]
+    # Duplicate delivery: repeat call is a repeat identical-id POST.
+    r = client.post("/agents/g1/wake/isolated",
+                    json={"task_id": task_id}, headers=KEYS["g1"])
+    assert r.status_code == 200
+    assert len(receiver.posts) == 3
+    assert receiver.payloads()[2]["task_ids"] == [task_id]
+    # Production pending wake still flushes separately, unmerged.
+    wake_notify.flush_pending()
+    assert len(receiver.posts) == 4
+    assert receiver.payloads()[3]["task_ids"] == ["prod-2"]
+    assert "isolated" not in receiver.payloads()[3]
+    # Receive side: only this task's deliveries for this agent.
+    r = client.get(f"/agents/g1/wake/isolated/{task_id}",
+                   headers=KEYS["g1"])
+    assert r.status_code == 200, r.text
+    assert r.json()["task_ids"] == [task_id]
+    assert all(d["task_id"] == task_id
+               for d in r.json()["deliveries"])
+
+
+def test_isolated_wake_auth_and_assignment(client, receiver):
+    _put(client, "g1", {"webhook_url": receiver.url})
+    r = client.post("/tasks", json={"agent_id": "g1", "title": "iso2"},
+                    headers=ADMIN)
+    task_id = r.json()["task_id"]
+    # Another agent cannot trigger or read g1's isolated path.
+    assert client.post("/agents/g1/wake/isolated",
+                       json={"task_id": task_id},
+                       headers=KEYS["g2"]).status_code == 403
+    assert client.get(f"/agents/g1/wake/isolated/{task_id}",
+                      headers=KEYS["g2"]).status_code == 403
+    # Task assigned to someone else / unknown task: no wake sent.
+    r2 = client.post("/tasks", json={"agent_id": "g2", "title": "other"},
+                     headers=ADMIN)
+    assert client.post("/agents/g1/wake/isolated",
+                       json={"task_id": r2.json()["task_id"]},
+                       headers=KEYS["g1"]).status_code == 403
+    assert client.post("/agents/g1/wake/isolated",
+                       json={"task_id": "no-such-task"},
+                       headers=KEYS["g1"]).status_code == 404
+    # No webhook registered -> honest no_channel, nothing sent.
+    r3 = client.post("/tasks", json={"agent_id": "g3", "title": "iso3"},
+                     headers=ADMIN)
+    r = client.post("/agents/g3/wake/isolated",
+                    json={"task_id": r3.json()["task_id"]},
+                    headers=KEYS["g3"])
+    assert r.status_code == 200 and r.json()["result"] == "no_channel"
+    assert receiver.posts == []
+    # Bad id shape rejected at the notify layer.
+    assert wake_notify.notify_isolated("tenant-a", "g1", "a/b") == "ignored"
+    assert wake_notify.notify_isolated("tenant-a", "g1", "") == "ignored"
