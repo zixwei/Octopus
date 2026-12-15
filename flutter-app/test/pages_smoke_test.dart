@@ -537,7 +537,8 @@ class _ConnectFakeApiClient extends _SeedOnlyFakeApiClient {
   String? lastPostPath;
 
   @override
-  Future<Map<String, dynamic>> post(String path, {Object? data}) async {
+  Future<Map<String, dynamic>> post(String path,
+      {Object? data, bool retryable = false}) async {
     lastPostPath = path;
     lastPostBody = (data as Map).cast<String, dynamic>();
     return <String, dynamic>{'agent_id': lastPostBody!['agent_id']};
