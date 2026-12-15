@@ -56,8 +56,8 @@ xuse 补充的取舍 (难点在规矩不在技术, 按现行舰队规矩 G-31 �
 ```
 GET    /memories?layer=&category=&q=&include_archived=   列表 (过期排最后)
 POST   /memories                                          写一条 (201)
-POST   /memories/import                                   批量导入 items/markdown (按标题拆条, 同层同名幂等, 一次最多 500 条)
-GET    /memories/export                                   导出可见记忆 items + markdown (可回导 GitHub)
+POST   /memories/import                                   批量导入 items/markdown (按标题拆条, 围栏内标题不拆; 同层同名全字段幂等, 字段变更走更新, 未提字段保留; 一次最多 500 条)
+GET    /memories/export                                   导出可见记忆 items + markdown (markdown 带条目元数据标记并转义标题形内容行/标题换行, 回导逐字无损)
 GET    /memories/{id}                                     读一条
 PATCH  /memories/{id}                                     改 (旧版进历史)
 DELETE /memories/{id}                                     删 (含历史)
