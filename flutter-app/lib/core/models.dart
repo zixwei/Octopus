@@ -49,6 +49,7 @@ class Agent {
     this.responseTier = 'realtime',
     this.canDispatch = true,
     this.sortOrder,
+    this.disconnectedAt,
   });
 
   final String agentId;
@@ -71,6 +72,11 @@ class Agent {
   /// 主人拖动排序位 (Hub agents.sort_order, #yta086); null = 未排过,
   /// Hub 按创建时间排在已排序成员之后。列表顺序以 Hub 返回为准。
   final int? sortOrder;
+  /// #jwwcpv: 主人断开该成员的时间 (Hub disconnected_at); null=未断开
+  /// 或已用新连接码连回。
+  final DateTime? disconnectedAt;
+
+  bool get isDisconnected => disconnectedAt != null;
 
   String get responseTierLabel => switch (responseTier) {
         'near_realtime' => '准实时',
@@ -135,6 +141,7 @@ class Agent {
       sortOrder: json['sort_order'] is num
           ? (json['sort_order'] as num).toInt()
           : null,
+      disconnectedAt: _parseDateTime(json['disconnected_at']),
     );
   }
 
@@ -158,6 +165,7 @@ class Agent {
         'response_tier': responseTier,
         'can_dispatch': canDispatch,
         'sort_order': sortOrder,
+        'disconnected_at': disconnectedAt?.toIso8601String(),
       };
 }
 

@@ -231,6 +231,16 @@ class ApiClient {
         : <String>[];
   }
 
+  /// POST /agents/{id}/disconnect: 主人断开已连接成员 (立即离线,
+  /// agent_key 失效, 记审计; 之后发新连接码可连回)。
+  Future<Agent> disconnectAgent(String agentId) async {
+    final Map<String, dynamic> data = await post(
+      '/agents/${_enc(agentId)}/disconnect',
+      data: <String, dynamic>{},
+    );
+    return Agent.fromJson(data);
+  }
+
   Future<Agent> suspendAgent(String agentId) async {
     final Map<String, dynamic> data = await post(
       '/agents/${_enc(agentId)}/suspend',

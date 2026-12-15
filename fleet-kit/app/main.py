@@ -5,6 +5,9 @@ Endpoints (all except /health require X-API-Key; /ops/* take the operator key):
   GET  /agents              list agents
   POST /agents/{id}/approve approve an agent (Pending -> Active; requires card + valid subscription + owner confirmation agent.admit)
   POST /agents/{id}/suspend suspend an agent
+  POST /agents/{id}/disconnect owner disconnects a connected agent
+                            (keys revoked, offline now, audited;
+                            reconnect with a new connect code)
   POST /agents/{id}/subscription        attach/update a subscription declaration (tenant admin)
   POST /agents/{id}/subscription/verify verify a subscription declaration (tenant admin)
   POST /agents/{id}/subscription/revoke revoke a subscription; suspends the member if Active
@@ -697,6 +700,31 @@ def redeem_connect_code(body: ConnectRedeemIn):
             "name": row["name"], "vendor": row["vendor"],
             "product": row.get("product", ""),
             "agent_key": agent_key, "status": "Active"}
+
+
+@app.post("/agents/{agent_id}/disconnect")
+def disconnect_agent(agent_id: str, auth=Depends(require_tenant_auth)):
+    """#jwwcpv: disconnect a connected agent (owner action, app confirms
+    twice before calling). Immediately offline, agent_key/session
+    invalid (issued keys revoked + member suspended so env keys are
+    refused too), audited with who/when/whom. A new connect code
+    reconnects the same agent_id."""
+    tenant_id = auth["tenant_id"]
+    now = datetime.now(timezone.utc).isoformat()
+    outcome = db.disconnect_agent(tenant_id, agent_id, now)
+    if outcome is None:
+        raise HTTPException(status_code=404, detail="agent not found")
+    audit.record(tenant_id, "agent.disconnect", agent_id, {
+        "agent_id": agent_id,
+        "disconnected_at": now,
+        "previous_status": outcome["previous_status"],
+        "revoked_keys": outcome["revoked_keys"],
+        "principal": audit.principal(auth),
+    })
+    agent = registry.get_agent(agent_id, tenant_id)
+    agent["disconnected"] = True
+    agent["revoked_keys"] = outcome["revoked_keys"]
+    return agent
 
 
 @app.post("/agents/{agent_id}/connect/revoke")
