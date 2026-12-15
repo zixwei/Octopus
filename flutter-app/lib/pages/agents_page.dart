@@ -192,6 +192,9 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
   List<GroupChat> _groupChats = <GroupChat>[];
   String? _openChatId;
   String _query = '';
+  bool _onlyUnread = false;
+  Map<String, Map<String, dynamic>> _unread = <String, Map<String, dynamic>>{};
+  int _unreadTotal = 0;
   bool _loading = true;
   String? _error;
   int _refreshTick = 0;
@@ -318,6 +321,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
       unawaited(_refreshGroupChats());
       unawaited(_refreshFleet());
       unawaited(_refreshQuota());
+      unawaited(_refreshUnread());
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -344,6 +348,34 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
       // 保持现有额度显示。
     }
   }
+
+  Future<void> _refreshUnread() async {
+    try {
+      final Map<String, dynamic> data =
+          await ref.read(apiClientProvider).getUnread();
+      final Map<String, Map<String, dynamic>> out =
+          <String, Map<String, dynamic>>{};
+      for (final dynamic a in (data['agents'] as List<dynamic>? ?? <dynamic>[])) {
+        if (a is Map && a['agent_id'] != null) {
+          out[a['agent_id'].toString()] = Map<String, dynamic>.from(a);
+        }
+      }
+      if (mounted) {
+        setState(() {
+          _unread = out;
+          _unreadTotal = (data['total'] as num?)?.toInt() ?? 0;
+        });
+      }
+    } catch (_) {
+      // 旧 Hub 无收件箱接口时保持无角标。
+    }
+  }
+
+  int _unreadOf(String agentId) =>
+      (_unread[agentId]?['unread'] as num?)?.toInt() ?? 0;
+
+  int _highPriorityOf(String agentId) =>
+      (_unread[agentId]?['high_priority'] as num?)?.toInt() ?? 0;
 
   String _quotaLine(Agent agent) {
     final List<String> parts = <String>[
@@ -418,10 +450,19 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
         .toList();
   }
 
-  void _openAgent(String agentId) => setState(() {
-        _openAgentId = agentId;
-        _openChatId = null;
-      });
+  void _openAgent(String agentId) {
+    setState(() {
+      _openAgentId = agentId;
+      _openChatId = null;
+    });
+    if (_unreadOf(agentId) > 0) {
+      unawaited(ref
+          .read(apiClientProvider)
+          .markRead(agentId)
+          .then((_) => _refreshUnread())
+          .catchError((_) => null));
+    }
+  }
 
   void _openGroup(String chatId) => setState(() {
         _openChatId = chatId;
@@ -587,14 +628,23 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
   /// 否则拖完落位会被本地规则盖回去。
   List<Agent> get _listAgents {
     final String q = _query.trim().toLowerCase();
-    return _members
+    final List<Agent> list = _members
         .where((Agent a) => a.agentId != _mainSlotId)
+        .where((Agent a) => !_onlyUnread || _unreadOf(a.agentId) > 0)
         .where((Agent a) =>
             q.isEmpty ||
             a.name.toLowerCase().contains(q) ||
             a.agentId.toLowerCase().contains(q) ||
             _roleFor(a).toLowerCase().contains(q))
         .toList();
+    if (_onlyUnread) {
+      list.sort((Agent a, Agent b) {
+        final String la = _unread[a.agentId]?['latest_at']?.toString() ?? '';
+        final String lb = _unread[b.agentId]?['latest_at']?.toString() ?? '';
+        return lb.compareTo(la);
+      });
+    }
+    return list;
   }
 
   /// 拖动手柄落位: 先本地乐观换位, 再把完整成员顺序存 Hub; 存失败
@@ -644,7 +694,8 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
       counts[_stateOf(a)] = counts[_stateOf(a)]! + 1;
     }
     return '${counts[AgentState.running]} 运行中 · ${counts[AgentState.idle]} 空闲 · '
-        '${counts[AgentState.waiting]} 等批准 · ${counts[AgentState.offline]} 离线';
+        '${counts[AgentState.waiting]} 等批准 · ${counts[AgentState.offline]} 离线'
+        '${_unreadTotal > 0 ? ' · $_unreadTotal 未读' : ''}';
   }
 
   Future<void> _setMainSlot(String agentId) async {
@@ -666,11 +717,16 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
         PopupMenuItem<String>(value: 'edit', child: Text('编辑成员')),
         PopupMenuItem<String>(value: 'main', child: Text('设为主聊')),
         PopupMenuItem<String>(value: 'wake', child: Text('唤醒方式')),
+        PopupMenuItem<String>(value: 'unread', child: Text('标为未读')),
       ],
     );
     if (choice == 'main') await _setMainSlot(agent.agentId);
     if (choice == 'wake' && mounted) await _openWakeChannel(agent);
     if (choice == 'edit' && mounted) await _openEditMember(agent);
+    if (choice == 'unread' && mounted) {
+      await ref.read(apiClientProvider).markUnread(agent.agentId);
+      await _refreshUnread();
+    }
   }
 
   /// 成员右键菜单「唤醒方式」: 看/改该成员登记的唤醒邮箱与 webhook。
@@ -875,6 +931,12 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                 ),
               ),
               const SizedBox(width: AppSpacing.sm),
+              FilterChip(
+                label: Text(_unreadTotal > 0 ? '只看未读 $_unreadTotal' : '只看未读'),
+                selected: _onlyUnread,
+                onSelected: (bool v) => setState(() => _onlyUnread = v),
+              ),
+              const SizedBox(width: AppSpacing.sm),
               PopupMenuButton<String>(
                 tooltip: '添加成员 / 创建群聊',
                 onSelected: _onAddMenu,
@@ -953,7 +1015,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                       ),
                     // 拖动排序 (#yta086): 搜索过滤时是子集, 不给拖
                     // (落位语义不清); 手柄独立于行内编辑按钮, 不误触。
-                    if (_query.trim().isEmpty && list.length > 1)
+                    if (_query.trim().isEmpty && !_onlyUnread && list.length > 1)
                       ReorderableListView.builder(
                         shrinkWrap: true,
                         physics: const NeverScrollableScrollPhysics(),
@@ -972,6 +1034,8 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                             state: _stateOf(a),
                             statusLine: _statusLine(a),
                             load: _loadOf(a),
+                            unread: _unreadOf(a.agentId),
+                            highPriority: _highPriorityOf(a.agentId),
                             selected: a.agentId == _openAgentId,
                             compact: compact,
                             dragIndex: index,
@@ -991,6 +1055,8 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                           state: _stateOf(a),
                           statusLine: _statusLine(a),
                           load: _loadOf(a),
+                          unread: _unreadOf(a.agentId),
+                          highPriority: _highPriorityOf(a.agentId),
                           selected: a.agentId == _openAgentId,
                           compact: compact,
                           onTap: () => _openAgent(a.agentId),
@@ -1248,6 +1314,8 @@ class _MemberRow extends StatelessWidget {
     required this.state,
     required this.statusLine,
     required this.load,
+    this.unread = 0,
+    this.highPriority = 0,
     required this.selected,
     required this.compact,
     required this.onTap,
@@ -1267,6 +1335,8 @@ class _MemberRow extends StatelessWidget {
   final AgentState state;
   final String statusLine;
   final int load;
+  final int unread;
+  final int highPriority;
   final bool selected;
   final bool compact;
   final VoidCallback onTap;
@@ -1284,7 +1354,11 @@ class _MemberRow extends StatelessWidget {
         child: Container(
           padding: EdgeInsets.symmetric(horizontal: AppSpacing.md, vertical: compact ? AppSpacing.xs : AppSpacing.sm),
           decoration: BoxDecoration(
-            color: selected ? AppColors.accentMuted : Colors.transparent,
+            color: selected
+                ? AppColors.accentMuted
+                : unread > 0
+                    ? AppColors.accentMuted.withValues(alpha: 0.45)
+                    : Colors.transparent,
             borderRadius: BorderRadius.circular(AppRadius.md),
           ),
           child: Row(
@@ -1304,8 +1378,10 @@ class _MemberRow extends StatelessWidget {
                               name,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: theme.textTheme.bodyMedium
-                                  ?.copyWith(fontWeight: FontWeight.w600),
+                              style: theme.textTheme.bodyMedium?.copyWith(
+                                  fontWeight: unread > 0
+                                      ? FontWeight.w800
+                                      : FontWeight.w600),
                             ),
                           ),
                         ),
@@ -1315,6 +1391,31 @@ class _MemberRow extends StatelessWidget {
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: theme.textTheme.labelSmall),
+                        ],
+                        if (unread > 0) ...<Widget>[
+                          const SizedBox(width: AppSpacing.sm),
+                          Tooltip(
+                            message: highPriority > 0
+                                ? '$unread 条未读, 其中 $highPriority 条待确认'
+                                : '$unread 条未读',
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 7, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: highPriority > 0
+                                    ? AppColors.statusRed
+                                    : AppColors.accent,
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                highPriority > 0 ? '!$unread' : '$unread',
+                                style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700),
+                              ),
+                            ),
+                          ),
                         ],
                         const SizedBox(width: AppSpacing.sm),
                         _StateBadge(state: state),
