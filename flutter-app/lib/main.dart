@@ -2692,3 +2692,51 @@ Widget _navIcon(_NavEntry entry) {
   }
   return Icon(entry.icon);
 }
+
+class _ZhHansMaterialLocalizationsDelegate
+    extends LocalizationsDelegate<MaterialLocalizations> {
+  const _ZhHansMaterialLocalizationsDelegate();
+
+  @override
+  bool isSupported(Locale locale) =>
+      locale.languageCode == 'zh' || locale.languageCode == 'en';
+
+  @override
+  Future<MaterialLocalizations> load(Locale locale) =>
+      DefaultMaterialLocalizations.load(locale);
+
+  @override
+  bool shouldReload(_ZhHansMaterialLocalizationsDelegate old) => false;
+}
+
+class _ZhHansCupertinoLocalizationsDelegate
+    extends LocalizationsDelegate<CupertinoLocalizations> {
+  const _ZhHansCupertinoLocalizationsDelegate();
+
+  @override
+  bool isSupported(Locale locale) =>
+      locale.languageCode == 'zh' || locale.languageCode == 'en';
+
+  @override
+  Future<CupertinoLocalizations> load(Locale locale) =>
+      DefaultCupertinoLocalizations.load(locale);
+
+  @override
+  bool shouldReload(_ZhHansCupertinoLocalizationsDelegate old) => false;
+}
+
+class _ZhHansWidgetsLocalizationsDelegate
+    extends LocalizationsDelegate<WidgetsLocalizations> {
+  const _ZhHansWidgetsLocalizationsDelegate();
+
+  @override
+  bool isSupported(Locale locale) =>
+      locale.languageCode == 'zh' || locale.languageCode == 'en';
+
+  @override
+  Future<WidgetsLocalizations> load(Locale locale) =>
+      DefaultWidgetsLocalizations.load(locale);
+
+  @override
+  bool shouldReload(_ZhHansWidgetsLocalizationsDelegate old) => false;
+}
