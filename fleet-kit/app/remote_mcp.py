@@ -16,6 +16,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 
 from app import api_adapter as adapter_service
+from app import blackboard as blackboard_service
 from app import group_chats as group_chat_service
 from app import runners as runner_service
 from app import storage as db
@@ -72,6 +73,24 @@ def _i(args: dict, key: str, default: int) -> int:
     if isinstance(val, bool) or not isinstance(val, int):
         raise ValueError(f"{key} must be an integer")
     return val
+
+
+def _b(args: dict, key: str, default: bool = False) -> bool:
+    val = args.get(key, default)
+    if val is None:
+        return default
+    if not isinstance(val, bool):
+        raise ValueError(f"{key} must be a boolean")
+    return val
+
+
+def _str_list(args: dict, key: str) -> list[str]:
+    val = args.get(key)
+    if val is None:
+        return []
+    if not isinstance(val, list) or not all(isinstance(x, str) for x in val):
+        raise ValueError(f"{key} must be a list of strings")
+    return [x.strip() for x in val if x.strip()]
 
 
 def _task_for_caller(tenant_id: str, caller_agent: str | None, task_id: str) -> dict:
@@ -260,6 +279,42 @@ TOOLS_SPEC = [
                 "task_id": {"type": "string"},
                 "limit": {"type": "integer", "default": 5},
             },
+        },
+    },
+    {
+        "name": "post_blackboard",
+        "description": "Write a shared fact, rule, or @mention notice onto the classroom blackboard visible to all agents.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "content": {"type": "string"},
+                "title": {"type": "string"},
+                "kind": {"type": "string", "enum": ["fact", "task_notice", "rule", "handoff_note"], "default": "fact"},
+                "mentions": {"type": "array", "items": {"type": "string"}},
+                "pinned": {"type": "boolean", "default": False},
+                "task_id": {"type": "string"},
+                "client_idempotency_key": {"type": "string"},
+            },
+            "required": ["content"],
+        },
+    },
+    {
+        "name": "read_blackboard",
+        "description": "Read shared classroom blackboard facts, rules, and notices.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "limit": {"type": "integer", "default": 20},
+                "pinned_only": {"type": "boolean", "default": False},
+            },
+        },
+    },
+    {
+        "name": "classroom_brief",
+        "description": "Get the full classroom brief (blackboard facts, active cross-agent tasks, and recent handoffs) when joining or resuming.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"limit": {"type": "integer", "default": 12}},
         },
     },
 ]
@@ -538,6 +593,34 @@ def _call_tool(name: str, args: dict, auth: dict) -> dict:
             agent_id = _require_agent(auth)
             rows = db.list_task_handoffs(tenant_id, agent_id=agent_id, limit=limit)
         return {"latest": rows[0] if rows else None, "handoffs": rows}
+
+    if name == "post_blackboard":
+        author = caller_agent or "owner"
+        return blackboard_service.post_to_blackboard(
+            tenant_id,
+            author=author,
+            content=_s(args, "content"),
+            title=_s(args, "title"),
+            kind=_s(args, "kind", "fact") or "fact",
+            mentions=_str_list(args, "mentions"),
+            pinned=_b(args, "pinned", False),
+            task_id=_s(args, "task_id") or None,
+            client_idempotency_key=_s(args, "client_idempotency_key") or None,
+        )
+
+    if name == "read_blackboard":
+        limit = max(1, min(_i(args, "limit", 20), 100))
+        pinned_only = _b(args, "pinned_only", False)
+        posts = db.list_blackboard_posts(
+            tenant_id, limit=limit, pinned_only=pinned_only
+        )
+        return {"posts": posts, "count": len(posts)}
+
+    if name == "classroom_brief":
+        limit = max(1, min(_i(args, "limit", 12), 50))
+        return blackboard_service.get_classroom_brief_data(
+            tenant_id, limit=limit
+        )
 
     raise KeyError(f"unknown tool: {name}")
 
