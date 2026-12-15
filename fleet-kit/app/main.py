@@ -1627,6 +1627,33 @@ class RelayTaskIn(BaseModel):
                        pattern=r"^(urgent|normal|notice)$")
 
 
+def _validate_task_project(
+    tenant_id: str,
+    project_id: str | None,
+    assignee_agent_id: str,
+    auth: dict,
+) -> str | None:
+    clean_project_id = (project_id or "").strip() or None
+    if clean_project_id is None:
+        return None
+    proj = db.get_project(tenant_id, clean_project_id)
+    if not proj:
+        raise HTTPException(status_code=404, detail="project not found")
+    if proj.get("archived"):
+        raise HTTPException(status_code=409, detail="project is archived and read-only")
+    if (
+        auth.get("auth_kind") == "agent"
+        and auth.get("agent_id") not in proj["member_agent_ids"]
+    ):
+        raise HTTPException(status_code=403, detail="not a member of this project")
+    if assignee_agent_id not in proj["member_agent_ids"]:
+        raise HTTPException(
+            status_code=403,
+            detail="assignee agent is not a member of this project",
+        )
+    return clean_project_id
+
+
 @app.post("/tasks")
 def create_task(body: TaskIn, auth=Depends(require_task_auth)):
     # #k0v13z dispatch contract (whitepaper v1.1 §7.3): POST /tasks IS the
@@ -1657,23 +1684,7 @@ def create_task(body: TaskIn, auth=Depends(require_task_auth)):
         tenant_id = agent["tenant_id"]
     else:
         tenant_id = auth["tenant_id"]
-    clean_project_id = (body.project_id or "").strip() or None
-    if clean_project_id is not None:
-        proj = db.get_project(tenant_id, clean_project_id)
-        if not proj:
-            raise HTTPException(status_code=404, detail="project not found")
-        if proj.get("archived"):
-            raise HTTPException(status_code=409, detail="project is archived and read-only")
-        if (
-            auth.get("auth_kind") == "agent"
-            and auth.get("agent_id") not in proj["member_agent_ids"]
-        ):
-            raise HTTPException(status_code=403, detail="not a member of this project")
-        if body.agent_id not in proj["member_agent_ids"]:
-            raise HTTPException(
-                status_code=403,
-                detail="assignee agent is not a member of this project",
-            )
+    clean_project_id = _validate_task_project(tenant_id, body.project_id, body.agent_id, auth)
     dispatch_depth = 0
     effective_parent_id = body.parent_task_id
     if auth.get("auth_kind") == "agent":
@@ -1809,6 +1820,9 @@ def create_batch(body: BatchTaskIn, auth=Depends(require_task_auth)):
             tenant_id = agent["tenant_id"]
         else:
             tenant_id = auth["tenant_id"]
+        clean_project_id = _validate_task_project(
+            tenant_id, subtask.project_id, subtask.agent_id, auth
+        )
         dispatch_depth = 0
         effective_parent_id = subtask.parent_task_id
         if auth.get("auth_kind") == "agent":
@@ -1844,14 +1858,14 @@ def create_batch(body: BatchTaskIn, auth=Depends(require_task_auth)):
                 detail=f"agent {subtask.agent_id} is {existing['status']}, not Active",
             )
         resolved.append((tenant_id, subtask, task_id, dispatch_depth,
-                         effective_parent_id))
+                         effective_parent_id, clean_project_id))
     # Phase 2: only now create all, in request order, one audit per subtask.
     # #k0v13z: each subtask may carry body / client_idempotency_key and is
     # dispatched atomically on its own (task + body in one transaction);
     # a subtask whose key already maps to a task in this tenant returns
     # that task with stored=false.
     created = []
-    for tenant_id, subtask, task_id, dispatch_depth, effective_parent_id in resolved:
+    for tenant_id, subtask, task_id, dispatch_depth, effective_parent_id, clean_project_id in resolved:
         existing = None
         if subtask.client_idempotency_key:
             existing = orchestration.find_dispatched_task(
@@ -1879,6 +1893,7 @@ def create_batch(body: BatchTaskIn, auth=Depends(require_task_auth)):
                     acceptance_criteria=subtask.acceptance_criteria,
                     parent_task_id=effective_parent_id,
                     dispatch_depth=dispatch_depth,
+                    project_id=clean_project_id,
                 )
             except ValueError as e:
                 raise HTTPException(status_code=400, detail=str(e))
