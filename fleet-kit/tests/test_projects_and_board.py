@@ -464,3 +464,87 @@ def test_archived_project_is_read_only(project_client):
         json={"agent_id": "guse", "title": "resumed task", "project_id": pid},
         headers=ADMIN_A,
     ).status_code == 200
+
+
+def test_batch_task_project_atomic_acl_and_archived(project_client):
+    """Batch dispatch persists project_id and enforces Phase-1 membership & archived gates."""
+    client = project_client
+    p_oct = client.post(
+        "/projects",
+        json={"name": "BatchOct", "agent_ids": ["guse", "muse"]},
+        headers=ADMIN_A,
+    ).json()
+    p_ypp = client.post(
+        "/projects",
+        json={"name": "BatchYPP", "agent_ids": ["guse"]},
+        headers=ADMIN_A,
+    ).json()
+
+    # Valid batch with mixed project_id + global task
+    r_ok = client.post(
+        "/tasks/batch",
+        json={
+            "tasks": [
+                {
+                    "agent_id": "guse",
+                    "title": "Batch YPP 1",
+                    "project_id": p_ypp["project_id"],
+                    "client_idempotency_key": "batch-ypp-1",
+                },
+                {
+                    "agent_id": "muse",
+                    "title": "Batch Oct 1",
+                    "project_id": p_oct["project_id"],
+                },
+            ]
+        },
+        headers=ADMIN_A,
+    )
+    assert r_ok.status_code == 200, r_ok.text
+    created = r_ok.json()["tasks"]
+    assert created[0]["project_id"] == p_ypp["project_id"]
+    assert created[1]["project_id"] == p_oct["project_id"]
+
+    # Non-member caller (muse) rejected with 403 and creates zero tasks
+    before_count = len(client.get(f"/tasks?project_id={p_ypp['project_id']}", headers=ADMIN_A).json())
+    r_non_member_caller = client.post(
+        "/tasks/batch",
+        json={
+            "tasks": [
+                {"agent_id": "muse", "title": "Should rollback", "project_id": p_oct["project_id"]},
+                {"agent_id": "guse", "title": "Unauthorized YPP", "project_id": p_ypp["project_id"]},
+            ]
+        },
+        headers=MUSE_KEY,
+    )
+    assert r_non_member_caller.status_code == 403
+    assert len(client.get(f"/tasks?project_id={p_ypp['project_id']}", headers=ADMIN_A).json()) == before_count
+    assert len(client.get(f"/tasks?project_id={p_oct['project_id']}", headers=ADMIN_A).json()) == 1
+
+    # Non-member assignee rejected with 403
+    r_bad_assignee = client.post(
+        "/tasks/batch",
+        json={
+            "tasks": [
+                {"agent_id": "muse", "title": "Bad assignee", "project_id": p_ypp["project_id"]},
+            ]
+        },
+        headers=ADMIN_A,
+    )
+    assert r_bad_assignee.status_code == 403
+
+    # Archived project batch rejected with 409 and creates zero tasks
+    assert client.patch(
+        f"/projects/{p_ypp['project_id']}", json={"archived": True}, headers=ADMIN_A
+    ).status_code == 200
+    r_arch = client.post(
+        "/tasks/batch",
+        json={
+            "tasks": [
+                {"agent_id": "guse", "title": "Archived batch", "project_id": p_ypp["project_id"]},
+            ]
+        },
+        headers=ADMIN_A,
+    )
+    assert r_arch.status_code == 409
+    assert len(client.get(f"/tasks?project_id={p_ypp['project_id']}", headers=ADMIN_A).json()) == before_count
