@@ -21,6 +21,7 @@ class GlobalBoardPane extends ConsumerStatefulWidget {
     this.project,
     this.projectAgents = const <Agent>[],
     this.onTaskCreated,
+    this.onRenameProject,
   });
 
   final List<TaskItem> tasks;
@@ -29,6 +30,9 @@ class GlobalBoardPane extends ConsumerStatefulWidget {
   final ProjectItem? project;
   final List<Agent> projectAgents;
   final VoidCallback? onTaskCreated;
+
+  /// 已建项目更名入口（看板标题旁铅笔）；为空时不显示。
+  final VoidCallback? onRenameProject;
 
   @override
   ConsumerState<GlobalBoardPane> createState() => _GlobalBoardPaneState();
@@ -255,6 +259,15 @@ class _GlobalBoardPaneState extends ConsumerState<GlobalBoardPane> {
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
+              if (widget.project != null && widget.onRenameProject != null)
+                IconButton(
+                  key: const Key('project-rename-button'),
+                  tooltip: '项目更名',
+                  iconSize: 16,
+                  visualDensity: VisualDensity.compact,
+                  onPressed: widget.onRenameProject,
+                  icon: const Icon(Icons.edit_outlined),
+                ),
               IconButton(
                 key: const Key('global-board-refresh'),
                 tooltip: '刷新全局看板',

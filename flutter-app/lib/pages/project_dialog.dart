@@ -220,6 +220,89 @@ class _ProjectEditorDialogState extends State<_ProjectEditorDialog> {
   }
 }
 
+
+/// 已建项目更名弹窗。返回修剪后的新名称；取消或未改动返回 null。
+Future<String?> showProjectRenameDialog(
+  BuildContext context, {
+  required ProjectItem project,
+}) {
+  return showDialog<String>(
+    context: context,
+    builder: (BuildContext context) => _ProjectRenameDialog(project: project),
+  );
+}
+
+class _ProjectRenameDialog extends StatefulWidget {
+  const _ProjectRenameDialog({required this.project});
+
+  final ProjectItem project;
+
+  @override
+  State<_ProjectRenameDialog> createState() => _ProjectRenameDialogState();
+}
+
+class _ProjectRenameDialogState extends State<_ProjectRenameDialog> {
+  late final TextEditingController _nameCtrl;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _nameCtrl = TextEditingController(text: widget.project.name);
+  }
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    super.dispose();
+  }
+
+  void _save() {
+    final String name = _nameCtrl.text.trim();
+    if (name.isEmpty) {
+      setState(() => _error = '请输入项目名称');
+      return;
+    }
+    if (name.length > 120) {
+      setState(() => _error = '项目名称不能超过 120 个字符');
+      return;
+    }
+    Navigator.of(context).pop(name == widget.project.name ? null : name);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('项目更名'),
+      content: SizedBox(
+        width: 400,
+        child: TextField(
+          key: const Key('project-rename-input'),
+          controller: _nameCtrl,
+          autofocus: true,
+          maxLength: 120,
+          decoration: InputDecoration(
+            labelText: '项目名称',
+            errorText: _error,
+          ),
+          onSubmitted: (_) => _save(),
+        ),
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          key: const Key('project-rename-save-button'),
+          onPressed: _save,
+          child: const Text('保存新名称'),
+        ),
+      ],
+    );
+  }
+}
+
 /// 在项目看板内快速发布项目任务（默认限定本项目成员）。
 Future<ProjectTaskFormResult?> showProjectQuickTaskDialog(
   BuildContext context, {
