@@ -1857,12 +1857,15 @@ class WorkflowTemplate {
     this.name = '',
     this.version = 0,
     this.steps = const <WorkflowStepDef>[],
+    this.createdBy = 'builtin',
   });
 
   final String workflowId;
   final String name;
   final int version;
   final List<WorkflowStepDef> steps;
+  final String createdBy;
+  bool get isUserTemplate => createdBy == 'user';
 
   /// 模板里出现的角色 (先执行角色, 再复核角色), 按首次出现的顺序去重;
   /// 新建运行时每个角色绑一个 Agent (与 Hub 的校验一致, 缺一个 Hub 返回 400)。
@@ -1900,6 +1903,7 @@ class WorkflowTemplate {
       workflowId: readString(json, 'id') ?? '',
       name: readString(json, 'name') ?? '',
       version: readInt(json, 'version') ?? 0,
+      createdBy: readString(json, 'created_by') ?? 'builtin',
       steps: _parseMapList(json['steps'])
           .map(WorkflowStepDef.fromJson)
           .toList(),

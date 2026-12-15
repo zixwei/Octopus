@@ -467,6 +467,16 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_workflow_runs_key
     ON workflow_runs (tenant_id, client_idempotency_key);
 CREATE INDEX IF NOT EXISTS idx_workflow_runs_tenant_created
     ON workflow_runs (tenant_id, created_at);
+CREATE TABLE IF NOT EXISTS workflow_templates (
+    template_id TEXT NOT NULL,
+    tenant_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    definition TEXT NOT NULL,
+    created_by TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, template_id)
+);
 CREATE TABLE IF NOT EXISTS workflow_steps (
     run_id TEXT NOT NULL,
     step_order INTEGER NOT NULL,
@@ -1125,6 +1135,13 @@ def init_db() -> None:
         # Workflow review (spec §3): a workflow.step.review approval names
         # the one reviewer agent that may decide it. NULL = none (every
         # other approval, and rows from before the migration).
+        run_cols = {
+            r[1] for r in conn.execute("PRAGMA table_info(workflow_runs)").fetchall()
+        }
+        if run_cols and "definition" not in run_cols:
+            conn.execute(
+                "ALTER TABLE workflow_runs ADD COLUMN definition TEXT NOT NULL DEFAULT ''"
+            )
         approval_cols = {
             r[1] for r in conn.execute("PRAGMA table_info(approvals)").fetchall()
         }
@@ -2907,11 +2924,12 @@ def insert_workflow_run(run, steps):
     with connect() as conn:
         try:
             conn.execute(
-                "INSERT INTO workflow_runs (run_id, tenant_id, workflow_id, workflow_version, goal, bindings, status, current_step_index, created_by, client_idempotency_key, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO workflow_runs (run_id, tenant_id, workflow_id, workflow_version, goal, bindings, status, current_step_index, created_by, client_idempotency_key, created_at, updated_at, definition) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (run["run_id"], run["tenant_id"], run["workflow_id"],
                  run["workflow_version"], run["goal"], run["bindings"],
                  run["status"], run["current_step_index"], run["created_by"],
-                 run["client_idempotency_key"], run["created_at"], run["updated_at"]),
+                 run["client_idempotency_key"], run["created_at"], run["updated_at"],
+                 run.get("definition", "")),
             )
         except sqlite3.IntegrityError:
             conn.rollback()
@@ -2930,6 +2948,50 @@ def insert_workflow_run(run, steps):
             )
         conn.commit()
         return run["run_id"], True
+
+
+def insert_workflow_template(row):
+    with connect() as conn:
+        try:
+            conn.execute(
+                "INSERT INTO workflow_templates (template_id, tenant_id, name, definition, created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?)",
+                (row["template_id"], row["tenant_id"], row["name"],
+                 row["definition"], row["created_by"], row["created_at"],
+                 row["updated_at"]),
+            )
+        except sqlite3.IntegrityError:
+            conn.rollback()
+            return False
+        conn.commit()
+        return True
+
+
+def get_workflow_template(tenant_id, template_id):
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM workflow_templates WHERE tenant_id = ? AND template_id = ?",
+            (tenant_id, template_id),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def list_workflow_templates(tenant_id):
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM workflow_templates WHERE tenant_id = ? ORDER BY created_at, template_id",
+            (tenant_id,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def delete_workflow_template(tenant_id, template_id):
+    with connect() as conn:
+        cur = conn.execute(
+            "DELETE FROM workflow_templates WHERE tenant_id = ? AND template_id = ?",
+            (tenant_id, template_id),
+        )
+        conn.commit()
+        return cur.rowcount > 0
 
 
 def get_workflow_run(run_id):
