@@ -548,6 +548,38 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
     }
   }
 
+  /// 项目标签拖动落位: 先本地乐观换位, 再把顺序存 Hub; 存失败
+  /// 回滚到拖前顺序并显式报错, 不静默假装已保存。
+  Future<void> _onReorderProjects(int oldIndex, int newIndex) async {
+    final List<String> ids =
+        _projects.map((ProjectItem p) => p.projectId).toList();
+    final List<String> next = reorderVisibleIds(ids, oldIndex, newIndex);
+    if (next.join('\u0000') == ids.join('\u0000')) return;
+    final List<ProjectItem> previous = _projects;
+    final Map<String, ProjectItem> byId = <String, ProjectItem>{
+      for (final ProjectItem p in _projects) p.projectId: p,
+    };
+    setState(() {
+      _projects = <ProjectItem>[
+        for (final String id in next)
+          if (byId[id] != null) byId[id]!,
+      ];
+    });
+    try {
+      await ref.read(apiClientProvider).reorderProjects(next);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _projects = previous);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(e is ApiException
+              ? '项目排序保存失败: ${e.message}'
+              : '项目排序保存失败, 已恢复原顺序, 请重试'),
+        ),
+      );
+    }
+  }
+
   Future<void> _openProjectEditor({ProjectItem? existing}) async {
     final ProjectFormResult? res = await showProjectEditorDialog(
       context,
@@ -1132,27 +1164,39 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
       height: 34,
       child: Row(
         children: <Widget>[
+          _ProjectPill(
+            key: const Key('project-pill-all'),
+            label: '全部项目',
+            selected: active == null,
+            onTap: () => setState(() => _selectedProjectId = null),
+          ),
+          const SizedBox(width: AppSpacing.xs),
           Expanded(
-            child: ListView(
+            child: ReorderableListView.builder(
               scrollDirection: Axis.horizontal,
-              children: <Widget>[
-                _ProjectPill(
-                  key: const Key('project-pill-all'),
-                  label: '全部项目',
-                  selected: active == null,
-                  onTap: () => setState(() => _selectedProjectId = null),
-                ),
-                for (final ProjectItem p in _projects) ...<Widget>[
-                  const SizedBox(width: AppSpacing.xs),
-                  _ProjectPill(
-                    key: Key('project-pill-${p.projectId}'),
-                    label: '${p.name} · ${p.memberAgentIds.length}',
-                    selected: active?.projectId == p.projectId,
-                    onTap: () =>
-                        setState(() => _selectedProjectId = p.projectId),
+              buildDefaultDragHandles: false,
+              itemCount: _projects.length,
+              onReorder: (int oldIndex, int newIndex) =>
+                  unawaited(_onReorderProjects(oldIndex, newIndex)),
+              itemBuilder: (BuildContext context, int index) {
+                final ProjectItem p = _projects[index];
+                return Padding(
+                  key: Key('project-pill-${p.projectId}'),
+                  padding: const EdgeInsets.only(right: AppSpacing.xs),
+                  child: ReorderableDragStartListener(
+                    index: index,
+                    child: Tooltip(
+                      message: '拖动排序',
+                      child: _ProjectPill(
+                        label: '${p.name} · ${p.memberAgentIds.length}',
+                        selected: active?.projectId == p.projectId,
+                        onTap: () =>
+                            setState(() => _selectedProjectId = p.projectId),
+                      ),
+                    ),
                   ),
-                ],
-              ],
+                );
+              },
             ),
           ),
           if (active != null) ...<Widget>[
