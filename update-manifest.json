@@ -1,7 +1,7 @@
 {
-  "notes": "0.1.78: Windows 简体中文字体统一, 工作流移至任务分组, 云端 Hub 重启后 Agent 自动重连。已装旧版可程序内升级。",
-  "version": "0.1.78",
-  "windows_sha256": "73902d8acfd4f78a8496a0d30d0d36a65b02784ab93ba22e7f402ac979024692",
+  "notes": "0.1.79: 内置工作流模板一批 (含标准视频制作) 与一键添加/选文件导入, Magpie 连接器移除, webhook 与云端 Hub 修复。已装旧版可程序内升级。",
+  "version": "0.1.79",
+  "windows_sha256": "2d27f397c09e3d7ac8cfa8e655a2fa01d782a85a94bb32fd6d5b99b78ce2f93f",
   "windows_size_mb": 42.7,
-  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.78/agent-fleet-setup-0.1.78.exe"
+  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.79/agent-fleet-setup-0.1.79.exe"
 }
