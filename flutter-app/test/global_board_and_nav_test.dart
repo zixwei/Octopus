@@ -35,6 +35,8 @@ class _FakeBoardApiClient extends ApiClient {
   int pinCalls = 0;
   int createCalls = 0;
   String? lastCreatedKind;
+  String? lastListProjectId;
+  String? lastPostProjectId;
 
   // Mirrors server VALID_KINDS in fleet-kit/app/blackboard.py.
   static const Set<String> validKinds = <String>{
@@ -45,10 +47,15 @@ class _FakeBoardApiClient extends ApiClient {
   };
 
   @override
+  Future<List<ProjectItem>> listProjects({bool includeArchived = false}) async => const <ProjectItem>[];
+
+  @override
   Future<BlackboardData> listBlackboard({
     int limit = 30,
     bool pinnedOnly = false,
+    String? projectId,
   }) async {
+    lastListProjectId = projectId;
     if (notFound) {
       throw ApiException.fromStatusCode(
         statusCode: 404,
@@ -76,6 +83,7 @@ class _FakeBoardApiClient extends ApiClient {
     List<String> mentions = const <String>[],
     bool pinned = false,
     String? taskId,
+    String? projectId,
     bool notifyMentioned = true,
     String? clientIdempotencyKey,
   }) async {
@@ -88,6 +96,7 @@ class _FakeBoardApiClient extends ApiClient {
     }
     createCalls++;
     lastCreatedKind = kind;
+    lastPostProjectId = projectId;
     final BlackboardPost created = BlackboardPost(
       postId: 'bb-new-$createCalls',
       author: 'owner',
@@ -96,6 +105,7 @@ class _FakeBoardApiClient extends ApiClient {
       kind: kind,
       mentions: mentions,
       pinned: pinned,
+      projectId: projectId ?? '',
     );
     posts.insert(0, created);
     return <String, dynamic>{'post_id': created.postId};
@@ -322,5 +332,79 @@ void main() {
     expect(find.text('连接器'), findsAtLeastNWidgets(1));
     expect(find.text('预算'), findsOneWidget);
     expect(find.text('密钥库'), findsOneWidget);
+  });
+
+  test('ProjectItem.fromJson parses members and metadata', () {
+    final ProjectItem proj = ProjectItem.fromJson(<String, dynamic>{
+      'project_id': 'proj-oct',
+      'name': 'Octopus 更新维护',
+      'description': '舰队协同中心迭代',
+      'member_agent_ids': <String>['guse', 'muse', 'xuse'],
+      'member_count': 3,
+    });
+    expect(proj.projectId, 'proj-oct');
+    expect(proj.name, 'Octopus 更新维护');
+    expect(proj.memberAgentIds, <String>['guse', 'muse', 'xuse']);
+  });
+
+  testWidgets('GlobalBoardPane scopes queries, posts, and tasks to project',
+      (WidgetTester tester) async {
+    final _FakeBoardApiClient api = _FakeBoardApiClient();
+    const ProjectItem ypp = ProjectItem(
+      projectId: 'proj-ypp',
+      name: 'YPP 项目',
+      memberAgentIds: <String>['guse'],
+    );
+    final List<TaskItem> tasks = <TaskItem>[
+      const TaskItem(
+        taskId: 't-ypp',
+        agentId: 'guse',
+        title: 'YPP 专属任务',
+        status: 'submitted',
+        projectId: 'proj-ypp',
+      ),
+      const TaskItem(
+        taskId: 't-oct',
+        agentId: 'muse',
+        title: 'Octopus 专属任务',
+        status: 'submitted',
+        projectId: 'proj-oct',
+      ),
+    ];
+
+    await tester.pumpWidget(_wrap(
+      SizedBox(
+        width: 320,
+        height: 600,
+        child: GlobalBoardPane(
+          tasks: tasks,
+          project: ypp,
+          projectAgents: const <Agent>[
+            Agent(agentId: 'guse', name: 'guse', presence: 'online'),
+          ],
+          onClose: () {},
+        ),
+      ),
+      api,
+    ));
+    await tester.pumpAndSettle();
+
+    expect(find.text('项目看板 · YPP 项目'), findsOneWidget);
+    expect(api.lastListProjectId, 'proj-ypp');
+
+    await tester.tap(find.byKey(const Key('board-composer-open')));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const Key('board-composer-input')),
+      'YPP 本周聚焦内容上线',
+    );
+    await tester.tap(find.byKey(const Key('board-composer-submit')));
+    await tester.pumpAndSettle();
+    expect(api.lastPostProjectId, 'proj-ypp');
+
+    await tester.tap(find.byKey(const Key('board-zone-tasks')));
+    await tester.pumpAndSettle();
+    expect(find.text('YPP 专属任务'), findsOneWidget);
+    expect(find.text('Octopus 专属任务'), findsNothing);
   });
 }

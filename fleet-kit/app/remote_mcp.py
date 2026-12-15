@@ -673,14 +673,17 @@ def _call_tool(name: str, args: dict, auth: dict) -> dict:
         limit = max(1, min(_i(args, "limit", 20), 100))
         pinned_only = _b(args, "pinned_only", False)
         posts = db.list_blackboard_posts(
-            tenant_id, limit=limit, pinned_only=pinned_only
+            tenant_id,
+            limit=limit,
+            pinned_only=pinned_only,
+            visible_agent_id=caller_agent,
         )
         return {"posts": posts, "count": len(posts)}
 
     if name == "classroom_brief":
         limit = max(1, min(_i(args, "limit", 12), 50))
         return blackboard_service.get_classroom_brief_data(
-            tenant_id, limit=limit
+            tenant_id, limit=limit, visible_agent_id=caller_agent
         )
 
     raise KeyError(f"unknown tool: {name}")

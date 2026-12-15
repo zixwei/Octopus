@@ -1361,6 +1361,7 @@ class TaskItem {
     this.status = '',
     this.taskClass = '',
     this.groupId,
+    this.projectId,
     this.relayedFromTaskId,
     this.createdByAgentId,
     this.attemptCount = 0,
@@ -1377,6 +1378,7 @@ class TaskItem {
   final String status;
   final String taskClass;
   final String? groupId;
+  final String? projectId;
   final String? relayedFromTaskId;
   final String? createdByAgentId;
   final int attemptCount;
@@ -1399,6 +1401,7 @@ class TaskItem {
       status: readString(json, 'status') ?? '',
       taskClass: readString(json, 'task_class') ?? '',
       groupId: readString(json, 'group_id'),
+      projectId: readString(json, 'project_id'),
       relayedFromTaskId: readString(json, 'relayed_from_task_id'),
       createdByAgentId: readString(json, 'created_by_agent_id'),
       attemptCount: readInt(json, 'attempt_count') ?? 0,
@@ -3099,6 +3102,7 @@ class BlackboardPost {
     this.mentions = const <String>[],
     this.pinned = false,
     this.taskId,
+    this.projectId,
     this.createdAt,
     this.updatedAt,
   });
@@ -3111,6 +3115,7 @@ class BlackboardPost {
   final List<String> mentions;
   final bool pinned;
   final String? taskId;
+  final String? projectId;
   final DateTime? createdAt;
   final DateTime? updatedAt;
 
@@ -3139,6 +3144,7 @@ class BlackboardPost {
       mentions: parsedMentions,
       pinned: readBool(json, 'pinned') ?? false,
       taskId: readString(json, 'task_id'),
+      projectId: readString(json, 'project_id'),
       createdAt: _parseDateTime(json['created_at']),
       updatedAt: _parseDateTime(json['updated_at']),
     );
@@ -3187,6 +3193,53 @@ class BlackboardData {
       consensusProgress: consensus,
       taskNotices: notices,
       count: readInt(json, 'count') ?? all.length,
+    );
+  }
+}
+
+/// 自定义项目及其 Agent 成员列表 (GET/POST/PATCH/DELETE /projects)。
+class ProjectItem {
+  const ProjectItem({
+    required this.projectId,
+    required this.name,
+    this.description = '',
+    this.memberAgentIds = const <String>[],
+    this.activeTaskCount = 0,
+    this.boardPostCount = 0,
+    this.archived = false,
+    this.createdAt,
+    this.updatedAt,
+  });
+
+  final String projectId;
+  final String name;
+  final String description;
+  final List<String> memberAgentIds;
+  final int activeTaskCount;
+  final int boardPostCount;
+  final bool archived;
+  final DateTime? createdAt;
+  final DateTime? updatedAt;
+
+  factory ProjectItem.fromJson(Map<String, dynamic> json) {
+    final List<String> members = <String>[];
+    final dynamic rawMembers = json['member_agent_ids'];
+    if (rawMembers is List) {
+      for (final dynamic item in rawMembers) {
+        final String s = item.toString().trim();
+        if (s.isNotEmpty) members.add(s);
+      }
+    }
+    return ProjectItem(
+      projectId: readString(json, 'project_id') ?? '',
+      name: readString(json, 'name') ?? '',
+      description: readString(json, 'description') ?? '',
+      memberAgentIds: members,
+      activeTaskCount: readInt(json, 'active_task_count') ?? 0,
+      boardPostCount: readInt(json, 'board_post_count') ?? 0,
+      archived: readBool(json, 'archived') ?? false,
+      createdAt: _parseDateTime(json['created_at']),
+      updatedAt: _parseDateTime(json['updated_at']),
     );
   }
 }

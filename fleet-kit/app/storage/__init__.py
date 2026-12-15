@@ -896,6 +896,30 @@ CREATE INDEX IF NOT EXISTS idx_repo_locks_tenant_repo
     ON repo_locks (tenant_id, repo, released_at);
 
 -- Classroom Blackboard: shared facts, rules, and task notices visible to all agents.
+-- Custom Projects & per-project Agent member rosters.
+CREATE TABLE IF NOT EXISTS projects (
+    project_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL DEFAULT 'default',
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    archived INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_projects_tenant
+    ON projects(tenant_id, archived, updated_at);
+
+CREATE TABLE IF NOT EXISTS project_members (
+    project_id TEXT NOT NULL,
+    tenant_id TEXT NOT NULL DEFAULT 'default',
+    agent_id TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT '',
+    added_at TEXT NOT NULL,
+    PRIMARY KEY (project_id, agent_id)
+);
+CREATE INDEX IF NOT EXISTS idx_project_members_tenant_agent
+    ON project_members(tenant_id, agent_id);
+
 CREATE TABLE IF NOT EXISTS blackboard_posts (
     post_id TEXT PRIMARY KEY,
     tenant_id TEXT NOT NULL DEFAULT 'default',
@@ -906,6 +930,7 @@ CREATE TABLE IF NOT EXISTS blackboard_posts (
     mentions_json TEXT NOT NULL DEFAULT '[]',
     pinned INTEGER NOT NULL DEFAULT 0,
     task_id TEXT,
+    project_id TEXT,
     client_idempotency_key TEXT,
     created_at TEXT NOT NULL
 );
@@ -1081,6 +1106,13 @@ def init_db() -> None:
                 "ALTER TABLE tasks ADD COLUMN dispatch_depth "
                 "INTEGER NOT NULL DEFAULT 0"
             )
+        if "project_id" not in task_cols:
+            conn.execute("ALTER TABLE tasks ADD COLUMN project_id TEXT")
+        bb_cols = {
+            r[1] for r in conn.execute("PRAGMA table_info(blackboard_posts)").fetchall()
+        }
+        if bb_cols and "project_id" not in bb_cols:
+            conn.execute("ALTER TABLE blackboard_posts ADD COLUMN project_id TEXT")
         # T09: persist the envelope's correlation fields (they used to be
         # built and then dropped). Rows from before the migration keep
         # NULL and are reported as unattributed, never back-filled.
@@ -2667,6 +2699,7 @@ def insert_task(
     group_id=None, relayed_from_task_id=None,
     dispatch_key=None, body_envelope=None, level="normal",
     acceptance_criteria="", parent_task_id=None, dispatch_depth=0,
+    project_id=None,
 ):
     """Insert a task and its task.created outbox row in one transaction.
 
@@ -2704,11 +2737,11 @@ def insert_task(
                 ).fetchone()
                 return row["task_id"], False
         conn.execute(
-            "INSERT INTO tasks (task_id, tenant_id, agent_id, title, status, created_at, updated_at, created_by_agent_id, trace_id, task_class, group_id, relayed_from_task_id, acceptance_criteria, parent_task_id, dispatch_depth) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO tasks (task_id, tenant_id, agent_id, title, status, created_at, updated_at, created_by_agent_id, trace_id, task_class, group_id, relayed_from_task_id, acceptance_criteria, parent_task_id, dispatch_depth, project_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (task_id, tenant_id, agent_id, title, status, created_at, updated_at,
              created_by_agent_id, trace_id, task_class, group_id,
              relayed_from_task_id, acceptance_criteria or "",
-             parent_task_id, int(dispatch_depth or 0)),
+             parent_task_id, int(dispatch_depth or 0), project_id),
         )
         # #yrqyzz: task.created in the same transaction as the INSERT
         # (design §1.4; legacy issue 2). Sender = created_by_agent_id when
@@ -2823,7 +2856,7 @@ def delete_task(task_id):
         return True
 
 
-def list_tasks(tenant_id=None, group_id=None, participant_agent_id=None):
+def list_tasks(tenant_id=None, group_id=None, participant_agent_id=None, project_id=None):
     with connect() as conn:
         conditions = []
         params = []
@@ -2833,6 +2866,9 @@ def list_tasks(tenant_id=None, group_id=None, participant_agent_id=None):
         if group_id is not None:
             conditions.append("group_id = ?")
             params.append(group_id)
+        if project_id is not None:
+            conditions.append("project_id = ?")
+            params.append(project_id)
         if participant_agent_id is not None:
             # #qela9z: an agent credential only sees tasks it takes part
             # in -- assignee, creator, or sender/recipient of a message.
@@ -4266,6 +4302,7 @@ def set_artifact_status_cas(artifact_id, expected_status, new_status):
                 payload={
                     "artifact_id": artifact_id,
                     "task_id": row["task_id"],
+        "project_id": row["project_id"] if "project_id" in row.keys() else None,
                     "content_type": row["content_type"],
                     "total_size": row["total_size"],
                 },
@@ -6243,18 +6280,48 @@ def count_pinned_blackboard_posts(tenant_id: str) -> int:
     return int(row["cnt"]) if row else 0
 
 
-def list_active_tasks(tenant_id: str, *, limit: int = 12) -> list[dict]:
+def list_active_tasks(
+    tenant_id: str,
+    *,
+    limit: int = 12,
+    project_id: str | None = None,
+    visible_agent_id: str | None = None,
+) -> list[dict]:
     lim = max(1, min(int(limit), 100))
+    params: list = [tenant_id]
+    proj_clause = ""
+    if project_id:
+        proj_clause = "AND project_id = ? "
+        params.append(project_id)
+    elif visible_agent_id:
+        proj_clause = (
+            "AND (project_id IS NULL OR project_id IN ("
+            "SELECT project_id FROM project_members WHERE tenant_id = ? AND agent_id = ?"
+            ")) "
+        )
+        params.extend([tenant_id, visible_agent_id])
+    params.append(lim)
     with connect() as conn:
         rows = conn.execute(
             "SELECT * FROM tasks "
             "WHERE tenant_id = ? "
+            f"{proj_clause}"
             "AND LOWER(status) NOT IN ('completed', 'failed', 'cancelled') "
             "AND archived_at IS NULL "
             "ORDER BY updated_at DESC, created_at DESC LIMIT ?",
-            (tenant_id, lim),
+            tuple(params),
         ).fetchall()
     return [dict(r) for r in rows]
+
+
+def set_task_project(tenant_id: str, task_id: str, project_id: str | None) -> bool:
+    with connect() as conn:
+        cur = conn.execute(
+            "UPDATE tasks SET project_id = ? WHERE tenant_id = ? AND task_id = ?",
+            (project_id, tenant_id, task_id),
+        )
+        conn.commit()
+        return cur.rowcount > 0
 
 
 def insert_blackboard_post(
@@ -6270,6 +6337,7 @@ def insert_blackboard_post(
     task_id: str | None,
     created_at: str,
     client_idempotency_key: str | None = None,
+    project_id: str | None = None,
 ) -> tuple[dict, bool]:
     with connect() as conn:
         if client_idempotency_key:
@@ -6284,12 +6352,12 @@ def insert_blackboard_post(
             conn.execute(
                 "INSERT INTO blackboard_posts ("
                 "post_id, tenant_id, author, kind, title, content, "
-                "mentions_json, pinned, task_id, client_idempotency_key, created_at"
-                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "mentions_json, pinned, task_id, project_id, client_idempotency_key, created_at"
+                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     post_id, tenant_id, author, kind, title, content,
                     json.dumps(mentions or [], ensure_ascii=False),
-                    1 if pinned else 0, task_id, client_idempotency_key, created_at,
+                    1 if pinned else 0, task_id, project_id, client_idempotency_key, created_at,
                 ),
             )
             conn.commit()
@@ -6315,15 +6383,32 @@ def list_blackboard_posts(
     *,
     limit: int = 20,
     pinned_only: bool = False,
+    project_id: str | None = None,
+    visible_agent_id: str | None = None,
 ) -> list[dict]:
     lim = max(1, min(int(limit), 100))
-    where = "tenant_id = ?" + (" AND pinned = 1" if pinned_only else "")
+    conds = ["tenant_id = ?"]
+    params: list = [tenant_id]
+    if pinned_only:
+        conds.append("pinned = 1")
+    if project_id:
+        conds.append("project_id = ?")
+        params.append(project_id)
+    elif visible_agent_id:
+        conds.append(
+            "(project_id IS NULL OR project_id IN ("
+            "SELECT project_id FROM project_members WHERE tenant_id = ? AND agent_id = ?"
+            "))"
+        )
+        params.extend([tenant_id, visible_agent_id])
+    params.append(lim)
+    where = " AND ".join(conds)
     sql = (
         f"SELECT * FROM blackboard_posts WHERE {where} "
         "ORDER BY pinned DESC, created_at DESC, rowid DESC LIMIT ?"
     )
     with connect() as conn:
-        rows = conn.execute(sql, (tenant_id, lim)).fetchall()
+        rows = conn.execute(sql, tuple(params)).fetchall()
     return [_blackboard_row_to_dict(r) for r in rows]
 
 
@@ -6342,3 +6427,182 @@ def set_blackboard_pinned(tenant_id: str, post_id: str, pinned: bool) -> dict | 
             (tenant_id, post_id),
         ).fetchone()
     return _blackboard_row_to_dict(row)
+
+
+def _hydrate_project(conn: sqlite3.Connection, row: sqlite3.Row) -> dict:
+    pid = row["project_id"]
+    tid = row["tenant_id"]
+    m_rows = conn.execute(
+        "SELECT agent_id FROM project_members "
+        "WHERE tenant_id = ? AND project_id = ? ORDER BY added_at, agent_id",
+        (tid, pid),
+    ).fetchall()
+    t_cnt = conn.execute(
+        "SELECT COUNT(*) FROM tasks WHERE tenant_id = ? AND project_id = ? "
+        "AND LOWER(status) NOT IN ('completed', 'failed', 'cancelled') "
+        "AND archived_at IS NULL",
+        (tid, pid),
+    ).fetchone()[0]
+    b_cnt = conn.execute(
+        "SELECT COUNT(*) FROM blackboard_posts WHERE tenant_id = ? AND project_id = ?",
+        (tid, pid),
+    ).fetchone()[0]
+    return {
+        "project_id": pid,
+        "tenant_id": tid,
+        "name": row["name"],
+        "description": row["description"],
+        "archived": bool(row["archived"]),
+        "member_agent_ids": [r["agent_id"] for r in m_rows],
+        "active_task_count": int(t_cnt),
+        "board_post_count": int(b_cnt),
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def create_project(
+    tenant_id: str,
+    *,
+    project_id: str,
+    name: str,
+    description: str,
+    agent_ids: list[str],
+    now_iso: str,
+) -> dict:
+    with connect() as conn:
+        conn.execute(
+            "INSERT INTO projects "
+            "(project_id, tenant_id, name, description, archived, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, 0, ?, ?)",
+            (project_id, tenant_id, name, description, now_iso, now_iso),
+        )
+        for aid in agent_ids:
+            conn.execute(
+                "INSERT OR IGNORE INTO project_members "
+                "(project_id, tenant_id, agent_id, role, added_at) "
+                "VALUES (?, ?, ?, '', ?)",
+                (project_id, tenant_id, aid, now_iso),
+            )
+        conn.commit()
+        row = conn.execute(
+            "SELECT * FROM projects WHERE tenant_id = ? AND project_id = ?",
+            (tenant_id, project_id),
+        ).fetchone()
+        return _hydrate_project(conn, row)
+
+
+def existing_agent_ids(tenant_id: str, agent_ids: list[str]) -> set[str]:
+    if not agent_ids:
+        return set()
+    placeholders = ",".join("?" for _ in agent_ids)
+    with connect() as conn:
+        rows = conn.execute(
+            f"SELECT agent_id FROM agents WHERE tenant_id = ? AND agent_id IN ({placeholders})",
+            (tenant_id, *agent_ids),
+        ).fetchall()
+    return {r["agent_id"] for r in rows}
+
+
+def list_projects(
+    tenant_id: str,
+    *,
+    include_archived: bool = False,
+    member_agent_id: str | None = None,
+) -> list[dict]:
+    conds = ["tenant_id = ?"]
+    params: list = [tenant_id]
+    if not include_archived:
+        conds.append("archived = 0")
+    if member_agent_id:
+        conds.append(
+            "project_id IN (SELECT project_id FROM project_members WHERE tenant_id = ? AND agent_id = ?)"
+        )
+        params.extend([tenant_id, member_agent_id])
+    where = " AND ".join(conds)
+    with connect() as conn:
+        rows = conn.execute(
+            f"SELECT * FROM projects WHERE {where} ORDER BY created_at ASC, rowid ASC",
+            tuple(params),
+        ).fetchall()
+        return [_hydrate_project(conn, r) for r in rows]
+
+
+def get_project(tenant_id: str, project_id: str) -> dict | None:
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM projects WHERE tenant_id = ? AND project_id = ?",
+            (tenant_id, project_id),
+        ).fetchone()
+        if not row:
+            return None
+        return _hydrate_project(conn, row)
+
+
+def update_project(
+    tenant_id: str,
+    project_id: str,
+    *,
+    name: str | None = None,
+    description: str | None = None,
+    archived: bool | None = None,
+    agent_ids: list[str] | None = None,
+    now_iso: str,
+) -> dict | None:
+    with connect() as conn:
+        existing = conn.execute(
+            "SELECT * FROM projects WHERE tenant_id = ? AND project_id = ?",
+            (tenant_id, project_id),
+        ).fetchone()
+        if not existing:
+            return None
+        new_name = name if name is not None else existing["name"]
+        new_desc = description if description is not None else existing["description"]
+        new_arch = (1 if archived else 0) if archived is not None else existing["archived"]
+        conn.execute(
+            "UPDATE projects SET name = ?, description = ?, archived = ?, updated_at = ? "
+            "WHERE tenant_id = ? AND project_id = ?",
+            (new_name, new_desc, new_arch, now_iso, tenant_id, project_id),
+        )
+        if agent_ids is not None:
+            conn.execute(
+                "DELETE FROM project_members WHERE tenant_id = ? AND project_id = ?",
+                (tenant_id, project_id),
+            )
+            for aid in agent_ids:
+                conn.execute(
+                    "INSERT OR IGNORE INTO project_members "
+                    "(project_id, tenant_id, agent_id, role, added_at) "
+                    "VALUES (?, ?, ?, '', ?)",
+                    (project_id, tenant_id, aid, now_iso),
+                )
+        conn.commit()
+        row = conn.execute(
+            "SELECT * FROM projects WHERE tenant_id = ? AND project_id = ?",
+            (tenant_id, project_id),
+        ).fetchone()
+        return _hydrate_project(conn, row)
+
+
+def delete_project(tenant_id: str, project_id: str) -> bool:
+    with connect() as conn:
+        cur = conn.execute(
+            "DELETE FROM projects WHERE tenant_id = ? AND project_id = ?",
+            (tenant_id, project_id),
+        )
+        if cur.rowcount == 0:
+            return False
+        conn.execute(
+            "DELETE FROM project_members WHERE tenant_id = ? AND project_id = ?",
+            (tenant_id, project_id),
+        )
+        conn.execute(
+            "UPDATE tasks SET project_id = NULL WHERE tenant_id = ? AND project_id = ?",
+            (tenant_id, project_id),
+        )
+        conn.execute(
+            "UPDATE blackboard_posts SET project_id = NULL WHERE tenant_id = ? AND project_id = ?",
+            (tenant_id, project_id),
+        )
+        conn.commit()
+        return True
