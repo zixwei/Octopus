@@ -263,11 +263,12 @@ def can_send_as(tenant_id: str, sender_agent_id: str) -> bool:
 
 
 def can_delegate_task(tenant_id: str, creator_agent_id: str, assignee_agent_id: str) -> bool:
-    """P1-1b (Q2): may `creator_agent_id` (an agent credential) create a task
-    assigned to `assignee_agent_id`? Only consulted for auth_kind == "agent";
-    tenant-key and operator callers are not subject to this whitelist.
-    Fail-closed: a creator absent from AI_FLEET_TASK_DELEGATION for this
-    tenant may not delegate to anyone, including itself."""
+    """Legacy P1-1b (Q2) whitelist helper, kept for compatibility only.
+
+    #qsbm6z superseded it: same-tenant agent dispatch is allowed by
+    default and gated by check_agent_dispatch (can_dispatch switch +
+    rate/depth caps), NOT by AI_FLEET_TASK_DELEGATION. Nothing on the
+    dispatch path consults this helper any more."""
     tenant_map = identity.task_delegation_map().get(tenant_id)
     if not tenant_map:
         return False
@@ -310,12 +311,39 @@ def dispatch_max_depth() -> int:
     return _dispatch_limit("AI_FLEET_DISPATCH_MAX_DEPTH", 5)
 
 
+def _inferred_parent(tenant_id: str, creator_agent_id: str):
+    """#qsbm6z review F2: the task a parent-less dispatch is chained
+    from, inferred server-side. If the dispatcher is currently working
+    an agent-dispatched task (dispatch_depth >= 1), dispatching onward
+    -- to anyone, with or without parent_task_id -- is a chain
+    dispatch from the deepest such held task. Without this, omitting
+    parent_task_id reset every hop to depth 1 and an A->B->A->B loop
+    never hit the depth cap. Tenant/operator-created work (depth 0)
+    does not chain: dispatching out of owner-assigned work is a root
+    dispatch (depth 1)."""
+    held = [
+        t for t in db.list_tasks(tenant_id)
+        if t.get("agent_id") == creator_agent_id
+        and t.get("status") == "working"
+        and int(t.get("dispatch_depth") or 0) >= 1
+    ]
+    if not held:
+        return None
+    return max(held, key=lambda t: (int(t.get("dispatch_depth") or 0),
+                                    t.get("created_at") or ""))
+
+
 def check_agent_dispatch(tenant_id: str, creator_agent_id: str,
                          assignee_agent_id: str | None = None,
                          parent_task_id: str | None = None,
-                         extra_pending: int = 0) -> int:
-    """Gate one agent dispatch. Returns the new task's dispatch depth
-    (1 for a root dispatch, parent depth + 1 down a chain).
+                         extra_pending: int = 0) -> tuple[int, str | None]:
+    """Gate one agent dispatch. Returns (dispatch_depth,
+    effective_parent_task_id): depth 1 for a root dispatch, parent
+    depth + 1 down a chain. The effective parent is the explicit
+    parent_task_id, or -- when that is omitted (or shallower than the
+    work the dispatcher is holding) -- the inferred parent from
+    _inferred_parent, so the depth cap cannot be bypassed by leaving
+    parent_task_id out. Callers must store the effective parent.
 
     Raises DispatchDenied: 403 can_dispatch off / assignee not in this
     tenant (unknown and cross-tenant are indistinguishable) / depth
@@ -346,17 +374,25 @@ def check_agent_dispatch(tenant_id: str, creator_agent_id: str,
             f"agent '{creator_agent_id}' dispatch rate limit reached "
             f"({dispatch_rate_per_minute()}/minute); retry later")
     depth = 1
+    effective_parent_id = None
     if parent_task_id:
         parent = db.get_task(parent_task_id)
         if parent is None or parent["tenant_id"] != tenant_id:
             raise DispatchDenied(400, "parent task not found")
         depth = int(parent.get("dispatch_depth") or 0) + 1
-        if depth > dispatch_max_depth():
-            raise DispatchDenied(
-                403,
-                f"dispatch depth limit reached ({dispatch_max_depth()}); "
-                f"chain dispatch refused (循环派活深度上限)")
-    return depth
+        effective_parent_id = parent_task_id
+    inferred = _inferred_parent(tenant_id, creator_agent_id)
+    if inferred is not None:
+        inferred_depth = int(inferred.get("dispatch_depth") or 0) + 1
+        if inferred_depth > depth:
+            depth = inferred_depth
+            effective_parent_id = inferred["task_id"]
+    if depth > dispatch_max_depth():
+        raise DispatchDenied(
+            403,
+            f"dispatch depth limit reached ({dispatch_max_depth()}); "
+            f"chain dispatch refused (循环派活深度上限)")
+    return depth, effective_parent_id
 
 
 def record_agent_dispatch(tenant_id: str, creator_agent_id: str,

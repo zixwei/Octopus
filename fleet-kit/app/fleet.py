@@ -280,6 +280,18 @@ def _ledger_fleet_event(conn, tenant_id, board, ev):
 
 def add_task(tenant_id, auth, task_id, title, depends_on=(), hub_task_id=None,
              reviewer=None, assignee=None, level="normal", acceptance=""):
+    # #qsbm6z review F3: one normalization + self-review guard for every
+    # card-creation path (agent key and tenant key alike; Board.add_task
+    # enforces the same rule as a backstop). reviewer == assignee would
+    # let the executor accept its own card, so it is refused at
+    # creation. A card with no assignee is allowed: it enters the open
+    # claim pool （待领池）.
+    assignee = (assignee or "").strip().lower() or None
+    reviewer = (reviewer or "").strip().lower() or None
+    if assignee and reviewer and assignee == reviewer:
+        raise ValueError(
+            f"reviewer {reviewer} may not be the assignee "
+            "(执行者不能自验收: reviewer must differ from assignee)")
     if hub_task_id is not None:
         hub = db.get_task(hub_task_id)
         if hub is None or hub["tenant_id"] != tenant_id:

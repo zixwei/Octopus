@@ -52,6 +52,9 @@ def fresh_db(tmp_path, monkeypatch):
 
     monkeypatch.setenv("AI_FLEET_TENANT_API_KEYS", json.dumps(keyhash.hash_key_map(TENANT_KEYS)))
     monkeypatch.setenv("AI_FLEET_AGENT_API_KEYS", json.dumps(keyhash.hash_key_map(AGENT_KEYS)))
+    # #qsbm6z: the concurrency test dispatches 2*ROUNDS tasks as orch
+    # inside a minute; the dispatch rate cap is not what it tests.
+    monkeypatch.setenv("AI_FLEET_DISPATCH_RATE_PER_MINUTE", "10000")
     import app.config as config
 
     config.DATABASE_PATH = str(db_path)

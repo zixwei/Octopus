@@ -217,3 +217,85 @@ def test_dispatch_never_bypasses_r01_approval(fleet):
         assert approve.status_code == 403, approve.text
     else:
         assert r.status_code in (401, 403), r.text
+
+
+def _set_working(client, task_id, headers):
+    r = client.post(f"/tasks/{task_id}/status", headers=headers,
+                    json={"status": "working"})
+    assert r.status_code == 200, r.text
+
+
+def test_depth_cap_not_bypassed_by_omitting_parent(fleet, monkeypatch):
+    # Review F2: A->B->A->B with NO parent_task_id anywhere must still
+    # chain (server infers the parent from the working task the
+    # dispatcher holds) and hit the depth cap.
+    monkeypatch.setenv("AI_FLEET_DISPATCH_MAX_DEPTH", "2")
+    r1 = fleet.post("/tasks", headers=WUSE, json={
+        "agent_id": "antigravity", "title": "A->B"})
+    assert r1.status_code == 200, r1.text
+    assert r1.json()["dispatch_depth"] == 1
+    _set_working(fleet, r1.json()["task_id"], ANTI)
+    r2 = fleet.post("/tasks", headers=ANTI, json={
+        "agent_id": "wuse", "title": "B->A, no parent"})
+    assert r2.status_code == 200, r2.text
+    assert r2.json()["dispatch_depth"] == 2
+    assert r2.json()["parent_task_id"] == r1.json()["task_id"]
+    _set_working(fleet, r2.json()["task_id"], WUSE)
+    r3 = fleet.post("/tasks", headers=WUSE, json={
+        "agent_id": "antigravity", "title": "A->B again, no parent"})
+    assert r3.status_code == 403, r3.text
+    assert "depth" in r3.json()["detail"]
+    # A shallow explicit parent does not reset the chain either.
+    r4 = fleet.post("/tasks", headers=WUSE, json={
+        "agent_id": "antigravity", "title": "A->B, shallow parent",
+        "parent_task_id": r1.json()["task_id"]})
+    assert r4.status_code == 403, r4.text
+
+
+def test_card_reviewer_may_not_be_assignee(fleet):
+    # Review F3: refused on the agent path and the tenant path alike,
+    # case/whitespace variants included; nothing is created.
+    for headers, card_id, assignee, reviewer in (
+        (WUSE, "card-self-review", "xuse", "xuse"),
+        (ADMIN, "card-self-review-tenant", "xuse", " XUSE "),
+    ):
+        r = fleet.post("/fleet/tasks", headers=headers, json={
+            "task_id": card_id, "title": "自验收",
+            "assignee": assignee, "reviewer": reviewer})
+        assert r.status_code == 400, r.text
+        assert "reviewer" in r.json()["detail"]
+    board = fleet.get("/fleet/board", headers=ADMIN).json()
+    ids = [t["id"] for t in board["tasks"]] \
+        if isinstance(board, dict) else []
+    assert "card-self-review" not in ids
+    assert "card-self-review-tenant" not in ids
+    # A different reviewer is fine.
+    ok = fleet.post("/fleet/tasks", headers=WUSE, json={
+        "task_id": "card-reviewed", "title": "他验收",
+        "assignee": "xuse", "reviewer": "wuse"})
+    assert ok.status_code == 200, ok.text
+
+
+def test_card_assignee_case_normalized(fleet):
+    r = fleet.post("/fleet/tasks", headers=WUSE, json={
+        "task_id": "card-case", "title": "大小写",
+        "assignee": " XUSE ", "reviewer": " WUSE "})
+    assert r.status_code == 200, r.text
+    assert r.json()["assignee"] == "xuse"
+    assert r.json()["reviewer"] == "wuse"
+    claim = fleet.post("/fleet/tasks/card-case/claim",
+                       headers=XUSE, json={})
+    assert claim.status_code == 200, claim.text
+
+
+def test_agent_card_without_assignee_enters_claim_pool(fleet):
+    # Explicitly allowed: no assignee = open claim pool （待领池）,
+    # claimable by another same-tenant member. The creator claiming
+    # its own pool card still cannot accept it (holder != reviewer).
+    r = fleet.post("/fleet/tasks", headers=WUSE, json={
+        "task_id": "card-pool", "title": "待领", "reviewer": "wuse"})
+    assert r.status_code == 200, r.text
+    assert r.json()["assignee"] is None
+    claim = fleet.post("/fleet/tasks/card-pool/claim",
+                       headers=XUSE, json={})
+    assert claim.status_code == 200, claim.text
