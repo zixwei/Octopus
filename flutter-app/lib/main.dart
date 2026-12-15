@@ -27,16 +27,12 @@ import 'core/tunnel.dart';
 import 'core/window_bounds.dart';
 import 'pages/agents_page.dart';
 import 'pages/approvals_page.dart';
-import 'pages/budget_page.dart';
-import 'pages/connectors_page.dart';
-import 'pages/files_page.dart';
 import 'pages/login_page.dart';
 import 'pages/memory_page.dart';
 import 'pages/search_page.dart';
-import 'pages/secrets_page.dart';
 import 'pages/skillpedia_page.dart';
 import 'pages/tasks_page.dart';
-import 'pages/workflows_page.dart';
+import 'pages/workspace_hubs.dart';
 import 'theme/app_theme.dart';
 import 'widgets/app_top_bar.dart';
 import 'widgets/window_controls.dart';
@@ -371,7 +367,7 @@ Future<void> main() async {
         ),
       ),
       onDidReceiveNotificationResponse: (NotificationResponse r) async {
-        if (r.payload == 'approvals') notificationNavTarget.value = 3;
+        if (r.payload == 'approvals') notificationNavTarget.value = 2;
         await windowManager.show();
         await windowManager.focus();
       },
@@ -972,26 +968,22 @@ class MainShell extends ConsumerStatefulWidget {
 }
 
 class _MainShellState extends ConsumerState<MainShell> {
-  static const List<String> _pageKeys = <String>[
-    'agents', 'connectors', 'tasks', 'approvals', 'budget', 'workflows',
-    'secrets', 'skillpedia', 'files', 'search', 'memory',
-  ];
+  static const int _approvalsNavIndex = 2;
   static const List<_NavEntry> _entries = <_NavEntry>[
-    _NavEntry(label: 'Agents', icon: Icons.smart_toy_outlined),
-    _NavEntry(label: '连接器', icon: Icons.cable_outlined),
+    _NavEntry(label: '工作台', icon: Icons.forum_outlined),
     _NavEntry(label: '任务', icon: Icons.checklist_outlined),
     _NavEntry(label: '批准', icon: Icons.fact_check_outlined),
-    _NavEntry(label: '预算', icon: Icons.account_balance_wallet_outlined),
-    _NavEntry(label: '工作流', icon: Icons.account_tree_outlined),
-    _NavEntry(label: '密钥库', icon: Icons.key_outlined),
     _NavEntry(label: 'Skillpedia', icon: Icons.menu_book_outlined,
         assetIcon: 'assets/skillpedia-ball.png'),
-    _NavEntry(label: '文件', icon: Icons.folder_outlined),
+    _NavEntry(label: '资源', icon: Icons.folder_copy_outlined),
+    _NavEntry(label: '管理', icon: Icons.tune_outlined),
     _NavEntry(label: '搜索', icon: Icons.search),
     _NavEntry(label: '记忆', icon: Icons.menu_book_outlined),
   ];
 
   late int _selectedIndex;
+  int _assetsInitialTab = 0;
+  int _adminInitialTab = 0;
 
   // 主壳级 SSE: 供标题栏胶囊、Hub 状态行、配对状态、待批准角标、系统通知共用。
   EventStream? _stream;
@@ -1013,8 +1005,36 @@ class _MainShellState extends ConsumerState<MainShell> {
     _embeddedHubUrl = embeddedHub.credentials?.hubUrl;
     embeddedHub.addListener(_onEmbeddedHubChanged);
     final String start = appPrefs.value['startPage'] as String? ?? 'agents';
-    final int idx = _pageKeys.indexOf(start == 'budgets' ? 'budget' : start);
-    _selectedIndex = idx < 0 ? 0 : idx;
+    switch (start) {
+      case 'tasks':
+        _selectedIndex = 1;
+      case 'approvals':
+        _selectedIndex = _approvalsNavIndex;
+      case 'skillpedia':
+        _selectedIndex = 3;
+      case 'workflows':
+        _selectedIndex = 4;
+        _assetsInitialTab = 0;
+      case 'files':
+        _selectedIndex = 4;
+        _assetsInitialTab = 1;
+      case 'connectors':
+        _selectedIndex = 5;
+        _adminInitialTab = 0;
+      case 'budget':
+      case 'budgets':
+        _selectedIndex = 5;
+        _adminInitialTab = 1;
+      case 'secrets':
+        _selectedIndex = 5;
+        _adminInitialTab = 2;
+      case 'search':
+        _selectedIndex = 6;
+      case 'memory':
+        _selectedIndex = 7;
+      default:
+        _selectedIndex = 0;
+    }
     notificationNavTarget.addListener(_onNotificationNav);
     _connectStream();
     _refreshApprovals();
@@ -1240,22 +1260,16 @@ class _MainShellState extends ConsumerState<MainShell> {
     if (_selectedIndex == 0) {
       page = AgentsPage(topBanner: _updateBanner());
     } else if (_selectedIndex == 1) {
-      page = const ConnectorsPage();
-    } else if (_selectedIndex == 2) {
       page = const TasksPage();
-    } else if (_selectedIndex == 3) {
+    } else if (_selectedIndex == 2) {
       page = const ApprovalsPage();
-    } else if (_selectedIndex == 4) {
-      page = const BudgetPage();
-    } else if (_selectedIndex == 5) {
-      page = const WorkflowsPage();
-    } else if (_selectedIndex == 6) {
-      page = const SecretsPage();
-    } else if (_selectedIndex == 7) {
+    } else if (_selectedIndex == 3) {
       page = const SkillpediaPage();
-    } else if (_selectedIndex == 8) {
-      page = const FilesPage();
-    } else if (_selectedIndex == 9) {
+    } else if (_selectedIndex == 4) {
+      page = AssetsHubPage(initialTab: _assetsInitialTab);
+    } else if (_selectedIndex == 5) {
+      page = AdminHubPage(initialTab: _adminInitialTab);
+    } else if (_selectedIndex == 6) {
       page = const SearchPage();
     } else {
       page = const MemoryPage();
@@ -1357,7 +1371,7 @@ class _MainShellState extends ConsumerState<MainShell> {
                       destinations: <NavigationRailDestination>[
                         for (int i = 0; i < _entries.length - 2; i++)
                           NavigationRailDestination(
-                            icon: i == 3 && _pendingCount > 0
+                            icon: i == _approvalsNavIndex && _pendingCount > 0
                                 ? Badge(
                                     backgroundColor: AppColors.accent,
                                     textColor: Colors.white,
@@ -2533,7 +2547,7 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
                       ),
                       const SizedBox(height: AppSpacing.sm),
                       _choice('启动时打开', 'startPage', const <MapEntry<String, String>>[
-                        MapEntry<String, String>('agents', 'Agents'),
+                        MapEntry<String, String>('agents', '工作台 (Agents)'),
                         MapEntry<String, String>('tasks', '任务'),
                         MapEntry<String, String>('approvals', '批准'),
                         MapEntry<String, String>('budgets', '预算'),
