@@ -1899,6 +1899,8 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
           ..clear()
           ..addAll(kept);
       });
+      // 拉回声对账撤本地气泡, 待回复提示随即接上 (#204)。
+      unawaited(_loadMessages(forceScroll: true));
     } on ApiException catch (e) {
       _markLocalFailed(local, e.message);
     } catch (_) {
