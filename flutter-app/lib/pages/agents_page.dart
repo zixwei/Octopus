@@ -22,6 +22,7 @@ import '../core/vendor_logos.dart';
 import '../theme/app_theme.dart';
 import 'global_board_pane.dart';
 import 'group_chat_pane.dart';
+import 'project_dialog.dart';
 
 /// 两端统一的四种 agent 状态 (§4.3)。
 enum AgentState { running, idle, waiting, offline }
@@ -261,6 +262,8 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
   String? _openAgentId;
   // 群聊 v0.1: Hub 排好序 (置顶在前); 右侧同一时间只开一个成员或一个群。
   List<GroupChat> _groupChats = <GroupChat>[];
+  List<ProjectItem> _projects = <ProjectItem>[];
+  String? _selectedProjectId;
   String? _openChatId;
   String _query = '';
   /// 全局看板抽屉展开覆盖: null 时宽屏 (>=980) 默认展开, 窄屏默认收起。
@@ -395,6 +398,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
       });
       unawaited(_fillSubscriptionVendors());
       unawaited(_refreshGroupChats());
+    unawaited(_refreshProjects());
       unawaited(_refreshFleet());
       unawaited(_refreshQuota());
       unawaited(_refreshUnread());
@@ -518,12 +522,90 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
     return null;
   }
 
+  ProjectItem? get _selectedProject {
+    final String? pid = _selectedProjectId;
+    if (pid == null) return null;
+    for (final ProjectItem p in _projects) {
+      if (p.projectId == pid) return p;
+    }
+    return null;
+  }
+
+  Future<void> _refreshProjects() async {
+    try {
+      final List<ProjectItem> items =
+          await ref.read(apiClientProvider).listProjects();
+      if (!mounted) return;
+      setState(() {
+        _projects = items;
+        if (_selectedProjectId != null &&
+            !items.any((ProjectItem p) => p.projectId == _selectedProjectId)) {
+          _selectedProjectId = null;
+        }
+      });
+    } catch (_) {
+      // 旧版 Hub 不支持 /projects 时静默降级为全部项目视图。
+    }
+  }
+
+  Future<void> _openProjectEditor({ProjectItem? existing}) async {
+    final ProjectFormResult? res = await showProjectEditorDialog(
+      context,
+      existing: existing,
+      allAgents: _members,
+    );
+    if (res == null || !mounted) return;
+    final ApiClient api = ref.read(apiClientProvider);
+    try {
+      if (res.deleteRequested && existing != null) {
+        await api.deleteProject(existing.projectId);
+        if (!mounted) return;
+        setState(() {
+          if (_selectedProjectId == existing.projectId) {
+            _selectedProjectId = null;
+          }
+        });
+        await _refreshProjects();
+        return;
+      }
+      if (existing == null) {
+        final ProjectItem created = await api.createProject(
+          name: res.name,
+          description: res.description,
+          agentIds: res.agentIds,
+        );
+        await _refreshProjects();
+        if (!mounted) return;
+        setState(() => _selectedProjectId = created.projectId);
+      } else {
+        await api.updateProject(
+          existing.projectId,
+          name: res.name,
+          description: res.description,
+          agentIds: res.agentIds,
+        );
+        await _refreshProjects();
+      }
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('项目操作失败: ${e.message}')),
+      );
+    }
+  }
+
   List<GroupChat> get _listGroupChats {
     final String q = _query.trim().toLowerCase();
-    if (q.isEmpty) return _groupChats;
-    return _groupChats
-        .where((GroupChat c) => c.name.toLowerCase().contains(q))
-        .toList();
+    final ProjectItem? proj = _selectedProject;
+    final Set<String>? allowed =
+        proj == null ? null : proj.memberAgentIds.toSet();
+    return _groupChats.where((GroupChat c) {
+      if (q.isNotEmpty && !c.name.toLowerCase().contains(q)) return false;
+      if (allowed != null && allowed.isNotEmpty) {
+        return c.members.any((GroupChatMember m) => allowed.contains(m.agentId));
+      }
+      return true;
+    }).toList();
   }
 
   void _openAgent(String agentId) {
@@ -705,8 +787,12 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
   /// 否则拖完落位会被本地规则盖回去。
   List<Agent> get _listAgents {
     final String q = _query.trim().toLowerCase();
+    final ProjectItem? proj = _selectedProject;
+    final Set<String>? allowed =
+        proj == null ? null : proj.memberAgentIds.toSet();
     final List<Agent> list = _members
         .where((Agent a) => a.agentId != _mainSlotId)
+        .where((Agent a) => allowed == null || allowed.contains(a.agentId))
         .where((Agent a) => !_onlyUnread || _unreadOf(a.agentId) > 0)
         .where((Agent a) =>
             q.isEmpty ||
@@ -917,6 +1003,8 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
             widget.topBanner!,
             const SizedBox(height: AppSpacing.md),
           ],
+          _buildProjectBar(context),
+          const SizedBox(height: AppSpacing.sm),
           Expanded(
             child: LayoutBuilder(
               builder: (BuildContext context, BoxConstraints constraints) {
@@ -987,6 +1075,15 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                           child: GlobalBoardPane(
                             tasks: _tasks,
                             refreshTick: _refreshTick,
+                            project: _selectedProject,
+                            projectAgents: _selectedProject == null
+                                ? _members
+                                : _members
+                                    .where((Agent a) => _selectedProject!
+                                        .memberAgentIds
+                                        .contains(a.agentId))
+                                    .toList(),
+                            onTaskCreated: () => unawaited(_refresh()),
                             onClose: () =>
                                 setState(() => _boardVisibleOverride = false),
                           ),
@@ -997,6 +1094,65 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                 );
               },
             ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildProjectBar(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final ProjectItem? active = _selectedProject;
+    return SizedBox(
+      height: 34,
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              children: <Widget>[
+                _ProjectPill(
+                  key: const Key('project-pill-all'),
+                  label: '全部项目',
+                  selected: active == null,
+                  onTap: () => setState(() => _selectedProjectId = null),
+                ),
+                for (final ProjectItem p in _projects) ...<Widget>[
+                  const SizedBox(width: AppSpacing.xs),
+                  _ProjectPill(
+                    key: Key('project-pill-${p.projectId}'),
+                    label: '${p.name} · ${p.memberAgentIds.length}',
+                    selected: active?.projectId == p.projectId,
+                    onTap: () =>
+                        setState(() => _selectedProjectId = p.projectId),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          if (active != null) ...<Widget>[
+            const SizedBox(width: AppSpacing.xs),
+            OutlinedButton.icon(
+              key: const Key('project-manage-members-button'),
+              onPressed: () => _openProjectEditor(existing: active),
+              style: OutlinedButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+              ),
+              icon: const Icon(Icons.group_outlined, size: 15),
+              label: Text('管理成员', style: theme.textTheme.labelSmall),
+            ),
+          ],
+          const SizedBox(width: AppSpacing.xs),
+          OutlinedButton.icon(
+            key: const Key('project-create-button'),
+            onPressed: () => _openProjectEditor(),
+            style: OutlinedButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+            ),
+            icon: const Icon(Icons.add, size: 15),
+            label: Text('新建项目', style: theme.textTheme.labelSmall),
           ),
         ],
       ),
@@ -3339,6 +3495,50 @@ class _WakeChannelDialogState extends State<WakeChannelDialog> {
           child: const Text('保存'),
         ),
       ],
+    );
+  }
+}
+
+class _ProjectPill extends StatelessWidget {
+  const _ProjectPill({
+    super.key,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    return InkWell(
+      borderRadius: BorderRadius.circular(AppRadius.small),
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(AppRadius.small),
+          color: selected
+              ? AppColors.accent
+              : theme.colorScheme.surface.withValues(alpha: 0.45),
+          border: Border.all(
+            color: selected ? AppColors.accent : theme.dividerColor,
+          ),
+        ),
+        alignment: Alignment.center,
+        child: Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: theme.textTheme.labelSmall?.copyWith(
+            color: selected ? Colors.white : theme.textTheme.bodyMedium?.color,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      ),
     );
   }
 }

@@ -1589,6 +1589,7 @@ class TaskIn(BaseModel):
     # REQUIRED so task bodies written before T10 keep working unchanged.
     task_class: str = "REQUIRED"
     work_kind: str | None = None
+    project_id: str | None = None
     # #k0v13z (whitepaper v1.1 §7.3, design §2.2): atomic dispatch. When
     # body is set, the task body message (event_type task.body) is written
     # in the same transaction as the task, so there is never a task
@@ -1656,6 +1657,9 @@ def create_task(body: TaskIn, auth=Depends(require_task_auth)):
         tenant_id = agent["tenant_id"]
     else:
         tenant_id = auth["tenant_id"]
+    clean_project_id = (body.project_id or "").strip() or None
+    if clean_project_id is not None and not db.get_project(tenant_id, clean_project_id):
+        raise HTTPException(status_code=404, detail="project not found")
     dispatch_depth = 0
     effective_parent_id = body.parent_task_id
     if auth.get("auth_kind") == "agent":
@@ -1742,6 +1746,9 @@ def create_task(body: TaskIn, auth=Depends(require_task_auth)):
             sender_agent_id=auth.get("agent_id"),
             level=body.level,
         )
+    if clean_project_id is not None and task.get("stored", True):
+        db.set_task_project(tenant_id, task["task_id"], clean_project_id)
+        task["project_id"] = clean_project_id
     return task
 
 
@@ -1888,12 +1895,17 @@ def _is_task_participant(task: dict, agent_id: str) -> bool:
 
 
 @app.get("/tasks")
-def list_tasks(group_id: str | None = None, auth=Depends(require_api_key)):
+def list_tasks(
+    group_id: str | None = None,
+    project_id: str | None = None,
+    auth=Depends(require_api_key),
+):
     # #qela9z: tenant key sees its whole tenant; an agent credential
     # only sees tasks it participates in.
     return orchestration.list_tasks(
         auth["tenant_id"], group_id=group_id,
         participant_agent_id=auth.get("agent_id"),
+        project_id=(project_id or "").strip() or None,
     )
 
 
@@ -4843,3 +4855,5 @@ def github_link_pr(body: GithubPrLinkIn, auth=Depends(require_api_key)):
 from app import blackboard as _blackboard_mod
 
 app.include_router(_blackboard_mod.router)
+from app import projects as _projects_mod
+app.include_router(_projects_mod.router)

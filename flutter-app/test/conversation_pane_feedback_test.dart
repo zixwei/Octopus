@@ -21,9 +21,13 @@ class _TestAuthStore extends AuthStore {
 class _ChatFakeApiClient extends ApiClient {
 
   @override
+  Future<List<ProjectItem>> listProjects() async => const <ProjectItem>[];
+
+  @override
   Future<BlackboardData> listBlackboard({
     int limit = 30,
     bool pinnedOnly = false,
+    String? projectId,
   }) async =>
       const BlackboardData(
         posts: <BlackboardPost>[],
