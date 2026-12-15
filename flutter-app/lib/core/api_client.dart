@@ -15,9 +15,13 @@ final Provider<ApiClient> apiClientProvider = Provider<ApiClient>(
 
 /// 对 Dio 的统一封装: 自动附加租户密钥、超时控制、错误映射。
 class ApiClient {
-  ApiClient({required AuthStore authStore, Dio? dio})
-      : _authStore = authStore,
-        _dio = dio ?? Dio() {
+  ApiClient({
+    required AuthStore authStore,
+    Dio? dio,
+    List<Duration> retryDelays = defaultRetryDelays,
+  })  : _authStore = authStore,
+        _dio = dio ?? Dio(),
+        _retryDelays = retryDelays {
     _dio.options.connectTimeout = AppConfig.connectTimeout;
     _dio.options.receiveTimeout = AppConfig.receiveTimeout;
     _dio.interceptors.add(
@@ -25,8 +29,18 @@ class ApiClient {
     );
   }
 
+  /// 远程模式经 Tailscale Funnel 跨境中继, 连接偶发被掐/超时
+  /// (2026-12-15 真机 Agents 页红字"请求超时")。Hub 本身响应
+  /// <1s, 失败几乎都是链路抖动, 自动重试即可自愈, 不该让用户
+  /// 手动点重试。退避两档, 共 3 次尝试。
+  static const List<Duration> defaultRetryDelays = <Duration>[
+    Duration(milliseconds: 800),
+    Duration(seconds: 2),
+  ];
+
   final AuthStore _authStore;
   final Dio _dio;
+  final List<Duration> _retryDelays;
 
   Future<void> _onRequest(
     RequestOptions options,
@@ -47,6 +61,7 @@ class ApiClient {
   }) async {
     final Response<dynamic> response = await _request(
       () => _dio.get<dynamic>(path, queryParameters: queryParameters),
+      retryable: true,
     );
     return asJsonMap(response.data);
   }
@@ -57,6 +72,7 @@ class ApiClient {
   }) async {
     final Response<dynamic> response = await _request(
       () => _dio.get<dynamic>(path, queryParameters: queryParameters),
+      retryable: true,
     );
     return asJsonList(response.data);
   }
@@ -64,9 +80,11 @@ class ApiClient {
   Future<Map<String, dynamic>> post(
     String path, {
     Object? data,
+    bool retryable = false,
   }) async {
     final Response<dynamic> response = await _request(
       () => _dio.post<dynamic>(path, data: data),
+      retryable: retryable,
     );
     return asJsonMap(response.data);
   }
@@ -74,9 +92,11 @@ class ApiClient {
   Future<Map<String, dynamic>> put(
     String path, {
     Object? data,
+    bool retryable = false,
   }) async {
     final Response<dynamic> response = await _request(
       () => _dio.put<dynamic>(path, data: data),
+      retryable: retryable,
     );
     return asJsonMap(response.data);
   }
@@ -84,16 +104,22 @@ class ApiClient {
   Future<Map<String, dynamic>> patch(
     String path, {
     Object? data,
+    bool retryable = false,
   }) async {
     final Response<dynamic> response = await _request(
       () => _dio.patch<dynamic>(path, data: data),
+      retryable: retryable,
     );
     return asJsonMap(response.data);
   }
 
-  Future<Map<String, dynamic>> delete(String path) async {
+  Future<Map<String, dynamic>> delete(
+    String path, {
+    bool retryable = false,
+  }) async {
     final Response<dynamic> response = await _request(
       () => _dio.delete<dynamic>(path),
+      retryable: retryable,
     );
     return asJsonMap(response.data);
   }
@@ -111,10 +137,16 @@ class ApiClient {
     String agentId = '',
     String name = '',
   }) {
-    return post('/connect-codes', data: <String, dynamic>{
-      'agent_id': agentId,
-      'name': name,
-    });
+    // 建成员幂等 (已建好的不会重复建), 链路抖动时自动重试,
+    // 不再把"请求超时"红字甩给用户手动点。
+    return post(
+      '/connect-codes',
+      data: <String, dynamic>{
+        'agent_id': agentId,
+        'name': name,
+      },
+      retryable: true,
+    );
   }
 
   /// 密钥库 (docs/secret-vault.md): 管理端只见名字与授权名单,
@@ -905,13 +937,31 @@ class ApiClient {
     return GlobalSearchResult.fromJson(data);
   }
 
+  /// [retryable] 只给幂等请求 (GET、建成员等): 连接被掐/超时
+  /// 时按退避自动重试, 3 次都失败才把错误抛给界面。非幂等写
+  /// 请求结果未知时不自动重试, 避免重复执行; 有状态码的明确
+  /// 拒绝 (badResponse) 永不重试。
   Future<Response<dynamic>> _request(
-    Future<Response<dynamic>> Function() action,
-  ) async {
-    try {
-      return await action();
-    } on DioException catch (error) {
-      throw _mapError(error);
+    Future<Response<dynamic>> Function() action, {
+    bool retryable = false,
+  }) async {
+    int attempt = 0;
+    while (true) {
+      try {
+        return await action();
+      } on DioException catch (error) {
+        final bool transient = error.response == null &&
+            (error.type == DioExceptionType.connectionTimeout ||
+                error.type == DioExceptionType.sendTimeout ||
+                error.type == DioExceptionType.receiveTimeout ||
+                error.type == DioExceptionType.connectionError ||
+                error.type == DioExceptionType.unknown);
+        if (!retryable || !transient || attempt >= _retryDelays.length) {
+          throw _mapError(error);
+        }
+        await Future<void>.delayed(_retryDelays[attempt]);
+        attempt++;
+      }
     }
   }
 
