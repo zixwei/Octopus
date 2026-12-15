@@ -1,7 +1,7 @@
 {
-  "notes": "0.1.74: 远程建成员/发消息超时修复, console 发送修复, 路由器 harness 与 Nexus 证明。已装旧版可程序内升级。",
-  "version": "0.1.74",
-  "windows_sha256": "5948f713200143c6d740fa673af1643d36133c18a737b6d845455715eab3d0e9",
+  "notes": "0.1.75: agent 互派任务与建卡指派, 成本账真实用量分单位, 已读未读收件箱, 断开 Agent, 拖动排序, 状态口径统一, 自动更新修复, 发送即时渲染, Nexus 证明登记, 会话气泡时间戳, 连接弹窗总超时。已装旧版可程序内升级。",
+  "version": "0.1.75",
+  "windows_sha256": "d3ee5d12d59152c4e630978d00b3385511ddf312b6a4c6484f3ae84083f2fe0f",
   "windows_size_mb": 42.6,
-  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.74/agent-fleet-setup-0.1.74.exe"
+  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.75/agent-fleet-setup-0.1.75.exe"
 }
