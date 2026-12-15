@@ -894,6 +894,23 @@ CREATE TABLE IF NOT EXISTS repo_locks (
 );
 CREATE INDEX IF NOT EXISTS idx_repo_locks_tenant_repo
     ON repo_locks (tenant_id, repo, released_at);
+
+-- Classroom Blackboard: shared facts, rules, and task notices visible to all agents.
+CREATE TABLE IF NOT EXISTS blackboard_posts (
+    post_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL DEFAULT 'default',
+    author TEXT NOT NULL DEFAULT 'owner',
+    kind TEXT NOT NULL DEFAULT 'fact',
+    title TEXT NOT NULL DEFAULT '',
+    content TEXT NOT NULL,
+    mentions_json TEXT NOT NULL DEFAULT '[]',
+    pinned INTEGER NOT NULL DEFAULT 0,
+    task_id TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_blackboard_tenant_pinned
+    ON blackboard_posts(tenant_id, pinned, created_at);
+
 """
 
 
@@ -6176,3 +6193,83 @@ def inbox_mark_unread(tenant_id, agent_id, reader="console", message_id=None):
             (tenant_id, reader, agent_id, message_id))
         conn.commit()
         return cur.rowcount
+
+
+# --- Classroom Blackboard --------------------------------------------------
+
+
+def _blackboard_row_to_dict(row) -> dict:
+    d = dict(row)
+    d["pinned"] = bool(d.get("pinned", 0))
+    try:
+        d["mentions"] = json.loads(d.pop("mentions_json", "[]") or "[]")
+    except Exception:
+        d["mentions"] = []
+    return d
+
+
+def insert_blackboard_post(
+    *,
+    post_id: str,
+    tenant_id: str,
+    author: str,
+    kind: str,
+    title: str,
+    content: str,
+    mentions: list,
+    pinned: bool,
+    task_id: str | None,
+    created_at: str,
+) -> dict:
+    with connect() as conn:
+        conn.execute(
+            "INSERT INTO blackboard_posts ("
+            "post_id, tenant_id, author, kind, title, content, "
+            "mentions_json, pinned, task_id, created_at"
+            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                post_id, tenant_id, author, kind, title, content,
+                json.dumps(mentions or [], ensure_ascii=False),
+                1 if pinned else 0, task_id, created_at,
+            ),
+        )
+        conn.commit()
+        row = conn.execute(
+            "SELECT * FROM blackboard_posts WHERE tenant_id = ? AND post_id = ?",
+            (tenant_id, post_id),
+        ).fetchone()
+    return _blackboard_row_to_dict(row)
+
+
+def list_blackboard_posts(
+    tenant_id: str,
+    *,
+    limit: int = 20,
+    pinned_only: bool = False,
+) -> list[dict]:
+    lim = max(1, min(int(limit), 100))
+    where = "tenant_id = ?" + (" AND pinned = 1" if pinned_only else "")
+    sql = (
+        f"SELECT * FROM blackboard_posts WHERE {where} "
+        "ORDER BY pinned DESC, created_at DESC, rowid DESC LIMIT ?"
+    )
+    with connect() as conn:
+        rows = conn.execute(sql, (tenant_id, lim)).fetchall()
+    return [_blackboard_row_to_dict(r) for r in rows]
+
+
+def set_blackboard_pinned(tenant_id: str, post_id: str, pinned: bool) -> dict | None:
+    with connect() as conn:
+        cur = conn.execute(
+            "UPDATE blackboard_posts SET pinned = ? "
+            "WHERE tenant_id = ? AND post_id = ?",
+            (1 if pinned else 0, tenant_id, post_id),
+        )
+        conn.commit()
+        if cur.rowcount == 0:
+            return None
+        row = conn.execute(
+            "SELECT * FROM blackboard_posts WHERE tenant_id = ? AND post_id = ?",
+            (tenant_id, post_id),
+        ).fetchone()
+    return _blackboard_row_to_dict(row)

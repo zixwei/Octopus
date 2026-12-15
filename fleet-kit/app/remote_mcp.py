@@ -16,6 +16,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 
 from app import api_adapter as adapter_service
+from app import blackboard as blackboard_service
 from app import group_chats as group_chat_service
 from app import runners as runner_service
 from app import storage as db
@@ -260,6 +261,40 @@ TOOLS_SPEC = [
                 "task_id": {"type": "string"},
                 "limit": {"type": "integer", "default": 5},
             },
+        },
+    },
+    {
+        "name": "post_blackboard",
+        "description": "Write a shared fact, rule, or @mention notice onto the classroom blackboard visible to all agents.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "content": {"type": "string"},
+                "title": {"type": "string"},
+                "kind": {"type": "string", "enum": ["fact", "task_notice", "rule", "handoff_note"], "default": "fact"},
+                "mentions": {"type": "array", "items": {"type": "string"}},
+                "pinned": {"type": "boolean", "default": False},
+            },
+            "required": ["content"],
+        },
+    },
+    {
+        "name": "read_blackboard",
+        "description": "Read shared classroom blackboard facts, rules, and notices.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "limit": {"type": "integer", "default": 20},
+                "pinned_only": {"type": "boolean", "default": False},
+            },
+        },
+    },
+    {
+        "name": "classroom_brief",
+        "description": "Get the full classroom brief (blackboard facts, active cross-agent tasks, and recent handoffs) when joining or resuming.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"limit": {"type": "integer", "default": 12}},
         },
     },
 ]
@@ -538,6 +573,32 @@ def _call_tool(name: str, args: dict, auth: dict) -> dict:
             agent_id = _require_agent(auth)
             rows = db.list_task_handoffs(tenant_id, agent_id=agent_id, limit=limit)
         return {"latest": rows[0] if rows else None, "handoffs": rows}
+
+    if name == "post_blackboard":
+        author = caller_agent or "owner"
+        return blackboard_service.post_to_blackboard(
+            tenant_id,
+            author=author,
+            content=args.get("content", ""),
+            title=args.get("title", ""),
+            kind=args.get("kind", "fact"),
+            mentions=args.get("mentions") or [],
+            pinned=bool(args.get("pinned", False)),
+        )
+
+    if name == "read_blackboard":
+        limit = max(1, min(int(args.get("limit", 20) or 20), 100))
+        pinned_only = bool(args.get("pinned_only", False))
+        posts = db.list_blackboard_posts(
+            tenant_id, limit=limit, pinned_only=pinned_only
+        )
+        return {"posts": posts, "count": len(posts)}
+
+    if name == "classroom_brief":
+        limit = max(1, min(int(args.get("limit", 12) or 12), 50))
+        return blackboard_service.get_classroom_brief_data(
+            tenant_id, limit=limit
+        )
 
     raise KeyError(f"unknown tool: {name}")
 
