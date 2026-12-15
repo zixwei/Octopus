@@ -156,16 +156,31 @@ class LocalSend {
   final Stopwatch clock = Stopwatch()..start();
 }
 
-/// 服务端回声对账: 回声的 idempotency_key 等于 localId (发消息) 或
+/// 服务端回声对账: 回声的 client_key 等于 localId (发消息) 或
 /// dispatch:<localId>:body (派发新任务的正文), 或 message_id 等于
 /// 已确认的 serverMessageId 时, 本地气泡撤下, 只留服务端那条。
 /// 失败但其实已落 Hub 的 (超时) 也在这里被回声收走, 不双显。
+///
+/// Hub 存的 idempotency_key 是复合键
+/// tenant:sender:task:event:client_key, 各段 percent-encode 后拼接
+/// (fleet-kit messaging.idempotency_key), list_messages 原样返回:
+/// 派发回声末段是 dispatch%3A<localId>%3Abody, 精确比裸键永不命中。
+/// 故拆 ':' 取末段 unquote 后再比; 裸键 (旧格式/直传) 原样也算命中,
+/// 裸 dispatch:<localId>:body 的末段只是 body, 靠原样匹配兼容。
 List<LocalSend> reconcileLocalSends(
     List<LocalSend> locals, List<TaskMessage> server) {
-  final Set<String> echoKeys = <String>{
-    for (final TaskMessage m in server)
-      if (m.idempotencyKey != null) m.idempotencyKey!,
-  };
+  final Set<String> echoKeys = <String>{};
+  for (final TaskMessage m in server) {
+    final String? key = m.idempotencyKey;
+    if (key == null) continue;
+    echoKeys.add(key);
+    final String last = key.split(':').last;
+    try {
+      echoKeys.add(Uri.decodeComponent(last));
+    } on ArgumentError {
+      echoKeys.add(last);
+    }
+  }
   final Set<String> echoIds = <String>{
     for (final TaskMessage m in server) m.messageId,
   };
