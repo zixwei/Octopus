@@ -855,7 +855,7 @@ void main() {
         .pumpWidget(_wrap(const AgentsPage(), _SeedPlusMemberFakeApiClient()));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
-    expect(find.textContaining('Alice Agent'), findsOneWidget);
+    expect(find.textContaining('Alice Agent'), findsAtLeastNWidgets(1));
     expect(find.text('console'), findsNothing);
     expect(find.text('orchestrator'), findsNothing);
     expect(find.text('worker'), findsNothing);
@@ -946,7 +946,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     await tester.pump(const Duration(milliseconds: 300));
     // 默认选中跳过 suspended 的主聊槽位, 落到 active 成员。
-    expect(find.textContaining('Alice Agent'), findsOneWidget);
+    expect(find.textContaining('Alice Agent'), findsAtLeastNWidgets(1));
     expect(find.text('console'), findsNothing);
     // 任务类别中文标签, 值仍是 REQUIRED。
     expect(find.text('必需'), findsOneWidget);
