@@ -1,7 +1,7 @@
 # 可连接的 agent 接入 Octopus (统一模板与差异表)
 
 展示位置: agent 产品入口在 Agents 页「可连接的 agent」, 不在连接器页
-(连接器页只留 GitHub/Google Workspace/Notion/Slack/Crosswalk/Magpie/
+(连接器页只留 GitHub/Google Workspace/Notion/Slack/Crosswalk/
 自定义)。已连接的照常是 Agents 页成员行。
 
 ## 统一模板 (各家共用)
