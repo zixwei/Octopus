@@ -374,3 +374,12 @@ def test_billing_unit_muse_agents_token():
         assert billing_unit(aid, "Muse") == "token"
     assert billing_unit("amd", "AMD Token Lab") == "积分"
     assert billing_unit("other", "Subscription") == "美元"
+
+
+def test_token_only_write_without_amount_cents(client):
+    r = client.post("/costs", json={"tier": "hub_measured", "agent_id": "c1",
+                                    "usage_unit": "token", "tokens_in": 100,
+                                    "tokens_out": 20}, headers=ADMIN)
+    assert r.status_code == 201, r.text
+    body = client.get("/costs/summary", headers=ADMIN).json()
+    assert body["totals"]["usage_by_unit"]["token"] == 120

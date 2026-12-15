@@ -35,7 +35,7 @@ MAX_NOTE_CHARS = 500
 MAX_MODEL_CHARS = 128
 MAX_CENTS = 10 ** 12  # sanity cap; beyond this is a bug, not a bill
 QUOTA_PERIODS = ("month", "day", "week", "year")
-USAGE_UNITS = ("token", "积分", "美元")
+USAGE_UNITS = ("token", "积分", "美元")  # 美元 usage_amount 以美分计
 TOKEN_AGENT_IDS = {"muse", "xuse", "wuse", "guse"}
 POINTS_HINTS = ("manus", "cue", "amd token lab", "token lab")
 
@@ -161,10 +161,10 @@ def billing_unit(agent_id, product=""):
     """Actual billing unit for one row; never default Muse rows to USD."""
     aid = (agent_id or "").strip().lower()
     prod = (product or "").strip().lower()
-    if aid in TOKEN_AGENT_IDS or "muse" in prod or "api" in prod:
-        return "token"
     if any(h in aid or h in prod for h in POINTS_HINTS):
         return "积分"
+    if aid in TOKEN_AGENT_IDS or "muse" in prod or "api" in prod:
+        return "token"
     return "美元"
 
 
@@ -244,7 +244,7 @@ def record(auth, body, idempotency_key=None):
         "agent_id": agent_id,
         "task_id": task_id,
         "tier": tier,
-        "amount_cents": _cents(body.get("amount_cents"), "金额", required=usage_amount is None) or 0,
+        "amount_cents": _cents(body.get("amount_cents"), "金额", required=usage_amount is None and body.get("tokens_in") is None and body.get("tokens_out") is None) or 0,
         "usage_amount": usage_amount,
         "usage_unit": usage_unit,
         "tokens_in": _cents(body.get("tokens_in"), "输入 token", required=False),

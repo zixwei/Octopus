@@ -569,10 +569,8 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
         ..._costAgents.map((raw) {
         final a = raw is Map<String, dynamic> ? raw : <String, dynamic>{};
         final name = _readString(a, 'name');
-        final String unitLabel = _readString(a, 'unit');
-        String fmt(int? cents) => unitLabel == '美元' || unitLabel == '-'
-            ? _formatCents(cents)
-            : '${cents ?? 0} $unitLabel';
+        // 美分字段永远是美元, 不许贴 token/积分标签冒充用量 (#206 打回)。
+        String fmt(int? cents) => _formatCents(cents);
         final metered = fmt(_readInt(a, 'hub_measured_cents'));
         final reported = fmt(_readInt(a, 'self_reported_cents'));
         final fixed = fmt(_readInt(a, 'subscription_fixed_cents'));
