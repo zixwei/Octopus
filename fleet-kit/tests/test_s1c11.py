@@ -267,13 +267,16 @@ def test_relay_cross_tenant_source_returns_404(fresh_db):
     assert [t["task_id"] for t in _list_tasks(client)] == [source["task_id"]]
 
 
-def test_relay_agent_not_whitelisted_for_assignee_returns_403(fresh_db):
+def test_relay_agent_can_dispatch_off_returns_403(fresh_db):
     client = fresh_db
-    # conftest delegation: tenant-a orch -> ["worker"] only, so orch
-    # may not relay to helper. Whitelist check precedes existence.
+    # #qsbm6z: same-tenant relay is allowed by default; the owner's
+    # can_dispatch switch is the gate (old whitelist superseded).
     _register_agent(client, "orch")
     _register_agent(client, "worker")
     _register_agent(client, "helper")
+    r = client.patch("/agents/orch", headers=_tenant_headers(),
+                     json={"can_dispatch": False})
+    assert r.status_code == 200, r.text
     source = _create_task(client, agent_id="worker", title="Source task")
     _complete_task(client, source["task_id"], "worker")
     r = client.post(

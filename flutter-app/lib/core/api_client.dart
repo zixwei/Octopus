@@ -203,6 +203,7 @@ class ApiClient {
     required String role,
     List<String>? capabilities,
     String? responseTier,
+    bool? canDispatch,
   }) async {
     final Map<String, dynamic> data = await patch(
       '/agents/${_enc(agentId)}',
@@ -211,6 +212,7 @@ class ApiClient {
         'role': role,
         if (capabilities != null) 'capabilities': capabilities,
         if (responseTier != null) 'response_tier': responseTier,
+        if (canDispatch != null) 'can_dispatch': canDispatch,
       },
     );
     return Agent.fromJson(data);
@@ -227,6 +229,16 @@ class ApiClient {
     return ids is List
         ? ids.map((dynamic e) => e.toString()).toList()
         : <String>[];
+  }
+
+  /// POST /agents/{id}/disconnect: 主人断开已连接成员 (立即离线,
+  /// agent_key 失效, 记审计; 之后发新连接码可连回)。
+  Future<Agent> disconnectAgent(String agentId) async {
+    final Map<String, dynamic> data = await post(
+      '/agents/${_enc(agentId)}/disconnect',
+      data: <String, dynamic>{},
+    );
+    return Agent.fromJson(data);
   }
 
   Future<Agent> suspendAgent(String agentId) async {
