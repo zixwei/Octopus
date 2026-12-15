@@ -425,3 +425,130 @@ def rollback(auth, memory_id, version):
         fields["confirmed_at"] = None
     return public(storage.update_memory_row(
         memory_id, auth["tenant_id"], fields))
+
+
+MAX_IMPORT_ITEMS = 500
+
+
+def _split_markdown(text, default_title):
+    """Split a markdown document into (title, content) entries on
+    level-1/2 headings, so a fleet memory file (GitHub
+    AI-Fleet-memories, MEMORY.md, topic files) imports as one entry
+    per section instead of one giant blob. Content before the first
+    heading keeps the document title."""
+    entries = []
+    title = default_title
+    buf = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("# ") or stripped.startswith("## "):
+            body = "\n".join(buf).strip()
+            if body:
+                entries.append((title, body))
+            title = stripped.lstrip("#").strip()[:MAX_TITLE_CHARS] or default_title
+            buf = []
+        else:
+            buf.append(line)
+    body = "\n".join(buf).strip()
+    if body:
+        entries.append((title, body))
+    return entries
+
+
+def import_memories(auth, body):
+    """Bulk import: {"items": [{title, content, ...}, ...]} or
+    {"markdown": "...", "title": "doc title"} (split on headings).
+    Layer/category/source defaults apply to every item unless the
+    item overrides them. Idempotent by (layer, title): an existing
+    visible entry with the same title is updated when the content
+    changed (old version goes to revisions) and skipped when
+    identical, so re-importing the same file never duplicates.
+    Per-item failures are reported, not fatal to the batch."""
+    if not isinstance(body, dict):
+        raise MemoryError_(400, "导入内容格式不对")
+    layer = (body.get("layer") or "shared")
+    if not isinstance(layer, str) or layer.strip().lower() not in LAYERS:
+        raise MemoryError_(400, "层级只能是 shared / private / ephemeral")
+    layer = layer.strip().lower()
+    items = body.get("items")
+    if items is None and isinstance(body.get("markdown"), str):
+        doc_title = _clean(body.get("title"), "标题", MAX_TITLE_CHARS) or "导入记忆"
+        items = [{"title": t, "content": c}
+                 for t, c in _split_markdown(body["markdown"], doc_title)]
+    if not isinstance(items, list) or not items:
+        raise MemoryError_(400, "没有可导入的条目")
+    if len(items) > MAX_IMPORT_ITEMS:
+        raise MemoryError_(400, f"一次最多导入 {MAX_IMPORT_ITEMS} 条")
+    existing = {}
+    for row in storage.list_memories(auth["tenant_id"]):
+        if _visible(auth, row) and row["status"] != "archived":
+            existing[(row["layer"], row["title"])] = row
+    created = updated = skipped = 0
+    errors = []
+    for index, item in enumerate(items):
+        if not isinstance(item, dict):
+            errors.append({"index": index, "error": "条目格式不对"})
+            continue
+        merged = {
+            "layer": item.get("layer") or layer,
+            "category": item.get("category", body.get("category", "")),
+            "source": item.get("source", body.get("source", "")),
+            "title": item.get("title", ""),
+            "content": item.get("content", ""),
+            "important": item.get("important", body.get("important", False)),
+            "task_id": item.get("task_id", body.get("task_id")),
+            "valid_until": item.get("valid_until"),
+        }
+        title = str(merged["title"] or "").strip()
+        prior = existing.get((str(merged["layer"]).strip().lower(), title))
+        try:
+            if prior is not None:
+                if prior["content"] == str(merged["content"] or "").strip():
+                    skipped += 1
+                    continue
+                if not _editable(auth, prior):
+                    errors.append({"index": index, "title": title,
+                                   "error": "同名条目是别人写的, 不能覆盖"})
+                    continue
+                update(auth, prior["memory_id"], {
+                    "content": merged["content"],
+                    "category": merged["category"],
+                    "source": merged["source"],
+                })
+                updated += 1
+            else:
+                entry = create(auth, merged)
+                existing[(entry["layer"], entry["title"])] = {
+                    "layer": entry["layer"], "title": entry["title"],
+                    "content": entry["content"],
+                    "memory_id": entry["memory_id"],
+                    "author_agent_id": entry["author_agent_id"],
+                    "owner_agent_id": entry["owner_agent_id"],
+                    "status": entry["status"],
+                }
+                created += 1
+        except MemoryError_ as exc:
+            errors.append({"index": index, "title": title, "error": str(exc)})
+    return {"created": created, "updated": updated, "skipped": skipped,
+            "errors": errors, "total": len(items)}
+
+
+def export_memories(auth, layer=None):
+    """Everything the caller can see, as import-shaped items plus a
+    markdown rendering, so the notebook round-trips to GitHub files
+    and back without loss."""
+    result = list_memories(auth, layer=layer, include_archived=True)
+    items = [{
+        "layer": m["layer"], "category": m["category"],
+        "title": m["title"], "content": m["content"],
+        "source": m["source"], "important": m["important"],
+        "valid_until": m["valid_until"],
+    } for m in result["memories"]]
+    lines = []
+    for m in result["memories"]:
+        lines.append(f"## {m['title']}")
+        lines.append("")
+        lines.append(m["content"])
+        lines.append("")
+    return {"items": items, "markdown": "\n".join(lines),
+            "total": len(items)}
