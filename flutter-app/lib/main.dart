@@ -94,6 +94,8 @@ class PrefsStore {
   static const String _keyPendingInstaller = 'pending_installer';
   static const String _keyPendingInstallerVersion = 'pending_installer_version';
   static const String _keyLastLaunchedUpdate = 'last_launched_update_version';
+  static const String _keyLastLaunchedUpdateAt = 'last_launched_update_at';
+  static const String _keyLastUpdateError = 'last_update_error';
   static const String _keyWindowBounds = 'window_bounds';
 
   static Future<Map<String, dynamic>> read() async {
@@ -143,11 +145,42 @@ class PrefsStore {
   static Future<String?> readPendingInstallerVersion() =>
       _storage.read(key: _keyPendingInstallerVersion);
 
-  static Future<void> markUpdateLaunched(String version) =>
-      _storage.write(key: _keyLastLaunchedUpdate, value: version);
+  static Future<void> markUpdateLaunched(String version) async {
+    await _storage.write(key: _keyLastLaunchedUpdate, value: version);
+    await _storage.write(
+        key: _keyLastLaunchedUpdateAt,
+        value: DateTime.now().toUtc().toIso8601String());
+  }
 
   static Future<bool> wasUpdateLaunched(String version) async =>
       await _storage.read(key: _keyLastLaunchedUpdate) == version;
+
+  /// 上次拉起安装器的版本与时间 (#jfkinx): 安装没成时靠它决定多久后
+  /// 自动重试, 不再像旧逻辑那样同版本永久不再自动下载。
+  static Future<({String? version, DateTime? at})> readLastUpdateLaunch() async {
+    try {
+      final String? version = await _storage.read(key: _keyLastLaunchedUpdate);
+      final String? at = await _storage.read(key: _keyLastLaunchedUpdateAt);
+      return (version: version, at: at == null ? null : DateTime.tryParse(at));
+    } catch (_) {
+      return (version: null, at: null);
+    }
+  }
+
+  /// 启动时 pending 安装失败的原因, 主壳读到后提示一次再清掉,
+  /// 不再静默吞错 (#jfkinx)。
+  static Future<void> writeLastUpdateError(String message) =>
+      _storage.write(key: _keyLastUpdateError, value: message);
+
+  static Future<String?> takeLastUpdateError() async {
+    try {
+      final String? v = await _storage.read(key: _keyLastUpdateError);
+      if (v != null) await _storage.delete(key: _keyLastUpdateError);
+      return v;
+    } catch (_) {
+      return null;
+    }
+  }
 
   static Future<WindowBounds?> readWindowBounds() async {
     try {
@@ -302,25 +335,29 @@ Future<void> main() async {
   final String? pendingVersion =
       await PrefsStore.readPendingInstallerVersion();
   if (pending != null && pending.isNotEmpty) {
-    try {
-      final bool newer = pendingVersion == null || pendingVersion.isEmpty
-          ? true
-          : UpdateService.compareVersions(pendingVersion, kAppVersion) > 0;
-      if (newer && File(pending).existsSync()) {
+    final bool newer = pendingVersion == null || pendingVersion.isEmpty
+        ? true
+        : UpdateService.compareVersions(pendingVersion, kAppVersion) > 0;
+    if (!newer) {
+      await PrefsStore.clearPendingInstaller();
+    } else if (!File(pending).existsSync()) {
+      await PrefsStore.clearPendingInstaller();
+      await PrefsStore.writeLastUpdateError(
+          '已下载的更新包不见了 (可能被清理软件删掉), 请在设置里重新检查更新');
+    } else {
+      try {
         if (pendingVersion != null && pendingVersion.isNotEmpty) {
           await PrefsStore.markUpdateLaunched(pendingVersion);
         }
-        await Process.start(pending, <String>['/VERYSILENT'],
-            mode: ProcessStartMode.detached);
-        // exit(0) 直接终止进程, 不执行 finally: 启动成功后先显式清掉
-        // pending, 否则安装失败时下次启动会再次拉起安装器。
+        // 等本进程退出、AppMutex 释放后再起安装器 (#jfkinx 根因):
+        // 旧逻辑先起安装器再 exit, 安装器查到互斥体还在就静默退出。
+        await launchInstallerAfterExit(pending);
         await PrefsStore.clearPendingInstaller();
         exit(0);
+      } catch (e) {
+        // 不清 pending: 下次启动重试; 原因记下来由主壳提示, 不静默。
+        await PrefsStore.writeLastUpdateError('启动更新安装包失败: $e, 下次启动会重试');
       }
-    } catch (_) {
-      // 启动 pending 安装包失败也不影响应用正常打开。
-    } finally {
-      await PrefsStore.clearPendingInstaller();
     }
   }
   try {
@@ -966,7 +1003,8 @@ class _MainShellState extends ConsumerState<MainShell> {
   Set<String>? _seenPending;
 
   final UpdateService _updates = UpdateService();
-  bool _bannerDismissed = false;
+  Timer? _updateTimer;
+  String? _dismissedBannerKey;
   String? _embeddedHubUrl;
 
   @override
@@ -982,6 +1020,18 @@ class _MainShellState extends ConsumerState<MainShell> {
     _refreshApprovals();
     _updates.addListener(_onUpdateChanged);
     unawaited(_updates.check(autoDownload: appPrefs.value['autoUpdate'] == true));
+    // 长开不重启也要查 (#jfkinx): 旧逻辑只在启动查一次, manifest
+    // 发布后开着的应用永远不知道。每 30 分钟复查, 开关以当时设置为准。
+    _updateTimer = Timer.periodic(kUpdateCheckInterval, (_) {
+      unawaited(
+          _updates.check(autoDownload: appPrefs.value['autoUpdate'] == true));
+    });
+    unawaited(() async {
+      final String? lastError = await PrefsStore.takeLastUpdateError();
+      if (lastError != null && lastError.isNotEmpty && mounted) {
+        showGlobalError(lastError);
+      }
+    }());
   }
 
   @override
@@ -989,6 +1039,7 @@ class _MainShellState extends ConsumerState<MainShell> {
     notificationNavTarget.removeListener(_onNotificationNav);
     embeddedHub.removeListener(_onEmbeddedHubChanged);
     _updates.removeListener(_onUpdateChanged);
+    _updateTimer?.cancel();
     _approvalDebounce?.cancel();
     unawaited(_eventSub?.cancel());
     unawaited(_statusSub?.cancel());
@@ -1129,27 +1180,53 @@ class _MainShellState extends ConsumerState<MainShell> {
 
   Widget? _updateBanner() {
     final UpdateInfo? info = _updates.available;
-    if (info == null || _bannerDismissed) return null;
-    final String size = info.sizeMb == null ? '未知' : '${info.sizeMb}';
+    final bool failed = _updates.state == UpdateState.failed;
+    if (info == null && !failed) return null;
+    // 按版本/错误关横条: 关掉这一版不挡下一版, 新错误也会再出现。
+    final String bannerKey =
+        info?.version ?? 'failed:${_updates.error ?? ''}';
+    if (_dismissedBannerKey == bannerKey) return null;
+    final String size = info?.sizeMb == null ? '未知' : '${info!.sizeMb}';
+    final String text;
+    if (info == null) {
+      text = '检查更新失败: ${_updates.error ?? '未知原因'}';
+    } else if (_updates.state == UpdateState.ready) {
+      text = '新版本 v${info.version} 已下载, 重启应用时自动安装; 也可以现在立即更新。';
+    } else if (failed) {
+      text = '更新到 v${info.version} 失败: ${_updates.error ?? '未知原因'} (当前版本未受影响)';
+    } else if (_updates.error != null) {
+      text = '有新版本 v${info.version} 可用。${_updates.error}';
+    } else {
+      text = '有新版本 v${info.version} 可用, 应用内直接更新, 不用再重新下载安装包。'
+          '更新包约 $size MB, 装好后重启生效。';
+    }
     return GlassPanel(
       child: Row(
         children: <Widget>[
-          const Icon(Icons.system_update_alt, color: AppColors.accent),
+          Icon(
+            failed && info == null
+                ? Icons.error_outline
+                : Icons.system_update_alt,
+            color: AppColors.accent,
+          ),
           const SizedBox(width: AppSpacing.md),
           Expanded(
-            child: Text(
-              '有新版本 v${info.version} 可用, 应用内直接更新, 不用再重新下载安装包。'
-              '更新包约 $size MB, 装好后重启生效。',
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
+            child: Text(text, maxLines: 3, overflow: TextOverflow.ellipsis),
+          ),
+          if (info == null)
+            FilledButton(
+              onPressed: () => unawaited(_updates.check(
+                  autoDownload: appPrefs.value['autoUpdate'] == true)),
+              child: const Text('重试'),
+            )
+          else
+            FilledButton(
+              onPressed: () => showUpdateDialog(context, _updates),
+              child: Text(failed ? '重试更新' : '立即更新'),
             ),
-          ),
-          FilledButton(
-            onPressed: () => showUpdateDialog(context, _updates),
-            child: const Text('立即更新'),
-          ),
           TextButton(
-            onPressed: () => setState(() => _bannerDismissed = true),
+            onPressed: () =>
+                setState(() => _dismissedBannerKey = bannerKey),
             child: const Text('关闭'),
           ),
         ],
@@ -1547,6 +1624,57 @@ class UpdateInfo {
 
 enum UpdateState { idle, checking, upToDate, available, notFound, downloading, ready, failed }
 
+/// 长开不重启时的复查间隔 (#jfkinx): manifest 发布后至多一个间隔
+/// 内自动发现; 自动下载/横条随之触发。
+const Duration kUpdateCheckInterval = Duration(minutes: 30);
+
+/// 同版本安装器拉起后多久内不自动重下 (防安装失败时每次启动循环
+/// 下载); 横条与手动"立即更新"不受此限, 过了这个时间自动重试。
+const Duration kUpdateAutoRetryAfter = Duration(hours: 24);
+
+/// manifest 地址带时间戳防 CDN/代理缓存旧清单 (#jfkinx)。
+String updateManifestUrlAt(DateTime now) {
+  final String sep = kUpdateManifestUrl.contains('?') ? '&' : '?';
+  return '$kUpdateManifestUrl${sep}t=${now.millisecondsSinceEpoch}';
+}
+
+bool shouldAutoDownloadUpdate({
+  required String version,
+  required String? launchedVersion,
+  required DateTime? launchedAt,
+  required DateTime now,
+}) {
+  if (launchedVersion != version) return true;
+  if (launchedAt == null) return true;
+  return now.difference(launchedAt) >= kUpdateAutoRetryAfter;
+}
+
+/// 等应用退出后再跑安装器的批处理 (#jfkinx 根因): 安装器带
+/// AppMutex 检查, 应用还活着时它查到互斥体就静默退出, 旧逻辑
+/// "先起安装器再 exit(0)" 是竞态且经常输。延时 2 秒让进程与
+/// 内置 Hub 子进程都退干净、文件锁释放, 再静默安装。
+String updateInstallerBatch(String installerPath) {
+  final String escaped = installerPath.replaceAll('%', '%%');
+  return '@echo off\r\n'
+      'ping -n 3 127.0.0.1 >nul\r\n'
+      '"$escaped" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART\r\n'
+      'del "%~f0"\r\n';
+}
+
+Future<void> launchInstallerAfterExit(String installerPath) async {
+  if (!Platform.isWindows) {
+    await Process.start(installerPath, <String>['/VERYSILENT'],
+        mode: ProcessStartMode.detached);
+    return;
+  }
+  final String bat =
+      '${Directory.systemTemp.path}${Platform.pathSeparator}'
+      'octopus-update-${DateTime.now().millisecondsSinceEpoch}.bat';
+  await File(bat).writeAsString(updateInstallerBatch(installerPath));
+  await Process.start('cmd.exe', <String>['/c', bat],
+      mode: ProcessStartMode.detached);
+}
+
 class UpdateService extends ChangeNotifier {
   UpdateState state = UpdateState.idle;
   UpdateInfo? available;
@@ -1585,6 +1713,10 @@ class UpdateService extends ChangeNotifier {
   }
 
   Future<void> check({bool autoDownload = false}) async {
+    // 定时复查与手动检查撞上时不并发跑两遍, 也不打断下载中。
+    if (state == UpdateState.checking || state == UpdateState.downloading) {
+      return;
+    }
     error = null;
     if (kUpdateManifestUrl.isEmpty) {
       available = null;
@@ -1593,7 +1725,13 @@ class UpdateService extends ChangeNotifier {
     }
     _set(UpdateState.checking);
     try {
-      final Response<dynamic> res = await _dio.get<dynamic>(kUpdateManifestUrl);
+      final Response<dynamic> res = await _dio.get<dynamic>(
+        updateManifestUrlAt(DateTime.now()),
+        options: Options(headers: <String, String>{
+          'Cache-Control': 'no-cache',
+          'Pragma': 'no-cache',
+        }),
+      );
       final Map<String, dynamic> m = asJsonMap(
           res.data is String ? jsonDecode(res.data as String) : res.data);
       final String? version = readString(m, 'version');
@@ -1618,13 +1756,26 @@ class UpdateService extends ChangeNotifier {
       );
       _set(UpdateState.available);
       if (autoDownload) {
-        if (await PrefsStore.wasUpdateLaunched(version)) {
+        final ({String? version, DateTime? at}) launched =
+            await PrefsStore.readLastUpdateLaunch();
+        if (!shouldAutoDownloadUpdate(
+          version: version,
+          launchedVersion: launched.version,
+          launchedAt: launched.at,
+          now: DateTime.now().toUtc(),
+        )) {
+          // 上次拉起过安装器但还停在旧版 = 安装没成。旧逻辑在这里
+          // 静默 return 且同版本永久不再自动下; 现在横条明说并给
+          // 一键重试, 24 小时后自动重试。
+          error = '上次自动安装未完成, 点"立即更新"重试';
+          notifyListeners();
           return;
         }
         await download(installNow: false);
       }
     } on DioException catch (e) {
-      available = null;
+      // 检查失败保留已知的 available, 横条/手动重试不被一次网络
+      // 抖动抹掉 (#jfkinx 失败可见可重试)。
       error = e.type == DioExceptionType.connectionTimeout ||
               e.type == DioExceptionType.receiveTimeout ||
               e.type == DioExceptionType.sendTimeout
@@ -1632,11 +1783,9 @@ class UpdateService extends ChangeNotifier {
           : '网络错误: ${e.message ?? e.type.name}';
       _set(UpdateState.failed);
     } on FormatException catch (e) {
-      available = null;
       error = '更新清单格式错误: ${e.message}';
       _set(UpdateState.failed);
     } catch (e) {
-      available = null;
       error = e.toString();
       _set(UpdateState.failed);
     }
@@ -1679,8 +1828,8 @@ class UpdateService extends ChangeNotifier {
         await tunnel.stop();
         await embeddedHub.stop();
         try {
-          await Process.start(path, <String>['/VERYSILENT'],
-              mode: ProcessStartMode.detached);
+          // 等本进程退出、AppMutex 释放后再起安装器 (#jfkinx)。
+          await launchInstallerAfterExit(path);
         } catch (_) {
           if (embeddedHub.mode == HubMode.embedded) {
             unawaited(embeddedHub.start());
@@ -1922,6 +2071,10 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
           await updatePref(key, v);
         } catch (_) {
           showGlobalError('保存设置失败, 已恢复原值');
+        }
+        // 刚打开自动更新就立刻查一次, 不等下个定时复查 (#jfkinx)。
+        if (key == 'autoUpdate' && v) {
+          unawaited(widget.updates.check(autoDownload: true));
         }
         if (mounted) setState(() {});
       },
@@ -2427,7 +2580,9 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
                           spacing: AppSpacing.sm,
                           children: <Widget>[
                             OutlinedButton(
-                              onPressed: () => widget.updates.check(),
+                              onPressed: () => widget.updates.check(
+                                  autoDownload:
+                                      appPrefs.value['autoUpdate'] == true),
                               child: const Text('检查更新'),
                             ),
                             FilledButton(
