@@ -4,6 +4,16 @@ Allows the owner to organize multi-agent work into custom projects (e.g.,
 Octopus Maintenance with 7 agents, YPP with guse, X with guse), assign
 custom agent subsets to each project (same agent may belong to multiple
 projects), and view/publish per-project consensus, progress, and tasks.
+
+Permission model:
+- Workspace owner (tenant key, no agent_id) has full read/write access to all
+  projects in the tenant and is the only principal who may create, update,
+  archive, or delete projects.
+- Project membership is a real permission boundary for agent credentials:
+  agents only see projects they belong to in GET /projects and receive 403 on
+  non-member project details, boards, blackboard posts, and task dispatches.
+- Archived projects are read-only until unarchived (POST /blackboard,
+  POST /tasks, and field/member PATCH edits return 409).
 """
 
 from __future__ import annotations
@@ -11,14 +21,17 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from app import observability as audit
 from app import blackboard as bb
+from app import observability as audit
 from app import storage as db
 
 router = APIRouter(tags=["projects"])
+
+MAX_PROJECT_MEMBERS = 100
+MAX_AGENT_ID_LEN = 128
 
 
 def _now_iso() -> str:
@@ -33,16 +46,46 @@ def _require_owner(auth: dict) -> None:
         )
 
 
-def _clean_agent_ids(agent_ids: list[str] | None) -> list[str]:
+def _require_project_member_or_owner(auth: dict, proj: dict) -> None:
+    agent_id = auth.get("agent_id")
+    if agent_id is not None and agent_id not in proj["member_agent_ids"]:
+        raise HTTPException(
+            status_code=403,
+            detail="not a member of this project",
+        )
+
+
+def _validate_agent_ids(tenant_id: str, agent_ids: list[str] | None) -> list[str]:
     if not agent_ids:
         return []
+    if len(agent_ids) > MAX_PROJECT_MEMBERS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"project cannot exceed {MAX_PROJECT_MEMBERS} members",
+        )
     seen: set[str] = set()
     cleaned: list[str] = []
     for raw in agent_ids:
         aid = str(raw).strip()
-        if aid and aid not in seen:
+        if not aid:
+            continue
+        if len(aid) > MAX_AGENT_ID_LEN:
+            raise HTTPException(
+                status_code=400,
+                detail=f"agent_id exceeds maximum length of {MAX_AGENT_ID_LEN}",
+            )
+        if aid not in seen:
             seen.add(aid)
             cleaned.append(aid)
+    if not cleaned:
+        return []
+    existing = db.existing_agent_ids(tenant_id, cleaned)
+    missing = [aid for aid in cleaned if aid not in existing]
+    if missing:
+        raise HTTPException(
+            status_code=400,
+            detail=f"unknown or cross-tenant agent_ids: {', '.join(missing[:10])}",
+        )
     return cleaned
 
 
@@ -65,7 +108,9 @@ def list_projects(
     auth=Depends(bb._require_api_or_bearer),
 ):
     items = db.list_projects(
-        auth["tenant_id"], include_archived=include_archived
+        auth["tenant_id"],
+        include_archived=include_archived,
+        member_agent_id=auth.get("agent_id"),
     )
     return {"projects": items, "count": len(items)}
 
@@ -81,7 +126,7 @@ def create_project(
         raise HTTPException(status_code=400, detail="project name is required")
     project_id = f"proj-{uuid.uuid4().hex[:10]}"
     now = _now_iso()
-    agent_ids = _clean_agent_ids(body.agent_ids)
+    agent_ids = _validate_agent_ids(auth["tenant_id"], body.agent_ids)
     proj = db.create_project(
         auth["tenant_id"],
         project_id=project_id,
@@ -107,6 +152,7 @@ def get_project(
     proj = db.get_project(auth["tenant_id"], project_id)
     if not proj:
         raise HTTPException(status_code=404, detail="project not found")
+    _require_project_member_or_owner(auth, proj)
     return proj
 
 
@@ -117,11 +163,24 @@ def update_project(
     auth=Depends(bb._require_api_or_bearer),
 ):
     _require_owner(auth)
+    existing = db.get_project(auth["tenant_id"], project_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail="project not found")
+    if existing.get("archived") and body.archived is not False:
+        if body.name is not None or body.description is not None or body.agent_ids is not None:
+            raise HTTPException(
+                status_code=409,
+                detail="project is archived and read-only; unarchive before editing",
+            )
     name = body.name.strip() if body.name is not None else None
     if body.name is not None and not name:
         raise HTTPException(status_code=400, detail="project name cannot be empty")
     desc = body.description.strip() if body.description is not None else None
-    agent_ids = _clean_agent_ids(body.agent_ids) if body.agent_ids is not None else None
+    agent_ids = (
+        _validate_agent_ids(auth["tenant_id"], body.agent_ids)
+        if body.agent_ids is not None
+        else None
+    )
     updated = db.update_project(
         auth["tenant_id"],
         project_id,
@@ -174,6 +233,7 @@ def get_project_board(
     proj = db.get_project(auth["tenant_id"], project_id)
     if not proj:
         raise HTTPException(status_code=404, detail="project not found")
+    _require_project_member_or_owner(auth, proj)
     posts = db.list_blackboard_posts(
         auth["tenant_id"], limit=limit, project_id=project_id
     )

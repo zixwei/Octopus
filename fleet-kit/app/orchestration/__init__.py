@@ -142,6 +142,7 @@ def create_task(
     body: str | None = None, client_idempotency_key: str | None = None,
     level: str = "normal", acceptance_criteria: str = "",
     parent_task_id: str | None = None, dispatch_depth: int = 0,
+    project_id: str | None = None,
 ) -> dict:
     """Create (dispatch) a task. Returns the task dict plus "stored".
 
@@ -201,6 +202,7 @@ def create_task(
         acceptance_criteria=acceptance_criteria or "",
         parent_task_id=parent_task_id,
         dispatch_depth=dispatch_depth,
+        project_id=project_id,
     )
     task = dict(get_task(stored_task_id))
     # "stored" only appears for keyed dispatches, so responses of legacy

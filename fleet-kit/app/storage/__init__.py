@@ -2699,6 +2699,7 @@ def insert_task(
     group_id=None, relayed_from_task_id=None,
     dispatch_key=None, body_envelope=None, level="normal",
     acceptance_criteria="", parent_task_id=None, dispatch_depth=0,
+    project_id=None,
 ):
     """Insert a task and its task.created outbox row in one transaction.
 
@@ -2736,11 +2737,11 @@ def insert_task(
                 ).fetchone()
                 return row["task_id"], False
         conn.execute(
-            "INSERT INTO tasks (task_id, tenant_id, agent_id, title, status, created_at, updated_at, created_by_agent_id, trace_id, task_class, group_id, relayed_from_task_id, acceptance_criteria, parent_task_id, dispatch_depth) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO tasks (task_id, tenant_id, agent_id, title, status, created_at, updated_at, created_by_agent_id, trace_id, task_class, group_id, relayed_from_task_id, acceptance_criteria, parent_task_id, dispatch_depth, project_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (task_id, tenant_id, agent_id, title, status, created_at, updated_at,
              created_by_agent_id, trace_id, task_class, group_id,
              relayed_from_task_id, acceptance_criteria or "",
-             parent_task_id, int(dispatch_depth or 0)),
+             parent_task_id, int(dispatch_depth or 0), project_id),
         )
         # #yrqyzz: task.created in the same transaction as the INSERT
         # (design §1.4; legacy issue 2). Sender = created_by_agent_id when
@@ -6280,7 +6281,11 @@ def count_pinned_blackboard_posts(tenant_id: str) -> int:
 
 
 def list_active_tasks(
-    tenant_id: str, *, limit: int = 12, project_id: str | None = None
+    tenant_id: str,
+    *,
+    limit: int = 12,
+    project_id: str | None = None,
+    visible_agent_id: str | None = None,
 ) -> list[dict]:
     lim = max(1, min(int(limit), 100))
     params: list = [tenant_id]
@@ -6288,6 +6293,13 @@ def list_active_tasks(
     if project_id:
         proj_clause = "AND project_id = ? "
         params.append(project_id)
+    elif visible_agent_id:
+        proj_clause = (
+            "AND (project_id IS NULL OR project_id IN ("
+            "SELECT project_id FROM project_members WHERE tenant_id = ? AND agent_id = ?"
+            ")) "
+        )
+        params.extend([tenant_id, visible_agent_id])
     params.append(lim)
     with connect() as conn:
         rows = conn.execute(
@@ -6372,6 +6384,7 @@ def list_blackboard_posts(
     limit: int = 20,
     pinned_only: bool = False,
     project_id: str | None = None,
+    visible_agent_id: str | None = None,
 ) -> list[dict]:
     lim = max(1, min(int(limit), 100))
     conds = ["tenant_id = ?"]
@@ -6381,6 +6394,13 @@ def list_blackboard_posts(
     if project_id:
         conds.append("project_id = ?")
         params.append(project_id)
+    elif visible_agent_id:
+        conds.append(
+            "(project_id IS NULL OR project_id IN ("
+            "SELECT project_id FROM project_members WHERE tenant_id = ? AND agent_id = ?"
+            "))"
+        )
+        params.extend([tenant_id, visible_agent_id])
     params.append(lim)
     where = " AND ".join(conds)
     sql = (
@@ -6472,12 +6492,38 @@ def create_project(
         return _hydrate_project(conn, row)
 
 
-def list_projects(tenant_id: str, *, include_archived: bool = False) -> list[dict]:
-    where = "tenant_id = ?" + ("" if include_archived else " AND archived = 0")
+def existing_agent_ids(tenant_id: str, agent_ids: list[str]) -> set[str]:
+    if not agent_ids:
+        return set()
+    placeholders = ",".join("?" for _ in agent_ids)
+    with connect() as conn:
+        rows = conn.execute(
+            f"SELECT agent_id FROM agents WHERE tenant_id = ? AND agent_id IN ({placeholders})",
+            (tenant_id, *agent_ids),
+        ).fetchall()
+    return {r["agent_id"] for r in rows}
+
+
+def list_projects(
+    tenant_id: str,
+    *,
+    include_archived: bool = False,
+    member_agent_id: str | None = None,
+) -> list[dict]:
+    conds = ["tenant_id = ?"]
+    params: list = [tenant_id]
+    if not include_archived:
+        conds.append("archived = 0")
+    if member_agent_id:
+        conds.append(
+            "project_id IN (SELECT project_id FROM project_members WHERE tenant_id = ? AND agent_id = ?)"
+        )
+        params.extend([tenant_id, member_agent_id])
+    where = " AND ".join(conds)
     with connect() as conn:
         rows = conn.execute(
             f"SELECT * FROM projects WHERE {where} ORDER BY created_at ASC, rowid ASC",
-            (tenant_id,),
+            tuple(params),
         ).fetchall()
         return [_hydrate_project(conn, r) for r in rows]
 

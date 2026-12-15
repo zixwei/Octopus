@@ -459,7 +459,7 @@ def build_identity_packet(tenant_id, agent_id, task_id=None,
                          f"{row['content']}")
     try:
         from app import blackboard as _bb
-        bb_ctx = _bb.build_blackboard_context(tenant_id)
+        bb_ctx = _bb.build_blackboard_context(tenant_id, visible_agent_id=agent_id)
         if bb_ctx:
             lines.append(bb_ctx)
     except Exception as exc:
