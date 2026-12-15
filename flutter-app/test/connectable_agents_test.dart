@@ -59,7 +59,6 @@ void main() {
         'notion',
         'slack',
         'crosswalk',
-        'magpie',
       },
     );
     for (final ConnectableAgentDef def in connectableAgentCatalog) {
