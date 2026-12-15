@@ -87,7 +87,7 @@ class _GlobalBoardPaneState extends ConsumerState<GlobalBoardPane> {
       }
       setState(() {
         _loading = false;
-        _error = e.userMessage;
+        _error = e.message;
       });
     } catch (e) {
       if (!mounted) return;
@@ -124,7 +124,7 @@ class _GlobalBoardPaneState extends ConsumerState<GlobalBoardPane> {
     } on ApiException catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('发布失败: ${e.userMessage}')),
+        SnackBar(content: Text('发布失败: ${e.message}')),
       );
     } catch (e) {
       if (!mounted) return;
@@ -144,7 +144,7 @@ class _GlobalBoardPaneState extends ConsumerState<GlobalBoardPane> {
     } on ApiException catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('操作失败: ${e.userMessage}')),
+        SnackBar(content: Text('操作失败: ${e.message}')),
       );
     }
   }
