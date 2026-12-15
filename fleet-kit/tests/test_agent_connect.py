@@ -793,3 +793,89 @@ def test_files_delete_and_404(monkeypatch, capsys):
     capsys.readouterr()
     assert mod.cmd_files_delete(SimpleNamespace(file_id="f-2")) == 1
     assert "不属于当前租户" in capsys.readouterr().out
+
+
+# --- PR #219 复核 F2: 传输损坏干净 EOF 不崩, GET 重试 ---
+
+class _FakeResp:
+    def __init__(self, body, headers=None, status=200):
+        self._body = body
+        self.headers = headers or {}
+        self.status = status
+
+    def read(self):
+        return self._body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def _opener_seq(mod, monkeypatch, outcomes):
+    """outcomes: list of _FakeResp or Exception, consumed per open()."""
+    calls = {"n": 0}
+
+    class _Opener:
+        def open(self, req, timeout=None):
+            calls["n"] += 1
+            out = outcomes[min(calls["n"] - 1, len(outcomes) - 1)]
+            if isinstance(out, Exception):
+                raise out
+            return out
+
+    monkeypatch.setattr(mod.urllib.request, "build_opener",
+                        lambda *a, **kw: _Opener())
+    monkeypatch.setattr(mod.time, "sleep", lambda s: None)
+    mod.HUB_URL = "https://hub.example"
+    mod.AGENT_KEY = "k"
+    return calls
+
+
+def test_request_corrupt_gzip_retries_then_succeeds(monkeypatch):
+    import gzip as _gzip
+    mod = _load()
+    good = _gzip.compress(b'{"ok": true}')
+    bad = good[:len(good) // 2]  # 截断 gzip: decompress 抛 EOFError
+    calls = _opener_seq(mod, monkeypatch, [
+        _FakeResp(bad, {"Content-Encoding": "gzip"}),
+        _FakeResp(good, {"Content-Encoding": "gzip"}),
+    ])
+    status, data = mod.request("GET", "/tasks")
+    assert (status, data) == (200, {"ok": True})
+    assert calls["n"] == 2
+
+
+def test_request_truncated_json_retries_then_gives_up(monkeypatch):
+    mod = _load()
+    calls = _opener_seq(mod, monkeypatch, [_FakeResp(b'{"ok": tr')])
+    status, data = mod.request("GET", "/tasks")
+    assert status == 0 and "detail" in data
+    assert calls["n"] == 3  # 有界重试, 不崩不无限
+
+
+def test_request_truncated_json_post_no_retry_no_crash(monkeypatch):
+    mod = _load()
+    calls = _opener_seq(mod, monkeypatch, [_FakeResp(b'{"ok": tr')])
+    status, data = mod.request("POST", "/tasks", {"x": 1})
+    assert status == 0 and "detail" in data
+    assert calls["n"] == 1
+
+
+def test_request_http_error_body_truncated_no_crash(monkeypatch):
+    import http.client
+    import io
+    mod = _load()
+    exc = mod.urllib.error.HTTPError(
+        "https://hub.example/tasks", 502, "Bad Gateway", {},
+        io.BytesIO(b'{"detail": "x"}'))
+
+    def boom(*a, **kw):
+        raise http.client.IncompleteRead(b'{"detail"', 10)
+
+    exc.read = boom
+    calls = _opener_seq(mod, monkeypatch, [exc])
+    status, data = mod.request("GET", "/tasks")
+    assert status == 502 and "detail" in data
+    assert calls["n"] == 1

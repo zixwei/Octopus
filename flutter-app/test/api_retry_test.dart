@@ -100,6 +100,17 @@ void main() {
     expect(adapter.calls, 1);
   });
 
+  test('文件下载 GET 连接被掐后自动重试成功', () async {
+    final _FlakyAdapter adapter = _FlakyAdapter(
+      failures: 2,
+      type: DioExceptionType.connectionError,
+    );
+    final Uint8List bytes =
+        await _client(adapter).downloadSharedFile('file-1');
+    expect(bytes, isNotEmpty);
+    expect(adapter.calls, 3);
+  });
+
   test('建成员 (幂等) 超时自动重试成功', () async {
     final _FlakyAdapter adapter = _FlakyAdapter(
       failures: 1,

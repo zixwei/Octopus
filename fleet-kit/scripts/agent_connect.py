@@ -261,13 +261,24 @@ def request(method: str, path: str, body: dict | None = None,
                 raw = body.decode("utf-8")
                 return resp.status, json.loads(raw) if raw else {}
         except urllib.error.HTTPError as exc:
-            raw = exc.read().decode("utf-8", errors="replace")
+            # 错误体读取也可能被中继掐断 (IncompleteRead 等):
+            # 状态码已拿到, 读不到体就回占位 detail, 不崩 (F2c)。
+            try:
+                raw = exc.read().decode("utf-8", errors="replace")
+            except (OSError, http.client.HTTPException, ValueError):
+                return exc.code, {"detail": f"HTTP {exc.code} (error body unreadable)"}
             try:
                 return exc.code, json.loads(raw) if raw else {}
             except ValueError:
                 return exc.code, {"detail": raw}
         except (urllib.error.URLError, http.client.HTTPException,
-                ConnectionError, TimeoutError) as exc:
+                ConnectionError, TimeoutError, OSError, EOFError,
+                ValueError) as exc:
+            # 传输损坏以干净 EOF 到达时: 损坏 gzip 抛 EOFError/
+            # OSError, 截断 JSON 抛 JSONDecodeError, 截断 utf-8
+            # 抛 UnicodeDecodeError (后两者都是 ValueError)。
+            # 与掐连接同等按瞬时错误处理: GET 重试, 非 GET
+            # 直接回 (0, detail), 不穿透崩溃 (PR #219 复核 F2)。
             if attempt >= len(delays):
                 reason = getattr(exc, "reason", exc)
                 return 0, {"detail": f"cannot reach Hub at {hub or HUB_URL}: {reason}"}
@@ -648,7 +659,13 @@ def request_bytes(method: str, path: str, data: bytes | None = None,
             with opener.open(req, timeout=180) as resp:
                 return resp.status, resp.headers, resp.read()
         except urllib.error.HTTPError as exc:
-            return exc.code, exc.headers, exc.read()
+            try:
+                return exc.code, exc.headers, exc.read()
+            except (OSError, http.client.HTTPException, ValueError):
+                body = json.dumps(
+                    {"detail": f"HTTP {exc.code} (error body unreadable)"}
+                ).encode("utf-8")
+                return exc.code, exc.headers, body
         except (urllib.error.URLError, http.client.HTTPException,
                 ConnectionError, TimeoutError) as exc:
             if attempt >= len(delays):
