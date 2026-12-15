@@ -290,8 +290,6 @@ def update(auth, memory_id, body):
         fields["valid_until"] = _parse_iso(body["valid_until"], "有效期")
     if "important" in body:
         fields["important"] = 1 if body["important"] else 0
-    if "important" in body:
-        fields["important"] = 1 if body["important"] else 0
     if "verified_at" in body:
         fields["verified_at"] = (
             _parse_iso(body["verified_at"], "核实时间") or _now_iso())
@@ -551,7 +549,9 @@ def _split_markdown(text, default_title):
                 flush()
                 meta = {}
                 marked = False
-            heading = stripped.lstrip("#").strip()
+            # Strip only the heading marker, so a title that itself
+            # starts with "#" survives the round trip.
+            heading = re.sub(r"^#{1,2}[ \t]+", "", stripped).strip()
             title = ((_unescape_title(heading) if marked else heading)
                      [:MAX_TITLE_CHARS] or default_title)
             awaiting_title = False
@@ -647,7 +647,21 @@ def import_memories(auth, body):
                     errors.append({"index": index, "title": title,
                                    "error": "同名条目是别人写的, 不能覆盖"})
                     continue
-                update(auth, prior["memory_id"], effective)
+                entry = update(auth, prior["memory_id"], effective)
+                # Refresh the snapshot so a duplicate later in the
+                # same batch compares against the updated row.
+                existing[(item_layer, title)] = {
+                    "layer": entry["layer"], "title": entry["title"],
+                    "content": entry["content"],
+                    "category": entry["category"],
+                    "source": entry["source"],
+                    "valid_until": entry["valid_until"],
+                    "important": 1 if entry["important"] else 0,
+                    "memory_id": entry["memory_id"],
+                    "author_agent_id": entry["author_agent_id"],
+                    "owner_agent_id": entry["owner_agent_id"],
+                    "status": entry["status"],
+                }
                 updated += 1
             else:
                 entry = create(auth, {
