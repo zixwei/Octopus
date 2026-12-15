@@ -1,7 +1,7 @@
 {
-  "notes": "0.1.77: Magpie 连接器非回环地址后端直接拒绝, 工作流模板与新建弹窗标出付费步及批准提示。已装旧版可程序内升级。",
-  "version": "0.1.77",
-  "windows_sha256": "551146a4c7e9a6ab24a1e4281fcd8c6ea262a8dfef951ffdc95ec4adac4ef857",
+  "notes": "0.1.78: Windows 简体中文字体统一, 工作流移至任务分组, 云端 Hub 重启后 Agent 自动重连。已装旧版可程序内升级。",
+  "version": "0.1.78",
+  "windows_sha256": "73902d8acfd4f78a8496a0d30d0d36a65b02784ab93ba22e7f402ac979024692",
   "windows_size_mb": 42.7,
-  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.77/agent-fleet-setup-0.1.77.exe"
+  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.78/agent-fleet-setup-0.1.78.exe"
 }
