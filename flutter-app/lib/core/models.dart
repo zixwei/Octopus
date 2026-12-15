@@ -3116,9 +3116,8 @@ class BlackboardPost {
 
   String get kindLabel => switch (kind) {
         'rule' => '规范',
-        'handoff' => '交接',
+        'handoff_note' => '交接',
         'task_notice' => '任务点名',
-        'progress' => '进度',
         _ => '共识',
       };
 
