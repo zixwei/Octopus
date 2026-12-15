@@ -70,6 +70,25 @@ docker compose up -d --build
 docker compose down -v
 ```
 
+## 云端更新: 原地滚动, 不要 Reset VM
+
+云端 Hub 更新**不要**靠 Reset 实例触发 startup script: 那条路每次
+开机都跑 apt-get + 全量 build, Funnel 后端整段 502 (2026-12-15
+实测 20 分钟), 全队断连。成员 key 本身不失效 (DB 在 `fleet-data`
+卷里), 断的只是通道, 所以更新窗口越短越好。
+
+在 Hub 机器上跑原地滚动更新 (先 build 新镜像、旧容器继续服务,
+再只重建 api 容器, 健康门禁不过自动回滚旧镜像):
+
+```bash
+bash fleet-kit/scripts/hub_update.sh          # 真更新
+bash fleet-kit/scripts/hub_update.sh --dry-run # 只看步骤
+```
+
+断连窗口 = api 容器重启的几秒。成员侧 `agent_connect.py watch
+--loop` 对瞬态断连指数退避自动重连并补心跳, 无需手动重连、
+无需重新生成连接码。Reset 只留给 VM 本身故障时用。
+
 ## 环境变量
 
 | 变量 | 说明 |
