@@ -163,6 +163,73 @@ String newDispatchKey() {
       '${s.substring(16, 20)}-${s.substring(20)}';
 }
 
+/// 本地乐观发送状态 (#udc1vb): 点击立即上屏, Hub 确认转已发送,
+/// 失败标失败可重试。localId 同时是幂等键, 重试不产生第二条。
+enum LocalSendState { sending, sent, failed }
+
+class LocalSend {
+  LocalSend({
+    required this.localId,
+    required this.text,
+    required this.dispatchNewTask,
+    this.taskId,
+  });
+
+  final String localId;
+  final String text;
+
+  /// 首发时无当前任务 = 走派发新任务; 重试必须走同一条路 (同派发键
+  /// 返回原任务), 不能改发消息, 否则超时已建的任务会多一条正文。
+  final bool dispatchNewTask;
+  String? taskId;
+  LocalSendState state = LocalSendState.sending;
+  String? serverMessageId;
+  String? error;
+
+  /// 两段延迟实测毫秒: 点击->本地显示 / 点击->Hub 确认。
+  int? localRenderMs;
+  int? hubConfirmMs;
+  final Stopwatch clock = Stopwatch()..start();
+}
+
+/// 服务端回声对账: 回声的 client_key 等于 localId (发消息) 或
+/// dispatch:<localId>:body (派发新任务的正文), 或 message_id 等于
+/// 已确认的 serverMessageId 时, 本地气泡撤下, 只留服务端那条。
+/// 失败但其实已落 Hub 的 (超时) 也在这里被回声收走, 不双显。
+///
+/// Hub 存的 idempotency_key 是复合键
+/// tenant:sender:task:event:client_key, 各段 percent-encode 后拼接
+/// (fleet-kit messaging.idempotency_key), list_messages 原样返回:
+/// 派发回声末段是 dispatch%3A<localId>%3Abody, 精确比裸键永不命中。
+/// 故拆 ':' 取末段 unquote 后再比; 裸键 (旧格式/直传) 原样也算命中,
+/// 裸 dispatch:<localId>:body 的末段只是 body, 靠原样匹配兼容。
+List<LocalSend> reconcileLocalSends(
+    List<LocalSend> locals, List<TaskMessage> server) {
+  final Set<String> echoKeys = <String>{};
+  for (final TaskMessage m in server) {
+    final String? key = m.idempotencyKey;
+    if (key == null) continue;
+    echoKeys.add(key);
+    final String last = key.split(':').last;
+    try {
+      echoKeys.add(Uri.decodeComponent(last));
+    } on ArgumentError {
+      echoKeys.add(last);
+    }
+  }
+  final Set<String> echoIds = <String>{
+    for (final TaskMessage m in server) m.messageId,
+  };
+  return locals.where((LocalSend l) {
+    if (echoKeys.contains(l.localId)) return false;
+    if (echoKeys.contains('dispatch:${l.localId}:body')) return false;
+    if (l.serverMessageId != null && echoIds.contains(l.serverMessageId)) {
+      return false;
+    }
+    return true;
+  }).toList();
+}
+
 class AgentsPage extends ConsumerStatefulWidget {
   const AgentsPage({super.key, this.topBanner});
 
@@ -1554,7 +1621,9 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
   final TextEditingController _input = TextEditingController();
   List<TaskMessage> _messages = <TaskMessage>[];
   String? _error;
-  bool _sending = false;
+  // 乐观发送 (#udc1vb): 本地气泡先上屏; 投递串行排队保序, 渲染不等。
+  final List<LocalSend> _localSends = <LocalSend>[];
+  Future<void> _sendChain = Future<void>.value();
   bool _uploading = false;
   String? _uploadStatus;
 
@@ -1621,6 +1690,11 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
       setState(() {
         _messages = msgs;
         _error = null;
+        final List<LocalSend> kept =
+            reconcileLocalSends(_localSends, msgs);
+        _localSends
+          ..clear()
+          ..addAll(kept);
       });
     } catch (e) {
       if (!mounted) return;
@@ -1633,23 +1707,56 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
   }
 
-  /// 有当前任务: 发 task.body; 没有: #k0v13z 一次调用派发 (body + 派发键)。
-  /// 新任务 / 新消息由 SSE 推来, 不手动刷新。
-  Future<void> _send() async {
+  /// 点击发送立即本地上屏 (#udc1vb): 气泡同帧出现 (发送中), 输入框
+  /// 立即清空可继续打字; 投递在后台串行排队, Hub 确认转已发送,
+  /// 失败标失败可重试。localId 作幂等键, 重试/回声都不双显。
+  void _send() {
     final String text = _input.text.trim();
-    if (text.isEmpty || _sending || _uploading) return;
-    setState(() => _sending = true);
-    final ApiClient api = ref.read(apiClientProvider);
+    if (text.isEmpty || _uploading) return;
     final TaskItem? task = _current;
+    final LocalSend local = LocalSend(
+      localId: newDispatchKey(),
+      text: text,
+      dispatchNewTask: task == null,
+      taskId: task?.taskId,
+    );
+    setState(() {
+      _localSends.add(local);
+      _input.clear();
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      local.localRenderMs = local.clock.elapsedMilliseconds;
+      if (mounted) setState(() {});
+    });
+    _enqueueDeliver(local);
+  }
+
+  void _retryLocal(LocalSend local) {
+    if (local.state != LocalSendState.failed) return;
+    setState(() {
+      local.state = LocalSendState.sending;
+      local.error = null;
+    });
+    _enqueueDeliver(local);
+  }
+
+  void _enqueueDeliver(LocalSend local) {
+    _sendChain = _sendChain.then((_) => _deliver(local));
+  }
+
+  /// 有当前任务: 发 task.body; 没有: #k0v13z 一次调用派发 (body + 派发键)。
+  Future<void> _deliver(LocalSend local) async {
+    final ApiClient api = ref.read(apiClientProvider);
     try {
-      if (task == null) {
-        final String title = String.fromCharCodes(text.runes.take(20));
+      if (local.dispatchNewTask) {
+        final String title =
+            String.fromCharCodes(local.text.runes.take(20));
         final Map<String, dynamic> request = <String, dynamic>{
           'agent_id': _agentId,
           'title': title,
           'task_class': 'REQUIRED',
-          'body': text,
-          'client_idempotency_key': newDispatchKey(),
+          'body': local.text,
+          'client_idempotency_key': local.localId,
         };
         TaskItem? created;
         String? errorText;
@@ -1661,40 +1768,63 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
               errorText = e.message;
               break;
             }
-            errorText = '派发结果未知, 请稍后在任务列表确认';
+            errorText = '派发结果未知, 点重试确认 (同键不会重复建任务)';
           } catch (_) {
-            errorText = '派发结果未知, 请稍后在任务列表确认';
+            errorText = '派发结果未知, 点重试确认 (同键不会重复建任务)';
           }
         }
-        if (!mounted) return;
         if (created == null) {
-          _snack(errorText ?? '派发失败');
+          _markLocalFailed(local, errorText ?? '派发失败');
           return;
         }
-        _input.clear();
+        local.taskId = created.taskId;
       } else {
-        await api.sendTaskMessage(task.taskId, <String, dynamic>{
-          'sender_agent_id': 'console',
-          'recipient_agent_id': _agentId,
-          'event_type': 'task.body',
-          'payload': <String, dynamic>{'text': text},
-        });
-        _input.clear();
+        final TaskMessage sent = await api.sendTaskMessage(
+          local.taskId!,
+          <String, dynamic>{
+            'sender_agent_id': 'console',
+            'recipient_agent_id': _agentId,
+            'event_type': 'task.body',
+            'payload': <String, dynamic>{'text': local.text},
+            'idempotency_key': local.localId,
+          },
+        );
+        local.serverMessageId = sent.messageId;
       }
+      local.hubConfirmMs = local.clock.elapsedMilliseconds;
+      debugPrint('[send-latency] local=${local.localRenderMs}ms '
+          'hub=${local.hubConfirmMs}ms');
+      if (!mounted) return;
+      setState(() {
+        local.state = LocalSendState.sent;
+        local.error = null;
+        // 回声可能已先到 (SSE 刷新): 立刻对账, 不等下一次加载。
+        final List<LocalSend> kept =
+            reconcileLocalSends(_localSends, _messages);
+        _localSends
+          ..clear()
+          ..addAll(kept);
+      });
     } on ApiException catch (e) {
-      if (mounted) _snack(e.message);
+      _markLocalFailed(local, e.message);
     } catch (_) {
-      if (mounted) _snack('发送失败, 请重试');
-    } finally {
-      if (mounted) setState(() => _sending = false);
+      _markLocalFailed(local, '发送失败, 请重试');
     }
+  }
+
+  void _markLocalFailed(LocalSend local, String message) {
+    if (!mounted) return;
+    setState(() {
+      local.state = LocalSendState.failed;
+      local.error = message;
+    });
   }
 
   /// 发文件 (#ejjauf): 选单个文件 -> (无当前任务先按既有模式派发)
   /// -> 分块上传 -> complete -> 在该任务下发 task.body 通知 agent。
   /// 任一步失败即停并 SnackBar 报错。
   Future<void> _sendFile() async {
-    if (_uploading || _sending) return;
+    if (_uploading) return;
     final FilePickerResult? picked;
     try {
       picked = await FilePicker.platform
@@ -1912,11 +2042,11 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
             ),
           ),
         Expanded(
-          child: task == null
+          child: task == null && _localSends.isEmpty
               ? Center(
                   child:
                       Text('暂无进行中任务', style: theme.textTheme.labelMedium))
-              : (_error != null && _messages.isEmpty)
+              : (_error != null && _messages.isEmpty && _localSends.isEmpty)
                   ? Center(child: Text(_error!))
                   : ListView(
                       padding: const EdgeInsets.all(AppSpacing.md),
@@ -1925,6 +2055,12 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
                           _MessageBubble(
                             message: m,
                             fromUser: m.senderAgentId == 'console',
+                          ),
+                        for (final LocalSend local in _localSends)
+                          _LocalSendBubble(
+                            key: ValueKey<String>(local.localId),
+                            local: local,
+                            onRetry: () => _retryLocal(local),
                           ),
                       ],
                     ),
@@ -1965,7 +2101,7 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
             children: <Widget>[
               IconButton(
                 tooltip: _uploadStatus ?? '发文件',
-                onPressed: (_uploading || _sending) ? null : _sendFile,
+                onPressed: _uploading ? null : _sendFile,
                 icon: _uploading
                     ? const SizedBox(
                         width: 18,
@@ -2003,13 +2139,90 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
                 icon: const Icon(Icons.stop_circle_outlined),
               ),
               FilledButton(
-                onPressed: (_sending || _uploading) ? null : _send,
+                onPressed: _uploading ? null : _send,
                 child: const Text('发送'),
               ),
             ],
           ),
         ),
       ],
+    );
+  }
+}
+
+/// 本地乐观气泡 (#udc1vb): 发送中/已发送/失败可重试, 带两段延迟
+/// 实测毫秒 (点击->本地显示 / 点击->Hub 确认)。回声对账后撤下,
+/// 换成服务端气泡, 不双显。
+class _LocalSendBubble extends StatelessWidget {
+  const _LocalSendBubble({super.key, required this.local, required this.onRetry});
+
+  final LocalSend local;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final bool failed = local.state == LocalSendState.failed;
+    final String status = switch (local.state) {
+      LocalSendState.sending => '发送中…',
+      LocalSendState.sent => '已发送',
+      LocalSendState.failed => '发送失败: ${local.error ?? '请重试'}',
+    };
+    final String latency = <String>[
+      if (local.localRenderMs != null) '本地显示 ${local.localRenderMs}ms',
+      if (local.hubConfirmMs != null) 'Hub确认 ${local.hubConfirmMs}ms',
+    ].join(' · ');
+    return Align(
+      alignment: Alignment.centerRight,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 520),
+        child: Container(
+          margin: const EdgeInsets.only(bottom: AppSpacing.sm),
+          padding: const EdgeInsets.all(AppSpacing.md),
+          decoration: BoxDecoration(
+            color: AppColors.accentMuted,
+            borderRadius: BorderRadius.circular(AppRadius.md),
+            border: Border.all(
+              color: failed
+                  ? theme.colorScheme.error
+                  : AppColors.glassBorder(context),
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Text('我 · 任务', style: theme.textTheme.labelMedium),
+              SelectableText(local.text),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  if (local.state == LocalSendState.sending) ...<Widget>[
+                    const SizedBox(
+                      width: 12,
+                      height: 12,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                    const SizedBox(width: AppSpacing.xs),
+                  ],
+                  Flexible(
+                    child: Text(
+                      latency.isEmpty ? status : '$status · $latency',
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        color: failed ? theme.colorScheme.error : null,
+                      ),
+                    ),
+                  ),
+                  if (failed)
+                    TextButton(
+                      onPressed: onRetry,
+                      child: const Text('重试'),
+                    ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
