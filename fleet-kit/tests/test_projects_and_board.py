@@ -548,3 +548,43 @@ def test_batch_task_project_atomic_acl_and_archived(project_client):
     )
     assert r_arch.status_code == 409
     assert len(client.get(f"/tasks?project_id={p_ypp['project_id']}", headers=ADMIN_A).json()) == before_count
+
+
+def test_project_rename_patch_validation(project_client):
+    """Rename via PATCH name only: trims, keeps members/description, rejects
+    blank/overlong names and non-owner callers, archived stays read-only."""
+    client = project_client
+    proj = client.post(
+        "/projects",
+        json={"name": "YPP项目", "description": "keep me", "agent_ids": ["guse"]},
+        headers=ADMIN_A,
+    ).json()
+    pid = proj["project_id"]
+
+    r = client.patch(f"/projects/{pid}", json={"name": "  YPP 项目  "}, headers=ADMIN_A)
+    assert r.status_code == 200, r.text
+    assert r.json()["name"] == "YPP 项目"
+    assert r.json()["description"] == "keep me"
+    assert r.json()["member_agent_ids"] == ["guse"]
+    listed = client.get("/projects", headers=ADMIN_A).json()["projects"]
+    assert [p["name"] for p in listed if p["project_id"] == pid] == ["YPP 项目"]
+
+    for bad in ("", "   ", "x" * 121):
+        assert client.patch(
+            f"/projects/{pid}", json={"name": bad}, headers=ADMIN_A
+        ).status_code in (400, 422), bad
+    assert client.get(f"/projects/{pid}", headers=ADMIN_A).json()["name"] == "YPP 项目"
+
+    assert client.patch(
+        f"/projects/{pid}", json={"name": "hijack"}, headers=GUSE_BEARER
+    ).status_code == 403
+    assert client.patch(
+        "/projects/proj-missing", json={"name": "nope"}, headers=ADMIN_A
+    ).status_code == 404
+
+    assert client.patch(
+        f"/projects/{pid}", json={"archived": True}, headers=ADMIN_A
+    ).status_code == 200
+    assert client.patch(
+        f"/projects/{pid}", json={"name": "archived rename"}, headers=ADMIN_A
+    ).status_code == 409
