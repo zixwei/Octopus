@@ -531,6 +531,97 @@ def _integrity_view(entry: dict, content: bytes) -> dict:
             "bytes": len(content)}
 
 
+
+_CREDENTIAL_RE = re.compile(
+    r"(?:\bapi[_ -]?key\b|\baccess[_ -]?token\b|\bbearer\s+token\b|\bsecret[_ -]?key\b|"
+    r"\bpassword\b|\bcredentials?\b|\boauth\b|密钥|令牌|凭证)",
+    re.IGNORECASE,
+)
+_COST_RE = re.compile(
+    r"(?:\bbilling\b|\bpaid\s+(?:api|plan|tier|service)\b|\bpricing\b|\bcredit\s+card\b|"
+    r"\bquota\b|\bfee\b|\$\s?\d+(?:\.\d+)?|\busd\b|收费|付费|扣费|消耗额度)",
+    re.IGNORECASE,
+)
+_SHELL_FS_RE = re.compile(
+    r"(?:\b(?:bash|sh|zsh|powershell)\b|\bsubprocess\b|\brm\s+-|\bsudo\b|\bchmod\b|"
+    r"\bwrite_file\b|\bfilesystem\b|执行命令|修改文件)",
+    re.IGNORECASE,
+)
+_DESTRUCTIVE_RE = re.compile(
+    r"(?:\bdelete\b|\bdrop\s+table\b|\bremove\b|\bsend[_ ]?email\b|\bpublish\b|"
+    r"\btransfer\b|\bpayment\b|\bcharge\b|删除|转账|发送邮件|对外发布)",
+    re.IGNORECASE,
+)
+_NETWORK_RE = re.compile(
+    r"(?:https?://|\bcurl\b|\bwebhook\b|\brequests\.|\bfetch\(|外部接口|网络请求)",
+    re.IGNORECASE,
+)
+
+
+def _build_preflight_notice(entry: dict, content_text: str) -> dict:
+    """教室老师 (Skillpedia) 事前提醒（基于索引 risk 级别 + 启发式关键词扫描）：
+    标注高风险等级、所需密钥/凭证、潜在费用、破坏性/外部操作与系统副作用。"""
+    risk = str(entry.get("risk") or "standard").strip()
+    risk_lower = risk.lower()
+    high_risk = risk_lower in ("high", "critical", "severe")
+    permissions: list[str] = []
+    warnings: list[str] = []
+
+    if high_risk:
+        permissions.append("high_risk_declared")
+        warnings.append(
+            f"该技能在索引中标注为高风险 (risk={risk})，请先人工核对全文与权限边界再执行。"
+        )
+
+    requires_credentials = bool(_CREDENTIAL_RE.search(content_text))
+    if requires_credentials:
+        permissions.append("credentials_or_api_key")
+        warnings.append(
+            "可能需要 API Key / Token / 密钥或账号凭证，请勿将明文凭证写入公共黑板或未加密日志。"
+        )
+
+    may_incur_cost = bool(_COST_RE.search(content_text))
+    if may_incur_cost:
+        permissions.append("paid_api_or_cost")
+        warnings.append(
+            "可能产生外部 API 调用费用或消耗付费额度，执行前请确认预算上限。"
+        )
+
+    if _DESTRUCTIVE_RE.search(content_text):
+        permissions.append("destructive_or_external_action")
+        warnings.append(
+            "可能涉及删除、对外发送、发布或资金/状态变更等不可逆操作，请先确认影响范围。"
+        )
+
+    if _SHELL_FS_RE.search(content_text):
+        permissions.append("shell_or_filesystem")
+        warnings.append(
+            "包含本地命令或文件读写操作，可能修改工作区文件或触发系统副作用。"
+        )
+
+    if _NETWORK_RE.search(content_text):
+        permissions.append("external_network")
+        warnings.append("可能发起外部网络请求或调用第三方服务接口。")
+
+    if not warnings:
+        if risk_lower in ("medium", "moderate"):
+            warnings.append(
+                f"该技能标注为中等风险 (risk={risk})，执行前请核对输入参数与目标范围。"
+            )
+        else:
+            warnings.append("启发式扫描未命中高危关键词；仍请按最小权限原则执行并核对输入。")
+
+    return {
+        "teacher": "Skillpedia",
+        "heuristic": True,
+        "risk": risk,
+        "high_risk": high_risk,
+        "requires_credentials": requires_credentials,
+        "may_incur_cost": may_incur_cost,
+        "permissions": permissions,
+        "consequences": " ".join(warnings),
+    }
+
 def get_skill(slug: str) -> dict:
     if not _SLUG_RE.match(slug or ""):
         raise SkillNotFound(f"invalid skill slug: {slug!r}")
@@ -565,10 +656,12 @@ def get_skill(slug: str) -> dict:
         else:
             _write_cache(cache_file, content)
             stale = False
+    decoded = content.decode("utf-8")
     return {
         "skill": _entry_view(entry),
-        "content": content.decode("utf-8"),
+        "content": decoded,
         "integrity": _integrity_view(entry, content),
+        "preflight_notice": _build_preflight_notice(entry, decoded),
         "stale": stale,
         "index": status,
         "notice": doc.get("notice"),

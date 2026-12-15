@@ -457,6 +457,13 @@ def build_identity_packet(tenant_id, agent_id, task_id=None,
         for row in memories:
             lines.append(f"- [{row['layer']}] {row['title']}: "
                          f"{row['content']}")
+    try:
+        from app import blackboard as _bb
+        bb_ctx = _bb.build_blackboard_context(tenant_id)
+        if bb_ctx:
+            lines.append(bb_ctx)
+    except Exception as exc:
+        logger.warning("build_blackboard_context failed for tenant=%s: %s", tenant_id, exc)
     tier = adapter["response_tier"] if adapter else "realtime"
     return {
         "agent_id": agent_id,
@@ -978,7 +985,10 @@ def maybe_auto_invoke(
         return False
     if sender_agent_id and sender_agent_id == agent_id:
         return False
-    if reason not in ("task_assigned", "group_mention", "group_message"):
+    allowed_reasons = ["task_assigned", "group_mention"]
+    if os.environ.get("AI_FLEET_AUTO_WAKE_UNMENTIONED", "0").strip().lower() in ("1", "true", "yes", "on"):
+        allowed_reasons.append("group_message")
+    if reason not in allowed_reasons:
         return False
     prompt_text = (prompt or "").strip()
     if not prompt_text:
