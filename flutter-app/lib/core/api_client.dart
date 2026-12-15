@@ -203,6 +203,7 @@ class ApiClient {
     required String role,
     List<String>? capabilities,
     String? responseTier,
+    bool? canDispatch,
   }) async {
     final Map<String, dynamic> data = await patch(
       '/agents/${_enc(agentId)}',
@@ -211,6 +212,7 @@ class ApiClient {
         'role': role,
         if (capabilities != null) 'capabilities': capabilities,
         if (responseTier != null) 'response_tier': responseTier,
+        if (canDispatch != null) 'can_dispatch': canDispatch,
       },
     );
     return Agent.fromJson(data);

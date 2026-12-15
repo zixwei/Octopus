@@ -12,7 +12,9 @@ tenant admin key):
 - the agent that created the task: cancelled only
 - any other agent credential: nothing (403)
 """
+import os
 import uuid
+from datetime import datetime, timedelta, timezone
 
 from app import identity
 from app.messaging import now_iso
@@ -138,7 +140,8 @@ def create_task(
     task_class: str = "REQUIRED", task_id: str | None = None,
     group_id: str | None = None, relayed_from_task_id: str | None = None,
     body: str | None = None, client_idempotency_key: str | None = None,
-    level: str = "normal",
+    level: str = "normal", acceptance_criteria: str = "",
+    parent_task_id: str | None = None, dispatch_depth: int = 0,
 ) -> dict:
     """Create (dispatch) a task. Returns the task dict plus "stored".
 
@@ -195,6 +198,9 @@ def create_task(
         dispatch_key=client_idempotency_key,
         body_envelope=body_envelope,
         level=level,
+        acceptance_criteria=acceptance_criteria or "",
+        parent_task_id=parent_task_id,
+        dispatch_depth=dispatch_depth,
     )
     task = dict(get_task(stored_task_id))
     # "stored" only appears for keyed dispatches, so responses of legacy
@@ -257,11 +263,12 @@ def can_send_as(tenant_id: str, sender_agent_id: str) -> bool:
 
 
 def can_delegate_task(tenant_id: str, creator_agent_id: str, assignee_agent_id: str) -> bool:
-    """P1-1b (Q2): may `creator_agent_id` (an agent credential) create a task
-    assigned to `assignee_agent_id`? Only consulted for auth_kind == "agent";
-    tenant-key and operator callers are not subject to this whitelist.
-    Fail-closed: a creator absent from AI_FLEET_TASK_DELEGATION for this
-    tenant may not delegate to anyone, including itself."""
+    """Legacy P1-1b (Q2) whitelist helper, kept for compatibility only.
+
+    #qsbm6z superseded it: same-tenant agent dispatch is allowed by
+    default and gated by check_agent_dispatch (can_dispatch switch +
+    rate/depth caps), NOT by AI_FLEET_TASK_DELEGATION. Nothing on the
+    dispatch path consults this helper any more."""
     tenant_map = identity.task_delegation_map().get(tenant_id)
     if not tenant_map:
         return False
@@ -269,6 +276,131 @@ def can_delegate_task(tenant_id: str, creator_agent_id: str, assignee_agent_id: 
     if not allowed_assignees:
         return False
     return assignee_agent_id in allowed_assignees
+
+
+# --- #qsbm6z: agent-to-agent dispatch (owner order 2026-12-15) ---
+# Same-tenant agents may dispatch to each other by default; the old
+# AI_FLEET_TASK_DELEGATION whitelist no longer gates same-tenant pairs
+# (can_delegate_task above stays as a legacy helper). The owner's
+# per-agent can_dispatch switch (default ON, app-editable) is the gate,
+# plus a rate limit and a dispatch-chain depth cap. R-01 approvals are
+# untouched: dispatching never approves anything.
+
+class DispatchDenied(Exception):
+    """Agent dispatch refused; carries the HTTP status + clear detail."""
+
+    def __init__(self, status: int, detail: str):
+        super().__init__(detail)
+        self.status = status
+        self.detail = detail
+
+
+def _dispatch_limit(env_name: str, default: int) -> int:
+    try:
+        value = int(os.environ.get(env_name, "") or default)
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
+def dispatch_rate_per_minute() -> int:
+    return _dispatch_limit("AI_FLEET_DISPATCH_RATE_PER_MINUTE", 30)
+
+
+def dispatch_max_depth() -> int:
+    return _dispatch_limit("AI_FLEET_DISPATCH_MAX_DEPTH", 5)
+
+
+def _inferred_parent(tenant_id: str, creator_agent_id: str):
+    """#qsbm6z review F2: the task a parent-less dispatch is chained
+    from, inferred server-side. If the dispatcher is currently working
+    an agent-dispatched task (dispatch_depth >= 1), dispatching onward
+    -- to anyone, with or without parent_task_id -- is a chain
+    dispatch from the deepest such held task. Without this, omitting
+    parent_task_id reset every hop to depth 1 and an A->B->A->B loop
+    never hit the depth cap. Tenant/operator-created work (depth 0)
+    does not chain: dispatching out of owner-assigned work is a root
+    dispatch (depth 1)."""
+    held = [
+        t for t in db.list_tasks(tenant_id)
+        if t.get("agent_id") == creator_agent_id
+        and t.get("status") == "working"
+        and int(t.get("dispatch_depth") or 0) >= 1
+    ]
+    if not held:
+        return None
+    return max(held, key=lambda t: (int(t.get("dispatch_depth") or 0),
+                                    t.get("created_at") or ""))
+
+
+def check_agent_dispatch(tenant_id: str, creator_agent_id: str,
+                         assignee_agent_id: str | None = None,
+                         parent_task_id: str | None = None,
+                         extra_pending: int = 0) -> tuple[int, str | None]:
+    """Gate one agent dispatch. Returns (dispatch_depth,
+    effective_parent_task_id): depth 1 for a root dispatch, parent
+    depth + 1 down a chain. The effective parent is the explicit
+    parent_task_id, or -- when that is omitted (or shallower than the
+    work the dispatcher is holding) -- the inferred parent from
+    _inferred_parent, so the depth cap cannot be bypassed by leaving
+    parent_task_id out. Callers must store the effective parent.
+
+    Raises DispatchDenied: 403 can_dispatch off / assignee not in this
+    tenant (unknown and cross-tenant are indistinguishable) / depth
+    cap; 429 rate limit; 400 unknown parent task."""
+    creator = db.get_agent(creator_agent_id, tenant_id=tenant_id)
+    if creator is None:
+        raise DispatchDenied(
+            403,
+            f"agent '{creator_agent_id}' not permitted to create task "
+            f"for agent '{assignee_agent_id}'")
+    if not creator.get("can_dispatch", 1):
+        raise DispatchDenied(
+            403,
+            f"agent '{creator_agent_id}' can_dispatch is disabled by "
+            f"the owner; dispatch to '{assignee_agent_id}' refused "
+            f"(派活权限已关闭, 请主人在 app 里打开 can_dispatch)")
+    if assignee_agent_id:
+        if db.get_agent(assignee_agent_id, tenant_id=tenant_id) is None:
+            raise DispatchDenied(
+                403,
+                f"agent '{creator_agent_id}' not permitted to create "
+                f"task for agent '{assignee_agent_id}'")
+    since = (datetime.now(timezone.utc) - timedelta(seconds=60)).isoformat()
+    recent = db.count_recent_dispatches(tenant_id, creator_agent_id, since)
+    if recent + extra_pending >= dispatch_rate_per_minute():
+        raise DispatchDenied(
+            429,
+            f"agent '{creator_agent_id}' dispatch rate limit reached "
+            f"({dispatch_rate_per_minute()}/minute); retry later")
+    depth = 1
+    effective_parent_id = None
+    if parent_task_id:
+        parent = db.get_task(parent_task_id)
+        if parent is None or parent["tenant_id"] != tenant_id:
+            raise DispatchDenied(400, "parent task not found")
+        depth = int(parent.get("dispatch_depth") or 0) + 1
+        effective_parent_id = parent_task_id
+    inferred = _inferred_parent(tenant_id, creator_agent_id)
+    if inferred is not None:
+        inferred_depth = int(inferred.get("dispatch_depth") or 0) + 1
+        if inferred_depth > depth:
+            depth = inferred_depth
+            effective_parent_id = inferred["task_id"]
+    if depth > dispatch_max_depth():
+        raise DispatchDenied(
+            403,
+            f"dispatch depth limit reached ({dispatch_max_depth()}); "
+            f"chain dispatch refused (循环派活深度上限)")
+    return depth, effective_parent_id
+
+
+def record_agent_dispatch(tenant_id: str, creator_agent_id: str,
+                          assignee_agent_id: str | None, kind: str,
+                          ref_id: str) -> None:
+    db.record_dispatch_log(tenant_id, creator_agent_id,
+                           assignee_agent_id or "", kind, ref_id,
+                           now_iso())
 
 
 def set_status(task_id: str, status: str) -> dict:
@@ -300,7 +432,7 @@ def transition(
     # re-read below carries failure_reason and attempt_count.
     if not db.set_task_status_atomic(
         task_id, current, status, now_iso(), acting_agent_id=acting_agent_id or "console",
-        reason=reason if status == "failed" else None,
+        reason=reason if status in ("failed", "cancelled") else None,
     ):
         raise TransitionConflict(
             f"task {task_id} changed concurrently (was {current}); re-read and retry"
