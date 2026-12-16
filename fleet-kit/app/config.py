@@ -117,7 +117,9 @@ NEXUS_CALL_METHOD = os.environ.get("AI_FLEET_NEXUS_CALL_METHOD", "POST")
 # Empty = omit the model field and let the provider default.
 NEXUS_MODEL = os.environ.get("AI_FLEET_NEXUS_MODEL", "")
 
-FILES_DIR = os.environ.get("AI_FLEET_FILES_DIR", "")
+# strip: 空白值与空串同为未设置, 与备份片段/secret_vault 口径一致,
+# 否则 " " 会被当相对目录用、备份却跳过 external-files 静默漏备。
+FILES_DIR = os.environ.get("AI_FLEET_FILES_DIR", "").strip()
 FILE_MAX_BYTES = _int_env("AI_FLEET_FILE_MAX_BYTES", 25 * 1024 * 1024, 1)
 FILE_TENANT_MAX_BYTES = _int_env(
     "AI_FLEET_FILE_TENANT_MAX_BYTES", 500 * 1024 * 1024, 1)

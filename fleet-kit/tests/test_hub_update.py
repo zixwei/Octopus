@@ -100,6 +100,16 @@ if url.endswith("/agents"):
 
 SLEEP_STUB = "#!/bin/sh\nexit 0\n"
 
+MV_STUB = """#!/bin/sh
+if [ -n "$STUB_MV_FAIL" ]; then echo "mv: stub failure" >&2; exit 1; fi
+exec /bin/mv "$@"
+"""
+
+CHMOD_STUB = """#!/bin/sh
+if [ -n "$STUB_CHMOD_FAIL" ]; then echo "chmod: stub failure" >&2; exit 1; fi
+exec /bin/chmod "$@"
+"""
+
 
 @pytest.fixture()
 def harness(tmp_path):
@@ -111,7 +121,8 @@ def harness(tmp_path):
     stubbin = tmp_path / "stubbin"
     stubbin.mkdir()
     for name, body in (("git", GIT_STUB), ("docker", DOCKER_STUB),
-                       ("curl", CURL_STUB), ("sleep", SLEEP_STUB)):
+                       ("curl", CURL_STUB), ("sleep", SLEEP_STUB),
+                       ("mv", MV_STUB), ("chmod", CHMOD_STUB)):
         path = stubbin / name
         path.write_text(body)
         path.chmod(0o755)
@@ -135,6 +146,8 @@ def harness(tmp_path):
             capture_output=True, text=True, timeout=60)
         return proc, log.read_text()
 
+    run.repo = repo
+    run.tmp_path = tmp_path
     return run, backups
 
 
@@ -148,7 +161,7 @@ def test_happy_path_backups_gate_and_order(harness):
     lines = log.splitlines()
     def idx(needle):
         return next(i for i, line in enumerate(lines) if needle in line)
-    assert idx(" diff HEAD") < idx("git checkout")
+    assert idx("diff --binary HEAD") < idx("git checkout")
     assert idx("compose build") < idx("exec-backup") < idx("compose up")
     assert idx("compose up") < idx("exec-gate")
     # Artifacts: patch + tar + sha256, tight permissions.
@@ -347,3 +360,86 @@ def test_embedded_gate_snippet_real(hub_data_dir):
         env=bad_env, capture_output=True, text=True, timeout=60)
     assert proc.returncode != 0
     assert FAKE_SECRET not in proc.stdout + proc.stderr
+
+
+def test_backup_dir_under_file_aborts_no_worktree_tar(harness):
+    """wuse F1: HUB_BACKUP_DIR under a regular file must fail closed,
+    not drop the DB+master-key tar into the git worktree and upgrade."""
+    run, _ = harness
+    blocker = run.tmp_path / "blocker-file"
+    blocker.write_text("not a dir")
+    proc, log = run(STUB_DIFF="1",
+                    HUB_BACKUP_DIR=str(blocker / "backups"))
+    assert proc.returncode != 0
+    assert "备份目录" in proc.stderr
+    assert "compose up" not in log
+    assert "git checkout" not in log
+    assert not list(run.repo.rglob("hub-data-*.tar.gz"))
+    assert not list(run.repo.rglob("local-diff-*.patch"))
+
+
+def test_backup_dir_inside_repo_aborts(harness):
+    run, _ = harness
+    proc, log = run(HUB_BACKUP_DIR=str(run.repo / "backups-inside"))
+    assert proc.returncode != 0
+    assert "工作树内" in proc.stderr
+    assert "compose up" not in log
+
+
+def test_chmod_failure_aborts_before_up(harness):
+    run, backups = harness
+    proc, log = run(STUB_CHMOD_FAIL="1", STUB_DIFF="1")
+    assert proc.returncode != 0
+    assert "compose up" not in log
+    assert not list(backups.glob("hub-data-*.tar.gz"))
+
+
+def test_mv_failure_aborts_before_up(harness):
+    """wuse F2: mv failure (diff patch, then data tar) must abort,
+    never print 备份完成 and never compose up."""
+    run, backups = harness
+    proc, log = run(STUB_MV_FAIL="1", STUB_DIFF="1")
+    assert proc.returncode != 0
+    assert "compose up" not in log
+    assert not list(backups.glob("local-diff-*.patch"))
+    proc, log = run(STUB_MV_FAIL="1")
+    assert proc.returncode != 0
+    assert "备份落盘失败" in proc.stderr
+    assert "备份完成" not in proc.stdout
+    assert "compose up" not in log
+    assert not list(backups.glob("hub-data-*.tar.gz"))
+
+
+def test_gate_key_injection_rejected_early(harness):
+    run, _ = harness
+    proc, log = run(HUB_GATE_API_KEY='x"\noutput=/tmp/pwn')
+    assert proc.returncode == 2
+    assert "HUB_GATE_API_KEY" in proc.stderr
+    assert log == ""
+
+
+def test_whitespace_files_dir_means_unset(tmp_path):
+    """wuse F3: AI_FLEET_FILES_DIR=" " must mean unset everywhere
+    (config, files_root, backup snippet), not a relative " " dir
+    that the backup silently skips."""
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(FLEET_KIT)
+    env["AI_FLEET_DB"] = f"sqlite:///{tmp_path / 'fleet.db'}"
+    env["AI_FLEET_FILES_DIR"] = "  \t "
+    proc = subprocess.run(
+        [sys.executable, "-c",
+         "from app import config, shared_files;"
+         "print(repr(config.FILES_DIR));"
+         "print(shared_files.files_root())"],
+        env=env, capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    lines = proc.stdout.splitlines()
+    assert lines[0] == "''"
+    assert lines[1].endswith("shared-files")
+    env["AI_FLEET_FILES_DIR"] = f"  {tmp_path / 'ext-files'}  "
+    proc = subprocess.run(
+        [sys.executable, "-c",
+         "from app import config; print(repr(config.FILES_DIR))"],
+        env=env, capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip() == repr(str(tmp_path / "ext-files"))

@@ -55,6 +55,13 @@ if [ "$DRY_RUN" = 0 ] && command -v flock >/dev/null 2>&1; then
   fi
 fi
 
+# HUB_GATE_API_KEY 走 curl -K 配置 stdin: 含 CR/LF/双引号可注入
+# 额外 curl 配置行 (如 output= 落文件), 开工前拒绝, 不等门禁阶段。
+case "${HUB_GATE_API_KEY:-}" in
+  *$'\n'*|*$'\r'*|*'"'*)
+    echo "hub_update: HUB_GATE_API_KEY 含换行/回车/双引号, 拒绝执行" >&2; exit 2 ;;
+esac
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="${OCTOPUS_REPO:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 HEALTH_URL="${HUB_HEALTH_URL:-http://127.0.0.1:8000/health}"
@@ -91,10 +98,50 @@ wait_healthy() {
 
 # 备份目录: 含主密钥, 权限收紧到 0700, 产物 0600。目录在仓库外,
 # 避免被 git 误提交; 运维自设 HUB_BACKUP_DIR 也会被收紧。
+# 注意: 本函数经 backup_local_diff/backup_data 以 `if ! fn` 调用,
+# bash 在该上下文抑制函数内 set -e, 每步必须显式 || return 1,
+# 不能靠 set -e 兜底 (wuse F1: 目录建失败曾 fail-open, 备份 tar
+# 落进 git 工作树且升级照常)。
 ensure_backup_dir() {
-  mkdir -p "$BACKUP_DIR"
-  chmod 700 "$BACKUP_DIR"
-  BACKUP_DIR="$(cd "$BACKUP_DIR" && pwd)"
+  if [ -z "${BACKUP_DIR:-}" ]; then
+    echo "hub_update: 备份目录为空, 中止升级, 旧容器未动" >&2
+    return 1
+  fi
+  if ! mkdir -p "$BACKUP_DIR"; then
+    echo "hub_update: 备份目录创建失败: $BACKUP_DIR, 中止升级, 旧容器未动" >&2
+    return 1
+  fi
+  if ! chmod 700 "$BACKUP_DIR"; then
+    echo "hub_update: 备份目录 chmod 700 失败: $BACKUP_DIR, 中止升级, 旧容器未动" >&2
+    return 1
+  fi
+  local resolved
+  if ! resolved="$(cd "$BACKUP_DIR" 2>/dev/null && pwd -P)" || [ -z "$resolved" ]; then
+    echo "hub_update: 备份目录无法解析为绝对路径: $BACKUP_DIR, 中止升级, 旧容器未动" >&2
+    return 1
+  fi
+  BACKUP_DIR="$resolved"
+  case "$BACKUP_DIR" in
+    /*) ;;
+    *)
+      echo "hub_update: 备份目录不是绝对路径: $BACKUP_DIR, 中止升级, 旧容器未动" >&2
+      return 1 ;;
+  esac
+  if [ ! -d "$BACKUP_DIR" ]; then
+    echo "hub_update: 备份目录不是目录: $BACKUP_DIR, 中止升级, 旧容器未动" >&2
+    return 1
+  fi
+  # 备份含 DB+主密钥, 不许落在 git 工作树内 (相对路径/误配同拦)。
+  local repo_resolved
+  repo_resolved="$(cd "$REPO" 2>/dev/null && pwd -P)" || repo_resolved=""
+  if [ -n "$repo_resolved" ]; then
+    case "$BACKUP_DIR/" in
+      "$repo_resolved"/*)
+        echo "hub_update: 备份目录在仓库工作树内: $BACKUP_DIR (含主密钥, 须放仓库外), 中止升级, 旧容器未动" >&2
+        return 1 ;;
+    esac
+  fi
+  return 0
 }
 
 # F3: checkout 丢弃本地改动之前, 先把已跟踪文件的本地 diff 存
@@ -103,20 +150,30 @@ ensure_backup_dir() {
 # diff 备份失败就中止: 宁可不升级, 不可无声丢宿主机改动。
 backup_local_diff() {
   if [ "$DRY_RUN" = 1 ]; then
-    echo "+ git diff HEAD > $BACKUP_DIR/local-diff-$TIMESTAMP.patch (有本地 diff 时)"
+    echo "+ git diff --binary HEAD > $BACKUP_DIR/local-diff-$TIMESTAMP.patch (有本地 diff 时)"
     return 0
   fi
-  ensure_backup_dir
+  if ! ensure_backup_dir; then
+    return 1
+  fi
   local patch="$BACKUP_DIR/local-diff-$TIMESTAMP.patch"
   local tmp="$BACKUP_DIR/.local-diff-$TIMESTAMP.patch.tmp.$$"
-  if ! ( umask 077; git -C "$REPO" diff HEAD > "$tmp" ); then
+  if ! ( umask 077; git -C "$REPO" diff --binary HEAD > "$tmp" ); then
     rm -f "$tmp"
-    echo "hub_update: 本地 diff 备份失败 (git diff HEAD), 中止升级, 旧容器未动" >&2
+    echo "hub_update: 本地 diff 备份失败 (git diff --binary HEAD), 中止升级, 旧容器未动" >&2
     return 1
   fi
   if [ -s "$tmp" ]; then
-    mv "$tmp" "$patch"
-    chmod 600 "$patch"
+    if ! chmod 600 "$tmp"; then
+      rm -f "$tmp"
+      echo "hub_update: 本地 diff 备份 chmod 600 失败, 中止升级, 旧容器未动" >&2
+      return 1
+    fi
+    if ! mv "$tmp" "$patch"; then
+      rm -f "$tmp"
+      echo "hub_update: 本地 diff 备份落盘失败 (mv), 中止升级, 旧容器未动" >&2
+      return 1
+    fi
     echo "hub_update: 本地 diff 已备份 $patch (checkout/pull 后如需恢复: git apply)"
   else
     rm -f "$tmp"
@@ -153,7 +210,9 @@ backup_data() {
     echo "hub_update: 没有运行中的 api 容器, 无法备份 /data, 中止升级 (首次部署/确认无数据时设 HUB_UPDATE_SKIP_BACKUP=1)" >&2
     return 1
   fi
-  ensure_backup_dir
+  if ! ensure_backup_dir; then
+    return 1
+  fi
   local final="$BACKUP_DIR/hub-data-$TIMESTAMP.tar.gz"
   local tmp="$BACKUP_DIR/.hub-data-$TIMESTAMP.tar.gz.tmp.$$"
   echo "hub_update: 备份 /data -> $final"
@@ -269,10 +328,30 @@ PYEOF
     echo "hub_update: /data 备份校验失败, 中止升级, 旧容器未动" >&2
     return 1
   fi
-  mv "$tmp" "$final"
-  chmod 600 "$final"
+  if ! chmod 600 "$tmp"; then
+    rm -f "$tmp"
+    echo "hub_update: /data 备份 chmod 600 失败, 中止升级, 旧容器未动" >&2
+    return 1
+  fi
+  if ! mv "$tmp" "$final"; then
+    rm -f "$tmp"
+    echo "hub_update: /data 备份落盘失败 (mv), 中止升级, 旧容器未动" >&2
+    return 1
+  fi
+  if [ ! -s "$final" ]; then
+    rm -f "$final"
+    echo "hub_update: /data 备份落盘后为空/缺失, 中止升级, 旧容器未动" >&2
+    return 1
+  fi
   if command -v sha256sum >/dev/null 2>&1; then
-    ( umask 077; cd "$BACKUP_DIR" && sha256sum "$(basename "$final")" > "$(basename "$final").sha256" ) || true
+    local sha_tmp="$BACKUP_DIR/.$(basename "$final").sha256.tmp.$$"
+    if ! ( umask 077; cd "$BACKUP_DIR" && sha256sum "$(basename "$final")" > "$sha_tmp" ) \
+        || ! chmod 600 "$sha_tmp" \
+        || ! mv "$sha_tmp" "$final.sha256"; then
+      rm -f "$sha_tmp" "$final" "$final.sha256"
+      echo "hub_update: /data 备份 sha256 写入失败, 中止升级, 旧容器未动" >&2
+      return 1
+    fi
   fi
   echo "hub_update: 备份完成 $final ($(wc -c < "$final") bytes)"
   return 0
