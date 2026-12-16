@@ -1,0 +1,349 @@
+"""hub_update.sh upgrade guards (F1 backup+gate, F2 compose env
+passthrough, F3 local-diff backup).
+
+The shell script is exercised end to end with stub git/docker/curl
+on PATH (no Docker daemon needed), and the two embedded container
+python snippets (backup + gate) are extracted from the script and
+run for real against a temp Hub data dir, so a broken snippet fails
+here instead of on the deployment host. All secret values are fake.
+"""
+import io
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+from pathlib import Path
+
+import pytest
+
+FLEET_KIT = Path(__file__).resolve().parent.parent
+SCRIPT = FLEET_KIT / "scripts" / "hub_update.sh"
+COMPOSE = FLEET_KIT / "docker-compose.yml"
+FAKE_SECRET = "fake-gate-secret-value-0123456789"
+GATE_KEY = "fake-gate-api-key-0123456789"
+
+GIT_STUB = """#!/usr/bin/env python3
+import os, sys
+args = sys.argv[1:]
+with open(os.environ["STUB_LOG"], "a") as f:
+    f.write("git " + " ".join(args) + "\\n")
+if "diff" in args:
+    if os.environ.get("STUB_DIFF"):
+        print("diff --git a/x b/x\\n+local change")
+elif "status" in args:
+    if os.environ.get("STUB_UNTRACKED"):
+        print("?? untracked.txt")
+elif "rev-parse" in args:
+    print("abc1234")
+elif "pull" in args and os.environ.get("STUB_PULL_FAIL"):
+    sys.exit(1)
+"""
+
+DOCKER_STUB = """#!/usr/bin/env python3
+import io, os, sys, tarfile
+args = sys.argv[1:]
+with open(os.environ["STUB_LOG"], "a") as f:
+    f.write("docker " + " ".join(args) + "\\n")
+joined = " ".join(args)
+if "compose version" in joined:
+    print("Docker Compose version v2.0.0")
+elif "compose ps" in joined:
+    if not os.environ.get("STUB_NO_CONTAINER"):
+        print("cid123")
+elif args and args[0] == "inspect":
+    print("fleet-kit-api" if "Config.Image" in joined else "sha256:old")
+elif "compose exec" in joined:
+    script = sys.stdin.read()
+    if "hub-backup" in script:
+        with open(os.environ["STUB_LOG"], "a") as f:
+            f.write("exec-backup\\n")
+        if os.environ.get("STUB_BACKUP_FAIL"):
+            sys.exit(1)
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+            for name, data in (("data/fleet.db", b"fake-db"),
+                               ("data/secret-master.key", b"fake-key")):
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+        sys.stdout.buffer.write(buf.getvalue())
+    elif "hub-gate" in script:
+        with open(os.environ["STUB_LOG"], "a") as f:
+            f.write("exec-gate\\n")
+        if os.environ.get("STUB_GATE_FAIL"):
+            print("hub-gate: db quick_check=broken", file=sys.stderr)
+            sys.exit(1)
+        print("hub-gate: db=ok agents=2 vault=decrypt-ok secrets=1")
+"""
+
+CURL_STUB = """#!/usr/bin/env python3
+import os, sys
+args = sys.argv[1:]
+with open(os.environ["STUB_LOG"], "a") as f:
+    f.write("curl " + " ".join(args) + "\\n")
+url = args[-1]
+if url.endswith("/health"):
+    sys.exit(22 if os.environ.get("STUB_HEALTH_FAIL") else 0)
+if url.endswith("/agents"):
+    has_key = "-K" in args and "X-API-Key" in sys.stdin.read()
+    if os.environ.get("STUB_AUTH_OPEN"):
+        print("200", end="")
+    elif has_key:
+        print("401" if os.environ.get("STUB_GATE_KEY_BAD") else "200",
+              end="")
+    else:
+        print("401", end="")
+"""
+
+SLEEP_STUB = "#!/bin/sh\nexit 0\n"
+
+
+@pytest.fixture()
+def harness(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "fleet-kit" / "scripts").mkdir(parents=True)
+    shutil.copy(SCRIPT, repo / "fleet-kit" / "scripts" / "hub_update.sh")
+    (repo / "fleet-kit" / "docker-compose.yml").write_text(
+        'services:\n  api:\n    ports:\n      - "8000:8000"\n')
+    stubbin = tmp_path / "stubbin"
+    stubbin.mkdir()
+    for name, body in (("git", GIT_STUB), ("docker", DOCKER_STUB),
+                       ("curl", CURL_STUB), ("sleep", SLEEP_STUB)):
+        path = stubbin / name
+        path.write_text(body)
+        path.chmod(0o755)
+    log = tmp_path / "stub.log"
+    log.write_text("")
+    backups = tmp_path / "backups"
+
+    def run(*argv, **extra_env):
+        env = {
+            "PATH": f"{stubbin}:/usr/bin:/bin",
+            "OCTOPUS_REPO": str(repo),
+            "HUB_BACKUP_DIR": str(backups),
+            "STUB_LOG": str(log),
+            "HOME": str(tmp_path),
+        }
+        env.update(extra_env)
+        proc = subprocess.run(
+            ["bash", str(repo / "fleet-kit" / "scripts" / "hub_update.sh"),
+             *argv],
+            env=env, stdin=subprocess.DEVNULL,
+            capture_output=True, text=True, timeout=60)
+        return proc, log.read_text()
+
+    return run, backups
+
+
+def test_happy_path_backups_gate_and_order(harness):
+    run, backups = harness
+    proc, log = run(STUB_DIFF="1", STUB_UNTRACKED="1",
+                    HUB_GATE_API_KEY=GATE_KEY)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    # Order: diff backup before checkout, data backup after build and
+    # before up, gate after up.
+    lines = log.splitlines()
+    def idx(needle):
+        return next(i for i, line in enumerate(lines) if needle in line)
+    assert idx(" diff HEAD") < idx("git checkout")
+    assert idx("compose build") < idx("exec-backup") < idx("compose up")
+    assert idx("compose up") < idx("exec-gate")
+    # Artifacts: patch + tar + sha256, tight permissions.
+    assert stat.S_IMODE(backups.stat().st_mode) == 0o700
+    patches = list(backups.glob("local-diff-*.patch"))
+    assert len(patches) == 1
+    assert "local change" in patches[0].read_text()
+    assert stat.S_IMODE(patches[0].stat().st_mode) == 0o600
+    tars = list(backups.glob("hub-data-*.tar.gz"))
+    assert len(tars) == 1
+    assert stat.S_IMODE(tars[0].stat().st_mode) == 0o600
+    with tarfile.open(tars[0], "r:gz") as tar:
+        assert "data/fleet.db" in tar.getnames()
+        assert "data/secret-master.key" in tar.getnames()
+    assert list(backups.glob("hub-data-*.tar.gz.sha256"))
+    # Untracked files warned about, gate key never echoed anywhere.
+    assert "untracked.txt" in proc.stderr
+    assert GATE_KEY not in proc.stdout + proc.stderr + log
+
+
+def test_no_local_diff_no_patch(harness):
+    run, backups = harness
+    proc, _ = run()
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert not list(backups.glob("local-diff-*.patch"))
+    assert list(backups.glob("hub-data-*.tar.gz"))
+
+
+def test_backup_failure_aborts_before_up(harness):
+    run, backups = harness
+    proc, log = run(STUB_BACKUP_FAIL="1")
+    assert proc.returncode != 0
+    assert "compose up" not in log
+    assert not list(backups.glob("hub-data-*.tar.gz"))
+    assert "备份失败" in proc.stderr
+
+
+def test_gate_failure_rolls_back(harness):
+    run, _ = harness
+    proc, log = run(STUB_GATE_FAIL="1")
+    assert proc.returncode != 0
+    lines = log.splitlines()
+    gate_at = next(i for i, l in enumerate(lines) if "exec-gate" in l)
+    assert any("docker tag" in l for l in lines[gate_at:])
+    assert sum("compose up" in l for l in lines) >= 2  # up + rollback up
+
+
+def test_auth_open_gate_failure_rolls_back(harness):
+    run, _ = harness
+    proc, log = run(STUB_AUTH_OPEN="1")
+    assert proc.returncode != 0
+    assert "鉴权抽查失败" in proc.stderr
+    assert "docker tag" in log
+
+
+def test_no_container_aborts_unless_skip(harness):
+    run, _ = harness
+    proc, log = run(STUB_NO_CONTAINER="1")
+    assert proc.returncode != 0
+    assert "HUB_UPDATE_SKIP_BACKUP=1" in proc.stderr
+    assert "compose up" not in log
+    proc, log = run(STUB_NO_CONTAINER="1", HUB_UPDATE_SKIP_BACKUP="1")
+    # Gate exec still runs against the stub; only the backup is skipped.
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "exec-backup" not in log
+
+
+def test_dry_run_changes_nothing(harness):
+    run, backups = harness
+    proc, log = run("--dry-run")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert not backups.exists()
+    assert log == ""
+    assert "local-diff-" in proc.stdout
+    assert "hub-data-" in proc.stdout
+    assert "门禁" in proc.stdout
+
+
+def test_compose_env_passthrough_defaults_empty():
+    text = COMPOSE.read_text()
+    for var in ("AI_FLEET_SECRET_MASTER_KEY",
+                "AI_FLEET_SECRET_MASTER_KEY_FILE",
+                "AI_FLEET_SECRET_MASTER_KEYS_OLD",
+                "AI_FLEET_SECRET_MASTER_KEY_OLD",
+                "AI_FLEET_FILES_DIR"):
+        assert f'{var}: "${{{var}:-}}"' in text, var
+    # Volume name must not be pinned: renaming the project/dir mounts
+    # a new empty volume, and the warning has to stay next to it.
+    assert "fleet-data:" in text
+    assert "name:" not in text.split("volumes:")[-1]
+    assert "NEW EMPTY volume" in text
+
+
+def test_empty_env_means_unset_for_vault_and_files(tmp_path, monkeypatch):
+    """F2 safety: compose injects empty strings; the app must treat
+    them as unset so existing /data behaviour is unchanged."""
+    for var in ("AI_FLEET_SECRET_MASTER_KEY",
+                "AI_FLEET_SECRET_MASTER_KEY_FILE",
+                "AI_FLEET_SECRET_MASTER_KEYS_OLD",
+                "AI_FLEET_FILES_DIR"):
+        monkeypatch.setenv(var, "")
+    import app.config as config
+    from app import secret_vault, shared_files
+
+    monkeypatch.setattr(config, "DATABASE_PATH", str(tmp_path / "fleet.db"))
+    monkeypatch.setattr(config, "FILES_DIR", "")
+    key = secret_vault.current_master_key()
+    assert (tmp_path / "secret-master.key").is_file()
+    assert secret_vault.current_master_key() == key
+    assert secret_vault._old_master_keys() == []
+    assert shared_files.files_root() == tmp_path / "shared-files"
+
+
+def _embedded_snippet(marker):
+    text = SCRIPT.read_text()
+    for match in re.finditer(r"<<'PYEOF'\n(.*?)\nPYEOF", text, re.S):
+        if marker in match.group(1):
+            return match.group(1)
+    raise AssertionError(f"snippet {marker} not found in hub_update.sh")
+
+
+@pytest.fixture()
+def hub_data_dir(tmp_path, monkeypatch):
+    """A real Hub data dir: DB with one vault secret, master key file
+    next to it, one shared file."""
+    db_path = tmp_path / "fleet.db"
+    for var in ("AI_FLEET_SECRET_MASTER_KEY",
+                "AI_FLEET_SECRET_MASTER_KEY_FILE",
+                "AI_FLEET_SECRET_MASTER_KEYS_OLD",
+                "AI_FLEET_FILES_DIR"):
+        monkeypatch.delenv(var, raising=False)
+    import app.config as config
+    from app import secret_vault
+    from app import storage as db
+
+    monkeypatch.setattr(config, "DATABASE_PATH", str(db_path))
+    db.init_db()
+    secret_vault.put_secret("tenant-a", "demo-key", FAKE_SECRET,
+                            agent_ids=[])
+    shared = tmp_path / "shared-files" / "tenant-a"
+    shared.mkdir(parents=True)
+    (shared / "note.txt").write_text("hello")
+    env = dict(os.environ)
+    env["AI_FLEET_DB"] = f"sqlite:///{db_path}"
+    env["PYTHONPATH"] = str(FLEET_KIT)
+    for var in ("AI_FLEET_SECRET_MASTER_KEY",
+                "AI_FLEET_SECRET_MASTER_KEY_FILE",
+                "AI_FLEET_SECRET_MASTER_KEYS_OLD",
+                "AI_FLEET_FILES_DIR"):
+        env.pop(var, None)
+    return tmp_path, db_path, env
+
+
+def test_embedded_backup_snippet_real(hub_data_dir):
+    tmp_path, db_path, env = hub_data_dir
+    proc = subprocess.run(
+        [sys.executable, "-"],
+        input=_embedded_snippet("hub-backup").encode(),
+        env=env, capture_output=True, timeout=60)
+    assert proc.returncode == 0, proc.stderr.decode()
+    with tarfile.open(fileobj=io.BytesIO(proc.stdout), mode="r:gz") as tar:
+        names = tar.getnames()
+        assert "data/fleet.db" in names
+        assert "data/secret-master.key" in names
+        assert "data/shared-files/tenant-a/note.txt" in names
+        assert not any(n.endswith(("-wal", "-shm")) for n in names)
+        restored = tar.extractfile("data/fleet.db").read()
+    # The snapshot is a readable DB and the temp dir was cleaned up.
+    snap = tmp_path / "restored.db"
+    snap.write_bytes(restored)
+    import sqlite3
+    conn = sqlite3.connect(f"file:{snap}?mode=ro", uri=True)
+    assert conn.execute("PRAGMA quick_check(1)").fetchone()[0] == "ok"
+    assert conn.execute("SELECT COUNT(*) FROM secrets").fetchone()[0] == 1
+    conn.close()
+    assert not (tmp_path / ".hub-backup-tmp").exists()
+    assert FAKE_SECRET.encode() not in proc.stdout  # ciphertext only
+
+
+def test_embedded_gate_snippet_real(hub_data_dir):
+    _, _, env = hub_data_dir
+    proc = subprocess.run(
+        [sys.executable, "-"], input=_embedded_snippet("hub-gate"),
+        env=env, capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "vault=decrypt-ok" in proc.stdout
+    assert FAKE_SECRET not in proc.stdout + proc.stderr
+
+    # Wrong master key: gate must fail, still without printing secrets.
+    import base64
+    bad_env = dict(env)
+    bad_env["AI_FLEET_SECRET_MASTER_KEY"] = base64.urlsafe_b64encode(
+        b"\x00" * 32).decode()
+    proc = subprocess.run(
+        [sys.executable, "-"], input=_embedded_snippet("hub-gate"),
+        env=bad_env, capture_output=True, text=True, timeout=60)
+    assert proc.returncode != 0
+    assert FAKE_SECRET not in proc.stdout + proc.stderr

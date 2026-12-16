@@ -6,14 +6,30 @@
 # 20 分钟 502)。成员 key 本身不失效 (DB 在 fleet-data 卷里), 断的
 # 是通道; 更新越短, 全队感知越小。
 #
-# 流程: git pull -> 先 build 新镜像 (旧容器继续服务) -> up -d 只
-# 重建 api 容器 (秒级) -> 健康门禁 -> up 失败或门禁失败都回滚旧镜像。
+# 流程: 备份宿主机本地 diff -> git pull -> 先 build 新镜像 (旧容器
+# 继续服务) -> 备份 /data (DB+主密钥+shared-files) -> up -d 只重建
+# api 容器 (秒级) -> 健康门禁 (/health + DB 可读 + 密钥库解密抽查 +
+# 鉴权抽查) -> up 失败或门禁失败都回滚旧镜像。备份失败在 up 之前
+# 中止, 旧容器未动。回滚只回镜像不回数据: 新版若已迁移 DB, 靠
+# 升级前备份人工恢复 (见 fleet-kit/DEPLOY.md 恢复一节)。
+#
+# 警告: 不要改部署目录名, 不要改 compose project 名
+# (COMPOSE_PROJECT_NAME / -p)。数据卷名是 <project>_fleet-data,
+# 改名等于挂一个新空卷, 看起来和数据丢了完全一样。
 #
 # 用法 (在 Hub 机器上, 仓库任意位置):
 #   bash fleet-kit/scripts/hub_update.sh [--dry-run]
 # 环境变量:
 #   OCTOPUS_REPO   仓库根目录 (默认: 脚本上两级)
 #   HUB_HEALTH_URL 健康检查地址 (默认 http://127.0.0.1:8000/health)
+#   HUB_BACKUP_DIR 备份目录 (默认: 仓库同级 hub-backups/, 0700)。
+#                  备份含 DB+主密钥, 等于能解开整个密钥库, 不要
+#                  上传/同步到任何地方, 定期人工清理旧备份。
+#   HUB_GATE_API_KEY 可选: 明文租户/agent key, 门禁带它请求
+#                  /agents 必须 200。不设则只查无 key 必须被拒。
+#                  只从环境读, 不打印, 不落盘。
+#   HUB_UPDATE_SKIP_BACKUP=1 跳过 /data 备份 (首次部署/无数据时)。
+#                  正常升级不要设: 没备份就不该动容器。
 set -euo pipefail
 
 DRY_RUN=0
@@ -42,6 +58,8 @@ fi
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="${OCTOPUS_REPO:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 HEALTH_URL="${HUB_HEALTH_URL:-http://127.0.0.1:8000/health}"
+BACKUP_DIR="${HUB_BACKUP_DIR:-$REPO/../hub-backups}"
+TIMESTAMP="$(date +%Y%m%d-%H%M%S)"
 cd "$REPO/fleet-kit"
 
 # VM 上是 docker-compose v1, 新机器是 compose v2 插件, 都认。
@@ -71,10 +89,297 @@ wait_healthy() {
   echo "hub_update: health $tries 次重试未恢复" >&2; return 1
 }
 
+# 备份目录: 含主密钥, 权限收紧到 0700, 产物 0600。目录在仓库外,
+# 避免被 git 误提交; 运维自设 HUB_BACKUP_DIR 也会被收紧。
+ensure_backup_dir() {
+  mkdir -p "$BACKUP_DIR"
+  chmod 700 "$BACKUP_DIR"
+  BACKUP_DIR="$(cd "$BACKUP_DIR" && pwd)"
+}
+
+# F3: checkout 丢弃本地改动之前, 先把已跟踪文件的本地 diff 存
+# 带时间戳 .patch。无 diff 不生成文件。未跟踪文件不在 diff 里,
+# 只警告列名, 不备份内容 (可能含 .env 类文件, 不自动复制)。
+# diff 备份失败就中止: 宁可不升级, 不可无声丢宿主机改动。
+backup_local_diff() {
+  if [ "$DRY_RUN" = 1 ]; then
+    echo "+ git diff HEAD > $BACKUP_DIR/local-diff-$TIMESTAMP.patch (有本地 diff 时)"
+    return 0
+  fi
+  ensure_backup_dir
+  local patch="$BACKUP_DIR/local-diff-$TIMESTAMP.patch"
+  local tmp="$BACKUP_DIR/.local-diff-$TIMESTAMP.patch.tmp.$$"
+  if ! ( umask 077; git -C "$REPO" diff HEAD > "$tmp" ); then
+    rm -f "$tmp"
+    echo "hub_update: 本地 diff 备份失败 (git diff HEAD), 中止升级, 旧容器未动" >&2
+    return 1
+  fi
+  if [ -s "$tmp" ]; then
+    mv "$tmp" "$patch"
+    chmod 600 "$patch"
+    echo "hub_update: 本地 diff 已备份 $patch (checkout/pull 后如需恢复: git apply)"
+  else
+    rm -f "$tmp"
+    echo "hub_update: 无本地 diff, 不生成 patch"
+  fi
+  local untracked
+  untracked="$(git -C "$REPO" status --porcelain --untracked-files=normal 2>/dev/null | grep '^??' || true)"
+  if [ -n "$untracked" ]; then
+    echo "hub_update: 警告: 有未跟踪文件 (不在 diff 备份里, pull 一般不动它们):" >&2
+    echo "$untracked" | head -20 >&2
+  fi
+  return 0
+}
+
+# F1: up 之前备份 /data。容器内 python 流式 tar.gz 到宿主机:
+# DB 用 sqlite backup API 做一致性快照 (WAL 下直接 tar 原文件
+# 可能拿到半截), 以 data/fleet.db 入包; /data 其余文件 (主密钥
+# secret-master.key, shared-files/) 原样入包。shared-files 是
+# 备份时刻的近似快照, 备份期间上传的文件可能不完整。
+# AI_FLEET_FILES_DIR / 主密钥文件在 /data 外时一并入包
+# (external-files/ 与 external/secret-master.key), 设了却读不到
+# 就失败中止, 不静默漏备。用 env 主密钥时密钥不在包里, 须另行
+# 保管宿主机 env。任一步失败/产物校验不过 -> 中止, 旧容器未动。
+backup_data() {
+  if [ "${HUB_UPDATE_SKIP_BACKUP:-0}" = 1 ]; then
+    echo "hub_update: 警告: HUB_UPDATE_SKIP_BACKUP=1, 跳过 /data 备份" >&2
+    return 0
+  fi
+  if [ "$DRY_RUN" = 1 ]; then
+    echo "+ docker compose exec -T api python3 - (tar /data) > $BACKUP_DIR/hub-data-$TIMESTAMP.tar.gz"
+    return 0
+  fi
+  if [ -z "${CID:-}" ]; then
+    echo "hub_update: 没有运行中的 api 容器, 无法备份 /data, 中止升级 (首次部署/确认无数据时设 HUB_UPDATE_SKIP_BACKUP=1)" >&2
+    return 1
+  fi
+  ensure_backup_dir
+  local final="$BACKUP_DIR/hub-data-$TIMESTAMP.tar.gz"
+  local tmp="$BACKUP_DIR/.hub-data-$TIMESTAMP.tar.gz.tmp.$$"
+  echo "hub_update: 备份 /data -> $final"
+  if ! ( umask 077; "${COMPOSE[@]}" exec -T api python3 - > "$tmp" <<'PYEOF'
+# hub-backup: stream a tar.gz of the Hub data dir to stdout.
+# DB goes through the sqlite backup API (consistent under WAL);
+# everything else in the data dir (master key, shared-files) is
+# archived as-is. Warnings to stderr only; stdout is the archive.
+import os
+import shutil
+import sqlite3
+import sys
+import tarfile
+from pathlib import Path
+
+sys.path.insert(0, "/srv")
+from app import config
+
+db_path = Path(config.DATABASE_PATH)
+data_dir = db_path.parent
+if not db_path.is_file():
+    print(f"hub-backup: database not found: {db_path}", file=sys.stderr)
+    sys.exit(1)
+
+tmp_dir = data_dir / ".hub-backup-tmp"
+shutil.rmtree(tmp_dir, ignore_errors=True)
+tmp_dir.mkdir(mode=0o700)
+try:
+    snap = tmp_dir / db_path.name
+    src = sqlite3.connect(str(db_path), timeout=30)
+    src.execute("PRAGMA busy_timeout=30000")
+    dst = sqlite3.connect(str(snap))
+    with dst:
+        src.backup(dst)
+    dst.close()
+    src.close()
+    chk = sqlite3.connect(f"file:{snap}?mode=ro", uri=True)
+    verdict = chk.execute("PRAGMA quick_check(1)").fetchone()[0]
+    chk.close()
+    if verdict != "ok":
+        print(f"hub-backup: snapshot quick_check={verdict}", file=sys.stderr)
+        sys.exit(1)
+
+    exclude = {db_path.name, db_path.name + "-wal",
+               db_path.name + "-shm", db_path.name + "-journal",
+               tmp_dir.name}
+
+    def outside(path):
+        try:
+            return not Path(path).resolve().is_relative_to(
+                data_dir.resolve())
+        except (OSError, RuntimeError):
+            return True
+
+    with tarfile.open(fileobj=sys.stdout.buffer, mode="w:gz") as tar:
+        tar.add(snap, arcname=f"data/{db_path.name}")
+        for child in sorted(data_dir.iterdir()):
+            if child.name in exclude:
+                continue
+            tar.add(child, arcname=f"data/{child.name}")
+        files_dir = os.environ.get("AI_FLEET_FILES_DIR", "").strip()
+        if files_dir and outside(files_dir):
+            fd = Path(files_dir)
+            if not fd.is_dir():
+                print(f"hub-backup: AI_FLEET_FILES_DIR={files_dir} "
+                      "is set but not a directory in the container",
+                      file=sys.stderr)
+                sys.exit(1)
+            print(f"hub-backup: AI_FLEET_FILES_DIR={files_dir} is "
+                  "outside the data dir; archiving as external-files/",
+                  file=sys.stderr)
+            tar.add(fd, arcname="external-files")
+        key_file = os.environ.get(
+            "AI_FLEET_SECRET_MASTER_KEY_FILE", "").strip()
+        if key_file and outside(key_file):
+            kf = Path(key_file)
+            if not kf.is_file():
+                print("hub-backup: AI_FLEET_SECRET_MASTER_KEY_FILE "
+                      "is set but not a file in the container",
+                      file=sys.stderr)
+                sys.exit(1)
+            print("hub-backup: master key file is outside the data "
+                  "dir; archiving as external/secret-master.key",
+                  file=sys.stderr)
+            tar.add(kf, arcname="external/secret-master.key")
+finally:
+    shutil.rmtree(tmp_dir, ignore_errors=True)
+PYEOF
+  ); then
+    rm -f "$tmp"
+    echo "hub_update: /data 备份失败, 中止升级, 旧容器未动" >&2
+    return 1
+  fi
+  # 产物校验: 非空不够, 必须真能打开且含 DB 快照。
+  if ! python3 - "$tmp" <<'PYEOF'
+import sys
+import tarfile
+
+path = sys.argv[1]
+try:
+    with tarfile.open(path, "r:gz") as tar:
+        names = tar.getnames()
+except Exception as exc:
+    print(f"hub_update: 备份包打不开: {exc}", file=sys.stderr)
+    sys.exit(1)
+if "data/fleet.db" not in names:
+    print(f"hub_update: 备份包缺 data/fleet.db, 内容: {names}",
+          file=sys.stderr)
+    sys.exit(1)
+PYEOF
+  then
+    rm -f "$tmp"
+    echo "hub_update: /data 备份校验失败, 中止升级, 旧容器未动" >&2
+    return 1
+  fi
+  mv "$tmp" "$final"
+  chmod 600 "$final"
+  if command -v sha256sum >/dev/null 2>&1; then
+    ( umask 077; cd "$BACKUP_DIR" && sha256sum "$(basename "$final")" > "$(basename "$final").sha256" ) || true
+  fi
+  echo "hub_update: 备份完成 $final ($(wc -c < "$final") bytes)"
+  return 0
+}
+
+# F1 门禁: /health 只证明进程活着, 不查 DB。这里补三项抽查:
+# (a) DB 可读: quick_check + 关键表在 + 计数 (只报数, 不因
+#     agents=0 判失败, 首次部署合法);
+# (b) 密钥库解密抽查: 有 secrets 行就取一行走现有 vault 代码
+#     解密 (结果丢弃, 明文/密钥永不打印), 无行则验证主密钥
+#     可加载且加解密往返;
+# (c) 鉴权抽查: 无 key 请求 /agents 必须 401/403; 设了
+#     HUB_GATE_API_KEY 时带 key 必须 200。
+# exec 抽查重试几次再判失败, 避免 schema 初始化未完误报回滚。
+gate_checks() {
+  local gate_ok=0 i
+  for i in 1 2 3 4 5; do
+    if "${COMPOSE[@]}" exec -T api python3 - <<'PYEOF'
+# hub-gate: DB readable + vault decrypt sample. Prints counts only;
+# secret plaintext and key material are never printed.
+import os
+import sqlite3
+import sys
+
+sys.path.insert(0, "/srv")
+from app import config
+
+conn = sqlite3.connect(config.DATABASE_PATH, timeout=10)
+conn.execute("PRAGMA busy_timeout=10000")
+conn.execute("PRAGMA query_only=ON")
+verdict = conn.execute("PRAGMA quick_check(1)").fetchone()[0]
+if verdict != "ok":
+    print(f"hub-gate: db quick_check={verdict}", file=sys.stderr)
+    sys.exit(1)
+tables = {r[0] for r in conn.execute(
+    "SELECT name FROM sqlite_master WHERE type='table'")}
+missing = {"agents", "secrets"} - tables
+if missing:
+    print(f"hub-gate: missing tables {sorted(missing)} "
+          "(empty volume? wrong project name?)", file=sys.stderr)
+    sys.exit(1)
+agents = conn.execute("SELECT COUNT(*) FROM agents").fetchone()[0]
+secrets_n = conn.execute("SELECT COUNT(*) FROM secrets").fetchone()[0]
+row = conn.execute(
+    "SELECT tenant_id, name FROM secrets ORDER BY created_at LIMIT 1"
+).fetchone()
+conn.close()
+
+from app import secret_vault
+
+if row:
+    # Decrypts one stored secret via the vault (current + old keys);
+    # the redacted result is discarded, nothing is printed.
+    secret_vault.get_detail(row[0], row[1])
+    print(f"hub-gate: db=ok agents={agents} "
+          f"vault=decrypt-ok secrets={secrets_n}")
+else:
+    key = secret_vault.current_master_key()
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    nonce = os.urandom(12)
+    cipher = AESGCM(key).encrypt(nonce, b"hub-gate", None)
+    assert AESGCM(key).decrypt(nonce, cipher, None) == b"hub-gate"
+    print(f"hub-gate: db=ok agents={agents} vault=key-ok secrets=0")
+PYEOF
+    then
+      gate_ok=1; break
+    fi
+    echo "hub_update: 门禁 DB/密钥库抽查第 $i 次未过, 重试" >&2
+    sleep 2
+  done
+  if [ "$gate_ok" != 1 ]; then
+    echo "hub_update: 门禁 DB/密钥库抽查失败" >&2
+    return 1
+  fi
+
+  local base="${HEALTH_URL%/health}"
+  if [ "$base" = "$HEALTH_URL" ]; then
+    echo "hub_update: 警告: HUB_HEALTH_URL 不以 /health 结尾, 跳过鉴权抽查" >&2
+    return 0
+  fi
+  local code
+  code="$(curl -sS -m 5 -o /dev/null -w '%{http_code}' "$base/agents" 2>/dev/null || echo 000)"
+  case "$code" in
+    401|403) echo "hub_update: 门禁鉴权抽查 OK (无 key -> $code)" ;;
+    *)
+      echo "hub_update: 门禁鉴权抽查失败: 无 key 请求 /agents 返回 $code (应 401/403)" >&2
+      return 1
+      ;;
+  esac
+  if [ -n "${HUB_GATE_API_KEY:-}" ]; then
+    # key 走 curl 配置 stdin, 不进 argv (ps 可见), 不打印。
+    code="$(printf 'header = "X-API-Key: %s"\n' "$HUB_GATE_API_KEY" \
+      | curl -sS -m 5 -K - -o /dev/null -w '%{http_code}' "$base/agents" 2>/dev/null || echo 000)"
+    if [ "$code" != 200 ]; then
+      echo "hub_update: 门禁鉴权抽查失败: 带 HUB_GATE_API_KEY 请求 /agents 返回 $code (应 200; key 本身写错也会这样)" >&2
+      return 1
+    fi
+    echo "hub_update: 门禁鉴权抽查 OK (带 key -> 200)"
+  fi
+  return 0
+}
+
 # 更新前记下旧镜像 id 和镜像名, 回滚用。镜像名从运行容器 inspect
 # 取, 不靠 compose config 插值 (插值失败时回滚会静默失效)。
 OLD_IMAGE=""
 IMAGE_NAME=""
+CID=""
 if [ "$DRY_RUN" = 0 ]; then
   CID="$("${COMPOSE[@]}" ps -q api 2>/dev/null || true)"
   if [ -n "$CID" ]; then
@@ -85,6 +390,7 @@ fi
 echo "hub_update: repo=$REPO old_image=${OLD_IMAGE:-none} image_name=${IMAGE_NAME:-none}"
 
 # 回滚: 任一步失败都响亮打印, 不静默跳过。返回非零表示回滚未完成。
+# 只回镜像不回数据; 数据恢复走升级前备份 (DEPLOY.md)。
 rollback() {
   if [ -z "$OLD_IMAGE" ] || [ -z "$IMAGE_NAME" ]; then
     echo "hub_update: 无法回滚: 更新前没取到旧镜像 (old_image=${OLD_IMAGE:-空} image_name=${IMAGE_NAME:-空}), Hub 可能处于 down 状态, 需人工处理" >&2
@@ -103,7 +409,7 @@ rollback() {
     echo "hub_update: 回滚后仍不健康, 查 docker compose logs api" >&2
     return 1
   fi
-  echo "hub_update: 回滚完成, 已恢复旧镜像" >&2
+  echo "hub_update: 回滚完成, 已恢复旧镜像 (数据未回滚, 如需恢复用升级前备份)" >&2
   return 0
 }
 
@@ -116,9 +422,12 @@ apply_loopback_sed() {
 }
 
 cd "$REPO"
-# 本地 compose 改动是部署机自己的 sed (绑 127.0.0.1), pull 前先
-# 丢弃, pull 后由下面一条 sed 重打, 避免冲突被吞。pull 失败时
-# 立刻重打 sed 恢复本地绑定, 不留 8000 对外暴露的 compose。
+# F3: 先备份本地 diff, 再丢弃本地 compose 改动 (部署机自己的
+# sed 绑 127.0.0.1), pull 后由下面一条 sed 重打, 避免冲突被吞。
+# pull 失败时立刻重打 sed 恢复本地绑定, 不留 8000 对外暴露。
+if ! backup_local_diff; then
+  exit 1
+fi
 run git checkout -- fleet-kit/docker-compose.yml
 if ! run git pull --ff-only; then
   echo "hub_update: git pull 失败, 恢复本地 compose 绑定后退出, 旧容器未动" >&2
@@ -131,8 +440,12 @@ apply_loopback_sed
 
 # 先 build: 这一步旧容器还在服务, 全队无感。build 失败旧容器安全。
 run "${COMPOSE[@]}" build api
+# F1: build 成功后、up 之前备份 /data。备份失败中止, 旧容器未动。
+if ! backup_data; then
+  exit 1
+fi
 # 再 up -d: 只重建 api 容器, 断连窗口 = 容器重启的几秒。
-# up 失败 (recreate 中途旧容器已停/已删) 与健康门禁失败走同一回滚。
+# up 失败 (recreate 中途旧容器已停/已删) 与门禁失败走同一回滚。
 if ! run "${COMPOSE[@]}" up -d api; then
   echo "hub_update: up -d api 失败, 执行回滚" >&2
   rollback || true
@@ -140,15 +453,22 @@ if ! run "${COMPOSE[@]}" up -d api; then
 fi
 
 if [ "$DRY_RUN" = 1 ]; then
+  echo "+ curl $HEALTH_URL (health 门禁)"
+  echo "+ docker compose exec -T api python3 - (门禁: DB 可读 + 密钥库解密抽查)"
+  echo "+ curl ${HEALTH_URL%/health}/agents (门禁: 鉴权抽查, 无 key 应 401/403)"
   echo "hub_update: dry-run 结束, 未执行任何变更"; exit 0
 fi
 
-if wait_healthy 30; then
-  echo "hub_update: 更新完成, $(git -C "$REPO" rev-parse --short HEAD)"
-  exit 0
+if ! wait_healthy 30; then
+  echo "hub_update: 健康门禁未过, 执行回滚" >&2
+  rollback || true
+  exit 1
+fi
+if ! gate_checks; then
+  echo "hub_update: 强门禁未过 (DB/密钥库/鉴权), 执行回滚" >&2
+  rollback || true
+  exit 1
 fi
 
-# 健康门禁没过: 回滚旧镜像, 别让全队陪着等排查。
-echo "hub_update: 健康门禁未过, 执行回滚" >&2
-rollback || true
-exit 1
+echo "hub_update: 更新完成, $(git -C "$REPO" rev-parse --short HEAD)"
+exit 0

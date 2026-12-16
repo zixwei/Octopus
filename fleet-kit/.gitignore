@@ -16,3 +16,7 @@ mcp-host.json
 
 # Shared file library bytes (Hub data directory, never in git).
 shared-files/
+
+# hub_update.sh 备份 (含 DB+主密钥, 永不提交)
+hub-backups/
+backups/
