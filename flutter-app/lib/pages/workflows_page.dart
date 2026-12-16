@@ -307,7 +307,7 @@ class _WorkflowsPageState extends ConsumerState<WorkflowsPage> {
                               Flexible(
                                 child: Text(
                                   tr('含付费步骤: ') +
-                                  '${template.paidSteps.map((WorkflowStepDef s) => s.name).join('、')}' +
+                                  '${template.paidSteps.map((WorkflowStepDef s) => s.name).join(listSeparator)}' +
                                   tr(' · 执行前需批准'),
                                   style: theme.textTheme.bodySmall?.copyWith(
                                     color: theme.colorScheme.error,

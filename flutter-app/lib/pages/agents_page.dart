@@ -796,11 +796,19 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
     return mapped;
   }
 
-  String _roleFor(Agent agent) {
-    // Hub 上的职责为准 (编辑成员存那里, 各处同步); 本地旧映射只兜底。
+  /// 存储的职责原值 (Hub 为准, 本地旧映射兜底); 没存过返回 null。
+  /// 判空/预填只用这个, 不许拿显示文案 (译文) 当哨兵比较:
+  /// 英文模式显示 Unknown role, 比较中文哨兵恒假会把译文存成职责。
+  String? _rawRoleFor(Agent agent) {
     if (agent.role.isNotEmpty) return agent.role;
     final String? role = _roleMap[agent.agentId];
     if (role != null && role.isNotEmpty) return role;
+    return null;
+  }
+
+  String _roleFor(Agent agent) {
+    final String? raw = _rawRoleFor(agent);
+    if (raw != null) return raw;
     if (agent.agentId == VendorStore.defaultMainSlot) {
       return VendorStore.defaultMainSlotRole;
     }
@@ -1040,7 +1048,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
       context: context,
       builder: (_) => _EditMemberDialog(
         agent: agent,
-        initialRole: _roleFor(agent) == '角色未知' ? '' : _roleFor(agent),
+        initialRole: _rawRoleFor(agent) ?? '',
       ),
     );
     if (saved == true && mounted) {

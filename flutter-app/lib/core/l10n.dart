@@ -8,6 +8,10 @@ final ValueNotifier<String> appLanguage = ValueNotifier<String>('zh-CN');
 
 bool get isEnglish => appLanguage.value == 'en';
 
+/// 列表分隔符按语言取: 中文顿号, 英文逗号。join() 里不许写死顿号,
+/// 英文模式会夹中文标点 (PR #286 F3-R2)。
+String get listSeparator => isEnglish ? ', ' : '、';
+
 /// 缺译清单: 英文模式下字典里没有的中文原文记在这里, 回退显示中文。
 /// 测试与缺译清单文档以此为准, 不静默夹中文。
 final Set<String> missingTranslations = <String>{};

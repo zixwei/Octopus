@@ -100,6 +100,33 @@ void main() {
     expect(hub, isNot(contains(r'\n')));
   });
 
+  // F3-R 守卫 (PR #286 重审): 裸 CJK 字面量扫描。tr/trf 首参是字典键
+  // 豁免, 其余字符串字面量 (含插值内嵌套字符串、参数内拼的片段、
+  // 显示串哨兵比较、写死顿号) 含中文/中文标点即红, 白名单精确到
+  // 文件+字面量+次数 (服务端单位键、存 Hub 原值、输入分隔正则、
+  // listSeparator 本体), 新增同类漏译在 CI 直接拦。
+  test('守卫: 裸 CJK 字面量只许白名单', () {
+    final List<String> bad = _bareCjkLiterals();
+    expect(bad, isEmpty,
+        reason: '裸 CJK 字面量 ${bad.length} 处:\n${bad.take(30).join('\n')}');
+  });
+
+  // F3-R2 回归: 未投递片段 fallback 与分隔符按语言取, 英文无中文残留。
+  test('未投递片段与列表分隔符英文无中文', () {
+    appLanguage.value = 'en';
+    expect(listSeparator, ', ');
+    final String s = trf('未投递: {0}', <Object?>[
+      <String>[
+        'xuse (${tr('不可投')})',
+        'wuse (${tr('不可投')})',
+      ].join(listSeparator),
+    ]);
+    expect(s, 'Undelivered: xuse (Not deliverable), wuse (Not deliverable)');
+    appLanguage.value = 'zh-CN';
+    expect(listSeparator, '、');
+    expect(tr('不可投'), '不可投');
+  });
+
   testWidgets('切换语言界面即时变英文', (WidgetTester tester) async {
     await tester.pumpWidget(
       MaterialApp(
@@ -310,4 +337,229 @@ Map<String, String> _usedTrKeys() {
     }
   }
   return used;
+}
+
+/// 裸 CJK 白名单: '相对 lib 路径|字面量' -> 允许次数。只放非显示用途:
+/// 服务端单位键比较、存 Hub 的职责原值、能力输入分隔正则、
+/// listSeparator 本体。次数对不上 (多一处少一处) 守卫都红, 防白名单被借用。
+const Map<String, int> _bareCjkWhitelist = <String, int>{
+  'pages/budget_page.dart|美元': 2,
+  'pages/agents_page.dart|执行': 1,
+  'pages/agents_page.dart|[,，/]': 1,
+  'core/l10n.dart|、': 1,
+};
+
+/// 一段字符串字面量的扫描结果: 静态文本 (插值部分剔除)、结束下标、
+/// 插值表达式区间 [start, end) (内嵌字符串要递归扫)。
+class _StringScan {
+  const _StringScan(this.staticText, this.end, this.interpolations);
+
+  final String staticText;
+  final int end;
+  final List<List<int>> interpolations;
+}
+
+_StringScan _scanDartString(String s, int start) {
+  int i = start;
+  bool raw = false;
+  if (s[i] == 'r') {
+    raw = true;
+    i++;
+  }
+  final String quote = s[i];
+  final bool triple = s.startsWith(quote * 3, i);
+  i += triple ? 3 : 1;
+  final StringBuffer buf = StringBuffer();
+  final List<List<int>> interpolations = <List<int>>[];
+  while (i < s.length) {
+    if (triple && s.startsWith(quote * 3, i)) {
+      return _StringScan(buf.toString(), i + 3, interpolations);
+    }
+    final String c = s[i];
+    if (!triple && c == quote) {
+      return _StringScan(buf.toString(), i + 1, interpolations);
+    }
+    if (!raw && c == r'\' && i + 1 < s.length) {
+      final String n = s[i + 1];
+      if (n == 'n') {
+        buf.write('\n');
+        i += 2;
+      } else if (n == 'r') {
+        buf.write('\r');
+        i += 2;
+      } else if (n == 't') {
+        buf.write('\t');
+        i += 2;
+      } else if (n == 'u' && i + 2 < s.length && s[i + 2] == '{') {
+        final int close = s.indexOf('}', i + 3);
+        if (close < 0) break;
+        buf.writeCharCode(int.parse(s.substring(i + 3, close), radix: 16));
+        i = close + 1;
+      } else if (n == 'u' && i + 5 < s.length) {
+        buf.writeCharCode(int.parse(s.substring(i + 2, i + 6), radix: 16));
+        i += 6;
+      } else {
+        buf.write(n);
+        i += 2;
+      }
+      continue;
+    }
+    if (!raw && c == r'$' && i + 1 < s.length && s[i + 1] == '{') {
+      int depth = 1;
+      int j = i + 2;
+      while (j < s.length && depth > 0) {
+        if (_isStringStart(s, j) && !_isIdentChar(s[j - 1])) {
+          j = _scanDartString(s, j).end;
+          continue;
+        }
+        if (s[j] == '{') depth++;
+        if (s[j] == '}') depth--;
+        j++;
+      }
+      interpolations.add(<int>[i + 2, j - 1]);
+      i = j;
+      continue;
+    }
+    if (!raw &&
+        c == r'$' &&
+        i + 1 < s.length &&
+        _isIdentChar(s[i + 1])) {
+      i += 2;
+      while (i < s.length && _isIdentChar(s[i])) {
+        i++;
+      }
+      continue;
+    }
+    buf.write(c);
+    i++;
+  }
+  return _StringScan(buf.toString(), i, interpolations);
+}
+
+/// 收集 tr/trf 首参字符串字面量的起始下标 (字典键豁免裸 CJK 扫描)。
+/// 插值内嵌套的 tr() 也收集; 只跳函数名, 参数内部继续扫。
+void _collectTrFirstArgs(String s, int start, int end, Set<int> out) {
+  int i = start;
+  while (i < end) {
+    if (s.startsWith('//', i)) {
+      final int nl = s.indexOf('\n', i);
+      i = (nl < 0 || nl >= end) ? end : nl + 1;
+      continue;
+    }
+    if (s.startsWith('/*', i)) {
+      final int close = s.indexOf('*/', i + 2);
+      i = (close < 0 || close + 2 > end) ? end : close + 2;
+      continue;
+    }
+    if (_isStringStart(s, i) && (i == 0 || !_isIdentChar(s[i - 1]))) {
+      final _StringScan scan = _scanDartString(s, i);
+      for (final List<int> range in scan.interpolations) {
+        _collectTrFirstArgs(s, range[0], range[1], out);
+      }
+      i = scan.end;
+      continue;
+    }
+    final bool isTrf = s.startsWith('trf', i);
+    final bool isTr = isTrf || s.startsWith('tr', i);
+    if (isTr &&
+        (i == 0 || (!_isIdentChar(s[i - 1]) && s[i - 1] != '.'))) {
+      int j = i + (isTrf ? 3 : 2);
+      if (j < s.length && _isIdentChar(s[j])) {
+        i++;
+        continue;
+      }
+      while (j < s.length && _isSpace(s[j])) {
+        j++;
+      }
+      if (j < s.length && s[j] == '(') {
+        int k = j + 1;
+        while (k < s.length && _isSpace(s[k])) {
+          k++;
+        }
+        while (_isStringStart(s, k)) {
+          out.add(k);
+          k = _scanDartString(s, k).end;
+          while (k < s.length && _isSpace(s[k])) {
+            k++;
+          }
+        }
+      }
+      i += isTrf ? 3 : 2;
+      continue;
+    }
+    i++;
+  }
+}
+
+/// 扫描 lib 下全部 .dart (字典文件除外) 的裸 CJK 字符串字面量,
+/// 返回违规清单 '文件:行: 字面量'; 白名单计数不符也算违规。
+List<String> _bareCjkLiterals() {
+  Directory libDir = Directory('lib');
+  if (!libDir.existsSync()) libDir = Directory('flutter-app/lib');
+  final List<File> files = libDir
+      .listSync(recursive: true)
+      .whereType<File>()
+      .where((File f) =>
+          f.path.endsWith('.dart') && !f.path.endsWith('l10n_en.dart'))
+      .toList()
+    ..sort((File a, File b) => a.path.compareTo(b.path));
+  final RegExp cjk = RegExp(
+      r'[\u4e00-\u9fff\u3001\u3002\uff0c\uff1a\uff1b\uff1f\uff01'
+      r'\uff08\uff09\u3010\u3011\u300a\u300b\u300c\u300d\u300e\u300f]');
+  final List<String> bad = <String>[];
+  final Map<String, int> seenWhitelist = <String, int>{};
+  for (final File file in files) {
+    final String s = file.readAsStringSync();
+    String rel = file.path.replaceAll(r'\', '/');
+    final int libIdx = rel.lastIndexOf('/lib/');
+    if (libIdx >= 0) {
+      rel = rel.substring(libIdx + 5);
+    } else if (rel.startsWith('lib/')) {
+      rel = rel.substring(4);
+    }
+    final Set<int> exempt = <int>{};
+    _collectTrFirstArgs(s, 0, s.length, exempt);
+    void scanRange(int start, int end) {
+      int i = start;
+      while (i < end) {
+        if (s.startsWith('//', i)) {
+          final int nl = s.indexOf('\n', i);
+          i = (nl < 0 || nl >= end) ? end : nl + 1;
+          continue;
+        }
+        if (s.startsWith('/*', i)) {
+          final int close = s.indexOf('*/', i + 2);
+          i = (close < 0 || close + 2 > end) ? end : close + 2;
+          continue;
+        }
+        if (_isStringStart(s, i) && (i == 0 || !_isIdentChar(s[i - 1]))) {
+          final _StringScan scan = _scanDartString(s, i);
+          if (!exempt.contains(i) && cjk.hasMatch(scan.staticText)) {
+            final String key = '$rel|${scan.staticText}';
+            if (_bareCjkWhitelist.containsKey(key)) {
+              seenWhitelist[key] = (seenWhitelist[key] ?? 0) + 1;
+            } else {
+              final int line = '\n'.allMatches(s.substring(0, i)).length + 1;
+              bad.add('$rel:$line: ${scan.staticText}');
+            }
+          }
+          for (final List<int> range in scan.interpolations) {
+            scanRange(range[0], range[1]);
+          }
+          i = scan.end;
+          continue;
+        }
+        i++;
+      }
+    }
+
+    scanRange(0, s.length);
+  }
+  _bareCjkWhitelist.forEach((String key, int expected) {
+    final int seen = seenWhitelist[key] ?? 0;
+    if (seen != expected) {
+      bad.add('白名单计数不符 $key: 期望 $expected 实际 $seen');
+    }
+  });
+  return bad;
 }

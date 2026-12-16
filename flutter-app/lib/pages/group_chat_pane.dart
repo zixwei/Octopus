@@ -942,7 +942,7 @@ class _GroupChatPaneState extends ConsumerState<GroupChatPane> {
       if (skipped.isNotEmpty) {
         _snack(
             context,
-            trf('未投递: {0}', <Object?>[skipped.map((GroupDelivery d) => '${_nameOf(d.agentId)} (${d.reason ?? '不可投'})').join('、')]));
+            trf('未投递: {0}', <Object?>[skipped.map((GroupDelivery d) => '${_nameOf(d.agentId)} (${d.reason ?? tr('不可投')})').join(listSeparator)]));
       }
       await _load();
     } on ApiException catch (e) {
@@ -1040,7 +1040,7 @@ class _GroupChatPaneState extends ConsumerState<GroupChatPane> {
                         style: theme.textTheme.titleMedium),
                     Text(
                       trf('{0} 个成员 · ', <Object?>[_chat.members.length]) +
-                      '${_chat.members.map((GroupChatMember m) => m.displayName).join('、')}',
+                      '${_chat.members.map((GroupChatMember m) => m.displayName).join(listSeparator)}',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.labelMedium,
@@ -1300,7 +1300,7 @@ class _GroupEntryView extends StatelessWidget {
                 SelectableText(entry.text),
                 if (entry.awaitingReplyAgentIds.isNotEmpty)
                   Text(
-                    trf('已投递未回复: {0}', <Object?>[entry.awaitingReplyAgentIds.map(nameOf).join('、')]),
+                    trf('已投递未回复: {0}', <Object?>[entry.awaitingReplyAgentIds.map(nameOf).join(listSeparator)]),
                     style: theme.textTheme.labelMedium,
                   ),
                 for (final GroupDelivery d in skipped)

@@ -62,7 +62,7 @@ List<ConnectableAgentDef> get connectableAgentCatalog =>
     docPath: 'docs/gemini-antigravity-connect.md',
     hasApiKeyOption: true,
     guide: tr('Gemini 是 Google 的 AI 助手/模型产品 (Gemini App、Gemini API、') +
-        'Gemini CLI)。\n\n' +
+        tr('Gemini CLI)。\n\n') +
         tr('成员身份接入: 点下方「添加成员」生成连接码, 交给 Gemini CLI/运行') +
         tr('环境凭连接码 redeem 并自报 Gemini 产品, 连上即 Active, 再盯收件箱') +
         tr('回复。Gemini App 网页版没有 shell, 不能自己 redeem, 成员接入走 ') +
@@ -95,7 +95,7 @@ List<ConnectableAgentDef> get connectableAgentCatalog =>
         tr('成员身份接入: 点下方「添加成员」生成连接码, 把连接码发给 Manus ') +
         tr('任务, 由它凭连接码 redeem 自报 Manus 产品, 连上即 Active, 再按 ') +
         tr('docs/cue-connect.md 盯收件箱回复。官方接入走 Manus Connectors / ') +
-        'Custom MCP。',
+        tr('Custom MCP。'),
   ),
   ConnectableAgentDef(
     id: 'cue',
@@ -126,7 +126,7 @@ List<ConnectableAgentDef> get connectableAgentCatalog =>
         tr('主人本人完成, 连接码不交给 Grok)。XAI_API_KEY 与 MCP bearer ') +
         tr('只放 Hub 环境, 不要混填进产品会话。Grok 产品 connector 的 ') +
         tr('OAuth 细节与真账号实测 UNKNOWN。详细步骤见 ') +
-        'docs/grok-cursor-connect.md。',
+        tr('docs/grok-cursor-connect.md。'),
   ),
   ConnectableAgentDef(
     id: 'grok-bot',
@@ -145,7 +145,7 @@ List<ConnectableAgentDef> get connectableAgentCatalog =>
         tr('(激活由主人本人完成, 连接码不交给 Bot)。公开的 Grok Bot ') +
         tr('唤醒/派单 API 未查到 (UNKNOWN), Hub 不能主动唤醒 Bot 会话; ') +
         tr('真账号实测 UNKNOWN。与 Grok 模型 API 是两个产品。详细步骤见 ') +
-        'docs/grok-cursor-connect.md。',
+        tr('docs/grok-cursor-connect.md。'),
   ),
   ConnectableAgentDef(
     id: 'cursor',
@@ -159,7 +159,7 @@ List<ConnectableAgentDef> get connectableAgentCatalog =>
         tr('远程走 OAuth 绑定一个已激活的 Cursor agent, 本地可用 stdio ') +
         tr('模板。执行侧由 Hub 在任务/群聊事件到达时调用 Cloud Agents ') +
         tr('API v1 建云端 agent, 流式收事件, 结果与 branch/PR 链接写回 ') +
-        'Octopus。\n\n' +
+        tr('Octopus。\n\n') +
         tr('先在 Agents 页添加一个产品为 Cursor 的成员并确认 Active ') +
         tr('(激活由主人本人完成, 连接码不交给 Cursor)。CURSOR_API_KEY ') +
         tr('只放 Hub 环境。电脑关机时编辑器路径离线; 编辑器内人工配合 ') +
