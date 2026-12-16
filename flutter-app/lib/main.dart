@@ -35,6 +35,7 @@ import 'pages/skillpedia_page.dart';
 import 'pages/workspace_hubs.dart';
 import 'theme/app_theme.dart';
 import 'widgets/app_top_bar.dart';
+import 'widgets/password_field.dart';
 import 'widgets/window_controls.dart';
 
 final GlobalKey<ScaffoldMessengerState> rootScaffoldMessengerKey =
@@ -934,10 +935,9 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                         ),
                       ],
                       const SizedBox(height: 12),
-                      TextField(
+                      PasswordTextField(
                         controller: _tenantKeyController,
-                        obscureText: true,
-                        decoration: const InputDecoration(labelText: '租户密钥'),
+                        labelText: '租户密钥',
                       ),
                       const SizedBox(height: 12),
                       TextField(
