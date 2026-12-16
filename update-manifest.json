@@ -1,7 +1,7 @@
 {
-  "notes": "0.1.81: 唤醒邮箱 SMTP 兜底, 邮件带任务摘要。已装旧版可程序内升级。",
-  "version": "0.1.81",
-  "windows_sha256": "48c47cac6089c8e8992ed56ed4f4c55c8d974eb544d7d353e3e5285821d105d7",
-  "windows_size_mb": 42.7,
-  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.81/agent-fleet-setup-0.1.81.exe"
+  "notes": "0.1.82: ChatGPT/Codex 官方适配器 + SMTP 账号进 Hub 密钥库。已装旧版可程序内升级。",
+  "version": "0.1.82",
+  "windows_sha256": "4bec3405dae8ca6c7f372bfc4b4202a1de002cd736b1ba02e42aba387a15ec52",
+  "windows_size_mb": 42.8,
+  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.82/agent-fleet-setup-0.1.82.exe"
 }
