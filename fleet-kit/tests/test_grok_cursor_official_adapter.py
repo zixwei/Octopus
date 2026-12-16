@@ -417,3 +417,104 @@ def test_vendor_runner_failure_is_visible_not_faked(hub, monkeypatch):
     assert "xAI HTTP 401" in run["error"]
     messages = hub.get(f"/tasks/{task['task_id']}/messages", headers=ADMIN)
     assert "no vendor result was produced" in messages.text
+
+
+def _cursor_backend_with_followup_error(error_message, calls):
+    def fake_http(method, url, headers, payload, timeout):
+        calls.append((method, url))
+        if url.endswith("/runs") and "/v1/agents/bc-old" in url:
+            raise vendor_runners.VendorRunnerError(error_message)
+        if url.endswith("/v1/agents"):
+            return {
+                "agent": {"id": "bc-new"},
+                "run": {"id": "run-new", "status": "CREATING"},
+            }
+        raise AssertionError(url)
+
+    def fake_stream(url, headers, timeout):
+        yield "event: result"
+        yield ('data: {"status": "FINISHED", '
+               '"text": "Done on fresh agent.", "git": {"branches": []}}')
+        yield ""
+
+    return vendor_runners.CursorBackend(
+        http_json=fake_http, http_stream_lines=fake_stream
+    )
+
+
+def _seed_cursor_thread(task_id, external_id="bc-old"):
+    now = "2026-12-16T00:00:00+00:00"
+    vendor_store.upsert_vendor_thread({
+        "vendor": "cursor",
+        "tenant_id": "tenant-a",
+        "agent_id": "cursor",
+        "task_id": task_id,
+        "external_id": external_id,
+        "status": "active",
+        "last_error": None,
+        "created_at": now,
+        "updated_at": now,
+    })
+
+
+def test_cursor_followup_busy_409_does_not_fork_new_agent(hub, monkeypatch):
+    _enable_cursor(monkeypatch)
+    task = _task(hub, "cursor")
+    _seed_cursor_thread(task["task_id"])
+    calls = []
+    backend = _cursor_backend_with_followup_error(
+        "POST /v1/agents/bc-old/runs failed: HTTP 409 "
+        '{"error": {"code": "agent_busy", "message": '
+        '"Only one run can be active per agent"}}',
+        calls,
+    )
+    run = vendor_runners.execute_run(
+        _insert_run("cursor", "cursor", task["task_id"], "cursor-run-busy"),
+        backend=backend,
+    )
+    assert run["status"] == "failed"
+    assert "agent_busy" in run["error"]
+    # No fork: POST /v1/agents was never called.
+    assert [c for c in calls if c[1].endswith("/v1/agents")] == []
+
+
+def _run_stale_followup(hub, monkeypatch, label, message):
+    _enable_cursor(monkeypatch)
+    task = _task(hub, "cursor", title=f"Stale {label}")
+    _seed_cursor_thread(task["task_id"])
+    calls = []
+    backend = _cursor_backend_with_followup_error(message, calls)
+    run = vendor_runners.execute_run(
+        _insert_run(
+            "cursor", "cursor", task["task_id"], f"cursor-run-{label}"
+        ),
+        backend=backend,
+    )
+    assert run["status"] == "completed", run
+    assert run["external_id"] == "bc-new"
+    assert [c for c in calls if c[1].endswith("/v1/agents")]
+
+
+def test_cursor_followup_archived_409_creates_fresh_agent(hub, monkeypatch):
+    _run_stale_followup(
+        hub, monkeypatch, "archived",
+        "POST /v1/agents/bc-old/runs failed: HTTP 409 "
+        '{"error": {"code": "agent_archived"}}',
+    )
+
+
+def test_cursor_followup_not_found_404_creates_fresh_agent(hub, monkeypatch):
+    _run_stale_followup(
+        hub, monkeypatch, "notfound",
+        "POST /v1/agents/bc-old/runs failed: HTTP 404 "
+        '{"error": {"code": "agent_not_found"}}',
+    )
+
+
+def test_redact_scrubs_embedded_bearer_in_string_values():
+    redacted = vendor_runners._redact({
+        "note": "Authorization: Bearer abc.def-123 sent",
+        "plain": "api_key=xyz-secret-value",
+    })
+    assert "abc.def-123" not in redacted["note"]
+    assert "xyz-secret-value" not in redacted["plain"]

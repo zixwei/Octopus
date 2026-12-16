@@ -33,6 +33,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import threading
 import urllib.error
 import urllib.parse
@@ -311,7 +312,19 @@ def _redact(value):
     if isinstance(value, list):
         return [_redact(item) for item in value[:100]]
     if isinstance(value, str):
-        return value[:4000]
+        # String values can embed credentials (e.g. an Authorization
+        # header echoed inside a tool-call argument); scrub those too,
+        # not only secret-named keys.
+        scrubbed = re.sub(
+            r"(?i)\bBearer\s+[A-Za-z0-9._\-+/=]+",
+            "Bearer [redacted]", value,
+        )
+        scrubbed = re.sub(
+            r"(?i)\b(api[_-]?key|access[_-]?token|token|secret|password)"
+            r"(\s*[:=]\s*)\S+",
+            r"\1\2[redacted]", scrubbed,
+        )
+        return scrubbed[:4000]
     if isinstance(value, (int, float, bool)) or value is None:
         return value
     return str(value)[:4000]
@@ -479,8 +492,19 @@ class CursorBackend:
                     headers, body, 120,
                 )
             except VendorRunnerError as exc:
-                if "HTTP 404" not in str(exc) \
-                        and "HTTP 409" not in str(exc):
+                message = str(exc)
+                stale = (
+                    ("HTTP 404" in message and "agent_not_found" in message)
+                    or ("HTTP 409" in message
+                        and "agent_archived" in message)
+                )
+                if not stale:
+                    # 409 agent_busy means another run is CREATING/RUNNING
+                    # on this agent: forking a second cloud agent would
+                    # duplicate the task (two branches/PRs, orphaned run).
+                    # Fail this run visibly instead; only a genuinely
+                    # stale mapping (404 agent_not_found / 409
+                    # agent_archived) may create a fresh agent below.
                     raise
                 # Stale/archived mapping must not permanently block the
                 # task: fall through and create a fresh cloud agent; the
@@ -540,6 +564,10 @@ class CursorBackend:
                 headers, None, 120,
             )
             on_event("cursor/run_fetched", _redact(result))
+        if isinstance(result, dict) and not result.get("status") \
+                and isinstance(result.get("run"), dict):
+            # Defensive unwrap: Get A Run may nest the run object.
+            result = result["run"]
         status = str(result.get("status") or "")
         if status != "FINISHED":
             raise VendorRunnerError(
