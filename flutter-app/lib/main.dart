@@ -84,6 +84,13 @@ const Map<String, dynamic> kDefaultPrefs = <String, dynamic>{
   'remoteTunnel': false,
 };
 
+/// 类型安全读字符串偏好: 非字符串 (坏存储/旧版本写错类型) 一律
+/// 回退空串, 不抛 TypeError。主壳顶栏与设置页共用。
+String prefString(Map<String, dynamic> prefs, String key) {
+  final dynamic v = prefs[key];
+  return v is String ? v : '';
+}
+
 /// 设置真实存取 (flutter_secure_storage), 与凭据分键。
 class PrefsStore {
   static const FlutterSecureStorage _storage = FlutterSecureStorage();
@@ -102,7 +109,16 @@ class PrefsStore {
       if (raw != null && raw.isNotEmpty) {
         final dynamic decoded = jsonDecode(raw);
         if (decoded is Map) {
-          decoded.forEach((dynamic k, dynamic v) => out[k.toString()] = v);
+          // 类型过滤: 存储被写坏 (如 displayName 存成数字/数组/对象)
+          // 时只接受与默认值同类型的值, 其余保留默认。否则主壳每帧
+          // build 里的 `as String?` 铸造会抛 TypeError 崩整个界面。
+          decoded.forEach((dynamic k, dynamic v) {
+            final String key = k.toString();
+            final dynamic fallback = kDefaultPrefs[key];
+            if (fallback == null || v.runtimeType == fallback.runtimeType) {
+              out[key] = v;
+            }
+          });
         }
       }
     } catch (_) {
@@ -1321,7 +1337,7 @@ class _MainShellState extends ConsumerState<MainShell> {
                   return AppTopBar(
                     pageTitle: _entries[_selectedIndex].label,
                     orgName:
-                        appPrefs.value['displayName'] as String? ?? '',
+                        prefString(appPrefs.value, 'displayName'),
                     sseLabel: label,
                     sseColor: color,
                     // 全局搜索入口放顶栏: 左侧栏在最小窗口高 (630) 下
@@ -2074,7 +2090,7 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
   List<Agent>? _agents;
   String? _agentsError;
   late final TextEditingController _displayName = TextEditingController(
-      text: appPrefs.value['displayName'] as String? ?? '');
+      text: prefString(appPrefs.value, 'displayName'));
 
   @override
   void initState() {

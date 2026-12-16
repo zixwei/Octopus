@@ -95,7 +95,10 @@ class AppTopBar extends StatelessWidget {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: theme.textTheme.labelMedium?.copyWith(
-                            color: AppColors.accent,
+                            // 小字用文本安全紫 (AA 4.5), 不用 accent。
+                            color: theme.brightness == Brightness.dark
+                                ? AppColors.accentTextDark
+                                : AppColors.accentTextLight,
                             fontWeight: FontWeight.w700,
                           ),
                         ),
