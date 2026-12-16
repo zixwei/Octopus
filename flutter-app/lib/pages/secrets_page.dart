@@ -9,6 +9,7 @@ import '../core/errors.dart';
 import '../core/models.dart';
 import '../theme/app_theme.dart';
 import '../widgets/app_top_bar.dart';
+import '../widgets/password_field.dart';
 
 /// 密钥库管理页 (docs/secret-vault.md): 新增 / 更新值 / 删除 /
 /// 授权给哪些 agent。已保存项再次点击显示内容 (#r9bsit): 结构化值
@@ -271,9 +272,15 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
           builder: (BuildContext context, StateSetter setDialogState) {
             Widget field(TextEditingController controller, String label,
                 {String? hint, bool obscure = false}) {
+              if (obscure) {
+                return PasswordTextField(
+                  controller: controller,
+                  labelText: label,
+                  hintText: hint,
+                );
+              }
               return TextField(
                 controller: controller,
-                obscureText: obscure,
                 decoration: InputDecoration(labelText: label, hintText: hint),
               );
             }
@@ -592,13 +599,10 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
                       ),
                     ),
                     const SizedBox(height: AppSpacing.sm),
-                    TextField(
+                    PasswordTextField(
                       controller: valueController,
-                      obscureText: true,
-                      decoration: const InputDecoration(
-                        labelText: '密钥内容',
-                        hintText: '密码字段存好后不回显, 留空保留',
-                      ),
+                      labelText: '密钥内容',
+                      hintText: '密码字段存好后不回显, 留空保留',
                     ),
                     const SizedBox(height: AppSpacing.md),
                     const Text('授权给哪些成员取用'),
@@ -718,13 +722,10 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
                     const Text('写入新值后, 被授权的成员下次取到的就是新值; '
                         '授权名单不变。留空保存即保留已存值。'),
                     const SizedBox(height: AppSpacing.sm),
-                    TextField(
+                    PasswordTextField(
                       controller: valueController,
-                      obscureText: true,
-                      decoration: const InputDecoration(
-                        labelText: '新密钥内容',
-                        hintText: '已设置, 留空不修改',
-                      ),
+                      labelText: '新密钥内容',
+                      hintText: '已设置, 留空不修改',
                     ),
                     if (dialogError != null) ...<Widget>[
                       const SizedBox(height: AppSpacing.sm),
