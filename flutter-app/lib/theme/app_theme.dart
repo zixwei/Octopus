@@ -16,8 +16,8 @@ class AppColors {
   // 毛玻璃: 半透明面板 + 1px 浅色边框; 关闭毛玻璃时用 darkSurface 实色。
   static const Color brandNavy = Color(0xFF1C1366);
   static const Color brandPurple = Color(0xFF965CFF);
-  static const Color glassFillDark = Color(0x1F7C6CFF);
-  static const Color glassBorderDark = Color(0x3D9D8CFF);
+  static const Color glassFillDark = Color(0x147C6CFF);
+  static const Color glassBorderDark = Color(0x2E9D8CFF);
   static const Color statusGreen = Color(0xFF22C55E);
   static const Color statusAmber = Color(0xFFF59E0B);
   static const Color statusRed = Color(0xFFEF4444);
@@ -29,7 +29,10 @@ class AppColors {
   static const Color lightSurface = Color(0xFFFFFDF7);
   static const Color lightBorder = Color(0x2E8B5CFF);
   static const Color textPrimaryLight = Color(0xFF241E33);
-  static const Color textSecondaryLight = Color(0xFF6B6580);
+  // 日间次字须在渐变暗角 + 光晕峰值 + 毛玻璃卡片紫端的最坏叠加下
+  // 仍达 WCAG AA 4.5 (旧 #6B6580 最坏 3.89, wuse 复核 F1);
+  // #4F4966 最坏约 4.98, 与主字 #241E33 层级仍分明。
+  static const Color textSecondaryLight = Color(0xFF4F4966);
   static const Color error = Color(0xFFE05B4F);
   // 日间毛玻璃/次要按钮: 米白深一号底 + 深色字, 悬停边框变紫。
   static const Color glassFillLight = Color(0x1F8B5CFF);
@@ -108,7 +111,6 @@ class AppTheme {
 
   static ThemeData get dark => _buildTheme(
         brightness: Brightness.dark,
-        background: AppColors.darkBackground,
         surface: AppColors.darkSurface,
         border: AppColors.darkBorder,
         textPrimary: AppColors.textPrimaryDark,
@@ -117,7 +119,6 @@ class AppTheme {
 
   static ThemeData get light => _buildTheme(
         brightness: Brightness.light,
-        background: AppColors.lightBackground,
         surface: AppColors.lightSurface,
         border: AppColors.lightBorder,
         textPrimary: AppColors.textPrimaryLight,
@@ -126,7 +127,6 @@ class AppTheme {
 
   static ThemeData _buildTheme({
     required Brightness brightness,
-    required Color background,
     required Color surface,
     required Color border,
     required Color textPrimary,
@@ -184,7 +184,10 @@ class AppTheme {
     return ThemeData(
       useMaterial3: true,
       brightness: brightness,
-      scaffoldBackgroundColor: background,
+      // 背景只在根节点画一次 (MaterialApp.builder 的统一底色渐变 +
+      // 光晕), 各页 Scaffold/AppBar/侧栏一律透明叠加; 谁再涂实色,
+      // 谁就和顶栏/侧栏之间切出一道硬边 (夜间割裂根因)。
+      scaffoldBackgroundColor: Colors.transparent,
       colorScheme: colorScheme,
       fontFamily: fontFamily,
         fontFamilyFallback: fontFamilyFallback,
@@ -202,14 +205,14 @@ class AppTheme {
         margin: EdgeInsets.zero,
       ),
       appBarTheme: AppBarTheme(
-        backgroundColor: background,
+        backgroundColor: Colors.transparent,
         foregroundColor: textPrimary,
         elevation: 0,
         scrolledUnderElevation: 0,
         surfaceTintColor: Colors.transparent,
       ),
       navigationRailTheme: NavigationRailThemeData(
-        backgroundColor: background,
+        backgroundColor: Colors.transparent,
         indicatorColor: AppColors.accent,
         indicatorShape: const StadiumBorder(),
         selectedIconTheme: const IconThemeData(color: Colors.white, size: 24),
@@ -435,7 +438,7 @@ class GlassPanel extends StatelessWidget {
     final Widget box = DecoratedBox(
       decoration: BoxDecoration(
         boxShadow: const <BoxShadow>[
-          BoxShadow(color: Color(0x2E5B4DFF), blurRadius: 28, offset: Offset(0, 10)),
+          BoxShadow(color: Color(0x1A5B4DFF), blurRadius: 24, offset: Offset(0, 8)),
         ],
         borderRadius: br,
         border: Border.all(color: AppColors.glassBorder(context), width: 1),
@@ -445,8 +448,8 @@ class GlassPanel extends StatelessWidget {
                 begin: Alignment.topLeft,
                 end: Alignment.bottomRight,
                 colors: dark
-                    ? const <Color>[Color(0x337C6CFF), Color(0x1438BDF8)]
-                    : const <Color>[Color(0x26FFFFFF), Color(0x148B5CFF)],
+                    ? const <Color>[Color(0x1F7C6CFF), Color(0x0F38BDF8)]
+                    : const <Color>[Color(0x1FFFFFFF), Color(0x0F8B5CFF)],
               )
             : null,
       ),

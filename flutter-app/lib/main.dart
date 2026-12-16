@@ -486,6 +486,9 @@ class AgentFleetApp extends StatelessWidget {
               // 在 Navigator 之外, 须自带一个 Overlay, 否则首帧断言抛错。
               child: Stack(
                 children: <Widget>[
+                  // 统一背景只画这一处: 全窗底色渐变 + 光晕, 顶栏/
+                  // 侧栏/内容区都透明叠在上面, 不再深浅两截硬切。
+                  const Positioned.fill(child: _AuroraBackground()),
                   child ?? const SizedBox.shrink(),
                   Positioned(
                     top: 0,
@@ -1297,10 +1300,9 @@ class _MainShellState extends ConsumerState<MainShell> {
       page = const MemoryPage();
     }
     return Scaffold(
-      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+      backgroundColor: Colors.transparent,
       body: Stack(
         children: <Widget>[
-          const Positioned.fill(child: _AuroraBackground()),
           Column(
             children: <Widget>[
               // SSE 胶囊与 Hub 状态灯同一套三色判定 (绿/黄/红)。
@@ -1580,10 +1582,10 @@ class _AuroraBackgroundState extends State<_AuroraBackground>
   // 紫罗兰 + 青蓝光晕 (主人选定配色); 日间米白底上降透明度,
   // 只留淡淡点缀, 不抢主体。
   static const List<Color> _colorsDark = <Color>[
-    Color(0x4D5B4DFF),
-    Color(0x3338BDF8),
-    Color(0x3D8B5CFF),
-    Color(0x1F38BDF8),
+    Color(0x335B4DFF),
+    Color(0x2438BDF8),
+    Color(0x2B8B5CFF),
+    Color(0x1738BDF8),
   ];
   static const List<Color> _colorsLight = <Color>[
     Color(0x1F8B5CFF),
@@ -1626,13 +1628,29 @@ class _AuroraPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    // 基底先铺满整窗对角渐变 (带紫调, 非纯黑), 光晕再叠; 下半窗
+    // 不再是无光晕的纯平黑, 与上半窗之间没有可感知的分界线。
+    final Rect full = Offset.zero & size;
+    canvas.drawRect(
+      full,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: dark
+              ? const <Color>[Color(0xFF0B0E20), Color(0xFF070812)]
+              : const <Color>[Color(0xFFF9F5EC), Color(0xFFF1E9DA)],
+        ).createShader(full),
+    );
+    // 光晕中心上下交错铺满全高, 半径按长边算, 宽窗也不在中线收口。
+    const List<double> centerY = <double>[0.16, 0.84, 0.34, 0.68];
     for (int i = 0; i < colors.length; i++) {
       final double phase = t * 2 * pi + i * 1.26;
       final Offset center = Offset(
-        size.width * (0.2 + 0.15 * i + 0.06 * sin(phase)),
-        size.height * (0.3 + 0.1 * (i % 3) + 0.06 * cos(phase)),
+        size.width * (0.12 + 0.25 * i + 0.05 * sin(phase)),
+        size.height * (centerY[i] + 0.05 * cos(phase)),
       );
-      final double r = size.shortestSide * 0.45;
+      final double r = size.longestSide * 0.52;
       canvas.drawCircle(
         center,
         r,

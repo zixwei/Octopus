@@ -283,7 +283,7 @@ class _FilesPageState extends ConsumerState<FilesPage> {
             child: LinearProgressIndicator(
               value: ratio,
               minHeight: 6,
-              backgroundColor: AppColors.accentMuted,
+              backgroundColor: AppColors.accent.withValues(alpha: 0.16),
               valueColor:
                   const AlwaysStoppedAnimation<Color>(AppColors.accent),
             ),
