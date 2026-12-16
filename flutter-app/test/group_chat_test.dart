@@ -53,18 +53,21 @@ class _GroupFakeApiClient extends ApiClient {
   @override
   Future<List<ProjectItem>> listProjects({bool includeArchived = false}) async => const <ProjectItem>[];
 
+  int agentCalls = 0;
+
   @override
   Future<BlackboardData> listBlackboard({
     int limit = 30,
     bool pinnedOnly = false,
     String? projectId,
-  }) async =>
-      const BlackboardData(
+  }) async {
+    return const BlackboardData(
         posts: <BlackboardPost>[],
         consensusProgress: <BlackboardPost>[],
         taskNotices: <BlackboardPost>[],
         count: 0,
       );
+  }
 
   _GroupFakeApiClient({this.unreadByAgent = const <String, int>{}})
       : super(authStore: AuthStore());
@@ -97,7 +100,10 @@ class _GroupFakeApiClient extends ApiClient {
   }
 
   @override
-  Future<List<Agent>> listAgents() async => _agents;
+  Future<List<Agent>> listAgents() async {
+    agentCalls++;
+    return _agents;
+  }
 
   @override
   Future<List<TaskItem>> listTasks({String? groupId}) async => <TaskItem>[
@@ -528,6 +534,32 @@ void main() {
     await _settle(tester);
 
     expect(api.markedReadIds, contains('alice'));
+  });
+
+  testWidgets('blackboard.* SSE event triggers AgentsPage refresh',
+      (WidgetTester tester) async {
+    final _FakeEventStream stream = _FakeEventStream();
+    addTearDown(stream.dispose);
+    final _GroupFakeApiClient api = _GroupFakeApiClient();
+    await tester.pumpWidget(_wrap(AgentsPage(eventStream: stream), api));
+    await _settle(tester);
+    final int baseline = api.agentCalls;
+    expect(baseline, greaterThan(0));
+
+    // Unrelated event types stay filtered out: no refresh.
+    stream.emit(
+        const HubEvent(type: 'unknown.thing', data: <String, dynamic>{}));
+    await tester.pump(const Duration(milliseconds: 400));
+    await _settle(tester);
+    expect(api.agentCalls, baseline);
+
+    // blackboard.posted/pinned/unpinned now pass the filter and the
+    // debounced refresh re-reads the page data.
+    stream.emit(const HubEvent(
+        type: 'blackboard.posted', data: <String, dynamic>{}));
+    await tester.pump(const Duration(milliseconds: 400));
+    await _settle(tester);
+    expect(api.agentCalls, greaterThan(baseline));
   });
 
   test('group models parse defensively', () {

@@ -6608,6 +6608,54 @@ def set_task_project(tenant_id: str, task_id: str, project_id: str | None) -> bo
         return cur.rowcount > 0
 
 
+def _insert_blackboard_event(conn, post: dict, event_type: str) -> None:
+    """Write one blackboard.* outbox row on the caller's connection, so it
+    commits (or rolls back) in the SAME transaction as the blackboard
+    write that caused it -- without this, blackboard changes never reach
+    the SSE stream / GET /events replay at all.
+
+    hub_events.task_id is NOT NULL and carries the entity scope for
+    non-task events (agent_id for agent.*, chat_id for group.*), so it
+    holds the post_id here; the post's own optional task_id/project_id
+    ride in the payload. The payload is the full post snapshot (minus
+    the client idempotency key) so a replaying client can apply the
+    event without a follow-up REST read.
+
+    Idempotency: blackboard.posted keys deterministically on the
+    post_id (a post is created once; idempotent retries return
+    stored=False before reaching here and write no event).
+    pinned/unpinned deliberately use build_envelope's fresh message_id:
+    pin -> unpin -> pin is three real transitions and each must emit,
+    so a post+state key would UNIQUE-collide on the second pin and roll
+    the pin itself back. Duplicate emission for one transition is
+    prevented by set_blackboard_pinned's conditional UPDATE instead.
+    """
+    from app.messaging import build_envelope
+
+    payload = {k: v for k, v in post.items() if k != "client_idempotency_key"}
+    author = post.get("author") or "owner"
+    envelope = build_envelope(
+        tenant_id=post["tenant_id"],
+        sender_agent_id=author if author != "owner" else "console",
+        recipient_agent_id="console",
+        task_id=post["post_id"],
+        event_type=event_type,
+        payload=payload,
+        client_idempotency_key=(
+            f"blackboard.posted:{post['post_id']}"
+            if event_type == "blackboard.posted"
+            else None
+        ),
+    )
+    insert_hub_event(
+        conn,
+        tenant_id=post["tenant_id"],
+        task_id=post["post_id"],
+        event_type=event_type,
+        envelope=envelope,
+    )
+
+
 def insert_blackboard_post(
     *,
     post_id: str,
@@ -6644,7 +6692,6 @@ def insert_blackboard_post(
                     1 if pinned else 0, task_id, project_id, client_idempotency_key, created_at,
                 ),
             )
-            conn.commit()
         except sqlite3.IntegrityError:
             if client_idempotency_key:
                 existing = conn.execute(
@@ -6659,7 +6706,14 @@ def insert_blackboard_post(
             "SELECT * FROM blackboard_posts WHERE tenant_id = ? AND post_id = ?",
             (tenant_id, post_id),
         ).fetchone()
-    return _blackboard_row_to_dict(row), True
+        post = _blackboard_row_to_dict(row)
+        # Same transaction as the INSERT above: the one commit below
+        # lands the post and its blackboard.posted outbox row together,
+        # so SSE/replay can never miss a committed post (or see an
+        # event for a post that rolled back).
+        _insert_blackboard_event(conn, post, "blackboard.posted")
+        conn.commit()
+    return post, True
 
 
 def list_blackboard_posts(
@@ -6697,20 +6751,33 @@ def list_blackboard_posts(
 
 
 def set_blackboard_pinned(tenant_id: str, post_id: str, pinned: bool) -> dict | None:
+    """Flip a post's pinned flag, emitting blackboard.pinned/unpinned in
+    the same transaction -- only when the flag actually changes. The
+    UPDATE is conditional on the current value, so a no-op re-pin (or a
+    concurrent duplicate) moves no row and emits no event; it still
+    returns the current post, and None only when the post is absent."""
+    want = 1 if pinned else 0
     with connect() as conn:
         cur = conn.execute(
             "UPDATE blackboard_posts SET pinned = ? "
-            "WHERE tenant_id = ? AND post_id = ?",
-            (1 if pinned else 0, tenant_id, post_id),
+            "WHERE tenant_id = ? AND post_id = ? AND pinned != ?",
+            (want, tenant_id, post_id, want),
         )
-        conn.commit()
-        if cur.rowcount == 0:
-            return None
         row = conn.execute(
             "SELECT * FROM blackboard_posts WHERE tenant_id = ? AND post_id = ?",
             (tenant_id, post_id),
         ).fetchone()
-    return _blackboard_row_to_dict(row)
+        if row is None:
+            return None
+        post = _blackboard_row_to_dict(row)
+        if cur.rowcount == 0:
+            return post
+        _insert_blackboard_event(
+            conn, post,
+            "blackboard.pinned" if pinned else "blackboard.unpinned",
+        )
+        conn.commit()
+    return post
 
 
 def _hydrate_project(conn: sqlite3.Connection, row: sqlite3.Row) -> dict:
