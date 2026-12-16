@@ -1,7 +1,7 @@
 {
-  "notes": "0.1.82: ChatGPT/Codex 官方适配器 + SMTP 账号进 Hub 密钥库。已装旧版可程序内升级。",
-  "version": "0.1.82",
-  "windows_sha256": "4bec3405dae8ca6c7f372bfc4b4202a1de002cd736b1ba02e42aba387a15ec52",
+  "notes": "0.1.83: Grok/Grok Bot/Cursor official adapters, realtime push fallback, storage pool, v2 logo, installer renamed octopus-setup. In-program upgrade available.",
+  "version": "0.1.83",
+  "windows_sha256": "658298ef6ab200d5d596074aadbe7a852c736ce83af0e4fcaed7ed1b7c705ca3",
   "windows_size_mb": 42.8,
-  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.82/agent-fleet-setup-0.1.82.exe"
+  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.83/octopus-setup-0.1.83.exe"
 }
