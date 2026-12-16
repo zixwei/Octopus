@@ -30,8 +30,7 @@ relay, `POST /tasks/{id}/messages`, `POST /fleet/tasks`,
 `POST /group-chats/{id}/messages`; CLI `dm|reply|group-send --level`).
 An omitted level resolves by sender: owner/console dispatches are
 **urgent**, agent dispatches are **normal**; pass an explicit level to
-override. Invalid
-levels are 422. The level is stored on the delivery row and in the
+override. Invalid levels are 422. The level is stored on the delivery row and in the
 ledger `dispatched` / `message` detail.
 
 | level | webhook/email wake | watch / heartbeat | ledger |
