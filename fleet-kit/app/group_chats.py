@@ -541,30 +541,34 @@ def send_message(tenant_id, chat_id, text, mentions, client_key, auth, level=Non
 
     group_message_id = GROUP_MESSAGE_ID_PREFIX + str(uuid.uuid4())
     # Wake level per recipient: explicit level wins; otherwise an
-    # @mention is urgent and a plain group message is normal (batched
-    # to the next heartbeat / long-poll watch).
+    # @mention is urgent, and so is a plain (no-@) message from the
+    # owner/console (sender None for the tenant key, or "console") --
+    # a person is waiting (gap 3). A plain agent group message stays
+    # normal (batched to the next heartbeat / long-poll watch).
     if level is not None:
         level = db.normalize_level(level)
+    owner_sent = sender_agent_id in (None, CONSOLE_AGENT_ID)
+
+    def _plan_level(agent_id):
+        return level or ("urgent" if agent_id in mention_ids or owner_sent
+                         else "normal")
     plan = []
     for agent_id in recipients:
         agent = db.get_agent(agent_id, tenant_id=tenant_id)
         if not agent or agent["status"] != "Active":
             status = agent["status"] if agent else "missing"
             plan.append({"agent_id": agent_id, "mode": MODE_SKIPPED,
-                         "level": level or ("urgent" if agent_id in mention_ids
-                                            else "normal"),
+                         "level": _plan_level(agent_id),
                          "reason": f"member is {status}, not Active"})
             continue
         open_task = db.find_open_group_chat_task(chat_id, agent_id)
         if open_task is not None:
             plan.append({"agent_id": agent_id, "mode": MODE_APPENDED,
-                         "level": level or ("urgent" if agent_id in mention_ids
-                                            else "normal"),
+                         "level": _plan_level(agent_id),
                          "task_id": open_task["task_id"]})
         else:
             plan.append({"agent_id": agent_id, "mode": MODE_DISPATCHED,
-                         "level": level or ("urgent" if agent_id in mention_ids
-                                            else "normal"),
+                         "level": _plan_level(agent_id),
                          "task_id": str(uuid.uuid4())})
     deliverable = [d for d in plan if d["mode"] != MODE_SKIPPED]
     if not deliverable:
