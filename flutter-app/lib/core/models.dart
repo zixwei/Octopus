@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'api_client.dart';
 import 'errors.dart';
+import 'l10n.dart';
 
 DateTime? _parseDateTime(dynamic value) {
   if (value is String && value.isNotEmpty) {
@@ -79,9 +80,9 @@ class Agent {
   bool get isDisconnected => disconnectedAt != null;
 
   String get responseTierLabel => switch (responseTier) {
-        'near_realtime' => '准实时',
-        'daily' => '日询',
-        _ => '实时',
+        'near_realtime' => tr('准实时'),
+        'daily' => tr('日询'),
+        _ => tr('实时'),
       };
 
   /// 显示名: 用户给的名字 (预填或 agent 自报), 没有就用 agent_id。
@@ -190,49 +191,49 @@ class LedgerEntry {
   String get label {
     switch (eventType) {
       case 'dispatched':
-        return '派活';
+        return tr('派活');
       case 'ack':
-        return '已确认收到';
+        return tr('已确认收到');
       case 'claimed':
-        return '接活';
+        return tr('接活');
       case 'message':
-        return '消息';
+        return tr('消息');
       case 'delivered':
-        return '交付';
+        return tr('交付');
       case 'accepted':
-        return '验收通过';
+        return tr('验收通过');
       case 'rework':
-        return '返工';
+        return tr('返工');
       case 'handoff':
-        return '交接';
+        return tr('交接');
       case 'lease_expired':
-        return '租约到期退回';
+        return tr('租约到期退回');
       case 'delivery_retry':
-        return '未确认, 重试推送';
+        return tr('未确认, 重试推送');
       case 'delivery_undelivered':
-        return '未送达';
+        return tr('未送达');
       case 'released':
-        return '释放';
+        return tr('释放');
       case 'suspended':
-        return '暂停';
+        return tr('暂停');
       case 'resumed':
-        return '恢复';
+        return tr('恢复');
       case 'blocked':
-        return '卡住';
+        return tr('卡住');
       case 'unblocked':
-        return '解除卡住';
+        return tr('解除卡住');
       case 'escalated':
-        return '升级处理';
+        return tr('升级处理');
       case 'method_banned':
-        return '方法禁用';
+        return tr('方法禁用');
       case 'action_card':
-        return '行动卡';
+        return tr('行动卡');
       case 'fleet_event':
-        return '舰队事件';
+        return tr('舰队事件');
       case 'failed':
-        return '失败';
+        return tr('失败');
       case 'cancelled':
-        return '取消';
+        return tr('取消');
       default:
         return eventType;
     }
@@ -620,11 +621,11 @@ class TimelineDelivery {
   String get terminalLabel {
     switch (terminalState) {
       case 'acked':
-        return '已确认';
+        return tr('已确认');
       case 'undelivered':
-        return '未送达';
+        return tr('未送达');
       default:
-        return '待确认';
+        return tr('待确认');
     }
   }
 
@@ -943,10 +944,10 @@ class NexusProofStatus {
   final DateTime? proofRegisteredAt;
 
   String get statusLabel {
-    if (proofRecorded) return '证明已留存';
-    if (configured) return '已配置, 待跑证明';
-    if (enabled) return '已启用未配置';
-    return '未配置 (coupon 待到)';
+    if (proofRecorded) return tr('证明已留存');
+    if (configured) return tr('已配置, 待跑证明');
+    if (enabled) return tr('已启用未配置');
+    return tr('未配置 (coupon 待到)');
   }
 
   String get proofHashShort {
@@ -995,15 +996,15 @@ class AuditChainStatus {
   final bool entriesHashOk;
 
   String get statusLabel {
-    if (ok == true) return '审计链完整';
+    if (ok == true) return tr('审计链完整');
     if (ok == false) {
-      return brokenAtSeq == null ? '审计链已断' : '审计链已断 (seq $brokenAtSeq)';
+      return brokenAtSeq == null ? tr('审计链已断') : trf('审计链已断 (seq {0})', <Object?>[brokenAtSeq]);
     }
-    return '审计链未校验';
+    return tr('审计链未校验');
   }
 
   String get scopeLabel =>
-      scope == 'task_entries' ? '本任务条目复算' : '全链校验';
+      scope == 'task_entries' ? tr('本任务条目复算') : tr('全链校验');
 
   factory AuditChainStatus.fromJson(Map<String, dynamic> json) {
     return AuditChainStatus(
@@ -1162,11 +1163,11 @@ class AuditCostTier {
   String get label {
     switch (tier) {
       case 'hub_measured':
-        return 'Hub 实测 (已核)';
+        return tr('Hub 实测 (已核)');
       case 'self_reported':
-        return '成员自报 (未核)';
+        return tr('成员自报 (未核)');
       case 'subscription':
-        return '订阅固定成本';
+        return tr('订阅固定成本');
       default:
         return tier;
     }
@@ -1340,15 +1341,15 @@ class Connector {
 String hubTaskStatusLabel(String status) {
   switch (status) {
     case 'submitted':
-      return '待处理';
+      return tr('待处理');
     case 'working':
-      return '进行中';
+      return tr('进行中');
     case 'completed':
-      return '已完成';
+      return tr('已完成');
     case 'failed':
-      return '失败';
+      return tr('失败');
     case 'cancelled':
-      return '已取消';
+      return tr('已取消');
     default:
       return status;
   }
@@ -1481,12 +1482,12 @@ class TaskMessage {
   /// User-facing kind label. Internal Hub event names such as
   /// `task.body` and `reply` must never be shown in a chat bubble.
   String get eventLabel => switch (eventType) {
-        'task.body' => '任务',
-        'reply' => '回复',
-        'note' => '备注',
-        'progress' || 'task.progress' => '进度',
-        'result' || 'task.result' || 'delivered' => '结果',
-        _ => '消息',
+        'task.body' => tr('任务'),
+        'reply' => tr('回复'),
+        'note' => tr('备注'),
+        'progress' || 'task.progress' => tr('进度'),
+        'result' || 'task.result' || 'delivered' => tr('结果'),
+        _ => tr('消息'),
       };
 
   /// Hub event time in the user's local timezone. Today shows only
@@ -1504,9 +1505,9 @@ class TaskMessage {
       return time;
     }
     if (local.year == reference.year) {
-      return '${local.month}月${local.day}日 $time';
+      return trf('{0}月{1}日 {2}', <Object?>[local.month, local.day, time]);
     }
-    return '${local.year}年${local.month}月${local.day}日 $time';
+    return trf('{0}年{1}月{2}日 {3}', <Object?>[local.year, local.month, local.day, time]);
   }
 
   /// Bubble footer, e.g. "步骤 3 · 用时 2分05秒". Null when the Hub
@@ -1517,21 +1518,21 @@ class TaskMessage {
       // Only self-reported counts are tool steps; Hub-derived counts
       // are agent messages and must say so (#malx5y).
       if (steps != null)
-        stepsSource == 'reported' ? '步骤 $steps' : '回复 $steps 条',
+        stepsSource == 'reported' ? trf('步骤 {0}', <Object?>[steps]) : trf('回复 {0} 条', <Object?>[steps]),
       if (durationSeconds != null)
         durationSource == 'reported'
-            ? '用时 ${_formatDuration(durationSeconds!)}'
-            : '历时 ${_formatDuration(durationSeconds!)}',
+            ? trf('用时 {0}', <Object?>[_formatDuration(durationSeconds!)])
+            : trf('历时 {0}', <Object?>[_formatDuration(durationSeconds!)]),
     ];
     return parts.join(' · ');
   }
 
   static String _formatDuration(int seconds) {
-    if (seconds < 60) return '$seconds秒';
+    if (seconds < 60) return trf('{0}秒', <Object?>[seconds]);
     final m = seconds ~/ 60;
     final s = seconds % 60;
-    if (m < 60) return '$m分${s.toString().padLeft(2, '0')}秒';
-    return '${m ~/ 60}时${(m % 60).toString().padLeft(2, '0')}分';
+    if (m < 60) return trf('{0}分{1}秒', <Object?>[m, s.toString().padLeft(2, '0')]);
+    return trf('{0}时{1}分', <Object?>[m ~/ 60, (m % 60).toString().padLeft(2, '0')]);
   }
 
   factory TaskMessage.fromJson(Map<String, dynamic> json) {
@@ -1765,7 +1766,7 @@ class SharedFile {
   String get uploaderLabel {
     final String? agentId = uploadedByAgentId;
     if (agentId != null && agentId.isNotEmpty) return agentId;
-    return uploadedByKind == 'agent' ? 'agent' : '我';
+    return uploadedByKind == 'agent' ? 'agent' : tr('我');
   }
 
   factory SharedFile.fromJson(Map<String, dynamic> json) {
@@ -2625,15 +2626,15 @@ class FleetBoard {
 String fleetHeartbeatLabel(String status) {
   switch (status) {
     case 'working':
-      return '工作中';
+      return tr('工作中');
     case 'blocked':
-      return '卡住';
+      return tr('卡住');
     case 'idle':
-      return '空闲';
+      return tr('空闲');
     case 'done':
-      return '完成';
+      return tr('完成');
     case 'lost':
-      return '失联';
+      return tr('失联');
     default:
       return status;
   }
@@ -2643,23 +2644,23 @@ String fleetHeartbeatLabel(String status) {
 String fleetTaskStatusLabel(String status) {
   switch (status) {
     case 'open':
-      return '待领';
+      return tr('待领');
     case 'pending_handoff':
-      return '待接手';
+      return tr('待接手');
     case 'claimed':
-      return '已领';
+      return tr('已领');
     case 'in_progress':
-      return '进行中';
+      return tr('进行中');
     case 'blocked':
-      return '卡住';
+      return tr('卡住');
     case 'in_review':
-      return '待审';
+      return tr('待审');
     case 'done':
-      return '完成';
+      return tr('完成');
     case 'suspended':
-      return '挂起';
+      return tr('挂起');
     case 'void':
-      return '作废';
+      return tr('作废');
     default:
       return status;
   }
@@ -2667,13 +2668,13 @@ String fleetTaskStatusLabel(String status) {
 
 /// 租约剩余时间的大白话 (已过期 / 剩 N 分钟 / 剩 H 小时 M 分)。
 String fleetLeaseText(DateTime? expires, {DateTime? now}) {
-  if (expires == null) return '无租约';
+  if (expires == null) return tr('无租约');
   final DateTime n = (now ?? DateTime.now()).toUtc();
   final Duration left = expires.toUtc().difference(n);
-  if (left.isNegative) return '租约已过期';
+  if (left.isNegative) return tr('租约已过期');
   final int minutes = left.inMinutes;
-  if (minutes < 60) return '租约剩 $minutes 分钟';
-  return '租约剩 ${minutes ~/ 60} 小时 ${minutes % 60} 分';
+  if (minutes < 60) return trf('租约剩 {0} 分钟', <Object?>[minutes]);
+  return trf('租约剩 {0} 小时 {1} 分', <Object?>[minutes ~/ 60, minutes % 60]);
 }
 
 /// Skillpedia 内嵌页 (主人 2026-12-12: 内嵌在 Octopus 里, 不跳网站)。
@@ -2816,14 +2817,14 @@ class SkillDetail {
 
 /// 技能库状态的大白话 (页眉一行)。stale 不说术语, 直接讲后果。
 String skillpediaStatusText(SkillIndexStatus status) {
-  final String base = '技能库里共 ${status.count} 个技能';
+  final String base = trf('技能库里共 {0} 个技能', <Object?>[status.count]);
   final String when = _skillpediaTimeText(status);
   if (status.stale) {
-    return '$base$when。现在看的是上次存好的旧清单, 新的暂时拉不到, '
-        '内容可能不是最新, 能正常搜和看。';
+    return trf('{0}{1}。现在看的是上次存好的旧清单, 新的暂时拉不到, ', <Object?>[base, when]) +
+        tr('内容可能不是最新, 能正常搜和看。');
   }
-  if (status.refreshing) return '$base$when, 正在查有没有新技能...';
-  return '$base$when, 清单是最新的。';
+  if (status.refreshing) return trf('{0}{1}, 正在查有没有新技能...', <Object?>[base, when]);
+  return trf('{0}{1}, 清单是最新的。', <Object?>[base, when]);
 }
 
 String _skillpediaTimeText(SkillIndexStatus status) {
@@ -2835,7 +2836,7 @@ String _skillpediaTimeText(SkillIndexStatus status) {
   }
   if (t == null) return '';
   String two(int v) => v.toString().padLeft(2, '0');
-  return ', 清单更新于 ${t.month}月${t.day}日 ${two(t.hour)}:${two(t.minute)}';
+  return trf(', 清单更新于 {0}月{1}日 {2}:{3}', <Object?>[t.month, t.day, two(t.hour), two(t.minute)]);
 }
 
 /// 技能库失败的大白话: 不把 Hub 的英文报错原样甩给用户。
@@ -2843,22 +2844,22 @@ String skillpediaErrorText(Object error) {
   if (error is ApiException) {
     final int? code = error.statusCode;
     if (code == 401 || code == 403) {
-      return '没权限看技能库。请先确认 Octopus 已经连上 Hub, 再点重试。';
+      return tr('没权限看技能库。请先确认 Octopus 已经连上 Hub, 再点重试。');
     }
     if (code == 404) {
-      return '这个技能找不到了, 可能已经下架。回到列表重新搜一下。';
+      return tr('这个技能找不到了, 可能已经下架。回到列表重新搜一下。');
     }
     if (code != null && code >= 500) {
-      return '技能库暂时连不上, 不是你操作错了。等一会儿点重试。';
+      return tr('技能库暂时连不上, 不是你操作错了。等一会儿点重试。');
     }
     if (error.code == 'timeout') {
-      return '等太久没回应。第一次打开技能库要先拉清单, 可能慢一点, 再点重试。';
+      return tr('等太久没回应。第一次打开技能库要先拉清单, 可能慢一点, 再点重试。');
     }
     if (error.code == 'network_error') {
-      return '连不上 Hub, 技能库打不开。确认 Hub 在运行后点重试。';
+      return tr('连不上 Hub, 技能库打不开。确认 Hub 在运行后点重试。');
     }
   }
-  return '技能库打开失败。点重试再试一次, 还不行就重启 Octopus。';
+  return tr('技能库打开失败。点重试再试一次, 还不行就重启 Octopus。');
 }
 
 /// 密钥库一条 (GET /secrets 行, docs/secret-vault.md): 只有名字、授权
@@ -2950,13 +2951,13 @@ const List<String> kSearchTypeOrder = <String>[
 String searchTypeLabel(String type) {
   switch (type) {
     case 'task':
-      return '任务';
+      return tr('任务');
     case 'task_message':
-      return '任务消息';
+      return tr('任务消息');
     case 'group_message':
-      return '群聊消息';
+      return tr('群聊消息');
     case 'file':
-      return '文件';
+      return tr('文件');
     default:
       return type;
   }
@@ -3091,19 +3092,19 @@ String globalSearchErrorText(Object error) {
   if (error is ApiException) {
     final int? code = error.statusCode;
     if (code == 401 || code == 403) {
-      return '没权限搜索。请先确认 Octopus 已经连上 Hub, 再点重试。';
+      return tr('没权限搜索。请先确认 Octopus 已经连上 Hub, 再点重试。');
     }
     if (code != null && code >= 500) {
-      return 'Hub 暂时出问题, 不是你操作错了。等一会儿点重试。';
+      return tr('Hub 暂时出问题, 不是你操作错了。等一会儿点重试。');
     }
     if (error.code == 'timeout') {
-      return '等太久没回应。点重试再试一次。';
+      return tr('等太久没回应。点重试再试一次。');
     }
     if (error.code == 'network_error') {
-      return '连不上 Hub, 搜不了。确认 Hub 在运行后点重试。';
+      return tr('连不上 Hub, 搜不了。确认 Hub 在运行后点重试。');
     }
   }
-  return '搜索失败。点重试再试一次, 还不行就重启 Octopus。';
+  return tr('搜索失败。点重试再试一次, 还不行就重启 Octopus。');
 }
 
 /// 共享记忆库一条 (GET /memories 行, docs/shared-memory.md)。
@@ -3150,15 +3151,15 @@ class MemoryEntry {
   final DateTime? updatedAt;
 
   String get layerLabel => switch (layer) {
-        'shared' => '共享',
-        'ephemeral' => '临时',
-        _ => '私有',
+        'shared' => tr('共享'),
+        'ephemeral' => tr('临时'),
+        _ => tr('私有'),
       };
 
   String get authorLabel {
     final String? agentId = authorAgentId;
     if (agentId != null && agentId.isNotEmpty) return agentId;
-    return authorKind == 'agent' ? 'agent' : '我';
+    return authorKind == 'agent' ? 'agent' : tr('我');
   }
 
   factory MemoryEntry.fromJson(Map<String, dynamic> json) {
@@ -3213,10 +3214,10 @@ class BlackboardPost {
   final DateTime? updatedAt;
 
   String get kindLabel => switch (kind) {
-        'rule' => '规范',
-        'handoff_note' => '交接',
-        'task_notice' => '任务点名',
-        _ => '共识',
+        'rule' => tr('规范'),
+        'handoff_note' => tr('交接'),
+        'task_notice' => tr('任务点名'),
+        _ => tr('共识'),
       };
 
   factory BlackboardPost.fromJson(Map<String, dynamic> json) {

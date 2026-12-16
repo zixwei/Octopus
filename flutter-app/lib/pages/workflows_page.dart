@@ -12,6 +12,7 @@ import '../theme/app_theme.dart';
 import '../widgets/app_top_bar.dart';
 import 'agents_page.dart' show isDisplayMember;
 import 'task_detail_page.dart';
+import '../core/l10n.dart';
 
 /// 工作流看板 (workflow-spec-v0.1 §5)。
 ///
@@ -61,7 +62,7 @@ class _WorkflowsPageState extends ConsumerState<WorkflowsPage> {
       if (!mounted) return;
       setState(() {
         _loading = false;
-        _error = e is ApiException ? e.message : '加载工作流失败';
+        _error = e is ApiException ? e.message : tr('加载工作流失败');
       });
     }
   }
@@ -77,7 +78,7 @@ class _WorkflowsPageState extends ConsumerState<WorkflowsPage> {
       agents = await ref.read(apiClientProvider).listAgents();
     } catch (e) {
       if (!mounted) return;
-      _toast(e is ApiException ? e.message : '加载 Agent 列表失败');
+      _toast(e is ApiException ? e.message : tr('加载 Agent 列表失败'));
       return;
     }
     if (!mounted) return;
@@ -115,9 +116,9 @@ class _WorkflowsPageState extends ConsumerState<WorkflowsPage> {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(e is ApiException ? e.message : '新建运行失败'),
+          content: Text(e is ApiException ? e.message : tr('新建运行失败')),
           action: SnackBarAction(
-            label: '重试',
+            label: tr('重试'),
             onPressed: () => _submit(request),
           ),
         ),
@@ -136,19 +137,19 @@ class _WorkflowsPageState extends ConsumerState<WorkflowsPage> {
         allowedExtensions: <String>['json', 'txt'],
       );
     } catch (_) {
-      if (mounted) _toast('无法打开文件选择');
+      if (mounted) _toast(tr('无法打开文件选择'));
       return null;
     }
     if (picked == null || picked.files.isEmpty) return null;
     final List<int>? bytes = picked.files.single.bytes;
     if (bytes == null) {
-      if (mounted) _toast('读不到文件内容, 未添加');
+      if (mounted) _toast(tr('读不到文件内容, 未添加'));
       return null;
     }
     try {
       return utf8.decode(bytes);
     } catch (_) {
-      if (mounted) _toast('文件不是文本, 未添加');
+      if (mounted) _toast(tr('文件不是文本, 未添加'));
       return null;
     }
   }
@@ -159,18 +160,18 @@ class _WorkflowsPageState extends ConsumerState<WorkflowsPage> {
     final String? text = await showDialog<String>(
       context: context,
       builder: (BuildContext dialogContext) => AlertDialog(
-        title: const Text('添加模板'),
+        title: Text(tr('添加模板')),
         content: TextField(
           controller: controller,
           maxLines: 10,
-          decoration: const InputDecoration(
-            hintText: '粘贴模板 JSON: {"name": "...", "steps": [{"name": "...", "role": "maker", "prompt": "...", "checklist": ["..."]}]}',
+          decoration: InputDecoration(
+            hintText: tr('粘贴模板 JSON: {"name": "...", "steps": [{"name": "...", "role": "maker", "prompt": "...", "checklist": ["..."]}]}'),
           ),
         ),
         actions: <Widget>[
           TextButton(
             onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('取消'),
+            child: Text(tr('取消')),
           ),
           OutlinedButton(
             onPressed: () async {
@@ -179,11 +180,11 @@ class _WorkflowsPageState extends ConsumerState<WorkflowsPage> {
                 Navigator.pop(dialogContext, picked);
               }
             },
-            child: const Text('选文件'),
+            child: Text(tr('选文件')),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(dialogContext, controller.text),
-            child: const Text('添加'),
+            child: Text(tr('添加')),
           ),
         ],
       ),
@@ -191,14 +192,14 @@ class _WorkflowsPageState extends ConsumerState<WorkflowsPage> {
     if (text == null || text.trim().isEmpty || !mounted) return;
     try {
       final dynamic decoded = jsonDecode(text);
-      if (decoded is! Map) throw const FormatException('模板须是 JSON 对象');
+      if (decoded is! Map) throw FormatException(tr('模板须是 JSON 对象'));
       await ref.read(apiClientProvider).addWorkflowTemplate(
             Map<String, dynamic>.from(decoded),
           );
       await _load(silent: true);
-      _toast('模板已添加');
+      _toast(tr('模板已添加'));
     } catch (e) {
-      _toast(e is ApiException ? e.message : '模板格式不对, 未添加');
+      _toast(e is ApiException ? e.message : tr('模板格式不对, 未添加'));
     }
   }
 
@@ -209,7 +210,7 @@ class _WorkflowsPageState extends ConsumerState<WorkflowsPage> {
           .deleteWorkflowTemplate(template.workflowId);
       await _load(silent: true);
     } catch (e) {
-      _toast(e is ApiException ? e.message : '删除模板失败');
+      _toast(e is ApiException ? e.message : tr('删除模板失败'));
     }
   }
 
@@ -227,22 +228,22 @@ class _WorkflowsPageState extends ConsumerState<WorkflowsPage> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
             PageHeader(
-              title: '工作流',
-              subtitle: '查看工作流运行进度, 点右上角刷新看最新状态。',
+              title: tr('工作流'),
+              subtitle: tr('查看工作流运行进度, 点右上角刷新看最新状态。'),
               actions: <Widget>[
                 IconButton(
-                  tooltip: '刷新',
+                  tooltip: tr('刷新'),
                   onPressed: _loading ? null : () => _load(),
                   icon: const Icon(Icons.refresh),
                 ),
                 OutlinedButton(
                   onPressed: _loading ? null : _addTemplate,
-                  child: const Text('添加模板'),
+                  child: Text(tr('添加模板')),
                 ),
                 const SizedBox(width: AppSpacing.sm),
                 FilledButton(
                   onPressed: _loading || _templates.isEmpty ? null : _startRun,
-                  child: const Text('+ 新建运行'),
+                  child: Text(tr('+ 新建运行')),
                 ),
               ],
             ),
@@ -263,7 +264,7 @@ class _WorkflowsPageState extends ConsumerState<WorkflowsPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        Text('模板（一键添加）', style: theme.textTheme.titleSmall),
+        Text(tr('模板（一键添加）'), style: theme.textTheme.titleSmall),
         const SizedBox(height: AppSpacing.sm),
         Wrap(
           spacing: AppSpacing.sm,
@@ -286,7 +287,7 @@ class _WorkflowsPageState extends ConsumerState<WorkflowsPage> {
                         template.steps
                             .map(
                               (WorkflowStepDef s) =>
-                                  s.paid ? '${s.name}（付费）' : s.name,
+                                  s.paid ? trf('{0}（付费）', <Object?>[s.name]) : s.name,
                             )
                             .join(' -> '),
                         style: theme.textTheme.bodySmall,
@@ -305,9 +306,9 @@ class _WorkflowsPageState extends ConsumerState<WorkflowsPage> {
                               const SizedBox(width: AppSpacing.xs),
                               Flexible(
                                 child: Text(
-                                  '含付费步骤: '
-                                  '${template.paidSteps.map((WorkflowStepDef s) => s.name).join('、')}'
-                                  ' · 执行前需批准',
+                                  tr('含付费步骤: ') +
+                                  '${template.paidSteps.map((WorkflowStepDef s) => s.name).join('、')}' +
+                                  tr(' · 执行前需批准'),
                                   style: theme.textTheme.bodySmall?.copyWith(
                                     color: theme.colorScheme.error,
                                   ),
@@ -322,11 +323,11 @@ class _WorkflowsPageState extends ConsumerState<WorkflowsPage> {
                         children: <Widget>[
                           FilledButton.tonal(
                             onPressed: () => _startRunFromTemplate(template),
-                            child: const Text('用这个模板'),
+                            child: Text(tr('用这个模板')),
                           ),
                           if (template.isUserTemplate)
                             IconButton(
-                              tooltip: '删除模板',
+                              tooltip: tr('删除模板'),
                               onPressed: () => _deleteTemplate(template),
                               icon: const Icon(Icons.delete_outline),
                             ),
@@ -355,14 +356,14 @@ class _WorkflowsPageState extends ConsumerState<WorkflowsPage> {
             const SizedBox(height: AppSpacing.sm),
             FilledButton(
               onPressed: () => _load(),
-              child: const Text('重试'),
+              child: Text(tr('重试')),
             ),
           ],
         ),
       );
     }
     if (_runs.isEmpty) {
-      return const EmptyState(icon: Icons.account_tree_outlined, title: '还没有工作流运行', hint: '点右上角新建运行, 进度会显示在这里');
+      return EmptyState(icon: Icons.account_tree_outlined, title: tr('还没有工作流运行'), hint: tr('点右上角新建运行, 进度会显示在这里'));
     }
     return ListView.separated(
       itemCount: _runs.length,
@@ -413,7 +414,7 @@ class _WorkflowsPageState extends ConsumerState<WorkflowsPage> {
             const SizedBox(height: AppSpacing.xs),
             if (current != null)
               Text(
-                '当前步: 第 ${current.order}/${run.steps.length} 步「${current.name}」'
+                trf('当前步: 第 {0}/{1} 步「{2}」', <Object?>[current.order, run.steps.length, current.name]) +
                 ' · ${stepStatusLabel(current.status)}',
                 style: theme.textTheme.bodyMedium,
               ),
@@ -421,7 +422,7 @@ class _WorkflowsPageState extends ConsumerState<WorkflowsPage> {
               Padding(
                 padding: const EdgeInsets.only(top: AppSpacing.xs),
                 child: Text(
-                  blocked ? '卡点: $stuck' : stuck,
+                  blocked ? trf('卡点: {0}', <Object?>[stuck]) : stuck,
                   style: blocked
                       ? TextStyle(color: theme.colorScheme.error)
                       : theme.textTheme.bodySmall,
@@ -450,28 +451,28 @@ class _WorkflowsPageState extends ConsumerState<WorkflowsPage> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           Text(
-            '${step.order}. ${step.name} · ${stepStatusLabel(step.status)}'
-            ' · ${step.agentId} · 第 ${step.attempt}/${step.maxAttempts} 次',
+            '${step.order}. ${step.name} · ${stepStatusLabel(step.status)}' +
+            trf(' · {0} · 第 {1}/{2} 次', <Object?>[step.agentId, step.attempt, step.maxAttempts]),
             style: theme.textTheme.titleSmall,
           ),
           if (step.reviewerAgentId != null && step.reviewerAgentId!.isNotEmpty)
             Text(
-              '复核: ${step.reviewerAgentId}',
+              trf('复核: {0}', <Object?>[step.reviewerAgentId]),
               style: theme.textTheme.bodySmall,
             ),
           if (step.failureReason != null && step.failureReason!.isNotEmpty)
             Text(
-              '原因: ${step.failureReason}',
+              trf('原因: {0}', <Object?>[step.failureReason]),
               style: TextStyle(color: theme.colorScheme.error),
             ),
           if (step.reviewStatus == 'pending')
             Text(
-              '验收: 机械验收通过, 等待复核',
+              tr('验收: 机械验收通过, 等待复核'),
               style: theme.textTheme.bodySmall,
             )
           else if (step.acceptancePassed != null)
             Text(
-              step.acceptancePassed! ? '验收: 通过' : '验收: 未通过',
+              step.acceptancePassed! ? tr('验收: 通过') : tr('验收: 未通过'),
               style: theme.textTheme.bodySmall,
             ),
           for (final WorkflowChecklistResult c in step.checklist)
@@ -484,13 +485,13 @@ class _WorkflowsPageState extends ConsumerState<WorkflowsPage> {
               children: <Widget>[
                 Expanded(
                   child: SelectableText(
-                    '产物 ${a.link} · sha256 ${_shortSha(a.sha256)}',
+                    trf('产物 {0} · sha256 {1}', <Object?>[a.link, _shortSha(a.sha256)]),
                     style: theme.textTheme.bodySmall,
                   ),
                 ),
                 TextButton(
                   onPressed: () => _openTask(a.taskId),
-                  child: const Text('打开任务'),
+                  child: Text(tr('打开任务')),
                 ),
               ],
             ),
@@ -499,7 +500,7 @@ class _WorkflowsPageState extends ConsumerState<WorkflowsPage> {
               alignment: Alignment.centerLeft,
               child: TextButton(
                 onPressed: () => _openTask(step.currentTaskId!),
-                child: const Text('打开任务'),
+                child: Text(tr('打开任务')),
               ),
             ),
         ],
@@ -520,12 +521,12 @@ class _WorkflowsPageState extends ConsumerState<WorkflowsPage> {
 String _shortSha(String sha) => sha.length > 12 ? '${sha.substring(0, 12)}…' : sha;
 
 String _budgetLine(BudgetSummary? budget) {
-  if (budget == null) return '预算: -';
+  if (budget == null) return tr('预算: -');
   final int? remaining = budget.remainingCents;
   if (budget.limitCents == null || remaining == null) {
-    return '预算: 未设限额 · 已用 ${_usd(budget.usageCents)}';
+    return trf('预算: 未设限额 · 已用 {0}', <Object?>[_usd(budget.usageCents)]);
   }
-  return '预算剩余 ${_usd(remaining)} / 限额 ${_usd(budget.limitCents!)}';
+  return trf('预算剩余 {0} / 限额 {1}', <Object?>[_usd(remaining), _usd(budget.limitCents!)]);
 }
 
 String _usd(int cents) {
@@ -539,15 +540,15 @@ String _usd(int cents) {
 String runStatusLabel(String status, {String? currentStepStatus}) {
   switch (status) {
     case 'running':
-      return '进行中';
+      return tr('进行中');
     case 'completed':
-      return '已完成';
+      return tr('已完成');
     case 'failed':
-      return '已停止(失败)';
+      return tr('已停止(失败)');
     case 'paused':
-      return '已转人工';
+      return tr('已转人工');
     case 'needs_approval':
-      return currentStepStatus == 'awaiting_review' ? '等待复核' : '等待审批';
+      return currentStepStatus == 'awaiting_review' ? tr('等待复核') : tr('等待审批');
     default:
       return status;
   }
@@ -557,17 +558,17 @@ String runStatusLabel(String status, {String? currentStepStatus}) {
 String stepStatusLabel(String status) {
   switch (status) {
     case 'pending':
-      return '未开始';
+      return tr('未开始');
     case 'needs_approval':
-      return '等待审批';
+      return tr('等待审批');
     case 'dispatched':
-      return '执行中';
+      return tr('执行中');
     case 'awaiting_review':
-      return '等待复核';
+      return tr('等待复核');
     case 'passed':
-      return '已通过';
+      return tr('已通过');
     case 'failed':
-      return '失败';
+      return tr('失败');
     default:
       return status;
   }
@@ -596,26 +597,26 @@ String _newIdempotencyKey() {
   return 'wf-${DateTime.now().toUtc().microsecondsSinceEpoch}-$suffix';
 }
 
-const Map<String, String> _roleLabels = <String, String>{
-  'researcher': '研究',
-  'producer': '产出',
-  'writer': '剧本',
-  'storyboard': '分镜',
-  'video': '视频',
-  'voice': '配音',
-  'planner': '需求拆解',
-  'coder': '编码',
-  'tester': '测试',
-  'outliner': '选题大纲',
-  'author': '成稿',
-  'illustrator': '配图',
-  'collector': '采集',
-  'analyst': '分析',
-  'reporter': '报告',
-  'triage': '问题归类',
-  'drafter': '回复草稿',
-  'followup': '跟进确认',
-  'reviewer': '复核',
+Map<String, String> get _roleLabels => <String, String>{
+  'researcher': tr('研究'),
+  'producer': tr('产出'),
+  'writer': tr('剧本'),
+  'storyboard': tr('分镜'),
+  'video': tr('视频'),
+  'voice': tr('配音'),
+  'planner': tr('需求拆解'),
+  'coder': tr('编码'),
+  'tester': tr('测试'),
+  'outliner': tr('选题大纲'),
+  'author': tr('成稿'),
+  'illustrator': tr('配图'),
+  'collector': tr('采集'),
+  'analyst': tr('分析'),
+  'reporter': tr('报告'),
+  'triage': tr('问题归类'),
+  'drafter': tr('回复草稿'),
+  'followup': tr('跟进确认'),
+  'reviewer': tr('复核'),
 };
 
 class _StartRunDialog extends StatefulWidget {
@@ -669,7 +670,7 @@ class _StartRunDialogState extends State<_StartRunDialog> {
   Widget build(BuildContext context) {
     final WorkflowTemplate template = _template;
     return AlertDialog(
-      title: const Text('新建工作流运行'),
+      title: Text(tr('新建工作流运行')),
       content: SizedBox(
         width: 460,
         child: Form(
@@ -681,7 +682,7 @@ class _StartRunDialogState extends State<_StartRunDialog> {
               children: <Widget>[
                 DropdownButtonFormField<String>(
                   initialValue: _workflowId,
-                  decoration: const InputDecoration(labelText: '模板'),
+                  decoration: InputDecoration(labelText: tr('模板')),
                   items: <DropdownMenuItem<String>>[
                     for (final WorkflowTemplate t in widget.templates)
                       DropdownMenuItem<String>(
@@ -710,9 +711,9 @@ class _StartRunDialogState extends State<_StartRunDialog> {
                       const SizedBox(width: AppSpacing.xs),
                       Expanded(
                         child: Text(
-                          '付费步骤: '
-                          '${template.paidSteps.map((WorkflowStepDef s) => '第 ${s.order} 步「${s.name}」').join('、')}'
-                          ' · 执行前需批准, 未批准不会执行。',
+                          tr('付费步骤: ') +
+                          trf('{0}', <Object?>[template.paidSteps.map((WorkflowStepDef s) => '第 ${s.order} 步「${s.name}」').join('、')]) +
+                          tr(' · 执行前需批准, 未批准不会执行。'),
                           style: Theme.of(context)
                               .textTheme
                               .bodySmall
@@ -727,14 +728,14 @@ class _StartRunDialogState extends State<_StartRunDialog> {
                 const SizedBox(height: AppSpacing.md),
                 TextFormField(
                   controller: _goalController,
-                  decoration: const InputDecoration(labelText: '一句话目标'),
+                  decoration: InputDecoration(labelText: tr('一句话目标')),
                   maxLines: 2,
                   validator: (String? value) =>
-                      (value == null || value.trim().isEmpty) ? '请输入目标' : null,
+                      (value == null || value.trim().isEmpty) ? tr('请输入目标') : null,
                 ),
                 const SizedBox(height: AppSpacing.md),
                 if (widget.agents.isEmpty)
-                  const Text('没有 Active 的 Agent, 无法绑定角色。'),
+                  Text(tr('没有 Active 的 Agent, 无法绑定角色。')),
                 for (final String role in template.roles)
                   Padding(
                     padding: const EdgeInsets.only(bottom: AppSpacing.sm),
@@ -743,8 +744,8 @@ class _StartRunDialogState extends State<_StartRunDialog> {
                       initialValue: _agents[role],
                       decoration: InputDecoration(
                         labelText: template.rolesReviewedBy(role).isEmpty
-                            ? '${_roleLabels[role] ?? role} 由谁执行'
-                            : '${_roleLabels[role] ?? role} 由谁负责',
+                            ? trf('{0} 由谁执行', <Object?>[_roleLabels[role] ?? role])
+                            : trf('{0} 由谁负责', <Object?>[_roleLabels[role] ?? role]),
                       ),
                       items: <DropdownMenuItem<String>>[
                         for (final Agent a in widget.agents)
@@ -757,12 +758,12 @@ class _StartRunDialogState extends State<_StartRunDialog> {
                         if (value != null) setState(() => _agents[role] = value);
                       },
                       validator: (String? value) {
-                        if (value == null || value.isEmpty) return '请选择 Agent';
+                        if (value == null || value.isEmpty) return tr('请选择 Agent');
                         // 与 Hub 校验一致: 复核 Agent 不能复核自己执行的步骤。
                         final bool reviewsOwnStep = template
                             .rolesReviewedBy(role)
                             .any((String executor) => _agents[executor] == value);
-                        return reviewsOwnStep ? '复核 Agent 不能是被复核步骤的执行 Agent' : null;
+                        return reviewsOwnStep ? tr('复核 Agent 不能是被复核步骤的执行 Agent') : null;
                       },
                     ),
                   ),
@@ -774,7 +775,7 @@ class _StartRunDialogState extends State<_StartRunDialog> {
       actions: <Widget>[
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
-          child: const Text('取消'),
+          child: Text(tr('取消')),
         ),
         FilledButton(
           onPressed: widget.agents.isEmpty
@@ -792,7 +793,7 @@ class _StartRunDialogState extends State<_StartRunDialog> {
                     ),
                   );
                 },
-          child: const Text('开始'),
+          child: Text(tr('开始')),
         ),
       ],
     );

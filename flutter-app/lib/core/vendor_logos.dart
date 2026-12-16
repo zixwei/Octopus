@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import '../theme/app_theme.dart';
+import 'l10n.dart';
 
 /// vendor 值 -> 本地官方 logo (§4.14)。大圆 / 列表 / 会话头 / 注册预览全走这张表。
 // ignore: constant_identifier_names
@@ -68,11 +69,11 @@ const List<MapEntry<String, String>> kVendorChoices = <MapEntry<String, String>>
   MapEntry<String, String>('manus', 'Manus'),
   MapEntry<String, String>('cursor', 'Cursor'),
   MapEntry<String, String>('perplexity', 'Perplexity'),
-  MapEntry<String, String>('other', '其他'),
+  MapEntry<String, String>('other', tr('其他')),
 ];
 
 /// 职责选项 (§4.5); 连接表单不选角色, 连好后用户自行定职责时用。
-const List<String> kRoleChoices = <String>['执行', '复核', '军师', '监督', '总协调'];
+List<String> kRoleChoices = <String>[tr('执行'), tr('复核'), tr('军师'), tr('监督'), tr('总协调')];
 
 String? vendorKey(String? raw) {
   if (raw == null) return null;
@@ -199,8 +200,8 @@ class VendorStore {
   static const String _keyVendorMap = 'vendor_map';
   static const String _keyRoleMap = 'role_map';
   static const String _keyMainSlot = 'main_slot_agent_id';
-  static const String defaultMainSlot = 'muse';
-  static const String defaultMainSlotRole = '总协调 · 主脑';
+  static String defaultMainSlot = 'muse';
+  static String get defaultMainSlotRole => tr('总协调 · 主脑');
 
   Future<Map<String, String>> _readMap(String key) async {
     try {

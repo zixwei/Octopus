@@ -1,4 +1,5 @@
 import 'models.dart';
+import 'l10n.dart';
 
 /// 两端统一的四种 agent 状态 (§4.3), 全 app 单一规则 (#hm5vqj):
 /// 成员行文字/状态点/计数/项目看板 chip 都从这里派生, 不许各写一份。
@@ -7,13 +8,13 @@ enum AgentState { running, idle, waiting, offline }
 String agentStateLabel(AgentState s) {
   switch (s) {
     case AgentState.running:
-      return '运行中';
+      return tr('运行中');
     case AgentState.idle:
-      return '空闲';
+      return tr('空闲');
     case AgentState.waiting:
-      return '等批准';
+      return tr('等批准');
     case AgentState.offline:
-      return '离线';
+      return tr('离线');
   }
 }
 

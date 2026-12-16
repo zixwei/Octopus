@@ -1,3 +1,4 @@
+import 'l10n.dart';
 /// Agents 页「可连接的 agent」目录。
 ///
 /// 这里列的是 agent 产品本身, 不是第三方应用连接器: 入口只在 Agents 页,
@@ -51,195 +52,195 @@ class ConnectableAgentDef {
 }
 
 /// 可连接的 agent 目录。顺序即 Agents 页展示顺序, 按厂商分组排列。
-const List<ConnectableAgentDef> connectableAgentCatalog =
+List<ConnectableAgentDef> get connectableAgentCatalog =>
     <ConnectableAgentDef>[
   ConnectableAgentDef(
     id: 'gemini',
     name: 'Gemini',
     vendorLabel: 'Google',
-    form: 'Google AI 助手/模型: Gemini CLI/运行环境凭连接码加入成员',
+    form: tr('Google AI 助手/模型: Gemini CLI/运行环境凭连接码加入成员'),
     docPath: 'docs/gemini-antigravity-connect.md',
     hasApiKeyOption: true,
-    guide: 'Gemini 是 Google 的 AI 助手/模型产品 (Gemini App、Gemini API、'
-        'Gemini CLI)。\n\n'
-        '成员身份接入: 点下方「添加成员」生成连接码, 交给 Gemini CLI/运行'
-        '环境凭连接码 redeem 并自报 Gemini 产品, 连上即 Active, 再盯收件箱'
-        '回复。Gemini App 网页版没有 shell, 不能自己 redeem, 成员接入走 '
-        'Gemini CLI 或能跑脚本的运行环境。\n\n'
-        '模型能力接入 (可选): Gemini API 密钥 (Google AI Studio 生成) 可在'
-        '下方填入校验, 只存这台电脑的安全存储, 不会发给 Hub。API 密钥与 '
-        'Octopus 连接码是两回事, 不要混填。\n\n'
-        '详细步骤见 docs/gemini-antigravity-connect.md 的 Gemini 一节。',
+    guide: tr('Gemini 是 Google 的 AI 助手/模型产品 (Gemini App、Gemini API、') +
+        'Gemini CLI)。\n\n' +
+        tr('成员身份接入: 点下方「添加成员」生成连接码, 交给 Gemini CLI/运行') +
+        tr('环境凭连接码 redeem 并自报 Gemini 产品, 连上即 Active, 再盯收件箱') +
+        tr('回复。Gemini App 网页版没有 shell, 不能自己 redeem, 成员接入走 ') +
+        tr('Gemini CLI 或能跑脚本的运行环境。\n\n') +
+        tr('模型能力接入 (可选): Gemini API 密钥 (Google AI Studio 生成) 可在') +
+        tr('下方填入校验, 只存这台电脑的安全存储, 不会发给 Hub。API 密钥与 ') +
+        tr('Octopus 连接码是两回事, 不要混填。\n\n') +
+        tr('详细步骤见 docs/gemini-antigravity-connect.md 的 Gemini 一节。'),
   ),
   ConnectableAgentDef(
     id: 'antigravity',
     name: 'Antigravity',
     vendorLabel: 'Google',
-    form: 'Google 本地 agent 开发环境: MCP + 本机直连 Hub',
+    form: tr('Google 本地 agent 开发环境: MCP + 本机直连 Hub'),
     docPath: 'docs/gemini-antigravity-connect.md',
-    guide: 'Antigravity 是 Google 的本地 agent 开发环境 (App/IDE/CLI), '
-        '没有 API 密钥可填。\n\n'
-        '成员身份接入: 点下方「添加成员」生成连接码, 按 '
-        'docs/gemini-antigravity-connect.md 的 Antigravity 一节, 在本机 '
-        'redeem 并配 MCP, 连上即 Active, 直连本机 Hub 盯收件箱。电脑关机/休眠时离线, '
-        '这是本地开发环境的固有边界。',
+    guide: tr('Antigravity 是 Google 的本地 agent 开发环境 (App/IDE/CLI), ') +
+        tr('没有 API 密钥可填。\n\n') +
+        tr('成员身份接入: 点下方「添加成员」生成连接码, 按 ') +
+        tr('docs/gemini-antigravity-connect.md 的 Antigravity 一节, 在本机 ') +
+        tr('redeem 并配 MCP, 连上即 Active, 直连本机 Hub 盯收件箱。电脑关机/休眠时离线, ') +
+        tr('这是本地开发环境的固有边界。'),
   ),
   ConnectableAgentDef(
     id: 'manus',
     name: 'Manus',
     vendorLabel: 'Manus',
-    form: '云端 agent: 连接码加入成员, 官方 Custom MCP',
+    form: tr('云端 agent: 连接码加入成员, 官方 Custom MCP'),
     docPath: 'docs/cue-connect.md',
-    guide: 'Manus 是云端 agent 产品 (manus.im)。\n\n'
-        '成员身份接入: 点下方「添加成员」生成连接码, 把连接码发给 Manus '
-        '任务, 由它凭连接码 redeem 自报 Manus 产品, 连上即 Active, 再按 '
-        'docs/cue-connect.md 盯收件箱回复。官方接入走 Manus Connectors / '
+    guide: tr('Manus 是云端 agent 产品 (manus.im)。\n\n') +
+        tr('成员身份接入: 点下方「添加成员」生成连接码, 把连接码发给 Manus ') +
+        tr('任务, 由它凭连接码 redeem 自报 Manus 产品, 连上即 Active, 再按 ') +
+        tr('docs/cue-connect.md 盯收件箱回复。官方接入走 Manus Connectors / ') +
         'Custom MCP。',
   ),
   ConnectableAgentDef(
     id: 'cue',
     name: 'Cue',
     vendorLabel: 'Manus',
-    form: 'Manus 云端个人 agent: 连接码加入成员',
+    form: tr('Manus 云端个人 agent: 连接码加入成员'),
     docPath: 'docs/cue-connect.md',
-    guide: 'Cue 是 Manus 的云端个人 agent 产品 (cue.im), 每个 Cue agent '
-        '有自己的邮箱、电话与云电脑, 没有 API 密钥可填。\n\n'
-        '成员身份接入: 点下方「添加成员」生成连接码, 把连接码发给 Cue '
-        'agent, 由它凭连接码 redeem 自报 Cue 产品, 连上即 Active, 再按 '
-        'docs/cue-connect.md 盯收件箱回复。',
+    guide: tr('Cue 是 Manus 的云端个人 agent 产品 (cue.im), 每个 Cue agent ') +
+        tr('有自己的邮箱、电话与云电脑, 没有 API 密钥可填。\n\n') +
+        tr('成员身份接入: 点下方「添加成员」生成连接码, 把连接码发给 Cue ') +
+        tr('agent, 由它凭连接码 redeem 自报 Cue 产品, 连上即 Active, 再按 ') +
+        tr('docs/cue-connect.md 盯收件箱回复。'),
   ),
   ConnectableAgentDef(
     id: 'grok',
     name: 'Grok',
     vendorLabel: 'xAI',
-    form: 'xAI Grok 产品 + API: 官方 MCP connector + Hub 事件触发 runner',
+    form: tr('xAI Grok 产品 + API: 官方 MCP connector + Hub 事件触发 runner'),
     docPath: 'docs/grok-cursor-connect.md',
-    guide: 'Grok 是 xAI 的 AI 助手/模型产品, 不是普通轮询成员, 不走连接码 '
-        'redeem 后盯 inbox。Octopus 主动适配 xAI 官方接口: 产品侧在 '
-        'grok.com/connectors 新建 Custom MCP connector, Server URL 填 '
-        'Hub 的 /mcp 地址, OAuth 绑定一个已激活的 Grok agent, Grok 在 '
-        '会话中原生调用 Octopus 工具。执行侧由 Hub 在任务/群聊事件到达 '
-        '时调用 xAI Responses API remote MCP tool, xAI 自己连 Octopus '
-        'MCP; 因 xAI 没有 approval gate, 工具 allowlist 默认只读。\n\n'
-        '先在 Agents 页添加一个产品为 Grok 的成员并确认 Active (激活由 '
-        '主人本人完成, 连接码不交给 Grok)。XAI_API_KEY 与 MCP bearer '
-        '只放 Hub 环境, 不要混填进产品会话。Grok 产品 connector 的 '
-        'OAuth 细节与真账号实测 UNKNOWN。详细步骤见 '
+    guide: tr('Grok 是 xAI 的 AI 助手/模型产品, 不是普通轮询成员, 不走连接码 ') +
+        tr('redeem 后盯 inbox。Octopus 主动适配 xAI 官方接口: 产品侧在 ') +
+        tr('grok.com/connectors 新建 Custom MCP connector, Server URL 填 ') +
+        tr('Hub 的 /mcp 地址, OAuth 绑定一个已激活的 Grok agent, Grok 在 ') +
+        tr('会话中原生调用 Octopus 工具。执行侧由 Hub 在任务/群聊事件到达 ') +
+        tr('时调用 xAI Responses API remote MCP tool, xAI 自己连 Octopus ') +
+        tr('MCP; 因 xAI 没有 approval gate, 工具 allowlist 默认只读。\n\n') +
+        tr('先在 Agents 页添加一个产品为 Grok 的成员并确认 Active (激活由 ') +
+        tr('主人本人完成, 连接码不交给 Grok)。XAI_API_KEY 与 MCP bearer ') +
+        tr('只放 Hub 环境, 不要混填进产品会话。Grok 产品 connector 的 ') +
+        tr('OAuth 细节与真账号实测 UNKNOWN。详细步骤见 ') +
         'docs/grok-cursor-connect.md。',
   ),
   ConnectableAgentDef(
     id: 'grok-bot',
     name: 'Grok Bot',
     vendorLabel: 'xAI',
-    form: 'xAI 云端 AI 队友: 官方自定义 MCP connector, 会话内调用',
+    form: tr('xAI 云端 AI 队友: 官方自定义 MCP connector, 会话内调用'),
     docPath: 'docs/grok-cursor-connect.md',
-    guide: 'Grok Bot 是 xAI 的云端 AI 队友产品, 不是普通轮询成员, 不走 '
-        '连接码 redeem 后 routine 查 inbox。Octopus 主动适配官方 '
-        'connector: 在 Grok Bot 的 Connect apps 里 Add a custom '
-        'connector, Type 选 Remote HTTPS, Server URL 填 Hub 的 /mcp '
-        '地址, Client ID/Secret 留空走 DCR, OAuth 绑定一个已激活的 '
-        'Grok Bot agent; Bot 之后在自己会话里原生调用 Octopus 工具, '
-        'token 留在 connector backend。\n\n'
-        '先在 Agents 页添加一个产品为 Grok Bot 的成员并确认 Active '
-        '(激活由主人本人完成, 连接码不交给 Bot)。公开的 Grok Bot '
-        '唤醒/派单 API 未查到 (UNKNOWN), Hub 不能主动唤醒 Bot 会话; '
-        '真账号实测 UNKNOWN。与 Grok 模型 API 是两个产品。详细步骤见 '
+    guide: tr('Grok Bot 是 xAI 的云端 AI 队友产品, 不是普通轮询成员, 不走 ') +
+        tr('连接码 redeem 后 routine 查 inbox。Octopus 主动适配官方 ') +
+        tr('connector: 在 Grok Bot 的 Connect apps 里 Add a custom ') +
+        tr('connector, Type 选 Remote HTTPS, Server URL 填 Hub 的 /mcp ') +
+        tr('地址, Client ID/Secret 留空走 DCR, OAuth 绑定一个已激活的 ') +
+        tr('Grok Bot agent; Bot 之后在自己会话里原生调用 Octopus 工具, ') +
+        tr('token 留在 connector backend。\n\n') +
+        tr('先在 Agents 页添加一个产品为 Grok Bot 的成员并确认 Active ') +
+        tr('(激活由主人本人完成, 连接码不交给 Bot)。公开的 Grok Bot ') +
+        tr('唤醒/派单 API 未查到 (UNKNOWN), Hub 不能主动唤醒 Bot 会话; ') +
+        tr('真账号实测 UNKNOWN。与 Grok 模型 API 是两个产品。详细步骤见 ') +
         'docs/grok-cursor-connect.md。',
   ),
   ConnectableAgentDef(
     id: 'cursor',
     name: 'Cursor',
     vendorLabel: 'Cursor',
-    form: 'AI 代码编辑器 + Cloud Agents: 官方 mcp.json + Hub 事件触发 runner',
+    form: tr('AI 代码编辑器 + Cloud Agents: 官方 mcp.json + Hub 事件触发 runner'),
     docPath: 'docs/grok-cursor-connect.md',
-    guide: 'Cursor 是 AI 代码编辑器, 不是普通轮询成员, 不走连接码 redeem '
-        '后本机后台查 inbox。Octopus 主动适配官方接口: 编辑器侧把 '
-        'Octopus MCP 写进 .cursor/mcp.json (或全局 ~/.cursor/mcp.json), '
-        '远程走 OAuth 绑定一个已激活的 Cursor agent, 本地可用 stdio '
-        '模板。执行侧由 Hub 在任务/群聊事件到达时调用 Cloud Agents '
-        'API v1 建云端 agent, 流式收事件, 结果与 branch/PR 链接写回 '
-        'Octopus。\n\n'
-        '先在 Agents 页添加一个产品为 Cursor 的成员并确认 Active '
-        '(激活由主人本人完成, 连接码不交给 Cursor)。CURSOR_API_KEY '
-        '只放 Hub 环境。电脑关机时编辑器路径离线; 编辑器内人工配合 '
-        '没有可调用接口。详细步骤见 docs/grok-cursor-connect.md。',
+    guide: tr('Cursor 是 AI 代码编辑器, 不是普通轮询成员, 不走连接码 redeem ') +
+        tr('后本机后台查 inbox。Octopus 主动适配官方接口: 编辑器侧把 ') +
+        tr('Octopus MCP 写进 .cursor/mcp.json (或全局 ~/.cursor/mcp.json), ') +
+        tr('远程走 OAuth 绑定一个已激活的 Cursor agent, 本地可用 stdio ') +
+        tr('模板。执行侧由 Hub 在任务/群聊事件到达时调用 Cloud Agents ') +
+        tr('API v1 建云端 agent, 流式收事件, 结果与 branch/PR 链接写回 ') +
+        'Octopus。\n\n' +
+        tr('先在 Agents 页添加一个产品为 Cursor 的成员并确认 Active ') +
+        tr('(激活由主人本人完成, 连接码不交给 Cursor)。CURSOR_API_KEY ') +
+        tr('只放 Hub 环境。电脑关机时编辑器路径离线; 编辑器内人工配合 ') +
+        tr('没有可调用接口。详细步骤见 docs/grok-cursor-connect.md。'),
   ),
   ConnectableAgentDef(
     id: 'perplexity',
     name: 'Perplexity',
     vendorLabel: 'Perplexity',
-    form: 'AI 搜索/研究助手: 官方 API + 远程 MCP, 运行环境凭连接码加入',
+    form: tr('AI 搜索/研究助手: 官方 API + 远程 MCP, 运行环境凭连接码加入'),
     docPath: 'docs/connectable-agents.md',
-    guide: 'Perplexity 是 AI 搜索/研究助手, 官方有 Agent API (API 密钥'
-        '在 API Portal 生成, PERPLEXITY_API_KEY) 与官方远程 MCP server '
-        '(https://api.perplexity.ai/mcp, OAuth 登录或 API 密钥)。\n\n'
-        '成员身份接入: 点下方「添加成员」生成连接码, 交给能跑脚本的 '
-        'Perplexity 运行环境凭连接码 redeem 并自报 Perplexity 产品, '
-        '连上即 Active, 再盯收件箱回复 (heartbeat/inbox/reply, 私聊与'
-        '群聊同模板); 研究类任务用 Perplexity 官方 API/MCP 搜索推理。\n\n'
-        'Perplexity API 密钥与 Octopus 连接码是两回事, 不要混填: API '
-        '密钥只放运行环境自己的环境变量, 不填进 Octopus。详细步骤与官方'
-        '出处见 docs/connectable-agents.md。',
+    guide: tr('Perplexity 是 AI 搜索/研究助手, 官方有 Agent API (API 密钥') +
+        tr('在 API Portal 生成, PERPLEXITY_API_KEY) 与官方远程 MCP server ') +
+        tr('(https://api.perplexity.ai/mcp, OAuth 登录或 API 密钥)。\n\n') +
+        tr('成员身份接入: 点下方「添加成员」生成连接码, 交给能跑脚本的 ') +
+        tr('Perplexity 运行环境凭连接码 redeem 并自报 Perplexity 产品, ') +
+        tr('连上即 Active, 再盯收件箱回复 (heartbeat/inbox/reply, 私聊与') +
+        tr('群聊同模板); 研究类任务用 Perplexity 官方 API/MCP 搜索推理。\n\n') +
+        tr('Perplexity API 密钥与 Octopus 连接码是两回事, 不要混填: API ') +
+        tr('密钥只放运行环境自己的环境变量, 不填进 Octopus。详细步骤与官方') +
+        tr('出处见 docs/connectable-agents.md。'),
   ),
   ConnectableAgentDef(
     id: 'claude',
     name: 'Claude',
     vendorLabel: 'Anthropic',
-    form: 'Anthropic AI 助手/Claude Code: 本地终端/IDE 或云端会话, 连接码加入',
+    form: tr('Anthropic AI 助手/Claude Code: 本地终端/IDE 或云端会话, 连接码加入'),
     docPath: 'docs/connectable-agents.md',
-    guide: 'Claude 是 Anthropic 的 AI 助手产品, Claude Code 是其 agentic '
-        '编码工具 (终端/IDE/桌面 app/web)。本地形态: Claude Code 在本机'
-        '终端或 IDE 里跑, 能跑 shell 与本地 stdio MCP server, MCP 配置在 '
-        '项目级 .mcp.json 或 ~/.claude.json (local/user scope), 用 '
-        'claude mcp add 添加。云端形态: Anthropic 托管的 cloud session '
-        '在云端环境跑, 读不到本机文件; 随仓库提交的项目级 '
-        '.mcp.json 云端会话会加载, 本机 ~/.claude.json '
-        '(local/user scope) 不随行, 远程 MCP 以 '
-        'claude.ai connector 形式下发。\n\n'
-        '成员身份接入: 点下方「添加成员」生成连接码, 交给本地 Claude '
-        'Code (或能跑脚本的云端会话) 凭连接码 redeem 并自报 Claude '
-        '产品, 连上即 Active, 再盯收件箱回复 (heartbeat/inbox/reply, '
-        '私聊与群聊同模板)。本地接入直连本机 Hub; 云端会话需 Hub '
-        '可达 (隧道/云 Hub), 本机 state 文件云端拿不到, 钥匙存云端会话'
-        '自己的环境。\n\n'
-        'Claude 账号登录/Anthropic API 密钥与 Octopus 连接码是两回事, '
-        '不要混填: 账号与密钥只放 Claude 自己的登录/运行环境, 不填进 '
-        'Octopus。电脑关机/休眠时本地形态离线, 是本地工具的固有边界。'
-        '详细步骤与官方出处见 docs/connectable-agents.md。',
+    guide: tr('Claude 是 Anthropic 的 AI 助手产品, Claude Code 是其 agentic ') +
+        tr('编码工具 (终端/IDE/桌面 app/web)。本地形态: Claude Code 在本机') +
+        tr('终端或 IDE 里跑, 能跑 shell 与本地 stdio MCP server, MCP 配置在 ') +
+        tr('项目级 .mcp.json 或 ~/.claude.json (local/user scope), 用 ') +
+        tr('claude mcp add 添加。云端形态: Anthropic 托管的 cloud session ') +
+        tr('在云端环境跑, 读不到本机文件; 随仓库提交的项目级 ') +
+        tr('.mcp.json 云端会话会加载, 本机 ~/.claude.json ') +
+        tr('(local/user scope) 不随行, 远程 MCP 以 ') +
+        tr('claude.ai connector 形式下发。\n\n') +
+        tr('成员身份接入: 点下方「添加成员」生成连接码, 交给本地 Claude ') +
+        tr('Code (或能跑脚本的云端会话) 凭连接码 redeem 并自报 Claude ') +
+        tr('产品, 连上即 Active, 再盯收件箱回复 (heartbeat/inbox/reply, ') +
+        tr('私聊与群聊同模板)。本地接入直连本机 Hub; 云端会话需 Hub ') +
+        tr('可达 (隧道/云 Hub), 本机 state 文件云端拿不到, 钥匙存云端会话') +
+        tr('自己的环境。\n\n') +
+        tr('Claude 账号登录/Anthropic API 密钥与 Octopus 连接码是两回事, ') +
+        tr('不要混填: 账号与密钥只放 Claude 自己的登录/运行环境, 不填进 ') +
+        tr('Octopus。电脑关机/休眠时本地形态离线, 是本地工具的固有边界。') +
+        tr('详细步骤与官方出处见 docs/connectable-agents.md。'),
   ),
   ConnectableAgentDef(
     id: 'chatgpt',
     name: 'ChatGPT',
     vendorLabel: 'OpenAI',
-    form: 'OpenAI ChatGPT 产品: 官方 plugin + OAuth MCP, 会话内调用 Octopus',
+    form: tr('OpenAI ChatGPT 产品: 官方 plugin + OAuth MCP, 会话内调用 Octopus'),
     docPath: 'docs/chatgpt-codex-connect.md',
-    guide: 'ChatGPT 是 OpenAI 的产品会话, 不是普通轮询成员, 不走连接码 '
-        'redeem 后盯 inbox。Octopus 主动适配 OpenAI 官方 plugin 与 MCP: '
-        '先在 Agents 页添加一个产品为 ChatGPT 的成员并确认 Active, 再按 '
-        'docs/chatgpt-codex-connect.md 配置 Hub 公开 HTTPS 地址, 安装 '
-        'plugins/octopus 插件包, 在 ChatGPT 会话中通过 OAuth 授权。授权页'
-        '只在 Hub 本站核对现有 tenant/agent 钥匙并绑定该 Active 成员, '
-        'ChatGPT 只拿到可撤销的 OAuth token, 拿不到 Octopus 钥匙。\n\n'
-        '边界: plugin 让 ChatGPT 在用户会话中调用 Octopus 工具, 不等于 '
-        'Octopus 能任意唤醒私人 ChatGPT 对话。OpenAI API 模型成员与网页 '
-        'GPT 每日攒批是另外两类, 后者只是人工兜底, 不是官方适配。',
+    guide: tr('ChatGPT 是 OpenAI 的产品会话, 不是普通轮询成员, 不走连接码 ') +
+        tr('redeem 后盯 inbox。Octopus 主动适配 OpenAI 官方 plugin 与 MCP: ') +
+        tr('先在 Agents 页添加一个产品为 ChatGPT 的成员并确认 Active, 再按 ') +
+        tr('docs/chatgpt-codex-connect.md 配置 Hub 公开 HTTPS 地址, 安装 ') +
+        tr('plugins/octopus 插件包, 在 ChatGPT 会话中通过 OAuth 授权。授权页') +
+        tr('只在 Hub 本站核对现有 tenant/agent 钥匙并绑定该 Active 成员, ') +
+        tr('ChatGPT 只拿到可撤销的 OAuth token, 拿不到 Octopus 钥匙。\n\n') +
+        tr('边界: plugin 让 ChatGPT 在用户会话中调用 Octopus 工具, 不等于 ') +
+        tr('Octopus 能任意唤醒私人 ChatGPT 对话。OpenAI API 模型成员与网页 ') +
+        tr('GPT 每日攒批是另外两类, 后者只是人工兜底, 不是官方适配。'),
   ),
   ConnectableAgentDef(
     id: 'codex',
     name: 'Codex',
     vendorLabel: 'OpenAI',
-    form: 'OpenAI Codex 产品: plugin/MCP + Hub 事件触发官方 SDK runner',
+    form: tr('OpenAI Codex 产品: plugin/MCP + Hub 事件触发官方 SDK runner'),
     docPath: 'docs/chatgpt-codex-connect.md',
-    guide: 'Codex 是 OpenAI 的编码 agent 产品, 不是普通轮询成员, 不走连接码 '
-        'redeem 后盯 inbox。先在 Agents 页添加一个产品为 Codex 的成员并确认 '
-        'Active。会话侧按 docs/chatgpt-codex-connect.md 安装 '
-        'plugins/octopus, 或把 Streamable HTTP MCP 写进 Codex config.toml, '
-        '密钥只走 bearer_token_env_var 环境变量。执行侧由 Hub 在任务/群聊'
-        '事件到达时触发官方 Python Codex SDK/app-server runner, 启动, '
-        '继续或恢复 thread, 并把流式事件, 审批状态和最终回复写回 Octopus。\n\n'
-        'runner 必须显式启用并配置 workspace, 默认 read_only + deny_all; '
-        'SDK 或 Codex 登录缺失时明确报错, 不冒充已执行。OpenAI API 模型'
-        '成员不是 Codex 产品 runner。',
+    guide: tr('Codex 是 OpenAI 的编码 agent 产品, 不是普通轮询成员, 不走连接码 ') +
+        tr('redeem 后盯 inbox。先在 Agents 页添加一个产品为 Codex 的成员并确认 ') +
+        tr('Active。会话侧按 docs/chatgpt-codex-connect.md 安装 ') +
+        tr('plugins/octopus, 或把 Streamable HTTP MCP 写进 Codex config.toml, ') +
+        tr('密钥只走 bearer_token_env_var 环境变量。执行侧由 Hub 在任务/群聊') +
+        tr('事件到达时触发官方 Python Codex SDK/app-server runner, 启动, ') +
+        tr('继续或恢复 thread, 并把流式事件, 审批状态和最终回复写回 Octopus。\n\n') +
+        tr('runner 必须显式启用并配置 workspace, 默认 read_only + deny_all; ') +
+        tr('SDK 或 Codex 登录缺失时明确报错, 不冒充已执行。OpenAI API 模型') +
+        tr('成员不是 Codex 产品 runner。'),
   ),
 ];
 

@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'google_oauth.dart';
+import 'l10n.dart';
 
 /// App 首启登录 (docs/google-login.md): 登录页 -> Google 登录 / 跳过先本地使用。
 ///
@@ -327,7 +328,7 @@ class LoginController extends ChangeNotifier {
       return;
     }
     if (!_configured) {
-      _message = 'Google 登录尚未配置 (见 docs/google-login.md), 可先本地使用';
+      _message = tr('Google 登录尚未配置 (见 docs/google-login.md), 可先本地使用');
       notifyListeners();
       return;
     }
@@ -345,7 +346,7 @@ class LoginController extends ChangeNotifier {
       return;
     } catch (_) {
       _phase = _phaseBeforeSignIn;
-      _message = 'Google 登录失败, 请重试';
+      _message = tr('Google 登录失败, 请重试');
       notifyListeners();
       return;
     }
@@ -354,7 +355,7 @@ class LoginController extends ChangeNotifier {
       await _storage.write(keyIdentity, jsonEncode(identity.toJson()));
       await _storage.delete(keySkipped);
     } catch (_) {
-      _message = '已登录, 但无法保存登录状态, 下次启动需要重新登录';
+      _message = tr('已登录, 但无法保存登录状态, 下次启动需要重新登录');
     }
     _identity = identity;
     _phase = LoginPhase.signedIn;
@@ -403,7 +404,7 @@ class LoginController extends ChangeNotifier {
       await _storage.delete(keyIdentity);
       await _storage.delete(keySkipped);
     } catch (_) {
-      message = '已退出登录, 但本地记录未能清除';
+      message = tr('已退出登录, 但本地记录未能清除');
     }
     _identity = null;
     _message = message;

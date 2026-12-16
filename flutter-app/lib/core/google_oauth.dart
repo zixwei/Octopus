@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/services.dart' show AssetBundle, rootBundle;
+import 'l10n.dart';
 
 /// Google 登录 (Windows 桌面, docs/google-login.md):
 /// 系统浏览器打开 Google 授权页 -> 本机 loopback
@@ -164,8 +165,8 @@ Uri buildGoogleAuthorizationUrl({
 
 /// Workspace 连接器申请的权限: 只读起步, 表单里明示给用户。
 const String googleWorkspaceScope = 'openid email profile '
-    'https://www.googleapis.com/auth/drive.readonly '
-    'https://www.googleapis.com/auth/gmail.readonly '
+    'https://www.googleapis.com/auth/drive.readonly ' +
+    'https://www.googleapis.com/auth/gmail.readonly ' +
     'https://www.googleapis.com/auth/calendar.readonly';
 
 /// Gmail 连接器申请的权限: 只读起步, 表单里明示给用户。复用
@@ -236,14 +237,14 @@ class LoopbackReceiver {
       },
       onError: (Object _) {
         if (!completer.isCompleted) {
-          completer.completeError(const GoogleSignInException(
-              GoogleSignInError.authFailed, '本机登录回调出错, 请重试'));
+          completer.completeError(GoogleSignInException(
+              GoogleSignInError.authFailed, tr('本机登录回调出错, 请重试')));
         }
       },
       onDone: () {
         if (!completer.isCompleted) {
           completer.completeError(GoogleSignInException(
-              GoogleSignInError.cancelled, '已取消 $_providerName 登录'));
+              GoogleSignInError.cancelled, trf('已取消 {0} 登录', <Object?>[_providerName])));
         }
       },
     );
@@ -258,22 +259,22 @@ class LoopbackReceiver {
     final Completer<Map<String, String>>? pending = _pending;
     if (pending != null && !pending.isCompleted) {
       pending.completeError(GoogleSignInException(
-          GoogleSignInError.cancelled, '已取消 $_providerName 登录'));
+          GoogleSignInError.cancelled, trf('已取消 {0} 登录', <Object?>[_providerName])));
     }
     await _server.close(force: true);
     await _sub?.cancel();
   }
 
   String _resultPage(bool ok) {
-    final String title = ok ? '登录完成' : '登录未完成';
+    final String title = ok ? tr('登录完成') : tr('登录未完成');
     final String body = ok
-        ? '可以关闭此页面, 返回 Octopus。'
+        ? tr('可以关闭此页面, 返回 Octopus。')
         : _providerName == 'Google'
-            ? '没有拿到授权, 请回到 Octopus 重试或选择"跳过, 先本地使用"。'
-            : '没有拿到授权, 请回到 Octopus 重试。';
+            ? tr('没有拿到授权, 请回到 Octopus 重试或选择"跳过, 先本地使用"。')
+            : tr('没有拿到授权, 请回到 Octopus 重试。');
     return '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
-        '<title>Octopus · $title</title></head>'
-        '<body style="font-family:sans-serif;text-align:center;padding-top:15vh">'
+        '<title>Octopus · $title</title></head>' +
+        '<body style="font-family:sans-serif;text-align:center;padding-top:15vh">' +
         '<h2>$title</h2><p>$body</p></body></html>';
   }
 }
@@ -326,12 +327,12 @@ class DioGoogleTokenClient implements GoogleTokenClient {
         ),
       );
     } on DioException {
-      throw const GoogleSignInException(
-          GoogleSignInError.network, '无法连接 Google, 请检查网络后重试');
+      throw GoogleSignInException(
+          GoogleSignInError.network, tr('无法连接 Google, 请检查网络后重试'));
     }
     if (response.statusCode != 200) {
       throw GoogleSignInException(GoogleSignInError.tokenExchangeFailed,
-          'Google 拒绝了本次登录 (HTTP ${response.statusCode}), 请重试');
+          trf('Google 拒绝了本次登录 (HTTP {0}), 请重试', <Object?>[response.statusCode]));
     }
     dynamic data = response.data;
     if (data is String) {
@@ -342,8 +343,8 @@ class DioGoogleTokenClient implements GoogleTokenClient {
       }
     }
     if (data is! Map) {
-      throw const GoogleSignInException(
-          GoogleSignInError.tokenExchangeFailed, 'Google 返回的数据无法识别');
+      throw GoogleSignInException(
+          GoogleSignInError.tokenExchangeFailed, tr('Google 返回的数据无法识别'));
     }
     return Map<String, dynamic>.from(data);
   }
@@ -421,8 +422,8 @@ GoogleAccount parseGoogleIdToken(
   required String nonce,
   DateTime? now,
 }) {
-  const GoogleSignInException invalid = GoogleSignInException(
-      GoogleSignInError.invalidIdToken, 'Google 返回的身份信息无效, 请重试');
+  GoogleSignInException invalid = GoogleSignInException(
+      GoogleSignInError.invalidIdToken, tr('Google 返回的身份信息无效, 请重试'));
   final List<String> parts = idToken.split('.');
   if (parts.length != 3) throw invalid;
   final Map<String, dynamic> claims;
@@ -525,12 +526,12 @@ class GoogleDesktopSignIn implements GoogleSignInFlow {
   @override
   Future<GoogleAccount> signIn() async {
     if (_receiver != null) {
-      throw const GoogleSignInException(GoogleSignInError.inProgress, '登录进行中');
+      throw GoogleSignInException(GoogleSignInError.inProgress, tr('登录进行中'));
     }
     final GoogleOAuthConfig config = await _cfg();
     if (!config.isConfigured) {
-      throw const GoogleSignInException(GoogleSignInError.notConfigured,
-          'Google 登录尚未配置 (见 docs/google-login.md)');
+      throw GoogleSignInException(GoogleSignInError.notConfigured,
+          tr('Google 登录尚未配置 (见 docs/google-login.md)'));
     }
     _cancelled = false;
     final String verifier = generateCodeVerifier(_random);
@@ -554,29 +555,29 @@ class GoogleDesktopSignIn implements GoogleSignInFlow {
       } catch (_) {
         // 回调 future 随 finally 里的 close() 以错误结束, 这里没人等它了。
         callback.ignore();
-        throw const GoogleSignInException(
-            GoogleSignInError.browserFailed, '无法打开系统浏览器, 请检查默认浏览器设置');
+        throw GoogleSignInException(
+            GoogleSignInError.browserFailed, tr('无法打开系统浏览器, 请检查默认浏览器设置'));
       }
       final Map<String, String> params;
       try {
         params = await callback.timeout(_timeout);
       } on TimeoutException {
-        throw const GoogleSignInException(
-            GoogleSignInError.timeout, '等待 Google 登录超时, 请重试');
+        throw GoogleSignInException(
+            GoogleSignInError.timeout, tr('等待 Google 登录超时, 请重试'));
       }
       final String? error = params['error'];
       if (error != null) {
         if (error == 'access_denied') {
-          throw const GoogleSignInException(
-              GoogleSignInError.cancelled, '已取消 Google 登录');
+          throw GoogleSignInException(
+              GoogleSignInError.cancelled, tr('已取消 Google 登录'));
         }
         throw GoogleSignInException(
-            GoogleSignInError.authFailed, 'Google 登录未完成 ($error)');
+            GoogleSignInError.authFailed, trf('Google 登录未完成 ({0})', <Object?>[error]));
       }
       final String code = params['code'] ?? '';
       if (code.isEmpty) {
-        throw const GoogleSignInException(
-            GoogleSignInError.authFailed, 'Google 没有返回授权码, 请重试');
+        throw GoogleSignInException(
+            GoogleSignInError.authFailed, tr('Google 没有返回授权码, 请重试'));
       }
       final Map<String, dynamic> tokens = await _tokenClient.exchangeCode(
         code: code,
@@ -585,12 +586,12 @@ class GoogleDesktopSignIn implements GoogleSignInFlow {
         config: config,
       );
       if (_cancelled) {
-        throw const GoogleSignInException(GoogleSignInError.cancelled, '已取消 Google 登录');
+        throw GoogleSignInException(GoogleSignInError.cancelled, tr('已取消 Google 登录'));
       }
       final dynamic idToken = tokens['id_token'];
       if (idToken is! String || idToken.isEmpty) {
-        throw const GoogleSignInException(
-            GoogleSignInError.invalidIdToken, 'Google 没有返回身份信息, 请重试');
+        throw GoogleSignInException(
+            GoogleSignInError.invalidIdToken, tr('Google 没有返回身份信息, 请重试'));
       }
       // access_token / refresh_token / id_token 到此为止: 不保存、不外传。
       return parseGoogleIdToken(idToken,
@@ -673,8 +674,8 @@ GoogleWorkspaceTokens workspaceTokensFromResponse(
 }) {
   final dynamic access = tokens['access_token'];
   if (access is! String || access.isEmpty) {
-    throw const GoogleSignInException(
-        GoogleSignInError.tokenExchangeFailed, 'Google 没有返回访问令牌, 请重试');
+    throw GoogleSignInException(
+        GoogleSignInError.tokenExchangeFailed, tr('Google 没有返回访问令牌, 请重试'));
   }
   final dynamic expiresIn = tokens['expires_in'];
   final dynamic refresh = tokens['refresh_token'];
@@ -732,12 +733,12 @@ class GoogleWorkspaceSignIn {
   /// prompt=select_account 每次选账号, 调用方按邮箱分条目保存。
   Future<GoogleWorkspaceTokens> signIn() async {
     if (_receiver != null) {
-      throw const GoogleSignInException(GoogleSignInError.inProgress, '登录进行中');
+      throw GoogleSignInException(GoogleSignInError.inProgress, tr('登录进行中'));
     }
     final GoogleOAuthConfig config = await _loadConfig();
     if (!config.isConfigured) {
-      throw const GoogleSignInException(GoogleSignInError.notConfigured,
-          'Google 一键登录尚未配置, 请先粘贴令牌连接');
+      throw GoogleSignInException(GoogleSignInError.notConfigured,
+          tr('Google 一键登录尚未配置, 请先粘贴令牌连接'));
     }
     final String verifier = generateCodeVerifier(_random);
     final String state = randomUrlToken(_random);
@@ -760,29 +761,29 @@ class GoogleWorkspaceSignIn {
         await _launchBrowser(url);
       } catch (_) {
         callback.ignore();
-        throw const GoogleSignInException(
-            GoogleSignInError.browserFailed, '无法打开系统浏览器, 请检查默认浏览器设置');
+        throw GoogleSignInException(
+            GoogleSignInError.browserFailed, tr('无法打开系统浏览器, 请检查默认浏览器设置'));
       }
       final Map<String, String> params;
       try {
         params = await callback.timeout(_timeout);
       } on TimeoutException {
-        throw const GoogleSignInException(
-            GoogleSignInError.timeout, '等待 Google 登录超时, 请重试');
+        throw GoogleSignInException(
+            GoogleSignInError.timeout, tr('等待 Google 登录超时, 请重试'));
       }
       final String? error = params['error'];
       if (error != null) {
         if (error == 'access_denied') {
-          throw const GoogleSignInException(
-              GoogleSignInError.cancelled, '已取消 Google 登录');
+          throw GoogleSignInException(
+              GoogleSignInError.cancelled, tr('已取消 Google 登录'));
         }
         throw GoogleSignInException(
-            GoogleSignInError.authFailed, 'Google 登录未完成 ($error)');
+            GoogleSignInError.authFailed, trf('Google 登录未完成 ({0})', <Object?>[error]));
       }
       final String code = params['code'] ?? '';
       if (code.isEmpty) {
-        throw const GoogleSignInException(
-            GoogleSignInError.authFailed, 'Google 没有返回授权码, 请重试');
+        throw GoogleSignInException(
+            GoogleSignInError.authFailed, tr('Google 没有返回授权码, 请重试'));
       }
       final Map<String, dynamic> tokens = await _tokenClient.exchangeCode(
         code: code,
@@ -809,8 +810,8 @@ class GoogleWorkspaceSignIn {
   Future<GoogleWorkspaceTokens> refresh(GoogleWorkspaceTokens current) async {
     final String? refreshToken = current.refreshToken;
     if (refreshToken == null || refreshToken.isEmpty) {
-      throw const GoogleSignInException(GoogleSignInError.tokenExchangeFailed,
-          '这个 Google 账号的令牌已过期, 请重新用 Google 登录连接');
+      throw GoogleSignInException(GoogleSignInError.tokenExchangeFailed,
+          tr('这个 Google 账号的令牌已过期, 请重新用 Google 登录连接'));
     }
     final GoogleOAuthConfig config = await _loadConfig();
     final Response<dynamic> response;
@@ -832,12 +833,12 @@ class GoogleWorkspaceSignIn {
         ),
       );
     } on DioException {
-      throw const GoogleSignInException(
-          GoogleSignInError.network, '无法连接 Google, 请检查网络后重试');
+      throw GoogleSignInException(
+          GoogleSignInError.network, tr('无法连接 Google, 请检查网络后重试'));
     }
     if (response.statusCode != 200 || response.data is! Map) {
-      throw const GoogleSignInException(GoogleSignInError.tokenExchangeFailed,
-          'Google 令牌续期失败, 请重新用 Google 登录连接');
+      throw GoogleSignInException(GoogleSignInError.tokenExchangeFailed,
+          tr('Google 令牌续期失败, 请重新用 Google 登录连接'));
     }
     return workspaceTokensFromResponse(
       Map<String, dynamic>.from(response.data as Map),
