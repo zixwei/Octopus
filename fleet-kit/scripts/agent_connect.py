@@ -548,14 +548,19 @@ def cmd_watch(args) -> int:
         if disconnected:
             disconnected = False
             backoff = 1.0
-            if AGENT_ID:
-                q_aid = urllib.parse.quote(AGENT_ID, safe="")
-                request("POST", f"/agents/{q_aid}/heartbeat", {})
             print(
                 json.dumps({"reconnected": True, "agent_id": AGENT_ID}, ensure_ascii=False),
                 file=sys.stderr,
                 flush=True,
             )
+        # Presence self-recovery (#n02bww): heartbeat every successful
+        # watch cycle (default wait 25s < 60s online threshold), not
+        # only after a disconnect -- an idle watcher otherwise goes
+        # offline while still listening. Best-effort: a failed
+        # heartbeat never kills the watch loop.
+        if args.loop and AGENT_ID:
+            q_aid = urllib.parse.quote(AGENT_ID, safe="")
+            request("POST", f"/agents/{q_aid}/heartbeat", {})
         acked = []
         ack_transient_failed = False
         if args.ack:

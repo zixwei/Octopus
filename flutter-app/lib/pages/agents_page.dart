@@ -674,6 +674,28 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
         .toList();
   }
 
+  /// 已建项目更名：专用弹窗 + PATCH /projects/{id} 只改 name。
+  Future<void> _renameProject(ProjectItem project) async {
+    final String? name =
+        await showProjectRenameDialog(context, project: project);
+    if (name == null || !mounted) return;
+    try {
+      await ref
+          .read(apiClientProvider)
+          .updateProject(project.projectId, name: name);
+      await _refreshProjects();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('项目已更名为「$name」')),
+      );
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('项目更名失败: ${e.message}')),
+      );
+    }
+  }
+
   List<GroupChat> get _listGroupChats {
     final String q = _query.trim().toLowerCase();
     return _scopedGroupChats.where((GroupChat c) {
@@ -1211,6 +1233,9 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                                         .contains(a.agentId))
                                     .toList(),
                             onTaskCreated: () => unawaited(_refresh()),
+                            onRenameProject: _selectedProject == null
+                                ? null
+                                : () => _renameProject(_selectedProject!),
                             onClose: () =>
                                 setState(() => _boardVisibleOverride = false),
                           ),
@@ -1293,6 +1318,17 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
             ),
           ),
           if (active != null) ...<Widget>[
+            const SizedBox(width: AppSpacing.xs),
+            OutlinedButton.icon(
+              key: const Key('project-rename-bar-button'),
+              onPressed: () => _renameProject(active),
+              style: OutlinedButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+              ),
+              icon: const Icon(Icons.edit_outlined, size: 15),
+              label: Text('更名', style: theme.textTheme.labelSmall),
+            ),
             const SizedBox(width: AppSpacing.xs),
             OutlinedButton.icon(
               key: const Key('project-manage-members-button'),
@@ -2087,6 +2123,8 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
   Future<void> _sendChain = Future<void>.value();
   bool _uploading = false;
   String? _uploadStatus;
+  // 派发记录默认折叠 (#n02bww): 不占会话区, 点标题展开。
+  bool _dispatchExpanded = false;
 
   String get _agentId => widget.agent.agentId;
 
@@ -2582,32 +2620,50 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
         ),
         if (dispatched.isNotEmpty) ...<Widget>[
           const Divider(),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(
-                AppSpacing.md, AppSpacing.sm, AppSpacing.md, 0),
-            child: Text('派发记录', style: theme.textTheme.labelMedium),
-          ),
-          ConstrainedBox(
-            constraints: const BoxConstraints(maxHeight: 132),
-            child: ListView(
-              shrinkWrap: true,
-              padding: const EdgeInsets.symmetric(
-                  horizontal: AppSpacing.md, vertical: AppSpacing.xs),
-              children: <Widget>[
-                for (final TaskItem t in dispatched)
-                  Tooltip(
-                    message: '派发 ${t.agentId} · ${t.title} #${t.taskId}',
-                    child: Text(
-                      '派发 ${t.agentId} · ${t.title} #${t.taskId} · '
-                      '${taskStatusLabel(t.status)}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.bodyMedium,
-                    ),
+          InkWell(
+            key: const Key('dispatch-records-toggle'),
+            onTap: () =>
+                setState(() => _dispatchExpanded = !_dispatchExpanded),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(AppSpacing.md,
+                  AppSpacing.sm, AppSpacing.md, AppSpacing.sm),
+              child: Row(
+                children: <Widget>[
+                  Icon(
+                    _dispatchExpanded
+                        ? Icons.expand_less
+                        : Icons.expand_more,
+                    size: 18,
                   ),
-              ],
+                  const SizedBox(width: AppSpacing.xs),
+                  Text('派发记录 (${dispatched.length})',
+                      style: theme.textTheme.labelMedium),
+                ],
+              ),
             ),
           ),
+          if (_dispatchExpanded)
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 132),
+              child: ListView(
+                shrinkWrap: true,
+                padding: const EdgeInsets.symmetric(
+                    horizontal: AppSpacing.md, vertical: AppSpacing.xs),
+                children: <Widget>[
+                  for (final TaskItem t in dispatched)
+                    Tooltip(
+                      message: '派发 ${t.agentId} · ${t.title} #${t.taskId}',
+                      child: Text(
+                        '派发 ${t.agentId} · ${t.title} #${t.taskId} · '
+                        '${taskStatusLabel(t.status)}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodyMedium,
+                      ),
+                    ),
+                ],
+              ),
+            ),
         ],
         const Divider(),
         Padding(

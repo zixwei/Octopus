@@ -992,11 +992,11 @@ class _MainShellState extends ConsumerState<MainShell> {
   static const List<_NavEntry> _entries = <_NavEntry>[
     _NavEntry(label: '工作台', icon: Icons.forum_outlined),
     _NavEntry(label: '任务', icon: Icons.checklist_outlined),
-    _NavEntry(label: '批准', icon: Icons.fact_check_outlined),
+    _NavEntry(label: '权限', icon: Icons.front_hand_outlined),
     _NavEntry(label: 'Skillpedia', icon: Icons.menu_book_outlined,
         assetIcon: 'assets/skillpedia-ball.png'),
     _NavEntry(label: '资源', icon: Icons.folder_copy_outlined),
-    _NavEntry(label: '管理', icon: Icons.tune_outlined),
+    _NavEntry(label: '连接器', icon: Icons.electrical_services_outlined),
     _NavEntry(label: '搜索', icon: Icons.search),
     _NavEntry(label: '记忆', icon: Icons.menu_book_outlined),
   ];
