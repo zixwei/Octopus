@@ -182,11 +182,17 @@ void main() {
         greaterThanOrEqualTo(4.5));
 
     await tester.pumpWidget(_host(orgName: 'Fleet'));
-    Text org = tester.widget<Text>(find.byKey(const Key('org-name')));
+    final Text org = tester.widget<Text>(find.byKey(const Key('org-name')));
     expect(org.style?.color, AppColors.accentTextDark);
+  });
 
+  // 独立 testWidgets 首帧即亮主题: 同 test 内二次 pumpWidget 换主题会走
+  // AnimatedTheme 200ms 过渡, 未推进动画时 brightness 仍为暗, 断言会
+  // 读到暗色 accentTextDark (94ede6c CI 红因, 350 过 1 败)。
+  testWidgets('顶栏组织名亮主题用深紫 accentTextLight',
+      (WidgetTester tester) async {
     await tester.pumpWidget(_host(orgName: 'Fleet', theme: AppTheme.light));
-    org = tester.widget<Text>(find.byKey(const Key('org-name')));
+    final Text org = tester.widget<Text>(find.byKey(const Key('org-name')));
     expect(org.style?.color, AppColors.accentTextLight);
   });
 
