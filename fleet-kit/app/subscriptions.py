@@ -167,7 +167,10 @@ async def review_loop():
     logged and retried next cycle; only cancellation (shutdown) exits."""
     while True:
         try:
-            review_once()
+            # #tm1ktj: pooled borrow can wait; keep it off the loop.
+            from starlette.concurrency import run_in_threadpool
+
+            await run_in_threadpool(review_once)
         except Exception as exc:  # noqa: BLE001 -- keep the review alive
             logger.warning("subscription review failed (%s); retrying next cycle", exc)
         await asyncio.sleep(config.SUBSCRIPTION_REVIEW_INTERVAL_HOURS * 3600)

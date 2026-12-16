@@ -10,11 +10,13 @@ with the last error kept for inspection. Dedup: at most one active
 """
 import json
 import sqlite3
+import threading
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from app import config
+from app.storage import pool as _pool
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS hub_jobs (
@@ -51,16 +53,32 @@ def _iso(dt: datetime) -> str:
     return dt.isoformat()
 
 
-def _connect() -> sqlite3.Connection:
+_schema_ready = set()
+_schema_lock = threading.Lock()
+
+
+def _ensure_schema():
+    """Create hub_jobs once per database file, not on every operation
+    (#tm1ktj: the old _connect re-ran executescript per call)."""
     path = Path(config.DATABASE_PATH)
-    if path.parent != Path("."):
-        path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(path), timeout=30)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA busy_timeout = 30000")
-    conn.execute("PRAGMA journal_mode = WAL")
-    conn.executescript(SCHEMA)
-    return conn
+    try:
+        stamp = path.stat().st_ino
+    except OSError:
+        stamp = None
+    key = (_pool._canonical(str(path)), stamp)
+    with _schema_lock:
+        if key in _schema_ready:
+            return
+    with _pool.connect(config.DATABASE_PATH) as conn:
+        conn.executescript(SCHEMA)
+    with _schema_lock:
+        _schema_ready.add(key)
+
+
+def _connect():
+    """Borrow from the shared storage pool (#tm1ktj)."""
+    _ensure_schema()
+    return _pool.connect(config.DATABASE_PATH)
 
 
 def _row(row) -> dict:
