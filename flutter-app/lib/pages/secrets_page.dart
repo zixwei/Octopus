@@ -205,7 +205,7 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
                       tr('在这里填 SMTP 账号, 加密存在 Hub 密钥库里, 成员取不到。')
                   : tr('发信账号已存在 Hub 密钥库里, Hub 发唤醒邮件时自己读, ') +
                       tr('成员取不到。') +
-                      trf('{0}', <Object?>[smtp.updatedAt == null ? '' : ' 更新于 ${_formatTime(smtp.updatedAt)}。']) +
+                      (smtp.updatedAt == null ? '' : trf(' 更新于 {0}。', <Object?>[_formatTime(smtp.updatedAt)])) +
                       tr('点开看已填内容: 服务器、账号等会回显, 密码不回显、') +
                       tr('留空保留, 改账号不用重填密码。'),
               style: theme.textTheme.bodySmall,

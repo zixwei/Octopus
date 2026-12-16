@@ -519,7 +519,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
     final List<String> ids =
         _projects.map((ProjectItem p) => p.projectId).toList();
     final List<String> next = reorderVisibleIds(ids, oldIndex, newIndex);
-    if (next.join('\u0000') == ids.join('\u0000')) return;
+    if (next.join('^@') == ids.join('^@')) return;
     final List<ProjectItem> previous = _projects;
     final Map<String, ProjectItem> byId = <String, ProjectItem>{
       for (final ProjectItem p in _projects) p.projectId: p,
@@ -901,7 +901,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
         visible.map((Agent a) => a.agentId).toList();
     final List<String> newVisible =
         reorderVisibleIds(visibleIds, oldIndex, newIndex);
-    if (newVisible.join('\u0000') == visibleIds.join('\u0000')) return;
+    if (newVisible.join('^@') == visibleIds.join('^@')) return;
     final List<String> full = mergeReorderedIds(
       _members.map((Agent a) => a.agentId).toList(),
       visibleIds,
@@ -941,7 +941,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
     }
     return trf('{0} 运行中 · {1} 空闲 · ', <Object?>[counts[AgentState.running], counts[AgentState.idle]]) +
         trf('{0} 等批准 · {1} 离线', <Object?>[counts[AgentState.waiting], counts[AgentState.offline]]) +
-        trf('{0}', <Object?>[_unreadTotal > 0 ? ' · $_unreadTotal 未读' : '']);
+        (_unreadTotal > 0 ? trf(' · {0} 未读', <Object?>[_unreadTotal]) : '');
   }
 
   Future<void> _setMainSlot(String agentId) async {
@@ -2991,7 +2991,7 @@ class _EditMemberDialogState extends ConsumerState<_EditMemberDialog> {
             const SizedBox(height: AppSpacing.md),
             Text(
               trf('agent_id: {0} (不变, 连接不断)', <Object?>[widget.agent.agentId]) +
-              trf('{0}', <Object?>[widget.agent.productLabel.isEmpty ? '' : '\n产品: ${widget.agent.productLabel} (agent 自报, 不在这里改)']),
+              (widget.agent.productLabel.isEmpty ? '' : trf('\n产品: {0} (agent 自报, 不在这里改)', <Object?>[widget.agent.productLabel])),
               style: theme.textTheme.labelMedium,
             ),
             if (_error != null) ...<Widget>[

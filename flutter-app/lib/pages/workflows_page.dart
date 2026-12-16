@@ -712,7 +712,7 @@ class _StartRunDialogState extends State<_StartRunDialog> {
                       Expanded(
                         child: Text(
                           tr('付费步骤: ') +
-                          trf('{0}', <Object?>[template.paidSteps.map((WorkflowStepDef s) => '第 ${s.order} 步「${s.name}」').join('、')]) +
+                          template.paidSteps.map((WorkflowStepDef s) => trf('第 {0} 步「{1}」', <Object?>[s.order, s.name])).join(tr('、')) +
                           tr(' · 执行前需批准, 未批准不会执行。'),
                           style: Theme.of(context)
                               .textTheme

@@ -102,7 +102,7 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
       final int errors = (result['errors'] as List<dynamic>? ?? const [])
           .length;
       _snack(trf('导入完成: 新增 {0}, 更新 {1}, ', <Object?>[result['created'], result['updated']]) +
-          trf('跳过 {0}{1}', <Object?>[result['skipped'], errors > 0 ? ', 失败 $errors' : '']));
+          trf('跳过 {0}{1}', <Object?>[result['skipped'], errors > 0 ? trf(', 失败 {0}', <Object?>[errors]) : '']));
       await _load();
     } on ApiException catch (e) {
       if (mounted) _snack(trf('导入失败: {0}', <Object?>[e.message]));

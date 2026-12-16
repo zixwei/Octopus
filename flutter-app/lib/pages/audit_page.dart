@@ -191,7 +191,7 @@ class _AuditPageState extends ConsumerState<AuditPage> {
       const SizedBox(height: AppSpacing.xs),
       Text(
         trf('校验范围: {0} · 本任务审计条目 {1} 条', <Object?>[chain.scopeLabel, chain.taskEntryCount]) +
-        trf('{0}', <Object?>[chain.latestSeq == null ? '' : ' · 最新 seq ${chain.latestSeq}']) +
+        (chain.latestSeq == null ? '' : trf(' · 最新 seq {0}', <Object?>[chain.latestSeq])) +
         '${chain.latestAt == null ? '' : ' · ${_fmtTime(chain.latestAt)}'}',
         style: theme.textTheme.bodySmall,
       ),
@@ -251,7 +251,7 @@ class _AuditPageState extends ConsumerState<AuditPage> {
           child: Text(
             '${item.recipientAgentId} · ${item.terminalLabel}' +
             trf(' · 尝试 {0}/{1}', <Object?>[item.attempts, item.maxAttempts]) +
-            trf('{0}', <Object?>[item.ackedAt == null ? '' : ' · 确认于 ${_fmtTime(item.ackedAt)}']),
+            (item.ackedAt == null ? '' : trf(' · 确认于 {0}', <Object?>[_fmtTime(item.ackedAt)])),
             style: theme.textTheme.bodySmall?.copyWith(
               color: item.terminalState == 'undelivered'
                   ? theme.colorScheme.error

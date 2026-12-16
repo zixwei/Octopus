@@ -580,7 +580,7 @@ class _ConnectDialogState extends State<_ConnectDialog> {
             children: <Widget>[
               Text(
                 widget.again
-                    ? trf('{0}\\n这是新增一个账号, 已连接的账号不会被覆盖。', <Object?>[widget.def.keyHelp])
+                    ? trf('{0}\n这是新增一个账号, 已连接的账号不会被覆盖。', <Object?>[widget.def.keyHelp])
                     : widget.def.keyHelp,
                 style: Theme.of(context).textTheme.bodySmall,
               ),

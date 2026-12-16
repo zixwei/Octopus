@@ -218,7 +218,7 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
       final approval = await client.createApproval({
         'operation': 'budget.limit.set',
         'target': tenantId,
-        'reason': trf('设置预算限额 \\\${0}', <Object?>[reasonAmount]),
+        'reason': trf('设置预算限额 \${0}', <Object?>[reasonAmount]),
       });
       if (!mounted) return;
       setState(() {
@@ -292,7 +292,7 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
       await _load();
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(trf('限额已设置为 \\\${0}', <Object?>[dollars.toStringAsFixed(2)]))),
+        SnackBar(content: Text(trf('限额已设置为 \${0}', <Object?>[dollars.toStringAsFixed(2)]))),
       );
     } catch (e) {
       if (!mounted) return;
@@ -326,7 +326,7 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
             const SizedBox(height: AppSpacing.xs),
             Text(trf('当前状态: {0}', <Object?>[_approvalStatusLabel(approval.status)])),
             const SizedBox(height: AppSpacing.xs),
-            Text(trf('限额: \\\${0}', <Object?>[(_pendingDollars ?? 0).toStringAsFixed(2)])),
+            Text(trf('限额: \${0}', <Object?>[(_pendingDollars ?? 0).toStringAsFixed(2)])),
             const SizedBox(height: AppSpacing.xs),
             Text(tr('请到批准页批准这条审批, 批准后点执行设置')),
             if (_pendingError != null) ...[
@@ -529,7 +529,7 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
     }
     final String totalsLine = _costTotalsByUnit.entries
         .map((e) => e.key == '美元'
-            ? trf('美元 \\\${0}', <Object?>[(((e.value as num?) ?? 0) / 100).toStringAsFixed(2)])
+            ? trf('美元 \${0}', <Object?>[(((e.value as num?) ?? 0) / 100).toStringAsFixed(2)])
             : '${e.value} ${e.key}')
         .join(' · ');
     return Column(

@@ -323,13 +323,13 @@ class EmbeddedHubController extends ChangeNotifier {
               return;
             }
             if (DateTime.now().isAfter(adoptDeadline)) {
-              _fail(trf('已有本地 Hub 占用数据目录但无法连接, 请稍后重试。\\n日志: {0}', <Object?>[paths.logFile]));
+              _fail(trf('已有本地 Hub 占用数据目录但无法连接, 请稍后重试。\n日志: {0}', <Object?>[paths.logFile]));
               return;
             }
             await Future<void>.delayed(pollInterval * 2);
             continue spawn; // 旧 Hub 可能正在退出: 等它放锁后重新拉起
           }
-          _fail(trf('本地 Hub 启动失败 (退出码 {0})。\\n日志: {1}', <Object?>[code, paths.logFile]));
+          _fail(trf('本地 Hub 启动失败 (退出码 {0})。\n日志: {1}', <Object?>[code, paths.logFile]));
           return;
         }
         final HubRuntimeState? state = await _readState(paths);
@@ -344,7 +344,7 @@ class EmbeddedHubController extends ChangeNotifier {
         }
         if (DateTime.now().isAfter(deadline)) {
           process.kill();
-          _fail(trf('本地 Hub 启动超时。\\n日志: {0}', <Object?>[paths.logFile]));
+          _fail(trf('本地 Hub 启动超时。\n日志: {0}', <Object?>[paths.logFile]));
           return;
         }
         await Future<void>.delayed(pollInterval);
@@ -386,7 +386,7 @@ class EmbeddedHubController extends ChangeNotifier {
 
   void _handleUnexpectedExit(String detail) {
     if (_autoRestartUsed) {
-      _fail(trf('本地 Hub 再次意外退出 ({0})。可在 设置 > 高级设置 中重启。\\n日志: {1}', <Object?>[detail, _paths?.logFile ?? '-']));
+      _fail(trf('本地 Hub 再次意外退出 ({0})。可在 设置 > 高级设置 中重启。\n日志: {1}', <Object?>[detail, _paths?.logFile ?? '-']));
       return;
     }
     _autoRestartUsed = true;
