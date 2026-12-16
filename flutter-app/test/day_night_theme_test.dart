@@ -8,7 +8,8 @@ void main() {
   test('日间主题米白主体 + 紫罗兰主按钮', () {
     final ThemeData light = AppTheme.light;
     expect(light.brightness, Brightness.light);
-    expect(light.scaffoldBackgroundColor, const Color(0xFFF7F3EA));
+    // 背景只在根节点画一次, Scaffold 透明, 不与顶栏/侧栏硬切。
+    expect(light.scaffoldBackgroundColor, Colors.transparent);
     expect(light.colorScheme.primary, AppColors.accent);
     expect(light.colorScheme.secondary, AppColors.accentCyan);
     final ButtonStyle? filled = light.filledButtonTheme.style;
@@ -29,7 +30,31 @@ void main() {
 
   test('夜间主题保持深色', () {
     expect(AppTheme.dark.brightness, Brightness.dark);
-    expect(AppTheme.dark.scaffoldBackgroundColor, AppColors.darkBackground);
+    expect(AppTheme.dark.scaffoldBackgroundColor, Colors.transparent);
+    expect(AppTheme.dark.appBarTheme.backgroundColor, Colors.transparent);
+    expect(AppTheme.dark.navigationRailTheme.backgroundColor,
+        Colors.transparent);
+  });
+
+  testWidgets('夜间毛玻璃卡片低透明渐变, 与背景融合不突兀',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(MaterialApp(
+      theme: AppTheme.dark,
+      home: const Scaffold(body: GlassPanel(child: Text('用量'))),
+    ));
+    final DecoratedBox box = tester.widget<DecoratedBox>(
+      find.descendant(
+        of: find.byType(GlassPanel),
+        matching: find.byType(DecoratedBox),
+      ),
+    );
+    final BoxDecoration deco = box.decoration as BoxDecoration;
+    final LinearGradient gradient = deco.gradient! as LinearGradient;
+    // 渐变只做色调 (alpha <= 0x1F), 全饱和只留按钮/进度等小面积。
+    for (final Color c in gradient.colors) {
+      expect(c.a, lessThanOrEqualTo(0x1F / 255));
+    }
+    expect((deco.border! as Border).top.color, AppColors.glassBorderDark);
   });
 
   testWidgets('logo 资产随亮度切换', (WidgetTester tester) async {
