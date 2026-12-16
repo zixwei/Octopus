@@ -1,7 +1,7 @@
 {
-  "notes": "0.1.80: 项目标签拖拽排序与项目更名, 侧栏更名+插头/手型图标, 派发记录折叠+离线修复, 共享记忆批量导入/导出, 工作台自动打开会话+选中/未读高亮+左栏防截断。已装旧版可程序内升级。",
-  "version": "0.1.80",
-  "windows_sha256": "b820a9a32371126725ce66a3160326809b98a0511a7964a7cef425e27180908a",
+  "notes": "0.1.81: 唤醒邮箱 SMTP 兜底, 邮件带任务摘要。已装旧版可程序内升级。",
+  "version": "0.1.81",
+  "windows_sha256": "48c47cac6089c8e8992ed56ed4f4c55c8d974eb544d7d353e3e5285821d105d7",
   "windows_size_mb": 42.7,
-  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.80/agent-fleet-setup-0.1.80.exe"
+  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.81/agent-fleet-setup-0.1.81.exe"
 }
