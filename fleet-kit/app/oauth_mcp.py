@@ -615,6 +615,19 @@ def _issue_tokens(client_id: str, tenant_id: str, agent_id: str, resource: str,
             }
         )
     store.insert_oauth_tokens(rows)
+    # Permission audit: who bound which product session to which
+    # agent, with what scopes. Client/scope/agent only -- a token
+    # value never enters the audit log.
+    try:
+        from app import observability as _audit
+        _audit.record(tenant_id, "oauth.token_issue", agent_id, {
+            "client_id": client_id, "scope": scope,
+            "resource": resource, "refresh": bool(include_refresh),
+            "principal": {"kind": "oauth_client",
+                          "client_id": client_id},
+        })
+    except Exception:  # noqa: BLE001 -- audit must not break OAuth
+        pass
     response = {
         "access_token": access_token,
         "token_type": "Bearer",
@@ -755,6 +768,18 @@ async def revoke(request: Request):
                     store.revoke_oauth_family(row["family_id"], _iso(_now()))
                 else:
                     store.revoke_oauth_token(row["token_hash"], _iso(_now()))
+                try:
+                    from app import observability as _audit
+                    _audit.record(
+                        row["tenant_id"], "oauth.token_revoke",
+                        row["agent_id"], {
+                            "client_id": row["client_id"],
+                            "token_type": row["token_type"],
+                            "principal": {"kind": "oauth_client",
+                                          "client_id": row["client_id"]},
+                        })
+                except Exception:  # noqa: BLE001
+                    pass
     return JSONResponse(
         {}, headers={"Cache-Control": "no-store", "Pragma": "no-cache"}
     )

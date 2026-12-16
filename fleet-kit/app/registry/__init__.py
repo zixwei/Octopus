@@ -8,6 +8,7 @@ import logging
 from datetime import datetime, timezone
 
 from app.messaging import now_iso
+from app import native_agents
 from app import storage as db
 
 logger = logging.getLogger("agent_fleet_hub.registry")
@@ -146,6 +147,25 @@ def _enrich_presence(row, board="unset"):
     return row
 
 
+def _enrich_native(row):
+    """Native-product handshake axis (app.native_agents): a ChatGPT/
+    Codex/Grok/Grok Bot/Cursor member with no OAuth/runner evidence
+    is pending -- a fake entry if shown as connected. Ordinary
+    members get not_native. Never breaks listing."""
+    try:
+        row["native_handshake"] = native_agents.handshake(
+            row["tenant_id"], row["agent_id"], row.get("product"))
+    except Exception:  # noqa: BLE001
+        row["native_handshake"] = {
+            "state": "pending" if native_agents.is_native_product(
+                row.get("product")) else "not_native",
+            "product_key": native_agents.native_product_key(
+                row.get("product")),
+            "evidence": [], "last_handshake_at": None,
+            "hub_can_wake": native_agents.hub_can_wake(row.get("product")),
+        }
+    return row
+
 def get_agent(agent_id: str, tenant_id: str | None = None):
     row = db.get_agent(agent_id, tenant_id=tenant_id)
     if not row:
@@ -158,6 +178,7 @@ def get_agent(agent_id: str, tenant_id: str | None = None):
     row["is_demo"] = row["tenant_id"] == "demo-tenant"
     # #qsbm6z: dispatch switch as a real bool (default ON).
     row["can_dispatch"] = bool(row.get("can_dispatch", 1))
+    _enrich_native(row)
     return row
 
 
@@ -182,6 +203,7 @@ def list_agents(tenant_id: str | None = None):
         row["subscription_status"], row["subscription_expires_at"] = db.subscription_summary_for_agent(row["tenant_id"], row["agent_id"])
         row["is_demo"] = row["tenant_id"] == "demo-tenant"
         row["can_dispatch"] = bool(row.get("can_dispatch", 1))
+        _enrich_native(row)
         out.append(row)
     return out
 
