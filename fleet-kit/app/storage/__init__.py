@@ -24,6 +24,14 @@ from app.storage.pool import (  # noqa: F401  (re-exported for callers/tests)
     pool_stats,
 )
 
+# #malx5y F2: sane caps for agent-reported bubble meta. Unbounded
+# huge ints (e.g. 10**400) decode as Infinity in Dart and crash the
+# client's whole message list; above the cap we fall back to the
+# Hub-derived value. Caps are generous (1M tool steps, 365 days)
+# yet far below any client integer limit.
+MAX_REPORTED_STEPS = 1_000_000
+MAX_REPORTED_DURATION_SECONDS = 31_536_000
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS agents (
     agent_id TEXT PRIMARY KEY,
@@ -4211,7 +4219,8 @@ def list_messages(task_id):
         # values may be shown as 步骤/用时.
         steps = payload.get("steps")
         steps_source = "reported"
-        if not isinstance(steps, int) or isinstance(steps, bool):
+        if not isinstance(steps, int) or isinstance(steps, bool) \
+                or steps > MAX_REPORTED_STEPS:
             steps = agent_steps
             steps_source = "messages"
         steps = max(0, steps)
@@ -4221,9 +4230,12 @@ def list_messages(task_id):
         # back to elapsed: int() on them raises and would brick the
         # whole message list. Ints are always finite; isfinite() on a
         # huge int itself raises OverflowError, so only floats check.
+        # Huge ints above the cap also fall back (F2): emitted raw
+        # they decode as Infinity in Dart and crash the client list.
         if isinstance(reported, (int, float)) and not isinstance(
                 reported, bool) and (
-                isinstance(reported, int) or math.isfinite(reported)):
+                isinstance(reported, int) or math.isfinite(reported)) \
+                and reported <= MAX_REPORTED_DURATION_SECONDS:
             duration = max(0, int(reported))
             duration_source = "reported"
         d["meta"] = {"steps": steps, "duration_seconds": duration,

@@ -70,15 +70,42 @@ def test_meta_nonfinite_duration_falls_back_to_elapsed(bad):
     assert rows[1]["meta"]["duration_source"] == "elapsed"
 
 
-def test_meta_huge_int_duration_stays_reported():
-    # math.isfinite() raises OverflowError on huge ints; the guard
-    # must only finite-check floats.
+def test_meta_huge_int_steps_and_duration_fall_back():
+    # Regression (PR #268 re-review F2): huge ints (10**400) emitted
+    # raw decode as Infinity in Dart and crash the client's whole
+    # message list. Above the sane cap both fields fall back to the
+    # Hub-derived value. (math.isfinite() also raises OverflowError
+    # on huge ints, so the guard only finite-checks floats.)
     _msg("h1", "console", "2026-12-14T11:00:00+00:00")
     _msg("h2", "wuse", "2026-12-14T11:01:30+00:00",
-         {"text": "x", "duration_seconds": 10 ** 400})
+         {"text": "x", "steps": 10 ** 400,
+          "duration_seconds": 10 ** 400})
     rows = storage.list_messages("t-meta")
-    assert rows[1]["meta"]["duration_seconds"] == 10 ** 400
+    assert len(rows) == 2
+    assert rows[1]["meta"] == {"steps": 1, "duration_seconds": 90,
+                               "steps_source": "messages",
+                               "duration_source": "elapsed"}
+
+
+def test_meta_reported_caps_boundary():
+    # At the cap stays reported; one above falls back.
+    _msg("c1", "console", "2026-12-14T11:00:00+00:00")
+    _msg("c2", "wuse", "2026-12-14T11:01:30+00:00",
+         {"text": "x", "steps": storage.MAX_REPORTED_STEPS,
+          "duration_seconds": storage.MAX_REPORTED_DURATION_SECONDS})
+    _msg("c3", "wuse", "2026-12-14T11:02:00+00:00",
+         {"text": "x", "steps": storage.MAX_REPORTED_STEPS + 1,
+          "duration_seconds":
+              storage.MAX_REPORTED_DURATION_SECONDS + 1})
+    rows = storage.list_messages("t-meta")
+    assert rows[1]["meta"]["steps"] == storage.MAX_REPORTED_STEPS
+    assert rows[1]["meta"]["steps_source"] == "reported"
+    assert rows[1]["meta"]["duration_seconds"] == \
+        storage.MAX_REPORTED_DURATION_SECONDS
     assert rows[1]["meta"]["duration_source"] == "reported"
+    assert rows[2]["meta"]["steps_source"] == "messages"
+    assert rows[2]["meta"]["duration_source"] == "elapsed"
+    assert rows[2]["meta"]["duration_seconds"] == 120
 
 
 def test_reply_implicitly_acks_pending_delivery():
