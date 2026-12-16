@@ -20,6 +20,9 @@ class _MemorySecretStore implements SecretStore {
   Future<void> delete(String key) async {
     values.remove(key);
   }
+
+  @override
+  Future<List<String>> keys() async => values.keys.toList();
 }
 
 void main() {
@@ -86,6 +89,20 @@ void main() {
     );
     final List<ThirdPartyConnection> list = await store.listConnections();
     expect(list.map((c) => c.def.id), isNot(contains('magpie')));
+    expect(
+      secrets.values.keys.where((k) => k.contains('magpie')),
+      isEmpty,
+    );
+  });
+
+  test('已移除连接器索引损坏时孤儿密钥也被清理', () async {
+    final _MemorySecretStore secrets = _MemorySecretStore();
+    secrets.values['third_party_connector.magpie.accounts'] = '[{"id":';
+    secrets.values['third_party_connector.magpie.account.acct-1.key'] = 'k1';
+    final ThirdPartyConnectorStore store = ThirdPartyConnectorStore(
+      secrets: secrets,
+    );
+    await store.listConnections();
     expect(
       secrets.values.keys.where((k) => k.contains('magpie')),
       isEmpty,
@@ -259,6 +276,73 @@ void main() {
     expect((await store.connectionFor(geminiApiKeyDef)).connected, isTrue);
     await store.disconnect(geminiApiKeyDef);
     expect(await store.readKey('gemini'), isNull);
+  });
+
+  group('Gemini 旧密钥清理: 索引损坏仍可达可删 (F1)', () {
+    // 每种坏索引都种一把 per-account 密钥 + 旧单账号键: 清理判定
+    // (hasStoredResidue) 必须为真, disconnect 后 gemini 键清零。
+    final Map<String, String> corruptIndexes = <String, String>{
+      '截断 JSON': '[{"id":"acct-1","label":"a"',
+      '非 List 字符串': '"acct-1"',
+      '非 List 数字': '123',
+      '非 List 对象': '{"id":"acct-1"}',
+      'List 全非 Map': '["x", 1, null]',
+      '空 List 但有孤儿密钥': '[]',
+    };
+    corruptIndexes.forEach((String name, String rawIndex) {
+      test(name, () async {
+        final _MemorySecretStore secrets = _MemorySecretStore();
+        secrets.values['third_party_connector.gemini.accounts'] = rawIndex;
+        secrets.values['third_party_connector.gemini.account.acct-1.key'] =
+            'orphan-key';
+        secrets.values['third_party_connector.gemini.key'] = 'legacy-key';
+        secrets.values['third_party_connector.gemini.label'] = 'old';
+        final ThirdPartyConnectorStore store =
+            ThirdPartyConnectorStore(secrets: secrets);
+        final ThirdPartyConnection conn =
+            await store.connectionFor(geminiApiKeyDef);
+        expect(conn.connected, isFalse, reason: name);
+        expect(conn.hasStoredResidue, isTrue, reason: name);
+        await store.disconnect(geminiApiKeyDef);
+        expect(
+          secrets.values.keys.where((String k) => k.contains('gemini')),
+          isEmpty,
+          reason: name,
+        );
+        final ThirdPartyConnection after =
+            await store.connectionFor(geminiApiKeyDef);
+        expect(after.hasStoredResidue, isFalse, reason: name);
+      });
+    });
+
+    test('List 含非 Map 但有有效账号: 已连接, disconnect 清零', () async {
+      final _MemorySecretStore secrets = _MemorySecretStore();
+      secrets.values['third_party_connector.gemini.accounts'] =
+          '["x", {"id":"acct-1","label":"a"}, 1]';
+      secrets.values['third_party_connector.gemini.account.acct-1.key'] = 'k1';
+      secrets.values['third_party_connector.gemini.account.acct-9.key'] =
+          'orphan';
+      final ThirdPartyConnectorStore store =
+          ThirdPartyConnectorStore(secrets: secrets);
+      final ThirdPartyConnection conn =
+          await store.connectionFor(geminiApiKeyDef);
+      expect(conn.connected, isTrue);
+      expect(conn.accounts.single.accountId, 'acct-1');
+      await store.disconnect(geminiApiKeyDef);
+      expect(
+        secrets.values.keys.where((String k) => k.contains('gemini')),
+        isEmpty,
+      );
+    });
+
+    test('无任何记录: 无残留, 清理区不显示', () async {
+      final ThirdPartyConnectorStore store =
+          ThirdPartyConnectorStore(secrets: _MemorySecretStore());
+      final ThirdPartyConnection conn =
+          await store.connectionFor(geminiApiKeyDef);
+      expect(conn.connected, isFalse);
+      expect(conn.hasStoredResidue, isFalse);
+    });
   });
 
   group('账号标识解析', () {

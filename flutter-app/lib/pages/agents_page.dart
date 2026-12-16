@@ -3414,6 +3414,9 @@ class _ConnectableAgentGuideDialogState
     final ThemeData theme = Theme.of(context);
     final ConnectableAgentDef def = widget.def;
     final bool keyConnected = _apiKeyConnection?.connected ?? false;
+    // 索引损坏时账号列表为空, 但残留记录还在: 清理区照样要可见可删。
+    final bool hasKeyResidue =
+        _apiKeyConnection?.hasStoredResidue ?? false;
     return AlertDialog(
       title: Row(
         children: <Widget>[
@@ -3433,15 +3436,20 @@ class _ConnectableAgentGuideDialogState
                   style: theme.textTheme.labelMedium),
               const SizedBox(height: AppSpacing.md),
               SelectableText(def.guide),
-              if (def.hasLegacyApiKeyCleanup && keyConnected) ...<Widget>[
+              if (def.hasLegacyApiKeyCleanup &&
+                  (keyConnected || hasKeyResidue)) ...<Widget>[
                 const SizedBox(height: AppSpacing.lg),
                 Text('旧版 Gemini API 模型密钥 (仅清理, 不是本体连接)',
                     style: theme.textTheme.titleSmall),
                 const SizedBox(height: AppSpacing.xs),
                 Text(
-                  '已保存${_apiKeyConnection!.accountLabel == null ? '' : ': ${_apiKeyConnection!.accountLabel}'}。'
-                  '填 API 密钥只是模型能力, 不带历史会话/任务, '
-                  '入口已移除; 这里只能删掉以前存的密钥。',
+                  keyConnected
+                      ? '已保存${_apiKeyConnection!.accountLabel == null ? '' : ': ${_apiKeyConnection!.accountLabel}'}。'
+                          '填 API 密钥只是模型能力, 不带历史会话/任务, '
+                          '入口已移除; 这里只能删掉以前存的密钥。'
+                      : '本机还有旧记录残留 (索引损坏或残留密钥)。'
+                          '填 API 密钥只是模型能力, 不带历史会话/任务, '
+                          '入口已移除; 这里可以一并删掉残留。',
                   style: theme.textTheme.labelMedium,
                 ),
                 if (_error != null) ...<Widget>[
