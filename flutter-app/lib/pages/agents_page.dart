@@ -21,6 +21,7 @@ import '../core/third_party_connectors.dart';
 import '../core/tunnel.dart';
 import '../core/vendor_logos.dart';
 import '../theme/app_theme.dart';
+import '../widgets/password_field.dart';
 import 'global_board_pane.dart';
 import 'group_chat_pane.dart';
 import 'project_dialog.dart';
@@ -3470,13 +3471,9 @@ class _ConnectableAgentGuideDialogState
                   style: theme.textTheme.labelMedium,
                 ),
                 const SizedBox(height: AppSpacing.sm),
-                TextField(
+                PasswordTextField(
                   controller: _key,
-                  obscureText: true,
-                  autocorrect: false,
-                  enableSuggestions: false,
-                  decoration:
-                      const InputDecoration(labelText: 'Gemini API 密钥'),
+                  labelText: 'Gemini API 密钥',
                 ),
                 if (_error != null) ...<Widget>[
                   const SizedBox(height: AppSpacing.sm),
@@ -3641,15 +3638,12 @@ class _WakeChannelDialogState extends State<WakeChannelDialog> {
                   ),
                 ),
                 const SizedBox(height: AppSpacing.sm),
-                TextField(
+                PasswordTextField(
                   controller: _secret,
-                  obscureText: true,
-                  decoration: InputDecoration(
-                    labelText: 'Webhook 签名密钥',
-                    hintText: (current?.hasWebhookSecret ?? false)
-                        ? '已设置, 留空不改'
-                        : '可选, 设置后请求带签名',
-                  ),
+                  labelText: 'Webhook 签名密钥',
+                  hintText: (current?.hasWebhookSecret ?? false)
+                      ? '已设置, 留空不改'
+                      : '可选, 设置后请求带签名',
                 ),
                 const SizedBox(height: AppSpacing.sm),
                 TextField(
