@@ -1,5 +1,8 @@
+import 'dart:async';
+
 import 'package:octopus/core/api_client.dart';
 import 'package:octopus/core/auth_store.dart';
+import 'package:octopus/core/event_stream.dart';
 import 'package:octopus/core/models.dart';
 import 'package:octopus/pages/agents_page.dart';
 import 'package:octopus/pages/group_chat_pane.dart';
@@ -63,11 +66,35 @@ class _GroupFakeApiClient extends ApiClient {
         count: 0,
       );
 
-  _GroupFakeApiClient() : super(authStore: AuthStore());
+  _GroupFakeApiClient({this.unreadByAgent = const <String, int>{}})
+      : super(authStore: AuthStore());
 
+  final Map<String, int> unreadByAgent;
+  final List<String> markedReadIds = <String>[];
   List<String>? lastMentions;
   String? lastText;
   String? lastKey;
+
+  @override
+  Future<Map<String, dynamic>> getUnread() async {
+    int total = 0;
+    final List<Map<String, dynamic>> agents = <Map<String, dynamic>>[];
+    unreadByAgent.forEach((String id, int count) {
+      total += count;
+      agents.add(<String, dynamic>{
+        'agent_id': id,
+        'unread': count,
+        'high_priority': 0,
+      });
+    });
+    return <String, dynamic>{'total': total, 'agents': agents};
+  }
+
+  @override
+  Future<Map<String, dynamic>> markRead(String agentId) async {
+    markedReadIds.add(agentId);
+    return <String, dynamic>{'ok': true};
+  }
 
   @override
   Future<List<Agent>> listAgents() async => _agents;
@@ -199,6 +226,36 @@ Future<void> _settle(WidgetTester tester) async {
   await tester.pump(const Duration(milliseconds: 300));
 }
 
+
+class _FakeEventStream extends EventStream {
+  _FakeEventStream() : super(authStore: AuthStore());
+
+  final StreamController<HubEvent> _fakeEvents =
+      StreamController<HubEvent>.broadcast();
+  final StreamController<EventStreamStatus> _fakeStatus =
+      StreamController<EventStreamStatus>.broadcast();
+
+  @override
+  Stream<HubEvent> get events => _fakeEvents.stream;
+
+  @override
+  Stream<EventStreamStatus> get status => _fakeStatus.stream;
+
+  @override
+  EventStreamStatus get currentStatus => EventStreamStatus.connected;
+
+  @override
+  void connect({List<String>? tasks, int? since}) {}
+
+  @override
+  Future<void> dispose() async {
+    await _fakeEvents.close();
+    await _fakeStatus.close();
+  }
+
+  void emit(HubEvent event) => _fakeEvents.add(event);
+}
+
 void main() {
   testWidgets('"+" offers 添加成员 / 创建群聊, 添加成员 still opens connect dialog',
       (WidgetTester tester) async {
@@ -250,10 +307,10 @@ void main() {
     FilledButton button() =>
         tester.widget<FilledButton>(find.widgetWithText(FilledButton, '创建'));
     expect(button().onPressed, isNull);
-    await tester.tap(find.text('ALICE'));
+    await tester.tap(find.text('ALICE').first);
     await tester.pump();
     expect(button().onPressed, isNotNull);
-    await tester.tap(find.text('ALICE'));
+    await tester.tap(find.text('ALICE').first);
     await tester.pump();
     expect(button().onPressed, isNull);
   });
@@ -265,10 +322,10 @@ void main() {
     expect(find.text('群聊'), findsOneWidget);
     expect(find.text('成员'), findsOneWidget);
     double y(Finder f) => tester.getTopLeft(f).dy;
-    expect(y(find.text('群聊')), lessThan(y(find.text('置顶群'))));
-    expect(y(find.text('置顶群')), lessThan(y(find.text('普通群'))));
-    expect(y(find.text('普通群')), lessThan(y(find.text('成员'))));
-    expect(y(find.text('成员')), lessThan(y(find.text('ALICE'))));
+    expect(y(find.text('群聊')), lessThan(y(find.text('置顶群').first)));
+    expect(y(find.text('置顶群').first), lessThan(y(find.text('普通群').first)));
+    expect(y(find.text('普通群').first), lessThan(y(find.text('成员'))));
+    expect(y(find.text('成员')), lessThan(y(find.text('ALICE').first)));
     expect(find.byTooltip('已置顶'), findsOneWidget);
   });
 
@@ -276,7 +333,7 @@ void main() {
       (WidgetTester tester) async {
     await tester.pumpWidget(_wrap(const AgentsPage(), _GroupFakeApiClient()));
     await _settle(tester);
-    await tester.tap(find.text('置顶群'),
+    await tester.tap(find.text('置顶群').first,
         buttons: kSecondaryButton, kind: PointerDeviceKind.mouse);
     await _settle(tester);
     expect(find.text('改名'), findsOneWidget);
@@ -288,7 +345,7 @@ void main() {
       (WidgetTester tester) async {
     await tester.pumpWidget(_wrap(const AgentsPage(), _GroupFakeApiClient()));
     await _settle(tester);
-    await tester.longPress(find.text('普通群'));
+    await tester.longPress(find.text('普通群').first);
     await _settle(tester);
     expect(find.text('改名'), findsOneWidget);
     expect(find.text('Pin'), findsOneWidget);
@@ -299,7 +356,7 @@ void main() {
       (WidgetTester tester) async {
     await tester.pumpWidget(_wrap(const AgentsPage(), _GroupFakeApiClient()));
     await _settle(tester);
-    await tester.tap(find.text('普通群'));
+    await tester.tap(find.text('普通群').first);
     await _settle(tester);
     expect(find.text('大家好, 帮我看看'), findsOneWidget);
     expect(find.text('第一部分看完了'), findsOneWidget);
@@ -333,7 +390,7 @@ void main() {
     final _GroupFakeApiClient api = _GroupFakeApiClient();
     await tester.pumpWidget(_wrap(const AgentsPage(), api));
     await _settle(tester);
-    await tester.tap(find.text('普通群'));
+    await tester.tap(find.text('普通群').first);
     await _settle(tester);
     await tester.tap(find.byTooltip('@ 选成员'));
     await _settle(tester);
@@ -392,17 +449,64 @@ void main() {
     await _settle(tester);
     // 有群聊时成员列表变长, ALICE/BOB 可能在首屏外 (ListView 懒加载):
     // 点之前先滚到可见, 否则 tap 落在窗口外打不开会话。
-    await tester.ensureVisible(find.text('ALICE'));
+    await tester.ensureVisible(find.text('ALICE').first);
     await _settle(tester);
-    await tester.tap(find.text('ALICE'));
+    await tester.tap(find.text('ALICE').first);
     await _settle(tester);
     expect(find.text('暂无进行中任务'), findsOneWidget);
-    await tester.ensureVisible(find.text('BOB'));
+    await tester.ensureVisible(find.text('BOB').first);
     await _settle(tester);
-    await tester.tap(find.text('BOB'));
+    await tester.tap(find.text('BOB').first);
     await _settle(tester);
     // 较新的 gt-old 是已删群留下的群任务, 也不能当当前会话。
     expect(find.text('当前任务: 普通任务 · 待处理'), findsOneWidget);
+  });
+
+
+  testWidgets(
+      'PR #249 F1: searching a non-matching term while in a group chat does not kick user out on refresh',
+      (WidgetTester tester) async {
+    final _FakeEventStream stream = _FakeEventStream();
+    addTearDown(stream.dispose);
+    await tester.pumpWidget(
+        _wrap(AgentsPage(eventStream: stream), _GroupFakeApiClient()));
+    await _settle(tester);
+
+    // 打开普通群。
+    await tester.tap(find.text('普通群').first);
+    await _settle(tester);
+    expect(find.byType(GroupChatPane), findsOneWidget);
+    expect(find.text('大家好, 帮我看看'), findsOneWidget);
+
+    // 在左侧搜索框输入与当前群名不匹配的关键词。
+    final Finder searchBox = find.byWidgetPredicate(
+      (Widget w) => w is TextField && w.decoration?.hintText == '搜索名字或角色',
+    );
+    expect(searchBox, findsOneWidget);
+    await tester.enterText(searchBox, '绝不匹配的搜索词');
+    await _settle(tester);
+
+    // 触发 SSE 刷新并等待 300ms 防抖完成。
+    stream.emit(const HubEvent(type: 'agent.updated', data: <String, dynamic>{}));
+    await tester.pump(const Duration(milliseconds: 400));
+    await _settle(tester);
+
+    // 正在阅读的群聊仍保持打开，不能被踢回主聊槽位或别的会话。
+    expect(find.byType(GroupChatPane), findsOneWidget);
+    expect(find.text('大家好, 帮我看看'), findsOneWidget);
+  });
+
+  testWidgets(
+      'PR #249 bonus: auto-opening an agent with unread messages triggers markRead',
+      (WidgetTester tester) async {
+    final _FakeEventStream stream = _FakeEventStream();
+    addTearDown(stream.dispose);
+    final _GroupFakeApiClient api =
+        _GroupFakeApiClient(unreadByAgent: const <String, int>{'alice': 2});
+    await tester.pumpWidget(_wrap(AgentsPage(eventStream: stream), api));
+    await _settle(tester);
+
+    expect(api.markedReadIds, contains('alice'));
   });
 
   test('group models parse defensively', () {
