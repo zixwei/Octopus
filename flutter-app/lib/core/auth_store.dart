@@ -135,7 +135,11 @@ class AuthStore {
   /// 页面靠 REST 快照兜底, 服务端对过期游标发 resync)。
   Future<int?> readEventCursor(String storageKey) async {
     try {
-      final String? raw = await _storage.read(key: storageKey);
+      // 安全存储挂住 (平台通道无响应) 不能拖死 SSE 首连: 超时按
+      // 没存过处理, 页面靠 REST 快照兜底。
+      final String? raw = await _storage
+          .read(key: storageKey)
+          .timeout(const Duration(seconds: 3));
       final int? value = raw == null ? null : int.tryParse(raw.trim());
       return (value == null || value < 0) ? null : value;
     } catch (_) {
@@ -146,7 +150,9 @@ class AuthStore {
   /// 写持久化的 SSE 续传游标 (与凭据同一安全存储机制)。
   Future<void> writeEventCursor(String storageKey, int seq) async {
     try {
-      await _storage.write(key: storageKey, value: seq.toString());
+      await _storage
+          .write(key: storageKey, value: seq.toString())
+          .timeout(const Duration(seconds: 3));
     } catch (_) {
       // 写失败只丢这次游标: 下次启动 since 偏旧, 服务端回放补齐,
       // 重复事件页面按 REST 刷新消化, 不炸流。

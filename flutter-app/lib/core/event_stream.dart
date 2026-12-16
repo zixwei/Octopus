@@ -353,7 +353,11 @@ class EventStream {
         if (_cursorPersistenceEnabled) {
           String? tenantId;
           try {
-            tenantId = await _authStore.readTenantId();
+            // 同 readEventCursor: 安全存储挂住不能拖死首连, 超时
+            // 回退用租户密钥哈希做身份。
+            tenantId = await _authStore
+                .readTenantId()
+                .timeout(const Duration(seconds: 3));
           } catch (_) {
             tenantId = null; // 读不到租户 ID 就用租户密钥哈希做身份。
           }
