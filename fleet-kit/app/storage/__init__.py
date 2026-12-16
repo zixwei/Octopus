@@ -32,6 +32,36 @@ from app.storage.pool import (  # noqa: F401  (re-exported for callers/tests)
 MAX_REPORTED_STEPS = 1_000_000
 MAX_REPORTED_DURATION_SECONDS = 31_536_000
 
+def _sanitize_nonfinite(value):
+    """Replace non-finite floats (NaN/Inf) with None, recursively.
+
+    #malx5y F3: stored payloads can carry NaN/Inf (JSON ``NaN`` /
+    ``1e400`` parse to non-finite floats). Echoed raw, Starlette's
+    ``json.dumps(..., allow_nan=False)`` raises and the whole
+    message list 500s, even though meta already falls back. Clean
+    on read so already-stored rows are covered too. Iterative so
+    deeply nested payloads cannot exhaust the call stack here.
+    """
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if not isinstance(value, (dict, list)):
+        return value
+    stack = [value]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            items = node.items()
+        else:
+            items = enumerate(node)
+        for key, item in items:
+            if isinstance(item, float):
+                if not math.isfinite(item):
+                    node[key] = None
+            elif isinstance(item, (dict, list)):
+                stack.append(item)
+    return value
+
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS agents (
     agent_id TEXT PRIMARY KEY,
@@ -4115,7 +4145,7 @@ def get_message_by_key(idempotency_key):
     if not row:
         return None
     d = dict(row)
-    d["payload"] = json.loads(d["payload"])
+    d["payload"] = _sanitize_nonfinite(json.loads(d["payload"]))
     return d
 
 
@@ -4128,7 +4158,7 @@ def get_message_by_id(message_id):
     if not row:
         return None
     d = dict(row)
-    d["payload"] = json.loads(d["payload"])
+    d["payload"] = _sanitize_nonfinite(json.loads(d["payload"]))
     return d
 
 
@@ -4188,7 +4218,7 @@ def list_messages(task_id):
     agent_steps = 0
     for r in rows:
         d = dict(r)
-        d["payload"] = json.loads(d["payload"])
+        d["payload"] = _sanitize_nonfinite(json.loads(d["payload"]))
         # Delivery receipt, if the recipient has confirmed receipt.
         d["receipt"] = get_receipt(d["message_id"])
         # Reply meta for the bubble footer (owner 2026-12-14: steps /

@@ -108,6 +108,41 @@ def test_meta_reported_caps_boundary():
     assert rows[2]["meta"]["duration_seconds"] == 120
 
 
+def _msg_raw(mid, sender, created, payload_json):
+    with storage.connect() as conn:
+        conn.execute(
+            "INSERT INTO messages (message_id, event_id, task_id, tenant_id, "
+            "sender_agent_id, recipient_agent_id, event_type, payload, "
+            "idempotency_key, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (mid, f"ev-{mid}", "t-meta", "tenant-a", sender, "console",
+             "task.message", payload_json, f"meta:{mid}", created))
+        conn.commit()
+
+
+def test_nonfinite_payload_serializes_with_allow_nan_false():
+    # Regression (PR #268 re-review attempt #3, F3): meta fell back,
+    # but the raw payload echo still carried inf/nan, so Starlette's
+    # json.dumps(..., allow_nan=False) raised and GET messages 500'd.
+    # Read-side sanitization must make stored rows renderable.
+    _msg("s1", "console", "2026-12-14T11:00:00+00:00")
+    _msg_raw("s2", "wuse", "2026-12-14T11:01:30+00:00",
+             '{"text": "x", "duration_seconds": 1e400, "steps": NaN,'
+             ' "extra": {"v": -Infinity, "keep": 1.5},'
+             ' "list": [1, Infinity, {"deep": NaN}]}')
+    rows = storage.list_messages("t-meta")
+    # Serialization layer: exactly what Starlette JSONResponse does.
+    rendered = json.dumps(rows, allow_nan=False)
+    assert "Infinity" not in rendered and "NaN" not in rendered
+    payload = rows[1]["payload"]
+    assert payload["duration_seconds"] is None
+    assert payload["steps"] is None
+    assert payload["extra"] == {"v": None, "keep": 1.5}
+    assert payload["list"] == [1, None, {"deep": None}]
+    assert rows[1]["meta"] == {"steps": 1, "duration_seconds": 90,
+                               "steps_source": "messages",
+                               "duration_source": "elapsed"}
+
+
 def test_reply_implicitly_acks_pending_delivery():
     from app.messaging import build_envelope
     env = build_envelope(
