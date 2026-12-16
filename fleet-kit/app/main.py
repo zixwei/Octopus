@@ -231,8 +231,10 @@ import asyncio
 import hashlib
 import json
 import logging
+import random
 import re
 import secrets
+import sqlite3
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -523,9 +525,46 @@ async def audited_http_exception_handler(request: Request, exc: StarletteHTTPExc
     return await http_exception_handler(request, exc)
 
 
+@app.exception_handler(db.PoolExhausted)
+async def pool_exhausted_handler(request: Request, exc: db.PoolExhausted):
+    # Backpressure (#tm1ktj): PoolExhausted is raised only at borrow
+    # time, before this request wrote through that connection (nested
+    # borrows roll the outer transaction back), so a bounded 503 with
+    # jittered Retry-After is safe for idempotent/retrying clients and
+    # replaces the old fd-exhaustion 500 storm.
+    return JSONResponse(
+        status_code=503,
+        content={"detail": {"code": "pool_exhausted",
+                            "message": "服务繁忙, 请稍后重试"}},
+        headers={"Retry-After": str(random.choice((2, 3)))},
+    )
+
+
+@app.exception_handler(sqlite3.OperationalError)
+async def sqlite_operational_handler(request: Request,
+                                     exc: sqlite3.OperationalError):
+    # database is locked/busy: the handler cannot tell whether the
+    # failure happened before commit (retryable) or during commit
+    # (uncertain state), so it must not blanket-map to retryable 503.
+    # Surface a distinct code at 500; pool_exhausted is the retryable
+    # backpressure signal.
+    msg = str(exc).lower()
+    if "locked" in msg or "busy" in msg:
+        return JSONResponse(
+            status_code=500,
+            content={"detail": {"code": "db_locked",
+                                "message": "数据库忙, 请稍后重试"}},
+        )
+    return JSONResponse(
+        status_code=500,
+        content={"detail": {"code": "db_error", "message": "数据库错误"}},
+    )
+
+
 @app.get("/health")
 def health():
-    return {"status": "ok", "service": "agent-fleet-hub", "version": "1.0.0-fleet-kit"}
+    return {"status": "ok", "service": "agent-fleet-hub",
+            "version": "1.0.0-fleet-kit", "db_pool": db.pool_stats()}
 
 
 class AgentIn(BaseModel):

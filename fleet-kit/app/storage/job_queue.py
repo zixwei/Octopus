@@ -12,9 +12,8 @@ import json
 import sqlite3
 import uuid
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
-
 from app import config
+from app.storage import pool as _pool
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS hub_jobs (
@@ -51,15 +50,25 @@ def _iso(dt: datetime) -> str:
     return dt.isoformat()
 
 
-def _connect() -> sqlite3.Connection:
-    path = Path(config.DATABASE_PATH)
-    if path.parent != Path("."):
-        path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(path), timeout=30)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA busy_timeout = 30000")
-    conn.execute("PRAGMA journal_mode = WAL")
-    conn.executescript(SCHEMA)
+def _connect():
+    """Borrow from the shared storage pool (#tm1ktj).
+
+    The old _connect re-ran the SCHEMA executescript on every call.
+    Instead verify hub_jobs exists on the borrowed connection (one
+    sqlite_master lookup) and only run the DDL when missing; this
+    also stays correct if the database file is replaced under the
+    same path while the process runs.
+    """
+    conn = _pool.connect(config.DATABASE_PATH)
+    try:
+        row = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' "
+            "AND name='hub_jobs'").fetchone()
+        if row is None:
+            conn.executescript(SCHEMA)
+    except Exception:
+        conn.close()
+        raise
     return conn
 
 

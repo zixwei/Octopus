@@ -24,6 +24,8 @@ import asyncio
 import json
 import logging
 
+from starlette.concurrency import run_in_threadpool
+
 from app import storage as db
 
 logger = logging.getLogger(__name__)
@@ -154,10 +156,13 @@ async def forwarder_loop():
     Re-delivery on retry is within the at-least-once contract
     (whitepaper §6.3); receivers dedup by idempotency_key. Only
     cancellation (shutdown) exits the loop."""
-    last_seen_seq = db.get_max_hub_event_seq()
+    # #tm1ktj: pooled borrow can wait under contention; never block
+    # the event loop on it (same pattern as fleet.sweep_loop).
+    last_seen_seq = await run_in_threadpool(db.get_max_hub_event_seq)
     while True:
         try:
-            rows = db.list_hub_events_after(last_seen_seq, limit=REPLAY_LIMIT)
+            rows = await run_in_threadpool(
+                db.list_hub_events_after, last_seen_seq, limit=REPLAY_LIMIT)
             if not rows:
                 await asyncio.sleep(FORWARDER_IDLE_BACKOFF_SECONDS)
                 continue
