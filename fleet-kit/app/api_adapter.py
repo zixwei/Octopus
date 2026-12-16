@@ -984,17 +984,24 @@ def maybe_auto_invoke(
     try:
         from app import codex_runner
 
-        if codex_runner.is_configured_agent(tenant_id, agent_id):
-            # A configured Codex-product agent must not fall through to a
-            # chat-completions adapter on duplicate events or enqueue errors.
+        configured = codex_runner.is_configured_agent(tenant_id, agent_id)
+    except Exception:
+        # Fail closed: if Codex configuration cannot be determined, do
+        # not impersonate the agent through a chat-completions adapter.
+        logger.warning("codex runner configuration check failed", exc_info=True)
+        return True
+    if configured:
+        # A configured Codex-product agent must not fall through to a
+        # chat-completions adapter on duplicate events or enqueue errors.
+        try:
             codex_runner.maybe_enqueue(
                 tenant_id, agent_id, reason=reason, prompt=prompt,
                 task_id=task_id, sender_agent_id=sender_agent_id,
                 context=context, level=level,
             )
-            return True
-    except Exception:
-        logger.warning("codex runner enqueue failed", exc_info=True)
+        except Exception:
+            logger.warning("codex runner enqueue failed", exc_info=True)
+        return True
     if not _auto_wake_enabled():
         return False
     if level == "notice":

@@ -79,9 +79,16 @@ Hub 实现 MCP authorization 形态:
   agent id, 或输入匹配的 agent key, 再批准 scopes。钥匙只在 Hub 校验,
   不发给 ChatGPT/Codex, 不进 OAuth 表。
 - 授权码 5 分钟过期且单次使用, 即使 PKCE 或 redirect 校验失败也作废。
-- access token 默认 1 小时, refresh token 默认 30 天并轮换。数据库只存
-  SHA-256 hash。撤销 refresh token 会撤销同一 token family; 已撤销
-  refresh token 被重放也会撤销 family。
+- access token 默认 1 小时。refresh token 只发给 DCR 注册了
+  `refresh_token` grant 的 client, 默认 30 天并轮换; 未注册该 grant 的
+  client 不发 refresh token, refresh 请求直接拒绝。DCR 省略 scope 时
+  默认只注册 `octopus:read`。数据库只存 SHA-256 hash。撤销 refresh
+  token 会撤销同一 token family; 已撤销 refresh token 被重放也会撤销
+  family。授权页明示 client 是自注册未验证名称, 注册了 refresh grant
+  时明示持久连接。
+- agent-bound credential (OAuth 或 agent key) 的 `get_events` 只返回自己
+  参与任务的事件, `list_approvals` 只返回自己 requested/review 的审批;
+  tenant credential 才看全 tenant。`tools/list` 按 OAuth scope 过滤。
 - token 每次使用都复查 client 未撤销, agent 仍 Active, resource 和
   expiry。agent 被暂停后 token 立即不能再调用 MCP。
 - 撤销端点: `POST /oauth/revoke`。

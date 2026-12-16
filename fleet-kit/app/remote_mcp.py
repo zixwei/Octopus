@@ -652,7 +652,26 @@ def _call_tool(name: str, args: dict, auth: dict) -> dict:
     if name == "get_events":
         after_seq = max(0, _i(args, "after_seq", 0))
         limit = max(1, min(_i(args, "limit", 50), 200))
-        rows = db.list_hub_events_after(after_seq, tenant_id=tenant_id, limit=limit)
+        if caller_agent:
+            # D16 boundary: an agent-bound credential (OAuth or agent key)
+            # only sees events for tasks it participates in. Tenant
+            # credentials keep whole-tenant visibility.
+            task_ids = [
+                t["task_id"]
+                for t in db.list_tasks(
+                    tenant_id=tenant_id,
+                    participant_agent_id=caller_agent,
+                )
+            ]
+            if not task_ids:
+                return {"events": [], "latest_seq": after_seq}
+            rows = db.list_hub_events_after(
+                after_seq, tenant_id=tenant_id, tasks=task_ids, limit=limit
+            )
+        else:
+            rows = db.list_hub_events_after(
+                after_seq, tenant_id=tenant_id, limit=limit
+            )
         events = [
             {
                 "seq": r["tenant_seq"],
@@ -673,8 +692,16 @@ def _call_tool(name: str, args: dict, auth: dict) -> dict:
         return {"deliveries": items, "count": len(items)}
 
     if name == "list_approvals":
-        status = _s(args, "status") or None
-        return {"approvals": db.list_approvals(tenant_id=tenant_id, status=status)}
+        status = (_s(args, "status") or "").strip().lower() or None
+        rows = db.list_approvals(tenant_id=tenant_id)
+        if caller_agent:
+            rows = [
+                r for r in rows
+                if caller_agent in (r.get("requested_by"), r.get("reviewer_agent_id"))
+            ]
+        if status:
+            rows = [r for r in rows if str(r.get("status") or "").lower() == status]
+        return {"approvals": rows}
 
     if name == "list_group_chats":
         chats = db.list_group_chats(tenant_id)
@@ -900,7 +927,14 @@ async def remote_mcp_rpc(request: Request):
         )
 
     if method == "tools/list":
-        return JSONResponse(_jsonrpc_ok(req_id, {"tools": TOOLS_SPEC}))
+        tools = TOOLS_SPEC
+        if auth.get("auth_kind") == "oauth":
+            granted = set(auth.get("scopes") or [])
+            tools = [
+                t for t in TOOLS_SPEC
+                if TOOL_POLICIES[t["name"]][0] in granted
+            ]
+        return JSONResponse(_jsonrpc_ok(req_id, {"tools": tools}))
 
     if method == "tools/call":
         tool_name = params.get("name")

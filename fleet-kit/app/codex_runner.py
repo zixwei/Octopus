@@ -154,6 +154,74 @@ def _event_payload(event) -> tuple[str, dict]:
     return event_type, _redact(payload)
 
 
+def _raw_event_payload(event) -> dict:
+    """Unredacted payload for final-response extraction only.
+
+    The persisted event ledger uses _event_payload (redacted/truncated);
+    the final answer must not be truncated by ledger redaction.
+    """
+    if isinstance(event, dict):
+        payload = event.get("params") or event.get("payload") or event
+    else:
+        payload = getattr(event, "payload", None)
+        if payload is None:
+            payload = getattr(event, "params", None)
+    if hasattr(payload, "model_dump"):
+        payload = payload.model_dump(mode="json")
+    elif hasattr(payload, "dict"):
+        payload = payload.dict()
+    return payload if isinstance(payload, dict) else {}
+
+
+def _walk_dicts(value):
+    if isinstance(value, dict):
+        yield value
+        for item in value.values():
+            yield from _walk_dicts(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _walk_dicts(item)
+
+
+def _collect_stream_result(collected: dict, event_type: str, payload: dict) -> None:
+    """Collect TurnResult fields from the single consumed stream.
+
+    openai-codex TurnHandle.stream() and run() consume the same turn
+    subscription; calling run() after stream() raises
+    TransportClosedError. The result is therefore assembled here from
+    item/completed and turn/completed notifications.
+    """
+    for node in _walk_dicts(payload):
+        final = node.get("final_response") or node.get("finalResponse")
+        if isinstance(final, str) and final:
+            collected["final_response"] = final
+        node_type = str(node.get("type") or "")
+        text = node.get("text")
+        if (
+            isinstance(text, str)
+            and text
+            and node_type in {"agentMessage", "agent_message", "message"}
+        ):
+            phase = node.get("phase")
+            if phase in (None, "", "final_answer", "finalAnswer"):
+                collected["final_response"] = text
+        turn = node.get("turn")
+        if isinstance(turn, dict):
+            status = turn.get("status")
+            if status is not None:
+                collected["status"] = str(status)
+            if turn.get("error") is not None:
+                collected["error"] = turn.get("error")
+            for item in turn.get("items") or []:
+                _collect_stream_result(collected, event_type, {"item": item})
+    if event_type.endswith("turn/completed") or event_type == "turn.completed":
+        status = payload.get("status")
+        if status is not None:
+            collected["status"] = str(status)
+        if payload.get("error") is not None:
+            collected["error"] = payload.get("error")
+
+
 def _approval_state(event_type: str, payload: dict, current: str) -> str:
     text = f"{event_type} {json.dumps(payload, ensure_ascii=False)}".lower()
     if "approval" not in text and "approve" not in text:
@@ -214,7 +282,17 @@ class OfficialCodexBackend:
         try:
             with Codex(CodexConfig(cwd=config.workspace_path)) as codex:
                 if thread_id:
-                    thread = codex.thread_resume(thread_id, **kwargs)
+                    try:
+                        thread = codex.thread_resume(thread_id, **kwargs)
+                    except Exception:
+                        # A stale/bricked mapping must not permanently
+                        # block the task: start a fresh thread and let
+                        # execute_run persist the new mapping.
+                        logger.warning(
+                            "codex thread_resume failed; starting new thread",
+                            exc_info=True,
+                        )
+                        thread = codex.thread_start(**kwargs)
                 else:
                     thread = codex.thread_start(**kwargs)
                 resolved_thread_id = str(thread.id)
@@ -234,9 +312,14 @@ class OfficialCodexBackend:
                     ),
                     **turn_kwargs,
                 )
+                collected: dict = {"final_response": "", "status": "", "error": None}
                 for event in handle.stream():
+                    event_type, _payload = _event_payload(event)
+                    _collect_stream_result(
+                        collected, event_type, _raw_event_payload(event)
+                    )
                     on_event(event)
-                result = handle.run()
+                result = collected
         except CodexSdkUnavailable:
             raise
         except Exception as exc:
@@ -244,13 +327,13 @@ class OfficialCodexBackend:
                 f"Codex SDK/app-server run failed: {exc.__class__.__name__}: {exc}"
             ) from exc
 
-        status = str(getattr(result, "status", "") or "")
-        error = getattr(result, "error", None)
+        status = str(result.get("status") or "")
+        error = result.get("error")
         if error is not None or status.lower().endswith("failed"):
             raise CodexRunnerError(f"Codex turn failed: {error or status}")
         return {
             "thread_id": resolved_thread_id,
-            "final_response": getattr(result, "final_response", None) or "",
+            "final_response": result.get("final_response") or "",
             "status": status,
         }
 
@@ -335,6 +418,10 @@ def execute_run(payload: dict, backend=None) -> dict:
     run = store.get_codex_run(tenant_id, run_id)
     if run is None:
         raise CodexRunnerError(f"Codex run not found: {run_id}")
+    if run.get("status") in {"completed", "failed", "cancelled"}:
+        # Job-queue retry of a terminal run must not duplicate the Codex
+        # turn (including workspace_write side effects).
+        return run
     task = storage.get_task(task_id)
     if task is None or task.get("tenant_id") != tenant_id:
         store.update_codex_run(
@@ -352,7 +439,9 @@ def execute_run(payload: dict, backend=None) -> dict:
                 "Codex-product agent"
             )
         config = load_config()
-        approval_state = config.approval_mode
+        # approval_state records only observed approval events; the
+        # configured approval mode lives on the thread mapping.
+        approval_state = "none"
         existing = store.get_codex_thread(tenant_id, agent_id, task_id)
         thread_id = existing["thread_id"] if existing else None
         store.update_codex_run(
@@ -459,9 +548,10 @@ def execute_run(payload: dict, backend=None) -> dict:
             run_id,
         )
         _transition_task(payload, task, "failed")
-        if isinstance(exc, CodexRunnerError):
-            return store.get_codex_run(tenant_id, run_id)
-        raise
+        # The run is already marked failed and the failure reply posted;
+        # re-raising would make the job queue retry and duplicate the
+        # turn. Return the terminal run instead.
+        return store.get_codex_run(tenant_id, run_id)
 
 
 def maybe_enqueue(tenant_id, agent_id, *, reason, prompt, task_id=None,

@@ -2,4 +2,4 @@
 # Install only on a Hub host where the owner explicitly enables
 # AI_FLEET_CODEX_RUNNER_ENABLED and has signed in to Codex.
 # Published SDK builds include the pinned Codex CLI runtime dependency.
-openai-codex
+openai-codex==0.178.0

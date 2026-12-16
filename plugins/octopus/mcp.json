@@ -7,9 +7,10 @@
           "auth": {
             "authorizationUrl": "https://octopus.example.com/oauth/authorize",
             "baseScopes": [
-              "octopus:read",
-              "octopus:write",
-              "octopus:dispatch"
+              "octopus:read"
+            ],
+            "defaultScopes": [
+              "octopus:read"
             ],
             "client": {
               "mode": "dcr"

@@ -275,6 +275,13 @@ def _authorize_page(params: dict, client: dict, scopes: set[str], base: str,
     error_html = f'<p class="error">{html.escape(error)}</p>' if error else ""
     client_name = html.escape(client.get("client_name") or "OAuth client")
     redirect_uri = html.escape(params.get("redirect_uri") or "")
+    grant_types = client.get("grant_types") or []
+    refresh_notice = (
+        "<p>This client registered for refresh tokens: approval creates a "
+        "persistent connection that can renew access until it expires or "
+        "you revoke it.</p>"
+        if "refresh_token" in grant_types else ""
+    )
     body = f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -287,7 +294,12 @@ button{{padding:10px 18px;margin:20px 10px 0 0}} .error{{color:#b00020}} code{{w
 </style></head><body>
 <h1>Authorize Octopus MCP</h1>
 <p><strong>{client_name}</strong> is requesting access to this Octopus Hub.</p>
+<div class="notice">Warning: this client self-registered through dynamic
+client registration and its name is unverified. Only approve if you started
+this connection from ChatGPT or Codex and the redirect URI below is the one
+you expect.</div>
 <p>Redirect URI: <code>{redirect_uri}</code></p>
+{refresh_notice}
 <p>Requested scopes:</p><ul>{scope_items}</ul>
 <div class="notice">Enter an existing Octopus tenant key or agent key only on
 this Hub page (<code>{html.escape(base)}</code>). The key is checked by the Hub
@@ -422,7 +434,7 @@ async def register_client(request: Request):
             "invalid_client_metadata",
             "only public clients with token_endpoint_auth_method=none are supported",
         )
-    scopes = _scope_set(payload.get("scope") or " ".join(SCOPES))
+    scopes = _scope_set(payload.get("scope") or "octopus:read")
     if scopes is None or not scopes:
         return _json_error("invalid_client_metadata", "scope is not supported")
     client_name = payload.get("client_name") or "ChatGPT/Codex MCP client"
@@ -550,26 +562,29 @@ async def authorize_post(request: Request):
 
 
 def _issue_tokens(client_id: str, tenant_id: str, agent_id: str, resource: str,
-                  scopes: set[str], family_id: str | None = None) -> dict:
+                  scopes: set[str], family_id: str | None = None,
+                  include_refresh: bool = True) -> dict:
     now = _now()
     access_token = ACCESS_TOKEN_PREFIX + secrets.token_urlsafe(48)
     refresh_token = REFRESH_TOKEN_PREFIX + secrets.token_urlsafe(48)
     family = family_id or str(uuid.uuid4())
     scope = " ".join(sorted(scopes))
-    store.insert_oauth_tokens(
-        [
-            {
-                "token_hash": _hash_secret(access_token),
-                "token_type": "access",
-                "client_id": client_id,
-                "tenant_id": tenant_id,
-                "agent_id": agent_id,
-                "resource": resource,
-                "scope": scope,
-                "family_id": family,
-                "expires_at": _iso(now + timedelta(seconds=access_token_ttl())),
-                "created_at": _iso(now),
-            },
+    rows = [
+        {
+            "token_hash": _hash_secret(access_token),
+            "token_type": "access",
+            "client_id": client_id,
+            "tenant_id": tenant_id,
+            "agent_id": agent_id,
+            "resource": resource,
+            "scope": scope,
+            "family_id": family,
+            "expires_at": _iso(now + timedelta(seconds=access_token_ttl())),
+            "created_at": _iso(now),
+        }
+    ]
+    if include_refresh:
+        rows.append(
             {
                 "token_hash": _hash_secret(refresh_token),
                 "token_type": "refresh",
@@ -581,16 +596,18 @@ def _issue_tokens(client_id: str, tenant_id: str, agent_id: str, resource: str,
                 "family_id": family,
                 "expires_at": _iso(now + timedelta(seconds=refresh_token_ttl())),
                 "created_at": _iso(now),
-            },
-        ]
-    )
-    return {
+            }
+        )
+    store.insert_oauth_tokens(rows)
+    response = {
         "access_token": access_token,
         "token_type": "Bearer",
         "expires_in": access_token_ttl(),
-        "refresh_token": refresh_token,
         "scope": scope,
     }
+    if include_refresh:
+        response["refresh_token"] = refresh_token
+    return response
 
 
 def _agent_active(tenant_id: str, agent_id: str) -> bool:
@@ -645,15 +662,27 @@ async def token(request: Request):
         if not _agent_active(row["tenant_id"], row["agent_id"]):
             return _json_error("invalid_grant", "bound agent is not Active")
         scopes = _scope_set(row["scope"]) or set()
+        grant_types = client.get("grant_types") or []
+        if "authorization_code" not in grant_types:
+            return _json_error(
+                "unauthorized_client",
+                "client is not registered for authorization_code grant",
+            )
         return JSONResponse(
             _issue_tokens(
                 client_id, row["tenant_id"], row["agent_id"],
                 expected_resource, scopes,
+                include_refresh="refresh_token" in grant_types,
             ),
             headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
         )
 
     if grant_type == "refresh_token":
+        if "refresh_token" not in (client.get("grant_types") or []):
+            return _json_error(
+                "unauthorized_client",
+                "client is not registered for refresh_token grant",
+            )
         refresh_token = params.get("refresh_token") or ""
         if not refresh_token.startswith(REFRESH_TOKEN_PREFIX):
             return _json_error("invalid_grant", "refresh token is invalid")
@@ -761,7 +790,7 @@ def challenge_header(request: Request, scope: str = "octopus:read") -> str:
     return (
         "Bearer "
         f'resource_metadata="{base}/.well-known/oauth-protected-resource", '
-        f'scope="{scope}"'
+        f'scope="{scope}", error="invalid_token"'
     )
 
 
