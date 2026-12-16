@@ -2,9 +2,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../core/agent_state.dart';
 import '../core/api_client.dart';
 import '../core/errors.dart';
 import '../core/models.dart';
+import '../core/vendor_logos.dart' show VendorAvatar;
 import '../theme/app_theme.dart';
 import 'project_dialog.dart';
 
@@ -22,6 +24,8 @@ class GlobalBoardPane extends ConsumerStatefulWidget {
     this.projectAgents = const <Agent>[],
     this.onTaskCreated,
     this.onRenameProject,
+    this.vendorFor,
+    this.approvals = const <Approval>[],
   });
 
   final List<TaskItem> tasks;
@@ -33,6 +37,13 @@ class GlobalBoardPane extends ConsumerStatefulWidget {
 
   /// 已建项目更名入口（看板标题旁铅笔）；为空时不显示。
   final VoidCallback? onRenameProject;
+
+  /// 头像 vendor 规则与成员列表同一份 (_vendorFor: 本地映射 >
+  /// 订阅 vendor > product); 为空时退回 product。
+  final String? Function(String agentId)? vendorFor;
+
+  /// 参与成员状态派生用 (deriveAgentState 单一规则)。
+  final List<Approval> approvals;
 
   @override
   ConsumerState<GlobalBoardPane> createState() => _GlobalBoardPaneState();
@@ -287,6 +298,34 @@ class _GlobalBoardPaneState extends ConsumerState<GlobalBoardPane> {
             ],
           ),
         ),
+        // #zni0y5: 项目看板参与成员 (头像/名字/在线状态), 数据即调用方
+        // 已按 project.memberAgentIds 过滤传入的 projectAgents。
+        if (widget.project != null)
+          Padding(
+            key: const Key('project-board-members'),
+            padding: const EdgeInsets.fromLTRB(
+                AppSpacing.md, 0, AppSpacing.md, AppSpacing.sm),
+            child: widget.projectAgents.isEmpty
+                ? Text('暂无参与成员', style: theme.textTheme.labelMedium)
+                : Wrap(
+                    spacing: AppSpacing.sm,
+                    runSpacing: AppSpacing.xs,
+                    children: <Widget>[
+                      for (final Agent a in widget.projectAgents)
+                        _ProjectMemberChip(
+                          agent: a,
+                          vendor: widget.vendorFor?.call(a.agentId) ??
+                              (a.product.isEmpty ? null : a.product),
+                          state: deriveAgentState(
+                              a, widget.tasks, widget.approvals),
+                          hasPendingApproval: widget.approvals.any(
+                              (Approval ap) =>
+                                  ap.status == 'pending' &&
+                                  ap.target == a.agentId),
+                        ),
+                    ],
+                  ),
+          ),
         // Two-zone tab switcher
         Padding(
           padding: const EdgeInsets.fromLTRB(
@@ -727,6 +766,86 @@ class _KindChip extends StatelessWidget {
             fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// 项目看板参与成员一枚: 头像 + 名字 + 状态 (#zni0y5)。
+/// 头像走调用方 vendorFor (与成员列表同一 vendor 规则), 状态走
+/// deriveAgentState 单一规则, 不按 presence 自创在线判定。
+class _ProjectMemberChip extends StatelessWidget {
+  const _ProjectMemberChip({
+    required this.agent,
+    required this.vendor,
+    required this.state,
+    required this.hasPendingApproval,
+  });
+
+  final Agent agent;
+  final String? vendor;
+  final AgentState state;
+  final bool hasPendingApproval;
+
+  String get _label {
+    if (agent.presenceState == 'lease_expired') return '租约到期';
+    switch (state) {
+      case AgentState.running:
+        return '运行中';
+      case AgentState.idle:
+        return '在线';
+      case AgentState.waiting:
+        return hasPendingApproval ? '等批准' : '还没连上';
+      case AgentState.offline:
+        if (agent.isDisconnected) return '已断开';
+        return agent.status.toLowerCase() == 'suspended' ? '已暂停' : '离线';
+    }
+  }
+
+  Color get _dotColor {
+    switch (state) {
+      case AgentState.running:
+      case AgentState.idle:
+        return AppColors.statusGreen;
+      case AgentState.waiting:
+        return AppColors.statusAmber;
+      case AgentState.offline:
+        return AppColors.statusRed;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    return Container(
+      padding: const EdgeInsets.symmetric(
+          horizontal: AppSpacing.sm, vertical: AppSpacing.xs),
+      decoration: BoxDecoration(
+        color: AppColors.glassFill(context),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: AppColors.glassBorder(context)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          VendorAvatar(vendor: vendor, name: agent.displayName, size: 20),
+          const SizedBox(width: AppSpacing.xs),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 120),
+            child: Text(agent.displayName,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.labelMedium),
+          ),
+          const SizedBox(width: AppSpacing.xs),
+          Container(
+            width: 7,
+            height: 7,
+            decoration: BoxDecoration(shape: BoxShape.circle, color: _dotColor),
+          ),
+          const SizedBox(width: 4),
+          Text(_label, style: theme.textTheme.labelSmall),
+        ],
       ),
     );
   }

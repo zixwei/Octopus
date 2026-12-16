@@ -5,6 +5,7 @@ import 'package:octopus/core/api_client.dart';
 import 'package:octopus/core/auth_store.dart';
 import 'package:octopus/core/errors.dart';
 import 'package:octopus/core/models.dart';
+import 'package:octopus/core/vendor_logos.dart' show VendorAvatar;
 import 'package:octopus/pages/global_board_pane.dart';
 import 'package:octopus/pages/project_dialog.dart';
 import 'package:octopus/pages/workspace_hubs.dart';
@@ -414,6 +415,106 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('YPP 专属任务'), findsOneWidget);
     expect(find.text('Octopus 专属任务'), findsNothing);
+  });
+
+  testWidgets('GlobalBoardPane 项目看板显示参与成员头像/名字/在线状态 (#zni0y5)',
+      (WidgetTester tester) async {
+    final _FakeBoardApiClient api = _FakeBoardApiClient();
+    const ProjectItem proj = ProjectItem(
+      projectId: 'proj-oct',
+      name: 'Octopus 项目',
+      memberAgentIds: <String>['guse', 'wuse'],
+    );
+    await tester.pumpWidget(_wrap(
+      SizedBox(
+        width: 360,
+        height: 600,
+        child: GlobalBoardPane(
+          tasks: const <TaskItem>[],
+          project: proj,
+          projectAgents: const <Agent>[
+            // product 为空, 头像只能靠 vendorFor 本地映射出官方 logo。
+            Agent(
+                agentId: 'guse',
+                name: 'guse',
+                status: 'Active',
+                presenceState: 'online'),
+            Agent(
+                agentId: 'wuse',
+                name: 'wuse',
+                status: 'Active',
+                presenceState: 'offline'),
+            // 心跳在线但已暂停: 单一规则判离线, 不显绿在线。
+            Agent(
+                agentId: 'susp',
+                name: 'susp',
+                status: 'Suspended',
+                presenceState: 'online'),
+            Agent(
+                agentId: 'pend',
+                name: 'pend',
+                status: 'Pending',
+                presenceState: 'online'),
+            Agent(
+                agentId: 'lease',
+                name: 'lease',
+                status: 'Active',
+                presenceState: 'lease_expired'),
+            // 旧 Hub 只有 legacy presence。
+            Agent(
+                agentId: 'legacy',
+                name: 'legacy',
+                status: 'Active',
+                presence: 'offline'),
+            Agent(
+                agentId:
+                    'verylongmembernamethatmightoverflowthenarrowboard',
+                name: 'verylongmembernamethatmightoverflowthenarrowboard',
+                status: 'Active',
+                presenceState: 'online'),
+          ],
+          vendorFor: (String id) => id == 'guse' ? 'Muse' : null,
+          onClose: () {},
+        ),
+      ),
+      api,
+    ));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('project-board-members')), findsOneWidget);
+    expect(find.text('guse'), findsOneWidget);
+    expect(find.text('wuse'), findsOneWidget);
+    // guse + 长名在线; wuse/legacy 离线; 其余各一。
+    expect(find.text('在线'), findsNWidgets(2));
+    expect(find.text('离线'), findsNWidgets(2));
+    expect(find.text('已暂停'), findsOneWidget);
+    expect(find.text('还没连上'), findsOneWidget);
+    expect(find.text('租约到期'), findsOneWidget);
+    // F1: vendorFor 映射的官方 logo 真渲染 (Image), 不是字母圆。
+    final Finder guseAvatar = find.ancestor(
+        of: find.text('guse'), matching: find.byType(Row));
+    expect(
+        find.descendant(of: guseAvatar, matching: find.byType(VendorAvatar)),
+        findsOneWidget);
+    expect(find.descendant(of: guseAvatar, matching: find.byType(Image)),
+        findsOneWidget);
+    // 长名省略不溢出。
+    expect(tester.takeException(), isNull);
+
+    // 无成员时显空态, 不留白。
+    await tester.pumpWidget(_wrap(
+      SizedBox(
+        width: 360,
+        height: 600,
+        child: GlobalBoardPane(
+          tasks: const <TaskItem>[],
+          project: proj,
+          onClose: () {},
+        ),
+      ),
+      api,
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('暂无参与成员'), findsOneWidget);
   });
 
   testWidgets('project rename entry: board pencil and dialog validation',
