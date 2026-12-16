@@ -445,11 +445,11 @@ def test_whitespace_files_dir_means_unset(tmp_path):
     assert proc.stdout.strip() == repr(str(tmp_path / "ext-files"))
 
 
-def _run_backup_snippet(env):
+def _run_backup_snippet(env, cwd=None):
     return subprocess.run(
         [sys.executable, "-"],
         input=_embedded_snippet("hub-backup").encode(),
-        env=env, capture_output=True, timeout=60)
+        env=env, cwd=cwd, capture_output=True, timeout=60)
 
 
 def _backup_members(proc):
@@ -576,6 +576,106 @@ def test_backup_verify_rejects_link_and_empty_db(tmp_path):
             payload = b"" if label == "empty-db" else b"db-bytes"
             db_info.size = len(payload)
             tar.addfile(db_info, io.BytesIO(payload))
+            build(tar)
+        proc = subprocess.run(
+            [sys.executable, "-", str(archive)],
+            input=snippet.encode(), capture_output=True, timeout=60)
+        assert proc.returncode != 0, label
+
+
+@pytest.mark.parametrize("tilde", ["~/files", "~root/files"])
+def test_backup_files_dir_tilde_is_literal_like_app(hub_data_dir, tilde):
+    """wuse F5: the app never expanduser()s AI_FLEET_FILES_DIR, so
+    "~/files" is a literal relative dir under the container
+    WORKDIR. The backup snippet must archive that same literal
+    dir, not $HOME/files (which silently backed up the wrong
+    directory while the app's real files were missing)."""
+    tmp_path, _, env = hub_data_dir
+    work = _outside_dir(tmp_path) / "work"
+    literal = work / tilde
+    literal.mkdir(parents=True, exist_ok=True)
+    (literal / "app.txt").write_text("app-real-files")
+    home = _outside_dir(tmp_path) / "home"
+    (home / "files").mkdir(parents=True, exist_ok=True)
+    (home / "files" / "home.txt").write_text("wrong-dir")
+    env = dict(env, HOME=str(home), AI_FLEET_FILES_DIR=tilde)
+    members, contents = _backup_members(
+        _run_backup_snippet(env, cwd=work))
+    assert contents["external-files/app.txt"] == b"app-real-files"
+    assert "external-files/home.txt" not in members
+
+
+def test_backup_hardlinked_files_are_plain_copies(hub_data_dir):
+    """wuse M3: two hard links to one inode must both back up as
+    regular files with bytes, not an LNKTYPE entry the host-side
+    check rejects (which blocked the whole upgrade)."""
+    tmp_path, _, env = hub_data_dir
+    tenant = tmp_path / "shared-files" / "tenant-a"
+    (tenant / "orig.txt").write_text("hardlinked-bytes")
+    os.link(tenant / "orig.txt", tenant / "copy.txt")
+    members, contents = _backup_members(_run_backup_snippet(env))
+    for name in ("orig.txt", "copy.txt"):
+        member = members[f"data/shared-files/tenant-a/{name}"]
+        assert member.isfile() and not member.islnk()
+        assert contents[
+            f"data/shared-files/tenant-a/{name}"] == b"hardlinked-bytes"
+
+
+def test_backup_deep_tree_no_recursion_error(hub_data_dir):
+    """wuse M5: a tree deeper than the interpreter recursion
+    limit must still back up (iterative walk), not abort."""
+    tmp_path, _, env = hub_data_dir
+    depth = 1100
+    deep = tmp_path / "shared-files" / "tenant-a"
+    for _ in range(depth):
+        deep = deep / "d"
+    deep.mkdir(parents=True)
+    (deep / "leaf.txt").write_text("deep-leaf")
+    try:
+        members, contents = _backup_members(_run_backup_snippet(env))
+    finally:
+        (deep / "leaf.txt").unlink(missing_ok=True)
+        node = deep
+        for _ in range(depth):
+            node.rmdir()
+            node = node.parent
+    leaf = "data/shared-files/tenant-a/" + "d/" * depth + "leaf.txt"
+    assert contents[leaf] == b"deep-leaf"
+
+
+def test_backup_verify_rejects_special_and_escaping_members(tmp_path):
+    """wuse M4: host-side check whitelists regular files/dirs
+    under data/, external/, external-files/ only; FIFO/device
+    members and absolute/".."/foreign-prefix names are refused."""
+    snippet = _embedded_snippet("备份包缺")
+
+    def typed(name, type_):
+        info = tarfile.TarInfo(name)
+        info.type = type_
+        return info
+
+    def plain(name):
+        info = tarfile.TarInfo(name)
+        info.size = 1
+        return info, io.BytesIO(b"x")
+
+    cases = {
+        "fifo": lambda tar: tar.addfile(
+            typed("data/fifo", tarfile.FIFOTYPE)),
+        "chrdev": lambda tar: tar.addfile(
+            typed("data/dev", tarfile.CHRTYPE)),
+        "hardlink": lambda tar: tar.addfile(
+            typed("data/copy", tarfile.LNKTYPE)),
+        "absolute": lambda tar: tar.addfile(*plain("/etc/passwd")),
+        "dotdot": lambda tar: tar.addfile(*plain("data/../evil")),
+        "foreign": lambda tar: tar.addfile(*plain("etc/passwd")),
+    }
+    for label, build in cases.items():
+        archive = tmp_path / f"{label}.tar.gz"
+        with tarfile.open(archive, "w:gz") as tar:
+            db_info = tarfile.TarInfo("data/fleet.db")
+            db_info.size = 8
+            tar.addfile(db_info, io.BytesIO(b"db-bytes"))
             build(tar)
         proc = subprocess.run(
             [sys.executable, "-", str(archive)],

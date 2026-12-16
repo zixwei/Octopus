@@ -270,7 +270,7 @@ try:
         except (OSError, RuntimeError):
             return True
 
-    def add_dereferenced(tar, path, arcname, stack=()):
+    def add_dereferenced(tar, root, root_arcname):
         # F4: tarfile defaults to storing symlink entries only, so a
         # master key / shared-files / FILES_DIR symlinked outside
         # /data would back up as a dangling link and the content
@@ -278,31 +278,42 @@ try:
         # content under the logical arcname instead. Broken links,
         # directory cycles and special files fail closed: a backup
         # that cannot contain the content must abort the upgrade.
-        path = Path(path)
-        if not path.exists():
-            print(f"hub-backup: {path} is a broken symlink or "
-                  "missing; refusing incomplete backup",
-                  file=sys.stderr)
-            sys.exit(1)
-        real = path.resolve()
-        if real.is_dir():
-            if real in stack:
-                print(f"hub-backup: symlink cycle at {path} -> "
-                      f"{real}; refusing incomplete backup",
+        # Iterative (M5): a legitimately deep tree must not die on
+        # RecursionError. Ancestry stack per pending entry keeps
+        # cycle detection exact without recursion.
+        pending = [(Path(root), root_arcname, ())]
+        while pending:
+            path, arcname, stack = pending.pop()
+            if not path.exists():
+                print(f"hub-backup: {path} is a broken symlink or "
+                      "missing; refusing incomplete backup",
                       file=sys.stderr)
                 sys.exit(1)
-            tar.add(real, arcname=arcname, recursive=False)
-            for entry in sorted(real.iterdir()):
-                add_dereferenced(tar, entry,
-                                 f"{arcname}/{entry.name}",
-                                 stack + (real,))
-        elif real.is_file():
-            tar.add(real, arcname=arcname, recursive=False)
-        else:
-            print(f"hub-backup: {path} is not a regular file or "
-                  "directory; refusing incomplete backup",
-                  file=sys.stderr)
-            sys.exit(1)
+            real = path.resolve()
+            if real.is_dir():
+                if real in stack:
+                    print(f"hub-backup: symlink cycle at {path} -> "
+                          f"{real}; refusing incomplete backup",
+                          file=sys.stderr)
+                    sys.exit(1)
+                tar.add(real, arcname=arcname, recursive=False)
+                for entry in reversed(sorted(real.iterdir())):
+                    pending.append(
+                        (entry, f"{arcname}/{entry.name}",
+                         stack + (real,)))
+            elif real.is_file():
+                # M3: tarfile turns a second hard link to an inode
+                # it already archived into an LNKTYPE entry, which
+                # the host-side check then rejects and blocks the
+                # upgrade. Forget seen inodes so every file is a
+                # plain regular-file copy with its bytes in the archive.
+                tar.inodes.clear()
+                tar.add(real, arcname=arcname, recursive=False)
+            else:
+                print(f"hub-backup: {path} is not a regular file or "
+                      "directory; refusing incomplete backup",
+                      file=sys.stderr)
+                sys.exit(1)
 
     with tarfile.open(fileobj=sys.stdout.buffer, mode="w:gz") as tar:
         tar.add(snap, arcname=f"data/{db_path.name}")
@@ -311,8 +322,14 @@ try:
                 continue
             add_dereferenced(tar, child, f"data/{child.name}")
         files_dir = os.environ.get("AI_FLEET_FILES_DIR", "").strip()
-        if files_dir:
-            files_dir = str(Path(files_dir).expanduser())
+        # F5: do NOT expanduser() here. The app (config.FILES_DIR /
+        # shared_files.files_root) never expands "~" for FILES_DIR,
+        # so "~/files" is a literal relative directory under the
+        # container WORKDIR; this snippet runs in that same
+        # container and must archive exactly the directory the app
+        # uses. Expanding here silently backed up $HOME/files
+        # instead. (The master-key file below is the opposite: the
+        # app expanduser()s it, so the snippet does too.)
         if files_dir and outside(files_dir):
             fd = Path(files_dir)
             if not fd.is_dir():
@@ -366,12 +383,22 @@ if db_member is None or not db_member.isfile() or db_member.size <= 0:
     print("hub_update: 备份包缺非空普通文件 data/fleet.db, "
           f"内容: {sorted(by_name)}", file=sys.stderr)
     sys.exit(1)
-# F4: no link entries may survive into the archive; a symlink
-# member means its target content is not in the backup.
-links = [m.name for m in members if m.issym() or m.islnk()]
-if links:
-    print(f"hub_update: 备份包含链接条目 (目标内容不在包里): "
-          f"{links}", file=sys.stderr)
+# F4/M4: member whitelist. Only regular files and directories
+# under the three fixed prefixes may survive into the archive:
+# a link member means its target content is not in the backup,
+# and FIFO/device members or absolute/".." names can only come
+# from a raced or hand-made archive, never from the snippet.
+bad = []
+for m in members:
+    name = m.name.rstrip("/")
+    parts = name.split("/") if name else []
+    if (not parts or "" in parts or ".." in parts
+            or parts[0] not in ("data", "external", "external-files")
+            or not (m.isfile() or m.isdir())):
+        bad.append(m.name)
+if bad:
+    print(f"hub_update: 备份包含非法条目 (链接/特殊文件/越界路径, "
+          f"目标内容不在包里): {bad}", file=sys.stderr)
     sys.exit(1)
 for key_name in ("data/secret-master.key",
                  "external/secret-master.key"):

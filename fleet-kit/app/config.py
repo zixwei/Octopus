@@ -119,6 +119,9 @@ NEXUS_MODEL = os.environ.get("AI_FLEET_NEXUS_MODEL", "")
 
 # strip: 空白值与空串同为未设置, 与备份片段/secret_vault 口径一致,
 # 否则 " " 会被当相对目录用、备份却跳过 external-files 静默漏备。
+# 不 expanduser: "~/files" 是容器 WORKDIR 下的字面相对目录, 备份
+# 片段必须同口径不展开, 否则备的是 $HOME/files 静默备错 (F5)。
+# 改这里的口径必须同步 hub_update.sh 备份片段, 反之亦然。
 FILES_DIR = os.environ.get("AI_FLEET_FILES_DIR", "").strip()
 FILE_MAX_BYTES = _int_env("AI_FLEET_FILE_MAX_BYTES", 25 * 1024 * 1024, 1)
 FILE_TENANT_MAX_BYTES = _int_env(
