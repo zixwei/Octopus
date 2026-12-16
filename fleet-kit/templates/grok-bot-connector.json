@@ -1,0 +1,9 @@
+{
+  "_comment": "Fill-in sheet for Grok Bot > Connect apps > Add a custom connector. This is not an import file. Replace the placeholder host with your Hub public HTTPS origin. Leave Client ID/Secret empty to use Dynamic Client Registration; the Hub issues no client secret.",
+  "name": "Octopus",
+  "type": "Remote HTTPS",
+  "server_url": "https://octopus.example.com/mcp",
+  "http_headers": {},
+  "oauth_client_id": "",
+  "oauth_client_secret": ""
+}

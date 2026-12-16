@@ -31,11 +31,16 @@ void main() {
     expect(connectableAgentById('manus')!.hasApiKeyOption, isFalse);
     expect(connectableAgentById('cue')!.hasApiKeyOption, isFalse);
     expect(connectableAgentById('grok')!.vendorLabel, 'xAI');
-    expect(connectableAgentById('grok')!.guide, contains('api.x.ai'));
+    expect(connectableAgentById('grok')!.guide, contains('不是普通轮询成员'));
+    expect(connectableAgentById('grok')!.guide, contains('grok.com/connectors'));
+    expect(connectableAgentById('grok')!.guide, contains('remote MCP'));
     expect(connectableAgentById('grok')!.guide, contains('不要混填'));
+    expect(connectableAgentById('grok-bot')!.guide, contains('不是普通轮询成员'));
     expect(connectableAgentById('grok-bot')!.guide, contains('UNKNOWN'));
-    expect(connectableAgentById('grok-bot')!.guide, contains('连接码'));
+    expect(connectableAgentById('grok-bot')!.guide, contains('Connect apps'));
+    expect(connectableAgentById('cursor')!.guide, contains('不是普通轮询成员'));
     expect(connectableAgentById('cursor')!.guide, contains('.cursor/mcp.json'));
+    expect(connectableAgentById('cursor')!.guide, contains('Cloud Agents'));
     expect(VENDOR_LOGOS['cursor'], 'assets/vendor/logo-cursor.png');
     expect(connectableAgentById('perplexity')!.guide,
         contains('api.perplexity.ai/mcp'));

@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "octopus": {
+      "url": "https://octopus.example.com/mcp"
+    }
+  }
+}
