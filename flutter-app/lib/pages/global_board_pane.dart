@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../core/api_client.dart';
 import '../core/errors.dart';
 import '../core/models.dart';
+import '../core/vendor_logos.dart' show VendorAvatar;
 import '../theme/app_theme.dart';
 import 'project_dialog.dart';
 
@@ -287,6 +288,24 @@ class _GlobalBoardPaneState extends ConsumerState<GlobalBoardPane> {
             ],
           ),
         ),
+        // #zni0y5: 项目看板参与成员 (头像/名字/在线状态), 数据即调用方
+        // 已按 project.memberAgentIds 过滤传入的 projectAgents。
+        if (widget.project != null)
+          Padding(
+            key: const Key('project-board-members'),
+            padding: const EdgeInsets.fromLTRB(
+                AppSpacing.md, 0, AppSpacing.md, AppSpacing.sm),
+            child: widget.projectAgents.isEmpty
+                ? Text('暂无参与成员', style: theme.textTheme.labelMedium)
+                : Wrap(
+                    spacing: AppSpacing.sm,
+                    runSpacing: AppSpacing.xs,
+                    children: <Widget>[
+                      for (final Agent a in widget.projectAgents)
+                        _ProjectMemberChip(agent: a),
+                    ],
+                  ),
+          ),
         // Two-zone tab switcher
         Padding(
           padding: const EdgeInsets.fromLTRB(
@@ -727,6 +746,53 @@ class _KindChip extends StatelessWidget {
             fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// 项目看板参与成员一枚: 头像 + 名字 + 在线/离线 (#zni0y5)。
+class _ProjectMemberChip extends StatelessWidget {
+  const _ProjectMemberChip({required this.agent});
+
+  final Agent agent;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final bool online = agent.presenceState == 'online' ||
+        (agent.presenceState.isEmpty && agent.presence == 'online');
+    return Container(
+      padding: const EdgeInsets.symmetric(
+          horizontal: AppSpacing.sm, vertical: AppSpacing.xs),
+      decoration: BoxDecoration(
+        color: AppColors.glassFill(context),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: AppColors.glassBorder(context)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          VendorAvatar(
+            vendor: agent.product.isEmpty ? null : agent.product,
+            name: agent.displayName,
+            size: 20,
+          ),
+          const SizedBox(width: AppSpacing.xs),
+          Text(agent.displayName, style: theme.textTheme.labelMedium),
+          const SizedBox(width: AppSpacing.xs),
+          Container(
+            width: 7,
+            height: 7,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: online ? AppColors.statusGreen : AppColors.statusRed,
+            ),
+          ),
+          const SizedBox(width: 4),
+          Text(online ? '在线' : '离线',
+              style: theme.textTheme.labelSmall),
+        ],
       ),
     );
   }

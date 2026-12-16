@@ -416,6 +416,62 @@ void main() {
     expect(find.text('Octopus 专属任务'), findsNothing);
   });
 
+  testWidgets('GlobalBoardPane 项目看板显示参与成员头像/名字/在线状态 (#zni0y5)',
+      (WidgetTester tester) async {
+    final _FakeBoardApiClient api = _FakeBoardApiClient();
+    const ProjectItem proj = ProjectItem(
+      projectId: 'proj-oct',
+      name: 'Octopus 项目',
+      memberAgentIds: <String>['guse', 'wuse'],
+    );
+    await tester.pumpWidget(_wrap(
+      SizedBox(
+        width: 360,
+        height: 600,
+        child: GlobalBoardPane(
+          tasks: const <TaskItem>[],
+          project: proj,
+          projectAgents: const <Agent>[
+            Agent(
+                agentId: 'guse',
+                name: 'guse',
+                status: 'Active',
+                presenceState: 'online'),
+            Agent(
+                agentId: 'wuse',
+                name: 'wuse',
+                status: 'Active',
+                presenceState: 'offline'),
+          ],
+          onClose: () {},
+        ),
+      ),
+      api,
+    ));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('project-board-members')), findsOneWidget);
+    expect(find.text('guse'), findsOneWidget);
+    expect(find.text('wuse'), findsOneWidget);
+    expect(find.text('在线'), findsOneWidget);
+    expect(find.text('离线'), findsOneWidget);
+
+    // 无成员时显空态, 不留白。
+    await tester.pumpWidget(_wrap(
+      SizedBox(
+        width: 360,
+        height: 600,
+        child: GlobalBoardPane(
+          tasks: const <TaskItem>[],
+          project: proj,
+          onClose: () {},
+        ),
+      ),
+      api,
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('暂无参与成员'), findsOneWidget);
+  });
+
   testWidgets('project rename entry: board pencil and dialog validation',
       (WidgetTester tester) async {
     final _FakeBoardApiClient api = _FakeBoardApiClient();
