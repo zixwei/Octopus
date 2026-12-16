@@ -2485,7 +2485,16 @@ async def watch_deliveries(
     wait = min(float(wait), float(max_wait))
     deadline = time.monotonic() + wait
     started = time.monotonic()
+    last_presence_touch = started
     while True:
+        # A hanging long-poll is proof of life for its whole duration,
+        # not just at auth time: renew last_seen every ~25s (the touch
+        # itself is throttled) so a connected agent never flickers
+        # offline while its connection is open (2026-12-16 muse/guse).
+        if time.monotonic() - last_presence_touch >= 25:
+            last_presence_touch = time.monotonic()
+            await run_in_threadpool(
+                identity.touch_presence, tenant_id, agent_id)
         events = await run_in_threadpool(
             db.watch_deliveries, tenant_id, agent_id, since, limit)
         batched_peek = wake_notify.peek_batched(tenant_id, agent_id)
