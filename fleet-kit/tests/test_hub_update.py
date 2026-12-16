@@ -627,9 +627,12 @@ def test_backup_deep_tree_no_recursion_error(hub_data_dir):
     tmp_path, _, env = hub_data_dir
     depth = 1100
     deep = tmp_path / "shared-files" / "tenant-a"
+    # Build iteratively: mkdir(parents=True) recurses per level in
+    # pathlib and dies with RecursionError before the backup snippet
+    # (the thing under test) ever runs.
     for _ in range(depth):
         deep = deep / "d"
-    deep.mkdir(parents=True)
+        deep.mkdir()
     (deep / "leaf.txt").write_text("deep-leaf")
     try:
         members, contents = _backup_members(_run_backup_snippet(env))
