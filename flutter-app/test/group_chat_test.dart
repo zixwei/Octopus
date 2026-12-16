@@ -407,6 +407,27 @@ void main() {
     expect(find.text('@ALICE'), findsNothing);
   });
 
+  testWidgets('@全体 picks all: sends the all sentinel, count is expanded',
+      (WidgetTester tester) async {
+    final _GroupFakeApiClient api = _GroupFakeApiClient();
+    await tester.pumpWidget(_wrap(const AgentsPage(), api));
+    await _settle(tester);
+    await tester.tap(find.text('普通群').first);
+    await _settle(tester);
+    await tester.tap(find.byTooltip('@ 选成员'));
+    await _settle(tester);
+    await tester.tap(
+        find.widgetWithText(SimpleDialogOption, '@全体 (urgent 唤醒全员)'));
+    await _settle(tester);
+    expect(find.text('@全体'), findsOneWidget);
+    expect(find.text('将投递给 2 个成员'), findsOneWidget);
+    await tester.enterText(find.byType(TextField).last, '全员确认');
+    await tester.tap(find.widgetWithText(FilledButton, '发送'));
+    await _settle(tester);
+    expect(api.lastText, '全员确认');
+    expect(api.lastMentions, <String>['all']);
+  });
+
   testWidgets('info dialog: 移出 disabled when only one member is left',
       (WidgetTester tester) async {
     final GroupChat solo = GroupChat(
