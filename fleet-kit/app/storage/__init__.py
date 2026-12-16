@@ -4204,15 +4204,25 @@ def list_messages(task_id):
         if created is not None and first_at is not None:
             duration = max(0, int((created - first_at).total_seconds()))
         payload = d["payload"] if isinstance(d["payload"], dict) else {}
+        # #malx5y: label provenance. Hub-derived steps are agent
+        # message count, not tool steps, and Hub-derived duration is
+        # elapsed time including waiting; only agent-reported payload
+        # values may be shown as 步骤/用时.
         steps = payload.get("steps")
+        steps_source = "reported"
         if not isinstance(steps, int) or isinstance(steps, bool):
             steps = agent_steps
+            steps_source = "messages"
         steps = max(0, steps)
         reported = payload.get("duration_seconds")
+        duration_source = "elapsed"
         if isinstance(reported, (int, float)) and not isinstance(
                 reported, bool):
             duration = max(0, int(reported))
-        d["meta"] = {"steps": steps, "duration_seconds": duration}
+            duration_source = "reported"
+        d["meta"] = {"steps": steps, "duration_seconds": duration,
+                     "steps_source": steps_source,
+                     "duration_source": duration_source}
         out.append(d)
     return out
 

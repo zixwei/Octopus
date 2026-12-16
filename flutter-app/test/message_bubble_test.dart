@@ -54,8 +54,21 @@ void main() {
           messageId: 'meta',
           steps: 1,
           durationSeconds: 96,
+          stepsSource: 'reported',
+          durationSource: 'reported',
         ).metaLine,
         '步骤 1 · 用时 1分36秒',
+      );
+      // #malx5y: Hub-derived counts are messages/elapsed, not steps.
+      expect(
+        const TaskMessage(
+          messageId: 'meta2',
+          steps: 3,
+          durationSeconds: 96,
+          stepsSource: 'messages',
+          durationSource: 'elapsed',
+        ).metaLine,
+        '回复 3 条 · 历时 1分36秒',
       );
     });
   });

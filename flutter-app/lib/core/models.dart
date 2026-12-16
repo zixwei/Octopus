@@ -1447,6 +1447,8 @@ class TaskMessage {
     this.createdAt,
     this.steps,
     this.durationSeconds,
+    this.stepsSource,
+    this.durationSource,
     this.idempotencyKey,
   });
 
@@ -1465,6 +1467,12 @@ class TaskMessage {
   /// seconds from the task's first message to this one.
   final int? steps;
   final int? durationSeconds;
+
+  /// Provenance (#malx5y): 'reported' = agent self-reported tool
+  /// steps / work duration; 'messages' = Hub counted agent messages;
+  /// 'elapsed' = wall-clock since first message, waiting included.
+  final String? stepsSource;
+  final String? durationSource;
 
   /// 发送方幂等键 (Hub messages.idempotency_key): 本地乐观气泡靠它
   /// 与服务端回声对账去重 (#udc1vb)。
@@ -1506,8 +1514,14 @@ class TaskMessage {
   String? get metaLine {
     if (steps == null && durationSeconds == null) return null;
     final parts = <String>[
-      if (steps != null) '步骤 $steps',
-      if (durationSeconds != null) '用时 ${_formatDuration(durationSeconds!)}',
+      // Only self-reported counts are tool steps; Hub-derived counts
+      // are agent messages and must say so (#malx5y).
+      if (steps != null)
+        stepsSource == 'reported' ? '步骤 $steps' : '回复 $steps 条',
+      if (durationSeconds != null)
+        durationSource == 'reported'
+            ? '用时 ${_formatDuration(durationSeconds!)}'
+            : '历时 ${_formatDuration(durationSeconds!)}',
     ];
     return parts.join(' · ');
   }
@@ -1542,6 +1556,10 @@ class TaskMessage {
       durationSeconds: meta?['duration_seconds'] is num
           ? (meta!['duration_seconds'] as num).toInt()
           : null,
+      stepsSource: readString(meta ?? const <String, dynamic>{},
+          'steps_source'),
+      durationSource: readString(meta ?? const <String, dynamic>{},
+          'duration_source'),
       idempotencyKey: readString(json, 'idempotency_key'),
     );
   }
