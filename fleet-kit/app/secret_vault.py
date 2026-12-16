@@ -56,6 +56,13 @@ MASTER_KEY_FILENAME = "secret-master.key"
 
 NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 VALUE_MAX_BYTES = 64 * 1024
+
+# Hub-internal secrets: written by the owner in the app, read only by
+# Hub code itself (get_for_hub), never grantable to / readable by an
+# agent. The wake-email SMTP account lives here as one JSON value --
+# not in .env, not in any external vault.
+WAKE_SMTP_SECRET_NAME = "octopus-wake-smtp"
+HUB_ONLY_SECRETS = frozenset({WAKE_SMTP_SECRET_NAME})
 _NONCE_BYTES = 12  # 96-bit, the AES-GCM standard nonce size
 
 
@@ -254,6 +261,10 @@ def put_secret(tenant_id: str, name: str, value: str,
     grants = None
     if agent_ids is not None:
         grants = _validate_grant_agents(tenant_id, agent_ids)
+    if name in HUB_ONLY_SECRETS:
+        # Hub-internal (e.g. wake SMTP): an agent grant would hand the
+        # credential to that agent. Force zero grants on every write.
+        grants = []
     nonce, ciphertext, kid = _encrypt(
         current_master_key(), tenant_id, name, value)
     now = now_iso()
@@ -280,6 +291,8 @@ def delete_secret(tenant_id: str, name: str) -> bool:
 def set_grants(tenant_id: str, name: str, agent_ids) -> dict:
     if not valid_secret_name(name):
         raise VaultError("invalid_secret_name")
+    if name in HUB_ONLY_SECRETS and agent_ids:
+        raise VaultError("hub_only_secret")
     grants = _validate_grant_agents(tenant_id, agent_ids)
     if not db.set_secret_grants(tenant_id, name, grants, now_iso()):
         raise VaultError("secret_not_found")
@@ -292,6 +305,7 @@ def list_for_agent(tenant_id: str, agent_id: str) -> list[dict]:
     return [
         {"name": row["name"], "updated_at": row["updated_at"]}
         for row in db.list_granted_secrets(tenant_id, agent_id)
+        if row["name"] not in HUB_ONLY_SECRETS
     ]
 
 
@@ -299,11 +313,28 @@ def get_for_agent(tenant_id: str, agent_id: str, name: str) -> str:
     """The one place plaintext leaves the vault. Raises VaultError
     ("secret_not_granted") for ungranted AND nonexistent names alike,
     so an agent cannot probe which secrets exist."""
-    if not valid_secret_name(name):
+    if not valid_secret_name(name) or name in HUB_ONLY_SECRETS:
         raise VaultError("secret_not_granted")
     row = db.get_granted_secret(tenant_id, name, agent_id)
     if row is None:
         raise VaultError("secret_not_granted")
+    keys = [current_master_key(), *_old_master_keys()]
+    return _decrypt(keys, tenant_id, name, row)
+
+
+def get_for_hub(tenant_id: str, name: str) -> str | None:
+    """Plaintext for Hub-internal use only (HUB_ONLY_SECRETS).
+
+    Returns None when the owner has not stored it yet. Any other name
+    is refused: this must never become a general owner read-back path.
+    No audit row per read (wake delivery reads on every send); the
+    write/delete of the secret is audited by the management endpoints.
+    """
+    if name not in HUB_ONLY_SECRETS:
+        raise VaultError("hub_only_secret")
+    row = db.get_secret(tenant_id, name)
+    if row is None:
+        return None
     keys = [current_master_key(), *_old_master_keys()]
     return _decrypt(keys, tenant_id, name, row)
 

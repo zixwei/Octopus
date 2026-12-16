@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -12,6 +13,10 @@ import '../widgets/app_top_bar.dart';
 /// 密钥库管理页 (docs/secret-vault.md): 新增 / 更新值 / 删除 /
 /// 授权给哪些 agent。页面只显示密钥名字与授权名单, 从不显示原文 --
 /// Hub 也不把原文发给管理端, 只有被授权的 agent 能取用。
+///
+/// 例外是页顶「唤醒发信 (SMTP)」: 发信账号以保留名 octopus-wake-smtp
+/// (JSON) 存进同一密钥库, 只由 Hub 自己读来发唤醒邮件, 不授权给
+/// 任何成员、成员也取不到。不走 .env, 不走外部密钥库。
 class SecretsPage extends ConsumerStatefulWidget {
   const SecretsPage({super.key});
 
@@ -20,6 +25,19 @@ class SecretsPage extends ConsumerStatefulWidget {
 }
 
 class _SecretsPageState extends ConsumerState<SecretsPage> {
+  static const String wakeSmtpSecretName = 'octopus-wake-smtp';
+
+  SecretEntry? get _wakeSmtp {
+    for (final SecretEntry secret in _secrets) {
+      if (secret.name == wakeSmtpSecretName) return secret;
+    }
+    return null;
+  }
+
+  List<SecretEntry> get _genericSecrets => _secrets
+      .where((SecretEntry s) => s.name != wakeSmtpSecretName)
+      .toList();
+
   List<SecretEntry> _secrets = const <SecretEntry>[];
   List<Agent> _agents = const <Agent>[];
   bool _loading = true;
@@ -127,20 +145,238 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
         ),
       );
     }
-    if (_secrets.isEmpty) {
-      return const EmptyState(
-        icon: Icons.key_outlined,
-        title: '还没有密钥',
-        hint: '点右上角「新增密钥」, 存好后授权给需要用的成员。',
-      );
-    }
-    return ListView.separated(
-      itemCount: _secrets.length,
-      separatorBuilder: (BuildContext context, int index) =>
-          const SizedBox(height: AppSpacing.sm),
-      itemBuilder: (BuildContext context, int index) =>
-          _buildSecretCard(theme, _secrets[index]),
+    return ListView(
+      children: <Widget>[
+        _buildWakeSmtpCard(theme),
+        const SizedBox(height: AppSpacing.md),
+        if (_genericSecrets.isEmpty)
+          const SizedBox(
+            height: 220,
+            child: EmptyState(
+              icon: Icons.key_outlined,
+              title: '还没有密钥',
+              hint: '点右上角「新增密钥」, 存好后授权给需要用的成员。',
+            ),
+          )
+        else
+          for (final SecretEntry secret in _genericSecrets) ...<Widget>[
+            _buildSecretCard(theme, secret),
+            const SizedBox(height: AppSpacing.sm),
+          ],
+      ],
     );
+  }
+
+  Widget _buildWakeSmtpCard(ThemeData theme) {
+    final SecretEntry? smtp = _wakeSmtp;
+    return Card(
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppRadius.md),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(AppSpacing.md),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                const Icon(Icons.mail_outline, size: 20),
+                const SizedBox(width: AppSpacing.sm),
+                Expanded(
+                  child: Text('唤醒发信 (SMTP)',
+                      style: theme.textTheme.titleMedium),
+                ),
+                Chip(
+                  label: Text(smtp == null ? '未配置' : '已配置'),
+                ),
+              ],
+            ),
+            const SizedBox(height: AppSpacing.sm),
+            Text(
+              smtp == null
+                  ? '还没配发信账号, 成员的唤醒邮箱暂时只是登记, 发不出提醒邮件。'
+                      '在这里填 SMTP 账号, 加密存在 Hub 密钥库里, 成员取不到。'
+                  : '发信账号已存在 Hub 密钥库里, Hub 发唤醒邮件时自己读, '
+                      '成员取不到。'
+                      '${smtp.updatedAt == null ? '' : ' 更新于 ${_formatTime(smtp.updatedAt)}。'}'
+                      '账号原文不显示, 改账号就重新填一遍。',
+              style: theme.textTheme.bodySmall,
+            ),
+            const SizedBox(height: AppSpacing.sm),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: <Widget>[
+                if (smtp != null)
+                  TextButton(
+                    onPressed: () => _confirmDelete(smtp),
+                    child: Text('删除',
+                        style: TextStyle(color: theme.colorScheme.error)),
+                  ),
+                FilledButton(
+                  onPressed: _openWakeSmtpDialog,
+                  child: Text(smtp == null ? '填写发信账号' : '更新发信账号'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openWakeSmtpDialog() async {
+    final TextEditingController host = TextEditingController();
+    final TextEditingController port = TextEditingController(text: '465');
+    final TextEditingController username = TextEditingController();
+    final TextEditingController password = TextEditingController();
+    final TextEditingController from = TextEditingController();
+    final TextEditingController hubUrl = TextEditingController();
+    bool useSsl = true;
+    bool useTls = true;
+    String? dialogError;
+    bool saving = false;
+    await showDialog<void>(
+      context: context,
+      builder: (BuildContext dialogContext) {
+        return StatefulBuilder(
+          builder: (BuildContext context, StateSetter setDialogState) {
+            Widget field(TextEditingController controller, String label,
+                {String? hint, bool obscure = false}) {
+              return TextField(
+                controller: controller,
+                obscureText: obscure,
+                decoration: InputDecoration(labelText: label, hintText: hint),
+              );
+            }
+
+            return AlertDialog(
+              title: const Text('唤醒发信 (SMTP)'),
+              content: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    const Text('填好后加密存进 Hub 密钥库, 只写入、不回显, '
+                        '不授权给任何成员。Yahoo 邮箱用应用专用密码, '
+                        '服务器 smtp.mail.yahoo.com, 端口 465, 开 SSL。'),
+                    const SizedBox(height: AppSpacing.sm),
+                    field(host, 'SMTP 服务器', hint: 'smtp.mail.yahoo.com'),
+                    const SizedBox(height: AppSpacing.sm),
+                    field(port, '端口', hint: '465 (SSL) 或 587 (STARTTLS)'),
+                    const SizedBox(height: AppSpacing.sm),
+                    field(username, '发信邮箱账号', hint: 'name@yahoo.com'),
+                    const SizedBox(height: AppSpacing.sm),
+                    field(password, '密码 / 应用专用密码', obscure: true),
+                    const SizedBox(height: AppSpacing.sm),
+                    field(from, '发件人邮箱', hint: '通常同发信账号'),
+                    const SizedBox(height: AppSpacing.sm),
+                    field(hubUrl, 'Hub 地址 (可选, 写进提醒邮件)',
+                        hint: 'https://...'),
+                    SwitchListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('SSL 直连 (端口 465)'),
+                      value: useSsl,
+                      onChanged: (bool v) =>
+                          setDialogState(() => useSsl = v),
+                    ),
+                    SwitchListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('STARTTLS (端口 587, 非 SSL 时)'),
+                      value: useTls,
+                      onChanged: (bool v) =>
+                          setDialogState(() => useTls = v),
+                    ),
+                    if (dialogError != null) ...<Widget>[
+                      const SizedBox(height: AppSpacing.sm),
+                      Text(dialogError!,
+                          style: TextStyle(
+                              color: Theme.of(context).colorScheme.error)),
+                    ],
+                  ],
+                ),
+              ),
+              actions: <Widget>[
+                TextButton(
+                  onPressed:
+                      saving ? null : () => Navigator.of(dialogContext).pop(),
+                  child: const Text('取消'),
+                ),
+                FilledButton(
+                  onPressed: saving
+                      ? null
+                      : () async {
+                          final int? portValue =
+                              int.tryParse(port.text.trim());
+                          final String hostValue = host.text.trim();
+                          final String fromValue = from.text.trim();
+                          String? error;
+                          if (hostValue.isEmpty ||
+                              hostValue.contains(RegExp(r'\s|@|/'))) {
+                            error = 'SMTP 服务器不合法, 如 smtp.mail.yahoo.com。';
+                          } else if (portValue == null ||
+                              portValue < 1 ||
+                              portValue > 65535) {
+                            error = '端口不合法, 填 465 或 587。';
+                          } else if (!fromValue.contains('@')) {
+                            error = '发件人邮箱不合法。';
+                          } else if (username.text.trim().isEmpty !=
+                              password.text.isEmpty) {
+                            error = '账号和密码要么都填, 要么都留空。';
+                          }
+                          if (error != null) {
+                            setDialogState(() => dialogError = error);
+                            return;
+                          }
+                          setDialogState(() {
+                            saving = true;
+                            dialogError = null;
+                          });
+                          try {
+                            await ref.read(apiClientProvider).putSecret(
+                                  name: wakeSmtpSecretName,
+                                  value: jsonEncode(<String, Object?>{
+                                    'host': hostValue,
+                                    'port': portValue,
+                                    'username': username.text.trim(),
+                                    'password': password.text,
+                                    'from': fromValue,
+                                    'use_ssl': useSsl,
+                                    'use_tls': useTls,
+                                    'hub_url': hubUrl.text.trim(),
+                                  }),
+                                  agentIds: const <String>[],
+                                );
+                            if (dialogContext.mounted) {
+                              Navigator.of(dialogContext).pop();
+                            }
+                            await _load();
+                          } catch (e) {
+                            if (!dialogContext.mounted) return;
+                            setDialogState(() {
+                              saving = false;
+                              dialogError = e is ApiException
+                                  ? e.message
+                                  : '保存失败, 请稍后重试。';
+                            });
+                          }
+                        },
+                  child: const Text('保存到密钥库'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+    unawaited(Future<void>.delayed(const Duration(milliseconds: 400), () {
+      for (final TextEditingController c in <TextEditingController>[
+        host, port, username, password, from, hubUrl,
+      ]) {
+        c.dispose();
+      }
+    }));
   }
 
   Widget _buildSecretCard(ThemeData theme, SecretEntry secret) {

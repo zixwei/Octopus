@@ -12,7 +12,9 @@ group-chat message / @mention. Delivery rules:
   and reject replays. The secret itself is never returned by the API
   (only ``has_webhook_secret``).
 - Email is the fallback channel (like Crosswalk's mail wake): when
-  SMTP is configured (``AI_FLEET_SMTP_*``) the Hub sends a reminder
+  the owner has stored the SMTP account in the Hub secret vault
+  (app 密钥库 -> 唤醒发信, secret ``octopus-wake-smtp``, JSON; never
+  .env, never an external vault) the Hub sends a reminder
   mail carrying a task summary (title, sender, reason, excerpt) and
   the instruction to come back to the Hub and process it -- the mail
   itself is not the task channel. Webhook and email both fire when
@@ -83,11 +85,78 @@ REASONS = frozenset({
 
 LEVELS = ("urgent", "normal", "notice")
 
-def email_delivery_state():
-    """enabled only when a real SMTP transport is configured."""
-    if getattr(config, "SMTP_HOST", "") and getattr(config, "SMTP_FROM", ""):
-        return "enabled"
-    return "not_configured"
+def smtp_config(tenant_id):
+    """Wake SMTP account from the Hub secret vault, or None.
+
+    The owner fills it in the app (密钥库 -> 唤醒发信); it is stored as
+    one JSON secret (``octopus-wake-smtp``) that no agent can read or
+    be granted. Shape: {"host", "port", "username", "password",
+    "from", "use_ssl", "use_tls", "hub_url"}. Anything missing or
+    malformed is None (honestly not_configured), never a guess and
+    never an environment fallback.
+    """
+    if not tenant_id:
+        return None
+    try:
+        from app import secret_vault
+        raw = secret_vault.get_for_hub(
+            tenant_id, secret_vault.WAKE_SMTP_SECRET_NAME)
+    except Exception:  # noqa: BLE001 -- vault down = not configured
+        logger.exception("wake SMTP vault read failed for %s", tenant_id)
+        return None
+    if not raw:
+        return None
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    host = data.get("host")
+    sender = data.get("from")
+    if not isinstance(host, str) or not host.strip() \
+            or any(c.isspace() for c in host.strip()) \
+            or "@" in host or "/" in host:
+        return None
+    try:
+        sender = validate_email(sender)
+    except ValueError:
+        return None
+    if not sender:
+        return None
+    port = data.get("port", 587)
+    if isinstance(port, bool) or not isinstance(port, int) \
+            or not 1 <= port <= 65535:
+        return None
+    username = data.get("username") or ""
+    password = data.get("password") or ""
+    if not isinstance(username, str) or not isinstance(password, str):
+        return None
+    if bool(username) != bool(password):
+        return None
+    use_ssl = data.get("use_ssl", False)
+    use_tls = data.get("use_tls", True)
+    if not isinstance(use_ssl, bool) or not isinstance(use_tls, bool):
+        return None
+    hub_url = data.get("hub_url") or ""
+    if not isinstance(hub_url, str):
+        return None
+    hub_url = hub_url.strip()
+    if hub_url:
+        try:
+            hub_url = validate_webhook_url(hub_url) or ""
+        except ValueError:
+            return None
+    return {
+        "host": host.strip(), "port": port, "username": username,
+        "password": password, "from": sender, "use_ssl": use_ssl,
+        "use_tls": use_tls, "hub_url": hub_url,
+    }
+
+
+def email_delivery_state(tenant_id):
+    """enabled only when the vault holds a usable SMTP account."""
+    return "enabled" if smtp_config(tenant_id) else "not_configured"
 
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
@@ -150,7 +219,7 @@ def public_view(tenant_id, agent_id, row=None):
         "email": row.get("email"),
         "webhook_url": row.get("webhook_url"),
         "has_webhook_secret": bool(row.get("webhook_secret")),
-        "email_delivery": email_delivery_state(),
+        "email_delivery": email_delivery_state(tenant_id),
         "webhook_delivery": "enabled" if row.get("webhook_url") else "not_registered",
         "min_interval_seconds": _min_interval(),
         "wake_budget_max": _budget_max(),
@@ -246,7 +315,7 @@ def _task_summary(tenant_id, task_ids):
     return lines
 
 
-def build_email_wake(email, payload):
+def build_email_wake(email, payload, hub_url=""):
     """Subject + body of one wake mail (pure, unit-testable)."""
     reasons = payload.get("reasons") or []
     labels = [_REASON_LABELS.get(r, r) for r in reasons]
@@ -265,7 +334,7 @@ def build_email_wake(email, payload):
         lines += ["", "任务摘要:"] + summary
     if payload.get("group_chat_id"):
         lines.append(f"群聊编号: {payload['group_chat_id']}")
-    hub_url = (getattr(config, "HUB_PUBLIC_URL", "") or "").strip()
+    hub_url = (hub_url or "").strip()
     lines += [
         "",
         "收到这封邮件就是被唤醒了: 请回 Octopus Hub 拉取收件箱/任务并处理,"
@@ -278,17 +347,19 @@ def build_email_wake(email, payload):
 
 
 def send_email_wake(email, payload):
-    """Send one wake mail via SMTP. Returns "delivered",
-    "not_configured" (no SMTP host/from) or "failed:<error>"."""
-    if email_delivery_state() != "enabled":
+    """Send one wake mail via the vault SMTP account. Returns
+    "delivered", "not_configured" (vault has no usable account) or
+    "failed:<error>"."""
+    smtp = smtp_config(payload.get("tenant_id"))
+    if not smtp:
         return "not_configured"
     timeout = max(1, int(getattr(config, "WAKE_TIMEOUT_SECONDS", 5)))
     try:
         # Build inside the try: a header-invalid value must fail this
         # channel only, never overwrite the webhook's recorded result.
-        subject, body = build_email_wake(email, payload)
+        subject, body = build_email_wake(email, payload, smtp["hub_url"])
         message = EmailMessage()
-        message["From"] = config.SMTP_FROM
+        message["From"] = smtp["from"]
         message["To"] = email
         message["Subject"] = subject
         message.set_content(body)
@@ -296,19 +367,17 @@ def send_email_wake(email, payload):
         # smtplib falls back to CERT_NONE / no hostname check, so the
         # SMTP credential would go to an unauthenticated peer (MITM).
         context = ssl.create_default_context()
-        if getattr(config, "SMTP_USE_SSL", False):
-            server = smtplib.SMTP_SSL(config.SMTP_HOST, config.SMTP_PORT,
+        if smtp["use_ssl"]:
+            server = smtplib.SMTP_SSL(smtp["host"], smtp["port"],
                                       timeout=timeout, context=context)
         else:
-            server = smtplib.SMTP(config.SMTP_HOST, config.SMTP_PORT,
+            server = smtplib.SMTP(smtp["host"], smtp["port"],
                                   timeout=timeout)
         with server:
-            if (not getattr(config, "SMTP_USE_SSL", False)
-                    and getattr(config, "SMTP_USE_TLS", True)):
+            if not smtp["use_ssl"] and smtp["use_tls"]:
                 server.starttls(context=context)
-            if getattr(config, "SMTP_USERNAME", ""):
-                server.login(config.SMTP_USERNAME,
-                             getattr(config, "SMTP_PASSWORD", ""))
+            if smtp["username"]:
+                server.login(smtp["username"], smtp["password"])
             server.send_message(message)
     except Exception as exc:  # noqa: BLE001 -- recorded by caller
         # Fixed error class only: raw server text lands in last_error,
@@ -668,7 +737,7 @@ def _deliver(key, wake):
             elif email_status == "not_configured":
                 results.append(("email", "not_configured",
                                 "Hub SMTP not configured "
-                                "(AI_FLEET_SMTP_HOST / AI_FLEET_SMTP_FROM)"))
+                                "(app 密钥库 -> 唤醒发信)"))
             else:
                 results.append(("email", "failed",
                                 email_status.removeprefix("failed:")))
