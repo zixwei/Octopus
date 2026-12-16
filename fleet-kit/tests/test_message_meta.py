@@ -55,6 +55,32 @@ def test_meta_naive_timestamp_and_negative_clamp():
                                "duration_source": "reported"}
 
 
+@pytest.mark.parametrize(
+    "bad", [float("nan"), float("inf"), float("-inf")])
+def test_meta_nonfinite_duration_falls_back_to_elapsed(bad):
+    # Regression (PR #268 review F1): a non-finite reported
+    # duration_seconds (NaN/Inf, incl. JSON NaN/1e400) must not crash
+    # list_messages; it falls back to Hub elapsed time.
+    _msg("f1", "console", "2026-12-14T11:00:00+00:00")
+    _msg("f2", "wuse", "2026-12-14T11:01:30+00:00",
+         {"text": "x", "duration_seconds": bad})
+    rows = storage.list_messages("t-meta")
+    assert len(rows) == 2
+    assert rows[1]["meta"]["duration_seconds"] == 90
+    assert rows[1]["meta"]["duration_source"] == "elapsed"
+
+
+def test_meta_huge_int_duration_stays_reported():
+    # math.isfinite() raises OverflowError on huge ints; the guard
+    # must only finite-check floats.
+    _msg("h1", "console", "2026-12-14T11:00:00+00:00")
+    _msg("h2", "wuse", "2026-12-14T11:01:30+00:00",
+         {"text": "x", "duration_seconds": 10 ** 400})
+    rows = storage.list_messages("t-meta")
+    assert rows[1]["meta"]["duration_seconds"] == 10 ** 400
+    assert rows[1]["meta"]["duration_source"] == "reported"
+
+
 def test_reply_implicitly_acks_pending_delivery():
     from app.messaging import build_envelope
     env = build_envelope(

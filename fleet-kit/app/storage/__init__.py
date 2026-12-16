@@ -6,6 +6,7 @@ the other five modules. No ORM: plain SQL, one connection per call.
 """
 import hashlib
 import json
+import math
 import os
 import sqlite3
 import uuid
@@ -4216,8 +4217,13 @@ def list_messages(task_id):
         steps = max(0, steps)
         reported = payload.get("duration_seconds")
         duration_source = "elapsed"
+        # Non-finite floats (NaN/Inf, incl. JSON NaN/1e400) must fall
+        # back to elapsed: int() on them raises and would brick the
+        # whole message list. Ints are always finite; isfinite() on a
+        # huge int itself raises OverflowError, so only floats check.
         if isinstance(reported, (int, float)) and not isinstance(
-                reported, bool):
+                reported, bool) and (
+                isinstance(reported, int) or math.isfinite(reported)):
             duration = max(0, int(reported))
             duration_source = "reported"
         d["meta"] = {"steps": steps, "duration_seconds": duration,
