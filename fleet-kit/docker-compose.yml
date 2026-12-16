@@ -21,6 +21,24 @@ services:
       OCTOPUS_AGENT_KEY_GEMINI: "${OCTOPUS_AGENT_KEY_GEMINI:-}"
       # Wake-email SMTP account: stored in the Hub secret vault via
       # the app (密钥库 -> 唤醒发信), never in .env / compose.
+      # Secret-vault master key + shared-files dir passthroughs.
+      # All default empty, and the app treats empty as unset, so the
+      # existing /data behaviour is unchanged: master key falls back
+      # to /data/secret-master.key, shared files to /data/shared-files.
+      # Setting AI_FLEET_SECRET_MASTER_KEY means a /data backup alone
+      # cannot decrypt the vault -- keep the host env backed up too.
+      # AI_FLEET_SECRET_MASTER_KEY_FILE is a path inside the container
+      # (mount the key file yourself). Rotation keys are decrypt-only;
+      # the code reads the plural AI_FLEET_SECRET_MASTER_KEYS_OLD, the
+      # singular KEY_OLD is passed through as well because the audit
+      # named it -- set the plural one. Pointing AI_FLEET_FILES_DIR
+      # outside /data needs your own volume mount at that path,
+      # otherwise the files die with the container.
+      AI_FLEET_SECRET_MASTER_KEY: "${AI_FLEET_SECRET_MASTER_KEY:-}"
+      AI_FLEET_SECRET_MASTER_KEY_FILE: "${AI_FLEET_SECRET_MASTER_KEY_FILE:-}"
+      AI_FLEET_SECRET_MASTER_KEYS_OLD: "${AI_FLEET_SECRET_MASTER_KEYS_OLD:-}"
+      AI_FLEET_SECRET_MASTER_KEY_OLD: "${AI_FLEET_SECRET_MASTER_KEY_OLD:-}"
+      AI_FLEET_FILES_DIR: "${AI_FLEET_FILES_DIR:-}"
     volumes:
       - fleet-data:/data
     healthcheck:
@@ -31,4 +49,10 @@ services:
       start_period: 10s
 
 volumes:
+  # WARNING: the real volume name is <project>_fleet-data, where
+  # <project> comes from the deploy directory name (or
+  # COMPOSE_PROJECT_NAME / -p). Renaming the directory or the project
+  # mounts a NEW EMPTY volume and looks exactly like data loss.
+  # Do not rename either; the old volume still exists under the old
+  # name if this ever happens (docker volume ls).
   fleet-data:
