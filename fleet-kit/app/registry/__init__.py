@@ -10,7 +10,13 @@ from app.messaging import now_iso
 from app import storage as db
 
 
-ONLINE_THRESHOLD_SECONDS = 60
+# 360s, not 60s (2026-12-16): muse/guse run minutes-scale loops
+# (5-minute patrol / heartbeat), so a 60s window showed them offline
+# (red dot) while actively working -- measured guse last_seen 109s
+# old and already "offline", muse flickering. 360s covers a 5-minute
+# loop plus jitter; a truly dead agent still goes offline within
+# 6 minutes, and lease_expired stays a separate, stricter signal.
+ONLINE_THRESHOLD_SECONDS = 360
 
 
 def _parse_iso(value):
