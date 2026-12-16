@@ -200,3 +200,79 @@ def test_ui_owner_activation_flow_lands_product_pending(hub):
               for a in hub.get("/agents", headers=ADMIN).json()}
     hs = agents["grok-live"]["native_handshake"]
     assert hs["state"] == "pending" and hs["hub_can_wake"] is False
+
+
+# Every spelling the system itself recognizes for the five native
+# products (desktop vendorKey alias table + normalization), plus
+# separator/parenthetical variants of the same. A self-reported
+# product string in any of these spellings must hit the guard:
+# redeem lets the agent's own product override the owner's vendor
+# prefill, and legacy rows may carry historical spellings (F1).
+SPELLINGS = [
+    ("Chat GPT", "chatgpt"), ("chat-gpt", "chatgpt"),
+    ("Chat_GPT", "chatgpt"), ("ChatGPT (OpenAI)", "chatgpt"),
+    ("OpenAI ChatGPT", "chatgpt"), ("chatgpt api", "chatgpt"),
+    ("Codex CLI", "codex"), ("codex-cli", "codex"),
+    ("OpenAI Codex", "codex"), ("Codex (OpenAI)", "codex"),
+    ("Grok API", "grok"), ("xAI Grok", "grok"),
+    ("Grok (xAI)", "grok"),
+    ("grok-bot", "grok-bot"), ("Grok_Bot", "grok-bot"),
+    ("grokbot", "grok-bot"), ("xAI Grok Bot", "grok-bot"),
+    ("Grok Bot (xAI)", "grok-bot"),
+    ("Cursor AI", "cursor"), ("cursor-editor", "cursor"),
+    ("Cursor (Anysphere)", "cursor"), ("cursor_api", "cursor"),
+]
+AID_BY_KEY = {"chatgpt": "chatgpt", "codex": "codex", "grok": "grok",
+              "grok-bot": "grokbot", "cursor": "cursor"}
+
+
+def test_native_spelling_matrix_recognized():
+    for spelling, key in SPELLINGS:
+        assert native_agents.native_product_key(spelling) == key, spelling
+    # Non-native and bad shapes stay non-native, never raise (M1).
+    for other in ("Muse", "Gemini", "my cursor", "cursorly",
+                  "grokster", "", None, 123, 4.5, True,
+                  ["cursor"], {"product": "cursor"}):
+        assert native_agents.native_product_key(other) == "", other
+
+
+@pytest.mark.parametrize("spelling,key", SPELLINGS)
+@pytest.mark.parametrize("tier", ["near_realtime", "daily"])
+def test_native_spelling_variants_cannot_be_retiered(
+        hub, spelling, key, tier):
+    aid = AID_BY_KEY[key]
+    with storage.connect() as conn:
+        conn.execute(
+            "UPDATE agents SET product = ? "
+            "WHERE tenant_id = ? AND agent_id = ?",
+            (spelling, "tenant-a", aid))
+        conn.commit()
+    r = hub.patch(f"/agents/{aid}", headers=ADMIN,
+                  json={"response_tier": tier})
+    assert r.status_code == 400, (spelling, tier, r.text)
+    agents = {a["agent_id"]: a
+              for a in hub.get("/agents", headers=ADMIN).json()}
+    hs = agents[aid]["native_handshake"]
+    assert hs["state"] == "pending", (spelling, hs)
+    assert hs["product_key"] == key, (spelling, hs)
+
+
+@pytest.mark.parametrize("spelling,key", [
+    ("Chat GPT", "chatgpt"), ("grok-bot", "grok-bot"),
+    ("Cursor AI", "cursor"), ("Codex CLI", "codex"),
+    ("Grok API", "grok"),
+])
+def test_native_probe_spellings_cannot_put_adapter(hub, spelling, key):
+    aid = AID_BY_KEY[key]
+    with storage.connect() as conn:
+        conn.execute(
+            "UPDATE agents SET product = ? "
+            "WHERE tenant_id = ? AND agent_id = ?",
+            (spelling, "tenant-a", aid))
+        conn.commit()
+    with pytest.raises(api_adapter.AdapterError):
+        api_adapter.put_adapter("tenant-a", aid, {
+            "response_tier": "near_realtime", "provider": "x",
+            "model": "m", "base_url": "https://api.example/v1",
+            "key_source": "env", "env_var": "OCTOPUS_AGENT_KEY_X",
+        })
