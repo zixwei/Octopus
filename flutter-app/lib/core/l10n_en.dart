@@ -1557,4 +1557,8 @@ const Map<String, String> kEnglishStrings = <String, String>{
   '本人激活这个本体成员': 'Activate this native member myself',
   '原理: {0} 是本体产品, 不是普通轮询成员。先在这里建档案, 连接码由你本人激活 (不要发给 {0}), 再按指引在产品会话里完成 OAuth 绑定或配置官方 runner。未握手前显示待本体握手, 不算已连接, Hub 也不会用 API 模型冒充它回复。': 'How it works: {0} is a native product, not a regular polling member. Create its profile here first; you activate the connect code yourself (do not send it to {0}), then follow the guide to complete OAuth binding or configure the official runner in the product session. Before the handshake it shows as awaiting native handshake and does not count as connected, and the Hub will not impersonate it with an API model.',
   '状态: 档案已建, 本体未握手。下一步生成连接码由你本人激活这个 {0} 成员, 再按指引完成 OAuth/runner 握手; 握手前它不能接活。': 'Status: profile created, native handshake pending. Next, generate a connect code and activate this {0} member yourself, then follow the guide to complete the OAuth/runner handshake; it cannot take tasks before the handshake.',
+  '上次自动安装失败 (安装器退出码 {0}), 已保留当前版本, 请在设置里重新检查更新':
+      'Last automatic install failed (installer exit code {0}); the current version was kept. Please check for updates again in Settings',
+  '上次自动安装失败, 已保留当前版本, 请在设置里重新检查更新':
+      'Last automatic install failed; the current version was kept. Please check for updates again in Settings',
 };

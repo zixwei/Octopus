@@ -21,6 +21,22 @@ class _TestAuthStore extends AuthStore {
 
   @override
   Future<String?> readTenantKey() async => 'test-tenant-key';
+
+  // F4 游标走内存: 不碰真实安全存储平台通道 (测试里无响应会挂死
+  // SSE 首连与 dispose flush)。
+  final Map<String, int> _cursors = <String, int>{};
+
+  @override
+  Future<String?> readTenantId() async => 'test-tenant';
+
+  @override
+  Future<int?> readEventCursor(String storageKey) async =>
+      _cursors[storageKey];
+
+  @override
+  Future<void> writeEventCursor(String storageKey, int seq) async {
+    _cursors[storageKey] = seq;
+  }
 }
 
 class _FakeApiClient extends ApiClient {

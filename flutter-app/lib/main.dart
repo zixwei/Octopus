@@ -350,6 +350,12 @@ Future<void> main() async {
   appPrefs.value = await PrefsStore.read();
   appLanguage.value =
       appPrefs.value['language'] == 'en' ? 'en' : 'zh-CN';
+  // F5: 上次程序内升级安装失败的哨兵转存 last_update_error,
+  // 主壳读到后显示一次再清 (takeLastUpdateError); 哨兵本身读完即删。
+  final String? sentinelError = await takeUpdateErrorSentinel();
+  if (sentinelError != null) {
+    await PrefsStore.writeLastUpdateError(sentinelError);
+  }
   // 自动更新: 上次已下载好的安装包, 本次启动时安装 (§4.12 "重启时安装")。
   final String? pending = await PrefsStore.readPendingInstaller();
   final String? pendingVersion =
@@ -1741,16 +1747,71 @@ bool shouldAutoDownloadUpdate({
   return now.difference(launchedAt) >= kUpdateAutoRetryAfter;
 }
 
+/// 安装失败哨兵文件 (F5): 批处理查到安装器非零退出时写它,
+/// 下次启动读到就转存 last_update_error 显示给用户再清除。
+/// 放系统临时目录 (与安装器/bat 同处, 必可写; 安装目录可能在
+/// Program Files 不可写)。固定文件名, 启动侧才找得到。
+String updateErrorSentinelPath() =>
+    '${Directory.systemTemp.path}${Platform.pathSeparator}'
+    'octopus-update-failed.txt';
+
+/// 读并清除安装失败哨兵, 返回给用户看的原因; 没有哨兵返回 null。
+/// 哨兵内容是批处理写的 `exit_code=<n>` 一行; 内容坏了也清除并
+/// 给通用原因, 不让坏哨兵每次启动重复弹。
+Future<String?> takeUpdateErrorSentinel({String? path}) async {
+  final File file = File(path ?? updateErrorSentinelPath());
+  try {
+    if (!await file.exists()) return null;
+    final String raw = await file.readAsString();
+    await file.delete();
+    final RegExpMatch? match =
+        RegExp(r'exit_code=(-?\d+)').firstMatch(raw);
+    final String code = match?.group(1) ?? tr('未知');
+    return trf('上次自动安装失败 (安装器退出码 {0}), 已保留当前版本, 请在设置里重新检查更新',
+        <Object?>[code]);
+  } catch (_) {
+    try {
+      await file.delete();
+    } catch (_) {}
+    return tr('上次自动安装失败, 已保留当前版本, 请在设置里重新检查更新');
+  }
+}
+
 /// 等应用退出后再跑安装器的批处理 (#jfkinx 根因): 安装器带
 /// AppMutex 检查, 应用还活着时它查到互斥体就静默退出, 旧逻辑
 /// "先起安装器再 exit(0)" 是竞态且经常输。延时 2 秒让进程与
 /// 内置 Hub 子进程都退干净、文件锁释放, 再静默安装。
-String updateInstallerBatch(String installerPath) {
-  final String escaped = installerPath.replaceAll('%', '%%');
-  return '@echo off\r\n'
-      'ping -n 3 127.0.0.1 >nul\r\n' +
-      '"$escaped" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART\r\n' +
-      'del "%~f0"\r\n';
+///
+/// F5: 安装器跑完立即查 errorlevel。旧逻辑不查, 安装失败时应用
+/// 已退出、没人重开、也没人告诉用户, 看起来像应用凭空消失。
+/// 现在失败就写哨兵文件并重开旧版 exe; 重开的旧版启动时读哨兵
+/// 转存 last_update_error 显示原因。成功路径不变 (安装器自带
+/// 拉起新版)。路径一律带引号 (空格/& 安全) 且 % 转义为 %%。
+String updateInstallerBatch(
+  String installerPath, {
+  String? appExePath,
+  String? sentinelPath,
+}) {
+  String esc(String p) => p.replaceAll('%', '%%');
+  final StringBuffer bat = StringBuffer()
+    ..write('@echo off\r\n')
+    ..write('ping -n 3 127.0.0.1 >nul\r\n')
+    ..write('"${esc(installerPath)}" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART\r\n')
+    // 立即存 errorlevel: 后面任何命令都会改写它; 用 goto 分支避开
+    // 括号块内 %VAR% 解析时机问题。
+    ..write('set OCTO_ERR=%ERRORLEVEL%\r\n')
+    ..write('if "%OCTO_ERR%"=="0" goto done\r\n');
+  if (sentinelPath != null && sentinelPath.isNotEmpty) {
+    bat.write('> "${esc(sentinelPath)}" echo exit_code=%OCTO_ERR%\r\n');
+  }
+  if (appExePath != null && appExePath.isNotEmpty) {
+    // start 第一对引号是窗口标题占位, 不写会被当成标题吞掉 exe 路径。
+    bat.write('start "" "${esc(appExePath)}"\r\n');
+  }
+  bat
+    ..write(':done\r\n')
+    ..write('del "%~f0"\r\n');
+  return bat.toString();
 }
 
 Future<void> launchInstallerAfterExit(String installerPath) async {
@@ -1759,10 +1820,20 @@ Future<void> launchInstallerAfterExit(String installerPath) async {
         mode: ProcessStartMode.detached);
     return;
   }
+  // 先清旧哨兵: 本次安装的结果只由本次批处理写, 不拿上次的
+  // 失败冒充这次的 (启动侧本应已消费, 这里再兜一层)。
+  try {
+    final File stale = File(updateErrorSentinelPath());
+    if (await stale.exists()) await stale.delete();
+  } catch (_) {}
   final String bat =
       '${Directory.systemTemp.path}${Platform.pathSeparator}' +
       'octopus-update-${DateTime.now().millisecondsSinceEpoch}.bat';
-  await File(bat).writeAsString(updateInstallerBatch(installerPath));
+  await File(bat).writeAsString(updateInstallerBatch(
+    installerPath,
+    appExePath: Platform.resolvedExecutable,
+    sentinelPath: updateErrorSentinelPath(),
+  ));
   await Process.start('cmd.exe', <String>['/c', bat],
       mode: ProcessStartMode.detached);
 }

@@ -142,6 +142,7 @@ class EventStream {
     this.reconnectBase = const Duration(seconds: 1),
     this.reconnectMax = const Duration(seconds: 30),
     this.idleTimeout = const Duration(seconds: 60),
+    this.cursorPersistThrottle = const Duration(seconds: 2),
   })  : _authStore = authStore,
         _httpClient = httpClient,
         _streamOpener = streamOpener;
@@ -171,6 +172,11 @@ class EventStream {
   /// Duration.zero 关闭看门狗。
   final Duration idleTimeout;
 
+  /// F4: 游标持久化的节流间隔。事件密时不每条都写安全存储,
+  /// 合并成至多每间隔写一次最新值; 流结束 / dispose 时立即 flush,
+  /// 节流丢的尾巴至多让下次 since 偏旧 (回放重复, 不丢事件)。
+  final Duration cursorPersistThrottle;
+
   /// 最近一次收到字节 (事件或心跳) 的时间, 供诊断。
   DateTime? get lastDataAt => _lastDataAt;
   DateTime? _lastDataAt;
@@ -189,6 +195,39 @@ class EventStream {
   EventStreamStatus _status = EventStreamStatus.disconnected;
   int? _lastSeq;
   String? _lastError;
+
+  /// F4 持久化游标状态: 只对无 tasks 过滤的全租户流启用 (主壳那条)。
+  /// 带过滤的页面流 (如任务详情 since=0 回放) 不读不写, 免得回放的
+  /// 旧 seq 把全租户游标写退、或多条页面流互相覆盖。
+  String? _cursorKey;
+  int? _persistedSeq;
+  Timer? _cursorPersistTimer;
+  bool _explicitSince = false;
+
+  bool get _cursorPersistenceEnabled =>
+      _tasks == null || _tasks!.isEmpty;
+
+  /// 事件推进游标后调用: 只进不退地记待写值, 节流落盘。
+  /// 先派发事件再记游标 (调用处顺序), 崩在中间至多重复回放。
+  void _noteSeqForPersistence(int seq) {
+    if (!_cursorPersistenceEnabled || _cursorKey == null) return;
+    if (_persistedSeq != null && seq <= _persistedSeq!) return;
+    if (_cursorPersistTimer?.isActive ?? false) return;
+    _cursorPersistTimer = Timer(cursorPersistThrottle, () {
+      unawaited(_flushCursor());
+    });
+  }
+
+  Future<void> _flushCursor() async {
+    _cursorPersistTimer?.cancel();
+    _cursorPersistTimer = null;
+    final String? key = _cursorKey;
+    final int? seq = _lastSeq;
+    if (!_cursorPersistenceEnabled || key == null || seq == null) return;
+    if (_persistedSeq != null && seq <= _persistedSeq!) return;
+    _persistedSeq = seq;
+    await _authStore.writeEventCursor(key, seq);
+  }
   List<String>? _tasks;
   bool _disposed = false;
   int _generation = 0;
@@ -240,6 +279,8 @@ class EventStream {
     _tasks = tasks;
     if (since != null) {
       _lastSeq = since;
+      // 调用方给了明确游标: 不再让持久化游标覆盖它。
+      _explicitSince = true;
     }
     _lastError = null;
     _generation++;
@@ -248,6 +289,8 @@ class EventStream {
 
   /// 彻底关闭: 停掉重连循环、关掉当前流、关闭控制器。
   Future<void> dispose() async {
+    // F4: 关流前把节流中的游标尾巴落盘, 升级重启后带 since 回放。
+    await _flushCursor();
     _disposed = true;
     _generation++;
     await _subscription?.cancel();
@@ -304,6 +347,38 @@ class EventStream {
           _setStatus(EventStreamStatus.disconnected);
           return;
         }
+        // F4: 全租户流首连 (含升级重启后) 从持久化游标续传, 不再
+        // 裸连丢掉停机期间的事件。键含 hub+租户哈希: 身份变了就换
+        // 键重读, 旧身份的内存游标不带进新身份 (防串)。游标已过期
+        // 被服务端修剪时服务端发 resync, 页面全量刷新 (既有协议)。
+        if (_cursorPersistenceEnabled) {
+          String? tenantId;
+          try {
+            // 同 readEventCursor: 安全存储挂住不能拖死首连, 超时
+            // 回退用租户密钥哈希做身份。
+            tenantId = await _authStore
+                .readTenantId()
+                .timeout(const Duration(seconds: 3));
+          } catch (_) {
+            tenantId = null; // 读不到租户 ID 就用租户密钥哈希做身份。
+          }
+          if (_disposed || generation != _generation) {
+            return;
+          }
+          final String key = AuthStore.eventCursorStorageKey(
+            hubUrl: hubUrl,
+            tenantIdentity:
+                (tenantId != null && tenantId.isNotEmpty) ? tenantId : tenantKey,
+          );
+          if (key != _cursorKey) {
+            await _flushCursor();
+            _cursorKey = key;
+            _persistedSeq = await _authStore.readEventCursor(key);
+            if (!_explicitSince) {
+              _lastSeq = _persistedSeq;
+            }
+          }
+        }
         final StreamOpener opener = _streamOpener ?? _instanceOpener;
         Future<Stream<List<int>>> opening =
             opener(_buildUri(hubUrl), <String, String>{
@@ -359,17 +434,25 @@ class EventStream {
             _lastDataAt = DateTime.now();
             armWatchdog();
             for (final HubEvent event in parser.add(chunk)) {
+              int? advancedTo;
               if (event.seq != null) {
                 _lastSeq = event.seq;
+                advancedTo = event.seq;
               } else if (event.type == 'resync') {
                 // resync 帧没有 id: data.latest_seq 即全量刷新后的游标。
                 final dynamic latest = event.data['latest_seq'];
                 if (latest is int) {
                   _lastSeq = latest;
+                  advancedTo = latest;
                 }
               }
               if (!_eventsController.isClosed) {
                 _eventsController.add(event);
+              }
+              // F4: 派发后再记持久化游标 (节流落盘); 崩在派发与
+              // 落盘之间至多下次重复回放, 不会跳过未处理事件。
+              if (advancedTo != null) {
+                _noteSeqForPersistence(advancedTo);
               }
             }
           },
@@ -400,6 +483,8 @@ class EventStream {
         // 流正常结束 (服务端断开慢消费者、网络中断): 退避后重连,
         // since 已记到 _lastSeq, 重连自动补齐。
         _setStatus(EventStreamStatus.disconnected);
+        // F4: 断流即 flush 节流中的游标, 进程随后被升级重启也不丢尾。
+        unawaited(_flushCursor());
       } on EventStreamHttpException catch (error) {
         _lastError = trf('Hub 拒绝 SSE 连接 ({0})', <Object?>[error.statusCode]);
         _setStatus(EventStreamStatus.disconnected);
