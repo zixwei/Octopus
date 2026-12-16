@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../core/models.dart';
 import '../theme/app_theme.dart';
+import '../core/l10n.dart';
 
 /// 项目编辑弹窗返回值。
 class ProjectFormResult {
@@ -85,7 +86,7 @@ class _ProjectEditorDialogState extends State<_ProjectEditorDialog> {
   void _save() {
     final String name = _nameCtrl.text.trim();
     if (name.isEmpty) {
-      setState(() => _error = '请输入项目名称');
+      setState(() => _error = tr('请输入项目名称'));
       return;
     }
     Navigator.of(context).pop(ProjectFormResult(
@@ -100,7 +101,7 @@ class _ProjectEditorDialogState extends State<_ProjectEditorDialog> {
     final ThemeData theme = Theme.of(context);
     final bool isEdit = widget.existing != null;
     return AlertDialog(
-      title: Text(isEdit ? '编辑项目与成员' : '新建项目'),
+      title: Text(isEdit ? tr('编辑项目与成员') : tr('新建项目')),
       content: SizedBox(
         width: 440,
         child: SingleChildScrollView(
@@ -113,8 +114,8 @@ class _ProjectEditorDialogState extends State<_ProjectEditorDialog> {
                 controller: _nameCtrl,
                 autofocus: !isEdit,
                 decoration: InputDecoration(
-                  labelText: '项目名称',
-                  hintText: '例如：Octopus 更新维护、YPP 项目、X 项目',
+                  labelText: tr('项目名称'),
+                  hintText: tr('例如：Octopus 更新维护、YPP 项目、X 项目'),
                   errorText: _error,
                 ),
               ),
@@ -123,16 +124,16 @@ class _ProjectEditorDialogState extends State<_ProjectEditorDialog> {
                 key: const Key('project-desc-input'),
                 controller: _descCtrl,
                 maxLines: 2,
-                decoration: const InputDecoration(
-                  labelText: '项目简介（可选）',
-                  hintText: '简述项目目标或协作范围',
+                decoration: InputDecoration(
+                  labelText: tr('项目简介（可选）'),
+                  hintText: tr('简述项目目标或协作范围'),
                 ),
               ),
               const SizedBox(height: AppSpacing.md),
               Row(
                 children: <Widget>[
                   Text(
-                    '项目成员（已选 ${_selectedIds.length} 位）',
+                    trf('项目成员（已选 {0} 位）', <Object?>[_selectedIds.length]),
                     style: theme.textTheme.titleSmall,
                   ),
                   const Spacer(),
@@ -142,11 +143,11 @@ class _ProjectEditorDialogState extends State<_ProjectEditorDialog> {
                         widget.allAgents.map((Agent a) => a.agentId),
                       );
                     }),
-                    child: const Text('全选'),
+                    child: Text(tr('全选')),
                   ),
                   TextButton(
                     onPressed: () => setState(() => _selectedIds.clear()),
-                    child: const Text('清空'),
+                    child: Text(tr('清空')),
                   ),
                 ],
               ),
@@ -155,7 +156,7 @@ class _ProjectEditorDialogState extends State<_ProjectEditorDialog> {
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: AppSpacing.sm),
                   child: Text(
-                    '当前暂无已连接 Agent，可先建项目，后续随时编辑添加成员。',
+                    tr('当前暂无已连接 Agent，可先建项目，后续随时编辑添加成员。'),
                     style: theme.textTheme.labelMedium,
                   ),
                 )
@@ -204,16 +205,16 @@ class _ProjectEditorDialogState extends State<_ProjectEditorDialog> {
               deleteRequested: true,
             )),
             style: TextButton.styleFrom(foregroundColor: AppColors.error),
-            child: const Text('删除项目'),
+            child: Text(tr('删除项目')),
           ),
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
-          child: const Text('取消'),
+          child: Text(tr('取消')),
         ),
         FilledButton(
           key: const Key('project-save-button'),
           onPressed: _save,
-          child: Text(isEdit ? '保存更改' : '创建项目'),
+          child: Text(isEdit ? tr('保存更改') : tr('创建项目')),
         ),
       ],
     );
@@ -260,11 +261,11 @@ class _ProjectRenameDialogState extends State<_ProjectRenameDialog> {
   void _save() {
     final String name = _nameCtrl.text.trim();
     if (name.isEmpty) {
-      setState(() => _error = '请输入项目名称');
+      setState(() => _error = tr('请输入项目名称'));
       return;
     }
     if (name.length > 120) {
-      setState(() => _error = '项目名称不能超过 120 个字符');
+      setState(() => _error = tr('项目名称不能超过 120 个字符'));
       return;
     }
     Navigator.of(context).pop(name == widget.project.name ? null : name);
@@ -273,7 +274,7 @@ class _ProjectRenameDialogState extends State<_ProjectRenameDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      title: const Text('项目更名'),
+      title: Text(tr('项目更名')),
       content: SizedBox(
         width: 400,
         child: TextField(
@@ -282,7 +283,7 @@ class _ProjectRenameDialogState extends State<_ProjectRenameDialog> {
           autofocus: true,
           maxLength: 120,
           decoration: InputDecoration(
-            labelText: '项目名称',
+            labelText: tr('项目名称'),
             errorText: _error,
           ),
           onSubmitted: (_) => _save(),
@@ -291,12 +292,12 @@ class _ProjectRenameDialogState extends State<_ProjectRenameDialog> {
       actions: <Widget>[
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
-          child: const Text('取消'),
+          child: Text(tr('取消')),
         ),
         FilledButton(
           key: const Key('project-rename-save-button'),
           onPressed: _save,
-          child: const Text('保存新名称'),
+          child: Text(tr('保存新名称')),
         ),
       ],
     );
@@ -356,11 +357,11 @@ class _ProjectQuickTaskDialogState extends State<_ProjectQuickTaskDialog> {
   void _submit() {
     final String title = _titleCtrl.text.trim();
     if (_selectedAgentId == null || _selectedAgentId!.isEmpty) {
-      setState(() => _error = '请先选择接收任务的 Agent 成员');
+      setState(() => _error = tr('请先选择接收任务的 Agent 成员'));
       return;
     }
     if (title.isEmpty) {
-      setState(() => _error = '请输入任务标题');
+      setState(() => _error = tr('请输入任务标题'));
       return;
     }
     Navigator.of(context).pop(ProjectTaskFormResult(
@@ -372,9 +373,9 @@ class _ProjectQuickTaskDialogState extends State<_ProjectQuickTaskDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final String projName = widget.project?.name ?? '全局工作台';
+    final String projName = widget.project?.name ?? tr('全局工作台');
     return AlertDialog(
-      title: Text('发布任务 · $projName'),
+      title: Text(trf('发布任务 · {0}', <Object?>[projName])),
       content: SizedBox(
         width: 420,
         child: Column(
@@ -384,7 +385,7 @@ class _ProjectQuickTaskDialogState extends State<_ProjectQuickTaskDialog> {
             DropdownButtonFormField<String>(
               key: const Key('project-task-agent-dropdown'),
               initialValue: _selectedAgentId,
-              decoration: const InputDecoration(labelText: '指派给成员'),
+              decoration: InputDecoration(labelText: tr('指派给成员')),
               items: widget.candidateAgents
                   .map((Agent a) => DropdownMenuItem<String>(
                         value: a.agentId,
@@ -401,8 +402,8 @@ class _ProjectQuickTaskDialogState extends State<_ProjectQuickTaskDialog> {
               controller: _titleCtrl,
               autofocus: true,
               decoration: InputDecoration(
-                labelText: '任务标题',
-                hintText: '一句话说明目标',
+                labelText: tr('任务标题'),
+                hintText: tr('一句话说明目标'),
                 errorText: _error,
               ),
             ),
@@ -411,9 +412,9 @@ class _ProjectQuickTaskDialogState extends State<_ProjectQuickTaskDialog> {
               key: const Key('project-task-body-input'),
               controller: _bodyCtrl,
               maxLines: 3,
-              decoration: const InputDecoration(
-                labelText: '详细要求（可选）',
-                hintText: '补充交付物与验收标准',
+              decoration: InputDecoration(
+                labelText: tr('详细要求（可选）'),
+                hintText: tr('补充交付物与验收标准'),
               ),
             ),
           ],
@@ -422,12 +423,12 @@ class _ProjectQuickTaskDialogState extends State<_ProjectQuickTaskDialog> {
       actions: <Widget>[
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
-          child: const Text('取消'),
+          child: Text(tr('取消')),
         ),
         FilledButton(
           key: const Key('project-task-submit-button'),
           onPressed: _submit,
-          child: const Text('发布任务'),
+          child: Text(tr('发布任务')),
         ),
       ],
     );

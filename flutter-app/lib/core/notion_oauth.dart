@@ -6,6 +6,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/services.dart' show AssetBundle, rootBundle;
 
 import 'google_oauth.dart';
+import 'l10n.dart';
 
 /// Notion 连接器一键登录 (官方 OAuth, docs/notion-oauth.md):
 /// 系统浏览器打开 Notion 授权页 -> 本机固定回调
@@ -135,8 +136,8 @@ class NotionTokens {
 NotionTokens notionTokensFromResponse(Map<String, dynamic> data) {
   final dynamic access = data['access_token'];
   if (access is! String || access.isEmpty) {
-    throw const GoogleSignInException(
-        GoogleSignInError.tokenExchangeFailed, 'Notion 没有返回访问令牌, 请重试');
+    throw GoogleSignInException(
+        GoogleSignInError.tokenExchangeFailed, tr('Notion 没有返回访问令牌, 请重试'));
   }
   String? text(String k) {
     final dynamic v = data[k];
@@ -184,12 +185,12 @@ class NotionSignIn {
   /// 再连第二个工作区不会覆盖第一个。
   Future<NotionTokens> signIn() async {
     if (_receiver != null) {
-      throw const GoogleSignInException(GoogleSignInError.inProgress, '登录进行中');
+      throw GoogleSignInException(GoogleSignInError.inProgress, tr('登录进行中'));
     }
     final NotionOAuthConfig config = await _loadConfig();
     if (!config.isConfigured) {
-      throw const GoogleSignInException(GoogleSignInError.notConfigured,
-          'Notion 一键登录尚未配置 (需先建公开连接, 见 docs/notion-oauth.md), 请先粘贴令牌连接');
+      throw GoogleSignInException(GoogleSignInError.notConfigured,
+          tr('Notion 一键登录尚未配置 (需先建公开连接, 见 docs/notion-oauth.md), 请先粘贴令牌连接'));
     }
     final String state = randomUrlToken(_random);
     final LoopbackReceiver receiver;
@@ -197,8 +198,8 @@ class NotionSignIn {
       receiver = await LoopbackReceiver.start(
           port: notionCallbackPort, host: 'localhost', providerName: 'Notion');
     } catch (_) {
-      throw const GoogleSignInException(GoogleSignInError.authFailed,
-          '本机回调端口 $notionCallbackPort 被占用, 请关掉占用它的程序后重试');
+      throw GoogleSignInException(GoogleSignInError.authFailed,
+          trf('本机回调端口 {0} 被占用, 请关掉占用它的程序后重试', <Object?>[notionCallbackPort]));
     }
     _receiver = receiver;
     try {
@@ -210,29 +211,29 @@ class NotionSignIn {
         await _launchBrowser(url);
       } catch (_) {
         callback.ignore();
-        throw const GoogleSignInException(
-            GoogleSignInError.browserFailed, '无法打开系统浏览器, 请检查默认浏览器设置');
+        throw GoogleSignInException(
+            GoogleSignInError.browserFailed, tr('无法打开系统浏览器, 请检查默认浏览器设置'));
       }
       final Map<String, String> params;
       try {
         params = await callback.timeout(_timeout);
       } on TimeoutException {
-        throw const GoogleSignInException(
-            GoogleSignInError.timeout, '等待 Notion 登录超时, 请重试');
+        throw GoogleSignInException(
+            GoogleSignInError.timeout, tr('等待 Notion 登录超时, 请重试'));
       }
       final String? error = params['error'];
       if (error != null) {
         if (error == 'access_denied') {
-          throw const GoogleSignInException(
-              GoogleSignInError.cancelled, '已取消 Notion 登录');
+          throw GoogleSignInException(
+              GoogleSignInError.cancelled, tr('已取消 Notion 登录'));
         }
         throw GoogleSignInException(
-            GoogleSignInError.authFailed, 'Notion 登录未完成 ($error)');
+            GoogleSignInError.authFailed, trf('Notion 登录未完成 ({0})', <Object?>[error]));
       }
       final String code = params['code'] ?? '';
       if (code.isEmpty) {
-        throw const GoogleSignInException(
-            GoogleSignInError.authFailed, 'Notion 没有返回授权码, 请重试');
+        throw GoogleSignInException(
+            GoogleSignInError.authFailed, tr('Notion 没有返回授权码, 请重试'));
       }
       return await _exchange(config, <String, String>{
         'grant_type': 'authorization_code',
@@ -249,8 +250,8 @@ class NotionSignIn {
   Future<NotionTokens> refresh(NotionTokens current) async {
     final String? refreshToken = current.refreshToken;
     if (refreshToken == null || refreshToken.isEmpty) {
-      throw const GoogleSignInException(GoogleSignInError.tokenExchangeFailed,
-          '这个 Notion 工作区的令牌已失效, 请重新用 Notion 登录连接');
+      throw GoogleSignInException(GoogleSignInError.tokenExchangeFailed,
+          tr('这个 Notion 工作区的令牌已失效, 请重新用 Notion 登录连接'));
     }
     final NotionOAuthConfig config = await _loadConfig();
     final NotionTokens next = await _exchange(config, <String, String>{
@@ -287,12 +288,12 @@ class NotionSignIn {
         ),
       );
     } on DioException {
-      throw const GoogleSignInException(
-          GoogleSignInError.network, '无法连接 Notion, 请检查网络后重试');
+      throw GoogleSignInException(
+          GoogleSignInError.network, tr('无法连接 Notion, 请检查网络后重试'));
     }
     if (response.statusCode != 200 || response.data is! Map) {
       throw GoogleSignInException(GoogleSignInError.tokenExchangeFailed,
-          'Notion 拒绝了本次登录 (HTTP ${response.statusCode}), 请重试');
+          trf('Notion 拒绝了本次登录 (HTTP {0}), 请重试', <Object?>[response.statusCode]));
     }
     return notionTokensFromResponse(
         Map<String, dynamic>.from(response.data as Map));

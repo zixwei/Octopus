@@ -10,6 +10,7 @@ import '../widgets/app_top_bar.dart';
 import 'files_page.dart';
 import 'group_chat_pane.dart';
 import 'task_detail_page.dart';
+import '../core/l10n.dart';
 
 /// 全局搜索: 一个搜索框搜任务 (标题+正文)、任务消息、群聊消息、
 /// 共享文件 (按文件名), 结果按类型分组, 点一条进对应详情
@@ -128,9 +129,9 @@ class _SearchPageState extends ConsumerState<SearchPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          const PageHeader(
-            title: '搜索',
-            subtitle: '一个框搜全部: 任务、任务消息、群聊消息、文件, 点结果进详情。',
+          PageHeader(
+            title: tr('搜索'),
+            subtitle: tr('一个框搜全部: 任务、任务消息、群聊消息、文件, 点结果进详情。'),
           ),
           const SizedBox(height: AppSpacing.md),
           Row(
@@ -141,9 +142,9 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                   key: const Key('global-search-input'),
                   controller: _queryController,
                   autofocus: true,
-                  decoration: const InputDecoration(
-                    labelText: '关键词',
-                    hintText: '比如: 报表、华东区、方案',
+                  decoration: InputDecoration(
+                    labelText: tr('关键词'),
+                    hintText: tr('比如: 报表、华东区、方案'),
                     prefixIcon: Icon(Icons.search),
                   ),
                   textInputAction: TextInputAction.search,
@@ -160,12 +161,12 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                         height: 16,
                         child: CircularProgressIndicator(strokeWidth: 2),
                       )
-                    : const Text('搜索'),
+                    : Text(tr('搜索')),
               ),
               const SizedBox(width: AppSpacing.sm),
               TextButton(
                 onPressed: _clear,
-                child: const Text('清空'),
+                child: Text(tr('清空')),
               ),
             ],
           ),
@@ -189,7 +190,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
             const SizedBox(height: AppSpacing.md),
             Text(_error!, textAlign: TextAlign.center),
             const SizedBox(height: AppSpacing.md),
-            FilledButton(onPressed: () => _search(), child: const Text('重试')),
+            FilledButton(onPressed: () => _search(), child: Text(tr('重试'))),
           ],
         ),
       );
@@ -197,7 +198,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     if (!_searched) {
       return Center(
         child: Text(
-          '输入关键词开始搜, 任务标题、正文和消息内容都能搜到。',
+          tr('输入关键词开始搜, 任务标题、正文和消息内容都能搜到。'),
           style: theme.textTheme.bodyMedium,
           textAlign: TextAlign.center,
         ),
@@ -207,7 +208,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     if (result.isEmpty) {
       return Center(
         child: Text(
-          '没有搜到「${result.query}」。换个关键词试试。',
+          trf('没有搜到「{0}」。换个关键词试试。', <Object?>[result.query]),
           style: theme.textTheme.bodyMedium,
           textAlign: TextAlign.center,
         ),
@@ -237,7 +238,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                 if (result.hasMore[group.key] == true) ...<Widget>[
                   const SizedBox(width: AppSpacing.sm),
                   Text(
-                    '还有更多, 把关键词写细一点',
+                    tr('还有更多, 把关键词写细一点'),
                     style: theme.textTheme.bodySmall,
                   ),
                 ],
@@ -299,7 +300,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     final DateTime? at = hit.createdAt?.toLocal();
     if (at != null) {
       String two(int v) => v.toString().padLeft(2, '0');
-      parts.add('${at.month}月${at.day}日 ${two(at.hour)}:${two(at.minute)}');
+      parts.add(trf('{0}月{1}日 {2}:{3}', <Object?>[at.month, at.day, two(at.hour), two(at.minute)]));
     }
     return parts.join(' · ');
   }
@@ -378,9 +379,9 @@ class _GroupChatDetailPageState extends ConsumerState<GroupChatDetailPage> {
           AppTopBar(
             pageTitle: chat?.name.isNotEmpty == true
                 ? chat!.name
-                : (widget.title.isEmpty ? '群聊' : widget.title),
+                : (widget.title.isEmpty ? tr('群聊') : widget.title),
             leading: IconButton(
-              tooltip: '返回',
+              tooltip: tr('返回'),
               icon: const Icon(Icons.arrow_back, size: 18),
               onPressed: () => Navigator.of(context).maybePop(),
             ),
@@ -394,11 +395,11 @@ class _GroupChatDetailPageState extends ConsumerState<GroupChatDetailPage> {
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: <Widget>[
-                            Text(_error ?? '这个群聊打不开了。'),
+                            Text(_error ?? tr('这个群聊打不开了。')),
                             const SizedBox(height: AppSpacing.md),
                             FilledButton(
                               onPressed: () => _load(),
-                              child: const Text('重试'),
+                              child: Text(tr('重试')),
                             ),
                           ],
                         ),

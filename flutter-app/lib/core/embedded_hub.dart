@@ -5,6 +5,7 @@ import 'dart:math';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
+import 'l10n.dart';
 
 /// 内嵌 Hub 预置的租户, 与 fleet-kit/start_hub.py 的 TENANT 一致。
 const String kEmbeddedTenantId = 'demo-tenant';
@@ -147,12 +148,12 @@ class EmbeddedHubPaths {
 enum EmbeddedHubPhase { idle, starting, ready, restarting, failed, stopped }
 
 String embeddedHubPhaseLabel(EmbeddedHubPhase phase) => switch (phase) {
-      EmbeddedHubPhase.idle => '未启动',
-      EmbeddedHubPhase.starting => '启动中',
-      EmbeddedHubPhase.ready => '运行中',
-      EmbeddedHubPhase.restarting => '重启中',
-      EmbeddedHubPhase.failed => '启动失败',
-      EmbeddedHubPhase.stopped => '已停止',
+      EmbeddedHubPhase.idle => tr('未启动'),
+      EmbeddedHubPhase.starting => tr('启动中'),
+      EmbeddedHubPhase.ready => tr('运行中'),
+      EmbeddedHubPhase.restarting => tr('重启中'),
+      EmbeddedHubPhase.failed => tr('启动失败'),
+      EmbeddedHubPhase.stopped => tr('已停止'),
     };
 
 typedef HubProcessStarter = Future<Process> Function(
@@ -267,11 +268,11 @@ class EmbeddedHubController extends ChangeNotifier {
     _setPhase(_credentials == null ? EmbeddedHubPhase.starting : EmbeddedHubPhase.restarting);
     final EmbeddedHubPaths? paths = _paths ??= _resolvePaths();
     if (paths == null) {
-      _fail('无法确定应用数据目录 (APPDATA 未设置)。');
+      _fail(tr('无法确定应用数据目录 (APPDATA 未设置)。'));
       return;
     }
     if (!paths.payloadPresent) {
-      _fail('未找到内置 Hub 组件, 请重新安装 Octopus。');
+      _fail(tr('未找到内置 Hub 组件, 请重新安装 Octopus。'));
       return;
     }
 
@@ -294,7 +295,7 @@ class EmbeddedHubController extends ChangeNotifier {
           workingDirectory: paths.fleetKitDir,
         );
       } on ProcessException catch (e) {
-        _fail('无法启动本地 Hub: ${e.message}');
+        _fail(trf('无法启动本地 Hub: {0}', <Object?>[e.message]));
         return;
       }
       if (_stopping) {
@@ -322,13 +323,13 @@ class EmbeddedHubController extends ChangeNotifier {
               return;
             }
             if (DateTime.now().isAfter(adoptDeadline)) {
-              _fail('已有本地 Hub 占用数据目录但无法连接, 请稍后重试。\n日志: ${paths.logFile}');
+              _fail(trf('已有本地 Hub 占用数据目录但无法连接, 请稍后重试。\n日志: {0}', <Object?>[paths.logFile]));
               return;
             }
             await Future<void>.delayed(pollInterval * 2);
             continue spawn; // 旧 Hub 可能正在退出: 等它放锁后重新拉起
           }
-          _fail('本地 Hub 启动失败 (退出码 $code)。\n日志: ${paths.logFile}');
+          _fail(trf('本地 Hub 启动失败 (退出码 {0})。\n日志: {1}', <Object?>[code, paths.logFile]));
           return;
         }
         final HubRuntimeState? state = await _readState(paths);
@@ -343,7 +344,7 @@ class EmbeddedHubController extends ChangeNotifier {
         }
         if (DateTime.now().isAfter(deadline)) {
           process.kill();
-          _fail('本地 Hub 启动超时。\n日志: ${paths.logFile}');
+          _fail(trf('本地 Hub 启动超时。\n日志: {0}', <Object?>[paths.logFile]));
           return;
         }
         await Future<void>.delayed(pollInterval);
@@ -369,7 +370,7 @@ class EmbeddedHubController extends ChangeNotifier {
       } on DioException {
         if (++failures >= 2) {
           timer.cancel();
-          _handleUnexpectedExit('连接中断');
+          _handleUnexpectedExit(tr('连接中断'));
         }
       }
     });
@@ -380,20 +381,20 @@ class EmbeddedHubController extends ChangeNotifier {
     _process = null;
     if (_stopping) return; // stop() 收尾
     if (_phase != EmbeddedHubPhase.ready) return; // 启动阶段的退出由 _startOnce 处理
-    _handleUnexpectedExit('退出码 $code');
+    _handleUnexpectedExit(trf('退出码 {0}', <Object?>[code]));
   }
 
   void _handleUnexpectedExit(String detail) {
     if (_autoRestartUsed) {
-      _fail('本地 Hub 再次意外退出 ($detail)。可在 设置 > 高级设置 中重启。\n日志: ${_paths?.logFile ?? '-'}');
+      _fail(trf('本地 Hub 再次意外退出 ({0})。可在 设置 > 高级设置 中重启。\n日志: {1}', <Object?>[detail, _paths?.logFile ?? '-']));
       return;
     }
     _autoRestartUsed = true;
-    _notice = '本地 Hub 意外退出 ($detail), 正在自动重启…';
+    _notice = trf('本地 Hub 意外退出 ({0}), 正在自动重启…', <Object?>[detail]);
     _setPhase(EmbeddedHubPhase.restarting);
     unawaited(start().then((_) {
       if (_phase == EmbeddedHubPhase.ready) {
-        _notice = '本地 Hub 已自动重启';
+        _notice = tr('本地 Hub 已自动重启');
         notifyListeners();
       }
     }));

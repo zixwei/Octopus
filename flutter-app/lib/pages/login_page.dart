@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../core/login_controller.dart';
 import '../theme/app_theme.dart';
 import '../widgets/app_top_bar.dart';
+import '../core/l10n.dart';
 
 /// 首启登录页: Octopus logo、"使用 Google 登录"、"跳过, 先本地使用"。
 /// 内嵌 Hub 本地模式不登录也能用; 登录只为身份与订阅绑定。
@@ -19,7 +20,7 @@ class LoginPage extends StatelessWidget {
     return Scaffold(
       body: Column(
         children: <Widget>[
-          const AppTopBar(pageTitle: '登录'),
+          AppTopBar(pageTitle: tr('登录')),
           Expanded(
             child: Center(
               child: ConstrainedBox(
@@ -43,18 +44,18 @@ class LoginPage extends StatelessWidget {
                             ),
                           ),
                           const SizedBox(height: AppSpacing.lg),
-                          Text('欢迎使用 Octopus',
+                          Text(tr('欢迎使用 Octopus'),
                               textAlign: TextAlign.center, style: text.titleLarge),
                           const SizedBox(height: AppSpacing.sm),
                           Text(
-                            '登录后, 你名下成员的订阅会与 Google 账号绑定。\n'
-                            '不登录也可以直接在本机使用。',
+                            tr('登录后, 你名下成员的订阅会与 Google 账号绑定。\n') +
+                            tr('不登录也可以直接在本机使用。'),
                             textAlign: TextAlign.center,
                             style: text.bodyMedium,
                           ),
                           const SizedBox(height: AppSpacing.x6),
                           if (signingIn) ...<Widget>[
-                            const Row(
+                            Row(
                               mainAxisAlignment: MainAxisAlignment.center,
                               children: <Widget>[
                                 SizedBox(
@@ -63,14 +64,14 @@ class LoginPage extends StatelessWidget {
                                   child: CircularProgressIndicator(strokeWidth: 2),
                                 ),
                                 SizedBox(width: AppSpacing.sm),
-                                Flexible(child: Text('已在浏览器中打开 Google 登录页, 完成后回到这里…')),
+                                Flexible(child: Text(tr('已在浏览器中打开 Google 登录页, 完成后回到这里…'))),
                               ],
                             ),
                             const SizedBox(height: AppSpacing.md),
                             OutlinedButton(
                               key: const Key('login-cancel'),
                               onPressed: controller.cancelSignIn,
-                              child: const Text('取消'),
+                              child: Text(tr('取消')),
                             ),
                           ] else ...<Widget>[
                             FilledButton.icon(
@@ -79,18 +80,18 @@ class LoginPage extends StatelessWidget {
                                   ? () => controller.signInWithGoogle()
                                   : null,
                               icon: const _GoogleMark(),
-                              label: const Text('使用 Google 登录'),
+                              label: Text(tr('使用 Google 登录')),
                             ),
                             if (!controller.configured) ...<Widget>[
                               const SizedBox(height: AppSpacing.xs),
-                              Text('Google 登录尚未配置, 可先本地使用',
+                              Text(tr('Google 登录尚未配置, 可先本地使用'),
                                   textAlign: TextAlign.center, style: text.bodySmall),
                             ],
                             const SizedBox(height: AppSpacing.sm),
                             TextButton(
                               key: const Key('login-skip'),
                               onPressed: () => controller.skip(),
-                              child: const Text('跳过, 先本地使用'),
+                              child: Text(tr('跳过, 先本地使用')),
                             ),
                           ],
                           if (message != null) ...<Widget>[

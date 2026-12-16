@@ -25,6 +25,7 @@ import '../widgets/password_field.dart';
 import 'global_board_pane.dart';
 import 'group_chat_pane.dart';
 import 'project_dialog.dart';
+import '../core/l10n.dart';
 
 export '../core/agent_state.dart';
 
@@ -99,17 +100,17 @@ List<String> mergeReorderedIds(List<String> fullIds, List<String> visibleIds,
 String taskStatusLabel(String status) {
   switch (status) {
     case 'submitted':
-      return '待处理';
+      return tr('待处理');
     case 'working':
-      return '进行中';
+      return tr('进行中');
     case 'completed':
-      return '已完成';
+      return tr('已完成');
     case 'failed':
-      return '失败';
+      return tr('失败');
     case 'cancelled':
-      return '已取消';
+      return tr('已取消');
     default:
-      return status.isEmpty ? '未知' : status;
+      return status.isEmpty ? tr('未知') : status;
   }
 }
 
@@ -350,7 +351,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
       if (!mounted) return;
       setState(() {
         _loading = false;
-        _error = e is ApiException ? e.message : '加载成员列表失败, 请重试';
+        _error = e is ApiException ? e.message : tr('加载成员列表失败, 请重试');
       });
     }
   }
@@ -414,10 +415,10 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
 
   String _quotaLine(Agent agent) {
     final List<String> parts = <String>[
-      '响应: ${agent.responseTierLabel}',
+      trf('响应: {0}', <Object?>[agent.responseTierLabel]),
     ];
     if (agent.capabilities.isNotEmpty) {
-      parts.add('能力: ${agent.capabilities.join('/')}');
+      parts.add(trf('能力: {0}', <Object?>[agent.capabilities.join('/')]));
     }
     final Map<String, dynamic>? q = _quota[agent.agentId];
     if (q != null) {
@@ -425,10 +426,10 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
       final Object? used = q['quota_used_cents'];
       final String period = q['quota_period']?.toString() ?? 'month';
       parts.add(remaining == null
-          ? '额度: 不限 (已用 $used 分/$period)'
-          : '额度: 剩 $remaining 分 (已用 $used 分/$period)');
+          ? trf('额度: 不限 (已用 {0} 分/{1})', <Object?>[used, period])
+          : trf('额度: 剩 {0} 分 (已用 {1} 分/{2})', <Object?>[remaining, used, period]));
       if (q['can_accept'] == false) {
-        parts.add('不可接活: ${q['accept_block_reason'] ?? '额度不足'}');
+        parts.add(trf('不可接活: {0}', <Object?>[q['accept_block_reason'] ?? tr('额度不足')]));
       }
     }
     return parts.join(' · ');
@@ -519,7 +520,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
     final List<String> ids =
         _projects.map((ProjectItem p) => p.projectId).toList();
     final List<String> next = reorderVisibleIds(ids, oldIndex, newIndex);
-    if (next.join('\u0000') == ids.join('\u0000')) return;
+    if (next.join('^@') == ids.join('^@')) return;
     final List<ProjectItem> previous = _projects;
     final Map<String, ProjectItem> byId = <String, ProjectItem>{
       for (final ProjectItem p in _projects) p.projectId: p,
@@ -538,8 +539,8 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(e is ApiException
-              ? '项目排序保存失败: ${e.message}'
-              : '项目排序保存失败, 已恢复原顺序, 请重试'),
+              ? trf('项目排序保存失败: {0}', <Object?>[e.message])
+              : tr('项目排序保存失败, 已恢复原顺序, 请重试')),
         ),
       );
     }
@@ -586,7 +587,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
     } on ApiException catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('项目操作失败: ${e.message}')),
+        SnackBar(content: Text(trf('项目操作失败: {0}', <Object?>[e.message]))),
       );
     }
   }
@@ -624,12 +625,12 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
       await _refreshProjects();
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('项目已更名为「$name」')),
+        SnackBar(content: Text(trf('项目已更名为「{0}」', <Object?>[name]))),
       );
     } on ApiException catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('项目更名失败: ${e.message}')),
+        SnackBar(content: Text(trf('项目更名失败: {0}', <Object?>[e.message]))),
       );
     }
   }
@@ -742,10 +743,10 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
         Offset.zero & overlay.size,
       ),
       items: <PopupMenuEntry<String>>[
-        const PopupMenuItem<String>(value: 'rename', child: Text('改名')),
+        PopupMenuItem<String>(value: 'rename', child: Text(tr('改名'))),
         PopupMenuItem<String>(
             value: 'pin', child: Text(chat.isPinned ? 'Unpin' : 'Pin')),
-        const PopupMenuItem<String>(value: 'delete', child: Text('删除群聊')),
+        PopupMenuItem<String>(value: 'delete', child: Text(tr('删除群聊'))),
       ],
     );
     if (choice == null || !mounted) return;
@@ -796,15 +797,23 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
     return mapped;
   }
 
-  String _roleFor(Agent agent) {
-    // Hub 上的职责为准 (编辑成员存那里, 各处同步); 本地旧映射只兜底。
+  /// 存储的职责原值 (Hub 为准, 本地旧映射兜底); 没存过返回 null。
+  /// 判空/预填只用这个, 不许拿显示文案 (译文) 当哨兵比较:
+  /// 英文模式显示 Unknown role, 比较中文哨兵恒假会把译文存成职责。
+  String? _rawRoleFor(Agent agent) {
     if (agent.role.isNotEmpty) return agent.role;
     final String? role = _roleMap[agent.agentId];
     if (role != null && role.isNotEmpty) return role;
+    return null;
+  }
+
+  String _roleFor(Agent agent) {
+    final String? raw = _rawRoleFor(agent);
+    if (raw != null) return raw;
     if (agent.agentId == VendorStore.defaultMainSlot) {
       return VendorStore.defaultMainSlotRole;
     }
-    return '角色未知';
+    return tr('角色未知');
   }
 
   AgentState _stateOf(Agent agent) =>
@@ -829,7 +838,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
   String _baseStatusLine(Agent agent) {
     // Realtime step 1: 在线/离线/租约到期以 Hub presence_state 为准。
     if (agent.presenceState == 'lease_expired') {
-      return '租约已到期: ${agent.leaseAttemptId} 待退回';
+      return trf('租约已到期: {0} 待退回', <Object?>[agent.leaseAttemptId]);
     }
     final AgentState state = _stateOf(agent);
     switch (state) {
@@ -837,22 +846,22 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
         final TaskItem task = _tasks.firstWhere(
           (TaskItem t) => t.agentId == agent.agentId && t.status == 'working',
         );
-        return '正在做: ${task.title.isEmpty ? task.taskId : task.title}';
+        return trf('正在做: {0}', <Object?>[task.title.isEmpty ? task.taskId : task.title]);
       case AgentState.waiting:
         final Iterable<Approval> pending = _approvals.where(
           (Approval a) => a.status == 'pending' && a.target == agent.agentId,
         );
         return pending.isEmpty
-            ? '还没连上: 发连接码给它'
-            : '等批准: ${pending.first.operation}';
+            ? tr('还没连上: 发连接码给它')
+            : trf('等批准: {0}', <Object?>[pending.first.operation]);
       case AgentState.offline:
-        if (agent.isDisconnected) return '已断开';
-        return agent.status.toLowerCase() == 'suspended' ? '已暂停' : '离线';
+        if (agent.isDisconnected) return tr('已断开');
+        return agent.status.toLowerCase() == 'suspended' ? tr('已暂停') : tr('离线');
       case AgentState.idle:
         if (agent.leaseTaskId.isNotEmpty) {
-          return '在线 · 持有租约 ${agent.leaseAttemptId}';
+          return trf('在线 · 持有租约 {0}', <Object?>[agent.leaseAttemptId]);
         }
-        return agent.presenceState == 'online' ? '在线 · 空闲' : '空闲';
+        return agent.presenceState == 'online' ? tr('在线 · 空闲') : tr('空闲');
     }
   }
 
@@ -901,7 +910,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
         visible.map((Agent a) => a.agentId).toList();
     final List<String> newVisible =
         reorderVisibleIds(visibleIds, oldIndex, newIndex);
-    if (newVisible.join('\u0000') == visibleIds.join('\u0000')) return;
+    if (newVisible.join('^@') == visibleIds.join('^@')) return;
     final List<String> full = mergeReorderedIds(
       _members.map((Agent a) => a.agentId).toList(),
       visibleIds,
@@ -926,8 +935,8 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
       setState(() {
         _agents = previous;
         _error = e is ApiException
-            ? '排序保存失败: ${e.message}'
-            : '排序保存失败, 已恢复原顺序, 请重试';
+            ? trf('排序保存失败: {0}', <Object?>[e.message])
+            : tr('排序保存失败, 已恢复原顺序, 请重试');
       });
     }
   }
@@ -939,9 +948,9 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
     for (final Agent a in _members) {
       counts[_stateOf(a)] = counts[_stateOf(a)]! + 1;
     }
-    return '${counts[AgentState.running]} 运行中 · ${counts[AgentState.idle]} 空闲 · '
-        '${counts[AgentState.waiting]} 等批准 · ${counts[AgentState.offline]} 离线'
-        '${_unreadTotal > 0 ? ' · $_unreadTotal 未读' : ''}';
+    return trf('{0} 运行中 · {1} 空闲 · ', <Object?>[counts[AgentState.running], counts[AgentState.idle]]) +
+        trf('{0} 等批准 · {1} 离线', <Object?>[counts[AgentState.waiting], counts[AgentState.offline]]) +
+        (_unreadTotal > 0 ? trf(' · {0} 未读', <Object?>[_unreadTotal]) : '');
   }
 
   Future<void> _setMainSlot(String agentId) async {
@@ -960,14 +969,14 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
         Offset.zero & overlay.size,
       ),
       items: <PopupMenuEntry<String>>[
-        const PopupMenuItem<String>(value: 'edit', child: Text('编辑成员')),
-        const PopupMenuItem<String>(value: 'main', child: Text('设为主聊')),
-        const PopupMenuItem<String>(value: 'wake', child: Text('唤醒方式')),
+        PopupMenuItem<String>(value: 'edit', child: Text(tr('编辑成员'))),
+        PopupMenuItem<String>(value: 'main', child: Text(tr('设为主聊'))),
+        PopupMenuItem<String>(value: 'wake', child: Text(tr('唤醒方式'))),
         // #jwwcpv: 已连接成员可断开 (二次确认在 _disconnectMember)。
         if (agent.status.toLowerCase() == 'active')
-          const PopupMenuItem<String>(
-              value: 'disconnect', child: Text('断开连接')),
-        const PopupMenuItem<String>(value: 'unread', child: Text('标为未读')),
+          PopupMenuItem<String>(
+              value: 'disconnect', child: Text(tr('断开连接'))),
+        PopupMenuItem<String>(value: 'unread', child: Text(tr('标为未读'))),
       ],
     );
     if (choice == 'disconnect' && mounted) await _disconnectMember(agent);
@@ -1001,18 +1010,18 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
     final bool? confirmed = await showDialog<bool>(
       context: context,
       builder: (BuildContext dialogContext) => AlertDialog(
-        title: Text('断开 ${agent.displayName}?'),
-        content: const Text(
-            '断开后它会立即离线, 现在的连接密钥失效, 不能再接活或回报。'
-            '之后重新发一个连接码, 还能连回这个成员。'),
+        title: Text(trf('断开 {0}?', <Object?>[agent.displayName])),
+        content: Text(
+            tr('断开后它会立即离线, 现在的连接密钥失效, 不能再接活或回报。') +
+            tr('之后重新发一个连接码, 还能连回这个成员。')),
         actions: <Widget>[
           TextButton(
             onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: const Text('取消'),
+            child: Text(tr('取消')),
           ),
           FilledButton(
             onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: const Text('断开连接'),
+            child: Text(tr('断开连接')),
           ),
         ],
       ),
@@ -1022,13 +1031,13 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
       await ref.read(apiClientProvider).disconnectAgent(agent.agentId);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('已断开 ${agent.displayName}')),
+        SnackBar(content: Text(trf('已断开 {0}', <Object?>[agent.displayName]))),
       );
       await _refresh();
     } on ApiException catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('断开失败: ${e.message}')),
+        SnackBar(content: Text(trf('断开失败: {0}', <Object?>[e.message]))),
       );
     }
   }
@@ -1040,7 +1049,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
       context: context,
       builder: (_) => _EditMemberDialog(
         agent: agent,
-        initialRole: _roleFor(agent) == '角色未知' ? '' : _roleFor(agent),
+        initialRole: _rawRoleFor(agent) ?? '',
       ),
     );
     if (saved == true && mounted) {
@@ -1137,7 +1146,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                             : open == null
                             ? Center(
                                 child: Text(
-                                  '点左侧成员打开会话',
+                                  tr('点左侧成员打开会话'),
                                   style: Theme.of(context).textTheme.labelMedium,
                                 ),
                               )
@@ -1201,7 +1210,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
         children: <Widget>[
           _ProjectPill(
             key: const Key('project-pill-all'),
-            label: '全部项目',
+            label: tr('全部项目'),
             selected: active == null,
             onTap: () {
               String? autoOpened;
@@ -1233,7 +1242,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                   child: ReorderableDragStartListener(
                     index: index,
                     child: Tooltip(
-                      message: '拖动排序',
+                      message: tr('拖动排序'),
                       child: _ProjectPill(
                         label: '${p.name} · ${p.memberAgentIds.length}',
                         selected: active?.projectId == p.projectId,
@@ -1267,7 +1276,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                 padding: const EdgeInsets.symmetric(horizontal: 10),
               ),
               icon: const Icon(Icons.edit_outlined, size: 15),
-              label: Text('更名', style: theme.textTheme.labelSmall),
+              label: Text(tr('更名'), style: theme.textTheme.labelSmall),
             ),
             const SizedBox(width: AppSpacing.xs),
             OutlinedButton.icon(
@@ -1278,7 +1287,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                 padding: const EdgeInsets.symmetric(horizontal: 10),
               ),
               icon: const Icon(Icons.group_outlined, size: 15),
-              label: Text('管理成员', style: theme.textTheme.labelSmall),
+              label: Text(tr('管理成员'), style: theme.textTheme.labelSmall),
             ),
           ],
           const SizedBox(width: AppSpacing.xs),
@@ -1290,7 +1299,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
               padding: const EdgeInsets.symmetric(horizontal: 10),
             ),
             icon: const Icon(Icons.add, size: 15),
-            label: Text('新建项目', style: theme.textTheme.labelSmall),
+            label: Text(tr('新建项目'), style: theme.textTheme.labelSmall),
           ),
         ],
       ),
@@ -1348,7 +1357,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
               ),
               IconButton(
                 key: const Key('toggle-global-board-button'),
-                tooltip: boardOpen ? '收起全局看板' : '展开全局看板',
+                tooltip: boardOpen ? tr('收起全局看板') : tr('展开全局看板'),
                 iconSize: 18,
                 visualDensity: VisualDensity.compact,
                 padding: EdgeInsets.zero,
@@ -1367,7 +1376,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
           Padding(
             padding: const EdgeInsets.fromLTRB(
                 AppSpacing.md, AppSpacing.xs, AppSpacing.md, 0),
-            child: Text('离线-轮询中', style: theme.textTheme.labelMedium),
+            child: Text(tr('离线-轮询中'), style: theme.textTheme.labelMedium),
           ),
         if (_error != null)
           Padding(
@@ -1388,7 +1397,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                 ),
                 TextButton(
                   onPressed: () => _refresh(showSpinner: true),
-                  child: const Text('重试'),
+                  child: Text(tr('重试')),
                 ),
               ],
             ),
@@ -1403,9 +1412,9 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                 children: <Widget>[
                   Expanded(
                     child: TextField(
-                      decoration: const InputDecoration(
+                      decoration: InputDecoration(
                         isDense: true,
-                        hintText: '搜索名字或角色',
+                        hintText: tr('搜索名字或角色'),
                         prefixIcon: Icon(Icons.search, size: 18),
                       ),
                       onChanged: (String v) => setState(() => _query = v),
@@ -1413,13 +1422,13 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                   ),
                   const SizedBox(width: AppSpacing.sm),
                   PopupMenuButton<String>(
-                    tooltip: '添加成员 / 创建群聊',
+                    tooltip: tr('添加成员 / 创建群聊'),
                     onSelected: _onAddMenu,
-                    itemBuilder: (_) => const <PopupMenuEntry<String>>[
+                    itemBuilder: (_) => <PopupMenuEntry<String>>[
                       PopupMenuItem<String>(
-                          value: 'member', child: Text('添加成员')),
+                          value: 'member', child: Text(tr('添加成员'))),
                       PopupMenuItem<String>(
-                          value: 'group', child: Text('创建群聊')),
+                          value: 'group', child: Text(tr('创建群聊'))),
                     ],
                     child: Container(
                       width: 38,
@@ -1438,7 +1447,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                 visualDensity: VisualDensity.compact,
                 materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 label:
-                    Text(_unreadTotal > 0 ? '只看未读 $_unreadTotal' : '只看未读'),
+                    Text(_unreadTotal > 0 ? trf('只看未读 {0}', <Object?>[_unreadTotal]) : tr('只看未读')),
                 selected: _onlyUnread,
                 onSelected: (bool v) => setState(() => _onlyUnread = v),
               ),
@@ -1453,7 +1462,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                   children: <Widget>[
                     // 群聊分区在"成员"上方 (§5), 置顶在前 (Hub 已排序)。
                     if (chats.isNotEmpty) ...<Widget>[
-                      const _SectionLabel('群聊'),
+                      _SectionLabel(tr('群聊')),
                       for (final GroupChat g in chats)
                         GroupChatRow(
                           chat: g,
@@ -1462,7 +1471,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                           onTap: () => _openGroup(g.chatId),
                           onMenu: (Offset p) => _showGroupMenu(g, p),
                         ),
-                      const _SectionLabel('成员'),
+                      _SectionLabel(tr('成员')),
                     ],
                     if (_members.isEmpty && chats.isEmpty && _query.isEmpty)
                       // 空状态: 一个真实 agent 都没连接时说清楚, 不拿
@@ -1472,14 +1481,14 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                         child: Column(
                           children: <Widget>[
                             Text(
-                              '还没有连接 agent',
+                              tr('还没有连接 agent'),
                               textAlign: TextAlign.center,
                               style: theme.textTheme.titleMedium,
                             ),
                             const SizedBox(height: AppSpacing.sm),
                             Text(
-                              '连接你的第一个 agent 后, 它会出现在这里, '
-                              '你就可以给它派任务了。',
+                              tr('连接你的第一个 agent 后, 它会出现在这里, ') +
+                              tr('你就可以给它派任务了。'),
                               textAlign: TextAlign.center,
                               style: theme.textTheme.labelMedium,
                             ),
@@ -1487,7 +1496,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                             FilledButton.icon(
                               onPressed: _openRegister,
                               icon: const Icon(Icons.add, size: 18),
-                              label: const Text('添加成员'),
+                              label: Text(tr('添加成员')),
                             ),
                           ],
                         ),
@@ -1496,7 +1505,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                       Padding(
                         padding: const EdgeInsets.all(AppSpacing.lg),
                         child: Text(
-                          _query.isEmpty ? '暂无其他成员' : '没有匹配的成员',
+                          _query.isEmpty ? tr('暂无其他成员') : tr('没有匹配的成员'),
                           textAlign: TextAlign.center,
                           style: theme.textTheme.labelMedium,
                         ),
@@ -1555,7 +1564,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                     // 可连接的 agent 入口区: agent 产品不在连接器页,
                     // 在这里按厂商列出, 点开走各自接入指引; 已连接的
                     // 照常是上面的成员行。
-                    const _SectionLabel('可连接的 agent'),
+                    _SectionLabel(tr('可连接的 agent')),
                     for (final ConnectableAgentDef def
                         in connectableAgentCatalog.where(
                       (ConnectableAgentDef d) =>
@@ -1573,7 +1582,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                         onTap: () => _openConnectableGuide(def),
                       ),
                     if (_fleet.heartbeats.isNotEmpty) ...<Widget>[
-                      const _SectionLabel('心跳表'),
+                      _SectionLabel(tr('心跳表')),
                       for (final FleetHeartbeat h in _fleet.heartbeats)
                         _HeartbeatRow(heartbeat: h),
                     ],
@@ -1581,14 +1590,14 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                     if (_members.isNotEmpty || chats.isNotEmpty)
                       PressScale(
                         onTap: _openRegister,
-                        child: const Padding(
+                        child: Padding(
                           padding: EdgeInsets.all(AppSpacing.md),
                           child: Row(
                             children: <Widget>[
                               Icon(Icons.add,
                                   size: 18, color: AppColors.accent),
                               SizedBox(width: AppSpacing.sm),
-                              Text('添加成员',
+                              Text(tr('添加成员'),
                                   style: TextStyle(color: AppColors.accent)),
                             ],
                           ),
@@ -1617,7 +1626,7 @@ class _HeartbeatRow extends StatelessWidget {
       fleetHeartbeatLabel(h.status),
       if (h.attemptId != null) h.attemptId!,
       if (h.leaseExpires != null) fleetLeaseText(h.leaseExpires),
-      if (h.overdue) '心跳超时',
+      if (h.overdue) tr('心跳超时'),
       if (h.progress.isNotEmpty) h.progress,
     ].join(' · ');
     return Padding(
@@ -1633,7 +1642,7 @@ class _HeartbeatRow extends StatelessWidget {
           const SizedBox(width: AppSpacing.sm),
           Expanded(
             child: Text(
-              '心跳 ${h.role} · $detail',
+              trf('心跳 {0} · {1}', <Object?>[h.role, detail]),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: theme.textTheme.labelMedium?.copyWith(
@@ -1721,10 +1730,10 @@ class _MainSlot extends StatelessWidget {
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
     final String name = agent == null
-        ? (hasMembers ? slotId : '未连接')
+        ? (hasMembers ? slotId : tr('未连接'))
         : (agent!.name.isEmpty ? agent!.agentId : agent!.name);
     final String sub = agent == null
-        ? (hasMembers ? '主聊成员未连接' : '还没有连接 agent')
+        ? (hasMembers ? tr('主聊成员未连接') : tr('还没有连接 agent'))
         : <String>[
             if (agent!.productLabel.isNotEmpty) agent!.productLabel,
             if (role.isNotEmpty) role,
@@ -1732,9 +1741,9 @@ class _MainSlot extends StatelessWidget {
     return Tooltip(
       message: agent == null
           ? (hasMembers
-              ? '主聊成员 $slotId 还没有连接, 右键成员可换主聊'
-              : '还没有连接 agent, 点下方添加成员连接第一个')
-          : '打开与 $name 的会话',
+              ? trf('主聊成员 {0} 还没有连接, 右键成员可换主聊', <Object?>[slotId])
+              : tr('还没有连接 agent, 点下方添加成员连接第一个'))
+          : trf('打开与 {0} 的会话', <Object?>[name]),
       child: PressScale(
         onTap: onTap,
         onSecondaryTapDown: onSecondaryTapDown,
@@ -1782,7 +1791,7 @@ class _MainSlot extends StatelessWidget {
                         if (state != null) _StateBadge(state: state!),
                         if (onEdit != null)
                           IconButton(
-                            tooltip: '编辑成员',
+                            tooltip: tr('编辑成员'),
                             icon: const Icon(Icons.edit_outlined, size: 16),
                             visualDensity: VisualDensity.compact,
                             onPressed: onEdit,
@@ -1895,8 +1904,8 @@ class _MemberRow extends StatelessWidget {
                           const SizedBox(width: AppSpacing.xs),
                           Tooltip(
                             message: highPriority > 0
-                                ? '$unread 条未读, 其中 $highPriority 条待确认'
-                                : '$unread 条未读',
+                                ? trf('{0} 条未读, 其中 {1} 条待确认', <Object?>[unread, highPriority])
+                                : trf('{0} 条未读', <Object?>[unread]),
                             child: Container(
                               padding: const EdgeInsets.symmetric(
                                   horizontal: 6, vertical: 1),
@@ -1920,7 +1929,7 @@ class _MemberRow extends StatelessWidget {
                         _StateBadge(state: state),
                         if (onEdit != null)
                           IconButton(
-                            tooltip: '编辑成员',
+                            tooltip: tr('编辑成员'),
                             icon: const Icon(Icons.edit_outlined, size: 14),
                             visualDensity: VisualDensity.compact,
                             padding: EdgeInsets.zero,
@@ -1932,7 +1941,7 @@ class _MemberRow extends StatelessWidget {
                           ReorderableDragStartListener(
                             index: dragIndex!,
                             child: Tooltip(
-                              message: '拖动排序',
+                              message: tr('拖动排序'),
                               child: Padding(
                                 padding: const EdgeInsets.symmetric(
                                     horizontal: 1, vertical: 4),
@@ -1965,7 +1974,7 @@ class _MemberRow extends StatelessWidget {
                     ),
                     const SizedBox(height: AppSpacing.xs),
                     Tooltip(
-                      message: '当前负载 $load / $kAgentLoadLimit',
+                      message: trf('当前负载 {0} / {1}', <Object?>[load, kAgentLoadLimit]),
                       child: ClipRRect(
                         borderRadius: BorderRadius.circular(2),
                         child: LinearProgressIndicator(
@@ -2191,7 +2200,7 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
     } catch (e) {
       if (!mounted) return;
       setState(() =>
-          _error = e is ApiException ? e.message : '加载消息失败, 请重试');
+          _error = e is ApiException ? e.message : tr('加载消息失败, 请重试'));
     }
   }
 
@@ -2261,13 +2270,13 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
               errorText = e.message;
               break;
             }
-            errorText = '派发结果未知, 点重试确认 (同键不会重复建任务)';
+            errorText = tr('派发结果未知, 点重试确认 (同键不会重复建任务)');
           } catch (_) {
-            errorText = '派发结果未知, 点重试确认 (同键不会重复建任务)';
+            errorText = tr('派发结果未知, 点重试确认 (同键不会重复建任务)');
           }
         }
         if (created == null) {
-          _markLocalFailed(local, errorText ?? '派发失败');
+          _markLocalFailed(local, errorText ?? tr('派发失败'));
           return;
         }
         local.taskId = created.taskId;
@@ -2303,7 +2312,7 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
     } on ApiException catch (e) {
       _markLocalFailed(local, e.message);
     } catch (_) {
-      _markLocalFailed(local, '发送失败, 请重试');
+      _markLocalFailed(local, tr('发送失败, 请重试'));
     }
   }
 
@@ -2325,33 +2334,33 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
       picked = await FilePicker.platform
           .pickFiles(allowMultiple: false, withData: true);
     } catch (_) {
-      if (mounted) _snack('发文件失败: 无法打开文件选择');
+      if (mounted) _snack(tr('发文件失败: 无法打开文件选择'));
       return;
     }
     if (picked == null || picked.files.isEmpty || !mounted) return;
     final PlatformFile file = picked.files.single;
     final String fileName = file.name;
     if (file.size > kUploadMaxBytes) {
-      _snack('发文件失败: 文件超过 ${formatUploadSize(kUploadMaxBytes)} 上限 '
+      _snack(trf('发文件失败: 文件超过 {0} 上限 ', <Object?>[formatUploadSize(kUploadMaxBytes)]) +
           '(${formatUploadSize(file.size)})');
       return;
     }
     final Uint8List? bytes = file.bytes;
     if (bytes == null) {
-      _snack('发文件失败: 无法读取文件内容');
+      _snack(tr('发文件失败: 无法读取文件内容'));
       return;
     }
     if (bytes.length > kUploadMaxBytes) {
-      _snack('发文件失败: 文件超过 ${formatUploadSize(kUploadMaxBytes)} 上限 '
+      _snack(trf('发文件失败: 文件超过 {0} 上限 ', <Object?>[formatUploadSize(kUploadMaxBytes)]) +
           '(${formatUploadSize(bytes.length)})');
       return;
     }
     setState(() {
       _uploading = true;
-      _uploadStatus = '准备上传 $fileName';
+      _uploadStatus = trf('准备上传 {0}', <Object?>[fileName]);
     });
     final ApiClient api = ref.read(apiClientProvider);
-    String stage = '派发';
+    String stage = tr('派发');
     try {
       String? taskId = _current?.taskId;
       if (taskId == null) {
@@ -2359,7 +2368,7 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
           'agent_id': _agentId,
           'title': String.fromCharCodes(fileName.runes.take(20)),
           'task_class': 'REQUIRED',
-          'body': '发文件: $fileName',
+          'body': trf('发文件: {0}', <Object?>[fileName]),
           'client_idempotency_key': newDispatchKey(),
         };
         TaskItem? created;
@@ -2372,20 +2381,20 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
               errorText = e.message;
               break;
             }
-            errorText = '派发结果未知, 请稍后在任务列表确认';
+            errorText = tr('派发结果未知, 请稍后在任务列表确认');
           } catch (_) {
-            errorText = '派发结果未知, 请稍后在任务列表确认';
+            errorText = tr('派发结果未知, 请稍后在任务列表确认');
           }
         }
         if (!mounted) return;
         if (created == null) {
-          _snack('发文件失败: ${errorText ?? '派发失败'}');
+          _snack(trf('发文件失败: {0}', <Object?>[errorText ?? tr('派发失败')]));
           return;
         }
         taskId = created.taskId;
       }
       final String contentType = uploadMimeFor(fileName);
-      stage = '创建产出物';
+      stage = tr('创建产出物');
       final Map<String, dynamic> artifact = await api.createTaskArtifact(
         taskId,
         <String, dynamic>{
@@ -2399,7 +2408,7 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
               '')
           .toString();
       if (artifactId.isEmpty) {
-        if (mounted) _snack('发文件失败: Hub 未返回 artifact_id');
+        if (mounted) _snack(tr('发文件失败: Hub 未返回 artifact_id'));
         return;
       }
       final int total = bytes.isEmpty
@@ -2410,9 +2419,9 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
         final int end = min(start + kUploadChunkBytes, bytes.length);
         final Uint8List chunk = Uint8List.sublistView(bytes, start, end);
         if (mounted) {
-          setState(() => _uploadStatus = '上传 $fileName ${index + 1}/$total');
+          setState(() => _uploadStatus = trf('上传 {0} {1}/{2}', <Object?>[fileName, index + 1, total]));
         }
-        stage = '上传第 ${index + 1}/$total 块';
+        stage = trf('上传第 {0}/{1} 块', <Object?>[index + 1, total]);
         await api.uploadTaskArtifactChunk(taskId, artifactId, <String, dynamic>{
           'index': index,
           'sha256': sha256.convert(chunk).toString(),
@@ -2422,7 +2431,7 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
           'data': base64Encode(chunk),
         });
       }
-      stage = '完成校验';
+      stage = tr('完成校验');
       final Map<String, dynamic> done =
           await api.completeTaskArtifact(taskId, artifactId);
       final dynamic doneNested = done['artifact'];
@@ -2432,23 +2441,23 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
           .toString()
           .toUpperCase();
       if (status.isNotEmpty && status != 'COMPLETED') {
-        if (mounted) _snack('发文件失败: 上传未完成 ($status)');
+        if (mounted) _snack(trf('发文件失败: 上传未完成 ({0})', <Object?>[status]));
         return;
       }
-      stage = '通知 agent';
+      stage = tr('通知 agent');
       await api.sendTaskMessage(taskId, <String, dynamic>{
         'sender_agent_id': 'console',
         'recipient_agent_id': _agentId,
         'event_type': 'task.body',
         'payload': <String, dynamic>{
-          'text': '已发送文件 $fileName (${formatUploadSize(bytes.length)}, '
+          'text': trf('已发送文件 {0} ({1}, ', <Object?>[fileName, formatUploadSize(bytes.length)]) +
               'artifact_id $artifactId)',
         },
       });
     } on ApiException catch (e) {
-      if (mounted) _snack('发文件失败 ($stage): ${e.message}');
+      if (mounted) _snack(trf('发文件失败 ({0}): {1}', <Object?>[stage, e.message]));
     } catch (_) {
-      if (mounted) _snack('发文件失败 ($stage), 请重试');
+      if (mounted) _snack(trf('发文件失败 ({0}), 请重试', <Object?>[stage]));
     } finally {
       if (mounted) {
         setState(() {
@@ -2465,24 +2474,24 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
     final bool? ok = await showDialog<bool>(
       context: context,
       builder: (BuildContext ctx) => AlertDialog(
-        title: const Text('终止任务'),
-        content: Text('确定终止「${task.title}」吗?'),
+        title: Text(tr('终止任务')),
+        content: Text(trf('确定终止「{0}」吗?', <Object?>[task.title])),
         actions: <Widget>[
           TextButton(
               onPressed: () => Navigator.of(ctx).pop(false),
-              child: const Text('不终止')),
+              child: Text(tr('不终止'))),
           FilledButton(
               onPressed: () => Navigator.of(ctx).pop(true),
-              child: const Text('终止')),
+              child: Text(tr('终止'))),
         ],
       ),
     );
     if (ok != true) return;
     try {
       await ref.read(apiClientProvider).setTaskStatus(task.taskId,
-          <String, dynamic>{'status': 'cancelled', 'reason': '控制台终止'});
+          <String, dynamic>{'status': 'cancelled', 'reason': tr('控制台终止')});
     } catch (e) {
-      if (mounted) _snack(e is ApiException ? e.message : '终止任务失败, 请重试');
+      if (mounted) _snack(e is ApiException ? e.message : tr('终止任务失败, 请重试'));
     }
   }
 
@@ -2529,7 +2538,7 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
             child: Tooltip(
               message: '${task.title} #${task.taskId}',
               child: Text(
-                '当前任务: ${task.title} · ${taskStatusLabel(task.status)}',
+                trf('当前任务: {0} · {1}', <Object?>[task.title, taskStatusLabel(task.status)]),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: theme.textTheme.labelMedium,
@@ -2540,7 +2549,7 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
           child: task == null && _localSends.isEmpty
               ? Center(
                   child:
-                      Text('暂无进行中任务', style: theme.textTheme.labelMedium))
+                      Text(tr('暂无进行中任务'), style: theme.textTheme.labelMedium))
               : (_error != null && _messages.isEmpty && _localSends.isEmpty)
                   ? Center(child: Text(_error!))
                   : ListView(
@@ -2590,7 +2599,7 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
                     size: 18,
                   ),
                   const SizedBox(width: AppSpacing.xs),
-                  Text('派发记录 (${dispatched.length})',
+                  Text(trf('派发记录 ({0})', <Object?>[dispatched.length]),
                       style: theme.textTheme.labelMedium),
                 ],
               ),
@@ -2606,9 +2615,9 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
                 children: <Widget>[
                   for (final TaskItem t in dispatched)
                     Tooltip(
-                      message: '派发 ${t.agentId} · ${t.title} #${t.taskId}',
+                      message: trf('派发 {0} · {1} #{2}', <Object?>[t.agentId, t.title, t.taskId]),
                       child: Text(
-                        '派发 ${t.agentId} · ${t.title} #${t.taskId} · '
+                        trf('派发 {0} · {1} #{2} · ', <Object?>[t.agentId, t.title, t.taskId]) +
                         '${taskStatusLabel(t.status)}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
@@ -2625,7 +2634,7 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
           child: Row(
             children: <Widget>[
               IconButton(
-                tooltip: _uploadStatus ?? '发文件',
+                tooltip: _uploadStatus ?? tr('发文件'),
                 onPressed: _uploading ? null : _sendFile,
                 icon: _uploading
                     ? const SizedBox(
@@ -2653,19 +2662,19 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
                   maxLines: 4,
                   decoration: InputDecoration(
                     isDense: true,
-                    hintText: '给 $name 发消息',
+                    hintText: trf('给 {0} 发消息', <Object?>[name]),
                   ),
                   onSubmitted: (_) => _send(),
                 ),
               ),
               IconButton(
-                tooltip: '终止任务',
+                tooltip: tr('终止任务'),
                 onPressed: task == null ? null : _terminate,
                 icon: const Icon(Icons.stop_circle_outlined),
               ),
               FilledButton(
                 onPressed: _uploading ? null : _send,
-                child: const Text('发送'),
+                child: Text(tr('发送')),
               ),
             ],
           ),
@@ -2689,13 +2698,13 @@ class _LocalSendBubble extends StatelessWidget {
     final ThemeData theme = Theme.of(context);
     final bool failed = local.state == LocalSendState.failed;
     final String status = switch (local.state) {
-      LocalSendState.sending => '发送中…',
-      LocalSendState.sent => '已发送',
-      LocalSendState.failed => '发送失败: ${local.error ?? '请重试'}',
+      LocalSendState.sending => tr('发送中…'),
+      LocalSendState.sent => tr('已发送'),
+      LocalSendState.failed => trf('发送失败: {0}', <Object?>[local.error ?? tr('请重试')]),
     };
     final String latency = <String>[
-      if (local.localRenderMs != null) '本地显示 ${local.localRenderMs}ms',
-      if (local.hubConfirmMs != null) 'Hub确认 ${local.hubConfirmMs}ms',
+      if (local.localRenderMs != null) trf('本地显示 {0}ms', <Object?>[local.localRenderMs]),
+      if (local.hubConfirmMs != null) trf('Hub确认 {0}ms', <Object?>[local.hubConfirmMs]),
     ].join(' · ');
     return Align(
       alignment: Alignment.centerRight,
@@ -2716,7 +2725,7 @@ class _LocalSendBubble extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              Text('我 · 任务', style: theme.textTheme.labelMedium),
+              Text(tr('我 · 任务'), style: theme.textTheme.labelMedium),
               SelectableText(local.text),
               Row(
                 mainAxisSize: MainAxisSize.min,
@@ -2740,7 +2749,7 @@ class _LocalSendBubble extends StatelessWidget {
                   if (failed)
                     TextButton(
                       onPressed: onRetry,
-                      child: const Text('重试'),
+                      child: Text(tr('重试')),
                     ),
                 ],
               ),
@@ -2791,7 +2800,7 @@ class _PendingReplyHint extends StatelessWidget {
             ),
             const SizedBox(width: AppSpacing.xs),
             Text(
-              working ? '$name 正在处理中…' : '已发送，等待 $name 接收…',
+              working ? trf('{0} 正在处理中…', <Object?>[name]) : trf('已发送，等待 {0} 接收…', <Object?>[name]),
               style: theme.textTheme.labelMedium?.copyWith(color: color),
             ),
           ],
@@ -2834,7 +2843,7 @@ class _MessageBubble extends StatelessWidget {
             children: <Widget>[
               Text(
                 <String>[
-                  fromUser ? '我' : message.senderAgentId,
+                  fromUser ? tr('我') : message.senderAgentId,
                   message.eventLabel,
                   if (message.timestampLabel() != null)
                     message.timestampLabel()!,
@@ -2894,7 +2903,7 @@ class _EditMemberDialogState extends ConsumerState<_EditMemberDialog> {
   Future<void> _save() async {
     final String name = _name.text.trim();
     if (name.isEmpty) {
-      setState(() => _error = '名字不能为空');
+      setState(() => _error = tr('名字不能为空'));
       return;
     }
     setState(() {
@@ -2921,9 +2930,9 @@ class _EditMemberDialogState extends ConsumerState<_EditMemberDialog> {
     } on ApiException catch (e) {
       if (mounted) {
         setState(() => _error = e.message.contains('invalid_name')
-            ? '名字不能用, 换个名字'
+            ? tr('名字不能用, 换个名字')
             : e.message.contains('invalid_role')
-                ? '职责不能用, 改一下'
+                ? tr('职责不能用, 改一下')
                 : e.message);
       }
     } finally {
@@ -2935,7 +2944,7 @@ class _EditMemberDialogState extends ConsumerState<_EditMemberDialog> {
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
     return AlertDialog(
-      title: const Text('编辑成员'),
+      title: Text(tr('编辑成员')),
       content: SizedBox(
         width: 420,
         child: Column(
@@ -2945,32 +2954,32 @@ class _EditMemberDialogState extends ConsumerState<_EditMemberDialog> {
             TextField(
               controller: _name,
               enabled: !_busy,
-              decoration: const InputDecoration(labelText: '姓名'),
+              decoration: InputDecoration(labelText: tr('姓名')),
             ),
             const SizedBox(height: AppSpacing.md),
             TextField(
               controller: _role,
               enabled: !_busy,
-              decoration: const InputDecoration(
-                labelText: '职责',
-                hintText: '如 总协调 · 主脑',
+              decoration: InputDecoration(
+                labelText: tr('职责'),
+                hintText: tr('如 总协调 · 主脑'),
               ),
             ),
             const SizedBox(height: AppSpacing.md),
             DropdownButtonFormField<String>(
               initialValue: _responseTier,
-              decoration: const InputDecoration(
-                labelText: '响应等级',
-                helperText: '实时=自己进程推送唤醒; 准实时=Hub 直调 API; '
-                    '日询=网页类攒批',
+              decoration: InputDecoration(
+                labelText: tr('响应等级'),
+                helperText: tr('实时=自己进程推送唤醒; 准实时=Hub 直调 API; ') +
+                    tr('日询=网页类攒批'),
               ),
-              items: const <DropdownMenuItem<String>>[
+              items: <DropdownMenuItem<String>>[
                 DropdownMenuItem<String>(
-                    value: 'realtime', child: Text('实时')),
+                    value: 'realtime', child: Text(tr('实时'))),
                 DropdownMenuItem<String>(
-                    value: 'near_realtime', child: Text('准实时')),
+                    value: 'near_realtime', child: Text(tr('准实时'))),
                 DropdownMenuItem<String>(
-                    value: 'daily', child: Text('日询')),
+                    value: 'daily', child: Text(tr('日询'))),
               ],
               onChanged: _busy
                   ? null
@@ -2981,8 +2990,8 @@ class _EditMemberDialogState extends ConsumerState<_EditMemberDialog> {
             const SizedBox(height: AppSpacing.md),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
-              title: const Text('允许派活给其他成员'),
-              subtitle: const Text('关掉后该成员派活会被拒绝, 并收到明确提示'),
+              title: Text(tr('允许派活给其他成员')),
+              subtitle: Text(tr('关掉后该成员派活会被拒绝, 并收到明确提示')),
               value: _canDispatch,
               onChanged: _busy
                   ? null
@@ -2990,8 +2999,8 @@ class _EditMemberDialogState extends ConsumerState<_EditMemberDialog> {
             ),
             const SizedBox(height: AppSpacing.md),
             Text(
-              'agent_id: ${widget.agent.agentId} (不变, 连接不断)'
-              '${widget.agent.productLabel.isEmpty ? '' : '\n产品: ${widget.agent.productLabel} (agent 自报, 不在这里改)'}',
+              trf('agent_id: {0} (不变, 连接不断)', <Object?>[widget.agent.agentId]) +
+              (widget.agent.productLabel.isEmpty ? '' : trf('\n产品: {0} (agent 自报, 不在这里改)', <Object?>[widget.agent.productLabel])),
               style: theme.textTheme.labelMedium,
             ),
             if (_error != null) ...<Widget>[
@@ -3004,11 +3013,11 @@ class _EditMemberDialogState extends ConsumerState<_EditMemberDialog> {
       actions: <Widget>[
         TextButton(
           onPressed: _busy ? null : () => Navigator.of(context).pop(false),
-          child: const Text('取消'),
+          child: Text(tr('取消')),
         ),
         FilledButton(
           onPressed: _busy ? null : _save,
-          child: Text(_busy ? '保存中…' : '保存'),
+          child: Text(_busy ? tr('保存中…') : tr('保存')),
         ),
       ],
     );
@@ -3038,7 +3047,7 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
 
   // 连接表单不选角色 (主人 2026-12-12 定): 连好后用户自行取名定职责,
   // 这里内部默认执行能力与角色标签, 不让用户在连接时选。
-  static const String _defaultRole = '执行';
+  static const String _defaultRole = '执行'; // 存储的角色原值, 显示时再译
 
   /// agent_id 预览: 英文名按原规则取全小写字母数字; 纯中文等取不到
   /// 字母数字时自动生成 agent-<短码> (名称的 FNV-1a 哈希, 同名同码,
@@ -3066,13 +3075,13 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
   Future<void> _register() async {
     final String id = _slug;
     if (id.isEmpty) {
-      setState(() => _error = '请填写成员名称');
+      setState(() => _error = tr('请填写成员名称'));
       return;
     }
     if (kSeedAgentIds.contains(id)) {
       // 种子 id 是系统预留行, 撞名会拿到 Hub 英文 already registered;
       // 本地先拦下, 给中文改名提示。
-      setState(() => _error = '这个名字是系统预留的, 换个名字再连接');
+      setState(() => _error = tr('这个名字是系统预留的, 换个名字再连接'));
       return;
     }
     setState(() {
@@ -3112,7 +3121,7 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
     } catch (_) {
       // 非 ApiException (安全存储异常等) 以前直接抛掉, 界面毫无
       // 反应像卡死; 现在给人话错误, 按钮复位可重试。
-      if (mounted) setState(() => _error = '创建失败, 请再点一次; 还不行就重启 Octopus 再试');
+      if (mounted) setState(() => _error = tr('创建失败, 请再点一次; 还不行就重启 Octopus 再试'));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -3142,12 +3151,12 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
       setState(() => _connectString = connectString);
     } on TimeoutException {
       if (mounted) {
-        setState(() => _codeError = '生成连接码超时, 请再点一次');
+        setState(() => _codeError = tr('生成连接码超时, 请再点一次'));
       }
     } on ApiException catch (e) {
       if (mounted) setState(() => _codeError = e.message);
     } catch (_) {
-      if (mounted) setState(() => _codeError = '生成连接码失败, 请再点一次');
+      if (mounted) setState(() => _codeError = tr('生成连接码失败, 请再点一次'));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -3158,7 +3167,7 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
     final ThemeData theme = Theme.of(context);
     final String previewName = _name.text.trim().isEmpty ? '?' : _name.text.trim();
     return AlertDialog(
-      title: const Text('连接 agent'),
+      title: Text(tr('连接 agent')),
       content: SizedBox(
         width: 420,
         child: SingleChildScrollView(
@@ -3187,16 +3196,16 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
               TextField(
                 controller: _name,
                 enabled: _registeredId == null,
-                decoration: const InputDecoration(labelText: '成员名称'),
+                decoration: InputDecoration(labelText: tr('成员名称')),
                 onChanged: (_) => setState(() {}),
               ),
               const SizedBox(height: AppSpacing.sm),
-              const Text('原理: 先在这里给成员起个名字建档案 (如 xuse)。云上的 agent 还要在设置里开远程连接、生成连接码发给它, 它凭连接码连进来, 自报产品, 界面自动显示。'),
+              Text(tr('原理: 先在这里给成员起个名字建档案 (如 xuse)。云上的 agent 还要在设置里开远程连接、生成连接码发给它, 它凭连接码连进来, 自报产品, 界面自动显示。')),
               if (widget.vendor == 'gemini') ...<Widget>[
                 const SizedBox(height: AppSpacing.sm),
-                const Text('Gemini 云端适配器已在 Hub 配好时不用连接码: '
-                    '直接在群聊里 @gemini 就能自动应答。这里生成连接码'
-                    '是给 Gemini CLI/运行环境以成员身份加入用的。'),
+                Text(tr('Gemini 云端适配器已在 Hub 配好时不用连接码: ') +
+                    tr('直接在群聊里 @gemini 就能自动应答。这里生成连接码') +
+                    tr('是给 Gemini CLI/运行环境以成员身份加入用的。')),
               ],
               if (_error != null) ...<Widget>[
                 const SizedBox(height: AppSpacing.sm),
@@ -3204,11 +3213,11 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
               ],
               if (_registeredId != null) ...<Widget>[
                 const SizedBox(height: AppSpacing.md),
-                Text('档案已建好: ${_name.text.trim()}',
+                Text(trf('档案已建好: {0}', <Object?>[_name.text.trim()]),
                     style: theme.textTheme.titleSmall),
                 const SizedBox(height: AppSpacing.xs),
-                const Text('状态: 还没连上。不用批准接入, 下一步把连接码发给它, '
-                    '它凭连接码连进来就会自动出现在左侧列表里, 并自报产品。'),
+                Text(tr('状态: 还没连上。不用批准接入, 下一步把连接码发给它, ') +
+                    tr('它凭连接码连进来就会自动出现在左侧列表里, 并自报产品。')),
                 const SizedBox(height: AppSpacing.sm),
                 ListenableBuilder(
                   listenable: tunnel,
@@ -3217,21 +3226,21 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
                       return Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: <Widget>[
-                          const Text('把这串发给它 (15 分钟内有效, 只能用一次):'),
+                          Text(tr('把这串发给它 (15 分钟内有效, 只能用一次):')),
                           const SizedBox(height: AppSpacing.xs),
                           SelectableText(_connectString!),
                           const SizedBox(height: AppSpacing.xs),
                           OutlinedButton(
                             onPressed: () => Clipboard.setData(
                                 ClipboardData(text: _connectString!)),
-                            child: const Text('复制连接码'),
+                            child: Text(tr('复制连接码')),
                           ),
                         ],
                       );
                     }
                     if (!tunnel.isConnected && !ref.read(authStoreProvider).isRemote) {
-                      return const Text('远程连接还没打开: 先到设置里打开'
-                          '「远程连接」, 连上后再回来生成连接码。');
+                      return Text(tr('远程连接还没打开: 先到设置里打开') +
+                          tr('「远程连接」, 连上后再回来生成连接码。'));
                     }
                     return const SizedBox.shrink();
                   },
@@ -3249,19 +3258,19 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
       actions: <Widget>[
         TextButton(
           onPressed: () => Navigator.of(context).pop(_registeredId),
-          child: Text(_registeredId == null ? '取消' : '完成'),
+          child: Text(_registeredId == null ? tr('取消') : tr('完成')),
         ),
         if (_registeredId == null)
           FilledButton(
             onPressed: _busy ? null : _register,
-            child: Text(_busy ? '创建中…' : '创建成员'),
+            child: Text(_busy ? tr('创建中…') : tr('创建成员')),
           )
         else if (_connectString == null)
           ListenableBuilder(
             listenable: tunnel,
             builder: (BuildContext context, _) => FilledButton(
               onPressed: (_busy || (!tunnel.isConnected && !ref.read(authStoreProvider).isRemote)) ? null : _makeCode,
-              child: Text(_busy ? '生成中…' : '生成连接码'),
+              child: Text(_busy ? tr('生成中…') : tr('生成连接码')),
             ),
           ),
       ],
@@ -3386,7 +3395,7 @@ class _ConnectableAgentGuideDialogState
     } catch (e) {
       if (mounted) {
         setState(() => _error =
-            e is ThirdPartyConnectException ? e.message : '连接失败, 请重试');
+            e is ThirdPartyConnectException ? e.message : tr('连接失败, 请重试'));
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -3398,19 +3407,19 @@ class _ConnectableAgentGuideDialogState
       context: context,
       builder: (BuildContext dialogContext) {
         return AlertDialog(
-          title: const Text('断开 Gemini API 密钥'),
-          content: const Text(
-            '断开后会删掉存在这台电脑上的 Gemini API 密钥, '
-            '需要时重新粘贴即可。成员身份 (连接码) 不受影响。',
+          title: Text(tr('断开 Gemini API 密钥')),
+          content: Text(
+            tr('断开后会删掉存在这台电脑上的 Gemini API 密钥, ') +
+            tr('需要时重新粘贴即可。成员身份 (连接码) 不受影响。'),
           ),
           actions: <Widget>[
             TextButton(
               onPressed: () => Navigator.of(dialogContext).pop(false),
-              child: const Text('取消'),
+              child: Text(tr('取消')),
             ),
             FilledButton(
               onPressed: () => Navigator.of(dialogContext).pop(true),
-              child: const Text('断开'),
+              child: Text(tr('断开')),
             ),
           ],
         );
@@ -3429,7 +3438,7 @@ class _ConnectableAgentGuideDialogState
     } catch (e) {
       if (mounted) {
         setState(() => _error =
-            e is ThirdPartyConnectException ? e.message : '断开失败, 请重试');
+            e is ThirdPartyConnectException ? e.message : tr('断开失败, 请重试'));
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -3446,7 +3455,7 @@ class _ConnectableAgentGuideDialogState
         children: <Widget>[
           VendorAvatar(vendor: def.id, name: def.name, size: 36),
           const SizedBox(width: AppSpacing.md),
-          Expanded(child: Text('连接 ${def.name}')),
+          Expanded(child: Text(trf('连接 {0}', <Object?>[def.name]))),
         ],
       ),
       content: SizedBox(
@@ -3462,19 +3471,19 @@ class _ConnectableAgentGuideDialogState
               SelectableText(def.guide),
               if (def.hasApiKeyOption) ...<Widget>[
                 const SizedBox(height: AppSpacing.lg),
-                Text('Gemini API 密钥 (可选, 模型能力)',
+                Text(tr('Gemini API 密钥 (可选, 模型能力)'),
                     style: theme.textTheme.titleSmall),
                 const SizedBox(height: AppSpacing.xs),
                 Text(
                   keyConnected
-                      ? '已保存${_apiKeyConnection!.accountLabel == null ? '' : ': ${_apiKeyConnection!.accountLabel}'}'
-                      : '未保存。填入后向 Google 官方接口校验, 只存本机。',
+                      ? trf('已保存{0}', <Object?>[_apiKeyConnection!.accountLabel == null ? '' : ': ${_apiKeyConnection!.accountLabel}'])
+                      : tr('未保存。填入后向 Google 官方接口校验, 只存本机。'),
                   style: theme.textTheme.labelMedium,
                 ),
                 const SizedBox(height: AppSpacing.sm),
                 PasswordTextField(
                   controller: _key,
-                  labelText: 'Gemini API 密钥',
+                  labelText: tr('Gemini API 密钥'),
                 ),
                 if (_error != null) ...<Widget>[
                   const SizedBox(height: AppSpacing.sm),
@@ -3486,13 +3495,13 @@ class _ConnectableAgentGuideDialogState
                   children: <Widget>[
                     OutlinedButton(
                       onPressed: _busy ? null : _connectApiKey,
-                      child: const Text('校验并保存密钥'),
+                      child: Text(tr('校验并保存密钥')),
                     ),
                     if (keyConnected) ...<Widget>[
                       const SizedBox(width: AppSpacing.sm),
                       TextButton(
                         onPressed: _busy ? null : _disconnectApiKey,
-                        child: const Text('断开并删除密钥'),
+                        child: Text(tr('断开并删除密钥')),
                       ),
                     ],
                   ],
@@ -3505,11 +3514,11 @@ class _ConnectableAgentGuideDialogState
       actions: <Widget>[
         TextButton(
           onPressed: () => Navigator.of(context).pop(false),
-          child: const Text('关闭'),
+          child: Text(tr('关闭')),
         ),
         FilledButton(
           onPressed: () => Navigator.of(context).pop(true),
-          child: const Text('添加成员'),
+          child: Text(tr('添加成员')),
         ),
       ],
     );
@@ -3575,7 +3584,7 @@ class _WakeChannelDialogState extends State<WakeChannelDialog> {
       if (!mounted) return;
       setState(() {
         _loading = false;
-        _error = '读不到唤醒方式: $e';
+        _error = trf('读不到唤醒方式: {0}', <Object?>[e]);
       });
     }
   }
@@ -3600,13 +3609,13 @@ class _WakeChannelDialogState extends State<WakeChannelDialog> {
         _current = saved;
         _secret.clear();
         _busy = false;
-        _notice = saved.hasAny ? '已保存' : '已清除, 不再唤醒';
+        _notice = saved.hasAny ? tr('已保存') : tr('已清除, 不再唤醒');
       });
     } catch (e) {
       if (!mounted) return;
       setState(() {
         _busy = false;
-        _error = '保存失败: $e';
+        _error = trf('保存失败: {0}', <Object?>[e]);
       });
     }
   }
@@ -3616,7 +3625,7 @@ class _WakeChannelDialogState extends State<WakeChannelDialog> {
     final ThemeData theme = Theme.of(context);
     final AgentWakeChannel? current = _current;
     return AlertDialog(
-      title: Text('${widget.agentName} 的唤醒方式'),
+      title: Text(trf('{0} 的唤醒方式', <Object?>[widget.agentName])),
       content: SizedBox(
         width: 440,
         child: SingleChildScrollView(
@@ -3624,49 +3633,49 @@ class _WakeChannelDialogState extends State<WakeChannelDialog> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              const Text('有新任务、新消息或群聊里 @ 它时, Hub 按这里登记的'
-                  '方式叫醒它。webhook 只发提醒本身; 邮箱发带任务摘要的'
-                  '提醒邮件, 它收到后回 Hub 处理。'),
+              Text(tr('有新任务、新消息或群聊里 @ 它时, Hub 按这里登记的') +
+                  tr('方式叫醒它。webhook 只发提醒本身; 邮箱发带任务摘要的') +
+                  tr('提醒邮件, 它收到后回 Hub 处理。')),
               const SizedBox(height: AppSpacing.md),
               if (_loading)
                 const Center(child: CircularProgressIndicator())
               else ...<Widget>[
                 TextField(
                   controller: _webhook,
-                  decoration: const InputDecoration(
-                    labelText: 'Webhook 地址',
-                    hintText: 'https://... (留空清除)',
+                  decoration: InputDecoration(
+                    labelText: tr('Webhook 地址'),
+                    hintText: tr('https://... (留空清除)'),
                   ),
                 ),
                 const SizedBox(height: AppSpacing.sm),
                 PasswordTextField(
                   controller: _secret,
-                  labelText: 'Webhook 签名密钥',
+                  labelText: tr('Webhook 签名密钥'),
                   hintText: (current?.hasWebhookSecret ?? false)
-                      ? '已设置, 留空不改'
-                      : '可选, 设置后请求带签名',
+                      ? tr('已设置, 留空不改')
+                      : tr('可选, 设置后请求带签名'),
                 ),
                 const SizedBox(height: AppSpacing.sm),
                 TextField(
                   controller: _email,
-                  decoration: const InputDecoration(
-                    labelText: '唤醒邮箱',
-                    hintText: 'name@example.com (留空清除)',
+                  decoration: InputDecoration(
+                    labelText: tr('唤醒邮箱'),
+                    hintText: tr('name@example.com (留空清除)'),
                   ),
                 ),
                 const SizedBox(height: AppSpacing.sm),
                 Text(
                   current != null && current.emailDelivery == 'not_configured'
-                      ? 'Hub 还没配发信账号, 邮箱暂时只是登记; '
-                          '去密钥库页「唤醒发信 (SMTP)」填好就能发。'
-                          'webhook 立即生效。'
-                      : '邮箱会收到带任务摘要的提醒邮件, 与 webhook 双通道兜底。',
+                      ? tr('Hub 还没配发信账号, 邮箱暂时只是登记; ') +
+                          tr('去密钥库页「唤醒发信 (SMTP)」填好就能发。') +
+                          tr('webhook 立即生效。')
+                      : tr('邮箱会收到带任务摘要的提醒邮件, 与 webhook 双通道兜底。'),
                   style: theme.textTheme.labelMedium,
                 ),
                 if (current?.lastStatus != null) ...<Widget>[
                   const SizedBox(height: AppSpacing.sm),
                   Text(
-                      '上次唤醒: ${current!.lastStatus}'
+                      trf('上次唤醒: {0}', <Object?>[current!.lastStatus]) +
                       '${current.lastError == null ? '' : ' (${current.lastError})'}',
                       style: theme.textTheme.labelMedium),
                 ],
@@ -3686,11 +3695,11 @@ class _WakeChannelDialogState extends State<WakeChannelDialog> {
       actions: <Widget>[
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
-          child: const Text('关闭'),
+          child: Text(tr('关闭')),
         ),
         FilledButton(
           onPressed: (_loading || _busy) ? null : _save,
-          child: const Text('保存'),
+          child: Text(tr('保存')),
         ),
       ],
     );

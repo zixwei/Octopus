@@ -3,6 +3,7 @@ import 'package:window_manager/window_manager.dart';
 
 import '../theme/app_theme.dart';
 import 'window_controls.dart';
+import '../core/l10n.dart';
 
 /// 统一顶栏 (PR-A 顶栏重做): 全应用同一条 36px 顶栏, 不再各页各排。
 ///
@@ -151,7 +152,7 @@ class SseStatusPill extends StatelessWidget {
   Widget build(BuildContext context) {
     final bool dark = Theme.of(context).brightness == Brightness.dark;
     return Tooltip(
-      message: '真实连接状态',
+      message: tr('真实连接状态'),
       child: Container(
         key: const Key('sse-status-pill'),
         padding: const EdgeInsets.symmetric(

@@ -12,6 +12,7 @@ import '../core/models.dart';
 import '../theme/app_theme.dart';
 import '../widgets/app_top_bar.dart';
 import 'third_party_connectors_section.dart';
+import '../core/l10n.dart';
 
 class ConnectorsPage extends ConsumerStatefulWidget {
   const ConnectorsPage({super.key});
@@ -110,7 +111,7 @@ class _ConnectorsPageState extends ConsumerState<ConnectorsPage> {
     if (error is ApiException) {
       return error.message;
     }
-    return '加载连接器列表失败, 请重试';
+    return tr('加载连接器列表失败, 请重试');
   }
 
   Future<bool> _confirm(String title, String content) async {
@@ -123,11 +124,11 @@ class _ConnectorsPageState extends ConsumerState<ConnectorsPage> {
           actions: <Widget>[
             TextButton(
               onPressed: () => Navigator.of(dialogContext).pop(false),
-              child: const Text('取消'),
+              child: Text(tr('取消')),
             ),
             FilledButton(
               onPressed: () => Navigator.of(dialogContext).pop(true),
-              child: const Text('确认'),
+              child: Text(tr('确认')),
             ),
           ],
         );
@@ -138,8 +139,8 @@ class _ConnectorsPageState extends ConsumerState<ConnectorsPage> {
 
   Future<void> _enable(Connector connector) async {
     final bool confirmed = await _confirm(
-      '启用连接器',
-      '确认启用连接器「${connector.vendor}」(${connector.connectorId}) 吗?',
+      tr('启用连接器'),
+      trf('确认启用连接器「{0}」({1}) 吗?', <Object?>[connector.vendor, connector.connectorId]),
     );
     if (!confirmed) return;
     await _runAction(connector.connectorId, () async {
@@ -150,8 +151,8 @@ class _ConnectorsPageState extends ConsumerState<ConnectorsPage> {
 
   Future<void> _disable(Connector connector) async {
     final bool confirmed = await _confirm(
-      '停用连接器',
-      '确认停用连接器「${connector.vendor}」(${connector.connectorId}) 吗?',
+      tr('停用连接器'),
+      trf('确认停用连接器「{0}」({1}) 吗?', <Object?>[connector.vendor, connector.connectorId]),
     );
     if (!confirmed) return;
     await _runAction(connector.connectorId, () async {
@@ -212,16 +213,16 @@ class _ConnectorsPageState extends ConsumerState<ConnectorsPage> {
               padding: const EdgeInsets.fromLTRB(
                   AppSpacing.lg, AppSpacing.lg, AppSpacing.lg, AppSpacing.md),
               child: PageHeader(
-                title: '连接器',
+                title: tr('连接器'),
                 titleTrailing: _fallbackPolling
-                    ? Text('离线-轮询中',
+                    ? Text(tr('离线-轮询中'),
                         style: Theme.of(context).textTheme.labelMedium)
                     : null,
                 actions: <Widget>[
                   FilledButton.icon(
                     onPressed: _openCreateDialog,
                     icon: const Icon(Icons.add),
-                    label: const Text('新建连接器'),
+                    label: Text(tr('新建连接器')),
                   ),
                 ],
               ),
@@ -241,7 +242,7 @@ class _ConnectorsPageState extends ConsumerState<ConnectorsPage> {
                     ),
                     TextButton(
                       onPressed: () => _fetchConnectors(showLoading: true),
-                      child: const Text('重试'),
+                      child: Text(tr('重试')),
                     ),
                   ],
                 ),
@@ -261,7 +262,7 @@ class _ConnectorsPageState extends ConsumerState<ConnectorsPage> {
         children: <Widget>[
           const ThirdPartyConnectorsSection(),
           const SizedBox(height: 16),
-          Text('Hub 连接器', style: Theme.of(context).textTheme.titleSmall),
+          Text(tr('Hub 连接器'), style: Theme.of(context).textTheme.titleSmall),
           const SizedBox(height: 12),
           _buildHubConnectors(context),
         ],
@@ -288,7 +289,7 @@ class _ConnectorsPageState extends ConsumerState<ConnectorsPage> {
               const SizedBox(height: 12),
               OutlinedButton(
                 onPressed: () => _fetchConnectors(showLoading: true),
-                child: const Text('重试'),
+                child: Text(tr('重试')),
               ),
             ],
           ),
@@ -296,8 +297,8 @@ class _ConnectorsPageState extends ConsumerState<ConnectorsPage> {
       );
     }
     if (_connectors.isEmpty) {
-      return const Center(
-        child: EmptyState(icon: Icons.hub_outlined, title: '暂无连接器', hint: '添加连接器后, agent 就能用第三方应用'),
+      return Center(
+        child: EmptyState(icon: Icons.hub_outlined, title: tr('暂无连接器'), hint: tr('添加连接器后, agent 就能用第三方应用')),
       );
     }
     return Column(
@@ -396,19 +397,19 @@ class _ConnectorCard extends StatelessWidget {
                 children: <Widget>[
                   Divider(color: colorScheme.outlineVariant),
                   const SizedBox(height: 12),
-                  _DetailRow(label: '协议版本', value: connector.protocolVersion),
+                  _DetailRow(label: tr('协议版本'), value: connector.protocolVersion),
                   const SizedBox(height: 8),
-                  _DetailRow(label: 'SDK 版本', value: connector.sdkVersion),
+                  _DetailRow(label: tr('SDK 版本'), value: connector.sdkVersion),
                   const SizedBox(height: 8),
-                  _DetailRow(label: '连接器版本', value: connector.connectorVersion),
+                  _DetailRow(label: tr('连接器版本'), value: connector.connectorVersion),
                   const SizedBox(height: 8),
-                  _DetailRow(label: '认证方式', value: connector.authMethod),
+                  _DetailRow(label: tr('认证方式'), value: connector.authMethod),
                   const SizedBox(height: 8),
-                  _DetailRow(label: '地址', value: connector.endpoint),
+                  _DetailRow(label: tr('地址'), value: connector.endpoint),
                   const SizedBox(height: 8),
-                  _DetailRow(label: '测试说明', value: connector.testEvidence),
+                  _DetailRow(label: tr('测试说明'), value: connector.testEvidence),
                   const SizedBox(height: 8),
-                  _DetailRow(label: '已知限制', value: connector.knownLimits),
+                  _DetailRow(label: tr('已知限制'), value: connector.knownLimits),
                   const SizedBox(height: 16),
                   Row(
                     children: <Widget>[
@@ -421,12 +422,12 @@ class _ConnectorCard extends StatelessWidget {
                                 child:
                                     CircularProgressIndicator(strokeWidth: 2),
                               )
-                            : const Text('启用'),
+                            : Text(tr('启用')),
                       ),
                       const SizedBox(width: 12),
                       OutlinedButton(
                         onPressed: busy ? null : onDisable,
-                        child: const Text('停用'),
+                        child: Text(tr('停用')),
                       ),
                     ],
                   ),
@@ -526,7 +527,7 @@ class _CreateConnectorDialogState extends State<_CreateConnectorDialog> {
 
   String? _requiredValidator(String? value) {
     if (value == null || value.trim().isEmpty) {
-      return '必填项';
+      return tr('必填项');
     }
     return null;
   }
@@ -559,7 +560,7 @@ class _CreateConnectorDialogState extends State<_CreateConnectorDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      title: const Text('新建连接器'),
+      title: Text(tr('新建连接器')),
       content: SizedBox(
         width: 420,
         child: Form(
@@ -570,86 +571,86 @@ class _CreateConnectorDialogState extends State<_CreateConnectorDialog> {
               children: <Widget>[
                 TextFormField(
                   controller: _connectorIdController,
-                  decoration: const InputDecoration(
-                    labelText: '名称 *',
-                    hintText: '给连接器起个名字, 如 my-connector',
+                  decoration: InputDecoration(
+                    labelText: tr('名称 *'),
+                    hintText: tr('给连接器起个名字, 如 my-connector'),
                   ),
                   validator: _requiredValidator,
                 ),
                 const SizedBox(height: 12),
                 TextFormField(
                   controller: _vendorController,
-                  decoration: const InputDecoration(
-                    labelText: '厂商 *',
-                    hintText: '如 Muse / OpenAI',
+                  decoration: InputDecoration(
+                    labelText: tr('厂商 *'),
+                    hintText: tr('如 Muse / OpenAI'),
                   ),
                   validator: _requiredValidator,
                 ),
                 const SizedBox(height: 12),
                 TextFormField(
                   controller: _apiTypeController,
-                  decoration: const InputDecoration(
-                    labelText: '类型 *',
-                    hintText: '如 REST / MCP',
+                  decoration: InputDecoration(
+                    labelText: tr('类型 *'),
+                    hintText: tr('如 REST / MCP'),
                   ),
                   validator: _requiredValidator,
                 ),
                 const SizedBox(height: 12),
                 TextFormField(
                   controller: _endpointController,
-                  decoration: const InputDecoration(
-                    labelText: '地址 *',
+                  decoration: InputDecoration(
+                    labelText: tr('地址 *'),
                     hintText: 'https://...',
                   ),
                   validator: _requiredValidator,
                 ),
                 const SizedBox(height: 12),
                 ExpansionTile(
-                  title: const Text('高级选项'),
+                  title: Text(tr('高级选项')),
                   tilePadding: EdgeInsets.zero,
                   childrenPadding: EdgeInsets.zero,
                   children: <Widget>[
                     TextFormField(
                       controller: _protocolVersionController,
-                      decoration: const InputDecoration(
-                        labelText: '协议版本',
-                        hintText: '不填默认 1.0',
+                      decoration: InputDecoration(
+                        labelText: tr('协议版本'),
+                        hintText: tr('不填默认 1.0'),
                       ),
                     ),
                     const SizedBox(height: 12),
                     TextFormField(
                       controller: _sdkVersionController,
-                      decoration: const InputDecoration(
-                        labelText: 'SDK 版本',
-                        hintText: '不填默认 1.0',
+                      decoration: InputDecoration(
+                        labelText: tr('SDK 版本'),
+                        hintText: tr('不填默认 1.0'),
                       ),
                     ),
                     const SizedBox(height: 12),
                     TextFormField(
                       controller: _connectorVersionController,
-                      decoration: const InputDecoration(
-                        labelText: '连接器版本',
-                        hintText: '不填默认 0.1.0',
+                      decoration: InputDecoration(
+                        labelText: tr('连接器版本'),
+                        hintText: tr('不填默认 0.1.0'),
                       ),
                     ),
                     const SizedBox(height: 12),
                     TextFormField(
                       controller: _authMethodController,
-                      decoration: const InputDecoration(
-                        labelText: '认证方式',
-                        hintText: '不填默认 api-key',
+                      decoration: InputDecoration(
+                        labelText: tr('认证方式'),
+                        hintText: tr('不填默认 api-key'),
                       ),
                     ),
                     const SizedBox(height: 12),
                     TextFormField(
                       controller: _testEvidenceController,
-                      decoration: const InputDecoration(labelText: '测试说明'),
+                      decoration: InputDecoration(labelText: tr('测试说明')),
                       maxLines: 2,
                     ),
                     const SizedBox(height: 12),
                     TextFormField(
                       controller: _knownLimitsController,
-                      decoration: const InputDecoration(labelText: '已知限制'),
+                      decoration: InputDecoration(labelText: tr('已知限制')),
                       maxLines: 2,
                     ),
                     const SizedBox(height: 12),
@@ -663,11 +664,11 @@ class _CreateConnectorDialogState extends State<_CreateConnectorDialog> {
       actions: <Widget>[
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
-          child: const Text('取消'),
+          child: Text(tr('取消')),
         ),
         FilledButton(
           onPressed: _submit,
-          child: const Text('创建'),
+          child: Text(tr('创建')),
         ),
       ],
     );
