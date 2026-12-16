@@ -311,6 +311,26 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
                               int.tryParse(port.text.trim());
                           final String hostValue = host.text.trim();
                           final String fromValue = from.text.trim();
+                          final String hubUrlValue = hubUrl.text.trim();
+                          // Mirror the Hub rules (validate_email /
+                          // validate_webhook_url) so a saved account is
+                          // never shown 已配置 while the Hub rejects it
+                          // as malformed: dotted domain for the sender,
+                          // http(s) + host + no embedded credentials
+                          // for the optional Hub URL.
+                          final bool fromValid = fromValue.length <= 254 &&
+                              RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$')
+                                  .hasMatch(fromValue);
+                          final Uri? hubUri = hubUrlValue.isEmpty
+                              ? null
+                              : Uri.tryParse(hubUrlValue);
+                          final bool hubUrlValid = hubUrlValue.isEmpty ||
+                              (hubUrlValue.length <= 2048 &&
+                                  hubUri != null &&
+                                  (hubUri.scheme == 'http' ||
+                                      hubUri.scheme == 'https') &&
+                                  hubUri.host.isNotEmpty &&
+                                  hubUri.userInfo.isEmpty);
                           String? error;
                           if (hostValue.isEmpty ||
                               hostValue.contains(RegExp(r'\s|@|/'))) {
@@ -319,8 +339,11 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
                               portValue < 1 ||
                               portValue > 65535) {
                             error = '端口不合法, 填 465 或 587。';
-                          } else if (!fromValue.contains('@')) {
-                            error = '发件人邮箱不合法。';
+                          } else if (!fromValid) {
+                            error = '发件人邮箱不合法, 要带域名, 如 name@yahoo.com。';
+                          } else if (!hubUrlValid) {
+                            error = 'Hub 地址不合法, 填 http(s):// 开头、'
+                                '不带账号密码的地址, 或留空。';
                           } else if (username.text.trim().isEmpty !=
                               password.text.isEmpty) {
                             error = '账号和密码要么都填, 要么都留空。';
@@ -344,7 +367,7 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
                                     'from': fromValue,
                                     'use_ssl': useSsl,
                                     'use_tls': useTls,
-                                    'hub_url': hubUrl.text.trim(),
+                                    'hub_url': hubUrlValue,
                                   }),
                                   agentIds: const <String>[],
                                 );

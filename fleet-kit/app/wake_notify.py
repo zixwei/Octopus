@@ -108,7 +108,9 @@ def smtp_config(tenant_id):
         return None
     try:
         data = json.loads(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
+        # Deeply nested JSON (~30k levels fits the 64 KB value cap)
+        # raises RecursionError, not ValueError; malformed either way.
         return None
     if not isinstance(data, dict):
         return None
@@ -117,6 +119,10 @@ def smtp_config(tenant_id):
     if not isinstance(host, str) or not host.strip() \
             or any(c.isspace() for c in host.strip()) \
             or "@" in host or "/" in host:
+        return None
+    if not isinstance(sender, str):
+        # validate_email str()-coerces; a list like ["a@b.co"] would
+        # coerce to "['a@b.co']" and pass the regex as a mangled sender.
         return None
     try:
         sender = validate_email(sender)

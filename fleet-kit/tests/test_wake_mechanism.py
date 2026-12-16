@@ -461,6 +461,30 @@ def test_smtp_env_alone_never_enables_email(client, monkeypatch):
     assert r.status_code == 200, r.text
     view = client.get("/agents/g1/wake", headers=ADMIN).json()
     assert view["email_delivery"] == "not_configured"
+    # Deeply nested JSON raises RecursionError in json.loads, not
+    # ValueError; it must still fail closed, never 500 the wake view.
+    r = client.post("/secrets", json={
+        "name": "octopus-wake-smtp",
+        "value": "[" * 30000 + "]" * 30000,
+        "agent_ids": []}, headers=ADMIN)
+    assert r.status_code == 200, r.text
+    r = client.get("/agents/g1/wake", headers=ADMIN)
+    assert r.status_code == 200, r.text
+    assert r.json()["email_delivery"] == "not_configured"
+    # A non-string sender must not be str()-coerced into a mangled
+    # address that passes the email regex.
+    account = {
+        "host": "smtp.example.com", "port": 587,
+        "username": "hub@example.com", "password": "pw",
+        "from": ["hub@example.com"], "use_ssl": False, "use_tls": True,
+        "hub_url": "https://hub.example",
+    }
+    r = client.post("/secrets", json={
+        "name": "octopus-wake-smtp", "value": json.dumps(account),
+        "agent_ids": []}, headers=ADMIN)
+    assert r.status_code == 200, r.text
+    view = client.get("/agents/g1/wake", headers=ADMIN).json()
+    assert view["email_delivery"] == "not_configured"
 
 
 def test_email_wake_sends_summary_and_both_channels(
