@@ -2174,10 +2174,16 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
   }
 
   void _scrollToBottom() {
+    // 长会话 (#pbluyv): ListView 对屏外子项先估算 maxScrollExtent,
+    // 跳过去后真值还会修正 (实测差 16px), 故连跳两帧落到真底部。
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && _scroll.hasClients) {
-        _scroll.jumpTo(_scroll.position.maxScrollExtent);
-      }
+      if (!mounted || !_scroll.hasClients) return;
+      _scroll.jumpTo(_scroll.position.maxScrollExtent);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _scroll.hasClients) {
+          _scroll.jumpTo(_scroll.position.maxScrollExtent);
+        }
+      });
     });
   }
 

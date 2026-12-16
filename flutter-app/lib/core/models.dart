@@ -2256,6 +2256,7 @@ class GroupTimelineEntry {
     this.createdAt,
     this.text = '',
     this.groupMessageId,
+    this.clientIdempotencyKey,
     this.mentions = const <String>[],
     this.deliveries = const <GroupDelivery>[],
     this.awaitingReplyAgentIds = const <String>[],
@@ -2276,6 +2277,10 @@ class GroupTimelineEntry {
   final DateTime? createdAt;
   final String text;
   final String? groupMessageId;
+
+  /// 发送时的 client key (message 条目): 乐观气泡按它对账撤下 (#pbluyv);
+  /// 旧 Hub 不返回时为 null, 前端退回 groupMessageId 对账。
+  final String? clientIdempotencyKey;
   final List<String> mentions;
   final List<GroupDelivery> deliveries;
 
@@ -2310,6 +2315,7 @@ class GroupTimelineEntry {
       createdAt: _parseDateTime(json['created_at']),
       text: readString(json, 'text') ?? '',
       groupMessageId: readString(json, 'group_message_id'),
+      clientIdempotencyKey: readString(json, 'client_idempotency_key'),
       mentions: _parseStringList(json['mentions']),
       deliveries: _parseMapList(json['deliveries'])
           .map(GroupDelivery.fromJson)
