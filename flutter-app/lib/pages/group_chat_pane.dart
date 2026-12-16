@@ -25,6 +25,10 @@ import 'agents_page.dart'
 /// 客户端代发身份, 永远不能当群成员 (§2)。
 const String kConsoleAgentId = 'console';
 
+/// @全体 的结构化 mention 哨兵: Hub 展开为全体成员 (除发送者) 并
+/// urgent 唤醒, 客户端不自己展开, 免得成员快照与 Hub 不一致。
+const String kMentionAllId = 'all';
+
 /// 每群成员上限 (§2 [Q定]), 与 Hub 一致; 超出由 Hub 返回 409。
 const int kGroupMembersMax = 8;
 
@@ -768,6 +772,7 @@ class _GroupChatPaneState extends ConsumerState<GroupChatPane> {
   GroupChat get _chat => widget.chat;
 
   String _nameOf(String agentId) {
+    if (agentId == kMentionAllId) return tr('全体');
     for (final GroupChatMember m in _chat.members) {
       if (m.agentId == agentId) return m.displayName;
     }
@@ -777,11 +782,13 @@ class _GroupChatPaneState extends ConsumerState<GroupChatPane> {
     return agentId;
   }
 
-  /// 发送前显示的收件人数: @ 了就是被 @ 的人, 否则是全部 Active 现成员
+  /// 发送前显示的收件人数: @全体 按展开后的全体 Active 现成员计,
+  /// @ 了就是被 @ 的人, 否则是全部 Active 现成员
   /// (非 Active 的 Hub 会标 skipped 并写明原因)。
-  int get _recipientCount => _mentions.isNotEmpty
-      ? _mentions.length
-      : _chat.members.where((GroupChatMember m) => m.isActiveAgent).length;
+  int get _recipientCount =>
+      _mentions.contains(kMentionAllId) || _mentions.isEmpty
+          ? _chat.members.where((GroupChatMember m) => m.isActiveAgent).length
+          : _mentions.length;
 
   @override
   void initState() {
@@ -796,7 +803,8 @@ class _GroupChatPaneState extends ConsumerState<GroupChatPane> {
     // 被移出的成员不能再被 @。
     final Set<String> ids =
         _chat.members.map((GroupChatMember m) => m.agentId).toSet();
-    _mentions.removeWhere((String id) => !ids.contains(id));
+    _mentions.removeWhere(
+        (String id) => id != kMentionAllId && !ids.contains(id));
   }
 
   @override
@@ -849,12 +857,18 @@ class _GroupChatPaneState extends ConsumerState<GroupChatPane> {
     final List<GroupChatMember> choices = _chat.members
         .where((GroupChatMember m) => !_mentions.contains(m.agentId))
         .toList();
-    if (choices.isEmpty) return;
+    final bool canPickAll = !_mentions.contains(kMentionAllId);
+    if (choices.isEmpty && !canPickAll) return;
     final String? picked = await showDialog<String>(
       context: context,
       builder: (BuildContext ctx) => SimpleDialog(
         title: Text(tr('@ 选成员')),
         children: <Widget>[
+          if (canPickAll)
+            SimpleDialogOption(
+              onPressed: () => Navigator.of(ctx).pop(kMentionAllId),
+              child: Text(tr('@全体 (urgent 唤醒全员)')),
+            ),
           for (final GroupChatMember m in choices)
             SimpleDialogOption(
               onPressed: () => Navigator.of(ctx).pop(m.agentId),

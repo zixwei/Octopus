@@ -123,7 +123,10 @@ def test_stale_last_seen_is_offline(client):
 
     from app import storage as db
 
-    stale = (datetime.now(timezone.utc) - timedelta(seconds=61)).isoformat()
+    from app.registry import ONLINE_THRESHOLD_SECONDS
+
+    stale = (datetime.now(timezone.utc)
+             - timedelta(seconds=ONLINE_THRESHOLD_SECONDS + 61)).isoformat()
     db.set_agent_last_seen("agent-6", stale, tenant_id="tenant-a")
 
     resp = client.get("/agents/agent-6", headers=TENANT_HEADERS)
@@ -139,7 +142,10 @@ def test_presence_transitions_online_to_offline(client):
 
     from app import storage as db
 
-    stale = (datetime.now(timezone.utc) - timedelta(seconds=61)).isoformat()
+    from app.registry import ONLINE_THRESHOLD_SECONDS
+
+    stale = (datetime.now(timezone.utc)
+             - timedelta(seconds=ONLINE_THRESHOLD_SECONDS + 61)).isoformat()
     db.set_agent_last_seen("worker", stale, tenant_id="tenant-a")
 
     resp = client.get("/agents/worker", headers=TENANT_HEADERS)

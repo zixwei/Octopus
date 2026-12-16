@@ -16,6 +16,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from app import api_adapter as adapter_service
+from app import budgets as budget_service
+from app.mentions import expand_all, has_all_mention, is_all_alias
 from app import observability as audit
 from app import orchestration as orchestrator
 from app import storage as db
@@ -67,13 +69,28 @@ def _extract_mentions(
     content: str,
     explicit: list[str] | None,
     agents_by_id: dict[str, dict],
+    author: str | None = None,
+    member_ids: list[str] | None = None,
 ) -> list[str]:
     cleaned = _strip_non_mention_spans(content)
     picked: list[str] = []
     for raw in list(explicit or []) + _MENTION_RE.findall(cleaned):
         aid = str(raw).strip()
+        if is_all_alias(aid):
+            continue  # expanded below; never a real agent id
         if aid and aid in agents_by_id and aid not in picked:
             picked.append(aid)
+    if has_all_mention(cleaned, explicit):
+        # @all/@everyone/@全体: every member in scope except the author
+        # (and console, the owner's identity). Scope is the project when
+        # posting into one, else the whole tenant. Downstream gate and
+        # budget checks run per expanded target.
+        scope = member_ids if member_ids is not None else list(agents_by_id)
+        picked = expand_all(
+            [a for a in scope if a in agents_by_id and a != "console"],
+            author,
+            [a for a in picked if a != author],
+        )
     return picked
 
 
@@ -95,13 +112,15 @@ def post_to_blackboard(
     clean_content = (content or "").strip()
     clean_project_id = (project_id or "").strip() or None
     proj_members: set[str] | None = None
+    proj_member_ids: list[str] | None = None
     if clean_project_id is not None:
         proj = db.get_project(tenant_id, clean_project_id)
         if not proj:
             raise HTTPException(status_code=404, detail="project not found")
         if proj.get("archived"):
             raise HTTPException(status_code=409, detail="project is archived and read-only")
-        proj_members = set(proj["member_agent_ids"])
+        proj_member_ids = list(proj["member_agent_ids"])
+        proj_members = set(proj_member_ids)
         if clean_author != "owner" and clean_author not in proj_members:
             raise HTTPException(status_code=403, detail="not a member of this project")
     if not clean_content:
@@ -156,7 +175,10 @@ def post_to_blackboard(
 
     tenant_agents = db.list_agents(tenant_id=tenant_id)
     agents_by_id = {a["agent_id"]: a for a in tenant_agents}
-    resolved_mentions = _extract_mentions(clean_content, mentions, agents_by_id)
+    resolved_mentions = _extract_mentions(
+        clean_content, mentions, agents_by_id,
+        author=clean_author, member_ids=proj_member_ids,
+    )
     now = _now_iso()
 
     post, stored = db.insert_blackboard_post(
@@ -256,6 +278,20 @@ def post_to_blackboard(
                     )
                     continue
 
+            # Budget counts every expanded target, same as the dispatch
+            # gate above: @all is N wakes, never one.
+            try:
+                budget_service.check_allowed_or_raise(
+                    tenant_id, budget_service.TASK_CLASS_NON_ESSENTIAL,
+                    trace_id=budget_service.new_trace_id(),
+                )
+            except budget_service.BudgetExceeded:
+                skipped_mentions.append(
+                    {"agent_id": target, "reason": "budget_exceeded",
+                     "status": 403}
+                )
+                continue
+
             try:
                 t = orchestrator.create_task(
                     tenant_id,
@@ -264,6 +300,7 @@ def post_to_blackboard(
                     created_by_agent_id=clean_author if is_agent_author else None,
                     body=clean_content,
                     level="urgent",
+                    task_class=budget_service.TASK_CLASS_NON_ESSENTIAL,
                     parent_task_id=effective_parent_id,
                     dispatch_depth=dispatch_depth,
                     project_id=clean_project_id,

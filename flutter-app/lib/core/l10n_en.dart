@@ -1539,4 +1539,9 @@ const Map<String, String> kEnglishStrings = <String, String>{
   '高级选项': 'Advanced options',
   '高风险动作': 'High-risk action',
   '默认私有, 共享要显式选; 密钥不要放这里, 放密钥库。': 'Private by default; sharing must be explicitly selected; do not put secrets here, put them in the key vault.',
+  '组织显示名称': 'Organization display name',
+  '例如 Fleet, 显示在顶栏 Octopus 旁': 'e.g. Fleet, shown next to Octopus in the top bar',
+  '全体': 'Everyone',
+  '@全体': '@all',
+  '@全体 (urgent 唤醒全员)': '@all (urgent: wake everyone)',
 };

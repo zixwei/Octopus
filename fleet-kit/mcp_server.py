@@ -335,14 +335,15 @@ def group_send(
     chat_id: str,
     text: str,
     mentions: list[str] | None = None,
-    level: str = "normal",
+    level: str | None = None,
     client_idempotency_key: str | None = None,
 ) -> str:
     """Post a message to a group chat this agent belongs to.
 
     mentions: optional list of member agent_ids to @mention (reaches only
     those members); omit to reach every other member in the chat.
-    level: urgent | normal | notice (default normal).
+    level: urgent | normal | notice; omit (None) to let the Hub
+    resolve it (@mention urgent, plain agent message normal).
     """
     body: dict[str, Any] = {
         "text": text,

@@ -347,6 +347,11 @@ const Map<String, int> _bareCjkWhitelist = <String, int>{
   'pages/agents_page.dart|执行': 1,
   'pages/agents_page.dart|[,，/]': 1,
   'core/l10n.dart|、': 1,
+  // 黑板 @全体 按钮插入的 Hub token (非显示文案, 按钮标签走 tr):
+  // contains 检查与两种插入形态各一处。
+  'pages/global_board_pane.dart|@全体': 1,
+  'pages/global_board_pane.dart|@全体 ': 1,
+  'pages/global_board_pane.dart| @全体 ': 1,
 };
 
 /// 一段字符串字面量的扫描结果: 静态文本 (插值部分剔除)、结束下标、

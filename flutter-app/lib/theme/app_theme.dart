@@ -11,6 +11,12 @@ class AppColors {
   static const Color darkBorder = Color(0x2E8B7CFF);
   // 紫罗兰主色 + 青蓝辅色 (主人 2026-12-12 选定, 替换翡翠绿)。
   static const Color accent = Color(0xFF8B5CFF);
+
+  /// 顶栏组织名等小字文本用的安全紫: accent #8B5CFF 在顶栏带
+  /// 最坏叠加口径下暗 3.72 / 亮 3.22, 低于 WCAG AA 4.5。
+  /// 暗色提亮、亮色加深后同口径约 6.8 / 7.0。
+  static const Color accentTextDark = Color(0xFFB79CFF);
+  static const Color accentTextLight = Color(0xFF5B21B6);
   static const Color accentMuted = Color(0x408B5CFF);
   static const Color accentCyan = Color(0xFF38BDF8);
   // 毛玻璃: 半透明面板 + 1px 浅色边框; 关闭毛玻璃时用 darkSurface 实色。

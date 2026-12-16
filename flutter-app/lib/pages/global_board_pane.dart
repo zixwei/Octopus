@@ -427,6 +427,23 @@ class _GlobalBoardPaneState extends ConsumerState<GlobalBoardPane> {
                             onTap: () => setState(
                                 () => _selectedKind = 'handoff_note'),
                           ),
+                          const SizedBox(width: AppSpacing.xs),
+                          OutlinedButton(
+                            key: const Key('board-mention-all'),
+                            onPressed: () {
+                              // Hub 把 @全体 展开为全体成员 (除发送者)
+                              // 并 urgent 唤醒; 这里只插入 token。
+                              final String cur = _composer.text;
+                              if (cur.contains('@全体')) return;
+                              _composer.text = cur.isEmpty
+                                  ? '@全体 '
+                                  : '${cur.trimRight()} @全体 ';
+                              _composer.selection =
+                                  TextSelection.collapsed(
+                                      offset: _composer.text.length);
+                            },
+                            child: Text(tr('@全体')),
+                          ),
                           const Spacer(),
                           IconButton(
                             tooltip: tr('收起输入'),

@@ -917,3 +917,47 @@ def test_migration_adds_sender_agent_id_to_old_group_messages(client):
     r = _send(client, cid, text="迁移后 agent 发", key="old-msg-2",
               headers=KEYS["g1"])
     assert r.status_code == 200 and r.json()["sender_agent_id"] == "g1"
+
+
+# --- @all expansion ---------------------------------------------------------
+
+
+def test_mention_all_structured_expands_urgent_to_every_member(client):
+    cid = _chat(client)["chat_id"]
+    r = _send(client, cid, text="全员看一下", key="all-1", mentions=["all"])
+    assert r.status_code == 200, r.text
+    assert r.json()["mentions"] == MEMBERS
+    assert [d["agent_id"] for d in r.json()["deliveries"]] == MEMBERS
+    assert all(d["level"] == "urgent" for d in r.json()["deliveries"])
+    assert sorted(t["agent_id"] for t in _group_tasks(client, cid)) == MEMBERS
+
+
+def test_mention_all_in_text_excludes_sender_and_merges_explicit(client):
+    cid = _chat(client)["chat_id"]
+    r = _send(client, cid, text="@全体 请确认, @g2 先看", key="all-2",
+              mentions=["g2", "g2"], headers=KEYS["g1"])
+    assert r.status_code == 200, r.text
+    assert sorted(r.json()["mentions"]) == ["g2", "g3"]  # sender g1 excluded
+    assert sorted(d["agent_id"] for d in r.json()["deliveries"]) == ["g2", "g3"]
+    assert all(d["level"] == "urgent" for d in r.json()["deliveries"])
+    r2 = _send(client, cid, text="@EVERYONE 再确认一次", key="all-3",
+               headers=KEYS["g1"])
+    assert r2.status_code == 200, r2.text
+    assert sorted(d["agent_id"] for d in r2.json()["deliveries"]) == ["g2", "g3"]
+
+
+def test_mention_all_lookalikes_do_not_expand(client):
+    cid = _chat(client)["chat_id"]
+    r = _send(client, cid, text="`@all` @allison 邮件 a@all.com 都不是全体",
+              key="all-4", mentions=["g2"])
+    assert r.status_code == 200, r.text
+    assert [d["agent_id"] for d in r.json()["deliveries"]] == ["g2"]
+
+
+def test_mention_all_over_budget_writes_nothing(client):
+    cid = _chat(client)["chat_id"]
+    _over_budget(client)
+    r = _send(client, cid, text="@all 全员", key="all-5", mentions=["all"])
+    assert r.status_code == 403 and r.json()["detail"] == "budget_exceeded"
+    assert _count("SELECT COUNT(*) FROM group_messages") == 0
+    assert _group_tasks(client, cid) == []
