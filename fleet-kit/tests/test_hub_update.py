@@ -443,3 +443,148 @@ def test_whitespace_files_dir_means_unset(tmp_path):
         env=env, capture_output=True, text=True, timeout=60)
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout.strip() == repr(str(tmp_path / "ext-files"))
+
+
+def _run_backup_snippet(env):
+    return subprocess.run(
+        [sys.executable, "-"],
+        input=_embedded_snippet("hub-backup").encode(),
+        env=env, capture_output=True, timeout=60)
+
+
+def _backup_members(proc):
+    assert proc.returncode == 0, proc.stderr.decode()
+    with tarfile.open(fileobj=io.BytesIO(proc.stdout),
+                      mode="r:gz") as tar:
+        members = {m.name.rstrip("/"): m for m in tar.getmembers()}
+        contents = {
+            name: tar.extractfile(m).read()
+            for name, m in members.items() if m.isfile()}
+    assert not any(m.issym() or m.islnk() for m in members.values())
+    return members, contents
+
+
+def _outside_dir(tmp_path):
+    outside = tmp_path.parent / (tmp_path.name + "-outside")
+    outside.mkdir(exist_ok=True)
+    return outside
+
+
+@pytest.mark.parametrize("absolute", [False, True])
+def test_backup_symlinked_master_key_content_included(
+        hub_data_dir, absolute):
+    """wuse F4: secret-master.key symlinked outside /data must back
+    up the key bytes, not a dangling link entry."""
+    tmp_path, _, env = hub_data_dir
+    key = tmp_path / "secret-master.key"
+    key_bytes = key.read_bytes()
+    outside_key = _outside_dir(tmp_path) / "master.key"
+    outside_key.write_bytes(key_bytes)
+    key.unlink()
+    key.symlink_to(outside_key if absolute
+                   else Path("..") / outside_key.parent.name
+                   / "master.key")
+    members, contents = _backup_members(_run_backup_snippet(env))
+    assert members["data/secret-master.key"].isfile()
+    assert contents["data/secret-master.key"] == key_bytes
+
+
+def test_backup_symlinked_files_dir_content_included(hub_data_dir):
+    """wuse F4: AI_FLEET_FILES_DIR symlinked outside /data must back
+    up the files under external-files/, not a link entry."""
+    tmp_path, _, env = hub_data_dir
+    real_files = _outside_dir(tmp_path) / "real-files"
+    (real_files / "tenant-a").mkdir(parents=True)
+    (real_files / "tenant-a" / "note.txt").write_text("external")
+    link = _outside_dir(tmp_path) / "files-link"
+    link.symlink_to(real_files, target_is_directory=True)
+    env = dict(env, AI_FLEET_FILES_DIR=str(link))
+    members, contents = _backup_members(_run_backup_snippet(env))
+    assert contents["external-files/tenant-a/note.txt"] == b"external"
+
+
+def test_backup_symlinked_shared_files_content_included(hub_data_dir):
+    """wuse F4: default shared-files symlinked outside /data must
+    back up the content under data/shared-files/."""
+    tmp_path, _, env = hub_data_dir
+    real_shared = _outside_dir(tmp_path) / "real-shared"
+    (real_shared / "tenant-a").mkdir(parents=True)
+    (real_shared / "tenant-a" / "note.txt").write_text("shared-ext")
+    shutil.rmtree(tmp_path / "shared-files")
+    (tmp_path / "shared-files").symlink_to(
+        real_shared, target_is_directory=True)
+    members, contents = _backup_members(_run_backup_snippet(env))
+    assert contents[
+        "data/shared-files/tenant-a/note.txt"] == b"shared-ext"
+
+
+def test_backup_inner_symlink_file_content_included(hub_data_dir):
+    """wuse F4: a file symlink inside shared-files pointing outside
+    must back up the target bytes (restore must not throw)."""
+    tmp_path, _, env = hub_data_dir
+    target = _outside_dir(tmp_path) / "linked.txt"
+    target.write_text("linked-content")
+    (tmp_path / "shared-files" / "tenant-a" / "link.txt").symlink_to(
+        target)
+    members, contents = _backup_members(_run_backup_snippet(env))
+    assert contents[
+        "data/shared-files/tenant-a/link.txt"] == b"linked-content"
+
+
+def test_backup_broken_symlink_fails_closed(hub_data_dir):
+    tmp_path, _, env = hub_data_dir
+    (tmp_path / "shared-files" / "tenant-a" / "broken.txt").symlink_to(
+        tmp_path / "does-not-exist")
+    proc = _run_backup_snippet(env)
+    assert proc.returncode != 0
+    assert b"broken symlink" in proc.stderr
+
+
+def test_backup_symlink_cycle_fails_closed(hub_data_dir):
+    tmp_path, _, env = hub_data_dir
+    (tmp_path / "shared-files" / "loop").symlink_to(
+        tmp_path / "shared-files", target_is_directory=True)
+    proc = _run_backup_snippet(env)
+    assert proc.returncode != 0
+    assert b"cycle" in proc.stderr
+
+
+def test_backup_key_file_tilde_expanduser(hub_data_dir):
+    """wuse M1: AI_FLEET_SECRET_MASTER_KEY_FILE="~/k.key" must be
+    expanduser()ed like the app does, not abort the upgrade."""
+    tmp_path, _, env = hub_data_dir
+    home = _outside_dir(tmp_path) / "home"
+    home.mkdir(exist_ok=True)
+    (home / "k.key").write_bytes(b"tilde-key-bytes")
+    env = dict(env, HOME=str(home),
+               AI_FLEET_SECRET_MASTER_KEY_FILE="~/k.key")
+    members, contents = _backup_members(_run_backup_snippet(env))
+    assert contents["external/secret-master.key"] == b"tilde-key-bytes"
+
+
+def test_backup_verify_rejects_link_and_empty_db(tmp_path):
+    """Host-side product check: link entries and empty fleet.db
+    must fail verification (F4/M2)."""
+    snippet = _embedded_snippet("备份包缺")
+    for label, build in (
+            ("link", lambda tar: tar.addfile(
+                _link_member("data/secret-master.key"))),
+            ("empty-db", lambda tar: None)):
+        archive = tmp_path / f"{label}.tar.gz"
+        with tarfile.open(archive, "w:gz") as tar:
+            db_info = tarfile.TarInfo("data/fleet.db")
+            payload = b"" if label == "empty-db" else b"db-bytes"
+            db_info.size = len(payload)
+            tar.addfile(db_info, io.BytesIO(payload))
+            build(tar)
+        proc = subprocess.run(
+            [sys.executable, "-", str(archive)],
+            input=snippet.encode(), capture_output=True, timeout=60)
+        assert proc.returncode != 0, label
+
+
+def _link_member(name):
+    info = tarfile.TarInfo(name)
+    info.type = tarfile.SYMTYPE
+    info.linkname = "/elsewhere/secret-master.key"
+    return info

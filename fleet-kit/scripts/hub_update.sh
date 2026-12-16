@@ -195,7 +195,10 @@ backup_local_diff() {
 # 备份时刻的近似快照, 备份期间上传的文件可能不完整。
 # AI_FLEET_FILES_DIR / 主密钥文件在 /data 外时一并入包
 # (external-files/ 与 external/secret-master.key), 设了却读不到
-# 就失败中止, 不静默漏备。用 env 主密钥时密钥不在包里, 须另行
+# 就失败中止, 不静默漏备。符号链接一律解引用归档目标内容
+# (主密钥/shared-files 链接到 /data 外也入包), 断链/环/特殊
+# 文件 fail-closed 中止, 包内不许有链接条目 (F4)。用 env 主
+# 密钥时密钥不在包里, 须另行
 # 保管宿主机 env。任一步失败/产物校验不过 -> 中止, 旧容器未动。
 backup_data() {
   if [ "${HUB_UPDATE_SKIP_BACKUP:-0}" = 1 ]; then
@@ -267,13 +270,49 @@ try:
         except (OSError, RuntimeError):
             return True
 
+    def add_dereferenced(tar, path, arcname, stack=()):
+        # F4: tarfile defaults to storing symlink entries only, so a
+        # master key / shared-files / FILES_DIR symlinked outside
+        # /data would back up as a dangling link and the content
+        # would be silently missing on restore. Archive the target
+        # content under the logical arcname instead. Broken links,
+        # directory cycles and special files fail closed: a backup
+        # that cannot contain the content must abort the upgrade.
+        path = Path(path)
+        if not path.exists():
+            print(f"hub-backup: {path} is a broken symlink or "
+                  "missing; refusing incomplete backup",
+                  file=sys.stderr)
+            sys.exit(1)
+        real = path.resolve()
+        if real.is_dir():
+            if real in stack:
+                print(f"hub-backup: symlink cycle at {path} -> "
+                      f"{real}; refusing incomplete backup",
+                      file=sys.stderr)
+                sys.exit(1)
+            tar.add(real, arcname=arcname, recursive=False)
+            for entry in sorted(real.iterdir()):
+                add_dereferenced(tar, entry,
+                                 f"{arcname}/{entry.name}",
+                                 stack + (real,))
+        elif real.is_file():
+            tar.add(real, arcname=arcname, recursive=False)
+        else:
+            print(f"hub-backup: {path} is not a regular file or "
+                  "directory; refusing incomplete backup",
+                  file=sys.stderr)
+            sys.exit(1)
+
     with tarfile.open(fileobj=sys.stdout.buffer, mode="w:gz") as tar:
         tar.add(snap, arcname=f"data/{db_path.name}")
         for child in sorted(data_dir.iterdir()):
             if child.name in exclude:
                 continue
-            tar.add(child, arcname=f"data/{child.name}")
+            add_dereferenced(tar, child, f"data/{child.name}")
         files_dir = os.environ.get("AI_FLEET_FILES_DIR", "").strip()
+        if files_dir:
+            files_dir = str(Path(files_dir).expanduser())
         if files_dir and outside(files_dir):
             fd = Path(files_dir)
             if not fd.is_dir():
@@ -284,9 +323,12 @@ try:
             print(f"hub-backup: AI_FLEET_FILES_DIR={files_dir} is "
                   "outside the data dir; archiving as external-files/",
                   file=sys.stderr)
-            tar.add(fd, arcname="external-files")
+            add_dereferenced(tar, fd, "external-files")
         key_file = os.environ.get(
             "AI_FLEET_SECRET_MASTER_KEY_FILE", "").strip()
+        if key_file:
+            # M1: match the app, which expanduser()s this path.
+            key_file = str(Path(key_file).expanduser())
         if key_file and outside(key_file):
             kf = Path(key_file)
             if not kf.is_file():
@@ -297,7 +339,7 @@ try:
             print("hub-backup: master key file is outside the data "
                   "dir; archiving as external/secret-master.key",
                   file=sys.stderr)
-            tar.add(kf, arcname="external/secret-master.key")
+            add_dereferenced(tar, kf, "external/secret-master.key")
 finally:
     shutil.rmtree(tmp_dir, ignore_errors=True)
 PYEOF
@@ -314,14 +356,31 @@ import tarfile
 path = sys.argv[1]
 try:
     with tarfile.open(path, "r:gz") as tar:
-        names = tar.getnames()
+        members = tar.getmembers()
 except Exception as exc:
     print(f"hub_update: 备份包打不开: {exc}", file=sys.stderr)
     sys.exit(1)
-if "data/fleet.db" not in names:
-    print(f"hub_update: 备份包缺 data/fleet.db, 内容: {names}",
-          file=sys.stderr)
+by_name = {m.name.rstrip("/"): m for m in members}
+db_member = by_name.get("data/fleet.db")
+if db_member is None or not db_member.isfile() or db_member.size <= 0:
+    print("hub_update: 备份包缺非空普通文件 data/fleet.db, "
+          f"内容: {sorted(by_name)}", file=sys.stderr)
     sys.exit(1)
+# F4: no link entries may survive into the archive; a symlink
+# member means its target content is not in the backup.
+links = [m.name for m in members if m.issym() or m.islnk()]
+if links:
+    print(f"hub_update: 备份包含链接条目 (目标内容不在包里): "
+          f"{links}", file=sys.stderr)
+    sys.exit(1)
+for key_name in ("data/secret-master.key",
+                 "external/secret-master.key"):
+    key_member = by_name.get(key_name)
+    if key_member is not None and (
+            not key_member.isfile() or key_member.size <= 0):
+        print(f"hub_update: 备份包 {key_name} 不是非空普通文件",
+              file=sys.stderr)
+        sys.exit(1)
 PYEOF
   then
     rm -f "$tmp"
