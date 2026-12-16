@@ -320,6 +320,8 @@ void main() {
     await tester.pump();
     await tester.pump();
     await tester.pump();
+    await tester.pump();
+    await tester.pump();
 
     expect(api.sendCalls, 1);
     expect(find.text('长会话新发一条 #101'), findsOneWidget);
@@ -370,6 +372,8 @@ void main() {
 
     await tester.enterText(find.byType(TextField).last, '群里新发一条');
     await tester.tap(find.widgetWithText(FilledButton, '发送'));
+    await tester.pump();
+    await tester.pump();
     await tester.pump();
     await tester.pump();
     await tester.pump();
