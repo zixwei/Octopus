@@ -149,7 +149,8 @@ Endpoints (all except /health require X-API-Key; /ops/* take the operator key):
   POST /memories            write one memory (signed, source + verified_at;
                             agent's important shared write -> pending until
                             the tenant confirms; secrets refused)
-  POST /memories/import   bulk import items/markdown (idempotent by layer+title)
+  POST /memories/import   bulk import items/markdown (idempotent by
+                            memory_id, falling back to layer+title)
   GET  /memories/export   export visible memories as items + markdown
   GET|PATCH|DELETE /memories/{id}  read / edit (author or tenant) / delete
   POST /memories/{id}/confirm   tenant confirms a pending important entry
