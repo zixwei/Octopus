@@ -137,6 +137,7 @@ class ApiClient {
   Future<Map<String, dynamic>> createConnectCode({
     String agentId = '',
     String name = '',
+    String vendor = '',
   }) {
     // 建成员幂等 (已建好的不会重复建), 链路抖动时自动重试,
     // 不再把"请求超时"红字甩给用户手动点。
@@ -145,6 +146,9 @@ class ApiClient {
       data: <String, dynamic>{
         'agent_id': agentId,
         'name': name,
+        // 本体产品预填 vendor, redeem 落库 product, Hub 才能按
+        // 本体守卫 (禁 API 档冒充, 握手状态) 认它。
+        if (vendor.isNotEmpty) 'vendor': vendor,
       },
       retryable: true,
     );

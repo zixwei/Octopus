@@ -45,7 +45,7 @@ from datetime import datetime, timezone
 
 import logging
 
-from app import secret_vault, storage
+from app import native_agents, secret_vault, storage
 from app.messaging.bus import bus
 
 logger = logging.getLogger("agent_fleet_hub.adapter")
@@ -175,6 +175,28 @@ def _agent_or_404(tenant_id, agent_id):
     return agent
 
 
+def _refuse_native_api_tier(tenant_id, agent_id, tier):
+    """最高指令: a native product member (ChatGPT/Codex/Grok/
+    Grok Bot/Cursor) is the agent itself, reached through its
+    official plugin/connector/MCP/runner channel. It must never be
+    re-tiered into a base_url/key/model chat-completions window
+    (near_realtime) or a web batch (daily) that answers in its
+    name. An API model is a different member: create it separately
+    and label it as what it is."""
+    if tier == "realtime":
+        return
+    agent = storage.get_agent(agent_id, tenant_id)
+    product = (agent or {}).get("product") or ""
+    if native_agents.is_native_product(product):
+        label = native_agents.native_label(product)
+        raise AdapterError(
+            400,
+            f"{label} 是本体产品成员, 不能改成准实时(API 模型直调)或"
+            f"日询(网页攒批)冒充本体执行。{label} 走官方 "
+            "plugin/connector/MCP/runner 通道; 想用 API 模型请另建"
+            "一个成员并如实命名, 不要挂在本体产品名下。")
+
+
 def _missing_config(row):
     """What a near_realtime adapter still needs before it can run.
     Stated plainly everywhere instead of pretending to be ready."""
@@ -241,6 +263,7 @@ def put_adapter(tenant_id, agent_id, body):
         raise AdapterError(
             400, "响应等级只能是 realtime (实时) / near_realtime "
                  "(准实时) / daily (日询)")
+    _refuse_native_api_tier(tenant_id, agent_id, tier)
     enabled = body.get("enabled", True)
     if enabled is None:  # bare-row tier switch passes None through
         enabled = True
@@ -319,6 +342,14 @@ def validate_tier(tier_value):
     return tier
 
 
+def validate_tier_for_agent(tenant_id, agent_id, tier_value):
+    """Tier + native-product check with no writes, so PATCH can
+    refuse before the profile half-lands."""
+    tier = validate_tier(tier_value)
+    _refuse_native_api_tier(tenant_id, agent_id, tier)
+    return tier
+
+
 def set_response_tier(tenant_id, agent_id, tier_value):
     """Agents-page tier switch: change only the tier, keep the rest
     of the identity row (create a bare row when none exists)."""
@@ -381,6 +412,8 @@ def capability_table(tenant_id):
             "model": adapter["model"] if adapter else "",
             "daily_batch_time": (
                 adapter["daily_batch_time"] if adapter else None),
+            "native_handshake": native_agents.handshake(
+                tenant_id, agent["agent_id"], agent.get("product")),
         })
     return {"agents": rows}
 
@@ -711,6 +744,17 @@ def _invoke_locked(tenant_id, agent_id, body):
     if adapter is None:
         raise AdapterError(
             409, "这个成员还没配身份/响应等级, 先在 Agents 页给它定级")
+    # Legacy rows written before the native guard: refuse here too,
+    # so an old near_realtime/daily row can never answer in a native
+    # product's name.
+    _agent = storage.get_agent(agent_id, tenant_id) or {}
+    if native_agents.is_native_product(_agent.get("product") or ""):
+        label = native_agents.native_label(_agent.get("product"))
+        raise AdapterError(
+            409,
+            f"{label} 是本体产品成员, API 适配器不代它执行。"
+            "走官方 plugin/connector/MCP/runner 通道; "
+            "API 模型请另建成员。")
     if not adapter["enabled"]:
         raise AdapterError(409, "这个成员的适配器已停用")
     if adapter["response_tier"] == "realtime":
@@ -1032,6 +1076,19 @@ def maybe_auto_invoke(
         except Exception:
             logger.warning("%s runner enqueue failed", vendor,
                            exc_info=True)
+        return True
+    # Native product not handled by an official runner above
+    # (ChatGPT/Grok Bot have no Hub wake path; Codex/Grok/Cursor
+    # runners are explicit opt-in): never fall through to a
+    # chat-completions adapter answering in the product's name.
+    # Return True (handled) so callers do not retry another path;
+    # the task stays visibly unexecuted until the product session
+    # calls in or a runner is configured -- honest, not faked.
+    _agent = storage.get_agent(agent_id, tenant_id) or {}
+    if native_agents.is_native_product(_agent.get("product") or ""):
+        logger.info(
+            "native product agent %s not runner-configured; "
+            "refusing API-adapter impersonation", agent_id)
         return True
     if not _auto_wake_enabled():
         return False

@@ -1,0 +1,278 @@
+"""最高指令 guard: native products are the agent itself, never an
+API model window; no handshake evidence means pending, not
+connected. Covers ChatGPT/Codex/Grok/Grok Bot/Cursor plus a plain
+API model member that must keep working under its own name.
+"""
+import json
+import os
+import sys
+from datetime import datetime, timedelta, timezone
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+from conftest import admit_agent
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app import api_adapter, config, native_agents, storage
+from app.identity.keyhash import hash_key_map
+
+ADMIN = {"X-API-Key": "tkey-a"}
+NATIVE = [
+    ("chatgpt", "ChatGPT"),
+    ("codex", "Codex"),
+    ("grok", "Grok"),
+    ("grokbot", "Grok Bot"),
+    ("cursor", "Cursor"),
+]
+
+
+@pytest.fixture()
+def hub(tmp_path, monkeypatch):
+    monkeypatch.setenv("AI_FLEET_HUB_PUBLIC_URL", "https://hub.example")
+    monkeypatch.setenv(
+        "AI_FLEET_TENANT_API_KEYS",
+        json.dumps(hash_key_map({"tkey-a": "tenant-a"})),
+    )
+    monkeypatch.setattr(config, "DATABASE_PATH", str(tmp_path / "native.db"))
+    for name in list(os.environ):
+        if name.startswith(("AI_FLEET_GROK", "AI_FLEET_CURSOR",
+                            "AI_FLEET_CODEX")):
+            monkeypatch.delenv(name, raising=False)
+    storage.init_db()
+    from app.main import app
+
+    with TestClient(app) as client:
+        members = NATIVE + [("apimodel", "")]
+        for aid, product in members:
+            r = client.post(
+                "/agents", headers=ADMIN,
+                json={"agent_id": aid, "name": aid,
+                      "endpoint": f"http://{aid}"},
+            )
+            assert r.status_code == 200, r.text
+            admit_agent(client, "tkey-a", aid,
+                        account_ref=f"vendor-{aid}")
+            if product:
+                with storage.connect() as conn:
+                    conn.execute(
+                        "UPDATE agents SET product = ? "
+                        "WHERE tenant_id = ? AND agent_id = ?",
+                        (product, "tenant-a", aid),
+                    )
+                    conn.commit()
+        yield client
+
+
+def test_native_registry_aliases_and_wake_truth():
+    assert native_agents.native_product_key("ChatGPT") == "chatgpt"
+    assert native_agents.native_product_key("OpenAI Codex") == "codex"
+    assert native_agents.native_product_key("xAI Grok") == "grok"
+    assert native_agents.native_product_key("Grok Bot") == "grok-bot"
+    assert native_agents.native_product_key("Cursor") == "cursor"
+    assert native_agents.native_product_key("Muse") == ""
+    # No official Hub wake path: must read unsupported, not implied.
+    assert native_agents.hub_can_wake("ChatGPT") is False
+    assert native_agents.hub_can_wake("Grok Bot") is False
+    assert native_agents.hub_can_wake("Codex") is True
+
+
+@pytest.mark.parametrize("aid,product", NATIVE)
+@pytest.mark.parametrize("tier", ["near_realtime", "daily"])
+def test_native_member_cannot_be_retiered_to_api(hub, aid, product, tier):
+    r = hub.patch(f"/agents/{aid}", headers=ADMIN,
+                  json={"response_tier": tier})
+    assert r.status_code == 400, r.text
+    assert product in r.text and "冒充" in r.text
+    with pytest.raises(api_adapter.AdapterError):
+        api_adapter.put_adapter("tenant-a", aid, {
+            "response_tier": tier, "provider": "x", "model": "m",
+            "base_url": "https://api.example/v1",
+            "key_source": "env", "env_var": "OCTOPUS_AGENT_KEY_X",
+        })
+    # Realtime (official channel) stays allowed.
+    r = hub.patch(f"/agents/{aid}", headers=ADMIN,
+                  json={"response_tier": "realtime"})
+    assert r.status_code == 200, r.text
+
+
+def test_legacy_api_row_never_answers_in_native_name(hub, monkeypatch):
+    # Row written directly, as before the guard existed.
+    now = datetime.now(timezone.utc).isoformat()
+    storage.upsert_agent_adapter({
+        "tenant_id": "tenant-a", "agent_id": "chatgpt",
+        "response_tier": "near_realtime", "provider": "openai",
+        "model": "gpt-x", "base_url": "https://api.example/v1",
+        "key_source": "env", "secret_name": "",
+        "env_var": "OCTOPUS_AGENT_KEY_CHATGPT", "capabilities": [],
+        "permissions": [], "instructions": "", "memory_summary": "",
+        "task_context": "", "daily_batch_time": "09:00",
+        "price_in_cents_per_1k": None, "price_out_cents_per_1k": None,
+        "budget_cap_cents": None, "enabled": True, "updated_at": now,
+    })
+    monkeypatch.setenv("OCTOPUS_AGENT_KEY_CHATGPT", "test-key")
+    calls = []
+    monkeypatch.setattr(
+        api_adapter, "transport",
+        lambda *a, **k: calls.append(a) or {
+            "choices": [{"message": {"content": "fake"}}], "usage": {}})
+    with pytest.raises(api_adapter.AdapterError) as exc:
+        api_adapter.invoke("tenant-a", "chatgpt", {"prompt": "hi"})
+    assert exc.value.status == 409
+    handled = api_adapter.maybe_auto_invoke(
+        "tenant-a", "chatgpt", reason="task_assigned", prompt="hi",
+        task_id="t1", sync=True)
+    assert handled is True  # refused, not retried down another path
+    assert calls == []  # chat-completions never called
+
+
+def test_plain_api_model_member_still_works(hub, monkeypatch):
+    monkeypatch.setenv("OCTOPUS_AGENT_KEY_APIMODEL", "test-key")
+    out = api_adapter.put_adapter("tenant-a", "apimodel", {
+        "response_tier": "near_realtime", "provider": "example",
+        "model": "m1", "base_url": "https://api.example/v1",
+        "key_source": "env", "env_var": "OCTOPUS_AGENT_KEY_APIMODEL",
+    })
+    assert out["configured"] is True
+    monkeypatch.setattr(
+        api_adapter, "transport",
+        lambda *a, **k: {
+            "choices": [{"message": {"content": "api reply"}}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1}})
+    run = api_adapter.invoke("tenant-a", "apimodel", {"prompt": "hi"})
+    assert run["status"] == "completed" and run["result"] == "api reply"
+
+
+def test_handshake_pending_until_evidence(hub):
+    agents = {a["agent_id"]: a
+              for a in hub.get("/agents", headers=ADMIN).json()}
+    for aid, _product in NATIVE:
+        hs = agents[aid]["native_handshake"]
+        assert hs["state"] == "pending", (aid, hs)
+        assert hs["evidence"] == []
+    assert agents["apimodel"]["native_handshake"]["state"] == "not_native"
+    assert agents["chatgpt"]["native_handshake"]["hub_can_wake"] is False
+
+    # OAuth token bound to the agent = product session handshook.
+    now = datetime.now(timezone.utc)
+    with storage.connect() as conn:
+        conn.execute(
+            "INSERT INTO oauth_tokens (token_hash, token_type, client_id,"
+            " tenant_id, agent_id, resource, scope, family_id,"
+            " expires_at, revoked_at, created_at, last_used_at) VALUES"
+            " ('h1', 'access', 'client-1', 'tenant-a', 'chatgpt',"
+            "  'https://hub.example/mcp', 'octopus:read', 'fam-1', ?,"
+            "  NULL, ?, ?)",
+            ((now + timedelta(hours=1)).isoformat(), now.isoformat(),
+             now.isoformat()),
+        )
+        conn.commit()
+    agents = {a["agent_id"]: a
+              for a in hub.get("/agents", headers=ADMIN).json()}
+    hs = agents["chatgpt"]["native_handshake"]
+    assert hs["state"] == "verified" and hs["evidence"] == ["oauth"]
+
+    table = api_adapter.capability_table("tenant-a")["agents"]
+    row = next(r for r in table if r["agent_id"] == "grokbot")
+    assert row["native_handshake"]["state"] == "pending"
+    assert row["native_handshake"]["hub_can_wake"] is False
+
+
+def test_ui_owner_activation_flow_lands_product_pending(hub):
+    # Mirrors Agents page: create member, connect code prefilled
+    # with the native product, owner redeems in-app. Activation is
+    # not handshake: state stays pending until OAuth/runner binds.
+    r = hub.post("/agents", headers=ADMIN,
+                 json={"agent_id": "grok-live", "name": "Grok Bot",
+                       "capabilities": ["execute"]})
+    assert r.status_code == 200, r.text
+    code = hub.post("/connect-codes", headers=ADMIN, json={
+        "agent_id": "grok-live", "name": "Grok Bot",
+        "vendor": "Grok Bot"})
+    assert code.status_code == 200, code.text
+    redeem = hub.post("/connect/redeem", json={
+        "code": code.json()["code"], "display_name": "Grok Bot",
+        "product": "Grok Bot"})
+    assert redeem.status_code == 200, redeem.text
+    assert redeem.json()["status"] == "Active"
+    assert redeem.json()["product"] == "Grok Bot"
+    agents = {a["agent_id"]: a
+              for a in hub.get("/agents", headers=ADMIN).json()}
+    hs = agents["grok-live"]["native_handshake"]
+    assert hs["state"] == "pending" and hs["hub_can_wake"] is False
+
+
+# Every spelling the system itself recognizes for the five native
+# products (desktop vendorKey alias table + normalization), plus
+# separator/parenthetical variants of the same. A self-reported
+# product string in any of these spellings must hit the guard:
+# redeem lets the agent's own product override the owner's vendor
+# prefill, and legacy rows may carry historical spellings (F1).
+SPELLINGS = [
+    ("Chat GPT", "chatgpt"), ("chat-gpt", "chatgpt"),
+    ("Chat_GPT", "chatgpt"), ("ChatGPT (OpenAI)", "chatgpt"),
+    ("OpenAI ChatGPT", "chatgpt"), ("chatgpt api", "chatgpt"),
+    ("Codex CLI", "codex"), ("codex-cli", "codex"),
+    ("OpenAI Codex", "codex"), ("Codex (OpenAI)", "codex"),
+    ("Grok API", "grok"), ("xAI Grok", "grok"),
+    ("Grok (xAI)", "grok"),
+    ("grok-bot", "grok-bot"), ("Grok_Bot", "grok-bot"),
+    ("grokbot", "grok-bot"), ("xAI Grok Bot", "grok-bot"),
+    ("Grok Bot (xAI)", "grok-bot"),
+    ("Cursor AI", "cursor"), ("cursor-editor", "cursor"),
+    ("Cursor (Anysphere)", "cursor"), ("cursor_api", "cursor"),
+]
+AID_BY_KEY = {"chatgpt": "chatgpt", "codex": "codex", "grok": "grok",
+              "grok-bot": "grokbot", "cursor": "cursor"}
+
+
+def test_native_spelling_matrix_recognized():
+    for spelling, key in SPELLINGS:
+        assert native_agents.native_product_key(spelling) == key, spelling
+    # Non-native and bad shapes stay non-native, never raise (M1).
+    for other in ("Muse", "Gemini", "my cursor", "cursorly",
+                  "grokster", "", None, 123, 4.5, True,
+                  ["cursor"], {"product": "cursor"}):
+        assert native_agents.native_product_key(other) == "", other
+
+
+@pytest.mark.parametrize("spelling,key", SPELLINGS)
+@pytest.mark.parametrize("tier", ["near_realtime", "daily"])
+def test_native_spelling_variants_cannot_be_retiered(
+        hub, spelling, key, tier):
+    aid = AID_BY_KEY[key]
+    with storage.connect() as conn:
+        conn.execute(
+            "UPDATE agents SET product = ? "
+            "WHERE tenant_id = ? AND agent_id = ?",
+            (spelling, "tenant-a", aid))
+        conn.commit()
+    r = hub.patch(f"/agents/{aid}", headers=ADMIN,
+                  json={"response_tier": tier})
+    assert r.status_code == 400, (spelling, tier, r.text)
+    agents = {a["agent_id"]: a
+              for a in hub.get("/agents", headers=ADMIN).json()}
+    hs = agents[aid]["native_handshake"]
+    assert hs["state"] == "pending", (spelling, hs)
+    assert hs["product_key"] == key, (spelling, hs)
+
+
+@pytest.mark.parametrize("spelling,key", [
+    ("Chat GPT", "chatgpt"), ("grok-bot", "grok-bot"),
+    ("Cursor AI", "cursor"), ("Codex CLI", "codex"),
+    ("Grok API", "grok"),
+])
+def test_native_probe_spellings_cannot_put_adapter(hub, spelling, key):
+    aid = AID_BY_KEY[key]
+    with storage.connect() as conn:
+        conn.execute(
+            "UPDATE agents SET product = ? "
+            "WHERE tenant_id = ? AND agent_id = ?",
+            (spelling, "tenant-a", aid))
+        conn.commit()
+    with pytest.raises(api_adapter.AdapterError):
+        api_adapter.put_adapter("tenant-a", aid, {
+            "response_tier": "near_realtime", "provider": "x",
+            "model": "m", "base_url": "https://api.example/v1",
+            "key_source": "env", "env_var": "OCTOPUS_AGENT_KEY_X",
+        })

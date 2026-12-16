@@ -149,8 +149,8 @@ def normalize_content_type(raw):
 def files_root():
     """Hub data directory for file bytes: AI_FLEET_FILES_DIR when set,
     else "shared-files" next to the database file."""
-    if config.FILES_DIR:
-        return Path(config.FILES_DIR)
+    if config.FILES_DIR and config.FILES_DIR.strip():
+        return Path(config.FILES_DIR.strip())
     return Path(config.DATABASE_PATH).parent / "shared-files"
 
 
