@@ -9,6 +9,7 @@ import '../core/google_oauth.dart';
 import '../core/notion_oauth.dart';
 import '../core/third_party_connectors.dart';
 import '../theme/app_theme.dart';
+import '../widgets/password_field.dart';
 
 /// 连接器页顶部的"第三方连接"区: 每家填密钥/令牌真连, 同一家可连
 /// 多个账号, 每账号独立条目独立断开。密钥只进本机安全存储,
@@ -554,7 +555,6 @@ class _ConnectDialogState extends State<_ConnectDialog> {
   final GlobalKey<FormState> _formKey = GlobalKey<FormState>();
   final TextEditingController _keyController = TextEditingController();
   final TextEditingController _labelController = TextEditingController();
-  bool _obscure = true;
 
   @override
   void dispose() {
@@ -620,20 +620,9 @@ class _ConnectDialogState extends State<_ConnectDialog> {
                 ),
               ],
               const SizedBox(height: 12),
-              TextFormField(
+              PasswordTextFormField(
                 controller: _keyController,
-                obscureText: _obscure,
-                autocorrect: false,
-                enableSuggestions: false,
-                decoration: InputDecoration(
-                  labelText: widget.def.keyHint,
-                  suffixIcon: IconButton(
-                    icon: Icon(
-                      _obscure ? Icons.visibility : Icons.visibility_off,
-                    ),
-                    onPressed: () => setState(() => _obscure = !_obscure),
-                  ),
-                ),
+                labelText: widget.def.keyHint,
                 validator: (String? value) =>
                     (value == null || value.trim().isEmpty)
                     ? '请先粘贴密钥'
@@ -967,15 +956,10 @@ class _CustomConnectorDialogState extends State<_CustomConnectorDialog> {
                   ),
                 ),
                 const SizedBox(height: 12),
-                TextFormField(
+                PasswordTextFormField(
                   controller: _keyController,
-                  obscureText: true,
-                  autocorrect: false,
-                  enableSuggestions: false,
-                  decoration: const InputDecoration(
-                    labelText: '密钥 / 令牌 (可选)',
-                    hintText: '填了即已连接, 只存在这台电脑的安全存储里',
-                  ),
+                  labelText: '密钥 / 令牌 (可选)',
+                  hintText: '填了即已连接, 只存在这台电脑的安全存储里',
                 ),
               ],
             ),
