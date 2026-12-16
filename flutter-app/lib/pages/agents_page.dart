@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../core/agent_state.dart';
 import '../core/api_client.dart';
 import '../core/auth_store.dart';
 import '../core/connectable_agents.dart';
@@ -24,21 +25,7 @@ import 'global_board_pane.dart';
 import 'group_chat_pane.dart';
 import 'project_dialog.dart';
 
-/// 两端统一的四种 agent 状态 (§4.3)。
-enum AgentState { running, idle, waiting, offline }
-
-String agentStateLabel(AgentState s) {
-  switch (s) {
-    case AgentState.running:
-      return '运行中';
-    case AgentState.idle:
-      return '空闲';
-    case AgentState.waiting:
-      return '等批准';
-    case AgentState.offline:
-      return '离线';
-  }
-}
+export '../core/agent_state.dart';
 
 Color agentStateColor(AgentState s) {
   switch (s) {
@@ -106,34 +93,6 @@ List<String> mergeReorderedIds(List<String> fullIds, List<String> visibleIds,
     for (final String id in fullIds)
       if (visible.contains(id)) newVisibleIds[next++] else id,
   ];
-}
-
-/// 只用 GET /agents、/tasks、/approvals 派生 (§4.3)。
-AgentState deriveAgentState(
-  Agent agent,
-  List<TaskItem> tasks,
-  List<Approval> approvals,
-) {
-  final String status = agent.status.toLowerCase();
-  if (status == 'suspended') return AgentState.offline;
-  final bool hasPendingApproval = approvals.any(
-    (Approval a) => a.status == 'pending' && a.target == agent.agentId,
-  );
-  if (status == 'pending' || hasPendingApproval) return AgentState.waiting;
-  if (status != 'active') return AgentState.offline;
-  // Single source of truth (#hm5vqj): Hub presence decides online/offline
-  // for row text, status dot and top counts alike. An Active agent whose
-  // presence is offline/lease_expired is offline everywhere, never
-  // counted idle while its row says 离线. Empty presence (old Hub)
-  // falls back to task-derived state.
-  if (agent.presenceState == 'offline' ||
-      agent.presenceState == 'lease_expired') {
-    return AgentState.offline;
-  }
-  final bool working = tasks.any(
-    (TaskItem t) => t.agentId == agent.agentId && t.status == 'working',
-  );
-  return working ? AgentState.running : AgentState.idle;
 }
 
 String taskStatusLabel(String status) {
@@ -1213,6 +1172,8 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                             onRenameProject: _selectedProject == null
                                 ? null
                                 : () => _renameProject(_selectedProject!),
+                            vendorFor: _vendorFor,
+                            approvals: _approvals,
                             onClose: () =>
                                 setState(() => _boardVisibleOverride = false),
                           ),

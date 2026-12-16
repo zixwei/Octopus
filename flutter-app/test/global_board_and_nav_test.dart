@@ -5,6 +5,7 @@ import 'package:octopus/core/api_client.dart';
 import 'package:octopus/core/auth_store.dart';
 import 'package:octopus/core/errors.dart';
 import 'package:octopus/core/models.dart';
+import 'package:octopus/core/vendor_logos.dart' show VendorAvatar;
 import 'package:octopus/pages/global_board_pane.dart';
 import 'package:octopus/pages/project_dialog.dart';
 import 'package:octopus/pages/workspace_hubs.dart';
@@ -432,6 +433,7 @@ void main() {
           tasks: const <TaskItem>[],
           project: proj,
           projectAgents: const <Agent>[
+            // product 为空, 头像只能靠 vendorFor 本地映射出官方 logo。
             Agent(
                 agentId: 'guse',
                 name: 'guse',
@@ -442,7 +444,36 @@ void main() {
                 name: 'wuse',
                 status: 'Active',
                 presenceState: 'offline'),
+            // 心跳在线但已暂停: 单一规则判离线, 不显绿在线。
+            Agent(
+                agentId: 'susp',
+                name: 'susp',
+                status: 'Suspended',
+                presenceState: 'online'),
+            Agent(
+                agentId: 'pend',
+                name: 'pend',
+                status: 'Pending',
+                presenceState: 'online'),
+            Agent(
+                agentId: 'lease',
+                name: 'lease',
+                status: 'Active',
+                presenceState: 'lease_expired'),
+            // 旧 Hub 只有 legacy presence。
+            Agent(
+                agentId: 'legacy',
+                name: 'legacy',
+                status: 'Active',
+                presence: 'offline'),
+            Agent(
+                agentId:
+                    'verylongmembernamethatmightoverflowthenarrowboard',
+                name: 'verylongmembernamethatmightoverflowthenarrowboard',
+                status: 'Active',
+                presenceState: 'online'),
           ],
+          vendorFor: (String id) => id == 'guse' ? 'Muse' : null,
           onClose: () {},
         ),
       ),
@@ -452,8 +483,22 @@ void main() {
     expect(find.byKey(const Key('project-board-members')), findsOneWidget);
     expect(find.text('guse'), findsOneWidget);
     expect(find.text('wuse'), findsOneWidget);
-    expect(find.text('在线'), findsOneWidget);
-    expect(find.text('离线'), findsOneWidget);
+    // guse + 长名在线; wuse/legacy 离线; 其余各一。
+    expect(find.text('在线'), findsNWidgets(2));
+    expect(find.text('离线'), findsNWidgets(2));
+    expect(find.text('已暂停'), findsOneWidget);
+    expect(find.text('还没连上'), findsOneWidget);
+    expect(find.text('租约到期'), findsOneWidget);
+    // F1: vendorFor 映射的官方 logo 真渲染 (Image), 不是字母圆。
+    final Finder guseAvatar = find.ancestor(
+        of: find.text('guse'), matching: find.byType(Row));
+    expect(
+        find.descendant(of: guseAvatar, matching: find.byType(VendorAvatar)),
+        findsOneWidget);
+    expect(find.descendant(of: guseAvatar, matching: find.byType(Image)),
+        findsOneWidget);
+    // 长名省略不溢出。
+    expect(tester.takeException(), isNull);
 
     // 无成员时显空态, 不留白。
     await tester.pumpWidget(_wrap(

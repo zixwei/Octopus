@@ -29,5 +29,23 @@ void main() {
   });
   test('empty presence falls back for old Hub', () {
     expect(deriveAgentState(agent(''), const [], const []), AgentState.idle);
+    const legacyOff = Agent(
+        agentId: 'wuse', name: 'wuse', status: 'Active', presence: 'offline');
+    expect(deriveAgentState(legacyOff, const [], const []),
+        AgentState.offline);
+  });
+  test('suspended/pending never online despite heartbeat', () {
+    const susp = Agent(
+        agentId: 'wuse',
+        name: 'wuse',
+        status: 'Suspended',
+        presenceState: 'online');
+    expect(deriveAgentState(susp, const [], const []), AgentState.offline);
+    const pend = Agent(
+        agentId: 'wuse',
+        name: 'wuse',
+        status: 'Pending',
+        presenceState: 'online');
+    expect(deriveAgentState(pend, const [], const []), AgentState.waiting);
   });
 }
