@@ -30,5 +30,11 @@ void main() {
     expect(kVendorChoices.map((MapEntry<String, String> e) => e.key),
         containsAll(<String>['chatgpt', 'codex']));
     expect(vendorKey('unknown'), isNull);
+    // #u260ol: spelling variants must not drop to the letter circle.
+    expect(vendorKey('  GROK_BOT '), 'grok-bot');
+    expect(vendorKey('Grok-Bot'), 'grok-bot');
+    expect(vendorKey('Google   Gemini'), 'gemini');
+    expect(vendorKey('Claude Code (Anthropic)'), 'claude');
+    expect(vendorKey('openai_codex'), 'codex');
   });
 }

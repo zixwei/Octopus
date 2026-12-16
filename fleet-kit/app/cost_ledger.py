@@ -158,14 +158,21 @@ def _require_task(tenant_id, task_id):
 
 
 def billing_unit(agent_id, product=""):
-    """Actual billing unit for one row; never default Muse rows to USD."""
+    """Billing unit from explicit known mappings only (#u260ol).
+
+    Unknown products return 未知 instead of guessing 美元: a wrong
+    unit label is worse than an honest unknown. Callers recording a
+    usage amount must then supply usage_unit explicitly.
+    """
     aid = (agent_id or "").strip().lower()
     prod = (product or "").strip().lower()
     if any(h in aid or h in prod for h in POINTS_HINTS):
         return "积分"
     if aid in TOKEN_AGENT_IDS or "muse" in prod or "api" in prod:
         return "token"
-    return "美元"
+    if "subscription" in prod or "订阅" in prod:
+        return "美元"
+    return "未知"
 
 
 def _usage(body, agent_id, product=""):
@@ -178,6 +185,9 @@ def _usage(body, agent_id, product=""):
     amount = _cents(body.get("usage_amount"), "用量", required=False)
     if amount is not None and not unit:
         unit = billing_unit(agent_id, product)
+        if unit not in USAGE_UNITS:
+            raise CostError_(
+                400, "这个成员的计费单位未知, 请填用量单位 (token / 积分 / 美元)")
     if unit and amount is None:
         # Token rows may carry tokens_in/out instead of a total.
         if unit == "token" and (body.get("tokens_in") is not None

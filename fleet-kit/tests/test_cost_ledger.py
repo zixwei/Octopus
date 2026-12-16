@@ -374,6 +374,9 @@ def test_billing_unit_muse_agents_token():
         assert billing_unit(aid, "Muse") == "token"
     assert billing_unit("amd", "AMD Token Lab") == "积分"
     assert billing_unit("other", "Subscription") == "美元"
+    # #u260ol: unknown products are honest unknowns, never guessed 美元.
+    assert billing_unit("other", "Some New Vendor") == "未知"
+    assert billing_unit("other", "") == "未知"
 
 
 def test_token_only_write_without_amount_cents(client):
