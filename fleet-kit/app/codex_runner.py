@@ -183,6 +183,14 @@ def _walk_dicts(value):
             yield from _walk_dicts(item)
 
 
+def _status_text(value) -> str:
+    """Turn status may arrive as a string or a tagged object
+    ({"type": "failed"}); normalize both to the bare status word."""
+    if isinstance(value, dict):
+        value = value.get("type") or value.get("status") or ""
+    return str(value or "")
+
+
 def _collect_stream_result(collected: dict, event_type: str, payload: dict) -> None:
     """Collect TurnResult fields from the single consumed stream.
 
@@ -205,11 +213,13 @@ def _collect_stream_result(collected: dict, event_type: str, payload: dict) -> N
             phase = node.get("phase")
             if phase in (None, "", "final_answer", "finalAnswer"):
                 collected["final_response"] = text
+        if node_type in {"output_text", "outputText"} and isinstance(text, str) and text:
+            collected["final_response"] = text
         turn = node.get("turn")
         if isinstance(turn, dict):
             status = turn.get("status")
             if status is not None:
-                collected["status"] = str(status)
+                collected["status"] = _status_text(status)
             if turn.get("error") is not None:
                 collected["error"] = turn.get("error")
             for item in turn.get("items") or []:
@@ -217,7 +227,7 @@ def _collect_stream_result(collected: dict, event_type: str, payload: dict) -> N
     if event_type.endswith("turn/completed") or event_type == "turn.completed":
         status = payload.get("status")
         if status is not None:
-            collected["status"] = str(status)
+            collected["status"] = _status_text(status)
         if payload.get("error") is not None:
             collected["error"] = payload.get("error")
 
@@ -329,7 +339,7 @@ class OfficialCodexBackend:
 
         status = str(result.get("status") or "")
         error = result.get("error")
-        if error is not None or status.lower().endswith("failed"):
+        if error is not None or status.lower() in {"failed", "error", "cancelled", "canceled"}:
             raise CodexRunnerError(f"Codex turn failed: {error or status}")
         return {
             "thread_id": resolved_thread_id,
@@ -424,12 +434,11 @@ def execute_run(payload: dict, backend=None) -> dict:
         return run
     task = storage.get_task(task_id)
     if task is None or task.get("tenant_id") != tenant_id:
-        store.update_codex_run(
+        return store.update_codex_run(
             tenant_id, run_id,
             {"status": "failed", "error": "task not found in tenant",
              "updated_at": now, "completed_at": now},
         )
-        raise CodexRunnerError("task not found in tenant")
 
     approval_state = "none"
     try:
@@ -444,11 +453,16 @@ def execute_run(payload: dict, backend=None) -> dict:
         approval_state = "none"
         existing = store.get_codex_thread(tenant_id, agent_id, task_id)
         thread_id = existing["thread_id"] if existing else None
-        store.update_codex_run(
+        claimed = store.claim_codex_run(
             tenant_id, run_id,
-            {"status": "running", "thread_id": thread_id,
+            {"thread_id": thread_id,
              "approval_state": approval_state, "updated_at": _now_iso()},
         )
+        if claimed is None:
+            # Already running (duplicate delivery / lease-expiry retry
+            # while the first attempt is still in flight) or terminal:
+            # never execute the same turn twice.
+            return store.get_codex_run(tenant_id, run_id)
         if task.get("agent_id") == agent_id and task.get("status") == "submitted":
             try:
                 orchestration.session_started(task_id, acting_agent_id=agent_id)

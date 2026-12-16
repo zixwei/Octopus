@@ -300,6 +300,29 @@ def update_codex_run(tenant_id, run_id, fields):
     return get_codex_run(tenant_id, run_id)
 
 
+def claim_codex_run(tenant_id, run_id, fields):
+    """Atomically move a queued run to running; None if already claimed.
+
+    A job-queue retry (lease expiry while a long turn is still running,
+    or a duplicate delivery) must not execute the same Codex turn twice,
+    so only the caller that wins queued -> running may call the backend.
+    """
+    allowed = {"thread_id", "approval_state", "updated_at"}
+    updates = {k: v for k, v in fields.items() if k in allowed}
+    updates["status"] = "running"
+    assignments = ", ".join(f"{k} = ?" for k in updates)
+    with connect() as conn:
+        cur = conn.execute(
+            f"UPDATE codex_runs SET {assignments} "
+            "WHERE tenant_id = ? AND run_id = ? AND status = 'queued'",
+            (*updates.values(), tenant_id, run_id),
+        )
+        conn.commit()
+        if cur.rowcount != 1:
+            return None
+    return get_codex_run(tenant_id, run_id)
+
+
 def insert_codex_event(row):
     with connect() as conn:
         cur = conn.execute(

@@ -838,3 +838,174 @@ def test_codex_fail_closed_and_terminal_run_not_reexecuted(hub, tmp_path, monkey
     again = codex_runner.execute_run(payload, backend=backend)
     assert again["status"] == "failed"
     assert backend.calls == []
+
+
+def test_agent_key_get_events_scoped_and_scope_challenge(hub):
+    # F1 also binds plain agent keys, not only OAuth tokens.
+    created = hub.post(
+        "/tasks", headers=ADMIN,
+        json={"agent_id": "worker", "title": "Worker only",
+              "body": "agent-key-probe-body"},
+    )
+    assert created.status_code == 200, created.text
+    r = hub.post(
+        "/mcp", headers={"X-API-Key": "chatgpt-key"},
+        json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+              "params": {"name": "get_events",
+                         "arguments": {"after_seq": 0, "limit": 200}}},
+    )
+    assert r.status_code == 200, r.text
+    assert "agent-key-probe-body" not in r.text
+
+    # N3: insufficient scope challenge carries exactly one error param.
+    _, tokens = _tokens(hub, scope="octopus:read")
+    denied = _call(hub, "send_task", {}, tokens["access_token"])
+    assert denied.status_code == 403, denied.text
+    challenge = denied.headers["www-authenticate"]
+    assert challenge.count("error=") == 1, challenge
+    assert 'error="insufficient_scope"' in challenge
+
+
+def test_oauth_grant_order_and_authorize_scope_ceiling(hub):
+    # F3: DCR grant order is not significant; refresh still enforced by set.
+    r = hub.post(
+        "/oauth/register",
+        json={"client_name": "Codex", "redirect_uris": [REDIRECT],
+              "grant_types": ["refresh_token", "authorization_code"],
+              "response_types": ["code"],
+              "token_endpoint_auth_method": "none"},
+    )
+    assert r.status_code == 201, r.text
+    assert r.json()["grant_types"] == ["authorization_code", "refresh_token"]
+    assert r.json()["scope"] == "octopus:read"
+    client_id = r.json()["client_id"]
+    # Default-registered read scope cannot authorize write.
+    page = hub.get(
+        "/oauth/authorize",
+        params={"response_type": "code", "client_id": client_id,
+                "redirect_uri": REDIRECT, "scope": "octopus:write",
+                "code_challenge": CHALLENGE,
+                "code_challenge_method": "S256", "resource": RESOURCE},
+        follow_redirects=False,
+    )
+    assert page.status_code == 302, page.text
+    assert "error=invalid_scope" in page.headers["location"]
+
+
+def test_chatgpt_member_activation_via_owner_connect_code(hub):
+    # N4: owner-prefilled connect code + owner redeem activates the
+    # ChatGPT-product member; OAuth then binds to it. No SQL shortcut.
+    code_r = hub.post(
+        "/connect-codes", headers=ADMIN,
+        json={"agent_id": "chatgpt-live", "name": "ChatGPT",
+              "vendor": "ChatGPT"},
+    )
+    assert code_r.status_code == 200, code_r.text
+    redeem = hub.post(
+        "/connect/redeem",
+        json={"code": code_r.json()["code"], "display_name": "ChatGPT",
+              "product": "ChatGPT"},
+    )
+    assert redeem.status_code == 200, redeem.text
+    assert redeem.json()["status"] == "Active"
+    assert redeem.json()["product"] == "ChatGPT"
+    _, tokens = _tokens(hub, scope="octopus:read", agent_id="chatgpt-live")
+    profile = _call(hub, "get_profile", {}, tokens["access_token"])
+    assert profile.status_code == 200, profile.text
+    assert "chatgpt-live" in profile.text
+
+
+def test_codex_running_and_error_retry_never_reexecute(hub, tmp_path, monkeypatch):
+    # F5: running claim and non-CodexRunnerError failure both stop retries.
+    monkeypatch.setenv("AI_FLEET_CODEX_RUNNER_ENABLED", "1")
+    monkeypatch.setenv("AI_FLEET_CODEX_AGENT_IDS", "codex")
+    monkeypatch.setenv("AI_FLEET_CODEX_WORKSPACE", str(tmp_path))
+    task = _codex_task(hub)
+
+    payload = _insert_run(task["task_id"], "run-running")
+    adapter_store.update_codex_run(
+        "tenant-a", "run-running",
+        {"status": "running", "updated_at": "2026-12-16T00:00:00+00:00"},
+    )
+    backend = FakeCodexBackend()
+    assert codex_runner.execute_run(payload, backend=backend)["status"] == "running"
+    assert backend.calls == []
+
+    class ExplodingBackend:
+        def __init__(self):
+            self.calls = 0
+
+        def run_turn(self, **kwargs):
+            self.calls += 1
+            raise ValueError("backend exploded")
+
+    payload2 = _insert_run(task["task_id"], "run-explodes")
+    exploding = ExplodingBackend()
+    first = codex_runner.execute_run(payload2, backend=exploding)
+    assert first["status"] == "failed"
+    second = codex_runner.execute_run(payload2, backend=exploding)
+    assert second["status"] == "failed"
+    assert exploding.calls == 1
+
+
+def test_codex_stream_status_object_and_content_text(tmp_path, monkeypatch):
+    # F2: tagged-object turn status and content-list text are collected
+    # from the single stream; a failed turn raises.
+    import types
+
+    def make_fake(events):
+        class Handle:
+            def stream(self):
+                yield from events
+
+            def run(self):
+                raise RuntimeError("Turn subscription closed")
+
+        class Thread:
+            id = "thread-x"
+
+            def turn(self, message, **kwargs):
+                return Handle()
+
+        class Codex:
+            def __init__(self, config=None):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def thread_start(self, **kwargs):
+                return Thread()
+
+        fake = types.ModuleType("openai_codex")
+        fake.Codex = Codex
+        fake.CodexConfig = lambda cwd=None: object()
+        fake.ExternalMessage = lambda **kw: types.SimpleNamespace(**kw)
+        fake.Sandbox = types.SimpleNamespace(read_only="read_only")
+        fake.ApprovalMode = types.SimpleNamespace(deny_all="deny_all")
+        return fake
+
+    cfg = codex_runner.CodexRunnerConfig(workspace_path=str(tmp_path))
+    monkeypatch.setitem(sys.modules, "openai_codex", make_fake([
+        {"method": "item/completed", "params": {"item": {
+            "type": "agentMessage", "phase": "final_answer",
+            "content": [{"type": "output_text", "text": "Content answer."}],
+        }}},
+        {"method": "turn/completed",
+         "params": {"turn": {"status": {"type": "completed"}, "error": None}}},
+    ]))
+    result = codex_runner.OfficialCodexBackend().run_turn(
+        prompt="x", thread_id=None, config=cfg, on_event=lambda e: None)
+    assert result["final_response"] == "Content answer."
+    assert result["status"] == "completed"
+
+    monkeypatch.setitem(sys.modules, "openai_codex", make_fake([
+        {"method": "turn/completed",
+         "params": {"turn": {"status": {"type": "failed"}, "error": None}}},
+    ]))
+    with pytest.raises(codex_runner.CodexRunnerError):
+        codex_runner.OfficialCodexBackend().run_turn(
+            prompt="x", thread_id=None, config=cfg, on_event=lambda e: None)

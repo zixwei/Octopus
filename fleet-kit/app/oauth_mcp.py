@@ -237,11 +237,16 @@ def _validate_authorization_params(params: dict, request: Request):
     resource = (params.get("resource") or "").strip()
     if resource != f"{base}/mcp":
         return fail("invalid_target", "resource must be this Hub's canonical /mcp URL")
+    if "authorization_code" not in (client.get("grant_types") or []):
+        return fail(
+            "unauthorized_client",
+            "client is not registered for authorization_code grant",
+        )
     scopes = _scope_set(params.get("scope"), default=True)
     if scopes is None or not scopes:
         return fail("invalid_scope", "requested scope is not supported")
     registered_scopes = _scope_set(client.get("scope") or "")
-    if registered_scopes and not scopes.issubset(registered_scopes):
+    if not registered_scopes or not scopes.issubset(registered_scopes):
         return fail("invalid_scope", "requested scope exceeds client registration")
     return base, client, scopes, None
 
@@ -415,15 +420,26 @@ async def register_client(request: Request):
             "invalid_redirect_uri",
             "redirect_uris must be unique HTTPS URIs, or HTTP loopback URIs, without fragments",
         )
-    grant_types = payload.get("grant_types") or ["authorization_code"]
+    raw_grant_types = payload.get("grant_types") or ["authorization_code"]
     response_types = payload.get("response_types") or ["code"]
-    if grant_types != ["authorization_code"] and grant_types != [
-        "authorization_code", "refresh_token"
-    ]:
+    if (
+        not isinstance(raw_grant_types, list)
+        or not all(isinstance(g, str) for g in raw_grant_types)
+        or len(set(raw_grant_types)) != len(raw_grant_types)
+        or not set(raw_grant_types).issubset(
+            {"authorization_code", "refresh_token"}
+        )
+        or "authorization_code" not in raw_grant_types
+    ):
         return _json_error(
             "invalid_client_metadata",
             "only authorization_code and refresh_token grants are supported",
         )
+    # Grant order in DCR metadata is not significant; store canonical order.
+    grant_types = [
+        g for g in ("authorization_code", "refresh_token")
+        if g in raw_grant_types
+    ]
     if response_types != ["code"]:
         return _json_error(
             "invalid_client_metadata", "only response_types=['code'] is supported"
@@ -783,14 +799,15 @@ def authenticate_access_token(request: Request, presented: str) -> dict | None:
     return auth
 
 
-def challenge_header(request: Request, scope: str = "octopus:read") -> str:
+def challenge_header(request: Request, scope: str = "octopus:read",
+                     error: str = "invalid_token") -> str:
     base = public_base_url(request)
     if not base:
-        return 'Bearer error="invalid_token"'
+        return f'Bearer error="{error}"'
     return (
         "Bearer "
         f'resource_metadata="{base}/.well-known/oauth-protected-resource", '
-        f'scope="{scope}", error="invalid_token"'
+        f'scope="{scope}", error="{error}"'
     )
 
 

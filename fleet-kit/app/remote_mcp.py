@@ -956,9 +956,9 @@ async def remote_mcp_rpc(request: Request):
                     ),
                     status_code=403,
                     headers={
-                        "WWW-Authenticate": (
-                            oauth_mcp.challenge_header(request, required_scope)
-                            + ', error="insufficient_scope"'
+                        "WWW-Authenticate": oauth_mcp.challenge_header(
+                            request, required_scope,
+                            error="insufficient_scope",
                         )
                     },
                 )

@@ -15,8 +15,15 @@
 
 ## 共同前提
 
-1. 在 Agents 页添加成员, 产品分别填 `ChatGPT` 或 `Codex`, 确认成员
-   `Active`。OAuth 和 runner 都只绑定已注册且 Active 的 agent。
+1. 先激活一个产品为 `ChatGPT` 或 `Codex` 的 Active 成员。ChatGPT/Codex
+   产品会话自己不会来 redeem 连接码, 激活由主人在桌面端完成:
+   Agents 页添加成员时选 ChatGPT/Codex, 桌面端生成连接码
+   (`POST /connect-codes`, 预填 `agent_id`/`name`, `vendor` 填
+   `ChatGPT` 或 `Codex`), 再由主人本人 redeem
+   (`POST /connect/redeem`, `product` 填同一产品名), 成员即 Active 且
+   产品落库。redeem 发的 agent key 只由主人保管 (授权页可用它绑定),
+   不交给 ChatGPT/Codex; ChatGPT/Codex 只拿到 OAuth token。OAuth 和
+   runner 都只绑定已注册且 Active 的 agent, 未激活时授权页直接拒绝。
 2. ChatGPT 需要 Hub 有稳定公开 HTTPS origin。Hub 环境设置:
 
    ```bash
@@ -146,6 +153,9 @@ Codex app-server:
 - 最终回复写回原任务时间线。任务 assignee 是该 Codex agent 时, 成功转
   completed, 失败转 failed 并写明失败原因。
 - thread 映射持久化在 `codex_threads`, run 账本在 `codex_runs`。
+  run 执行先原子 claim (`queued -> running`), 终态 (completed/failed/
+  cancelled) 与已 running 的 run 被 job 重试时直接返回账本行, 不重复
+  执行 turn; 失败标记后不向 job queue 抛错, 避免重试复制副作用。
 
 runner 默认关闭, 必须显式配置:
 
