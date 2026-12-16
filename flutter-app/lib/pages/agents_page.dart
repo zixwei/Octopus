@@ -3710,7 +3710,8 @@ class _WakeChannelDialogState extends State<WakeChannelDialog> {
                 const SizedBox(height: AppSpacing.sm),
                 Text(
                   current != null && current.emailDelivery == 'not_configured'
-                      ? 'Hub 还没配发信 (SMTP), 邮箱暂时只是登记; '
+                      ? 'Hub 还没配发信账号, 邮箱暂时只是登记; '
+                          '去密钥库页「唤醒发信 (SMTP)」填好就能发。'
                           'webhook 立即生效。'
                       : '邮箱会收到带任务摘要的提醒邮件, 与 webhook 双通道兜底。',
                   style: theme.textTheme.labelMedium,

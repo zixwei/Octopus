@@ -17,6 +17,12 @@ agent 用自己的钥匙取用, 没授权的一律 403。程序里「密钥库�
 | `GET /agent/secrets` | agent 钥匙 | 我被授权的名字清单 (没授权的看不见) |
 | `GET /agent/secrets/{name}` | agent 钥匙 | 取原文; 未授权与不存在同为 403, 不泄露存在性 |
 
+Hub 内部密钥 (保留名, 不授权给任何 agent): `octopus-wake-smtp`
+是唤醒发信的 SMTP 账号 (JSON), 主人在程序「密钥库」页顶
+「唤醒发信 (SMTP)」表单里填, 只由 Hub 自己发唤醒邮件时读。
+写入时授权名单强制清空, `PUT .../grants` 给它授权会被拒
+(`hub_only_secret`), agent 读它一律 403。不走 .env, 不走外部密钥库。
+
 agent 侧命令行 (`fleet-kit/scripts/agent_connect.py`):
 
 ```bash

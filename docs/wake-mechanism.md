@@ -52,19 +52,25 @@ that triggered them. Duplicate (idempotent-replay) sends wake nobody.
 
 ## Email: SMTP fallback wake with task summary
 
-Like Crosswalk's mail wake, email is the fallback channel: configure
-`AI_FLEET_SMTP_HOST` + `AI_FLEET_SMTP_FROM` (plus port/username/
-password/TLS flags, see `fleet-kit/.env.example`) and a wake sends a
-reminder mail carrying a task summary (title, sender, reason,
-acceptance/latest-message excerpt) and the instruction to come back
-to the Hub and process it -- the mail itself is not the task channel,
-agents do not reply to it. `AI_FLEET_HUB_PUBLIC_URL` is printed in the
-mail when set. Webhook and email both fire when both are registered
+Like Crosswalk's mail wake, email is the fallback channel. The SMTP
+account is filled in by the owner in the app (密钥库 page ->
+唤醒发信 (SMTP): host / port / username / password / from / SSL /
+STARTTLS / optional Hub URL) and stored encrypted in the Hub's own
+secret vault as the hub-only secret `octopus-wake-smtp` (JSON). It
+never goes in `.env`, compose, chat, or any external vault, and no
+agent can read it or be granted it -- only Hub code reads it at send
+time. With it configured, a wake sends a reminder mail carrying a
+task summary (title, sender, reason, acceptance/latest-message
+excerpt) and the instruction to come back to the Hub and process it
+-- the mail itself is not the task channel, agents do not reply to
+it. The optional Hub URL from the same form is printed in the mail.
+Webhook and email both fire when both are registered
 (`last_status=delivered` / `partial`); a normal-level wake also
-emails when email is the agent's only channel. Without SMTP config
-`email_delivery` reports `not_configured` and an email-only wake
-records `last_status=email_not_configured` instead of pretending to
-send. The SMTP password lives in the environment only.
+emails when email is the agent's only channel. Without a usable
+vault account (missing or malformed) `email_delivery` reports
+`not_configured` and an email-only wake records
+`last_status=email_not_configured` instead of pretending to send.
+Environment variables never enable it.
 
 ## Levels, long-poll, budget (0.1.66)
 

@@ -414,23 +414,82 @@ class _FakeSMTP:
         _FakeSMTP.sent.append(message)
 
 
-def _enable_smtp(monkeypatch):
+def _enable_smtp(client, monkeypatch, **overrides):
+    """Store the SMTP account the way the owner does: app 密钥库 ->
+    唤醒发信 writes secret octopus-wake-smtp (JSON, no agent grants).
+    Environment variables must NOT enable it."""
     _FakeSMTP.sent = []
     _FakeSMTP.contexts = []
     monkeypatch.setattr(wake_notify.smtplib, "SMTP", _FakeSMTP)
     monkeypatch.setattr(wake_notify.smtplib, "SMTP_SSL", _FakeSMTP)
-    monkeypatch.setattr(config, "SMTP_HOST", "smtp.example.com")
-    monkeypatch.setattr(config, "SMTP_PORT", 587)
-    monkeypatch.setattr(config, "SMTP_USERNAME", "hub@example.com")
-    monkeypatch.setattr(config, "SMTP_PASSWORD", "pw")
-    monkeypatch.setattr(config, "SMTP_FROM", "hub@example.com")
-    monkeypatch.setattr(config, "SMTP_USE_SSL", False)
-    monkeypatch.setattr(config, "HUB_PUBLIC_URL", "https://hub.example")
+    monkeypatch.setenv("AI_FLEET_SMTP_HOST", "env-must-not-win.example")
+    monkeypatch.setenv("AI_FLEET_SMTP_FROM", "env@example.com")
+    account = {
+        "host": "smtp.example.com", "port": 587,
+        "username": "hub@example.com", "password": "pw",
+        "from": "hub@example.com", "use_ssl": False, "use_tls": True,
+        "hub_url": "https://hub.example",
+    }
+    account.update(overrides)
+    r = client.post("/secrets", json={
+        "name": "octopus-wake-smtp", "value": json.dumps(account),
+        "agent_ids": ["g1"]}, headers=ADMIN)
+    assert r.status_code == 200, r.text
+    # Hub-internal: the attempted grant is forced to nobody, and no
+    # agent can read it back.
+    assert r.json()["agent_ids"] == []
+    assert client.get("/agent/secrets/octopus-wake-smtp",
+                      headers=KEYS["g1"]).status_code == 403
+    r = client.put("/secrets/octopus-wake-smtp/grants",
+                   json={"agent_ids": ["g1"]}, headers=ADMIN)
+    assert r.status_code == 400 and r.json()["detail"] == "hub_only_secret"
+
+
+def test_smtp_env_alone_never_enables_email(client, monkeypatch):
+    # .env is not a path anymore: even a full env account stays
+    # not_configured until the owner stores it in the Hub vault.
+    monkeypatch.setenv("AI_FLEET_SMTP_HOST", "smtp.example.com")
+    monkeypatch.setenv("AI_FLEET_SMTP_FROM", "hub@example.com")
+    monkeypatch.setenv("AI_FLEET_SMTP_PASSWORD", "pw")
+    _put(client, "g1", {"email": "g1@example.com"})
+    view = client.get("/agents/g1/wake", headers=ADMIN).json()
+    assert view["email_delivery"] == "not_configured"
+    # Malformed vault JSON is also honestly not_configured.
+    r = client.post("/secrets", json={
+        "name": "octopus-wake-smtp", "value": "not-json",
+        "agent_ids": []}, headers=ADMIN)
+    assert r.status_code == 200, r.text
+    view = client.get("/agents/g1/wake", headers=ADMIN).json()
+    assert view["email_delivery"] == "not_configured"
+    # Deeply nested JSON raises RecursionError in json.loads, not
+    # ValueError; it must still fail closed, never 500 the wake view.
+    r = client.post("/secrets", json={
+        "name": "octopus-wake-smtp",
+        "value": "[" * 30000 + "]" * 30000,
+        "agent_ids": []}, headers=ADMIN)
+    assert r.status_code == 200, r.text
+    r = client.get("/agents/g1/wake", headers=ADMIN)
+    assert r.status_code == 200, r.text
+    assert r.json()["email_delivery"] == "not_configured"
+    # A non-string sender must not be str()-coerced into a mangled
+    # address that passes the email regex.
+    account = {
+        "host": "smtp.example.com", "port": 587,
+        "username": "hub@example.com", "password": "pw",
+        "from": ["hub@example.com"], "use_ssl": False, "use_tls": True,
+        "hub_url": "https://hub.example",
+    }
+    r = client.post("/secrets", json={
+        "name": "octopus-wake-smtp", "value": json.dumps(account),
+        "agent_ids": []}, headers=ADMIN)
+    assert r.status_code == 200, r.text
+    view = client.get("/agents/g1/wake", headers=ADMIN).json()
+    assert view["email_delivery"] == "not_configured"
 
 
 def test_email_wake_sends_summary_and_both_channels(
         client, receiver, monkeypatch):
-    _enable_smtp(monkeypatch)
+    _enable_smtp(client, monkeypatch)
     _put(client, "g1", {"email": "g1@example.com",
                         "webhook_url": receiver.url})
     view = client.get("/agents/g1/wake", headers=ADMIN).json()
@@ -453,7 +512,7 @@ def test_email_wake_sends_summary_and_both_channels(
 
 
 def test_email_only_normal_level_still_wakes(client, monkeypatch):
-    _enable_smtp(monkeypatch)
+    _enable_smtp(client, monkeypatch)
     _put(client, "g1", {"email": "g1@example.com"})
     r = client.post("/tasks", json={
         "agent_id": "g1", "title": "普通级也要叫醒",
@@ -466,9 +525,7 @@ def test_email_only_normal_level_still_wakes(client, monkeypatch):
 def test_email_wake_ssl_uses_verified_context(client, monkeypatch):
     # Implicit-TLS path: SMTP_SSL must get the verified context too,
     # and STARTTLS must not run on top of it.
-    _enable_smtp(monkeypatch)
-    monkeypatch.setattr(config, "SMTP_USE_SSL", True)
-    monkeypatch.setattr(config, "SMTP_PORT", 465)
+    _enable_smtp(client, monkeypatch, use_ssl=True, port=465)
     _put(client, "g1", {"email": "g1@example.com"})
     r = client.post("/tasks", json={
         "agent_id": "g1", "title": "SSL 唤醒也要验证书",

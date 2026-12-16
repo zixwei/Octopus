@@ -776,6 +776,7 @@ _VAULT_ERROR_STATUS = {
     "secret_value_too_large": 413,
     "secret_not_found": 404,
     "secret_not_granted": 403,
+    "hub_only_secret": 400,
     "secret_vault_unavailable": 503,
     "secret_decrypt_failed": 503,
 }

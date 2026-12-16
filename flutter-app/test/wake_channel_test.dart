@@ -66,7 +66,8 @@ void main() {
     expect(find.text('old@example.com'), findsOneWidget);
     // Email is registered-only until the Hub has SMTP configured;
     // the dialog must say so instead of implying mail is sent.
-    expect(find.textContaining('还没配发信 (SMTP)'), findsOneWidget);
+    expect(find.textContaining('还没配发信账号'), findsOneWidget);
+    expect(find.textContaining('唤醒发信 (SMTP)'), findsOneWidget);
     expect(find.textContaining('上次唤醒: delivered'), findsOneWidget);
 
     await tester.enterText(

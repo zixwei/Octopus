@@ -91,21 +91,9 @@ WAKE_TIMEOUT_SECONDS = _int_env("AI_FLEET_WAKE_TIMEOUT_SECONDS", 5, 1)
 # one GET /deliveries/watch hang (the wait param is clamped to it).
 WAKE_BUDGET_MAX = _int_env("AI_FLEET_WAKE_BUDGET_MAX", 10, 0)
 WAKE_BUDGET_WINDOW_SECONDS = _int_env("AI_FLEET_WAKE_BUDGET_WINDOW_SECONDS", 300, 1)
-# Wake email transport (app/wake_notify.py): plain SMTP, no new
-# dependency. Unset host/from = email stays registered-only and the API
-# honestly reports email_delivery=not_configured. Password comes from
-# the environment only, never the DB/API/logs. USE_SSL = implicit TLS
-# (usually port 465); otherwise STARTTLS is attempted when USE_TLS.
-SMTP_HOST = os.environ.get("AI_FLEET_SMTP_HOST", "")
-SMTP_PORT = _int_env("AI_FLEET_SMTP_PORT", 587, 1)
-SMTP_USERNAME = os.environ.get("AI_FLEET_SMTP_USERNAME", "")
-SMTP_PASSWORD = os.environ.get("AI_FLEET_SMTP_PASSWORD", "")
-SMTP_FROM = os.environ.get("AI_FLEET_SMTP_FROM", "")
-SMTP_USE_TLS = _bool_env("AI_FLEET_SMTP_USE_TLS", True)
-SMTP_USE_SSL = _bool_env("AI_FLEET_SMTP_USE_SSL", False)
-# Public Hub address printed in wake emails so the agent knows where to
-# come back to (e.g. https://octopus-hub.example.ts.net). Optional.
-HUB_PUBLIC_URL = os.environ.get("AI_FLEET_HUB_PUBLIC_URL", "")
+# Wake email transport: the SMTP account lives in the Hub secret
+# vault (app 密钥库 -> 唤醒发信, secret "octopus-wake-smtp"), read by
+# app/wake_notify.py at send time. No SMTP environment variables.
 LONGPOLL_MAX_WAIT_SECONDS = _int_env("AI_FLEET_LONGPOLL_MAX_WAIT_SECONDS", 55, 0)
 # Shared file library (app/shared_files.py): tenant-scoped files uploaded
 # by the app (tenant key) or any Active agent (agent key). Bytes live on
