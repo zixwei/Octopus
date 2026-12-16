@@ -10,11 +10,8 @@ with the last error kept for inspection. Dedup: at most one active
 """
 import json
 import sqlite3
-import threading
 import uuid
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
-
 from app import config
 from app.storage import pool as _pool
 
@@ -53,32 +50,26 @@ def _iso(dt: datetime) -> str:
     return dt.isoformat()
 
 
-_schema_ready = set()
-_schema_lock = threading.Lock()
-
-
-def _ensure_schema():
-    """Create hub_jobs once per database file, not on every operation
-    (#tm1ktj: the old _connect re-ran executescript per call)."""
-    path = Path(config.DATABASE_PATH)
-    try:
-        stamp = path.stat().st_ino
-    except OSError:
-        stamp = None
-    key = (_pool._canonical(str(path)), stamp)
-    with _schema_lock:
-        if key in _schema_ready:
-            return
-    with _pool.connect(config.DATABASE_PATH) as conn:
-        conn.executescript(SCHEMA)
-    with _schema_lock:
-        _schema_ready.add(key)
-
-
 def _connect():
-    """Borrow from the shared storage pool (#tm1ktj)."""
-    _ensure_schema()
-    return _pool.connect(config.DATABASE_PATH)
+    """Borrow from the shared storage pool (#tm1ktj).
+
+    The old _connect re-ran the SCHEMA executescript on every call.
+    Instead verify hub_jobs exists on the borrowed connection (one
+    sqlite_master lookup) and only run the DDL when missing; this
+    also stays correct if the database file is replaced under the
+    same path while the process runs.
+    """
+    conn = _pool.connect(config.DATABASE_PATH)
+    try:
+        row = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' "
+            "AND name='hub_jobs'").fetchone()
+        if row is None:
+            conn.executescript(SCHEMA)
+    except Exception:
+        conn.close()
+        raise
+    return conn
 
 
 def _row(row) -> dict:

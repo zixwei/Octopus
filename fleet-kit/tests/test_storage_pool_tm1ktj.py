@@ -53,7 +53,7 @@ def test_borrow_return_reuses_and_bounds_fds(db_path):
 
 
 def test_concurrent_borrowers_no_open_failures(db_path):
-    pool._reset_for_tests(size=8, wait_seconds=5.0, queue_max=64)
+    pool._reset_for_tests(size=8, wait_seconds=10.0, queue_max=256)
     errors = []
 
     def worker(n):

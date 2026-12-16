@@ -370,12 +370,13 @@ def test_artifact_completed_written_only_on_completed_branch(client):
     # elsewhere and duplicating it fully is out of scope for this file.
     from app import storage as db_mod
 
-    db_mod.connect().execute(
-        "INSERT INTO artifacts (artifact_id, task_id, tenant_id, content_type, "
-        "total_size, received_size, status, created_at, updated_at) "
-        "VALUES ('art1', ?, ?, 'text/plain', 0, 0, 'UPLOADING', '', '')",
-        (task["task_id"], TENANT),
-    ).connection.commit()
+    with db_mod.connect() as conn:
+        conn.execute(
+            "INSERT INTO artifacts (artifact_id, task_id, tenant_id, content_type, "
+            "total_size, received_size, status, created_at, updated_at) "
+            "VALUES ('art1', ?, ?, 'text/plain', 0, 0, 'UPLOADING', '', '')",
+            (task["task_id"], TENANT),
+        )
     moved = db_mod.set_artifact_status_cas("art1", "UPLOADING", "COMPLETED")
     assert moved is True
     rows = [
@@ -384,12 +385,13 @@ def test_artifact_completed_written_only_on_completed_branch(client):
     ]
     assert len(rows) == 1
     # A VALIDATION_FAILED move must not emit the event.
-    db_mod.connect().execute(
-        "INSERT INTO artifacts (artifact_id, task_id, tenant_id, content_type, "
-        "total_size, received_size, status, created_at, updated_at) "
-        "VALUES ('art2', ?, ?, 'text/plain', 0, 0, 'UPLOADING', '', '')",
-        (task["task_id"], TENANT),
-    ).connection.commit()
+    with db_mod.connect() as conn:
+        conn.execute(
+            "INSERT INTO artifacts (artifact_id, task_id, tenant_id, content_type, "
+            "total_size, received_size, status, created_at, updated_at) "
+            "VALUES ('art2', ?, ?, 'text/plain', 0, 0, 'UPLOADING', '', '')",
+            (task["task_id"], TENANT),
+        )
     db_mod.set_artifact_status_cas("art2", "UPLOADING", "VALIDATION_FAILED")
     rows_after = [
         r for r in db.list_hub_events_after(0, tenant_id=TENANT)

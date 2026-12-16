@@ -475,23 +475,31 @@ class _Cursor:
     """Cursor wrapper invalidated when its connection is returned."""
 
     def __init__(self, owner, cursor):
-        self._owner_ref = weakref.ref(owner)
+        # Strong ref: cursor.connection must keep the borrow alive
+        # (sqlite3 cursors keep their connection alive too). The
+        # owner only weak-refs cursors, so no cycle blocks GC.
+        self._owner = owner
         self._cursor = cursor
 
+    @property
+    def connection(self):
+        """The borrowed connection wrapper (sqlite3 Cursor.connection)."""
+        return self._owner
+
     def _check(self):
-        owner = self._owner_ref()
-        if owner is None or owner._returned:
+        owner = self._owner
+        if owner._returned:
             raise PoolConnectionReturned(
                 "cursor used after its connection was returned to the pool")
         return self._cursor
 
     def execute(self, sql, parameters=()):
         self._check()
-        self._owner_ref()._note_sql(sql)
+        self._owner._note_sql(sql)
         try:
             self._cursor.execute(sql, parameters)
         except sqlite3.OperationalError as exc:
-            self._owner_ref()._note_error(exc)
+            self._owner._note_error(exc)
             raise
         return self
 
@@ -500,7 +508,7 @@ class _Cursor:
         try:
             self._cursor.executemany(sql, seq)
         except sqlite3.OperationalError as exc:
-            self._owner_ref()._note_error(exc)
+            self._owner._note_error(exc)
             raise
         return self
 
