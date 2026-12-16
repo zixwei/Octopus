@@ -851,6 +851,9 @@ def _timeline_entries(chat):
             "kind": "message",
             "entry_id": gm["group_message_id"],
             "group_message_id": gm["group_message_id"],
+            # 客户端乐观气泡对账 (#pbluyv): 回声带回发送时的 client key,
+            # 前端按它撤本地气泡, 不靠文案猜, 同文案连发不双显。
+            "client_idempotency_key": gm.get("client_idempotency_key"),
             "sender_agent_id": sender_agent_id,
             "sender_name": name_of(sender_agent_id) if sender_agent_id else None,
             "created_at": gm["created_at"],

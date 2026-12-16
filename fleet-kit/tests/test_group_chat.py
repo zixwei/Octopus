@@ -875,6 +875,9 @@ def test_tenant_message_sender_is_null_and_reaches_all(client):
     assert sorted(d["agent_id"] for d in msg["deliveries"]) == MEMBERS
     [entry] = [e for e in _timeline(client, cid) if e["kind"] == "message"]
     assert entry["sender_agent_id"] is None and entry["sender_name"] is None
+    # #pbluyv: timeline echoes the client key so the app can reconcile
+    # its optimistic bubble by client id instead of guessing by text.
+    assert entry["client_idempotency_key"] == "tenant-msg-1"
     chat = client.get(f"/group-chats/{cid}", headers=ADMIN).json()
     assert chat["last_message_preview"]["who"] == "我"
 

@@ -11,7 +11,8 @@ import '../core/errors.dart';
 import '../core/models.dart';
 import '../core/vendor_logos.dart';
 import '../theme/app_theme.dart';
-import 'agents_page.dart' show newDispatchKey, taskStatusLabel;
+import 'agents_page.dart'
+    show LocalSendState, newDispatchKey, taskStatusLabel;
 
 /// 群聊 v0.1 (docs/group-chat-spec-v0.1.md §5) 的客户端部件。单独成文件,
 /// agents_page.dart 只接入口、左侧分区与右侧面板, 少改以免冲突。
@@ -65,6 +66,48 @@ Future<T> _withRetry<T>(Future<T> Function() action) async {
     if (e.statusCode != null) rethrow;
     return action();
   }
+}
+
+/// 群聊乐观发送 (#pbluyv, 与单聊 #udc1vb 同口径): 点击立即本地上屏,
+/// 投递串行排队保序, 渲染不等 Hub。localId 同时是 client 幂等键,
+/// 重试复用同键不产生第二条; mentions 是发送那一刻的快照。
+class GroupLocalSend {
+  GroupLocalSend({
+    required this.localId,
+    required this.text,
+    this.mentions = const <String>[],
+  });
+
+  final String localId;
+  final String text;
+  final List<String> mentions;
+  LocalSendState state = LocalSendState.sending;
+  String? serverGroupMessageId;
+  String? error;
+}
+
+/// 群聊回声对账: 时间线 message 条目的 client_idempotency_key 等于
+/// localId, 或 group_message_id 等于已确认的 serverGroupMessageId 时,
+/// 本地气泡撤下, 只留服务端那条。失败但其实已落 Hub 的 (超时) 也在
+/// 这里被回声收走; 同文案不同键不误撤。
+List<GroupLocalSend> reconcileGroupLocalSends(
+    List<GroupLocalSend> locals, List<GroupTimelineEntry> server) {
+  final Set<String> echoKeys = <String>{
+    for (final GroupTimelineEntry e in server)
+      if (e.clientIdempotencyKey != null) e.clientIdempotencyKey!,
+  };
+  final Set<String> echoIds = <String>{
+    for (final GroupTimelineEntry e in server)
+      if (e.groupMessageId != null) e.groupMessageId!,
+  };
+  return locals.where((GroupLocalSend l) {
+    if (echoKeys.contains(l.localId)) return false;
+    if (l.serverGroupMessageId != null &&
+        echoIds.contains(l.serverGroupMessageId)) {
+      return false;
+    }
+    return true;
+  }).toList();
 }
 
 /// 左侧栏 "群聊" 分区里的一行 (置顶在前由 Hub 排好)。右键 / 触屏长按出菜单。
@@ -716,11 +759,10 @@ class _GroupChatPaneState extends ConsumerState<GroupChatPane> {
   final List<String> _mentions = <String>[];
   List<GroupTimelineEntry> _entries = <GroupTimelineEntry>[];
   bool _loading = true;
-  bool _sending = false;
   String? _error;
-
-  /// 本条消息的幂等键: 超时重试复用, 发送成功后清空。
-  String? _pendingKey;
+  // 乐观发送 (#pbluyv): 本地气泡先上屏; 投递串行排队保序, 渲染不等。
+  final List<GroupLocalSend> _localSends = <GroupLocalSend>[];
+  Future<void> _sendChain = Future<void>.value();
 
   GroupChat get _chat => widget.chat;
 
@@ -763,6 +805,14 @@ class _GroupChatPaneState extends ConsumerState<GroupChatPane> {
     super.dispose();
   }
 
+  void _scrollToBottom() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _scroll.hasClients) {
+        _scroll.jumpTo(_scroll.position.maxScrollExtent);
+      }
+    });
+  }
+
   Future<void> _load() async {
     try {
       final List<GroupTimelineEntry> entries =
@@ -772,12 +822,13 @@ class _GroupChatPaneState extends ConsumerState<GroupChatPane> {
         _entries = entries;
         _loading = false;
         _error = null;
+        final List<GroupLocalSend> kept =
+            reconcileGroupLocalSends(_localSends, entries);
+        _localSends
+          ..clear()
+          ..addAll(kept);
       });
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && _scroll.hasClients) {
-          _scroll.jumpTo(_scroll.position.maxScrollExtent);
-        }
-      });
+      _scrollToBottom();
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -819,30 +870,66 @@ class _GroupChatPaneState extends ConsumerState<GroupChatPane> {
     }
   }
 
-  Future<void> _send() async {
+  /// 点击发送立即本地上屏 (#pbluyv): 气泡同帧出现 (发送中) 并滚到底,
+  /// 输入框与 @ 立即清空可继续打字; 投递在后台串行排队, Hub 确认转
+  /// 已发送, 回声按 client key 对账撤气泡, 失败标失败可重试 (同键)。
+  void _send() {
     final String text = _input.text.trim();
-    if (text.isEmpty || _sending) return;
+    if (text.isEmpty) return;
     if (text.length > kGroupTextMaxLength) {
       _snack(context, '单条消息最多 $kGroupTextMaxLength 字');
       return;
     }
-    final String key = _pendingKey ??= newDispatchKey();
-    final List<String> mentions = List<String>.of(_mentions);
-    setState(() => _sending = true);
+    final GroupLocalSend local = GroupLocalSend(
+      localId: newDispatchKey(),
+      text: text,
+      mentions: List<String>.of(_mentions),
+    );
+    setState(() {
+      _localSends.add(local);
+      _input.clear();
+      _mentions.clear();
+    });
+    _scrollToBottom();
+    _enqueueDeliver(local);
+  }
+
+  void _retryLocal(GroupLocalSend local) {
+    if (local.state != LocalSendState.failed) return;
+    setState(() {
+      local.state = LocalSendState.sending;
+      local.error = null;
+    });
+    _enqueueDeliver(local);
+  }
+
+  void _enqueueDeliver(GroupLocalSend local) {
+    _sendChain = _sendChain.then((_) => _deliver(local));
+  }
+
+  Future<void> _deliver(GroupLocalSend local) async {
     try {
       final GroupMessageSendResult result =
           await _withRetry<GroupMessageSendResult>(
         () => ref.read(apiClientProvider).sendGroupMessage(
               _chat.chatId,
-              text: text,
-              mentions: mentions,
-              clientIdempotencyKey: key,
+              text: local.text,
+              mentions: local.mentions,
+              clientIdempotencyKey: local.localId,
             ),
       );
       if (!mounted) return;
-      _pendingKey = null;
-      _input.clear();
-      setState(() => _mentions.clear());
+      local.serverGroupMessageId = result.groupMessageId;
+      setState(() {
+        local.state = LocalSendState.sent;
+        local.error = null;
+        // 回声可能已先到 (SSE 刷新): 立刻对账, 不等下一次加载。
+        final List<GroupLocalSend> kept =
+            reconcileGroupLocalSends(_localSends, _entries);
+        _localSends
+          ..clear()
+          ..addAll(kept);
+      });
       final List<GroupDelivery> skipped =
           result.deliveries.where((GroupDelivery d) => d.skipped).toList();
       if (skipped.isNotEmpty) {
@@ -852,14 +939,20 @@ class _GroupChatPaneState extends ConsumerState<GroupChatPane> {
       }
       await _load();
     } on ApiException catch (e) {
-      // 有状态码 = Hub 明确拒绝 (什么都没写), 下次用新键; 无状态码 = 结果未知, 保留键。
-      if (e.statusCode != null) _pendingKey = null;
-      if (mounted) _snack(context, _errorText(e, '发送失败, 请重试'));
+      // 失败回滚为失败气泡 (不消失、不双显): 错误写在气泡上, 点重试
+      // 复用同 client key; 若其实已落 Hub, 回声对账会收走它。
+      _markLocalFailed(local, _errorText(e, '发送失败, 请重试'));
     } catch (_) {
-      if (mounted) _snack(context, '发送失败, 请重试');
-    } finally {
-      if (mounted) setState(() => _sending = false);
+      _markLocalFailed(local, '发送失败, 请重试');
     }
+  }
+
+  void _markLocalFailed(GroupLocalSend local, String message) {
+    if (!mounted) return;
+    setState(() {
+      local.state = LocalSendState.failed;
+      local.error = message;
+    });
   }
 
   Future<void> _handoff(GroupTimelineEntry reply) async {
@@ -967,15 +1060,16 @@ class _GroupChatPaneState extends ConsumerState<GroupChatPane> {
         ),
         const Divider(),
         Expanded(
-          child: _loading && _entries.isEmpty
+          child: _loading && _entries.isEmpty && _localSends.isEmpty
               ? const Center(child: CircularProgressIndicator())
-              : (_error != null && _entries.isEmpty)
+              : (_error != null && _entries.isEmpty && _localSends.isEmpty)
                   ? Center(child: Text(_error!))
-                  : _entries.isEmpty
+                  : _entries.isEmpty && _localSends.isEmpty
                       ? Center(
                           child: Text('还没有消息, 发一条给全员或 @ 某个成员',
                               style: theme.textTheme.labelMedium))
                       : ListView(
+                          key: const Key('group-message-list'),
                           controller: _scroll,
                           padding: const EdgeInsets.all(AppSpacing.md),
                           children: <Widget>[
@@ -985,6 +1079,13 @@ class _GroupChatPaneState extends ConsumerState<GroupChatPane> {
                                 nameOf: _nameOf,
                                 vendorFor: widget.vendorFor,
                                 onHandoff: () => _handoff(e),
+                              ),
+                            for (final GroupLocalSend local in _localSends)
+                              _GroupLocalSendBubble(
+                                key: ValueKey<String>(local.localId),
+                                local: local,
+                                nameOf: _nameOf,
+                                onRetry: () => _retryLocal(local),
                               ),
                           ],
                         ),
@@ -1018,7 +1119,7 @@ class _GroupChatPaneState extends ConsumerState<GroupChatPane> {
             children: <Widget>[
               IconButton(
                 tooltip: '@ 选成员',
-                onPressed: _sending ? null : _pickMention,
+                onPressed: _pickMention,
                 icon: const Icon(Icons.alternate_email),
               ),
               Expanded(
@@ -1036,13 +1137,98 @@ class _GroupChatPaneState extends ConsumerState<GroupChatPane> {
               ),
               const SizedBox(width: AppSpacing.sm),
               FilledButton(
-                onPressed: _sending ? null : _send,
+                onPressed: _send,
                 child: const Text('发送'),
               ),
             ],
           ),
         ),
       ],
+    );
+  }
+}
+
+/// 群聊本地乐观气泡 (#pbluyv): 与服务端 message 气泡同形, 多一行状态;
+/// 回声对账后撤下, 失败留气泡点重试 (同 client key)。
+class _GroupLocalSendBubble extends StatelessWidget {
+  const _GroupLocalSendBubble({
+    super.key,
+    required this.local,
+    required this.nameOf,
+    required this.onRetry,
+  });
+
+  final GroupLocalSend local;
+  final String Function(String agentId) nameOf;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final bool failed = local.state == LocalSendState.failed;
+    final String status = switch (local.state) {
+      LocalSendState.sending => '发送中…',
+      LocalSendState.sent => '已发送',
+      LocalSendState.failed => '发送失败: ${local.error ?? '请重试'}',
+    };
+    return Align(
+      alignment: Alignment.centerRight,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 520),
+        child: Container(
+          margin: const EdgeInsets.only(bottom: AppSpacing.sm),
+          padding: const EdgeInsets.all(AppSpacing.md),
+          decoration: BoxDecoration(
+            color: AppColors.accentMuted,
+            borderRadius: BorderRadius.circular(AppRadius.md),
+            border: Border.all(
+              color: failed
+                  ? theme.colorScheme.error
+                  : AppColors.glassBorder(context),
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Text(
+                local.mentions.isEmpty
+                    ? '我 · 全员'
+                    : '我 · @${local.mentions.map(nameOf).join(' @')}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.labelMedium,
+              ),
+              SelectableText(local.text),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  if (local.state == LocalSendState.sending) ...<Widget>[
+                    const SizedBox(
+                      width: 12,
+                      height: 12,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                    const SizedBox(width: AppSpacing.xs),
+                  ],
+                  Flexible(
+                    child: Text(
+                      status,
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        color: failed ? theme.colorScheme.error : null,
+                      ),
+                    ),
+                  ),
+                  if (failed)
+                    TextButton(
+                      onPressed: onRetry,
+                      child: const Text('重试'),
+                    ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
