@@ -478,3 +478,100 @@ def test_import_important_flip_by_agent_waits_pending(client):
     assert r.status_code == 200, r.text
     got = client.get(f"/memories/{entry['memory_id']}", headers=M2).json()
     assert got["important"] is True and got["status"] == "active"
+
+
+def test_duplicate_titles_round_trip_by_memory_id(client):
+    # F1'': same-layer duplicate titles are allowed, so export must
+    # carry memory_id (items + markdown marker) and import must
+    # match by id -- otherwise re-import collapses the pair onto
+    # one row (empty library) or rewrites a row every time (same
+    # library, never converging to all-skipped).
+    first = _add(client, ADMIN, title="重复条", content="第一版",
+                 layer="shared", category="甲", source="源一").json()
+    second = _add(client, ADMIN, title="重复条", content="第二版",
+                  layer="shared", category="乙", source="源二").json()
+    ids = {first["memory_id"], second["memory_id"]}
+    assert len(ids) == 2
+    want = {("重复条", "第一版", "甲", "源一"),
+            ("重复条", "第二版", "乙", "源二")}
+
+    def exported():
+        return client.get("/memories/export?layer=shared",
+                          headers=ADMIN).json()
+
+    def fields(items):
+        return {(m["title"], m["content"], m["category"], m["source"])
+                for m in items}
+
+    exp = exported()
+    assert exp["total"] == 2 and fields(exp["items"]) == want
+    assert {m["memory_id"] for m in exp["items"]} == ids
+    # Same library: both forms all-skip, versions untouched.
+    for payload in ({"items": exp["items"]},
+                    {"markdown": exp["markdown"]}):
+        r = client.post("/memories/import", headers=ADMIN,
+                        json={**payload, "layer": "shared"})
+        assert r.json() == {"created": 0, "updated": 0, "skipped": 2,
+                            "errors": [], "total": 2}, r.text
+    versions = {m["memory_id"]: m["version"] for m in client.get(
+        "/memories?layer=shared", headers=ADMIN).json()["memories"]}
+    assert versions == {mid: 1 for mid in ids}
+    # Empty library, markdown form: both rows recreated verbatim
+    # under their exported ids, and the same file then all-skips.
+    for mid in ids:
+        assert client.delete(f"/memories/{mid}",
+                             headers=ADMIN).status_code == 200
+    r = client.post("/memories/import", headers=ADMIN, json={
+        "markdown": exp["markdown"], "layer": "shared"})
+    assert r.json() == {"created": 2, "updated": 0, "skipped": 0,
+                        "errors": [], "total": 2}, r.text
+    back = exported()
+    assert fields(back["items"]) == want
+    assert {m["memory_id"] for m in back["items"]} == ids
+    r = client.post("/memories/import", headers=ADMIN, json={
+        "markdown": exp["markdown"], "layer": "shared"})
+    assert r.json()["skipped"] == 2 and r.json()["created"] == 0
+    # Empty library, items form: same, both rows verbatim.
+    for mid in ids:
+        assert client.delete(f"/memories/{mid}",
+                             headers=ADMIN).status_code == 200
+    r = client.post("/memories/import", headers=ADMIN, json={
+        "items": exp["items"], "layer": "shared"})
+    assert r.json()["created"] == 2 and r.json()["errors"] == [], r.text
+    back = exported()
+    assert fields(back["items"]) == want
+    assert {m["memory_id"] for m in back["items"]} == ids
+    r = client.post("/memories/import", headers=ADMIN, json={
+        "items": exp["items"], "layer": "shared"})
+    assert r.json()["skipped"] == 2 and r.json()["updated"] == 0
+
+
+def test_import_memory_id_cannot_overwrite_others_or_foreign(client):
+    # An id matches only this tenant's visible rows, and changing
+    # someone else's entry by id is refused like PATCH; a foreign
+    # tenant's id creates a fresh row there, never touches the
+    # original and never 500s on the id collision.
+    entry = _add(client, M1, title="别人的", content="原内容",
+                 layer="shared").json()
+    forged = {"memory_id": entry["memory_id"], "title": "别人的",
+              "content": "改掉的内容", "layer": "shared"}
+    r = client.post("/memories/import", headers=M2,
+                    json={"items": [forged], "layer": "shared"})
+    assert r.json()["updated"] == 0 and len(r.json()["errors"]) == 1
+    got = client.get(f"/memories/{entry['memory_id']}", headers=M1).json()
+    assert got["content"] == "原内容" and got["version"] == 1
+    # Identical by id is a skip, not an error and not a rewrite.
+    same = dict(forged, content="原内容")
+    r = client.post("/memories/import", headers=M2,
+                    json={"items": [same], "layer": "shared"})
+    assert r.json()["skipped"] == 1 and r.json()["errors"] == []
+    # Cross-tenant: created under a fresh id, original untouched.
+    r = client.post("/memories/import", headers=ADMIN_B,
+                    json={"items": [forged], "layer": "shared"})
+    assert r.json()["created"] == 1 and r.json()["errors"] == [], r.text
+    foreign = client.get("/memories/export?layer=shared",
+                         headers=ADMIN_B).json()["items"]
+    assert len(foreign) == 1
+    assert foreign[0]["memory_id"] != entry["memory_id"]
+    got = client.get(f"/memories/{entry['memory_id']}", headers=M1).json()
+    assert got["content"] == "原内容" and got["version"] == 1

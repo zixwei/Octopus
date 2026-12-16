@@ -28,6 +28,7 @@ vault (app/secret_vault.py).
 import base64
 import json
 import re
+import sqlite3
 import uuid
 from datetime import datetime, timezone
 
@@ -172,7 +173,11 @@ def _get_editable(auth, memory_id):
     return row
 
 
-def create(auth, body):
+def create(auth, body, _memory_id=None):
+    # _memory_id is import-only (restoring an exported entry keeps its
+    # identity so re-importing the same file stays idempotent); the
+    # public create endpoint never passes it, so clients cannot pick
+    # ids through POST /memories.
     if body.get("layer") is not None and not isinstance(body["layer"], str):
         raise MemoryError_(400, "层级只能是 shared / private / ephemeral")
     if body.get("task_id") is not None and not isinstance(body["task_id"], str):
@@ -198,7 +203,7 @@ def create(auth, body):
     pending = layer == "shared" and important and is_agent
     now = _now_iso()
     row = {
-        "memory_id": str(uuid.uuid4()),
+        "memory_id": _memory_id or str(uuid.uuid4()),
         "tenant_id": auth["tenant_id"],
         "layer": layer,
         "owner_agent_id": auth.get("agent_id"),
@@ -444,9 +449,10 @@ MAX_IMPORT_ITEMS = 500
 
 
 # Export writes one marker comment per entry carrying the fields a
-# heading cannot (layer/category/source/important/valid_until) as
-# base64url JSON, escapes heading-shaped content lines with a leading
-# backslash, and escapes title newlines -- so the markdown rendering
+# heading cannot (memory_id/layer/category/source/important/
+# valid_until) as base64url JSON, escapes heading-shaped content
+# lines with a leading backslash, and escapes title newlines -- so
+# the markdown rendering
 # re-imports verbatim instead of splitting on "##" lines that live
 # inside an entry's content. Plain fleet markdown (no markers) still
 # imports by level-1/2 headings, fence-aware: a "##" inside a code
@@ -522,7 +528,7 @@ def _split_markdown(text, default_title):
                         marker.group(1) + "=" * (-len(marker.group(1)) % 4)))
                     if isinstance(decoded, dict):
                         meta = {k: decoded[k] for k in
-                                ("layer", "category", "source",
+                                ("memory_id", "layer", "category", "source",
                                  "important", "valid_until")
                                 if k in decoded}
                 except (ValueError, UnicodeDecodeError):
@@ -566,14 +572,24 @@ def import_memories(auth, body):
     """Bulk import: {"items": [{title, content, ...}, ...]} or
     {"markdown": "...", "title": "doc title"} (split on headings).
     Layer/category/source defaults apply to every item unless the
-    item overrides them. Idempotent by (layer, title): an existing
-    visible entry with the same title is skipped only when every
-    field (content/category/source/valid_until/important) matches,
-    and updated when any of them changed (old version goes to
-    revisions), so re-importing the same file never duplicates and
-    a field-only change is never silently dropped. Fields an item
-    does not mention keep their existing values instead of being
-    cleared. Per-item failures are reported, not fatal to the batch."""
+    item overrides them. Idempotent by memory_id when the item
+    carries one (exports do, in items and in the markdown marker):
+    it matches the existing visible row with that id in this tenant
+    -- never another tenant's row, and a change to someone else's
+    entry is refused by the same _editable rule as PATCH. An id
+    that matches nothing creates a new entry under that id instead
+    of falling back to the title key, so same-layer duplicate
+    titles each survive an export -> empty-library re-import
+    instead of collapsing onto the first row created. Only items
+    without an id fall back to the (layer, title) key. A matched
+    entry is skipped only when every field (title/content/
+    category/source/valid_until/important, plus layer when the
+    item itself carries one) matches, and updated when any of them
+    changed (old version goes to revisions), so re-importing the
+    same file never duplicates and a field-only change is never
+    silently dropped. Fields an item does not mention keep their
+    existing values instead of being cleared. Per-item failures
+    are reported, not fatal to the batch."""
     if not isinstance(body, dict):
         raise MemoryError_(400, "导入内容格式不对")
     layer = (body.get("layer") or "shared")
@@ -589,9 +605,34 @@ def import_memories(auth, body):
     if len(items) > MAX_IMPORT_ITEMS:
         raise MemoryError_(400, f"一次最多导入 {MAX_IMPORT_ITEMS} 条")
     existing = {}
+    by_id = {}
     for row in storage.list_memories(auth["tenant_id"]):
         if _visible(auth, row) and row["status"] != "archived":
             existing[(row["layer"], row["title"])] = row
+            by_id[row["memory_id"]] = row
+
+    def remember(entry, alias_id=None):
+        # Refresh the snapshots so a duplicate later in the same
+        # batch compares against the created/updated row, under both
+        # its title key and its id (plus the file's id when the row
+        # had to be created under a fresh one, see below).
+        snap = {
+            "layer": entry["layer"], "title": entry["title"],
+            "content": entry["content"],
+            "category": entry["category"],
+            "source": entry["source"],
+            "valid_until": entry["valid_until"],
+            "important": 1 if entry["important"] else 0,
+            "memory_id": entry["memory_id"],
+            "author_agent_id": entry["author_agent_id"],
+            "owner_agent_id": entry["owner_agent_id"],
+            "status": entry["status"],
+        }
+        existing[(snap["layer"], snap["title"])] = snap
+        by_id[snap["memory_id"]] = snap
+        if alias_id:
+            by_id[alias_id] = snap
+        return snap
     created = updated = skipped = 0
     errors = []
     for index, item in enumerate(items):
@@ -618,12 +659,27 @@ def import_memories(auth, body):
                     or item_layer.strip().lower() not in LAYERS):
                 raise MemoryError_(400, "层级只能是 shared / private / ephemeral")
             item_layer = item_layer.strip().lower()
-            prior = existing.get((item_layer, title))
+            raw_id = item.get("memory_id")
+            memory_id = (raw_id.strip()
+                         if isinstance(raw_id, str) and raw_id.strip()
+                         else None)
+            if memory_id is not None:
+                if len(memory_id) > 128:
+                    raise MemoryError_(400, "memory_id 太长")
+                _check_secret_free(memory_id)
+            # Id first: by_id only holds this tenant's visible,
+            # non-archived rows, so a foreign or invisible id simply
+            # matches nothing and creates (below) instead of leaking
+            # or overwriting. No id -> (layer, title) fallback.
+            prior = (by_id.get(memory_id) if memory_id is not None
+                     else existing.get((item_layer, title)))
             if prior is not None:
                 # Full-field comparison; unmentioned fields keep the
                 # existing value, mentioned ones must match exactly
                 # (normalized the way create/update store them).
                 effective = {
+                    "title": _clean(item.get("title"), "标题",
+                                    MAX_TITLE_CHARS, required=True),
                     "content": _clean(item.get("content"), "内容",
                                       MAX_CONTENT_CHARS, required=True),
                     "category": (_clean(category, "分类", MAX_CATEGORY_CHARS)
@@ -636,7 +692,17 @@ def import_memories(auth, body):
                     "important": (bool(important) if has_important
                                   else bool(prior["important"])),
                 }
-                if (effective["content"] == prior["content"]
+                # Only a layer the item itself carries (export items
+                # and marker meta do) may move a matched entry; a
+                # batch-level default must not silently move e.g. a
+                # private row matched by id into shared.
+                if "layer" in item:
+                    effective["layer"] = item_layer
+                    effective["task_id"] = task_id
+                if (effective["title"] == prior["title"]
+                        and effective.get("layer", prior["layer"])
+                        == prior["layer"]
+                        and effective["content"] == prior["content"]
                         and effective["category"] == prior["category"]
                         and effective["source"] == prior["source"]
                         and effective["valid_until"] == prior["valid_until"]
@@ -648,41 +714,36 @@ def import_memories(auth, body):
                                    "error": "同名条目是别人写的, 不能覆盖"})
                     continue
                 entry = update(auth, prior["memory_id"], effective)
-                # Refresh the snapshot so a duplicate later in the
-                # same batch compares against the updated row.
-                existing[(item_layer, title)] = {
-                    "layer": entry["layer"], "title": entry["title"],
-                    "content": entry["content"],
-                    "category": entry["category"],
-                    "source": entry["source"],
-                    "valid_until": entry["valid_until"],
-                    "important": 1 if entry["important"] else 0,
-                    "memory_id": entry["memory_id"],
-                    "author_agent_id": entry["author_agent_id"],
-                    "owner_agent_id": entry["owner_agent_id"],
-                    "status": entry["status"],
-                }
+                old_key = (prior["layer"], prior["title"])
+                remember(entry, alias_id=memory_id)
+                # A rename/layer move must not leave the old title
+                # key pointing at this row for later no-id items.
+                if (old_key != (entry["layer"], entry["title"])
+                        and existing.get(old_key, {}).get("memory_id")
+                        == entry["memory_id"]):
+                    del existing[old_key]
                 updated += 1
             else:
-                entry = create(auth, {
+                create_body = {
                     "layer": item_layer, "category": category,
                     "source": source, "title": item.get("title", ""),
                     "content": item.get("content", ""),
                     "important": important, "task_id": task_id,
                     "valid_until": valid_until,
-                })
-                existing[(entry["layer"], entry["title"])] = {
-                    "layer": entry["layer"], "title": entry["title"],
-                    "content": entry["content"],
-                    "category": entry["category"],
-                    "source": entry["source"],
-                    "valid_until": entry["valid_until"],
-                    "important": 1 if entry["important"] else 0,
-                    "memory_id": entry["memory_id"],
-                    "author_agent_id": entry["author_agent_id"],
-                    "owner_agent_id": entry["owner_agent_id"],
-                    "status": entry["status"],
                 }
+                try:
+                    # Keep the exported id so restoring into an empty
+                    # library preserves identity (and duplicate
+                    # titles stay distinct rows).
+                    entry = create(auth, create_body,
+                                   _memory_id=memory_id)
+                except sqlite3.IntegrityError:
+                    # The id is already taken by a row this caller
+                    # cannot match (another tenant's, an invisible or
+                    # archived row): create under a fresh id instead
+                    # of overwriting it or leaking that it exists.
+                    entry = create(auth, create_body)
+                remember(entry, alias_id=memory_id)
                 created += 1
         except MemoryError_ as exc:
             errors.append({"index": index, "title": title, "error": str(exc)})
@@ -692,12 +753,15 @@ def import_memories(auth, body):
 
 def export_memories(auth, layer=None):
     """Everything the caller can see, as import-shaped items plus a
-    markdown rendering. Both forms round-trip without loss: the
-    markdown carries a per-entry marker with the non-heading fields,
-    escapes heading-shaped content lines and title newlines, and
-    re-imports verbatim (see _split_markdown)."""
+    markdown rendering. Both forms round-trip without loss and
+    carry each entry's memory_id (items field / marker meta), so
+    duplicate titles stay distinct on re-import: the markdown
+    marker holds the non-heading fields, escapes heading-shaped
+    content lines and title newlines, and re-imports verbatim
+    (see _split_markdown)."""
     result = list_memories(auth, layer=layer, include_archived=True)
     items = [{
+        "memory_id": m["memory_id"],
         "layer": m["layer"], "category": m["category"],
         "title": m["title"], "content": m["content"],
         "source": m["source"], "important": m["important"],
@@ -705,8 +769,8 @@ def export_memories(auth, layer=None):
     } for m in result["memories"]]
     lines = []
     for m in result["memories"]:
-        meta = {k: m[k] for k in ("layer", "category", "source",
-                                  "important", "valid_until")}
+        meta = {k: m[k] for k in ("memory_id", "layer", "category",
+                                  "source", "important", "valid_until")}
         encoded = base64.urlsafe_b64encode(
             json.dumps(meta, ensure_ascii=False).encode()).decode()
         lines.append(f"<!-- octopus-memory-entry:v1:{encoded.rstrip('=')} -->")
