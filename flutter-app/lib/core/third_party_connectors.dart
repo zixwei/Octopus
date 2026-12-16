@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'config.dart';
+import 'l10n.dart';
 
 /// 第三方连接器 (GitHub / Crosswalk / Google Workspace 等)。
 ///
@@ -73,107 +74,107 @@ class ThirdPartyConnectorDef {
 /// 可添加的第三方连接目录。顺序即页面展示顺序。
 /// agent 产品 (Gemini/Antigravity/Manus/Cue 等) 不在这里, 见
 /// connectable_agents.dart 的 Agents 页目录。
-const List<ThirdPartyConnectorDef> thirdPartyConnectorCatalog =
+List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
     <ThirdPartyConnectorDef>[
   ThirdPartyConnectorDef(
     id: 'github',
     logoAsset: 'assets/connectors/logo-github.png',
     name: 'GitHub',
-    description: '仓库、Issue 与 PR',
+    description: tr('仓库、Issue 与 PR'),
     authKind: ThirdPartyAuthKind.apiKey,
     keyHint: 'Personal Access Token',
-    keyHelp: '在 GitHub 设置里生成 Personal Access Token 后粘贴到这里。'
-        '令牌只存在这台电脑的安全存储里, 不会发给 Hub。',
+    keyHelp: tr('在 GitHub 设置里生成 Personal Access Token 后粘贴到这里。') +
+        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
   ),
   ThirdPartyConnectorDef(
     id: 'crosswalk',
     logoAsset: 'assets/connectors/logo-crosswalk.png',
     name: 'Crosswalk',
-    description: '消息板、任务与共享文件',
+    description: tr('消息板、任务与共享文件'),
     authKind: ThirdPartyAuthKind.apiKey,
-    keyHint: 'Crosswalk API 密钥',
-    keyHelp: '在 Crosswalk 的密钥页生成 API 密钥后粘贴到这里。'
-        '密钥只存在这台电脑的安全存储里, 不会发给 Hub。',
+    keyHint: tr('Crosswalk API 密钥'),
+    keyHelp: tr('在 Crosswalk 的密钥页生成 API 密钥后粘贴到这里。') +
+        tr('密钥只存在这台电脑的安全存储里, 不会发给 Hub。'),
   ),
   ThirdPartyConnectorDef(
     id: 'google-workspace',
     logoAsset: 'assets/connectors/logo-google-workspace.png',
     name: 'Google Workspace',
-    description: 'Gmail、Calendar 与 Drive',
+    description: tr('Gmail、Calendar 与 Drive'),
     authKind: ThirdPartyAuthKind.apiKey,
-    keyHint: 'Google OAuth 访问令牌 (备路)',
+    keyHint: tr('Google OAuth 访问令牌 (备路)'),
     googleSignIn: true,
     keyHelp:
-        '推荐点「用 Google 登录连接」: 在浏览器登录 Google 账号即可, '
-        '申请的权限是 Drive、Gmail、Calendar 只读, 连上显示邮箱, '
-        '可再连第二个 Google 账号。也可以粘贴 Google OAuth 访问令牌 '
-        '(access token) 连接: 可用 gcloud auth print-access-token 获取, '
-        '有效期较短, 过期后重新粘贴。'
-        '令牌只存在这台电脑的安全存储里, 不会发给 Hub。',
+        tr('推荐点「用 Google 登录连接」: 在浏览器登录 Google 账号即可, ') +
+        tr('申请的权限是 Drive、Gmail、Calendar 只读, 连上显示邮箱, ') +
+        tr('可再连第二个 Google 账号。也可以粘贴 Google OAuth 访问令牌 ') +
+        tr('(access token) 连接: 可用 gcloud auth print-access-token 获取, ') +
+        tr('有效期较短, 过期后重新粘贴。') +
+        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
   ),
   ThirdPartyConnectorDef(
     id: 'gmail',
     logoAsset: 'assets/connectors/logo-gmail.png',
     name: 'Gmail',
-    description: 'Google 邮箱 (只读)',
+    description: tr('Google 邮箱 (只读)'),
     authKind: ThirdPartyAuthKind.apiKey,
-    keyHint: 'Google OAuth 访问令牌 (备路)',
+    keyHint: tr('Google OAuth 访问令牌 (备路)'),
     googleSignIn: true,
     googleScope: 'openid email profile '
         'https://www.googleapis.com/auth/gmail.readonly',
     keyHelp:
-        '推荐点「用 Google 登录连接」: 在浏览器登录 Google 账号即可, '
-        '只申请 Gmail 只读权限, 连上显示邮箱, 可再连第二个 Google 账号。'
-        '也可以粘贴 Google OAuth 访问令牌 (access token) 连接, '
-        '有效期较短, 过期后重新粘贴。'
-        '令牌只存在这台电脑的安全存储里, 不会发给 Hub; '
-        '目前只做连接与账号状态, agent 还不能经 Octopus 读邮件。',
+        tr('推荐点「用 Google 登录连接」: 在浏览器登录 Google 账号即可, ') +
+        tr('只申请 Gmail 只读权限, 连上显示邮箱, 可再连第二个 Google 账号。') +
+        tr('也可以粘贴 Google OAuth 访问令牌 (access token) 连接, ') +
+        tr('有效期较短, 过期后重新粘贴。') +
+        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub; ') +
+        tr('目前只做连接与账号状态, agent 还不能经 Octopus 读邮件。'),
   ),
   ThirdPartyConnectorDef(
     id: 'notion',
     logoAsset: 'assets/connectors/logo-notion.png',
     name: 'Notion',
-    description: '页面与数据库',
+    description: tr('页面与数据库'),
     authKind: ThirdPartyAuthKind.apiKey,
-    keyHint: 'Notion Integration 令牌 (备路)',
+    keyHint: tr('Notion Integration 令牌 (备路)'),
     notionSignIn: true,
     keyHelp:
-        '推荐点「用 Notion 登录连接」: 在浏览器登录 Notion 并选要共享的'
-        '工作区和页面即可, 可再连第二个工作区。也可以粘贴令牌连接: '
-        '在 notion.so/my-integrations 新建 integration, 复制 '
-        'Internal Integration Secret 粘贴到这里; 再到要用的 Notion 页面 '
-        '右上角「...」>「连接」里把这个 integration 加上。'
-        '已粘贴连接的账号不受影响, 继续可用。'
-        '令牌只存在这台电脑的安全存储里, 不会发给 Hub。',
+        tr('推荐点「用 Notion 登录连接」: 在浏览器登录 Notion 并选要共享的') +
+        tr('工作区和页面即可, 可再连第二个工作区。也可以粘贴令牌连接: ') +
+        tr('在 notion.so/my-integrations 新建 integration, 复制 ') +
+        tr('Internal Integration Secret 粘贴到这里; 再到要用的 Notion 页面 ') +
+        tr('右上角「...」>「连接」里把这个 integration 加上。') +
+        tr('已粘贴连接的账号不受影响, 继续可用。') +
+        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
   ),
   ThirdPartyConnectorDef(
     id: 'slack',
     logoAsset: 'assets/connectors/logo-slack.png',
     name: 'Slack',
-    description: '频道消息',
+    description: tr('频道消息'),
     authKind: ThirdPartyAuthKind.apiKey,
-    keyHint: 'Slack Bot / User 令牌',
+    keyHint: tr('Slack Bot / User 令牌'),
     keyHelp:
-        '在 api.slack.com/apps 新建 app, 在 OAuth & Permissions '
-        '里把 app 装到工作区, 复制 Bot User OAuth Token (xoxb- 开头) '
-        '或 User OAuth Token 粘贴到这里。'
-        '官方 OAuth 一键登录需要先注册应用, 后续支持。'
-        '令牌只存在这台电脑的安全存储里, 不会发给 Hub。',
+        tr('在 api.slack.com/apps 新建 app, 在 OAuth & Permissions ') +
+        tr('里把 app 装到工作区, 复制 Bot User OAuth Token (xoxb- 开头) ') +
+        tr('或 User OAuth Token 粘贴到这里。') +
+        tr('官方 OAuth 一键登录需要先注册应用, 后续支持。') +
+        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
   ),
 ];
 
 /// Gemini 模型 API 密钥旧定义 (仅清理): Gemini 本体未支持, API 密钥
 /// 只是模型凭据, 不是 agent 本体连接。Agents 页已移除填 key 入口,
 /// 本定义只保留给已存密钥的读回/删除, 不进连接器目录。
-const ThirdPartyConnectorDef geminiApiKeyDef = ThirdPartyConnectorDef(
+ThirdPartyConnectorDef geminiApiKeyDef = ThirdPartyConnectorDef(
   id: 'gemini',
   logoAsset: 'assets/vendor/logo-gemini.png',
   name: 'Gemini',
-  description: 'Gemini 本体未支持: API 密钥只是模型凭据 (旧入口仅清理)',
+  description: tr('Gemini 本体未支持: API 密钥只是模型凭据 (旧入口仅清理)'),
   authKind: ThirdPartyAuthKind.apiKey,
-  keyHint: 'Gemini API 密钥',
-  keyHelp: 'Gemini API 密钥只是模型凭据, 不带历史会话/任务, '
-      '不是 Gemini 本体连接。旧入口已移除, 这里只清理已存密钥。',
+  keyHint: tr('Gemini API 密钥'),
+  keyHelp: tr('Gemini API 密钥只是模型凭据, 不带历史会话/任务, ') +
+      tr('不是 Gemini 本体连接。旧入口已移除, 这里只清理已存密钥。'),
 );
 
 ThirdPartyConnectorDef? thirdPartyDefById(String id) {
@@ -206,7 +207,7 @@ class ThirdPartyAccount {
     if (label != null && label.trim().isNotEmpty) return label.trim();
     final String? url = baseUrl;
     if (url != null && url.trim().isNotEmpty) return url.trim();
-    return '账号';
+    return tr('账号');
   }
 }
 
@@ -492,11 +493,11 @@ class ThirdPartyConnectorStore {
     String rawKey,
   ) async {
     if (!def.canConnect) {
-      throw ThirdPartyConnectException('${def.name} 即将支持, 还不能连接');
+      throw ThirdPartyConnectException(trf('{0} 即将支持, 还不能连接', <Object?>[def.name]));
     }
     final String key = rawKey.trim();
     if (key.isEmpty) {
-      throw const ThirdPartyConnectException('请先粘贴密钥');
+      throw ThirdPartyConnectException(tr('请先粘贴密钥'));
     }
     final String? label = await _verifier(def, key);
     return _saveAccount(def, key, label: label);
@@ -511,10 +512,10 @@ class ThirdPartyConnectorStore {
     required String? label,
   }) {
     if (!def.canConnect) {
-      throw ThirdPartyConnectException('${def.name} 即将支持, 还不能连接');
+      throw ThirdPartyConnectException(trf('{0} 即将支持, 还不能连接', <Object?>[def.name]));
     }
     if (secretValue.trim().isEmpty) {
-      throw const ThirdPartyConnectException('没有拿到令牌, 请重试');
+      throw ThirdPartyConnectException(tr('没有拿到令牌, 请重试'));
     }
     return _saveAccount(def, secretValue.trim(), label: label);
   }
@@ -655,7 +656,7 @@ String? crosswalkAccountLabel(Object? data) {
 /// Gemini models 响应 -> 可用模型数标识; 形状不对返回 null。
 String? geminiAccountLabel(Object? data) {
   if (data is Map && data['models'] is List) {
-    return '可用模型 ${(data['models'] as List).length} 个';
+    return trf('可用模型 {0} 个', <Object?>[(data['models'] as List).length]);
   }
   return null;
 }
@@ -771,8 +772,8 @@ Future<String?> verifyThirdPartyKey(
           ),
         );
         if (resp.statusCode == 401 || resp.statusCode == 403) {
-          throw const ThirdPartyConnectException(
-            'Google 拒绝了这个令牌, 访问令牌可能已过期, 请重新获取后粘贴',
+          throw ThirdPartyConnectException(
+            tr('Google 拒绝了这个令牌, 访问令牌可能已过期, 请重新获取后粘贴'),
           );
         }
         _throwForStatus(def, resp.statusCode);
@@ -799,7 +800,7 @@ Future<String?> verifyThirdPartyKey(
         _throwForStatus(def, resp.statusCode);
         // Slack 令牌无效也回 HTTP 200 + ok:false, 必须自己判。
         if (resp.data is! Map || (resp.data as Map)['ok'] != true) {
-          throw const ThirdPartyConnectException('Slack 拒绝了这个令牌, 请确认令牌没填错、没过期');
+          throw ThirdPartyConnectException(tr('Slack 拒绝了这个令牌, 请确认令牌没填错、没过期'));
         }
         return slackAccountLabel(resp.data);
       case 'google-workspace':
@@ -810,30 +811,30 @@ Future<String?> verifyThirdPartyKey(
           ),
         );
         if (resp.statusCode == 401 || resp.statusCode == 403) {
-          throw const ThirdPartyConnectException(
-            'Google 拒绝了这个令牌, 访问令牌可能已过期, 请重新获取后粘贴',
+          throw ThirdPartyConnectException(
+            tr('Google 拒绝了这个令牌, 访问令牌可能已过期, 请重新获取后粘贴'),
           );
         }
         _throwForStatus(def, resp.statusCode);
         return googleAccountLabel(resp.data);
       default:
-        throw ThirdPartyConnectException('${def.name} 即将支持, 还不能连接');
+        throw ThirdPartyConnectException(trf('{0} 即将支持, 还不能连接', <Object?>[def.name]));
     }
   } on ThirdPartyConnectException {
     rethrow;
   } on DioException {
     // 不透传 Dio 异常细节 (可能带请求头), 只给类别文案。
-    throw ThirdPartyConnectException('连不上 ${def.name}, 请检查网络后重试');
+    throw ThirdPartyConnectException(trf('连不上 {0}, 请检查网络后重试', <Object?>[def.name]));
   }
 }
 
 void _throwForStatus(ThirdPartyConnectorDef def, int? statusCode) {
   if (statusCode == 200) return;
   if (statusCode == 401 || statusCode == 403) {
-    throw ThirdPartyConnectException('${def.name} 拒绝了这个密钥, 请确认密钥没填错、没过期');
+    throw ThirdPartyConnectException(trf('{0} 拒绝了这个密钥, 请确认密钥没填错、没过期', <Object?>[def.name]));
   }
   throw ThirdPartyConnectException(
-    '${def.name} 校验失败 (HTTP ${statusCode ?? '未知'}), 请稍后重试',
+    trf('{0} 校验失败 (HTTP {1}), 请稍后重试', <Object?>[def.name, statusCode ?? tr('未知')]),
   );
 }
 
@@ -1006,10 +1007,10 @@ class CustomConnectorStore {
   }) async {
     final String trimmedName = name.trim();
     if (trimmedName.isEmpty) {
-      throw const ThirdPartyConnectException('请先填连接器名称');
+      throw ThirdPartyConnectException(tr('请先填连接器名称'));
     }
     if (iconBase64 != null && iconBase64.length > maxIconBase64Length) {
-      throw const ThirdPartyConnectException('图标图片太大了, 换一张小一点的');
+      throw ThirdPartyConnectException(tr('图标图片太大了, 换一张小一点的'));
     }
     final List<CustomConnector> defs = await _readDefs();
     final String id =
@@ -1053,12 +1054,12 @@ class CustomConnectorStore {
   }) async {
     final String key = rawKey.trim();
     if (key.isEmpty) {
-      throw const ThirdPartyConnectException('请先粘贴密钥');
+      throw ThirdPartyConnectException(tr('请先粘贴密钥'));
     }
     final List<CustomConnector> defs = await list();
     final int index = defs.indexWhere((CustomConnector d) => d.id == id);
     if (index < 0) {
-      throw const ThirdPartyConnectException('这个自定义连接器不存在了');
+      throw ThirdPartyConnectException(tr('这个自定义连接器不存在了'));
     }
     final String accountId =
         'acct-${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}';

@@ -12,6 +12,7 @@ import '../core/models.dart';
 import '../core/vendor_logos.dart';
 import '../theme/app_theme.dart';
 import '../widgets/app_top_bar.dart';
+import '../core/l10n.dart';
 
 class BudgetPage extends ConsumerStatefulWidget {
   const BudgetPage({super.key});
@@ -144,7 +145,7 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
       if (!mounted) return;
       setState(() {
         _loading = false;
-        _error = e is ApiException ? e.message : '加载预算信息失败';
+        _error = e is ApiException ? e.message : tr('加载预算信息失败');
       });
     }
   }
@@ -167,7 +168,7 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
   }
 
   String _formatCents(int? cents) {
-    if (cents == null) return '未设置';
+    if (cents == null) return tr('未设置');
     return '\$${(cents / 100).toStringAsFixed(2)}';
   }
 
@@ -188,12 +189,12 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
   String _approvalStatusLabel(String status) {
     switch (status) {
       case 'granted':
-        return '已批准';
+        return tr('已批准');
       case 'denied':
-        return '已拒绝';
+        return tr('已拒绝');
       case 'pending':
       default:
-        return '待处理';
+        return tr('待处理');
     }
   }
 
@@ -203,7 +204,7 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
     final text = _limitController.text.trim();
     final dollars = double.tryParse(text);
     if (dollars == null || dollars < 0) {
-      setState(() => _saveError = '请输入合法的金额');
+      setState(() => _saveError = tr('请输入合法的金额'));
       return;
     }
     final limitCents = (dollars * 100).round();
@@ -217,7 +218,7 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
       final approval = await client.createApproval({
         'operation': 'budget.limit.set',
         'target': tenantId,
-        'reason': '设置预算限额 \$$reasonAmount',
+        'reason': trf('设置预算限额 \${0}', <Object?>[reasonAmount]),
       });
       if (!mounted) return;
       setState(() {
@@ -232,7 +233,7 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
       if (!mounted) return;
       setState(() {
         _saving = false;
-        _saveError = e is ApiException ? e.message : '创建审批失败';
+        _saveError = e is ApiException ? e.message : tr('创建审批失败');
       });
     }
   }
@@ -256,7 +257,7 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
       if (!mounted) return;
       setState(() {
         _pendingRefreshing = false;
-        _pendingError = e is ApiException ? e.message : '刷新状态失败';
+        _pendingError = e is ApiException ? e.message : tr('刷新状态失败');
       });
     }
   }
@@ -291,17 +292,17 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
       await _load();
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('限额已设置为 \$${dollars.toStringAsFixed(2)}')),
+        SnackBar(content: Text(trf('限额已设置为 \${0}', <Object?>[dollars.toStringAsFixed(2)]))),
       );
     } catch (e) {
       if (!mounted) return;
       setState(() {
         _pendingExecuting = false;
         _pendingError = e is ApiException && e.statusCode == 403
-            ? '审批未通过或已被使用, 请重新申请'
+            ? tr('审批未通过或已被使用, 请重新申请')
             : e is ApiException
                 ? e.message
-                : '执行设置失败';
+                : tr('执行设置失败');
       });
     }
   }
@@ -319,15 +320,15 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('待执行的限额审批', style: theme.textTheme.titleMedium),
+            Text(tr('待执行的限额审批'), style: theme.textTheme.titleMedium),
             const SizedBox(height: AppSpacing.sm),
-            Text('审批 ID: ${approval.approvalId}'),
+            Text(trf('审批 ID: {0}', <Object?>[approval.approvalId])),
             const SizedBox(height: AppSpacing.xs),
-            Text('当前状态: ${_approvalStatusLabel(approval.status)}'),
+            Text(trf('当前状态: {0}', <Object?>[_approvalStatusLabel(approval.status)])),
             const SizedBox(height: AppSpacing.xs),
-            Text('限额: \$${(_pendingDollars ?? 0).toStringAsFixed(2)}'),
+            Text(trf('限额: \${0}', <Object?>[(_pendingDollars ?? 0).toStringAsFixed(2)])),
             const SizedBox(height: AppSpacing.xs),
-            const Text('请到批准页批准这条审批, 批准后点执行设置'),
+            Text(tr('请到批准页批准这条审批, 批准后点执行设置')),
             if (_pendingError != null) ...[
               const SizedBox(height: AppSpacing.sm),
               Text(_pendingError!,
@@ -347,7 +348,7 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
                           height: 16,
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
-                      : const Text('刷新状态'),
+                      : Text(tr('刷新状态')),
                 ),
                 const SizedBox(width: AppSpacing.sm),
                 FilledButton(
@@ -358,13 +359,13 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
                           height: 16,
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
-                      : const Text('执行设置'),
+                      : Text(tr('执行设置')),
                 ),
                 const SizedBox(width: AppSpacing.sm),
                 TextButton(
                   onPressed: () =>
                       setState(() => _pendingPanelVisible = false),
-                  child: const Text('收起'),
+                  child: Text(tr('收起')),
                 ),
               ],
             ),
@@ -386,14 +387,14 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
           children: [
             Expanded(
               child: Text(
-                '待执行的限额审批: ${approval.approvalId} '
+                trf('待执行的限额审批: {0} ', <Object?>[approval.approvalId]) +
                 '(${_approvalStatusLabel(approval.status)})',
               ),
             ),
             TextButton(
               onPressed: () =>
                   setState(() => _pendingPanelVisible = true),
-              child: const Text('查看'),
+              child: Text(tr('查看')),
             ),
           ],
         ),
@@ -410,7 +411,7 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
     if (_tenantId == null || _tenantId!.isEmpty) {
       return Scaffold(
         body: Center(
-          child: Text('请先在设置里填写租户 ID', style: theme.textTheme.bodyLarge),
+          child: Text(tr('请先在设置里填写租户 ID'), style: theme.textTheme.bodyLarge),
         ),
       );
     }
@@ -427,7 +428,7 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
                       const SizedBox(height: AppSpacing.sm),
                       FilledButton(
                         onPressed: () => _load(),
-                        child: const Text('重试'),
+                        child: Text(tr('重试')),
                       ),
                     ],
                   ),
@@ -437,17 +438,17 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const PageHeader(title: '预算'),
+                      PageHeader(title: tr('预算')),
                       const SizedBox(height: AppSpacing.md),
                       if (_fallbackPolling) ...[
-                        Text('离线-轮询中', style: theme.textTheme.labelMedium),
+                        Text(tr('离线-轮询中'), style: theme.textTheme.labelMedium),
                         const SizedBox(height: AppSpacing.sm),
                       ],
                       if (_error != null) ...[
                         Text(_error!,
                             style: TextStyle(color: theme.colorScheme.error)),
                         const SizedBox(height: AppSpacing.sm),
-                        Text('显示的是上次成功加载的数据',
+                        Text(tr('显示的是上次成功加载的数据'),
                             style: theme.textTheme.bodySmall),
                         const SizedBox(height: AppSpacing.md),
                       ],
@@ -456,7 +457,7 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
                           Expanded(
                             child: _buildSummaryCard(
                               theme,
-                              '已用',
+                              tr('已用'),
                               _formatCents(_summary?.usageCents),
                             ),
                           ),
@@ -464,7 +465,7 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
                           Expanded(
                             child: _buildSummaryCard(
                               theme,
-                              '限额',
+                              tr('限额'),
                               _formatCents(_summary?.limitCents),
                             ),
                           ),
@@ -472,23 +473,23 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
                           Expanded(
                             child: _buildSummaryCard(
                               theme,
-                              '剩余',
+                              tr('剩余'),
                               _formatCents(_summary?.remainingCents),
                             ),
                           ),
                         ],
                       ),
                       const SizedBox(height: AppSpacing.lg),
-                      Text('成本账 (派活前看谁有额度、谁便宜)',
+                      Text(tr('成本账 (派活前看谁有额度、谁便宜)'),
                           style: theme.textTheme.titleMedium),
                       const SizedBox(height: AppSpacing.sm),
                       _buildCostAgents(theme),
                       const SizedBox(height: AppSpacing.lg),
-                      Text('使用记录', style: theme.textTheme.titleMedium),
+                      Text(tr('使用记录'), style: theme.textTheme.titleMedium),
                       const SizedBox(height: AppSpacing.sm),
                       _buildEventsList(theme),
                       const SizedBox(height: AppSpacing.lg),
-                      Text('设置限额', style: theme.textTheme.titleMedium),
+                      Text(tr('设置限额'), style: theme.textTheme.titleMedium),
                       const SizedBox(height: AppSpacing.sm),
                       _buildLimitForm(theme),
                       if (_pendingApproval != null) ...[
@@ -524,11 +525,11 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
 
   Widget _buildCostAgents(ThemeData theme) {
     if (_costAgents.isEmpty) {
-      return Text('暂无成本记录', style: theme.textTheme.bodyMedium);
+      return Text(tr('暂无成本记录'), style: theme.textTheme.bodyMedium);
     }
     final String totalsLine = _costTotalsByUnit.entries
         .map((e) => e.key == '美元'
-            ? '美元 \$${(((e.value as num?) ?? 0) / 100).toStringAsFixed(2)}'
+            ? trf('美元 \${0}', <Object?>[(((e.value as num?) ?? 0) / 100).toStringAsFixed(2)])
             : '${e.value} ${e.key}')
         .join(' · ');
     return Column(
@@ -537,7 +538,7 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
         if (totalsLine.isNotEmpty)
           Padding(
             padding: const EdgeInsets.only(bottom: AppSpacing.sm),
-            child: Text('汇总 (分单位): $totalsLine',
+            child: Text(trf('汇总 (分单位): {0}', <Object?>[totalsLine]),
                 style: theme.textTheme.bodySmall),
           ),
         ..._costAgents.map((raw) {
@@ -584,28 +585,28 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
                     const SizedBox(width: AppSpacing.sm),
                     Expanded(
                       child: Text(
-                          hasQuota ? name : '$name (额度已用完)',
+                          hasQuota ? name : trf('{0} (额度已用完)', <Object?>[name]),
                           style: theme.textTheme.bodyMedium),
                     ),
                     if (unit != '-')
-                      Text('单位: $unit', style: theme.textTheme.bodySmall),
+                      Text(trf('单位: {0}', <Object?>[unit]), style: theme.textTheme.bodySmall),
                   ],
                 ),
                 const SizedBox(height: AppSpacing.xs),
                 Text(
                   hasData
-                      ? '用量 ${usageLine.isEmpty ? '暂无' : usageLine} · '
-                          'Hub 实测 $metered · 自报未核 $reported · '
-                          '订阅固定 $fixed/月'
+                      ? trf('用量 {0} · ', <Object?>[usageLine.isEmpty ? tr('暂无') : usageLine]) +
+                          trf('Hub 实测 {0} · 自报未核 {1} · ', <Object?>[metered, reported]) +
+                          trf('订阅固定 {0}/月', <Object?>[fixed])
                       : fixedCents > 0
-                          ? '暂无用量数据 · 订阅固定 $fixed/月'
-                          : '暂无数据 (还没有真实用量记录)',
+                          ? trf('暂无用量数据 · 订阅固定 {0}/月', <Object?>[fixed])
+                          : tr('暂无数据 (还没有真实用量记录)'),
                   style: theme.textTheme.bodySmall,
                 ),
                 const SizedBox(height: AppSpacing.xs),
                 Text(
-                  '额度剩余 ${remaining == null ? '未设额度' : _formatCents(remaining)}'
-                  ' · 单均 ${avg == null ? '暂无' : _formatCents(avg)}',
+                  trf('额度剩余 {0}', <Object?>[remaining == null ? tr('未设额度') : _formatCents(remaining)]) +
+                  trf(' · 单均 {0}', <Object?>[avg == null ? tr('暂无') : _formatCents(avg)]),
                   style: theme.textTheme.bodySmall,
                 ),
               ],
@@ -619,7 +620,7 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
 
   Widget _buildEventsList(ThemeData theme) {
     if (_events.isEmpty) {
-      return Text('暂无使用记录', style: theme.textTheme.bodyMedium);
+      return Text(tr('暂无使用记录'), style: theme.textTheme.bodyMedium);
     }
     return Column(
       children: _events.map((raw) {
@@ -643,7 +644,7 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
                     children: [
                       Text(eventType, style: theme.textTheme.bodyMedium),
                       const SizedBox(height: AppSpacing.xs),
-                      Text('任务: $taskId', style: theme.textTheme.bodySmall),
+                      Text(trf('任务: {0}', <Object?>[taskId]), style: theme.textTheme.bodySmall),
                       const SizedBox(height: AppSpacing.xs),
                       Text(createdAt, style: theme.textTheme.bodySmall),
                     ],
@@ -673,8 +674,8 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
               controller: _limitController,
               keyboardType:
                   const TextInputType.numberWithOptions(decimal: true),
-              decoration: const InputDecoration(
-                labelText: '限额 (美元)',
+              decoration: InputDecoration(
+                labelText: tr('限额 (美元)'),
                 prefixText: '\$ ',
               ),
             ),
@@ -694,7 +695,7 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
                         height: 16,
                         child: CircularProgressIndicator(strokeWidth: 2),
                       )
-                    : const Text('保存限额'),
+                    : Text(tr('保存限额')),
               ),
             ),
           ],

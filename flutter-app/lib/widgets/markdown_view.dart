@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../core/google_oauth.dart' show BrowserLauncher, launchSystemBrowser;
+import '../core/l10n.dart';
 
 /// Minimal Markdown renderer for skill detail pages (owner 2026-12-14):
 /// headings (h1-h6), tables, code blocks, lists, quotes, bold/code inline.
@@ -276,21 +277,21 @@ class MarkdownView extends StatelessWidget {
     final Uri? uri = _openableUri(url);
     if (uri == null) {
       await Clipboard.setData(ClipboardData(text: url));
-      messenger.showSnackBar(SnackBar(content: Text('不支持打开此链接, 已复制: $url')));
+      messenger.showSnackBar(SnackBar(content: Text(trf('不支持打开此链接, 已复制: {0}', <Object?>[url]))));
       return;
     }
     try {
       await (linkLauncher ?? launchSystemBrowser)(uri);
     } catch (_) {
       await Clipboard.setData(ClipboardData(text: url));
-      messenger.showSnackBar(SnackBar(content: Text('打开失败, 链接已复制: $url')));
+      messenger.showSnackBar(SnackBar(content: Text(trf('打开失败, 链接已复制: {0}', <Object?>[url]))));
     }
   }
 
   Future<void> _copyLink(BuildContext context, String url) async {
     final ScaffoldMessengerState messenger = ScaffoldMessenger.of(context);
     await Clipboard.setData(ClipboardData(text: url));
-    messenger.showSnackBar(SnackBar(content: Text('链接已复制: $url')));
+    messenger.showSnackBar(SnackBar(content: Text(trf('链接已复制: {0}', <Object?>[url]))));
   }
 
   /// Strip inline markers, keep link text with its URL visible.

@@ -16,6 +16,7 @@ import '../theme/app_theme.dart';
 import '../widgets/app_top_bar.dart';
 import 'agents_page.dart' show kSeedAgentIds;
 import 'task_detail_page.dart';
+import '../core/l10n.dart';
 
 class TasksPage extends ConsumerStatefulWidget {
   const TasksPage({super.key});
@@ -121,7 +122,7 @@ class _TasksPageState extends ConsumerState<TasksPage> {
       unawaited(_loadFleet());
     } catch (e) {
       if (!mounted) return;
-      final message = e is ApiException ? e.message : '加载任务列表失败, 请重试';
+      final message = e is ApiException ? e.message : tr('加载任务列表失败, 请重试');
       setState(() {
         _loading = false;
         _errorMessage = message;
@@ -181,7 +182,7 @@ class _TasksPageState extends ConsumerState<TasksPage> {
     } catch (e) {
       if (!mounted) return;
       Navigator.of(context, rootNavigator: true).pop();
-      final message = e is ApiException ? e.message : '加载 Agent 列表失败, 请重试';
+      final message = e is ApiException ? e.message : tr('加载 Agent 列表失败, 请重试');
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text(message)));
       return;
@@ -244,16 +245,16 @@ class _TasksPageState extends ConsumerState<TasksPage> {
           break;
         }
         // 超时/断网: 结果未知, 下一轮用同一键重试一次确认, 不会重复派发。
-        errorText = '派发结果未知 (同一派发键可安全重试), 请稍后在任务列表确认';
+        errorText = tr('派发结果未知 (同一派发键可安全重试), 请稍后在任务列表确认');
       } catch (_) {
-        errorText = '派发结果未知 (同一派发键可安全重试), 请稍后在任务列表确认';
+        errorText = tr('派发结果未知 (同一派发键可安全重试), 请稍后在任务列表确认');
       }
     }
     if (!mounted) return;
     Navigator.of(context, rootNavigator: true).pop();
     if (created == null) {
       ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(errorText ?? '派发任务失败, 请重试')));
+          .showSnackBar(SnackBar(content: Text(errorText ?? tr('派发任务失败, 请重试'))));
       return;
     }
     final String newTaskId = created.taskId;
@@ -272,7 +273,7 @@ class _TasksPageState extends ConsumerState<TasksPage> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('验收操作失败: $e')));
+            .showSnackBar(SnackBar(content: Text(trf('验收操作失败: {0}', <Object?>[e]))));
       }
     }
   }
@@ -293,17 +294,17 @@ class _TasksPageState extends ConsumerState<TasksPage> {
       context: context,
       builder: (dialogContext) => StatefulBuilder(
         builder: (context, setLocal) => AlertDialog(
-          title: const Text('新建任务卡'),
+          title: Text(tr('新建任务卡')),
           content: SingleChildScrollView(
             child: Column(mainAxisSize: MainAxisSize.min, children: [
-              TextField(controller: titleCtl, decoration: const InputDecoration(labelText: '标题')),
-              TextField(controller: acceptanceCtl, decoration: const InputDecoration(labelText: '验收标准 (可空)')),
-              TextField(controller: idCtl, decoration: const InputDecoration(labelText: '卡号 (如 T-101)')),
+              TextField(controller: titleCtl, decoration: InputDecoration(labelText: tr('标题'))),
+              TextField(controller: acceptanceCtl, decoration: InputDecoration(labelText: tr('验收标准 (可空)'))),
+              TextField(controller: idCtl, decoration: InputDecoration(labelText: tr('卡号 (如 T-101)'))),
               DropdownButtonFormField<String?>(
                 value: hubTaskId,
-                decoration: const InputDecoration(labelText: '关联 Hub 任务 (可空)'),
+                decoration: InputDecoration(labelText: tr('关联 Hub 任务 (可空)')),
                 items: [
-                  const DropdownMenuItem<String?>(value: null, child: Text('不关联')),
+                  DropdownMenuItem<String?>(value: null, child: Text(tr('不关联'))),
                   for (final t in _tasks)
                     DropdownMenuItem<String?>(value: t.taskId, child: Text(t.title.isEmpty ? t.taskId : t.title, overflow: TextOverflow.ellipsis)),
                 ],
@@ -311,18 +312,18 @@ class _TasksPageState extends ConsumerState<TasksPage> {
               ),
               DropdownButtonFormField<String?>(
                 value: assignee,
-                decoration: const InputDecoration(labelText: '指派给'),
+                decoration: InputDecoration(labelText: tr('指派给')),
                 items: [
-                  const DropdownMenuItem<String?>(value: null, child: Text('待领池')),
+                  DropdownMenuItem<String?>(value: null, child: Text(tr('待领池'))),
                   for (final m in members) DropdownMenuItem<String?>(value: m, child: Text(m)),
                 ],
                 onChanged: (v) => setLocal(() => assignee = v),
               ),
               DropdownButtonFormField<String?>(
                 value: reviewer,
-                decoration: const InputDecoration(labelText: '验收人'),
+                decoration: InputDecoration(labelText: tr('验收人')),
                 items: [
-                  const DropdownMenuItem<String?>(value: 'user', child: Text('主人')),
+                  DropdownMenuItem<String?>(value: 'user', child: Text(tr('主人'))),
                   for (final m in members) DropdownMenuItem<String?>(value: m, child: Text(m)),
                 ],
                 onChanged: (v) => setLocal(() => reviewer = v),
@@ -330,8 +331,8 @@ class _TasksPageState extends ConsumerState<TasksPage> {
             ]),
           ),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('取消')),
-            FilledButton(onPressed: () => Navigator.pop(dialogContext, true), child: const Text('建卡')),
+            TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: Text(tr('取消'))),
+            FilledButton(onPressed: () => Navigator.pop(dialogContext, true), child: Text(tr('建卡'))),
           ],
         ),
       ),
@@ -348,11 +349,11 @@ class _TasksPageState extends ConsumerState<TasksPage> {
           );
       await _loadTasks(showSpinner: false);
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('任务卡已建')));
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(tr('任务卡已建'))));
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('建卡失败: $e')));
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(trf('建卡失败: {0}', <Object?>[e]))));
       }
     }
   }
@@ -419,10 +420,10 @@ class _TasksPageState extends ConsumerState<TasksPage> {
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(dialogContext, false),
-              child: const Text('取消')),
+              child: Text(tr('取消'))),
           FilledButton(
               onPressed: () => Navigator.pop(dialogContext, true),
-              child: const Text('确定')),
+              child: Text(tr('确定'))),
         ],
       ),
     );
@@ -430,8 +431,8 @@ class _TasksPageState extends ConsumerState<TasksPage> {
   }
 
   Future<void> _archiveOne(TaskItem task, bool archived) async {
-    if (!await _confirm(archived ? '归档任务' : '取消归档',
-        archived ? '归档后任务移出未完成列表, 可在已归档里找回。' : '任务将回到原分类。')) {
+    if (!await _confirm(archived ? tr('归档任务') : tr('取消归档'),
+        archived ? tr('归档后任务移出未完成列表, 可在已归档里找回。') : tr('任务将回到原分类。'))) {
       return;
     }
     try {
@@ -441,13 +442,13 @@ class _TasksPageState extends ConsumerState<TasksPage> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('操作失败: $e')));
+            .showSnackBar(SnackBar(content: Text(trf('操作失败: {0}', <Object?>[e]))));
       }
     }
   }
 
   Future<void> _deleteOne(TaskItem task) async {
-    if (!await _confirm('删除任务', '删除后任务和它的消息一起没了, 不能恢复。确定删除「${task.title}」?')) {
+    if (!await _confirm(tr('删除任务'), trf('删除后任务和它的消息一起没了, 不能恢复。确定删除「{0}」?', <Object?>[task.title]))) {
       return;
     }
     try {
@@ -456,7 +457,7 @@ class _TasksPageState extends ConsumerState<TasksPage> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('删除失败: $e')));
+            .showSnackBar(SnackBar(content: Text(trf('删除失败: {0}', <Object?>[e]))));
       }
     }
   }
@@ -466,10 +467,10 @@ class _TasksPageState extends ConsumerState<TasksPage> {
     if (ids.isEmpty) return;
     final bool archived = _filter != _TaskFilter.archived;
     if (!await _confirm(
-        delete ? '批量删除' : (archived ? '批量归档' : '批量取消归档'),
+        delete ? tr('批量删除') : (archived ? tr('批量归档') : tr('批量取消归档')),
         delete
-            ? '删除选中的 ${ids.length} 个任务? 不能恢复。'
-            : '对选中的 ${ids.length} 个任务执行${archived ? '归档' : '取消归档'}?')) {
+            ? trf('删除选中的 {0} 个任务? 不能恢复。', <Object?>[ids.length])
+            : trf('对选中的 {0} 个任务执行{1}?', <Object?>[ids.length, archived ? tr('归档') : tr('取消归档')]))) {
       return;
     }
     try {
@@ -487,7 +488,7 @@ class _TasksPageState extends ConsumerState<TasksPage> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('批量操作失败: $e')));
+            .showSnackBar(SnackBar(content: Text(trf('批量操作失败: {0}', <Object?>[e]))));
       }
     }
   }
@@ -516,20 +517,20 @@ class _TasksPageState extends ConsumerState<TasksPage> {
         Row(children: [
           DropdownButton<String>(
             value: _sort,
-            items: const [
-              DropdownMenuItem(value: 'newest', child: Text('最新优先')),
-              DropdownMenuItem(value: 'oldest', child: Text('最旧优先')),
-              DropdownMenuItem(value: 'updated', child: Text('最近更新')),
+            items: [
+              DropdownMenuItem(value: 'newest', child: Text(tr('最新优先'))),
+              DropdownMenuItem(value: 'oldest', child: Text(tr('最旧优先'))),
+              DropdownMenuItem(value: 'updated', child: Text(tr('最近更新'))),
             ],
             onChanged: (v) => setState(() => _sort = v ?? 'newest'),
           ),
           const SizedBox(width: AppSpacing.md),
           DropdownButton<String?>(
             value: _agentFilter,
-            hint: const Text('全部 Agent'),
+            hint: Text(tr('全部 Agent')),
             items: [
-              const DropdownMenuItem<String?>(
-                  value: null, child: Text('全部 Agent')),
+              DropdownMenuItem<String?>(
+                  value: null, child: Text(tr('全部 Agent'))),
               for (final String a in agents)
                 DropdownMenuItem<String?>(value: a, child: Text(a)),
             ],
@@ -539,21 +540,21 @@ class _TasksPageState extends ConsumerState<TasksPage> {
           if (!_selecting)
             OutlinedButton(
               onPressed: () => setState(() => _selecting = true),
-              child: const Text('批量操作'),
+              child: Text(tr('批量操作')),
             ),
         ]),
         if (_selecting)
           Row(children: [
-            Text('已选 ${_selected.length} 个'),
+            Text(trf('已选 {0} 个', <Object?>[_selected.length])),
             const SizedBox(width: AppSpacing.sm),
             FilledButton(
               onPressed: _selected.isEmpty ? null : () => _batch(false),
-              child: Text(_filter == _TaskFilter.archived ? '取消归档' : '归档'),
+              child: Text(_filter == _TaskFilter.archived ? tr('取消归档') : tr('归档')),
             ),
             const SizedBox(width: AppSpacing.sm),
             OutlinedButton(
               onPressed: _selected.isEmpty ? null : () => _batch(true),
-              child: const Text('删除'),
+              child: Text(tr('删除')),
             ),
             const SizedBox(width: AppSpacing.sm),
             TextButton(
@@ -561,7 +562,7 @@ class _TasksPageState extends ConsumerState<TasksPage> {
                 _selecting = false;
                 _selected.clear();
               }),
-              child: const Text('取消'),
+              child: Text(tr('取消')),
             ),
           ]),
       ],
@@ -577,24 +578,24 @@ class _TasksPageState extends ConsumerState<TasksPage> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             PageHeader(
-              title: '任务',
+              title: tr('任务'),
               // 连接模式指示: 实时 = 事件驱动; 离线-轮询中 = SSE 断开超 30s 的回退。
               titleTrailing: Text(
                 _streamLive
-                    ? '实时'
-                    : (_fallbackPolling ? '离线-轮询中' : '重连中'),
+                    ? tr('实时')
+                    : (_fallbackPolling ? tr('离线-轮询中') : tr('重连中')),
                 style: Theme.of(context).textTheme.bodySmall,
               ),
               actions: <Widget>[
                 OutlinedButton.icon(
                   onPressed: _openNewFleetCardDialog,
                   icon: const Icon(Icons.assignment_add),
-                  label: const Text('新建任务卡'),
+                  label: Text(tr('新建任务卡')),
                 ),
                 FilledButton.icon(
                   onPressed: _openNewTaskDialog,
                   icon: const Icon(Icons.add),
-                  label: const Text('新建任务'),
+                  label: Text(tr('新建任务')),
                 ),
               ],
             ),
@@ -621,7 +622,7 @@ class _TasksPageState extends ConsumerState<TasksPage> {
             const SizedBox(height: AppSpacing.md),
             FilledButton(
               onPressed: () => _loadTasks(showSpinner: true),
-              child: const Text('重试'),
+              child: Text(tr('重试')),
             ),
           ],
         ),
@@ -633,31 +634,31 @@ class _TasksPageState extends ConsumerState<TasksPage> {
     final List<FleetTask> otherFleet = _fleet.otherTasks;
     final bool hasFleet = _fleet.tasks.isNotEmpty;
     if (_tasks.isEmpty && !hasFleet) {
-      return const EmptyState(icon: Icons.task_alt_outlined, title: '暂无任务', hint: '连接 agent 后, 在这里派任务');
+      return EmptyState(icon: Icons.task_alt_outlined, title: tr('暂无任务'), hint: tr('连接 agent 后, 在这里派任务'));
     }
     final List<TaskItem> visible = _visibleTasks;
     final List<Widget> fleetRows = <Widget>[
       if (inReview.isNotEmpty) ...<Widget>[
-        _FleetSectionLabel('待审 (${inReview.length})'),
+        _FleetSectionLabel(trf('待审 ({0})', <Object?>[inReview.length])),
         for (final FleetTask t in inReview) _FleetTaskRow(task: t, onReview: _reviewFleetTask),
       ],
       if (pendingHandoff.isNotEmpty) ...<Widget>[
-        _FleetSectionLabel('待接手 (${pendingHandoff.length})'),
+        _FleetSectionLabel(trf('待接手 ({0})', <Object?>[pendingHandoff.length])),
         for (final FleetTask t in pendingHandoff) _FleetTaskRow(task: t),
       ],
       if (leased.isNotEmpty) ...<Widget>[
-        const _FleetSectionLabel('租约中'),
+        _FleetSectionLabel(tr('租约中')),
         for (final FleetTask t in leased) _FleetTaskRow(task: t),
       ],
       if (otherFleet.isNotEmpty) ...<Widget>[
-        _FleetSectionLabel('任务卡 (${otherFleet.length})'),
+        _FleetSectionLabel(trf('任务卡 ({0})', <Object?>[otherFleet.length])),
         for (final FleetTask t in otherFleet) _FleetTaskRow(task: t),
       ],
-      if (hasFleet && visible.isNotEmpty) const _FleetSectionLabel('全部任务'),
+      if (hasFleet && visible.isNotEmpty) _FleetSectionLabel(tr('全部任务')),
     ];
     if (visible.isEmpty && fleetRows.isEmpty) {
-      return const EmptyState(
-          icon: Icons.task_alt_outlined, title: '这一类暂无任务', hint: '换个分类看看');
+      return EmptyState(
+          icon: Icons.task_alt_outlined, title: tr('这一类暂无任务'), hint: tr('换个分类看看'));
     }
     return ListView.separated(
       itemCount: fleetRows.length + visible.length,
@@ -693,17 +694,25 @@ class _TasksPageState extends ConsumerState<TasksPage> {
 }
 
 enum _TaskFilter {
-  open('未完成'),
-  submitted('待处理'),
-  working('进行中'),
-  completed('已完成'),
-  failed('失败'),
-  cancelled('已取消'),
-  archived('已归档'),
-  all('全部');
+  open,
+  submitted,
+  working,
+  completed,
+  failed,
+  cancelled,
+  archived,
+  all;
 
-  const _TaskFilter(this.label);
-  final String label;
+  String get label => switch (this) {
+        _TaskFilter.open => tr('未完成'),
+        _TaskFilter.submitted => tr('待处理'),
+        _TaskFilter.working => tr('进行中'),
+        _TaskFilter.completed => tr('已完成'),
+        _TaskFilter.failed => tr('失败'),
+        _TaskFilter.cancelled => tr('已取消'),
+        _TaskFilter.archived => tr('已归档'),
+        _TaskFilter.all => tr('全部'),
+      };
 }
 
 class _FleetSectionLabel extends StatelessWidget {
@@ -731,8 +740,8 @@ class _FleetTaskRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
     final String holder = task.holder == null
-        ? (task.assignee == null ? '持有人: 无 · ' : '待接手: ${task.assignee} · ')
-        : '持有人: ${task.holder} · ${task.currentAttempt ?? '-'} · ';
+        ? (task.assignee == null ? tr('持有人: 无 · ') : trf('待接手: {0} · ', <Object?>[task.assignee]))
+        : trf('持有人: {0} · {1} · ', <Object?>[task.holder, task.currentAttempt ?? '-']);
     return Card(
       margin: EdgeInsets.zero,
       child: Padding(
@@ -755,27 +764,27 @@ class _FleetTaskRow extends StatelessWidget {
             ),
             const SizedBox(height: AppSpacing.xs),
             Text(
-              '舰队 ${task.taskId} · $holder${fleetLeaseText(task.leaseExpires)}',
+              trf('舰队 {0} · {1}{2}', <Object?>[task.taskId, holder, fleetLeaseText(task.leaseExpires)]),
               style: theme.textTheme.bodySmall,
             ),
             if (task.leaseExpires != null)
               Text(
-                '租约到期: ${task.leaseExpires!.toLocal().toString().substring(0, 16)}',
+                trf('租约到期: {0}', <Object?>[task.leaseExpires!.toLocal().toString().substring(0, 16)]),
                 style: theme.textTheme.bodySmall,
               ),
             if (task.dispatcher != null || task.reviewer != null)
               Text(
-                '派单: ${task.dispatcher ?? '-'} · 验收: ${task.reviewer ?? '-'}',
+                trf('派单: {0} · 验收: {1}', <Object?>[task.dispatcher ?? '-', task.reviewer ?? '-']),
                 style: theme.textTheme.bodySmall,
               ),
             if (task.status == 'in_review' && onReview != null)
               Row(children: [
-                FilledButton(onPressed: () => onReview!(task, true), child: const Text('验收通过')),
+                FilledButton(onPressed: () => onReview!(task, true), child: Text(tr('验收通过'))),
                 const SizedBox(width: AppSpacing.sm),
-                OutlinedButton(onPressed: () => onReview!(task, false), child: const Text('退回')),
+                OutlinedButton(onPressed: () => onReview!(task, false), child: Text(tr('退回'))),
               ]),
             if (task.blocker.isNotEmpty && task.blocker != 'none')
-              Text('卡点: ${task.blocker}', style: theme.textTheme.bodySmall),
+              Text(trf('卡点: {0}', <Object?>[task.blocker]), style: theme.textTheme.bodySmall),
           ],
         ),
       ),
@@ -823,7 +832,7 @@ class _TaskListItem extends StatelessWidget {
                   ),
                   Chip(
                       label: Text(task.isArchived
-                          ? '已归档'
+                          ? tr('已归档')
                           : task.statusLabel)),
                   PopupMenuButton<String>(
                     onSelected: (String v) {
@@ -833,28 +842,28 @@ class _TaskListItem extends StatelessWidget {
                     itemBuilder: (_) => [
                       PopupMenuItem<String>(
                         value: 'archive',
-                        child: Text(task.isArchived ? '取消归档' : '归档'),
+                        child: Text(task.isArchived ? tr('取消归档') : tr('归档')),
                       ),
-                      const PopupMenuItem<String>(
+                      PopupMenuItem<String>(
                         value: 'delete',
-                        child: Text('删除'),
+                        child: Text(tr('删除')),
                       ),
                     ],
                   ),
                 ],
               ),
               const SizedBox(height: AppSpacing.xs),
-              Text('任务ID: ${task.taskId}',
+              Text(trf('任务ID: {0}', <Object?>[task.taskId]),
                   style: Theme.of(context).textTheme.bodySmall),
               Text('Agent: ${task.agentId}',
                   style: Theme.of(context).textTheme.bodySmall),
-              Text('重试次数: ${task.attemptCount}',
+              Text(trf('重试次数: {0}', <Object?>[task.attemptCount]),
                   style: Theme.of(context).textTheme.bodySmall),
               if (task.failureReason != null && task.failureReason!.isNotEmpty)
                 Padding(
                   padding: const EdgeInsets.only(top: AppSpacing.xs),
                   child: Text(
-                    '失败原因: ${task.failureReason}',
+                    trf('失败原因: {0}', <Object?>[task.failureReason]),
                     style: Theme.of(context)
                         .textTheme
                         .bodySmall
@@ -899,11 +908,11 @@ List<MapEntry<String, String>> _agentOptions(
     final Map<String, dynamic>? q =
         agent['quota'] as Map<String, dynamic>?;
     final String extra = <String>[
-      if (caps.isNotEmpty) '能力: ${caps.join('/')}',
+      if (caps.isNotEmpty) trf('能力: {0}', <Object?>[caps.join('/')]),
       if (q != null && q['quota_remaining_cents'] != null)
-        '额度剩 ${q['quota_remaining_cents']} 分',
+        trf('额度剩 {0} 分', <Object?>[q['quota_remaining_cents']]),
       if (q != null && q['can_accept'] == false)
-        '不可接活: ${q['accept_block_reason'] ?? '额度不足'}',
+        trf('不可接活: {0}', <Object?>[q['accept_block_reason'] ?? tr('额度不足')]),
     ].join(' · ');
     final String full = extra.isEmpty ? label : '$label ($extra)';
     out[id] = blocked == null ? full : '$full ($blocked)';
@@ -961,22 +970,22 @@ class _NewTaskDialogState extends State<_NewTaskDialog> {
   Widget build(BuildContext context) {
     if (widget.agents.isEmpty) {
       return AlertDialog(
-        title: const Text('新建任务'),
-        content: const Text('还没有连接 agent, 先连接一个再派任务'),
+        title: Text(tr('新建任务')),
+        content: Text(tr('还没有连接 agent, 先连接一个再派任务')),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(context).pop(),
-            child: const Text('取消'),
+            child: Text(tr('取消')),
           ),
-          const FilledButton(
+          FilledButton(
             onPressed: null,
-            child: Text('创建并派发'),
+            child: Text(tr('创建并派发')),
           ),
         ],
       );
     }
     return AlertDialog(
-      title: const Text('新建任务'),
+      title: Text(tr('新建任务')),
       content: SizedBox(
         width: 420,
         child: Form(
@@ -990,7 +999,7 @@ class _NewTaskDialogState extends State<_NewTaskDialog> {
                   // suspended 标签带拦截原因较长, 不展开会溢出。
                   isExpanded: true,
                   initialValue: _selectedAgentId,
-                  decoration: const InputDecoration(labelText: '指派给'),
+                  decoration: InputDecoration(labelText: tr('指派给')),
                   items: <DropdownMenuItem<String>>[
                     for (final MapEntry<String, String> o
                         in _agentOptions(widget.agents))
@@ -1000,7 +1009,7 @@ class _NewTaskDialogState extends State<_NewTaskDialog> {
                   onChanged: (value) =>
                       setState(() => _selectedAgentId = value),
                   validator: (value) {
-                    if (value == null || value.isEmpty) return '请选择 Agent';
+                    if (value == null || value.isEmpty) return tr('请选择 Agent');
                     for (final Map<String, dynamic> a in widget.agents) {
                       if (a['agent_id']?.toString() == value) {
                         final String? blocked = assignmentBlockReason(
@@ -1009,9 +1018,9 @@ class _NewTaskDialogState extends State<_NewTaskDialog> {
                         final Map<String, dynamic>? q =
                             a['quota'] as Map<String, dynamic>?;
                         if (q != null && q['can_accept'] == false) {
-                          return '额度不足/不可接活: '
-                              '${q['accept_block_reason'] ?? '额度已用完'}, '
-                              '换个成员或先调额度';
+                          return tr('额度不足/不可接活: ') +
+                              trf('{0}, ', <Object?>[q['accept_block_reason'] ?? tr('额度已用完')]) +
+                              tr('换个成员或先调额度');
                         }
                         return null;
                       }
@@ -1022,18 +1031,18 @@ class _NewTaskDialogState extends State<_NewTaskDialog> {
                 const SizedBox(height: AppSpacing.md),
                 TextFormField(
                   controller: _titleController,
-                  decoration: const InputDecoration(labelText: '任务标题'),
+                  decoration: InputDecoration(labelText: tr('任务标题')),
                   validator: (value) =>
-                      (value == null || value.trim().isEmpty) ? '请输入标题' : null,
+                      (value == null || value.trim().isEmpty) ? tr('请输入标题') : null,
                 ),
                 const SizedBox(height: AppSpacing.md),
                 DropdownButtonFormField<String>(
                   initialValue: _taskClass,
-                  decoration: const InputDecoration(labelText: '任务类别'),
-                  items: const [
-                    DropdownMenuItem(value: 'REQUIRED', child: Text('必需')),
+                  decoration: InputDecoration(labelText: tr('任务类别')),
+                  items: [
+                    DropdownMenuItem(value: 'REQUIRED', child: Text(tr('必需'))),
                     DropdownMenuItem(
-                        value: 'NON_ESSENTIAL', child: Text('非必需')),
+                        value: 'NON_ESSENTIAL', child: Text(tr('非必需'))),
                   ],
                   onChanged: (value) {
                     if (value != null) setState(() => _taskClass = value);
@@ -1042,10 +1051,10 @@ class _NewTaskDialogState extends State<_NewTaskDialog> {
                 const SizedBox(height: AppSpacing.md),
                 TextFormField(
                   controller: _bodyController,
-                  decoration: const InputDecoration(labelText: '任务正文'),
+                  decoration: InputDecoration(labelText: tr('任务正文')),
                   maxLines: 5,
                   validator: (value) => (value == null || value.trim().isEmpty)
-                      ? '请输入任务正文'
+                      ? tr('请输入任务正文')
                       : null,
                 ),
               ],
@@ -1056,7 +1065,7 @@ class _NewTaskDialogState extends State<_NewTaskDialog> {
       actions: [
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
-          child: const Text('取消'),
+          child: Text(tr('取消')),
         ),
         FilledButton(
           onPressed: () {
@@ -1070,7 +1079,7 @@ class _NewTaskDialogState extends State<_NewTaskDialog> {
               ),
             );
           },
-          child: const Text('创建并派发'),
+          child: Text(tr('创建并派发')),
         ),
       ],
     );

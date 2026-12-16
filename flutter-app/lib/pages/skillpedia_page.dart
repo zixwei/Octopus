@@ -8,6 +8,7 @@ import '../core/models.dart';
 import '../theme/app_theme.dart';
 import '../widgets/app_top_bar.dart';
 import '../widgets/markdown_view.dart';
+import '../core/l10n.dart';
 
 /// Skillpedia 技能库, 内嵌在 Octopus 里 (主人 2026-12-12: 不是丝滑接入,
 /// 是内嵌)。搜技能、看列表、点开看全文全在本页完成, 不跳网站;
@@ -82,7 +83,7 @@ class _SkillpediaPageState extends ConsumerState<SkillpediaPage> {
       setState(() {
         _status = status;
         _refreshNote = status.stale
-            ? '查新失败, 先用旧清单, 能正常搜和看。稍后点刷新再试。'
+            ? tr('查新失败, 先用旧清单, 能正常搜和看。稍后点刷新再试。')
             : null;
       });
       if (status.updated) {
@@ -91,7 +92,7 @@ class _SkillpediaPageState extends ConsumerState<SkillpediaPage> {
       }
     } catch (_) {
       if (!mounted) return;
-      setState(() => _refreshNote = '查新失败, 先用旧清单, 能正常搜和看。');
+      setState(() => _refreshNote = tr('查新失败, 先用旧清单, 能正常搜和看。'));
     } finally {
       if (mounted) setState(() => _refreshing = false);
     }
@@ -111,14 +112,14 @@ class _SkillpediaPageState extends ConsumerState<SkillpediaPage> {
       setState(() {
         _status = status;
         _refreshNote = status.stale
-            ? '刷新失败, 先用旧清单, 能正常搜和看。稍后再试。'
-            : (status.updated ? '已更新到最新清单。' : '已经是最新清单。');
+            ? tr('刷新失败, 先用旧清单, 能正常搜和看。稍后再试。')
+            : (status.updated ? tr('已更新到最新清单。') : tr('已经是最新清单。'));
       });
       await _search();
       if (mounted) setState(() => _status = status);
     } catch (_) {
       if (!mounted) return;
-      setState(() => _refreshNote = '刷新失败, 先用旧清单, 能正常搜和看。');
+      setState(() => _refreshNote = tr('刷新失败, 先用旧清单, 能正常搜和看。'));
     } finally {
       if (mounted) setState(() => _refreshing = false);
     }
@@ -198,10 +199,10 @@ class _SkillpediaPageState extends ConsumerState<SkillpediaPage> {
         children: <Widget>[
           PageHeader(
             title: 'Skillpedia',
-            subtitle: '不用跳网站, 在 Octopus 里直接搜技能、点开看全文。',
+            subtitle: tr('不用跳网站, 在 Octopus 里直接搜技能、点开看全文。'),
             actions: <Widget>[
               IconButton(
-                tooltip: '刷新清单',
+                tooltip: tr('刷新清单'),
                 onPressed: _loading || _refreshing
                     ? null
                     : () => _manualRefresh(),
@@ -228,10 +229,10 @@ class _SkillpediaPageState extends ConsumerState<SkillpediaPage> {
           ],
           if (_status?.stale == true) ...<Widget>[
             const SizedBox(height: AppSpacing.sm),
-            const _StaleBanner(
+            _StaleBanner(
               text:
-                  '现在看的是旧清单: 新的暂时拉不到, 内容可能不是最新。'
-                  '不影响搜和看, 稍后点右上角刷新再试。',
+                  tr('现在看的是旧清单: 新的暂时拉不到, 内容可能不是最新。') +
+                  tr('不影响搜和看, 稍后点右上角刷新再试。'),
             ),
           ],
           const SizedBox(height: AppSpacing.md),
@@ -242,9 +243,9 @@ class _SkillpediaPageState extends ConsumerState<SkillpediaPage> {
                 flex: 3,
                 child: TextField(
                   controller: _queryController,
-                  decoration: const InputDecoration(
-                    labelText: '关键词',
-                    hintText: '比如: 视频、期权、ffmpeg',
+                  decoration: InputDecoration(
+                    labelText: tr('关键词'),
+                    hintText: tr('比如: 视频、期权、ffmpeg'),
                     prefixIcon: Icon(Icons.search),
                   ),
                   textInputAction: TextInputAction.search,
@@ -256,9 +257,9 @@ class _SkillpediaPageState extends ConsumerState<SkillpediaPage> {
                 flex: 2,
                 child: TextField(
                   controller: _categoryController,
-                  decoration: const InputDecoration(
-                    labelText: '分类 (不填 = 全部)',
-                    hintText: '比如: video',
+                  decoration: InputDecoration(
+                    labelText: tr('分类 (不填 = 全部)'),
+                    hintText: tr('比如: video'),
                   ),
                   textInputAction: TextInputAction.search,
                   onSubmitted: (_) => _search(),
@@ -273,12 +274,12 @@ class _SkillpediaPageState extends ConsumerState<SkillpediaPage> {
                         height: 16,
                         child: CircularProgressIndicator(strokeWidth: 2),
                       )
-                    : const Text('搜索'),
+                    : Text(tr('搜索')),
               ),
               const SizedBox(width: AppSpacing.sm),
               TextButton(
                 onPressed: _searching ? null : _clear,
-                child: const Text('清空'),
+                child: Text(tr('清空')),
               ),
             ],
           ),
@@ -305,13 +306,13 @@ class _SkillpediaPageState extends ConsumerState<SkillpediaPage> {
 
   Widget _buildBody(ThemeData theme) {
     if (_loading) {
-      return const Center(
+      return Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
             CircularProgressIndicator(),
             SizedBox(height: AppSpacing.md),
-            Text('正在打开技能库, 第一次可能要等一会儿...'),
+            Text(tr('正在打开技能库, 第一次可能要等一会儿...')),
           ],
         ),
       );
@@ -325,19 +326,19 @@ class _SkillpediaPageState extends ConsumerState<SkillpediaPage> {
             const SizedBox(height: AppSpacing.md),
             Text(_error!, textAlign: TextAlign.center),
             const SizedBox(height: AppSpacing.md),
-            FilledButton(onPressed: () => _load(), child: const Text('重试')),
+            FilledButton(onPressed: () => _load(), child: Text(tr('重试'))),
           ],
         ),
       );
     }
     if (_searched && _results.isEmpty) {
-      return const Center(
+      return Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
             Icon(Icons.search_off_outlined, size: 40),
             SizedBox(height: AppSpacing.md),
-            Text('没找到这样的技能。换个关键词, 或把分类清空再搜。', textAlign: TextAlign.center),
+            Text(tr('没找到这样的技能。换个关键词, 或把分类清空再搜。'), textAlign: TextAlign.center),
           ],
         ),
       );
@@ -347,11 +348,11 @@ class _SkillpediaPageState extends ConsumerState<SkillpediaPage> {
       children: <Widget>[
         if (_error != null) ...<Widget>[
           Text(_error!, style: TextStyle(color: theme.colorScheme.error)),
-          const Text('下面显示的是上次搜到的结果。'),
+          Text(tr('下面显示的是上次搜到的结果。')),
           const SizedBox(height: AppSpacing.sm),
         ],
         Text(
-          '找到 $_total 个技能, 下面显示 ${_results.length} 个, 点开看全文。',
+          trf('找到 {0} 个技能, 下面显示 {1} 个, 点开看全文。', <Object?>[_total, _results.length]),
           style: theme.textTheme.bodySmall,
         ),
         const SizedBox(height: AppSpacing.sm),
@@ -484,20 +485,20 @@ class _SkillDetailPageState extends ConsumerState<SkillDetailPage> {
           AppTopBar(
             pageTitle: widget.entry.displayName,
             leading: IconButton(
-              tooltip: '返回',
+              tooltip: tr('返回'),
               icon: const Icon(Icons.arrow_back, size: 18),
               onPressed: () => Navigator.of(context).maybePop(),
             ),
           ),
           Expanded(
             child: _loading
-                ? const Center(
+                ? Center(
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: <Widget>[
                         CircularProgressIndicator(),
                         SizedBox(height: AppSpacing.md),
-                        Text('正在打开这个技能的全文...'),
+                        Text(tr('正在打开这个技能的全文...')),
                       ],
                     ),
                   )
@@ -512,7 +513,7 @@ class _SkillDetailPageState extends ConsumerState<SkillDetailPage> {
                         const SizedBox(height: AppSpacing.md),
                         FilledButton(
                           onPressed: () => _load(),
-                          child: const Text('重试'),
+                          child: Text(tr('重试')),
                         ),
                       ],
                     ),
@@ -533,10 +534,10 @@ class _SkillDetailPageState extends ConsumerState<SkillDetailPage> {
                         if (detail?.stale == true ||
                             detail?.index.stale == true) ...<Widget>[
                           const SizedBox(height: AppSpacing.sm),
-                          const _StaleBanner(
+                          _StaleBanner(
                             text:
-                                '现在看的是上次存好的旧版本: 新的暂时拉不到, '
-                                '内容可能不是最新。稍后回来再打开一次。',
+                                tr('现在看的是上次存好的旧版本: 新的暂时拉不到, ') +
+                                tr('内容可能不是最新。稍后回来再打开一次。'),
                           ),
                         ],
                         if (detail != null &&
@@ -546,7 +547,7 @@ class _SkillDetailPageState extends ConsumerState<SkillDetailPage> {
                         ],
                         const SizedBox(height: AppSpacing.md),
                         if (detail == null || detail.content.trim().isEmpty)
-                          const Text('这个技能暂时没有全文内容, 回列表看别的技能。')
+                          Text(tr('这个技能暂时没有全文内容, 回列表看别的技能。'))
                         else
                           MarkdownView(markdown: detail.content),
                       ],

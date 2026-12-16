@@ -9,6 +9,7 @@ import '../core/models.dart';
 import '../core/vendor_logos.dart' show VendorAvatar;
 import '../theme/app_theme.dart';
 import 'project_dialog.dart';
+import '../core/l10n.dart';
 
 /// 全局看板右侧抽屉 (双区: 共识与进度 + 任务板)。
 ///
@@ -146,20 +147,20 @@ class _GlobalBoardPaneState extends ConsumerState<GlobalBoardPane> {
       await _load(silent: true);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('已发布到全局看板'),
+        SnackBar(
+          content: Text(tr('已发布到全局看板')),
           duration: Duration(seconds: 2),
         ),
       );
     } on ApiException catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('发布失败: ${e.message}')),
+        SnackBar(content: Text(trf('发布失败: {0}', <Object?>[e.message]))),
       );
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('发布失败: $e')),
+        SnackBar(content: Text(trf('发布失败: {0}', <Object?>[e]))),
       );
     } finally {
       if (mounted) setState(() => _posting = false);
@@ -174,7 +175,7 @@ class _GlobalBoardPaneState extends ConsumerState<GlobalBoardPane> {
     } on ApiException catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('操作失败: ${e.message}')),
+        SnackBar(content: Text(trf('操作失败: {0}', <Object?>[e.message]))),
       );
     }
   }
@@ -183,12 +184,12 @@ class _GlobalBoardPaneState extends ConsumerState<GlobalBoardPane> {
     final String snippet = post.content.length > 120
         ? '${post.content.substring(0, 120)}...'
         : post.content;
-    final String quote = '[看板引用 · ${post.kindLabel}] $snippet';
+    final String quote = trf('[看板引用 · {0}] {1}', <Object?>[post.kindLabel, snippet]);
     await Clipboard.setData(ClipboardData(text: quote));
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('已复制引用内容，可直接粘贴到当前群聊或私聊'),
+      SnackBar(
+        content: Text(tr('已复制引用内容，可直接粘贴到当前群聊或私聊')),
         duration: Duration(seconds: 2),
       ),
     );
@@ -207,7 +208,7 @@ class _GlobalBoardPaneState extends ConsumerState<GlobalBoardPane> {
     final List<Agent> candidates = widget.projectAgents;
     if (candidates.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('当前项目暂无成员，请先在顶部「管理成员」中添加 Agent')),
+        SnackBar(content: Text(tr('当前项目暂无成员，请先在顶部「管理成员」中添加 Agent'))),
       );
       return;
     }
@@ -229,12 +230,12 @@ class _GlobalBoardPaneState extends ConsumerState<GlobalBoardPane> {
       await _load(silent: true);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('已派发任务给 @${res.agentId}')),
+        SnackBar(content: Text(trf('已派发任务给 @{0}', <Object?>[res.agentId]))),
       );
     } on ApiException catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('派单失败: ${e.message}')),
+        SnackBar(content: Text(trf('派单失败: {0}', <Object?>[e.message]))),
       );
     }
   }
@@ -263,8 +264,8 @@ class _GlobalBoardPaneState extends ConsumerState<GlobalBoardPane> {
               Expanded(
                 child: Text(
                   widget.project != null
-                      ? '项目看板 · ${widget.project!.name}'
-                      : '全局看板',
+                      ? trf('项目看板 · {0}', <Object?>[widget.project!.name])
+                      : tr('全局看板'),
                   style: theme.textTheme.titleSmall,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
@@ -273,7 +274,7 @@ class _GlobalBoardPaneState extends ConsumerState<GlobalBoardPane> {
               if (widget.project != null && widget.onRenameProject != null)
                 IconButton(
                   key: const Key('project-rename-button'),
-                  tooltip: '项目更名',
+                  tooltip: tr('项目更名'),
                   iconSize: 16,
                   visualDensity: VisualDensity.compact,
                   onPressed: widget.onRenameProject,
@@ -281,7 +282,7 @@ class _GlobalBoardPaneState extends ConsumerState<GlobalBoardPane> {
                 ),
               IconButton(
                 key: const Key('global-board-refresh'),
-                tooltip: '刷新全局看板',
+                tooltip: tr('刷新全局看板'),
                 iconSize: 18,
                 visualDensity: VisualDensity.compact,
                 onPressed: () => _load(),
@@ -289,7 +290,7 @@ class _GlobalBoardPaneState extends ConsumerState<GlobalBoardPane> {
               ),
               IconButton(
                 key: const Key('global-board-close'),
-                tooltip: '收起全局看板',
+                tooltip: tr('收起全局看板'),
                 iconSize: 18,
                 visualDensity: VisualDensity.compact,
                 onPressed: widget.onClose,
@@ -306,7 +307,7 @@ class _GlobalBoardPaneState extends ConsumerState<GlobalBoardPane> {
             padding: const EdgeInsets.fromLTRB(
                 AppSpacing.md, 0, AppSpacing.md, AppSpacing.sm),
             child: widget.projectAgents.isEmpty
-                ? Text('暂无参与成员', style: theme.textTheme.labelMedium)
+                ? Text(tr('暂无参与成员'), style: theme.textTheme.labelMedium)
                 : Wrap(
                     spacing: AppSpacing.sm,
                     runSpacing: AppSpacing.xs,
@@ -335,7 +336,7 @@ class _GlobalBoardPaneState extends ConsumerState<GlobalBoardPane> {
               Expanded(
                 child: _ZoneTabButton(
                   key: const Key('board-zone-consensus'),
-                  label: '共识与进度 (${consensus.length})',
+                  label: trf('共识与进度 ({0})', <Object?>[consensus.length]),
                   selected: _zoneIndex == 0,
                   onTap: () => setState(() => _zoneIndex = 0),
                 ),
@@ -344,7 +345,7 @@ class _GlobalBoardPaneState extends ConsumerState<GlobalBoardPane> {
               Expanded(
                 child: _ZoneTabButton(
                   key: const Key('board-zone-tasks'),
-                  label: '任务板 (${activeTasks.length})',
+                  label: trf('任务板 ({0})', <Object?>[activeTasks.length]),
                   selected: _zoneIndex == 1,
                   onTap: () => setState(() => _zoneIndex = 1),
                 ),
@@ -362,7 +363,7 @@ class _GlobalBoardPaneState extends ConsumerState<GlobalBoardPane> {
                       child: Padding(
                         padding: const EdgeInsets.all(AppSpacing.lg),
                         child: Text(
-                          '当前连接的 Hub 版本暂不支持全局看板接口，升级 Hub 后自动启用。',
+                          tr('当前连接的 Hub 版本暂不支持全局看板接口，升级 Hub 后自动启用。'),
                           textAlign: TextAlign.center,
                           style: theme.textTheme.labelMedium,
                         ),
@@ -381,7 +382,7 @@ class _GlobalBoardPaneState extends ConsumerState<GlobalBoardPane> {
                                 const SizedBox(height: AppSpacing.sm),
                                 OutlinedButton(
                                   onPressed: _load,
-                                  child: const Text('重试'),
+                                  child: Text(tr('重试')),
                                 ),
                               ],
                             ),
@@ -401,7 +402,7 @@ class _GlobalBoardPaneState extends ConsumerState<GlobalBoardPane> {
                     key: const Key('board-composer-open'),
                     onPressed: () => setState(() => _composerOpen = true),
                     icon: const Icon(Icons.add, size: 16),
-                    label: const Text('发布共识 / 进度'),
+                    label: Text(tr('发布共识 / 进度')),
                   )
                 : Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -409,19 +410,19 @@ class _GlobalBoardPaneState extends ConsumerState<GlobalBoardPane> {
                       Row(
                         children: <Widget>[
                           _KindChip(
-                            label: '共识',
+                            label: tr('共识'),
                             selected: _selectedKind == 'fact',
                             onTap: () => setState(() => _selectedKind = 'fact'),
                           ),
                           const SizedBox(width: AppSpacing.xs),
                           _KindChip(
-                            label: '规范',
+                            label: tr('规范'),
                             selected: _selectedKind == 'rule',
                             onTap: () => setState(() => _selectedKind = 'rule'),
                           ),
                           const SizedBox(width: AppSpacing.xs),
                           _KindChip(
-                            label: '交接',
+                            label: tr('交接'),
                             selected: _selectedKind == 'handoff_note',
                             onTap: () => setState(
                                 () => _selectedKind = 'handoff_note'),
@@ -441,11 +442,11 @@ class _GlobalBoardPaneState extends ConsumerState<GlobalBoardPane> {
                                   TextSelection.collapsed(
                                       offset: _composer.text.length);
                             },
-                            child: const Text('@全体'),
+                            child: Text(tr('@全体')),
                           ),
                           const Spacer(),
                           IconButton(
-                            tooltip: '收起输入',
+                            tooltip: tr('收起输入'),
                             iconSize: 16,
                             visualDensity: VisualDensity.compact,
                             padding: EdgeInsets.zero,
@@ -468,9 +469,9 @@ class _GlobalBoardPaneState extends ConsumerState<GlobalBoardPane> {
                               maxLines: 3,
                               textInputAction: TextInputAction.send,
                               onSubmitted: (_) => _submitPost(),
-                              decoration: const InputDecoration(
+                              decoration: InputDecoration(
                                 isDense: true,
-                                hintText: '发布共识、项目进度或规范...',
+                                hintText: tr('发布共识、项目进度或规范...'),
                                 contentPadding: EdgeInsets.symmetric(
                                   horizontal: AppSpacing.sm,
                                   vertical: AppSpacing.sm,
@@ -488,7 +489,7 @@ class _GlobalBoardPaneState extends ConsumerState<GlobalBoardPane> {
                                 vertical: AppSpacing.sm,
                               ),
                             ),
-                            child: Text(_posting ? '...' : '发布'),
+                            child: Text(_posting ? '...' : tr('发布')),
                           ),
                         ],
                       ),
@@ -504,7 +505,7 @@ class _GlobalBoardPaneState extends ConsumerState<GlobalBoardPane> {
               key: const Key('board-quick-task-button'),
               onPressed: _openQuickTask,
               icon: const Icon(Icons.add_task, size: 16),
-              label: Text(widget.project != null ? '发布项目任务' : '快速发布任务'),
+              label: Text(widget.project != null ? tr('发布项目任务') : tr('快速发布任务')),
             ),
           ),
         ],
@@ -519,7 +520,7 @@ class _GlobalBoardPaneState extends ConsumerState<GlobalBoardPane> {
         child: Padding(
           padding: const EdgeInsets.all(AppSpacing.lg),
           child: Text(
-            '暂无共识与进度记录。\n在下方发布后，所有成员与群聊小组均可对照查看。',
+            tr('暂无共识与进度记录。\n在下方发布后，所有成员与群聊小组均可对照查看。'),
             textAlign: TextAlign.center,
             style: theme.textTheme.labelMedium,
           ),
@@ -558,7 +559,7 @@ class _GlobalBoardPaneState extends ConsumerState<GlobalBoardPane> {
                       color: AppColors.accent.withValues(alpha: 0.16),
                     ),
                     child: Text(
-                      p.pinned ? '置顶 · ${p.kindLabel}' : p.kindLabel,
+                      p.pinned ? trf('置顶 · {0}', <Object?>[p.kindLabel]) : p.kindLabel,
                       style: theme.textTheme.labelSmall?.copyWith(
                         color: AppColors.accent,
                         fontWeight: FontWeight.w600,
@@ -568,14 +569,14 @@ class _GlobalBoardPaneState extends ConsumerState<GlobalBoardPane> {
                   const SizedBox(width: AppSpacing.xs),
                   Expanded(
                     child: Text(
-                      p.author == 'owner' ? '主人' : p.author,
+                      p.author == 'owner' ? tr('主人') : p.author,
                       style: theme.textTheme.labelSmall,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
                   ),
                   IconButton(
-                    tooltip: p.pinned ? '取消置顶' : '置顶',
+                    tooltip: p.pinned ? tr('取消置顶') : tr('置顶'),
                     iconSize: 15,
                     visualDensity: VisualDensity.compact,
                     padding: EdgeInsets.zero,
@@ -588,7 +589,7 @@ class _GlobalBoardPaneState extends ConsumerState<GlobalBoardPane> {
                     ),
                   ),
                   IconButton(
-                    tooltip: '复制引用到当前对话',
+                    tooltip: tr('复制引用到当前对话'),
                     iconSize: 15,
                     visualDensity: VisualDensity.compact,
                     padding: EdgeInsets.zero,
@@ -630,7 +631,7 @@ class _GlobalBoardPaneState extends ConsumerState<GlobalBoardPane> {
         child: Padding(
           padding: const EdgeInsets.all(AppSpacing.lg),
           child: Text(
-            '当前没有进行中的任务。',
+            tr('当前没有进行中的任务。'),
             textAlign: TextAlign.center,
             style: theme.textTheme.labelMedium,
           ),
@@ -685,7 +686,7 @@ class _GlobalBoardPaneState extends ConsumerState<GlobalBoardPane> {
         if (notices.isNotEmpty) ...<Widget>[
           Padding(
             padding: const EdgeInsets.symmetric(vertical: AppSpacing.xs),
-            child: Text('看板点名记录', style: theme.textTheme.labelSmall),
+            child: Text(tr('看板点名记录'), style: theme.textTheme.labelSmall),
           ),
           for (final BlackboardPost n in notices)
             Container(
@@ -805,17 +806,17 @@ class _ProjectMemberChip extends StatelessWidget {
   final bool hasPendingApproval;
 
   String get _label {
-    if (agent.presenceState == 'lease_expired') return '租约到期';
+    if (agent.presenceState == 'lease_expired') return tr('租约到期');
     switch (state) {
       case AgentState.running:
-        return '运行中';
+        return tr('运行中');
       case AgentState.idle:
-        return '在线';
+        return tr('在线');
       case AgentState.waiting:
-        return hasPendingApproval ? '等批准' : '还没连上';
+        return hasPendingApproval ? tr('等批准') : tr('还没连上');
       case AgentState.offline:
-        if (agent.isDisconnected) return '已断开';
-        return agent.status.toLowerCase() == 'suspended' ? '已暂停' : '离线';
+        if (agent.isDisconnected) return tr('已断开');
+        return agent.status.toLowerCase() == 'suspended' ? tr('已暂停') : tr('离线');
     }
   }
 

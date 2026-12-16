@@ -14,6 +14,7 @@ import '../core/tunnel.dart';
 import 'agents_page.dart' show kSeedAgentIds;
 import '../theme/app_theme.dart';
 import '../widgets/app_top_bar.dart';
+import '../core/l10n.dart';
 
 enum _ApprovalFilter { all, pending, granted, denied }
 
@@ -128,7 +129,7 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
       if (!mounted) return;
       setState(() {
         _loading = false;
-        _error = e is ApiException ? e.message : '加载审批列表失败';
+        _error = e is ApiException ? e.message : tr('加载审批列表失败');
       });
     }
   }
@@ -159,7 +160,7 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
   }
 
   Future<void> _decide(Approval approval, bool approve) async {
-    final reason = await _promptReason(approve ? '批准审批' : '拒绝审批');
+    final reason = await _promptReason(approve ? tr('批准审批') : tr('拒绝审批'));
     if (reason == null) return;
     try {
       final client = ref.read(apiClientProvider);
@@ -175,7 +176,7 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
     } catch (e) {
       if (!mounted) return;
       final message =
-          e is ApiException ? e.message : (approve ? '批准失败' : '拒绝失败');
+          e is ApiException ? e.message : (approve ? tr('批准失败') : tr('拒绝失败'));
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(message)),
       );
@@ -191,17 +192,17 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
           title: Text(title),
           content: TextField(
             controller: controller,
-            decoration: const InputDecoration(labelText: '原因 (可留空)'),
+            decoration: InputDecoration(labelText: tr('原因 (可留空)')),
             maxLines: 3,
           ),
           actions: [
             TextButton(
               onPressed: () => Navigator.of(dialogContext).pop(),
-              child: const Text('取消'),
+              child: Text(tr('取消')),
             ),
             FilledButton(
               onPressed: () => Navigator.of(dialogContext).pop(controller.text),
-              child: const Text('确认'),
+              child: Text(tr('确认')),
             ),
           ],
         );
@@ -212,11 +213,11 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
   String _statusLabel(String status) {
     switch (status) {
       case 'pending':
-        return '待处理';
+        return tr('待处理');
       case 'granted':
-        return '已批准';
+        return tr('已批准');
       case 'denied':
-        return '已拒绝';
+        return tr('已拒绝');
       default:
         return status;
     }
@@ -225,13 +226,13 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
   String _kindLabel(String? kind) {
     switch (kind) {
       case 'irreversible':
-        return '不可逆';
+        return tr('不可逆');
       case 'spend':
-        return '花钱';
+        return tr('花钱');
       case 'overreach':
-        return '越权';
+        return tr('越权');
       default:
-        return '高风险动作';
+        return tr('高风险动作');
     }
   }
 
@@ -246,14 +247,14 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
   String _consequence(Approval a) {
     switch (a.operation) {
       case 'budget.limit.set':
-        return '批准后, 可以把租户 ${a.target} 的预算限额改成申请里的金额。';
+        return trf('批准后, 可以把租户 {0} 的预算限额改成申请里的金额。', <Object?>[a.target]);
       case _actionCardOperation:
         final FleetActionCard? card = _fleet.cardForApproval(a.approvalId);
         final String what = card?.action ?? a.reason;
-        return '操作卡 ${a.target}: 批准后, ${a.requestedBy} 可以执行一次「$what」。'
-            '只有你能批准; 卡片只是记录。';
+        return trf('操作卡 {0}: 批准后, {1} 可以执行一次「{2}」。', <Object?>[a.target, a.requestedBy, what]) +
+            tr('只有你能批准; 卡片只是记录。');
       default:
-        return '批准后, 将允许对「${a.target}」执行「${a.operation}」。';
+        return trf('批准后, 将允许对「{0}」执行「{1}」。', <Object?>[a.target, a.operation]);
     }
   }
 
@@ -277,12 +278,12 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
       await showDialog<void>(
         context: context,
         builder: (BuildContext ctx) => AlertDialog(
-          title: Text('把这串发给 ${agent.displayName}'),
+          title: Text(trf('把这串发给 {0}', <Object?>[agent.displayName])),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              const Text('15 分钟内有效, 只能用一次。它凭这串连进来就会自动接入, 不用再批准。'),
+              Text(tr('15 分钟内有效, 只能用一次。它凭这串连进来就会自动接入, 不用再批准。')),
               const SizedBox(height: AppSpacing.sm),
               SelectableText(connectString),
             ],
@@ -293,7 +294,7 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
                 await Clipboard.setData(ClipboardData(text: connectString));
                 if (ctx.mounted) Navigator.of(ctx).pop();
               },
-              child: const Text('复制并关闭'),
+              child: Text(tr('复制并关闭')),
             ),
           ],
         ),
@@ -301,7 +302,7 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text(e is ApiException ? e.message : '生成连接码失败')));
+          content: Text(e is ApiException ? e.message : tr('生成连接码失败'))));
     }
   }
 
@@ -318,15 +319,15 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
             Row(
               children: <Widget>[
                 Expanded(
-                  child: Text('成员准入 · ${agent.displayName}',
+                  child: Text(trf('成员准入 · {0}', <Object?>[agent.displayName]),
                       style: theme.textTheme.titleMedium),
                 ),
-                const Chip(label: Text('还没连上')),
+                Chip(label: Text(tr('还没连上'))),
               ],
             ),
             const SizedBox(height: AppSpacing.xs),
-            const Text('档案已建好, 它还没连进来。不用批准接入: '
-                '生成连接码发给它, 它凭连接码连进来就会自动接入。'),
+            Text(tr('档案已建好, 它还没连进来。不用批准接入: ') +
+                tr('生成连接码发给它, 它凭连接码连进来就会自动接入。')),
             const SizedBox(height: AppSpacing.sm),
             ListenableBuilder(
               listenable: tunnel,
@@ -334,12 +335,12 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
                 mainAxisAlignment: MainAxisAlignment.end,
                 children: <Widget>[
                   if (!tunnel.isConnected && !ref.read(authStoreProvider).isRemote)
-                    const Expanded(
-                        child: Text('远程连接还没打开: 先到设置里打开「远程连接」。')),
+                    Expanded(
+                        child: Text(tr('远程连接还没打开: 先到设置里打开「远程连接」。'))),
                   FilledButton(
                     onPressed:
                         (tunnel.isConnected || ref.read(authStoreProvider).isRemote) ? () => _makeCodeFor(agent) : null,
-                    child: const Text('生成连接码'),
+                    child: Text(tr('生成连接码')),
                   ),
                 ],
               ),
@@ -362,22 +363,22 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
           children: [
             PageHeader(
               title: _pendingCount > 0
-                  ? '待批准、$_pendingCount 项 · 需你处理'
-                  : '待批准',
+                  ? trf('待批准、{0} 项 · 需你处理', <Object?>[_pendingCount])
+                  : tr('待批准'),
               subtitle: (!_loading && _error == null && _pendingCount == 0)
-                  ? '全部处理完了'
+                  ? tr('全部处理完了')
                   : null,
             ),
             const SizedBox(height: AppSpacing.md),
             Wrap(
               spacing: AppSpacing.sm,
               children: [
-                _buildFilterChip('全部', _ApprovalFilter.all),
-                _buildFilterChip('待处理', _ApprovalFilter.pending),
-                _buildFilterChip('已批准', _ApprovalFilter.granted),
-                _buildFilterChip('已拒绝', _ApprovalFilter.denied),
+                _buildFilterChip(tr('全部'), _ApprovalFilter.all),
+                _buildFilterChip(tr('待处理'), _ApprovalFilter.pending),
+                _buildFilterChip(tr('已批准'), _ApprovalFilter.granted),
+                _buildFilterChip(tr('已拒绝'), _ApprovalFilter.denied),
                 if (_fallbackPolling)
-                  Text('离线-轮询中', style: theme.textTheme.labelMedium),
+                  Text(tr('离线-轮询中'), style: theme.textTheme.labelMedium),
               ],
             ),
             const SizedBox(height: AppSpacing.md),
@@ -410,7 +411,7 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
             const SizedBox(height: AppSpacing.sm),
             FilledButton(
               onPressed: () => _load(),
-              child: const Text('重试'),
+              child: Text(tr('重试')),
             ),
           ],
         ),
@@ -419,8 +420,8 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
     final List<Agent> members =
         _showPendingMembers ? _pendingMembers : const <Agent>[];
     if (items.isEmpty && members.isEmpty) {
-      return const Center(
-        child: EmptyState(icon: Icons.verified_outlined, title: '暂无审批', hint: '需要你批准的事项会出现在这里'),
+      return Center(
+        child: EmptyState(icon: Icons.verified_outlined, title: tr('暂无审批'), hint: tr('需要你批准的事项会出现在这里')),
       );
     }
     return ListView.separated(
@@ -455,7 +456,7 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
                       children: [
                         Text(
                             approval.operation == _actionCardOperation
-                                ? '操作卡 · ${_kindLabel(_fleet.cardForApproval(approval.approvalId)?.kind)}'
+                                ? trf('操作卡 · {0}', <Object?>[_kindLabel(_fleet.cardForApproval(approval.approvalId)?.kind)])
                                 : approval.operation,
                             style: theme.textTheme.titleMedium),
                         const SizedBox(height: AppSpacing.xs),
@@ -469,7 +470,7 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
             ),
             const SizedBox(height: AppSpacing.xs),
             Text(
-              '申请人: ${approval.requestedBy}  ·  ${_formatDateTime(approval.createdAt)}',
+              trf('申请人: {0}  ·  {1}', <Object?>[approval.requestedBy, _formatDateTime(approval.createdAt)]),
               style: theme.textTheme.bodySmall,
             ),
             const SizedBox(height: AppSpacing.xs),
@@ -479,16 +480,16 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
               const Divider(),
               const SizedBox(height: AppSpacing.sm),
               Text(
-                '原因: ${approval.reason.isNotEmpty ? approval.reason : '无'}',
+                trf('原因: {0}', <Object?>[approval.reason.isNotEmpty ? approval.reason : tr('无')]),
               ),
               const SizedBox(height: AppSpacing.xs),
               Text(
-                '决策人: ${approval.decidedBy.isEmpty ? '-' : approval.decidedBy}',
+                trf('决策人: {0}', <Object?>[approval.decidedBy.isEmpty ? '-' : approval.decidedBy]),
               ),
               const SizedBox(height: AppSpacing.xs),
-              Text('决策时间: ${_formatDateTime(approval.decidedAt)}'),
+              Text(trf('决策时间: {0}', <Object?>[_formatDateTime(approval.decidedAt)])),
               const SizedBox(height: AppSpacing.xs),
-              Text('是否已使用: ${approval.used ? '是' : '否'}'),
+              Text(trf('是否已使用: {0}', <Object?>[approval.used ? tr('是') : tr('否')])),
             ],
             if (approval.status == 'pending') ...[
               const SizedBox(height: AppSpacing.sm),
@@ -497,12 +498,12 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
                 children: [
                   OutlinedButton(
                     onPressed: () => _decide(approval, false),
-                    child: const Text('拒绝'),
+                    child: Text(tr('拒绝')),
                   ),
                   const SizedBox(width: AppSpacing.sm),
                   FilledButton(
                     onPressed: () => _decide(approval, true),
-                    child: const Text('批准'),
+                    child: Text(tr('批准')),
                   ),
                 ],
               ),

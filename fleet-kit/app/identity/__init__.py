@@ -136,6 +136,14 @@ def _touch_presence(tenant_id, agent_id) -> None:
         pass
 
 
+def touch_presence(tenant_id, agent_id) -> None:
+    """Public presence renewal for long-lived authenticated
+    connections (deliveries long-poll): auth only runs once when the
+    connection opens, so a hanging connection must renew last_seen
+    itself or its owner flickers offline mid-connection."""
+    _touch_presence(tenant_id, agent_id)
+
+
 def valid_tenant_id(tenant_id) -> bool:
     return isinstance(tenant_id, str) and bool(TENANT_ID_PATTERN.match(tenant_id))
 

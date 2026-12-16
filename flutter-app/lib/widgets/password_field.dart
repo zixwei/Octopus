@@ -1,11 +1,12 @@
 import 'package:flutter/material.dart';
+import '../core/l10n.dart';
 
 /// 密码/密钥输入框 (#o7kqvu): 默认隐藏, 右侧小眼睛切换显示/隐藏。
 /// 全应用密码框统一走这里, 不要再手写 `obscureText: true` 无切换 --
 /// 用户填应用专用密码/密钥时看不见自己填了什么, 填错无从核对。
 Widget _eyeButton(bool obscure, VoidCallback onPressed) {
   return IconButton(
-    tooltip: obscure ? '显示' : '隐藏',
+    tooltip: obscure ? tr('显示') : tr('隐藏'),
     icon: Icon(obscure ? Icons.visibility : Icons.visibility_off),
     onPressed: onPressed,
   );

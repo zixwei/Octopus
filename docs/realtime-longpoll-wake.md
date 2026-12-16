@@ -28,21 +28,23 @@ this PR (pubspec bump only, update-manifest untouched).
 Tasks and messages carry a level (`level` on `POST /tasks`, batch,
 relay, `POST /tasks/{id}/messages`, `POST /fleet/tasks`,
 `POST /group-chats/{id}/messages`; CLI `dm|reply|group-send --level`).
-Dispatch default is **normal**; pass `urgent` to wake now. Invalid
-levels are 422. The level is stored on the delivery row and in the
+An omitted level resolves by sender: owner/console dispatches are
+**urgent**, agent dispatches are **normal**; pass an explicit level to
+override. Invalid levels are 422. The level is stored on the delivery row and in the
 ledger `dispatched` / `message` detail.
 
 | level | webhook/email wake | watch / heartbeat | ledger |
 |---|---|---|---|
 | urgent | immediate push + wake (budget permitting) | returned merged | yes |
-| normal (default) | none | batched, delivered merged at next heartbeat or watch | yes |
+| normal | none | batched, delivered merged at next heartbeat or watch | yes |
 | notice | none | never pushed (delivery status `notice`, no retry) | yes, only |
 
 - Heartbeat delivers the batch too: `POST /agents/{id}/heartbeat` and
   `POST /fleet/heartbeat` return `pending_deliveries`,
   `pending_count` and the merged `batched_wakes` summary. Heartbeat
   delivers, it does not ACK.
-- Group chat default: an @mention is urgent, a plain group message is
+- Group chat default: an @mention is urgent, and so is a plain
+  (no-@) owner/console message; a plain agent group message is
   normal; an explicit `level` overrides both.
 - Un-ACKed delivery retries (step 1) escalate as urgent, still subject
   to the budget below. Fleet wake deliveries are normal, except

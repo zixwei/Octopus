@@ -12,6 +12,7 @@ import '../core/models.dart';
 import '../theme/app_theme.dart';
 import '../widgets/app_top_bar.dart';
 import 'agents_page.dart' show uploadMimeFor;
+import '../core/l10n.dart';
 
 /// 共享文件库页: 本租户的文件列表 / 上传 / 下载 / 删除。
 /// 程序端用租户 key, agent 用 agent key, 同一个库; 上限以 Hub
@@ -55,14 +56,14 @@ class _FilesPageState extends ConsumerState<FilesPage> {
       setState(() {
         _loading = false;
         _error = e.statusCode == 404
-            ? '当前 Hub 还没有共享文件库, 升级 Hub 后再试'
+            ? tr('当前 Hub 还没有共享文件库, 升级 Hub 后再试')
             : e.message;
       });
     } catch (_) {
       if (!mounted) return;
       setState(() {
         _loading = false;
-        _error = '加载文件列表失败, 请重试';
+        _error = tr('加载文件列表失败, 请重试');
       });
     }
   }
@@ -78,20 +79,20 @@ class _FilesPageState extends ConsumerState<FilesPage> {
       picked = await FilePicker.platform
           .pickFiles(allowMultiple: false, withData: true);
     } catch (_) {
-      if (mounted) _snack('上传失败: 无法打开文件选择');
+      if (mounted) _snack(tr('上传失败: 无法打开文件选择'));
       return;
     }
     if (picked == null || picked.files.isEmpty || !mounted) return;
     final PlatformFile file = picked.files.single;
     final SharedFilesSnapshot? snapshot = _snapshot;
     if (snapshot != null && file.size > snapshot.maxFileBytes) {
-      _snack('文件太大: 单个文件最多 ${formatFileSize(snapshot.maxFileBytes)}, '
-          '这个文件有 ${formatFileSize(file.size)}');
+      _snack(trf('文件太大: 单个文件最多 {0}, ', <Object?>[formatFileSize(snapshot.maxFileBytes)]) +
+          trf('这个文件有 {0}', <Object?>[formatFileSize(file.size)]));
       return;
     }
     final Uint8List? bytes = file.bytes;
     if (bytes == null) {
-      _snack('上传失败: 无法读取文件内容');
+      _snack(tr('上传失败: 无法读取文件内容'));
       return;
     }
     setState(() => _uploading = true);
@@ -102,12 +103,12 @@ class _FilesPageState extends ConsumerState<FilesPage> {
             contentType: uploadMimeFor(file.name),
           );
       if (!mounted) return;
-      _snack('已上传 ${saved.name} (${formatFileSize(saved.size)})');
+      _snack(trf('已上传 {0} ({1})', <Object?>[saved.name, formatFileSize(saved.size)]));
       await _load();
     } on ApiException catch (e) {
-      if (mounted) _snack('上传失败: ${e.message}');
+      if (mounted) _snack(trf('上传失败: {0}', <Object?>[e.message]));
     } catch (_) {
-      if (mounted) _snack('上传失败, 请重试');
+      if (mounted) _snack(tr('上传失败, 请重试'));
     } finally {
       if (mounted) setState(() => _uploading = false);
     }
@@ -121,20 +122,20 @@ class _FilesPageState extends ConsumerState<FilesPage> {
           await ref.read(apiClientProvider).downloadSharedFile(file.fileId);
       if (file.sha256.isNotEmpty &&
           sha256.convert(bytes).toString() != file.sha256) {
-        if (mounted) _snack('下载失败: 文件校验不通过, 请重试');
+        if (mounted) _snack(tr('下载失败: 文件校验不通过, 请重试'));
         return;
       }
       final String? path = await FilePicker.platform.saveFile(
-        dialogTitle: '保存文件',
+        dialogTitle: tr('保存文件'),
         fileName: file.name,
       );
       if (path == null || !mounted) return;
       await File(path).writeAsBytes(bytes, flush: true);
-      if (mounted) _snack('已保存到 $path');
+      if (mounted) _snack(trf('已保存到 {0}', <Object?>[path]));
     } on ApiException catch (e) {
-      if (mounted) _snack('下载失败: ${e.message}');
+      if (mounted) _snack(trf('下载失败: {0}', <Object?>[e.message]));
     } catch (_) {
-      if (mounted) _snack('下载失败, 请重试');
+      if (mounted) _snack(tr('下载失败, 请重试'));
     } finally {
       if (mounted) setState(() => _busyIds.remove(file.fileId));
     }
@@ -144,16 +145,16 @@ class _FilesPageState extends ConsumerState<FilesPage> {
     final bool? ok = await showDialog<bool>(
       context: context,
       builder: (BuildContext ctx) => AlertDialog(
-        title: const Text('删除文件'),
-        content: Text('确定删除「${file.name}」吗? 删掉后 agent 也下载不到了。'),
+        title: Text(tr('删除文件')),
+        content: Text(trf('确定删除「{0}」吗? 删掉后 agent 也下载不到了。', <Object?>[file.name])),
         actions: <Widget>[
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('取消'),
+            child: Text(tr('取消')),
           ),
           FilledButton(
             onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('删除'),
+            child: Text(tr('删除')),
           ),
         ],
       ),
@@ -163,12 +164,12 @@ class _FilesPageState extends ConsumerState<FilesPage> {
     try {
       await ref.read(apiClientProvider).deleteSharedFile(file.fileId);
       if (!mounted) return;
-      _snack('已删除 ${file.name}');
+      _snack(trf('已删除 {0}', <Object?>[file.name]));
       await _load();
     } on ApiException catch (e) {
-      if (mounted) _snack('删除失败: ${e.message}');
+      if (mounted) _snack(trf('删除失败: {0}', <Object?>[e.message]));
     } catch (_) {
-      if (mounted) _snack('删除失败, 请重试');
+      if (mounted) _snack(tr('删除失败, 请重试'));
     } finally {
       if (mounted) setState(() => _busyIds.remove(file.fileId));
     }
@@ -184,11 +185,11 @@ class _FilesPageState extends ConsumerState<FilesPage> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
             PageHeader(
-              title: '文件',
-              subtitle: '共享文件库: 你和所有 agent 共用, 上传后 agent 能直接下载。',
+              title: tr('文件'),
+              subtitle: tr('共享文件库: 你和所有 agent 共用, 上传后 agent 能直接下载。'),
               actions: <Widget>[
                 IconButton(
-                  tooltip: '刷新',
+                  tooltip: tr('刷新'),
                   onPressed: _loading ? null : _load,
                   icon: const Icon(Icons.refresh),
                 ),
@@ -201,7 +202,7 @@ class _FilesPageState extends ConsumerState<FilesPage> {
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
                       : const Icon(Icons.upload_file_outlined),
-                  label: Text(_uploading ? '上传中' : '上传文件'),
+                  label: Text(_uploading ? tr('上传中') : tr('上传文件')),
                 ),
               ],
             ),
@@ -224,7 +225,7 @@ class _FilesPageState extends ConsumerState<FilesPage> {
           children: <Widget>[
             Text(_error!, style: TextStyle(color: theme.colorScheme.error)),
             const SizedBox(height: AppSpacing.sm),
-            FilledButton(onPressed: _load, child: const Text('重试')),
+            FilledButton(onPressed: _load, child: Text(tr('重试'))),
           ],
         ),
       );
@@ -237,10 +238,10 @@ class _FilesPageState extends ConsumerState<FilesPage> {
         const SizedBox(height: AppSpacing.md),
         Expanded(
           child: snapshot.files.isEmpty
-              ? const EmptyState(
+              ? EmptyState(
                   icon: Icons.folder_outlined,
-                  title: '还没有文件',
-                  hint: '点右上角上传文件, agent 也能往这里放文件',
+                  title: tr('还没有文件'),
+                  hint: tr('点右上角上传文件, agent 也能往这里放文件'),
                 )
               : ListView.separated(
                   itemCount: snapshot.files.length,
@@ -269,9 +270,9 @@ class _FilesPageState extends ConsumerState<FilesPage> {
               const SizedBox(width: AppSpacing.sm),
               Expanded(
                 child: Text(
-                  '已用 ${formatFileSize(snapshot.totalBytes)} / '
-                  '${formatFileSize(snapshot.maxTenantBytes)} · '
-                  '${snapshot.fileCount} / ${snapshot.maxTenantFiles} 个文件',
+                  trf('已用 {0} / ', <Object?>[formatFileSize(snapshot.totalBytes)]) +
+                  '${formatFileSize(snapshot.maxTenantBytes)} · ' +
+                  trf('{0} / {1} 个文件', <Object?>[snapshot.fileCount, snapshot.maxTenantFiles]),
                   style: theme.textTheme.titleSmall,
                 ),
               ),
@@ -290,9 +291,9 @@ class _FilesPageState extends ConsumerState<FilesPage> {
           ),
           const SizedBox(height: AppSpacing.sm),
           Text(
-            '单个文件最多 ${formatFileSize(snapshot.maxFileBytes)}; '
-            '只允许文档、图片、文本、代码、压缩包、音频和视频, '
-            '可执行文件和安装包不能上传。',
+            trf('单个文件最多 {0}; ', <Object?>[formatFileSize(snapshot.maxFileBytes)]) +
+            tr('只允许文档、图片、文本、代码、压缩包、音频和视频, ') +
+            tr('可执行文件和安装包不能上传。'),
             style: theme.textTheme.labelMedium,
           ),
         ],
@@ -323,7 +324,7 @@ class _FilesPageState extends ConsumerState<FilesPage> {
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  '${formatFileSize(file.size)} · ${file.uploaderLabel} 上传'
+                  trf('{0} · {1} 上传', <Object?>[formatFileSize(file.size), file.uploaderLabel]) +
                   '${file.createdAt == null ? '' : ' · ${_formatTime(file.createdAt!)}'}',
                   style: theme.textTheme.labelMedium,
                   maxLines: 1,
@@ -333,7 +334,7 @@ class _FilesPageState extends ConsumerState<FilesPage> {
             ),
           ),
           IconButton(
-            tooltip: '下载',
+            tooltip: tr('下载'),
             onPressed: busy ? null : () => _download(file),
             icon: busy
                 ? const SizedBox(
@@ -344,7 +345,7 @@ class _FilesPageState extends ConsumerState<FilesPage> {
                 : const Icon(Icons.download_outlined),
           ),
           IconButton(
-            tooltip: '删除',
+            tooltip: tr('删除'),
             onPressed: busy ? null : () => _delete(file),
             icon: const Icon(Icons.delete_outline),
           ),
