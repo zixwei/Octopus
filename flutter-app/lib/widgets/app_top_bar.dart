@@ -20,6 +20,7 @@ class AppTopBar extends StatelessWidget {
   const AppTopBar({
     super.key,
     this.pageTitle,
+    this.orgName,
     this.sseLabel,
     this.sseColor,
     this.leading,
@@ -28,6 +29,10 @@ class AppTopBar extends StatelessWidget {
 
   /// 当前页标题 (如 '任务'); 为空时只显示品牌。
   final String? pageTitle;
+
+  /// 用户给 agent 组织取的显示名 (设置-个性化, prefs displayName);
+  /// 非空时显示在品牌旁, 不再只藏在设置里。为空不占位。
+  final String? orgName;
 
   /// SSE 状态文案 (已连接/重连中/已断开); 为空时不显示胶囊。
   final String? sseLabel;
@@ -48,6 +53,7 @@ class AppTopBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
     final String? title = pageTitle;
+    final String org = (orgName ?? '').trim();
     return Container(
       key: const Key('app-top-bar'),
       height: height,
@@ -74,6 +80,27 @@ class AppTopBar extends StatelessWidget {
                     ),
                     const SizedBox(width: AppSpacing.sm),
                     Text('Octopus', style: theme.textTheme.labelMedium),
+                    if (org.isNotEmpty) ...<Widget>[
+                      const SizedBox(width: AppSpacing.md),
+                      Container(
+                        width: 1,
+                        height: 14,
+                        color: theme.dividerColor,
+                      ),
+                      const SizedBox(width: AppSpacing.md),
+                      Flexible(
+                        child: Text(
+                          org,
+                          key: const Key('org-name'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelMedium?.copyWith(
+                            color: AppColors.accent,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ],
                     if (title != null && title.isNotEmpty) ...<Widget>[
                       const SizedBox(width: AppSpacing.md),
                       Container(
