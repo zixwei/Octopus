@@ -101,7 +101,7 @@ def test_remote_mcp_auth_and_protocol_lifecycle(hub):
     info_json = info.json()
     assert info_json["endpoint"] == "https://octopus.tailnet.ts.net/mcp"
     assert info_json["agent_id"] == "antigravity"
-    assert info_json["tool_count"] == 20
+    assert info_json["tool_count"] == 21
 
     # initialize + notifications/initialized + ping + tools/list
     init_r = _mcp(hub, "initialize", {"protocolVersion": "2025-03-26"})

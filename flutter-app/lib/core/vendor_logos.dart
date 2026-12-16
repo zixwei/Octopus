@@ -14,6 +14,9 @@ const Map<String, String> VENDOR_LOGOS = <String, String>{
   'claude': 'assets/vendor/logo-claude.png',
   'gemini': 'assets/vendor/logo-gemini.png',
   'chatgpt': 'assets/vendor/logo-chatgpt.png',
+  // Codex 与 ChatGPT 同属 OpenAI 产品线; 仓库尚无可核实的 Codex 独立
+  // 官方图, 先复用现有 OpenAI 产品标, 不伪造独立 logo 文件。
+  'codex': 'assets/vendor/logo-chatgpt.png',
   'grok': 'assets/vendor/logo-grok.png',
   // Grok Bot 官方 mark 是圆脸双眼, 与 Grok 黑洞标不同 (x.ai/bot)。
   'grok-bot': 'assets/vendor/logo-grok-bot.png',
@@ -45,6 +48,10 @@ const Map<String, String> kVendorAliases = <String, String>{
   'xuse': 'muse',
   'wuse': 'muse',
   'anthropic claude': 'claude',
+  'openai chatgpt': 'chatgpt',
+  'chat gpt': 'chatgpt',
+  'openai codex': 'codex',
+  'codex cli': 'codex',
 };
 
 /// 连接面板厂商下拉 (§4.5 原文六项); 'other' = 其他, 回退字母圆。
@@ -53,6 +60,7 @@ const List<MapEntry<String, String>> kVendorChoices = <MapEntry<String, String>>
   MapEntry<String, String>('claude', 'Claude'),
   MapEntry<String, String>('muse', 'Muse'),
   MapEntry<String, String>('chatgpt', 'ChatGPT'),
+  MapEntry<String, String>('codex', 'Codex'),
   MapEntry<String, String>('grok', 'Grok'),
   MapEntry<String, String>('grok-bot', 'Grok Bot'),
   MapEntry<String, String>('antigravity', 'Antigravity'),

@@ -1,0 +1,27 @@
+{
+  "mcpServers": {
+    "octopus": {
+      "extensions": {
+        "com.openai": {
+          "auth": {
+            "authorizationUrl": "https://octopus.example.com/oauth/authorize",
+            "baseScopes": [
+              "octopus:read"
+            ],
+            "defaultScopes": [
+              "octopus:read"
+            ],
+            "client": {
+              "mode": "dcr"
+            },
+            "registrationUrl": "https://octopus.example.com/oauth/register",
+            "resource": "https://octopus.example.com/mcp",
+            "tokenUrl": "https://octopus.example.com/oauth/token",
+            "type": "oauth"
+          }
+        }
+      },
+      "url": "https://octopus.example.com/mcp"
+    }
+  }
+}
