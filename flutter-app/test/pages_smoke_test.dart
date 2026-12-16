@@ -15,6 +15,7 @@ import 'package:octopus/pages/login_page.dart';
 import 'package:octopus/pages/task_detail_page.dart';
 import 'package:octopus/pages/tasks_page.dart';
 import 'package:octopus/pages/workflows_page.dart';
+import 'package:flutter/gestures.dart' show kSecondaryButton;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -568,6 +569,18 @@ class _FakeVendorStore extends VendorStore {
   Future<void> setRole(String id, String role) async {}
 }
 
+/// 主聊槽位指向 alice (#bs6lfl 右键菜单测试)。
+class _MainAliceVendorStore extends VendorStore {
+  @override
+  Future<String> readMainSlot() async => 'alice';
+
+  @override
+  Future<void> setVendor(String id, String vendor) async {}
+
+  @override
+  Future<void> setRole(String id, String role) async {}
+}
+
 /// 连接 agent 表单: 捕获 POST /agents 的请求体。
 class _ConnectFakeApiClient extends _SeedOnlyFakeApiClient {
   Map<String, dynamic>? lastPostBody;
@@ -715,6 +728,32 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('当前任务: 测试任务 · 待处理'), findsOneWidget);
     expect(find.textContaining('做这件事'), findsOneWidget);
+  });
+
+  testWidgets('AgentsPage 主聊卡片右键出成员菜单 (#bs6lfl)',
+      (WidgetTester tester) async {
+    _tallView(tester);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: <Override>[
+          apiClientProvider.overrideWithValue(_FakeApiClient()),
+          vendorStoreProvider.overrideWithValue(_MainAliceVendorStore()),
+        ],
+        child: const MaterialApp(home: Scaffold(body: AgentsPage())),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    // 主聊卡片在列表顶部, 第一个 Alice Agent 即主聊槽位; 右键应出与
+    // 下方 agent 卡片一致的成员菜单。
+    await tester.tap(find.text('Alice Agent').first,
+        buttons: kSecondaryButton);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('编辑成员'), findsOneWidget);
+    expect(find.text('设为主聊'), findsOneWidget);
+    expect(find.text('唤醒方式'), findsOneWidget);
+    expect(find.text('标为未读'), findsOneWidget);
   });
 
   testWidgets('AgentsPage 可连接的 agent 入口: 列出各家, 点开指引可添加成员',

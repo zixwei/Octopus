@@ -1361,6 +1361,11 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                 _openAgentId == slot.agentId,
             onTap: slot == null ? null : () => _openAgent(slot.agentId),
             onEdit: slot == null ? null : () => _openEditMember(slot),
+            // #bs6lfl: 主聊卡片右键与下方 agent 卡片一致, 同走成员菜单。
+            onSecondaryTapDown: slot == null
+                ? null
+                : (TapDownDetails d) =>
+                    _showMemberMenu(slot, d.globalPosition),
           ),
         ),
         Padding(
@@ -1733,10 +1738,12 @@ class _MainSlot extends StatelessWidget {
     this.selected = false,
     required this.onTap,
     this.onEdit,
+    this.onSecondaryTapDown,
   });
 
   final Agent? agent;
   final VoidCallback? onEdit;
+  final GestureTapDownCallback? onSecondaryTapDown;
 
   /// 是否已有真实成员: 没有时只说"未连接", 不突出假槽位名字。
   final bool hasMembers;
@@ -1767,6 +1774,7 @@ class _MainSlot extends StatelessWidget {
           : '打开与 $name 的会话',
       child: PressScale(
         onTap: onTap,
+        onSecondaryTapDown: onSecondaryTapDown,
         child: Container(
           padding: const EdgeInsets.symmetric(
               horizontal: AppSpacing.md, vertical: AppSpacing.sm),
