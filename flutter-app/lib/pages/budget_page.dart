@@ -5,9 +5,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/api_client.dart';
 import '../core/auth_store.dart';
-import '../core/config.dart';
 import '../core/errors.dart';
 import '../core/event_stream.dart';
+import '../core/event_stream_fallback.dart';
 import '../core/models.dart';
 import '../core/vendor_logos.dart';
 import '../theme/app_theme.dart';
@@ -33,14 +33,17 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
   bool _saving = false;
   String? _saveError;
   // SSE 驱动刷新; 断开超阈值后 30s 降级轮询, UI 标"离线-轮询中"。
-  static const Duration _fallbackPollInterval = Duration(seconds: 30);
   EventStream? _eventStream;
   StreamSubscription<HubEvent>? _eventSubscription;
   StreamSubscription<EventStreamStatus>? _statusSubscription;
-  Timer? _fallbackTimer;
-  Timer? _pollTimer;
   Timer? _refreshDebounce;
   bool _fallbackPolling = false;
+  late final EventStreamFallback _fallback = EventStreamFallback(
+    onPoll: () => _load(silent: true),
+    onPollingChanged: (bool polling) {
+      if (mounted) setState(() => _fallbackPolling = polling);
+    },
+  );
   // 待执行的限额审批: 内嵌面板 (非模态), 审批 ID 常驻本页状态,
   // 收起后仍可从一行摘要恢复, 不会因关弹窗丢掉。
   Approval? _pendingApproval;
@@ -74,8 +77,7 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
   @override
   void dispose() {
     _refreshDebounce?.cancel();
-    _fallbackTimer?.cancel();
-    _pollTimer?.cancel();
+    _fallback.dispose();
     unawaited(_eventSubscription?.cancel());
     unawaited(_statusSubscription?.cancel());
     unawaited(_eventStream?.dispose());
@@ -102,19 +104,7 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
     });
     _statusSubscription = stream.status.listen((EventStreamStatus status) {
       if (!mounted) return;
-      if (status == EventStreamStatus.connected) {
-        _stopFallbackPolling();
-      } else if (status == EventStreamStatus.disconnected) {
-        // PR #51 P2-6: 截止时间从首次断开算起, 直到流重连; 反复断开不重启定时器。
-        _fallbackTimer ??= Timer(AppConfig.eventStreamFallbackAfter, () {
-          _fallbackTimer = null;
-          if (!mounted) return;
-          if (_eventStream?.currentStatus == EventStreamStatus.connected) {
-            return;
-          }
-          _startFallbackPolling();
-        });
-      }
+      _fallback.onStatus(status);
     });
     stream.connect();
   }
@@ -126,22 +116,6 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
       _load(silent: true);
     });
   }
-
-  void _startFallbackPolling() {
-    _pollTimer ??= Timer.periodic(_fallbackPollInterval, (_) {
-      _load(silent: true);
-    });
-    if (mounted) setState(() => _fallbackPolling = true);
-  }
-
-  void _stopFallbackPolling() {
-    _fallbackTimer?.cancel();
-    _fallbackTimer = null;
-    _pollTimer?.cancel();
-    _pollTimer = null;
-    if (mounted && _fallbackPolling) setState(() => _fallbackPolling = false);
-  }
-
 
   Future<void> _load({bool silent = false}) async {
     final tenantId = _tenantId;

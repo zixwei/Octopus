@@ -7,9 +7,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/api_client.dart';
 import '../core/auth_store.dart';
-import '../core/config.dart';
 import '../core/errors.dart';
 import '../core/event_stream.dart';
+import '../core/event_stream_fallback.dart';
 import '../core/models.dart';
 import '../theme/app_theme.dart';
 import '../widgets/app_top_bar.dart';
@@ -39,15 +39,23 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
 
   // 实时推送: 收到本任务的事件即刷新; 30s 轮询只在 SSE 断开超过
   // AppConfig.eventStreamFallbackAfter 未恢复时才启用 (回退)。
-  static const Duration _fallbackPollInterval = Duration(seconds: 30);
   EventStream? _eventStream;
   StreamSubscription<HubEvent>? _eventSubscription;
   StreamSubscription<EventStreamStatus>? _statusSubscription;
-  Timer? _fallbackTimer;
-  Timer? _pollTimer;
   Timer? _refreshDebounce;
   bool _streamLive = false;
   bool _fallbackPolling = false;
+  late final EventStreamFallback _fallback = EventStreamFallback(
+    onPoll: () {
+      _loadTaskDetail(showSpinner: false);
+      _loadMessages();
+      _loadTimeline();
+      _loadArtifacts();
+    },
+    onPollingChanged: (bool polling) {
+      if (mounted) setState(() => _fallbackPolling = polling);
+    },
+  );
 
   @override
   void initState() {
@@ -62,8 +70,7 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
   @override
   void dispose() {
     _refreshDebounce?.cancel();
-    _fallbackTimer?.cancel();
-    _pollTimer?.cancel();
+    _fallback.dispose();
     unawaited(_eventSubscription?.cancel());
     unawaited(_statusSubscription?.cancel());
     unawaited(_eventStream?.dispose());
@@ -86,19 +93,7 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
       setState(() {
         _streamLive = status == EventStreamStatus.connected;
       });
-      if (status == EventStreamStatus.connected) {
-        _stopFallbackPolling();
-      } else if (status == EventStreamStatus.disconnected) {
-        // PR #51 P2-6: 截止时间从首次断开算起, 直到流重连; 反复断开不重启定时器。
-        _fallbackTimer ??= Timer(AppConfig.eventStreamFallbackAfter, () {
-          _fallbackTimer = null;
-          if (!mounted) return;
-          if (_eventStream?.currentStatus == EventStreamStatus.connected) {
-            return;
-          }
-          _startFallbackPolling();
-        });
-      }
+      _fallback.onStatus(status);
     });
     // PR #51 P2-4: initState 里 REST 快照先于建流, 两者之间变化的事件
     // 原先会丢。以 since=0 建立续传游标: Hub 先登记订阅再回放本任务的
@@ -116,25 +111,6 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
       _loadTimeline();
       _loadArtifacts();
     });
-  }
-
-  void _startFallbackPolling() {
-    // §4.9: 降级轮询间隔至少 30s (原 AppConfig.taskDetailPollInterval 2s 不再使用)。
-    _pollTimer ??= Timer.periodic(_fallbackPollInterval, (_) {
-      _loadTaskDetail(showSpinner: false);
-      _loadMessages();
-      _loadTimeline();
-      _loadArtifacts();
-    });
-    if (mounted) setState(() => _fallbackPolling = true);
-  }
-
-  void _stopFallbackPolling() {
-    _fallbackTimer?.cancel();
-    _fallbackTimer = null;
-    _pollTimer?.cancel();
-    _pollTimer = null;
-    if (mounted && _fallbackPolling) setState(() => _fallbackPolling = false);
   }
 
   Future<void> _loadTaskDetail({required bool showSpinner}) async {
@@ -182,7 +158,6 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
       setState(() => _messagesError = message);
     }
   }
-
 
   Future<void> _loadTimeline() async {
     try {

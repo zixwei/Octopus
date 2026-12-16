@@ -10,10 +10,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/api_client.dart';
 import '../core/auth_store.dart';
-import '../core/config.dart';
 import '../core/connectable_agents.dart';
 import '../core/errors.dart';
 import '../core/event_stream.dart';
+import '../core/event_stream_fallback.dart';
 import '../core/models.dart';
 import '../core/subscription_status.dart';
 import '../core/third_party_connectors.dart';
@@ -246,7 +246,6 @@ class AgentsPage extends ConsumerStatefulWidget {
 }
 
 class _AgentsPageState extends ConsumerState<AgentsPage> {
-  static const Duration _fallbackPollInterval = Duration(seconds: 30);
 
   List<Agent> _agents = <Agent>[];
   List<TaskItem> _tasks = <TaskItem>[];
@@ -279,10 +278,14 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
   EventStream? _eventStream;
   StreamSubscription<HubEvent>? _eventSubscription;
   StreamSubscription<EventStreamStatus>? _statusSubscription;
-  Timer? _fallbackTimer;
-  Timer? _pollTimer;
   Timer? _refreshDebounce;
   bool _fallbackPolling = false;
+  late final EventStreamFallback _fallback = EventStreamFallback(
+    onPoll: () => _refresh(),
+    onPollingChanged: (bool polling) {
+      if (mounted) setState(() => _fallbackPolling = polling);
+    },
+  );
 
   @override
   void initState() {
@@ -295,8 +298,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
   @override
   void dispose() {
     _refreshDebounce?.cancel();
-    _fallbackTimer?.cancel();
-    _pollTimer?.cancel();
+    _fallback.dispose();
     unawaited(_eventSubscription?.cancel());
     unawaited(_statusSubscription?.cancel());
     if (widget.eventStream == null) {
@@ -336,19 +338,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
     });
     _statusSubscription = stream.status.listen((EventStreamStatus status) {
       if (!mounted) return;
-      if (status == EventStreamStatus.connected) {
-        _stopFallbackPolling();
-      } else if (status == EventStreamStatus.disconnected) {
-        // PR #51 P2-6: 截止时间从首次断开算起, 直到流重连; 反复断开不重启定时器。
-        _fallbackTimer ??= Timer(AppConfig.eventStreamFallbackAfter, () {
-          _fallbackTimer = null;
-          if (!mounted) return;
-          if (_eventStream?.currentStatus == EventStreamStatus.connected) {
-            return;
-          }
-          _startFallbackPolling();
-        });
-      }
+      _fallback.onStatus(status);
     });
     stream.connect();
   }
@@ -359,19 +349,6 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
       if (!mounted) return;
       _refresh();
     });
-  }
-
-  void _startFallbackPolling() {
-    _pollTimer ??= Timer.periodic(_fallbackPollInterval, (_) => _refresh());
-    if (mounted) setState(() => _fallbackPolling = true);
-  }
-
-  void _stopFallbackPolling() {
-    _fallbackTimer?.cancel();
-    _fallbackTimer = null;
-    _pollTimer?.cancel();
-    _pollTimer = null;
-    if (mounted && _fallbackPolling) setState(() => _fallbackPolling = false);
   }
 
   Future<void> _refresh({bool showSpinner = false}) async {
