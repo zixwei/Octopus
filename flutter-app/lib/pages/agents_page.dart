@@ -291,6 +291,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
           event.type.startsWith('task.') ||
           event.type.startsWith('approval.') ||
           event.type.startsWith('group.') ||
+          event.type.startsWith('blackboard.') ||
           event.type.startsWith('fleet.') ||
           event.type == 'resync') {
         _scheduleRefresh();
