@@ -52,6 +52,7 @@ NATIVE_PRODUCTS = {
     ),
 }
 
+
 def _normalize(product) -> str:
     """Same normalization the desktop vendorKey applies to
     self-reported product spellings (flutter vendor_logos.dart):
