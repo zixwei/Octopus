@@ -15,6 +15,7 @@ import '../theme/app_theme.dart';
 import '../widgets/app_top_bar.dart';
 import 'agents_page.dart' show kSeedAgentIds;
 import 'audit_page.dart';
+import '../core/l10n.dart';
 
 class TaskDetailPage extends ConsumerStatefulWidget {
   const TaskDetailPage({super.key, required this.taskId});
@@ -131,7 +132,7 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
       });
     } catch (e) {
       if (!mounted) return;
-      final message = e is ApiException ? e.message : '加载任务详情失败, 请重试';
+      final message = e is ApiException ? e.message : tr('加载任务详情失败, 请重试');
       setState(() {
         _loadingTask = false;
         _taskError = message;
@@ -154,7 +155,7 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
       });
     } catch (e) {
       if (!mounted) return;
-      final message = e is ApiException ? e.message : '加载消息失败, 请重试';
+      final message = e is ApiException ? e.message : tr('加载消息失败, 请重试');
       setState(() => _messagesError = message);
     }
   }
@@ -181,7 +182,7 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
       });
     } catch (e) {
       if (!mounted) return;
-      final message = e is ApiException ? e.message : '加载产出物失败, 请重试';
+      final message = e is ApiException ? e.message : tr('加载产出物失败, 请重试');
       setState(() => _artifactsError = message);
     }
   }
@@ -202,7 +203,7 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
       await _loadMessages();
     } catch (e) {
       if (!mounted) return;
-      final message = e is ApiException ? e.message : '发送消息失败, 请重试';
+      final message = e is ApiException ? e.message : tr('发送消息失败, 请重试');
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text(message)));
     } finally {
@@ -233,7 +234,7 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
     } catch (e) {
       if (!mounted) return;
       Navigator.of(context, rootNavigator: true).pop();
-      final message = e is ApiException ? e.message : '加载 Agent 列表失败, 请重试';
+      final message = e is ApiException ? e.message : tr('加载 Agent 列表失败, 请重试');
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text(message)));
       return;
@@ -242,7 +243,7 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
     Navigator.of(context, rootNavigator: true).pop();
     if (agents.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('暂无可用 Agent, 无法转交')),
+        SnackBar(content: Text(tr('暂无可用 Agent, 无法转交'))),
       );
       return;
     }
@@ -270,7 +271,7 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
     } catch (e) {
       if (!mounted) return;
       Navigator.of(context, rootNavigator: true).pop();
-      final message = e is ApiException ? e.message : '转交任务失败, 请重试';
+      final message = e is ApiException ? e.message : tr('转交任务失败, 请重试');
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text(message)));
     }
@@ -280,16 +281,16 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (_) => AlertDialog(
-        title: const Text('取消任务'),
-        content: const Text('确定要取消这个任务吗?'),
+        title: Text(tr('取消任务')),
+        content: Text(tr('确定要取消这个任务吗?')),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('不取消'),
+            child: Text(tr('不取消')),
           ),
           FilledButton(
             onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('确定取消'),
+            child: Text(tr('确定取消')),
           ),
         ],
       ),
@@ -299,12 +300,12 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
       final apiClient = ref.read(apiClientProvider);
       await apiClient.setTaskStatus(widget.taskId, {
         'status': 'cancelled',
-        'reason': '控制台取消',
+        'reason': tr('控制台取消'),
       });
       await _loadTaskDetail(showSpinner: false);
     } catch (e) {
       if (!mounted) return;
-      final message = e is ApiException ? e.message : '取消任务失败, 请重试';
+      final message = e is ApiException ? e.message : tr('取消任务失败, 请重试');
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text(message)));
     }
@@ -330,19 +331,19 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
       final bytes = base64Decode(data);
       final fileName = '$artifactId${_extensionForContentType(contentType)}';
       final path = await FilePicker.platform.saveFile(
-        dialogTitle: '保存产出物',
+        dialogTitle: tr('保存产出物'),
         fileName: fileName,
         bytes: bytes,
       );
       if (!mounted) return;
       if (path != null && path.isNotEmpty) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('已保存到 $path')),
+          SnackBar(content: Text(trf('已保存到 {0}', <Object?>[path]))),
         );
       }
     } catch (e) {
       if (!mounted) return;
-      final message = e is ApiException ? e.message : '保存产出物失败, 请重试';
+      final message = e is ApiException ? e.message : tr('保存产出物失败, 请重试');
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text(message)));
     }
@@ -367,7 +368,7 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
         await showDialog<void>(
           context: context,
           builder: (_) => AlertDialog(
-            title: Text('产出物内容: ${artifact.artifactId}'),
+            title: Text(trf('产出物内容: {0}', <Object?>[artifact.artifactId])),
             content: SizedBox(
               width: 480,
               child: SingleChildScrollView(child: SelectableText(text)),
@@ -377,11 +378,11 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
                 TextButton(
                   onPressed: () =>
                       _saveArtifactToFile(artifact.artifactId, contentType, data),
-                  child: const Text('保存到文件'),
+                  child: Text(tr('保存到文件')),
                 ),
               TextButton(
                 onPressed: () => Navigator.of(context).pop(),
-                child: const Text('关闭'),
+                child: Text(tr('关闭')),
               ),
             ],
           ),
@@ -390,14 +391,14 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
         await showDialog<void>(
           context: context,
           builder: (_) => AlertDialog(
-            title: Text('产出物信息: ${artifact.artifactId}'),
+            title: Text(trf('产出物信息: {0}', <Object?>[artifact.artifactId])),
             content: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('内容类型: $contentType'),
-                Text('大小: ${artifact.receivedSize}/${artifact.totalSize}'),
-                Text('SHA256: ${sha256 ?? '未知'}'),
+                Text(trf('内容类型: {0}', <Object?>[contentType])),
+                Text(trf('大小: {0}/{1}', <Object?>[artifact.receivedSize, artifact.totalSize])),
+                Text(trf('SHA256: {0}', <Object?>[sha256 ?? tr('未知')])),
               ],
             ),
             actions: [
@@ -405,11 +406,11 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
                 TextButton(
                   onPressed: () =>
                       _saveArtifactToFile(artifact.artifactId, contentType, data),
-                  child: const Text('保存到文件'),
+                  child: Text(tr('保存到文件')),
                 ),
               TextButton(
                 onPressed: () => Navigator.of(context).pop(),
-                child: const Text('关闭'),
+                child: Text(tr('关闭')),
               ),
             ],
           ),
@@ -419,11 +420,11 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
       if (!mounted) return;
       if (e is ApiException && e.statusCode == 409) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('产出物尚未完成, 暂不可读')),
+          SnackBar(content: Text(tr('产出物尚未完成, 暂不可读'))),
         );
         return;
       }
-      final message = e is ApiException ? e.message : '读取产出物失败, 请重试';
+      final message = e is ApiException ? e.message : tr('读取产出物失败, 请重试');
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text(message)));
     }
@@ -438,15 +439,15 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
           // 返回 + 品牌 + 任务标题 + SSE 胶囊 + 窗口按钮同一行。
           // 连接模式: 实时 = SSE 已连接; 轮询回退 = 已断开超 30s。
           AppTopBar(
-            pageTitle: _task?.title ?? '任务详情',
+            pageTitle: _task?.title ?? tr('任务详情'),
             leading: IconButton(
-              tooltip: '返回',
+              tooltip: tr('返回'),
               icon: const Icon(Icons.arrow_back, size: 18),
               onPressed: () => Navigator.of(context).maybePop(),
             ),
             sseLabel: _streamLive
-                ? '已连接'
-                : (_fallbackPolling ? '连接异常' : '重连中'),
+                ? tr('已连接')
+                : (_fallbackPolling ? tr('连接异常') : tr('重连中')),
             // 与 hubStatusView 同语义: 正常绿; 降级轮询/重连中 =
             // 已连接但异常, 黄 (页面仍可工作, 不是未连接的红)。
             sseColor: _streamLive
@@ -466,7 +467,7 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
                             FilledButton(
                               onPressed: () =>
                                   _loadTaskDetail(showSpinner: true),
-                              child: const Text('重试'),
+                              child: Text(tr('重试')),
                             ),
                           ],
                         ),
@@ -508,7 +509,7 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
                     Padding(
                       padding: const EdgeInsets.only(top: AppSpacing.xs),
                       child: Text(
-                        '失败原因: ${task.failureReason}',
+                        trf('失败原因: {0}', <Object?>[task.failureReason]),
                         style: TextStyle(
                             color: Theme.of(context).colorScheme.error),
                       ),
@@ -521,7 +522,7 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
                         onPressed: task.status == 'completed'
                             ? _openRelayDialog
                             : null,
-                        child: const Text('转交'),
+                        child: Text(tr('转交')),
                       ),
                       const SizedBox(width: AppSpacing.sm),
                       OutlinedButton(
@@ -530,7 +531,7 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
                                 task.status != 'completed'
                             ? _openCancelDialog
                             : null,
-                        child: const Text('取消'),
+                        child: Text(tr('取消')),
                       ),
                     ],
                   ),
@@ -548,12 +549,12 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
             Row(
               children: [
                 Expanded(
-                  child: Text('派单时间线',
+                  child: Text(tr('派单时间线'),
                       style: Theme.of(context).textTheme.titleMedium),
                 ),
                 TextButton.icon(
                   icon: const Icon(Icons.fact_check_outlined, size: 18),
-                  label: const Text('结果与审计'),
+                  label: Text(tr('结果与审计')),
                   onPressed: () {
                     Navigator.of(context).push(
                       MaterialPageRoute<void>(
@@ -578,19 +579,19 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
               Expanded(
                 child: TextField(
                   controller: _messageController,
-                  decoration: const InputDecoration(hintText: '发送消息...'),
+                  decoration: InputDecoration(hintText: tr('发送消息...')),
                   onSubmitted: (_) => _sending ? null : _sendMessage(),
                 ),
               ),
               const SizedBox(width: AppSpacing.sm),
               FilledButton(
                 onPressed: _sending ? null : _sendMessage,
-                child: const Text('发送'),
+                child: Text(tr('发送')),
               ),
             ],
           ),
           const SizedBox(height: AppSpacing.md),
-          Text('产出物', style: Theme.of(context).textTheme.titleMedium),
+          Text(tr('产出物'), style: Theme.of(context).textTheme.titleMedium),
           const SizedBox(height: AppSpacing.sm),
           Expanded(
             flex: 2,
@@ -610,45 +611,45 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
     final bool leaseExpired = lease.leaseState == 'expired';
     String leaseText;
     if (lease.leaseState == 'none' || lease.holder == null) {
-      leaseText = '暂无持有者';
+      leaseText = tr('暂无持有者');
     } else {
       final String attempt =
           lease.currentAttempt == null ? '' : ' · ${lease.currentAttempt}';
       final String until = lease.leaseExpires == null
           ? ''
-          : ' · 租约至 ${_fmtTime(lease.leaseExpires)}';
+          : trf(' · 租约至 {0}', <Object?>[_fmtTime(lease.leaseExpires)]);
       final String left = lease.secondsRemaining == null
           ? ''
           : leaseExpired
-              ? ' · 已过期'
-              : ' · 剩 ${(lease.secondsRemaining! / 60).ceil()} 分钟';
-      leaseText = '持有 ${lease.holder}$attempt$until$left';
+              ? tr(' · 已过期')
+              : trf(' · 剩 {0} 分钟', <Object?>[(lease.secondsRemaining! / 60).ceil()]);
+      leaseText = trf('持有 {0}{1}{2}{3}', <Object?>[lease.holder, attempt, until, left]);
     }
     final TimelineAckSummary ack = tl.ackSummary;
     final String latency = ack.firstAckLatencySeconds == null
         ? ''
-        : ' · 首个 ACK ${ack.firstAckLatencySeconds!.toStringAsFixed(0)}s';
+        : trf(' · 首个 ACK {0}s', <Object?>[ack.firstAckLatencySeconds!.toStringAsFixed(0)]);
     final List<String> summary = <String>[
-      'ACK ${ack.acked}/${ack.total} 已确认 · 待确认 ${ack.pending} · 未送达 ${ack.undelivered}$latency',
+      trf('ACK {0}/{1} 已确认 · 待确认 {2} · 未送达 {3}{4}', <Object?>[ack.acked, ack.total, ack.pending, ack.undelivered, latency]),
       if (tl.result.label != null)
-        '结果: ${tl.result.label}${tl.result.statusLabel == null ? '' : ' · ${tl.result.statusLabel}'}',
+        trf('结果: {0}{1}', <Object?>[tl.result.label, tl.result.statusLabel == null ? '' : ' · ${tl.result.statusLabel}']),
       if (tl.auditSummary.count > 0)
-        '审计 ${tl.auditSummary.count} 条 · 最新 seq ${tl.auditSummary.latestSeq ?? '-'}',
+        trf('审计 {0} 条 · 最新 seq {1}', <Object?>[tl.auditSummary.count, tl.auditSummary.latestSeq ?? '-']),
       if (tl.costSummary.count > 0)
-        '成本 ${tl.costSummary.totalLabel} (${tl.costSummary.count} 条)',
+        trf('成本 {0} ({1} 条)', <Object?>[tl.costSummary.totalLabel, tl.costSummary.count]),
       if (tl.heartbeatCurrent != null)
-        '心跳: ${tl.heartbeatCurrent!.role} ${tl.heartbeatCurrent!.status}'
-            '${tl.heartbeatCurrent!.progress.isEmpty ? '' : ' · ${tl.heartbeatCurrent!.progress}'}'
+        trf('心跳: {0} {1}', <Object?>[tl.heartbeatCurrent!.role, tl.heartbeatCurrent!.status]) +
+            '${tl.heartbeatCurrent!.progress.isEmpty ? '' : ' · ${tl.heartbeatCurrent!.progress}'}' +
             ' · ${_fmtTime(tl.heartbeatCurrent!.at)}',
       if (tl.heartbeatHistory.isNotEmpty)
-        '心跳历史 ${tl.heartbeatHistory.length} 条 · 最新 '
-            '${tl.heartbeatHistory.last.summary} · '
+        trf('心跳历史 {0} 条 · 最新 ', <Object?>[tl.heartbeatHistory.length]) +
+            '${tl.heartbeatHistory.last.summary} · ' +
             '${_fmtTime(tl.heartbeatHistory.last.at)}',
     ];
     final List<String> gapNotes = <String>[
       if (tl.gaps.contains('heartbeat_history_missing'))
-        '心跳暂只有当前状态, 无历史序列 (历史记录上线前的任务)',
-      if (tl.gaps.contains('no_router_events')) '暂无路由器事件',
+        tr('心跳暂只有当前状态, 无历史序列 (历史记录上线前的任务)'),
+      if (tl.gaps.contains('no_router_events')) tr('暂无路由器事件'),
     ];
     return Container(
       padding: const EdgeInsets.all(AppSpacing.sm),
@@ -707,10 +708,10 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
                       const SizedBox(width: AppSpacing.sm),
                       Expanded(
                         child: Text(
-                          '${e.label}'
-                          '${e.actor.isEmpty ? '' : ' · ${e.actor}'}'
-                          '${e.recipient.isEmpty ? '' : ' → ${e.recipient}'}'
-                          ' · ${_fmtTime(e.at)}'
+                          '${e.label}' +
+                          '${e.actor.isEmpty ? '' : ' · ${e.actor}'}' +
+                          '${e.recipient.isEmpty ? '' : ' → ${e.recipient}'}' +
+                          ' · ${_fmtTime(e.at)}' +
                           '${detail.isEmpty ? '' : '\n$detail'}',
                           style: theme.textTheme.labelMedium?.copyWith(
                               color: blocked ? scheme.error : null),
@@ -775,13 +776,13 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
           children: [
             Text(_messagesError!),
             const SizedBox(height: AppSpacing.md),
-            FilledButton(onPressed: _loadMessages, child: const Text('重试')),
+            FilledButton(onPressed: _loadMessages, child: Text(tr('重试'))),
           ],
         ),
       );
     }
     if (_messages.isEmpty) {
-      return const Center(child: Text('暂无消息'));
+      return Center(child: Text(tr('暂无消息')));
     }
     final ThemeData theme = Theme.of(context);
     // 会话渲染 (§4.4): 正文取 payload.text; 推理过程 / 结果 / 派发等其余字段
@@ -813,13 +814,13 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Tooltip(
-                    message: '${message.senderAgentId} → '
-                        '${message.recipientAgentId.isEmpty ? '全部' : message.recipientAgentId}'
-                        ' · ${message.eventLabel}'
+                    message: '${message.senderAgentId} → ' +
+                        trf('{0}', <Object?>[message.recipientAgentId.isEmpty ? tr('全部') : message.recipientAgentId]) +
+                        ' · ${message.eventLabel}' +
                         '${message.timestampLabel() == null ? '' : ' · ${message.timestampLabel()}'}',
                     child: Text(
                       <String>[
-                        fromUser ? '我' : message.senderAgentId,
+                        fromUser ? tr('我') : message.senderAgentId,
                         message.eventLabel,
                         if (message.timestampLabel() != null)
                           message.timestampLabel()!,
@@ -854,13 +855,13 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
           children: [
             Text(_artifactsError!),
             const SizedBox(height: AppSpacing.md),
-            FilledButton(onPressed: _loadArtifacts, child: const Text('重试')),
+            FilledButton(onPressed: _loadArtifacts, child: Text(tr('重试'))),
           ],
         ),
       );
     }
     if (_artifacts.isEmpty) {
-      return const Center(child: Text('暂无产出物'));
+      return Center(child: Text(tr('暂无产出物')));
     }
     return ListView.separated(
       itemCount: _artifacts.length,
@@ -930,7 +931,7 @@ class _RelayDialogState extends State<_RelayDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      title: const Text('转交任务'),
+      title: Text(tr('转交任务')),
       content: SizedBox(
         width: 420,
         child: Column(
@@ -939,7 +940,7 @@ class _RelayDialogState extends State<_RelayDialog> {
           children: [
             DropdownButtonFormField<String>(
               initialValue: _selectedAgentId,
-              decoration: const InputDecoration(labelText: '目标 Agent'),
+              decoration: InputDecoration(labelText: tr('目标 Agent')),
               items: <DropdownMenuItem<String>>[
                 for (final MapEntry<String, String> o in _agentOptions(widget.agents))
                   DropdownMenuItem<String>(value: o.key, child: Text(o.value)),
@@ -949,7 +950,7 @@ class _RelayDialogState extends State<_RelayDialog> {
             const SizedBox(height: AppSpacing.md),
             TextField(
               controller: _titleController,
-              decoration: const InputDecoration(labelText: '标题 (可空)'),
+              decoration: InputDecoration(labelText: tr('标题 (可空)')),
             ),
           ],
         ),
@@ -957,7 +958,7 @@ class _RelayDialogState extends State<_RelayDialog> {
       actions: [
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
-          child: const Text('取消'),
+          child: Text(tr('取消')),
         ),
         FilledButton(
           onPressed: _selectedAgentId == null
@@ -972,7 +973,7 @@ class _RelayDialogState extends State<_RelayDialog> {
                     ),
                   );
                 },
-          child: const Text('确认转交'),
+          child: Text(tr('确认转交')),
         ),
       ],
     );

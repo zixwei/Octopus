@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 
 import 'embedded_hub.dart';
+import 'l10n.dart';
 
 /// 远程连接隧道 (docs/tunnel-connect.md): 备选链自动切换。
 /// 0) Tailscale Funnel (首选, 用户 2026-12-13 选定): 需本机装
@@ -41,38 +42,38 @@ const List<TunnelProvider> defaultTunnelProviders = <TunnelProvider>[
 /// 云端 agent 可能被 Cloudflare 403 拦下连不进来。
 String connectCodeHint(TunnelProvider? provider) => switch (provider) {
       TunnelProvider.tailscale =>
-        '当前隧道: Tailscale Funnel, 地址固定不变。连接码 15 分钟内有效, '
-            '只能用一次; agent 连上后钥匙长期有效, 隧道重开不用重新发码。',
+        tr('当前隧道: Tailscale Funnel, 地址固定不变。连接码 15 分钟内有效, ') +
+            tr('只能用一次; agent 连上后钥匙长期有效, 隧道重开不用重新发码。'),
       TunnelProvider.pinggy =>
-        '当前隧道: Pinggy。连接码 15 分钟内有效, 只能用一次, 发给 agent 即可。',
+        tr('当前隧道: Pinggy。连接码 15 分钟内有效, 只能用一次, 发给 agent 即可。'),
       TunnelProvider.serveo =>
-        '当前隧道: Serveo。连接码 15 分钟内有效, 只能用一次, 发给 agent 即可。',
+        tr('当前隧道: Serveo。连接码 15 分钟内有效, 只能用一次, 发给 agent 即可。'),
       TunnelProvider.cloudflare =>
-        '当前隧道: Cloudflare (垫底备选)。云端 agent 可能被 Cloudflare '
-            '拦截连不进来; 若 agent 连不上, 关掉再打开远程连接, 优先换 '
-            'Pinggy/Serveo 后重新生成连接码。',
-      null => '连接码 15 分钟内有效, 只能用一次, 发给 agent 即可。',
+        tr('当前隧道: Cloudflare (垫底备选)。云端 agent 可能被 Cloudflare ') +
+            tr('拦截连不进来; 若 agent 连不上, 关掉再打开远程连接, 优先换 ') +
+            tr('Pinggy/Serveo 后重新生成连接码。'),
+      null => tr('连接码 15 分钟内有效, 只能用一次, 发给 agent 即可。'),
     };
 
 String tunnelPhaseLabel(TunnelPhase phase) => switch (phase) {
-      TunnelPhase.off => '已关闭',
-      TunnelPhase.starting => '正在连接…',
-      TunnelPhase.connected => '已连接',
-      TunnelPhase.reconnecting => '掉线重连中…',
-      TunnelPhase.failed => '连接失败',
+      TunnelPhase.off => tr('已关闭'),
+      TunnelPhase.starting => tr('正在连接…'),
+      TunnelPhase.connected => tr('已连接'),
+      TunnelPhase.reconnecting => tr('掉线重连中…'),
+      TunnelPhase.failed => tr('连接失败'),
     };
 
 /// 设置页状态文案: 开关开着但隧道没跑起来时不能写"已关闭" (与开关
 /// 脱节, 真机 0.1.15 实测), 写"未启动"并由界面给重试入口。
 String tunnelStatusLabel(
         {required bool switchOn, required TunnelPhase phase}) =>
-    switchOn && phase == TunnelPhase.off ? '未启动' : tunnelPhaseLabel(phase);
+    switchOn && phase == TunnelPhase.off ? tr('未启动') : tunnelPhaseLabel(phase);
 
 String tunnelProviderLabel(TunnelProvider provider) => switch (provider) {
-      TunnelProvider.tailscale => 'Tailscale Funnel (固定地址)',
-      TunnelProvider.cloudflare => 'Cloudflare 隧道',
-      TunnelProvider.pinggy => 'Pinggy 隧道 (SSH 443 端口)',
-      TunnelProvider.serveo => 'Serveo 隧道 (SSH 443 端口)',
+      TunnelProvider.tailscale => tr('Tailscale Funnel (固定地址)'),
+      TunnelProvider.cloudflare => tr('Cloudflare 隧道'),
+      TunnelProvider.pinggy => tr('Pinggy 隧道 (SSH 443 端口)'),
+      TunnelProvider.serveo => tr('Serveo 隧道 (SSH 443 端口)'),
     };
 
 /// SSH 隧道主机钥匙固定 (pinning): 不再 accept-new 盲信首次连接的钥匙。
@@ -125,8 +126,8 @@ String? hostKeyFailureReason(String line) {
   if (line.contains('REMOTE HOST IDENTIFICATION HAS CHANGED') ||
       line.contains('Host key verification failed') ||
       line.contains('you have requested strict checking')) {
-    return 'SSH 主机钥匙与固定指纹不符, 已拒绝连接 (防中间人换钥匙)。'
-        '若对方确已轮换钥匙, 需更新 Octopus 固定指纹后再连';
+    return tr('SSH 主机钥匙与固定指纹不符, 已拒绝连接 (防中间人换钥匙)。') +
+        tr('若对方确已轮换钥匙, 需更新 Octopus 固定指纹后再连');
   }
   return null;
 }
@@ -184,21 +185,21 @@ String? tailscaleFailureReason(String line) {
   final String lower = line.toLowerCase();
   if (lower.contains('not logged in') || lower.contains('needslogin') ||
       lower.contains('login.tailscale.com')) {
-    return 'Tailscale 还没登录: 打开任务栏 Tailscale 图标, 用你自己的账号登录后再开远程连接 (密码只由你本人输入)';
+    return tr('Tailscale 还没登录: 打开任务栏 Tailscale 图标, 用你自己的账号登录后再开远程连接 (密码只由你本人输入)');
   }
   if (lower.contains('funnel not available') ||
       lower.contains('https must be enabled') ||
       lower.contains('node attribute')) {
-    return 'Tailscale Funnel 权限还没开: 打开 login.tailscale.com 管理后台, '
-        'DNS 页开启 MagicDNS 和 HTTPS Certificates, Access controls 页展开 '
-        'Funnel 点 Add Funnel to policy, 然后重新打开远程连接';
+    return tr('Tailscale Funnel 权限还没开: 打开 login.tailscale.com 管理后台, ') +
+        tr('DNS 页开启 MagicDNS 和 HTTPS Certificates, Access controls 页展开 ') +
+        tr('Funnel 点 Add Funnel to policy, 然后重新打开远程连接');
   }
   return null;
 }
 
-const String tailscaleInstallHint =
-    '本机还没装 Tailscale: 到 tailscale.com/download/windows 下载安装, '
-    '或在终端运行 winget install Tailscale.Tailscale, 装好登录后再开远程连接';
+String tailscaleInstallHint =
+    tr('本机还没装 Tailscale: 到 tailscale.com/download/windows 下载安装, ') +
+    tr('或在终端运行 winget install Tailscale.Tailscale, 装好登录后再开远程连接');
 
 typedef TunnelProcessStarter = Future<Process> Function(
   String executable,
@@ -428,7 +429,7 @@ class TunnelController extends ChangeNotifier {
     if (!_wantOn) return;
     final int? port = _resolvePort();
     if (port == null) {
-      _fail('本地 Hub 还没就绪, 稍后再开远程连接。');
+      _fail(tr('本地 Hub 还没就绪, 稍后再开远程连接。'));
       return;
     }
     final TunnelProvider provider = providers[_providerIndex];
@@ -442,9 +443,9 @@ class TunnelController extends ChangeNotifier {
       _advance(
           provider,
           switch (provider) {
-            TunnelProvider.cloudflare => '未找到 cloudflared 组件',
+            TunnelProvider.cloudflare => tr('未找到 cloudflared 组件'),
             TunnelProvider.tailscale => tailscaleInstallHint,
-            _ => '未找到 Windows 自带 ssh 客户端',
+            _ => tr('未找到 Windows 自带 ssh 客户端'),
           });
       return;
     }
@@ -459,7 +460,7 @@ class TunnelController extends ChangeNotifier {
       _ => _sshArgs(provider, port),
     };
     if (args == null) {
-      _advance(provider, '无法写入固定主机钥匙文件, 已拒绝连接 (不盲信主机钥匙)');
+      _advance(provider, tr('无法写入固定主机钥匙文件, 已拒绝连接 (不盲信主机钥匙)'));
       return;
     }
     _error = null;
@@ -470,7 +471,7 @@ class TunnelController extends ChangeNotifier {
     try {
       process = await _starter(exe, args);
     } on ProcessException catch (e) {
-      _advance(provider, '无法启动: ${e.message}');
+      _advance(provider, trf('无法启动: {0}', <Object?>[e.message]));
       return;
     }
     if (!_wantOn) {
@@ -486,7 +487,7 @@ class TunnelController extends ChangeNotifier {
       if (!identical(process, _process)) return;
       if (line.contains('provisioning failed')) {
         // Cloudflare 拒绝开通 (主人网络实测): 不等进程退出, 直接切备选。
-        lastReason = 'Cloudflare 拒绝开通隧道 (provisioning failed)';
+        lastReason = tr('Cloudflare 拒绝开通隧道 (provisioning failed)');
         _killAndAdvance(process, provider, lastReason);
         return;
       }
@@ -500,11 +501,11 @@ class TunnelController extends ChangeNotifier {
         lastReason = hostKeyReason;
       }
       if (line.contains('Permission denied')) {
-        lastReason = '对方拒绝匿名连接 (可能被限流, 稍后再试)';
+        lastReason = tr('对方拒绝匿名连接 (可能被限流, 稍后再试)');
       } else if (line.contains('Connection refused') ||
           line.contains('Connection timed out') ||
           line.contains('Could not resolve hostname')) {
-        lastReason = '连不上对方服务器 (网络可能拦截了这条隧道)';
+        lastReason = tr('连不上对方服务器 (网络可能拦截了这条隧道)');
       }
       final String? url = parseTunnelUrl(line, provider);
       // 同一进程只认首个地址: pinggy 横幅先后打两个域名 (同一条隧道的
@@ -514,7 +515,7 @@ class TunnelController extends ChangeNotifier {
         gotUrl = true;
         _attemptTimer?.cancel();
         if (_url != null && _url != url) {
-          _notice = '隧道地址已变化, 之前生成的连接码已作废, 请重新生成连接码发给 agent。';
+          _notice = tr('隧道地址已变化, 之前生成的连接码已作废, 请重新生成连接码发给 agent。');
         }
         _url = url;
         _restarts = 0;
@@ -535,7 +536,7 @@ class TunnelController extends ChangeNotifier {
     _attemptTimer = Timer(attemptTimeout, () {
       if (!gotUrl && identical(process, _process) && _wantOn) {
         _killAndAdvance(process, provider,
-            lastReason.isEmpty ? '等了 ${attemptTimeout.inSeconds} 秒对方没给地址 (网络太慢或被拦)' : lastReason);
+            lastReason.isEmpty ? trf('等了 {0} 秒对方没给地址 (网络太慢或被拦)', <Object?>[attemptTimeout.inSeconds]) : lastReason);
       }
     });
     unawaited(process.exitCode.then((int code) {
@@ -551,13 +552,13 @@ class TunnelController extends ChangeNotifier {
         // 还没连上就退出: 切下一条备选。
         _url = null;
         _advance(provider,
-            lastReason.isEmpty ? '进程退出 (退出码 $code)' : lastReason);
+            lastReason.isEmpty ? trf('进程退出 (退出码 {0})', <Object?>[code]) : lastReason);
         return;
       }
       // 已连上后掉线 (含 pinggy 免费 60 分钟到期): 先重连同一条。
       if (_restarts >= maxRestarts) {
         _url = null;
-        _fail('${tunnelProviderLabel(provider)} 多次掉线 (退出码 $code), 已停止重连。关掉再打开远程连接重试。');
+        _fail(trf('{0} 多次掉线 (退出码 {1}), 已停止重连。关掉再打开远程连接重试。', <Object?>[tunnelProviderLabel(provider), code]));
         return;
       }
       _restarts++;
@@ -580,13 +581,13 @@ class TunnelController extends ChangeNotifier {
     _failures.add('${tunnelProviderLabel(provider)}: $reason');
     if (_providerIndex + 1 < providers.length) {
       _providerIndex++;
-      _error = '${_failures.last}, 正在换 ${tunnelProviderLabel(providers[_providerIndex])}…';
+      _error = trf('{0}, 正在换 {1}…', <Object?>[_failures.last, tunnelProviderLabel(providers[_providerIndex])]);
       _setPhase(TunnelPhase.reconnecting);
       unawaited(_spawn());
       return;
     }
     _url = null;
-    _fail('所有隧道都连不上。${_failures.join('; ')}。关掉再打开远程连接重试。');
+    _fail(trf('所有隧道都连不上。{0}。关掉再打开远程连接重试。', <Object?>[_failures.join('; ')]));
   }
 
   void _fail(String message) {

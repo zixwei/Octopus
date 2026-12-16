@@ -8,6 +8,7 @@ import 'auth_store.dart';
 import 'config.dart';
 import 'errors.dart';
 import 'models.dart';
+import 'l10n.dart';
 
 final Provider<ApiClient> apiClientProvider = Provider<ApiClient>(
   (ref) => ApiClient(authStore: ref.watch(authStoreProvider)),
@@ -550,10 +551,10 @@ class ApiClient {
     final dynamic data = response.data;
     if (data is Uint8List) return data;
     if (data is List<int>) return Uint8List.fromList(data);
-    throw const ApiException(
+    throw ApiException(
       statusCode: null,
       code: 'bad_format',
-      message: 'Hub 返回的文件内容格式错误, 请稍后重试',
+      message: tr('Hub 返回的文件内容格式错误, 请稍后重试'),
     );
   }
 
@@ -1150,11 +1151,11 @@ class ApiClient {
         return ApiException.network(traceId: traceId);
       case DioExceptionType.badCertificate:
         return ApiException.network(
-          message: '证书校验失败, 请检查 Hub 地址',
+          message: tr('证书校验失败, 请检查 Hub 地址'),
           traceId: traceId,
         );
       case DioExceptionType.cancel:
-        return ApiException.network(message: '请求已取消', traceId: traceId);
+        return ApiException.network(message: tr('请求已取消'), traceId: traceId);
       case DioExceptionType.badResponse:
         final int statusCode = error.response?.statusCode ?? 0;
         // 下载类请求 responseType=bytes, 错误体也是字节: 先解码再读
@@ -1244,18 +1245,18 @@ String _zhFieldError(dynamic loc, String msg) {
     final dynamic last = loc.last;
     if (last is String && last != 'body') field = last;
   }
-  const Map<String, String> labels = <String, String>{
+  final Map<String, String> labels = <String, String>{
     'agent_id': 'agent_id',
-    'name': '成员名称',
-    'endpoint': '连接地址',
-    'capabilities': '能力',
-    'title': '标题',
-    'body': '内容',
+    'name': tr('成员名称'),
+    'endpoint': tr('连接地址'),
+    'capabilities': tr('能力'),
+    'title': tr('标题'),
+    'body': tr('内容'),
   };
   final String label = field == null ? '' : (labels[field] ?? field);
   final String zh = switch (msg) {
-    'String should have at least 1 character' => '不能为空',
-    'Field required' => '必填, 不能空着',
+    'String should have at least 1 character' => tr('不能为空'),
+    'Field required' => tr('必填, 不能空着'),
     _ => msg,
   };
   return label.isEmpty ? zh : '$label: $zh';
@@ -1292,10 +1293,10 @@ Map<String, dynamic> _asListItem(dynamic item) {
   if (item is Map) {
     return item.map((dynamic k, dynamic v) => MapEntry<String, dynamic>(k.toString(), v));
   }
-  throw const ApiException(
+  throw ApiException(
     statusCode: null,
     code: 'bad_format',
-    message: 'Hub 返回的数据格式错误, 请稍后重试',
+    message: tr('Hub 返回的数据格式错误, 请稍后重试'),
   );
 }
 

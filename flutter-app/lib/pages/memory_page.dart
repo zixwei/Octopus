@@ -6,6 +6,7 @@ import '../core/errors.dart';
 import '../core/models.dart';
 import '../theme/app_theme.dart';
 import '../widgets/app_top_bar.dart';
+import '../core/l10n.dart';
 
 /// 共享记忆库页 (docs/shared-memory.md): 全队一本账, 分三层。
 /// 共享层所有 agent 可读; 私有层默认私有只有本人; 临时层是单任务
@@ -50,14 +51,14 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
       setState(() {
         _loading = false;
         _error = e.statusCode == 404
-            ? '当前 Hub 还没有共享记忆库, 升级 Hub 后再试'
+            ? tr('当前 Hub 还没有共享记忆库, 升级 Hub 后再试')
             : e.message;
       });
     } catch (_) {
       if (!mounted) return;
       setState(() {
         _loading = false;
-        _error = '加载记忆失败, 请重试';
+        _error = tr('加载记忆失败, 请重试');
       });
     }
   }
@@ -75,16 +76,16 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
     try {
       if (entry == null) {
         await ref.read(apiClientProvider).createMemory(body);
-        _snack('已记下');
+        _snack(tr('已记下'));
       } else {
         await ref.read(apiClientProvider).updateMemory(entry.memoryId, body);
-        _snack('已保存, 旧版留了历史可回滚');
+        _snack(tr('已保存, 旧版留了历史可回滚'));
       }
       await _load();
     } on ApiException catch (e) {
-      if (mounted) _snack('保存失败: ${e.message}');
+      if (mounted) _snack(trf('保存失败: {0}', <Object?>[e.message]));
     } catch (_) {
-      if (mounted) _snack('保存失败, 请重试');
+      if (mounted) _snack(tr('保存失败, 请重试'));
     }
   }
 
@@ -100,13 +101,13 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
           await ref.read(apiClientProvider).importMemories(body);
       final int errors = (result['errors'] as List<dynamic>? ?? const [])
           .length;
-      _snack('导入完成: 新增 ${result['created']}, 更新 ${result['updated']}, '
-          '跳过 ${result['skipped']}${errors > 0 ? ', 失败 $errors' : ''}');
+      _snack(trf('导入完成: 新增 {0}, 更新 {1}, ', <Object?>[result['created'], result['updated']]) +
+          trf('跳过 {0}{1}', <Object?>[result['skipped'], errors > 0 ? trf(', 失败 {0}', <Object?>[errors]) : '']));
       await _load();
     } on ApiException catch (e) {
-      if (mounted) _snack('导入失败: ${e.message}');
+      if (mounted) _snack(trf('导入失败: {0}', <Object?>[e.message]));
     } catch (_) {
-      if (mounted) _snack('导入失败, 请重试');
+      if (mounted) _snack(tr('导入失败, 请重试'));
     }
   }
 
@@ -119,13 +120,13 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
       await showDialog<void>(
         context: context,
         builder: (BuildContext ctx) => AlertDialog(
-          title: Text('导出记忆 (${result['total']} 条)'),
+          title: Text(trf('导出记忆 ({0} 条)', <Object?>[result['total']])),
           content: SizedBox(
             width: 560,
             child: SingleChildScrollView(
               child: SelectableText(
                 (result['markdown'] as String? ?? '').isEmpty
-                    ? '还没有可导出的记忆'
+                    ? tr('还没有可导出的记忆')
                     : result['markdown'] as String,
               ),
             ),
@@ -133,15 +134,15 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
           actions: <Widget>[
             TextButton(
               onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text('关闭'),
+              child: Text(tr('关闭')),
             ),
           ],
         ),
       );
     } on ApiException catch (e) {
-      if (mounted) _snack('导出失败: ${e.message}');
+      if (mounted) _snack(trf('导出失败: {0}', <Object?>[e.message]));
     } catch (_) {
-      if (mounted) _snack('导出失败, 请重试');
+      if (mounted) _snack(tr('导出失败, 请重试'));
     }
   }
 
@@ -151,12 +152,12 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
     try {
       await ref.read(apiClientProvider).confirmMemory(entry.memoryId);
       if (!mounted) return;
-      _snack('已确认, 全队都能看到了');
+      _snack(tr('已确认, 全队都能看到了'));
       await _load();
     } on ApiException catch (e) {
-      if (mounted) _snack('确认失败: ${e.message}');
+      if (mounted) _snack(trf('确认失败: {0}', <Object?>[e.message]));
     } catch (_) {
-      if (mounted) _snack('确认失败, 请重试');
+      if (mounted) _snack(tr('确认失败, 请重试'));
     } finally {
       if (mounted) setState(() => _busyIds.remove(entry.memoryId));
     }
@@ -166,16 +167,16 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
     final bool? ok = await showDialog<bool>(
       context: context,
       builder: (BuildContext ctx) => AlertDialog(
-        title: const Text('删除记忆'),
-        content: Text('确定删除「${entry.title}」吗? 历史版本也会一起删掉。'),
+        title: Text(tr('删除记忆')),
+        content: Text(trf('确定删除「{0}」吗? 历史版本也会一起删掉。', <Object?>[entry.title])),
         actions: <Widget>[
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('取消'),
+            child: Text(tr('取消')),
           ),
           FilledButton(
             onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('删除'),
+            child: Text(tr('删除')),
           ),
         ],
       ),
@@ -184,12 +185,12 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
     try {
       await ref.read(apiClientProvider).deleteMemory(entry.memoryId);
       if (!mounted) return;
-      _snack('已删除');
+      _snack(tr('已删除'));
       await _load();
     } on ApiException catch (e) {
-      if (mounted) _snack('删除失败: ${e.message}');
+      if (mounted) _snack(trf('删除失败: {0}', <Object?>[e.message]));
     } catch (_) {
-      if (mounted) _snack('删除失败, 请重试');
+      if (mounted) _snack(tr('删除失败, 请重试'));
     }
   }
 
@@ -203,29 +204,29 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
             PageHeader(
-              title: '记忆',
-              subtitle: '共享记忆库: 定过的事写一处, 所有 agent 开工先读。'
-                  '默认私有, 共享要显式选; 密钥不要放这里, 放密钥库。',
+              title: tr('记忆'),
+              subtitle: tr('共享记忆库: 定过的事写一处, 所有 agent 开工先读。') +
+                  tr('默认私有, 共享要显式选; 密钥不要放这里, 放密钥库。'),
               actions: <Widget>[
                 IconButton(
-                  tooltip: '刷新',
+                  tooltip: tr('刷新'),
                   onPressed: _loading ? null : _load,
                   icon: const Icon(Icons.refresh),
                 ),
                 OutlinedButton.icon(
                   onPressed: _import,
                   icon: const Icon(Icons.upload_file_outlined),
-                  label: const Text('批量导入'),
+                  label: Text(tr('批量导入')),
                 ),
                 OutlinedButton.icon(
                   onPressed: _export,
                   icon: const Icon(Icons.download_outlined),
-                  label: const Text('导出'),
+                  label: Text(tr('导出')),
                 ),
                 FilledButton.icon(
                   onPressed: () => _edit(),
                   icon: const Icon(Icons.add),
-                  label: const Text('记一条'),
+                  label: Text(tr('记一条')),
                 ),
               ],
             ),
@@ -233,11 +234,11 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
             Wrap(
               spacing: AppSpacing.sm,
               children: <Widget>[
-                for (final (String value, String label) in const <(String, String)>[
-                  ('', '全部'),
-                  ('shared', '共享'),
-                  ('private', '私有'),
-                  ('ephemeral', '临时'),
+                for (final (String value, String label) in <(String, String)>[
+                  ('', tr('全部')),
+                  ('shared', tr('共享')),
+                  ('private', tr('私有')),
+                  ('ephemeral', tr('临时')),
                 ])
                   ChoiceChip(
                     label: Text(label),
@@ -268,16 +269,16 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
           children: <Widget>[
             Text(_error!, style: TextStyle(color: theme.colorScheme.error)),
             const SizedBox(height: AppSpacing.sm),
-            FilledButton(onPressed: _load, child: const Text('重试')),
+            FilledButton(onPressed: _load, child: Text(tr('重试'))),
           ],
         ),
       );
     }
     if (_entries.isEmpty) {
-      return const EmptyState(
+      return EmptyState(
         icon: Icons.menu_book_outlined,
-        title: '还没有记忆',
-        hint: '点右上角记一条, 或让 agent 把定过的事写进来',
+        title: tr('还没有记忆'),
+        hint: tr('点右上角记一条, 或让 agent 把定过的事写进来'),
       );
     }
     return ListView.separated(
@@ -293,15 +294,15 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
     final List<String> meta = <String>[
       entry.layerLabel,
       if (entry.category.isNotEmpty) entry.category,
-      '${entry.authorLabel} 写的',
-      if (entry.source.isNotEmpty) '来源: ${entry.source}',
-      if (entry.verifiedAt != null) '核实 ${_formatTime(entry.verifiedAt!)}',
+      trf('{0} 写的', <Object?>[entry.authorLabel]),
+      if (entry.source.isNotEmpty) trf('来源: {0}', <Object?>[entry.source]),
+      if (entry.verifiedAt != null) trf('核实 {0}', <Object?>[_formatTime(entry.verifiedAt!)]),
       if (entry.validUntil != null)
-        '有效期至 ${_formatTime(entry.validUntil!)}',
-      if (entry.expired) '已过期',
-      if (entry.status == 'pending') '待确认',
-      if (entry.status == 'archived') '已归档',
-      if (entry.important) '重要',
+        trf('有效期至 {0}', <Object?>[_formatTime(entry.validUntil!)]),
+      if (entry.expired) tr('已过期'),
+      if (entry.status == 'pending') tr('待确认'),
+      if (entry.status == 'archived') tr('已归档'),
+      if (entry.important) tr('重要'),
     ];
     return GlassPanel(
       padding: const EdgeInsets.symmetric(
@@ -352,15 +353,15 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
           if (entry.status == 'pending')
             FilledButton(
               onPressed: busy ? null : () => _confirm(entry),
-              child: const Text('确认'),
+              child: Text(tr('确认')),
             ),
           IconButton(
-            tooltip: '编辑',
+            tooltip: tr('编辑'),
             onPressed: () => _edit(entry: entry),
             icon: const Icon(Icons.edit_outlined),
           ),
           IconButton(
-            tooltip: '删除',
+            tooltip: tr('删除'),
             onPressed: () => _delete(entry),
             icon: const Icon(Icons.delete_outline),
           ),
@@ -422,7 +423,7 @@ class _MemoryEditDialogState extends State<_MemoryEditDialog> {
   Widget build(BuildContext context) {
     final bool isNew = widget.entry == null;
     return AlertDialog(
-      title: Text(isNew ? '记一条' : '编辑记忆'),
+      title: Text(isNew ? tr('记一条') : tr('编辑记忆')),
       content: SizedBox(
         width: 460,
         child: Column(
@@ -431,14 +432,14 @@ class _MemoryEditDialogState extends State<_MemoryEditDialog> {
           children: <Widget>[
             TextField(
               controller: _title,
-              decoration: const InputDecoration(labelText: '标题'),
+              decoration: InputDecoration(labelText: tr('标题')),
             ),
             const SizedBox(height: AppSpacing.sm),
             TextField(
               controller: _content,
               minLines: 3,
               maxLines: 6,
-              decoration: const InputDecoration(labelText: '内容'),
+              decoration: InputDecoration(labelText: tr('内容')),
             ),
             const SizedBox(height: AppSpacing.sm),
             Row(
@@ -446,8 +447,8 @@ class _MemoryEditDialogState extends State<_MemoryEditDialog> {
                 Expanded(
                   child: TextField(
                     controller: _category,
-                    decoration: const InputDecoration(
-                      labelText: '分类 (如 决定 / 分工 / 经验)',
+                    decoration: InputDecoration(
+                      labelText: tr('分类 (如 决定 / 分工 / 经验)'),
                     ),
                   ),
                 ),
@@ -455,7 +456,7 @@ class _MemoryEditDialogState extends State<_MemoryEditDialog> {
                 Expanded(
                   child: TextField(
                     controller: _source,
-                    decoration: const InputDecoration(labelText: '来源'),
+                    decoration: InputDecoration(labelText: tr('来源')),
                   ),
                 ),
               ],
@@ -464,10 +465,10 @@ class _MemoryEditDialogState extends State<_MemoryEditDialog> {
             Wrap(
               spacing: AppSpacing.sm,
               children: <Widget>[
-                for (final (String value, String label) in const <(String, String)>[
-                  ('private', '私有 (只有我)'),
-                  ('shared', '共享 (全队可读)'),
-                  ('ephemeral', '临时 (单任务)'),
+                for (final (String value, String label) in <(String, String)>[
+                  ('private', tr('私有 (只有我)')),
+                  ('shared', tr('共享 (全队可读)')),
+                  ('ephemeral', tr('临时 (单任务)')),
                 ])
                   ChoiceChip(
                     label: Text(label),
@@ -480,16 +481,16 @@ class _MemoryEditDialogState extends State<_MemoryEditDialog> {
               const SizedBox(height: AppSpacing.sm),
               TextField(
                 controller: _taskId,
-                decoration: const InputDecoration(
-                  labelText: '任务编号 task_id (临时层必填)',
-                  hintText: '如 T-123, 任务结束按它归档',
+                decoration: InputDecoration(
+                  labelText: tr('任务编号 task_id (临时层必填)'),
+                  hintText: tr('如 T-123, 任务结束按它归档'),
                 ),
               ),
             ],
             CheckboxListTile(
               contentPadding: EdgeInsets.zero,
-              title: const Text('重要决定'),
-              subtitle: const Text('agent 写的共享重要条目要你确认后全队才看得到'),
+              title: Text(tr('重要决定')),
+              subtitle: Text(tr('agent 写的共享重要条目要你确认后全队才看得到')),
               value: _important,
               onChanged: (bool? value) =>
                   setState(() => _important = value ?? false),
@@ -500,7 +501,7 @@ class _MemoryEditDialogState extends State<_MemoryEditDialog> {
       actions: <Widget>[
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
-          child: const Text('取消'),
+          child: Text(tr('取消')),
         ),
         FilledButton(
           onPressed: () {
@@ -510,7 +511,7 @@ class _MemoryEditDialogState extends State<_MemoryEditDialog> {
             }
             if (_layer == 'ephemeral' && _taskId.text.trim().isEmpty) {
               ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('临时层要填任务编号 task_id')),
+                SnackBar(content: Text(tr('临时层要填任务编号 task_id'))),
               );
               return;
             }
@@ -524,7 +525,7 @@ class _MemoryEditDialogState extends State<_MemoryEditDialog> {
               if (isNew) 'important': _important,
             });
           },
-          child: const Text('保存'),
+          child: Text(tr('保存')),
         ),
       ],
     );
@@ -541,7 +542,7 @@ class _MemoryImportDialog extends StatefulWidget {
 }
 
 class _MemoryImportDialogState extends State<_MemoryImportDialog> {
-  final TextEditingController _title = TextEditingController(text: '导入记忆');
+  final TextEditingController _title = TextEditingController(text: tr('导入记忆'));
   final TextEditingController _markdown = TextEditingController();
   final TextEditingController _source = TextEditingController();
   String _layer = 'shared';
@@ -557,34 +558,34 @@ class _MemoryImportDialogState extends State<_MemoryImportDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      title: const Text('批量导入记忆'),
+      title: Text(tr('批量导入记忆')),
       content: SizedBox(
         width: 560,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            const Text('粘贴 Markdown, 按 #/## 标题拆成多条; '
-                '同层同名只更新不重复。密钥不要放这里。'),
+            Text(tr('粘贴 Markdown, 按 #/## 标题拆成多条; ') +
+                tr('同层同名只更新不重复。密钥不要放这里。')),
             const SizedBox(height: AppSpacing.sm),
             TextField(
               controller: _title,
-              decoration: const InputDecoration(labelText: '文档标题'),
+              decoration: InputDecoration(labelText: tr('文档标题')),
             ),
             const SizedBox(height: AppSpacing.sm),
             TextField(
               controller: _source,
-              decoration: const InputDecoration(
-                  labelText: '来源 (可选, 如 GitHub AI-Fleet-memories)'),
+              decoration: InputDecoration(
+                  labelText: tr('来源 (可选, 如 GitHub AI-Fleet-memories)')),
             ),
             const SizedBox(height: AppSpacing.sm),
             Wrap(
               spacing: AppSpacing.sm,
               children: <Widget>[
                 for (final (String value, String label)
-                    in const <(String, String)>[
-                  ('shared', '共享'),
-                  ('private', '私有'),
+                    in <(String, String)>[
+                  ('shared', tr('共享')),
+                  ('private', tr('私有')),
                 ])
                   ChoiceChip(
                     label: Text(label),
@@ -598,8 +599,8 @@ class _MemoryImportDialogState extends State<_MemoryImportDialog> {
               controller: _markdown,
               minLines: 8,
               maxLines: 14,
-              decoration: const InputDecoration(
-                labelText: 'Markdown 内容',
+              decoration: InputDecoration(
+                labelText: tr('Markdown 内容'),
                 alignLabelWithHint: true,
               ),
             ),
@@ -609,7 +610,7 @@ class _MemoryImportDialogState extends State<_MemoryImportDialog> {
       actions: <Widget>[
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
-          child: const Text('取消'),
+          child: Text(tr('取消')),
         ),
         FilledButton(
           onPressed: () {
@@ -621,7 +622,7 @@ class _MemoryImportDialogState extends State<_MemoryImportDialog> {
               'layer': _layer,
             });
           },
-          child: const Text('导入'),
+          child: Text(tr('导入')),
         ),
       ],
     );

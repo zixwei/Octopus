@@ -10,6 +10,7 @@ import '../core/models.dart';
 import '../theme/app_theme.dart';
 import '../widgets/app_top_bar.dart';
 import '../widgets/password_field.dart';
+import '../core/l10n.dart';
 
 /// 密钥库管理页 (docs/secret-vault.md): 新增 / 更新值 / 删除 /
 /// 授权给哪些 agent。已保存项再次点击显示内容 (#r9bsit): 结构化值
@@ -71,7 +72,7 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
       if (!mounted) return;
       setState(() {
         _loading = false;
-        _error = e is ApiException ? e.message : '密钥库加载失败, 点重试再试。';
+        _error = e is ApiException ? e.message : tr('密钥库加载失败, 点重试再试。');
       });
     }
   }
@@ -94,7 +95,7 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
   void _showError(Object e) {
     if (!mounted) return;
     final String message =
-        e is ApiException ? e.message : '操作失败, 请稍后重试。';
+        e is ApiException ? e.message : tr('操作失败, 请稍后重试。');
     ScaffoldMessenger.of(context)
         .showSnackBar(SnackBar(content: Text(message)));
   }
@@ -109,18 +110,18 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
             PageHeader(
-              title: '密钥库',
-              subtitle: '密钥加密存在 Hub 里; 点已保存项看内容, 密码不回显、留空保留。',
+              title: tr('密钥库'),
+              subtitle: tr('密钥加密存在 Hub 里; 点已保存项看内容, 密码不回显、留空保留。'),
               actions: <Widget>[
                 IconButton(
-                  tooltip: '刷新',
+                  tooltip: tr('刷新'),
                   onPressed: _loading ? null : _load,
                   icon: const Icon(Icons.refresh),
                 ),
                 FilledButton.icon(
                   onPressed: _loading ? null : () => _openAddDialog(),
                   icon: const Icon(Icons.add),
-                  label: const Text('新增密钥'),
+                  label: Text(tr('新增密钥')),
                 ),
               ],
             ),
@@ -143,7 +144,7 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
           children: <Widget>[
             Text(_error!, style: TextStyle(color: theme.colorScheme.error)),
             const SizedBox(height: AppSpacing.sm),
-            FilledButton(onPressed: _load, child: const Text('重试')),
+            FilledButton(onPressed: _load, child: Text(tr('重试'))),
           ],
         ),
       );
@@ -153,12 +154,12 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
         _buildWakeSmtpCard(theme),
         const SizedBox(height: AppSpacing.md),
         if (_genericSecrets.isEmpty)
-          const SizedBox(
+          SizedBox(
             height: 220,
             child: EmptyState(
               icon: Icons.key_outlined,
-              title: '还没有密钥',
-              hint: '点右上角「新增密钥」, 存好后授权给需要用的成员。',
+              title: tr('还没有密钥'),
+              hint: tr('点右上角「新增密钥」, 存好后授权给需要用的成员。'),
             ),
           )
         else
@@ -189,24 +190,24 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
                 const Icon(Icons.mail_outline, size: 20),
                 const SizedBox(width: AppSpacing.sm),
                 Expanded(
-                  child: Text('唤醒发信 (SMTP)',
+                  child: Text(tr('唤醒发信 (SMTP)'),
                       style: theme.textTheme.titleMedium),
                 ),
                 Chip(
-                  label: Text(smtp == null ? '未配置' : '已配置'),
+                  label: Text(smtp == null ? tr('未配置') : tr('已配置')),
                 ),
               ],
             ),
             const SizedBox(height: AppSpacing.sm),
             Text(
               smtp == null
-                  ? '还没配发信账号, 成员的唤醒邮箱暂时只是登记, 发不出提醒邮件。'
-                      '在这里填 SMTP 账号, 加密存在 Hub 密钥库里, 成员取不到。'
-                  : '发信账号已存在 Hub 密钥库里, Hub 发唤醒邮件时自己读, '
-                      '成员取不到。'
-                      '${smtp.updatedAt == null ? '' : ' 更新于 ${_formatTime(smtp.updatedAt)}。'}'
-                      '点开看已填内容: 服务器、账号等会回显, 密码不回显、'
-                      '留空保留, 改账号不用重填密码。',
+                  ? tr('还没配发信账号, 成员的唤醒邮箱暂时只是登记, 发不出提醒邮件。') +
+                      tr('在这里填 SMTP 账号, 加密存在 Hub 密钥库里, 成员取不到。')
+                  : tr('发信账号已存在 Hub 密钥库里, Hub 发唤醒邮件时自己读, ') +
+                      tr('成员取不到。') +
+                      (smtp.updatedAt == null ? '' : trf(' 更新于 {0}。', <Object?>[_formatTime(smtp.updatedAt)])) +
+                      tr('点开看已填内容: 服务器、账号等会回显, 密码不回显、') +
+                      tr('留空保留, 改账号不用重填密码。'),
               style: theme.textTheme.bodySmall,
             ),
             const SizedBox(height: AppSpacing.sm),
@@ -216,12 +217,12 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
                 if (smtp != null)
                   TextButton(
                     onPressed: () => _confirmDelete(smtp),
-                    child: Text('删除',
+                    child: Text(tr('删除'),
                         style: TextStyle(color: theme.colorScheme.error)),
                   ),
                 FilledButton(
                   onPressed: _openWakeSmtpDialog,
-                  child: Text(smtp == null ? '填写发信账号' : '更新发信账号'),
+                  child: Text(smtp == null ? tr('填写发信账号') : tr('更新发信账号')),
                 ),
               ],
             ),
@@ -286,38 +287,38 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
             }
 
             return AlertDialog(
-              title: const Text('唤醒发信 (SMTP)'),
+              title: Text(tr('唤醒发信 (SMTP)')),
               content: SingleChildScrollView(
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
                     Text(saved == null
-                        ? '填好后加密存进 Hub 密钥库, 不授权给任何成员。'
-                            'Yahoo 邮箱用应用专用密码, 服务器 '
-                            'smtp.mail.yahoo.com, 端口 465, 开 SSL。'
-                        : '已保存的内容: 服务器、账号等非密码字段已回显, '
-                            '密码不回显${passwordSaved ? ', 留空即保留已存密码, 改账号不用重填' : ''}。'
-                            '不授权给任何成员。'),
+                        ? tr('填好后加密存进 Hub 密钥库, 不授权给任何成员。') +
+                            tr('Yahoo 邮箱用应用专用密码, 服务器 ') +
+                            tr('smtp.mail.yahoo.com, 端口 465, 开 SSL。')
+                        : tr('已保存的内容: 服务器、账号等非密码字段已回显, ') +
+                            trf('密码不回显{0}。', <Object?>[passwordSaved ? tr(', 留空即保留已存密码, 改账号不用重填') : '']) +
+                            tr('不授权给任何成员。')),
                     const SizedBox(height: AppSpacing.sm),
-                    field(host, 'SMTP 服务器', hint: 'smtp.mail.yahoo.com'),
+                    field(host, tr('SMTP 服务器'), hint: 'smtp.mail.yahoo.com'),
                     const SizedBox(height: AppSpacing.sm),
-                    field(port, '端口', hint: '465 (SSL) 或 587 (STARTTLS)'),
+                    field(port, tr('端口'), hint: tr('465 (SSL) 或 587 (STARTTLS)')),
                     const SizedBox(height: AppSpacing.sm),
-                    field(username, '发信邮箱账号', hint: 'name@yahoo.com'),
+                    field(username, tr('发信邮箱账号'), hint: 'name@yahoo.com'),
                     const SizedBox(height: AppSpacing.sm),
-                    field(password, '密码 / 应用专用密码',
-                        hint: passwordSaved ? '已设置, 留空不修改' : null,
+                    field(password, tr('密码 / 应用专用密码'),
+                        hint: passwordSaved ? tr('已设置, 留空不修改') : null,
                         obscure: true),
                     const SizedBox(height: AppSpacing.sm),
-                    field(from, '发件人邮箱', hint: '通常同发信账号'),
+                    field(from, tr('发件人邮箱'), hint: tr('通常同发信账号')),
                     const SizedBox(height: AppSpacing.sm),
-                    field(hubUrl, 'Hub 地址 (可选, 写进提醒邮件)',
+                    field(hubUrl, tr('Hub 地址 (可选, 写进提醒邮件)'),
                         hint: 'https://...'),
                     SwitchListTile(
                       dense: true,
                       contentPadding: EdgeInsets.zero,
-                      title: const Text('SSL 直连 (端口 465)'),
+                      title: Text(tr('SSL 直连 (端口 465)')),
                       value: useSsl,
                       onChanged: (bool v) =>
                           setDialogState(() => useSsl = v),
@@ -325,7 +326,7 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
                     SwitchListTile(
                       dense: true,
                       contentPadding: EdgeInsets.zero,
-                      title: const Text('STARTTLS (端口 587, 非 SSL 时)'),
+                      title: Text(tr('STARTTLS (端口 587, 非 SSL 时)')),
                       value: useTls,
                       onChanged: (bool v) =>
                           setDialogState(() => useTls = v),
@@ -343,7 +344,7 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
                 TextButton(
                   onPressed:
                       saving ? null : () => Navigator.of(dialogContext).pop(),
-                  child: const Text('取消'),
+                  child: Text(tr('取消')),
                 ),
                 FilledButton(
                   onPressed: saving
@@ -376,27 +377,27 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
                           String? error;
                           if (hostValue.isEmpty ||
                               hostValue.contains(RegExp(r'\s|@|/'))) {
-                            error = 'SMTP 服务器不合法, 如 smtp.mail.yahoo.com。';
+                            error = tr('SMTP 服务器不合法, 如 smtp.mail.yahoo.com。');
                           } else if (portValue == null ||
                               portValue < 1 ||
                               portValue > 65535) {
-                            error = '端口不合法, 填 465 或 587。';
+                            error = tr('端口不合法, 填 465 或 587。');
                           } else if (!fromValid) {
-                            error = '发件人邮箱不合法, 要带域名, 如 name@yahoo.com。';
+                            error = tr('发件人邮箱不合法, 要带域名, 如 name@yahoo.com。');
                           } else if (!hubUrlValid) {
-                            error = 'Hub 地址不合法, 填 http(s):// 开头、'
-                                '不带账号密码的地址, 或留空。';
+                            error = tr('Hub 地址不合法, 填 http(s):// 开头、') +
+                                tr('不带账号密码的地址, 或留空。');
                           } else if (!passwordSaved &&
                               username.text.trim().isEmpty !=
                                   password.text.isEmpty) {
                             // 已存密码时留空=保留, 只改账号不用重填;
                             // 账号清空且密码留空=两个一起清 (#r9bsit)。
-                            error = '账号和密码要么都填, 要么都留空。';
+                            error = tr('账号和密码要么都填, 要么都留空。');
                           } else if (passwordSaved &&
                               username.text.trim().isEmpty &&
                               password.text.isNotEmpty) {
-                            error = '填了新密码就要填账号; '
-                                '想清掉账号密码就两个都留空。';
+                            error = tr('填了新密码就要填账号; ') +
+                                tr('想清掉账号密码就两个都留空。');
                           }
                           if (error != null) {
                             setDialogState(() => dialogError = error);
@@ -432,11 +433,11 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
                               saving = false;
                               dialogError = e is ApiException
                                   ? e.message
-                                  : '保存失败, 请稍后重试。';
+                                  : tr('保存失败, 请稍后重试。');
                             });
                           }
                         },
-                  child: const Text('保存到密钥库'),
+                  child: Text(tr('保存到密钥库')),
                 ),
               ],
             );
@@ -478,13 +479,13 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
                       overflow: TextOverflow.ellipsis),
                 ),
                 if (secret.updatedAt != null)
-                  Text('更新于 ${_formatTime(secret.updatedAt)}',
+                  Text(trf('更新于 {0}', <Object?>[_formatTime(secret.updatedAt)]),
                       style: theme.textTheme.bodySmall),
               ],
             ),
             const SizedBox(height: AppSpacing.sm),
             if (secret.agentIds.isEmpty)
-              Text('还没授权给任何成员, 谁都取不到。',
+              Text(tr('还没授权给任何成员, 谁都取不到。'),
                   style: theme.textTheme.bodySmall)
             else
               Wrap(
@@ -504,15 +505,15 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
               children: <Widget>[
                 TextButton(
                   onPressed: () => _openGrantsDialog(secret),
-                  child: const Text('授权'),
+                  child: Text(tr('授权')),
                 ),
                 TextButton(
                   onPressed: () => _openUpdateValueDialog(secret),
-                  child: const Text('更新值'),
+                  child: Text(tr('更新值')),
                 ),
                 TextButton(
                   onPressed: () => _confirmDelete(secret),
-                  child: Text('删除',
+                  child: Text(tr('删除'),
                       style: TextStyle(color: theme.colorScheme.error)),
                 ),
               ],
@@ -527,7 +528,7 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
   /// 成员勾选列表, 新增与授权两个对话框共用。
   Widget _agentCheckboxes(Set<String> selected, StateSetter setDialogState) {
     if (_agents.isEmpty) {
-      return const Text('还没有接入的成员, 先在 Agents 页接入, 再回来授权。');
+      return Text(tr('还没有接入的成员, 先在 Agents 页接入, 再回来授权。'));
     }
     final bool allSelected =
         _agents.every((Agent a) => selected.contains(a.agentId));
@@ -537,7 +538,7 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
         CheckboxListTile(
           dense: true,
           contentPadding: EdgeInsets.zero,
-          title: Text(allSelected ? '全不选' : '全选'),
+          title: Text(allSelected ? tr('全不选') : tr('全选')),
           value: allSelected,
           onChanged: (bool? checked) {
             setDialogState(() {
@@ -557,7 +558,7 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
             title: Text(agent.displayName),
             subtitle: agent.status == 'Active'
                 ? null
-                : Text('状态: ${agent.status}'),
+                : Text(trf('状态: {0}', <Object?>[agent.status])),
             value: selected.contains(agent.agentId),
             onChanged: (bool? checked) {
               setDialogState(() {
@@ -585,7 +586,7 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
         return StatefulBuilder(
           builder: (BuildContext context, StateSetter setDialogState) {
             return AlertDialog(
-              title: const Text('新增密钥'),
+              title: Text(tr('新增密钥')),
               content: SingleChildScrollView(
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
@@ -593,19 +594,19 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
                   children: <Widget>[
                     TextField(
                       controller: nameController,
-                      decoration: const InputDecoration(
-                        labelText: '名字',
-                        hintText: '如 groq-api-key',
+                      decoration: InputDecoration(
+                        labelText: tr('名字'),
+                        hintText: tr('如 groq-api-key'),
                       ),
                     ),
                     const SizedBox(height: AppSpacing.sm),
                     PasswordTextField(
                       controller: valueController,
-                      labelText: '密钥内容',
-                      hintText: '密码字段存好后不回显, 留空保留',
+                      labelText: tr('密钥内容'),
+                      hintText: tr('密码字段存好后不回显, 留空保留'),
                     ),
                     const SizedBox(height: AppSpacing.md),
-                    const Text('授权给哪些成员取用'),
+                    Text(tr('授权给哪些成员取用')),
                     _agentCheckboxes(selected, setDialogState),
                     if (dialogError != null) ...<Widget>[
                       const SizedBox(height: AppSpacing.sm),
@@ -620,7 +621,7 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
                 TextButton(
                   onPressed:
                       saving ? null : () => Navigator.of(dialogContext).pop(),
-                  child: const Text('取消'),
+                  child: Text(tr('取消')),
                 ),
                 FilledButton(
                   onPressed: saving
@@ -630,12 +631,12 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
                           if (!RegExp(r'^[A-Za-z0-9][A-Za-z0-9._-]*$')
                               .hasMatch(name)) {
                             setDialogState(() => dialogError =
-                                '名字不合法: 用字母或数字开头, 只用字母、数字、点、下划线、连字符 (如 test-key)。');
+                                tr('名字不合法: 用字母或数字开头, 只用字母、数字、点、下划线、连字符 (如 test-key)。'));
                             return;
                           }
                           if (valueController.text.isEmpty) {
                             setDialogState(
-                                () => dialogError = '密钥内容不能为空。');
+                                () => dialogError = tr('密钥内容不能为空。'));
                             return;
                           }
                           setDialogState(() {
@@ -658,11 +659,11 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
                               saving = false;
                               dialogError = e is ApiException
                                   ? e.message
-                                  : '保存失败, 请稍后重试。';
+                                  : tr('保存失败, 请稍后重试。');
                             });
                           }
                         },
-                  child: const Text('保存'),
+                  child: Text(tr('保存')),
                 ),
               ],
             );
@@ -706,7 +707,7 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
                     if (detail.fields.isNotEmpty) ...<Widget>[
-                      const Text('已保存内容 (非密码字段):'),
+                      Text(tr('已保存内容 (非密码字段):')),
                       const SizedBox(height: AppSpacing.xs),
                       for (final MapEntry<String, Object?> field
                           in detail.fields.entries)
@@ -714,18 +715,18 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
                       const SizedBox(height: AppSpacing.sm),
                     ],
                     if (detail.sensitiveFieldNames.isNotEmpty)
-                      Text('密码字段已设置 '
-                          '(${detail.sensitiveFieldNames.join(', ')}), 不回显。'),
+                      Text(tr('密码字段已设置 ') +
+                          trf('({0}), 不回显。', <Object?>[detail.sensitiveFieldNames.join(', ')])),
                     if (!detail.structured)
-                      const Text('密钥内容已设置, 属于密码字段, 不回显。'),
+                      Text(tr('密钥内容已设置, 属于密码字段, 不回显。')),
                     const SizedBox(height: AppSpacing.sm),
-                    const Text('写入新值后, 被授权的成员下次取到的就是新值; '
-                        '授权名单不变。留空保存即保留已存值。'),
+                    Text(tr('写入新值后, 被授权的成员下次取到的就是新值; ') +
+                        tr('授权名单不变。留空保存即保留已存值。')),
                     const SizedBox(height: AppSpacing.sm),
                     PasswordTextField(
                       controller: valueController,
-                      labelText: '新密钥内容',
-                      hintText: '已设置, 留空不修改',
+                      labelText: tr('新密钥内容'),
+                      hintText: tr('已设置, 留空不修改'),
                     ),
                     if (dialogError != null) ...<Widget>[
                       const SizedBox(height: AppSpacing.sm),
@@ -740,7 +741,7 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
                 TextButton(
                   onPressed:
                       saving ? null : () => Navigator.of(dialogContext).pop(),
-                  child: const Text('取消'),
+                  child: Text(tr('取消')),
                 ),
                 FilledButton(
                   onPressed: saving
@@ -770,11 +771,11 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
                               saving = false;
                               dialogError = e is ApiException
                                   ? e.message
-                                  : '保存失败, 请稍后重试。';
+                                  : tr('保存失败, 请稍后重试。');
                             });
                           }
                         },
-                  child: const Text('保存'),
+                  child: Text(tr('保存')),
                 ),
               ],
             );
@@ -796,13 +797,13 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
         return StatefulBuilder(
           builder: (BuildContext context, StateSetter setDialogState) {
             return AlertDialog(
-              title: Text('授权 ${secret.name}'),
+              title: Text(trf('授权 {0}', <Object?>[secret.name])),
               content: SingleChildScrollView(
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
-                    const Text('勾选的成员能取用这条密钥; 取消勾选立即收回。'),
+                    Text(tr('勾选的成员能取用这条密钥; 取消勾选立即收回。')),
                     const SizedBox(height: AppSpacing.sm),
                     _agentCheckboxes(selected, setDialogState),
                   ],
@@ -812,7 +813,7 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
                 TextButton(
                   onPressed:
                       saving ? null : () => Navigator.of(dialogContext).pop(),
-                  child: const Text('取消'),
+                  child: Text(tr('取消')),
                 ),
                 FilledButton(
                   onPressed: saving
@@ -833,7 +834,7 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
                             _showError(e);
                           }
                         },
-                  child: const Text('保存'),
+                  child: Text(tr('保存')),
                 ),
               ],
             );
@@ -848,16 +849,16 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
       context: context,
       builder: (BuildContext dialogContext) {
         return AlertDialog(
-          title: Text('删除 ${secret.name}?'),
-          content: const Text('删掉后被授权的成员也取不到了, 找不回来。'),
+          title: Text(trf('删除 {0}?', <Object?>[secret.name])),
+          content: Text(tr('删掉后被授权的成员也取不到了, 找不回来。')),
           actions: <Widget>[
             TextButton(
               onPressed: () => Navigator.of(dialogContext).pop(false),
-              child: const Text('取消'),
+              child: Text(tr('取消')),
             ),
             FilledButton(
               onPressed: () => Navigator.of(dialogContext).pop(true),
-              child: const Text('删除'),
+              child: Text(tr('删除')),
             ),
           ],
         );

@@ -1096,7 +1096,7 @@ def maybe_auto_invoke(
         return False
     if sender_agent_id and sender_agent_id == agent_id:
         return False
-    allowed_reasons = ["task_assigned", "group_mention"]
+    allowed_reasons = ["task_assigned", "group_mention", "message"]
     if os.environ.get("AI_FLEET_AUTO_WAKE_UNMENTIONED", "0").strip().lower() in ("1", "true", "yes", "on"):
         allowed_reasons.append("group_message")
     if reason not in allowed_reasons:

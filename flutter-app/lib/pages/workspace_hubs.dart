@@ -8,6 +8,7 @@ import 'memory_page.dart';
 import 'secrets_page.dart';
 import 'tasks_page.dart';
 import 'workflows_page.dart';
+import '../core/l10n.dart';
 
 /// 任务聚合页: 「任务列表」+「工作流」同属任务编排域, 零删减一键切换。
 class TasksHubPage extends StatefulWidget {
@@ -47,7 +48,7 @@ class _TasksHubPageState extends State<TasksHubPage> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         _HubTabBar(
-          tabs: const <String>['任务', '工作流'],
+          tabs: <String>[tr('任务'), tr('工作流')],
           selected: _tab,
           onSelected: (int i) => setState(() => _tab = i),
         ),
@@ -95,7 +96,7 @@ class _AssetsHubPageState extends State<AssetsHubPage> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         _HubTabBar(
-          tabs: const <String>['文件', '记忆'],
+          tabs: <String>[tr('文件'), tr('记忆')],
           selected: _tab,
           onSelected: (int i) => setState(() => _tab = i),
         ),
@@ -144,7 +145,7 @@ class _AdminHubPageState extends State<AdminHubPage> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         _HubTabBar(
-          tabs: const <String>['连接器', '预算', '密钥库'],
+          tabs: <String>[tr('连接器'), tr('预算'), tr('密钥库')],
           selected: _tab,
           onSelected: (int i) => setState(() => _tab = i),
         ),
