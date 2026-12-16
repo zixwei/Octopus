@@ -25,11 +25,25 @@ void main() {
     expect(connectableAgentById('gemini')!.vendorLabel, 'Google');
     expect(connectableAgentById('antigravity')!.vendorLabel, 'Google');
     expect(connectableAgentById('cue')!.vendorLabel, 'Manus');
-    // 只有 Gemini 另有模型 API 密钥可选区。
-    expect(connectableAgentById('gemini')!.hasApiKeyOption, isTrue);
-    expect(connectableAgentById('antigravity')!.hasApiKeyOption, isFalse);
-    expect(connectableAgentById('manus')!.hasApiKeyOption, isFalse);
-    expect(connectableAgentById('cue')!.hasApiKeyOption, isFalse);
+    // 最高指令审计线 B: Gemini 本体未支持, 旧 API 密钥入口只留清理;
+    // Antigravity/Manus/Cue 是本体引导但无握手, 不得称已适配本体。
+    expect(connectableAgentById('gemini')!.bodyStatus, 'unsupported');
+    expect(connectableAgentById('gemini')!.form, contains('本体未支持'));
+    expect(connectableAgentById('gemini')!.guide, contains('本体未支持'));
+    expect(connectableAgentById('gemini')!.guide, contains('历史会话'));
+    expect(
+        connectableAgentById('gemini')!.hasLegacyApiKeyCleanup, isTrue);
+    for (final String id in <String>['antigravity', 'manus', 'cue']) {
+      expect(connectableAgentById(id)!.bodyStatus,
+          'body-guide-unverified',
+          reason: id);
+      expect(connectableAgentById(id)!.form, contains('未握手'),
+          reason: id);
+      expect(connectableAgentById(id)!.guide, contains('不称已适配本体'),
+          reason: id);
+      expect(connectableAgentById(id)!.hasLegacyApiKeyCleanup, isFalse,
+          reason: id);
+    }
     expect(connectableAgentById('grok')!.vendorLabel, 'xAI');
     expect(connectableAgentById('grok')!.guide, contains('不是普通轮询成员'));
     expect(connectableAgentById('grok')!.guide, contains('grok.com/connectors'));
@@ -82,7 +96,7 @@ void main() {
 
   test('现有指引内容迁移保留', () {
     expect(connectableAgentById('gemini')!.guide, contains('Gemini CLI'));
-    expect(connectableAgentById('gemini')!.guide, contains('不要混填'));
+    expect(connectableAgentById('gemini')!.guide, contains('本体未支持'));
     expect(connectableAgentById('antigravity')!.guide, contains('MCP'));
     expect(connectableAgentById('antigravity')!.guide, contains('本机'));
     expect(connectableAgentById('manus')!.guide, contains('Custom MCP'));

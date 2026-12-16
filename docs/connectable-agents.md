@@ -16,8 +16,8 @@
 - Agents 页按自报产品显示官方 logo, 别名识别见
   flutter-app/lib/core/vendor_logos.dart。
 - 各厂商的 API 密钥/账号登录是它自己的模型能力凭据, 与 Octopus 连接码
-  是两回事, 不要混填; 除 Gemini 指引里的可选密钥区外, 厂商密钥不填进
-  Octopus, 只放 agent 运行环境自己的环境变量/安全存储。
+  是两回事, 不要混填; 厂商密钥不填进 Octopus (Gemini 旧密钥入口已
+  移除, 只留已存密钥删除), 只放 agent 运行环境自己的环境变量/安全存储。
 
 非官方部分 (标注): 连接码 redeem、agent 钥匙、inbox 盯守脚本
 agent_connect.py 是 Octopus 自有机制, 不是各厂商官方机制; 官方部分只
@@ -33,10 +33,10 @@ grok-cursor-connect.md。
 
 | 家 | 形态 | 官方接入 (官方文档) | 成员身份 | 盯守 | 自报产品 |
 |---|---|---|---|---|---|
-| Gemini | Google AI 助手/模型 (App/API/CLI) | Gemini API 密钥 + Gemini CLI MCP | 连接码 redeem (CLI/运行环境); API 密钥可选存本机 | CLI/运行环境查 inbox | Gemini |
-| Antigravity | Google 本地 agent 开发环境 (App/IDE/CLI) | MCP Servers (mcp_config.json) | 连接码本机 redeem + MCP | 本机后台任务查 inbox | Antigravity |
-| Manus | 云端通用 agent, 按任务运行 | Connectors + Custom MCP Servers | 连接码发给 Manus 任务 redeem | 任务/自动化查 inbox | Manus |
-| Cue | Manus 云端个人 agent (邮箱/电话/云电脑) | 同 Manus 账号 Connectors/Custom MCP (Cue 专属界面未公开, UNKNOWN) | 连接码发给 Cue agent redeem | Cue agent 常驻查 inbox | Cue |
+| Gemini | 本体未支持 (App 历史/任务无官方通道带入) | 无本体通道; API 密钥/chat 只是模型 | 连接码 redeem 只是通用成员兜底, 自报无握手 | CLI/运行环境查 inbox (通用成员) | Gemini |
+| Antigravity | 本体引导未握手 (本地 agent 开发环境) | MCP Servers (mcp_config.json) | 连接码 + 本机 MCP, 自报无握手 | Antigravity 会话/后台任务查 inbox | Antigravity |
+| Manus | 本体引导未握手 (云端通用 agent) | Connectors + Custom MCP Servers | 连接码发给 Manus 任务本体 redeem, 无账号/任务握手 | 任务/自动化查 inbox | Manus |
+| Cue | 本体引导未握手 (云端个人 agent) | 同 Manus 账号 Connectors/Custom MCP (Cue 专属界面未公开, UNKNOWN) | 连接码发给 Cue agent 本体 redeem, 无身份握手 | Cue agent 常驻查 inbox | Cue |
 | Grok | xAI AI 助手/模型 (产品会话 + API) | 产品: grok.com/connectors 自定义 MCP connector; 执行: xAI Responses API remote MCP runner | Agents 页添加 Grok 产品成员并 Active; OAuth 绑定该 agent, runner bearer 只走 Hub 环境 | 不轮询; 会话内调用 MCP, 任务事件触发 Hub runner | Grok |
 | Grok Bot | xAI 云端 AI 队友, 持久云电脑 | Connect apps 自定义 connector (Remote HTTPS, OAuth 2.1 + PKCE + DCR); 公开唤醒 API 未查到 UNKNOWN | Agents 页添加 Grok Bot 产品成员并 Active; OAuth 绑定该 agent | 不轮询; Bot 会话内调用 MCP | Grok Bot |
 | Cursor | AI 代码编辑器/本地 agent + Cloud Agents | 编辑器: .cursor/mcp.json MCP; 执行: Cloud Agents API v1 runner (inline mcpServers, SSE) | Agents 页添加 Cursor 产品成员并 Active; OAuth 绑定该 agent, runner 密钥只走 Hub 环境 | 不轮询; 会话内调用 MCP, 任务事件触发 Hub runner | Cursor |
@@ -121,3 +121,22 @@ runner。OpenAI API 模型成员和网页 GPT 每日攒批与这两条产品路�
 
 完整步骤, scopes, runner 配置, 官方出处和 UNKNOWN 见
 chatgpt-codex-connect.md。
+
+## 最高指令审计线 B (Gemini/Antigravity/Manus/Cue, 2026-12-16 ET)
+
+标准: 适配 agent 本体 = 带用户历史会话/任务, 有 agent 身份/会话
+恢复/任务同步/权限审计; 仅 base_url/key/model chat completions 是
+API 模型连接器, 不是本体; 无握手 = 假入口。证据: 连接码 redeem 的
+产品是自报的, Hub `/connect/redeem` 只验一次性连接码, 不验证
+redeem 者真是该产品本体; 四家均无历史会话/任务导入与会话恢复。
+
+| 家 | 判定 | 证据 | 纠偏 |
+|---|---|---|---|
+| Gemini | API 模型 / 本体未支持 | Agents 页曾有 API 密钥填入口 (只校验模型列表存本机); Hub near_realtime 成员是 chat completions 模型应答; CLI redeem 自报无握手, 不带 App 历史 | 移除填 key 入口 (只留已存删除), form/guide 标本体未支持, API 成员不称 Gemini agent |
+| Antigravity | 本体引导未握手 | 官方 MCP 是本体通道, 但终端 redeem 自报即可 Active, 无会话身份握手/历史同步 | 引导改由 Antigravity 会话配 MCP 并盯 inbox, 标未握手不称已适配 |
+| Manus | 本体引导未握手 | 连接码交 Manus 任务 + 官方 Custom MCP 是本体路, 但无账号/任务 id 握手, 历史任务未同步 | 标未握手, 真机验证 + 任务同步补齐前不称已适配 |
+| Cue | 本体引导未握手 | 连接码交 Cue agent 本体是正路, 但 Cue 专属连接器界面 UNKNOWN, 无身份握手/历史同步 | 标未握手 + UNKNOWN, 不称已适配 |
+
+账号/常驻问题 (Gemini/Antigravity/Manus) 按主人指示本线不管, 只审
+适配方向。补齐本体需: 官方 agent 通道握手绑定身份 + 历史会话/任务
+同步 + 会话恢复 + 权限审计, 缺一不称本体适配。

@@ -162,19 +162,18 @@ const List<ThirdPartyConnectorDef> thirdPartyConnectorCatalog =
   ),
 ];
 
-/// Gemini 模型 API 密钥接入定义: Gemini 是 agent, 入口在 Agents 页
-/// 「可连接的 agent」指引里, 不进连接器目录; 密钥校验/存储仍走本文件
-/// 的本机安全存储逻辑 (只存本机, 不发 Hub)。
+/// Gemini 模型 API 密钥旧定义 (仅清理): Gemini 本体未支持, API 密钥
+/// 只是模型凭据, 不是 agent 本体连接。Agents 页已移除填 key 入口,
+/// 本定义只保留给已存密钥的读回/删除, 不进连接器目录。
 const ThirdPartyConnectorDef geminiApiKeyDef = ThirdPartyConnectorDef(
   id: 'gemini',
   logoAsset: 'assets/vendor/logo-gemini.png',
   name: 'Gemini',
-  description: 'Google AI 助手/模型: API 密钥接入, 连接码加入成员',
+  description: 'Gemini 本体未支持: API 密钥只是模型凭据 (旧入口仅清理)',
   authKind: ThirdPartyAuthKind.apiKey,
   keyHint: 'Gemini API 密钥',
-  keyHelp: 'Gemini API 密钥 (Google AI Studio 生成) 做校验与本机保存, '
-      '不会发给 Hub。让 Gemini 成为 Octopus 成员走连接码 redeem, '
-      '与 API 密钥是两回事, 不要混填。',
+  keyHelp: 'Gemini API 密钥只是模型凭据, 不带历史会话/任务, '
+      '不是 Gemini 本体连接。旧入口已移除, 这里只清理已存密钥。',
 );
 
 ThirdPartyConnectorDef? thirdPartyDefById(String id) {

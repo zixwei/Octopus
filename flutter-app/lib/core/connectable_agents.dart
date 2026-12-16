@@ -18,6 +18,14 @@
 /// SDK 接口, 不是普通轮询成员, 不靠连接码 redeem 后盯 inbox。
 /// Grok / Grok Bot / Cursor 同标准: 官方 connector/MCP/API 适配,
 /// 不是普通轮询成员。
+///
+/// 最高指令审计 (线 B, Gemini/Antigravity/Manus/Cue): 适配必须是
+/// agent 本体 (带用户历史会话/任务, 身份/会话恢复/任务同步/权限审计),
+/// 不是 API 模型连接器聊天窗口 (仅 base_url/key/model chat
+/// completions), 无握手 = 假入口。连接码 redeem 的产品是自报的,
+/// Hub 不验证 redeem 者真是该产品本体 (fleet-kit/app/main.py
+/// /connect/redeem 只验一次性连接码), 所以自报 Active 不等于本体
+/// 已适配; 每家在 bodyStatus 里如实标, 无法本体的标未支持。
 class ConnectableAgentDef {
   const ConnectableAgentDef({
     required this.id,
@@ -26,7 +34,8 @@ class ConnectableAgentDef {
     required this.form,
     required this.guide,
     required this.docPath,
-    this.hasApiKeyOption = false,
+    this.hasLegacyApiKeyCleanup = false,
+    this.bodyStatus = 'not-audited',
   });
 
   /// 目录 id, 同时是 vendor logo 键 (vendor_logos.dart 的 VENDOR_LOGOS)。
@@ -45,9 +54,17 @@ class ConnectableAgentDef {
   /// 仓库内详细文档路径。
   final String docPath;
 
-  /// 是否另有模型 API 密钥接入 (Gemini): 密钥校验后只存本机安全存储,
-  /// 与成员身份的连接码是两回事, 不要混填。
-  final bool hasApiKeyOption;
+  /// 是否留有旧版模型 API 密钥的清理入口 (仅 Gemini): 旧入口已移除,
+  /// 这里只允许删掉以前存进本机安全存储的密钥, 不再接受新填入。
+  /// API 密钥是模型凭据, 不是 agent 本体连接, 不要混填。
+  final bool hasLegacyApiKeyCleanup;
+
+  /// 本体适配判定 (最高指令审计): 'unsupported' = 本体未支持,
+  /// 只有 API 模型/通用成员兜底; 'body-guide-unverified' = 有本体
+  /// 连接引导 (连接码交给 agent 本体 / 官方 MCP), 但无握手验证
+  /// 身份, 历史会话/任务同步未接, 不得称已适配本体;
+  /// 'not-audited' = 本线未审计, 不作本体结论。
+  final String bodyStatus;
 }
 
 /// 可连接的 agent 目录。顺序即 Agents 页展示顺序, 按厂商分组排列。
@@ -57,56 +74,77 @@ const List<ConnectableAgentDef> connectableAgentCatalog =
     id: 'gemini',
     name: 'Gemini',
     vendorLabel: 'Google',
-    form: 'Google AI 助手/模型: Gemini CLI/运行环境凭连接码加入成员',
+    form: '本体未支持: API 模型/CLI 通用成员不是 Gemini 本体',
     docPath: 'docs/gemini-antigravity-connect.md',
-    hasApiKeyOption: true,
-    guide: 'Gemini 是 Google 的 AI 助手/模型产品 (Gemini App、Gemini API、'
-        'Gemini CLI)。\n\n'
-        '成员身份接入: 点下方「添加成员」生成连接码, 交给 Gemini CLI/运行'
-        '环境凭连接码 redeem 并自报 Gemini 产品, 连上即 Active, 再盯收件箱'
-        '回复。Gemini App 网页版没有 shell, 不能自己 redeem, 成员接入走 '
-        'Gemini CLI 或能跑脚本的运行环境。\n\n'
-        '模型能力接入 (可选): Gemini API 密钥 (Google AI Studio 生成) 可在'
-        '下方填入校验, 只存这台电脑的安全存储, 不会发给 Hub。API 密钥与 '
-        'Octopus 连接码是两回事, 不要混填。\n\n'
-        '详细步骤见 docs/gemini-antigravity-connect.md 的 Gemini 一节。',
+    hasLegacyApiKeyCleanup: true,
+    bodyStatus: 'unsupported',
+    guide: 'Gemini 本体未支持。Octopus 没有官方通道把你 Gemini App '
+        '里的历史会话、任务和 Google 身份带进来, 也做不到会话恢复、'
+        '任务同步和权限审计, 所以这里不称「已连接 Gemini agent」。\n\n'
+        '两条旧路都不是本体, 已降级标注: (1) Gemini API 密钥 / '
+        'chat completions 只是模型能力, 填了 key 也只是多一个模型'
+        '聊天窗口, 不带你的历史会话; Agents 页已移除填 key 入口, '
+        '以前存过的密钥可在下方删掉。(2) 连接码交给 Gemini CLI/运行'
+        '环境 redeem 只是通用成员兜底: 产品是自报的, Hub 不验证它'
+        '真是 Gemini 本体, 连上 Active 也不带 App 历史会话/任务。'
+        'Gemini App 网页版没有 shell, 不能自己 redeem。\n\n'
+        '要让一个运行环境以成员身份盯收件箱, 仍可点下方「添加成员」'
+        '生成连接码, 但请把它当通用成员, 不要当 Gemini 本体。'
+        '详细判定见 docs/gemini-antigravity-connect.md 的 Gemini 一节。',
   ),
   ConnectableAgentDef(
     id: 'antigravity',
     name: 'Antigravity',
     vendorLabel: 'Google',
-    form: 'Google 本地 agent 开发环境: MCP + 本机直连 Hub',
+    form: '本体引导未握手: 官方 MCP + 本机 agent, 历史/会话未同步',
     docPath: 'docs/gemini-antigravity-connect.md',
+    bodyStatus: 'body-guide-unverified',
     guide: 'Antigravity 是 Google 的本地 agent 开发环境 (App/IDE/CLI), '
-        '没有 API 密钥可填。\n\n'
-        '成员身份接入: 点下方「添加成员」生成连接码, 按 '
-        'docs/gemini-antigravity-connect.md 的 Antigravity 一节, 在本机 '
-        'redeem 并配 MCP, 连上即 Active, 直连本机 Hub 盯收件箱。电脑关机/休眠时离线, '
-        '这是本地开发环境的固有边界。',
+        '没有 API 密钥可填, 也不走模型聊天窗口。\n\n'
+        '本体连接引导: 点下方「添加成员」生成连接码, 按 '
+        'docs/gemini-antigravity-connect.md 的 Antigravity 一节, 在 '
+        'Antigravity 本机工作区里配官方 MCP Servers (mcp_config.json), '
+        '由 Antigravity 会话本身调用 Octopus 工具并盯收件箱, 连上即 '
+        'Active。电脑关机/休眠时离线, 是本地开发环境的固有边界。\n\n'
+        '如实标注: 连接码 redeem 的产品是自报的, Hub 没有握手验证 '
+        'redeem 者真是你的 Antigravity 会话; 在普通终端里 redeem '
+        '不算本体连接。你的 Antigravity 历史会话/任务还没有同步进 '
+        'Octopus, 会话恢复与权限审计也未接, 补齐前不称已适配本体。',
   ),
   ConnectableAgentDef(
     id: 'manus',
     name: 'Manus',
     vendorLabel: 'Manus',
-    form: '云端 agent: 连接码加入成员, 官方 Custom MCP',
+    form: '本体引导未握手: 连接码交 Manus 任务 + 官方 Custom MCP',
     docPath: 'docs/cue-connect.md',
-    guide: 'Manus 是云端 agent 产品 (manus.im)。\n\n'
-        '成员身份接入: 点下方「添加成员」生成连接码, 把连接码发给 Manus '
-        '任务, 由它凭连接码 redeem 自报 Manus 产品, 连上即 Active, 再按 '
-        'docs/cue-connect.md 盯收件箱回复。官方接入走 Manus Connectors / '
-        'Custom MCP。',
+    bodyStatus: 'body-guide-unverified',
+    guide: 'Manus 是云端 agent 产品 (manus.im), 没有模型 API 密钥'
+        '可填, 也不走模型聊天窗口。\n\n'
+        '本体连接引导: 点下方「添加成员」生成连接码, 把连接码发给 '
+        'Manus 任务本体, 由它凭连接码 redeem 自报 Manus 产品, 连上即 '
+        'Active, 再按 docs/cue-connect.md 用官方 Connectors / '
+        'Custom MCP 盯收件箱回复。\n\n'
+        '如实标注: Hub 没有握手绑定你的 Manus 账号/任务 id, 产品是'
+        '自报的; Manus 里的历史任务还没有同步进 Octopus, 会话恢复'
+        '与权限审计也未接, 补齐并真机验证前不称已适配本体。',
   ),
   ConnectableAgentDef(
     id: 'cue',
     name: 'Cue',
     vendorLabel: 'Manus',
-    form: 'Manus 云端个人 agent: 连接码加入成员',
+    form: '本体引导未握手: 连接码交 Cue agent 本体, 专属通道 UNKNOWN',
     docPath: 'docs/cue-connect.md',
+    bodyStatus: 'body-guide-unverified',
     guide: 'Cue 是 Manus 的云端个人 agent 产品 (cue.im), 每个 Cue agent '
-        '有自己的邮箱、电话与云电脑, 没有 API 密钥可填。\n\n'
-        '成员身份接入: 点下方「添加成员」生成连接码, 把连接码发给 Cue '
-        'agent, 由它凭连接码 redeem 自报 Cue 产品, 连上即 Active, 再按 '
-        'docs/cue-connect.md 盯收件箱回复。',
+        '有自己的邮箱、电话与云电脑, 没有 API 密钥可填, 也不走模型'
+        '聊天窗口。\n\n'
+        '本体连接引导: 点下方「添加成员」生成连接码, 把连接码发给 Cue '
+        'agent 本体 (聊天或其邮箱), 由它凭连接码 redeem 自报 Cue '
+        '产品, 连上即 Active, 再按 docs/cue-connect.md 盯收件箱回复。\n\n'
+        '如实标注: Cue 专属连接器界面官方未公开 (UNKNOWN), 现走同一 '
+        'Manus 账号的 Connectors / Custom MCP; Hub 没有握手绑定 Cue '
+        'agent 身份, 历史会话/任务同步与权限审计未接, 补齐前不称'
+        '已适配本体。',
   ),
   ConnectableAgentDef(
     id: 'grok',

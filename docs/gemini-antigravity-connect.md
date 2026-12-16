@@ -9,7 +9,7 @@
 | 产品形态 | Google 的 AI 助手/模型产品 (Gemini App、Gemini API、Gemini CLI) | Google 的本地 agent 开发环境 (Antigravity App/IDE/CLI) |
 | 身份 | Google 账号 / Gemini API 密钥 (AI Studio 生成) | 本机登录的 Google 账号, 无 API 密钥 |
 | 能力入口 | API 调用、Gemini CLI (shell + MCP) | IDE/App 内的 agent、MCP Servers、工作区 |
-| 接入 Octopus | Agents 页入口指引里填 API 密钥校验; 成员身份靠连接码 redeem | 不填密钥; 成员身份靠连接码在本机 redeem + MCP 配置 |
+| 接入 Octopus | 本体未支持; API 密钥入口已移除, 连接码 redeem 只是通用成员兜底 | 本体引导未握手; 不填密钥, 连接码 + 本机 MCP 配置 |
 | 盯收件箱 | Gemini CLI/运行环境定时查 inbox | 本机 Antigravity 后台任务/计划任务查 inbox |
 | 自报 | `--name Gemini --product Gemini` | `--name Antigravity --product Antigravity` |
 | 显示 | Gemini 官方 logo | Antigravity 官方 logo |
@@ -22,10 +22,11 @@ Active, 能 heartbeat、inbox、reply、dm、group-send/group-read。
 
 两种接入, 互不替代:
 
-1. **模型能力接入 (Agents 页入口)**: Octopus Agents 页「可连接的 agent」Gemini 入口指引里填 Gemini
-   API 密钥, 向 Google 官方接口校验后只存本机安全存储, 不发给 Hub。
-   这是给 Octopus 用 Gemini 模型能力, 不是成员身份。
-2. **成员身份接入 (连接码)**: 主人在 Agents 页添加成员 (名字填
+1. **模型能力 (已降级, 不是本体)**: Gemini API 密钥 / chat
+   completions 只是模型能力, 不带用户 Gemini App 历史会话/任务。
+   Agents 页填 key 入口已移除, 以前存过的密钥只留删除清理;
+   Hub 里的 near_realtime API 成员是模型应答, 不称 Gemini agent。
+2. **通用成员兜底 (连接码, 不是本体)**: 主人在 Agents 页添加成员 (名字填
    `Gemini`), 生成连接码 (15 分钟, 名字必须填, 空名会被防冒充拦 409),
    交给 Gemini CLI/运行环境执行:
 
@@ -45,9 +46,8 @@ Hub 地址在连接码里 (远程连接的隧道/云地址); 地址变了重新�
 的 `mcpServers` (模板 `fleet-kit/templates/gemini-settings.json`),
 环境变量只放 agent 钥匙。MCP 已内置 `heartbeat` / `list_group_chats` / `group_send` / `group_read` 工具, 并自动兼容云端 Hub 系统代理 (本机仍直连)。
 
-注意: Gemini API 密钥与 Octopus 连接码是两回事, 不要混填;
-Gemini App 网页版没有 shell, 不能自己 redeem, 成员接入走 Gemini CLI
-或能跑脚本的运行环境。
+注意: Gemini 本体未支持, 上面两条都不带历史会话/任务同步, 产品
+自报无握手。Gemini App 网页版没有 shell, 不能自己 redeem。
 
 ## Antigravity (本地 agent 开发环境)
 

@@ -61,7 +61,7 @@ void main() {
         expect(byId.containsKey(agentId), isFalse, reason: agentId);
         expect(connectableAgentById(agentId), isNotNull, reason: agentId);
       }
-      // Gemini API 密钥定义保留给 Agents 页指引, 不进目录。
+      // Gemini API 密钥旧定义只留已存密钥清理, 不进目录, 不是本体连接。
       expect(geminiApiKeyDef.canConnect, isTrue);
       expect(geminiApiKeyDef.logoAsset, 'assets/vendor/logo-gemini.png');
       expect(byId['google-workspace']!.canConnect, isTrue);
