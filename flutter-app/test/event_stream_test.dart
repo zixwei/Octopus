@@ -16,6 +16,35 @@ class _FakeAuthStore extends AuthStore {
   Future<String> readHubUrl() async => 'http://127.0.0.1:8000';
 }
 
+// F4: 带内存游标存储的假 AuthStore, 租户可变以测防串。
+class _CursorAuthStore extends AuthStore {
+  String tenantId = 'tenant-a';
+  String hubUrl = 'http://127.0.0.1:8000';
+  final Map<String, int> cursors = <String, int>{};
+  int writes = 0;
+
+  @override
+  Future<String?> readTenantKey() async => 'tenant-key-for-test';
+
+  @override
+  Future<String?> readTenantId() async => tenantId;
+
+  @override
+  Future<String> readHubUrl() async => hubUrl;
+
+  @override
+  Future<int?> readEventCursor(String storageKey) async => cursors[storageKey];
+
+  @override
+  Future<void> writeEventCursor(String storageKey, int seq) async {
+    writes++;
+    cursors[storageKey] = seq;
+  }
+
+  String get currentKey => AuthStore.eventCursorStorageKey(
+      hubUrl: hubUrl, tenantIdentity: tenantId);
+}
+
 // 按指定 Hub 地址返回凭据, 供黑洞服务端测试用。
 class _UrlAuthStore extends AuthStore {
   _UrlAuthStore(this.url);
@@ -303,6 +332,116 @@ void main() {
       expect(stream.currentStatus, EventStreamStatus.connected);
       await stream.dispose();
       expect(calls, 1);
+    });
+  });
+
+  group('F4 游标持久化', () {
+    test('键含 hub/tenant 哈希: 换租户换键, 等价 hub 写法同键', () {
+      final String a = AuthStore.eventCursorStorageKey(
+          hubUrl: 'https://Hub.Example.com/', tenantIdentity: 't-a');
+      final String a2 = AuthStore.eventCursorStorageKey(
+          hubUrl: 'https://hub.example.com', tenantIdentity: 't-a');
+      final String b = AuthStore.eventCursorStorageKey(
+          hubUrl: 'https://hub.example.com', tenantIdentity: 't-b');
+      final String c = AuthStore.eventCursorStorageKey(
+          hubUrl: 'https://other.example.com', tenantIdentity: 't-a');
+      expect(a, a2);
+      expect(a, isNot(b));
+      expect(a, isNot(c));
+      expect(a, isNot(contains('t-a')));
+    });
+
+    test('启动首连带持久化 since; 事件节流落盘, dispose flush 尾巴', () async {
+      final _CursorAuthStore auth = _CursorAuthStore();
+      auth.cursors[auth.currentKey] = 42;
+      final List<Uri> opened = <Uri>[];
+      Future<Stream<List<int>>> opener(
+          Uri uri, Map<String, String> headers) async {
+        opened.add(uri);
+        // 保持流打开: 流结束本身会 flush, 这里要单独验节流与 dispose。
+        final StreamController<List<int>> controller =
+            StreamController<List<int>>();
+        controller.add(utf8.encode(
+            'id: 43\nevent: task.message\ndata: {"task_id":"t1"}\n\n'
+            'id: 44\nevent: task.message\ndata: {"task_id":"t1"}\n\n'));
+        return controller.stream;
+      }
+
+      final EventStream stream = EventStream(
+        authStore: auth,
+        streamOpener: opener,
+        reconnectBase: const Duration(milliseconds: 10),
+        cursorPersistThrottle: const Duration(seconds: 30),
+      );
+      stream.connect();
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(opened.first.queryParameters['since'], '42');
+      expect(stream.lastSeq, 44);
+      // 节流期内不落盘; dispose 立即 flush 最新值。
+      expect(auth.cursors[auth.currentKey], 42);
+      await stream.dispose();
+      expect(auth.cursors[auth.currentKey], 44);
+    });
+
+    test('带 tasks 过滤的流不读不写全租户游标', () async {
+      final _CursorAuthStore auth = _CursorAuthStore();
+      auth.cursors[auth.currentKey] = 42;
+      final List<Uri> opened = <Uri>[];
+      Future<Stream<List<int>>> opener(
+          Uri uri, Map<String, String> headers) async {
+        opened.add(uri);
+        return Stream<List<int>>.fromIterable(<List<int>>[
+          utf8.encode('id: 5\nevent: task.message\ndata: {"task_id":"t1"}\n\n'),
+        ]);
+      }
+
+      final EventStream stream = EventStream(
+        authStore: auth,
+        streamOpener: opener,
+        reconnectBase: const Duration(milliseconds: 10),
+        cursorPersistThrottle: const Duration(milliseconds: 10),
+      );
+      stream.connect(tasks: <String>['t1'], since: 0);
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      await stream.dispose();
+      expect(opened.first.queryParameters['since'], '0');
+      expect(auth.cursors[auth.currentKey], 42);
+      expect(auth.writes, 0);
+    });
+
+    test('换租户重连用新租户游标, 不串旧游标', () async {
+      final _CursorAuthStore auth = _CursorAuthStore();
+      auth.cursors[auth.currentKey] = 42;
+      auth.tenantId = 'tenant-b';
+      auth.cursors[auth.currentKey] = 7;
+      auth.tenantId = 'tenant-a';
+      final List<Uri> opened = <Uri>[];
+      int calls = 0;
+      Future<Stream<List<int>>> opener(
+          Uri uri, Map<String, String> headers) async {
+        opened.add(uri);
+        calls++;
+        if (calls == 1) {
+          // 首连后切租户再断流, 重连应带 tenant-b 的 7 而非 42。
+          auth.tenantId = 'tenant-b';
+          return Stream<List<int>>.fromIterable(<List<int>>[
+            utf8.encode(': ping\n\n'),
+          ]);
+        }
+        return StreamController<List<int>>().stream;
+      }
+
+      final EventStream stream = EventStream(
+        authStore: auth,
+        streamOpener: opener,
+        reconnectBase: const Duration(milliseconds: 10),
+        reconnectMax: const Duration(milliseconds: 20),
+      );
+      stream.connect();
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      await stream.dispose();
+      expect(opened.first.queryParameters['since'], '42');
+      expect(opened.last.queryParameters['since'], '7');
     });
   });
 

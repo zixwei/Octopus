@@ -1,3 +1,6 @@
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
@@ -99,6 +102,55 @@ class AuthStore {
   Future<bool> hasCredentials() async {
     final String? tenantKey = await readTenantKey();
     return tenantKey != null && tenantKey.trim().isNotEmpty;
+  }
+
+  /// SSE 续传游标的存储键 (F4): 键里带 hub 地址与租户身份的哈希,
+  /// 换 Hub / 换租户 / 换账号时游标互不串扰; 哈希只进键名,
+  /// 租户密钥原文不落盘。tenantIdentity 传 tenantId, 没有时传
+  /// tenantKey (只取哈希)。hub 地址先规范化 (去尾斜杠、host 小写),
+  /// 同一 Hub 的等价写法命中同一游标。
+  static String eventCursorStorageKey({
+    required String hubUrl,
+    required String tenantIdentity,
+  }) {
+    String normalized = hubUrl.trim();
+    final Uri? uri = Uri.tryParse(normalized);
+    if (uri != null && uri.host.isNotEmpty) {
+      normalized = uri
+          .replace(
+            scheme: uri.scheme.toLowerCase(),
+            host: uri.host.toLowerCase(),
+            path: uri.path.replaceAll(RegExp(r'/+$'), ''),
+          )
+          .toString();
+    } else {
+      normalized = normalized.replaceAll(RegExp(r'/+$'), '');
+    }
+    final String digest =
+        sha256.convert(utf8.encode('$normalized|$tenantIdentity')).toString();
+    return 'sse_cursor_v1_${digest.substring(0, 24)}';
+  }
+
+  /// 读持久化的 SSE 续传游标; 没存过 / 存坏了返回 null (从头连,
+  /// 页面靠 REST 快照兜底, 服务端对过期游标发 resync)。
+  Future<int?> readEventCursor(String storageKey) async {
+    try {
+      final String? raw = await _storage.read(key: storageKey);
+      final int? value = raw == null ? null : int.tryParse(raw.trim());
+      return (value == null || value < 0) ? null : value;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 写持久化的 SSE 续传游标 (与凭据同一安全存储机制)。
+  Future<void> writeEventCursor(String storageKey, int seq) async {
+    try {
+      await _storage.write(key: storageKey, value: seq.toString());
+    } catch (_) {
+      // 写失败只丢这次游标: 下次启动 since 偏旧, 服务端回放补齐,
+      // 重复事件页面按 REST 刷新消化, 不炸流。
+    }
   }
 
   /// 清除所有已保存的远程凭据与 Hub 地址 (不动连接方式, 不影响内嵌 Hub)。

@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:octopus/main.dart'
     show
@@ -5,6 +7,7 @@ import 'package:octopus/main.dart'
         kUpdateAutoRetryAfter,
         kUpdateCheckInterval,
         shouldAutoDownloadUpdate,
+        takeUpdateErrorSentinel,
         updateInstallerBatch,
         updateManifestUrlAt;
 
@@ -80,6 +83,65 @@ void main() {
     expect(bat, contains('/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'));
     expect(updateInstallerBatch(r'C:\100%\setup.exe'),
         contains(r'"C:\100%%\setup.exe"'));
+  });
+
+  group('F5 安装失败哨兵', () {
+    test('批处理查 errorlevel: 失败写哨兵并重开旧版, 成功跳过', () {
+      final String bat = updateInstallerBatch(
+        r'C:\Users\a b\Temp\setup.exe',
+        appExePath: r'C:\Program Files\Octopus\octopus.exe',
+        sentinelPath: r'C:\Users\a b\Temp\octopus-update-failed.txt',
+      );
+      final int installerAt = bat.indexOf('setup.exe');
+      final int errAt = bat.indexOf('set OCTO_ERR=%ERRORLEVEL%');
+      final int checkAt = bat.indexOf('if "%OCTO_ERR%"=="0" goto done');
+      final int sentinelAt = bat.indexOf('octopus-update-failed.txt');
+      final int relaunchAt =
+          bat.indexOf(r'start "" "C:\Program Files\Octopus\octopus.exe"');
+      final int doneAt = bat.indexOf(':done');
+      expect(installerAt, greaterThanOrEqualTo(0));
+      // errorlevel 必须紧跟安装器存下, 再分支; 哨兵与重开都在失败支。
+      expect(errAt, greaterThan(installerAt));
+      expect(checkAt, greaterThan(errAt));
+      expect(sentinelAt, greaterThan(checkAt));
+      expect(bat, contains('echo exit_code=%OCTO_ERR%'));
+      expect(relaunchAt, greaterThan(sentinelAt));
+      expect(doneAt, greaterThan(relaunchAt));
+      expect(bat.indexOf('del "%~f0"'), greaterThan(doneAt));
+    });
+
+    test('哨兵路径百分号转义, 无 exe/哨兵时不生成对应行', () {
+      final String bat = updateInstallerBatch(r'C:\100%\setup.exe',
+          appExePath: r'C:\100%\octopus.exe',
+          sentinelPath: r'C:\100%\failed.txt');
+      expect(bat, contains(r'"C:\100%%\octopus.exe"'));
+      expect(bat, contains(r'"C:\100%%\failed.txt"'));
+      final String bare = updateInstallerBatch(r'C:\setup.exe');
+      expect(bare, contains('set OCTO_ERR=%ERRORLEVEL%'));
+      expect(bare, isNot(contains('start ""')));
+      expect(bare, isNot(contains('exit_code=')));
+    });
+
+    test('takeUpdateErrorSentinel: 读出原因并清除, 无哨兵返回 null', () async {
+      final Directory dir =
+          await Directory.systemTemp.createTemp('octo-sentinel-test');
+      try {
+        final String path = '${dir.path}/failed.txt';
+        expect(await takeUpdateErrorSentinel(path: path), isNull);
+        await File(path).writeAsString('exit_code=5\r\n');
+        final String? message = await takeUpdateErrorSentinel(path: path);
+        expect(message, contains('退出码 5'));
+        expect(message, contains('已保留当前版本'));
+        expect(await File(path).exists(), isFalse);
+        expect(await takeUpdateErrorSentinel(path: path), isNull);
+        // 内容坏了也清除并给通用原因, 不每次启动重复弹。
+        await File(path).writeAsString('garbage');
+        expect(await takeUpdateErrorSentinel(path: path), contains('安装失败'));
+        expect(await File(path).exists(), isFalse);
+      } finally {
+        await dir.delete(recursive: true);
+      }
+    });
   });
 
   test('复查间隔有界: 长开不重启至多 30 分钟发现新版', () {
