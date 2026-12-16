@@ -2,7 +2,7 @@
 ; All relative paths below are resolved against the directory of this
 ; .iss file (flutter-app/windows/).
 ; Compile:  ISCC.exe flutter-app\windows\installer.iss
-; Output:   flutter-app\build\installer\agent-fleet-setup-<version>.exe
+; Output:   flutter-app\build\installer\octopus-setup-<version>.exe
 ; Per-user install into %LOCALAPPDATA%, no UAC prompt.
 ;
 ; Built-in Hub: the Release folder contains hub\ (embedded CPython + Hub code,
@@ -11,13 +11,13 @@
 ; %APPDATA%\Octopus\hub, never in {app}.
 
 ; 版本号唯一来源: pubspec.yaml 的 version。
-; CI 用 /DAppVersion=<version> /DOutputBaseFilename=agent-fleet-setup-<version> 传入;
+; CI 用 /DAppVersion=<version> /DOutputBaseFilename=octopus-setup-<version> 传入;
 ; 不传时用下面的 #ifndef 默认值, 本地直接 ISCC 也能编。
 #ifndef AppVersion
   #define AppVersion "0.1.0"
 #endif
 #ifndef OutputBaseFilename
-  #define OutputBaseFilename "agent-fleet-setup-0.1.0"
+  #define OutputBaseFilename "octopus-setup-0.1.0"
 #endif
 
 [Setup]
