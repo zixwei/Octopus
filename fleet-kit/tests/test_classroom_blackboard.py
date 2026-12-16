@@ -513,3 +513,53 @@ def test_skillpedia_teacher_preflight_notice():
     assert "paid_api_or_cost" in rich["permissions"]
     assert "destructive_or_external_action" in rich["permissions"]
     assert "shell_or_filesystem" in rich["permissions"]
+
+
+def test_blackboard_mention_all_expands_except_author_and_console(classroom):
+    r = classroom.post(
+        "/blackboard", headers=ADMIN,
+        json={"content": "@全体 请同步进度", "kind": "task_notice"},
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert sorted(body["mentions"]) == ["antigravity", "gemini", "muse"]
+    assert sorted(d["agent_id"] for d in body["dispatched_tasks"]) == [
+        "antigravity", "gemini", "muse"]
+
+    r2 = classroom.post(
+        "/blackboard", headers=MUSE_BEARER,
+        json={"content": "结构化全体", "kind": "task_notice",
+              "mentions": ["all", "gemini"]},
+    )
+    assert r2.status_code == 200, r2.text
+    assert sorted(d["agent_id"] for d in r2.json()["dispatched_tasks"]) == [
+        "antigravity", "gemini"]  # author muse and console excluded, deduped
+
+
+def test_blackboard_mention_all_gate_and_budget_count_expanded(
+        classroom, monkeypatch):
+    # Gate: rate limit 1/min, @all by an agent expands to 2 targets, so
+    # exactly 1 dispatch + 1 rate-limited skip (never counted as one).
+    monkeypatch.setenv("AI_FLEET_DISPATCH_RATE_PER_MINUTE", "1")
+    r = classroom.post(
+        "/blackboard", headers=MUSE_BEARER,
+        json={"content": "@everyone 全员确认", "kind": "task_notice"},
+    )
+    assert r.status_code == 200, r.text
+    assert len(r.json()["dispatched_tasks"]) == 1
+    assert len(r.json()["skipped_mentions"]) == 1
+    assert r.json()["skipped_mentions"][0]["status"] == 429
+
+    # Budget: over the limit, every expanded target is refused.
+    monkeypatch.setenv("AI_FLEET_DISPATCH_RATE_PER_MINUTE", "100")
+    storage.set_budget_limit("tenant-a", 1000)
+    storage.record_metering("tenant-a", 1000, task_id="seed")
+    r2 = classroom.post(
+        "/blackboard", headers=ADMIN,
+        json={"content": "@all 预算测试", "kind": "task_notice"},
+    )
+    assert r2.status_code == 200, r2.text
+    assert r2.json()["dispatched_tasks"] == []
+    assert len(r2.json()["skipped_mentions"]) == 3
+    assert all(s["reason"] == "budget_exceeded" and s["status"] == 403
+               for s in r2.json()["skipped_mentions"])
