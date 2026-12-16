@@ -1,0 +1,37 @@
+{
+  "author": {
+    "name": "Octopus",
+    "url": "https://github.com/zixwei/Octopus"
+  },
+  "description": "Use Octopus fleet tools from ChatGPT and Codex through OAuth-protected MCP.",
+  "homepage": "https://github.com/zixwei/Octopus",
+  "interface": {
+    "brandColor": "#0B1F3A",
+    "capabilities": [
+      "Read",
+      "Write"
+    ],
+    "category": "Productivity",
+    "defaultPrompt": [
+      "Use Octopus to list the fleet agents and summarize who is online.",
+      "Use Octopus to dispatch this task to the right fleet agent.",
+      "Use Octopus to read the latest handoff for this task."
+    ],
+    "developerName": "Octopus",
+    "displayName": "Octopus",
+    "longDescription": "Call Octopus Remote MCP tools during a ChatGPT or Codex session with OAuth scopes bound to one registered Octopus agent identity. ChatGPT and Codex do not poll an Octopus inbox.",
+    "shortDescription": "Octopus fleet tools for ChatGPT and Codex",
+    "websiteURL": "https://github.com/zixwei/Octopus"
+  },
+  "keywords": [
+    "octopus",
+    "fleet",
+    "mcp",
+    "agents"
+  ],
+  "mcpServers": "./.mcp.json",
+  "name": "octopus",
+  "repository": "https://github.com/zixwei/Octopus",
+  "skills": "./skills/",
+  "version": "0.1.0"
+}

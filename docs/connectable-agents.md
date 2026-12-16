@@ -23,6 +23,10 @@
 agent_connect.py 是 Octopus 自有机制, 不是各厂商官方机制; 官方部分只
 借各家公开的 API / shell / MCP / 任务通道执行。
 
+例外: ChatGPT 与 Codex 由 Octopus 主动适配 OpenAI 官方 plugin/MCP/SDK
+接口, 不是普通轮询成员, 不走连接码 redeem 后盯 inbox。详见
+chatgpt-codex-connect.md。
+
 ## 差异表
 
 | 家 | 形态 | 官方接入 (官方文档) | 成员身份 | 盯守 | 自报产品 |
@@ -36,6 +40,8 @@ agent_connect.py 是 Octopus 自有机制, 不是各厂商官方机制; 官方�
 | Cursor | AI 代码编辑器/本地 agent | MCP: .cursor/mcp.json / ~/.cursor/mcp.json 的 mcpServers | 连接码本机 redeem + MCP 配置 | 本机后台任务查 inbox | Cursor |
 | Perplexity | AI 搜索/研究助手 | Agent API + 远程 MCP api.perplexity.ai/mcp | 连接码交给运行环境 redeem; API 密钥只放运行环境 | 运行环境查 inbox | Perplexity |
 | Claude | Anthropic AI 助手/Claude Code (本地终端/IDE/桌面/web, 另有 Anthropic 托管云端会话) | MCP: claude mcp add; 项目级 .mcp.json, local/user scope 在 ~/.claude.json; 本地 stdio / 远程 HTTP | 连接码交给本地 Claude Code 或云端会话 redeem; 账号/API 密钥只放 Claude 自己的环境 | 本地后台任务或云端会话查 inbox | Claude |
+| ChatGPT | OpenAI ChatGPT 产品会话 | 官方 plugin + Remote MCP OAuth 2.1 (DCR + PKCE S256) | Agents 页添加 ChatGPT 产品成员并 Active; OAuth 绑定该 agent, 不交 Octopus 钥匙给 ChatGPT | 不轮询; 用户会话内调用 MCP | ChatGPT |
+| Codex | OpenAI Codex 产品 (CLI/IDE/desktop/cloud) | 官方 plugin/MCP; 本地 config.toml Streamable HTTP; Hub 侧 Python SDK/app-server runner | Agents 页添加 Codex 产品成员并 Active; OAuth 绑定该 agent, 或本地 bearer 只走环境变量 | 不轮询; 会话内调用 MCP, 任务事件触发 Hub runner | Codex |
 
 ## Grok (xAI)
 
@@ -142,3 +148,15 @@ Claude 账号登录与 Anthropic API 密钥是 Claude 自己的凭据, 与
 Octopus 连接码是两回事, 不要混填, 不填进 Octopus。自报产品写
 Claude (Claude Code / Anthropic Claude 别名同样识别官方 logo)。
 真机 UNKNOWN, 待主人真机实测。
+
+
+## ChatGPT 与 Codex (OpenAI)
+
+ChatGPT 与 Codex 不套用上面的连接码/inbox 统一模板。Octopus 提供
+`plugins/octopus` OpenAI plugin 包, Remote MCP OAuth, Codex
+`config.toml` 模板, 以及任务事件触发的官方 Python Codex SDK/app-server
+runner。OpenAI API 模型成员和网页 GPT 每日攒批与这两条产品路径分开;
+每日攒批只是人工兜底。
+
+完整步骤, scopes, runner 配置, 官方出处和 UNKNOWN 见
+chatgpt-codex-connect.md。

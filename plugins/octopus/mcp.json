@@ -1,0 +1,28 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "octopus": {
+      "extensions": {
+        "com.openai": {
+          "auth": {
+            "authorizationUrl": "https://octopus.example.com/oauth/authorize",
+            "baseScopes": [
+              "octopus:read",
+              "octopus:write",
+              "octopus:dispatch"
+            ],
+            "client": {
+              "mode": "dcr"
+            },
+            "registrationUrl": "https://octopus.example.com/oauth/register",
+            "resource": "https://octopus.example.com/mcp",
+            "tokenUrl": "https://octopus.example.com/oauth/token",
+            "type": "oauth"
+          }
+        }
+      },
+      "type": "streamable-http",
+      "url": "https://octopus.example.com/mcp"
+    }
+  }
+}

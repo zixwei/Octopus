@@ -15,17 +15,20 @@ Response tiers, honest by construction (shown on the Agents page):
                  wake it elsewhere. Invoke here is refused, never faked.
   near_realtime  准实时: Hub calls an OpenAI-compatible chat-completions
                  endpoint synchronously with the identity packet as the
-                 system prompt. The key comes from the secret vault
-                 (granted to that agent) or an environment variable
-                 named in the config -- never hard-coded, never echoed.
-                 Unconfigured means the run fails saying so; the Hub
-                 never impersonates the agent. Usage is measured by
-                 the Hub and recorded as hub_measured cost; the result
-                 lands back in the task ledger. Budget caps stop the
-                 call before it spends.
-  daily          日询: web-only agent. Invocations are batched into a
-                 digest, claimed once at the daily time or manually,
-                 results posted back per run. Not realtime, labelled so.
+                 system prompt. This is an API model member, not the
+                 ChatGPT product and not the Codex product runner. The key
+                 comes from the secret vault (granted to that agent) or an
+                 environment variable named in the config -- never
+                 hard-coded, never echoed. Unconfigured means the run
+                 fails saying so; the Hub never impersonates the agent.
+                 Usage is measured by the Hub and recorded as hub_measured
+                 cost; the result lands back in the task ledger. Budget
+                 caps stop the call before it spends.
+  daily          日询: manual fallback only for a web-only session.
+                 Invocations are batched into a digest, claimed once at
+                 the daily time or manually, results posted back per run.
+                 This is not official ChatGPT/Codex adaptation and must
+                 never be labelled as such.
 """
 import ipaddress
 import json
@@ -971,14 +974,27 @@ def maybe_auto_invoke(
     level="normal",
     sync=False,
 ):
-    """Non-blocking auto-wake for configured near_realtime API adapters.
+    """Event entry point for Codex product runs and API-model auto-wake.
 
-    Fires when a task or group-chat message lands for a near_realtime
-    member that is enabled, fully configured, and has a resolved key.
-    Never blocks the caller, never wakes the sender itself, ignores
-    notice-level events, deduplicates concurrent runs on the same task,
-    and posts completed replies back to the task timeline.
+    An explicitly configured Codex-product agent is handled first by the
+    official SDK/app-server runner (app.codex_runner) and is not also run
+    through a chat-completions adapter. Otherwise this fires only for a
+    configured near_realtime API model member. Neither path polls an inbox.
     """
+    try:
+        from app import codex_runner
+
+        if codex_runner.is_configured_agent(tenant_id, agent_id):
+            # A configured Codex-product agent must not fall through to a
+            # chat-completions adapter on duplicate events or enqueue errors.
+            codex_runner.maybe_enqueue(
+                tenant_id, agent_id, reason=reason, prompt=prompt,
+                task_id=task_id, sender_agent_id=sender_agent_id,
+                context=context, level=level,
+            )
+            return True
+    except Exception:
+        logger.warning("codex runner enqueue failed", exc_info=True)
     if not _auto_wake_enabled():
         return False
     if level == "notice":

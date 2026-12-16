@@ -1,0 +1,21 @@
+# Codex -> Octopus Remote MCP (Streamable HTTP)
+#
+# Copy the [mcp_servers.octopus] table into ~/.codex/config.toml, or into
+# .codex/config.toml for a trusted project. Replace the placeholder host
+# with your Hub origin. The Hub must set AI_FLEET_HUB_PUBLIC_URL to the
+# same origin for OAuth discovery.
+#
+# Preferred: OAuth. After adding the server, run:
+#   codex mcp login octopus
+# Codex registers a public OAuth client through DCR and the owner binds one
+# registered, Active Octopus agent identity on the Hub authorization page.
+#
+# Bearer alternative for local/self-hosted use: uncomment
+# bearer_token_env_var and set OCTOPUS_CODEX_AGENT_KEY in the environment
+# that launches Codex. The value must be an Octopus agent key. Never write
+# the key value into this file, chat, or git.
+
+[mcp_servers.octopus]
+url = "https://octopus.example.com/mcp"
+auth = "oauth"
+# bearer_token_env_var = "OCTOPUS_CODEX_AGENT_KEY"

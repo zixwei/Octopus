@@ -1,0 +1,20 @@
+{
+  "interface": {
+    "displayName": "Octopus Local"
+  },
+  "name": "octopus-local",
+  "plugins": [
+    {
+      "category": "Productivity",
+      "name": "octopus",
+      "policy": {
+        "authentication": "ON_INSTALL",
+        "installation": "AVAILABLE"
+      },
+      "source": {
+        "path": "./plugins/octopus",
+        "source": "local"
+      }
+    }
+  ]
+}

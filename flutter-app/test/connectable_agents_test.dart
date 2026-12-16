@@ -7,7 +7,7 @@ void main() {
   test('可连接 agent 目录: 按厂商列出, 指引与形态齐全', () {
     expect(
       connectableAgentCatalog.map((ConnectableAgentDef d) => d.id),
-      <String>['gemini', 'antigravity', 'manus', 'cue', 'grok', 'grok-bot', 'cursor', 'perplexity', 'claude'],
+      <String>['gemini', 'antigravity', 'manus', 'cue', 'grok', 'grok-bot', 'cursor', 'perplexity', 'claude', 'chatgpt', 'codex'],
     );
     for (final ConnectableAgentDef def in connectableAgentCatalog) {
       expect(def.name, isNotEmpty, reason: def.id);
@@ -47,6 +47,15 @@ void main() {
     expect(connectableAgentById('claude')!.guide, contains('云端'));
     expect(connectableAgentById('claude')!.guide, contains('不要混填'));
     expect(VENDOR_LOGOS['claude'], 'assets/vendor/logo-claude.png');
+    expect(connectableAgentById('chatgpt')!.vendorLabel, 'OpenAI');
+    expect(connectableAgentById('chatgpt')!.guide, contains('不是普通轮询成员'));
+    expect(connectableAgentById('chatgpt')!.guide, contains('OAuth'));
+    expect(connectableAgentById('chatgpt')!.guide, contains('人工兜底'));
+    expect(connectableAgentById('codex')!.vendorLabel, 'OpenAI');
+    expect(connectableAgentById('codex')!.guide, contains('不是普通轮询成员'));
+    expect(connectableAgentById('codex')!.guide, contains('bearer_token_env_var'));
+    expect(connectableAgentById('codex')!.guide, contains('SDK/app-server'));
+    expect(VENDOR_LOGOS['codex'], 'assets/vendor/logo-chatgpt.png');
   });
 
   test('agent 不进连接器目录, 连接器页只留第三方应用', () {

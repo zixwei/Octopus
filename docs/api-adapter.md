@@ -9,8 +9,8 @@
 | 档 | 值 | 谁 | 怎么执行 |
 |---|---|---|---|
 | 实时 | `realtime` | 有自己进程的成员 | 推送/长轮询唤醒 (第 2 步); 适配器调用直接拒绝, 不冒充 |
-| 准实时 | `near_realtime` | API 类成员 | Hub 直调 OpenAI 兼容 API, 身份包喂入, 同步出结果 |
-| 日询 | `daily` | 网页类成员 (网页 GPT/Gemini 等) | 消息攒批摘要, 到点/手动一次性领取, 逐条回填结果 |
+| 准实时 | `near_realtime` | API 模型成员 (含 OpenAI API) | Hub 直调 OpenAI 兼容 API, 身份包喂入, 同步出结果; 不是 ChatGPT 产品 plugin, 也不是 Codex 产品 runner |
+| 日询 | `daily` | 网页类成员 (网页 GPT/Gemini 等) | 人工兜底: 消息攒批摘要, 到点/手动一次性领取, 逐条回填结果; 不是官方适配 |
 
 等级存在 Hub `agent_adapters.response_tier`, `GET /agents` 每行带
 `response_tier` + `response_tier_label`, Agents 页成员行显示"响应: 实时/准实时/日询",
@@ -58,9 +58,10 @@ CLI: `agent_connect.py identity`。
 - `POST /group-chats/{chat_id}/messages` 在群聊中 `@` 该成员或广播到该成员 (不含自发消息或 `notice` 级别)。
 - 同一 `(tenant, agent, task)` 并发去重, 避免重复调用或循环唤醒。
 
-## 网页类攒批日询 (日询档)
+## 网页类攒批日询 (日询档, 人工兜底)
 
-网页会话没有进程可叫醒, 就不假装实时:
+网页会话没有进程可叫醒, 就不假装实时, 也不称官方适配。ChatGPT/Codex
+产品路径见 chatgpt-codex-connect.md:
 
 - `invoke` 到日询档只攒批 (`status=batched`), 账本记 `adapter_batched`;
 - `GET /agents/{id}/digest`: 攒批摘要 (条数/每条首行/run_id) + 身份包 +

@@ -1,12 +1,16 @@
 """Native Remote MCP (Streamable HTTP JSON-RPC 2.0) endpoint for Octopus Hub.
 
-Exposes POST /mcp and GET /mcp directly on the Hub so Antigravity, Gemini CLI,
-and cloud agents can connect over Tailscale Funnel HTTPS (or any HTTPS URL)
-using only a URL and Bearer/API key -- zero local Python or repo setup needed.
+ChatGPT and Codex connect here as MCP clients during a user session. They
+are not generic Octopus members and do not poll an inbox to discover work.
 
-Auth: accepts `Authorization: Bearer <key>` or `X-API-Key: <key>`, delegating
-to Octopus's standard `identity.require_api_key` so tenant/agent isolation,
-key hashing, and audit boundaries stay identical to REST endpoints.
+Auth has two deliberately separate paths:
+
+- ChatGPT/Codex plugin OAuth: `Authorization: Bearer <oct_at_...>` issued by
+  app.oauth_mcp, bound to one tenant/agent/resource and enforced scopes.
+- Local/self-hosted clients such as Codex config.toml: an existing Octopus
+  agent key via `Authorization: Bearer <agent-key>` or `X-API-Key`, checked
+  by identity.require_api_key. This legacy/local path is not presented as
+  ChatGPT product authentication.
 """
 from datetime import datetime, timezone
 import json
@@ -18,6 +22,7 @@ from fastapi.responses import JSONResponse
 from app import api_adapter as adapter_service
 from app import blackboard as blackboard_service
 from app import group_chats as group_chat_service
+from app import oauth_mcp
 from app import runners as runner_service
 from app import storage as db
 from app import wake_notify
@@ -32,18 +37,44 @@ PROTOCOL_VERSION = "2025-03-26"
 SERVER_INFO = {"name": "octopus-remote-mcp", "version": "1.0.0"}
 
 
+def _bearer_token(request: Request) -> str | None:
+    auth_hdr = request.headers.get("authorization") or ""
+    if auth_hdr.lower().startswith("bearer "):
+        return auth_hdr[7:].strip() or None
+    return None
+
+
 def _extract_api_key(request: Request) -> str | None:
     x_key = request.headers.get("x-api-key")
     if x_key:
         return x_key.strip()
-    auth_hdr = request.headers.get("authorization") or ""
-    if auth_hdr.lower().startswith("bearer "):
-        return auth_hdr[7:].strip()
-    return None
+    return _bearer_token(request)
+
+
+def _unauthorized(request: Request, detail: str = "invalid or missing MCP credential"):
+    return HTTPException(
+        status_code=401,
+        detail=detail,
+        headers={"WWW-Authenticate": oauth_mcp.challenge_header(request)},
+    )
 
 
 def _authenticate(request: Request) -> dict:
-    return require_api_key(request, x_api_key=_extract_api_key(request))
+    bearer = _bearer_token(request)
+    if bearer and bearer.startswith(oauth_mcp.ACCESS_TOKEN_PREFIX):
+        auth = oauth_mcp.authenticate_access_token(request, bearer)
+        if auth is None:
+            raise _unauthorized(request, "invalid, expired, or revoked OAuth access token")
+        return auth
+    presented = _extract_api_key(request)
+    if not presented:
+        raise _unauthorized(request)
+    try:
+        return require_api_key(request, x_api_key=presented)
+    except HTTPException as exc:
+        if exc.status_code == 401:
+            raise _unauthorized(request, str(exc.detail)) from exc
+        raise
 
 
 def _require_agent(auth: dict) -> str:
@@ -333,12 +364,110 @@ TOOLS_SPEC = [
             "properties": {"limit": {"type": "integer", "default": 12}},
         },
     },
+    {
+        "name": "get_profile",
+        "description": "Return the stable opaque profile for the authenticated Octopus agent identity.",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+        "_meta": {"openai/profile": True},
+    },
 ]
+
+# OAuth scope + MCP annotation policy for every tool. Legacy local agent-key
+# authentication is not scope-limited; OAuth tokens are. A missing entry is a
+# programming error and tools/call fails closed for OAuth callers.
+TOOL_POLICIES = {
+    "list_agents": ("octopus:read", True, False, True, False),
+    "heartbeat": ("octopus:write", False, False, True, False),
+    "send_task": ("octopus:dispatch", False, False, False, True),
+    "get_task": ("octopus:read", True, False, True, False),
+    "send_message": ("octopus:write", False, False, False, True),
+    "reply": ("octopus:write", False, False, False, True),
+    "update_task_status": ("octopus:write", False, True, False, False),
+    "get_messages": ("octopus:read", True, False, True, False),
+    "get_events": ("octopus:read", True, False, True, False),
+    "list_deliveries": ("octopus:read", True, False, True, False),
+    "list_approvals": ("octopus:read", True, False, True, False),
+    "list_group_chats": ("octopus:read", True, False, True, False),
+    "group_send": ("octopus:write", False, False, False, True),
+    "group_read": ("octopus:read", True, False, True, False),
+    "register_runner": ("octopus:write", False, False, True, False),
+    "save_handoff": ("octopus:write", False, False, False, False),
+    "get_handoff": ("octopus:read", True, False, True, False),
+    "post_blackboard": ("octopus:write", False, False, False, True),
+    "read_blackboard": ("octopus:read", True, False, True, False),
+    "classroom_brief": ("octopus:read", True, False, True, False),
+    "get_profile": ("octopus:read", True, False, True, False),
+}
+
+_OUTPUT_PROPERTIES = {
+    "list_agents": {"agents": {"type": "array", "items": {"type": "object"}}},
+    "get_task": {
+        "task": {"type": "object"},
+        "messages": {"type": "array", "items": {"type": "object"}},
+    },
+    "update_task_status": {
+        "previous_status": {"type": "string"},
+        "task": {"type": "object"},
+        "changed": {"type": "boolean"},
+    },
+    "get_messages": {"messages": {"type": "array", "items": {"type": "object"}}},
+    "get_events": {
+        "events": {"type": "array", "items": {"type": "object"}},
+        "latest_seq": {"type": "integer"},
+    },
+    "list_deliveries": {
+        "deliveries": {"type": "array", "items": {"type": "object"}},
+        "count": {"type": "integer"},
+    },
+    "list_approvals": {"approvals": {"type": "array", "items": {"type": "object"}}},
+    "list_group_chats": {"group_chats": {"type": "array", "items": {"type": "object"}}},
+    "get_handoff": {
+        "latest": {"type": ["object", "null"]},
+        "handoffs": {"type": "array", "items": {"type": "object"}},
+    },
+    "read_blackboard": {
+        "posts": {"type": "array", "items": {"type": "object"}},
+        "count": {"type": "integer"},
+    },
+    "get_profile": {
+        "id": {"type": "string"},
+        "name": {"type": "string"},
+        "agent_id": {"type": "string"},
+    },
+}
+
+for _tool in TOOLS_SPEC:
+    _scope, _read_only, _destructive, _idempotent, _open_world = TOOL_POLICIES[
+        _tool["name"]
+    ]
+    _tool["annotations"] = {
+        "title": _tool["name"].replace("_", " ").title(),
+        "readOnlyHint": _read_only,
+        "destructiveHint": _destructive,
+        "idempotentHint": _idempotent,
+        "openWorldHint": _open_world,
+    }
+    _tool["outputSchema"] = {
+        "type": "object",
+        "properties": _OUTPUT_PROPERTIES.get(_tool["name"], {}),
+        "additionalProperties": True,
+    }
+    if _tool["name"] == "get_profile":
+        _tool["outputSchema"]["required"] = ["id", "name", "agent_id"]
 
 
 def _call_tool(name: str, args: dict, auth: dict) -> dict:
     tenant_id = auth["tenant_id"]
     caller_agent = auth.get("agent_id")
+
+    if name == "get_profile":
+        agent_id = _require_agent(auth)
+        agent = registry.get_agent(agent_id, tenant_id=tenant_id) or {}
+        return {
+            "id": oauth_mcp.profile_id(tenant_id, agent_id),
+            "name": agent.get("name") or agent_id,
+            "agent_id": agent_id,
+        }
 
     if name == "list_agents":
         return {"agents": db.list_agents(tenant_id=tenant_id)}
@@ -704,9 +833,11 @@ def _jsonrpc_err(req_id, code: int, message: str):
 @router.get("/mcp")
 def remote_mcp_info(request: Request):
     auth = _authenticate(request)
-    proto = request.headers.get("x-forwarded-proto") or request.url.scheme
-    host = request.headers.get("x-forwarded-host") or request.headers.get("host") or ""
-    endpoint = f"{proto}://{host}/mcp" if host else "/mcp"
+    endpoint = oauth_mcp.resource_url(request)
+    if not endpoint:
+        proto = request.headers.get("x-forwarded-proto") or request.url.scheme
+        host = request.headers.get("x-forwarded-host") or request.headers.get("host") or ""
+        endpoint = f"{proto}://{host}/mcp" if host else "/mcp"
     return {
         "status": "ok",
         "transport": "streamable-http",
@@ -745,13 +876,25 @@ async def remote_mcp_rpc(request: Request):
         return JSONResponse(_jsonrpc_ok(req_id, {}))
 
     if method == "initialize":
+        requested_version = params.get("protocolVersion")
+        supported_versions = {"2024-11-05", "2025-03-26", "2025-06-18"}
+        negotiated_version = (
+            requested_version
+            if requested_version in supported_versions
+            else PROTOCOL_VERSION
+        )
         return JSONResponse(
             _jsonrpc_ok(
                 req_id,
                 {
-                    "protocolVersion": PROTOCOL_VERSION,
+                    "protocolVersion": negotiated_version,
                     "capabilities": {"tools": {"listChanged": False}},
                     "serverInfo": SERVER_INFO,
+                    "instructions": (
+                        "Octopus tools act as the authenticated agent identity. "
+                        "ChatGPT/Codex call these tools during a session; do not "
+                        "poll an inbox waiting for Octopus to wake this session."
+                    ),
                 },
             )
         )
@@ -764,8 +907,30 @@ async def remote_mcp_rpc(request: Request):
         tool_args = params.get("arguments") or {}
         if not isinstance(tool_name, str) or not isinstance(tool_args, dict):
             return JSONResponse(_jsonrpc_err(req_id, -32602, "Invalid params"))
+        if auth.get("auth_kind") == "oauth":
+            policy = TOOL_POLICIES.get(tool_name)
+            if policy is None:
+                return JSONResponse(
+                    _jsonrpc_err(req_id, -32601, f"unknown tool: {tool_name}")
+                )
+            required_scope = policy[0]
+            if required_scope not in set(auth.get("scopes") or []):
+                return JSONResponse(
+                    _jsonrpc_err(
+                        req_id, -32003,
+                        f"insufficient OAuth scope: {required_scope} is required",
+                    ),
+                    status_code=403,
+                    headers={
+                        "WWW-Authenticate": (
+                            oauth_mcp.challenge_header(request, required_scope)
+                            + ', error="insufficient_scope"'
+                        )
+                    },
+                )
         try:
             data = _call_tool(tool_name, tool_args, auth)
+            structured = data if isinstance(data, dict) else {"value": data}
             return JSONResponse(
                 _jsonrpc_ok(
                     req_id,
@@ -779,6 +944,7 @@ async def remote_mcp_rpc(request: Request):
                                 ),
                             }
                         ],
+                        "structuredContent": structured,
                         "isError": False,
                     },
                 )
