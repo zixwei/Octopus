@@ -580,8 +580,13 @@ def import_memories(auth, body):
     that matches nothing creates a new entry under that id instead
     of falling back to the title key, so same-layer duplicate
     titles each survive an export -> empty-library re-import
-    instead of collapsing onto the first row created. Only items
-    without an id fall back to the (layer, title) key. A matched
+    instead of collapsing onto the first row created. An id taken
+    by a row this caller cannot match (foreign tenant, invisible,
+    archived) creates under a fresh id; re-importing that same
+    foreign file then matches the copy by its full field tuple
+    and skips, so it converges instead of duplicating every time.
+    Only items without an id fall back to the (layer, title) key.
+    A matched
     entry is skipped only when every field (title/content/
     category/source/valid_until/important, plus layer when the
     item itself carries one) matches, and updated when any of them
@@ -606,10 +611,12 @@ def import_memories(auth, body):
         raise MemoryError_(400, f"一次最多导入 {MAX_IMPORT_ITEMS} 条")
     existing = {}
     by_id = {}
+    visible_rows = []
     for row in storage.list_memories(auth["tenant_id"]):
         if _visible(auth, row) and row["status"] != "archived":
             existing[(row["layer"], row["title"])] = row
             by_id[row["memory_id"]] = row
+            visible_rows.append(row)
 
     def remember(entry, alias_id=None):
         # Refresh the snapshots so a duplicate later in the same
@@ -630,6 +637,12 @@ def import_memories(auth, body):
         }
         existing[(snap["layer"], snap["title"])] = snap
         by_id[snap["memory_id"]] = snap
+        for pos, old in enumerate(visible_rows):
+            if old["memory_id"] == snap["memory_id"]:
+                visible_rows[pos] = snap
+                break
+        else:
+            visible_rows.append(snap)
         if alias_id:
             by_id[alias_id] = snap
         return snap
@@ -660,6 +673,10 @@ def import_memories(auth, body):
                 raise MemoryError_(400, "层级只能是 shared / private / ephemeral")
             item_layer = item_layer.strip().lower()
             raw_id = item.get("memory_id")
+            if raw_id is not None and not isinstance(raw_id, str):
+                raise MemoryError_(400, "memory_id 格式不对")
+            if has_important and not isinstance(important, bool):
+                raise MemoryError_(400, "important 格式不对")
             memory_id = (raw_id.strip()
                          if isinstance(raw_id, str) and raw_id.strip()
                          else None)
@@ -731,6 +748,7 @@ def import_memories(auth, body):
                     "important": important, "task_id": task_id,
                     "valid_until": valid_until,
                 }
+                twin = None
                 try:
                     # Keep the exported id so restoring into an empty
                     # library preserves identity (and duplicate
@@ -740,11 +758,50 @@ def import_memories(auth, body):
                 except sqlite3.IntegrityError:
                     # The id is already taken by a row this caller
                     # cannot match (another tenant's, an invisible or
-                    # archived row): create under a fresh id instead
-                    # of overwriting it or leaking that it exists.
-                    entry = create(auth, create_body)
-                remember(entry, alias_id=memory_id)
-                created += 1
+                    # archived row). A previous import of this same
+                    # foreign file already created a copy here under
+                    # a fresh id, but the file-id -> fresh-id mapping
+                    # is not stored, so match that copy by its full
+                    # field tuple among visible rows (duplicate
+                    # titles are told apart by the rest of the
+                    # tuple): an exact hit is the same entry already
+                    # imported, skip it instead of duplicating on
+                    # every re-import. No exact hit: create under a
+                    # fresh id, never overwriting or leaking the
+                    # row that holds the id.
+                    want = {
+                        "layer": item_layer,
+                        "title": _clean(item.get("title"), "标题",
+                                        MAX_TITLE_CHARS, required=True),
+                        "content": _clean(item.get("content"), "内容",
+                                          MAX_CONTENT_CHARS,
+                                          required=True),
+                        "category": _clean(category, "分类",
+                                           MAX_CATEGORY_CHARS),
+                        "source": _clean(source, "来源", MAX_SOURCE_CHARS),
+                        "valid_until": _parse_iso(valid_until, "有效期"),
+                        "important": bool(important),
+                    }
+                    for row in visible_rows:
+                        if (row["layer"] == want["layer"]
+                                and row["title"] == want["title"]
+                                and row["content"] == want["content"]
+                                and row["category"] == want["category"]
+                                and row["source"] == want["source"]
+                                and row["valid_until"]
+                                == want["valid_until"]
+                                and bool(row["important"])
+                                == want["important"]):
+                            twin = row
+                            break
+                    entry = None if twin is not None else create(
+                        auth, create_body)
+                if twin is not None:
+                    by_id[memory_id] = twin
+                    skipped += 1
+                else:
+                    remember(entry, alias_id=memory_id)
+                    created += 1
         except MemoryError_ as exc:
             errors.append({"index": index, "title": title, "error": str(exc)})
     return {"created": created, "updated": updated, "skipped": skipped,
