@@ -50,6 +50,7 @@ from app import budgets as budget_service
 from app import observability as audit
 from app import orchestration
 from app import storage as db
+from app.mentions import expand_all, has_all_mention, is_all_alias
 from app.messaging import build_envelope
 from app.messaging.bus import bus
 
@@ -529,24 +530,35 @@ def send_message(tenant_id, chat_id, text, mentions, client_key, auth, level=Non
     member_ids = _current_member_ids(chat_id)
     mention_ids = []
     for agent_id in mentions or []:
+        if is_all_alias(agent_id):
+            continue  # @all/@everyone/@全体: expanded below, not a member id
         if agent_id not in member_ids:
             raise ValueError(f"agent {agent_id} is not a member of this group chat")
         # The sender never receives its own message, @ itself included.
         if agent_id != sender_agent_id and agent_id not in mention_ids:
             mention_ids.append(agent_id)
-    if mentions and not mention_ids:
+    # @all (structured or in text) expands to every member except the
+    # sender, merged with any explicit mentions; the stored mentions and
+    # the budget loop below then count the expanded headcount.
+    mention_all = has_all_mention(text, mentions)
+    if mention_all:
+        mention_ids = expand_all(member_ids, sender_agent_id, mention_ids)
+    if mentions and not mention_ids and not mention_all:
         raise GroupChatConflict(
             "the only mentioned member is the sender; nobody to deliver to")
     recipients = mention_ids or [a for a in member_ids if a != sender_agent_id]
 
     group_message_id = GROUP_MESSAGE_ID_PREFIX + str(uuid.uuid4())
-    # Wake level per recipient: explicit level wins; otherwise an
-    # @mention is urgent, and so is a plain (no-@) message from the
-    # owner/console (sender None for the tenant key, or "console") --
-    # a person is waiting (gap 3). A plain agent group message stays
-    # normal (batched to the next heartbeat / long-poll watch).
+    # Wake level per recipient: @all is always urgent; otherwise an
+    # explicit level wins, an @mention is urgent, and so is a plain
+    # (no-@) message from the owner/console (sender None for the
+    # tenant key, or "console") -- a person is waiting (gap 3). A
+    # plain agent group message stays normal (batched to the next
+    # heartbeat / long-poll watch).
     if level is not None:
         level = db.normalize_level(level)
+    if mention_all:
+        level = "urgent"
     owner_sent = sender_agent_id in (None, CONSOLE_AGENT_ID)
 
     def _plan_level(agent_id):

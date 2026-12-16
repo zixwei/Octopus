@@ -53,18 +53,21 @@ class _GroupFakeApiClient extends ApiClient {
   @override
   Future<List<ProjectItem>> listProjects({bool includeArchived = false}) async => const <ProjectItem>[];
 
+  int agentCalls = 0;
+
   @override
   Future<BlackboardData> listBlackboard({
     int limit = 30,
     bool pinnedOnly = false,
     String? projectId,
-  }) async =>
-      const BlackboardData(
+  }) async {
+    return const BlackboardData(
         posts: <BlackboardPost>[],
         consensusProgress: <BlackboardPost>[],
         taskNotices: <BlackboardPost>[],
         count: 0,
       );
+  }
 
   _GroupFakeApiClient({this.unreadByAgent = const <String, int>{}})
       : super(authStore: AuthStore());
@@ -97,7 +100,10 @@ class _GroupFakeApiClient extends ApiClient {
   }
 
   @override
-  Future<List<Agent>> listAgents() async => _agents;
+  Future<List<Agent>> listAgents() async {
+    agentCalls++;
+    return _agents;
+  }
 
   @override
   Future<List<TaskItem>> listTasks({String? groupId}) async => <TaskItem>[
@@ -407,6 +413,27 @@ void main() {
     expect(find.text('@ALICE'), findsNothing);
   });
 
+  testWidgets('@全体 picks all: sends the all sentinel, count is expanded',
+      (WidgetTester tester) async {
+    final _GroupFakeApiClient api = _GroupFakeApiClient();
+    await tester.pumpWidget(_wrap(const AgentsPage(), api));
+    await _settle(tester);
+    await tester.tap(find.text('普通群').first);
+    await _settle(tester);
+    await tester.tap(find.byTooltip('@ 选成员'));
+    await _settle(tester);
+    await tester.tap(
+        find.widgetWithText(SimpleDialogOption, '@全体 (urgent 唤醒全员)'));
+    await _settle(tester);
+    expect(find.text('@全体'), findsOneWidget);
+    expect(find.text('将投递给 2 个成员'), findsOneWidget);
+    await tester.enterText(find.byType(TextField).last, '全员确认');
+    await tester.tap(find.widgetWithText(FilledButton, '发送'));
+    await _settle(tester);
+    expect(api.lastText, '全员确认');
+    expect(api.lastMentions, <String>['all']);
+  });
+
   testWidgets('info dialog: 移出 disabled when only one member is left',
       (WidgetTester tester) async {
     final GroupChat solo = GroupChat(
@@ -507,6 +534,32 @@ void main() {
     await _settle(tester);
 
     expect(api.markedReadIds, contains('alice'));
+  });
+
+  testWidgets('blackboard.* SSE event triggers AgentsPage refresh',
+      (WidgetTester tester) async {
+    final _FakeEventStream stream = _FakeEventStream();
+    addTearDown(stream.dispose);
+    final _GroupFakeApiClient api = _GroupFakeApiClient();
+    await tester.pumpWidget(_wrap(AgentsPage(eventStream: stream), api));
+    await _settle(tester);
+    final int baseline = api.agentCalls;
+    expect(baseline, greaterThan(0));
+
+    // Unrelated event types stay filtered out: no refresh.
+    stream.emit(
+        const HubEvent(type: 'unknown.thing', data: <String, dynamic>{}));
+    await tester.pump(const Duration(milliseconds: 400));
+    await _settle(tester);
+    expect(api.agentCalls, baseline);
+
+    // blackboard.posted/pinned/unpinned now pass the filter and the
+    // debounced refresh re-reads the page data.
+    stream.emit(const HubEvent(
+        type: 'blackboard.posted', data: <String, dynamic>{}));
+    await tester.pump(const Duration(milliseconds: 400));
+    await _settle(tester);
+    expect(api.agentCalls, greaterThan(baseline));
   });
 
   test('group models parse defensively', () {
