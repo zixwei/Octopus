@@ -11,11 +11,16 @@ group-chat message / @mention. Delivery rules:
   with ``X-Octopus-Timestamp: <unix seconds>`` so receivers can verify
   and reject replays. The secret itself is never returned by the API
   (only ``has_webhook_secret``).
-- Email is registration + interface only for now: this Hub has no SMTP
-  or mail-sending capability (checked: no mail code/config/dependency),
-  so an email-only channel records ``email_not_configured`` instead of
-  pretending to send. ``send_email_wake`` is the seam a future mail
-  transport plugs into; the stored address and API shape stay the same.
+- Email is the fallback channel (like Crosswalk's mail wake): when
+  SMTP is configured (``AI_FLEET_SMTP_*``) the Hub sends a reminder
+  mail carrying a task summary (title, sender, reason, excerpt) and
+  the instruction to come back to the Hub and process it -- the mail
+  itself is not the task channel. Webhook and email both fire when
+  both are registered, so either one can wake the agent. Without SMTP
+  config an email-only wake records ``email_not_configured`` instead
+  of pretending to send. A normal-level wake also emails when email
+  is the agent's only channel (no webhook), since otherwise nothing
+  would ever wake it; with a webhook, normal stays batched.
 - Throttle + coalesce: at most one wake per agent per
   ``AI_FLEET_WAKE_MIN_INTERVAL_SECONDS`` (default 60). Wakes inside the
   window merge into one pending wake (count + reasons) flushed when the
@@ -51,12 +56,14 @@ import hmac
 import json
 import logging
 import re
+import smtplib
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
+from email.message import EmailMessage
 
 from app import config
 from app import storage as db
@@ -75,7 +82,11 @@ REASONS = frozenset({
 
 LEVELS = ("urgent", "normal", "notice")
 
-EMAIL_DELIVERY = "not_configured"
+def email_delivery_state():
+    """enabled only when a real SMTP transport is configured."""
+    if getattr(config, "SMTP_HOST", "") and getattr(config, "SMTP_FROM", ""):
+        return "enabled"
+    return "not_configured"
 
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
@@ -138,7 +149,7 @@ def public_view(tenant_id, agent_id, row=None):
         "email": row.get("email"),
         "webhook_url": row.get("webhook_url"),
         "has_webhook_secret": bool(row.get("webhook_secret")),
-        "email_delivery": EMAIL_DELIVERY,
+        "email_delivery": email_delivery_state(),
         "webhook_delivery": "enabled" if row.get("webhook_url") else "not_registered",
         "min_interval_seconds": _min_interval(),
         "wake_budget_max": _budget_max(),
@@ -178,11 +189,123 @@ def register(tenant_id, agent_id, fields):
     return public_view(tenant_id, agent_id, row)
 
 
+_REASON_LABELS = {
+    "task_assigned": "新任务派给你",
+    "message": "任务里有新消息",
+    "group_mention": "群聊里 @ 了你",
+    "group_message": "群聊有新消息",
+    "delivery_retry": "有未确认的投递重试",
+    "fleet_urgent": "舰队紧急唤醒",
+    "task_returned": "任务被退回",
+    "isolated_test": "唤醒测试",
+}
+
+
+def _excerpt(value, limit=500):
+    text = " ".join(str(value or "").split())
+    return text[:limit] + ("..." if len(text) > limit else "")
+
+
+def _task_summary(tenant_id, task_ids):
+    """Crosswalk-style summary lines for the wake mail: task title,
+    who sent it, acceptance excerpt, latest message excerpt. Only
+    same-tenant tasks; anything unreadable is skipped, never fatal."""
+    lines = []
+    for task_id in list(task_ids or [])[:5]:
+        try:
+            task = db.get_task(task_id)
+        except Exception:  # noqa: BLE001
+            task = None
+        if not task or task.get("tenant_id") != tenant_id:
+            lines.append(f"- 任务 {task_id}")
+            continue
+        lines.append(f"- 任务: {_excerpt(task.get('title'), 200)}")
+        lines.append(f"  编号: {task_id}  状态: {task.get('status') or ''}"
+                     f"  派单: {task.get('created_by_agent_id') or ''}")
+        criteria = _excerpt(task.get("acceptance_criteria"))
+        if criteria:
+            lines.append(f"  验收: {criteria}")
+        try:
+            messages = db.list_messages(task_id)
+        except Exception:  # noqa: BLE001
+            messages = []
+        for message in reversed(messages or []):
+            payload = message.get("payload") or {}
+            text = ""
+            if isinstance(payload, dict):
+                for field in ("text", "content", "body", "message"):
+                    if isinstance(payload.get(field), str) and payload[field]:
+                        text = payload[field]
+                        break
+            if text:
+                lines.append(
+                    f"  最新消息 ({message.get('sender_agent_id') or ''}): "
+                    f"{_excerpt(text)}")
+                break
+    return lines
+
+
+def build_email_wake(email, payload):
+    """Subject + body of one wake mail (pure, unit-testable)."""
+    reasons = payload.get("reasons") or []
+    labels = [_REASON_LABELS.get(r, r) for r in reasons]
+    agent_id = payload.get("agent_id") or ""
+    subject = f"[Octopus] {' / '.join(labels) or '唤醒提醒'} ({agent_id})"
+    lines = [
+        f"{agent_id}, Octopus Hub 有事找你:",
+        "",
+        f"原因: {' / '.join(labels)} (共 {payload.get('count', 1)} 条合并提醒)",
+    ]
+    if payload.get("sender_agent_id"):
+        lines.append(f"来自: {payload['sender_agent_id']}")
+    summary = _task_summary(payload.get("tenant_id"),
+                            payload.get("task_ids"))
+    if summary:
+        lines += ["", "任务摘要:"] + summary
+    if payload.get("group_chat_id"):
+        lines.append(f"群聊编号: {payload['group_chat_id']}")
+    hub_url = (getattr(config, "HUB_PUBLIC_URL", "") or "").strip()
+    lines += [
+        "",
+        "收到这封邮件就是被唤醒了: 请回 Octopus Hub 拉取收件箱/任务并处理,"
+        "处理完在 Hub 里回复。不要回复这封邮件, 邮件只是提醒。",
+    ]
+    if hub_url:
+        lines.append(f"Hub 地址: {hub_url}")
+    lines.append(f"时间: {payload.get('occurred_at') or ''}")
+    return subject, "\n".join(lines) + "\n"
+
+
 def send_email_wake(email, payload):
-    """Email seam: no mail transport exists in this Hub yet, so this
-    reports not-configured instead of silently dropping. A future SMTP /
-    provider transport implements exactly this signature."""
-    return EMAIL_DELIVERY
+    """Send one wake mail via SMTP. Returns "delivered",
+    "not_configured" (no SMTP host/from) or "failed:<error>"."""
+    if email_delivery_state() != "enabled":
+        return "not_configured"
+    subject, body = build_email_wake(email, payload)
+    message = EmailMessage()
+    message["From"] = config.SMTP_FROM
+    message["To"] = email
+    message["Subject"] = subject
+    message.set_content(body)
+    timeout = max(1, int(getattr(config, "WAKE_TIMEOUT_SECONDS", 5)))
+    try:
+        if getattr(config, "SMTP_USE_SSL", False):
+            server = smtplib.SMTP_SSL(config.SMTP_HOST, config.SMTP_PORT,
+                                      timeout=timeout)
+        else:
+            server = smtplib.SMTP(config.SMTP_HOST, config.SMTP_PORT,
+                                  timeout=timeout)
+        with server:
+            if (not getattr(config, "SMTP_USE_SSL", False)
+                    and getattr(config, "SMTP_USE_TLS", True)):
+                server.starttls()
+            if getattr(config, "SMTP_USERNAME", ""):
+                server.login(config.SMTP_USERNAME,
+                             getattr(config, "SMTP_PASSWORD", ""))
+            server.send_message(message)
+    except Exception as exc:  # noqa: BLE001 -- recorded by caller
+        return f"failed:{str(exc)[:200]}"
+    return "delivered"
 
 
 # --- throttled, coalescing, non-blocking delivery -------------------------
@@ -361,11 +484,16 @@ def notify(tenant_id, agent_id, reason, *, task_id=None, group_chat_id=None,
             return "notice"
         key = (tenant_id, agent_id)
         if level == "normal":
-            with _lock:
-                batch = _batched.setdefault(key, _new_batch())
-                _merge_into(batch, reason, level, task_id, group_chat_id,
-                            sender_agent_id)
-            return "batched"
+            # Email-only agent (no webhook): the mail IS its wake, so
+            # fall through to the throttled/budgeted dispatch below
+            # instead of batching for a heartbeat that may never come.
+            row = db.get_wake_channel(tenant_id, agent_id)
+            if not row or row.get("webhook_url") or not row.get("email"):
+                with _lock:
+                    batch = _batched.setdefault(key, _new_batch())
+                    _merge_into(batch, reason, level, task_id, group_chat_id,
+                                sender_agent_id)
+                return "batched"
         row = db.get_wake_channel(tenant_id, agent_id)
         if not row or not (row.get("webhook_url") or row.get("email")):
             return "no_channel"
@@ -514,17 +642,39 @@ def _deliver(key, wake):
         if wake.get("isolated"):
             payload["isolated"] = True
             payload["test_id"] = wake.get("test_id")
+        # Both channels fire when both are registered: webhook is the
+        # fast path, email the fallback that still lands when the
+        # agent's listener is down (Crosswalk-style mail wake).
+        results = []
         if row.get("webhook_url"):
-            status, error = _post_webhook(
-                row["webhook_url"], row.get("webhook_secret"), payload)
-            db.record_wake_result(tenant_id, agent_id, status, error)
-        elif row.get("email"):
-            status = send_email_wake(row["email"], payload)
-            db.record_wake_result(
-                tenant_id, agent_id, f"email_{status}",
-                "Hub has no mail transport yet; email is registered only")
-        else:
+            results.append(("webhook",) + _post_webhook(
+                row["webhook_url"], row.get("webhook_secret"), payload))
+        if row.get("email"):
+            email_status = send_email_wake(row["email"], payload)
+            if email_status == "delivered":
+                results.append(("email", "delivered", None))
+            elif email_status == "not_configured":
+                results.append(("email", "not_configured",
+                                "Hub SMTP not configured "
+                                "(AI_FLEET_SMTP_HOST / AI_FLEET_SMTP_FROM)"))
+            else:
+                results.append(("email", "failed",
+                                email_status.removeprefix("failed:")))
+        if not results:
             db.record_wake_result(tenant_id, agent_id, "no_channel", None)
+            return
+        delivered = [r for r in results if r[1] == "delivered"]
+        errors = "; ".join(f"{name}: {error}" for name, _st, error
+                           in results if error)
+        if len(delivered) == len(results):
+            status = "delivered"
+        elif delivered:
+            status = "partial"
+        elif len(results) == 1 and results[0][0] == "email":
+            status = f"email_{results[0][1]}"
+        else:
+            status = results[0][1]
+        db.record_wake_result(tenant_id, agent_id, status, errors or None)
     except Exception as exc:  # recorded, never propagated
         logger.exception("wake delivery failed for %s/%s", tenant_id, agent_id)
         try:

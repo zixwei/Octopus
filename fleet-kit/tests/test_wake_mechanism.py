@@ -2,7 +2,8 @@
 
 Webhook delivery is exercised against a real loopback HTTP receiver so
 the signature/body assertions cover the actual POST, not a mock. Email
-is registration-only (the Hub has no mail transport) and must say so.
+is the SMTP fallback wake (Crosswalk-style, with task summary); without
+SMTP config it must honestly report not_configured.
 """
 import hashlib
 import hmac
@@ -376,3 +377,72 @@ def test_isolated_wake_auth_and_assignment(client, receiver):
     # Bad id shape rejected at the notify layer.
     assert wake_notify.notify_isolated("tenant-a", "g1", "a/b") == "ignored"
     assert wake_notify.notify_isolated("tenant-a", "g1", "") == "ignored"
+
+
+class _FakeSMTP:
+    sent = []
+
+    def __init__(self, host, port, timeout=None):
+        self.host, self.port = host, port
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def starttls(self):
+        pass
+
+    def login(self, username, password):
+        self.username = username
+
+    def send_message(self, message):
+        _FakeSMTP.sent.append(message)
+
+
+def _enable_smtp(monkeypatch):
+    _FakeSMTP.sent = []
+    monkeypatch.setattr(wake_notify.smtplib, "SMTP", _FakeSMTP)
+    monkeypatch.setattr(config, "SMTP_HOST", "smtp.example.com")
+    monkeypatch.setattr(config, "SMTP_PORT", 587)
+    monkeypatch.setattr(config, "SMTP_USERNAME", "hub@example.com")
+    monkeypatch.setattr(config, "SMTP_PASSWORD", "pw")
+    monkeypatch.setattr(config, "SMTP_FROM", "hub@example.com")
+    monkeypatch.setattr(config, "SMTP_USE_SSL", False)
+    monkeypatch.setattr(config, "HUB_PUBLIC_URL", "https://hub.example")
+
+
+def test_email_wake_sends_summary_and_both_channels(
+        client, receiver, monkeypatch):
+    _enable_smtp(monkeypatch)
+    _put(client, "g1", {"email": "g1@example.com",
+                        "webhook_url": receiver.url})
+    view = client.get("/agents/g1/wake", headers=ADMIN).json()
+    assert view["email_delivery"] == "enabled"
+    r = client.post("/tasks", json={
+        "agent_id": "g1", "title": "修唤醒邮箱摘要",
+        "level": "urgent"}, headers=ADMIN)
+    assert r.status_code == 200, r.text
+    assert len(receiver.posts) == 1  # webhook still fires
+    assert len(_FakeSMTP.sent) == 1  # email fallback fires too
+    message = _FakeSMTP.sent[0]
+    assert message["To"] == "g1@example.com"
+    assert "新任务派给你" in message["Subject"]
+    body = message.get_content()
+    assert "修唤醒邮箱摘要" in body
+    assert "回 Octopus Hub" in body
+    assert "https://hub.example" in body
+    view = client.get("/agents/g1/wake", headers=ADMIN).json()
+    assert view["last_status"] == "delivered"
+
+
+def test_email_only_normal_level_still_wakes(client, monkeypatch):
+    _enable_smtp(monkeypatch)
+    _put(client, "g1", {"email": "g1@example.com"})
+    r = client.post("/tasks", json={
+        "agent_id": "g1", "title": "普通级也要叫醒",
+        "level": "normal"}, headers=ADMIN)
+    assert r.status_code == 200, r.text
+    assert len(_FakeSMTP.sent) == 1
+    assert "普通级也要叫醒" in _FakeSMTP.sent[0].get_content()

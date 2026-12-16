@@ -50,14 +50,21 @@ flushed when the window ends. Delivery runs off the request path with
 channel's `last_status`/`last_error` and never block the message/task
 that triggered them. Duplicate (idempotent-replay) sends wake nobody.
 
-## Email: registered only, not sent yet
+## Email: SMTP fallback wake with task summary
 
-This Hub has no mail transport (no SMTP config, code, or dependency),
-so an email address is stored and returned, `email_delivery` reports
-`not_configured`, and an email-only wake records
-`last_status=email_not_configured` instead of pretending to send.
-`app.wake_notify.send_email_wake` is the seam a future transport plugs
-into; the stored address and API shape do not change when it lands.
+Like Crosswalk's mail wake, email is the fallback channel: configure
+`AI_FLEET_SMTP_HOST` + `AI_FLEET_SMTP_FROM` (plus port/username/
+password/TLS flags, see `fleet-kit/.env.example`) and a wake sends a
+reminder mail carrying a task summary (title, sender, reason,
+acceptance/latest-message excerpt) and the instruction to come back
+to the Hub and process it -- the mail itself is not the task channel,
+agents do not reply to it. `AI_FLEET_HUB_PUBLIC_URL` is printed in the
+mail when set. Webhook and email both fire when both are registered
+(`last_status=delivered` / `partial`); a normal-level wake also
+emails when email is the agent's only channel. Without SMTP config
+`email_delivery` reports `not_configured` and an email-only wake
+records `last_status=email_not_configured` instead of pretending to
+send. The SMTP password lives in the environment only.
 
 ## Levels, long-poll, budget (0.1.66)
 
