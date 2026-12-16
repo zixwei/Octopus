@@ -3,6 +3,7 @@ import 'package:window_manager/window_manager.dart';
 
 import '../theme/app_theme.dart';
 import 'window_controls.dart';
+import '../core/l10n.dart';
 
 /// 统一顶栏 (PR-A 顶栏重做): 全应用同一条 36px 顶栏, 不再各页各排。
 ///
@@ -20,6 +21,7 @@ class AppTopBar extends StatelessWidget {
   const AppTopBar({
     super.key,
     this.pageTitle,
+    this.orgName,
     this.sseLabel,
     this.sseColor,
     this.leading,
@@ -28,6 +30,10 @@ class AppTopBar extends StatelessWidget {
 
   /// 当前页标题 (如 '任务'); 为空时只显示品牌。
   final String? pageTitle;
+
+  /// 用户给 agent 组织取的显示名 (设置-个性化, prefs displayName);
+  /// 非空时显示在品牌旁, 不再只藏在设置里。为空不占位。
+  final String? orgName;
 
   /// SSE 状态文案 (已连接/重连中/已断开); 为空时不显示胶囊。
   final String? sseLabel;
@@ -48,6 +54,7 @@ class AppTopBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
     final String? title = pageTitle;
+    final String org = (orgName ?? '').trim();
     return Container(
       key: const Key('app-top-bar'),
       height: height,
@@ -74,6 +81,30 @@ class AppTopBar extends StatelessWidget {
                     ),
                     const SizedBox(width: AppSpacing.sm),
                     Text('Octopus', style: theme.textTheme.labelMedium),
+                    if (org.isNotEmpty) ...<Widget>[
+                      const SizedBox(width: AppSpacing.md),
+                      Container(
+                        width: 1,
+                        height: 14,
+                        color: theme.dividerColor,
+                      ),
+                      const SizedBox(width: AppSpacing.md),
+                      Flexible(
+                        child: Text(
+                          org,
+                          key: const Key('org-name'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelMedium?.copyWith(
+                            // 小字用文本安全紫 (AA 4.5), 不用 accent。
+                            color: theme.brightness == Brightness.dark
+                                ? AppColors.accentTextDark
+                                : AppColors.accentTextLight,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ],
                     if (title != null && title.isNotEmpty) ...<Widget>[
                       const SizedBox(width: AppSpacing.md),
                       Container(
@@ -121,7 +152,7 @@ class SseStatusPill extends StatelessWidget {
   Widget build(BuildContext context) {
     final bool dark = Theme.of(context).brightness == Brightness.dark;
     return Tooltip(
-      message: '真实连接状态',
+      message: tr('真实连接状态'),
       child: Container(
         key: const Key('sse-status-pill'),
         padding: const EdgeInsets.symmetric(

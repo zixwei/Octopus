@@ -37,6 +37,7 @@ import 'theme/app_theme.dart';
 import 'widgets/app_top_bar.dart';
 import 'widgets/password_field.dart';
 import 'widgets/window_controls.dart';
+import 'core/l10n.dart';
 
 final GlobalKey<ScaffoldMessengerState> rootScaffoldMessengerKey =
     GlobalKey<ScaffoldMessengerState>();
@@ -84,6 +85,13 @@ const Map<String, dynamic> kDefaultPrefs = <String, dynamic>{
   'remoteTunnel': false,
 };
 
+/// 类型安全读字符串偏好: 非字符串 (坏存储/旧版本写错类型) 一律
+/// 回退空串, 不抛 TypeError。主壳顶栏与设置页共用。
+String prefString(Map<String, dynamic> prefs, String key) {
+  final dynamic v = prefs[key];
+  return v is String ? v : '';
+}
+
 /// 设置真实存取 (flutter_secure_storage), 与凭据分键。
 class PrefsStore {
   static const FlutterSecureStorage _storage = FlutterSecureStorage();
@@ -102,7 +110,16 @@ class PrefsStore {
       if (raw != null && raw.isNotEmpty) {
         final dynamic decoded = jsonDecode(raw);
         if (decoded is Map) {
-          decoded.forEach((dynamic k, dynamic v) => out[k.toString()] = v);
+          // 类型过滤: 存储被写坏 (如 displayName 存成数字/数组/对象)
+          // 时只接受与默认值同类型的值, 其余保留默认。否则主壳每帧
+          // build 里的 `as String?` 铸造会抛 TypeError 崩整个界面。
+          decoded.forEach((dynamic k, dynamic v) {
+            final String key = k.toString();
+            final dynamic fallback = kDefaultPrefs[key];
+            if (fallback == null || v.runtimeType == fallback.runtimeType) {
+              out[key] = v;
+            }
+          });
         }
       }
     } catch (_) {
@@ -295,6 +312,7 @@ Future<void> updatePref(String key, dynamic value) async {
   final Map<String, dynamic> next = Map<String, dynamic>.of(appPrefs.value)
     ..[key] = value;
   appPrefs.value = next;
+  if (key == 'language') appLanguage.value = value as String;
   try {
     await PrefsStore.write(next);
   } catch (_) {
@@ -305,6 +323,9 @@ Future<void> updatePref(String key, dynamic value) async {
       restored.remove(key);
     }
     appPrefs.value = restored;
+    if (key == 'language') {
+      appLanguage.value = restored['language'] as String? ?? 'zh-CN';
+    }
     rethrow;
   }
 }
@@ -327,6 +348,8 @@ Future<void> main() async {
   await windowManager.setPreventClose(true);
   windowManager.addListener(_StopHubOnClose());
   appPrefs.value = await PrefsStore.read();
+  appLanguage.value =
+      appPrefs.value['language'] == 'en' ? 'en' : 'zh-CN';
   // F5: 上次程序内升级安装失败的哨兵转存 last_update_error,
   // 主壳读到后显示一次再清 (takeLastUpdateError); 哨兵本身读完即删。
   final String? sentinelError = await takeUpdateErrorSentinel();
@@ -346,7 +369,7 @@ Future<void> main() async {
     } else if (!File(pending).existsSync()) {
       await PrefsStore.clearPendingInstaller();
       await PrefsStore.writeLastUpdateError(
-          '已下载的更新包不见了 (可能被清理软件删掉), 请在设置里重新检查更新');
+          tr('已下载的更新包不见了 (可能被清理软件删掉), 请在设置里重新检查更新'));
     } else {
       try {
         if (pendingVersion != null && pendingVersion.isNotEmpty) {
@@ -359,7 +382,7 @@ Future<void> main() async {
         exit(0);
       } catch (e) {
         // 不清 pending: 下次启动重试; 原因记下来由主壳提示, 不静默。
-        await PrefsStore.writeLastUpdateError('启动更新安装包失败: $e, 下次启动会重试');
+        await PrefsStore.writeLastUpdateError(trf('启动更新安装包失败: {0}, 下次启动会重试', <Object?>[e]));
       }
     }
   }
@@ -448,11 +471,13 @@ class AgentFleetApp extends StatelessWidget {
           debugShowCheckedModeBanner: false,
           // 仅适配简体中文与英文: 显式传 zh-Hans-CN 给 Skia/DirectWrite 排版器,
           // 防止 Windows 非中文区域下共享汉字落到日文或繁体字形。
-          locale: const Locale.fromSubtags(
-            languageCode: 'zh',
-            scriptCode: 'Hans',
-            countryCode: 'CN',
-          ),
+          locale: prefs['language'] == 'en'
+              ? const Locale('en', 'US')
+              : const Locale.fromSubtags(
+                  languageCode: 'zh',
+                  scriptCode: 'Hans',
+                  countryCode: 'CN',
+                ),
           supportedLocales: const <Locale>[
             Locale.fromSubtags(
               languageCode: 'zh',
@@ -596,7 +621,7 @@ class _RootGateState extends ConsumerState<RootGate> {
       return;
     }
     if (report.conflicts > 0) {
-      showGlobalError('有 ${report.conflicts} 个成员的订阅已绑定到其他 Google 账号, 未作改动');
+      showGlobalError(trf('有 {0} 个成员的订阅已绑定到其他 Google 账号, 未作改动', <Object?>[report.conflicts]));
     }
   }
 
@@ -692,7 +717,7 @@ class _RootGateState extends ConsumerState<RootGate> {
     final EmbeddedHubPhase phase = embeddedHub.phase;
     if (phase == EmbeddedHubPhase.failed) {
       return _EmbeddedHubErrorPage(
-        message: embeddedHub.error ?? '本地 Hub 启动失败',
+        message: embeddedHub.error ?? tr('本地 Hub 启动失败'),
         onRetry: () => unawaited(embeddedHub.restart()),
         onUseRemote: _openRemoteForm,
       );
@@ -716,7 +741,7 @@ class _EmbeddedHubStartingPage extends StatelessWidget {
     return Scaffold(
       body: Column(
         children: <Widget>[
-          const AppTopBar(pageTitle: '启动'),
+          AppTopBar(pageTitle: tr('启动')),
           Expanded(
             child: Center(
               child: Column(
@@ -730,9 +755,9 @@ class _EmbeddedHubStartingPage extends StatelessWidget {
                   const SizedBox(height: 20),
                   const CircularProgressIndicator(),
                   const SizedBox(height: 16),
-                  Text('正在启动 Octopus…', style: Theme.of(context).textTheme.titleMedium),
+                  Text(tr('正在启动 Octopus…'), style: Theme.of(context).textTheme.titleMedium),
                   const SizedBox(height: 4),
-                  const Text('首次启动需要多等几秒'),
+                  Text(tr('首次启动需要多等几秒')),
                 ],
               ),
             ),
@@ -759,7 +784,7 @@ class _EmbeddedHubErrorPage extends StatelessWidget {
     return Scaffold(
       body: Column(
         children: <Widget>[
-          const AppTopBar(pageTitle: '本地 Hub'),
+          AppTopBar(pageTitle: tr('本地 Hub')),
           Expanded(
             child: Center(
               child: ConstrainedBox(
@@ -770,15 +795,15 @@ class _EmbeddedHubErrorPage extends StatelessWidget {
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: <Widget>[
-                      Text('本地 Hub 未能启动', style: Theme.of(context).textTheme.titleLarge),
+                      Text(tr('本地 Hub 未能启动'), style: Theme.of(context).textTheme.titleLarge),
                       const SizedBox(height: 12),
                       SelectableText(message),
                       const SizedBox(height: 20),
-                      FilledButton(onPressed: onRetry, child: const Text('重试')),
+                      FilledButton(onPressed: onRetry, child: Text(tr('重试'))),
                       const SizedBox(height: 8),
                       TextButton(
                         onPressed: onUseRemote,
-                        child: const Text('改为连接远程 Hub (高级)'),
+                        child: Text(tr('改为连接远程 Hub (高级)')),
                       ),
                     ],
                   ),
@@ -855,7 +880,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     final String hubUrl = _hubUrlController.text.trim();
     final String tenantKey = _tenantKeyController.text.trim();
     if (hubUrl.isEmpty || tenantKey.isEmpty) {
-      showGlobalError('请填写 Hub 地址和租户密钥');
+      showGlobalError(tr('请填写 Hub 地址和租户密钥'));
       return;
     }
     setState(() {
@@ -911,7 +936,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     return Scaffold(
       body: Column(
         children: <Widget>[
-          const AppTopBar(pageTitle: '连接远程 Hub'),
+          AppTopBar(pageTitle: tr('连接远程 Hub')),
           Expanded(
             child: Center(
               child: ConstrainedBox(
@@ -922,19 +947,19 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: <Widget>[
-                      Text('连接远程 Hub', style: Theme.of(context).textTheme.titleLarge),
+                      Text(tr('连接远程 Hub'), style: Theme.of(context).textTheme.titleLarge),
                       const SizedBox(height: 4),
-                      const Text('高级: 连接自托管的远程 Hub。默认使用本机内置 Hub, 无需填写。'),
+                      Text(tr('高级: 连接自托管的远程 Hub。默认使用本机内置 Hub, 无需填写。')),
                       const SizedBox(height: 16),
                       TextField(
                         controller: _hubUrlController,
-                        decoration: const InputDecoration(labelText: 'Hub 地址'),
+                        decoration: InputDecoration(labelText: tr('Hub 地址')),
                       ),
                       if (_isPlainHttpNonLoopback) ...[
                         const SizedBox(height: 8),
                         Text(
-                          '注意: 该地址为明文 http 且非本机, 租户密钥将明文传输, '
-                          '建议使用 https 或本机地址。',
+                          tr('注意: 该地址为明文 http 且非本机, 租户密钥将明文传输, ') +
+                          tr('建议使用 https 或本机地址。'),
                           style: TextStyle(
                             color: Theme.of(context).colorScheme.error,
                           ),
@@ -943,13 +968,13 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                       const SizedBox(height: 12),
                       PasswordTextField(
                         controller: _tenantKeyController,
-                        labelText: '租户密钥',
+                        labelText: tr('租户密钥'),
                       ),
                       const SizedBox(height: 12),
                       TextField(
                         controller: _tenantIdController,
-                        decoration: const InputDecoration(
-                          labelText: '租户 ID (预算页用, 可空)',
+                        decoration: InputDecoration(
+                          labelText: tr('租户 ID (预算页用, 可空)'),
                         ),
                       ),
                       const SizedBox(height: 20),
@@ -961,17 +986,17 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                                 height: 16,
                                 child: CircularProgressIndicator(strokeWidth: 2),
                               )
-                            : const Text('保存并验证'),
+                            : Text(tr('保存并验证')),
                       ),
                       const SizedBox(height: 8),
                       TextButton(
                         onPressed: _verifying ? null : _clear,
-                        child: const Text('清除凭据'),
+                        child: Text(tr('清除凭据')),
                       ),
                       if (widget.onUseEmbedded != null)
                         TextButton(
                           onPressed: _verifying ? null : widget.onUseEmbedded,
-                          child: const Text('使用内置 Hub (默认)'),
+                          child: Text(tr('使用内置 Hub (默认)')),
                         ),
                     ],
                   ),
@@ -998,16 +1023,16 @@ class MainShell extends ConsumerStatefulWidget {
 
 class _MainShellState extends ConsumerState<MainShell> {
   static const int _approvalsNavIndex = 2;
-  static const List<_NavEntry> _entries = <_NavEntry>[
-    _NavEntry(label: '工作台', icon: Icons.forum_outlined),
-    _NavEntry(label: '任务', icon: Icons.checklist_outlined),
-    _NavEntry(label: '权限', icon: Icons.front_hand_outlined),
+  static List<_NavEntry> get _entries => <_NavEntry>[
+    _NavEntry(label: tr('工作台'), icon: Icons.forum_outlined),
+    _NavEntry(label: tr('任务'), icon: Icons.checklist_outlined),
+    _NavEntry(label: tr('权限'), icon: Icons.front_hand_outlined),
     _NavEntry(label: 'Skillpedia', icon: Icons.menu_book_outlined,
         assetIcon: 'assets/skillpedia-ball.png'),
-    _NavEntry(label: '资源', icon: Icons.folder_copy_outlined),
-    _NavEntry(label: '连接器', icon: Icons.electrical_services_outlined),
-    _NavEntry(label: '搜索', icon: Icons.search),
-    _NavEntry(label: '记忆', icon: Icons.menu_book_outlined),
+    _NavEntry(label: tr('资源'), icon: Icons.folder_copy_outlined),
+    _NavEntry(label: tr('连接器'), icon: Icons.electrical_services_outlined),
+    _NavEntry(label: tr('搜索'), icon: Icons.search),
+    _NavEntry(label: tr('记忆'), icon: Icons.menu_book_outlined),
   ];
 
   late int _selectedIndex;
@@ -1149,7 +1174,7 @@ class _MainShellState extends ConsumerState<MainShell> {
         event.data['status'] == 'completed' &&
         appPrefs.value['notifyTaskCompleted'] == true) {
       final dynamic title = event.data['title'];
-      unawaited(_notify('任务完成', title is String && title.isNotEmpty
+      unawaited(_notify(tr('任务完成'), title is String && title.isNotEmpty
           ? title
           : '${event.data['task_id'] ?? ''}', 'tasks'));
     }
@@ -1169,7 +1194,7 @@ class _MainShellState extends ConsumerState<MainShell> {
         return;
       }
       for (final Approval a in pending.where((Approval a) => !seen.contains(a.approvalId))) {
-        await _notify('新的待批准项', '${a.operation} · ${a.target}', 'approvals');
+        await _notify(tr('新的待批准项'), '${a.operation} · ${a.target}', 'approvals');
       }
     } catch (_) {
       // 角标拉取失败: 保留旧值, 不弹错。
@@ -1237,19 +1262,19 @@ class _MainShellState extends ConsumerState<MainShell> {
     final String bannerKey =
         info?.version ?? 'failed:${_updates.error ?? ''}';
     if (_dismissedBannerKey == bannerKey) return null;
-    final String size = info?.sizeMb == null ? '未知' : '${info!.sizeMb}';
+    final String size = info?.sizeMb == null ? tr('未知') : '${info!.sizeMb}';
     final String text;
     if (info == null) {
-      text = '检查更新失败: ${_updates.error ?? '未知原因'}';
+      text = trf('检查更新失败: {0}', <Object?>[_updates.error ?? tr('未知原因')]);
     } else if (_updates.state == UpdateState.ready) {
-      text = '新版本 v${info.version} 已下载, 重启应用时自动安装; 也可以现在立即更新。';
+      text = trf('新版本 v{0} 已下载, 重启应用时自动安装; 也可以现在立即更新。', <Object?>[info.version]);
     } else if (failed) {
-      text = '更新到 v${info.version} 失败: ${_updates.error ?? '未知原因'} (当前版本未受影响)';
+      text = trf('更新到 v{0} 失败: {1} (当前版本未受影响)', <Object?>[info.version, _updates.error ?? tr('未知原因')]);
     } else if (_updates.error != null) {
-      text = '有新版本 v${info.version} 可用。${_updates.error}';
+      text = trf('有新版本 v{0} 可用。{1}', <Object?>[info.version, _updates.error]);
     } else {
-      text = '有新版本 v${info.version} 可用, 应用内直接更新, 不用再重新下载安装包。'
-          '更新包约 $size MB, 装好后重启生效。';
+      text = trf('有新版本 v{0} 可用, 应用内直接更新, 不用再重新下载安装包。', <Object?>[info.version]) +
+          trf('更新包约 {0} MB, 装好后重启生效。', <Object?>[size]);
     }
     return GlassPanel(
       child: Row(
@@ -1268,17 +1293,17 @@ class _MainShellState extends ConsumerState<MainShell> {
             FilledButton(
               onPressed: () => unawaited(_updates.check(
                   autoDownload: appPrefs.value['autoUpdate'] == true)),
-              child: const Text('重试'),
+              child: Text(tr('重试')),
             )
           else
             FilledButton(
               onPressed: () => showUpdateDialog(context, _updates),
-              child: Text(failed ? '重试更新' : '立即更新'),
+              child: Text(failed ? tr('重试更新') : tr('立即更新')),
             ),
           TextButton(
             onPressed: () =>
                 setState(() => _dismissedBannerKey = bannerKey),
-            child: const Text('关闭'),
+            child: Text(tr('关闭')),
           ),
         ],
       ),
@@ -1313,8 +1338,8 @@ class _MainShellState extends ConsumerState<MainShell> {
             children: <Widget>[
               // SSE 胶囊与 Hub 状态灯同一套三色判定 (绿/黄/红)。
               ListenableBuilder(
-                listenable:
-                    Listenable.merge(<Listenable>[embeddedHub, tunnel]),
+                listenable: Listenable.merge(
+                    <Listenable>[embeddedHub, tunnel, appPrefs]),
                 builder: (BuildContext context, Widget? child) {
                   final (String label, Color color, String _) =
                       hubStatusView(
@@ -1326,6 +1351,8 @@ class _MainShellState extends ConsumerState<MainShell> {
                   );
                   return AppTopBar(
                     pageTitle: _entries[_selectedIndex].label,
+                    orgName:
+                        prefString(appPrefs.value, 'displayName'),
                     sseLabel: label,
                     sseColor: color,
                     // 全局搜索入口放顶栏: 左侧栏在最小窗口高 (630) 下
@@ -1340,15 +1367,15 @@ class _MainShellState extends ConsumerState<MainShell> {
                           key: const Key('theme-toggle-button'),
                           tooltip: Theme.of(context).brightness ==
                                   Brightness.dark
-                              ? '切换到日间模式'
-                              : '切换到夜间模式',
+                              ? tr('切换到日间模式')
+                              : tr('切换到夜间模式'),
                           iconSize: 20,
                           onPressed: () {
                             final bool dark = Theme.of(context).brightness ==
                                 Brightness.dark;
                             updatePref('theme', dark ? 'light' : 'dark')
                                 .catchError((Object _) =>
-                                    showGlobalError('保存设置失败'));
+                                    showGlobalError(tr('保存设置失败')));
                           },
                           icon: Icon(
                             Theme.of(context).brightness == Brightness.dark
@@ -1358,7 +1385,7 @@ class _MainShellState extends ConsumerState<MainShell> {
                         ),
                         IconButton(
                           key: const Key('memory-button'),
-                          tooltip: '共享记忆库',
+                          tooltip: tr('共享记忆库'),
                           iconSize: 20,
                           color: _selectedIndex == _entries.length - 1
                               ? AppColors.accent
@@ -1369,7 +1396,7 @@ class _MainShellState extends ConsumerState<MainShell> {
                         ),
                         IconButton(
                           key: const Key('global-search-button'),
-                          tooltip: '全局搜索',
+                          tooltip: tr('全局搜索'),
                           iconSize: 20,
                           color: _selectedIndex == _entries.length - 2
                               ? AppColors.accent
@@ -1428,9 +1455,9 @@ class _MainShellState extends ConsumerState<MainShell> {
                                         loginController.identity;
                                     return Tooltip(
                                       message: identity == null
-                                          ? '未登录 (本地模式)'
+                                          ? tr('未登录 (本地模式)')
                                           : (identity.maskedEmail.isEmpty
-                                              ? '已用 Google 登录'
+                                              ? tr('已用 Google 登录')
                                               : identity.maskedEmail),
                                       child: InkWell(
                                         customBorder: const CircleBorder(),
@@ -1449,7 +1476,7 @@ class _MainShellState extends ConsumerState<MainShell> {
                                 _HubStatusLine(status: _status),
                                 const SizedBox(height: AppSpacing.sm),
                                 IconButton(
-                                  tooltip: '设置',
+                                  tooltip: tr('设置'),
                                   onPressed: _openSettings,
                                   icon: const Icon(Icons.settings_outlined),
                                 ),
@@ -1489,39 +1516,39 @@ class _MainShellState extends ConsumerState<MainShell> {
           hubPhase == EmbeddedHubPhase.stopped ||
           hubPhase == EmbeddedHubPhase.idle);
   if (hubDown) {
-    return ('未连接', AppColors.statusRed, 'Hub 未连接: ${embeddedHubPhaseLabel(hubPhase)}');
+    return (tr('未连接'), AppColors.statusRed, trf('Hub 未连接: {0}', <Object?>[embeddedHubPhaseLabel(hubPhase)]));
   }
   // 连的是什么: 云端直连 / 本地 Hub 经隧道对外 / 纯本地 Hub。
   final String via = hubMode == HubMode.remote
-      ? '云端 Hub'
-      : (tunnelOn && tunnelPhase == TunnelPhase.connected ? '隧道' : '本地 Hub');
+      ? tr('云端 Hub')
+      : (tunnelOn && tunnelPhase == TunnelPhase.connected ? tr('隧道') : tr('本地 Hub'));
   if (sse == EventStreamStatus.disconnected) {
     // Hub 在跑但实时连接断了: 已连接但无法正常使用 -> 黄灯。
-    return ('连接异常', AppColors.statusAmber, '$via 实时连接已断开');
+    return (tr('连接异常'), AppColors.statusAmber, trf('{0} 实时连接已断开', <Object?>[via]));
   }
   if (sse == EventStreamStatus.connecting ||
       (hubMode == HubMode.embedded &&
           (hubPhase == EmbeddedHubPhase.restarting ||
               hubPhase == EmbeddedHubPhase.starting))) {
-    return ('连接中', AppColors.statusAmber, '$via 连接中, 请稍等');
+    return (tr('连接中'), AppColors.statusAmber, trf('{0} 连接中, 请稍等', <Object?>[via]));
   }
   // 隧道判定只管本地模式: 云端模式不跑本地隧道, 开关残留 true
   // 也不能把正常云端直连报成「隧道未启动」黄灯。
   final bool tunnelMatters = hubMode == HubMode.embedded && tunnelOn;
   if (tunnelMatters && tunnelPhase == TunnelPhase.starting) {
-    return ('隧道连接中', AppColors.statusAmber, 'Hub 已连接, 远程隧道正在连接');
+    return (tr('隧道连接中'), AppColors.statusAmber, tr('Hub 已连接, 远程隧道正在连接'));
   }
   if (tunnelMatters && tunnelPhase == TunnelPhase.off) {
     // 开关开着但隧道没跑起来 (tunnelStatusLabel 的「未启动」):
     // 已连接但外部 agent 进不来, 黄灯, 不能报一切正常。
-    return ('隧道未启动', AppColors.statusAmber, 'Hub 已连接, 但远程隧道未启动, 外部 agent 连不上');
+    return (tr('隧道未启动'), AppColors.statusAmber, tr('Hub 已连接, 但远程隧道未启动, 外部 agent 连不上'));
   }
   if (tunnelMatters &&
       (tunnelPhase == TunnelPhase.failed ||
           tunnelPhase == TunnelPhase.reconnecting)) {
-    return ('隧道异常', AppColors.statusAmber, 'Hub 已连接, 但远程隧道异常, 外部 agent 可能连不上');
+    return (tr('隧道异常'), AppColors.statusAmber, tr('Hub 已连接, 但远程隧道异常, 外部 agent 可能连不上'));
   }
-  return ('已连接 · $via', AppColors.statusGreen, '已连接 $via, 一切正常');
+  return (trf('已连接 · {0}', <Object?>[via]), AppColors.statusGreen, trf('已连接 {0}, 一切正常', <Object?>[via]));
 }
 
 class _HubStatusLine extends StatelessWidget {
@@ -1739,14 +1766,14 @@ Future<String?> takeUpdateErrorSentinel({String? path}) async {
     await file.delete();
     final RegExpMatch? match =
         RegExp(r'exit_code=(-?\d+)').firstMatch(raw);
-    final String code = match?.group(1) ?? '未知';
-    return '上次自动安装失败 (安装器退出码 $code), 已保留当前版本, '
-        '请在设置里重新检查更新';
+    final String code = match?.group(1) ?? tr('未知');
+    return trf('上次自动安装失败 (安装器退出码 {0}), 已保留当前版本, 请在设置里重新检查更新',
+        <Object?>[code]);
   } catch (_) {
     try {
       await file.delete();
     } catch (_) {}
-    return '上次自动安装失败, 已保留当前版本, 请在设置里重新检查更新';
+    return tr('上次自动安装失败, 已保留当前版本, 请在设置里重新检查更新');
   }
 }
 
@@ -1800,7 +1827,7 @@ Future<void> launchInstallerAfterExit(String installerPath) async {
     if (await stale.exists()) await stale.delete();
   } catch (_) {}
   final String bat =
-      '${Directory.systemTemp.path}${Platform.pathSeparator}'
+      '${Directory.systemTemp.path}${Platform.pathSeparator}' +
       'octopus-update-${DateTime.now().millisecondsSinceEpoch}.bat';
   await File(bat).writeAsString(updateInstallerBatch(
     installerPath,
@@ -1903,7 +1930,7 @@ class UpdateService extends ChangeNotifier {
           // 上次拉起过安装器但还停在旧版 = 安装没成。旧逻辑在这里
           // 静默 return 且同版本永久不再自动下; 现在横条明说并给
           // 一键重试, 24 小时后自动重试。
-          error = '上次自动安装未完成, 点"立即更新"重试';
+          error = tr('上次自动安装未完成, 点"立即更新"重试');
           notifyListeners();
           return;
         }
@@ -1915,11 +1942,11 @@ class UpdateService extends ChangeNotifier {
       error = e.type == DioExceptionType.connectionTimeout ||
               e.type == DioExceptionType.receiveTimeout ||
               e.type == DioExceptionType.sendTimeout
-          ? '检查更新超时, 请检查网络后重试'
-          : '网络错误: ${e.message ?? e.type.name}';
+          ? tr('检查更新超时, 请检查网络后重试')
+          : trf('网络错误: {0}', <Object?>[e.message ?? e.type.name]);
       _set(UpdateState.failed);
     } on FormatException catch (e) {
-      error = '更新清单格式错误: ${e.message}';
+      error = trf('更新清单格式错误: {0}', <Object?>[e.message]);
       _set(UpdateState.failed);
     } catch (e) {
       error = e.toString();
@@ -1981,8 +2008,8 @@ class UpdateService extends ChangeNotifier {
       error = e.type == DioExceptionType.connectionTimeout ||
               e.type == DioExceptionType.receiveTimeout ||
               e.type == DioExceptionType.sendTimeout
-          ? '下载超时, 请检查网络后重试'
-          : '下载失败: ${e.message ?? e.type.name}';
+          ? tr('下载超时, 请检查网络后重试')
+          : trf('下载失败: {0}', <Object?>[e.message ?? e.type.name]);
       _set(UpdateState.failed);
     } catch (e) {
       await _deleteQuietly(path);
@@ -2008,14 +2035,14 @@ class UpdateService extends ChangeNotifier {
         res.headers.value(Headers.contentTypeHeader);
     if (contentType != null &&
         contentType.toLowerCase().contains('text/html')) {
-      return '下载的文件是网页不是安装器, 请检查更新地址';
+      return tr('下载的文件是网页不是安装器, 请检查更新地址');
     }
-    if (!await file.exists()) return '下载的文件不存在';
+    if (!await file.exists()) return tr('下载的文件不存在');
     final int bytes = await file.length();
     if (info.sha256 != null && info.sha256!.isNotEmpty) {
       final String actual = sha256.convert(await file.readAsBytes()).toString();
       if (actual.toLowerCase() != info.sha256!.toLowerCase()) {
-        return '安装器哈希校验失败, 文件可能被篡改或下载不完整';
+        return tr('安装器哈希校验失败, 文件可能被篡改或下载不完整');
       }
       return null;
     }
@@ -2024,20 +2051,20 @@ class UpdateService extends ChangeNotifier {
       if (expected != null) {
         final double actualMb = bytes / 1000 / 1000;
         if ((actualMb - expected).abs() > 0.1) {
-          return '安装器大小校验失败 (期望 ${expected.toStringAsFixed(1)} MB, 实际 ${actualMb.toStringAsFixed(1)} MB)';
+          return trf('安装器大小校验失败 (期望 {0} MB, 实际 {1} MB)', <Object?>[expected.toStringAsFixed(1), actualMb.toStringAsFixed(1)]);
         }
         return null;
       }
     }
-    return '更新清单缺少校验信息 (sha256 / 大小), 拒绝安装';
+    return tr('更新清单缺少校验信息 (sha256 / 大小), 拒绝安装');
   }
 }
 
 /// 安装前提示: 正在安装更新, 应用将退出, 安装完成后自动重新打开。
 void _noticeInstalling() {
   rootScaffoldMessengerKey.currentState?.showSnackBar(
-    const SnackBar(
-      content: Text('正在安装更新, 应用将退出, 安装完成后自动重新打开'),
+    SnackBar(
+      content: Text(tr('正在安装更新, 应用将退出, 安装完成后自动重新打开')),
       duration: Duration(seconds: 3),
     ),
   );
@@ -2051,28 +2078,28 @@ Future<void> showUpdateDialog(BuildContext context, UpdateService updates) {
       builder: (BuildContext ctx, _) {
         final UpdateInfo? info = updates.available;
         return AlertDialog(
-          title: Text(info == null ? '软件更新' : '更新到 v${info.version}'),
+          title: Text(info == null ? tr('软件更新') : trf('更新到 v{0}', <Object?>[info.version])),
           content: SizedBox(
             width: 420,
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                Text(info == null || info.notes.isEmpty ? '更新内容: 未知' : info.notes),
+                Text(info == null || info.notes.isEmpty ? tr('更新内容: 未知') : info.notes),
                 if (updates.state == UpdateState.downloading) ...<Widget>[
                   const SizedBox(height: AppSpacing.md),
                   LinearProgressIndicator(value: updates.progress),
                 ],
                 if (updates.state == UpdateState.failed) ...<Widget>[
                   const SizedBox(height: AppSpacing.md),
-                  Text('更新失败, 已保留当前版本: ${updates.error ?? '未知原因'}',
+                  Text(trf('更新失败, 已保留当前版本: {0}', <Object?>[updates.error ?? tr('未知原因')]),
                       style: TextStyle(color: Theme.of(ctx).colorScheme.error)),
                 ],
               ],
             ),
           ),
           actions: <Widget>[
-            TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('关闭')),
+            TextButton(onPressed: () => Navigator.of(ctx).pop(), child: Text(tr('关闭'))),
             FilledButton(
               onPressed: info == null || updates.state == UpdateState.downloading
                   ? null
@@ -2080,7 +2107,7 @@ Future<void> showUpdateDialog(BuildContext context, UpdateService updates) {
                         installNow: true,
                         beforeInstall: _noticeInstalling,
                       ),
-              child: const Text('立即更新'),
+              child: Text(tr('立即更新')),
             ),
           ],
         );
@@ -2091,7 +2118,7 @@ Future<void> showUpdateDialog(BuildContext context, UpdateService updates) {
 
 /// 美东时间显示 (无时区库: 按美国 DST 规则, 3 月第二个周日 ~ 11 月第一个周日)。
 String formatEt(DateTime? utc) {
-  if (utc == null) return '未知';
+  if (utc == null) return tr('未知');
   final DateTime u = utc.toUtc();
   DateTime nthSunday(int year, int month, int n) {
     DateTime d = DateTime.utc(year, month, 1);
@@ -2143,7 +2170,7 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
   List<Agent>? _agents;
   String? _agentsError;
   late final TextEditingController _displayName = TextEditingController(
-      text: appPrefs.value['displayName'] as String? ?? '');
+      text: prefString(appPrefs.value, 'displayName'));
 
   @override
   void initState() {
@@ -2176,7 +2203,7 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
       }
     } catch (e) {
       if (mounted) {
-        setState(() => _agentsError = e is ApiException ? e.message : '加载订阅失败');
+        setState(() => _agentsError = e is ApiException ? e.message : tr('加载订阅失败'));
       }
     }
   }
@@ -2189,7 +2216,7 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
             Text(title, style: Theme.of(context).textTheme.titleMedium),
-            const SizedBox(height: AppSpacing.sm),
+            const SizedBox(height: AppSpacing.md),
             ...children,
           ],
         ),
@@ -2206,7 +2233,7 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
         try {
           await updatePref(key, v);
         } catch (_) {
-          showGlobalError('保存设置失败, 已恢复原值');
+          showGlobalError(tr('保存设置失败, 已恢复原值'));
         }
         // 刚打开自动更新就立刻查一次, 不等下个定时复查 (#jfkinx)。
         if (key == 'autoUpdate' && v) {
@@ -2232,7 +2259,7 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
             try {
               await updatePref(key, v);
             } catch (_) {
-              showGlobalError('保存设置失败, 已恢复原值');
+              showGlobalError(tr('保存设置失败, 已恢复原值'));
             }
             if (mounted) setState(() {});
           },
@@ -2252,7 +2279,7 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
             body = const Center(child: CircularProgressIndicator());
           } else if (snap.hasError) {
             final Object? e = snap.error;
-            body = Text(e is ApiException ? e.message : '加载订阅详情失败');
+            body = Text(e is ApiException ? e.message : tr('加载订阅详情失败'));
           } else {
             final Map<String, dynamic> data = snap.data!;
             final Map<String, dynamic> sub = asJsonMap(data['subscription']);
@@ -2261,18 +2288,18 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                Text('当前套餐: ${readString(sub, 'plan_label') ?? '未知'}'),
-                Text('有效期: ${formatEt(DateTime.tryParse(readString(sub, 'expires_at') ?? ''))}'),
-                Text('订阅状态: ${subscriptionStatusLabel(status)}'),
-                if (data['subscription'] == null) const Text('该成员暂无订阅记录'),
+                Text(trf('当前套餐: {0}', <Object?>[readString(sub, 'plan_label') ?? tr('未知')])),
+                Text(trf('有效期: {0}', <Object?>[formatEt(DateTime.tryParse(readString(sub, 'expires_at') ?? ''))])),
+                Text(trf('订阅状态: {0}', <Object?>[subscriptionStatusLabel(status)])),
+                if (data['subscription'] == null) Text(tr('该成员暂无订阅记录')),
               ],
             );
           }
           return AlertDialog(
-            title: Text('${agent.name.isEmpty ? agent.agentId : agent.name} 的订阅'),
+            title: Text(trf('{0} 的订阅', <Object?>[agent.name.isEmpty ? agent.agentId : agent.name])),
             content: SizedBox(width: 360, child: body),
             actions: <Widget>[
-              TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('关闭')),
+              TextButton(onPressed: () => Navigator.of(ctx).pop(), child: Text(tr('关闭'))),
             ],
           );
         },
@@ -2283,12 +2310,12 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
   String get _pairingText {
     switch (widget.streamStatus) {
       case EventStreamStatus.connected:
-        return '已配对 · SSE 长连接正常';
+        return tr('已配对 · SSE 长连接正常');
       case EventStreamStatus.connecting:
-        return '连接中';
+        return tr('连接中');
       case EventStreamStatus.disconnected:
         final String? err = widget.streamError;
-        return err == null || err.isEmpty ? '未配对' : '连接失败: $err';
+        return err == null || err.isEmpty ? tr('未配对') : trf('连接失败: {0}', <Object?>[err]);
     }
   }
 
@@ -2298,7 +2325,7 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
     try {
       await Process.start('explorer.exe', <String>[dir]);
     } catch (_) {
-      showGlobalError('无法打开日志文件夹: $dir');
+      showGlobalError(trf('无法打开日志文件夹: {0}', <Object?>[dir]));
     }
   }
 
@@ -2309,18 +2336,18 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
       builder: (BuildContext context, Widget? child) {
         final LoginIdentity? identity = loginController.identity;
         if (loginController.isSignedIn && identity != null) {
-          return _group('账号', <Widget>[
+          return _group(tr('账号'), <Widget>[
             ListTile(
               contentPadding: EdgeInsets.zero,
               leading: AccountAvatar(
                   initial: identity.avatarInitial,
                   imageUrl: identity.avatarUrl,
                   imageBytes: identity.avatarBytes),
-              title: Text(identity.maskedEmail.isEmpty ? 'Google 账号' : identity.maskedEmail,
+              title: Text(identity.maskedEmail.isEmpty ? tr('Google 账号') : identity.maskedEmail,
                   overflow: TextOverflow.ellipsis),
               subtitle: Text(loginController.needsAvatarRefresh
-                  ? '已用 Google 登录 · 头像还没同步, 重新登录一次即可显示'
-                  : '已用 Google 登录 · 成员订阅与该账号绑定'),
+                  ? tr('已用 Google 登录 · 头像还没同步, 重新登录一次即可显示')
+                  : tr('已用 Google 登录 · 成员订阅与该账号绑定')),
             ),
             Align(
               alignment: Alignment.centerLeft,
@@ -2333,28 +2360,28 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
                         Navigator.of(context).pop();
                         unawaited(loginController.signInWithGoogle());
                       },
-                      child: const Text('重新登录刷新头像'),
+                      child: Text(tr('重新登录刷新头像')),
                     ),
                   if (loginController.needsAvatarBackfill)
                     OutlinedButton(
                       onPressed: () =>
                           unawaited(loginController.retryAvatarBackfill()),
-                      child: const Text('重试获取头像'),
+                      child: Text(tr('重试获取头像')),
                     ),
                   OutlinedButton(
                     onPressed: () {
                       Navigator.of(context).pop();
                       unawaited(loginController.signOut());
                     },
-                    child: const Text('退出登录'),
+                    child: Text(tr('退出登录')),
                   ),
                 ],
               ),
             ),
           ]);
         }
-        return _group('账号', <Widget>[
-          const Text('未登录 · 本地模式 (内置 Hub 不需要登录)'),
+        return _group(tr('账号'), <Widget>[
+          Text(tr('未登录 · 本地模式 (内置 Hub 不需要登录)')),
           const SizedBox(height: AppSpacing.sm),
           Align(
             alignment: Alignment.centerLeft,
@@ -2363,7 +2390,7 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
                 Navigator.of(context).pop();
                 unawaited(loginController.openLoginPage());
               },
-              child: const Text('使用 Google 登录…'),
+              child: Text(tr('使用 Google 登录…')),
             ),
           ),
         ]);
@@ -2379,11 +2406,11 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
       listenable: tunnel,
       builder: (BuildContext context, _) {
         final bool on = appPrefs.value['remoteTunnel'] == true;
-        return _group('远程连接', <Widget>[
+        return _group(tr('远程连接'), <Widget>[
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
-            title: const Text('允许云上的 agent 连进来'),
-            subtitle: const Text('打开后生成连接码发给 agent, 它就能连上这台电脑里的 Octopus。电脑关机或休眠就会断开。'),
+            title: Text(tr('允许云上的 agent 连进来')),
+            subtitle: Text(tr('打开后生成连接码发给 agent, 它就能连上这台电脑里的 Octopus。电脑关机或休眠就会断开。')),
             value: on,
             onChanged: (bool v) async {
               await updatePref('remoteTunnel', v);
@@ -2396,12 +2423,12 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
               if (mounted) setState(() {});
             },
           ),
-          Text('隧道状态: ${tunnelStatusLabel(switchOn: on, phase: tunnel.phase)}'
+          Text(trf('隧道状态: {0}', <Object?>[tunnelStatusLabel(switchOn: on, phase: tunnel.phase)]) +
               '${tunnel.provider != null && tunnel.phase != TunnelPhase.off ? ' (${tunnelProviderLabel(tunnel.provider!)})' : ''}'),
           if (on && tunnel.phase == TunnelPhase.off)
-            const Text('开关已开但隧道还没启动, 点重新连接即可。'),
+            Text(tr('开关已开但隧道还没启动, 点重新连接即可。')),
           if (tunnel.url != null)
-            SelectableText('隧道地址: ${tunnel.url}'),
+            SelectableText(trf('隧道地址: {0}', <Object?>[tunnel.url])),
           if (tunnel.notice != null) Text(tunnel.notice!),
           if (tunnel.error != null) Text(tunnel.error!),
           const SizedBox(height: AppSpacing.sm),
@@ -2412,7 +2439,7 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
               children: <Widget>[
                 FilledButton(
                   onPressed: tunnel.isConnected ? _showConnectCodeDialog : null,
-                  child: const Text('生成连接码'),
+                  child: Text(tr('生成连接码')),
                 ),
                 if (on &&
                     (tunnel.phase == TunnelPhase.off ||
@@ -2423,7 +2450,7 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
                       await tunnel.ensureStarted();
                       if (mounted) setState(() {});
                     },
-                    child: const Text('重新连接'),
+                    child: Text(tr('重新连接')),
                   ),
               ],
             ),
@@ -2438,19 +2465,19 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
     final bool? go = await showDialog<bool>(
       context: context,
       builder: (BuildContext ctx) => AlertDialog(
-        title: const Text('连接 agent'),
+        title: Text(tr('连接 agent')),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
             TextField(
               controller: name,
-              decoration: const InputDecoration(
-                  labelText: 'agent 名字 (可选)',
-                  hintText: '留空则 agent 连上后自动显示它的名字'),
+              decoration: InputDecoration(
+                  labelText: tr('agent 名字 (可选)'),
+                  hintText: tr('留空则 agent 连上后自动显示它的名字')),
             ),
             const SizedBox(height: AppSpacing.sm),
-            const Text('不用选产品: agent 连上时会自报名字和产品, 界面自动显示。'),
+            Text(tr('不用选产品: agent 连上时会自报名字和产品, 界面自动显示。')),
             const SizedBox(height: AppSpacing.sm),
             Text(connectCodeHint(tunnel.provider)),
           ],
@@ -2458,10 +2485,10 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
         actions: <Widget>[
           TextButton(
               onPressed: () => Navigator.of(ctx).pop(false),
-              child: const Text('取消')),
+              child: Text(tr('取消'))),
           FilledButton(
               onPressed: () => Navigator.of(ctx).pop(true),
-              child: const Text('生成')),
+              child: Text(tr('生成'))),
         ],
       ),
     );
@@ -2484,12 +2511,12 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
       await showDialog<void>(
         context: context,
         builder: (BuildContext ctx) => AlertDialog(
-          title: Text(agentName.isEmpty ? '把这串发给你的 agent' : '把这串发给 $agentName'),
+          title: Text(agentName.isEmpty ? tr('把这串发给你的 agent') : trf('把这串发给 {0}', <Object?>[agentName])),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              const Text('15 分钟内有效, 只能用一次。它凭这串领自己的钥匙连进来, 连上后自动显示它的名字。'),
+              Text(tr('15 分钟内有效, 只能用一次。它凭这串领自己的钥匙连进来, 连上后自动显示它的名字。')),
               const SizedBox(height: AppSpacing.sm),
               SelectableText(connectString),
             ],
@@ -2500,35 +2527,35 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
                 await Clipboard.setData(ClipboardData(text: connectString));
                 if (ctx.mounted) Navigator.of(ctx).pop();
               },
-              child: const Text('复制并关闭'),
+              child: Text(tr('复制并关闭')),
             ),
           ],
         ),
       );
     } catch (e) {
-      showGlobalError(e is ApiException ? e.message : '生成连接码失败');
+      showGlobalError(e is ApiException ? e.message : tr('生成连接码失败'));
     }
   }
 
   /// 高级设置: 连接方式。内嵌只显示状态与操作, 不显示地址 / 密钥 / 租户 ID。
   Widget _advancedGroup() {
     final bool embedded = widget.hubMode == HubMode.embedded;
-    return _group('高级设置', <Widget>[
-      Text(embedded ? '连接方式: 本机内置 Hub (默认, 无需配置)' : '连接方式: 远程 Hub (自托管)'),
+    return _group(tr('高级设置'), <Widget>[
+      Text(embedded ? tr('连接方式: 本机内置 Hub (默认, 无需配置)') : tr('连接方式: 远程 Hub (自托管)')),
       if (embedded)
         ListenableBuilder(
           listenable: embeddedHub,
           builder: (BuildContext context, _) =>
-              Text('内置 Hub: ${embeddedHubPhaseLabel(embeddedHub.phase)}'),
+              Text(trf('内置 Hub: {0}', <Object?>[embeddedHubPhaseLabel(embeddedHub.phase)])),
         )
       else ...<Widget>[
-        Text('Hub 地址: $_hubUrl', overflow: TextOverflow.ellipsis),
-        Text('租户 ID: ${_tenantId.isEmpty ? '未填写' : _tenantId}',
+        Text(trf('Hub 地址: {0}', <Object?>[_hubUrl]), overflow: TextOverflow.ellipsis),
+        Text(trf('租户 ID: {0}', <Object?>[_tenantId.isEmpty ? tr('未填写') : _tenantId]),
             overflow: TextOverflow.ellipsis),
       ],
       Tooltip(
         message: _pairingText,
-        child: Text('配对状态: $_pairingText',
+        child: Text(trf('配对状态: {0}', <Object?>[_pairingText]),
             maxLines: 2, overflow: TextOverflow.ellipsis),
       ),
       const SizedBox(height: AppSpacing.sm),
@@ -2539,18 +2566,18 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
           if (embedded && widget.onRestartEmbedded != null)
             OutlinedButton(
               onPressed: widget.onRestartEmbedded,
-              child: const Text('重启内置 Hub'),
+              child: Text(tr('重启内置 Hub')),
             ),
           if (embedded)
-            TextButton(onPressed: _openHubLogs, child: const Text('打开日志文件夹')),
+            TextButton(onPressed: _openHubLogs, child: Text(tr('打开日志文件夹'))),
           OutlinedButton(
             onPressed: widget.onRepair,
-            child: Text(embedded ? '连接远程 Hub…' : '重新配对'),
+            child: Text(embedded ? tr('连接远程 Hub…') : tr('重新配对')),
           ),
           if (!embedded && widget.onUseEmbedded != null)
             FilledButton(
               onPressed: widget.onUseEmbedded,
-              child: const Text('切换回内置 Hub'),
+              child: Text(tr('切换回内置 Hub')),
             ),
         ],
       ),
@@ -2561,19 +2588,19 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
     switch (u.state) {
       case UpdateState.idle:
       case UpdateState.checking:
-        return '正在检查…';
+        return tr('正在检查…');
       case UpdateState.upToDate:
-        return '已是最新版本';
+        return tr('已是最新版本');
       case UpdateState.notFound:
-        return '未找到版本清单';
+        return tr('未找到版本清单');
       case UpdateState.available:
-        return '有新版本 v${u.available?.version}';
+        return trf('有新版本 v{0}', <Object?>[u.available?.version]);
       case UpdateState.downloading:
-        return '正在下载…';
+        return tr('正在下载…');
       case UpdateState.ready:
-        return '新版本已下载, 重启时安装';
+        return tr('新版本已下载, 重启时安装');
       case UpdateState.failed:
-        return '更新失败: ${u.error ?? '未知原因'}';
+        return trf('更新失败: {0}', <Object?>[u.error ?? tr('未知原因')]);
     }
   }
 
@@ -2599,86 +2626,94 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
-              Text('设置', style: Theme.of(context).textTheme.titleLarge),
+              Text(tr('设置'), style: Theme.of(context).textTheme.titleLarge),
               const SizedBox(height: AppSpacing.md),
               Expanded(
                 child: ListView(
                   children: <Widget>[
                     _accountGroup(),
-                    _group('语言', <Widget>[
-                      // 本次只实现中文文案; 选 English / 繁體中文 时界面保持中文。
-                      _choice('界面语言', 'language', const <MapEntry<String, String>>[
-                        MapEntry<String, String>('zh-CN', '简体中文'),
+                    _group(tr('语言'), <Widget>[
+                      // 简中/英文真切换: tr() 字典 + appLanguage, 即时生效并持久化。
+                      _choice(tr('界面语言'), 'language', <MapEntry<String, String>>[
+                        MapEntry<String, String>('zh-CN', tr('简体中文')),
                         MapEntry<String, String>('en', 'English'),
-                        MapEntry<String, String>('zh-TW', '繁體中文'),
                       ]),
-                      _choice('日期与时间', 'timeFormat', const <MapEntry<String, String>>[
-                        MapEntry<String, String>('24h', '24 小时'),
-                        MapEntry<String, String>('12h', '12 小时'),
+                      _choice(tr('日期与时间'), 'timeFormat', <MapEntry<String, String>>[
+                        MapEntry<String, String>('24h', tr('24 小时')),
+                        MapEntry<String, String>('12h', tr('12 小时')),
                       ]),
-                      _choice('时区显示', 'timezone', const <MapEntry<String, String>>[
-                        MapEntry<String, String>('America/New_York', '美东 ET'),
-                        MapEntry<String, String>('system', '跟随系统'),
+                      _choice(tr('时区显示'), 'timezone', <MapEntry<String, String>>[
+                        MapEntry<String, String>('America/New_York', tr('美东 ET')),
+                        MapEntry<String, String>('system', tr('跟随系统')),
                         MapEntry<String, String>('UTC', 'UTC'),
                       ]),
                     ]),
-                    _group('外观', <Widget>[
-                      _choice('主题', 'theme', const <MapEntry<String, String>>[
-                        MapEntry<String, String>('dark', '夜间模式'),
-                        MapEntry<String, String>('light', '日间模式'),
-                        MapEntry<String, String>('system', '跟随系统'),
+                    _group(tr('外观'), <Widget>[
+                      _choice(tr('主题'), 'theme', <MapEntry<String, String>>[
+                        MapEntry<String, String>('dark', tr('夜间模式')),
+                        MapEntry<String, String>('light', tr('日间模式')),
+                        MapEntry<String, String>('system', tr('跟随系统')),
                       ]),
-                      _switch('毛玻璃', 'glass'),
-                      const ListTile(
+                      _switch(tr('毛玻璃'), 'glass'),
+                      ListTile(
                         contentPadding: EdgeInsets.zero,
-                        title: Text('强调色'),
-                        trailing: Text('紫罗兰 #8B5CFF', style: TextStyle(color: AppColors.accent)),
+                        title: Text(tr('强调色')),
+                        trailing: Text(tr('紫罗兰 #8B5CFF'), style: TextStyle(color: AppColors.accent)),
                       ),
-                      _switch('减少动态', 'reduceMotion'),
-                      _switch('紧凑列表', 'compactList'),
+                      _switch(tr('减少动态'), 'reduceMotion'),
+                      _switch(tr('紧凑列表'), 'compactList'),
                     ]),
-                    _group('权限', <Widget>[
-                      _switch('读取本机文件', 'permReadFiles'),
-                      _switch('执行命令前先批准', 'permApproveCommands'),
-                      _switch('联网访问', 'permNetwork'),
-                      _switch('位置信息', 'permLocation'),
-                      _switch('共享诊断数据', 'permDiagnostics'),
+                    _group(tr('权限'), <Widget>[
+                      _switch(tr('读取本机文件'), 'permReadFiles'),
+                      _switch(tr('执行命令前先批准'), 'permApproveCommands'),
+                      _switch(tr('联网访问'), 'permNetwork'),
+                      _switch(tr('位置信息'), 'permLocation'),
+                      _switch(tr('共享诊断数据'), 'permDiagnostics'),
                     ]),
-                    _group('通知', <Widget>[
-                      _switch('新的待批准项弹系统通知', 'notifyNewApprovals'),
-                      _switch('任务完成通知', 'notifyTaskCompleted'),
-                      _switch('仅在空闲时通知', 'notifyOnlyWhenIdle'),
+                    _group(tr('通知'), <Widget>[
+                      _switch(tr('新的待批准项弹系统通知'), 'notifyNewApprovals'),
+                      _switch(tr('任务完成通知'), 'notifyTaskCompleted'),
+                      _switch(tr('仅在空闲时通知'), 'notifyOnlyWhenIdle'),
                     ]),
-                    _group('个性化设置', <Widget>[
+                    _group(tr('个性化设置'), <Widget>[
+                      // 显式标签在输入框上方: 浮动标签上浮会压进
+                      // 分区标题叠字 (用户截图), 不再用 labelText。
+                      Text(tr('组织显示名称')),
+                      const SizedBox(height: AppSpacing.xs),
                       TextField(
+                        key: const Key('org-name-field'),
                         controller: _displayName,
-                        decoration: const InputDecoration(labelText: '显示名称'),
+                        decoration: InputDecoration(
+                          hintText: tr('例如 Fleet, 显示在顶栏 Octopus 旁'),
+                          floatingLabelBehavior:
+                              FloatingLabelBehavior.never,
+                        ),
                         onChanged: (String v) => updatePref('displayName', v)
-                            .catchError((Object _) => showGlobalError('保存设置失败')),
+                            .catchError((Object _) => showGlobalError(tr('保存设置失败'))),
                       ),
                       const SizedBox(height: AppSpacing.sm),
-                      _choice('启动时打开', 'startPage', const <MapEntry<String, String>>[
-                        MapEntry<String, String>('agents', '工作台 (Agents)'),
-                        MapEntry<String, String>('tasks', '任务'),
-                        MapEntry<String, String>('approvals', '批准'),
-                        MapEntry<String, String>('budgets', '预算'),
-                        MapEntry<String, String>('workflows', '工作流'),
-                        MapEntry<String, String>('secrets', '密钥库'),
+                      _choice(tr('启动时打开'), 'startPage', <MapEntry<String, String>>[
+                        MapEntry<String, String>('agents', tr('工作台 (Agents)')),
+                        MapEntry<String, String>('tasks', tr('任务')),
+                        MapEntry<String, String>('approvals', tr('批准')),
+                        MapEntry<String, String>('budgets', tr('预算')),
+                        MapEntry<String, String>('workflows', tr('工作流')),
+                        MapEntry<String, String>('secrets', tr('密钥库')),
                         MapEntry<String, String>('skillpedia', 'Skillpedia'),
-                        MapEntry<String, String>('files', '文件'),
-                        MapEntry<String, String>('search', '搜索'),
+                        MapEntry<String, String>('files', tr('文件')),
+                        MapEntry<String, String>('search', tr('搜索')),
                       ]),
-                      _switch('恢复上次会话', 'restoreLastSession'),
-                      _switch('桌面通知', 'desktopNotifications'),
-                      _switch('提示音', 'sound'),
+                      _switch(tr('恢复上次会话'), 'restoreLastSession'),
+                      _switch(tr('桌面通知'), 'desktopNotifications'),
+                      _switch(tr('提示音'), 'sound'),
                     ]),
-                    _group('订阅', <Widget>[
+                    _group(tr('订阅'), <Widget>[
                       if (_agentsError != null)
                         Text(_agentsError!)
                       else if (_agents == null)
                         const LinearProgressIndicator()
                       else ...<Widget>[
-                        Text('成员数 (Active 且订阅有效): $members'),
+                        Text(trf('成员数 (Active 且订阅有效): {0}', <Object?>[members])),
                         for (final Agent a in agents)
                           ListTile(
                             contentPadding: EdgeInsets.zero,
@@ -2706,12 +2741,12 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
                     ]),
                     ListenableBuilder(
                       listenable: widget.updates,
-                      builder: (BuildContext context, _) => _group('软件更新', <Widget>[
-                        const Text('当前版本: v$kAppVersion'),
+                      builder: (BuildContext context, _) => _group(tr('软件更新'), <Widget>[
+                        Text(trf('当前版本: v{0}', <Object?>[kAppVersion])),
                         Text(_updateStateText(widget.updates)),
                         if ((widget.updates.available?.notes ?? '').isNotEmpty)
-                          Text('新版本说明: ${widget.updates.available!.notes}'),
-                        _switch('自动更新', 'autoUpdate'),
+                          Text(trf('新版本说明: {0}', <Object?>[widget.updates.available!.notes])),
+                        _switch(tr('自动更新'), 'autoUpdate'),
                         Wrap(
                           spacing: AppSpacing.sm,
                           children: <Widget>[
@@ -2719,13 +2754,13 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
                               onPressed: () => widget.updates.check(
                                   autoDownload:
                                       appPrefs.value['autoUpdate'] == true),
-                              child: const Text('检查更新'),
+                              child: Text(tr('检查更新')),
                             ),
                             FilledButton(
                               onPressed: widget.updates.available == null
                                   ? null
                                   : () => showUpdateDialog(context, widget.updates),
-                              child: const Text('立即更新'),
+                              child: Text(tr('立即更新')),
                             ),
                           ],
                         ),
@@ -2746,12 +2781,12 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
                       _displayName.text = '';
                       if (mounted) setState(() {});
                     },
-                    child: const Text('恢复默认'),
+                    child: Text(tr('恢复默认')),
                   ),
                   const SizedBox(width: AppSpacing.sm),
                   FilledButton(
                     onPressed: () => Navigator.of(context).pop(),
-                    child: const Text('完成'),
+                    child: Text(tr('完成')),
                   ),
                 ],
               ),

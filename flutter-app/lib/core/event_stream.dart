@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'auth_store.dart';
+import 'l10n.dart';
 
 /// Hub 实时推送 (SSE) 客户端, #yrqyzz part 2。
 ///
@@ -342,7 +343,7 @@ class EventStream {
           return;
         }
         if (tenantKey == null || tenantKey.isEmpty) {
-          _lastError = '缺少租户密钥';
+          _lastError = tr('缺少租户密钥');
           _setStatus(EventStreamStatus.disconnected);
           return;
         }
@@ -477,7 +478,7 @@ class EventStream {
           return;
         }
         if (stalled) {
-          _lastError = 'SSE 心跳超时';
+          _lastError = tr('SSE 心跳超时');
         }
         // 流正常结束 (服务端断开慢消费者、网络中断): 退避后重连,
         // since 已记到 _lastSeq, 重连自动补齐。
@@ -485,7 +486,7 @@ class EventStream {
         // F4: 断流即 flush 节流中的游标, 进程随后被升级重启也不丢尾。
         unawaited(_flushCursor());
       } on EventStreamHttpException catch (error) {
-        _lastError = 'Hub 拒绝 SSE 连接 (${error.statusCode})';
+        _lastError = trf('Hub 拒绝 SSE 连接 ({0})', <Object?>[error.statusCode]);
         _setStatus(EventStreamStatus.disconnected);
         if (!error.isRetryable) {
           // 400/401/403/404: 密钥不对或任务过滤非法, 重连也没用, 停连;

@@ -10,6 +10,7 @@ import '../core/notion_oauth.dart';
 import '../core/third_party_connectors.dart';
 import '../theme/app_theme.dart';
 import '../widgets/password_field.dart';
+import '../core/l10n.dart';
 
 /// 连接器页顶部的"第三方连接"区: 每家填密钥/令牌真连, 同一家可连
 /// 多个账号, 每账号独立条目独立断开。密钥只进本机安全存储,
@@ -51,7 +52,7 @@ class _ThirdPartyConnectorsSectionState
       if (!mounted) return;
       setState(() {
         _loading = false;
-        _error = '读不到本机连接记录, 请重试';
+        _error = tr('读不到本机连接记录, 请重试');
       });
     }
     // 自定义连接器后补, 读不到不挡第三方目录。
@@ -106,7 +107,7 @@ class _ThirdPartyConnectorsSectionState
       await _load();
       if (!mounted) return;
       ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('${connection.def.name} 已连接')));
+          .showSnackBar(SnackBar(content: Text(trf('{0} 已连接', <Object?>[connection.def.name]))));
     } catch (error) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -116,7 +117,7 @@ class _ThirdPartyConnectorsSectionState
                 ? error.message
                 : error is GoogleSignInException
                     ? error.message
-                    : '连接失败, 请重试',
+                    : tr('连接失败, 请重试'),
           ),
         ),
       );
@@ -133,19 +134,19 @@ class _ThirdPartyConnectorsSectionState
       context: context,
       builder: (BuildContext dialogContext) {
         return AlertDialog(
-          title: Text('断开 ${connection.def.name} · ${account.displayLabel}'),
-          content: const Text(
-            '断开后会删掉这个账号存在这台电脑上的密钥, '
-            '其他账号不受影响, 需要时重新粘贴即可。',
+          title: Text(trf('断开 {0} · {1}', <Object?>[connection.def.name, account.displayLabel])),
+          content: Text(
+            tr('断开后会删掉这个账号存在这台电脑上的密钥, ') +
+            tr('其他账号不受影响, 需要时重新粘贴即可。'),
           ),
           actions: <Widget>[
             TextButton(
               onPressed: () => Navigator.of(dialogContext).pop(false),
-              child: const Text('取消'),
+              child: Text(tr('取消')),
             ),
             FilledButton(
               onPressed: () => Navigator.of(dialogContext).pop(true),
-              child: const Text('断开'),
+              child: Text(tr('断开')),
             ),
           ],
         );
@@ -161,7 +162,7 @@ class _ThirdPartyConnectorsSectionState
     } catch (_) {
       if (!mounted) return;
       ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('断开失败, 请重试')));
+          .showSnackBar(SnackBar(content: Text(tr('断开失败, 请重试'))));
     } finally {
       if (mounted) setState(() => _busyIds.remove(connection.def.id));
     }
@@ -172,10 +173,10 @@ class _ThirdPartyConnectorsSectionState
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        Text('第三方连接', style: Theme.of(context).textTheme.titleSmall),
+        Text(tr('第三方连接'), style: Theme.of(context).textTheme.titleSmall),
         const SizedBox(height: 4),
         Text(
-          '连上后 agent 可以用这些服务干活。密钥只存在这台电脑的安全存储里, 不会发给 Hub。',
+          tr('连上后 agent 可以用这些服务干活。密钥只存在这台电脑的安全存储里, 不会发给 Hub。'),
           style: Theme.of(context).textTheme.bodySmall
               ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
         ),
@@ -189,7 +190,7 @@ class _ThirdPartyConnectorsSectionState
           Row(
             children: <Widget>[
               Expanded(child: Text(_error!)),
-              TextButton(onPressed: _load, child: const Text('重试')),
+              TextButton(onPressed: _load, child: Text(tr('重试'))),
             ],
           )
         else
@@ -210,20 +211,20 @@ class _ThirdPartyConnectorsSectionState
             children: <Widget>[
               Expanded(
                 child: Text(
-                  '自定义连接器',
+                  tr('自定义连接器'),
                   style: Theme.of(context).textTheme.titleSmall,
                 ),
               ),
               OutlinedButton.icon(
                 onPressed: _addCustom,
                 icon: const Icon(Icons.add, size: 18),
-                label: const Text('新建自定义连接器'),
+                label: Text(tr('新建自定义连接器')),
               ),
             ],
           ),
           const SizedBox(height: 4),
           Text(
-            '自己加的服务: 填名称、服务地址和密钥, 密钥只存在这台电脑的安全存储里。',
+            tr('自己加的服务: 填名称、服务地址和密钥, 密钥只存在这台电脑的安全存储里。'),
             style: Theme.of(context).textTheme.bodySmall?.copyWith(
               color: Theme.of(context).colorScheme.onSurfaceVariant,
             ),
@@ -231,7 +232,7 @@ class _ThirdPartyConnectorsSectionState
           const SizedBox(height: 12),
           if (_custom.isEmpty)
             Text(
-              '还没有自定义连接器',
+              tr('还没有自定义连接器'),
               style: Theme.of(context).textTheme.bodySmall?.copyWith(
                 color: Theme.of(context).colorScheme.onSurfaceVariant,
               ),
@@ -273,13 +274,13 @@ class _ThirdPartyConnectorsSectionState
       await _load();
       if (!mounted) return;
       ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('${result.name} 已添加')));
+          .showSnackBar(SnackBar(content: Text(trf('{0} 已添加', <Object?>[result.name]))));
     } catch (error) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            error is ThirdPartyConnectException ? error.message : '添加失败, 请重试',
+            error is ThirdPartyConnectException ? error.message : tr('添加失败, 请重试'),
           ),
         ),
       );
@@ -310,7 +311,7 @@ class _ThirdPartyConnectorsSectionState
                 ? error.message
                 : error is GoogleSignInException
                     ? error.message
-                    : '连接失败, 请重试',
+                    : tr('连接失败, 请重试'),
           ),
         ),
       );
@@ -325,8 +326,8 @@ class _ThirdPartyConnectorsSectionState
       name: custom.name,
       description: custom.description,
       authKind: ThirdPartyAuthKind.apiKey,
-      keyHint: '密钥 / 令牌',
-      keyHelp: '粘贴 ${custom.name} 的密钥。密钥只存在这台电脑的安全存储里, 不会发给 Hub。',
+      keyHint: tr('密钥 / 令牌'),
+      keyHelp: trf('粘贴 {0} 的密钥。密钥只存在这台电脑的安全存储里, 不会发给 Hub。', <Object?>[custom.name]),
     );
   }
 
@@ -350,16 +351,16 @@ class _ThirdPartyConnectorsSectionState
       context: context,
       builder: (BuildContext dialogContext) {
         return AlertDialog(
-          title: Text('删除 ${custom.name}'),
-          content: const Text('删除后这个自定义连接器和存在这台电脑上的密钥都会删掉。'),
+          title: Text(trf('删除 {0}', <Object?>[custom.name])),
+          content: Text(tr('删除后这个自定义连接器和存在这台电脑上的密钥都会删掉。')),
           actions: <Widget>[
             TextButton(
               onPressed: () => Navigator.of(dialogContext).pop(false),
-              child: const Text('取消'),
+              child: Text(tr('取消')),
             ),
             FilledButton(
               onPressed: () => Navigator.of(dialogContext).pop(true),
-              child: const Text('删除'),
+              child: Text(tr('删除')),
             ),
           ],
         );
@@ -385,11 +386,11 @@ class _ThirdPartyCard extends StatelessWidget {
   final void Function(ThirdPartyAccount account) onDisconnectAccount;
 
   String get _statusLabel {
-    if (connection.comingSoon) return '即将支持';
-    if (!connection.connected) return '未连接';
+    if (connection.comingSoon) return tr('即将支持');
+    if (!connection.connected) return tr('未连接');
     return connection.accounts.length > 1
-        ? '已连接 ${connection.accounts.length} 个账号'
-        : '已连接';
+        ? trf('已连接 {0} 个账号', <Object?>[connection.accounts.length])
+        : tr('已连接');
   }
 
   @override
@@ -445,12 +446,12 @@ class _ThirdPartyCard extends StatelessWidget {
                 ),
                 const SizedBox(width: 12),
                 if (connection.comingSoon)
-                  const OutlinedButton(onPressed: null, child: Text('即将支持'))
+                  OutlinedButton(onPressed: null, child: Text(tr('即将支持')))
                 else if (connection.connected)
                   OutlinedButton.icon(
                     onPressed: busy ? null : onConnect,
                     icon: const Icon(Icons.add, size: 18),
-                    label: const Text('再连接一个'),
+                    label: Text(tr('再连接一个')),
                   )
                 else
                   FilledButton(
@@ -461,7 +462,7 @@ class _ThirdPartyCard extends StatelessWidget {
                             height: 16,
                             child: CircularProgressIndicator(strokeWidth: 2),
                           )
-                        : const Text('连接'),
+                        : Text(tr('连接')),
                   ),
               ],
             ),
@@ -524,7 +525,7 @@ class _AccountRow extends StatelessWidget {
           // 状态只在卡片头显示, 账号行不重复"已连接" (主人 2026-12-13)。
           OutlinedButton(
             onPressed: busy ? null : onDisconnect,
-            child: const Text('断开'),
+            child: Text(tr('断开')),
           ),
         ],
       ),
@@ -567,7 +568,7 @@ class _ConnectDialogState extends State<_ConnectDialog> {
   Widget build(BuildContext context) {
     return AlertDialog(
       title: Text(
-        widget.again ? '再连接一个 ${widget.def.name} 账号' : '连接 ${widget.def.name}',
+        widget.again ? trf('再连接一个 {0} 账号', <Object?>[widget.def.name]) : trf('连接 {0}', <Object?>[widget.def.name]),
       ),
       content: SizedBox(
         width: 420,
@@ -579,7 +580,7 @@ class _ConnectDialogState extends State<_ConnectDialog> {
             children: <Widget>[
               Text(
                 widget.again
-                    ? '${widget.def.keyHelp}\n这是新增一个账号, 已连接的账号不会被覆盖。'
+                    ? trf('{0}\n这是新增一个账号, 已连接的账号不会被覆盖。', <Object?>[widget.def.keyHelp])
                     : widget.def.keyHelp,
                 style: Theme.of(context).textTheme.bodySmall,
               ),
@@ -594,16 +595,16 @@ class _ConnectDialogState extends State<_ConnectDialog> {
                   )),
                   icon: const Icon(Icons.login, size: 18),
                   label: Text(widget.def.notionSignIn
-                      ? '用 Notion 登录连接'
-                      : '用 Google 登录连接'),
+                      ? tr('用 Notion 登录连接')
+                      : tr('用 Google 登录连接')),
                 ),
                 const SizedBox(height: 12),
-                const Row(
+                Row(
                   children: <Widget>[
                     Expanded(child: Divider()),
                     Padding(
                       padding: EdgeInsets.symmetric(horizontal: 8),
-                      child: Text('或粘贴令牌'),
+                      child: Text(tr('或粘贴令牌')),
                     ),
                     Expanded(child: Divider()),
                   ],
@@ -613,9 +614,9 @@ class _ConnectDialogState extends State<_ConnectDialog> {
                 const SizedBox(height: 12),
                 TextFormField(
                   controller: _labelController,
-                  decoration: const InputDecoration(
-                    labelText: '账号备注名 (可选)',
-                    hintText: '如 工作账号 / 个人账号',
+                  decoration: InputDecoration(
+                    labelText: tr('账号备注名 (可选)'),
+                    hintText: tr('如 工作账号 / 个人账号'),
                   ),
                 ),
               ],
@@ -625,7 +626,7 @@ class _ConnectDialogState extends State<_ConnectDialog> {
                 labelText: widget.def.keyHint,
                 validator: (String? value) =>
                     (value == null || value.trim().isEmpty)
-                    ? '请先粘贴密钥'
+                    ? tr('请先粘贴密钥')
                     : null,
               ),
             ],
@@ -635,7 +636,7 @@ class _ConnectDialogState extends State<_ConnectDialog> {
       actions: <Widget>[
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
-          child: const Text('取消'),
+          child: Text(tr('取消')),
         ),
         FilledButton(
           onPressed: () {
@@ -647,7 +648,7 @@ class _ConnectDialogState extends State<_ConnectDialog> {
               notionLogin: false,
             ));
           },
-          child: const Text('校验并连接'),
+          child: Text(tr('校验并连接')),
         ),
       ],
     );
@@ -723,14 +724,14 @@ class _CustomCard extends StatelessWidget {
       if (custom.description.isNotEmpty) custom.description,
       if (custom.baseUrl.isNotEmpty) custom.baseUrl,
     ];
-    return parts.isEmpty ? '自定义连接器' : parts.join(' · ');
+    return parts.isEmpty ? tr('自定义连接器') : parts.join(' · ');
   }
 
   String get _statusLabel {
-    if (!custom.connected) return '未连接';
+    if (!custom.connected) return tr('未连接');
     return custom.accounts.length > 1
-        ? '已连接 ${custom.accounts.length} 个账号'
-        : '已连接';
+        ? trf('已连接 {0} 个账号', <Object?>[custom.accounts.length])
+        : tr('已连接');
   }
 
   @override
@@ -789,15 +790,15 @@ class _CustomCard extends StatelessWidget {
                   OutlinedButton.icon(
                     onPressed: busy ? null : onConnect,
                     icon: const Icon(Icons.add, size: 18),
-                    label: const Text('再连接一个'),
+                    label: Text(tr('再连接一个')),
                   )
                 else
                   FilledButton(
                     onPressed: busy ? null : onConnect,
-                    child: const Text('连接'),
+                    child: Text(tr('连接')),
                   ),
                 IconButton(
-                  tooltip: '删除',
+                  tooltip: tr('删除'),
                   onPressed: busy ? null : onDelete,
                   icon: const Icon(Icons.delete_outline),
                 ),
@@ -874,7 +875,7 @@ class _CustomConnectorDialogState extends State<_CustomConnectorDialog> {
     final Uint8List? bytes = picked?.files.single.bytes;
     if (bytes == null || !mounted) return;
     if (base64Encode(bytes).length > CustomConnectorStore.maxIconBase64Length) {
-      setState(() => _iconError = '图标图片太大了, 换一张小一点的');
+      setState(() => _iconError = tr('图标图片太大了, 换一张小一点的'));
       return;
     }
     setState(() {
@@ -886,7 +887,7 @@ class _CustomConnectorDialogState extends State<_CustomConnectorDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      title: const Text('新建自定义连接器'),
+      title: Text(tr('新建自定义连接器')),
       content: SizedBox(
         width: 440,
         child: Form(
@@ -903,12 +904,12 @@ class _CustomConnectorDialogState extends State<_CustomConnectorDialog> {
                     OutlinedButton.icon(
                       onPressed: _pickIcon,
                       icon: const Icon(Icons.image_outlined, size: 18),
-                      label: Text(_iconBytes == null ? '上传图标' : '换图标'),
+                      label: Text(_iconBytes == null ? tr('上传图标') : tr('换图标')),
                     ),
                     if (_iconBytes != null)
                       TextButton(
                         onPressed: () => setState(() => _iconBytes = null),
-                        child: const Text('用默认图标'),
+                        child: Text(tr('用默认图标')),
                       ),
                   ],
                 ),
@@ -924,25 +925,25 @@ class _CustomConnectorDialogState extends State<_CustomConnectorDialog> {
                 const SizedBox(height: 12),
                 TextFormField(
                   controller: _nameController,
-                  decoration: const InputDecoration(labelText: '名称'),
+                  decoration: InputDecoration(labelText: tr('名称')),
                   validator: (String? value) =>
                       (value == null || value.trim().isEmpty)
-                      ? '请先填连接器名称'
+                      ? tr('请先填连接器名称')
                       : null,
                 ),
                 const SizedBox(height: 12),
                 TextFormField(
                   controller: _descController,
-                  decoration: const InputDecoration(
-                    labelText: '说明 (可选)',
-                    hintText: '这个服务是干什么的',
+                  decoration: InputDecoration(
+                    labelText: tr('说明 (可选)'),
+                    hintText: tr('这个服务是干什么的'),
                   ),
                 ),
                 const SizedBox(height: 12),
                 TextFormField(
                   controller: _urlController,
-                  decoration: const InputDecoration(
-                    labelText: '服务地址 (可选)',
+                  decoration: InputDecoration(
+                    labelText: tr('服务地址 (可选)'),
                     hintText: 'https://api.example.com',
                   ),
                   keyboardType: TextInputType.url,
@@ -950,16 +951,16 @@ class _CustomConnectorDialogState extends State<_CustomConnectorDialog> {
                 const SizedBox(height: 12),
                 TextFormField(
                   controller: _labelController,
-                  decoration: const InputDecoration(
-                    labelText: '账号备注名 (可选)',
-                    hintText: '如 工作账号 / 个人账号',
+                  decoration: InputDecoration(
+                    labelText: tr('账号备注名 (可选)'),
+                    hintText: tr('如 工作账号 / 个人账号'),
                   ),
                 ),
                 const SizedBox(height: 12),
                 PasswordTextFormField(
                   controller: _keyController,
-                  labelText: '密钥 / 令牌 (可选)',
-                  hintText: '填了即已连接, 只存在这台电脑的安全存储里',
+                  labelText: tr('密钥 / 令牌 (可选)'),
+                  hintText: tr('填了即已连接, 只存在这台电脑的安全存储里'),
                 ),
               ],
             ),
@@ -969,7 +970,7 @@ class _CustomConnectorDialogState extends State<_CustomConnectorDialog> {
       actions: <Widget>[
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
-          child: const Text('取消'),
+          child: Text(tr('取消')),
         ),
         FilledButton(
           onPressed: () {
@@ -987,7 +988,7 @@ class _CustomConnectorDialogState extends State<_CustomConnectorDialog> {
               ),
             );
           },
-          child: const Text('添加'),
+          child: Text(tr('添加')),
         ),
       ],
     );

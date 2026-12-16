@@ -155,9 +155,11 @@ def test_task_and_message_wake_signed_content_free_and_coalesced(
                        json.dumps({'tenant-a': ['g1', 'g2', 'console']}))
     _put(client, "g1", {"webhook_url": receiver.url,
                         "webhook_secret": "s3cret-value"})
-    # Step 2 levels: a default (normal) dispatch batches to the next
-    # heartbeat/watch and sends no webhook wake.
-    r = client.post("/tasks", json={"agent_id": "g1", "title": "normal"},
+    # Step 2 levels: an explicit normal dispatch batches to the next
+    # heartbeat/watch and sends no webhook wake. (An omitted level
+    # from the owner now resolves urgent -- gap 3.)
+    r = client.post("/tasks", json={"agent_id": "g1", "title": "normal",
+                                    "level": "normal"},
                     headers=ADMIN)
     assert r.status_code == 200, r.text
     assert receiver.posts == []
@@ -349,7 +351,8 @@ def test_isolated_wake_single_id_no_merge_no_scan(client, receiver):
 
 def test_isolated_wake_auth_and_assignment(client, receiver):
     _put(client, "g1", {"webhook_url": receiver.url})
-    r = client.post("/tasks", json={"agent_id": "g1", "title": "iso2"},
+    r = client.post("/tasks", json={"agent_id": "g1", "title": "iso2",
+                                    "level": "normal"},
                     headers=ADMIN)
     task_id = r.json()["task_id"]
     # Another agent cannot trigger or read g1's isolated path.

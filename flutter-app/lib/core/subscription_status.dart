@@ -1,3 +1,4 @@
+import 'l10n.dart';
 /// #c98gun part 2: 客户端订阅状态文案与到期提醒 (纯逻辑, 可单测)。
 /// 状态口径以 Hub 为准: valid / pending_verification / expired /
 /// revoked / missing。提醒规则: 有效但 7 天内到期 -> 黄色提醒;
@@ -15,19 +16,19 @@ class SubscriptionReminder {
 String subscriptionStatusLabel(String s) {
   switch (s) {
     case 'valid':
-      return '有效';
+      return tr('有效');
     case 'missing':
-      return '无记录';
+      return tr('无记录');
     case 'expired':
-      return '已过期';
+      return tr('已过期');
     case 'pending_verification':
-      return '待核验';
+      return tr('待核验');
     case 'revoked':
-      return '已撤销';
+      return tr('已撤销');
     case '':
-      return '未知';
+      return tr('未知');
     default:
-      return '待核验 ($s)';
+      return trf('待核验 ({0})', <Object?>[s]);
   }
 }
 
@@ -47,36 +48,36 @@ SubscriptionReminder subscriptionReminder(
   switch (status) {
     case 'valid':
       if (expiresAt == null) {
-        return const SubscriptionReminder(
-            SubscriptionReminderLevel.none, '订阅有效');
+        return SubscriptionReminder(
+            SubscriptionReminderLevel.none, tr('订阅有效'));
       }
       final Duration left = expiresAt.difference(at);
       if (left.isNegative) {
         return SubscriptionReminder(SubscriptionReminderLevel.expired,
-            '订阅已过期 (${dateText(expiresAt)})');
+            trf('订阅已过期 ({0})', <Object?>[dateText(expiresAt)]));
       }
       if (left <= const Duration(days: 7)) {
         final int days = left.inHours <= 24 ? 1 : (left.inHours / 24).ceil();
         return SubscriptionReminder(SubscriptionReminderLevel.expiringSoon,
-            '订阅 $days 天内到期 (${dateText(expiresAt)})');
+            trf('订阅 {0} 天内到期 ({1})', <Object?>[days, dateText(expiresAt)]));
       }
       return SubscriptionReminder(SubscriptionReminderLevel.none,
-          '订阅有效至 ${dateText(expiresAt)}');
+          trf('订阅有效至 {0}', <Object?>[dateText(expiresAt)]));
     case 'expired':
       return SubscriptionReminder(
           SubscriptionReminderLevel.expired,
           expiresAt == null
-              ? '订阅已过期'
-              : '订阅已过期 (${dateText(expiresAt)})');
+              ? tr('订阅已过期')
+              : trf('订阅已过期 ({0})', <Object?>[dateText(expiresAt)]));
     case 'pending_verification':
-      return const SubscriptionReminder(
-          SubscriptionReminderLevel.attention, '订阅待核验');
+      return SubscriptionReminder(
+          SubscriptionReminderLevel.attention, tr('订阅待核验'));
     case 'revoked':
-      return const SubscriptionReminder(
-          SubscriptionReminderLevel.attention, '订阅已撤销');
+      return SubscriptionReminder(
+          SubscriptionReminderLevel.attention, tr('订阅已撤销'));
     case 'missing':
-      return const SubscriptionReminder(
-          SubscriptionReminderLevel.attention, '无订阅记录');
+      return SubscriptionReminder(
+          SubscriptionReminderLevel.attention, tr('无订阅记录'));
     default:
       return const SubscriptionReminder(SubscriptionReminderLevel.none, '');
   }
@@ -85,7 +86,7 @@ SubscriptionReminder subscriptionReminder(
 /// 已暂停成员不可派任务的原因文案; 可派时返回 null。
 String? assignmentBlockReason(String agentStatus) {
   if (agentStatus.toLowerCase() == 'suspended') {
-    return '该成员已暂停, 不能派任务';
+    return tr('该成员已暂停, 不能派任务');
   }
   return null;
 }

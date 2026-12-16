@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:window_manager/window_manager.dart';
+import '../core/l10n.dart';
 
 
 /// 窗口控制按钮: 最小化 / 最大化-还原 / 关闭。
@@ -85,18 +86,18 @@ class _WindowControlsState extends State<WindowControls> with WindowListener {
       child: Row(
         children: <Widget>[
           _CaptionButton(
-            tooltip: '最小化',
+            tooltip: tr('最小化'),
             icon: Icons.remove,
             onPressed: widget.onMinimize ?? () => windowManager.minimize(),
           ),
           _CaptionButton(
-            tooltip: _maximized ? '还原' : '最大化',
+            tooltip: _maximized ? tr('还原') : tr('最大化'),
             icon: _maximized ? Icons.filter_none : Icons.crop_square,
             iconSize: _maximized ? 13 : 14,
             onPressed: _toggleMaximize,
           ),
           _CaptionButton(
-            tooltip: '关闭',
+            tooltip: tr('关闭'),
             icon: Icons.close,
             isClose: true,
             onPressed: widget.onClose ?? () => windowManager.close(),

@@ -2,8 +2,10 @@
 
 - GET /deliveries/watch hangs until deliveries land (merged batch) or
   the wait times out empty (zero consumption, cursor unchanged).
-- urgent wakes now, normal (dispatch default) batches to heartbeat /
-  watch with no webhook, notice is ledger-only and never pushed.
+- urgent wakes now, explicit normal batches to heartbeat / watch with
+  no webhook, notice is ledger-only and never pushed. An omitted level
+  resolves by sender (owner/console urgent, agent normal; gap 3,
+  covered by test_wake_level_gap34.py).
 - Per-agent wake budget + same-batch dedup; over-budget urgent
   downgrades to a batched normal delivery and lands in the ledger as
   wake_downgraded.
@@ -139,7 +141,7 @@ def test_watch_timeout_empty_zero_consumption(client, receiver):
 def test_normal_batches_to_watch_and_heartbeat_no_webhook(client, receiver):
     client.put("/agents/coder/wake", json={"webhook_url": receiver.url},
                headers=ADMIN)
-    t1 = _task(client)                      # default level = normal
+    t1 = _task(client, level="normal")
     t2 = _task(client, level="normal")
     assert receiver.posts == []             # normal never wakes webhook
 
