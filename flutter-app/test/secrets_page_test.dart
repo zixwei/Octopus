@@ -4,6 +4,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:octopus/core/api_client.dart';
 import 'package:octopus/core/auth_store.dart';
 import 'package:octopus/core/models.dart';
+import 'dart:convert';
+
 import 'package:octopus/pages/secrets_page.dart';
 
 class _FakeApiClient extends ApiClient {
@@ -12,6 +14,9 @@ class _FakeApiClient extends ApiClient {
   String? putName;
   List<String>? putAgentIds;
   bool putValueSeen = false;
+  String? putValue;
+  bool? putKeepSensitiveFields;
+  bool withSmtp = false;
   String? grantsName;
   List<String>? grantsAgentIds;
   String? deletedName;
@@ -19,6 +24,7 @@ class _FakeApiClient extends ApiClient {
   @override
   Future<List<SecretEntry>> listSecrets() async {
     return <SecretEntry>[
+      if (withSmtp) const SecretEntry(name: 'octopus-wake-smtp'),
       SecretEntry(
         name: 'demo-api-key',
         agentIds: const <String>['xuse'],
@@ -37,13 +43,45 @@ class _FakeApiClient extends ApiClient {
   }
 
   @override
+  @override
+  Future<SecretDetail> getSecretDetail(String name) async {
+    if (name == 'octopus-wake-smtp') {
+      return const SecretDetail(
+        name: 'octopus-wake-smtp',
+        structured: true,
+        fields: <String, Object?>{
+          'host': 'smtp.example.com',
+          'port': 465,
+          'username': 'old@example.com',
+          'from': 'old@example.com',
+          'use_ssl': true,
+          'use_tls': true,
+          'hub_url': 'https://hub.example.com',
+        },
+        sensitiveFieldNames: <String>['password'],
+        passwordSet: true,
+      );
+    }
+    return SecretDetail(
+      name: name,
+      structured: true,
+      fields: const <String, Object?>{'username': 'demo-user'},
+      sensitiveFieldNames: const <String>['password'],
+      passwordSet: true,
+    );
+  }
+
+  @override
   Future<SecretEntry> putSecret({
     required String name,
     required String value,
     List<String>? agentIds,
+    bool keepSensitiveFields = false,
   }) async {
     putName = name;
     putAgentIds = agentIds;
+    putValue = value;
+    putKeepSensitiveFields = keepSensitiveFields;
     putValueSeen = value.isNotEmpty;
     return SecretEntry(name: name, agentIds: agentIds ?? const <String>[]);
   }
@@ -142,5 +180,74 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(client.grantsName, 'demo-api-key');
     expect(client.grantsAgentIds, <String>['muse']);
+  });
+
+  test('SecretDetail.fromJson keeps fields, carries no password', () {
+    final SecretDetail detail = SecretDetail.fromJson(<String, dynamic>{
+      'name': 'octopus-wake-smtp',
+      'structured': true,
+      'fields': <String, dynamic>{
+        'host': 'smtp.example.com',
+        'port': 465,
+        'username': 'old@example.com',
+        'use_ssl': true,
+      },
+      'sensitive_field_names': <String>['password'],
+      'password_set': true,
+    });
+    expect(detail.fieldText('host'), 'smtp.example.com');
+    expect(detail.fieldText('port'), '465');
+    expect(detail.fieldBool('use_ssl'), isTrue);
+    expect(detail.passwordSet, isTrue);
+    expect(detail.fields.containsKey('password'), isFalse);
+  });
+
+  testWidgets(
+      'saved SMTP item echoes non-password fields, password blank, '
+      'changing account keeps password', (WidgetTester tester) async {
+    final _FakeApiClient client = _FakeApiClient()..withSmtp = true;
+    await tester.pumpWidget(_wrap(client));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.tap(find.text('更新发信账号'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('smtp.example.com'), findsOneWidget);
+    expect(find.text('old@example.com'), findsNWidgets(2));
+    expect(find.text('已设置, 留空不修改'), findsOneWidget);
+    final Finder fields = find.byType(TextField);
+    final TextField passwordField = tester.widget<TextField>(fields.at(3));
+    expect(passwordField.controller!.text, isEmpty);
+    expect(passwordField.obscureText, isTrue);
+    await tester.enterText(fields.at(2), 'new@example.com');
+    await tester.enterText(fields.at(4), 'new@example.com');
+    await tester.ensureVisible(find.text('保存到密钥库'));
+    await tester.tap(find.text('保存到密钥库'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(client.putName, 'octopus-wake-smtp');
+    expect(client.putKeepSensitiveFields, isTrue);
+    final Map<String, dynamic> sent =
+        jsonDecode(client.putValue!) as Map<String, dynamic>;
+    expect(sent['username'], 'new@example.com');
+    expect(sent['password'], '');
+    expect(sent['host'], 'smtp.example.com');
+  });
+
+  testWidgets('saved generic item shows fields, blank save keeps value',
+      (WidgetTester tester) async {
+    final _FakeApiClient client = _FakeApiClient();
+    await tester.pumpWidget(_wrap(client));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.tap(find.text('demo-api-key'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('username: demo-user'), findsOneWidget);
+    expect(find.textContaining('密码字段已设置'), findsOneWidget);
+    await tester.tap(find.text('保存'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(client.putName, isNull);
   });
 }

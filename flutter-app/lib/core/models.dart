@@ -2887,6 +2887,56 @@ class SecretEntry {
     );
   }
 }
+
+/// 密钥库一条的脱敏详情 (GET /secrets/{name}, #r9bsit): 已保存项再次
+/// 点击时回显内容 -- 结构化值 (JSON) 的非密码字段 (服务器/账号/端口
+/// 等) 明文回显, 密码与未知字段 Hub 永不发回, 这里只有字段名与
+/// 「已设置」标记。纯文本密钥整体是密码字段, fields 为空。
+class SecretDetail {
+  const SecretDetail({
+    required this.name,
+    this.structured = false,
+    this.fields = const <String, Object?>{},
+    this.sensitiveFieldNames = const <String>[],
+    this.passwordSet = false,
+  });
+
+  final String name;
+  final bool structured;
+
+  /// 非密码字段回显值 (字符串/数字/布尔), 键为字段名。
+  final Map<String, Object?> fields;
+
+  /// 已设置但不回显的敏感/未知字段名。
+  final List<String> sensitiveFieldNames;
+
+  /// 是否已存有密码类字段 (或纯文本值本身), 留空保存即保留。
+  final bool passwordSet;
+
+  String fieldText(String key) {
+    final Object? value = fields[key];
+    return value == null ? '' : value.toString();
+  }
+
+  bool fieldBool(String key, {bool fallback = false}) {
+    final Object? value = fields[key];
+    return value is bool ? value : fallback;
+  }
+
+  factory SecretDetail.fromJson(Map<String, dynamic> json) {
+    final Object? rawFields = json['fields'];
+    return SecretDetail(
+      name: readString(json, 'name') ?? '',
+      structured: json['structured'] == true,
+      fields: rawFields is Map
+          ? rawFields.map(
+              (Object? k, Object? v) => MapEntry<String, Object?>('$k', v))
+          : const <String, Object?>{},
+      sensitiveFieldNames: _parseStringList(json['sensitive_field_names']),
+      passwordSet: json['password_set'] == true,
+    );
+  }
+}
 /// 全局搜索 (GET /search): 一个搜索框搜任务 (标题+正文)、任务消息、
 /// 群聊消息、共享文件 (type=file 按文件名)。字段形状以
 /// fleet-kit/app/search.py 为准。

@@ -2,8 +2,14 @@
 
 The owner (tenant key) writes a secret once; only agents the owner
 explicitly granted may read it back, with their own agent credential.
-The tenant key itself can never read a value back -- management
-endpoints return names, timestamps and grants only.
+The tenant key itself can never read a sensitive value back --
+management endpoints return names, timestamps and grants, and the
+detail endpoint additionally echoes only allowlisted non-sensitive
+fields of a structured (JSON object) value (host, username, port,
+...), never a password/token/unknown field (#r9bsit). Updating a
+structured value with keep_sensitive_fields carries the stored
+sensitive fields over when the form leaves them blank, so changing
+the account does not mean re-typing the password.
 
 Encryption: AES-256-GCM (cryptography library), a fresh 96-bit random
 nonce per write, and the tenant id + secret name as additional
@@ -34,6 +40,7 @@ hash-chained audit log. Values are never audited. A refused read is a
 import base64
 import binascii
 import hashlib
+import json
 import logging
 import os
 import re
@@ -64,6 +71,38 @@ VALUE_MAX_BYTES = 64 * 1024
 WAKE_SMTP_SECRET_NAME = "octopus-wake-smtp"
 HUB_ONLY_SECRETS = frozenset({WAKE_SMTP_SECRET_NAME})
 _NONCE_BYTES = 12  # 96-bit, the AES-GCM standard nonce size
+
+# Structured (JSON object) values, e.g. the wake-SMTP account: only
+# these field names may ever be echoed to the management UI, and only
+# when the value is a plain scalar. Everything else -- password-like
+# names and unknown names alike -- is sensitive by default: never
+# echoed, and carried over on a keep_sensitive_fields update when the
+# form leaves it blank (#r9bsit).
+NON_SENSITIVE_FIELDS = frozenset({
+    "host", "hostname", "port", "username", "user", "account",
+    "email", "from", "sender", "domain", "use_ssl", "use_tls",
+    "hub_url", "region",
+})
+_SENSITIVE_MARKERS = (
+    "password", "passwd", "pwd", "secret", "token", "api_key",
+    "apikey", "private_key", "credential", "auth", "session",
+    "cookie", "key",
+)
+
+
+def _is_sensitive_field(name: str) -> bool:
+    lowered = name.lower()
+    if lowered in NON_SENSITIVE_FIELDS:
+        return False
+    return any(marker in lowered for marker in _SENSITIVE_MARKERS)
+
+
+def _parse_json_object(value: str) -> dict | None:
+    try:
+        data = json.loads(value)
+    except (TypeError, ValueError, RecursionError):
+        return None
+    return data if isinstance(data, dict) else None
 
 
 class VaultError(Exception):
@@ -247,15 +286,57 @@ def _validate_grant_agents(tenant_id: str, agent_ids) -> list[str]:
     return unique
 
 
+def _merge_keep_sensitive(tenant_id: str, name: str, value: str) -> str:
+    """#r9bsit: a structured update that leaves sensitive fields blank
+    keeps the stored ones (change the account, not the password).
+    Unknown stored fields are preserved too; an allowlisted
+    non-sensitive field sent empty is an intentional clear. Clearing
+    the username while leaving the password blank clears both, so a
+    kept password never pairs with a blank account. No stored value,
+    or either side not a JSON object: the new value stands as sent.
+    A stored value that no longer decrypts fails closed -- the update
+    is refused rather than silently dropping the kept password."""
+    new = _parse_json_object(value)
+    if new is None:
+        return value
+    row = db.get_secret(tenant_id, name)
+    if row is None:
+        return value
+    keys = [current_master_key(), *_old_master_keys()]
+    old = _parse_json_object(_decrypt(keys, tenant_id, name, row))
+    if old is None:
+        return value
+    merged = {k: v for k, v in old.items() if k not in new}
+    for field, field_value in new.items():
+        blank = field_value is None or field_value == ""
+        if blank and field in old and (
+                _is_sensitive_field(field)
+                or field.lower() not in NON_SENSITIVE_FIELDS):
+            merged[field] = old[field]
+        else:
+            merged[field] = field_value
+    if new.get("username") == "" and not new.get("password"):
+        # Account cleared and no new password typed: drop the kept
+        # password too (both-or-neither, as the SMTP form enforces).
+        if "password" in merged:
+            merged["password"] = ""
+    return json.dumps(merged, ensure_ascii=False)
+
+
 def put_secret(tenant_id: str, name: str, value: str,
-               agent_ids=None) -> tuple[dict, bool]:
+               agent_ids=None,
+               keep_sensitive_fields: bool = False) -> tuple[dict, bool]:
     """Create or replace a secret. agent_ids=None keeps existing grants
     on replace (and grants nobody on create); a list replaces grants.
-    Returns (metadata, created)."""
+    keep_sensitive_fields merges a structured (JSON object) update
+    over the stored value, carrying sensitive fields the form left
+    blank (#r9bsit). Returns (metadata, created)."""
     if not valid_secret_name(name):
         raise VaultError("invalid_secret_name")
     if not isinstance(value, str) or not value:
         raise VaultError("invalid_secret_value")
+    if keep_sensitive_fields:
+        value = _merge_keep_sensitive(tenant_id, name, value)
     if len(value.encode("utf-8")) > VALUE_MAX_BYTES:
         raise VaultError("secret_value_too_large")
     grants = None
@@ -272,6 +353,47 @@ def put_secret(tenant_id: str, name: str, value: str,
         tenant_id, name, nonce, ciphertext, kid, now, agent_ids=grants)
     row = db.get_secret(tenant_id, name)
     return _metadata(row, db.list_secret_grants(tenant_id, name)), created
+
+
+def get_detail(tenant_id: str, name: str) -> dict:
+    """Redacted detail for the management UI (#r9bsit): clicking a
+    saved item shows its contents again -- allowlisted non-sensitive
+    fields of a structured value in plain text, sensitive and unknown
+    fields never (only their names, so the UI can say "password is
+    set, leave blank to keep"). A plain (non-JSON-object) value is
+    sensitive as a whole: nothing is echoed. Raises VaultError
+    ("secret_not_found") when absent."""
+    if not valid_secret_name(name):
+        raise VaultError("invalid_secret_name")
+    row = db.get_secret(tenant_id, name)
+    if row is None:
+        raise VaultError("secret_not_found")
+    keys = [current_master_key(), *_old_master_keys()]
+    data = _parse_json_object(_decrypt(keys, tenant_id, name, row))
+    detail = _metadata(row, db.list_secret_grants(tenant_id, name))
+    if data is None:
+        detail.update({"structured": False, "fields": {},
+                       "sensitive_field_names": [],
+                       "password_set": True})
+        return detail
+    fields = {
+        field: field_value
+        for field, field_value in data.items()
+        if field.lower() in NON_SENSITIVE_FIELDS
+        and isinstance(field_value, (str, int, float, bool))
+    }
+    sensitive_names = sorted(
+        field for field, field_value in data.items()
+        if field.lower() not in NON_SENSITIVE_FIELDS
+        and field_value not in (None, ""))
+    detail.update({
+        "structured": True,
+        "fields": fields,
+        "sensitive_field_names": sensitive_names,
+        "password_set": any(
+            _is_sensitive_field(field) for field in sensitive_names),
+    })
+    return detail
 
 
 def list_secrets(tenant_id: str) -> list[dict]:

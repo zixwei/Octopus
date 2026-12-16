@@ -309,3 +309,120 @@ def test_agent_connect_secrets_list_and_get(monkeypatch, capsys):
 
     Args.name = "bad name!"
     assert mod.cmd_secrets_get(Args()) == 2
+
+
+# --- #r9bsit: saved item clicked again shows contents; non-password
+# fields echo, password fields never do, changing the account does
+# not mean re-typing the password. All values fake. ---
+
+SMTP_FAKE_PASSWORD = "fake-smtp-password-0123456789"
+SMTP_VALUE = json.dumps({
+    "host": "smtp.example.com", "port": 465,
+    "username": "old@example.com", "password": SMTP_FAKE_PASSWORD,
+    "from": "old@example.com", "use_ssl": True, "use_tls": True,
+    "hub_url": "https://hub.example.com",
+    "api_token": "fake-token-0123456789",
+    "mystery_field": "fake-unknown-0123456789",
+})
+
+
+def _put_smtp(client, value=SMTP_VALUE, **extra):
+    body = {"name": "octopus-wake-smtp", "value": value, "agent_ids": []}
+    body.update(extra)
+    return client.post("/secrets", headers=TENANT, json=body)
+
+
+def _stored_smtp():
+    from app import secret_vault
+
+    return json.loads(
+        secret_vault.get_for_hub("tenant-a", "octopus-wake-smtp"))
+
+
+def test_detail_echoes_non_password_fields_never_password(client):
+    assert _put_smtp(client).status_code == 200
+    r = client.get("/secrets/octopus-wake-smtp", headers=TENANT)
+    assert r.status_code == 200, r.text
+    assert r.headers["cache-control"] == "no-store"
+    # Password, token and unknown fields never leave the Hub.
+    for leaked in (SMTP_FAKE_PASSWORD, "fake-token-0123456789",
+                   "fake-unknown-0123456789"):
+        assert leaked not in r.text
+    detail = r.json()
+    assert detail["structured"] is True
+    assert detail["password_set"] is True
+    assert detail["fields"] == {
+        "host": "smtp.example.com", "port": 465,
+        "username": "old@example.com", "from": "old@example.com",
+        "use_ssl": True, "use_tls": True,
+        "hub_url": "https://hub.example.com",
+    }
+    assert detail["sensitive_field_names"] == [
+        "api_token", "mystery_field", "password"]
+    # Agent keys and other tenants get nothing.
+    assert client.get("/secrets/octopus-wake-smtp",
+                      headers=XUSE).status_code == 403
+    assert client.get("/secrets/octopus-wake-smtp",
+                      headers=TENANT_B).status_code == 404
+    assert client.get("/secrets/no-such-secret",
+                      headers=TENANT).status_code == 404
+
+
+def test_detail_plain_value_echoes_nothing(client):
+    _put(client)
+    r = client.get("/secrets/demo-api-key", headers=TENANT)
+    assert r.status_code == 200, r.text
+    assert FAKE not in r.text
+    detail = r.json()
+    assert detail["structured"] is False
+    assert detail["fields"] == {}
+    assert detail["password_set"] is True
+
+
+def test_keep_sensitive_fields_change_account_without_password(client):
+    assert _put_smtp(client).status_code == 200
+    # Change only the account; password field left blank.
+    changed = json.dumps({
+        "host": "smtp.example.com", "port": 465,
+        "username": "new@example.com", "password": "",
+        "from": "new@example.com", "use_ssl": True, "use_tls": True,
+        "hub_url": "https://hub.example.com",
+    })
+    r = _put_smtp(client, value=changed, keep_sensitive_fields=True)
+    assert r.status_code == 200, r.text
+    assert SMTP_FAKE_PASSWORD not in r.text
+    stored = _stored_smtp()
+    assert stored["username"] == "new@example.com"
+    assert stored["from"] == "new@example.com"
+    assert stored["password"] == SMTP_FAKE_PASSWORD  # kept, not re-typed
+    # Unknown/sensitive fields the form does not know survive too.
+    assert stored["api_token"] == "fake-token-0123456789"
+    assert stored["mystery_field"] == "fake-unknown-0123456789"
+
+    # A typed new password overwrites; blank afterwards keeps the new one.
+    rotated = json.loads(changed)
+    rotated["password"] = "fake-new-password-9876543210"
+    r = _put_smtp(client, value=json.dumps(rotated),
+                  keep_sensitive_fields=True)
+    assert r.status_code == 200, r.text
+    assert _stored_smtp()["password"] == "fake-new-password-9876543210"
+
+    # Clearing the account with the password blank clears both.
+    cleared = json.loads(changed)
+    cleared["username"] = ""
+    r = _put_smtp(client, value=json.dumps(cleared),
+                  keep_sensitive_fields=True)
+    assert r.status_code == 200, r.text
+    stored = _stored_smtp()
+    assert stored["username"] == "" and stored["password"] == ""
+
+    # Without the flag the value stands exactly as sent (old behaviour).
+    r = _put_smtp(client, value=changed)
+    assert r.status_code == 200, r.text
+    assert _stored_smtp()["password"] == ""
+
+
+def test_keep_sensitive_fields_on_create_stores_as_sent(client):
+    r = _put_smtp(client, keep_sensitive_fields=True)
+    assert r.status_code == 200, r.text
+    assert _stored_smtp()["password"] == SMTP_FAKE_PASSWORD
