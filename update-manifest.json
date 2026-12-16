@@ -1,7 +1,7 @@
 {
-  "notes": "0.1.83: Grok/Grok Bot/Cursor official adapters, realtime push fallback, storage pool, v2 logo, installer renamed octopus-setup. In-program upgrade available.",
-  "version": "0.1.83",
-  "windows_sha256": "658298ef6ab200d5d596074aadbe7a852c736ce83af0e4fcaed7ed1b7c705ca3",
-  "windows_size_mb": 42.8,
-  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.83/octopus-setup-0.1.83.exe"
+  "notes": "0.1.84: defect batch fixes, honest meta labels, group optimistic bubbles, markdown links. In-program upgrade available.",
+  "version": "0.1.84",
+  "windows_sha256": "e3ea1f00ad151ce17208f52f53dd2bad36d70154b5cea215a696d01793d889b1",
+  "windows_size_mb": 42.9,
+  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.84/octopus-setup-0.1.84.exe"
 }
