@@ -29,7 +29,10 @@ class AppColors {
   static const Color lightSurface = Color(0xFFFFFDF7);
   static const Color lightBorder = Color(0x2E8B5CFF);
   static const Color textPrimaryLight = Color(0xFF241E33);
-  static const Color textSecondaryLight = Color(0xFF6B6580);
+  // 日间次字须在渐变暗角 + 光晕峰值 + 毛玻璃卡片紫端的最坏叠加下
+  // 仍达 WCAG AA 4.5 (旧 #6B6580 最坏 3.89, wuse 复核 F1);
+  // #4F4966 最坏约 4.98, 与主字 #241E33 层级仍分明。
+  static const Color textSecondaryLight = Color(0xFF4F4966);
   static const Color error = Color(0xFFE05B4F);
   // 日间毛玻璃/次要按钮: 米白深一号底 + 深色字, 悬停边框变紫。
   static const Color glassFillLight = Color(0x1F8B5CFF);
