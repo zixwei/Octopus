@@ -157,7 +157,7 @@ TOOLS_SPEC = [
                 "agent_id": {"type": "string", "description": "Target agent ID"},
                 "title": {"type": "string", "description": "Task title"},
                 "body": {"type": "string", "description": "Optional task description/instructions"},
-                "level": {"type": "string", "enum": ["normal", "urgent", "notice"], "default": "normal"},
+                "level": {"type": "string", "enum": ["normal", "urgent", "notice"], "description": "Omitted resolves by sender: owner/console urgent, agent normal"},
                 "acceptance_criteria": {"type": "string", "description": "What counts as done"},
                 "parent_task_id": {"type": "string", "description": "Chain dispatch: task this was dispatched from"},
             },
@@ -485,11 +485,16 @@ def _call_tool(name: str, args: dict, auth: dict) -> dict:
         target = _s(args, "agent_id")
         title = _s(args, "title")
         body_text = _s(args, "body") or None
-        level = _s(args, "level", "normal") or "normal"
+        level = _s(args, "level")
         if not target or not title:
             raise ValueError("agent_id and title are required")
-        if level not in ("normal", "urgent", "notice"):
+        if level and level not in ("normal", "urgent", "notice"):
             raise ValueError("level must be normal, urgent, or notice")
+        # Gap 3, same rule as REST _resolve_wake_level: an omitted
+        # level resolves by sender -- tenant/operator (console)
+        # urgent, an agent caller normal; explicit level wins.
+        if not level:
+            level = "urgent" if caller_agent in (None, "console") else "normal"
         # #qsbm6z: same dispatch gate as REST POST /tasks -- same-tenant
         # agents dispatch by default; can_dispatch / rate / depth caps
         # refuse with a clear detail. Tenant credentials dispatch as the
