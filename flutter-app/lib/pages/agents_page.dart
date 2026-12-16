@@ -3567,8 +3567,8 @@ class _ConnectableAgentGuideDialogState
 }
 
 /// 唤醒方式对话框: 新任务/消息/群聊 @ 时 Hub 怎么叫醒这个成员。
-/// webhook 立即生效 (带签名 POST, 不带消息内容); 邮箱目前只是登记,
-/// Hub 还没有发信通道, 界面如实标注, 不假装能发。密钥只写不读:
+/// webhook 立即生效 (带签名 POST, 不带消息内容); 邮箱是兜底唤醒,
+/// Hub 配了 SMTP 就发带任务摘要的提醒邮件, 没配如实标注。密钥只写不读:
 /// 留空表示不动现有密钥, 清空 webhook 会一并清掉密钥。
 class WakeChannelDialog extends StatefulWidget {
   const WakeChannelDialog({
@@ -3675,7 +3675,8 @@ class _WakeChannelDialogState extends State<WakeChannelDialog> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
               const Text('有新任务、新消息或群聊里 @ 它时, Hub 按这里登记的'
-                  '方式叫醒它。webhook 只发提醒本身, 不带消息内容。'),
+                  '方式叫醒它。webhook 只发提醒本身; 邮箱发带任务摘要的'
+                  '提醒邮件, 它收到后回 Hub 处理。'),
               const SizedBox(height: AppSpacing.md),
               if (_loading)
                 const Center(child: CircularProgressIndicator())
@@ -3709,9 +3710,9 @@ class _WakeChannelDialogState extends State<WakeChannelDialog> {
                 const SizedBox(height: AppSpacing.sm),
                 Text(
                   current != null && current.emailDelivery == 'not_configured'
-                      ? '邮箱目前只是登记: Hub 还没有发信通道, 不会真的发邮件; '
+                      ? 'Hub 还没配发信 (SMTP), 邮箱暂时只是登记; '
                           'webhook 立即生效。'
-                      : '邮箱与 webhook 都会收到唤醒提醒。',
+                      : '邮箱会收到带任务摘要的提醒邮件, 与 webhook 双通道兜底。',
                   style: theme.textTheme.labelMedium,
                 ),
                 if (current?.lastStatus != null) ...<Widget>[

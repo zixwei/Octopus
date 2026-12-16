@@ -1241,7 +1241,8 @@ class AuditCostEntry {
 
 /// 成员的唤醒方式 (GET/PUT /agents/{id}/wake): 新任务/消息/群聊 @ 时
 /// Hub 怎么叫醒它。webhook 密钥只写不读, 这里只有 hasWebhookSecret;
-/// emailDelivery 为 not_configured 时邮箱只是登记, Hub 还不会发信。
+/// emailDelivery: enabled = Hub 已配 SMTP 会发提醒邮件;
+/// not_configured = 未配发信, 邮箱只是登记。
 class AgentWakeChannel {
   const AgentWakeChannel({
     this.email,

@@ -64,9 +64,9 @@ void main() {
     expect(find.text('g1 的唤醒方式'), findsOneWidget);
     expect(find.text('https://example.com/wake'), findsOneWidget);
     expect(find.text('old@example.com'), findsOneWidget);
-    // Email is registered-only until the Hub gains a mail transport;
+    // Email is registered-only until the Hub has SMTP configured;
     // the dialog must say so instead of implying mail is sent.
-    expect(find.textContaining('还没有发信通道'), findsOneWidget);
+    expect(find.textContaining('还没配发信 (SMTP)'), findsOneWidget);
     expect(find.textContaining('上次唤醒: delivered'), findsOneWidget);
 
     await tester.enterText(
