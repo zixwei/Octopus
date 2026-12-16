@@ -6,6 +6,7 @@ the other five modules. No ORM: plain SQL, one connection per call.
 """
 import hashlib
 import json
+import math
 import os
 import sqlite3
 import uuid
@@ -22,6 +23,44 @@ from app.storage.pool import (  # noqa: F401  (re-exported for callers/tests)
     PoolExhausted,
     pool_stats,
 )
+
+# #malx5y F2: sane caps for agent-reported bubble meta. Unbounded
+# huge ints (e.g. 10**400) decode as Infinity in Dart and crash the
+# client's whole message list; above the cap we fall back to the
+# Hub-derived value. Caps are generous (1M tool steps, 365 days)
+# yet far below any client integer limit.
+MAX_REPORTED_STEPS = 1_000_000
+MAX_REPORTED_DURATION_SECONDS = 31_536_000
+
+def _sanitize_nonfinite(value):
+    """Replace non-finite floats (NaN/Inf) with None, recursively.
+
+    #malx5y F3: stored payloads can carry NaN/Inf (JSON ``NaN`` /
+    ``1e400`` parse to non-finite floats). Echoed raw, Starlette's
+    ``json.dumps(..., allow_nan=False)`` raises and the whole
+    message list 500s, even though meta already falls back. Clean
+    on read so already-stored rows are covered too. Iterative so
+    deeply nested payloads cannot exhaust the call stack here.
+    """
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if not isinstance(value, (dict, list)):
+        return value
+    stack = [value]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            items = node.items()
+        else:
+            items = enumerate(node)
+        for key, item in items:
+            if isinstance(item, float):
+                if not math.isfinite(item):
+                    node[key] = None
+            elif isinstance(item, (dict, list)):
+                stack.append(item)
+    return value
+
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS agents (
@@ -4106,7 +4145,7 @@ def get_message_by_key(idempotency_key):
     if not row:
         return None
     d = dict(row)
-    d["payload"] = json.loads(d["payload"])
+    d["payload"] = _sanitize_nonfinite(json.loads(d["payload"]))
     return d
 
 
@@ -4119,7 +4158,7 @@ def get_message_by_id(message_id):
     if not row:
         return None
     d = dict(row)
-    d["payload"] = json.loads(d["payload"])
+    d["payload"] = _sanitize_nonfinite(json.loads(d["payload"]))
     return d
 
 
@@ -4179,7 +4218,7 @@ def list_messages(task_id):
     agent_steps = 0
     for r in rows:
         d = dict(r)
-        d["payload"] = json.loads(d["payload"])
+        d["payload"] = _sanitize_nonfinite(json.loads(d["payload"]))
         # Delivery receipt, if the recipient has confirmed receipt.
         d["receipt"] = get_receipt(d["message_id"])
         # Reply meta for the bubble footer (owner 2026-12-14: steps /
@@ -4204,15 +4243,34 @@ def list_messages(task_id):
         if created is not None and first_at is not None:
             duration = max(0, int((created - first_at).total_seconds()))
         payload = d["payload"] if isinstance(d["payload"], dict) else {}
+        # #malx5y: label provenance. Hub-derived steps are agent
+        # message count, not tool steps, and Hub-derived duration is
+        # elapsed time including waiting; only agent-reported payload
+        # values may be shown as 步骤/用时.
         steps = payload.get("steps")
-        if not isinstance(steps, int) or isinstance(steps, bool):
+        steps_source = "reported"
+        if not isinstance(steps, int) or isinstance(steps, bool) \
+                or steps > MAX_REPORTED_STEPS:
             steps = agent_steps
+            steps_source = "messages"
         steps = max(0, steps)
         reported = payload.get("duration_seconds")
+        duration_source = "elapsed"
+        # Non-finite floats (NaN/Inf, incl. JSON NaN/1e400) must fall
+        # back to elapsed: int() on them raises and would brick the
+        # whole message list. Ints are always finite; isfinite() on a
+        # huge int itself raises OverflowError, so only floats check.
+        # Huge ints above the cap also fall back (F2): emitted raw
+        # they decode as Infinity in Dart and crash the client list.
         if isinstance(reported, (int, float)) and not isinstance(
-                reported, bool):
+                reported, bool) and (
+                isinstance(reported, int) or math.isfinite(reported)) \
+                and reported <= MAX_REPORTED_DURATION_SECONDS:
             duration = max(0, int(reported))
-        d["meta"] = {"steps": steps, "duration_seconds": duration}
+            duration_source = "reported"
+        d["meta"] = {"steps": steps, "duration_seconds": duration,
+                     "steps_source": steps_source,
+                     "duration_source": duration_source}
         out.append(d)
     return out
 
