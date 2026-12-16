@@ -203,9 +203,14 @@ Endpoints (all except /health require X-API-Key; /ops/* take the operator key):
   POST /deliveries/{id}/ack          ACK a delivery (agent key, idempotent)
   POST /deliveries/retry-due         retry due un-ACKed deliveries now (tenant admin)
   POST /secrets                      secret vault (docs/secret-vault.md): create/replace
-                                     a secret (tenant admin; value write-only, never
-                                     returned; optional agent_ids replaces grants)
+                                     a secret (tenant admin; sensitive values write-only,
+                                     never returned; optional agent_ids replaces grants;
+                                     keep_sensitive_fields=true carries stored sensitive
+                                     fields over a structured update left blank, #r9bsit)
   GET  /secrets                      list secret names + grants (tenant admin, no values)
+  GET  /secrets/{name}               redacted detail (tenant admin): allowlisted
+                                     non-sensitive fields of a structured value only,
+                                     password/unknown fields never echoed (#r9bsit)
   DELETE /secrets/{name}             delete a secret and its grants (tenant admin)
   PUT  /secrets/{name}/grants        replace which agents may read it (tenant admin)
   POST /secrets/rotate               re-encrypt all secrets under the current master
@@ -805,7 +810,9 @@ def revoke_connect_keys(agent_id: str, auth=Depends(require_tenant_auth)):
 # --- Secret vault (docs/secret-vault.md) ---
 # Owner (tenant key) writes secrets and grants; only a granted agent,
 # with its own agent credential, can read a value back. The tenant key
-# never reads values. Body fields are untyped on purpose: a pydantic
+# never reads a sensitive value back; the detail endpoint echoes only
+# allowlisted non-sensitive fields of a structured value (#r9bsit).
+# Body fields are untyped on purpose: a pydantic
 # 422 echoes the offending input, and a secret value must never be
 # echoed in any response -- validation is manual and error details are
 # fixed codes (app/secret_vault.py).
@@ -836,6 +843,9 @@ class SecretIn(BaseModel):
     # None = keep existing grants (create: grant nobody); a list
     # replaces the grant set.
     agent_ids: object = None
+    # True = structured update: sensitive fields left blank keep the
+    # stored values (#r9bsit). Only literal True counts.
+    keep_sensitive_fields: object = None
 
 
 class SecretGrantsIn(BaseModel):
@@ -855,7 +865,8 @@ def put_secret(body: SecretIn, auth=Depends(require_tenant_auth)):
     try:
         meta, created = vault_service.put_secret(
             auth["tenant_id"], body.name, body.value,
-            _agent_id_list(body.agent_ids))
+            _agent_id_list(body.agent_ids),
+            keep_sensitive_fields=body.keep_sensitive_fields is True)
     except vault_service.VaultError as exc:
         raise _vault_http(exc)
     audit.record(auth["tenant_id"],
@@ -869,6 +880,20 @@ def put_secret(body: SecretIn, auth=Depends(require_tenant_auth)):
 @app.get("/secrets")
 def list_secrets(auth=Depends(require_tenant_auth)):
     return vault_service.list_secrets(auth["tenant_id"])
+
+
+@app.get("/secrets/{name}")
+def get_secret_detail(name: str, auth=Depends(require_tenant_auth)):
+    # #r9bsit: clicking a saved item shows its contents again --
+    # non-sensitive fields only; a password is never sent back to the
+    # management UI. Audited by name only, like every vault access.
+    try:
+        detail = vault_service.get_detail(auth["tenant_id"], name)
+    except vault_service.VaultError as exc:
+        raise _vault_http(exc)
+    audit.record(auth["tenant_id"], "secret.detail_view", name,
+                 {"principal": audit.principal(auth)})
+    return JSONResponse(detail, headers={"Cache-Control": "no-store"})
 
 
 @app.post("/secrets/rotate")

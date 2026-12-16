@@ -11,8 +11,10 @@ import '../theme/app_theme.dart';
 import '../widgets/app_top_bar.dart';
 
 /// 密钥库管理页 (docs/secret-vault.md): 新增 / 更新值 / 删除 /
-/// 授权给哪些 agent。页面只显示密钥名字与授权名单, 从不显示原文 --
-/// Hub 也不把原文发给管理端, 只有被授权的 agent 能取用。
+/// 授权给哪些 agent。已保存项再次点击显示内容 (#r9bsit): 结构化值
+/// 的非密码字段 (服务器/账号/端口等) 回显, 密码字段不回显 --
+/// Hub 不把密码发给管理端, 留空保存即保留已存密码, 改账号不用
+/// 重填。只有被授权的 agent 能取用原文。
 ///
 /// 例外是页顶「唤醒发信 (SMTP)」: 发信账号以保留名 octopus-wake-smtp
 /// (JSON) 存进同一密钥库, 只由 Hub 自己读来发唤醒邮件, 不授权给
@@ -107,7 +109,7 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
           children: <Widget>[
             PageHeader(
               title: '密钥库',
-              subtitle: '密钥加密存在 Hub 里, 只显示名字; 只有你授权的成员能取用。',
+              subtitle: '密钥加密存在 Hub 里; 点已保存项看内容, 密码不回显、留空保留。',
               actions: <Widget>[
                 IconButton(
                   tooltip: '刷新',
@@ -173,7 +175,10 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(AppRadius.md),
       ),
-      child: Padding(
+      child: InkWell(
+        borderRadius: BorderRadius.circular(AppRadius.md),
+        onTap: _openWakeSmtpDialog,
+        child: Padding(
         padding: const EdgeInsets.all(AppSpacing.md),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -199,7 +204,8 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
                   : '发信账号已存在 Hub 密钥库里, Hub 发唤醒邮件时自己读, '
                       '成员取不到。'
                       '${smtp.updatedAt == null ? '' : ' 更新于 ${_formatTime(smtp.updatedAt)}。'}'
-                      '账号原文不显示, 改账号就重新填一遍。',
+                      '点开看已填内容: 服务器、账号等会回显, 密码不回显、'
+                      '留空保留, 改账号不用重填密码。',
               style: theme.textTheme.bodySmall,
             ),
             const SizedBox(height: AppSpacing.sm),
@@ -220,19 +226,42 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
             ),
           ],
         ),
+        ),
       ),
     );
   }
 
   Future<void> _openWakeSmtpDialog() async {
-    final TextEditingController host = TextEditingController();
-    final TextEditingController port = TextEditingController(text: '465');
-    final TextEditingController username = TextEditingController();
+    // #r9bsit: 已保存过就先拉脱敏详情回填非密码字段; 拉不到就不开
+    // 空表单, 免得空白保存把已存账号覆盖掉。密码永不回填。
+    SecretDetail? saved;
+    if (_wakeSmtp != null) {
+      try {
+        saved = await ref
+            .read(apiClientProvider)
+            .getSecretDetail(wakeSmtpSecretName);
+      } catch (e) {
+        _showError(e);
+        return;
+      }
+      if (!mounted) return;
+    }
+    final bool passwordSaved = saved?.passwordSet ?? false;
+    final TextEditingController host =
+        TextEditingController(text: saved?.fieldText('host') ?? '');
+    final TextEditingController port = TextEditingController(
+        text: saved == null || saved.fieldText('port').isEmpty
+            ? '465'
+            : saved.fieldText('port'));
+    final TextEditingController username =
+        TextEditingController(text: saved?.fieldText('username') ?? '');
     final TextEditingController password = TextEditingController();
-    final TextEditingController from = TextEditingController();
-    final TextEditingController hubUrl = TextEditingController();
-    bool useSsl = true;
-    bool useTls = true;
+    final TextEditingController from =
+        TextEditingController(text: saved?.fieldText('from') ?? '');
+    final TextEditingController hubUrl =
+        TextEditingController(text: saved?.fieldText('hub_url') ?? '');
+    bool useSsl = saved?.fieldBool('use_ssl', fallback: true) ?? true;
+    bool useTls = saved?.fieldBool('use_tls', fallback: true) ?? true;
     String? dialogError;
     bool saving = false;
     await showDialog<void>(
@@ -256,9 +285,13 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
-                    const Text('填好后加密存进 Hub 密钥库, 只写入、不回显, '
-                        '不授权给任何成员。Yahoo 邮箱用应用专用密码, '
-                        '服务器 smtp.mail.yahoo.com, 端口 465, 开 SSL。'),
+                    Text(saved == null
+                        ? '填好后加密存进 Hub 密钥库, 不授权给任何成员。'
+                            'Yahoo 邮箱用应用专用密码, 服务器 '
+                            'smtp.mail.yahoo.com, 端口 465, 开 SSL。'
+                        : '已保存的内容: 服务器、账号等非密码字段已回显, '
+                            '密码不回显${passwordSaved ? ', 留空即保留已存密码, 改账号不用重填' : ''}。'
+                            '不授权给任何成员。'),
                     const SizedBox(height: AppSpacing.sm),
                     field(host, 'SMTP 服务器', hint: 'smtp.mail.yahoo.com'),
                     const SizedBox(height: AppSpacing.sm),
@@ -266,7 +299,9 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
                     const SizedBox(height: AppSpacing.sm),
                     field(username, '发信邮箱账号', hint: 'name@yahoo.com'),
                     const SizedBox(height: AppSpacing.sm),
-                    field(password, '密码 / 应用专用密码', obscure: true),
+                    field(password, '密码 / 应用专用密码',
+                        hint: passwordSaved ? '已设置, 留空不修改' : null,
+                        obscure: true),
                     const SizedBox(height: AppSpacing.sm),
                     field(from, '发件人邮箱', hint: '通常同发信账号'),
                     const SizedBox(height: AppSpacing.sm),
@@ -344,9 +379,17 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
                           } else if (!hubUrlValid) {
                             error = 'Hub 地址不合法, 填 http(s):// 开头、'
                                 '不带账号密码的地址, 或留空。';
-                          } else if (username.text.trim().isEmpty !=
-                              password.text.isEmpty) {
+                          } else if (!passwordSaved &&
+                              username.text.trim().isEmpty !=
+                                  password.text.isEmpty) {
+                            // 已存密码时留空=保留, 只改账号不用重填;
+                            // 账号清空且密码留空=两个一起清 (#r9bsit)。
                             error = '账号和密码要么都填, 要么都留空。';
+                          } else if (passwordSaved &&
+                              username.text.trim().isEmpty &&
+                              password.text.isNotEmpty) {
+                            error = '填了新密码就要填账号; '
+                                '想清掉账号密码就两个都留空。';
                           }
                           if (error != null) {
                             setDialogState(() => dialogError = error);
@@ -359,6 +402,7 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
                           try {
                             await ref.read(apiClientProvider).putSecret(
                                   name: wakeSmtpSecretName,
+                                  keepSensitiveFields: saved != null,
                                   value: jsonEncode(<String, Object?>{
                                     'host': hostValue,
                                     'port': portValue,
@@ -407,7 +451,12 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(AppRadius.md),
       ),
-      child: Padding(
+      child: InkWell(
+        borderRadius: BorderRadius.circular(AppRadius.md),
+        // 已保存项再次点击显示内容 (#r9bsit): 非密码字段回显,
+        // 密码字段不回显。
+        onTap: () => _openUpdateValueDialog(secret),
+        child: Padding(
         padding: const EdgeInsets.all(AppSpacing.md),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -462,6 +511,7 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
               ],
             ),
           ],
+        ),
         ),
       ),
     );
@@ -547,7 +597,7 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
                       obscureText: true,
                       decoration: const InputDecoration(
                         labelText: '密钥内容',
-                        hintText: '只写入, 存好后不再显示',
+                        hintText: '密码字段存好后不回显, 留空保留',
                       ),
                     ),
                     const SizedBox(height: AppSpacing.md),
@@ -626,6 +676,16 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
   }
 
   Future<void> _openUpdateValueDialog(SecretEntry secret) async {
+    // #r9bsit: 点击已保存项先拉脱敏详情显示内容 -- 非密码字段回显,
+    // 密码字段只有「已设置」标记。拉不到不打开, 免得误覆盖。
+    final SecretDetail detail;
+    try {
+      detail = await ref.read(apiClientProvider).getSecretDetail(secret.name);
+    } catch (e) {
+      _showError(e);
+      return;
+    }
+    if (!mounted) return;
     final TextEditingController valueController = TextEditingController();
     String? dialogError;
     bool saving = false;
@@ -635,26 +695,45 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
         return StatefulBuilder(
           builder: (BuildContext context, StateSetter setDialogState) {
             return AlertDialog(
-              title: Text('更新 ${secret.name}'),
-              content: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  const Text('写入新值后, 被授权的成员下次取到的就是新值; '
-                      '授权名单不变。旧值不显示、找不回。'),
-                  const SizedBox(height: AppSpacing.sm),
-                  TextField(
-                    controller: valueController,
-                    obscureText: true,
-                    decoration: const InputDecoration(labelText: '新密钥内容'),
-                  ),
-                  if (dialogError != null) ...<Widget>[
+              title: Text(secret.name),
+              content: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    if (detail.fields.isNotEmpty) ...<Widget>[
+                      const Text('已保存内容 (非密码字段):'),
+                      const SizedBox(height: AppSpacing.xs),
+                      for (final MapEntry<String, Object?> field
+                          in detail.fields.entries)
+                        Text('${field.key}: ${field.value}'),
+                      const SizedBox(height: AppSpacing.sm),
+                    ],
+                    if (detail.sensitiveFieldNames.isNotEmpty)
+                      Text('密码字段已设置 '
+                          '(${detail.sensitiveFieldNames.join(', ')}), 不回显。'),
+                    if (!detail.structured)
+                      const Text('密钥内容已设置, 属于密码字段, 不回显。'),
                     const SizedBox(height: AppSpacing.sm),
-                    Text(dialogError!,
-                        style: TextStyle(
-                            color: Theme.of(context).colorScheme.error)),
+                    const Text('写入新值后, 被授权的成员下次取到的就是新值; '
+                        '授权名单不变。留空保存即保留已存值。'),
+                    const SizedBox(height: AppSpacing.sm),
+                    TextField(
+                      controller: valueController,
+                      obscureText: true,
+                      decoration: const InputDecoration(
+                        labelText: '新密钥内容',
+                        hintText: '已设置, 留空不修改',
+                      ),
+                    ),
+                    if (dialogError != null) ...<Widget>[
+                      const SizedBox(height: AppSpacing.sm),
+                      Text(dialogError!,
+                          style: TextStyle(
+                              color: Theme.of(context).colorScheme.error)),
+                    ],
                   ],
-                ],
+                ),
               ),
               actions: <Widget>[
                 TextButton(
@@ -666,6 +745,11 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
                   onPressed: saving
                       ? null
                       : () async {
+                          if (valueController.text.isEmpty) {
+                            // 留空 = 保留已存值, 不发请求。
+                            Navigator.of(dialogContext).pop();
+                            return;
+                          }
                           setDialogState(() {
                             saving = true;
                             dialogError = null;
@@ -680,6 +764,7 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
                             }
                             await _load();
                           } catch (e) {
+                            if (!dialogContext.mounted) return;
                             setDialogState(() {
                               saving = false;
                               dialogError = e is ApiException
