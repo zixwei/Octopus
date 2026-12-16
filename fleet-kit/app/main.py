@@ -336,6 +336,9 @@ def startup():
     from app import codex_runner as _codex_runner
 
     _codex_runner.register_job_handlers()
+    from app import vendor_runners as _vendor_runners
+
+    _vendor_runners.register_job_handlers()
     _job_runner.start()
     # #c98gun: log (never refuse) Active members without a valid
     # subscription. The periodic review is NOT started here -- no running

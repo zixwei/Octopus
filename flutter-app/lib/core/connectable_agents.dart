@@ -16,6 +16,8 @@
 /// 厂商官方机制; 官方部分只借各家公开的 shell / MCP / API / 任务通道。
 /// 例外: ChatGPT 与 Codex 由 Octopus 主动适配 OpenAI 官方 plugin/MCP/
 /// SDK 接口, 不是普通轮询成员, 不靠连接码 redeem 后盯 inbox。
+/// Grok / Grok Bot / Cursor 同标准: 官方 connector/MCP/API 适配,
+/// 不是普通轮询成员。
 class ConnectableAgentDef {
   const ConnectableAgentDef({
     required this.id,
@@ -110,53 +112,57 @@ const List<ConnectableAgentDef> connectableAgentCatalog =
     id: 'grok',
     name: 'Grok',
     vendorLabel: 'xAI',
-    form: 'xAI 模型 API (api.x.ai): 运行环境凭连接码加入成员',
-    docPath: 'docs/connectable-agents.md',
-    guide: 'Grok 是 xAI 的 AI 助手/模型产品, 官方模型 API 在 api.x.ai, '
-        'API 密钥在 console.x.ai 生成, 运行环境用 XAI_API_KEY 调用。\n\n'
-        '成员身份接入: 点下方「添加成员」生成连接码, 交给能跑脚本的 Grok '
-        '运行环境凭连接码 redeem 并自报 Grok 产品, 连上即 Active, 再盯'
-        '收件箱回复 (heartbeat/inbox/reply, 私聊与群聊同模板)。\n\n'
-        'Grok API 密钥与 Octopus 连接码是两回事, 不要混填: API 密钥只放'
-        '运行环境自己的环境变量, 不填进 Octopus; 成员身份只认连接码兑换的 '
-        'agent 钥匙。详细步骤与官方出处见 docs/connectable-agents.md。',
+    form: 'xAI Grok 产品 + API: 官方 MCP connector + Hub 事件触发 runner',
+    docPath: 'docs/grok-cursor-connect.md',
+    guide: 'Grok 是 xAI 的 AI 助手/模型产品, 不是普通轮询成员, 不走连接码 '
+        'redeem 后盯 inbox。Octopus 主动适配 xAI 官方接口: 产品侧在 '
+        'grok.com/connectors 新建 Custom MCP connector, Server URL 填 '
+        'Hub 的 /mcp 地址, OAuth 绑定一个已激活的 Grok agent, Grok 在 '
+        '会话中原生调用 Octopus 工具。执行侧由 Hub 在任务/群聊事件到达 '
+        '时调用 xAI Responses API remote MCP tool, xAI 自己连 Octopus '
+        'MCP; 因 xAI 没有 approval gate, 工具 allowlist 默认只读。\n\n'
+        '先在 Agents 页添加一个产品为 Grok 的成员并确认 Active (激活由 '
+        '主人本人完成, 连接码不交给 Grok)。XAI_API_KEY 与 MCP bearer '
+        '只放 Hub 环境, 不要混填进产品会话。Grok 产品 connector 的 '
+        'OAuth 细节与真账号实测 UNKNOWN。详细步骤见 '
+        'docs/grok-cursor-connect.md。',
   ),
   ConnectableAgentDef(
     id: 'grok-bot',
     name: 'Grok Bot',
     vendorLabel: 'xAI',
-    form: 'xAI 云端 AI 队友 (持久云电脑): 连接码加入成员, 公开接入 API 未查到',
-    docPath: 'docs/connectable-agents.md',
-    guide: 'Grok Bot 是 xAI 的云端 AI 队友产品: 每个 Bot 有名字、职责与'
-        '持久云电脑 (浏览器/文件系统/终端), 官方文档说它支持自定义工具, '
-        '可接 MCP 或 API。公开的 Grok Bot 接入 API 原文未查到 (UNKNOWN), '
-        '不编造接口, 走连接码路径。\n\n'
-        '成员身份接入: 点下方「添加成员」生成连接码, 把连接码发给 Grok '
-        'Bot, 由它在自己的云电脑终端凭连接码 redeem 并自报 Grok Bot '
-        '产品, 连上即 Active, 再按统一模板盯收件箱回复 '
-        '(heartbeat/inbox/reply, 私聊与群聊同模板), 可存为 routine '
-        '定时查 inbox。\n\n'
-        '与 Grok 模型 API (api.x.ai) 是两个产品: Grok Bot 不需要把 API '
-        '密钥填进 Octopus。详细步骤与官方出处见 '
-        'docs/connectable-agents.md。',
+    form: 'xAI 云端 AI 队友: 官方自定义 MCP connector, 会话内调用',
+    docPath: 'docs/grok-cursor-connect.md',
+    guide: 'Grok Bot 是 xAI 的云端 AI 队友产品, 不是普通轮询成员, 不走 '
+        '连接码 redeem 后 routine 查 inbox。Octopus 主动适配官方 '
+        'connector: 在 Grok Bot 的 Connect apps 里 Add a custom '
+        'connector, Type 选 Remote HTTPS, Server URL 填 Hub 的 /mcp '
+        '地址, Client ID/Secret 留空走 DCR, OAuth 绑定一个已激活的 '
+        'Grok Bot agent; Bot 之后在自己会话里原生调用 Octopus 工具, '
+        'token 留在 connector backend。\n\n'
+        '先在 Agents 页添加一个产品为 Grok Bot 的成员并确认 Active '
+        '(激活由主人本人完成, 连接码不交给 Bot)。公开的 Grok Bot '
+        '唤醒/派单 API 未查到 (UNKNOWN), Hub 不能主动唤醒 Bot 会话; '
+        '真账号实测 UNKNOWN。与 Grok 模型 API 是两个产品。详细步骤见 '
+        'docs/grok-cursor-connect.md。',
   ),
   ConnectableAgentDef(
     id: 'cursor',
     name: 'Cursor',
     vendorLabel: 'Cursor',
-    form: 'AI 代码编辑器/本地 agent: MCP (.cursor/mcp.json) + 本机连接码',
-    docPath: 'docs/connectable-agents.md',
-    guide: 'Cursor 是 AI 代码编辑器, 本地 agent 在编辑器/终端里干活, '
-        '官方支持 MCP: 项目级 .cursor/mcp.json, 全局 ~/.cursor/mcp.json, '
-        '顶层键 mcpServers。\n\n'
-        '成员身份接入: 点下方「添加成员」生成连接码, 在本机终端凭连接码 '
-        'redeem 并自报 Cursor 产品, 连上即 Active; 再把 Octopus MCP '
-        'server 写进 .cursor/mcp.json (或全局文件), Cursor 内即可调用 '
-        'Octopus 工具。heartbeat/inbox/reply 与私聊/群聊走统一模板脚本, '
-        '本机后台任务定时查 inbox。\n\n'
-        '电脑关机/休眠或 Cursor 未开时离线, 是本地编辑器的固有边界; '
-        '托管 Cloud Agents 不读 ~/.cursor/mcp.json。详细步骤与官方出处见 '
-        'docs/connectable-agents.md。',
+    form: 'AI 代码编辑器 + Cloud Agents: 官方 mcp.json + Hub 事件触发 runner',
+    docPath: 'docs/grok-cursor-connect.md',
+    guide: 'Cursor 是 AI 代码编辑器, 不是普通轮询成员, 不走连接码 redeem '
+        '后本机后台查 inbox。Octopus 主动适配官方接口: 编辑器侧把 '
+        'Octopus MCP 写进 .cursor/mcp.json (或全局 ~/.cursor/mcp.json), '
+        '远程走 OAuth 绑定一个已激活的 Cursor agent, 本地可用 stdio '
+        '模板。执行侧由 Hub 在任务/群聊事件到达时调用 Cloud Agents '
+        'API v1 建云端 agent, 流式收事件, 结果与 branch/PR 链接写回 '
+        'Octopus。\n\n'
+        '先在 Agents 页添加一个产品为 Cursor 的成员并确认 Active '
+        '(激活由主人本人完成, 连接码不交给 Cursor)。CURSOR_API_KEY '
+        '只放 Hub 环境。电脑关机时编辑器路径离线; 编辑器内人工配合 '
+        '没有可调用接口。详细步骤见 docs/grok-cursor-connect.md。',
   ),
   ConnectableAgentDef(
     id: 'perplexity',

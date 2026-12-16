@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "octopus": {
+      "command": "python3",
+      "args": ["<Octopus 仓库路径>/fleet-kit/mcp_server.py"],
+      "env": {
+        "FLEET_HUB_URL": "http://127.0.0.1:8000",
+        "FLEET_AGENT_ID": "cursor",
+        "FLEET_AGENT_API_KEY": "<本机保管的 Cursor agent 钥匙, 只放本机配置, 不提交仓库>"
+      }
+    }
+  }
+}

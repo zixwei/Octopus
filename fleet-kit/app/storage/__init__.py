@@ -1059,6 +1059,54 @@ CREATE TABLE IF NOT EXISTS codex_events (
 CREATE INDEX IF NOT EXISTS idx_codex_events_run
     ON codex_events(run_id, event_id);
 
+-- Hub-triggered Grok (xAI API) / Cursor (Cloud Agents API) official runners
+-- (app/vendor_runners.py). One persistent external thread/agent per Octopus
+-- task/agent/vendor; runs/events are the write-back ledger. No vendor API
+-- key, MCP bearer, or OAuth token is stored here.
+CREATE TABLE IF NOT EXISTS vendor_threads (
+    vendor TEXT NOT NULL,
+    tenant_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    external_id TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'idle',
+    last_error TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (vendor, tenant_id, agent_id, task_id),
+    UNIQUE (vendor, tenant_id, external_id)
+);
+CREATE TABLE IF NOT EXISTS vendor_runs (
+    run_id TEXT PRIMARY KEY,
+    vendor TEXT NOT NULL,
+    tenant_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    external_id TEXT,
+    reason TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'queued',
+    final_response TEXT NOT NULL DEFAULT '',
+    error TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    completed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_vendor_runs_task
+    ON vendor_runs(vendor, tenant_id, agent_id, task_id, created_at);
+CREATE TABLE IF NOT EXISTS vendor_events (
+    event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT NOT NULL,
+    vendor TEXT NOT NULL,
+    tenant_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_vendor_events_run
+    ON vendor_events(run_id, event_id);
+
 """
 
 

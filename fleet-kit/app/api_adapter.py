@@ -974,12 +974,14 @@ def maybe_auto_invoke(
     level="normal",
     sync=False,
 ):
-    """Event entry point for Codex product runs and API-model auto-wake.
+    """Event entry point for official product runners and API auto-wake.
 
     An explicitly configured Codex-product agent is handled first by the
-    official SDK/app-server runner (app.codex_runner) and is not also run
-    through a chat-completions adapter. Otherwise this fires only for a
-    configured near_realtime API model member. Neither path polls an inbox.
+    official SDK/app-server runner (app.codex_runner); an explicitly
+    configured Grok/Cursor agent by its official vendor runner
+    (app.vendor_runners). Neither is also run through a chat-completions
+    adapter. Otherwise this fires only for a configured near_realtime
+    API model member. No path polls an inbox.
     """
     try:
         from app import codex_runner
@@ -1001,6 +1003,35 @@ def maybe_auto_invoke(
             )
         except Exception:
             logger.warning("codex runner enqueue failed", exc_info=True)
+        return True
+    try:
+        from app import vendor_runners
+
+        vendor = vendor_runners.configured_vendor(tenant_id, agent_id)
+    except Exception:
+        # Fail closed only when a vendor runner is switched on: if its
+        # configuration cannot be determined, do not impersonate the
+        # agent through a chat-completions adapter.
+        logger.warning("vendor runner configuration check failed",
+                       exc_info=True)
+        try:
+            from app import vendor_runners as _vr
+
+            if _vr.any_runner_enabled():
+                return True
+        except Exception:
+            return True
+        vendor = None
+    if vendor:
+        try:
+            vendor_runners.maybe_enqueue(
+                vendor, tenant_id, agent_id, reason=reason, prompt=prompt,
+                task_id=task_id, sender_agent_id=sender_agent_id,
+                context=context, level=level,
+            )
+        except Exception:
+            logger.warning("%s runner enqueue failed", vendor,
+                           exc_info=True)
         return True
     if not _auto_wake_enabled():
         return False

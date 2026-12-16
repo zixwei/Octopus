@@ -1,0 +1,7 @@
+{
+  "_comment": "Fill-in sheet for grok.com/connectors > New Connector > Custom. This is not an import file and no app id is registered by Octopus. Replace the placeholder host with your Hub public HTTPS origin.",
+  "name": "Octopus",
+  "type": "Custom MCP connector",
+  "server_url": "https://octopus.example.com/mcp",
+  "auth": "OAuth 2.1 (Hub discovery + DCR + PKCE; bind one Active Grok agent on the Hub authorization page)"
+}
