@@ -7,7 +7,7 @@ import 'package:window_manager/window_manager.dart';
 
 /// 按生产结构搭宿主: 顶栏在内容流里, 窗口按钮以覆盖层固定右上角
 /// (MaterialApp.builder 的做法), 验证三者同线常显。
-Widget _host({String? sseLabel}) {
+Widget _host({String? sseLabel, String? orgName}) {
   return MaterialApp(
     theme: AppTheme.dark,
     home: Scaffold(
@@ -17,6 +17,7 @@ Widget _host({String? sseLabel}) {
             children: <Widget>[
               AppTopBar(
                 pageTitle: '任务',
+                orgName: orgName,
                 sseLabel: sseLabel,
                 sseColor: AppColors.accent,
               ),
@@ -80,6 +81,21 @@ void main() {
     expect(find.byKey(const Key('sse-status-pill')), findsNothing);
     expect(find.text('Octopus'), findsOneWidget);
     expect(find.bySemanticsLabel('关闭'), findsOneWidget);
+  });
+
+  testWidgets('顶栏显示组织名, 空名不占位', (WidgetTester tester) async {
+    await tester.pumpWidget(_host(orgName: 'Fleet'));
+    expect(find.byKey(const Key('org-name')), findsOneWidget);
+    expect(find.text('Fleet'), findsOneWidget);
+    // 顺序: Octopus -> 组织名 -> 页标题。
+    expect(tester.getRect(find.text('Octopus')).right,
+        lessThan(tester.getRect(find.text('Fleet')).left));
+    expect(tester.getRect(find.text('Fleet')).right,
+        lessThan(tester.getRect(find.text('任务')).left));
+
+    await tester.pumpWidget(_host(orgName: '  '));
+    expect(find.byKey(const Key('org-name')), findsNothing);
+    expect(find.text('Octopus'), findsOneWidget);
   });
 
   testWidgets('PageHeader: 标题/副标题/操作统一排布',
