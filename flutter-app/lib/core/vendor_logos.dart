@@ -76,9 +76,17 @@ const List<String> kRoleChoices = <String>['执行', '复核', '军师', '监督
 
 String? vendorKey(String? raw) {
   if (raw == null) return null;
-  final String v = raw.trim().toLowerCase();
+  // Normalize self-reported spellings (#u260ol): case, runs of
+  // space/underscore/hyphen, and a trailing parenthetical qualifier
+  // must not drop a known vendor to the letter circle.
+  String v = raw.trim().toLowerCase();
+  v = v.replaceAll(RegExp(r'\s*\([^)]*\)\s*$'), '');
+  v = v.replaceAll(RegExp(r'[_\-]+'), ' ');
+  v = v.replaceAll(RegExp(r'\s+'), ' ').trim();
+  final String hyphenated = v.replaceAll(' ', '-');
   if (VENDOR_LOGOS.containsKey(v)) return v;
-  return kVendorAliases[v];
+  if (VENDOR_LOGOS.containsKey(hyphenated)) return hyphenated;
+  return kVendorAliases[v] ?? kVendorAliases[hyphenated];
 }
 
 String initialsFor(String name) {
