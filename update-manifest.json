@@ -1,7 +1,7 @@
 {
-  "notes": "0.1.79: 内置工作流模板一批 (含标准视频制作) 与一键添加/选文件导入, Magpie 连接器移除, webhook 与云端 Hub 修复。已装旧版可程序内升级。",
-  "version": "0.1.79",
-  "windows_sha256": "2d27f397c09e3d7ac8cfa8e655a2fa01d782a85a94bb32fd6d5b99b78ce2f93f",
+  "notes": "0.1.80: 项目标签拖拽排序与项目更名, 侧栏更名+插头/手型图标, 派发记录折叠+离线修复, 共享记忆批量导入/导出, 工作台自动打开会话+选中/未读高亮+左栏防截断。已装旧版可程序内升级。",
+  "version": "0.1.80",
+  "windows_sha256": "b820a9a32371126725ce66a3160326809b98a0511a7964a7cef425e27180908a",
   "windows_size_mb": 42.7,
-  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.79/agent-fleet-setup-0.1.79.exe"
+  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.80/agent-fleet-setup-0.1.80.exe"
 }
