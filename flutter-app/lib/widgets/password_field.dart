@@ -1,0 +1,92 @@
+import 'package:flutter/material.dart';
+
+/// 密码/密钥输入框 (#o7kqvu): 默认隐藏, 右侧小眼睛切换显示/隐藏。
+/// 全应用密码框统一走这里, 不要再手写 `obscureText: true` 无切换 --
+/// 用户填应用专用密码/密钥时看不见自己填了什么, 填错无从核对。
+Widget _eyeButton(bool obscure, VoidCallback onPressed) {
+  return IconButton(
+    tooltip: obscure ? '显示' : '隐藏',
+    icon: Icon(obscure ? Icons.visibility : Icons.visibility_off),
+    onPressed: onPressed,
+  );
+}
+
+class PasswordTextField extends StatefulWidget {
+  const PasswordTextField({
+    super.key,
+    required this.controller,
+    required this.labelText,
+    this.hintText,
+  });
+
+  final TextEditingController controller;
+  final String labelText;
+  final String? hintText;
+
+  @override
+  State<PasswordTextField> createState() => _PasswordTextFieldState();
+}
+
+class _PasswordTextFieldState extends State<PasswordTextField> {
+  bool _obscure = true;
+
+  @override
+  Widget build(BuildContext context) {
+    return TextField(
+      controller: widget.controller,
+      obscureText: _obscure,
+      autocorrect: false,
+      enableSuggestions: false,
+      decoration: InputDecoration(
+        labelText: widget.labelText,
+        hintText: widget.hintText,
+        suffixIcon: _eyeButton(
+          _obscure,
+          () => setState(() => _obscure = !_obscure),
+        ),
+      ),
+    );
+  }
+}
+
+/// [PasswordTextField] 的表单版, 给带 validator 的 Form 场景用。
+class PasswordTextFormField extends StatefulWidget {
+  const PasswordTextFormField({
+    super.key,
+    required this.controller,
+    required this.labelText,
+    this.hintText,
+    this.validator,
+  });
+
+  final TextEditingController controller;
+  final String labelText;
+  final String? hintText;
+  final String? Function(String?)? validator;
+
+  @override
+  State<PasswordTextFormField> createState() => _PasswordTextFormFieldState();
+}
+
+class _PasswordTextFormFieldState extends State<PasswordTextFormField> {
+  bool _obscure = true;
+
+  @override
+  Widget build(BuildContext context) {
+    return TextFormField(
+      controller: widget.controller,
+      obscureText: _obscure,
+      autocorrect: false,
+      enableSuggestions: false,
+      decoration: InputDecoration(
+        labelText: widget.labelText,
+        hintText: widget.hintText,
+        suffixIcon: _eyeButton(
+          _obscure,
+          () => setState(() => _obscure = !_obscure),
+        ),
+      ),
+      validator: widget.validator,
+    );
+  }
+}
