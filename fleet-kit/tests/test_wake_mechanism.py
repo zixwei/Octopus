@@ -173,11 +173,14 @@ def test_task_and_message_wake_signed_content_free_and_coalesced(
     assert payload["reasons"] == ["task_assigned"]
     assert payload["task_id"] == task_id
     assert b"SECRET" not in post["body"]
-    ts = post["headers"]["X-Octopus-Timestamp"]
+    headers = {name.lower(): value for name, value in post["headers"].items()}
+    ts = headers["x-octopus-timestamp"]
+    assert headers["x-request-id"] == ts
     expected = "sha256=" + hmac.new(
         b"s3cret-value", ts.encode() + b"." + post["body"],
         hashlib.sha256).hexdigest()
-    assert post["headers"]["X-Octopus-Signature"] == expected
+    assert headers["x-octopus-signature"] == expected
+    assert headers["idempotency-key"] == expected
 
     # A message inside the throttle window coalesces, then flushes as
     # one merged wake; a duplicate message wakes nobody.

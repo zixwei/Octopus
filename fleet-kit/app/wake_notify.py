@@ -502,12 +502,14 @@ def _post_webhook(url, secret, payload):
         "User-Agent": "Octopus-Hub/wake",
         "X-Octopus-Event": "octopus.wake",
         "X-Octopus-Timestamp": timestamp,
+        "X-Request-ID": timestamp,
     }
     if secret:
         signature = hmac.new(
             secret.encode(), timestamp.encode() + b"." + body,
             hashlib.sha256).hexdigest()
         headers["X-Octopus-Signature"] = f"sha256={signature}"
+        headers["Idempotency-Key"] = headers["X-Octopus-Signature"]
     request = urllib.request.Request(url, data=body, headers=headers,
                                      method="POST")
     opener = urllib.request.build_opener(
