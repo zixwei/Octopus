@@ -4,10 +4,13 @@ Agents are tenant-scoped. Admin approve/suspend requires the caller's tenant
 to own the agent.
 """
 import json
+import logging
 from datetime import datetime, timezone
 
 from app.messaging import now_iso
 from app import storage as db
+
+logger = logging.getLogger("agent_fleet_hub.registry")
 
 
 # 360s, not 60s (2026-12-16): muse/guse run minutes-scale loops
@@ -17,30 +20,49 @@ from app import storage as db
 # loop plus jitter; a truly dead agent still goes offline within
 # 6 minutes, and lease_expired stays a separate, stricter signal.
 ONLINE_THRESHOLD_SECONDS = 360
+# Small tolerance for clock skew between the writer of last_seen_at and
+# this reader. Beyond it, a future timestamp is not "seen recently": a
+# dead agent with a future last_seen_at (or a large server clock
+# rollback) must not stay online until wall time catches up (wuse
+# review of PR #279, F1). Presence means seen within the last
+# ONLINE_THRESHOLD_SECONDS, allowing at most this much future skew.
+FUTURE_SKEW_SECONDS = 30
 
 
 def _parse_iso(value):
-    if not value:
+    """Total parser: any malformed last_seen_at -> None (-> offline),
+    never an exception. Writers always store aware UTC ISO strings, so
+    a naive / date-only value is corrupt data, not UTC to assume: it
+    must read offline, not crash the agents list on naive-vs-aware
+    subtraction and not guess its way online (PR #279 review, F2)."""
+    if not isinstance(value, str):
         return None
+    text = value.strip()
+    if not text:
+        return None
+    if text[-1] in ("Z", "z"):
+        text = text[:-1] + "+00:00"
     try:
-        return datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except (TypeError, ValueError):
+        parsed = datetime.fromisoformat(text)
+    except (AttributeError, TypeError, ValueError, OverflowError):
         return None
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        return None
+    return parsed
 
 
 def presence_for(row):
     """Derived online presence: online iff the agent's last heartbeat is
     within ONLINE_THRESHOLD_SECONDS, else offline. Never seen -> offline.
     Independent of the admin lifecycle status (Pending/Active/Suspended)."""
-    last_seen_at = row.get("last_seen_at")
-    if not last_seen_at:
+    if not isinstance(row, dict):
         return "offline"
-    last_seen = _parse_iso(last_seen_at)
+    last_seen = _parse_iso(row.get("last_seen_at"))
     now = _parse_iso(now_iso())
     if last_seen is None or now is None:
         return "offline"
     elapsed = (now - last_seen).total_seconds()
-    if elapsed <= ONLINE_THRESHOLD_SECONDS:
+    if -FUTURE_SKEW_SECONDS <= elapsed <= ONLINE_THRESHOLD_SECONDS:
         return "online"
     return "offline"
 
@@ -84,7 +106,12 @@ def _enrich_presence(row, board="unset"):
     presence keeps its old online|offline contract; presence_state adds
     lease_expired when the agent holds a fleet lease past its expiry,
     with the lease task/attempt/expiry the Agents page shows."""
-    row["presence"] = presence_for(row)
+    try:
+        row["presence"] = presence_for(row)
+    except Exception:  # noqa: BLE001 -- one bad row must not 500 the list
+        logger.warning("presence derivation failed; reporting offline",
+                       exc_info=True)
+        row["presence"] = "offline"
     row["presence_state"] = row["presence"]
     row["lease_expires_at"] = None
     row["lease_task_id"] = None
