@@ -831,6 +831,13 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
     if (agent.presenceState == 'lease_expired') {
       return '租约已到期: ${agent.leaseAttemptId} 待退回';
     }
+    // 本体成员无握手证据 = 待握手, 不算已连接, 也不能派活冒充执行;
+    // 已握手但会话不在 = 本体已绑定, 只是当前未在线。
+    if (agent.isNativePending) {
+      return agent.nativeHubCanWake
+          ? '待本体握手: 未验 OAuth/runner, 还不能派活'
+          : '待本体握手: 未验 OAuth, Hub 不能主动唤醒它';
+    }
     final AgentState state = _stateOf(agent);
     switch (state) {
       case AgentState.running:
@@ -847,7 +854,8 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
             : '等批准: ${pending.first.operation}';
       case AgentState.offline:
         if (agent.isDisconnected) return '已断开';
-        return agent.status.toLowerCase() == 'suspended' ? '已暂停' : '离线';
+        if (agent.status.toLowerCase() == 'suspended') return '已暂停';
+        return agent.isNativeVerified ? '本体已握手 · 会话未在线' : '离线';
       case AgentState.idle:
         if (agent.leaseTaskId.isNotEmpty) {
           return '在线 · 持有租约 ${agent.leaseAttemptId}';
@@ -1064,6 +1072,8 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
       builder: (_) => _RegisterAgentDialog(
         initialName: entry?.name ?? '',
         vendor: entry?.id,
+        nativeProduct:
+            (entry != null && entry.nativeOnly) ? entry.name : null,
       ),
     );
     if (newId == null || !mounted) return;
@@ -2878,7 +2888,14 @@ class _EditMemberDialogState extends ConsumerState<_EditMemberDialog> {
       TextEditingController(text: widget.initialRole);
   late final TextEditingController _capabilities = TextEditingController(
       text: widget.agent.capabilities.join(', '));
-  late String _responseTier = widget.agent.responseTier;
+  bool get _isNative =>
+      widget.agent.nativeHandshakeState.isNotEmpty &&
+          widget.agent.nativeHandshakeState != 'not_native' ||
+      const <String>{'chatgpt', 'codex', 'grok', 'grok bot', 'cursor'}
+          .contains(widget.agent.product.trim().toLowerCase());
+  // 本体成员档位锁实时: 旧的准实时/日询行保存时一并改回, 不再冒充。
+  late String _responseTier =
+      _isNative ? 'realtime' : widget.agent.responseTier;
   late bool _canDispatch = widget.agent.canDispatch;
   bool _busy = false;
   String? _error;
@@ -2959,18 +2976,23 @@ class _EditMemberDialogState extends ConsumerState<_EditMemberDialog> {
             const SizedBox(height: AppSpacing.md),
             DropdownButtonFormField<String>(
               initialValue: _responseTier,
-              decoration: const InputDecoration(
+              decoration: InputDecoration(
                 labelText: '响应等级',
-                helperText: '实时=自己进程推送唤醒; 准实时=Hub 直调 API; '
-                    '日询=网页类攒批',
+                helperText: _isNative
+                    ? '本体产品成员只走官方通道, 不能改成 API 模型'
+                        '(准实时)或网页攒批(日询)冒充; API 模型请另建成员'
+                    : '实时=自己进程推送唤醒; 准实时=Hub 直调 API; '
+                        '日询=网页类攒批',
               ),
-              items: const <DropdownMenuItem<String>>[
-                DropdownMenuItem<String>(
+              items: <DropdownMenuItem<String>>[
+                const DropdownMenuItem<String>(
                     value: 'realtime', child: Text('实时')),
-                DropdownMenuItem<String>(
-                    value: 'near_realtime', child: Text('准实时')),
-                DropdownMenuItem<String>(
-                    value: 'daily', child: Text('日询')),
+                if (!_isNative) ...const <DropdownMenuItem<String>>[
+                  DropdownMenuItem<String>(
+                      value: 'near_realtime', child: Text('准实时')),
+                  DropdownMenuItem<String>(
+                      value: 'daily', child: Text('日询')),
+                ],
               ],
               onChanged: _busy
                   ? null
@@ -3016,11 +3038,17 @@ class _EditMemberDialogState extends ConsumerState<_EditMemberDialog> {
 }
 
 class _RegisterAgentDialog extends ConsumerStatefulWidget {
-  const _RegisterAgentDialog({this.initialName = '', this.vendor});
+  const _RegisterAgentDialog(
+      {this.initialName = '', this.vendor, this.nativeProduct});
 
   /// 从「可连接的 agent」入口进来时预填成员名 (可改) 与厂商 logo。
   final String initialName;
   final String? vendor;
+
+  /// 本体产品名 (ChatGPT/Codex/Grok/Grok Bot/Cursor): 连接码由
+  /// 主人本人激活并预填产品, 不发给产品; 激活后还要 OAuth/runner
+  /// 握手, 未握手显示待握手, 不算已连接。
+  final String? nativeProduct;
 
   @override
   ConsumerState<_RegisterAgentDialog> createState() =>
@@ -3034,6 +3062,8 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
   String? _error;
   String? _registeredId;
   String? _connectString;
+  String? _nativeCode;
+  bool _nativeActivated = false;
   String? _codeError;
 
   // 连接表单不选角色 (主人 2026-12-12 定): 连好后用户自行取名定职责,
@@ -3132,7 +3162,9 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
             await ref.read(apiClientProvider).createConnectCode(
                   agentId: _registeredId!,
                   name: _name.text.trim(),
+                  vendor: widget.nativeProduct ?? '',
                 );
+        _nativeCode = res['code'] as String;
         final String? hubUrl =
             await ref.read(authStoreProvider).connectHubUrl(tunnel.url);
         return buildConnectString(hubUrl!, res['code'] as String);
@@ -3148,6 +3180,36 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
       if (mounted) setState(() => _codeError = e.message);
     } catch (_) {
       if (mounted) setState(() => _codeError = '生成连接码失败, 请再点一次');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  /// 本体成员本人激活: 主人在本机 redeem 预填产品的连接码, 成员
+  /// Active 且 product 落库; 发的 agent key 只由主人保管 (授权页
+  /// 绑定用), 不展示不外发。激活不等于握手: 之后仍待 OAuth/runner。
+  Future<void> _activateNative() async {
+    if (_nativeCode == null || widget.nativeProduct == null) return;
+    setState(() {
+      _busy = true;
+      _codeError = null;
+    });
+    try {
+      await ref
+          .read(apiClientProvider)
+          .post('/connect/redeem', data: <String, dynamic>{
+        'code': _nativeCode,
+        'display_name': _name.text.trim(),
+        'product': widget.nativeProduct,
+      }).timeout(kConnectDialogTimeout);
+      if (!mounted) return;
+      setState(() => _nativeActivated = true);
+    } on ApiException catch (e) {
+      if (mounted) setState(() => _codeError = e.message);
+    } catch (_) {
+      if (mounted) {
+        setState(() => _codeError = '激活失败, 连接码可能已过期, 重新生成再试');
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -3191,7 +3253,13 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
                 onChanged: (_) => setState(() {}),
               ),
               const SizedBox(height: AppSpacing.sm),
-              const Text('原理: 先在这里给成员起个名字建档案 (如 xuse)。云上的 agent 还要在设置里开远程连接、生成连接码发给它, 它凭连接码连进来, 自报产品, 界面自动显示。'),
+              Text(widget.nativeProduct != null
+                  ? '原理: ${widget.nativeProduct} 是本体产品, 不是普通轮询成员。'
+                      '先在这里建档案, 连接码由你本人激活 (不要发给 '
+                      '${widget.nativeProduct}), 再按指引在产品会话里完成 '
+                      'OAuth 绑定或配置官方 runner。未握手前显示待本体握手, '
+                      '不算已连接, Hub 也不会用 API 模型冒充它回复。'
+                  : '原理: 先在这里给成员起个名字建档案 (如 xuse)。云上的 agent 还要在设置里开远程连接、生成连接码发给它, 它凭连接码连进来, 自报产品, 界面自动显示。'),
               if (widget.vendor == 'gemini') ...<Widget>[
                 const SizedBox(height: AppSpacing.sm),
                 const Text('Gemini 云端适配器已在 Hub 配好时不用连接码: '
@@ -3207,8 +3275,12 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
                 Text('档案已建好: ${_name.text.trim()}',
                     style: theme.textTheme.titleSmall),
                 const SizedBox(height: AppSpacing.xs),
-                const Text('状态: 还没连上。不用批准接入, 下一步把连接码发给它, '
-                    '它凭连接码连进来就会自动出现在左侧列表里, 并自报产品。'),
+                Text(widget.nativeProduct != null
+                    ? '状态: 档案已建, 本体未握手。下一步生成连接码由你本人'
+                        '激活这个 ${widget.nativeProduct} 成员, 再按指引完成 '
+                        'OAuth/runner 握手; 握手前它不能接活。'
+                    : '状态: 还没连上。不用批准接入, 下一步把连接码发给它, '
+                        '它凭连接码连进来就会自动出现在左侧列表里, 并自报产品。'),
                 const SizedBox(height: AppSpacing.sm),
                 ListenableBuilder(
                   listenable: tunnel,
@@ -3217,7 +3289,10 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
                       return Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: <Widget>[
-                          const Text('把这串发给它 (15 分钟内有效, 只能用一次):'),
+                          Text(widget.nativeProduct != null
+                              ? '这串由你本人激活, 不要发给 '
+                                  '${widget.nativeProduct} (15 分钟内有效, 只能用一次):'
+                              : '把这串发给它 (15 分钟内有效, 只能用一次):'),
                           const SizedBox(height: AppSpacing.xs),
                           SelectableText(_connectString!),
                           const SizedBox(height: AppSpacing.xs),
@@ -3226,6 +3301,18 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
                                 ClipboardData(text: _connectString!)),
                             child: const Text('复制连接码'),
                           ),
+                          if (widget.nativeProduct != null) ...<Widget>[
+                            const SizedBox(height: AppSpacing.xs),
+                            if (_nativeActivated)
+                              const Text('已激活: 本体未握手。按指引在产品'
+                                  '会话完成 OAuth 绑定或配置官方 runner, '
+                                  '握手后状态才会变已握手。')
+                            else
+                              FilledButton(
+                                onPressed: _busy ? null : _activateNative,
+                                child: const Text('本人激活这个本体成员'),
+                              ),
+                          ],
                         ],
                       );
                     }

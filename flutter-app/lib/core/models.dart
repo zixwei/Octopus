@@ -50,6 +50,8 @@ class Agent {
     this.canDispatch = true,
     this.sortOrder,
     this.disconnectedAt,
+    this.nativeHandshakeState = '',
+    this.nativeHubCanWake = false,
   });
 
   final String agentId;
@@ -77,6 +79,18 @@ class Agent {
   final DateTime? disconnectedAt;
 
   bool get isDisconnected => disconnectedAt != null;
+
+  /// 本体握手 (Hub native_handshake.state): verified=产品本体已
+  /// OAuth/runner 绑定; pending=本体成员已建但未握手, 不算已连接;
+  /// not_native/空=普通成员。旧 Hub 缺失按空。
+  final String nativeHandshakeState;
+
+  /// Hub 能否经官方 runner 主动触发该本体 (Codex/Grok/Cursor);
+  /// ChatGPT/Grok Bot 为 false, 只能等产品会话自己调用。
+  final bool nativeHubCanWake;
+
+  bool get isNativePending => nativeHandshakeState == 'pending';
+  bool get isNativeVerified => nativeHandshakeState == 'verified';
 
   String get responseTierLabel => switch (responseTier) {
         'near_realtime' => '准实时',
@@ -142,6 +156,11 @@ class Agent {
           ? (json['sort_order'] as num).toInt()
           : null,
       disconnectedAt: _parseDateTime(json['disconnected_at']),
+      nativeHandshakeState: json['native_handshake'] is Map
+          ? (json['native_handshake']['state']?.toString() ?? '')
+          : '',
+      nativeHubCanWake: json['native_handshake'] is Map &&
+          json['native_handshake']['hub_can_wake'] == true,
     );
   }
 

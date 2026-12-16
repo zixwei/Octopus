@@ -27,6 +27,7 @@ class ConnectableAgentDef {
     required this.guide,
     required this.docPath,
     this.hasApiKeyOption = false,
+    this.nativeOnly = false,
   });
 
   /// 目录 id, 同时是 vendor logo 键 (vendor_logos.dart 的 VENDOR_LOGOS)。
@@ -48,6 +49,11 @@ class ConnectableAgentDef {
   /// 是否另有模型 API 密钥接入 (Gemini): 密钥校验后只存本机安全存储,
   /// 与成员身份的连接码是两回事, 不要混填。
   final bool hasApiKeyOption;
+
+  /// 本体产品 (ChatGPT/Codex/Grok/Grok Bot/Cursor): 只走官方
+  /// plugin/connector/MCP/runner 通道, 连接码由主人本人激活,
+  /// 不发给产品, 未握手不算已连接, 更不能改成 API 模型档冒充。
+  final bool nativeOnly;
 }
 
 /// 可连接的 agent 目录。顺序即 Agents 页展示顺序, 按厂商分组排列。
@@ -114,6 +120,7 @@ const List<ConnectableAgentDef> connectableAgentCatalog =
     vendorLabel: 'xAI',
     form: 'xAI Grok 产品 + API: 官方 MCP connector + Hub 事件触发 runner',
     docPath: 'docs/grok-cursor-connect.md',
+    nativeOnly: true,
     guide: 'Grok 是 xAI 的 AI 助手/模型产品, 不是普通轮询成员, 不走连接码 '
         'redeem 后盯 inbox。Octopus 主动适配 xAI 官方接口: 产品侧在 '
         'grok.com/connectors 新建 Custom MCP connector, Server URL 填 '
@@ -133,6 +140,7 @@ const List<ConnectableAgentDef> connectableAgentCatalog =
     vendorLabel: 'xAI',
     form: 'xAI 云端 AI 队友: 官方自定义 MCP connector, 会话内调用',
     docPath: 'docs/grok-cursor-connect.md',
+    nativeOnly: true,
     guide: 'Grok Bot 是 xAI 的云端 AI 队友产品, 不是普通轮询成员, 不走 '
         '连接码 redeem 后 routine 查 inbox。Octopus 主动适配官方 '
         'connector: 在 Grok Bot 的 Connect apps 里 Add a custom '
@@ -152,6 +160,7 @@ const List<ConnectableAgentDef> connectableAgentCatalog =
     vendorLabel: 'Cursor',
     form: 'AI 代码编辑器 + Cloud Agents: 官方 mcp.json + Hub 事件触发 runner',
     docPath: 'docs/grok-cursor-connect.md',
+    nativeOnly: true,
     guide: 'Cursor 是 AI 代码编辑器, 不是普通轮询成员, 不走连接码 redeem '
         '后本机后台查 inbox。Octopus 主动适配官方接口: 编辑器侧把 '
         'Octopus MCP 写进 .cursor/mcp.json (或全局 ~/.cursor/mcp.json), '
@@ -213,6 +222,7 @@ const List<ConnectableAgentDef> connectableAgentCatalog =
     vendorLabel: 'OpenAI',
     form: 'OpenAI ChatGPT 产品: 官方 plugin + OAuth MCP, 会话内调用 Octopus',
     docPath: 'docs/chatgpt-codex-connect.md',
+    nativeOnly: true,
     guide: 'ChatGPT 是 OpenAI 的产品会话, 不是普通轮询成员, 不走连接码 '
         'redeem 后盯 inbox。Octopus 主动适配 OpenAI 官方 plugin 与 MCP: '
         '先在 Agents 页添加一个产品为 ChatGPT 的成员并确认 Active, 再按 '
@@ -230,6 +240,7 @@ const List<ConnectableAgentDef> connectableAgentCatalog =
     vendorLabel: 'OpenAI',
     form: 'OpenAI Codex 产品: plugin/MCP + Hub 事件触发官方 SDK runner',
     docPath: 'docs/chatgpt-codex-connect.md',
+    nativeOnly: true,
     guide: 'Codex 是 OpenAI 的编码 agent 产品, 不是普通轮询成员, 不走连接码 '
         'redeem 后盯 inbox。先在 Agents 页添加一个产品为 Codex 的成员并确认 '
         'Active。会话侧按 docs/chatgpt-codex-connect.md 安装 '

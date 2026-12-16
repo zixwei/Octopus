@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:octopus/core/connectable_agents.dart';
+import 'package:octopus/core/models.dart';
 import 'package:octopus/core/third_party_connectors.dart';
 import 'package:octopus/core/vendor_logos.dart';
 
@@ -78,6 +79,48 @@ void main() {
     for (final ConnectableAgentDef def in connectableAgentCatalog) {
       expect(thirdPartyDefById(def.id), isNull, reason: def.id);
     }
+  });
+
+  test('本体五家 nativeOnly, 无握手不算已连接', () {
+    expect(
+      connectableAgentCatalog
+          .where((ConnectableAgentDef d) => d.nativeOnly)
+          .map((ConnectableAgentDef d) => d.id)
+          .toSet(),
+      <String>{'grok', 'grok-bot', 'cursor', 'chatgpt', 'codex'},
+    );
+    for (final ConnectableAgentDef def in connectableAgentCatalog) {
+      if (!def.nativeOnly) continue;
+      // 本体入口不带模型 API 密钥区, 不冒充 API 聊天窗口。
+      expect(def.hasApiKeyOption, isFalse, reason: def.id);
+      expect(def.guide, contains('不是普通轮询成员'), reason: def.id);
+    }
+    final Agent pending = Agent.fromJson(<String, dynamic>{
+      'agent_id': 'chatgpt',
+      'product': 'ChatGPT',
+      'native_handshake': <String, dynamic>{
+        'state': 'pending',
+        'hub_can_wake': false,
+      },
+    });
+    expect(pending.isNativePending, isTrue);
+    expect(pending.isNativeVerified, isFalse);
+    expect(pending.nativeHubCanWake, isFalse);
+    final Agent verified = Agent.fromJson(<String, dynamic>{
+      'agent_id': 'codex',
+      'product': 'Codex',
+      'native_handshake': <String, dynamic>{
+        'state': 'verified',
+        'hub_can_wake': true,
+      },
+    });
+    expect(verified.isNativeVerified, isTrue);
+    expect(verified.nativeHubCanWake, isTrue);
+    // 旧 Hub 缺字段: 不误判本体状态。
+    final Agent legacy =
+        Agent.fromJson(<String, dynamic>{'agent_id': 'xuse'});
+    expect(legacy.isNativePending, isFalse);
+    expect(legacy.isNativeVerified, isFalse);
   });
 
   test('现有指引内容迁移保留', () {

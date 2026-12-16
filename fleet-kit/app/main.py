@@ -621,7 +621,8 @@ def update_agent_profile(agent_id: str, body: AgentProfileIn,
         # Validate before any write: a bad tier must not leave the
         # profile half-landed.
         try:
-            adapter_service.validate_tier(body.response_tier)
+            adapter_service.validate_tier_for_agent(
+                auth["tenant_id"], agent_id, body.response_tier)
         except adapter_service.AdapterError as exc:
             raise HTTPException(status_code=exc.status, detail=exc.message)
     try:
