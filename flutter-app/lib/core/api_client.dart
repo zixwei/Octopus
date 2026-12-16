@@ -576,6 +576,23 @@ class ApiClient {
     return MemoryEntry.fromJson(await post('/memories', data: body));
   }
 
+  /// 批量导入: items 或 markdown (按标题拆条), 同层同名幂等。
+  Future<Map<String, dynamic>> importMemories(
+    Map<String, dynamic> body,
+  ) async {
+    return post('/memories/import', data: body);
+  }
+
+  /// 导出全部可见记忆 (items + markdown), 可回导 GitHub。
+  Future<Map<String, dynamic>> exportMemories({String layer = ''}) async {
+    return get(
+      '/memories/export',
+      queryParameters: <String, dynamic>{
+        if (layer.isNotEmpty) 'layer': layer,
+      },
+    );
+  }
+
   Future<MemoryEntry> updateMemory(
     String memoryId,
     Map<String, dynamic> body,
