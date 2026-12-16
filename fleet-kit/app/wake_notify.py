@@ -57,6 +57,7 @@ import json
 import logging
 import re
 import smtplib
+import ssl
 import threading
 import time
 import urllib.error
@@ -281,30 +282,38 @@ def send_email_wake(email, payload):
     "not_configured" (no SMTP host/from) or "failed:<error>"."""
     if email_delivery_state() != "enabled":
         return "not_configured"
-    subject, body = build_email_wake(email, payload)
-    message = EmailMessage()
-    message["From"] = config.SMTP_FROM
-    message["To"] = email
-    message["Subject"] = subject
-    message.set_content(body)
     timeout = max(1, int(getattr(config, "WAKE_TIMEOUT_SECONDS", 5)))
     try:
+        # Build inside the try: a header-invalid value must fail this
+        # channel only, never overwrite the webhook's recorded result.
+        subject, body = build_email_wake(email, payload)
+        message = EmailMessage()
+        message["From"] = config.SMTP_FROM
+        message["To"] = email
+        message["Subject"] = subject
+        message.set_content(body)
+        # Verified TLS peer before login: without an explicit context
+        # smtplib falls back to CERT_NONE / no hostname check, so the
+        # SMTP credential would go to an unauthenticated peer (MITM).
+        context = ssl.create_default_context()
         if getattr(config, "SMTP_USE_SSL", False):
             server = smtplib.SMTP_SSL(config.SMTP_HOST, config.SMTP_PORT,
-                                      timeout=timeout)
+                                      timeout=timeout, context=context)
         else:
             server = smtplib.SMTP(config.SMTP_HOST, config.SMTP_PORT,
                                   timeout=timeout)
         with server:
             if (not getattr(config, "SMTP_USE_SSL", False)
                     and getattr(config, "SMTP_USE_TLS", True)):
-                server.starttls()
+                server.starttls(context=context)
             if getattr(config, "SMTP_USERNAME", ""):
                 server.login(config.SMTP_USERNAME,
                              getattr(config, "SMTP_PASSWORD", ""))
             server.send_message(message)
     except Exception as exc:  # noqa: BLE001 -- recorded by caller
-        return f"failed:{str(exc)[:200]}"
+        # Fixed error class only: raw server text lands in last_error,
+        # which public_view exposes; it can echo config/credentials.
+        return f"failed:{type(exc).__name__}"
     return "delivered"
 
 
@@ -540,7 +549,10 @@ _TEST_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 
 def notify_isolated(tenant_id, agent_id, test_id):
-    """One real webhook wake for exactly one test/task id (#z6ap7z).
+    """One real wake for exactly one test/task id (#z6ap7z).
+
+    Webhook POST, plus the wake email too when an email is registered
+    (both channels fire, same as production delivery).
 
     Bypasses throttle coalescing, the wake budget and the pending /
     batched queues: the payload always carries ``task_ids == [test_id]``

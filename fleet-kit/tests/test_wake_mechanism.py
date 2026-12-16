@@ -10,6 +10,7 @@ import hmac
 import importlib.util
 import json
 import os
+import ssl
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -379,11 +380,21 @@ def test_isolated_wake_auth_and_assignment(client, receiver):
     assert wake_notify.notify_isolated("tenant-a", "g1", "") == "ignored"
 
 
+def _assert_verified_context(context):
+    assert context is not None, "TLS context must be passed explicitly"
+    assert context.check_hostname is True
+    assert context.verify_mode == ssl.CERT_REQUIRED
+    _FakeSMTP.contexts.append(context)
+
+
 class _FakeSMTP:
     sent = []
+    contexts = []
 
-    def __init__(self, host, port, timeout=None):
+    def __init__(self, host, port, timeout=None, context=None):
         self.host, self.port = host, port
+        if context is not None:  # SMTP_SSL path: peer must be verified
+            _assert_verified_context(context)
 
     def __enter__(self):
         return self
@@ -391,8 +402,10 @@ class _FakeSMTP:
     def __exit__(self, *args):
         return False
 
-    def starttls(self):
-        pass
+    def starttls(self, context=None):
+        # STARTTLS must carry a verified context, never smtplib's
+        # unverified stdlib fallback (credential would go to a MITM).
+        _assert_verified_context(context)
 
     def login(self, username, password):
         self.username = username
@@ -403,7 +416,9 @@ class _FakeSMTP:
 
 def _enable_smtp(monkeypatch):
     _FakeSMTP.sent = []
+    _FakeSMTP.contexts = []
     monkeypatch.setattr(wake_notify.smtplib, "SMTP", _FakeSMTP)
+    monkeypatch.setattr(wake_notify.smtplib, "SMTP_SSL", _FakeSMTP)
     monkeypatch.setattr(config, "SMTP_HOST", "smtp.example.com")
     monkeypatch.setattr(config, "SMTP_PORT", 587)
     monkeypatch.setattr(config, "SMTP_USERNAME", "hub@example.com")
@@ -446,3 +461,18 @@ def test_email_only_normal_level_still_wakes(client, monkeypatch):
     assert r.status_code == 200, r.text
     assert len(_FakeSMTP.sent) == 1
     assert "普通级也要叫醒" in _FakeSMTP.sent[0].get_content()
+
+
+def test_email_wake_ssl_uses_verified_context(client, monkeypatch):
+    # Implicit-TLS path: SMTP_SSL must get the verified context too,
+    # and STARTTLS must not run on top of it.
+    _enable_smtp(monkeypatch)
+    monkeypatch.setattr(config, "SMTP_USE_SSL", True)
+    monkeypatch.setattr(config, "SMTP_PORT", 465)
+    _put(client, "g1", {"email": "g1@example.com"})
+    r = client.post("/tasks", json={
+        "agent_id": "g1", "title": "SSL 唤醒也要验证书",
+        "level": "urgent"}, headers=ADMIN)
+    assert r.status_code == 200, r.text
+    assert len(_FakeSMTP.sent) == 1
+    assert len(_FakeSMTP.contexts) == 1  # SMTP_SSL context, no STARTTLS
