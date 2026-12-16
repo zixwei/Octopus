@@ -15,6 +15,7 @@ bound to one Active agent), app.codex_runner (official Codex
 SDK/app-server, thread start/resume) and app.vendor_runners (xAI
 Responses remote-MCP runner; Cursor Cloud Agents API runner).
 """
+import re
 from datetime import datetime, timezone
 
 # key -> (display label, accepted self-reported product aliases,
@@ -25,43 +26,69 @@ from datetime import datetime, timezone
 NATIVE_PRODUCTS = {
     "chatgpt": (
         "ChatGPT",
-        {"chatgpt", "openai chatgpt", "chatgpt (openai)"},
+        {"chatgpt", "openai chatgpt", "chat gpt", "chatgpt api"},
         False,  # plugin/MCP in the user's session; no wake API
     ),
     "codex": (
         "Codex",
-        {"codex", "openai codex", "codex (openai)"},
+        {"codex", "openai codex", "codex cli", "codex api"},
         True,  # official SDK/app-server runner (explicit opt-in)
     ),
     "grok": (
         "Grok",
-        {"grok", "xai grok", "grok (xai)"},
+        {"grok", "xai grok", "grok api"},
         True,  # xAI Responses remote-MCP runner (explicit opt-in);
         # an API runner, not the Grok product session -- docs say so
     ),
     "grok-bot": (
         "Grok Bot",
-        {"grok bot", "grokbot", "xai grok bot"},
+        {"grok bot", "grokbot", "xai grok bot", "grok bot api"},
         False,  # custom MCP connector only; no public wake API found
     ),
     "cursor": (
         "Cursor",
-        {"cursor", "cursor (anysphere)"},
+        {"cursor", "cursor ai", "cursor editor", "cursor api"},
         True,  # Cloud Agents API runner (explicit opt-in)
     ),
 }
 
+def _normalize(product) -> str:
+    """Same normalization the desktop vendorKey applies to
+    self-reported product spellings (flutter vendor_logos.dart):
+    lower-case, strip trailing parenthetical qualifiers, fold
+    runs of underscore/hyphen to a space, collapse whitespace.
+    The guard must recognize every spelling the system itself
+    recognizes -- a member redeeming as "Chat GPT" or "grok-bot"
+    displays the official logo, so it must not slip past the
+    no-API-impersonation guard by respelling. Non-strings
+    (bad stored shapes) normalize to "" instead of raising."""
+    if not isinstance(product, str):
+        return ""
+    value = product.strip().lower()
+    while True:
+        stripped = re.sub(r"\s*\([^)]*\)\s*$", "", value).strip()
+        if stripped == value:
+            break
+        value = stripped
+    value = re.sub(r"[_\-]+", " ", value)
+    return re.sub(r"\s+", " ", value).strip()
+
+
+# Keys themselves are aliases too ("grok-bot" normalizes to
+# "grok bot"); every alias above is stored pre-normalized and
+# re-normalized here so the table cannot drift from _normalize.
 _ALIAS_TO_KEY = {
-    alias: key
+    _normalize(alias): key
     for key, (_label, aliases, _wake) in NATIVE_PRODUCTS.items()
-    for alias in aliases
+    for alias in aliases | {key}
 }
 
 
 def native_product_key(product) -> str:
     """Canonical native-product key for a self-reported product
-    string, or "" when it is not one of the five native products."""
-    return _ALIAS_TO_KEY.get((product or "").strip().lower(), "")
+    string, or "" when it is not one of the five native products.
+    Fail-closed on spelling variants: see _normalize."""
+    return _ALIAS_TO_KEY.get(_normalize(product), "")
 
 
 def is_native_product(product) -> bool:
