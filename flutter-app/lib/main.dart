@@ -1307,8 +1307,8 @@ class _MainShellState extends ConsumerState<MainShell> {
             children: <Widget>[
               // SSE 胶囊与 Hub 状态灯同一套三色判定 (绿/黄/红)。
               ListenableBuilder(
-                listenable:
-                    Listenable.merge(<Listenable>[embeddedHub, tunnel]),
+                listenable: Listenable.merge(
+                    <Listenable>[embeddedHub, tunnel, appPrefs]),
                 builder: (BuildContext context, Widget? child) {
                   final (String label, Color color, String _) =
                       hubStatusView(
@@ -1320,6 +1320,8 @@ class _MainShellState extends ConsumerState<MainShell> {
                   );
                   return AppTopBar(
                     pageTitle: _entries[_selectedIndex].label,
+                    orgName:
+                        appPrefs.value['displayName'] as String? ?? '',
                     sseLabel: label,
                     sseColor: color,
                     // 全局搜索入口放顶栏: 左侧栏在最小窗口高 (630) 下
@@ -2118,7 +2120,7 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
             Text(title, style: Theme.of(context).textTheme.titleMedium),
-            const SizedBox(height: AppSpacing.sm),
+            const SizedBox(height: AppSpacing.md),
             ...children,
           ],
         ),
@@ -2579,9 +2581,18 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
                       _switch('仅在空闲时通知', 'notifyOnlyWhenIdle'),
                     ]),
                     _group('个性化设置', <Widget>[
+                      // 显式标签在输入框上方: 浮动标签上浮会压进
+                      // 分区标题叠字 (用户截图), 不再用 labelText。
+                      const Text('组织显示名称'),
+                      const SizedBox(height: AppSpacing.xs),
                       TextField(
+                        key: const Key('org-name-field'),
                         controller: _displayName,
-                        decoration: const InputDecoration(labelText: '显示名称'),
+                        decoration: const InputDecoration(
+                          hintText: '例如 Fleet, 显示在顶栏 Octopus 旁',
+                          floatingLabelBehavior:
+                              FloatingLabelBehavior.never,
+                        ),
                         onChanged: (String v) => updatePref('displayName', v)
                             .catchError((Object _) => showGlobalError('保存设置失败')),
                       ),
