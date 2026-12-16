@@ -814,7 +814,7 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Tooltip(
-                    message: '${message.senderAgentId} → '
+                    message: '${message.senderAgentId} → ' +
                         trf('{0}', <Object?>[message.recipientAgentId.isEmpty ? tr('全部') : message.recipientAgentId]) +
                         ' · ${message.eventLabel}' +
                         '${message.timestampLabel() == null ? '' : ' · ${message.timestampLabel()}'}',

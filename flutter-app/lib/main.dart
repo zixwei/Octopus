@@ -1001,7 +1001,7 @@ class MainShell extends ConsumerStatefulWidget {
 
 class _MainShellState extends ConsumerState<MainShell> {
   static const int _approvalsNavIndex = 2;
-  static const List<_NavEntry> _entries = <_NavEntry>[
+  static List<_NavEntry> get _entries => <_NavEntry>[
     _NavEntry(label: tr('工作台'), icon: Icons.forum_outlined),
     _NavEntry(label: tr('任务'), icon: Icons.checklist_outlined),
     _NavEntry(label: tr('权限'), icon: Icons.front_hand_outlined),

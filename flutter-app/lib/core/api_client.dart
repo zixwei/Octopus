@@ -1241,7 +1241,7 @@ String _zhFieldError(dynamic loc, String msg) {
     final dynamic last = loc.last;
     if (last is String && last != 'body') field = last;
   }
-  const Map<String, String> labels = <String, String>{
+  final Map<String, String> labels = <String, String>{
     'agent_id': 'agent_id',
     'name': tr('成员名称'),
     'endpoint': tr('连接地址'),

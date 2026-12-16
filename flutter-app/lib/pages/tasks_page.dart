@@ -694,17 +694,25 @@ class _TasksPageState extends ConsumerState<TasksPage> {
 }
 
 enum _TaskFilter {
-  open(tr('未完成')),
-  submitted(tr('待处理')),
-  working(tr('进行中')),
-  completed(tr('已完成')),
-  failed(tr('失败')),
-  cancelled(tr('已取消')),
-  archived(tr('已归档')),
-  all(tr('全部'));
+  open,
+  submitted,
+  working,
+  completed,
+  failed,
+  cancelled,
+  archived,
+  all;
 
-  const _TaskFilter(this.label);
-  final String label;
+  String get label => switch (this) {
+        _TaskFilter.open => tr('未完成'),
+        _TaskFilter.submitted => tr('待处理'),
+        _TaskFilter.working => tr('进行中'),
+        _TaskFilter.completed => tr('已完成'),
+        _TaskFilter.failed => tr('失败'),
+        _TaskFilter.cancelled => tr('已取消'),
+        _TaskFilter.archived => tr('已归档'),
+        _TaskFilter.all => tr('全部'),
+      };
 }
 
 class _FleetSectionLabel extends StatelessWidget {

@@ -56,7 +56,7 @@ const Map<String, String> kVendorAliases = <String, String>{
 };
 
 /// 连接面板厂商下拉 (§4.5 原文六项); 'other' = 其他, 回退字母圆。
-const List<MapEntry<String, String>> kVendorChoices = <MapEntry<String, String>>[
+List<MapEntry<String, String>> get kVendorChoices => <MapEntry<String, String>>[
   MapEntry<String, String>('gemini', 'Gemini'),
   MapEntry<String, String>('claude', 'Claude'),
   MapEntry<String, String>('muse', 'Muse'),
@@ -73,7 +73,7 @@ const List<MapEntry<String, String>> kVendorChoices = <MapEntry<String, String>>
 ];
 
 /// 职责选项 (§4.5); 连接表单不选角色, 连好后用户自行定职责时用。
-List<String> kRoleChoices = <String>[tr('执行'), tr('复核'), tr('军师'), tr('监督'), tr('总协调')];
+List<String> get kRoleChoices => <String>[tr('执行'), tr('复核'), tr('军师'), tr('监督'), tr('总协调')];
 
 String? vendorKey(String? raw) {
   if (raw == null) return null;

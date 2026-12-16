@@ -11,8 +11,8 @@ import '../core/errors.dart';
 import '../core/models.dart';
 import '../core/vendor_logos.dart';
 import '../theme/app_theme.dart';
-import 'agents_page.dart'
 import '../core/l10n.dart';
+import 'agents_page.dart'
     show LocalSendState, newDispatchKey, taskStatusLabel;
 
 /// 群聊 v0.1 (docs/group-chat-spec-v0.1.md §5) 的客户端部件。单独成文件,

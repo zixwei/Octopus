@@ -482,7 +482,7 @@ class _AuditPageState extends ConsumerState<AuditPage> {
   }
 
   Widget _buildGapsCard(ThemeData theme, TaskAuditPage page) {
-    labels = <String, String>{
+    final Map<String, String> labels = <String, String>{
       'no_audit_entries': tr('暂无审计条目'),
       'no_deliveries': tr('暂无投递记录'),
       'no_cost_entries': tr('暂无成本记录'),
