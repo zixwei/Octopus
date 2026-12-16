@@ -331,6 +331,9 @@ def startup():
     from app import job_runner as _job_runner
 
     adapter_service.register_job_handlers()
+    from app import codex_runner as _codex_runner
+
+    _codex_runner.register_job_handlers()
     _job_runner.start()
     # #c98gun: log (never refuse) Active members without a valid
     # subscription. The periodic review is NOT started here -- no running
@@ -4881,12 +4884,14 @@ def fleet_wakes(
 def fleet_sweep(auth=Depends(require_tenant_auth)):
     return _fleet_call(fleet_service.sweep_tenant, auth["tenant_id"])
 
+from app import oauth_mcp as _oauth_mcp_mod
 from app import pwa as _pwa_mod
 from app import remote_mcp as _remote_mcp_mod
 from app import runners as _runners_mod
 
 app.include_router(_pwa_mod.router)
 app.include_router(_runners_mod.router)
+app.include_router(_oauth_mcp_mod.router)
 app.include_router(_remote_mcp_mod.router)
 
 # --- P3 GitHub native linkage (app/github_link.py, docs/github-link.md) ---

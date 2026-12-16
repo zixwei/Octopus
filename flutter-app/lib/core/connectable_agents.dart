@@ -14,6 +14,8 @@
 ///
 /// 连接码 redeem / agent 钥匙 / inbox 盯守是 Octopus 自有机制, 不是各
 /// 厂商官方机制; 官方部分只借各家公开的 shell / MCP / API / 任务通道。
+/// 例外: ChatGPT 与 Codex 由 Octopus 主动适配 OpenAI 官方 plugin/MCP/
+/// SDK 接口, 不是普通轮询成员, 不靠连接码 redeem 后盯 inbox。
 class ConnectableAgentDef {
   const ConnectableAgentDef({
     required this.id,
@@ -198,6 +200,40 @@ const List<ConnectableAgentDef> connectableAgentCatalog =
         '不要混填: 账号与密钥只放 Claude 自己的登录/运行环境, 不填进 '
         'Octopus。电脑关机/休眠时本地形态离线, 是本地工具的固有边界。'
         '详细步骤与官方出处见 docs/connectable-agents.md。',
+  ),
+  ConnectableAgentDef(
+    id: 'chatgpt',
+    name: 'ChatGPT',
+    vendorLabel: 'OpenAI',
+    form: 'OpenAI ChatGPT 产品: 官方 plugin + OAuth MCP, 会话内调用 Octopus',
+    docPath: 'docs/chatgpt-codex-connect.md',
+    guide: 'ChatGPT 是 OpenAI 的产品会话, 不是普通轮询成员, 不走连接码 '
+        'redeem 后盯 inbox。Octopus 主动适配 OpenAI 官方 plugin 与 MCP: '
+        '先在 Agents 页添加一个产品为 ChatGPT 的成员并确认 Active, 再按 '
+        'docs/chatgpt-codex-connect.md 配置 Hub 公开 HTTPS 地址, 安装 '
+        'plugins/octopus 插件包, 在 ChatGPT 会话中通过 OAuth 授权。授权页'
+        '只在 Hub 本站核对现有 tenant/agent 钥匙并绑定该 Active 成员, '
+        'ChatGPT 只拿到可撤销的 OAuth token, 拿不到 Octopus 钥匙。\n\n'
+        '边界: plugin 让 ChatGPT 在用户会话中调用 Octopus 工具, 不等于 '
+        'Octopus 能任意唤醒私人 ChatGPT 对话。OpenAI API 模型成员与网页 '
+        'GPT 每日攒批是另外两类, 后者只是人工兜底, 不是官方适配。',
+  ),
+  ConnectableAgentDef(
+    id: 'codex',
+    name: 'Codex',
+    vendorLabel: 'OpenAI',
+    form: 'OpenAI Codex 产品: plugin/MCP + Hub 事件触发官方 SDK runner',
+    docPath: 'docs/chatgpt-codex-connect.md',
+    guide: 'Codex 是 OpenAI 的编码 agent 产品, 不是普通轮询成员, 不走连接码 '
+        'redeem 后盯 inbox。先在 Agents 页添加一个产品为 Codex 的成员并确认 '
+        'Active。会话侧按 docs/chatgpt-codex-connect.md 安装 '
+        'plugins/octopus, 或把 Streamable HTTP MCP 写进 Codex config.toml, '
+        '密钥只走 bearer_token_env_var 环境变量。执行侧由 Hub 在任务/群聊'
+        '事件到达时触发官方 Python Codex SDK/app-server runner, 启动, '
+        '继续或恢复 thread, 并把流式事件, 审批状态和最终回复写回 Octopus。\n\n'
+        'runner 必须显式启用并配置 workspace, 默认 read_only + deny_all; '
+        'SDK 或 Codex 登录缺失时明确报错, 不冒充已执行。OpenAI API 模型'
+        '成员不是 Codex 产品 runner。',
   ),
 ];
 

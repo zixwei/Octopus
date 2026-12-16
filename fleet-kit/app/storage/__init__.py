@@ -951,6 +951,106 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_blackboard_tenant_idem
     ON blackboard_posts(tenant_id, client_idempotency_key)
     WHERE client_idempotency_key IS NOT NULL;
 
+-- ChatGPT/Codex official MCP OAuth (app/oauth_mcp.py). Dynamic clients are
+-- public clients: no client secret is issued or stored. Authorization codes
+-- and access/refresh tokens are stored only as SHA-256 hashes. A token is
+-- bound to one tenant + one registered agent + one MCP resource + scopes;
+-- tenant/agent API keys never enter these tables.
+CREATE TABLE IF NOT EXISTS oauth_clients (
+    client_id TEXT PRIMARY KEY,
+    client_name TEXT NOT NULL DEFAULT '',
+    redirect_uris_json TEXT NOT NULL,
+    grant_types_json TEXT NOT NULL,
+    response_types_json TEXT NOT NULL,
+    token_endpoint_auth_method TEXT NOT NULL DEFAULT 'none',
+    scope TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    revoked_at TEXT
+);
+CREATE TABLE IF NOT EXISTS oauth_authorization_codes (
+    code_hash TEXT PRIMARY KEY,
+    client_id TEXT NOT NULL,
+    tenant_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    redirect_uri TEXT NOT NULL,
+    resource TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    code_challenge TEXT NOT NULL,
+    code_challenge_method TEXT NOT NULL CHECK (code_challenge_method = 'S256'),
+    expires_at TEXT NOT NULL,
+    used_at TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_oauth_codes_expiry
+    ON oauth_authorization_codes(expires_at, used_at);
+CREATE TABLE IF NOT EXISTS oauth_tokens (
+    token_hash TEXT PRIMARY KEY,
+    token_type TEXT NOT NULL CHECK (token_type IN ('access', 'refresh')),
+    client_id TEXT NOT NULL,
+    tenant_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    resource TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    family_id TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    revoked_at TEXT,
+    created_at TEXT NOT NULL,
+    last_used_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_oauth_tokens_identity
+    ON oauth_tokens(tenant_id, agent_id, token_type, revoked_at, expires_at);
+CREATE INDEX IF NOT EXISTS idx_oauth_tokens_family
+    ON oauth_tokens(family_id, revoked_at);
+
+-- Hub-triggered Codex product runner (app/codex_runner.py). One persistent
+-- Codex thread per Octopus task/agent; runs/events are the write-back ledger
+-- for streamed app-server notifications and approval state. No Codex or
+-- OpenAI credential is stored here.
+CREATE TABLE IF NOT EXISTS codex_threads (
+    tenant_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    thread_id TEXT NOT NULL,
+    workspace_path TEXT NOT NULL DEFAULT '',
+    sandbox TEXT NOT NULL DEFAULT 'read_only',
+    approval_mode TEXT NOT NULL DEFAULT 'deny_all',
+    status TEXT NOT NULL DEFAULT 'idle',
+    last_error TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, agent_id, task_id),
+    UNIQUE (tenant_id, thread_id)
+);
+CREATE TABLE IF NOT EXISTS codex_runs (
+    run_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    thread_id TEXT,
+    reason TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'queued',
+    approval_state TEXT NOT NULL DEFAULT 'none',
+    final_response TEXT NOT NULL DEFAULT '',
+    error TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    completed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_codex_runs_task
+    ON codex_runs(tenant_id, agent_id, task_id, created_at);
+CREATE TABLE IF NOT EXISTS codex_events (
+    event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT NOT NULL,
+    tenant_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_codex_events_run
+    ON codex_events(run_id, event_id);
+
 """
 
 
