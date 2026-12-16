@@ -176,6 +176,7 @@ class _Pool:
         self.waiters = deque()  # FIFO tickets
         self.next_ticket = 0
         self.wal_ready = False
+        self._wal_lock = threading.Lock()
         self.draining = False
         self.returns_since_checkpoint = 0
         self.last_checkpoint_at = 0.0
@@ -206,16 +207,32 @@ class _Pool:
             conn.execute(f"PRAGMA busy_timeout = {int(self.cfg.busy_timeout_ms)}")
             conn.execute("PRAGMA wal_autocheckpoint = 1000")
             conn.execute(f"PRAGMA synchronous = {self.cfg.synchronous}")
-            with self.cond:
-                need_wal = not self.wal_ready
-            if need_wal and self.key != ":memory:":
-                row = conn.execute("PRAGMA journal_mode = WAL").fetchone()
-                mode = row[0] if row else None
-                if str(mode).lower() != "wal":
-                    raise RuntimeError(
-                        f"could not enable WAL journal mode (got {mode!r})")
-                with self.cond:
-                    self.wal_ready = True
+            if self.key != ":memory:" and not self.wal_ready:
+                # Serialize first-connection WAL setup per pool:
+                # PRAGMA journal_mode needs exclusive access and does
+                # not reliably honor busy_timeout, so two concurrent
+                # first creators (e.g. a background loop racing
+                # init_db on a fresh database) get "database is
+                # locked". Retry briefly for the cross-process case.
+                with self._wal_lock:
+                    if not self.wal_ready:
+                        deadline = time.monotonic() + 5.0
+                        while True:
+                            try:
+                                row = conn.execute(
+                                    "PRAGMA journal_mode = WAL").fetchone()
+                                break
+                            except sqlite3.OperationalError as exc:
+                                if ("locked" not in str(exc).lower()
+                                        or time.monotonic() >= deadline):
+                                    raise
+                                time.sleep(0.05)
+                        mode = row[0] if row else None
+                        if str(mode).lower() != "wal":
+                            raise RuntimeError(
+                                "could not enable WAL journal mode "
+                                f"(got {mode!r})")
+                        self.wal_ready = True
         except Exception:
             conn.close()
             raise
