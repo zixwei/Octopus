@@ -1,14 +1,23 @@
-import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../core/google_oauth.dart' show BrowserLauncher, launchSystemBrowser;
+
 /// Minimal Markdown renderer for skill detail pages (owner 2026-12-14):
-/// headings, tables, code blocks, lists, quotes, bold/code inline.
+/// headings (h1-h6), tables, code blocks, lists, quotes, bold/code inline.
+/// Links are tappable in paragraphs, lists, quotes, tables and headings:
+/// tap opens http/https in the system browser, long-press copies the URL.
+/// Other schemes (javascript:, file:, data:, relative paths, ...) are never
+/// opened; tapping them copies the URL instead (#kud2r6).
 /// No new package; unknown syntax falls back to plain text.
 class MarkdownView extends StatelessWidget {
-  const MarkdownView({super.key, required this.markdown});
+  const MarkdownView({super.key, required this.markdown, this.linkLauncher});
 
   final String markdown;
+
+  /// Opens a tapped http/https link. Defaults to [launchSystemBrowser]
+  /// (the existing no-new-dependency browser path); tests inject a fake.
+  final BrowserLauncher? linkLauncher;
 
   @override
   Widget build(BuildContext context) {
@@ -52,21 +61,20 @@ class MarkdownView extends StatelessWidget {
           rows.add(_cells(lines[i].trim()));
           i++;
         }
-        blocks.add(_table(theme, rows));
+        blocks.add(_table(context, theme, rows));
         continue;
       }
       final RegExpMatch? heading =
           RegExp(r'^(#{1,6})\s+(.*)$').firstMatch(trimmed);
       if (heading != null) {
         final int level = heading.group(1)!.length;
+        final TextStyle? style = _headingStyle(theme, level);
         blocks.add(Padding(
           padding: EdgeInsets.only(top: level <= 2 ? 16 : 12, bottom: 6),
-          child: Text(_inlineText(heading.group(2)!),
-              style: level == 1
-                  ? theme.textTheme.headlineSmall
-                  : level == 2
-                      ? theme.textTheme.titleLarge
-                      : theme.textTheme.titleMedium),
+          child: SelectableText.rich(
+            TextSpan(children: _linkSpans(context, heading.group(2)!, style)),
+            style: style,
+          ),
         ));
         i++;
         continue;
@@ -74,23 +82,34 @@ class MarkdownView extends StatelessWidget {
       if (trimmed.startsWith('- ') ||
           trimmed.startsWith('* ') ||
           RegExp(r'^\d+[.)]\s').hasMatch(trimmed)) {
-        final String marker =
-            RegExp(r'^\d+').hasMatch(trimmed) ? '' : '• ';
+        final String marker = RegExp(r'^\d+').hasMatch(trimmed) ? '' : '• ';
+        final TextStyle? style = theme.textTheme.bodyMedium;
         blocks.add(Padding(
           padding: const EdgeInsets.only(left: 16, bottom: 4),
-          child: SelectableText(
-              '$marker${_inlineText(trimmed.replaceFirst(RegExp(r"^([-*]|\d+[.)])\s+"), ""))}',
-              style: theme.textTheme.bodyMedium),
+          child: SelectableText.rich(
+            TextSpan(children: <InlineSpan>[
+              if (marker.isNotEmpty) TextSpan(text: marker, style: style),
+              ..._linkSpans(
+                  context,
+                  trimmed.replaceFirst(RegExp(r'^([-*]|\d+[.)])\s+'), ''),
+                  style),
+            ]),
+            style: style,
+          ),
         ));
         i++;
         continue;
       }
       if (trimmed.startsWith('> ')) {
+        final TextStyle? style =
+            theme.textTheme.bodyMedium?.copyWith(fontStyle: FontStyle.italic);
         blocks.add(Padding(
           padding: const EdgeInsets.only(left: 16, bottom: 6),
-          child: SelectableText(_inlineText(trimmed.substring(2)),
-              style: theme.textTheme.bodyMedium
-                  ?.copyWith(fontStyle: FontStyle.italic)),
+          child: SelectableText.rich(
+            TextSpan(
+                children: _linkSpans(context, trimmed.substring(2), style)),
+            style: style,
+          ),
         ));
         i++;
         continue;
@@ -100,11 +119,13 @@ class MarkdownView extends StatelessWidget {
         i++;
         continue;
       }
+      final TextStyle? style =
+          theme.textTheme.bodyMedium?.copyWith(height: 1.5);
       blocks.add(Padding(
         padding: const EdgeInsets.only(bottom: 8),
         child: SelectableText.rich(
-          TextSpan(children: _linkSpans(context, trimmed)),
-          style: theme.textTheme.bodyMedium?.copyWith(height: 1.5),
+          TextSpan(children: _linkSpans(context, trimmed, style)),
+          style: style,
         ),
       ));
       i++;
@@ -115,22 +136,40 @@ class MarkdownView extends StatelessWidget {
     );
   }
 
-  bool _isTableRow(String line) =>
-      line.contains('|') && line.length > 2;
+  /// h1-h3 keep the theme styles; h4-h6 step down from titleMedium so
+  /// every level is visually distinct (#kud2r6).
+  TextStyle? _headingStyle(ThemeData theme, int level) {
+    final TextStyle? base = theme.textTheme.titleMedium;
+    return switch (level) {
+      1 => theme.textTheme.headlineSmall,
+      2 => theme.textTheme.titleLarge,
+      3 => base,
+      4 => base?.copyWith(fontSize: 15.5),
+      5 => base?.copyWith(fontSize: 14.5),
+      _ => base?.copyWith(
+          fontSize: 13.5, color: theme.colorScheme.onSurfaceVariant),
+    };
+  }
+
+  bool _isTableRow(String line) => line.contains('|') && line.length > 2;
 
   bool _isTableSeparator(String line) =>
       _isTableRow(line) && RegExp(r'^[\|\s:\-]+$').hasMatch(line);
 
+  /// Raw cell text (trimmed only); inline markers and links are handled
+  /// by [_linkSpans] when the cell is rendered.
   List<String> _cells(String line) => line
       .replaceFirst(RegExp(r'^\|'), '')
       .replaceFirst(RegExp(r'\|$'), '')
       .split('|')
-      .map((String c) => _inlineText(c.trim()))
+      .map((String c) => c.trim())
       .toList();
 
-  Widget _table(ThemeData theme, List<List<String>> rows) {
-    final int cols = rows.map((List<String> r) => r.length).reduce(
-        (int a, int b) => a > b ? a : b);
+  Widget _table(
+      BuildContext context, ThemeData theme, List<List<String>> rows) {
+    final int cols = rows
+        .map((List<String> r) => r.length)
+        .reduce((int a, int b) => a > b ? a : b);
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
       child: Table(
@@ -146,12 +185,7 @@ class MarkdownView extends StatelessWidget {
                 for (int c = 0; c < cols; c++)
                   Padding(
                     padding: const EdgeInsets.all(8),
-                    child: SelectableText(
-                      c < rows[r].length ? rows[r][c] : '',
-                      style: theme.textTheme.bodySmall?.copyWith(
-                          fontWeight:
-                              r == 0 ? FontWeight.bold : FontWeight.normal),
-                    ),
+                    child: _tableCell(context, theme, rows, r, c),
                   ),
               ],
             ),
@@ -160,35 +194,103 @@ class MarkdownView extends StatelessWidget {
     );
   }
 
-  /// Link segments are tappable: tap copies the URL (no launcher pkg).
-  List<TextSpan> _linkSpans(BuildContext context, String text) {
-    final List<TextSpan> spans = <TextSpan>[];
+  Widget _tableCell(BuildContext context, ThemeData theme,
+      List<List<String>> rows, int r, int c) {
+    final TextStyle? style = theme.textTheme.bodySmall
+        ?.copyWith(fontWeight: r == 0 ? FontWeight.bold : FontWeight.normal);
+    return SelectableText.rich(
+      TextSpan(
+          children:
+              _linkSpans(context, c < rows[r].length ? rows[r][c] : '', style)),
+      style: style,
+    );
+  }
+
+  /// Inline spans with tappable links: tap opens http/https, long-press
+  /// copies. Non-http/https targets are never opened; tap copies instead.
+  List<InlineSpan> _linkSpans(
+      BuildContext context, String text, TextStyle? baseStyle) {
+    final List<InlineSpan> spans = <InlineSpan>[];
     final RegExp linkRe = RegExp(r'\[([^\]]+)\]\(([^)]+)\)');
     int last = 0;
     for (final RegExpMatch m in linkRe.allMatches(text)) {
       if (m.start > last) {
-        spans.add(TextSpan(text: _inlineText(text.substring(last, m.start))));
+        spans.add(TextSpan(
+            text: _inlineText(text.substring(last, m.start)),
+            style: baseStyle));
       }
-      final String url = m.group(2)!;
-      spans.add(TextSpan(
-        text: m.group(1),
-        style: TextStyle(
-          color: Theme.of(context).colorScheme.primary,
-          decoration: TextDecoration.underline,
+      final String url = _linkTarget(m.group(2)!);
+      // WidgetSpan + GestureDetector: a TextSpan recognizer cannot carry
+      // both tap-open and long-press-copy, and SelectableText's own
+      // selection gestures cancel span recognizers on hold.
+      spans.add(WidgetSpan(
+        alignment: PlaceholderAlignment.baseline,
+        baseline: TextBaseline.alphabetic,
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          child: GestureDetector(
+            onTap: () => _openLink(context, url),
+            onLongPress: () => _copyLink(context, url),
+            child: Text(
+              _inlineText(m.group(1)!),
+              style: (baseStyle ?? const TextStyle()).copyWith(
+                color: Theme.of(context).colorScheme.primary,
+                decoration: TextDecoration.underline,
+              ),
+            ),
+          ),
         ),
-        recognizer: TapGestureRecognizer()
-          ..onTap = () {
-            Clipboard.setData(ClipboardData(text: url));
-            ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text('链接已复制: $url')));
-          },
       ));
       last = m.end;
     }
     if (last < text.length) {
-      spans.add(TextSpan(text: _inlineText(text.substring(last))));
+      spans.add(
+          TextSpan(text: _inlineText(text.substring(last)), style: baseStyle));
     }
     return spans;
+  }
+
+  /// Link target without the optional `"title"` part or `<...>` wrapping.
+  String _linkTarget(String raw) {
+    String target = raw.trim().split(RegExp(r'\s+')).first;
+    if (target.startsWith('<') && target.endsWith('>') && target.length > 2) {
+      target = target.substring(1, target.length - 1);
+    }
+    return target;
+  }
+
+  /// Only http/https URLs with a host may leave the app.
+  Uri? _openableUri(String url) {
+    final Uri? uri = Uri.tryParse(url);
+    if (uri == null || uri.host.isEmpty) {
+      return null;
+    }
+    if (uri.scheme != 'http' && uri.scheme != 'https') {
+      return null;
+    }
+    return uri;
+  }
+
+  Future<void> _openLink(BuildContext context, String url) async {
+    final ScaffoldMessengerState messenger = ScaffoldMessenger.of(context);
+    final Uri? uri = _openableUri(url);
+    if (uri == null) {
+      await Clipboard.setData(ClipboardData(text: url));
+      messenger.showSnackBar(SnackBar(content: Text('不支持打开此链接, 已复制: $url')));
+      return;
+    }
+    try {
+      await (linkLauncher ?? launchSystemBrowser)(uri);
+    } catch (_) {
+      await Clipboard.setData(ClipboardData(text: url));
+      messenger.showSnackBar(SnackBar(content: Text('打开失败, 链接已复制: $url')));
+    }
+  }
+
+  Future<void> _copyLink(BuildContext context, String url) async {
+    final ScaffoldMessengerState messenger = ScaffoldMessenger.of(context);
+    await Clipboard.setData(ClipboardData(text: url));
+    messenger.showSnackBar(SnackBar(content: Text('链接已复制: $url')));
   }
 
   /// Strip inline markers, keep link text with its URL visible.
