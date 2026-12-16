@@ -328,3 +328,305 @@ def test_secret_shaped_category_and_task_id_refused(client):
     r = client.patch(f"/memories/{entry['memory_id']}",
                      json={"category": fake}, headers=M1)
     assert r.status_code == 400
+
+
+def test_bulk_import_markdown_idempotent_and_export(client):
+    md = "# 舰队记忆\n\n总则内容\n\n## 分工\n\nxuse 管 Octopus\n\n## 决定\n\n先 Windows\n"
+    r = client.post("/memories/import", headers=ADMIN, json={
+        "markdown": md, "title": "舰队记忆", "layer": "shared",
+        "category": "导入", "source": "GitHub AI-Fleet-memories"})
+    assert r.status_code == 200, r.text
+    assert r.json() == {"created": 3, "updated": 0, "skipped": 0,
+                        "errors": [], "total": 3}
+    # Re-import identical: all skipped, no duplicates.
+    r = client.post("/memories/import", headers=ADMIN, json={
+        "markdown": md, "title": "舰队记忆", "layer": "shared"})
+    assert r.json()["skipped"] == 3 and r.json()["created"] == 0
+    # Changed section updates in place.
+    r = client.post("/memories/import", headers=ADMIN, json={
+        "items": [{"title": "分工", "content": "xuse 管 Octopus, wuse 复核"}],
+        "layer": "shared"})
+    assert r.json()["updated"] == 1
+    listed = client.get("/memories?layer=shared", headers=M2).json()["memories"]
+    assert len(listed) == 3
+    # Export round-trips.
+    exp = client.get("/memories/export?layer=shared", headers=ADMIN).json()
+    assert exp["total"] == 3
+    assert "## 分工" in exp["markdown"]
+    r = client.post("/memories/import", headers=ADMIN,
+                    json={"items": exp["items"], "layer": "shared"})
+    assert r.json()["skipped"] == 3
+
+
+def test_bulk_import_per_item_errors_not_fatal(client):
+    r = client.post("/memories/import", headers=M1, json={
+        "layer": "shared",
+        "items": [{"title": "好条目", "content": "ok"},
+                  {"title": "", "content": "no title"},
+                  {"title": "坏条目", "content": ""}]})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["created"] == 1 and len(body["errors"]) == 2
+    r = client.post("/memories/import", headers=M1, json={"items": []})
+    assert r.status_code == 400
+
+
+def test_export_markdown_round_trips_verbatim(client):
+    # F1: heading-shaped content, fenced headings, an unclosed fence,
+    # the marker line itself, an already-escaped heading and a title
+    # newline must survive export -> re-import byte for byte, both
+    # into the same library (all skipped, nothing truncated) and
+    # into an emptied one (recreated identical).
+    samples = [
+        {"title": "含节", "content": "开头\n\n## 内容里的节\n\n节正文",
+         "category": "决定", "source": "主人令"},
+        {"title": "围栏", "content": "代码:\n\n```\n## 围栏注释\n```\n\n完"},
+        {"title": "未闭合", "content": "```\n## 围栏里没闭合"},
+        {"title": "标记行",
+         "content": "<!-- octopus-memory-entry -->\n\\## 已转义标题"},
+        {"title": "# 井号标题", "content": "标题以井号开头"},
+        {"title": "标题\n换行", "content": "正文",
+         "valid_until": "2027-01-01T00:00:00+00:00"},
+        {"title": "反斜杠空格",
+         "content": "\\ ## x\n\\ <!-- octopus-memory-entry -->"},
+    ]
+    r = client.post("/memories/import", headers=ADMIN,
+                    json={"items": samples, "layer": "shared"})
+    assert r.json()["created"] == len(samples), r.text
+    exp = client.get("/memories/export?layer=shared", headers=ADMIN).json()
+    assert exp["total"] == len(samples)
+    # Same library: every entry recognised identical, none truncated
+    # or duplicated.
+    r = client.post("/memories/import", headers=ADMIN,
+                    json={"markdown": exp["markdown"], "layer": "shared"})
+    assert r.json() == {"created": 0, "updated": 0,
+                        "skipped": len(samples), "errors": [],
+                        "total": len(samples)}, r.text
+    # Emptied library: recreated verbatim, fields included.
+    for m in exp["items"]:
+        listed = client.get("/memories?layer=shared",
+                            headers=ADMIN).json()["memories"]
+        mid = next(x["memory_id"] for x in listed
+                   if x["title"] == m["title"])
+        assert client.delete(f"/memories/{mid}",
+                             headers=ADMIN).status_code == 200
+    r = client.post("/memories/import", headers=ADMIN,
+                    json={"markdown": exp["markdown"], "layer": "shared"})
+    assert r.json()["created"] == len(samples), r.text
+    back = {m["title"]: m for m in client.get(
+        "/memories/export?layer=shared", headers=ADMIN).json()["items"]}
+    for want in samples:
+        got = back[want["title"]]
+        assert got["content"] == want["content"]
+        assert got["category"] == want.get("category", "")
+        assert got["source"] == want.get("source", "")
+        assert got["valid_until"] == want.get("valid_until")
+
+
+def test_import_field_only_changes_are_not_skipped(client):
+    # F2: category/source/valid_until/important changes land even
+    # when the content is unchanged; unmentioned fields are kept.
+    base = {"title": "字段", "content": "正文", "category": "旧类",
+            "source": "旧源"}
+    r = client.post("/memories/import", headers=ADMIN,
+                    json={"items": [base], "layer": "shared"})
+    assert r.json()["created"] == 1
+    changed = dict(base, category="新类", source="新源",
+                   valid_until="2027-06-01T00:00:00+00:00",
+                   important=True)
+    r = client.post("/memories/import", headers=ADMIN,
+                    json={"items": [changed], "layer": "shared"})
+    assert r.json()["updated"] == 1 and r.json()["skipped"] == 0, r.text
+    got = client.get("/memories/export?layer=shared",
+                     headers=ADMIN).json()["items"][0]
+    assert got["category"] == "新类" and got["source"] == "新源"
+    assert got["valid_until"] == "2027-06-01T00:00:00+00:00"
+    assert got["important"] is True
+    # Identical re-import skips; content-only change keeps fields.
+    r = client.post("/memories/import", headers=ADMIN,
+                    json={"items": [changed], "layer": "shared"})
+    assert r.json()["skipped"] == 1
+    r = client.post("/memories/import", headers=ADMIN, json={
+        "items": [{"title": "字段", "content": "新正文"}], "layer": "shared"})
+    assert r.json()["updated"] == 1
+    got = client.get("/memories/export?layer=shared",
+                     headers=ADMIN).json()["items"][0]
+    assert got["content"] == "新正文" and got["category"] == "新类"
+    assert got["important"] is True
+    assert got["valid_until"] == "2027-06-01T00:00:00+00:00"
+    # A duplicate later in the same batch compares against the
+    # updated row, not the stale pre-batch snapshot.
+    dup = {"title": "字段", "content": "新正文", "category": "三类"}
+    r = client.post("/memories/import", headers=ADMIN,
+                    json={"items": [dup, dup], "layer": "shared"})
+    assert r.json()["updated"] == 1 and r.json()["skipped"] == 1, r.text
+
+
+def test_import_important_flip_by_agent_waits_pending(client):
+    # F2 pending口径: an agent raising important on a shared entry
+    # via import goes pending until the tenant confirms.
+    entry = _add(client, M1, title="升重要", layer="shared").json()
+    r = client.post("/memories/import", headers=M1, json={
+        "items": [{"title": "升重要", "content": "内容",
+                   "important": True}], "layer": "shared"})
+    assert r.json()["updated"] == 1, r.text
+    titles = [m["title"] for m in
+              client.get("/memories", headers=M2).json()["memories"]]
+    assert "升重要" not in titles
+    r = client.post(f"/memories/{entry['memory_id']}/confirm",
+                    headers=ADMIN)
+    assert r.status_code == 200, r.text
+    got = client.get(f"/memories/{entry['memory_id']}", headers=M2).json()
+    assert got["important"] is True and got["status"] == "active"
+
+
+def test_duplicate_titles_round_trip_by_memory_id(client):
+    # F1'': same-layer duplicate titles are allowed, so export must
+    # carry memory_id (items + markdown marker) and import must
+    # match by id -- otherwise re-import collapses the pair onto
+    # one row (empty library) or rewrites a row every time (same
+    # library, never converging to all-skipped).
+    first = _add(client, ADMIN, title="重复条", content="第一版",
+                 layer="shared", category="甲", source="源一").json()
+    second = _add(client, ADMIN, title="重复条", content="第二版",
+                  layer="shared", category="乙", source="源二").json()
+    ids = {first["memory_id"], second["memory_id"]}
+    assert len(ids) == 2
+    want = {("重复条", "第一版", "甲", "源一"),
+            ("重复条", "第二版", "乙", "源二")}
+
+    def exported():
+        return client.get("/memories/export?layer=shared",
+                          headers=ADMIN).json()
+
+    def fields(items):
+        return {(m["title"], m["content"], m["category"], m["source"])
+                for m in items}
+
+    exp = exported()
+    assert exp["total"] == 2 and fields(exp["items"]) == want
+    assert {m["memory_id"] for m in exp["items"]} == ids
+    # Same library: both forms all-skip, versions untouched.
+    for payload in ({"items": exp["items"]},
+                    {"markdown": exp["markdown"]}):
+        r = client.post("/memories/import", headers=ADMIN,
+                        json={**payload, "layer": "shared"})
+        assert r.json() == {"created": 0, "updated": 0, "skipped": 2,
+                            "errors": [], "total": 2}, r.text
+    versions = {m["memory_id"]: m["version"] for m in client.get(
+        "/memories?layer=shared", headers=ADMIN).json()["memories"]}
+    assert versions == {mid: 1 for mid in ids}
+    # Empty library, markdown form: both rows recreated verbatim
+    # under their exported ids, and the same file then all-skips.
+    for mid in ids:
+        assert client.delete(f"/memories/{mid}",
+                             headers=ADMIN).status_code == 200
+    r = client.post("/memories/import", headers=ADMIN, json={
+        "markdown": exp["markdown"], "layer": "shared"})
+    assert r.json() == {"created": 2, "updated": 0, "skipped": 0,
+                        "errors": [], "total": 2}, r.text
+    back = exported()
+    assert fields(back["items"]) == want
+    assert {m["memory_id"] for m in back["items"]} == ids
+    r = client.post("/memories/import", headers=ADMIN, json={
+        "markdown": exp["markdown"], "layer": "shared"})
+    assert r.json()["skipped"] == 2 and r.json()["created"] == 0
+    # Empty library, items form: same, both rows verbatim.
+    for mid in ids:
+        assert client.delete(f"/memories/{mid}",
+                             headers=ADMIN).status_code == 200
+    r = client.post("/memories/import", headers=ADMIN, json={
+        "items": exp["items"], "layer": "shared"})
+    assert r.json()["created"] == 2 and r.json()["errors"] == [], r.text
+    back = exported()
+    assert fields(back["items"]) == want
+    assert {m["memory_id"] for m in back["items"]} == ids
+    r = client.post("/memories/import", headers=ADMIN, json={
+        "items": exp["items"], "layer": "shared"})
+    assert r.json()["skipped"] == 2 and r.json()["updated"] == 0
+
+
+def test_import_memory_id_cannot_overwrite_others_or_foreign(client):
+    # An id matches only this tenant's visible rows, and changing
+    # someone else's entry by id is refused like PATCH; a foreign
+    # tenant's id creates a fresh row there, never touches the
+    # original and never 500s on the id collision.
+    entry = _add(client, M1, title="别人的", content="原内容",
+                 layer="shared").json()
+    forged = {"memory_id": entry["memory_id"], "title": "别人的",
+              "content": "改掉的内容", "layer": "shared"}
+    r = client.post("/memories/import", headers=M2,
+                    json={"items": [forged], "layer": "shared"})
+    assert r.json()["updated"] == 0 and len(r.json()["errors"]) == 1
+    got = client.get(f"/memories/{entry['memory_id']}", headers=M1).json()
+    assert got["content"] == "原内容" and got["version"] == 1
+    # Identical by id is a skip, not an error and not a rewrite.
+    same = dict(forged, content="原内容")
+    r = client.post("/memories/import", headers=M2,
+                    json={"items": [same], "layer": "shared"})
+    assert r.json()["skipped"] == 1 and r.json()["errors"] == []
+    # Cross-tenant: created under a fresh id, original untouched.
+    r = client.post("/memories/import", headers=ADMIN_B,
+                    json={"items": [forged], "layer": "shared"})
+    assert r.json()["created"] == 1 and r.json()["errors"] == [], r.text
+    foreign = client.get("/memories/export?layer=shared",
+                         headers=ADMIN_B).json()["items"]
+    assert len(foreign) == 1
+    assert foreign[0]["memory_id"] != entry["memory_id"]
+    got = client.get(f"/memories/{entry['memory_id']}", headers=M1).json()
+    assert got["content"] == "原内容" and got["version"] == 1
+
+
+def test_foreign_export_reimport_converges(client):
+    # F1 triple-prime: an id held by a row the importer cannot match (another
+    # tenant's, or an invisible private row) creates a copy under a
+    # fresh id, but the file-id -> fresh-id mapping is not stored,
+    # so re-importing the same foreign file must converge by full
+    # field tuple instead of creating fresh copies every time --
+    # duplicate titles included, both items and markdown forms.
+    _add(client, ADMIN, title="重复条", content="第一版",
+         layer="shared", category="甲", source="源一")
+    _add(client, ADMIN, title="重复条", content="第二版",
+         layer="shared", category="乙", source="源二")
+    _add(client, ADMIN, title="唯一条", content="唯一内容",
+         layer="shared")
+    exp = client.get("/memories/export?layer=shared",
+                     headers=ADMIN).json()
+    assert exp["total"] == 3
+    r = client.post("/memories/import", headers=ADMIN_B,
+                    json={"items": exp["items"], "layer": "shared"})
+    assert r.json() == {"created": 3, "updated": 0, "skipped": 0,
+                        "errors": [], "total": 3}, r.text
+    for payload in ({"items": exp["items"]},
+                    {"markdown": exp["markdown"]},
+                    {"items": exp["items"]}):
+        r = client.post("/memories/import", headers=ADMIN_B,
+                        json={**payload, "layer": "shared"})
+        assert r.json() == {"created": 0, "updated": 0, "skipped": 3,
+                            "errors": [], "total": 3}, r.text
+    rows = client.get("/memories/export?layer=shared",
+                      headers=ADMIN_B).json()["items"]
+    assert len(rows) == 3
+    assert {(m["title"], m["content"]) for m in rows} == {
+        ("重复条", "第一版"), ("重复条", "第二版"),
+        ("唯一条", "唯一内容")}
+    # Invisible id (someone else's private row), same convergence,
+    # and the original private row stays untouched and unreadable.
+    secret = _add(client, M1, title="私人条", content="私人内容").json()
+    item = {"memory_id": secret["memory_id"], "title": "私人条",
+            "content": "私人内容", "layer": "private"}
+    r = client.post("/memories/import", headers=M2,
+                    json={"items": [item], "layer": "private"})
+    assert r.json()["created"] == 1 and r.json()["errors"] == [], r.text
+    r = client.post("/memories/import", headers=M2,
+                    json={"items": [item], "layer": "private"})
+    assert r.json() == {"created": 0, "updated": 0, "skipped": 1,
+                        "errors": [], "total": 1}, r.text
+    mine = client.get("/memories/export?layer=private",
+                      headers=M2).json()["items"]
+    assert len(mine) == 1
+    assert mine[0]["memory_id"] != secret["memory_id"]
+    got = client.get(f"/memories/{secret['memory_id']}", headers=M1).json()
+    assert got["content"] == "私人内容" and got["version"] == 1
+    assert client.get(f"/memories/{secret['memory_id']}",
+                      headers=M2).status_code == 404

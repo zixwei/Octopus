@@ -56,6 +56,8 @@ xuse 补充的取舍 (难点在规矩不在技术, 按现行舰队规矩 G-31 �
 ```
 GET    /memories?layer=&category=&q=&include_archived=   列表 (过期排最后)
 POST   /memories                                          写一条 (201)
+POST   /memories/import                                   批量导入 items/markdown (按标题拆条, 围栏内标题不拆; 带 memory_id 按 id 优先匹配 (导出条目), 无 id 按同层同名全字段幂等, 外来 id 回导按全字段元组收敛不重复建条, 字段变更走更新, 未提字段保留; 一次最多 500 条)
+GET    /memories/export                                   导出可见记忆 items + markdown (markdown 带条目元数据标记并转义标题形内容行/标题换行, 回导逐字无损)
 GET    /memories/{id}                                     读一条
 PATCH  /memories/{id}                                     改 (旧版进历史)
 DELETE /memories/{id}                                     删 (含历史)
@@ -72,7 +74,8 @@ POST   /memories/{id}/rollback {version}                  回滚到某版
 (有效期, 可空)。响应带署名 (author)、status
 (active/pending/archived)、expired 标记、version。
 
-上限: 标题 200 字、内容 20000 字、分类 64 字、来源 500 字。
+上限: 标题 200 字、内容 100000 字、分类 64 字、来源 500 字;
+条数无上限 (SQLite), 列表一次返回全部可见条目。
 写入审计只记 id/层/标题/状态/版本, 不记内容。
 
 ## agent 用法 (agent_connect.py)
@@ -99,7 +102,7 @@ agent_connect.py memory rollback <id> 1
 
 ## 程序里
 
-顶栏书本图标进「记忆」页: 按层筛选, 记一条/编辑/删除, 待确认的
+顶栏书本图标进「记忆」页: 按层筛选, 记一条/批量导入/导出/编辑/删除, 待确认的
 重要决定在这里点「确认」, 过期条目标记「已过期」。新建默认私有,
 共享要显式选, 和 Hub 口径一致。
 

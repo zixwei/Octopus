@@ -88,6 +88,63 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
     }
   }
 
+  Future<void> _import() async {
+    final Map<String, dynamic>? body =
+        await showDialog<Map<String, dynamic>>(
+      context: context,
+      builder: (BuildContext ctx) => const _MemoryImportDialog(),
+    );
+    if (body == null || !mounted) return;
+    try {
+      final Map<String, dynamic> result =
+          await ref.read(apiClientProvider).importMemories(body);
+      final int errors = (result['errors'] as List<dynamic>? ?? const [])
+          .length;
+      _snack('导入完成: 新增 ${result['created']}, 更新 ${result['updated']}, '
+          '跳过 ${result['skipped']}${errors > 0 ? ', 失败 $errors' : ''}');
+      await _load();
+    } on ApiException catch (e) {
+      if (mounted) _snack('导入失败: ${e.message}');
+    } catch (_) {
+      if (mounted) _snack('导入失败, 请重试');
+    }
+  }
+
+  Future<void> _export() async {
+    try {
+      final Map<String, dynamic> result = await ref
+          .read(apiClientProvider)
+          .exportMemories(layer: _layerFilter);
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (BuildContext ctx) => AlertDialog(
+          title: Text('导出记忆 (${result['total']} 条)'),
+          content: SizedBox(
+            width: 560,
+            child: SingleChildScrollView(
+              child: SelectableText(
+                (result['markdown'] as String? ?? '').isEmpty
+                    ? '还没有可导出的记忆'
+                    : result['markdown'] as String,
+              ),
+            ),
+          ),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('关闭'),
+            ),
+          ],
+        ),
+      );
+    } on ApiException catch (e) {
+      if (mounted) _snack('导出失败: ${e.message}');
+    } catch (_) {
+      if (mounted) _snack('导出失败, 请重试');
+    }
+  }
+
   Future<void> _confirm(MemoryEntry entry) async {
     if (_busyIds.contains(entry.memoryId)) return;
     setState(() => _busyIds.add(entry.memoryId));
@@ -154,6 +211,16 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
                   tooltip: '刷新',
                   onPressed: _loading ? null : _load,
                   icon: const Icon(Icons.refresh),
+                ),
+                OutlinedButton.icon(
+                  onPressed: _import,
+                  icon: const Icon(Icons.upload_file_outlined),
+                  label: const Text('批量导入'),
+                ),
+                OutlinedButton.icon(
+                  onPressed: _export,
+                  icon: const Icon(Icons.download_outlined),
+                  label: const Text('导出'),
                 ),
                 FilledButton.icon(
                   onPressed: () => _edit(),
@@ -458,6 +525,103 @@ class _MemoryEditDialogState extends State<_MemoryEditDialog> {
             });
           },
           child: const Text('保存'),
+        ),
+      ],
+    );
+  }
+}
+
+/// 批量导入: 粘贴 Markdown (按 #/## 标题拆条) 整份导入, 同层同名
+/// 幂等更新不重复。GitHub 记忆文件/MEMORY.md 直接粘进来即可。
+class _MemoryImportDialog extends StatefulWidget {
+  const _MemoryImportDialog();
+
+  @override
+  State<_MemoryImportDialog> createState() => _MemoryImportDialogState();
+}
+
+class _MemoryImportDialogState extends State<_MemoryImportDialog> {
+  final TextEditingController _title = TextEditingController(text: '导入记忆');
+  final TextEditingController _markdown = TextEditingController();
+  final TextEditingController _source = TextEditingController();
+  String _layer = 'shared';
+
+  @override
+  void dispose() {
+    _title.dispose();
+    _markdown.dispose();
+    _source.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('批量导入记忆'),
+      content: SizedBox(
+        width: 560,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            const Text('粘贴 Markdown, 按 #/## 标题拆成多条; '
+                '同层同名只更新不重复。密钥不要放这里。'),
+            const SizedBox(height: AppSpacing.sm),
+            TextField(
+              controller: _title,
+              decoration: const InputDecoration(labelText: '文档标题'),
+            ),
+            const SizedBox(height: AppSpacing.sm),
+            TextField(
+              controller: _source,
+              decoration: const InputDecoration(
+                  labelText: '来源 (可选, 如 GitHub AI-Fleet-memories)'),
+            ),
+            const SizedBox(height: AppSpacing.sm),
+            Wrap(
+              spacing: AppSpacing.sm,
+              children: <Widget>[
+                for (final (String value, String label)
+                    in const <(String, String)>[
+                  ('shared', '共享'),
+                  ('private', '私有'),
+                ])
+                  ChoiceChip(
+                    label: Text(label),
+                    selected: _layer == value,
+                    onSelected: (_) => setState(() => _layer = value),
+                  ),
+              ],
+            ),
+            const SizedBox(height: AppSpacing.sm),
+            TextField(
+              controller: _markdown,
+              minLines: 8,
+              maxLines: 14,
+              decoration: const InputDecoration(
+                labelText: 'Markdown 内容',
+                alignLabelWithHint: true,
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          onPressed: () {
+            if (_markdown.text.trim().isEmpty) return;
+            Navigator.of(context).pop(<String, dynamic>{
+              'markdown': _markdown.text,
+              'title': _title.text.trim(),
+              'source': _source.text.trim(),
+              'layer': _layer,
+            });
+          },
+          child: const Text('导入'),
         ),
       ],
     );
