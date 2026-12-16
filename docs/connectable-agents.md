@@ -120,4 +120,6 @@ runner。OpenAI API 模型成员和网页 GPT 每日攒批与这两条产品路�
 每日攒批只是人工兜底。
 
 完整步骤, scopes, runner 配置, 官方出处和 UNKNOWN 见
-chatgpt-codex-connect.md。
+chatgpt-codex-connect.md。五家本体判定, API 冒充守卫与握手状态
+见 native-agent-audit.md: 本体成员不能改成准实时/日询档,
+无 OAuth/runner 握手证据显示待本体握手, 不算已连接。
