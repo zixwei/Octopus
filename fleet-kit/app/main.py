@@ -1762,8 +1762,10 @@ class RelayTaskIn(BaseModel):
     agent_id: str = Field(min_length=1)
     title: str | None = None
     task_class: str | None = None
-    level: str = Field(default="normal",
-                       pattern=r"^(urgent|normal|notice)$")
+    # None (omitted) resolves by sender in _resolve_wake_level:
+    # owner/console urgent, agent normal (gap 3, same as TaskIn).
+    level: str | None = Field(default=None,
+                              pattern=r"^(urgent|normal|notice)$")
 
 
 def _validate_task_project(
@@ -2674,6 +2676,7 @@ def relay_task(task_id: str, body: RelayTaskIn, auth=Depends(require_task_auth))
             headers={"X-Trace-Id": trace_id},
         )
     title = body.title if body.title is not None else f"Relay of {source['title']}"
+    wake_level = _resolve_wake_level(body.level, auth.get("agent_id"))
     # Only COMPLETED artifacts are carried; still-UPLOADING ones are not.
     completed_artifacts = [
         a for a in artifact_service.list_artifacts(source)
@@ -2687,7 +2690,7 @@ def relay_task(task_id: str, body: RelayTaskIn, auth=Depends(require_task_auth))
             task_id=follow_up_id,
             group_id=None,
             relayed_from_task_id=source["task_id"],
-            level=body.level,
+            level=wake_level,
             parent_task_id=effective_parent_id,
             dispatch_depth=dispatch_depth,
         )
@@ -2725,7 +2728,7 @@ def relay_task(task_id: str, body: RelayTaskIn, auth=Depends(require_task_auth))
         wake_notify.notify(tenant_id, body.agent_id, "task_assigned",
                            task_id=task["task_id"],
                            sender_agent_id=auth.get("agent_id"),
-                           level=body.level)
+                           level=wake_level)
     return {
         "task": task,
         "relayed_from": source["task_id"],
@@ -4606,8 +4609,10 @@ class FleetTaskIn(BaseModel):
     reviewer: str | None = Field(default=None, max_length=128)
     assignee: str | None = Field(default=None, max_length=128)
     acceptance: str = Field(default="", max_length=2000)
-    level: str = Field(default="normal",
-                       pattern=r"^(urgent|normal|notice)$")
+    # None (omitted) resolves by sender in _resolve_wake_level:
+    # owner/console urgent, agent normal (gap 3, same as TaskIn).
+    level: str | None = Field(default=None,
+                              pattern=r"^(urgent|normal|notice)$")
 
 
 class FleetClaimIn(BaseModel):
@@ -4737,17 +4742,18 @@ def fleet_add_task(body: FleetTaskIn, auth=Depends(require_api_key)):
             cost_service.assert_can_accept(auth["tenant_id"], assignee)
         except cost_service.CostError_ as exc:
             raise HTTPException(status_code=exc.status, detail=exc.message)
+    wake_level = _resolve_wake_level(body.level, auth.get("agent_id"))
     t = _fleet_call(fleet_service.add_task, auth["tenant_id"], auth, body.task_id,
                     body.title, body.depends_on, body.hub_task_id,
                     reviewer=reviewer, assignee=assignee,
-                    level=body.level, acceptance=body.acceptance)
+                    level=wake_level, acceptance=body.acceptance)
     if assignee:
         # urgent wakes now, normal batches, notice never pushes; the
         # fleet_dispatch delivery itself is the watch/heartbeat payload.
         wake_notify.notify(auth["tenant_id"], assignee,
                            "task_assigned", task_id=body.task_id,
                            sender_agent_id=auth.get("agent_id"),
-                           level=body.level)
+                           level=wake_level)
     if auth.get("agent_id") is not None:
         orchestration.record_agent_dispatch(
             auth["tenant_id"], auth["agent_id"], assignee,

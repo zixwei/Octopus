@@ -9,6 +9,8 @@ auto-invoke near_realtime API members.
   @mention is no longer forced back to normal by the facade).
 - POST /tasks/{id}/messages calls maybe_auto_invoke(reason="message")
   and api_adapter allows that reason.
+- F1/F2 (wuse review): POST /fleet/tasks and relay resolve an
+  omitted level by sender too; remote MCP send_task likewise.
 """
 import ast
 import json
@@ -24,7 +26,8 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from app import api_adapter, config, storage, wake_notify  # noqa: E402
 from app.identity.keyhash import hash_key_map  # noqa: E402
-from app.main import MessageIn, TaskIn, _resolve_wake_level  # noqa: E402
+from app.main import (  # noqa: E402
+    FleetTaskIn, MessageIn, RelayTaskIn, TaskIn, _resolve_wake_level)
 
 TENANT_KEYS = {"key-a": "tenant-a"}
 AGENT_KEYS = {
@@ -200,3 +203,92 @@ def test_mcp_group_send_level_defaults_none():
         fn.args.defaults))
     assert isinstance(defaults["level"], ast.Constant)
     assert defaults["level"].value is None
+
+
+def test_fleet_and_relay_level_defaults_none():
+    assert FleetTaskIn(task_id="T-1", title="t").level is None
+    assert RelayTaskIn(agent_id="coder").level is None
+
+
+def test_fleet_task_omitted_level_resolves_by_sender(client):
+    # F1: owner fleet dispatch, level omitted -> urgent.
+    r = client.post("/fleet/tasks", json={
+        "task_id": "T-G34-OWNER", "title": "owner card",
+        "reviewer": "reviewer", "assignee": "coder"}, headers=ADMIN)
+    assert r.status_code == 200, r.text
+    # Agent fleet dispatch, level omitted -> normal.
+    r = client.post("/fleet/tasks", json={
+        "task_id": "T-G34-AGENT", "title": "agent card",
+        "reviewer": "console", "assignee": "coder"}, headers=REVIEWER)
+    assert r.status_code == 200, r.text
+    # Explicit level still wins for the owner.
+    r = client.post("/fleet/tasks", json={
+        "task_id": "T-G34-EXPLICIT", "title": "explicit card",
+        "reviewer": "reviewer", "assignee": "coder",
+        "level": "normal"}, headers=ADMIN)
+    assert r.status_code == 200, r.text
+    levels = dict(_watch_levels(client))
+    assert levels["T-G34-OWNER"] == "urgent"
+    assert levels["T-G34-AGENT"] == "normal"
+    assert levels["T-G34-EXPLICIT"] == "normal"
+
+
+def _completed_task(client, title):
+    r = client.post("/tasks", json={"agent_id": "coder", "title": title,
+                                    "level": "normal"}, headers=ADMIN)
+    assert r.status_code == 200, r.text
+    task_id = r.json()["task_id"]
+    for status in ("working", "completed"):
+        r = client.post(f"/tasks/{task_id}/status",
+                        json={"status": status}, headers=CODER)
+        assert r.status_code == 200, r.text
+    return task_id
+
+
+def test_relay_omitted_level_resolves_by_sender(client):
+    # F2: owner relay, level omitted -> urgent for the recipient.
+    source = _completed_task(client, "relay owner source")
+    r = client.post(f"/tasks/{source}/relay",
+                    json={"agent_id": "reviewer"}, headers=ADMIN)
+    assert r.status_code == 200, r.text
+    owner_follow = r.json()["task"]["task_id"]
+    assert dict(_watch_levels(client, REVIEWER))[owner_follow] == "urgent"
+
+    # Agent relay, level omitted -> normal.
+    source = _completed_task(client, "relay agent source")
+    r = client.post(f"/tasks/{source}/relay",
+                    json={"agent_id": "coder"}, headers=REVIEWER)
+    assert r.status_code == 200, r.text
+    agent_follow = r.json()["task"]["task_id"]
+    assert dict(_watch_levels(client))[agent_follow] == "normal"
+
+    # Explicit level still wins for the owner.
+    source = _completed_task(client, "relay explicit source")
+    r = client.post(f"/tasks/{source}/relay",
+                    json={"agent_id": "reviewer", "level": "normal"},
+                    headers=ADMIN)
+    assert r.status_code == 200, r.text
+    explicit_follow = r.json()["task"]["task_id"]
+    assert dict(_watch_levels(client, REVIEWER))[explicit_follow] == "normal"
+
+
+def test_remote_mcp_send_task_omitted_level_resolves_by_sender(client):
+    def send(headers, title, **extra):
+        r = client.post("/mcp", headers=headers, json={
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "send_task", "arguments": {
+                "agent_id": "coder", "title": title, **extra}}})
+        assert r.status_code == 200, r.text
+        res = r.json()["result"]
+        assert res["isError"] is False, res
+        return json.loads(res["content"][0]["text"])["data"]["task_id"]
+
+    # Tenant credential dispatches as console/owner -> urgent.
+    owner_task = send(ADMIN, "mcp owner")
+    # Agent credential -> normal; explicit level wins either way.
+    agent_task = send(REVIEWER, "mcp agent")
+    explicit_task = send(ADMIN, "mcp explicit", level="normal")
+    levels = dict(_watch_levels(client))
+    assert levels[owner_task] == "urgent"
+    assert levels[agent_task] == "normal"
+    assert levels[explicit_task] == "normal"
