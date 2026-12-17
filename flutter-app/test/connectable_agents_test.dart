@@ -8,7 +8,7 @@ void main() {
   test('可连接 agent 目录: 按厂商列出, 指引与形态齐全', () {
     expect(
       connectableAgentCatalog.map((ConnectableAgentDef d) => d.id),
-      <String>['muse', 'gemini', 'antigravity', 'manus', 'cue', 'grok', 'grok-bot', 'cursor', 'perplexity', 'claude', 'chatgpt', 'codex'],
+      <String>['gemini', 'antigravity', 'manus', 'cue', 'grok', 'grok-bot', 'cursor', 'perplexity', 'claude', 'chatgpt', 'codex', 'muse'],
     );
     for (final ConnectableAgentDef def in connectableAgentCatalog) {
       expect(def.name, isNotEmpty, reason: def.id);
@@ -23,9 +23,10 @@ void main() {
           reason: def.id);
       expect(vendorKey(def.name), def.id, reason: def.id);
     }
-    // Muse 置顶: 本体引导未握手, 自报未验真, 不称已适配本体。
+    // Muse 与其他 agent 同等目录位置 (不置顶、不特殊排序):
+    // 本体引导未握手, 自报未验真, 不称已适配本体。
     final ConnectableAgentDef muse = connectableAgentById('muse')!;
-    expect(connectableAgentCatalog.first.id, 'muse');
+    expect(connectableAgentCatalog.first.id, isNot('muse'));
     expect(muse.vendorLabel, 'Meta');
     expect(muse.bodyStatus, 'body-guide-unverified');
     expect(muse.nativeOnly, isFalse);

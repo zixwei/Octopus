@@ -1,6 +1,8 @@
 # Muse 连接 Octopus
 
-Agents 页「可连接的 agent」目录置顶 Muse 入口。本体判定:
+Agents 页「可连接的 agent」目录里有 Muse 入口, 与其他 agent
+同等展示、不置顶 (Octopus 连接的是各类 agent, 不是只连 Muse)。
+本体判定:
 `body-guide-unverified` — 有本体连接引导 (连接码交给 Muse 本体
 redeem), 但产品是自报的, Hub 没有握手验证 redeem 者真是主人的
 Muse 本体; Muse 里的历史会话/任务还没有同步进 Octopus, 会话
@@ -8,7 +10,8 @@ Muse 本体; Muse 里的历史会话/任务还没有同步进 Octopus, 会话
 
 ## 主人侧 (桌面端, 一键)
 
-1. Agents 页点 Muse 入口, 看指引后点「添加成员」。
+1. Agents 页在目录里点 Muse 入口, 看指引后点「添加成员」
+   (与其他 agent 同一入口、同一流程)。
 2. 名字改成给这个 Muse 起的名字 (如 xuse)。与已有成员重名 =
    给那个成员重连/轮换钥匙, 不想重连就换名; 已有 Muse 连接
    不会被新建动作动到。
