@@ -47,7 +47,32 @@ void main() {
         'notion',
         'slack',
         'crosswalk',
+        'salesforce',
+        'hubspot',
+        'vercel',
+        'aws',
+        'azure',
+        'gcp',
+        'sentry',
       });
+      for (final String id in <String>[
+        'salesforce',
+        'hubspot',
+        'vercel',
+        'aws',
+        'azure',
+        'gcp',
+        'sentry',
+      ]) {
+        expect(byId[id]!.canConnect, isTrue, reason: id);
+        // 无官方合规 logo 资产时不放 logo, 页面用默认图标。
+        expect(byId[id]!.logoAsset, isNull, reason: id);
+        expect(byId[id]!.keyHelp, contains('不会发给 Hub'), reason: id);
+      }
+      expect(byId['gcp']!.keyHelp, contains('不要粘贴服务账号 JSON'));
+      expect(byId['aws']!.keyHelp, contains('access_key_id'));
+      expect(byId['azure']!.keyHelp, contains('subscription_id'));
+      expect(byId['salesforce']!.keyHelp, contains('instance_url'));
       // Gmail: 网页 OAuth 一键登录 + 官方 logo + 只读明示。
       expect(byId['gmail']!.googleSignIn, isTrue);
       expect(byId['gmail']!.googleScope, contains('gmail.readonly'));
@@ -477,10 +502,12 @@ void main() {
   });
 
   group('官方 logo 与自定义连接器', () {
-    test('目录每家都有官方 logo 资产', () {
+    test('目录 logo 要么官方资产要么不放', () {
       for (final ThirdPartyConnectorDef def in thirdPartyConnectorCatalog) {
-        expect(def.logoAsset, isNotNull, reason: def.id);
-        expect(def.logoAsset, startsWith('assets/connectors/'));
+        if (def.logoAsset != null) {
+          expect(def.logoAsset, startsWith('assets/connectors/'),
+              reason: def.id);
+        }
       }
     });
 
@@ -542,6 +569,94 @@ void main() {
         ),
         throwsA(isA<ThirdPartyConnectException>()),
       );
+    });
+  });
+
+  group('第3批 CRM/云/DevOps 标识与凭据解析', () {
+    test('各家 whoami 标识解析', () {
+      expect(salesforceAccountLabel(<String, Object>{'email': 'a@b.com'}),
+          'a@b.com');
+      expect(hubspotAccountLabel(<String, Object>{'portalId': 12345}),
+          'Portal 12345');
+      expect(
+          vercelAccountLabel(<String, Object>{
+            'user': <String, Object>{'username': 'octo'}
+          }),
+          'octo');
+      expect(
+          sentryAccountLabel(<Object>[
+            <String, Object>{'name': 'Fleet Org', 'slug': 'fleet'}
+          ]),
+          'Fleet Org');
+      expect(sentryAccountLabel(<Object>[]), isNull);
+      expect(
+          gcpAccountLabel(<String, Object>{
+            'projects': <Object>[
+              <String, Object>{'name': 'My Project', 'projectId': 'p1'}
+            ]
+          }),
+          'My Project');
+      expect(azureAccountLabel(<String, Object>{'displayName': 'Sub A'}),
+          'Sub A');
+      expect(
+          awsAccountLabel(
+              '<GetCallerIdentityResponse><Arn>arn:aws:iam::123:user/octo</Arn>'
+              '<Account>123</Account></GetCallerIdentityResponse>'),
+          'arn:aws:iam::123:user/octo');
+    });
+
+    test('多字段凭据 JSON 解析与缺字段报错不带原文', () {
+      final ThirdPartyConnectorDef aws = thirdPartyDefById('aws')!;
+      final Map<String, String> bundle = parseCredentialBundle(
+        aws,
+        '{"access_key_id":"AKIAX","secret_access_key":"shh"}',
+        <String>['access_key_id', 'secret_access_key'],
+      );
+      expect(bundle['access_key_id'], 'AKIAX');
+      expect(
+        () => parseCredentialBundle(
+            aws, '{"access_key_id":"AKIAX"}', <String>['secret_access_key']),
+        throwsA(isA<ThirdPartyConnectException>().having(
+          (ThirdPartyConnectException e) => e.message,
+          'message',
+          allOf(contains('secret_access_key'), isNot(contains('AKIAX'))),
+        )),
+      );
+      expect(
+        () => parseCredentialBundle(aws, 'not-json', <String>[]),
+        throwsA(isA<ThirdPartyConnectException>()),
+      );
+    });
+
+    test('Salesforce instance_url 只许官方域名', () {
+      final ThirdPartyConnectorDef sf = thirdPartyDefById('salesforce')!;
+      expect(salesforceInstanceBase(sf, 'https://acme.my.salesforce.com/'),
+          'https://acme.my.salesforce.com');
+      expect(
+        () => salesforceInstanceBase(sf, 'https://evil.example.com'),
+        throwsA(isA<ThirdPartyConnectException>()),
+      );
+      expect(
+        () => salesforceInstanceBase(sf, 'http://acme.my.salesforce.com'),
+        throwsA(isA<ThirdPartyConnectException>()),
+      );
+    });
+
+    test('AWS SigV4 签名向量', () {
+      final String auth = awsSigV4Authorization(
+        accessKeyId: 'AKIAEXAMPLE',
+        secretAccessKey: 'test-secret',
+        region: 'us-east-1',
+        host: 'sts.amazonaws.com',
+        body: 'Action=GetCallerIdentity&Version=2011-06-15',
+        nowUtc: DateTime.utc(2026, 12, 17, 12),
+      );
+      expect(
+          auth,
+          'AWS4-HMAC-SHA256 '
+          'Credential=AKIAEXAMPLE/20261217/us-east-1/sts/aws4_request, '
+          'SignedHeaders=content-type;host;x-amz-date, '
+          'Signature=615ce1818646aeb7dc87ed36fb2bee6a3198da4cad59762f8368498c23b4ded8');
     });
   });
 }
