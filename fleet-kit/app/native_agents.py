@@ -801,7 +801,11 @@ _COMPACT_TO_KEY = {}
 for _key, (_label, _aliases, _wake) in NATIVE_PRODUCTS.items():
     for _alias in _aliases | {_key}:
         for _form in _compact_forms(_alias):
-            _COMPACT_TO_KEY[_form] = _key
+            # E1 qualifier stripping can derive a shorter
+            # product's form from a longer alias
+            # ("grok-bot" -> "grok"); the exact alias form
+            # already registered wins, never overwritten.
+            _COMPACT_TO_KEY.setdefault(_form, _key)
 
 
 # --- C1/C4: targeted DP matcher for large expansions ---
