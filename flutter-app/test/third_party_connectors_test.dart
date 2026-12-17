@@ -165,7 +165,7 @@ void main() {
         'replicate',
         'hugging-face',
       });
-      expect(thirdPartyConnectorCatalog.length, 28);
+      expect(thirdPartyConnectorCatalog.length, 38);
       // 通讯类第 1 批: 全部官方路真连, 无即将支持占位;
       // 没有合规官方 logo 资产就不放 (页面默认图标)。
       for (final String id in <String>[
