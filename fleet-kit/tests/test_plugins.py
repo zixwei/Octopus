@@ -902,3 +902,74 @@ def test_wuse_b4r3_query_uattached_authname_and_legit_refs():
         for m in good:
             r = install(client, m, acknowledge_risk=True)
             assert r.status_code == 201, (m, r.text)
+
+
+def test_wuse_b4r4_separator_and_session_id_matrix():
+    # B4-R4a: session-id compound + dotted query keys, one pair
+    # parser for query/fragment/path-params, mcp url + prose URL.
+    v = "abc123def456"
+    bad = []
+    for key in ("jsessionid", "phpsessid", "sessid", "sess",
+                "connect.sid", "auth.token", "JSESSIONID",
+                "Connect.SID", "pass"):
+        bad.append(manifest(mcpServers={"x": {
+            "url": f"https://example.test/mcp?{key}={v}"}}))
+        bad.append(manifest(
+            description=f"Docs https://example.test/x?{key}={v}"))
+        bad.append(manifest(homepage=f"https://example.test/x?{key}={v}"))
+    bad.append(manifest(
+        homepage=f"https://example.test/app;jsessionid={v}"))
+    bad.append(manifest(
+        description=f"see https://example.test/app;jsessionid:{v}"))
+    bad.append(manifest(homepage=f"https://example.test/cb#sessid={v}"))
+    bad.append(manifest(
+        description=f'Docs https://example.test/x?api_key="{v}"'))
+    # B4-R4b: assignment name separators + flag colon/quoted forms
+    # + empty-user -u + pass segment, across prose/keywords/hooks.
+    for name in ("api  key", "api\tkey", "api.key", "access.key",
+                 "private.key", "secret.key"):
+        bad.append(manifest(description=f"{name}: {v}"))
+    bad.append(manifest(description=f"run --api-key:{v} now"))
+    bad.append(manifest(description=f'run --api-key "{v}" now'))
+    bad.append(manifest(keywords=[f"--api-key:{v}"]))
+    bad.append(manifest(hooks={"Stop": [{"command":
+        f"curl -u:{v} https://example.test"}]}))
+    bad.append(manifest(description=f"curl -u:{v} https://example.test"))
+    bad.append(manifest(description=f"run --pass={v}"))
+    bad.append(manifest(description=f"pass: {v}"))
+    bad.append(manifest(description=f"Note: auth: {v}"))
+    # m7: prose bare user:pass@host, same as strong.
+    bad.append(manifest(
+        description="deploy admin:pass1234@example.test now"))
+    # value-carrier session names still refuse (R4c boundary).
+    for name in ("session_id", "session_token", "user_session_id"):
+        bad.append(manifest(description=f"{name}: {v}"))
+    with TestClient(app) as client:
+        _assert_all_400(client, bad, acknowledge_risk=True)
+        # B4-R4c: auth actions + session_* metadata/references,
+        # zero false block in homepage and prose alike.
+        good = []
+        for act in ("login", "logout", "callback", "oauth", "Login"):
+            good.append(manifest(
+                homepage=f"https://example.test/login?auth={act}"))
+            good.append(manifest(
+                description=f"Docs https://example.test/login?auth={act}"))
+        for text in ("session_timeout: 30", "session_count: 5",
+                     "session_file: /path", "session_name: main",
+                     "max_session_count: 5",
+                     "user_session_file: /path",
+                     "session_timeout_seconds: 30",
+                     "session_id_file: /tmp/session",
+                     "api_key_id: 123", "token_id: 123",
+                     "auth: login", "pass: required",
+                     "api_key: env:API_KEY",
+                     "api_key_file: /path/to/key",
+                     "run --auth=login now",
+                     "run --api-key:${API_KEY}",
+                     "contact mailto:username@example.test"):
+            good.append(manifest(description=text))
+        good.append(manifest(
+            homepage="https://example.test/x?session_timeout=30&page=2"))
+        for m in good:
+            r = install(client, m, acknowledge_risk=True)
+            assert r.status_code == 201, (m, r.text)

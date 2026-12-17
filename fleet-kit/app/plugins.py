@@ -154,11 +154,12 @@ _CREDENTIAL_KEYS = {
     "authorization", "cookie", "cookies", "setcookie", "sessioncookie",
     "sessionid", "bearer", "tokenvalue", "apikeyvalue",
     "secretvalue", "passwordvalue", "credentialvalue",
+    "pass", "sess", "sessid", "jsessionid", "phpsessid",
 }
 _CREDENTIAL_KEY_SUFFIXES = (
     "token", "secret", "password", "passwd", "apikey", "privatekey",
     "accesskey", "authkey", "signingkey", "encryptionkey",
-    "passphrase", "credential", "credentials",
+    "passphrase", "credential", "credentials", "sessid", "sessionid",
 )
 
 
@@ -244,6 +245,7 @@ _PROSE_PLACEHOLDERS = _UNIVERSAL_PLACEHOLDERS | {
     "policy", "policies", "authorization", "session", "sessions",
     "demo", "test", "testing", "sample", "dummy", "fake", "mock",
     "flag", "flags", "option", "options", "argument", "arguments",
+    "true", "false", "yes", "no", "on", "off", "enabled", "disabled",
     "minimum", "maximum", "rotate", "rotates", "monthly", "daily",
     "weekly", "yearly", "timeout", "minutes", "seconds", "hours",
     "days", "characters", "length", "expiry", "expires", "never",
@@ -267,6 +269,9 @@ def _is_placeholder(value: str, mode: str) -> bool:
         return True
     if low.startswith(("your-", "your_", "example", "placeholder",
                        "redacted", "insert-", "replace-")):
+        return True
+    # reference forms name where the credential lives, never carry it
+    if low.startswith(("env:", "ref:", "vault:", "file:")):
         return True
     allowed = (_PROSE_PLACEHOLDERS if mode == "prose"
                else _UNIVERSAL_PLACEHOLDERS)
@@ -308,25 +313,43 @@ _AUTH_SCHEME = re.compile(
     r"([A-Za-z0-9._~+/=-]{3,})")
 _HEADER = re.compile(
     r"(?i)\b(x-api-key|api-key|cookie|set-cookie)\s*:\s*(\S+)")
+# One name shape everywhere: segments joined by any of [-_. \t/+\\]
+# (api key / api  key / api\tkey / api.key / api-key / api_key are
+# the same name to the judge below, B4-R4b).
+_NAME = r"[A-Za-z][A-Za-z0-9]*(?:[-_. \t/+\\]+[A-Za-z0-9]+){0,5}"
+# Assignment, overlapping lookahead scan: "Note: auth: <v>" must not
+# let the first pair swallow the credential name as its value.
 _ASSIGN = re.compile(
-    r"(?<![A-Za-z0-9_-])[\"']?((?:api|access|private|secret|client|"
-    r"session|auth)[ ](?:key|secret|token|id)"
-    r"|[A-Za-z][A-Za-z0-9_-]{1,60})[\"']?"
-    r"\s*[:=]\s*[\"']?([^\s\"',;\]}&?#]+)")
+    r"(?=(?<![A-Za-z0-9_-])[\"']?(" + _NAME + r")[\"']?"
+    r"\s*[:=]\s*[\"']?([^\s\"',;\]}&?#]+))")
+# Flag value: explicit separators (=, :, quoted) capture a value in
+# every mode; a bare space-separated word (last group) keeps the
+# prose threshold (discussion like "pass --api-key at runtime").
 _FLAG = re.compile(
-    r"(?<![\w-])-{1,2}([A-Za-z][A-Za-z0-9_-]*)"
-    r"(?:=([^\s\"']+)|\s+([^\s\"']+))?")
-_QUERY_PAIR = re.compile(
-    r"[?&#]([A-Za-z][A-Za-z0-9_-]{0,60})=([^\s&#\"']+)")
-_URL_TOKEN = re.compile(
-    r"(?i)\b(https?|wss?|ftp)://([^\s'\"<>]+)")
+    r"(?<![\w-])-{1,2}([A-Za-z][A-Za-z0-9_.-]*)"
+    r"(?:\s*[:=]\s*\"([^\"]+)\"|\s*[:=]\s*'([^']+)'"
+    r"|[:=]([^\s\"']+)"
+    r"|\s+\"([^\"]+)\"|\s+'([^']+)'"
+    r"|\s+([^\s\"']+))?")
+# Single pair parser for query / fragment / path parameters in any
+# field (B4-R4a): one place judges ?k=v, &k=v, #k=v, ;k=v and the
+# colon forms ;k:v / ?k:v, dotted keys included, quoted values
+# included. The auth-action exception lives with this parser only.
+_PAIR = re.compile(
+    r"[?&#;]([A-Za-z][A-Za-z0-9_.-]{0,60})\s*[:=]\s*[\"']?"
+    r"([^\s&#;\"'<>]+)")
+_AUTH_ACTIONS = {
+    "login", "logout", "callback", "oauth", "sso", "saml", "oidc",
+    "signup", "register",
+}
 _CRED_QUERY_KEYS = {
     "key", "sig", "signature", "auth", "accesstoken", "apikey",
     "token", "secret", "password", "xamzsignature",
     "xgoogsignature", "awsaccesskeyid", "xamzsecuritytoken",
     "xamzcredential", "xgoogcredential", "passphrase",
     "privatekey", "clientsecret", "refreshtoken", "idtoken",
-    "sessionstate", "xgoogiamusertoken",
+    "sessionstate", "xgoogiamusertoken", "pass", "sess", "sessid",
+    "jsessionid", "phpsessid",
 }
 _B64_CANDIDATE = re.compile(r"[A-Za-z0-9+/=_-]{20,}")
 _HEX_CANDIDATE = re.compile(r"\b[0-9a-fA-F]{32,}\b")
@@ -334,37 +357,54 @@ _KEY_SEGMENTS_CRED = {
     "token", "secret", "password", "passwd", "pwd", "credential",
     "credentials", "apikey", "authkey", "privatekey", "accesskey",
     "passphrase", "authorization", "cookie", "auth", "jwt", "sid",
-    "bearer", "session", "sessionid", "signature", "sig",
+    "bearer", "session", "sessionid", "signature", "sig", "pass",
+    "sess",
 }
+# Metadata / reference tails: session_timeout, token_count,
+# api_key_file, secret_name describe a credential, never carry one.
 _KEY_TAIL_SAFE = {
     "count", "type", "types", "name", "names", "id", "url",
     "endpoint", "header", "method", "required", "format", "length",
     "expiry", "expires", "ttl", "scope", "scopes", "provider",
     "service", "auth", "based", "support", "file", "path", "env",
     "ref", "var", "variable", "reference", "dir", "directory",
-    "location", "source",
+    "location", "source", "timeout", "duration", "limit", "rate",
+    "mode", "policy", "rotation", "storage", "management",
+    "handling", "minimum", "maximum", "min", "max", "size",
+    "enabled", "seconds", "sec", "ms", "minutes", "hours", "days",
+    "prefix", "suffix", "pattern", "regex", "template", "default",
 }
 
 
 def _key_is_credential_name(key: str) -> bool:
-    """Judge an assignment/flag key name by segments: DEMO_API_TOKEN
-    and x-api-key are credential names, tokenCount / secretName /
-    apiKeyId are metadata about one."""
+    """Judge a name by segments, one rule for query keys, assignment
+    names and flags (B4-R4): segments split on [-_. \\t/+\\\\] plus
+    camel humps, so api.key / api  key / connect.sid / auth.token
+    judge like their [-_] spellings. Tail-safe metadata wins first
+    (session_timeout / session_file / max_session_count pass), the
+    one exception being a terminal session+id, which carries the
+    session value itself (session_id / user_session_id refuse,
+    session_id_file passes)."""
     camel = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", _fold(key))
-    segments = [s.lower() for s in re.split(r"[-_ ]+", camel) if s]
+    segments = [s.lower() for s in
+                re.split(r"[-_. \t/+\\]+", camel) if s]
     if not segments:
         return False
-    if "session" in segments:
-        return True
-    if segments[-1] in _KEY_TAIL_SAFE and len(segments) > 1:
-        return False
+    if len(segments) > 1 and segments[-1] in _KEY_TAIL_SAFE:
+        return segments[-2:] == ["session", "id"]
     if _is_credential_key(key):
         return True
-    if any(s in _KEY_SEGMENTS_CRED for s in segments):
+    # session-id compound names: jsessionid / phpsessid / sessid and
+    # any segment ending in sessid/sessionid carry a session value.
+    if any(s in _KEY_SEGMENTS_CRED or s.endswith(("sessid",
+                                                  "sessionid"))
+           for s in segments):
         return True
     pairs = set(zip(segments, segments[1:]))
     return bool(pairs & {("api", "key"), ("access", "key"),
                          ("private", "key"), ("secret", "key"),
+                         ("master", "key"), ("signing", "key"),
+                         ("encryption", "key"), ("ssh", "key"),
                          ("client", "secret"), ("x", "api")})
 
 
@@ -452,13 +492,15 @@ def _scan_text(text: str, label: str, mode: str = "strong",
                 refuse()
         if _USERINFO_REL.search(variant):
             refuse()
-        if mode == "strong":
-            for m in re.finditer(
-                    r"(?<![\w/@.-])[A-Za-z0-9._-]{1,64}:"
-                    r"([^\s/@:]{4,})@[A-Za-z0-9.-]+\.[A-Za-z]{2,}",
-                    variant):
-                if not _is_placeholder(m.group(1), mode):
-                    refuse()
+        # bare user:pass@host, every mode (m7: prose same as strong)
+        for m in re.finditer(
+                r"(?<![\w/@.-])([A-Za-z0-9._-]{1,64}):"
+                r"([^\s/@:]{4,})@[A-Za-z0-9.-]+\.[A-Za-z]{2,}",
+                variant):
+            if m.group(1).lower() in ("mailto", "tel", "sms"):
+                continue
+            if not _is_placeholder(m.group(2), mode):
+                refuse()
         for m in _AUTH_SCHEME.finditer(variant):
             header_ctx, scheme, value = m.group(1), m.group(2), m.group(3)
             if _is_placeholder(value, mode):
@@ -490,51 +532,50 @@ def _scan_text(text: str, label: str, mode: str = "strong",
         for m in _HEADER.finditer(variant):
             if not _is_placeholder(m.group(2), mode):
                 refuse()
-        for m in _QUERY_PAIR.finditer(variant):
-            k = unquote(m.group(1))
+        # single pair parser: query, fragment and path parameters
+        # in every field share this one judgment and the one
+        # auth-action exception (B4-R4a/R4c).
+        for m in _PAIR.finditer(variant):
+            k, v = unquote(m.group(1)), unquote(m.group(2))
+            if _norm_key(k) == "auth" and \
+                    v.lower().strip("\"'`,;.") in _AUTH_ACTIONS:
+                continue
             if (_key_is_credential_name(k)
                     or _norm_key(k) in _CRED_QUERY_KEYS) and not \
-                    _is_placeholder(unquote(m.group(2)), mode) and not (
-                    _norm_key(k) == "auth" and unquote(
-                        m.group(2)).lower() in (
-                        "login", "logout", "oauth", "callback")):
+                    _is_placeholder(v, mode):
                 refuse()
-        # signed URLs: credential query/fragment keys (sig/key/auth/
-        # x-amz-*/x-goog-*/AWSAccessKeyId) on an actual URL token
-        for m in _URL_TOKEN.finditer(variant):
-            parsed = urlparse(
-                f"{m.group(1).lower()}://{m.group(2)}")
-            for part in (parsed.query, parsed.fragment):
-                for pair in part.split("&"):
-                    if "=" in pair:
-                        k, v = pair.split("=", 1)
-                        if v and (_key_is_credential_name(
-                                unquote(k))
-                                or _norm_key(unquote(k))
-                                in _CRED_QUERY_KEYS) and not \
-                                _is_placeholder(unquote(v), mode):
-                            refuse()
         for m in _ASSIGN.finditer(variant):
             key, value = m.group(1), m.group(2)
-            if key.lower() in ("authorization", "auth") and \
-                    value.lower() in ("bearer", "basic", "oauth"):
-                continue  # scheme word; the auth-scheme rule judges
+            if re.split(r"[-_. \t/+\\]+", key.strip().lower())[-1] in (
+                    "authorization", "auth") and \
+                    value.lower().strip("\"'`,;.") in (
+                        "bearer", "basic") + tuple(_AUTH_ACTIONS):
+                continue  # scheme/action word, not a value
             if _key_is_credential_name(key) and not _is_placeholder(
                     value, mode):
                 refuse()
         if mode != "identifier":
+            # curl -u attached form, empty user included (-u:<v>)
             for m in re.finditer(
-                    r"(?<![\w-])-u([^\s\"':]{1,64}):([^\s\"']+)",
+                    r"(?<![\w-])-u([^\s\"':]{0,64}):([^\s\"']+)",
                     variant):
                 if not _is_placeholder(m.group(2), mode):
                     refuse()
             for m in _FLAG.finditer(variant):
                 key = m.group(1)
-                value = m.group(2) or m.group(3) or ""
+                # groups 2-6: explicit separator (=, :, quoted);
+                # group 7: bare space-separated word.
+                explicit = next((g for g in m.groups()[1:6]
+                                 if g is not None), None)
+                value = explicit if explicit is not None else (
+                    m.group(7) or "")
                 if key.lower() in ("user", "u"):
                     if ":" in value and not _is_placeholder(
                             value.split(":", 1)[1], mode):
                         refuse()
+                    continue
+                if key.lower() == "auth" and \
+                        value.lower().strip("\"'`,;.") in _AUTH_ACTIONS:
                     continue
                 if _key_is_credential_name(key):
                     if not value:
@@ -543,7 +584,7 @@ def _scan_text(text: str, label: str, mode: str = "strong",
                         refuse()
                     if _is_placeholder(value, mode):
                         continue
-                    if mode == "prose" and m.group(2) is None and not (
+                    if mode == "prose" and explicit is None and not (
                             len(value) >= 8 and (
                                 any(c.isdigit() for c in value)
                                 or any(c in value for c in "._-"))):

@@ -40,7 +40,7 @@
 - 凭证不进 manifest: 无论字段名 (`apiKey`/`x-api-key`/`token` 等,
   任意嵌套) 还是值 (URL userinfo、query 凭证参数、
   `Authorization: Bearer ...`、`--api-key=...`、`sk-...` 等密钥
-  形状、webhook/签名 URL, 含编码变体) 出现都拒绝安装; `${VAR}`/`{{VAR}}` 占位引用、`--api-key-file`/`--token-env` 等 file/env 引用与 auth 讨论文字可以。homepage 裸域、logo data URI、keywords 空串一律拒绝 (严格口径)。
+  形状、webhook/签名 URL, 含编码变体) 出现都拒绝安装; 裸 `user:pass@host` 在描述文字里同档拒绝。`${VAR}`/`{{VAR}}` 占位引用、`--api-key-file`/`--token-env` 等 file/env 引用、`?auth=login` 等 auth 动作、`session_timeout`/`session_file` 等 session 元数据与 auth 讨论文字可以。homepage 裸域、logo data URI、keywords 空串一律拒绝 (严格口径)。
 - URL 字段 (`homepage`/`repository`/`author.url`/interface 的
   website/privacy/terms) 只许 http/https (repository 另许
   `git@host:path` 与 `ssh://user@host/path`, 用户名不限、永不带密码), 不许 userinfo 与 `javascript:` 等 scheme;
