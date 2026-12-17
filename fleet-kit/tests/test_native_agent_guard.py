@@ -330,6 +330,36 @@ def test_native_fail304_spellings_recognized():
         assert native_agents.native_product_key(spelling) == key, spelling
 
 
+# #304 wuse re-review residual on d6fc3eb: F-A2 leet symbols as
+# inserted separators (dual mapped/deleted reading), F-G2 leet
+# siblings, F-G3 per-position "6" readings, F-F2 nested/unclosed
+# qualifier brackets.
+FAIL304_RESIDUAL_SPELLINGS = [
+    ("C+ursor", "cursor"), ("C@ursor", "cursor"),
+    ("Cur$sor", "cursor"), ("Chat+GPT", "chatgpt"),
+    ("Cod+ex", "codex"), ("Grok+Bot", "grok-bot"),
+    ("Cod\u20acx", "codex"), ("(ursor", "cursor"),
+    ("Cur\u00a7or", "cursor"), ("Grok 8ot", "grok-bot"),
+    ("Codex Cl!", "codex"), ("Gro<", "grok"),
+    ("Cur!sor", "cursor"), ("C\u20acursor", "cursor"),
+    ("6rok 6ot", "grok-bot"), ("6rok6ot", "grok-bot"),
+    ("Grok6ot", "grok-bot"), ("6rokbot", "grok-bot"),
+    ("ChatGPT ((OpenAI))", "chatgpt"),
+    ("ChatGPT (OpenAI", "chatgpt"),
+    ("Grok [[xAI]]", "grok"), ("ChatGPT (OpenAI))", "chatgpt"),
+    ("Grok [xAI", "grok"), ("Cursor ((AI))", "cursor"),
+]
+
+
+def test_native_fail304_residual_spellings_recognized():
+    for spelling, key in FAIL304_RESIDUAL_SPELLINGS:
+        assert native_agents.native_product_key(spelling) == key, spelling
+    # Trailing-digit version-like names stay legitimate (F-A2).
+    for other in ("Cursor7", "ChatGPT 4", "ChatGPT4", "Ernest",
+                  "Gernot", "my cursor", "cursorly"):
+        assert native_agents.native_product_key(other) == "", other
+
+
 def test_unicode_fold_table_matches_dart_source():
     """Python fold table is generated from the Dart closure table;
     drift between them reopens #304 F-B."""

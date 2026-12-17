@@ -92,10 +92,18 @@ def _fold_unicode(raw: str) -> str:
     return current
 
 
-# Leet symbols/digits the fold table leaves alone (#304 F-G).
-# "6" reads as both g and b, so compact matching tries both.
+# Leet symbols/digits the fold table leaves alone (#304 F-G,
+# residual F-G2 siblings). "6" reads as both g and b, per
+# position (F-G3). Leet symbols also read as plain separators
+# inserted into a word (F-A2: C+ursor), so compact matching
+# tries the mapped reading and the symbol-deleted reading,
+# same dual-reading precedent as vertical bars / "6".
 _LEET = str.maketrans({"@": "a", "$": "s", "+": "t", "9": "g",
-                       "3": "e", "4": "a", "5": "s", "7": "t"})
+                       "3": "e", "4": "a", "5": "s", "7": "t",
+                       "\u20ac": "e", "!": "i", "(": "c",
+                       "\u00a7": "s", "8": "b", "<": "k",
+                       "\u00a2": "c"})
+_LEET_SYMBOLS = "@$+\u20ac!(\u00a7<\u00a2"
 
 
 _BRACKETS = str.maketrans({
@@ -108,14 +116,46 @@ _BRACKETS = str.maketrans({
 def _strip_qualifiers(value: str) -> str:
     """Drop trailing parenthetical qualifiers ("ChatGPT (OpenAI)",
     "ChatGPT\u2768beta\u2769" after folding) but never the whole
-    label: "(ChatGPT)" is the label itself (#304 F-F)."""
+    label: "(ChatGPT)" is the label itself (#304 F-F). Nested
+    ("ChatGPT ((OpenAI))", "Grok [[xAI]]"), extra-closer and
+    unclosed-tail ("ChatGPT (OpenAI") forms strip too (#304
+    residual F-F2); the caller re-runs normalization on the
+    result, so a qualifier hiding a respelling still folds."""
     value = value.translate(_BRACKETS)
     while True:
-        stripped = re.sub(r"\s*[\(\[\{][^\(\)\[\]\{\}]*[\)\]\}]\s*$",
-                          "", value).strip()
-        if stripped == value or not stripped:
+        v = value.strip()
+        if not v:
             return value
-        value = stripped
+        if v[-1] in ")]}":
+            depth = 0
+            idx = None
+            for i in range(len(v) - 1, -1, -1):
+                if v[i] in ")]}":
+                    depth += 1
+                elif v[i] in "([{":
+                    depth -= 1
+                    if depth == 0:
+                        idx = i
+                        break
+            if idx is None:
+                if len(v) == 1:
+                    return value
+                value = v[:-1]  # extra closer, retry
+                continue
+            prefix = v[:idx].strip()
+            if not prefix:
+                return value
+            value = prefix
+            continue
+        last_open = max(v.rfind(c) for c in "([{")
+        if last_open > 0:
+            tail = v[last_open:]
+            if not any(c in tail for c in ")]}"):
+                prefix = v[:last_open].strip()
+                if prefix:
+                    value = prefix
+                    continue
+        return value
 
 
 def _normalize(product) -> str:
@@ -179,12 +219,55 @@ def _compact_forms(product) -> set:
     value = "".join(
         ch for ch in value
         if unicodedata.category(ch) not in ("Cf", "Mn", "Me", "Mc"))
-    value = _fold_unicode(value).lower().translate(_LEET)
-    value = _strip_qualifiers(value)
-    compact = re.sub(r"[^a-z0-9]", "", value)
-    forms = {_equivalence_fold(compact.replace("6", "g")),
-             _equivalence_fold(compact.replace("6", "b"))}
+    value = _fold_unicode(value).lower()
+    # Dual readings (#304 residual F-A2/F-G2): leet symbols map
+    # to letters (Cur$or, (ursor) and also delete as inserted
+    # separators (C+ursor, C@ursor). "(" mapping must not eat a
+    # qualifier bracket, so strip-first and leet-first orders
+    # both run. Internal digits delete as separators too
+    # (C7ursor); a trailing digit is a version-like suffix and
+    # stays (Cursor7 / ChatGPT 4 remain legitimate).
+    def _drop_symbols(s):
+        return "".join(ch for ch in s if ch not in _LEET_SYMBOLS)
+
+    def _drop_internal_digits(s):
+        return "".join(
+            ch for i, ch in enumerate(s)
+            if not (ch.isdigit() and 0 < i < len(s) - 1
+                    and s[i - 1].isalpha() and s[i + 1].isalpha()))
+
+    stripped = _strip_qualifiers(value)
+    bases = {value, stripped, _drop_symbols(value),
+             _drop_symbols(stripped)}
+    candidates = set()
+    for base in bases:
+        candidates.add(base.translate(_LEET))
+        candidates.add(_strip_qualifiers(base.translate(_LEET)))
+        candidates.add(_drop_internal_digits(base).translate(_LEET))
+    forms = set()
+    for cand in candidates:
+        compact = re.sub(r"[^a-z0-9]", "", cand)
+        for reading in _six_readings(compact):
+            forms.add(_equivalence_fold(reading))
     return {f for f in forms if f}
+
+
+def _six_readings(compact: str) -> set:
+    """Every per-position g/b reading of "6" (#304 residual
+    F-G3: 6rok 6ot needs g then b in one label). Expansion is
+    capped: a label far longer than any alias, or with more
+    sixes than any alias has g/b slots, only needs the two
+    uniform readings -- it cannot match an alias either way."""
+    positions = [i for i, ch in enumerate(compact) if ch == "6"]
+    if not positions:
+        return {compact}
+    if len(compact) > 20 or len(positions) > 8:
+        return {compact.replace("6", "g"), compact.replace("6", "b")}
+    readings = {compact}
+    for i in positions:
+        readings = {r[:i] + c + r[i + 1:]
+                    for r in readings for c in "gb"}
+    return readings
 
 
 # Keys themselves are aliases too ("grok-bot" normalizes to
