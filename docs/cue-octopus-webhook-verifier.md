@@ -49,4 +49,4 @@ python -m pytest -q fleet-kit/tests/test_cue_octopus_verify_webhook.py
 
 测试为每次运行临时生成密钥，覆盖原始签名头、Trigger 别名、混合大小写、重复头、数组头、体内容变化、签名格式、±300 秒边界、错误时间戳、权限与符号链接、密钥尾随换行、超大输入、畸形 wrapper、静态输出、网络隔离和固定 secret 路径。测试不会读取生产 secret 或连接 Hub。
 
-该脚本只验证 Trigger wrapper 的 HMAC。`fleet-kit/scripts/cue_octopus_bridge.py` 接收的是已由调用端通过验签的、解析后的 wake body；直接调用 bridge 模块本身不会执行 HMAC 验签。真实生产调用方必须先运行此脚本，再解析 body 并调用 bridge。
+该脚本只验证 Trigger wrapper 的 HMAC，不解析 body、不访问 Hub 或处理任务。本次仓库变更提供可复用的验签 gate；任何生产调用方都必须先验签，再解析同一 wrapper 的 body 并交给后续逻辑处理。
