@@ -46,6 +46,7 @@ import json
 import uuid
 
 from app import artifacts as artifact_service
+from app import auto_skill
 from app import budgets as budget_service
 from app import observability as audit
 from app import orchestration
@@ -777,6 +778,9 @@ def render_dispatch_body(chat, message, agent_id):
     lines.extend(picked)
     lines.append("本条消息:")
     lines.append(message["text"])
+    block = auto_skill.inject(message["text"])
+    if block:
+        lines.append(block)
     return "\n".join(lines)
 
 

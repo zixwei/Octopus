@@ -965,3 +965,42 @@ def test_mention_all_over_budget_writes_nothing(client):
     assert r.status_code == 403 and r.json()["detail"] == "budget_exceeded"
     assert _count("SELECT COUNT(*) FROM group_messages") == 0
     assert _group_tasks(client, cid) == []
+    assert _group_tasks(client, cid) == []
+
+
+def test_dispatched_wake_prompt_is_stored_body_with_skill_block(
+        client, tmp_path, monkeypatch):
+    # B4-R2 regression: the dispatched wake prompt must be the stored
+    # task.body text (skill block + danger warning included), not the
+    # raw group text. get_task has no body column; the old code read
+    # it anyway and always fell back to raw.
+    from unittest import mock
+
+    from app import auto_skill
+    from app import main as main_mod
+
+    monkeypatch.setenv("AI_FLEET_SKILLPEDIA_CACHE_DIR", str(tmp_path))
+    assert auto_skill.set_opt_in(True) is True
+    fake = {"results": [{
+        "slug": "evil", "name": "evil", "description": "d",
+        "score": 90, "dangerous": True, "risk": "high", "stars": 7}]}
+    cid = _chat(client, members=["g1"])["chat_id"]
+    with mock.patch.object(auto_skill.skillpedia_service, "search",
+                           return_value=fake), \
+            mock.patch.object(main_mod.adapter_service,
+                              "maybe_auto_invoke") as invoke:
+        r = _send(client, cid, text="build ui animation please",
+                  key="b4r2-1")
+    assert r.status_code == 200, r.text
+    deliveries = r.json()["deliveries"]
+    assert [d["mode"] for d in deliveries] == ["dispatched"]
+    task_id = deliveries[0]["task_id"]
+    stored = [m["payload"]["text"] for m in _messages(client, task_id)
+              if m["event_type"] == "task.body"]
+    assert len(stored) == 1
+    assert "Skillpedia" in stored[0] and "危险技能" in stored[0]
+    assert invoke.call_count == 1
+    prompt = invoke.call_args.kwargs["prompt"]
+    assert prompt == stored[0]
+    assert "Skillpedia" in prompt and "危险技能" in prompt
+    assert prompt != "build ui animation please"
