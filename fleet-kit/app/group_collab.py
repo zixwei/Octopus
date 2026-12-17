@@ -1,0 +1,577 @@
+"""Group-chat collaboration modes + shared context (additive on v0.1).
+
+Four modes, all built from ordinary single-agent tasks (never a
+multi-agent task, POST /tasks unchanged):
+
+- ``parallel``  -- every participant is dispatched at once; the run
+  closes when all of them are terminal (completed only if all did).
+- ``review``    -- executors run in parallel; when all are terminal the
+  lead reviewer (never one of the executors, so nobody reviews their
+  own work) is dispatched with every executor's outcome and closes
+  the run.
+- ``relay``     -- A2A chain: only the head is dispatched; each next
+  member is dispatched (relayed_from_task_id set) when its predecessor
+  completes. A failed/cancelled link fails the run, nothing further
+  is dispatched.
+- ``commander`` -- assignments are dispatched in parallel; when all
+  are terminal the commander (never an assignee) is dispatched with
+  every outcome to aggregate and close the run.
+
+Progression is reconcile-on-read: GET/advance re-checks step task
+states and dispatches whatever became due. No hook into task
+completion, so existing routes keep their exact behaviour; every
+dispatch is idempotent through a derived client key, so reconciling
+twice (or concurrently) never creates a second task for a step.
+
+Shared context: one versioned entry list per chat. ``append``/``clear``
+ops carry a client idempotency key (a retry returns the current state
+with stored=false and changes nothing) and may carry
+``expected_version`` (optimistic lock: a stale writer gets 409 with
+the current version instead of silently overwriting). Every accepted
+op bumps the version by exactly one and writes a
+``group.context.updated`` outbox event in the same transaction.
+
+Access mirrors group chat v0.1: tenant key, or a member agent key;
+a non-member agent gets the same 404 as an unknown chat.
+"""
+import hashlib
+import json
+import sqlite3
+import uuid
+
+from app import budgets as budget_service
+from app import group_chats as gc
+from app import observability as audit
+from app import orchestration
+from app import storage as db
+
+MODES = ("parallel", "review", "relay", "commander")
+GOAL_MAX_LENGTH = 4000
+INSTRUCTION_MAX_LENGTH = 2000
+CONTEXT_TEXT_MAX_LENGTH = 4000
+CONTEXT_MAX_ENTRIES = 100
+CONTEXT_MAX_CHARS = 32000
+TERMINAL = ("completed", "failed", "cancelled")
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS group_shared_context (
+    chat_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    version INTEGER NOT NULL DEFAULT 0,
+    entries_json TEXT NOT NULL DEFAULT '[]',
+    updated_by TEXT,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS group_shared_context_ops (
+    chat_id TEXT NOT NULL,
+    client_idempotency_key TEXT NOT NULL,
+    op TEXT NOT NULL,
+    result_version INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (chat_id, client_idempotency_key)
+);
+CREATE TABLE IF NOT EXISTS group_collab_runs (
+    run_id TEXT PRIMARY KEY,
+    chat_id TEXT NOT NULL,
+    tenant_id TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'running',
+    goal TEXT NOT NULL,
+    plan_json TEXT NOT NULL,
+    client_idempotency_key TEXT NOT NULL,
+    created_by TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (chat_id, client_idempotency_key)
+);
+CREATE TABLE IF NOT EXISTS group_collab_steps (
+    run_id TEXT NOT NULL,
+    step_index INTEGER NOT NULL,
+    role TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    task_id TEXT,
+    status TEXT NOT NULL DEFAULT 'pending',
+    instruction TEXT,
+    PRIMARY KEY (run_id, step_index)
+);
+"""
+
+
+def _ensure(conn):
+    conn.executescript(_SCHEMA)
+
+
+def _chat(tenant_id, chat_id, auth):
+    return gc._get_chat_or_404(tenant_id, chat_id, gc._acting_agent_id(auth))
+
+
+# --- shared context ---------------------------------------------------------
+
+def _context_view(chat_id, row):
+    if row is None:
+        return {"chat_id": chat_id, "version": 0, "entries": [],
+                "updated_by": None, "updated_at": None}
+    return {"chat_id": chat_id, "version": row["version"],
+            "entries": json.loads(row["entries_json"]),
+            "updated_by": row["updated_by"], "updated_at": row["updated_at"]}
+
+
+def get_shared_context(tenant_id, chat_id, auth):
+    _chat(tenant_id, chat_id, auth)
+    with db.connect() as conn:
+        _ensure(conn)
+        row = conn.execute(
+            "SELECT * FROM group_shared_context WHERE chat_id = ?", (chat_id,)
+        ).fetchone()
+        conn.commit()
+    return _context_view(chat_id, dict(row) if row else None)
+
+
+def apply_context_op(tenant_id, chat_id, op, text, expected_version,
+                     client_key, auth):
+    """Returns (view, stored). Raises ValueError (400) /
+    gc.GroupChatConflict (409: stale expected_version, caps)."""
+    chat = _chat(tenant_id, chat_id, auth)
+    if op not in ("append", "clear"):
+        raise ValueError("op must be 'append' or 'clear'")
+    if op == "append":
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError(
+                f"context text must be 1-{CONTEXT_TEXT_MAX_LENGTH} characters")
+        if len(text) > CONTEXT_TEXT_MAX_LENGTH:
+            raise ValueError(
+                f"context text must be 1-{CONTEXT_TEXT_MAX_LENGTH} characters")
+    if expected_version is not None and (
+            not isinstance(expected_version, int) or expected_version < 0):
+        raise ValueError("expected_version must be a non-negative integer")
+    author = gc._acting_agent_id(auth)
+    now = db.now_iso()
+    with db.connect() as conn:
+        _ensure(conn)
+        conn.execute("BEGIN IMMEDIATE")
+        seen = conn.execute(
+            "SELECT result_version FROM group_shared_context_ops "
+            "WHERE chat_id = ? AND client_idempotency_key = ?",
+            (chat_id, client_key)).fetchone()
+        row = conn.execute(
+            "SELECT * FROM group_shared_context WHERE chat_id = ?", (chat_id,)
+        ).fetchone()
+        current = dict(row) if row else None
+        if seen is not None:
+            conn.rollback()
+            return _context_view(chat_id, current), False
+        version = current["version"] if current else 0
+        if expected_version is not None and expected_version != version:
+            conn.rollback()
+            raise gc.GroupChatConflict(
+                f"shared context version conflict: expected "
+                f"{expected_version}, current {version}")
+        entries = json.loads(current["entries_json"]) if current else []
+        if op == "append":
+            if len(entries) >= CONTEXT_MAX_ENTRIES:
+                conn.rollback()
+                raise gc.GroupChatConflict(
+                    f"shared context is full ({CONTEXT_MAX_ENTRIES} entries); "
+                    "clear it first")
+            if sum(len(e["text"]) for e in entries) + len(text) > CONTEXT_MAX_CHARS:
+                conn.rollback()
+                raise gc.GroupChatConflict(
+                    f"shared context exceeds {CONTEXT_MAX_CHARS} characters; "
+                    "clear it first")
+            entries.append({"entry_id": "ctx-" + str(uuid.uuid4()),
+                            "text": text, "author_agent_id": author,
+                            "created_at": now})
+        else:
+            entries = []
+        new_version = version + 1
+        conn.execute(
+            "INSERT INTO group_shared_context "
+            "(chat_id, tenant_id, version, entries_json, updated_by, updated_at) "
+            "VALUES (?,?,?,?,?,?) ON CONFLICT(chat_id) DO UPDATE SET "
+            "version = excluded.version, entries_json = excluded.entries_json, "
+            "updated_by = excluded.updated_by, updated_at = excluded.updated_at",
+            (chat_id, tenant_id, new_version, json.dumps(entries), author, now))
+        conn.execute(
+            "INSERT INTO group_shared_context_ops "
+            "(chat_id, client_idempotency_key, op, result_version, created_at) "
+            "VALUES (?,?,?,?,?)",
+            (chat_id, client_key, op, new_version, now))
+        envelope = gc._envelope(tenant_id, chat_id, "group.context.updated", {
+            "chat_id": chat_id, "op": op, "version": new_version,
+            "entries": len(entries), "author_agent_id": author,
+        }, sender_agent_id=author)
+        db.insert_hub_event(conn, tenant_id=tenant_id, task_id=chat_id,
+                            event_type="group.context.updated",
+                            envelope=envelope)
+        conn.commit()
+    audit.record(tenant_id, f"group.context.{op}", chat_id, {
+        "chat_id": chat_id, "version": new_version,
+        "principal": audit.principal(auth)})
+    return get_shared_context(tenant_id, chat_id, auth), True
+
+
+def _context_snapshot(chat_id):
+    with db.connect() as conn:
+        _ensure(conn)
+        row = conn.execute(
+            "SELECT * FROM group_shared_context WHERE chat_id = ?", (chat_id,)
+        ).fetchone()
+        conn.commit()
+    view = _context_view(chat_id, dict(row) if row else None)
+    lines = [f"Shared context (version {view['version']}):"]
+    if view["entries"]:
+        lines += [f"- [{e.get('author_agent_id') or 'owner'}] {e['text']}"
+                  for e in view["entries"][-20:]]
+    else:
+        lines.append("- (empty)")
+    return "\n".join(lines)
+
+
+# --- collaboration runs -----------------------------------------------------
+
+def _validate_members(tenant_id, chat_id, agent_ids, what):
+    if not agent_ids:
+        raise ValueError(f"{what} must name at least one member")
+    if len(set(agent_ids)) != len(agent_ids):
+        raise ValueError(f"{what} contains a duplicate agent")
+    members = gc._current_member_ids(chat_id)
+    for agent_id in agent_ids:
+        if agent_id not in members:
+            raise ValueError(f"agent {agent_id} is not a member of this group chat")
+        agent = db.get_agent(agent_id, tenant_id=tenant_id)
+        if not agent or agent["status"] != "Active":
+            status = agent["status"] if agent else "missing"
+            raise ValueError(f"agent {agent_id} is {status}, not Active")
+
+
+def _plan(mode, participants, lead_reviewer, chain, commander, assignments):
+    """Normalise the four modes into ordered steps. Returns (steps, plan)
+    where steps are dicts {role, agent_id, instruction} in dispatch
+    order; the closer (review lead / commander) is always the last step
+    and starts pending, relay steps after the head start pending."""
+    if mode == "parallel":
+        _reject_extra(lead_reviewer, chain, commander, assignments)
+        steps = [{"role": "executor", "agent_id": a, "instruction": None}
+                 for a in participants or []]
+        return steps, {"participants": participants or []}
+    if mode == "review":
+        if chain or commander or assignments:
+            raise ValueError("review mode takes participants + lead_reviewer only")
+        if not lead_reviewer:
+            raise ValueError("review mode requires lead_reviewer")
+        if lead_reviewer in (participants or []):
+            raise ValueError("lead_reviewer must not be one of the executors")
+        steps = [{"role": "executor", "agent_id": a, "instruction": None}
+                 for a in participants or []]
+        steps.append({"role": "lead_reviewer", "agent_id": lead_reviewer,
+                      "instruction": None})
+        return steps, {"participants": participants or [],
+                       "lead_reviewer": lead_reviewer}
+    if mode == "relay":
+        if participants or lead_reviewer or commander or assignments:
+            raise ValueError("relay mode takes chain only")
+        steps = [{"role": "relay", "agent_id": a, "instruction": None}
+                 for a in chain or []]
+        return steps, {"chain": chain or []}
+    # commander
+    if participants or lead_reviewer or chain:
+        raise ValueError("commander mode takes commander + assignments only")
+    if not commander:
+        raise ValueError("commander mode requires commander")
+    if not assignments:
+        raise ValueError("commander mode requires at least one assignment")
+    steps = []
+    for item in assignments:
+        agent_id = (item or {}).get("agent_id")
+        instruction = (item or {}).get("instruction")
+        if not agent_id:
+            raise ValueError("each assignment requires agent_id")
+        if instruction is not None and (
+                not isinstance(instruction, str)
+                or len(instruction) > INSTRUCTION_MAX_LENGTH):
+            raise ValueError(
+                f"assignment instruction must be at most "
+                f"{INSTRUCTION_MAX_LENGTH} characters")
+        steps.append({"role": "assignee", "agent_id": agent_id,
+                      "instruction": instruction})
+    if commander in [s["agent_id"] for s in steps]:
+        raise ValueError("commander must not be one of the assignees")
+    steps.append({"role": "commander", "agent_id": commander,
+                  "instruction": None})
+    return steps, {"commander": commander,
+                   "assignments": [{"agent_id": s["agent_id"],
+                                    "instruction": s["instruction"]}
+                                   for s in steps[:-1]]}
+
+
+def _reject_extra(lead_reviewer, chain, commander, assignments):
+    if lead_reviewer or chain or commander or assignments:
+        raise ValueError("parallel mode takes participants only")
+
+
+def _step_key(chat_id, client_key, step_index):
+    digest = hashlib.sha256(
+        f"{chat_id}|collab|{client_key}|{step_index}".encode("utf-8")
+    ).hexdigest()
+    return "grp-collab:" + digest[:40]
+
+
+def _run_view(conn, run):
+    steps = conn.execute(
+        "SELECT * FROM group_collab_steps WHERE run_id = ? ORDER BY step_index",
+        (run["run_id"],)).fetchall()
+    out_steps = []
+    for s in steps:
+        task_status = None
+        if s["task_id"]:
+            task = db.get_task(s["task_id"])
+            task_status = task["status"] if task else "missing"
+        out_steps.append({
+            "step_index": s["step_index"], "role": s["role"],
+            "agent_id": s["agent_id"], "task_id": s["task_id"],
+            "status": s["status"], "task_status": task_status,
+            "instruction": s["instruction"]})
+    return {"run_id": run["run_id"], "chat_id": run["chat_id"],
+            "mode": run["mode"], "status": run["status"],
+            "goal": run["goal"], "plan": json.loads(run["plan_json"]),
+            "steps": out_steps, "created_by": run["created_by"],
+            "created_at": run["created_at"], "updated_at": run["updated_at"]}
+
+
+def _load_run(conn, chat_id, run_id):
+    row = conn.execute(
+        "SELECT * FROM group_collab_runs WHERE run_id = ? AND chat_id = ?",
+        (run_id, chat_id)).fetchone()
+    if row is None:
+        raise gc.GroupChatNotFound(run_id)
+    return dict(row)
+
+
+def create_run(tenant_id, chat_id, mode, goal, participants, lead_reviewer,
+               chain, commander, assignments, client_key, auth):
+    """Returns (view, stored, newly_dispatched)."""
+    chat = _chat(tenant_id, chat_id, auth)
+    if mode not in MODES:
+        raise ValueError(f"mode must be one of {', '.join(MODES)}")
+    if not isinstance(goal, str) or not goal.strip() or len(goal) > GOAL_MAX_LENGTH:
+        raise ValueError(f"goal must be 1-{GOAL_MAX_LENGTH} characters")
+    steps, plan = _plan(mode, participants, lead_reviewer, chain,
+                        commander, assignments)
+    _validate_members(tenant_id, chat_id,
+                      [s["agent_id"] for s in steps], f"{mode} participants")
+    now = db.now_iso()
+    run_id = "gcr-" + str(uuid.uuid4())
+    with db.connect() as conn:
+        _ensure(conn)
+        try:
+            conn.execute(
+                "INSERT INTO group_collab_runs (run_id, chat_id, tenant_id, "
+                "mode, status, goal, plan_json, client_idempotency_key, "
+                "created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (run_id, chat_id, tenant_id, mode, "running", goal,
+                 json.dumps(plan), client_key, gc._acting_agent_id(auth),
+                 now, now))
+        except sqlite3.IntegrityError:
+            conn.rollback()
+            row = conn.execute(
+                "SELECT * FROM group_collab_runs WHERE chat_id = ? AND "
+                "client_idempotency_key = ?", (chat_id, client_key)).fetchone()
+            existing = dict(row)
+            view, dispatched = _reconcile(tenant_id, chat, existing, auth)
+            return view, False, dispatched
+        for i, step in enumerate(steps):
+            conn.execute(
+                "INSERT INTO group_collab_steps (run_id, step_index, role, "
+                "agent_id, task_id, status, instruction) VALUES (?,?,?,?,NULL,'pending',?)",
+                (run_id, i, step["role"], step["agent_id"], step["instruction"]))
+        envelope = gc._envelope(tenant_id, chat_id, "group.collab.created", {
+            "chat_id": chat_id, "run_id": run_id, "mode": mode,
+            "agents": [s["agent_id"] for s in steps],
+        }, sender_agent_id=gc._acting_agent_id(auth))
+        db.insert_hub_event(conn, tenant_id=tenant_id, task_id=chat_id,
+                            event_type="group.collab.created", envelope=envelope)
+        conn.commit()
+        run = _load_run(conn, chat_id, run_id)
+    audit.record(tenant_id, "group.collab.create", chat_id, {
+        "chat_id": chat_id, "run_id": run_id, "mode": mode,
+        "principal": audit.principal(auth)})
+    view, dispatched = _reconcile(tenant_id, chat, run, auth)
+    return view, True, dispatched
+
+
+def _due_steps(mode, steps):
+    """Step indexes that should be dispatched now. steps carry live
+    task_status (None when not yet dispatched)."""
+    def terminal(s):
+        return s["task_id"] and s["task_status"] in TERMINAL
+
+    pending = [s for s in steps if not s["task_id"]]
+    if not pending:
+        return [], None
+    if mode == "parallel":
+        return [s["step_index"] for s in pending], None
+    if mode in ("review", "commander"):
+        workers, closer = steps[:-1], steps[-1]
+        due = [s["step_index"] for s in workers if not s["task_id"]]
+        if due:
+            return due, None
+        if not closer["task_id"] and all(terminal(s) for s in workers):
+            return [closer["step_index"]], None
+        return [], None
+    # relay: dispatch the first pending link once its predecessor
+    # completed; a failed/cancelled predecessor fails the whole run.
+    for i, step in enumerate(steps):
+        if step["task_id"]:
+            if step["task_status"] in ("failed", "cancelled"):
+                return [], "failed"
+            continue
+        if i == 0 or steps[i - 1]["task_status"] == "completed":
+            return [step["step_index"]], None
+        return [], None
+    return [], None
+
+
+def _run_status(mode, steps):
+    def terminal(s):
+        return s["task_id"] and s["task_status"] in TERMINAL
+
+    if not all(terminal(s) for s in steps):
+        return "running"
+    if mode == "parallel":
+        return ("completed" if all(s["task_status"] == "completed" for s in steps)
+                else "failed")
+    # review / commander: the closer's outcome is the run outcome.
+    # relay: every link completed (a failed link leaves later steps
+    # undispatched, so all-terminal already implies all completed).
+    last = steps[-1]["task_status"]
+    return "completed" if last == "completed" else "failed"
+
+
+def _dispatch_body(chat, run, step, steps):
+    lines = [
+        f"Group chat: {chat['name']} ({chat['chat_id']})",
+        f"Collaboration mode: {run['mode']} (run {run['run_id']})",
+        f"Your role: {step['role']}",
+        f"Goal: {run['goal']}",
+    ]
+    if step.get("instruction"):
+        lines.append(f"Your assignment: {step['instruction']}")
+    done = [s for s in steps if s["task_id"] and s["step_index"] != step["step_index"]]
+    if done:
+        lines.append("Earlier steps:")
+        for s in done:
+            lines.append(
+                f"- step {s['step_index']} {s['role']} {s['agent_id']}: "
+                f"task {s['task_id']} status {s['task_status']}")
+    lines.append(_context_snapshot(chat["chat_id"]))
+    lines.append(
+        "Reply on this task with your result. Shared context lives at "
+        f"GET /group-chats/{chat['chat_id']}/shared-context; append with "
+        "POST .../shared-context/ops (op=append, client_idempotency_key, "
+        "expected_version for optimistic locking).")
+    return "\n".join(lines)
+
+
+def _reconcile(tenant_id, chat, run, auth):
+    """Dispatch due steps, refresh the run status. Idempotent."""
+    chat_id = chat["chat_id"]
+    with db.connect() as conn:
+        _ensure(conn)
+        conn.commit()
+        view = _run_view(conn, run)
+    due, forced = _due_steps(run["mode"], view["steps"])
+    dispatched = []
+    if forced == "failed" and run["status"] == "running":
+        _set_run_status(run, "failed")
+        run = {**run, "status": "failed"}
+    for index in due:
+        step = view["steps"][index]
+        budget_service.check_allowed_or_raise(
+            tenant_id, gc.GROUP_TASK_CLASS, task_id=None,
+            trace_id=budget_service.new_trace_id())
+        relayed_from = None
+        if run["mode"] == "relay" and index > 0:
+            relayed_from = view["steps"][index - 1]["task_id"]
+        task = orchestration.create_task(
+            tenant_id, step["agent_id"],
+            gc._task_title(chat["name"], run["goal"]),
+            created_by_agent_id=gc._acting_agent_id(auth),
+            task_class=gc.GROUP_TASK_CLASS,
+            group_id=chat_id,
+            relayed_from_task_id=relayed_from,
+            body=_dispatch_body(chat, run, step, view["steps"]),
+            client_idempotency_key=_step_key(
+                chat_id, run["client_idempotency_key"], index),
+            level="normal",
+        )
+        with db.connect() as conn:
+            _ensure(conn)
+            conn.execute(
+                "UPDATE group_collab_steps SET task_id = ?, status = 'dispatched' "
+                "WHERE run_id = ? AND step_index = ? AND task_id IS NULL",
+                (task["task_id"], run["run_id"], index))
+            conn.commit()
+        db.insert_group_chat_task(
+            chat_id, task["task_id"], step["agent_id"],
+            f"collab:{run['mode']}:{step['role']}", None, db.now_iso())
+        gc._audit_dispatch(tenant_id, task, step["agent_id"], auth, chat_id,
+                           None, kind=f"collab:{run['mode']}:{step['role']}",
+                           extra={"run_id": run["run_id"], "step_index": index})
+        if task.get("stored", True):
+            dispatched.append({"agent_id": step["agent_id"],
+                               "task_id": task["task_id"],
+                               "step_index": index, "role": step["role"]})
+    with db.connect() as conn:
+        _ensure(conn)
+        run = _load_run(conn, chat_id, run["run_id"])
+        view = _run_view(conn, run)
+        conn.commit()
+    if run["status"] == "running":
+        status = _run_status(run["mode"], view["steps"])
+        # Relay with a failed link: later steps stay pending forever.
+        if run["mode"] == "relay" and any(
+                s["task_status"] in ("failed", "cancelled")
+                for s in view["steps"]):
+            status = "failed"
+        if status != "running":
+            _set_run_status(run, status)
+            view["status"] = status
+            audit.record(tenant_id, "group.collab.finished", chat_id, {
+                "chat_id": chat_id, "run_id": run["run_id"],
+                "mode": run["mode"], "status": status,
+                "principal": audit.principal(auth)})
+    return view, dispatched
+
+
+def _set_run_status(run, status):
+    with db.connect() as conn:
+        _ensure(conn)
+        conn.execute(
+            "UPDATE group_collab_runs SET status = ?, updated_at = ? "
+            "WHERE run_id = ? AND status = 'running'",
+            (status, db.now_iso(), run["run_id"]))
+        conn.commit()
+
+
+def get_run(tenant_id, chat_id, run_id, auth):
+    chat = _chat(tenant_id, chat_id, auth)
+    with db.connect() as conn:
+        _ensure(conn)
+        run = _load_run(conn, chat_id, run_id)
+        conn.commit()
+    return _reconcile(tenant_id, chat, run, auth)
+
+
+def list_runs(tenant_id, chat_id, auth):
+    chat = _chat(tenant_id, chat_id, auth)
+    with db.connect() as conn:
+        _ensure(conn)
+        rows = conn.execute(
+            "SELECT * FROM group_collab_runs WHERE chat_id = ? "
+            "ORDER BY created_at, rowid", (chat_id,)).fetchall()
+        conn.commit()
+    views = []
+    for row in rows:
+        view, _ = _reconcile(tenant_id, chat, dict(row), auth)
+        views.append(view)
+    return {"chat_id": chat_id, "runs": views}

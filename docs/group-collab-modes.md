@@ -1,0 +1,39 @@
+# Group-chat collaboration modes + shared context
+
+Additive on group chat v0.1 (`docs/group-chat-spec-v0.1.md`). Every step is
+an ordinary single-agent task; `POST /tasks` is unchanged. Progression is
+reconcile-on-read: `GET .../collab-runs/{run_id}` (or `POST .../advance`)
+dispatches whatever became due, idempotently, so no step is ever dispatched
+twice.
+
+## Modes (`POST /group-chats/{id}/collab-runs`)
+
+| mode | body | behaviour |
+|---|---|---|
+| `parallel` | `participants[]` | all dispatched at once; run completes only if all complete, fails if any fails/cancels once all are terminal |
+| `review` | `participants[]`, `lead_reviewer` | executors in parallel; when all are terminal the lead reviewer (never an executor) is dispatched with every outcome and closes the run |
+| `relay` | `chain[]` | A2A chain, one link at a time, `relayed_from_task_id` set; a failed/cancelled link fails the run and stops the chain |
+| `commander` | `commander`, `assignments[{agent_id, instruction}]` | assignments in parallel; when all are terminal the commander (never an assignee) aggregates and closes |
+
+All modes take `goal` (1-4000 chars) and `client_idempotency_key`; a retry
+with the same key returns the same run with `stored=false`. Participants
+must be current, Active members. Access: tenant key or member agent key;
+non-members get 404. Responses carry `steps[]` (role, agent, task_id,
+task_status) and `newly_dispatched[]` (steps dispatched by this call).
+
+## Shared context
+
+- `GET /group-chats/{id}/shared-context` -> `{version, entries[]}`.
+- `POST /group-chats/{id}/shared-context/ops` with
+  `{op: "append"|"clear", text?, expected_version?, client_idempotency_key}`.
+  A repeated key changes nothing (`stored=false`). `expected_version` is an
+  optimistic lock: a stale writer gets 409 naming the current version.
+  Each accepted op bumps the version by one and emits
+  `group.context.updated`. Caps: 100 entries / 32000 chars / 4000 per entry.
+- Dispatched step bodies embed the current shared-context snapshot
+  (version + last 20 entries) and the ops endpoint, so members can read
+  and append as they work.
+
+Implementation: `fleet-kit/app/group_collab.py` (own tables, created
+lazily), routes in `fleet-kit/app/main.py`, tests in
+`fleet-kit/tests/test_group_collab.py`.

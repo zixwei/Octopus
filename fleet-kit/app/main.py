@@ -158,6 +158,16 @@ Endpoints (all except /health require X-API-Key; /ops/* take the operator key):
   POST /memories/archive-task   archive/destroy a task's ephemeral context
   GET  /memories/{id}/revisions version history; POST .../rollback restores
   POST /group-chats/{id}/handoffs             owner-started handoff (relay rules)
+  GET  /group-chats/{id}/shared-context       versioned shared context (tenant/member)
+  POST /group-chats/{id}/shared-context/ops   append/clear op (idempotency key +
+                                              expected_version optimistic lock; 409 stale)
+  POST /group-chats/{id}/collab-runs          collaboration run: parallel | review
+                                              (executors + lead reviewer closes) |
+                                              relay (A2A chain) | commander (assignments
+                                              + commander closes); idempotent on key
+  GET  /group-chats/{id}/collab-runs          runs (reconcile-on-read progression)
+  GET  /group-chats/{id}/collab-runs/{run_id} one run (reconciles; dispatches due steps)
+  POST /group-chats/{id}/collab-runs/{run_id}/advance  explicit reconcile (idempotent)
   GET  /fleet/board          P0 fleet (octopus.fleet): tasks + leases + snapshots,
                             heartbeat table, questions, action cards, in-review list
   POST /fleet/tasks          add a P0 task (tenant admin, or an agent key
@@ -280,6 +290,7 @@ from app import events as events_service
 from app import subscriptions
 from app import workflows as workflow_service
 from app import group_chats as group_chat_service
+from app import group_collab as group_collab_service
 from app import fleet as fleet_service
 from app import ledger as ledger_service
 from app import timeline as timeline_service
@@ -3892,6 +3903,95 @@ def create_group_handoff(chat_id: str, body: GroupHandoffIn,
         group_chat_service.handoff, auth["tenant_id"], chat_id, body.from_task_id,
         body.to_agent_id, body.note, body.client_idempotency_key, auth,
     )
+
+class GroupContextOpIn(BaseModel):
+    op: str
+    text: str | None = None
+    expected_version: int | None = None
+    client_idempotency_key: str = Field(pattern=GROUP_KEY_PATTERN)
+
+
+class GroupCollabAssignmentIn(BaseModel):
+    agent_id: str = Field(min_length=1)
+    instruction: str | None = None
+
+
+class GroupCollabRunIn(BaseModel):
+    mode: str
+    goal: str
+    participants: list[str] | None = None
+    lead_reviewer: str | None = None
+    chain: list[str] | None = None
+    commander: str | None = None
+    assignments: list[GroupCollabAssignmentIn] | None = None
+    client_idempotency_key: str = Field(pattern=GROUP_KEY_PATTERN)
+
+
+def _collab_wake(chat_id, goal, dispatched, auth):
+    for d in dispatched:
+        wake_notify.notify(
+            auth["tenant_id"], d["agent_id"], "group_collab",
+            task_id=d["task_id"], group_chat_id=chat_id,
+            sender_agent_id=auth.get("agent_id"), level="normal")
+        adapter_service.maybe_auto_invoke(
+            auth["tenant_id"], d["agent_id"], reason="group_collab",
+            prompt=goal, task_id=d["task_id"],
+            sender_agent_id=auth.get("agent_id"),
+            context=f"群聊 {chat_id} 协作任务 ({d['role']})", level="normal")
+
+
+@app.get("/group-chats/{chat_id}/shared-context")
+def get_group_shared_context(chat_id: str, auth=Depends(require_api_key)):
+    return _group_call(group_collab_service.get_shared_context,
+                       auth["tenant_id"], chat_id, auth)
+
+
+@app.post("/group-chats/{chat_id}/shared-context/ops")
+def apply_group_context_op(chat_id: str, body: GroupContextOpIn,
+                           auth=Depends(require_api_key)):
+    view, stored = _group_call(
+        group_collab_service.apply_context_op, auth["tenant_id"], chat_id,
+        body.op, body.text, body.expected_version,
+        body.client_idempotency_key, auth)
+    return {**view, "stored": stored}
+
+
+@app.post("/group-chats/{chat_id}/collab-runs")
+def create_group_collab_run(chat_id: str, body: GroupCollabRunIn,
+                            auth=Depends(require_api_key)):
+    view, stored, dispatched = _group_call(
+        group_collab_service.create_run, auth["tenant_id"], chat_id,
+        body.mode, body.goal, body.participants, body.lead_reviewer,
+        body.chain, body.commander,
+        [a.model_dump() for a in body.assignments] if body.assignments else None,
+        body.client_idempotency_key, auth)
+    _collab_wake(chat_id, body.goal, dispatched, auth)
+    return {**view, "stored": stored, "newly_dispatched": dispatched}
+
+
+@app.get("/group-chats/{chat_id}/collab-runs")
+def list_group_collab_runs(chat_id: str, auth=Depends(require_api_key)):
+    return _group_call(group_collab_service.list_runs,
+                       auth["tenant_id"], chat_id, auth)
+
+
+@app.get("/group-chats/{chat_id}/collab-runs/{run_id}")
+def get_group_collab_run(chat_id: str, run_id: str,
+                         auth=Depends(require_api_key)):
+    view, dispatched = _group_call(
+        group_collab_service.get_run, auth["tenant_id"], chat_id, run_id, auth)
+    _collab_wake(chat_id, view["goal"], dispatched, auth)
+    return {**view, "newly_dispatched": dispatched}
+
+
+@app.post("/group-chats/{chat_id}/collab-runs/{run_id}/advance")
+def advance_group_collab_run(chat_id: str, run_id: str,
+                             auth=Depends(require_api_key)):
+    view, dispatched = _group_call(
+        group_collab_service.get_run, auth["tenant_id"], chat_id, run_id, auth)
+    _collab_wake(chat_id, view["goal"], dispatched, auth)
+    return {**view, "newly_dispatched": dispatched}
+
 
 
 # --- Shared file library (app/shared_files.py) ---
