@@ -4198,6 +4198,29 @@ def delete_group_chat(chat_id: str, body: GroupChatDeleteIn | None = None,
                        cancel, auth)
 
 
+
+def _stored_task_body(task_id, tenant_id):
+    """Stored dispatch body text for a task, or None.
+
+    B4-R2: the tasks table has no body column -- the body lives in the
+    task.body message (payload text) written with the task. Reading
+    get_task(...).get("body") always missed and silently fell back to
+    the raw group text, so the woken agent never saw the auto-skill
+    block or its danger warning. Tenant is verified so a task id from
+    another tenant can never leak its body into a wake prompt.
+    """
+    task = db.get_task(task_id)
+    if not task or task.get("tenant_id") != tenant_id:
+        return None
+    for msg in db.list_messages(task_id):
+        if msg.get("event_type") != "task.body":
+            continue
+        payload = msg.get("payload")
+        text = payload.get("text") if isinstance(payload, dict) else None
+        if isinstance(text, str) and text:
+            return text
+    return None
+
 @app.post("/group-chats/{chat_id}/messages")
 def send_group_message(chat_id: str, body: GroupMessageIn,
                        auth=Depends(require_api_key)):
@@ -4268,8 +4291,12 @@ def send_group_message(chat_id: str, body: GroupMessageIn,
             # prompt is the stored task body (same source, no re-search
             # divergence). Appended mode: raw text + injection block.
             if delivery.get("mode") == "dispatched" and delivery.get("task_id"):
-                _stored = db.get_task(delivery["task_id"]) or {}
-                invoke_prompt = _stored.get("body") or body.text
+                invoke_prompt = _stored_task_body(
+                    delivery["task_id"], auth["tenant_id"])
+                if invoke_prompt is None:
+                    # Never silently wake with the raw text alone: the
+                    # skill block + danger warning must still ride.
+                    invoke_prompt = body.text + auto_skill.inject(body.text)
             else:
                 invoke_prompt = body.text + auto_skill.inject(body.text)
             adapter_service.maybe_auto_invoke(
