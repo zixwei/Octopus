@@ -280,6 +280,8 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
         tr('连接时用官方 OAuth 接口换一次令牌校验, 不做任何交易。') +
         tr('凭据只存在这台电脑的安全存储里, 不会发给 Hub; ') +
         tr('目前只做连接与账号状态, agent 还不能经 Octopus 操作 PayPal。'),
+  ),
+  ThirdPartyConnectorDef(
     id: 'dropbox',
     name: 'Dropbox',
     description: tr('文件与共享文件夹'),
