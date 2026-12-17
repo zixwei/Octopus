@@ -469,7 +469,7 @@ void main() {
     });
   });
 
-test('第 2 批协作标识解析', () {
+  test('第 2 批协作标识解析', () {
       expect(
         dropboxAccountLabel(<String, Object>{
           'email': 'a@example.com',
@@ -564,7 +564,6 @@ test('第 2 批协作标识解析', () {
       expect(trelloCredentialParts('onlykey'), isNull);
       expect(trelloCredentialParts('key|'), isNull);
       expect(trelloCredentialParts('a|b|c'), isNull);
-    });
   });
 
   group('第 2 批协作官方校验', () {
