@@ -1,3 +1,7 @@
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -8,6 +12,7 @@ import '../core/errors.dart';
 import '../core/models.dart';
 import '../core/vendor_logos.dart' show VendorAvatar;
 import '../theme/app_theme.dart';
+import 'agents_page.dart' show uploadMimeFor;
 import 'project_dialog.dart';
 import '../core/l10n.dart';
 
@@ -55,7 +60,9 @@ class _GlobalBoardPaneState extends ConsumerState<GlobalBoardPane> {
   bool _loading = true;
   bool _unsupportedHub = false;
   String? _error;
-  int _zoneIndex = 0; // 0: 共识与进度, 1: 任务板
+  int _zoneIndex = 0; // 0: 共识与进度, 1: 任务板, 2: 项目材料
+  List<SharedFile> _materials = const <SharedFile>[];
+  bool _materialsBusy = false;
   String _selectedKind = 'fact';
   bool _posting = false;
   bool _composerOpen = false;
@@ -98,8 +105,22 @@ class _GlobalBoardPaneState extends ConsumerState<GlobalBoardPane> {
         projectId: widget.project?.projectId,
       );
       if (!mounted) return;
+      List<SharedFile> materials = _materials;
+      try {
+        materials = (await api.listSharedFiles(
+                projectId: widget.project?.projectId))
+            .files
+            .where((SharedFile f) =>
+                widget.project == null ||
+                f.projectId == widget.project!.projectId)
+            .toList();
+      } catch (_) {
+        // 老 Hub 无项目材料字段时材料区为空, 不挡看板。
+      }
+      if (!mounted) return;
       setState(() {
         _data = data;
+        _materials = materials;
         _loading = false;
         _unsupportedHub = false;
         _error = null;
@@ -240,6 +261,165 @@ class _GlobalBoardPaneState extends ConsumerState<GlobalBoardPane> {
     }
   }
 
+  void _snack(String text) {
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  Future<void> _uploadMaterial() async {
+    if (_materialsBusy) return;
+    final FilePickerResult? picked;
+    try {
+      picked = await FilePicker.platform
+          .pickFiles(allowMultiple: false, withData: true);
+    } catch (_) {
+      if (mounted) _snack(tr('上传失败: 无法打开文件选择'));
+      return;
+    }
+    if (picked == null || picked.files.isEmpty || !mounted) return;
+    final PlatformFile file = picked.files.single;
+    final Uint8List? bytes = file.bytes;
+    if (bytes == null) {
+      _snack(tr('上传失败: 无法读取文件内容'));
+      return;
+    }
+    setState(() => _materialsBusy = true);
+    try {
+      final SharedFile saved =
+          await ref.read(apiClientProvider).uploadSharedFile(
+                name: file.name,
+                bytes: bytes,
+                contentType: uploadMimeFor(file.name),
+                projectId: widget.project?.projectId,
+              );
+      if (!mounted) return;
+      _snack(trf('已上传 {0} ({1})',
+          <Object?>[saved.name, formatFileSize(saved.size)]));
+      await _load(silent: true);
+    } on ApiException catch (e) {
+      if (mounted) _snack(trf('上传失败: {0}', <Object?>[e.message]));
+    } catch (_) {
+      if (mounted) _snack(tr('上传失败, 请重试'));
+    } finally {
+      if (mounted) setState(() => _materialsBusy = false);
+    }
+  }
+
+  Future<void> _importWebMaterial() async {
+    final TextEditingController urlCtl = TextEditingController();
+    final TextEditingController titleCtl = TextEditingController();
+    final bool? ok = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext ctx) => AlertDialog(
+        title: Text(tr('添加网页材料')),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            TextField(
+              key: const Key('material-url-input'),
+              controller: urlCtl,
+              decoration: InputDecoration(
+                  hintText: tr('粘贴 http 或 https 网页链接')),
+            ),
+            TextField(
+              controller: titleCtl,
+              decoration:
+                  InputDecoration(hintText: tr('标题 (可空)')),
+            ),
+          ],
+        ),
+        actions: <Widget>[
+          TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: Text(tr('取消'))),
+          FilledButton(
+              key: const Key('material-url-submit'),
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: Text(tr('添加'))),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    setState(() => _materialsBusy = true);
+    try {
+      await ref.read(apiClientProvider).importWebMaterial(
+            url: urlCtl.text.trim(),
+            title: titleCtl.text.trim(),
+            projectId: widget.project?.projectId,
+          );
+      if (!mounted) return;
+      _snack(tr('已添加网页材料'));
+      await _load(silent: true);
+    } on ApiException catch (e) {
+      if (mounted) _snack(trf('添加失败: {0}', <Object?>[e.message]));
+    } catch (_) {
+      if (mounted) _snack(tr('添加失败, 请重试'));
+    } finally {
+      if (mounted) setState(() => _materialsBusy = false);
+    }
+  }
+
+  Future<void> _downloadMaterial(SharedFile file) async {
+    try {
+      final Uint8List bytes = await ref
+          .read(apiClientProvider)
+          .downloadSharedFile(file.fileId);
+      final String? path = await FilePicker.platform
+          .saveFile(dialogTitle: tr('保存文件'), fileName: file.name);
+      if (path == null || !mounted) return;
+      await File(path).writeAsBytes(bytes, flush: true);
+      if (mounted) _snack(trf('已保存到 {0}', <Object?>[path]));
+    } on ApiException catch (e) {
+      if (mounted) _snack(trf('下载失败: {0}', <Object?>[e.message]));
+    } catch (_) {
+      if (mounted) _snack(tr('下载失败, 请重试'));
+    }
+  }
+
+  Future<void> _previewMaterial(SharedFile file) async {
+    final String ext = file.name.contains('.')
+        ? file.name.substring(file.name.lastIndexOf('.') + 1).toLowerCase()
+        : '';
+    Widget body;
+    if (file.isWeb) {
+      body = SelectableText(file.sourceUrl);
+    } else if (<String>{'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'}
+        .contains(ext)) {
+      body = FutureBuilder<Uint8List>(
+        future:
+            ref.read(apiClientProvider).downloadSharedFile(file.fileId),
+        builder: (BuildContext ctx, AsyncSnapshot<Uint8List> snap) =>
+            snap.hasData
+                ? Image.memory(snap.data!)
+                : const CircularProgressIndicator(),
+      );
+    } else {
+      body = Text(trf('{0} · {1} 上传',
+          <Object?>[formatFileSize(file.size), file.uploaderLabel]));
+    }
+    await showDialog<void>(
+      context: context,
+      builder: (BuildContext ctx) => AlertDialog(
+        title: Text(file.name),
+        content: ConstrainedBox(
+            constraints:
+                const BoxConstraints(maxWidth: 560, maxHeight: 420),
+            child: SingleChildScrollView(child: body)),
+        actions: <Widget>[
+          TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: Text(tr('关闭'))),
+          FilledButton(
+              onPressed: () {
+                Navigator.of(ctx).pop();
+                _downloadMaterial(file);
+              },
+              child: Text(tr('下载'))),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
@@ -342,6 +522,16 @@ class _GlobalBoardPaneState extends ConsumerState<GlobalBoardPane> {
                 ),
               ),
               const SizedBox(width: AppSpacing.sm),
+              const SizedBox(width: AppSpacing.sm),
+              Expanded(
+                child: _ZoneTabButton(
+                  key: const Key('board-zone-materials'),
+                  label: trf('项目材料 ({0})', <Object?>[_materials.length]),
+                  selected: _zoneIndex == 2,
+                  onTap: () => setState(() => _zoneIndex = 2),
+                ),
+              ),
+              const SizedBox(width: AppSpacing.sm),
               Expanded(
                 child: _ZoneTabButton(
                   key: const Key('board-zone-tasks'),
@@ -390,7 +580,10 @@ class _GlobalBoardPaneState extends ConsumerState<GlobalBoardPane> {
                         )
                       : _zoneIndex == 0
                           ? _buildConsensusList(context, consensus)
-                          : _buildTaskBoardList(context, activeTasks, notices),
+                          : _zoneIndex == 2
+                              ? _buildMaterialsList(context)
+                              : _buildTaskBoardList(
+                                  context, activeTasks, notices),
         ),
         // Bottom Composer (collapsible so reading space is maximized)
         if (_zoneIndex == 0 && !_unsupportedHub) ...<Widget>[
@@ -495,6 +688,33 @@ class _GlobalBoardPaneState extends ConsumerState<GlobalBoardPane> {
                       ),
                     ],
                   ),
+          ),
+        ],
+        if (_zoneIndex == 2 && !_unsupportedHub) ...<Widget>[
+          Divider(height: 1, color: theme.dividerColor),
+          Padding(
+            padding: const EdgeInsets.all(AppSpacing.sm),
+            child: Row(
+              children: <Widget>[
+                Expanded(
+                  child: FilledButton.icon(
+                    key: const Key('board-material-upload'),
+                    onPressed: _materialsBusy ? null : _uploadMaterial,
+                    icon: const Icon(Icons.upload_file_outlined, size: 16),
+                    label: Text(tr('上传文件')),
+                  ),
+                ),
+                const SizedBox(width: AppSpacing.sm),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    key: const Key('board-material-url'),
+                    onPressed: _materialsBusy ? null : _importWebMaterial,
+                    icon: const Icon(Icons.link, size: 16),
+                    label: Text(tr('添加网页')),
+                  ),
+                ),
+              ],
+            ),
           ),
         ],
         if (_zoneIndex == 1 && !_unsupportedHub) ...<Widget>[
@@ -612,6 +832,85 @@ class _GlobalBoardPaneState extends ConsumerState<GlobalBoardPane> {
               SelectableText(
                 p.content,
                 style: theme.textTheme.bodySmall,
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildMaterialsList(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    if (_materials.isEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(AppSpacing.lg),
+          child: Text(
+            tr('暂无项目材料。\n上传文档、图片、视频, 或添加网页链接, 项目成员都能查看下载。'),
+            textAlign: TextAlign.center,
+            style: theme.textTheme.labelMedium,
+          ),
+        ),
+      );
+    }
+    return ListView.separated(
+      padding: const EdgeInsets.all(AppSpacing.sm),
+      itemCount: _materials.length,
+      separatorBuilder: (_, __) => const SizedBox(height: AppSpacing.sm),
+      itemBuilder: (BuildContext context, int index) {
+        final SharedFile file = _materials[index];
+        return Container(
+          padding: const EdgeInsets.all(AppSpacing.sm),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(AppRadius.small),
+            border: Border.all(color: theme.dividerColor),
+          ),
+          child: Row(
+            children: <Widget>[
+              Icon(
+                file.isWeb
+                    ? Icons.language_outlined
+                    : Icons.description_outlined,
+                color: AppColors.accent,
+              ),
+              const SizedBox(width: AppSpacing.sm),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(file.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall
+                            ?.copyWith(fontWeight: FontWeight.w600)),
+                    Text(
+                      file.isWeb
+                          ? file.sourceUrl
+                          : trf('{0} · {1} 上传', <Object?>[
+                              formatFileSize(file.size),
+                              file.uploaderLabel
+                            ]),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.labelSmall,
+                    ),
+                  ],
+                ),
+              ),
+              IconButton(
+                tooltip: tr('预览'),
+                iconSize: 16,
+                visualDensity: VisualDensity.compact,
+                onPressed: () => _previewMaterial(file),
+                icon: const Icon(Icons.visibility_outlined),
+              ),
+              IconButton(
+                tooltip: tr('下载'),
+                iconSize: 16,
+                visualDensity: VisualDensity.compact,
+                onPressed: () => _downloadMaterial(file),
+                icon: const Icon(Icons.download_outlined),
               ),
             ],
           ),

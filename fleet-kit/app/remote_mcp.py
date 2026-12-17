@@ -21,9 +21,12 @@ from fastapi.responses import JSONResponse
 
 from app import api_adapter as adapter_service
 from app import blackboard as blackboard_service
+from app import approvals as approvals_service
 from app import budgets as budget_service
 from app import group_chats as group_chat_service
+from app import mcp_policy
 from app import oauth_mcp
+from app import policy_gate
 from app import runners as runner_service
 from app import storage as db
 from app import wake_notify
@@ -161,6 +164,7 @@ TOOLS_SPEC = [
                 "level": {"type": "string", "enum": ["normal", "urgent", "notice"], "description": "Omitted resolves by sender: owner/console urgent, agent normal"},
                 "acceptance_criteria": {"type": "string", "description": "What counts as done"},
                 "parent_task_id": {"type": "string", "description": "Chain dispatch: task this was dispatched from"},
+                "approval_id": {"type": "string", "description": "Granted human approval id; required when level=urgent (CONFIRM tier)"},
             },
             "required": ["agent_id", "title"],
         },
@@ -212,6 +216,7 @@ TOOLS_SPEC = [
                     "enum": ["working", "completed", "failed", "cancelled"],
                 },
                 "reason": {"type": "string", "default": ""},
+                    "approval_id": {"type": "string", "description": "Granted human approval id; required when status=cancelled (CONFIRM tier)"},
             },
             "required": ["task_id", "status"],
         },
@@ -266,6 +271,7 @@ TOOLS_SPEC = [
                 "chat_id": {"type": "string"},
                 "text": {"type": "string"},
                 "mentions": {"type": "array", "items": {"type": "string"}},
+                "approval_id": {"type": "string", "description": "Granted human approval id; required for urgent mention dispatch (CONFIRM tier), otherwise mentions downgrade to normal"},
             },
             "required": ["chat_id", "text"],
         },
@@ -342,6 +348,7 @@ TOOLS_SPEC = [
                 "pinned": {"type": "boolean", "default": False},
                 "task_id": {"type": "string"},
                 "client_idempotency_key": {"type": "string"},
+                "approval_id": {"type": "string", "description": "Granted human approval id; required for a pinned rule (CONFIRM tier)"},
             },
             "required": ["content"],
         },
@@ -448,6 +455,8 @@ for _tool in TOOLS_SPEC:
         "idempotentHint": _idempotent,
         "openWorldHint": _open_world,
     }
+    _tool.setdefault("_meta", {})["octopus/approvalTier"] = mcp_policy.base_tier(
+        _tool["name"], read_only=_read_only, known=True)
     _tool["outputSchema"] = {
         "type": "object",
         "properties": _OUTPUT_PROPERTIES.get(_tool["name"], {}),
@@ -457,7 +466,189 @@ for _tool in TOOLS_SPEC:
         _tool["outputSchema"]["required"] = ["id", "name", "agent_id"]
 
 
-def _call_tool(name: str, args: dict, auth: dict) -> dict:
+
+class PolicyDenied(Exception):
+    """MCP policy refusal carrying a structured payload for the caller."""
+
+    def __init__(self, payload: dict):
+        super().__init__(payload.get("error", "policy_denied"))
+        self.payload = payload
+
+
+def _validate_confirm_args(name: str, args: dict, auth: dict) -> None:
+    """Handler-equivalent validation run BEFORE any approval is
+    consumed or requested, so an invalid call (unknown status spelling,
+    missing title, non-member mention, ...) can neither burn a grant
+    nor create a pending approval for an effect that cannot execute."""
+    tenant_id = auth["tenant_id"]
+    caller_agent = auth.get("agent_id")
+    if name == "send_task":
+        target = _s(args, "agent_id")
+        title = _s(args, "title")
+        _s(args, "body")
+        level = _s(args, "level")
+        _s(args, "acceptance_criteria")
+        _s(args, "parent_task_id")
+        if not target or not title:
+            raise ValueError("agent_id and title are required")
+        if level and level not in ("normal", "urgent", "notice"):
+            raise ValueError("level must be normal, urgent, or notice")
+    elif name == "update_task_status":
+        task_id = _s(args, "task_id")
+        status = _s(args, "status")
+        _s(args, "reason")
+        if not task_id or not status:
+            raise ValueError("task_id and status are required")
+        if status not in orchestrator.VALID_TRANSITIONS:
+            raise ValueError(f"unknown status {status}")
+        task = _task_for_caller(tenant_id, caller_agent, task_id)
+        if not orchestrator.can_request_status(task, auth, status):
+            raise HTTPException(
+                status_code=403,
+                detail="this credential may not move this task to that status",
+            )
+        if status not in orchestrator.VALID_TRANSITIONS.get(
+                task.get("status"), set()):
+            raise ValueError(
+                f"cannot move task {task_id} from {task.get('status')} "
+                f"to {status}")
+    elif name == "post_blackboard":
+        content = _s(args, "content")
+        title = _s(args, "title")
+        kind = _s(args, "kind", "fact") or "fact"
+        _str_list(args, "mentions")
+        pinned = _b(args, "pinned", False)
+        task_id = _s(args, "task_id")
+        _s(args, "client_idempotency_key")
+        if not content:
+            raise ValueError("content is required")
+        if len(content) > blackboard_service.MAX_CONTENT_LEN:
+            raise ValueError("content exceeds maximum length")
+        if len(title) > blackboard_service.MAX_TITLE_LEN:
+            raise ValueError("title exceeds maximum length")
+        if kind not in blackboard_service.VALID_KINDS:
+            raise ValueError(
+                f"kind must be one of {', '.join(blackboard_service.VALID_KINDS)}")
+        if task_id:
+            ref = db.get_task(task_id)
+            if ref is None or ref.get("tenant_id") != tenant_id:
+                raise ValueError("referenced task not found")
+        if pinned and db.count_pinned_blackboard_posts(tenant_id) >= \
+                blackboard_service.MAX_PINNED_POSTS:
+            raise ValueError("pinned blackboard post limit reached")
+    elif name == "group_send":
+        chat_id = _s(args, "chat_id")
+        text = _s(args, "text")
+        mentions = args.get("mentions") or []
+        if not isinstance(mentions, list) or not all(
+                isinstance(m, str) for m in mentions):
+            raise ValueError("mentions must be a list of strings")
+        if not chat_id or not text:
+            raise ValueError("chat_id and text are required")
+        try:
+            group_chat_service._get_chat_or_404(
+                tenant_id, chat_id, caller_agent)
+            members = group_chat_service._current_member_ids(chat_id)
+        except group_chat_service.GroupChatNotFound:
+            raise ValueError("group chat not found")
+        for mention in mentions:
+            clean = mention.strip()
+            if clean and clean.lower().lstrip("@") not in (
+                    "all", "everyone", "全体") and clean not in members:
+                raise ValueError(
+                    f"agent {clean} is not a member of this group chat")
+
+
+def _enforce_mcp_policy(name: str, args: dict, auth: dict) -> dict:
+    """Three-tier gate (app.mcp_policy) run before every tools/call.
+
+    DENY and emergency-stop refusals never execute. Blocking CONFIRM
+    variants (urgent send_task, cancel, pinned rule) need a granted,
+    unused, unexpired approval bound to (operation, exact payload
+    target, exact requester); the approval is consumed here, exactly
+    once, after argument validation and before execution, and stays
+    spent if the handler then fails (it may have landed a partial
+    effect; refunding would duplicate it on retry). Mention variants
+    (post_blackboard/group_send) downgrade to normal without a grant
+    and return the pending approval for the urgent variant in the
+    context. Returns the policy context for _call_tool.
+    """
+    ctx = {"consumed_approval_id": None, "downgrade": None,
+           "mention_level": "urgent", "allow_urgent": True}
+    policy = TOOL_POLICIES.get(name)
+    read_only = bool(policy and policy[1])
+    caller_agent = auth.get("agent_id")
+    tier, operation, target = mcp_policy.classify(
+        name, args, read_only=read_only, known=policy is not None,
+        caller_agent=caller_agent)
+    tenant_id = auth["tenant_id"]
+    requested_by = caller_agent or tenant_id
+    from app import observability as audit
+    if tier == mcp_policy.DENY:
+        reason = ("emergency_stop" if mcp_policy.emergency_stop_active()
+                  and not read_only and policy is not None
+                  and not mcp_policy.is_blacklisted(name)
+                  else "blacklisted_or_unknown_tool")
+        audit.record(tenant_id, "mcp.policy.deny", name, {
+            "tool": name, "tier": tier, "reason": reason,
+            "principal": {"kind": "agent" if caller_agent else "tenant",
+                          "agent_id": caller_agent},
+        })
+        raise PolicyDenied({"error": "policy_denied", "tier": tier,
+                            "tool": name, "reason": reason})
+    if name == "post_blackboard" and caller_agent is not None and \
+            (_s(args, "kind", "fact") or "fact") == "rule":
+        # Pinned/unpinned rule posts are owner-only. Refuse at policy
+        # time, before any pending approval exists, so an agent flow
+        # can never dead-end at a downstream 403 with a burned grant.
+        audit.record(tenant_id, "mcp.policy.deny", name, {
+            "tool": name, "tier": mcp_policy.DENY,
+            "reason": "owner_only_rule",
+            "principal": {"kind": "agent", "agent_id": caller_agent},
+        })
+        raise PolicyDenied({"error": "policy_denied",
+                            "tier": mcp_policy.DENY, "tool": name,
+                            "reason": "owner_only_rule",
+                            "detail": "only the owner may post kind='rule' "
+                                      "blackboard entries"})
+    if tier == mcp_policy.ALLOW:
+        return ctx
+    # CONFIRM: validate first so invalid calls burn nothing.
+    _validate_confirm_args(name, args, auth)
+    reason = mcp_policy.confirm_reason(name, args, caller_agent)
+    pinned_rule = (
+        name == "post_blackboard"
+        and (_s(args, "kind", "fact") or "fact") == "rule"
+        and args.get("pinned") is True)
+    if name in ("post_blackboard", "group_send") and not pinned_rule:
+        consumed, pending_id = policy_gate.try_consume_confirm(
+            tenant_id=tenant_id, requested_by=requested_by, tool=name,
+            operation=operation, target=target, reason=reason,
+            approval_id=args.get("approval_id"))
+        ctx["consumed_approval_id"] = consumed
+        if consumed is None:
+            ctx["mention_level"] = "normal"
+            ctx["allow_urgent"] = False
+            ctx["downgrade"] = {
+                "policy_downgraded_to": "normal",
+                "approval_id": pending_id,
+                "detail": "mention dispatch downgraded to normal; a "
+                          "human may grant this approval, then retry "
+                          "the same call with approval_id (and a new "
+                          "client_idempotency_key) for urgent dispatch",
+            }
+        return ctx
+    try:
+        ctx["consumed_approval_id"] = policy_gate.enforce_confirm(
+            tenant_id=tenant_id, requested_by=requested_by, tool=name,
+            operation=operation, target=target, reason=reason,
+            approval_id=args.get("approval_id"))
+    except policy_gate.PolicyRefusal as exc:
+        raise PolicyDenied(exc.payload)
+    return ctx
+
+def _call_tool(name: str, args: dict, auth: dict, policy_ctx: dict | None = None) -> dict:
+    policy_ctx = policy_ctx or {}
     tenant_id = auth["tenant_id"]
     caller_agent = auth.get("agent_id")
 
@@ -732,14 +923,20 @@ def _call_tool(name: str, args: dict, auth: dict) -> dict:
             raise ValueError("mentions must be a list of strings")
         if not chat_id or not text:
             raise ValueError("chat_id and text are required")
-        message, stored = group_chat_service.send_message(
-            tenant_id,
-            chat_id,
-            text,
-            mentions,
-            f"rmcp-gc:{uuid.uuid4().hex}",
-            auth,
-        )
+        try:
+            message, stored = group_chat_service.send_message(
+                tenant_id,
+                chat_id,
+                text,
+                mentions,
+                f"rmcp-gc:{uuid.uuid4().hex}",
+                auth,
+                allow_urgent=policy_ctx.get("allow_urgent", True),
+            )
+        except group_chat_service.GroupChatNotFound:
+            raise ValueError("group chat not found")
+        except group_chat_service.GroupChatConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
         if stored:
             mention_set = set(message.get("mentions") or mentions)
             for delivery in message.get("deliveries") or []:
@@ -770,7 +967,10 @@ def _call_tool(name: str, args: dict, auth: dict) -> dict:
                     context=f"群聊 {chat_id} 消息 (发送者: {message.get('sender_agent_id') or '主人'})",
                     level=wake_level,
                 )
-        return {**message, "stored": stored}
+        result = {**message, "stored": stored}
+        if policy_ctx.get("downgrade"):
+            result.update(policy_ctx["downgrade"])
+        return result
 
     if name == "group_read":
         chat_id = _s(args, "chat_id")
@@ -823,7 +1023,7 @@ def _call_tool(name: str, args: dict, auth: dict) -> dict:
 
     if name == "post_blackboard":
         author = caller_agent or "owner"
-        return blackboard_service.post_to_blackboard(
+        result = blackboard_service.post_to_blackboard(
             tenant_id,
             author=author,
             content=_s(args, "content"),
@@ -833,7 +1033,11 @@ def _call_tool(name: str, args: dict, auth: dict) -> dict:
             pinned=_b(args, "pinned", False),
             task_id=_s(args, "task_id") or None,
             client_idempotency_key=_s(args, "client_idempotency_key") or None,
+            mention_level=policy_ctx.get("mention_level", "urgent"),
         )
+        if policy_ctx.get("downgrade"):
+            result = {**result, **policy_ctx["downgrade"]}
+        return result
 
     if name == "read_blackboard":
         limit = max(1, min(_i(args, "limit", 20), 100))
@@ -904,6 +1108,7 @@ def remote_mcp_info(request: Request):
         "endpoint": endpoint,
         "agent_id": auth.get("agent_id"),
         "tool_count": len(TOOLS_SPEC),
+        "emergency_stop": mcp_policy.emergency_stop_active(),
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
 
@@ -972,6 +1177,16 @@ async def remote_mcp_rpc(request: Request):
                 t for t in TOOLS_SPEC
                 if TOOL_POLICIES[t["name"]][0] in granted
             ]
+        # Reflect a live emergency stop in the advertised tier instead
+        # of the import-time base tier.
+        tools = [
+            {**t, "_meta": {**t.get("_meta", {}),
+                            "octopus/approvalTier": mcp_policy.base_tier(
+                                t["name"],
+                                read_only=TOOL_POLICIES[t["name"]][1],
+                                known=True)}}
+            for t in tools
+        ]
         return JSONResponse(_jsonrpc_ok(req_id, {"tools": tools}))
 
     if method == "tools/call":
@@ -1003,8 +1218,21 @@ async def remote_mcp_rpc(request: Request):
                         )
                     },
                 )
+        policy_ctx = {}
         try:
-            data = _call_tool(tool_name, tool_args, auth)
+            policy_ctx = _enforce_mcp_policy(tool_name, tool_args, auth)
+            data = _call_tool(tool_name, tool_args, auth, policy_ctx)
+            if (tool_name == "post_blackboard"
+                    and isinstance(data, dict)
+                    and data.get("stored") is False
+                    and policy_ctx.get("consumed_approval_id")):
+                # Duplicate folded into the existing post: no new
+                # dispatch happened, so the grant was not spent on
+                # any effect and can be retried with a new
+                # client_idempotency_key.
+                policy_gate.refund_no_effect_confirm(
+                    tenant_id=auth["tenant_id"], tool=tool_name,
+                    approval_id=policy_ctx["consumed_approval_id"])
             structured = data if isinstance(data, dict) else {"value": data}
             return JSONResponse(
                 _jsonrpc_ok(
@@ -1024,7 +1252,29 @@ async def remote_mcp_rpc(request: Request):
                     },
                 )
             )
+        except PolicyDenied as exc:
+            return JSONResponse(
+                _jsonrpc_ok(
+                    req_id,
+                    {
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": json.dumps(
+                                    {"ok": False, **exc.payload},
+                                    ensure_ascii=False,
+                                ),
+                            }
+                        ],
+                        "structuredContent": {"ok": False, **exc.payload},
+                        "isError": True,
+                    },
+                )
+            )
         except KeyError as exc:
+            policy_gate.burn_confirm(
+                tenant_id=auth["tenant_id"], tool=tool_name,
+                approval_id=policy_ctx.get("consumed_approval_id"))
             return JSONResponse(_jsonrpc_err(req_id, -32601, str(exc)))
         except group_chat_service.GroupChatNotFound:
             # Unknown, deleted, other-tenant and (for an agent key)
@@ -1040,7 +1290,15 @@ async def remote_mcp_rpc(request: Request):
             # over budget) mirror REST 409/403 as isError, not 500.
             return _tool_error(req_id, str(exc))
         except (ValueError, HTTPException) as exc:
+            policy_gate.burn_confirm(
+                tenant_id=auth["tenant_id"], tool=tool_name,
+                approval_id=policy_ctx.get("consumed_approval_id"))
             detail = exc.detail if isinstance(exc, HTTPException) else str(exc)
             return _tool_error(req_id, str(detail))
+        except Exception:
+            policy_gate.burn_confirm(
+                tenant_id=auth["tenant_id"], tool=tool_name,
+                approval_id=policy_ctx.get("consumed_approval_id"))
+            raise
 
     return JSONResponse(_jsonrpc_err(req_id, -32601, f"Method not found: {method}"))

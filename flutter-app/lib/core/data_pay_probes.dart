@@ -30,6 +30,10 @@ enum DataPayProbeError {
   /// 服务器要求明文密码但连接未加密且非本地, 拒绝发送。
   cleartextRefused,
 
+  /// 服务器要求 MD5 密码响应但连接未加密且非本地, 拒绝发送
+  /// (与明文同门, 文案区分, M7)。
+  md5Refused,
+
   /// 要求 TLS 但服务器不支持 TLS。
   tlsUnsupported,
 
@@ -50,6 +54,78 @@ class DataPayProbeException implements Exception {
 }
 
 Never _fail(DataPayProbeError error) => throw DataPayProbeException(error);
+
+/// 规范化层统一入口 (PG/Mongo 共用, 不逐点打补丁):
+/// 原始串里每个 % 后必须跟两位十六进制。截断 (%A / 末尾 %) 与
+/// 非法 (%ZZ) 在 Uri 规范化后会被掩盖, 只能查原始串。
+void _validatePercentEscapes(String raw) {
+  for (int i = 0; i < raw.length; i++) {
+    if (raw[i] == '%' &&
+        (i + 2 >= raw.length ||
+            int.tryParse(raw.substring(i + 1, i + 3), radix: 16) == null)) {
+      _fail(DataPayProbeError.invalidFormat);
+    }
+  }
+}
+
+/// 严格百分号解码: 非法 UTF-8 (%FF) 抛 FormatException, 转义
+/// 语法非法 (%A/%ZZ/末尾 %) 抛 ArgumentError, 两类统一收为
+/// invalidFormat, 绝不逃逸到 UI。
+String _decodeComponentStrict(String value) {
+  try {
+    return Uri.decodeComponent(value);
+  } on FormatException {
+    _fail(DataPayProbeError.invalidFormat);
+  } on ArgumentError {
+    _fail(DataPayProbeError.invalidFormat);
+  }
+}
+
+/// 严格 query 解析 (PG/Mongo 共用): 保留重复键全集, 解码失败
+/// 统一 invalidFormat。键按小写归一, 值原样保留。
+Map<String, List<String>> _parseQueryStrict(String query) {
+  final Map<String, List<String>> out = <String, List<String>>{};
+  if (query.isEmpty) return out;
+  for (final String pair in query.split('&')) {
+    if (pair.isEmpty) continue;
+    final int eq = pair.indexOf('=');
+    final String rawKey = eq >= 0 ? pair.substring(0, eq) : pair;
+    final String rawValue = eq >= 0 ? pair.substring(eq + 1) : '';
+    String decode(String s) {
+      try {
+        return Uri.decodeQueryComponent(s);
+      } on FormatException {
+        _fail(DataPayProbeError.invalidFormat);
+      } on ArgumentError {
+        _fail(DataPayProbeError.invalidFormat);
+      }
+    }
+
+    final String key = decode(rawKey).toLowerCase();
+    out.putIfAbsent(key, () => <String>[]).add(decode(rawValue));
+  }
+  return out;
+}
+
+/// 取单值参数: 重复键值冲突 (大小写归一后) 拒绝, 不后值胜
+/// (防 ?tls=true&tls=false 静默降级明文)。同值重复合法。
+String? _singleQueryValue(Map<String, List<String>> query, String key) {
+  final List<String>? values = query[key];
+  if (values == null || values.isEmpty) return null;
+  final String first = values.first;
+  for (final String value in values.skip(1)) {
+    if (value.toLowerCase() != first.toLowerCase()) {
+      _fail(DataPayProbeError.invalidFormat);
+    }
+  }
+  return first;
+}
+
+/// 解码后含 NUL 的凭据/库名拒绝: NUL 上线会被 C 字符串截断,
+/// 可能把非空密码截成空 (Nexus 二读). 规范化层统一封。
+void _rejectNul(String value) {
+  if (value.contains('\x00')) _fail(DataPayProbeError.invalidFormat);
+}
 
 /// SCRAM-SHA-256 客户端交换 (RFC 5802 / RFC 7677)。
 /// PostgreSQL 的 client-first 里用户名为空 (用户名走 StartupMessage),
@@ -90,7 +166,9 @@ class ScramSha256Exchange {
     for (final String part in serverFirst.split(',')) {
       final int eq = part.indexOf('=');
       if (eq <= 0) _fail(DataPayProbeError.serverError);
-      attrs[part.substring(0, eq)] = part.substring(eq + 1);
+      final String attrKey = part.substring(0, eq);
+      if (attrs.containsKey(attrKey)) _fail(DataPayProbeError.serverError);
+      attrs[attrKey] = part.substring(eq + 1);
     }
     // RFC 5802: m= 是强制扩展, 不认识就必须认证失败, 不能忽略。
     if (attrs.containsKey('m')) _fail(DataPayProbeError.serverError);
@@ -112,6 +190,8 @@ class ScramSha256Exchange {
     } on FormatException {
       _fail(DataPayProbeError.serverError);
     }
+    // 盐长下限 (M7): 空盐/短盐让离线破解变便宜, fail-closed。
+    if (salt.length < 8) _fail(DataPayProbeError.serverError);
     final List<int> salted = pbkdf2HmacSha256(
       utf8.encode(password),
       salt,
@@ -310,51 +390,46 @@ class PostgresConnectionTarget {
 
 /// 解析 postgresql:// 或 postgres:// 连接串; 形状不对抛 invalidFormat。
 PostgresConnectionTarget parsePostgresConnectionString(String raw) {
-  final Uri? uri = Uri.tryParse(raw.trim());
+  final String rawText = raw.trim();
+  // 规范化层统一入口: 原始串百分号扫描 (B1'), 与 Mongo 同一函数。
+  _validatePercentEscapes(rawText);
+  final Uri? uri = Uri.tryParse(rawText);
   if (uri == null ||
       (uri.scheme != 'postgresql' && uri.scheme != 'postgres') ||
       uri.host.isEmpty) {
     _fail(DataPayProbeError.invalidFormat);
   }
-  // 百分号语法合法但 UTF-8 非法 (%FF/%C0%80/截断 %A) 时
-  // decodeComponent 与 queryParameters 都会抛 FormatException,
-  // 统一包成 invalidFormat, 不逃逸到 UI。
-  final String user;
-  final String password;
-  final int port;
-  String database;
-  String sslMode;
-  try {
-    // 截断百分号 (%A / 末尾 %) decodeComponent 不抛错, Uri.parse
-    // 还会把裸 % 规范化成 %25, 必须查原始串: % 后须跟两位十六进制。
-    final String rawText = raw.trim();
-    for (int i = 0; i < rawText.length; i++) {
-      if (rawText[i] == '%' &&
-          (i + 2 >= rawText.length ||
-              int.tryParse(rawText.substring(i + 1, i + 3), radix: 16) ==
-                  null)) {
-        _fail(DataPayProbeError.invalidFormat);
-      }
-    }
-    final List<String> userInfo = uri.userInfo.split(':');
-    user = userInfo.isEmpty ? '' : Uri.decodeComponent(userInfo.first);
-    password = userInfo.length < 2
-        ? ''
-        : Uri.decodeComponent(userInfo.sublist(1).join(':'));
-    port = uri.hasPort ? uri.port : 5432;
-    database = uri.path.startsWith('/')
-        ? Uri.decodeComponent(uri.path.substring(1))
-        : '';
-    final Map<String, String> query = uri.queryParameters;
-    sslMode = (query['sslmode'] ?? 'prefer').toLowerCase();
-    if ((query['ssl'] ?? '').toLowerCase() == 'true' &&
-        sslMode == 'prefer') {
-      sslMode = 'require';
-    }
-  } on FormatException {
+  final List<String> userInfo = uri.userInfo.split(':');
+  final String user = userInfo.isEmpty
+      ? ''
+      : _decodeComponentStrict(userInfo.first);
+  final String password = userInfo.length < 2
+      ? ''
+      : _decodeComponentStrict(userInfo.sublist(1).join(':'));
+  final int port = uri.hasPort ? uri.port : 5432;
+  String database = uri.path.startsWith('/')
+      ? _decodeComponentStrict(uri.path.substring(1))
+      : '';
+  // query 走严格解析: 重复键冲突拒绝 (M5), 解码两类异常统一封。
+  final Map<String, List<String>> query = _parseQueryStrict(uri.query);
+  String sslMode = (_singleQueryValue(query, 'sslmode') ?? 'prefer')
+      .toLowerCase();
+  final String? sslFlag = _singleQueryValue(query, 'ssl')?.toLowerCase();
+  // M6: ssl 与 sslmode 冲突拒绝, 与 Mongo tls/ssl 同口径。
+  if (sslFlag == 'true' && sslMode == 'disable') {
     _fail(DataPayProbeError.invalidFormat);
   }
+  if (sslFlag == 'false' &&
+      (sslMode == 'require' ||
+          sslMode == 'verify-ca' ||
+          sslMode == 'verify-full')) {
+    _fail(DataPayProbeError.invalidFormat);
+  }
+  if (sslFlag == 'true' && sslMode == 'prefer') sslMode = 'require';
   if (user.isEmpty) _fail(DataPayProbeError.invalidFormat);
+  _rejectNul(user);
+  _rejectNul(password);
+  _rejectNul(database);
   if (port < 1 || port > 65535) _fail(DataPayProbeError.invalidFormat);
   if (database.isEmpty) database = user;
   if (sslMode == 'verify-ca' || sslMode == 'verify-full') {
@@ -406,8 +481,7 @@ Future<String> probePostgres(String connectionString) async {
         // 'S'
         await conn.upgradeToTls(target.host);
         tls = true;
-      } else if (target.sslMode == 'require' ||
-          !_isLocalHost(target.host)) {
+      } else if (target.sslMode == 'require' || !_isLocalHost(target.host)) {
         // prefer 非本地: TLS 被拒不静默回退明文 (中间人可伪造 'N');
         // 显式 sslmode=disable 才明文。本地回环 prefer 可回退。
         _fail(DataPayProbeError.tlsUnsupported);
@@ -462,7 +536,7 @@ Future<String> probePostgres(String connectionString) async {
           } else if (kind == 5) {
             // MD5 与明文同门: 响应可离线破解, 只在 TLS 或本地发送。
             if (!tls && !_isLocalHost(target.host)) {
-              _fail(DataPayProbeError.cleartextRefused);
+              _fail(DataPayProbeError.md5Refused);
             }
             // MD5: md5(md5(password+user)+salt)
             final List<int> salt = body.sublist(4, 8);
@@ -587,6 +661,8 @@ MongoConnectionTarget parseMongoConnectionString(String raw) {
   if (!text.toLowerCase().startsWith('mongodb://')) {
     _fail(DataPayProbeError.invalidFormat);
   }
+  // 规范化层统一入口: 原始串百分号扫描 (B1'), 与 PG 同一函数。
+  _validatePercentEscapes(text);
   // 多 host 串 Uri 解析不了 authority, 全程手工切:
   // mongodb://[user:pass@]host1[:port][,host2...][/db][?query]
   final String rest = text.substring('mongodb://'.length);
@@ -604,16 +680,12 @@ MongoConnectionTarget parseMongoConnectionString(String raw) {
     final String userInfo = authority.substring(0, at);
     authority = authority.substring(at + 1);
     final int colon = userInfo.indexOf(':');
-    try {
-      user = Uri.decodeComponent(
-        colon >= 0 ? userInfo.substring(0, colon) : userInfo,
-      );
-      password = colon >= 0
-          ? Uri.decodeComponent(userInfo.substring(colon + 1))
-          : '';
-    } on FormatException {
-      _fail(DataPayProbeError.invalidFormat);
-    }
+    user = _decodeComponentStrict(
+      colon >= 0 ? userInfo.substring(0, colon) : userInfo,
+    );
+    password = colon >= 0
+        ? _decodeComponentStrict(userInfo.substring(colon + 1))
+        : '';
   }
   final List<(String, int)> hosts = <(String, int)>[];
   for (final String part in authority.split(',')) {
@@ -644,35 +716,29 @@ MongoConnectionTarget parseMongoConnectionString(String raw) {
     hosts.add((host, port));
   }
   if (hosts.isEmpty) _fail(DataPayProbeError.invalidFormat);
+  _rejectNul(user);
+  _rejectNul(password);
+  // M8: 空用户带密码无法认证, 不按未认证静默保存。
+  if (user.isEmpty && password.isNotEmpty) {
+    _fail(DataPayProbeError.invalidFormat);
+  }
   String database = '';
-  Map<String, String> query = <String, String>{};
   final int q = tail.indexOf('?');
   final String path = q >= 0 ? tail.substring(0, q) : tail;
   if (path.startsWith('/') && path.length > 1) {
-    try {
-      database = Uri.decodeComponent(path.substring(1));
-    } on FormatException {
-      _fail(DataPayProbeError.invalidFormat);
-    }
+    database = _decodeComponentStrict(path.substring(1));
   }
-  if (q >= 0) {
-    try {
-      query = Uri.splitQueryString(tail.substring(q + 1));
-    } on FormatException {
-      _fail(DataPayProbeError.invalidFormat);
-    }
-  }
-  final Map<String, String> lowerQuery = <String, String>{
-    for (final MapEntry<String, String> entry in query.entries)
-      entry.key.toLowerCase(): entry.value,
-  };
-  final String authSource = query['authSource'] ??
-      lowerQuery['authsource'] ??
+  // query 走严格解析: 重复键冲突拒绝 (M5), 解码两类异常统一封 (B1')。
+  final Map<String, List<String>> query = q >= 0
+      ? _parseQueryStrict(tail.substring(q + 1))
+      : <String, List<String>>{};
+  final String authSource =
+      _singleQueryValue(query, 'authsource') ??
       (database.isNotEmpty ? database : 'admin');
   // tls/ssl 键值大小写不敏感, 只认 true/false; 不认识的值
   // (1/yes 等) 报 invalidFormat, 绝不静默明文 (fail-open)。
   bool? parseTlsFlag(String key) {
-    final String? raw = lowerQuery[key];
+    final String? raw = _singleQueryValue(query, key);
     if (raw == null) return null;
     final String value = raw.toLowerCase();
     if (value == 'true') return true;
@@ -886,22 +952,28 @@ Future<Map<String, Object?>> _mongoCommand(
   Map<String, Object?>? result;
   while (offset < rest.length) {
     final int kind = rest[offset++];
+    // 长度字段本身必须完整在界内, 否则 serverError 不越界读。
+    if (rest.length - offset < 4) _fail(DataPayProbeError.serverError);
+    final int sectionLength = ByteData.sublistView(
+      rest,
+      offset,
+      offset + 4,
+    ).getInt32(0, Endian.little);
     if (kind == 0) {
-      final int docLength = ByteData.sublistView(
-        rest,
-        offset,
-        offset + 4,
-      ).getInt32(0, Endian.little);
+      // BSON 文档长 >=5 且不越界 (与 kind=1 同一长度校验口径)。
+      if (sectionLength < 5 || offset + sectionLength > rest.length) {
+        _fail(DataPayProbeError.serverError);
+      }
       result = decodeBsonDocument(
-        Uint8List.sublistView(rest, offset, offset + docLength),
+        Uint8List.sublistView(rest, offset, offset + sectionLength),
       );
-      offset += docLength;
+      offset += sectionLength;
     } else if (kind == 1) {
-      final int sectionLength = ByteData.sublistView(
-        rest,
-        offset,
-        offset + 4,
-      ).getInt32(0, Endian.little);
+      // B5: sectionLength 含自身 4 字节, 必须 >=4 且不越界;
+      // -1/0/小值会让 offset 不前进或回退, 同步死循环挂死 UI。
+      if (sectionLength < 4 || offset + sectionLength > rest.length) {
+        _fail(DataPayProbeError.serverError);
+      }
       offset += sectionLength;
     } else {
       _fail(DataPayProbeError.serverError);

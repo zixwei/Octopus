@@ -488,7 +488,7 @@ void main() {
       );
     });
 
-    test('B4 PG MD5 非本地明文拒绝应答', () async {
+    test('B4/M7 PG MD5 非本地拒绝应答, 错误码与明文区分', () async {
       await pgFake(
         (Socket socket, _Reader reader) async {
           await pgStartup(socket, reader, sslN: false);
@@ -498,7 +498,7 @@ void main() {
         },
         (int port) =>
             'postgresql://alice:s3cret@localhost:$port/db?sslmode=disable',
-        probeError(DataPayProbeError.cleartextRefused),
+        probeError(DataPayProbeError.md5Refused),
       );
     });
 
@@ -660,6 +660,196 @@ void main() {
         },
         completion(contains('bob@127.0.0.1:')),
       );
+    });
+    test("B1' Mongo 百分号转义非法三面统一 invalidFormat 不逃逸", () {
+      for (final String bad in <String>[
+        'mongodb://u:p%A@host/db',
+        'mongodb://u:p%@host/db',
+        'mongodb://u:p%ZZ@host/db',
+        'mongodb://u%FF:p@host/db',
+        'mongodb://u:p@host/db%A',
+        'mongodb://u:p@host/db%',
+        'mongodb://u:p@host/db%ZZ',
+        'mongodb://u:p@host/db?tls=%A',
+        'mongodb://u:p@host/db?tls=%ZZ',
+        'mongodb://u:p@host/db?authSource=%',
+      ]) {
+        expect(
+          () => parseMongoConnectionString(bad),
+          invalidFormat(),
+          reason: bad,
+        );
+      }
+      // 合法转义不误拦。
+      expect(
+        parseMongoConnectionString('mongodb://u%40x:p%3Ass@h/db').user,
+        'u@x',
+      );
+    });
+
+    test('M5 重复键冲突拒绝, 同值重复合法 (Mongo/PG)', () {
+      for (final String bad in <String>[
+        'mongodb://u:p@h/db?tls=true&tls=false',
+        'mongodb://u:p@h/db?TLS=true&tls=false',
+        'mongodb://u:p@h/db?authSource=a&authsource=b',
+      ]) {
+        expect(
+          () => parseMongoConnectionString(bad),
+          invalidFormat(),
+          reason: bad,
+        );
+      }
+      expect(
+        parseMongoConnectionString('mongodb://u:p@h/db?tls=true&TLS=TRUE')
+            .useTls,
+        isTrue,
+      );
+      for (final String bad in <String>[
+        'postgresql://u:p@h/db?sslmode=require&sslmode=disable',
+        'postgresql://u:p@h/db?sslmode=disable&SSLMODE=require',
+      ]) {
+        expect(
+          () => parsePostgresConnectionString(bad),
+          invalidFormat(),
+          reason: bad,
+        );
+      }
+      expect(
+        parsePostgresConnectionString(
+          'postgresql://u:p@h/db?sslmode=require&sslmode=REQUIRE',
+        ).sslMode,
+        'require',
+      );
+    });
+
+    test('M6 PG ssl 与 sslmode 冲突拒绝', () {
+      for (final String bad in <String>[
+        'postgresql://u:p@h/db?sslmode=disable&ssl=true',
+        'postgresql://u:p@h/db?sslmode=require&ssl=false',
+        'postgresql://u:p@h/db?sslmode=verify-full&ssl=false',
+      ]) {
+        expect(
+          () => parsePostgresConnectionString(bad),
+          invalidFormat(),
+          reason: bad,
+        );
+      }
+      expect(
+        parsePostgresConnectionString(
+          'postgresql://u:p@h/db?sslmode=prefer&ssl=true',
+        ).sslMode,
+        'require',
+      );
+      expect(
+        parsePostgresConnectionString(
+          'postgresql://u:p@h/db?sslmode=disable&ssl=false',
+        ).sslMode,
+        'disable',
+      );
+    });
+
+    test('M8 Mongo 空用户带密码拒绝, 空用户无密码标 unauthenticated', () {
+      expect(
+        () => parseMongoConnectionString('mongodb://:secret@h/db'),
+        invalidFormat(),
+      );
+      expect(
+        parseMongoConnectionString('mongodb://h/db').label,
+        contains('unauthenticated'),
+      );
+    });
+
+    test('M7 SCRAM 空盐/短盐拒绝', () {
+      for (final String salt in <String>['', 'AAAA', 'AAAAAAAAAA==']) {
+        final ScramSha256Exchange exchange = ScramSha256Exchange(
+          username: 'u',
+          clientNonce: 'abc',
+        );
+        expect(
+          () => exchange.clientFinal('r=abcXYZ,s=$salt,i=4096', 'pw'),
+          throwsA(isA<DataPayProbeException>()),
+          reason: 'salt=$salt',
+        );
+      }
+    });
+
+    test('Nexus 二读: sslmode 大小写合法, allow/空值拒绝, NUL 拒绝', () {
+      expect(
+        parsePostgresConnectionString('postgresql://u:p@h/db?sslmode=Require')
+            .sslMode,
+        'require',
+      );
+      expect(
+        parsePostgresConnectionString(
+          'postgresql://u:p@h/db?sslmode=VERIFY-FULL',
+        ).sslMode,
+        'require',
+      );
+      for (final String bad in <String>[
+        'postgresql://u:p@h/db?sslmode=allow',
+        'postgresql://u:p@h/db?sslmode=allow&ssl=true',
+        'postgresql://u:p@h/db?sslmode=',
+        'postgresql://u:p%00x@h/db',
+        'mongodb://u:p%00@h/db',
+        'mongodb://:p%00@h/db',
+      ]) {
+        expect(
+          () => bad.startsWith('mongodb')
+              ? parseMongoConnectionString(bad)
+              : parsePostgresConnectionString(bad),
+          invalidFormat(),
+          reason: bad,
+        );
+      }
+      // 空 query 段不误拦。
+      expect(
+        parseMongoConnectionString('mongodb://u:p@h/db?&tls=true&').useTls,
+        isTrue,
+      );
+    });
+
+    test('B5 OP_MSG kind=1 sectionLength 非法不挂死报 serverError', () async {
+      for (final int badLength in <int>[-1, 0, 1, 3, 9999]) {
+        final ServerSocket server = await ServerSocket.bind('127.0.0.1', 0);
+        unawaited(() async {
+          try {
+            final Socket socket = await server.first;
+            final _Reader reader = _Reader(socket);
+            final Uint8List header = await reader.read(16);
+            final int length = ByteData.sublistView(
+              header,
+              0,
+              4,
+            ).getInt32(0, Endian.little);
+            await reader.read(length - 16);
+            // 回 OP_MSG: flagBits + kind=1 + 坏 sectionLength + 填充。
+            final List<int> rest = <int>[
+              ..._i32le(0),
+              1,
+              ..._i32le(badLength),
+              0,
+              0,
+              0,
+              0,
+            ];
+            socket.add(<int>[
+              ..._i32le(16 + rest.length),
+              ..._i32le(1),
+              ..._i32le(0),
+              ..._i32le(2013),
+              ...rest,
+            ]);
+            await socket.flush();
+          } catch (_) {}
+          await server.close();
+        }());
+        await expectLater(
+          probeMongo('mongodb://127.0.0.1:${server.port}/db')
+              .timeout(const Duration(seconds: 5)),
+          probeError(DataPayProbeError.serverError),
+          reason: 'sectionLength=$badLength',
+        );
+      }
     });
   });
 
