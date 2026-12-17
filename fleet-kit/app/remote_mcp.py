@@ -713,13 +713,14 @@ def _call_tool(name: str, args: dict, auth: dict) -> dict:
         return {"approvals": rows}
 
     if name == "list_group_chats":
-        chats = db.list_group_chats(tenant_id)
-        if caller_agent:
-            chats = [
-                c for c in chats
-                if caller_agent in (c.get("agent_ids") or [])
-            ]
-        return {"group_chats": chats}
+        # 与 REST GET /group-chats 同路: 服务层按当前成员过滤并返回
+        # chat_view 形状。原始行无 agent_ids 列 (成员在
+        # group_chat_members 表), 按它过滤会让 agent 钥匙恒空 (#306 B2-R4)。
+        return {
+            "group_chats": group_chat_service.list_chats(
+                tenant_id, caller_agent
+            )
+        }
 
     if name == "group_send":
         chat_id = _s(args, "chat_id")

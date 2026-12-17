@@ -21,12 +21,13 @@ from fastapi.testclient import TestClient
 from app import config, storage
 from app.identity.keyhash import hash_key_map
 
-TENANT_KEYS = {"tkey-a": "tenant-a"}
+TENANT_KEYS = {"tkey-a": "tenant-a", "tkey-b": "tenant-b"}
 AGENT_KEYS = {
     "hark-key": {"agent_id": "hark", "tenant_id": "tenant-a"},
     "muse-key": {"agent_id": "muse", "tenant_id": "tenant-a"},
 }
 ADMIN = {"X-API-Key": "tkey-a"}
+ADMIN_B = {"X-API-Key": "tkey-b"}
 HARK_BEARER = {"Authorization": "Bearer hark-key"}
 HARK_XKEY = {"X-API-Key": "hark-key"}
 
@@ -320,3 +321,31 @@ def test_hark_register_runner_takeover_must_be_bool(hub):
     assert is_err is True, payload
     assert payload["ok"] is False
     assert "takeover must be a boolean" in payload["error"]
+
+
+def test_hark_list_group_chats_scoped_chat_view(hub):
+    # list_group_chats 必须按当前成员过滤并返回 chat_view 形状, 不得拿
+    # 原始行按不存在的 agent_ids 键过滤导致 agent 钥匙恒空 (#306 B2-R4)。
+    both = _create_chat(hub, ["hark", "muse"], "hark-gc-list-both")
+    muse_only = _create_chat(hub, ["muse"], "hark-gc-list-muse-only")
+
+    # hark 成员群可见 (含 members 形状), 非成员群不可见。
+    data = _call(hub, "list_group_chats")
+    chats = {c["chat_id"]: c for c in data["group_chats"]}
+    assert both in chats, data
+    assert muse_only not in chats, data
+    member_ids = {m["agent_id"] for m in chats[both]["members"]}
+    assert member_ids == {"hark", "muse"}
+    assert "client_idempotency_key" not in chats[both]
+
+    # 跨租户: tenant-b 钥匙看不到 tenant-a 的群。
+    data_b = _call(hub, "list_group_chats", headers=ADMIN_B)
+    assert data_b["group_chats"] == []
+
+    # 租户钥匙见本租户全量, 同样是 chat_view 形状 (含 members, 无内部字段)。
+    data_admin = _call(hub, "list_group_chats", headers=ADMIN)
+    admin_chats = {c["chat_id"]: c for c in data_admin["group_chats"]}
+    assert both in admin_chats and muse_only in admin_chats, data_admin
+    for chat in admin_chats.values():
+        assert "members" in chat
+        assert "client_idempotency_key" not in chat
