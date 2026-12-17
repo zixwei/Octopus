@@ -2710,6 +2710,8 @@ class SkillEntry {
     this.tags = const <String>[],
     this.risk = '',
     this.score,
+    this.stars,
+    this.dangerous = false,
   });
 
   final String slug;
@@ -2717,8 +2719,17 @@ class SkillEntry {
   final String description;
   final String category;
   final List<String> tags;
+
+  /// 风险分级 (unreviewed/low/medium/high/critical...), 原样透出。
   final String risk;
   final int? score;
+
+  /// 星标数: 声誉信号, 不是安全信号。null = 索引还没有星标数据
+  /// (未知), 界面显示「暂无星标数据」, 绝不显示成 0 冒充没人标星。
+  final int? stars;
+
+  /// Hub 判定危险等级 (high/critical/severe): 安装默认拦截。
+  final bool dangerous;
 
   String get displayName => name.isEmpty ? slug : name;
 
@@ -2731,6 +2742,8 @@ class SkillEntry {
       tags: _parseStringList(json['tags']),
       risk: readString(json, 'risk') ?? '',
       score: readInt(json, 'score'),
+      stars: readInt(json, 'stars'),
+      dangerous: readBool(json, 'dangerous') ?? false,
     );
   }
 }
@@ -2834,6 +2847,64 @@ class SkillDetail {
   }
 }
 
+/// 星标大白话: 有数显示数, 没数据明说暂无, 不编造。
+String skillStarsText(SkillEntry entry) {
+  final int? stars = entry.stars;
+  if (stars == null) return tr('星标: 暂无数据');
+  return trf('星标 {0}', <Object?>[stars]);
+}
+
+/// 风险分级大白话 (与星标并排显示, 星多不降风险)。
+String skillRiskText(SkillEntry entry) {
+  switch (entry.risk.trim().toLowerCase()) {
+    case 'high':
+    case 'critical':
+    case 'severe':
+      return trf('风险: 高 ({0})', <Object?>[entry.risk]);
+    case 'medium':
+    case 'moderate':
+      return trf('风险: 中 ({0})', <Object?>[entry.risk]);
+    case 'low':
+      return trf('风险: 低 ({0})', <Object?>[entry.risk]);
+    case 'unreviewed':
+    case '':
+      return tr('风险: 未审核');
+    default:
+      return trf('风险: {0}', <Object?>[entry.risk]);
+  }
+}
+
+/// 星标口径一句: 列表与安装确认里都写明, 防拿星标当安全背书。
+String get skillStarsNotice =>
+    tr('星标是声誉, 不是安全信号; 风险分级和全文核对不能省。');
+
+/// 一条安装记录 (GET /skills/installed / POST install 响应)。
+class SkillInstallRecord {
+  const SkillInstallRecord({
+    required this.agentId,
+    required this.slug,
+    this.risk = '',
+    this.stars,
+    this.sha256 = '',
+  });
+
+  final String agentId;
+  final String slug;
+  final String risk;
+  final int? stars;
+  final String sha256;
+
+  factory SkillInstallRecord.fromJson(Map<String, dynamic> json) {
+    return SkillInstallRecord(
+      agentId: readString(json, 'agent_id') ?? '',
+      slug: readString(json, 'slug') ?? '',
+      risk: readString(json, 'risk') ?? '',
+      stars: readInt(json, 'stars'),
+      sha256: readString(json, 'sha256') ?? '',
+    );
+  }
+}
+
 /// 技能库状态的大白话 (页眉一行)。stale 不说术语, 直接讲后果。
 String skillpediaStatusText(SkillIndexStatus status) {
   final String base = trf('技能库里共 {0} 个技能', <Object?>[status.count]);
@@ -2867,6 +2938,9 @@ String skillpediaErrorText(Object error) {
     }
     if (code == 404) {
       return tr('这个技能找不到了, 可能已经下架。回到列表重新搜一下。');
+    }
+    if (code == 409) {
+      return tr('被拦下了: 危险等级技能要先看过风险并勾选确认, 或舰队里还没有 agent。');
     }
     if (code != null && code >= 500) {
       return tr('技能库暂时连不上, 不是你操作错了。等一会儿点重试。');
@@ -2919,6 +2993,7 @@ class SecretDetail {
     this.fields = const <String, Object?>{},
     this.sensitiveFieldNames = const <String>[],
     this.passwordSet = false,
+    this.passwordSetKnown = true,
   });
 
   final String name;
@@ -2931,8 +3006,19 @@ class SecretDetail {
   final List<String> sensitiveFieldNames;
 
   /// 是否已存有密码类字段 (或纯文本值本身), 留空保存即保留。
+  /// 只在 passwordSetKnown 时可信: password_set 非 bool/缺失时
+  /// 这里折成 false, 但那是「不知道」, 不是「没存密码」。
   final bool passwordSet;
 
+  /// password_set 是否为 bool。非 bool/缺失 (旧版或异常 Hub) 时
+  /// 为 false, 调用方应按详情不完整降级, 不能拿 passwordSet 的
+  /// false 当没存密码 (#msof8e F2 全矩阵)。
+  final bool passwordSetKnown;
+
+  /// 字段值的字符串化, 仅供只读展示。非字符串会 toString 成
+  /// 垃圾串 (int 12345 -> "12345", 对象 -> "{value: ...}"),
+  /// 绝不能回填可编辑字段再照送保存, 那会覆盖已存值
+  /// (#msof8e F2); 可编辑回填须按字段类型只认对应类型。
   String fieldText(String key) {
     final Object? value = fields[key];
     return value == null ? '' : value.toString();
@@ -2954,6 +3040,7 @@ class SecretDetail {
           : const <String, Object?>{},
       sensitiveFieldNames: _parseStringList(json['sensitive_field_names']),
       passwordSet: json['password_set'] == true,
+      passwordSetKnown: json['password_set'] is bool,
     );
   }
 }

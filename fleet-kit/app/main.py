@@ -158,6 +158,16 @@ Endpoints (all except /health require X-API-Key; /ops/* take the operator key):
   POST /memories/archive-task   archive/destroy a task's ephemeral context
   GET  /memories/{id}/revisions version history; POST .../rollback restores
   POST /group-chats/{id}/handoffs             owner-started handoff (relay rules)
+  GET  /group-chats/{id}/shared-context       versioned shared context (tenant/member)
+  POST /group-chats/{id}/shared-context/ops   append/clear op (idempotency key +
+                                              expected_version optimistic lock; 409 stale)
+  POST /group-chats/{id}/collab-runs          collaboration run: parallel | review
+                                              (executors + lead reviewer closes) |
+                                              relay (A2A chain) | commander (assignments
+                                              + commander closes); idempotent on key
+  GET  /group-chats/{id}/collab-runs          runs (reconcile-on-read progression)
+  GET  /group-chats/{id}/collab-runs/{run_id} one run (reconciles; dispatches due steps)
+  POST /group-chats/{id}/collab-runs/{run_id}/advance  explicit reconcile (idempotent)
   GET  /fleet/board          P0 fleet (octopus.fleet): tasks + leases + snapshots,
                             heartbeat table, questions, action cards, in-review list
   POST /fleet/tasks          add a P0 task (tenant admin, or an agent key
@@ -282,6 +292,7 @@ from app import events as events_service
 from app import subscriptions
 from app import workflows as workflow_service
 from app import group_chats as group_chat_service
+from app import group_collab as group_collab_service
 from app import fleet as fleet_service
 from app import ledger as ledger_service
 from app import timeline as timeline_service
@@ -294,6 +305,7 @@ from app import memory_store as memory_service
 from app import cost_ledger as cost_service
 from app import api_adapter as adapter_service
 from app import skillpedia as skillpedia_service
+from app import skill_installs as skill_install_service
 from app import github_link as github_service
 from app import wake_notify
 from octopus.fleet import FleetError  # importable via app._p0_path (imported by app.fleet)
@@ -1512,6 +1524,105 @@ def skillpedia_search(q: str = "", category: str | None = None,
         return skillpedia_service.search(q, category=category, limit=limit)
     except skillpedia_service.SkillpediaUnavailable as e:
         raise HTTPException(status_code=502, detail=str(e))
+
+
+class SkillInstallIn(BaseModel):
+    # 二选一: 装到单个 agent (agent_id) 或全舰队 (all_agents=true)。
+    agent_id: str | None = None
+    all_agents: bool = False
+    # 危险等级 (risk=high/critical/severe) 默认拦截; 主人看过风险警告
+    # 后显式置 true 才放行。星标再多也不能替代这个确认 (声誉非安全)。
+    acknowledge_risk: bool = False
+
+
+@app.get("/skills/installed")
+def skillpedia_installed(agent_id: str | None = None,
+                         auth=Depends(require_api_key)):
+    """已安装清单 (一处配置全舰队生效的读口)。
+
+    agent key 只能看自己那份 (传别人的 agent_id 直接 403, 不泄露);
+    租户 key 可看全舰队或按 agent_id 过滤。agent 本体据此
+    skills-sync 把技能落到本地。路由须在 /skills/{slug} 之前,
+    否则 installed 会被当 slug。
+    """
+    if auth.get("agent_id") is not None:
+        if agent_id and agent_id != auth["agent_id"]:
+            raise HTTPException(status_code=403,
+                                detail="agent credential can only list its own installs")
+        agent_id = auth["agent_id"]
+    installs = skill_install_service.list_installs(auth["tenant_id"], agent_id)
+    return {"installs": installs, "count": len(installs),
+            "stars_notice": skillpedia_service.STARS_NOTICE}
+
+
+@app.post("/skills/{slug}/install")
+def skillpedia_install(slug: str, body: SkillInstallIn,
+                       auth=Depends(require_tenant_auth)):
+    """一键安装: 先取全文验完整性, 再记安装记录 (幂等)。
+
+    只有租户 (主人) key 能装, agent 不能给自己或别人装。危险等级
+    未 acknowledge_risk 时 409 拦截并回风险信息, 不落任何记录;
+    目标 agent 必须在本租户内 (全舰队 = 本租户全部 agent)。
+    """
+    if bool(body.agent_id) == bool(body.all_agents):
+        raise HTTPException(status_code=422,
+                            detail="give exactly one of agent_id / all_agents")
+    tenant_id = auth["tenant_id"]
+    if body.all_agents:
+        agent_ids = [a["agent_id"] for a in db.list_agents(tenant_id=tenant_id)]
+        if not agent_ids:
+            raise HTTPException(status_code=409, detail="no agents in tenant")
+    else:
+        _agent_in_tenant_or_404(body.agent_id, tenant_id)
+        agent_ids = [body.agent_id]
+    try:
+        detail = skillpedia_service.get_skill(slug)
+    except skillpedia_service.SkillNotFound as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except skillpedia_service.SkillpediaUnavailable as e:
+        raise HTTPException(status_code=502, detail=str(e))
+    skill = detail["skill"]
+    if skill.get("dangerous") and not body.acknowledge_risk:
+        # 拦截也要留审计: 谁试图装什么危险技能被拦, 事后可查。
+        audit.record(tenant_id, "skill.install_blocked", slug,
+                     {"agents": agent_ids, "risk": skill.get("risk"),
+                      "stars": skill.get("stars"),
+                      "sha256": detail["integrity"].get("sha256"),
+                      "principal": audit.principal(auth)})
+        raise HTTPException(status_code=409, detail={
+            "code": "dangerous_skill_blocked",
+            "slug": slug, "risk": skill.get("risk"),
+            "stars": skill.get("stars"),
+            "message": ("dangerous skill blocked: review the full text and "
+                        "risk grade, then retry with acknowledge_risk=true. "
+                        + skillpedia_service.STARS_NOTICE)})
+    installs = skill_install_service.record_install(
+        tenant_id, agent_ids, skill, detail["integrity"],
+        risk_acknowledged=bool(body.acknowledge_risk))
+    audit.record(tenant_id, "skill.install", slug,
+                 {"agents": agent_ids, "risk": skill.get("risk"),
+                  "stars": skill.get("stars"),
+                  "sha256": detail["integrity"].get("sha256"),
+                  "risk_acknowledged": bool(body.acknowledge_risk),
+                  "principal": audit.principal(auth)})
+    return {"slug": slug, "skill": skill, "installs": installs,
+            "count": len(installs),
+            "stars_notice": skillpedia_service.STARS_NOTICE,
+            "next": "each agent runs agent_connect skills-sync to land it locally"}
+
+
+@app.delete("/skills/{slug}/install")
+def skillpedia_uninstall(slug: str, agent_id: str | None = None,
+                         auth=Depends(require_tenant_auth)):
+    """卸装: 删 Hub 安装记录 (不带 agent_id = 全舰队)。本地文件不远程删。"""
+    if agent_id:
+        _agent_in_tenant_or_404(agent_id, auth["tenant_id"])
+    removed = skill_install_service.remove_install(
+        auth["tenant_id"], slug, agent_id)
+    audit.record(auth["tenant_id"], "skill.uninstall", slug,
+                 {"agent_id": agent_id, "removed": removed,
+                  "principal": audit.principal(auth)})
+    return {"slug": slug, "removed": removed}
 
 
 @app.get("/skills/{slug}")
@@ -4156,6 +4267,112 @@ def create_group_handoff(chat_id: str, body: GroupHandoffIn,
         group_chat_service.handoff, auth["tenant_id"], chat_id, body.from_task_id,
         body.to_agent_id, body.note, body.client_idempotency_key, auth,
     )
+
+class GroupContextOpIn(BaseModel):
+    op: str
+    text: str | None = None
+    expected_version: int | None = None
+    client_idempotency_key: str = Field(pattern=GROUP_KEY_PATTERN)
+
+
+class GroupCollabAssignmentIn(BaseModel):
+    agent_id: str = Field(min_length=1)
+    instruction: str | None = None
+
+
+class GroupCollabRunIn(BaseModel):
+    mode: str
+    goal: str
+    participants: list[str] | None = None
+    lead_reviewer: str | None = None
+    chain: list[str] | None = None
+    commander: str | None = None
+    assignments: list[GroupCollabAssignmentIn] | None = None
+    client_idempotency_key: str = Field(pattern=GROUP_KEY_PATTERN)
+
+
+def _collab_wake(chat_id, goal, dispatched, auth):
+    # Wake failures never fail the dispatch/read that already committed
+    # (M2): each channel is isolated per dispatched step, so one raising
+    # wake cannot 500 the read or starve the remaining steps.
+    for d in dispatched:
+        try:
+            wake_notify.notify(
+                auth["tenant_id"], d["agent_id"], "group_collab",
+                task_id=d["task_id"], group_chat_id=chat_id,
+                sender_agent_id=auth.get("agent_id"), level="normal")
+        except Exception:
+            logger.exception("collab wake notify failed agent=%s task=%s",
+                             d["agent_id"], d["task_id"])
+        try:
+            adapter_service.maybe_auto_invoke(
+                auth["tenant_id"], d["agent_id"], reason="group_collab",
+                prompt=goal, task_id=d["task_id"],
+                sender_agent_id=auth.get("agent_id"),
+                context=f"群聊 {chat_id} 协作任务 ({d['role']})",
+                level="normal")
+        except Exception:
+            logger.exception("collab auto-invoke failed agent=%s task=%s",
+                             d["agent_id"], d["task_id"])
+
+
+@app.get("/group-chats/{chat_id}/shared-context")
+def get_group_shared_context(chat_id: str, auth=Depends(require_api_key)):
+    return _group_call(group_collab_service.get_shared_context,
+                       auth["tenant_id"], chat_id, auth)
+
+
+@app.post("/group-chats/{chat_id}/shared-context/ops")
+def apply_group_context_op(chat_id: str, body: GroupContextOpIn,
+                           auth=Depends(require_api_key)):
+    view, stored = _group_call(
+        group_collab_service.apply_context_op, auth["tenant_id"], chat_id,
+        body.op, body.text, body.expected_version,
+        body.client_idempotency_key, auth)
+    return {**view, "stored": stored}
+
+
+@app.post("/group-chats/{chat_id}/collab-runs")
+def create_group_collab_run(chat_id: str, body: GroupCollabRunIn,
+                            auth=Depends(require_api_key)):
+    view, stored, dispatched = _group_call(
+        group_collab_service.create_run, auth["tenant_id"], chat_id,
+        body.mode, body.goal, body.participants, body.lead_reviewer,
+        body.chain, body.commander,
+        [a.model_dump() for a in body.assignments] if body.assignments else None,
+        body.client_idempotency_key, auth)
+    _collab_wake(chat_id, body.goal, dispatched, auth)
+    return {**view, "stored": stored, "newly_dispatched": dispatched}
+
+
+@app.get("/group-chats/{chat_id}/collab-runs")
+def list_group_collab_runs(chat_id: str, auth=Depends(require_api_key)):
+    view, wake = _group_call(group_collab_service.list_runs,
+                             auth["tenant_id"], chat_id, auth)
+    newly = []
+    for goal, dispatched in wake:
+        _collab_wake(chat_id, goal, dispatched, auth)
+        newly.extend(dispatched)
+    return {**view, "newly_dispatched": newly}
+
+
+@app.get("/group-chats/{chat_id}/collab-runs/{run_id}")
+def get_group_collab_run(chat_id: str, run_id: str,
+                         auth=Depends(require_api_key)):
+    view, dispatched = _group_call(
+        group_collab_service.get_run, auth["tenant_id"], chat_id, run_id, auth)
+    _collab_wake(chat_id, view["goal"], dispatched, auth)
+    return {**view, "newly_dispatched": dispatched}
+
+
+@app.post("/group-chats/{chat_id}/collab-runs/{run_id}/advance")
+def advance_group_collab_run(chat_id: str, run_id: str,
+                             auth=Depends(require_api_key)):
+    view, dispatched = _group_call(
+        group_collab_service.get_run, auth["tenant_id"], chat_id, run_id, auth)
+    _collab_wake(chat_id, view["goal"], dispatched, auth)
+    return {**view, "newly_dispatched": dispatched}
+
 
 
 # --- Shared file library (app/shared_files.py) ---

@@ -1,4 +1,4 @@
-# Skillpedia 接入 Octopus (第一片 #wh7dgs + 内嵌页 0.1.19 + 切片 2+3 agent 命令 0.1.22)
+# Skillpedia 接入 Octopus (第一片 #wh7dgs + 内嵌页 0.1.19 + 切片 2+3 agent 命令 0.1.22 + 作者生态第 3 件星标/风险/一键装)
 
 Hub 侧 Python 核心: 一处配置 -> 索引解析 -> 搜/取全文缓存 -> agent 统一接口。
 
@@ -26,11 +26,40 @@ Octopus 程序内左侧导航「技能库」就是 Skillpedia: 按关键词 / �
 | 端点 | 说明 |
 |---|---|
 | `GET /skills/status` | 索引条目数、生成时间、是否旧缓存 |
-| `GET /skills/search?q=&category=&limit=` | 关键词搜名称/描述/分类/标签, 返回条目与链接 |
+| `GET /skills/search?q=&category=&limit=` | 关键词搜名称/描述/分类/标签, 返回条目 (含 `risk` 风险分级、`stars` 星标、`dangerous`) 与链接 |
 | `GET /skills/{slug}` | 取该技能 SKILL.md 全文 (缓存) |
+| `POST /skills/{slug}/install` | 一键安装 (仅租户/主人 key): body 二选一 `agent_id` / `all_agents=true`, 可选 `acknowledge_risk`; 先验全文完整性再记安装记录 (幂等) |
+| `GET /skills/installed` | 已安装清单; agent key 只能看自己那份, 租户 key 看全舰队 |
+| `DELETE /skills/{slug}/install?agent_id=` | 卸装 (仅租户 key; 不带 agent_id = 全舰队; 只删 Hub 记录, 不远程删 agent 本地文件) |
 
-MCP 工具: `search_skills(query, category, limit)`、`get_skill(slug)`
-(fleet-kit/mcp_server.py, 走同一组 Hub 端点)。
+MCP 工具: `search_skills(query, category, limit)`、`get_skill(slug)`、
+`list_installed_skills()` (fleet-kit/mcp_server.py, 走同一组 Hub 端点)。
+
+## 星标与风险 (作者生态第 3 件)
+
+- 星标是声誉信号, 不是安全信号: 星多只说明受欢迎, 不能替代风险
+  分级与全文核对。搜索/全文/安装响应一律带 `stars_notice` 写明这句,
+  Octopus 列表与安装确认框并排显示星标和风险。
+- 现行线上索引还没有星标字段时 `stars=null` (未知), 界面显示
+  「星标: 暂无数据」, 绝不编造 0。索引加上 `stars`/`star_count`/
+  `stargazers_count` 任一字段后 Hub 自动透出, 无需改配置; 畸形值
+  (负数/非整数) 按未知处理, 超大值钳制上限不写爆存储。
+- 危险技能拦截: `risk=high/critical/severe` 安装默认 409 拦截;
+  `risk` 缺失/非字符串/空同样 fail-closed 按危险拦截 (展示为
+  `unknown`), 不许畸形分级绕过确认
+  (`dangerous_skill_blocked`, 回风险与星标), 星标再多也不放行;
+  主人在确认框勾选「我看过风险」后以 `acknowledge_risk=true` 重试
+  才落记录, 且确认记入安装记录与审计。
+- 一键装打通: Octopus 详情页「一键装到全舰队」-> Hub 记
+  (tenant, agent, slug) 安装记录 (含 risk/stars/sha256 快照, 一处
+  配置全舰队生效) -> 各 agent 本体 `agent_connect.py skills-sync`
+  拉自己那份清单, 走既有 skills-install 路径 (slug 白名单、符号
+  链接防护、integrity sha256 校验、只写文本不执行) 落到本地
+  `custom-skills/<slug>/SKILL.md`; sha256 未变的跳过。本地缺失/
+  过期时 sync 先比对当前索引与主人批准的快照: 内容 sha256 变了、
+  或当前 risk 升为危险/畸形且快照未确认, 一律拦截不装并报错,
+  主人在 Octopus 重新安装批准新版后才落盘, 不静默更新。Hub 不替
+  agent 写本机文件, 也不执行技能内容。
 
 ## Agent 命令行 (切片 2+3, 0.1.22)
 
@@ -48,6 +77,9 @@ python3 fleet-kit/scripts/agent_connect.py skills-get <slug>
 # 装到本地: 全文写成 <dir>/<slug>/SKILL.md, dir 默认 ~/workspace/custom-skills
 python3 fleet-kit/scripts/agent_connect.py skills-install <slug>
 python3 fleet-kit/scripts/agent_connect.py skills-install <slug> --dir ~/workspace/custom-skills --force
+
+# 同步主人一键装的清单到本地 (未变的按 sha256 跳过)
+python3 fleet-kit/scripts/agent_connect.py skills-sync
 ```
 
 - `skills-search [关键词] [--category 分类] [--limit 1-100] [--json]`:

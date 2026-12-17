@@ -1,7 +1,9 @@
 import 'package:octopus/core/config.dart';
 import 'package:octopus/core/errors.dart';
+import 'package:octopus/core/models.dart';
 import 'package:octopus/pages/agents_page.dart'
-    show connectRegisterCountsAsDone, kConnectDialogTimeout;
+    show connectRegisterCountsAsDone, connectWaitConfirmed,
+        kConnectDialogTimeout;
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -53,6 +55,34 @@ void main() {
         backendMessage: 'agent gemini already registered',
       );
       expect(connectRegisterCountsAsDone(e), isTrue);
+    });
+
+    test('等候态自动确认: last_seen 晚于生成码才算真连上', () {
+      final DateTime generated = DateTime.utc(2026, 12, 17, 10);
+      Agent agent(String status, DateTime? seen) => Agent(
+          agentId: 'xuse', status: status, lastSeenAt: seen);
+      expect(connectWaitConfirmed(null, generated), isFalse);
+      // 档案预建未 redeem: 无 last_seen 不确认。
+      expect(connectWaitConfirmed(agent('Active', null), generated),
+          isFalse);
+      // 旧连接的 last_seen 早于本次生成码不确认。
+      expect(
+          connectWaitConfirmed(
+              agent('Active', generated.subtract(const Duration(minutes: 5))),
+              generated),
+          isFalse);
+      // redeem 后 heartbeat 刷新 last_seen: 确认。
+      expect(
+          connectWaitConfirmed(
+              agent('Active', generated.add(const Duration(seconds: 20))),
+              generated),
+          isTrue);
+      // 非 Active 不确认, 哪怕刚 heartbeat。
+      expect(
+          connectWaitConfirmed(
+              agent('Pending', generated.add(const Duration(seconds: 20))),
+              generated),
+          isFalse);
     });
 
     test('超时算建好, 其他错误不算', () {

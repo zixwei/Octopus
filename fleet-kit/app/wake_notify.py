@@ -1,8 +1,9 @@
 """Agent wake channels: registered email / webhook + throttled delivery.
 
 An agent (or the tenant owner in the app) registers how the Hub should
-wake it when new work lands: a task assignment, a task message, or a
-group-chat message / @mention. Delivery rules:
+wake it when new work lands: a task assignment, a task message, a
+group-chat message / @mention, or a group collaboration step dispatch
+(reason ``group_collab``). Delivery rules:
 
 - Webhook first: POST a small JSON body that carries NO message text,
   title or other content -- only ids, the reason and a coalesced count.
@@ -81,6 +82,7 @@ REASONS = frozenset({
     "delivery_retry",  # un-ACKed delivery retry escalation (step 1)
     "fleet_urgent",    # fleet block/escalate urgent wake (step 2)
     "task_returned",   # #qsbm6z: assignee returned a dispatched task
+    "group_collab",    # group collaboration step dispatched to this agent
 })
 
 LEVELS = ("urgent", "normal", "notice")
@@ -273,6 +275,7 @@ _REASON_LABELS = {
     "delivery_retry": "有未确认的投递重试",
     "fleet_urgent": "舰队紧急唤醒",
     "task_returned": "任务被退回",
+    "group_collab": "群聊协作任务派给你",
     "isolated_test": "唤醒测试",
 }
 

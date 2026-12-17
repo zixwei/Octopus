@@ -205,3 +205,80 @@ def test_apply_environment_replaces_inherited_settings(monkeypatch, tmp_path):
     assert json.loads(fake["AI_FLEET_TENANT_SEND_AS"]) == {"demo-tenant": ["console", "orchestrator", "worker"]}
     assert "AI_FLEET_EXTRA" not in fake
     assert "FLEET_API_KEY" not in fake  # plaintext client keys never reach the Hub env
+
+
+def test_validate_data_dir_refuses_symlink_components(tmp_path):
+    """F2: a planted link from Octopus/accounts down to the account
+    hub dir must refuse startup instead of resolving into another
+    account's directory."""
+    root = tmp_path / "Octopus"
+    a_hub = root / "accounts" / "acct-aaaaaaaaaaaaaaaa" / "hub"
+    a_hub.mkdir(parents=True)
+    (a_hub / "hub-keys.env").write_text("a-keys")
+    b_dir = root / "accounts" / "acct-bbbbbbbbbbbbbbbb"
+    b_dir.mkdir(parents=True)
+    (b_dir / "hub").symlink_to(a_hub, target_is_directory=True)
+    with pytest.raises(ValueError, match="link"):
+        embedded_hub.validate_data_dir(str(b_dir / "hub"), str(root))
+    # The launcher itself exits nonzero and writes nothing into A.
+    r = _run(b_dir / "hub", tmp_path, "--prepare-only",
+             "--expected-root", str(root))
+    assert r.returncode == embedded_hub.EXIT_STARTUP_FAILURE
+    assert (a_hub / "hub-keys.env").read_text() == "a-keys"
+    assert not (a_hub / "fleet.db").exists()
+
+
+def test_validate_data_dir_refuses_escape_and_accepts_clean(tmp_path):
+    root = tmp_path / "Octopus"
+    hub = root / "accounts" / "local" / "hub"
+    hub.mkdir(parents=True)
+    assert embedded_hub.validate_data_dir(str(hub), str(root)) == hub.resolve()
+    with pytest.raises(ValueError, match="outside expected root"):
+        embedded_hub.validate_data_dir(str(tmp_path / "elsewhere"), str(root))
+    # accounts/ itself as a link escaping the root is refused too.
+    root2 = tmp_path / "other" / "Octopus"
+    root2.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    (outside / "local" / "hub").mkdir(parents=True)
+    (root2 / "accounts").symlink_to(outside, target_is_directory=True)
+    with pytest.raises(ValueError, match="link"):
+        embedded_hub.validate_data_dir(
+            str(root2 / "accounts" / "local" / "hub"), str(root2))
+
+
+def test_validate_data_dir_refuses_internal_file_links(tmp_path):
+    """F2 supplement: hub-internal links (keys/db/state/lock/logs/tmp)
+    must refuse startup; a clean directory chain is not enough."""
+    root = tmp_path / "Octopus"
+    a_hub = root / "accounts" / "acct-aaaaaaaaaaaaaaaa" / "hub"
+    a_hub.mkdir(parents=True)
+    (a_hub / "hub-keys.env").write_text("a-keys")
+    (a_hub / "fleet.db").write_text("a-db")
+    for name in ("hub-keys.env", "fleet.db", "hub.json", "hub.lock",
+                 "hub-keys.env.tmp", "logs"):
+        b_hub = root / "accounts" / f"acct-{name.replace('.', '-')}" / "hub"
+        b_hub.mkdir(parents=True)
+        target = a_hub / "hub-keys.env"
+        (b_hub / name).symlink_to(target)
+        with pytest.raises(ValueError, match="link inside"):
+            embedded_hub.validate_data_dir(str(b_hub), str(root))
+    # The launcher itself refuses and leaves A's files untouched.
+    b_hub = root / "accounts" / "acct-bbbbbbbbbbbbbbbb" / "hub"
+    b_hub.mkdir(parents=True)
+    (b_hub / "hub-keys.env").symlink_to(a_hub / "hub-keys.env")
+    r = _run(b_hub, tmp_path, "--prepare-only",
+             "--expected-root", str(root))
+    assert r.returncode == embedded_hub.EXIT_STARTUP_FAILURE
+    assert (a_hub / "hub-keys.env").read_text() == "a-keys"
+    assert (a_hub / "fleet.db").read_text() == "a-db"
+
+
+def test_validate_data_dir_refuses_ancestor_link(tmp_path):
+    """F2 supplement: Octopus itself as a link is refused."""
+    outside = tmp_path / "outside"
+    (outside / "accounts" / "local" / "hub").mkdir(parents=True)
+    root = tmp_path / "Octopus"
+    root.symlink_to(outside, target_is_directory=True)
+    with pytest.raises(ValueError, match="link"):
+        embedded_hub.validate_data_dir(
+            str(root / "accounts" / "local" / "hub"), str(root))

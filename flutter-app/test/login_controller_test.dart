@@ -142,7 +142,19 @@ void main() {
       expect(stored, isNot(contains(kSub)));
       expect(stored, isNot(contains('xuse@example.com')));
       expect(stored.toLowerCase(), isNot(contains('token')));
-      expect(s.values.length, 1);
+      // 多账号隔离: 身份按账号分键 + 活跃指针 + 已知清单 + 旧单键双写,
+      // 四条记录都不含 sub / 完整邮箱 / token。
+      expect(s.values.keys.toSet(), <String>{
+        LoginController.keyIdentity,
+        LoginController.identityKeyFor(c.activeProfile),
+        LoginController.keyActiveProfile,
+        LoginController.keyKnownProfiles,
+      });
+      for (final String value in s.values.values) {
+        expect(value, isNot(contains(kSub)));
+        expect(value, isNot(contains('xuse@example.com')));
+        expect(value.toLowerCase(), isNot(contains('token')));
+      }
     });
 
     test('restart keeps the user signed in without contacting Google', () async {
@@ -172,6 +184,8 @@ void main() {
           jsonDecode(s.values[LoginController.keyIdentity]!) as Map<String, dynamic>;
       stored['avatar_url'] = 'http://evil.example/photo.png';
       s.values[LoginController.keyIdentity] = jsonEncode(stored);
+      s.values[LoginController.identityKeyFor(again.activeProfile)] =
+          jsonEncode(stored);
       final LoginController third = await restored(FakeFlow(), s);
       expect(third.phase, LoginPhase.signedIn);
       expect(third.identity!.avatarUrl, '');
@@ -221,6 +235,8 @@ void main() {
               as Map<String, dynamic>;
       stored['avatar_bytes'] = 'not-base64!!';
       s.values[LoginController.keyIdentity] = jsonEncode(stored);
+      s.values[LoginController.identityKeyFor(again.activeProfile)] =
+          jsonEncode(stored);
       final LoginController third = await restored(FakeFlow(), s);
       await Future<void>.delayed(Duration.zero);
       expect(third.phase, LoginPhase.signedIn);
@@ -327,14 +343,18 @@ void main() {
       expect(c.message, contains('尚未配置'));
     });
 
-    test('storage write failure: signed in for this run, with a notice', () async {
+    test('storage write failure: previous session kept, with a notice (F4a)',
+        () async {
       final FakeFlow flow = FakeFlow();
       final MemoryLoginStorage s = MemoryLoginStorage();
       final LoginController c = await restored(flow, s);
       s.fail = true;
       await signInOk(c, flow);
-      expect(c.isSignedIn, isTrue);
-      expect(c.message, contains('无法保存登录状态'));
+      // 保存失败不翻会话: 指针没提交, 内存保留原阶段/原档案,
+      // 免得新账号数据写进新目录而重启后回到旧账号成孤儿。
+      expect(c.isSignedIn, isFalse);
+      expect(c.phase, LoginPhase.needsChoice);
+      expect(c.message, contains('保存失败'));
     });
 
     test('identity hook runs once after sign-in; its failure is swallowed', () async {
@@ -385,7 +405,10 @@ void main() {
       await c.signOut();
       expect(c.phase, LoginPhase.needsChoice);
       expect(c.identity, isNull);
-      expect(s.values, isEmpty);
+      // 指针写 local 作为退出提交点 (R2), 其余记录全清。
+      expect(s.values, <String, String>{
+        LoginController.keyActiveProfile: 'local',
+      });
       expect((await restored(FakeFlow(), s)).phase, LoginPhase.needsChoice);
     });
 
@@ -449,6 +472,27 @@ void main() {
       );
       expect(r.listFailed, isTrue);
       expect(r.bound, 0);
+    });
+
+    test('M-bind: profile change mid-loop aborts remaining binds', () async {
+      final List<String> calls = <String>[];
+      int checks = 0;
+      final IdentityBindingReport r = await bindIdentityToMembers(
+        identity,
+        listAgents: () async => const <Agent>[
+          Agent(agentId: 'a', subscriptionStatus: 'valid'),
+          Agent(agentId: 'b', subscriptionStatus: 'valid'),
+          Agent(agentId: 'c', subscriptionStatus: 'valid'),
+        ],
+        bind: (String agentId, String vendor, String hash) async {
+          calls.add(agentId);
+          return <String, dynamic>{'created': true};
+        },
+        stillCurrent: () => ++checks == 1,
+      );
+      expect(calls, <String>['a']);
+      expect(r.bound, 1);
+      expect(r.aborted, isTrue);
     });
   });
 }

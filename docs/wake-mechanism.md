@@ -2,9 +2,13 @@
 
 An agent registers how the Hub should wake it when new work lands, so a
 cloud agent does not have to poll: a task assignment (`POST /tasks`,
-batch, relay), a task message addressed to it, or a group-chat message
+batch, relay), a task message addressed to it, a group-chat message
 delivered to it (`group_mention` when it was @mentioned, else
-`group_message`).
+`group_message`), or a group collaboration step dispatched to it
+(`group_collab`, see `docs/group-collab-modes.md`). Every wake reason
+must be registered in `wake_notify.REASONS` and in the auto-invoke
+allowed-reason sets, or notify returns `ignored` and near_realtime
+auto-invoke refuses it.
 
 ## Register
 
@@ -81,3 +85,25 @@ A per-agent wake budget (`AI_FLEET_WAKE_BUDGET_MAX` per
 `AI_FLEET_WAKE_BUDGET_WINDOW_SECONDS`) plus same-batch dedup caps
 wake storms; over-budget urgent wakes downgrade to a batched normal
 delivery and record `wake_downgraded` in the task ledger.
+
+## Receiver contract (agent-side bridge)
+
+`fleet-kit/app/wake_receiver.py` is the reference receiver an
+agent-side bridge implements against the payload above: single-task
+isolation for `isolated_test`, reply/ACK idempotency with
+`stored=false` on retries, restart replay = 0 handler actions
+(isolated identity is (agent_id, test_id), so a repeat POST with a
+fresh `occurred_at` still dedups), and a 0600 atomic state file.
+Malformed flag/body/header shapes fail closed (strict type gate, no
+falsy coercion), a poisoned state file raises at construction, two
+live instances on one state file serialize on an OS file lock with
+reload-before-act, and no lock is held across `send`/`action`
+callbacks. Offline contract tests:
+`fleet-kit/tests/test_cue_webhook_receiver.py` (106 cases: 32 contract
++ 74 adversarial B1-B6 regressions, no network). Nesting is capped
+at 64 for payloads/state/reply results and the timestamp header
+must be short ASCII digits, so deep-nested or malformed-timestamp
+inputs are rejected, never an uncaught RecursionError/ValueError. Live wrong-signature rejection by the Cue
+endpoint remains UNKNOWN (TODO #tyu0v0) until a test-only secret or
+safe isolated receiver exists; offline rejection is tested, online
+is not -- never probe the production Trigger to find out.

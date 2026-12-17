@@ -11,6 +11,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../core/agent_state.dart';
 import '../core/api_client.dart';
 import '../core/auth_store.dart';
+import '../core/connect_instruction.dart';
 import '../core/connectable_agents.dart';
 import '../core/errors.dart';
 import '../core/event_stream.dart';
@@ -66,6 +67,20 @@ const Duration kConnectDialogTimeout = Duration(seconds: 45);
 /// 已存在/超时都算档案已建好, 直接进生成连接码一步 (幂等重试)。
 bool connectRegisterCountsAsDone(ApiException e) =>
     e.message.contains('already registered') || e.code == 'timeout';
+
+/// 连接等候态自动确认: 生成连接码后轮询成员列表, 该成员 Active 且
+/// last_seen 晚于生成码时刻, 才算它真 redeem 并 heartbeat 过了
+/// (redeem 后脚本自动 heartbeat 自检)。档案预建、旧连接的
+/// last_seen 早于本次生成码不算, 不拿状态显示冒充连上。边界:
+/// 给已在线成员重连时, 它旧连接的 heartbeat 也会刷新 last_seen,
+/// 可能提前确认; 那种情况以它在 Octopus 里回话为准。
+bool connectWaitConfirmed(Agent? agent, DateTime codeGeneratedAt) {
+  if (agent == null) return false;
+  if (agent.status.toLowerCase() != 'active') return false;
+  final DateTime? seen = agent.lastSeenAt;
+  if (seen == null) return false;
+  return !seen.isBefore(codeGeneratedAt);
+}
 
 /// 是否作为真实成员展示。
 bool isDisplayMember(Agent agent) => !kSeedAgentIds.contains(agent.agentId);
@@ -1156,6 +1171,12 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
         vendor: entry?.id,
         nativeProduct:
             (entry != null && entry.nativeOnly) ? entry.name : null,
+        // 目录入口把产品名预填进连接码 vendor: redeem 落库 product
+        // 以主人预填为准, agent 自报写错也不丢 logo/产品。本体
+        // 未支持的入口不预填 (那类入口不该生成连接码冒充本体)。
+        productPrefill: (entry != null && entry.bodyStatus != 'unsupported')
+            ? entry.name
+            : null,
       ),
     );
     if (newId == null || !mounted) return;
@@ -3173,11 +3194,18 @@ class _EditMemberDialogState extends ConsumerState<_EditMemberDialog> {
 
 class _RegisterAgentDialog extends ConsumerStatefulWidget {
   const _RegisterAgentDialog(
-      {this.initialName = '', this.vendor, this.nativeProduct});
+      {this.initialName = '',
+      this.vendor,
+      this.nativeProduct,
+      this.productPrefill});
 
   /// 从「可连接的 agent」入口进来时预填成员名 (可改) 与厂商 logo。
   final String initialName;
   final String? vendor;
+
+  /// 目录入口的产品名预填 (entry.name): 生成连接码时传 vendor,
+  /// redeem 落库 product 以此为准。通用添加成员为 null, 靠自报。
+  final String? productPrefill;
 
   /// 本体产品名 (ChatGPT/Codex/Grok/Grok Bot/Cursor): 连接码由
   /// 主人本人激活并预填产品, 不发给产品; 激活后还要 OAuth/runner
@@ -3199,6 +3227,13 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
   String? _nativeCode;
   bool _nativeActivated = false;
   String? _codeError;
+
+  /// 等候态自动确认: 生成码时刻 + 轮询定时器 + 确认/过期结果。
+  DateTime? _codeGeneratedAt;
+  Timer? _waitTimer;
+  bool _waitPollInFlight = false;
+  bool _waitConfirmed = false;
+  bool _waitExpired = false;
 
   // 连接表单不选角色 (主人 2026-12-12 定): 连好后用户自行取名定职责,
   // 这里内部默认执行能力与角色标签, 不让用户在连接时选。
@@ -3223,40 +3258,64 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
 
   @override
   void dispose() {
+    _waitTimer?.cancel();
     _name.dispose();
     super.dispose();
   }
 
-  /// 本体未支持硬守卫: 按最终 slug/agent_id 判定, 不只看入口
-  /// vendor。通用注册 (vendor=null) 输入 Gemini/Perplexity,
-  /// slug 命中即拦; 已注册分支 (_registeredId) 同样拦, 不直达
-  /// 生成码。显式 vendor 不在目录 (未知) fail-closed 一并拦。
-  /// 空名不算不支持, 由 _register 的名字必填拦, 不发请求。
+  bool get _canMakeCode =>
+      tunnel.isConnected || ref.read(authStoreProvider).isRemote;
+
+  /// 本体未支持硬守卫: 按最终 slug/agent_id/名字/预填产品判定,
+  /// 不只看入口 vendor。通用注册输入 Gemini/Perplexity (含折叠
+  /// 变体) 即拦; 已注册分支同样拦, 不直达一键生成码。显式
+  /// vendor 不在目录 (未知) fail-closed 一并拦。
   bool get _bodyUnsupported =>
       isBodyUnsupportedSlug(widget.vendor) ||
       isBodyUnsupportedSlug(_slug) ||
       isBodyUnsupportedSlug(_registeredId) ||
+      isBodyUnsupportedSlug(_name.text) ||
+      isBodyUnsupportedSlug(widget.nativeProduct) ||
+      isBodyUnsupportedSlug(widget.productPrefill) ||
       ((widget.vendor ?? '').trim().isNotEmpty &&
           !canGenerateConnectCodeFor(vendor: widget.vendor));
 
-  Future<void> _register() async {
+  bool get _codeGuardOk =>
+      !_bodyUnsupported &&
+      canGenerateConnectCodeFor(
+        vendor: widget.vendor,
+        agentId: _registeredId ?? _slug,
+        name: _name.text,
+        product: widget.nativeProduct ?? widget.productPrefill,
+      );
+
+  /// 一键串联: 创建成员成功后直接生成连接码, 不让主人再点第二下。
+  /// 创建失败停在原地报错; 生成码失败保留已建档案, 下方按钮可重试
+  /// 生成 (不回滚创建)。远程连接没开时只建档案, 界面已有开远程
+  /// 连接的提示, 开好后回来点生成连接码。
+  Future<void> _registerAndMakeCode() async {
+    final bool registered = await _register();
+    if (!registered || !mounted) return;
+    if (_canMakeCode) await _makeCode();
+  }
+
+  Future<bool> _register() async {
     final String id = _slug;
     if (id.isEmpty) {
       setState(() => _error = tr('请填写成员名称'));
-      return;
+      return false;
     }
-    // 发 POST /agents 前按最终 slug 复核 (按钮隐藏之外的第二道)。
-    if (_bodyUnsupported ||
-        !canGenerateConnectCodeFor(
-            vendor: widget.vendor, agentId: id, name: _name.text)) {
+    // 建档案前按最终身份复核 (一键路径第一道): 本体未支持
+    // 不建档案、不生成连接码。
+    if (!_codeGuardOk) {
       setState(() => _error = tr('本体未支持: 这里不建成员档案、不生成连接码'));
-      return;
+      return false;
     }
     if (kSeedAgentIds.contains(id)) {
       // 种子 id 是系统预留行, 撞名会拿到 Hub 英文 already registered;
       // 本地先拦下, 给中文改名提示。
       setState(() => _error = tr('这个名字是系统预留的, 换个名字再连接'));
-      return;
+      return false;
     }
     setState(() {
       _busy = true;
@@ -3277,25 +3336,29 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
         if (widget.vendor != null) await store.setVendor(id, widget.vendor!);
       }()
           .timeout(kConnectDialogTimeout);
-      if (!mounted) return;
+      if (!mounted) return false;
       // 只给人话状态, 不展示 Hub 原始 JSON (真机反馈看不懂)。
       setState(() => _registeredId = id);
+      return true;
     } on TimeoutException {
       // 整条链超时: 可能其实已建好, 按幂等进下一步, 不卡死。
       if (mounted) setState(() => _registeredId = id);
+      return mounted;
     } on ApiException catch (e) {
       // 幂等重试: 超时可能其实已建好 (远程慢), 或成员本就存在
       // (guse/gemini 等批准行)。两种都直接进入生成连接码一步,
       // 不卡死在「名字已被占用」。真撞别人名字由兑换时再拦。
       if (connectRegisterCountsAsDone(e)) {
         if (mounted) setState(() => _registeredId = id);
-      } else if (mounted) {
-        setState(() => _error = e.message);
+        return mounted;
       }
+      if (mounted) setState(() => _error = e.message);
+      return false;
     } catch (_) {
       // 非 ApiException (安全存储异常等) 以前直接抛掉, 界面毫无
       // 反应像卡死; 现在给人话错误, 按钮复位可重试。
       if (mounted) setState(() => _error = tr('创建失败, 请再点一次; 还不行就重启 Octopus 再试'));
+      return false;
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -3305,12 +3368,8 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
   /// subscription_missing 点了像没反应)。云 agent 的正路是连接码:
   /// 兑换即 Active, 不用批准。隧道已连就在弹窗里直接生成。
   Future<void> _makeCode() async {
-    // 已注册分支也按最终 agent_id 复核, 不直达生成码。
-    if (_bodyUnsupported ||
-        !canGenerateConnectCodeFor(
-            vendor: widget.vendor,
-            agentId: _registeredId,
-            name: _name.text)) {
+    // 已注册/一键分支生成码前再复核一道, 不直达发码。
+    if (!_codeGuardOk) {
       setState(() => _codeError = tr('本体未支持: 这里不建成员档案、不生成连接码'));
       return;
     }
@@ -3324,7 +3383,9 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
             await ref.read(apiClientProvider).createConnectCode(
                   agentId: _registeredId!,
                   name: _name.text.trim(),
-                  vendor: widget.nativeProduct ?? '',
+                  // 本体产品与目录入口都预填 vendor=产品名 (entry.name),
+                  // redeem 落库 product 以主人预填为准。
+                  vendor: widget.nativeProduct ?? widget.productPrefill ?? '',
                 );
         _nativeCode = res['code'] as String;
         final String? hubUrl =
@@ -3333,7 +3394,13 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
       }()
           .timeout(kConnectDialogTimeout);
       if (!mounted) return;
-      setState(() => _connectString = connectString);
+      setState(() {
+        _connectString = connectString;
+        _codeGeneratedAt = DateTime.now().toUtc();
+        _waitConfirmed = false;
+        _waitExpired = false;
+      });
+      _startWaitPoll();
     } on TimeoutException {
       if (mounted) {
         setState(() => _codeError = tr('生成连接码超时, 请再点一次'));
@@ -3345,6 +3412,43 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  /// 等候态自动确认: 连接码发出去后每 3 秒看一次成员列表, 它
+  /// redeem 并 heartbeat 后 last_seen 刷新, 这里自动变已确认,
+  /// 主人不用关弹窗再去列表里找。15 分钟连接码过期就停并提示
+  /// 重新生成。本体产品由主人本人激活, 不轮询。轮询失败静默
+  /// 等下一轮, 不拿一次失败当没连上。
+  void _startWaitPoll() {
+    _waitTimer?.cancel();
+    if (widget.nativeProduct != null) return;
+    _waitTimer = Timer.periodic(const Duration(seconds: 3), (_) async {
+      if (!mounted || _waitPollInFlight || _codeGeneratedAt == null) return;
+      if (DateTime.now().toUtc().difference(_codeGeneratedAt!) >
+          const Duration(minutes: 15)) {
+        _waitTimer?.cancel();
+        if (mounted) setState(() => _waitExpired = true);
+        return;
+      }
+      _waitPollInFlight = true;
+      try {
+        final List<Agent> agents =
+            await ref.read(apiClientProvider).listAgents();
+        if (!mounted) return;
+        Agent? mine;
+        for (final Agent a in agents) {
+          if (a.agentId == _registeredId) mine = a;
+        }
+        if (connectWaitConfirmed(mine, _codeGeneratedAt!)) {
+          _waitTimer?.cancel();
+          setState(() => _waitConfirmed = true);
+        }
+      } catch (_) {
+        // 下一轮再看。
+      } finally {
+        _waitPollInFlight = false;
+      }
+    });
   }
 
   /// 本体成员本人激活: 主人在本机 redeem 预填产品的连接码, 成员
@@ -3446,21 +3550,69 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
                   listenable: tunnel,
                   builder: (BuildContext context, _) {
                     if (_connectString != null) {
+                      final String instructionPack =
+                          buildConnectInstructionPack(
+                        connectString: _connectString!,
+                        name: _name.text.trim(),
+                        agentId: _registeredId!,
+                        product: widget.productPrefill,
+                      );
                       return Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: <Widget>[
                           Text(widget.nativeProduct != null
                               ? trf('这串由你本人激活, 不要发给 {0} (15 分钟内有效, 只能用一次):',
                                   <Object?>[widget.nativeProduct])
-                              : tr('把这串发给它 (15 分钟内有效, 只能用一次):')),
+                              : tr('把下面整段指令发给它, 它照着做就能连上 (连接码 15 分钟内有效, 只能用一次):')),
                           const SizedBox(height: AppSpacing.xs),
-                          SelectableText(_connectString!),
+                          SelectableText(widget.nativeProduct != null
+                              ? _connectString!
+                              : instructionPack),
                           const SizedBox(height: AppSpacing.xs),
-                          OutlinedButton(
-                            onPressed: () => Clipboard.setData(
-                                ClipboardData(text: _connectString!)),
-                            child: Text(tr('复制连接码')),
-                          ),
+                          if (widget.nativeProduct == null) ...<Widget>[
+                            Wrap(
+                              spacing: AppSpacing.sm,
+                              runSpacing: AppSpacing.xs,
+                              children: <Widget>[
+                                FilledButton(
+                                  onPressed: () async {
+                                    await Clipboard.setData(ClipboardData(
+                                        text: instructionPack));
+                                    if (context.mounted) {
+                                      ScaffoldMessenger.of(context)
+                                          .showSnackBar(SnackBar(
+                                              content: Text(
+                                                  tr('已复制完整指令包, 发给它就行'))));
+                                    }
+                                  },
+                                  child: Text(tr('复制完整指令包')),
+                                ),
+                                OutlinedButton(
+                                  onPressed: () => Clipboard.setData(
+                                      ClipboardData(text: _connectString!)),
+                                  child: Text(tr('只复制连接码')),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: AppSpacing.xs),
+                            Text(
+                              _waitConfirmed
+                                  ? trf('已确认连上: {0} 已在线, 可以关掉这个窗口了。',
+                                      <Object?>[_name.text.trim()])
+                                  : _waitExpired
+                                      ? tr('等了 15 分钟还没连上, 连接码已过期。重新生成一个再发给它。')
+                                      : tr('等它连上…它 redeem 后这里会自动确认, 不用你去列表里找。'),
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                  color: _waitConfirmed
+                                      ? AppColors.statusGreen
+                                      : null),
+                            ),
+                          ] else
+                            OutlinedButton(
+                              onPressed: () => Clipboard.setData(
+                                  ClipboardData(text: _connectString!)),
+                              child: Text(tr('复制连接码')),
+                            ),
                           if (widget.nativeProduct != null) ...<Widget>[
                             const SizedBox(height: AppSpacing.xs),
                             if (_nativeActivated)
@@ -3500,8 +3652,8 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
         ),
         if (_registeredId == null && !_bodyUnsupported)
           FilledButton(
-            onPressed: _busy ? null : _register,
-            child: Text(_busy ? tr('创建中…') : tr('创建成员')),
+            onPressed: _busy ? null : _registerAndMakeCode,
+            child: Text(_busy ? tr('创建中…') : tr('创建成员并生成连接码')),
           )
         else if (_connectString == null && !_bodyUnsupported)
           ListenableBuilder(
@@ -3620,7 +3772,7 @@ class _ConnectableAgentGuideDialogState
           title: Text(tr('断开 Gemini API 密钥')),
           content: Text(
             tr('断开后会删掉存在这台电脑上的 Gemini API 模型密钥。') +
-            tr('它本来就不是 Gemini 本体连接; 这里也不生成连接码。'),
+            tr('它本来就不是 Gemini 本体连接; 成员身份 (连接码) 不受影响。'),
           ),
           actions: <Widget>[
             TextButton(
