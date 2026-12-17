@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -32,6 +33,11 @@ import 'l10n.dart';
 ///   稳定账号 id 才落盘 (200+坏形状 fail-closed), 去重以稳定 id
 ///   为键, label 只作展示 (同名不覆盖, 改名不重复)。新 9 家暂不放品牌 logo
 ///   (官方合规资产未逐家核准前宁可不放, 页面用默认图标)。
+/// - 第 5 批 AI 媒体 (ElevenLabs/Kling/Replicate/Hugging Face)
+///   同样必须解析到稳定 id 才落盘 (user_id / AccessKey 哈希 /
+///   username / name), 展示名回退 (套餐/name/fullname/email)
+///   只作展示绝不作身份; Runway 官方无稳定 id、Suno 无官方
+///   公开 API, 均标 comingSoon, 已存条目仍可列出逐个删除。
 
 enum ThirdPartyAuthKind {
   /// 填密钥/令牌即可真连 (已实现校验)。
@@ -275,6 +281,71 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
         tr('密钥自带路; 需要先在 Developer Portal 注册应用并配置回调 ') +
         tr('才能一键登录, 接入前还不能连接, 不要把 client secret 填进来。'),
   ),
+  // AI 媒体第 5 批: 只走官方 API 探活校验, 官方 logo 未合规
+  // 打包前不放图, 页面用默认图标。
+  // Runway 官方 organization 响应没有稳定账号 id, 剩余额度是可变
+  // 业务属性不能当账号身份 (多账号会互相覆盖/重复), 官方给出
+  // 稳定 id 前先占位即将支持; 已存条目仍可列出逐个删除 (见 _connection)。
+  ThirdPartyConnectorDef(
+    id: 'runway',
+    name: 'Runway',
+    description: tr('AI 视频生成 (官方 API 无稳定账号标识, 暂未开放连接)'),
+    authKind: ThirdPartyAuthKind.comingSoon,
+    keyHelp: tr('Runway 官方 organization 接口不返回稳定账号标识, ') +
+        tr('剩余额度会变, 不能用来区分多个账号; 为免多账号互相覆盖, ') +
+        tr('这里先占位, 官方提供稳定标识后再开放连接。') +
+        tr('此前已连接的条目仍在下方列出, 可逐个断开删除。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'elevenlabs',
+    name: 'ElevenLabs',
+    description: tr('AI 配音与语音生成 (官方 API)'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: tr('ElevenLabs API 密钥'),
+    keyHelp: tr('在 elevenlabs.io 的 API Keys 页生成密钥后粘贴到这里, ') +
+        tr('连接时用官方 user 接口校验。') +
+        tr('密钥只存在这台电脑的安全存储里, 不会发给 Hub。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'suno',
+    name: 'Suno',
+    description: tr('AI 音乐生成 (官方公开 API 未开放)'),
+    authKind: ThirdPartyAuthKind.comingSoon,
+    keyHelp: tr('Suno 官方 API 目前只有 platform.suno.com 合作方内测, ') +
+        tr('没有公开文档和自助密钥, 这里先占位; ') +
+        tr('不接非官方逆向接口, 官方公开后再开放连接。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'kling',
+    name: 'Kling',
+    description: tr('AI 视频生成 (官方 API)'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: 'AccessKey:SecretKey',
+    keyHelp: tr('在 Kling 开发者后台拿到 Access Key 和 Secret Key 后, ') +
+        tr('按 AccessKey:SecretKey 的格式粘贴到这里 (中间一个英文冒号), ') +
+        tr('连接时本机按官方规则签 JWT 再校验, 不发给第三方。') +
+        tr('密钥只存在这台电脑的安全存储里, 不会发给 Hub。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'replicate',
+    name: 'Replicate',
+    description: tr('AI 模型运行平台 (官方 API)'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: tr('Replicate API 令牌'),
+    keyHelp: tr('在 replicate.com 的 API tokens 页生成令牌后粘贴到这里, ') +
+        tr('连接时用官方 account 接口校验并显示账号名。') +
+        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'hugging-face',
+    name: 'Hugging Face',
+    description: tr('模型与数据集平台 (官方 API)'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: tr('Hugging Face 访问令牌'),
+    keyHelp: tr('在 huggingface.co/settings/tokens 生成访问令牌后粘贴到这里, ') +
+        tr('只读任务用 Read 令牌即可, 连接时用官方 whoami 接口校验。') +
+        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
+  ),
 ];
 
 /// Gemini 模型 API 密钥旧定义 (仅清理): Gemini 本体未支持, API 密钥
@@ -488,7 +559,11 @@ class ThirdPartyConnectorStore {
                 return ThirdPartyAccount(
                   accountId: text('id') ?? '',
                   accountLabel: cleanThirdPartyLabel(text('label')),
-                  stableId: cleanThirdPartyStableId(text('stableId')),
+                  // 未合入的第 5 批旧构建把稳定 id 存在 identity
+                  // 键下: 读时回退认它, 下次写入只写 stableId,
+                  // 同一条目原地迁移, 不产生双份记录。
+                  stableId: cleanThirdPartyStableId(text('stableId')) ??
+                      cleanThirdPartyStableId(text('identity')),
                   connectedAt: DateTime.tryParse(text('at') ?? ''),
                   baseUrl: text('baseUrl'),
                 );
@@ -595,8 +670,10 @@ class ThirdPartyConnectorStore {
   Future<ThirdPartyConnection> _connection(
     ThirdPartyConnectorDef def,
   ) async {
-    final List<ThirdPartyAccount> accounts =
-        def.canConnect ? await _readAccounts(def) : <ThirdPartyAccount>[];
+    // comingSoon 只挡新增连接, 不挡存量条目的展示与逐个断开
+    // 删除: 降级前已存的账号 (如 Runway) 不能变成看不见删不掉
+    // 的孤儿密钥。readKey 仍对 comingSoon 返回 null。
+    final List<ThirdPartyAccount> accounts = await _readAccounts(def);
     return ThirdPartyConnection(
       def: def,
       accounts: accounts,
@@ -702,6 +779,15 @@ class ThirdPartyConnectorStore {
     );
   }
 
+  /// 第 5 批四家: 展示值 (套餐/显示名/全名) 不是身份, 必须带
+  /// 稳定 id 才落盘, 旧条目只认凭据证明收编, 不走 label 合并。
+  static const Set<String> _stableIdentityConnectorIds = <String>{
+    'elevenlabs',
+    'kling',
+    'replicate',
+    'hugging-face',
+  };
+
   Future<ThirdPartyConnection> _saveAccount(
     ThirdPartyConnectorDef def,
     String key, {
@@ -710,6 +796,20 @@ class ThirdPartyConnectorStore {
   }) async {
     final String? cleanLabel = cleanThirdPartyLabel(label);
     final String? cleanStableId = cleanThirdPartyStableId(stableId);
+    final bool requireStableId =
+        _stableIdentityConnectorIds.contains(def.id);
+    if (requireStableId && cleanStableId == null) {
+      // fail-closed: 无稳定 id 什么都不落盘, 绝不回退展示值
+      // 作身份 (同套餐/同显示名的异账号会互相覆盖丢密钥),
+      // 也不静默新增。校验层 _requireStableIdentity 已先拦,
+      // 这里兜住 connectVerified 等显式落盘路径。
+      throw ThirdPartyConnectException(
+        trf(
+          '{0} 没有返回可区分账号的稳定标识, 为免多账号互相覆盖, 本次没有保存',
+          <Object?>[def.name],
+        ),
+      );
+    }
     final DateTime now = DateTime.now();
     final List<ThirdPartyAccount> accounts = await _readAccounts(def);
     int existing = -1;
@@ -718,7 +818,24 @@ class ThirdPartyConnectorStore {
       existing = accounts.indexWhere(
         (ThirdPartyAccount a) => a.stableId == cleanStableId,
       );
-      if (existing < 0 && cleanLabel != null) {
+      if (existing < 0 && requireStableId) {
+        // 第 5 批旧条目 (无稳定 id) 只在凭据本身能证明是同一
+        // 账号时收编: 已存密钥与本次完全相同, 或 Kling 已存
+        // 凭据的 AccessKey 哈希相同; 绝不按展示值 (套餐/显示
+        // 名) 合并。换密钥的旧条目不猜, 新增条目, 旧条目仍
+        // 可逐个删除, 不丢数据。
+        for (int i = 0; i < accounts.length; i++) {
+          if (accounts[i].stableId != null) continue;
+          final String? stored = await _storedSecret(def, accounts[i]);
+          if (stored == null) continue;
+          if (stored == key ||
+              (def.id == 'kling' &&
+                  klingStableId(stored) == cleanStableId)) {
+            existing = i;
+            break;
+          }
+        }
+      } else if (existing < 0 && cleanLabel != null) {
         // 旧数据迁移: 无稳定 id 的旧条目 label 唯一匹配时并入
         // 并补稳定 id; 同名多条旧记录不猜, 新增条目不乱合并。
         final List<int> legacyMatches = <int>[
@@ -749,6 +866,31 @@ class ThirdPartyConnectorStore {
     } else {
       accounts.add(account);
     }
+    if (requireStableId) {
+      // 残留回收: 同稳定 id 的重复条目、以及凭据可证明同一
+      // 账号的无稳定 id 旧条目 (修复前攒下的), 只留本次更新
+      // 的这一条, 其余条目的密钥一并删, 不留孤儿。
+      final List<ThirdPartyAccount> duplicates = <ThirdPartyAccount>[];
+      for (final ThirdPartyAccount a
+          in List<ThirdPartyAccount>.of(accounts)) {
+        if (identical(a, account)) continue;
+        bool dup = a.stableId == cleanStableId;
+        if (!dup && a.stableId == null) {
+          final String? stored = await _storedSecret(def, a);
+          dup = stored != null &&
+              (stored == key ||
+                  (def.id == 'kling' &&
+                      klingStableId(stored) == cleanStableId));
+        }
+        if (dup) {
+          duplicates.add(a);
+          accounts.remove(a);
+        }
+      }
+      for (final ThirdPartyAccount dup in duplicates) {
+        await _secrets.delete(_accountKeyKey(def.id, dup.accountId));
+      }
+    }
     // 旧单账号密钥搬进它自己的账号键, 再清旧键。
     if (accounts.any((ThirdPartyAccount a) => a.accountId == 'legacy') &&
         accountId != 'legacy') {
@@ -768,6 +910,21 @@ class ThirdPartyConnectorStore {
     await _writeAccounts(def, accounts);
     await _clearLegacy(def);
     return ThirdPartyConnection(def: def, accounts: accounts);
+  }
+
+  /// 某条目当前存的密钥 (旧单账号条目在旧键或搬家后的账号键)。
+  Future<String?> _storedSecret(
+    ThirdPartyConnectorDef def,
+    ThirdPartyAccount account,
+  ) async {
+    final String? moved =
+        await _secrets.read(_accountKeyKey(def.id, account.accountId));
+    if (moved != null && moved.trim().isNotEmpty) return moved.trim();
+    if (account.accountId == 'legacy') {
+      final String? legacy = await _secrets.read(_keyKey(def.id));
+      if (legacy != null && legacy.trim().isNotEmpty) return legacy.trim();
+    }
+    return null;
   }
 
   /// 断开单个账号: 只删这个账号的密钥与条目, 别的账号不受影响。
@@ -1067,6 +1224,124 @@ String? gitlabStableId(Object? data) {
 String? figmaStableId(Object? data) =>
     data is Map ? _stableStringId(data['id']) : null;
 
+/// Runway organization 响应 -> 剩余额度展示; 形状不对返回 null。
+/// 额度可变, 只作展示, 绝不作账号身份 (Runway 因此 comingSoon)。
+String? runwayAccountLabel(Object? data) {
+  if (data is Map) {
+    final Object? balance = data['creditBalance'];
+    if (balance is num) {
+      return trf('剩余额度 {0} credits', <Object?>[balance]);
+    }
+  }
+  return null;
+}
+
+/// ElevenLabs user 响应 -> 套餐展示标识。响应里可能带密钥字段,
+/// 只挑套餐名, 绝不把密钥字段当标识展示。
+String? elevenLabsAccountLabel(Object? data) {
+  if (data is Map) {
+    final Object? subscription = data['subscription'];
+    if (subscription is Map) {
+      final Object? tier = subscription['tier'];
+      if (tier is String && tier.trim().isNotEmpty) {
+        return trf('套餐 {0}', <Object?>[tier.trim()]);
+      }
+    }
+  }
+  return null;
+}
+
+/// ElevenLabs 稳定 id: 官方 user_id。套餐只是展示值, 两个同
+/// 套餐账号靠 user_id 区分; 缺失/形状不对返回 null (拒绝保存)。
+String? elevenLabsStableId(Object? data) {
+  if (data is! Map) return null;
+  final String? userId = _stableStringId(data['user_id']);
+  return userId == null ? null : 'elevenlabs:user:$userId';
+}
+
+/// Replicate account 响应 -> 用户名 (或显示名, 只作展示)。
+String? replicateAccountLabel(Object? data) {
+  if (data is Map) {
+    for (final String field in <String>['username', 'name']) {
+      final Object? value = data[field];
+      if (value is String && value.trim().isNotEmpty) return value.trim();
+    }
+  }
+  return null;
+}
+
+/// Replicate 稳定 id: 只认 username。name 是可重名的显示名,
+/// 缺 username 时返回 null 拒绝保存, 绝不拿 name 当身份
+/// (同显示名的异账号会互相覆盖丢密钥)。
+String? replicateStableId(Object? data) =>
+    data is Map ? _stableStringId(data['username']) : null;
+
+/// Hugging Face whoami-v2 响应 -> 用户名 (或全名/邮箱, 只作展示)。
+String? huggingFaceAccountLabel(Object? data) {
+  if (data is Map) {
+    for (final String field in <String>['name', 'fullname', 'email']) {
+      final Object? value = data[field];
+      if (value is String && value.trim().isNotEmpty) return value.trim();
+    }
+  }
+  return null;
+}
+
+/// Hugging Face 稳定 id: 只认 name (用户名)。fullname/email
+/// 只作展示, 缺 name 时返回 null 拒绝保存, 绝不回退展示值。
+String? huggingFaceStableId(Object? data) =>
+    data is Map ? _stableStringId(data['name']) : null;
+
+/// Kling 凭据拆分: 官方 AccessKey:SecretKey 一对, 中间一个冒号。
+/// 格式不对返回 null (调用方给格式提示, 不带凭据原文)。
+({String accessKey, String secretKey})? parseKlingCredential(String raw) {
+  final int sep = raw.indexOf(':');
+  if (sep <= 0 || sep >= raw.length - 1) return null;
+  final String accessKey = raw.substring(0, sep).trim();
+  final String secretKey = raw.substring(sep + 1).trim();
+  if (accessKey.isEmpty || secretKey.isEmpty) return null;
+  if (hasBadCredentialChars(accessKey) ||
+      hasBadCredentialChars(secretKey)) {
+    return null;
+  }
+  return (accessKey: accessKey, secretKey: secretKey);
+}
+
+/// Kling 稳定 id: AccessKey 的 SHA-256 哈希 (不存 AccessKey
+/// 原文, 更不掺 SecretKey)。同 AccessKey 重连只更新自己,
+/// 换 AccessKey 视为新账号。格式不对返回 null。
+String? klingStableId(String rawCredential) {
+  final ({String accessKey, String secretKey})? credential =
+      parseKlingCredential(rawCredential);
+  if (credential == null) return null;
+  final String digest =
+      sha256.convert(utf8.encode(credential.accessKey)).toString();
+  return 'kling:ak:sha256:$digest';
+}
+
+/// Kling 官方 JWT: HS256, iss=AccessKey, exp=now+1800, nbf=now-5。
+/// 只在本机生成, SecretKey 不进请求、不进日志。
+String klingJwtToken(
+  String accessKey,
+  String secretKey, {
+  required int nowSeconds,
+}) {
+  String segment(Object value) =>
+      base64Url.encode(utf8.encode(jsonEncode(value))).replaceAll('=', '');
+  final String signingInput =
+      '${segment(<String, String>{'alg': 'HS256', 'typ': 'JWT'})}.'
+      '${segment(<String, Object>{
+        'iss': accessKey,
+        'exp': nowSeconds + 1800,
+        'nbf': nowSeconds - 5,
+      })}';
+  final List<int> signature = Hmac(
+    sha256,
+    utf8.encode(secretKey),
+  ).convert(utf8.encode(signingInput)).bytes;
+  return '$signingInput.${base64Url.encode(signature).replaceAll('=', '')}';
+}
+
 /// Jira 整串凭据「站点|邮箱|API 令牌」拆解。站点只认
 /// *.atlassian.net (防把令牌发去任意主机), 格式不对返回 null。
 ({String site, String email, String token})? jiraCredentialParts(
@@ -1114,7 +1389,8 @@ String? figmaStableId(Object? data) =>
 ThirdPartyVerifiedIdentity _labelIdentity(String? label) =>
     ThirdPartyVerifiedIdentity(label: cleanThirdPartyLabel(label));
 
-/// 第 2 批 8 家: 稳定 id 解析不到就拒绝落盘, HTTP 200 也不例外
+/// 第 2 批 8 家 + 第 5 批 4 家: 稳定 id 解析不到就拒绝落盘,
+/// HTTP 200 也不例外
 /// (强制门户/代理回 200 坏形状时未验证令牌不得存成已连接)。
 ThirdPartyVerifiedIdentity _requireStableIdentity(
   ThirdPartyConnectorDef def,
@@ -1376,6 +1652,86 @@ Future<ThirdPartyVerifiedIdentity> verifyThirdPartyKey(
           def,
           figmaAccountLabel(resp.data),
           figmaStableId(resp.data),
+        );
+      case 'runway':
+        // 官方 organization 响应无稳定账号 id, 剩余额度不能当
+        // 身份, 开放连接前不校验不保存 (目录已降即将支持,
+        // 这里兜底, 不发任何请求)。
+        throw ThirdPartyConnectException(
+          tr('Runway 官方接口没有稳定账号标识, 暂未开放连接'),
+        );
+      case 'elevenlabs':
+        final Response<dynamic> resp = await client.get<dynamic>(
+          'https://api.elevenlabs.io/v1/user',
+          options: Options(
+            headers: <String, String>{'xi-api-key': key},
+          ),
+        );
+        _throwForStatus(def, resp.statusCode);
+        return _requireStableIdentity(
+          def,
+          elevenLabsAccountLabel(resp.data),
+          elevenLabsStableId(resp.data),
+        );
+      case 'kling':
+        final ({String accessKey, String secretKey})? credential =
+            parseKlingCredential(key);
+        if (credential == null) {
+          throw ThirdPartyConnectException(
+            tr('Kling 要填 AccessKey:SecretKey, 中间一个英文冒号'),
+          );
+        }
+        final String jwt = klingJwtToken(
+          credential.accessKey,
+          credential.secretKey,
+          nowSeconds: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+        );
+        // 官方任务列表查询探活 (只读, 不创建任务、不花额度)。
+        final Response<dynamic> resp = await client.get<dynamic>(
+          'https://api.klingai.com/v1/videos/text2video',
+          queryParameters: <String, Object>{'pageNum': 1, 'pageSize': 1},
+          options: Options(
+            headers: <String, String>{'Authorization': 'Bearer $jwt'},
+          ),
+        );
+        _throwForStatus(def, resp.statusCode);
+        // Kling 业务失败也回 HTTP 200 + code 非 0, 必须自己判。
+        if (resp.data is! Map || (resp.data as Map)['code'] != 0) {
+          throw ThirdPartyConnectException(
+            tr('Kling 拒绝了这对密钥, 请确认 AccessKey 和 SecretKey 没填错'),
+          );
+        }
+        // 无展示名, 身份认 AccessKey 哈希: 同凭据重连不新增。
+        return _requireStableIdentity(
+          def,
+          tr('账号'),
+          klingStableId(key),
+        );
+      case 'replicate':
+        final Response<dynamic> resp = await client.get<dynamic>(
+          'https://api.replicate.com/v1/account',
+          options: Options(
+            headers: <String, String>{'Authorization': 'Bearer $key'},
+          ),
+        );
+        _throwForStatus(def, resp.statusCode);
+        return _requireStableIdentity(
+          def,
+          replicateAccountLabel(resp.data),
+          replicateStableId(resp.data),
+        );
+      case 'hugging-face':
+        final Response<dynamic> resp = await client.get<dynamic>(
+          'https://huggingface.co/api/whoami-v2',
+          options: Options(
+            headers: <String, String>{'Authorization': 'Bearer $key'},
+          ),
+        );
+        _throwForStatus(def, resp.statusCode);
+        return _requireStableIdentity(
+          def,
+          huggingFaceAccountLabel(resp.data),
+          huggingFaceStableId(resp.data),
         );
       default:
         throw ThirdPartyConnectException(trf('{0} 即将支持, 还不能连接', <Object?>[def.name]));
