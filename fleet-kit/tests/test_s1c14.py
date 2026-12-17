@@ -36,7 +36,7 @@ def fresh_db(tmp_path, monkeypatch):
             hash_key_map(
                 {
                     "agent-key-orch": {"agent_id": "orch", "tenant_id": "tenant-a"},
-                    "agent-key-worker": {"agent_id": "worker", "tenant_id": "tenant-a"},
+                    "agent-key-worker-a": {"agent_id": "worker-a", "tenant_id": "tenant-a"},
                     "agent-key-helper": {"agent_id": "helper", "tenant_id": "tenant-a"},
                 }
             )
@@ -139,11 +139,11 @@ def test_denied_403_audited(fresh_db):
     client = fresh_db
     # The agent key must be live (registered + approved) or the request
     # fails earlier with 401 "invalid agent credential".
-    _register_agent(client, "worker")
+    _register_agent(client, "worker-a")
     resp = client.put(
         "/budgets/tenant-a/limit",
         json={"limit_cents": 1000},
-        headers=_agent_headers("worker"),
+        headers=_agent_headers("worker-a"),
     )
     assert resp.status_code == 403
     assert _denied_entries(client, 403)
@@ -158,10 +158,10 @@ def test_denied_404_audited(fresh_db):
 
 def test_denied_409_audited(fresh_db):
     client = fresh_db
-    _register_agent(client, "worker")
+    _register_agent(client, "worker-a")
     resp = client.post(
         "/agents",
-        json={"agent_id": "worker", "name": "worker", "endpoint": "https://example.invalid/x"},
+        json={"agent_id": "worker-a", "name": "worker-a", "endpoint": "https://example.invalid/x"},
         headers=_tenant_headers(),
     )
     assert resp.status_code == 409
@@ -253,7 +253,7 @@ def test_cost_events_carry_task_and_trace(fresh_db):
 
 def test_budget_gate_reacts_to_recorded_cost(fresh_db):
     client = fresh_db
-    _register_agent(client, "worker")
+    _register_agent(client, "worker-a")
     _set_limit(client, 1000)
 
     resp = client.post(
@@ -274,7 +274,7 @@ def test_budget_gate_reacts_to_recorded_cost(fresh_db):
 
     resp = client.post(
         "/tasks",
-        json={"agent_id": "worker", "title": "x", "task_class": "NON_ESSENTIAL"},
+        json={"agent_id": "worker-a", "title": "x", "task_class": "NON_ESSENTIAL"},
         headers=_tenant_headers(),
     )
     assert resp.status_code == 403
@@ -282,7 +282,7 @@ def test_budget_gate_reacts_to_recorded_cost(fresh_db):
 
     resp = client.post(
         "/tasks",
-        json={"agent_id": "worker", "title": "x", "task_class": "REQUIRED"},
+        json={"agent_id": "worker-a", "title": "x", "task_class": "REQUIRED"},
         headers=_tenant_headers(),
     )
     assert resp.status_code == 200
@@ -290,7 +290,7 @@ def test_budget_gate_reacts_to_recorded_cost(fresh_db):
 
 def test_cost_post_negatives(fresh_db):
     client = fresh_db
-    _register_agent(client, "worker")
+    _register_agent(client, "worker-a")
     _set_limit(client, 1000)
 
     resp = client.post(
@@ -310,7 +310,7 @@ def test_cost_post_negatives(fresh_db):
     resp = client.post(
         "/budgets/tenant-a/cost",
         json={"amount_cents": 10},
-        headers=_agent_headers("worker"),
+        headers=_agent_headers("worker-a"),
     )
     assert resp.status_code == 403
 

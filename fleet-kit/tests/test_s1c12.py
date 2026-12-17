@@ -36,8 +36,8 @@ def fresh_db(tmp_path, monkeypatch):
             hash_key_map(
                 {
                     "agent-key-orch": {"agent_id": "orch", "tenant_id": "tenant-a"},
-                    "agent-key-worker": {
-                        "agent_id": "worker",
+                    "agent-key-worker-a": {
+                        "agent_id": "worker-a",
                         "tenant_id": "tenant-a",
                     },
                     "agent-key-helper": {
@@ -72,7 +72,7 @@ def _register_agent(client, agent_id):
     admit_agent(client, "key-a", agent_id, account_ref=f"test-subscription-{agent_id}")
 
 
-def _create_task(client, agent_id="worker", headers=None):
+def _create_task(client, agent_id="worker-a", headers=None):
     r = client.post(
         "/tasks",
         json={"agent_id": agent_id, "title": "t", "task_class": "REQUIRED"},
@@ -101,12 +101,12 @@ def _fail(client, task_id, reason=None):
     body = {"status": "failed"}
     if reason is not None:
         body["reason"] = reason
-    return _move_ok(client, task_id, body, _agent_headers("worker"))
+    return _move_ok(client, task_id, body, _agent_headers("worker-a"))
 
 
 def _fail_and_retry(client, task_id, reason):
     _fail(client, task_id, reason)
-    return _move_ok(client, task_id, {"status": "submitted"}, _agent_headers("worker"))
+    return _move_ok(client, task_id, {"status": "submitted"}, _agent_headers("worker-a"))
 
 
 def _audit_status_entries(task_id):
@@ -128,9 +128,9 @@ def _last_audit_entry(task_id):
 
 def test_fail_with_reason_records_reason_and_keeps_attempt_count_zero(fresh_db):
     client = fresh_db
-    _register_agent(client, "worker")
+    _register_agent(client, "worker-a")
     task = _create_task(client)
-    _move_ok(client, task["task_id"], {"status": "working"}, _agent_headers("worker"))
+    _move_ok(client, task["task_id"], {"status": "working"}, _agent_headers("worker-a"))
 
     failed = _fail(client, task["task_id"], "downstream timeout")
 
@@ -145,9 +145,9 @@ def test_fail_with_reason_records_reason_and_keeps_attempt_count_zero(fresh_db):
 
 def test_fail_without_reason_leaves_failure_reason_none(fresh_db):
     client = fresh_db
-    _register_agent(client, "worker")
+    _register_agent(client, "worker-a")
     task = _create_task(client)
-    _move_ok(client, task["task_id"], {"status": "working"}, _agent_headers("worker"))
+    _move_ok(client, task["task_id"], {"status": "working"}, _agent_headers("worker-a"))
 
     failed = _fail(client, task["task_id"])
 
@@ -158,13 +158,13 @@ def test_fail_without_reason_leaves_failure_reason_none(fresh_db):
 
 def test_retry_happy_path_clears_reason_and_bumps_attempt_count(fresh_db):
     client = fresh_db
-    _register_agent(client, "worker")
+    _register_agent(client, "worker-a")
     task = _create_task(client)
-    _move_ok(client, task["task_id"], {"status": "working"}, _agent_headers("worker"))
+    _move_ok(client, task["task_id"], {"status": "working"}, _agent_headers("worker-a"))
     _fail(client, task["task_id"], "downstream timeout")
 
     retried = _move_ok(
-        client, task["task_id"], {"status": "submitted"}, _agent_headers("worker")
+        client, task["task_id"], {"status": "submitted"}, _agent_headers("worker-a")
     )
 
     assert retried["status"] == "submitted"
@@ -178,11 +178,11 @@ def test_retry_happy_path_clears_reason_and_bumps_attempt_count(fresh_db):
 
 def test_second_retry_bumps_attempt_count_to_two(fresh_db):
     client = fresh_db
-    _register_agent(client, "worker")
+    _register_agent(client, "worker-a")
     task = _create_task(client)
-    _move_ok(client, task["task_id"], {"status": "working"}, _agent_headers("worker"))
+    _move_ok(client, task["task_id"], {"status": "working"}, _agent_headers("worker-a"))
     _fail_and_retry(client, task["task_id"], "downstream timeout")
-    _move_ok(client, task["task_id"], {"status": "working"}, _agent_headers("worker"))
+    _move_ok(client, task["task_id"], {"status": "working"}, _agent_headers("worker-a"))
 
     retried = _fail_and_retry(client, task["task_id"], "flaky again")
 
@@ -197,17 +197,17 @@ def test_second_retry_bumps_attempt_count_to_two(fresh_db):
 )
 def test_retry_of_non_failed_task_is_400_and_task_unchanged(fresh_db, setup):
     client = fresh_db
-    _register_agent(client, "worker")
+    _register_agent(client, "worker-a")
     task = _create_task(client)
     task_id = task["task_id"]
     if setup in ("working", "completed"):
-        _move_ok(client, task_id, {"status": "working"}, _agent_headers("worker"))
+        _move_ok(client, task_id, {"status": "working"}, _agent_headers("worker-a"))
     if setup == "completed":
-        _move_ok(client, task_id, {"status": "completed"}, _agent_headers("worker"))
+        _move_ok(client, task_id, {"status": "completed"}, _agent_headers("worker-a"))
     if setup == "cancelled":
         _move_ok(client, task_id, {"status": "cancelled"}, _tenant_headers())
 
-    r = _move(client, task_id, {"status": "submitted"}, _agent_headers("worker"))
+    r = _move(client, task_id, {"status": "submitted"}, _agent_headers("worker-a"))
 
     assert r.status_code == 400, r.text
     unchanged = db.get_task(task_id)
@@ -218,10 +218,10 @@ def test_retry_of_non_failed_task_is_400_and_task_unchanged(fresh_db, setup):
 
 def test_retry_by_non_assignee_agent_is_403(fresh_db):
     client = fresh_db
-    _register_agent(client, "worker")
+    _register_agent(client, "worker-a")
     _register_agent(client, "other")
     task = _create_task(client)
-    _move_ok(client, task["task_id"], {"status": "working"}, _agent_headers("worker"))
+    _move_ok(client, task["task_id"], {"status": "working"}, _agent_headers("worker-a"))
     _fail(client, task["task_id"], "downstream timeout")
 
     r = _move(
@@ -238,10 +238,10 @@ def test_retry_by_non_assignee_agent_is_403(fresh_db):
 def test_retry_by_creator_agent_that_is_not_assignee_is_403(fresh_db):
     client = fresh_db
     _register_agent(client, "orch")
-    _register_agent(client, "worker")
+    _register_agent(client, "worker-a")
     # orch creates the task for worker, so orch is the creator but not the assignee.
-    task = _create_task(client, agent_id="worker", headers=_agent_headers("orch"))
-    _move_ok(client, task["task_id"], {"status": "working"}, _agent_headers("worker"))
+    task = _create_task(client, agent_id="worker-a", headers=_agent_headers("orch"))
+    _move_ok(client, task["task_id"], {"status": "working"}, _agent_headers("worker-a"))
     _fail(client, task["task_id"], "downstream timeout")
 
     r = _move(
@@ -256,9 +256,9 @@ def test_retry_by_creator_agent_that_is_not_assignee_is_403(fresh_db):
 
 def test_retry_by_tenant_key_is_200(fresh_db):
     client = fresh_db
-    _register_agent(client, "worker")
+    _register_agent(client, "worker-a")
     task = _create_task(client)
-    _move_ok(client, task["task_id"], {"status": "working"}, _agent_headers("worker"))
+    _move_ok(client, task["task_id"], {"status": "working"}, _agent_headers("worker-a"))
     _fail(client, task["task_id"], "downstream timeout")
 
     retried = _move_ok(
@@ -276,14 +276,14 @@ def test_retry_by_tenant_key_is_200(fresh_db):
 )
 def test_illegal_transitions_stay_400(fresh_db, from_status, to_status):
     client = fresh_db
-    _register_agent(client, "worker")
+    _register_agent(client, "worker-a")
     task = _create_task(client)
     task_id = task["task_id"]
-    _move_ok(client, task_id, {"status": "working"}, _agent_headers("worker"))
+    _move_ok(client, task_id, {"status": "working"}, _agent_headers("worker-a"))
     if from_status == "failed":
         _fail(client, task_id, "downstream timeout")
 
-    r = _move(client, task_id, {"status": to_status}, _agent_headers("worker"))
+    r = _move(client, task_id, {"status": to_status}, _agent_headers("worker-a"))
 
     assert r.status_code == 400, r.text
     unchanged = db.get_task(task_id)
@@ -292,10 +292,10 @@ def test_illegal_transitions_stay_400(fresh_db, from_status, to_status):
 
 def test_full_flow_submit_working_failed_retry_working_completed(fresh_db):
     client = fresh_db
-    _register_agent(client, "worker")
+    _register_agent(client, "worker-a")
     task = _create_task(client)
     task_id = task["task_id"]
-    worker = _agent_headers("worker")
+    worker = _agent_headers("worker-a")
 
     _move_ok(client, task_id, {"status": "working"}, worker)
     _fail(client, task_id, "downstream timeout")

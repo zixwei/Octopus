@@ -7,6 +7,8 @@ import json
 import logging
 from datetime import datetime, timezone
 
+from octopus.fleet.constants import RESERVED_AGENT_IDS
+
 from app.messaging import now_iso
 from app import native_agents
 from app import storage as db
@@ -96,8 +98,16 @@ def validate_capabilities(capabilities) -> list:
 
 
 def register_agent(
-    tenant_id: str, agent_id: str, name: str, endpoint: str, capabilities: list
+    tenant_id: str, agent_id: str, name: str, endpoint: str, capabilities: list,
+    *, allow_reserved: bool = False
 ) -> dict:
+    # F1r: reserved system/principal ids (console/orchestrator/worker +
+    # user/owner/lead/sweeper) are never mintable agents on any creation
+    # path. allow_reserved exists only to seed a pre-existing legacy row
+    # in tests/migrations; HTTP creation never passes it.
+    if not allow_reserved and isinstance(agent_id, str) \
+            and agent_id.strip().lower() in RESERVED_AGENT_IDS:
+        raise ValueError("reserved_agent_id")
     capabilities = validate_capabilities(capabilities)
     existing = db.get_agent(agent_id)
     if existing:

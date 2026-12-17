@@ -40,8 +40,14 @@ def _td(v):
 
 
 def _parse_td(v):
+    # F2r: Infinity/NaN/huge lease_length must degrade, not crash load
+    # (OverflowError/ValueError out of timedelta). Leases are declared
+    # <=4h; a year is a generous stored-shape ceiling.
     from datetime import timedelta
     if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    if v != v or v in (float("inf"), float("-inf")) \
+            or not 0 <= v <= 366 * 24 * 3600:
         return None
     return timedelta(seconds=v)
 
@@ -190,7 +196,28 @@ def _enc_task(t):
                             "by": t.conclusion.by, "stale": t.conclusion.stale}
                            if t.conclusion else None),
             "claimed_instruction_version": t.claimed_instruction_version,
-            "restatement": t.restatement}
+            "restatement": t.restatement,
+            "six_field_seen": bool(getattr(t, "six_field_seen", False))}
+
+
+def _raw_six_present(d):
+    def carries(v):
+        if isinstance(v, str):
+            return bool(v.strip())
+        if isinstance(v, (list, tuple)):
+            return len(v) > 0
+        if isinstance(v, dict):
+            return any(carries(x) for x in v.values())
+        return v is not None
+    instr = d.get("instruction")
+    # Encoded legacy instruction is {text:"",kind:original,source:user};
+    # only its text counts as content. A non-dict instruction (poisoned
+    # string) counts when non-blank.
+    instr_present = carries(instr.get("text")) if isinstance(instr, dict) \
+        else carries(instr)
+    return instr_present or any(
+        carries(d.get(k)) for k in
+        ("deliverables", "acceptance_criteria", "non_goals"))
 
 
 def _dec_task(d):
@@ -237,7 +264,12 @@ def _dec_task(d):
              conclusion=_safe_conclusion(d.get("conclusion")),
              claimed_instruction_version=(
                  _safe_int(claimed_v, None, lo=1) if claimed_v is not None else None),
-             restatement=_safe_str(d.get("restatement")))
+             restatement=_safe_str(d.get("restatement")),
+             # F3r: seen if flagged, or raw stored fields carried any
+             # content (pre-flag cards; poisoned shapes included) even
+             # when decode coercion dropped it all.
+             six_field_seen=d.get("six_field_seen") is True
+             or _raw_six_present(d))
     attempts = d.get("attempts")
     t.attempts = []
     if isinstance(attempts, (list, tuple)):
@@ -295,7 +327,9 @@ def _dec_heartbeat(key, v):
     except ValueError:
         status = AgentStatus.IDLE
     return Heartbeat(role, status, _safe_opt_str(v.get("attempt_id")),
-                     _parse_dt(v.get("at")),
+                     # S-F1: garbage at degrades to now, never None
+                     # (overdue_heartbeats subtracts it).
+                     _safe_dt(v.get("at")),
                      _parse_dt(v.get("lease_expires")),
                      _safe_str(v.get("progress")))
 
@@ -318,11 +352,14 @@ def _dec_question(key, v):
                if isinstance(k, str) and k and isinstance(val, str)}
     if len(options) < 2:
         return None
+    # F2r: type-guard before membership; unhashable poison (list/dict)
+    # in a membership test raises TypeError and downs the whole load.
     default_option = v.get("default_option")
-    if default_option not in options or v.get("reversible") is not True:
+    if not isinstance(default_option, str) or default_option not in options \
+            or v.get("reversible") is not True:
         default_option = None
     resolution = v.get("resolution")
-    if resolution not in options:
+    if not isinstance(resolution, str) or resolution not in options:
         resolution = None
     return Question(qid, attempt_id, _safe_str(v.get("raised_by")), text,
                     options, _safe_str(v.get("recommendation")), resolver,
@@ -369,11 +406,16 @@ def _dec_card(key, v):
 
 
 def _seq_floor(ids, prefix):
+    # F2r: ASCII digits only, length-capped. str.isdigit() accepts
+    # non-ASCII digits int() rejects, and oversize digit strings hit
+    # int()'s conversion cap; both crashed load.
     floor = 0
     for i in ids:
-        if isinstance(i, str) and i.startswith(prefix) \
-                and i[len(prefix):].isdigit():
-            floor = max(floor, int(i[len(prefix):]))
+        if isinstance(i, str) and i.startswith(prefix):
+            suffix = i[len(prefix):]
+            if suffix and len(suffix) <= 18 \
+                    and all("0" <= ch <= "9" for ch in suffix):
+                floor = max(floor, int(suffix))
     return floor
 
 

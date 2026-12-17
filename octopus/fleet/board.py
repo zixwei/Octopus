@@ -1,5 +1,6 @@
 from __future__ import annotations
 import threading
+import unicodedata
 from dataclasses import fields as dc_fields, replace as dc_replace
 from datetime import datetime, timezone, timedelta
 from typing import Callable, Optional
@@ -14,6 +15,14 @@ from .models import (AgentStatus, TaskStatus, TASK_STATUS_LABELS, TASK_TRANSITIO
 
 class FleetError(Exception):
     pass
+
+
+def _visible(s) -> bool:
+    """S-F4: content-free text (whitespace and/or Unicode format chars
+    like U+200B ZWSP, category Cf) is blank. str.strip() alone lets a
+    ZWSP-only six-field card pass the completeness gate."""
+    return isinstance(s, str) and any(
+        not ch.isspace() and unicodedata.category(ch) != "Cf" for ch in s)
 
 
 def _now() -> datetime:
@@ -142,7 +151,7 @@ class Board:
             raise FleetError(f"{name} must be a list of strings")
         out = []
         for item in value:
-            if not isinstance(item, str) or not item.strip():
+            if not _visible(item):
                 raise FleetError(f"{name} items must be non-blank strings")
             out.append(item)
         return out
@@ -158,9 +167,9 @@ class Board:
         for c in value:
             if not isinstance(c, dict) \
                     or not isinstance(c.get("text"), str) \
-                    or not c["text"].strip() \
+                    or not _visible(c["text"]) \
                     or not isinstance(c.get(key), str) \
-                    or not c[key].strip():
+                    or not _visible(c[key]):
                 raise FleetError(
                     f"each {name} entry needs text + {key} as non-blank strings")
             out.append({"text": c["text"], key: c[key]})
@@ -196,7 +205,7 @@ class Board:
         acceptance_criteria = Board._criteria_list(
             acceptance_criteria, "acceptance_criteria", "check")
         non_goals = Board._criteria_list(non_goals, "non_goals", "judge")
-        given = [bool(instruction.text.strip()), bool(deliverables),
+        given = [_visible(instruction.text), bool(deliverables),
                  bool(acceptance_criteria), bool(non_goals)]
         if not any(given):
             return instruction, deliverables, acceptance_criteria, non_goals
@@ -205,7 +214,7 @@ class Board:
                              "acceptance_criteria and non_goals together")
         if instruction.kind not in ("original", "relay"):
             raise FleetError("instruction.kind must be original or relay")
-        if not instruction.source.strip():
+        if not _visible(instruction.source):
             raise FleetError("instruction.source must be non-blank")
         if instruction.kind == "original" and instruction.source not in ("user", "owner"):
             raise FleetError("original instruction must come from the user; "
@@ -228,22 +237,34 @@ class Board:
         source = instr.source if isinstance(getattr(instr, "source", None), str) else ""
         def str_list_ok(v):
             return isinstance(v, (list, tuple)) and bool(v) and all(
-                isinstance(x, str) and x.strip() for x in v)
+                _visible(x) for x in v)
         def criteria_ok(v, key):
             return isinstance(v, (list, tuple)) and bool(v) and all(
                 isinstance(c, dict) and isinstance(c.get("text"), str)
-                and c["text"].strip() and isinstance(c.get(key), str)
-                and c[key].strip() for c in v)
-        instr_ok = bool(text.strip()) and (
+                and _visible(c["text"]) and isinstance(c.get(key), str)
+                and _visible(c[key]) for c in v)
+        instr_ok = _visible(text) and (
             (kind == "original" and source in (USER_ROLE, OWNER_ROLE))
-            or (kind == "relay" and source.strip()
+            or (kind == "relay" and _visible(source)
                 and source not in (USER_ROLE, OWNER_ROLE)))
         parts = [instr_ok, str_list_ok(t.deliverables),
                  criteria_ok(t.acceptance_criteria, "check"),
                  criteria_ok(t.non_goals, "judge")]
-        present = [bool(text.strip()), bool(t.deliverables),
+        present = [_visible(text), bool(t.deliverables),
                    bool(t.acceptance_criteria), bool(t.non_goals)]
         if not any(present):
+            # F3r: total wipe. A card that once carried six-field
+            # content (six_field_seen, or amendment markers) but now
+            # reads all-empty lost its evidence to decode coercion /
+            # destruction; a surviving conclusion must not pass gates.
+            # A true legacy card (never seen, v1, no change log) keeps
+            # current behavior.
+            if getattr(t, "six_field_seen", False) \
+                    or getattr(t, "change_log", None) \
+                    or getattr(t, "instruction_version", 1) > 1:
+                return ("six-field card wiped (all six fields empty but "
+                        "the card carried six-field content); restore "
+                        "the six fields and re-review")
             return None  # legacy card: no six-field content at all
         if all(parts):
             return None
@@ -285,7 +306,7 @@ class Board:
             (instruction, deliverables, acceptance_criteria,
              non_goals) = self._validate_six_field(
                 instruction, deliverables, acceptance_criteria, non_goals)
-            if explicit_instruction and not instruction.text.strip():
+            if explicit_instruction and not _visible(instruction.text):
                 # Whitespace-only instruction is a bad shape, not a
                 # legacy card (B3).
                 raise FleetError("instruction.text must be non-blank")
@@ -298,7 +319,8 @@ class Board:
                      acceptance_criteria=acceptance_criteria,
                      non_goals=non_goals,
                      priority=priority, blocking_release=blocking_release,
-                     unresolved=self._str_list(unresolved, "unresolved"))
+                     unresolved=self._str_list(unresolved, "unresolved"),
+                     six_field_seen=_visible(instruction.text))
             if acceptance:
                 t.snapshot.acceptance = self._str_list(acceptance, "acceptance")
             self.tasks[task_id] = t
@@ -418,6 +440,7 @@ class Board:
             now = self.clock()
             return [r for r, hb in self.status_table.items()
                     if hb.status in (AgentStatus.WORKING, AgentStatus.BLOCKED)
+                    and hb.at is not None
                     and now - hb.at > HEARTBEAT_MAX_GAP]
 
     def sweep(self, actor="sweeper") -> dict:
@@ -571,7 +594,7 @@ class Board:
             new_instr = t.instruction
             if instruction is not None:
                 new_instr = self._instruction_obj(instruction)
-                if not new_instr.text.strip():
+                if not _visible(new_instr.text):
                     raise FleetError("amended instruction text must be non-blank")
                 if new_instr.kind == "original" and not is_owner:
                     raise FleetError(
@@ -585,6 +608,8 @@ class Board:
                 t.non_goals if non_goals is None else non_goals)
             new_unresolved = (t.unresolved if unresolved is None
                               else self._str_list(unresolved, "unresolved"))
+            if _visible(new_instr.text):
+                t.six_field_seen = True
             t.instruction = new_instr
             t.deliverables = new_deliverables
             t.acceptance_criteria = new_criteria
@@ -717,6 +742,11 @@ class Board:
             if t.status != TaskStatus.SUSPENDED:
                 self.check_transition(t, TaskStatus.OPEN)  # raises with the table
                 raise FleetError(f"{task_id} is {t.status.value}, not suspended （挂起）")
+            # S-F3: mirror suspend's guard; an unrelated agent must not
+            # resurrect a dispatcher-suspended card.
+            if role not in {self._norm(t.dispatcher), self._norm(t.reviewer)} \
+                    and not (t.dispatcher is None and t.reviewer is None):
+                raise FleetError(f"only dispatcher/reviewer may resume {task_id}")
             t.status = TaskStatus.OPEN
             self._event(t, role, "resume", t.id)
             return t

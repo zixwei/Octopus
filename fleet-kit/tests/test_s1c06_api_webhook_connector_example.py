@@ -59,8 +59,8 @@ def fresh_db(tmp_path, monkeypatch):
         json.dumps(
             hash_key_map(
                 {
-                    "agent-key-worker": {
-                        "agent_id": "worker",
+                    "agent-key-worker-a": {
+                        "agent_id": "worker-a",
                         "tenant_id": "tenant-a",
                     }
                 }
@@ -87,7 +87,7 @@ def _now():
 
 
 def _make_task(c):
-    r = c.post("/tasks", json={"agent_id": "worker", "title": "t"}, headers={"X-API-Key": "key-a"})
+    r = c.post("/tasks", json={"agent_id": "worker-a", "title": "t"}, headers={"X-API-Key": "key-a"})
     assert r.status_code == 200, r.text
     return r.json()["task_id"]
 
@@ -138,14 +138,14 @@ def _register_worker(c):
     r = c.post(
         "/agents",
         json={
-            "agent_id": "worker",
+            "agent_id": "worker-a",
             "name": "Worker",
             "endpoint": "https://worker.example.local/tasks",
         },
         headers=TENANT_A_HEADERS,
     )
     assert r.status_code == 200, r.text
-    admit_agent(c, "key-a", "worker")
+    admit_agent(c, "key-a", "worker-a")
 
 
 def _register_connector(c, connector_id=CONNECTOR_ID):

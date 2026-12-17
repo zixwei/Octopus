@@ -22,7 +22,7 @@ from app.identity.keyhash import hash_key, hash_key_map
 
 OPERATOR_KEY = "op-key-t10-0123456789abcdef"
 TENANT_KEYS = {"key-a": "tenant-a", "key-b": "tenant-b"}
-AGENT_KEYS = {"key-worker": {"agent_id": "worker", "tenant_id": "tenant-a"}}
+AGENT_KEYS = {"key-worker": {"agent_id": "worker-a", "tenant_id": "tenant-a"}}
 ADMIN = {"X-API-Key": "key-a"}
 ADMIN_B = {"X-API-Key": "key-b"}
 WORKER = {"X-API-Key": "key-worker"}
@@ -52,9 +52,9 @@ def client():
     from app.main import app
 
     c = TestClient(app)
-    r = c.post("/agents", json={"agent_id": "worker", "name": "w", "endpoint": "http://w"}, headers=ADMIN)
+    r = c.post("/agents", json={"agent_id": "worker-a", "name": "w", "endpoint": "http://w"}, headers=ADMIN)
     assert r.status_code == 200, r.text
-    admit_agent(c, "key-a", "worker")
+    admit_agent(c, "key-a", "worker-a")
     return c
 
 
@@ -97,7 +97,7 @@ def _events(c, tenant_id="tenant-a", headers=ADMIN):
 
 
 def _create_task(c, task_class, headers=ADMIN, work_kind=None):
-    body = {"agent_id": "worker", "title": "t", "task_class": task_class}
+    body = {"agent_id": "worker-a", "title": "t", "task_class": task_class}
     if work_kind is not None:
         body["work_kind"] = work_kind
     return c.post("/tasks", json=body, headers=headers)
@@ -211,6 +211,6 @@ def test_budget_routes_auth_and_tenant_scope(client):
     assert client.put("/budgets/tenant-a/limit", json={"limit_cents": -1},
                       headers=ADMIN).status_code == 422
     # Unknown task class -> 400.
-    r = client.post("/tasks", json={"agent_id": "worker", "title": "t",
+    r = client.post("/tasks", json={"agent_id": "worker-a", "title": "t",
                                     "task_class": "WHATEVER"}, headers=ADMIN)
     assert r.status_code == 400, r.text

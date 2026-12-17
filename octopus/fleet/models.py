@@ -228,6 +228,10 @@ class Task:
     conclusion: Optional[Conclusion] = None
     claimed_instruction_version: Optional[int] = None  # version locked at claim
     restatement: str = ""           # executor restatement at claim
+    # F3r: True once the card has carried six-field content. A seen
+    # card whose fields later read all-empty was wiped, not legacy;
+    # gates fail closed. Legacy cards never set it.
+    six_field_seen: bool = False
 
 
 @dataclass

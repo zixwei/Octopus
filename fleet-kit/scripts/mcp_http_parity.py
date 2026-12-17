@@ -46,17 +46,17 @@ def act_as(key: str, agent_id: str) -> None:
 def main() -> None:
     demo_task = os.environ["FLEET_DEMO_TASK_ID"]
 
-    act_as(ORCH_KEY, "orchestrator")
-    created = parse(create_task(agent_id="worker", title="mcp parity"))
+    act_as(ORCH_KEY, "orchestrator-a")
+    created = parse(create_task(agent_id="worker-a", title="mcp parity"))
     assert created["ok"], created
     task_id = created["data"]["task_id"]
     assert task_id != demo_task
-    assert created["data"]["created_by_agent_id"] == "orchestrator", created
+    assert created["data"]["created_by_agent_id"] == "orchestrator-a", created
 
     key = f"{task_id}:mcp.check:1"
     sent = parse(post_message(
         task_id=task_id, event_type="mcp.check", payload_json='{"via":"mcp"}',
-        recipient_agent_id="worker", idempotency_key=key,
+        recipient_agent_id="worker-a", idempotency_key=key,
     ))
     assert sent["ok"] and sent["data"]["stored"] is True, sent
     mid = sent["data"]["message"]["message_id"]
@@ -64,7 +64,7 @@ def main() -> None:
     # Retry with the same key (e.g. after a timeout): no second message.
     retry = parse(post_message(
         task_id=task_id, event_type="mcp.check", payload_json='{"via":"mcp"}',
-        recipient_agent_id="worker", idempotency_key=key,
+        recipient_agent_id="worker-a", idempotency_key=key,
     ))
     assert retry["ok"] and retry["data"]["stored"] is False, retry
     assert retry["data"]["message"]["message_id"] == mid, retry
@@ -73,7 +73,7 @@ def main() -> None:
     denied = parse(set_status(task_id=task_id, status="working"))
     assert not denied["ok"] and denied["status"] == 403, denied
 
-    act_as(WORKER_KEY, "worker")
+    act_as(WORKER_KEY, "worker-a")
     ack = parse(receipt(task_id=task_id, message_id=mid))
     assert ack["ok"] and ack["data"]["stored"] is True, ack
     st = parse(set_status(task_id=task_id, status="working"))

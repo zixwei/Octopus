@@ -33,7 +33,7 @@ def fresh_db(tmp_path, monkeypatch):
         "AI_FLEET_AGENT_API_KEYS",
         json.dumps(
             hash_key_map(
-                {"key-worker": {"agent_id": "worker", "tenant_id": "tenant-a"}}
+                {"key-worker": {"agent_id": "worker-a", "tenant_id": "tenant-a"}}
             )
         ),
     )
@@ -59,14 +59,14 @@ OTHER_TENANT_HEADERS = {"X-API-Key": "tenant-key-b"}
 def _make_task(client):
     r = client.post(
         "/agents",
-        json={"agent_id": "worker", "name": "w", "endpoint": "http://w"},
+        json={"agent_id": "worker-a", "name": "w", "endpoint": "http://w"},
         headers=TENANT_HEADERS,
     )
     assert r.status_code == 200, r.text
-    admit_agent(client, "tenant-key-a", "worker")
+    admit_agent(client, "tenant-key-a", "worker-a")
     r = client.post(
         "/tasks",
-        json={"agent_id": "worker", "title": "t15 task"},
+        json={"agent_id": "worker-a", "title": "t15 task"},
         headers=TENANT_HEADERS,
     )
     assert r.status_code == 200, r.text

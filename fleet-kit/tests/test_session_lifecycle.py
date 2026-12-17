@@ -37,7 +37,7 @@ from app.identity.keyhash import hash_key_map
 TENANT_KEYS = {"key-a": "tenant-a"}
 AGENT_KEYS = {
     "key-orch": {"agent_id": "orch", "tenant_id": "tenant-a"},
-    "key-worker": {"agent_id": "worker", "tenant_id": "tenant-a"},
+    "key-worker": {"agent_id": "worker-a", "tenant_id": "tenant-a"},
     "key-other": {"agent_id": "other", "tenant_id": "tenant-a"},
 }
 ADMIN = {"X-API-Key": "key-a"}
@@ -66,7 +66,7 @@ def client():
     from app.main import app
 
     c = TestClient(app)
-    for agent_id in ("orch", "worker", "other"):
+    for agent_id in ("orch", "worker-a", "other"):
         r = c.post(
             "/agents",
             json={"agent_id": agent_id, "name": agent_id, "endpoint": f"http://{agent_id}"},
@@ -78,7 +78,7 @@ def client():
 
 
 def _new_task(client):
-    r = client.post("/tasks", json={"agent_id": "worker", "title": "lifecycle"}, headers=ORCH)
+    r = client.post("/tasks", json={"agent_id": "worker-a", "title": "lifecycle"}, headers=ORCH)
     assert r.status_code == 200, r.text
     return r.json()["task_id"]
 
@@ -87,7 +87,7 @@ def _send(client, task_id, text):
     r = client.post(
         f"/tasks/{task_id}/messages",
         json={
-            "sender_agent_id": "worker",
+            "sender_agent_id": "worker-a",
             "recipient_agent_id": "orch",
             "event_type": "reply",
             "payload": {"text": text},
@@ -172,7 +172,7 @@ def test_normal_end_report_is_agents_own_last_message(client):
     r = client.post(
         f"/tasks/{task_id}/messages",
         json={
-            "sender_agent_id": "worker",
+            "sender_agent_id": "worker-a",
             "recipient_agent_id": "other",
             "event_type": "note",
             "payload": {"text": "looping you in"},
@@ -185,7 +185,7 @@ def test_normal_end_report_is_agents_own_last_message(client):
         f"/tasks/{task_id}/messages",
         json={
             "sender_agent_id": "other",
-            "recipient_agent_id": "worker",
+            "recipient_agent_id": "worker-a",
             "event_type": "note",
             "payload": {"text": "dispatcher note after the result"},
         },

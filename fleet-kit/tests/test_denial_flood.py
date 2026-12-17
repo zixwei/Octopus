@@ -182,7 +182,7 @@ def test_invalid_settings_rejected():
 # ---------------------------------------------------------------- HTTP
 
 TENANT_KEYS = {"key-a": "tenant-a", "key-b": "tenant-b"}
-AGENT_KEYS = {"key-worker": {"agent_id": "worker", "tenant_id": "tenant-a"}}
+AGENT_KEYS = {"key-worker": {"agent_id": "worker-a", "tenant_id": "tenant-a"}}
 ADMIN = {"X-API-Key": "key-a"}
 ADMIN_B = {"X-API-Key": "key-b"}
 
@@ -216,9 +216,9 @@ def client(fresh_db, clock):
     from app.main import app
 
     c = TestClient(app)
-    r = c.post("/agents", json={"agent_id": "worker", "name": "w", "endpoint": "http://w"}, headers=ADMIN)
+    r = c.post("/agents", json={"agent_id": "worker-a", "name": "w", "endpoint": "http://w"}, headers=ADMIN)
     assert r.status_code == 200, r.text
-    admit_agent(c, "key-a", "worker")
+    admit_agent(c, "key-a", "worker-a")
     return c
 
 
@@ -254,7 +254,7 @@ def test_unauthenticated_flood_is_bounded(client, fresh_db, clock):
 
 
 def test_tenant_sees_its_own_summary(client, fresh_db, clock):
-    task = client.post("/tasks", json={"agent_id": "worker", "title": "x"}, headers=ADMIN).json()
+    task = client.post("/tasks", json={"agent_id": "worker-a", "title": "x"}, headers=ADMIN).json()
     for _ in range(20):
         assert client.get(f"/tasks/{task['task_id']}", headers=ADMIN_B).status_code == 404
     seen = client.get("/audit", headers=ADMIN_B).json()
@@ -294,7 +294,7 @@ def test_shutdown_flushes_open_window(client, fresh_db):
 
 
 def test_correlation_unaffected_by_denial_entries(client, fresh_db, clock):
-    task = client.post("/tasks", json={"agent_id": "worker", "title": "y"}, headers=ADMIN).json()
+    task = client.post("/tasks", json={"agent_id": "worker-a", "title": "y"}, headers=ADMIN).json()
     for _ in range(10):
         client.get(f"/tasks/{task['task_id']}", headers=ADMIN_B)
     clock.t += 60

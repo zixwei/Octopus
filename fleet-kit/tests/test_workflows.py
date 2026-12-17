@@ -33,13 +33,13 @@ from app.identity.keyhash import hash_key_map
 
 TENANT_KEYS = {"key-a": "tenant-a", "key-b": "tenant-b"}
 AGENT_KEYS = {
-    "key-worker": {"agent_id": "worker", "tenant_id": "tenant-a"},
+    "key-worker": {"agent_id": "worker-a", "tenant_id": "tenant-a"},
     "key-other": {"agent_id": "other", "tenant_id": "tenant-a"},
     "key-rev": {"agent_id": "rev", "tenant_id": "tenant-a"},
 }
 ADMIN = {"X-API-Key": "key-a"}
 ADMIN_B = {"X-API-Key": "key-b"}
-KEYS = {"worker": {"X-API-Key": "key-worker"}, "other": {"X-API-Key": "key-other"},
+KEYS = {"worker-a": {"X-API-Key": "key-worker"}, "other": {"X-API-Key": "key-other"},
         "rev": {"X-API-Key": "key-rev"}}
 
 PILOT = "pilot-research-produce"
@@ -64,7 +64,7 @@ def client():
     from app.main import app
 
     c = TestClient(app)
-    for agent_id in ("worker", "other", "rev"):
+    for agent_id in ("worker-a", "other", "rev"):
         r = c.post(
             "/agents",
             json={"agent_id": agent_id, "name": agent_id, "endpoint": f"http://{agent_id}"},
@@ -78,10 +78,10 @@ def client():
 def _start(client, workflow_id=PILOT, key="run-key-1", agents=None, headers=ADMIN):
     if agents is None:
         agents = (
-            {"researcher": "worker", "producer": "other", "reviewer": "rev"}
+            {"researcher": "worker-a", "producer": "other", "reviewer": "rev"}
             if workflow_id == PILOT
-            else {"writer": "worker", "storyboard": "other",
-                  "video": "worker", "voice": "other", "reviewer": "rev"}
+            else {"writer": "worker-a", "storyboard": "other",
+                  "video": "worker-a", "voice": "other", "reviewer": "rev"}
         )
     return client.post(
         f"/workflows/{workflow_id}/runs",
@@ -137,7 +137,7 @@ def _deliver(client, task, data, checklist_pass=True, sha256=None, upload=True):
     items = [line.strip()[2:] for line in body[0]["payload"]["text"].splitlines()
              if line.startswith("   - ")]
     assert items, "task body lists the checklist"
-    peer = "other" if agent_id == "worker" else "worker"
+    peer = "other" if agent_id == "worker-a" else "worker-a"
     r = client.post(
         f"/tasks/{task_id}/messages",
         json={"sender_agent_id": agent_id, "recipient_agent_id": peer,
@@ -216,7 +216,7 @@ def test_pilot_two_steps_artifact_flows_and_sha_matches(client):
     assert run["stored"] is True and run["status"] == "running"
     assert run["group_id"] == run["run_id"]
     tasks = _group(client, run["run_id"])
-    assert len(tasks) == 1 and tasks[0]["agent_id"] == "worker"
+    assert len(tasks) == 1 and tasks[0]["agent_id"] == "worker-a"
 
     research = _deliver(client, tasks[0], b"research findings")
     _review(client, run["run_id"], 1)
@@ -367,18 +367,18 @@ def test_failed_task_retries_once_with_reason_then_stops(client):
 
 
 def test_validation_and_tenant_scope(client):
-    assert _start(client, agents={"researcher": "worker"}).status_code == 400
-    assert _start(client, agents={"researcher": "worker", "producer": "other",
-                                  "reviewer": "rev", "extra": "worker"}).status_code == 400
+    assert _start(client, agents={"researcher": "worker-a"}).status_code == 400
+    assert _start(client, agents={"researcher": "worker-a", "producer": "other",
+                                  "reviewer": "rev", "extra": "worker-a"}).status_code == 400
     assert _start(client, agents={"researcher": "ghost", "producer": "other",
                                   "reviewer": "rev"}).status_code == 400
     # The reviewer role must be bound, and never to a step's own executor.
-    assert _start(client, agents={"researcher": "worker", "producer": "other"}).status_code == 400
-    assert _start(client, agents={"researcher": "worker", "producer": "other",
-                                  "reviewer": "worker"}).status_code == 400
+    assert _start(client, agents={"researcher": "worker-a", "producer": "other"}).status_code == 400
+    assert _start(client, agents={"researcher": "worker-a", "producer": "other",
+                                  "reviewer": "worker-a"}).status_code == 400
     assert _start(client, "nope").status_code == 404
     # Agent keys cannot start runs (no arbitrary agent-driven pipelines).
-    assert _start(client, headers=KEYS["worker"]).status_code == 403
+    assert _start(client, headers=KEYS["worker-a"]).status_code == 403
     run = _start(client).json()
     assert client.get(f"/workflow-runs/{run['run_id']}", headers=ADMIN_B).status_code == 404
     assert client.get("/workflow-runs", headers=ADMIN_B).json() == []
@@ -437,7 +437,7 @@ def test_executor_cannot_review_its_own_step(client):
     approval = _review_approval(client, run_id, 1)
     for verb in ("approve", "deny"):
         r = client.post(f"/approvals/{approval['approval_id']}/{verb}",
-                        json={"reason": "self"}, headers=KEYS["worker"])
+                        json={"reason": "self"}, headers=KEYS["worker-a"])
         assert r.status_code == 403, r.text
     assert _review_approval(client, run_id, 1)["status"] == "pending"
     assert len(_group(client, run_id)) == 1
@@ -555,7 +555,7 @@ def test_builtin_templates_listed_and_new_one_starts(client):
     # A new template starts like the pilot ones: step 1 dispatched.
     run = _start(
         client, workflow_id="code-dev-3step", key="code-run-1",
-        agents={"planner": "worker", "coder": "other", "tester": "other",
+        agents={"planner": "worker-a", "coder": "other", "tester": "other",
                 "reviewer": "rev"},
     ).json()
     assert run["workflow_id"] == "code-dev-3step"
@@ -587,7 +587,7 @@ def test_user_template_import_delete_and_tenant_isolation(client):
     # before deletion keeps its snapshot definition.
     assert client.delete("/workflows/comic-4step", headers=ADMIN).status_code == 400
     run = _start(client, workflow_id="my-flow", key="my-flow-1",
-                 agents={"maker": "worker", "reviewer": "rev"}).json()
+                 agents={"maker": "worker-a", "reviewer": "rev"}).json()
     assert client.delete("/workflows/my-flow", headers=ADMIN).status_code == 200
     again = _run(client, run["run_id"])
     assert [s["name"] for s in again["steps"]] == ["做", "付费步"]
@@ -627,5 +627,5 @@ def test_user_template_nested_reviewer_round_trips(client):
     assert steps[1]["acceptance"]["reviewer"] is None
     # Binding the nested reviewer role starts the run (was 400 unknown role).
     run = _start(client, workflow_id="nested-rev", key="nested-rev-1",
-                 agents={"maker": "worker", "rev": "other"})
+                 agents={"maker": "worker-a", "rev": "other"})
     assert run.status_code == 200, run.text

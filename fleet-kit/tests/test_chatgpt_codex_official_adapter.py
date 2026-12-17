@@ -30,7 +30,7 @@ TENANT_KEYS = {"tkey-a": "tenant-a", "tkey-b": "tenant-b"}
 AGENT_KEYS = {
     "chatgpt-key": {"agent_id": "chatgpt", "tenant_id": "tenant-a"},
     "codex-key": {"agent_id": "codex", "tenant_id": "tenant-a"},
-    "worker-key": {"agent_id": "worker", "tenant_id": "tenant-a"},
+    "worker-key": {"agent_id": "worker-a", "tenant_id": "tenant-a"},
 }
 ADMIN = {"X-API-Key": "tkey-a"}
 VERIFIER = "v" * 64
@@ -61,13 +61,22 @@ def hub(tmp_path, monkeypatch):
             ("console", "Owner", ""),
             ("chatgpt", "ChatGPT", "ChatGPT"),
             ("codex", "Codex", "Codex"),
-            ("worker", "Worker", "Muse"),
+            ("worker-a", "Worker", "Muse"),
         ):
-            r = client.post(
-                "/agents", headers=ADMIN,
-                json={"agent_id": aid, "name": name, "endpoint": f"http://{aid}"},
-            )
-            assert r.status_code == 200, r.text
+            if aid == "console":
+                # Reserved system sender: seeded directly, never minted
+                # via POST /agents (F1r).
+                from app.messaging import now_iso
+
+                storage.insert_agent(aid, "tenant-a", name, f"http://{aid}",
+                                     [], "Pending", now_iso())
+            else:
+                r = client.post(
+                    "/agents", headers=ADMIN,
+                    json={"agent_id": aid, "name": name,
+                          "endpoint": f"http://{aid}"},
+                )
+                assert r.status_code == 200, r.text
             admit_agent(client, "tkey-a", aid, account_ref=f"openai-{aid}")
             with storage.connect() as conn:
                 conn.execute(
@@ -208,7 +217,7 @@ def test_oauth_scope_enforcement_and_dispatch(hub):
     _, read_tokens = _tokens(hub, scope="octopus:read")
     denied = _call(
         hub, "send_task",
-        {"agent_id": "worker", "title": "Should not dispatch"},
+        {"agent_id": "worker-a", "title": "Should not dispatch"},
         read_tokens["access_token"],
     )
     assert denied.status_code == 403
@@ -221,7 +230,7 @@ def test_oauth_scope_enforcement_and_dispatch(hub):
     created = _call(
         hub, "send_task",
         {
-            "agent_id": "worker",
+            "agent_id": "worker-a",
             "title": "Review the adapter",
             "body": "Check OAuth scopes",
             "acceptance_criteria": "Report PASS or FAIL with evidence",
@@ -231,7 +240,7 @@ def test_oauth_scope_enforcement_and_dispatch(hub):
     assert created.status_code == 200, created.text
     result = created.json()["result"]
     assert result["isError"] is False
-    assert result["structuredContent"]["agent_id"] == "worker"
+    assert result["structuredContent"]["agent_id"] == "worker-a"
     assert result["structuredContent"]["created_by_agent_id"] == "chatgpt"
 
 
@@ -359,7 +368,7 @@ def test_oauth_agent_key_binding_and_tenant_isolation(hub):
 
     task = hub.post(
         "/tasks", headers={"X-API-Key": "tkey-b"},
-        json={"agent_id": "worker", "title": "cross tenant probe"},
+        json={"agent_id": "worker-a", "title": "cross tenant probe"},
     )
     # The worker belongs to tenant-a, so tenant-b cannot dispatch to it.
     assert task.status_code in {400, 403, 404}
@@ -625,7 +634,7 @@ def test_mcp_get_events_and_approvals_are_agent_scoped(hub):
     created = hub.post(
         "/tasks", headers=ADMIN,
         json={
-            "agent_id": "worker",
+            "agent_id": "worker-a",
             "title": "Worker private task",
             "body": "worker-only-secret-body",
         },
@@ -636,7 +645,7 @@ def test_mcp_get_events_and_approvals_are_agent_scoped(hub):
             "INSERT INTO approvals (approval_id, tenant_id, operation, target,"
             " requested_by, reason, status, created_at, reviewer_agent_id)"
             " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            ("appr-worker", "tenant-a", "op", "target", "worker", "r",
+            ("appr-worker", "tenant-a", "op", "target", "worker-a", "r",
              "pending", "2026-12-16T00:00:00+00:00", None),
         )
         conn.commit()
@@ -844,7 +853,7 @@ def test_agent_key_get_events_scoped_and_scope_challenge(hub):
     # F1 also binds plain agent keys, not only OAuth tokens.
     created = hub.post(
         "/tasks", headers=ADMIN,
-        json={"agent_id": "worker", "title": "Worker only",
+        json={"agent_id": "worker-a", "title": "Worker only",
               "body": "agent-key-probe-body"},
     )
     assert created.status_code == 200, created.text

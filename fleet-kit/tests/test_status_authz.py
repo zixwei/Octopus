@@ -27,9 +27,9 @@ from app.identity.keyhash import hash_key_map
 TENANT_KEYS = {"key-a": "tenant-a", "key-b": "tenant-b"}
 AGENT_KEYS = {
     "key-orch": {"agent_id": "orch", "tenant_id": "tenant-a"},
-    "key-worker": {"agent_id": "worker", "tenant_id": "tenant-a"},
+    "key-worker": {"agent_id": "worker-a", "tenant_id": "tenant-a"},
     "key-other": {"agent_id": "other", "tenant_id": "tenant-a"},
-    "key-worker-wrong-tenant": {"agent_id": "worker", "tenant_id": "tenant-b"},
+    "key-worker-wrong-tenant": {"agent_id": "worker-a", "tenant_id": "tenant-b"},
 }
 ADMIN = {"X-API-Key": "key-a"}
 ORCH = {"X-API-Key": "key-orch"}
@@ -57,7 +57,7 @@ def client():
     from app.main import app
 
     c = TestClient(app)
-    for agent_id in ("orch", "worker", "other"):
+    for agent_id in ("orch", "worker-a", "other"):
         r = c.post(
             "/agents",
             json={"agent_id": agent_id, "name": agent_id, "endpoint": f"http://{agent_id}"},
@@ -69,7 +69,7 @@ def client():
 
 
 def _task_by_orch(client):
-    r = client.post("/tasks", json={"agent_id": "worker", "title": "authz"}, headers=ORCH)
+    r = client.post("/tasks", json={"agent_id": "worker-a", "title": "authz"}, headers=ORCH)
     assert r.status_code == 200, r.text
     assert r.json()["created_by_agent_id"] == "orch"
     return r.json()["task_id"]
@@ -100,7 +100,7 @@ def test_unrelated_agent_refused(client):
 
 
 def test_admin_override_still_works(client):
-    r = client.post("/tasks", json={"agent_id": "worker", "title": "admin"}, headers=ADMIN)
+    r = client.post("/tasks", json={"agent_id": "worker-a", "title": "admin"}, headers=ADMIN)
     task_id = r.json()["task_id"]
     assert r.json()["created_by_agent_id"] is None
     assert _status(client, task_id, "cancelled", ADMIN).status_code == 200

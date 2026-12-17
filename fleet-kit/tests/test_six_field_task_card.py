@@ -437,9 +437,18 @@ def test_http_amend_role_matrix_and_merge_gate(tmp_path, monkeypatch):
                                      "endpoint": "http://user"},
                     headers=admin)
     assert r.status_code == 400, r.text
+    # F1r: every reserved system/principal id refused over HTTP too.
+    from octopus.fleet.constants import RESERVED_AGENT_IDS
+
+    for token in RESERVED_AGENT_IDS + (" Console ", "WORKER"):
+        r = client.post("/agents", json={"agent_id": token, "name": token,
+                                         "endpoint": "http://x"},
+                        headers=admin)
+        assert r.status_code == 400, (token, r.text)
     from app import registry
 
-    registry.register_agent("tenant-a", "user", "user", "http://user", [])
+    registry.register_agent("tenant-a", "user", "user", "http://user", [],
+                            allow_reserved=True)  # seed legacy row
     admit_agent(client, "key-a", "user", account_ref="six-field-user")
     fake_owner = {"X-API-Key": "key-user"}
     r = client.post("/fleet/tasks/T-310/amend", json=amend,
@@ -453,6 +462,10 @@ def test_http_amend_role_matrix_and_merge_gate(tmp_path, monkeypatch):
     # Reviewer may amend; tenant/owner may amend.
     r = client.post("/fleet/tasks/T-310/amend", json=amend, headers=reviewer)
     assert r.status_code == 200, r.text
+    # S-F2: lease overflow is 422, never 500.
+    r = client.post("/fleet/tasks/T-310/claim",
+                    json={"lease_minutes": 10 ** 18}, headers=coder)
+    assert r.status_code == 422, r.text
     r = client.post("/fleet/tasks/T-310/claim", json={}, headers=coder)
     assert r.status_code == 200, r.text
     attempt = r.json()["attempt_id"]
@@ -478,3 +491,152 @@ def test_http_amend_role_matrix_and_merge_gate(tmp_path, monkeypatch):
     r = client.post("/fleet/tasks/T-310/amend",
                     json={"change": "事后改", "impact": "x"}, headers=admin)
     assert r.status_code == 409, r.text
+
+
+# ---------- round-3 residuals F1r/F2r/F3r (review 6392563909) ----------
+def test_f1r_reserved_system_ids_refused_at_registry():
+    import os
+    import sys
+
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
+    from app import registry
+    from octopus.fleet.constants import RESERVED_AGENT_IDS
+
+    for token in RESERVED_AGENT_IDS + (" Console ", "WORKER", "Orchestrator"):
+        with pytest.raises(ValueError, match="reserved_agent_id"):
+            registry.register_agent("tenant-a", token, token, "http://x", [])
+
+
+def test_f2r_poisoned_shapes_do_not_crash_load(tmp_path):
+    import json
+
+    from octopus.fleet.store import FileStore
+
+    for lease in (float("inf"), float("-inf"), float("nan"), 1e18,
+                  -5, "3600", 10 ** 400):
+        b = board_with()
+        doc = _enc_board(b)
+        doc["tasks"]["T-1"]["lease_length"] = lease
+        b2 = Board()
+        _dec_board(b2, doc)  # must not raise
+        assert b2.tasks["T-1"].lease_length is None, lease
+    # Unhashable default/resolution + non-ASCII / oversize seq ids.
+    b = board_with()
+    doc = _enc_board(b)
+    q = {"attempt_id": "T-1#1", "raised_by": "xuse", "text": "选哪个",
+         "options": {"a": "A", "b": "B"}, "recommendation": "a",
+         "resolver": "muse", "reversible": True, "default_at": None,
+         "raised_at": None, "switched_to": None, "resolved_by": "xuse"}
+    doc["questions"] = {
+        "Q-²": dict(q, id="Q-²", default_option=[], resolution={}),
+        "Q-" + "9" * 5000: dict(q, id="Q-" + "9" * 5000,
+                                default_option={"x": 1}, resolution=["a"]),
+        "Q-７": dict(q, id="Q-７", default_option="a", resolution="b"),
+        "Q-007": dict(q, id="Q-007", default_option="a", resolution=None),
+    }
+    doc["cards"] = {"A-٣": {"id": "A-٣"}}
+    path = tmp_path / "board.json"
+    path.write_text(json.dumps(
+        {"format": "octopus-fleet-v1", "state": doc}), encoding="utf-8")
+    b2 = Board()
+    FileStore(str(path)).load(b2)  # must not raise TypeError/ValueError
+    assert b2.questions["Q-²"].default_option is None
+    assert b2.questions["Q-²"].resolution is None
+    assert b2._q_seq >= 7  # ASCII floor still honored, poison ignored
+
+
+def test_f3r_total_six_field_wipe_fails_gate_and_accept():
+    # Accepted DONE card, all four fields poisoned away on decode:
+    # genuine conclusion survives but merge gate must stay red.
+    b = board_with()
+    aid = b.claim("T-1", "xuse")
+    b.deliver(aid, "xuse", "pr#310", head="abc123")
+    b.review("T-1", "wuse", True, head="abc123")
+    assert b.merge_gate("T-1", "abc123")["ok"] is True
+    doc = _enc_board(b)
+    doc["tasks"]["T-1"].update(
+        instruction="text", deliverables="PR",
+        acceptance_criteria=["x"], non_goals="x")
+    del doc["tasks"]["T-1"]["six_field_seen"]  # pre-flag stored card
+    b2 = Board()
+    _dec_board(b2, doc)
+    gate = b2.merge_gate("T-1", "abc123")
+    assert gate["ok"] is False and any("wiped" in x for x in gate["blockers"])
+    # Roundtrip keeps the wipe visible (seen flag persisted).
+    b2b = Board()
+    _dec_board(b2b, _enc_board(b2))
+    assert b2b.merge_gate("T-1", "abc123")["ok"] is False
+    # IN_REVIEW total wipe: accept refused, return still works.
+    b3 = board_with()
+    aid3 = b3.claim("T-1", "xuse")
+    b3.deliver(aid3, "xuse", "pr#310", head="abc123")
+    doc3 = _enc_board(b3)
+    doc3["tasks"]["T-1"].update(
+        instruction="text", deliverables="PR",
+        acceptance_criteria=["x"], non_goals="x")
+    b4 = Board()
+    _dec_board(b4, doc3)
+    with pytest.raises(FleetError, match="wiped"):
+        b4.review("T-1", "wuse", True, head="abc123")
+    b4.review("T-1", "wuse", False, note="六字段全毁, 返修")
+    # In-memory wipe of a seen card also fails closed.
+    b5 = board_with()
+    aid5 = b5.claim("T-1", "xuse")
+    b5.deliver(aid5, "xuse", "pr#310", head="abc123")
+    b5.review("T-1", "wuse", True, head="abc123")
+    t5 = b5.tasks["T-1"]
+    t5.instruction, t5.deliverables = Instruction(), []
+    t5.acceptance_criteria, t5.non_goals = [], []
+    assert b5.merge_gate("T-1", "abc123")["ok"] is False
+    # Legacy all-empty card unchanged end to end (also via store).
+    b6 = Board()
+    b6.add_task("T-old", "legacy", dispatcher="muse", reviewer="wuse")
+    aid6 = b6.claim("T-old", "xuse")
+    b6.deliver(aid6, "xuse", "pr#1", head="h1")
+    b7 = Board()
+    _dec_board(b7, _enc_board(b6))
+    b7.review("T-old", "wuse", True, head="h1")
+    assert b7.merge_gate("T-old", "h1")["ok"] is True
+
+
+def test_supp_s_f1_s_f3_s_f4():
+    # S-F1: working heartbeat with garbage at loads; overdue survives.
+    b = board_with()
+    doc = _enc_board(b)
+    doc["status_table"] = {"xuse": {"role": "xuse", "status": "working",
+                                    "attempt_id": "T-1#1", "at": "garbage",
+                                    "lease_expires": None, "progress": ""}}
+    b2 = Board()
+    _dec_board(b2, doc)
+    assert b2.overdue_heartbeats() == []
+    # S-F3: third party cannot resume (direct or via transition).
+    b3 = board_with()
+    b3.claim("T-1", "xuse")
+    b3.suspend("T-1", "muse", "暂停")
+    with pytest.raises(FleetError, match="may resume"):
+        b3.resume("T-1", "gemini")
+    with pytest.raises(FleetError, match="may resume"):
+        b3.transition("T-1", "open", "gemini")
+    b3.resume("T-1", "muse")
+    assert b3.tasks["T-1"].status.value == "open"
+    # S-F4: ZWSP-only six-field content is blank at creation and gate.
+    zw = "\u200b\ufeff"
+    with pytest.raises(FleetError):
+        Board().add_task("T-z", "x", instruction=Instruction(zw, "original", "user"),
+                         deliverables=[zw],
+                         acceptance_criteria=[{"text": zw, "check": zw}],
+                         non_goals=[{"text": zw, "judge": zw}])
+    b4 = board_with()
+    aid = b4.claim("T-1", "xuse")
+    b4.deliver(aid, "xuse", "pr#310", head="abc123")
+    b4.review("T-1", "wuse", True, head="abc123")
+    doc4 = _enc_board(b4)
+    doc4["tasks"]["T-1"].update(
+        instruction={"text": zw, "kind": "original", "source": "user"},
+        deliverables=[zw],
+        acceptance_criteria=[{"text": zw, "check": zw}],
+        non_goals=[{"text": zw, "judge": zw}])
+    b5 = Board()
+    _dec_board(b5, doc4)
+    assert b5.merge_gate("T-1", "abc123")["ok"] is False

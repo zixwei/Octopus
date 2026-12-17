@@ -16,7 +16,7 @@ def fresh_db(tmp_path, monkeypatch):
     db_path = tmp_path / "s1c05.db"
     monkeypatch.setenv("AI_FLEET_DB", f"sqlite:///{db_path}")
     monkeypatch.setenv("AI_FLEET_TENANT_API_KEYS", json.dumps(hash_key_map({"tenant-key-a": "tenant-a", "tenant-key-b": "tenant-b"})))
-    monkeypatch.setenv("AI_FLEET_AGENT_API_KEYS", json.dumps(hash_key_map({"key-worker": {"agent_id": "worker", "tenant_id": "tenant-a"}, "key-helper": {"agent_id": "helper", "tenant_id": "tenant-a"}})))
+    monkeypatch.setenv("AI_FLEET_AGENT_API_KEYS", json.dumps(hash_key_map({"key-worker": {"agent_id": "worker-a", "tenant_id": "tenant-a"}, "key-helper": {"agent_id": "helper", "tenant_id": "tenant-a"}})))
     monkeypatch.setenv("AI_FLEET_OPERATOR_API_KEY", hash_key("operator-key"))
     import app.config as config
     config.DATABASE_PATH = str(db_path)
@@ -45,7 +45,7 @@ def _register_and_approve(client, agent_id, name):
     admit_agent(client, "tenant-key-a", agent_id, account_ref=f"test-subscription-{agent_id}")
 
 
-def _create_task(client, agent_id="worker"):
+def _create_task(client, agent_id="worker-a"):
     r = client.post(
         "/tasks",
         json={"agent_id": agent_id, "title": "t"},
@@ -56,9 +56,9 @@ def _create_task(client, agent_id="worker"):
 
 
 def _setup_two_agents_and_task(client):
-    _register_and_approve(client, "worker", "w")
+    _register_and_approve(client, "worker-a", "w")
     _register_and_approve(client, "helper", "h")
-    return _create_task(client, "worker")
+    return _create_task(client, "worker-a")
 
 
 def _send_message(
@@ -108,8 +108,8 @@ def _basic_auth_header(plain_credential="user:password"):
 
 
 def test_push_bearer_valid_accepted_202(client):
-    _register_and_approve(client, "worker", "w")
-    task_id = _create_task(client, "worker")
+    _register_and_approve(client, "worker-a", "w")
+    task_id = _create_task(client, "worker-a")
     _register_push_config(task_id, scheme="Bearer", plain_credential="push-secret-token")
 
     r = client.post(
@@ -122,8 +122,8 @@ def test_push_bearer_valid_accepted_202(client):
 
 
 def test_push_basic_valid_accepted_202(client):
-    _register_and_approve(client, "worker", "w")
-    task_id = _create_task(client, "worker")
+    _register_and_approve(client, "worker-a", "w")
+    task_id = _create_task(client, "worker-a")
     _register_push_config(task_id, scheme="Basic", plain_credential="user:password")
 
     r = client.post(
@@ -136,8 +136,8 @@ def test_push_basic_valid_accepted_202(client):
 
 
 def test_push_no_authorization_header_returns_401(client):
-    _register_and_approve(client, "worker", "w")
-    task_id = _create_task(client, "worker")
+    _register_and_approve(client, "worker-a", "w")
+    task_id = _create_task(client, "worker-a")
     _register_push_config(task_id, scheme="Bearer", plain_credential="push-secret-token")
 
     r = client.post(f"/a2a/push/{task_id}", json={})
@@ -145,8 +145,8 @@ def test_push_no_authorization_header_returns_401(client):
 
 
 def test_push_wrong_token_returns_401(client):
-    _register_and_approve(client, "worker", "w")
-    task_id = _create_task(client, "worker")
+    _register_and_approve(client, "worker-a", "w")
+    task_id = _create_task(client, "worker-a")
     _register_push_config(task_id, scheme="Bearer", plain_credential="push-secret-token")
 
     r = client.post(
@@ -167,14 +167,14 @@ def test_bidirectional_messages_with_explicit_recipients(client):
         client,
         WORKER_HEADERS,
         task_id,
-        sender_agent_id="worker",
+        sender_agent_id="worker-a",
         recipient_agent_id="helper",
         payload={"text": "hello helper"},
     )
     assert r.status_code == 200, r.text
     assert r.json()["stored"] is True
     first = r.json()["message"]
-    assert first["sender_agent_id"] == "worker"
+    assert first["sender_agent_id"] == "worker-a"
     assert first["recipient_agent_id"] == "helper"
     assert first["payload"] == {"text": "hello helper"}
     assert first["message_id"]
@@ -184,14 +184,14 @@ def test_bidirectional_messages_with_explicit_recipients(client):
         HELPER_HEADERS,
         task_id,
         sender_agent_id="helper",
-        recipient_agent_id="worker",
+        recipient_agent_id="worker-a",
         payload={"text": "hello worker"},
     )
     assert r.status_code == 200, r.text
     assert r.json()["stored"] is True
     second = r.json()["message"]
     assert second["sender_agent_id"] == "helper"
-    assert second["recipient_agent_id"] == "worker"
+    assert second["recipient_agent_id"] == "worker-a"
     assert second["payload"] == {"text": "hello worker"}
     assert second["message_id"]
     assert second["message_id"] != first["message_id"]
@@ -206,7 +206,7 @@ def test_task_agent_reply_defaults_to_latest_other_sender_when_recipient_omitted
         client,
         WORKER_HEADERS,
         task_id,
-        sender_agent_id="worker",
+        sender_agent_id="worker-a",
         recipient_agent_id="helper",
         payload={"text": "looping you in"},
     )
@@ -217,7 +217,7 @@ def test_task_agent_reply_defaults_to_latest_other_sender_when_recipient_omitted
         HELPER_HEADERS,
         task_id,
         sender_agent_id="helper",
-        recipient_agent_id="worker",
+        recipient_agent_id="worker-a",
         payload={"text": "question for worker"},
     )
     assert r.status_code == 200, r.text
@@ -228,12 +228,12 @@ def test_task_agent_reply_defaults_to_latest_other_sender_when_recipient_omitted
         client,
         WORKER_HEADERS,
         task_id,
-        sender_agent_id="worker",
+        sender_agent_id="worker-a",
         payload={"text": "reply to helper"},
     )
     assert r.status_code == 200, r.text
     assert r.json()["stored"] is True
-    assert r.json()["message"]["sender_agent_id"] == "worker"
+    assert r.json()["message"]["sender_agent_id"] == "worker-a"
     assert r.json()["message"]["recipient_agent_id"] == "helper"
     assert r.json()["message"]["payload"] == {"text": "reply to helper"}
 
@@ -248,7 +248,7 @@ def test_tenant_key_cannot_send_as_agent_returns_403(client, monkeypatch):
         client,
         TENANT_HEADERS,
         task_id,
-        sender_agent_id="worker",
+        sender_agent_id="worker-a",
         recipient_agent_id="helper",
         payload={"text": "tenant pretending to be worker"},
     )
@@ -263,7 +263,7 @@ def test_agent_cannot_send_as_another_agent_returns_403(client):
         WORKER_HEADERS,
         task_id,
         sender_agent_id="helper",
-        recipient_agent_id="worker",
+        recipient_agent_id="worker-a",
         payload={"text": "worker pretending to be helper"},
     )
     assert r.status_code == 403, r.text
@@ -276,7 +276,7 @@ def test_message_appears_in_get_list_with_correct_fields(client):
         client,
         WORKER_HEADERS,
         task_id,
-        sender_agent_id="worker",
+        sender_agent_id="worker-a",
         recipient_agent_id="helper",
         payload={"text": "listed message"},
         idempotency_key="list-1",
@@ -292,7 +292,7 @@ def test_message_appears_in_get_list_with_correct_fields(client):
     assert len(messages) == 1
     message = messages[0]
     assert message["message_id"] == message_id
-    assert message["sender_agent_id"] == "worker"
+    assert message["sender_agent_id"] == "worker-a"
     assert message["recipient_agent_id"] == "helper"
     assert message["event_type"] == "note"
     assert message["payload"] == {"text": "listed message"}
@@ -313,7 +313,7 @@ def test_receipt_and_duplicate_receipt_are_idempotent(client):
         client,
         WORKER_HEADERS,
         task_id,
-        sender_agent_id="worker",
+        sender_agent_id="worker-a",
         recipient_agent_id="helper",
         payload={"text": "please receipt this"},
     )
@@ -345,7 +345,7 @@ def test_duplicate_send_with_same_idempotency_key_returns_same_message(client):
         client,
         WORKER_HEADERS,
         task_id,
-        sender_agent_id="worker",
+        sender_agent_id="worker-a",
         recipient_agent_id="helper",
         payload={"text": "only once"},
         idempotency_key="idem-1",
@@ -358,7 +358,7 @@ def test_duplicate_send_with_same_idempotency_key_returns_same_message(client):
         client,
         WORKER_HEADERS,
         task_id,
-        sender_agent_id="worker",
+        sender_agent_id="worker-a",
         recipient_agent_id="helper",
         payload={"text": "only once"},
         idempotency_key="idem-1",
@@ -376,7 +376,7 @@ def test_receipt_by_non_recipient_agent_returns_403(client):
         client,
         WORKER_HEADERS,
         task_id,
-        sender_agent_id="worker",
+        sender_agent_id="worker-a",
         recipient_agent_id="helper",
         payload={"text": "for helper only"},
     )
@@ -385,7 +385,7 @@ def test_receipt_by_non_recipient_agent_returns_403(client):
 
     r = client.post(
         f"/tasks/{task_id}/messages/{message_id}/receipt",
-        json={"recipient_agent_id": "worker"},
+        json={"recipient_agent_id": "worker-a"},
         headers=WORKER_HEADERS,
     )
     assert r.status_code == 403, r.text
@@ -398,7 +398,7 @@ def test_receipt_by_tenant_key_returns_401(client):
         client,
         WORKER_HEADERS,
         task_id,
-        sender_agent_id="worker",
+        sender_agent_id="worker-a",
         recipient_agent_id="helper",
         payload={"text": "for helper only"},
     )
@@ -423,7 +423,7 @@ def test_disconnect_resume_end_to_end(client):
         client,
         WORKER_HEADERS,
         task_id,
-        sender_agent_id="worker",
+        sender_agent_id="worker-a",
         recipient_agent_id="helper",
         payload={"text": "first, before disconnect"},
         idempotency_key="resume-1",
@@ -436,7 +436,7 @@ def test_disconnect_resume_end_to_end(client):
         HELPER_HEADERS,
         task_id,
         sender_agent_id="helper",
-        recipient_agent_id="worker",
+        recipient_agent_id="worker-a",
         payload={"text": "second, before disconnect"},
         idempotency_key="resume-2",
     )
@@ -466,7 +466,7 @@ def test_disconnect_resume_end_to_end(client):
 
     r = client.post(
         f"/tasks/{task_id}/messages/{second['message_id']}/receipt",
-        json={"recipient_agent_id": "worker"},
+        json={"recipient_agent_id": "worker-a"},
         headers=WORKER_HEADERS,
     )
     assert r.status_code == 200, r.text
@@ -477,7 +477,7 @@ def test_disconnect_resume_end_to_end(client):
         client,
         WORKER_HEADERS,
         task_id,
-        sender_agent_id="worker",
+        sender_agent_id="worker-a",
         recipient_agent_id="helper",
         payload={"text": "first, before disconnect"},
         idempotency_key="resume-1",
@@ -498,7 +498,7 @@ def test_correlation_endpoint_returns_messages_and_receipts_for_task(client):
         client,
         WORKER_HEADERS,
         task_id,
-        sender_agent_id="worker",
+        sender_agent_id="worker-a",
         recipient_agent_id="helper",
         payload={"text": "traceable message"},
         idempotency_key="corr-msg-1",

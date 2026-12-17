@@ -24,7 +24,7 @@ tests/test_s1c05_a2a_communication.py、tests/test_s1c03_permission_model.py 相
   过了白名单（或租户/operator 不受白名单限）才会走到
   “受派不存在/非 Active → 400”。
 - conftest 的 autouse _default_p11_allowlists 已预先设置
-  AI_FLEET_TASK_DELEGATION = {"tenant-a": {"orch": ["worker"]}}；
+  AI_FLEET_TASK_DELEGATION = {"tenant-a": {"orch": ["worker-a"]}}；
   拒绝路径测试须先用 monkeypatch 覆盖该环境变量。
 """
 
@@ -66,8 +66,8 @@ def fresh_db(tmp_path, monkeypatch):
             hash_key_map(
                 {
                     "agent-key-orch": {"agent_id": "orch", "tenant_id": "tenant-a"},
-                    "agent-key-worker": {
-                        "agent_id": "worker",
+                    "agent-key-worker-a": {
+                        "agent_id": "worker-a",
                         "tenant_id": "tenant-a",
                     },
                     "agent-key-helper": {
@@ -139,21 +139,21 @@ def _task_status_audit(client, headers=None):
 
 def _setup_agents(client):
     _register_and_approve(client, "orch")
-    _register_and_approve(client, "worker")
+    _register_and_approve(client, "worker-a")
     _register_and_approve(client, "helper")
 
 
 def test_full_flow_delegate_execute_complete(client):
     _setup_agents(client)
     task_id = _create_task(
-        client, _agent_headers("orch"), "worker", "complete the work"
+        client, _agent_headers("orch"), "worker-a", "complete the work"
     )
 
-    response = _set_status(client, task_id, _agent_headers("worker"), "working")
+    response = _set_status(client, task_id, _agent_headers("worker-a"), "working")
     assert response.status_code == 200, response.text
     assert response.json()["status"] == "working"
 
-    response = _set_status(client, task_id, _agent_headers("worker"), "completed")
+    response = _set_status(client, task_id, _agent_headers("worker-a"), "completed")
     assert response.status_code == 200, response.text
     assert response.json()["status"] == "completed"
 
@@ -169,12 +169,12 @@ def test_full_flow_delegate_execute_complete(client):
 def test_full_flow_failed_path(client):
     _setup_agents(client)
     task_id = _create_task(
-        client, _agent_headers("orch"), "worker", "work that fails"
+        client, _agent_headers("orch"), "worker-a", "work that fails"
     )
 
-    response = _set_status(client, task_id, _agent_headers("worker"), "working")
+    response = _set_status(client, task_id, _agent_headers("worker-a"), "working")
     assert response.status_code == 200, response.text
-    response = _set_status(client, task_id, _agent_headers("worker"), "failed")
+    response = _set_status(client, task_id, _agent_headers("worker-a"), "failed")
     assert response.status_code == 200, response.text
     assert response.json()["status"] == "failed"
 
@@ -184,7 +184,7 @@ def test_full_flow_failed_path(client):
 def test_creator_may_cancel_but_not_progress(client):
     _setup_agents(client)
     task_id = _create_task(
-        client, _agent_headers("orch"), "worker", "task to cancel"
+        client, _agent_headers("orch"), "worker-a", "task to cancel"
     )
 
     response = _set_status(client, task_id, _agent_headers("orch"), "cancelled")
@@ -192,7 +192,7 @@ def test_creator_may_cancel_but_not_progress(client):
     assert response.json()["status"] == "cancelled"
 
     fresh_task_id = _create_task(
-        client, _agent_headers("orch"), "worker", "task to progress"
+        client, _agent_headers("orch"), "worker-a", "task to progress"
     )
     response = _set_status(
         client, fresh_task_id, _agent_headers("orch"), "working"
@@ -203,7 +203,7 @@ def test_creator_may_cancel_but_not_progress(client):
 def test_unrelated_agent_refused(client):
     _setup_agents(client)
     task_id = _create_task(
-        client, _agent_headers("orch"), "worker", "not helper's task"
+        client, _agent_headers("orch"), "worker-a", "not helper's task"
     )
 
     response = _set_status(client, task_id, _agent_headers("helper"), "working")
@@ -213,35 +213,35 @@ def test_unrelated_agent_refused(client):
 def test_illegal_transition_is_400(client):
     _setup_agents(client)
     task_id = _create_task(
-        client, _agent_headers("orch"), "worker", "skip a state"
+        client, _agent_headers("orch"), "worker-a", "skip a state"
     )
 
-    response = _set_status(client, task_id, _agent_headers("worker"), "completed")
+    response = _set_status(client, task_id, _agent_headers("worker-a"), "completed")
     assert response.status_code == 400, response.text
 
-    response = _set_status(client, task_id, _agent_headers("worker"), "working")
+    response = _set_status(client, task_id, _agent_headers("worker-a"), "working")
     assert response.status_code == 200, response.text
-    response = _set_status(client, task_id, _agent_headers("worker"), "completed")
+    response = _set_status(client, task_id, _agent_headers("worker-a"), "completed")
     assert response.status_code == 200, response.text
 
-    response = _set_status(client, task_id, _agent_headers("worker"), "working")
+    response = _set_status(client, task_id, _agent_headers("worker-a"), "working")
     assert response.status_code == 400, response.text
 
 
 def test_unknown_status_is_400(client):
     _setup_agents(client)
     task_id = _create_task(
-        client, _agent_headers("orch"), "worker", "unknown status"
+        client, _agent_headers("orch"), "worker-a", "unknown status"
     )
 
-    response = _set_status(client, task_id, _agent_headers("worker"), "done")
+    response = _set_status(client, task_id, _agent_headers("worker-a"), "done")
     assert response.status_code == 400, response.text
 
 
 def test_cancelled_is_terminal(client):
     _setup_agents(client)
     task_id = _create_task(
-        client, _agent_headers("orch"), "worker", "task to cancel"
+        client, _agent_headers("orch"), "worker-a", "task to cancel"
     )
 
     response = _set_status(client, task_id, _tenant_headers(), "cancelled")
@@ -263,7 +263,7 @@ def test_delegation_whitelist_deny(client, monkeypatch):
     response = client.post(
         "/tasks",
         headers=_agent_headers("orch"),
-        json={"agent_id": "worker", "title": "open", "task_class": "REQUIRED"},
+        json={"agent_id": "worker-a", "title": "open", "task_class": "REQUIRED"},
     )
     assert response.status_code == 200, response.text
 
@@ -273,7 +273,7 @@ def test_delegation_whitelist_deny(client, monkeypatch):
     response = client.post(
         "/tasks",
         headers=_agent_headers("orch"),
-        json={"agent_id": "worker", "title": "denied", "task_class": "REQUIRED"},
+        json={"agent_id": "worker-a", "title": "denied", "task_class": "REQUIRED"},
     )
     assert response.status_code == 403, response.text
     assert "can_dispatch" in response.json()["detail"]
@@ -282,17 +282,17 @@ def test_delegation_whitelist_deny(client, monkeypatch):
                      json={"can_dispatch": True})
     assert r.status_code == 200, r.text
     task_id = _create_task(
-        client, _agent_headers("orch"), "worker", "allowed again"
+        client, _agent_headers("orch"), "worker-a", "allowed again"
     )
     assert _get_task(client, task_id)["status"] == "submitted"
 
 
 def test_delegation_tenant_key_exempt(client, monkeypatch):
-    _register_and_approve(client, "worker")
+    _register_and_approve(client, "worker-a")
     monkeypatch.delenv("AI_FLEET_TASK_DELEGATION", raising=False)
 
     task_id = _create_task(
-        client, _tenant_headers(), "worker", "tenant-created task"
+        client, _tenant_headers(), "worker-a", "tenant-created task"
     )
     assert _get_task(client, task_id)["status"] == "submitted"
 
@@ -309,8 +309,8 @@ def test_delegate_to_unknown_or_suspended_agent_is_400(client):
     )
     assert response.status_code == 400, response.text
 
-    _register_and_approve(client, "worker")
-    response = client.post("/agents/worker/suspend", headers=_tenant_headers())
+    _register_and_approve(client, "worker-a")
+    response = client.post("/agents/worker-a/suspend", headers=_tenant_headers())
     assert response.status_code == 200, response.text
 
     # orch→worker 在白名单内，走到受派状态检查：已暂停 → 400。
@@ -318,7 +318,7 @@ def test_delegate_to_unknown_or_suspended_agent_is_400(client):
         "/tasks",
         headers=_agent_headers("orch"),
         json={
-            "agent_id": "worker",
+            "agent_id": "worker-a",
             "title": "suspended task",
             "task_class": "REQUIRED",
         },
@@ -329,10 +329,10 @@ def test_delegate_to_unknown_or_suspended_agent_is_400(client):
 def test_status_audit_chain(client):
     _setup_agents(client)
     task_id = _create_task(
-        client, _agent_headers("orch"), "worker", "audited task"
+        client, _agent_headers("orch"), "worker-a", "audited task"
     )
-    assert _set_status(client, task_id, _agent_headers("worker"), "working").status_code == 200
-    assert _set_status(client, task_id, _agent_headers("worker"), "completed").status_code == 200
+    assert _set_status(client, task_id, _agent_headers("worker-a"), "working").status_code == 200
+    assert _set_status(client, task_id, _agent_headers("worker-a"), "completed").status_code == 200
 
     entries = _task_status_audit(client)
     assert len(entries) == 2
@@ -360,7 +360,7 @@ def test_status_audit_chain(client):
 def test_cross_tenant_task_hidden(client):
     _setup_agents(client)
     task_id = _create_task(
-        client, _agent_headers("orch"), "worker", "tenant-a task"
+        client, _agent_headers("orch"), "worker-a", "tenant-a task"
     )
 
     response = client.get(f"/tasks/{task_id}", headers=_tenant_b_headers())
@@ -373,7 +373,7 @@ def test_cross_tenant_task_hidden(client):
 def test_tenant_admin_override(client):
     _setup_agents(client)
     task_id = _create_task(
-        client, _agent_headers("orch"), "worker", "admin-driven task"
+        client, _agent_headers("orch"), "worker-a", "admin-driven task"
     )
 
     response = _set_status(client, task_id, _tenant_headers(), "working")
@@ -385,7 +385,7 @@ def test_tenant_admin_override(client):
     assert response.json()["status"] == "completed"
 
     working_task_id = _create_task(
-        client, _agent_headers("orch"), "worker", "admin-cancelled task"
+        client, _agent_headers("orch"), "worker-a", "admin-cancelled task"
     )
     assert _set_status(
         client, working_task_id, _tenant_headers(), "working"

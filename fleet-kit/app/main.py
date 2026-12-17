@@ -295,7 +295,7 @@ from app import skillpedia as skillpedia_service
 from app import github_link as github_service
 from app import wake_notify
 from octopus.fleet import FleetError  # importable via app._p0_path (imported by app.fleet)
-from octopus.fleet.constants import PRINCIPAL_TOKENS, RESERVED_AGENT_IDS
+from octopus.fleet.constants import RESERVED_AGENT_IDS
 
 app = FastAPI(title="Octopus Hub", version="1.0.0-fleet-kit")
 
@@ -589,16 +589,18 @@ class AgentIn(BaseModel):
 
 @app.post("/agents")
 def create_agent(body: AgentIn, auth=Depends(require_tenant_auth)):
-    # F1: principal tokens (user/owner/lead/sweeper) name a caller kind,
-    # never an agent; registering one would invite principal confusion.
-    if body.agent_id.strip().lower() in PRINCIPAL_TOKENS:
+    # F1/F1r: reserved ids (console/orchestrator/worker system senders +
+    # user/owner/lead/sweeper principal tokens) name a system/caller
+    # kind, never an agent; registering one (console above all) would
+    # hand an external agent the system-sender identity.
+    if body.agent_id.strip().lower() in RESERVED_AGENT_IDS:
         raise HTTPException(status_code=400, detail="reserved_agent_id")
     try:
         agent = registry.register_agent(
             auth["tenant_id"], body.agent_id, body.name, body.endpoint, body.capabilities
         )
     except ValueError as e:
-        code = 400 if str(e) == "invalid_capability" else 409
+        code = 400 if str(e) in ("invalid_capability", "reserved_agent_id") else 409
         raise HTTPException(status_code=code, detail=str(e))
     audit.record(
         auth["tenant_id"], "agent.register", body.agent_id,
@@ -4671,7 +4673,7 @@ class FleetTaskIn(BaseModel):
 
 
 class FleetClaimIn(BaseModel):
-    lease_minutes: int | None = Field(default=None, ge=1)
+    lease_minutes: int | None = Field(default=None, ge=1, le=240)  # S-F2: 4h lease cap, overflow -> 422 not 500
     expected_version: int | None = Field(default=None, ge=0)
     restatement: str = Field(default="", max_length=2000)
     instruction_version: int | None = Field(default=None, ge=1)
