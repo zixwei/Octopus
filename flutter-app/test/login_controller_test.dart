@@ -343,14 +343,18 @@ void main() {
       expect(c.message, contains('尚未配置'));
     });
 
-    test('storage write failure: signed in for this run, with a notice', () async {
+    test('storage write failure: previous session kept, with a notice (F4a)',
+        () async {
       final FakeFlow flow = FakeFlow();
       final MemoryLoginStorage s = MemoryLoginStorage();
       final LoginController c = await restored(flow, s);
       s.fail = true;
       await signInOk(c, flow);
-      expect(c.isSignedIn, isTrue);
-      expect(c.message, contains('无法保存登录状态'));
+      // 保存失败不翻会话: 指针没提交, 内存保留原阶段/原档案,
+      // 免得新账号数据写进新目录而重启后回到旧账号成孤儿。
+      expect(c.isSignedIn, isFalse);
+      expect(c.phase, LoginPhase.needsChoice);
+      expect(c.message, contains('保存失败'));
     });
 
     test('identity hook runs once after sign-in; its failure is swallowed', () async {

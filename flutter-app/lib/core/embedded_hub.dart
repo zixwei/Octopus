@@ -138,6 +138,17 @@ class EmbeddedHubPaths {
 
   bool get payloadPresent => File(pythonw).existsSync() && File(launcher).existsSync();
 
+  /// 数据目录的预期根 (%APPDATA%\Octopus): 传给启动器做
+  /// resolved 必须落在根内的复核 (F2 Python 侧)。路径里没有
+  /// Octopus 组件 (开发/测试目录) 时退回数据目录的父目录。
+  String get dataRoot {
+    final String separator = dataDir.contains('\\') ? '\\' : '/';
+    final List<String> parts = dataDir.split(separator);
+    final int anchor = parts.lastIndexOf('Octopus');
+    if (anchor >= 0) return parts.sublist(0, anchor + 1).join(separator);
+    return parts.sublist(0, parts.length - 1).join(separator);
+  }
+
   /// OCTOPUS_HUB_DIR 只给开发调试用 (flutter run 的 Debug 目录里没有载荷)。
   ///
   /// [profile] 给定时数据目录落在该账号自己的
@@ -151,8 +162,9 @@ class EmbeddedHubPaths {
     Map<String, String>? environment,
   }) {
     final Map<String, String> env = environment ?? Platform.environment;
-    final String? appData = env['APPDATA'];
-    if (appData == null || appData.trim().isEmpty) return null;
+    final String? rawAppData = env['APPDATA'];
+    final String appData = (rawAppData ?? '').trim();
+    if (appData.isEmpty || appData.contains('\x00')) return null;
     final String? override = env['OCTOPUS_HUB_DIR'];
     final String hubDir = override != null && override.trim().isNotEmpty
         ? override.trim()
@@ -234,6 +246,13 @@ class EmbeddedHubController extends ChangeNotifier {
   /// 当前账号档案; null = 旧版单账号布局。切账号走 [switchProfile]。
   AccountProfileId? _profile;
 
+  /// 当前会话期望的账号档案 (App 在登录变化时同步设置, 见
+  /// [expectProfile])。与 [_profile] 不一致或切换进行中时,
+  /// [credentials] 一律为 null: ApiClient / EventStream /
+  /// AuthStore / 身份绑定全部经凭据取 Hub, 中央 gate 保证
+  /// 新账号的流量与绑定落不到上一个账号的 Hub 上 (F1)。
+  AccountProfileId? _expectedProfile;
+
   /// 进行中的切账号操作, 串行化并发切换, 防止两次切换交叉停/启。
   Future<void>? _switching;
   String? _error;
@@ -245,7 +264,30 @@ class EmbeddedHubController extends ChangeNotifier {
   bool _autoRestartUsed = false;
 
   EmbeddedHubPhase get phase => _phase;
-  EmbeddedHubCredentials? get credentials => _credentials;
+
+  /// 就绪凭据, 但只在 Hub 档案与当前会话期望档案一致且不在
+  /// 切换中时才给。档案不一致时返回 null (fail-closed),
+  /// 调用方按 Hub 未就绪处理, 不发请求、不绑身份。
+  EmbeddedHubCredentials? get credentials =>
+      (_profile == _expectedProfile && !isSwitchingProfile)
+          ? _credentials
+          : null;
+
+  /// 该档案现在能不能用这个 Hub: 档案匹配 + 不在切换 + 就绪。
+  bool isUsableFor(AccountProfileId active) =>
+      _profile == active &&
+      _expectedProfile == active &&
+      !isSwitchingProfile &&
+      _credentials != null &&
+      _phase == EmbeddedHubPhase.ready;
+
+  /// 同步当前会话期望的档案。登录 / 退出 / 切账号时 App 必须
+  /// 在触发任何 Hub 使用之前调用, 旧 Hub 的凭据立即失效。
+  void expectProfile(AccountProfileId? profile) {
+    if (_expectedProfile == profile) return;
+    _expectedProfile = profile;
+    notifyListeners();
+  }
 
   /// 当前账号档案; null = 旧版单账号布局。
   AccountProfileId? get profile => _profile;
@@ -281,10 +323,15 @@ class EmbeddedHubController extends ChangeNotifier {
   Future<void> switchProfile(AccountProfileId? next) {
     final Future<void> run = (_switching ?? Future<void>.value())
         .then((_) => _switchProfileOnce(next));
-    _switching = run.whenComplete(() {
-      if (identical(_switching, run)) _switching = null;
+    // F4b: whenComplete 返回新 Future, 必须捕获它再比较,
+    // 否则 identical 恒假, _switching 永不清、isSwitchingProfile
+    // 恒为 true。
+    late final Future<void> tracked;
+    tracked = run.whenComplete(() {
+      if (identical(_switching, tracked)) _switching = null;
     });
-    return _switching!;
+    _switching = tracked;
+    return tracked;
   }
 
   Future<void> _switchProfileOnce(AccountProfileId? next) async {
@@ -349,6 +396,14 @@ class EmbeddedHubController extends ChangeNotifier {
       _fail(tr('未找到内置 Hub 组件, 请重新安装 Octopus。'));
       return;
     }
+    // F2: 启动前逐组件查链接 (Octopus/accounts 到账号 hub),
+    // 有链接拒启报错, 不跟随到别的账号目录。Python 启动器
+    // 再以 --expected-root 复核 resolved 落点。
+    if (await hasLinkInOctopusChain(paths.dataDir) ||
+        await hasLinkInHubInternalFiles(paths.dataDir)) {
+      _fail(tr('账号数据目录包含链接, 已拒绝启动本地 Hub, 请移除链接后重试。'));
+      return;
+    }
 
     final DateTime deadline = DateTime.now().add(startTimeout);
     final DateTime adoptDeadline = DateTime.now().add(alreadyRunningWait);
@@ -362,6 +417,7 @@ class EmbeddedHubController extends ChangeNotifier {
           <String>[
             '-B', '-X', 'utf8', paths.launcher,
             '--data-dir', paths.dataDir,
+            '--expected-root', paths.dataRoot,
             '--parent-pid', '$pid',
             '--instance', instance,
             '--stop-on-stdin-eof',

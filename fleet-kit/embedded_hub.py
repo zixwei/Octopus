@@ -74,6 +74,88 @@ SYSTEM_SID = "S-1-5-18"
 CREATE_NO_WINDOW = 0x08000000
 
 
+# --- 0. data directory link check (multi-account isolation) --------------
+
+
+def _is_link(path: Path) -> bool:
+    """Symlink or Windows junction. Path.is_junction exists on
+    Python 3.12+; older versions fall back to is_symlink only and
+    the resolved-path equality check below still catches junctions
+    (a junction resolves to its target, breaking equality)."""
+    if path.is_symlink():
+        return True
+    is_junction = getattr(path, "is_junction", None)
+    return bool(is_junction and is_junction())
+
+
+def validate_data_dir(raw_data_dir: str, expected_root: str = "") -> Path:
+    """Refuse a data directory that escapes its expected root
+    through a symlink/junction planted in any component from the
+    root (``%APPDATA%\\Octopus``) down to the account hub dir:
+    one account's Hub must never resolve into another account's
+    directory. Raises ValueError; the caller fails closed and
+    starts nothing. Returns the resolved data directory."""
+    raw = Path(os.path.abspath(Path(raw_data_dir).expanduser()))
+    if expected_root:
+        root = Path(os.path.abspath(Path(expected_root).expanduser()))
+    else:
+        # No root given (direct CLI use): anchor on the Octopus
+        # component if present, else only the final component is
+        # checked against its parent.
+        parts = raw.parts
+        if "Octopus" in parts:
+            anchor = len(parts) - 1 - parts[::-1].index("Octopus")
+            root = Path(*parts[: anchor + 1])
+        else:
+            root = raw.parent
+    try:
+        relative = raw.relative_to(root)
+    except ValueError:
+        raise ValueError(
+            f"data directory {raw} is outside expected root {root}"
+        ) from None
+    current = root
+    chain = [root]
+    for part in relative.parts:
+        current = current / part
+        chain.append(current)
+    for component in chain:
+        if _is_link(component):
+            raise ValueError(
+                f"refusing to follow link in data directory path: {component}"
+            )
+    resolved = raw.resolve()
+    expected = root.resolve().joinpath(*relative.parts)
+    if resolved != expected:
+        raise ValueError(
+            f"data directory resolves outside its expected location: "
+            f"{resolved} != {expected}"
+        )
+    validate_no_internal_links(resolved)
+    return resolved
+
+
+def validate_no_internal_links(data_dir: Path) -> None:
+    """Refuse any symlink/junction inside the data directory.
+
+    The directory chain being clean is not enough: a planted
+    ``hub-keys.env`` / ``fleet.db`` / ``hub.json`` / ``hub.lock`` /
+    ``logs`` (or ``*.tmp`` staging file) link would make this
+    account's Hub read or write another account's keys, database
+    or state. Walk without following directory links and refuse
+    the first link found, at any depth. A not-yet-created data
+    directory has nothing to check."""
+    if not data_dir.is_dir():
+        return
+    for dirpath, dirnames, filenames in os.walk(data_dir, followlinks=False):
+        for name in dirnames + filenames:
+            entry = Path(dirpath) / name
+            if _is_link(entry):
+                raise ValueError(
+                    f"refusing to follow link inside data directory: {entry}"
+                )
+
+
 # --- 1. single instance --------------------------------------------------
 
 
@@ -211,7 +293,10 @@ def _write_private(path: Path, text: str) -> None:
     """Atomic write. On Windows the file inherits the data directory's
     user-only ACL; elsewhere it is 0600."""
     tmp = path.with_name(path.name + ".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+    if hasattr(os, "O_NOFOLLOW"):  # POSIX: never write through a planted link
+        flags |= os.O_NOFOLLOW
+    fd = os.open(tmp, flags, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
         f.write(text)
         f.flush()
@@ -405,6 +490,7 @@ def watch_parent(pid: int, stop) -> None:
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="Run the Hub embedded in the Octopus app.")
     parser.add_argument("--data-dir", required=True, help="per-user data directory (keys, database, logs)")
+    parser.add_argument("--expected-root", default="", help="data directory must resolve under this root with no link components (multi-account isolation)")
     parser.add_argument("--port", type=int, default=PREFERRED_PORT, help="preferred port (default 8000)")
     parser.add_argument("--parent-pid", type=int, default=0, help="stop when this process exits")
     parser.add_argument("--instance", default="", help="token echoed in hub.json so the app finds its own Hub")
@@ -415,8 +501,20 @@ def parse_args(argv=None):
 
 def main(argv=None) -> int:
     args = parse_args(argv)
-    data_dir = Path(args.data_dir).expanduser().resolve()
+    try:
+        data_dir = validate_data_dir(args.data_dir, args.expected_root)
+    except ValueError as e:
+        print(f"refusing to start: {e}", file=sys.stderr)
+        return EXIT_STARTUP_FAILURE
     data_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        # Re-check after creation, before the lock/keys/db are
+        # touched: an internal link planted in the meantime must
+        # still refuse startup instead of being followed.
+        validate_no_internal_links(data_dir)
+    except ValueError as e:
+        print(f"refusing to start: {e}", file=sys.stderr)
+        return EXIT_STARTUP_FAILURE
 
     lock = DataDirLock(data_dir / LOCK_FILE)
     if not lock.acquire():
