@@ -5,6 +5,7 @@ import 'dart:math';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
+import 'account_profile.dart';
 import 'l10n.dart';
 
 /// 内嵌 Hub 预置的租户, 与 fleet-kit/start_hub.py 的 TENANT 一致。
@@ -115,12 +116,17 @@ class EmbeddedHubCredentials {
 /// 安装目录与数据目录布局 (见 flutter-app/windows/build_hub_payload.ps1):
 ///   <安装目录>\hub\python\pythonw.exe          内嵌 CPython
 ///   <安装目录>\hub\fleet-kit\embedded_hub.py   启动器
-///   %APPDATA%\Octopus\hub\                      密钥 / 数据库 / 日志 / hub.json
+///   %APPDATA%\Octopus\hub\                      旧版单账号数据目录
+///   %APPDATA%\Octopus\accounts\<id>\hub\        多账号: 每账号一份
+///                                               (见 account_profile.dart)
 class EmbeddedHubPaths {
-  const EmbeddedHubPaths({required this.hubDir, required this.dataDir});
+  const EmbeddedHubPaths({required this.hubDir, required this.dataDir, this.profile});
 
   final String hubDir;
   final String dataDir;
+
+  /// 数据目录所属的账号档案; null = 旧版单账号布局。
+  final AccountProfileId? profile;
 
   String get pythonw => '$hubDir\\python\\pythonw.exe';
   String get fleetKitDir => '$hubDir\\fleet-kit';
@@ -133,15 +139,28 @@ class EmbeddedHubPaths {
   bool get payloadPresent => File(pythonw).existsSync() && File(launcher).existsSync();
 
   /// OCTOPUS_HUB_DIR 只给开发调试用 (flutter run 的 Debug 目录里没有载荷)。
-  static EmbeddedHubPaths? resolve() {
-    final Map<String, String> env = Platform.environment;
+  ///
+  /// [profile] 给定时数据目录落在该账号自己的
+  /// %APPDATA%\Octopus\accounts\<id>\hub, 与其他账号完全分开;
+  /// 不给 (null) 时沿用旧版 %APPDATA%\Octopus\hub, 已装用户的
+  /// 数据原地不动。两条路径不做自动迁移: 把旧数据搬进某个账号
+  /// 目录必须由明确的迁移步骤决定归属, 不能猜。
+  /// [environment] 只给测试注入 APPDATA / OCTOPUS_HUB_DIR。
+  static EmbeddedHubPaths? resolve({
+    AccountProfileId? profile,
+    Map<String, String>? environment,
+  }) {
+    final Map<String, String> env = environment ?? Platform.environment;
     final String? appData = env['APPDATA'];
     if (appData == null || appData.trim().isEmpty) return null;
     final String? override = env['OCTOPUS_HUB_DIR'];
     final String hubDir = override != null && override.trim().isNotEmpty
         ? override.trim()
         : '${File(Platform.resolvedExecutable).parent.path}\\hub';
-    return EmbeddedHubPaths(hubDir: hubDir, dataDir: '$appData\\Octopus\\hub');
+    final String dataDir = profile == null
+        ? '$appData\\Octopus\\hub'
+        : AccountDataLayout(appDataDir: appData, profile: profile).hubDataDir;
+    return EmbeddedHubPaths(hubDir: hubDir, dataDir: dataDir, profile: profile);
   }
 }
 
@@ -183,7 +202,7 @@ class EmbeddedHubController extends ChangeNotifier {
     this.stopTimeout = const Duration(seconds: 8),
     this.alreadyRunningWait = const Duration(seconds: 10),
     this.adoptedHealthInterval = const Duration(seconds: 5),
-  })  : _resolvePaths = resolvePaths ?? EmbeddedHubPaths.resolve,
+  })  : _customResolvePaths = resolvePaths,
         _starter = starter ?? _startProcess,
         _dio = dio ??
             Dio(BaseOptions(
@@ -191,8 +210,13 @@ class EmbeddedHubController extends ChangeNotifier {
               receiveTimeout: const Duration(seconds: 5),
             ));
 
-  final EmbeddedHubPaths? Function() _resolvePaths;
+  /// 测试注入的路径解析; 为空时按当前账号档案解析 (见 [switchProfile])。
+  final EmbeddedHubPaths? Function()? _customResolvePaths;
   final HubProcessStarter _starter;
+
+  EmbeddedHubPaths? _resolvePaths() =>
+      _customResolvePaths?.call() ??
+      EmbeddedHubPaths.resolve(profile: _profile);
   final Dio _dio;
   final Duration startTimeout;
   final Duration pollInterval;
@@ -206,6 +230,12 @@ class EmbeddedHubController extends ChangeNotifier {
   EmbeddedHubPhase _phase = EmbeddedHubPhase.idle;
   EmbeddedHubCredentials? _credentials;
   EmbeddedHubPaths? _paths;
+
+  /// 当前账号档案; null = 旧版单账号布局。切账号走 [switchProfile]。
+  AccountProfileId? _profile;
+
+  /// 进行中的切账号操作, 串行化并发切换, 防止两次切换交叉停/启。
+  Future<void>? _switching;
   String? _error;
   String? _notice;
   Process? _process;
@@ -216,6 +246,12 @@ class EmbeddedHubController extends ChangeNotifier {
 
   EmbeddedHubPhase get phase => _phase;
   EmbeddedHubCredentials? get credentials => _credentials;
+
+  /// 当前账号档案; null = 旧版单账号布局。
+  AccountProfileId? get profile => _profile;
+
+  /// 是否正在切账号 (停旧 Hub / 换目录 / 起新 Hub 期间)。
+  bool get isSwitchingProfile => _switching != null;
   String? get error => _error;
   String? get logFile => _paths?.logFile;
   String? get logDir => _paths?.logDir;
@@ -227,9 +263,47 @@ class EmbeddedHubController extends ChangeNotifier {
     return n;
   }
 
-  Future<void> start() {
-    if (_phase == EmbeddedHubPhase.ready) return Future<void>.value();
-    return _starting ??= _startOnce().whenComplete(() => _starting = null);
+  Future<void> start() async {
+    // 切账号期间不许抢跑: 等切换完成再按新档案的目录启动,
+    // 免得请求落到上一个账号的 Hub / 数据目录上。
+    final Future<void>? switching = _switching;
+    if (switching != null) await switching;
+    if (_phase == EmbeddedHubPhase.ready) return;
+    await (_starting ??= _startOnce().whenComplete(() => _starting = null));
+  }
+
+  /// 切到另一个账号档案: 停掉当前 Hub, 清掉内存里的凭据与路径,
+  /// 之后 start() 在新账号自己的数据目录里拉起 Hub。两个账号的
+  /// 数据库 / 密钥 / 日志从此互不可见; 旧账号目录原样保留,
+  /// 切回来数据还在。原来在跑 (ready/starting) 时切完自动在
+  /// 新目录重启; 本来没跑则只换档案, 不擅自启动。
+  /// 并发调用串行执行, 后到者等先到者完成再切。
+  Future<void> switchProfile(AccountProfileId? next) {
+    final Future<void> run = (_switching ?? Future<void>.value())
+        .then((_) => _switchProfileOnce(next));
+    _switching = run.whenComplete(() {
+      if (identical(_switching, run)) _switching = null;
+    });
+    return _switching!;
+  }
+
+  Future<void> _switchProfileOnce(AccountProfileId? next) async {
+    if (next == _profile) return;
+    final bool wasRunning = _phase == EmbeddedHubPhase.ready ||
+        _phase == EmbeddedHubPhase.starting ||
+        _phase == EmbeddedHubPhase.restarting;
+    await stop();
+    final Future<void>? inFlight = _starting;
+    if (inFlight != null) await inFlight;
+    _profile = next;
+    _paths = null;
+    _credentials = null;
+    _error = null;
+    _autoRestartUsed = false;
+    notifyListeners();
+    if (wasRunning && mode == HubMode.embedded) {
+      await (_starting ??= _startOnce().whenComplete(() => _starting = null));
+    }
   }
 
   /// 手动重启 (设置 > 高级设置 / 错误页"重试"): 重置自动重启额度。

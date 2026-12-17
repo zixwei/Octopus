@@ -15,6 +15,7 @@ import 'package:screen_retriever/screen_retriever.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'core/api_client.dart';
+import 'core/account_profile.dart';
 import 'core/auth_store.dart';
 import 'core/connectable_agents.dart';
 import 'core/embedded_hub.dart';
@@ -597,7 +598,56 @@ class _RootGateState extends ConsumerState<RootGate> {
 
   void _onLoginChanged() {
     if (!loginController.isSignedIn) _identitySyncedFor = null;
+    // 多账号隔离: 登录 / 退出 / 切账号后, 内嵌 Hub 换到该账号
+    // 自己的数据目录, 上一个账号的单聊与数据不串台。
+    unawaited(_applyAccountProfile());
     if (mounted) setState(() {});
+  }
+
+  bool _applyingProfile = false;
+  bool _profileApplyPending = false;
+
+  /// 把内嵌 Hub 切到当前活跃账号档案的数据目录。切换前停 Hub
+  /// 并认领旧版单账号数据 (首次启用时整目录搬进该账号目录);
+  /// 认领失败 (旧 Hub 还占着文件等) 就留在旧目录继续跑,
+  /// 下次登录变化再试, 不在空目录上启动丢数据。
+  Future<void> _applyAccountProfile() async {
+    if (_applyingProfile) {
+      _profileApplyPending = true;
+      return;
+    }
+    _applyingProfile = true;
+    try {
+      do {
+        _profileApplyPending = false;
+        final AccountProfileId target = loginController.activeProfile;
+        if (target == embeddedHub.profile) break;
+        final bool wasRunning =
+            embeddedHub.phase == EmbeddedHubPhase.ready ||
+                embeddedHub.phase == EmbeddedHubPhase.starting ||
+                embeddedHub.phase == EmbeddedHubPhase.restarting;
+        await embeddedHub.stop();
+        final String? appData = Platform.environment['APPDATA'];
+        final bool adopted = appData == null || appData.trim().isEmpty
+            ? false
+            : await adoptLegacyHubDataDir(
+                appDataDir: appData, profile: target);
+        if (!adopted) {
+          debugPrint('account profile switch deferred: legacy hub data '
+              'could not be adopted for $target');
+          if (wasRunning && embeddedHub.mode == HubMode.embedded) {
+            unawaited(embeddedHub.start());
+          }
+          break;
+        }
+        await embeddedHub.switchProfile(target);
+        if (wasRunning && embeddedHub.mode == HubMode.embedded) {
+          unawaited(embeddedHub.start());
+        }
+      } while (_profileApplyPending);
+    } finally {
+      _applyingProfile = false;
+    }
   }
 
   bool get _hubUsable {
@@ -654,6 +704,9 @@ class _RootGateState extends ConsumerState<RootGate> {
       unawaited(embeddedHub.stop());
       hasCredentials = await authStore.hasCredentials();
     } else {
+      // 先按活跃账号档案定数据目录再拉 Hub, 免得先在旧目录
+      // 启动又切换。loginController.restore() 已在 main() 完成。
+      await _applyAccountProfile();
       unawaited(embeddedHub.start().then((_) {
         if (appPrefs.value['remoteTunnel'] == true &&
             embeddedHub.phase == EmbeddedHubPhase.ready) {
