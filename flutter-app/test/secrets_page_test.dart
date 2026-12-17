@@ -18,6 +18,12 @@ class _FakeApiClient extends ApiClient {
   bool? putKeepSensitiveFields;
   bool withSmtp = false;
   bool detailFails = false;
+  // degraded-200 (#mcmor2 F1-R): detail 成功但 fields 不完整。
+  // 经 SecretDetail.fromJson 走真实解析, 非对象 fields 折成空 map;
+  // password_set 故意 false, 验 passwordSaved 靠 detailFailed 兜底。
+  bool smtpFieldsOverride = false;
+  Object? smtpFields;
+  bool smtpPasswordSet = false;
   String? grantsName;
   List<String>? grantsAgentIds;
   String? deletedName;
@@ -47,6 +53,15 @@ class _FakeApiClient extends ApiClient {
   @override
   Future<SecretDetail> getSecretDetail(String name) async {
     if (detailFails) throw Exception('405');
+    if (name == 'octopus-wake-smtp' && smtpFieldsOverride) {
+      return SecretDetail.fromJson(<String, dynamic>{
+        'name': 'octopus-wake-smtp',
+        'structured': true,
+        'fields': smtpFields,
+        'sensitive_field_names': <String>['password'],
+        'password_set': smtpPasswordSet,
+      });
+    }
     if (name == 'octopus-wake-smtp') {
       return const SecretDetail(
         name: 'octopus-wake-smtp',
@@ -375,5 +390,139 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 600));
     expect(client.putName, isNull);
+  });
+
+  // #mcmor2 F1-R: detail 200 但 fields 不完整 (降级响应) 时必须
+  // 按 detailFailed 省略分支保存, 不能全量 payload 清掉已存
+  // SMTP 账号密码。四种不完整形状逐一验: payload keys 恰
+  // {host, from} 且 keepSensitiveFields=true。
+  final Map<String, Object?> degradedCases = <String, Object?>{
+    'missing username key': <String, Object?>{
+      'host': 'smtp.example.com',
+      'port': 587,
+      'from': 'sender@example.com',
+      'use_ssl': false,
+      'use_tls': true,
+      'hub_url': '',
+    },
+    'empty fields map': <String, Object?>{},
+    'empty username': <String, Object?>{
+      'host': 'smtp.example.com',
+      'port': 465,
+      'username': '',
+      'from': 'sender@example.com',
+      'use_ssl': true,
+      'use_tls': true,
+      'hub_url': '',
+    },
+    'non-object fields': 'not-an-object',
+  };
+  for (final MapEntry<String, Object?> degraded in degradedCases.entries) {
+    testWidgets(
+        'degraded-200 SMTP detail (${degraded.key}) saves host/from only, '
+        'keeps saved account and password', (WidgetTester tester) async {
+      final _FakeApiClient client = _FakeApiClient()
+        ..withSmtp = true
+        ..smtpFieldsOverride = true
+        ..smtpFields = degraded.value;
+      await tester.pumpWidget(_wrap(client));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.tap(find.text('更新发信账号'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      // 降级提示 + passwordSaved 靠 detailFailed 兜底 (fake 的
+      // password_set=false): 密码框仍显示留空保留。
+      expect(find.textContaining('暂时拉不到'), findsOneWidget);
+      expect(find.text('已设置, 留空不修改'), findsOneWidget);
+      final Finder fields = find.byType(TextField);
+      await tester.enterText(fields.at(0), 'smtp.example.com');
+      await tester.enterText(fields.at(4), 'sender@example.com');
+      await tester.ensureVisible(find.text('保存到密钥库'));
+      await tester.tap(find.text('保存到密钥库'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(client.putName, 'octopus-wake-smtp');
+      expect(client.putKeepSensitiveFields, isTrue);
+      final Map<String, dynamic> sent =
+          jsonDecode(client.putValue!) as Map<String, dynamic>;
+      expect(sent.keys.toSet(), <String>{'host', 'from'});
+      expect(sent['host'], 'smtp.example.com');
+      expect(sent['from'], 'sender@example.com');
+    });
+  }
+
+  testWidgets(
+      'complete SMTP detail intentional clear still sends full payload',
+      (WidgetTester tester) async {
+    final _FakeApiClient client = _FakeApiClient()..withSmtp = true;
+    await tester.pumpWidget(_wrap(client));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.tap(find.text('更新发信账号'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.textContaining('暂时拉不到'), findsNothing);
+    final Finder fields = find.byType(TextField);
+    // 完整详情下主动清空账号、密码留空 = intentional clear,
+    // 全量 payload 照送空 username/password, 不被降级逻辑吞掉。
+    await tester.enterText(fields.at(2), '');
+    await tester.ensureVisible(find.text('保存到密钥库'));
+    await tester.tap(find.text('保存到密钥库'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(client.putName, 'octopus-wake-smtp');
+    expect(client.putKeepSensitiveFields, isTrue);
+    final Map<String, dynamic> sent =
+        jsonDecode(client.putValue!) as Map<String, dynamic>;
+    expect(sent.keys.toSet(), <String>{
+      'host',
+      'port',
+      'username',
+      'password',
+      'from',
+      'use_ssl',
+      'use_tls',
+      'hub_url',
+    });
+    expect(sent['username'], '');
+    expect(sent['password'], '');
+    expect(sent['host'], 'smtp.example.com');
+    expect(sent['hub_url'], 'https://hub.example.com');
+  });
+
+  testWidgets(
+      'complete SMTP detail with empty hub_url is not degraded',
+      (WidgetTester tester) async {
+    final _FakeApiClient client = _FakeApiClient()
+      ..withSmtp = true
+      ..smtpFieldsOverride = true
+      ..smtpPasswordSet = true
+      ..smtpFields = <String, Object?>{
+        'host': 'smtp.example.com',
+        'port': 465,
+        'username': 'old@example.com',
+        'from': 'old@example.com',
+        'use_ssl': true,
+        'use_tls': true,
+        'hub_url': '',
+      };
+    await tester.pumpWidget(_wrap(client));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.tap(find.text('更新发信账号'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    // hub_url 键存在且为空字符串是完整详情, 不降级。
+    expect(find.textContaining('暂时拉不到'), findsNothing);
+    await tester.ensureVisible(find.text('保存到密钥库'));
+    await tester.tap(find.text('保存到密钥库'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+    final Map<String, dynamic> sent =
+        jsonDecode(client.putValue!) as Map<String, dynamic>;
+    expect(sent['username'], 'old@example.com');
+    expect(sent['hub_url'], '');
+    expect(sent['port'], 465);
   });
 }

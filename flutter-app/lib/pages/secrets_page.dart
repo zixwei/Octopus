@@ -233,6 +233,36 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
     );
   }
 
+  /// 唤醒 SMTP 详情完整性判据 (#mcmor2 F1-R): host/from/username
+  /// 非空字符串, port 可解析且 1-65535, use_ssl/use_tls 是 bool,
+  /// hub_url 键存在且是字符串 (可空)。任一不满足即视为降级响应,
+  /// 保存走 detailFailed 省略分支保留已存账号密码; 完整详情仍走
+  /// 全量 payload, 主动清空账号密码的 intentional clear 不变。
+  static bool _isCompleteWakeSmtpDetail(SecretDetail detail) {
+    final Map<String, Object?> fields = detail.fields;
+    bool nonEmptyString(String key) {
+      final Object? value = fields[key];
+      return value is String && value.trim().isNotEmpty;
+    }
+
+    if (!nonEmptyString('host') ||
+        !nonEmptyString('from') ||
+        !nonEmptyString('username')) {
+      return false;
+    }
+    final Object? rawPort = fields['port'];
+    final int? port = rawPort is int
+        ? rawPort
+        : rawPort is String
+            ? int.tryParse(rawPort.trim())
+            : null;
+    if (port == null || port < 1 || port > 65535) return false;
+    if (fields['use_ssl'] is! bool || fields['use_tls'] is! bool) {
+      return false;
+    }
+    return fields.containsKey('hub_url') && fields['hub_url'] is String;
+  }
+
   Future<void> _openWakeSmtpDialog() async {
     // #r9bsit: 已保存过就先拉脱敏详情回填非密码字段。密码永不回填。
     // 拉不到详情 (如云 Hub 还是没有 GET /secrets/{name} 的旧版) 也要
@@ -254,8 +284,17 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
         detailFailed = true;
       }
       if (!mounted) return;
+      // detail 200 不等于字段完整 (#mcmor2 F1-R): 旧 Hub / 降级
+      // 响应可能 fields 缺 username、为空 map, 甚至非对象 (fromJson
+      // 折成空 map)。不完整就按 detailFailed 降级, 复用下方省略
+      // 分支 -- 否则空白账号 + 空密码走全量 payload, 会把已存
+      // SMTP 账号密码一起清掉。
+      if (saved != null && !_isCompleteWakeSmtpDetail(saved)) {
+        detailFailed = true;
+      }
     }
-    final bool passwordSaved = saved?.passwordSet ?? detailFailed;
+    final bool passwordSaved =
+        detailFailed || (saved?.passwordSet ?? false);
     final TextEditingController host =
         TextEditingController(text: saved?.fieldText('host') ?? '');
     final TextEditingController port = TextEditingController(
@@ -448,8 +487,9 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
                           // Hub merge 对省略字段保留已存值, 送空或
                           // 默认值则会清账号密码/Hub 地址、覆盖已存
                           // 非默认端口与 SSL 配置 (wuse PR #293 F1)。
-                          // 详情拉到 (或首次填写) 时照旧送全字段,
-                          // intentional clear 语义不变。
+                          // 完整详情拉到 (或首次填写) 时照旧送全字段,
+                          // intentional clear 语义不变; detail 200
+                          // 但字段不完整已在打开时降级 detailFailed。
                           final Map<String, Object?> payload = detailFailed
                               ? <String, Object?>{
                                   'host': hostValue,
