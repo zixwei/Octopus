@@ -431,6 +431,70 @@ def test_agent_usage_counts_only_visible_files(client):
     assert usage(ADMIN) == {"file_count": 1, "total_bytes": 5}
 
 
+def test_agent_audit_no_hidden_count_oracle(client):
+    # B1-R3: agent /audit must filter hidden file.* entries before
+    # LIMIT and must not expose chain fields. Otherwise limit=1/5
+    # slot counts and seq gaps reveal the exact count/timing of
+    # hidden project-material events to a non-member.
+    _make_agent2(client)
+    assert _upload(client, "plain.txt", b"12345").status_code == 201
+    pid = client.post("/projects", json={"name": "A", "agent_ids": ["f1"]},
+                      headers=ADMIN).json()["project_id"]
+
+    def audit(headers, **params):
+        r = client.get("/audit", params=params, headers=headers)
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    before = {n: audit(AGENT2, limit=n) for n in (1, 5, 100)}
+    assert len(before[1]) == 1 and len(before[5]) == 5
+    # Two hidden events become the newest entries (upload + download).
+    meta = client.post("/files", params={"name": "mat.txt",
+                                         "project_id": pid},
+                       content=b"0123456789", headers=ADMIN).json()
+    fid = meta["file_id"]
+    assert client.get(f"/files/{fid}/download",
+                      headers=ADMIN).status_code == 200
+    # Non-member: every window is byte-identical to before the hidden
+    # events -- no slot oracle, no interior gap, no chain fields.
+    for n in (1, 5, 100):
+        rows = audit(AGENT2, limit=n)
+        assert rows == before[n], n
+        assert all(not ({"seq", "entry_hash", "prev_hash"} & set(r))
+                   for r in rows)
+    # Member sees the hidden events but still no chain fields;
+    # tenant key keeps the full chain.
+    member_top = audit(AGENT, limit=1)
+    assert [(r["action"], r["target"]) for r in member_top] == [
+        ("file.download", fid)]
+    assert not ({"seq", "entry_hash", "prev_hash"} & set(member_top[0]))
+    tenant_top = audit(ADMIN, limit=1)
+    assert [(r["action"], r["target"]) for r in tenant_top] == [
+        ("file.download", fid)]
+    assert {"seq", "entry_hash", "prev_hash"} <= set(tenant_top[0])
+    # Legacy file.* entries without project_id resolve via the file
+    # row (hidden for non-members); unresolvable ones fail closed
+    # for agents. Neither moves the non-member windows.
+    from app import observability
+    observability.record("tenant-a", "file.download", fid,
+                         {"name": "legacy"})
+    observability.record("tenant-a", "file.download", "no-such-file",
+                         {"name": "orphan-legacy"})
+    for n in (1, 5, 100):
+        assert audit(AGENT2, limit=n) == before[n], n
+    member_targets = [r["target"] for r in audit(AGENT, limit=5)]
+    assert fid in member_targets
+    assert "no-such-file" not in member_targets
+    tenant_targets = [r["target"] for r in audit(ADMIN, limit=5)]
+    assert "no-such-file" in tenant_targets
+    # Ex-member loses the material's audit entries too.
+    client.patch(f"/projects/{pid}", json={"agent_ids": []},
+                 headers=ADMIN)
+    ex_targets = [r["target"] for r in audit(AGENT, limit=100)
+                  if r["action"].startswith("file.")]
+    assert fid not in ex_targets
+
+
 def test_web_url_non_unicast_and_embedded_ipv4_rejected(client):
     # B2-R: is_global alone accepts multicast and embedded-IPv4 forms.
     bad = [

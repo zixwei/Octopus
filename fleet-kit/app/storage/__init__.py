@@ -4481,21 +4481,57 @@ def list_audit_for_target(actor, target):
     return out
 
 
-def list_audit(limit=100, actor=None):
+def list_audit(limit=100, actor=None, agent_id=None):
+    """Newest-first audit entries, optionally scoped to one tenant
+    (``actor``).
+
+    Agent keys (``agent_id`` given, ``actor`` is its tenant) get the
+    project-material membership boundary applied in the query, before
+    LIMIT: plain-file and non-file entries stay visible, ``file.*``
+    entries for materials of projects the agent does not currently
+    belong to are excluded (legacy entries without ``project_id`` in
+    detail resolve against the file row and fail closed when that is
+    impossible). Filtering after LIMIT would leak the exact count and
+    timing of hidden events through short windows, so the visible set
+    is what LIMIT counts. Chain fields (seq/prev_hash/entry_hash) are
+    stripped for agents: seq gaps would count hidden entries just as
+    precisely, and chain verification is tenant/operator work
+    (/audit/verify is tenant-only). Tenant and operator reads
+    (``agent_id`` None) keep the whole log with chain fields."""
+    sql = "SELECT * FROM audit_log"
+    params = []
+    if actor is not None:
+        sql += " WHERE actor = ?"
+        params.append(actor)
+    if agent_id is not None:
+        member = ("(SELECT project_id FROM project_members "
+                  "WHERE tenant_id = ? AND agent_id = ?)")
+        sql += (
+            " AND (substr(action, 1, 5) <> 'file.' OR CASE"
+            " WHEN NOT json_valid(detail) THEN 0"
+            " WHEN json_type(detail, '$.project_id') IS NOT NULL THEN"
+            " json_extract(detail, '$.project_id') IS NULL"
+            " OR json_extract(detail, '$.project_id') = ''"
+            f" OR json_extract(detail, '$.project_id') IN {member}"
+            " ELSE EXISTS (SELECT 1 FROM shared_files sf"
+            " WHERE sf.file_id = audit_log.target"
+            " AND sf.tenant_id = ?"
+            " AND (sf.project_id IS NULL OR sf.project_id = ''"
+            f" OR sf.project_id IN {member}))"
+            " END)"
+        )
+        params += [actor, agent_id, actor, actor, agent_id]
+    sql += " ORDER BY seq DESC LIMIT ?"
+    params.append(limit)
     with connect() as conn:
-        if actor is not None:
-            rows = conn.execute(
-                "SELECT * FROM audit_log WHERE actor = ? ORDER BY seq DESC LIMIT ?",
-                (actor, limit),
-            ).fetchall()
-        else:
-            rows = conn.execute(
-                "SELECT * FROM audit_log ORDER BY seq DESC LIMIT ?", (limit,)
-            ).fetchall()
+        rows = conn.execute(sql, params).fetchall()
     out = []
     for r in rows:
         d = dict(r)
         d["detail"] = json.loads(d["detail"])
+        if agent_id is not None:
+            for field in ("seq", "prev_hash", "entry_hash"):
+                d.pop(field, None)
         out.append(d)
     return out
 

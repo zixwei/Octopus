@@ -5235,39 +5235,14 @@ def list_audit(
     # T08: audit entries are scoped to the caller's tenant (actor is the
     # tenant id). The chain itself is still verified whole in /audit/verify.
     _flush_denials()  # summaries of closed denial windows show up right away
-    entries = audit.list_audit(limit, actor=auth["tenant_id"])
-    agent_id = auth.get("agent_id")
-    if agent_id is None:
-        return entries
     # Project-material membership boundary applies to audit too: a
     # non-member agent must not learn a hidden material's id/name/size
-    # from file.* entries. Plain-file and non-file entries stay visible;
-    # legacy file entries without project_id are resolved against the
-    # file row, and dropped for agents when that is impossible
-    # (fail closed; the tenant key still sees the whole log).
-    member_cache = {}
-
-    def _visible(entry):
-        if not str(entry.get("action") or "").startswith("file."):
-            return True
-        detail = entry.get("detail") or {}
-        if "project_id" in detail:
-            pid = detail.get("project_id")
-        else:
-            row = db.get_shared_file(entry.get("target"),
-                                     auth["tenant_id"])
-            if row is None:
-                return False
-            pid = row.get("project_id")
-        if not pid:
-            return True
-        if pid not in member_cache:
-            proj = db.get_project(auth["tenant_id"], pid)
-            member_cache[pid] = bool(
-                proj and agent_id in proj["member_agent_ids"])
-        return member_cache[pid]
-
-    return [e for e in entries if _visible(e)]
+    # -- or, via short limit windows and seq gaps, the count/timing of
+    # hidden file.* events. The storage query filters before LIMIT
+    # and strips chain fields for agent keys; the tenant key still
+    # sees the whole log with the chain.
+    return audit.list_audit(limit, actor=auth["tenant_id"],
+                            agent_id=auth.get("agent_id"))
 
 
 @app.get("/audit/verify")
