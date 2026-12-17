@@ -1096,11 +1096,11 @@ Future<String?> verifyThirdPartyKey(
         _throwForStatus(def, resp.statusCode);
         return zoomAccountLabel(resp.data);
       case 'microsoft-365':
-        return _verifyMicrosoftGraph(client, def, key);
+        return await _verifyMicrosoftGraph(client, def, key);
       case 'outlook':
         // 除 /me 外再探收件箱文件夹, 证明令牌真带 Mail.Read;
         // 只取文件夹名, 不读邮件内容。
-        return _verifyMicrosoftGraph(
+        return await _verifyMicrosoftGraph(
           client,
           def,
           key,
@@ -1109,7 +1109,7 @@ Future<String?> verifyThirdPartyKey(
         );
       case 'microsoft-teams':
         // 除 /me 外再探已加入团队, 证明令牌真带 Team.ReadBasic.All。
-        return _verifyMicrosoftGraph(
+        return await _verifyMicrosoftGraph(
           client,
           def,
           key,
