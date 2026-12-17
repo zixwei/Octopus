@@ -8,8 +8,12 @@ authorized interface (official API, official dashboard export, an
 authorized connector, or a manually verified reading). This module
 never calls a provider, never reverse-engineers a private interface,
 and never stores credentials: rows carrying secret-shaped fields
-(at any nesting depth) or secret-shaped values in stored text fields
-are rejected outright.
+(at any nesting depth, password aliases pwd/passphrase and a bare
+key segment included) or secret-shaped values in stored text
+fields (AWS AKIA/ASIA ids and credential words anywhere in a ref
+with a digit/entropy suffix included) are rejected outright. A
+secret-shaped stored value found on read (pre-fix/direct-DB row)
+is degraded and redacted, never echoed.
 
 Freshness rules (unknown stays unknown, never guessed):
 - A snapshot older than the TTL (env OCTOPUS_QUOTA_TTL_HOURS, default
@@ -55,10 +59,21 @@ MAX_TEXT = 128
 FUTURE_SKEW = timedelta(minutes=5)
 # Matched against separator-normalized keys (lowercase, all
 # non-alphanumerics stripped), so api_key / api-key / x-api-key
-# spellings all collapse to a form containing "apikey".
-_SECRET_HINTS = ("token", "secret", "password", "passwd", "cookie",
-                 "apikey", "credential", "auth", "bearer",
-                 "privatekey", "session", "accesskey")
+# spellings all collapse to a form containing "apikey". Bare "auth"
+# is deliberately not a substring hint (it false-positived the
+# innocuous field "author"); auth/oauth spellings are covered by
+# the explicit hints below plus the exact-segment rule in
+# _secret_shaped_key, which also catches the short aliases "key"
+# and "auth" as whole key segments (meta.key, my_key, auth) without
+# rejecting "monkey" or "author".
+_SECRET_HINTS = ("token", "secret", "password", "passwd",
+                 "passphrase", "passcode", "pwd", "cookie",
+                 "apikey", "credential", "bearer", "privatekey",
+                 "session", "accesskey", "secretkey", "signingkey",
+                 "encryptionkey", "masterkey", "oauth",
+                 "authorization", "authentication", "authenticator",
+                 "authkey")
+_SECRET_KEY_SEGMENTS = {"key", "keys", "auth"}
 # Strong secret shapes rejected anywhere in a row's string values,
 # even under innocuous keys (nothing nested is persisted, but the
 # sync contract is "no credentials accepted", not "not stored").
@@ -69,14 +84,19 @@ _SECRET_VALUE_PATTERNS = (
     re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}"),
     re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}"),
     re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}"),
-    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
+    re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),  # AWS key ids
     re.compile(r"\bAIza[0-9A-Za-z_-]{20,}"),
     re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"
                r"\.[A-Za-z0-9_-]{4,}"),  # JWT shape
-    re.compile(r"(?i)\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token"
-               r"|token|secret|password|passwd|cookie|credential"
-               r"|authorization|bearer|session(?:[_-]?id)?"
-               r"|private[_-]?key)\s*[:=]"),
+    # Credential assignments, including stringified JSON such as
+    # '{"password": "hunter2"}' (optional quote/backslash around
+    # the key name) hiding in an otherwise discarded field.
+    re.compile(r"(?i)\\?[\"']?\b(?:api[_-]?key|access[_-]?token"
+               r"|refresh[_-]?token|token|secret|password|passwd"
+               r"|passphrase|passcode|pwd|cookie|credential"
+               r"|authorization|auth|oauth|bearer"
+               r"|session(?:[_-]?id)?|private[_-]?key|key)"
+               r"\b\\?[\"']?\s*[:=]"),
 )
 _UUID_RE = re.compile(
     r"(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
@@ -130,6 +150,73 @@ def _normalized_key(key):
     return re.sub(r"[^a-z0-9]", "", str(key).lower())
 
 
+def _segments(text):
+    """Word segments of an identifier/ref: camelCase and any
+    non-alphanumeric separator split, lowercased."""
+    spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", str(text))
+    spaced = re.sub(r"(?<=[A-Z])(?=[A-Z][a-z])", " ", spaced)
+    return [seg.lower() for seg in re.split(r"[^A-Za-z0-9]+", spaced)
+            if seg]
+
+
+def _secret_shaped_key(key):
+    if any(hint in _normalized_key(key) for hint in _SECRET_HINTS):
+        return True
+    return any(seg in _SECRET_KEY_SEGMENTS
+               for seg in _segments(key))
+
+
+# Credential words screened anywhere inside a stored text field
+# (account_ref/provider/unit), not only as a prefix: a ref like
+# my-token-value-12345678 or acct-apikey-12345678 is refused when
+# the credential word carries a digit/entropy suffix. A bare
+# descriptive use with no such suffix (secret-manager) stays
+# allowed.
+_CREDENTIAL_WORDS = {"token", "secret", "apikey", "password",
+                     "passwd", "passphrase", "passcode", "pwd",
+                     "credential", "credentials", "bearer",
+                     "session", "auth", "cookie", "privatekey",
+                     "accesskey", "key"}
+
+
+def _infix_credential(text):
+    segments = _segments(text)
+    for i, seg in enumerate(segments):
+        pair = (seg in ("api", "private", "access")
+                and i + 1 < len(segments)
+                and segments[i + 1] == "key")
+        # Concatenated form with digits glued on: token12345678,
+        # mysecret1234. (tokenizer123 is not matched: the word is
+        # not digit-adjacent.)
+        glued = re.search(
+            r"(?:token|secret|apikey|password|passwd|credential"
+            r"|bearer|session)\d", seg) is not None
+        if seg not in _CREDENTIAL_WORDS and not pair and not glued:
+            continue
+        suffix = segments[i + 2 if pair else i + 1:]
+        if any(c.isdigit() for c in text):
+            return True
+        if any(len(s) >= 8 for s in suffix):
+            return True  # entropy-shaped suffix, no digit needed
+    return False
+
+
+def _word_structured_ref(text):
+    """Descriptive hyphenated/underscored ref made of plain words
+    (Primary-Production-Account-For-Team-Alpha-01): exempt from
+    the long mixed-case opaque-token heuristic. Segments must be
+    lowercase, UPPERCASE, Capitalized, or pure digits; a segment
+    mixing letters and digits or internal capitals is opaque."""
+    if not re.fullmatch(r"[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+){2,}",
+                        text):
+        return False
+    segments = re.split(r"[-_]", text)
+    return (any(seg.isalpha() and len(seg) >= 3 for seg in segments)
+            and all(seg.isdigit()
+                    or re.fullmatch(r"[a-z]+|[A-Z]+|[A-Z][a-z]+", seg)
+                    for seg in segments))
+
+
 def _secret_shaped_value(value, stored_field=False):
     """True if a string looks like a credential. Stored text fields
     (account_ref/provider/unit) get the stricter long-token heuristic
@@ -143,6 +230,8 @@ def _secret_shaped_value(value, stored_field=False):
     text = value.strip()
     if _UUID_RE.match(text):
         return False  # plain UUID account refs are identifiers, not keys
+    if _infix_credential(text):
+        return True  # credential word anywhere, digit/entropy suffix
     if re.fullmatch(r"[0-9a-fA-F]{32,}", text):
         return True  # hex digest/key shape
     if re.match(r"(?i)(?:tok|token|secret|key|auth|session|bearer)"
@@ -154,9 +243,10 @@ def _secret_shaped_value(value, stored_field=False):
             and re.fullmatch(r"[A-Za-z0-9+/_=-]+", text)
             and any(c.isdigit() for c in text)
             and any(c.isupper() for c in text)
-            and any(c.islower() for c in text)):
-        # Long mixed-case opaque shape; descriptive lowercase
-        # hyphenated account refs stay allowed.
+            and any(c.islower() for c in text)
+            and not _word_structured_ref(text)):
+        # Long mixed-case opaque shape; descriptive word-structured
+        # hyphenated account refs stay allowed at any length.
         return True
     return False
 
@@ -168,8 +258,7 @@ def _scan_secrets(node, depth=0):
         return "row nesting too deep"
     if isinstance(node, dict):
         for key, value in node.items():
-            normalized = _normalized_key(key)
-            if any(hint in normalized for hint in _SECRET_HINTS):
+            if _secret_shaped_key(key):
                 return ("secret-shaped field refused: quota sync "
                         "never carries credentials")
             reason = _scan_secrets(value, depth + 1)
@@ -407,6 +496,18 @@ def _view(row, now, ttl):
     text = {name: _stored_text(row, name, errors)
             for name in ("agent_id", "account_ref", "provider",
                          "source", "unit")}
+    # Pre-fix/direct-DB rows can hold secret-shaped stored text the
+    # write path would now refuse: fail closed and redact, never
+    # echo the value back (mirrors the numeric rule below).
+    for name in ("account_ref", "provider", "unit"):
+        if text[name] and _secret_shaped_value(text[name],
+                                               stored_field=True):
+            errors.append(f"{name} secret-shaped (redacted)")
+            text[name] = "[redacted]"
+    for name in ("agent_id", "source"):
+        if text[name] and _secret_shaped_value(text[name]):
+            errors.append(f"{name} secret-shaped (redacted)")
+            text[name] = "[redacted]"
     observed = _parse_ts(row["observed_at"])
     if observed is None:
         errors.append("observed_at unparseable")
@@ -460,6 +561,20 @@ def _view(row, now, ttl):
     else:
         status = "fresh"
     usable = status in ("fresh", "exhausted")
+    # Displayed ratio must agree with the amounts: with a limit it
+    # is derived (legacy rounded 0.0 with remaining=1/limit=1e15
+    # shows the true tiny ratio); remaining=0 means ratio 0 even
+    # without a limit (not the stored 0.5); a positive remainder
+    # with stored ratio 0 and no limit to cross-check has unknown
+    # magnitude, shown as null instead of a false 0.0.
+    effective_ratio = ratio
+    if not degraded and remaining is not None:
+        if limit is not None:
+            effective_ratio = remaining / limit
+        elif remaining == 0:
+            effective_ratio = 0.0
+        elif ratio == 0:
+            effective_ratio = None
     return {
         "agent_id": text["agent_id"],
         "account_ref": text["account_ref"],
@@ -471,8 +586,9 @@ def _view(row, now, ttl):
         # Scoring/picking only ever see a usable ratio; a stale one
         # is shown separately and never silently ranked on, and a
         # degraded row exposes no ratio at all.
-        "remaining_ratio": ratio if usable else None,
-        "last_remaining_ratio": ratio if not degraded else None,
+        "remaining_ratio": effective_ratio if usable else None,
+        "last_remaining_ratio": (effective_ratio if not degraded
+                                 else None),
         "remaining": remaining if usable else None,
         "limit": limit if not degraded else None,
         "unit": text["unit"],
@@ -513,15 +629,18 @@ def _better(candidate, current):
     """Shared best/pick ordering: usable ratio first (highest wins),
     ties to the sooner reset instant (spend expiring quota first),
     then account_ref for determinism."""
+    # Fresh beats exhausted/stale first: a fresh account whose
+    # ratio magnitude is unknown (null, see _view) must still win
+    # over an exhausted one instead of blocking the agent.
+    if (candidate["status"] == "fresh") != (current["status"]
+                                            == "fresh"):
+        return candidate["status"] == "fresh"
     cand_ratio = candidate["remaining_ratio"]
     cur_ratio = current["remaining_ratio"]
     if (cand_ratio is None) != (cur_ratio is None):
         return cand_ratio is not None
     if cand_ratio is not None and cand_ratio != cur_ratio:
         return cand_ratio > cur_ratio
-    if (candidate["status"] == "fresh") != (current["status"]
-                                            == "fresh"):
-        return candidate["status"] == "fresh"
     cand_reset = _reset_instant(candidate)
     cur_reset = _reset_instant(current)
     if cand_reset != cur_reset:
@@ -572,9 +691,12 @@ def pick_account(tenant_id, agent_id=None, now=None):
              if v["status"] in ("fresh", "exhausted")
              and (agent_id is None or v["agent_id"] == agent_id)]
     usable = [v for v in views if v["status"] == "fresh"]
-    usable.sort(key=lambda v: (-v["remaining_ratio"],
-                               _reset_instant(v),
-                               v["agent_id"], v["account_ref"]))
+    # Null ratio (fresh, magnitude unknown) ranks below any known
+    # ratio but stays pickable; never crash sorting on it.
+    usable.sort(key=lambda v: (
+        -(v["remaining_ratio"]
+          if v["remaining_ratio"] is not None else -1.0),
+        _reset_instant(v), v["agent_id"], v["account_ref"]))
     return {
         "auto_switch": False,
         "agent_id": agent_id,

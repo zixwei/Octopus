@@ -115,17 +115,29 @@ and never accepts credentials (secret-shaped fields are rejected).
   last-writer-wins. Accepted-but-already-stale rows are counted as
   stale_synced. Secret screening is recursive over nested keys with
   separator-normalized matching (api-key/bearer/private_key/
-  session_id spellings included) and rejects secret-shaped values
-  in stored text fields (account_ref/provider/unit).
+  session_id spellings, password aliases pwd/passphrase, and a bare
+  key segment included; innocuous author/monkey fields pass) and
+  rejects secret-shaped values in stored text fields
+  (account_ref/provider/unit), including AWS AKIA/ASIA key ids,
+  credential words anywhere in a ref with a digit/entropy suffix
+  (my-token-value-12345678), and stringified-JSON credentials in
+  discarded fields. Descriptive word-structured hyphenated refs
+  stay allowed at any length.
 - Quota read path is fail-closed: a stored row with a non-finite or
   out-of-[0,1] ratio, bad amounts, or unparseable timestamps reads
   as status unknown with degraded=true and an error reason -- never
   fresh, pickable, or bonus-bearing, and never a 500. Snapshots,
   pick, and recommend expose degraded/quota_degraded plus
-  quota_error instead of silently labelling agents unknown.
-  Exhaustion is derived from remaining == 0 when amounts are
-  present and ratios keep full precision, so remaining=1 of
-  limit=1e15 is fresh, not exhausted.
+  quota_error instead of silently labelling agents unknown. A
+  secret-shaped stored text value (pre-fix/direct-DB row) likewise
+  reads degraded with the value redacted, never echoed. Exhaustion
+  is derived from remaining == 0 when amounts are present and
+  ratios keep full precision, so remaining=1 of limit=1e15 is
+  fresh, not exhausted; the displayed ratio is derived from
+  remaining/limit when a limit is present, is 0.0 when remaining
+  is 0, and is null when a positive remainder has no limit to
+  cross-check a stored ratio of 0 (magnitude unknown, still
+  fresh/pickable, ranked below known ratios, no bonus).
 - Quota conventions: naive/date-only timestamps are interpreted as
   UTC (explicit offsets recommended); TTL env is clamped to
   1..720h and the quota bonus weight to 0..10; pick and

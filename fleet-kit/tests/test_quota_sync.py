@@ -381,3 +381,86 @@ def test_naive_timestamp_read_as_utc(client):
     snap = quota_sync.snapshots("tenant-a")["snapshots"][0]
     assert snap["status"] == "fresh"
     assert snap["observed_at"].endswith("+00:00")
+
+
+def test_secret_screening_aliases_aws_infix_and_json(client):
+    # B4 residuals: password-alias field names, AWS ASIA ids, and
+    # infix credential words in stored refs are refused outright,
+    # even with plain values / in discarded nested fields.
+    rows = [
+        _row("fast", 0.5, pwd="hunter2"),
+        _row("fast", 0.5, passphrase="hunter2"),
+        _row("fast", 0.5, key="hunter2"),
+        _row("fast", 0.5, meta={"pwd": "hunter2"}),
+        _row("fast", 0.5, meta={"nested": [{"key": "hunter2"}]}),
+        _row("fast", 0.5, account_ref="ASIA1234567890ABCDEF"),
+        _row("fast", 0.5, provider="ASIA1234567890ABCDEF"),
+        _row("fast", 0.5, note="ASIA1234567890ABCDEF"),
+        _row("fast", 0.5, account_ref="my-token-value-12345678"),
+        _row("fast", 0.5, account_ref="prod-secret-12345678"),
+        _row("fast", 0.5, account_ref="acct-apikey-12345678"),
+        _row("fast", 0.5, account_ref="prod-secret-abcdefgh"),
+        _row("fast", 0.5, provider="my-token-12345678"),
+        # M1: stringified-JSON credentials in discarded fields.
+        _row("fast", 0.5, note='{"password": "hunter2"}'),
+        _row("fast", 0.5, note='{"pwd": "hunter2"}'),
+        _row("fast", 0.5, note="{'api_key': 'hunter2'}"),
+    ]
+    out = quota_sync.sync("tenant-a", rows)
+    assert out["synced"] == 0, out
+    assert len(out["rejected"]) == len(rows), out
+    # M2 false positives fixed: an "author" field and a long
+    # descriptive word-structured account_ref sync cleanly.
+    out = quota_sync.sync("tenant-a", [_row(
+        "fast", 0.5, author="team-alpha", monkey="see-no-evil",
+        account_ref="Primary-Production-Account-For-Team-Alpha-01")])
+    assert out["synced"] == 1, out
+    # Bare descriptive credential word, no digit/entropy suffix.
+    out = quota_sync.sync("tenant-a", [_row(
+        "fast", 0.5, account_ref="secret-manager")])
+    assert out["synced"] == 1, out
+
+
+def test_stored_secret_shaped_ref_redacted_on_read(client):
+    # M3: pre-fix/direct-DB secret-shaped stored refs read back
+    # degraded + redacted, never echoed, never pickable.
+    _insert_raw("sk-live-1234567890abcdef", 0.5)
+    _insert_raw("ASIA1234567890ABCDEF", 0.5)
+    r = client.get("/dispatch/quota", headers=ADMIN)
+    assert r.status_code == 200, r.text
+    assert "sk-live-1234567890abcdef" not in r.text
+    assert "ASIA1234567890ABCDEF" not in r.text
+    body = r.json()
+    assert body["degraded"] is True and body["degraded_count"] == 2
+    for snap in body["snapshots"]:
+        assert snap["status"] == "unknown", snap
+        assert snap["degraded"] is True and snap["error"]
+        assert snap["account_ref"] == "[redacted]", snap
+        assert snap["remaining_ratio"] is None
+    pick = client.get("/dispatch/quota/pick", headers=ADMIN)
+    assert pick.status_code == 200, pick.text
+    assert pick.json()["pick"] is None
+    assert pick.json()["degraded"] is True
+
+
+def test_amount_ratio_display_consistency(client):
+    # M4: displayed ratio agrees with the amounts.
+    _insert_raw("acc-zero", 0.5, remaining=0, limit=None)
+    _insert_raw("acc-tiny", 0.0, remaining=1, limit=10 ** 15)
+    _insert_raw("acc-unknown-mag", 0.0, remaining=5, limit=None)
+    snaps = {s["account_ref"]: s
+             for s in quota_sync.snapshots("tenant-a")["snapshots"]}
+    assert snaps["acc-zero"]["status"] == "exhausted"
+    assert snaps["acc-zero"]["remaining_ratio"] == 0.0
+    assert snaps["acc-tiny"]["status"] == "fresh"
+    assert snaps["acc-tiny"]["remaining_ratio"] == 1e-15
+    # Positive remainder, stored ratio 0, no limit: magnitude is
+    # unknown (null), still fresh/pickable, never a false 0.0.
+    assert snaps["acc-unknown-mag"]["status"] == "fresh"
+    assert snaps["acc-unknown-mag"]["remaining_ratio"] is None
+    pick = quota_sync.pick_account("tenant-a", agent_id="fast")
+    assert pick["pick"]["account_ref"] == "acc-tiny"
+    assert {c["account_ref"] for c in pick["candidates"]} == {
+        "acc-tiny", "acc-unknown-mag"}
+    best = quota_sync.best_by_agent("tenant-a")
+    assert best["fast"]["status"] == "fresh"
