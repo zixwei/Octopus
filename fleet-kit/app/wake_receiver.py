@@ -56,10 +56,16 @@ first) implements so a wake can never double-fire work:
 Signature verification mirrors the sender: ``X-Octopus-Signature:
 sha256=<HMAC-SHA256(secret, "<timestamp>.<body>")>`` with a freshness
 window on ``X-Octopus-Timestamp``. Offline wrong-signature rejection is
-covered by tests; rejection by the live Cue endpoint is still UNKNOWN
-(TODO #tyu0v0) until it can be probed online with a test-only secret
-or a safe isolated receiver -- do not report it PASS, and never probe
-the production Trigger with a wrong signature to find out.
+covered by tests. Live wrong-signature rejection was verified
+2026-12-17 ET (#tyu0v0, evidence #o29muo, muse PASS): an offline
+test-fixture probe against the production Cue webhook was REJECTED
+with ``bad_signature`` before any Hub API request, task read or ACK,
+with a +/-300s replay window and no Trigger/secret/Hub config
+change. That probe is not live-traffic verification, and the
+production Trigger must not be probed again without explicit
+approval and a test fixture. Cue resident heartbeat / self-trigger
+status is not asserted here (last live-verified 2026-12-16 ET,
+#ac5u1i; current status UNKNOWN until re-verified).
 
 Stdlib only, no network: the caller supplies the raw body/headers and an
 ``action`` callable; this module decides accept / duplicate / reject.
