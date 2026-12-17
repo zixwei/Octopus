@@ -183,11 +183,15 @@ class ApiClient {
   /// 传 null 表示保持原授权不变。keepSensitiveFields 为 true 时是
   /// 结构化更新: 表单里留空的密码等敏感字段保留已存值, 改账号
   /// 不用重填密码 (#r9bsit)。
+  /// validityTouched 为 true 时才带 validity_days: 正整数 = 从这次
+  /// 保存起重新计时, null = 永不过期; 不带则保持原计时不变。
   Future<SecretEntry> putSecret({
     required String name,
     required String value,
     List<String>? agentIds,
     bool keepSensitiveFields = false,
+    int? validityDays,
+    bool validityTouched = false,
   }) async {
     final Map<String, dynamic> data = await post(
       '/secrets',
@@ -196,9 +200,39 @@ class ApiClient {
         'value': value,
         if (agentIds != null) 'agent_ids': agentIds,
         if (keepSensitiveFields) 'keep_sensitive_fields': true,
+        if (validityTouched) 'validity_days': validityDays,
       },
     );
     return SecretEntry.fromJson(data);
+  }
+
+  /// 只改有效期不重填密钥值: 正整数重新计时, null 永不过期。
+  Future<SecretEntry> setSecretExpiry(
+    String name,
+    int? validityDays,
+  ) async {
+    final Map<String, dynamic> data = await put(
+      '/secrets/${_enc(name)}/expiry',
+      data: <String, dynamic>{'validity_days': validityDays},
+    );
+    return SecretEntry.fromJson(data);
+  }
+
+  /// 领到期提醒 (到期前 7/3/1 天各一条, 每条只发一次)。
+  /// 旧版 Hub 没有这个接口时返回空, 不挡密钥页加载。
+  Future<List<SecretExpiryReminder>> fetchSecretExpiryReminders() async {
+    try {
+      final Map<String, dynamic> data =
+          await get('/secrets/expiry-reminders');
+      final Object? raw = data['reminders'];
+      if (raw is! List) return const <SecretExpiryReminder>[];
+      return raw
+          .whereType<Map<String, dynamic>>()
+          .map(SecretExpiryReminder.fromJson)
+          .toList();
+    } catch (_) {
+      return const <SecretExpiryReminder>[];
+    }
   }
 
   Future<SecretEntry> setSecretGrants(
