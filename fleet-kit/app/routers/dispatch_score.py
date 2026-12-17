@@ -45,7 +45,18 @@ def dispatch_quota_sync(body: dict = Body(...),
     No provider is called and no credential is accepted here."""
     from app import quota_sync
 
-    return quota_sync.sync(auth["tenant_id"], body.get("rows") or [])
+    # Absent/non-list rows must fail visibly, never silently sync
+    # zero: only an explicit empty list means "nothing to sync".
+    # The GET /dispatch/quota export shape ({"snapshots": [...]})
+    # is not a sync input and is rejected, not dropped.
+    if "rows" not in body:
+        reason = ("rows is required: send {\"rows\": [...]}; "
+                  "the snapshots export shape is not accepted"
+                  if "snapshots" in body else
+                  "rows is required: send {\"rows\": [...]}")
+        return {"synced": 0, "stale_ignored": 0, "stale_synced": 0,
+                "rejected": [{"index": -1, "reason": reason}]}
+    return quota_sync.sync(auth["tenant_id"], body["rows"])
 
 
 @router.get("/dispatch/quota")

@@ -80,7 +80,8 @@ def test_sync_pick_highest_remaining(client):
         _row("slow", 0.5, account_ref="acc-slow-2"),
     ]})
     assert r.status_code == 200, r.text
-    assert r.json() == {"synced": 3, "stale_ignored": 0, "rejected": []}
+    assert r.json() == {"synced": 3, "stale_ignored": 0,
+                        "stale_synced": 0, "rejected": []}
     pick = client.get("/dispatch/quota/pick", headers=ADMIN).json()
     assert pick["auto_switch"] is False
     assert pick["pick"]["agent_id"] == "slow"
@@ -172,3 +173,211 @@ def test_agent_key_cannot_sync_quota(client):
     r = client.post("/dispatch/quota-sync", headers=AGENT,
                     json={"rows": [_row("fast", 1.0)]})
     assert r.status_code == 403, r.text
+
+
+def test_rows_shape_matrix_never_silently_succeeds(client):
+    # B2: absent/falsy/non-list rows and the snapshots export shape
+    # are visible rejections; only explicit [] syncs zero cleanly.
+    for body in ({}, {"rows": ""}, {"rows": 0}, {"rows": False},
+                 {"rows": {}}, {"rows": "x"}, {"rows": None},
+                 {"snapshots": [_row("fast", 0.5)]}):
+        r = client.post("/dispatch/quota-sync", headers=ADMIN,
+                        json=body)
+        assert r.status_code == 200, (body, r.text)
+        out = r.json()
+        assert out["synced"] == 0 and out["rejected"], (body, out)
+    r = client.post("/dispatch/quota-sync", headers=ADMIN,
+                    json={"rows": []})
+    assert r.json() == {"synced": 0, "stale_ignored": 0,
+                        "stale_synced": 0, "rejected": []}
+    assert quota_sync.sync("tenant-a", None)["rejected"]
+
+
+def test_concurrent_sync_never_rewinds(client):
+    # B1: racing newer/older syncs for one account always keep the
+    # newer observed snapshot.
+    import threading
+
+    for trial in range(20):
+        account = f"acc-race-{trial}"
+        newer = _row("fast", 0.8, hours_ago=1, account_ref=account)
+        older = _row("fast", 0.1, hours_ago=5, account_ref=account)
+        barrier = threading.Barrier(2)
+
+        def run(row):
+            barrier.wait()
+            quota_sync.sync("tenant-a", [row])
+
+        threads = [threading.Thread(target=run, args=(r,))
+                   for r in (newer, older)]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join()
+        snap = [s for s in quota_sync.snapshots("tenant-a")["snapshots"]
+                if s["account_ref"] == account][0]
+        assert snap["remaining_ratio"] == 0.8, (trial, snap)
+
+
+def test_equal_observed_at_last_writer_wins(client):
+    observed = (_now() - timedelta(hours=1)).isoformat()
+    quota_sync.sync("tenant-a", [_row("fast", 0.8,
+                                      observed_at=observed)])
+    out = quota_sync.sync("tenant-a", [_row("fast", 0.5,
+                                            observed_at=observed)])
+    assert out["synced"] == 1 and out["stale_ignored"] == 0
+    snap = quota_sync.snapshots("tenant-a")["snapshots"][0]
+    assert snap["remaining_ratio"] == 0.5
+
+
+def _insert_raw(account_ref, ratio, remaining=None, limit=None,
+                observed=None, reset=None):
+    with storage.connect() as conn:
+        quota_sync.ensure_table(conn)
+        conn.execute(
+            "INSERT OR REPLACE INTO quota_snapshots (tenant_id,"
+            " agent_id, account_ref, provider, source, remaining,"
+            " quota_limit, remaining_ratio, unit, reset_at,"
+            " observed_at, synced_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            ("tenant-a", "fast", account_ref, "example",
+             "official_api", remaining, limit, ratio, "points",
+             reset, observed or _now().isoformat(),
+             _now().isoformat()))
+        conn.commit()
+
+
+def test_bad_stored_values_fail_closed(client):
+    # B3: text/Inf/out-of-range ratios and bad amounts written
+    # directly to the DB never 500, never read fresh/pickable.
+    _complete(client, "fast")
+    _insert_raw("acc-text", "abc")
+    _insert_raw("acc-inf", float("inf"))
+    _insert_raw("acc-over", 5.0)
+    _insert_raw("acc-amount", 0.5, remaining="lots", limit=10)
+    _insert_raw("acc-reset", 0.5, reset="not-a-time")
+    r = client.get("/dispatch/quota", headers=ADMIN)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["degraded"] is True and body["degraded_count"] == 5
+    for snap in body["snapshots"]:
+        assert snap["status"] == "unknown", snap
+        assert snap["degraded"] is True and snap["error"]
+        assert snap["remaining_ratio"] is None
+        assert snap["last_remaining_ratio"] is None
+    pick = client.get("/dispatch/quota/pick", headers=ADMIN)
+    assert pick.status_code == 200, pick.text
+    assert pick.json()["pick"] is None
+    assert pick.json()["degraded"] is True
+    rec = dispatch_score.recommend("tenant-a", "REQUIRED")
+    assert rec["quota_degraded"] is True and rec["quota_error"]
+    entry = rec["recommendations"][0]
+    assert entry["agent_id"] == "fast"
+    assert entry["quota"]["status"] == "unknown"
+    assert entry["quota_bonus"] == 0.0
+    assert rec["blocked_by_quota"] == []
+
+
+def test_recommend_surfaces_quota_lookup_failure(client, monkeypatch):
+    _complete(client, "fast")
+    quota_sync.sync("tenant-a", [_row("fast", 0.0)])
+
+    def boom(tenant_id, now=None):
+        raise RuntimeError("db gone")
+
+    monkeypatch.setattr(quota_sync, "best_by_agent", boom)
+    rec = dispatch_score.recommend("tenant-a", "REQUIRED")
+    assert rec["quota_degraded"] is True
+    assert "RuntimeError" in rec["quota_error"]
+    entry = rec["recommendations"][0]
+    assert entry["quota"]["status"] == "unknown"
+    assert entry["quota"]["degraded"] is True
+    assert entry["quota_bonus"] == 0.0
+
+
+def test_secret_screening_recursive_and_values(client):
+    # B4: nested keys, separator variants, bearer/private/session
+    # spellings, and secret-shaped stored values are all refused.
+    rows = [
+        _row("fast", 0.5, meta={"api_key": "x"}),
+        _row("fast", 0.5, meta={"nested": [{"x-api-key": "x"}]}),
+        _row("fast", 0.5, bearer="x"),
+        _row("fast", 0.5, private_key="x"),
+        _row("fast", 0.5, session_id="x"),
+        _row("fast", 0.5, **{"x-api-key": "x"}),
+        _row("fast", 0.5, account_ref="sk-live-1234567890abcdef"),
+        _row("fast", 0.5, account_ref="a" * 40),
+        _row("fast", 0.5, account_ref="0123456789abcdef" * 4),
+        _row("fast", 0.5, provider="Bearer abcdefghij"),
+        _row("fast", 0.5, remaining=5, limit=10, unit="api_key=xyz"),
+        _row("fast", 0.5, note="ghp_" + "A" * 30),
+    ]
+    out = quota_sync.sync("tenant-a", rows)
+    assert out["synced"] == 0, out
+    assert len(out["rejected"]) == len(rows), out
+    # A plain UUID account_ref is an identifier, not a secret.
+    out = quota_sync.sync("tenant-a", [_row(
+        "fast", 0.5,
+        account_ref="123e4567-e89b-12d3-a456-426614174000")])
+    assert out["synced"] == 1, out
+
+
+def test_pick_tie_breaks_by_reset_instant(client):
+    # M1: 2026-12-18T00:00+09:00 is the earlier instant even though
+    # its raw string sorts after 2026-12-17T20:00Z. Observed times
+    # are pinned before both resets; read at a fixed now.
+    observed = "2026-12-17T10:00:00+00:00"
+    quota_sync.sync("tenant-a", [
+        _row("fast", 0.5, account_ref="acc-later",
+             observed_at=observed, reset_at="2026-12-17T20:00:00Z"),
+        _row("fast", 0.5, account_ref="acc-earlier",
+             observed_at=observed,
+             reset_at="2026-12-18T00:00:00+09:00"),
+    ], now=datetime(2026, 12, 17, 12, tzinfo=timezone.utc))
+    pick = quota_sync.pick_account(
+        "tenant-a", agent_id="fast",
+        now=datetime(2026, 12, 17, 12, tzinfo=timezone.utc))
+    assert pick["pick"]["account_ref"] == "acc-earlier"
+    # M7: best_by_agent uses the same tie order as pick.
+    best = quota_sync.best_by_agent(
+        "tenant-a",
+        now=datetime(2026, 12, 17, 12, tzinfo=timezone.utc))
+    assert best["fast"]["account_ref"] == "acc-earlier"
+
+
+def test_tiny_remainder_is_not_exhausted(client):
+    # M2: remaining=1 of limit=1e15 keeps full ratio precision.
+    out = quota_sync.sync("tenant-a", [_row(
+        "fast", None, remaining=1, limit=10 ** 15, unit="points")])
+    assert out["synced"] == 1, out
+    snap = quota_sync.snapshots("tenant-a")["snapshots"][0]
+    assert snap["status"] == "fresh", snap
+    assert snap["remaining"] == 1.0
+    assert 0 < snap["remaining_ratio"] < 1e-12
+
+
+def test_pick_nonexistent_agent_and_ancient_stale_flag(client):
+    # M4: nonexistent agent is distinct from no-quota.
+    pick = quota_sync.pick_account("tenant-a", agent_id="ghost")
+    assert pick["pick"] is None and pick["agent_exists"] is False
+    assert pick["error"]
+    pick = quota_sync.pick_account("tenant-a", agent_id="fast")
+    assert pick["pick"] is None and pick["agent_exists"] is True
+    assert pick["error"] is None
+    # M5: an ancient snapshot syncs but is flagged stale_synced.
+    out = quota_sync.sync("tenant-a", [_row("fast", 0.9,
+                                            hours_ago=24 * 30)])
+    assert out["synced"] == 1 and out["stale_synced"] == 1
+    snap = quota_sync.snapshots("tenant-a")["snapshots"][0]
+    assert snap["status"] == "stale"
+
+
+def test_naive_timestamp_read_as_utc(client):
+    # M3 (documented): naive observed_at is interpreted as UTC.
+    naive = (_now() - timedelta(hours=1)).replace(
+        tzinfo=None).isoformat()
+    out = quota_sync.sync("tenant-a", [_row("fast", 0.5,
+                                            observed_at=naive)])
+    assert out["synced"] == 1, out
+    snap = quota_sync.snapshots("tenant-a")["snapshots"][0]
+    assert snap["status"] == "fresh"
+    assert snap["observed_at"].endswith("+00:00")

@@ -105,3 +105,33 @@ and never accepts credentials (secret-shaped fields are rejected).
   with the most quota left (ties: sooner reset first),
   auto_switch=false. Coordinator approval still required; nothing
   is switched or dispatched automatically.
+
+- Quota sync hardening (PR #303 review fixes): `rows` is required
+  and must be a list -- absent/falsy/non-list rows and the
+  `{"snapshots": [...]}` export shape are visible rejections, only
+  an explicit `[]` syncs zero. Concurrent syncs cannot rewind a
+  snapshot (conditional upsert inside BEGIN IMMEDIATE); an older
+  observed_at is stale_ignored, equal observed_at is
+  last-writer-wins. Accepted-but-already-stale rows are counted as
+  stale_synced. Secret screening is recursive over nested keys with
+  separator-normalized matching (api-key/bearer/private_key/
+  session_id spellings included) and rejects secret-shaped values
+  in stored text fields (account_ref/provider/unit).
+- Quota read path is fail-closed: a stored row with a non-finite or
+  out-of-[0,1] ratio, bad amounts, or unparseable timestamps reads
+  as status unknown with degraded=true and an error reason -- never
+  fresh, pickable, or bonus-bearing, and never a 500. Snapshots,
+  pick, and recommend expose degraded/quota_degraded plus
+  quota_error instead of silently labelling agents unknown.
+  Exhaustion is derived from remaining == 0 when amounts are
+  present and ratios keep full precision, so remaining=1 of
+  limit=1e15 is fresh, not exhausted.
+- Quota conventions: naive/date-only timestamps are interpreted as
+  UTC (explicit offsets recommended); TTL env is clamped to
+  1..720h and the quota bonus weight to 0..10; pick and
+  best-by-agent share one tie order (highest usable ratio, sooner
+  reset instant, then account_ref); pick for a nonexistent agent
+  returns agent_exists=false with an error, distinct from an
+  existing agent with no usable quota. Audit limitation (M6): only
+  the latest snapshot per account is retained with
+  source/observed_at/synced_at; no actor/history/rejection log yet.

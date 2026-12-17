@@ -174,6 +174,7 @@ def _rows(tenant_id, window_days):
 
 
 def _quota_weight():
+    """Quota bonus weight; env value clamped to 0..10."""
     import os
     try:
         value = float(os.environ.get("OCTOPUS_DISPATCH_W_QUOTA", "") or 0.2)
@@ -260,19 +261,43 @@ def recommend(tenant_id, task_type, window_days=28, limit=5):
     from app import quota_sync
 
     table = scores(tenant_id, window_days=window_days, task_type=task_type)
+    quota_degraded = False
+    quota_error = None
     try:
         quota_by_agent = quota_sync.best_by_agent(tenant_id)
-    except Exception:
+        if getattr(quota_by_agent, "degraded_count", 0):
+            quota_degraded = True
+            quota_error = getattr(quota_by_agent,
+                                  "degraded_error", None) \
+                or "quota snapshot degraded"
+    except Exception as exc:
+        # Fail visible, not silent: agents fall back to unknown
+        # quota (no bonus, no block) but the response says the
+        # quota read degraded instead of pretending unknown is truth.
         quota_by_agent = {}
+        quota_degraded = True
+        quota_error = f"quota lookup failed: {type(exc).__name__}"
     w_quota = _quota_weight()
     ranked, unranked, blocked = [], [], []
     for entry in table["scores"]:
         quota = quota_by_agent.get(entry["agent_id"]) or {
-            "status": "unknown", "remaining_ratio": None}
+            "status": "unknown", "remaining_ratio": None,
+            "degraded": quota_degraded, "error": quota_error}
         entry["quota"] = quota
+        if quota.get("degraded"):
+            quota_degraded = True
+            quota_error = quota_error or quota.get("error")
         ratio = quota.get("remaining_ratio")
+        # Defensive: a fresh label with a non-finite/out-of-range
+        # ratio earns no bonus and flags the response degraded.
+        ratio_ok = (isinstance(ratio, (int, float))
+                    and not isinstance(ratio, bool)
+                    and math.isfinite(ratio) and 0.0 <= ratio <= 1.0)
+        if quota.get("status") == "fresh" and not ratio_ok:
+            quota_degraded = True
+            quota_error = quota_error or "quota ratio invalid"
         bonus = (round(w_quota * ratio, 4)
-                 if quota.get("status") == "fresh" and ratio is not None
+                 if quota.get("status") == "fresh" and ratio_ok
                  else 0.0)
         entry["quota_bonus"] = bonus
         entry["combined_score"] = (
@@ -289,6 +314,8 @@ def recommend(tenant_id, task_type, window_days=28, limit=5):
         "task_type": task_type, "window_days": window_days,
         "auto_dispatch": False,
         "quota_weight": w_quota,
+        "quota_degraded": quota_degraded,
+        "quota_error": quota_error,
         "recommendations": ranked[:limit],
         "insufficient_sample": unranked,
         "blocked_by_quota": blocked,
