@@ -221,6 +221,8 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
     name: 'YouTube',
     description: tr('频道与视频 (只读)'),
     authKind: ThirdPartyAuthKind.apiKey,
+    // 频道名非唯一、可改名, 只是展示; 去重认频道 id / 邮箱身份。
+    labelIsIdentity: false,
     keyHint: tr('Google OAuth 访问令牌 (备路)'),
     googleSignIn: true,
     googleScope: 'openid email profile '
@@ -284,6 +286,7 @@ ThirdPartyConnectorDef geminiApiKeyDef = ThirdPartyConnectorDef(
   name: 'Gemini',
   description: tr('Gemini 本体未支持: API 密钥只是模型凭据 (旧入口仅清理)'),
   authKind: ThirdPartyAuthKind.apiKey,
+  labelIsIdentity: false,
   keyHint: tr('Gemini API 密钥'),
   keyHelp: tr('Gemini API 密钥只是模型凭据, 不带历史会话/任务, ') +
       tr('不是 Gemini 本体连接。旧入口已移除, 这里只清理已存密钥。'),
@@ -303,6 +306,7 @@ class ThirdPartyAccount {
     this.accountLabel,
     this.connectedAt,
     this.baseUrl,
+    this.identities = const <String>[],
   });
 
   /// 本机生成的账号条目 id (只用于区分条目与存密钥, 不是对方账号 id)。
@@ -313,6 +317,11 @@ class ThirdPartyAccount {
   final String? accountLabel;
   final DateTime? connectedAt;
   final String? baseUrl;
+
+  /// 稳定账号身份 (带命名空间, 如 youtube-channel:UC... /
+  /// email:a@example.com), 只用于去重合并, 不展示。label 只是
+  /// 展示文案 (频道名可重名可改名), 不得拿它当身份。
+  final List<String> identities;
 
   String get displayLabel {
     final String? label = accountLabel;
@@ -392,9 +401,21 @@ class FlutterSecureSecretStore implements SecretStore {
       (await _storage.readAll()).keys.toList();
 }
 
-/// 拿密钥向对方验一次, 返回账号标识 (可为空); 失败抛
+/// 校验一次的结果: label 只作展示, identities 是稳定账号身份
+/// (可为空 = 身份定不了, 去重不得靠 label 猜)。
+class ThirdPartyVerifiedAccount {
+  const ThirdPartyVerifiedAccount({
+    this.label,
+    this.identities = const <String>[],
+  });
+
+  final String? label;
+  final List<String> identities;
+}
+
+/// 拿密钥向对方验一次, 返回展示标识与稳定身份; 失败抛
 /// [ThirdPartyConnectException]。
-typedef ThirdPartyVerifier = Future<String?> Function(
+typedef ThirdPartyVerifier = Future<ThirdPartyVerifiedAccount?> Function(
   ThirdPartyConnectorDef def,
   String key,
 );
@@ -434,11 +455,21 @@ class ThirdPartyConnectorStore {
                   return v is String && v.trim().isNotEmpty ? v.trim() : null;
                 }
 
+                final Object? rawIdentities = m['identities'];
+                final List<String> identities = rawIdentities is List
+                    ? rawIdentities
+                          .whereType<String>()
+                          .map((String e) => e.trim())
+                          .where((String e) => e.isNotEmpty)
+                          .toList()
+                    : <String>[];
+                final String? label = text('label');
                 return ThirdPartyAccount(
                   accountId: text('id') ?? '',
-                  accountLabel: text('label'),
+                  accountLabel: label,
                   connectedAt: DateTime.tryParse(text('at') ?? ''),
                   baseUrl: text('baseUrl'),
+                  identities: _withDerivedIdentity(def, label, identities),
                 );
               })
               .where((ThirdPartyAccount a) => a.accountId.isNotEmpty)
@@ -455,14 +486,37 @@ class ThirdPartyConnectorStore {
     final String? at = await _secrets.read(_atKey(def.id));
     final bool legacy = key != null && key.trim().isNotEmpty;
     if (!legacy) return <ThirdPartyAccount>[];
+    final String? legacyLabel = await _secrets.read(_labelKey(def.id));
     return <ThirdPartyAccount>[
       ThirdPartyAccount(
         accountId: 'legacy',
-        accountLabel: await _secrets.read(_labelKey(def.id)),
+        accountLabel: legacyLabel,
         connectedAt: DateTime.tryParse(at ?? ''),
         baseUrl: await _secrets.read(_urlKey(def.id)),
+        identities: _withDerivedIdentity(
+          def,
+          legacyLabel,
+          const <String>[],
+        ),
       ),
     ];
+  }
+
+  /// 旧条目无 identities 时的身份回填派生: YouTube 旧一键条目
+  /// label 是邮箱 (当时即身份), 派生 email 身份供下次校验合并
+  /// 回填频道 id; 旧粘贴条目 label 是频道名, 非身份, 不派生
+  /// (宁重复勿误覆盖)。
+  static List<String> _withDerivedIdentity(
+    ThirdPartyConnectorDef def,
+    String? label,
+    List<String> identities,
+  ) {
+    if (identities.isNotEmpty || def.id != 'youtube') return identities;
+    final String clean = (label ?? '').trim().toLowerCase();
+    if (RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(clean)) {
+      return <String>['email:$clean'];
+    }
+    return identities;
   }
 
   Future<void> _writeAccounts(
@@ -480,6 +534,7 @@ class ThirdPartyConnectorStore {
                 if (a.connectedAt != null)
                   'at': a.connectedAt!.toIso8601String(),
                 if (a.baseUrl != null) 'baseUrl': a.baseUrl,
+                if (a.identities.isNotEmpty) 'identities': a.identities,
               },
             )
             .toList(),
@@ -611,8 +666,13 @@ class ThirdPartyConnectorStore {
     if (key.isEmpty) {
       throw ThirdPartyConnectException(tr('请先粘贴密钥'));
     }
-    final String? label = await _verifier(def, key);
-    return _saveAccount(def, key, label: label);
+    final ThirdPartyVerifiedAccount? verified = await _verifier(def, key);
+    return _saveAccount(
+      def,
+      key,
+      label: verified?.label,
+      identities: verified?.identities ?? const <String>[],
+    );
   }
 
   /// 已在别处完成校验的连接直接落盘 (如 Google 一键登录拿到的令牌包:
@@ -622,14 +682,27 @@ class ThirdPartyConnectorStore {
     ThirdPartyConnectorDef def,
     String secretValue, {
     required String? label,
+    List<String> identities = const <String>[],
   }) {
     if (!def.canConnect) {
       throw ThirdPartyConnectException(trf('{0} 即将支持, 还不能连接', <Object?>[def.name]));
     }
+    if (def.id == 'youtube') {
+      // YouTube 必须走 connectGoogleTokens: 先断言 readonly
+      // scope 并校验频道, 不许绕过校验直接落盘。
+      throw ThirdPartyConnectException(
+        tr('YouTube 请用 Google 登录连接, 不能直接保存令牌'),
+      );
+    }
     if (secretValue.trim().isEmpty) {
       throw ThirdPartyConnectException(tr('没有拿到令牌, 请重试'));
     }
-    return _saveAccount(def, secretValue.trim(), label: label);
+    return _saveAccount(
+      def,
+      secretValue.trim(),
+      label: label,
+      identities: identities,
+    );
   }
 
   /// Google 一键登录落盘: YouTube 必须先断言 granted scope 含
@@ -652,6 +725,7 @@ class ThirdPartyConnectorStore {
       throw ThirdPartyConnectException(tr('没有拿到令牌, 请重试'));
     }
     String? cleanLabel = label;
+    List<String> identities = const <String>[];
     if (def.id == 'youtube') {
       final Set<String> scopes = grantedScope
           .split(RegExp(r'\s+'))
@@ -664,69 +738,134 @@ class ThirdPartyConnectorStore {
           tr('没有拿到 YouTube 只读权限, 请重新登录并允许该权限'),
         );
       }
-      final String? channel = await _verifier(def, accessToken.trim());
+      final ThirdPartyVerifiedAccount? channel =
+          await _verifier(def, accessToken.trim());
       if (cleanLabel == null || cleanLabel.trim().isEmpty) {
-        cleanLabel = channel;
+        cleanLabel = channel?.label;
       }
+      // 身份认频道 id + 邮箱 (任一相交即同账号, 跨粘贴/一键
+      // 两路可合并); 两者都定不了时 identities 为空, 新增不覆盖。
+      identities = <String>[
+        ...?channel?.identities,
+        if (label != null && label.trim().isNotEmpty)
+          'email:${label.trim().toLowerCase()}',
+      ];
     }
-    return _saveAccount(def, secretValue.trim(), label: cleanLabel);
+    return _saveAccount(
+      def,
+      secretValue.trim(),
+      label: cleanLabel,
+      identities: identities,
+    );
   }
 
   Future<ThirdPartyConnection> _saveAccount(
     ThirdPartyConnectorDef def,
     String key, {
     required String? label,
+    List<String> identities = const <String>[],
   }) async {
     final String? cleanLabel = label == null || label.trim().isEmpty
         ? null
         : label.trim();
+    final List<String> cleanIdentities = identities
+        .map((String e) => e.trim())
+        .where((String e) => e.isNotEmpty)
+        .toSet()
+        .toList();
     final DateTime now = DateTime.now();
     final List<ThirdPartyAccount> accounts = await _readAccounts(def);
-    // 去重先认密钥本身: 同一把密钥重连只更新自己条目 (模型数变化
-    // 也不新增)。label 只在它是账号身份时才参与去重, 模型 API 的
-    // 「可用模型 N 个」不是身份, 不同密钥同模型数不得互相覆盖。
-    int existing = -1;
-    if (key.isNotEmpty) {
-      for (int i = 0; i < accounts.length; i++) {
-        final String? stored = accounts[i].accountId == 'legacy'
-            ? await _secrets.read(_keyKey(def.id))
-            : await _secrets.read(
-                _accountKeyKey(def.id, accounts[i].accountId),
-              );
+    // 去重认三件事, label 只在它本身是身份时才算 (模型 API 的
+    // 「可用模型 N 个」、YouTube 频道名都不是身份):
+    // 1) 稳定身份相交 (频道 id / 邮箱); 2) 同一把密钥;
+    // 3) labelIsIdentity 的 label 相同。
+    // 命中的全部条目合并为一条 (顺手清同密钥/跨路重复), 其余
+    // 条目与密钥槽删除; 身份定不了且无命中时新增, 不覆盖别人。
+    final Set<int> identityHits = <int>{};
+    final Set<int> keyHits = <int>{};
+    final Set<int> labelHits = <int>{};
+    for (int i = 0; i < accounts.length; i++) {
+      if (cleanIdentities.isNotEmpty &&
+          accounts[i].identities.any(cleanIdentities.contains)) {
+        identityHits.add(i);
+      }
+      if (def.labelIsIdentity &&
+          cleanLabel != null &&
+          accounts[i].accountLabel == cleanLabel) {
+        labelHits.add(i);
+      }
+      if (key.isNotEmpty) {
+        // legacy 扫描镜像 readKey 解析序: per-account 槽优先,
+        // 旧单账号槽兜底 (迁移后旧槽已清, 只读旧槽会漏判重复)。
+        String? stored;
+        if (accounts[i].accountId == 'legacy') {
+          stored = await _secrets.read(_accountKeyKey(def.id, 'legacy'));
+          stored ??= await _secrets.read(_keyKey(def.id));
+        } else {
+          stored = await _secrets.read(
+            _accountKeyKey(def.id, accounts[i].accountId),
+          );
+        }
         if (stored != null && stored.trim() == key) {
-          existing = i;
-          break;
+          keyHits.add(i);
         }
       }
     }
-    if (existing < 0 && def.labelIsIdentity) {
-      existing = accounts.indexWhere(
-        (ThirdPartyAccount a) =>
-            a.accountLabel == cleanLabel && cleanLabel != null,
-      );
+    final Set<int> hits = <int>{...identityHits, ...keyHits, ...labelHits};
+    // 幸存者优先身份命中, 其次同密钥, 再 label; 同级取靠前条目。
+    int survivor = -1;
+    for (final Set<int> tier in <Set<int>>[identityHits, keyHits, labelHits]) {
+      if (tier.isNotEmpty) {
+        survivor = tier.reduce((int a, int b) => a < b ? a : b);
+        break;
+      }
     }
-    final String accountId = existing >= 0
-        ? accounts[existing].accountId
+    final String accountId = survivor >= 0
+        ? accounts[survivor].accountId
         : 'acct-${now.microsecondsSinceEpoch.toRadixString(36)}';
+    // 合并身份并集: 旧条目无身份时这次校验回填, 不丢已有身份。
+    final List<String> mergedIdentities = <String>{
+      if (survivor >= 0) ...accounts[survivor].identities,
+      for (final int i in hits) ...accounts[i].identities,
+      ...cleanIdentities,
+    }.toList();
     final ThirdPartyAccount account = ThirdPartyAccount(
       accountId: accountId,
       accountLabel: cleanLabel,
       connectedAt: now,
+      baseUrl: survivor >= 0 ? accounts[survivor].baseUrl : null,
+      identities: mergedIdentities,
     );
-    if (existing >= 0) {
-      accounts[existing] = account;
-    } else {
-      accounts.add(account);
+    final List<ThirdPartyAccount> kept = <ThirdPartyAccount>[];
+    final List<String> removedIds = <String>[];
+    for (int i = 0; i < accounts.length; i++) {
+      if (i == survivor) {
+        kept.add(account);
+      } else if (hits.contains(i)) {
+        removedIds.add(accounts[i].accountId);
+      } else {
+        kept.add(accounts[i]);
+      }
     }
-    // 旧单账号密钥搬进它自己的账号键, 再清旧键。
-    if (accounts.any((ThirdPartyAccount a) => a.accountId == 'legacy') &&
+    if (survivor < 0) kept.add(account);
+    for (final String removedId in removedIds) {
+      await _secrets.delete(_accountKeyKey(def.id, removedId));
+    }
+    // 旧单账号密钥搬进它自己的账号键, 再清旧键; per-account 槽
+    // 已有密钥时不拿旧槽覆盖 (与 readKey 优先序一致)。
+    if (kept.any((ThirdPartyAccount a) => a.accountId == 'legacy') &&
         accountId != 'legacy') {
-      final String? legacyKey = await _secrets.read(_keyKey(def.id));
-      if (legacyKey != null && legacyKey.trim().isNotEmpty) {
-        await _secrets.write(
-          _accountKeyKey(def.id, 'legacy'),
-          legacyKey.trim(),
-        );
+      final String? moved = await _secrets.read(
+        _accountKeyKey(def.id, 'legacy'),
+      );
+      if (moved == null || moved.trim().isEmpty) {
+        final String? legacyKey = await _secrets.read(_keyKey(def.id));
+        if (legacyKey != null && legacyKey.trim().isNotEmpty) {
+          await _secrets.write(
+            _accountKeyKey(def.id, 'legacy'),
+            legacyKey.trim(),
+          );
+        }
       }
     }
     if (key.isEmpty) {
@@ -734,9 +873,9 @@ class ThirdPartyConnectorStore {
     } else {
       await _secrets.write(_accountKeyKey(def.id, accountId), key);
     }
-    await _writeAccounts(def, accounts);
+    await _writeAccounts(def, kept);
     await _clearLegacy(def);
-    return ThirdPartyConnection(def: def, accounts: accounts);
+    return ThirdPartyConnection(def: def, accounts: kept);
   }
 
   /// 断开单个账号: 只删这个账号的密钥与条目, 别的账号不受影响。
@@ -906,9 +1045,29 @@ String? youtubeAccountLabel(Object? data) {
   return null;
 }
 
+/// YouTube channels?mine=true 响应 -> 展示频道名 + 稳定频道 id
+/// 身份; 无频道/id 时身份为空 (连接本身仍以 HTTP 200 为准,
+/// 去重时身份定不了就新增, 不拿频道名覆盖)。
+ThirdPartyVerifiedAccount youtubeVerifiedAccount(Object? data) {
+  String? channelId;
+  if (data is Map && data['items'] is List) {
+    final List<dynamic> items = data['items'] as List<dynamic>;
+    if (items.isNotEmpty && items.first is Map) {
+      final Object? id = (items.first as Map)['id'];
+      if (id is String && id.trim().isNotEmpty) channelId = id.trim();
+    }
+  }
+  return ThirdPartyVerifiedAccount(
+    label: youtubeAccountLabel(data),
+    identities: channelId == null
+        ? const <String>[]
+        : <String>['youtube-channel:$channelId'],
+  );
+}
+
 /// 默认校验: 直连对方官方接口, 密钥只进 Authorization 头,
 /// 不进 URL、不进日志。报错文案不带密钥与响应原文。
-Future<String?> verifyThirdPartyKey(
+Future<ThirdPartyVerifiedAccount?> verifyThirdPartyKey(
   ThirdPartyConnectorDef def,
   String key, {
   Dio? dio,
@@ -936,7 +1095,9 @@ Future<String?> verifyThirdPartyKey(
           ),
         );
         _throwForStatus(def, resp.statusCode);
-        return githubAccountLabel(resp.data);
+        return ThirdPartyVerifiedAccount(
+          label: githubAccountLabel(resp.data),
+        );
       case 'crosswalk':
         final Response<dynamic> resp = await client.post<dynamic>(
           'https://mcp.crosswalk.to/v1/account',
@@ -949,7 +1110,9 @@ Future<String?> verifyThirdPartyKey(
           ),
         );
         _throwForStatus(def, resp.statusCode);
-        return crosswalkAccountLabel(resp.data);
+        return ThirdPartyVerifiedAccount(
+          label: crosswalkAccountLabel(resp.data),
+        );
       case 'gemini':
         final Response<dynamic> resp = await client.get<dynamic>(
           'https://generativelanguage.googleapis.com/v1beta/models',
@@ -958,7 +1121,9 @@ Future<String?> verifyThirdPartyKey(
           ),
         );
         _throwForStatus(def, resp.statusCode);
-        return geminiAccountLabel(resp.data);
+        return ThirdPartyVerifiedAccount(
+          label: geminiAccountLabel(resp.data),
+        );
       case 'gmail':
         final Response<dynamic> resp = await client.get<dynamic>(
           'https://gmail.googleapis.com/gmail/v1/users/me/profile',
@@ -972,7 +1137,9 @@ Future<String?> verifyThirdPartyKey(
           );
         }
         _throwForStatus(def, resp.statusCode);
-        return gmailAccountLabel(resp.data);
+        return ThirdPartyVerifiedAccount(
+          label: gmailAccountLabel(resp.data),
+        );
       case 'notion':
         final Response<dynamic> resp = await client.get<dynamic>(
           'https://api.notion.com/v1/users/me',
@@ -984,7 +1151,9 @@ Future<String?> verifyThirdPartyKey(
           ),
         );
         _throwForStatus(def, resp.statusCode);
-        return notionAccountLabel(resp.data);
+        return ThirdPartyVerifiedAccount(
+          label: notionAccountLabel(resp.data),
+        );
       case 'slack':
         final Response<dynamic> resp = await client.post<dynamic>(
           'https://slack.com/api/auth.test',
@@ -997,7 +1166,9 @@ Future<String?> verifyThirdPartyKey(
         if (resp.data is! Map || (resp.data as Map)['ok'] != true) {
           throw ThirdPartyConnectException(tr('Slack 拒绝了这个令牌, 请确认令牌没填错、没过期'));
         }
-        return slackAccountLabel(resp.data);
+        return ThirdPartyVerifiedAccount(
+          label: slackAccountLabel(resp.data),
+        );
       case 'google-workspace':
         final Response<dynamic> resp = await client.get<dynamic>(
           'https://www.googleapis.com/oauth2/v3/userinfo',
@@ -1011,7 +1182,9 @@ Future<String?> verifyThirdPartyKey(
           );
         }
         _throwForStatus(def, resp.statusCode);
-        return googleAccountLabel(resp.data);
+        return ThirdPartyVerifiedAccount(
+          label: googleAccountLabel(resp.data),
+        );
       case 'openai-api':
         final Response<dynamic> resp = await client.get<dynamic>(
           'https://api.openai.com/v1/models',
@@ -1020,7 +1193,9 @@ Future<String?> verifyThirdPartyKey(
           ),
         );
         _throwForStatus(def, resp.statusCode);
-        return modelListAccountLabel(resp.data);
+        return ThirdPartyVerifiedAccount(
+          label: modelListAccountLabel(resp.data),
+        );
       case 'anthropic-api':
         final Response<dynamic> resp = await client.get<dynamic>(
           'https://api.anthropic.com/v1/models?limit=1000',
@@ -1032,7 +1207,9 @@ Future<String?> verifyThirdPartyKey(
           ),
         );
         _throwForStatus(def, resp.statusCode);
-        return modelListAccountLabel(resp.data);
+        return ThirdPartyVerifiedAccount(
+          label: modelListAccountLabel(resp.data),
+        );
       case 'grok-api':
         final Response<dynamic> resp = await client.get<dynamic>(
           'https://api.x.ai/v1/models',
@@ -1041,7 +1218,9 @@ Future<String?> verifyThirdPartyKey(
           ),
         );
         _throwForStatus(def, resp.statusCode);
-        return modelListAccountLabel(resp.data);
+        return ThirdPartyVerifiedAccount(
+          label: modelListAccountLabel(resp.data),
+        );
       case 'perplexity-api':
         // 官方 Orchestrator 模型列表探活, 不发带计费的生成请求。
         final Response<dynamic> resp = await client.get<dynamic>(
@@ -1051,7 +1230,9 @@ Future<String?> verifyThirdPartyKey(
           ),
         );
         _throwForStatus(def, resp.statusCode);
-        return modelListAccountLabel(resp.data);
+        return ThirdPartyVerifiedAccount(
+          label: modelListAccountLabel(resp.data),
+        );
       case 'youtube':
         final Response<dynamic> resp = await client.get<dynamic>(
           'https://www.googleapis.com/youtube/v3/channels',
@@ -1069,7 +1250,7 @@ Future<String?> verifyThirdPartyKey(
           );
         }
         _throwForStatus(def, resp.statusCode);
-        return youtubeAccountLabel(resp.data);
+        return youtubeVerifiedAccount(resp.data);
       default:
         throw ThirdPartyConnectException(trf('{0} 即将支持, 还不能连接', <Object?>[def.name]));
     }
@@ -1142,6 +1323,7 @@ class CustomConnector {
             'id': a.accountId,
             if (a.accountLabel != null) 'label': a.accountLabel,
             if (a.connectedAt != null) 'at': a.connectedAt!.toIso8601String(),
+            if (a.identities.isNotEmpty) 'identities': a.identities,
           },
         )
         .toList(),
@@ -1165,6 +1347,7 @@ class CustomConnector {
         if (aid is! String || aid.isEmpty) continue;
         final Object? label = item['label'];
         final Object? at = item['at'];
+        final Object? rawIdentities = item['identities'];
         accounts.add(
           ThirdPartyAccount(
             accountId: aid,
@@ -1172,6 +1355,13 @@ class CustomConnector {
                 ? label.trim()
                 : null,
             connectedAt: DateTime.tryParse(at is String ? at : ''),
+            identities: rawIdentities is List
+                ? rawIdentities
+                      .whereType<String>()
+                      .map((String e) => e.trim())
+                      .where((String e) => e.isNotEmpty)
+                      .toList()
+                : const <String>[],
           ),
         );
       }
