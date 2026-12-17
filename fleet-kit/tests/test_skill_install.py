@@ -179,3 +179,55 @@ def test_install_target_validation_and_uninstall(env):
     r = env.delete("/skills/video-editing/install", headers=TENANT)
     assert r.json()["removed"] == 1  # 只剩 agent-b
     assert env.get("/skills/installed", headers=TENANT).json()["count"] == 0
+
+
+def test_stars_huge_value_clamped_not_500(env):
+    # stars=10**30 写 SQLite INTEGER 曾 OverflowError 把 install 打 500。
+    assert skillpedia._stars_of({"stars": 10**30}) == skillpedia.MAX_STARS
+    INDEX["skills"].append(
+        {"slug": "huge-stars", "name": "huge-stars", "description": "x",
+         "category": "misc", "tags": [], "risk": "low", "stars": 10**30,
+         "md": "https://example.test/api/skills/video-editing.md",
+         "sha256": MD_SHA, "bytes": len(MD.encode())})
+    try:
+        r = env.post("/skills/huge-stars/install",
+                     json={"agent_id": "agent-a"}, headers=TENANT)
+        assert r.status_code == 200, r.text
+        assert r.json()["installs"][0]["stars"] == skillpedia.MAX_STARS
+        assert r.json()["skill"]["stars"] == skillpedia.MAX_STARS
+    finally:
+        INDEX["skills"].pop()
+
+
+def test_risk_non_string_fail_closed(env):
+    # risk=["high"] / {"level": "high"} 等非字符串曾 str() 化绕过拦截。
+    for bad in (["high"], {"level": "high"}, 123, True, None, "", "  "):
+        assert skillpedia.is_dangerous_risk(bad) is True, bad
+    assert skillpedia.is_dangerous_risk("low") is False
+    assert skillpedia.is_dangerous_risk(" High ") is True
+    notice = skillpedia._build_preflight_notice(
+        {"slug": "x", "risk": ["high"]}, "# x\n")
+    assert notice["high_risk"] is True and notice["risk"] == "unknown"
+    INDEX["skills"].append(
+        {"slug": "list-risk", "name": "list-risk", "description": "x",
+         "category": "misc", "tags": [], "risk": ["high"],
+         "md": "https://example.test/api/skills/video-editing.md",
+         "sha256": MD_SHA, "bytes": len(MD.encode())})
+    try:
+        out = skillpedia.search("list-risk")
+        assert out["results"][0]["dangerous"] is True
+        assert out["results"][0]["risk"] == "unknown"
+        r = env.post("/skills/list-risk/install",
+                     json={"agent_id": "agent-a"}, headers=TENANT)
+        assert r.status_code == 409, r.text
+        assert env.get("/skills/installed",
+                       headers=TENANT).json()["count"] == 0
+        r = env.post("/skills/list-risk/install",
+                     json={"agent_id": "agent-a",
+                           "acknowledge_risk": True}, headers=TENANT)
+        assert r.status_code == 200, r.text
+        inst = r.json()["installs"][0]
+        assert inst["risk"] == "unknown"
+        assert inst["risk_acknowledged"] is True
+    finally:
+        INDEX["skills"].pop()

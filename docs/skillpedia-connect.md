@@ -43,8 +43,10 @@ MCP 工具: `search_skills(query, category, limit)`、`get_skill(slug)`、
 - 现行线上索引还没有星标字段时 `stars=null` (未知), 界面显示
   「星标: 暂无数据」, 绝不编造 0。索引加上 `stars`/`star_count`/
   `stargazers_count` 任一字段后 Hub 自动透出, 无需改配置; 畸形值
-  (负数/非整数) 按未知处理。
-- 危险技能拦截: `risk=high/critical/severe` 安装默认 409 拦截
+  (负数/非整数) 按未知处理, 超大值钳制上限不写爆存储。
+- 危险技能拦截: `risk=high/critical/severe` 安装默认 409 拦截;
+  `risk` 缺失/非字符串/空同样 fail-closed 按危险拦截 (展示为
+  `unknown`), 不许畸形分级绕过确认
   (`dangerous_skill_blocked`, 回风险与星标), 星标再多也不放行;
   主人在确认框勾选「我看过风险」后以 `acknowledge_risk=true` 重试
   才落记录, 且确认记入安装记录与审计。
@@ -53,7 +55,10 @@ MCP 工具: `search_skills(query, category, limit)`、`get_skill(slug)`、
   配置全舰队生效) -> 各 agent 本体 `agent_connect.py skills-sync`
   拉自己那份清单, 走既有 skills-install 路径 (slug 白名单、符号
   链接防护、integrity sha256 校验、只写文本不执行) 落到本地
-  `custom-skills/<slug>/SKILL.md`; sha256 未变的跳过。Hub 不替
+  `custom-skills/<slug>/SKILL.md`; sha256 未变的跳过。本地缺失/
+  过期时 sync 先比对当前索引与主人批准的快照: 内容 sha256 变了、
+  或当前 risk 升为危险/畸形且快照未确认, 一律拦截不装并报错,
+  主人在 Octopus 重新安装批准新版后才落盘, 不静默更新。Hub 不替
   agent 写本机文件, 也不执行技能内容。
 
 ## Agent 命令行 (切片 2+3, 0.1.22)

@@ -41,6 +41,30 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+# 与 skillpedia.MAX_STARS 同一上限 (此处不 import skillpedia, 免耦合):
+# 快照落库前再钳一次, 调用方就算绕过归一传进 10**30 也不会把
+# SQLite INTEGER 写爆 OverflowError 变成 install 500。
+_MAX_STARS = 1_000_000_000
+_SQLITE_INT_MAX = 2**63 - 1
+
+
+def _clamp_stars(value: object) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return min(value, _MAX_STARS)
+
+
+def _clamp_bytes(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return 0
+    return min(value, _SQLITE_INT_MAX)
+
+
+def _text(value: object) -> str:
+    """落库文本只收字符串: list/dict 绑定 SQLite 直接 InterfaceError。"""
+    return value if isinstance(value, str) else ""
+
+
 def ensure_table(conn=None) -> None:
     if conn is not None:
         conn.executescript(_TABLE)
@@ -80,17 +104,19 @@ def record_install(tenant_id: str, agent_ids: list[str], skill: dict,
                 " bytes=excluded.bytes,"
                 " risk_acknowledged=excluded.risk_acknowledged,"
                 " updated_at=excluded.updated_at",
-                (tenant_id, agent_id, skill.get("slug") or "",
-                 skill.get("name") or "", skill.get("risk") or "",
-                 skill.get("stars"), integrity.get("sha256") or "",
-                 int(integrity.get("bytes") or 0),
+                (tenant_id, agent_id, _text(skill.get("slug")),
+                 _text(skill.get("name")),
+                 _text(skill.get("risk")) or "unknown",
+                 _clamp_stars(skill.get("stars")),
+                 _text(integrity.get("sha256")),
+                 _clamp_bytes(integrity.get("bytes")),
                  1 if risk_acknowledged else 0, now, now))
         conn.commit()
         for agent_id in agent_ids:
             row = conn.execute(
                 "SELECT * FROM skill_installs WHERE tenant_id=? AND agent_id=?"
                 " AND slug=?",
-                (tenant_id, agent_id, skill.get("slug") or "")).fetchone()
+                (tenant_id, agent_id, _text(skill.get("slug")))).fetchone()
             if row is not None:
                 rows.append(_view(row))
     return rows

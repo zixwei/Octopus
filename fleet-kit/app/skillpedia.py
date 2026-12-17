@@ -339,9 +339,33 @@ STARS_NOTICE = ("Stars are a reputation signal, not a safety signal: "
 # 危险等级: 安装默认拦截, 主人显式确认 (acknowledge_risk) 才放行。
 DANGEROUS_RISKS = ("high", "critical", "severe")
 
+# 星标上限: 索引是外部数据, stars=10**30 这类畸形大数写进 SQLite
+# INTEGER 直接 OverflowError 把 install 打成 500。钳到一个远超真实
+# 星标量级、又稳在 int64 内的上限, 声誉展示不受影响。
+MAX_STARS = 1_000_000_000
+
 
 def is_dangerous_risk(risk: object) -> bool:
-    return str(risk or "").strip().lower() in DANGEROUS_RISKS
+    """危险判定 fail-closed: 非字符串 / 空 risk 一律按危险处理。
+
+    索引条目 risk=["high"] 或 {"level": "high"} 时旧写法 str() 化后
+    不在危险表里, 直接绕过安装拦截; 缺失/畸形的风险分级同样不能
+    默认当安全, 须主人 acknowledge_risk 显式确认才放行。
+    """
+    if not isinstance(risk, str) or not risk.strip():
+        return True
+    return risk.strip().lower() in DANGEROUS_RISKS
+
+
+def _risk_view(entry: dict) -> str:
+    """risk 透出形状: 合法字符串原样, 缺失/非字符串统一 "unknown"。
+
+    原样透出 list/dict 会让安装记录写 SQLite 时绑定失败 (500),
+    也让 UI/agent 拿到没法展示的形状; dangerous 仍按原始值判定
+    (见 is_dangerous_risk), "unknown" 只是展示名, 不是安全背书。
+    """
+    raw = entry.get("risk")
+    return raw if isinstance(raw, str) and raw.strip() else "unknown"
 
 
 def _stars_of(entry: dict) -> int | None:
@@ -357,7 +381,7 @@ def _stars_of(entry: dict) -> int | None:
             continue
         if isinstance(raw, bool) or not isinstance(raw, int) or raw < 0:
             return None
-        return raw
+        return min(raw, MAX_STARS)
     return None
 
 
@@ -365,8 +389,9 @@ def _entry_view(entry: dict, score: int | None = None) -> dict:
     # sha256/hash/size 一并透出, agent 可拿返回全文自验完整性。
     # stars: 见 _stars_of, 无数据为 None; risk 原样透出供分级警告。
     view = {k: entry.get(k) for k in
-            ("slug", "name", "description", "category", "tags", "risk", "url", "md",
+            ("slug", "name", "description", "category", "tags", "url", "md",
              "bytes", "sha256", "hash", "size")}
+    view["risk"] = _risk_view(entry)
     view["stars"] = _stars_of(entry)
     view["dangerous"] = is_dangerous_risk(entry.get("risk"))
     if score is not None:
@@ -598,9 +623,11 @@ _NETWORK_RE = re.compile(
 def _build_preflight_notice(entry: dict, content_text: str) -> dict:
     """教室老师 (Skillpedia) 事前提醒（基于索引 risk 级别 + 启发式关键词扫描）：
     标注高风险等级、所需密钥/凭证、潜在费用、破坏性/外部操作与系统副作用。"""
-    risk = str(entry.get("risk") or "standard").strip()
+    risk = _risk_view(entry)
     risk_lower = risk.lower()
-    high_risk = risk_lower in DANGEROUS_RISKS
+    # 与安装拦截同一口径: 非字符串/缺失 risk fail-closed 按高风险提醒,
+    # 不能 str() 化 list/dict 后当成普通等级放过。
+    high_risk = is_dangerous_risk(entry.get("risk"))
     permissions: list[str] = []
     warnings: list[str] = []
 
