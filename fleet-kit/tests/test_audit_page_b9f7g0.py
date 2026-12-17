@@ -215,7 +215,13 @@ def test_fleet_audit_page_tampered_entry_breaks_both_scopes(client,
     agent = client.get("/fleet/tasks/T-AP/audit-page",
                        headers=CODER).json()
     assert agent["chain"]["ok"] is False
-    assert agent["chain"]["broken_at_seq"] == seq
+    # B1-R5: global seq is tenant-only (seq gaps count hidden audit
+    # entries); the agent verdict stays boolean + hash_ok flags.
+    assert "broken_at_seq" not in agent["chain"]
+    assert "latest_seq" not in agent["chain"]
+    assert "latest_hash" not in agent["chain"]
+    assert agent["chain"]["entries_hash_ok"] is False
+    assert all("seq" not in e for e in agent["audit_entries"])
 
 
 def test_hub_audit_page_route(client):

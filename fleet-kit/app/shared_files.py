@@ -25,8 +25,12 @@ the on-disk name is the server-generated file id, downloads resolve by
 id inside the tenant directory with a containment check, and the
 download is always an attachment with nosniff.
 """
+import hashlib
+import ipaddress
 import os
 import re
+import unicodedata
+from urllib.parse import unquote, urlparse
 import uuid
 from pathlib import Path
 
@@ -182,14 +186,21 @@ def public(row):
         "sha256": row["sha256"],
         "uploaded_by_kind": row["uploaded_by_kind"],
         "uploaded_by_agent_id": row["uploaded_by_agent_id"],
+        "project_id": row.get("project_id"),
+        "source_url": row.get("source_url") or "",
+        "kind": "web" if (row.get("source_url") or "") else "file",
         "created_at": row["created_at"],
     }
 
 
-def list_files(tenant_id):
+def list_files(tenant_id, project_id=None, agent_id=None):
+    # usage follows the caller's visibility: tenant key = whole tenant,
+    # agent key = plain files + current-member project materials, even
+    # on a project-filtered list (never wider than the visible set).
     return {
-        "files": [public(r) for r in storage.list_shared_files(tenant_id)],
-        "usage": storage.shared_files_usage(tenant_id),
+        "files": [public(r) for r in
+                  storage.list_shared_files(tenant_id, project_id)],
+        "usage": storage.shared_files_usage(tenant_id, agent_id=agent_id),
         "limits": limits(),
     }
 
@@ -226,7 +237,8 @@ def too_large(size):
         f"这个文件已经超过上限 ({_mb(size)}+)")
 
 
-def finalize_upload(auth, name, content_type, temp_path, size, sha256):
+def finalize_upload(auth, name, content_type, temp_path, size, sha256,
+                    project_id=None, source_url=''):
     """Move a fully streamed temp file into the library: quota-checked
     metadata insert first (atomic in storage), then the rename; any
     failure removes both the row and the temp bytes. Returns the public
@@ -241,6 +253,7 @@ def finalize_upload(auth, name, content_type, temp_path, size, sha256):
             uploaded_by_agent_id=auth.get("agent_id"),
             max_count=config.FILE_TENANT_MAX_COUNT,
             max_total_bytes=config.FILE_TENANT_MAX_BYTES,
+            project_id=project_id, source_url=source_url,
         )
     except storage.SharedFileQuotaError as exc:
         Path(temp_path).unlink(missing_ok=True)
@@ -286,3 +299,170 @@ def delete_file(tenant_id, file_id):
         pass
     return public(row)
 
+
+
+def _whatwg_ipv4(host):
+    """Parse a host as a WHATWG IPv4 literal (1-4 parts, each decimal /
+    octal / hex, single-integer form included). Returns an IPv4Address,
+    None when the host is not a numeric literal at all, and raises
+    FileLibraryError for numeric literals browsers reject as invalid."""
+    parts = host.split(".")
+    if not 1 <= len(parts) <= 4:
+        return None
+    values = []
+    for part in parts:
+        if not part:
+            return None
+        try:
+            if part.lower().startswith("0x"):
+                if not re.fullmatch(r"0[xX][0-9a-fA-F]+", part):
+                    return None
+                values.append(int(part, 16))
+            elif re.fullmatch(r"0[0-7]+", part):
+                values.append(int(part, 8))
+            elif re.fullmatch(r"[0-9]+", part):
+                values.append(int(part, 10))
+            else:
+                return None
+        except ValueError:
+            return None
+    # WHATWG range rules: all but the last part are single bytes, the
+    # last part fills the remaining bytes.
+    if any(v > 255 for v in values[:-1]) or values[-1] >= 256 ** (5 - len(values)):
+        raise FileLibraryError(400, "网页链接不合法, 请粘贴完整的 http 或 https 链接")
+    addr = values[-1]
+    for i, v in enumerate(values[:-1]):
+        addr += v << (8 * (3 - i))
+    return ipaddress.IPv4Address(addr)
+
+
+# IPv6 ranges Python's ipaddress may call global although they are not
+# globally reachable unicast (documentation / ORCHIDv2 / DET).
+_NON_GLOBAL_UNICAST_V6 = tuple(
+    ipaddress.ip_network(cidr) for cidr in (
+        "3fff::/20", "2001:20::/28", "2001:30::/28"))
+
+
+def _is_global_unicast(ip):
+    """Globally reachable unicast only. ipaddress.is_global alone is
+    not enough: it is True for multicast (224.0.0.0/4, ff00::/8)."""
+    return bool(
+        ip.is_global and not ip.is_multicast and not ip.is_reserved
+        and not ip.is_unspecified and not ip.is_loopback
+        and not ip.is_link_local and not ip.is_private)
+
+
+def _embedded_ipv4(ip):
+    """IPv4 embedded in an IPv6 transition/translation literal, or
+    None. Covers IPv4-mapped ::ffff:0:0/96, IPv4-translated
+    ::ffff:0:0:0/96, NAT64 well-known 64:ff9b::/96 (last 32 bits) and
+    NAT64 local-use 64:ff9b:1::/48 (RFC 6052 split: high 16 bits at
+    bits 48-63, u octet at bits 64-71 must be 0, low 16 bits at bits
+    72-87). A nonzero u octet is not a valid embedding: return the
+    unspecified address so the caller rejects it. 6to4/Teredo are not
+    unwrapped here; they stay rejected as non-global outer literals."""
+    if not isinstance(ip, ipaddress.IPv6Address):
+        return None
+    mapped = ip.ipv4_mapped
+    if mapped is not None:
+        return mapped
+    value = int(ip)
+    if ip in ipaddress.ip_network("::ffff:0:0:0/96"):
+        return ipaddress.IPv4Address(value & 0xFFFFFFFF)
+    if ip in ipaddress.ip_network("64:ff9b::/96"):
+        return ipaddress.IPv4Address(value & 0xFFFFFFFF)
+    if ip in ipaddress.ip_network("64:ff9b:1::/48"):
+        if (value >> 56) & 0xFF:  # u octet (bits 64-71) must be 0
+            return ipaddress.IPv4Address(0)
+        high = (value >> 64) & 0xFFFF
+        low = (((value >> 48) & 0xFF) << 8) | ((value >> 40) & 0xFF)
+        return ipaddress.IPv4Address((high << 16) | low)
+    return None
+
+
+def validate_web_url(raw):
+    """Web material URL: http/https only, no credentials, no local or
+    private literal hosts. The Hub never fetches it (no SSRF surface);
+    it is stored as a link material agents/users open themselves.
+    Hosts are canonicalized the way browsers resolve them (percent
+    decoding, NFKC, trailing dot, WHATWG IPv4 forms) before judging,
+    so 2130706433 / 0x7f.1 / 0177.0.0.1 / fullwidth digits cannot
+    smuggle a loopback literal past the check."""
+    if not isinstance(raw, str):
+        raise FileLibraryError(400, "网页链接不合法, 请粘贴完整的 http 或 https 链接")
+    url = raw.strip()
+    if not url or len(url) > 2048 or _CONTROL_CHARS.search(url):
+        raise FileLibraryError(400, "网页链接不合法, 请粘贴完整的 http 或 https 链接")
+    try:
+        # urlparse itself raises ValueError on malformed bracketed hosts
+        # (e.g. http://[::1, http://[]/); .hostname/.port can too. Bad
+        # input fails closed with 400 on this endpoint, never 500.
+        parsed = urlparse(url)
+        scheme = parsed.scheme
+        hostname = parsed.hostname
+        username = parsed.username
+        password = parsed.password
+        port = parsed.port
+    except ValueError:
+        raise FileLibraryError(
+            400, "网页链接不合法, 请粘贴完整的 http 或 https 链接") from None
+    if scheme not in ("http", "https") or not hostname:
+        raise FileLibraryError(400, "只支持 http 或 https 网页链接")
+    if username or password:
+        raise FileLibraryError(400, "网页链接不能带账号密码, 请去掉后再添加")
+    if port is not None and not 1 <= port <= 65535:
+        raise FileLibraryError(400, "网页链接端口不合法")
+    host = hostname
+    for _ in range(3):
+        decoded = unquote(host)
+        if decoded == host:
+            break
+        host = decoded
+    host = unicodedata.normalize("NFKC", host).lower()
+    host = host.replace("\u3002", ".").replace("\uff0e", ".").replace("\uff61", ".")
+    host = host.rstrip(".")
+    if not host or any(c in host for c in "/\\@#?[]% \t"):
+        raise FileLibraryError(400, "网页链接不合法, 请粘贴完整的 http 或 https 链接")
+    if host == "localhost" or host.endswith(
+            (".localhost", ".local", ".internal")):
+        raise FileLibraryError(400, "不能添加本机或内网网页链接")
+    ip = _whatwg_ipv4(host)
+    if ip is None:
+        try:
+            ip = ipaddress.ip_address(host)
+        except ValueError:
+            ip = None
+    if ip is not None:
+        # Embedded-IPv4 literals (mapped/translated/NAT64) are judged
+        # by the embedded address: a loopback/link-local/private/
+        # multicast IPv4 smuggled inside IPv6 is the same defect class
+        # as the plain literal. Everything else must be global
+        # unicast -- multicast and reserved forms are not web hosts.
+        embedded = _embedded_ipv4(ip)
+        if embedded is not None:
+            if not _is_global_unicast(embedded):
+                raise FileLibraryError(400, "不能添加本机或内网网页链接")
+        elif isinstance(ip, ipaddress.IPv6Address) and any(
+                ip in net for net in _NON_GLOBAL_UNICAST_V6):
+            raise FileLibraryError(400, "不能添加本机或内网网页链接")
+        elif not _is_global_unicast(ip):
+            raise FileLibraryError(400, "不能添加本机或内网网页链接")
+    return url
+
+def create_web_material(auth, url, title="", project_id=None):
+    """Store a web link as a small .url material in the same library,
+    so listing/download/quota/audit share one path. No fetching."""
+    clean_url = validate_web_url(url)
+    host = urlparse(clean_url).hostname or "web"
+    name = sanitize_filename((title or "").strip() or host)
+    if "." not in name:
+        name = f"{name}.url"
+    elif not name.lower().endswith(".url"):
+        name = f"{name}.url"
+    body = f"[InternetShortcut]\nURL={clean_url}\n".encode("utf-8")
+    temp_path = new_upload_temp(auth["tenant_id"])
+    temp_path.write_bytes(body)
+    return finalize_upload(
+        auth, name, "text/uri-list", temp_path, len(body),
+        hashlib.sha256(body).hexdigest(),
+        project_id=project_id, source_url=clean_url)

@@ -46,6 +46,7 @@ import json
 import uuid
 
 from app import artifacts as artifact_service
+from app import auto_skill
 from app import budgets as budget_service
 from app import observability as audit
 from app import orchestration
@@ -490,7 +491,7 @@ def delete_chat(tenant_id, chat_id, cancel_open_tasks, auth):
 # --- messages --------------------------------------------------------------
 
 
-def send_message(tenant_id, chat_id, text, mentions, client_key, auth, level=None):
+def send_message(tenant_id, chat_id, text, mentions, client_key, auth, level=None, allow_urgent=True):
     """POST /group-chats/{id}/messages (spec §3.2; tenant key, or a
     member agent key -- non-members get 404, the sender is never a
     recipient).
@@ -560,10 +561,19 @@ def send_message(tenant_id, chat_id, text, mentions, client_key, auth, level=Non
     if mention_all:
         level = "urgent"
     owner_sent = sender_agent_id in (None, CONSOLE_AGENT_ID)
+    if not allow_urgent:
+        # Policy downgrade: unapproved mention/owner urgent dispatch
+        # caps at normal (same effect as a normal dispatch). An
+        # explicit notice level stays notice.
+        if level == "urgent":
+            level = "normal"
 
-    def _plan_level(agent_id):
-        return level or ("urgent" if agent_id in mention_ids or owner_sent
-                         else "normal")
+        def _plan_level(agent_id):
+            return level or "normal"
+    else:
+        def _plan_level(agent_id):
+            return level or ("urgent" if agent_id in mention_ids or owner_sent
+                             else "normal")
     plan = []
     for agent_id in recipients:
         agent = db.get_agent(agent_id, tenant_id=tenant_id)
@@ -768,6 +778,9 @@ def render_dispatch_body(chat, message, agent_id):
     lines.extend(picked)
     lines.append("本条消息:")
     lines.append(message["text"])
+    block = auto_skill.inject(message["text"])
+    if block:
+        lines.append(block)
     return "\n".join(lines)
 
 

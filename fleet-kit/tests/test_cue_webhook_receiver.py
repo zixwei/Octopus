@@ -6,8 +6,11 @@ for the wuse FAIL B1-B6 probes (malformed shapes fail closed, poison
 state, two live instances, reentrant send, deep-nesting/timestamp
 crash class). 106 cases, no network.
 
-UNKNOWN (TODO #tyu0v0): wrong-signature rejection by the *live* Cue
-endpoint is not verified here -- offline rejection is, online is not.
+Live wrong-signature rejection was verified separately 2026-12-17 ET
+(#tyu0v0, evidence #o29muo, muse PASS: offline test-fixture probe
+against the production webhook REJECTED `bad_signature` before any
+Hub API/task/ACK, replay window +/-300s). This file stays offline
+only and does not re-probe production.
 """
 import hashlib
 import hmac
@@ -269,7 +272,7 @@ def test_good_signature_accepted(receiver, actions):
 
 
 def test_wrong_signature_rejected_zero_actions(receiver, actions):
-    # Offline only; live-endpoint rejection is UNKNOWN (TODO #tyu0v0).
+    # Offline case; live rejection verified 2026-12-17 ET (#tyu0v0/#o29muo).
     out = run(receiver, payload(), actions, secret="wrong-secret-0000")
     assert out["reason"] == "bad_signature" and actions == []
 

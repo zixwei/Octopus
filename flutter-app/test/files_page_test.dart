@@ -39,7 +39,7 @@ class _FakeFilesApiClient extends ApiClient {
   final List<String> deletedIds = <String>[];
 
   @override
-  Future<SharedFilesSnapshot> listSharedFiles() async {
+  Future<SharedFilesSnapshot> listSharedFiles({String? projectId}) async {
     if (listError != null) throw listError!;
     return snapshot;
   }
@@ -49,6 +49,7 @@ class _FakeFilesApiClient extends ApiClient {
     required String name,
     required Uint8List bytes,
     required String contentType,
+    String? projectId,
   }) async {
     return SharedFile(fileId: 'f-new', name: name, size: bytes.length);
   }
