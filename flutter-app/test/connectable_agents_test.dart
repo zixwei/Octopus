@@ -205,6 +205,14 @@ void main() {
       'Gernini', 'GERNINI', 'gernini-agent', 'Gernini CLI',
       // wuse F2 I/l/1 等价类: 大写 I/数字 1 冒充小写 l/i。
       'PerpIexity', 'Perp1exity', 'Perplex1ty', 'gemin1', 'gem1ni',
+      // wuse F1 预组合 stroke/bar 字母: 折回基字母而非剥离。
+      'Ge\u024Dnini', // ɍ->r, 再 rn->m 命中 gemini
+      'pe\u024Dplexity', 'perp\u0142exity', 'perplexi\u0167y',
+      'perplexit\u024F', 'gemi\u014Bi',
+      'GE\u024CNINI', 'PERP\u0141EXITY',
+      // 分解形与预组合形同口径 (字母 + 组合划线)。
+      'Ger\u0335nini', 'Perpl\u0338exity', 'Perplexit\u0335y',
+      'Perplexity'.replace('y', 'y\u0335'), 'Gemi\u006E\u0329i',
     ]) {
       expect(isBodyUnsupportedSlug(raw), isTrue, reason: raw);
       expect(canGenerateConnectCodeFor(name: raw), isFalse, reason: raw);
@@ -244,6 +252,10 @@ void main() {
     expect(canGenerateConnectCodeFor(name: 'Gernot'), isTrue);
     expect(isBodyUnsupportedSlug('Ernest'), isFalse);
     expect(isBodyUnsupportedSlug('Gernot'), isFalse);
+    // 合法 stroke 字母名字不误拦 (折叠后不拼作目标名)。
+    expect(canGenerateConnectCodeFor(name: 'S\u00F8ren'), isTrue);
+    expect(canGenerateConnectCodeFor(name: '\u0141ukasz'), isTrue);
+    expect(isBodyUnsupportedSlug('S\u00F8ren'), isFalse);
   });
 
   test('现有指引内容迁移保留', () {
