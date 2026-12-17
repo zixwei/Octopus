@@ -443,6 +443,94 @@ def test_stored_secret_shaped_ref_redacted_on_read(client):
     assert pick.json()["degraded"] is True
 
 
+def test_secret_screening_b4_residuals_and_normalization(client):
+    # B4 (review 6391927085 + supplementary probes): AWS prefix
+    # family, vendor shapes, camel/glued digit suffixes, stored
+    # plaintext credentials, key-name aliases, and zero-width /
+    # confusable / fullwidth / inner-space spellings all refuse.
+    zw = "\u200b"
+    rows = []
+    for alias in ("pass", "pswd", "cred", "creds", "userpass",
+                  "loginpass", "user_pass", "dbpass", "pass2",
+                  "auth2", "key2", "pw", "pass-word", "dbPassword",
+                  "t0ken", "p4ssw0rd", "s3cret", "ap1key",
+                  "p@ssword", "k" + zw + "ey", "\uff4b\uff45\uff59",
+                  "\u0430uth"):
+        rows.append(_row("fast", 0.5, **{alias: "hunter2"}))
+    rows.append(_row("fast", 0.5, meta={"pass": "hunter2"}))
+    rows.append(_row("fast", 0.5, meta={"nested": [{"cred2": "x"}]}))
+    for prefix in ("ABIA", "ACCA", "AGPA", "AIDA", "AIPA", "AKIA",
+                   "ANPA", "ANVA", "APKA", "AROA", "ASCA", "ASIA"):
+        rows.append(_row("fast", 0.5,
+                         account_ref=prefix + "1234567890ABCDEF"))
+    for ref in ("glpat-1234567890abcdef", "npm_1234567890abcdef",
+                "pypi-1234567890abcdef", "dop_v1_1234567890abcdef",
+                "apiKey12345678", "accessKey12345678",
+                "privateKey12345678", "accesskey12345678",
+                "privatekey12345678", "pass-12345678", "pwd12345678",
+                "acctpassword-12345678", "xpasswordx-12345678",
+                "https://user:hunter2@example.com/x",
+                '{"p4ssw0rd": "hunter2"}',
+                "my-tok" + zw + "en-value-12345678",
+                "pass" + zw + "word-12345678",
+                "tok" + zw + "en12345678",
+                "sec" + zw + "ret-12345678",
+                "AK" + zw + "IA1234567890ABCDEF",
+                "ASIA 1234567890ABCDEF",
+                "ASIA 1234 5678 90AB CDEF",
+                "\u0410\u0405\u0406\u04101234567890ABCDEF",
+                "\uff21\uff33\uff29\uff211234567890ABCDEF",
+                "pass" + zw + "word: hunter2",
+                "bear" + zw + "er abcdefghij"):
+        rows.append(_row("fast", 0.5, account_ref=ref))
+    rows.append(_row("fast", 0.5, provider="ABIA1234567890ABCDEF"))
+    rows.append(_row("fast", 0.5,
+                     note="sk-ant-api03-1234567890abcdef"))
+    rows.append(_row("fast", 0.5, note="glpat-1234567890abcdef"))
+    out = quota_sync.sync("tenant-a", rows)
+    assert out["synced"] == 0, out
+    assert len(out["rejected"]) == len(rows), out
+    # False-positive guards stay clean: author/monkey/keyboard/
+    # passage/compass/credit fields, Auth0/OAuth2 providers,
+    # unit=tokens, descriptive refs, tokenizer123, secrettoken.
+    out = quota_sync.sync("tenant-a", [
+        _row("fast", 0.5, author="team", monkey="see-no-evil",
+             keyboard="qwerty", passage="x", compass="x",
+             credits=5, provider="Auth0",
+             account_ref="secret-manager"),
+        _row("fast", 0.5, account_ref="my-token-value",
+             provider="OAuth2"),
+        _row("fast", 0.5, account_ref="tokenizer123"),
+        _row("fast", 0.5, account_ref="secrettoken"),
+        _row("fast", 0.5, account_ref="token-abc"),
+        _row("fast", 0.5, account_ref="acc-units", remaining=5,
+             limit=10, unit="tokens"),
+    ])
+    assert out["synced"] == 6, out
+
+
+def test_stored_b4_shapes_redacted_on_read(client):
+    # Read-path redaction shares the write-path pattern list:
+    # ABIA ids, camel-glued credential words, URL passwords, and
+    # JSON-shaped assignments never echo from direct-DB rows.
+    _insert_raw("ABIA1234567890ABCDEF", 0.5)
+    _insert_raw("apiKey12345678", 0.5)
+    _insert_raw("https://user:hunter2@example.com/x", 0.5)
+    _insert_raw('{"p4ssw0rd": "hunter2"}', 0.5)
+    r = client.get("/dispatch/quota", headers=ADMIN)
+    assert r.status_code == 200, r.text
+    for leaked in ("ABIA1234567890ABCDEF", "apiKey12345678",
+                   "hunter2"):
+        assert leaked not in r.text
+    body = r.json()
+    assert body["degraded"] is True and body["degraded_count"] == 4
+    for snap in body["snapshots"]:
+        assert snap["status"] == "unknown", snap
+        assert snap["account_ref"] == "[redacted]", snap
+    pick = client.get("/dispatch/quota/pick", headers=ADMIN)
+    assert pick.json()["pick"] is None
+
+
 def test_amount_ratio_display_consistency(client):
     # M4: displayed ratio agrees with the amounts.
     _insert_raw("acc-zero", 0.5, remaining=0, limit=None)

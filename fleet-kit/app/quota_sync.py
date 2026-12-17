@@ -8,12 +8,19 @@ authorized interface (official API, official dashboard export, an
 authorized connector, or a manually verified reading). This module
 never calls a provider, never reverse-engineers a private interface,
 and never stores credentials: rows carrying secret-shaped fields
-(at any nesting depth, password aliases pwd/passphrase and a bare
-key segment included) or secret-shaped values in stored text
-fields (AWS AKIA/ASIA ids and credential words anywhere in a ref
-with a digit/entropy suffix included) are rejected outright. A
-secret-shaped stored value found on read (pre-fix/direct-DB row)
-is degraded and redacted, never echoed.
+(at any nesting depth, password aliases pwd/passphrase/pass/pswd/
+cred and a bare key/auth segment included) or secret-shaped
+values in stored text fields (the full AWS key-id prefix family,
+common vendor token shapes, URL-embedded passwords, JSON-shaped
+assignments, and credential words anywhere in a ref with a
+digit/entropy suffix included) are rejected outright. Screening
+matches on a normalized form (NFKD, format/combining characters
+stripped, Cyrillic/Greek confusables and leet spellings folded),
+so zero-width, fullwidth, homoglyph, and p4ssw0rd-style spellings
+do not slip past; innocuous author/monkey/keyboard/Auth0/
+tokenizer123 shapes still pass. A secret-shaped stored value
+found on read (pre-fix/direct-DB row) is degraded and redacted,
+never echoed, using the same pattern list as the write path.
 
 Freshness rules (unknown stays unknown, never guessed):
 - A snapshot older than the TTL (env OCTOPUS_QUOTA_TTL_HOURS, default
@@ -47,7 +54,9 @@ rejection log yet (recorded limitation, see PR #303 review M6).
 import math
 import os
 import re
+import unicodedata
 from datetime import datetime, timedelta, timezone
+from urllib.parse import unquote
 
 from app import storage as db
 
@@ -60,43 +69,89 @@ FUTURE_SKEW = timedelta(minutes=5)
 # Matched against separator-normalized keys (lowercase, all
 # non-alphanumerics stripped), so api_key / api-key / x-api-key
 # spellings all collapse to a form containing "apikey". Bare "auth"
-# is deliberately not a substring hint (it false-positived the
-# innocuous field "author"); auth/oauth spellings are covered by
-# the explicit hints below plus the exact-segment rule in
-# _secret_shaped_key, which also catches the short aliases "key"
-# and "auth" as whole key segments (meta.key, my_key, auth) without
-# rejecting "monkey" or "author".
+# and "pass" are deliberately not substring hints (they would
+# false-positive "author" / "passage" / "compass"); auth/pass
+# spellings are covered by the explicit compound hints below plus
+# the segment rule in _secret_shaped_key, which catches the short
+# aliases key/auth/pass/pswd/cred/pw as whole key segments (with
+# any trailing digits stripped: pass2, auth2, key2) without
+# rejecting "monkey", "keyboard", "credit", or "author".
 _SECRET_HINTS = ("token", "secret", "password", "passwd",
-                 "passphrase", "passcode", "pwd", "cookie",
-                 "apikey", "credential", "bearer", "privatekey",
-                 "session", "accesskey", "secretkey", "signingkey",
-                 "encryptionkey", "masterkey", "oauth",
+                 "passphrase", "passcode", "passkey", "pwd",
+                 "pswd", "pword", "cookie", "apikey", "credential",
+                 "bearer", "privatekey", "session", "accesskey",
+                 "secretkey", "signingkey", "encryptionkey",
+                 "masterkey", "sessionkey", "userkey", "accountkey",
+                 "clientkey", "serverkey", "servicekey", "sshkey",
+                 "pgpkey", "gpgkey", "rsakey", "oauth",
                  "authorization", "authentication", "authenticator",
-                 "authkey")
-_SECRET_KEY_SEGMENTS = {"key", "keys", "auth"}
+                 "authkey", "userpass", "loginpass", "dbpass",
+                 "adminpass", "rootpass", "accountpass", "mailpass",
+                 "webpass", "sitepass", "ftppass", "sshpass",
+                 "wifipass", "usercred", "logincred", "accountcred")
+_SECRET_KEY_SEGMENTS = {"key", "keys", "auth", "pass", "pswd",
+                        "cred", "creds", "pw"}
+# AWS access key id prefix family (AKIA long-term, ASIA session,
+# plus the ABIA/ACCA/AGPA/AIDA/AIPA/ANPA/ANVA/APKA/AROA/ASCA
+# resource prefixes). Letters may be split by a single separator
+# and the 16-char suffix may be contiguous or grouped 4x4 / 8+8,
+# so inner-space / A-K-I-A spellings match too, while descriptive
+# multi-word refs (ASIA-PACIFIC-REGION-...) do not.
+_AWS_PREFIXES = ("ABIA", "ACCA", "AGPA", "AIDA", "AIPA", "AKIA",
+                 "ANPA", "ANVA", "APKA", "AROA", "ASCA", "ASIA")
+_AWS_KEY_ID_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:"
+    + "|".join(r"[-_.\s]?".join(prefix) for prefix in _AWS_PREFIXES)
+    + r")[-_.\s]?(?:[0-9A-Z]{16}"
+      r"|(?:[0-9A-Z]{4}[-_.\s]){3}[0-9A-Z]{4}"
+      r"|[0-9A-Z]{8}[-_.\s][0-9A-Z]{8})(?![A-Za-z0-9])")
 # Strong secret shapes rejected anywhere in a row's string values,
 # even under innocuous keys (nothing nested is persisted, but the
 # sync contract is "no credentials accepted", not "not stored").
+# The same list drives read-path redaction, so a shape refused on
+# write is never echoed from a pre-fix/direct-DB row either.
 _SECRET_VALUE_PATTERNS = (
     re.compile(r"(?i)\bbearer\s+\S+"),
+    re.compile(r"(?i)\bbearer[-_][A-Za-z0-9_-]{8,}"),
     re.compile(r"(?i)-----begin [a-z ]*private key-----"),
     re.compile(r"\b(?:sk|rk|pk)[-_](?:live|test|proj)?[-_]?[A-Za-z0-9]{8,}"),
+    re.compile(r"\bsk-(?:ant|proj)-[A-Za-z0-9_-]{8,}"),
     re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}"),
     re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}"),
     re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}"),
-    re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),  # AWS key ids
+    _AWS_KEY_ID_RE,
     re.compile(r"\bAIza[0-9A-Za-z_-]{20,}"),
+    re.compile(r"\bgl(?:pat|rt|so|cbt)-[A-Za-z0-9_-]{8,}"),  # GitLab
+    re.compile(r"\bnpm_[A-Za-z0-9]{8,}"),
+    re.compile(r"\bpypi-[A-Za-z0-9_-]{8,}"),
+    re.compile(r"\bdo(?:p_v1|o_v1)_[A-Za-z0-9]{8,}"),  # DigitalOcean
+    re.compile(r"\bdopt_[A-Za-z0-9]{8,}"),
+    re.compile(r"\bhf_[A-Za-z0-9]{8,}"),  # Hugging Face
+    re.compile(r"\bwhsec_[A-Za-z0-9]{8,}"),  # Stripe webhook secret
+    re.compile(r"\bya29\.[A-Za-z0-9_-]{8,}"),  # Google OAuth token
+    re.compile(r"\bSG\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"),
+    re.compile(r"AWS4-HMAC"),
+    # URL-embedded password: https://user:hunter2@example.com/x
+    re.compile(r"://[^/@\s]+:[^/@\s]+@"),
     re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"
                r"\.[A-Za-z0-9_-]{4,}"),  # JWT shape
     # Credential assignments, including stringified JSON such as
     # '{"password": "hunter2"}' (optional quote/backslash around
-    # the key name) hiding in an otherwise discarded field.
-    re.compile(r"(?i)\\?[\"']?\b(?:api[_-]?key|access[_-]?token"
-               r"|refresh[_-]?token|token|secret|password|passwd"
-               r"|passphrase|passcode|pwd|cookie|credential"
-               r"|authorization|auth|oauth|bearer"
-               r"|session(?:[_-]?id)?|private[_-]?key|key)"
-               r"\b\\?[\"']?\s*[:=]"),
+    # the key name) hiding in an otherwise discarded field. Long
+    # alternatives first; the trailing \b keeps author/passage/
+    # credit/tokenizer from matching auth/pass/cred/token.
+    re.compile(r"(?i)\\?[\"']?\b(?:aws[_-]?secret[_-]?access[_-]?key"
+               r"|secret[_-]?access[_-]?key|api[_-]?key"
+               r"|access[_-]?key|secret[_-]?key|private[_-]?key"
+               r"|auth[_-]?key|master[_-]?key|signing[_-]?key"
+               r"|encryption[_-]?key|session[_-]?key|passkey"
+               r"|access[_-]?token|refresh[_-]?token|auth[_-]?token"
+               r"|id[_-]?token|client[_-]?secret|token|secret"
+               r"|password|passwd|passphrase|passcode|userpass"
+               r"|loginpass|dbpass|pwd|pswd|pass|cred|creds"
+               r"|cookie|credential|authorization|auth|oauth"
+               r"|bearer|session(?:[_-]?id)?|key)"
+               r"\d*\b\\?[\"']?\s*(?:[:=]|=>)"),
 )
 _UUID_RE = re.compile(
     r"(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
@@ -146,8 +201,63 @@ def _amount_ok(value):
             and math.isfinite(value))
 
 
-def _normalized_key(key):
-    return re.sub(r"[^a-z0-9]", "", str(key).lower())
+# One normalization layer before any matching: NFKD (fullwidth
+# and ligatures fold to ASCII), format/combining characters
+# stripped (zero-width space/joiner, BOM, soft hyphen, bidi and
+# tag characters, variation selectors, combining marks), and
+# Cyrillic/Greek lookalikes folded to Latin. Leet spellings fold
+# in a second variant (p4ssw0rd, t0ken, p@ssword). Matching only;
+# stored values are never rewritten.
+_CONFUSABLES = str.maketrans({
+    # Cyrillic lookalikes
+    "А": "A", "В": "B", "С": "C", "Е": "E", "Н": "H", "К": "K",
+    "М": "M", "О": "O", "Р": "P", "Т": "T", "Х": "X", "Ѕ": "S",
+    "І": "I", "Ј": "J", "а": "a", "с": "c", "е": "e", "о": "o",
+    "р": "p", "х": "x", "у": "y", "к": "k", "м": "m", "н": "h",
+    "ѕ": "s", "і": "i", "ј": "j",
+    # Greek lookalikes
+    "Α": "A", "Β": "B", "Ε": "E", "Η": "H", "Ι": "I", "Κ": "K",
+    "Μ": "M", "Ν": "N", "Ο": "O", "Ρ": "P", "Τ": "T", "Χ": "X",
+    "Ζ": "Z", "α": "a", "ε": "e", "ι": "i", "κ": "k", "ο": "o",
+    "ρ": "p", "τ": "t", "χ": "x", "ν": "v",
+    "ɑ": "a",
+})
+_LEET_DIGITS = {"0": "o", "1": "i", "3": "e", "4": "a", "5": "s",
+                "7": "t", "8": "b"}
+
+
+def _normalize(text):
+    decomposed = unicodedata.normalize("NFKD", str(text))
+    stripped = "".join(
+        ch for ch in decomposed
+        if unicodedata.category(ch) not in ("Cf", "Mn", "Me"))
+    return stripped.translate(_CONFUSABLES)
+
+
+def _leet_fold(text):
+    # Digits only fold between letters (p4ssw0rd, ap1key), so a
+    # trailing digit stays a digit: pass2 / Auth0 are unaffected.
+    folded = re.sub(r"(?<=[A-Za-z])[0134578](?=[A-Za-z])",
+                    lambda m: _LEET_DIGITS[m.group()], text)
+    return folded.translate(str.maketrans({"@": "a", "$": "s"}))
+
+
+def _screen_variants(value):
+    """Normalized forms a value is screened in: plain, leet-folded,
+    plus percent-decoded / \\uXXXX-decoded when those encodings are
+    present (password%3D..., "\\u0070assword")."""
+    normalized = _normalize(value)
+    variants = [normalized, _leet_fold(normalized)]
+    if "%" in normalized:
+        decoded = unquote(normalized)
+        variants += [decoded, _leet_fold(decoded)]
+    if "\\u" in normalized:
+        decoded = re.sub(
+            r"\\u([0-9a-fA-F]{4})",
+            lambda m: chr(int(m.group(1), 16)), normalized)
+        decoded = _normalize(decoded)
+        variants += [decoded, _leet_fold(decoded)]
+    return variants
 
 
 def _segments(text):
@@ -160,10 +270,21 @@ def _segments(text):
 
 
 def _secret_shaped_key(key):
-    if any(hint in _normalized_key(key) for hint in _SECRET_HINTS):
-        return True
-    return any(seg in _SECRET_KEY_SEGMENTS
-               for seg in _segments(key))
+    for variant in _screen_variants(key):
+        compact = re.sub(r"[^a-z0-9]", "", variant.lower())
+        if any(hint in compact for hint in _SECRET_HINTS):
+            return True
+        for seg in _segments(variant):
+            # Trailing digits stripped before the segment rule:
+            # pass2 / auth2 / key2 are aliases, author / monkey /
+            # keyboard / passage / credit are not.
+            if seg.rstrip("0123456789") in _SECRET_KEY_SEGMENTS:
+                return True
+            if re.fullmatch(
+                    r"(?:pass|pswd|cred|creds|auth|key|pw)\d+[a-z]*",
+                    seg):
+                return True
+    return False
 
 
 # Credential words screened anywhere inside a stored text field
@@ -171,33 +292,71 @@ def _secret_shaped_key(key):
 # my-token-value-12345678 or acct-apikey-12345678 is refused when
 # the credential word carries a digit/entropy suffix. A bare
 # descriptive use with no such suffix (secret-manager) stays
-# allowed.
-_CREDENTIAL_WORDS = {"token", "secret", "apikey", "password",
-                     "passwd", "passphrase", "passcode", "pwd",
-                     "credential", "credentials", "bearer",
-                     "session", "auth", "cookie", "privatekey",
-                     "accesskey", "key"}
+# allowed, as do Auth0/OAuth2 (single trailing digit) and
+# tokenizer123 / secretary shapes (benign compounds below).
+_CREDENTIAL_WORDS = {"token", "tokens", "secret", "secrets",
+                     "apikey", "password", "passwd", "passphrase",
+                     "passcode", "passkey", "pwd", "pass", "pswd",
+                     "cred", "creds", "pw", "credential",
+                     "credentials", "bearer", "session", "auth",
+                     "oauth", "authorization", "cookie",
+                     "privatekey", "accesskey", "secretkey",
+                     "authkey", "masterkey", "signingkey",
+                     "encryptionkey", "sessionkey", "key"}
+# Long credential words also match as a substring of a segment
+# (acctpassword-12345678, xpasswordx-12345678, mytoken-12345678).
+# Short words (auth/key/pass/cred) are segment-only so author,
+# monkey, keyboard, passage, and credit stay clean.
+_CREDENTIAL_SUBSTRINGS = ("token", "secret", "password", "passwd",
+                          "passphrase", "passcode", "passkey",
+                          "credential", "bearer", "session",
+                          "apikey", "accesskey", "privatekey",
+                          "secretkey", "authkey", "masterkey", "pwd")
+_BENIGN_COMPOUNDS = ("tokenizer", "secretary", "secretariat")
+# Concatenated form with digits glued on: token12345678,
+# mysecret1234, pwd12345678. (tokenizer123 is not matched: the
+# word is not digit-adjacent. auth/key/pass/cred are absent so
+# Auth0, monkey123, passage123 stay clean; their digit-suffixed
+# forms are caught by the segment rule in _infix_credential.)
+_GLUED_CREDENTIAL_RE = re.compile(
+    r"(?:token|secret|apikey|accesskey|privatekey|secretkey"
+    r"|authkey|masterkey|password|passwd|passphrase|passcode"
+    r"|passkey|pwd|credential|bearer|session|cookie)\d")
 
 
 def _infix_credential(text):
     segments = _segments(text)
+    digit_present = any(c.isdigit() for c in text)
     for i, seg in enumerate(segments):
-        pair = (seg in ("api", "private", "access")
+        stripped = seg.rstrip("0123456789")
+        digit_suffix = len(seg) - len(stripped)
+        # CamelCase pair with digits glued to "key":
+        # apiKey12345678 segments to api + key12345678.
+        pair = (seg in ("api", "private", "access", "secret",
+                        "auth", "master", "signing", "encryption",
+                        "session")
                 and i + 1 < len(segments)
-                and segments[i + 1] == "key")
-        # Concatenated form with digits glued on: token12345678,
-        # mysecret1234. (tokenizer123 is not matched: the word is
-        # not digit-adjacent.)
-        glued = re.search(
-            r"(?:token|secret|apikey|password|passwd|credential"
-            r"|bearer|session)\d", seg) is not None
-        if seg not in _CREDENTIAL_WORDS and not pair and not glued:
-            continue
+                and segments[i + 1].rstrip("0123456789") == "key")
         suffix = segments[i + 2 if pair else i + 1:]
-        if any(c.isdigit() for c in text):
+        entropy_suffix = any(len(s) >= 8 for s in suffix)
+        if _GLUED_CREDENTIAL_RE.search(seg):
             return True
-        if any(len(s) >= 8 for s in suffix):
-            return True  # entropy-shaped suffix, no digit needed
+        if pair and (digit_present or entropy_suffix):
+            return True
+        if stripped in _CREDENTIAL_WORDS:
+            if seg == stripped:
+                if digit_present or entropy_suffix:
+                    return True
+            elif digit_suffix >= 2:
+                # accesskey12345678, pwd12345678, key12345678.
+                # A single trailing digit is a version/name
+                # suffix (Auth0, OAuth2), not a credential.
+                return True
+        if (not seg.startswith(_BENIGN_COMPOUNDS)
+                and any(word in seg
+                        for word in _CREDENTIAL_SUBSTRINGS)
+                and (digit_present or entropy_suffix)):
+            return True
     return False
 
 
@@ -220,22 +379,38 @@ def _word_structured_ref(text):
 def _secret_shaped_value(value, stored_field=False):
     """True if a string looks like a credential. Stored text fields
     (account_ref/provider/unit) get the stricter long-token heuristic
-    on top of the strong patterns applied to every string value."""
+    on top of the strong patterns applied to every string value.
+    All matching runs on normalized variants (see _normalize), and
+    strong patterns also run on a whitespace-compacted variant so
+    inner-space spellings (ASIA 1234..., pass word: ...) match."""
     if not isinstance(value, str) or not value:
         return False
-    if any(p.search(value) for p in _SECRET_VALUE_PATTERNS):
-        return True
+    variants = _screen_variants(value)
+    for variant in variants:
+        compact = re.sub(r"\s+", "", variant)
+        if any(p.search(variant) or p.search(compact)
+               for p in _SECRET_VALUE_PATTERNS):
+            return True
     if not stored_field:
         return False
-    text = value.strip()
+    text = variants[0].strip()
+    folded = variants[1].strip()
     if _UUID_RE.match(text):
         return False  # plain UUID account refs are identifiers, not keys
-    if _infix_credential(text):
+    if _infix_credential(folded):
         return True  # credential word anywhere, digit/entropy suffix
-    if re.fullmatch(r"[0-9a-fA-F]{32,}", text):
-        return True  # hex digest/key shape
-    if re.match(r"(?i)(?:tok|token|secret|key|auth|session|bearer)"
-                r"[-_].{8,}$", text):
+    if re.search(r"\{\s*(?:[\"'][^\"']{1,64}[\"']"
+                 r"|[A-Za-z0-9_.-]{1,64})\s*:", text):
+        # JSON/object-shaped assignment in a stored field, whatever
+        # the key spelling: {"p4ssw0rd": "hunter2"}.
+        return True
+    compact = re.sub(r"\s+", "", text)
+    if re.fullmatch(r"[0-9a-fA-F]{32,}", compact):
+        return True  # hex digest/key shape, inner spaces included
+    if re.match(r"(?i)(?:tok|token|secret|key|auth|oauth|session"
+                r"|bearer|pass|passwd|passphrase|passcode|pwd|pswd"
+                r"|cred|apikey|accesskey|privatekey|credential"
+                r"|cookie)[-_].{8,}$", folded):
         return True  # credential-prefixed identifier shape
     if re.fullmatch(r"[A-Za-z0-9]{32,}", text):
         return True  # single-segment long opaque token shape

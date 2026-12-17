@@ -115,14 +115,23 @@ and never accepts credentials (secret-shaped fields are rejected).
   last-writer-wins. Accepted-but-already-stale rows are counted as
   stale_synced. Secret screening is recursive over nested keys with
   separator-normalized matching (api-key/bearer/private_key/
-  session_id spellings, password aliases pwd/passphrase, and a bare
-  key segment included; innocuous author/monkey fields pass) and
-  rejects secret-shaped values in stored text fields
-  (account_ref/provider/unit), including AWS AKIA/ASIA key ids,
-  credential words anywhere in a ref with a digit/entropy suffix
-  (my-token-value-12345678), and stringified-JSON credentials in
-  discarded fields. Descriptive word-structured hyphenated refs
-  stay allowed at any length.
+  session_id spellings, password aliases pwd/passphrase/pass/pswd/
+  cred, digit-suffixed aliases pass2/auth2/key2, and a bare key
+  segment included; innocuous author/monkey/keyboard fields pass)
+  and rejects secret-shaped values in stored text fields
+  (account_ref/provider/unit), including the full AWS key-id
+  prefix family (AKIA/ASIA/ABIA/ACCA/AGPA/AIDA/AIPA/ANPA/ANVA/
+  APKA/AROA/ASCA), common vendor token shapes (glpat-/npm_/pypi-/
+  dop_v1_/sk-ant-), URL-embedded passwords, JSON-shaped
+  assignments, credential words anywhere in a ref with a
+  digit/entropy suffix (my-token-value-12345678, apiKey12345678,
+  acctpassword-12345678), and stringified-JSON credentials in
+  discarded fields. Matching runs on a normalized form (NFKD,
+  zero-width/format characters stripped, Cyrillic/Greek
+  confusables and leet spellings folded), so zero-width,
+  fullwidth, homoglyph, and inner-space spellings do not slip
+  past; Auth0, unit=tokens, tokenizer123, and descriptive
+  word-structured hyphenated refs stay allowed.
 - Quota read path is fail-closed: a stored row with a non-finite or
   out-of-[0,1] ratio, bad amounts, or unparseable timestamps reads
   as status unknown with degraded=true and an error reason -- never
