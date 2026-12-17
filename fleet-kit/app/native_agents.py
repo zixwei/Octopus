@@ -461,7 +461,8 @@ def _has_unmatched_closer(value: str) -> bool:
     return False
 
 
-def _strip_symbol_qualifier(value: str):
+def _strip_symbol_qualifier(value: str,
+                            guard_group_tail: bool = False):
     """Qualifier word with symbol residue on its left
     (E1: "ChatGPT @OpenAI", "ChatGPT@OpenAI"). A plain
     space separator is a bare qualifier word and never
@@ -479,6 +480,23 @@ def _strip_symbol_qualifier(value: str):
         return None
     if qualifier.lower() == "s" and "'" in separator:
         return None
+    # E3: a closer/quote in the separator that closes a
+    # group opened in the prefix is a group tail, not a
+    # symbol qualifier ("ChatGPT (OpenAI) extra"); in the
+    # placeholder-expanded reading the opener may already
+    # be deleted, so guard_group_tail rejects any closer
+    # separator there (the qualifier-first reading still
+    # strips genuine "ChatGPT )OpenAI").
+    if any(ch in ")]}" or unicodedata.category(ch)
+           in ("Pe", "Pf") for ch in separator):
+        translated = prefix.translate(_BRACKET_TRANSLATE)
+        if translated.count("(") > translated.count(")"):
+            return None
+        if guard_group_tail:
+            return None
+    for quote in "\"'":
+        if quote in separator and prefix.count(quote) % 2:
+            return None
     return prefix
 
 
@@ -531,7 +549,8 @@ def _qualifier_variants(value: str,
         stripped = _strip_trailing_quote_qualifier(current)
         if stripped is not None:
             candidates.append((stripped, True))
-        stripped = _strip_symbol_qualifier(current)
+        stripped = _strip_symbol_qualifier(
+            current, guard_group_tail=guard_group_tail)
         if stripped is not None:
             candidates.append((stripped, True))
         residue = _TRAILING_RESIDUE_RE.sub(
