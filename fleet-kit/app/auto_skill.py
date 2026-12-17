@@ -90,7 +90,7 @@ def set_opt_in(value: bool) -> bool:
 
 def enabled() -> bool:
     """Env kill switch AND user opt-in checkbox (default off)."""
-    if os.environ.get("OCTOPUS_AUTO_SKILL", "1").strip().lower() in ("0", "false", "no", "off"):
+    if os.environ.get("OCTOPUS_AUTO_SKILL", "1").strip().lower() in ("0", "00", "false", "no", "off", "disabled"):
         return False
     return opt_in()
 
@@ -131,7 +131,7 @@ def find_skills(instruction: str) -> list[dict]:
     for entry in result.get("results", []):
         score = entry.get("score")
         if isinstance(score, bool) or not isinstance(score, (int, float)) \
-                or not math.isfinite(score) or score < MIN_SCORE:
+                or score < MIN_SCORE or score > 10**18 or not math.isfinite(float(score)):
             continue
         if not isinstance(entry.get("slug"), str) or not entry["slug"].strip():
             continue
@@ -150,6 +150,9 @@ def _clean(value: object, limit: int) -> str:
     text = unicodedata.normalize("NFKC", value)
     text = "".join(ch for ch in text
                    if unicodedata.category(ch) not in ("Cc", "Cf", "Zl", "Zp"))
+    # B3-R: backticks would break the metadata fence and let a later
+    # entry forge platform lines outside it. Neutralize every one.
+    text = text.replace("`", "'")
     text = " ".join(text.split())
     if len(text) > limit:
         text = text[:limit - 1].rstrip() + "…[截断]"
@@ -182,7 +185,9 @@ def render_block(skills: list[dict]) -> str:
         desc = _clean(entry.get("description"), MAX_DESC_CHARS)
         room = budget - sum(len(x) + 1 for x in lines) - len(prefix)
         if room < 0:
-            desc = ""
+            # B2-R: prefix alone busts the budget; drop the whole entry
+            # rather than overflow the block cap.
+            continue
         elif len(desc) > room:
             desc = (desc[:room - 5].rstrip() + "…[截断]") if room > 5 else ""
         lines.append(prefix + desc)
@@ -203,4 +208,7 @@ def augment_body(body: str | None, instruction: str) -> str | None:
     block = inject(instruction)
     if not block:
         return body
-    return f"{body}{block}" if body else block.strip()
+    # B4-R1: title-only dispatch (empty body) must keep the instruction
+    # itself: prompt/body = (body or title) + block, never block alone.
+    base = body or instruction
+    return f"{base}{block}" if base else block.strip()
