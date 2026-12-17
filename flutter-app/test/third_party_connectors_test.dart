@@ -509,6 +509,30 @@ void main() {
               reason: def.id);
         }
       }
+      // 既有带 logo 的 def 逐个钉死资产路径, 丢 logo 不能悄悄滑过;
+      // 第3批无官方资产的 7 家钉死为 null。
+      const Map<String, String?> pinnedLogos = <String, String?>{
+        'github': 'assets/connectors/logo-github.png',
+        'crosswalk': 'assets/connectors/logo-crosswalk.png',
+        'google-workspace': 'assets/connectors/logo-google-workspace.png',
+        'gmail': 'assets/connectors/logo-gmail.png',
+        'notion': 'assets/connectors/logo-notion.png',
+        'slack': 'assets/connectors/logo-slack.png',
+        'salesforce': null,
+        'hubspot': null,
+        'vercel': null,
+        'aws': null,
+        'azure': null,
+        'gcp': null,
+        'sentry': null,
+      };
+      expect(
+        <String, String?>{
+          for (final ThirdPartyConnectorDef def in thirdPartyConnectorCatalog)
+            def.id: def.logoAsset,
+        },
+        pinnedLogos,
+      );
     });
 
     test('自定义连接器新建/连接/断开/删除, 密钥只存本机', () async {
@@ -657,6 +681,95 @@ void main() {
           'Credential=AKIAEXAMPLE/20261217/us-east-1/sts/aws4_request, '
           'SignedHeaders=content-type;host;x-amz-date, '
           'Signature=615ce1818646aeb7dc87ed36fb2bee6a3198da4cad59762f8368498c23b4ded8');
+    });
+
+    test('HubSpot portalId 坏形状返回 null 不抛错不合成 (F1)', () {
+      for (final Object? bad in <Object?>[
+        double.infinity,
+        double.negativeInfinity,
+        double.nan,
+        1.5,
+        0,
+        0.0,
+        -3,
+        true,
+        false,
+        'abc',
+        '1.5',
+        '0',
+        '-3',
+        '',
+        '  ',
+        null,
+      ]) {
+        expect(hubspotAccountLabel(<String, Object?>{'portalId': bad}),
+            isNull,
+            reason: '$bad');
+      }
+      expect(hubspotAccountLabel(<String, Object>{'portalId': 12345}),
+          'Portal 12345');
+      expect(hubspotAccountLabel(<String, Object>{'portalId': 12345.0}),
+          'Portal 12345');
+      expect(hubspotAccountLabel(<String, Object>{'portalId': '12345'}),
+          'Portal 12345');
+      expect(hubspotAccountLabel(<String, Object>{'portalId': ' 12345 '}),
+          'Portal 12345');
+    });
+
+    test('Vercel user 深嵌套迭代深度帽 8 超帽 null 不爆栈 (F2)', () {
+      Map<String, Object?> nest(int layers) {
+        Map<String, Object?> current = <String, Object?>{'username': 'octo'};
+        for (int i = 0; i < layers; i++) {
+          current = <String, Object?>{'user': current};
+        }
+        return current;
+      }
+
+      expect(vercelAccountLabel(nest(1)), 'octo');
+      expect(vercelAccountLabel(nest(8)), 'octo');
+      expect(vercelAccountLabel(nest(9)), isNull);
+      expect(vercelAccountLabel(nest(200000)), isNull);
+      final Map<String, Object?> cyclic = <String, Object?>{};
+      cyclic['user'] = cyclic;
+      expect(vercelAccountLabel(cyclic), isNull);
+    });
+
+    test('AWS STS 端点按分区选后缀含中国区 (F3)', () {
+      expect(awsStsHost('cn-north-1'), 'sts.cn-north-1.amazonaws.com.cn');
+      expect(
+          awsStsHost('cn-northwest-1'), 'sts.cn-northwest-1.amazonaws.com.cn');
+      expect(awsStsHost('us-east-1'), 'sts.amazonaws.com');
+      expect(awsStsHost('eu-west-1'), 'sts.eu-west-1.amazonaws.com');
+      expect(awsStsHost('us-gov-west-1'), 'sts.us-gov-west-1.amazonaws.com');
+    });
+
+    test('Salesforce instance_url 拒 userinfo 与非 443 端口', () {
+      final ThirdPartyConnectorDef sf = thirdPartyDefById('salesforce')!;
+      expect(
+          salesforceInstanceBase(sf, 'https://acme.my.salesforce.com:443/'),
+          'https://acme.my.salesforce.com');
+      for (final String bad in <String>[
+        'https://user@acme.my.salesforce.com',
+        'https://user:pass@acme.my.salesforce.com',
+        'https://acme.my.salesforce.com:8443',
+        'https://acme.my.salesforce.com:80',
+      ]) {
+        expect(() => salesforceInstanceBase(sf, bad),
+            throwsA(isA<ThirdPartyConnectException>()),
+            reason: bad);
+      }
+    });
+
+    test('Azure tenant 拒 dot 段且入 URL 编码', () {
+      expect(azureTokenUrl('contoso.onmicrosoft.com'),
+          'https://login.microsoftonline.com/contoso.onmicrosoft.com/oauth2/v2.0/token');
+      expect(azureTokenUrl('12345678-1234-1234-1234-123456789abc'),
+          contains('/12345678-1234-1234-1234-123456789abc/'));
+      for (final String bad in <String>['..', '.', 'a..b', '.a', 'a.', 'a/b']) {
+        expect(() => azureTokenUrl(bad),
+            throwsA(isA<ThirdPartyConnectException>()),
+            reason: bad);
+      }
     });
   });
 }

@@ -799,27 +799,53 @@ String? salesforceAccountLabel(Object? data) {
   return null;
 }
 
-/// HubSpot account-info 响应 -> portal 标识。
+/// HubSpot account-info 响应 -> portal 标识。portalId 只接受有限的
+/// 正整数 (数字或纯数字字符串); Infinity/NaN/小数/0/负数/布尔等坏
+/// 形状一律 null, 不截断、不合成标签, 也不让 toInt 抛错逃逸。
 String? hubspotAccountLabel(Object? data) {
   if (data is Map) {
     final Object? portalId = data['portalId'];
-    if (portalId is num) return trf('Portal {0}', <Object?>[portalId.toInt()]);
-    if (portalId is String && portalId.trim().isNotEmpty) {
-      return trf('Portal {0}', <Object?>[portalId.trim()]);
+    if (portalId is num) {
+      // 2^53-1 以上 double 已不能精确表示整数, 同样按坏形状处理。
+      if (portalId.isFinite &&
+          portalId > 0 &&
+          portalId <= 9007199254740991 &&
+          portalId == portalId.truncate()) {
+        return trf('Portal {0}', <Object?>[portalId.toInt()]);
+      }
+      return null;
+    }
+    if (portalId is String) {
+      final String trimmed = portalId.trim();
+      if (RegExp(r'^[0-9]+$').hasMatch(trimmed)) {
+        final int? parsed = int.tryParse(trimmed);
+        if (parsed != null && parsed > 0) {
+          return trf('Portal {0}', <Object?>[parsed]);
+        }
+      }
     }
   }
   return null;
 }
 
-/// Vercel /v2/user 响应 -> 用户名 (或邮箱)。
+/// Vercel /v2/user 响应 -> 用户名 (或邮箱)。user 嵌套迭代展开并设
+/// 深度帽 8 (最多展开 8 层 user), 超帽返回 null, 深嵌套/自引用
+/// 响应不会递归爆栈。
 String? vercelAccountLabel(Object? data) {
-  if (data is Map) {
-    final Object? user = data['user'];
-    if (user is Map) return vercelAccountLabel(user);
+  Object? current = data;
+  for (int depth = 0; depth <= 8; depth++) {
+    if (current is! Map) return null;
+    final Object? user = current['user'];
+    if (user is Map) {
+      if (depth == 8) return null;
+      current = user;
+      continue;
+    }
     for (final String field in <String>['username', 'email', 'name']) {
-      final Object? value = data[field];
+      final Object? value = current[field];
       if (value is String && value.trim().isNotEmpty) return value.trim();
     }
+    return null;
   }
   return null;
 }
@@ -924,12 +950,36 @@ String salesforceInstanceBase(ThirdPartyConnectorDef def, String raw) {
       host.endsWith('.salesforce.com') ||
       host == 'force.com' ||
       host.endsWith('.force.com');
-  if (uri == null || uri.scheme != 'https' || !official) {
+  if (uri == null ||
+      uri.scheme != 'https' ||
+      !official ||
+      uri.userInfo.isNotEmpty ||
+      (uri.hasPort && uri.port != 443)) {
     throw ThirdPartyConnectException(
       tr('Salesforce instance_url 必须是 https 的 salesforce.com 或 force.com 官方地址'),
     );
   }
   return 'https://$host';
+}
+
+/// AWS STS 区域端点主机名, 按分区选后缀: 中国区 (cn-*) 是
+/// amazonaws.com.cn, 其余 amazonaws.com; us-east-1 用全球端点。
+String awsStsHost(String region) {
+  if (region.startsWith('cn-')) return 'sts.$region.amazonaws.com.cn';
+  if (region == 'us-east-1') return 'sts.amazonaws.com';
+  return 'sts.$region.amazonaws.com';
+}
+
+/// Azure 令牌端点 URL: tenant 只许字母/数字/连字符/点, 且不许空
+/// 点段 (`.`、`..`、`a..b` 等会被 Uri 规范化改路径), 入 URL 前
+/// 再 encodeComponent 一次。
+String azureTokenUrl(String tenant) {
+  if (!RegExp(r'^[A-Za-z0-9.-]+$').hasMatch(tenant) ||
+      tenant.split('.').any((String segment) => segment.isEmpty)) {
+    throw ThirdPartyConnectException(tr('Azure tenant_id 格式不对'));
+  }
+  return 'https://login.microsoftonline.com/'
+      '${Uri.encodeComponent(tenant)}/oauth2/v2.0/token';
 }
 
 String _awsAmzDate(DateTime utc) {
@@ -1165,8 +1215,7 @@ Future<String?> verifyThirdPartyKey(
             tr('AWS region 格式不对, 如 us-east-1'),
           );
         }
-        final String host =
-            region == 'us-east-1' ? 'sts.amazonaws.com' : 'sts.$region.amazonaws.com';
+        final String host = awsStsHost(region);
         const String body = 'Action=GetCallerIdentity&Version=2011-06-15';
         final DateTime nowUtc = DateTime.now().toUtc();
         final String? sessionToken = bundle['session_token'];
@@ -1206,11 +1255,8 @@ Future<String?> verifyThirdPartyKey(
           ],
         );
         final String tenant = bundle['tenant_id']!;
-        if (!RegExp(r'^[A-Za-z0-9.-]+$').hasMatch(tenant)) {
-          throw ThirdPartyConnectException(tr('Azure tenant_id 格式不对'));
-        }
         final Response<dynamic> tokenResp = await client.post<dynamic>(
-          'https://login.microsoftonline.com/$tenant/oauth2/v2.0/token',
+          azureTokenUrl(tenant),
           data: <String, String>{
             'grant_type': 'client_credentials',
             'client_id': bundle['client_id']!,
