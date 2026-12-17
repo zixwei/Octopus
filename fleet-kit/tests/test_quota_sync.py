@@ -615,3 +615,42 @@ def test_stored_b4r_shapes_redacted_on_read(client):
     assert body["degraded_count"] == 4, body
     for snap in body["snapshots"]:
         assert snap["account_ref"] == "[redacted]", snap
+
+
+def test_b4r8_r15_residuals(client):
+    # Review 6393114125 B4-R8..R15 + minors.
+    refs = [
+        "p%61ssword-12345678", "%70assword-12345678",
+        "p%40ssword-12345678", "\\u0070assword-12345678",
+        "\\u0074oken-12345678", "t%6fken-12345678",
+        "%74%6f%6b%65%6e-12345678", "p%2561ssword-12345678",
+        "p.a.s.s.w.o.r.d-12345678", "t.o.k.e.n-12345678",
+        "p-a-s-s-w-o-r-d-12345678", "a.p.i.k.e.y-12345678",
+        "p~a~s~s-12345678", "p/a/s/s-12345678",
+        "s.e.c.r.e.t-12345678", "p a s s-12345678",
+        "c.r.e.d-12345678", "a.u.t.h-12345678", "k.e.y-12345678",
+        ":hunter2@host", "user:hunter2@", ":hunter2@",
+        "t\u0578ken-12345678", "AKIAABCD", "AKIAZZZZZZZZ",
+        "t0k3n", "s3cr3t", "c2VjcmV0",
+        "cGFzc3dvcmQ9aHVudGVyMg== ", "cGFzc3 dvcmQ9aHVudGVyMg==",
+    ]
+    rows = [_row("fast", 0.5, account_ref=r) for r in refs]
+    for note in ("password hunter", "token abcdefg", "secret xyz9",
+                 "auth hunter2", "key abcdefgh", "pin 1234",
+                 "password is hunter2", "the password hunter2"):
+        rows.append(_row("fast", 0.5, note=note))
+    out = quota_sync.sync("tenant-a", rows)
+    assert out["synced"] == 0, out
+    assert len(out["rejected"]) == len(rows), out
+    good = ["550e8400-e29b-41d4-a716-446655440000",
+            "passion-12345678", "passionate-12345678",
+            "passover-12345678", "credence-12345678",
+            "keyhole-12345678", "keypad-12345678",
+            "keyring-12345678", "passbook-12345678",
+            "authware-12345678", "passel-12345678",
+            "keyless-12345678", "passable-12345678",
+            "keyed-12345678", "credal-12345678", "passim-12345678",
+            "authing-12345678", "credence-clearwater"]
+    out = quota_sync.sync(
+        "tenant-a", [_row("fast", 0.5, account_ref=g) for g in good])
+    assert out["synced"] == len(good), out

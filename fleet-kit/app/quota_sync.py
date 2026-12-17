@@ -140,6 +140,11 @@ _SECRET_VALUE_PATTERNS = (
     # admin:hunter2@db.internal, user=hunter2@host.
     re.compile(r"(?<![A-Za-z0-9_.-])[^/@\s:=]{1,64}[:=][^/@\s]{1,128}@"
                r"[A-Za-z0-9.-]+"),
+    # Degenerate userinfo: empty user and/or empty host, password
+    # part non-empty (:hunter2@host, user:hunter2@, :hunter2@).
+    re.compile(r"(?:^|[\s\"'(])[:=][^/@\s]{1,128}@"),
+    re.compile(r"(?<![A-Za-z0-9_.-])[^/@\s:=]{1,64}[:=][^/@\s]{1,128}@"
+               r"(?=$|[\s\"')])"),
     re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"
                r"\.[A-Za-z0-9_-]{4,}"),  # JWT shape
     # Credential assignments, including stringified JSON such as
@@ -234,7 +239,7 @@ _CONFUSABLES = str.maketrans({
     "ᴋ": "K", "ᴍ": "M", "ꜱ": "S",
     # Armenian lookalikes
     "ա": "a", "ե": "e", "ի": "i", "կ": "k", "մ": "m",
-    "ն": "n", "ո": "n", "պ": "p", "ս": "u", "տ": "t",
+    "ն": "n", "ո": "o", "պ": "p", "ս": "u", "տ": "t",
     "ր": "r", "ց": "g", "ւ": "w", "փ": "p", "ք": "q",
     "օ": "o", "ֆ": "f", "հ": "h", "ձ": "j", "ղ": "n",
     "ճ": "j", "յ": "j", "շ": "2", "չ": "9", "ջ": "9",
@@ -292,23 +297,33 @@ def _leet_fold_aggressive(text):
 
 
 def _screen_variants(value):
-    """Normalized forms a value is screened in: plain, leet-folded,
-    plus percent-decoded / \\uXXXX-decoded when those encodings are
-    present (password%3D..., "\\u0070assword")."""
-    normalized = _normalize(value)
-    variants = [normalized, _leet_fold(normalized),
-                _leet_fold_aggressive(normalized)]
-    if "%" in normalized:
-        decoded = unquote(normalized)
-        variants += [decoded, _leet_fold(decoded),
-                     _leet_fold_aggressive(decoded)]
-    if "\\u" in normalized:
-        decoded = re.sub(
-            r"\\u([0-9a-fA-F]{4})",
-            lambda m: chr(int(m.group(1), 16)), normalized)
-        decoded = _normalize(decoded)
-        variants += [decoded, _leet_fold(decoded),
-                     _leet_fold_aggressive(decoded)]
+    """Normalized forms screened: plain, leet, aggressive leet for
+    the value and every bounded decoding of it (percent-decoding
+    repeated until stable, \\uXXXX escapes, and mixes), so
+    p%61ssword / p%2561ssword / \\u0070assword reach every
+    matcher (B4-R8). Index % 3 == 2 is the aggressive variant."""
+    seeds = [_normalize(value)]
+    frontier = list(seeds)
+    for _ in range(3):
+        nxt = []
+        for text in frontier:
+            if "%" in text:
+                decoded = _normalize(unquote(text))
+                if decoded not in seeds:
+                    seeds.append(decoded); nxt.append(decoded)
+            if "\\u" in text:
+                decoded = _normalize(re.sub(
+                    r"\\u([0-9a-fA-F]{4})",
+                    lambda m: chr(int(m.group(1), 16)), text))
+                if decoded not in seeds:
+                    seeds.append(decoded); nxt.append(decoded)
+        frontier = nxt
+        if not frontier:
+            break
+    variants = []
+    for seed in seeds:
+        variants += [seed, _leet_fold(seed),
+                     _leet_fold_aggressive(seed)]
     return variants
 
 
@@ -384,6 +399,14 @@ _GLUED_CREDENTIAL_RE = re.compile(
     r"|passkey|pwd|credential|bearer|session|cookie)\d")
 
 
+_BENIGN_DICTIONARY = ("passion", "passionate", "passover",
+                     "credence", "keyhole", "keypad", "keyring",
+                     "passbook", "authware", "passel", "keyless",
+                     "passable", "keyed", "credal", "passim",
+                     "authing", "passage", "passenger", "passport",
+                     "monkey", "keyboard", "keystone", "keynote",
+                     "author", "authority", "authentic", "credit",
+                     "tokenizer", "secretary", "secretariat")
 _BENIGN_SHORT = ("monkey", "keyboard", "keystone", "keynote",
                  "keysight", "passage", "passenger", "compass",
                  "passport", "author", "authority", "authentic",
@@ -391,6 +414,14 @@ _BENIGN_SHORT = ("monkey", "keyboard", "keystone", "keynote",
 
 
 def _infix_credential(text):
+    # Per-letter separator insertion (p.a.s.s.w.o.r.d-12345678,
+    # t-o-k-e-n-..., p a s s-...): separator-stripped compact form
+    # whose alpha core is exactly a credential word (B4-R9).
+    compact = re.sub(r"[^a-z0-9]", "", text.lower())
+    core = compact.rstrip("0123456789")
+    if (core in _CREDENTIAL_WORDS and core != "word"
+            and len(compact) - len(core) >= 2):
+        return True
     segments = _segments(text)
     digit_present = any(c.isdigit() for c in text)
     if len(segments) == 1:
@@ -425,6 +456,7 @@ def _infix_credential(text):
                 # suffix (Auth0, OAuth2), not a credential.
                 return True
         if (not seg.startswith(_BENIGN_COMPOUNDS)
+                and not seg.startswith(_BENIGN_DICTIONARY)
                 and any(word in seg
                         for word in _CREDENTIAL_SUBSTRINGS)
                 and (digit_present or entropy_suffix)):
@@ -438,11 +470,15 @@ def _infix_credential(text):
         core = seg.strip("0123456789")
         other_digits = any(c.isdigit() for j, s2 in enumerate(segments)
                            if j != i for c in s2)
+        short_glue = any(
+            w in core and len(core.split(w, 1)[1].strip(
+                "0123456789")) <= 2
+            for w in ("key", "pass", "auth", "cred"))
         if (seg not in ("auth0", "auth2", "oauth2")
                 and not core.startswith(_BENIGN_SHORT)
+                and not core.startswith(_BENIGN_DICTIONARY)
                 and core not in _BENIGN_SHORT
-                and any(w in core for w in ("key", "pass", "auth",
-                                            "cred"))
+                and short_glue
                 and (other_digits or entropy_suffix
                      or digit_suffix >= 2
                      or (digit_present and len(segments) > 1))):
@@ -487,15 +523,18 @@ def _aws_compact_hit(variant):
             if idx < 0:
                 break
             tail = compact[idx + 4: idx + 20]
-            if len(tail) >= 4 and any(c.isdigit() for c in tail[:6]):
+            # ASIA is a word: digit required. Other prefixes are
+            # not words: >=4 alnum tail suffices (AKIAABCD...).
+            if len(tail) >= 4 and (prefix != "ASIA" or any(
+                    c.isdigit() for c in tail[:6])):
                 return True
             start = idx + 1
     return False
 
 
 def _base64_decoded(value):
-    text = value.strip()
-    if len(text) < 12 or not re.fullmatch(
+    text = re.sub(r"\s+", "", value.strip())
+    if len(text) < 8 or not re.fullmatch(
             r"[A-Za-z0-9+/=_-]+", text):
         return None
     padded = text.rstrip("=")
@@ -523,40 +562,44 @@ def _secret_shaped_value(value, stored_field=False, _depth=0):
     inner-space spellings (ASIA 1234..., pass word: ...) match."""
     if not isinstance(value, str) or not value:
         return False
+    if _UUID_RE.match(value.strip()):
+        return False  # UUID refs are identifiers (B4-R13, both paths)
     variants = _screen_variants(value)
-    for variant in variants:
+    for i, variant in enumerate(variants):
         compact = re.sub(r"\s+", "", variant)
         if any(p.search(variant) or p.search(compact)
                for p in _SECRET_VALUE_PATTERNS):
             return True
-        if _aws_compact_hit(variant):
+        # No AWS grammar on aggressive leet variant: 41d4 -> AIDA
+        # manufactured prefixes out of UUID segments (B4-R13).
+        if i % 3 != 2 and _aws_compact_hit(variant):
             return True
     if _depth == 0:
         decoded = _base64_decoded(value)
-        if decoded and decoded != value and _secret_shaped_value(
-                decoded, stored_field=stored_field, _depth=1):
+        if decoded and decoded != value and (
+                decoded.strip().lower() in _CREDENTIAL_WORDS
+                or decoded.strip().lower() in _WEAK_VALUES
+                or _secret_shaped_value(
+                    decoded, stored_field=stored_field, _depth=1)):
             return True
-    if not stored_field:
-        return False
-    if value.strip().lower() in _WEAK_VALUES:
-        return True
-    # Short prose credential values: "password hunter",
-    # "token abcdefg" (floor 4, B4-R6); descriptive followers
-    # (secret manager, token count) stay clean.
+    # Prose credentials in ANY field, discarded included (B4-R12):
+    # "password hunter", "password is hunter2", "pin 1234".
     for variant in variants:
         m = re.search(
             r"(?i)\b(?:password|passwd|passphrase|passcode|token"
             r"|secret|apikey|api[_-]?key|auth|key|pin|otp|pwd"
-            r"|credential)\s+(\S{4,})", variant)
+            r"|credential)(?:\s+is)?\s+(\S{4,})", variant)
         if m and m.group(1).strip(".,;:").lower() not in _PROSE_BENIGN:
             return True
+    if re.fullmatch(r"(?i)t0k3n|s3cr3t", value.strip()):
+        return True  # bare leet word, consistent with p455/k3y
+    if not stored_field:
+        return False
+    if value.strip().lower() in _WEAK_VALUES:
+        return True
     text = variants[0].strip()
-    folded = variants[1].strip()
-    if _UUID_RE.match(text):
-        return False  # plain UUID account refs are identifiers, not keys
-    if _infix_credential(folded) or _infix_credential(
-            variants[2].strip()):
-        return True  # credential word anywhere, digit/entropy suffix
+    if any(_infix_credential(v.strip()) for v in variants):
+        return True  # every variant incl. decoded (B4-R8/R9)
     if re.search(r"\{\s*(?:[\"'][^\"']{1,64}[\"']"
                  r"|[A-Za-z0-9_.-]{1,64})\s*:", text):
         # JSON/object-shaped assignment in a stored field, whatever
@@ -565,10 +608,11 @@ def _secret_shaped_value(value, stored_field=False, _depth=0):
     compact = re.sub(r"\s+", "", text)
     if re.fullmatch(r"[0-9a-fA-F]{32,}", compact):
         return True  # hex digest/key shape, inner spaces included
-    if re.match(r"(?i)(?:tok|token|secret|key|auth|oauth|session"
+    if any(re.match(r"(?i)(?:tok|token|secret|key|auth|oauth|session"
                 r"|bearer|pass|passwd|passphrase|passcode|pwd|pswd"
                 r"|cred|apikey|accesskey|privatekey|credential"
-                r"|cookie)[-_].{8,}$", variants[2].strip()):
+                r"|cookie)[-_].{8,}$", v.strip())
+            for v in variants):
         return True  # credential-prefixed identifier shape
     if re.fullmatch(r"[A-Za-z0-9]{32,}", text):
         return True  # single-segment long opaque token shape
