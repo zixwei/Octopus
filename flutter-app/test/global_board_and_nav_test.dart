@@ -142,7 +142,7 @@ class _FakeBoardApiClient extends ApiClient {
   Future<List<WorkflowRun>> listWorkflowRuns() async => const <WorkflowRun>[];
 
   @override
-  Future<SharedFilesSnapshot> listSharedFiles() async =>
+  Future<SharedFilesSnapshot> listSharedFiles({String? projectId}) async =>
       const SharedFilesSnapshot();
 
   @override
