@@ -385,6 +385,19 @@ def _stars_of(entry: dict) -> int | None:
     return None
 
 
+def _tags_of(entry: dict) -> list[str]:
+    """tags 归一一次, 评分与视图共用: 只认 list 里的字符串项。
+
+    索引条目 tags 为 int/bool/float 时直接迭代会 TypeError, 一条畸形
+    条目打挂全索引带关键词搜索 (500); 字符串 tags 迭代成单字同样错。
+    非 list 一律按无标签, list 内非字符串项丢弃。
+    """
+    raw = entry.get("tags")
+    if not isinstance(raw, list):
+        return []
+    return [t for t in raw if isinstance(t, str)]
+
+
 def _entry_view(entry: dict, score: int | None = None) -> dict:
     # sha256/hash/size 一并透出, agent 可拿返回全文自验完整性。
     # stars: 见 _stars_of, 无数据为 None; risk 原样透出供分级警告。
@@ -394,6 +407,7 @@ def _entry_view(entry: dict, score: int | None = None) -> dict:
     # name 同 risk 归一为 str: list/dict 原样透出会让落库绑定/UI 崩。
     view["name"] = entry.get("name") if isinstance(
         entry.get("name"), str) else ""
+    view["tags"] = _tags_of(entry)
     view["risk"] = _risk_view(entry)
     view["stars"] = _stars_of(entry)
     view["dangerous"] = is_dangerous_risk(entry.get("risk"))
@@ -419,7 +433,7 @@ def search(query: str = "", category: str | None = None, limit: int = 20) -> dic
         slug = str(entry.get("slug") or "").lower()
         name = str(entry.get("name") or "").lower()
         desc = str(entry.get("description") or "").lower()
-        tags = " ".join(str(t).lower() for t in entry.get("tags") or [])
+        tags = " ".join(t.lower() for t in _tags_of(entry))
         score = 0
         for term in terms:
             if term == slug or term == name:

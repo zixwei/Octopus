@@ -267,3 +267,23 @@ def test_dangerous_block_writes_audit(env):
     audit_text = env.get("/audit", headers=TENANT).text
     assert "skill.install_blocked" in audit_text
     assert "shell-wipe" in audit_text
+
+
+def test_tags_malformed_not_500(env):
+    # tags int/bool/float/str/dict 曾让带关键词搜索 500, 一条打挂全索引。
+    for bad in (123, True, 1.5, "ffmpeg", {"a": 1}, None):
+        assert skillpedia._tags_of({"tags": bad}) == [], bad
+    assert skillpedia._tags_of({"tags": ["ok", 1, None, "fine"]}) == ["ok", "fine"]
+    INDEX["skills"].append(
+        {"slug": "bad-tags", "name": "bad-tags", "description": "x",
+         "category": "misc", "tags": 123, "risk": "low", "stars": 1,
+         "md": "https://example.test/api/skills/video-editing.md",
+         "sha256": MD_SHA, "bytes": len(MD.encode())})
+    try:
+        out = skillpedia.search("bad-tags")
+        assert out["results"][0]["tags"] == []
+        # 畸形条目在场时其他条目关键词搜索照常 (tags 评分路径)。
+        out = skillpedia.search("ffmpeg")
+        assert any(r["slug"] == "video-editing" for r in out["results"])
+    finally:
+        INDEX["skills"].pop()
