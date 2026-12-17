@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'config.dart';
+import 'data_pay_probes.dart';
 import 'l10n.dart';
 
 /// 第三方连接器 (GitHub / Crosswalk / Google Workspace 等)。
@@ -22,6 +23,12 @@ import 'l10n.dart';
 ///   只读起步), Notion 支持官方 OAuth 一键登录 (固定 localhost 回调,
 ///   见 notion_oauth.dart), 令牌包只存本机; 也保留粘贴访问
 ///   令牌备路, 旧连接兼容不迁移。Slack 走令牌直连官方探活接口。
+/// - 数据与支付 (第 4 批): Stripe/Supabase/Firebase 走官方 HTTPS
+///   接口验令牌; Shopify/PayPal 复合粘贴 (域名/环境写在同一格里,
+///   校验域名与环境); PostgreSQL/MongoDB 手写 SCRAM-SHA-256
+///   探活真连真认证 (见 data_pay_probes.dart), 不支持的形态
+///   (mongodb+srv 等) 如实报错。全部只做连接与账号状态, agent
+///   还不能经 Octopus 读写这些服务的数据, 文案如实标注。
 /// - 邮箱连接器当前只做连接与账号状态: 令牌不发 Hub, agent 还不能
 ///   经 Octopus 读邮件, 页面文案如实标注, 不冒充已打通。
 /// - 第 2 批协作 (Dropbox/Airtable/Jira/Linear/Asana/Trello/GitLab/
@@ -300,6 +307,105 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
     authKind: ThirdPartyAuthKind.comingSoon,
     keyHelp: tr('官方接入走 OAuth 授权, 需要先注册开发者应用并完成审核, ') +
         tr('还不能连接; 不接受粘贴账号密码或非官方令牌。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'postgresql',
+    name: 'PostgreSQL',
+    description: tr('数据库 (连接串探活)'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: tr('PostgreSQL 连接串'),
+    keyHelp:
+        tr('粘贴完整连接串, 如 postgresql://用户:密码@主机:5432/数据库。') +
+        tr('连接时会真连一次并完成 SCRAM-SHA-256 认证, 通了才保存; ') +
+        tr('不会执行任何查询。建议用只读账号, 并加 ?sslmode=require。') +
+        tr('连接串只存在这台电脑的安全存储里, 不会发给 Hub; ') +
+        tr('目前只做连接与账号状态, agent 还不能经 Octopus 查这个数据库。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'mongodb',
+    name: 'MongoDB',
+    description: tr('数据库 (连接串探活)'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: tr('MongoDB 连接串'),
+    keyHelp:
+        tr('粘贴标准连接串, 如 mongodb://用户:密码@主机:27017/数据库。') +
+        tr('带用户时真连一次并完成 SCRAM-SHA-256 认证, 通了才保存; ') +
+        tr('不带用户只验连通, 标签会标 unauthenticated。') +
+        tr('不会读任何数据。mongodb+srv:// 暂不支持 (需要 DNS 查询), ') +
+        tr('请在 Atlas 的 Connect 里选标准连接串 (standard connection string), ') +
+        tr('并按需加 ?tls=true 与 authSource (探活只认 tls/ssl 与 authSource, ') +
+        tr('其他连接选项会被忽略, 证书校验不会因此关闭)。建议用只读账号。') +
+        tr('连接串只存在这台电脑的安全存储里, 不会发给 Hub; ') +
+        tr('目前只做连接与账号状态, agent 还不能经 Octopus 查这个数据库。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'supabase',
+    name: 'Supabase',
+    description: tr('项目与数据库'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: tr('Supabase Personal Access Token'),
+    keyHelp:
+        tr('在 supabase.com/dashboard/account/tokens 生成 Personal ') +
+        tr('Access Token (sbp_ 开头) 粘贴到这里, 用官方 Management API 校验。') +
+        tr('项目的 anon / service_role 密钥不是这个, 不要粘贴那些。') +
+        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub; ') +
+        tr('目前只做连接与账号状态, agent 还不能经 Octopus 读写 Supabase。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'firebase',
+    name: 'Firebase',
+    description: tr('Google Firebase 项目'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: tr('Google OAuth 访问令牌 (备路)'),
+    keyHelp:
+        tr('粘贴 Google OAuth 访问令牌 (access token) 连接: 可用 ') +
+        tr('gcloud auth print-access-token 获取, 用官方 Firebase ') +
+        tr('Management API 校验。有效期较短, 过期后重新粘贴; ') +
+        tr('官方 OAuth 一键登录需要先注册应用, 后续支持。') +
+        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub; ') +
+        tr('目前只做连接与账号状态, agent 还不能经 Octopus 读写 Firebase。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'stripe',
+    name: 'Stripe',
+    description: tr('支付与账单'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: tr('Stripe 受限密钥 (rk_ 开头)'),
+    keyHelp:
+        tr('在 Stripe Dashboard 的 Developers > API keys 里新建 ') +
+        tr('Restricted key (rk_ 开头), 只给读权限, 粘贴到这里, ') +
+        tr('用官方接口校验账号。不要粘贴 pk_ 公开密钥 (校验不了), ') +
+        tr('也尽量不要用 sk_ 全权密钥。') +
+        tr('密钥只存在这台电脑的安全存储里, 不会发给 Hub; ') +
+        tr('目前只做连接与账号状态, agent 还不能经 Octopus 操作 Stripe。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'shopify',
+    name: 'Shopify',
+    description: tr('店铺与订单'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: tr('店铺域名|Admin API 令牌'),
+    keyHelp:
+        tr('按「店铺域名|令牌」一格粘贴, 如 my-store.myshopify.com|shpat_xxx。') +
+        tr('令牌在店铺后台 Settings > Apps and sales channels > ') +
+        tr('Develop apps 里新建自定义应用, 只给需要的读权限后生成 ') +
+        tr('Admin API access token。连接时校验域名并真连店铺接口。') +
+        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub; ') +
+        tr('目前只做连接与账号状态, agent 还不能经 Octopus 操作 Shopify。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'paypal',
+    name: 'PayPal',
+    description: tr('支付与收款'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: tr('live|Client ID|Secret'),
+    keyHelp:
+        tr('按「环境|Client ID|Secret」一格粘贴, 环境必须写明 live 或 ') +
+        tr('sandbox, 如 live|你的ClientID|你的Secret。凭据在 ') +
+        tr('developer.paypal.com 的 Apps & Credentials 里创建应用后获取; ') +
+        tr('连接时用官方 OAuth 接口换一次令牌校验, 不做任何交易。') +
+        tr('凭据只存在这台电脑的安全存储里, 不会发给 Hub; ') +
+        tr('目前只做连接与账号状态, agent 还不能经 Octopus 操作 PayPal。'),
   ),
   ThirdPartyConnectorDef(
     id: 'dropbox',
@@ -1664,6 +1770,182 @@ ThirdPartyVerifiedAccount youtubeVerifiedAccount(Object? data) {
   );
 }
 
+/// Stripe /v1/account 响应 -> 账号名 (带 live/test 后缀区分环境)。
+String? stripeAccountLabel(Object? data) {
+  if (data is! Map) return null;
+  String? name;
+  final Object? settings = data['settings'];
+  if (settings is Map && settings['dashboard'] is Map) {
+    final Object? display = (settings['dashboard'] as Map)['display_name'];
+    if (display is String && display.trim().isNotEmpty) name = display.trim();
+  }
+  if (name == null && data['business_profile'] is Map) {
+    final Object? biz = (data['business_profile'] as Map)['name'];
+    if (biz is String && biz.trim().isNotEmpty) name = biz.trim();
+  }
+  if (name == null) {
+    for (final String field in <String>['email', 'id']) {
+      final Object? value = data[field];
+      if (value is String && value.trim().isNotEmpty) {
+        name = value.trim();
+        break;
+      }
+    }
+  }
+  if (name == null) return null;
+  final Object? live = data['livemode'];
+  if (live == true) return '$name · live';
+  if (live == false) return '$name · test';
+  return name;
+}
+
+/// Shopify 复合粘贴解析: 「域名|令牌」(也接受空格/换行分隔)。
+/// 域名必须是 *.myshopify.com, 否则返回 null (防把令牌发去别处)。
+({String domain, String token})? parseShopifyCredential(String raw) {
+  final List<String> parts = raw
+      .trim()
+      .split(RegExp(r'[|\s]+'))
+      .where((String part) => part.isNotEmpty)
+      .toList();
+  if (parts.length != 2) return null;
+  String domain = parts[0].toLowerCase();
+  domain = domain.replaceFirst(RegExp(r'^https?://'), '');
+  if (domain.endsWith('/')) domain = domain.substring(0, domain.length - 1);
+  if (!RegExp(r'^[a-z0-9][a-z0-9-]*\.myshopify\.com$').hasMatch(domain)) {
+    return null;
+  }
+  if (parts[1].isEmpty) return null;
+  return (domain: domain, token: parts[1]);
+}
+
+/// Shopify shop.json 响应 -> 「店名 · 域名」。
+String? shopifyAccountLabel(Object? data, String domain) {
+  if (data is Map && data['shop'] is Map) {
+    final Object? name = (data['shop'] as Map)['name'];
+    if (name is String && name.trim().isNotEmpty) {
+      return '${name.trim()} · $domain';
+    }
+  }
+  return domain;
+}
+
+/// PayPal 复合粘贴解析: 「live|sandbox 必须写明|Client ID|Secret」。
+/// 环境不写明或写错返回 null, 不猜 (猜错会拿正式凭据打沙盒或反之)。
+({String environment, String clientId, String secret})? parsePayPalCredential(
+  String raw,
+) {
+  final List<String> parts = raw
+      .trim()
+      .split('|')
+      .map((String part) => part.trim())
+      .toList();
+  if (parts.length != 3) return null;
+  final String environment = parts[0].toLowerCase();
+  if (environment != 'live' && environment != 'sandbox') return null;
+  if (parts[1].isEmpty || parts[2].isEmpty) return null;
+  if (parts[1].contains(RegExp(r'\s')) || parts[2].contains(RegExp(r'\s'))) {
+    return null;
+  }
+  return (environment: environment, clientId: parts[1], secret: parts[2]);
+}
+
+/// PayPal OAuth 令牌响应 -> 「PayPal live · app_id」。
+String? paypalAccountLabel(Object? data, String environment) {
+  if (data is Map) {
+    final Object? appId = data['app_id'];
+    if (appId is String && appId.trim().isNotEmpty) {
+      return 'PayPal $environment · ${appId.trim()}';
+    }
+  }
+  return 'PayPal $environment';
+}
+
+/// Supabase Management API /v1/projects 响应 (项目列表) -> 标识。
+String? supabaseAccountLabel(Object? data) {
+  if (data is! List) return null;
+  if (data.isEmpty) return trf('Supabase · {0} 个项目', <Object?>[0]);
+  String? first;
+  final Object? head = data.first;
+  if (head is Map) {
+    for (final String field in <String>['name', 'ref', 'id']) {
+      final Object? value = head[field];
+      if (value is String && value.trim().isNotEmpty) {
+        first = value.trim();
+        break;
+      }
+    }
+  }
+  if (first == null) {
+    return trf('Supabase · {0} 个项目', <Object?>[data.length]);
+  }
+  if (data.length == 1) return first;
+  return trf('{0} 等 {1} 个项目', <Object?>[first, data.length]);
+}
+
+/// Firebase Management API projects 响应 -> 标识。
+String? firebaseAccountLabel(Object? data) {
+  if (data is! Map || data['results'] is! List) return null;
+  final List<dynamic> results = data['results'] as List<dynamic>;
+  if (results.isEmpty) return trf('Firebase · {0} 个项目', <Object?>[0]);
+  String? first;
+  final Object? head = results.first;
+  if (head is Map) {
+    for (final String field in <String>['displayName', 'projectId']) {
+      final Object? value = head[field];
+      if (value is String && value.trim().isNotEmpty) {
+        first = value.trim();
+        break;
+      }
+    }
+  }
+  if (first == null) {
+    return trf('Firebase · {0} 个项目', <Object?>[results.length]);
+  }
+  if (results.length == 1) return first;
+  return trf('{0} 等 {1} 个项目', <Object?>[first, results.length]);
+}
+
+/// 数据库探活错误 -> 界面文案 (不带连接串与服务器原文)。
+ThirdPartyConnectException dataPayProbeFailure(
+  ThirdPartyConnectorDef def,
+  DataPayProbeError error,
+) {
+  final String message = switch (error) {
+    DataPayProbeError.invalidFormat => trf(
+      '{0} 连接串格式不对, 请按上面的格式粘贴完整连接串',
+      <Object?>[def.name],
+    ),
+    DataPayProbeError.srvUnsupported => tr(
+      'mongodb+srv:// 暂不支持, 请改用标准连接串 mongodb://主机:端口/数据库',
+    ),
+    DataPayProbeError.authRejected => trf(
+      '{0} 拒绝了这个连接串, 请确认用户、密码与数据库没填错',
+      <Object?>[def.name],
+    ),
+    DataPayProbeError.unsupportedAuth => trf(
+      '{0} 的认证方式暂不支持, 需要 SCRAM-SHA-256',
+      <Object?>[def.name],
+    ),
+    DataPayProbeError.cleartextRefused => tr(
+      '服务器要求明文密码但连接未加密, 已拒绝发送; 请加 sslmode=require',
+    ),
+    DataPayProbeError.md5Refused => tr(
+      '服务器要求 MD5 密码响应但连接未加密, 已拒绝发送; 请加 sslmode=require',
+    ),
+    DataPayProbeError.tlsUnsupported => trf(
+      '{0} 服务器不支持 TLS, 已拒绝明文连接; 确认要明文请显式写 sslmode=disable',
+      <Object?>[def.name],
+    ),
+    DataPayProbeError.unreachable => trf('连不上 {0}, 请检查主机、端口与网络后重试', <Object?>[
+      def.name,
+    ]),
+    DataPayProbeError.serverError => trf('{0} 校验失败, 请稍后重试', <Object?>[
+      def.name,
+    ]),
+  };
+  return ThirdPartyConnectException(message);
+}
+
 /// Dropbox get_current_account 响应 -> 邮箱 (或姓名)。
 String? dropboxAccountLabel(Object? data) {
   if (data is Map) {
@@ -2794,6 +3076,114 @@ Future<ThirdPartyVerifiedIdentity> verifyThirdPartyKey(
         }
         _throwForStatus(def, resp.statusCode);
         return _labelIdentity(googleAccountLabel(resp.data));
+      case 'postgresql':
+        try {
+          return _labelIdentity(await probePostgres(key));
+        } on DataPayProbeException catch (e) {
+          throw dataPayProbeFailure(def, e.error);
+        }
+      case 'mongodb':
+        try {
+          return _labelIdentity(await probeMongo(key));
+        } on DataPayProbeException catch (e) {
+          throw dataPayProbeFailure(def, e.error);
+        }
+      case 'supabase':
+        if (!key.startsWith('sbp_')) {
+          throw ThirdPartyConnectException(
+            tr('这是项目 anon/service_role 密钥, 不是 Personal Access Token (sbp_ 开头)'),
+          );
+        }
+        final Response<dynamic> resp = await client.get<dynamic>(
+          'https://api.supabase.com/v1/projects',
+          options: Options(
+            headers: <String, String>{'Authorization': 'Bearer $key'},
+          ),
+        );
+        _throwForStatus(def, resp.statusCode);
+        return _labelIdentity(supabaseAccountLabel(resp.data));
+      case 'firebase':
+        final Response<dynamic> resp = await client.get<dynamic>(
+          'https://firebase.googleapis.com/v1beta1/projects',
+          options: Options(
+            headers: <String, String>{'Authorization': 'Bearer $key'},
+          ),
+        );
+        if (resp.statusCode == 401 || resp.statusCode == 403) {
+          throw ThirdPartyConnectException(
+            tr('Google 拒绝了这个令牌, 访问令牌可能已过期, 请重新获取后粘贴'),
+          );
+        }
+        _throwForStatus(def, resp.statusCode);
+        return _labelIdentity(firebaseAccountLabel(resp.data));
+      case 'stripe':
+        if (key.startsWith('pk_')) {
+          throw ThirdPartyConnectException(
+            tr('这是 pk_ 公开密钥, 校验不了账号; 请用 rk_ 受限密钥'),
+          );
+        }
+        final Response<dynamic> resp = await client.get<dynamic>(
+          'https://api.stripe.com/v1/account',
+          options: Options(
+            headers: <String, String>{'Authorization': 'Bearer $key'},
+          ),
+        );
+        _throwForStatus(def, resp.statusCode);
+        return _labelIdentity(stripeAccountLabel(resp.data));
+      case 'shopify':
+        final ({String domain, String token})? credential =
+            parseShopifyCredential(key);
+        if (credential == null) {
+          throw ThirdPartyConnectException(
+            tr('格式不对: 请按「店铺域名|令牌」粘贴, 域名须是 *.myshopify.com'),
+          );
+        }
+        final Response<dynamic> resp = await client.get<dynamic>(
+          'https://${credential.domain}/admin/api/2024-10/shop.json',
+          options: Options(
+            headers: <String, String>{
+              'X-Shopify-Access-Token': credential.token,
+            },
+          ),
+        );
+        if (resp.statusCode == 404) {
+          throw ThirdPartyConnectException(tr('找不到这个店铺, 请确认店铺域名没填错'));
+        }
+        _throwForStatus(def, resp.statusCode);
+        return _labelIdentity(shopifyAccountLabel(resp.data, credential.domain));
+      case 'paypal':
+        final ({String environment, String clientId, String secret})?
+        credential = parsePayPalCredential(key);
+        if (credential == null) {
+          throw ThirdPartyConnectException(
+            tr('格式不对: 请按「live|Client ID|Secret」粘贴, 环境写 live 或 sandbox'),
+          );
+        }
+        final String host = credential.environment == 'live'
+            ? 'api-m.paypal.com'
+            : 'api-m.sandbox.paypal.com';
+        final String basic = base64Encode(
+          utf8.encode('${credential.clientId}:${credential.secret}'),
+        );
+        final Response<dynamic> resp = await client.post<dynamic>(
+          'https://$host/v1/oauth2/token',
+          data: <String, String>{'grant_type': 'client_credentials'},
+          options: Options(
+            contentType: Headers.formUrlEncodedContentType,
+            headers: <String, String>{'Authorization': 'Basic $basic'},
+          ),
+        );
+        if (resp.statusCode == 401 || resp.statusCode == 403) {
+          throw ThirdPartyConnectException(
+            tr('PayPal 拒绝了这组凭据, 请确认 Client ID、Secret 与环境 (live/sandbox) 对得上'),
+          );
+        }
+        _throwForStatus(def, resp.statusCode);
+        if (resp.data is! Map ||
+            (resp.data as Map)['access_token'] is! String) {
+          throw ThirdPartyConnectException(tr('PayPal 校验失败, 请稍后重试'));
+        }
+        return _labelIdentity(paypalAccountLabel(resp.data, credential.environment));
 
       case 'openai-api':
         final Response<dynamic> resp = await client.get<dynamic>(

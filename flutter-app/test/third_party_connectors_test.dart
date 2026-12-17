@@ -132,6 +132,14 @@ void main() {
         'tiktok',
         'linkedin',
         'reddit',
+        // 第 4 批: 数据与支付。
+        'postgresql',
+        'mongodb',
+        'supabase',
+        'firebase',
+        'stripe',
+        'shopify',
+        'paypal',
         'dropbox',
         'airtable',
         'jira',
@@ -188,6 +196,26 @@ void main() {
         expect(byId[id]!.keyHelp, contains('不接受粘贴账号密码'), reason: id);
         expect(byId[id]!.logoAsset, isNull, reason: id);
       }
+      for (final String id in <String>[
+        'postgresql',
+        'mongodb',
+        'supabase',
+        'firebase',
+        'stripe',
+        'shopify',
+        'paypal',
+      ]) {
+        expect(byId[id]!.canConnect, isTrue, reason: id);
+        // 本批不放官方 logo, 页面用默认图标, 不拿仿冒图充数。
+        expect(byId[id]!.logoAsset, isNull, reason: id);
+        expect(byId[id]!.keyHelp, contains('不会发给 Hub'), reason: id);
+        expect(byId[id]!.keyHelp, contains('只做连接与账号状态'), reason: id);
+      }
+      expect(byId['stripe']!.keyHelp, contains('rk_'));
+      expect(byId['shopify']!.keyHelp, contains('myshopify.com|shpat_'));
+      expect(byId['paypal']!.keyHelp, contains('live|'));
+      expect(byId['supabase']!.keyHelp, contains('sbp_'));
+      expect(byId['mongodb']!.keyHelp, contains('mongodb+srv:// 暂不支持'));
       // 第 2 批协作: 官方 API + 自带令牌可真连; Canva 官方只走
       // OAuth 且需注册应用, 无个人密钥路, 标即将支持不收密钥。
       for (final String id in <String>[
@@ -1154,6 +1182,104 @@ void main() {
       expect(
         googleAccountLabel(<String, Object>{'email': 'a@example.com'}),
         'a@example.com',
+      );
+    });
+
+    test('Stripe / Supabase / Firebase 标识解析', () {
+      expect(
+        stripeAccountLabel(<String, Object>{
+          'id': 'acct_1',
+          'livemode': true,
+          'settings': <String, Object>{
+            'dashboard': <String, Object>{'display_name': 'My Shop'},
+          },
+        }),
+        'My Shop · live',
+      );
+      expect(
+        stripeAccountLabel(<String, Object>{
+          'id': 'acct_2',
+          'livemode': false,
+          'email': 'a@example.com',
+        }),
+        'a@example.com · test',
+      );
+      expect(stripeAccountLabel('nope'), isNull);
+      expect(
+        supabaseAccountLabel(<Object>[
+          <String, Object>{'name': 'prod', 'ref': 'abc'},
+          <String, Object>{'name': 'dev', 'ref': 'def'},
+        ]),
+        'prod 等 2 个项目',
+      );
+      expect(supabaseAccountLabel(<Object>[]), 'Supabase · 0 个项目');
+      expect(supabaseAccountLabel(<String, Object>{}), isNull);
+      expect(
+        firebaseAccountLabel(<String, Object>{
+          'results': <Object>[
+            <String, Object>{
+              'displayName': 'My App',
+              'projectId': 'my-app',
+            },
+          ],
+        }),
+        'My App',
+      );
+      expect(
+        firebaseAccountLabel(<String, Object>{'results': <Object>[]}),
+        'Firebase · 0 个项目',
+      );
+    });
+
+    test('Shopify 复合粘贴: 域名校验, 防令牌发去别处', () {
+      final ({String domain, String token})? ok =
+          parseShopifyCredential('My-Store.myshopify.com|shpat_abc');
+      expect(ok?.domain, 'my-store.myshopify.com');
+      expect(ok?.token, 'shpat_abc');
+      expect(
+        parseShopifyCredential('https://my-store.myshopify.com shpat_abc')
+            ?.domain,
+        'my-store.myshopify.com',
+      );
+      // 非 myshopify 域名一律拒绝, 不把令牌发给第三方域名。
+      expect(parseShopifyCredential('evil.example.com|shpat_abc'), isNull);
+      expect(
+        parseShopifyCredential('my-store.myshopify.com.evil.com|shpat_abc'),
+        isNull,
+      );
+      expect(parseShopifyCredential('shpat_abc'), isNull);
+      expect(parseShopifyCredential('my-store.myshopify.com|'), isNull);
+      expect(
+        shopifyAccountLabel(
+          <String, Object>{
+            'shop': <String, Object>{'name': 'My Store'},
+          },
+          'my-store.myshopify.com',
+        ),
+        'My Store · my-store.myshopify.com',
+      );
+    });
+
+    test('PayPal 复合粘贴: 环境必须显式写明', () {
+      final ({String environment, String clientId, String secret})? ok =
+          parsePayPalCredential('live|client-id|secret');
+      expect(ok?.environment, 'live');
+      expect(ok?.clientId, 'client-id');
+      expect(
+        parsePayPalCredential('sandbox|id|sec')?.environment,
+        'sandbox',
+      );
+      // 不写环境不猜, 写错环境不猜。
+      expect(parsePayPalCredential('client-id|secret'), isNull);
+      expect(parsePayPalCredential('prod|id|sec'), isNull);
+      expect(parsePayPalCredential('live|id'), isNull);
+      expect(parsePayPalCredential('live|id with space|sec'), isNull);
+      expect(
+        paypalAccountLabel(
+          <String, Object>{'app_id': 'APP-123', 'access_token': 'x'},
+          'live',
+        ),
+        'PayPal live · APP-123',
       );
     });
   });
@@ -2535,8 +2661,8 @@ void main() {
       ]) {
         expect(thirdPartyDefById(id)!.logoAsset, isNotNull, reason: id);
       }
-      // 全目录 38 家 logoAsset 逐个钉死: 带 logo 的丢图、没
-      // logo 的悄悄加图, 都不能滑过; 第 3 批 7 家钉死为 null。
+      // 全目录 45 家 logoAsset 逐个钉死: 带 logo 的丢图、没
+      // logo 的悄悄加图, 都不能滑过; 第 3/4 批钉死为 null。
       const Map<String, String?> pinnedLogos = <String, String?>{
         'github': 'assets/connectors/logo-github.png',
         'crosswalk': 'assets/connectors/logo-crosswalk.png',
@@ -2576,8 +2702,15 @@ void main() {
         'tiktok': null,
         'linkedin': null,
         'reddit': null,
+        'postgresql': null,
+        'mongodb': null,
+        'supabase': null,
+        'firebase': null,
+        'stripe': null,
+        'shopify': null,
+        'paypal': null,
       };
-      expect(pinnedLogos.length, 38);
+      expect(pinnedLogos.length, 45);
       expect(
         <String, String?>{
           for (final ThirdPartyConnectorDef def in thirdPartyConnectorCatalog)
