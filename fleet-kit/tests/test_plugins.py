@@ -842,3 +842,63 @@ def test_merged_guse_head_siblings_kept():
             description="Docs: https://example.test/x?sig=<redacted> "
                         "and Bearer authentication"))
         assert r.status_code == 201, r.text
+
+
+def test_wuse_b4r3_query_uattached_authname_and_legit_refs():
+    # B4-R3a: session-class query/fragment keys judged by the same
+    # name layer as assignments, in mcp url and prose URLs alike.
+    bad = []
+    for key in ("session_token", "sessionid", "sid", "jwt",
+                "bearer", "session", "auth"):
+        bad.append(manifest(mcpServers={"x": {
+            "url": f"https://example.test/mcp?{key}=abc123def456"}}))
+        bad.append(manifest(
+            description=f"Docs https://example.test/x?{key}="
+                        "abc123def456"))
+    bad.append(manifest(homepage="https://example.test/cb"
+                                 "#session_token=abc123def456"))
+    # B4-R3b: curl -u attached form, command string and args element.
+    bad.append(manifest(hooks={"Stop": [{"command":
+        "curl -uadmin:pass1234 https://example.test"}]}))
+    bad.append(manifest(mcpServers={"x": {
+        "command": "curl", "args": ["-uadmin:pass1234"]}}))
+    # B4-R3c: auth single-segment and space-separated names.
+    bad.append(manifest(description="auth: abc123def456"))
+    bad.append(manifest(keywords=["api key: abc123def456"]))
+    bad.append(manifest(description="session token: abc123def456"))
+    # minors m1/m2: prose short/pure-alpha Bearer, bare user:pass@host.
+    bad.append(manifest(description="Bearer abc12345"))
+    bad.append(manifest(description="Bearer abc123"))
+    bad.append(manifest(description="Bearer abcdefghijklmnopqrst"))
+    bad.append(manifest(hooks={"Stop": [{"command":
+        "deploy admin:pass1234@example.test"}]}))
+    with TestClient(app) as client:
+        _assert_all_400(client, bad, acknowledge_risk=True)
+        assert client.get("/plugins", headers=TENANT).json() == {
+            "plugins": []}
+        # B4-R3d: file/env references and prose policy lines are
+        # the recommended credential-free forms, zero false block.
+        good = [
+            manifest(mcpServers={"x": {"command": "npx", "args": [
+                "--api-key-file", "/run/secrets/key",
+                "--token-file=/run/secrets/t",
+                "--password-file", "/run/secrets/p",
+                "--secret-file", "/run/secrets/s",
+                "--api-key-env", "DEMO_KEY",
+                "--token-env", "DEMO_TOKEN"]}}),
+            manifest(hooks={"Stop": [{"command":
+                "run --token-file /run/secrets/t"}]}),
+            manifest(description="api_key_file: /path/to/key; "
+                                 "token_file: /path; password: "
+                                 "minimum 12 characters; token: "
+                                 "rotate monthly; session: timeout "
+                                 "30 minutes; pass --api-key at "
+                                 "runtime; auth: oauth"),
+            manifest(repository="ssh://hg@example.test/repo.git"),
+            manifest(homepage="https://example.test/login?auth=login"),
+            manifest(homepage="https://example.test/x?ref=docs"
+                              "&page=2"),
+        ]
+        for m in good:
+            r = install(client, m, acknowledge_risk=True)
+            assert r.status_code == 201, (m, r.text)

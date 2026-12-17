@@ -244,6 +244,10 @@ _PROSE_PLACEHOLDERS = _UNIVERSAL_PLACEHOLDERS | {
     "policy", "policies", "authorization", "session", "sessions",
     "demo", "test", "testing", "sample", "dummy", "fake", "mock",
     "flag", "flags", "option", "options", "argument", "arguments",
+    "minimum", "maximum", "rotate", "rotates", "monthly", "daily",
+    "weekly", "yearly", "timeout", "minutes", "seconds", "hours",
+    "days", "characters", "length", "expiry", "expires", "never",
+    "stored", "file", "path", "env", "reference", "variable",
 }
 _BEARER_WORDS = {
     "authentication", "auth", "token", "tokens", "scheme", "header",
@@ -305,16 +309,15 @@ _AUTH_SCHEME = re.compile(
 _HEADER = re.compile(
     r"(?i)\b(x-api-key|api-key|cookie|set-cookie)\s*:\s*(\S+)")
 _ASSIGN = re.compile(
-    r"(?<![A-Za-z0-9_-])[\"']?([A-Za-z][A-Za-z0-9_-]{1,60})[\"']?"
-    r"\s*[:=]\s*[\"']?([^\s\"',;\]}&]+)")
+    r"(?<![A-Za-z0-9_-])[\"']?((?:api|access|private|secret|client|"
+    r"session|auth)[ ](?:key|secret|token|id)"
+    r"|[A-Za-z][A-Za-z0-9_-]{1,60})[\"']?"
+    r"\s*[:=]\s*[\"']?([^\s\"',;\]}&?#]+)")
 _FLAG = re.compile(
     r"(?<![\w-])-{1,2}([A-Za-z][A-Za-z0-9_-]*)"
     r"(?:=([^\s\"']+)|\s+([^\s\"']+))?")
-_QUERY_CRED = re.compile(
-    r"(?i)[?&#](api[_-]?key|x-api-key|access[_-]?token|"
-    r"refresh[_-]?token|id[_-]?token|auth[_-]?token|token|secret|"
-    r"password|passwd|signature|x-amz-signature|credential|"
-    r"client[_-]?secret)=([^\s&#\"']+)")
+_QUERY_PAIR = re.compile(
+    r"[?&#]([A-Za-z][A-Za-z0-9_-]{0,60})=([^\s&#\"']+)")
 _URL_TOKEN = re.compile(
     r"(?i)\b(https?|wss?|ftp)://([^\s'\"<>]+)")
 _CRED_QUERY_KEYS = {
@@ -330,13 +333,16 @@ _HEX_CANDIDATE = re.compile(r"\b[0-9a-fA-F]{32,}\b")
 _KEY_SEGMENTS_CRED = {
     "token", "secret", "password", "passwd", "pwd", "credential",
     "credentials", "apikey", "authkey", "privatekey", "accesskey",
-    "passphrase", "authorization", "cookie",
+    "passphrase", "authorization", "cookie", "auth", "jwt", "sid",
+    "bearer", "session", "sessionid", "signature", "sig",
 }
 _KEY_TAIL_SAFE = {
     "count", "type", "types", "name", "names", "id", "url",
     "endpoint", "header", "method", "required", "format", "length",
     "expiry", "expires", "ttl", "scope", "scopes", "provider",
-    "service", "auth", "based", "support",
+    "service", "auth", "based", "support", "file", "path", "env",
+    "ref", "var", "variable", "reference", "dir", "directory",
+    "location", "source",
 }
 
 
@@ -345,7 +351,7 @@ def _key_is_credential_name(key: str) -> bool:
     and x-api-key are credential names, tokenCount / secretName /
     apiKeyId are metadata about one."""
     camel = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", _fold(key))
-    segments = [s.lower() for s in re.split(r"[-_]+", camel) if s]
+    segments = [s.lower() for s in re.split(r"[-_ ]+", camel) if s]
     if not segments:
         return False
     if "session" in segments:
@@ -440,10 +446,19 @@ def _scan_text(text: str, label: str, mode: str = "strong",
         for m in _USERINFO.finditer(variant):
             # ssh://git@host is a username-only clone URL, not a
             # credential; every other userinfo form refuses.
-            if m.group(0).lower() != "ssh://git@":
+            low = m.group(0).lower()
+            if not (low.startswith("ssh://")
+                    and ":" not in low[6:-1]):
                 refuse()
         if _USERINFO_REL.search(variant):
             refuse()
+        if mode == "strong":
+            for m in re.finditer(
+                    r"(?<![\w/@.-])[A-Za-z0-9._-]{1,64}:"
+                    r"([^\s/@:]{4,})@[A-Za-z0-9.-]+\.[A-Za-z]{2,}",
+                    variant):
+                if not _is_placeholder(m.group(1), mode):
+                    refuse()
         for m in _AUTH_SCHEME.finditer(variant):
             header_ctx, scheme, value = m.group(1), m.group(2), m.group(3)
             if _is_placeholder(value, mode):
@@ -454,11 +469,14 @@ def _scan_text(text: str, label: str, mode: str = "strong",
                 refuse()
             # prose: only a credential-looking value refuses, plain
             # discussion ("Bearer authentication") does not.
-            if len(value) >= 10 and (
+            if len(value) >= 16 or (len(value) >= 6
+                    and any(c.isdigit() for c in value)
+                    and any(c.isalpha() for c in value)) or (
+                    len(value) >= 8 and (
                     any(c.isdigit() for c in value)
                     or any(c in value for c in "._-")
                     or (any(c.islower() for c in value)
-                        and any(c.isupper() for c in value))):
+                        and any(c.isupper() for c in value)))):
                 refuse()
         for m in re.finditer(
                 r"(?i)\bsshpass\s+-p\s*([^\s\"']+)", variant):
@@ -472,8 +490,14 @@ def _scan_text(text: str, label: str, mode: str = "strong",
         for m in _HEADER.finditer(variant):
             if not _is_placeholder(m.group(2), mode):
                 refuse()
-        for m in _QUERY_CRED.finditer(variant):
-            if not _is_placeholder(m.group(2), mode):
+        for m in _QUERY_PAIR.finditer(variant):
+            k = unquote(m.group(1))
+            if (_key_is_credential_name(k)
+                    or _norm_key(k) in _CRED_QUERY_KEYS) and not \
+                    _is_placeholder(unquote(m.group(2)), mode) and not (
+                    _norm_key(k) == "auth" and unquote(
+                        m.group(2)).lower() in (
+                        "login", "logout", "oauth", "callback")):
                 refuse()
         # signed URLs: credential query/fragment keys (sig/key/auth/
         # x-amz-*/x-goog-*/AWSAccessKeyId) on an actual URL token
@@ -484,20 +508,26 @@ def _scan_text(text: str, label: str, mode: str = "strong",
                 for pair in part.split("&"):
                     if "=" in pair:
                         k, v = pair.split("=", 1)
-                        if (re.sub(r"[^a-z0-9]", "", unquote(k).lower())
-                                in _CRED_QUERY_KEYS and v
-                                and not _is_placeholder(
-                                    unquote(v), mode)):
+                        if v and (_key_is_credential_name(
+                                unquote(k))
+                                or _norm_key(unquote(k))
+                                in _CRED_QUERY_KEYS) and not \
+                                _is_placeholder(unquote(v), mode):
                             refuse()
         for m in _ASSIGN.finditer(variant):
             key, value = m.group(1), m.group(2)
-            if key.lower() == "authorization" and value.lower() in (
-                    "bearer", "basic"):
+            if key.lower() in ("authorization", "auth") and \
+                    value.lower() in ("bearer", "basic", "oauth"):
                 continue  # scheme word; the auth-scheme rule judges
             if _key_is_credential_name(key) and not _is_placeholder(
                     value, mode):
                 refuse()
         if mode != "identifier":
+            for m in re.finditer(
+                    r"(?<![\w-])-u([^\s\"':]{1,64}):([^\s\"']+)",
+                    variant):
+                if not _is_placeholder(m.group(2), mode):
+                    refuse()
             for m in _FLAG.finditer(variant):
                 key = m.group(1)
                 value = m.group(2) or m.group(3) or ""
@@ -508,6 +538,8 @@ def _scan_text(text: str, label: str, mode: str = "strong",
                     continue
                 if _key_is_credential_name(key):
                     if not value:
+                        if mode == "prose":
+                            continue
                         refuse()
                     if _is_placeholder(value, mode):
                         continue
@@ -605,7 +637,7 @@ def _web_url(value: str, field: str, *, https_only: bool = False,
     folded, host folded), no userinfo, no whitespace/control/
     backslash, valid port; a bare host/path is not a URL and is
     refused. Repository also accepts git@host:path and
-    ssh://git@host/path (username only, never a password)."""
+    ssh://user@host/path (username only, never a password)."""
     if value == "":
         return ""
     if any(c.isspace() or ord(c) < 0x20 or c == "\\"
@@ -619,7 +651,7 @@ def _web_url(value: str, field: str, *, https_only: bool = False,
     if scheme:
         allowed = {"https"} if https_only else {"http", "https"}
         if allow_git and scheme == "ssh":
-            if (parsed.username != "git" or parsed.password
+            if (not parsed.username or parsed.password
                     or not parsed.hostname):
                 raise PluginError(
                     400, f"manifest.{field} url not allowed")
