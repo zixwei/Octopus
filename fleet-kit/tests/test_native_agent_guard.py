@@ -393,3 +393,45 @@ def test_native_reverse_substitution_matrix():
                 variant = key[:i] + chr(code) + key[i + 1:]
                 assert native_agents.native_product_key(variant) == want, \
                     (variant, hex(code))
+
+
+# #304 wuse re-review residual on 9a6f570: B1 per-position dual
+# readings, B2 stray-closer qualifier, B3 NFKD/Dart divergence,
+# B4 Ps/Pe bracket repertoire, B5 leet siblings, B6 quote
+# qualifiers + multi-char leet, WK longest-alias key.
+FAIL304_B1B6_SPELLINGS = [
+    ("C+od\u20acx", "codex"), ("((ursor", "cursor"),
+    ("Cod\u20acx (OpenAI", "codex"), ("@(hatGPT", "chatgpt"),
+    ("ChatGPT OpenAI)", "chatgpt"), ("Grok xAI]", "grok"),
+    ("C\u00bdursor", "cursor"), ("Chat\u00bdGPT", "chatgpt"),
+    ("Grok\u00bdBot", "grok-bot"), ("C\u2474ursor", "cursor"),
+    ("ChatGPT \u300aOpenAI\u300b", "chatgpt"),
+    ("ChatGPT \u27e6OpenAI\u27e7", "chatgpt"),
+    ("ChatGPT \u301aOpenAI\u301b", "chatgpt"),
+    ("6r0k\u27e6xAI\u27e7", "grok"),
+    ("ChatGPT \u300aOpenAI", "chatgpt"),
+    ("{ursor", "cursor"), ("[ursor", "cursor"),
+    ("Curs\u00b0r", "cursor"), ("Curs\u2218r", "cursor"),
+    ("\u00a9ur$0r", "cursor"), ("Cha\u2020GPT", "chatgpt"),
+    ("C#atGPT", "chatgpt"), ("Ch^tGPT", "chatgpt"),
+    ("Cur\u00dfor", "cursor"), ("Cod\u00a3x", "codex"),
+    ("Cur!sor", "cursor"), ("Gro\u2039", "grok"),
+    ("Gro\u00ab", "grok"),
+    ('ChatGPT "OpenAI"', "chatgpt"),
+    ("ChatGPT \u201cOpenAI\u201d", "chatgpt"),
+    ("ChatGPT \u00abOpenAI\u00bb", "chatgpt"),
+    ("Code><", "codex"), ("C()dex", "codex"),
+    ("C|_|rs0r", "cursor"), ("C|-|atGPT", "chatgpt"),
+    ("Gro|<", "grok"),
+    ("Grok( Bot", "grok-bot"), ("Grok (Bot)", "grok-bot"),
+    ("Grok Bot)", "grok-bot"),
+]
+
+
+def test_native_fail304_b1b6_spellings_recognized():
+    for spelling, key in FAIL304_B1B6_SPELLINGS:
+        assert native_agents.native_product_key(spelling) == key, spelling
+    for other in ("Cursor7", "ChatGPT 4", "ChatGPT4", "Codex6",
+                  "Ernest", "Gernot", "my cursor", "cursorly",
+                  "ChatGPT (OpenAI) extra", "cursor pro"):
+        assert native_agents.native_product_key(other) == "", other
