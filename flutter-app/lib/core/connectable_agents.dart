@@ -1,4 +1,5 @@
 import 'l10n.dart';
+import 'unicode_fold.dart';
 /// Agents 页「可连接的 agent」目录。
 ///
 /// 这里列的是 agent 产品本身, 不是第三方应用连接器: 入口只在 Agents 页,
@@ -72,6 +73,9 @@ class ConnectableAgentDef {
   /// plugin/connector/MCP/runner 通道, 连接码由主人本人激活,
   /// 不发给产品, 未握手不算已连接, 更不能改成 API 模型档冒充。
   final bool nativeOnly;
+
+  bool get isBodyUnsupported => bodyStatus == 'unsupported';
+  bool get canGenerateConnectCode => !isBodyUnsupported;
 }
 
 /// 可连接的 agent 目录。顺序即 Agents 页展示顺序, 按厂商分组排列。
@@ -96,9 +100,9 @@ List<ConnectableAgentDef> get connectableAgentCatalog =>
         tr('环境 redeem 只是通用成员兜底: 产品是自报的, Hub 不验证它') +
         tr('真是 Gemini 本体, 连上 Active 也不带 App 历史会话/任务。') +
         tr('Gemini App 网页版没有 shell, 不能自己 redeem。\n\n') +
-        tr('要让一个运行环境以成员身份盯收件箱, 仍可点下方「添加成员」') +
-        tr('生成连接码, 但请把它当通用成员, 不要当 Gemini 本体。') +
-        tr('详细判定见 docs/gemini-antigravity-connect.md 的 Gemini 一节。'),
+        tr('这里不建成员档案、不生成连接码: 本体未支持还发通用成员') +
+        tr('连接码, 就是拿通用成员冒充 Gemini 本体。下方只留旧密钥') +
+        tr('清理入口。详细判定见 docs/gemini-antigravity-connect.md。'),
   ),
   ConnectableAgentDef(
     id: 'antigravity',
@@ -217,18 +221,20 @@ List<ConnectableAgentDef> get connectableAgentCatalog =>
     id: 'perplexity',
     name: 'Perplexity',
     vendorLabel: 'Perplexity',
-    form: tr('AI 搜索/研究助手: 官方 API + 远程 MCP, 运行环境凭连接码加入'),
+    form: tr('本体未支持: API 模型/远程 MCP 不是 Perplexity 本体'),
     docPath: 'docs/connectable-agents.md',
-    guide: tr('Perplexity 是 AI 搜索/研究助手, 官方有 Agent API (API 密钥') +
-        tr('在 API Portal 生成, PERPLEXITY_API_KEY) 与官方远程 MCP server ') +
-        tr('(https://api.perplexity.ai/mcp, OAuth 登录或 API 密钥)。\n\n') +
-        tr('成员身份接入: 点下方「添加成员」生成连接码, 交给能跑脚本的 ') +
-        tr('Perplexity 运行环境凭连接码 redeem 并自报 Perplexity 产品, ') +
-        tr('连上即 Active, 再盯收件箱回复 (heartbeat/inbox/reply, 私聊与') +
-        tr('群聊同模板); 研究类任务用 Perplexity 官方 API/MCP 搜索推理。\n\n') +
-        tr('Perplexity API 密钥与 Octopus 连接码是两回事, 不要混填: API ') +
-        tr('密钥只放运行环境自己的环境变量, 不填进 Octopus。详细步骤与官方') +
-        tr('出处见 docs/connectable-agents.md。'),
+    bodyStatus: 'unsupported',
+    guide: tr('Perplexity 本体未支持。Octopus 没有官方通道把你 ') +
+        tr('Perplexity 账号里的历史会话、任务和身份带进来, 也做不到') +
+        tr('会话恢复、任务同步和权限审计, 所以这里不称「已连接 ') +
+        tr('Perplexity agent」。\n\n') +
+        tr('官方 Agent API 与远程 MCP server ') +
+        tr('(https://api.perplexity.ai/mcp) 只是模型/搜索能力, 用了也') +
+        tr('只是多一个研究模型窗口, 不带你的历史会话; 连接码交给运行') +
+        tr('环境 redeem 只是通用成员兜底, 产品是自报的, Hub 不验证它') +
+        tr('真是 Perplexity 本体, 连上 Active 也不带历史会话/任务。\n\n') +
+        tr('这里不建成员档案、不生成连接码。Perplexity API 密钥不要') +
+        tr('填进 Octopus。详细判定见 docs/connectable-agents.md。'),
   ),
   ConnectableAgentDef(
     id: 'claude',
@@ -322,4 +328,158 @@ ConnectableAgentDef? connectableAgentById(String id) {
     if (def.id == id) return def;
   }
   return null;
+}
+
+/// 本体未支持守卫的别名 (紧凑形: 小写、去一切非字母数字)。
+/// 自报名/成员名写法不一 (Gemini CLI、Google Gemini、Perplexity AI),
+/// 判定前先压成紧凑形, 与最终 slug/agent_id 同口径。
+const Map<String, String> _bodyUnsupportedAliases = <String, String>{
+  'googlegemini': 'gemini',
+  'geminicli': 'gemini',
+  'perplexityai': 'perplexity',
+};
+
+/// Unicode 折叠: 全角拉丁/数字/标点 (U+FF01-FF5E) 区间映射回
+/// ASCII, 全角空格映射回普通空格; 其余视觉同形/兼容形态走
+/// unicode_fold.dart 的生成表 (NFKC + 去音符 + TR39 confusables
+/// + 手工同形覆盖, 含数学字母/圈字母/西里尔/希腊/切罗基等)。
+/// 剥离非 [a-z0-9] 前先折叠, 否则全角/数学/圈字母拼写的 Gemini
+/// 压成空串、西里尔 м 混写的 Gemini 压成 geini, 都会绕过守卫
+/// 拿到连接码 (wuse F1/F2)。
+String _foldUnicodeOnce(String raw) {
+  final StringBuffer out = StringBuffer();
+  for (final int rune in raw.runes) {
+    if (rune >= 0xFF01 && rune <= 0xFF5E) {
+      out.writeCharCode(rune - 0xFEE0);
+    } else if (rune == 0x3000) {
+      out.writeCharCode(0x20);
+    } else {
+      out.write(unicodeFoldMap[rune] ?? String.fromCharCode(rune));
+    }
+  }
+  return out.toString();
+}
+
+/// 折叠迭代到不动点 (wuse F1/F2 修复要求): 折叠产物若仍含可折
+/// 码点 (如组合序列/嵌套兼容形), 继续折, 上限 4 轮防环。
+String _foldUnicode(String raw) {
+  String current = raw;
+  for (int i = 0; i < 4; i++) {
+    final String next = _foldUnicodeOnce(current);
+    if (next == current) break;
+    current = next;
+  }
+  return current;
+}
+
+String _compactSlug(String? raw) => _foldUnicode(raw ?? '')
+    .trim()
+    .toLowerCase()
+    .replaceAll(RegExp(r'[^a-z0-9]'), '');
+
+/// ASCII 内部视觉等价折叠 (wuse F1/F2): sans-serif UI 字体下
+/// 相邻 `rn` 极易读作 `m` (Gernini 读作 Gemini), 大写 I / 小写
+/// l / 数字 1 同为无点竖笔互混淆 (PerpIexity、Perp1exity、
+/// gemin1)。单字符同形表只处理非 ASCII 码点, 覆盖不到这两类,
+/// 故紧凑形匹配前再折一层: `rn` -> `m`, `l`/`1` -> `i`,
+/// `0` -> `o` (竖线类 |/¦/｜/❘ 等已在折叠表折 l)。
+/// 候选与目标 (目录 id/名字/别名) 同口径折叠后再比, 合法
+/// rn 名字 (Ernest、Gernot) 折叠后不拼作目标名, 照常放行。
+String _equivalenceFold(String compact) {
+  String current = compact;
+  for (int i = 0; i < 4; i++) {
+    final String next = current
+        .replaceAll('rn', 'm')
+        .replaceAll('l', 'i')
+        .replaceAll('1', 'i')
+        .replaceAll('0', 'o');
+    if (next == current) break;
+    current = next;
+  }
+  return current;
+}
+
+/// 最终 slug/agent_id/名字是否命中本体未支持产品 (Gemini/Perplexity)。
+/// 按紧凑形判定: 等于目录 id/别名, 或以 id 开头 (gemini2、
+/// gemini-agent、perplexity-ai 的 slug 都命中), 分隔符/大小写
+/// 变体绕不过。null/空不命中: 空名由 canGenerateConnectCodeFor
+/// 与各弹窗的名字必填单独 fail-closed, 不在这里误报「不支持」。
+bool isBodyUnsupportedSlug(String? raw) {
+  final String compact = _equivalenceFold(_compactSlug(raw));
+  if (compact.isEmpty) return false;
+  for (final String alias in _bodyUnsupportedAliases.keys) {
+    if (_equivalenceFold(_compactSlug(alias)) == compact) return true;
+  }
+  for (final ConnectableAgentDef def in connectableAgentCatalog) {
+    if (def.isBodyUnsupported &&
+        compact.startsWith(_equivalenceFold(_compactSlug(def.id)))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+ConnectableAgentDef? _defForVendor(String vendor) {
+  final String compact = _equivalenceFold(_compactSlug(vendor));
+  String? alias;
+  for (final MapEntry<String, String> entry
+      in _bodyUnsupportedAliases.entries) {
+    if (_equivalenceFold(_compactSlug(entry.key)) == compact) {
+      alias = entry.value;
+      break;
+    }
+  }
+  for (final ConnectableAgentDef def in connectableAgentCatalog) {
+    if (_equivalenceFold(_compactSlug(def.id)) == compact ||
+        _equivalenceFold(_compactSlug(def.name)) == compact ||
+        def.id == alias) {
+      return def;
+    }
+  }
+  return null;
+}
+
+/// 生成连接码的单一入口守卫: 所有入口 (指引弹窗、通用注册弹窗
+/// 含已注册分支、设置页连接码弹窗、批准页待接入成员) 发请求前
+/// 都按最终 vendor/agentId/name/product 调它, 任一命中本体未
+/// 支持即不发请求。fail-closed: 显式给了 vendor 却不在目录里
+/// (未知 vendor) 不放行; vendor/agentId/name/product 全空
+/// (空名自报) 不放行。vendor 为空但名字/slug 明确的通用成员
+/// 照常放行 (如 xuse), 名字命中 Gemini/Perplexity 才拦。
+bool canGenerateConnectCodeFor({
+  String? vendor,
+  String? agentId,
+  String? name,
+  String? product,
+}) {
+  final String v = (vendor ?? '').trim();
+  if (v.isNotEmpty) {
+    final ConnectableAgentDef? def = _defForVendor(v);
+    if (def == null || !def.canGenerateConnectCode) return false;
+  }
+  if (isBodyUnsupportedSlug(agentId) ||
+      isBodyUnsupportedSlug(name) ||
+      isBodyUnsupportedSlug(product)) {
+    return false;
+  }
+  final bool hasIdentity = v.isNotEmpty ||
+      (agentId ?? '').trim().isNotEmpty ||
+      (name ?? '').trim().isNotEmpty ||
+      (product ?? '').trim().isNotEmpty;
+  return hasIdentity;
+}
+
+/// 名字/产品是否命中本体产品 (nativeOnly): 这类产品连接码由主人
+/// 本人激活, 不发指令包给产品 (main/approvals 指令包调用点拦截)。
+bool isNativeOnlyProduct(String? raw) {
+  final String compact = _equivalenceFold(_compactSlug(raw));
+  if (compact.isEmpty) return false;
+  for (final ConnectableAgentDef def in connectableAgentCatalog) {
+    if (def.nativeOnly &&
+        (compact == _equivalenceFold(_compactSlug(def.id)) ||
+            compact == _equivalenceFold(_compactSlug(def.name)))) {
+      return true;
+    }
+  }
+  return false;
 }

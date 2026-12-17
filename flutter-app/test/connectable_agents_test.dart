@@ -159,4 +159,54 @@ void main() {
     expect(connectableAgentById('manus')!.guide, contains('Custom MCP'));
     expect(connectableAgentById('cue')!.guide, contains('cue.im'));
   });
+
+  test('本体未支持守卫: 五入口同口径不发码 (PR297 B1)', () {
+    // 目录入口: Gemini/Perplexity 标 unsupported, 不给添加成员。
+    for (final String id in <String>['gemini', 'perplexity']) {
+      final ConnectableAgentDef def = connectableAgentById(id)!;
+      expect(def.bodyStatus, 'unsupported', reason: id);
+      expect(def.canGenerateConnectCode, isFalse, reason: id);
+      expect(def.guide, contains('不生成连接码'), reason: id);
+      expect(def.guide, isNot(contains('点下方「添加成员」生成连接码')),
+          reason: id);
+    }
+    // 通用注册/一键/main 弹窗: 名字命中即拦 (含折叠变体)。
+    for (final String name in <String>[
+      'Gemini', 'gemini', 'Google Gemini', 'Gemini CLI', 'Gernini',
+      'gemin1', 'Ｇｅｍｉｎｉ', 'Perplexity', 'Perplexity AI',
+      'PerpIexity', 'Perp1exity', 'perp|exity',
+    ]) {
+      expect(canGenerateConnectCodeFor(name: name), isFalse, reason: name);
+      expect(isBodyUnsupportedSlug(name), isTrue, reason: name);
+    }
+    // 空名 fail-closed; 合法通用名放行。
+    expect(canGenerateConnectCodeFor(), isFalse);
+    expect(canGenerateConnectCodeFor(name: ''), isFalse);
+    expect(canGenerateConnectCodeFor(name: 'xuse'), isTrue);
+    expect(canGenerateConnectCodeFor(name: 'Ernest'), isTrue);
+    expect(canGenerateConnectCodeFor(name: 'Gernot'), isTrue);
+    // vendor 入口: 已知未支持/未知 vendor 拦, 已知可用放行。
+    expect(canGenerateConnectCodeFor(vendor: 'gemini'), isFalse);
+    expect(canGenerateConnectCodeFor(vendor: 'Perplexity'), isFalse);
+    expect(canGenerateConnectCodeFor(vendor: 'no-such-vendor'), isFalse);
+    expect(canGenerateConnectCodeFor(vendor: 'muse', name: 'xuse'), isTrue);
+    // approvals 已知产品: product 命中拦。
+    expect(
+        canGenerateConnectCodeFor(
+            agentId: 'a1', name: 'a1', product: 'Gemini'),
+        isFalse);
+    expect(
+        canGenerateConnectCodeFor(
+            agentId: 'a1', name: 'a1', product: 'Perplexity'),
+        isFalse);
+    expect(
+        canGenerateConnectCodeFor(agentId: 'xuse', name: 'xuse', product: 'Muse'),
+        isTrue);
+    // nativeOnly 指令包拦截判定。
+    expect(isNativeOnlyProduct('ChatGPT'), isTrue);
+    expect(isNativeOnlyProduct('codex'), isTrue);
+    expect(isNativeOnlyProduct('Muse'), isFalse);
+    expect(isNativeOnlyProduct(''), isFalse);
+    expect(isNativeOnlyProduct(null), isFalse);
+  });
 }
