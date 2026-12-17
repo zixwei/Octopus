@@ -2135,7 +2135,7 @@ void main() {
           },
         ],
         label: 'Fleet Org',
-        stableId: 'sentry:org:fleet-org',
+        stableId: 'sentry:org-id:42',
       ),
     };
 
@@ -2255,6 +2255,59 @@ void main() {
           <String, Object>{'sub': 'not-a-url'},
           <String, Object>{'sub': 'https://login.salesforce.com/id/'},
           <String, Object>{'user_id': '005xx000001', 'email': 'a@example.com'},
+          // F5: sub 主机/路径捞取与 org/sub 不一致。
+          <String, Object>{
+            'sub': 'https://evil.example/id/00DORG123/005u',
+          },
+          <String, Object>{
+            'sub':
+                'https://login.salesforce.com@evil.example/id/00Dxx0000001gE/005xx',
+          },
+          <String, Object>{
+            'sub':
+                'https://login.salesforce.com/foo/bar/id/00Dxx0000001gE/005xx',
+          },
+          <String, Object>{
+            'sub': 'https://login.salesforce.com/id/00Dxx0000001gE',
+          },
+          <String, Object>{
+            'sub':
+                'https://login.salesforce.com/id/00Dxx0000001gE/id/005xx',
+          },
+          <String, Object>{
+            'organization_id': '00Daaa000000001',
+            'sub': 'https://login.salesforce.com/id/00Dbbb000000002/005xx',
+          },
+          <String, Object>{
+            'organization_id': '00D xx',
+            'sub': 'https://login.salesforce.com/id/00Dxx0000001gE/005xx',
+          },
+          <String, Object>{
+            'organization_id': '00Dxx0000001gE',
+            'sub': 'https://evil.example/id/00Dxx0000001gE/005xx',
+          },
+          <String, Object>{
+            'sub': 'http://login.salesforce.com/id/00Dxx0000001gE/005xx',
+          },
+          <String, Object>{
+            'sub':
+                'https://login.salesforce.com.evil.example/id/00Dxx0000001gE/005xx',
+          },
+          <String, Object>{
+            'sub': 'https://login.salesforce.com/id/00Dxx0000001gE/005xx/',
+          },
+          <String, Object>{
+            'sub':
+                'https://login.salesforce.com/id/00Dxx0000001gE/005xx?x=1',
+          },
+          <String, Object>{
+            'sub':
+                'https://login.salesforce.com/id/%30%30Dxx0000001gE/005xx',
+          },
+          <String, Object>{'sub': 123, 'email': 'a@example.com'},
+          <String, Object>{
+            'sub': 'https://@login.salesforce.com/id/00Dxx0000001gE/005xx',
+          },
         ],
         'hubspot': <Object?>[
           <String, Object>{'portalId': 'pat-test'},
@@ -2302,6 +2355,40 @@ void main() {
           <String, Object>{
             'team': <String, Object>{'name': 'Fleet', 'slug': 'fleet'},
           },
+          // F7: 裸顶层 id / 在场坏 user.id 不回退 team / team 不一致。
+          <String, Object>{'id': 'user_123', 'username': 'octo'},
+          <String, Object>{
+            'id': 'user_123',
+            'user': <String, Object>{'id': 'user_123', 'username': 'octo'},
+          },
+          <String, Object>{
+            'user': <String, Object>{'id': 123, 'username': 'octo'},
+            'team': <String, Object>{'id': 'team_9'},
+          },
+          <String, Object>{
+            'user': <String, Object>{
+              'username': 'octo',
+              'team': <String, Object>{'id': 'team_A'},
+            },
+            'team': <String, Object>{'id': 'team_B'},
+          },
+          <String, Object>{
+            'user': <String, Object>{'username': 'octo', 'teamId': 'team_X'},
+            'team': <String, Object>{'id': 'team_Y'},
+          },
+          <String, Object>{
+            'user': <String, Object>{'id': 'user_123', 'username': 'octo'},
+            'team': <String, Object>{'id': 123},
+          },
+          <String, Object>{
+            'user': 'octo',
+            'team': <String, Object>{'id': 'team_9'},
+          },
+          <String, Object>{
+            'user': <String, Object>{'username': 'octo'},
+            'team': 'team_9',
+          },
+          <String, Object>{'teamId': 'team_9', 'username': 'octo'},
         ],
         'aws': <Object?>[
           '<GetCallerIdentityResponse><Arn>arn:aws:iam::123456789012:user/octo</Arn></GetCallerIdentityResponse>',
@@ -2317,6 +2404,28 @@ void main() {
           '<Arn>not-an-arn</Arn><Account>123456789012</Account>',
           <String, Object>{'Account': '123456789012'},
           <String, Object>{'access_key_id': 'AKIAEXAMPLE'},
+          // F6: Account 位置捞取, 无文档包装一律拒绝。
+          '<Account>123456789012</Account>',
+          '<!-- <Account>123456789012</Account> -->',
+          '<![CDATA[<Account>123456789012</Account>]]>',
+          '<html><body><Account>123456789012</Account></body></html>',
+          '<GetCallerIdentityResponse><Account>123456789012</Account>'
+              '</GetCallerIdentityResponse>',
+          '<GetCallerIdentityResult><Account>123456789012</Account>'
+              '</GetCallerIdentityResult>',
+          '<GetCallerIdentityResponse xmlns="https://evil.example/doc">'
+              '<GetCallerIdentityResult><Account>123456789012</Account>'
+              '</GetCallerIdentityResult></GetCallerIdentityResponse>',
+          '<GetCallerIdentityResponse><GetCallerIdentityResult>'
+              '<Account>123456789012</Account><Extra>x</Extra>'
+              '</GetCallerIdentityResult></GetCallerIdentityResponse>',
+          '<GetCallerIdentityResponse><GetCallerIdentityResult>'
+              '<Account>123456789012</Account></GetCallerIdentityResult>'
+              '<ResponseMetadata><Account>123456789012</Account>'
+              '</ResponseMetadata></GetCallerIdentityResponse>',
+          '<GetCallerIdentityResponse><GetCallerIdentityResult>'
+              '<!--x--><Account>123456789012</Account>'
+              '</GetCallerIdentityResult></GetCallerIdentityResponse>',
         ],
         'azure': <Object?>[
           <String, Object>{'displayName': 'Sub A'},
@@ -2433,6 +2542,22 @@ void main() {
             <String, Object>{'slug': true, 'id': false},
           ],
           <Object>['fleet-org'],
+          // F8: 在场坏 slug/id 不切换表示法。
+          <Object>[
+            <String, Object>{'slug': 'fleet org', 'id': '42'},
+          ],
+          <Object>[
+            <String, Object>{'slug': 'fleet-org', 'id': 'bad'},
+          ],
+          <Object>[
+            <String, Object>{'slug': 'fleet-org', 'id': 42.0},
+          ],
+          <Object>[
+            <String, Object>{'slug': 'fleet-org', 'id': '9007199254740992'},
+          ],
+          <Object>[
+            <String, Object>{'slug': 123, 'id': '42'},
+          ],
           // 首项坏、次项好: 不往后捞, 拒绝。
           <Object>[
             <String, Object>{'name': 'Bad First'},
@@ -2525,7 +2650,7 @@ void main() {
               'name': 'Fleet Org'
             },
           ],
-          stableId: 'sentry:org:other-org',
+          stableId: 'sentry:org-id:43',
         ),
       };
       for (final String id in legal.keys) {
@@ -2752,11 +2877,94 @@ void main() {
       );
       expect(
           awsAccountLabel(
-              '<GetCallerIdentityResponse><Arn>arn:aws:iam::123:user/octo</Arn>'
-              '<Account>123</Account></GetCallerIdentityResponse>'),
+              '<GetCallerIdentityResponse><GetCallerIdentityResult>'
+              '<Arn>arn:aws:iam::123:user/octo</Arn>'
+              '<Account>123</Account></GetCallerIdentityResult>'
+              '</GetCallerIdentityResponse>'),
           'arn:aws:iam::123:user/octo');
-      expect(awsStableId('<Account>000000000123</Account>'),
+      expect(
+          awsStableId('<GetCallerIdentityResponse>'
+              '<GetCallerIdentityResult>'
+              '<Account>000000000123</Account>'
+              '</GetCallerIdentityResult></GetCallerIdentityResponse>'),
           'aws:account:000000000123');
+      // F6: 裸 Account 不再捞取。
+      expect(awsStableId('<Account>000000000123</Account>'), isNull);
+      expect(awsAccountLabel('<Account>000000000123</Account>'), isNull);
+    });
+
+    test('F5-F8 共享规则: 在场坏形状/不一致拒绝, 规范形去重', () {
+      // F5: 15/18 位 org 规范形同一条目; test/force.com 主机合法。
+      expect(
+        salesforceStableId(<String, Object>{
+          'organization_id': '00Dxx0000001gEAAAA',
+        }),
+        'salesforce:org:00Dxx0000001gEA',
+      );
+      expect(
+        salesforceStableId(<String, Object>{
+          'organization_id': '00Dxx0000001gEA',
+          'sub':
+              'https://test.salesforce.com/id/00Dxx0000001gEAAAA/005xx000001',
+        }),
+        'salesforce:org:00Dxx0000001gEA',
+      );
+      expect(
+        salesforceStableId(<String, Object>{
+          'sub': 'https://acme.my.force.com/id/00Dxx0000001gE/005xx000001',
+        }),
+        'salesforce:org:00Dxx0000001gE',
+      );
+      // F6: 官方 xmlns + UserId + ResponseMetadata 合法。
+      expect(
+        awsStableId(
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<GetCallerIdentityResponse '
+            'xmlns="https://sts.amazonaws.com/doc/2011-06-15/">'
+            '<GetCallerIdentityResult>'
+            '<Arn>arn:aws:iam::123456789012:user/octo</Arn>'
+            '<UserId>AIDAEXAMPLE</UserId>'
+            '<Account>123456789012</Account>'
+            '</GetCallerIdentityResult>'
+            '<ResponseMetadata><RequestId>req-1</RequestId>'
+            '</ResponseMetadata></GetCallerIdentityResponse>'),
+        'aws:account:123456789012',
+      );
+      // F7: team 多处同值一致可回退; user 合法 + team 同值不拒。
+      // (team 范围令牌 /v2/user 真形状未实测, UNKNOWN; 此处只
+      // 固定已记录的 team.id / user.teamId 位置语义。)
+      expect(
+        vercelStableId(<String, Object>{
+          'user': <String, Object>{'username': 'octo', 'teamId': 'team_9'},
+          'team': <String, Object>{'id': 'team_9'},
+        }),
+        'vercel:team:team_9',
+      );
+      expect(
+        vercelStableId(<String, Object>{
+          'user': <String, Object>{
+            'id': 'user_123',
+            'username': 'octo',
+            'team': <String, Object>{'id': 'team_9'},
+          },
+          'team': <String, Object>{'id': 'team_9'},
+        }),
+        'vercel:user:user_123',
+      );
+      // F8: 数字 id 规范形优先于 slug, 改 slug 不换身份;
+      // slug-only 仍可用。
+      expect(
+        sentryStableId(<Object>[
+          <String, Object>{'id': '0042', 'slug': 'renamed-org'},
+        ]),
+        'sentry:org-id:42',
+      );
+      expect(
+        sentryStableId(<Object>[
+          <String, Object>{'slug': 'Fleet-Org'},
+        ]),
+        'sentry:org:fleet-org',
+      );
     });
 
     test('HubSpot portalId 坏形状 null 不抛错, num/字符串上限统一 (F1)', () {
