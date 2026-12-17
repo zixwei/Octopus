@@ -5639,18 +5639,27 @@ def list_shared_files(tenant_id, project_id=None):
     return [dict(r) for r in rows]
 
 
-def search_shared_files(tenant_id, pattern, limit=20):
+def search_shared_files(tenant_id, pattern, limit=20, agent_id=None):
     """Shared files whose display name matches `pattern` (a LIKE pattern
-    with ESCAPE '\\'), newest first. Tenant-scoped like every file-library
-    read: the library is shared by the whole tenant, so an agent key sees
-    the same files as the tenant key (GET /files parity)."""
+    with ESCAPE '\\'), newest first. Tenant key (agent_id None) searches
+    the whole tenant; an agent key sees plain tenant files plus materials
+    of projects it currently belongs to -- the same membership boundary
+    as GET /files, so search never leaks a project material's existence
+    or metadata to a non-member (incl. ex-member / orphaned material,
+    whose project_members rows are gone). Filtering happens in the query,
+    before LIMIT, so counts and has_more cannot leak either."""
+    sql = ("SELECT * FROM shared_files WHERE tenant_id = ? "
+           "AND name LIKE ? ESCAPE '\\' ")
+    params = [tenant_id, pattern]
+    if agent_id is not None:
+        sql += ("AND (project_id IS NULL OR project_id = '' "
+                "OR project_id IN (SELECT project_id FROM project_members "
+                "WHERE tenant_id = ? AND agent_id = ?)) ")
+        params += [tenant_id, agent_id]
+    sql += "ORDER BY created_at DESC, file_id DESC LIMIT ?"
+    params.append(limit)
     with connect() as conn:
-        rows = conn.execute(
-            "SELECT * FROM shared_files WHERE tenant_id = ? "
-            "AND name LIKE ? ESCAPE '\\' "
-            "ORDER BY created_at DESC, file_id DESC LIMIT ?",
-            (tenant_id, pattern, limit),
-        ).fetchall()
+        rows = conn.execute(sql, params).fetchall()
     return [dict(r) for r in rows]
 
 

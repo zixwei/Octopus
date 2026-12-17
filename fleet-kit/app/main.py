@@ -33,7 +33,7 @@ Endpoints (all except /health require X-API-Key; /ops/* take the operator key):
                             files by name (type=file); tenant key sees
                             its tenant, an agent key only tasks it
                             participates in and group chats it is a
-                            member of (files tenant-scoped for both);
+                            member of (files mirror GET /files);
                             limit is per type
   POST /tasks/{id}/status   move a task (submitted->working->completed/failed/cancelled;
                             agent keys: assignee, or creator for cancel; 409 on a lost race)
@@ -2902,7 +2902,8 @@ def global_search(q: str = Query(default="", max_length=200),
     group-chat messages and shared files by display name (type=file).
     A tenant key searches its whole tenant; an agent key only tasks it
     participates in and group chats it is a current member of, while
-    files stay tenant-scoped for both keys (GET /files parity) -- the
+    files mirror GET /files (plain tenant files for both keys, project
+    materials only for current members / the tenant key) -- the
     same isolation as the read routes, so a hit can never leak a title
     or snippet the caller could not open. Blank q returns no results;
     unknown types are a 400."""

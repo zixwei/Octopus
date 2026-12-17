@@ -346,18 +346,26 @@ def validate_web_url(raw):
     url = raw.strip()
     if not url or len(url) > 2048 or _CONTROL_CHARS.search(url):
         raise FileLibraryError(400, "网页链接不合法, 请粘贴完整的 http 或 https 链接")
-    parsed = urlparse(url)
-    if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        raise FileLibraryError(400, "只支持 http 或 https 网页链接")
-    if parsed.username or parsed.password:
-        raise FileLibraryError(400, "网页链接不能带账号密码, 请去掉后再添加")
     try:
+        # urlparse itself raises ValueError on malformed bracketed hosts
+        # (e.g. http://[::1, http://[]/); .hostname/.port can too. Bad
+        # input fails closed with 400 on this endpoint, never 500.
+        parsed = urlparse(url)
+        scheme = parsed.scheme
+        hostname = parsed.hostname
+        username = parsed.username
+        password = parsed.password
         port = parsed.port
     except ValueError:
-        raise FileLibraryError(400, "网页链接端口不合法") from None
+        raise FileLibraryError(
+            400, "网页链接不合法, 请粘贴完整的 http 或 https 链接") from None
+    if scheme not in ("http", "https") or not hostname:
+        raise FileLibraryError(400, "只支持 http 或 https 网页链接")
+    if username or password:
+        raise FileLibraryError(400, "网页链接不能带账号密码, 请去掉后再添加")
     if port is not None and not 1 <= port <= 65535:
         raise FileLibraryError(400, "网页链接端口不合法")
-    host = parsed.hostname
+    host = hostname
     for _ in range(3):
         decoded = unquote(host)
         if decoded == host:

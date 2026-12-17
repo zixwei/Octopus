@@ -283,6 +283,29 @@ def test_project_material_membership_on_every_path(client, monkeypatch):
                  client.get(f"/files/{fid}/download", headers=AGENT2),
                  client.delete(f"/files/{fid}", headers=AGENT2)):
         assert resp.status_code == 404, resp.text
+    # Search sibling (B1-residual): types=file and default types hide
+    # project materials from non-members (no id/name/metadata/count
+    # leak); member, owner and plain-file controls still hit.
+    def _file_hits(headers, **params):
+        r = client.get("/search", params={"q": "mat", **params},
+                       headers=headers)
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    body = _file_hits(AGENT2, types="file")
+    assert body["results"] == [] and body["counts"] == {"file": 0}
+    assert body["has_more"] == {"file": False}
+    default_hits = _file_hits(AGENT2)["results"]
+    assert fid not in [h.get("file_id") for h in default_hits]
+    assert all(h["type"] != "file" for h in default_hits)
+    assert [h["file_id"] for h in
+            _file_hits(AGENT, types="file")["results"]] == [fid]
+    assert [h["file_id"] for h in
+            _file_hits(ADMIN, types="file")["results"]] == [fid]
+    plain_hits = client.get("/search", params={"q": "plain",
+                                               "types": "file"},
+                            headers=AGENT2).json()["results"]
+    assert [h["file_id"] for h in plain_hits] == [plain]
     # Member + owner controls still work; file survived the delete try.
     assert client.get(f"/files/{fid}/download",
                       headers=AGENT).content == b"secret-mat"
@@ -298,6 +321,10 @@ def test_project_material_membership_on_every_path(client, monkeypatch):
     listed = [f["file_id"] for f in
               client.get("/files", headers=AGENT).json()["files"]]
     assert fid not in listed
+    # Ex-member search hides the material too.
+    body = client.get("/search", params={"q": "mat", "types": "file"},
+                      headers=AGENT).json()
+    assert body["results"] == [] and body["counts"] == {"file": 0}
     # Archived: delete 409 for owner (member path same guard).
     client.patch(f"/projects/{pid}", json={"agent_ids": ["f1"]},
                  headers=ADMIN)
@@ -316,6 +343,13 @@ def test_project_material_membership_on_every_path(client, monkeypatch):
     listed = [f["file_id"] for f in
               client.get("/files", headers=AGENT).json()["files"]]
     assert fid not in listed
+    # Orphaned material: agent search hides it, owner search still hits.
+    body = client.get("/search", params={"q": "mat", "types": "file"},
+                      headers=AGENT).json()
+    assert body["results"] == [] and body["counts"] == {"file": 0}
+    body = client.get("/search", params={"q": "mat", "types": "file"},
+                      headers=ADMIN).json()
+    assert [h["file_id"] for h in body["results"]] == [fid]
     assert client.delete(f"/files/{fid}", headers=ADMIN).status_code == 200
     assert pid_b  # cross-project covered by f2 non-member above
 
@@ -342,6 +376,20 @@ def test_web_url_browser_literal_forms_rejected(client):
         r = client.post("/files/url",
                         json={"url": good, "project_id": pid}, headers=ADMIN)
         assert r.status_code == 201, (good, r.text)
+
+
+def test_web_url_malformed_brackets_400_not_500(client):
+    # B3-residual: urlparse raises ValueError on malformed bracketed
+    # hosts; the endpoint must fail closed with 400, never 500.
+    for bad in ("http://[::1", "http://[]/", "http://[::1]x/",
+                "http://[[::1]/", "http://[::ffff:127.0.0.1",
+                "https://[v1.fe", "http://example.com]/"):
+        r = client.post("/files/url", json={"url": bad}, headers=ADMIN)
+        assert r.status_code == 400, (bad, r.status_code, r.text)
+    r = client.post("/files/url",
+                    json={"url": "https://example.com/page"},
+                    headers=ADMIN)
+    assert r.status_code == 201, r.text
 
 
 def test_non_finite_json_numbers_422_not_500(client):
