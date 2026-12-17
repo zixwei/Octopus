@@ -47,6 +47,7 @@ bounded verify-and-retry, which narrows but cannot fully close the
 race window -- see docs/e2e-sync.md for the exact guarantee.
 """
 import base64
+import contextlib
 import binascii
 import hashlib
 import json
@@ -55,6 +56,7 @@ import os
 import re
 import secrets
 import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable, Optional, Protocol
@@ -71,7 +73,7 @@ KDF_ITERATIONS = 600_000
 # Hard cap accepted from an untrusted envelope, checked before any
 # key derivation so a forged iter cannot hang the client. Generous
 # headroom over the current default for future increases.
-KDF_ITERATIONS_MAX = 10_000_000
+KDF_ITERATIONS_MAX = 2_000_000
 SALT_BYTES = 16
 SALT_BYTES_MAX = 64
 KEY_BYTES = 32  # AES-256
@@ -87,6 +89,9 @@ _B64_PATTERN = re.compile(r"^[A-Za-z0-9_-]*$")
 _ENVELOPE_FIELDS = frozenset({"v", "ns", "id", "ver", "ts", "kdf", "nonce", "ct"})
 _KDF_FIELDS = frozenset({"name", "iter", "salt"})
 _PUSH_ATTEMPTS = 3
+PROPFIND_MAX_BYTES = 8 * 1024 * 1024
+LIST_IDS_MAX = 50_000
+_BLOB_NAME_MAX_BYTES = 255
 
 
 class SyncError(Exception):
@@ -142,19 +147,26 @@ def _b64d(text, field: str, max_bytes: Optional[int] = None) -> bytes:
     return raw
 
 
+def _safe_repr(value) -> str:
+    # Never embed an unbounded or hostile repr in an error message.
+    if isinstance(value, str):
+        return repr(value[:64]) + ("..." if len(value) > 64 else "")
+    return f"<{type(value).__name__}>"
+
+
 def _check_name(value, field: str) -> str:
     if not isinstance(value, str) or len(value) > 128 or not NAME_PATTERN.match(value):
-        raise MalformedEnvelopeError(f"invalid {field}: {value!r}")
+        raise MalformedEnvelopeError(f"invalid {field}: {_safe_repr(value)}")
     return value
 
 
 def _check_ts(value, field: str = "ts") -> str:
     if not isinstance(value, str) or not _TS_PATTERN.match(value):
-        raise MalformedEnvelopeError(f"invalid {field}: {value!r}")
+        raise MalformedEnvelopeError(f"invalid {field}: {_safe_repr(value)}")
     try:
         datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
     except ValueError as exc:
-        raise MalformedEnvelopeError(f"invalid {field}: {value!r}") from exc
+        raise MalformedEnvelopeError(f"invalid {field}: {_safe_repr(value)}") from exc
     return value
 
 
@@ -350,11 +362,17 @@ def decrypt_record(
             "decryption failed: wrong passphrase or tampered envelope"
         ) from exc
     try:
-        payload = json.loads(plaintext.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        payload = json.loads(
+            plaintext.decode("utf-8"), object_pairs_hook=_no_duplicate_keys
+        )
+    except (UnicodeDecodeError, ValueError, RecursionError) as exc:
         raise IntegrityError("decrypted payload is not valid JSON") from exc
     if not isinstance(payload, dict):
         raise IntegrityError("decrypted payload is not a JSON object")
+    try:
+        _validate_payload(payload)
+    except SyncError as exc:
+        raise IntegrityError(f"decrypted payload is invalid: {exc}") from exc
     return payload
 
 
@@ -375,18 +393,64 @@ class BlobStore(Protocol):
     def list_ids(self, namespace: str) -> Iterable[str]: ...
 
 
+def _encode_name(value: str) -> str:
+    # Case-safe encoding for case-insensitive filesystems (NTFS,
+    # APFS-default, exFAT): "_" -> "__", uppercase X -> "_x", every
+    # other allowed character literal. Encoded names are all
+    # lowercase, so "Fleet" and "fleet" stay distinct files even
+    # where the filesystem folds case. Lowercase names encode to
+    # themselves, so existing lowercase blobs keep their names.
+    out = []
+    for ch in value:
+        if ch == "_":
+            out.append("__")
+        elif "A" <= ch <= "Z":
+            out.append("_" + ch.lower())
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def _decode_name(text: str):
+    out, i = [], 0
+    while i < len(text):
+        ch = text[i]
+        if ch == "_":
+            if i + 1 >= len(text):
+                return None
+            nxt = text[i + 1]
+            if nxt == "_":
+                out.append("_")
+            elif "a" <= nxt <= "z":
+                out.append(nxt.upper())
+            else:
+                return None
+            i += 2
+        elif "A" <= ch <= "Z":
+            return None  # encoded form never carries literal uppercase
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
 def _blob_name(namespace: str, record_id: str) -> str:
     _check_name(namespace, "namespace")
     _check_name(record_id, "record id")
-    # Length-prefixed namespace: names may contain "--", so a plain
-    # f"{ns}--{id}" separator is ambiguous ("a--b"/"c" vs "a"/"b--c"
-    # collided). The prefix makes the split unambiguous.
-    return f"{len(namespace)}-{namespace}--{record_id}.json"
+    # Length-prefixed encoded namespace: names may contain "--", so
+    # a plain f"{ns}--{id}" separator is ambiguous ("a--b"/"c" vs
+    # "a"/"b--c" collided). The prefix makes the split unambiguous.
+    enc_ns = _encode_name(namespace)
+    name = f"{len(enc_ns)}-{enc_ns}--{_encode_name(record_id)}.json"
+    if len(name.encode("utf-8")) > _BLOB_NAME_MAX_BYTES:
+        raise StoreError("namespace/record id too long for a blob name")
+    return name
 
 
 def _blob_prefix(namespace: str) -> str:
     _check_name(namespace, "namespace")
-    return f"{len(namespace)}-{namespace}--"
+    enc_ns = _encode_name(namespace)
+    return f"{len(enc_ns)}-{enc_ns}--"
 
 
 def _ids_from_names(names, namespace: str) -> list:
@@ -394,28 +458,58 @@ def _ids_from_names(names, namespace: str) -> list:
     ids = []
     for name in names:
         if name.startswith(prefix) and name.endswith(".json"):
-            record_id = name[len(prefix):-len(".json")]
-            if NAME_PATTERN.match(record_id):
+            encoded = name[len(prefix):-len(".json")]
+            record_id = _decode_name(encoded)
+            if (
+                record_id is not None
+                and NAME_PATTERN.match(record_id)
+                and _encode_name(record_id) == encoded
+            ):
                 ids.append(record_id)
+                if len(ids) > LIST_IDS_MAX:
+                    raise StoreError("too many records in namespace listing")
     return sorted(ids)
 
 
 def _envelope_bytes(envelope) -> bytes:
+    # Iterative depth bound first: json.dumps recursion limits vary
+    # by build, and a deep plant must fail typed on every platform.
+    stack = [(envelope, 0)]
+    while stack:
+        value, depth = stack.pop()
+        if depth > 200:
+            raise StoreError("envelope is nested too deeply")
+        if isinstance(value, dict):
+            stack.extend((v, depth + 1) for v in value.values())
+        elif isinstance(value, (list, tuple)):
+            stack.extend((v, depth + 1) for v in value)
     try:
         raw = json.dumps(envelope).encode("utf-8")
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, RecursionError) as exc:
         raise StoreError("envelope is not JSON-serializable") from exc
     if len(raw) > ENVELOPE_MAX_BYTES:
         raise StoreError("envelope exceeds the size limit")
     return raw
 
 
+def _no_duplicate_keys(pairs):
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError(f"duplicate JSON key {key!r}")
+        obj[key] = value
+    return obj
+
+
 def _parse_envelope_bytes(raw: bytes, source: str):
     if len(raw) > ENVELOPE_MAX_BYTES:
         raise MalformedEnvelopeError(f"{source} exceeds the envelope size limit")
     try:
-        return json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        # ValueError covers JSONDecodeError and the int-string digit
+        # limit; RecursionError covers deeply nested plants. The
+        # store is untrusted, so both must surface typed.
+        return json.loads(raw.decode("utf-8"), object_pairs_hook=_no_duplicate_keys)
+    except (UnicodeDecodeError, ValueError, RecursionError) as exc:
         raise StoreError(f"cannot read {source}: not valid JSON") from exc
 
 
@@ -474,6 +568,8 @@ class LocalDirBlobStore:
     """
 
     def __init__(self, root):
+        if not isinstance(root, (str, os.PathLike)):
+            raise StoreError("store root must be a path")
         self.root = Path(root)
         try:
             self.root.mkdir(parents=True, exist_ok=True)
@@ -481,12 +577,70 @@ class LocalDirBlobStore:
             raise StoreError(f"cannot create store directory: {exc}") from exc
         self._lock = threading.Lock()
 
+    @contextlib.contextmanager
+    def _store_lock(self):
+        """Serialize writers across instances and processes.
+
+        A per-instance threading.Lock cannot stop two processes (or
+        two devices on a locking-honoring share) from interleaving
+        compare_and_put's read-check-write and silently losing an
+        acknowledged write, so the critical section also takes an
+        OS file lock on a lockfile in the store directory. Where
+        the medium does not propagate locks (a synced folder
+        replicated between devices), writers can still race; docs
+        state that scope exactly.
+        """
+        with self._lock:
+            lock_path = self.root / ".e2e-sync.lock"
+            flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+            try:
+                fd = os.open(lock_path, flags, 0o600)
+            except OSError as exc:
+                raise StoreError(f"cannot open store lockfile: {exc}") from exc
+            try:
+                try:
+                    if os.name == "nt":
+                        import msvcrt
+                        os.lseek(fd, 0, os.SEEK_SET)
+                        msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+                    else:
+                        import fcntl
+                        fcntl.flock(fd, fcntl.LOCK_EX)
+                except OSError as exc:
+                    raise StoreError(f"cannot lock store directory: {exc}") from exc
+                yield
+            finally:
+                try:
+                    if os.name == "nt":
+                        import msvcrt
+                        os.lseek(fd, 0, os.SEEK_SET)
+                        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                    else:
+                        import fcntl
+                        fcntl.flock(fd, fcntl.LOCK_UN)
+                except OSError:
+                    pass
+                os.close(fd)
+
     def _write(self, target: Path, raw: bytes) -> None:
-        tmp = target.with_name(
-            f".{target.name}.{os.getpid()}.{secrets.token_hex(8)}.tmp"
-        )
+        # Short temp name: it must not scale with the blob name, or
+        # long-but-legal blob names exceed NAME_MAX via the temp.
+        for _ in range(8):
+            tmp = target.with_name(
+                f".e2e-{os.getpid()}-{secrets.token_hex(8)}.tmp"
+            )
+            try:
+                fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            except FileExistsError:
+                continue
+            except OSError as exc:
+                raise StoreError(f"cannot write {target.name}: {exc}") from exc
+            break
+        else:
+            raise StoreError(f"cannot write {target.name}: temp name collision")
         try:
-            tmp.write_bytes(raw)
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(raw)
             os.replace(tmp, target)
         except OSError as exc:
             try:
@@ -497,17 +651,28 @@ class LocalDirBlobStore:
 
     def put(self, namespace, record_id, envelope):
         target = self.root / _blob_name(namespace, record_id)
-        self._write(target, _envelope_bytes(envelope))
+        raw = _envelope_bytes(envelope)
+        with self._store_lock():
+            self._write(target, raw)
 
     def compare_and_put(self, namespace, record_id, envelope, expected_ct):
         target = self.root / _blob_name(namespace, record_id)
         raw = _envelope_bytes(envelope)
-        with self._lock:
+        with self._store_lock():
             current_ct = None
-            if target.is_file():
+            try:
+                with target.open("rb") as handle:
+                    # Stream with the cap: never materialize a whole
+                    # attacker-planted file before checking its size.
+                    planted = handle.read(ENVELOPE_MAX_BYTES + 1)
+            except FileNotFoundError:
+                planted = None
+            except OSError:
+                planted = b""
+            if planted is not None:
                 try:
-                    parsed = json.loads(target.read_bytes()[:ENVELOPE_MAX_BYTES + 1])
-                except (OSError, ValueError):
+                    parsed = _parse_envelope_bytes(planted, target.name)
+                except SyncError:
                     parsed = None
                 current_ct = parsed.get("ct") if isinstance(parsed, dict) else object()
             if current_ct != expected_ct:
@@ -528,8 +693,14 @@ class LocalDirBlobStore:
 
     def list_ids(self, namespace):
         prefix = _blob_prefix(namespace)
+        names = []
         try:
-            names = [p.name for p in self.root.glob(f"{prefix}*.json")]
+            with os.scandir(self.root) as entries:
+                for entry in entries:
+                    if entry.name.startswith(prefix) and entry.name.endswith(".json"):
+                        names.append(entry.name)
+                        if len(names) > LIST_IDS_MAX:
+                            raise StoreError("too many records in namespace listing")
         except OSError as exc:
             raise StoreError(f"cannot list store directory: {exc}") from exc
         return _ids_from_names(names, namespace)
@@ -551,7 +722,10 @@ class WebDavBlobStore:
 
         if not isinstance(base_url, str) or not base_url:
             raise SyncError("webdav base_url must be a non-empty string")
-        scheme = urlparse(base_url).scheme.lower()
+        parsed_url = urlparse(base_url)
+        scheme = parsed_url.scheme.lower()
+        if not parsed_url.hostname or any(c.isspace() for c in parsed_url.netloc):
+            raise SyncError("webdav base_url must include a valid host")
         if scheme != "https" and not (allow_http and scheme == "http"):
             raise SyncError(
                 "webdav base_url must use https (pass allow_http=True "
@@ -560,7 +734,12 @@ class WebDavBlobStore:
         for label, value in (("username", username), ("password", password)):
             if value is not None and not isinstance(value, str):
                 raise SyncError(f"webdav {label} must be a string")
-        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
+        if (
+            isinstance(timeout, bool)
+            or not isinstance(timeout, (int, float))
+            or not math.isfinite(timeout)
+            or timeout <= 0
+        ):
             raise SyncError("webdav timeout must be a positive number")
         auth = (username, password) if username is not None else None
         # trust_env=False: never route envelope traffic (or the
@@ -609,18 +788,34 @@ class WebDavBlobStore:
         return _parse_envelope_bytes(b"".join(chunks), f"webdav {name}")
 
     def list_ids(self, namespace):
+        import httpx
+
         _check_name(namespace, "namespace")
         # Minimal PROPFIND: Depth 1 on the collection, parse hrefs.
-        resp = self._request(
-            "PROPFIND", "", headers={"Depth": "1"},
-            content=b'<?xml version="1.0"?><propfind xmlns="DAV:"><prop><displayname/></prop></propfind>',
-        )
-        if resp.status_code not in (200, 207):
-            raise StoreError(f"webdav PROPFIND -> {resp.status_code}")
+        # Stream with a byte cap: a hostile server must not make the
+        # client allocate an unbounded body before any check.
+        try:
+            with self._client.stream(
+                "PROPFIND", "", headers={"Depth": "1"},
+                content=b'<?xml version="1.0"?><propfind xmlns="DAV:"><prop><displayname/></prop></propfind>',
+            ) as resp:
+                if resp.status_code not in (200, 207):
+                    raise StoreError(f"webdav PROPFIND -> {resp.status_code}")
+                chunks, total = [], 0
+                for chunk in resp.iter_bytes():
+                    total += len(chunk)
+                    if total > PROPFIND_MAX_BYTES:
+                        raise StoreError("webdav PROPFIND response exceeds the size limit")
+                    chunks.append(chunk)
+        except httpx.HTTPError as exc:
+            raise StoreError(f"webdav PROPFIND failed: {exc}") from exc
+        text = b"".join(chunks).decode("utf-8", errors="replace")
         names = [
             href.rstrip("/").rsplit("/", 1)[-1]
-            for href in re.findall(r"<[^:>]*:?href>([^<]+)</[^:>]*:?href>", resp.text)
+            for href in re.findall(r"<[^:>]*:?href>([^<]+)</[^:>]*:?href>", text)
         ]
+        if len(names) > LIST_IDS_MAX:
+            raise StoreError("too many records in namespace listing")
         return _ids_from_names(names, namespace)
 
 
@@ -679,6 +874,8 @@ class SyncClient:
         if not callable(compare_and_put):
             compare_and_put = None
         for _attempt in range(_PUSH_ATTEMPTS):
+            if _attempt:
+                time.sleep(0.005 + secrets.randbelow(20) / 1000)
             missing = object()
             try:
                 current = self._store_get(record_id)

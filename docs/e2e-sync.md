@@ -44,9 +44,12 @@ adoption, or AAD construction, on every entry path (`decrypt_record`,
 
 Resource caps are checked before key derivation or large allocation,
 so a forged envelope cannot hang or exhaust the client: `iter` at
-most 10,000,000, decoded salt 16-64 bytes, decoded `ct` at most
-1 MiB payload + 16-byte tag, whole-envelope JSON at most 2 MiB in
-store `get` paths.
+most 2,000,000, decoded salt 16-64 bytes, decoded `ct` at most
+1 MiB payload + 16-byte tag, whole-envelope JSON at most 2 MiB on every store read path
+(`get`, CAS current-envelope read, WebDAV GET; PROPFIND listings
+stream under an 8 MiB / 50,000-id cap). Duplicate JSON keys,
+deeply nested plants, and giant integer literals in stored JSON
+fail typed, never as raw parser errors.
 
 `push` authenticates the current remote envelope (decrypts it) before
 adopting its version or KDF parameters; a forged current envelope
@@ -69,11 +72,21 @@ JSON only:
   plaintext; `allow_http=True` exists only for trusted local test
   servers.
 
-Blob names length-prefix the namespace (`{len(ns)}-{ns}--{id}.json`)
-because names may contain `--`: a plain `{ns}--{id}` separator made
-`a--b`/`c` and `a`/`b--c` collide and silently overwrite each other.
-This renames blobs versus the first draft of this library; nothing
-was wired to Hub routes yet, so there is no deployed data to migrate.
+Blob names length-prefix the encoded namespace
+(`{len(enc(ns))}-{enc(ns)}--{enc(id)}.json`) because names may
+contain `--`: a plain `{ns}--{id}` separator made `a--b`/`c` and
+`a`/`b--c` collide and silently overwrite each other. The encoding
+(`_` -> `__`, uppercase `X` -> `_x`, other allowed characters
+literal) is case-safe: encoded names are all lowercase, so `Fleet`
+and `fleet` stay distinct files on case-insensitive filesystems
+(NTFS, APFS-default, exFAT). Lowercase names encode to themselves.
+Combined encoded names over 255 bytes are rejected typed. This
+renames blobs versus earlier drafts of this library; nothing was
+wired to Hub routes yet, so there is no deployed data to migrate.
+
+AAD recipe (pinned for interop): the UTF-8 bytes of
+`json.dumps(meta, sort_keys=True, separators=(",", ":"))` where
+`meta` is exactly `{v, ns, id, ver, ts, kdf}` from the envelope.
 
 ## Conflicts
 
@@ -86,11 +99,18 @@ deterministically by ciphertext (pass the local envelope's `ct` as
 clocks for a small fleet.
 
 Concurrency guarantee, stated exactly: `MemoryBlobStore` supports
-atomic `compare_and_put`; `LocalDirBlobStore` serializes
-`compare_and_put` per store instance, and `push` additionally
-verifies its write landed. Either way `push` detects a concurrent
-write and retries (bounded, then `StoreError`) instead of silently
-losing either payload. Stores without CAS
+atomic `compare_and_put`; `LocalDirBlobStore` serializes writers
+with an OS file lock (`.e2e-sync.lock` in the store directory,
+flock / msvcrt) around `put` and `compare_and_put`'s
+read-check-write, so concurrent pushes from multiple instances or
+processes on one host -- or on a share that honors file locking --
+cannot silently lose an acknowledged write: the loser retries on
+the winner's version (bounded with jittered backoff, then
+`StoreError`). A synced folder replicated between devices does
+not propagate locks, so cross-device pushes through replication
+remain last-writer-wins with a loss window until replication
+settles; `push`'s verify-after-write narrows but cannot close
+that window. Stores without CAS
 (WebDAV) get a bounded verify-and-retry: re-check before writing and
 verify after, retrying if another write landed. That narrows the
 race window but cannot fully close it -- two truly simultaneous

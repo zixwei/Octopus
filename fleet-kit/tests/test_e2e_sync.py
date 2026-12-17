@@ -175,8 +175,9 @@ def test_local_dir_store_round_trip(tmp_path):
     assert sync.pull("rec-1")[0] == PAYLOAD
     # Only envelope JSON on disk, no plaintext, no temp files left.
     files = sorted(p.name for p in (tmp_path / "sync").iterdir())
-    assert files == ["12-fleet-memory--rec-1.json", "12-fleet-memory--rec-2.json"]
-    assert "fleet memory" not in (tmp_path / "sync" / files[0]).read_text()
+    assert files == [".e2e-sync.lock", "12-fleet-memory--rec-1.json",
+                     "12-fleet-memory--rec-2.json"]
+    assert "fleet memory" not in (tmp_path / "sync" / files[1]).read_text()
     with pytest.raises(RecordNotFoundError):
         store.get("fleet-memory", "missing")
     with pytest.raises(MalformedEnvelopeError):
@@ -416,8 +417,8 @@ def test_b5_local_dir_concurrent_puts_no_tmp_race(tmp_path):
         t.join()
     assert errors == []
     assert store.get("fleet-memory", "rec-1") == envelope
-    assert [p.name for p in (tmp_path / "sync").iterdir()] == [
-        "12-fleet-memory--rec-1.json"
+    assert sorted(p.name for p in (tmp_path / "sync").iterdir()) == [
+        ".e2e-sync.lock", "12-fleet-memory--rec-1.json",
     ]
 
 
@@ -533,3 +534,124 @@ def test_b2_store_get_envelope_size_cap(tmp_path):
     sync = client(store)
     with pytest.raises(SyncError):
         sync.pull("rec-1")
+
+
+# --- Regression tests for wuse re-review of PR #302 (R1-R4 + minors) ---
+
+def test_r1_nested_and_giant_int_plants_fail_typed(tmp_path):
+    store = LocalDirBlobStore(tmp_path / "sync")
+    target = tmp_path / "sync" / e2e_sync._blob_name("fleet-memory", "rec-1")
+    sync = client(store)
+    for plant in (b"[" * 100_000 + b"]" * 100_000,
+                  b'{"ver": ' + b"9" * 5_000 + b"}",
+                  b'{"ct": "a", "ct": "b"}'):
+        target.write_bytes(plant)
+        with pytest.raises(SyncError):
+            store.get("fleet-memory", "rec-1")
+        with pytest.raises(SyncError):
+            sync.pull("rec-1")
+        # CAS over the plant: typed False (never matches), no crash.
+        assert store.compare_and_put(
+            "fleet-memory", "rec-1", make_envelope(), None) is False
+    deep = current = {}
+    for _ in range(5_000):
+        current["x"] = {}
+        current = current["x"]
+    with pytest.raises(SyncError):
+        MemoryBlobStore().put("fleet-memory", "rec-1", deep)
+
+
+def test_r2_cas_and_propfind_reads_are_capped(tmp_path, monkeypatch):
+    store = LocalDirBlobStore(tmp_path / "sync")
+    target = tmp_path / "sync" / e2e_sync._blob_name("fleet-memory", "rec-1")
+    target.write_bytes(b"A" * (e2e_sync.ENVELOPE_MAX_BYTES + 1024))
+    assert store.compare_and_put(
+        "fleet-memory", "rec-1", make_envelope(), None) is False
+    import httpx
+    monkeypatch.setattr(e2e_sync, "PROPFIND_MAX_BYTES", 1024)
+    dav = WebDavBlobStore("https://dav.example/sync", "user", "secret")
+    dav._client = httpx.Client(
+        base_url="https://dav.example/sync/",
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(207, text="x" * 4096)),
+    )
+    with pytest.raises(SyncError):
+        dav.list_ids("fleet-memory")
+
+
+def test_r3_case_fold_namespaces_and_ids_coexist(tmp_path):
+    assert e2e_sync._blob_name("Fleet", "Rec-1").lower() != \
+        e2e_sync._blob_name("fleet", "rec-1").lower()
+    assert e2e_sync._blob_name("a_b", "c") != e2e_sync._blob_name("aB", "c")
+    store = LocalDirBlobStore(tmp_path / "sync")
+    upper = SyncClient(store, PASS, "Fleet", iterations=FAST)
+    lower = SyncClient(store, PASS, "fleet", iterations=FAST)
+    upper.push("Rec-1", {"who": "upper"})
+    lower.push("rec-1", {"who": "lower"})
+    assert upper.pull("Rec-1")[0] == {"who": "upper"}
+    assert lower.pull("rec-1")[0] == {"who": "lower"}
+    assert store.list_ids("Fleet") == ["Rec-1"]
+    assert store.list_ids("fleet") == ["rec-1"]
+
+
+def test_r4_two_process_push_no_silent_loss(tmp_path):
+    import os
+    import subprocess
+    import sys
+    root = tmp_path / "sync"
+    client(LocalDirBlobStore(root)).push("rec-1", {"who": "seed"})
+    fleet_kit = os.path.join(os.path.dirname(__file__), "..")
+    script = (
+        "import sys; sys.path.insert(0, sys.argv[1]);"
+        "from app.e2e_sync import LocalDirBlobStore, SyncClient;"
+        "SyncClient(LocalDirBlobStore(sys.argv[2]), sys.argv[4],"
+        " 'fleet-memory', iterations=1000).push('rec-1', {'who': sys.argv[3]})"
+    )
+    procs = [
+        subprocess.Popen(
+            [sys.executable, "-c", script, fleet_kit, str(root), who, PASS],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        for who in ("proc-a", "proc-b")
+    ]
+    for proc in procs:
+        _out, err = proc.communicate(timeout=120)
+        assert proc.returncode == 0, err
+    payload, version, _ts = client(LocalDirBlobStore(root)).pull("rec-1")
+    # Seed ver1 + both acknowledged pushes: neither was silently lost.
+    assert version == 3
+    assert payload["who"] in ("proc-a", "proc-b")
+
+
+def test_r_minors_constructors_and_long_names(tmp_path):
+    for bad_root in (None, 123):
+        with pytest.raises(SyncError):
+            LocalDirBlobStore(bad_root)
+    for bad_url in ("https://", "https://exa mple/sync"):
+        with pytest.raises(SyncError):
+            WebDavBlobStore(bad_url, "user", "secret")
+    for bad_timeout in (float("nan"), float("inf")):
+        with pytest.raises(SyncError):
+            WebDavBlobStore("https://dav.example/sync", timeout=bad_timeout)
+    store = LocalDirBlobStore(tmp_path / "sync")
+    long_ns, long_id = "n" * 100, "r" * 100
+    store.put(long_ns, long_id, make_envelope(namespace=long_ns,
+                                             record_id=long_id))
+    assert store.list_ids(long_ns) == [long_id]
+    assert e2e_sync.KDF_ITERATIONS_MAX <= 2_000_000
+
+
+def test_r_minor_decrypt_rejects_non_finite_payload():
+    import json as _json
+    import os as _os
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    envelope = make_envelope()
+    salt = e2e_sync._b64d(envelope["kdf"]["salt"], "salt")
+    key = e2e_sync.derive_key(PASS, salt, FAST)
+    nonce = _os.urandom(e2e_sync.NONCE_BYTES)
+    ct = AESGCM(key).encrypt(
+        nonce, _json.dumps({"x": float("nan")}).encode(),
+        e2e_sync._aad(e2e_sync._meta_of(envelope)))
+    forged = {**envelope, "nonce": e2e_sync._b64e(nonce),
+              "ct": e2e_sync._b64e(ct)}
+    with pytest.raises(IntegrityError):
+        decrypt_record(PASS, forged)
