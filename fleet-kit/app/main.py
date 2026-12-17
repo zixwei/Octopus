@@ -273,6 +273,7 @@ from app.observability.denials import DenialLimiter
 from app import registry
 from app import connectors
 from app import approvals as approvals_service
+from app import mcp_policy
 from app.messaging.bus import bus
 from app import orchestration
 from app import storage as db
@@ -3366,6 +3367,11 @@ def create_approval(body: ApprovalRequestBody, auth=Depends(require_task_auth)):
         tenant_id = auth["tenant_id"]
         if body.tenant_id is not None and body.tenant_id != tenant_id:
             raise HTTPException(status_code=404, detail="not_found")
+    if mcp_policy.is_blacklisted(body.operation):
+        # DENY tier: blacklisted operations (delete account, cancel
+        # subscription, payment, password change, credential export...)
+        # are never approvable, so no approval row is created for them.
+        raise HTTPException(status_code=403, detail="operation_blacklisted")
     if body.operation in approvals_service.RESERVED_OPERATIONS:
         # P0 action cards create their own approval with the card; a
         # hand-made one could otherwise pose as a card confirmation.

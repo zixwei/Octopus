@@ -21,7 +21,9 @@ from fastapi.responses import JSONResponse
 
 from app import api_adapter as adapter_service
 from app import blackboard as blackboard_service
+from app import approvals as approvals_service
 from app import group_chats as group_chat_service
+from app import mcp_policy
 from app import oauth_mcp
 from app import runners as runner_service
 from app import storage as db
@@ -160,6 +162,7 @@ TOOLS_SPEC = [
                 "level": {"type": "string", "enum": ["normal", "urgent", "notice"], "description": "Omitted resolves by sender: owner/console urgent, agent normal"},
                 "acceptance_criteria": {"type": "string", "description": "What counts as done"},
                 "parent_task_id": {"type": "string", "description": "Chain dispatch: task this was dispatched from"},
+                "approval_id": {"type": "string", "description": "Granted human approval id; required when level=urgent (CONFIRM tier)"},
             },
             "required": ["agent_id", "title"],
         },
@@ -211,6 +214,7 @@ TOOLS_SPEC = [
                     "enum": ["working", "completed", "failed", "cancelled"],
                 },
                 "reason": {"type": "string", "default": ""},
+                    "approval_id": {"type": "string", "description": "Granted human approval id; required when status=cancelled (CONFIRM tier)"},
             },
             "required": ["task_id", "status"],
         },
@@ -341,6 +345,7 @@ TOOLS_SPEC = [
                 "pinned": {"type": "boolean", "default": False},
                 "task_id": {"type": "string"},
                 "client_idempotency_key": {"type": "string"},
+                "approval_id": {"type": "string", "description": "Granted human approval id; required for a pinned rule (CONFIRM tier)"},
             },
             "required": ["content"],
         },
@@ -447,6 +452,8 @@ for _tool in TOOLS_SPEC:
         "idempotentHint": _idempotent,
         "openWorldHint": _open_world,
     }
+    _tool.setdefault("_meta", {})["octopus/approvalTier"] = mcp_policy.base_tier(
+        _tool["name"], read_only=_read_only, known=True)
     _tool["outputSchema"] = {
         "type": "object",
         "properties": _OUTPUT_PROPERTIES.get(_tool["name"], {}),
@@ -454,6 +461,90 @@ for _tool in TOOLS_SPEC:
     }
     if _tool["name"] == "get_profile":
         _tool["outputSchema"]["required"] = ["id", "name", "agent_id"]
+
+
+
+class PolicyDenied(Exception):
+    """MCP policy refusal carrying a structured payload for the caller."""
+
+    def __init__(self, payload: dict):
+        super().__init__(payload.get("error", "policy_denied"))
+        self.payload = payload
+
+
+def _enforce_mcp_policy(name: str, args: dict, auth: dict) -> None:
+    """Three-tier gate (app.mcp_policy) run before every tools/call.
+
+    DENY and emergency-stop refusals never execute. CONFIRM variants need
+    a granted, unused approval bound to (operation, target, requester);
+    the approval is consumed here, exactly once, before execution. When
+    no usable approval is presented a pending one is requested (an
+    identical pending request is reused) and returned to the caller.
+    """
+    policy = TOOL_POLICIES.get(name)
+    read_only = bool(policy and policy[1])
+    tier, operation, target = mcp_policy.classify(
+        name, args, read_only=read_only, known=policy is not None)
+    if tier == mcp_policy.ALLOW:
+        return
+    tenant_id = auth["tenant_id"]
+    requested_by = auth.get("agent_id") or tenant_id
+    from app import observability as audit
+    if tier == mcp_policy.DENY:
+        reason = ("emergency_stop" if mcp_policy.emergency_stop_active()
+                  and not read_only and policy is not None
+                  and not mcp_policy.is_blacklisted(name)
+                  else "blacklisted_or_unknown_tool")
+        audit.record(tenant_id, "mcp.policy.deny", name, {
+            "tool": name, "tier": tier, "reason": reason,
+            "principal": {"kind": "agent" if auth.get("agent_id") else "tenant",
+                          "agent_id": auth.get("agent_id")},
+        })
+        raise PolicyDenied({"error": "policy_denied", "tier": tier,
+                            "tool": name, "reason": reason})
+    # CONFIRM
+    approval_id = args.get("approval_id")
+    if isinstance(approval_id, str) and approval_id.strip():
+        row = approvals_service.get_approval(
+            approval_id.strip(), tenant_id=tenant_id)
+        if (row and row.get("operation") == operation
+                and row.get("target") == target
+                and row.get("status") == "granted"
+                and not row.get("used")
+                and row.get("requested_by") in (requested_by, tenant_id)
+                and approvals_service.consume_approval(row["approval_id"])):
+            audit.record(tenant_id, "mcp.policy.confirm_consumed", name, {
+                "tool": name, "tier": tier, "operation": operation,
+                "target": target, "approval_id": row["approval_id"],
+                "principal": {"kind": "agent" if auth.get("agent_id") else "tenant",
+                              "agent_id": auth.get("agent_id")},
+            })
+            return
+    pending = next(
+        (r for r in approvals_service.list_approvals(tenant_id=tenant_id)
+         if r.get("operation") == operation and r.get("target") == target
+         and r.get("requested_by") == requested_by
+         and r.get("status") == "pending"),
+        None)
+    if pending is None:
+        pending = approvals_service.request_approval(
+            tenant_id, operation, target, requested_by,
+            reason=f"MCP CONFIRM tier: {name} on {target or '(no target)'} "
+                   f"needs human approval before execution")
+    audit.record(tenant_id, "mcp.policy.approval_required", name, {
+        "tool": name, "tier": tier, "operation": operation,
+        "target": target, "approval_id": pending["approval_id"],
+        "principal": {"kind": "agent" if auth.get("agent_id") else "tenant",
+                      "agent_id": auth.get("agent_id")},
+    })
+    raise PolicyDenied({
+        "error": "approval_required", "tier": tier, "tool": name,
+        "operation": operation, "target": target,
+        "approval_id": pending["approval_id"],
+        "detail": "a human must grant this approval "
+                  "(POST /approvals/{id}/approve), then retry the same "
+                  "call with approval_id set",
+    })
 
 
 def _call_tool(name: str, args: dict, auth: dict) -> dict:
@@ -878,6 +969,7 @@ def remote_mcp_info(request: Request):
         "endpoint": endpoint,
         "agent_id": auth.get("agent_id"),
         "tool_count": len(TOOLS_SPEC),
+        "emergency_stop": mcp_policy.emergency_stop_active(),
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
 
@@ -968,6 +1060,7 @@ async def remote_mcp_rpc(request: Request):
                     },
                 )
         try:
+            _enforce_mcp_policy(tool_name, tool_args, auth)
             data = _call_tool(tool_name, tool_args, auth)
             structured = data if isinstance(data, dict) else {"value": data}
             return JSONResponse(
@@ -985,6 +1078,25 @@ async def remote_mcp_rpc(request: Request):
                         ],
                         "structuredContent": structured,
                         "isError": False,
+                    },
+                )
+            )
+        except PolicyDenied as exc:
+            return JSONResponse(
+                _jsonrpc_ok(
+                    req_id,
+                    {
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": json.dumps(
+                                    {"ok": False, **exc.payload},
+                                    ensure_ascii=False,
+                                ),
+                            }
+                        ],
+                        "structuredContent": {"ok": False, **exc.payload},
+                        "isError": True,
                     },
                 )
             )
