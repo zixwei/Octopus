@@ -328,7 +328,7 @@ def _normalize(text):
     (see _assert_doc_pin).
     """
     folded = text
-    for _ in range(3):
+    for _ in range(8):
         decoded = unquote(html.unescape(folded))
         if decoded == folded:
             break
@@ -616,103 +616,264 @@ def _guardrail_section(doc):
     return doc[start:end]
 
 
-def _mj_compact_views(text):
-    """Compact scan views of a name/content string.
+_WILDCARD = "\ufffd"
+_LEET = str.maketrans("013457", "oieast")
+_CHAR_CLOSURE = {}
 
-    Primary compact (alphanumerics only, after _normalize), plus
-    secondary folds: leetspeak, rn->m visual (rnidjourney), and
-    rot13. Folds are secondary views checked only for the banned
-    tokens, so legit words containing "rn" (intern/return) pass.
-    """
+
+def _mj_compact(text):
+    """One composed compact view: _normalize, then keep ASCII
+    alphanumerics plus a wildcard placeholder for unknown
+    alphabetic letters (Armenian / Cherokee / small-cap
+    homoglyphs). Unknown letters are never dropped, so
+    "<unknown>idjourney" cannot collapse to a clean-looking
+    "idjourney"; the placeholder matches any single target
+    character in _mj_token_present. CJK ideographs (category
+    Lo) are dropped, so ordinary Chinese template comments do
+    not become wildcard runs."""
     normalized = _normalize(text).replace(
         "runway-midjourney-connect", ""
     )
-    compact = re.sub(
-        r"[^a-z0-9]", "", normalized.lower()
-    ).replace("runwaymidjourneyconnect", "")
-    views = [compact]
-    views.append(
-        compact.translate(str.maketrans("013457", "oieast"))
+    out = []
+    for ch in normalized.lower():
+        if ch.isascii() and ch.isalnum():
+            out.append(ch)
+        elif unicodedata.category(ch) in ("Ll", "Lu", "Lm", "Lt"):
+            out.append(_WILDCARD)
+    compact = "".join(out).replace("runwaymidjourneyconnect", "")
+    return normalized, compact
+
+
+def _char_closure(ch):
+    """Closure of one character under leet fold and rot13, in
+    any order and any number of times. Composition is per
+    character, so mixed forms (plain m + rot13 j, leet i +
+    rot13 d) match the same as uniform forms."""
+    if ch not in _CHAR_CLOSURE:
+        seen = {ch}
+        frontier = [ch]
+        while frontier:
+            cur = frontier.pop()
+            nxts = [cur.translate(_LEET)]
+            if cur.isascii() and cur.isalpha():
+                nxts.append(codecs.decode(cur, "rot13"))
+            for nxt in nxts:
+                if nxt not in seen:
+                    seen.add(nxt)
+                    frontier.append(nxt)
+        _CHAR_CLOSURE[ch] = seen
+    return _CHAR_CLOSURE[ch]
+
+
+def _char_matches(ch, target):
+    return ch == _WILDCARD or target in _char_closure(ch)
+
+
+def _match_at(compact, i, target, j):
+    if j == len(target):
+        return True
+    if i >= len(compact):
+        return False
+    # "m" may be spelled as the visual pair rn, or ea after
+    # rot13 (rn+rot13 / rn+leet+rot13 compositions); each half
+    # may itself be a homoglyph wildcard.
+    if target[j] == "m" and i + 1 < len(compact):
+        for a, b in (("r", "n"), ("e", "a")):
+            if (
+                _char_matches(compact[i], a)
+                and _char_matches(compact[i + 1], b)
+                and _match_at(compact, i + 2, target, j + 1)
+            ):
+                return True
+    return _char_matches(compact[i], target[j]) and _match_at(
+        compact, i + 1, target, j + 1
     )
-    # rn->m per occurrence: folding every rn at once would also
-    # fold the rn inside "journey" and hide the token.
-    start = 0
-    while True:
-        idx = compact.find("rn", start)
-        if idx < 0:
-            break
-        views.append(compact[:idx] + "m" + compact[idx + 2:])
-        start = idx + 2
-    views.append(codecs.decode(compact, "rot13"))
-    return normalized, views
 
 
-def _assert_no_mj_text(text, label):
-    normalized, views = _mj_compact_views(text)
-    for view in views:
-        assert "midjourney" not in view, label
-        assert "mj" not in view, label
+def _contains_pattern(view, target, start=None):
+    starts = range(len(view) - len(target) + 1) if start is None else [start]
+    def ok(s):
+        if s < 0 or s + len(target) > len(view):
+            return False
+        wild = 0
+        for k in range(len(target)):
+            if view[s + k] == _WILDCARD:
+                wild += 1
+            elif view[s + k] != target[k]:
+                return False
+        # Short target: at most one wildcard, so a wholly
+        # unknown-script word is not an mj false positive.
+        return len(target) > 2 or wild <= 1
+
+    return any(ok(s) for s in starts)
+
+
+def _mj_token_present(compact, targets=("midjourney", "idjourney", "mj")):
+    # Coherent whole-string transform compositions: leet fold
+    # and rot13 commute, so every sequence reduces to one of
+    # four views; the rn->m visual fold may be inserted at any
+    # point, which is exactly "fold one rn occurrence in any
+    # view, then look for a token covering the folded m"
+    # (ea in the raw text is rn in the rot13 view). This
+    # closes rn+leet / rn+rot13 / leet+rot13 / triple
+    # compositions by construction, while short-token forms
+    # stay exact (mj / zw / rnj / eaw), so legal text such as
+    # "com with" (mw) or "en" is not a false positive.
+    for leet in (False, True):
+        for rot in (False, True):
+            view = compact
+            if leet:
+                view = view.translate(_LEET)
+            if rot:
+                view = codecs.decode(view, "rot13")
+            for target in targets:
+                if _contains_pattern(view, target):
+                    return True
+                start = 0
+                while True:
+                    pos = view.find("rn", start)
+                    if pos < 0:
+                        break
+                    folded = view[:pos] + "m" + view[pos + 2:]
+                    for k, ch in enumerate(target):
+                        if ch == "m" and _contains_pattern(
+                            folded, target, pos - k
+                        ):
+                            return True
+                    start = pos + 2
+    # Long targets additionally match per-character mixed
+    # transforms (plain m + rot13 j + leet i ...); a 9-10
+    # character match cannot occur in legal template text.
+    return any(
+        _match_at(compact, start, target, 0)
+        for target in targets
+        if len(target) > 2
+        for start in range(len(compact))
+    )
+
+
+def _decoded_candidates(text):
+    """Decode-inspect candidates without relying on token
+    boundaries: group-aligned substrings of the separator-split
+    stream, so base64/hex split by space, newline, dot, comma,
+    slash, hyphen, colon or underscore reconstructs exactly.
+    The whole text is also tried rot13-first (rot13-of-base64),
+    and _normalize runs first (percent/HTML-entity layers).
+    Only printable, mostly-alphabetic decodings are yielded, so
+    arbitrary group concatenations of legal text do not turn
+    into false positives."""
+    seen = set()
+    for variant in (text, codecs.decode(text, "rot13")):
+        normalized = _normalize(variant)
+        streams = []
+        streams.append((
+            [g for g in re.split(r"[^A-Za-z0-9+/=]+", normalized) if g],
+            "b64",
+        ))
+        # Slash/plus are ambiguous: data in one reading,
+        # separator in the other. Try both readings.
+        streams.append((
+            [g for g in re.split(r"[^A-Za-z0-9=]+", normalized) if g],
+            "b64",
+        ))
+        hex_text = re.sub(r"0[xX](?=[0-9a-fA-F])", "", normalized)
+        streams.append((
+            [g for g in re.split(r"[^0-9a-fA-F]+", hex_text) if g],
+            "hex",
+        ))
+        for groups, kind in streams:
+            for i in range(len(groups)):
+                acc = ""
+                for j in range(i, len(groups)):
+                    acc += groups[j]
+                    if len(acc) > 96:
+                        break
+                    blob = None
+                    if kind == "b64":
+                        if len(acc) < 12 or len(acc) % 4:
+                            continue
+                        if "=" in acc.rstrip("="):
+                            continue
+                        try:
+                            blob = base64.b64decode(acc, validate=True)
+                        except (binascii.Error, ValueError):
+                            continue
+                    else:
+                        if len(acc) < 4 or len(acc) % 2:
+                            continue
+                        try:
+                            blob = bytes.fromhex(acc)
+                        except ValueError:
+                            continue
+                    try:
+                        decoded = blob.decode("utf-8")
+                    except UnicodeDecodeError:
+                        continue
+                    if not re.fullmatch(r"[ -~]+", decoded):
+                        continue
+                    alpha = sum(c.isalpha() for c in decoded)
+                    if alpha * 2 < len(decoded):
+                        continue
+                    if decoded not in seen:
+                        seen.add(decoded)
+                        yield decoded
+        # Urlsafe / hyphen-underscore tokens as single units.
+        for token in re.findall(r"[A-Za-z0-9+/_=-]{12,}", normalized):
+            stripped = token.strip("=")
+            if len(stripped) % 4 == 1:
+                continue
+            try:
+                blob = base64.urlsafe_b64decode(
+                    stripped + "=" * (-len(stripped) % 4)
+                )
+                decoded = blob.decode("utf-8")
+            except (binascii.Error, ValueError, UnicodeDecodeError):
+                continue
+            if re.fullmatch(r"[ -~]+", decoded) and decoded not in seen:
+                seen.add(decoded)
+                yield decoded
+
+
+def _assert_no_mj_text(text, label, depth=0,
+                       targets=("midjourney", "idjourney", "mj")):
+    normalized, compact = _mj_compact(text)
+    assert not _mj_token_present(compact, targets), label
     assert not re.search(
         r"(mj|midjourney)[a-z0-9-]*\.[a-z]{2,}\b",
         normalized.lower(),
     ), label
-    # Decode-inspect (bounded recursion): base64 / hex tokens
-    # whose decoded text carries the banned token fail, including
-    # nested encoding (base64 of base64 / rot13-after-base64 is
-    # covered by re-scanning decoded text through this function).
-    _assert_no_mj_encoded(text, label, depth=0)
-
-
-def _assert_no_mj_encoded(text, label, depth):
-    if depth > 2:
+    if depth >= 3:
         return
-    for token in re.findall(r"[A-Za-z0-9+/=_-]{8,}", text):
-        candidates = []
-        stripped = token.strip("=")
-        if len(stripped) >= 8 and re.fullmatch(
-            r"[A-Za-z0-9+/]+", stripped
-        ):
-            try:
-                candidates.append(base64.b64decode(
-                    stripped + "=" * (-len(stripped) % 4),
-                    validate=True,
-                ))
-            except (binascii.Error, ValueError):
-                pass
-        if len(stripped) >= 8 and re.fullmatch(
-            r"[A-Za-z0-9_-]+", stripped
-        ):
-            try:
-                candidates.append(base64.urlsafe_b64decode(
-                    stripped + "=" * (-len(stripped) % 4)
-                ))
-            except (binascii.Error, ValueError):
-                pass
-        hex_token = re.sub(r"[:\s-]", "", token)
-        if len(hex_token) >= 8 and len(hex_token) % 2 == 0 and (
-            re.fullmatch(r"[0-9a-fA-F]+", hex_token)
-        ):
-            try:
-                candidates.append(bytes.fromhex(hex_token))
-            except ValueError:
-                pass
-        for blob in candidates:
-            try:
-                decoded = blob.decode("utf-8")
-            except UnicodeDecodeError:
-                continue
-            if not decoded.isprintable():
-                continue
-            _, views = _mj_compact_views(decoded)
-            for view in views:
-                assert "midjourney" not in view, label
-                assert "mj" not in view, label
-            _assert_no_mj_encoded(decoded, label, depth + 1)
+    for decoded in _decoded_candidates(text):
+        # Decoded text re-enters the same pipeline: nested
+        # encoding and base64-of-rot13 are covered by
+        # construction, not by extra views.
+        _assert_no_mj_text(decoded, label, depth + 1, targets)
 
 
 def _assert_no_mj_template(name, raw, label=None):
     label = label or name
-    _assert_no_mj_text(name, label)
+    # Full relative path: every component (directory names
+    # included) plus the joined path for tokens split across
+    # components (mid/journey/...). Joined scan uses the long
+    # targets only, so a harmless team/json boundary is not a
+    # false mj.
+    parts = [part for part in re.split(r"[/\\]", name) if part]
+    for part in parts:
+        _assert_no_mj_text(part, label)
+    # Short token split exactly across components (m/j/...,
+    # rn/j/..., ea/w/...): adjacent components that are
+    # exactly the two halves of a coherent mj form fail,
+    # while team/json (halves are not whole components)
+    # passes.
+    compacts = [_mj_compact(part)[1] for part in parts]
+    for left, right in zip(compacts, compacts[1:]):
+        assert (left, right) not in {
+            ("m", "j"), ("z", "w"), ("rn", "j"), ("ea", "w"),
+        }, label
+    _assert_no_mj_text(
+        name, label, targets=("midjourney", "idjourney")
+    )
     texts = [raw.decode("utf-8", errors="ignore")]
     if b"\x00" in raw:
         texts.append(raw.decode("utf-16", errors="ignore"))
@@ -737,8 +898,12 @@ def test_no_midjourney_template_and_doc_states_boundary():
     # Runway template set is pinned: no extra runway-* file can
     # appear beside the two reviewed templates.
     runway_files = {
-        path.name for path in TEMPLATES.rglob("*")
-        if path.is_file() and "runway" in _normalize(path.name).lower()
+        path.relative_to(TEMPLATES).as_posix()
+        for path in TEMPLATES.rglob("*")
+        if path.is_file()
+        and "runway" in _normalize(
+            path.relative_to(TEMPLATES).as_posix()
+        ).lower()
     }
     assert runway_files == {
         "runway-mcp.json", "runway-dev-api.env.example",
@@ -746,7 +911,10 @@ def test_no_midjourney_template_and_doc_states_boundary():
     for path in TEMPLATES.rglob("*"):
         if not path.is_file():
             continue
-        _assert_no_mj_template(path.name, path.read_bytes(), path)
+        _assert_no_mj_template(
+            path.relative_to(TEMPLATES).as_posix(),
+            path.read_bytes(), path,
+        )
     doc = _read_doc()
     lines = {line.strip() for line in doc.splitlines()}
     for line in EXACT_DOC_LINES:
@@ -988,6 +1156,55 @@ _TEMPLATE_MUTATIONS = (
     ("image.json", "ＭＪ 绘图".encode()),
     ("image.json", b"&#109;idjourney"),
     ("image.json", b"%6d%69%64%6a%6f%75%72%6e%65%79"),
+    # Review 6397178936: directory names are scanned.
+    ("mj/config.json", b"{}"),
+    ("midjourney/config.json", b"{}"),
+    ("mid/journey/config.json", b"{}"),
+    ("sub/midjourney/image.json", b"{}"),
+    ("sub/mj/image.json", b"{}"),
+    ("m/j/config.json", b"{}"),
+    ("rn/j/config.json", b"{}"),
+    # Fold compositions: rn+leet / rn+rot13 / leet+rot13 /
+    # triple, in names and content, plus short forms.
+    ("rn1dj0urney.json", b"{}"),
+    ("eavqwbhearl.json", b"{}"),
+    ("z1qw0hearl.json", b"{}"),
+    ("ea1qw0hearl.json", b"{}"),
+    ("image.json", b"rn1dj0urney template"),
+    ("image.json", b"eavqwbhearl template"),
+    ("image.json", b"z1qw0hearl template"),
+    ("image.json", b"ea1qw0hearl template"),
+    ("rnj.json", b"{}"),
+    ("eaw.json", b"{}"),
+    ("image.json", b"zw template"),
+    # Split decode-inspect: base64 split by every separator,
+    # labelled, hex split forms, rot13-of-base64 (whole and
+    # split), nested split.
+    ("image.json", b"bWlk am91 cm5l eQ=="),
+    ("image.json", b"bWlk\nam91\ncm5l\neQ=="),
+    ("image.json", b"bWlk.am91.cm5l.eQ=="),
+    ("image.json", b"bWlk-am91-cm5l-eQ=="),
+    ("image.json", b"bWlk,am91,cm5l,eQ=="),
+    ("image.json", b"bWlk/am91/cm5l/eQ=="),
+    ("image.json", b"data: bWlk am91 cm5l eQ== end"),
+    ("image.json", b"6d:69:64:6a:6f:75:72:6e:65:79"),
+    ("image.json", b"0x6d,0x69,0x64,0x6a,0x6f,0x75,0x72,0x6e,0x65,0x79"),
+    ("image.json", b"6d 69 64 6a 6f 75 72 6e 65 79"),
+    ("image.json", b"6d_69_64_6a_6f_75_72_6e_65_79"),
+    ("image.json", b"oJyxnz91pz5yrD=="),
+    ("image.json", b"oJyx nz91 pz5y rD=="),
+    ("image.json", b"note oJyxnz91pz5yrD== end"),
+    # Table-external homoglyphs (Armenian / small-cap /
+    # Cherokee) and bare idjourney: never dropped.
+    ("\u0574idjourney.json", b"{}"),
+    ("\u1d0didjourney.json", b"{}"),
+    ("\u13b7idjourney.json", b"{}"),
+    ("image.json", "\u0574idjourney".encode()),
+    ("idjourney.json", b"{}"),
+    ("image.json", b"idjourney template"),
+    ("image.json", "midjourn\u0565y".encode()),
+    # Four-deep percent encoding decodes to fixpoint.
+    ("image.json", b"%2525256didjourney"),
 )
 
 
@@ -1081,4 +1298,11 @@ def test_variant_matrix_mutations_blocked_legal_passes():
     _assert_no_mj_template(
         "image-gen.json",
         b"sha256: 9f86d081884c7d659a2feaa0c55ad015",
+    )
+    _assert_no_mj_template("sub/image.json", b"intern return")
+    _assert_no_mj_template(
+        "team/json/config.json", b"com with en route"
+    )
+    _assert_no_mj_template(
+        "image.json", b"aGVsbG8gd29ybGQ= hello"
     )
