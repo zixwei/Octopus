@@ -213,20 +213,15 @@ def _compact_forms(product) -> set:
         stripped = "".join(ch for ch in product if ch not in bars)
         as_l = "".join("l" if ch in bars else ch for ch in product)
         return _compact_forms(as_l) | _compact_forms(stripped)
-    value = _fold_unicode(product)
-    value = value.translate(str.maketrans("", "", "\u00a9\u00ae\u2122"))
-    value = unicodedata.normalize("NFKD", value)
-    value = "".join(
-        ch for ch in value
-        if unicodedata.category(ch) not in ("Cf", "Mn", "Me", "Mc"))
-    value = _fold_unicode(value).lower()
-    # Dual readings (#304 residual F-A2/F-G2): leet symbols map
-    # to letters (Cur$or, (ursor) and also delete as inserted
-    # separators (C+ursor, C@ursor). "(" mapping must not eat a
-    # qualifier bracket, so strip-first and leet-first orders
-    # both run. Internal digits delete as separators too
-    # (C7ursor); a trailing digit is a version-like suffix and
-    # stays (Cursor7 / ChatGPT 4 remain legitimate).
+    def _pipeline(raw):
+        v = _fold_unicode(raw)
+        v = v.translate(str.maketrans("", "", "\u00a9\u00ae\u2122"))
+        v = unicodedata.normalize("NFKD", v)
+        v = "".join(
+            ch for ch in v
+            if unicodedata.category(ch) not in ("Cf", "Mn", "Me", "Mc"))
+        return _fold_unicode(v).lower()
+
     def _drop_symbols(s):
         return "".join(ch for ch in s if ch not in _LEET_SYMBOLS)
 
@@ -236,14 +231,29 @@ def _compact_forms(product) -> set:
             if not (ch.isdigit() and 0 < i < len(s) - 1
                     and s[i - 1].isalpha() and s[i + 1].isalpha()))
 
-    stripped = _strip_qualifiers(value)
-    bases = {value, stripped, _drop_symbols(value),
-             _drop_symbols(stripped)}
+    # Dual readings (#304 residual F-A2/F-G2): leet symbols map
+    # to letters (Cur$or, (ursor) and also delete as inserted
+    # separators (C+ursor, C@ursor). Leet readings run on the
+    # raw label too: the fold table itself maps some leet
+    # symbols elsewhere (euro sign -> c, section sign -> V),
+    # so a post-fold-only leet pass never sees them (Cod€x).
+    # "(" mapping must not eat a qualifier bracket, so
+    # strip-first and leet-first orders both run. Internal
+    # digits delete as separators too (C7ursor); a trailing
+    # digit is a version-like suffix and stays (Cursor7 /
+    # ChatGPT 4 remain legitimate).
     candidates = set()
-    for base in bases:
-        candidates.add(base.translate(_LEET))
-        candidates.add(_strip_qualifiers(base.translate(_LEET)))
-        candidates.add(_drop_internal_digits(base).translate(_LEET))
+    for raw in {product, _drop_symbols(product),
+                product.translate(_LEET)}:
+        value = _pipeline(raw)
+        stripped = _strip_qualifiers(value)
+        bases = {value, stripped, _drop_symbols(value),
+                 _drop_symbols(stripped)}
+        for base in bases:
+            candidates.add(base.translate(_LEET))
+            candidates.add(_strip_qualifiers(base.translate(_LEET)))
+            candidates.add(
+                _drop_internal_digits(base).translate(_LEET))
     forms = set()
     for cand in candidates:
         compact = re.sub(r"[^a-z0-9]", "", cand)
