@@ -212,7 +212,7 @@ void main() {
       'GE\u024CNINI', 'PERP\u0141EXITY',
       // 分解形与预组合形同口径 (字母 + 组合划线)。
       'Ger\u0335nini', 'Perpl\u0338exity', 'Perplexit\u0335y',
-      'Perplexity'.replace('y', 'y\u0335'), 'Gemi\u006E\u0329i',
+      'Perplexity\u0335', 'Gemi\u006E\u0329i',
     ]) {
       expect(isBodyUnsupportedSlug(raw), isTrue, reason: raw);
       expect(canGenerateConnectCodeFor(name: raw), isFalse, reason: raw);
