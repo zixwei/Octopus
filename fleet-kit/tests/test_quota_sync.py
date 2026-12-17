@@ -771,3 +771,80 @@ def test_b4r22_r27_residuals(client):
     assert r.status_code == 200, r.text
     for ref in leaked:
         assert ref not in r.text
+
+
+def test_b4r28_r35_residuals(client):
+    # Review 6395523052 B4-R28..R31 + supplementary 7812992123
+    # B4-R32..R35 + minors (2-char prose, skeleton distance-2).
+    import base64 as _b64
+    _enc = _b64.b64encode(b"password=hunter2secret").decode()
+    refs = [
+        # R28: percent-decode past the old 16 cap (17/20/32).
+        "p%" + "25" * 16 + "61ssword-12345678",
+        "p%" + "25" * 19 + "61ssword-12345678",
+        "p%" + "25" * 31 + "61ssword-12345678",
+        # R29: leet-segment compact, letter/mixed tails, split
+        # leet pass, glue addenda.
+        "t0.k3.n-abcdefgh", "t0.k3.n-abc12345", "t0.k3.n-abc",
+        "s3.c.r3.t-abcdefgh", "p4.55-12345678", "p4.55-abcdefgh",
+        "t0.k3.n.x-12345678", "x.t0.k3.n-12345678",
+        # R31: Latin t-lookalikes.
+        "\u0167oken-12345678", "\u01adoken-12345678",
+        "\u0288oken-12345678", "\u01aboken-12345678",
+        "\u0287oken-12345678", "\u0166oken-12345678",
+        "\u01acoken-12345678",
+        # R32: HTML numeric entities.
+        "&#112;assword-12345678", "&#x70;assword-12345678",
+        "&#112;&#97;ssword-12345678",
+        # R35: weak values with tails.
+        "hunter2-12345678", "letmein-12345678",
+        "changeme-12345678", "\u043dunter2-12345678",
+        # Minor: skeleton edit-distance-2.
+        "s\u0275cr\u0275t-12345678",
+    ]
+    rows = [_row("fast", 0.5, account_ref=r) for r in refs]
+    for extra in (
+            # R28/R32/R34 in discarded fields.
+            {"note": "note p%" + "25" * 16 + "61ssword-12345678 here"},
+            {"note": "note &#112;assword-12345678 here"},
+            {"note": f"see {_enc} here"},
+            {"note": "x" * 550 + " " + _enc},
+            # R33 evasions + 2-char minor.
+            {"note": "password xqzwkjmp ok"},
+            {"note": "password is xqzwkjmp today"},
+            {"note": "token xqzwkjmp please"},
+            {"note": "password - ab"},
+            {"note": "password is: ab"}):
+        rows.append(_row("fast", 0.5, **extra))
+    out = quota_sync.sync("tenant-a", rows)
+    assert out["synced"] == 0, out
+    assert len(out["rejected"]) == len(rows), out
+    # R30: dictionary refs with numeric tails stay legit.
+    good = [w + "-12345678" for w in (
+        "passiflora", "tokenistic", "secreting", "credentialism",
+        "passacaglia", "passementerie", "secretarial",
+        "credentialist")]
+    out = quota_sync.sync(
+        "tenant-a", [_row("fast", 0.5, account_ref=g) for g in good])
+    assert out["synced"] == len(good), out
+    # R33: status prose notes stay legit in discarded fields.
+    for note in ("token expired", "password required",
+                 "auth failed", "credential expired",
+                 "token revoked", "password changed",
+                 "secret rotated", "password is required",
+                 "bearer token required",
+                 "password manager123 review",
+                 "secret scanning enabled on repo"):
+        out = quota_sync.sync(
+            "tenant-a", [_row("fast", 0.5, note=note)])
+        assert out["synced"] == 1, (note, out)
+    # Read path shares the matcher.
+    leaked = ["p%" + "25" * 16 + "61ssword-12345678",
+              "t0.k3.n-abcdefgh", "\u0167oken-12345678",
+              "&#112;assword-12345678", "hunter2-12345678"]
+    for ref in leaked:
+        _insert_raw(ref, 0.5)
+    r = client.get("/dispatch/quota", headers=ADMIN)
+    assert r.status_code == 200, r.text
+    for ref in leaked:
+        assert ref not in r.text
