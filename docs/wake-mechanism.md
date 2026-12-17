@@ -81,3 +81,17 @@ A per-agent wake budget (`AI_FLEET_WAKE_BUDGET_MAX` per
 `AI_FLEET_WAKE_BUDGET_WINDOW_SECONDS`) plus same-batch dedup caps
 wake storms; over-budget urgent wakes downgrade to a batched normal
 delivery and record `wake_downgraded` in the task ledger.
+
+## Receiver contract (agent-side bridge)
+
+`fleet-kit/app/wake_receiver.py` is the reference receiver an
+agent-side bridge implements against the payload above: single-task
+isolation for `isolated_test`, reply/ACK idempotency with
+`stored=false` on retries, restart replay = 0 handler actions
+(isolated identity is (agent_id, test_id), so a repeat POST with a
+fresh `occurred_at` still dedups), and a 0600 atomic state file.
+Offline contract tests: `fleet-kit/tests/test_cue_webhook_receiver.py`
+(32 cases, no network). Live wrong-signature rejection by the Cue
+endpoint remains UNKNOWN (TODO #tyu0v0) until a test-only secret or
+safe isolated receiver exists; offline rejection is tested, online
+is not -- never probe the production Trigger to find out.

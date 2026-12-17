@@ -43,3 +43,23 @@ agent 产品: 每个 Cue agent 有自己的邮箱、电话与云电脑。两者�
 自有机制, 只借 Manus/Cue 官方的任务执行与 Custom MCP 通道;
 Cue 专属连接器界面官方未公开文档, 上表 Cue 一列按 Manus 官方
 Connectors 路径写, 真机验证前标 UNKNOWN。
+
+## Webhook 接收端契约 (#slhdcp, 承 #r3shfn 实测 PASS)
+
+Cue bridge 侧已实测 PASS 的六项, 参考实现进仓
+`fleet-kit/app/wake_receiver.py` (`WakeReceiver`, 纯标准库, 无网络),
+离线测试 `fleet-kit/tests/test_cue_webhook_receiver.py` 共 32 项:
+
+| 项 | 契约 |
+|---|---|
+| 单任务隔离载荷 | `isolated_test` 载荷必须 `task_ids == [test_id]`, `task_id == test_id`, `count == 1`; 合并载荷或带正文字段一律拒绝, 动作 0 |
+| 回复幂等 | `reply_once(task_id, reply_key, send)` 同键只发一次, 重复返回首次结果且 `stored=false`; `send` 内须把 `reply_key` 作 Hub `idempotency_key` (实测: 同键重试 `stored=false`, 同 message_id) |
+| ACK 重试幂等 | `ack(ack_id)` 只记一次, 重试 `stored=false` 同结果, 不重跑动作 |
+| 重启重放 0 动作 | 已处理事件落状态文件; isolated 以 (agent_id, test_id) 为身份, 重复 POST (新 `occurred_at`) 重启后重放 handler 动作 = 0 |
+| 状态文件 0600 | 原子替换写, 创建/重写/载入均收紧为 0600, 不受 umask 影响 |
+| 离线 32 测试 | 上述加签名/过期/缺签名拒绝, 全离线无网络 |
+
+UNKNOWN (TODO #tyu0v0): 在线错签名拒绝未测。Cue webhook 无 secret,
+无测试专用密钥不碰生产 Trigger; 解锁条件为安全隔离的签名测试接收端
+或获准 test-only secret, 能测后再关 #tyu0v0。此项不得报 PASS。
+离线错签名拒绝已由上述测试覆盖, 与在线 UNKNOWN 是两回事。
