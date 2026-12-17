@@ -47,7 +47,7 @@ from app import fleet as fleet_service
 from app import group_chats as group_chat_service
 from app import observability as audit
 from app import storage as db
-from app.messaging import build_envelope
+from app.messaging import build_envelope, loads_stored_json
 
 logger = logging.getLogger(__name__)
 
@@ -235,7 +235,7 @@ def _paths_overlap(a_paths, b_paths):
 
 def _lock_view(row, now=None):
     d = dict(row)
-    d["paths"] = json.loads(d.pop("paths_json") or "[]")
+    d["paths"] = loads_stored_json(d.pop("paths_json"), [])
     now = now or _now()
     d["active"] = (d["released_at"] is None
                    and d["expires_at"] > _iso(now))
@@ -278,7 +278,7 @@ def register_lock(tenant, agent_id, repo, branch="", paths=None, note="",
             " AND repo=? AND branch=? AND released_at IS NULL"
             " AND expires_at>?",
             (tenant, agent_id, repo, branch, _iso(now))).fetchone()
-        if own is not None and json.loads(own["paths_json"] or "[]") == paths:
+        if own is not None and loads_stored_json(own["paths_json"], []) == paths:
             conn.execute(
                 "UPDATE repo_locks SET expires_at=?, note=? WHERE lock_id=?",
                 (_iso(now + timedelta(minutes=ttl)), note or own["note"],
@@ -517,7 +517,7 @@ def handle_event(delivery_id, event_type, payload):
             row = conn.execute(
                 "SELECT result_json FROM github_events WHERE delivery_id=?",
                 (delivery_id,)).fetchone()
-            prior = json.loads(row["result_json"] or "{}") if row else {}
+            prior = loads_stored_json(row["result_json"], {}) if row else {}
             return {**prior, "duplicate": True}
 
     result = {"duplicate": False, "event": event_type, "action": s["action"],

@@ -907,3 +907,161 @@ def test_f6r_phase2_storage_boundary_variant_matrix(hub):
     assert posts and all(p["content"] == f"bad{fffd}poison" for p in posts)
     r = hub.get("/blackboard", headers=ADMIN)
     assert r.status_code == 200, r.text
+
+
+def test_f6r_round9_blob_storage_class_variant_matrix(hub):
+    # PR310 round 9: TEXT columns holding BLOB storage-class values
+    # (raw sqlite write / bytes bind) read back as bytes --
+    # text_factory never fires -- and 500d tasks/group/blackboard/
+    # messages reads. Field-aware coercion at the pool row factory
+    # + clean_surrogates_deep + tolerant stored-JSON loads must
+    # cover every sibling, while the one legitimate BLOB column
+    # (artifact_chunks.data) keeps its exact bytes.
+    fffd = "�"
+    # (blob bytes, expected degraded text)
+    text_variants = [
+        (b"\xff\xfe", fffd + fffd),                    # invalid UTF-8
+        (b"bad\xed\xa0\x80poison", f"bad{fffd}poison"),  # CESU-8 lone
+        ("héllo".encode("utf-8"), "héllo"),             # valid UTF-8
+        (b"\xed\xa0\xbd\xed\xb8\x80", "\U0001f600"),    # CESU pair
+        (b"", ""),                                      # empty blob
+    ]
+
+    r = hub.post("/tasks", headers=ADMIN, json={
+        "agent_id": "muse", "title": "blob host", "level": "normal"})
+    assert r.status_code == 200, r.text
+    task_id = r.json()["task_id"]
+    r = hub.post(f"/tasks/{task_id}/messages", headers=MUSE_REST, json={
+        "sender_agent_id": "muse", "recipient_agent_id": "wuse",
+        "event_type": "reply", "level": "normal",
+        "payload": {"text": "blob msg host"}})
+    assert r.status_code == 200, r.text
+    gc = hub.post("/group-chats", headers=ADMIN, json={
+        "name": "blob-room", "agent_ids": ["muse", "wuse"],
+        "client_idempotency_key": "gc-blob-1"})
+    assert gc.status_code == 200, gc.text
+    chat_id = gc.json()["chat_id"]
+    r = hub.post(f"/group-chats/{chat_id}/messages", headers=ADMIN, json={
+        "text": "blob group host", "mentions": ["wuse"],
+        "client_idempotency_key": "gm-blob-1"})
+    assert r.status_code == 200, r.text
+    r = hub.post("/blackboard", headers=MUSE_REST, json={
+        "content": "blob board host", "title": "bt", "kind": "fact",
+        "mentions": []})
+    assert r.status_code == 200, r.text
+    storage.insert_approval(
+        "blob-approval-1", "tenant-a", "mcp.send_task", "task:x",
+        "muse", "seeded", "pending",
+        datetime.now(timezone.utc).isoformat())
+
+    for blob, expected in text_variants:
+        with storage.connect() as conn:
+            # No CAST: bytes bind stores BLOB class in TEXT columns.
+            conn.execute(
+                "UPDATE tasks SET title = ?, failure_reason = ? "
+                "WHERE task_id = ?", (blob, blob, task_id))
+            conn.execute("UPDATE group_chats SET name = ? "
+                         "WHERE chat_id = ?", (blob, chat_id))
+            conn.execute("UPDATE blackboard_posts SET content = ?, "
+                         "title = ? WHERE tenant_id = 'tenant-a'",
+                         (blob, blob))
+            conn.execute("UPDATE group_messages SET text = ? "
+                         "WHERE chat_id = ?", (blob, chat_id))
+            conn.execute("UPDATE approvals SET reason = ?, target = ? "
+                         "WHERE approval_id = 'blob-approval-1'",
+                         (blob, blob))
+            conn.commit()
+            kind = conn.execute(
+                "SELECT typeof(title) FROM tasks WHERE task_id = ?",
+                (task_id,)).fetchone()[0]
+        assert kind == "blob", kind
+        got = storage.get_task(task_id)
+        assert got["title"] == expected, (blob, got["title"])
+        assert got["failure_reason"] == expected
+        assert storage.list_tasks(tenant_id="tenant-a")
+        for path in (f"/tasks/{task_id}", "/tasks", "/group-chats",
+                     f"/group-chats/{chat_id}/timeline", "/blackboard",
+                     "/approvals", "/approvals/blob-approval-1",
+                     f"/tasks/{task_id}/ledger",
+                     f"/tasks/{task_id}/timeline"):
+            r = hub.get(path, headers=ADMIN)
+            assert r.status_code == 200, (blob, path, r.text)
+        assert storage.get_group_chat(chat_id)["name"] == expected
+        posts = storage.list_blackboard_posts("tenant-a")
+        assert posts and all(p["content"] == expected for p in posts)
+        rows = storage.list_group_messages(chat_id)
+        assert rows and rows[0]["text"] == expected
+        json.dumps(got, ensure_ascii=False).encode("utf-8")
+
+    # JSON columns, BLOB class: invalid bytes, CESU bytes, valid
+    # JSON bytes, and JSON-escape surrogate poison as bytes.
+    json_variants = [
+        (b"\xff\xfe", None),                       # unparseable
+        (b"bad\xed\xa0\x80poison", None),          # unparseable
+        (b'{"text": "blob json ok"}', "blob json ok"),
+        (json.dumps({"text": "esc\ud800ape"}).encode(), f"esc{fffd}ape"),
+        (b'{"text": "caf\xc3\xa9"}', "café"),
+    ]
+    for blob, text in json_variants:
+        with storage.connect() as conn:
+            conn.execute("UPDATE messages SET payload = ? "
+                         "WHERE task_id = ?", (blob, task_id))
+            conn.execute("UPDATE group_messages SET mentions = ?, "
+                         "deliveries = ? WHERE chat_id = ?",
+                         (blob, blob, chat_id))
+            conn.execute("UPDATE blackboard_posts SET mentions_json = ? "
+                         "WHERE tenant_id = 'tenant-a'", (blob,))
+            conn.execute("UPDATE task_ledger SET detail_json = ? "
+                         "WHERE task_id = ?", (blob, task_id))
+            conn.execute("UPDATE hub_events SET envelope_json = ? "
+                         "WHERE tenant_id = 'tenant-a'", (blob,))
+            conn.commit()
+        msgs = storage.list_messages(task_id)
+        assert msgs, blob
+        if text is None:
+            assert msgs[0]["payload"] == {"_unparseable_payload": True}
+        else:
+            assert msgs[0]["payload"]["text"] == text, msgs[0]["payload"]
+        r = hub.get(f"/tasks/{task_id}/messages", headers=ADMIN)
+        assert r.status_code == 200, (blob, r.text)
+        r = hub.get(f"/tasks/{task_id}/ledger", headers=ADMIN)
+        assert r.status_code == 200, (blob, r.text)
+        r = hub.get("/blackboard", headers=ADMIN)
+        assert r.status_code == 200, (blob, r.text)
+        r = hub.get(f"/group-chats/{chat_id}/timeline", headers=ADMIN)
+        assert r.status_code == 200, (blob, r.text)
+        rows = storage.list_group_messages(chat_id)
+        json.dumps(rows, ensure_ascii=False).encode("utf-8")
+        ledger = storage.list_task_ledger("tenant-a", task_id)
+        json.dumps(ledger, ensure_ascii=False).encode("utf-8")
+
+    # Legitimate BLOB column: artifact chunk bytes roundtrip exact,
+    # including invalid-UTF-8 binary (never text-coerced).
+    from app.messaging import now_iso
+    raw = bytes(range(256)) + b"\xff\xfe\xed\xa0\x80"
+    storage.insert_artifact("blob-art-1", task_id, "tenant-a",
+                            "application/octet-stream", len(raw), None)
+    storage.insert_artifact_chunk(
+        "blob-chunk-1", "blob-art-1", task_id, "tenant-a", 0,
+        "0" * 64, len(raw), "application/octet-stream", True, raw)
+    chunks = storage.list_artifact_chunks("blob-art-1")
+    assert chunks[0]["data"] == raw
+    assert isinstance(chunks[0]["data"], bytes)
+
+    # Unit matrix: clean/deep/loads over bytes shapes.
+    from app.messaging import (clean_surrogates, clean_surrogates_deep,
+                               loads_stored_json)
+    assert clean_surrogates(b"\xff") == fffd
+    assert clean_surrogates(bytearray(b"ok")) == "ok"
+    assert clean_surrogates(memoryview(b"ok")) == "ok"
+    assert clean_surrogates(None) is None
+    assert clean_surrogates(7) == 7
+    assert clean_surrogates_deep({b"k\xff": [b"v\xfe"]}) == \
+        {f"k{fffd}": [f"v{fffd}"]}
+    assert loads_stored_json(b'{"a": 1}', {}) == {"a": 1}
+    assert loads_stored_json(b"\xff\xfe", {"m": 1}) == {"m": 1}
+    assert loads_stored_json("not json", []) == []
+    assert loads_stored_json(None, []) == []
+    assert loads_stored_json("", {}) == {}
+    assert loads_stored_json({"a": 1}, {}) == {"a": 1}
+    _ = now_iso

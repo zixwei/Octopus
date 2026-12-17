@@ -40,7 +40,7 @@ import logging
 import sqlite3
 import uuid
 
-from app.messaging import clean_surrogates
+from app.messaging import clean_surrogates, loads_stored_json
 from app import budgets as budget_service
 from app import group_chats as gc
 from app import observability as audit
@@ -125,7 +125,7 @@ def _context_view(chat_id, row):
         return {"chat_id": chat_id, "version": 0, "entries": [],
                 "updated_by": None, "updated_at": None}
     return {"chat_id": chat_id, "version": row["version"],
-            "entries": json.loads(row["entries_json"]),
+            "entries": loads_stored_json(row["entries_json"], []),
             "updated_by": row["updated_by"], "updated_at": row["updated_at"]}
 
 
@@ -179,7 +179,7 @@ def apply_context_op(tenant_id, chat_id, op, text, expected_version,
             raise gc.GroupChatConflict(
                 f"shared context version conflict: expected "
                 f"{expected_version}, current {version}")
-        entries = json.loads(current["entries_json"]) if current else []
+        entries = loads_stored_json(current["entries_json"], []) if current else []
         if op == "append":
             if len(entries) >= CONTEXT_MAX_ENTRIES:
                 conn.rollback()
@@ -363,7 +363,7 @@ def _run_view(conn, run):
     return {"run_id": run["run_id"], "chat_id": run["chat_id"],
             "mode": run["mode"], "status": run["status"],
             "failure_reason": run.get("failure_reason"),
-            "goal": run["goal"], "plan": json.loads(run["plan_json"]),
+            "goal": run["goal"], "plan": loads_stored_json(run["plan_json"], []),
             "steps": out_steps, "created_by": run["created_by"],
             "created_at": run["created_at"], "updated_at": run["updated_at"]}
 

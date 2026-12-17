@@ -333,7 +333,13 @@ def clean_surrogates(value):
     """Lone surrogates -> U+FFFD, valid pairs combine (F6r, same
     degradation as octopus.fleet.models.clean_surrogates; duplicated
     here because mcp_policy must not depend on the fleet package
-    being on sys.path yet)."""
+    being on sys.path yet). Bytes (BLOB-class poison in a text
+    field, PR310 round 9) coerce to tolerant text."""
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        try:
+            value = bytes(value).decode("utf-8", "surrogatepass")
+        except UnicodeDecodeError:
+            return bytes(value).decode("utf-8", "replace")
     if not isinstance(value, str):
         return value
     if not any(0xD800 <= ord(ch) <= 0xDFFF for ch in value):
@@ -357,11 +363,12 @@ def clean_surrogates(value):
 
 
 def clean_surrogates_deep(value):
-    """clean_surrogates over str/dict keys+values/list/tuple."""
-    if isinstance(value, str):
+    """clean_surrogates over str/bytes/dict keys+values/list/tuple."""
+    if isinstance(value, (str, bytes, bytearray, memoryview)):
         return clean_surrogates(value)
     if isinstance(value, dict):
-        return {clean_surrogates(k) if isinstance(k, str) else k:
+        return {clean_surrogates(k)
+                if isinstance(k, (str, bytes, bytearray, memoryview)) else k:
                 clean_surrogates_deep(v) for k, v in value.items()}
     if isinstance(value, list):
         return [clean_surrogates_deep(v) for v in value]

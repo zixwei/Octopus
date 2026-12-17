@@ -108,6 +108,37 @@ def _tolerant_text_factory(raw: bytes) -> str:
         return raw.decode("utf-8", "replace")
 
 
+# PR310 round 9: the BLOB storage-class sibling of the TEXT-class
+# fix above. text_factory only fires for TEXT-class values; a TEXT
+# column holding a BLOB-class value (raw sqlite write / pre-fix
+# tooling / bytes bind -- bytes binds pass through _clean_params
+# untouched so legitimate binary is never corrupted on write)
+# reads back as Python bytes and 500s every consumer expecting
+# str (tasks.title, group_chats.name, blackboard content,
+# messages.payload, ...). The row factory is the one read-model
+# materialization point every query passes through, so bytes in
+# text/JSON-expected columns coerce to tolerant text here --
+# field-aware, not blind: the schema's only legitimate BLOB
+# column, artifact_chunks.data, keeps its exact bytes (identified
+# by column name 'data' alongside its 'chunk_id' sibling, so a
+# text column merely named data elsewhere would still clean).
+_LEGIT_BLOB_COLUMNS = frozenset({"data"})
+
+
+def _tolerant_row_factory(cursor, row):
+    if not any(isinstance(v, (bytes, bytearray, memoryview))
+               for v in row):
+        return sqlite3.Row(cursor, row)
+    names = [d[0] for d in cursor.description or ()]
+    legit_blob_row = "chunk_id" in names
+    values = tuple(
+        v if not isinstance(v, (bytes, bytearray, memoryview))
+        or (legit_blob_row and names[i] in _LEGIT_BLOB_COLUMNS)
+        else _tolerant_text_factory(bytes(v))
+        for i, v in enumerate(row))
+    return sqlite3.Row(cursor, values)
+
+
 class PoolExhausted(Exception):
     """No connection became available within the borrow wait budget.
 
@@ -262,7 +293,7 @@ class _Pool:
             check_same_thread=False,
         )
         try:
-            conn.row_factory = sqlite3.Row
+            conn.row_factory = _tolerant_row_factory
             conn.text_factory = _tolerant_text_factory
             conn.execute(f"PRAGMA busy_timeout = {int(self.cfg.busy_timeout_ms)}")
             conn.execute("PRAGMA wal_autocheckpoint = 1000")
@@ -447,7 +478,7 @@ class _Pool:
                 with self.cond:
                     self.stats["rollback_on_return_total"] += 1
             conn.isolation_level = ""
-            conn.row_factory = sqlite3.Row
+            conn.row_factory = _tolerant_row_factory
             conn.text_factory = _tolerant_text_factory
             conn.execute(f"PRAGMA synchronous = {self.cfg.synchronous}")
             dbs = conn.execute("PRAGMA database_list").fetchall()

@@ -14,7 +14,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from app import config
-from app.messaging import clean_surrogates, clean_surrogates_deep
+from app.messaging import (clean_surrogates, clean_surrogates_deep,
+                           loads_stored_json)
 from app.storage import job_queue  # noqa: F401  (P2 split)
 from app.storage import pool as _pool
 from app.storage.pool import (  # noqa: F401  (re-exported for callers/tests)
@@ -3467,8 +3468,8 @@ def _group_message_row(row):
         return None
     d = dict(row)
     d.setdefault("sender_agent_id", None)
-    d["mentions"] = json.loads(d["mentions"]) if d["mentions"] else None
-    d["deliveries"] = json.loads(d["deliveries"]) if d["deliveries"] else []
+    d["mentions"] = loads_stored_json(d["mentions"], None)
+    d["deliveries"] = loads_stored_json(d["deliveries"], [])
     # Stored poison in JSON columns revives on loads; degrade on read.
     return clean_surrogates_deep(d)
 
@@ -3853,7 +3854,8 @@ def list_task_ledger(tenant_id, task_id, limit=500):
     for r in rows:
         d = dict(r)
         d["detail"] = clean_surrogates_deep(
-            json.loads(d.pop("detail_json") or "{}"))
+            loads_stored_json(d.pop("detail_json"),
+                              {"_unparseable_detail": True}))
         d.pop("idempotency_key", None)
         out.append(clean_surrogates_deep(d))
     return out
@@ -4323,7 +4325,8 @@ def get_message_by_key(idempotency_key):
         return None
     d = clean_surrogates_deep(dict(row))
     d["payload"] = _sanitize_nonfinite(
-            clean_surrogates_deep(json.loads(d["payload"])))
+            clean_surrogates_deep(loads_stored_json(
+                d["payload"], {"_unparseable_payload": True})))
     return d
 
 
@@ -4337,7 +4340,8 @@ def get_message_by_id(message_id):
         return None
     d = clean_surrogates_deep(dict(row))
     d["payload"] = _sanitize_nonfinite(
-            clean_surrogates_deep(json.loads(d["payload"])))
+            clean_surrogates_deep(loads_stored_json(
+                d["payload"], {"_unparseable_payload": True})))
     return d
 
 
@@ -4401,7 +4405,8 @@ def list_messages(task_id):
         # whole list on render.
         d = clean_surrogates_deep(dict(r))
         d["payload"] = _sanitize_nonfinite(
-            clean_surrogates_deep(json.loads(d["payload"])))
+            clean_surrogates_deep(loads_stored_json(
+                d["payload"], {"_unparseable_payload": True})))
         # Delivery receipt, if the recipient has confirmed receipt.
         d["receipt"] = get_receipt(d["message_id"])
         # Reply meta for the bubble footer (owner 2026-12-14: steps /
@@ -4803,7 +4808,7 @@ def list_budget_events(tenant_id, limit=100):
     out = []
     for r in rows:
         d = dict(r)
-        d["detail"] = json.loads(d["detail"]) if d["detail"] else {}
+        d["detail"] = loads_stored_json(d["detail"], {})
         out.append(d)
     return out
 
@@ -4997,7 +5002,7 @@ def get_webhook_key(kid):
     if row is None:
         return None
     d = dict(row)
-    d["public_key_jwk"] = json.loads(d["public_key_jwk"])
+    d["public_key_jwk"] = loads_stored_json(d["public_key_jwk"], {})
     return d
 
 
@@ -5023,7 +5028,7 @@ def list_webhook_keys(tenant_id):
     out = []
     for row in rows:
         d = dict(row)
-        d["public_key_jwk"] = json.loads(d["public_key_jwk"])
+        d["public_key_jwk"] = loads_stored_json(d["public_key_jwk"], {})
         out.append(d)
     return out
 
@@ -5109,7 +5114,7 @@ def get_agent_card_key(kid):
     if row is None:
         return None
     key = dict(row)
-    key["public_key_jwk"] = json.loads(key["public_key_jwk"])
+    key["public_key_jwk"] = loads_stored_json(key["public_key_jwk"], {})
     return key
 
 
@@ -5136,7 +5141,7 @@ def list_agent_card_keys(tenant_id, agent_id):
     out = []
     for row in rows:
         key = dict(row)
-        key["public_key_jwk"] = json.loads(key["public_key_jwk"])
+        key["public_key_jwk"] = loads_stored_json(key["public_key_jwk"], {})
         out.append(key)
     return out
 
@@ -5180,7 +5185,7 @@ def get_agent_card(agent_id):
     if row is None:
         return None
     card = dict(row)
-    card["card_json"] = json.loads(card["card_json"])
+    card["card_json"] = loads_stored_json(card["card_json"], {})
     card["card"] = card["card_json"]
     return card
 

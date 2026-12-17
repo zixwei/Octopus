@@ -22,9 +22,28 @@ so a retry inside the dedup window still finds the original message.
 Dedup window is 7 days, persisted. Delivery is at-least-once; the receiver
 is idempotent, so a duplicate delivery never creates a duplicate side effect.
 """
+import json
 import uuid
 from datetime import datetime, timezone
 from urllib.parse import quote, unquote
+
+
+def _decode_stored_bytes(raw):
+    """Bytes from a TEXT/JSON-expected field -> tolerant text.
+
+    PR310 round 9: a TEXT column holding a BLOB storage-class value
+    (raw sqlite write / pre-fix tooling / bytes bind) reads back as
+    Python bytes -- sqlite text_factory only fires for the TEXT
+    storage class. CESU-8 surrogate bytes decode via surrogatepass
+    then clean to one U+FFFD (valid pairs combine); other invalid
+    UTF-8 degrades per-byte to U+FFFD. Never raises. Legitimate
+    BLOB columns (artifact_chunks.data, the only one) never pass
+    through here: the pool row factory exempts them by column and
+    list_artifact_chunks does not deep-clean."""
+    try:
+        return clean_surrogates(bytes(raw).decode("utf-8", "surrogatepass"))
+    except UnicodeDecodeError:
+        return bytes(raw).decode("utf-8", "replace")
 
 
 def clean_surrogates(value):
@@ -33,7 +52,12 @@ def clean_surrogates(value):
     app.mcp_policy.clean_surrogates; defined here so the envelope /
     storage persistence boundary can clean without an import cycle).
     A lone surrogate reaching a strict UTF-8 encoder (Starlette
-    render, sqlite TEXT bind, quote()) crashes or poisons reads."""
+    render, sqlite TEXT bind, quote()) crashes or poisons reads.
+    Bytes/bytearray/memoryview (BLOB-class poison in a text field,
+    PR310 round 9) coerce to tolerant text instead of passing
+    through to crash a later encode/render."""
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return _decode_stored_bytes(value)
     if not isinstance(value, str):
         return value
     if not any(0xD800 <= ord(ch) <= 0xDFFF for ch in value):
@@ -57,17 +81,49 @@ def clean_surrogates(value):
 
 
 def clean_surrogates_deep(value):
-    """clean_surrogates over str/dict keys+values/list/tuple."""
-    if isinstance(value, str):
+    """clean_surrogates over str/bytes/dict keys+values/list/tuple."""
+    if isinstance(value, (str, bytes, bytearray, memoryview)):
         return clean_surrogates(value)
     if isinstance(value, dict):
-        return {clean_surrogates(k) if isinstance(k, str) else k:
+        return {clean_surrogates(k)
+                if isinstance(k, (str, bytes, bytearray, memoryview)) else k:
                 clean_surrogates_deep(v) for k, v in value.items()}
     if isinstance(value, list):
         return [clean_surrogates_deep(v) for v in value]
     if isinstance(value, tuple):
         return tuple(clean_surrogates_deep(v) for v in value)
     return value
+
+
+def loads_stored_json(value, default):
+    """Parse a stored JSON column tolerantly (PR310 round 9).
+
+    Accepts str / bytes (BLOB-class) / None / already-parsed values.
+    Invalid JSON (either storage class) returns ``default`` instead
+    of raising JSONDecodeError/UnicodeDecodeError and 500ing every
+    read of the row; the caller picks the field's empty shape
+    ({} / [] / marker dict). Valid JSON carrying lone-surrogate
+    escapes loads and is deep-cleaned by the caller as before."""
+    if value is None or value == "" or value == b"":
+        return default
+    if isinstance(value, (dict, list)):
+        parsed = value
+    elif isinstance(value, (bytes, bytearray, memoryview, str)):
+        if isinstance(value, (bytes, bytearray, memoryview)):
+            value = _decode_stored_bytes(value)
+        try:
+            parsed = json.loads(value)
+        except ValueError:
+            return default
+    else:
+        return default
+    # Wrong-shape JSON (dict where a list is iterated, list where a
+    # dict is .get()ed) is the same stored-poison class: degrade to
+    # the field's empty shape instead of AttributeError 500s.
+    if isinstance(default, (dict, list)) \
+            and not isinstance(parsed, type(default)):
+        return default
+    return parsed
 
 
 def now_iso() -> str:

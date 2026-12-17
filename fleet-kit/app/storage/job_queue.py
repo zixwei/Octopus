@@ -13,6 +13,7 @@ import sqlite3
 import uuid
 from datetime import datetime, timedelta, timezone
 from app import config
+from app.messaging import loads_stored_json
 from app.storage import pool as _pool
 
 SCHEMA = """
@@ -74,7 +75,7 @@ def _connect():
 
 def _row(row) -> dict:
     out = dict(row)
-    out["payload"] = json.loads(out["payload"] or "{}")
+    out["payload"] = loads_stored_json(out["payload"], {})
     return out
 
 

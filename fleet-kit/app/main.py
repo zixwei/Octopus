@@ -288,6 +288,7 @@ from app import connectors
 from app import approvals as approvals_service
 from app import mcp_policy
 from app import policy_gate
+from app.messaging import loads_stored_json
 from app.messaging.bus import bus
 from app import orchestration
 from app import storage as db
@@ -3407,7 +3408,8 @@ def events_catchup(
             "event_type": r["event_type"],
             "seq": r["tenant_seq"],
             "envelope": mcp_policy.clean_surrogates_deep(
-                json.loads(r["envelope_json"])),
+                loads_stored_json(r["envelope_json"],
+                    {"_unparseable_envelope": True})),
         }
         for r in rows
     ]
@@ -5894,7 +5896,8 @@ def fleet_wakes(
         if r["event_type"] != "fleet.wake":
             continue
         env = mcp_policy.clean_surrogates_deep(
-            json.loads(r["envelope_json"]))
+            loads_stored_json(r["envelope_json"],
+                    {"_unparseable_envelope": True}))
         if env.get("recipient_agent_id") != role:
             continue
         wakes.append({"seq": r["tenant_seq"], "envelope": env})
