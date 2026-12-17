@@ -1,4 +1,5 @@
 import 'l10n.dart';
+import 'unicode_fold.dart';
 /// Agents 页「可连接的 agent」目录。
 ///
 /// 这里列的是 agent 产品本身, 不是第三方应用连接器: 入口只在 Agents 页,
@@ -320,32 +321,13 @@ const Map<String, String> _bodyUnsupportedAliases = <String, String>{
   'perplexityai': 'perplexity',
 };
 
-/// Unicode 折叠 (NFKC 等价子集): 全角拉丁/数字/标点 (U+FF01-FF5E)
-/// 映射回 ASCII, 全角空格映射回普通空格; 常见西里尔/希腊同形字母
-/// (视觉上与拉丁字母无异) 映射回对应拉丁字母。剥离非 [a-z0-9]
-/// 前先折叠, 否则全角拼写的 Gemini 压成空串、西里尔 e 混写的
-/// Gemini 压成 gmini, 都会绕过守卫拿到连接码。
-const Map<int, int> _homoglyphFold = <int, int>{
-  // 西里尔小写同形: а е о р с х у і ј ѕ һ ԁ
-  0x0430: 0x61, 0x0435: 0x65, 0x043E: 0x6F, 0x0440: 0x70,
-  0x0441: 0x63, 0x0445: 0x78, 0x0443: 0x79, 0x0456: 0x69,
-  0x0458: 0x6A, 0x0455: 0x73, 0x04BB: 0x68, 0x0501: 0x64,
-  // 西里尔大写同形: А В Е Н К М О Р С Т Х І Ј Ѕ
-  0x0410: 0x41, 0x0412: 0x42, 0x0415: 0x45, 0x041D: 0x48,
-  0x041A: 0x4B, 0x041C: 0x4D, 0x041E: 0x4F, 0x0420: 0x50,
-  0x0421: 0x43, 0x0422: 0x54, 0x0425: 0x58, 0x0406: 0x49,
-  0x0408: 0x4A, 0x0405: 0x53,
-  // 希腊小写同形: α ε ι κ ν ο ρ τ υ χ ω
-  0x03B1: 0x61, 0x03B5: 0x65, 0x03B9: 0x69, 0x03BA: 0x6B,
-  0x03BD: 0x76, 0x03BF: 0x6F, 0x03C1: 0x70, 0x03C4: 0x74,
-  0x03C5: 0x75, 0x03C7: 0x78, 0x03C9: 0x77,
-  // 希腊大写同形: Α Β Ε Η Ι Κ Μ Ν Ο Ρ Τ Χ Ζ
-  0x0391: 0x41, 0x0392: 0x42, 0x0395: 0x45, 0x0397: 0x48,
-  0x0399: 0x49, 0x039A: 0x4B, 0x039C: 0x4D, 0x039D: 0x4E,
-  0x039F: 0x4F, 0x03A1: 0x50, 0x03A4: 0x54, 0x03A7: 0x58,
-  0x0396: 0x5A,
-};
-
+/// Unicode 折叠: 全角拉丁/数字/标点 (U+FF01-FF5E) 区间映射回
+/// ASCII, 全角空格映射回普通空格; 其余视觉同形/兼容形态走
+/// unicode_fold.dart 的生成表 (NFKC + 去音符 + TR39 confusables
+/// + 手工同形覆盖, 含数学字母/圈字母/西里尔/希腊/切罗基等)。
+/// 剥离非 [a-z0-9] 前先折叠, 否则全角/数学/圈字母拼写的 Gemini
+/// 压成空串、西里尔 м 混写的 Gemini 压成 geini, 都会绕过守卫
+/// 拿到连接码 (wuse F1/F2)。
 String _foldUnicode(String raw) {
   final StringBuffer out = StringBuffer();
   for (final int rune in raw.runes) {
@@ -354,7 +336,7 @@ String _foldUnicode(String raw) {
     } else if (rune == 0x3000) {
       out.writeCharCode(0x20);
     } else {
-      out.writeCharCode(_homoglyphFold[rune] ?? rune);
+      out.write(unicodeFoldMap[rune] ?? String.fromCharCode(rune));
     }
   }
   return out.toString();

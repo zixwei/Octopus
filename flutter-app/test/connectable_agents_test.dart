@@ -171,6 +171,36 @@ void main() {
       'G\u0435mini',
       // 希腊同形字母混写: P + 希腊 ε (U+03B5) + rplexity。
       'P\u03B5rplexity',
+      // wuse F1 兄弟变体: 西里尔/希腊/拉丁扩展同形混写。
+      'Ge\u043Cini', // 西里尔 м 作 m
+      'Perp\u04C0exity', // 西里尔 palochka Ӏ 作 l
+      'Perplexi\u0442y', // 西里尔 т 作 t
+      'Gemi\u03B7i', // 希腊 η 作 n
+      'Pe\u03B3plexity', // 希腊 γ 作 r
+      '\u0261emini', // 拉丁 ɡ 作 g
+      // wuse F2 NFKC 类: 数学字母/圈字母拼写。
+      '\u{1D420}\u{1D41E}\u{1D426}\u{1D422}\u{1D427}\u{1D422}',
+      '\u24BC\u24D4\u24DC\u24D8\u24DD\u24D8',
+      '\u{1D429}\u{1D41E}\u{1D42B}\u{1D429}\u{1D425}\u{1D41E}'
+          '\u{1D431}\u{1D422}\u{1D42D}\u{1D432}', // 数学粗体 perplexity
+      '\u24DF\u24D4\u24E1\u24DF\u24DB\u24D4\u24E7\u24D8\u24E3\u24E8',
+      // 兄弟矩阵: 其余数学样式/方框/区域指示/括号/小大写/修饰字母。
+      '\u{1D5DA}\u{1D5F2}\u{1D5FA}\u{1D5F6}\u{1D5FB}\u{1D5F6}',
+      '\u{1D676}\u{1D68E}\u{1D696}\u{1D692}\u{1D697}\u{1D692}',
+      '\u{1D4A2}\u212F\u{1D4C2}\u{1D4BE}\u{1D4C3}\u{1D4BE}',
+      '\u{1D50A}\u{1D522}\u{1D52A}\u{1D526}\u{1D52B}\u{1D526}',
+      '\u{1F136}\u{1F134}\u{1F13C}\u{1F138}\u{1F13D}\u{1F138}',
+      '\u{1F1EC}\u{1F1EA}\u{1F1F2}\u{1F1EE}\u{1F1F3}\u{1F1EE}',
+      '\u24A2\u24A0\u24A8\u24A4\u24A9\u24A4',
+      '\u0262\u1D07\u1D0D\u026A\u0274\u026A',
+      '\u1D4D\u1D49\u1D50\u2071\u207F\u2071',
+      // 其他文字同形混写 + 带音符/零宽/组合字符。
+      '\u13C0\u13AC\u13B7\u13A5n\u13A5', // 切罗基混写
+      'ge\u2C98\u2C93\u2C9A\u2C93', // 科普特混写
+      '\uA4D6\uA4F0\uA4DFi\uA4E0i', // 傈僳混写
+      'G\u00E9m\u00EFn\u00EF', // 带音符拉丁
+      'gem\u200Bini', // 零宽空格插入
+      'ge\u0301mini', // 组合重音插入
     ]) {
       expect(isBodyUnsupportedSlug(raw), isTrue, reason: raw);
       expect(canGenerateConnectCodeFor(name: raw), isFalse, reason: raw);
@@ -198,6 +228,13 @@ void main() {
         isTrue);
     expect(canGenerateConnectCodeFor(vendor: 'antigravity'), isTrue);
     expect(canGenerateConnectCodeFor(name: '测试'), isTrue);
+    // 合法西里尔/希腊名字不误拦 (折叠后不拼作 gemini/perplexity)。
+    expect(canGenerateConnectCodeFor(name: 'Москва'), isTrue);
+    expect(canGenerateConnectCodeFor(name: 'Михаил'), isTrue);
+    expect(canGenerateConnectCodeFor(name: 'Αθήνα'), isTrue);
+    expect(canGenerateConnectCodeFor(name: 'Ελένη'), isTrue);
+    expect(isBodyUnsupportedSlug('Москва'), isFalse);
+    expect(isBodyUnsupportedSlug('Ελένη'), isFalse);
   });
 
   test('现有指引内容迁移保留', () {
