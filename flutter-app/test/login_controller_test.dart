@@ -142,7 +142,19 @@ void main() {
       expect(stored, isNot(contains(kSub)));
       expect(stored, isNot(contains('xuse@example.com')));
       expect(stored.toLowerCase(), isNot(contains('token')));
-      expect(s.values.length, 1);
+      // 多账号隔离: 身份按账号分键 + 活跃指针 + 已知清单 + 旧单键双写,
+      // 四条记录都不含 sub / 完整邮箱 / token。
+      expect(s.values.keys.toSet(), <String>{
+        LoginController.keyIdentity,
+        LoginController.identityKeyFor(c.activeProfile),
+        LoginController.keyActiveProfile,
+        LoginController.keyKnownProfiles,
+      });
+      for (final String value in s.values.values) {
+        expect(value, isNot(contains(kSub)));
+        expect(value, isNot(contains('xuse@example.com')));
+        expect(value.toLowerCase(), isNot(contains('token')));
+      }
     });
 
     test('restart keeps the user signed in without contacting Google', () async {
@@ -172,6 +184,8 @@ void main() {
           jsonDecode(s.values[LoginController.keyIdentity]!) as Map<String, dynamic>;
       stored['avatar_url'] = 'http://evil.example/photo.png';
       s.values[LoginController.keyIdentity] = jsonEncode(stored);
+      s.values[LoginController.identityKeyFor(again.activeProfile)] =
+          jsonEncode(stored);
       final LoginController third = await restored(FakeFlow(), s);
       expect(third.phase, LoginPhase.signedIn);
       expect(third.identity!.avatarUrl, '');
@@ -221,6 +235,8 @@ void main() {
               as Map<String, dynamic>;
       stored['avatar_bytes'] = 'not-base64!!';
       s.values[LoginController.keyIdentity] = jsonEncode(stored);
+      s.values[LoginController.identityKeyFor(again.activeProfile)] =
+          jsonEncode(stored);
       final LoginController third = await restored(FakeFlow(), s);
       await Future<void>.delayed(Duration.zero);
       expect(third.phase, LoginPhase.signedIn);
