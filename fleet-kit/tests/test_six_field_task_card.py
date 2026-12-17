@@ -190,6 +190,8 @@ def test_poisoned_stored_shapes_do_not_poison_board():
     assert t2.conclusion.verdict == "accepted" and t2.conclusion.stale is False
     # Board-wide operations survive the poisoned card.
     assert [x.id for x in b2.claimable()] == ["T-1"]
+    from octopus.fleet.board import render_task_card
+    assert "Change v1" in render_task_card(t2)
     b2.amend_instruction("T-1", "muse", "修形状", "无",
                          deliverables=["PR"],
                          acceptance_criteria=[{"text": "ok", "check": "run"}],
@@ -216,3 +218,93 @@ def test_store_roundtrip_six_fields_and_legacy_decode():
     b4 = Board()
     _dec_board(b4, doc)
     assert b4.tasks["T-old"].instruction_version == 1
+
+
+# ---------- HTTP layer: amend authorization + merge gate (B1/B2) ----------
+def test_http_amend_role_matrix_and_merge_gate(tmp_path, monkeypatch):
+    import json
+    import os
+    import sys
+    from urllib.parse import quote
+
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
+    from conftest import admit_agent
+    from fastapi.testclient import TestClient
+
+    from app.identity.keyhash import hash_key, hash_key_map
+
+    tenant_keys = {"key-a": "tenant-a"}
+    agent_keys = {
+        "key-coder": {"agent_id": "coder", "tenant_id": "tenant-a"},
+        "key-reviewer": {"agent_id": "reviewer", "tenant_id": "tenant-a"},
+    }
+    db_path = tmp_path / "six-field.db"
+    monkeypatch.setenv("AI_FLEET_DB", f"sqlite:///{db_path}")
+    monkeypatch.setenv("AI_FLEET_TENANT_API_KEYS",
+                       json.dumps(hash_key_map(tenant_keys)))
+    monkeypatch.setenv("AI_FLEET_AGENT_API_KEYS",
+                       json.dumps(hash_key_map(agent_keys)))
+    monkeypatch.setenv("AI_FLEET_OPERATOR_API_KEY", hash_key("op-key-six"))
+    import app.config as config
+
+    config.DATABASE_PATH = str(db_path)
+    from app import storage as db
+    from app.main import app
+
+    db.init_db()
+    client = TestClient(app)
+    admin = {"X-API-Key": "key-a"}
+    coder = {"X-API-Key": "key-coder"}
+    reviewer = {"X-API-Key": "key-reviewer"}
+    for agent_id in ("coder", "reviewer"):
+        r = client.post("/agents", json={"agent_id": agent_id, "name": agent_id,
+                                         "endpoint": f"http://{agent_id}"},
+                        headers=admin)
+        assert r.status_code == 200, r.text
+        admit_agent(client, "key-a", agent_id,
+                    account_ref=f"six-field-{agent_id}")
+
+    payload = {
+        "task_id": "T-310", "title": "upload", "reviewer": "reviewer",
+        "instruction": {"text": "把上传入口做进项目面板",
+                        "kind": "original", "source": "user"},
+        "deliverables": ["PR"],
+        "acceptance_criteria": [{"text": "CI 全绿", "check": "gh pr checks"}],
+        "non_goals": [{"text": "不改限额", "judge": "diff 无限额常量"}],
+        "unresolved": ["等确认"],
+    }
+    r = client.post("/fleet/tasks", json=payload, headers=admin)
+    assert r.status_code == 200, r.text
+    amend = {"change": "清未决", "impact": "可领取", "unresolved": []}
+    # Third-party/executor-to-be agent key cannot amend or clear unresolved.
+    r = client.post("/fleet/tasks/T-310/amend", json=amend, headers=coder)
+    assert r.status_code == 409, r.text
+    # Reviewer may amend; tenant/owner may amend.
+    r = client.post("/fleet/tasks/T-310/amend", json=amend, headers=reviewer)
+    assert r.status_code == 200, r.text
+    r = client.post("/fleet/tasks/T-310/claim", json={}, headers=coder)
+    assert r.status_code == 200, r.text
+    attempt = r.json()["attempt_id"]
+    # Holder (executor) may not amend its own card.
+    r = client.post("/fleet/tasks/T-310/amend",
+                    json={"change": "自改", "impact": "x"}, headers=coder)
+    assert r.status_code == 409, r.text
+    r = client.post(f"/fleet/attempts/{quote(attempt, safe='')}/deliver",
+                    json={"output_ref": "pr#310", "head": "abc123"},
+                    headers=coder)
+    assert r.status_code == 200, r.text
+    # Merge gate stays red before acceptance, green after.
+    gate = client.get("/fleet/tasks/T-310/merge-gate",
+                      params={"head": "abc123"}, headers=admin).json()
+    assert gate["ok"] is False
+    r = client.post("/fleet/tasks/T-310/review",
+                    json={"accept": True, "head": "abc123"}, headers=reviewer)
+    assert r.status_code == 200, r.text
+    gate = client.get("/fleet/tasks/T-310/merge-gate",
+                      params={"head": "abc123"}, headers=admin).json()
+    assert gate["ok"] is True, gate
+    # DONE card refuses amendment even from the owner.
+    r = client.post("/fleet/tasks/T-310/amend",
+                    json={"change": "事后改", "impact": "x"}, headers=admin)
+    assert r.status_code == 409, r.text

@@ -121,6 +121,22 @@ def _safe_conclusion(v):
         stale=v.get("stale") is True)
 
 
+def _safe_change_log(v):
+    # render_task_card indexes c["instruction_version"]/["by"]/["change"]/
+    # ["impact"]; a stored entry missing keys must not poison rendering.
+    if not isinstance(v, (list, tuple)):
+        return []
+    return [{"at": _safe_str(c.get("at")), "by": _safe_str(c.get("by")),
+             "change": _safe_str(c.get("change")),
+             "impact": _safe_str(c.get("impact")),
+             "instruction_version": _safe_int(c.get("instruction_version"), 1, lo=1)}
+            for c in v if isinstance(c, dict)]
+
+
+def _safe_dt(v):
+    return _parse_dt(v) or datetime.now(timezone.utc)
+
+
 def _enc_snapshot(s):
     return {"goal": s.goal, "acceptance": s.acceptance, "done": s.done,
             "failed": s.failed, "decisions": s.decisions, "blocker": s.blocker,
@@ -193,12 +209,14 @@ def _dec_task(d):
              lease_expires=_parse_dt(d.get("lease_expires")),
              lease_length=_parse_td(d.get("lease_length")),
              snapshot=_dec_snapshot(d.get("snapshot")),
-             events=[Event(_parse_dt(e.get("at")), _safe_str(e.get("role")),
+             events=[Event(_safe_dt(e.get("at")), _safe_str(e.get("role")),
                            _safe_str(e.get("verb")), _safe_str(e.get("ref")),
                            _safe_str(e.get("detail")))
                      for e in d.get("events", []) if isinstance(e, dict)]
              if isinstance(d.get("events"), (list, tuple)) else [],
-             method_failures=(dict(d["method_failures"])
+             method_failures=({k: _safe_int(v, 0, lo=0)
+                               for k, v in d["method_failures"].items()
+                               if isinstance(k, str)}
                               if isinstance(d.get("method_failures"), dict) else {}),
              banned_methods=_safe_str_list(d.get("banned_methods")),
              reference_outputs=_safe_str_list(d.get("reference_outputs")),
@@ -211,9 +229,7 @@ def _dec_task(d):
              deliverables=_safe_str_list(d.get("deliverables")),
              acceptance_criteria=_safe_criteria(d.get("acceptance_criteria"), "check"),
              non_goals=_safe_criteria(d.get("non_goals"), "judge"),
-             change_log=[dict(c) for c in d.get("change_log", [])
-                         if isinstance(c, dict)]
-             if isinstance(d.get("change_log"), (list, tuple)) else [],
+             change_log=_safe_change_log(d.get("change_log")),
              instruction_version=_safe_int(d.get("instruction_version"), 1, lo=1),
              priority=_safe_int(d.get("priority"), 0, lo=-100, hi=100),
              blocking_release=d.get("blocking_release") is True,
@@ -234,7 +250,7 @@ def _dec_task(d):
                 a_status = AttemptStatus.FAILED
             t.attempts.append(Attempt(
                 _safe_str(a.get("id")), _safe_str(a.get("role")),
-                _parse_dt(a.get("started_at")), status=a_status,
+                _safe_dt(a.get("started_at")), status=a_status,
                 ended_at=_parse_dt(a.get("ended_at")),
                 note=_safe_str(a.get("note"))))
     return t
@@ -270,26 +286,30 @@ def _enc_board(board):
 def _dec_board(board, d):
     if not isinstance(d, dict):
         d = {}
-    tasks = d.get("tasks")
-    board.tasks = ({k: _dec_task(v) for k, v in tasks.items()}
-                   if isinstance(tasks, dict) else {})
+    def section(name):
+        v = d.get(name)
+        return v if isinstance(v, dict) else {}
+
+    board.tasks = {k: _dec_task(v) for k, v in section("tasks").items()}
     board.status_table = {k: Heartbeat(v["role"], AgentStatus(v["status"]),
                                        v["attempt_id"], _parse_dt(v["at"]),
                                        _parse_dt(v["lease_expires"]), v["progress"])
-                          for k, v in d["status_table"].items()}
+                          for k, v in section("status_table").items()
+                          if isinstance(v, dict)}
     board.questions = {k: Question(v["id"], v["attempt_id"], v["raised_by"], v["text"],
                                    dict(v["options"]), v["recommendation"], v["resolver"],
                                    v["reversible"], v["default_option"],
                                    _parse_dt(v["default_at"]), raised_at=_parse_dt(v["raised_at"]),
                                    switched_to=v["switched_to"], resolution=v["resolution"],
                                    resolved_by=v["resolved_by"])
-                       for k, v in d["questions"].items()}
+                       for k, v in section("questions").items()
+                       if isinstance(v, dict)}
     board.cards = {k: ActionCard(v["id"], v["attempt_id"], v["proposed_by"], v["action"],
                                  ActionKind(v["kind"]), v["impact"], v["if_not_done"],
                                  v["rollback"], v["confirmer"],
                                  status=CardStatus(v["status"]), decided_by=v["decided_by"],
                                  decided_at=_parse_dt(v["decided_at"]), reason=v["reason"])
-                   for k, v in d["cards"].items()}
+                   for k, v in section("cards").items() if isinstance(v, dict)}
     board._q_seq = _safe_int(d.get("_q_seq"), 0, lo=0)
     board._a_seq = _safe_int(d.get("_a_seq"), 0, lo=0)
 

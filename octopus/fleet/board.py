@@ -241,9 +241,14 @@ class Board:
                 raise FleetError("priority must be an int in [-100, 100]")
             if not isinstance(blocking_release, bool):
                 raise FleetError("blocking_release must be a bool")
+            explicit_instruction = instruction is not None
             (instruction, deliverables, acceptance_criteria,
              non_goals) = self._validate_six_field(
                 instruction, deliverables, acceptance_criteria, non_goals)
+            if explicit_instruction and not instruction.text.strip():
+                # Whitespace-only instruction is a bad shape, not a
+                # legacy card (B3).
+                raise FleetError("instruction.text must be non-blank")
             t = Task(task_id, title, self._str_list(depends_on, "depends_on"),
                      status=status, parent=parent,
                      dispatcher=self._norm(dispatcher) if dispatcher else None,

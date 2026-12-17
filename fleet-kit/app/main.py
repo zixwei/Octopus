@@ -4930,6 +4930,10 @@ def fleet_complete(task_id: str, body: FleetReasonIn | None = None,
 
 @app.post("/fleet/tasks/{task_id}/amend")
 def fleet_amend(task_id: str, body: FleetAmendIn, auth=Depends(require_api_key)):
+    # No _require_fleet_agent here: the tenant/owner principal may amend
+    # too. Authorization is enforced in Board.amend_instruction via
+    # role_of(auth) (dispatcher/reviewer/owner only, executor refused,
+    # DONE/VOID refused) -- an agent key alone grants nothing.
     fields = {}
     if body.instruction is not None:
         fields["instruction"] = body.instruction.model_dump()
