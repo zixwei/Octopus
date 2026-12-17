@@ -148,6 +148,14 @@ passphrase, tampering, AAD mismatch), `MalformedEnvelopeError`
 `RecordNotFoundError`, `StoreError` (transport, lost write races).
 Caller-side type errors (passphrase, payload, iterations, salt,
 timestamps) also raise `SyncError`, never raw `TypeError`/`ValueError`.
+That includes the rejection path itself: error messages never
+interpolate a raw caller/remote integer (a 5,000-digit `iter`/`v`
+would crash string conversion past Python's int-string limit), and
+store constructors wrap URL/port/timeout and root-path failures as
+`SyncError`/`StoreError` (WebDAV timeouts are capped at 3600 s). A
+non-regular file (FIFO, device, directory) planted as a blob fails
+typed instead of blocking the read, and waiting for the LocalDir
+store lock is bounded (10 s, then `StoreError`).
 
 ## Not yet done
 

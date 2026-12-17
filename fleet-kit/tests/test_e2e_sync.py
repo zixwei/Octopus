@@ -655,3 +655,154 @@ def test_r_minor_decrypt_rejects_non_finite_payload():
               "ct": e2e_sync._b64e(ct)}
     with pytest.raises(IntegrityError):
         decrypt_record(PASS, forged)
+
+
+def test_r1a_giant_ints_fail_typed_on_every_entry_path():
+    # The rejection path must not format the raw int: str(10**5000)
+    # raises ValueError past Python's 4300-digit int-string limit.
+    for giant in (10**4301, 10**5000, -(10**5000)):
+        for mutate in (
+            lambda e, g=giant: e["kdf"].update(iter=g),
+            lambda e, g=giant: e.update(v=g),
+        ):
+            bad = make_envelope()
+            mutate(bad)
+            with pytest.raises(SyncError):
+                decrypt_record(PASS, bad)
+
+            class DictStore:
+                def get(self, namespace, record_id):
+                    return bad
+
+                def put(self, namespace, record_id, envelope):
+                    raise AssertionError("must not write")
+
+            sync = client(DictStore())
+            with pytest.raises(SyncError):
+                sync.pull("rec-1")
+            with pytest.raises(SyncError):
+                sync.pull_if_newer("rec-1", 0)
+            with pytest.raises(SyncError):
+                sync.push("rec-1", {"y": 2})
+        with pytest.raises(SyncError):
+            encrypt_record(PASS, "fleet-memory", "rec-1", PAYLOAD, 1,
+                           iterations=giant)
+        with pytest.raises(SyncError):
+            e2e_sync.derive_key(PASS, b"0" * 16, giant)
+        with pytest.raises(SyncError):
+            SyncClient(MemoryBlobStore(), PASS, "fleet-memory",
+                       iterations=giant)
+
+
+def test_r1b_constructors_fail_typed_on_bad_caller_input(tmp_path):
+    import os as _os
+    for bad_url in (
+        "https://[::1/sync",               # invalid IPv6 literal
+        "https://dav.example:abc/sync",    # non-numeric port
+        "https://dav.example:99999/sync",  # port out of range
+        "https://dav\x01.example/sync",    # control char in host
+        "https://dav.example/sync\x7f",    # DEL in path
+    ):
+        with pytest.raises(SyncError):
+            WebDavBlobStore(bad_url, "user", "secret")
+    for bad_timeout in (10**5000, 1e308, 3601):
+        with pytest.raises(SyncError):
+            WebDavBlobStore("https://dav.example/sync", timeout=bad_timeout)
+
+    class BadPath(_os.PathLike):
+        def __fspath__(self):
+            return 123
+
+    class BytesPath(_os.PathLike):
+        def __fspath__(self):
+            return b"/tmp/sync"
+
+    for bad_root in ("/tmp/\x00x", "", BadPath(), BytesPath()):
+        with pytest.raises(SyncError):
+            LocalDirBlobStore(bad_root)
+    # A regular file as root is a typed error, not a later crash.
+    file_root = tmp_path / "a-file"
+    file_root.write_text("x")
+    with pytest.raises(SyncError):
+        LocalDirBlobStore(file_root)
+
+
+def test_r1_minors_cas_sentinel_and_non_dict_put(tmp_path):
+    envelope = make_envelope()
+    for plant in ({"no": "ct"}, {"ct": None}, {"ct": 123}):
+        memory = MemoryBlobStore()
+        memory._blobs[e2e_sync._blob_name("fleet-memory", "rec-1")] = plant
+        assert memory.compare_and_put(
+            "fleet-memory", "rec-1", envelope, None) is False
+        local = LocalDirBlobStore(tmp_path / "sync")
+        target = tmp_path / "sync" / e2e_sync._blob_name("fleet-memory", "rec-1")
+        import json as _json
+        target.write_text(_json.dumps(plant))
+        assert local.compare_and_put(
+            "fleet-memory", "rec-1", envelope, None) is False
+    for bad in (None, [], "envelope", 123):
+        with pytest.raises(SyncError):
+            MemoryBlobStore().put("fleet-memory", "rec-1", bad)
+
+
+def test_r1_minor_fifo_blob_fails_typed_not_blocks(tmp_path):
+    import os as _os
+    if not hasattr(_os, "mkfifo"):
+        pytest.skip("no mkfifo on this platform")
+    store = LocalDirBlobStore(tmp_path / "sync")
+    target = tmp_path / "sync" / e2e_sync._blob_name("fleet-memory", "rec-1")
+    _os.mkfifo(target)
+    with pytest.raises(SyncError):
+        store.get("fleet-memory", "rec-1")
+    assert store.compare_and_put(
+        "fleet-memory", "rec-1", make_envelope(), None) is False
+
+
+def test_r1_minor_store_lock_wait_is_bounded(tmp_path):
+    import os as _os
+    if _os.name == "nt":
+        pytest.skip("flock semantics are POSIX here")
+    import fcntl
+    store = LocalDirBlobStore(tmp_path / "sync")
+    store.LOCK_TIMEOUT_SECONDS = 0.2
+    lock_path = tmp_path / "sync" / ".e2e-sync.lock"
+    fd = _os.open(lock_path, _os.O_CREAT | _os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(SyncError):
+            store.put("fleet-memory", "rec-1", make_envelope())
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        _os.close(fd)
+
+
+def test_r1_minor_lone_surrogate_payload_rejected_both_sides():
+    with pytest.raises(SyncError):
+        encrypt_record(PASS, "fleet-memory", "rec-1", {"x": "\ud800"}, 1,
+                       iterations=FAST)
+    import os as _os
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    envelope = make_envelope()
+    salt = e2e_sync._b64d(envelope["kdf"]["salt"], "salt")
+    key = e2e_sync.derive_key(PASS, salt, FAST)
+    nonce = _os.urandom(e2e_sync.NONCE_BYTES)
+    ct = AESGCM(key).encrypt(
+        nonce, b'{"x": "\\ud800"}',
+        e2e_sync._aad(e2e_sync._meta_of(envelope)))
+    forged = {**envelope, "nonce": e2e_sync._b64e(nonce),
+              "ct": e2e_sync._b64e(ct)}
+    with pytest.raises(IntegrityError):
+        decrypt_record(PASS, forged)
+
+
+def test_r1_minor_oversized_envelope_rejected_before_dumps():
+    envelope = make_envelope()
+    envelope["ct"] = "A" * (e2e_sync.ENVELOPE_MAX_BYTES + 1)
+    with pytest.raises(SyncError):
+        MemoryBlobStore().put("fleet-memory", "rec-1", envelope)
+    # Unsupported-kdf errors must not embed an unbounded name.
+    bad = make_envelope()
+    bad["kdf"]["name"] = "x" * 100_000
+    with pytest.raises(SyncError) as excinfo:
+        decrypt_record(PASS, bad)
+    assert len(str(excinfo.value)) < 500

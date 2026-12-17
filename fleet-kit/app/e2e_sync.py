@@ -55,6 +55,7 @@ import math
 import os
 import re
 import secrets
+import stat
 import threading
 import time
 from datetime import datetime, timezone
@@ -154,6 +155,16 @@ def _safe_repr(value) -> str:
     return f"<{type(value).__name__}>"
 
 
+def _bounded_int(value: int) -> str:
+    # Never interpolate a raw caller/remote int into an error string:
+    # str(10**5000) itself raises ValueError (the 4300-digit int-string
+    # limit), which would crash the rejection path untyped. Small
+    # ints print as-is; giant ones are described by bit length only.
+    if value.bit_length() <= 63:
+        return str(value)
+    return f"<{value.bit_length()}-bit integer>"
+
+
 def _check_name(value, field: str) -> str:
     if not isinstance(value, str) or len(value) > 128 or not NAME_PATTERN.match(value):
         raise MalformedEnvelopeError(f"invalid {field}: {_safe_repr(value)}")
@@ -189,7 +200,7 @@ def _check_iterations(iterations) -> int:
         raise SyncError("iterations must be a positive integer")
     if iterations > KDF_ITERATIONS_MAX:
         raise UnsupportedVersionError(
-            f"kdf iterations {iterations} exceed the supported cap {KDF_ITERATIONS_MAX}"
+            f"kdf iterations {_bounded_int(iterations)} exceed the supported cap {KDF_ITERATIONS_MAX}"
         )
     return iterations
 
@@ -218,6 +229,7 @@ def _validate_payload(payload, depth: int = 0) -> None:
         for key, value in payload.items():
             if not isinstance(key, str):
                 raise SyncError("payload object keys must be strings")
+            _validate_payload(key, depth + 1)
             _validate_payload(value, depth + 1)
     elif isinstance(payload, list):
         for value in payload:
@@ -225,7 +237,15 @@ def _validate_payload(payload, depth: int = 0) -> None:
     elif isinstance(payload, float):
         if not math.isfinite(payload):
             raise SyncError("payload numbers must be finite")
-    elif payload is None or isinstance(payload, (str, bool)) or _is_int(payload):
+    elif isinstance(payload, str):
+        # Lone surrogates (e.g. from a "\ud800" JSON escape in
+        # authenticated plaintext) cannot be re-encoded as UTF-8;
+        # reject them on both sides so the contract is symmetric.
+        try:
+            payload.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise SyncError("payload strings must be valid Unicode") from exc
+    elif payload is None or isinstance(payload, bool) or _is_int(payload):
         return
     else:
         raise SyncError(f"payload contains a non-JSON value: {type(payload).__name__}")
@@ -257,7 +277,9 @@ def _validate_envelope(envelope) -> tuple:
     if not _is_int(envelope["v"]):
         raise MalformedEnvelopeError("envelope v is not an integer")
     if envelope["v"] != ENVELOPE_VERSION:
-        raise UnsupportedVersionError(f"unsupported envelope version {envelope['v']!r}")
+        raise UnsupportedVersionError(
+            f"unsupported envelope version {_bounded_int(envelope['v'])}"
+        )
     _check_name(envelope["ns"], "namespace")
     _check_name(envelope["id"], "record id")
     if not _is_int(envelope["ver"]) or not 1 <= envelope["ver"] <= _VERSION_MAX:
@@ -269,12 +291,12 @@ def _validate_envelope(envelope) -> tuple:
     if not isinstance(kdf["name"], str):
         raise MalformedEnvelopeError("envelope kdf name is not text")
     if kdf["name"] != KDF_NAME:
-        raise UnsupportedVersionError(f"unsupported kdf {kdf['name']!r}")
+        raise UnsupportedVersionError(f"unsupported kdf {_safe_repr(kdf['name'])}")
     if not _is_int(kdf["iter"]) or kdf["iter"] < 1:
         raise MalformedEnvelopeError("envelope kdf iter is not a positive integer")
     if kdf["iter"] > KDF_ITERATIONS_MAX:
         raise UnsupportedVersionError(
-            f"kdf iterations {kdf['iter']} exceed the supported cap {KDF_ITERATIONS_MAX}"
+            f"kdf iterations {_bounded_int(kdf['iter'])} exceed the supported cap {KDF_ITERATIONS_MAX}"
         )
     salt = _b64d(kdf["salt"], "kdf.salt", max_bytes=SALT_BYTES_MAX)
     if len(salt) < SALT_BYTES:
@@ -472,17 +494,37 @@ def _ids_from_names(names, namespace: str) -> list:
 
 
 def _envelope_bytes(envelope) -> bytes:
-    # Iterative depth bound first: json.dumps recursion limits vary
-    # by build, and a deep plant must fail typed on every platform.
+    if not isinstance(envelope, dict):
+        raise StoreError("envelope must be a JSON object (dict)")
+    # Iterative depth/length bound first: json.dumps recursion limits
+    # vary by build, and a deep or oversized plant must fail typed
+    # (and cheaply) on every platform, before dumps/encode allocates
+    # a second full copy. The summed string length is a lower bound
+    # on the JSON size, so exceeding the cap here means the encoded
+    # form would exceed it too.
     stack = [(envelope, 0)]
+    total_text = 0
+    nodes = 0
     while stack:
         value, depth = stack.pop()
+        nodes += 1
+        if nodes > 1_000_000:
+            raise StoreError("envelope has too many values")
         if depth > 200:
             raise StoreError("envelope is nested too deeply")
         if isinstance(value, dict):
-            stack.extend((v, depth + 1) for v in value.values())
+            for key, item in value.items():
+                if isinstance(key, str):
+                    total_text += len(key)
+                stack.append((item, depth + 1))
         elif isinstance(value, (list, tuple)):
             stack.extend((v, depth + 1) for v in value)
+        elif isinstance(value, str):
+            total_text += len(value)
+        elif _is_int(value) and value.bit_length() > 8 * ENVELOPE_MAX_BYTES:
+            raise StoreError("envelope exceeds the size limit")
+        if total_text > ENVELOPE_MAX_BYTES:
+            raise StoreError("envelope exceeds the size limit")
     try:
         raw = json.dumps(envelope).encode("utf-8")
     except (TypeError, ValueError, RecursionError) as exc:
@@ -496,7 +538,7 @@ def _no_duplicate_keys(pairs):
     obj = {}
     for key, value in pairs:
         if key in obj:
-            raise ValueError(f"duplicate JSON key {key!r}")
+            raise ValueError(f"duplicate JSON key {_safe_repr(key)}")
         obj[key] = value
     return obj
 
@@ -532,10 +574,12 @@ class MemoryBlobStore:
             current = self._blobs.get(name)
             if current is None:
                 current_ct = None
-            elif isinstance(current, dict):
-                current_ct = current.get("ct")
+            elif isinstance(current, dict) and isinstance(current.get("ct"), str):
+                current_ct = current["ct"]
             else:
-                current_ct = object()  # never matches an expected ct
+                # A plant with missing/non-text ct is not "no record":
+                # it must never match expected_ct=None (or anything).
+                current_ct = object()
             if current_ct != expected_ct:
                 return False
             self._blobs[name] = stored
@@ -567,14 +611,29 @@ class LocalDirBlobStore:
     and concurrent writers never share a temp path.
     """
 
+    # Bounded wait for the cross-process store lock: a hung holder
+    # must surface as StoreError, not block pushes forever. A crashed
+    # holder releases the OS lock, so this only fires on a live hang.
+    LOCK_TIMEOUT_SECONDS = 10.0
+
     def __init__(self, root):
         if not isinstance(root, (str, os.PathLike)):
             raise StoreError("store root must be a path")
-        self.root = Path(root)
         try:
+            # Path() itself can raise raw TypeError/ValueError on a
+            # hostile PathLike or a null-byte root; mkdir likewise.
+            # Every constructor failure surfaces typed.
+            raw_root = os.fspath(root)
+            if not isinstance(raw_root, str) or not raw_root:
+                raise StoreError("store root must be a non-empty path")
+            self.root = Path(raw_root)
             self.root.mkdir(parents=True, exist_ok=True)
-        except OSError as exc:
-            raise StoreError(f"cannot create store directory: {exc}") from exc
+        except StoreError:
+            raise
+        except Exception as exc:  # incl. a hostile __fspath__
+            raise StoreError("cannot create store directory") from exc
+        if not self.root.is_dir():
+            raise StoreError("store root is not a directory")
         self._lock = threading.Lock()
 
     @contextlib.contextmanager
@@ -598,16 +657,26 @@ class LocalDirBlobStore:
             except OSError as exc:
                 raise StoreError(f"cannot open store lockfile: {exc}") from exc
             try:
-                try:
-                    if os.name == "nt":
-                        import msvcrt
-                        os.lseek(fd, 0, os.SEEK_SET)
-                        msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
-                    else:
-                        import fcntl
-                        fcntl.flock(fd, fcntl.LOCK_EX)
-                except OSError as exc:
-                    raise StoreError(f"cannot lock store directory: {exc}") from exc
+                # Non-blocking attempts against a deadline, so a hung
+                # lock holder yields StoreError instead of an
+                # unbounded wait.
+                deadline = time.monotonic() + self.LOCK_TIMEOUT_SECONDS
+                while True:
+                    try:
+                        if os.name == "nt":
+                            import msvcrt
+                            os.lseek(fd, 0, os.SEEK_SET)
+                            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                        else:
+                            import fcntl
+                            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except OSError as exc:
+                        if time.monotonic() >= deadline:
+                            raise StoreError(
+                                "timed out waiting for the store lock"
+                            ) from exc
+                        time.sleep(0.01)
                 yield
             finally:
                 try:
@@ -655,26 +724,45 @@ class LocalDirBlobStore:
         with self._store_lock():
             self._write(target, raw)
 
+    @staticmethod
+    def _read_blob_capped(target: Path) -> bytes:
+        # O_NONBLOCK + regular-file check: a FIFO (or device, or
+        # directory) planted as a blob must fail typed instead of
+        # blocking open()/read() waiting for a writer. Stream with
+        # the cap: never materialize a whole planted file first.
+        flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
+        fd = os.open(target, flags)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise StoreError(f"cannot read {target.name}: not a regular file")
+            with os.fdopen(fd, "rb") as handle:
+                fd = None
+                return handle.read(ENVELOPE_MAX_BYTES + 1)
+        finally:
+            if fd is not None:
+                os.close(fd)
+
     def compare_and_put(self, namespace, record_id, envelope, expected_ct):
         target = self.root / _blob_name(namespace, record_id)
         raw = _envelope_bytes(envelope)
         with self._store_lock():
             current_ct = None
             try:
-                with target.open("rb") as handle:
-                    # Stream with the cap: never materialize a whole
-                    # attacker-planted file before checking its size.
-                    planted = handle.read(ENVELOPE_MAX_BYTES + 1)
+                planted = self._read_blob_capped(target)
             except FileNotFoundError:
                 planted = None
-            except OSError:
+            except (OSError, SyncError):
                 planted = b""
             if planted is not None:
                 try:
                     parsed = _parse_envelope_bytes(planted, target.name)
                 except SyncError:
                     parsed = None
-                current_ct = parsed.get("ct") if isinstance(parsed, dict) else object()
+                current_ct = (
+                    parsed["ct"]
+                    if isinstance(parsed, dict) and isinstance(parsed.get("ct"), str)
+                    else object()  # missing/non-text ct never matches
+                )
             if current_ct != expected_ct:
                 return False
             self._write(target, raw)
@@ -683,10 +771,11 @@ class LocalDirBlobStore:
     def get(self, namespace, record_id):
         target = self.root / _blob_name(namespace, record_id)
         try:
-            with target.open("rb") as handle:
-                raw = handle.read(ENVELOPE_MAX_BYTES + 1)
+            raw = self._read_blob_capped(target)
         except FileNotFoundError:
             raise RecordNotFoundError(f"no record {namespace}/{record_id}") from None
+        except SyncError:
+            raise
         except OSError as exc:
             raise StoreError(f"cannot read {target.name}: {exc}") from exc
         return _parse_envelope_bytes(raw, target.name)
@@ -722,10 +811,21 @@ class WebDavBlobStore:
 
         if not isinstance(base_url, str) or not base_url:
             raise SyncError("webdav base_url must be a non-empty string")
-        parsed_url = urlparse(base_url)
-        scheme = parsed_url.scheme.lower()
-        if not parsed_url.hostname or any(c.isspace() for c in parsed_url.netloc):
+        if any(ord(c) < 0x20 or ord(c) == 0x7F or c.isspace() for c in base_url):
+            raise SyncError("webdav base_url must not contain whitespace or controls")
+        try:
+            # urlparse/.hostname/.port raise raw ValueError on a bad
+            # IPv6 literal or a non-numeric / out-of-range port.
+            parsed_url = urlparse(base_url)
+            scheme = parsed_url.scheme.lower()
+            hostname = parsed_url.hostname
+            port = parsed_url.port
+        except ValueError as exc:
+            raise SyncError("webdav base_url is not a valid URL") from exc
+        if not hostname:
             raise SyncError("webdav base_url must include a valid host")
+        if port is not None and not 1 <= port <= 65535:
+            raise SyncError("webdav base_url port is out of range")
         if scheme != "https" and not (allow_http and scheme == "http"):
             raise SyncError(
                 "webdav base_url must use https (pass allow_http=True "
@@ -734,20 +834,26 @@ class WebDavBlobStore:
         for label, value in (("username", username), ("password", password)):
             if value is not None and not isinstance(value, str):
                 raise SyncError(f"webdav {label} must be a string")
+        # Bound before math.isfinite: isfinite(10**5000) raises raw
+        # OverflowError converting the giant int to float.
         if (
             isinstance(timeout, bool)
             or not isinstance(timeout, (int, float))
-            or not math.isfinite(timeout)
             or timeout <= 0
+            or timeout > 3600
+            or (isinstance(timeout, float) and not math.isfinite(timeout))
         ):
-            raise SyncError("webdav timeout must be a positive number")
+            raise SyncError("webdav timeout must be a positive number up to 3600")
         auth = (username, password) if username is not None else None
-        # trust_env=False: never route envelope traffic (or the
-        # WebDAV credentials) through a proxy from the environment.
-        self._client = httpx.Client(
-            base_url=base_url.rstrip("/") + "/", auth=auth, timeout=timeout,
-            trust_env=False,
-        )
+        try:
+            # trust_env=False: never route envelope traffic (or the
+            # WebDAV credentials) through a proxy from the environment.
+            self._client = httpx.Client(
+                base_url=base_url.rstrip("/") + "/", auth=auth, timeout=timeout,
+                trust_env=False,
+            )
+        except (httpx.InvalidURL, ValueError, TypeError, OverflowError) as exc:
+            raise SyncError("webdav base_url is not a valid URL") from exc
 
     def _request(self, method, name, **kwargs):
         import httpx
