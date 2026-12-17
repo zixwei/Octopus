@@ -1761,14 +1761,6 @@ class TaskIn(BaseModel):
     # in _resolve_wake_level: console/owner urgent, agent normal.
     level: str | None = Field(default=None,
                               pattern=r"^(urgent|normal|notice)$")
-    # Six-field card (all-or-none, enforced by Board).
-    instruction: FleetInstructionIn | None = None
-    deliverables: list[str] = []
-    acceptance_criteria: list[FleetCriterionIn] = []
-    non_goals: list[FleetNonGoalIn] = []
-    priority: int = Field(default=0, ge=-100, le=100)
-    blocking_release: bool = False
-    unresolved: list[str] = []
     # #qsbm6z: what the dispatcher will accept as done, stored on the
     # task and visible to the assignee; parent_task_id links a chain
     # dispatch (depth-capped) to the task it was dispatched from.
@@ -4663,6 +4655,14 @@ class FleetTaskIn(BaseModel):
     # owner/console urgent, agent normal (gap 3, same as TaskIn).
     level: str | None = Field(default=None,
                               pattern=r"^(urgent|normal|notice)$")
+    # Six-field card (all-or-none, enforced by Board).
+    instruction: FleetInstructionIn | None = None
+    deliverables: list[str] = []
+    acceptance_criteria: list[FleetCriterionIn] = []
+    non_goals: list[FleetNonGoalIn] = []
+    priority: int = Field(default=0, ge=-100, le=100)
+    blocking_release: bool = False
+    unresolved: list[str] = []
 
 
 class FleetClaimIn(BaseModel):
