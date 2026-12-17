@@ -133,12 +133,15 @@ def _display_name(agent_id, agent=None):
 def _clean_name(name):
     if name is None:
         return ""
-    return name.strip()
+    # F6r phase 2: surrogate name must degrade, not crash the
+    # insert_group_chat bind / echo render (create + rename).
+    return clean_surrogates(name).strip()
 
 
 def _default_name(member_ids):
     """Member names in join order, joined; clipped to NAME_MAX_LENGTH."""
-    joined = "、".join(_display_name(a) for a in member_ids)
+    joined = clean_surrogates(
+        "、".join(_display_name(a) for a in member_ids))
     return joined[:NAME_MAX_LENGTH] or "群聊"
 
 

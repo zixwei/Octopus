@@ -153,6 +153,12 @@ def create_task(
     the task. With client_idempotency_key, a retry within 7 days returns
     the original task with stored=False instead of creating a second one.
     """
+    # F6r phase 2: clean at the creation boundary so the stored
+    # row, envelope, audit detail and returned dict all agree
+    # (pool bind cleaning is the backstop, not the echo fix).
+    title = clean_surrogates(title)
+    acceptance_criteria = clean_surrogates(acceptance_criteria or "")
+    body = clean_surrogates(body) if body else body
     agent = db.get_agent(agent_id, tenant_id=tenant_id)
     if not agent:
         raise ValueError(f"agent {agent_id} not found")

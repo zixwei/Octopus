@@ -40,6 +40,7 @@ import logging
 import sqlite3
 import uuid
 
+from app.messaging import clean_surrogates
 from app import budgets as budget_service
 from app import group_chats as gc
 from app import observability as audit
@@ -327,7 +328,8 @@ def _reject_extra(lead_reviewer, chain, commander, assignments):
 
 def _step_key(chat_id, client_key, step_index):
     digest = hashlib.sha256(
-        f"{chat_id}|collab|{client_key}|{step_index}".encode("utf-8")
+        clean_surrogates(
+            f"{chat_id}|collab|{client_key}|{step_index}").encode("utf-8")
     ).hexdigest()
     return "grp-collab:" + digest[:40]
 

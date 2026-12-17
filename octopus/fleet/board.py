@@ -280,6 +280,7 @@ class Board:
                  criteria_ok(t.non_goals, "judge")]
         present = [_visible(text), bool(t.deliverables),
                    bool(t.acceptance_criteria), bool(t.non_goals)]
+        partial = getattr(t, "six_field_partial", False)
         if not any(present):
             # F3r: total wipe. A card that once carried six-field
             # content (six_field_seen, or amendment markers) but now
@@ -293,12 +294,18 @@ class Board:
                 return ("six-field card wiped (all six fields empty but "
                         "the card carried six-field content); restore "
                         "the six fields and re-review")
+            if partial:
+                return ("six-field card incomplete/partial (blank or "
+                        "malformed gate-list entry dropped at decode); "
+                        "restore the six fields and re-review")
             return None  # legacy card: no six-field content at all
-        if all(parts):
+        if all(parts) and not partial:
             return None
         missing = [name for name, ok in zip(
             ("instruction", "deliverables", "acceptance_criteria",
              "non_goals"), parts) if not ok]
+        if partial and not missing:
+            missing = ["blank/malformed gate-list entry"]
         return ("six-field card incomplete/partial (missing or malformed: "
                 + ", ".join(missing)
                 + "); restore the six fields and re-review")

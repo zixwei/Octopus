@@ -102,6 +102,32 @@ def _safe_criteria(v, key):
     return out
 
 
+def _gate_list_partial(d):
+    """F3-residual: True when a stored gate list carries a blank or
+    malformed entry that decode would silently drop -- ["PR", ""]
+    used to decode to ["PR"] and pass merge_gate. The dropped entry
+    is a partial wipe; _six_field_blocker closes the gate on this
+    flag while decode shapes stay exactly as before."""
+    for name in ("deliverables", "unresolved"):
+        v = d.get(name)
+        if isinstance(v, (list, tuple)) and any(
+                not isinstance(x, str) or not x.strip()
+                or not clean_surrogates(x).strip("\ufffd \t\r\n")
+                for x in v):
+            return True
+    for name, key in (("acceptance_criteria", "check"),
+                      ("non_goals", "judge")):
+        v = d.get(name)
+        if isinstance(v, (list, tuple)) and any(
+                not isinstance(c, dict)
+                or not isinstance(c.get("text"), str)
+                or not c["text"].strip()
+                or not isinstance(c.get(key), str)
+                or not c[key].strip() for c in v):
+            return True
+    return False
+
+
 def _safe_instruction(v):
     if not isinstance(v, dict):
         return Instruction()
@@ -202,7 +228,8 @@ def _enc_task(t):
                            if t.conclusion else None),
             "claimed_instruction_version": t.claimed_instruction_version,
             "restatement": t.restatement,
-            "six_field_seen": bool(getattr(t, "six_field_seen", False))}
+            "six_field_seen": bool(getattr(t, "six_field_seen", False)),
+            "six_field_partial": bool(getattr(t, "six_field_partial", False))}
 
 
 def _raw_six_present(d):
@@ -274,7 +301,9 @@ def _dec_task(d):
              # content (pre-flag cards; poisoned shapes included) even
              # when decode coercion dropped it all.
              six_field_seen=d.get("six_field_seen") is True
-             or _raw_six_present(d))
+             or _raw_six_present(d),
+             six_field_partial=d.get("six_field_partial") is True
+             or _gate_list_partial(d))
     attempts = d.get("attempts")
     t.attempts = []
     if isinstance(attempts, (list, tuple)):

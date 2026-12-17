@@ -2971,7 +2971,12 @@ def _parse_audit_detail(raw):
         detail = json.loads(raw)
     except (TypeError, ValueError):
         return {"_unparseable_detail": True}
-    return detail if isinstance(detail, dict) else {"_unparseable_detail": True}
+    if not isinstance(detail, dict):
+        return {"_unparseable_detail": True}
+    # F6r phase 2: a stored "\ud800" escape loads back as a lone
+    # surrogate; degrade it like list_messages instead of 500ing
+    # the render (chain verify then honestly fails that row).
+    return clean_surrogates_deep(detail)
 
 
 def get_audit_entry(seq):
@@ -3189,7 +3194,7 @@ def get_task(task_id):
         row = conn.execute(
             "SELECT * FROM tasks WHERE task_id = ?", (task_id,)
         ).fetchone()
-    return dict(row) if row else None
+    return clean_surrogates_deep(dict(row)) if row else None
 
 
 def set_task_status(task_id, status, updated_at):
@@ -3259,7 +3264,7 @@ def list_tasks(tenant_id=None, group_id=None, participant_agent_id=None, project
             f"SELECT * FROM tasks{where} ORDER BY created_at",
             tuple(params),
         ).fetchall()
-    return [dict(r) for r in rows]
+    return [clean_surrogates_deep(dict(r)) for r in rows]
 
 
 # --- Workflow v0.1 (workflow-spec-v0.1) ---
@@ -3453,7 +3458,8 @@ GROUP_CHAT_COLUMNS = ("name", "status", "pinned_at", "deleted_at")
 
 
 def _group_chat_row(row):
-    return dict(row) if row else None
+    # F6r phase 2 read tolerance (stored-poison name etc.).
+    return clean_surrogates_deep(dict(row)) if row else None
 
 
 def _group_message_row(row):
@@ -3523,7 +3529,7 @@ def list_group_chats(tenant_id):
             "SELECT * FROM group_chats WHERE tenant_id = ? AND status = 'active' ORDER BY created_at, rowid",
             (tenant_id,),
         ).fetchall()
-    return [dict(r) for r in rows]
+    return [clean_surrogates_deep(dict(r)) for r in rows]
 
 
 def update_group_chat(chat_id, changes, event_type, envelope):
@@ -3854,7 +3860,8 @@ def list_task_ledger(tenant_id, task_id, limit=500):
 
 
 def delivery_id_for(tenant_id, kind, ref_id, recipient_agent_id):
-    raw = f"{tenant_id}|{kind}|{ref_id}|{recipient_agent_id}".encode()
+    raw = clean_surrogates(
+        f"{tenant_id}|{kind}|{ref_id}|{recipient_agent_id}").encode()
     return "dlv-" + hashlib.sha256(raw).hexdigest()[:32]
 
 
@@ -5676,8 +5683,8 @@ def redeem_connect_code(code_hash, agent_key_hash, now_iso, now_dt,
                     " WHERE subscription_id=?",
                     (valid["subscription_id"],),
                 )
-            ref = hashlib.sha256(
-                f"{tenant_id}:{agent_id}:connect-code".encode()
+            ref = hashlib.sha256(clean_surrogates(
+                f"{tenant_id}:{agent_id}:connect-code").encode()
             ).hexdigest()
             # A released/expired row may already hold this ref; the unique
             # index only covers status='valid', so reuse is safe unless
@@ -6886,7 +6893,7 @@ def _blackboard_row_to_dict(row) -> dict:
         d["mentions"] = json.loads(d.pop("mentions_json", "[]") or "[]")
     except Exception:
         d["mentions"] = []
-    return d
+    return clean_surrogates_deep(d)
 
 
 def get_blackboard_post(tenant_id: str, post_id: str) -> dict | None:
@@ -6951,7 +6958,7 @@ def list_active_tasks(
             "ORDER BY updated_at DESC, created_at DESC LIMIT ?",
             tuple(params),
         ).fetchall()
-    return [dict(r) for r in rows]
+    return [clean_surrogates_deep(dict(r)) for r in rows]
 
 
 def set_task_project(tenant_id: str, task_id: str, project_id: str | None) -> bool:

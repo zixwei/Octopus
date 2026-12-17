@@ -299,6 +299,10 @@ class Task(_CleanModel):
     # card whose fields later read all-empty was wiped, not legacy;
     # gates fail closed. Legacy cards never set it.
     six_field_seen: bool = False
+    # F3-residual: decode dropped a blank/malformed entry from a
+    # gate list (deliverables/criteria/non_goals/unresolved);
+    # the surviving entries must not pass gates alone.
+    six_field_partial: bool = False
 
 
 @dataclass

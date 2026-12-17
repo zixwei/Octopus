@@ -25,6 +25,7 @@ from app import policy_gate
 from app import storage as db
 from app import wake_notify
 from app.identity import require_api_key
+from app.messaging import clean_surrogates, clean_surrogates_deep
 
 router = APIRouter(tags=["blackboard"])
 
@@ -115,9 +116,9 @@ def post_to_blackboard(
     # only for the owner or a granted CONFIRM approval; the policy
     # gate passes "normal" for unapproved agent/MCP mention dispatch
     # (downgrade variant, same effect as a normal dispatch).
-    clean_author = (author or "owner").strip()[:128] or "owner"
-    clean_content = (content or "").strip()
-    clean_project_id = (project_id or "").strip() or None
+    clean_author = clean_surrogates(author or "owner").strip()[:128] or "owner"
+    clean_content = clean_surrogates(content or "").strip()
+    clean_project_id = clean_surrogates(project_id or "").strip() or None
     proj_members: set[str] | None = None
     proj_member_ids: list[str] | None = None
     if clean_project_id is not None:
@@ -137,13 +138,13 @@ def post_to_blackboard(
             status_code=400,
             detail=f"content exceeds maximum length of {MAX_CONTENT_LEN} characters",
         )
-    clean_title = (title or "").strip()
+    clean_title = clean_surrogates(title or "").strip()
     if len(clean_title) > MAX_TITLE_LEN:
         raise HTTPException(
             status_code=400,
             detail=f"title exceeds maximum length of {MAX_TITLE_LEN} characters",
         )
-    clean_kind = (kind or "fact").strip()
+    clean_kind = clean_surrogates(kind or "fact").strip()
     if clean_kind not in VALID_KINDS:
         raise HTTPException(
             status_code=400,
@@ -155,13 +156,13 @@ def post_to_blackboard(
             detail="only the owner may post kind='rule' blackboard entries",
         )
 
-    clean_task_id = (task_id or "").strip() or None
+    clean_task_id = clean_surrogates(task_id or "").strip() or None
     if clean_task_id is not None:
         ref_task = db.get_task(clean_task_id)
         if ref_task is None or ref_task.get("tenant_id") != tenant_id:
             raise HTTPException(status_code=404, detail="referenced task not found")
 
-    clean_idem = (client_idempotency_key or "").strip()[:128] or None
+    clean_idem = clean_surrogates(client_idempotency_key or "").strip()[:128] or None
     if clean_idem:
         existing = db.get_blackboard_by_idempotency_key(tenant_id, clean_idem)
         if existing is not None:
@@ -182,6 +183,7 @@ def post_to_blackboard(
 
     tenant_agents = db.list_agents(tenant_id=tenant_id)
     agents_by_id = {a["agent_id"]: a for a in tenant_agents}
+    mentions = clean_surrogates_deep(mentions) if mentions else mentions
     resolved_mentions = _extract_mentions(
         clean_content, mentions, agents_by_id,
         author=clean_author, member_ids=proj_member_ids,

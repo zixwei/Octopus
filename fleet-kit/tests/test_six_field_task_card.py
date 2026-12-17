@@ -791,3 +791,48 @@ def test_f5r_surrogate_title_and_fields_sanitized_before_persist(tmp_path):
     store.save(b)
     pair = Board().add_task("T-e", "emoji \ud83d\ude00")
     assert "\U0001f600" in pair.title
+
+
+def test_f3_residual_blank_list_entries_close_merge_gate():
+    # F3-residual (PR310 round 8): stored deliverables=["PR", ""]
+    # decoded to ["PR"] (blank entries silently dropped) and passed
+    # merge_gate. Blank/whitespace/non-str entries in deliverables,
+    # criteria, non_goals and unresolved are a partial wipe: decode
+    # preserves them and the gate stays closed. Sibling shapes all
+    # covered, not just the named deliverables case.
+    import copy
+
+    def gate_after(mutate):
+        b = board_with()
+        aid = b.claim("T-1", "xuse")
+        b.deliver(aid, "xuse", "pr#310", head="abc123")
+        b.review("T-1", "wuse", True, head="abc123", instruction_version=1)
+        assert b.merge_gate("T-1", "abc123")["ok"] is True
+        doc = _enc_board(b)
+        mutate(doc["tasks"]["T-1"])
+        b2 = Board()
+        _dec_board(b2, copy.deepcopy(doc))
+        return b2.merge_gate("T-1", "abc123")
+
+    for bad in (["PR", ""], ["PR", "  "], ["PR", None], ["PR", 7],
+                ["", "PR"], ["\u200b", "PR"]):
+        gate = gate_after(lambda t, bad=bad: t.update(deliverables=bad))
+        assert gate["ok"] is False, bad
+    for field, key in (("acceptance_criteria", "check"),
+                       ("non_goals", "judge")):
+        for bad in ([{"text": "x", key: "y"}, {"text": "", key: "y"}],
+                    [{"text": "x", key: "y"}, {"text": "x", key: " "}],
+                    [{"text": "x", key: "y"}, "junk"],
+                    [{"text": "x", key: "y"}, {"text": "x"}]):
+            gate = gate_after(
+                lambda t, f=field, bad=bad: t.update({f: bad}))
+            assert gate["ok"] is False, (field, bad)
+    gate = gate_after(lambda t: t.update(unresolved=[""]))
+    assert gate["ok"] is False
+    # In-memory mutation shape (no decode round-trip) also closed.
+    b = board_with()
+    aid = b.claim("T-1", "xuse")
+    b.deliver(aid, "xuse", "pr#310", head="abc123")
+    b.review("T-1", "wuse", True, head="abc123", instruction_version=1)
+    b.tasks["T-1"].deliverables = ["PR", ""]
+    assert b.merge_gate("T-1", "abc123")["ok"] is False
