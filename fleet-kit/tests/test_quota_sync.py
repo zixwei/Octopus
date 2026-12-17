@@ -651,9 +651,10 @@ def test_b4r8_r15_residuals(client):
             "keyless-12345678", "passable-12345678",
             "keyed-12345678", "credal-12345678", "passim-12345678",
             "authing-12345678", "credence-clearwater"]
-    out = quota_sync.sync(
-        "tenant-a", [_row("fast", 0.5, account_ref=g) for g in good])
-    assert out["synced"] == len(good), out
+    good_rows = [_row("fast", 0.5, account_ref=g) for g in good]
+    for i in range(0, len(good_rows), 100):
+        out = quota_sync.sync("tenant-a", good_rows[i:i + 100])
+        assert out["synced"] == len(good_rows[i:i + 100]), out
 
 
 def test_b4r16_r21_residuals(client):
@@ -690,9 +691,10 @@ def test_b4r16_r21_residuals(client):
             "auth0-12345678", "oauth2-12345678",
             "aida-team-account-01", "aida-production-01",
             "aGVsbG8gd29ybGQgdGhpcyBpcyBmaW5l"]
-    out = quota_sync.sync(
-        "tenant-a", [_row("fast", 0.5, account_ref=g) for g in good])
-    assert out["synced"] == len(good), out
+    good_rows = [_row("fast", 0.5, account_ref=g) for g in good]
+    for i in range(0, len(good_rows), 100):
+        out = quota_sync.sync("tenant-a", good_rows[i:i + 100])
+        assert out["synced"] == len(good_rows[i:i + 100]), out
     for note in ("token refresh scheduled", "auth service degraded",
                  "secret santa gift exchange", "key metrics improved",
                  "token budget exceeded",
@@ -749,9 +751,10 @@ def test_b4r22_r27_residuals(client):
         "keychain", "credentialed", "donkey", "turkey", "hockey",
         "whiskey", "encompass", "bypass", "surpass", "turnkey",
         "sacred", "incredible", "keyword")]
-    out = quota_sync.sync(
-        "tenant-a", [_row("fast", 0.5, account_ref=g) for g in good])
-    assert out["synced"] == len(good), out
+    good_rows = [_row("fast", 0.5, account_ref=g) for g in good]
+    for i in range(0, len(good_rows), 100):
+        out = quota_sync.sync("tenant-a", good_rows[i:i + 100])
+        assert out["synced"] == len(good_rows[i:i + 100]), out
     # Prose notes stay legit in discarded fields (R22 protection).
     for note in ("token budget 5000 exceeded",
                  "password length policy 12 chars",
@@ -824,9 +827,10 @@ def test_b4r28_r35_residuals(client):
         "passiflora", "tokenistic", "secreting", "credentialism",
         "passacaglia", "passementerie", "secretarial",
         "credentialist")]
-    out = quota_sync.sync(
-        "tenant-a", [_row("fast", 0.5, account_ref=g) for g in good])
-    assert out["synced"] == len(good), out
+    good_rows = [_row("fast", 0.5, account_ref=g) for g in good]
+    for i in range(0, len(good_rows), 100):
+        out = quota_sync.sync("tenant-a", good_rows[i:i + 100])
+        assert out["synced"] == len(good_rows[i:i + 100]), out
     # R33: status prose notes stay legit in discarded fields.
     for note in ("token expired", "password required",
                  "auth failed", "credential expired",
@@ -925,9 +929,10 @@ def test_b4r36_r41_residuals(client):
         "tokenistic-12345678", "keyboard-qwerty",
         "production-abcdefgh",
     ]
-    out = quota_sync.sync(
-        "tenant-a", [_row("fast", 0.5, account_ref=g) for g in good])
-    assert out["synced"] == len(good), out
+    good_rows = [_row("fast", 0.5, account_ref=g) for g in good]
+    for i in range(0, len(good_rows), 100):
+        out = quota_sync.sync("tenant-a", good_rows[i:i + 100])
+        assert out["synced"] == len(good_rows[i:i + 100]), out
     # R41: legit prose notes accept.
     for note in ("auth latency p95 improved",
                  "auth memory usage high", "auth network ok",
@@ -943,6 +948,202 @@ def test_b4r36_r41_residuals(client):
     leaked = ["s3.cr3t-abcdefgh", "s\u0275cr\u0275t-abcdefgh",
               "&#X70;assword-12345678", "xhunter2-12345678",
               f"({_enc})"]
+    for ref in leaked:
+        _insert_raw(ref, 0.5)
+    r = client.get("/dispatch/quota", headers=ADMIN)
+    assert r.status_code == 200, r.text
+    for ref in leaked:
+        assert ref not in r.text
+
+
+def test_b4r42_r45_residuals(client):
+    # Review 6397083699 B4-R42..R45: every named form plus
+    # sibling/combination variants, legit controls with zero
+    # false blocks, nested discarded fields, and the read path
+    # (same matcher). Guard fixes live in the canonicalization
+    # layer (convergent multi-parse decode, boundary-independent
+    # base64 extraction, tokenized prose, provider-shaped auth
+    # exemption, dictionary-word benign cover), not per-variant
+    # patches, per the #sm354k root-cause standard.
+    import base64 as _b64
+
+    def enc(text):
+        return _b64.b64encode(text.encode()).decode()
+
+    refs = []
+    # R42: deep percent with/without a leading letter, every
+    # layer count; double unicode escapes producing % then hex;
+    # HTML entities no-semicolon / uppercase-X / X-decimal /
+    # entity-producing-percent, and mixes of the same pipeline.
+    for layers in range(1, 21):
+        refs.append("%" + "25" * (layers - 1) + "61ssword-12345678")
+        refs.append("%" + "25" * (layers - 1) + "70assword-12345678")
+        refs.append("%" + "25" * (layers - 1) + "74oken-abcdefgh")
+    refs += [
+        r"\u0025\u0036\u0031ssword-12345678",
+        r"\\u0025\\u0036\\u0031ssword-12345678",
+        r"\\\\u0025\\\\u0036\\\\u0031ssword-12345678",
+        r"\x70assword-12345678", r"\\x70assword-12345678",
+        r"\u{70}assword-12345678",
+        r"\x25\x36\x31ssword-12345678",
+        "&#x70assword-12345678", "&#X70assword-12345678",
+        "&#X104;unter2-12345678", "&#X104unter2-12345678",
+        "&#x104;unter2-12345678", "&#37;61ssword-12345678",
+        "&#112assword-12345678", "&#x0070assword-12345678",
+        "&#X0070assword-12345678", "&amp;#x70assword-12345678",
+        "&#38;#x70assword-12345678", "&#37;2570assword-12345678",
+        "%26%23x70%3Bassword-12345678", "&#92;u0070assword-12345678",
+        "&#x74oken-12345678", "&#116oken-12345678",
+        "&#X116;oken-12345678", "&#x73ecret-12345678",
+        "&#115ecret-12345678", "&#x68unter2-12345678",
+        "p&#97ssword-12345678", "passwor&#100-12345678",
+        "&#x70assword-abcdefgh", "&#37;61ssword-abcdefgh",
+        "&amp;#x70assword-abcdefgh",
+    ]
+    # R43: prefix/suffix/both-side glued base64 at every glue
+    # length, separator-split, wrapped, double-encoded, urlsafe
+    # and unpadded forms, several credential payloads.
+    for payload in ("password=hunter2", "token=hunter2",
+                    "secret=hunter2", "hunter2",
+                    "password banana", "api_key=abcdefgh"):
+        token = enc(payload)
+        url = _b64.urlsafe_b64encode(payload.encode()).decode()
+        for form in (token, token.rstrip("="), url,
+                     url.rstrip("=")):
+            refs += [form, "x" + form, "abc" + form,
+                     "abcde" + form, "abcdefghij" + form,
+                     form + "x", form + "abcde",
+                     "abc" + form + "xyz",
+                     f"({form})", f"x={form}", f"data:{form}",
+                     f"prefix-{form}",
+                     form[:8] + "-" + form[8:],
+                     form[:8] + "." + form[8:],
+                     form[:8] + "_" + form[8:]]
+        refs += [enc(token), "x" + enc(token),
+                 token.replace("=", "%3D"),
+                 "x" + token.replace("=", "%3D"),
+                 token.replace("=", "&#61;")]
+    # R44: auth0/oauth2 entropy tails at any segment position,
+    # glued or separated; descriptive tails stay legit below.
+    for provider in ("auth0", "oauth2", "myauth0", "xauth0",
+                     "auth0-prod", "oauth2-eu", "auth0-01",
+                     "auth0-prod-eu"):
+        for tail in ("abcdefgh", "xqzwkjmp", "abcdefg1",
+                     "a1b2c3d4"):
+            refs.append(f"{provider}-{tail}")
+    refs += ["auth0abcdefgh", "oauth2xqzwkjmp",
+             "auth0_x9k2Q7", "oauth2-bearer-abcdefgh"]
+    # R44 hyphen prose values + glued entropy affixes.
+    refs += ["password-banana-ok", "token-banana-ok",
+             "secret-zebra-ok", "credential-mango-ok",
+             "pinabcdefgh", "pinbanana-12345678",
+             "monkey-abcdefgh", "pinstripe-abcdefgh",
+             "secrett-abcdefgh", "tokenn-abcdefgh"]
+    rows = [_row("fast", 0.5, account_ref=r) for r in refs]
+    # R42-R44 in discarded fields, nested included.
+    notes = [
+        "&#x70assword-12345678", "%25252525252561ssword-12345678",
+        "see x" + enc("password=hunter2") + " here",
+        "see abcde" + enc("token=hunter2") + " here",
+        "auth0-abcdefgh", "auth0-prod-abcdefgh",
+    ]
+    # R44 prose: dictionary value + trailing word, every
+    # value-bearing subject and separator spelling.
+    for subject in ("password", "passwd", "passphrase",
+                    "passcode", "pwd", "pin", "otp", "token",
+                    "secret", "credential", "bearer", "key",
+                    "auth", "apikey", "api key", "pass", "cred"):
+        for value in ("banana", "zebra", "mango", "dragon",
+                      "sunshine", "qwerty"):
+            notes.append(f"{subject} {value} ok")
+        notes += [f"{subject} is banana ok",
+                  f"{subject}: banana ok",
+                  f"{subject} - banana ok",
+                  f"the {subject} banana ok rotated"]
+    notes += ["password banana", "password ab ok",
+              "password banana! ok", "password 'banana' ok",
+              'password "banana" ok', "p4ssword banana ok",
+              "pin number is 1234",
+              "password value is banana ok"]
+    for note in notes:
+        rows.append(_row("fast", 0.5, note=note))
+    rows.append(_row("fast", 0.5,
+                     extra={"deep": ["x" + enc("secret=hunter2")]}))
+    rows.append(_row("fast", 0.5,
+                     extra=[{"note": "password banana ok"}]))
+    for i in range(0, len(rows), 100):
+        out = quota_sync.sync("tenant-a", rows[i:i + 100])
+        assert out["synced"] == 0, out
+        assert len(out["rejected"]) == len(rows[i:i + 100]), out
+    # R45: legit refs accept with zero false blocks: pin
+    # dictionary family, descriptive compounds, keyboard layout,
+    # typo forms, leet dictionary, provider-shaped auth refs.
+    good = []
+    for word in ("pinstripe", "pink", "pins", "pinot", "pinup",
+                 "pinyin", "pinoy", "ping", "pingpong", "pinhole",
+                 "pinhead", "pinky", "pinkish", "pinscher",
+                 "pinyon", "pinole", "pinsetter", "pincers",
+                 "pinfold", "pineapple", "pinnacle", "pinata",
+                 "pinwheel", "pinpoint", "spinach", "pinterest",
+                 "opinion", "credentials", "credential",
+                 "password-manager", "qwertyuiop", "bearer-token",
+                 "secrett", "m0nkey", "c0mpass", "myauth0",
+                 "xauth0"):
+        good += [word, word + "-12345678", word + "-01"]
+    good += [
+        "auth0-prod-01", "auth0-tenant-01", "auth0-eu-01",
+        "auth0-us-east-01", "auth0-prod-12345678",
+        "oauth2-prod-01", "auth0-production", "auth0-12345678",
+        "myauth0-12345678", "xauth0-prod-01", "oauth2-eu-west-01",
+        "auth0-staging", "auth0-prod-01a", "auth0prod-12345678",
+        "password-manager-12345678", "bearer-token-header",
+        "bearer-tokens-12345678", "credentials-account-01",
+        "credentials12345678", "bearertoken12345678",
+        "passwordmanager12345678", "qwertyuiop1",
+        "tokenn-12345678", "passwordd-12345678",
+        "authh-12345678", "keyy-12345678", "token-abc",
+        "secret-sauce", "token-ring", "caf&#233;-12345678",
+        "s3.bucket-12345678", "compass-12345678",
+        "monkey-12345678", "keyboard-12345678",
+        "passiflora-12345678", "production-abcdefgh",
+    ]
+    good_rows = [_row("fast", 0.5, account_ref=g) for g in good]
+    for i in range(0, len(good_rows), 100):
+        out = quota_sync.sync("tenant-a", good_rows[i:i + 100])
+        assert out["synced"] == len(good_rows[i:i + 100]), out
+    # R45/R41 legit prose notes accept.
+    for note in ("token expired", "password required",
+                 "token budget 5000 exceeded",
+                 "auth latency p95 improved",
+                 "auth memory usage high", "auth network ok",
+                 "auth database healthy",
+                 "auth throughput doubled",
+                 "token latency improved",
+                 "secret inventory complete",
+                 "password manager", "password policy review",
+                 "secret santa gift exchange",
+                 "secret sauce recipe", "token ring network",
+                 "token refresh scheduled",
+                 "password will expire in 30 days",
+                 "apikey rotation scheduled",
+                 "session timeout 30 minutes",
+                 "cookie consent banner", "auth flow improved",
+                 "key insight ok", "pass rate improved",
+                 "bearer token required",
+                 "password length policy 12 chars"):
+        out = quota_sync.sync(
+            "tenant-a", [_row("fast", 0.5, note=note)])
+        assert out["synced"] == 1, (note, out)
+    # Read path shares the matcher (R43 asymmetry closed):
+    # direct-inserted forms redact instead of echoing, pure
+    # base64 included.
+    leaked = ["%25252525252561ssword-12345678",
+              "&#x70assword-12345678", "&#X104;unter2-12345678",
+              enc("password=hunter2"),
+              "x" + enc("password=hunter2"),
+              "abcde" + enc("password=hunter2"),
+              "auth0-abcdefgh", "auth0-prod-abcdefgh",
+              "password banana ok"]
     for ref in leaked:
         _insert_raw(ref, 0.5)
     r = client.get("/dispatch/quota", headers=ADMIN)
