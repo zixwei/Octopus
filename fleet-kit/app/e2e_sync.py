@@ -29,22 +29,36 @@ ciphertext to another record, replay it under a higher version, or
 downgrade the KDF parameters without decryption failing. Plaintext is
 never returned partially: any failure raises a typed SyncError.
 
-Conflict handling is last-writer-wins on (ver, ts): push() reads the
-current remote envelope and writes ver+1, pull_if_newer() only accepts
-a remote envelope whose (ver, ts) is strictly greater than the local
-one. For a small fleet this is deliberately simpler than vector
-clocks; concurrent writes to the same record resolve to the later
-push, which callers can detect because ver jumps by more than one.
+The store is untrusted, so every envelope read back is schema-validated
+(exact fields/types, size and KDF-iteration caps) before any field is
+used for comparison, adoption, or AAD construction, and push()
+authenticates (decrypts) the current envelope before adopting its
+version or KDF parameters. push() never adopts an iteration count
+below the client's own configured floor.
+
+Conflict handling is last-writer-wins on (ver, ts, ct): push() reads
+the current remote envelope and writes ver+1, pull_if_newer() only
+accepts a remote envelope whose (ver, ts, ct) tuple is strictly
+greater than the local one, so equal (ver, ts) divergent writes still
+resolve deterministically by ciphertext. Stores that support
+compare_and_put (Memory, LocalDir) make push() retry on a concurrent
+write instead of silently losing one; other stores (WebDAV) get a
+bounded verify-and-retry, which narrows but cannot fully close the
+race window -- see docs/e2e-sync.md for the exact guarantee.
 """
 import base64
 import binascii
 import hashlib
 import json
+import math
 import os
 import re
+import secrets
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable, Optional, Protocol
+from urllib.parse import urlparse
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -54,11 +68,25 @@ KDF_NAME = "pbkdf2-sha256"
 # OWASP-recommended PBKDF2-HMAC-SHA256 iteration count. Stored per
 # envelope (and authenticated via AAD) so it can rise over time.
 KDF_ITERATIONS = 600_000
+# Hard cap accepted from an untrusted envelope, checked before any
+# key derivation so a forged iter cannot hang the client. Generous
+# headroom over the current default for future increases.
+KDF_ITERATIONS_MAX = 10_000_000
 SALT_BYTES = 16
+SALT_BYTES_MAX = 64
 KEY_BYTES = 32  # AES-256
 NONCE_BYTES = 12  # 96-bit GCM nonce
 NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 PAYLOAD_MAX_BYTES = 1024 * 1024
+# Whole-envelope JSON cap enforced by store get() paths: base64 of a
+# max-size payload plus metadata fits comfortably inside 2 MiB.
+ENVELOPE_MAX_BYTES = 2 * 1024 * 1024
+_VERSION_MAX = 2**53 - 1
+_TS_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+_B64_PATTERN = re.compile(r"^[A-Za-z0-9_-]*$")
+_ENVELOPE_FIELDS = frozenset({"v", "ns", "id", "ver", "ts", "kdf", "nonce", "ct"})
+_KDF_FIELDS = frozenset({"name", "iter", "salt"})
+_PUSH_ATTEMPTS = 3
 
 
 class SyncError(Exception):
@@ -85,23 +113,73 @@ class StoreError(SyncError):
     """Transport failure talking to a blob store."""
 
 
+def _is_int(value) -> bool:
+    # bool is an int subclass; True/False are never valid counts here.
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 def _b64e(raw: bytes) -> str:
     return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
 
 
-def _b64d(text, field: str) -> bytes:
+def _b64d(text, field: str, max_bytes: Optional[int] = None) -> bytes:
+    """Decode canonical unpadded base64url, rejecting anything else."""
     if not isinstance(text, str):
         raise MalformedEnvelopeError(f"envelope field {field} is not text")
+    if max_bytes is not None and len(text) > ((max_bytes + 2) // 3) * 4:
+        raise MalformedEnvelopeError(f"envelope field {field} is too large")
+    if len(text) % 4 == 1 or not _B64_PATTERN.match(text):
+        raise MalformedEnvelopeError(f"envelope field {field} is not base64")
     try:
-        return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+        raw = base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
     except (binascii.Error, ValueError) as exc:
         raise MalformedEnvelopeError(f"envelope field {field} is not base64") from exc
+    if _b64e(raw) != text:
+        # Non-canonical: padding, or non-zero trailing bits.
+        raise MalformedEnvelopeError(f"envelope field {field} is not canonical base64")
+    if max_bytes is not None and len(raw) > max_bytes:
+        raise MalformedEnvelopeError(f"envelope field {field} is too large")
+    return raw
 
 
 def _check_name(value, field: str) -> str:
-    if not isinstance(value, str) or not NAME_PATTERN.match(value):
+    if not isinstance(value, str) or len(value) > 128 or not NAME_PATTERN.match(value):
         raise MalformedEnvelopeError(f"invalid {field}: {value!r}")
     return value
+
+
+def _check_ts(value, field: str = "ts") -> str:
+    if not isinstance(value, str) or not _TS_PATTERN.match(value):
+        raise MalformedEnvelopeError(f"invalid {field}: {value!r}")
+    try:
+        datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError as exc:
+        raise MalformedEnvelopeError(f"invalid {field}: {value!r}") from exc
+    return value
+
+
+def _check_passphrase(passphrase) -> str:
+    if not isinstance(passphrase, str) or not passphrase:
+        raise SyncError("passphrase must be a non-empty string")
+    return passphrase
+
+
+def _check_salt(salt) -> bytes:
+    if isinstance(salt, (bytearray, memoryview)):
+        salt = bytes(salt)
+    if not isinstance(salt, bytes) or not SALT_BYTES <= len(salt) <= SALT_BYTES_MAX:
+        raise SyncError(f"salt must be {SALT_BYTES}-{SALT_BYTES_MAX} bytes")
+    return salt
+
+
+def _check_iterations(iterations) -> int:
+    if not _is_int(iterations) or iterations < 1:
+        raise SyncError("iterations must be a positive integer")
+    if iterations > KDF_ITERATIONS_MAX:
+        raise UnsupportedVersionError(
+            f"kdf iterations {iterations} exceed the supported cap {KDF_ITERATIONS_MAX}"
+        )
+    return iterations
 
 
 def new_salt() -> bytes:
@@ -110,15 +188,35 @@ def new_salt() -> bytes:
 
 def derive_key(passphrase: str, salt: bytes, iterations: int = KDF_ITERATIONS) -> bytes:
     """Derive the 32-byte AES-256 key from the owner's passphrase."""
-    if not passphrase:
-        raise SyncError("passphrase must not be empty")
-    if len(salt) < SALT_BYTES:
-        raise SyncError("salt is too short")
-    if iterations < 1:
-        raise SyncError("iterations must be positive")
-    return hashlib.pbkdf2_hmac(
-        "sha256", passphrase.encode("utf-8"), salt, iterations, dklen=KEY_BYTES
-    )
+    _check_passphrase(passphrase)
+    salt = _check_salt(salt)
+    iterations = _check_iterations(iterations)
+    try:
+        return hashlib.pbkdf2_hmac(
+            "sha256", passphrase.encode("utf-8"), salt, iterations, dklen=KEY_BYTES
+        )
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise SyncError("key derivation failed") from exc
+
+
+def _validate_payload(payload, depth: int = 0) -> None:
+    if depth > 100:
+        raise SyncError("payload is nested too deeply")
+    if isinstance(payload, dict):
+        for key, value in payload.items():
+            if not isinstance(key, str):
+                raise SyncError("payload object keys must be strings")
+            _validate_payload(value, depth + 1)
+    elif isinstance(payload, list):
+        for value in payload:
+            _validate_payload(value, depth + 1)
+    elif isinstance(payload, float):
+        if not math.isfinite(payload):
+            raise SyncError("payload numbers must be finite")
+    elif payload is None or isinstance(payload, (str, bool)) or _is_int(payload):
+        return
+    else:
+        raise SyncError(f"payload contains a non-JSON value: {type(payload).__name__}")
 
 
 def _aad(meta: dict) -> bytes:
@@ -132,6 +230,52 @@ def _meta_of(envelope: dict) -> dict:
     return {k: envelope[k] for k in ("v", "ns", "id", "ver", "ts", "kdf")}
 
 
+def _validate_envelope(envelope) -> tuple:
+    """Schema-validate an untrusted envelope before any field is used.
+
+    Returns (salt, nonce, ct) decoded. Raises MalformedEnvelopeError /
+    UnsupportedVersionError; never derives a key or builds AAD.
+    """
+    if not isinstance(envelope, dict):
+        raise MalformedEnvelopeError("envelope is not a JSON object")
+    if set(envelope) != _ENVELOPE_FIELDS:
+        raise MalformedEnvelopeError(
+            f"envelope fields must be exactly {sorted(_ENVELOPE_FIELDS)}"
+        )
+    if not _is_int(envelope["v"]):
+        raise MalformedEnvelopeError("envelope v is not an integer")
+    if envelope["v"] != ENVELOPE_VERSION:
+        raise UnsupportedVersionError(f"unsupported envelope version {envelope['v']!r}")
+    _check_name(envelope["ns"], "namespace")
+    _check_name(envelope["id"], "record id")
+    if not _is_int(envelope["ver"]) or not 1 <= envelope["ver"] <= _VERSION_MAX:
+        raise MalformedEnvelopeError("envelope ver is not a positive integer")
+    _check_ts(envelope["ts"])
+    kdf = envelope["kdf"]
+    if not isinstance(kdf, dict) or set(kdf) != _KDF_FIELDS:
+        raise MalformedEnvelopeError("envelope kdf block must have exactly name/iter/salt")
+    if not isinstance(kdf["name"], str):
+        raise MalformedEnvelopeError("envelope kdf name is not text")
+    if kdf["name"] != KDF_NAME:
+        raise UnsupportedVersionError(f"unsupported kdf {kdf['name']!r}")
+    if not _is_int(kdf["iter"]) or kdf["iter"] < 1:
+        raise MalformedEnvelopeError("envelope kdf iter is not a positive integer")
+    if kdf["iter"] > KDF_ITERATIONS_MAX:
+        raise UnsupportedVersionError(
+            f"kdf iterations {kdf['iter']} exceed the supported cap {KDF_ITERATIONS_MAX}"
+        )
+    salt = _b64d(kdf["salt"], "kdf.salt", max_bytes=SALT_BYTES_MAX)
+    if len(salt) < SALT_BYTES:
+        raise MalformedEnvelopeError("envelope kdf salt is too short")
+    nonce = _b64d(envelope["nonce"], "nonce", max_bytes=NONCE_BYTES)
+    if len(nonce) != NONCE_BYTES:
+        raise MalformedEnvelopeError("envelope nonce has the wrong length")
+    ct = _b64d(envelope["ct"], "ct", max_bytes=PAYLOAD_MAX_BYTES + 16)
+    if len(ct) < 16:  # GCM tag alone is 16 bytes
+        raise MalformedEnvelopeError("envelope ct is too short")
+    return salt, nonce, ct
+
+
 def encrypt_record(
     passphrase: str,
     namespace: str,
@@ -143,16 +287,26 @@ def encrypt_record(
     updated_at: Optional[str] = None,
 ) -> dict:
     """Encrypt one payload dict into a version-1 envelope."""
+    _check_passphrase(passphrase)
     _check_name(namespace, "namespace")
     _check_name(record_id, "record id")
     if not isinstance(payload, dict):
         raise SyncError("payload must be a JSON object (dict)")
-    if not isinstance(version, int) or version < 1:
+    _validate_payload(payload)
+    if not _is_int(version) or not 1 <= version <= _VERSION_MAX:
         raise SyncError("version must be a positive integer")
-    plaintext = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    iterations = _check_iterations(iterations)
+    if updated_at is not None:
+        _check_ts(updated_at, "updated_at")
+    try:
+        plaintext = json.dumps(
+            payload, separators=(",", ":"), ensure_ascii=False
+        ).encode("utf-8")
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise SyncError("payload is not JSON-serializable") from exc
     if len(plaintext) > PAYLOAD_MAX_BYTES:
         raise SyncError("payload exceeds the 1 MiB sync limit")
-    salt = new_salt() if salt is None else salt
+    salt = new_salt() if salt is None else _check_salt(salt)
     meta = {
         "v": ENVELOPE_VERSION,
         "ns": namespace,
@@ -178,32 +332,17 @@ def decrypt_record(
     Raises UnsupportedVersionError, MalformedEnvelopeError, or
     IntegrityError; never returns partial plaintext.
     """
-    if not isinstance(envelope, dict):
-        raise MalformedEnvelopeError("envelope is not a JSON object")
-    for field in ("v", "ns", "id", "ver", "ts", "kdf", "nonce", "ct"):
-        if field not in envelope:
-            raise MalformedEnvelopeError(f"envelope is missing field {field}")
-    if envelope["v"] != ENVELOPE_VERSION:
-        raise UnsupportedVersionError(f"unsupported envelope version {envelope['v']!r}")
-    _check_name(envelope["ns"], "namespace")
-    _check_name(envelope["id"], "record id")
-    if expect_namespace is not None and envelope["ns"] != expect_namespace:
-        raise IntegrityError("envelope namespace does not match the requested record")
-    if expect_record_id is not None and envelope["id"] != expect_record_id:
-        raise IntegrityError("envelope record id does not match the requested record")
-    if not isinstance(envelope["ver"], int) or envelope["ver"] < 1:
-        raise MalformedEnvelopeError("envelope ver is not a positive integer")
-    kdf = envelope["kdf"]
-    if not isinstance(kdf, dict) or not {"name", "iter", "salt"} <= set(kdf):
-        raise MalformedEnvelopeError("envelope kdf block is incomplete")
-    if kdf["name"] != KDF_NAME:
-        raise UnsupportedVersionError(f"unsupported kdf {kdf['name']!r}")
-    salt = _b64d(kdf["salt"], "kdf.salt")
-    nonce = _b64d(envelope["nonce"], "nonce")
-    ct = _b64d(envelope["ct"], "ct")
-    if len(nonce) != NONCE_BYTES:
-        raise MalformedEnvelopeError("envelope nonce has the wrong length")
-    key = derive_key(passphrase, salt, int(kdf["iter"]))
+    _check_passphrase(passphrase)
+    salt, nonce, ct = _validate_envelope(envelope)
+    if expect_namespace is not None:
+        _check_name(expect_namespace, "namespace")
+        if envelope["ns"] != expect_namespace:
+            raise IntegrityError("envelope namespace does not match the requested record")
+    if expect_record_id is not None:
+        _check_name(expect_record_id, "record id")
+        if envelope["id"] != expect_record_id:
+            raise IntegrityError("envelope record id does not match the requested record")
+    key = derive_key(passphrase, salt, envelope["kdf"]["iter"])
     try:
         plaintext = AESGCM(key).decrypt(nonce, ct, _aad(_meta_of(envelope)))
     except InvalidTag as exc:
@@ -223,7 +362,10 @@ class BlobStore(Protocol):
     """Transport-agnostic envelope storage.
 
     Adapters move opaque envelope JSON only; none of them ever sees a
-    passphrase, a key, or plaintext.
+    passphrase, a key, or plaintext. Adapters may additionally offer
+    compare_and_put(namespace, record_id, envelope, expected_ct) ->
+    bool, an atomic conditional write used by SyncClient.push to
+    avoid silently losing a concurrent write.
     """
 
     def put(self, namespace: str, record_id: str, envelope: dict) -> None: ...
@@ -236,7 +378,45 @@ class BlobStore(Protocol):
 def _blob_name(namespace: str, record_id: str) -> str:
     _check_name(namespace, "namespace")
     _check_name(record_id, "record id")
-    return f"{namespace}--{record_id}.json"
+    # Length-prefixed namespace: names may contain "--", so a plain
+    # f"{ns}--{id}" separator is ambiguous ("a--b"/"c" vs "a"/"b--c"
+    # collided). The prefix makes the split unambiguous.
+    return f"{len(namespace)}-{namespace}--{record_id}.json"
+
+
+def _blob_prefix(namespace: str) -> str:
+    _check_name(namespace, "namespace")
+    return f"{len(namespace)}-{namespace}--"
+
+
+def _ids_from_names(names, namespace: str) -> list:
+    prefix = _blob_prefix(namespace)
+    ids = []
+    for name in names:
+        if name.startswith(prefix) and name.endswith(".json"):
+            record_id = name[len(prefix):-len(".json")]
+            if NAME_PATTERN.match(record_id):
+                ids.append(record_id)
+    return sorted(ids)
+
+
+def _envelope_bytes(envelope) -> bytes:
+    try:
+        raw = json.dumps(envelope).encode("utf-8")
+    except (TypeError, ValueError) as exc:
+        raise StoreError("envelope is not JSON-serializable") from exc
+    if len(raw) > ENVELOPE_MAX_BYTES:
+        raise StoreError("envelope exceeds the size limit")
+    return raw
+
+
+def _parse_envelope_bytes(raw: bytes, source: str):
+    if len(raw) > ENVELOPE_MAX_BYTES:
+        raise MalformedEnvelopeError(f"{source} exceeds the envelope size limit")
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise StoreError(f"cannot read {source}: not valid JSON") from exc
 
 
 class MemoryBlobStore:
@@ -244,70 +424,144 @@ class MemoryBlobStore:
 
     def __init__(self):
         self._blobs = {}
+        self._lock = threading.Lock()
 
     def put(self, namespace, record_id, envelope):
-        self._blobs[_blob_name(namespace, record_id)] = json.loads(json.dumps(envelope))
+        stored = _parse_envelope_bytes(_envelope_bytes(envelope), "envelope")
+        with self._lock:
+            self._blobs[_blob_name(namespace, record_id)] = stored
+
+    def compare_and_put(self, namespace, record_id, envelope, expected_ct):
+        stored = _parse_envelope_bytes(_envelope_bytes(envelope), "envelope")
+        name = _blob_name(namespace, record_id)
+        with self._lock:
+            current = self._blobs.get(name)
+            if current is None:
+                current_ct = None
+            elif isinstance(current, dict):
+                current_ct = current.get("ct")
+            else:
+                current_ct = object()  # never matches an expected ct
+            if current_ct != expected_ct:
+                return False
+            self._blobs[name] = stored
+            return True
 
     def get(self, namespace, record_id):
-        try:
-            return json.loads(json.dumps(self._blobs[_blob_name(namespace, record_id)]))
-        except KeyError:
-            raise RecordNotFoundError(f"no record {namespace}/{record_id}") from None
+        name = _blob_name(namespace, record_id)
+        with self._lock:
+            raw = self._blobs.get(name)
+        if raw is None:
+            raise RecordNotFoundError(f"no record {namespace}/{record_id}")
+        if isinstance(raw, (bytes, bytearray)):
+            return _parse_envelope_bytes(bytes(raw), name)
+        # Round-trip through JSON so callers get a detached copy and
+        # non-serializable plants fail typed, with the size cap.
+        return _parse_envelope_bytes(_envelope_bytes(raw), name)
 
     def list_ids(self, namespace):
-        prefix = f"{namespace}--"
-        return sorted(
-            name[len(prefix):-len(".json")]
-            for name in self._blobs
-            if name.startswith(prefix)
-        )
+        with self._lock:
+            names = list(self._blobs)
+        return _ids_from_names(names, namespace)
 
 
 class LocalDirBlobStore:
     """Directory store: a LAN share, a synced folder, a USB stick.
 
-    Writes are atomic (temp file + rename in the same directory) so a
-    reader never observes a half-written envelope.
+    Writes are atomic (unique temp file + rename in the same
+    directory) so a reader never observes a half-written envelope
+    and concurrent writers never share a temp path.
     """
 
     def __init__(self, root):
         self.root = Path(root)
-        self.root.mkdir(parents=True, exist_ok=True)
+        try:
+            self.root.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise StoreError(f"cannot create store directory: {exc}") from exc
+        self._lock = threading.Lock()
+
+    def _write(self, target: Path, raw: bytes) -> None:
+        tmp = target.with_name(
+            f".{target.name}.{os.getpid()}.{secrets.token_hex(8)}.tmp"
+        )
+        try:
+            tmp.write_bytes(raw)
+            os.replace(tmp, target)
+        except OSError as exc:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise StoreError(f"cannot write {target.name}: {exc}") from exc
 
     def put(self, namespace, record_id, envelope):
         target = self.root / _blob_name(namespace, record_id)
-        tmp = target.with_suffix(".tmp")
-        tmp.write_text(json.dumps(envelope), encoding="utf-8")
-        os.replace(tmp, target)
+        self._write(target, _envelope_bytes(envelope))
+
+    def compare_and_put(self, namespace, record_id, envelope, expected_ct):
+        target = self.root / _blob_name(namespace, record_id)
+        raw = _envelope_bytes(envelope)
+        with self._lock:
+            current_ct = None
+            if target.is_file():
+                try:
+                    parsed = json.loads(target.read_bytes()[:ENVELOPE_MAX_BYTES + 1])
+                except (OSError, ValueError):
+                    parsed = None
+                current_ct = parsed.get("ct") if isinstance(parsed, dict) else object()
+            if current_ct != expected_ct:
+                return False
+            self._write(target, raw)
+            return True
 
     def get(self, namespace, record_id):
         target = self.root / _blob_name(namespace, record_id)
-        if not target.is_file():
-            raise RecordNotFoundError(f"no record {namespace}/{record_id}")
         try:
-            return json.loads(target.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
+            with target.open("rb") as handle:
+                raw = handle.read(ENVELOPE_MAX_BYTES + 1)
+        except FileNotFoundError:
+            raise RecordNotFoundError(f"no record {namespace}/{record_id}") from None
+        except OSError as exc:
             raise StoreError(f"cannot read {target.name}: {exc}") from exc
+        return _parse_envelope_bytes(raw, target.name)
 
     def list_ids(self, namespace):
-        prefix = f"{namespace}--"
-        return sorted(
-            p.name[len(prefix):-len(".json")]
-            for p in self.root.glob(f"{prefix}*.json")
-        )
+        prefix = _blob_prefix(namespace)
+        try:
+            names = [p.name for p in self.root.glob(f"{prefix}*.json")]
+        except OSError as exc:
+            raise StoreError(f"cannot list store directory: {exc}") from exc
+        return _ids_from_names(names, namespace)
 
 
 class WebDavBlobStore:
     """WebDAV store (Nextcloud, a NAS, any RFC 4918 server).
 
     The server only ever receives envelope JSON: ciphertext plus the
-    routing metadata documented at the top of this module.
+    routing metadata documented at the top of this module. HTTPS is
+    required so basic-auth credentials never travel in plaintext;
+    pass allow_http=True only for a trusted local test server.
     """
 
     def __init__(self, base_url: str, username: Optional[str] = None,
-                 password: Optional[str] = None, timeout: float = 30.0):
+                 password: Optional[str] = None, timeout: float = 30.0,
+                 allow_http: bool = False):
         import httpx  # lazy: only WebDAV users pay the import
 
+        if not isinstance(base_url, str) or not base_url:
+            raise SyncError("webdav base_url must be a non-empty string")
+        scheme = urlparse(base_url).scheme.lower()
+        if scheme != "https" and not (allow_http and scheme == "http"):
+            raise SyncError(
+                "webdav base_url must use https (pass allow_http=True "
+                "only for a trusted local test server)"
+            )
+        for label, value in (("username", username), ("password", password)):
+            if value is not None and not isinstance(value, str):
+                raise SyncError(f"webdav {label} must be a string")
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
+            raise SyncError("webdav timeout must be a positive number")
         auth = (username, password) if username is not None else None
         # trust_env=False: never route envelope traffic (or the
         # WebDAV credentials) through a proxy from the environment.
@@ -327,24 +581,35 @@ class WebDavBlobStore:
 
     def put(self, namespace, record_id, envelope):
         name = _blob_name(namespace, record_id)
-        resp = self._request("PUT", name, content=json.dumps(envelope).encode("utf-8"),
+        resp = self._request("PUT", name, content=_envelope_bytes(envelope),
                              headers={"Content-Type": "application/json"})
         if resp.status_code not in (200, 201, 204):
             raise StoreError(f"webdav PUT {name} -> {resp.status_code}")
 
     def get(self, namespace, record_id):
+        import httpx
+
         name = _blob_name(namespace, record_id)
-        resp = self._request("GET", name)
-        if resp.status_code == 404:
-            raise RecordNotFoundError(f"no record {namespace}/{record_id}")
-        if resp.status_code != 200:
-            raise StoreError(f"webdav GET {name} -> {resp.status_code}")
         try:
-            return resp.json()
-        except ValueError as exc:
-            raise StoreError(f"webdav GET {name} returned non-JSON") from exc
+            with self._client.stream("GET", name) as resp:
+                if resp.status_code == 404:
+                    raise RecordNotFoundError(f"no record {namespace}/{record_id}")
+                if resp.status_code != 200:
+                    raise StoreError(f"webdav GET {name} -> {resp.status_code}")
+                chunks, total = [], 0
+                for chunk in resp.iter_bytes():
+                    total += len(chunk)
+                    if total > ENVELOPE_MAX_BYTES:
+                        raise MalformedEnvelopeError(
+                            f"webdav {name} exceeds the envelope size limit"
+                        )
+                    chunks.append(chunk)
+        except httpx.HTTPError as exc:
+            raise StoreError(f"webdav GET {name} failed: {exc}") from exc
+        return _parse_envelope_bytes(b"".join(chunks), f"webdav {name}")
 
     def list_ids(self, namespace):
+        _check_name(namespace, "namespace")
         # Minimal PROPFIND: Depth 1 on the collection, parse hrefs.
         resp = self._request(
             "PROPFIND", "", headers={"Depth": "1"},
@@ -352,13 +617,11 @@ class WebDavBlobStore:
         )
         if resp.status_code not in (200, 207):
             raise StoreError(f"webdav PROPFIND -> {resp.status_code}")
-        prefix = f"{namespace}--"
-        ids = []
-        for href in re.findall(r"<[^:>]*:?href>([^<]+)</[^:>]*:?href>", resp.text):
-            name = href.rstrip("/").rsplit("/", 1)[-1]
-            if name.startswith(prefix) and name.endswith(".json"):
-                ids.append(name[len(prefix):-len(".json")])
-        return sorted(ids)
+        names = [
+            href.rstrip("/").rsplit("/", 1)[-1]
+            for href in re.findall(r"<[^:>]*:?href>([^<]+)</[^:>]*:?href>", resp.text)
+        ]
+        return _ids_from_names(names, namespace)
 
 
 class SyncClient:
@@ -367,34 +630,127 @@ class SyncClient:
     def __init__(self, store: BlobStore, passphrase: str, namespace: str,
                  salt: Optional[bytes] = None, iterations: int = KDF_ITERATIONS):
         _check_name(namespace, "namespace")
+        _check_passphrase(passphrase)
+        if store is None or not all(
+            callable(getattr(store, method, None)) for method in ("get", "put")
+        ):
+            raise SyncError("store must provide get() and put()")
         self.store = store
         self.passphrase = passphrase
         self.namespace = namespace
         # One salt per sync space: every record in the namespace
         # derives the same key, so a second device only needs the
         # passphrase plus any one envelope to join.
-        self.salt = salt if salt is not None else new_salt()
-        self.iterations = iterations
+        self.salt = new_salt() if salt is None else _check_salt(salt)
+        self.iterations = _check_iterations(iterations)
+
+    def _store_get(self, record_id: str):
+        try:
+            return self.store.get(self.namespace, record_id)
+        except SyncError:
+            raise
+        except OSError as exc:
+            raise StoreError(f"store get failed: {exc}") from exc
+
+    def _store_put(self, record_id: str, envelope: dict) -> None:
+        try:
+            self.store.put(self.namespace, record_id, envelope)
+        except SyncError:
+            raise
+        except OSError as exc:
+            raise StoreError(f"store put failed: {exc}") from exc
 
     def push(self, record_id: str, payload: dict) -> dict:
-        """Encrypt and store payload as the next version of record_id."""
-        try:
-            current = self.store.get(self.namespace, record_id)
-            next_version = int(current.get("ver", 0)) + 1
-            salt = _b64d(current["kdf"]["salt"], "kdf.salt")
-            iterations = int(current["kdf"]["iter"])
-        except RecordNotFoundError:
-            next_version, salt, iterations = 1, self.salt, self.iterations
-        envelope = encrypt_record(
-            self.passphrase, self.namespace, record_id, payload,
-            version=next_version, salt=salt, iterations=iterations,
+        """Encrypt and store payload as the next version of record_id.
+
+        The current remote envelope is authenticated (decrypted)
+        before its version or KDF parameters are adopted; a forged or
+        downgraded current envelope raises IntegrityError and nothing
+        is written. Adopted iterations never drop below this client's
+        configured floor. Concurrent writes are detected via
+        compare_and_put where the store supports it, else via bounded
+        verify-and-retry; after _PUSH_ATTEMPTS lost races this raises
+        StoreError instead of silently overwriting.
+        """
+        _check_name(record_id, "record id")
+        if not isinstance(payload, dict):
+            raise SyncError("payload must be a JSON object (dict)")
+        compare_and_put = getattr(self.store, "compare_and_put", None)
+        if not callable(compare_and_put):
+            compare_and_put = None
+        for _attempt in range(_PUSH_ATTEMPTS):
+            missing = object()
+            try:
+                current = self._store_get(record_id)
+            except RecordNotFoundError:
+                current = missing
+            if current is missing:
+                next_version, salt, iterations, expected_ct = (
+                    1, self.salt, self.iterations, None,
+                )
+            else:
+                # Validate, then authenticate, before adopting anything.
+                salt, _nonce, _ct = _validate_envelope(current)
+                decrypt_record(
+                    self.passphrase, current,
+                    expect_namespace=self.namespace, expect_record_id=record_id,
+                )
+                next_version = current["ver"] + 1
+                iterations = max(current["kdf"]["iter"], self.iterations)
+                expected_ct = current["ct"]
+            envelope = encrypt_record(
+                self.passphrase, self.namespace, record_id, payload,
+                version=next_version, salt=salt, iterations=iterations,
+            )
+            if compare_and_put is not None:
+                try:
+                    written = compare_and_put(
+                        self.namespace, record_id, envelope, expected_ct
+                    )
+                except SyncError:
+                    raise
+                except OSError as exc:
+                    raise StoreError(f"store compare_and_put failed: {exc}") from exc
+                if written:
+                    try:
+                        stored = self._store_get(record_id)
+                    except RecordNotFoundError:
+                        continue
+                    _validate_envelope(stored)
+                    if stored["ct"] == envelope["ct"]:
+                        return envelope
+                continue  # lost a race: re-read, re-authenticate, retry
+            # No CAS: confirm nothing changed since our read, write,
+            # then verify the stored envelope is ours; retry bounded.
+            try:
+                again = self._store_get(record_id)
+                unchanged = (
+                    _validate_envelope(again) is not None
+                    and again["ct"] == expected_ct
+                )
+            except RecordNotFoundError:
+                unchanged = expected_ct is None
+            if not unchanged:
+                continue
+            self._store_put(record_id, envelope)
+            try:
+                stored = self._store_get(record_id)
+            except RecordNotFoundError:
+                continue
+            _validate_envelope(stored)
+            if stored["ct"] == envelope["ct"]:
+                return envelope
+            # Someone else's write landed after ours; loop re-reads
+            # and authenticates it before writing the next version.
+        raise StoreError(
+            f"push of {record_id} kept losing concurrent-write races "
+            f"after {_PUSH_ATTEMPTS} attempts"
         )
-        self.store.put(self.namespace, record_id, envelope)
-        return envelope
 
     def pull(self, record_id: str) -> tuple:
         """Return (payload, version, updated_at) for record_id."""
-        envelope = self.store.get(self.namespace, record_id)
+        _check_name(record_id, "record id")
+        envelope = self._store_get(record_id)
         payload = decrypt_record(
             self.passphrase, envelope,
             expect_namespace=self.namespace, expect_record_id=record_id,
@@ -402,10 +758,31 @@ class SyncClient:
         return payload, envelope["ver"], envelope["ts"]
 
     def pull_if_newer(self, record_id: str, local_version: int,
-                      local_ts: str = "") -> Optional[tuple]:
-        """Pull only when the remote (ver, ts) beats the local pair."""
-        envelope = self.store.get(self.namespace, record_id)
-        if (envelope["ver"], envelope["ts"]) <= (local_version, local_ts):
+                      local_ts: str = "", local_ct: str = "") -> Optional[tuple]:
+        """Pull only when the remote (ver, ts, ct) beats the local tuple.
+
+        The ct component is the deterministic tie-break for equal
+        (ver, ts) divergent writes; pass the local envelope's ct for
+        an exact comparison. The remote envelope is schema-validated
+        before any comparison, and authenticated before its payload
+        is returned.
+        """
+        _check_name(record_id, "record id")
+        if not _is_int(local_version) or not 0 <= local_version <= _VERSION_MAX:
+            raise SyncError("local_version must be a non-negative integer")
+        if local_ts != "":
+            _check_ts(local_ts, "local_ts")
+        if not isinstance(local_ct, str):
+            raise SyncError("local_ct must be a string")
+        if local_ct:
+            _b64d(local_ct, "local_ct", max_bytes=PAYLOAD_MAX_BYTES + 16)
+        envelope = self._store_get(record_id)
+        _validate_envelope(envelope)
+        if envelope["ns"] != self.namespace or envelope["id"] != record_id:
+            raise IntegrityError("envelope does not match the requested record")
+        if (envelope["ver"], envelope["ts"], envelope["ct"]) <= (
+            local_version, local_ts, local_ct
+        ):
             return None
         payload = decrypt_record(
             self.passphrase, envelope,

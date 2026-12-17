@@ -147,7 +147,7 @@ def test_memory_store_client_lww():
     payload, version, _ = alice.pull("rec-1")
     assert (payload, version) == ({"v": "two"}, 2)
     # Not newer than what we already have -> None, no decrypt needed.
-    assert alice.pull_if_newer("rec-1", local_version=2, local_ts=env2["ts"]) is None
+    assert alice.pull_if_newer("rec-1", local_version=2, local_ts=env2["ts"], local_ct=env2["ct"]) is None
     newer = alice.pull_if_newer("rec-1", local_version=1)
     assert newer[0] == {"v": "two"}
     assert store.list_ids("fleet-memory") == ["rec-1"]
@@ -175,7 +175,7 @@ def test_local_dir_store_round_trip(tmp_path):
     assert sync.pull("rec-1")[0] == PAYLOAD
     # Only envelope JSON on disk, no plaintext, no temp files left.
     files = sorted(p.name for p in (tmp_path / "sync").iterdir())
-    assert files == ["fleet-memory--rec-1.json", "fleet-memory--rec-2.json"]
+    assert files == ["12-fleet-memory--rec-1.json", "12-fleet-memory--rec-2.json"]
     assert "fleet memory" not in (tmp_path / "sync" / files[0]).read_text()
     with pytest.raises(RecordNotFoundError):
         store.get("fleet-memory", "missing")
@@ -226,3 +226,310 @@ def test_envelope_is_json_serializable_and_detached():
     envelope["ct"] = "tampered-locally"
     # Mutating the returned dict must not corrupt the stored blob.
     assert store.get("fleet-memory", "rec-1") == snapshot
+
+
+# --- Regression tests for wuse review of PR #302 (B1-B5 + minors) ---
+
+def _plant(store, namespace, record_id, envelope):
+    store._blobs[e2e_sync._blob_name(namespace, record_id)] = envelope
+
+
+def test_b1_push_rejects_forged_current_and_writes_nothing():
+    store = MemoryBlobStore()
+    fake = make_envelope(version=5)
+    fake["kdf"]["iter"] = 1
+    fake["ct"] = e2e_sync._b64e(b"\x00" * 32)
+    _plant(store, "fleet-memory", "rec-1", fake)
+    with pytest.raises(IntegrityError):
+        client(store).push("rec-1", {"v": "new"})
+    assert store.get("fleet-memory", "rec-1") == fake  # untouched
+
+
+def test_b1_push_never_adopts_iter_below_client_floor():
+    store = MemoryBlobStore()
+    weak = encrypt_record(PASS, "fleet-memory", "rec-1", {"v": 1},
+                          version=1, iterations=10)
+    _plant(store, "fleet-memory", "rec-1", weak)
+    env = client(store).push("rec-1", {"v": 2})  # client floor is FAST
+    assert env["ver"] == 2
+    assert env["kdf"]["iter"] == FAST
+    assert decrypt_record(PASS, env) == {"v": 2}
+
+
+@pytest.mark.parametrize("bad_iter", [2_000_000_000, 10_000_001, "1000", 1000.0, True, None, {}, []])
+def test_b2_b3_iter_validated_before_deriving(bad_iter):
+    envelope = make_envelope()
+    envelope["kdf"]["iter"] = bad_iter
+    with pytest.raises(SyncError):
+        decrypt_record(PASS, envelope)
+
+
+@pytest.mark.parametrize("mutate", [
+    lambda e: e["kdf"].update(salt=e2e_sync._b64e(b"\x01" * 8)),       # salt too short
+    lambda e: e["kdf"].update(salt=e2e_sync._b64e(b"\x01" * 65)),      # salt too long
+    lambda e: e.update(ct=e2e_sync._b64e(b"\x01" * (e2e_sync.PAYLOAD_MAX_BYTES + 17))),
+    lambda e: e.update(ct="A" * (e2e_sync.PAYLOAD_MAX_BYTES * 2)),     # encoded cap first
+    lambda e: e.update(nonce=e2e_sync._b64e(b"\x01" * 13)),
+    lambda e: e.update(extra="field"),                                  # unknown field
+    lambda e: e["kdf"].update(extra=1),                                 # unknown kdf field
+    lambda e: e.update(ct=e["ct"] + "=="),                              # non-canonical b64
+    lambda e: e.update(ts="garbage"),
+    lambda e: e.update(ts=123),
+    lambda e: e.update(ts="2026-13-40T99:99:99Z"),
+    lambda e: e.update(ver=True),
+    lambda e: e.update(ver="3"),
+    lambda e: e.update(v=True),
+    lambda e: e.update(v="1"),
+    lambda e: e.update(ns=123),
+    lambda e: e.update(kdf="pbkdf2"),
+    lambda e: e.update(kdf={"name": "pbkdf2-sha256", "iter": FAST}),
+])
+def test_b2_b3_bad_envelope_shapes_fail_typed(mutate):
+    envelope = make_envelope()
+    mutate(envelope)
+    with pytest.raises(SyncError):
+        decrypt_record(PASS, envelope)
+
+
+@pytest.mark.parametrize("bad", [[], "envelope", 42, True])
+def test_b3_non_dict_envelope_every_entry(bad):
+    store = MemoryBlobStore()
+    _plant(store, "fleet-memory", "rec-1", bad)
+    sync = client(store)
+    with pytest.raises(SyncError):
+        decrypt_record(PASS, bad)
+    with pytest.raises(SyncError):
+        sync.pull("rec-1")
+    with pytest.raises(SyncError):
+        sync.pull_if_newer("rec-1", local_version=0)
+    with pytest.raises(SyncError):
+        sync.push("rec-1", {"v": 1})
+
+
+def test_b3_store_returning_none_fails_typed_on_push():
+    class NoneStore:
+        def get(self, ns, rid):
+            return None
+
+        def put(self, ns, rid, envelope):
+            raise AssertionError("must not write")
+
+        def list_ids(self, ns):
+            return []
+
+    sync = SyncClient(NoneStore(), PASS, "fleet-memory", iterations=FAST)
+    with pytest.raises(SyncError):
+        sync.push("rec-1", {"v": 1})
+    with pytest.raises(SyncError):
+        sync.pull("rec-1")
+    with pytest.raises(SyncError):
+        decrypt_record(PASS, None)
+
+
+@pytest.mark.parametrize("mutate", [
+    lambda e: e.pop("ver"),
+    lambda e: e.pop("ts"),
+    lambda e: e.update(ver="9"),
+    lambda e: e.update(ts=999),
+    lambda e: e.pop("kdf"),
+    lambda e: e["kdf"].update(iter="abc"),
+    lambda e: e["kdf"].update(iter={}),
+])
+def test_b3_store_controlled_shapes_fail_typed_on_client_paths(mutate):
+    store = MemoryBlobStore()
+    envelope = make_envelope()
+    mutate(envelope)
+    _plant(store, "fleet-memory", "rec-1", envelope)
+    sync = client(store)
+    with pytest.raises(SyncError):
+        sync.pull_if_newer("rec-1", local_version=0)
+    with pytest.raises(SyncError):
+        sync.push("rec-1", {"v": 1})
+    with pytest.raises(SyncError):
+        sync.pull("rec-1")
+
+
+@pytest.mark.parametrize("overrides", [
+    dict(passphrase=123), dict(passphrase=b"bytes"), dict(passphrase=None),
+    dict(payload={"x": object()}), dict(payload={1: "int key"}),
+    dict(payload={"x": float("nan")}),
+    dict(iterations="1000"), dict(iterations=True), dict(iterations=0),
+    dict(iterations=10_000_001), dict(salt="string-salt-1234"),
+    dict(salt=b"short"), dict(version=True), dict(version=1.5),
+    dict(updated_at=123), dict(updated_at="garbage"),
+    dict(namespace=123), dict(record_id=None),
+])
+def test_b3_encrypt_side_bad_inputs_fail_typed(overrides):
+    with pytest.raises(SyncError):
+        make_envelope(**overrides)
+
+
+def test_b3_client_and_pull_if_newer_bad_local_inputs():
+    store = MemoryBlobStore()
+    client(store).push("rec-1", {"v": 1})
+    sync = client(store)
+    for kwargs in (dict(local_version=True), dict(local_version="1"),
+                   dict(local_version=1, local_ts=123),
+                   dict(local_version=1, local_ts="garbage"),
+                   dict(local_version=1, local_ct=123)):
+        with pytest.raises(SyncError):
+            sync.pull_if_newer("rec-1", **kwargs)
+    with pytest.raises(SyncError):
+        SyncClient(store, 123, "fleet-memory", iterations=FAST)
+    with pytest.raises(SyncError):
+        SyncClient(store, PASS, "fleet-memory", iterations="1000")
+    with pytest.raises(SyncError):
+        SyncClient(None, PASS, "fleet-memory", iterations=FAST)
+
+
+def test_b4_blob_name_collision_pair_isolated():
+    store = MemoryBlobStore()
+    a = SyncClient(store, PASS, "a--b", iterations=FAST)
+    b = SyncClient(store, PASS, "a", iterations=FAST)
+    a.push("c", {"who": "first"})
+    b.push("b--c", {"who": "second"})
+    assert a.pull("c")[0] == {"who": "first"}
+    assert b.pull("b--c")[0] == {"who": "second"}
+    assert store.list_ids("a--b") == ["c"]
+    assert store.list_ids("a") == ["b--c"]
+    assert e2e_sync._blob_name("a--b", "c") != e2e_sync._blob_name("a", "b--c")
+
+
+def test_b5_local_dir_concurrent_puts_no_tmp_race(tmp_path):
+    import threading
+
+    store = LocalDirBlobStore(tmp_path / "sync")
+    envelope = make_envelope()
+    errors = []
+
+    def writer():
+        try:
+            for _ in range(10):
+                store.put("fleet-memory", "rec-1", envelope)
+        except Exception as exc:  # noqa: BLE001 - collected and asserted
+            errors.append(exc)
+
+    threads = [threading.Thread(target=writer) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []
+    assert store.get("fleet-memory", "rec-1") == envelope
+    assert [p.name for p in (tmp_path / "sync").iterdir()] == [
+        "12-fleet-memory--rec-1.json"
+    ]
+
+
+def test_b5_local_dir_oserror_wrapped_as_store_error(tmp_path, monkeypatch):
+    store = LocalDirBlobStore(tmp_path / "sync")
+
+    def boom(*args, **kwargs):
+        raise OSError("disk gone")
+
+    monkeypatch.setattr(e2e_sync.os, "replace", boom)
+    with pytest.raises(e2e_sync.StoreError):
+        store.put("fleet-memory", "rec-1", make_envelope())
+
+
+def test_b5_concurrent_push_retries_instead_of_losing_write():
+    # Interleave: the first compare_and_put is preceded by a competing
+    # authentic write, so our CAS must fail and push must retry at
+    # ver+1 rather than silently overwriting the competitor.
+    inner = MemoryBlobStore()
+    alice = client(inner)
+    alice.push("rec-1", {"v": "base"})
+    competitor = client(inner)
+
+    class RacingStore:
+        def __init__(self):
+            self.raced = False
+
+        def get(self, ns, rid):
+            return inner.get(ns, rid)
+
+        def put(self, ns, rid, envelope):
+            return inner.put(ns, rid, envelope)
+
+        def list_ids(self, ns):
+            return inner.list_ids(ns)
+
+        def compare_and_put(self, ns, rid, envelope, expected_ct):
+            if not self.raced:
+                self.raced = True
+                competitor.push(rid, {"v": "competitor"})
+            return inner.compare_and_put(ns, rid, envelope, expected_ct)
+
+    env = SyncClient(RacingStore(), PASS, "fleet-memory",
+                     iterations=FAST).push("rec-1", {"v": "mine"})
+    assert env["ver"] == 3  # base 1, competitor 2, retry 3: nothing lost
+    assert alice.pull("rec-1")[0] == {"v": "mine"}
+
+
+def test_b5_push_verify_retry_without_cas():
+    inner = MemoryBlobStore()
+    alice = client(inner)
+    alice.push("rec-1", {"v": "base"})
+    competitor = client(inner)
+
+    class RacingStore:  # no compare_and_put: verify-and-retry path
+        def __init__(self):
+            self.raced = False
+
+        def get(self, ns, rid):
+            return inner.get(ns, rid)
+
+        def put(self, ns, rid, envelope):
+            inner.put(ns, rid, envelope)
+            if not self.raced:
+                self.raced = True
+                competitor.push(rid, {"v": "competitor"})
+
+        def list_ids(self, ns):
+            return inner.list_ids(ns)
+
+    env = SyncClient(RacingStore(), PASS, "fleet-memory",
+                     iterations=FAST).push("rec-1", {"v": "mine"})
+    # base 1, our first write 2, competitor 3, verified retry 4.
+    assert env["ver"] == 4
+    assert alice.pull("rec-1")[0] == {"v": "mine"}
+
+
+def test_b5_equal_ver_ts_tie_breaks_by_ct():
+    store = MemoryBlobStore()
+    env_a = make_envelope(payload={"v": "a"}, version=2)
+    env_b = make_envelope(payload={"v": "b"}, version=2)
+    winner, loser = sorted([env_a, env_b], key=lambda e: e["ct"], reverse=True)
+    _plant(store, "fleet-memory", "rec-1", winner)
+    sync = client(store)
+    # Same (ver, ts), local ct is the loser's: winner is newer.
+    got = sync.pull_if_newer("rec-1", local_version=2,
+                             local_ts=winner["ts"], local_ct=loser["ct"])
+    assert got is not None and got[1] == 2
+    # Exact same tuple: not newer.
+    assert sync.pull_if_newer("rec-1", local_version=2,
+                              local_ts=winner["ts"],
+                              local_ct=winner["ct"]) is None
+
+
+def test_minor_webdav_http_requires_explicit_opt_in():
+    with pytest.raises(SyncError):
+        WebDavBlobStore("http://dav.example/sync", "user", "secret")
+    with pytest.raises(SyncError):
+        WebDavBlobStore("ftp://dav.example/sync", "user", "secret",
+                        allow_http=True)
+    store = WebDavBlobStore("http://127.0.0.1:8080/sync", "user", "secret",
+                            allow_http=True)
+    store._client.close()
+
+
+def test_b2_store_get_envelope_size_cap(tmp_path):
+    store = LocalDirBlobStore(tmp_path / "sync")
+    target = tmp_path / "sync" / e2e_sync._blob_name("fleet-memory", "rec-1")
+    target.write_bytes(b'{"ct": "' + b"A" * (e2e_sync.ENVELOPE_MAX_BYTES + 1) + b'"}')
+    with pytest.raises(SyncError):
+        store.get("fleet-memory", "rec-1")
+    target.write_text("[1, 2, 3]")
+    sync = client(store)
+    with pytest.raises(SyncError):
+        sync.pull("rec-1")

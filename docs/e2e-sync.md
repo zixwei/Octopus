@@ -33,31 +33,101 @@ PBKDF2-HMAC-SHA256 at 600,000 iterations (OWASP), 16-byte salt,
 32-byte key. Carrying the KDF block in the envelope means a second
 device joins with the passphrase alone.
 
+The envelope schema is exact: unknown top-level or `kdf` fields are
+rejected (no silent forward-compat ignoring; a future format bumps
+`v`), `v`/`ver`/`iter` must be real ints (bool/str/float rejected),
+`ts` must be ISO-8601 UTC (`YYYY-MM-DDTHH:MM:SSZ`), and base64url
+fields must be canonical unpadded encodings. Every envelope read from
+a store is schema-validated before any field is used for comparison,
+adoption, or AAD construction, on every entry path (`decrypt_record`,
+`push`, `pull`, `pull_if_newer`).
+
+Resource caps are checked before key derivation or large allocation,
+so a forged envelope cannot hang or exhaust the client: `iter` at
+most 10,000,000, decoded salt 16-64 bytes, decoded `ct` at most
+1 MiB payload + 16-byte tag, whole-envelope JSON at most 2 MiB in
+store `get` paths.
+
+`push` authenticates the current remote envelope (decrypts it) before
+adopting its version or KDF parameters; a forged current envelope
+raises `IntegrityError` and nothing is written. Adopted iterations
+are `max(current, client floor)`, so a relay can never force future
+writes below the client's configured strength.
+
 ## Stores
 
 `BlobStore` is the transport seam; adapters move opaque envelope
 JSON only:
 
 - `MemoryBlobStore` -- tests, embedded Hub.
-- `LocalDirBlobStore` -- LAN share / synced folder, atomic writes.
+- `LocalDirBlobStore` -- LAN share / synced folder, atomic writes
+  (unique temp file per put + rename; `OSError` surfaces as
+  `StoreError`).
 - `WebDavBlobStore` -- any RFC 4918 server (Nextcloud, NAS) over
   httpx, `trust_env=False` so credentials never ride an env proxy.
+  HTTPS is required so basic-auth credentials never travel in
+  plaintext; `allow_http=True` exists only for trusted local test
+  servers.
+
+Blob names length-prefix the namespace (`{len(ns)}-{ns}--{id}.json`)
+because names may contain `--`: a plain `{ns}--{id}` separator made
+`a--b`/`c` and `a`/`b--c` collide and silently overwrite each other.
+This renames blobs versus the first draft of this library; nothing
+was wired to Hub routes yet, so there is no deployed data to migrate.
 
 ## Conflicts
 
-Last-writer-wins on `(ver, ts)`. `SyncClient.push` reads the current
-remote envelope and writes `ver + 1`; `pull_if_newer` accepts only a
-strictly greater `(ver, ts)`. Deliberately simpler than vector
-clocks for a small fleet; a concurrent write shows up as a version
-jump greater than one.
+Last-writer-wins on `(ver, ts, ct)`. `SyncClient.push` reads and
+authenticates the current remote envelope and writes `ver + 1`;
+`pull_if_newer` accepts only a strictly greater `(ver, ts, ct)`
+tuple, so two divergent writes with equal `(ver, ts)` still resolve
+deterministically by ciphertext (pass the local envelope's `ct` as
+`local_ct` for an exact comparison). Deliberately simpler than vector
+clocks for a small fleet.
+
+Concurrency guarantee, stated exactly: `MemoryBlobStore` supports
+atomic `compare_and_put`; `LocalDirBlobStore` serializes
+`compare_and_put` per store instance, and `push` additionally
+verifies its write landed. Either way `push` detects a concurrent
+write and retries (bounded, then `StoreError`) instead of silently
+losing either payload. Stores without CAS
+(WebDAV) get a bounded verify-and-retry: re-check before writing and
+verify after, retrying if another write landed. That narrows the
+race window but cannot fully close it -- two truly simultaneous
+WebDAV pushes can still resolve to whichever PUT lands last, visible
+afterwards as a version that does not include the loser's payload.
+Callers that need stronger guarantees should serialize pushes per
+record or use a CAS-capable store.
+
+## Threat model notes
+
+- The store can suppress or roll back records. A client that persists
+  the highest `(ver, ts, ct)` it has seen detects rollback via
+  `pull_if_newer`; a fresh device joining with no local state cannot
+  distinguish an old authentic envelope from the latest one. That is
+  inherent without a trusted anchor (signed checkpoint, transparency
+  log) and is not solved here.
+- One salt per namespace means one derived key per namespace, with a
+  fresh random 96-bit nonce per encryption. Per NIST SP 800-38D
+  random-nonce guidance, a single key should stay well under ~2^32
+  encryptions; a fleet namespace will not approach that, but salt /
+  passphrase rotation is the remedy if a namespace ever grows large,
+  and rotation also bounds the value of a leaked passphrase. (Direct
+  `encrypt_record` calls use a fresh random salt per envelope unless
+  one is passed, so they do not share a key.)
+- PBKDF2-HMAC-SHA256 at 600,000 iterations is the current floor;
+  Argon2id would be stronger long-term and can arrive as a new
+  `kdf.name` under a future envelope version.
 
 ## Failure modes
 
 Typed exceptions, never partial plaintext: `IntegrityError` (wrong
 passphrase, tampering, AAD mismatch), `MalformedEnvelopeError`
-(missing/undecodable fields), `UnsupportedVersionError` (unknown
-envelope version or KDF), `RecordNotFoundError`, `StoreError`
-(transport).
+(missing/undecodable/oversized fields), `UnsupportedVersionError`
+(unknown envelope version, KDF, or iteration count above the cap),
+`RecordNotFoundError`, `StoreError` (transport, lost write races).
+Caller-side type errors (passphrase, payload, iterations, salt,
+timestamps) also raise `SyncError`, never raw `TypeError`/`ValueError`.
 
 ## Not yet done
 
