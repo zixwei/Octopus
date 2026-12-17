@@ -1072,6 +1072,22 @@ class ApiClient {
     return SkillIndexStatus.fromJson(data);
   }
 
+  /// GET /skills/auto-recommend: 自动推荐勾选状态 (默认关)。
+  Future<bool> getAutoRecommend() async {
+    final Map<String, dynamic> data = await get('/skills/auto-recommend');
+    return data['enabled'] == true;
+  }
+
+  /// PUT /skills/auto-recommend: 保存勾选; 勾选才自动推荐技能
+  /// (含危险技能, 推荐时带警告标注), 不勾选不自动推荐。
+  Future<bool> setAutoRecommend(bool enabled) async {
+    final Map<String, dynamic> data = await put(
+      '/skills/auto-recommend',
+      data: <String, dynamic>{'enabled': enabled},
+    );
+    return data['enabled'] == true;
+  }
+
   /// POST /skills/refresh: 手动查新 (Hub 条件请求, 失败保留旧清单)。
   Future<SkillIndexStatus> refreshSkillpedia() async {
     final Map<String, dynamic> data = await post('/skills/refresh');
