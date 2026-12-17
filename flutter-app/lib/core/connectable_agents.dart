@@ -74,7 +74,13 @@ class ConnectableAgentDef {
   /// 不发给产品, 未握手不算已连接, 更不能改成 API 模型档冒充。
   final bool nativeOnly;
 
+  /// 本体未支持 (真机自相矛盾修复): 入口只说明不支持 + 清理旧
+  /// 密钥, 不建成员档案、不生成连接码。判定只认注册表这一处,
+  /// 指引弹窗、添加成员入口、注册弹窗守卫都读它, 不各写一套。
   bool get isBodyUnsupported => bodyStatus == 'unsupported';
+
+  /// 能否从这个入口生成连接码: 本体未支持一律不能, 通用成员
+  /// 兜底也不行 (那正是冒充本体的假入口)。
   bool get canGenerateConnectCode => !isBodyUnsupported;
 }
 
