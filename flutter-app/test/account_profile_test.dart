@@ -1006,6 +1006,32 @@ void main() {
       );
     });
 
+    test('M-nested: nested hub-internal link is refused', () async {
+      final Directory tmp =
+          await Directory.systemTemp.createTemp('octopus-nested-link-');
+      addTearDown(() => tmp.delete(recursive: true));
+      final Directory legacy = await legacyWithData(tmp);
+      final Directory nested = Directory('${legacy.path}/sub/dir');
+      await nested.create(recursive: true);
+      final File outside = File('${tmp.path}/outside.txt');
+      await outside.writeAsString('outside');
+      if (!await tryLink('${nested.path}/evil', outside.path)) return;
+      expect(await hasLinkInHubInternalFiles(legacy.path), isTrue);
+      expect(
+        await adoptLegacyHubDataDir(
+          appDataDir: tmp.path,
+          profile: _profile('a'),
+          legacyOwner: _profile('a'),
+          separator: '/',
+        ),
+        LegacyAdoption.deferred,
+      );
+      expect(
+        await File('${legacy.path}/fleet.db').readAsString(),
+        'legacy-data',
+      );
+    });
+
     test('F4a: legacy dual-write failure does not undo the commit', () async {
       final _FakeFlow flow = _FakeFlow();
       final MemoryLoginStorage storage = MemoryLoginStorage()

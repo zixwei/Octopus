@@ -309,7 +309,13 @@ class EmbeddedHubController extends ChangeNotifier {
     // 切账号期间不许抢跑: 等切换完成再按新档案的目录启动,
     // 免得请求落到上一个账号的 Hub / 数据目录上。
     final Future<void>? switching = _switching;
-    if (switching != null) await switching;
+    if (switching != null) {
+      try {
+        await switching;
+      } catch (_) {
+        // 上一次切换失败不堵本次启动 (M-switch-queue)。
+      }
+    }
     if (_phase == EmbeddedHubPhase.ready) return;
     await (_starting ??= _startOnce().whenComplete(() => _starting = null));
   }

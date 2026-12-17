@@ -719,8 +719,13 @@ class _RootGateState extends ConsumerState<RootGate> {
       identity,
       listAgents: api.listAgents,
       bind: api.bindAgentIdentity,
+      stillCurrent: () =>
+          LoginController.profileOf(identity) ==
+              loginController.activeProfile &&
+          _hubUsable,
     );
     if (report.listFailed ||
+        report.aborted ||
         LoginController.profileOf(identity) !=
             loginController.activeProfile ||
         !_hubUsable) {

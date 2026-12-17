@@ -231,7 +231,7 @@ Future<bool> hasLinkInOctopusChain(String dataDir) async {
 /// hub-keys.env / fleet.db / hub.json / hub.lock / logs 任一是
 /// 链接, 本账号 Hub 就会读/写到另一个账号的密钥、数据库或
 /// 状态。返回 true = 发现链接, 必须拒启 (Python 启动器同样
-/// 全目录扫描拒绝, 这里先拦, 免得接管已运行 Hub 时先读了
+/// 全目录扫描拒绝, 这里同口径递归扫, 免得接管已运行 Hub 时先读了
 /// 链接指向的密钥/状态文件)。
 Future<bool> hasLinkInHubInternalFiles(String dataDir) async {
   final String separator = dataDir.contains('\\') ? '\\' : '/';
@@ -254,9 +254,24 @@ Future<bool> hasLinkInHubInternalFiles(String dataDir) async {
   ];
   try {
     await _assertNoLinkComponents(chain);
-    return false;
   } on StateError {
     return true;
+  }
+  // M-nested: 固定清单之外再全目录递归扫一遍 (与 Python 启动器
+  // validate_no_internal_links 同口径), 嵌套链接同样拒绝;
+  // followLinks: false 时链接目录只报 Link 本身, 不被跟随进去。
+  try {
+    final FileSystemEntityType type =
+        await FileSystemEntity.type(dataDir, followLinks: false);
+    if (type == FileSystemEntityType.link) return true;
+    if (type != FileSystemEntityType.directory) return false;
+    await for (final FileSystemEntity entity
+        in Directory(dataDir).list(recursive: true, followLinks: false)) {
+      if (entity is Link) return true;
+    }
+    return false;
+  } on FileSystemException {
+    return true; // 扫不完就不猜干净, fail-closed。
   }
 }
 

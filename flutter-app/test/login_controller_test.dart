@@ -473,5 +473,26 @@ void main() {
       expect(r.listFailed, isTrue);
       expect(r.bound, 0);
     });
+
+    test('M-bind: profile change mid-loop aborts remaining binds', () async {
+      final List<String> calls = <String>[];
+      int checks = 0;
+      final IdentityBindingReport r = await bindIdentityToMembers(
+        identity,
+        listAgents: () async => const <Agent>[
+          Agent(agentId: 'a', subscriptionStatus: 'valid'),
+          Agent(agentId: 'b', subscriptionStatus: 'valid'),
+          Agent(agentId: 'c', subscriptionStatus: 'valid'),
+        ],
+        bind: (String agentId, String vendor, String hash) async {
+          calls.add(agentId);
+          return <String, dynamic>{'created': true};
+        },
+        stillCurrent: () => ++checks == 1,
+      );
+      expect(calls, <String>['a']);
+      expect(r.bound, 1);
+      expect(r.aborted, isTrue);
+    });
   });
 }
