@@ -302,6 +302,7 @@ from app import search as search_service
 from app import memory_store as memory_service
 from app import cost_ledger as cost_service
 from app import api_adapter as adapter_service
+from app import auto_skill
 from app import skillpedia as skillpedia_service
 from app import skill_installs as skill_install_service
 from app import github_link as github_service
@@ -2012,7 +2013,7 @@ def create_task(body: TaskIn, auth=Depends(require_task_auth)):
             created_by_agent_id=auth.get("agent_id"),
             task_class=body.task_class,
             task_id=task_id,
-            body=body.body or None,
+            body=auto_skill.augment_body(body.body or None, body.body or body.title),
             client_idempotency_key=body.client_idempotency_key,
             level=wake_level,
             acceptance_criteria=body.acceptance_criteria,

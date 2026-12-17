@@ -1,0 +1,126 @@
+"""Automatic Skillpedia skill injection for dispatched instructions.
+
+When a user instruction is dispatched to an agent inside Octopus, the
+platform already holds the input text. Instead of making the agent
+remember to search Skillpedia, we search for it: extract keywords from
+the instruction, query the Skillpedia index, drop dangerous-risk
+skills, keep only results above a relevance threshold, and append a
+short summary block to the task body the agent receives.
+
+Design rules (owner directive 2026-12-17, model-API reviewed):
+- Summary only: slug, name, one-line description, stars, risk.
+  Never inject full skill text; the agent installs/fetches by slug.
+- Dangerous or unknown-risk skills are never auto-injected
+  (fail-closed, same predicate as install: skillpedia.is_dangerous_risk
+  via the entry view's ``dangerous`` flag).
+- Relevance threshold: low-confidence matches inject nothing.
+- Fail-open for dispatch: any search error returns "" and the task
+  goes out unchanged. Auto-injection must never block dispatch.
+- Kill switch: OCTOPUS_AUTO_SKILL=0 disables; OCTOPUS_AUTO_SKILL_MAX
+  caps injected skills (default 3, hard cap 5).
+- Stars are reputation/recognition, not a safety signal (STARS_NOTICE
+  is carried into the block verbatim).
+"""
+from __future__ import annotations
+
+import os
+import re
+
+from app import skillpedia as skillpedia_service
+
+MIN_SCORE = 15
+DEFAULT_MAX = 3
+HARD_MAX = 5
+MAX_BLOCK_CHARS = 1600
+MAX_DESC_CHARS = 160
+
+_STOP = {
+    "the", "a", "an", "and", "or", "to", "of", "for", "in", "on",
+    "with", "please", "help", "make", "do", "use", "using", "this",
+    "that", "it", "is", "are", "be", "me", "my", "we", "you",
+}
+_CJK_STOP = {"帮我", "请你", "一下", "这个", "那个", "什么", "怎么", "可以", "需要", "做一", "一个"}
+
+
+def enabled() -> bool:
+    return os.environ.get("OCTOPUS_AUTO_SKILL", "1").strip() != "0"
+
+
+def _max_skills() -> int:
+    try:
+        return max(0, min(int(os.environ.get("OCTOPUS_AUTO_SKILL_MAX", DEFAULT_MAX)), HARD_MAX))
+    except ValueError:
+        return DEFAULT_MAX
+
+
+def extract_keywords(text: str, limit: int = 12) -> list[str]:
+    """Latin words (>=3 chars, non-stop) + CJK bigrams, order-kept."""
+    if not isinstance(text, str) or not text.strip():
+        return []
+    seen: dict[str, None] = {}
+    for word in re.findall(r"[A-Za-z][A-Za-z0-9_-]{2,}", text.lower()):
+        if word not in _STOP:
+            seen.setdefault(word)
+    for run in re.findall(r"[\u4e00-\u9fff]{2,}", text):
+        for i in range(len(run) - 1):
+            bigram = run[i:i + 2]
+            if bigram not in _CJK_STOP:
+                seen.setdefault(bigram)
+    return list(seen)[:limit]
+
+
+def find_skills(instruction: str) -> list[dict]:
+    """Relevant, non-dangerous Skillpedia entries for an instruction."""
+    keywords = extract_keywords(instruction)
+    if not keywords or _max_skills() == 0:
+        return []
+    result = skillpedia_service.search(" ".join(keywords), limit=20)
+    picked = []
+    for entry in result.get("results", []):
+        if entry.get("dangerous"):
+            continue
+        if (entry.get("score") or 0) < MIN_SCORE:
+            continue
+        if not entry.get("slug"):
+            continue
+        picked.append(entry)
+        if len(picked) >= _max_skills():
+            break
+    return picked
+
+
+def render_block(skills: list[dict]) -> str:
+    if not skills:
+        return ""
+    lines = [
+        "",
+        "[Skillpedia 自动匹配技能] 平台已按你的任务自动搜索 Skillpedia, "
+        "以下技能可能适用. 需要时按 slug 安装/取用, 不适用就忽略:",
+    ]
+    for entry in skills:
+        desc = " ".join(str(entry.get("description") or "").split())[:MAX_DESC_CHARS]
+        stars = entry.get("stars")
+        star_text = f" ★{stars}" if isinstance(stars, int) else ""
+        lines.append(
+            f"- {entry.get('name') or entry['slug']} (slug: {entry['slug']})"
+            f"{star_text} risk={entry.get('risk') or 'unknown'}: {desc}")
+    lines.append(skillpedia_service.STARS_NOTICE)
+    block = "\n".join(lines)
+    return block[:MAX_BLOCK_CHARS]
+
+
+def inject(instruction: str) -> str:
+    """Injection block for an instruction, or "" (never raises)."""
+    if not enabled():
+        return ""
+    try:
+        return render_block(find_skills(instruction))
+    except Exception:
+        return ""
+
+
+def augment_body(body: str | None, instruction: str) -> str | None:
+    block = inject(instruction)
+    if not block:
+        return body
+    return f"{body}{block}" if body else block.strip()
