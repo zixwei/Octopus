@@ -270,3 +270,37 @@ def test_record_heartbeat_tenant_none_counts_reconnect():
         reconnect_event_id="evt-solo")
     row = db.get_agent("solo", tenant_id="tenant-a")
     assert row["reconnect_count"] == 1
+
+
+def test_ack_failure_disconnect_still_heartbeats(monkeypatch):
+    # F2-residual: disconnect entered via ack transient failure must
+    # initialise the keepalive clock; watch 502s afterwards still get
+    # plain heartbeat attempts at cadence.
+    calls = []
+    clock = [1000.0]
+    responses = iter([
+        (200, {"events": [{"delivery_id": "d1", "task_id": "t1"}],
+               "next_cursor": 1}),
+        (200, {"ok": True}),        # cycle heartbeat flush (plain)
+        (502, {"detail": "ack down"}),
+        (502, {"detail": "watch down"}),
+        (200, {"ok": True}),        # keepalive heartbeat
+        (401, {"detail": "revoked"}),
+    ])
+
+    def fake_request(method, path, body=None, hub=None, key=None, timeout=30):
+        calls.append((method, path, body))
+        return next(responses)
+
+    def fake_sleep(seconds):
+        clock[0] += 31.0
+
+    monkeypatch.setattr(ac, "request", fake_request)
+    monkeypatch.setattr(ac, "_watch_sleep", fake_sleep)
+    monkeypatch.setattr(ac.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(ac, "AGENT_ID", "guse")
+    args = SimpleNamespace(wait=25, since=0, limit=50, ack=True,
+                           loop=True, mark_working=False)
+    assert ac.cmd_watch(args) == 1
+    hb = [b for m, p, b in calls if p == "/agents/guse/heartbeat"]
+    assert len(hb) >= 2  # cycle flush + keepalive during disconnect

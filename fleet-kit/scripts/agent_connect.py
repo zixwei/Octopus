@@ -647,6 +647,7 @@ def cmd_watch(args) -> int:
                     if args.loop and a_status in _TRANSIENT_WATCH_STATUSES:
                         if not disconnected:
                             disconnect_reason = f"ack_status_{a_status}"
+                            disconnected_since = time.monotonic()
                         disconnected = True
                         ack_transient_failed = True
                         break
