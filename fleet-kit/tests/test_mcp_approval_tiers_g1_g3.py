@@ -1,4 +1,4 @@
-"""Regression matrix for the PR #298 re-review FAIL items G1-G3.
+"""Regression matrix for the PR #298 re-review FAIL items G1-G4.
 
 G1 in-text @全体 (Chinese @all alias) must not bypass the mention
    CONFIRM gate on any surface (MCP/REST blackboard/group).
@@ -7,6 +7,12 @@ G2 a consumed grant is never refunded after a handler failure that
    duplicate urgent effects on retry.
 G3 blacklist filler-word / joined / fullwidth / homoglyph variants
    are DENY and never approvable; benign names stay ALLOW.
+G4 blacklist gerund/past forms (terminating_user, purging_data,
+   paid_invoice) and their joined spellings (closingaccount,
+   purgedata, chargecustomer, wipeout) are DENY; joined matching is
+   symmetric truncated-stem in both directions plus single-token
+   substrings, with benign guards keeping repayment_report and
+   charge_calculator ALLOW.
 Minors: reserved-operation check is normalization-insensitive, and a
    blackboard duplicate (stored=false) refunds the grant.
 """
@@ -110,6 +116,72 @@ def test_g3_blacklist_filler_joined_and_homoglyph_variants():
                "account.read", "password_policy_read", "credential_list",
                "export_report", "delete_task"):
         assert not mcp_policy.is_blacklisted(op), op
+
+
+# --- G4: gerund/past + joined single-token matrix ----------------------------
+
+def test_g4_blacklist_gerund_past_and_joined_variants():
+    # Separated gerund/past forms of every class verb.
+    for op in ("terminating_user", "purging_data", "wiping_database",
+               "paying_invoice", "paid_invoice",
+               "destroying_account", "terminated_tenant",
+               "closed_account", "removed_user", "deleting_user",
+               "cancelling_subscription", "cancelled_subscription",
+               "changing_password", "resetting_password",
+               "exporting_credential", "exported_secret",
+               "charging_back", "paying_out", "paid_out",
+               "purged_data", "wiped_database", "refunded_payment"):
+        assert mcp_policy.is_blacklisted(op), op
+    # Joined spellings: truncated stems both directions for pair
+    # classes, single-token substrings for purge/wipe/pay/charge/
+    # refund/checkout classes.
+    for op in ("terminatinguser", "closingaccount", "removingusers",
+               "purgedata", "chargecustomer", "refundingpayment",
+               "wipeout",
+               "destroyingaccount", "deletinguser",
+               "cancellingsubscription", "subscriptioncancelling",
+               "changingpassword", "passwordchanging",
+               "resettingpassword", "passwordresetting",
+               "exportingcredentials", "credentialsexporting",
+               "chargingback", "chargedback", "backcharging",
+               "payingout", "paidout", "outpaying",
+               "purgingdata", "wipingdatabase",
+               "paidinvoice", "payinginvoice",
+               "checkoutorder", "checkingout", "checkedout", "payback",
+               "terminationuser", "destructionaccount",
+               "accounttermination", "accountdestruction",
+               "userremoval", "removaluser",
+               "closureaccount", "accountclosure",
+               "refundreport", "paymentreport", "repaymentpayment",
+               "chargebackreport"):
+        assert mcp_policy.is_blacklisted(op), op
+    # Benign guards: re-pay family, bare-charge read/calculate
+    # contexts, and names merely containing a stem (payload/payroll/
+    # display contain "pay", swipe contains "wip", charger/discharge
+    # contain "charg") stay ALLOW, separated and joined.
+    for op in ("repayment_report", "charge_calculator",
+               "repaymentreport", "chargecalculator",
+               "charge_report", "chargereport",
+               "repayment_plan", "repay_invoice", "repaid_invoice",
+               "payroll_report", "payrollreport",
+               "payload_read", "payloadread",
+               "display_report", "displayreport",
+               "swipe_card", "swipecard",
+               "charger_report", "chargerreport", "discharge_report",
+               "password_policy_read", "credential_list",
+               "export_report", "delete_task", "subscription_renew",
+               "account_read", "task_cancel"):
+        assert not mcp_policy.is_blacklisted(op), op
+
+
+def test_g4_blacklisted_variants_never_approvable(hub):
+    for op in ("terminating_user", "purging_data", "paid_invoice",
+               "closingaccount", "purgedata", "chargecustomer",
+               "wipeout"):
+        r = hub.post("/approvals", headers=MUSE_REST,
+                     json={"operation": op, "target": "x"})
+        assert r.status_code == 403, (op, r.text)
+        assert r.json()["detail"] == "operation_blacklisted"
 
 
 def test_g3_blacklisted_variants_never_approvable(hub):

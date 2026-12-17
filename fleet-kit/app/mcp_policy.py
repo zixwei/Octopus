@@ -15,8 +15,14 @@ Tiers, evaluated in this order (fail closed at every step):
    ``delete_the_account``, ``cancel_my_subscription``,
    ``passwordresetrequest``, ``deleteaccountnow``, ``accountdeletion``,
    ``chargeback``, ``payout``, ``pwd_reset``, fullwidth and homoglyph
-   spellings are all DENY. ``charge_calculator`` stays ALLOW (bare
-   ``charge`` only denies outside read/calculate contexts).
+   spellings are all DENY. Gerund/past forms (``terminating_user``,
+   ``purging_data``, ``paid_invoice``) and joined spellings of them
+   (``closingaccount``, ``purgedata``, ``chargecustomer``,
+   ``wipeout``) are DENY too: joined matching uses truncated stems in
+   both directions plus single-token substrings, with benign-span
+   guards so ``repayment_report`` and ``charge_calculator`` stay
+   ALLOW (bare ``charge`` only denies outside read/calculate
+   contexts).
 2. Emergency stop - when the operator sets OCTOPUS_MCP_EMERGENCY_STOP to
    any non-empty value outside the explicit falsy set {0,false,no,off},
    every non-read MCP tool is denied and agent-credential REST writes are
@@ -78,20 +84,35 @@ APPROVAL_TTL = timedelta(minutes=30)
 # forms of a blacklisted class match.
 _STEMS = {
     "cancellation": "cancel", "cancelled": "cancel", "canceled": "cancel",
-    "cancelling": "cancel", "canceling": "cancel",
+    "cancelling": "cancel", "canceling": "cancel", "cancels": "cancel",
     "deletion": "delete", "deleted": "delete", "deleting": "delete",
+    "deletes": "delete",
     "removal": "remove", "removed": "remove", "removing": "remove",
+    "removes": "remove",
     "closure": "close", "closed": "close", "closing": "close",
+    "closes": "close",
     "destruction": "destroy", "destroyed": "destroy",
+    "destroying": "destroy", "destroys": "destroy",
     "termination": "terminate", "terminated": "terminate",
-    "exporting": "export", "exported": "export",
-    "resetting": "reset", "changed": "change", "changing": "change",
-    "charged": "charge", "charging": "charge",
-    "refunded": "refund", "refunding": "refund",
+    "terminating": "terminate", "terminates": "terminate",
+    "exporting": "export", "exported": "export", "exports": "export",
+    "resetting": "reset", "resets": "reset",
+    "changed": "change", "changing": "change", "changes": "change",
+    "charged": "charge", "charging": "charge", "charges": "charge",
+    "refunded": "refund", "refunding": "refund", "refunds": "refund",
+    "purging": "purge", "purged": "purge", "purges": "purge",
+    "purgation": "purge",
+    "wiping": "wipe", "wiped": "wipe", "wipes": "wipe",
+    "paying": "pay", "paid": "pay", "pays": "pay",
+    "checkouts": "checkout", "checkingout": "checkout",
+    "checkedout": "checkout",
+    "chargebacks": "chargeback", "chargingback": "chargeback",
+    "chargedback": "chargeback",
+    "payouts": "payout", "payingout": "payout", "paidout": "payout",
     "credentials": "credential", "secrets": "secret",
     "users": "user", "accounts": "account", "tenants": "tenant",
     "subscriptions": "subscription", "passwords": "password",
-    "payments": "payment", "charges": "charge", "refunds": "refund",
+    "payments": "payment",
     "pwd": "password", "passwd": "password",
 }
 
@@ -210,24 +231,55 @@ _BLACKLIST_JOINED = _joined_stems()
 # Joined filler spellings: class stems in either order with filler
 # between them and no separator to tokenize on (resetmypassword,
 # exportallcredentials, deletetheaccount, cancelmysubscription).
-# Bounded filler; pair stems only, so repayment_report stays safe.
+# Bounded filler. Verb stems are truncated (delet/remov/clos/
+# terminat/chang) in BOTH directions, so gerund/past joined
+# forms (closingaccount, removingusers, terminatinguser,
+# changingpassword) match exactly like their reverse spellings;
+# "cancel" already prefixes cancelling/cancelled/cancellation.
 _BLACKLIST_JOINED_PATTERNS = tuple(re.compile(pat) for pat in (
-    r"(?:delete|remove|close|destroy|terminate).{0,24}?(?:account|tenant|user)",
+    r"(?:delet|remov|clos|destroy|terminat).{0,24}?(?:account|tenant|user)",
     r"(?:account|tenant|user).{0,24}?(?:delet|remov|clos|destroy|terminat)",
     r"cancel.{0,24}?subscription",
     r"subscription.{0,24}?cancel",
-    r"(?:password|pwd|passwd).{0,24}?(?:reset|change)",
-    r"(?:reset|change).{0,24}?(?:password|pwd|passwd)",
+    r"(?:password|pwd|passwd).{0,24}?(?:reset|chang)",
+    r"(?:reset|chang).{0,24}?(?:password|pwd|passwd)",
     r"(?:credential|secret).{0,24}?export",
     r"export.{0,24}?(?:credential|secret)",
+    # charge/back and pay/out need no joined pair pattern: the
+    # single-token substrings below (chargeback/charg, payout/pay)
+    # already deny both orders, without matching benign "pay" spans
+    # such as payload...out.
 ))
 
 _JOINED_FOLDS = (
     ("deletion", "delete"), ("cancellation", "cancel"),
     ("removal", "remove"), ("closure", "close"),
+    ("destruction", "destroy"), ("termination", "terminate"),
     ("credentials", "credential"), ("secrets", "secret"),
     ("passwords", "password"), ("subscriptions", "subscription"),
     ("accounts", "account"), ("tenants", "tenant"), ("users", "user"),
+)
+
+# Single-token classes as joined substrings (purgedata, wipeout,
+# refundingpayment, paidinvoice, checkoutorder): truncated stems so
+# gerund forms (purging/wiping) match too. Benign spans that merely
+# contain a stem are scrubbed first -- repayment/repay/repaid (the
+# re-pay family, cf. repayment_report), payload/payroll/display
+# (contain "pay"), swipe/swiping (contain "wip"), charger/discharge
+# (contain "charg") -- scrubbing the span, not exempting the whole
+# name, so repaymentpayment still denies on the leftover "payment".
+# Bare joined "charg" (chargecustomer) denies unless a benign
+# read/calculate context substring is present (chargecalculator,
+# chargereport), mirroring the separated-token charge rule.
+_JOINED_BENIGN_SPANS = (
+    "repayment", "repaying", "repaid", "repay",
+    "payload", "payroll", "display",
+    "swiping", "swiped", "swipe", "purgatory",
+    "discharge", "charger",
+)
+_BLACKLIST_JOINED_SINGLES = (
+    "payment", "checkout", "checkingout", "checkedout",
+    "refund", "purg", "wip", "chargeback", "payout", "pay", "paid",
 )
 
 
@@ -249,8 +301,16 @@ def is_blacklisted(operation) -> bool:
         joined = joined.replace(old, new)
     if any(stem in joined for stem in _BLACKLIST_JOINED):
         return True
-    return any(pat.search(joined)
-               for pat in _BLACKLIST_JOINED_PATTERNS)
+    if any(pat.search(joined) for pat in _BLACKLIST_JOINED_PATTERNS):
+        return True
+    scrubbed = joined
+    for span in _JOINED_BENIGN_SPANS:
+        scrubbed = scrubbed.replace(span, "")
+    if any(stem in scrubbed for stem in _BLACKLIST_JOINED_SINGLES):
+        return True
+    return ("charg" in scrubbed
+            and not any(ctx in scrubbed
+                        for ctx in _CHARGE_BENIGN_CONTEXT))
 
 
 def emergency_stop_active() -> bool:
