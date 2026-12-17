@@ -36,15 +36,29 @@ Audit: every create/update/delete/grant change/rotation and every
 successful agent read records who, when and which secret NAME via the
 hash-chained audit log. Values are never audited. A refused read is a
 403, which the denial audit in app.main records the same way.
+
+Expiry: the owner may enter a validity in days when saving a secret;
+the Hub stores expires_at = write time + validity and counts down
+from there. Three reminders fire before expiry -- 7, 3 and 1 day(s)
+ahead, each at most once per expiry (persisted flags, claimed
+atomically when the owner client fetches them). An expired secret is
+refused to agents with the same 403 as an ungranted one; the owner
+still sees it listed as expired and can renew it only by setting a
+new validity (PUT expiry, or saving with validity_days). Omitting
+the validity on a later write keeps the running timer -- including
+an already-expired one, so a value-only update does not recover it;
+sending null clears it (never expires).
 """
 import base64
 import binascii
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import secrets as _secrets
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from cryptography.exceptions import InvalidTag
@@ -63,6 +77,16 @@ MASTER_KEY_FILENAME = "secret-master.key"
 
 NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 VALUE_MAX_BYTES = 64 * 1024
+
+# Owner-entered validity, in whole days. The cap keeps a typo (an
+# extra zero, a millisecond value pasted in) from silently meaning
+# "effectively forever" while the owner believes a timer is running.
+VALIDITY_DAYS_MAX = 3650
+# The three pre-expiry reminders, widest first: days before expires_at.
+REMINDER_THRESHOLDS_DAYS = (7, 3, 1)
+# put_secret sentinel: validity not mentioned -> keep the running
+# timer. Distinct from None, which clears expiry (never expires).
+VALIDITY_KEEP = object()
 
 # Hub-internal secrets: written by the owner in the app, read only by
 # Hub code itself (get_for_hub), never grantable to / readable by an
@@ -260,6 +284,71 @@ def _decrypt(keys: list[bytes], tenant_id: str, name: str, row) -> str:
     raise VaultError("secret_decrypt_failed")
 
 
+def _parse_iso(text):
+    """Stored ISO timestamp -> aware datetime, or None. A malformed
+    stored value reads as no expiry for display, but _is_expired
+    treats it as expired (fail closed) when a value is present."""
+    if not isinstance(text, str) or not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def _is_expired(row, now=None) -> bool:
+    expires_at = row.get("expires_at") if hasattr(row, "get") else None
+    if not expires_at:
+        return False
+    parsed = _parse_iso(expires_at)
+    if parsed is None:
+        # A stored expiry we cannot parse must not become "never
+        # expires": refuse reads until the owner saves it again.
+        return True
+    return (now or datetime.now(timezone.utc)) >= parsed
+
+
+def _expiry_fields(row, now=None) -> dict:
+    """Countdown fields for management/agent metadata. Never the value."""
+    now = now or datetime.now(timezone.utc)
+    expires_at = row.get("expires_at") if hasattr(row, "get") else None
+    parsed = _parse_iso(expires_at)
+    if not expires_at:
+        return {"validity_days": None, "expires_at": None,
+                "expired": False, "days_remaining": None,
+                "next_reminder_at": None}
+    expired = _is_expired(row, now)
+    days_remaining = None
+    next_reminder_at = None
+    if parsed is not None:
+        seconds = (parsed - now).total_seconds()
+        # Ceiling in whole days: "1 day left" until the last day ends,
+        # 0 once expired. Negative spans stay 0, never negative.
+        days_remaining = math.ceil(seconds / 86400) if seconds > 0 else 0
+        flags = {7: row.get("reminded_7d"), 3: row.get("reminded_3d"),
+                 1: row.get("reminded_1d")}
+        for threshold in REMINDER_THRESHOLDS_DAYS:
+            if expired:
+                # Expired secrets claim no reminders, so there is
+                # no next reminder to advertise (a past timestamp
+                # here would promise a claim that never happens).
+                break
+            if not flags.get(threshold):
+                # First unclaimed reminder is next; a time in the
+                # past means it is due now and the reminders
+                # endpoint will claim it on the owner's next fetch.
+                next_reminder_at = (
+                    parsed - timedelta(days=threshold)).isoformat()
+                break
+    validity = row.get("validity_days") if hasattr(row, "get") else None
+    return {"validity_days": validity, "expires_at": expires_at,
+            "expired": expired, "days_remaining": days_remaining,
+            "next_reminder_at": next_reminder_at}
+
+
 def _metadata(row, agent_ids) -> dict:
     """What management endpoints may show: never the value."""
     return {
@@ -267,7 +356,77 @@ def _metadata(row, agent_ids) -> dict:
         "agent_ids": sorted(agent_ids),
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
+        **_expiry_fields(row),
     }
+
+
+def _validate_validity(validity_days):
+    """Owner-entered validity -> (validity_days, expires_at) for
+    storage, VALIDITY_KEEP when not mentioned, or VaultError.
+    Only a plain int counts: bool is an int subclass and a float or
+    numeric string is a client bug, both refused rather than guessed.
+    None clears the timer (never expires)."""
+    if validity_days is VALIDITY_KEEP:
+        return db.SECRET_EXPIRY_KEEP
+    if validity_days is None:
+        return (None, None)
+    if (isinstance(validity_days, bool)
+            or not isinstance(validity_days, int)
+            or not 1 <= validity_days <= VALIDITY_DAYS_MAX):
+        raise VaultError("invalid_validity_days")
+    expires = datetime.now(timezone.utc) + timedelta(days=validity_days)
+    return (validity_days, expires.isoformat())
+
+
+def set_expiry(tenant_id: str, name: str, validity_days) -> dict:
+    """Set or clear the expiry timer without rewriting the value:
+    renewing a key must not require re-typing it. validity_days is a
+    positive int (restart countdown, re-arm reminders) or None
+    (never expires). Returns metadata."""
+    if not valid_secret_name(name):
+        raise VaultError("invalid_secret_name")
+    if validity_days is VALIDITY_KEEP:
+        raise VaultError("invalid_validity_days")
+    validity, expires_at = _validate_validity(validity_days)
+    if not db.update_secret_expiry(
+            tenant_id, name, validity, expires_at, now_iso()):
+        raise VaultError("secret_not_found")
+    row = db.get_secret(tenant_id, name)
+    return _metadata(row, db.list_secret_grants(tenant_id, name))
+
+
+def due_expiry_reminders(tenant_id: str) -> list[dict]:
+    """Claim and return the pre-expiry reminders now due for this
+    tenant: at most three per secret per expiry (7d, 3d, 1d ahead).
+    A validity shorter than a threshold makes that reminder due
+    immediately, so a 2-day key still gets its three reminders (the
+    7d and 3d ones on first fetch, the 1d one a day before expiry).
+    Claiming is atomic in storage, so two owner clients fetching at
+    once cannot both deliver the same reminder. Already-expired
+    secrets claim nothing: the owner sees them as expired in the
+    list, and a late "expiring soon" would be wrong."""
+    now = datetime.now(timezone.utc)
+    due = []
+    for row in db.list_secrets(tenant_id):
+        expires_at = row.get("expires_at")
+        parsed = _parse_iso(expires_at)
+        if parsed is None or now >= parsed:
+            continue
+        flags = {7: row.get("reminded_7d"), 3: row.get("reminded_3d"),
+                 1: row.get("reminded_1d")}
+        for threshold in REMINDER_THRESHOLDS_DAYS:
+            if flags.get(threshold):
+                continue
+            if now >= parsed - timedelta(days=threshold):
+                due.append((row["name"], threshold, expires_at))
+    claimed = db.claim_secret_expiry_reminders(tenant_id, due)
+    return [
+        {"name": name, "threshold_days": threshold,
+         "expires_at": expires_at,
+         "days_remaining": _expiry_fields(
+             {"expires_at": expires_at}, now)["days_remaining"]}
+        for name, threshold, expires_at in claimed
+    ]
 
 
 def _validate_grant_agents(tenant_id: str, agent_ids) -> list[str]:
@@ -325,12 +484,16 @@ def _merge_keep_sensitive(tenant_id: str, name: str, value: str) -> str:
 
 def put_secret(tenant_id: str, name: str, value: str,
                agent_ids=None,
-               keep_sensitive_fields: bool = False) -> tuple[dict, bool]:
+               keep_sensitive_fields: bool = False,
+               validity_days=VALIDITY_KEEP) -> tuple[dict, bool]:
     """Create or replace a secret. agent_ids=None keeps existing grants
     on replace (and grants nobody on create); a list replaces grants.
     keep_sensitive_fields merges a structured (JSON object) update
     over the stored value, carrying sensitive fields the form left
-    blank (#r9bsit). Returns (metadata, created)."""
+    blank (#r9bsit). validity_days is the owner-entered validity:
+    VALIDITY_KEEP (not mentioned) keeps the running timer, None
+    clears it, a positive int restarts the countdown from this write
+    and re-arms the three reminders. Returns (metadata, created)."""
     if not valid_secret_name(name):
         raise VaultError("invalid_secret_name")
     if not isinstance(value, str) or not value:
@@ -339,6 +502,7 @@ def put_secret(tenant_id: str, name: str, value: str,
         value = _merge_keep_sensitive(tenant_id, name, value)
     if len(value.encode("utf-8")) > VALUE_MAX_BYTES:
         raise VaultError("secret_value_too_large")
+    expiry = _validate_validity(validity_days)
     grants = None
     if agent_ids is not None:
         grants = _validate_grant_agents(tenant_id, agent_ids)
@@ -350,7 +514,8 @@ def put_secret(tenant_id: str, name: str, value: str,
         current_master_key(), tenant_id, name, value)
     now = now_iso()
     created = db.upsert_secret(
-        tenant_id, name, nonce, ciphertext, kid, now, agent_ids=grants)
+        tenant_id, name, nonce, ciphertext, kid, now, agent_ids=grants,
+        expiry=expiry)
     row = db.get_secret(tenant_id, name)
     return _metadata(row, db.list_secret_grants(tenant_id, name)), created
 
@@ -423,9 +588,14 @@ def set_grants(tenant_id: str, name: str, agent_ids) -> dict:
 
 
 def list_for_agent(tenant_id: str, agent_id: str) -> list[dict]:
-    """Names this agent may read. Ungranted secrets are invisible."""
+    """Names this agent may read. Ungranted secrets are invisible.
+    Expired ones stay listed with expired=true so the agent can tell
+    the owner to renew instead of failing blind; reading one is
+    still refused exactly like an ungranted name."""
+    now = datetime.now(timezone.utc)
     return [
-        {"name": row["name"], "updated_at": row["updated_at"]}
+        {"name": row["name"], "updated_at": row["updated_at"],
+         **_expiry_fields(row, now)}
         for row in db.list_granted_secrets(tenant_id, agent_id)
         if row["name"] not in HUB_ONLY_SECRETS
     ]
@@ -438,7 +608,10 @@ def get_for_agent(tenant_id: str, agent_id: str, name: str) -> str:
     if not valid_secret_name(name) or name in HUB_ONLY_SECRETS:
         raise VaultError("secret_not_granted")
     row = db.get_granted_secret(tenant_id, name, agent_id)
-    if row is None:
+    if row is None or _is_expired(row):
+        # Expired reads answer exactly like ungranted/nonexistent:
+        # no existence oracle, and an expired key stops working the
+        # moment its validity runs out.
         raise VaultError("secret_not_granted")
     keys = [current_master_key(), *_old_master_keys()]
     return _decrypt(keys, tenant_id, name, row)
@@ -455,7 +628,7 @@ def get_for_hub(tenant_id: str, name: str) -> str | None:
     if name not in HUB_ONLY_SECRETS:
         raise VaultError("hub_only_secret")
     row = db.get_secret(tenant_id, name)
-    if row is None:
+    if row is None or _is_expired(row):
         return None
     keys = [current_master_key(), *_old_master_keys()]
     return _decrypt(keys, tenant_id, name, row)

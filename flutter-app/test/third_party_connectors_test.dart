@@ -29,6 +29,12 @@ class _MemorySecretStore implements SecretStore {
   Future<List<String>> keys() async => values.keys.toList();
 }
 
+ThirdPartyVerifiedAccount _v(
+  String? label, [
+  List<String> identities = const <String>[],
+]) => ThirdPartyVerifiedAccount(label: label, identities: identities);
+
+
 /// 记录请求并按脚本回 JSON 的假适配器 (校验官方接口形状, 不联网)。
 class _RecordingAdapter implements HttpClientAdapter {
   _RecordingAdapter(this.responder);
@@ -96,7 +102,7 @@ Dio _dioWith(HttpClientAdapter adapter) =>
 
 void main() {
   group('目录', () {
-    test('目录: 旧 6 家 + 第 2 批 8 家 + 第 3 批 7 家 + 第 5 批 AI 媒体, Canva/Runway/Suno 即将支持', () {
+    test('目录: 旧 6 家 + 第 2/3/5/6 批, 模型 API 真连, 社交/Canva/Runway/Suno 即将支持', () {
       final Map<String, ThirdPartyConnectorDef> byId =
           <String, ThirdPartyConnectorDef>{
         for (final ThirdPartyConnectorDef def in thirdPartyConnectorCatalog)
@@ -116,6 +122,16 @@ void main() {
         'notion',
         'slack',
         'crosswalk',
+        'openai-api',
+        'anthropic-api',
+        'grok-api',
+        'perplexity-api',
+        'youtube',
+        'x',
+        'instagram',
+        'tiktok',
+        'linkedin',
+        'reddit',
         'dropbox',
         'airtable',
         'jira',
@@ -139,6 +155,39 @@ void main() {
         'replicate',
         'hugging-face',
       });
+      // 第6批模型 API: 只是模型凭据, 不是 agent 本体, 可真连校验。
+      for (final String id in <String>[
+        'openai-api',
+        'anthropic-api',
+        'grok-api',
+        'perplexity-api',
+      ]) {
+        expect(byId[id]!.canConnect, isTrue, reason: id);
+        expect(byId[id]!.description, contains('非 agent 本体'), reason: id);
+        expect(byId[id]!.keyHelp, contains('不带历史会话与任务'), reason: id);
+        expect(byId[id]!.keyHelp, contains('不会发给 Hub'), reason: id);
+        // 无合规官方 logo 资产就不放, 不借 agent 产品 logo。
+        expect(byId[id]!.logoAsset, isNull, reason: id);
+      }
+      // YouTube 复用 Google 官方 OAuth 只读登录。
+      expect(byId['youtube']!.canConnect, isTrue);
+      expect(byId['youtube']!.googleSignIn, isTrue);
+      expect(byId['youtube']!.googleScope, contains('youtube.readonly'));
+      expect(byId['youtube']!.googleScope, isNot(contains('gmail')));
+      // 社交无官方自带密钥直连路: comingSoon + 官方 OAuth 标注。
+      for (final String id in <String>[
+        'x',
+        'instagram',
+        'tiktok',
+        'linkedin',
+        'reddit',
+      ]) {
+        expect(byId[id]!.canConnect, isFalse, reason: id);
+        expect(byId[id]!.authKind, ThirdPartyAuthKind.comingSoon, reason: id);
+        expect(byId[id]!.description, contains('官方 OAuth'), reason: id);
+        expect(byId[id]!.keyHelp, contains('不接受粘贴账号密码'), reason: id);
+        expect(byId[id]!.logoAsset, isNull, reason: id);
+      }
       // 第 2 批协作: 官方 API + 自带令牌可真连; Canva 官方只走
       // OAuth 且需注册应用, 无个人密钥路, 标即将支持不收密钥。
       for (final String id in <String>[
@@ -228,6 +277,8 @@ void main() {
       }
       // Gemini API 密钥旧定义只留已存密钥清理, 不进目录, 不是本体连接。
       expect(geminiApiKeyDef.canConnect, isTrue);
+      expect(geminiApiKeyDef.labelIsIdentity, isFalse);
+      expect(byId['youtube']!.labelIsIdentity, isFalse);
       expect(geminiApiKeyDef.logoAsset, 'assets/vendor/logo-gemini.png');
       expect(byId['google-workspace']!.canConnect, isTrue);
       expect(byId['notion']!.canConnect, isTrue);
@@ -425,6 +476,556 @@ void main() {
         2,
       );
     });
+  });
+
+  test('模型 API 多账号: 同模型数不同密钥不覆盖, 同密钥模型数变化不重复 (F1)', () async {
+    final _MemorySecretStore secrets = _MemorySecretStore();
+    final Map<String, String> labels = <String, String>{
+      'key-a': '可用模型 3 个',
+      'key-b': '可用模型 3 个',
+    };
+    final ThirdPartyConnectorStore store = ThirdPartyConnectorStore(
+      secrets: secrets,
+      verifier: (ThirdPartyConnectorDef def, String key) async =>
+          _v(labels[key]),
+    );
+    final ThirdPartyConnectorDef openai = thirdPartyDefById('openai-api')!;
+    await store.connect(openai, 'key-a');
+    ThirdPartyConnection conn = await store.connect(openai, 'key-b');
+    expect(conn.accounts.length, 2);
+    final List<String> ids =
+        conn.accounts.map((a) => a.accountId).toList();
+    expect(
+      <String?>[
+        await store.readKey('openai-api', accountId: ids[0]),
+        await store.readKey('openai-api', accountId: ids[1]),
+      ],
+      containsAll(<String>['key-a', 'key-b']),
+    );
+    labels['key-a'] = '可用模型 5 个';
+    conn = await store.connect(openai, 'key-a');
+    expect(conn.accounts.length, 2);
+    expect(
+      conn.accounts.map((a) => a.accountLabel),
+      containsAll(<String>['可用模型 5 个', '可用模型 3 个']),
+    );
+  });
+
+  test('YouTube 一键登录: 无 readonly scope 或校验失败零落盘 (F2)', () async {
+    final _MemorySecretStore secrets = _MemorySecretStore();
+    bool failVerify = false;
+    final ThirdPartyConnectorStore store = ThirdPartyConnectorStore(
+      secrets: secrets,
+      verifier: (ThirdPartyConnectorDef def, String key) async {
+        if (failVerify) {
+          throw const ThirdPartyConnectException('校验失败');
+        }
+        return _v('My Channel', <String>['youtube-channel:UC-mine']);
+      },
+    );
+    final ThirdPartyConnectorDef youtube = thirdPartyDefById('youtube')!;
+    await expectLater(
+      store.connectGoogleTokens(
+        youtube,
+        accessToken: 'tok',
+        secretValue: 'bundle',
+        label: 'a@example.com',
+        grantedScope: 'openid email profile',
+      ),
+      throwsA(isA<ThirdPartyConnectException>()),
+    );
+    expect(secrets.values, isEmpty);
+    failVerify = true;
+    await expectLater(
+      store.connectGoogleTokens(
+        youtube,
+        accessToken: 'tok',
+        secretValue: 'bundle',
+        label: 'a@example.com',
+        grantedScope:
+            'openid https://www.googleapis.com/auth/youtube.readonly',
+      ),
+      throwsA(isA<ThirdPartyConnectException>()),
+    );
+    expect(secrets.values, isEmpty);
+    failVerify = false;
+    final ThirdPartyConnection conn = await store.connectGoogleTokens(
+      youtube,
+      accessToken: 'tok',
+      secretValue: 'bundle',
+      label: 'a@example.com',
+      grantedScope:
+          'openid https://www.googleapis.com/auth/youtube.readonly',
+    );
+    expect(conn.connected, isTrue);
+    expect(conn.accountLabel, 'a@example.com');
+  });
+
+  test('YouTube 粘贴去重认频道 id: 同名不同账号不覆盖, 改名不重复 (F1-a)',
+      () async {
+    final _MemorySecretStore secrets = _MemorySecretStore();
+    final Map<String, ThirdPartyVerifiedAccount> byToken =
+        <String, ThirdPartyVerifiedAccount>{
+      'tok-acct1': _v('Same Name', <String>['youtube-channel:UC-1']),
+      'tok-acct2': _v('Same Name', <String>['youtube-channel:UC-2']),
+      'tok-acct1-new': _v('Renamed', <String>['youtube-channel:UC-1']),
+    };
+    final ThirdPartyConnectorStore store = ThirdPartyConnectorStore(
+      secrets: secrets,
+      verifier: (ThirdPartyConnectorDef def, String key) async =>
+          byToken[key],
+    );
+    final ThirdPartyConnectorDef youtube = thirdPartyDefById('youtube')!;
+    await store.connect(youtube, 'tok-acct1');
+    ThirdPartyConnection conn = await store.connect(youtube, 'tok-acct2');
+    // A7: 同名不同频道双存, 第一把令牌不被静默覆盖。
+    expect(conn.accounts.length, 2);
+    final List<String> ids =
+        conn.accounts.map((ThirdPartyAccount a) => a.accountId).toList();
+    expect(
+      <String?>[
+        await store.readKey('youtube', accountId: ids[0]),
+        await store.readKey('youtube', accountId: ids[1]),
+      ],
+      containsAll(<String>['tok-acct1', 'tok-acct2']),
+    );
+    // A7b: 同频道改名 + 令牌轮换只更新自己, 不新增死条目。
+    conn = await store.connect(youtube, 'tok-acct1-new');
+    expect(conn.accounts.length, 2);
+    final ThirdPartyAccount renamed = conn.accounts.firstWhere(
+      (ThirdPartyAccount a) =>
+          a.identities.contains('youtube-channel:UC-1'),
+    );
+    expect(renamed.accountLabel, 'Renamed');
+    expect(
+      await store.readKey('youtube', accountId: renamed.accountId),
+      'tok-acct1-new',
+    );
+  });
+
+  test('YouTube 一键 email 为空认频道 id: 同名不同账号不覆盖 (F1-a A7c)',
+      () async {
+    final _MemorySecretStore secrets = _MemorySecretStore();
+    final Map<String, ThirdPartyVerifiedAccount> byToken =
+        <String, ThirdPartyVerifiedAccount>{
+      'tok-1': _v('Same Name', <String>['youtube-channel:UC-1']),
+      'tok-2': _v('Same Name', <String>['youtube-channel:UC-2']),
+    };
+    final ThirdPartyConnectorStore store = ThirdPartyConnectorStore(
+      secrets: secrets,
+      verifier: (ThirdPartyConnectorDef def, String key) async =>
+          byToken[key],
+    );
+    final ThirdPartyConnectorDef youtube = thirdPartyDefById('youtube')!;
+    const String scope =
+        'openid https://www.googleapis.com/auth/youtube.readonly';
+    await store.connectGoogleTokens(
+      youtube,
+      accessToken: 'tok-1',
+      secretValue: 'bundle1',
+      label: null,
+      grantedScope: scope,
+    );
+    final ThirdPartyConnection conn = await store.connectGoogleTokens(
+      youtube,
+      accessToken: 'tok-2',
+      secretValue: 'bundle2',
+      label: '',
+      grantedScope: scope,
+    );
+    expect(conn.accounts.length, 2);
+    final List<String> ids =
+        conn.accounts.map((ThirdPartyAccount a) => a.accountId).toList();
+    expect(
+      <String?>[
+        await store.readKey('youtube', accountId: ids[0]),
+        await store.readKey('youtube', accountId: ids[1]),
+      ],
+      containsAll(<String>['bundle1', 'bundle2']),
+    );
+  });
+
+  test('YouTube 旧条目无身份: 同令牌重连回填频道 id, 身份定不了新增不覆盖',
+      () async {
+    final _MemorySecretStore secrets = _MemorySecretStore();
+    // 旧粘贴条目: 只有频道名 label, 无 identities。
+    secrets.values['third_party_connector.youtube.accounts'] =
+        '[{"id":"acct-old","label":"Old Name"}]';
+    secrets.values['third_party_connector.youtube.account.acct-old.key'] =
+        'tok-old';
+    final Map<String, ThirdPartyVerifiedAccount> byToken =
+        <String, ThirdPartyVerifiedAccount>{
+      'tok-old': _v('Old Name', <String>['youtube-channel:UC-old']),
+      'tok-unknown': _v('Old Name'),
+    };
+    final ThirdPartyConnectorStore store = ThirdPartyConnectorStore(
+      secrets: secrets,
+      verifier: (ThirdPartyConnectorDef def, String key) async =>
+          byToken[key],
+    );
+    final ThirdPartyConnectorDef youtube = thirdPartyDefById('youtube')!;
+    ThirdPartyConnection conn = await store.connect(youtube, 'tok-old');
+    expect(conn.accounts.length, 1);
+    expect(
+      conn.accounts.single.identities,
+      contains('youtube-channel:UC-old'),
+    );
+    // 身份定不了 (无频道 id) 且令牌不同: 新增, 不覆盖旧条目。
+    conn = await store.connect(youtube, 'tok-unknown');
+    expect(conn.accounts.length, 2);
+    expect(
+      await store.readKey('youtube', accountId: 'acct-old'),
+      'tok-old',
+    );
+  });
+
+  test('YouTube 旧一键 email 条目回填频道 id, 跨路同频道合并 (m4)', () async {
+    final _MemorySecretStore secrets = _MemorySecretStore();
+    secrets.values['third_party_connector.youtube.accounts'] =
+        '[{"id":"acct-old","label":"a@example.com"}]';
+    secrets.values['third_party_connector.youtube.account.acct-old.key'] =
+        'bundle-old';
+    final ThirdPartyConnectorStore store = ThirdPartyConnectorStore(
+      secrets: secrets,
+      verifier: (ThirdPartyConnectorDef def, String key) async =>
+          _v('My Channel', <String>['youtube-channel:UC-1']),
+    );
+    final ThirdPartyConnectorDef youtube = thirdPartyDefById('youtube')!;
+    ThirdPartyConnection conn = await store.connectGoogleTokens(
+      youtube,
+      accessToken: 'tok',
+      secretValue: 'bundle-new',
+      label: 'a@example.com',
+      grantedScope:
+          'openid https://www.googleapis.com/auth/youtube.readonly',
+    );
+    expect(conn.accounts.length, 1);
+    expect(
+      conn.accounts.single.identities,
+      containsAll(<String>[
+        'email:a@example.com',
+        'youtube-channel:UC-1',
+      ]),
+    );
+    // 粘贴路同频道再连: 按频道 id 合并, 不跨路重复。
+    conn = await store.connect(youtube, 'tok-paste');
+    expect(conn.accounts.length, 1);
+    expect(await store.readKey('youtube'), 'tok-paste');
+  });
+
+  test('YouTube 同邮箱不同频道一键双存双保, 邮箱不越频道冲突 (A18)',
+      () async {
+    final _MemorySecretStore secrets = _MemorySecretStore();
+    final Map<String, ThirdPartyVerifiedAccount> byToken =
+        <String, ThirdPartyVerifiedAccount>{
+      'tok-1': _v('Brand One', <String>['youtube-channel:UC-1']),
+      'tok-2': _v('Brand Two', <String>['youtube-channel:UC-2']),
+      'tok-1b': _v('Brand One', <String>['youtube-channel:UC-1']),
+    };
+    final ThirdPartyConnectorStore store = ThirdPartyConnectorStore(
+      secrets: secrets,
+      verifier: (ThirdPartyConnectorDef def, String key) async =>
+          byToken[key],
+    );
+    final ThirdPartyConnectorDef youtube = thirdPartyDefById('youtube')!;
+    const String scope =
+        'openid https://www.googleapis.com/auth/youtube.readonly';
+    Future<ThirdPartyConnection> oneClick(String tok, String bundle) =>
+        store.connectGoogleTokens(
+          youtube,
+          accessToken: tok,
+          secretValue: bundle,
+          label: 'a@example.com',
+          grantedScope: scope,
+        );
+    await oneClick('tok-1', 'bundle-brand1');
+    ThirdPartyConnection conn = await oneClick('tok-2', 'bundle-brand2');
+    // A18: 同一 Google 邮箱下两个品牌频道是两个条目,
+    // 第一把令牌包不被邮箱相交静默覆盖。
+    expect(conn.accounts.length, 2);
+    final ThirdPartyAccount brand1 = conn.accounts.firstWhere(
+      (ThirdPartyAccount a) =>
+          a.identities.contains('youtube-channel:UC-1'),
+    );
+    final ThirdPartyAccount brand2 = conn.accounts.firstWhere(
+      (ThirdPartyAccount a) =>
+          a.identities.contains('youtube-channel:UC-2'),
+    );
+    expect(
+      brand1.identities,
+      isNot(contains('youtube-channel:UC-2')),
+    );
+    expect(
+      brand2.identities,
+      isNot(contains('youtube-channel:UC-1')),
+    );
+    expect(
+      await store.readKey('youtube', accountId: brand1.accountId),
+      'bundle-brand1',
+    );
+    expect(
+      await store.readKey('youtube', accountId: brand2.accountId),
+      'bundle-brand2',
+    );
+    // UC-1 重连只更新自己, 不累积冲突频道 id, UC-2 不受影响。
+    conn = await oneClick('tok-1b', 'bundle-brand1b');
+    expect(conn.accounts.length, 2);
+    expect(
+      await store.readKey('youtube', accountId: brand1.accountId),
+      'bundle-brand1b',
+    );
+    expect(
+      await store.readKey('youtube', accountId: brand2.accountId),
+      'bundle-brand2',
+    );
+  });
+
+  test('YouTube 粘贴 UC-1 后一键 UC-2 同邮箱不合并 (A19)', () async {
+    final _MemorySecretStore secrets = _MemorySecretStore();
+    final Map<String, ThirdPartyVerifiedAccount> byToken =
+        <String, ThirdPartyVerifiedAccount>{
+      'tok-1': _v('Brand One', <String>['youtube-channel:UC-1']),
+      'tok-2': _v('Brand Two', <String>['youtube-channel:UC-2']),
+    };
+    final ThirdPartyConnectorStore store = ThirdPartyConnectorStore(
+      secrets: secrets,
+      verifier: (ThirdPartyConnectorDef def, String key) async =>
+          byToken[key],
+    );
+    final ThirdPartyConnectorDef youtube = thirdPartyDefById('youtube')!;
+    await store.connect(youtube, 'tok-1');
+    final ThirdPartyConnection conn = await store.connectGoogleTokens(
+      youtube,
+      accessToken: 'tok-2',
+      secretValue: 'bundle-brand2',
+      label: 'a@example.com',
+      grantedScope:
+          'openid https://www.googleapis.com/auth/youtube.readonly',
+    );
+    expect(conn.accounts.length, 2);
+    expect(
+      conn.accounts.map((ThirdPartyAccount a) => a.accountId).toSet().length,
+      2,
+    );
+  });
+
+  test('YouTube 频道未知邮箱命中双频道不猜合并, 后续只更新认准频道',
+      () async {
+    final _MemorySecretStore secrets = _MemorySecretStore();
+    secrets.values['third_party_connector.youtube.accounts'] =
+        '[{"id":"acct-1","label":"a@example.com",'
+        '"identities":["youtube-channel:UC-1","email:a@example.com"]},'
+        '{"id":"acct-2","label":"a@example.com",'
+        '"identities":["youtube-channel:UC-2","email:a@example.com"]}]';
+    secrets.values['third_party_connector.youtube.account.acct-1.key'] =
+        'bundle-1';
+    secrets.values['third_party_connector.youtube.account.acct-2.key'] =
+        'bundle-2';
+    ThirdPartyVerifiedAccount verified = _v('Unknown Channel');
+    final ThirdPartyConnectorStore store = ThirdPartyConnectorStore(
+      secrets: secrets,
+      verifier: (ThirdPartyConnectorDef def, String key) async => verified,
+    );
+    final ThirdPartyConnectorDef youtube = thirdPartyDefById('youtube')!;
+    const String scope =
+        'openid https://www.googleapis.com/auth/youtube.readonly';
+    // 频道定不了时邮箱同时命中 UC-1/UC-2: 不猜, 新增条目,
+    // 两把令牌包都保住。
+    ThirdPartyConnection conn = await store.connectGoogleTokens(
+      youtube,
+      accessToken: 'tok-x',
+      secretValue: 'bundle-x',
+      label: 'a@example.com',
+      grantedScope: scope,
+    );
+    expect(conn.accounts.length, 3);
+    expect(await store.readKey('youtube', accountId: 'acct-1'), 'bundle-1');
+    expect(await store.readKey('youtube', accountId: 'acct-2'), 'bundle-2');
+    // 之后 UC-1 一键: 只更新 UC-1; 邮箱条目到底是哪个频道
+    // 定不了 (同邮箱另有 UC-2), 不猜合并, 三把令牌都保住。
+    verified = _v('Brand One', <String>['youtube-channel:UC-1']);
+    conn = await store.connectGoogleTokens(
+      youtube,
+      accessToken: 'tok-1',
+      secretValue: 'bundle-1b',
+      label: 'a@example.com',
+      grantedScope: scope,
+    );
+    expect(conn.accounts.length, 3);
+    expect(await store.readKey('youtube', accountId: 'acct-1'), 'bundle-1b');
+    expect(await store.readKey('youtube', accountId: 'acct-2'), 'bundle-2');
+    expect(
+      conn.accounts
+          .firstWhere(
+            (ThirdPartyAccount a) =>
+                a.identities.contains('youtube-channel:UC-1'),
+          )
+          .identities,
+      isNot(contains('youtube-channel:UC-2')),
+    );
+  });
+
+  test('YouTube 冲突身份并集自愈 + 同密钥不越频道冲突', () async {
+    final _MemorySecretStore secrets = _MemorySecretStore();
+    // 修复前 A18 攒下的冲突条目: 一条里累积 UC-1 与 UC-2。
+    secrets.values['third_party_connector.youtube.accounts'] =
+        '[{"id":"acct-old","label":"a@example.com",'
+        '"identities":["youtube-channel:UC-1","email:a@example.com",'
+        '"youtube-channel:UC-2"]}]';
+    secrets.values['third_party_connector.youtube.account.acct-old.key'] =
+        'bundle-old';
+    final Map<String, ThirdPartyVerifiedAccount> byToken =
+        <String, ThirdPartyVerifiedAccount>{
+      'tok-1': _v('Brand One', <String>['youtube-channel:UC-1']),
+      'tok-2': _v('Brand Two', <String>['youtube-channel:UC-2']),
+    };
+    final ThirdPartyConnectorStore store = ThirdPartyConnectorStore(
+      secrets: secrets,
+      verifier: (ThirdPartyConnectorDef def, String key) async =>
+          byToken[key],
+    );
+    final ThirdPartyConnectorDef youtube = thirdPartyDefById('youtube')!;
+    const String scope =
+        'openid https://www.googleapis.com/auth/youtube.readonly';
+    ThirdPartyConnection conn = await store.connectGoogleTokens(
+      youtube,
+      accessToken: 'tok-1',
+      secretValue: 'bundle-1',
+      label: 'a@example.com',
+      grantedScope: scope,
+    );
+    expect(conn.accounts.length, 1);
+    expect(
+      conn.accounts.single.identities,
+      containsAll(<String>['youtube-channel:UC-1', 'email:a@example.com']),
+    );
+    expect(
+      conn.accounts.single.identities,
+      isNot(contains('youtube-channel:UC-2')),
+    );
+    // 同一把密钥字符串也不能越过频道冲突合并 UC-2。
+    conn = await store.connectGoogleTokens(
+      youtube,
+      accessToken: 'tok-2',
+      secretValue: 'bundle-1',
+      label: 'a@example.com',
+      grantedScope: scope,
+    );
+    expect(conn.accounts.length, 2);
+  });
+
+  test('身份规范化: 坏形状丢弃, 邮箱小写统一, 合法不误拦', () {
+    expect(cleanThirdPartyIdentities(null), isEmpty);
+    expect(cleanThirdPartyIdentities('email:a@example.com'), isEmpty);
+    expect(
+      cleanThirdPartyIdentities(<Object?>[
+        'email:A@Example.COM',
+        'email:a@example.com',
+        'email:not-an-email',
+        'email:a@b',
+        'youtube-channel:UC-1',
+        'youtube-channel: UC-2',
+        'youtube-channel:UC\u200B3',
+        'nocolon',
+        ':UC-4',
+        'youtube-channel:',
+        42,
+        <String>['email:b@example.com'],
+        null,
+      ]),
+      <String>['email:a@example.com', 'youtube-channel:UC-1'],
+    );
+    // 频道 id 坏形状: 身份为空不猜, 合法 id 不误拦。
+    for (final Object? badId in <Object?>[
+      42,
+      <String, String>{'id': 'UC-1'},
+      '',
+      '   ',
+      'UC\u200B1',
+      'UC 1',
+    ]) {
+      expect(
+        youtubeVerifiedAccount(<String, Object?>{
+          'items': <Object?>[
+            <String, Object?>{'id': badId},
+          ],
+        }).identities,
+        isEmpty,
+        reason: '$badId',
+      );
+    }
+    expect(
+      youtubeVerifiedAccount(<String, Object?>{
+        'items': <Object?>[
+          <String, Object?>{'id': 'UC-1'},
+        ],
+      }).identities,
+      <String>['youtube-channel:UC-1'],
+    );
+  });
+
+  test('connectVerified 对 YouTube 抛错零落盘 (m1)', () async {
+    final _MemorySecretStore secrets = _MemorySecretStore();
+    final ThirdPartyConnectorStore store =
+        ThirdPartyConnectorStore(secrets: secrets);
+    expect(
+      () => store.connectVerified(
+        thirdPartyDefById('youtube')!,
+        'bundle',
+        label: 'a@example.com',
+      ),
+      throwsA(isA<ThirdPartyConnectException>()),
+    );
+    expect(secrets.values, isEmpty);
+  });
+
+  test('已迁移空 label legacy 同密钥重连不重复 (F1-b)', () async {
+    final _MemorySecretStore secrets = _MemorySecretStore();
+    // 已迁移: 索引含 legacy 条目 (label 空), 密钥在 per-account
+    // 槽, 旧单账号槽已清。
+    secrets.values['third_party_connector.crosswalk.accounts'] =
+        '[{"id":"legacy"}]';
+    secrets.values['third_party_connector.crosswalk.account.legacy.key'] =
+        'same-key';
+    final ThirdPartyConnectorStore store = ThirdPartyConnectorStore(
+      secrets: secrets,
+      verifier: (ThirdPartyConnectorDef def, String key) async => _v(null),
+    );
+    final ThirdPartyConnection conn = await store.connect(
+      thirdPartyDefById('crosswalk')!,
+      'same-key',
+    );
+    expect(conn.accounts.length, 1);
+    expect(conn.accounts.single.accountId, 'legacy');
+    expect(await store.readKey('crosswalk'), 'same-key');
+  });
+
+  test('同密钥重复条目重连清理为一条 (m3)', () async {
+    final _MemorySecretStore secrets = _MemorySecretStore();
+    secrets.values['third_party_connector.openai-api.accounts'] =
+        '[{"id":"acct-1","label":"可用模型 3 个"},'
+        '{"id":"acct-2","label":"可用模型 3 个"}]';
+    secrets.values['third_party_connector.openai-api.account.acct-1.key'] =
+        'dup-key';
+    secrets.values['third_party_connector.openai-api.account.acct-2.key'] =
+        'dup-key';
+    final ThirdPartyConnectorStore store = ThirdPartyConnectorStore(
+      secrets: secrets,
+      verifier: (ThirdPartyConnectorDef def, String key) async =>
+          _v('可用模型 5 个'),
+    );
+    final ThirdPartyConnection conn = await store.connect(
+      thirdPartyDefById('openai-api')!,
+      'dup-key',
+    );
+    expect(conn.accounts.length, 1);
+    expect(conn.accounts.single.accountLabel, '可用模型 5 个');
+    expect(
+      secrets.values.keys.where(
+        (String k) => k.contains('openai-api.account.'),
+      ),
+      hasLength(1),
+    );
   });
 
   test('Gemini 移出目录后已存密钥仍读得回 (readKey 回退)', () async {
@@ -1847,13 +2448,17 @@ void main() {
     expect(find.text('Google Workspace'), findsOneWidget);
     expect(find.text('Notion'), findsOneWidget);
     expect(find.text('Slack'), findsOneWidget);
+    // agent 产品不在连接器页; 社交官方 OAuth 占位显示即将支持。
     // agent 产品不在连接器页; 第 2 批协作在目录里, Canva 即将支持。
     expect(find.text('Gemini'), findsNothing);
     expect(find.text('Antigravity'), findsNothing);
     expect(find.text('Manus'), findsNothing);
     expect(find.text('Cue'), findsNothing);
-    expect(find.text('Dropbox'), findsOneWidget);
-    expect(find.text('Canva'), findsOneWidget);
+    expect(find.text('OpenAI API', skipOffstage: false), findsOneWidget);
+    expect(find.text('YouTube', skipOffstage: false), findsOneWidget);
+    expect(find.text('即将支持', skipOffstage: false), findsWidgets);
+    expect(find.text('Dropbox', skipOffstage: false), findsOneWidget);
+    expect(find.text('Canva', skipOffstage: false), findsOneWidget);
     // 第 5 批 AI 媒体在目录里, Runway/Suno 即将支持占位。
     expect(find.text('Runway', skipOffstage: false), findsOneWidget);
     expect(find.text('ElevenLabs', skipOffstage: false), findsOneWidget);
@@ -1861,8 +2466,9 @@ void main() {
     expect(find.text('Kling', skipOffstage: false), findsOneWidget);
     expect(find.text('Replicate', skipOffstage: false), findsOneWidget);
     expect(find.text('Hugging Face', skipOffstage: false), findsOneWidget);
-    // Canva/Runway/Suno 三家即将支持: 状态 + 按钮各一处。
-    expect(find.text('即将支持', skipOffstage: false), findsNWidgets(6));
+    // 即将支持共 8 家 (Canva/Runway/Suno + 社交 5 家):
+    // 状态 + 按钮各一处。
+    expect(find.text('即将支持', skipOffstage: false), findsNWidgets(16));
     expect(find.text('已连接'), findsNothing);
 
     // 连 GitHub: 点第一个"连接", 填令牌, 校验并连接。
@@ -1929,7 +2535,7 @@ void main() {
       ]) {
         expect(thirdPartyDefById(id)!.logoAsset, isNotNull, reason: id);
       }
-      // 全目录 28 家 logoAsset 逐个钉死: 带 logo 的丢图、没
+      // 全目录 38 家 logoAsset 逐个钉死: 带 logo 的丢图、没
       // logo 的悄悄加图, 都不能滑过; 第 3 批 7 家钉死为 null。
       const Map<String, String?> pinnedLogos = <String, String?>{
         'github': 'assets/connectors/logo-github.png',
@@ -1960,8 +2566,18 @@ void main() {
         'kling': null,
         'replicate': null,
         'hugging-face': null,
+        'openai-api': null,
+        'anthropic-api': null,
+        'grok-api': null,
+        'perplexity-api': null,
+        'youtube': null,
+        'x': null,
+        'instagram': null,
+        'tiktok': null,
+        'linkedin': null,
+        'reddit': null,
       };
-      expect(pinnedLogos.length, 28);
+      expect(pinnedLogos.length, 38);
       expect(
         <String, String?>{
           for (final ThirdPartyConnectorDef def in thirdPartyConnectorCatalog)
@@ -2477,6 +3093,55 @@ void main() {
             'subscriptionId': 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
             'tenantId': '11111111-2222-3333-4444-555555555555',
           },
+          // F9: subscriptionId 在场坏形状 + 合法资源 id, 不许
+          // 静默回退资源 id 落盘 (共享解析器整体拒绝)。
+          <String, Object>{
+            'id': '/subscriptions/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+            'subscriptionId': 123,
+            'tenantId': '11111111-2222-3333-4444-555555555555',
+          },
+          <String, Object>{
+            'id': '/subscriptions/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+            'subscriptionId': 'bad sub!',
+            'tenantId': '11111111-2222-3333-4444-555555555555',
+          },
+          <String, Object>{
+            'id': '/subscriptions/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+            'subscriptionId': <String>[
+              'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+            ],
+            'tenantId': '11111111-2222-3333-4444-555555555555',
+          },
+          // F9 兄弟变体: 空串/bool/map/带空白/带斜杠同样在场
+          // 坏形状, 不许越过损坏字段捞资源 id。
+          <String, Object>{
+            'id': '/subscriptions/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+            'subscriptionId': '',
+            'tenantId': '11111111-2222-3333-4444-555555555555',
+          },
+          <String, Object>{
+            'id': '/subscriptions/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+            'subscriptionId': true,
+            'tenantId': '11111111-2222-3333-4444-555555555555',
+          },
+          <String, Object>{
+            'id': '/subscriptions/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+            'subscriptionId': <String, String>{
+              'id': 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+            },
+            'tenantId': '11111111-2222-3333-4444-555555555555',
+          },
+          <String, Object>{
+            'id': '/subscriptions/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+            'subscriptionId': ' aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee ',
+            'tenantId': '11111111-2222-3333-4444-555555555555',
+          },
+          <String, Object>{
+            'id': '/subscriptions/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+            'subscriptionId': '/subscriptions/aaaaaaaa-bbbb-cccc-dddd-'
+                'eeeeeeeeeeee',
+            'tenantId': '11111111-2222-3333-4444-555555555555',
+          },
         ],
         'gcp': <Object?>[
           <String, Object>{'projects': <Object>[]},
@@ -2893,7 +3558,7 @@ void main() {
       expect(awsAccountLabel('<Account>000000000123</Account>'), isNull);
     });
 
-    test('F5-F8 共享规则: 在场坏形状/不一致拒绝, 规范形去重', () {
+    test('F5-F9 共享规则: 在场坏形状/不一致拒绝, 规范形去重', () {
       // F5: 15/18 位 org 规范形同一条目; test/force.com 主机合法。
       expect(
         salesforceStableId(<String, Object>{
@@ -2965,6 +3630,45 @@ void main() {
         ]),
         'sentry:org:fleet-org',
       );
+      // F9: subscriptionId 缺失才回退资源 id; 两处同值 (大小写
+      // 折叠后一致) 合法; 在场坏形状不回退 (矩阵端到端覆盖)。
+      expect(
+        azureStableId(<String, Object>{
+          'id': '/subscriptions/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+          'tenantId': '11111111-2222-3333-4444-555555555555',
+        }),
+        'azure:11111111-2222-3333-4444-555555555555|'
+        'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+      );
+      expect(
+        azureStableId(<String, Object>{
+          'id': '/subscriptions/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+          'subscriptionId': 'AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE',
+          'tenantId': '11111111-2222-3333-4444-555555555555',
+        }),
+        'azure:11111111-2222-3333-4444-555555555555|'
+        'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+      );
+    });
+
+    test('F9 Azure subscriptionId 缺失时回退资源 id 合法落盘', () async {
+      final _MemorySecretStore secrets = _MemorySecretStore();
+      final _RawAdapter adapter = adapterFor('azure', <String, Object>{
+        'id': '/subscriptions/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+        'tenantId': '11111111-2222-3333-4444-555555555555',
+        'displayName': 'Sub A',
+      });
+      final ThirdPartyConnectorStore store = storeFor(secrets, adapter);
+      final ThirdPartyConnection conn = await store.connect(
+        thirdPartyDefById('azure')!,
+        azureKey,
+      );
+      expect(
+        conn.accounts.single.stableId,
+        'azure:11111111-2222-3333-4444-555555555555|'
+        'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+      );
+      expect(await store.readKey('azure'), azureKey);
     });
 
     test('HubSpot portalId 坏形状 null 不抛错, num/字符串上限统一 (F1)', () {
@@ -3170,4 +3874,156 @@ void main() {
           'Signature=615ce1818646aeb7dc87ed36fb2bee6a3198da4cad59762f8368498c23b4ded8');
     });
   });
+  group('第6批官方校验 (假适配器, 不联网)', () {
+    Future<({String? label, RequestOptions req})> runVerify(
+      String id,
+      Object body, {
+      int status = 200,
+    }) async {
+      final _FakeAdapter adapter = _FakeAdapter(body, status: status);
+      final Dio dio = Dio()..httpClientAdapter = adapter;
+      final ThirdPartyVerifiedAccount? verified = await verifyThirdPartyKey(
+        thirdPartyDefById(id)!,
+        'test-secret-key',
+        dio: dio,
+      );
+      return (label: verified?.label, req: adapter.last!);
+    }
+
+    test('模型 API 四家走官方 models 探活, 密钥只进请求头', () async {
+      final Map<String, String> urls = <String, String>{
+        'openai-api': 'https://api.openai.com/v1/models',
+        'anthropic-api': 'https://api.anthropic.com/v1/models?limit=1000',
+        'grok-api': 'https://api.x.ai/v1/models',
+        'perplexity-api':
+            'https://api.perplexity.ai/orchestrator/v1/models',
+      };
+      for (final MapEntry<String, String> e in urls.entries) {
+        final ({String? label, RequestOptions req}) r = await runVerify(
+          e.key,
+          <String, Object?>{
+            'data': <Object?>[<String, String>{'id': 'm1'}, <String, String>{'id': 'm2'}],
+          },
+        );
+        expect(r.label, '可用模型 2 个', reason: e.key);
+        expect(r.req.uri.toString(), e.value, reason: e.key);
+        expect(r.req.uri.toString(), isNot(contains('test-secret-key')),
+            reason: e.key);
+        final String auth = e.key == 'anthropic-api'
+            ? '${r.req.headers['x-api-key']}'
+            : '${r.req.headers['Authorization']}';
+        expect(auth, contains('test-secret-key'), reason: e.key);
+      }
+      final ({String? label, RequestOptions req}) a = await runVerify(
+        'anthropic-api',
+        <String, Object?>{'data': <Object?>[]},
+      );
+      expect(a.req.headers['anthropic-version'], '2023-06-01');
+    });
+
+    test('YouTube 粘贴令牌走 channels mine 校验并显示频道名', () async {
+      final ({String? label, RequestOptions req}) r = await runVerify(
+        'youtube',
+        <String, Object?>{
+          'items': <Object?>[
+            <String, Object?>{
+              'id': 'UC-mine',
+              'snippet': <String, String>{'title': 'My Channel'},
+            },
+          ],
+        },
+      );
+      expect(r.label, 'My Channel');
+      expect(r.req.uri.host, 'www.googleapis.com');
+      expect(r.req.uri.path, '/youtube/v3/channels');
+      expect(r.req.uri.queryParameters['mine'], 'true');
+      expect(r.req.headers['Authorization'], 'Bearer test-secret-key');
+    });
+
+    test('密钥被拒 (401) 抛错且文案不带密钥', () async {
+      await expectLater(
+        runVerify('openai-api', <String, Object?>{}, status: 401),
+        throwsA(
+          isA<ThirdPartyConnectException>().having(
+            (ThirdPartyConnectException e) => e.message,
+            'message',
+            isNot(contains('test-secret-key')),
+          ),
+        ),
+      );
+    });
+
+    test('社交 comingSoon 不能连接, 校验不发请求', () async {
+      final _MemorySecretStore secrets = _MemorySecretStore();
+      final ThirdPartyConnectorStore store =
+          ThirdPartyConnectorStore(secrets: secrets);
+      for (final String id in <String>[
+        'x',
+        'instagram',
+        'tiktok',
+        'linkedin',
+        'reddit',
+      ]) {
+        await expectLater(
+          store.connect(thirdPartyDefById(id)!, 'whatever'),
+          throwsA(isA<ThirdPartyConnectException>()),
+          reason: id,
+        );
+      }
+      expect(secrets.values, isEmpty);
+    });
+
+    test('模型列表/频道响应形状不对返回 null 不抛', () {
+      expect(modelListAccountLabel(<String, Object?>{'data': 'x'}), isNull);
+      expect(modelListAccountLabel(null), isNull);
+      expect(youtubeAccountLabel(<String, Object?>{'items': <Object?>[]}),
+          isNull);
+      expect(youtubeAccountLabel('x'), isNull);
+      // 频道 id 是身份, 频道名只是展示; 无 id 时身份为空不猜。
+      final ThirdPartyVerifiedAccount withId = youtubeVerifiedAccount(
+        <String, Object?>{
+          'items': <Object?>[
+            <String, Object?>{
+              'id': 'UC-1',
+              'snippet': <String, String>{'title': 'Same Name'},
+            },
+          ],
+        },
+      );
+      expect(withId.label, 'Same Name');
+      expect(withId.identities, <String>['youtube-channel:UC-1']);
+      expect(
+        youtubeVerifiedAccount(<String, Object?>{'items': <Object?>[]})
+            .identities,
+        isEmpty,
+      );
+    });
+  });
+}
+
+class _FakeAdapter implements HttpClientAdapter {
+  _FakeAdapter(this.body, {this.status = 200});
+
+  final Object body;
+  final int status;
+  RequestOptions? last;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    last = options;
+    return ResponseBody.fromString(
+      jsonEncode(body),
+      status,
+      headers: <String, List<String>>{
+        Headers.contentTypeHeader: <String>[Headers.jsonContentType],
+      },
+    );
+  }
+
+  @override
+  void close({bool force = false}) {}
 }

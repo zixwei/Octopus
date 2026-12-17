@@ -44,6 +44,8 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
 
   List<SecretEntry> _secrets = const <SecretEntry>[];
   List<Agent> _agents = const <Agent>[];
+  // 本次打开页面领到的到期提醒 (到期前 7/3/1 天各一条, 只发一次)。
+  List<SecretExpiryReminder> _reminders = const <SecretExpiryReminder>[];
   bool _loading = true;
   String? _error;
 
@@ -62,10 +64,13 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
       final ApiClient api = ref.read(apiClientProvider);
       final List<SecretEntry> secrets = await api.listSecrets();
       final List<Agent> agents = await api.listAgents();
+      final List<SecretExpiryReminder> reminders =
+          await api.fetchSecretExpiryReminders();
       if (!mounted) return;
       setState(() {
         _secrets = secrets;
         _agents = agents;
+        if (reminders.isNotEmpty) _reminders = reminders;
         _loading = false;
       });
     } catch (e) {
@@ -151,6 +156,8 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
     }
     return ListView(
       children: <Widget>[
+        _buildReminderBanner(theme),
+        if (_reminders.isNotEmpty) const SizedBox(height: AppSpacing.md),
         _buildWakeSmtpCard(theme),
         const SizedBox(height: AppSpacing.md),
         if (_genericSecrets.isEmpty)
@@ -168,6 +175,79 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
             const SizedBox(height: AppSpacing.sm),
           ],
       ],
+    );
+  }
+
+  /// 有效期输入解析: 空 = 没填 (null), 合法正整数 1-3650 = 天数,
+  /// 其余返回 -1 表示填错了。
+  static int? _parseValidityDays(String text) {
+    final String trimmed = text.trim();
+    if (trimmed.isEmpty) return null;
+    final int? days = int.tryParse(trimmed);
+    if (days == null || days < 1 || days > 3650) return -1;
+    return days;
+  }
+
+  String _expiryLabel(SecretEntry secret) {
+    // expired first: a malformed stored expires_at parses to null
+    // here while the Hub already refuses agent reads, so checking
+    // expiresAt first would wrongly say "never expires".
+    if (secret.expired) {
+      if (secret.expiresAt == null) {
+        return tr('已过期, 成员已取不到, 须填新有效期续期 (只更新值不恢复)。');
+      }
+      return trf('已过期 (到期 {0}), 成员已取不到, 须填新有效期续期 (只更新值不恢复)。',
+          <Object?>[_formatTime(secret.expiresAt)]);
+    }
+    if (secret.expiresAt == null) return tr('永不过期');
+    return trf('还剩 {0} 天到期 ({1}), 到期前 7/3/1 天各提醒一次。',
+        <Object?>[secret.daysRemaining ?? '', _formatTime(secret.expiresAt)]);
+  }
+
+  Widget _buildReminderBanner(ThemeData theme) {
+    if (_reminders.isEmpty) return const SizedBox.shrink();
+    return Card(
+      color: theme.colorScheme.errorContainer,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppRadius.md),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(AppSpacing.md),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Icon(Icons.schedule,
+                    size: 20, color: theme.colorScheme.onErrorContainer),
+                const SizedBox(width: AppSpacing.sm),
+                Expanded(
+                  child: Text(tr('密钥到期提醒'),
+                      style: theme.textTheme.titleMedium?.copyWith(
+                          color: theme.colorScheme.onErrorContainer)),
+                ),
+                IconButton(
+                  tooltip: tr('知道了'),
+                  onPressed: () =>
+                      setState(() => _reminders = const <SecretExpiryReminder>[]),
+                  icon: const Icon(Icons.close),
+                ),
+              ],
+            ),
+            for (final SecretExpiryReminder reminder in _reminders)
+              Text(
+                trf('{0} 还剩 {1} 天到期 ({2}), 请及时填新有效期续期。',
+                    <Object?>[
+                      reminder.name,
+                      reminder.daysRemaining ?? reminder.thresholdDays,
+                      _formatTime(reminder.expiresAt),
+                    ]),
+                style: theme.textTheme.bodyMedium?.copyWith(
+                    color: theme.colorScheme.onErrorContainer),
+              ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -210,6 +290,10 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
                       tr('留空保留, 改账号不用重填密码。'),
               style: theme.textTheme.bodySmall,
             ),
+            if (smtp != null && (smtp.expired || smtp.expiresAt != null)) ...<Widget>[
+              const SizedBox(height: AppSpacing.xs),
+              Text(_expiryLabel(smtp), style: theme.textTheme.bodySmall),
+            ],
             const SizedBox(height: AppSpacing.sm),
             Row(
               mainAxisAlignment: MainAxisAlignment.end,
@@ -630,6 +714,28 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
               ),
             const SizedBox(height: AppSpacing.sm),
             Row(
+              children: <Widget>[
+                Icon(
+                  secret.expired
+                      ? Icons.error_outline
+                      : Icons.schedule_outlined,
+                  size: 16,
+                  color: secret.expired ? theme.colorScheme.error : null,
+                ),
+                const SizedBox(width: AppSpacing.xs),
+                Expanded(
+                  child: Text(
+                    _expiryLabel(secret),
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color:
+                          secret.expired ? theme.colorScheme.error : null,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: AppSpacing.sm),
+            Row(
               mainAxisAlignment: MainAxisAlignment.end,
               children: <Widget>[
                 TextButton(
@@ -706,6 +812,7 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
   Future<void> _openAddDialog() async {
     final TextEditingController nameController = TextEditingController();
     final TextEditingController valueController = TextEditingController();
+    final TextEditingController validityController = TextEditingController();
     final Set<String> selected = <String>{};
     String? dialogError;
     bool saving = false;
@@ -733,6 +840,15 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
                       controller: valueController,
                       labelText: tr('密钥内容'),
                       hintText: tr('密码字段存好后不回显, 留空保留'),
+                    ),
+                    const SizedBox(height: AppSpacing.sm),
+                    TextField(
+                      controller: validityController,
+                      keyboardType: TextInputType.number,
+                      decoration: InputDecoration(
+                        labelText: tr('有效期 (天, 可不填)'),
+                        hintText: tr('如 30; 新建不填永不过期, 同名覆盖不填保持原到期时间, 到期前 7/3/1 天各提醒一次'),
+                      ),
                     ),
                     const SizedBox(height: AppSpacing.md),
                     Text(tr('授权给哪些成员取用')),
@@ -768,6 +884,13 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
                                 () => dialogError = tr('密钥内容不能为空。'));
                             return;
                           }
+                          final int? validityDays =
+                              _parseValidityDays(validityController.text);
+                          if (validityDays == -1) {
+                            setDialogState(() => dialogError =
+                                tr('有效期填 1 到 3650 之间的天数, 或留空永不过期。'));
+                            return;
+                          }
                           setDialogState(() {
                             saving = true;
                             dialogError = null;
@@ -777,6 +900,8 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
                                   name: name,
                                   value: valueController.text,
                                   agentIds: selected.toList(),
+                                  validityDays: validityDays,
+                                  validityTouched: validityDays != null,
                                 );
                             if (dialogContext.mounted) {
                               Navigator.of(dialogContext).pop();
@@ -806,6 +931,7 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
     unawaited(Future<void>.delayed(const Duration(milliseconds: 400), () {
       nameController.dispose();
       valueController.dispose();
+      validityController.dispose();
     }));
   }
 
@@ -821,6 +947,8 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
     }
     if (!mounted) return;
     final TextEditingController valueController = TextEditingController();
+    final TextEditingController validityController = TextEditingController();
+    bool neverExpires = false;
     String? dialogError;
     bool saving = false;
     await showDialog<void>(
@@ -861,6 +989,29 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
                       labelText: tr('新密钥内容'),
                       hintText: tr('已设置, 留空不修改'),
                     ),
+                    const SizedBox(height: AppSpacing.sm),
+                    Text(_expiryLabel(secret),
+                        style: Theme.of(context).textTheme.bodySmall),
+                    const SizedBox(height: AppSpacing.xs),
+                    TextField(
+                      controller: validityController,
+                      keyboardType: TextInputType.number,
+                      enabled: !neverExpires,
+                      decoration: InputDecoration(
+                        labelText: tr('新有效期 (天, 可不填)'),
+                        hintText: tr('填了从今天重新计时; 不填保持原到期时间'),
+                      ),
+                    ),
+                    CheckboxListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(tr('永不过期')),
+                      value: neverExpires,
+                      onChanged: (bool? checked) {
+                        setDialogState(
+                            () => neverExpires = checked ?? false);
+                      },
+                    ),
                     if (dialogError != null) ...<Widget>[
                       const SizedBox(height: AppSpacing.sm),
                       Text(dialogError!,
@@ -880,8 +1031,18 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
                   onPressed: saving
                       ? null
                       : () async {
-                          if (valueController.text.isEmpty) {
-                            // 留空 = 保留已存值, 不发请求。
+                          final int? validityDays =
+                              _parseValidityDays(validityController.text);
+                          if (!neverExpires && validityDays == -1) {
+                            setDialogState(() => dialogError =
+                                tr('有效期填 1 到 3650 之间的天数, 或留空保持不变。'));
+                            return;
+                          }
+                          final bool validityTouched =
+                              neverExpires || validityDays != null;
+                          if (valueController.text.isEmpty &&
+                              !validityTouched) {
+                            // 值和有效期都没改 = 保留已存, 不发请求。
                             Navigator.of(dialogContext).pop();
                             return;
                           }
@@ -890,10 +1051,23 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
                             dialogError = null;
                           });
                           try {
-                            await ref.read(apiClientProvider).putSecret(
-                                  name: secret.name,
-                                  value: valueController.text,
-                                );
+                            final ApiClient api =
+                                ref.read(apiClientProvider);
+                            if (valueController.text.isEmpty) {
+                              // 只改有效期, 不用重填密钥值。
+                              await api.setSecretExpiry(
+                                secret.name,
+                                neverExpires ? null : validityDays,
+                              );
+                            } else {
+                              await api.putSecret(
+                                name: secret.name,
+                                value: valueController.text,
+                                validityDays:
+                                    neverExpires ? null : validityDays,
+                                validityTouched: validityTouched,
+                              );
+                            }
                             if (dialogContext.mounted) {
                               Navigator.of(dialogContext).pop();
                             }
@@ -918,6 +1092,7 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
     );
     unawaited(Future<void>.delayed(const Duration(milliseconds: 400), () {
       valueController.dispose();
+      validityController.dispose();
     }));
   }
 
