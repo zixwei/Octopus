@@ -131,32 +131,88 @@ class Board:
 
     # ---------- tasks ----------
     @staticmethod
+    def _str_list(value, name):
+        """Strict list[str]: a bare string is one bad shape, never an
+        iterable of characters; non-str/blank items are refused, not
+        coerced (B3: silent mangling)."""
+        if value is None:
+            return []
+        if isinstance(value, (str, bytes, dict)) \
+                or not isinstance(value, (list, tuple)):
+            raise FleetError(f"{name} must be a list of strings")
+        out = []
+        for item in value:
+            if not isinstance(item, str) or not item.strip():
+                raise FleetError(f"{name} items must be non-blank strings")
+            out.append(item)
+        return out
+
+    @staticmethod
+    def _criteria_list(value, name, key):
+        if value is None:
+            return []
+        if isinstance(value, (str, bytes, dict)) \
+                or not isinstance(value, (list, tuple)):
+            raise FleetError(f"{name} must be a list of objects")
+        out = []
+        for c in value:
+            if not isinstance(c, dict) \
+                    or not isinstance(c.get("text"), str) \
+                    or not c["text"].strip() \
+                    or not isinstance(c.get(key), str) \
+                    or not c[key].strip():
+                raise FleetError(
+                    f"each {name} entry needs text + {key} as non-blank strings")
+            out.append({"text": c["text"], key: c[key]})
+        return out
+
+    @staticmethod
+    def _instruction_obj(value):
+        if value is None:
+            return Instruction()
+        if isinstance(value, Instruction):
+            instr = value
+        elif isinstance(value, dict):
+            extra = set(value) - {"text", "kind", "source"}
+            if extra:
+                raise FleetError(f"instruction has unknown fields {sorted(extra)}")
+            instr = Instruction(**{k: value[k] for k in
+                                   ("text", "kind", "source") if k in value})
+        else:
+            raise FleetError("instruction must be an object {text, kind, source}")
+        for f in ("text", "kind", "source"):
+            if not isinstance(getattr(instr, f), str):
+                raise FleetError(f"instruction.{f} must be a string")
+        return instr
+
+    @staticmethod
     def _validate_six_field(instruction, deliverables, acceptance_criteria, non_goals):
         """Six-field gate at creation: if any field is given, all are
-        required and each must be machine-checkable in shape."""
-        given = [bool(instruction and instruction.text), bool(deliverables),
+        required and each must be machine-checkable in shape. Returns
+        the normalized (instruction, deliverables, criteria, non_goals);
+        bad shapes raise FleetError, never TypeError/silent mangling."""
+        instruction = Board._instruction_obj(instruction)
+        deliverables = Board._str_list(deliverables, "deliverables")
+        acceptance_criteria = Board._criteria_list(
+            acceptance_criteria, "acceptance_criteria", "check")
+        non_goals = Board._criteria_list(non_goals, "non_goals", "judge")
+        given = [bool(instruction.text.strip()), bool(deliverables),
                  bool(acceptance_criteria), bool(non_goals)]
         if not any(given):
-            return  # legacy card, unchanged behaviour
+            return instruction, deliverables, acceptance_criteria, non_goals
         if not all(given):
             raise FleetError("six-field card needs instruction, deliverables, "
                              "acceptance_criteria and non_goals together")
         if instruction.kind not in ("original", "relay"):
             raise FleetError("instruction.kind must be original or relay")
+        if not instruction.source.strip():
+            raise FleetError("instruction.source must be non-blank")
         if instruction.kind == "original" and instruction.source not in ("user", "owner"):
             raise FleetError("original instruction must come from the user; "
                              "a member paraphrase is kind=relay with its source")
-        if instruction.kind == "relay" and (not instruction.source
-                                            or instruction.source in ("user", "owner")):
+        if instruction.kind == "relay" and instruction.source in ("user", "owner"):
             raise FleetError("relay instruction must name the member it came from")
-        for c in acceptance_criteria:
-            if not isinstance(c, dict) or not str(c.get("text", "")).strip() \
-                    or not str(c.get("check", "")).strip():
-                raise FleetError("each acceptance criterion needs text + check (可测)")
-        for n in non_goals:
-            if not isinstance(n, dict) or not str(n.get("text", "")).strip() \
-                    or not str(n.get("judge", "")).strip():
-                raise FleetError("each non-goal needs text + judge (可判定)")
+        return instruction, deliverables, acceptance_criteria, non_goals
 
     def add_task(self, task_id, title, depends_on=(), parent=None, status=TaskStatus.OPEN,
                  dispatcher=None, reviewer=None, assignee=None, acceptance=(),
@@ -177,23 +233,29 @@ class Board:
                 status = TaskStatus.PENDING_HANDOFF
             if status == TaskStatus.PENDING_HANDOFF and not assignee:
                 raise FleetError("pending_handoff （待接手） needs a designated assignee")
-            instruction = instruction or Instruction()
-            if isinstance(instruction, dict):
-                instruction = Instruction(**{k: instruction[k] for k in
-                                             ("text", "kind", "source") if k in instruction})
-            self._validate_six_field(instruction, deliverables,
-                                     acceptance_criteria, non_goals)
-            t = Task(task_id, title, list(depends_on), status=status, parent=parent,
+            if not isinstance(task_id, str) or not task_id.strip() \
+                    or not isinstance(title, str) or not title.strip():
+                raise FleetError("task_id and title must be non-blank strings")
+            if isinstance(priority, bool) or not isinstance(priority, int) \
+                    or not -100 <= priority <= 100:
+                raise FleetError("priority must be an int in [-100, 100]")
+            if not isinstance(blocking_release, bool):
+                raise FleetError("blocking_release must be a bool")
+            (instruction, deliverables, acceptance_criteria,
+             non_goals) = self._validate_six_field(
+                instruction, deliverables, acceptance_criteria, non_goals)
+            t = Task(task_id, title, self._str_list(depends_on, "depends_on"),
+                     status=status, parent=parent,
                      dispatcher=self._norm(dispatcher) if dispatcher else None,
                      reviewer=reviewer,
                      assignee=assignee, instruction=instruction,
-                     deliverables=list(deliverables),
-                     acceptance_criteria=[dict(c) for c in acceptance_criteria],
-                     non_goals=[dict(n) for n in non_goals],
-                     priority=int(priority), blocking_release=bool(blocking_release),
-                     unresolved=list(unresolved))
+                     deliverables=deliverables,
+                     acceptance_criteria=acceptance_criteria,
+                     non_goals=non_goals,
+                     priority=priority, blocking_release=blocking_release,
+                     unresolved=self._str_list(unresolved, "unresolved"))
             if acceptance:
-                t.snapshot.acceptance = list(acceptance)
+                t.snapshot.acceptance = self._str_list(acceptance, "acceptance")
             self.tasks[task_id] = t
             return t
 
@@ -409,6 +471,8 @@ class Board:
                 t.status = TaskStatus.DONE
                 self._event(t, reviewer, "accept_done", ref, note)
             else:
+                if t.conclusion is not None:
+                    t.conclusion.verdict, t.conclusion.by = "returned", reviewer
                 self._event(t, reviewer, "return_for_changes", ref, note)
                 self._reopen(t)
 
@@ -417,30 +481,55 @@ class Board:
                           deliverables=None, acceptance_criteria=None,
                           non_goals=None, unresolved=None) -> Task:
         """Instruction change: appended to change_log with impact scope,
-        instruction_version bumps, prior conclusion goes stale."""
+        instruction_version bumps, prior conclusion goes stale.
+
+        Guard (B2): only the dispatcher, the reviewer, or the
+        tenant/owner principal (role user/owner) may amend; the current
+        holder (executor) never may, so it cannot clear its own
+        unresolved items or rewrite the criteria it is judged by.
+        DONE/VOID cards are terminal. Only the owner principal may set
+        kind=original — an agent amendment naming the owner's words is
+        a relay and must say so."""
         with self._lock:
             t = self._task(task_id)
-            if not str(change).strip() or not str(impact).strip():
+            role = self._norm(role)
+            if t.status in (TaskStatus.DONE, TaskStatus.VOID):
+                raise FleetError(
+                    f"{task_id} is {t.status.value}; terminal cards cannot be amended")
+            if role == t.holder and role is not None:
+                raise FleetError(
+                    f"{role} holds {task_id}; the executor may not amend its own card")
+            allowed = {self._norm(t.dispatcher), self._norm(t.reviewer),
+                       "user", "owner"} - {None}
+            if role not in allowed:
+                raise FleetError(
+                    f"only the dispatcher ({t.dispatcher}), reviewer ({t.reviewer}) "
+                    f"or the owner may amend {task_id}; {role} may not")
+            if not isinstance(change, str) or not change.strip() \
+                    or not isinstance(impact, str) or not impact.strip():
                 raise FleetError("amendment needs change + impact （影响范围）")
             new_instr = t.instruction
             if instruction is not None:
-                new_instr = instruction if isinstance(instruction, Instruction) \
-                    else Instruction(**{k: instruction[k] for k in
-                                        ("text", "kind", "source") if k in instruction})
-            self._validate_six_field(
+                new_instr = self._instruction_obj(instruction)
+                if not new_instr.text.strip():
+                    raise FleetError("amended instruction text must be non-blank")
+                if new_instr.kind == "original" and role not in ("user", "owner"):
+                    raise FleetError(
+                        "only the owner may set an original instruction; "
+                        "an agent amendment is kind=relay with its source")
+            (new_instr, new_deliverables, new_criteria,
+             new_non_goals) = self._validate_six_field(
                 new_instr,
                 t.deliverables if deliverables is None else deliverables,
                 t.acceptance_criteria if acceptance_criteria is None else acceptance_criteria,
                 t.non_goals if non_goals is None else non_goals)
+            new_unresolved = (t.unresolved if unresolved is None
+                              else self._str_list(unresolved, "unresolved"))
             t.instruction = new_instr
-            if deliverables is not None:
-                t.deliverables = list(deliverables)
-            if acceptance_criteria is not None:
-                t.acceptance_criteria = [dict(c) for c in acceptance_criteria]
-            if non_goals is not None:
-                t.non_goals = [dict(n) for n in non_goals]
-            if unresolved is not None:
-                t.unresolved = list(unresolved)
+            t.deliverables = new_deliverables
+            t.acceptance_criteria = new_criteria
+            t.non_goals = new_non_goals
+            t.unresolved = new_unresolved
             t.instruction_version += 1
             if t.conclusion is not None:
                 t.conclusion.stale = True
@@ -453,17 +542,25 @@ class Board:
             return t
 
     def merge_gate(self, task_id, head, instruction_version=None) -> dict:
-        """Machine gate before merge: conclusion must bind the exact head
-        + current instruction version, no unresolved items."""
+        """Machine gate before merge: the card must be DONE with an
+        accepted conclusion binding the exact head + current
+        instruction version, no unresolved items. Delivered-but-not-
+        accepted and returned-for-changes are never ok (B1)."""
         with self._lock:
             t = self._task(task_id)
             blockers = []
+            if t.status != TaskStatus.DONE:
+                blockers.append(
+                    f"status is {t.status.value}, not done (not accepted)")
             if t.unresolved:
                 blockers.append(f"unresolved: {t.unresolved}")
             c = t.conclusion
             if c is None:
                 blockers.append("no conclusion bound yet (deliver first)")
             else:
+                if c.verdict != "accepted":
+                    blockers.append(
+                        f"conclusion verdict is {c.verdict or 'none'}, not accepted")
                 if c.stale:
                     blockers.append("conclusion stale after instruction amendment")
                 if c.instruction_version != t.instruction_version:

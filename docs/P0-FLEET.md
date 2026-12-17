@@ -94,4 +94,12 @@ items block claim/deliver/accept, `priority` orders the claim pool and
 a `blocking_release` （堵版） card blocks claiming lower-priority cards,
 review accept refuses a stale/head-mismatched conclusion, and
 `GET /fleet/tasks/{id}/merge-gate?head=<sha>` returns ok/blockers for
-the merge check (merged head must equal the PASS head).
+the merge check (merged head must equal the PASS head). Merge gate is
+ok only for a DONE card whose conclusion verdict is `accepted`;
+delivered-not-accepted and returned-for-changes never pass. Amend is
+restricted to the dispatcher, reviewer, or owner principal (never the
+current holder/executor), terminal DONE/VOID cards cannot be amended,
+and only the owner may set `kind=original`. Six-field shapes are
+strictly typed (list-of-strings, non-blank text, bounded int priority);
+bad shapes are refused, and stored shapes are revalidated on load with
+safe defaults so one poisoned card cannot crash the board.

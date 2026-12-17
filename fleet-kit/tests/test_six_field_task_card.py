@@ -74,15 +74,127 @@ def test_conclusion_binding_and_merge_gate():
     b = board_with()
     aid = b.claim("T-1", "xuse")
     b.deliver(aid, "xuse", "pr#309", head="abc123")
-    assert b.merge_gate("T-1", "abc123")["ok"] is True
+    # B1: delivered but not accepted is never merge-ok.
+    gate = b.merge_gate("T-1", "abc123")
+    assert gate["ok"] is False
+    assert any("not accepted" in x for x in gate["blockers"])
     assert b.merge_gate("T-1", "def456")["ok"] is False
     with pytest.raises(FleetError, match="bound to head"):
         b.review("T-1", "wuse", True, head="def456")
     b.review("T-1", "wuse", True, head="abc123", instruction_version=1)
     assert b.tasks["T-1"].conclusion.verdict == "accepted"
-    b.amend_instruction("T-1", "muse", "改范围", "结论失效")
+    assert b.merge_gate("T-1", "abc123")["ok"] is True
+    assert b.merge_gate("T-1", "def456")["ok"] is False
+    # B2: DONE is terminal, amend refused even for the dispatcher.
+    with pytest.raises(FleetError, match="terminal"):
+        b.amend_instruction("T-1", "muse", "改范围", "结论失效")
+
+
+def test_merge_gate_after_return_and_amend_stale():
+    b = board_with()
+    aid = b.claim("T-1", "xuse")
+    b.deliver(aid, "xuse", "pr#309", head="abc123")
+    b.review("T-1", "wuse", False, note="返修")
+    assert b.tasks["T-1"].conclusion.verdict == "returned"
     gate = b.merge_gate("T-1", "abc123")
-    assert gate["ok"] is False and any("stale" in x for x in gate["blockers"])
+    assert gate["ok"] is False
+    assert any("returned" in x for x in gate["blockers"])
+    # Amend during review stales the conclusion; gate stays closed.
+    b2 = board_with()
+    aid2 = b2.claim("T-1", "xuse")
+    b2.deliver(aid2, "xuse", "pr#309", head="abc123")
+    b2.amend_instruction("T-1", "muse", "改范围", "结论失效")
+    gate2 = b2.merge_gate("T-1", "abc123")
+    assert gate2["ok"] is False and any("stale" in x for x in gate2["blockers"])
+
+
+def test_amend_role_matrix():
+    b = board_with(unresolved=["等确认"])
+    # Third party and executor cannot amend (clear unresolved / rewrite).
+    with pytest.raises(FleetError, match="may not amend"):
+        b.amend_instruction("T-1", "cue", "清未决", "无", unresolved=[])
+    b2 = board_with()
+    b2.claim("T-1", "xuse")
+    with pytest.raises(FleetError, match="executor may not amend"):
+        b2.amend_instruction("T-1", "xuse", "改标准", "无",
+                             acceptance_criteria=[{"text": "x", "check": "y"}])
+    # Dispatcher/reviewer may amend; agent may not forge original words.
+    with pytest.raises(FleetError, match="only the owner"):
+        b2.amend_instruction("T-1", "muse", "伪造原话", "无",
+                             instruction=Instruction("假原话", "original", "user"))
+    b2.amend_instruction("T-1", "wuse", "转述更新", "范围不变",
+                         instruction=Instruction("转述", "relay", "muse"))
+    b2.amend_instruction("T-1", "user", "主人改", "范围不变",
+                         instruction=Instruction("真原话", "original", "user"))
+    assert b2.tasks["T-1"].instruction_version == 3
+    # VOID terminal too.
+    b3 = board_with()
+    b3.transition("T-1", "void", "muse")
+    with pytest.raises(FleetError, match="terminal"):
+        b3.amend_instruction("T-1", "muse", "改", "无")
+
+
+def test_bad_shapes_refused_not_mangled():
+    b = Board()
+    bad = [
+        dict(deliverables="PR"),                 # str -> ['P','R'] before
+        dict(deliverables=5),
+        dict(deliverables=[""]),
+        dict(deliverables=["  "]),
+        dict(deliverables=[123]),
+        dict(priority="x"),
+        dict(priority=float("nan")),
+        dict(priority=True),
+        dict(priority=101),
+        dict(blocking_release="false"),
+        dict(instruction="text"),
+        dict(instruction={"text": "x", "kind": "original", "source": "user",
+                          "extra": 1}),
+        dict(instruction=Instruction("   ", "original", "user")),
+        dict(acceptance_criteria=["x"]),
+        dict(acceptance_criteria=[{"text": 1, "check": "y"}]),
+        dict(non_goals=[{"text": "x", "judge": "  "}]),
+        dict(unresolved="等确认"),
+    ]
+    for i, kw in enumerate(bad):
+        with pytest.raises(FleetError):
+            b.add_task(f"T-{i}", "x", **{**SIX, **kw})
+    assert not b.tasks
+    # Amend bad shapes likewise refused, card untouched.
+    b2 = board_with()
+    with pytest.raises(FleetError):
+        b2.amend_instruction("T-1", "muse", "改", "无", deliverables="PR")
+    with pytest.raises(FleetError):
+        b2.amend_instruction("T-1", "muse", "", "无")
+    assert b2.tasks["T-1"].instruction_version == 1
+
+
+def test_poisoned_stored_shapes_do_not_poison_board():
+    b = board_with(priority=5)
+    doc = _enc_board(b)
+    t = doc["tasks"]["T-1"]
+    t["priority"] = "high"
+    t["instruction_version"] = "2"
+    t["conclusion"] = {"instruction_version": "1", "head": "h",
+                       "verdict": "accepted", "by": "wuse", "stale": "no",
+                       "extra_key": 1}
+    t["acceptance_criteria"] = ["x", {"text": "ok", "check": "run"}]
+    t["deliverables"] = "PR"
+    t["change_log"] = ["x", {"change": "c"}]
+    b2 = Board()
+    _dec_board(b2, doc)
+    t2 = b2.tasks["T-1"]
+    assert t2.priority == 0 and t2.instruction_version == 1
+    assert t2.deliverables == []
+    assert t2.acceptance_criteria == [{"text": "ok", "check": "run"}]
+    assert t2.conclusion.verdict == "accepted" and t2.conclusion.stale is False
+    # Board-wide operations survive the poisoned card.
+    assert [x.id for x in b2.claimable()] == ["T-1"]
+    b2.amend_instruction("T-1", "muse", "修形状", "无",
+                         deliverables=["PR"],
+                         acceptance_criteria=[{"text": "ok", "check": "run"}],
+                         non_goals=[{"text": "n", "judge": "j"}])
+    assert t2.instruction_version == 2
 
 
 def test_store_roundtrip_six_fields_and_legacy_decode():

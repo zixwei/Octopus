@@ -27,7 +27,12 @@ def _dt(v):
 
 
 def _parse_dt(v):
-    return datetime.fromisoformat(v) if v else None
+    if not isinstance(v, str) or not v:
+        return None
+    try:
+        return datetime.fromisoformat(v)
+    except ValueError:
+        return None
 
 
 def _td(v):
@@ -36,7 +41,84 @@ def _td(v):
 
 def _parse_td(v):
     from datetime import timedelta
-    return timedelta(seconds=v) if v is not None else None
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    return timedelta(seconds=v)
+
+
+# --- decode coercion (B3): stored shapes are revalidated on load; a
+# poisoned field degrades to a safe default instead of crashing the
+# whole board (claimable sort, task_view, amend += 1). ---
+def _safe_int(v, default=0, lo=None, hi=None):
+    if isinstance(v, bool):
+        return default
+    if isinstance(v, float):
+        if v != v or v in (float("inf"), float("-inf")) or not v.is_integer():
+            return default
+        v = int(v)
+    if not isinstance(v, int):
+        return default
+    if lo is not None and v < lo:
+        return default
+    if hi is not None and v > hi:
+        return default
+    return v
+
+
+def _safe_str(v, default=""):
+    return v if isinstance(v, str) else default
+
+
+def _safe_opt_str(v):
+    return v if isinstance(v, str) and v else None
+
+
+def _safe_str_list(v):
+    if not isinstance(v, (list, tuple)):
+        return []
+    return [x for x in v if isinstance(x, str) and x.strip()]
+
+
+def _safe_criteria(v, key):
+    if not isinstance(v, (list, tuple)):
+        return []
+    out = []
+    for c in v:
+        if isinstance(c, dict) and isinstance(c.get("text"), str) \
+                and c["text"].strip() and isinstance(c.get(key), str) \
+                and c[key].strip():
+            out.append({"text": c["text"], key: c[key]})
+    return out
+
+
+def _safe_instruction(v):
+    if not isinstance(v, dict):
+        return Instruction()
+    instr = Instruction(text=_safe_str(v.get("text")),
+                        kind=_safe_str(v.get("kind"), "original"),
+                        source=_safe_str(v.get("source"), "user"))
+    # A stored shape that breaks the original/relay source rules is
+    # not trusted as the owner's words: blank it (the card then reads
+    # as partial and amend/merge gates stay closed until fixed).
+    if instr.kind not in ("original", "relay") \
+            or (instr.kind == "original"
+                and instr.source not in ("user", "owner")) \
+            or (instr.kind == "relay"
+                and instr.source in ("", "user", "owner")):
+        return Instruction()
+    return instr
+
+
+def _safe_conclusion(v):
+    if not isinstance(v, dict):
+        return None
+    verdict = _safe_str(v.get("verdict"))
+    return Conclusion(
+        instruction_version=_safe_int(v.get("instruction_version"), 0, lo=0),
+        head=_safe_str(v.get("head")),
+        verdict=verdict if verdict in ("delivered", "accepted", "returned") else "",
+        by=_safe_str(v.get("by")),
+        stale=v.get("stale") is True)
 
 
 def _enc_snapshot(s):
@@ -48,11 +130,19 @@ def _enc_snapshot(s):
 
 
 def _dec_snapshot(d):
-    return Snapshot(goal=d["goal"], acceptance=d["acceptance"], done=d["done"],
-                    failed=d["failed"], decisions=d["decisions"], blocker=d["blocker"],
-                    next_steps=d["next_steps"], cautions=d["cautions"],
-                    updated_at=_parse_dt(d["updated_at"]), updated_by=d["updated_by"],
-                    attempt_id=d["attempt_id"])
+    if not isinstance(d, dict):
+        d = {}
+    return Snapshot(goal=_safe_str(d.get("goal")),
+                    acceptance=_safe_str_list(d.get("acceptance")),
+                    done=_safe_str_list(d.get("done")),
+                    failed=_safe_str_list(d.get("failed")),
+                    decisions=_safe_str_list(d.get("decisions")),
+                    blocker=_safe_str(d.get("blocker"), "none"),
+                    next_steps=_safe_str_list(d.get("next_steps")),
+                    cautions=_safe_str_list(d.get("cautions")),
+                    updated_at=_parse_dt(d.get("updated_at")),
+                    updated_by=_safe_str(d.get("updated_by")),
+                    attempt_id=_safe_str(d.get("attempt_id")))
 
 
 def _enc_task(t):
@@ -88,36 +178,65 @@ def _enc_task(t):
 
 
 def _dec_task(d):
-    t = Task(d["id"], d["title"], list(d.get("depends_on", [])),
-             status=migrate_task_status(d["status"]),
-             holder=d.get("holder"), current_attempt=d.get("current_attempt"),
+    if not isinstance(d, dict):
+        d = {}
+    try:
+        status = migrate_task_status(d.get("status", "open"))
+    except ValueError:
+        status = TaskStatus.OPEN
+    claimed_v = d.get("claimed_instruction_version")
+    t = Task(_safe_str(d.get("id")), _safe_str(d.get("title")),
+             _safe_str_list(d.get("depends_on")),
+             status=status,
+             holder=_safe_opt_str(d.get("holder")),
+             current_attempt=_safe_opt_str(d.get("current_attempt")),
              lease_expires=_parse_dt(d.get("lease_expires")),
              lease_length=_parse_td(d.get("lease_length")),
-             snapshot=_dec_snapshot(d["snapshot"]),
-             events=[Event(_parse_dt(e["at"]), e["role"], e["verb"], e["ref"], e.get("detail", ""))
-                     for e in d.get("events", [])],
-             method_failures=dict(d.get("method_failures", {})),
-             banned_methods=list(d.get("banned_methods", [])),
-             reference_outputs=list(d.get("reference_outputs", [])),
-             parent=d.get("parent"), dispatcher=d.get("dispatcher"),
-             reviewer=d.get("reviewer"), assignee=d.get("assignee"),
-             version=d.get("version", 0),
-             instruction=Instruction(**(d.get("instruction") or {})),
-             deliverables=list(d.get("deliverables", [])),
-             acceptance_criteria=list(d.get("acceptance_criteria", [])),
-             non_goals=list(d.get("non_goals", [])),
-             change_log=list(d.get("change_log", [])),
-             instruction_version=d.get("instruction_version", 1),
-             priority=d.get("priority", 0),
-             blocking_release=bool(d.get("blocking_release", False)),
-             unresolved=list(d.get("unresolved", [])),
-             conclusion=(Conclusion(**d["conclusion"]) if d.get("conclusion") else None),
-             claimed_instruction_version=d.get("claimed_instruction_version"),
-             restatement=d.get("restatement", ""))
-    t.attempts = [Attempt(a["id"], a["role"], _parse_dt(a["started_at"]),
-                          status=AttemptStatus(a["status"]),
-                          ended_at=_parse_dt(a["ended_at"]), note=a["note"])
-                  for a in d["attempts"]]
+             snapshot=_dec_snapshot(d.get("snapshot")),
+             events=[Event(_parse_dt(e.get("at")), _safe_str(e.get("role")),
+                           _safe_str(e.get("verb")), _safe_str(e.get("ref")),
+                           _safe_str(e.get("detail")))
+                     for e in d.get("events", []) if isinstance(e, dict)]
+             if isinstance(d.get("events"), (list, tuple)) else [],
+             method_failures=(dict(d["method_failures"])
+                              if isinstance(d.get("method_failures"), dict) else {}),
+             banned_methods=_safe_str_list(d.get("banned_methods")),
+             reference_outputs=_safe_str_list(d.get("reference_outputs")),
+             parent=_safe_opt_str(d.get("parent")),
+             dispatcher=_safe_opt_str(d.get("dispatcher")),
+             reviewer=_safe_opt_str(d.get("reviewer")),
+             assignee=_safe_opt_str(d.get("assignee")),
+             version=_safe_int(d.get("version"), 0, lo=0),
+             instruction=_safe_instruction(d.get("instruction")),
+             deliverables=_safe_str_list(d.get("deliverables")),
+             acceptance_criteria=_safe_criteria(d.get("acceptance_criteria"), "check"),
+             non_goals=_safe_criteria(d.get("non_goals"), "judge"),
+             change_log=[dict(c) for c in d.get("change_log", [])
+                         if isinstance(c, dict)]
+             if isinstance(d.get("change_log"), (list, tuple)) else [],
+             instruction_version=_safe_int(d.get("instruction_version"), 1, lo=1),
+             priority=_safe_int(d.get("priority"), 0, lo=-100, hi=100),
+             blocking_release=d.get("blocking_release") is True,
+             unresolved=_safe_str_list(d.get("unresolved")),
+             conclusion=_safe_conclusion(d.get("conclusion")),
+             claimed_instruction_version=(
+                 _safe_int(claimed_v, None, lo=1) if claimed_v is not None else None),
+             restatement=_safe_str(d.get("restatement")))
+    attempts = d.get("attempts")
+    t.attempts = []
+    if isinstance(attempts, (list, tuple)):
+        for a in attempts:
+            if not isinstance(a, dict):
+                continue
+            try:
+                a_status = AttemptStatus(a.get("status", "active"))
+            except ValueError:
+                a_status = AttemptStatus.FAILED
+            t.attempts.append(Attempt(
+                _safe_str(a.get("id")), _safe_str(a.get("role")),
+                _parse_dt(a.get("started_at")), status=a_status,
+                ended_at=_parse_dt(a.get("ended_at")),
+                note=_safe_str(a.get("note"))))
     return t
 
 
@@ -149,7 +268,11 @@ def _enc_board(board):
 
 
 def _dec_board(board, d):
-    board.tasks = {k: _dec_task(v) for k, v in d["tasks"].items()}
+    if not isinstance(d, dict):
+        d = {}
+    tasks = d.get("tasks")
+    board.tasks = ({k: _dec_task(v) for k, v in tasks.items()}
+                   if isinstance(tasks, dict) else {})
     board.status_table = {k: Heartbeat(v["role"], AgentStatus(v["status"]),
                                        v["attempt_id"], _parse_dt(v["at"]),
                                        _parse_dt(v["lease_expires"]), v["progress"])
@@ -167,7 +290,8 @@ def _dec_board(board, d):
                                  status=CardStatus(v["status"]), decided_by=v["decided_by"],
                                  decided_at=_parse_dt(v["decided_at"]), reason=v["reason"])
                    for k, v in d["cards"].items()}
-    board._q_seq, board._a_seq = d["_q_seq"], d["_a_seq"]
+    board._q_seq = _safe_int(d.get("_q_seq"), 0, lo=0)
+    board._a_seq = _safe_int(d.get("_a_seq"), 0, lo=0)
 
 
 class FileStore:
