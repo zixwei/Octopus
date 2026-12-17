@@ -173,6 +173,17 @@ def _rows(tenant_id, window_days):
         return cur.fetchall()
 
 
+def _quota_weight():
+    import os
+    try:
+        value = float(os.environ.get("OCTOPUS_DISPATCH_W_QUOTA", "") or 0.2)
+    except (ValueError, OverflowError):
+        return 0.2
+    if not math.isfinite(value):
+        return 0.2
+    return max(0.0, min(10.0, value))
+
+
 def _weights():
     import os
     def _f(name, default):
@@ -236,15 +247,51 @@ def scores(tenant_id, window_days=7, task_type=None):
 def recommend(tenant_id, task_type, window_days=28, limit=5):
     """Ranked recommendation only; caller/coordinator approves and
     dispatches. Agents without enough sample are listed separately,
-    never hard-ranked above scored agents."""
+    never hard-ranked above scored agents.
+
+    Quota dimension (quota_sync): a fresh remaining-quota snapshot
+    adds a transparent quota_bonus (env OCTOPUS_DISPATCH_W_QUOTA,
+    default 0.2 x remaining_ratio) on top of the untouched base
+    score; combined_score decides the order. Stale/unknown quota is
+    neutral (no bonus, no penalty, labelled as such). A fresh
+    exhausted snapshot moves the agent to blocked_by_quota instead
+    of the recommendation list -- smart switch away from a dry
+    account, still visible, never auto-dispatched."""
+    from app import quota_sync
+
     table = scores(tenant_id, window_days=window_days, task_type=task_type)
-    ranked = [s for s in table["scores"] if s["score"] is not None]
-    unranked = [s for s in table["scores"] if s["score"] is None]
+    try:
+        quota_by_agent = quota_sync.best_by_agent(tenant_id)
+    except Exception:
+        quota_by_agent = {}
+    w_quota = _quota_weight()
+    ranked, unranked, blocked = [], [], []
+    for entry in table["scores"]:
+        quota = quota_by_agent.get(entry["agent_id"]) or {
+            "status": "unknown", "remaining_ratio": None}
+        entry["quota"] = quota
+        ratio = quota.get("remaining_ratio")
+        bonus = (round(w_quota * ratio, 4)
+                 if quota.get("status") == "fresh" and ratio is not None
+                 else 0.0)
+        entry["quota_bonus"] = bonus
+        entry["combined_score"] = (
+            round(entry["score"] + bonus, 4)
+            if entry["score"] is not None else None)
+        if quota.get("status") == "exhausted":
+            blocked.append(entry)
+        elif entry["score"] is not None:
+            ranked.append(entry)
+        else:
+            unranked.append(entry)
+    ranked.sort(key=lambda x: (-x["combined_score"], x["agent_id"]))
     return {
         "task_type": task_type, "window_days": window_days,
         "auto_dispatch": False,
+        "quota_weight": w_quota,
         "recommendations": ranked[:limit],
         "insufficient_sample": unranked,
+        "blocked_by_quota": blocked,
         "note": "recommendation only; coordinator approval required "
                 "before dispatch",
     }

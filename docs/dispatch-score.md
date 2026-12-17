@@ -74,3 +74,34 @@ only, coordinator approves before dispatch.
   agent + timestamp, so 0 google-drive rows enter the verified
   set. The FL-022 deliverable is listed unverified (date-only,
   no dispatch record; already tracked via the Notion board).
+
+## Quota sync + smart account switching
+
+Idea borrowed (not code) from multi-agent account managers: prefer
+the account with the most quota left. Octopus only syncs snapshots
+the tenant obtained through an official/authorized interface; it
+never calls a provider, never reverse-engineers a private interface,
+and never accepts credentials (secret-shaped fields are rejected).
+
+- Sync: `POST /dispatch/quota-sync` (tenant-admin only; an agent key
+  gets 403) with `{rows:[{agent_id, account_ref, provider, source,
+  remaining_ratio | remaining+limit+unit, reset_at, observed_at}]}`.
+  Source allowlist: official_api / official_dashboard_export /
+  authorized_connector / manual_verified. Bad rows are rejected
+  per-row with reasons; an older observed_at never overwrites a
+  newer snapshot; unknown agent / future timestamps / remaining
+  over limit are rejected, never guessed.
+- Freshness: snapshots older than OCTOPUS_QUOTA_TTL_HOURS (default
+  24h), or read before a reset_at that has since passed, are stale:
+  shown with age and last ratio, excluded from scoring and picking.
+  No snapshot = unknown: neutral, no bonus and no penalty.
+- Recommend: `GET /dispatch/recommend` now carries per-agent quota
+  (best account), quota_bonus = OCTOPUS_DISPATCH_W_QUOTA (default
+  0.2) x fresh remaining_ratio, and combined_score = base score +
+  bonus (base score untouched). A fresh exhausted (ratio 0) agent
+  moves to blocked_by_quota instead of recommendations.
+- Pick: `GET /dispatch/quota` lists snapshots with status;
+  `GET /dispatch/quota/pick?agent_id=` returns the fresh account
+  with the most quota left (ties: sooner reset first),
+  auto_switch=false. Coordinator approval still required; nothing
+  is switched or dispatched automatically.

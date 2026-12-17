@@ -34,3 +34,34 @@ def dispatch_import_history(body: dict = Body(...),
     dispatch_score.import_history."""
     return score_service.import_history(
         auth["tenant_id"], body.get("rows") or [])
+
+
+@router.post("/dispatch/quota-sync")
+def dispatch_quota_sync(body: dict = Body(...),
+                        auth=Depends(require_tenant_auth)):
+    """Sync external account quota snapshots obtained through an
+    official/authorized interface. Tenant-admin only: a snapshot
+    moves dispatch ranking, so an agent key must never write quota.
+    No provider is called and no credential is accepted here."""
+    from app import quota_sync
+
+    return quota_sync.sync(auth["tenant_id"], body.get("rows") or [])
+
+
+@router.get("/dispatch/quota")
+def dispatch_quota(auth=Depends(require_api_key)):
+    """All synced quota snapshots with fresh/stale/exhausted status."""
+    from app import quota_sync
+
+    return quota_sync.snapshots(auth["tenant_id"])
+
+
+@router.get("/dispatch/quota/pick")
+def dispatch_quota_pick(agent_id: str = Query(default=""),
+                        auth=Depends(require_api_key)):
+    """Smart-switch pick: fresh account with most quota left.
+    Recommendation only (auto_switch=false)."""
+    from app import quota_sync
+
+    return quota_sync.pick_account(auth["tenant_id"],
+                                   agent_id=agent_id or None)
