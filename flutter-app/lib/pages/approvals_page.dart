@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/api_client.dart';
 import '../core/auth_store.dart';
+import '../core/connect_instruction.dart';
 import '../core/errors.dart';
 import '../core/event_stream.dart';
 import '../core/event_stream_fallback.dart';
@@ -271,22 +272,33 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
           await ref.read(apiClientProvider).createConnectCode(
                 agentId: agent.agentId,
                 name: agent.displayName,
+                // 已知产品就预填 vendor, redeem 落库 product 不靠自报。
+                vendor: agent.product,
               );
       if (!mounted) return;
       final String connectString =
           buildConnectString((await ref.read(authStoreProvider).connectHubUrl(tunnel.url))!, res['code'] as String);
+      // 完整指令包替代只复制不透明串 (同 Agents 页连接弹窗口径)。
+      final String instructionPack = buildConnectInstructionPack(
+        connectString: connectString,
+        agentId: agent.agentId,
+        name: agent.displayName,
+        product: agent.product.isEmpty ? null : agent.product,
+      );
       await showDialog<void>(
         context: context,
         builder: (BuildContext ctx) => AlertDialog(
-          title: Text(trf('把这串发给 {0}', <Object?>[agent.displayName])),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Text(tr('15 分钟内有效, 只能用一次。它凭这串连进来就会自动接入, 不用再批准。')),
-              const SizedBox(height: AppSpacing.sm),
-              SelectableText(connectString),
-            ],
+          title: Text(trf('把这段指令发给 {0}', <Object?>[agent.displayName])),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(tr('15 分钟内有效, 只能用一次。它照指令连进来就会自动接入, 不用再批准。')),
+                const SizedBox(height: AppSpacing.sm),
+                SelectableText(instructionPack),
+              ],
+            ),
           ),
           actions: <Widget>[
             TextButton(
@@ -294,7 +306,14 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
                 await Clipboard.setData(ClipboardData(text: connectString));
                 if (ctx.mounted) Navigator.of(ctx).pop();
               },
-              child: Text(tr('复制并关闭')),
+              child: Text(tr('只复制连接码')),
+            ),
+            FilledButton(
+              onPressed: () async {
+                await Clipboard.setData(ClipboardData(text: instructionPack));
+                if (ctx.mounted) Navigator.of(ctx).pop();
+              },
+              child: Text(tr('复制完整指令包')),
             ),
           ],
         ),

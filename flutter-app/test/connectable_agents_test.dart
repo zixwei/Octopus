@@ -8,7 +8,7 @@ void main() {
   test('可连接 agent 目录: 按厂商列出, 指引与形态齐全', () {
     expect(
       connectableAgentCatalog.map((ConnectableAgentDef d) => d.id),
-      <String>['gemini', 'antigravity', 'manus', 'cue', 'grok', 'grok-bot', 'cursor', 'perplexity', 'claude', 'chatgpt', 'codex'],
+      <String>['muse', 'gemini', 'antigravity', 'manus', 'cue', 'grok', 'grok-bot', 'cursor', 'perplexity', 'claude', 'chatgpt', 'codex'],
     );
     for (final ConnectableAgentDef def in connectableAgentCatalog) {
       expect(def.name, isNotEmpty, reason: def.id);
@@ -23,6 +23,18 @@ void main() {
           reason: def.id);
       expect(vendorKey(def.name), def.id, reason: def.id);
     }
+    // Muse 置顶: 本体引导未握手, 自报未验真, 不称已适配本体。
+    final ConnectableAgentDef muse = connectableAgentById('muse')!;
+    expect(connectableAgentCatalog.first.id, 'muse');
+    expect(muse.vendorLabel, 'Meta');
+    expect(muse.bodyStatus, 'body-guide-unverified');
+    expect(muse.nativeOnly, isFalse);
+    expect(muse.form, contains('未握手'));
+    expect(muse.guide, contains('复制完整指令包'));
+    expect(muse.guide, contains('不称已适配本体'));
+    expect(muse.guide, contains('历史会话'));
+    expect(muse.docPath, 'docs/muse-connect.md');
+    expect(VENDOR_LOGOS['muse'], 'assets/vendor/logo-muse.png');
     expect(connectableAgentById('gemini')!.vendorLabel, 'Google');
     expect(connectableAgentById('antigravity')!.vendorLabel, 'Google');
     expect(connectableAgentById('cue')!.vendorLabel, 'Manus');

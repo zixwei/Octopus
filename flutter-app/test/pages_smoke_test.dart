@@ -849,7 +849,7 @@ void main() {
     await tester.pump();
     // 中文名预览自动生成 agent-<短码>, 不再提示需含字母数字。
     expect(find.textContaining('agent_id: agent-'), findsOneWidget);
-    await tester.tap(find.widgetWithText(FilledButton, '创建成员'));
+    await tester.tap(find.widgetWithText(FilledButton, '创建成员并生成连接码'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     expect(client.lastPostPath, '/agents');
@@ -880,7 +880,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     await tester.enterText(find.byType(TextField).last, 'Worker');
     await tester.pump();
-    await tester.tap(find.widgetWithText(FilledButton, '创建成员'));
+    await tester.tap(find.widgetWithText(FilledButton, '创建成员并生成连接码'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('这个名字是系统预留的, 换个名字再连接'), findsOneWidget);

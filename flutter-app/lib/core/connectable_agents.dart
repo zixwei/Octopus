@@ -74,9 +74,33 @@ class ConnectableAgentDef {
   final bool nativeOnly;
 }
 
-/// 可连接的 agent 目录。顺序即 Agents 页展示顺序, 按厂商分组排列。
+/// 可连接的 agent 目录。顺序即 Agents 页展示顺序。Muse 置顶
+/// (主人日常主力), 其余按厂商分组排列。
 List<ConnectableAgentDef> get connectableAgentCatalog =>
     <ConnectableAgentDef>[
+  ConnectableAgentDef(
+    id: 'muse',
+    name: 'Muse',
+    vendorLabel: 'Meta',
+    form: tr('本体引导未握手: 连接码交 Muse 本体 redeem, 产品自报未验真'),
+    docPath: 'docs/muse-connect.md',
+    bodyStatus: 'body-guide-unverified',
+    guide: tr('Muse 是 Meta 的个人 agent 产品, 能跑 shell 与脚本。') +
+        tr('没有模型 API 密钥可填, 也不走模型聊天窗口。\n\n') +
+        tr('连接引导: 点下方「添加成员」, 名字改成你给这个 Muse ') +
+        tr('起的名字 (如 xuse; 与已有成员重名就是给那个成员重连, ') +
+        tr('不想重连就换名), 一键创建并生成连接码, 再点「复制完整') +
+        tr('指令包」把整段指令发给你的 Muse 本体。它凭连接码 ') +
+        tr('redeem 自报 Muse 产品, 连上即 Active, redeem 后自动 ') +
+        tr('heartbeat 并自检收件箱, 之后用 watch 长轮询盯收件箱') +
+        tr('回复 (私聊与群聊同模板)。\n\n') +
+        tr('如实标注: 连接码 redeem 的产品是自报的, Hub 没有握手') +
+        tr('验证 redeem 者真是你的 Muse 本体; Muse 里的历史会话/') +
+        tr('任务还没有同步进 Octopus, 会话恢复与权限审计也未接, ') +
+        tr('补齐并真机验证前不称已适配本体。连接码 15 分钟内有效, ') +
+        tr('只能用一次; 钥匙只存它自己的 state 文件, 不要发到聊天') +
+        tr('或日志。详细步骤见 docs/muse-connect.md。'),
+  ),
   ConnectableAgentDef(
     id: 'gemini',
     name: 'Gemini',
