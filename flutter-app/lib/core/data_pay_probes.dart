@@ -64,6 +64,10 @@ class ScramSha256Exchange {
   String? _authMessage;
   List<int>? _saltedPassword;
 
+  /// server-final 签名已验过 (会话级): 成功判定必须看它,
+  /// 不能只看服务器自称 done / AuthenticationOk。
+  bool serverFinalVerified = false;
+
   static String _randomNonce() {
     final Random random = Random.secure();
     final List<int> bytes = List<int>.generate(18, (_) => random.nextInt(256));
@@ -88,6 +92,8 @@ class ScramSha256Exchange {
       if (eq <= 0) _fail(DataPayProbeError.serverError);
       attrs[part.substring(0, eq)] = part.substring(eq + 1);
     }
+    // RFC 5802: m= 是强制扩展, 不认识就必须认证失败, 不能忽略。
+    if (attrs.containsKey('m')) _fail(DataPayProbeError.serverError);
     final String? serverNonce = attrs['r'];
     final String? saltB64 = attrs['s'];
     final int? iterations = int.tryParse(attrs['i'] ?? '');
@@ -96,7 +102,7 @@ class ScramSha256Exchange {
         serverNonce.length == clientNonce.length ||
         saltB64 == null ||
         iterations == null ||
-        iterations < 1 ||
+        iterations < 4096 ||
         iterations > 1000000) {
       _fail(DataPayProbeError.serverError);
     }
@@ -143,6 +149,7 @@ class ScramSha256Exchange {
     final List<int> serverKey = _hmac(salted, 'Server Key');
     final String expected = base64Encode(_hmac(serverKey, authMessage));
     if (verifier != expected) _fail(DataPayProbeError.serverError);
+    serverFinalVerified = true;
   }
 
   static List<int> _hmac(List<int> key, String message) =>
@@ -260,9 +267,17 @@ Future<_BufferedSocket> _connect(String host, int port, bool tls) async {
   }
 }
 
+/// 只认回环 IP 字面 (127.0.0.0/8 与 ::1): localhost 是 DNS 名,
+/// 可被解析到非回环地址, 不当本地放行明文/MD5/prefer 回退。
 bool _isLocalHost(String host) {
   final String h = host.toLowerCase();
-  return h == 'localhost' || h == '127.0.0.1' || h == '::1';
+  if (h == '::1') return true;
+  final List<String> parts = h.split('.');
+  if (parts.length != 4 || parts.first != '127') return false;
+  return parts.every((String part) {
+    final int? value = int.tryParse(part);
+    return value != null && value >= 0 && value <= 255;
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -301,24 +316,47 @@ PostgresConnectionTarget parsePostgresConnectionString(String raw) {
       uri.host.isEmpty) {
     _fail(DataPayProbeError.invalidFormat);
   }
-  final List<String> userInfo = uri.userInfo.split(':');
-  final String user = userInfo.isEmpty
-      ? ''
-      : Uri.decodeComponent(userInfo.first);
-  final String password = userInfo.length < 2
-      ? ''
-      : Uri.decodeComponent(userInfo.sublist(1).join(':'));
-  if (user.isEmpty) _fail(DataPayProbeError.invalidFormat);
-  final int port = uri.hasPort ? uri.port : 5432;
-  if (port < 1 || port > 65535) _fail(DataPayProbeError.invalidFormat);
-  String database = uri.path.startsWith('/')
-      ? Uri.decodeComponent(uri.path.substring(1))
-      : '';
-  if (database.isEmpty) database = user;
-  String sslMode = (uri.queryParameters['sslmode'] ?? 'prefer').toLowerCase();
-  if (uri.queryParameters['ssl'] == 'true' && sslMode == 'prefer') {
-    sslMode = 'require';
+  // 百分号语法合法但 UTF-8 非法 (%FF/%C0%80/截断 %A) 时
+  // decodeComponent 与 queryParameters 都会抛 FormatException,
+  // 统一包成 invalidFormat, 不逃逸到 UI。
+  final String user;
+  final String password;
+  final int port;
+  String database;
+  String sslMode;
+  try {
+    // 截断百分号 (%A / 末尾 %) decodeComponent 不抛错, Uri.parse
+    // 还会把裸 % 规范化成 %25, 必须查原始串: % 后须跟两位十六进制。
+    final String rawText = raw.trim();
+    for (int i = 0; i < rawText.length; i++) {
+      if (rawText[i] == '%' &&
+          (i + 2 >= rawText.length ||
+              int.tryParse(rawText.substring(i + 1, i + 3), radix: 16) ==
+                  null)) {
+        _fail(DataPayProbeError.invalidFormat);
+      }
+    }
+    final List<String> userInfo = uri.userInfo.split(':');
+    user = userInfo.isEmpty ? '' : Uri.decodeComponent(userInfo.first);
+    password = userInfo.length < 2
+        ? ''
+        : Uri.decodeComponent(userInfo.sublist(1).join(':'));
+    port = uri.hasPort ? uri.port : 5432;
+    database = uri.path.startsWith('/')
+        ? Uri.decodeComponent(uri.path.substring(1))
+        : '';
+    final Map<String, String> query = uri.queryParameters;
+    sslMode = (query['sslmode'] ?? 'prefer').toLowerCase();
+    if ((query['ssl'] ?? '').toLowerCase() == 'true' &&
+        sslMode == 'prefer') {
+      sslMode = 'require';
+    }
+  } on FormatException {
+    _fail(DataPayProbeError.invalidFormat);
   }
+  if (user.isEmpty) _fail(DataPayProbeError.invalidFormat);
+  if (port < 1 || port > 65535) _fail(DataPayProbeError.invalidFormat);
+  if (database.isEmpty) database = user;
   if (sslMode == 'verify-ca' || sslMode == 'verify-full') {
     sslMode = 'require';
   }
@@ -368,7 +406,10 @@ Future<String> probePostgres(String connectionString) async {
         // 'S'
         await conn.upgradeToTls(target.host);
         tls = true;
-      } else if (target.sslMode == 'require') {
+      } else if (target.sslMode == 'require' ||
+          !_isLocalHost(target.host)) {
+        // prefer 非本地: TLS 被拒不静默回退明文 (中间人可伪造 'N');
+        // 显式 sslmode=disable 才明文。本地回环 prefer 可回退。
         _fail(DataPayProbeError.tlsUnsupported);
       }
     }
@@ -389,6 +430,10 @@ Future<String> probePostgres(String connectionString) async {
 
     final ScramSha256Exchange scram = ScramSha256Exchange(username: '');
     bool authenticated = false;
+    // 真实凭据证明交换: SCRAM server-final 已验, 或明文/MD5
+    // 密码已发送并被服务器接受。裸 AuthenticationOk (trust)
+    // 不算验证通过。
+    bool passwordSent = false;
     while (true) {
       final Uint8List header = await conn.readExactly(5);
       final String type = String.fromCharCode(header[0]);
@@ -401,6 +446,9 @@ Future<String> probePostgres(String connectionString) async {
         case 'R': // Authentication
           final int kind = _readInt32be(body, 0);
           if (kind == 0) {
+            if (!scram.serverFinalVerified && !passwordSent) {
+              _fail(DataPayProbeError.serverError);
+            }
             authenticated = true;
           } else if (kind == 3) {
             // 明文密码: 只在 TLS 或本地时发送。
@@ -410,7 +458,12 @@ Future<String> probePostgres(String connectionString) async {
             conn.write(
               _pgMessage('p', <int>[...utf8.encode(target.password), 0]),
             );
+            passwordSent = true;
           } else if (kind == 5) {
+            // MD5 与明文同门: 响应可离线破解, 只在 TLS 或本地发送。
+            if (!tls && !_isLocalHost(target.host)) {
+              _fail(DataPayProbeError.cleartextRefused);
+            }
             // MD5: md5(md5(password+user)+salt)
             final List<int> salt = body.sublist(4, 8);
             final String inner = md5
@@ -421,6 +474,7 @@ Future<String> probePostgres(String connectionString) async {
               ...salt,
             ]).toString();
             conn.write(_pgMessage('p', <int>[...utf8.encode('md5$outer'), 0]));
+            passwordSent = true;
           } else if (kind == 10) {
             // SASL: 机制名列表, 只接受 SCRAM-SHA-256 (不含 -PLUS)。
             final List<String> mechanisms = utf8
@@ -514,8 +568,12 @@ class MongoConnectionTarget {
 
   String get label {
     final (String host, int port) = hosts.first;
-    final String who = user.isEmpty ? '' : '$user@';
-    return '$who$host:$port/${database.isEmpty ? authSource : database}';
+    final String db = database.isEmpty ? authSource : database;
+    if (user.isEmpty) {
+      // 未认证连通与已认证保存必须可区分 (M1)。
+      return '$host:$port/$db (unauthenticated)';
+    }
+    return '$user@$host:$port/$db';
   }
 }
 
@@ -604,9 +662,30 @@ MongoConnectionTarget parseMongoConnectionString(String raw) {
       _fail(DataPayProbeError.invalidFormat);
     }
   }
-  final String authSource =
-      query['authSource'] ?? (database.isNotEmpty ? database : 'admin');
-  final bool useTls = query['tls'] == 'true' || query['ssl'] == 'true';
+  final Map<String, String> lowerQuery = <String, String>{
+    for (final MapEntry<String, String> entry in query.entries)
+      entry.key.toLowerCase(): entry.value,
+  };
+  final String authSource = query['authSource'] ??
+      lowerQuery['authsource'] ??
+      (database.isNotEmpty ? database : 'admin');
+  // tls/ssl 键值大小写不敏感, 只认 true/false; 不认识的值
+  // (1/yes 等) 报 invalidFormat, 绝不静默明文 (fail-open)。
+  bool? parseTlsFlag(String key) {
+    final String? raw = lowerQuery[key];
+    if (raw == null) return null;
+    final String value = raw.toLowerCase();
+    if (value == 'true') return true;
+    if (value == 'false') return false;
+    _fail(DataPayProbeError.invalidFormat);
+  }
+
+  final bool? tlsFlag = parseTlsFlag('tls');
+  final bool? sslFlag = parseTlsFlag('ssl');
+  if (tlsFlag != null && sslFlag != null && tlsFlag != sslFlag) {
+    _fail(DataPayProbeError.invalidFormat);
+  }
+  final bool useTls = tlsFlag ?? sslFlag ?? false;
   return MongoConnectionTarget(
     hosts: hosts,
     user: user,
@@ -876,7 +955,9 @@ Future<String> probeMongo(String connectionString) async {
     });
     _mongoCheckOk(response);
     bool sentClientFinal = false;
+    int rounds = 0;
     while (response['done'] != true) {
+      if (++rounds > 5) _fail(DataPayProbeError.serverError);
       final Object? conversationId = response['conversationId'];
       final Object? payload = response['payload'];
       if (conversationId is! int || payload is! List<int>) {
@@ -907,6 +988,12 @@ Future<String> probeMongo(String connectionString) async {
           scram.verifyServerFinal(utf8.decode(finalPayload));
         }
       }
+    }
+    // done=true 不等于认证通过: 必须发过 client-final 且
+    // server-final 签名已验 (空 final payload 仅在上一轮
+    // saslContinue 已验签名时合法)。
+    if (!sentClientFinal || !scram.serverFinalVerified) {
+      _fail(DataPayProbeError.serverError);
     }
     return target.label;
   } on DataPayProbeException {

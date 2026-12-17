@@ -357,6 +357,312 @@ void main() {
     expect(label, 'bob@127.0.0.1:$port/appdb');
   });
 
+
+  group('wuse FAIL 回归 (B1-B4/M1/M3)', () {
+    Matcher invalidFormat() => throwsA(
+      isA<DataPayProbeException>().having(
+        (DataPayProbeException e) => e.error,
+        'error',
+        DataPayProbeError.invalidFormat,
+      ),
+    );
+
+    test('B1 PG 非法 UTF-8 百分号四面都报 invalidFormat 不崩', () {
+      for (final String bad in <String>[
+        'postgresql://u%FF:p@host/db',
+        'postgresql://u:p%FF@host/db',
+        'postgresql://u:p%C0%80@host/db',
+        'postgresql://u:p%A@host/db',
+        'postgresql://u:p@host/db%FF',
+        'postgresql://u:p@host/db?sslmode=%FF',
+      ]) {
+        expect(() => parsePostgresConnectionString(bad), invalidFormat(),
+            reason: bad);
+      }
+    });
+
+    test('B2 Mongo tls 大小写不敏感, 不认识值与冲突拒绝', () {
+      expect(parseMongoConnectionString('mongodb://u:p@h/db?tls=TRUE').useTls,
+          isTrue);
+      expect(parseMongoConnectionString('mongodb://u:p@h/db?TLS=true').useTls,
+          isTrue);
+      expect(parseMongoConnectionString('mongodb://u:p@h/db?Ssl=False').useTls,
+          isFalse);
+      expect(
+          parseMongoConnectionString('mongodb://u:p@h/db?tls=true&ssl=TRUE')
+              .useTls,
+          isTrue);
+      for (final String bad in <String>[
+        'mongodb://u:p@h/db?tls=1',
+        'mongodb://u:p@h/db?tls=yes',
+        'mongodb://u:p@h/db?SSL=on',
+        'mongodb://u:p@h/db?tls=true&ssl=false',
+        'mongodb://u:p@h/db?tls=false&ssl=true',
+      ]) {
+        expect(() => parseMongoConnectionString(bad), invalidFormat(),
+            reason: bad);
+      }
+    });
+
+    test('M1 Mongo 空用户标签区分未认证', () {
+      expect(parseMongoConnectionString('mongodb://127.0.0.1:27017/db').label,
+          contains('unauthenticated'));
+      expect(
+          parseMongoConnectionString('mongodb://bob:p@127.0.0.1/db').label,
+          isNot(contains('unauthenticated')));
+    });
+
+    test('M3/B3 SCRAM 迭代下限 4096 与 m= 强制扩展拒绝', () {
+      final ScramSha256Exchange low =
+          ScramSha256Exchange(username: 'u', clientNonce: 'abc');
+      expect(() => low.clientFinal('r=abcXYZ,s=AAAA,i=4095', 'pw'),
+          throwsA(isA<DataPayProbeException>()));
+      final ScramSha256Exchange ext =
+          ScramSha256Exchange(username: 'u', clientNonce: 'abc');
+      expect(
+          () => ext.clientFinal('m=ext,r=abcXYZ,s=AAAA,i=4096', 'pw'),
+          throwsA(isA<DataPayProbeException>()));
+    });
+
+    Future<void> pgFake(
+      Future<void> Function(Socket, _Reader) script,
+      String Function(int port) url,
+      Matcher matcher,
+    ) async {
+      final ServerSocket server = await ServerSocket.bind('127.0.0.1', 0);
+      unawaited(() async {
+        try {
+          final Socket socket = await server.first;
+          await script(socket, _Reader(socket));
+          await socket.close();
+        } catch (_) {
+          // 客户端拒绝后断开, 脚本侧读失败不算测试失败。
+        }
+        await server.close();
+      }());
+      await expectLater(probePostgres(url(server.port)), matcher);
+    }
+
+    Future<void> pgStartup(Socket socket, _Reader reader,
+        {bool sslN = true}) async {
+      if (sslN) {
+        await reader.read(8);
+        socket.add(<int>[0x4E]);
+      }
+      final Uint8List head = await reader.read(4);
+      final int length = ByteData.sublistView(head).getInt32(0, Endian.big);
+      await reader.read(length - 4);
+    }
+
+    Matcher probeError(DataPayProbeError error) => throwsA(
+          isA<DataPayProbeException>().having(
+            (DataPayProbeException e) => e.error,
+            'error',
+            error,
+          ),
+        );
+
+    test('B3 PG trust 裸 AuthenticationOk 不算验证通过', () async {
+      await pgFake(
+        (Socket socket, _Reader reader) async {
+          await pgStartup(socket, reader);
+          socket.add(<int>[0x52, ..._i32be(8), ..._i32be(0)]);
+          socket.add(<int>[0x5A, ..._i32be(5), 0x49]);
+        },
+        (int port) =>
+            'postgresql://alice:s3cret@127.0.0.1:$port/db?sslmode=prefer',
+        probeError(DataPayProbeError.serverError),
+      );
+    });
+
+    test('B4 PG prefer 非本地 TLS 被拒不回退明文', () async {
+      // localhost 是 DNS 名非回环 IP 字面 (M3), 按非本地处理。
+      await pgFake(
+        (Socket socket, _Reader reader) async {
+          await reader.read(8);
+          socket.add(<int>[0x4E]);
+        },
+        (int port) =>
+            'postgresql://alice:s3cret@localhost:$port/db?sslmode=prefer',
+        probeError(DataPayProbeError.tlsUnsupported),
+      );
+    });
+
+    test('B4 PG MD5 非本地明文拒绝应答', () async {
+      await pgFake(
+        (Socket socket, _Reader reader) async {
+          await pgStartup(socket, reader, sslN: false);
+          socket.add(<int>[
+            0x52, ..._i32be(12), ..._i32be(5), 1, 2, 3, 4,
+          ]);
+        },
+        (int port) =>
+            'postgresql://alice:s3cret@localhost:$port/db?sslmode=disable',
+        probeError(DataPayProbeError.cleartextRefused),
+      );
+    });
+
+    test('B3/B4 PG MD5 本地应答后 Ok 通过 (合法路径)', () async {
+      await pgFake(
+        (Socket socket, _Reader reader) async {
+          await pgStartup(socket, reader, sslN: false);
+          socket.add(<int>[
+            0x52, ..._i32be(12), ..._i32be(5), 1, 2, 3, 4,
+          ]);
+          final Uint8List head = await reader.read(5);
+          final int length =
+              ByteData.sublistView(head, 1, 5).getInt32(0, Endian.big);
+          final Uint8List body = await reader.read(length - 4);
+          expect(utf8.decode(body), startsWith('md5'));
+          socket.add(<int>[0x52, ..._i32be(8), ..._i32be(0)]);
+          socket.add(<int>[0x5A, ..._i32be(5), 0x49]);
+        },
+        (int port) =>
+            'postgresql://alice:s3cret@127.0.0.1:$port/db?sslmode=disable',
+        completion(contains('alice@127.0.0.1:')),
+      );
+    });
+
+    Future<Map<String, Object?>> mongoRead(_Reader reader) async {
+      final Uint8List header = await reader.read(16);
+      final int length =
+          ByteData.sublistView(header, 0, 4).getInt32(0, Endian.little);
+      final Uint8List rest = await reader.read(length - 16);
+      return decodeBsonDocument(Uint8List.sublistView(rest, 5));
+    }
+
+    void mongoReply(Socket socket, Map<String, Object?> doc) {
+      final Uint8List body = encodeBsonDocument(doc);
+      socket.add(<int>[
+        ..._i32le(16 + 4 + 1 + body.length),
+        ..._i32le(1),
+        ..._i32le(0),
+        ..._i32le(2013),
+        ..._i32le(0),
+        0,
+        ...body,
+      ]);
+    }
+
+    Future<void> mongoFake(
+      Future<void> Function(Socket, _Reader, String) script,
+      Matcher matcher,
+    ) async {
+      final ServerSocket server = await ServerSocket.bind('127.0.0.1', 0);
+      unawaited(() async {
+        final Socket socket = await server.first;
+        final _Reader reader = _Reader(socket);
+        try {
+          await mongoRead(reader); // hello
+          mongoReply(socket, <String, Object?>{'ok': 1});
+          final Map<String, Object?> start = await mongoRead(reader);
+          final String clientFirst =
+              utf8.decode(start['payload']! as List<int>);
+          await script(socket, reader, clientFirst);
+        } catch (_) {}
+        await socket.close();
+        await server.close();
+      }());
+      await expectLater(
+        probeMongo('mongodb://bob:hunter2@127.0.0.1:${server.port}/appdb'
+            '?authSource=admin'),
+        matcher,
+      );
+    }
+
+    String mongoServerFirst(String clientFirst) {
+      final String nonce = clientFirst.split('r=').last;
+      final String salt = base64Encode(utf8.encode('fedcba9876543210'));
+      return 'r=${nonce}SRVN,s=$salt,i=4096';
+    }
+
+    String mongoServerFinal(
+        String clientFirst, String serverFirst, String clientFinal) {
+      final String withoutProof =
+          clientFinal.substring(0, clientFinal.indexOf(',p='));
+      final String authMessage =
+          '${clientFirst.substring(3)},$serverFirst,$withoutProof';
+      final List<int> salted = pbkdf2HmacSha256(
+        utf8.encode('hunter2'),
+        utf8.encode('fedcba9876543210'),
+        4096,
+      );
+      final List<int> serverKey =
+          Hmac(sha256, salted).convert(utf8.encode('Server Key')).bytes;
+      final String sig = base64Encode(
+          Hmac(sha256, serverKey).convert(utf8.encode(authMessage)).bytes);
+      return 'v=$sig';
+    }
+
+    test('B3 Mongo done=true 空 final payload 伪造拒绝', () async {
+      await mongoFake(
+        (Socket socket, _Reader reader, String clientFirst) async {
+          mongoReply(socket, <String, Object?>{
+            'conversationId': 7,
+            'done': false,
+            'payload': utf8.encode(mongoServerFirst(clientFirst)),
+            'ok': 1,
+          });
+          await mongoRead(reader); // client-final
+          mongoReply(socket, <String, Object?>{
+            'conversationId': 7,
+            'done': true,
+            'payload': <int>[],
+            'ok': 1,
+          });
+        },
+        probeError(DataPayProbeError.serverError),
+      );
+    });
+
+    test('B3 Mongo saslStart 直接 done=true 伪造拒绝', () async {
+      await mongoFake(
+        (Socket socket, _Reader reader, String clientFirst) async {
+          mongoReply(socket, <String, Object?>{
+            'conversationId': 7,
+            'done': true,
+            'payload': <int>[],
+            'ok': 1,
+          });
+        },
+        probeError(DataPayProbeError.serverError),
+      );
+    });
+
+    test('B3 Mongo 非 skipEmptyExchange: 先验签名后空包 done 通过', () async {
+      await mongoFake(
+        (Socket socket, _Reader reader, String clientFirst) async {
+          final String serverFirst = mongoServerFirst(clientFirst);
+          mongoReply(socket, <String, Object?>{
+            'conversationId': 7,
+            'done': false,
+            'payload': utf8.encode(serverFirst),
+            'ok': 1,
+          });
+          final Map<String, Object?> cont = await mongoRead(reader);
+          final String clientFinal =
+              utf8.decode(cont['payload']! as List<int>);
+          mongoReply(socket, <String, Object?>{
+            'conversationId': 7,
+            'done': false,
+            'payload': utf8.encode(
+                mongoServerFinal(clientFirst, serverFirst, clientFinal)),
+            'ok': 1,
+          });
+          final Map<String, Object?> empty = await mongoRead(reader);
+          expect((empty['payload']! as List<int>).isEmpty, isTrue);
+          mongoReply(socket, <String, Object?>{
+            'conversationId': 7,
+            'done': true,
+            'payload': <int>[],
+            'ok': 1,
+          });
+        },
+        completion(contains('bob@127.0.0.1:')),
+      );
+    });
+  });
+
   test('BSON 编解码往返 (探活响应类型)', () {
     final Map<String, Object?> doc = <String, Object?>{
       'ok': 1,

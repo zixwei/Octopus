@@ -1782,5 +1782,5 @@ const Map<String, String> kEnglishStrings = <String, String>{
   '{0} 拒绝了这个连接串, 请确认用户、密码与数据库没填错': '{0} rejected this connection string; check the user, password and database',
   '{0} 的认证方式暂不支持, 需要 SCRAM-SHA-256': 'The {0} authentication method is not supported yet; SCRAM-SHA-256 is required',
   '服务器要求明文密码但连接未加密, 已拒绝发送; 请加 sslmode=require': 'The server asked for a cleartext password over an unencrypted connection, so it was not sent; add sslmode=require',
-  '{0} 服务器不支持 TLS, 无法按 sslmode=require 连接': 'The {0} server does not support TLS, so sslmode=require cannot be used',
+  '{0} 服务器不支持 TLS, 已拒绝明文连接; 确认要明文请显式写 sslmode=disable': 'The {0} server does not support TLS, so the plaintext connection was refused; write sslmode=disable explicitly if plaintext is intended',
 };

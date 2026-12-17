@@ -975,7 +975,7 @@ ThirdPartyConnectException dataPayProbeFailure(
       '服务器要求明文密码但连接未加密, 已拒绝发送; 请加 sslmode=require',
     ),
     DataPayProbeError.tlsUnsupported => trf(
-      '{0} 服务器不支持 TLS, 无法按 sslmode=require 连接',
+      '{0} 服务器不支持 TLS, 已拒绝明文连接; 确认要明文请显式写 sslmode=disable',
       <Object?>[def.name],
     ),
     DataPayProbeError.unreachable => trf('连不上 {0}, 请检查主机、端口与网络后重试', <Object?>[
@@ -1107,7 +1107,7 @@ Future<String?> verifyThirdPartyKey(
           throw dataPayProbeFailure(def, e.error);
         }
       case 'supabase':
-        if (key.startsWith('eyJ')) {
+        if (!key.startsWith('sbp_')) {
           throw ThirdPartyConnectException(
             tr('这是项目 anon/service_role 密钥, 不是 Personal Access Token (sbp_ 开头)'),
           );
