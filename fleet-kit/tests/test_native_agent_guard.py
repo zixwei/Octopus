@@ -226,8 +226,27 @@ AID_BY_KEY = {"chatgpt": "chatgpt", "codex": "codex", "grok": "grok",
               "grok-bot": "grokbot", "cursor": "cursor"}
 
 
+# Visual respellings vendorKey does NOT recognize (no logo), but
+# the raw product string still shows as the member subtitle, so
+# an API member labelled this way impersonates the body
+# (#pva1lj F1 probe on main a1d2cb4). Guard must fold them.
+FOLD_SPELLINGS = [
+    ("ＣｈａｔＧＰＴ", "chatgpt"), ("Chat.GPT", "chatgpt"),
+    ("chat/gpt", "chatgpt"), ("Chat\u200bGPT", "chatgpt"),
+    ("\u0421hatGPT", "chatgpt"), ("ChatGPT.", "chatgpt"),
+    ("ChatGPT!", "chatgpt"), ("ChatGPT\U0001f525", "chatgpt"),
+    ("chatgpt\u0301", "chatgpt"), ("C0dex", "codex"),
+    ("Codex.CLI", "codex"), ("CodexCLI", "codex"),
+    ("Gr0k", "grok"), ("Grok.API", "grok"),
+    ("Grok.Bot", "grok-bot"), ("grok|bot", "grok-bot"),
+    ("Ｇｒｏｋ Ｂｏｔ", "grok-bot"), ("GrokBotAPI", "grok-bot"),
+    ("Cursor.AI", "cursor"), ("Ｃｕｒｓｏｒ", "cursor"),
+    ("CursorAI", "cursor"), ("Curs0r", "cursor"),
+]
+
+
 def test_native_spelling_matrix_recognized():
-    for spelling, key in SPELLINGS:
+    for spelling, key in SPELLINGS + FOLD_SPELLINGS:
         assert native_agents.native_product_key(spelling) == key, spelling
     # Non-native and bad shapes stay non-native, never raise (M1).
     for other in ("Muse", "Gemini", "my cursor", "cursorly",
@@ -260,7 +279,8 @@ def test_native_spelling_variants_cannot_be_retiered(
 @pytest.mark.parametrize("spelling,key", [
     ("Chat GPT", "chatgpt"), ("grok-bot", "grok-bot"),
     ("Cursor AI", "cursor"), ("Codex CLI", "codex"),
-    ("Grok API", "grok"),
+    ("Grok API", "grok"), ("ＣｈａｔＧＰＴ", "chatgpt"),
+    ("Grok.Bot", "grok-bot"), ("Cursor.AI", "cursor"),
 ])
 def test_native_probe_spellings_cannot_put_adapter(hub, spelling, key):
     aid = AID_BY_KEY[key]

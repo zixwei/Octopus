@@ -16,6 +16,7 @@ SDK/app-server, thread start/resume) and app.vendor_runners (xAI
 Responses remote-MCP runner; Cursor Cloud Agents API runner).
 """
 import re
+import unicodedata
 from datetime import datetime, timezone
 
 # key -> (display label, accepted self-reported product aliases,
@@ -26,52 +27,81 @@ from datetime import datetime, timezone
 NATIVE_PRODUCTS = {
     "chatgpt": (
         "ChatGPT",
-        {"chatgpt", "openai chatgpt", "chat gpt", "chatgpt api"},
+        {"chatgpt", "openai chatgpt", "chat gpt", "chatgpt api",
+         "chatgptapi", "openaichatgpt"},
         False,  # plugin/MCP in the user's session; no wake API
     ),
     "codex": (
         "Codex",
-        {"codex", "openai codex", "codex cli", "codex api"},
+        {"codex", "openai codex", "codex cli", "codex api",
+         "codexcli", "codexapi", "openaicodex"},
         True,  # official SDK/app-server runner (explicit opt-in)
     ),
     "grok": (
         "Grok",
-        {"grok", "xai grok", "grok api"},
+        {"grok", "xai grok", "grok api", "grokapi", "xaigrok"},
         True,  # xAI Responses remote-MCP runner (explicit opt-in);
         # an API runner, not the Grok product session -- docs say so
     ),
     "grok-bot": (
         "Grok Bot",
-        {"grok bot", "grokbot", "xai grok bot", "grok bot api"},
+        {"grok bot", "grokbot", "xai grok bot", "grok bot api",
+         "grokbotapi", "xaigrokbot"},
         False,  # custom MCP connector only; no public wake API found
     ),
     "cursor": (
         "Cursor",
-        {"cursor", "cursor ai", "cursor editor", "cursor api"},
+        {"cursor", "cursor ai", "cursor editor", "cursor api",
+         "cursorai", "cursorapi", "cursoreditor"},
         True,  # Cloud Agents API runner (explicit opt-in)
     ),
 }
 
 
+# Lookalike letters (Cyrillic/Greek) and leet digits that render
+# as the Latin letters of the five product names. Exact-match
+# after folding only, so ordinary names are unaffected.
+_CONFUSABLES = str.maketrans({
+    "а": "a", "е": "e", "о": "o", "р": "p", "с": "c", "у": "y",
+    "х": "x", "і": "i", "ј": "j", "ѕ": "s", "һ": "h", "ԁ": "d",
+    "к": "k", "м": "m", "н": "h", "т": "t", "в": "b",
+    "ɡ": "g", "α": "a", "ε": "e", "ι": "i", "κ": "k", "ν": "v",
+    "ο": "o", "ρ": "p", "τ": "t", "υ": "u", "χ": "x", "ω": "w",
+    "0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t",
+})
+
+
 def _normalize(product) -> str:
-    """Same normalization the desktop vendorKey applies to
-    self-reported product spellings (flutter vendor_logos.dart):
-    lower-case, strip trailing parenthetical qualifiers, fold
-    runs of underscore/hyphen to a space, collapse whitespace.
-    The guard must recognize every spelling the system itself
-    recognizes -- a member redeeming as "Chat GPT" or "grok-bot"
-    displays the official logo, so it must not slip past the
-    no-API-impersonation guard by respelling. Non-strings
-    (bad stored shapes) normalize to "" instead of raising."""
+    """Normalization for self-reported product spellings: every
+    spelling the desktop vendorKey recognizes (flutter
+    vendor_logos.dart: lower-case, strip trailing parenthetical
+    qualifiers, fold underscore/hyphen runs to a space), plus
+    the visual respellings a label can impersonate with even
+    where vendorKey shows no logo -- the raw product string is
+    displayed as the member subtitle, so "ＣｈａｔＧＰＴ",
+    "Chat.GPT", "Chat<ZWSP>GPT" or a Cyrillic-lookalike
+    "СhatGPT" must hit the guard too (#pva1lj F1 probe).
+    Folding: NFKC (fullwidth/compatibility), drop format chars
+    (zero-width etc.) and combining marks, map lookalike/leet
+    chars, treat any non-alphanumeric run as a separator.
+    Exact match against the alias table afterwards -- no
+    substring matching, so "my cursor"/"cursorly" stay
+    non-native. Non-strings normalize to "" instead of raising."""
     if not isinstance(product, str):
         return ""
-    value = product.strip().lower()
+    value = unicodedata.normalize("NFKC", product)
+    value = unicodedata.normalize("NFKD", value)
+    value = "".join(
+        ch for ch in value
+        if unicodedata.category(ch) not in ("Cf", "Mn", "Me"))
+    value = unicodedata.normalize("NFKC", value).lower()
+    value = value.translate(_CONFUSABLES)
     while True:
         stripped = re.sub(r"\s*\([^)]*\)\s*$", "", value).strip()
         if stripped == value:
             break
         value = stripped
-    value = re.sub(r"[_\-]+", " ", value)
+    value = re.sub(r"[^a-z0-9]+", " ", value)
     return re.sub(r"\s+", " ", value).strip()
 
 
