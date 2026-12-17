@@ -54,13 +54,18 @@
 
 ## 生命周期接口 (Hub)
 
-写操作只认租户管理员钥匙, agent 钥匙只能看清单。
+写操作 (install/enable/disable/uninstall) 只认租户管理员钥匙,
+agent 钥匙调写操作一律 403。只读操作 (GET 清单与 POST
+update-check) 租户内任意钥匙可调, 含已注册 Active 的 agent
+钥匙: update-check 虽是 POST, 但只做 advisory 版本比较, 不改
+安装状态, 不落审计, 不抓取 URL, 返回的 installed_version 本就
+在清单快照里。跨租户一律 404, 无钥匙 401。
 
 | 接口 | 说明 |
 |---|---|
-| `POST /plugins/install` | body `{manifest, acknowledge_risk?, allow_downgrade?, source?}`, 幂等安装/升级, 降级默认 409 |
-| `GET /plugins` | 本租户已装插件清单 (含版本/启用/风险/manifest 快照) |
-| `POST /plugins/{id}/enable` | 启用 |
-| `POST /plugins/{id}/disable` | 停用 |
-| `DELETE /plugins/{id}` | 卸载记录 |
-| `POST /plugins/{id}/update-check` | body `{latest_version}`, advisory 提示, 不自动更新 (市场在第三期) |
+| `POST /plugins/install` | 写, 管理员钥匙; body `{manifest, acknowledge_risk?, allow_downgrade?, source?}`, 幂等安装/升级, 降级默认 409 |
+| `GET /plugins` | 只读, agent 钥匙可调; 本租户已装插件清单 (含版本/启用/风险/manifest 快照) |
+| `POST /plugins/{id}/enable` | 写, 管理员钥匙; 启用 |
+| `POST /plugins/{id}/disable` | 写, 管理员钥匙; 停用 |
+| `DELETE /plugins/{id}` | 写, 管理员钥匙; 卸载记录 |
+| `POST /plugins/{id}/update-check` | 只读, agent 钥匙可调; body `{latest_version}`, advisory 提示, 不改状态, 不自动更新 (市场在第三期) |

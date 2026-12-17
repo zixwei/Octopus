@@ -163,6 +163,40 @@ def test_agent_key_cannot_write_and_tenant_isolation():
                              headers=TENANT_B).status_code == 404
 
 
+def test_update_check_readonly_agent_key_allowed_writes_still_403():
+    # Unified caliber (docs/plugins.md + router docstring): writes
+    # (install/enable/disable/uninstall) are tenant-admin only, while
+    # listing and the advisory update-check are read-only and open to
+    # any key in the tenant, including a registered Active agent key.
+    with TestClient(app) as client:
+        install(client, manifest(version="1.0.0"))
+        client.post("/plugins/demo-plugin/enable", headers=TENANT)
+        before = client.get("/plugins", headers=TENANT).json()["plugins"]
+        r = client.post("/plugins/demo-plugin/update-check",
+                        json={"latest_version": "1.2.0"}, headers=AGENT_A)
+        assert r.status_code == 200, r.text
+        assert r.json()["advisory"] is True
+        assert r.json()["update_available"] is True
+        assert r.json()["installed_version"] == "1.0.0"
+        # Read-only: install state (version/enabled/manifest) unchanged.
+        after = client.get("/plugins", headers=TENANT).json()["plugins"]
+        assert after == before
+        # Agent key still cannot write, disable included.
+        assert client.post("/plugins/demo-plugin/disable",
+                           headers=AGENT_A).status_code == 403
+        assert client.post("/plugins/demo-plugin/enable",
+                           headers=AGENT_A).status_code == 403
+        assert client.delete("/plugins/demo-plugin",
+                             headers=AGENT_A).status_code == 403
+        # Cross-tenant update-check is 404, no key is 401.
+        assert client.post("/plugins/demo-plugin/update-check",
+                           json={"latest_version": "1.2.0"},
+                           headers=TENANT_B).status_code == 404
+        assert client.post("/plugins/demo-plugin/update-check",
+                           json={"latest_version": "1.2.0"}
+                           ).status_code == 401
+
+
 def test_wuse_b2_update_check_int_version_400():
     with TestClient(app) as client:
         install(client, manifest())

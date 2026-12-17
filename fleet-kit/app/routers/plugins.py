@@ -2,8 +2,11 @@
 
 Writes are tenant-admin only: an agent key cannot install, enable,
 disable or uninstall a plugin, and cannot acknowledge its risk.
-Listing is readable by any key in the tenant. Hooks declared in a
-manifest are recorded only; nothing here executes plugin content.
+Listing and the advisory update-check are read-only (update-check
+mutates no install state, writes no audit record, fetches no URL)
+and are readable by any key in the tenant, tenant key or registered
+Active agent key; cross-tenant is 404, no key is 401. Hooks declared
+in a manifest are recorded only; nothing here executes plugin content.
 """
 from fastapi import APIRouter, Body, Depends, HTTPException
 
