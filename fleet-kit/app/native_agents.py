@@ -19,6 +19,8 @@ import re
 import unicodedata
 from datetime import datetime, timezone
 
+from app.unicode_fold import UNICODE_FOLD_MAP
+
 # key -> (display label, accepted self-reported product aliases,
 #         hub_can_wake: an official Hub-triggered execution path
 #         exists; False means the product session must call in --
@@ -58,67 +60,131 @@ NATIVE_PRODUCTS = {
 }
 
 
-# Lookalike letters (Cyrillic/Greek) and leet digits that render
-# as the Latin letters of the five product names. Exact-match
-# after folding only, so ordinary names are unaffected.
-_CONFUSABLES = str.maketrans({
-    "а": "a", "е": "e", "о": "o", "р": "p", "с": "c", "у": "y",
-    "х": "x", "і": "i", "ј": "j", "ѕ": "s", "һ": "h", "ԁ": "d",
-    "к": "k", "м": "m", "н": "h", "т": "t", "в": "b",
-    "ɡ": "g", "α": "a", "ε": "e", "ι": "i", "κ": "k", "ν": "v",
-    "ο": "o", "ρ": "p", "τ": "t", "υ": "u", "χ": "x", "ω": "w",
-    "0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t",
-    # Small-capital / IPA lookalikes NFKC does not fold
-    # (#ugnx47 self-probe: ᴄhatgpt, ɢrok, curꜱor, chɑtgpt).
-    "ᴀ": "a", "ʙ": "b", "ᴄ": "c", "ᴅ": "d", "ᴇ": "e", "ꜰ": "f",
-    "ɢ": "g", "ʜ": "h", "ɪ": "i", "ᴊ": "j", "ᴋ": "k", "ʟ": "l",
-    "ᴍ": "m", "ɴ": "n", "ᴏ": "o", "ᴘ": "p", "ʀ": "r", "ꜱ": "s",
-    "ᴛ": "t", "ᴜ": "u", "ᴠ": "v", "ᴡ": "w", "ʏ": "y", "ᴢ": "z",
-    "ɑ": "a", "ɐ": "a",
-    # Squared / negative-squared capitals (🅒ursor) -- NFKC
-    # leaves them as symbols, so map the blocks explicitly.
-    **{chr(0x1F130 + i): chr(ord("a") + i) for i in range(26)},
-    **{chr(0x1F150 + i): chr(ord("a") + i) for i in range(26)},
-    **{chr(0x1F170 + i): chr(ord("a") + i) for i in range(26)},
+# Visual-respelling fold, mirrored from the desktop connect-code
+# guard (flutter connectable_agents.dart _foldUnicode/_compactSlug/
+# _equivalenceFold + unicode_fold.dart closure table, #292/#297).
+# Hand enumeration diverged from that table (#304 wuse FAIL F-B:
+# 12460/25767 single-substitution bypasses), so the table is
+# generated into app/unicode_fold.py by scripts/gen_unicode_fold.py
+# and a consistency test pins the two together.
+
+
+def _fold_unicode_once(raw: str) -> str:
+    out = []
+    for ch in raw:
+        code = ord(ch)
+        if 0xFF01 <= code <= 0xFF5E:
+            out.append(chr(code - 0xFEE0))
+        elif code == 0x3000:
+            out.append(" ")
+        else:
+            out.append(UNICODE_FOLD_MAP.get(code, ch))
+    return "".join(out)
+
+
+def _fold_unicode(raw: str) -> str:
+    current = raw
+    for _ in range(4):
+        nxt = _fold_unicode_once(current)
+        if nxt == current:
+            break
+        current = nxt
+    return current
+
+
+# Leet symbols/digits the fold table leaves alone (#304 F-G).
+# "6" reads as both g and b, so compact matching tries both.
+_LEET = str.maketrans({"@": "a", "$": "s", "+": "t", "9": "g",
+                       "3": "e", "4": "a", "5": "s", "7": "t"})
+
+
+_BRACKETS = str.maketrans({
+    "\u2768": "(", "\u2769": ")", "\u27e8": "(", "\u27e9": ")",
+    "\u3010": "[", "\u3011": "]", "\u3008": "(", "\u3009": ")",
+    "\uff3b": "[", "\uff3d": "]", "\u2045": "[", "\u2046": "]",
 })
 
 
+def _strip_qualifiers(value: str) -> str:
+    """Drop trailing parenthetical qualifiers ("ChatGPT (OpenAI)",
+    "ChatGPT\u2768beta\u2769" after folding) but never the whole
+    label: "(ChatGPT)" is the label itself (#304 F-F)."""
+    value = value.translate(_BRACKETS)
+    while True:
+        stripped = re.sub(r"\s*[\(\[\{][^\(\)\[\]\{\}]*[\)\]\}]\s*$",
+                          "", value).strip()
+        if stripped == value or not stripped:
+            return value
+        value = stripped
+
+
 def _normalize(product) -> str:
-    """Normalization for self-reported product spellings: every
-    spelling the desktop vendorKey recognizes (flutter
-    vendor_logos.dart: lower-case, strip trailing parenthetical
-    qualifiers, fold underscore/hyphen runs to a space), plus
-    the visual respellings a label can impersonate with even
-    where vendorKey shows no logo -- the raw product string is
-    displayed as the member subtitle, so "ＣｈａｔＧＰＴ",
-    "Chat.GPT", "Chat<ZWSP>GPT" or a Cyrillic-lookalike
-    "СhatGPT" must hit the guard too (#pva1lj F1 probe).
-    Folding: NFKC (fullwidth/compatibility), drop format chars
-    (zero-width etc.) and combining marks, map lookalike/leet
-    chars, treat any non-alphanumeric run as a separator.
-    Exact match against the alias table afterwards -- no
-    substring matching, so "my cursor"/"cursorly" stay
-    non-native. Non-strings normalize to "" instead of raising."""
+    """Spaced normalization: fold visual respellings with the Dart
+    closure table, strip trailing qualifiers, treat any
+    non-alphanumeric run as a separator. Exact alias match after
+    this catches word-boundary respellings; _compact_key below
+    catches separator insertion inside a word (#304 F-A).
+    Non-strings normalize to "" instead of raising."""
     if not isinstance(product, str):
         return ""
-    value = unicodedata.normalize("NFKC", product)
+    value = _fold_unicode(product)
     # Strip (c)/(r)/TM before NFKD decomposes TM into letters.
-    value = value.translate(str.maketrans("", "", "©®™"))
+    value = value.translate(str.maketrans("", "", "\u00a9\u00ae\u2122"))
     value = unicodedata.normalize("NFKD", value)
     value = "".join(
         ch for ch in value
-        if unicodedata.category(ch) not in ("Cf", "Mn", "Me"))
-    value = unicodedata.normalize("NFKC", value).lower()
-    value = value.translate(_CONFUSABLES)
-    while True:
-        stripped = re.sub(r"\s*\([^)]*\)\s*$", "", value).strip()
-        # "(chatgpt)" is the whole label, not a qualifier:
-        # stripping it to "" would let it impersonate (#ugnx47).
-        if stripped == value or not stripped:
-            break
-        value = stripped
+        if unicodedata.category(ch) not in ("Cf", "Mn", "Me", "Mc"))
+    value = _fold_unicode(value).lower()
+    value = _strip_qualifiers(value)
     value = re.sub(r"[^a-z0-9]+", " ", value)
     return re.sub(r"\s+", " ", value).strip()
+
+
+def _equivalence_fold(compact: str) -> str:
+    """ASCII visual equivalence, same as Dart _equivalenceFold
+    plus cl->d (#304 F-C + residual observation): rn->m,
+    l/1->i, 0->o, cl->d, iterated to a fixed point. Candidate
+    and aliases fold identically, so legitimate rn names
+    (Ernest/Gernot) still miss every target."""
+    current = compact
+    for _ in range(4):
+        nxt = (current.replace("rn", "m").replace("cl", "d")
+               .replace("l", "i").replace("1", "i")
+               .replace("0", "o"))
+        if nxt == current:
+            break
+        current = nxt
+    return current
+
+
+def _compact_forms(product) -> set:
+    """Compact forms (Dart _compactSlug口径): fold, leet-map,
+    strip qualifiers, delete every non-[a-z0-9] -- separator
+    insertion anywhere (C.ursor, C ursor), Hangul/braille
+    fillers, Mc marks and legacy-row NULs all vanish (#304
+    F-A/F-D/F-E/F-H). "6" yields both g and b readings."""
+    if not isinstance(product, str):
+        return set()
+    # Vertical bars fold to "l" (I/l/1 equivalence), but a label
+    # can also use them as separators ("grok|bot"): try both
+    # readings so neither impersonation slips through.
+    bars = "|\u00a6\uff5c\u2758\u2759\u275a"
+    if any(ch in product for ch in bars):
+        stripped = "".join(ch for ch in product if ch not in bars)
+        as_l = "".join("l" if ch in bars else ch for ch in product)
+        return _compact_forms(as_l) | _compact_forms(stripped)
+    value = _fold_unicode(product)
+    value = value.translate(str.maketrans("", "", "\u00a9\u00ae\u2122"))
+    value = unicodedata.normalize("NFKD", value)
+    value = "".join(
+        ch for ch in value
+        if unicodedata.category(ch) not in ("Cf", "Mn", "Me", "Mc"))
+    value = _fold_unicode(value).lower().translate(_LEET)
+    value = _strip_qualifiers(value)
+    compact = re.sub(r"[^a-z0-9]", "", value)
+    forms = {_equivalence_fold(compact.replace("6", "g")),
+             _equivalence_fold(compact.replace("6", "b"))}
+    return {f for f in forms if f}
 
 
 # Keys themselves are aliases too ("grok-bot" normalizes to
@@ -129,13 +195,26 @@ _ALIAS_TO_KEY = {
     for key, (_label, aliases, _wake) in NATIVE_PRODUCTS.items()
     for alias in aliases | {key}
 }
+_COMPACT_TO_KEY = {}
+for _key, (_label, _aliases, _wake) in NATIVE_PRODUCTS.items():
+    for _alias in _aliases | {_key}:
+        for _form in _compact_forms(_alias):
+            _COMPACT_TO_KEY[_form] = _key
 
 
 def native_product_key(product) -> str:
     """Canonical native-product key for a self-reported product
     string, or "" when it is not one of the five native products.
-    Fail-closed on spelling variants: see _normalize."""
-    return _ALIAS_TO_KEY.get(_normalize(product), "")
+    Fail-closed on spelling variants: spaced exact match plus
+    compact-form match, both after the Dart closure fold."""
+    key = _ALIAS_TO_KEY.get(_normalize(product), "")
+    if key:
+        return key
+    for form in _compact_forms(product):
+        key = _COMPACT_TO_KEY.get(form, "")
+        if key:
+            return key
+    return ""
 
 
 def is_native_product(product) -> bool:

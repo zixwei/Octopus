@@ -301,3 +301,65 @@ def test_native_probe_spellings_cannot_put_adapter(hub, spelling, key):
             "model": "m", "base_url": "https://api.example/v1",
             "key_source": "env", "env_var": "OCTOPUS_AGENT_KEY_X",
         })
+
+
+# #304 wuse FAIL F-A..F-H on ed675a6: word-internal separators,
+# Dart closure-table coverage, I/l/1 equivalence, fillers, Mc
+# marks, whole-label parens, leet @$+96, legacy-row NUL.
+FAIL304_SPELLINGS = [
+    ("C.ursor", "cursor"), ("Cod.ex", "codex"), ("C ursor", "cursor"),
+    ("ChatG.PT", "chatgpt"), ("Gr.ok", "grok"),
+    ("ᴄʜᴀᴛɢᴘᴛ", "chatgpt"), ("🅒🅗🅐🅣🅖🅟🅣", "chatgpt"),
+    ("⒞⒣⒜⒯⒢⒫⒯", "chatgpt"), ("ϲursor", "cursor"),
+    ("CΗatGPT", "chatgpt"), ("Grok Βot", "grok-bot"),
+    ("CodΣx", "codex"), ("Cuгsor", "cursor"), ("Codєx", "codex"),
+    ("ᏟhatGPT", "chatgpt"), ("Cµrsor", "cursor"), ("Code×", "codex"),
+    ("CursorAl", "cursor"), ("Openal ChatGPT", "chatgpt"),
+    ("Codex Cll", "codex"), ("C\u115fursor", "cursor"),
+    ("C\u2800ursor", "cursor"), ("C\u093ehatGPT", "chatgpt"),
+    ("(ChatGPT)", "chatgpt"), ("Ch@tGPT", "chatgpt"),
+    ("Cur$or", "cursor"), ("Cha+GPT", "chatgpt"),
+    ("9rok", "grok"), ("6rok", "grok"), ("Grok 6ot", "grok-bot"),
+    ("C\x00ursor", "cursor"), ("Coclex", "codex"),
+    ("ChatGPT❨beta❩", "chatgpt"), ("grok|bot", "grok-bot"),
+]
+
+
+def test_native_fail304_spellings_recognized():
+    for spelling, key in FAIL304_SPELLINGS:
+        assert native_agents.native_product_key(spelling) == key, spelling
+
+
+def test_unicode_fold_table_matches_dart_source():
+    """Python fold table is generated from the Dart closure table;
+    drift between them reopens #304 F-B."""
+    import pathlib
+    import re as _re
+
+    from app.unicode_fold import UNICODE_FOLD_MAP
+
+    dart = (pathlib.Path(__file__).resolve().parents[2]
+            / "flutter-app" / "lib" / "core" / "unicode_fold.dart")
+    if not dart.exists():
+        pytest.skip("dart source not in this checkout/image")
+    pairs = _re.findall(r"(0x[0-9A-Fa-f]+):\s*'([^']*)'",
+                         dart.read_text(encoding="utf-8"))
+    assert {int(k, 16): v for k, v in pairs} == UNICODE_FOLD_MAP
+
+
+def test_native_reverse_substitution_matrix():
+    """Every codepoint the fold table maps to a letter, substituted
+    into a native key, must still hit the guard (#304 F-B)."""
+    from app.unicode_fold import UNICODE_FOLD_MAP
+
+    rev = {}
+    for code, val in UNICODE_FOLD_MAP.items():
+        if len(val) == 1 and val.isalpha():
+            rev.setdefault(val.lower(), []).append(code)
+    for key in ("chatgpt", "codex", "grok", "grokbot", "cursor"):
+        want = "grok-bot" if key == "grokbot" else key
+        for i, ch in enumerate(key):
+            for code in rev.get(ch, []):
+                variant = key[:i] + chr(code) + key[i + 1:]
+                assert native_agents.native_product_key(variant) == want, \
+                    (variant, hex(code))
