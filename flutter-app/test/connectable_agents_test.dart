@@ -225,7 +225,7 @@ void main() {
       '\uA752erplexity', // Ꝓ P with flourish
       'pe\uA7A7plexity', // ꞧ r with oblique stroke (旧折 h 已纠正)
       'GeR\u0220ini', // rn + Ƞ (N with long right leg) 组合
-      'ge\uA7A1mini', 'gemi\uA7A5i', 'perp\uA749exity',
+      '\uA7A1emini', 'gemi\uA7A5i', 'perp\uA749exity',
       // small-capital 词序变体 + 命名等价 (CHI->x)。
       'gem\u1DA6ni', 'perp\u1DABexity', 'gemi\u1DB0i',
       'perple\uAB53ity', 'perple\u1D61ity',
