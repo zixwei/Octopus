@@ -109,6 +109,9 @@ def test_import_history_dedup_source_and_unknown(client):
          "event": "failed", "created_at": "2026-12-13T00:00:00+00:00"},
         {"source": "notion", "external_id": "n2", "agent_id": "fast",
          "event": "unknown", "created_at": "2026-12-13T00:00:00+00:00"},
+        {"source": "telegram", "external_id": "tg848", "agent_id": "wuse",
+         "task_type": "telegram-review", "event": "completed",
+         "created_at": "2026-12-12T23:39:44+00:00"},
         {"source": "crosswalk", "external_id": "c2",
          "event": "completed", "created_at": "2026-12-13T00:00:00+00:00"},
     ]
@@ -116,8 +119,8 @@ def test_import_history_dedup_source_and_unknown(client):
                     headers=ADMIN)
     assert r.status_code == 200, r.text
     body = r.json()
-    assert body["imported"] == 4 and len(body["rejected"]) == 2
+    assert body["imported"] == 5 and len(body["rejected"]) == 2
     # Re-import same rows: all deduped, no double count.
     r = client.post("/dispatch/import-history", json={"rows": rows},
                     headers=ADMIN)
-    assert r.json()["imported"] == 0 and r.json()["deduped"] == 4
+    assert r.json()["imported"] == 0 and r.json()["deduped"] == 5
