@@ -163,19 +163,18 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
   ),
 ];
 
-/// Gemini 模型 API 密钥接入定义: Gemini 是 agent, 入口在 Agents 页
-/// 「可连接的 agent」指引里, 不进连接器目录; 密钥校验/存储仍走本文件
-/// 的本机安全存储逻辑 (只存本机, 不发 Hub)。
+/// Gemini 模型 API 密钥旧定义 (仅清理): Gemini 本体未支持, API 密钥
+/// 只是模型凭据, 不是 agent 本体连接。Agents 页已移除填 key 入口,
+/// 本定义只保留给已存密钥的读回/删除, 不进连接器目录。
 ThirdPartyConnectorDef geminiApiKeyDef = ThirdPartyConnectorDef(
   id: 'gemini',
   logoAsset: 'assets/vendor/logo-gemini.png',
   name: 'Gemini',
-  description: tr('Google AI 助手/模型: API 密钥接入, 连接码加入成员'),
+  description: tr('Gemini 本体未支持: API 密钥只是模型凭据 (旧入口仅清理)'),
   authKind: ThirdPartyAuthKind.apiKey,
   keyHint: tr('Gemini API 密钥'),
-  keyHelp: tr('Gemini API 密钥 (Google AI Studio 生成) 做校验与本机保存, ') +
-      tr('不会发给 Hub。让 Gemini 成为 Octopus 成员走连接码 redeem, ') +
-      tr('与 API 密钥是两回事, 不要混填。'),
+  keyHelp: tr('Gemini API 密钥只是模型凭据, 不带历史会话/任务, ') +
+      tr('不是 Gemini 本体连接。旧入口已移除, 这里只清理已存密钥。'),
 );
 
 ThirdPartyConnectorDef? thirdPartyDefById(String id) {
@@ -217,10 +216,16 @@ class ThirdPartyConnection {
   const ThirdPartyConnection({
     required this.def,
     this.accounts = const <ThirdPartyAccount>[],
+    this.hasStoredResidue = false,
   });
 
   final ThirdPartyConnectorDef def;
   final List<ThirdPartyAccount> accounts;
+
+  /// 账号列表为空, 但本机仍有原始记录 (账号索引损坏/非 List, 或
+  /// per-account/旧单账号密钥键残留)。清理入口必须凭它可见,
+  /// 不能只看 [connected], 否则索引一坏已存密钥就删不掉。
+  final bool hasStoredResidue;
 
   bool get connected => accounts.isNotEmpty;
   bool get comingSoon => !def.canConnect;
@@ -248,6 +253,10 @@ abstract class SecretStore {
   Future<String?> read(String key);
   Future<void> write(String key, String value);
   Future<void> delete(String key);
+
+  /// 全部键名 (只要名字, 不回值): 账号索引损坏时枚举 per-account
+  /// 密钥键做清理, 否则孤儿密钥无从删除。
+  Future<List<String>> keys();
 }
 
 class FlutterSecureSecretStore implements SecretStore {
@@ -265,6 +274,10 @@ class FlutterSecureSecretStore implements SecretStore {
 
   @override
   Future<void> delete(String key) => _storage.delete(key: key);
+
+  @override
+  Future<List<String>> keys() async =>
+      (await _storage.readAll()).keys.toList();
 }
 
 /// 拿密钥向对方验一次, 返回账号标识 (可为空); 失败抛
@@ -369,6 +382,62 @@ class ThirdPartyConnectorStore {
     await _secrets.delete(_urlKey(def.id));
   }
 
+  static String _accountKeyPrefix(String id) =>
+      'third_party_connector.$id.account.';
+
+  /// 账号列表为空时本机是否仍有原始记录: 索引键有内容 (含损坏/非
+  /// List/全非 Map), 或任一密钥键 (旧单账号/per-account) 还在。
+  /// 枚举失败不挡其余判定。
+  Future<bool> _hasStoredResidue(
+    ThirdPartyConnectorDef def,
+    List<ThirdPartyAccount> accounts,
+  ) async {
+    if (accounts.isNotEmpty) return false;
+    final String? raw = await _secrets.read(_accountsKey(def.id));
+    if (raw != null && raw.trim().isNotEmpty && raw.trim() != '[]') {
+      return true;
+    }
+    final String? legacyKey = await _secrets.read(_keyKey(def.id));
+    if (legacyKey != null && legacyKey.trim().isNotEmpty) return true;
+    try {
+      final String prefix = _accountKeyPrefix(def.id);
+      final List<String> allKeys = await _secrets.keys();
+      return allKeys.any(
+        (String k) => k.startsWith(prefix) && k.endsWith('.key'),
+      );
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 按键名前缀删这家全部 per-account 密钥键: 索引损坏枚举不到
+  /// 账号时靠它清孤儿。枚举失败不挡索引/旧键的删除 (best-effort)。
+  Future<void> _deleteAccountKeysByPrefix(String id) async {
+    try {
+      final String prefix = _accountKeyPrefix(id);
+      final List<String> allKeys = await _secrets.keys();
+      for (final String k in allKeys) {
+        if (k.startsWith(prefix) && k.endsWith('.key')) {
+          await _secrets.delete(k);
+        }
+      }
+    } catch (_) {
+      // best-effort: 调用方继续删索引与旧键。
+    }
+  }
+
+  Future<ThirdPartyConnection> _connection(
+    ThirdPartyConnectorDef def,
+  ) async {
+    final List<ThirdPartyAccount> accounts =
+        def.canConnect ? await _readAccounts(def) : <ThirdPartyAccount>[];
+    return ThirdPartyConnection(
+      def: def,
+      accounts: accounts,
+      hasStoredResidue: await _hasStoredResidue(def, accounts),
+    );
+  }
+
   /// 已移除连接器 (Magpie, 主人 2026-12-15 定) 的本机残留清理:
   /// 账号索引、每账号密钥与旧单账号键一起删, 不留孤儿密钥。
   Future<void> _purgeRemovedConnectors() async {
@@ -390,6 +459,8 @@ class ThirdPartyConnectorStore {
           // 索引损坏也继续清其余键。
         }
       }
+      // 索引损坏时枚举不到账号, 再按前缀扫一遍孤儿密钥键。
+      await _deleteAccountKeysByPrefix(id);
       await _secrets.delete(_accountsKey(id));
       await _secrets.delete(_keyKey(id));
       await _secrets.delete(_labelKey(id));
@@ -403,14 +474,7 @@ class ThirdPartyConnectorStore {
     await _purgeRemovedConnectors();
     final List<ThirdPartyConnection> out = <ThirdPartyConnection>[];
     for (final ThirdPartyConnectorDef def in thirdPartyConnectorCatalog) {
-      out.add(
-        ThirdPartyConnection(
-          def: def,
-          accounts: def.canConnect
-              ? await _readAccounts(def)
-              : <ThirdPartyAccount>[],
-        ),
-      );
+      out.add(await _connection(def));
     }
     return out;
   }
@@ -418,13 +482,8 @@ class ThirdPartyConnectorStore {
   /// 单个定义的当前状态 (目录外定义如 Gemini API 密钥也可用)。
   Future<ThirdPartyConnection> connectionFor(
     ThirdPartyConnectorDef def,
-  ) async {
-    return ThirdPartyConnection(
-      def: def,
-      accounts: def.canConnect
-          ? await _readAccounts(def)
-          : <ThirdPartyAccount>[],
-    );
+  ) {
+    return _connection(def);
   }
 
   /// 校验通过才保存; 新增一个账号条目, 同一账号 (标识+地址相同)
@@ -526,12 +585,15 @@ class ThirdPartyConnectorStore {
     }
   }
 
-  /// 断开这家全部账号 (兼容旧调用)。
+  /// 断开这家全部账号 (兼容旧调用)。索引损坏枚举不到账号时也
+  /// best-effort 按前缀删 per-account 密钥键, 再删索引与旧键,
+  /// 不留删不掉的孤儿密钥。
   Future<void> disconnect(ThirdPartyConnectorDef def) async {
     final List<ThirdPartyAccount> accounts = await _readAccounts(def);
     for (final ThirdPartyAccount a in accounts) {
       await _secrets.delete(_accountKeyKey(def.id, a.accountId));
     }
+    await _deleteAccountKeysByPrefix(def.id);
     await _secrets.delete(_accountsKey(def.id));
     await _clearLegacy(def);
   }

@@ -3269,9 +3269,10 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
                   : tr('原理: 先在这里给成员起个名字建档案 (如 xuse)。云上的 agent 还要在设置里开远程连接、生成连接码发给它, 它凭连接码连进来, 自报产品, 界面自动显示。')),
               if (widget.vendor == 'gemini') ...<Widget>[
                 const SizedBox(height: AppSpacing.sm),
-                Text(tr('Gemini 云端适配器已在 Hub 配好时不用连接码: ') +
-                    tr('直接在群聊里 @gemini 就能自动应答。这里生成连接码') +
-                    tr('是给 Gemini CLI/运行环境以成员身份加入用的。')),
+                Text(tr('注意: Hub 里若配了 Gemini API 模型成员, ') +
+                    tr('群聊 @ 它只是模型自动应答, 不是 Gemini 本体, ') +
+                    tr('不带你的 Gemini 历史会话/任务。Gemini 本体未支持; ') +
+                    tr('这里生成连接码只是给运行环境以通用成员身份加入。')),
               ],
               if (_error != null) ...<Widget>[
                 const SizedBox(height: AppSpacing.sm),
@@ -3424,8 +3425,8 @@ class _ConnectableAgentRow extends StatelessWidget {
   }
 }
 
-/// 接入指引弹窗: 形态 + 指引全文 + 添加成员入口。Gemini 另有可选的
-/// 模型 API 密钥区 (校验后只存本机, 与连接码分开)。
+/// 接入指引弹窗: 形态 + 指引全文 + 添加成员入口。Gemini 本体未支持,
+/// 旧版模型 API 密钥填入口已移除, 只留已存密钥的删除清理。
 class _ConnectableAgentGuideDialog extends ConsumerStatefulWidget {
   const _ConnectableAgentGuideDialog({required this.def});
 
@@ -3438,7 +3439,6 @@ class _ConnectableAgentGuideDialog extends ConsumerStatefulWidget {
 
 class _ConnectableAgentGuideDialogState
     extends ConsumerState<_ConnectableAgentGuideDialog> {
-  final TextEditingController _key = TextEditingController();
   ThirdPartyConnection? _apiKeyConnection;
   bool _busy = false;
   String? _error;
@@ -3446,13 +3446,7 @@ class _ConnectableAgentGuideDialogState
   @override
   void initState() {
     super.initState();
-    if (widget.def.hasApiKeyOption) _loadApiKey();
-  }
-
-  @override
-  void dispose() {
-    _key.dispose();
-    super.dispose();
+    if (widget.def.hasLegacyApiKeyCleanup) _loadApiKey();
   }
 
   Future<void> _loadApiKey() async {
@@ -3466,27 +3460,6 @@ class _ConnectableAgentGuideDialogState
     }
   }
 
-  Future<void> _connectApiKey() async {
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
-    try {
-      final ThirdPartyConnection conn = await ref
-          .read(thirdPartyConnectorStoreProvider)
-          .connect(geminiApiKeyDef, _key.text);
-      _key.clear();
-      if (mounted) setState(() => _apiKeyConnection = conn);
-    } catch (e) {
-      if (mounted) {
-        setState(() => _error =
-            e is ThirdPartyConnectException ? e.message : tr('连接失败, 请重试'));
-      }
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
   Future<void> _disconnectApiKey() async {
     final bool? confirmed = await showDialog<bool>(
       context: context,
@@ -3494,8 +3467,8 @@ class _ConnectableAgentGuideDialogState
         return AlertDialog(
           title: Text(tr('断开 Gemini API 密钥')),
           content: Text(
-            tr('断开后会删掉存在这台电脑上的 Gemini API 密钥, ') +
-            tr('需要时重新粘贴即可。成员身份 (连接码) 不受影响。'),
+            tr('断开后会删掉存在这台电脑上的 Gemini API 模型密钥。') +
+            tr('它本来就不是 Gemini 本体连接; 成员身份 (连接码) 不受影响。'),
           ),
           actions: <Widget>[
             TextButton(
@@ -3535,6 +3508,9 @@ class _ConnectableAgentGuideDialogState
     final ThemeData theme = Theme.of(context);
     final ConnectableAgentDef def = widget.def;
     final bool keyConnected = _apiKeyConnection?.connected ?? false;
+    // 索引损坏时账号列表为空, 但残留记录还在: 清理区照样要可见可删。
+    final bool hasKeyResidue =
+        _apiKeyConnection?.hasStoredResidue ?? false;
     return AlertDialog(
       title: Row(
         children: <Widget>[
@@ -3554,21 +3530,21 @@ class _ConnectableAgentGuideDialogState
                   style: theme.textTheme.labelMedium),
               const SizedBox(height: AppSpacing.md),
               SelectableText(def.guide),
-              if (def.hasApiKeyOption) ...<Widget>[
+              if (def.hasLegacyApiKeyCleanup &&
+                  (keyConnected || hasKeyResidue)) ...<Widget>[
                 const SizedBox(height: AppSpacing.lg),
-                Text(tr('Gemini API 密钥 (可选, 模型能力)'),
+                Text(tr('旧版 Gemini API 模型密钥 (仅清理, 不是本体连接)'),
                     style: theme.textTheme.titleSmall),
                 const SizedBox(height: AppSpacing.xs),
                 Text(
                   keyConnected
-                      ? trf('已保存{0}', <Object?>[_apiKeyConnection!.accountLabel == null ? '' : ': ${_apiKeyConnection!.accountLabel}'])
-                      : tr('未保存。填入后向 Google 官方接口校验, 只存本机。'),
+                      ? trf('已保存{0}。', <Object?>[_apiKeyConnection!.accountLabel == null ? '' : ': ${_apiKeyConnection!.accountLabel}']) +
+                          tr('填 API 密钥只是模型能力, 不带历史会话/任务, ') +
+                          tr('入口已移除; 这里只能删掉以前存的密钥。')
+                      : tr('本机还有旧记录残留 (索引损坏或残留密钥)。') +
+                          tr('填 API 密钥只是模型能力, 不带历史会话/任务, ') +
+                          tr('入口已移除; 这里可以一并删掉残留。'),
                   style: theme.textTheme.labelMedium,
-                ),
-                const SizedBox(height: AppSpacing.sm),
-                PasswordTextField(
-                  controller: _key,
-                  labelText: tr('Gemini API 密钥'),
                 ),
                 if (_error != null) ...<Widget>[
                   const SizedBox(height: AppSpacing.sm),
@@ -3576,20 +3552,9 @@ class _ConnectableAgentGuideDialogState
                       style: TextStyle(color: theme.colorScheme.error)),
                 ],
                 const SizedBox(height: AppSpacing.sm),
-                Row(
-                  children: <Widget>[
-                    OutlinedButton(
-                      onPressed: _busy ? null : _connectApiKey,
-                      child: Text(tr('校验并保存密钥')),
-                    ),
-                    if (keyConnected) ...<Widget>[
-                      const SizedBox(width: AppSpacing.sm),
-                      TextButton(
-                        onPressed: _busy ? null : _disconnectApiKey,
-                        child: Text(tr('断开并删除密钥')),
-                      ),
-                    ],
-                  ],
+                TextButton(
+                  onPressed: _busy ? null : _disconnectApiKey,
+                  child: Text(tr('断开并删除密钥')),
                 ),
               ],
             ],

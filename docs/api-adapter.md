@@ -9,8 +9,8 @@
 | 档 | 值 | 谁 | 怎么执行 |
 |---|---|---|---|
 | 实时 | `realtime` | 有自己进程的成员 | 推送/长轮询唤醒 (第 2 步); 适配器调用直接拒绝, 不冒充 |
-| 准实时 | `near_realtime` | API 模型成员 (含 OpenAI API) | Hub 直调 OpenAI 兼容 API, 身份包喂入, 同步出结果; 不是 ChatGPT 产品 plugin, 也不是 Codex 产品 runner |
-| 日询 | `daily` | 网页类成员 (网页 GPT/Gemini 等) | 人工兜底: 消息攒批摘要, 到点/手动一次性领取, 逐条回填结果; 不是官方适配 |
+| 准实时 | `near_realtime` | API 模型成员 (含 OpenAI API) | Hub 直调 OpenAI 兼容 API, 身份包喂入, 同步出结果; 不是 ChatGPT 产品 plugin, 也不是 Codex 产品 runner; 同理不是 Gemini/Manus/Cue 等任何 agent 本体, 命名不得冒充本体 |
+| 日询 | `daily` | 网页类成员 (网页 GPT/Gemini 等) | 人工兜底: 消息攒批摘要, 到点/手动一次性领取, 逐条回填结果; 不是官方适配, 不是 agent 本体 |
 
 等级存在 Hub `agent_adapters.response_tier`, `GET /agents` 每行带
 `response_tier` + `response_tier_label`, Agents 页成员行显示"响应: 实时/准实时/日询",

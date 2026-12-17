@@ -784,15 +784,16 @@ void main() {
     }
     expect(find.text('Gemini · Google'), findsNothing);
     expect(find.text('Grok · xAI'), findsNothing);
-    // 点开 Gemini 指引: 形态、连接码、API 密钥可选区都在。
+    // 点开 Gemini 指引: 本体未支持如实标注, 无 API 密钥填入口。
     await tester.scrollUntilVisible(find.text('Gemini'), -120,
         scrollable: find.byType(Scrollable).first);
     await tester.tap(find.text('Gemini'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('连接 Gemini'), findsOneWidget);
-    expect(find.textContaining('凭连接码 redeem'), findsOneWidget);
-    expect(find.text('Gemini API 密钥 (可选, 模型能力)'), findsOneWidget);
+    expect(find.textContaining('本体未支持'), findsWidgets);
+    expect(find.text('Gemini API 密钥 (可选, 模型能力)'), findsNothing);
+    expect(find.text('校验并保存密钥'), findsNothing);
     // 指引里添加成员: 预填名字 Gemini。
     await tester.tap(find.widgetWithText(FilledButton, '添加成员'));
     await tester.pump();
