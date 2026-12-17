@@ -2661,8 +2661,8 @@ void main() {
       ]) {
         expect(thirdPartyDefById(id)!.logoAsset, isNotNull, reason: id);
       }
-      // 全目录 38 家 logoAsset 逐个钉死: 带 logo 的丢图、没
-      // logo 的悄悄加图, 都不能滑过; 第 3 批 7 家钉死为 null。
+      // 全目录 45 家 logoAsset 逐个钉死: 带 logo 的丢图、没
+      // logo 的悄悄加图, 都不能滑过; 第 3/4 批钉死为 null。
       const Map<String, String?> pinnedLogos = <String, String?>{
         'github': 'assets/connectors/logo-github.png',
         'crosswalk': 'assets/connectors/logo-crosswalk.png',
@@ -2702,8 +2702,15 @@ void main() {
         'tiktok': null,
         'linkedin': null,
         'reddit': null,
+        'postgresql': null,
+        'mongodb': null,
+        'supabase': null,
+        'firebase': null,
+        'stripe': null,
+        'shopify': null,
+        'paypal': null,
       };
-      expect(pinnedLogos.length, 38);
+      expect(pinnedLogos.length, 45);
       expect(
         <String, String?>{
           for (final ThirdPartyConnectorDef def in thirdPartyConnectorCatalog)
