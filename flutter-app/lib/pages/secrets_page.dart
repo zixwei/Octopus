@@ -236,8 +236,13 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
   Future<void> _openWakeSmtpDialog() async {
     // #r9bsit: 已保存过就先拉脱敏详情回填非密码字段。密码永不回填。
     // 拉不到详情 (如云 Hub 还是没有 GET /secrets/{name} 的旧版) 也要
-    // 打开编辑, 不能点卡无反应、无法修改: 非密码字段重填 (空白保存
-    // 被校验拦住, 不会覆盖已存账号), 密码留空保留已存值。
+    // 打开编辑, 不能点卡无反应、无法修改。detailFailed 时字段是空白
+    // 或默认值, 不是已存值: 保存只送 host/from 与用户真填/真改的
+    // 字段, 其余省略不送 -- Hub 的 keep_sensitive_fields merge 对
+    // 省略字段保留已存值, 对送来的空非敏感字段却按 intentional
+    // clear 清掉, 非空默认值 (port 465 / SSL 开) 也会直接覆盖已存
+    // 非默认配置, username='' + 密码空还会连密码一起清。省略是与
+    // Hub merge 语义一致的唯一不破坏式写法 (wuse PR #293 F1)。
     SecretDetail? saved;
     bool detailFailed = false;
     if (_wakeSmtp != null) {
@@ -266,6 +271,11 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
         TextEditingController(text: saved?.fieldText('hub_url') ?? '');
     bool useSsl = saved?.fieldBool('use_ssl', fallback: true) ?? true;
     bool useTls = saved?.fieldBool('use_tls', fallback: true) ?? true;
+    // detailFailed 时 port/SSL/STARTTLS 显示的是默认值而非已存值,
+    // 只有用户真改过才送, 没改就省略保留已存配置。
+    bool portTouched = false;
+    bool useSslTouched = false;
+    bool useTlsTouched = false;
     String? dialogError;
     bool saving = false;
     await showDialog<void>(
@@ -274,7 +284,9 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
         return StatefulBuilder(
           builder: (BuildContext context, StateSetter setDialogState) {
             Widget field(TextEditingController controller, String label,
-                {String? hint, bool obscure = false}) {
+                {String? hint,
+                bool obscure = false,
+                ValueChanged<String>? onChanged}) {
               if (obscure) {
                 return PasswordTextField(
                   controller: controller,
@@ -284,6 +296,7 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
               }
               return TextField(
                 controller: controller,
+                onChanged: onChanged,
                 decoration: InputDecoration(labelText: label, hintText: hint),
               );
             }
@@ -297,7 +310,8 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
                   children: <Widget>[
                     Text(detailFailed
                         ? tr('已保存内容暂时拉不到 (Hub 可能是旧版), 请重填服务器、') +
-                            tr('账号等非密码字段; 密码留空即保留已存密码, 不用重填。')
+                            tr('发件人; 账号、密码、Hub 地址留空即保留已存值, ') +
+                            tr('端口和 SSL/STARTTLS 没改动也保留已存配置。')
                         : saved == null
                         ? tr('填好后加密存进 Hub 密钥库, 不授权给任何成员。') +
                             tr('Yahoo 邮箱用应用专用密码, 服务器 ') +
@@ -308,7 +322,9 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
                     const SizedBox(height: AppSpacing.sm),
                     field(host, tr('SMTP 服务器'), hint: 'smtp.mail.yahoo.com'),
                     const SizedBox(height: AppSpacing.sm),
-                    field(port, tr('端口'), hint: tr('465 (SSL) 或 587 (STARTTLS)')),
+                    field(port, tr('端口'),
+                        hint: tr('465 (SSL) 或 587 (STARTTLS)'),
+                        onChanged: (_) => portTouched = true),
                     const SizedBox(height: AppSpacing.sm),
                     field(username, tr('发信邮箱账号'), hint: 'name@yahoo.com'),
                     const SizedBox(height: AppSpacing.sm),
@@ -325,16 +341,20 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
                       contentPadding: EdgeInsets.zero,
                       title: Text(tr('SSL 直连 (端口 465)')),
                       value: useSsl,
-                      onChanged: (bool v) =>
-                          setDialogState(() => useSsl = v),
+                      onChanged: (bool v) => setDialogState(() {
+                        useSsl = v;
+                        useSslTouched = true;
+                      }),
                     ),
                     SwitchListTile(
                       dense: true,
                       contentPadding: EdgeInsets.zero,
                       title: Text(tr('STARTTLS (端口 587, 非 SSL 时)')),
                       value: useTls,
-                      onChanged: (bool v) =>
-                          setDialogState(() => useTls = v),
+                      onChanged: (bool v) => setDialogState(() {
+                        useTls = v;
+                        useTlsTouched = true;
+                      }),
                     ),
                     if (dialogError != null) ...<Widget>[
                       const SizedBox(height: AppSpacing.sm),
@@ -379,26 +399,36 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
                                       hubUri.scheme == 'https') &&
                                   hubUri.host.isNotEmpty &&
                                   hubUri.userInfo.isEmpty);
+                          // detailFailed 时没改的 port 显示默认值、留空
+                          // 的账号/密码/Hub 地址都不是已存值: 这些字段
+                          // 省略不送保留已存 (见下方 payload), 不校验
+                          // port 默认值, 也不套用账号密码成对规则 --
+                          // 留空不是清空, 填了哪个就只改哪个。
+                          final bool omitPort = detailFailed &&
+                              (!portTouched || port.text.trim().isEmpty);
                           String? error;
                           if (hostValue.isEmpty ||
                               hostValue.contains(RegExp(r'\s|@|/'))) {
                             error = tr('SMTP 服务器不合法, 如 smtp.mail.yahoo.com。');
-                          } else if (portValue == null ||
-                              portValue < 1 ||
-                              portValue > 65535) {
+                          } else if (!omitPort &&
+                              (portValue == null ||
+                                  portValue < 1 ||
+                                  portValue > 65535)) {
                             error = tr('端口不合法, 填 465 或 587。');
                           } else if (!fromValid) {
                             error = tr('发件人邮箱不合法, 要带域名, 如 name@yahoo.com。');
                           } else if (!hubUrlValid) {
                             error = tr('Hub 地址不合法, 填 http(s):// 开头、') +
                                 tr('不带账号密码的地址, 或留空。');
-                          } else if (!passwordSaved &&
+                          } else if (!detailFailed &&
+                              !passwordSaved &&
                               username.text.trim().isEmpty !=
                                   password.text.isEmpty) {
                             // 已存密码时留空=保留, 只改账号不用重填;
                             // 账号清空且密码留空=两个一起清 (#r9bsit)。
                             error = tr('账号和密码要么都填, 要么都留空。');
-                          } else if (passwordSaved &&
+                          } else if (!detailFailed &&
+                              passwordSaved &&
                               username.text.trim().isEmpty &&
                               password.text.isNotEmpty) {
                             error = tr('填了新密码就要填账号; ') +
@@ -412,21 +442,44 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
                             saving = true;
                             dialogError = null;
                           });
+                          // detailFailed: 只送 host/from 与真填/真改的
+                          // 字段。留空的 username/password/hub_url、
+                          // 没改的 port/use_ssl/use_tls 一律省略 --
+                          // Hub merge 对省略字段保留已存值, 送空或
+                          // 默认值则会清账号密码/Hub 地址、覆盖已存
+                          // 非默认端口与 SSL 配置 (wuse PR #293 F1)。
+                          // 详情拉到 (或首次填写) 时照旧送全字段,
+                          // intentional clear 语义不变。
+                          final Map<String, Object?> payload = detailFailed
+                              ? <String, Object?>{
+                                  'host': hostValue,
+                                  if (!omitPort) 'port': portValue,
+                                  if (username.text.trim().isNotEmpty)
+                                    'username': username.text.trim(),
+                                  if (password.text.isNotEmpty)
+                                    'password': password.text,
+                                  'from': fromValue,
+                                  if (useSslTouched) 'use_ssl': useSsl,
+                                  if (useTlsTouched) 'use_tls': useTls,
+                                  if (hubUrlValue.isNotEmpty)
+                                    'hub_url': hubUrlValue,
+                                }
+                              : <String, Object?>{
+                                  'host': hostValue,
+                                  'port': portValue,
+                                  'username': username.text.trim(),
+                                  'password': password.text,
+                                  'from': fromValue,
+                                  'use_ssl': useSsl,
+                                  'use_tls': useTls,
+                                  'hub_url': hubUrlValue,
+                                };
                           try {
                             await ref.read(apiClientProvider).putSecret(
                                   name: wakeSmtpSecretName,
                                   keepSensitiveFields:
                                       saved != null || detailFailed,
-                                  value: jsonEncode(<String, Object?>{
-                                    'host': hostValue,
-                                    'port': portValue,
-                                    'username': username.text.trim(),
-                                    'password': password.text,
-                                    'from': fromValue,
-                                    'use_ssl': useSsl,
-                                    'use_tls': useTls,
-                                    'hub_url': hubUrlValue,
-                                  }),
+                                  value: jsonEncode(payload),
                                   agentIds: const <String>[],
                                 );
                             if (dialogContext.mounted) {
