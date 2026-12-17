@@ -113,7 +113,17 @@ def build_envelope(
     # hash already cleans (payload_target), so a granted spend must
     # persist/return the same degraded form, never the raw surrogate
     # that 500s the response render and poisons the message list.
+    # Every string field, not just payload: sender/tenant/task feed
+    # idempotency_key()'s quote() (strict UTF-8) and sqlite binds.
+    tenant_id = clean_surrogates(tenant_id)
+    sender_agent_id = clean_surrogates(sender_agent_id)
+    recipient_agent_id = clean_surrogates(recipient_agent_id)
+    task_id = clean_surrogates(task_id)
     event_type = clean_surrogates(event_type)
+    context_id = clean_surrogates(context_id)
+    protocol = clean_surrogates(protocol)
+    protocol_version = clean_surrogates(protocol_version)
+    level = clean_surrogates(level)
     client_idempotency_key = clean_surrogates(client_idempotency_key)
     trace_id = clean_surrogates(trace_id)
     correlation_id = clean_surrogates(correlation_id)

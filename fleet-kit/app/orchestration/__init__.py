@@ -423,6 +423,9 @@ def transition(
     # was consumed, burning it. Binding already hashes the cleaned
     # form (payload_target/confirm_target), so this is unchanged.
     reason = clean_surrogates(reason)
+    task_id = clean_surrogates(task_id)
+    status = clean_surrogates(status)
+    acting_agent_id = clean_surrogates(acting_agent_id)
     task = db.get_task(task_id)
     if not task:
         raise ValueError(f"task {task_id} not found")

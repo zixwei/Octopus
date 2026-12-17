@@ -52,7 +52,7 @@ from app import observability as audit
 from app import orchestration
 from app import storage as db
 from app.mentions import expand_all, has_all_mention, is_all_alias
-from app.messaging import build_envelope
+from app.messaging import build_envelope, clean_surrogates, clean_surrogates_deep
 from app.messaging.bus import bus
 
 # Limits (spec §2, [Q定] 3).
@@ -272,6 +272,8 @@ def _preview(entry):
 
 
 def _message_view(row):
+    # Tolerate stored poison in JSON columns on the read path.
+    row = clean_surrogates_deep(row)
     return {
         "group_message_id": row["group_message_id"],
         "chat_id": row["chat_id"],
@@ -510,6 +512,11 @@ def send_message(tenant_id, chat_id, text, mentions, client_key, auth, level=Non
     delivered members resolve to the same task / message (derived keys),
     missing ones are delivered now. A retry never adds a group message, a
     task, a task body or a group.message event."""
+    # F6r-residual: degrade before validation/persistence; the
+    # approval target already hashes the cleaned form.
+    text = clean_surrogates(text)
+    mentions = clean_surrogates_deep(mentions)
+    client_key = clean_surrogates(client_key)
     sender_agent_id = _acting_agent_id(auth)
     chat = _get_chat_or_404(tenant_id, chat_id, sender_agent_id)
     existing = db.get_group_message_by_key(chat_id, client_key)

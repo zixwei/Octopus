@@ -2768,6 +2768,10 @@ def set_task_status_atomic(
     """
     reason = clean_surrogates(reason)
     acting_agent_id = clean_surrogates(acting_agent_id)
+    task_id = clean_surrogates(task_id)
+    from_status = clean_surrogates(from_status)
+    to_status = clean_surrogates(to_status)
+    updated_at = clean_surrogates(updated_at)
     with connect() as conn:
         if to_status in ("failed", "cancelled"):
             # #qsbm6z: a returned dispatch lands as cancelled with the
@@ -3003,6 +3007,10 @@ def _insert_message_row(conn, envelope):
     connection (no commit). Shared by insert_message and the atomic
     dispatch path in insert_task, so both write the same row shape.
     Raises sqlite3.IntegrityError on a duplicate idempotency key."""
+    # Normalization layer: direct/republish callers bypassing
+    # build_envelope still cannot persist a raw surrogate; cleaning
+    # in place keeps the caller's returned message renderable.
+    envelope.update(clean_surrogates_deep(envelope))
     conn.execute(
         "INSERT INTO messages (idempotency_key, message_id, event_id, task_id, tenant_id, sender_agent_id, recipient_agent_id, event_type, payload, created_at, context_id, correlation_id, trace_id, protocol, protocol_version) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (
@@ -3430,7 +3438,8 @@ def _group_message_row(row):
     d.setdefault("sender_agent_id", None)
     d["mentions"] = json.loads(d["mentions"]) if d["mentions"] else None
     d["deliveries"] = json.loads(d["deliveries"]) if d["deliveries"] else []
-    return d
+    # Stored poison in JSON columns revives on loads; degrade on read.
+    return clean_surrogates_deep(d)
 
 
 def insert_group_chat(chat, member_ids, envelope):
@@ -3612,6 +3621,7 @@ def insert_group_message(row, envelope):
     """Insert a group message (with its delivery plan) and its group.message
     event in one transaction. Returns (group_message_id, stored): a
     (chat_id, client_idempotency_key) already taken writes nothing."""
+    row.update(clean_surrogates_deep(row))
     with connect() as conn:
         try:
             conn.execute(
@@ -3651,7 +3661,8 @@ def get_group_message_by_key(chat_id, client_idempotency_key):
     with connect() as conn:
         row = conn.execute(
             "SELECT * FROM group_messages WHERE chat_id = ? AND client_idempotency_key = ?",
-            (chat_id, client_idempotency_key),
+            (clean_surrogates(chat_id),
+             clean_surrogates(client_idempotency_key)),
         ).fetchone()
     return _group_message_row(row)
 
@@ -3671,7 +3682,8 @@ def update_group_message_deliveries(group_message_id, deliveries):
     with connect() as conn:
         conn.execute(
             "UPDATE group_messages SET deliveries = ? WHERE group_message_id = ?",
-            (json.dumps(deliveries), group_message_id),
+            (json.dumps(clean_surrogates_deep(deliveries)),
+             clean_surrogates(group_message_id)),
         )
         conn.commit()
 
@@ -3778,7 +3790,8 @@ def insert_ledger_in_txn(conn, *, tenant_id, task_id, event_type, actor="",
         "INSERT OR IGNORE INTO task_ledger "
         "(tenant_id, task_id, event_type, actor, recipient, detail_json, "
         "idempotency_key, created_at) VALUES (?,?,?,?,?,?,?,?)",
-        (tenant_id, task_id, clean_surrogates(event_type),
+        (clean_surrogates(tenant_id), clean_surrogates(task_id),
+         clean_surrogates(event_type),
          clean_surrogates(actor or ""), clean_surrogates(recipient or ""),
          json.dumps(clean_surrogates_deep(detail or {}),
                     ensure_ascii=False),
@@ -4064,6 +4077,11 @@ def insert_hub_event(conn, *, tenant_id, task_id, event_type, envelope) -> int:
     tenant_seq) constraint backs the allocation up. Returns the new
     tenant_seq.
     """
+    tenant_id = clean_surrogates(tenant_id)
+    task_id = clean_surrogates(task_id)
+    event_type = clean_surrogates(event_type)
+    if isinstance(envelope, dict):
+        envelope.update(clean_surrogates_deep(envelope))
     row = conn.execute(
         "INSERT INTO tenant_cursors (tenant_id, last_tenant_seq) VALUES (?, 1) "
         "ON CONFLICT(tenant_id) DO UPDATE SET last_tenant_seq = last_tenant_seq + 1 "
@@ -4200,6 +4218,7 @@ def insert_message(envelope):
     message_id) and False is returned, so the caller fetches that row."""
     from app.messaging import legacy_form_of_key
 
+    envelope.update(clean_surrogates_deep(envelope))
     key = envelope["idempotency_key"]
     legacy = legacy_form_of_key(key)
     with connect() as conn:
