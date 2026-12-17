@@ -1,0 +1,76 @@
+# Dispatch score ledger (记账 / 算分 / 推荐)
+
+Owner order 2026-12-17. No auto-dispatch this phase: recommendation
+only, coordinator approves before dispatch.
+
+- Record: Hub task create/complete/fail/return/rework events append to
+  `dispatch_ledger` automatically (agent, task type = task_class,
+  duration, rework count). Scoring never blocks dispatch.
+- Score: `GET /dispatch/scores?window_days=7&task_type=` per task type
+  and agent: dispatched/completed/failed/returned/rework, sample,
+  success rate, median duration. Sample < 3: score null, not ranked.
+  Weights adjustable via env OCTOPUS_DISPATCH_W_SUCCESS /
+  _W_SPEED / _W_REWORK; scores recompute on read as new data lands.
+- Recommend: `GET /dispatch/recommend?task_type=` ranked agents plus
+  insufficient-sample list; `auto_dispatch: false` always.
+- Backfill: `POST /dispatch/import-history` {rows:[{source,
+  external_id, agent_id, task_type, event, created_at, duration_s,
+  rework_count}]}. Sources (allowlist): crosswalk / notion / feishu /
+  google-drive / github / telegram. hub is rejected on import
+  (hub rows come only from real task events); bad-shaped rows are
+  rejected per-row with reasons, never 500 the batch; dedup on
+  (tenant, source, external_id, event); rows with missing agent/time
+  or unknown outcome are rejected and reported, never guessed.
+
+- Telegram backfill (2026-12-17): local archive of the Agent Fleet
+  group, 735 messages (msg 787-1530, 2026-12-12 to 12-13; the user
+  account is frozen, Bot API cannot fetch earlier history). Only
+  verifiable rows are recorded: explicit dispatch (new task with
+  named assignee / reassignment), the reviewer's own PASS conclusion,
+  the acceptor's own acceptance-merge, and the author's own
+  rework-fixed report. Acks, requests, pending/quoted PASS and
+  BLOCKED are excluded; duplicates by PR+head and cards already in
+  the Crosswalk set are dropped. Result: 52 telegram rows
+  (3 dispatched, 40 completed, 9 rework) appended to the backfill
+  dataset (1356 crosswalk + 52 telegram = 1408 rows).
+
+- Verified-before-counted (owner order 2026-12-17): historical rows
+  are verified against their source before recording or counting.
+  Import accepts only `verified: true` rows; unverified rows and
+  placeholder task types are rejected and reported; scoring reads
+  verified rows only. Live Hub events are first-party observations
+  and recorded verified.
+- Verification pass 2026-12-17 over the 1408-row set (1356 crosswalk
+  + 52 telegram) plus the Notion Agent-Fleet board (63 cards, read
+  live via the Notion connector): crosswalk agent/time/duration all
+  matched card originals; the REQUIRED task_type placeholder was
+  unverified and relabeled `unclassified` (never used for per-type
+  recommendation); 238 crosswalk rows assigned to owner/hub/user
+  were excluded from agent stats. Telegram 52 rows matched archive
+  originals. Notion: 54 dispatched rows verified (assignee +
+  created time); 39 done cards have no verified completion
+  timestamp and 9 cards have no assignee, all excluded and listed
+  separately. Verified dataset: 1224 rows (1118 crosswalk,
+  52 telegram, 54 notion); unverified list kept apart, never counted.
+- Telegram wuse-archive backfill 2026-12-17: wuse archive
+  (wuse-messages.jsonl, 1533 messages msg 141-2119, file library
+  tg-archive/) merged with the guse local 735 and deduped to 1647
+  unique messages; wuse ts verified as UTC against local epoch.
+  Same extraction rule as above (first-person dispatch / reviewer
+  PASS / acceptor acceptance / author rework only; acks, requests,
+  FAIL/BLOCKED and relays excluded). Result: 51 new verified
+  telegram rows (2 dispatched, 33 completed, 16 rework); verified
+  dataset now 1275 rows (1118 crosswalk, 103 telegram, 54 notion).
+- Google Drive backfill check 2026-12-17 (Drive connector, connected):
+  searched fleet docs (name/fullText: fleet, division, task board,
+  handoff, health check, briefing, quota, dispatch). Found:
+  Agent-Fleet混合方案 (shared rules/division doc, 2026-11-03 to
+  11-21), 舰队体检报告（试点） (framework research report,
+  2026-11-04), FL-022-verification-report-2026-11-14.md (wuse
+  verification deliverable, date only, no dispatch/completion
+  timestamps), YPP division chart and Fleet-API sheet (no task
+  events). Drive holds rules and deliverables, not a task-event
+  ledger: no verifiable dispatched/completed/rework rows with
+  agent + timestamp, so 0 google-drive rows enter the verified
+  set. The FL-022 deliverable is listed unverified (date-only,
+  no dispatch record; already tracked via the Notion board).

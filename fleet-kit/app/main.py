@@ -316,10 +316,12 @@ class _HubGZipMiddleware(_GZipMiddleware):
 app.add_middleware(_HubGZipMiddleware, minimum_size=512)
 from app.routers import adapters as _adapters_router
 from app.routers import costs as _costs_router
+from app.routers import dispatch_score as _dispatch_score_router
 from app.routers import inbox as _inbox_router
 
 app.include_router(_costs_router.router)
 app.include_router(_inbox_router.router)
+app.include_router(_dispatch_score_router.router)
 app.include_router(_adapters_router.router)
 from app.routers.costs import _cost_call  # noqa: E402,F401  (fleet deliver path)
 logger = logging.getLogger("agent_fleet_hub")
@@ -2850,6 +2852,8 @@ def return_task(task_id: str, body: ReturnTaskIn,
         raise HTTPException(status_code=409, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    from app import dispatch_score as _ds
+    _ds.record_task_event(updated, "returned")
     db.record_ledger(
         tenant_id=auth["tenant_id"], task_id=task_id,
         event_type="returned", actor=auth["agent_id"],
