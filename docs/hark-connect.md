@@ -37,7 +37,9 @@ UNKNOWN, 不报已适配。
     本人参与范围过滤;
   - 身份由钥匙决定, 工具参数里自报的 agent_id 不决定你是谁。
 - 无钥匙或错钥匙: HTTP 401。工具级错误 (参数错、越权读) 返回
-  JSON-RPC result 且 `isError: true`, 不是 500。
+  JSON-RPC result 且 `isError: true`, 不是 500; `params` 非对象
+  (字符串/数组/整数/布尔) 返回 JSON-RPC `-32602 Invalid params`,
+  同样不是 500。
 
 ## 核心 7 工具 (hark 日常闭环)
 
@@ -106,3 +108,16 @@ curl -s https://octopus-hub.tail0ac420.ts.net/mcp \
   (initialize -> 收任务 -> reply -> completed) 未验; hark 常驻
   查收件箱的唤醒方式未验。合入后云端 Hub 滚动更新才在云端生效,
   更新前云端仍是旧版。
+
+## 官方 logo (如实报缺, 不放假 logo)
+
+- 现状: 本仓未加入 hark logo 资产, `VENDOR_LOGOS` / `kVendorChoices`
+  无 `hark` 入口, UI 暂落字母圆。
+- 卡在哪: 卡 #nfqe0z 与本文只写 `hark`, 未注明是哪一家 hark 的
+  官方域名 / 官方渠道; 公开渠道存在同名不同家的 hark 产品,
+  无法核实应取哪一家的官方文件。取错一家的图等于假 logo。
+- 口径: 官方文件未核实前不自制、不仿制、不拿文字或字母图冒充
+  logo 资产。确认 hark 官方域名后, 从官方渠道取高清/SVG 文件
+  进 `flutter-app/assets/vendor/logo-hark.png`, 补 `VENDOR_LOGOS`
+  与 `kVendorChoices` 的 `hark` 入口, 并在此处补来源链接。
+  是否在此之前合入由 muse 验收定夺。
