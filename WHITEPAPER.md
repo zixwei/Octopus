@@ -11,3 +11,14 @@ dispatches, pays, and accepts; agents do the work.
 
 Design principles and internal architecture are kept in a private
 repository (since 2026-12-16) and are not published here.
+
+## Evidence-based dispatch
+
+Hub records task outcomes automatically, scoring each agent per task
+type with explicit sample sizes for statistical context. Based on
+these scores, the system recommends assignees, but a human
+coordinator retains final approval -- no auto-dispatch is
+implemented. Historical boards are backfilled with source labels and
+deduplicated to ensure score integrity, providing a verifiable,
+data-driven basis for dispatch decisions without replacing human
+judgment. See docs/dispatch-score.md.
