@@ -14,8 +14,17 @@ void main() {
       expect(def.name, isNotEmpty, reason: def.id);
       expect(def.vendorLabel, isNotEmpty, reason: def.id);
       expect(def.form, isNotEmpty, reason: def.id);
-      expect(def.guide, contains('连接码'), reason: def.id);
-      expect(def.guide, contains('Active'), reason: def.id);
+      if (def.isBodyUnsupported) {
+        // 本体未支持: 不建档案、不生成连接码, 指引不得再引导添加成员。
+        expect(def.canGenerateConnectCode, isFalse, reason: def.id);
+        expect(def.guide, contains('不生成连接码'), reason: def.id);
+        expect(def.guide, isNot(contains('点下方「添加成员」')),
+            reason: def.id);
+      } else {
+        expect(def.canGenerateConnectCode, isTrue, reason: def.id);
+        expect(def.guide, contains('连接码'), reason: def.id);
+        expect(def.guide, contains('Active'), reason: def.id);
+      }
       expect(def.docPath, startsWith('docs/'), reason: def.id);
       // 官方 logo 走 vendor 表, 自报名能识别。
       expect(VENDOR_LOGOS[def.id], isNotNull, reason: def.id);
@@ -57,8 +66,19 @@ void main() {
     expect(connectableAgentById('cursor')!.guide, contains('.cursor/mcp.json'));
     expect(connectableAgentById('cursor')!.guide, contains('Cloud Agents'));
     expect(VENDOR_LOGOS['cursor'], 'assets/vendor/logo-cursor.png');
+    // Perplexity 同类: API/MCP 只是模型能力, 本体未支持, 不发连接码。
+    expect(connectableAgentById('perplexity')!.bodyStatus, 'unsupported');
+    expect(connectableAgentById('perplexity')!.form, contains('本体未支持'));
     expect(connectableAgentById('perplexity')!.guide,
         contains('api.perplexity.ai/mcp'));
+    expect(connectableAgentById('perplexity')!.guide,
+        contains('不生成连接码'));
+    expect(
+        connectableAgentCatalog
+            .where((ConnectableAgentDef d) => d.isBodyUnsupported)
+            .map((ConnectableAgentDef d) => d.id)
+            .toSet(),
+        <String>{'gemini', 'perplexity'});
     expect(VENDOR_LOGOS['perplexity'],
         'assets/vendor/logo-perplexity.png');
     expect(connectableAgentById('claude')!.vendorLabel, 'Anthropic');

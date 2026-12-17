@@ -72,6 +72,15 @@ class ConnectableAgentDef {
   /// plugin/connector/MCP/runner 通道, 连接码由主人本人激活,
   /// 不发给产品, 未握手不算已连接, 更不能改成 API 模型档冒充。
   final bool nativeOnly;
+
+  /// 本体未支持 (真机自相矛盾修复): 入口只说明不支持 + 清理旧
+  /// 密钥, 不建成员档案、不生成连接码。判定只认注册表这一处,
+  /// 指引弹窗、添加成员入口、注册弹窗守卫都读它, 不各写一套。
+  bool get isBodyUnsupported => bodyStatus == 'unsupported';
+
+  /// 能否从这个入口生成连接码: 本体未支持一律不能, 通用成员
+  /// 兜底也不行 (那正是冒充本体的假入口)。
+  bool get canGenerateConnectCode => !isBodyUnsupported;
 }
 
 /// 可连接的 agent 目录。顺序即 Agents 页展示顺序, 按厂商分组排列。
@@ -95,9 +104,9 @@ List<ConnectableAgentDef> get connectableAgentCatalog =>
         tr('环境 redeem 只是通用成员兜底: 产品是自报的, Hub 不验证它') +
         tr('真是 Gemini 本体, 连上 Active 也不带 App 历史会话/任务。') +
         tr('Gemini App 网页版没有 shell, 不能自己 redeem。\n\n') +
-        tr('要让一个运行环境以成员身份盯收件箱, 仍可点下方「添加成员」') +
-        tr('生成连接码, 但请把它当通用成员, 不要当 Gemini 本体。') +
-        tr('详细判定见 docs/gemini-antigravity-connect.md 的 Gemini 一节。'),
+        tr('这里不建成员档案、不生成连接码: 本体未支持还发通用成员') +
+        tr('连接码, 就是拿通用成员冒充 Gemini 本体。下方只留旧密钥') +
+        tr('清理入口。详细判定见 docs/gemini-antigravity-connect.md。'),
   ),
   ConnectableAgentDef(
     id: 'antigravity',
@@ -216,18 +225,20 @@ List<ConnectableAgentDef> get connectableAgentCatalog =>
     id: 'perplexity',
     name: 'Perplexity',
     vendorLabel: 'Perplexity',
-    form: tr('AI 搜索/研究助手: 官方 API + 远程 MCP, 运行环境凭连接码加入'),
+    form: tr('本体未支持: API 模型/远程 MCP 不是 Perplexity 本体'),
     docPath: 'docs/connectable-agents.md',
-    guide: tr('Perplexity 是 AI 搜索/研究助手, 官方有 Agent API (API 密钥') +
-        tr('在 API Portal 生成, PERPLEXITY_API_KEY) 与官方远程 MCP server ') +
-        tr('(https://api.perplexity.ai/mcp, OAuth 登录或 API 密钥)。\n\n') +
-        tr('成员身份接入: 点下方「添加成员」生成连接码, 交给能跑脚本的 ') +
-        tr('Perplexity 运行环境凭连接码 redeem 并自报 Perplexity 产品, ') +
-        tr('连上即 Active, 再盯收件箱回复 (heartbeat/inbox/reply, 私聊与') +
-        tr('群聊同模板); 研究类任务用 Perplexity 官方 API/MCP 搜索推理。\n\n') +
-        tr('Perplexity API 密钥与 Octopus 连接码是两回事, 不要混填: API ') +
-        tr('密钥只放运行环境自己的环境变量, 不填进 Octopus。详细步骤与官方') +
-        tr('出处见 docs/connectable-agents.md。'),
+    bodyStatus: 'unsupported',
+    guide: tr('Perplexity 本体未支持。Octopus 没有官方通道把你 ') +
+        tr('Perplexity 账号里的历史会话、任务和身份带进来, 也做不到') +
+        tr('会话恢复、任务同步和权限审计, 所以这里不称「已连接 ') +
+        tr('Perplexity agent」。\n\n') +
+        tr('官方 Agent API 与远程 MCP server ') +
+        tr('(https://api.perplexity.ai/mcp) 只是模型/搜索能力, 用了也') +
+        tr('只是多一个研究模型窗口, 不带你的历史会话; 连接码交给运行') +
+        tr('环境 redeem 只是通用成员兜底, 产品是自报的, Hub 不验证它') +
+        tr('真是 Perplexity 本体。\n\n') +
+        tr('这里不建成员档案、不生成连接码。Perplexity API 密钥不要') +
+        tr('填进 Octopus。详细判定见 docs/connectable-agents.md。'),
   ),
   ConnectableAgentDef(
     id: 'claude',

@@ -794,12 +794,13 @@ void main() {
     expect(find.textContaining('本体未支持'), findsWidgets);
     expect(find.text('Gemini API 密钥 (可选, 模型能力)'), findsNothing);
     expect(find.text('校验并保存密钥'), findsNothing);
-    // 指引里添加成员: 预填名字 Gemini。
-    await tester.tap(find.widgetWithText(FilledButton, '添加成员'));
+    // 本体未支持: 指引里没有添加成员入口, 不生成连接码 (真机回归)。
+    expect(find.widgetWithText(FilledButton, '添加成员'), findsNothing);
+    expect(find.textContaining('不生成连接码'), findsWidgets);
+    await tester.tap(find.widgetWithText(TextButton, '关闭'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
-    expect(find.text('连接 agent'), findsOneWidget);
-    expect(find.text('agent_id: gemini'), findsOneWidget);
+    expect(find.text('连接 Gemini'), findsNothing);
   });
 
   testWidgets('AgentsPage seed-only shows empty state, no fake members',

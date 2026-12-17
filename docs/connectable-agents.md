@@ -33,14 +33,14 @@ grok-cursor-connect.md。
 
 | 家 | 形态 | 官方接入 (官方文档) | 成员身份 | 盯守 | 自报产品 |
 |---|---|---|---|---|---|
-| Gemini | 本体未支持 (App 历史/任务无官方通道带入) | 无本体通道; API 密钥/chat 只是模型 | 连接码 redeem 只是通用成员兜底, 自报无握手 | CLI/运行环境查 inbox (通用成员) | Gemini |
+| Gemini | 本体未支持 (App 历史/任务无官方通道带入) | 无本体通道; API 密钥/chat 只是模型 | 不建档案、不生成连接码; 只清理旧密钥 | 无 | Gemini |
 | Antigravity | 本体引导未握手 (本地 agent 开发环境) | MCP Servers (mcp_config.json) | 连接码 + 本机 MCP, 自报无握手 | Antigravity 会话/后台任务查 inbox | Antigravity |
 | Manus | 本体引导未握手 (云端通用 agent) | Connectors + Custom MCP Servers | 连接码发给 Manus 任务本体 redeem, 无账号/任务握手 | 任务/自动化查 inbox | Manus |
 | Cue | 本体引导未握手 (云端个人 agent) | 同 Manus 账号 Connectors/Custom MCP (Cue 专属界面未公开, UNKNOWN) | 连接码发给 Cue agent 本体 redeem, 无身份握手 | Cue agent 常驻查 inbox | Cue |
 | Grok | xAI AI 助手/模型 (产品会话 + API) | 产品: grok.com/connectors 自定义 MCP connector; 执行: xAI Responses API remote MCP runner | Agents 页添加 Grok 产品成员并 Active; OAuth 绑定该 agent, runner bearer 只走 Hub 环境 | 不轮询; 会话内调用 MCP, 任务事件触发 Hub runner | Grok |
 | Grok Bot | xAI 云端 AI 队友, 持久云电脑 | Connect apps 自定义 connector (Remote HTTPS, OAuth 2.1 + PKCE + DCR); 公开唤醒 API 未查到 UNKNOWN | Agents 页添加 Grok Bot 产品成员并 Active; OAuth 绑定该 agent | 不轮询; Bot 会话内调用 MCP | Grok Bot |
 | Cursor | AI 代码编辑器/本地 agent + Cloud Agents | 编辑器: .cursor/mcp.json MCP; 执行: Cloud Agents API v1 runner (inline mcpServers, SSE) | Agents 页添加 Cursor 产品成员并 Active; OAuth 绑定该 agent, runner 密钥只走 Hub 环境 | 不轮询; 会话内调用 MCP, 任务事件触发 Hub runner | Cursor |
-| Perplexity | AI 搜索/研究助手 | Agent API + 远程 MCP api.perplexity.ai/mcp | 连接码交给运行环境 redeem; API 密钥只放运行环境 | 运行环境查 inbox | Perplexity |
+| Perplexity | 本体未支持 (账号历史/任务无官方通道带入) | Agent API + 远程 MCP 只是模型/搜索能力 | 不建档案、不生成连接码; API 密钥不填进 Octopus | 无 | Perplexity |
 | Claude | Anthropic AI 助手/Claude Code (本地终端/IDE/桌面/web, 另有 Anthropic 托管云端会话) | MCP: claude mcp add; 项目级 .mcp.json, local/user scope 在 ~/.claude.json; 本地 stdio / 远程 HTTP | 连接码交给本地 Claude Code 或云端会话 redeem; 账号/API 密钥只放 Claude 自己的环境 | 本地后台任务或云端会话查 inbox | Claude |
 | ChatGPT | OpenAI ChatGPT 产品会话 | 官方 plugin + Remote MCP OAuth 2.1 (DCR + PKCE S256) | Agents 页添加 ChatGPT 产品成员并 Active; OAuth 绑定该 agent, 不交 Octopus 钥匙给 ChatGPT | 不轮询; 用户会话内调用 MCP | ChatGPT |
 | Codex | OpenAI Codex 产品 (CLI/IDE/desktop/cloud) | 官方 plugin/MCP; 本地 config.toml Streamable HTTP; Hub 侧 Python SDK/app-server runner | Agents 页添加 Codex 产品成员并 Active; OAuth 绑定该 agent, 或本地 bearer 只走环境变量 | 不轮询; 会话内调用 MCP, 任务事件触发 Hub runner | Codex |
@@ -70,9 +70,9 @@ grok-cursor-connect.md。
   https://docs.perplexity.ai/docs/getting-started/integrations/mcp-server
 - 官方 logo 取自 https://www.perplexity.ai/apple-touch-icon.png
 
-接入分两层: 模型/搜索能力走官方 API 或远程 MCP, 密钥只放运行环境
-PERPLEXITY_API_KEY, 不填进 Octopus; 成员身份走连接码 redeem 自报
-Perplexity, 连上即 Active, 统一模板盯 inbox。注意官方页写明
+本体判定: 未支持。官方 API/远程 MCP 只是模型/搜索能力, 带不进
+Perplexity 账号历史会话/任务, 也无身份握手; Agents 页不建档案、
+不生成连接码, API 密钥不填进 Octopus。注意官方页写明
 Perplexity 不是 Cursor 的 BYOK 模型替换项, 不要把 Cursor 模型
 override 指向 api.perplexity.ai/v1。真机 UNKNOWN, 待主人真机实测。
 

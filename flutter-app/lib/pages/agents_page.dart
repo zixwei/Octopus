@@ -1072,10 +1072,14 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
       context: context,
       builder: (_) => _ConnectableAgentGuideDialog(def: def),
     );
-    if (add == true && mounted) await _openRegister(entry: def);
+    // 本体未支持不进添加成员: 指引弹窗已无按钮, 这里再硬守卫一道。
+    if (add == true && mounted && def.canGenerateConnectCode) {
+      await _openRegister(entry: def);
+    }
   }
 
   Future<void> _openRegister({ConnectableAgentDef? entry}) async {
+    if (entry != null && !entry.canGenerateConnectCode) return;
     final String? newId = await showDialog<String>(
       context: context,
       builder: (_) => _RegisterAgentDialog(
@@ -3102,7 +3106,17 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
     super.dispose();
   }
 
+  /// 本体未支持硬守卫: 就算绕过指引弹窗直接打开注册弹窗,
+  /// 也不建档案、不生成连接码。
+  bool get _bodyUnsupported =>
+      widget.vendor != null &&
+      (connectableAgentById(widget.vendor!)?.isBodyUnsupported ?? false);
+
   Future<void> _register() async {
+    if (_bodyUnsupported) {
+      setState(() => _error = tr('本体未支持: 这里不建成员档案、不生成连接码'));
+      return;
+    }
     final String id = _slug;
     if (id.isEmpty) {
       setState(() => _error = tr('请填写成员名称'));
@@ -3161,6 +3175,10 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
   /// subscription_missing 点了像没反应)。云 agent 的正路是连接码:
   /// 兑换即 Active, 不用批准。隧道已连就在弹窗里直接生成。
   Future<void> _makeCode() async {
+    if (_bodyUnsupported) {
+      setState(() => _codeError = tr('本体未支持: 这里不建成员档案、不生成连接码'));
+      return;
+    }
     setState(() {
       _busy = true;
       _codeError = null;
@@ -3267,12 +3285,11 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
                       '原理: {0} 是本体产品, 不是普通轮询成员。先在这里建档案, 连接码由你本人激活 (不要发给 {0}), 再按指引在产品会话里完成 OAuth 绑定或配置官方 runner。未握手前显示待本体握手, 不算已连接, Hub 也不会用 API 模型冒充它回复。',
                       <Object?>[widget.nativeProduct])
                   : tr('原理: 先在这里给成员起个名字建档案 (如 xuse)。云上的 agent 还要在设置里开远程连接、生成连接码发给它, 它凭连接码连进来, 自报产品, 界面自动显示。')),
-              if (widget.vendor == 'gemini') ...<Widget>[
+              if (_bodyUnsupported) ...<Widget>[
                 const SizedBox(height: AppSpacing.sm),
-                Text(tr('注意: Hub 里若配了 Gemini API 模型成员, ') +
-                    tr('群聊 @ 它只是模型自动应答, 不是 Gemini 本体, ') +
-                    tr('不带你的 Gemini 历史会话/任务。Gemini 本体未支持; ') +
-                    tr('这里生成连接码只是给运行环境以通用成员身份加入。')),
+                Text(tr('本体未支持: 这里不建成员档案、不生成连接码。') +
+                    tr('API 模型成员只是模型自动应答, 不是本体, ') +
+                    tr('不带你的历史会话/任务。')),
               ],
               if (_error != null) ...<Widget>[
                 const SizedBox(height: AppSpacing.sm),
@@ -3346,12 +3363,12 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
           onPressed: () => Navigator.of(context).pop(_registeredId),
           child: Text(_registeredId == null ? tr('取消') : tr('完成')),
         ),
-        if (_registeredId == null)
+        if (_registeredId == null && !_bodyUnsupported)
           FilledButton(
             onPressed: _busy ? null : _register,
             child: Text(_busy ? tr('创建中…') : tr('创建成员')),
           )
-        else if (_connectString == null)
+        else if (_connectString == null && !_bodyUnsupported)
           ListenableBuilder(
             listenable: tunnel,
             builder: (BuildContext context, _) => FilledButton(
@@ -3468,7 +3485,7 @@ class _ConnectableAgentGuideDialogState
           title: Text(tr('断开 Gemini API 密钥')),
           content: Text(
             tr('断开后会删掉存在这台电脑上的 Gemini API 模型密钥。') +
-            tr('它本来就不是 Gemini 本体连接; 成员身份 (连接码) 不受影响。'),
+            tr('它本来就不是 Gemini 本体连接; 这里也不生成连接码。'),
           ),
           actions: <Widget>[
             TextButton(
@@ -3566,10 +3583,12 @@ class _ConnectableAgentGuideDialogState
           onPressed: () => Navigator.of(context).pop(false),
           child: Text(tr('关闭')),
         ),
-        FilledButton(
-          onPressed: () => Navigator.of(context).pop(true),
-          child: Text(tr('添加成员')),
-        ),
+        // 本体未支持: 只说明 + 清理旧密钥, 不给添加成员/连接码入口。
+        if (def.canGenerateConnectCode)
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: Text(tr('添加成员')),
+          ),
       ],
     );
   }
