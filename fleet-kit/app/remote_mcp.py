@@ -21,6 +21,7 @@ from fastapi.responses import JSONResponse
 
 from app import api_adapter as adapter_service
 from app import blackboard as blackboard_service
+from app import budgets as budget_service
 from app import group_chats as group_chat_service
 from app import oauth_mcp
 from app import runners as runner_service
@@ -655,7 +656,10 @@ def _call_tool(name: str, args: dict, auth: dict) -> dict:
         return {"messages": bus.list_for_task(task_id)}
 
     if name == "get_events":
-        after_seq = max(0, _i(args, "after_seq", 0))
+        # Clamp both ends: SQLite binds signed 64-bit ints only, so an
+        # after_seq above 2^63-1 would OverflowError into a 500
+        # instead of a clean empty page (#306 B2-R2).
+        after_seq = min(max(0, _i(args, "after_seq", 0)), 9223372036854775807)
         limit = max(1, min(_i(args, "limit", 50), 200))
         if caller_agent:
             # D16 boundary: an agent-bound credential (OAuth or agent key)
@@ -709,13 +713,14 @@ def _call_tool(name: str, args: dict, auth: dict) -> dict:
         return {"approvals": rows}
 
     if name == "list_group_chats":
-        chats = db.list_group_chats(tenant_id)
-        if caller_agent:
-            chats = [
-                c for c in chats
-                if caller_agent in (c.get("agent_ids") or [])
-            ]
-        return {"group_chats": chats}
+        # 与 REST GET /group-chats 同路: 服务层按当前成员过滤并返回
+        # chat_view 形状。原始行无 agent_ids 列 (成员在
+        # group_chat_members 表), 按它过滤会让 agent 钥匙恒空 (#306 B2-R4)。
+        return {
+            "group_chats": group_chat_service.list_chats(
+                tenant_id, caller_agent
+            )
+        }
 
     if name == "group_send":
         chat_id = _s(args, "chat_id")
@@ -786,7 +791,7 @@ def _call_tool(name: str, args: dict, auth: dict) -> dict:
             repo=args.get("repo", ""),
             branch=args.get("branch", ""),
             commit_sha=args.get("commit_sha", ""),
-            takeover=bool(args.get("takeover", True)),
+            takeover=_b(args, "takeover", True),
         )
 
     if name == "save_handoff":
@@ -862,6 +867,27 @@ def _jsonrpc_err(req_id, code: int, message: str):
     }
 
 
+def _tool_error(req_id, detail: str):
+    """Tool-level failure as an MCP isError result (HTTP 200), never a 500."""
+    return JSONResponse(
+        _jsonrpc_ok(
+            req_id,
+            {
+                "content": [
+                    {
+                        "type": "text",
+                        "text": json.dumps(
+                            {"ok": False, "error": detail},
+                            ensure_ascii=False,
+                        ),
+                    }
+                ],
+                "isError": True,
+            },
+        )
+    )
+
+
 @router.get("/mcp")
 def remote_mcp_info(request: Request):
     auth = _authenticate(request)
@@ -899,7 +925,13 @@ async def remote_mcp_rpc(request: Request):
 
     req_id = payload.get("id")
     method = payload.get("method")
-    params = payload.get("params") or {}
+    raw_params = payload.get("params")
+    if raw_params is None:
+        params = {}
+    elif not isinstance(raw_params, dict):
+        return JSONResponse(_jsonrpc_err(req_id, -32602, "Invalid params"))
+    else:
+        params = raw_params
 
     if method == "notifications/initialized":
         return Response(status_code=202)
@@ -912,7 +944,8 @@ async def remote_mcp_rpc(request: Request):
         supported_versions = {"2024-11-05", "2025-03-26", "2025-06-18"}
         negotiated_version = (
             requested_version
-            if requested_version in supported_versions
+            if isinstance(requested_version, str)
+            and requested_version in supported_versions
             else PROTOCOL_VERSION
         )
         return JSONResponse(
@@ -943,7 +976,10 @@ async def remote_mcp_rpc(request: Request):
 
     if method == "tools/call":
         tool_name = params.get("name")
-        tool_args = params.get("arguments") or {}
+        raw_args = params.get("arguments")
+        # Only a missing/null arguments means "no arguments"; a falsy
+        # non-object ([], "", 0, false) is invalid params, not {}.
+        tool_args = {} if raw_args is None else raw_args
         if not isinstance(tool_name, str) or not isinstance(tool_args, dict):
             return JSONResponse(_jsonrpc_err(req_id, -32602, "Invalid params"))
         if auth.get("auth_kind") == "oauth":
@@ -990,24 +1026,21 @@ async def remote_mcp_rpc(request: Request):
             )
         except KeyError as exc:
             return JSONResponse(_jsonrpc_err(req_id, -32601, str(exc)))
+        except group_chat_service.GroupChatNotFound:
+            # Unknown, deleted, other-tenant and (for an agent key)
+            # non-member chats all read the same, exactly like REST's
+            # 404: existence is never leaked, and it is a tool-level
+            # isError, not a 500 (#306 B2-R3).
+            return _tool_error(req_id, "group chat not found")
+        except (
+            group_chat_service.GroupChatConflict,
+            budget_service.BudgetExceeded,
+        ) as exc:
+            # Caller-visible state conflicts (nothing deliverable,
+            # over budget) mirror REST 409/403 as isError, not 500.
+            return _tool_error(req_id, str(exc))
         except (ValueError, HTTPException) as exc:
             detail = exc.detail if isinstance(exc, HTTPException) else str(exc)
-            return JSONResponse(
-                _jsonrpc_ok(
-                    req_id,
-                    {
-                        "content": [
-                            {
-                                "type": "text",
-                                "text": json.dumps(
-                                    {"ok": False, "error": str(detail)},
-                                    ensure_ascii=False,
-                                ),
-                            }
-                        ],
-                        "isError": True,
-                    },
-                )
-            )
+            return _tool_error(req_id, str(detail))
 
     return JSONResponse(_jsonrpc_err(req_id, -32601, f"Method not found: {method}"))
