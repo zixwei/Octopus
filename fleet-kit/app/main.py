@@ -4457,9 +4457,9 @@ def advance_group_collab_run(chat_id: str, run_id: str,
 # directory, metadata in the shared_files table.
 
 
-def _file_call(fn, *args):
+def _file_call(fn, *args, **kwargs):
     try:
-        return fn(*args)
+        return fn(*args, **kwargs)
     except shared_file_service.FileLibraryError as exc:
         raise HTTPException(status_code=exc.status, detail=exc.message)
 
