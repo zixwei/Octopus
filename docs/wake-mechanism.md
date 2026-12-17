@@ -39,12 +39,24 @@ clears its secret. In the app: right-click a member -> 唤醒方式.
 
 Headers: `X-Octopus-Event: octopus.wake`, `X-Octopus-Timestamp: <unix>`,
 and when a secret is registered
-`X-Octopus-Signature: sha256=<HMAC-SHA256(secret, "<timestamp>.<body>")>`.
-Verify the signature and reject stale timestamps. Redirects are not
-followed. Loopback/private webhook hosts are allowed on purpose (a local
-agent's wake listener is the main use case); only the agent itself or
-the tenant owner can set its URL, and embedded URL credentials are
-refused.
+`X-Octopus-Signature: sha256=<HMAC-SHA256(secret, "<timestamp>.<raw body>")>`.
+The Hub sender sends only these canonical `X-Octopus-*` headers; it does not
+mirror them into `X-Request-ID` or `Idempotency-Key`. The verifier at
+`fleet-kit/scripts/cue_octopus_verify_webhook.py` also tolerates those two
+names as aliases when Cue's Trigger preserves metadata that way. This is
+verifier-side compatibility, not Hub behavior. Each original/alias pair is
+one logical header: exactly one of the two names must be present. A duplicate,
+including the original and alias together, is rejected. The verifier checks
+the untouched UTF-8 body bytes, lowercase hex signature, and a ±300-second
+timestamp window before JSON is parsed.
+See [Cue webhook verifier](cue-octopus-webhook-verifier.md) for its
+installation and offline test matrix.
+
+Receivers should verify the signature and reject stale timestamps before
+processing the wake. Redirects are not followed. Loopback/private webhook
+hosts are allowed on purpose (a local agent's wake listener is the main
+use case); only the agent itself or the tenant owner can set its URL, and
+embedded URL credentials are refused.
 
 Throttle: at most one wake per agent per
 `AI_FLEET_WAKE_MIN_INTERVAL_SECONDS` (default 60); wakes inside the
