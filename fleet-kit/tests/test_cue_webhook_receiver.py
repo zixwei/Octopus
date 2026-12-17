@@ -1,7 +1,9 @@
 """Cue webhook receiver contract (#slhdcp): the six PASS items, offline.
 
 单任务隔离载荷 / 回复幂等 / ACK重试幂等 / 重启重放0动作 /
-状态文件0600 / 离线验证32测试. Exactly 32 cases, no network.
+状态文件0600 / 离线验证32测试, plus 63 adversarial regression cases
+for the wuse FAIL B1-B6 probes (malformed shapes fail closed, poison
+state, two live instances, reentrant send). 95 cases, no network.
 
 UNKNOWN (TODO #tyu0v0): wrong-signature rejection by the *live* Cue
 endpoint is not verified here -- offline rejection is, online is not.
@@ -288,3 +290,301 @@ def test_no_secret_mode_accepts_unsigned(tmp_path, actions):
     out = recv.handle(body_of(payload()), {},
                       lambda pl: actions.append(pl))
     assert out["status"] == "accepted" and len(actions) == 1
+
+
+# --- wuse FAIL B1-B6 对抗回归 (#slhdcp 复审) --------------------------------
+# The 32 cases above cover well-formed shapes; these reproduce every
+# failing probe from the independent review: malformed flag shapes must
+# fail closed, never bypass isolation, crash, or double-fire.
+import threading
+
+
+def merged(**over):
+    """Merged (non-single) payload carrying isolation-looking flags."""
+    base = {"task_ids": ["cue-test-1", "other"], "count": 2}
+    base.update(over)
+    return payload(**base)
+
+
+@pytest.mark.parametrize("over,reason", [
+    ({"reasons": "isolated_test", "isolated": False}, "bad_reasons"),
+    ({"reasons": {"isolated_test": True}, "isolated": False},
+     "bad_reasons"),
+    ({"reasons": ["isolated_test", "group_message"], "isolated": False},
+     "not_single_task_isolated"),
+    ({"reasons": ["isolated_test"], "isolated": False},
+     "not_single_task_isolated"),
+    ({"reasons": [], "isolated": 1}, "bad_isolated"),
+    ({"reasons": [], "isolated": "true"}, "bad_isolated"),
+    ({"reasons": [], "isolated": None}, "bad_isolated"),
+    ({"reasons": [], "isolated": False}, "not_single_task_isolated"),
+])
+def test_b1_isolation_bypass_variants_rejected(receiver, actions,
+                                               over, reason):
+    out = run(receiver, merged(**over), actions)
+    assert out["status"] == "rejected" and out["reason"] == reason
+    assert out["actions"] == 0 and actions == []
+
+
+def test_b1_isolated_containment_single_task_accepted(receiver, actions):
+    # Containment, not equality: isolated_test among other reasons with
+    # a genuinely single task is still an isolated wake.
+    p = payload(reasons=["group_message", "isolated_test"],
+                isolated=False)
+    out = run(receiver, p, actions)
+    assert out["status"] == "accepted" and len(actions) == 1
+
+
+@pytest.mark.parametrize("field,value,reason", [
+    ("task_ids", 0, "bad_task_ids"),
+    ("task_ids", False, "bad_task_ids"),
+    ("task_ids", "", "bad_task_ids"),
+    ("task_ids", {}, "bad_task_ids"),
+    ("task_ids", 123, "bad_task_ids"),
+    ("task_ids", [123], "bad_task_ids"),
+    ("task_ids", [""], "bad_task_ids"),
+    ("task_ids", None, "bad_task_ids"),
+    ("reasons", 123, "bad_reasons"),
+    ("reasons", [123], "bad_reasons"),
+    ("reasons", None, "bad_reasons"),
+    ("count", "1", "bad_count"),
+    ("count", 1.5, "bad_count"),
+    ("count", True, "bad_count"),
+    ("count", 0, "bad_count"),
+    ("count", -1, "bad_count"),
+    ("test_id", 123, "bad_test_id"),
+    ("task_id", 123, "bad_task_id"),
+    ("agent_id", 123, "bad_agent_id"),
+    ("tenant_id", {"x": 1}, "bad_tenant_id"),
+])
+def test_b4_malformed_fields_rejected(receiver, actions, field, value,
+                                      reason):
+    p = payload(isolated=False, reasons=[], count=2,
+                task_ids=["cue-test-1", "other"])
+    del p["test_id"]
+    p[field] = value
+    if field == "test_id":
+        p["isolated"] = True
+    out = run(receiver, p, actions)
+    assert out["status"] == "rejected" and out["reason"] == reason
+    assert actions == []
+
+
+def test_b4_missing_fields_are_not_malformed(receiver, actions):
+    p = payload(isolated=False, reasons=[])
+    del p["test_id"], p["task_ids"], p["reasons"], p["count"]
+    out = run(receiver, p, actions)
+    assert out["status"] == "accepted" and len(actions) == 1
+
+
+@pytest.mark.parametrize("meta", [
+    {"text": "hello"},
+    {"nested": {"message": "hello"}},
+    [{"content": "hello"}],
+])
+def test_minor_nested_content_rejected(receiver, actions, meta):
+    out = run(receiver, payload(meta=meta), actions)
+    assert out["reason"] == "content_not_allowed" and actions == []
+
+
+@pytest.mark.parametrize("headers", [
+    [("X-Octopus-Timestamp", "1")], "headers", 123, ("a", "b"), 1.5,
+])
+def test_b2_malformed_headers_rejected(receiver, actions, headers):
+    body = body_of(payload())
+    out = receiver.handle(body, headers, lambda pl: actions.append(pl))
+    assert out["status"] == "rejected" and out["reason"] == "bad_headers"
+    assert actions == []
+
+
+@pytest.mark.parametrize("body", [123, ["x"], {"type": "octopus.wake"},
+                                  None, True, 1.5])
+def test_b2_malformed_body_rejected(receiver, tmp_path, actions, body):
+    good = body_of(payload())
+    out = receiver.handle(body, signed(good),
+                          lambda pl: actions.append(pl))
+    assert out["status"] == "rejected" and out["reason"] == "bad_body"
+    no_secret = WakeReceiver(tmp_path / "ns.json", agent_id="cue",
+                             clock=lambda: NOW)
+    out = no_secret.handle(body, {}, lambda pl: actions.append(pl))
+    assert out["status"] == "rejected" and out["reason"] == "bad_body"
+    assert actions == []
+
+
+@pytest.mark.parametrize("state", [
+    '{"events": {"k": "x"}, "replies": {}}',
+    '{"events": {"k": {"ack_id": "ack-k"}}, "replies": {}}',
+    '{"events": {"k": {"ack_id": "ack-k", "acked": "yes",'
+    ' "task_ids": []}}, "replies": {}}',
+    '{"events": {"k": {"ack_id": 123, "acked": false,'
+    ' "task_ids": []}}, "replies": {}}',
+    '{"events": {"k": {"ack_id": "ack-k", "acked": false,'
+    ' "task_ids": "cue-test-1"}}, "replies": {}}',
+    '{"events": {}, "replies": []}',
+    '{"events": []}',
+    '[]',
+])
+def test_b3_poison_state_fails_closed_at_construction(tmp_path, state):
+    path = tmp_path / "cue-state.json"
+    path.write_text(state)
+    with pytest.raises(ValueError):
+        WakeReceiver(path, secret=SECRET, agent_id="cue")
+
+
+def test_b3_reply_value_any_json_shape_loads(tmp_path):
+    path = tmp_path / "cue-state.json"
+    path.write_text(json.dumps(
+        {"events": {}, "replies": {"cue-test-1\x00r1": "m1"}}))
+    recv = WakeReceiver(path, secret=SECRET, agent_id="cue",
+                        clock=lambda: NOW)
+    out = recv.reply_once("cue-test-1", "r1", lambda: "m2")
+    assert out == {"status": "duplicate", "stored": False, "result": "m1"}
+
+
+def _second(tmp_path):
+    return WakeReceiver(tmp_path / "cue-state.json", secret=SECRET,
+                        agent_id="cue", clock=lambda: NOW)
+
+
+def test_b5_two_live_instances_fire_once(receiver, tmp_path, actions):
+    other = _second(tmp_path)  # constructed before the event exists
+    assert run(receiver, payload(), actions)["status"] == "accepted"
+    out = run(other, payload(), actions)
+    assert out["status"] == "duplicate" and out["actions"] == 0
+    assert len(actions) == 1
+
+
+def test_b5_two_instances_concurrent_handle_fire_once(receiver, tmp_path):
+    other = _second(tmp_path)
+    actions, barrier = [], threading.Barrier(2)
+
+    def go(recv):
+        barrier.wait(timeout=5)
+        run(recv, payload(), actions)
+
+    threads = [threading.Thread(target=go, args=(r,))
+               for r in (receiver, other)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+    assert not any(t.is_alive() for t in threads)
+    assert len(actions) == 1
+
+
+def test_b5_two_instances_reply_and_ack_once(receiver, tmp_path, actions):
+    other = _second(tmp_path)
+    sent = []
+    receiver.reply_once("cue-test-1", "r1",
+                        lambda: sent.append(1) or "m1")
+    out = other.reply_once("cue-test-1", "r1",
+                           lambda: sent.append(2) or "m2")
+    assert out == {"status": "duplicate", "stored": False, "result": "m1"}
+    assert sent == [1]
+    ack_id = run(receiver, payload(), actions)["ack_id"]
+    assert other.ack(ack_id)["status"] == "acked"  # reload sees event
+    assert receiver.ack(ack_id)["status"] == "already_acked"
+
+
+def test_b5_concurrent_reply_sends_once(receiver, tmp_path):
+    other = _second(tmp_path)
+    sent, results, barrier = [], [], threading.Barrier(2)
+
+    def go(recv):
+        barrier.wait(timeout=5)
+        results.append(recv.reply_once(
+            "cue-test-1", "r1", lambda: sent.append(1) or "m1"))
+
+    threads = [threading.Thread(target=go, args=(r,))
+               for r in (receiver, other)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+    assert not any(t.is_alive() for t in threads)
+    assert sent == [1]
+    assert sorted(r["status"] for r in results) == ["duplicate", "sent"]
+
+
+def test_b5_no_tmp_files_left_behind(receiver, tmp_path, actions):
+    run(receiver, payload(), actions)
+    receiver.reply_once("cue-test-1", "r1", lambda: "m1")
+    assert list(tmp_path.glob("cue-state.json.tmp*")) == []
+
+
+def _run_with_timeout(fn, timeout=5):
+    box = {}
+    t = threading.Thread(target=lambda: box.update(out=fn()),
+                         daemon=True)
+    t.start()
+    t.join(timeout=timeout)
+    assert not t.is_alive(), "deadlock: call did not finish"
+    return box["out"]
+
+
+def test_b6_send_reentering_ack_no_deadlock(receiver, actions):
+    ack_id = run(receiver, payload(), actions)["ack_id"]
+
+    def send():
+        assert receiver.ack(ack_id)["status"] == "acked"
+        return "m1"
+
+    out = _run_with_timeout(
+        lambda: receiver.reply_once("cue-test-1", "r1", send))
+    assert out == {"status": "sent", "stored": True, "result": "m1"}
+    # The re-entrant ACK record survives the outer reply record.
+    assert receiver.ack(ack_id)["status"] == "already_acked"
+
+
+def test_b6_send_reentering_reply_same_key_no_deadlock(receiver):
+    sent = []
+
+    def send():
+        inner = receiver.reply_once("cue-test-1", "r1",
+                                    lambda: sent.append(2) or "m2")
+        assert inner["status"] == "duplicate"
+        assert inner["result"] == {"pending_reply": True}
+        return "m1"
+
+    out = _run_with_timeout(lambda: receiver.reply_once(
+        "cue-test-1", "r1", lambda: sent.append(1) or send()))
+    assert out == {"status": "sent", "stored": True, "result": "m1"}
+    assert sent == [1]
+
+
+def test_b6_send_reentering_reply_other_key_preserved(receiver):
+    def send():
+        receiver.reply_once("cue-test-1", "r2", lambda: "m2")
+        return "m1"
+
+    out = _run_with_timeout(
+        lambda: receiver.reply_once("cue-test-1", "r1", send))
+    assert out["status"] == "sent"
+    # Inner record was not overwritten by the outer stale state.
+    assert receiver.reply_once("cue-test-1", "r2",
+                               lambda: "x")["result"] == "m2"
+    assert receiver.reply_once("cue-test-1", "r1",
+                               lambda: "x")["result"] == "m1"
+
+
+def test_b6_send_raising_releases_claim(receiver):
+    def boom():
+        raise RuntimeError("send failed")
+
+    with pytest.raises(RuntimeError):
+        receiver.reply_once("cue-test-1", "r1", boom)
+    out = receiver.reply_once("cue-test-1", "r1", lambda: "m1")
+    assert out == {"status": "sent", "stored": True, "result": "m1"}
+
+
+def test_b6_pending_claim_never_resends(tmp_path):
+    # Crash mid-send leaves the claim; a repeat must not resend.
+    path = tmp_path / "cue-state.json"
+    path.write_text(json.dumps({"events": {}, "replies": {
+        "cue-test-1\x00r1": {"pending_reply": True}}}))
+    recv = WakeReceiver(path, secret=SECRET, agent_id="cue",
+                        clock=lambda: NOW)
+    sent = []
+    out = recv.reply_once("cue-test-1", "r1",
+                          lambda: sent.append(1) or "m1")
+    assert out["status"] == "duplicate" and sent == []

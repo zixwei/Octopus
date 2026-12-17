@@ -90,8 +90,13 @@ isolation for `isolated_test`, reply/ACK idempotency with
 `stored=false` on retries, restart replay = 0 handler actions
 (isolated identity is (agent_id, test_id), so a repeat POST with a
 fresh `occurred_at` still dedups), and a 0600 atomic state file.
-Offline contract tests: `fleet-kit/tests/test_cue_webhook_receiver.py`
-(32 cases, no network). Live wrong-signature rejection by the Cue
+Malformed flag/body/header shapes fail closed (strict type gate, no
+falsy coercion), a poisoned state file raises at construction, two
+live instances on one state file serialize on an OS file lock with
+reload-before-act, and no lock is held across `send`/`action`
+callbacks. Offline contract tests:
+`fleet-kit/tests/test_cue_webhook_receiver.py` (95 cases: 32 contract
++ 63 adversarial B1-B6 regressions, no network). Live wrong-signature rejection by the Cue
 endpoint remains UNKNOWN (TODO #tyu0v0) until a test-only secret or
 safe isolated receiver exists; offline rejection is tested, online
 is not -- never probe the production Trigger to find out.

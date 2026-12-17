@@ -6,7 +6,18 @@ first) implements so a wake can never double-fire work:
 
 - Single-task isolation: an ``isolated_test`` payload must carry exactly
   one task id (``task_ids == [test_id]``, ``count == 1``); a merged or
-  content-bearing payload is rejected with zero actions.
+  content-bearing payload is rejected with zero actions. Isolation is
+  decided only after a strict type gate: ``reasons`` must be a list of
+  strings, ``isolated`` a bool, ``task_ids`` a list of strings and
+  ``count`` a positive int when present; malformed flag-like fields
+  (``reasons="isolated_test"``, ``isolated=1``, ``task_ids=0`` ...) are
+  rejected, never coerced. A payload is isolated iff ``isolated is
+  True`` or ``"isolated_test"`` is contained in ``reasons``.
+- Fail closed at the boundary: malformed body/headers shapes return the
+  rejected dict instead of raising, content fields are rejected at any
+  nesting depth, and a poisoned state file (event/reply values of the
+  wrong shape) raises a controlled ``ValueError`` at construction
+  instead of crashing ``ack``/``handle`` on every restart.
 - Reply idempotency: ``reply_once`` sends at most once per
   (task_id, reply_key); repeats return the first result with
   ``stored=False`` (first send ``stored=True``), mirroring the Hub
@@ -14,7 +25,10 @@ first) implements so a wake can never double-fire work:
   (#r3shfn: retry with the same idempotency_key -> ``stored=false``,
   same message_id). ``send`` must pass ``reply_key`` as the Hub
   idempotency_key so a crash between send and state save still dedups
-  Hub-side instead of double-posting.
+  Hub-side instead of double-posting. The reply is claimed in the
+  state file before ``send`` runs and no lock is held across ``send``,
+  so a send that re-enters ``ack``/``reply_once`` cannot deadlock and
+  a concurrent repeat can never send twice.
 - ACK retry idempotency: ``ack`` is recorded once per event; retries
   return the same ACK with ``stored=False`` and never re-run the
   action (live-verified Hub ACK retry shape, #r3shfn).
@@ -25,8 +39,13 @@ first) implements so a wake can never double-fire work:
   and must still dedup to 0 handler actions (live-verified bridge
   restart/replay, #r3shfn). Non-isolated wakes dedup on the exact
   body, so a genuinely new wake for the same task still acts.
+- Multiple live instances on one state file are safe: every
+  decide/record step runs under an OS file lock and reloads the state
+  from disk first, so two instances (or processes) cannot both fire
+  the same event or overwrite each other's records. Locks are never
+  held across the caller's ``action``/``send`` callbacks.
 - State file 0600: created owner-only regardless of umask, tightened on
-  rewrite, replaced atomically.
+  rewrite, replaced atomically via a unique tmp file.
 
 Signature verification mirrors the sender: ``X-Octopus-Signature:
 sha256=<HMAC-SHA256(secret, "<timestamp>.<body>")>`` with a freshness
@@ -39,14 +58,39 @@ the production Trigger with a wrong signature to find out.
 Stdlib only, no network: the caller supplies the raw body/headers and an
 ``action`` callable; this module decides accept / duplicate / reject.
 """
+import contextlib
 import hashlib
 import hmac
 import json
 import os
 import threading
 import time
+import uuid
+from collections.abc import Mapping
+
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
+try:
+    import msvcrt
+except ImportError:  # POSIX
+    msvcrt = None
 
 _CONTENT_FIELDS = ("text", "title", "body", "message", "content")
+_PENDING_REPLY = {"pending_reply": True}
+
+
+def _rejected(reason):
+    return {"status": "rejected", "reason": reason, "actions": 0,
+            "stored": False, "ack_id": None}
+
+
+def _is_isolated(payload):
+    """Isolation flag of an already type-validated payload."""
+    reasons = payload.get("reasons")
+    return payload.get("isolated") is True or (
+        isinstance(reasons, list) and "isolated_test" in reasons)
 
 
 class WakeReceiver:
@@ -54,8 +98,16 @@ class WakeReceiver:
 
     def __init__(self, state_path, *, secret=None, agent_id=None,
                  max_age_seconds=300, clock=time.time):
-        if max_age_seconds <= 0:
+        if not isinstance(state_path, (str, os.PathLike)):
+            raise ValueError("state_path must be a path")
+        if isinstance(max_age_seconds, bool) \
+                or not isinstance(max_age_seconds, (int, float)) \
+                or max_age_seconds <= 0:
             raise ValueError("max_age_seconds must be positive")
+        if secret is not None and not isinstance(secret, (str, bytes)):
+            raise ValueError("secret must be str or bytes")
+        if agent_id is not None and not isinstance(agent_id, str):
+            raise ValueError("agent_id must be str")
         self.state_path = str(state_path)
         if isinstance(secret, bytes):
             secret = secret.decode()
@@ -67,6 +119,27 @@ class WakeReceiver:
         self._state = self._load()
 
     # -- state file (0600, atomic) --------------------------------------
+    @staticmethod
+    def _validate_state(data):
+        """Reject poisoned state at load, never crash later in ack."""
+        if not isinstance(data, dict) \
+                or not isinstance(data.get("events"), dict) \
+                or not isinstance(data.get("replies"), dict):
+            raise ValueError("wake receiver state file is malformed")
+        for key, event in data["events"].items():
+            if not isinstance(key, str) or not isinstance(event, dict) \
+                    or not isinstance(event.get("ack_id"), str) \
+                    or not event.get("ack_id") \
+                    or not isinstance(event.get("acked"), bool) \
+                    or not isinstance(event.get("task_ids"), list) \
+                    or not all(isinstance(t, str)
+                               for t in event["task_ids"]):
+                raise ValueError("wake receiver state file is malformed")
+        for key in data["replies"]:
+            if not isinstance(key, str):
+                raise ValueError("wake receiver state file is malformed")
+        return data
+
     def _load(self):
         if not os.path.exists(self.state_path):
             return {"events": {}, "replies": {}}
@@ -76,17 +149,59 @@ class WakeReceiver:
             pass  # non-POSIX: save path still attempts 0600
         with open(self.state_path, "rb") as fh:
             data = json.loads(fh.read().decode())
-        if not isinstance(data, dict) \
-                or not isinstance(data.get("events"), dict) \
-                or not isinstance(data.get("replies"), dict):
-            raise ValueError("wake receiver state file is malformed")
-        return data
+        return self._validate_state(data)
+
+    def _reload_locked(self):
+        """Adopt the on-disk state (another instance may have saved).
+
+        Caller holds the thread + file locks. A missing file keeps the
+        in-memory state: every mutation is saved before its lock is
+        released, so memory is never behind a file we wrote, and an
+        externally deleted file must not resurrect already-fired
+        events as new.
+        """
+        if os.path.exists(self.state_path):
+            self._state = self._load()
+
+    @contextlib.contextmanager
+    def _file_lock(self):
+        """OS exclusive lock serializing instances/processes.
+
+        Held only around reload/decide/save, never across caller
+        callbacks. The lock file is a sidecar (``<state>.lock``).
+        """
+        directory = os.path.dirname(os.path.abspath(self.state_path))
+        os.makedirs(directory, exist_ok=True)
+        fd = os.open(self.state_path + ".lock",
+                     os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            try:
+                os.fchmod(fd, 0o600)
+            except OSError:
+                pass
+            if fcntl is not None:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+            elif msvcrt is not None:
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                if fcntl is not None:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                elif msvcrt is not None:
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        finally:
+            os.close(fd)
 
     def _save_locked(self):
         directory = os.path.dirname(os.path.abspath(self.state_path))
         os.makedirs(directory, exist_ok=True)
-        tmp = self.state_path + ".tmp"
-        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+        # Unique tmp name: concurrent instances never share a tmp path.
+        tmp = "%s.tmp.%d.%s" % (self.state_path, os.getpid(),
+                                uuid.uuid4().hex)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
         flags |= getattr(os, "O_NOFOLLOW", 0)  # never write through a link
         fd = os.open(tmp, flags, 0o600)
         try:
@@ -95,13 +210,13 @@ class WakeReceiver:
                 json.dump(self._state, fh, sort_keys=True)
                 fh.flush()
                 os.fsync(fh.fileno())
+            os.replace(tmp, self.state_path)
         except BaseException:
             try:
                 os.unlink(tmp)
             except OSError:
                 pass
             raise
-        os.replace(tmp, self.state_path)
         try:
             os.chmod(self.state_path, 0o600)
         except OSError:
@@ -120,7 +235,15 @@ class WakeReceiver:
         """None when acceptable, else a rejection reason."""
         if not self._secret:
             return None
-        lowered = {str(k).lower(): str(v) for k, v in (headers or {}).items()}
+        if not isinstance(headers, Mapping):
+            return "bad_headers"
+        lowered = {}
+        for k, v in headers.items():
+            key = k.decode(errors="replace") if isinstance(k, bytes) \
+                else str(k)
+            val = v.decode(errors="replace") if isinstance(v, bytes) \
+                else str(v)
+            lowered[key.lower()] = val
         timestamp = lowered.get("x-octopus-timestamp", "")
         signature = lowered.get("x-octopus-signature", "")
         if not timestamp.isdigit() or not signature.startswith("sha256="):
@@ -136,28 +259,74 @@ class WakeReceiver:
 
     # -- payload contract ---------------------------------------------------
     def _validate(self, payload):
-        """None when acceptable, else a rejection reason."""
+        """None when acceptable, else a rejection reason.
+
+        Strict type gate first, no falsy coercion: a field that is
+        present must have its contract type, a missing field is the
+        only way to get the default.
+        """
         if not isinstance(payload, dict) \
                 or payload.get("type") != "octopus.wake":
             return "bad_type"
+        if "agent_id" in payload \
+                and not isinstance(payload["agent_id"], str):
+            return "bad_agent_id"
+        if "tenant_id" in payload \
+                and not isinstance(payload["tenant_id"], str):
+            return "bad_tenant_id"
         if self._agent_id and payload.get("agent_id") != self._agent_id:
             return "wrong_agent"
-        if any(field in payload for field in _CONTENT_FIELDS):
-            return "content_not_allowed"
-        task_ids = payload.get("task_ids") or []
-        if not isinstance(task_ids, list) \
-                or not all(isinstance(t, str) and t for t in task_ids):
-            return "bad_task_ids"
-        reasons = payload.get("reasons") or []
-        if payload.get("isolated") is True or reasons == ["isolated_test"]:
+        # Content-free at any depth (e.g. meta.text), not just top level.
+        stack = [payload]
+        while stack:
+            item = stack.pop()
+            if isinstance(item, dict):
+                if any(field in item for field in _CONTENT_FIELDS):
+                    return "content_not_allowed"
+                stack.extend(item.values())
+            elif isinstance(item, list):
+                stack.extend(item)
+        if "task_ids" in payload:
+            task_ids = payload["task_ids"]
+            if not isinstance(task_ids, list) \
+                    or not all(isinstance(t, str) and t for t in task_ids):
+                return "bad_task_ids"
+        else:
+            task_ids = []
+        if "reasons" in payload:
+            reasons = payload["reasons"]
+            if not isinstance(reasons, list) \
+                    or not all(isinstance(r, str) for r in reasons):
+                return "bad_reasons"
+        else:
+            reasons = []
+        if "isolated" in payload \
+                and not isinstance(payload["isolated"], bool):
+            return "bad_isolated"
+        if "test_id" in payload and (
+                not isinstance(payload["test_id"], str)
+                or not payload["test_id"]):
+            return "bad_test_id"
+        if "task_id" in payload and payload["task_id"] is not None \
+                and not isinstance(payload["task_id"], str):
+            return "bad_task_id"
+        if "count" in payload:
+            count = payload["count"]
+            if isinstance(count, bool) or not isinstance(count, int) \
+                    or count < 1:
+                return "bad_count"
+        if _is_isolated(payload):
             test_id = payload.get("test_id")
-            count = payload.get("count")
             if not isinstance(test_id, str) or not test_id \
                     or task_ids != [test_id] \
                     or payload.get("task_id") != test_id \
-                    or not isinstance(count, int) \
-                    or isinstance(count, bool) or count != 1:
+                    or payload.get("count") != 1:
                 return "not_single_task_isolated"
+        elif "test_id" in payload:
+            # A test id without the isolation flag is an inconsistent
+            # flag shape; fail closed instead of treating it as a
+            # normal merged wake.
+            return "not_single_task_isolated"
         return None
 
     # -- main entry ---------------------------------------------------------
@@ -165,30 +334,34 @@ class WakeReceiver:
         """Process one webhook delivery.
 
         ``action(payload)`` runs at most once per event identity, ever
-        (including across restarts): (agent_id, test_id) for isolated
-        test wakes, the exact body otherwise. Returns a dict with ``status`` in
-        {accepted, duplicate, rejected}, ``actions`` (0 or 1) and the
-        deterministic ``ack_id`` for accepted/duplicate deliveries.
+        (including across restarts and live instances): (agent_id,
+        test_id) for isolated test wakes, the exact body otherwise.
+        Returns a dict with ``status`` in {accepted, duplicate,
+        rejected}, ``actions`` (0 or 1) and the deterministic
+        ``ack_id`` for accepted/duplicate deliveries. Malformed
+        body/headers shapes are rejected, never raised.
         """
         if isinstance(body, str):
             body = body.encode()
         elif isinstance(body, (bytearray, memoryview)):
             body = bytes(body)
+        elif not isinstance(body, bytes):
+            return _rejected("bad_body")
+        if headers is None:
+            headers = {}
+        elif not isinstance(headers, Mapping):
+            return _rejected("bad_headers")
         reason = self._verify(body, headers)
         if reason:
-            return {"status": "rejected", "reason": reason, "actions": 0,
-                    "stored": False, "ack_id": None}
+            return _rejected(reason)
         try:
             payload = json.loads(body.decode())
         except (ValueError, UnicodeDecodeError):
-            return {"status": "rejected", "reason": "bad_json",
-                    "actions": 0, "stored": False, "ack_id": None}
+            return _rejected("bad_json")
         reason = self._validate(payload)
         if reason:
-            return {"status": "rejected", "reason": reason, "actions": 0,
-                    "stored": False, "ack_id": None}
-        if payload.get("isolated") is True \
-                or (payload.get("reasons") or []) == ["isolated_test"]:
+            return _rejected(reason)
+        if _is_isolated(payload):
             # Repeat isolated POSTs differ only in occurred_at; identity
             # is the single test task, so replay dedups across restarts.
             identity = "isolated\x00%s\x00%s" % (
@@ -197,7 +370,11 @@ class WakeReceiver:
         else:
             event_key = hashlib.sha256(body).hexdigest()
         ack_id = "ack-" + event_key[:32]
-        with self._lock:
+        with self._lock, self._file_lock():
+            try:
+                self._reload_locked()
+            except (ValueError, OSError):
+                return _rejected("bad_state")
             if event_key in self._state["events"]:
                 return {"status": "duplicate", "reason": None, "actions": 0,
                         "stored": False, "ack_id": ack_id}
@@ -224,7 +401,8 @@ class WakeReceiver:
         Returns {"status": "acked"|"already_acked"|"unknown",
         "stored": bool, ...}; a retry is ``stored=False``.
         """
-        with self._lock:
+        with self._lock, self._file_lock():
+            self._reload_locked()
             for event in self._state["events"].values():
                 if event.get("ack_id") == ack_id:
                     if event.get("acked"):
@@ -244,30 +422,66 @@ class WakeReceiver:
         """Send a reply at most once per (task_id, reply_key).
 
         ``send()`` returns a JSON-serializable result kept for repeats;
-        a repeat never calls ``send`` again, even after a restart, and
-        reports ``stored=False``. Pass ``reply_key`` as the Hub
-        idempotency_key inside ``send`` (see module docstring).
+        a repeat never calls ``send`` again, even after a restart or
+        from another live instance, and reports ``stored=False``.
+        Pass ``reply_key`` as the Hub idempotency_key inside ``send``
+        (see module docstring).
+
+        The key is claimed in the state file under lock, the lock is
+        released while ``send`` runs (so a send re-entering ``ack`` or
+        ``reply_once`` cannot deadlock), then the result is recorded
+        under lock after reloading, so records written re-entrantly
+        or by another instance during the send are preserved. A crash
+        mid-send leaves the claim behind: repeats report duplicate
+        with a ``pending_reply`` placeholder instead of resending.
         """
         key = f"{task_id}\x00{reply_key}"
-        with self._lock:
+        with self._lock, self._file_lock():
+            self._reload_locked()
             if key in self._state["replies"]:
                 return {"status": "duplicate", "stored": False,
                         "result": self._state["replies"][key]}
-            result = send()
+            self._state["replies"][key] = dict(_PENDING_REPLY)
             try:
-                json.dumps(result)
-                kept = result
-            except (TypeError, ValueError):
-                # Sent already: keep a placeholder so a repeat can never
-                # resend, even though the result itself is not storable.
-                kept = {"unserializable_result": True}
+                self._save_locked()
+            except BaseException:
+                del self._state["replies"][key]
+                raise
+        try:
+            result = send()
+        except BaseException:
+            # Nothing was sent: release the claim so a retry can send.
+            with self._lock, self._file_lock():
+                self._reload_locked()
+                if self._state["replies"].get(key) == _PENDING_REPLY:
+                    del self._state["replies"][key]
+                    try:
+                        self._save_locked()
+                    except OSError:
+                        pass  # claim stays on disk; never resend blindly
+            raise
+        try:
+            json.dumps(result)
+            kept = result
+        except (TypeError, ValueError):
+            # Sent already: keep a placeholder so a repeat can never
+            # resend, even though the result itself is not storable.
+            kept = {"unserializable_result": True}
+        with self._lock, self._file_lock():
+            self._reload_locked()
+            current = self._state["replies"].get(key)
+            if key in self._state["replies"] and current != _PENDING_REPLY:
+                # Completed by someone else while we sent (claim was
+                # externally cleared); Hub idempotency_key deduped the
+                # actual post, keep the first recorded result.
+                return {"status": "duplicate", "stored": False,
+                        "result": current}
             self._state["replies"][key] = kept
             try:
                 self._save_locked()
             except BaseException:
-                # Send already happened; Hub idempotency_key dedups the
-                # retry Hub-side (stored=false), so do not keep a
-                # phantom in-memory record the file does not have.
-                del self._state["replies"][key]
+                # Send already happened; keep the on-disk claim so a
+                # repeat can never resend locally either.
+                self._state["replies"][key] = dict(_PENDING_REPLY)
                 raise
-            return {"status": "sent", "stored": True, "result": result}
+        return {"status": "sent", "stored": True, "result": result}
