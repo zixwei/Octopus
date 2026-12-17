@@ -328,11 +328,47 @@ def _status(doc: dict, fetched_at: float, stale: bool, error: str | None = None)
     return out
 
 
+# 星标是声誉信号, 不是安全信号: 星多只说明用的人多/受欢迎, 不代表
+# 技能安全, 更不能替代风险分级与全文核对。搜索/全文/安装响应一律带
+# 这句, UI 与 agent 都须原样呈现, 不许拿星标给危险技能背书。
+STARS_NOTICE = ("Stars are a reputation signal, not a safety signal: "
+                "a high star count never overrides the risk grade or "
+                "a review of the full text. "
+                "星标是声誉, 不是安全信号, 不能替代风险分级与全文核对。")
+
+# 危险等级: 安装默认拦截, 主人显式确认 (acknowledge_risk) 才放行。
+DANGEROUS_RISKS = ("high", "critical", "severe")
+
+
+def is_dangerous_risk(risk: object) -> bool:
+    return str(risk or "").strip().lower() in DANGEROUS_RISKS
+
+
+def _stars_of(entry: dict) -> int | None:
+    """星标数归一: 索引带 stars/star_count/stargazers_count 才有值。
+
+    现行线上索引还没有星标字段, 一律返回 None (未知), 绝不编造 0 冒充
+    没人标星; 畸形值 (负数/非整数/bool) 同样按未知处理, 不让坏数据
+    冒充声誉。Skillpedia 索引加上星标后这里自动透出, 无需改配置。
+    """
+    for key in ("stars", "star_count", "stargazers_count"):
+        raw = entry.get(key)
+        if raw is None:
+            continue
+        if isinstance(raw, bool) or not isinstance(raw, int) or raw < 0:
+            return None
+        return raw
+    return None
+
+
 def _entry_view(entry: dict, score: int | None = None) -> dict:
     # sha256/hash/size 一并透出, agent 可拿返回全文自验完整性。
+    # stars: 见 _stars_of, 无数据为 None; risk 原样透出供分级警告。
     view = {k: entry.get(k) for k in
             ("slug", "name", "description", "category", "tags", "risk", "url", "md",
              "bytes", "sha256", "hash", "size")}
+    view["stars"] = _stars_of(entry)
+    view["dangerous"] = is_dangerous_risk(entry.get("risk"))
     if score is not None:
         view["score"] = score
     return view
@@ -376,6 +412,7 @@ def search(query: str = "", category: str | None = None, limit: int = 20) -> dic
         "category": category,
         "total": len(scored),
         "results": [_entry_view(e, s) for s, e in scored[:limit]],
+        "stars_notice": STARS_NOTICE,
         "index": status,
     }
 
@@ -563,7 +600,7 @@ def _build_preflight_notice(entry: dict, content_text: str) -> dict:
     标注高风险等级、所需密钥/凭证、潜在费用、破坏性/外部操作与系统副作用。"""
     risk = str(entry.get("risk") or "standard").strip()
     risk_lower = risk.lower()
-    high_risk = risk_lower in ("high", "critical", "severe")
+    high_risk = risk_lower in DANGEROUS_RISKS
     permissions: list[str] = []
     warnings: list[str] = []
 
@@ -665,4 +702,5 @@ def get_skill(slug: str) -> dict:
         "stale": stale,
         "index": status,
         "notice": doc.get("notice"),
+        "stars_notice": STARS_NOTICE,
     }

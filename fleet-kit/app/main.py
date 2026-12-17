@@ -292,6 +292,7 @@ from app import memory_store as memory_service
 from app import cost_ledger as cost_service
 from app import api_adapter as adapter_service
 from app import skillpedia as skillpedia_service
+from app import skill_installs as skill_install_service
 from app import github_link as github_service
 from app import wake_notify
 from octopus.fleet import FleetError  # importable via app._p0_path (imported by app.fleet)
@@ -1450,6 +1451,99 @@ def skillpedia_search(q: str = "", category: str | None = None,
         return skillpedia_service.search(q, category=category, limit=limit)
     except skillpedia_service.SkillpediaUnavailable as e:
         raise HTTPException(status_code=502, detail=str(e))
+
+
+class SkillInstallIn(BaseModel):
+    # 二选一: 装到单个 agent (agent_id) 或全舰队 (all_agents=true)。
+    agent_id: str | None = None
+    all_agents: bool = False
+    # 危险等级 (risk=high/critical/severe) 默认拦截; 主人看过风险警告
+    # 后显式置 true 才放行。星标再多也不能替代这个确认 (声誉非安全)。
+    acknowledge_risk: bool = False
+
+
+@app.get("/skills/installed")
+def skillpedia_installed(agent_id: str | None = None,
+                         auth=Depends(require_api_key)):
+    """已安装清单 (一处配置全舰队生效的读口)。
+
+    agent key 只能看自己那份 (传别人的 agent_id 直接 403, 不泄露);
+    租户 key 可看全舰队或按 agent_id 过滤。agent 本体据此
+    skills-sync 把技能落到本地。路由须在 /skills/{slug} 之前,
+    否则 installed 会被当 slug。
+    """
+    if auth.get("agent_id") is not None:
+        if agent_id and agent_id != auth["agent_id"]:
+            raise HTTPException(status_code=403,
+                                detail="agent credential can only list its own installs")
+        agent_id = auth["agent_id"]
+    installs = skill_install_service.list_installs(auth["tenant_id"], agent_id)
+    return {"installs": installs, "count": len(installs),
+            "stars_notice": skillpedia_service.STARS_NOTICE}
+
+
+@app.post("/skills/{slug}/install")
+def skillpedia_install(slug: str, body: SkillInstallIn,
+                       auth=Depends(require_tenant_auth)):
+    """一键安装: 先取全文验完整性, 再记安装记录 (幂等)。
+
+    只有租户 (主人) key 能装, agent 不能给自己或别人装。危险等级
+    未 acknowledge_risk 时 409 拦截并回风险信息, 不落任何记录;
+    目标 agent 必须在本租户内 (全舰队 = 本租户全部 agent)。
+    """
+    if bool(body.agent_id) == bool(body.all_agents):
+        raise HTTPException(status_code=422,
+                            detail="give exactly one of agent_id / all_agents")
+    tenant_id = auth["tenant_id"]
+    if body.all_agents:
+        agent_ids = [a["agent_id"] for a in db.list_agents(tenant_id=tenant_id)]
+        if not agent_ids:
+            raise HTTPException(status_code=409, detail="no agents in tenant")
+    else:
+        _agent_in_tenant_or_404(body.agent_id, tenant_id)
+        agent_ids = [body.agent_id]
+    try:
+        detail = skillpedia_service.get_skill(slug)
+    except skillpedia_service.SkillNotFound as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except skillpedia_service.SkillpediaUnavailable as e:
+        raise HTTPException(status_code=502, detail=str(e))
+    skill = detail["skill"]
+    if skill.get("dangerous") and not body.acknowledge_risk:
+        raise HTTPException(status_code=409, detail={
+            "code": "dangerous_skill_blocked",
+            "slug": slug, "risk": skill.get("risk"),
+            "stars": skill.get("stars"),
+            "message": ("dangerous skill blocked: review the full text and "
+                        "risk grade, then retry with acknowledge_risk=true. "
+                        + skillpedia_service.STARS_NOTICE)})
+    installs = skill_install_service.record_install(
+        tenant_id, agent_ids, skill, detail["integrity"],
+        risk_acknowledged=bool(body.acknowledge_risk))
+    audit.record(tenant_id, "skill.install", slug,
+                 {"agents": agent_ids, "risk": skill.get("risk"),
+                  "stars": skill.get("stars"),
+                  "sha256": detail["integrity"].get("sha256"),
+                  "risk_acknowledged": bool(body.acknowledge_risk),
+                  "principal": audit.principal(auth)})
+    return {"slug": slug, "skill": skill, "installs": installs,
+            "count": len(installs),
+            "stars_notice": skillpedia_service.STARS_NOTICE,
+            "next": "each agent runs agent_connect skills-sync to land it locally"}
+
+
+@app.delete("/skills/{slug}/install")
+def skillpedia_uninstall(slug: str, agent_id: str | None = None,
+                         auth=Depends(require_tenant_auth)):
+    """卸装: 删 Hub 安装记录 (不带 agent_id = 全舰队)。本地文件不远程删。"""
+    if agent_id:
+        _agent_in_tenant_or_404(agent_id, auth["tenant_id"])
+    removed = skill_install_service.remove_install(
+        auth["tenant_id"], slug, agent_id)
+    audit.record(auth["tenant_id"], "skill.uninstall", slug,
+                 {"agent_id": agent_id, "removed": removed,
+                  "principal": audit.principal(auth)})
+    return {"slug": slug, "removed": removed}
 
 
 @app.get("/skills/{slug}")

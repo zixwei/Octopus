@@ -245,7 +245,8 @@ def test_skills_search_builds_query_and_prints_lines(monkeypatch, capsys):
             "query": "pdf 表格", "category": "文档", "total": 2,
             "results": [
                 {"slug": "pdf-tables", "name": "PDF Tables",
-                 "category": "文档", "description": "extract tables"},
+                 "category": "文档", "description": "extract tables",
+                 "stars": 12, "risk": "low"},
                 {"slug": "pdf-merge", "name": "PDF Merge",
                  "category": "文档", "description": None},
             ],
@@ -262,7 +263,9 @@ def test_skills_search_builds_query_and_prints_lines(monkeypatch, capsys):
     assert "category=%E6%96%87%E6%A1%A3" in path and "limit=5" in path
     out = capsys.readouterr().out
     assert "2 skill(s) found, showing 2" in out and "stale" in out
-    assert "pdf-tables\tPDF Tables [文档] - extract tables" in out
+    assert "pdf-tables\tPDF Tables [文档] stars=12 risk=low - extract tables" in out
+    assert "stars=?" in out  # 无星标数据不编造 0
+    assert "reputation, not safety" in out
     assert "pdf-merge\tPDF Merge [文档]" in out
 
 
@@ -1099,3 +1102,37 @@ def test_redeem_self_check_degraded_200_not_reported_readable(
         assert "收件箱没读通" in out, (tasks, chats)
         assert "收件箱能读" not in out, (tasks, chats)
         assert json.loads(state.read_text())["agent_key"] == "oct_secret"
+
+
+def test_skills_sync_lands_hub_installs_and_skips_unchanged(
+        monkeypatch, capsys, tmp_path):
+    """Owner one-click install in Octopus -> skills-sync lands it locally
+    via the skills-install path; same sha256 second run is a no-op."""
+    mod = _load()
+    payload = _skill_payload()
+    sha = payload["integrity"]["sha256"]
+    calls = []
+
+    def fake_request(method, path, body=None, hub=None, key=None):
+        calls.append((method, path))
+        if path == "/skills/installed":
+            return 200, {"installs": [
+                {"agent_id": "me", "slug": "demo-skill", "risk": "low",
+                 "stars": 7, "sha256": sha}], "count": 1}
+        if path == "/skills/demo-skill":
+            return 200, payload
+        raise AssertionError(path)
+
+    monkeypatch.setattr(mod, "request", fake_request)
+    args = SimpleNamespace(dir=str(tmp_path), json=False)
+    assert mod.cmd_skills_sync(args) == 0
+    assert (tmp_path / "demo-skill" / "SKILL.md").read_text(
+        encoding="utf-8") == payload["content"]
+    out = capsys.readouterr().out
+    assert "1 installed/updated" in out
+    assert "reputation, not safety" in out
+    # Second sync: sha matches local copy, no re-fetch of full text.
+    calls.clear()
+    assert mod.cmd_skills_sync(args) == 0
+    assert calls == [("GET", "/skills/installed")]
+    assert "1 unchanged" in capsys.readouterr().out

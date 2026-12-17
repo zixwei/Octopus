@@ -110,6 +110,12 @@ Commands:
                                      ~/workspace/custom-skills);
                                      refuses to overwrite unless --force.
                                      Text only: nothing is executed.
+  skills-sync [--dir DIR] [--json]   pull my Hub install list
+                                     (GET /skills/installed; owner
+                                     one-click install in Octopus) and
+                                     land each skill locally via the
+                                     skills-install path; unchanged
+                                     (same sha256) skills are skipped.
   files list [--json]                shared file library of my tenant
                                      (GET /files; limits + usage shown)
   files upload <path> [--name NAME]  upload one file (raw body POST
@@ -923,6 +929,64 @@ def _fmt_size(nbytes) -> str:
     return f"{n / (1024 * 1024):.1f} MB"
 
 
+def cmd_skills_sync(args) -> int:
+    """Land my Hub install list locally (owner one-click install).
+
+    GET /skills/installed with my agent key returns only my installs.
+    Each skill goes through the exact skills-install path (slug
+    whitelist, symlink guards, integrity sha256 check, text only).
+    A local copy whose sha256 already matches the Hub snapshot is
+    skipped; a changed/missing one is (re)written with --force
+    semantics because the owner already approved this install in
+    Octopus. Skills removed from the Hub list are NOT deleted
+    locally (no remote delete of agent files); they are reported.
+    """
+    status, data = request("GET", "/skills/installed")
+    if status != 200 or args.json:
+        return emit(status, data)
+    installs = data.get("installs", []) if isinstance(data, dict) else []
+    parent = os.path.abspath(
+        os.path.expanduser(args.dir or DEFAULT_SKILLS_DIR))
+    seen, done, skipped, failed = set(), 0, 0, 0
+    for entry in installs:
+        slug = str(entry.get("slug") or "")
+        if slug in seen:
+            continue  # tenant key sees every agent; land each slug once
+        seen.add(slug)
+        if not _valid_slug(slug):
+            print(f"agent_connect: skipping invalid slug {slug!r}",
+                  file=sys.stderr)
+            failed += 1
+            continue
+        target = os.path.join(parent, slug, "SKILL.md")
+        want = str(entry.get("sha256") or "")
+        if want and os.path.isfile(target) and not os.path.islink(target):
+            with open(target, "rb") as fh:
+                have = hashlib.sha256(fh.read()).hexdigest()
+            if have == want:
+                print(f"unchanged {slug} (sha256 match)")
+                skipped += 1
+                continue
+        rc = cmd_skills_install(_SyncArgs(slug=slug, dir=parent, force=True))
+        if rc == 0:
+            done += 1
+        else:
+            failed += 1
+    print(f"skills-sync: {done} installed/updated, {skipped} unchanged, "
+          f"{failed} failed, {len(seen)} in Hub list")
+    print("stars = reputation, not safety; risk grades stay in force")
+    return 1 if failed else 0
+
+
+class _SyncArgs:
+    """Minimal args namespace for reusing cmd_skills_install."""
+
+    def __init__(self, slug, dir, force):
+        self.slug = slug
+        self.dir = dir
+        self.force = force
+
+
 def cmd_files_list(args) -> int:
     status, data = request("GET", "/files")
     if status != 200 or args.json:
@@ -1181,12 +1245,19 @@ def cmd_skills_search(args) -> int:
             line += f"\t{entry['name']}"
         if entry.get("category"):
             line += f" [{entry['category']}]"
+        # Stars are reputation, not safety; unknown stays "stars ?",
+        # never a fabricated 0. Risk grade always shown next to it.
+        stars = entry.get("stars")
+        line += f" stars={stars if isinstance(stars, int) else '?'}"
+        if entry.get("risk"):
+            line += f" risk={entry['risk']}"
         if entry.get("description"):
             line += f" - {entry['description']}"
         print(line)
     if results:
         print("read one with: skills-get <slug>   "
               "install with: skills-install <slug>")
+        print("stars = reputation, not safety; check risk + full text")
     return 0
 
 
@@ -1673,6 +1744,15 @@ def main(argv=None) -> int:
     p.add_argument("--force", action="store_true",
                    help="overwrite an existing SKILL.md")
     p.set_defaults(fn=cmd_skills_install)
+    p = sub.add_parser("skills-sync", parents=[common],
+                       help="land my Hub install list locally "
+                            "(owner one-click install in Octopus)")
+    p.add_argument("--dir", default=None,
+                   help="parent skills directory "
+                        "(default ~/workspace/custom-skills)")
+    p.add_argument("--json", action="store_true",
+                   help="print the Hub install list JSON, write nothing")
+    p.set_defaults(fn=cmd_skills_sync)
     p_files = sub.add_parser(
         "files", help="shared file library of my tenant "
                       "(list/upload/download/delete)")
