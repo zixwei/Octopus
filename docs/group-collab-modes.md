@@ -39,11 +39,15 @@ lazily), routes in `fleet-kit/app/main.py`, tests in
 `fleet-kit/tests/test_group_collab.py`.
 
 Dispatch-time rules (wuse review F1-F6): membership is re-checked when a
-step becomes due, not only at create -- a due step whose agent was removed
-mid-run is never dispatched (no task, no context snapshot) and the run
+step becomes due and again immediately before its task is created, not
+only at create -- a due step whose agent was removed mid-run (including
+while its dispatch body / context snapshot was being built) is never
+dispatched (no task, no context snapshot) and the run
 fails with `failure_reason=member_removed:...`; re-adding the member does
-not resurrect a terminal run. Closer / next-relay-link bodies embed every
-earlier step's outcome (report text, `failure_reason`, COMPLETED artifact
+not resurrect a terminal run. Closer / commander / next-relay-link bodies
+embed every earlier step's outcome (report text -- for a failed/cancelled
+step, its agent's latest message, since `report_message_id` is only
+written on completion -- `failure_reason`, COMPLETED artifact
 links), since agent keys cannot read predecessor tasks. Budget or
 not-Active refusals are isolated per step: the step stays `pending` with
 `dispatch_blocked` set, GET run/list stay readable, and a later reconcile

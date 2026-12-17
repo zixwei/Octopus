@@ -387,6 +387,7 @@ def create_run(tenant_id, chat_id, mode, goal, participants, lead_reviewer,
                       [s["agent_id"] for s in steps], f"{mode} participants")
     now = db.now_iso()
     run_id = "gcr-" + str(uuid.uuid4())
+    existing = None
     with db.connect() as conn:
         _ensure(conn)
         try:
@@ -403,21 +404,29 @@ def create_run(tenant_id, chat_id, mode, goal, participants, lead_reviewer,
                 "SELECT * FROM group_collab_runs WHERE chat_id = ? AND "
                 "client_idempotency_key = ?", (chat_id, client_key)).fetchone()
             existing = dict(row)
-            view, dispatched = _reconcile(tenant_id, chat, existing, auth)
-            return view, False, dispatched
-        for i, step in enumerate(steps):
-            conn.execute(
-                "INSERT INTO group_collab_steps (run_id, step_index, role, "
-                "agent_id, task_id, status, instruction) VALUES (?,?,?,?,NULL,'pending',?)",
-                (run_id, i, step["role"], step["agent_id"], step["instruction"]))
-        envelope = gc._envelope(tenant_id, chat_id, "group.collab.created", {
-            "chat_id": chat_id, "run_id": run_id, "mode": mode,
-            "agents": [s["agent_id"] for s in steps],
-        }, sender_agent_id=gc._acting_agent_id(auth))
-        db.insert_hub_event(conn, tenant_id=tenant_id, task_id=chat_id,
-                            event_type="group.collab.created", envelope=envelope)
-        conn.commit()
-        run = _load_run(conn, chat_id, run_id)
+        if existing is None:
+            for i, step in enumerate(steps):
+                conn.execute(
+                    "INSERT INTO group_collab_steps (run_id, step_index, role, "
+                    "agent_id, task_id, status, instruction) "
+                    "VALUES (?,?,?,?,NULL,'pending',?)",
+                    (run_id, i, step["role"], step["agent_id"],
+                     step["instruction"]))
+            envelope = gc._envelope(tenant_id, chat_id, "group.collab.created", {
+                "chat_id": chat_id, "run_id": run_id, "mode": mode,
+                "agents": [s["agent_id"] for s in steps],
+            }, sender_agent_id=gc._acting_agent_id(auth))
+            db.insert_hub_event(conn, tenant_id=tenant_id, task_id=chat_id,
+                                event_type="group.collab.created",
+                                envelope=envelope)
+            conn.commit()
+            run = _load_run(conn, chat_id, run_id)
+    if existing is not None:
+        # Reconcile only after the connection above is returned:
+        # _reconcile borrows its own connections, and a nested borrow
+        # here fail-fasts to 503 under contention (F6 variant).
+        view, dispatched = _reconcile(tenant_id, chat, existing, auth)
+        return view, False, dispatched
     audit.record(tenant_id, "group.collab.create", chat_id, {
         "chat_id": chat_id, "run_id": run_id, "mode": mode,
         "principal": audit.principal(auth)})
@@ -489,11 +498,13 @@ def _step_outcomes(steps):
                 for tid in task_ids}
     with db.connect() as conn:
         rows = conn.execute(
-            f"SELECT task_id, failure_reason, report_message_id FROM tasks "
-            f"WHERE task_id IN ({marks})", task_ids).fetchall()
+            f"SELECT task_id, agent_id, failure_reason, report_message_id "
+            f"FROM tasks WHERE task_id IN ({marks})", task_ids).fetchall()
         report_ids = []
+        agent_by_task = {}
         for row in rows:
             outcomes[row["task_id"]]["failure_reason"] = row["failure_reason"]
+            agent_by_task[row["task_id"]] = row["agent_id"]
             if row["report_message_id"]:
                 report_ids.append(row["report_message_id"])
                 outcomes[row["task_id"]]["_report_id"] = row["report_message_id"]
@@ -511,6 +522,24 @@ def _step_outcomes(steps):
                 payload = payloads.get(outcome.pop("_report_id", None))
                 if payload is not None:
                     outcome["report"] = gc._message_text(payload)
+        # report_message_id is only written on completion, so a failed /
+        # cancelled step that replied before failing would lose its
+        # partial report. Fall back to the task agent's latest message
+        # (the same definition the completion path uses), on this same
+        # connection -- never a nested borrow.
+        for task_id, outcome in outcomes.items():
+            if outcome["report"] is not None or task_id not in agent_by_task:
+                continue
+            row = conn.execute(
+                "SELECT payload FROM messages WHERE task_id = ? "
+                "AND sender_agent_id = ? ORDER BY rowid DESC LIMIT 1",
+                (task_id, agent_by_task[task_id])).fetchone()
+            if row is not None:
+                try:
+                    payload = json.loads(row["payload"])
+                except (TypeError, ValueError):
+                    payload = row["payload"]
+                outcome["report"] = gc._message_text(payload)
         for row in conn.execute(
                 f"SELECT artifact_id, task_id, content_type, total_size "
                 f"FROM artifacts WHERE task_id IN ({marks}) "
@@ -544,6 +573,8 @@ def _dispatch_body(chat, run, step, steps):
                 if len(report) > OUTCOME_TEXT_MAX_LENGTH:
                     report = report[:OUTCOME_TEXT_MAX_LENGTH] + "…(truncated)"
                 lines.append(f"  report: {report}")
+            elif s["task_status"] in TERMINAL:
+                lines.append("  report: (none recorded)")
             if outcome.get("failure_reason"):
                 lines.append(f"  failure_reason: {outcome['failure_reason']}")
             for a in outcome.get("artifacts") or []:
@@ -558,6 +589,17 @@ def _dispatch_body(chat, run, step, steps):
         "POST .../shared-context/ops (op=append, client_idempotency_key, "
         "expected_version for optimistic locking).")
     return "\n".join(lines)
+
+
+def _fail_member_removed(tenant_id, chat_id, run, auth, names):
+    reason = f"member_removed: {names} no longer a member of this group chat"
+    _set_run_status(run, "failed", failure_reason=reason)
+    audit.record(tenant_id, "group.collab.finished", chat_id, {
+        "chat_id": chat_id, "run_id": run["run_id"],
+        "mode": run["mode"], "status": "failed",
+        "failure_reason": reason,
+        "principal": audit.principal(auth)})
+    return reason
 
 
 def _reconcile(tenant_id, chat, run, auth):
@@ -593,16 +635,11 @@ def _reconcile(tenant_id, chat, run, auth):
                        if view["steps"][i]["agent_id"] not in members]
             if removed:
                 names = ", ".join(view["steps"][i]["agent_id"] for i in removed)
-                reason = f"member_removed: {names} no longer a member of this group chat"
+                reason = _fail_member_removed(
+                    tenant_id, chat_id, run, auth, names)
                 for i in removed:
                     blocked[i] = reason
-                _set_run_status(run, "failed", failure_reason=reason)
                 run = {**run, "status": "failed", "failure_reason": reason}
-                audit.record(tenant_id, "group.collab.finished", chat_id, {
-                    "chat_id": chat_id, "run_id": run["run_id"],
-                    "mode": run["mode"], "status": "failed",
-                    "failure_reason": reason,
-                    "principal": audit.principal(auth)})
                 due = []
         for index in due:
             step = view["steps"][index]
@@ -620,6 +657,14 @@ def _reconcile(tenant_id, chat, run, auth):
             # membership re-check above and the budget gate, and outside
             # the ValueError isolation so real bugs are not masked.
             body = _dispatch_body(chat, run, step, view["steps"])
+            # Last-moment re-check: a removal landing while the body /
+            # snapshot was being built must not receive that snapshot.
+            if step["agent_id"] not in gc._current_member_ids(chat_id):
+                reason = _fail_member_removed(
+                    tenant_id, chat_id, run, auth, step["agent_id"])
+                blocked[index] = reason
+                run = {**run, "status": "failed", "failure_reason": reason}
+                break
             try:
                 task = orchestration.create_task(
                     tenant_id, step["agent_id"],
