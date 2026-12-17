@@ -249,3 +249,138 @@ def test_wuse_b6_falsy_wrong_types_400():
     with TestClient(app) as client:
         for m in bad:
             assert install(client, m).status_code == 400, m
+
+
+def test_wuse_b4r_credential_values_rejected_not_persisted():
+    # value layer: innocent fields carrying credential values must
+    # 400 at normalization and never reach storage / agent echo.
+    bad = [
+        manifest(mcpServers={"x": {
+            "url": "https://user:s3cretpass@example.test/mcp"}}),
+        manifest(mcpServers={"x": {
+            "url": "https://tokvalue123@example.test/mcp"}}),
+        manifest(hooks={"Stop": [{"command":
+            "curl -H 'Authorization: Bearer abc123def456ghi789' "
+            "https://example.test"}]}),
+        manifest(mcpServers={"x": {"command": "npx",
+                                   "args": ["--api-key=abc123def456"]}}),
+        manifest(mcpServers={"x": {"command": "npx",
+                                   "args": ["--api-key",
+                                            "abc123def456"]}}),
+        manifest(description="key is sk-proj-abcdefghijklmnop1234"),
+        manifest(keywords=["sk-abcdefghijklmnop1234"]),
+        # siblings: other fields, other shapes, same choke point
+        manifest(homepage="https://user:pass1234@example.test/"),
+        manifest(mcpServers={"x": {
+            "url": "https://example.test/mcp?api_key=abc123def456"}}),
+        manifest(hooks={"Stop": [{"command":
+            "API_TOKEN=abc123def456 run.sh"}]}),
+        manifest(hooks={"Stop": [{"command":
+            "curl -u admin:pass1234 https://example.test"}]}),
+        manifest(interface={
+            "longDescription": "sk-ant-abcdefghijklmnop1234"}),
+        manifest(connectors=[{"id": "slack", "auth": "oauth",
+                              "x-api-key": "leak"}]),
+    ]
+    with TestClient(app) as client:
+        for m in bad:
+            r = install(client, m, acknowledge_risk=True)
+            assert r.status_code == 400, m
+        assert client.get("/plugins", headers=TENANT).json() == {
+            "plugins": []}
+        assert client.get("/plugins", headers=AGENT_A).json() == {
+            "plugins": []}
+        # source is stored/echoed too: same scan
+        r = install(client, manifest(),
+                    source="https://user:pass1234@example.test/x")
+        assert r.status_code == 400
+
+
+def test_wuse_b4r_legit_manifests_zero_false_positive():
+    good = [
+        manifest(description="Supports Bearer authentication and "
+                             "OAuth token-based login; passwordless "
+                             "secret management via the Hub vault"),
+        manifest(hooks={"Stop": [{"command":
+            'curl -H "Authorization: Bearer $DEMO_TOKEN" '
+            "https://example.test/hook"}]}),
+        manifest(mcpServers={"x": {
+            "command": "npx",
+            "args": ["--api-key", "${DEMO_API_KEY}", "--port", "8080"],
+            "env": ["DEMO_API_KEY"]}}),
+        manifest(homepage="https://example.test/@zixwei?ref=docs",
+                 repository="git@github.com:you/demo-plugin.git",
+                 keywords=["token", "auth", "sklearn"]),
+        manifest(mcpServers={"x": {"url": "HTTPS://example.test/mcp"}}),
+    ]
+    with TestClient(app) as client:
+        for m in good:
+            r = install(client, m, acknowledge_risk=True)
+            assert r.status_code == 201, (m, r.text)
+
+
+def test_wuse_b6r_connector_id_and_auth_strict_types():
+    bad = [
+        manifest(connectors=[{"id": 123}]),
+        manifest(connectors=[{"id": 1.5}]),
+        manifest(connectors=[{"id": True}]),
+        manifest(connectors=[{"id": None}]),
+        manifest(connectors=[{"id": ["slack"]}]),
+        manifest(connectors=[{"id": {"x": 1}}]),
+        manifest(connectors=[{"auth": "oauth"}]),
+        manifest(connectors=[{"id": "slack", "auth": []}]),
+        manifest(connectors=[{"id": "slack", "auth": {}}]),
+        manifest(connectors=[{"id": "slack", "auth": 1}]),
+        manifest(connectors=[{"id": "slack", "auth": None}]),
+        manifest(connectors=[], apps=[{"id": 123}]),
+        manifest(connectors=["slack"]),
+    ]
+    with TestClient(app) as client:
+        for m in bad:
+            assert install(client, m).status_code == 400, m
+        assert client.get("/plugins", headers=TENANT).json() == {
+            "plugins": []}
+
+
+def test_wuse_minor_items():
+    bad = [
+        manifest(version="1.0.0-01"),
+        manifest(version="1.0.0-alpha..1"),
+        manifest(version="1.0.0-.."),
+        manifest(mcpServers={"x": {"command": "   "}}),
+        manifest(hooks={"Stop": [{"command": ""}]}),
+        manifest(skills=["https://evil.test/x"]),
+        manifest(homepage="javascript:alert(1)"),
+        manifest(author={"name": "a", "url": "data:text/html,x"}),
+        manifest(interface={"websiteURL": "javascript:alert(1)"}),
+        manifest(description=None),
+        manifest(author={"name": None}),
+    ]
+    with TestClient(app) as client:
+        for m in bad:
+            assert install(client, m, acknowledge_risk=True
+                           ).status_code == 400, m
+        for v in ("1.0.0-0.3.7", "1.0.0-alpha.1", "1.0.0+build.01"):
+            r = install(client, manifest(version=v))
+            assert r.status_code == 201, (v, r.text)
+        # huge-digit version via update-check: 400, never 500
+        r = client.post("/plugins/demo-plugin/update-check",
+                        json={"latest_version": "9" * 5000 + ".0.0"},
+                        headers=TENANT)
+        assert r.status_code == 400
+
+
+def test_wuse_poisoned_row_degrades_alone():
+    with TestClient(app) as client:
+        assert install(client, manifest()).status_code == 201
+        with db.connect() as conn:
+            conn.execute(
+                "UPDATE plugin_installs SET manifest_json=? "
+                "WHERE plugin_id='demo-plugin'", (b"\xff\xfe broken",))
+            conn.commit()
+        r = client.get("/plugins", headers=AGENT_A)
+        assert r.status_code == 200, r.text
+        row = r.json()["plugins"][0]
+        assert row["manifest"] == {} and row["manifest_corrupt"] is True
+        assert client.delete(
+            "/plugins/demo-plugin", headers=TENANT).status_code == 200

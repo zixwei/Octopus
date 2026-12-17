@@ -9,7 +9,10 @@ manifest 里的 URL 一律不抓取 (防 SSRF)。跨格式导入与市场是第�
 
 风险由系统推导, 不信 manifest 自报: 声明了钩子或 MCP 本地 command
 即 high, 安装须主人显式 acknowledge_risk, 且装完默认停用, 启用是
-独立动作; ack 按版本绑定, 换版本重装须重新 ack。降级默认拒绝,
+独立动作; ack 按版本+规范化 manifest sha256 双绑, 换版本或换包
+重装须重新 ack 且 high 包默认停用。凭证字段与凭证值形状 (URL
+userinfo、Bearer/--api-key 类赋值、已知厂商 key 形状等) 在规范化
+层统一拒绝, 凭证只走 Hub 密钥库。降级默认拒绝,
 显式 allow_downgrade 才放行。未知顶层字段忽略但存档并回 warnings,
 为 Codex 未来字段留兼容 (只解释白名单字段)。
 """
@@ -19,6 +22,7 @@ import hashlib
 import json
 import re
 from datetime import datetime, timezone
+from urllib.parse import urlparse
 
 from app import storage as db
 
@@ -51,9 +55,14 @@ _KNOWN_FIELDS = {
     "apps", "connectors", "hooks", "interface",
 }
 _SLUG = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+# semver 2.0.0 strict: prerelease identifiers are non-empty, numeric
+# ones carry no leading zero; build identifiers are non-empty
+# [0-9A-Za-z-] (leading zeros allowed there).
+_PRE_ID = r"(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)"
 _SEMVER = re.compile(
     r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
-    r"(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$")
+    r"(?:-(" + _PRE_ID + r"(?:\." + _PRE_ID + r")*))?"
+    r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$")
 _ENV_NAME = re.compile(r"^[A-Z_][A-Z0-9_]*$")
 _HOOK_EVENTS = {
     "SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse",
@@ -74,11 +83,13 @@ def _now() -> str:
 
 
 def _semver_key(version) -> tuple:
-    if not isinstance(version, str):
-        raise PluginError(400, f"invalid semver version: {version!r}")
+    # length cap first: a multi-thousand-digit component must be a
+    # clean 400, never an int() conversion-limit 500.
+    if not isinstance(version, str) or len(version) > 128:
+        raise PluginError(400, "invalid semver version")
     m = _SEMVER.match(version)
     if not m:
-        raise PluginError(400, f"invalid semver version: {version!r}")
+        raise PluginError(400, "invalid semver version")
     core = tuple(int(m.group(i)) for i in (1, 2, 3))
     pre = m.group(4)
     if pre is None:
@@ -92,8 +103,8 @@ def _semver_key(version) -> tuple:
 
 
 def _text(value, field: str, cap: int = 500) -> str:
-    if value is None:
-        return ""
+    # explicit null is a wrong type (400), same as container fields;
+    # absent fields pass their "" default in, never None.
     if not isinstance(value, str) or len(value) > cap:
         raise PluginError(400, f"manifest.{field} must be a string <={cap}")
     return value
@@ -102,16 +113,158 @@ def _text(value, field: str, cap: int = 500) -> str:
 def _safe_rel_path(value, field: str) -> str:
     p = _text(value, field, 300)
     if (not p or p.startswith(("/", "\\", "~")) or ".." in p.split("/")
-            or "\\" in p or "\x00" in p or re.match(r"^[A-Za-z]:", p)):
-        raise PluginError(400, f"manifest.{field} path not allowed: {p!r}")
+            or "\\" in p or "\x00" in p
+            # no scheme of any kind (https:, javascript:, C:) and no
+            # percent-encoded traversal/separators
+            or re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", p)
+            or re.search(r"%(?:2e|2f|5c)", p, re.IGNORECASE)):
+        raise PluginError(400, f"manifest.{field} path not allowed")
     return p
 
 
 _CREDENTIAL_KEYS = {
-    "apikey", "token", "secret", "password", "passwd", "credentials",
-    "credential", "authkey", "accesstoken", "refreshtoken",
-    "privatekey", "clientsecret",
+    "apikey", "xapikey", "token", "secret", "password", "passwd",
+    "credentials", "credential", "authkey", "accesstoken",
+    "refreshtoken", "privatekey", "clientsecret", "apisecret",
+    "secretkey", "accesskey", "authtoken", "bearertoken",
+    "sessiontoken", "idtoken", "authorization", "cookie",
+    "setcookie", "signingkey", "encryptionkey", "webhooksecret",
+    "tokenvalue", "apikeyvalue", "secretvalue", "passwordvalue",
 }
+# sibling spellings: myApiKey / tokenValue / refresh_token_value ...
+_CREDENTIAL_KEY_SUFFIXES = (
+    "apikey", "token", "secret", "password", "passwd",
+    "credential", "credentials", "privatekey",
+)
+
+# --- credential VALUE shapes (B4-R) ---------------------------------
+# Field-name rejection alone left credential values in innocent
+# fields (url userinfo, hooks Bearer, args --api-key=, description
+# sk-...), persisted and echoed to any tenant agent key. One scan
+# over every string that will be stored (the normalized manifest
+# plus install source), high-confidence shapes only: references to
+# vault/env vars ($VAR, ${VAR}, {{...}}, <placeholder>) and prose
+# about auth ("Bearer authentication", "token-based") stay legal.
+_PLACEHOLDER = re.compile(
+    r"^(?:\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|\{\{.*\}\}|<[^>]*>|"
+    r"x{3,}|\*{3,}|\.\.\.)$", re.IGNORECASE)
+_CRED_NAME = (r"(?:api[_-]?key|access[_-]?token|auth[_-]?token|"
+              r"refresh[_-]?token|id[_-]?token|client[_-]?secret|"
+              r"private[_-]?key|secret|password|passwd|token)")
+_VALUE_PATTERNS = [
+    # Authorization: Bearer/Basic/Token <value> (not $VAR reference)
+    ("authorization header", re.compile(
+        r"(?i)\bauthorization\s*:\s*(?:bearer|basic|token)\s+"
+        r"(?!\$|\{\{|<)(\S+)")),
+    # bare Bearer <token-like value with a digit or separator>
+    ("bearer token", re.compile(
+        r"(?i)\bbearer\s+(?=[A-Za-z0-9._\-+/=]*[0-9._\-])"
+        r"[A-Za-z0-9._\-+/=]{10,}")),
+    # --api-key=<v> / --token <v> / -password=<v> flag assignments
+    ("credential flag", re.compile(
+        r"(?i)(?<![\w-])--?" + _CRED_NAME.replace("(?:", "(?:[a-z0-9-]*?")
+        + r"\s*=\s*(?!\$|\{\{|<)(\S+)")),
+    # NAME=<v> assignments (env-style, query params, curl -e ...)
+    ("credential assignment", re.compile(
+        r"(?i)(?<![\w-])[a-z0-9_-]*?" + _CRED_NAME + r"\s*=\s*"
+        r"(?!\$|\{\{|<)([^\s&'\"]{4,})")),
+    # NAME: <token-like value> (yaml/json-ish prose stays legal
+    # unless the value itself looks like a credential)
+    ("credential assignment", re.compile(
+        r"(?i)(?<![\w-])[a-z0-9_-]*?" + _CRED_NAME + r"\s*:\s*"
+        r"(?=[A-Za-z0-9._\-+/=]*[0-9])"
+        r"(?!\$|\{\{|<)([A-Za-z0-9._\-+/=]{12,})")),
+    # curl/wget basic-auth user:pass
+    ("basic auth flag", re.compile(
+        r"(?:(?<=\s)|^)(?:-u|--user)\s+(?!\$)([^\s:'\"]+:[^\s'\"]+)")),
+    # known provider key shapes
+    ("provider key", re.compile(
+        r"\bsk-(?:proj-|ant-|live-)?[A-Za-z0-9_\-]{16,}")),
+    ("provider key", re.compile(
+        r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}|"
+        r"\bgithub_pat_[A-Za-z0-9_]{20,}")),
+    ("provider key", re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}")),
+    ("provider key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
+    ("provider key", re.compile(r"\bAIza[A-Za-z0-9_\-]{20,}")),
+    ("provider key", re.compile(
+        r"\b(?:glpat-|hf_|npm_|pypi-)[A-Za-z0-9_\-]{16,}")),
+    ("private key", re.compile(
+        r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
+    # JWT (three base64url segments, header starts eyJ)
+    ("webhook url", re.compile(
+        r"hooks\.slack\.com/services/[A-Za-z0-9/]{10,}|"
+        r"discord(?:app)?\.com/api/webhooks/\d+/[A-Za-z0-9_-]{10,}")),
+    ("jwt", re.compile(
+        r"\beyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\."
+        r"[A-Za-z0-9_\-]{10,}")),
+]
+_URL_TOKEN = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*)://([^\s'\"<>]+)")
+_CRED_QUERY_KEYS = {
+    "key", "sig", "signature", "auth", "accesstoken", "apikey",
+    "token", "secret", "password", "xamzsignature",
+    "xgoogsignature", "awsaccesskeyid",
+}
+_FLAG_NAME = re.compile(r"(?i)^--?[a-z0-9-]*" + _CRED_NAME + r"=?$")
+
+
+def _scan_string(value: str, label: str) -> None:
+    for kind, pat in _VALUE_PATTERNS:
+        for m in pat.finditer(value):
+            captured = m.group(1) if m.groups() else m.group(0)
+            if captured and _PLACEHOLDER.match(
+                    captured.strip("'\",;)")):
+                continue
+            raise PluginError(
+                400, f"{label} must not carry credential values "
+                     f"({kind}); credentials belong in the Hub vault")
+    for m in _URL_TOKEN.finditer(value):
+        scheme, rest = m.group(1).lower(), m.group(2)
+        parsed = urlparse(f"{scheme}://{rest}")
+        # userinfo: any in http(s)/ws(s)/ftp urls is a credential
+        # (user:pass@ or token@); other schemes only with a password
+        # (ssh://git@host stays a plain username).
+        if parsed.username and (
+                scheme in ("http", "https", "ws", "wss", "ftp")
+                or parsed.password):
+            raise PluginError(
+                400, f"{label} must not carry credential values "
+                     "(url userinfo); credentials belong in the "
+                     "Hub vault")
+        for part in (parsed.query, parsed.fragment):
+            for pair in part.split("&"):
+                if "=" in pair:
+                    k, v = pair.split("=", 1)
+                    if (re.sub(r"[^a-z0-9]", "", k.lower())
+                            in _CRED_QUERY_KEYS and v
+                            and not _PLACEHOLDER.match(v)):
+                        raise PluginError(
+                            400, f"{label} must not carry credential "
+                                 "values (url query); credentials "
+                                 "belong in the Hub vault")
+
+
+def _scan_credential_values(obj, label: str) -> None:
+    """Recursive scan of everything about to be stored/echoed."""
+    if isinstance(obj, str):
+        _scan_string(obj, label)
+    elif isinstance(obj, dict):
+        for k, v in obj.items():
+            _scan_string(str(k), label)
+            _scan_credential_values(v, label)
+    elif isinstance(obj, (list, tuple)):
+        for i, item in enumerate(obj):
+            _scan_credential_values(item, label)
+            # split flag form: ["--api-key", "<value>"] -- the value
+            # alone looks innocent, the pair is the credential.
+            if (isinstance(item, str) and _FLAG_NAME.match(item)
+                    and i + 1 < len(obj)
+                    and isinstance(obj[i + 1], str)
+                    and obj[i + 1] and not obj[i + 1].startswith("-")
+                    and not _PLACEHOLDER.match(obj[i + 1])):
+                raise PluginError(
+                    400, f"{label} must not carry credential values "
+                         "(credential flag); credentials belong in "
+                         "the Hub vault")
 _AUTHOR_FIELDS = {"name", "email", "url"}
 _INTERFACE_TEXT = {
     "displayName", "shortDescription", "longDescription",
@@ -135,16 +288,51 @@ def _field(manifest: dict, key: str, default, types, label: str):
 def _reject_credentials(obj: dict, label: str) -> None:
     for k in obj:
         norm = re.sub(r"[^a-z0-9]", "", str(k).lower())
-        if norm in _CREDENTIAL_KEYS:
+        if norm in _CREDENTIAL_KEYS or norm.endswith(
+                _CREDENTIAL_KEY_SUFFIXES):
             raise PluginError(
                 400, f"{label} must not carry credentials ({k})")
+
+
+def _url_field(value, field: str, *, https_only: bool = False,
+               allow_scp: bool = False) -> str:
+    """Optional URL field: empty stays empty; anything present must
+    be an http(s) URL with a host and no userinfo (javascript:/data:/
+    file: and friends never get stored). Scheme case is normalized.
+    Repository may also be the scp-like git@host:path form."""
+    url = _text(value, field, 500)
+    if not url:
+        return ""
+    if allow_scp and re.match(
+            r"^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:[A-Za-z0-9._/-]+$", url):
+        return url
+    if allow_scp:
+        ssh = urlparse(url)
+        if (ssh.scheme.lower() == "ssh" and ssh.hostname
+                and ssh.username and not ssh.password):
+            return url
+    if any(ch.isspace() or ord(ch) < 0x20 for ch in url):
+        raise PluginError(400, f"manifest.{field} must be a URL")
+    parsed = urlparse(url)
+    scheme = parsed.scheme.lower()
+    allowed = ("https",) if https_only else ("https", "http")
+    if scheme not in allowed or not parsed.netloc or not parsed.hostname:
+        raise PluginError(
+            400, f"manifest.{field} must be an "
+                 f"{'/'.join(allowed)} URL")
+    if parsed.username or parsed.password:
+        raise PluginError(
+            400, f"manifest.{field} must not carry credential values "
+                 "(url userinfo); credentials belong in the Hub vault")
+    return scheme + url[len(parsed.scheme):]
 
 
 def validate_manifest(manifest) -> dict:
     """校验并归一 manifest; 返回 {manifest, risk, warnings, sha256}。
 
     fail-closed: 类型不对 (含 falsy 非对象)、路径穿越、env 带值、
-    钩子事件不在白名单、任何位置带凭证字段一律 400。入库的是白名单
+    钩子事件不在白名单、任何位置带凭证字段或凭证值形状一律 400。
+    入库的是白名单
     规范化后的 manifest: 未知顶层字段与嵌套多余字段一律剥离不存
     (未知顶层字段记 warnings 兼容 Codex 新字段), 凭证无处藏身。
     sha256 按规范化结果算, ack 绑版本+sha。
@@ -160,16 +348,18 @@ def validate_manifest(manifest) -> dict:
         {k: v for k, v in manifest.items() if k not in _KNOWN_FIELDS},
         "manifest")
 
-    name = _text(manifest.get("name"), "name", 64)
+    name = _text(manifest.get("name", ""), "name", 64)
     if not _SLUG.match(name):
         raise PluginError(400, "manifest.name must be a slug")
-    version = _text(manifest.get("version"), "version", 64)
+    version = _text(manifest.get("version", ""), "version", 64)
     _semver_key(version)
 
     author_in = _field(manifest, "author", {}, dict, "author")
     _reject_credentials(author_in, "manifest.author")
     author = {k: _text(author_in[k], f"author.{k}", 300)
               for k in sorted(author_in) if k in _AUTHOR_FIELDS}
+    if "url" in author:
+        author["url"] = _url_field(author["url"], "author.url")
 
     keywords = _field(manifest, "keywords", [], list, "keywords")
     if len(keywords) > 50 or not all(
@@ -187,7 +377,7 @@ def validate_manifest(manifest) -> dict:
     mcp = {}
     has_command = False
     for srv_name, srv in mcp_in.items():
-        if not _SLUG.match(str(srv_name)) or not isinstance(srv, dict):
+        if not _SLUG.match(srv_name) or not isinstance(srv, dict):
             raise PluginError(400, f"mcpServers.{srv_name} invalid")
         _reject_credentials(srv, f"mcpServers.{srv_name}")
         env = _field(srv, "env", [], list, f"mcpServers.{srv_name}.env")
@@ -206,46 +396,52 @@ def validate_manifest(manifest) -> dict:
                        for a in args):
                 raise PluginError(
                     400, f"mcpServers.{srv_name}.args invalid")
-            entry = {"command": _text(
-                srv["command"], f"mcpServers.{srv_name}.command", 300),
-                "args": args}
+            command = _text(
+                srv["command"], f"mcpServers.{srv_name}.command", 300)
+            if not command.strip():
+                raise PluginError(
+                    400, f"mcpServers.{srv_name}.command must not "
+                         "be empty")
+            entry = {"command": command, "args": args}
         else:
-            url = _text(srv["url"], f"mcpServers.{srv_name}.url", 500)
-            if not url.startswith("https://"):
-                raise PluginError(400, "mcpServers url must be https")
-            entry = {"url": url}
+            entry = {"url": _url_field(
+                srv["url"], f"mcpServers.{srv_name}.url",
+                https_only=True)}
         if env:
             entry["env"] = env
         mcp[srv_name] = entry
 
+    def _connectors(raw, label: str) -> list:
+        # one normalization path for connectors and its apps alias:
+        # id/auth are strictly typed (int/float/bool/None/list is a
+        # 400, never str()-coerced into storage).
+        if not isinstance(raw, list) or len(raw) > 50:
+            raise PluginError(
+                400, f"manifest.{label} must be a list <=50")
+        out = []
+        for c in raw:
+            if not isinstance(c, dict):
+                raise PluginError(400, f"{label}[] must be an object")
+            _reject_credentials(c, f"manifest.{label}[]")
+            cid = c.get("id", _MISSING)
+            if not isinstance(cid, str) or not _SLUG.match(cid):
+                raise PluginError(400, "connector needs slug id")
+            auth = c.get("auth", "none")
+            if not isinstance(auth, str) or auth not in _AUTH_TYPES:
+                raise PluginError(
+                    400, "connector auth must be oauth/api_key/none")
+            out.append({"id": cid, "auth": auth})
+        return out
+
     conn_raw = manifest.get("connectors", _MISSING)
     apps_raw = manifest.get("apps", _MISSING)
-    if conn_raw is _MISSING and apps_raw is _MISSING:
-        conn_in = []
-    else:
-        chosen = conn_raw if conn_raw is not _MISSING else apps_raw
-        if not isinstance(chosen, list):
-            raise PluginError(400, "manifest.connectors must be a list")
-        conn_in = chosen
-        # the unused alias is still type/credential checked
-        other = apps_raw if conn_raw is not _MISSING else conn_raw
-        if other is not _MISSING:
-            if not isinstance(other, list):
-                raise PluginError(400, "manifest.apps must be a list")
-            for c in other:
-                if isinstance(c, dict):
-                    _reject_credentials(c, "manifest.apps[]")
-    if len(conn_in) > 50:
-        raise PluginError(400, "manifest.connectors must be a list <=50")
-    connectors = []
-    for c in conn_in:
-        if not isinstance(c, dict) or not _SLUG.match(str(c.get("id", ""))):
-            raise PluginError(400, "connector needs slug id")
-        _reject_credentials(c, "connector")
-        auth = c.get("auth", "none")
-        if auth not in _AUTH_TYPES:
-            raise PluginError(400, "connector auth must be oauth/api_key/none")
-        connectors.append({"id": c["id"], "auth": auth})
+    connectors = (_connectors(conn_raw, "connectors")
+                  if conn_raw is not _MISSING else
+                  _connectors(apps_raw, "apps")
+                  if apps_raw is not _MISSING else [])
+    if conn_raw is not _MISSING and apps_raw is not _MISSING:
+        # the unused alias is validated the same way, then stripped
+        _connectors(apps_raw, "apps")
 
     hooks_in = _field(manifest, "hooks", {}, dict, "hooks")
     hooks = {}
@@ -254,6 +450,7 @@ def validate_manifest(manifest) -> dict:
             raise PluginError(400, f"unknown hook event: {event}")
         if not isinstance(entries, list) or not entries or not all(
                 isinstance(e, dict) and isinstance(e.get("command"), str)
+                and e["command"].strip()
                 and len(e["command"]) <= 500 for e in entries):
             raise PluginError(400, f"hooks.{event} entries need command")
         for e in entries:
@@ -273,6 +470,11 @@ def validate_manifest(manifest) -> dict:
             interface["defaultPrompt"] = dp
         else:
             raise PluginError(400, "interface.defaultPrompt invalid")
+    for url_key in ("websiteURL", "privacyPolicyURL",
+                    "termsOfServiceURL"):
+        if url_key in interface:
+            interface[url_key] = _url_field(
+                interface[url_key], f"interface.{url_key}")
     if "capabilities" in iface_in:
         caps = iface_in["capabilities"]
         if not isinstance(caps, list) or not all(
@@ -283,14 +485,22 @@ def validate_manifest(manifest) -> dict:
     risk = "high" if (hooks or has_command) else "low"
     normalized = {
         "name": name, "version": version,
-        "description": _text(manifest.get("description"), "description"),
+        "description": _text(
+            manifest.get("description", ""), "description"),
         "author": author,
-        "homepage": _text(manifest.get("homepage"), "homepage"),
-        "repository": _text(manifest.get("repository"), "repository"),
-        "license": _text(manifest.get("license"), "license", 100),
+        "homepage": _url_field(
+            manifest.get("homepage", ""), "homepage"),
+        "repository": _url_field(
+            manifest.get("repository", ""), "repository",
+            allow_scp=True),
+        "license": _text(manifest.get("license", ""), "license", 100),
         "keywords": keywords, "skills": skills, "mcpServers": mcp,
         "connectors": connectors, "hooks": hooks, "interface": interface,
     }
+    # B4-R choke point: every string about to be stored and echoed
+    # (all fields, nested, keys included) passes the credential
+    # value scan exactly once, here in the normalization layer.
+    _scan_credential_values(normalized, "manifest")
     canon = json.dumps(normalized, ensure_ascii=False, sort_keys=True)
     return {"manifest": normalized, "risk": risk, "warnings": warnings,
             "sha256": hashlib.sha256(canon.encode()).hexdigest()}
@@ -315,7 +525,17 @@ def _view(row) -> dict:
     d = dict(row)
     d["enabled"] = bool(d.get("enabled"))
     d["risk_acknowledged"] = bool(d.get("risk_acknowledged"))
-    d["manifest"] = json.loads(d.pop("manifest_json"))
+    raw = d.pop("manifest_json")
+    try:
+        manifest = json.loads(raw)
+        if not isinstance(manifest, dict):
+            raise ValueError("manifest_json is not an object")
+    except (ValueError, TypeError):
+        # poisoned/corrupt row degrades alone; the list and the
+        # uninstall path stay usable instead of 500ing the tenant.
+        manifest = {}
+        d["manifest_corrupt"] = True
+    d["manifest"] = manifest
     return d
 
 
@@ -329,10 +549,13 @@ def install(tenant_id: str, manifest, *, acknowledge_risk: bool = False,
             allow_downgrade: bool = False, source: str = "") -> dict:
     """安装/升级插件记录。幂等: 同版本重装只刷新 manifest 快照。
 
-    high 风险须 acknowledge_risk 且按版本绑定; 装完默认停用
+    high 风险须 acknowledge_risk 且按版本+sha 双绑; 装完默认停用
     (已启用的同插件升级保持启用, 但 high 新版本未 ack 直接拒绝)。
     """
     checked = validate_manifest(manifest)
+    if isinstance(source, str):
+        # source is stored and echoed too: same value scan.
+        _scan_credential_values(source, "source")
     m = checked["manifest"]
     now = _now()
     with db.connect() as conn:
