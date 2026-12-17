@@ -257,7 +257,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.routing import Match
@@ -1449,7 +1449,7 @@ class AutoSkillIn(BaseModel):
     # 内嵌 Skillpedia 页勾选框: 勾选才自动推荐技能 (含危险技能,
     # 推荐块里带警告标注; 安装仍走 acknowledge_risk 闸门)。
     # 默认不勾选 = 不自动推荐。
-    enabled: bool = False
+    enabled: StrictBool = False
 
 
 @app.get("/skills/auto-recommend")
@@ -2027,13 +2027,15 @@ def create_task(body: TaskIn, auth=Depends(require_task_auth)):
         cost_service.assert_can_accept(tenant_id, body.agent_id)
     except cost_service.CostError_ as exc:
         raise HTTPException(status_code=exc.status, detail=exc.message)
+    augmented_body = auto_skill.augment_body(
+        body.body or None, body.body or body.title)
     try:
         task = orchestration.create_task(
             tenant_id, body.agent_id, body.title,
             created_by_agent_id=auth.get("agent_id"),
             task_class=body.task_class,
             task_id=task_id,
-            body=auto_skill.augment_body(body.body or None, body.body or body.title),
+            body=augmented_body,
             client_idempotency_key=body.client_idempotency_key,
             level=wake_level,
             acceptance_criteria=body.acceptance_criteria,
@@ -2056,7 +2058,7 @@ def create_task(body: TaskIn, auth=Depends(require_task_auth)):
         adapter_service.maybe_auto_invoke(
             tenant_id, body.agent_id,
             reason="task_assigned",
-            prompt=body.body or body.title,
+            prompt=augmented_body or body.title,
             task_id=task["task_id"],
             sender_agent_id=auth.get("agent_id"),
             level=wake_level,
@@ -2176,7 +2178,7 @@ def create_batch(body: BatchTaskIn, auth=Depends(require_task_auth)):
                     task_class=subtask.task_class,
                     task_id=task_id,
                     group_id=group_id,
-                    body=subtask.body or None,
+                    body=auto_skill.augment_body(subtask.body or None, subtask.body or subtask.title),
                     client_idempotency_key=subtask.client_idempotency_key,
                     level=_resolve_wake_level(subtask.level, auth.get("agent_id")),
                     acceptance_criteria=subtask.acceptance_criteria,

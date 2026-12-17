@@ -27,6 +27,7 @@ import os
 import re
 import tempfile
 import threading
+import unicodedata
 import time
 import urllib.error
 import urllib.parse
@@ -345,16 +346,24 @@ DANGEROUS_RISKS = ("high", "critical", "severe")
 MAX_STARS = 1_000_000_000
 
 
-def is_dangerous_risk(risk: object) -> bool:
-    """危险判定 fail-closed: 非字符串 / 空 risk 一律按危险处理。
+SAFE_RISKS = ("low", "medium", "moderate")
 
-    索引条目 risk=["high"] 或 {"level": "high"} 时旧写法 str() 化后
-    不在危险表里, 直接绕过安装拦截; 缺失/畸形的风险分级同样不能
-    默认当安全, 须主人 acknowledge_risk 显式确认才放行。
+
+def is_dangerous_risk(risk: object) -> bool:
+    """危险判定 default-deny: 只有明确分类为安全 (low/medium/
+    moderate) 才非危险; 其余一律按危险处理须 acknowledge_risk。
+
+    unreviewed/unknown/high-risk/high_risk/dangerous/高风险 及全角,
+    同形字, 零宽等变体都不是明确安全分类, 归一化 (NFKC + 去
+    控制/零宽 + casefold) 后不在安全表即危险, 不给变体绕过。
+    非字符串 / 空 risk 同样危险。
     """
     if not isinstance(risk, str) or not risk.strip():
         return True
-    return risk.strip().lower() in DANGEROUS_RISKS
+    norm = unicodedata.normalize("NFKC", risk)
+    norm = "".join(ch for ch in norm
+                   if unicodedata.category(ch) not in ("Cc", "Cf", "Zl", "Zp"))
+    return norm.strip().casefold() not in SAFE_RISKS
 
 
 def _risk_view(entry: dict) -> str:
