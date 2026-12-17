@@ -40,13 +40,15 @@ clears its secret. In the app: right-click a member -> 唤醒方式.
 Headers: `X-Octopus-Event: octopus.wake`, `X-Octopus-Timestamp: <unix>`,
 and when a secret is registered
 `X-Octopus-Signature: sha256=<HMAC-SHA256(secret, "<timestamp>.<raw body>")>`.
-The Hub also mirrors the timestamp into `X-Request-ID` and the signature
-into `Idempotency-Key` so Cue's Trigger can preserve the metadata. For a
-receiver using `fleet-kit/scripts/cue_octopus_verify_webhook.py`, each
-original/alias pair is one logical header: exactly one of the two names
-must be present. A duplicate, including the original and alias together,
-is rejected. The verifier checks the untouched UTF-8 body bytes, lowercase
-hex signature, and a ±300-second timestamp window before JSON is parsed.
+The Hub sender sends only these canonical `X-Octopus-*` headers; it does not
+mirror them into `X-Request-ID` or `Idempotency-Key`. The verifier at
+`fleet-kit/scripts/cue_octopus_verify_webhook.py` also tolerates those two
+names as aliases when Cue's Trigger preserves metadata that way. This is
+verifier-side compatibility, not Hub behavior. Each original/alias pair is
+one logical header: exactly one of the two names must be present. A duplicate,
+including the original and alias together, is rejected. The verifier checks
+the untouched UTF-8 body bytes, lowercase hex signature, and a ±300-second
+timestamp window before JSON is parsed.
 See [Cue webhook verifier](cue-octopus-webhook-verifier.md) for its
 installation and offline test matrix.
 

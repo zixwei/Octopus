@@ -33,7 +33,11 @@ class VerificationError(Exception):
 def _read_secret(path: str) -> bytes:
     if os.name != "posix":
         raise VerificationError("secret_unavailable")
-    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+    nonblocking = getattr(os, "O_NONBLOCK", None)
+    if nonblocking is None:
+        raise VerificationError("secret_unavailable")
+    flags = (os.O_RDONLY | nonblocking | getattr(os, "O_CLOEXEC", 0)
+             | getattr(os, "O_NOFOLLOW", 0))
     try:
         fd = os.open(path, flags)
     except OSError as exc:

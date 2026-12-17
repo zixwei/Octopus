@@ -7,7 +7,7 @@
 Hub 对 `timestamp + "." + raw_body` 计算 HMAC-SHA256，并发送：
 
 - 原始头 `X-Octopus-Timestamp` 与 `X-Octopus-Signature`；
-- 同时为穿过 Cue Trigger 保留签名元数据，镜像到 `X-Request-ID` 与 `Idempotency-Key`。
+- Hub 发送端只发送上述 `X-Octopus-*` 原始头，不会镜像到别名头。验签器另外容忍 `X-Request-ID` 与 `Idempotency-Key` 作为 Cue Trigger 保留元数据时的别名；这是验签器侧兼容，不代表 Hub 会发送这些别名。
 
 验签器分别将原始头与别名视为同一字段集合。每组必须恰有一个值；原始头和别名同时出现即拒绝。Header 名大小写不敏感；数组值只接受单元素数组。Body 按 UTF-8 原字节验签，不解析后再序列化。签名必须是 `sha256=` 加 64 位小写十六进制。时间戳必须为十进制 Unix 秒，允许偏差为 ±300 秒（边界包含在内）。
 
@@ -47,6 +47,6 @@ if result.returncode != 0 or result.stdout != b'{"ok":true}\n':
 python -m pytest -q fleet-kit/tests/test_cue_octopus_verify_webhook.py
 ```
 
-测试为每次运行临时生成密钥，覆盖原始签名头、Trigger 别名、混合大小写、重复头、数组头、体内容变化、签名格式、±300 秒边界、错误时间戳、权限与符号链接、密钥尾随换行、超大输入、畸形 wrapper、静态输出、网络隔离和固定 secret 路径。测试不会读取生产 secret 或连接 Hub。
+测试为每次运行临时生成密钥，覆盖原始签名头、Trigger 别名、混合大小写、重复头、数组头、体内容变化、签名格式、±300 秒边界、错误时间戳、权限、符号链接、FIFO 与字符设备快速拒绝、密钥尾随换行、超大输入、畸形 wrapper、静态输出、网络隔离和固定 secret 路径。测试不会读取生产 secret 或连接 Hub。
 
 该脚本只验证 Trigger wrapper 的 HMAC，不解析 body、不访问 Hub 或处理任务。本次仓库变更提供可复用的验签 gate；任何生产调用方都必须先验签，再解析同一 wrapper 的 body 并交给后续逻辑处理。

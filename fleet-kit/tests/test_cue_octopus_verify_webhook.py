@@ -52,6 +52,26 @@ def _verify(headers, body, secret_path, *, now=NOW):
     )
 
 
+def _verify_with_timeout(headers, body, secret_path, *, timeout=3.0):
+    wrapper = json.dumps({"request": {"headers": headers}, "body": body})
+    code = (
+        "import importlib.util,json,sys\n"
+        "spec=importlib.util.spec_from_file_location('verifier',sys.argv[1])\n"
+        "module=importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(module)\n"
+        "print(json.dumps(module.verify_wrapper(json.loads(sys.argv[3]),"
+        "secret_path=sys.argv[2],now=1700000000)))\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code, str(SCRIPT), str(secret_path), wrapper],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)
+
+
 def _write_secret(path: Path, value: bytes, mode: int = 0o600) -> Path:
     path.write_bytes(value)
     path.chmod(mode)
@@ -256,6 +276,29 @@ def test_unavailable_secret_shapes_fail_closed(tmp_path, kind, reason):
     body = "{}"
     headers = {"X-Octopus-Timestamp": str(NOW), "X-Octopus-Signature": "sha256=" + "0" * 64}
     assert _verify(headers, body, path) == (False, reason)
+
+
+def test_fifo_secret_is_rejected_without_blocking(tmp_path):
+    if os.name != "posix" or not hasattr(os, "mkfifo"):
+        pytest.skip("POSIX FIFO required")
+    path = tmp_path / "secret-fifo"
+    os.mkfifo(path)
+    headers = {
+        "X-Octopus-Timestamp": str(NOW),
+        "X-Octopus-Signature": "sha256=" + "0" * 64,
+    }
+    assert _verify_with_timeout(headers, "{}", path) == [False, "secret_permissions"]
+
+
+def test_character_device_secret_is_rejected_without_blocking():
+    path = Path("/dev/null")
+    if os.name != "posix" or not path.exists() or not stat.S_ISCHR(path.stat().st_mode):
+        pytest.skip("character device required")
+    headers = {
+        "X-Octopus-Timestamp": str(NOW),
+        "X-Octopus-Signature": "sha256=" + "0" * 64,
+    }
+    assert _verify_with_timeout(headers, "{}", path) == [False, "secret_permissions"]
 
 
 @pytest.mark.parametrize(
