@@ -131,12 +131,23 @@ _LEET_SYMBOL_READINGS = {
 }
 _LEET_DIGITS = str.maketrans({"9": "g", "3": "e", "4": "a",
                               "5": "s", "7": "t", "8": "b"})
+# Fold-vs-leet conflicts (#304 D1): symbols whose Dart
+# closure fold differs from the leet letter lose the fold
+# reading once placeholder-protected -- "€" folds to "c"
+# but leets to "e", so "€.ursor" / "€0dex" bypassed while
+# Dart recognized them. Extra readings restore the fold
+# reading per position. Full scan of the table: only "€"
+# (c vs e) and "ß" (ss vs s, no alias conflict) differ;
+# a test pins that set so a future table change cannot
+# silently reopen this.
+_LEET_SYMBOL_EXTRA_READINGS = {"\u20ac": ("c",)}
 _PLACEHOLDER_OF = {
     ch: chr(0xE000 + i)
     for i, ch in enumerate(_LEET_SYMBOL_READINGS)
 }
 _PLACEHOLDER_READINGS = {
-    placeholder: (ch, letter)
+    placeholder: (ch, letter,
+                  _LEET_SYMBOL_EXTRA_READINGS.get(ch, ()))
     for ch, letter in _LEET_SYMBOL_READINGS.items()
     for placeholder in [_PLACEHOLDER_OF[ch]]
 }
@@ -242,9 +253,11 @@ def _expand_placeholders(value: str) -> set:
                  if ch in _PLACEHOLDER_READINGS]
     if not positions:
         return {value}
+    # Extra (fold) readings go last so the uniform indices
+    # 0/1/2 keep meaning mapped/deleted/kept (D1).
     readings = [
-        (letter, "", symbol)
-        for symbol, letter in
+        (letter, "", symbol) + extra
+        for symbol, letter, extra in
         (_PLACEHOLDER_READINGS[value[i]] for i in positions)
     ]
     if len(positions) <= 8:
@@ -427,11 +440,41 @@ def _strip_extra_closer_qualifier(value: str):
     return match.group(1).strip() or None
 
 
+_TRAILING_RESIDUE_RE = re.compile(r"[\s\"')\]}]+$")
+
+
+def _has_unmatched_closer(value: str) -> bool:
+    """True when some closer has no opener before it
+    ("ChatGPT OpenAI) (xAI", D3). Bracket/quote-bracket
+    characters unify to ( / ) first."""
+    depth = 0
+    for ch in value.translate(_BRACKET_TRANSLATE):
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            if depth == 0:
+                return True
+            depth -= 1
+    return False
+
+
 def _qualifier_variants(value: str) -> set:
     """Closure of qualifier-stripping readings: bracket/quote
     groups, extra-closer qualifier words (then further
     alphabetic qualifier words, "ChatGPT Open AI)"), each
-    alongside the unstripped reading."""
+    alongside the unstripped reading.
+
+    D2: trailing quote/closer residue strips as a run
+    (ChatGPT OpenAI"", ChatGPT (OpenAI)", ChatGPT
+    (official))))'), then the qualifier word under it
+    strips via the extra-closer flag; possessives never
+    end in a quote run, so "Cursor's Editor" is untouched.
+    D3: an unmatched closer anywhere sets the extra-closer
+    flag, so a bracket-group strip that silently eats the
+    closer ("ChatGPT OpenAI) (xAI" -> "ChatGPT OpenAI")
+    still lets the qualifier word strip after it. The DP
+    suffix check reuses this closure, so both paths share
+    the semantics."""
     if not any(c in "()[]{}\"'"
                or unicodedata.category(c)
                in ("Ps", "Pe", "Pi", "Pf") for c in value):
@@ -440,6 +483,11 @@ def _qualifier_variants(value: str) -> set:
     queue = [(value, False)]
     while queue:
         current, extra_closer = queue.pop()
+        if not extra_closer and _has_unmatched_closer(current):
+            extra_closer = True
+            if (current, True) not in seen:
+                seen.add((current, True))
+                queue.append((current, True))
         candidates = [(_strip_qualifiers(current), extra_closer)]
         candidates += [
             (candidate, extra_closer)
@@ -451,6 +499,10 @@ def _qualifier_variants(value: str) -> set:
         stripped = _strip_trailing_quote_qualifier(current)
         if stripped is not None:
             candidates.append((stripped, True))
+        residue = _TRAILING_RESIDUE_RE.sub(
+            "", current.translate(_BRACKET_TRANSLATE)).strip()
+        if residue and residue != current.strip():
+            candidates.append((residue, True))
         if extra_closer:
             match = _TRAILING_ALPHA_WORD_RE.match(current.strip())
             if match:
@@ -818,15 +870,22 @@ def _dp_suffix_strippable(suffix: str) -> bool:
     bases = {suffix, _MULTI_LEET_RE.sub(
         lambda m: _MULTI_LEET_LETTER[m.lastgroup], suffix)}
     for base in bases:
-        variants = [base, "", ""]
+        # kept / deleted / mapped / mapped-with-fold-reading
+        # (D1: euro sign as c in a qualifier word).
+        variants = [base, "", "", ""]
         for ch in base:
             if ch in _LEET_SYMBOL_READINGS:
                 variants[2] += _LEET_SYMBOL_READINGS[ch]
+                extra = _LEET_SYMBOL_EXTRA_READINGS.get(ch, ())
+                variants[3] += extra[0] if extra else \
+                    _LEET_SYMBOL_READINGS[ch]
             elif unicodedata.category(ch) in ("Ps", "Pi"):
                 variants[2] += "c"
+                variants[3] += "c"
             else:
                 variants[1] += ch
                 variants[2] += ch
+                variants[3] += ch
         for variant in variants:
             if any(re.fullmatch(r"x[^a-z0-9]*", stripped)
                    for stripped
@@ -893,6 +952,11 @@ def _dp_alias_forms(product: str) -> set:
             if ch in _LEET_SYMBOL_READINGS:
                 actions.append(
                     (1, _LEET_SYMBOL_READINGS[ch], "alpha"))
+                # D1 fold reading (euro sign as c), same as
+                # the enumeration placeholder expansion.
+                for extra in _LEET_SYMBOL_EXTRA_READINGS.get(
+                        ch, ()):
+                    actions.append((1, extra, "alpha"))
                 actions.append((1, "", "same"))   # deleted
                 # Kept: separator, but an alphabetic symbol
                 # (sharp s) still flanks a digit run as a
@@ -973,7 +1037,11 @@ def _needs_dp_matcher(product: str) -> bool:
             return True
         sixes = value.count("6")
         qualifiers = sum(1 for ch in value if ch in "()[]{}\"'")
-        combos = (3 ** symbols * 3 ** digits * 2 ** multi
+        # Euro signs carry a fourth (fold) reading (D1).
+        euros = sum(value.count(ch)
+                    for ch in _LEET_SYMBOL_EXTRA_READINGS)
+        combos = (3 ** (symbols - euros) * 4 ** euros
+                  * 3 ** digits * 2 ** multi
                   * 2 ** sixes * (qualifiers + 1))
         if combos > 20000:
             return True

@@ -587,3 +587,112 @@ def test_native_fail304_b_spellings_blocked_at_hub(hub):
         hs = agents[aid]["native_handshake"]
         assert hs["state"] == "pending", (spelling, hs)
         assert hs["product_key"] == key, (spelling, hs)
+
+
+# #304 wuse re-review residual D1-D3 on 7c39f6f: euro fold
+# reading lost, trailing quote residue combos, qualifier
+# suffix chains (enumeration and DP routes).
+FAIL304_D_SPELLINGS = [
+    # D1 euro sign as c (Dart fold) with a second deviation.
+    ("\u20ac.ursor", "cursor"), ("\u20ac0dex", "codex"),
+    ("\u20acurs0r", "cursor"), ("\u20ac\u20acursor", "cursor"),
+    ("\u20acur$()r", "cursor"), ("\u20achatgpt", "chatgpt"),
+    ("Cod\u20acx", "codex"),
+    # D2 trailing quote/closer residue combos.
+    ('ChatGPT OpenAI""', "chatgpt"),
+    ("ChatGPT OpenAI''", "chatgpt"),
+    ('ChatGPT (OpenAI)"', "chatgpt"),
+    ('ChatGPT OpenAI "', "chatgpt"),
+    ("ChatGPT (official))))'", "chatgpt"),
+    ("Grok (xAI)''", "grok"),
+    # D3 qualifier suffix chains.
+    ("ChatGPT OpenAI) (xAI", "chatgpt"),
+    ("ChatGPT OpenAI] [xAI", "chatgpt"),
+    ("Grok xAI) (official", "grok"),
+    ("\u00abcodexcli OpenAI) (xAI @@@@@@@@@", "codex"),
+    ("grokbot]\u00abAI)@", "grok-bot"),
+    ("codexcli[|3OpenAI]\u20ac", "codex"),
+]
+
+
+def test_native_fail304_d_spellings_recognized():
+    for spelling, key in FAIL304_D_SPELLINGS:
+        assert native_agents.native_product_key(spelling) == key, \
+            spelling
+    for other in ("Cursor's Editor", "Cursor's", "Cursor7",
+                  "ChatGPT 4", 'ChatGPT 4"', "my cursor",
+                  "cursorly", "Ernest", "Gernot", "Cisco",
+                  "\u20ac100", "Gro\u00df", "\u00dfursor",
+                  "Notes (draft) final"):
+        assert native_agents.native_product_key(other) == "", other
+
+
+def test_native_fail304_d_matrices():
+    key = native_agents.native_product_key
+    # D1: separator/digit insertion at every internal
+    # position of a euro-as-c alias (boundary digits stay
+    # version-like, same as Cursor7).
+    for alias, want in [("cursor", "cursor"),
+                        ("codex", "codex"),
+                        ("chatgpt", "chatgpt")]:
+        euro = "\u20ac" + alias[1:]
+        for pos in range(1, len(euro)):
+            for ins in (".", " ", "0", "7", "-", "_"):
+                variant = euro[:pos] + ins + euro[pos:]
+                assert key(variant) == want, variant
+    # D2: quote/closer residue tails on qualifier forms.
+    for base, want in [("ChatGPT OpenAI", "chatgpt"),
+                       ("ChatGPT (OpenAI)", "chatgpt"),
+                       ("Grok xAI", "grok"),
+                       ("Cursor editor", "cursor")]:
+        for tail in ('"', "'", '""', "''", '"\'', '")',
+                     ")'", '))"', ' "', '"""', ']"'):
+            assert key(base + tail) == want, base + tail
+    # D3: extra-closer qualifier then a second group/word.
+    for variant, want in [
+            ("ChatGPT OpenAI) (xAI) (official", "chatgpt"),
+            ("ChatGPT OpenAI) foo bar", "chatgpt"),
+            ('ChatGPT OpenAI) "xAI"', "chatgpt"),
+            ("codexcli OpenAI) (xAI @@@@@@@@@", "codex"),
+            ("grokbot xAI] (official @@@@@@@@@", "grok-bot")]:
+        assert key(variant) == want, variant
+
+
+def test_leet_fold_conflicts_pinned():
+    # D1 scan: every leet symbol whose Dart closure fold
+    # differs from its leet letter must carry the fold as
+    # an extra reading, except sharp s (ss vs s, no alias
+    # conflict). A fold-table change that adds a conflict
+    # fails here instead of reopening the bypass.
+    from app.unicode_fold import UNICODE_FOLD_MAP
+
+    conflicts = {}
+    for ch, letter in native_agents._LEET_SYMBOL_READINGS.items():
+        folded = UNICODE_FOLD_MAP.get(ord(ch), ch)
+        if folded != ch and folded != letter:
+            conflicts[ch] = folded
+    assert conflicts == {"\u20ac": "c", "\u00df": "ss"}, conflicts
+    assert native_agents._LEET_SYMBOL_EXTRA_READINGS == {
+        "\u20ac": ("c",)}
+
+
+def test_dp_enumeration_equivalence_fuzz():
+    # D3: DP suffix判定 and enumeration share the qualifier
+    # closure; seeded fuzz over guard-shaped labels must
+    # find zero alias-set divergence on small labels (where
+    # enumeration is the complete oracle).
+    import random
+
+    rng = random.Random(304)
+    alphabet = list("chatgprokecsuixlb0123456789@$+"
+                    "\u20ac\u00a7()[]{}<>|\"' .-\u00ab\u00bb")
+    for _ in range(2000):
+        label = "".join(
+            rng.choice(alphabet)
+            for _ in range(rng.randint(3, 16)))
+        if native_agents._needs_dp_matcher(label):
+            continue
+        enum = {form for form
+                in native_agents._compact_forms(label)
+                if form in native_agents._COMPACT_TO_KEY}
+        assert native_agents._dp_alias_forms(label) == enum, label
