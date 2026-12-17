@@ -17,7 +17,13 @@ first) implements so a wake can never double-fire work:
   rejected dict instead of raising, content fields are rejected at any
   nesting depth, and a poisoned state file (event/reply values of the
   wrong shape) raises a controlled ``ValueError`` at construction
-  instead of crashing ``ack``/``handle`` on every restart.
+  instead of crashing ``ack``/``handle`` on every restart. Nesting is
+  capped (``_MAX_NESTING_DEPTH``) for payloads, loaded state and reply
+  results, and ``RecursionError`` from the JSON codec at those choke
+  points is converted to a rejection / controlled ``ValueError`` /
+  unserializable-result placeholder, never an uncaught crash. The
+  timestamp header must be short ASCII digits, so a 6000-digit or
+  superscript-digit header is rejected instead of crashing ``int()``.
 - Reply idempotency: ``reply_once`` sends at most once per
   (task_id, reply_key); repeats return the first result with
   ``stored=False`` (first send ``stored=True``), mirroring the Hub
@@ -79,6 +85,44 @@ except ImportError:  # POSIX
 
 _CONTENT_FIELDS = ("text", "title", "body", "message", "content")
 _PENDING_REPLY = {"pending_reply": True}
+# Explicit nesting cap for every attacker/poison-controlled structure
+# (payload, state file, send result). 64 is far above any real wake
+# payload and far below the JSON codec's recursion limit, so a deeply
+# nested input is rejected by policy, not by a RecursionError crash.
+_MAX_NESTING_DEPTH = 64
+# Node cap alongside the depth cap: a shared-substructure DAG (or a
+# cycle) from send() must not make the iterative walk itself blow up.
+_MAX_STRUCTURE_NODES = 1_000_000
+# A unix timestamp is at most 20 ASCII digits; longer headers are
+# rejected before int() (6000 digits would trip the int conversion
+# limit, and non-ASCII digits such as superscript two pass isdigit()
+# but crash int()).
+_MAX_TIMESTAMP_DIGITS = 20
+
+
+def _exceeds_depth(value, max_nodes=None):
+    """True when value nests deeper than the cap (iterative walk).
+
+    Cycles terminate: each lap around a cycle adds depth, so the cap
+    is hit. ``max_nodes`` additionally bounds shared-substructure
+    DAGs; it is only needed for caller-built objects (send results),
+    since JSON-parsed payloads/state are trees already bounded by
+    their input size and a long-lived state file must not be
+    rejected merely for holding many events.
+    """
+    stack = [(value, 1)]
+    nodes = 0
+    while stack:
+        item, depth = stack.pop()
+        nodes += 1
+        if depth > _MAX_NESTING_DEPTH \
+                or (max_nodes is not None and nodes > max_nodes):
+            return True
+        if isinstance(item, dict):
+            stack.extend((v, depth + 1) for v in item.values())
+        elif isinstance(item, (list, tuple)):
+            stack.extend((v, depth + 1) for v in item)
+    return False
 
 
 def _rejected(reason):
@@ -122,6 +166,11 @@ class WakeReceiver:
     @staticmethod
     def _validate_state(data):
         """Reject poisoned state at load, never crash later in ack."""
+        if _exceeds_depth(data):
+            # Deep-nested poison (e.g. a 1000-deep replies value) must
+            # fail here, at construction, not as a RecursionError from
+            # json.dump on every later handle() across restarts.
+            raise ValueError("wake receiver state file is malformed")
         if not isinstance(data, dict) \
                 or not isinstance(data.get("events"), dict) \
                 or not isinstance(data.get("replies"), dict):
@@ -150,6 +199,11 @@ class WakeReceiver:
         try:
             with open(self.state_path, "rb") as fh:
                 data = json.loads(fh.read().decode())
+        except RecursionError as exc:
+            # Extremely deep state JSON: controlled ValueError at
+            # construction / bad_state on reload, never a crash.
+            raise ValueError(
+                "wake receiver state file is malformed") from exc
         except OSError as exc:
             raise ValueError(
                 "wake receiver state file is malformed") from exc
@@ -200,6 +254,8 @@ class WakeReceiver:
             os.close(fd)
 
     def _save_locked(self):
+        if _exceeds_depth(self._state):
+            raise ValueError("wake receiver state file is malformed")
         directory = os.path.dirname(os.path.abspath(self.state_path))
         os.makedirs(directory, exist_ok=True)
         # Unique tmp name: concurrent instances never share a tmp path.
@@ -211,7 +267,11 @@ class WakeReceiver:
         try:
             os.fchmod(fd, 0o600)  # umask / pre-existing tmp cannot widen it
             with os.fdopen(fd, "w") as fh:
-                json.dump(self._state, fh, sort_keys=True)
+                try:
+                    json.dump(self._state, fh, sort_keys=True)
+                except RecursionError as exc:
+                    raise ValueError(
+                        "wake receiver state file is malformed") from exc
                 fh.flush()
                 os.fsync(fh.fileno())
             os.replace(tmp, self.state_path)
@@ -242,17 +302,30 @@ class WakeReceiver:
         if not isinstance(headers, Mapping):
             return "bad_headers"
         lowered = {}
-        for k, v in headers.items():
-            key = k.decode(errors="replace") if isinstance(k, bytes) \
-                else str(k)
-            val = v.decode(errors="replace") if isinstance(v, bytes) \
-                else str(v)
-            lowered[key.lower()] = val
+        try:
+            for k, v in headers.items():
+                key = k.decode(errors="replace") if isinstance(k, bytes) \
+                    else str(k)
+                val = v.decode(errors="replace") if isinstance(v, bytes) \
+                    else str(v)
+                lowered[key.lower()] = val
+        except Exception:
+            return "bad_headers"
         timestamp = lowered.get("x-octopus-timestamp", "")
         signature = lowered.get("x-octopus-signature", "")
-        if not timestamp.isdigit() or not signature.startswith("sha256="):
+        # ASCII digits only, length-capped before int(): isdigit()
+        # alone accepts superscript/Arabic/fullwidth digits that
+        # int() rejects, and an uncapped 6000-digit header trips the
+        # int string-conversion limit. Both must reject, not raise.
+        if not timestamp or len(timestamp) > _MAX_TIMESTAMP_DIGITS \
+                or not timestamp.isascii() or not timestamp.isdigit() \
+                or not signature.startswith("sha256="):
             return "missing_signature"
-        if abs(self._clock() - int(timestamp)) > self._max_age:
+        try:
+            ts = int(timestamp)
+        except ValueError:
+            return "missing_signature"
+        if abs(self._clock() - ts) > self._max_age:
             return "stale_timestamp"
         expected = hmac.new(
             self._secret.encode(), timestamp.encode() + b"." + body,
@@ -272,6 +345,8 @@ class WakeReceiver:
         if not isinstance(payload, dict) \
                 or payload.get("type") != "octopus.wake":
             return "bad_type"
+        if _exceeds_depth(payload):
+            return "payload_too_deep"
         if "agent_id" in payload \
                 and not isinstance(payload["agent_id"], str):
             return "bad_agent_id"
@@ -360,7 +435,9 @@ class WakeReceiver:
             return _rejected(reason)
         try:
             payload = json.loads(body.decode())
-        except (ValueError, UnicodeDecodeError):
+        except (ValueError, UnicodeDecodeError, RecursionError):
+            # ~100k-deep nested body: RecursionError from the codec
+            # is a malformed body, rejected like bad JSON.
             return _rejected("bad_json")
         reason = self._validate(payload)
         if reason:
@@ -398,6 +475,11 @@ class WakeReceiver:
                 }
                 try:
                     self._save_locked()
+                except (ValueError, RecursionError):
+                    # Poisoned/deep state: reject bad_state, never
+                    # raise out of handle(); roll back the phantom.
+                    del self._state["events"][event_key]
+                    return _rejected("bad_state")
                 except BaseException:
                     # Not persisted and not acted: roll back so a retry
                     # can still act once instead of deduping a phantom.
@@ -475,9 +557,11 @@ class WakeReceiver:
                         pass  # claim stays on disk; never resend blindly
             raise
         try:
+            if _exceeds_depth(result, _MAX_STRUCTURE_NODES):
+                raise ValueError("reply result nested too deep")
             json.dumps(result)
             kept = result
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, RecursionError):
             # Sent already: keep a placeholder so a repeat can never
             # resend, even though the result itself is not storable.
             kept = {"unserializable_result": True}

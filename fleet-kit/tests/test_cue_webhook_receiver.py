@@ -1,9 +1,10 @@
 """Cue webhook receiver contract (#slhdcp): the six PASS items, offline.
 
 单任务隔离载荷 / 回复幂等 / ACK重试幂等 / 重启重放0动作 /
-状态文件0600 / 离线验证32测试, plus 64 adversarial regression cases
+状态文件0600 / 离线验证32测试, plus 74 adversarial regression cases
 for the wuse FAIL B1-B6 probes (malformed shapes fail closed, poison
-state, two live instances, reentrant send). 96 cases, no network.
+state, two live instances, reentrant send, deep-nesting/timestamp
+crash class). 106 cases, no network.
 
 UNKNOWN (TODO #tyu0v0): wrong-signature rejection by the *live* Cue
 endpoint is not verified here -- offline rejection is, online is not.
@@ -593,3 +594,83 @@ def test_b6_pending_claim_never_resends(tmp_path):
 def test_b3_state_path_directory_fails_closed(tmp_path):
     with pytest.raises(ValueError):
         WakeReceiver(tmp_path, secret=SECRET, agent_id="cue")
+
+
+# --- wuse FAIL round 2: timestamp / deep-nesting crash class (10) -----
+@pytest.mark.parametrize("ts", [
+    "9" * 6000,   # int() string-conversion limit (4300 digits)
+    "9" * 21,     # over the 20-digit cap
+    "\u00b2",    # superscript two: isdigit() True, int() ValueError
+    "\uff11\uff18\uff10\uff10",  # fullwidth digits, non-ASCII
+])
+def test_b2_malformed_timestamp_rejected_not_raised(receiver, actions, ts):
+    body = body_of(payload())
+    headers = signed(body)
+    headers["X-Octopus-Timestamp"] = ts
+    out = receiver.handle(body, headers, lambda pl: actions.append(pl))
+    assert out["status"] == "rejected"
+    assert out["reason"] == "missing_signature" and actions == []
+
+
+def _deep_state_text(depth):
+    return ('{"events": {}, "replies": {"k": '
+            + "[" * depth + "]" * depth + "}}")
+
+
+def test_b3_deep_nested_state_fails_at_construction(tmp_path):
+    path = tmp_path / "cue-state.json"
+    path.write_text(_deep_state_text(1000))
+    with pytest.raises(ValueError):
+        WakeReceiver(path, secret=SECRET, agent_id="cue")
+
+
+def test_b3_deep_state_after_construction_rejected_bad_state(
+        receiver, tmp_path, actions):
+    # Poison swapped in after construction: handle rejects bad_state
+    # on every delivery instead of raising RecursionError forever.
+    (tmp_path / "cue-state.json").write_text(_deep_state_text(1000))
+    for _ in range(2):
+        out = run(receiver, payload(), actions)
+        assert out["status"] == "rejected"
+        assert out["reason"] == "bad_state" and actions == []
+
+
+def test_b2_deep_nested_body_rejected_not_raised(receiver, actions):
+    body = b"[" * 100000 + b"]" * 100000
+    out = receiver.handle(body, signed(body),
+                          lambda pl: actions.append(pl))
+    assert out["status"] == "rejected" and out["reason"] == "bad_json"
+    assert actions == []
+
+
+def test_b2_deep_meta_payload_rejected(receiver, actions):
+    meta = []
+    for _ in range(200):
+        meta = [meta]
+    out = run(receiver, payload(meta=meta), actions)
+    assert out["status"] == "rejected"
+    assert out["reason"] == "payload_too_deep" and actions == []
+
+
+def test_b6_deep_send_result_placeholder_never_resends(receiver):
+    result = []
+    for _ in range(2000):
+        result = [result]
+    sent = []
+    out = receiver.reply_once(
+        "cue-test-1", "r1", lambda: sent.append(1) or result)
+    assert out["status"] == "sent" and out["stored"] is True
+    repeat = receiver.reply_once("cue-test-1", "r1", lambda: "m2")
+    assert repeat == {"status": "duplicate", "stored": False,
+                      "result": {"unserializable_result": True}}
+    assert sent == [1]
+
+
+def test_b6_cyclic_send_result_placeholder_never_resends(receiver):
+    result = []
+    result.append(result)
+    out = receiver.reply_once("cue-test-1", "r1", lambda: result)
+    assert out["status"] == "sent" and out["stored"] is True
+    repeat = receiver.reply_once("cue-test-1", "r1", lambda: "m2")
+    assert repeat["status"] == "duplicate"
+    assert repeat["result"] == {"unserializable_result": True}
