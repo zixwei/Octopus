@@ -701,3 +701,73 @@ def test_b4r16_r21_residuals(client):
         out = quota_sync.sync(
             "tenant-a", [_row("fast", 0.5, note=note)])
         assert out["synced"] == 1, (note, out)
+
+
+def test_b4r22_r27_residuals(client):
+    # Review 6394458566 B4-R22..R27 + minors.
+    refs = [
+        # R23: 9-level percent + uppercase %U.
+        "p%252525252525252561ssword-12345678",
+        "%U0070assword-12345678",
+        # R24: leet-segment compact.
+        "t0.k3.n-12345678",
+        # R25 bypass side: long glue affix.
+        "passabcdefg-12345678", "passabcdefgh-12345678",
+        # R26: Cyrillic small te.
+        "\u0442oken-12345678",
+        # Minors: skeleton-distance-1 lookalikes, empty userinfo.
+        "p\u0275ssword-12345678", "s\u0275cret-12345678",
+        "t\u056eoken-12345678", "t\u0275k\u04e9n-12345678",
+        "t\u02753n-12345678", "user:@host", "user: @host",
+    ]
+    rows = [_row("fast", 0.5, account_ref=r) for r in refs]
+    # R22: credential shapes in discarded fields (note, unknown
+    # keys at any nesting) reject like stored refs.
+    for extra in ({"note": "password-12345678"},
+                  {"note": "token-12345678"},
+                  {"note": "p%61ssword-12345678"},
+                  {"note": "%u0070assword-12345678"},
+                  {"extra": "password-12345678"},
+                  {"extra": ["password-12345678"]},
+                  {"extra": {"deep": {"deeper": "password-12345678"}}},
+                  # R27: prose dash/arrow/pipe separators.
+                  {"note": "password - hunter2"},
+                  {"note": "password -> hunter2"},
+                  {"note": "password \u2014 hunter2"},
+                  {"note": "password | hunter2"},
+                  # Minor: short explicit prose values.
+                  {"note": "password is: abc"},
+                  {"note": "password is: ab1"}):
+        rows.append(_row("fast", 0.5, **extra))
+    out = quota_sync.sync("tenant-a", rows)
+    assert out["synced"] == 0, out
+    assert len(out["rejected"]) == len(rows), out
+    # R25 false-block side: dictionary words containing a
+    # credential substring stay legit refs.
+    good = [w + "-12345678" for w in (
+        "passerby", "credenza", "keypunch", "keyway", "credulous",
+        "keychain", "credentialed", "donkey", "turkey", "hockey",
+        "whiskey", "encompass", "bypass", "surpass", "turnkey",
+        "sacred", "incredible", "keyword")]
+    out = quota_sync.sync(
+        "tenant-a", [_row("fast", 0.5, account_ref=g) for g in good])
+    assert out["synced"] == len(good), out
+    # Prose notes stay legit in discarded fields (R22 protection).
+    for note in ("token budget 5000 exceeded",
+                 "password length policy 12 chars",
+                 "token refresh scheduled",
+                 "password policy review meeting"):
+        out = quota_sync.sync(
+            "tenant-a", [_row("fast", 0.5, note=note)])
+        assert out["synced"] == 1, (note, out)
+    # Read path shares the matcher: R23/R24/R25/R26 forms inserted
+    # directly redact instead of echoing.
+    leaked = ["p%252525252525252561ssword-12345678",
+              "%U0070assword-12345678", "t0.k3.n-12345678",
+              "passabcdefg-12345678", "\u0442oken-12345678"]
+    for ref in leaked:
+        _insert_raw(ref, 0.5)
+    r = client.get("/dispatch/quota", headers=ADMIN)
+    assert r.status_code == 200, r.text
+    for ref in leaked:
+        assert ref not in r.text
