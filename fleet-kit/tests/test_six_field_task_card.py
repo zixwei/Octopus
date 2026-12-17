@@ -111,7 +111,7 @@ def test_merge_gate_after_return_and_amend_stale():
 def test_amend_role_matrix():
     b = board_with(unresolved=["等确认"])
     # Third party and executor cannot amend (clear unresolved / rewrite).
-    with pytest.raises(FleetError, match="may not amend"):
+    with pytest.raises(FleetError, match="only the dispatcher"):
         b.amend_instruction("T-1", "cue", "清未决", "无", unresolved=[])
     b2 = board_with()
     b2.claim("T-1", "xuse")
