@@ -205,6 +205,9 @@ def create_task(
         project_id=project_id,
     )
     task = dict(get_task(stored_task_id))
+    if stored:
+        from app import dispatch_score
+        dispatch_score.record_task_event(task, "dispatched")
     # "stored" only appears for keyed dispatches, so responses of legacy
     # (un-keyed) callers keep exactly their previous shape.
     if client_idempotency_key:
@@ -439,7 +442,13 @@ def transition(
         raise TransitionConflict(
             f"task {task_id} changed concurrently (was {current}); re-read and retry"
         )
-    return current, get_task(task_id)
+    updated = get_task(task_id)
+    from app import dispatch_score
+    if status in ("completed", "failed"):
+        dispatch_score.record_task_event(updated, status)
+    elif current == "failed" and status == "submitted":
+        dispatch_score.record_task_event(updated, "rework")
+    return current, updated
 
 
 # --- P0 fleet coordination (octopus.fleet) <-> Hub task lifecycle ---
