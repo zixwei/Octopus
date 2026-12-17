@@ -89,6 +89,15 @@ CREATE TABLE IF NOT EXISTS agents (
     last_disconnect_reason TEXT,
     last_reconnect_event_id TEXT
 );
+-- Per-episode reconnect dedupe (F1): every counted recovery event id,
+-- not just the last one -- a retry of an older episode arriving after
+-- a newer episode counted must still not double-count.
+CREATE TABLE IF NOT EXISTS agent_reconnect_events (
+    agent_id TEXT NOT NULL,
+    event_id TEXT NOT NULL,
+    recorded_at TEXT,
+    PRIMARY KEY (agent_id, event_id)
+);
 -- Agent wake channels (app/wake_notify.py): how the Hub wakes an agent
 -- when new work lands. One row per (tenant, agent). webhook_secret is
 -- the HMAC signing secret; it is stored to sign deliveries and is never
@@ -1275,6 +1284,15 @@ def init_db() -> None:
         ):
             if _col not in cols:
                 conn.execute(_ddl)
+        # Seed per-episode dedupe from the last-event column written by
+        # the previous shape, so an in-flight retry of that episode
+        # still dedupes after upgrade.
+        conn.execute(
+            "INSERT OR IGNORE INTO agent_reconnect_events "
+            "(agent_id, event_id, recorded_at) "
+            "SELECT agent_id, last_reconnect_event_id, last_reconnect_at "
+            "FROM agents WHERE last_reconnect_event_id IS NOT NULL"
+        )
         if "disconnected_at" not in cols:
             conn.execute(
                 "ALTER TABLE agents ADD COLUMN disconnected_at TEXT"
@@ -2604,41 +2622,53 @@ def record_agent_heartbeat(agent_id, last_seen_at, tenant_id=None,
                            reconnect_event_id=None):
     """One heartbeat write. A reconnect recovery increments the ledger
     exactly once per disconnect event: the client retries the recovery
-    report until it lands, carrying the same event id, and the UPDATE
-    only counts an id it has not seen -- retries cannot double-count
-    and a failed first report is not lost."""
+    report until it lands, carrying the same event id, and only an id
+    not already in agent_reconnect_events counts -- retries cannot
+    double-count (even after a newer episode) and a failed first
+    report is not lost. A legacy report with no event id always counts
+    (pre-idempotency clients); it cannot be deduped. tenant_id=None
+    scopes by agent_id alone (the PK), same as a plain heartbeat --
+    never a silent no-op (M3)."""
     with connect() as conn:
         if reconnected:
             scope = "agent_id = ?" + (" AND tenant_id = ?" if tenant_id else "")
-            params = [last_seen_at, last_seen_at, disconnect_reason,
-                      reconnect_event_id, agent_id]
-            if tenant_id:
-                params.append(tenant_id)
+            scope_params = [agent_id] + ([tenant_id] if tenant_id else [])
+            exists = conn.execute(
+                f"SELECT 1 FROM agents WHERE {scope}", scope_params
+            ).fetchone()
+            if not exists:
+                return False
             if reconnect_event_id:
-                params.append(reconnect_event_id)
-                dedupe = (" AND (last_reconnect_event_id IS NULL "
-                          "OR last_reconnect_event_id != ?)")
-            else:
-                # Legacy client without an event id: count every
-                # recovery report (no dedupe key to compare).
-                dedupe = ""
+                conn.execute(
+                    "CREATE TABLE IF NOT EXISTS agent_reconnect_events ("
+                    "agent_id TEXT NOT NULL, event_id TEXT NOT NULL, "
+                    "recorded_at TEXT, PRIMARY KEY (agent_id, event_id))"
+                )
+                seen = conn.execute(
+                    "INSERT OR IGNORE INTO agent_reconnect_events "
+                    "(agent_id, event_id, recorded_at) VALUES (?, ?, ?)",
+                    (agent_id, reconnect_event_id, last_seen_at),
+                )
+                if seen.rowcount == 0:
+                    # Duplicate retry of an already-counted event:
+                    # still a heartbeat, just no second increment.
+                    cur = conn.execute(
+                        f"UPDATE agents SET last_seen_at = ? WHERE {scope}",
+                        [last_seen_at] + scope_params,
+                    )
+                    conn.commit()
+                    return cur.rowcount > 0
             cur = conn.execute(
                 "UPDATE agents SET last_seen_at = ?, "
                 "reconnect_count = reconnect_count + 1, "
                 "last_reconnect_at = ?, "
                 "last_disconnect_reason = COALESCE(?, last_disconnect_reason), "
-                "last_reconnect_event_id = COALESCE(?, last_reconnect_event_id) "
-                f"WHERE {scope}{dedupe}",
-                params,
+                "last_reconnect_event_id = "
+                "COALESCE(?, last_reconnect_event_id) "
+                f"WHERE {scope}",
+                [last_seen_at, last_seen_at, disconnect_reason,
+                 reconnect_event_id] + scope_params,
             )
-            if cur.rowcount == 0:
-                # Duplicate retry of an already-counted event: still a
-                # heartbeat, just no second increment.
-                cur = conn.execute(
-                    f"UPDATE agents SET last_seen_at = ? WHERE {scope}",
-                    [last_seen_at, agent_id] +
-                    ([tenant_id] if tenant_id else []),
-                )
         elif tenant_id is None:
             cur = conn.execute(
                 "UPDATE agents SET last_seen_at = ? WHERE agent_id = ?",

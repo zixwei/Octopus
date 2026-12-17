@@ -90,16 +90,33 @@ def test_recovery_heartbeat_records_ledger_once():
     }, headers=worker)
     assert r.json()["connection"]["reconnect_count"] == 2
 
-    # Legacy no-id recovery reports still count after id events.
+    # A retry of the OLDER episode after a newer one counted still
+    # dedupes (per-episode table, not just last-event column).
     r = client.post("/agents/worker/heartbeat", json={
-        "reconnected": True, "disconnect_reason": "legacy",
+        "reconnected": True, "reconnect_event_id": "evt-1",
+    }, headers=worker)
+    assert r.json()["connection"]["reconnect_count"] == 2
+    # Legacy report with no event id still counts (cannot dedupe),
+    # and disconnect_reason=None preserves the previous reason (M4).
+    r = client.post("/agents/worker/heartbeat", json={
+        "reconnected": True,
     }, headers=worker)
     assert r.json()["connection"]["reconnect_count"] == 3
+    assert (r.json()["connection"]["last_disconnect_reason"]
+            == "watch_status_0")
+    # C1 controls are stripped from the reason (M4).
+    r = client.post("/agents/worker/heartbeat", json={
+        "reconnected": True,
+        "disconnect_reason": "watch_status_502\x9b[31m red\x85",
+        "reconnect_event_id": "evt-3",
+    }, headers=worker)
+    assert (r.json()["connection"]["last_disconnect_reason"]
+            == "watch_status_502[31m red")
 
     # Ledger is queryable on the agents list too.
     rows = client.get("/agents", headers=tenant).json()
     row = [a for a in rows if a["agent_id"] == "worker"][0]
-    assert row["connection"]["reconnect_count"] == 3
+    assert row["connection"]["reconnect_count"] == 4
 
 
 def test_watch_loop_caps_segment_and_reports_recovery(monkeypatch):
@@ -140,7 +157,7 @@ def test_recovery_report_retried_until_it_lands(monkeypatch):
         (200, {"events": [], "next_cursor": 1}),
         (503, {"detail": "heartbeat path down"}),
         (200, {"events": [], "next_cursor": 2}),
-        (200, {"ok": True}),
+        (204, {}),   # any 2xx acks the pending report
         (401, {"detail": "revoked"}),
     ])
 
@@ -159,33 +176,97 @@ def test_recovery_report_retried_until_it_lands(monkeypatch):
     assert hb[0]["reconnect_event_id"] == hb[1]["reconnect_event_id"]
 
 
-def test_two_disconnects_undelivered_reports_both_queued(monkeypatch):
-    # F1-residual(a): second disconnect must not overwrite the first
-    # undelivered recovery report; both land, in order, distinct ids.
+def _run_watch(monkeypatch, responses, sleep=None):
     calls = []
-    responses = iter([
-        (502, {"detail": "down-1"}),
-        (200, {"events": [], "next_cursor": 1}),
-        (503, {"detail": "hb down"}),          # report 1 fails
-        (502, {"detail": "down-2"}),           # second disconnect
-        (200, {"events": [], "next_cursor": 2}),
-        (200, {"ok": True}),                   # report 1 lands
-        (200, {"ok": True}),                   # report 2 lands
-        (401, {"detail": "revoked"}),
-    ])
+    it = iter(responses)
 
     def fake_request(method, path, body=None, hub=None, key=None, timeout=30):
         calls.append((method, path, body))
-        return next(responses)
+        return next(it)
 
     monkeypatch.setattr(ac, "request", fake_request)
-    monkeypatch.setattr(ac, "_watch_sleep", lambda s: None)
+    monkeypatch.setattr(ac, "_watch_sleep", sleep or (lambda s: None))
     monkeypatch.setattr(ac, "AGENT_ID", "guse")
     args = SimpleNamespace(wait=25, since=0, limit=50, ack=False,
                            loop=True, mark_working=False)
-    assert ac.cmd_watch(args) == 1
+    rc = ac.cmd_watch(args)
     hb = [b for m, p, b in calls if p == "/agents/guse/heartbeat"]
-    assert len(hb) == 3
-    assert hb[0]["reconnect_event_id"] == hb[1]["reconnect_event_id"]
-    assert hb[2]["reconnect_event_id"] != hb[0]["reconnect_event_id"]
-    assert "down-2" in hb[2]["disconnect_reason"]
+    return rc, calls, hb
+
+
+def test_pending_recovery_survives_second_disconnect(monkeypatch):
+    # F1 queue: first report unacked (503), watch drops again, the
+    # transient cycle retries the pending report (503 again), then
+    # recovery #2 queues behind it -- both land, in order, same ids.
+    rc, calls, hb = _run_watch(monkeypatch, [
+        (502, {"detail": "a"}),
+        (200, {"events": [], "next_cursor": 1}),
+        (503, {}),                       # report A fails
+        (502, {"detail": "b"}),          # drops again
+        (503, {}),                       # transient retry of A fails
+        (200, {"events": [], "next_cursor": 2}),
+        (200, {}),                       # A lands
+        (200, {}),                       # B lands
+        (401, {"detail": "revoked"}),
+    ])
+    assert rc == 1
+    assert [b["disconnect_reason"] for b in hb] == [
+        "watch_status_502: a"] * 3 + ["watch_status_502: b"]
+    ids = [b["reconnect_event_id"] for b in hb]
+    assert ids[0] == ids[1] == ids[2] != ids[3]
+
+
+def test_transient_watch_failure_still_heartbeats(monkeypatch):
+    # F2: watch 502s repeatedly; once the keepalive cadence elapses a
+    # plain heartbeat is attempted even though watch never succeeds.
+    clock = {"t": 0.0}
+    monkeypatch.setattr(ac.time, "monotonic", lambda: clock["t"])
+
+    def sleep(s):
+        clock["t"] += s
+
+    rc, calls, hb = _run_watch(monkeypatch, [
+        (502, {"detail": "bad gateway"}),
+        (502, {"detail": "bad gateway"}),
+        (502, {"detail": "bad gateway"}),
+        (502, {"detail": "bad gateway"}),
+        (502, {"detail": "bad gateway"}),
+        (502, {"detail": "bad gateway"}),   # t=31: cadence elapsed
+        (200, {"ok": True}),                # keepalive heartbeat
+        (401, {"detail": "revoked"}),
+    ], sleep=sleep)
+    assert rc == 1
+    assert hb == [{}]
+
+
+def test_non_dict_200_watch_body_is_transient(monkeypatch):
+    # M2: degraded 200 with a list body must not crash the watcher.
+    rc, calls, hb = _run_watch(monkeypatch, [
+        (200, ["not", "a", "dict"]),
+        (200, {"events": [], "next_cursor": 3}),
+        (200, {"ok": True}),
+        (401, {"detail": "revoked"}),
+    ])
+    assert rc == 1
+    assert len(hb) == 1 and hb[0]["reconnected"] is True
+    assert hb[0]["disconnect_reason"] == "watch_status_200: non_dict_body"
+
+
+def test_enrich_connection_tolerates_inf_count():
+    # M1: a stored REAL Inf must not 500 get/list.
+    from app.registry import _enrich_connection
+    row = _enrich_connection({"reconnect_count": float("inf")})
+    assert row["connection"]["reconnect_count"] == 0
+
+
+def test_record_heartbeat_tenant_none_counts_reconnect():
+    # M3: tenant_id=None scopes by agent_id (PK), never silent no-op.
+    from app import storage as db
+    db.insert_agent("solo", "tenant-a", "solo", "http://solo.local",
+                    [], "Active", "2026-12-17T00:00:00Z")
+    assert db.record_agent_heartbeat(
+        "solo", "2026-12-17T00:00:00Z", tenant_id=None,
+        reconnected=True, disconnect_reason="watch_status_0",
+        reconnect_event_id="evt-solo")
+    row = db.get_agent("solo", tenant_id="tenant-a")
+    assert row["reconnect_count"] == 1

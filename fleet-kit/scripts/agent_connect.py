@@ -529,10 +529,32 @@ def cmd_watch(args) -> int:
     disconnected = False
     disconnect_reason = None
     reconnect_count = 0
-    # Recovery report retained until its heartbeat lands (F1): carries
-    # one idempotent event id per disconnect, retried verbatim.
+    # Recovery reports retained until their heartbeat lands (F1): one
+    # idempotent event id per disconnect, retried verbatim. A queue,
+    # not a single slot -- a second disconnect while the first report
+    # is still unacked must not overwrite (lose) the first episode.
     pending_recoveries = []
     disconnected_since = None
+
+    def flush_heartbeats():
+        """Best-effort heartbeat; pending recoveries first, in order.
+
+        A report leaves the queue only on a 2xx ack; on failure it
+        stays head-of-line and is retried verbatim (same event id, so
+        the Hub dedupes an ambiguous commit) on a later cycle.
+        """
+        q_aid = urllib.parse.quote(AGENT_ID, safe="")
+        if not pending_recoveries:
+            request("POST", f"/agents/{q_aid}/heartbeat", {})
+            return
+        while pending_recoveries:
+            hb_status, _ = request(
+                "POST", f"/agents/{q_aid}/heartbeat",
+                pending_recoveries[0])
+            if 200 <= hb_status < 300:
+                pending_recoveries.pop(0)
+            else:
+                break
     # Identity/task state survives a disconnect unchanged: same agent
     # key, same `since` cursor (never rewound, so deliveries are not
     # re-dispatched), unacked deliveries stay pending on the Hub and
@@ -543,23 +565,31 @@ def cmd_watch(args) -> int:
         path = (f"/deliveries/watch?wait={segment_wait}&since={since}"
                 f"&limit={args.limit}")
         status, data = request("GET", path, timeout=segment_wait + 15)
-        if status != 200:
-            if args.loop and status in _TRANSIENT_WATCH_STATUSES:
+        # M2: a degraded 200 with a non-dict JSON body (list/str/null
+        # from a misbehaving intermediary) is transient, not a crash
+        # on data.get(...) below.
+        if status != 200 or not isinstance(data, dict):
+            if args.loop and (status in _TRANSIENT_WATCH_STATUSES
+                              or status == 200):
                 if not disconnected:
                     detail = (data.get("detail") if isinstance(data, dict)
+                              else "non_dict_body" if status == 200
                               else None)
                     disconnect_reason = f"watch_status_{status}" + (
                         f": {detail}" if detail else "")
                     disconnected_since = time.monotonic()
                 disconnected = True
-                # F2: while watch keeps failing, still attempt a plain
+                # F2: while watch keeps failing, still attempt a
                 # heartbeat at the keepalive cadence -- if only the
                 # watch path is broken, presence must not go offline.
-                if (AGENT_ID and disconnected_since is not None
+                # A pending recovery report is attempted on every
+                # transient cycle (backoff paces retries), not held
+                # behind the plain-keepalive cadence.
+                if AGENT_ID and (pending_recoveries or (
+                        disconnected_since is not None
                         and time.monotonic() - disconnected_since
-                        >= HEARTBEAT_INTERVAL_SECONDS):
-                    q_aid = urllib.parse.quote(AGENT_ID, safe="")
-                    request("POST", f"/agents/{q_aid}/heartbeat", {})
+                        >= HEARTBEAT_INTERVAL_SECONDS)):
+                    flush_heartbeats()
                     disconnected_since = time.monotonic()
                 print(
                     json.dumps(
@@ -591,34 +621,20 @@ def cmd_watch(args) -> int:
             print(
                 json.dumps({"reconnected": True, "agent_id": AGENT_ID,
                             "reconnect_count": reconnect_count,
-                            "disconnect_reason": disconnect_reason},
+                            "disconnect_reason":
+                                pending_recoveries[-1]["disconnect_reason"]},
                            ensure_ascii=False),
                 file=sys.stderr,
                 flush=True,
             )
+            disconnect_reason = None
         # Presence self-recovery (#n02bww): heartbeat every successful
         # watch cycle (default wait 25s < 60s online threshold), not
         # only after a disconnect -- an idle watcher otherwise goes
         # offline while still listening. Best-effort: a failed
         # heartbeat never kills the watch loop.
         if args.loop and AGENT_ID:
-            q_aid = urllib.parse.quote(AGENT_ID, safe="")
-            # Drain queued recovery reports in order; stop at the
-            # first failure and keep the rest for the next cycle, so
-            # a second disconnect never overwrites an undelivered
-            # first report.
-            had_pending = bool(pending_recoveries)
-            while pending_recoveries:
-                hb_status, _ = request(
-                    "POST", f"/agents/{q_aid}/heartbeat",
-                    pending_recoveries[0])
-                if hb_status != 200:
-                    break
-                pending_recoveries.pop(0)
-            if not pending_recoveries:
-                if not had_pending:
-                    request("POST", f"/agents/{q_aid}/heartbeat", {})
-                disconnect_reason = None
+            flush_heartbeats()
         acked = []
         ack_transient_failed = False
         if args.ack:
