@@ -693,3 +693,101 @@ def test_f4r_content_free_six_fields_refused_at_creation_and_gate():
     b3.deliver(aid3, "xuse", "pr#310", head="abc123")
     b3.review("T-p", "wuse", True, head="abc123")
     assert b3.merge_gate("T-p", "abc123")["ok"] is True
+
+
+def test_f5r_lone_surrogate_stored_state_degrades_and_save_survives(tmp_path):
+    # F5r: a lone surrogate in stored state (FileStore JSON poison)
+    # loads degraded, the six-field gate stays closed, and later saves
+    # + unrelated mutations succeed instead of UnicodeEncodeError
+    # freezing persistence for the whole board.
+    import json as _json
+
+    from octopus.fleet.store import FileStore
+
+    b = board_with()
+    aid = b.claim("T-1", "xuse")
+    b.deliver(aid, "xuse", "pr#310", head="abc123")
+    b.review("T-1", "wuse", True, head="abc123")
+    assert b.merge_gate("T-1", "abc123")["ok"] is True
+    doc = _enc_board(b)
+    lone = "\ud800"
+    doc["tasks"]["T-1"].update(
+        title=f"upload{lone}",
+        instruction={"text": lone, "kind": "original", "source": "user"},
+        acceptance_criteria=[{"text": "CI", "check": lone}],
+        change_log=[{"at": "2026-12-17", "by": "muse",
+                     "change": f"c{lone}", "impact": "i",
+                     "instruction_version": 1}],
+        unresolved=[lone],
+        conclusion={"instruction_version": 1, "head": f"abc123{lone}",
+                    "verdict": "accepted", "by": "wuse", "stale": False})
+    path = tmp_path / "fleet.json"
+    # ensure_ascii=True writes the \ud800 escape, like a legacy file.
+    path.write_text(_json.dumps({"format": "octopus-fleet-v1", "state": doc}),
+                    encoding="utf-8")
+    b2 = Board()
+    store = FileStore(str(path))
+    fp = store.load(b2)
+    t = b2.tasks["T-1"]
+    # Degraded, not armed: no surrogate survives anywhere in the doc.
+    assert lone not in _json.dumps(_enc_board(b2), ensure_ascii=False)
+    _json.dumps(_enc_board(b2), ensure_ascii=False).encode("utf-8")
+    assert b2.merge_gate("T-1", "abc123")["ok"] is False
+    with pytest.raises(FleetError):
+        b2.review("T-1", "wuse", True, head="abc123")
+    # Save + unrelated mutation succeed; reload is clean.
+    b2.add_task("T-2", "clean card")
+    fp2 = store.save(b2, fp)
+    assert fp2
+    b3 = Board()
+    store.load(b3)
+    assert "T-2" in b3.tasks
+    assert lone not in path.read_text(encoding="utf-8")
+
+
+def test_f5r_surrogate_title_and_fields_sanitized_before_persist(tmp_path):
+    # Board API entry: surrogate title/instruction/etc. are sanitized
+    # (or refused when content-free), never persisted raw.
+    import json as _json
+
+    from octopus.fleet.store import FileStore
+
+    lone = "\udfff"
+    b = Board()
+    t = b.add_task("T-1", f"title{lone}here", dispatcher="muse",
+                   reviewer="wuse",
+                   instruction=Instruction(f"do it{lone}", "original", "user"),
+                   deliverables=[f"PR{lone}"],
+                   acceptance_criteria=[{"text": "CI", "check": f"gh{lone}"}],
+                   non_goals=[{"text": "no", "judge": "diff"}])
+    assert lone not in t.title
+    _json.dumps(_enc_board(b), ensure_ascii=False).encode("utf-8")
+    store = FileStore(str(tmp_path / "fleet.json"))
+    store.save(b)
+    # Surrogate-only six fields are refused at creation.
+    with pytest.raises(FleetError):
+        Board().add_task(
+            "T-j", "x",
+            instruction=Instruction(lone, "original", "user"),
+            deliverables=[lone],
+            acceptance_criteria=[{"text": lone, "check": lone}],
+            non_goals=[{"text": lone, "judge": lone}])
+    # Trust fields cannot be minted by surrogate insertion: stripping
+    # would make these "original"/"user"; replacement must not.
+    doc = _enc_board(board_with())
+    doc["tasks"]["T-1"]["instruction"] = {
+        "text": "把上传入口做进项目面板", "kind": "orig\ud800inal",
+        "source": "us\ud800er"}
+    b2 = Board()
+    _dec_board(b2, doc)
+    assert b2.tasks["T-1"].instruction.text == ""
+    assert b2.merge_gate("T-1", "abc123")["ok"] is False
+    # Direct attribute mutation cannot arm a save crash either
+    # (_enc_board encode guard), and a valid surrogate pair passed as
+    # two code units combines into its astral character.
+    b.tasks["T-1"].title = f"mutated{lone}"
+    b.tasks["T-1"].unresolved.append(lone)
+    _json.dumps(_enc_board(b), ensure_ascii=False).encode("utf-8")
+    store.save(b)
+    pair = Board().add_task("T-e", "emoji \ud83d\ude00")
+    assert "\U0001f600" in pair.title

@@ -16,7 +16,8 @@ import tempfile
 from datetime import datetime, timezone
 
 from .models import (AgentStatus, TaskStatus, migrate_task_status, AttemptStatus, ActionKind, CardStatus,
-                     Attempt, Snapshot, Event, Task, Heartbeat, Question, ActionCard, Instruction, Conclusion)
+                     Attempt, Snapshot, Event, Task, Heartbeat, Question, ActionCard, Instruction, Conclusion,
+                     clean_surrogates, clean_surrogates_deep)
 
 _KEYS = ("tasks", "status_table", "questions", "cards", "_q_seq", "_a_seq")
 _FORMAT = "octopus-fleet-v1"
@@ -72,17 +73,20 @@ def _safe_int(v, default=0, lo=None, hi=None):
 
 
 def _safe_str(v, default=""):
-    return v if isinstance(v, str) else default
+    # F5r: a lone surrogate in stored state must degrade on decode,
+    # not survive to crash every later save/encode.
+    return clean_surrogates(v) if isinstance(v, str) else default
 
 
 def _safe_opt_str(v):
-    return v if isinstance(v, str) and v else None
+    return clean_surrogates(v) if isinstance(v, str) and v else None
 
 
 def _safe_str_list(v):
     if not isinstance(v, (list, tuple)):
         return []
-    return [x for x in v if isinstance(x, str) and x.strip()]
+    return [clean_surrogates(x) for x in v
+            if isinstance(x, str) and x.strip()]
 
 
 def _safe_criteria(v, key):
@@ -93,7 +97,8 @@ def _safe_criteria(v, key):
         if isinstance(c, dict) and isinstance(c.get("text"), str) \
                 and c["text"].strip() and isinstance(c.get(key), str) \
                 and c[key].strip():
-            out.append({"text": c["text"], key: c[key]})
+            out.append({"text": clean_surrogates(c["text"]),
+                        key: clean_surrogates(c[key])})
     return out
 
 
@@ -289,7 +294,11 @@ def _dec_task(d):
 
 
 def _enc_board(board):
-    return {
+    # F5r encode guard: whatever reached the board (direct attribute
+    # or list mutation included), the encoded doc -- FileStore file,
+    # sqlite state_json, JSON views built from it -- is always
+    # UTF-8-encodable. No source can freeze persistence.
+    return clean_surrogates_deep({
         "tasks": {k: _enc_task(v) for k, v in board.tasks.items()},
         "status_table": {k: {"role": v.role, "status": v.status.value,
                              "attempt_id": v.attempt_id, "at": _dt(v.at),
@@ -312,7 +321,7 @@ def _enc_board(board):
                       "reason": v.reason}
                   for k, v in board.cards.items()},
         "_q_seq": board._q_seq, "_a_seq": board._a_seq,
-    }
+    })
 
 
 def _dec_heartbeat(key, v):
@@ -422,6 +431,9 @@ def _seq_floor(ids, prefix):
 def _dec_board(board, d):
     if not isinstance(d, dict):
         d = {}
+    # F5r: clean the entire stored doc up front, dict keys included,
+    # so no field decode path can reintroduce a lone surrogate.
+    d = clean_surrogates_deep(d)
     def section(name):
         v = d.get(name)
         return v if isinstance(v, dict) else {}
@@ -473,7 +485,11 @@ class FileStore:
         d = os.path.dirname(os.path.abspath(self.path))
         os.makedirs(d, exist_ok=True)
         doc = {"format": _FORMAT, "state": _enc_board(board)}
-        payload = json.dumps(doc, ensure_ascii=False, sort_keys=True).encode("utf-8")
+        # errors="replace" is the last-resort guard behind
+        # _enc_board's deep clean: save must never raise
+        # UnicodeEncodeError and freeze the board (F5r).
+        payload = json.dumps(doc, ensure_ascii=False,
+                             sort_keys=True).encode("utf-8", "replace")
         fd, tmp = tempfile.mkstemp(dir=d, prefix=".fleet-", suffix=".tmp")
         try:
             with os.fdopen(fd, "wb") as f:

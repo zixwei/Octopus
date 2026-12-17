@@ -10,7 +10,8 @@ from .constants import (LEASE_DEFAULT, LEASE_MAX, HEARTBEAT_MAX_GAP, BREAKER_SAM
                         LEAD_ROLE, OWNER_ROLE, USER_ROLE)
 from .models import (AgentStatus, TaskStatus, TASK_STATUS_LABELS, TASK_TRANSITIONS,
                      AttemptStatus, ActionKind, CardStatus,
-                     Attempt, Snapshot, Event, Task, Heartbeat, Question, ActionCard, Instruction, Conclusion)
+                     Attempt, Snapshot, Event, Task, Heartbeat, Question, ActionCard, Instruction, Conclusion,
+                     clean_surrogates)
 
 
 class FleetError(Exception):
@@ -19,7 +20,10 @@ class FleetError(Exception):
 
 # Blank-rendering glyphs whose Unicode category looks like content
 # (Lo/So): hangul fillers and braille blank render as empty space.
-_BLANK_GLYPHS = frozenset("\u115f\u1160\u2800\u3164\uffa0")
+# U+FFFD/U+FFFC included (F5r): a lone surrogate sanitizes to U+FFFD,
+# and a field made only of replacement/object-replacement chars is
+# content-free, so poisoned six fields stay gate-closed.
+_BLANK_GLYPHS = frozenset("\u115f\u1160\u2800\u3164\uffa0\ufffd\ufffc")
 # Categories that never carry content on their own: control, format,
 # surrogate, private-use, unassigned, and combining marks (Mn/Mc/Me)
 # with no base character. Punctuation, symbols and emoji still count.
@@ -44,6 +48,7 @@ def _now() -> datetime:
 
 
 def parse_attempt(attempt_id: str):
+    attempt_id = clean_surrogates(attempt_id)
     task_id, _, k = attempt_id.partition("#")
     if not k.isdigit():
         raise FleetError(f"bad attempt id {attempt_id!r}, expected T-NNN#k")
@@ -78,7 +83,10 @@ class Board:
         return ev
 
     def _norm(self, role):
-        return role.strip().lower() if isinstance(role, str) else role
+        # F5r: roles are dict keys / trust comparisons; clean first so
+        # a surrogate role can neither freeze saves nor slip a match.
+        return clean_surrogates(role).strip().lower() \
+            if isinstance(role, str) else role
 
     def _snapshot_lines(self, snapshot) -> int:
         return len(render_snapshot(snapshot).splitlines()) - 1  # minus header
@@ -95,12 +103,14 @@ class Board:
             longest.pop(0)
 
     def _task(self, task_id) -> Task:
+        task_id = clean_surrogates(task_id)
         t = self.tasks.get(task_id)
         if not t:
             raise FleetError(f"unknown task {task_id}")
         return t
 
     def _attempt(self, attempt_id):
+        attempt_id = clean_surrogates(attempt_id)
         task_id, _ = parse_attempt(attempt_id)
         t = self._task(task_id)
         for a in t.attempts:
@@ -109,6 +119,7 @@ class Board:
         raise FleetError(f"unknown attempt {attempt_id}")
 
     def _require_current(self, attempt_id, role) -> Task:
+        attempt_id = clean_surrogates(attempt_id)
         t, a = self._attempt(attempt_id)
         role = self._norm(role)
         if t.current_attempt != attempt_id or a.status != AttemptStatus.ACTIVE:
@@ -165,6 +176,7 @@ class Board:
             raise FleetError(f"{name} must be a list of strings")
         out = []
         for item in value:
+            item = clean_surrogates(item)
             if not _visible(item):
                 raise FleetError(f"{name} items must be non-blank strings")
             out.append(item)
@@ -181,12 +193,13 @@ class Board:
         for c in value:
             if not isinstance(c, dict) \
                     or not isinstance(c.get("text"), str) \
-                    or not _visible(c["text"]) \
+                    or not _visible(clean_surrogates(c["text"])) \
                     or not isinstance(c.get(key), str) \
-                    or not _visible(c[key]):
+                    or not _visible(clean_surrogates(c[key])):
                 raise FleetError(
                     f"each {name} entry needs text + {key} as non-blank strings")
-            out.append({"text": c["text"], key: c[key]})
+            out.append({"text": clean_surrogates(c["text"]),
+                        key: clean_surrogates(c[key])})
         return out
 
     @staticmethod
@@ -196,6 +209,7 @@ class Board:
         if isinstance(value, Instruction):
             instr = value
         elif isinstance(value, dict):
+            value = {clean_surrogates(k): v for k, v in value.items()}
             extra = set(value) - {"text", "kind", "source"}
             if extra:
                 raise FleetError(f"instruction has unknown fields {sorted(extra)}")
@@ -295,6 +309,8 @@ class Board:
                  non_goals=(), priority=0, blocking_release=False,
                  unresolved=()) -> Task:
         with self._lock:
+            task_id = clean_surrogates(task_id)
+            title = clean_surrogates(title)
             if task_id in self.tasks:
                 raise FleetError(f"{task_id} exists")
             status = TaskStatus(status)
@@ -488,6 +504,9 @@ class Board:
         B1: a wrong-role delivery on the live, current attempt is rejected,
         not marked stale; only attempts that are no longer current take the
         stale path, and an already-expired attempt keeps its EXPIRED status."""
+        attempt_id = clean_surrogates(attempt_id)
+        output_ref = clean_surrogates(output_ref)
+        head = clean_surrogates(head)
         with self._lock:
             role = self._norm(role)
             t, a = self._attempt(attempt_id)
@@ -520,6 +539,7 @@ class Board:
     def review(self, task_id, reviewer, accept: bool, note="", head=None,
                instruction_version=None) -> None:
         with self._lock:
+            head = clean_surrogates(head)
             t = self._task(task_id)
             if t.status != TaskStatus.IN_REVIEW:
                 raise FleetError(f"{task_id} is not in review")
@@ -582,6 +602,8 @@ class Board:
         terminal. Only the owner principal may set kind=original — an
         agent amendment naming the owner's words is a relay."""
         with self._lock:
+            change = clean_surrogates(change)
+            impact = clean_surrogates(impact)
             t = self._task(task_id)
             role = self._norm(role)
             if t.status in (TaskStatus.DONE, TaskStatus.VOID):
@@ -645,6 +667,7 @@ class Board:
         accepted conclusion binding the exact head + current
         instruction version, no unresolved items. Delivered-but-not-
         accepted and returned-for-changes are never ok (B1)."""
+        head = clean_surrogates(head)
         with self._lock:
             t = self._task(task_id)
             blockers = []
@@ -858,8 +881,9 @@ class Board:
     # ---------- 4. blocked handling ----------
     def record_failure(self, attempt_id, role, method, why) -> dict:
         with self._lock:
+            why = clean_surrogates(why)
             t = self._require_current(attempt_id, role)
-            m = method.strip().lower()
+            m = clean_surrogates(method).strip().lower()
             # Circuit breaker is enforced here, not advisory: a banned
             # method may not be tried again, so it stops counting.
             self.check_method(t.id, m)
@@ -877,6 +901,7 @@ class Board:
             return {"method_failures": n, "breaker_tripped": tripped, "banned": list(t.banned_methods)}
 
     def check_method(self, task_id, method) -> None:
+        method = clean_surrogates(method)
         if method.strip().lower() in self._task(task_id).banned_methods:
             raise FleetError(f"method [{method}] is banned on {task_id} by circuit breaker; switch route")
 
@@ -959,6 +984,9 @@ class Board:
 
     def resolve_question(self, qid, option, resolver_role, _default=False):
         with self._lock:
+            qid = clean_surrogates(qid)
+            option = clean_surrogates(option)
+            resolver_role = clean_surrogates(resolver_role)
             q = self.questions.get(qid)
             if q is None:
                 raise FleetError(f"unknown question {qid}")
@@ -1015,6 +1043,9 @@ class Board:
     def decide_action(self, card_id, who, confirm: bool, reason="") -> None:
         with self._lock:
             from .constants import USER_ROLE
+            card_id = clean_surrogates(card_id)
+            who = clean_surrogates(who)
+            reason = clean_surrogates(reason)
             c = self.cards.get(card_id)
             if c is None:
                 raise FleetError(f"unknown action card {card_id}")
@@ -1043,6 +1074,8 @@ class Board:
         """Call right before executing any irreversible/spend/overreach tool.
         Raises unless the exact action's card is confirmed; one use only."""
         with self._lock:
+            card_id = clean_surrogates(card_id)
+            action = clean_surrogates(action)
             c = self.cards.get(card_id)
             if not c or c.action != action:
                 raise FleetError("no action card for this exact action")

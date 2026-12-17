@@ -134,8 +134,75 @@ EVENT_VERBS = ("claim", "release", "mark_lost_and_return", "block", "unblock",
                "return_expired", "escalate", "action_card")
 
 
+
+# --- F5r: lone-surrogate sanitation -------------------------------------
+# A stored JSON string can carry an unpaired surrogate ("\ud800" in a
+# legacy/hand-edited FileStore file, or a direct Board API string).
+# Python holds it happily, but every UTF-8 encode of it (FileStore.save,
+# sqlite state_json, JSONResponse) raises UnicodeEncodeError, so one
+# poisoned string froze persistence for the whole board. Every string
+# entering a model, decoded from storage, or encoded back out is
+# cleaned here: a valid high+low pair combines into its astral
+# character, a lone surrogate becomes U+FFFD. U+FFFD is in board's
+# blank-glyph set, so a surrogate-only six field stays gate-closed,
+# and trust fields (kind/source/verdict/head/ids) containing it no
+# longer exact-match anything real -- degradation is fail-closed,
+# never a silent rewrite into a valid-looking value (stripping would
+# turn "orig\ud800inal" into "original").
+def clean_surrogates(value):
+    """Replace lone surrogates with U+FFFD; combine valid pairs."""
+    if not isinstance(value, str) or isinstance(value, Enum):
+        return value
+    if not any(0xD800 <= ord(ch) <= 0xDFFF for ch in value):
+        return value
+    out = []
+    i = 0
+    while i < len(value):
+        code = ord(value[i])
+        if 0xD800 <= code <= 0xDBFF and i + 1 < len(value) \
+                and 0xDC00 <= ord(value[i + 1]) <= 0xDFFF:
+            out.append(chr(0x10000 + ((code - 0xD800) << 10)
+                           + (ord(value[i + 1]) - 0xDC00)))
+            i += 2
+        elif 0xD800 <= code <= 0xDFFF:
+            out.append("\ufffd")
+            i += 1
+        else:
+            out.append(value[i])
+            i += 1
+    return "".join(out)
+
+
+def clean_surrogates_deep(value):
+    """clean_surrogates over str/dict keys+values/list/tuple, recursively.
+    Other objects (enums, datetimes, models) pass through untouched.
+    Dict keys that collide after cleaning keep the last value, the same
+    degradation json.loads already applies to duplicate keys."""
+    if isinstance(value, str):
+        return clean_surrogates(value)
+    if isinstance(value, dict):
+        return {clean_surrogates(k) if isinstance(k, str) else k:
+                clean_surrogates_deep(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [clean_surrogates_deep(v) for v in value]
+    if isinstance(value, tuple):
+        return tuple(clean_surrogates_deep(v) for v in value)
+    return value
+
+
+class _CleanModel:
+    """Dataclass base: every attribute assignment is surrogate-cleaned,
+    so construction and later mutation (t.title = ..., conclusion.head
+    = ...) can never arm a save/encode crash. List appends bypass
+    __setattr__; board cleans those entry points explicitly, and
+    store._enc_board deep-cleans the encoded doc as the final guard."""
+
+    def __setattr__(self, name, value):
+        super().__setattr__(name, clean_surrogates_deep(value))
+
+
 @dataclass
-class Attempt:
+class Attempt(_CleanModel):
     id: str
     role: str
     started_at: datetime
@@ -145,7 +212,7 @@ class Attempt:
 
 
 @dataclass
-class Snapshot:
+class Snapshot(_CleanModel):
     goal: str = ""
     acceptance: list = field(default_factory=list)
     done: list = field(default_factory=list)
@@ -160,7 +227,7 @@ class Snapshot:
 
 
 @dataclass
-class Event:
+class Event(_CleanModel):
     at: datetime
     role: str
     verb: str
@@ -173,7 +240,7 @@ class Event:
 
 
 @dataclass
-class Instruction:
+class Instruction(_CleanModel):
     """原始指令: kind=original is the owner's verbatim words (source=user);
     kind=relay is a member's paraphrase and must name its source, so a
     relay is never judged as if it were the owner's words."""
@@ -183,7 +250,7 @@ class Instruction:
 
 
 @dataclass
-class Conclusion:
+class Conclusion(_CleanModel):
     """结论绑定: a review/accept conclusion is only valid for the exact
     instruction version + head it was made against; either changing
     invalidates it (stale=True) until re-review."""
@@ -195,7 +262,7 @@ class Conclusion:
 
 
 @dataclass
-class Task:
+class Task(_CleanModel):
     id: str
     title: str
     depends_on: list = field(default_factory=list)   # task ids or Q ids
@@ -235,7 +302,7 @@ class Task:
 
 
 @dataclass
-class Heartbeat:
+class Heartbeat(_CleanModel):
     role: str
     status: AgentStatus
     attempt_id: Optional[str]
@@ -250,7 +317,7 @@ class Heartbeat:
 
 
 @dataclass
-class Question:
+class Question(_CleanModel):
     id: str
     attempt_id: str
     raised_by: str
@@ -268,7 +335,7 @@ class Question:
 
 
 @dataclass
-class ActionCard:
+class ActionCard(_CleanModel):
     id: str
     attempt_id: str
     proposed_by: str
@@ -284,7 +351,8 @@ class ActionCard:
     reason: str = ""
 
 
-__all__ = ["AgentStatus", "TaskStatus", "TASK_STATUS_LABELS", "LEGACY_STATUS_MAP",
+__all__ = ["clean_surrogates", "clean_surrogates_deep",
+           "AgentStatus", "TaskStatus", "TASK_STATUS_LABELS", "LEGACY_STATUS_MAP",
            "TASK_TRANSITIONS", "migrate_task_status",
            "AttemptStatus", "ActionKind", "CardStatus",
            "EVENT_VERBS", "Attempt", "Snapshot", "Event", "Task", "Heartbeat", "Instruction", "Conclusion",
