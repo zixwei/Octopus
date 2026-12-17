@@ -715,6 +715,7 @@ def test_f7_group_collab_wake_end_to_end(client, monkeypatch):
         for agent_id in ("g1", "g2", "g3"):
             _configure_near_realtime(c, monkeypatch, agent_id)
         chat = client.chat_id
+        c.chat_id = chat  # _get_run reads it off the client
 
         # Control: POST /tasks (reason task_assigned) reaches transport.
         r = c.post("/tasks", headers=ADMIN, json={
