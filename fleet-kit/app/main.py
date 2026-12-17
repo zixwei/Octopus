@@ -4464,22 +4464,47 @@ def _file_call(fn, *args):
         raise HTTPException(status_code=exc.status, detail=exc.message)
 
 
+def _require_file_project(auth, project_id):
+    """Project materials: project must exist in tenant, agent callers
+    must be members, archived projects are read-only for uploads."""
+    if not project_id:
+        return None
+    proj = db.get_project(auth["tenant_id"], project_id)
+    if not proj:
+        raise HTTPException(status_code=404, detail="project not found")
+    agent_id = auth.get("agent_id")
+    if agent_id is not None and agent_id not in proj["member_agent_ids"]:
+        raise HTTPException(status_code=403,
+                            detail="not a member of this project")
+    return proj
+
+
 @app.get("/files")
-def list_shared_files(auth=Depends(require_api_key)):
+def list_shared_files(project_id: str = Query(default=""),
+                      auth=Depends(require_api_key)):
     """This tenant's files (newest first) + usage + the enforced limits,
-    so clients render the real caps instead of hard-coding them."""
-    return shared_file_service.list_files(auth["tenant_id"])
+    so clients render the real caps instead of hard-coding them.
+    ?project_id= narrows to one project's materials."""
+    _require_file_project(auth, project_id or None)
+    return shared_file_service.list_files(
+        auth["tenant_id"], project_id=project_id or None)
 
 
 @app.post("/files", status_code=201)
 async def upload_shared_file(request: Request,
                              name: str = Query(default=""),
+                             project_id: str = Query(default=""),
                              auth=Depends(require_api_key)):
     """Upload one file as the raw request body; the display name rides
     in ?name= and the declared type in Content-Type. The body streams
     to a temp file in the tenant directory with a hard byte counter --
     an over-limit upload is refused mid-stream (413, Chinese) and the
     temp bytes are removed, so nothing partial ever lands."""
+    proj = _require_file_project(auth, project_id or None)
+    if proj is not None and proj.get("archived"):
+        raise HTTPException(
+            status_code=409,
+            detail="project is archived and read-only; unarchive before uploading")
     try:
         clean_name = shared_file_service.sanitize_filename(name)
         shared_file_service.check_extension(clean_name)
@@ -4508,13 +4533,44 @@ async def upload_shared_file(request: Request,
         temp_path.unlink(missing_ok=True)
         raise
     meta = await run_in_threadpool(
-        _file_call, shared_file_service.finalize_upload, auth, clean_name,
-        content_type, temp_path, size, digest.hexdigest())
+        lambda: _file_call(
+            shared_file_service.finalize_upload, auth, clean_name,
+            content_type, temp_path, size, digest.hexdigest(),
+            project_id=project_id or None))
     audit.record(auth["tenant_id"], "file.upload", meta["file_id"], {
         "tenant_id": auth["tenant_id"],
         "principal": audit.principal(auth),
         "name": meta["name"], "size": meta["size"],
         "content_type": meta["content_type"], "sha256": meta["sha256"],
+        "project_id": meta.get("project_id"),
+    })
+    return meta
+
+
+class WebMaterialIn(BaseModel):
+    url: str = Field(..., min_length=1, max_length=2048)
+    title: str = Field(default="", max_length=180)
+    project_id: str = Field(default="", max_length=128)
+
+
+@app.post("/files/url", status_code=201)
+def create_web_material(body: WebMaterialIn,
+                        auth=Depends(require_api_key)):
+    """Add a web page as project material by URL. The Hub stores the
+    link only and never fetches it (no SSRF); http/https, no embedded
+    credentials, no local/private literal hosts."""
+    proj = _require_file_project(auth, body.project_id or None)
+    if proj is not None and proj.get("archived"):
+        raise HTTPException(
+            status_code=409,
+            detail="project is archived and read-only; unarchive before uploading")
+    meta = _file_call(shared_file_service.create_web_material, auth,
+                      body.url, body.title, body.project_id or None)
+    audit.record(auth["tenant_id"], "file.url", meta["file_id"], {
+        "tenant_id": auth["tenant_id"],
+        "principal": audit.principal(auth),
+        "name": meta["name"], "project_id": meta.get("project_id"),
+        "source_url": meta.get("source_url"),
     })
     return meta
 

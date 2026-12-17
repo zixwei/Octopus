@@ -25,8 +25,11 @@ the on-disk name is the server-generated file id, downloads resolve by
 id inside the tenant directory with a containment check, and the
 download is always an attachment with nosniff.
 """
+import hashlib
+import ipaddress
 import os
 import re
+from urllib.parse import urlparse
 import uuid
 from pathlib import Path
 
@@ -182,13 +185,17 @@ def public(row):
         "sha256": row["sha256"],
         "uploaded_by_kind": row["uploaded_by_kind"],
         "uploaded_by_agent_id": row["uploaded_by_agent_id"],
+        "project_id": row.get("project_id"),
+        "source_url": row.get("source_url") or "",
+        "kind": "web" if (row.get("source_url") or "") else "file",
         "created_at": row["created_at"],
     }
 
 
-def list_files(tenant_id):
+def list_files(tenant_id, project_id=None):
     return {
-        "files": [public(r) for r in storage.list_shared_files(tenant_id)],
+        "files": [public(r) for r in
+                  storage.list_shared_files(tenant_id, project_id)],
         "usage": storage.shared_files_usage(tenant_id),
         "limits": limits(),
     }
@@ -226,7 +233,8 @@ def too_large(size):
         f"这个文件已经超过上限 ({_mb(size)}+)")
 
 
-def finalize_upload(auth, name, content_type, temp_path, size, sha256):
+def finalize_upload(auth, name, content_type, temp_path, size, sha256,
+                    project_id=None, source_url=''):
     """Move a fully streamed temp file into the library: quota-checked
     metadata insert first (atomic in storage), then the rename; any
     failure removes both the row and the temp bytes. Returns the public
@@ -241,6 +249,7 @@ def finalize_upload(auth, name, content_type, temp_path, size, sha256):
             uploaded_by_agent_id=auth.get("agent_id"),
             max_count=config.FILE_TENANT_MAX_COUNT,
             max_total_bytes=config.FILE_TENANT_MAX_BYTES,
+            project_id=project_id, source_url=source_url,
         )
     except storage.SharedFileQuotaError as exc:
         Path(temp_path).unlink(missing_ok=True)
@@ -286,3 +295,46 @@ def delete_file(tenant_id, file_id):
         pass
     return public(row)
 
+
+
+def validate_web_url(raw):
+    """Web material URL: http/https only, no credentials, no local or
+    private literal hosts. The Hub never fetches it (no SSRF surface);
+    it is stored as a link material agents/users open themselves."""
+    url = (raw or "").strip()
+    if not url or len(url) > 2048 or _CONTROL_CHARS.search(url):
+        raise FileLibraryError(400, "网页链接不合法, 请粘贴完整的 http 或 https 链接")
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise FileLibraryError(400, "只支持 http 或 https 网页链接")
+    if parsed.username or parsed.password:
+        raise FileLibraryError(400, "网页链接不能带账号密码, 请去掉后再添加")
+    host = parsed.hostname.lower()
+    if host in ("localhost",) or host.endswith((".local", ".internal")):
+        raise FileLibraryError(400, "不能添加本机或内网网页链接")
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+    if ip is not None and not ip.is_global:
+        raise FileLibraryError(400, "不能添加本机或内网网页链接")
+    return url
+
+
+def create_web_material(auth, url, title="", project_id=None):
+    """Store a web link as a small .url material in the same library,
+    so listing/download/quota/audit share one path. No fetching."""
+    clean_url = validate_web_url(url)
+    host = urlparse(clean_url).hostname or "web"
+    name = sanitize_filename((title or "").strip() or host)
+    if "." not in name:
+        name = f"{name}.url"
+    elif not name.lower().endswith(".url"):
+        name = f"{name}.url"
+    body = f"[InternetShortcut]\nURL={clean_url}\n".encode("utf-8")
+    temp_path = new_upload_temp(auth["tenant_id"])
+    temp_path.write_bytes(body)
+    return finalize_upload(
+        auth, name, "text/uri-list", temp_path, len(body),
+        hashlib.sha256(body).hexdigest(),
+        project_id=project_id, source_url=clean_url)

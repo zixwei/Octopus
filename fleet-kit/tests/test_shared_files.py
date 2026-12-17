@@ -222,3 +222,32 @@ def test_writes_are_audited(client):
     # /audit lists newest first.
     assert actions == ["file.delete", "file.download", "file.upload"]
     assert client.get("/audit/verify", headers=ADMIN).json() == {"ok": True}
+
+
+def test_project_materials_and_web_url(client):
+    r = client.post("/projects", json={"name": "YPP", "agent_ids": ["f1"]},
+                    headers=ADMIN)
+    assert r.status_code == 200, r.text
+    pid = r.json()["project_id"]
+    r = client.post("/files", params={"name": "clip.mp4", "project_id": pid},
+                    content=b"video", headers=ADMIN)
+    assert r.status_code == 201, r.text
+    assert r.json()["project_id"] == pid
+    r = client.post("/files/url", json={
+        "url": "https://example.com/page", "title": "参考页",
+        "project_id": pid}, headers=AGENT)
+    assert r.status_code == 201, r.text
+    assert r.json()["kind"] == "web"
+    assert r.json()["source_url"] == "https://example.com/page"
+    files = client.get("/files", params={"project_id": pid},
+                       headers=ADMIN).json()["files"]
+    assert len(files) == 2
+    # 非成员/不存在项目/危险链接拒绝
+    assert client.get("/files", params={"project_id": "proj-nope"},
+                      headers=ADMIN).status_code == 404
+    for bad in ("javascript:alert(1)", "file:///etc/passwd",
+                "https://user:pass@example.com/",
+                "http://127.0.0.1/admin", "http://localhost/admin"):
+        r = client.post("/files/url", json={"url": bad, "project_id": pid},
+                        headers=ADMIN)
+        assert r.status_code == 400, (bad, r.text)

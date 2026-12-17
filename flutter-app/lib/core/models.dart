@@ -1776,6 +1776,8 @@ class SharedFile {
     this.sha256 = '',
     this.uploadedByKind = '',
     this.uploadedByAgentId,
+    this.projectId,
+    this.sourceUrl = '',
     this.createdAt,
   });
 
@@ -1788,7 +1790,11 @@ class SharedFile {
   /// tenant (程序端上传) / agent (某个 agent 上传)。
   final String uploadedByKind;
   final String? uploadedByAgentId;
+  final String? projectId;
+  final String sourceUrl;
   final DateTime? createdAt;
+
+  bool get isWeb => sourceUrl.isNotEmpty;
 
   /// 上传者显示名: agent 显示 agent_id, 程序端显示「我」。
   String get uploaderLabel {
@@ -1806,6 +1812,8 @@ class SharedFile {
       sha256: readString(json, 'sha256') ?? '',
       uploadedByKind: readString(json, 'uploaded_by_kind') ?? '',
       uploadedByAgentId: readString(json, 'uploaded_by_agent_id'),
+      projectId: readString(json, 'project_id'),
+      sourceUrl: readString(json, 'source_url') ?? '',
       createdAt: _parseDateTime(json['created_at']),
     );
   }

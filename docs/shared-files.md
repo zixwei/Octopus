@@ -58,3 +58,13 @@ python3 fleet-kit/scripts/agent_connect.py files delete <file_id> --state ~/.oct
 
 download 会先校验 sha256 与 Hub 元数据一致才落盘, 默认不覆盖已有
 文件 (`--force` 才覆盖)。
+
+## 项目材料与网页链接
+
+项目看板「项目材料」区复用同一文件库: 上传时带 `project_id`,
+列表 `GET /files?project_id=<id>` 只看该项目材料; agent 必须是项目
+成员, 归档项目只读。文档、图片、视频走同一类型白名单与大小上限。
+
+网页材料 `POST /files/url` body `{url, title, project_id}`: 只收
+http/https, 拒绝带账号密码、本机/内网字面地址; Hub 只存链接材料
+(.url) 不抓取网页, 无 SSRF 面。材料列表可预览 (图片/链接) 与下载。

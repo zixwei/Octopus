@@ -307,6 +307,8 @@ CREATE TABLE IF NOT EXISTS shared_files (
     storage_name TEXT NOT NULL,
     uploaded_by_kind TEXT NOT NULL DEFAULT 'tenant',
     uploaded_by_agent_id TEXT,
+    project_id TEXT,
+    source_url TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_shared_files_tenant
@@ -1358,6 +1360,15 @@ def init_db() -> None:
             # Owner drag-reorder of project pills: NULL = never ordered
             # (falls back to created_at, after explicitly ordered rows).
             conn.execute("ALTER TABLE projects ADD COLUMN sort_order INTEGER")
+        sf_cols = {
+            r[1] for r in conn.execute("PRAGMA table_info(shared_files)").fetchall()
+        }
+        if sf_cols and "project_id" not in sf_cols:
+            conn.execute("ALTER TABLE shared_files ADD COLUMN project_id TEXT")
+        if sf_cols and "source_url" not in sf_cols:
+            conn.execute(
+                "ALTER TABLE shared_files ADD COLUMN source_url "
+                "TEXT NOT NULL DEFAULT ''")
         bb_cols = {
             r[1] for r in conn.execute("PRAGMA table_info(blackboard_posts)").fetchall()
         }
@@ -5565,7 +5576,8 @@ def shared_files_usage(tenant_id):
 
 def insert_shared_file(file_id, tenant_id, name, content_type, size, sha256,
                        storage_name, uploaded_by_kind, uploaded_by_agent_id,
-                       max_count, max_total_bytes):
+                       max_count, max_total_bytes, project_id=None,
+                       source_url=''):
     """Insert one shared-file row, enforcing the tenant count/byte quotas
     in the same write transaction (BEGIN IMMEDIATE) so two concurrent
     uploads cannot both pass the check and overshoot the quota.
@@ -5588,9 +5600,11 @@ def insert_shared_file(file_id, tenant_id, name, content_type, size, sha256,
             "INSERT INTO shared_files "
             "(file_id, tenant_id, name, content_type, size, sha256, "
             " storage_name, uploaded_by_kind, uploaded_by_agent_id, "
-            " created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " project_id, source_url, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (file_id, tenant_id, name, content_type, size, sha256,
-             storage_name, uploaded_by_kind, uploaded_by_agent_id, now),
+             storage_name, uploaded_by_kind, uploaded_by_agent_id,
+             project_id, source_url or '', now),
         )
         conn.commit()
     return get_shared_file(file_id, tenant_id)
@@ -5607,13 +5621,21 @@ def get_shared_file(file_id, tenant_id):
     return dict(row) if row is not None else None
 
 
-def list_shared_files(tenant_id):
+def list_shared_files(tenant_id, project_id=None):
     with connect() as conn:
-        rows = conn.execute(
-            "SELECT * FROM shared_files WHERE tenant_id = ? "
-            "ORDER BY created_at DESC, file_id DESC",
-            (tenant_id,),
-        ).fetchall()
+        if project_id:
+            rows = conn.execute(
+                "SELECT * FROM shared_files WHERE tenant_id = ? "
+                "AND project_id = ? "
+                "ORDER BY created_at DESC, file_id DESC",
+                (tenant_id, project_id),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM shared_files WHERE tenant_id = ? "
+                "ORDER BY created_at DESC, file_id DESC",
+                (tenant_id,),
+            ).fetchall()
     return [dict(r) for r in rows]
 
 
