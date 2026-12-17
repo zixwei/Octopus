@@ -468,5 +468,165 @@ proxies:
         self.assertTrue(out["tls"]["insecure"])
 
 
+class WuseRereviewTests(unittest.TestCase):
+    """Regression matrix for the wuse re-review FAIL on PR #299 (A/B/C)."""
+
+    GOOD = {"name": "good", "type": "ss", "server": "g.example.com",
+            "port": 8388, "cipher": "aes-128-gcm", "password": "p"}
+
+    # A. one unflattenable entry must not kill the YAML/JSON subscription
+    def test_bad_entry_isolated_json_and_yaml(self):
+        bad = dict(self.GOOD, name="bad", x=[{"a": 1}])
+        proxies = parse_subscription(json.dumps({"proxies": [bad, self.GOOD]}))
+        self.assertEqual([p.name for p in proxies], ["good"])
+        proxies = parse_subscription(json.dumps([bad, self.GOOD]))
+        self.assertEqual([p.name for p in proxies], ["good"])
+        proxies = parse_clash_yaml(
+            "proxies:\n"
+            "  - {name: bad, type: ss, server: b.example.com, port: 8388, "
+            "cipher: aes-128-gcm, password: p, x: [{a: 1}]}\n"
+            "  - {name: good, type: ss, server: g.example.com, port: 8388, "
+            "cipher: aes-128-gcm, password: p}\n")
+        self.assertEqual([p.name for p in proxies], ["good"])
+        proxies = parse_clash_yaml(
+            "proxies: [{name: bad, type: ss, server: b.example.com, port: 8388, "
+            "x: [{a: 1}]}, {name: good, type: ss, server: g.example.com, "
+            "port: 8388, cipher: aes-128-gcm, password: p}]")
+        self.assertEqual([p.name for p in proxies], ["good"])
+        # Block entry with an unflattenable nested list; sibling survives.
+        proxies = parse_subscription(
+            "proxies:\n"
+            "  - name: bad\n    type: ss\n    server: b.example.com\n"
+            "    port: 8388\n    x: [{a: 1}]\n"
+            "  - name: good\n    type: ss\n    server: g.example.com\n"
+            "    port: 8388\n    cipher: aes-128-gcm\n    password: p\n")
+        self.assertEqual([p.name for p in proxies], ["good"])
+        # Nothing parseable still raises; from_mappings stays loud.
+        with self.assertRaises(ProxyPoolError):
+            parse_subscription(json.dumps({"proxies": [bad]}))
+        with self.assertRaises(ProxyPoolError):
+            ProxyPool.from_mappings([bad])
+
+    # B. deep nesting / cycles surface as ProxyPoolError, never RecursionError
+    def test_deep_nesting_and_cycles(self):
+        deep_flow = ("proxies:\n"
+                     "  - {name: bad, type: ss, server: b.example.com, "
+                     "port: 8388, x: " + "[" * 3000 + "]" * 3000 + "}\n"
+                     "  - {name: good, type: ss, server: g.example.com, "
+                     "port: 8388, cipher: aes-128-gcm, password: p}\n")
+        self.assertEqual([p.name for p in parse_subscription(deep_flow)], ["good"])
+        deep = cur = {}
+        for _ in range(3000):
+            cur["a"] = {}
+            cur = cur["a"]
+        with self.assertRaises(ProxyPoolError):
+            ProxyPool.from_mappings([dict(self.GOOD, x=deep)])
+        cyclic = {"name": "cyc"}
+        cyclic["self"] = cyclic
+        with self.assertRaises(ProxyPoolError):
+            ProxyPool.from_mappings([dict(self.GOOD, x=cyclic)])
+        # Deep JSON body: ProxyPoolError, not RecursionError.
+        with self.assertRaises(ProxyPoolError):
+            parse_subscription("[" * 3000 + "]" * 3000)
+        # Block-indented deep nesting: entry skipped, sibling kept.
+        lines = ["proxies:", "  - name: bad", "    type: ss",
+                 "    server: b.example.com", "    port: 8388"]
+        for i in range(60):
+            lines.append("    " + "  " * i + f"nest{i}:")
+        lines += ["  - name: good", "    type: ss",
+                  "    server: g.example.com", "    port: 8388",
+                  "    cipher: aes-128-gcm", "    password: p"]
+        self.assertEqual([p.name for p in parse_clash_yaml("\n".join(lines))],
+                         ["good"])
+
+    # C. alias/case variants must not drop security/transport fields
+    def test_alias_case_variants(self):
+        pool = ProxyPool.from_mappings([
+            {"name": "re", "type": "vless", "server": "r.example.com",
+             "port": 443, "uuid": "u",
+             "reality-opts": {"publicKey": "PUBKEY", "shortId": "ab12"}},
+            {"name": "re2", "type": "vless", "server": "r2.example.com",
+             "port": 443, "uuid": "u",
+             "REALITY_OPTS": {"public_key": "KEY2", "short_id": "cd34"}},
+            {"name": "ws", "type": "vmess", "server": "w.example.com",
+             "port": 443, "uuid": "u", "tls": True,
+             "ws_opts": {"Path": "/p1", "Headers": {"HOST": "cdn.example.com"}}},
+            {"name": "ws2", "type": "vmess", "server": "w2.example.com",
+             "port": 443, "uuid": "u", "tls": True,
+             "WS-OPTS": {"path": "/p2", "headers": {"host": "cdn2.example.com"}}},
+            {"name": "gr", "type": "vless", "server": "g.example.com",
+             "port": 443, "uuid": "u", "tls": True,
+             "grpc_opts": {"serviceName": "svc"}},
+        ])
+        by_tag = {o["tag"]: o for o in pool.singbox_config()["outbounds"]}
+        self.assertEqual(by_tag["re"]["tls"]["reality"]["public_key"], "PUBKEY")
+        self.assertEqual(by_tag["re"]["tls"]["reality"]["short_id"], "ab12")
+        self.assertEqual(by_tag["re2"]["tls"]["reality"]["public_key"], "KEY2")
+        self.assertEqual(by_tag["ws"]["transport"]["path"], "/p1")
+        self.assertEqual(by_tag["ws"]["transport"]["headers"]["Host"],
+                         "cdn.example.com")
+        self.assertEqual(by_tag["ws2"]["transport"]["path"], "/p2")
+        self.assertEqual(by_tag["ws2"]["transport"]["headers"]["Host"],
+                         "cdn2.example.com")
+        self.assertEqual(by_tag["gr"]["transport"]["service_name"], "svc")
+        # YAML spelling of the same variants.
+        proxies = parse_clash_yaml(
+            "proxies:\n"
+            "  - name: yre\n    type: vless\n    server: r.example.com\n"
+            "    port: 443\n    uuid: u\n"
+            "    reality-opts: {publicKey: YAMLKEY, shortId: ef56}\n")
+        out = to_singbox_outbound(proxies[0])
+        self.assertEqual(out["tls"]["reality"]["public_key"], "YAMLKEY")
+        # Reality block with no recognized public key fails loudly
+        # (from_mappings) and is skipped per-entry in a subscription.
+        with self.assertRaises(ProxyPoolError):
+            ProxyPool.from_mappings([
+                {"name": "re", "type": "vless", "server": "r.example.com",
+                 "port": 443, "uuid": "u", "reality-opts": {"foo": "bar"}}])
+        proxies = parse_subscription(json.dumps({"proxies": [
+            {"name": "re", "type": "vless", "server": "r.example.com",
+             "port": 443, "uuid": "u", "reality-opts": {"short-id": "ab"}},
+            self.GOOD]}))
+        self.assertEqual([p.name for p in proxies], ["good"])
+
+    # Minors: BOM, hex IP, canonical server, health bool, API guards, tag
+    def test_rereview_minors(self):
+        self.assertEqual(parse_subscription("\ufeff" + CLASH_YAML)[0].name,
+                         "node-a")
+        self.assertEqual(parse_subscription(
+            "\ufeff" + json.dumps({"proxies": [self.GOOD]}))[0].name, "good")
+        self.assertEqual(parse_subscription(
+            "\ufeffsocks5://u:p@127.0.0.1:1080#s1")[0].name, "s1")
+        for bad in ("0x7f000001", "0x7f.1", "0X7F.0.0.1"):
+            with self.assertRaises(ProxyPoolError, msg=bad):
+                Proxy(name="x", type="http", server=bad, port=8080)
+        p1 = Proxy(name="a", type="http", server="EXAMPLE.com.", port=8080)
+        p2 = Proxy(name="a", type="http", server="example.com", port=8080)
+        self.assertEqual(p1.server, "example.com")
+        self.assertEqual(p1.key, p2.key)  # rotation keys collide canonically
+        idn = Proxy(name="idn", type="http", server="münchen.example", port=8080)
+        self.assertTrue(idn.server.isascii())
+        self.assertIn("xn--", idn.server)
+        self.assertEqual(to_singbox_outbound(idn)["server"], idn.server)
+
+        pool = ProxyPool([http_proxy("a", 8001), http_proxy("b", 8002)],
+                         cooldown=60, clock=lambda: 1000.0)
+        first = pool.acquire("acct")
+        self.assertFalse(pool.health_check(first, probe=lambda _: "degraded"))
+        self.assertNotEqual(pool.acquire("acct").name, first.name)
+
+        from octopus.proxy_pool import tcp_probe
+        with self.assertRaises(ProxyPoolError):
+            ProxyPool(None)
+        with self.assertRaises(ProxyPoolError):
+            tcp_probe({"server": "x"})
+        with self.assertRaises(ProxyPoolError):
+            tcp_probe(first, timeout=-1)
+        with self.assertRaises(ProxyPoolError):
+            to_singbox_outbound(first, tag="direct")
+        with self.assertRaises(ProxyPoolError):
+            to_singbox_outbound(first, tag="octopus-proxy")
+
+
 if __name__ == "__main__":
     unittest.main()

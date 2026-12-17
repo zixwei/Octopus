@@ -74,17 +74,99 @@ def _validate_server(server: str) -> str:
         pass
     if ":" in host:  # colon only ever belongs to a valid IPv6 literal
         raise ProxyPoolError(f"bad proxy server: {server!r}")
-    labels = host.rstrip(".").split(".")
+    if host.endswith(".."):
+        raise ProxyPoolError(f"bad proxy server: {server!r}")
+    # Canonical form: lower-case, one trailing dot stripped, IDN labels in
+    # punycode, so EXAMPLE.com. / example.com / unicode IDN share one
+    # rotation key and sing-box never sees a raw unicode server.
+    labels = host[:-1].split(".") if host.endswith(".") else host.split(".")
     if all(label.isdigit() for label in labels):
         raise ProxyPoolError(f"bad proxy server: {server!r}")  # not a valid IPv4
     if not labels or any(not label or len(label) > 63 for label in labels):
         raise ProxyPoolError(f"bad proxy server: {server!r}")
+    canonical = []
     for label in labels:
+        # Hex IP spellings (0x7f000001, 0x7f.1) resolve as IPs in some
+        # stacks while looking like hostnames here: reject, fail closed.
+        if re.fullmatch(r"0[xX][0-9a-fA-F]+", label):
+            raise ProxyPoolError(f"bad proxy server: {server!r}")
         if label.startswith("-") or label.endswith("-"):
             raise ProxyPoolError(f"bad proxy server: {server!r}")
         if not all(c.isalnum() or c in "-_" for c in label):
             raise ProxyPoolError(f"bad proxy server: {server!r}")
-    return host
+        label = label.lower()
+        if not label.isascii():
+            try:
+                label = label.encode("idna").decode("ascii")
+            except (UnicodeError, ValueError):
+                raise ProxyPoolError(f"bad proxy server: {server!r}") from None
+        canonical.append(label)
+    return ".".join(canonical)
+
+
+def _norm_key(key: object) -> str:
+    """Case/punctuation-insensitive key form: ``WS-OPTS``, ``ws_opts`` and
+    ``wsOpts`` all normalize to ``wsopts``; ``publicKey``/``public-key``/
+    ``public_key`` to ``publickey``."""
+    return re.sub(r"[^a-z0-9]", "", str(key).lower())
+
+
+# Normalized param key -> canonical alias the sing-box exporter reads.
+_PARAM_ALIASES = {
+    "wsoptspath": "ws-path", "wspath": "ws-path",
+    "wsoptsheadershost": "ws-host", "headershost": "ws-host",
+    "wsoptshost": "ws-host", "wshost": "ws-host",
+    "realityoptspublickey": "pbk", "publickey": "pbk",
+    "realityoptsshortid": "sid", "shortid": "sid",
+    "grpcoptsgrpcservicename": "serviceName",
+    "grpcoptsservicename": "serviceName",
+    "grpcservicename": "serviceName", "servicename": "serviceName",
+    "skipcertverify": "skip-cert-verify",
+    "obfspassword": "obfs-password",
+}
+# Top-level scalar params whose case variants must not be dropped.
+_PARAM_CANONICAL = ("sni", "host", "path", "flow", "cipher", "insecure",
+                    "security", "network", "obfs", "pbk", "sid")
+
+
+def _canonicalize_params(params: dict[str, str]) -> dict[str, str]:
+    """Resolve alias/case variants to canonical exporter keys.
+
+    ``reality-opts: {publicKey, shortId}``, ``ws-opts.headers: {HOST: ...}``,
+    ``Headers``/``ws_opts``/``WS-OPTS`` spellings all land on the same
+    canonical keys as the kebab-case forms, so security/transport fields
+    are never silently dropped (a dropped reality block would export a
+    vless outbound with no TLS at all). A reality block with no recognized
+    public key, or ws+grpc opts together, fails loudly instead.
+    """
+    lookup: dict[str, str] = {}
+    for k, v in params.items():
+        lookup.setdefault(_norm_key(k), v)
+    for norm, canonical in _PARAM_ALIASES.items():
+        if norm in lookup:
+            params.setdefault(canonical, lookup[norm])
+    for canonical in _PARAM_CANONICAL:
+        if canonical not in params and _norm_key(canonical) in lookup:
+            params[canonical] = lookup[_norm_key(canonical)]
+    for key in ("security", "network"):
+        if key in params:
+            params[key] = params[key].strip().lower()
+    has_ws = any(_norm_key(k).startswith("wsopts") for k in params)
+    has_grpc = any(_norm_key(k).startswith("grpcopts") for k in params)
+    has_reality = any(_norm_key(k).startswith("realityopts") for k in params)
+    if has_ws and has_grpc:
+        raise ProxyPoolError("proxy has both ws-opts and grpc-opts")
+    if has_ws:
+        params["network"] = "ws"
+    if has_grpc:
+        params["network"] = "grpc"
+    if has_reality or params.get("security") == "reality":
+        if not params.get("pbk"):
+            raise ProxyPoolError(
+                "reality proxy without a recognized public key "
+                "(reality-opts public-key/publicKey)")
+        params["security"] = "reality"
+    return params
 
 
 @dataclass(frozen=True)
@@ -133,7 +215,7 @@ class Proxy:
         object.__setattr__(self, "name", name)
         object.__setattr__(self, "type", t)
         object.__setattr__(self, "server", server)
-        object.__setattr__(self, "params", params)
+        object.__setattr__(self, "params", _canonicalize_params(params))
 
     def __repr__(self) -> str:  # secrets redacted
         auth = "auth=<redacted>" if (self.username or self.password or self.uuid) else "auth=None"
@@ -187,13 +269,13 @@ def parse_subscription(text: str) -> list[Proxy]:
     """
     if not isinstance(text, str):
         raise ProxyPoolError("subscription must be text")
-    if not text.strip():
+    body = text.strip().lstrip("\ufeff").strip()
+    if not body:
         raise ProxyPoolError("empty subscription")
-    body = text.strip()
     if body.startswith("{") or body.startswith("["):
         try:
             data = json.loads(body)
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, RecursionError):
             data = None
         if data is not None:
             if isinstance(data, dict) and "proxies" in data:
@@ -205,8 +287,16 @@ def parse_subscription(text: str) -> list[Proxy]:
             if isinstance(items, dict):
                 items = [items]
             if isinstance(items, list):
-                proxies = [_proxy_from_mapping(m) for m in items]
-                proxies = [p for p in proxies if p is not None]
+                # Per-entry isolation: one unflattenable entry is skipped,
+                # its siblings survive (same contract as bad URI lines).
+                proxies = []
+                for m in items:
+                    try:
+                        proxy = _proxy_from_mapping(m)
+                    except ProxyPoolError:
+                        continue
+                    if proxy is not None:
+                        proxies.append(proxy)
                 if proxies:
                     return _dedupe(proxies)
     if "proxies:" in body or re.search(r"(?m)^\s*-\s*\{?\s*name\s*:", body):
@@ -283,7 +373,7 @@ def _urlsplit(uri: str, scheme: str):
 def parse_proxy_uri(uri: str) -> Proxy:
     if not isinstance(uri, str):
         raise ProxyPoolError("proxy URI must be text")
-    uri = uri.strip()
+    uri = uri.strip().lstrip("\ufeff").strip()
     scheme, sep, rest = uri.partition("://")
     scheme = scheme.lower()
     if not sep:
@@ -358,7 +448,7 @@ def _parse_vmess(rest: str) -> Proxy:
         raise ProxyPoolError("malformed vmess URI")
     try:
         cfg = json.loads(decoded)
-    except json.JSONDecodeError as exc:
+    except (json.JSONDecodeError, RecursionError) as exc:
         raise ProxyPoolError("malformed vmess payload") from exc
     if not isinstance(cfg, dict):
         raise ProxyPoolError("malformed vmess payload")
@@ -458,16 +548,24 @@ def _yaml_scalar(value: str) -> str:
     return value
 
 
-def _parse_flow_value(value: str):
+_MAX_NESTING_DEPTH = 32
+
+
+def _parse_flow_value(value: str, depth: int = 0):
+    if depth > _MAX_NESTING_DEPTH:
+        raise ProxyPoolError("proxy entry nested too deeply")
     value = value.strip()
     if value.startswith("{") and value.endswith("}"):
-        return _parse_flow_map(value)
+        return _parse_flow_map(value, depth)
     if value.startswith("[") and value.endswith("]"):
-        return [_parse_flow_value(p) for p in _split_top_level(value[1:-1])]
+        return [_parse_flow_value(p, depth + 1)
+                for p in _split_top_level(value[1:-1])]
     return _yaml_scalar(value)
 
 
-def _parse_flow_map(payload: str) -> dict:
+def _parse_flow_map(payload: str, depth: int = 0) -> dict:
+    if depth > _MAX_NESTING_DEPTH:
+        raise ProxyPoolError("proxy entry nested too deeply")
     inner = payload.strip()
     if inner.startswith("{") and inner.endswith("}"):
         inner = inner[1:-1]
@@ -475,7 +573,7 @@ def _parse_flow_map(payload: str) -> dict:
     for part in _split_top_level(inner):
         key, value = _split_kv(part)
         if value is not None:
-            out[key] = _parse_flow_value(value)
+            out[key] = _parse_flow_value(value, depth + 1)
     return out
 
 
@@ -500,8 +598,10 @@ def parse_clash_yaml(text: str) -> list[Proxy]:
     """
     if not isinstance(text, str):
         raise ProxyPoolError("Clash YAML must be text")
+    text = text.lstrip("\ufeff")
     raw_lines = [_strip_yaml_comment(line) for line in text.splitlines()]
     items: list[dict] = []
+    bad_item_ids: set[int] = set()  # entries isolated per-entry, siblings kept
     in_proxies = False
     proxies_indent = 0
     current: Optional[dict] = None
@@ -528,7 +628,10 @@ def parse_clash_yaml(text: str) -> list[Proxy]:
                     inner = flow[1:flow.rfind("]")] if "]" in flow else flow[1:]
                     for part in _split_top_level(inner):
                         if part.startswith("{"):
-                            items.append(_parse_flow_map(part))
+                            try:
+                                items.append(_parse_flow_map(part))
+                            except ProxyPoolError:
+                                continue  # skip bad entry, keep siblings
             continue
         is_dash = stripped == "-" or stripped.startswith("- ")
         if is_dash and current is not None and indent > current_indent and stack:
@@ -539,7 +642,11 @@ def parse_clash_yaml(text: str) -> list[Proxy]:
                 top[1] = []
                 top[2][top[3]] = top[1]
             if isinstance(top[1], list):
-                top[1].append(_parse_flow_value(payload) if payload else "")
+                try:
+                    top[1].append(_parse_flow_value(payload) if payload else "")
+                except ProxyPoolError:
+                    bad_item_ids.add(id(current))
+                    current, stack = None, []
             continue
         if indent <= proxies_indent and not is_dash:
             break  # next top-level section
@@ -547,16 +654,20 @@ def parse_clash_yaml(text: str) -> list[Proxy]:
             payload = stripped[1:].strip()
             current, current_indent, stack = {}, indent, []
             items.append(current)
-            if payload.startswith("{"):
-                current.update(_parse_flow_map(payload))
-            elif payload:
-                key, value = _split_kv(payload)
-                if value == "":
-                    nested: dict = {}
-                    current[key] = nested
-                    stack.append([indent + 2, nested, current, key])
-                elif value is not None:
-                    current[key] = _parse_flow_value(value)
+            try:
+                if payload.startswith("{"):
+                    current.update(_parse_flow_map(payload))
+                elif payload:
+                    key, value = _split_kv(payload)
+                    if value == "":
+                        nested: dict = {}
+                        current[key] = nested
+                        stack.append([indent + 2, nested, current, key])
+                    elif value is not None:
+                        current[key] = _parse_flow_value(value)
+            except ProxyPoolError:
+                bad_item_ids.add(id(current))
+                current, stack = None, []
             continue
         if current is None or indent <= current_indent:
             continue
@@ -571,9 +682,24 @@ def parse_clash_yaml(text: str) -> list[Proxy]:
             parent[key] = nested
             stack.append([indent, nested, parent, key])
         else:
-            parent[key] = _parse_flow_value(value)
-    proxies = [_proxy_from_mapping(m) for m in items]
-    return _dedupe([p for p in proxies if p is not None])
+            try:
+                parent[key] = _parse_flow_value(value)
+            except ProxyPoolError:
+                bad_item_ids.add(id(current))
+                current, stack = None, []
+    # Per-entry isolation: an unflattenable/too-deep entry is skipped,
+    # never fatal to the whole subscription.
+    proxies = []
+    for m in items:
+        if id(m) in bad_item_ids:
+            continue
+        try:
+            proxy = _proxy_from_mapping(m)
+        except ProxyPoolError:
+            continue
+        if proxy is not None:
+            proxies.append(proxy)
+    return _dedupe(proxies)
 
 
 def _flatten_params(m: Mapping) -> dict[str, str]:
@@ -596,10 +722,17 @@ def _flatten_params(m: Mapping) -> dict[str, str]:
         else:
             raise ProxyPoolError(f"unsupported nested proxy field: {key!r}")
 
-    def walk(prefix: str, value: object) -> None:
+    def walk(prefix: str, value: object, depth: int = 0,
+             path_ids: frozenset = frozenset()) -> None:
+        # Depth cap + cycle detection: PyYAML anchors can produce
+        # self-referential dicts; both must surface as ProxyPoolError,
+        # never RecursionError escaping to the caller.
+        if depth > _MAX_NESTING_DEPTH or id(value) in path_ids:
+            raise ProxyPoolError(f"unsupported nested proxy field: {prefix!r}")
         if isinstance(value, Mapping):
+            path_ids = path_ids | {id(value)}
             for k, v in value.items():
-                walk(f"{prefix}-{k}" if prefix else str(k), v)
+                walk(f"{prefix}-{k}" if prefix else str(k), v, depth + 1, path_ids)
         elif isinstance(value, (list, tuple)):
             if all(isinstance(v, (str, int, float, bool)) or v is None for v in value):
                 params[prefix] = ",".join(
@@ -610,30 +743,14 @@ def _flatten_params(m: Mapping) -> dict[str, str]:
         else:
             put(prefix, value)
 
+    core_norms = {"name", "type", "server", "port", "username", "password", "uuid"}
     for k, v in m.items():
-        if k in ("name", "type", "server", "port", "username", "password", "uuid"):
+        if _norm_key(k) in core_norms:
             continue
         walk(str(k), v)
-    # Aliases the sing-box exporter understands.
-    if "ws-opts-path" in params:
-        params.setdefault("ws-path", params["ws-opts-path"])
-    for host_key in ("ws-opts-headers-Host", "ws-opts-headers-host",
-                     "headers-Host", "headers-host", "ws-opts-host"):
-        if host_key in params:
-            params.setdefault("ws-host", params[host_key])
-    if "ws-opts-path" in params or "ws-opts-headers-Host" in params:
-        params.setdefault("network", "ws")
-    if "reality-opts-public-key" in params:
-        params.setdefault("pbk", params["reality-opts-public-key"])
-        params.setdefault("security", "reality")
-    if "reality-opts-short-id" in params:
-        params.setdefault("sid", params["reality-opts-short-id"])
-    for svc_key in ("grpc-opts-grpc-service-name", "grpc-opts-service-name",
-                    "grpc-opts-serviceName"):
-        if svc_key in params:
-            params.setdefault("serviceName", params[svc_key])
-            params.setdefault("network", "grpc")
-    return params
+    # Alias/case variants (publicKey, HOST, ws_opts, WS-OPTS...) resolve
+    # to the canonical exporter keys; unrecognized reality blocks raise.
+    return _canonicalize_params(params)
 
 
 def _proxy_from_mapping(m: object) -> Optional[Proxy]:
@@ -646,8 +763,14 @@ def _proxy_from_mapping(m: object) -> Optional[Proxy]:
     params = _flatten_params(m)  # may raise loudly, by design
 
     def core(key: str):
-        value = m.get(key)
-        return None if value == {} else value
+        # Exact key wins; case/punctuation variants (Name, userName) are
+        # accepted rather than silently dropping the entry.
+        if key in m:
+            value = m[key]
+        else:
+            value = next((v for k, v in m.items()
+                          if _norm_key(k) == _norm_key(key)), None)
+        return None if isinstance(value, Mapping) and not value else value
 
     name, ptype, server = core("name"), core("type"), core("server")
     if name is not None and not isinstance(name, str):
@@ -700,6 +823,13 @@ def to_singbox_outbound(proxy: Proxy, tag: Optional[str] = None) -> dict:
         raise ProxyPoolError("expected a Proxy")
     if tag is not None and not isinstance(tag, str):
         raise ProxyPoolError("sing-box tag must be a string")
+    if tag is not None and tag.strip() in ("direct", "octopus-proxy",
+                                            "octopus-proxy-auto"):
+        # Reserved generated tags: a caller-supplied "direct" would make
+        # selector defaults ambiguous with the bare direct outbound.
+        raise ProxyPoolError(f"sing-box tag {tag.strip()!r} is reserved")
+    if tag is not None and any(ord(c) < 32 or ord(c) == 127 for c in tag):
+        raise ProxyPoolError("sing-box tag contains control characters")
     p = proxy.params
     base: dict = {"tag": (tag or "").strip() or proxy.name,
                   "server": proxy.server, "server_port": proxy.port}
@@ -725,15 +855,18 @@ def to_singbox_outbound(proxy: Proxy, tag: Optional[str] = None) -> dict:
     if proxy.type == "vmess":
         out = {"type": "vmess", **base, "uuid": proxy.uuid or "",
                "security": p.get("scy", p.get("cipher", "auto"))}
-        _add_tls_transport(out, proxy, tls_default=p.get("tls") in ("tls", "true", "1"))
+        _add_tls_transport(out, proxy,
+                           tls_default=p.get("tls", "").strip().lower()
+                           in ("tls", "true", "1"))
         return out
     if proxy.type == "vless":
         out = {"type": "vless", **base, "uuid": proxy.uuid or ""}
         if p.get("flow"):
             out["flow"] = p["flow"]
         _add_tls_transport(out, proxy, tls_default=p.get("security") in ("tls", "reality")
-                           or p.get("tls") in ("tls", "true", "1") or bool(p.get("pbk")))
-        if p.get("pbk") and (p.get("security") == "reality" or "reality-opts-public-key" in p):
+                           or p.get("tls", "").strip().lower() in ("tls", "true", "1")
+                           or bool(p.get("pbk")))
+        if p.get("pbk"):  # a reality public key always means reality TLS
             out["tls"]["reality"] = {"enabled": True, "public_key": p["pbk"],
                                      "short_id": p.get("sid", "")}
         return out
@@ -746,10 +879,14 @@ def to_singbox_outbound(proxy: Proxy, tag: Optional[str] = None) -> dict:
         if p.get("obfs"):
             out["obfs"] = {"type": p["obfs"], "password": p.get("obfs-password", "")}
         out["tls"] = {"enabled": True, "server_name": p.get("sni", proxy.server),
-                      "insecure": p.get("insecure") in ("1", "true")
-                      or p.get("skip-cert-verify") in ("1", "true")}
+                      "insecure": _truthy(p.get("insecure"))
+                      or _truthy(p.get("skip-cert-verify"))}
         return out
     raise ProxyPoolError(f"cannot export type {proxy.type!r} to sing-box")
+
+
+def _truthy(value: Optional[str]) -> bool:
+    return (value or "").strip().lower() in ("1", "true", "yes")
 
 
 def _add_tls_transport(out: dict, proxy: Proxy, tls_default: bool) -> None:
@@ -757,9 +894,9 @@ def _add_tls_transport(out: dict, proxy: Proxy, tls_default: bool) -> None:
     if tls_default:
         out["tls"] = {"enabled": True,
                       "server_name": p.get("sni") or p.get("host") or proxy.server,
-                      "insecure": p.get("insecure") in ("1", "true")
-                      or p.get("skip-cert-verify") in ("1", "true")}
-    network = p.get("net") or p.get("network") or p.get("type")
+                      "insecure": _truthy(p.get("insecure"))
+                      or _truthy(p.get("skip-cert-verify"))}
+    network = (p.get("net") or p.get("network") or p.get("type") or "").strip().lower()
     if network == "ws":
         transport: dict = {"type": "ws", "path": p.get("path") or p.get("ws-path") or "/"}
         host = p.get("host") or p.get("ws-host")
@@ -785,7 +922,8 @@ def to_singbox_config(proxies: Iterable[Proxy], *, selector_tag: str = "octopus-
     bare direct connection, and every outbound tag is unique and non-empty.
     """
     if isinstance(proxies, (str, bytes)) or not isinstance(selector_tag, str) \
-            or not selector_tag.strip() or selector_tag.strip() == "direct":
+            or not selector_tag.strip() or selector_tag.strip() == "direct" \
+            or any(ord(c) < 32 or ord(c) == 127 for c in selector_tag):
         raise ProxyPoolError("bad sing-box config arguments")
     selector_tag = selector_tag.strip()
     try:
@@ -794,7 +932,8 @@ def to_singbox_config(proxies: Iterable[Proxy], *, selector_tag: str = "octopus-
         raise ProxyPoolError("proxies must be iterable") from None
     if not proxies or not all(isinstance(p, Proxy) for p in proxies):
         raise ProxyPoolError("no proxies to export")
-    reserved = {selector_tag, f"{selector_tag}-auto", "direct"}
+    reserved = {selector_tag, f"{selector_tag}-auto", "direct",
+                "octopus-proxy", "octopus-proxy-auto"}
     used: set[str] = set(reserved)
     tags: list[str] = []
     outbounds: list[dict] = []
@@ -826,6 +965,11 @@ def to_singbox_config(proxies: Iterable[Proxy], *, selector_tag: str = "octopus-
 
 def tcp_probe(proxy: Proxy, timeout: float = 5.0) -> bool:
     """Best-effort TCP reachability check (does not speak the proxy protocol)."""
+    if not isinstance(proxy, Proxy):
+        raise ProxyPoolError("expected a Proxy")
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) \
+            or not (0 < timeout < float("inf")):
+        raise ProxyPoolError("timeout must be a positive number")
     try:
         with socket.create_connection((proxy.server, proxy.port), timeout=timeout):
             return True
@@ -848,10 +992,19 @@ class ProxyPool:
         self._bindings: dict[str, str] = {}  # account -> proxy key
         self._cooldown_until: dict[str, float] = {}
         self._rr = 0
+        if isinstance(cooldown, bool) or not isinstance(cooldown, (int, float)) \
+                or not (0 <= cooldown < float("inf")):
+            raise ProxyPoolError("cooldown must be a non-negative number")
+        if not callable(clock):
+            raise ProxyPoolError("clock must be callable")
         self._cooldown = float(cooldown)
         self._clock = clock
-        if isinstance(proxies, (str, bytes)):
+        if proxies is None or isinstance(proxies, (str, bytes)):
             raise ProxyPoolError("proxies must be an iterable of Proxy")
+        try:
+            proxies = list(proxies)
+        except TypeError:
+            raise ProxyPoolError("proxies must be an iterable of Proxy") from None
         for proxy in proxies:
             self.add(proxy)
 
@@ -980,11 +1133,15 @@ class ProxyPool:
     def health_check(self, proxy: Proxy, probe: Callable[[Proxy], bool] = tcp_probe) -> bool:
         """Probe one proxy. A probe that RAISES counts as a failure: the
         proxy cools down (so bound accounts fail over) and False returns;
-        the exception never propagates and never leaves a bad proxy bound."""
+        the exception never propagates and never leaves a bad proxy bound.
+        Only an exact ``True`` return counts as healthy: truthy non-bool
+        returns (``"degraded"``, ``1``) are failures, fail closed."""
         if not isinstance(proxy, Proxy):
             raise ProxyPoolError("expected a Proxy")
+        if not callable(probe):
+            raise ProxyPoolError("probe must be callable")
         try:
-            ok = bool(probe(proxy))
+            ok = probe(proxy) is True
         except Exception:
             ok = False
         if ok:
