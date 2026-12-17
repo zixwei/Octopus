@@ -155,11 +155,14 @@ _CREDENTIAL_KEYS = {
     "sessionid", "bearer", "tokenvalue", "apikeyvalue",
     "secretvalue", "passwordvalue", "credentialvalue",
     "pass", "sess", "sessid", "jsessionid", "phpsessid",
+    "sessionkey", "sesskey", "aspsessionid", "cfid", "cftoken",
+    "passcode", "sessionstate",
 }
 _CREDENTIAL_KEY_SUFFIXES = (
     "token", "secret", "password", "passwd", "apikey", "privatekey",
     "accesskey", "authkey", "signingkey", "encryptionkey",
     "passphrase", "credential", "credentials", "sessid", "sessionid",
+    "sesskey", "sessionkey",
 )
 
 
@@ -336,11 +339,11 @@ _FLAG = re.compile(
 # colon forms ;k:v / ?k:v, dotted keys included, quoted values
 # included. The auth-action exception lives with this parser only.
 _PAIR = re.compile(
-    r"[?&#;]([A-Za-z][A-Za-z0-9_.-]{0,60})\s*[:=]\s*[\"']?"
+    r"[?&#;]([A-Za-z][A-Za-z0-9_.\-\[\]]{0,60})\s*[:=]\s*[\"']?"
     r"([^\s&#;\"'<>]+)")
 _AUTH_ACTIONS = {
     "login", "logout", "callback", "oauth", "sso", "saml", "oidc",
-    "signup", "register",
+    "signup", "register", "signin", "signout", "sign-in", "sign-out",
 }
 _CRED_QUERY_KEYS = {
     "key", "sig", "signature", "auth", "accesstoken", "apikey",
@@ -373,6 +376,8 @@ _KEY_TAIL_SAFE = {
     "handling", "minimum", "maximum", "min", "max", "size",
     "enabled", "seconds", "sec", "ms", "minutes", "hours", "days",
     "prefix", "suffix", "pattern", "regex", "template", "default",
+    "lifetime", "secure", "httponly", "samesite", "domain", "age",
+    "idle",
 }
 
 
@@ -387,18 +392,26 @@ def _key_is_credential_name(key: str) -> bool:
     session_id_file passes)."""
     camel = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", _fold(key))
     segments = [s.lower() for s in
-                re.split(r"[-_. \t/+\\]+", camel) if s]
+                re.split(r"[-_. \t/+\\\[\]]+", camel) if s]
     if not segments:
         return False
     if len(segments) > 1 and segments[-1] in _KEY_TAIL_SAFE:
-        return segments[-2:] == ["session", "id"]
+        return segments[-1] == "id" and any(
+            s in ("session", "sess", "sid") for s in segments)
     if _is_credential_key(key):
         return True
-    # session-id compound names: jsessionid / phpsessid / sessid and
-    # any segment ending in sessid/sessionid carry a session value.
-    if any(s in _KEY_SEGMENTS_CRED or s.endswith(("sessid",
-                                                  "sessionid"))
-           for s in segments):
+    # fused session compound names: jsessionid / phpsessid /
+    # sessid / sessionkey / CFID and digit-suffixed kin
+    # (sessionid2, sid2) carry a session value (B4-R4a, list
+    # 7820103563).
+    def _seg_cred(seg):
+        base = seg.rstrip("0123456789")
+        return (seg in _KEY_SEGMENTS_CRED
+                or base in _KEY_SEGMENTS_CRED
+                or base.endswith(("sessid", "sessionid", "sesskey",
+                                  "sessionkey"))
+                or base in ("cfid", "cftoken", "connectsid"))
+    if any(_seg_cred(s) for s in segments):
         return True
     pairs = set(zip(segments, segments[1:]))
     return bool(pairs & {("api", "key"), ("access", "key"),
@@ -555,9 +568,12 @@ def _scan_text(text: str, label: str, mode: str = "strong",
                     value, mode):
                 refuse()
         if mode != "identifier":
-            # curl -u attached form, empty user included (-u:<v>)
+            # curl userinfo attached form: -u/-U (proxy), empty
+            # user included (-u:<v>), optionally quoted
+            # (-u"admin:pass" / -u'admin:pass') (B4-R4b)
             for m in re.finditer(
-                    r"(?<![\w-])-u([^\s\"':]{0,64}):([^\s\"']+)",
+                    r"(?<![\w-])-[uU][\"']?([^\s\"':]{0,64})"
+                    r":([^\s\"']+)",
                     variant):
                 if not _is_placeholder(m.group(2), mode):
                     refuse()
@@ -569,7 +585,7 @@ def _scan_text(text: str, label: str, mode: str = "strong",
                                  if g is not None), None)
                 value = explicit if explicit is not None else (
                     m.group(7) or "")
-                if key.lower() in ("user", "u"):
+                if key.lower() in ("user", "proxy-user", "u"):
                     if ":" in value and not _is_placeholder(
                             value.split(":", 1)[1], mode):
                         refuse()
@@ -613,7 +629,8 @@ def _scan_args(args: list, label: str) -> None:
                     400, f"{label} must not contain credential "
                          "values; credentials belong in the Hub "
                          "secret vault")
-        if arg in ("-u", "--user") and nxt and ":" in nxt:
+        if arg in ("-u", "-U", "--user", "--proxy-user") \
+                and nxt and ":" in nxt:
             if not _is_placeholder(nxt.split(":", 1)[1], "strong"):
                 raise PluginError(
                     400, f"{label} must not contain credential values")

@@ -973,3 +973,105 @@ def test_wuse_b4r4_separator_and_session_id_matrix():
         for m in good:
             r = install(client, m, acknowledge_risk=True)
             assert r.status_code == 201, (m, r.text)
+
+
+def test_wuse_b4r4_list7820103563_fused_proxy_legit():
+    # B4-R4 (wuse list 7820103563 + supplement 7820731172): fused
+    # session query names, curl userinfo siblings, space/dot name
+    # case+whitespace normalization, auth-action and session-config
+    # legit forms. Matrix: name x separator x case x field.
+    v = "abc123def456"
+    bad = []
+    # R4a: fused session names in mcp url / homepage / prose URL,
+    # plus ;jsessionid= path param and the bare pass field.
+    for key in ("phpsessid", "PHPSESSID", "jsessionid", "JSESSIONID",
+                "sessid", "sess_id", "sess-key", "sessionkey",
+                "session.key", "ASPSESSIONID", "CFID", "CFTOKEN",
+                "sessionid2", "ASP.NET_SessionId", "laravel_session",
+                "connect.sid", "session[id]", "pass"):
+        bad.append(manifest(mcpServers={"x": {
+            "url": f"https://example.test/mcp?{key}={v}"}}))
+        bad.append(manifest(
+            homepage=f"https://example.test/x?{key}={v}"))
+        bad.append(manifest(
+            description=f"Docs https://example.test/x?{key}={v}"))
+    bad.append(manifest(
+        homepage=f"https://example.test/x;jsessionid={v}"))
+    bad.append(manifest(mcpServers={"x": {
+        "url": f"https://example.test/mcp;jsessionid={v}"}}))
+    bad.append(manifest(hooks={"Stop": [{"command":
+                                         f"run --pass={v}"}]}))
+    bad.append(manifest(description=f"pass: {v}"))
+    # R4b: curl userinfo siblings (empty user, quoted attached,
+    # proxy-user separated/equals/quoted, -U) in hooks and args;
+    # prose flag colon and quoted forms.
+    for cmd in ("curl -u:pass1234 https://example.test",
+                'curl -u"admin:pass1234" https://example.test',
+                "curl -u'admin:pass1234' https://example.test",
+                "curl --proxy-user admin:pass1234 "
+                "https://example.test",
+                "curl --proxy-user=admin:pass1234 "
+                "https://example.test",
+                "curl --proxy-user=:pass1234 https://example.test",
+                'curl --proxy-user="admin:pass1234" '
+                "https://example.test",
+                "curl -Uadmin:pass1234 https://example.test",
+                "curl --user=:pass1234 https://example.test"):
+        bad.append(manifest(hooks={"Stop": [{"command": cmd}]}))
+    for args in (["-u:pass1234"], ['-u"admin:pass1234"'],
+                 ["--proxy-user", "admin:pass1234"],
+                 ["--proxy-user=admin:pass1234"],
+                 ["-U", ":pass1234"]):
+        bad.append(manifest(mcpServers={"x": {
+            "command": "curl", "args": args}}))
+    bad.append(manifest(description=f"run --api-key:{v}"))
+    bad.append(manifest(keywords=[f'--api-key "{v}"']))
+    # R4c: space/dot names, case and whitespace kinds, both fields.
+    for name in ("API KEY", "Access Key", "Private Key", "Api Key",
+                 "Secret Key", "Signing Key", "SESSION KEY",
+                 "signing key", "api  key", "api\tkey",
+                 "api.key", "access.key", "private.key",
+                 "secret.key"):
+        bad.append(manifest(description=f"{name}: {v}"))
+        bad.append(manifest(keywords=[f"{name}: {v}"]))
+    # R4d guardrails: session credential tails still refused.
+    for name in ("session_id", "session_token", "session_key",
+                 "session_file_token", "session_cookie"):
+        bad.append(manifest(description=f"{name}={v}"))
+    bad.append(manifest(homepage=f"https://example.test/x?auth={v}"))
+    with TestClient(app) as client:
+        _assert_all_400(client, bad, acknowledge_risk=True)
+        assert client.get("/plugins", headers=TENANT).json() == {
+            "plugins": []}
+        # R4d: auth action values and session config tails are
+        # legit in every field, zero false block.
+        good = []
+        for action in ("login", "logout", "callback"):
+            good.append(manifest(
+                homepage=f"https://example.test/x?auth={action}"))
+            good.append(manifest(mcpServers={"x": {
+                "url": f"https://example.test/mcp?auth={action}"}}))
+            good.append(manifest(
+                description="Docs https://example.test/x"
+                            f"?auth={action}"))
+        for text in ("session_timeout=30", "session_ttl=60",
+                     "session_expiry=3600",
+                     "session_idle_timeout=30",
+                     "session_lifetime=86400",
+                     "session_name=myapp",
+                     "session_cookie_path=/app",
+                     "session_file: /tmp/s",
+                     "session_cookie_secure: true"):
+            good.append(manifest(description=text))
+        good.append(manifest(mcpServers={"x": {
+            "command": "run", "args": [
+                "--session-timeout", "30",
+                "--session-file", "/tmp/s",
+                "--session-dir", "/tmp",
+                "--session-ttl", "60",
+                "--session-save-path", "/tmp/s"]}}))
+        good.append(manifest(hooks={"Stop": [{"command":
+            "run --session-timeout 30 --session-file /tmp/s"}]}))
+        for m in good:
+            r = install(client, m, acknowledge_risk=True)
+            assert r.status_code == 201, (m, r.text)
