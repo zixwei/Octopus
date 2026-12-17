@@ -23,7 +23,9 @@ class _FakeApiClient extends ApiClient {
   // password_set 故意 false, 验 passwordSaved 靠 detailFailed 兜底。
   bool smtpFieldsOverride = false;
   Object? smtpFields;
-  bool smtpPasswordSet = false;
+  // Object? 以便验 password_set / structured 非 bool 变体。
+  Object? smtpPasswordSet = false;
+  Object? smtpStructured = true;
   String? grantsName;
   List<String>? grantsAgentIds;
   String? deletedName;
@@ -56,7 +58,7 @@ class _FakeApiClient extends ApiClient {
     if (name == 'octopus-wake-smtp' && smtpFieldsOverride) {
       return SecretDetail.fromJson(<String, dynamic>{
         'name': 'octopus-wake-smtp',
-        'structured': true,
+        'structured': smtpStructured,
         'fields': smtpFields,
         'sensitive_field_names': <String>['password'],
         'password_set': smtpPasswordSet,
@@ -127,6 +129,41 @@ Widget _wrap(ApiClient client) {
     child: const MaterialApp(home: Scaffold(body: SecretsPage())),
   );
 }
+
+/// 打开 SMTP 编辑对话框, 返回字段 Finder (0 host, 1 port,
+/// 2 username, 3 password, 4 from, 5 hub_url)。
+Future<Finder> _openSmtpDialog(
+    WidgetTester tester, _FakeApiClient client) async {
+  await tester.pumpWidget(_wrap(client));
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 200));
+  await tester.tap(find.text('更新发信账号'));
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 300));
+  return find.byType(TextField);
+}
+
+Future<Map<String, dynamic>> _saveSmtpDialog(
+    WidgetTester tester, _FakeApiClient client) async {
+  await tester.ensureVisible(find.text('保存到密钥库'));
+  await tester.tap(find.text('保存到密钥库'));
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 600));
+  expect(client.putName, 'octopus-wake-smtp');
+  expect(client.putKeepSensitiveFields, isTrue);
+  return jsonDecode(client.putValue!) as Map<String, dynamic>;
+}
+
+/// 除被测字段外其余皆完整的 SMTP fields, 单字段变体用。
+Map<String, Object?> _completeSmtpFields() => <String, Object?>{
+      'host': 'smtp.example.com',
+      'port': 465,
+      'username': 'old@example.com',
+      'from': 'old@example.com',
+      'use_ssl': true,
+      'use_tls': true,
+      'hub_url': 'https://hub.example.com',
+    };
 
 void main() {
   test('SecretEntry.fromJson parses name and grants, carries no value', () {
@@ -216,7 +253,17 @@ void main() {
     expect(detail.fieldText('port'), '465');
     expect(detail.fieldBool('use_ssl'), isTrue);
     expect(detail.passwordSet, isTrue);
+    expect(detail.passwordSetKnown, isTrue);
     expect(detail.fields.containsKey('password'), isFalse);
+    // password_set 非 bool: passwordSet 折成 false 但不可信。
+    final SecretDetail unknown = SecretDetail.fromJson(<String, dynamic>{
+      'name': 'octopus-wake-smtp',
+      'structured': true,
+      'fields': <String, dynamic>{},
+      'password_set': 'true',
+    });
+    expect(unknown.passwordSet, isFalse);
+    expect(unknown.passwordSetKnown, isFalse);
   });
 
   testWidgets(
@@ -524,5 +571,209 @@ void main() {
     expect(sent['username'], 'old@example.com');
     expect(sent['hub_url'], '');
     expect(sent['port'], 465);
+  });
+
+  // #msof8e F2: 非字符串字段被 fieldText toString 回填成垃圾串,
+  // 省略分支只省略空字段, 垃圾非空照送覆盖已存值。回填只认
+  // 类型后, 非字符串按空, 降级省略分支自然省略, 已存值保留。
+  // username 全形状: int/bool/double/数组/嵌套对象。
+  final Map<String, Object?> badUsernames = <String, Object?>{
+    'int': 12345,
+    'bool': true,
+    'double': 1.5,
+    'array': <String>['old@example.com'],
+    'nested object': <String, String>{'value': 'old@example.com'},
+  };
+  for (final MapEntry<String, Object?> bad in badUsernames.entries) {
+    testWidgets(
+        'degraded-200 non-string username (${bad.key}) is not backfilled '
+        'or sent, saved account kept', (WidgetTester tester) async {
+      final _FakeApiClient client = _FakeApiClient()
+        ..withSmtp = true
+        ..smtpFieldsOverride = true
+        ..smtpPasswordSet = true
+        ..smtpFields = (_completeSmtpFields()..['username'] = bad.value);
+      final Finder fields = await _openSmtpDialog(tester, client);
+      expect(find.textContaining('暂时拉不到'), findsOneWidget);
+      // 垃圾串不进对话框: username 框为空。
+      expect(
+          tester.widget<TextField>(fields.at(2)).controller!.text, isEmpty);
+      expect(find.text('12345'), findsNothing);
+      // 用户只改 from 保存, payload 无 username/password 键。
+      await tester.enterText(fields.at(4), 'sender@example.com');
+      final Map<String, dynamic> sent =
+          await _saveSmtpDialog(tester, client);
+      expect(sent.containsKey('username'), isFalse);
+      expect(sent.containsKey('password'), isFalse);
+      expect(sent['host'], 'smtp.example.com');
+      expect(sent['from'], 'sender@example.com');
+    });
+  }
+
+  // host 全形状同理: 非字符串按空, 保存被校验拦下 (不送垃圾),
+  // 用户真填 host 后送真填的值。
+  final Map<String, Object?> badHosts = <String, Object?>{
+    'int': 12345,
+    'bool': true,
+    'array': <String>['smtp.example.com'],
+    'nested object': <String, String>{'value': 'smtp.example.com'},
+  };
+  for (final MapEntry<String, Object?> bad in badHosts.entries) {
+    testWidgets(
+        'degraded-200 non-string host (${bad.key}) is not backfilled '
+        'or sent', (WidgetTester tester) async {
+      final _FakeApiClient client = _FakeApiClient()
+        ..withSmtp = true
+        ..smtpFieldsOverride = true
+        ..smtpPasswordSet = true
+        ..smtpFields = (_completeSmtpFields()..['host'] = bad.value);
+      final Finder fields = await _openSmtpDialog(tester, client);
+      expect(find.textContaining('暂时拉不到'), findsOneWidget);
+      expect(
+          tester.widget<TextField>(fields.at(0)).controller!.text, isEmpty);
+      expect(find.text('12345'), findsNothing);
+      // host 为空直接保存: 校验拦下, 不发请求, 已存 host 不被动。
+      await tester.ensureVisible(find.text('保存到密钥库'));
+      await tester.tap(find.text('保存到密钥库'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(client.putName, isNull);
+      // 真填 host 后保存, 送真填的值而非垃圾串。
+      await tester.enterText(fields.at(0), 'smtp.new.example.com');
+      final Map<String, dynamic> sent =
+          await _saveSmtpDialog(tester, client);
+      expect(sent['host'], 'smtp.new.example.com');
+    });
+  }
+
+  testWidgets(
+      'degraded-200 non-string from/hub_url are not backfilled, '
+      'hub_url omitted', (WidgetTester tester) async {
+    final _FakeApiClient client = _FakeApiClient()
+      ..withSmtp = true
+      ..smtpFieldsOverride = true
+      ..smtpPasswordSet = true
+      ..smtpFields = (_completeSmtpFields()
+        ..['from'] = 12345
+        ..['hub_url'] =
+            <String, String>{'value': 'https://hub.example.com'});
+    final Finder fields = await _openSmtpDialog(tester, client);
+    expect(find.textContaining('暂时拉不到'), findsOneWidget);
+    expect(tester.widget<TextField>(fields.at(4)).controller!.text, isEmpty);
+    expect(tester.widget<TextField>(fields.at(5)).controller!.text, isEmpty);
+    expect(find.text('12345'), findsNothing);
+    // from 真填后保存; hub_url 留空省略, 不送垃圾也不清已存地址。
+    await tester.enterText(fields.at(4), 'sender@example.com');
+    final Map<String, dynamic> sent = await _saveSmtpDialog(tester, client);
+    expect(sent['from'], 'sender@example.com');
+    expect(sent.containsKey('hub_url'), isFalse);
+  });
+
+  // port 坏形状: bool/double/数组/不可解析字符串/越界 int。
+  // 回填默认 465, 未改动省略不送, 不覆盖已存端口。
+  final Map<String, Object?> badPorts = <String, Object?>{
+    'bool': true,
+    'double': 465.0,
+    'array': <int>[465],
+    'unparsable string': 'not-a-port',
+    'out of range int': 99999,
+  };
+  for (final MapEntry<String, Object?> bad in badPorts.entries) {
+    testWidgets(
+        'degraded-200 bad port (${bad.key}) shows default and is omitted '
+        'when untouched', (WidgetTester tester) async {
+      final _FakeApiClient client = _FakeApiClient()
+        ..withSmtp = true
+        ..smtpFieldsOverride = true
+        ..smtpPasswordSet = true
+        ..smtpFields = (_completeSmtpFields()..['port'] = bad.value);
+      final Finder fields = await _openSmtpDialog(tester, client);
+      expect(find.textContaining('暂时拉不到'), findsOneWidget);
+      expect(tester.widget<TextField>(fields.at(1)).controller!.text, '465');
+      final Map<String, dynamic> sent =
+          await _saveSmtpDialog(tester, client);
+      expect(sent.containsKey('port'), isFalse);
+      expect(sent.containsKey('username'), isTrue);
+    });
+  }
+
+  testWidgets('complete SMTP detail with string port is not degraded',
+      (WidgetTester tester) async {
+    final _FakeApiClient client = _FakeApiClient()
+      ..withSmtp = true
+      ..smtpFieldsOverride = true
+      ..smtpPasswordSet = true
+      ..smtpFields = (_completeSmtpFields()..['port'] = '587');
+    final Finder fields = await _openSmtpDialog(tester, client);
+    expect(find.textContaining('暂时拉不到'), findsNothing);
+    expect(tester.widget<TextField>(fields.at(1)).controller!.text, '587');
+    final Map<String, dynamic> sent = await _saveSmtpDialog(tester, client);
+    expect(sent['port'], 587);
+    expect(sent['username'], 'old@example.com');
+  });
+
+  testWidgets(
+      'degraded-200 non-bool use_ssl/use_tls omitted when untouched',
+      (WidgetTester tester) async {
+    final _FakeApiClient client = _FakeApiClient()
+      ..withSmtp = true
+      ..smtpFieldsOverride = true
+      ..smtpPasswordSet = true
+      ..smtpFields = (_completeSmtpFields()
+        ..['use_ssl'] = 1
+        ..['use_tls'] = 'true'
+        ..['hub_url'] = '');
+    await _openSmtpDialog(tester, client);
+    expect(find.textContaining('暂时拉不到'), findsOneWidget);
+    final Map<String, dynamic> sent = await _saveSmtpDialog(tester, client);
+    expect(sent.containsKey('use_ssl'), isFalse);
+    expect(sent.containsKey('use_tls'), isFalse);
+    expect(sent.containsKey('port'), isFalse);
+    expect(sent.containsKey('password'), isFalse);
+    expect(sent.containsKey('hub_url'), isFalse);
+    expect(sent['username'], 'old@example.com');
+  });
+
+  // password_set 非 bool/缺失: 不知道有没有已存密码, 按降级
+  // 省略处理, 不按「没密码」套成对校验, 密码省略保留。
+  final Map<String, Object?> badPasswordSets = <String, Object?>{
+    'string': 'true',
+    'int': 1,
+    'null': null,
+  };
+  for (final MapEntry<String, Object?> bad in badPasswordSets.entries) {
+    testWidgets(
+        'non-bool password_set (${bad.key}) degrades, password omitted',
+        (WidgetTester tester) async {
+      final _FakeApiClient client = _FakeApiClient()
+        ..withSmtp = true
+        ..smtpFieldsOverride = true
+        ..smtpPasswordSet = bad.value
+        ..smtpFields = (_completeSmtpFields()..['hub_url'] = '');
+      await _openSmtpDialog(tester, client);
+      expect(find.textContaining('暂时拉不到'), findsOneWidget);
+      expect(find.text('已设置, 留空不修改'), findsOneWidget);
+      final Map<String, dynamic> sent =
+          await _saveSmtpDialog(tester, client);
+      expect(sent.containsKey('password'), isFalse);
+      expect(sent.containsKey('port'), isFalse);
+      expect(sent['username'], 'old@example.com');
+    });
+  }
+
+  testWidgets('non-true structured degrades even with complete fields',
+      (WidgetTester tester) async {
+    final _FakeApiClient client = _FakeApiClient()
+      ..withSmtp = true
+      ..smtpFieldsOverride = true
+      ..smtpPasswordSet = true
+      ..smtpStructured = 'true'
+      ..smtpFields = (_completeSmtpFields()..['hub_url'] = '');
+    await _openSmtpDialog(tester, client);
+    expect(find.textContaining('暂时拉不到'), findsOneWidget);
+    final Map<String, dynamic> sent = await _saveSmtpDialog(tester, client);
+    expect(sent.containsKey('password'), isFalse);
+    expect(sent.containsKey('port'), isFalse);
+    expect(sent['username'], 'old@example.com');
   });
 }

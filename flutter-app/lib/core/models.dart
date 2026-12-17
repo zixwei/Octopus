@@ -2919,6 +2919,7 @@ class SecretDetail {
     this.fields = const <String, Object?>{},
     this.sensitiveFieldNames = const <String>[],
     this.passwordSet = false,
+    this.passwordSetKnown = true,
   });
 
   final String name;
@@ -2931,8 +2932,19 @@ class SecretDetail {
   final List<String> sensitiveFieldNames;
 
   /// 是否已存有密码类字段 (或纯文本值本身), 留空保存即保留。
+  /// 只在 passwordSetKnown 时可信: password_set 非 bool/缺失时
+  /// 这里折成 false, 但那是「不知道」, 不是「没存密码」。
   final bool passwordSet;
 
+  /// password_set 是否为 bool。非 bool/缺失 (旧版或异常 Hub) 时
+  /// 为 false, 调用方应按详情不完整降级, 不能拿 passwordSet 的
+  /// false 当没存密码 (#msof8e F2 全矩阵)。
+  final bool passwordSetKnown;
+
+  /// 字段值的字符串化, 仅供只读展示。非字符串会 toString 成
+  /// 垃圾串 (int 12345 -> "12345", 对象 -> "{value: ...}"),
+  /// 绝不能回填可编辑字段再照送保存, 那会覆盖已存值
+  /// (#msof8e F2); 可编辑回填须按字段类型只认对应类型。
   String fieldText(String key) {
     final Object? value = fields[key];
     return value == null ? '' : value.toString();
@@ -2954,6 +2966,7 @@ class SecretDetail {
           : const <String, Object?>{},
       sensitiveFieldNames: _parseStringList(json['sensitive_field_names']),
       passwordSet: json['password_set'] == true,
+      passwordSetKnown: json['password_set'] is bool,
     );
   }
 }
