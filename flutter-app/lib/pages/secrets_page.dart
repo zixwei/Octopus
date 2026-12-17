@@ -234,21 +234,23 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
   }
 
   Future<void> _openWakeSmtpDialog() async {
-    // #r9bsit: 已保存过就先拉脱敏详情回填非密码字段; 拉不到就不开
-    // 空表单, 免得空白保存把已存账号覆盖掉。密码永不回填。
+    // #r9bsit: 已保存过就先拉脱敏详情回填非密码字段。密码永不回填。
+    // 拉不到详情 (如云 Hub 还是没有 GET /secrets/{name} 的旧版) 也要
+    // 打开编辑, 不能点卡无反应、无法修改: 非密码字段重填 (空白保存
+    // 被校验拦住, 不会覆盖已存账号), 密码留空保留已存值。
     SecretDetail? saved;
+    bool detailFailed = false;
     if (_wakeSmtp != null) {
       try {
         saved = await ref
             .read(apiClientProvider)
             .getSecretDetail(wakeSmtpSecretName);
-      } catch (e) {
-        _showError(e);
-        return;
+      } catch (_) {
+        detailFailed = true;
       }
       if (!mounted) return;
     }
-    final bool passwordSaved = saved?.passwordSet ?? false;
+    final bool passwordSaved = saved?.passwordSet ?? detailFailed;
     final TextEditingController host =
         TextEditingController(text: saved?.fieldText('host') ?? '');
     final TextEditingController port = TextEditingController(
@@ -293,7 +295,10 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
-                    Text(saved == null
+                    Text(detailFailed
+                        ? tr('已保存内容暂时拉不到 (Hub 可能是旧版), 请重填服务器、') +
+                            tr('账号等非密码字段; 密码留空即保留已存密码, 不用重填。')
+                        : saved == null
                         ? tr('填好后加密存进 Hub 密钥库, 不授权给任何成员。') +
                             tr('Yahoo 邮箱用应用专用密码, 服务器 ') +
                             tr('smtp.mail.yahoo.com, 端口 465, 开 SSL。')
@@ -410,7 +415,8 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
                           try {
                             await ref.read(apiClientProvider).putSecret(
                                   name: wakeSmtpSecretName,
-                                  keepSensitiveFields: saved != null,
+                                  keepSensitiveFields:
+                                      saved != null || detailFailed,
                                   value: jsonEncode(<String, Object?>{
                                     'host': hostValue,
                                     'port': portValue,
@@ -682,13 +688,13 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
 
   Future<void> _openUpdateValueDialog(SecretEntry secret) async {
     // #r9bsit: 点击已保存项先拉脱敏详情显示内容 -- 非密码字段回显,
-    // 密码字段只有「已设置」标记。拉不到不打开, 免得误覆盖。
-    final SecretDetail detail;
+    // 密码字段只有「已设置」标记。拉不到详情 (Hub 旧版) 也打开:
+    // 留空保存不发请求保留已存值, 填新值才覆盖, 不会误覆盖。
+    SecretDetail? detail;
     try {
       detail = await ref.read(apiClientProvider).getSecretDetail(secret.name);
-    } catch (e) {
-      _showError(e);
-      return;
+    } catch (_) {
+      detail = null;
     }
     if (!mounted) return;
     final TextEditingController valueController = TextEditingController();
@@ -706,7 +712,10 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
-                    if (detail.fields.isNotEmpty) ...<Widget>[
+                    if (detail == null)
+                      Text(tr('已保存内容暂时拉不到 (Hub 可能是旧版); ') +
+                          tr('留空保存保留已存值, 填新值才覆盖。')),
+                    if (detail != null && detail.fields.isNotEmpty) ...<Widget>[
                       Text(tr('已保存内容 (非密码字段):')),
                       const SizedBox(height: AppSpacing.xs),
                       for (final MapEntry<String, Object?> field
@@ -714,10 +723,11 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
                         Text('${field.key}: ${field.value}'),
                       const SizedBox(height: AppSpacing.sm),
                     ],
-                    if (detail.sensitiveFieldNames.isNotEmpty)
+                    if (detail != null &&
+                        detail.sensitiveFieldNames.isNotEmpty)
                       Text(tr('密码字段已设置 ') +
                           trf('({0}), 不回显。', <Object?>[detail.sensitiveFieldNames.join(', ')])),
-                    if (!detail.structured)
+                    if (detail != null && !detail.structured)
                       Text(tr('密钥内容已设置, 属于密码字段, 不回显。')),
                     const SizedBox(height: AppSpacing.sm),
                     Text(tr('写入新值后, 被授权的成员下次取到的就是新值; ') +

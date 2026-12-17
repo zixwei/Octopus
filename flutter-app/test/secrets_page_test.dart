@@ -17,6 +17,7 @@ class _FakeApiClient extends ApiClient {
   String? putValue;
   bool? putKeepSensitiveFields;
   bool withSmtp = false;
+  bool detailFails = false;
   String? grantsName;
   List<String>? grantsAgentIds;
   String? deletedName;
@@ -45,6 +46,7 @@ class _FakeApiClient extends ApiClient {
   @override
   @override
   Future<SecretDetail> getSecretDetail(String name) async {
+    if (detailFails) throw Exception('405');
     if (name == 'octopus-wake-smtp') {
       return const SecretDetail(
         name: 'octopus-wake-smtp',
@@ -245,6 +247,51 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('username: demo-user'), findsOneWidget);
     expect(find.textContaining('密码字段已设置'), findsOneWidget);
+    await tester.tap(find.text('保存'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(client.putName, isNull);
+  });
+
+  testWidgets(
+      'SMTP card tap still opens edit when detail fetch fails (old Hub), '
+      'blank password keeps saved', (WidgetTester tester) async {
+    final _FakeApiClient client = _FakeApiClient()
+      ..withSmtp = true
+      ..detailFails = true;
+    await tester.pumpWidget(_wrap(client));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.tap(find.text('唤醒发信 (SMTP)'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.textContaining('暂时拉不到'), findsOneWidget);
+    final Finder fields = find.byType(TextField);
+    await tester.enterText(fields.at(0), 'smtp.example.com');
+    await tester.enterText(fields.at(2), 'new@example.com');
+    await tester.enterText(fields.at(4), 'new@example.com');
+    await tester.ensureVisible(find.text('保存到密钥库'));
+    await tester.tap(find.text('保存到密钥库'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(client.putName, 'octopus-wake-smtp');
+    expect(client.putKeepSensitiveFields, isTrue);
+    final Map<String, dynamic> sent =
+        jsonDecode(client.putValue!) as Map<String, dynamic>;
+    expect(sent['password'], '');
+    expect(sent['username'], 'new@example.com');
+  });
+
+  testWidgets('generic card tap opens when detail fetch fails, blank keeps',
+      (WidgetTester tester) async {
+    final _FakeApiClient client = _FakeApiClient()..detailFails = true;
+    await tester.pumpWidget(_wrap(client));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.tap(find.text('demo-api-key'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.textContaining('暂时拉不到'), findsOneWidget);
     await tester.tap(find.text('保存'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 600));
