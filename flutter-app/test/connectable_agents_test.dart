@@ -164,6 +164,13 @@ void main() {
       'gemini', 'Gemini', 'GEMINI', 'gemini-cli', 'Gemini CLI',
       'Google Gemini', 'gemini2', 'gemini.agent', 'Gemini助手',
       'perplexity', 'Perplexity', 'Perplexity AI', 'perplexity-ai',
+      // Unicode 变体 (wuse F1): 全角拉丁拼写折叠后命中。
+      '\uFF27\uFF45\uFF4D\uFF49\uFF4E\uFF49', // 全角 Gemini
+      '\uFF30\uFF45\uFF52\uFF50\uFF4C\uFF45\uFF58\uFF49\uFF54\uFF59',
+      // 西里尔同形字母混写: G + 西里尔 е (U+0435) + mini。
+      'G\u0435mini',
+      // 希腊同形字母混写: P + 希腊 ε (U+03B5) + rplexity。
+      'P\u03B5rplexity',
     ]) {
       expect(isBodyUnsupportedSlug(raw), isTrue, reason: raw);
       expect(canGenerateConnectCodeFor(name: raw), isFalse, reason: raw);
