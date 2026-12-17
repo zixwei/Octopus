@@ -1,0 +1,57 @@
+# Octopus 插件打包格式与生命周期 (第一期骨架)
+
+插件包根目录放 `.octopus-plugin/plugin.json`, 字段习惯对齐 Codex
+`.codex-plugin/plugin.json`, 降低作者迁移成本。一份 manifest 声明
+插件带的全部能力:
+
+```json
+{
+  "name": "demo-plugin",
+  "version": "1.0.0",
+  "description": "Demo plugin",
+  "author": {"name": "you", "url": "https://example.test"},
+  "homepage": "https://example.test/demo",
+  "repository": "https://github.com/you/demo-plugin",
+  "license": "MIT",
+  "keywords": ["demo"],
+  "skills": ["skills/demo"],
+  "mcpServers": {
+    "demo-remote": {"url": "https://example.test/mcp"},
+    "demo-local": {"command": "npx", "args": ["-y", "demo-mcp"],
+                   "env": ["DEMO_API_TOKEN"]}
+  },
+  "connectors": [{"id": "slack", "auth": "oauth"}],
+  "hooks": {"Stop": [{"command": "echo done"}]},
+  "interface": {"displayName": "Demo", "shortDescription": "Demo",
+                "category": "tools"}
+}
+```
+
+规则:
+
+- `name` 是 slug, `version` 是 semver。未知顶层字段忽略并在安装
+  响应 `warnings` 里列出, 兼容上游新字段; 只解释白名单字段。
+- `skills` 是包内相对路径, 路径穿越/绝对路径拒绝。
+- `mcpServers` 每台二选一: `url` (必须 https) 或本地 `command`。
+  `env` 只声明变量名, 永不带值; 凭证走 Hub 密钥库。
+- `connectors` 只声明应用 id 与 auth 方式 (`oauth`/`api_key`/
+  `none`), 不存凭证。
+- `hooks` 事件白名单: SessionStart, UserPromptSubmit, PreToolUse,
+  PostToolUse, Stop, SubagentStop。第一期只声明不激活, 激活与
+  信任档在第二期。
+- 风险系统推导: 声明钩子或本地 MCP command 即 high, 安装须
+  `acknowledge_risk=true`, 装完默认停用; ack 按版本绑定。
+- Hub 不执行包内内容, 不抓取 manifest 里的任何 URL。
+
+## 生命周期接口 (Hub)
+
+写操作只认租户管理员钥匙, agent 钥匙只能看清单。
+
+| 接口 | 说明 |
+|---|---|
+| `POST /plugins/install` | body `{manifest, acknowledge_risk?, allow_downgrade?, source?}`, 幂等安装/升级, 降级默认 409 |
+| `GET /plugins` | 本租户已装插件清单 (含版本/启用/风险/manifest 快照) |
+| `POST /plugins/{id}/enable` | 启用 |
+| `POST /plugins/{id}/disable` | 停用 |
+| `DELETE /plugins/{id}` | 卸载记录 |
+| `POST /plugins/{id}/update-check` | body `{latest_version}`, advisory 提示, 不自动更新 (市场在第三期) |
