@@ -640,3 +640,56 @@ def test_supp_s_f1_s_f3_s_f4():
     b5 = Board()
     _dec_board(b5, doc4)
     assert b5.merge_gate("T-1", "abc123")["ok"] is False
+
+
+def test_f4r_content_free_six_fields_refused_at_creation_and_gate():
+    # F4r: Cc / blank-glyph / combining-only / unassigned+private-use
+    # text is blank, same as ZWSP. Each class alone in every six field
+    # must be refused at creation and must fail merge_gate + accept
+    # when poisoned into a stored card.
+    classes = [
+        "\x00\x01\x1b\x7f",          # Cc control
+        "\u2800\u3164\uffa0\u115f\u1160",  # blank glyphs
+        "\u0301\u034f\ufe0f",          # combining marks, no base
+        "\u2065\ue000",                # Cn unassigned + Co private-use
+    ]
+    for junk in classes:
+        with pytest.raises(FleetError):
+            Board().add_task(
+                "T-j", "x",
+                instruction=Instruction(junk, "original", "user"),
+                deliverables=[junk],
+                acceptance_criteria=[{"text": junk, "check": junk}],
+                non_goals=[{"text": junk, "judge": junk}])
+        # Relay source of junk only fails attribution too.
+        with pytest.raises(FleetError):
+            Board().add_task(
+                "T-j2", "x",
+                **{**SIX, "instruction": Instruction("转述", "relay", junk)})
+        b = board_with()
+        aid = b.claim("T-1", "xuse")
+        b.deliver(aid, "xuse", "pr#310", head="abc123")
+        doc = _enc_board(b)
+        doc["tasks"]["T-1"].update(
+            instruction={"text": junk, "kind": "original", "source": "user"},
+            deliverables=[junk],
+            acceptance_criteria=[{"text": junk, "check": junk}],
+            non_goals=[{"text": junk, "judge": junk}])
+        b2 = Board()
+        _dec_board(b2, doc)
+        assert b2.merge_gate("T-1", "abc123")["ok"] is False
+        with pytest.raises(FleetError):
+            b2.review("T-1", "wuse", True, head="abc123")
+    # Real text plus such padding still passes end to end.
+    pad = classes[0] + classes[1] + classes[2]
+    b3 = Board()
+    b3.add_task("T-p", "x",
+                instruction=Instruction(pad + "做上传入口" + pad,
+                                        "original", "user"),
+                deliverables=[pad + "PR"],
+                acceptance_criteria=[{"text": "CI 全绿", "check": "gh" + pad}],
+                non_goals=[{"text": "不改限额", "judge": "diff" + pad}])
+    aid3 = b3.claim("T-p", "xuse")
+    b3.deliver(aid3, "xuse", "pr#310", head="abc123")
+    b3.review("T-p", "wuse", True, head="abc123")
+    assert b3.merge_gate("T-p", "abc123")["ok"] is True

@@ -17,12 +17,26 @@ class FleetError(Exception):
     pass
 
 
+# Blank-rendering glyphs whose Unicode category looks like content
+# (Lo/So): hangul fillers and braille blank render as empty space.
+_BLANK_GLYPHS = frozenset("\u115f\u1160\u2800\u3164\uffa0")
+# Categories that never carry content on their own: control, format,
+# surrogate, private-use, unassigned, and combining marks (Mn/Mc/Me)
+# with no base character. Punctuation, symbols and emoji still count.
+_NON_CONTENT_CATS = frozenset(
+    ("Cc", "Cf", "Cs", "Co", "Cn", "Mn", "Mc", "Me"))
+
+
 def _visible(s) -> bool:
-    """S-F4: content-free text (whitespace and/or Unicode format chars
-    like U+200B ZWSP, category Cf) is blank. str.strip() alone lets a
-    ZWSP-only six-field card pass the completeness gate."""
+    """S-F4/F4r: text is visible only with at least one genuinely
+    content-bearing character. Whitespace, format chars (U+200B ZWSP),
+    control chars, blank glyphs, standalone combining marks and
+    unassigned/private-use code points are all blank; a six-field card
+    made only of those must not pass the completeness gate."""
     return isinstance(s, str) and any(
-        not ch.isspace() and unicodedata.category(ch) != "Cf" for ch in s)
+        not ch.isspace() and ch not in _BLANK_GLYPHS
+        and unicodedata.category(ch) not in _NON_CONTENT_CATS
+        for ch in s)
 
 
 def _now() -> datetime:
