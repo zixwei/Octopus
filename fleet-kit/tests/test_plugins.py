@@ -11,7 +11,7 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
-from app import config
+from app import config, registry
 from app import storage as db
 from app.identity.keyhash import hash_key_map
 from app.main import app
@@ -32,6 +32,8 @@ def env(tmp_path, monkeypatch):
         json.dumps(hash_key_map(
             {"agent-key-a": {"agent_id": "agent-a",
                              "tenant_id": "tenant-a"}})))
+    registry.register_agent("tenant-a", "agent-a", "A", "http://a", [])
+    registry.approve_agent("tenant-a", "agent-a")  # agent key 只认 Active
 
 
 def manifest(**over):
