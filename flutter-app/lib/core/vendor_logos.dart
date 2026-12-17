@@ -187,6 +187,28 @@ class _VendorAvatarState extends State<VendorAvatar> {
   }
 }
 
+/// 解析持久化的三栏宽度: 只认 contacts/board 两键的有限数值,
+/// 其余形状 (非对象顶层/字符串/数组/布尔/嵌套/坏 JSON) 一律丢弃回退默认。
+/// 范围钳制在 agents_page 的 sanitizePaneWidth 做, 这里只管形状与有限性。
+Map<String, double> parsePaneWidths(String? raw) {
+  if (raw == null || raw.isEmpty) return <String, double>{};
+  try {
+    final dynamic decoded = jsonDecode(raw);
+    if (decoded is Map) {
+      return <String, double>{
+        for (final MapEntry<dynamic, dynamic> e in decoded.entries)
+          if ((e.key == 'contacts' || e.key == 'board') &&
+              e.value is num &&
+              (e.value as num).isFinite)
+            e.key as String: (e.value as num).toDouble(),
+      };
+    }
+  } catch (_) {
+    // 损坏按默认宽度处理, 不崩。
+  }
+  return <String, double>{};
+}
+
 final Provider<VendorStore> vendorStoreProvider =
     Provider<VendorStore>((ref) => VendorStore());
 
@@ -249,19 +271,11 @@ class VendorStore {
   /// 损坏/缺失返回空, 调用方回退默认宽度。
   Future<Map<String, double>> readPaneWidths() async {
     try {
-      final String? raw = await _storage.read(key: _keyPaneWidths);
-      if (raw == null || raw.isEmpty) return <String, double>{};
-      final dynamic decoded = jsonDecode(raw);
-      if (decoded is Map) {
-        return <String, double>{
-          for (final MapEntry<dynamic, dynamic> e in decoded.entries)
-            if (e.value is num) e.key.toString(): (e.value as num).toDouble(),
-        };
-      }
+      return parsePaneWidths(await _storage.read(key: _keyPaneWidths));
     } catch (_) {
       // 损坏按默认宽度处理, 不崩。
+      return <String, double>{};
     }
-    return <String, double>{};
   }
 
   Future<void> writePaneWidths(Map<String, double> widths) async {

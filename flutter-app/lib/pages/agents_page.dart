@@ -115,7 +115,49 @@ double clampPaneWidth({
   final double room = totalWidth - otherWidth - gaps - kCenterMinWidth;
   final double hi = maxWidth < room ? maxWidth : room;
   if (hi <= kPaneMinWidth) return kPaneMinWidth;
+  if (!desired.isFinite) return kPaneMinWidth;
   return desired.clamp(kPaneMinWidth, hi).toDouble();
+}
+
+/// 存储/外部传入的栏宽先消毒: 非有限回退默认, 其余夹进 [最小, 各自最大]。
+/// boardWidth 计算 otherWidth 时必须用消毒后的 contacts, 不能用原始存储值,
+/// 否则损坏的 contacts=100 会放大 board 的 room, 把中栏压到保底以下 (F1)。
+double sanitizePaneWidth(double? value, double fallback, double maxWidth) {
+  final double v = (value == null || !value.isFinite) ? fallback : value;
+  return v.clamp(kPaneMinWidth, maxWidth).toDouble();
+}
+
+/// 三栏宽度组合定版: 先消毒两侧, board 对消毒后的 contacts 钳制,
+/// contacts 再对定版 board 钳制。总宽够时中栏 >= kCenterMinWidth。
+({double contacts, double board}) resolvePaneWidths({
+  required double totalWidth,
+  required double gaps,
+  required bool boardOpen,
+  required double? contactsOverride,
+  required double? boardOverride,
+  required double defaultContacts,
+  required double defaultBoard,
+}) {
+  final double contactsSeed =
+      sanitizePaneWidth(contactsOverride, defaultContacts, kContactsMaxWidth);
+  final double board = boardOpen
+      ? clampPaneWidth(
+          desired:
+              sanitizePaneWidth(boardOverride, defaultBoard, kBoardMaxWidth),
+          maxWidth: kBoardMaxWidth,
+          totalWidth: totalWidth,
+          otherWidth: contactsSeed,
+          gaps: gaps,
+        )
+      : defaultBoard;
+  final double contacts = clampPaneWidth(
+    desired: contactsSeed,
+    maxWidth: kContactsMaxWidth,
+    totalWidth: totalWidth,
+    otherWidth: boardOpen ? board : 0,
+    gaps: gaps,
+  );
+  return (contacts: contacts, board: board);
 }
 
 String taskStatusLabel(String status) {
@@ -1150,25 +1192,21 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                 final double gaps = boardOpen ? gap * 2 : gap;
                 final double defaultBoard =
                     constraints.maxWidth >= 1160 ? 304 : 284;
-                final double boardWidth = boardOpen
-                    ? clampPaneWidth(
-                        desired: _boardWidthOverride ?? defaultBoard,
-                        maxWidth: kBoardMaxWidth,
-                        totalWidth: constraints.maxWidth,
-                        otherWidth: _contactsWidthOverride ?? 316,
-                        gaps: gaps,
-                      )
-                    : defaultBoard;
                 final double defaultContacts = boardOpen
                     ? (constraints.maxWidth >= 1160 ? 316 : 292)
                     : 324;
-                final double contactsWidth = clampPaneWidth(
-                  desired: _contactsWidthOverride ?? defaultContacts,
-                  maxWidth: kContactsMaxWidth,
+                final ({double contacts, double board}) paneWidths =
+                    resolvePaneWidths(
                   totalWidth: constraints.maxWidth,
-                  otherWidth: boardOpen ? boardWidth : 0,
                   gaps: gaps,
+                  boardOpen: boardOpen,
+                  contactsOverride: _contactsWidthOverride,
+                  boardOverride: _boardWidthOverride,
+                  defaultContacts: defaultContacts,
+                  defaultBoard: defaultBoard,
                 );
+                final double boardWidth = paneWidths.board;
+                final double contactsWidth = paneWidths.contacts;
                 return Row(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: <Widget>[
