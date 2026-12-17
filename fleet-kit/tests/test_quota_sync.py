@@ -552,3 +552,66 @@ def test_amount_ratio_display_consistency(client):
         "acc-tiny", "acc-unknown-mag"}
     best = quota_sync.best_by_agent("tenant-a")
     assert best["fast"]["status"] == "fresh"
+
+
+def test_secret_screening_b4r_residuals(client):
+    # B4-R1..R7 (review 6392824225): short-word glue, leet forms,
+    # AWS/vendor separator variants, schemeless userinfo,
+    # confusables beyond the old fold table, short prose values,
+    # base64-encoded credentials.
+    refs = [
+        "mykey-12345678", "xpassx-12345678", "userpass-12345678",
+        "loginpass-12345678", "dbpass12345678", "xauthx-12345678",
+        "auth1-12345678", "pass1-12345678", "key1-12345678",
+        "cred1-12345678", "mykey12345678", "xkeyx-12345678",
+        "thepass-12345678", "passx-12345678", "thekey-12345678",
+        "keys-12345678", "xauth-12345678", "authx-12345678",
+        "passw-12345678", "myauth-12345678", "1key-12345678",
+        "keya-12345678", "p@55w0rd-12345678", "p455w0rd-12345678",
+        "p@55-12345678", "p455-12345678", "w0rd-12345678",
+        "A--K--I--A1234567890ABCDEF", "A/K/I/A1234567890ABCDEF",
+        "xAKIA1234567890ABCDEF", "akia1234567890abcdef",
+        "AKIA1234", "preAKIA1234567890ABCDEF",
+        "glpat_12345678abcd", "npm-12345678abcd",
+        "pypi_12345678abcd", "dop-v1-12345678abcd",
+        "user:hunter2@example.com", "admin:hunter2@db.internal",
+        "user:hunter2@host/path", "user=hunter2@host",
+        "https://:hunter2@example.com/x",
+        "A\u13daIA1234567890ABCDEF", "p\u0561ssword12345678",
+        "t\u0585ken-12345678", "passw\u0585rd-12345678",
+        "password hunter", "token abcdefg",
+        "cGFzc3dvcmQ9aHVudGVyMg==",
+    ]
+    rows = [_row("fast", 0.5, account_ref=r) for r in refs]
+    for alias in ("p@55w0rd", "p455w0rd", "p\u0561ssword",
+                  "pin", "otp", "passcode"):
+        rows.append(_row("fast", 0.5, **{alias: "hunter2"}))
+    out = quota_sync.sync("tenant-a", rows)
+    assert out["synced"] == 0, out
+    assert len(out["rejected"]) == len(rows), out
+    # Legit set stays clean, incl. M1 field names.
+    out = quota_sync.sync("tenant-a", [
+        _row("fast", 0.5, tokenizer="x", secretary="x",
+             auth0_note="x", provider="Auth0",
+             account_ref="secretary-12345678"),
+        _row("fast", 0.5, account_ref="tokenizer123",
+             provider="OAuth2"),
+        _row("fast", 0.5, account_ref="secret-manager"),
+    ])
+    assert out["synced"] == 3, out
+
+
+def test_stored_b4r_shapes_redacted_on_read(client):
+    # B4-R7: read redaction shares the write matcher.
+    for ref in ("mykey-12345678", "p@55w0rd", "hunter2",
+                "my-token-value-12345678"):
+        _insert_raw(ref, 0.5)
+    r = client.get("/dispatch/quota", headers=ADMIN)
+    assert r.status_code == 200, r.text
+    for leaked in ("mykey-12345678", "p@55w0rd", "hunter2",
+                   "my-token-value-12345678"):
+        assert leaked not in r.text
+    body = r.json()
+    assert body["degraded_count"] == 4, body
+    for snap in body["snapshots"]:
+        assert snap["account_ref"] == "[redacted]", snap
