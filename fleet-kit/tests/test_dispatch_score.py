@@ -99,19 +99,22 @@ def test_rework_recorded(client):
 def test_import_history_dedup_source_and_unknown(client):
     rows = [
         {"source": "crosswalk", "external_id": "c1", "agent_id": "fast",
-         "task_type": "REQUIRED", "event": "completed",
+         "task_type": "unclassified", "event": "completed", "verified": True,
          "created_at": "2026-12-10T00:00:00+00:00", "duration_s": 600},
-        {"source": "notion", "external_id": "n1", "agent_id": "fast",
+        {"source": "notion", "verified": True, "task_type": "unclassified", "external_id": "n1", "agent_id": "fast",
          "event": "completed", "created_at": "2026-12-11T00:00:00+00:00"},
-        {"source": "feishu", "external_id": "f1", "agent_id": "fast",
+        {"source": "feishu", "verified": True, "task_type": "unclassified", "external_id": "f1", "agent_id": "fast",
          "event": "completed", "created_at": "2026-12-12T00:00:00+00:00"},
-        {"source": "google-drive", "external_id": "g1", "agent_id": "fast",
+        {"source": "google-drive", "verified": True, "task_type": "unclassified", "external_id": "g1", "agent_id": "fast",
          "event": "failed", "created_at": "2026-12-13T00:00:00+00:00"},
         {"source": "notion", "external_id": "n2", "agent_id": "fast",
          "event": "unknown", "created_at": "2026-12-13T00:00:00+00:00"},
-        {"source": "telegram", "external_id": "tg848", "agent_id": "wuse",
+        {"source": "telegram", "verified": True, "external_id": "tg848", "agent_id": "wuse",
          "task_type": "telegram-review", "event": "completed",
          "created_at": "2026-12-12T23:39:44+00:00"},
+        {"source": "crosswalk", "external_id": "c3", "agent_id": "fast",
+         "task_type": "unclassified", "event": "completed",
+         "created_at": "2026-12-13T00:00:00+00:00"},
         {"source": "crosswalk", "external_id": "c2",
          "event": "completed", "created_at": "2026-12-13T00:00:00+00:00"},
     ]
@@ -119,7 +122,8 @@ def test_import_history_dedup_source_and_unknown(client):
                     headers=ADMIN)
     assert r.status_code == 200, r.text
     body = r.json()
-    assert body["imported"] == 5 and len(body["rejected"]) == 2
+    assert body["imported"] == 5 and len(body["rejected"]) == 3
+    assert any("unverified" in x["reason"] for x in body["rejected"])
     # Re-import same rows: all deduped, no double count.
     r = client.post("/dispatch/import-history", json={"rows": rows},
                     headers=ADMIN)

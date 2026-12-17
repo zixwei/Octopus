@@ -31,3 +31,22 @@ only, coordinator approves before dispatch.
   the Crosswalk set are dropped. Result: 52 telegram rows
   (3 dispatched, 40 completed, 9 rework) appended to the backfill
   dataset (1356 crosswalk + 52 telegram = 1408 rows).
+
+- Verified-before-counted (owner order 2026-12-17): historical rows
+  are verified against their source before recording or counting.
+  Import accepts only `verified: true` rows; unverified rows and
+  placeholder task types are rejected and reported; scoring reads
+  verified rows only. Live Hub events are first-party observations
+  and recorded verified.
+- Verification pass 2026-12-17 over the 1408-row set (1356 crosswalk
+  + 52 telegram) plus the Notion Agent-Fleet board (63 cards, read
+  live via the Notion connector): crosswalk agent/time/duration all
+  matched card originals; the REQUIRED task_type placeholder was
+  unverified and relabeled `unclassified` (never used for per-type
+  recommendation); 238 crosswalk rows assigned to owner/hub/user
+  were excluded from agent stats. Telegram 52 rows matched archive
+  originals. Notion: 54 dispatched rows verified (assignee +
+  created time); 39 done cards have no verified completion
+  timestamp and 9 cards have no assignee, all excluded and listed
+  separately. Verified dataset: 1224 rows (1118 crosswalk,
+  52 telegram, 54 notion); unverified list kept apart, never counted.

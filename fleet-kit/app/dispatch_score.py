@@ -33,6 +33,7 @@ def ensure_table(conn):
             rework_count INTEGER NOT NULL DEFAULT 0,
             source TEXT NOT NULL DEFAULT 'hub',
             external_id TEXT NOT NULL DEFAULT '',
+            verified INTEGER NOT NULL DEFAULT 0,
             created_at TEXT NOT NULL
         )"""
     )
@@ -65,10 +66,10 @@ def record(tenant_id, task_id, agent_id, task_type, event,
         ensure_table(conn)
         conn.execute(
             "INSERT INTO dispatch_ledger (tenant_id, task_id, agent_id,"
-            " task_type, event, duration_s, rework_count, created_at)"
-            " VALUES (?,?,?,?,?,?,?,?)",
+            " task_type, event, duration_s, rework_count, verified,"
+            " created_at) VALUES (?,?,?,?,?,?,?,?,?)",
             (tenant_id, task_id, agent_id, task_type or "REQUIRED",
-             event, duration_s, int(rework_count or 0), ts),
+             event, duration_s, int(rework_count or 0), 1, ts),
         )
         conn.commit()
 
@@ -104,7 +105,8 @@ def _rows(tenant_id, window_days):
         ensure_table(conn)
         cur = conn.execute(
             "SELECT agent_id, task_type, event, duration_s, rework_count"
-            " FROM dispatch_ledger WHERE tenant_id=? AND created_at>=?",
+            " FROM dispatch_ledger WHERE tenant_id=? AND created_at>=?"
+            " AND verified=1",
             (tenant_id, since),
         )
         return cur.fetchall()
@@ -189,6 +191,14 @@ def import_history(tenant_id, rows):
     reported, never guessed; unknown outcome stays unknown (no row
     invented); re-importing the same (source, external_id, event)
     dedups via the unique index. Returns counts + rejected reasons.
+
+    Owner order 2026-12-17: historical data is verified against its
+    source before it is recorded or counted. Import therefore accepts
+    only rows explicitly marked verified=true (checked row by row
+    against the original board/message); unverified rows are rejected
+    and reported, never stored, and scoring reads verified rows only.
+    A placeholder task_type (REQUIRED/empty) is an unverified claim
+    and is likewise rejected: label honestly (e.g. unclassified).
     """
     imported = deduped = 0
     rejected = []
@@ -203,6 +213,12 @@ def import_history(tenant_id, rows):
             if not (source and external_id and agent_id and created_at):
                 rejected.append({"index": i, "reason": "missing source/external_id/agent_id/created_at"})
                 continue
+            if row.get("verified") is not True:
+                rejected.append({"index": i, "reason": "unverified row; verify against source before import"})
+                continue
+            if str(row.get("task_type") or "").strip() in ("", "REQUIRED"):
+                rejected.append({"index": i, "reason": "unverified task_type placeholder; label honestly"})
+                continue
             if event not in EVENTS:
                 rejected.append({"index": i, "reason": f"unknown event {event!r}; outcome unknown, not guessed"})
                 continue
@@ -214,11 +230,12 @@ def import_history(tenant_id, rows):
             cur = conn.execute(
                 "INSERT OR IGNORE INTO dispatch_ledger (tenant_id, task_id,"
                 " agent_id, task_type, event, duration_s, rework_count,"
-                " source, external_id, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                " source, external_id, verified, created_at)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                 (tenant_id, external_id, agent_id,
                  str(row.get("task_type") or "REQUIRED"), event,
                  row.get("duration_s"), int(row.get("rework_count") or 0),
-                 source, external_id, created_at),
+                 source, external_id, 1, created_at),
             )
             if cur.rowcount:
                 imported += 1
