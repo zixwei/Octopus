@@ -68,6 +68,18 @@ _CONFUSABLES = str.maketrans({
     "ɡ": "g", "α": "a", "ε": "e", "ι": "i", "κ": "k", "ν": "v",
     "ο": "o", "ρ": "p", "τ": "t", "υ": "u", "χ": "x", "ω": "w",
     "0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t",
+    # Small-capital / IPA lookalikes NFKC does not fold
+    # (#ugnx47 self-probe: ᴄhatgpt, ɢrok, curꜱor, chɑtgpt).
+    "ᴀ": "a", "ʙ": "b", "ᴄ": "c", "ᴅ": "d", "ᴇ": "e", "ꜰ": "f",
+    "ɢ": "g", "ʜ": "h", "ɪ": "i", "ᴊ": "j", "ᴋ": "k", "ʟ": "l",
+    "ᴍ": "m", "ɴ": "n", "ᴏ": "o", "ᴘ": "p", "ʀ": "r", "ꜱ": "s",
+    "ᴛ": "t", "ᴜ": "u", "ᴠ": "v", "ᴡ": "w", "ʏ": "y", "ᴢ": "z",
+    "ɑ": "a", "ɐ": "a",
+    # Squared / negative-squared capitals (🅒ursor) -- NFKC
+    # leaves them as symbols, so map the blocks explicitly.
+    **{chr(0x1F130 + i): chr(ord("a") + i) for i in range(26)},
+    **{chr(0x1F150 + i): chr(ord("a") + i) for i in range(26)},
+    **{chr(0x1F170 + i): chr(ord("a") + i) for i in range(26)},
 })
 
 
@@ -90,6 +102,8 @@ def _normalize(product) -> str:
     if not isinstance(product, str):
         return ""
     value = unicodedata.normalize("NFKC", product)
+    # Strip (c)/(r)/TM before NFKD decomposes TM into letters.
+    value = value.translate(str.maketrans("", "", "©®™"))
     value = unicodedata.normalize("NFKD", value)
     value = "".join(
         ch for ch in value
@@ -98,7 +112,9 @@ def _normalize(product) -> str:
     value = value.translate(_CONFUSABLES)
     while True:
         stripped = re.sub(r"\s*\([^)]*\)\s*$", "", value).strip()
-        if stripped == value:
+        # "(chatgpt)" is the whole label, not a qualifier:
+        # stripping it to "" would let it impersonate (#ugnx47).
+        if stripped == value or not stripped:
             break
         value = stripped
     value = re.sub(r"[^a-z0-9]+", " ", value)

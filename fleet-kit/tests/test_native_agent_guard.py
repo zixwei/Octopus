@@ -242,6 +242,11 @@ FOLD_SPELLINGS = [
     ("Ｇｒｏｋ Ｂｏｔ", "grok-bot"), ("GrokBotAPI", "grok-bot"),
     ("Cursor.AI", "cursor"), ("Ｃｕｒｓｏｒ", "cursor"),
     ("CursorAI", "cursor"), ("Curs0r", "cursor"),
+    # #ugnx47 self-probe residual bypasses on ed675a6.
+    ("\u1d04hatgpt", "chatgpt"), ("ch\u0251tgpt", "chatgpt"),
+    ("(chatgpt)", "chatgpt"), ("\u0262rok", "grok"),
+    ("cur\ua731or", "cursor"), ("\U0001f152ursor", "cursor"),
+    ("chat\u0262pt", "chatgpt"), ("chatgpt\u00a9", "chatgpt"),
 ]
 
 
