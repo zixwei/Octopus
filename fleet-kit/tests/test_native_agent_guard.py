@@ -753,3 +753,65 @@ def test_dp_enumeration_equivalence_fuzz():
                 in native_agents._compact_forms(label)
                 if form in native_agents._COMPACT_TO_KEY}
         assert native_agents._dp_alias_forms(label) == enum, label
+
+
+# #304 wuse re-review residual F1-F3 on aeaa90c: digit-leet
+# qualifier x symbol residue, symbol prefix x multiword
+# qualifier, digit-glued word boundary shield.
+FAIL304_F_SPELLINGS = [
+    # F1 digit-leet qualifier word, residue either side.
+    ("ChatGPT 0penAI@", "chatgpt"),
+    ("ChatGPT Op3nAI @@@@@@@@@", "chatgpt"),
+    ("Grok xA1@", "grok"),
+    ("ChatGPT @0penAI", "chatgpt"),
+    ("ChatGPT 0penAI)", "chatgpt"),
+    ('ChatGPT 0penAI"', "chatgpt"),
+    # F2 symbol prefix, multiword qualifier phrase.
+    ("ChatGPT @Open AI", "chatgpt"),
+    ("Grok @x AI", "grok"),
+    ("Cursor @AI Editor", "cursor"),
+    ("ChatGPT @@Open AI", "chatgpt"),
+    # F3 digit shield between product and qualifier word.
+    ("Codex0 CLI", "codex"),
+    ("\u20acodex0 CLI", "codex"),
+    ("Chat0 GPT", "chatgpt"),
+    ("\u20achat0 GPT", "chatgpt"),
+    ("Cursor0 AI", "cursor"),
+    ("OpenAI0 ChatGPT", "chatgpt"),
+    ("\u20acodex 0CLI", "codex"),
+    ("OpenAI 0\u20achatGPT", "chatgpt"),
+    ("ChatGPT OpenAI) (xAI) 777777777", "chatgpt"),
+    ("ChatGPT0 (OpenAI)", "chatgpt"),
+    ("ChatGPT 0@OpenAI", "chatgpt"),
+    # Minor residuals: PUA separator, mark tails.
+    ("ChatGPT\ue000OpenAI@", "chatgpt"),
+    ("ChatGPT OpenAI\ufe0f", "chatgpt"),
+    ("ChatGPT OpenAI\u0301", "chatgpt"),
+]
+
+
+def test_native_fail304_f_spellings_recognized():
+    for spelling, key in FAIL304_F_SPELLINGS:
+        assert native_agents.native_product_key(spelling) == key, \
+            spelling
+    # Version-like digit tails and bare tails stay legit:
+    # the shield needs a following word, a qualifier word
+    # needs a letter, a digit token between separators is
+    # a version, not a shield.
+    for other in ("ChatGPT 4", "ChatGPT4", "Cursor7",
+                  "Cursor7@", "ChatGPT 4@",
+                  "ChatGPT 777777777", "Cursor777777777",
+                  "ChatGPT extra", "ChatGPT (OpenAI) extra",
+                  "Cursor's Editor", "Cursor's",
+                  "Codex 0 CLI", "0Codex", "ChatGPT-4",
+                  "Cursor AI 777", "Notes (draft) final"):
+        assert native_agents.native_product_key(other) == "", other
+
+
+def test_dp_suffix_f_qualifier_equivalence():
+    # F1/F2/F3 suffixes strip in the DP closure too.
+    for suffix in (" 0penAI@", " @Open AI",
+                   " OpenAI) (xAI) 777777777"):
+        assert native_agents._dp_suffix_strippable(suffix), suffix
+    assert not native_agents._dp_suffix_strippable(" 777")
+    assert not native_agents._dp_suffix_strippable(" extra")
