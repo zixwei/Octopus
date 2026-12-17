@@ -679,6 +679,8 @@ const Map<String, String> kEnglishStrings = <String, String>{
   '展开全局看板': 'Expand global dashboard',
   '工作中': 'Working',
   '工作中 · halfway': 'Working · halfway',
+  '工作中 · 卡住待解': 'Working · blocked',
+  '工作中 · 持有租约 {0}': 'Working · holds lease {0}',
   '工作区 · 用户': 'Workspace · User',
   '工作区和页面即可, 可再连第二个工作区。也可以粘贴令牌连接: ': 'Workspace and page are enough; you can connect a second workspace later. You can also paste a token to connect: ',
   '工作台': 'Workbench',

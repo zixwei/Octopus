@@ -934,10 +934,21 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
     final AgentState state = _stateOf(agent);
     switch (state) {
       case AgentState.running:
-        final TaskItem task = _tasks.firstWhere(
+        final Iterable<TaskItem> doing = _tasks.where(
           (TaskItem t) => t.agentId == agent.agentId && t.status == 'working',
         );
-        return trf('正在做: {0}', <Object?>[task.title.isEmpty ? task.taskId : task.title]);
+        if (doing.isNotEmpty) {
+          final TaskItem task = doing.first;
+          return trf('正在做: {0}',
+              <Object?>[task.title.isEmpty ? task.taskId : task.title]);
+        }
+        if (agent.heartbeatStatus.toLowerCase() == 'blocked') {
+          return tr('工作中 · 卡住待解');
+        }
+        if (agent.leaseTaskId.isNotEmpty) {
+          return trf('工作中 · 持有租约 {0}', <Object?>[agent.leaseAttemptId]);
+        }
+        return tr('工作中');
       case AgentState.waiting:
         final Iterable<Approval> pending = _approvals.where(
           (Approval a) => a.status == 'pending' && a.target == agent.agentId,

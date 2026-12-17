@@ -43,5 +43,23 @@ AgentState deriveAgentState(
   final bool working = tasks.any(
     (TaskItem t) => t.agentId == agent.agentId && t.status == 'working',
   );
-  return working ? AgentState.running : AgentState.idle;
+  if (working) return AgentState.running;
+  // 队员在自己会话/Crosswalk 忙时没有 Hub working 任务, 靠 fleet 心跳
+  // (G-35 working/blocked, 最长 30 分钟一报) 和未到期租约判定忙碌,
+  // 否则三人都在干活却全显示空闲。心跳过期不算忙, 防旧状态冒充。
+  final String hb = agent.heartbeatStatus.toLowerCase();
+  if (hb == 'working' || hb == 'blocked') {
+    final DateTime? at = agent.heartbeatAt;
+    if (at == null ||
+        DateTime.now().toUtc().difference(at.toUtc()) <=
+            const Duration(minutes: 35)) {
+      return AgentState.running;
+    }
+  }
+  if (agent.leaseTaskId.isNotEmpty &&
+      (agent.leaseExpiresAt == null ||
+          agent.leaseExpiresAt!.isAfter(DateTime.now()))) {
+    return AgentState.running;
+  }
+  return AgentState.idle;
 }

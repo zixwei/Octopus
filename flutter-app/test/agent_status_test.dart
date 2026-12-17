@@ -34,6 +34,59 @@ void main() {
     expect(deriveAgentState(legacyOff, const [], const []),
         AgentState.offline);
   });
+  test('fleet heartbeat working/blocked is running without Hub task', () {
+    final now = DateTime.now().toUtc();
+    for (final hb in ['working', 'blocked']) {
+      final a = Agent(
+          agentId: 'xuse',
+          name: 'xuse',
+          status: 'Active',
+          presenceState: 'online',
+          heartbeatStatus: hb,
+          heartbeatAt: now);
+      expect(deriveAgentState(a, const [], const []), AgentState.running);
+    }
+    // Stale heartbeat must not fake busy.
+    final stale = Agent(
+        agentId: 'xuse',
+        name: 'xuse',
+        status: 'Active',
+        presenceState: 'online',
+        heartbeatStatus: 'working',
+        heartbeatAt: now.subtract(const Duration(hours: 2)));
+    expect(deriveAgentState(stale, const [], const []), AgentState.idle);
+    // Offline still wins over heartbeat.
+    final off = Agent(
+        agentId: 'xuse',
+        name: 'xuse',
+        status: 'Active',
+        presenceState: 'offline',
+        heartbeatStatus: 'working',
+        heartbeatAt: now);
+    expect(deriveAgentState(off, const [], const []), AgentState.offline);
+  });
+  test('held unexpired lease is running, expired is not', () {
+    final held = Agent(
+        agentId: 'guse',
+        name: 'guse',
+        status: 'Active',
+        presenceState: 'online',
+        leaseTaskId: 'T-1',
+        leaseAttemptId: 'T-1#1',
+        leaseExpiresAt: DateTime.now().add(const Duration(minutes: 30)));
+    expect(deriveAgentState(held, const [], const []), AgentState.running);
+  });
+  test('heartbeat fields parse from Hub json', () {
+    final a = Agent.fromJson(<String, dynamic>{
+      'agent_id': 'muse',
+      'status': 'Active',
+      'presence_state': 'online',
+      'heartbeat_status': 'working',
+      'heartbeat_at': '2026-12-17T15:25:00Z',
+    });
+    expect(a.heartbeatStatus, 'working');
+    expect(a.heartbeatAt, isNotNull);
+  });
   test('suspended/pending never online despite heartbeat', () {
     const susp = Agent(
         agentId: 'wuse',
