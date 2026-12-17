@@ -380,7 +380,7 @@ def _stars_of(entry: dict) -> int | None:
         if raw is None:
             continue
         if isinstance(raw, bool) or not isinstance(raw, int) or raw < 0:
-            return None
+            continue  # 首个键畸形不放弃, 后续键可能有合法值
         return min(raw, MAX_STARS)
     return None
 
@@ -391,6 +391,9 @@ def _entry_view(entry: dict, score: int | None = None) -> dict:
     view = {k: entry.get(k) for k in
             ("slug", "name", "description", "category", "tags", "url", "md",
              "bytes", "sha256", "hash", "size")}
+    # name 同 risk 归一为 str: list/dict 原样透出会让落库绑定/UI 崩。
+    view["name"] = entry.get("name") if isinstance(
+        entry.get("name"), str) else ""
     view["risk"] = _risk_view(entry)
     view["stars"] = _stars_of(entry)
     view["dangerous"] = is_dangerous_risk(entry.get("risk"))

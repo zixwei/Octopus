@@ -231,3 +231,39 @@ def test_risk_non_string_fail_closed(env):
         assert inst["risk_acknowledged"] is True
     finally:
         INDEX["skills"].pop()
+
+
+def test_stars_malformed_first_key_falls_through_and_name_normalized(env):
+    # 首个星标键畸形时看后续键, 不直接判未知。
+    assert skillpedia._stars_of(
+        {"stars": "42", "star_count": 7}) == 7
+    assert skillpedia._stars_of(
+        {"stars": -1, "stargazers_count": 10**30}) == skillpedia.MAX_STARS
+    assert skillpedia._stars_of({"stars": True, "star_count": "x"}) is None
+    # risk 大小写/空白矩阵 + name 非字符串归一 (不 500)。
+    for bad in ("HIGH", " critical ", "Severe"):
+        assert skillpedia.is_dangerous_risk(bad) is True, bad
+    INDEX["skills"].append(
+        {"slug": "list-name", "name": ["x"], "description": "x",
+         "category": "misc", "tags": [], "risk": "low", "stars": 3,
+         "md": "https://example.test/api/skills/video-editing.md",
+         "sha256": MD_SHA, "bytes": len(MD.encode())})
+    try:
+        out = skillpedia.search("list-name")
+        assert out["results"][0]["name"] == ""
+        r = env.post("/skills/list-name/install",
+                     json={"agent_id": "agent-a"}, headers=TENANT)
+        assert r.status_code == 200, r.text
+        assert r.json()["installs"][0]["name"] == ""
+    finally:
+        INDEX["skills"].pop()
+
+
+def test_dangerous_block_writes_audit(env):
+    r = env.post("/skills/shell-wipe/install",
+                 json={"agent_id": "agent-a"}, headers=TENANT)
+    assert r.status_code == 409, r.text
+    assert env.get("/skills/installed", headers=TENANT).json()["count"] == 0
+    audit_text = env.get("/audit", headers=TENANT).text
+    assert "skill.install_blocked" in audit_text
+    assert "shell-wipe" in audit_text

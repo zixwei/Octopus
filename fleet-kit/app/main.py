@@ -1510,6 +1510,12 @@ def skillpedia_install(slug: str, body: SkillInstallIn,
         raise HTTPException(status_code=502, detail=str(e))
     skill = detail["skill"]
     if skill.get("dangerous") and not body.acknowledge_risk:
+        # 拦截也要留审计: 谁试图装什么危险技能被拦, 事后可查。
+        audit.record(tenant_id, "skill.install_blocked", slug,
+                     {"agents": agent_ids, "risk": skill.get("risk"),
+                      "stars": skill.get("stars"),
+                      "sha256": detail["integrity"].get("sha256"),
+                      "principal": audit.principal(auth)})
         raise HTTPException(status_code=409, detail={
             "code": "dangerous_skill_blocked",
             "slug": slug, "risk": skill.get("risk"),

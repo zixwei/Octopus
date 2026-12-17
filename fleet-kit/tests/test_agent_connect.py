@@ -1239,3 +1239,21 @@ def test_skills_install_snapshot_pin_refuses_raced_content(
     assert mod.cmd_skills_install(args) == 1
     assert not (tmp_path / "demo-skill" / "SKILL.md").exists()
     assert "snapshot sha256 mismatch" in capsys.readouterr().err
+
+
+def test_skills_sync_malformed_installs_shapes(monkeypatch, capsys, tmp_path):
+    """installs 形状畸形不崩: 非 list 整体 fail-closed, list 内
+    string/null/int 条目逐条跳过计数, 不落任何文件。"""
+    payload = _skill_payload()
+    for installs in ("nope", {"slug": "demo-skill"}, 42, None, True):
+        mod = _load()
+        monkeypatch.setattr(
+            mod, "request",
+            lambda *a, _i=installs, **k: (200, {"installs": _i}))
+        args = SimpleNamespace(dir=str(tmp_path), json=False)
+        assert mod.cmd_skills_sync(args) == 1, installs
+        assert "malformed installs" in capsys.readouterr().err
+    mod = _sync_with(monkeypatch, ["x", None, 7], payload)
+    args = SimpleNamespace(dir=str(tmp_path), json=False)
+    assert mod.cmd_skills_sync(args) == 1
+    assert not (tmp_path / "demo-skill" / "SKILL.md").exists()

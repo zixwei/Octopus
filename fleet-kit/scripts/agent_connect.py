@@ -963,6 +963,12 @@ def cmd_skills_sync(args) -> int:
     if status != 200 or args.json:
         return emit(status, data)
     installs = data.get("installs", []) if isinstance(data, dict) else []
+    if not isinstance(installs, list):
+        # Hub 返回形状畸形 (string/dict/int/null): 不崩, fail-closed。
+        print("agent_connect: malformed installs payload "
+              f"({type(installs).__name__}); nothing synced",
+              file=sys.stderr)
+        return 1
     parent = os.path.abspath(
         os.path.expanduser(args.dir or DEFAULT_SKILLS_DIR))
     seen, done, skipped, failed = set(), 0, 0, 0
