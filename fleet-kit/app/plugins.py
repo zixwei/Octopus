@@ -288,8 +288,8 @@ def uninstall(tenant_id: str, plugin_id: str) -> dict:
             "DELETE FROM plugin_installs WHERE tenant_id=? AND plugin_id=?",
             (tenant_id, plugin_id))
         conn.commit()
-    if cur.rowcount == 0:
-        raise PluginError(404, f"plugin not installed: {plugin_id}")
+        if cur.rowcount == 0:
+            raise PluginError(404, f"plugin not installed: {plugin_id}")
     return {"plugin_id": plugin_id, "uninstalled": True}
 
 
