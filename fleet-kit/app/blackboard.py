@@ -597,10 +597,17 @@ def create_blackboard_post(
             mention_level=mention_level,
         )
     except Exception:
-        policy_gate.refund_confirm(
+        policy_gate.burn_confirm(
             tenant_id=auth["tenant_id"], tool="post_blackboard",
             approval_id=consumed)
         raise
+    if consumed and result.get("stored") is False:
+        # Duplicate client_idempotency_key: no new post, no dispatch,
+        # so the grant bought no effect; refund it for a retry with a
+        # new key instead of burning it silently.
+        policy_gate.refund_no_effect_confirm(
+            tenant_id=auth["tenant_id"], tool="post_blackboard",
+            approval_id=consumed)
     if downgrade:
         result = {**result, **downgrade}
     return result

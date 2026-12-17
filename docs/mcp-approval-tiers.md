@@ -9,10 +9,10 @@ gate by switching surface. Evaluation is fail-closed and in this order:
 
 | Tier | Meaning | Examples |
 | --- | --- | --- |
-| DENY | Blacklisted, never runs through MCP and cannot be approved | delete/remove/close/destroy account/tenant/user, cancel subscription (incl. `subscription_cancellation`), payment/checkout/charge/refund, password change/reset (either word order, plural/stem forms), credential/secret export, purge/wipe; unknown tools; agent `kind=rule` blackboard posts (owner-only) |
+| DENY | Blacklisted, never runs through MCP and cannot be approved | delete/remove/close/destroy account/tenant/user, cancel subscription (incl. `subscription_cancellation`), payment/checkout/charge/refund, password change/reset (either word order, plural/stem forms), credential/secret export, purge/wipe, chargeback/payout; filler-word (`reset_my_password`, `export_all_credentials`, `delete_the_account`, `cancel_my_subscription`), joined (`passwordresetrequest`, `deleteaccountnow`, `accountdeletion`), `pwd_reset`, fullwidth and homoglyph spellings match after NFKC + homoglyph normalization; `charge_calculator`/`repayment_report` stay ALLOW; unknown tools; agent `kind=rule` blackboard posts (owner-only) |
 | DENY (emergency stop) | Operator kill switch: any non-empty `OCTOPUS_MCP_EMERGENCY_STOP` value outside `{0,false,no,off}` blocks every non-read MCP tool and every agent-credential REST write; reads and tenant/operator credentials keep working | set on the Hub host only, read on every call, shown as `emergency_stop` in `GET /mcp` and as `deny` in `tools/list`; flipping it changes the Hub process environment, so it takes a restart/redeploy |
 | CONFIRM | High-risk variant; needs a granted, unused, single-use approval (30-minute TTL after the human decision) bound to operation + full SHA-256 hash of the exact effective payload + exact requester | `send_task` at effective `level=urgent` (explicit, or omitted where it resolves urgent for tenant/console callers), `update_task_status` to `cancelled`, `post_blackboard` pinned `kind=rule`; REST agent equivalents: urgent `POST /tasks` (single/batch/relay/fleet card), task cancel, urgent task message, explicit urgent group message |
-| CONFIRM (downgrade) | Mention-driven urgent dispatch: without a granted approval the post/message still lands, but mention dispatch and wake cap at `normal` (the same effect as an ALLOW normal dispatch) and the response carries `policy_downgraded_to: "normal"` plus the pending `approval_id` for the urgent variant | `post_blackboard` / `group_send` with explicit or in-text mentions (incl. `@all`), plain tenant/console group messages (urgent to every member by default), REST agent blackboard/group mentions |
+| CONFIRM (downgrade) | Mention-driven urgent dispatch: without a granted approval the post/message still lands, but mention dispatch and wake cap at `normal` (the same effect as an ALLOW normal dispatch) and the response carries `policy_downgraded_to: "normal"` plus the pending `approval_id` for the urgent variant | `post_blackboard` / `group_send` with explicit or in-text mentions (incl. `@all`/`@everyone`/`@全体`, detected with the same `app.mentions` parser the services expand with; code spans/URLs/emails never count), plain tenant/console group messages (urgent to every member by default), REST agent blackboard/group mentions |
 | ALLOW | Known tool, ordinary arguments | reads, normal dispatch, messages, heartbeat, handoffs |
 
 Scope notes:
@@ -43,19 +43,26 @@ Scope notes:
    `POST /approvals/{approval_id}/approve` (agents can never approve
    their own request; blacklisted operations are refused at creation
    and re-checked at decide time, so no approval row can authorize one;
-   hand-made `mcp.*`/`rest.*` approvals are reserved).
+   hand-made `mcp.*`/`rest.*` approvals are reserved, checked on the
+   normalized name so `MCP.send_task` cannot pose either).
 3. The same requester retries the identical call with `approval_id`
    set (for mention variants, with a new `client_idempotency_key`).
-   The approval is consumed exactly once before execution and refunded
-   if the handler then fails; replay, a different payload, a different
-   requester, or an expired grant is refused with a fresh
-   `approval_required`.
+   The approval is consumed exactly once before execution and is never
+   refunded if the handler then fails: arguments are validated before
+   consumption, and a post-consume failure may have landed a partial
+   effect (task created, then wake raised; first batch subtask
+   created, then the second failed), so the grant stays spent and a
+   retry needs a fresh approval. The one refund is a proven no-effect
+   blackboard duplicate (`stored=false`, no dispatch). Replay, a
+   different payload, a different requester, or an expired grant is
+   refused with a fresh `approval_required`.
 
 `tools/list` advertises each tool's current tier as
 `_meta["octopus/approvalTier"]` (non-read tools show `deny` while the
 emergency stop is active). Every DENY and CONFIRM decision is written
 to the audit log (`mcp.policy.deny`, `mcp.policy.approval_required`,
-`mcp.policy.confirm_consumed`, `mcp.policy.confirm_refunded`) with the
+`mcp.policy.confirm_consumed`, `mcp.policy.confirm_burned_on_failure`,
+`mcp.policy.confirm_refunded_no_effect`) with the
 bound target hash only, never the payload text.
 
 Design note: this borrows only the policy-table idea (three tiers +

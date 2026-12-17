@@ -76,7 +76,9 @@ def consume_approval(approval_id):
 
 
 def unconsume_approval(approval_id):
-    """Refund a consumed grant after a handler failure (policy_gate)."""
+    """Refund a consumed grant after a proven no-effect duplicate
+    (policy_gate.refund_no_effect_confirm). Handler failures never
+    refund: the grant stays spent."""
     return db.unconsume_approval(approval_id)
 
 

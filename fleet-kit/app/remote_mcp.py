@@ -565,8 +565,9 @@ def _enforce_mcp_policy(name: str, args: dict, auth: dict) -> dict:
     variants (urgent send_task, cancel, pinned rule) need a granted,
     unused, unexpired approval bound to (operation, exact payload
     target, exact requester); the approval is consumed here, exactly
-    once, after argument validation and before execution, and refunded
-    by the caller if the handler then fails. Mention-dispatch variants
+    once, after argument validation and before execution, and stays
+    spent if the handler then fails (it may have landed a partial
+    effect; refunding would duplicate it on retry). Mention variants
     (post_blackboard/group_send) downgrade to normal without a grant
     and return the pending approval for the urgent variant in the
     context. Returns the policy context for _call_tool.
@@ -1185,6 +1186,17 @@ async def remote_mcp_rpc(request: Request):
         try:
             policy_ctx = _enforce_mcp_policy(tool_name, tool_args, auth)
             data = _call_tool(tool_name, tool_args, auth, policy_ctx)
+            if (tool_name == "post_blackboard"
+                    and isinstance(data, dict)
+                    and data.get("stored") is False
+                    and policy_ctx.get("consumed_approval_id")):
+                # Duplicate folded into the existing post: no new
+                # dispatch happened, so the grant was not spent on
+                # any effect and can be retried with a new
+                # client_idempotency_key.
+                policy_gate.refund_no_effect_confirm(
+                    tenant_id=auth["tenant_id"], tool=tool_name,
+                    approval_id=policy_ctx["consumed_approval_id"])
             structured = data if isinstance(data, dict) else {"value": data}
             return JSONResponse(
                 _jsonrpc_ok(
@@ -1224,12 +1236,12 @@ async def remote_mcp_rpc(request: Request):
                 )
             )
         except KeyError as exc:
-            policy_gate.refund_confirm(
+            policy_gate.burn_confirm(
                 tenant_id=auth["tenant_id"], tool=tool_name,
                 approval_id=policy_ctx.get("consumed_approval_id"))
             return JSONResponse(_jsonrpc_err(req_id, -32601, str(exc)))
         except (ValueError, HTTPException) as exc:
-            policy_gate.refund_confirm(
+            policy_gate.burn_confirm(
                 tenant_id=auth["tenant_id"], tool=tool_name,
                 approval_id=policy_ctx.get("consumed_approval_id"))
             detail = exc.detail if isinstance(exc, HTTPException) else str(exc)
@@ -1251,7 +1263,7 @@ async def remote_mcp_rpc(request: Request):
                 )
             )
         except Exception:
-            policy_gate.refund_confirm(
+            policy_gate.burn_confirm(
                 tenant_id=auth["tenant_id"], tool=tool_name,
                 approval_id=policy_ctx.get("consumed_approval_id"))
             raise

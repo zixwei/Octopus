@@ -6,9 +6,14 @@ a grant is spendable only by the exact requester it was requested by
 for every agent in the tenant), only for the exact operation + bound
 payload target, only once (atomic consume), and only within
 mcp_policy.APPROVAL_TTL of the human decision. Callers validate their
-arguments before calling enforce_confirm, and refund_confirm if the
-handler then fails, so a grant is never burned by a call that could
-not execute.
+arguments before calling enforce_confirm, so an invalid call burns
+nothing. Once consumed, a grant is never refunded on handler failure
+(burn_confirm): the handler may already have produced a partial
+effect (task created, then wake raised; first batch subtask created,
+then the second failed), and refunding would let one grant produce
+duplicate urgent effects on retry. The caller needs a fresh approval
+to retry. The one refund is refund_no_effect_confirm, for a proven
+no-effect duplicate (stored=false, no dispatch).
 """
 from app import approvals as approvals_service
 from app import mcp_policy
@@ -65,7 +70,8 @@ def enforce_confirm(*, tenant_id, requested_by, tool, operation, target,
                     reason, approval_id) -> str:
     """Consume a granted approval for this exact effect, or raise
     PolicyRefusal with a (reused) pending approval id. Returns the
-    consumed approval id; refund it if the handler then fails."""
+    consumed approval id; it stays spent even if the handler then
+    fails (see burn_confirm)."""
     if isinstance(approval_id, str) and approval_id.strip():
         row = approvals_service.get_approval(
             approval_id.strip(), tenant_id=tenant_id)
@@ -123,14 +129,27 @@ def try_consume_confirm(*, tenant_id, requested_by, tool, operation,
     return None, pending["approval_id"]
 
 
-def refund_confirm(*, tenant_id, tool, approval_id) -> None:
-    """Give a consumed grant back when the handler failed after the
-    gate, so validation/handler failures do not burn approvals. The
-    grant stays single-use: it was held (used=1) for the whole handler
-    execution, so no concurrent replay could spend it meanwhile."""
+def burn_confirm(*, tenant_id, tool, approval_id) -> None:
+    """Record that a consumed grant stays spent after a handler
+    failure. Deliberately no unconsume: validate-then-consume already
+    covers pre-effect failures, and any post-consume failure may have
+    landed a partial effect, so refunding would break single-use
+    (one grant, duplicate urgent effects on retry)."""
+    if not approval_id:
+        return
+    _audit(tenant_id, "mcp.policy.confirm_burned_on_failure", tool, {
+        "tool": tool, "approval_id": approval_id,
+    })
+
+
+def refund_no_effect_confirm(*, tenant_id, tool, approval_id) -> None:
+    """Give a consumed grant back only when the handler provably
+    produced no effect: a duplicate folded into an existing post
+    (stored=false, dispatched_tasks empty). The caller can then retry
+    with a new client_idempotency_key for the urgent dispatch."""
     if not approval_id:
         return
     if approvals_service.unconsume_approval(approval_id):
-        _audit(tenant_id, "mcp.policy.confirm_refunded", tool, {
+        _audit(tenant_id, "mcp.policy.confirm_refunded_no_effect", tool, {
             "tool": tool, "approval_id": approval_id,
         })

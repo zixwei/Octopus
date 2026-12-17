@@ -6,11 +6,17 @@ Tiers, evaluated in this order (fail closed at every step):
    a human approval: account/tenant/user deletion or closure, subscription
    cancellation, payments/charges/refunds, password change/reset,
    credential/secret export, data purge/wipe. Matching is on whole name
-   tokens after stemming/plural folding, in either word order, so
-   ``payment`` matches ``process_payment`` and ``payment.create`` but not
-   ``repayment_report``, and ``password_reset``, ``export_credentials``,
-   ``delete_users``, ``subscription_cancellation``, ``account_deletion``,
-   ``charge_customer`` and ``close_account`` are all DENY.
+   tokens after NFKC + homoglyph normalization and stemming/plural
+   folding: a class matches when both of its tokens are present in
+   either order with filler words allowed, or as a joined stem
+   substring, so ``payment`` matches ``process_payment`` and
+   ``payment.create`` but not ``repayment_report``, and
+   ``reset_my_password``, ``export_all_credentials``,
+   ``delete_the_account``, ``cancel_my_subscription``,
+   ``passwordresetrequest``, ``deleteaccountnow``, ``accountdeletion``,
+   ``chargeback``, ``payout``, ``pwd_reset``, fullwidth and homoglyph
+   spellings are all DENY. ``charge_calculator`` stays ALLOW (bare
+   ``charge`` only denies outside read/calculate contexts).
 2. Emergency stop - when the operator sets OCTOPUS_MCP_EMERGENCY_STOP to
    any non-empty value outside the explicit falsy set {0,false,no,off},
    every non-read MCP tool is denied and agent-credential REST writes are
@@ -29,6 +35,12 @@ Tiers, evaluated in this order (fail closed at every step):
    granted approval the post/message still lands, but mention dispatch
    and wake are capped at ``normal`` (the same effect as an ALLOW normal
    dispatch) and a pending approval for the urgent variant is returned.
+   A consumed grant is never refunded on handler failure: arguments are
+   validated before consumption, and a handler that fails after
+   consumption may already have produced a partial effect, so the
+   grant stays spent (single-use) and the caller needs a fresh
+   approval to retry. The one refund is a proven no-effect duplicate
+   (stored=false, no dispatch).
 4. ALLOW - everything else in the known tool table.
 
 Unknown tools are DENY. Normal (non-high-risk) argument variants stay
@@ -42,7 +54,10 @@ import hashlib
 import json
 import os
 import re
+import unicodedata
 from datetime import datetime, timedelta, timezone
+
+from app.mentions import has_all_mention, strip_non_mention_spans
 
 ALLOW = "allow"
 CONFIRM = "confirm"
@@ -77,7 +92,35 @@ _STEMS = {
     "users": "user", "accounts": "account", "tenants": "tenant",
     "subscriptions": "subscription", "passwords": "password",
     "payments": "payment", "charges": "charge", "refunds": "refund",
+    "pwd": "password", "passwd": "password",
 }
+
+# Cyrillic/Greek lookalikes folded to Latin before tokenizing, so a
+# homoglyph spelling (passw\u043erd_reset, delete_us\u0435rs) cannot
+# slip the blacklist. Fullwidth forms fold via NFKC.
+_HOMOGLYPHS = str.maketrans({
+    "\u0430": "a", "\u0435": "e", "\u043e": "o", "\u0440": "p",
+    "\u0441": "c", "\u0443": "y", "\u0445": "x", "\u0456": "i",
+    "\u0458": "j", "\u0455": "s", "\u04bb": "h", "\u0501": "d",
+    "\u0410": "A", "\u0412": "B", "\u0415": "E", "\u041a": "K",
+    "\u041c": "M", "\u041d": "H", "\u041e": "O", "\u0420": "P",
+    "\u0421": "C", "\u0422": "T", "\u0425": "X",
+    "\u03b1": "a", "\u03bf": "o", "\u03b5": "e", "\u03b9": "i",
+    "\u03ba": "k", "\u03bc": "u", "\u03bd": "v", "\u03c1": "p",
+    "\u03c4": "t", "\u03c7": "x",
+    "\u200b": "", "\u200c": "", "\u200d": "", "\ufeff": "",
+    "\u00ad": "",
+})
+
+
+def normalize_operation(name) -> str:
+    """Canonical operation name for reserved/blacklist checks: NFKC,
+    homoglyph folding, whitespace removed, lowercased. ``MCP.send_task``,
+    `` mcp.send_task`` and fullwidth spellings all canonicalize to
+    ``mcp.send_task``."""
+    text = unicodedata.normalize("NFKC", str(name or ""))
+    text = text.translate(_HOMOGLYPHS)
+    return re.sub(r"\s+", "", text).lower()
 
 
 def _stem(token: str) -> str:
@@ -91,7 +134,9 @@ def _stem(token: str) -> str:
 
 
 def _tokens(name) -> list[str]:
-    spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", str(name or ""))
+    text = unicodedata.normalize("NFKC", str(name or ""))
+    text = text.translate(_HOMOGLYPHS)
+    spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", text)
     return [_stem(t) for t in re.split(r"[^a-z0-9]+", spaced.lower()) if t]
 
 
@@ -104,41 +149,90 @@ def _pairs(left, right):
     return tuple(out)
 
 
-# Token sequences that are blacklisted wherever they appear in an
+# Token classes that are blacklisted wherever both tokens appear in an
 # operation/tool name (tokens are split on non-alphanumerics and
-# camelCase, then stemmed).
-BLACKLIST_TOKEN_SEQUENCES = (
+# camelCase, then stemmed). Matching is subsequence-style: filler
+# words between the class tokens (reset_my_password,
+# export_all_credentials, delete_the_account, cancel_my_subscription)
+# and either word order still match.
+BLACKLIST_TOKEN_PAIRS = (
     _pairs(("delete", "remove", "close", "destroy", "terminate"),
            ("account", "tenant", "user"))
     + _pairs(("cancel",), ("subscription",))
     + _pairs(("password",), ("change", "reset"))
     + _pairs(("credential", "secret"), ("export",))
-    + (("payment",), ("pay",), ("checkout",), ("charge",), ("refund",),
-       ("purge",), ("wipe",))
+    + _pairs(("charge",), ("back",))
+    + _pairs(("pay",), ("out",))
 )
 
-# Concatenated spellings with no separator/camel boundary to split on.
-_BLACKLIST_JOINED = frozenset({
-    "passwordreset", "resetpassword", "passwordchange", "changepassword",
-    "deleteaccount", "accountdelete", "deleteuser", "userdelete",
-    "deletetenant", "tenantdelete", "cancelsubscription",
-    "subscriptioncancel", "exportcredential", "credentialexport",
-    "exportsecret", "secretexport", "closeaccount", "removeaccount",
+# Single tokens that are blacklisted on their own.
+_BLACKLIST_SINGLES = frozenset({
+    "payment", "checkout", "refund", "purge", "wipe",
+    "chargeback", "payout", "pay",
 })
+
+# Bare "charge" denies (charge, charge_customer, process_charge) except
+# in read/calculate contexts (charge_calculator, charge_report).
+_CHARGE_BENIGN_CONTEXT = frozenset({
+    "calculator", "calculate", "estimate", "estimator", "report",
+    "summary", "history", "list", "read", "view", "pricing", "station",
+})
+
+
+def _joined_stems():
+    pairs = (
+        [("delete", "account"), ("delete", "tenant"), ("delete", "user"),
+         ("remove", "account"), ("remove", "tenant"), ("remove", "user"),
+         ("close", "account"), ("close", "tenant"), ("close", "user"),
+         ("destroy", "account"), ("destroy", "tenant"),
+         ("destroy", "user"), ("terminate", "account"),
+         ("terminate", "tenant"), ("terminate", "user"),
+         ("cancel", "subscription"), ("password", "change"),
+         ("password", "reset"), ("credential", "export"),
+         ("secret", "export"), ("charge", "back"), ("pay", "out")]
+    )
+    out = set()
+    for a, b in pairs:
+        out.add(a + b)
+        out.add(b + a)
+    # pwd/passwd joined spellings (token stemming cannot split these).
+    out.update({"pwdreset", "resetpwd", "passwdreset", "resetpasswd",
+                "pwdchange", "changepwd"})
+    return frozenset(out)
+
+
+# Concatenated spellings with no separator/camel boundary to split on,
+# matched as substrings of the joined name so suffix/prefix filler
+# (passwordresetrequest, deleteaccountnow) still matches. Pair stems
+# only: "payment" is deliberately absent so repayment_report is safe.
+_BLACKLIST_JOINED = _joined_stems()
+
+_JOINED_FOLDS = (
+    ("deletion", "delete"), ("cancellation", "cancel"),
+    ("removal", "remove"), ("closure", "close"),
+    ("credentials", "credential"), ("secrets", "secret"),
+    ("passwords", "password"), ("subscriptions", "subscription"),
+    ("accounts", "account"), ("tenants", "tenant"), ("users", "user"),
+)
 
 
 def is_blacklisted(operation) -> bool:
     """True when an operation/tool name hits the DENY blacklist."""
     tokens = _tokens(operation)
-    if "".join(tokens) in _BLACKLIST_JOINED:
+    if not tokens:
+        return False
+    token_set = set(tokens)
+    if token_set & _BLACKLIST_SINGLES:
         return True
-    token_set = tuple(tokens)
-    for seq in BLACKLIST_TOKEN_SEQUENCES:
-        n = len(seq)
-        if any(token_set[i:i + n] == seq
-               for i in range(len(token_set) - n + 1)):
+    if "charge" in token_set and not (token_set & _CHARGE_BENIGN_CONTEXT):
+        return True
+    for a, b in BLACKLIST_TOKEN_PAIRS:
+        if a in token_set and b in token_set:
             return True
-    return False
+    joined = "".join(tokens)
+    for old, new in _JOINED_FOLDS:
+        joined = joined.replace(old, new)
+    return any(stem in joined for stem in _BLACKLIST_JOINED)
 
 
 def emergency_stop_active() -> bool:
@@ -179,22 +273,34 @@ def effective_send_task_level(args: dict, caller_agent) -> str:
     return "urgent" if caller_agent in (None, "console") else "normal"
 
 
-_MENTION_RE = re.compile(r"(?:^|[\s(\[（【，。、：:,;])@([A-Za-z0-9_.-]+)")
+_MENTION_RE = re.compile(
+    r"(?:^|[\s(\[（【，。、：:,;])@([A-Za-z0-9_.-]+|全体)")
 
 
 def text_mentions(text) -> list[str]:
-    """In-text @mentions (same boundary discipline as the blackboard)."""
+    """In-text @mentions with the services' parser parity: code spans,
+    URLs and emails are stripped first (app.mentions), and the
+    @全体 all-mention alias is a mention here exactly as it is in
+    blackboard/group expansion."""
     if not isinstance(text, str):
         return []
-    return [m for m in _MENTION_RE.findall(text) if m]
+    cleaned = strip_non_mention_spans(text)
+    return [m for m in _MENTION_RE.findall(cleaned) if m]
 
 
 def has_mentions(args: dict, *, text_key: str) -> bool:
     """True when a post/message carries explicit or in-text mentions
-    (including @all/@everyone/@全体), i.e. mention-driven dispatch."""
-    if _clean_list(args.get("mentions")):
+    (including @all/@everyone/@全体), i.e. mention-driven dispatch.
+    All-mention detection reuses app.mentions.has_all_mention, the
+    exact predicate the blackboard/group services expand with, so a
+    spelling the services wake urgently on can never slip the gate."""
+    explicit = _clean_list(args.get("mentions"))
+    if explicit:
         return True
-    return bool(text_mentions(args.get(text_key)))
+    text = args.get(text_key)
+    if isinstance(text, str) and has_all_mention(text, explicit):
+        return True
+    return bool(text_mentions(text))
 
 
 def _send_task_payload(args: dict, caller_agent) -> dict:

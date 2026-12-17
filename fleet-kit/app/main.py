@@ -1813,9 +1813,12 @@ def _rest_confirm(auth, tenant_id, tool, operation, target, reason,
         raise HTTPException(status_code=403, detail=exc.payload)
 
 
-def _rest_refund(auth, tenant_id, tool, approval_id):
+def _rest_burn(auth, tenant_id, tool, approval_id):
+    # Post-consume handler failure: the grant stays spent (partial
+    # effects may have landed; refunding would duplicate them on
+    # retry). Arguments are validated before consumption.
     if approval_id:
-        policy_gate.refund_confirm(
+        policy_gate.burn_confirm(
             tenant_id=tenant_id, tool=tool, approval_id=approval_id)
 
 
@@ -2013,7 +2016,7 @@ def create_task(body: TaskIn, auth=Depends(require_task_auth)):
             project_id=clean_project_id,
         )
     except ValueError as e:
-        _rest_refund(auth, tenant_id, "send_task", consumed_approval)
+        _rest_burn(auth, tenant_id, "send_task", consumed_approval)
         raise HTTPException(status_code=400, detail=str(e))
     if auth.get("auth_kind") == "agent" and task.get("stored", True):
         orchestration.record_agent_dispatch(
@@ -2118,6 +2121,22 @@ def create_batch(body: BatchTaskIn, auth=Depends(require_task_auth)):
                 status_code=400,
                 detail=f"agent {subtask.agent_id} is {existing['status']}, not Active",
             )
+        # Phase 1 also pre-checks per-subtask cost acceptance (phase 2
+        # re-checks at creation), so a cost refusal lands before any
+        # subtask is created and before a CONFIRM grant is consumed,
+        # instead of mid-batch after earlier subtasks exist. A subtask
+        # whose idempotency key already maps to a task creates nothing
+        # in phase 2, so it needs no cost check.
+        already = (
+            orchestration.find_dispatched_task(
+                tenant_id, subtask.client_idempotency_key)
+            if subtask.client_idempotency_key else None)
+        if already is None:
+            try:
+                cost_service.assert_can_accept(tenant_id, subtask.agent_id)
+            except cost_service.CostError_ as exc:
+                raise HTTPException(status_code=exc.status,
+                                    detail=exc.message)
         resolved.append((tenant_id, subtask, task_id, dispatch_depth,
                          effective_parent_id, clean_project_id))
     consumed_approval = None
@@ -2159,7 +2178,7 @@ def create_batch(body: BatchTaskIn, auth=Depends(require_task_auth)):
             try:
                 cost_service.assert_can_accept(tenant_id, subtask.agent_id)
             except cost_service.CostError_ as exc:
-                _rest_refund(auth, auth["tenant_id"], "send_task_batch",
+                _rest_burn(auth, auth["tenant_id"], "send_task_batch",
                              consumed_approval)
                 raise HTTPException(status_code=exc.status,
                                     detail=exc.message)
@@ -2179,7 +2198,7 @@ def create_batch(body: BatchTaskIn, auth=Depends(require_task_auth)):
                     project_id=clean_project_id,
                 )
             except ValueError as e:
-                _rest_refund(auth, auth["tenant_id"], "send_task_batch",
+                _rest_burn(auth, auth["tenant_id"], "send_task_batch",
                              consumed_approval)
                 raise HTTPException(status_code=400, detail=str(e))
         if auth.get("auth_kind") == "agent" and task.get("stored", True):
@@ -2859,7 +2878,7 @@ def relay_task(task_id: str, body: RelayTaskIn, auth=Depends(require_task_auth))
             dispatch_depth=dispatch_depth,
         )
     except ValueError as e:
-        _rest_refund(auth, tenant_id, "relay_task", consumed_approval)
+        _rest_burn(auth, tenant_id, "relay_task", consumed_approval)
         raise HTTPException(status_code=400, detail=str(e))
     audit.record(
         tenant_id,
@@ -2947,11 +2966,11 @@ def set_task_status(task_id: str, body: StatusIn, auth=Depends(require_api_key))
             task_id, body.status, reason=body.reason, acting_agent_id=acting_agent_id,
         )
     except orchestration.TransitionConflict as e:
-        _rest_refund(auth, auth["tenant_id"], "update_task_status",
+        _rest_burn(auth, auth["tenant_id"], "update_task_status",
                      consumed_approval)
         raise HTTPException(status_code=409, detail=str(e))
     except ValueError as e:
-        _rest_refund(auth, auth["tenant_id"], "update_task_status",
+        _rest_burn(auth, auth["tenant_id"], "update_task_status",
                      consumed_approval)
         raise HTTPException(status_code=400, detail=str(e))
     # Record what this request's compare-and-set wrote (previous ->
@@ -3375,7 +3394,7 @@ def send_message(task_id: str, body: MessageIn, auth=Depends(require_task_auth))
             level=wake_level,
         )
     except Exception:
-        _rest_refund(auth, tenant_id, "send_message", consumed_approval)
+        _rest_burn(auth, tenant_id, "send_message", consumed_approval)
         raise
     stored_msg = result["message"]
     # On a duplicate, stored_msg is the original message, so the duplicate
@@ -3553,14 +3572,19 @@ def create_approval(body: ApprovalRequestBody, auth=Depends(require_task_auth)):
         # subscription, payment, password change, credential export...)
         # are never approvable, so no approval row is created for them.
         raise HTTPException(status_code=403, detail="operation_blacklisted")
-    if body.operation.startswith(("mcp.", "rest.")):
+    normalized_operation = mcp_policy.normalize_operation(body.operation)
+    if normalized_operation.startswith(("mcp.", "rest.")):
         # Policy CONFIRM approvals are created by the gate itself with
         # the true payload-bound target and human-readable reason; a
-        # hand-made row could pose with a misleading reason.
+        # hand-made row could pose with a misleading reason. The check
+        # is on the normalized name, so MCP.send_task / " mcp.send_task"
+        # / fullwidth spellings cannot pose either.
         raise HTTPException(
             status_code=400,
             detail=f"operation {body.operation} is reserved")
-    if body.operation in approvals_service.RESERVED_OPERATIONS:
+    if normalized_operation in {
+            mcp_policy.normalize_operation(op)
+            for op in approvals_service.RESERVED_OPERATIONS}:
         # P0 action cards create their own approval with the card; a
         # hand-made one could otherwise pose as a card confirmation.
         raise HTTPException(status_code=400, detail=f"operation {body.operation} is reserved")
@@ -4068,7 +4092,7 @@ def send_group_message(chat_id: str, body: GroupMessageIn,
             body.level, allow_urgent,
         )
     except Exception:
-        _rest_refund(auth, auth["tenant_id"], "group_send",
+        _rest_burn(auth, auth["tenant_id"], "group_send",
                      consumed_approval)
         raise
     if stored:
@@ -5031,7 +5055,7 @@ def fleet_add_task(body: FleetTaskIn, auth=Depends(require_api_key)):
                         reviewer=reviewer, assignee=assignee,
                         level=wake_level, acceptance=body.acceptance)
     except Exception:
-        _rest_refund(auth, auth["tenant_id"], "fleet_add_task",
+        _rest_burn(auth, auth["tenant_id"], "fleet_add_task",
                      consumed_approval)
         raise
     if assignee:
