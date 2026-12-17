@@ -279,7 +279,9 @@ def _ledger_fleet_event(conn, tenant_id, board, ev):
 # ---------- the five capabilities ----------
 
 def add_task(tenant_id, auth, task_id, title, depends_on=(), hub_task_id=None,
-             reviewer=None, assignee=None, level="normal", acceptance=""):
+             reviewer=None, assignee=None, level="normal", acceptance="",
+             instruction=None, deliverables=(), acceptance_criteria=(),
+             non_goals=(), priority=0, blocking_release=False, unresolved=()):
     # #qsbm6z review F3: one normalization + self-review guard for every
     # card-creation path (agent key and tenant key alike; Board.add_task
     # enforces the same rule as a backstop). reviewer == assignee would
@@ -320,10 +322,15 @@ def add_task(tenant_id, auth, task_id, title, depends_on=(), hub_task_id=None,
     return mutate(tenant_id, lambda b: b.add_task(
         task_id, title, depends_on=list(depends_on), dispatcher=role_of(auth),
         reviewer=reviewer, assignee=assignee,
-        acceptance=[acceptance] if acceptance else []), after_extra=after)
+        acceptance=[acceptance] if acceptance else [],
+        instruction=instruction, deliverables=deliverables,
+        acceptance_criteria=acceptance_criteria, non_goals=non_goals,
+        priority=priority, blocking_release=blocking_release,
+        unresolved=unresolved), after_extra=after)
 
 
-def claim(tenant_id, auth, task_id, lease_minutes=None, expected_version=None):
+def claim(tenant_id, auth, task_id, lease_minutes=None, expected_version=None,
+          restatement="", instruction_version=None):
     role = role_of(auth)
     lease = timedelta(minutes=lease_minutes) if lease_minutes is not None else None
     def after(conn, board, _result):
@@ -333,8 +340,9 @@ def claim(tenant_id, auth, task_id, lease_minutes=None, expected_version=None):
             conn, tenant_id=tenant_id, task_id=task_id,
             recipient_agent_id=role,
             kinds=("fleet_dispatch", "fleet_wake", "dispatch"))
-    return mutate(tenant_id, lambda b: b.claim(task_id, role, lease=lease,
-                                               expected_version=expected_version),
+    return mutate(tenant_id, lambda b: b.claim(
+        task_id, role, lease=lease, expected_version=expected_version,
+        restatement=restatement, instruction_version=instruction_version),
                   acting_agent_id=auth.get("agent_id"), after_extra=after)
 
 
@@ -353,7 +361,7 @@ def release(tenant_id, auth, attempt_id, reason=""):
                   acting_agent_id=auth.get("agent_id"))
 
 
-def deliver(tenant_id, auth, attempt_id, output_ref):
+def deliver(tenant_id, auth, attempt_id, output_ref, head=""):
     role = role_of(auth)
     def after(conn, board, accepted):
         if not accepted:
@@ -366,11 +374,11 @@ def deliver(tenant_id, auth, attempt_id, output_ref):
                 conn, tenant_id=tenant_id, task_id=task_id,
                 recipient_agent_id=recipient, kind="fleet_review",
                 ref_id=attempt_id)
-    return mutate(tenant_id, lambda b: b.deliver(attempt_id, role, output_ref),
+    return mutate(tenant_id, lambda b: b.deliver(attempt_id, role, output_ref, head=head),
                   acting_agent_id=auth.get("agent_id"), after_extra=after)
 
 
-def review(tenant_id, auth, task_id, accept, note=""):
+def review(tenant_id, auth, task_id, accept, note="", head=None, instruction_version=None):
     role = role_of(auth)
     def after(conn, board, _result):
         t = board.tasks.get(task_id)
@@ -380,7 +388,9 @@ def review(tenant_id, auth, task_id, accept, note=""):
                 conn, tenant_id=tenant_id, task_id=task_id,
                 recipient_agent_id=executor, kind="fleet_review_result",
                 ref_id=f"{task_id}:{'accepted' if accept else 'rework'}:{now_iso()}")
-    return mutate(tenant_id, lambda b: b.review(task_id, role, accept, note),
+    return mutate(tenant_id, lambda b: b.review(task_id, role, accept, note,
+                                                head=head,
+                                                instruction_version=instruction_version),
                   acting_agent_id=auth.get("agent_id"), after_extra=after)
 
 
@@ -400,6 +410,17 @@ def return_expired(tenant_id, auth, task_id):
     role = role_of(auth)
     return mutate(tenant_id, lambda b: b.return_expired(task_id, role),
                   acting_agent_id=auth.get("agent_id"))
+
+
+def amend_instruction(tenant_id, auth, task_id, change, impact, **fields):
+    role = role_of(auth)
+    return mutate(tenant_id, lambda b: b.amend_instruction(
+        task_id, role, change, impact, **fields),
+        acting_agent_id=auth.get("agent_id"))
+
+
+def merge_gate(tenant_id, task_id, head, instruction_version=None):
+    return read_board(tenant_id).merge_gate(task_id, head, instruction_version)
 
 
 def complete(tenant_id, auth, task_id, note=""):
@@ -600,6 +621,21 @@ def task_view(t, links=None):
         "lease_expires": _iso(t.lease_expires),
         "lease_minutes": int(t.lease_length.total_seconds() // 60) if t.lease_length else None,
         "depends_on": list(t.depends_on),
+        "instruction": {"text": t.instruction.text, "kind": t.instruction.kind,
+                        "source": t.instruction.source},
+        "instruction_version": t.instruction_version,
+        "deliverables": list(t.deliverables),
+        "acceptance_criteria": [dict(c) for c in t.acceptance_criteria],
+        "non_goals": [dict(n) for n in t.non_goals],
+        "change_log": [dict(c) for c in t.change_log],
+        "priority": t.priority, "blocking_release": t.blocking_release,
+        "unresolved": list(t.unresolved),
+        "conclusion": ({"instruction_version": t.conclusion.instruction_version,
+                        "head": t.conclusion.head, "verdict": t.conclusion.verdict,
+                        "by": t.conclusion.by, "stale": t.conclusion.stale}
+                       if t.conclusion else None),
+        "claimed_instruction_version": t.claimed_instruction_version,
+        "restatement": t.restatement,
         "parent": t.parent,
         "version": t.version,
         "banned_methods": list(t.banned_methods),
@@ -679,5 +715,5 @@ def board_view(tenant_id):
         "in_review": [t.id for t in tasks if t.status == TaskStatus.IN_REVIEW],
         "pending_handoff": [t.id for t in tasks
                             if t.status == TaskStatus.PENDING_HANDOFF],
-        "claimable": sorted(t.id for t in board.claimable()),
+        "claimable": [t.id for t in board.claimable()],  # priority order
     }

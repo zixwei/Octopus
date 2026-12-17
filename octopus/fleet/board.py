@@ -9,7 +9,7 @@ from .constants import (LEASE_DEFAULT, LEASE_MAX, HEARTBEAT_MAX_GAP, BREAKER_SAM
                         LEAD_ROLE)
 from .models import (AgentStatus, TaskStatus, TASK_STATUS_LABELS, TASK_TRANSITIONS,
                      AttemptStatus, ActionKind, CardStatus,
-                     Attempt, Snapshot, Event, Task, Heartbeat, Question, ActionCard)
+                     Attempt, Snapshot, Event, Task, Heartbeat, Question, ActionCard, Instruction, Conclusion)
 
 
 class FleetError(Exception):
@@ -130,8 +130,39 @@ class Board:
         return role in {self._norm(t.dispatcher), self._norm(t.reviewer)}
 
     # ---------- tasks ----------
+    @staticmethod
+    def _validate_six_field(instruction, deliverables, acceptance_criteria, non_goals):
+        """Six-field gate at creation: if any field is given, all are
+        required and each must be machine-checkable in shape."""
+        given = [bool(instruction and instruction.text), bool(deliverables),
+                 bool(acceptance_criteria), bool(non_goals)]
+        if not any(given):
+            return  # legacy card, unchanged behaviour
+        if not all(given):
+            raise FleetError("six-field card needs instruction, deliverables, "
+                             "acceptance_criteria and non_goals together")
+        if instruction.kind not in ("original", "relay"):
+            raise FleetError("instruction.kind must be original or relay")
+        if instruction.kind == "original" and instruction.source not in ("user", "owner"):
+            raise FleetError("original instruction must come from the user; "
+                             "a member paraphrase is kind=relay with its source")
+        if instruction.kind == "relay" and (not instruction.source
+                                            or instruction.source in ("user", "owner")):
+            raise FleetError("relay instruction must name the member it came from")
+        for c in acceptance_criteria:
+            if not isinstance(c, dict) or not str(c.get("text", "")).strip() \
+                    or not str(c.get("check", "")).strip():
+                raise FleetError("each acceptance criterion needs text + check (可测)")
+        for n in non_goals:
+            if not isinstance(n, dict) or not str(n.get("text", "")).strip() \
+                    or not str(n.get("judge", "")).strip():
+                raise FleetError("each non-goal needs text + judge (可判定)")
+
     def add_task(self, task_id, title, depends_on=(), parent=None, status=TaskStatus.OPEN,
-                 dispatcher=None, reviewer=None, assignee=None, acceptance=()) -> Task:
+                 dispatcher=None, reviewer=None, assignee=None, acceptance=(),
+                 instruction=None, deliverables=(), acceptance_criteria=(),
+                 non_goals=(), priority=0, blocking_release=False,
+                 unresolved=()) -> Task:
         with self._lock:
             if task_id in self.tasks:
                 raise FleetError(f"{task_id} exists")
@@ -146,10 +177,21 @@ class Board:
                 status = TaskStatus.PENDING_HANDOFF
             if status == TaskStatus.PENDING_HANDOFF and not assignee:
                 raise FleetError("pending_handoff （待接手） needs a designated assignee")
+            instruction = instruction or Instruction()
+            if isinstance(instruction, dict):
+                instruction = Instruction(**{k: instruction[k] for k in
+                                             ("text", "kind", "source") if k in instruction})
+            self._validate_six_field(instruction, deliverables,
+                                     acceptance_criteria, non_goals)
             t = Task(task_id, title, list(depends_on), status=status, parent=parent,
                      dispatcher=self._norm(dispatcher) if dispatcher else None,
                      reviewer=reviewer,
-                     assignee=assignee)
+                     assignee=assignee, instruction=instruction,
+                     deliverables=list(deliverables),
+                     acceptance_criteria=[dict(c) for c in acceptance_criteria],
+                     non_goals=[dict(n) for n in non_goals],
+                     priority=int(priority), blocking_release=bool(blocking_release),
+                     unresolved=list(unresolved))
             if acceptance:
                 t.snapshot.acceptance = list(acceptance)
             self.tasks[task_id] = t
@@ -157,12 +199,26 @@ class Board:
 
     def claimable(self):
         with self._lock:
-            return [t for t in self.tasks.values()
-                    if t.status == TaskStatus.OPEN and all(self._dep_done(d) for d in t.depends_on)]
+            return sorted(
+                (t for t in self.tasks.values()
+                 if t.status == TaskStatus.OPEN and not t.unresolved
+                 and all(self._dep_done(d) for d in t.depends_on)),
+                key=lambda t: (-t.priority, t.id))
+
+    def _release_blocker(self, t):
+        """堵版: an unfinished blocking-release card of higher priority
+        blocks claiming lower-priority cards (coordinator dispatches by
+        堵版, not pure first-come)."""
+        for o in self.tasks.values():
+            if o.id != t.id and o.blocking_release and o.priority > t.priority \
+                    and o.status not in (TaskStatus.DONE, TaskStatus.VOID):
+                return o
+        return None
 
     # ---------- 2. claim + lease ----------
     def claim(self, task_id, role, lease: Optional[timedelta] = None,
-              expected_version: Optional[int] = None) -> str:
+              expected_version: Optional[int] = None, restatement="",
+              instruction_version: Optional[int] = None) -> str:
         with self._lock:
             role = self._norm(role)
             t = self._task(task_id)
@@ -183,6 +239,17 @@ class Board:
             missing = [d for d in t.depends_on if not self._dep_done(d)]
             if missing:
                 raise FleetError(f"{task_id} has unfinished deps {missing}")
+            if t.unresolved:
+                raise FleetError(f"{task_id} has unresolved items {t.unresolved}; "
+                                 "resolve or give a default before claiming")
+            blocker = self._release_blocker(t)
+            if blocker is not None:
+                raise FleetError(f"{task_id} blocked by 堵版 card {blocker.id} "
+                                 f"(priority {blocker.priority} > {t.priority})")
+            if instruction_version is not None \
+                    and instruction_version != t.instruction_version:
+                raise FleetError(f"{task_id} instruction is v{t.instruction_version}, "
+                                 f"claimer read v{instruction_version}; re-read the card")
             lease = LEASE_DEFAULT if lease is None else lease
             if lease <= timedelta(0):
                 raise FleetError("lease must be positive")
@@ -193,6 +260,8 @@ class Board:
             t.attempts.append(Attempt(aid, role, now))
             t.status, t.holder, t.current_attempt = TaskStatus.CLAIMED, role, aid
             t.assignee = None
+            t.claimed_instruction_version = t.instruction_version
+            t.restatement = restatement or ""
             t.lease_length, t.lease_expires = lease, now + lease
             self._event(t, role, "claim", aid)
             self._set_status(role, AgentStatus.WORKING, aid, t.lease_expires, "claimed")
@@ -270,7 +339,7 @@ class Board:
             return {"lost": lost, "defaulted": defaulted}
 
     # ---------- delivery / review ----------
-    def deliver(self, attempt_id, role, output_ref) -> bool:
+    def deliver(self, attempt_id, role, output_ref, head="") -> bool:
         """True: task moved to review. False: stale attempt, kept as reference only.
         B1: a wrong-role delivery on the live, current attempt is rejected,
         not marked stale; only attempts that are no longer current take the
@@ -287,14 +356,25 @@ class Board:
                 t.reference_outputs.append(f"{attempt_id}: {output_ref}")
                 self._event(t, role, "deliver", attempt_id, "stale: reference only")
                 return False
+            if t.unresolved:
+                raise FleetError(f"{t.id} has unresolved items {t.unresolved}; "
+                                 "cannot deliver until resolved")
+            if t.claimed_instruction_version is not None \
+                    and t.claimed_instruction_version != t.instruction_version:
+                raise FleetError(f"{t.id} instruction changed to v{t.instruction_version} "
+                                 f"since claim (v{t.claimed_instruction_version}); "
+                                 "re-read and re-claim before delivering")
             a.status, a.ended_at = AttemptStatus.DELIVERED, self.clock()
+            t.conclusion = Conclusion(t.instruction_version, head or output_ref,
+                                      "delivered", role)
             t.status, t.lease_expires = TaskStatus.IN_REVIEW, None
             t.reference_outputs.append(f"{attempt_id}: {output_ref}")
             self._event(t, role, "deliver", attempt_id, output_ref)
             self._set_status(role, AgentStatus.DONE, attempt_id, None, "delivered")
             return True
 
-    def review(self, task_id, reviewer, accept: bool, note="") -> None:
+    def review(self, task_id, reviewer, accept: bool, note="", head=None,
+               instruction_version=None) -> None:
         with self._lock:
             t = self._task(task_id)
             if t.status != TaskStatus.IN_REVIEW:
@@ -306,13 +386,98 @@ class Board:
                 raise FleetError(
                     f"only the dispatcher ({t.dispatcher}) or reviewer ({t.reviewer}) "
                     f"may complete {task_id}; {reviewer} may not")
+            if accept and t.unresolved:
+                raise FleetError(f"{task_id} has unresolved items {t.unresolved}; "
+                                 "cannot accept")
+            if accept and t.conclusion is not None:
+                c = t.conclusion
+                if c.stale or c.instruction_version != t.instruction_version:
+                    raise FleetError(f"{task_id} conclusion is stale (bound to instruction "
+                                     f"v{c.instruction_version}, card is v{t.instruction_version}); "
+                                     "re-review against the current instruction")
+                if head is not None and c.head != head:
+                    raise FleetError(f"{task_id} conclusion bound to head {c.head}, "
+                                     f"not {head}; re-review the new head")
+                if instruction_version is not None \
+                        and instruction_version != t.instruction_version:
+                    raise FleetError(f"{task_id} instruction is v{t.instruction_version}, "
+                                     f"reviewer read v{instruction_version}")
             ref = t.current_attempt or t.id
             if accept:
+                if t.conclusion is not None:
+                    t.conclusion.verdict, t.conclusion.by = "accepted", reviewer
                 t.status = TaskStatus.DONE
                 self._event(t, reviewer, "accept_done", ref, note)
             else:
                 self._event(t, reviewer, "return_for_changes", ref, note)
                 self._reopen(t)
+
+    # ---------- six-field amendment / merge gate ----------
+    def amend_instruction(self, task_id, role, change, impact, instruction=None,
+                          deliverables=None, acceptance_criteria=None,
+                          non_goals=None, unresolved=None) -> Task:
+        """Instruction change: appended to change_log with impact scope,
+        instruction_version bumps, prior conclusion goes stale."""
+        with self._lock:
+            t = self._task(task_id)
+            if not str(change).strip() or not str(impact).strip():
+                raise FleetError("amendment needs change + impact （影响范围）")
+            new_instr = t.instruction
+            if instruction is not None:
+                new_instr = instruction if isinstance(instruction, Instruction) \
+                    else Instruction(**{k: instruction[k] for k in
+                                        ("text", "kind", "source") if k in instruction})
+            self._validate_six_field(
+                new_instr,
+                t.deliverables if deliverables is None else deliverables,
+                t.acceptance_criteria if acceptance_criteria is None else acceptance_criteria,
+                t.non_goals if non_goals is None else non_goals)
+            t.instruction = new_instr
+            if deliverables is not None:
+                t.deliverables = list(deliverables)
+            if acceptance_criteria is not None:
+                t.acceptance_criteria = [dict(c) for c in acceptance_criteria]
+            if non_goals is not None:
+                t.non_goals = [dict(n) for n in non_goals]
+            if unresolved is not None:
+                t.unresolved = list(unresolved)
+            t.instruction_version += 1
+            if t.conclusion is not None:
+                t.conclusion.stale = True
+            t.change_log.append({
+                "at": self.clock().isoformat(timespec="minutes"),
+                "by": self._norm(role), "change": change, "impact": impact,
+                "instruction_version": t.instruction_version})
+            self._event(t, role, "escalate", t.id,
+                        f"instruction amended to v{t.instruction_version}: {change}")
+            return t
+
+    def merge_gate(self, task_id, head, instruction_version=None) -> dict:
+        """Machine gate before merge: conclusion must bind the exact head
+        + current instruction version, no unresolved items."""
+        with self._lock:
+            t = self._task(task_id)
+            blockers = []
+            if t.unresolved:
+                blockers.append(f"unresolved: {t.unresolved}")
+            c = t.conclusion
+            if c is None:
+                blockers.append("no conclusion bound yet (deliver first)")
+            else:
+                if c.stale:
+                    blockers.append("conclusion stale after instruction amendment")
+                if c.instruction_version != t.instruction_version:
+                    blockers.append(f"conclusion bound to instruction "
+                                    f"v{c.instruction_version}, card v{t.instruction_version}")
+                if c.head != head:
+                    blockers.append(f"conclusion bound to head {c.head}, merge head {head}")
+            if instruction_version is not None \
+                    and instruction_version != t.instruction_version:
+                blockers.append(f"merge instruction v{instruction_version}, "
+                                f"card v{t.instruction_version}")
+            return {"task_id": t.id, "ok": not blockers, "blockers": blockers,
+                    "instruction_version": t.instruction_version,
+                    "conclusion_head": c.head if c else None}
 
     # ---------- handoff / suspend / void / generic transition ----------
     def handoff(self, task_id, role, to, snapshot_fields=None, note="") -> Task:
@@ -716,5 +881,22 @@ def render_task_card(t: Task) -> str:
              for a in t.attempts] or ["  -"]
     if t.banned_methods:
         head.append(f"Banned methods: {', '.join(t.banned_methods)}")
+    if t.instruction.text:
+        head += [f"Instruction (v{t.instruction_version}, {t.instruction.kind} "
+                 f"from {t.instruction.source}): {t.instruction.text}",
+                 f"Priority: {t.priority}  Blocking-release （堵版）: {t.blocking_release}",
+                 "Deliverables: " + "; ".join(t.deliverables),
+                 "Acceptance (check): " + "; ".join(
+                     f"{c.get('text')} [{c.get('check')}]" for c in t.acceptance_criteria),
+                 "Non-goals (judge): " + "; ".join(
+                     f"{n.get('text')} [{n.get('judge')}]" for n in t.non_goals)]
+        if t.unresolved:
+            head.append("Unresolved: " + "; ".join(t.unresolved))
+        if t.conclusion:
+            head.append(f"Conclusion: {t.conclusion.verdict} bound to instruction "
+                        f"v{t.conclusion.instruction_version} head {t.conclusion.head}"
+                        + (" STALE" if t.conclusion.stale else ""))
+        head += [f"Change v{c['instruction_version']} by {c['by']}: {c['change']} "
+                 f"(impact: {c['impact']})" for c in t.change_log]
     return "\n".join(head + ["", render_snapshot(t.snapshot), "", "## Events (append-only)"]
                      + [e.line() for e in t.events])

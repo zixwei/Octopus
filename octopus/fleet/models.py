@@ -173,6 +173,28 @@ class Event:
 
 
 @dataclass
+class Instruction:
+    """原始指令: kind=original is the owner's verbatim words (source=user);
+    kind=relay is a member's paraphrase and must name its source, so a
+    relay is never judged as if it were the owner's words."""
+    text: str = ""
+    kind: str = "original"      # original | relay
+    source: str = "user"        # user for original; member name for relay
+
+
+@dataclass
+class Conclusion:
+    """结论绑定: a review/accept conclusion is only valid for the exact
+    instruction version + head it was made against; either changing
+    invalidates it (stale=True) until re-review."""
+    instruction_version: int = 0
+    head: str = ""
+    verdict: str = ""           # delivered | accepted | returned
+    by: str = ""
+    stale: bool = False
+
+
+@dataclass
 class Task:
     id: str
     title: str
@@ -193,6 +215,19 @@ class Task:
     reviewer: Optional[str] = None     # 验收方: may accept/complete
     assignee: Optional[str] = None     # 待接手人 while PENDING_HANDOFF
     version: int = 0   # bumped on every write; use as compare-and-swap in a DB
+    # Six-field card (2026-12-17 fleet consensus). Empty = legacy card.
+    instruction: Instruction = field(default_factory=Instruction)
+    deliverables: list = field(default_factory=list)        # [str]
+    acceptance_criteria: list = field(default_factory=list) # [{text, check}] check=可测方法
+    non_goals: list = field(default_factory=list)           # [{text, judge}] judge=可判定方法
+    change_log: list = field(default_factory=list)          # [{at, by, change, impact, version}]
+    instruction_version: int = 1
+    priority: int = 0               # higher = claimed first
+    blocking_release: bool = False  # 堵版: blocks claiming lower-priority cards
+    unresolved: list = field(default_factory=list)  # 未决项: blocks claim/deliver/accept
+    conclusion: Optional[Conclusion] = None
+    claimed_instruction_version: Optional[int] = None  # version locked at claim
+    restatement: str = ""           # executor restatement at claim
 
 
 @dataclass
@@ -248,5 +283,5 @@ class ActionCard:
 __all__ = ["AgentStatus", "TaskStatus", "TASK_STATUS_LABELS", "LEGACY_STATUS_MAP",
            "TASK_TRANSITIONS", "migrate_task_status",
            "AttemptStatus", "ActionKind", "CardStatus",
-           "EVENT_VERBS", "Attempt", "Snapshot", "Event", "Task", "Heartbeat",
+           "EVENT_VERBS", "Attempt", "Snapshot", "Event", "Task", "Heartbeat", "Instruction", "Conclusion",
            "Question", "ActionCard"]

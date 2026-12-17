@@ -71,3 +71,27 @@ suspended/void/open).
   return-expired`, `heartbeat --attempt T#k` renews the fleet lease.
   The app tasks page lists every fleet card with status label, holder
   （待接手人 when pending) and lease expiry.
+
+## Six-field task card (2026-12-17 fleet consensus)
+
+Async dispatch dispatches cards, not chat messages. A card may carry
+six fields (all-or-none at creation; legacy cards unchanged):
+
+1. `instruction` — original words (`kind=original, source=user`) or a
+   member relay (`kind=relay, source=<member>`); a relay is never
+   judged as the owner's words.
+2. `deliverables` — what must exist at delivery.
+3. `acceptance_criteria` — `{text, check}`; check is how it is measured.
+4. `non_goals` — `{text, judge}`; judge is how a violation is decided.
+5. `change_log` — amendments via `POST /fleet/tasks/{id}/amend`
+   `{change, impact, ...}`; each bumps `instruction_version`.
+6. `conclusion` — bound at deliver to instruction version + head;
+   amendment or a different head makes it stale.
+
+Machine gates: claim locks the instruction version (claimer may pass
+`instruction_version` + `restatement`; mismatch refused), unresolved
+items block claim/deliver/accept, `priority` orders the claim pool and
+a `blocking_release` （堵版） card blocks claiming lower-priority cards,
+review accept refuses a stale/head-mismatched conclusion, and
+`GET /fleet/tasks/{id}/merge-gate?head=<sha>` returns ok/blockers for
+the merge check (merged head must equal the PASS head).

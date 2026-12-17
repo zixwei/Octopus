@@ -1761,6 +1761,14 @@ class TaskIn(BaseModel):
     # in _resolve_wake_level: console/owner urgent, agent normal.
     level: str | None = Field(default=None,
                               pattern=r"^(urgent|normal|notice)$")
+    # Six-field card (all-or-none, enforced by Board).
+    instruction: FleetInstructionIn | None = None
+    deliverables: list[str] = []
+    acceptance_criteria: list[FleetCriterionIn] = []
+    non_goals: list[FleetNonGoalIn] = []
+    priority: int = Field(default=0, ge=-100, le=100)
+    blocking_release: bool = False
+    unresolved: list[str] = []
     # #qsbm6z: what the dispatcher will accept as done, stored on the
     # task and visible to the assignee; parent_task_id links a chain
     # dispatch (depth-capped) to the task it was dispatched from.
@@ -4627,6 +4635,22 @@ FLEET_ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
 ATTEMPT_ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}#[0-9]{1,6}$"
 
 
+class FleetInstructionIn(BaseModel):
+    text: str = Field(min_length=1, max_length=8000)
+    kind: str = Field(default="original", pattern=r"^(original|relay)$")
+    source: str = Field(default="user", max_length=128)
+
+
+class FleetCriterionIn(BaseModel):
+    text: str = Field(min_length=1, max_length=2000)
+    check: str = Field(min_length=1, max_length=2000)
+
+
+class FleetNonGoalIn(BaseModel):
+    text: str = Field(min_length=1, max_length=2000)
+    judge: str = Field(min_length=1, max_length=2000)
+
+
 class FleetTaskIn(BaseModel):
     task_id: str = Field(pattern=FLEET_ID_PATTERN)
     title: str = Field(min_length=1, max_length=500)
@@ -4644,6 +4668,8 @@ class FleetTaskIn(BaseModel):
 class FleetClaimIn(BaseModel):
     lease_minutes: int | None = Field(default=None, ge=1)
     expected_version: int | None = Field(default=None, ge=0)
+    restatement: str = Field(default="", max_length=2000)
+    instruction_version: int | None = Field(default=None, ge=1)
 
 
 class FleetHeartbeatIn(BaseModel):
@@ -4664,11 +4690,24 @@ class FleetDeliverIn(BaseModel):
     tokens_in: int | None = Field(default=None, ge=0, le=10 ** 12)
     tokens_out: int | None = Field(default=None, ge=0, le=10 ** 12)
     model: str = Field(default="", max_length=128)
+    head: str = Field(default="", max_length=128)  # conclusion binding
 
 
 class FleetReviewIn(BaseModel):
     accept: bool
     note: str = Field(default="", max_length=2000)
+    head: str | None = Field(default=None, max_length=128)
+    instruction_version: int | None = Field(default=None, ge=1)
+
+
+class FleetAmendIn(BaseModel):
+    change: str = Field(min_length=1, max_length=2000)
+    impact: str = Field(min_length=1, max_length=2000)
+    instruction: FleetInstructionIn | None = None
+    deliverables: list[str] | None = None
+    acceptance_criteria: list[FleetCriterionIn] | None = None
+    non_goals: list[FleetNonGoalIn] | None = None
+    unresolved: list[str] | None = None
 
 
 class FleetHandoffIn(BaseModel):
@@ -4772,7 +4811,16 @@ def fleet_add_task(body: FleetTaskIn, auth=Depends(require_api_key)):
     t = _fleet_call(fleet_service.add_task, auth["tenant_id"], auth, body.task_id,
                     body.title, body.depends_on, body.hub_task_id,
                     reviewer=reviewer, assignee=assignee,
-                    level=wake_level, acceptance=body.acceptance)
+                    level=wake_level, acceptance=body.acceptance,
+                    instruction=(body.instruction.model_dump()
+                                 if body.instruction else None),
+                    deliverables=body.deliverables,
+                    acceptance_criteria=[c.model_dump()
+                                         for c in body.acceptance_criteria],
+                    non_goals=[n.model_dump() for n in body.non_goals],
+                    priority=body.priority,
+                    blocking_release=body.blocking_release,
+                    unresolved=body.unresolved)
     if assignee:
         # urgent wakes now, normal batches, notice never pushes; the
         # fleet_dispatch delivery itself is the watch/heartbeat payload.
@@ -4800,7 +4848,9 @@ def fleet_claim(task_id: str, body: FleetClaimIn | None = None, auth=Depends(req
     _require_fleet_agent(auth)
     body = body or FleetClaimIn()
     attempt_id = _fleet_call(fleet_service.claim, auth["tenant_id"], auth, task_id,
-                             body.lease_minutes, body.expected_version)
+                             body.lease_minutes, body.expected_version,
+                             restatement=body.restatement,
+                             instruction_version=body.instruction_version)
     _fleet_audit(auth, "fleet.claim", attempt_id, {"task_id": task_id})
     return {"attempt_id": attempt_id,
             "task": fleet_service.task_view(fleet_service.read_board(auth["tenant_id"]).tasks[task_id])}
@@ -4837,7 +4887,7 @@ def fleet_release(attempt_id: str, body: FleetReasonIn | None = None, auth=Depen
 @app.post("/fleet/attempts/{attempt_id}/deliver")
 def fleet_deliver(attempt_id: str, body: FleetDeliverIn, auth=Depends(require_api_key)):
     _require_fleet_agent(auth)
-    accepted = _fleet_call(fleet_service.deliver, auth["tenant_id"], auth, attempt_id, body.output_ref)
+    accepted = _fleet_call(fleet_service.deliver, auth["tenant_id"], auth, attempt_id, body.output_ref, head=body.head)
     _fleet_audit(auth, "fleet.deliver", attempt_id, {"in_review": accepted})
     cost_entry = None
     if body.cost_cents is not None and accepted:
@@ -4862,7 +4912,7 @@ def fleet_deliver(attempt_id: str, body: FleetDeliverIn, auth=Depends(require_ap
 
 @app.post("/fleet/tasks/{task_id}/review")
 def fleet_review(task_id: str, body: FleetReviewIn, auth=Depends(require_api_key)):
-    _fleet_call(fleet_service.review, auth["tenant_id"], auth, task_id, body.accept, body.note)
+    _fleet_call(fleet_service.review, auth["tenant_id"], auth, task_id, body.accept, body.note, head=body.head, instruction_version=body.instruction_version)
     _fleet_audit(auth, "fleet.review", task_id, {"accept": body.accept})
     return fleet_service.task_view(fleet_service.read_board(auth["tenant_id"]).tasks[task_id],
                                    db.list_fleet_task_links(auth["tenant_id"]))
@@ -4876,6 +4926,31 @@ def fleet_complete(task_id: str, body: FleetReasonIn | None = None,
     _fleet_audit(auth, "fleet.complete", task_id)
     return fleet_service.task_view(fleet_service.read_board(auth["tenant_id"]).tasks[task_id],
                                    db.list_fleet_task_links(auth["tenant_id"]))
+
+
+@app.post("/fleet/tasks/{task_id}/amend")
+def fleet_amend(task_id: str, body: FleetAmendIn, auth=Depends(require_api_key)):
+    fields = {}
+    if body.instruction is not None:
+        fields["instruction"] = body.instruction.model_dump()
+    for k in ("deliverables", "unresolved"):
+        if getattr(body, k) is not None:
+            fields[k] = getattr(body, k)
+    if body.acceptance_criteria is not None:
+        fields["acceptance_criteria"] = [c.model_dump() for c in body.acceptance_criteria]
+    if body.non_goals is not None:
+        fields["non_goals"] = [n.model_dump() for n in body.non_goals]
+    _fleet_call(fleet_service.amend_instruction, auth["tenant_id"], auth,
+                task_id, body.change, body.impact, **fields)
+    _fleet_audit(auth, "fleet.amend", task_id, {"change": body.change[:200]})
+    return fleet_service.task_view(fleet_service.read_board(auth["tenant_id"]).tasks[task_id])
+
+
+@app.get("/fleet/tasks/{task_id}/merge-gate")
+def fleet_merge_gate(task_id: str, head: str, instruction_version: int | None = None,
+                     auth=Depends(require_api_key)):
+    return _fleet_call(fleet_service.merge_gate, auth["tenant_id"], task_id,
+                       head, instruction_version)
 
 
 @app.post("/fleet/tasks/{task_id}/handoff")

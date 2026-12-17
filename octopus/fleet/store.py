@@ -16,7 +16,7 @@ import tempfile
 from datetime import datetime, timezone
 
 from .models import (AgentStatus, TaskStatus, migrate_task_status, AttemptStatus, ActionKind, CardStatus,
-                     Attempt, Snapshot, Event, Task, Heartbeat, Question, ActionCard)
+                     Attempt, Snapshot, Event, Task, Heartbeat, Question, ActionCard, Instruction, Conclusion)
 
 _KEYS = ("tasks", "status_table", "questions", "cards", "_q_seq", "_a_seq")
 _FORMAT = "octopus-fleet-v1"
@@ -70,7 +70,21 @@ def _enc_task(t):
             "method_failures": t.method_failures, "banned_methods": t.banned_methods,
             "reference_outputs": t.reference_outputs, "parent": t.parent,
             "dispatcher": t.dispatcher, "reviewer": t.reviewer,
-            "assignee": t.assignee, "version": t.version}
+            "assignee": t.assignee, "version": t.version,
+            "instruction": {"text": t.instruction.text, "kind": t.instruction.kind,
+                            "source": t.instruction.source},
+            "deliverables": t.deliverables,
+            "acceptance_criteria": t.acceptance_criteria,
+            "non_goals": t.non_goals, "change_log": t.change_log,
+            "instruction_version": t.instruction_version,
+            "priority": t.priority, "blocking_release": t.blocking_release,
+            "unresolved": t.unresolved,
+            "conclusion": ({"instruction_version": t.conclusion.instruction_version,
+                            "head": t.conclusion.head, "verdict": t.conclusion.verdict,
+                            "by": t.conclusion.by, "stale": t.conclusion.stale}
+                           if t.conclusion else None),
+            "claimed_instruction_version": t.claimed_instruction_version,
+            "restatement": t.restatement}
 
 
 def _dec_task(d):
@@ -87,7 +101,19 @@ def _dec_task(d):
              reference_outputs=list(d.get("reference_outputs", [])),
              parent=d.get("parent"), dispatcher=d.get("dispatcher"),
              reviewer=d.get("reviewer"), assignee=d.get("assignee"),
-             version=d.get("version", 0))
+             version=d.get("version", 0),
+             instruction=Instruction(**(d.get("instruction") or {})),
+             deliverables=list(d.get("deliverables", [])),
+             acceptance_criteria=list(d.get("acceptance_criteria", [])),
+             non_goals=list(d.get("non_goals", [])),
+             change_log=list(d.get("change_log", [])),
+             instruction_version=d.get("instruction_version", 1),
+             priority=d.get("priority", 0),
+             blocking_release=bool(d.get("blocking_release", False)),
+             unresolved=list(d.get("unresolved", [])),
+             conclusion=(Conclusion(**d["conclusion"]) if d.get("conclusion") else None),
+             claimed_instruction_version=d.get("claimed_instruction_version"),
+             restatement=d.get("restatement", ""))
     t.attempts = [Attempt(a["id"], a["role"], _parse_dt(a["started_at"]),
                           status=AttemptStatus(a["status"]),
                           ended_at=_parse_dt(a["ended_at"]), note=a["note"])
