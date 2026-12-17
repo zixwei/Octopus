@@ -86,7 +86,8 @@ CREATE TABLE IF NOT EXISTS agents (
     -- last one landed, and why the connection dropped before it.
     reconnect_count INTEGER NOT NULL DEFAULT 0,
     last_reconnect_at TEXT,
-    last_disconnect_reason TEXT
+    last_disconnect_reason TEXT,
+    last_reconnect_event_id TEXT
 );
 -- Agent wake channels (app/wake_notify.py): how the Hub wakes an agent
 -- when new work lands. One row per (tenant, agent). webhook_secret is
@@ -1269,6 +1270,8 @@ def init_db() -> None:
              "ALTER TABLE agents ADD COLUMN last_reconnect_at TEXT"),
             ("last_disconnect_reason",
              "ALTER TABLE agents ADD COLUMN last_disconnect_reason TEXT"),
+            ("last_reconnect_event_id",
+             "ALTER TABLE agents ADD COLUMN last_reconnect_event_id TEXT"),
         ):
             if _col not in cols:
                 conn.execute(_ddl)
@@ -2597,20 +2600,40 @@ def consume_approval(approval_id):
 
 
 def record_agent_heartbeat(agent_id, last_seen_at, tenant_id=None,
-                           reconnected=False, disconnect_reason=None):
+                           reconnected=False, disconnect_reason=None,
+                           reconnect_event_id=None):
     """One heartbeat write. A reconnect recovery increments the ledger
-    exactly once in the same UPDATE, so concurrent heartbeats cannot
-    double-count or lose a recovery."""
+    exactly once per disconnect event: the client retries the recovery
+    report until it lands, carrying the same event id, and the UPDATE
+    only counts an id it has not seen -- retries cannot double-count
+    and a failed first report is not lost."""
     with connect() as conn:
         if reconnected:
+            scope = "agent_id = ?" + (" AND tenant_id = ?" if tenant_id else "")
+            params = [last_seen_at, last_seen_at, disconnect_reason,
+                      reconnect_event_id, agent_id]
+            if tenant_id:
+                params.append(tenant_id)
+            params.append(reconnect_event_id)
             cur = conn.execute(
                 "UPDATE agents SET last_seen_at = ?, "
                 "reconnect_count = reconnect_count + 1, "
-                "last_reconnect_at = ?, last_disconnect_reason = ? "
-                "WHERE agent_id = ? AND tenant_id = ?",
-                (last_seen_at, last_seen_at, disconnect_reason,
-                 agent_id, tenant_id),
+                "last_reconnect_at = ?, "
+                "last_disconnect_reason = COALESCE(?, last_disconnect_reason), "
+                "last_reconnect_event_id = ? "
+                f"WHERE {scope} AND "
+                "(last_reconnect_event_id IS NULL "
+                "OR last_reconnect_event_id != ?)",
+                params,
             )
+            if cur.rowcount == 0:
+                # Duplicate retry of an already-counted event: still a
+                # heartbeat, just no second increment.
+                cur = conn.execute(
+                    f"UPDATE agents SET last_seen_at = ? WHERE {scope}",
+                    [last_seen_at, agent_id] +
+                    ([tenant_id] if tenant_id else []),
+                )
         elif tenant_id is None:
             cur = conn.execute(
                 "UPDATE agents SET last_seen_at = ? WHERE agent_id = ?",

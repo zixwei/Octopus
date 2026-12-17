@@ -529,6 +529,10 @@ def cmd_watch(args) -> int:
     disconnected = False
     disconnect_reason = None
     reconnect_count = 0
+    # Recovery report retained until its heartbeat lands (F1): carries
+    # one idempotent event id per disconnect, retried verbatim.
+    pending_recovery = None
+    disconnected_since = None
     # Identity/task state survives a disconnect unchanged: same agent
     # key, same `since` cursor (never rewound, so deliveries are not
     # re-dispatched), unacked deliveries stay pending on the Hub and
@@ -546,7 +550,17 @@ def cmd_watch(args) -> int:
                               else None)
                     disconnect_reason = f"watch_status_{status}" + (
                         f": {detail}" if detail else "")
+                    disconnected_since = time.monotonic()
                 disconnected = True
+                # F2: while watch keeps failing, still attempt a plain
+                # heartbeat at the keepalive cadence -- if only the
+                # watch path is broken, presence must not go offline.
+                if (AGENT_ID and disconnected_since is not None
+                        and time.monotonic() - disconnected_since
+                        >= HEARTBEAT_INTERVAL_SECONDS):
+                    q_aid = urllib.parse.quote(AGENT_ID, safe="")
+                    request("POST", f"/agents/{q_aid}/heartbeat", {})
+                    disconnected_since = time.monotonic()
                 print(
                     json.dumps(
                         {
@@ -564,11 +578,16 @@ def cmd_watch(args) -> int:
                 backoff = min(backoff * 2.0, 30.0)
                 continue
             return emit(status, data)
-        recovered = disconnected
         if disconnected:
             disconnected = False
+            disconnected_since = None
             backoff = 1.0
             reconnect_count += 1
+            pending_recovery = {
+                "reconnected": True,
+                "disconnect_reason": disconnect_reason,
+                "reconnect_event_id": uuid.uuid4().hex,
+            }
             print(
                 json.dumps({"reconnected": True, "agent_id": AGENT_ID,
                             "reconnect_count": reconnect_count,
@@ -584,11 +603,11 @@ def cmd_watch(args) -> int:
         # heartbeat never kills the watch loop.
         if args.loop and AGENT_ID:
             q_aid = urllib.parse.quote(AGENT_ID, safe="")
-            hb_body = ({"reconnected": True,
-                        "disconnect_reason": disconnect_reason}
-                       if recovered else {})
-            request("POST", f"/agents/{q_aid}/heartbeat", hb_body)
-            if recovered:
+            hb_status, _ = request(
+                "POST", f"/agents/{q_aid}/heartbeat",
+                pending_recovery or {})
+            if hb_status == 200:
+                pending_recovery = None
                 disconnect_reason = None
         acked = []
         ack_transient_failed = False

@@ -56,6 +56,7 @@ def test_recovery_heartbeat_records_ledger_once():
     r = client.post("/agents/worker/heartbeat", json={
         "reconnected": True,
         "disconnect_reason": "watch_status_502: bad gateway",
+        "reconnect_event_id": "evt-1",
     }, headers=worker)
     assert r.status_code == 200
     conn = r.json()["connection"]
@@ -75,10 +76,24 @@ def test_recovery_heartbeat_records_ledger_once():
     assert r.status_code == 200
     assert r.json()["connection"]["reconnect_count"] == 1
 
+    # Retrying the same event id never double-counts (F1).
+    r = client.post("/agents/worker/heartbeat", json={
+        "reconnected": True, "reconnect_event_id": "evt-1",
+    }, headers=worker)
+    assert r.json()["connection"]["reconnect_count"] == 1
+    assert (r.json()["connection"]["last_disconnect_reason"]
+            == "watch_status_502: bad gateway")
+    # A new disconnect event counts again.
+    r = client.post("/agents/worker/heartbeat", json={
+        "reconnected": True, "disconnect_reason": "watch_status_0",
+        "reconnect_event_id": "evt-2",
+    }, headers=worker)
+    assert r.json()["connection"]["reconnect_count"] == 2
+
     # Ledger is queryable on the agents list too.
     rows = client.get("/agents", headers=tenant).json()
     row = [a for a in rows if a["agent_id"] == "worker"][0]
-    assert row["connection"]["reconnect_count"] == 1
+    assert row["connection"]["reconnect_count"] == 2
 
 
 def test_watch_loop_caps_segment_and_reports_recovery(monkeypatch):
@@ -105,5 +120,34 @@ def test_watch_loop_caps_segment_and_reports_recovery(monkeypatch):
     assert all("wait=30" in p for p in watch)
     assert "since=5" in watch[0] and "since=7" in watch[-1]
     hb = [b for m, p, b in calls if p == "/agents/guse/heartbeat"]
-    assert hb == [{"reconnected": True,
-                   "disconnect_reason": "watch_status_502: bad gateway"}]
+    assert len(hb) == 1 and hb[0]["reconnected"] is True
+    assert hb[0]["disconnect_reason"] == "watch_status_502: bad gateway"
+    assert hb[0]["reconnect_event_id"]
+
+
+def test_recovery_report_retried_until_it_lands(monkeypatch):
+    # F1: first recovery heartbeat fails transiently; the report is
+    # retained and retried next cycle with the same event id.
+    calls = []
+    responses = iter([
+        (502, {"detail": "bad gateway"}),
+        (200, {"events": [], "next_cursor": 1}),
+        (503, {"detail": "heartbeat path down"}),
+        (200, {"events": [], "next_cursor": 2}),
+        (200, {"ok": True}),
+        (401, {"detail": "revoked"}),
+    ])
+
+    def fake_request(method, path, body=None, hub=None, key=None, timeout=30):
+        calls.append((method, path, body))
+        return next(responses)
+
+    monkeypatch.setattr(ac, "request", fake_request)
+    monkeypatch.setattr(ac, "_watch_sleep", lambda s: None)
+    monkeypatch.setattr(ac, "AGENT_ID", "guse")
+    args = SimpleNamespace(wait=25, since=0, limit=50, ack=False,
+                           loop=True, mark_working=False)
+    assert ac.cmd_watch(args) == 1
+    hb = [b for m, p, b in calls if p == "/agents/guse/heartbeat"]
+    assert len(hb) == 2
+    assert hb[0]["reconnect_event_id"] == hb[1]["reconnect_event_id"]

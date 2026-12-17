@@ -234,17 +234,23 @@ def suspend_agent(tenant_id: str, agent_id: str) -> dict:
 
 
 def heartbeat(tenant_id: str, agent_id: str, reconnected: bool = False,
-              disconnect_reason=None) -> dict:
+              disconnect_reason=None, reconnect_event_id=None) -> dict:
     if not db.get_agent(agent_id, tenant_id=tenant_id):
         raise ValueError(f"agent {agent_id} not found")
     reason = None
     if reconnected and isinstance(disconnect_reason, str):
         reason = "".join(
             c for c in disconnect_reason.strip()[:200]
-            if ord(c) >= 0x20 and ord(c) != 0x7F) or None
+            if ord(c) >= 0x20 and not 0x7F <= ord(c) <= 0x9F) or None
+    event_id = None
+    if reconnected and isinstance(reconnect_event_id, str):
+        event_id = "".join(
+            c for c in reconnect_event_id.strip()[:64]
+            if c.isalnum() or c in "-_") or None
     db.record_agent_heartbeat(
         agent_id, now_iso(), tenant_id=tenant_id,
-        reconnected=bool(reconnected), disconnect_reason=reason)
+        reconnected=bool(reconnected), disconnect_reason=reason,
+        reconnect_event_id=event_id)
     return get_agent(agent_id, tenant_id)
 
 
@@ -252,7 +258,7 @@ def _enrich_connection(row):
     """Queryable connection ledger on every agent row."""
     try:
         count = int(row.get("reconnect_count") or 0)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         count = 0
     row["connection"] = {
         "reconnect_count": max(count, 0),
