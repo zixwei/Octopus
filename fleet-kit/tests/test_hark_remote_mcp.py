@@ -213,3 +213,23 @@ def test_hark_non_string_protocol_version_negotiates_cleanly(hub, bad_version):
     assert r.status_code == 200, r.text
     result = r.json()["result"]
     assert result["protocolVersion"] == "2025-03-26"
+
+
+@pytest.mark.parametrize(
+    "huge_seq,expected_latest",
+    [
+        (2**63, 9223372036854775807),
+        (10**30, 9223372036854775807),
+        (-(10**30), 0),
+    ],
+)
+def test_hark_get_events_huge_after_seq_not_500(hub, huge_seq, expected_latest):
+    # after_seq 超 SQLite int64 上限必须钳制后干净返回空页, 不得
+    # OverflowError 变 500 (#306 B2-R2)。租户钥匙走全租户绑定查询,
+    # hark 钥匙走 scoped 路径, 两条都验。
+    for headers in (ADMIN, HARK_BEARER):
+        data = _call(
+            hub, "get_events", {"after_seq": huge_seq}, headers=headers
+        )
+        assert data["events"] == []
+        assert data["latest_seq"] == expected_latest

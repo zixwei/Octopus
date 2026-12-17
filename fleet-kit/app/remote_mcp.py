@@ -655,7 +655,10 @@ def _call_tool(name: str, args: dict, auth: dict) -> dict:
         return {"messages": bus.list_for_task(task_id)}
 
     if name == "get_events":
-        after_seq = max(0, _i(args, "after_seq", 0))
+        # Clamp both ends: SQLite binds signed 64-bit ints only, so an
+        # after_seq above 2^63-1 would OverflowError into a 500
+        # instead of a clean empty page (#306 B2-R2).
+        after_seq = min(max(0, _i(args, "after_seq", 0)), 9223372036854775807)
         limit = max(1, min(_i(args, "limit", 50), 200))
         if caller_agent:
             # D16 boundary: an agent-bound credential (OAuth or agent key)
