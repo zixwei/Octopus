@@ -1,7 +1,7 @@
 {
-  "notes": "0.1.84: defect batch fixes, honest meta labels, group optimistic bubbles, markdown links. In-program upgrade available.",
-  "version": "0.1.84",
-  "windows_sha256": "e3ea1f00ad151ce17208f52f53dd2bad36d70154b5cea215a696d01793d889b1",
-  "windows_size_mb": 42.9,
-  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.84/octopus-setup-0.1.84.exe"
+  "notes": "0.1.85: i18n zh/en switch, native-agent honesty labels, hub upgrade backup gate, SSE cursor + installer sentinel, password eye, board members. In-program upgrade available.",
+  "version": "0.1.85",
+  "windows_sha256": "16b5551a23c25e6a060c1bbb61924d66379204509728f65eb94d7ee851b07e52",
+  "windows_size_mb": 43.0,
+  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.85/octopus-setup-0.1.85.exe"
 }
