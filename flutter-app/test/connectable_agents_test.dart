@@ -134,6 +134,12 @@ void main() {
         'gitlab',
         'figma',
         'canva',
+        'runway',
+        'elevenlabs',
+        'suno',
+        'kling',
+        'replicate',
+        'hugging-face',
       },
     );
     for (final ConnectableAgentDef def in connectableAgentCatalog) {
