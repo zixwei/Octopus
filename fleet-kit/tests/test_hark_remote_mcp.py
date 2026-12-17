@@ -1,0 +1,192 @@
+"""hark 本体口径的远程 MCP 测试 (#nfqe0z)。
+
+hark 走远程 Streamable HTTP MCP 自定义连接器 + Agent Key, 不走本地
+stdio mcp_server.py。本文件只验 hark 身份这一条路径:
+- Bearer 与 X-API-Key 两种 Agent Key 鉴权, 无/错钥匙 401;
+- initialize / tools/list 暴露核心 7 工具;
+- scoped: hark 只读得到自己参与的任务, 旁观任务读不到;
+- 日常闭环: heartbeat -> list_deliveries -> get_task -> reply ->
+  update_task_status(completed), 黑板读写。
+"""
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+from conftest import admit_agent
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app import config, storage
+from app.identity.keyhash import hash_key_map
+
+TENANT_KEYS = {"tkey-a": "tenant-a"}
+AGENT_KEYS = {
+    "hark-key": {"agent_id": "hark", "tenant_id": "tenant-a"},
+    "muse-key": {"agent_id": "muse", "tenant_id": "tenant-a"},
+}
+ADMIN = {"X-API-Key": "tkey-a"}
+HARK_BEARER = {"Authorization": "Bearer hark-key"}
+HARK_XKEY = {"X-API-Key": "hark-key"}
+
+CORE_SEVEN = (
+    "heartbeat",
+    "list_deliveries",
+    "get_task",
+    "reply",
+    "update_task_status",
+    "read_blackboard",
+    "post_blackboard",
+)
+
+
+@pytest.fixture()
+def hub(tmp_path, monkeypatch):
+    db_path = tmp_path / "hark_remote_mcp.db"
+    monkeypatch.setenv("AI_FLEET_DB", f"sqlite:///{db_path}")
+    monkeypatch.setenv(
+        "AI_FLEET_TENANT_API_KEYS",
+        json.dumps(hash_key_map(TENANT_KEYS)),
+    )
+    monkeypatch.setenv(
+        "AI_FLEET_AGENT_API_KEYS",
+        json.dumps(hash_key_map(AGENT_KEYS)),
+    )
+    monkeypatch.setattr(config, "DATABASE_PATH", str(db_path))
+    monkeypatch.delenv("AI_FLEET_ADAPTER_AUTO_WAKE", raising=False)
+    storage.init_db()
+
+    from app.main import app
+
+    with TestClient(app) as client:
+        for aid, name in (("hark", "hark"), ("muse", "Muse")):
+            r = client.post(
+                "/agents",
+                headers=ADMIN,
+                json={"agent_id": aid, "name": name, "endpoint": f"http://{aid}"},
+            )
+            assert r.status_code == 200, r.text
+            admit_agent(client, "tkey-a", aid, account_ref=f"hark-rmcp-{aid}")
+        yield client
+
+
+def _mcp(client, method, params=None, headers=None, req_id=1):
+    body = {"jsonrpc": "2.0", "id": req_id, "method": method}
+    if params is not None:
+        body["params"] = params
+    return client.post("/mcp", headers=headers or HARK_BEARER, json=body)
+
+
+def _call_raw(client, name, arguments=None, headers=None, req_id=10):
+    r = _mcp(
+        client,
+        "tools/call",
+        {"name": name, "arguments": arguments or {}},
+        headers=headers,
+        req_id=req_id,
+    )
+    assert r.status_code == 200, r.text
+    res = r.json()["result"]
+    return res["isError"], json.loads(res["content"][0]["text"])
+
+
+def _call(client, name, arguments=None, headers=None, req_id=10):
+    is_err, payload = _call_raw(client, name, arguments, headers, req_id)
+    assert is_err is False, payload
+    assert payload["ok"] is True, payload
+    return payload["data"]
+
+
+def test_hark_agent_key_auth_both_headers_and_401(hub):
+    # 无钥匙 / 错钥匙一律 401, GET 与 POST 都一样。
+    assert hub.get("/mcp").status_code == 401
+    assert hub.post(
+        "/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "ping"}
+    ).status_code == 401
+    assert hub.get(
+        "/mcp", headers={"Authorization": "Bearer wrong-key"}
+    ).status_code == 401
+    assert hub.get("/mcp", headers={"X-API-Key": "wrong-key"}).status_code == 401
+
+    # Bearer 与 X-API-Key 都认, 身份都落到 hark 本人。
+    for headers in (HARK_BEARER, HARK_XKEY):
+        info = hub.get("/mcp", headers=headers)
+        assert info.status_code == 200, info.text
+        body = info.json()
+        assert body["agent_id"] == "hark"
+        assert body["transport"] == "streamable-http"
+        assert body["tool_count"] >= len(CORE_SEVEN)
+
+
+def test_hark_initialize_and_core_seven_tools(hub):
+    init_r = _mcp(hub, "initialize", {"protocolVersion": "2025-03-26"})
+    assert init_r.status_code == 200, init_r.text
+    result = init_r.json()["result"]
+    assert result["protocolVersion"] == "2025-03-26"
+    assert result["serverInfo"]["name"] == "octopus-remote-mcp"
+
+    assert _mcp(hub, "notifications/initialized", req_id=None).status_code == 202
+    assert _mcp(hub, "ping").json()["result"] == {}
+
+    tools_r = _mcp(hub, "tools/list")
+    assert tools_r.status_code == 200, tools_r.text
+    tool_names = {t["name"] for t in tools_r.json()["result"]["tools"]}
+    for expected in CORE_SEVEN:
+        assert expected in tool_names, expected
+
+
+def test_hark_scoped_task_reads_and_daily_loop(hub):
+    # 派给 muse 的任务: hark 是旁观者, scoped 读不到。
+    other = hub.post(
+        "/tasks", headers=ADMIN,
+        json={"agent_id": "muse", "title": "不是 hark 的活"},
+    ).json()
+    is_err, payload = _call_raw(hub, "get_task", {"task_id": other["task_id"]})
+    assert is_err is True
+    assert payload["ok"] is False
+
+    # 派给 hark 的任务: 完整日常闭环。
+    mine = hub.post(
+        "/tasks", headers=ADMIN,
+        json={"agent_id": "hark", "title": "hark 远程 MCP 闭环"},
+    ).json()
+    task_id = mine["task_id"]
+
+    beat = _call(hub, "heartbeat")
+    assert "pending_count" in beat
+
+    deliveries = _call(hub, "list_deliveries")
+    assert deliveries["count"] == len(deliveries["deliveries"])
+
+    got = _call(hub, "get_task", {"task_id": task_id})
+    assert got["task"]["agent_id"] == "hark"
+    assert got["task"]["title"] == "hark 远程 MCP 闭环"
+
+    moved = _call(
+        hub, "update_task_status",
+        {"task_id": task_id, "status": "working"},
+    )
+    assert moved["changed"] is True
+    assert moved["task"]["status"] == "working"
+
+    replied = _call(
+        hub, "reply",
+        {"task_id": task_id, "text": "hark 已收到, 正在处理"},
+    )
+    assert replied["stored"] is True
+
+    done = _call(
+        hub, "update_task_status",
+        {"task_id": task_id, "status": "completed"},
+    )
+    assert done["task"]["status"] == "completed"
+
+    # 黑板: hark 写, hark 读回。
+    _call(
+        hub, "post_blackboard",
+        {"content": "hark 已通过远程 MCP 接入", "kind": "fact"},
+    )
+    board = _call(hub, "read_blackboard", {"limit": 20})
+    contents = [p.get("content", "") for p in board["posts"]]
+    assert any("hark 已通过远程 MCP 接入" in c for c in contents)
