@@ -17,6 +17,7 @@ class _FakeApiClient extends ApiClient {
   String? putValue;
   bool? putKeepSensitiveFields;
   bool withSmtp = false;
+  bool expiredDemo = false;
   bool detailFails = false;
   // degraded-200 (#mcmor2 F1-R): detail 成功但 fields 不完整。
   // 经 SecretDetail.fromJson 走真实解析, 非对象 fields 折成空 map;
@@ -44,6 +45,10 @@ class _FakeApiClient extends ApiClient {
         name: 'demo-api-key',
         agentIds: const <String>['xuse'],
         updatedAt: DateTime.utc(2026, 12, 13, 8),
+        // expired with no parseable expires_at (malformed stored
+        // value): the label must still say expired, never
+        // "never expires", and must name renewal as the recovery.
+        expired: expiredDemo,
       ),
       const SecretEntry(name: 'ungranted-key'),
     ];
@@ -857,5 +862,17 @@ void main() {
     expect(client.putName, 'timed-key');
     expect(client.putValidityDays, 30);
     expect(client.putValidityTouched, isTrue);
+  });
+
+  testWidgets('expired label names renewal, not value update',
+      (WidgetTester tester) async {
+    final _FakeApiClient client = _FakeApiClient()..expiredDemo = true;
+    await tester.pumpWidget(_wrap(client));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(
+        find.text('已过期, 成员已取不到, 须填新有效期续期 (只更新值不恢复)。'),
+        findsOneWidget);
+    expect(find.textContaining('更新值或续期后恢复'), findsNothing);
   });
 }

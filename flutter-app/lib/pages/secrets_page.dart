@@ -189,11 +189,17 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
   }
 
   String _expiryLabel(SecretEntry secret) {
-    if (secret.expiresAt == null) return tr('永不过期');
+    // expired first: a malformed stored expires_at parses to null
+    // here while the Hub already refuses agent reads, so checking
+    // expiresAt first would wrongly say "never expires".
     if (secret.expired) {
-      return trf('已过期 (到期 {0}), 成员已取不到, 更新值或续期后恢复。',
+      if (secret.expiresAt == null) {
+        return tr('已过期, 成员已取不到, 须填新有效期续期 (只更新值不恢复)。');
+      }
+      return trf('已过期 (到期 {0}), 成员已取不到, 须填新有效期续期 (只更新值不恢复)。',
           <Object?>[_formatTime(secret.expiresAt)]);
     }
+    if (secret.expiresAt == null) return tr('永不过期');
     return trf('还剩 {0} 天到期 ({1}), 到期前 7/3/1 天各提醒一次。',
         <Object?>[secret.daysRemaining ?? '', _formatTime(secret.expiresAt)]);
   }
@@ -230,7 +236,7 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
             ),
             for (final SecretExpiryReminder reminder in _reminders)
               Text(
-                trf('{0} 还剩 {1} 天到期 ({2}), 请及时续期或更新。',
+                trf('{0} 还剩 {1} 天到期 ({2}), 请及时填新有效期续期。',
                     <Object?>[
                       reminder.name,
                       reminder.daysRemaining ?? reminder.thresholdDays,
@@ -284,6 +290,10 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
                       tr('留空保留, 改账号不用重填密码。'),
               style: theme.textTheme.bodySmall,
             ),
+            if (smtp != null && (smtp.expired || smtp.expiresAt != null)) ...<Widget>[
+              const SizedBox(height: AppSpacing.xs),
+              Text(_expiryLabel(smtp), style: theme.textTheme.bodySmall),
+            ],
             const SizedBox(height: AppSpacing.sm),
             Row(
               mainAxisAlignment: MainAxisAlignment.end,
@@ -837,7 +847,7 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
                       keyboardType: TextInputType.number,
                       decoration: InputDecoration(
                         labelText: tr('有效期 (天, 可不填)'),
-                        hintText: tr('如 30; 不填永不过期, 到期前 7/3/1 天各提醒一次'),
+                        hintText: tr('如 30; 新建不填永不过期, 同名覆盖不填保持原到期时间, 到期前 7/3/1 天各提醒一次'),
                       ),
                     ),
                     const SizedBox(height: AppSpacing.md),

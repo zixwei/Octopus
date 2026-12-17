@@ -223,7 +223,7 @@ class ApiClient {
   Future<List<SecretExpiryReminder>> fetchSecretExpiryReminders() async {
     try {
       final Map<String, dynamic> data =
-          await get('/secrets/expiry-reminders');
+          await get('/secrets/expiry/reminders');
       final Object? raw = data['reminders'];
       if (raw is! List) return const <SecretExpiryReminder>[];
       return raw

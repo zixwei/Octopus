@@ -3021,7 +3021,7 @@ class SecretEntry {
   }
 }
 
-/// 一条到期提醒 (GET /secrets/expiry-reminders): 每条密钥每个
+/// 一条到期提醒 (GET /secrets/expiry/reminders): 每条密钥每个
 /// 有效期最多三条, 分别在到期前 7/3/1 天, Hub 原子认领,
 /// 领过的不再重复发。
 class SecretExpiryReminder {

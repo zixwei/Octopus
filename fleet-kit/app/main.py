@@ -220,7 +220,7 @@ Endpoints (all except /health require X-API-Key; /ops/* take the operator key):
                                      fields over a structured update left blank, #r9bsit)
   GET  /secrets                      list secret names + grants + expiry countdown
                                      (tenant admin, no values)
-  GET  /secrets/expiry-reminders     claim due pre-expiry reminders (7d/3d/1d,
+  GET  /secrets/expiry/reminders     claim due pre-expiry reminders (7d/3d/1d,
                                      each at most once per expiry; tenant admin)
   GET  /secrets/{name}               redacted detail (tenant admin): allowlisted
                                      non-sensitive fields of a structured value only,
@@ -1006,19 +1006,30 @@ def list_secrets(auth=Depends(require_tenant_auth)):
     return vault_service.list_secrets(auth["tenant_id"])
 
 
-@app.get("/secrets/expiry-reminders")
+@app.get("/secrets/expiry/reminders")
 def secret_expiry_reminders(auth=Depends(require_tenant_auth)):
     # The three pre-expiry reminders (7d / 3d / 1d ahead), claimed
     # atomically so each is delivered at most once per expiry. The
-    # owner client fetches this on the secrets page; claiming here is
-    # the delivery, so a reminder is never burned unseen.
+    # path has two segments after /secrets so it can never shadow
+    # GET /secrets/{name} for a legal secret name (names carry no
+    # slash): a secret literally named "expiry-reminders" keeps its
+    # detail route. The owner client fetches this on the secrets
+    # page; claiming here is the delivery.
     reminders = vault_service.due_expiry_reminders(auth["tenant_id"])
     for reminder in reminders:
-        audit.record(auth["tenant_id"], "secret.expiry_reminder",
-                     reminder["name"],
-                     {"threshold_days": reminder["threshold_days"],
-                      "expires_at": reminder["expires_at"],
-                      "principal": audit.principal(auth)})
+        try:
+            audit.record(auth["tenant_id"], "secret.expiry_reminder",
+                         reminder["name"],
+                         {"threshold_days": reminder["threshold_days"],
+                          "expires_at": reminder["expires_at"],
+                          "principal": audit.principal(auth)})
+        except Exception:
+            # The claim already flipped the flag; failing the
+            # request now would burn the reminder unseen. Deliver
+            # it and log the audit loss instead.
+            logger.exception(
+                "failed to audit secret.expiry_reminder for %s",
+                reminder["name"])
     return {"reminders": reminders}
 
 

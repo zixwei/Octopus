@@ -43,8 +43,10 @@ from there. Three reminders fire before expiry -- 7, 3 and 1 day(s)
 ahead, each at most once per expiry (persisted flags, claimed
 atomically when the owner client fetches them). An expired secret is
 refused to agents with the same 403 as an ungranted one; the owner
-still sees it listed as expired and can renew it by saving again.
-Omitting the validity on a later write keeps the running timer;
+still sees it listed as expired and can renew it only by setting a
+new validity (PUT expiry, or saving with validity_days). Omitting
+the validity on a later write keeps the running timer -- including
+an already-expired one, so a value-only update does not recover it;
 sending null clears it (never expires).
 """
 import base64
@@ -52,6 +54,7 @@ import binascii
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import secrets as _secrets
@@ -324,10 +327,15 @@ def _expiry_fields(row, now=None) -> dict:
         seconds = (parsed - now).total_seconds()
         # Ceiling in whole days: "1 day left" until the last day ends,
         # 0 once expired. Negative spans stay 0, never negative.
-        days_remaining = max(0, -(-int(seconds) // 86400)) if seconds > 0 else 0
+        days_remaining = math.ceil(seconds / 86400) if seconds > 0 else 0
         flags = {7: row.get("reminded_7d"), 3: row.get("reminded_3d"),
                  1: row.get("reminded_1d")}
         for threshold in REMINDER_THRESHOLDS_DAYS:
+            if expired:
+                # Expired secrets claim no reminders, so there is
+                # no next reminder to advertise (a past timestamp
+                # here would promise a claim that never happens).
+                break
             if not flags.get(threshold):
                 # First unclaimed reminder is next; a time in the
                 # past means it is due now and the reminders

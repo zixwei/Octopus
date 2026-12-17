@@ -13,7 +13,7 @@ agent 用自己的钥匙取用, 没授权的一律 403。程序里「密钥库�
 |---|---|---|
 | `POST /secrets` | 租户钥匙 (主人) | 新增或更新一条; `agent_ids` 给了就同时替换授权名单, 不给则保持原授权; `keep_sensitive_fields=true` 时结构化更新留空的敏感字段保留已存值; `validity_days` 见下「有效期」 |
 | `GET /secrets` | 租户钥匙 | 名字 + 授权名单 + 时间 + 到期倒计时, 无原文、无密文 |
-| `GET /secrets/expiry-reminders` | 租户钥匙 | 领到期提醒: 到期前 7/3/1 天各一条, 每条只发一次 (原子认领) |
+| `GET /secrets/expiry/reminders` | 租户钥匙 | 领到期提醒: 到期前 7/3/1 天各一条, 每条只发一次 (原子认领) |
 | `PUT /secrets/{name}/expiry` | 租户钥匙 | 只改有效期不重填值: `validity_days` 正整数重新计时, `null` 永不过期, 缺字段拒绝 |
 | `GET /secrets/{name}` | 租户钥匙 | 脱敏详情: 结构化值的非密码字段 (白名单) 回显 + 敏感字段名/`password_set` 标记; 密码、未知字段、纯文本值永不回显 |
 | `PUT /secrets/{name}/grants` | 租户钥匙 | 替换授权名单; 名单里有未接入成员整单拒绝 |
@@ -43,7 +43,7 @@ KEY=$(agent_connect.py secrets get groq-api-key)   # 原文只进调用方变量
 主人保存密钥时直接填有效期多久 (`validity_days`, 天, 1-3650,
 可不填): Hub 按保存时刻 + 有效期自动计时 (`expires_at`)。
 到期前发三条提醒 -- 到期前 7 天、3 天、1 天各一条, 每条只发
-一次: 程序打开密钥库页时经 `GET /secrets/expiry-reminders`
+一次: 程序打开密钥库页时经 `GET /secrets/expiry/reminders`
 原子认领并横幅展示, 两个客户端同时打开也不会重复。有效期
 短于提醒阈值时 (如只填 2 天) 对应提醒立即到期, 三条照样
 齐: 7 天与 3 天的先到, 1 天的在到期前一天到。
@@ -54,14 +54,22 @@ KEY=$(agent_connect.py secrets get groq-api-key)   # 原文只进调用方变量
   `PUT /secrets/{name}/expiry`, 不用重填密钥。
 - 过期后 agent 取用一律 403, 与未授权/不存在同答, 不泄露
   存在性; 主人列表里标「已过期」, agent 清单带 `expired`
-  标记可提醒主人续期。过期不自动删除, 续期或更新值即恢复。
+  标记可提醒主人续期。过期不自动删除, 恢复必须填新有效期
+  续期 (保存时带 `validity_days`, 或 `PUT .../expiry`); 只更新
+  值不提有效期会保持已过期的计时, 成员仍然取不到。
 - 列表/详情/agent 清单带 `validity_days`、`expires_at`、
   `expired`、`days_remaining`、`next_reminder_at`。
   `validity_days` 只认正整数: 0、负数、小数、字符串、布尔、
   超过 3650 一律 400 `invalid_validity_days`, 不猜。
 
 名字规则: 字母/数字开头, 只用字母、数字、`.`、`_`、`-`,
-最长 128。值上限 64 KiB, 不能为空。
+最长 128。值上限 64 KiB, 不能为空。提醒接口是两段路径
+`GET /secrets/expiry/reminders`, 与 `GET /secrets/{name}` 不
+碰撞: 名叫 `expiry-reminders` (或 `expiry`) 的密钥详情照常可达。
+
+降级注意: 把 Hub 降回没有有效期功能的旧版时, 计时列保留在库
+里但旧版不执行过期拒绝, 升级回来前过期密钥会被当作正常密钥
+读出; 降级期间不要依赖过期保护。
 
 ## 加密与主密钥
 
