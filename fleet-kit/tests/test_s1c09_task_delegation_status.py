@@ -187,7 +187,16 @@ def test_creator_may_cancel_but_not_progress(client):
         client, _agent_headers("orch"), "worker-a", "task to cancel"
     )
 
+    # Cancel is CONFIRM tier for agent credentials: grant, then retry.
     response = _set_status(client, task_id, _agent_headers("orch"), "cancelled")
+    assert response.status_code == 403, response.text
+    approval_id = response.json()["detail"]["approval_id"]
+    r = client.post(f"/approvals/{approval_id}/approve",
+                    headers=_tenant_headers(), json={})
+    assert r.status_code == 200, r.text
+    response = client.post(
+        f"/tasks/{task_id}/status", headers=_agent_headers("orch"),
+        json={"status": "cancelled", "approval_id": approval_id})
     assert response.status_code == 200, response.text
     assert response.json()["status"] == "cancelled"
 

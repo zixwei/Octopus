@@ -19,7 +19,9 @@ from app import api_adapter as adapter_service
 from app import budgets as budget_service
 from app.mentions import expand_all, has_all_mention, is_all_alias
 from app import observability as audit
+from app import mcp_policy
 from app import orchestration as orchestrator
+from app import policy_gate
 from app import storage as db
 from app import wake_notify
 from app.identity import require_api_key
@@ -107,7 +109,12 @@ def post_to_blackboard(
     notify_mentioned: bool = True,
     client_idempotency_key: str | None = None,
     project_id: str | None = None,
+    mention_level: str = "urgent",
 ) -> dict:
+    # mention_level caps mention dispatch/wake/auto-invoke: "urgent"
+    # only for the owner or a granted CONFIRM approval; the policy
+    # gate passes "normal" for unapproved agent/MCP mention dispatch
+    # (downgrade variant, same effect as a normal dispatch).
     clean_author = (author or "owner").strip()[:128] or "owner"
     clean_content = (content or "").strip()
     clean_project_id = (project_id or "").strip() or None
@@ -299,7 +306,7 @@ def post_to_blackboard(
                     clean_title or f"黑板点名: {clean_content[:40]}",
                     created_by_agent_id=clean_author if is_agent_author else None,
                     body=clean_content,
-                    level="urgent",
+                    level=mention_level,
                     task_class=budget_service.TASK_CLASS_NON_ESSENTIAL,
                     parent_task_id=effective_parent_id,
                     dispatch_depth=dispatch_depth,
@@ -345,7 +352,7 @@ def post_to_blackboard(
                 "group_mention",
                 task_id=t["task_id"],
                 sender_agent_id=sender_id,
-                level="urgent",
+                level=mention_level,
             )
             adapter_service.maybe_auto_invoke(
                 tenant_id,
@@ -355,7 +362,7 @@ def post_to_blackboard(
                 task_id=t["task_id"],
                 sender_agent_id=sender_id,
                 context="来自教室黑板点名（未点名的同学保持静默但均已知情）",
-                level="urgent",
+                level=mention_level,
             )
 
     return {
@@ -524,6 +531,7 @@ class BlackboardPostIn(BaseModel):
     project_id: str | None = None
     notify_mentioned: bool = True
     client_idempotency_key: str | None = None
+    approval_id: str | None = None
 
 
 class BlackboardPinIn(BaseModel):
@@ -536,19 +544,73 @@ def create_blackboard_post(
     auth=Depends(_require_api_or_bearer),
 ):
     author = auth.get("agent_id") or "owner"
-    return post_to_blackboard(
-        auth["tenant_id"],
-        author=author,
-        title=body.title,
-        content=body.content,
-        kind=body.kind,
-        mentions=body.mentions,
-        pinned=body.pinned,
-        task_id=body.task_id,
-        notify_mentioned=body.notify_mentioned,
-        client_idempotency_key=body.client_idempotency_key,
-        project_id=body.project_id,
-    )
+    # Policy tiers on the REST surface (agent credential only; the
+    # tenant/owner key is the human authority): a pinned rule is
+    # owner-only (service refuses agents before any approval exists),
+    # and mention-driven urgent dispatch needs a granted approval
+    # bound to the exact post payload, otherwise it downgrades to
+    # normal and returns the pending approval for the urgent variant.
+    mention_level = "urgent"
+    downgrade = None
+    consumed = None
+    if auth.get("agent_id") is not None and body.kind == "rule":
+        # Owner-only, refused before any approval is created/consumed.
+        raise HTTPException(
+            status_code=403,
+            detail="only the owner may post kind='rule' blackboard entries")
+    if auth.get("agent_id") is not None and body.notify_mentioned:
+        args = {"content": body.content, "title": body.title,
+                "kind": body.kind, "pinned": body.pinned,
+                "mentions": body.mentions, "task_id": body.task_id or "",
+                "project_id": body.project_id or ""}
+        if mcp_policy.has_mentions(args, text_key="content"):
+            operation = "rest.post_blackboard"
+            target = mcp_policy.confirm_target("post_blackboard", args)
+            consumed, pending_id = policy_gate.try_consume_confirm(
+                tenant_id=auth["tenant_id"], requested_by=auth["agent_id"],
+                tool="post_blackboard", operation=operation, target=target,
+                reason=mcp_policy.confirm_reason("post_blackboard", args),
+                approval_id=body.approval_id)
+            if consumed is None:
+                mention_level = "normal"
+                downgrade = {
+                    "policy_downgraded_to": "normal",
+                    "approval_id": pending_id,
+                    "detail": "mention dispatch downgraded to normal; "
+                              "a human may grant this approval, then "
+                              "retry with approval_id and a new "
+                              "client_idempotency_key for urgent dispatch",
+                }
+    try:
+        result = post_to_blackboard(
+            auth["tenant_id"],
+            author=author,
+            title=body.title,
+            content=body.content,
+            kind=body.kind,
+            mentions=body.mentions,
+            pinned=body.pinned,
+            task_id=body.task_id,
+            notify_mentioned=body.notify_mentioned,
+            client_idempotency_key=body.client_idempotency_key,
+            project_id=body.project_id,
+            mention_level=mention_level,
+        )
+    except Exception:
+        policy_gate.burn_confirm(
+            tenant_id=auth["tenant_id"], tool="post_blackboard",
+            approval_id=consumed)
+        raise
+    if consumed and result.get("stored") is False:
+        # Duplicate client_idempotency_key: no new post, no dispatch,
+        # so the grant bought no effect; refund it for a retry with a
+        # new key instead of burning it silently.
+        policy_gate.refund_no_effect_confirm(
+            tenant_id=auth["tenant_id"], tool="post_blackboard",
+            approval_id=consumed)
+    if downgrade:
+        result = {**result, **downgrade}
+    return result
 
 
 @router.get("/blackboard")
