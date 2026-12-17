@@ -21,6 +21,13 @@ logger = logging.getLogger("agent_fleet_hub.registry")
 # loop plus jitter; a truly dead agent still goes offline within
 # 6 minutes, and lease_expired stays a separate, stricter signal.
 ONLINE_THRESHOLD_SECONDS = 360
+# Watch-loop heartbeat cadence. The client caps each long-poll segment
+# at this interval and heartbeats every segment, so a live watcher is
+# seen at least every ~30s -- 12x inside the offline threshold, no
+# false offline while polling; a dead agent still flips offline at
+# 360s. Keep client HEARTBEAT_INTERVAL_SECONDS in agent_connect.py in
+# sync with this value.
+HEARTBEAT_INTERVAL_SECONDS = 30
 # Small tolerance for clock skew between the writer of last_seen_at and
 # this reader. Beyond it, a future timestamp is not "seen recently": a
 # dead agent with a future last_seen_at (or a large server clock
@@ -174,6 +181,7 @@ def get_agent(agent_id: str, tenant_id: str | None = None):
     row["capabilities"] = db.capability_names_map(
         row["tenant_id"]).get(row["agent_id"], [])
     _enrich_presence(row)
+    _enrich_connection(row)
     row["subscription_status"], row["subscription_expires_at"] = db.subscription_summary_for_agent(row["tenant_id"], row["agent_id"])
     row["is_demo"] = row["tenant_id"] == "demo-tenant"
     # #qsbm6z: dispatch switch as a real bool (default ON).
@@ -200,6 +208,7 @@ def list_agents(tenant_id: str | None = None):
             except Exception:  # noqa: BLE001 -- presence must never break listing
                 boards[tid] = None
         _enrich_presence(row, board=boards[tid])
+        _enrich_connection(row)
         row["subscription_status"], row["subscription_expires_at"] = db.subscription_summary_for_agent(row["tenant_id"], row["agent_id"])
         row["is_demo"] = row["tenant_id"] == "demo-tenant"
         row["can_dispatch"] = bool(row.get("can_dispatch", 1))
@@ -224,11 +233,36 @@ def suspend_agent(tenant_id: str, agent_id: str) -> dict:
     return get_agent(agent_id, tenant_id)
 
 
-def heartbeat(tenant_id: str, agent_id: str) -> dict:
+def heartbeat(tenant_id: str, agent_id: str, reconnected: bool = False,
+              disconnect_reason=None) -> dict:
     if not db.get_agent(agent_id, tenant_id=tenant_id):
         raise ValueError(f"agent {agent_id} not found")
-    db.set_agent_last_seen(agent_id, now_iso(), tenant_id=tenant_id)
+    reason = None
+    if reconnected and isinstance(disconnect_reason, str):
+        reason = "".join(
+            c for c in disconnect_reason.strip()[:200]
+            if ord(c) >= 0x20 and ord(c) != 0x7F) or None
+    db.record_agent_heartbeat(
+        agent_id, now_iso(), tenant_id=tenant_id,
+        reconnected=bool(reconnected), disconnect_reason=reason)
     return get_agent(agent_id, tenant_id)
+
+
+def _enrich_connection(row):
+    """Queryable connection ledger on every agent row."""
+    try:
+        count = int(row.get("reconnect_count") or 0)
+    except (TypeError, ValueError):
+        count = 0
+    row["connection"] = {
+        "reconnect_count": max(count, 0),
+        "last_heartbeat_at": row.get("last_seen_at"),
+        "last_reconnect_at": row.get("last_reconnect_at"),
+        "last_disconnect_reason": row.get("last_disconnect_reason"),
+        "heartbeat_interval_seconds": HEARTBEAT_INTERVAL_SECONDS,
+        "online_threshold_seconds": ONLINE_THRESHOLD_SECONDS,
+    }
+    return row
 
 
 def _unsafe_text(s):

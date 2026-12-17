@@ -1498,14 +1498,24 @@ def disable_connector(connector_id: str, auth=Depends(require_tenant_auth)):
     return connector
 
 
+class HeartbeatIn(BaseModel):
+    # Watch-loop recovery report: reconnected=True exactly once, on the
+    # first heartbeat after a disconnect, with why it dropped.
+    reconnected: bool = False
+    disconnect_reason: str | None = None
+
+
 @app.post("/agents/{agent_id}/heartbeat")
-def heartbeat_agent(agent_id: str, auth=Depends(require_agent_auth)):
+def heartbeat_agent(agent_id: str, payload: HeartbeatIn | None = None,
+                    auth=Depends(require_agent_auth)):
     if auth["agent_id"] != agent_id:
         raise HTTPException(status_code=403, detail="cannot heartbeat for another agent")
     try:
         # Unreachable via require_agent_auth (it already proves the agent
         # registered and Active in this tenant); kept as defense in depth.
-        result = registry.heartbeat(auth["tenant_id"], agent_id)
+        result = registry.heartbeat(auth["tenant_id"], agent_id,
+            reconnected=bool(payload and payload.reconnected),
+            disconnect_reason=payload.disconnect_reason if payload else None)
     except ValueError:
         raise HTTPException(status_code=404, detail="agent not found")
     audit.record(auth["tenant_id"], "agent.heartbeat", agent_id, {"principal": audit.principal(auth)})

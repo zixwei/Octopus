@@ -81,7 +81,12 @@ CREATE TABLE IF NOT EXISTS agents (
     sort_order INTEGER,
     -- #jwwcpv: owner disconnected this agent (keys revoked, offline).
     -- NULL = never disconnected / reconnected since.
-    disconnected_at TEXT
+    disconnected_at TEXT,
+    -- Auto-reconnect ledger: count of watch-loop recoveries, when the
+    -- last one landed, and why the connection dropped before it.
+    reconnect_count INTEGER NOT NULL DEFAULT 0,
+    last_reconnect_at TEXT,
+    last_disconnect_reason TEXT
 );
 -- Agent wake channels (app/wake_notify.py): how the Hub wakes an agent
 -- when new work lands. One row per (tenant, agent). webhook_secret is
@@ -1256,6 +1261,17 @@ def init_db() -> None:
         # created_at, after every explicitly ordered row).
         if "sort_order" not in cols:
             conn.execute("ALTER TABLE agents ADD COLUMN sort_order INTEGER")
+        for _col, _ddl in (
+            ("reconnect_count",
+             "ALTER TABLE agents ADD COLUMN reconnect_count "
+             "INTEGER NOT NULL DEFAULT 0"),
+            ("last_reconnect_at",
+             "ALTER TABLE agents ADD COLUMN last_reconnect_at TEXT"),
+            ("last_disconnect_reason",
+             "ALTER TABLE agents ADD COLUMN last_disconnect_reason TEXT"),
+        ):
+            if _col not in cols:
+                conn.execute(_ddl)
         if "disconnected_at" not in cols:
             conn.execute(
                 "ALTER TABLE agents ADD COLUMN disconnected_at TEXT"
@@ -2576,6 +2592,36 @@ def consume_approval(approval_id):
             "UPDATE approvals SET used=1 WHERE approval_id=? AND status='granted' AND used=0",
             (approval_id,),
         )
+        conn.commit()
+        return cur.rowcount > 0
+
+
+def record_agent_heartbeat(agent_id, last_seen_at, tenant_id=None,
+                           reconnected=False, disconnect_reason=None):
+    """One heartbeat write. A reconnect recovery increments the ledger
+    exactly once in the same UPDATE, so concurrent heartbeats cannot
+    double-count or lose a recovery."""
+    with connect() as conn:
+        if reconnected:
+            cur = conn.execute(
+                "UPDATE agents SET last_seen_at = ?, "
+                "reconnect_count = reconnect_count + 1, "
+                "last_reconnect_at = ?, last_disconnect_reason = ? "
+                "WHERE agent_id = ? AND tenant_id = ?",
+                (last_seen_at, last_seen_at, disconnect_reason,
+                 agent_id, tenant_id),
+            )
+        elif tenant_id is None:
+            cur = conn.execute(
+                "UPDATE agents SET last_seen_at = ? WHERE agent_id = ?",
+                (last_seen_at, agent_id),
+            )
+        else:
+            cur = conn.execute(
+                "UPDATE agents SET last_seen_at = ? "
+                "WHERE agent_id = ? AND tenant_id = ?",
+                (last_seen_at, agent_id, tenant_id),
+            )
         conn.commit()
         return cur.rowcount > 0
 

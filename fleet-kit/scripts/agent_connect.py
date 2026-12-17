@@ -502,6 +502,12 @@ def cmd_inbox(args) -> int:
 
 _TRANSIENT_WATCH_STATUSES = frozenset({0, 408, 429, 500, 502, 503, 504})
 
+# Heartbeat keepalive cadence: in --loop mode each long-poll segment is
+# capped at this many seconds and a heartbeat fires every segment, so
+# presence (Hub ONLINE_THRESHOLD_SECONDS=360) never flickers offline
+# while the watcher is alive, whatever --wait the caller asked for.
+HEARTBEAT_INTERVAL_SECONDS = 30
+
 
 def _watch_sleep(seconds: float) -> None:
     time.sleep(seconds)
@@ -521,12 +527,25 @@ def cmd_watch(args) -> int:
     since = args.since or 0
     backoff = 1.0
     disconnected = False
+    disconnect_reason = None
+    reconnect_count = 0
+    # Identity/task state survives a disconnect unchanged: same agent
+    # key, same `since` cursor (never rewound, so deliveries are not
+    # re-dispatched), unacked deliveries stay pending on the Hub and
+    # are re-offered, not lost.
+    segment_wait = (min(args.wait, HEARTBEAT_INTERVAL_SECONDS)
+                    if args.loop else args.wait)
     while True:
-        path = (f"/deliveries/watch?wait={args.wait}&since={since}"
+        path = (f"/deliveries/watch?wait={segment_wait}&since={since}"
                 f"&limit={args.limit}")
-        status, data = request("GET", path, timeout=args.wait + 15)
+        status, data = request("GET", path, timeout=segment_wait + 15)
         if status != 200:
             if args.loop and status in _TRANSIENT_WATCH_STATUSES:
+                if not disconnected:
+                    detail = (data.get("detail") if isinstance(data, dict)
+                              else None)
+                    disconnect_reason = f"watch_status_{status}" + (
+                        f": {detail}" if detail else "")
                 disconnected = True
                 print(
                     json.dumps(
@@ -545,11 +564,16 @@ def cmd_watch(args) -> int:
                 backoff = min(backoff * 2.0, 30.0)
                 continue
             return emit(status, data)
+        recovered = disconnected
         if disconnected:
             disconnected = False
             backoff = 1.0
+            reconnect_count += 1
             print(
-                json.dumps({"reconnected": True, "agent_id": AGENT_ID}, ensure_ascii=False),
+                json.dumps({"reconnected": True, "agent_id": AGENT_ID,
+                            "reconnect_count": reconnect_count,
+                            "disconnect_reason": disconnect_reason},
+                           ensure_ascii=False),
                 file=sys.stderr,
                 flush=True,
             )
@@ -560,7 +584,12 @@ def cmd_watch(args) -> int:
         # heartbeat never kills the watch loop.
         if args.loop and AGENT_ID:
             q_aid = urllib.parse.quote(AGENT_ID, safe="")
-            request("POST", f"/agents/{q_aid}/heartbeat", {})
+            hb_body = ({"reconnected": True,
+                        "disconnect_reason": disconnect_reason}
+                       if recovered else {})
+            request("POST", f"/agents/{q_aid}/heartbeat", hb_body)
+            if recovered:
+                disconnect_reason = None
         acked = []
         ack_transient_failed = False
         if args.ack:
@@ -571,6 +600,8 @@ def cmd_watch(args) -> int:
                     "POST", f"/deliveries/{did}/ack")
                 if a_status != 200:
                     if args.loop and a_status in _TRANSIENT_WATCH_STATUSES:
+                        if not disconnected:
+                            disconnect_reason = f"ack_status_{a_status}"
                         disconnected = True
                         ack_transient_failed = True
                         break
