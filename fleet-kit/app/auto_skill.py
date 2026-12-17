@@ -8,11 +8,17 @@ skills, keep only results above a relevance threshold, and append a
 short summary block to the task body the agent receives.
 
 Design rules (owner directive 2026-12-17, model-API reviewed):
+- Opt-in checkbox, default OFF: auto-recommendation only happens when
+  the user ticked the checkbox on the embedded Skillpedia page
+  (persisted server-side, see opt_in()/set_opt_in()). Unticked or
+  unreadable/corrupt setting = no injection at all (fail-closed).
 - Summary only: slug, name, one-line description, stars, risk.
   Never inject full skill text; the agent installs/fetches by slug.
-- Dangerous or unknown-risk skills are never auto-injected
-  (fail-closed, same predicate as install: skillpedia.is_dangerous_risk
-  via the entry view's ``dangerous`` flag).
+- Dangerous skills are only ever recommended under that explicit
+  opt-in, and each one carries a warning label in the block
+  (same predicate as install: the entry view's ``dangerous`` flag).
+  The checkbox is consent to *see* the recommendation, not to
+  install: install still needs its own acknowledge_risk gate.
 - Relevance threshold: low-confidence matches inject nothing.
 - Fail-open for dispatch: any search error returns "" and the task
   goes out unchanged. Auto-injection must never block dispatch.
@@ -23,8 +29,11 @@ Design rules (owner directive 2026-12-17, model-API reviewed):
 """
 from __future__ import annotations
 
+import json
 import os
 import re
+import tempfile
+from pathlib import Path
 
 from app import skillpedia as skillpedia_service
 
@@ -42,8 +51,43 @@ _STOP = {
 _CJK_STOP = {"帮我", "请你", "一下", "这个", "那个", "什么", "怎么", "可以", "需要", "做一", "一个"}
 
 
+def _setting_path() -> Path:
+    return skillpedia_service.cache_dir() / "auto_skill.json"
+
+
+def opt_in() -> bool:
+    """User checkbox state. Default OFF; anything unreadable,
+    corrupt, or not a strict JSON true reads as OFF (fail-closed)."""
+    try:
+        data = json.loads(_setting_path().read_text(encoding="utf-8"))
+    except Exception:
+        return False
+    return isinstance(data, dict) and data.get("enabled") is True
+
+
+def set_opt_in(value: bool) -> bool:
+    """Persist the checkbox atomically (tmp file + replace)."""
+    path = _setting_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump({"enabled": value is True}, fh)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    return opt_in()
+
+
 def enabled() -> bool:
-    return os.environ.get("OCTOPUS_AUTO_SKILL", "1").strip() != "0"
+    """Env kill switch AND user opt-in checkbox (default off)."""
+    if os.environ.get("OCTOPUS_AUTO_SKILL", "1").strip() == "0":
+        return False
+    return opt_in()
 
 
 def _max_skills() -> int:
@@ -70,15 +114,16 @@ def extract_keywords(text: str, limit: int = 12) -> list[str]:
 
 
 def find_skills(instruction: str) -> list[dict]:
-    """Relevant, non-dangerous Skillpedia entries for an instruction."""
+    """Relevant Skillpedia entries for an instruction.
+
+    Dangerous entries are kept here; render_block labels them with a
+    warning, and inject() only runs at all under the user opt-in."""
     keywords = extract_keywords(instruction)
     if not keywords or _max_skills() == 0:
         return []
     result = skillpedia_service.search(" ".join(keywords), limit=20)
     picked = []
     for entry in result.get("results", []):
-        if entry.get("dangerous"):
-            continue
         if (entry.get("score") or 0) < MIN_SCORE:
             continue
         if not entry.get("slug"):
@@ -101,9 +146,10 @@ def render_block(skills: list[dict]) -> str:
         desc = " ".join(str(entry.get("description") or "").split())[:MAX_DESC_CHARS]
         stars = entry.get("stars")
         star_text = f" ★{stars}" if isinstance(stars, int) else ""
+        warn = " ⚠危险技能, 使用前先看风险" if entry.get("dangerous") else ""
         lines.append(
             f"- {entry.get('name') or entry['slug']} (slug: {entry['slug']})"
-            f"{star_text} risk={entry.get('risk') or 'unknown'}: {desc}")
+            f"{star_text} risk={entry.get('risk') or 'unknown'}{warn}: {desc}")
     lines.append(skillpedia_service.STARS_NOTICE)
     block = "\n".join(lines)
     return block[:MAX_BLOCK_CHARS]
