@@ -190,3 +190,14 @@ def test_hark_scoped_task_reads_and_daily_loop(hub):
     board = _call(hub, "read_blackboard", {"limit": 20})
     contents = [p.get("content", "") for p in board["posts"]]
     assert any("hark 已通过远程 MCP 接入" in c for c in contents)
+
+
+@pytest.mark.parametrize("bad_params", ["x", ["x"], 1, True])
+@pytest.mark.parametrize("method", ["initialize", "tools/call"])
+def test_hark_non_object_params_rejected_cleanly(hub, method, bad_params):
+    # params 非对象 (str/list/int/bool) 必须干净 -32602, 不得 500。
+    r = _mcp(hub, method, bad_params)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert "result" not in body
+    assert body["error"]["code"] == -32602
