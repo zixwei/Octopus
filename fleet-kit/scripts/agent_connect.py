@@ -531,7 +531,7 @@ def cmd_watch(args) -> int:
     reconnect_count = 0
     # Recovery report retained until its heartbeat lands (F1): carries
     # one idempotent event id per disconnect, retried verbatim.
-    pending_recovery = None
+    pending_recoveries = []
     disconnected_since = None
     # Identity/task state survives a disconnect unchanged: same agent
     # key, same `since` cursor (never rewound, so deliveries are not
@@ -583,11 +583,11 @@ def cmd_watch(args) -> int:
             disconnected_since = None
             backoff = 1.0
             reconnect_count += 1
-            pending_recovery = {
+            pending_recoveries.append({
                 "reconnected": True,
                 "disconnect_reason": disconnect_reason,
                 "reconnect_event_id": uuid.uuid4().hex,
-            }
+            })
             print(
                 json.dumps({"reconnected": True, "agent_id": AGENT_ID,
                             "reconnect_count": reconnect_count,
@@ -603,11 +603,21 @@ def cmd_watch(args) -> int:
         # heartbeat never kills the watch loop.
         if args.loop and AGENT_ID:
             q_aid = urllib.parse.quote(AGENT_ID, safe="")
-            hb_status, _ = request(
-                "POST", f"/agents/{q_aid}/heartbeat",
-                pending_recovery or {})
-            if hb_status == 200:
-                pending_recovery = None
+            # Drain queued recovery reports in order; stop at the
+            # first failure and keep the rest for the next cycle, so
+            # a second disconnect never overwrites an undelivered
+            # first report.
+            had_pending = bool(pending_recoveries)
+            while pending_recoveries:
+                hb_status, _ = request(
+                    "POST", f"/agents/{q_aid}/heartbeat",
+                    pending_recoveries[0])
+                if hb_status != 200:
+                    break
+                pending_recoveries.pop(0)
+            if not pending_recoveries:
+                if not had_pending:
+                    request("POST", f"/agents/{q_aid}/heartbeat", {})
                 disconnect_reason = None
         acked = []
         ack_transient_failed = False

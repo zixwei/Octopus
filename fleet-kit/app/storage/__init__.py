@@ -2614,16 +2614,21 @@ def record_agent_heartbeat(agent_id, last_seen_at, tenant_id=None,
                       reconnect_event_id, agent_id]
             if tenant_id:
                 params.append(tenant_id)
-            params.append(reconnect_event_id)
+            if reconnect_event_id:
+                params.append(reconnect_event_id)
+                dedupe = (" AND (last_reconnect_event_id IS NULL "
+                          "OR last_reconnect_event_id != ?)")
+            else:
+                # Legacy client without an event id: count every
+                # recovery report (no dedupe key to compare).
+                dedupe = ""
             cur = conn.execute(
                 "UPDATE agents SET last_seen_at = ?, "
                 "reconnect_count = reconnect_count + 1, "
                 "last_reconnect_at = ?, "
                 "last_disconnect_reason = COALESCE(?, last_disconnect_reason), "
-                "last_reconnect_event_id = ? "
-                f"WHERE {scope} AND "
-                "(last_reconnect_event_id IS NULL "
-                "OR last_reconnect_event_id != ?)",
+                "last_reconnect_event_id = COALESCE(?, last_reconnect_event_id) "
+                f"WHERE {scope}{dedupe}",
                 params,
             )
             if cur.rowcount == 0:
