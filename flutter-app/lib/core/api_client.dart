@@ -1093,6 +1093,36 @@ class ApiClient {
     return SkillDetail.fromJson(data);
   }
 
+  /// POST /skills/{slug}/install: 一键安装 (租户 key)。
+  /// allAgents=true 装到全舰队 (一处配置全舰队生效), 否则须给 agentId。
+  /// 危险等级未 acknowledgeRisk 时 Hub 409 拦截, 错误原样抛给界面。
+  Future<List<SkillInstallRecord>> installSkill(
+    String slug, {
+    String? agentId,
+    bool allAgents = false,
+    bool acknowledgeRisk = false,
+  }) async {
+    final Map<String, dynamic> data = await post(
+      '/skills/${_enc(slug)}/install',
+      data: <String, dynamic>{
+        if (agentId != null && agentId.isNotEmpty) 'agent_id': agentId,
+        'all_agents': allAgents,
+        'acknowledge_risk': acknowledgeRisk,
+      },
+    );
+    return asJsonList(data['installs'])
+        .map((dynamic e) => SkillInstallRecord.fromJson(asJsonMap(e)))
+        .toList();
+  }
+
+  /// GET /skills/installed: 已安装清单 (界面标「已装」用)。
+  Future<List<SkillInstallRecord>> listInstalledSkills() async {
+    final Map<String, dynamic> data = await get('/skills/installed');
+    return asJsonList(data['installs'])
+        .map((dynamic e) => SkillInstallRecord.fromJson(asJsonMap(e)))
+        .toList();
+  }
+
   /// GET /search?q=&types=&limit=: 全局搜索任务 (标题+正文)、任务
   /// 消息、群聊消息、共享文件 (按文件名)。limit 是每类上限 (1-100)。
   Future<GlobalSearchResult> globalSearch({

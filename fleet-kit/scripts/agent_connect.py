@@ -110,6 +110,12 @@ Commands:
                                      ~/workspace/custom-skills);
                                      refuses to overwrite unless --force.
                                      Text only: nothing is executed.
+  skills-sync [--dir DIR] [--json]   pull my Hub install list
+                                     (GET /skills/installed; owner
+                                     one-click install in Octopus) and
+                                     land each skill locally via the
+                                     skills-install path; unchanged
+                                     (same sha256) skills are skipped.
   files list [--json]                shared file library of my tenant
                                      (GET /files; limits + usage shown)
   files upload <path> [--name NAME]  upload one file (raw body POST
@@ -923,6 +929,155 @@ def _fmt_size(nbytes) -> str:
     return f"{n / (1024 * 1024):.1f} MB"
 
 
+DANGEROUS_RISKS = ("high", "critical", "severe")
+
+
+def _is_dangerous_risk(risk) -> bool:
+    """Mirror of Hub skillpedia.is_dangerous_risk, fail-closed:
+    a non-string / blank risk grade counts as dangerous, never as
+    safe (str(["high"]) must not slip past the dangerous gate)."""
+    if not isinstance(risk, str) or not risk.strip():
+        return True
+    return risk.strip().lower() in DANGEROUS_RISKS
+
+
+def cmd_skills_sync(args) -> int:
+    """Land my Hub install list locally (owner one-click install).
+
+    GET /skills/installed with my agent key returns only my installs.
+    Each skill goes through the exact skills-install path (slug
+    whitelist, symlink guards, integrity sha256 check, text only).
+    A local copy whose sha256 already matches the Hub snapshot is
+    skipped. A changed/missing one is (re)written ONLY if the
+    current index still serves exactly what the owner approved:
+    the fetched content sha256 must equal the install snapshot
+    sha256 and the current risk grade must not be dangerous
+    (incl. malformed/non-string) unless the snapshot recorded
+    acknowledge_risk. The index moving on after approval (new
+    content, risk escalation) blocks the sync instead of silently
+    installing the new version; the owner re-installs in Octopus
+    to approve it. Skills removed from the Hub list are NOT
+    deleted locally (no remote delete of agent files).
+    """
+    status, data = request("GET", "/skills/installed")
+    if status != 200 or args.json:
+        return emit(status, data)
+    installs = data.get("installs", []) if isinstance(data, dict) else []
+    if not isinstance(installs, list):
+        # Hub 返回形状畸形 (string/dict/int/null): 不崩, fail-closed。
+        print("agent_connect: malformed installs payload "
+              f"({type(installs).__name__}); nothing synced",
+              file=sys.stderr)
+        return 1
+    parent = os.path.abspath(
+        os.path.expanduser(args.dir or DEFAULT_SKILLS_DIR))
+    seen, done, skipped, failed = set(), 0, 0, 0
+    for entry in installs:
+        if not isinstance(entry, dict):
+            print("agent_connect: skipping malformed install entry",
+                  file=sys.stderr)
+            failed += 1
+            continue
+        slug = str(entry.get("slug") or "")
+        if slug in seen:
+            continue  # tenant key sees every agent; land each slug once
+        seen.add(slug)
+        if not _valid_slug(slug):
+            print(f"agent_connect: skipping invalid slug {slug!r}",
+                  file=sys.stderr)
+            failed += 1
+            continue
+        want = str(entry.get("sha256") or "").strip().lower()
+        ack = entry.get("risk_acknowledged") is True
+        if not re.fullmatch(r"[0-9a-f]{64}", want):
+            # No snapshot hash = nothing the owner verifiably
+            # approved; never fall back to whatever the index
+            # serves today.
+            print(f"blocked {slug}: install snapshot has no valid "
+                  "sha256; not installed. Re-install in Octopus.",
+                  file=sys.stderr)
+            failed += 1
+            continue
+        if _is_dangerous_risk(entry.get("risk")) and not ack:
+            print(f"blocked {slug}: snapshot risk "
+                  f"{entry.get('risk')!r} is dangerous/malformed and "
+                  "was never acknowledged; not installed.",
+                  file=sys.stderr)
+            failed += 1
+            continue
+        target = os.path.join(parent, slug, "SKILL.md")
+        if os.path.isfile(target) and not os.path.islink(target):
+            with open(target, "rb") as fh:
+                have = hashlib.sha256(fh.read()).hexdigest()
+            if have == want:
+                print(f"unchanged {slug} (sha256 match)")
+                skipped += 1
+                continue
+        # Missing/stale local copy: re-check the CURRENT index
+        # against the approved snapshot before writing anything.
+        fstatus, fdata = _fetch_skill(slug)
+        if fstatus != 200 or not isinstance(fdata, dict):
+            print(f"blocked {slug}: cannot fetch current skill "
+                  f"(HTTP {fstatus}); not installed.",
+                  file=sys.stderr)
+            failed += 1
+            continue
+        skill = fdata.get("skill") if isinstance(
+            fdata.get("skill"), dict) else {}
+        content = fdata.get("content")
+        current_sha = hashlib.sha256(
+            content.encode("utf-8")).hexdigest() \
+            if isinstance(content, str) else ""
+        integrity = fdata.get("integrity") if isinstance(
+            fdata.get("integrity"), dict) else {}
+        reasons = []
+        if current_sha != want or integrity.get("sha256") != want:
+            reasons.append(
+                "index content changed since the owner approved "
+                f"snapshot sha256 {want[:12]}... (current "
+                f"{(current_sha or 'unknown')[:12]}...)")
+        if (skill.get("dangerous") is True
+                or _is_dangerous_risk(skill.get("risk"))) and not ack:
+            reasons.append(
+                f"current risk {skill.get('risk')!r} is "
+                "dangerous/malformed and was never acknowledged")
+        if reasons:
+            print(f"blocked {slug}: " + "; ".join(reasons)
+                  + "; not installed. Re-install in Octopus to "
+                    "approve the current version.",
+                  file=sys.stderr)
+            failed += 1
+            continue
+        rc = cmd_skills_install(_SyncArgs(
+            slug=slug, dir=parent, force=True,
+            snapshot_sha256=want, risk_acknowledged=ack))
+        if rc == 0:
+            done += 1
+        else:
+            failed += 1
+    print(f"skills-sync: {done} installed/updated, {skipped} unchanged, "
+          f"{failed} failed, {len(seen)} in Hub list")
+    print("stars = reputation, not safety; risk grades stay in force")
+    return 1 if failed else 0
+
+
+class _SyncArgs:
+    """Minimal args namespace for reusing cmd_skills_install.
+
+    snapshot_sha256/risk_acknowledged pin the write to the exact
+    content+risk the owner approved, so even a change between the
+    sync check above and the install fetch is refused pre-write.
+    """
+
+    def __init__(self, slug, dir, force, snapshot_sha256=None,
+                 risk_acknowledged=False):
+        self.slug = slug
+        self.dir = dir
+        self.force = force
+        self.snapshot_sha256 = snapshot_sha256
+        self.risk_acknowledged = risk_acknowledged
+
+
 def cmd_files_list(args) -> int:
     status, data = request("GET", "/files")
     if status != 200 or args.json:
@@ -1181,12 +1336,19 @@ def cmd_skills_search(args) -> int:
             line += f"\t{entry['name']}"
         if entry.get("category"):
             line += f" [{entry['category']}]"
+        # Stars are reputation, not safety; unknown stays "stars ?",
+        # never a fabricated 0. Risk grade always shown next to it.
+        stars = entry.get("stars")
+        line += f" stars={stars if isinstance(stars, int) else '?'}"
+        if entry.get("risk"):
+            line += f" risk={entry['risk']}"
         if entry.get("description"):
             line += f" - {entry['description']}"
         print(line)
     if results:
         print("read one with: skills-get <slug>   "
               "install with: skills-install <slug>")
+        print("stars = reputation, not safety; check risk + full text")
     return 0
 
 
@@ -1325,6 +1487,28 @@ def _skills_install_fetch_and_write(args, parent, target_dir, target,
         print("agent_connect: content sha256 does not match the Hub's "
               "integrity record; nothing written", file=sys.stderr)
         return 1
+    # skills-sync pin: the owner approved one snapshot (sha256 +
+    # risk ack). If the index moved between the sync check and
+    # this fetch, refuse instead of silently landing the new
+    # version. Manual skills-install sets no pin and is unchanged.
+    snapshot_sha = getattr(args, "snapshot_sha256", None)
+    if snapshot_sha:
+        if digest != snapshot_sha:
+            print("agent_connect: content changed since the owner "
+                  "approved this install (snapshot sha256 mismatch); "
+                  "nothing written. Re-install in Octopus to "
+                  "approve the current version.", file=sys.stderr)
+            return 1
+        skill = data.get("skill") if isinstance(
+            data.get("skill"), dict) else {}
+        if (skill.get("dangerous") is True
+                or _is_dangerous_risk(skill.get("risk"))) \
+                and not getattr(args, "risk_acknowledged", False):
+            print("agent_connect: current risk grade is dangerous/"
+                  "malformed and was never acknowledged; nothing "
+                  "written. Re-install in Octopus to approve it.",
+                  file=sys.stderr)
+            return 1
     # Re-check after the fetch: the target may have been swapped for a
     # symlink while the request was in flight.
     problem = _install_target_problem(parent, target_dir, target)
@@ -1673,6 +1857,15 @@ def main(argv=None) -> int:
     p.add_argument("--force", action="store_true",
                    help="overwrite an existing SKILL.md")
     p.set_defaults(fn=cmd_skills_install)
+    p = sub.add_parser("skills-sync", parents=[common],
+                       help="land my Hub install list locally "
+                            "(owner one-click install in Octopus)")
+    p.add_argument("--dir", default=None,
+                   help="parent skills directory "
+                        "(default ~/workspace/custom-skills)")
+    p.add_argument("--json", action="store_true",
+                   help="print the Hub install list JSON, write nothing")
+    p.set_defaults(fn=cmd_skills_sync)
     p_files = sub.add_parser(
         "files", help="shared file library of my tenant "
                       "(list/upload/download/delete)")

@@ -282,7 +282,9 @@ def search_skills(query: str = "", category: str | None = None, limit: int = 20)
     """Search the Skillpedia skill index through the Hub (read-only).
 
     Matches name/description/category/tags. Returns entries with slug,
-    description, category and links; fetch the full text with get_skill.
+    description, category, risk grade, star count (stars=null when the
+    index has no star data yet) and links; fetch the full text with
+    get_skill. Stars are a reputation signal, not a safety signal.
     Skill content is community material: review before acting on it.
     """
     params: dict[str, Any] = {"q": query, "limit": max(1, min(int(limit), 100))}
@@ -301,6 +303,20 @@ def get_skill(slug: str) -> str:
     """
     with _client() as c:
         r = c.get(f"/skills/{slug}", headers=_headers())
+    return json.dumps(_json(r), ensure_ascii=False)
+
+
+@mcp.tool()
+def list_installed_skills() -> str:
+    """List skills the owner installed for me in Octopus (one-click).
+
+    Read-only: returns my install records (slug, risk grade, stars
+    snapshot, sha256). Land them locally with agent_connect
+    skills-sync, then read the local SKILL.md. Stars are reputation,
+    not safety; dangerous grades stay dangerous however many stars.
+    """
+    with _client() as c:
+        r = c.get("/skills/installed", headers=_headers())
     return json.dumps(_json(r), ensure_ascii=False)
 
 

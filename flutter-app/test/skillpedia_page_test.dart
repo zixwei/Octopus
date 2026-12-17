@@ -23,20 +23,34 @@ class _FakeSkillApiClient extends ApiClient {
         description: '剪视频的技能',
         category: 'video',
         tags: <String>['ffmpeg'],
+        risk: 'unreviewed',
+        stars: 42,
       ),
       SkillEntry(
         slug: 'stock-options',
         name: 'Stock Options',
         description: '期权技能',
         category: 'finance',
+        risk: 'high',
+        dangerous: true,
       ),
     ],
     index: SkillIndexStatus(count: 2),
   );
   SkillDetail detail = const SkillDetail(
-    skill: SkillEntry(slug: 'video-editing', name: 'Video Editing'),
+    skill: SkillEntry(
+      slug: 'video-editing',
+      name: 'Video Editing',
+      risk: 'unreviewed',
+      stars: 42,
+    ),
     content: '# Video Editing\n\n全文内容在这里。',
   );
+
+  int installCalls = 0;
+  bool? lastAllAgents;
+  bool? lastAck;
+  String? lastInstallSlug;
 
   Object? statusError;
   Object? searchError;
@@ -91,6 +105,23 @@ class _FakeSkillApiClient extends ApiClient {
     if (detailError != null) throw detailError!;
     return detail;
   }
+
+  @override
+  Future<List<SkillInstallRecord>> installSkill(
+    String slug, {
+    String? agentId,
+    bool allAgents = false,
+    bool acknowledgeRisk = false,
+  }) async {
+    installCalls++;
+    lastInstallSlug = slug;
+    lastAllAgents = allAgents;
+    lastAck = acknowledgeRisk;
+    return const <SkillInstallRecord>[
+      SkillInstallRecord(agentId: 'agent-a', slug: 'video-editing'),
+      SkillInstallRecord(agentId: 'agent-b', slug: 'video-editing'),
+    ];
+  }
 }
 
 Widget _wrap(_FakeSkillApiClient client) {
@@ -118,6 +149,9 @@ void main() {
               'category': 'video',
               'tags': <dynamic>['ffmpeg', 'cut'],
               'score': 40,
+              'risk': 'high',
+              'stars': 42,
+              'dangerous': true,
             },
             <String, dynamic>{'slug': ''}, // 无 slug 的坏条目丢掉
           ],
@@ -127,6 +161,13 @@ void main() {
       expect(r.total, 1);
       expect(r.results.single.slug, 'video-editing');
       expect(r.results.single.tags, <String>['ffmpeg', 'cut']);
+      expect(r.results.single.stars, 42);
+      expect(r.results.single.dangerous, isTrue);
+      expect(skillStarsText(r.results.single), contains('42'));
+      expect(skillRiskText(r.results.single), contains('风险: 高'));
+      // 无星标数据明说暂无, 不显示 0
+      expect(skillStarsText(const SkillEntry(slug: 'x')), contains('暂无'));
+      expect(skillStarsNotice, contains('不是安全信号'));
       expect(r.index.count, 1234);
       expect(r.index.stale, isTrue);
     });
@@ -320,5 +361,63 @@ void main() {
     expect(client.refreshCalls, 1);
     expect(find.textContaining('刷新失败, 先用旧清单'), findsOneWidget);
     expect(find.text('Video Editing'), findsOneWidget);
+  });
+
+  testWidgets('列表看星标与风险, 详情一键装到全舰队',
+      (WidgetTester tester) async {
+    final _FakeSkillApiClient client = _FakeSkillApiClient();
+    await tester.pumpWidget(_wrap(client));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('星标 42'), findsOneWidget);
+    expect(find.textContaining('星标: 暂无数据'), findsOneWidget);
+    expect(find.textContaining('风险: 高'), findsOneWidget);
+    expect(find.textContaining('不是安全信号'), findsWidgets);
+
+    await tester.tap(find.text('Video Editing'));
+    await tester.pumpAndSettle();
+    expect(find.text('一键装到全舰队'), findsOneWidget);
+    await tester.tap(find.text('一键装到全舰队'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('装到全舰队: Video Editing'), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, '装到全舰队'));
+    await tester.pumpAndSettle();
+    expect(client.installCalls, 1);
+    expect(client.lastInstallSlug, 'video-editing');
+    expect(client.lastAllAgents, isTrue);
+    expect(client.lastAck, isFalse);
+    expect(find.textContaining('已装到 2 个 agent'), findsOneWidget);
+  });
+
+  testWidgets('危险技能安装须勾选确认才放行',
+      (WidgetTester tester) async {
+    final _FakeSkillApiClient client = _FakeSkillApiClient()
+      ..detail = const SkillDetail(
+        skill: SkillEntry(
+          slug: 'stock-options',
+          name: 'Stock Options',
+          risk: 'high',
+          stars: 9999,
+          dangerous: true,
+        ),
+        content: '# Stock Options',
+      );
+    await tester.pumpWidget(_wrap(client));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Stock Options'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('一键装到全舰队'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('危险等级技能, 默认拦截'), findsOneWidget);
+    // 未勾选: 确认按钮禁用, 点了也不装
+    final FilledButton confirm = tester.widget<FilledButton>(
+      find.widgetWithText(FilledButton, '装到全舰队'),
+    );
+    expect(confirm.onPressed, isNull);
+    await tester.tap(find.text('我看过风险, 仍然安装'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, '装到全舰队'));
+    await tester.pumpAndSettle();
+    expect(client.installCalls, 1);
+    expect(client.lastAck, isTrue);
   });
 }
