@@ -1,3 +1,7 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -25,9 +29,42 @@ class _MemorySecretStore implements SecretStore {
   Future<List<String>> keys() async => values.keys.toList();
 }
 
+/// 记录请求并按脚本回 JSON 的假适配器 (校验官方接口形状, 不联网)。
+class _RecordingAdapter implements HttpClientAdapter {
+  _RecordingAdapter(this.responder);
+
+  final ({int status, Object body}) Function(RequestOptions options)
+      responder;
+  final List<RequestOptions> requests = <RequestOptions>[];
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    requests.add(options);
+    final ({int status, Object body}) r = responder(options);
+    return ResponseBody.fromString(
+      jsonEncode(r.body),
+      r.status,
+      headers: <String, List<String>>{
+        Headers.contentTypeHeader: <String>[Headers.jsonContentType],
+      },
+    );
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
+Dio _dioWith(_RecordingAdapter adapter) =>
+    Dio(BaseOptions(validateStatus: (int? status) => status != null))
+      ..httpClientAdapter = adapter;
+
 void main() {
   group('目录', () {
-    test('目录全部可真连 (令牌直连), 无即将支持', () {
+    test('目录: 旧 6 家 + 第 2 批协作 8 家可真连, Canva 即将支持', () {
       final Map<String, ThirdPartyConnectorDef> byId =
           <String, ThirdPartyConnectorDef>{
         for (final ThirdPartyConnectorDef def in thirdPartyConnectorCatalog)
@@ -47,7 +84,46 @@ void main() {
         'notion',
         'slack',
         'crosswalk',
+        'dropbox',
+        'airtable',
+        'jira',
+        'linear',
+        'asana',
+        'trello',
+        'gitlab',
+        'figma',
+        'canva',
       });
+      // 第 2 批协作: 官方 API + 自带令牌可真连; Canva 官方只走
+      // OAuth 且需注册应用, 无个人密钥路, 标即将支持不收密钥。
+      for (final String id in <String>[
+        'dropbox',
+        'airtable',
+        'jira',
+        'linear',
+        'asana',
+        'trello',
+        'gitlab',
+        'figma',
+      ]) {
+        expect(byId[id]!.canConnect, isTrue, reason: id);
+        // 品牌 logo 未逐家核准官方合规资产前不放, 页面用默认图标。
+        expect(byId[id]!.logoAsset, isNull, reason: id);
+        expect(byId[id]!.keyHelp, contains('不会发给 Hub'), reason: id);
+      }
+      expect(byId['canva']!.canConnect, isFalse);
+      expect(byId['canva']!.authKind, ThirdPartyAuthKind.comingSoon);
+      expect(byId['canva']!.logoAsset, isNull);
+      expect(byId['canva']!.keyHelp, contains('OAuth'));
+      expect(byId['canva']!.keyHelp, contains('client secret'));
+      expect(byId['dropbox']!.keyHelp, contains('developers/apps'));
+      expect(byId['airtable']!.keyHelp, contains('create/tokens'));
+      expect(byId['jira']!.keyHelp, contains('atlassian.net|'));
+      expect(byId['linear']!.keyHelp, contains('Security & access'));
+      expect(byId['asana']!.keyHelp, contains('Manage Developer Apps'));
+      expect(byId['trello']!.keyHelp, contains('API Key|Token'));
+      expect(byId['gitlab']!.keyHelp, contains('personal_access_tokens'));
+      expect(byId['figma']!.keyHelp, contains('Personal access tokens'));
       // Gmail: 网页 OAuth 一键登录 + 官方 logo + 只读明示。
       expect(byId['gmail']!.googleSignIn, isTrue);
       expect(byId['gmail']!.googleScope, contains('gmail.readonly'));
@@ -393,6 +469,262 @@ void main() {
     });
   });
 
+test('第 2 批协作标识解析', () {
+      expect(
+        dropboxAccountLabel(<String, Object>{
+          'email': 'a@example.com',
+          'name': <String, Object>{'display_name': 'Octo'},
+        }),
+        'a@example.com',
+      );
+      expect(
+        dropboxAccountLabel(<String, Object>{
+          'name': <String, Object>{'display_name': 'Octo'},
+        }),
+        'Octo',
+      );
+      expect(
+        airtableAccountLabel(<String, Object>{'id': 'usr1'}),
+        'usr1',
+      );
+      expect(
+        airtableAccountLabel(
+          <String, Object>{'id': 'usr1', 'email': 'a@example.com'},
+        ),
+        'a@example.com',
+      );
+      expect(
+        jiraAccountLabel(<String, Object>{'displayName': 'Octo'}),
+        'Octo',
+      );
+      expect(
+        linearAccountLabel(<String, Object>{
+          'data': <String, Object>{
+            'viewer': <String, Object>{'email': 'a@example.com'},
+          },
+        }),
+        'a@example.com',
+      );
+      expect(
+        linearAccountLabel(<String, Object>{
+          'errors': <Object>[<String, Object>{'message': 'bad key'}],
+        }),
+        isNull,
+      );
+      expect(
+        asanaAccountLabel(<String, Object>{
+          'data': <String, Object>{'name': 'Octo'},
+        }),
+        'Octo',
+      );
+      expect(
+        trelloAccountLabel(
+          <String, Object>{'fullName': 'Octo Cat', 'username': 'octo'},
+        ),
+        'Octo Cat (@octo)',
+      );
+      expect(
+        gitlabAccountLabel(<String, Object>{'username': 'octo'}),
+        'octo',
+      );
+      expect(
+        figmaAccountLabel(<String, Object>{'handle': 'octo'}),
+        'octo',
+      );
+      expect(dropboxAccountLabel('nope'), isNull);
+      expect(asanaAccountLabel(<String, Object>{'data': 'nope'}), isNull);
+    });
+
+    test('Jira/Trello 整串凭据拆解与主机白名单', () {
+      final ({String site, String email, String token})? jira =
+          jiraCredentialParts(
+        'https://Team-1.atlassian.net/|a@example.com|tok123',
+      );
+      expect(jira!.site, 'team-1.atlassian.net');
+      expect(jira.email, 'a@example.com');
+      expect(jira.token, 'tok123');
+      // 非 atlassian.net 主机拒绝, 防令牌发去任意主机。
+      expect(
+        jiraCredentialParts('evil.example.com|a@example.com|tok'),
+        isNull,
+      );
+      expect(
+        jiraCredentialParts('team.atlassian.net.evil.com|a@b.co|tok'),
+        isNull,
+      );
+      expect(jiraCredentialParts('team.atlassian.net|tok'), isNull);
+      expect(
+        jiraCredentialParts('team.atlassian.net|not-email|tok'),
+        isNull,
+      );
+      final ({String apiKey, String token})? trello =
+          trelloCredentialParts('key123|tok456');
+      expect(trello!.apiKey, 'key123');
+      expect(trello.token, 'tok456');
+      expect(trelloCredentialParts('onlykey'), isNull);
+      expect(trelloCredentialParts('key|'), isNull);
+      expect(trelloCredentialParts('a|b|c'), isNull);
+    });
+  });
+
+  group('第 2 批协作官方校验', () {
+    test('各家打官方 whoami 接口, 鉴权头形状正确', () async {
+      final Map<String, Object> bodies = <String, Object>{
+        'api.dropboxapi.com': <String, Object>{'email': 'db@example.com'},
+        'api.airtable.com': <String, Object>{'id': 'usr1'},
+        'team.atlassian.net': <String, Object>{'displayName': 'Octo'},
+        'api.linear.app': <String, Object>{
+          'data': <String, Object>{
+            'viewer': <String, Object>{'email': 'lin@example.com'},
+          },
+        },
+        'app.asana.com': <String, Object>{
+          'data': <String, Object>{'email': 'as@example.com'},
+        },
+        'api.trello.com': <String, Object>{'username': 'octo'},
+        'gitlab.com': <String, Object>{'username': 'octo'},
+        'api.figma.com': <String, Object>{'email': 'fig@example.com'},
+      };
+      final _RecordingAdapter adapter = _RecordingAdapter(
+        (RequestOptions o) =>
+            (status: 200, body: bodies[o.uri.host] ?? <String, Object>{}),
+      );
+      final Dio dio = _dioWith(adapter);
+      Future<String?> verify(String id, String key) =>
+          verifyThirdPartyKey(thirdPartyDefById(id)!, key, dio: dio);
+
+      expect(await verify('dropbox', 'db-tok'), 'db@example.com');
+      expect(await verify('airtable', 'pat-tok'), 'usr1');
+      expect(
+        await verify('jira', 'team.atlassian.net|a@example.com|jira-tok'),
+        'Octo · team.atlassian.net',
+      );
+      expect(await verify('linear', 'lin_api_x'), 'lin@example.com');
+      expect(await verify('asana', 'as-tok'), 'as@example.com');
+      expect(await verify('trello', 'trello-key|trello-tok'), 'octo');
+      expect(await verify('gitlab', 'glpat-x'), 'octo');
+      expect(await verify('figma', 'figd_x'), 'fig@example.com');
+
+      final Map<String, RequestOptions> byHost = <String, RequestOptions>{
+        for (final RequestOptions r in adapter.requests) r.uri.host: r,
+      };
+      expect(
+        byHost['api.dropboxapi.com']!.uri.path,
+        '/2/users/get_current_account',
+      );
+      expect(
+        byHost['api.dropboxapi.com']!.headers['Authorization'],
+        'Bearer db-tok',
+      );
+      expect(byHost['api.airtable.com']!.uri.path, '/v0/meta/whoami');
+      expect(
+        byHost['team.atlassian.net']!.uri.path,
+        '/rest/api/3/myself',
+      );
+      expect(
+        byHost['team.atlassian.net']!.headers['Authorization'],
+        'Basic ${base64Encode(utf8.encode('a@example.com:jira-tok'))}',
+      );
+      // Linear 个人密钥不加 Bearer 前缀。
+      expect(
+        byHost['api.linear.app']!.headers['Authorization'],
+        'lin_api_x',
+      );
+      expect(byHost['app.asana.com']!.uri.path, '/api/1.0/users/me');
+      // Trello 官方只认 key/token 查询参数。
+      expect(
+        byHost['api.trello.com']!.uri.queryParameters['key'],
+        'trello-key',
+      );
+      expect(
+        byHost['api.trello.com']!.uri.queryParameters['token'],
+        'trello-tok',
+      );
+      expect(byHost['gitlab.com']!.uri.path, '/api/v4/user');
+      expect(byHost['api.figma.com']!.uri.path, '/v1/me');
+      expect(
+        byHost['api.figma.com']!.headers['X-Figma-Token'],
+        'figd_x',
+      );
+    });
+
+    test('401 拒绝且报错不带密钥; Linear GraphQL errors 也拒绝', () async {
+      final _RecordingAdapter unauthorized = _RecordingAdapter(
+        (RequestOptions o) => (status: 401, body: <String, Object>{}),
+      );
+      await expectLater(
+        verifyThirdPartyKey(
+          thirdPartyDefById('gitlab')!,
+          'glpat-secret',
+          dio: _dioWith(unauthorized),
+        ),
+        throwsA(
+          isA<ThirdPartyConnectException>().having(
+            (ThirdPartyConnectException e) => e.message,
+            'message',
+            isNot(contains('glpat-secret')),
+          ),
+        ),
+      );
+      final _RecordingAdapter gqlError = _RecordingAdapter(
+        (RequestOptions o) => (
+          status: 200,
+          body: <String, Object>{
+            'errors': <Object>[
+              <String, Object>{'message': 'Authentication required'},
+            ],
+          },
+        ),
+      );
+      await expectLater(
+        verifyThirdPartyKey(
+          thirdPartyDefById('linear')!,
+          'lin_api_bad',
+          dio: _dioWith(gqlError),
+        ),
+        throwsA(isA<ThirdPartyConnectException>()),
+      );
+    });
+
+    test('Jira/Trello 格式不对不发请求; Canva 不能连接不落盘', () async {
+      final _RecordingAdapter adapter = _RecordingAdapter(
+        (RequestOptions o) => (status: 200, body: <String, Object>{}),
+      );
+      final Dio dio = _dioWith(adapter);
+      await expectLater(
+        verifyThirdPartyKey(
+          thirdPartyDefById('jira')!,
+          'just-a-token',
+          dio: dio,
+        ),
+        throwsA(isA<ThirdPartyConnectException>()),
+      );
+      await expectLater(
+        verifyThirdPartyKey(
+          thirdPartyDefById('trello')!,
+          'just-a-key',
+          dio: dio,
+        ),
+        throwsA(isA<ThirdPartyConnectException>()),
+      );
+      expect(adapter.requests, isEmpty);
+
+      final _MemorySecretStore secrets = _MemorySecretStore();
+      final ThirdPartyConnectorStore store =
+          ThirdPartyConnectorStore(secrets: secrets);
+      await expectLater(
+        store.connect(thirdPartyDefById('canva')!, 'client-secret-x'),
+        throwsA(isA<ThirdPartyConnectException>()),
+      );
+      expect(secrets.values, isEmpty);
+      final List<ThirdPartyConnection> list = await store.listConnections();
+      expect(
+        list.firstWhere((c) => c.def.id == 'canva').comingSoon,
+        isTrue,
+      );
+    });
+  });
+
   testWidgets('第三方连接区: 连接后可再连接一个账号, 独立断开', (WidgetTester tester) async {
     final _MemorySecretStore secrets = _MemorySecretStore();
     int githubSeq = 0;
@@ -425,12 +757,14 @@ void main() {
     expect(find.text('Google Workspace'), findsOneWidget);
     expect(find.text('Notion'), findsOneWidget);
     expect(find.text('Slack'), findsOneWidget);
-    // agent 产品不在连接器页, 目录里也没有即将支持占位。
+    // agent 产品不在连接器页; 第 2 批协作在目录里, Canva 即将支持。
     expect(find.text('Gemini'), findsNothing);
     expect(find.text('Antigravity'), findsNothing);
     expect(find.text('Manus'), findsNothing);
     expect(find.text('Cue'), findsNothing);
-    expect(find.text('即将支持'), findsNothing);
+    expect(find.text('Dropbox'), findsOneWidget);
+    expect(find.text('Canva'), findsOneWidget);
+    expect(find.text('即将支持'), findsWidgets);
     expect(find.text('已连接'), findsNothing);
 
     // 连 GitHub: 点第一个"连接", 填令牌, 校验并连接。
@@ -477,10 +811,25 @@ void main() {
   });
 
   group('官方 logo 与自定义连接器', () {
-    test('目录每家都有官方 logo 资产', () {
+    test('旧 6 家有官方 logo; 新家 logo 未核准前不放, 有则须在资产目录', () {
       for (final ThirdPartyConnectorDef def in thirdPartyConnectorCatalog) {
-        expect(def.logoAsset, isNotNull, reason: def.id);
-        expect(def.logoAsset, startsWith('assets/connectors/'));
+        if (def.logoAsset != null) {
+          expect(
+            def.logoAsset,
+            startsWith('assets/connectors/'),
+            reason: def.id,
+          );
+        }
+      }
+      for (final String id in <String>[
+        'github',
+        'crosswalk',
+        'google-workspace',
+        'gmail',
+        'notion',
+        'slack',
+      ]) {
+        expect(thirdPartyDefById(id)!.logoAsset, isNotNull, reason: id);
       }
     });
 

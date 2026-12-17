@@ -23,6 +23,13 @@ import 'l10n.dart';
 ///   令牌备路, 旧连接兼容不迁移。Slack 走令牌直连官方探活接口。
 /// - 邮箱连接器当前只做连接与账号状态: 令牌不发 Hub, agent 还不能
 ///   经 Octopus 读邮件, 页面文案如实标注, 不冒充已打通。
+/// - 第 2 批协作 (Dropbox/Airtable/Jira/Linear/Asana/Trello/GitLab/
+///   Figma) 走各家官方 API + 用户自带令牌校验; Jira 需站点+邮箱+
+///   令牌、Trello 需 API Key+Token, 按 keyHelp 的格式整串粘贴,
+///   整串只存本机安全存储。Canva 官方 Connect API/MCP 只走 OAuth
+///   且需先注册 Developer Portal 应用, 无个人密钥自带路, 标
+///   comingSoon, 不收 client secret。新 9 家暂不放品牌 logo
+///   (官方合规资产未逐家核准前宁可不放, 页面用默认图标)。
 
 enum ThirdPartyAuthKind {
   /// 填密钥/令牌即可真连 (已实现校验)。
@@ -160,6 +167,111 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
         tr('或 User OAuth Token 粘贴到这里。') +
         tr('官方 OAuth 一键登录需要先注册应用, 后续支持。') +
         tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'dropbox',
+    name: 'Dropbox',
+    description: tr('文件与共享文件夹'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: tr('Dropbox 访问令牌'),
+    keyHelp:
+        tr('在 dropbox.com/developers/apps 新建 app, 在 app 的 Settings ') +
+        tr('页用 Generated access token 生成访问令牌后粘贴到这里。') +
+        tr('这种令牌短期有效 (约 4 小时), 过期后重新生成再粘贴; ') +
+        tr('官方 OAuth 一键登录需要先注册应用, 后续支持。') +
+        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'airtable',
+    name: 'Airtable',
+    description: tr('表格数据库与记录'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: tr('Airtable Personal Access Token'),
+    keyHelp:
+        tr('在 airtable.com/create/tokens 创建 Personal Access Token, ') +
+        tr('勾选需要的权限和 base (建议含 user.email:read, 连上显示邮箱) ') +
+        tr('后粘贴到这里。') +
+        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'jira',
+    name: 'Jira',
+    description: tr('项目、Issue 与看板 (Jira Cloud)'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: tr('站点|邮箱|API 令牌'),
+    keyHelp:
+        tr('在 id.atlassian.com/manage-profile/security/api-tokens ') +
+        tr('创建 API 令牌, 按「站点|邮箱|API 令牌」格式粘贴, 如 ') +
+        tr('your-site.atlassian.net|you@example.com|令牌。') +
+        tr('只支持 Jira Cloud (atlassian.net 站点); ') +
+        tr('整串只存在这台电脑的安全存储里, 不会发给 Hub。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'linear',
+    name: 'Linear',
+    description: tr('Issue、项目与周期'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: tr('Linear Personal API Key'),
+    keyHelp:
+        tr('在 Linear 的 Settings > Account > Security & access ') +
+        tr('里创建 Personal API Key 后粘贴到这里。') +
+        tr('密钥只存在这台电脑的安全存储里, 不会发给 Hub。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'asana',
+    name: 'Asana',
+    description: tr('任务与项目'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: tr('Asana Personal Access Token'),
+    keyHelp:
+        tr('在 Asana 的 My settings > Apps > Manage Developer Apps ') +
+        tr('里 Create new token, 复制 Personal Access Token 粘贴到这里。') +
+        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'trello',
+    name: 'Trello',
+    description: tr('看板、列表与卡片'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: tr('API Key|Token'),
+    keyHelp:
+        tr('在 trello.com/power-ups/admin 新建 Power-Up 拿到 API Key, ') +
+        tr('再在同一页生成 Token, 按「API Key|Token」格式粘贴。') +
+        tr('校验时按 Trello 官方方式把 Key 与 Token 发给 api.trello.com; ') +
+        tr('整串只存在这台电脑的安全存储里, 不会发给 Hub。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'gitlab',
+    name: 'GitLab',
+    description: tr('仓库、Issue 与 MR (gitlab.com)'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: tr('GitLab Personal Access Token'),
+    keyHelp:
+        tr('在 gitlab.com/-/user_settings/personal_access_tokens ') +
+        tr('创建 Personal Access Token (建议勾 read_api) 后粘贴到这里。') +
+        tr('只支持 gitlab.com, 自建实例后续支持。') +
+        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'figma',
+    name: 'Figma',
+    description: tr('设计文件与评论'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: tr('Figma Personal Access Token'),
+    keyHelp:
+        tr('在 Figma 的 Settings > Security > Personal access tokens ') +
+        tr('里生成令牌 (建议勾 current_user:read) 后粘贴到这里。') +
+        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'canva',
+    name: 'Canva',
+    description: tr('设计与品牌模板 (官方 OAuth 待接入)'),
+    authKind: ThirdPartyAuthKind.comingSoon,
+    keyHelp:
+        tr('Canva 官方 Connect API 与 MCP 只走 OAuth, 没有个人 API ') +
+        tr('密钥自带路; 需要先在 Developer Portal 注册应用并配置回调 ') +
+        tr('才能一键登录, 接入前还不能连接, 不要把 client secret 填进来。'),
   ),
 ];
 
@@ -711,6 +823,147 @@ String? gmailAccountLabel(Object? data) {
   return null;
 }
 
+/// Dropbox get_current_account 响应 -> 邮箱 (或姓名)。
+String? dropboxAccountLabel(Object? data) {
+  if (data is Map) {
+    final Object? email = data['email'];
+    if (email is String && email.trim().isNotEmpty) return email.trim();
+    final Object? name = data['name'];
+    if (name is Map) {
+      final Object? display = name['display_name'];
+      if (display is String && display.trim().isNotEmpty) {
+        return display.trim();
+      }
+    }
+  }
+  return null;
+}
+
+/// Airtable meta/whoami 响应 -> 邮箱 (需 user.email:read) 或用户 id。
+String? airtableAccountLabel(Object? data) {
+  if (data is Map) {
+    for (final String field in <String>['email', 'id']) {
+      final Object? value = data[field];
+      if (value is String && value.trim().isNotEmpty) return value.trim();
+    }
+  }
+  return null;
+}
+
+/// Jira myself 响应 -> 显示名 (或邮箱)。
+String? jiraAccountLabel(Object? data) {
+  if (data is Map) {
+    for (final String field in <String>['displayName', 'emailAddress']) {
+      final Object? value = data[field];
+      if (value is String && value.trim().isNotEmpty) return value.trim();
+    }
+  }
+  return null;
+}
+
+/// Linear viewer 查询响应 -> 邮箱 (或姓名); GraphQL errors 时 null。
+String? linearAccountLabel(Object? data) {
+  if (data is Map && data['data'] is Map) {
+    final Object? viewer = (data['data'] as Map)['viewer'];
+    if (viewer is Map) {
+      for (final String field in <String>['email', 'name']) {
+        final Object? value = viewer[field];
+        if (value is String && value.trim().isNotEmpty) return value.trim();
+      }
+    }
+  }
+  return null;
+}
+
+/// Asana users/me 响应 (data 包裹) -> 邮箱 (或姓名)。
+String? asanaAccountLabel(Object? data) {
+  if (data is Map && data['data'] is Map) {
+    final Map<dynamic, dynamic> user = data['data'] as Map;
+    for (final String field in <String>['email', 'name']) {
+      final Object? value = user[field];
+      if (value is String && value.trim().isNotEmpty) return value.trim();
+    }
+  }
+  return null;
+}
+
+/// Trello members/me 响应 -> "全名 (@用户名)" 或其一。
+String? trelloAccountLabel(Object? data) {
+  if (data is Map) {
+    final Object? fullName = data['fullName'];
+    final Object? username = data['username'];
+    final String name =
+        fullName is String && fullName.trim().isNotEmpty
+            ? fullName.trim()
+            : '';
+    final String user =
+        username is String && username.trim().isNotEmpty
+            ? username.trim()
+            : '';
+    if (name.isNotEmpty && user.isNotEmpty) return '$name (@$user)';
+    if (user.isNotEmpty) return user;
+    if (name.isNotEmpty) return name;
+  }
+  return null;
+}
+
+/// GitLab /user 响应 -> 用户名 (或姓名)。
+String? gitlabAccountLabel(Object? data) {
+  if (data is Map) {
+    for (final String field in <String>['username', 'name']) {
+      final Object? value = data[field];
+      if (value is String && value.trim().isNotEmpty) return value.trim();
+    }
+  }
+  return null;
+}
+
+/// Figma /v1/me 响应 -> 邮箱 (或 handle)。
+String? figmaAccountLabel(Object? data) {
+  if (data is Map) {
+    for (final String field in <String>['email', 'handle']) {
+      final Object? value = data[field];
+      if (value is String && value.trim().isNotEmpty) return value.trim();
+    }
+  }
+  return null;
+}
+
+/// Jira 整串凭据「站点|邮箱|API 令牌」拆解。站点只认
+/// *.atlassian.net (防把令牌发去任意主机), 格式不对返回 null。
+({String site, String email, String token})? jiraCredentialParts(
+  String key,
+) {
+  final List<String> parts = key.split('|');
+  if (parts.length != 3) return null;
+  String site = parts[0].trim().toLowerCase();
+  site = site.replaceFirst(RegExp(r'^https?://'), '');
+  site = site.replaceFirst(RegExp(r'/$'), '');
+  final String email = parts[1].trim();
+  final String token = parts[2].trim();
+  if (!RegExp(r'^[a-z0-9][a-z0-9-]*\.atlassian\.net$').hasMatch(site)) {
+    return null;
+  }
+  if (email.isEmpty || !email.contains('@') || token.isEmpty) return null;
+  if (email.contains(RegExp(r'\s')) || token.contains(RegExp(r'\s'))) {
+    return null;
+  }
+  return (site: site, email: email, token: token);
+}
+
+/// Trello 整串凭据「API Key|Token」拆解, 格式不对返回 null。
+({String apiKey, String token})? trelloCredentialParts(String key) {
+  final List<String> parts = key.split('|');
+  if (parts.length != 2) return null;
+  final String apiKey = parts[0].trim();
+  final String token = parts[1].trim();
+  if (apiKey.isEmpty || token.isEmpty) return null;
+  if (apiKey.contains(RegExp(r'\s')) || token.contains(RegExp(r'\s'))) {
+    return null;
+  }
+  return (apiKey: apiKey, token: token);
+}
+
 /// 默认校验: 直连对方官方接口, 密钥只进 Authorization 头,
 /// 不进 URL、不进日志。报错文案不带密钥与响应原文。
 Future<String?> verifyThirdPartyKey(
@@ -817,6 +1070,118 @@ Future<String?> verifyThirdPartyKey(
         }
         _throwForStatus(def, resp.statusCode);
         return googleAccountLabel(resp.data);
+
+      case 'dropbox':
+        final Response<dynamic> resp = await client.post<dynamic>(
+          'https://api.dropboxapi.com/2/users/get_current_account',
+          options: Options(
+            headers: <String, String>{'Authorization': 'Bearer $key'},
+          ),
+        );
+        _throwForStatus(def, resp.statusCode);
+        return dropboxAccountLabel(resp.data);
+      case 'airtable':
+        final Response<dynamic> resp = await client.get<dynamic>(
+          'https://api.airtable.com/v0/meta/whoami',
+          options: Options(
+            headers: <String, String>{'Authorization': 'Bearer $key'},
+          ),
+        );
+        _throwForStatus(def, resp.statusCode);
+        return airtableAccountLabel(resp.data);
+      case 'jira':
+        final ({String site, String email, String token})? parts =
+            jiraCredentialParts(key);
+        if (parts == null) {
+          throw ThirdPartyConnectException(
+            tr('Jira 格式不对: 请按 站点|邮箱|API 令牌 粘贴, 如 your-site.atlassian.net|you@example.com|令牌'),
+          );
+        }
+        final Response<dynamic> resp = await client.get<dynamic>(
+          'https://${parts.site}/rest/api/3/myself',
+          options: Options(
+            headers: <String, String>{
+              'Authorization':
+                  'Basic ${base64Encode(utf8.encode('${parts.email}:${parts.token}'))}',
+              'Accept': 'application/json',
+            },
+          ),
+        );
+        _throwForStatus(def, resp.statusCode);
+        final String? label = jiraAccountLabel(resp.data);
+        return label == null ? parts.site : '$label · ${parts.site}';
+      case 'linear':
+        // Linear 个人 API Key 官方要求 Authorization 头直接放密钥,
+        // 不加 Bearer 前缀 (Bearer 是 OAuth 令牌的写法)。
+        final Response<dynamic> resp = await client.post<dynamic>(
+          'https://api.linear.app/graphql',
+          data: <String, String>{
+            'query': '{ viewer { id name email } }',
+          },
+          options: Options(
+            headers: <String, String>{
+              'Authorization': key,
+              'Content-Type': 'application/json',
+            },
+          ),
+        );
+        _throwForStatus(def, resp.statusCode);
+        // GraphQL 失败也可能回 HTTP 200 + errors, 必须自己判。
+        final String? label = linearAccountLabel(resp.data);
+        if (label == null) {
+          throw ThirdPartyConnectException(
+            trf('{0} 拒绝了这个密钥, 请确认密钥没填错、没过期', <Object?>[def.name]),
+          );
+        }
+        return label;
+      case 'asana':
+        final Response<dynamic> resp = await client.get<dynamic>(
+          'https://app.asana.com/api/1.0/users/me',
+          queryParameters: <String, String>{'opt_fields': 'name,email'},
+          options: Options(
+            headers: <String, String>{'Authorization': 'Bearer $key'},
+          ),
+        );
+        _throwForStatus(def, resp.statusCode);
+        return asanaAccountLabel(resp.data);
+      case 'trello':
+        final ({String apiKey, String token})? parts =
+            trelloCredentialParts(key);
+        if (parts == null) {
+          throw ThirdPartyConnectException(
+            tr('Trello 格式不对: 请按 API Key|Token 粘贴'),
+          );
+        }
+        // Trello 官方 REST API 只认 key/token 查询参数 (无请求头
+        // 写法); 只发给 api.trello.com, 报错不透传请求细节。
+        final Response<dynamic> resp = await client.get<dynamic>(
+          'https://api.trello.com/1/members/me',
+          queryParameters: <String, String>{
+            'key': parts.apiKey,
+            'token': parts.token,
+            'fields': 'username,fullName',
+          },
+        );
+        _throwForStatus(def, resp.statusCode);
+        return trelloAccountLabel(resp.data);
+      case 'gitlab':
+        final Response<dynamic> resp = await client.get<dynamic>(
+          'https://gitlab.com/api/v4/user',
+          options: Options(
+            headers: <String, String>{'Authorization': 'Bearer $key'},
+          ),
+        );
+        _throwForStatus(def, resp.statusCode);
+        return gitlabAccountLabel(resp.data);
+      case 'figma':
+        final Response<dynamic> resp = await client.get<dynamic>(
+          'https://api.figma.com/v1/me',
+          options: Options(
+            headers: <String, String>{'X-Figma-Token': key},
+          ),
+        );
+        _throwForStatus(def, resp.statusCode);
+        return figmaAccountLabel(resp.data);
       default:
         throw ThirdPartyConnectException(trf('{0} 即将支持, 还不能连接', <Object?>[def.name]));
     }
