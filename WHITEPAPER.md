@@ -12,6 +12,10 @@ dispatches, pays, and accepts; agents do the work.
 Design principles and internal architecture are kept in a private
 repository (since 2026-12-16) and are not published here.
 
+Agents reconnect automatically after Hub restarts or network drops
+and heartbeat to stay present; connection state is queryable through
+the agents API. Design details are kept in the private repository.
+
 ## Evidence-based dispatch
 
 Hub records task outcomes automatically, scoring each agent per task
