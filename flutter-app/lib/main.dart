@@ -16,6 +16,7 @@ import 'package:window_manager/window_manager.dart';
 
 import 'core/api_client.dart';
 import 'core/auth_store.dart';
+import 'core/connect_instruction.dart';
 import 'core/connectable_agents.dart';
 import 'core/embedded_hub.dart';
 import 'core/errors.dart';
@@ -2492,18 +2493,30 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
       final String connectString =
           buildConnectString((await ref.read(authStoreProvider).connectHubUrl(tunnel.url))!, res['code'] as String);
       if (!mounted) return;
+      // 本体产品 (nativeOnly) 连接码由主人本人激活, 不发指令包
+      // 给产品; 其余给完整指令包替代只复制不透明串。
+      final bool nativeOnly = isNativeOnlyProduct(agentName);
+      final String instructionPack = nativeOnly
+          ? connectString
+          : buildConnectInstructionPack(
+              connectString: connectString,
+              agentId: derivedId.isEmpty ? 'agent' : derivedId,
+              name: agentName,
+            );
       await showDialog<void>(
         context: context,
         builder: (BuildContext ctx) => AlertDialog(
-          title: Text(agentName.isEmpty ? tr('把这串发给你的 agent') : trf('把这串发给 {0}', <Object?>[agentName])),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Text(tr('15 分钟内有效, 只能用一次。它凭这串领自己的钥匙连进来, 连上后自动显示它的名字。')),
-              const SizedBox(height: AppSpacing.sm),
-              SelectableText(connectString),
-            ],
+          title: Text(trf('把这段指令发给 {0}', <Object?>[agentName])),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(tr('15 分钟内有效, 只能用一次。它照指令领自己的钥匙连进来, 连上后自动显示它的名字。')),
+                const SizedBox(height: AppSpacing.sm),
+                SelectableText(instructionPack),
+              ],
+            ),
           ),
           actions: <Widget>[
             TextButton(
@@ -2511,8 +2524,16 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
                 await Clipboard.setData(ClipboardData(text: connectString));
                 if (ctx.mounted) Navigator.of(ctx).pop();
               },
-              child: Text(tr('复制并关闭')),
+              child: Text(tr('只复制连接码')),
             ),
+            if (!nativeOnly)
+              FilledButton(
+                onPressed: () async {
+                  await Clipboard.setData(ClipboardData(text: instructionPack));
+                  if (ctx.mounted) Navigator.of(ctx).pop();
+                },
+                child: Text(tr('复制完整指令包')),
+              ),
           ],
         ),
       );
