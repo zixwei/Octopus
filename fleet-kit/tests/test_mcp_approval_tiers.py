@@ -67,9 +67,17 @@ def test_classify_tiers(monkeypatch):
     assert mcp_policy.classify("send_task", {"level": "normal"},
                                read_only=False, known=True)[0] == "allow"
     tier, op, target = mcp_policy.classify(
-        "send_task", {"level": "urgent", "agent_id": "wuse"},
+        "send_task", {"level": "urgent", "agent_id": "wuse",
+                      "title": "x"},
         read_only=False, known=True)
-    assert (tier, op, target) == ("confirm", "mcp.send_task", "wuse")
+    assert (tier, op) == ("confirm", "mcp.send_task")
+    # Target binds the exact payload (full SHA-256), not just the agent.
+    assert target.startswith("task:") and len(target) == len("task:") + 64
+    _, _, other = mcp_policy.classify(
+        "send_task", {"level": "urgent", "agent_id": "wuse",
+                      "title": "swapped"},
+        read_only=False, known=True)
+    assert other != target
     assert mcp_policy.classify("delete_account", {}, read_only=False,
                                known=False)[0] == "deny"
     monkeypatch.setenv("OCTOPUS_MCP_EMERGENCY_STOP", "1")
@@ -158,3 +166,4 @@ def test_tools_list_advertises_tier(hub):
     assert tiers["send_task"] == "confirm"
     assert tiers["update_task_status"] == "confirm"
     assert tiers["post_blackboard"] == "confirm"
+    assert tiers["group_send"] == "confirm"
