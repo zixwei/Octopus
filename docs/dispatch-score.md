@@ -52,6 +52,15 @@ only, coordinator approves before dispatch.
   timestamp and 9 cards have no assignee, all excluded and listed
   separately. Verified dataset: 1224 rows (1118 crosswalk,
   52 telegram, 54 notion); unverified list kept apart, never counted.
+- Telegram wuse-archive backfill 2026-12-17: wuse archive
+  (wuse-messages.jsonl, 1533 messages msg 141-2119, file library
+  tg-archive/) merged with the guse local 735 and deduped to 1647
+  unique messages; wuse ts verified as UTC against local epoch.
+  Same extraction rule as above (first-person dispatch / reviewer
+  PASS / acceptor acceptance / author rework only; acks, requests,
+  FAIL/BLOCKED and relays excluded). Result: 51 new verified
+  telegram rows (2 dispatched, 33 completed, 16 rework); verified
+  dataset now 1275 rows (1118 crosswalk, 103 telegram, 54 notion).
 - Google Drive backfill check 2026-12-17 (Drive connector, connected):
   searched fleet docs (name/fullText: fleet, division, task board,
   handoff, health check, briefing, quota, dispatch). Found:
