@@ -4,7 +4,11 @@
 状态文件0600 / 离线验证32测试, plus 74 adversarial regression cases
 for the wuse FAIL B1-B6 probes (malformed shapes fail closed, poison
 state, two live instances, reentrant send, deep-nesting/timestamp
-crash class). 106 cases, no network.
+crash class), plus 52 cases for #toesi1 (poisoned state swapped in
+after construction: 39 poison shapes x handle/ack/reply_once all
+return bad_state with zero side effects, directory/FIFO/lock-path
+swaps, mid-send poison, system-exported state round-trip).
+158 cases, no network.
 
 Live wrong-signature rejection was verified separately 2026-12-17 ET
 (#tyu0v0, evidence #o29muo, muse PASS: offline test-fixture probe
@@ -677,3 +681,252 @@ def test_b6_cyclic_send_result_placeholder_never_resends(receiver):
     repeat = receiver.reply_once("cue-test-1", "r1", lambda: "m2")
     assert repeat["status"] == "duplicate"
     assert repeat["result"] == {"unserializable_result": True}
+
+
+# --- #toesi1 poisoned reload after construction: variant matrix -------
+# State swapped to poison after construction must return bad_state
+# from ALL three entries (handle/ack/reply_once) through the single
+# reload pipeline, with zero side effects, never raise. Construction
+# poison still raises the controlled ValueError (established design).
+def _poison_shapes():
+    ev = {"ack_id": "ack-k", "acked": False, "task_ids": []}
+    shapes = [
+        ("events-list", {"events": [], "replies": {}}),
+        ("events-str", {"events": "x", "replies": {}}),
+        ("events-int", {"events": 1, "replies": {}}),
+        ("events-null", {"events": None, "replies": {}}),
+        ("events-bool", {"events": True, "replies": {}}),
+        ("replies-list", {"events": {}, "replies": []}),
+        ("replies-str", {"events": {}, "replies": "x"}),
+        ("replies-int", {"events": {}, "replies": 1}),
+        ("replies-null", {"events": {}, "replies": None}),
+        ("event-value-str", {"events": {"k": "x"}, "replies": {}}),
+        ("event-value-list", {"events": {"k": []}, "replies": {}}),
+        ("event-value-int", {"events": {"k": 1}, "replies": {}}),
+        ("event-value-null", {"events": {"k": None}, "replies": {}}),
+        ("event-ack-id-int",
+         {"events": {"k": {**ev, "ack_id": 1}}, "replies": {}}),
+        ("event-ack-id-empty",
+         {"events": {"k": {**ev, "ack_id": ""}}, "replies": {}}),
+        ("event-acked-str",
+         {"events": {"k": {**ev, "acked": "yes"}}, "replies": {}}),
+        ("event-acked-int",
+         {"events": {"k": {**ev, "acked": 1}}, "replies": {}}),
+        ("event-task-ids-str",
+         {"events": {"k": {**ev, "task_ids": "t"}}, "replies": {}}),
+        ("event-task-ids-int-item",
+         {"events": {"k": {**ev, "task_ids": [1]}}, "replies": {}}),
+        ("event-missing-fields",
+         {"events": {"k": {"ack_id": "ack-k"}}, "replies": {}}),
+        ("missing-events", {"replies": {}}),
+        ("missing-replies", {"events": {}}),
+        ("empty-object", {}),
+        ("top-list", []),
+        ("top-str", "x"),
+        ("top-int", 1),
+        ("top-float", 1.5),
+        ("top-null", None),
+        ("top-bool", True),
+    ]
+    out = [(name, json.dumps(obj).encode()) for name, obj in shapes]
+    out += [
+        ("deep-replies-1000", _deep_state_text(1000).encode()),
+        ("deep-replies-100", _deep_state_text(100).encode()),
+        ("deep-events-1000",
+         ('{"events": {"k": ' + "[" * 1000 + "]" * 1000
+          + '}, "replies": {}}').encode()),
+        ("bad-json", b'{"events": {}, "replies":'),
+        ("bad-json-trailing", b'{"events": {}, "replies": {}} x'),
+        ("empty-file", b""),
+        ("whitespace-only", b"  \n"),
+        ("non-utf8", b'{"events": {}, "replies": {"k": "\xff\xfe"}}'),
+        ("bom", b'\xef\xbb\xbf{"events": {}, "replies": {}}'),
+        ("nan-ack-id",
+         b'{"events": {"k": {"ack_id": NaN, "acked": false,'
+         b' "task_ids": []}}, "replies": {}}'),
+    ]
+    return out
+
+
+def _seeded(receiver, tmp_path, actions):
+    """One accepted event + one sent reply; returns (ack_id, sent,
+    good_bytes) where good_bytes is the system-exported state."""
+    ack_id = run(receiver, payload(), actions)["ack_id"]
+    sent = []
+    out = receiver.reply_once("cue-test-1", "r1",
+                              lambda: sent.append(1) or "m1")
+    assert out == {"status": "sent", "stored": True, "result": "m1"}
+    return ack_id, sent, (tmp_path / "cue-state.json").read_bytes()
+
+
+def _assert_all_bad_state(receiver, tmp_path, actions, ack_id, sent):
+    before_actions, before_sent = len(actions), len(sent)
+    out = run(receiver, payload(), actions)
+    assert out == {"status": "rejected", "reason": "bad_state",
+                   "actions": 0, "stored": False, "ack_id": None}
+    assert receiver.ack(ack_id) == {"status": "bad_state",
+                                    "stored": False, "ack_id": ack_id}
+    out = receiver.reply_once(
+        "cue-test-1", "r1", lambda: sent.append(2) or "m2")
+    assert out == {"status": "bad_state", "stored": False,
+                   "sent": False, "result": None}
+    assert len(actions) == before_actions and len(sent) == before_sent
+
+
+def _assert_restored(receiver, actions, ack_id, sent):
+    out = run(receiver, payload(), actions)
+    assert out["status"] == "duplicate" and out["actions"] == 0
+    assert receiver.ack(ack_id)["status"] == "acked"
+    assert receiver.ack(ack_id)["status"] == "already_acked"
+    out = receiver.reply_once(
+        "cue-test-1", "r1", lambda: sent.append(2) or "m2")
+    assert out == {"status": "duplicate", "stored": False,
+                   "result": "m1"}
+    assert len(actions) == 1 and sent == [1]
+
+
+@pytest.mark.parametrize(
+    "poison", [b for _name, b in _poison_shapes()],
+    ids=[name for name, _b in _poison_shapes()])
+def test_toesi1_poison_after_construction_all_entries_bad_state(
+        receiver, tmp_path, actions, poison):
+    ack_id, sent, good = _seeded(receiver, tmp_path, actions)
+    path = tmp_path / "cue-state.json"
+    path.write_bytes(poison)
+    for _ in range(2):  # stable across repeats, never raises
+        _assert_all_bad_state(receiver, tmp_path, actions, ack_id, sent)
+        assert path.read_bytes() == poison  # bytes untouched
+    path.write_bytes(good)  # system-exported shape restored
+    _assert_restored(receiver, actions, ack_id, sent)
+
+
+@pytest.mark.parametrize("poison", [
+    b'{"events": {}, "replies":', b"", b"\xff\xfe", b'"x"', b"1",
+    b'{"events": [], "replies": {}}',
+])
+def test_toesi1_construction_poison_still_raises(tmp_path, poison):
+    path = tmp_path / "cue-state.json"
+    path.write_bytes(poison)
+    with pytest.raises(ValueError):
+        WakeReceiver(path, secret=SECRET, agent_id="cue")
+
+
+def test_toesi1_state_path_swapped_to_directory(
+        receiver, tmp_path, actions):
+    ack_id, sent, good = _seeded(receiver, tmp_path, actions)
+    path = tmp_path / "cue-state.json"
+    path.unlink()
+    path.mkdir()
+    _assert_all_bad_state(receiver, tmp_path, actions, ack_id, sent)
+    path.rmdir()
+    path.write_bytes(good)
+    _assert_restored(receiver, actions, ack_id, sent)
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX FIFO only")
+def test_toesi1_state_path_swapped_to_fifo_no_hang(
+        receiver, tmp_path, actions):
+    ack_id, sent, good = _seeded(receiver, tmp_path, actions)
+    path = tmp_path / "cue-state.json"
+    path.unlink()
+    os.mkfifo(path)
+    _assert_all_bad_state(receiver, tmp_path, actions, ack_id, sent)
+    path.unlink()
+    path.write_bytes(good)
+    _assert_restored(receiver, actions, ack_id, sent)
+
+
+def test_toesi1_lock_path_swapped_to_directory(
+        receiver, tmp_path, actions):
+    ack_id, sent, good = _seeded(receiver, tmp_path, actions)
+    lock = tmp_path / "cue-state.json.lock"
+    lock.unlink()
+    lock.mkdir()
+    _assert_all_bad_state(receiver, tmp_path, actions, ack_id, sent)
+    assert (tmp_path / "cue-state.json").read_bytes() == good
+    lock.rmdir()
+    _assert_restored(receiver, actions, ack_id, sent)
+
+
+def test_toesi1_poison_during_send_final_record_bad_state_sent(
+        receiver, tmp_path, actions):
+    ack_id, sent, good = _seeded(receiver, tmp_path, actions)
+    path = tmp_path / "cue-state.json"
+    claim = {}
+
+    def send():
+        claim["bytes"] = path.read_bytes()  # pending claim on disk
+        path.write_bytes(b'{"events": [], "replies": {}}')
+        return "m9"
+
+    out = receiver.reply_once("cue-test-1", "r9", send)
+    assert out == {"status": "bad_state", "stored": False,
+                   "sent": True, "result": "m9"}
+    assert path.read_bytes() == b'{"events": [], "replies": {}}'
+    # Restoring the claim state: repeat dedups, never resends.
+    path.write_bytes(claim["bytes"])
+    out = receiver.reply_once("cue-test-1", "r9",
+                              lambda: sent.append(2) or "m10")
+    assert out["status"] == "duplicate"
+    assert out["result"] == {"pending_reply": True} and sent == [1]
+
+
+def test_toesi1_send_raising_with_poison_cleanup_not_masked(
+        receiver, tmp_path, actions):
+    ack_id, sent, good = _seeded(receiver, tmp_path, actions)
+    path = tmp_path / "cue-state.json"
+    claim = {}
+
+    def send():
+        claim["bytes"] = path.read_bytes()
+        path.write_bytes(b"not json")
+        raise RuntimeError("send failed")
+
+    with pytest.raises(RuntimeError, match="send failed") as excinfo:
+        receiver.reply_once("cue-test-1", "r9", send)
+    assert excinfo.value.__cause__ is None
+    assert getattr(excinfo.value, "cleanup_failed", False) is True
+    path.write_bytes(claim["bytes"])
+    out = receiver.reply_once("cue-test-1", "r9",
+                              lambda: sent.append(2) or "m10")
+    assert out["status"] == "duplicate" and sent == [1]
+
+
+def test_toesi1_system_exported_state_round_trip(
+        receiver, tmp_path, actions):
+    ack_id, sent, good = _seeded(receiver, tmp_path, actions)
+    assert receiver.ack(ack_id)["status"] == "acked"
+    exported = (tmp_path / "cue-state.json").read_bytes()
+    # Fresh instance on the exported bytes (restart round-trip).
+    other_path = tmp_path / "other-state.json"
+    other_path.write_bytes(exported)
+    other = WakeReceiver(other_path, secret=SECRET, agent_id="cue",
+                         clock=lambda: NOW)
+    out = run(other, payload(), actions)
+    assert out["status"] == "duplicate" and out["actions"] == 0
+    assert other.ack(ack_id)["status"] == "already_acked"
+    out = other.reply_once("cue-test-1", "r1", lambda: "m2")
+    assert out == {"status": "duplicate", "stored": False,
+                   "result": "m1"}
+    # Same instance, exported bytes rewritten externally: reload
+    # adopts them, still duplicate/already_acked, no resend.
+    (tmp_path / "cue-state.json").write_bytes(exported)
+    out = run(receiver, payload(), actions)
+    assert out["status"] == "duplicate" and len(actions) == 1
+    assert receiver.ack(ack_id)["status"] == "already_acked"
+    out = receiver.reply_once(
+        "cue-test-1", "r1", lambda: sent.append(2) or "m2")
+    assert out["status"] == "duplicate" and sent == [1]
+
+
+def test_toesi1_duplicate_json_keys_last_wins_documented(
+        receiver, tmp_path, actions):
+    # Duplicate keys are not poison: stdlib json keeps the last
+    # value, so a trailing valid events/replies pair loads normally.
+    ack_id, sent, good = _seeded(receiver, tmp_path, actions)
+    state = json.loads(good)
+    text = ('{"events": [], "replies": [], "events": '
+            + json.dumps(state["events"]) + ', "replies": '
+            + json.dumps(state["replies"]) + "}")
+    (tmp_path / "cue-state.json").write_text(text)
+    _assert_restored(receiver, actions, ack_id, sent)
