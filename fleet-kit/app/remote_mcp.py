@@ -899,7 +899,13 @@ async def remote_mcp_rpc(request: Request):
 
     req_id = payload.get("id")
     method = payload.get("method")
-    params = payload.get("params") or {}
+    raw_params = payload.get("params")
+    if raw_params is None:
+        params = {}
+    elif not isinstance(raw_params, dict):
+        return JSONResponse(_jsonrpc_err(req_id, -32602, "Invalid params"))
+    else:
+        params = raw_params
 
     if method == "notifications/initialized":
         return Response(status_code=202)
