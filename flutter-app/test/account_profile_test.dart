@@ -1,3 +1,4 @@
+import 'dart:typed_data';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -34,8 +35,24 @@ class _FakeFlow implements GoogleSignInFlow {
   @override
   void cancel() {}
 
-  void succeed(String sub) =>
-      pending!.complete(GoogleAccount(sub: sub, email: '$sub@example.com'));
+  void succeed(String sub, {String? pictureUrl}) => pending!.complete(
+      GoogleAccount(sub: sub, email: '$sub@example.com', pictureUrl: pictureUrl));
+}
+
+/// 指定键写入可被闸门挡住的存储 (R3 交错回归)。
+class _GatedStorage extends MemoryLoginStorage {
+  String? gatedKey;
+  Completer<void>? gate;
+  Completer<void>? entered;
+
+  @override
+  Future<void> write(String key, String value) async {
+    if (key == gatedKey && gate != null) {
+      entered?.complete();
+      await gate!.future;
+    }
+    return super.write(key, value);
+  }
 }
 
 Future<LoginController> _restored(
@@ -650,6 +667,114 @@ void main() {
       expect(c.activeProfile, AccountProfileId.local);
       expect(storage.values.containsKey(LoginController.keyActiveProfile),
           isFalse);
+    });
+
+    test('R1: invalid/unreadable legacy identity defers adoption', () async {
+      final _FakeFlow flow = _FakeFlow();
+      for (final String bad in <String>['garbage', '', '{"vendor":"x"}']) {
+        final MemoryLoginStorage storage = MemoryLoginStorage()
+          ..values[LoginController.keyIdentity] = bad;
+        final LoginController c = await _restored(flow, storage);
+        expect(c.legacyHubOwner, isNull, reason: 'legacy=$bad');
+      }
+      final MemoryLoginStorage throwStorage = MemoryLoginStorage()
+        ..failReadKeys.add(LoginController.keyIdentity);
+      expect((await _restored(flow, throwStorage)).legacyHubOwner, isNull);
+      // 真不存在才默认 local。
+      expect((await _restored(flow, MemoryLoginStorage())).legacyHubOwner,
+          AccountProfileId.local);
+      // 属主未知: 认领推迟, 旧数据不动, 不写归属标记。
+      final Directory tmp =
+          await Directory.systemTemp.createTemp('octopus-r1-');
+      addTearDown(() => tmp.delete(recursive: true));
+      final Directory legacy = await legacyWithData(tmp);
+      expect(
+        await adoptLegacyHubDataDir(
+          appDataDir: tmp.path,
+          profile: AccountProfileId.local,
+          legacyOwnerUnknown: true,
+          separator: '/',
+        ),
+        LegacyAdoption.deferred,
+      );
+      expect(
+          await File('${legacy.path}/fleet.db').readAsString(), 'legacy-data');
+      expect(
+          await File('${tmp.path}/Octopus/legacy-hub-owner').exists(), isFalse);
+      expect(
+        await recordLegacyHubOwner(
+            appDataDir: tmp.path, owner: null, separator: '/'),
+        isFalse,
+      );
+      expect(
+          await File('${tmp.path}/Octopus/legacy-hub-owner').exists(), isFalse);
+    });
+
+    test('R2: sign-out record delete failure does not resurrect', () async {
+      final _FakeFlow flow = _FakeFlow();
+      final MemoryLoginStorage storage = MemoryLoginStorage();
+      final LoginController c = await _restored(flow, storage);
+      await _signIn(c, flow, '111');
+      storage.failDeleteKeys
+          .add(LoginController.identityKeyFor(c.activeProfile));
+      await c.signOut();
+      expect(c.phase, LoginPhase.needsChoice);
+      final LoginController restarted = await _restored(flow, storage);
+      expect(restarted.phase, LoginPhase.needsChoice);
+      expect(restarted.identity, isNull);
+    });
+
+    test('R2: sign-out commit failure keeps session', () async {
+      final _FakeFlow flow = _FakeFlow();
+      final MemoryLoginStorage storage = MemoryLoginStorage();
+      final LoginController c = await _restored(flow, storage);
+      await _signIn(c, flow, '111');
+      storage.failWriteKeys.add(LoginController.keyActiveProfile);
+      await c.signOut();
+      expect(c.phase, LoginPhase.signedIn);
+      expect(c.identity, isNotNull);
+      storage.failWriteKeys.clear();
+      expect((await _restored(flow, storage)).phase, LoginPhase.signedIn);
+    });
+
+    test('R3: avatar persist interleaved with sign-out cannot resurrect',
+        () async {
+      final _FakeFlow flow = _FakeFlow();
+      final _GatedStorage storage = _GatedStorage();
+      int fetches = 0;
+      final LoginController c = LoginController(
+        flow: flow,
+        storage: storage,
+        clock: () => DateTime.utc(2026, 12, 17),
+        // 登录时自动补抓先失败, 手动重试才拿到字节, 避免竞态。
+        avatarFetcher: (_) async =>
+            ++fetches == 1 ? null : Uint8List.fromList(<int>[137, 80, 78, 71]),
+      );
+      await c.restore();
+      final Future<void> signIn = c.signInWithGoogle();
+      flow.succeed('111',
+          pictureUrl: 'https://lh3.googleusercontent.com/a/photo=s96-c');
+      await signIn;
+      expect(c.needsAvatarBackfill, isTrue);
+      final AccountProfileId profile = c.activeProfile;
+      // 头像落盘挡在已知清单写入处, 同时退出登录。
+      storage.gatedKey = LoginController.keyKnownProfiles;
+      storage.gate = Completer<void>();
+      storage.entered = Completer<void>();
+      final Future<void> retry = c.retryAvatarBackfill();
+      await storage.entered!.future;
+      final Future<void> out = c.signOut();
+      storage.gate!.complete();
+      storage.gate = null;
+      await retry;
+      await out;
+      expect(c.phase, LoginPhase.needsChoice);
+      expect(
+          storage.values.containsKey(LoginController.identityKeyFor(profile)),
+          isFalse);
+      final LoginController restarted = await _restored(flow, storage);
+      expect(restarted.phase, LoginPhase.needsChoice);
+      expect(restarted.identity, isNull);
     });
 
     test('F2: ancestor, accounts and legacy links are refused', () async {

@@ -661,6 +661,7 @@ class _RootGateState extends ConsumerState<RootGate> {
             appDataDir: appData,
             profile: target,
             legacyOwner: loginController.legacyHubOwner,
+            legacyOwnerUnknown: loginController.legacyHubOwner == null,
           );
           if (adoption == LegacyAdoption.ready) {
             try {

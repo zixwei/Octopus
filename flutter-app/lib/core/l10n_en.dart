@@ -741,6 +741,7 @@ const Map<String, String> kEnglishStrings = <String, String>{
   '已连接 {0}, 一切正常': 'Connected to {0}, all good',
   '已连接 · {0}': 'Connected · {0}',
   '已退出登录, 但本地记录未能清除': 'Signed out, but local records could not be cleared',
+  '退出登录失败, 已保留登录状态, 请重试': 'Sign-out failed; you are still signed in. Please retry.',
   '已选 {0} 个': 'Selected {0}',
   '已通过': 'Passed',
   '已配对 · SSE 长连接正常': 'Paired · SSE persistent connection is healthy',

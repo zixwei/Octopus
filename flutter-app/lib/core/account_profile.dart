@@ -283,7 +283,7 @@ enum LegacyAdoption { ready, deferred }
 /// 调用方应按 deferred 处理 (fail-closed)。
 Future<bool> recordLegacyHubOwner({
   required String appDataDir,
-  required AccountProfileId owner,
+  required AccountProfileId? owner,
   String separator = '\\',
 }) async {
   String fix(String path) =>
@@ -311,7 +311,7 @@ Future<bool> recordLegacyHubOwner({
 /// 标记内容不合法返回 null (fail-closed, 不猜属主)。
 Future<AccountProfileId?> _readOrRecordOwner({
   required String appDataDir,
-  required AccountProfileId owner,
+  required AccountProfileId? owner,
   required String separator,
 }) async {
   String fix(String path) =>
@@ -322,8 +322,15 @@ Future<AccountProfileId?> _readOrRecordOwner({
     marker.path,
   ]);
   if (await marker.exists()) {
-    return AccountProfileId.tryParse((await marker.readAsString()).trim());
+    final String recorded = (await marker.readAsString()).trim();
+    if (recorded.isNotEmpty) return AccountProfileId.tryParse(recorded);
+    // 空标记 = 上次创建后崩溃未写完, 按未记录处理 (minor)。
+    if (owner == null) return null;
+    await marker.writeAsString(owner.value, flush: true);
+    return owner;
   }
+  // R1: 属主未知且无标记时不写标记, 调用方推迟认领。
+  if (owner == null) return null;
   try {
     await marker.create(recursive: true, exclusive: true);
     await marker.writeAsString(owner.value, flush: true);
@@ -354,6 +361,7 @@ Future<LegacyAdoption> adoptLegacyHubDataDir({
   required String appDataDir,
   required AccountProfileId profile,
   AccountProfileId? legacyOwner,
+  bool legacyOwnerUnknown = false,
   String separator = '\\',
 }) async {
   String fix(String path) =>
@@ -387,7 +395,9 @@ Future<LegacyAdoption> adoptLegacyHubDataDir({
     }
     final AccountProfileId? owner = await _readOrRecordOwner(
       appDataDir: appDataDir,
-      owner: legacyOwner ?? profile,
+      // R1: 属主未知时传 null: 有标记以标记为准, 无标记推迟
+      // 且不写标记, 绝不默认当前账号/local 错归。
+      owner: legacyOwnerUnknown ? null : (legacyOwner ?? profile),
       separator: separator,
     );
     if (owner == null) return LegacyAdoption.deferred; // 标记损坏。

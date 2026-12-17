@@ -405,7 +405,10 @@ void main() {
       await c.signOut();
       expect(c.phase, LoginPhase.needsChoice);
       expect(c.identity, isNull);
-      expect(s.values, isEmpty);
+      // 指针写 local 作为退出提交点 (R2), 其余记录全清。
+      expect(s.values, <String, String>{
+        LoginController.keyActiveProfile: 'local',
+      });
       expect((await restored(FakeFlow(), s)).phase, LoginPhase.needsChoice);
     });
 
