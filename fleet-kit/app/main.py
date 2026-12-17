@@ -1445,6 +1445,26 @@ def skillpedia_status(check: bool = False, auth=Depends(require_api_key)):
     return status
 
 
+class AutoSkillIn(BaseModel):
+    # 内嵌 Skillpedia 页勾选框: 勾选才自动推荐技能 (含危险技能,
+    # 推荐块里带警告标注; 安装仍走 acknowledge_risk 闸门)。
+    # 默认不勾选 = 不自动推荐。
+    enabled: bool = False
+
+
+@app.get("/skills/auto-recommend")
+def skillpedia_auto_recommend_get(auth=Depends(require_api_key)):
+    """自动推荐勾选状态 (默认关)。"""
+    return {"enabled": auto_skill.opt_in()}
+
+
+@app.put("/skills/auto-recommend")
+def skillpedia_auto_recommend_put(body: AutoSkillIn,
+                                  auth=Depends(require_api_key)):
+    """保存勾选状态; 派单自动注入只认这个开关 (env 熔断除外)。"""
+    return {"enabled": auto_skill.set_opt_in(body.enabled)}
+
+
 @app.post("/skills/refresh")
 def skillpedia_refresh(auth=Depends(require_api_key)):
     """手动查新: ETag 条件请求, 失败保留旧索引并在 error 里说明。"""
