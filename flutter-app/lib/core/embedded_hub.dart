@@ -321,8 +321,12 @@ class EmbeddedHubController extends ChangeNotifier {
   /// 新目录重启; 本来没跑则只换档案, 不擅自启动。
   /// 并发调用串行执行, 后到者等先到者完成再切。
   Future<void> switchProfile(AccountProfileId? next) {
-    final Future<void> run = (_switching ?? Future<void>.value())
-        .then((_) => _switchProfileOnce(next));
+    // 排队在抛错的切换之后也要跑 (minor): 前一个失败不堵死
+    // 队列, 否则档案卡在旧值、gate fail-closed 无限启动页。
+    final Future<void> run = (_switching ?? Future<void>.value()).then(
+      (_) => _switchProfileOnce(next),
+      onError: (Object _) => _switchProfileOnce(next),
+    );
     // F4b: whenComplete 返回新 Future, 必须捕获它再比较,
     // 否则 identical 恒假, _switching 永不清、isSwitchingProfile
     // 恒为 true。
@@ -336,12 +340,21 @@ class EmbeddedHubController extends ChangeNotifier {
 
   Future<void> _switchProfileOnce(AccountProfileId? next) async {
     if (next == _profile) return;
+    // failed 也算要重启 (minor): 旧账号 Hub 失败后切到新账号,
+    // 应在新目录重新拉起, 不能停在无限启动页无重试。
     final bool wasRunning = _phase == EmbeddedHubPhase.ready ||
         _phase == EmbeddedHubPhase.starting ||
-        _phase == EmbeddedHubPhase.restarting;
+        _phase == EmbeddedHubPhase.restarting ||
+        _phase == EmbeddedHubPhase.failed;
     await stop();
     final Future<void>? inFlight = _starting;
-    if (inFlight != null) await inFlight;
+    if (inFlight != null) {
+      try {
+        await inFlight;
+      } catch (_) {
+        // 被 stop 打断的旧启动失败不阻止换档案。
+      }
+    }
     _profile = next;
     _paths = null;
     _credentials = null;

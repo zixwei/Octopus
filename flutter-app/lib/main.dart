@@ -645,10 +645,13 @@ class _RootGateState extends ConsumerState<RootGate> {
           if (_profileApplyPending) continue;
           break;
         }
+        // failed 也要在新账号目录重试启动 (minor), 不能切完
+        // 账号停在无限启动页。
         final bool wasRunning =
             embeddedHub.phase == EmbeddedHubPhase.ready ||
                 embeddedHub.phase == EmbeddedHubPhase.starting ||
-                embeddedHub.phase == EmbeddedHubPhase.restarting;
+                embeddedHub.phase == EmbeddedHubPhase.restarting ||
+                embeddedHub.phase == EmbeddedHubPhase.failed;
         final bool shouldStart = embeddedHub.mode == HubMode.embedded &&
             (wasRunning || _hubProfileDeferred);
         await embeddedHub.stop();

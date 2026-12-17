@@ -357,6 +357,40 @@ void main() {
       expect(controller.isUsableFor(_profile('b')), isTrue);
       await controller.stop();
     });
+
+    test('queued switch still runs after a throwing switch', () async {
+      final Directory tmp =
+          await Directory.systemTemp.createTemp('octopus-switch-err-');
+      addTearDown(() => tmp.delete(recursive: true));
+      bool pathsReady = false;
+      late EmbeddedHubController controller;
+      controller = EmbeddedHubController(
+        resolvePaths: () => pathsReady
+            ? _TestPaths(
+                '${tmp.path}/${controller.profile?.value ?? 'legacy'}',
+                controller.profile,
+              )
+            : null,
+        starter: (String exe, List<String> args,
+            {String? workingDirectory}) async {
+          throw StateError('starter boom');
+        },
+        pollInterval: const Duration(milliseconds: 10),
+      );
+      addTearDown(controller.dispose);
+      // 路径解析失败先把 Hub 打到 failed; 之后切账号要重试
+      // 启动 (failed 不停在无限启动页), starter 抛错使该次
+      // 切换失败, 排队其后的切换仍须执行。
+      await controller.start();
+      expect(controller.phase, EmbeddedHubPhase.failed);
+      pathsReady = true;
+      final Future<void> first = controller.switchProfile(_profile('a'));
+      final Future<void> second = controller.switchProfile(_profile('b'));
+      await expectLater(first, throwsStateError);
+      await expectLater(second, throwsStateError);
+      expect(controller.profile, _profile('b'));
+      expect(controller.isSwitchingProfile, isFalse);
+    });
   });
 
   group('LoginController multi-account', () {
@@ -775,6 +809,54 @@ void main() {
       final LoginController restarted = await _restored(flow, storage);
       expect(restarted.phase, LoginPhase.needsChoice);
       expect(restarted.identity, isNull);
+    });
+
+    test('R3: avatar persist interleaved with switch cannot undo it',
+        () async {
+      final _FakeFlow flow = _FakeFlow();
+      final _GatedStorage storage = _GatedStorage();
+      int fetches = 0;
+      final LoginController c = LoginController(
+        flow: flow,
+        storage: storage,
+        clock: () => DateTime.utc(2026, 12, 17),
+        avatarFetcher: (_) async =>
+            ++fetches == 1 ? null : Uint8List.fromList(<int>[137, 80, 78, 71]),
+      );
+      await c.restore();
+      final Future<void> signIn = c.signInWithGoogle();
+      flow.succeed('111',
+          pictureUrl: 'https://lh3.googleusercontent.com/a/photo=s96-c');
+      await signIn;
+      // 注入第二个账号的已登录记录。
+      final MemoryLoginStorage seedStorage = MemoryLoginStorage();
+      final LoginController seed = await _restored(flow, seedStorage);
+      await _signIn(seed, flow, '222');
+      final AccountProfileId second = seed.activeProfile;
+      storage.values[LoginController.identityKeyFor(second)] =
+          seedStorage.values[LoginController.identityKeyFor(second)]!;
+      // 头像落盘挡在已知清单写入处, 同时切到第二个账号。
+      storage.gatedKey = LoginController.keyKnownProfiles;
+      storage.gate = Completer<void>();
+      storage.entered = Completer<void>();
+      final Future<void> retry = c.retryAvatarBackfill();
+      await storage.entered!.future;
+      final Future<bool> switched = c.switchAccount(second);
+      storage.gate!.complete();
+      storage.gate = null;
+      await retry;
+      expect(await switched, isTrue);
+      expect(c.activeProfile, second);
+      expect(c.identity!.maskedEmail, '2***@example.com');
+      expect(storage.values[LoginController.keyActiveProfile], second.value);
+      expect(
+        LoginIdentity.tryParse(storage.values[LoginController.keyIdentity])!
+            .maskedEmail,
+        '2***@example.com',
+      );
+      final LoginController restarted = await _restored(flow, storage);
+      expect(restarted.phase, LoginPhase.signedIn);
+      expect(restarted.activeProfile, second);
     });
 
     test('F2: ancestor, accounts and legacy links are refused', () async {
