@@ -147,8 +147,12 @@ class WakeReceiver:
             os.chmod(self.state_path, 0o600)  # tighten pre-existing file
         except OSError:
             pass  # non-POSIX: save path still attempts 0600
-        with open(self.state_path, "rb") as fh:
-            data = json.loads(fh.read().decode())
+        try:
+            with open(self.state_path, "rb") as fh:
+                data = json.loads(fh.read().decode())
+        except OSError as exc:
+            raise ValueError(
+                "wake receiver state file is malformed") from exc
         return self._validate_state(data)
 
     def _reload_locked(self):
@@ -370,27 +374,37 @@ class WakeReceiver:
         else:
             event_key = hashlib.sha256(body).hexdigest()
         ack_id = "ack-" + event_key[:32]
-        with self._lock, self._file_lock():
+        # Lock order is always thread lock -> file lock (ack/reply too).
+        with self._lock:
             try:
-                self._reload_locked()
-            except (ValueError, OSError):
+                lock_ctx = self._file_lock()
+                lock_ctx.__enter__()
+            except OSError:
                 return _rejected("bad_state")
-            if event_key in self._state["events"]:
-                return {"status": "duplicate", "reason": None, "actions": 0,
-                        "stored": False, "ack_id": ack_id}
-            # Record before acting: a crash after this save replays as a
-            # duplicate (0 actions), never as a second execution.
-            self._state["events"][event_key] = {
-                "ack_id": ack_id, "acked": False,
-                "task_ids": list(payload.get("task_ids") or []),
-            }
             try:
-                self._save_locked()
-            except BaseException:
-                # Not persisted and not acted: roll back so a retry can
-                # still act once instead of deduping a phantom event.
-                del self._state["events"][event_key]
-                raise
+                try:
+                    self._reload_locked()
+                except (ValueError, OSError):
+                    return _rejected("bad_state")
+                if event_key in self._state["events"]:
+                    return {"status": "duplicate", "reason": None,
+                            "actions": 0, "stored": False,
+                            "ack_id": ack_id}
+                # Record before acting: a crash after this save replays
+                # as a duplicate (0 actions), never a second execution.
+                self._state["events"][event_key] = {
+                    "ack_id": ack_id, "acked": False,
+                    "task_ids": list(payload.get("task_ids") or []),
+                }
+                try:
+                    self._save_locked()
+                except BaseException:
+                    # Not persisted and not acted: roll back so a retry
+                    # can still act once instead of deduping a phantom.
+                    del self._state["events"][event_key]
+                    raise
+            finally:
+                lock_ctx.__exit__(None, None, None)
         action(payload)
         return {"status": "accepted", "reason": None, "actions": 1,
                 "stored": True, "ack_id": ack_id}

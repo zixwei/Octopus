@@ -1,9 +1,9 @@
 """Cue webhook receiver contract (#slhdcp): the six PASS items, offline.
 
 单任务隔离载荷 / 回复幂等 / ACK重试幂等 / 重启重放0动作 /
-状态文件0600 / 离线验证32测试, plus 63 adversarial regression cases
+状态文件0600 / 离线验证32测试, plus 64 adversarial regression cases
 for the wuse FAIL B1-B6 probes (malformed shapes fail closed, poison
-state, two live instances, reentrant send). 95 cases, no network.
+state, two live instances, reentrant send). 96 cases, no network.
 
 UNKNOWN (TODO #tyu0v0): wrong-signature rejection by the *live* Cue
 endpoint is not verified here -- offline rejection is, online is not.
@@ -588,3 +588,8 @@ def test_b6_pending_claim_never_resends(tmp_path):
     out = recv.reply_once("cue-test-1", "r1",
                           lambda: sent.append(1) or "m1")
     assert out["status"] == "duplicate" and sent == []
+
+
+def test_b3_state_path_directory_fails_closed(tmp_path):
+    with pytest.raises(ValueError):
+        WakeReceiver(tmp_path, secret=SECRET, agent_id="cue")
