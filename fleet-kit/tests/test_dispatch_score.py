@@ -128,3 +128,99 @@ def test_import_history_dedup_source_and_unknown(client):
     r = client.post("/dispatch/import-history", json={"rows": rows},
                     headers=ADMIN)
     assert r.json()["imported"] == 0 and r.json()["deduped"] == 5
+
+
+def _good_row(**over):
+    row = {"source": "crosswalk", "external_id": "x1",
+           "agent_id": "fast", "task_type": "unclassified",
+           "event": "completed", "verified": True,
+           "created_at": "2026-12-13T00:00:00+00:00"}
+    row.update(over)
+    return row
+
+
+def test_import_shape_matrix_never_500(client):
+    bad = ["x", 42, ["a"], None,
+           _good_row(external_id="b1", rework_count="abc"),
+           _good_row(external_id="b2", rework_count=float("nan")),
+           _good_row(external_id="b3", rework_count=10 ** 30),
+           _good_row(external_id="b4", rework_count={"n": 1}),
+           _good_row(external_id="b5", rework_count=-1),
+           _good_row(external_id="b6", duration_s={"s": 1}),
+           _good_row(external_id="b7", duration_s="abc"),
+           _good_row(external_id="b8", duration_s=float("inf")),
+           _good_row(external_id="b9", duration_s=-50),
+           _good_row(external_id="b10", agent_id={"id": "fast"}),
+           _good_row(external_id="b11", external_id={"id": 1}),
+           _good_row(external_id="b12", task_type={"t": 1}),
+           _good_row(external_id="b13", source="evil-board"),
+           _good_row(external_id="b14", source="hub"),
+           _good_row(external_id="b15", source={"s": "hub"})]
+    body = dispatch_score.import_history("tenant-a", bad)
+    assert body["imported"] == 0
+    assert len(body["rejected"]) == len(bad)
+    for rows in ({"a": 1}, "rows", 42):
+        body = dispatch_score.import_history("tenant-a", rows)
+        assert body["imported"] == 0 and body["rejected"]
+    # Good row still imports after the bad batch; scores read back.
+    body = dispatch_score.import_history(
+        "tenant-a", [_good_row(duration_s=60)])
+    assert body["imported"] == 1
+    assert dispatch_score.scores("tenant-a")["scores"]
+
+
+def test_poisoned_duration_readback(client):
+    with storage.connect() as conn:
+        dispatch_score.ensure_table(conn)
+        conn.execute(
+            "INSERT INTO dispatch_ledger (tenant_id, task_id,"
+            " agent_id, task_type, event, duration_s, rework_count,"
+            " source, external_id, verified, created_at) VALUES"
+            " ('tenant-a','p1','fast','unclassified','completed',"
+            " 'abc',0,'crosswalk','p1',1,"
+            " '2026-12-13T00:00:00+00:00')")
+        conn.commit()
+    table = dispatch_score.scores("tenant-a", window_days=365)
+    assert table["scores"][0]["median_duration_s"] is None
+
+
+def test_record_task_event_fail_safe(client):
+    dispatch_score.record_task_event(None, "completed")
+    dispatch_score.record_task_event({}, "completed")
+    dispatch_score.record_task_event(
+        {"tenant_id": "tenant-a"}, "completed")
+    dispatch_score.record_task_event("x", "completed")
+
+
+def test_weights_reject_non_finite(client, monkeypatch):
+    monkeypatch.setenv("OCTOPUS_DISPATCH_W_SUCCESS", "nan")
+    monkeypatch.setenv("OCTOPUS_DISPATCH_W_SPEED", "inf")
+    w_ok, w_speed, _ = dispatch_score._weights()
+    assert w_ok == 0.7 and w_speed == 0.3
+
+
+def test_verified_column_migration(client):
+    # Simulate a DB from this PR's earlier heads: no verified column.
+    with storage.connect() as conn:
+        conn.execute("DROP TABLE dispatch_ledger")
+        conn.execute(
+            "CREATE TABLE dispatch_ledger ("
+            " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+            " tenant_id TEXT NOT NULL, task_id TEXT NOT NULL,"
+            " agent_id TEXT NOT NULL,"
+            " task_type TEXT NOT NULL DEFAULT 'REQUIRED',"
+            " event TEXT NOT NULL, duration_s REAL,"
+            " rework_count INTEGER NOT NULL DEFAULT 0,"
+            " source TEXT NOT NULL DEFAULT 'hub',"
+            " external_id TEXT NOT NULL DEFAULT '',"
+            " created_at TEXT NOT NULL)")
+        conn.execute(
+            "INSERT INTO dispatch_ledger (tenant_id, task_id,"
+            " agent_id, task_type, event, created_at) VALUES"
+            " ('tenant-a','old1','fast','unclassified','completed',"
+            " '2026-12-13T00:00:00+00:00')")
+        conn.commit()
+    table = dispatch_score.scores("tenant-a", window_days=365)
+    assert table["scores"][0]["completed"] == 1
+    body = dispatch_score.import_history("tenant-a", [_good_row()])
+    assert body["imported"] == 1

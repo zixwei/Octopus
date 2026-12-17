@@ -8,12 +8,19 @@ shown, small samples never hard-ranked; (3) recommend assignees for
 a new task type by score -- a human/coordinator still approves the
 dispatch. This module never creates or assigns tasks.
 """
+import math
 from datetime import datetime, timedelta, timezone
 
 from app import storage as db
 
 MIN_SAMPLE = 3
 EVENTS = ("dispatched", "completed", "failed", "returned", "rework")
+# Import allowlist (F3): hub rows come only from real task events,
+# never from import-history, so "hub" is deliberately absent.
+IMPORT_SOURCES = ("crosswalk", "notion", "feishu", "google-drive",
+                  "github", "telegram")
+MAX_DURATION_S = 315576000.0  # 10 years; larger is bad input
+MAX_REWORK = 1000000
 
 
 def _now():
@@ -37,18 +44,24 @@ def ensure_table(conn):
             created_at TEXT NOT NULL
         )"""
     )
+    # Older DBs created before source/external_id/verified existed
+    # (F5): add missing columns first, then indexes that use them.
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(dispatch_ledger)")}
+    for col, ddl in (("source", "TEXT NOT NULL DEFAULT 'hub'"),
+                     ("external_id", "TEXT NOT NULL DEFAULT ''"),
+                     ("verified", "INTEGER NOT NULL DEFAULT 0")):
+        if col not in cols:
+            conn.execute(f"ALTER TABLE dispatch_ledger ADD COLUMN {col} {ddl}")
+    # Pre-existing hub rows are first-party observations: verified.
+    conn.execute(
+        "UPDATE dispatch_ledger SET verified=1 "
+        "WHERE source='hub' AND verified=0")
     # Backfill dedup: same source row imported twice counts once.
     conn.execute(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_dispatch_ledger_dedup "
         "ON dispatch_ledger (tenant_id, source, external_id, event) "
         "WHERE external_id != ''"
     )
-    # Older DBs created before source/external_id existed.
-    cols = {r[1] for r in conn.execute("PRAGMA table_info(dispatch_ledger)")}
-    for col, ddl in (("source", "TEXT NOT NULL DEFAULT 'hub'"),
-                     ("external_id", "TEXT NOT NULL DEFAULT ''")):
-        if col not in cols:
-            conn.execute(f"ALTER TABLE dispatch_ledger ADD COLUMN {col} {ddl}")
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_dispatch_ledger_tenant "
         "ON dispatch_ledger (tenant_id, task_type, agent_id, created_at)"
@@ -83,20 +96,37 @@ def record_safe(*args, **kwargs):
 
 def record_task_event(task, event, at=None):
     """Record from a task dict; duration = created_at -> now for
-    terminal events, rework = attempt_count."""
-    duration = None
-    if event in ("completed", "failed", "returned"):
-        try:
-            created = datetime.fromisoformat(task["created_at"])
-            duration = max(0.0, ((at or _now()) - created).total_seconds())
-        except Exception:
-            duration = None
-    record_safe(
-        task["tenant_id"], task["task_id"], task["agent_id"],
-        task.get("task_class") or "REQUIRED", event,
-        duration_s=duration,
-        rework_count=task.get("attempt_count") or 0, at=at,
-    )
+    terminal events, rework = attempt_count. Whole function is
+    fail-safe (F4): scoring must never break dispatch, even on a
+    malformed task dict."""
+    try:
+        if not isinstance(task, dict):
+            return
+        tenant_id = task.get("tenant_id")
+        task_id = task.get("task_id")
+        agent_id = task.get("agent_id")
+        if not all(isinstance(v, str) and v
+                   for v in (tenant_id, task_id, agent_id)):
+            return
+        duration = None
+        if event in ("completed", "failed", "returned"):
+            try:
+                created = datetime.fromisoformat(task["created_at"])
+                duration = max(
+                    0.0, ((at or _now()) - created).total_seconds())
+            except Exception:
+                duration = None
+        attempt = task.get("attempt_count") or 0
+        if isinstance(attempt, bool) or not isinstance(attempt, int):
+            attempt = 0
+        record_safe(
+            tenant_id, task_id, agent_id,
+            task.get("task_class") or "REQUIRED", event,
+            duration_s=duration,
+            rework_count=max(0, min(attempt, MAX_REWORK)), at=at,
+        )
+    except Exception:
+        pass
 
 
 def _rows(tenant_id, window_days):
@@ -116,9 +146,10 @@ def _weights():
     import os
     def _f(name, default):
         try:
-            return float(os.environ.get(name, "") or default)
-        except ValueError:
+            value = float(os.environ.get(name, "") or default)
+        except (ValueError, OverflowError):
             return default
+        return value if math.isfinite(value) else default
     return (_f("OCTOPUS_DISPATCH_W_SUCCESS", 0.7),
             _f("OCTOPUS_DISPATCH_W_SPEED", 0.3),
             _f("OCTOPUS_DISPATCH_W_REWORK", 0.05))
@@ -137,8 +168,13 @@ def scores(tenant_id, window_days=7, task_type=None):
         })
         if event in a:
             a[event] += 1
-        if event == "completed" and duration_s is not None:
-            a["_durations"].append(duration_s)
+        # Poisoned-readback guard (F2): legacy/bad rows with text or
+        # non-finite durations never 500 the whole tenant window.
+        if (event == "completed"
+                and isinstance(duration_s, (int, float))
+                and not isinstance(duration_s, bool)
+                and math.isfinite(duration_s) and duration_s >= 0):
+            a["_durations"].append(float(duration_s))
     out = []
     for a in agg.values():
         decided = a["completed"] + a["failed"] + a["returned"]
@@ -186,8 +222,10 @@ def import_history(tenant_id, rows):
     """Backfill from historical boards (Feishu/Notion/Crosswalk/...).
 
     Each row: {source, external_id, agent_id, task_type, event,
-    created_at, duration_s?, rework_count?}. Accuracy rules: source is
-    stored verbatim; rows missing agent/event/time are rejected and
+    created_at, duration_s?, rework_count?}. Accuracy rules: source
+    must be in IMPORT_SOURCES (hub rejected: live events only);
+    bad-shaped rows are rejected per-row, never 500 the batch;
+    rows missing agent/event/time are rejected and
     reported, never guessed; unknown outcome stays unknown (no row
     invented); re-importing the same (source, external_id, event)
     dedups via the unique index. Returns counts + rejected reasons.
@@ -202,21 +240,50 @@ def import_history(tenant_id, rows):
     """
     imported = deduped = 0
     rejected = []
+    if rows is None:
+        rows = []
+    if not isinstance(rows, list):
+        return {"imported": 0, "deduped": 0,
+                "rejected": [{"index": -1,
+                              "reason": "rows must be a list"}]}
     with db.connect() as conn:
         ensure_table(conn)
-        for i, row in enumerate(rows or []):
-            source = str(row.get("source") or "").strip()
-            external_id = str(row.get("external_id") or "").strip()
-            agent_id = str(row.get("agent_id") or "").strip()
-            event = str(row.get("event") or "").strip()
-            created_at = str(row.get("created_at") or "").strip()
+        for i, row in enumerate(rows):
+            reason = None
+            if not isinstance(row, dict):
+                rejected.append({"index": i,
+                                 "reason": "row must be an object"})
+                continue
+            fields = {}
+            for name in ("source", "external_id", "agent_id",
+                         "task_type", "event", "created_at"):
+                value = row.get(name)
+                if value is not None and not isinstance(value, str):
+                    reason = f"{name} must be a string"
+                    break
+                fields[name] = (value or "").strip()
+            if reason:
+                rejected.append({"index": i, "reason": reason})
+                continue
+            source = fields["source"]
+            external_id = fields["external_id"]
+            agent_id = fields["agent_id"]
+            task_type = fields["task_type"]
+            event = fields["event"]
+            created_at = fields["created_at"]
             if not (source and external_id and agent_id and created_at):
                 rejected.append({"index": i, "reason": "missing source/external_id/agent_id/created_at"})
+                continue
+            if source == "hub":
+                rejected.append({"index": i, "reason": "hub rows come only from real task events, not import"})
+                continue
+            if source not in IMPORT_SOURCES:
+                rejected.append({"index": i, "reason": f"source {source!r} not in allowlist {list(IMPORT_SOURCES)}"})
                 continue
             if row.get("verified") is not True:
                 rejected.append({"index": i, "reason": "unverified row; verify against source before import"})
                 continue
-            if str(row.get("task_type") or "").strip() in ("", "REQUIRED"):
+            if task_type in ("", "REQUIRED"):
                 rejected.append({"index": i, "reason": "unverified task_type placeholder; label honestly"})
                 continue
             if event not in EVENTS:
@@ -227,16 +294,38 @@ def import_history(tenant_id, rows):
             except ValueError:
                 rejected.append({"index": i, "reason": "unparseable created_at"})
                 continue
-            cur = conn.execute(
-                "INSERT OR IGNORE INTO dispatch_ledger (tenant_id, task_id,"
-                " agent_id, task_type, event, duration_s, rework_count,"
-                " source, external_id, verified, created_at)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                (tenant_id, external_id, agent_id,
-                 str(row.get("task_type") or "REQUIRED"), event,
-                 row.get("duration_s"), int(row.get("rework_count") or 0),
-                 source, external_id, 1, created_at),
-            )
+            duration_s = row.get("duration_s")
+            if duration_s is not None:
+                if (isinstance(duration_s, bool)
+                        or not isinstance(duration_s, (int, float))
+                        or not math.isfinite(duration_s)
+                        or duration_s < 0
+                        or duration_s > MAX_DURATION_S):
+                    rejected.append({"index": i, "reason": "duration_s must be a finite number >= 0 or null"})
+                    continue
+                duration_s = float(duration_s)
+            rework_count = row.get("rework_count")
+            if rework_count is None:
+                rework_count = 0
+            if (isinstance(rework_count, bool)
+                    or not isinstance(rework_count, int)
+                    or rework_count < 0 or rework_count > MAX_REWORK):
+                rejected.append({"index": i, "reason": "rework_count must be an integer in range"})
+                continue
+            try:
+                cur = conn.execute(
+                    "INSERT OR IGNORE INTO dispatch_ledger (tenant_id,"
+                    " task_id, agent_id, task_type, event, duration_s,"
+                    " rework_count, source, external_id, verified,"
+                    " created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                    (tenant_id, external_id, agent_id, task_type, event,
+                     duration_s, rework_count, source, external_id, 1,
+                     created_at),
+                )
+            except Exception:
+                rejected.append({"index": i,
+                                 "reason": "row rejected by storage"})
+                continue
             if cur.rowcount:
                 imported += 1
             else:

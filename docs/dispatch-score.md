@@ -15,8 +15,10 @@ only, coordinator approves before dispatch.
   insufficient-sample list; `auto_dispatch: false` always.
 - Backfill: `POST /dispatch/import-history` {rows:[{source,
   external_id, agent_id, task_type, event, created_at, duration_s,
-  rework_count}]}. Sources: crosswalk / notion / feishu /
-  google-drive / github / telegram / hub. Source stored verbatim; dedup on
+  rework_count}]}. Sources (allowlist): crosswalk / notion / feishu /
+  google-drive / github / telegram. hub is rejected on import
+  (hub rows come only from real task events); bad-shaped rows are
+  rejected per-row with reasons, never 500 the batch; dedup on
   (tenant, source, external_id, event); rows with missing agent/time
   or unknown outcome are rejected and reported, never guessed.
 
