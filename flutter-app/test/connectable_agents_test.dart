@@ -213,6 +213,31 @@ void main() {
       // 分解形与预组合形同口径 (字母 + 组合划线)。
       'Ger\u0335nini', 'Perpl\u0338exity', 'Perplexit\u0335y',
       'Perplexity\u0335', 'Gemi\u006E\u0329i',
+      // wuse F1 Latin 变体系统扫: stroke/hook/curl/belt/tilde/
+      // middle-dot/descender/oblique/flourish 变体折回基字母。
+      '\uA7A0emini', // Ꞡ G with oblique stroke
+      'g\u1D92mini', // ᶒ e with retroflex hook
+      'ge\u1D6Fini', // ᵯ m with middle tilde
+      'gemi\u0235i', // ȵ n with curl
+      'perp\u0140exity', // ŀ l with middle dot
+      'perplexi\u0236y', // ȶ t with curl
+      '\uA750erplexity', // Ꝑ P with stroke through descender
+      '\uA752erplexity', // Ꝓ P with flourish
+      'pe\uA7A7plexity', // ꞧ r with oblique stroke (旧折 h 已纠正)
+      'GeR\u0220ini', // rn + Ƞ (N with long right leg) 组合
+      'ge\uA7A1mini', 'gemi\uA7A5i', 'perp\uA749exity',
+      // small-capital 词序变体 + 命名等价 (CHI->x)。
+      'gem\u1DA6ni', 'perp\u1DABexity', 'gemi\u1DB0i',
+      'perple\uAB53ity', 'perple\u1D61ity',
+      // wuse F2 enclosed 全串: parenthesized / negative circled /
+      // negative squared 不剥空, 折回基字母命中。
+      '\u{1F116}\u{1F114}\u{1F11C}\u{1F118}\u{1F11D}\u{1F118}',
+      '\u{1F156}\u{1F154}\u{1F15C}\u{1F158}\u{1F15D}\u{1F158}',
+      '\u{1F176}\u{1F174}\u{1F17C}\u{1F178}\u{1F17D}\u{1F178}',
+      '\u{1F11F}\u{1F114}\u{1F121}\u{1F11F}\u{1F11B}\u{1F114}'
+          '\u{1F127}\u{1F118}\u{1F123}\u{1F128}',
+      '\u{1F17F}\u{1F174}\u{1F181}\u{1F17F}\u{1F17B}\u{1F174}'
+          '\u{1F187}\u{1F178}\u{1F183}\u{1F188}',
     ]) {
       expect(isBodyUnsupportedSlug(raw), isTrue, reason: raw);
       expect(canGenerateConnectCodeFor(name: raw), isFalse, reason: raw);

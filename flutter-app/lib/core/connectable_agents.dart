@@ -328,7 +328,7 @@ const Map<String, String> _bodyUnsupportedAliases = <String, String>{
 /// 剥离非 [a-z0-9] 前先折叠, 否则全角/数学/圈字母拼写的 Gemini
 /// 压成空串、西里尔 м 混写的 Gemini 压成 geini, 都会绕过守卫
 /// 拿到连接码 (wuse F1/F2)。
-String _foldUnicode(String raw) {
+String _foldUnicodeOnce(String raw) {
   final StringBuffer out = StringBuffer();
   for (final int rune in raw.runes) {
     if (rune >= 0xFF01 && rune <= 0xFF5E) {
@@ -340,6 +340,18 @@ String _foldUnicode(String raw) {
     }
   }
   return out.toString();
+}
+
+/// 折叠迭代到不动点 (wuse F1/F2 修复要求): 折叠产物若仍含可折
+/// 码点 (如组合序列/嵌套兼容形), 继续折, 上限 4 轮防环。
+String _foldUnicode(String raw) {
+  String current = raw;
+  for (int i = 0; i < 4; i++) {
+    final String next = _foldUnicodeOnce(current);
+    if (next == current) break;
+    current = next;
+  }
+  return current;
 }
 
 String _compactSlug(String? raw) => _foldUnicode(raw ?? '')
@@ -354,10 +366,18 @@ String _compactSlug(String? raw) => _foldUnicode(raw ?? '')
 /// 故紧凑形匹配前再折一层: `rn` -> `m`, `l`/`1` -> `i`。
 /// 候选与目标 (目录 id/名字/别名) 同口径折叠后再比, 合法
 /// rn 名字 (Ernest、Gernot) 折叠后不拼作目标名, 照常放行。
-String _equivalenceFold(String compact) => compact
-    .replaceAll('rn', 'm')
-    .replaceAll('l', 'i')
-    .replaceAll('1', 'i');
+String _equivalenceFold(String compact) {
+  String current = compact;
+  for (int i = 0; i < 4; i++) {
+    final String next = current
+        .replaceAll('rn', 'm')
+        .replaceAll('l', 'i')
+        .replaceAll('1', 'i');
+    if (next == current) break;
+    current = next;
+  }
+  return current;
+}
 
 /// 最终 slug/agent_id/名字是否命中本体未支持产品 (Gemini/Perplexity)。
 /// 按紧凑形判定: 等于目录 id/别名, 或以 id 开头 (gemini2、
