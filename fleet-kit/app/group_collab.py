@@ -36,6 +36,7 @@ a non-member agent gets the same 404 as an unknown chat.
 """
 import hashlib
 import json
+import logging
 import sqlite3
 import uuid
 
@@ -53,6 +54,7 @@ CONTEXT_MAX_ENTRIES = 100
 CONTEXT_MAX_CHARS = 32000
 OUTCOME_TEXT_MAX_LENGTH = 4000
 TERMINAL = ("completed", "failed", "cancelled")
+logger = logging.getLogger("agent_fleet_hub.group_collab")
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS group_shared_context (
@@ -682,6 +684,16 @@ def _reconcile(tenant_id, chat, run, auth):
                 # e.g. agent suspended / missing since create.
                 blocked[index] = str(exc)
                 continue
+            except Exception as exc:  # noqa: BLE001 -- M3 isolation
+                # Unexpected dispatch failure (e.g. RuntimeError from
+                # create_task): isolate per step like budget/suspended
+                # so reads stay readable and a later reconcile retries
+                # (the derived idempotency key makes the retry safe).
+                logger.exception(
+                    "collab dispatch failed run=%s step=%s",
+                    run["run_id"], index)
+                blocked[index] = f"dispatch_failed: {type(exc).__name__}"
+                continue
             with db.connect() as conn:
                 _ensure(conn)
                 conn.execute(
@@ -762,7 +774,20 @@ def list_runs(tenant_id, chat_id, auth):
     views = []
     wake = []
     for row in rows:
-        view, dispatched = _reconcile(tenant_id, chat, dict(row), auth)
+        try:
+            view, dispatched = _reconcile(tenant_id, chat, dict(row), auth)
+        except Exception:  # noqa: BLE001 -- M3: one run never hides rest
+            logger.exception("collab list reconcile failed run=%s",
+                             row["run_id"])
+            with db.connect() as conn:
+                _ensure(conn)
+                view = _run_view(conn, _load_run(conn, chat_id,
+                                                row["run_id"]))
+                conn.commit()
+            for s in view["steps"]:
+                if not s["task_id"] and s["dispatch_blocked"] is None:
+                    s["dispatch_blocked"] = "reconcile_failed"
+            dispatched = []
         views.append(view)
         if dispatched:
             wake.append((view["goal"], dispatched))

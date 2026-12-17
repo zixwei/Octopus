@@ -53,3 +53,19 @@ not-Active refusals are isolated per step: the step stays `pending` with
 `dispatch_blocked` set, GET run/list stay readable, and a later reconcile
 retries. `GET .../collab-runs` (list) wakes/auto-invokes whatever it
 dispatches, like GET run / advance, and returns `newly_dispatched`.
+
+Wake / auto-invoke (F7): every dispatch path (create, GET run, list,
+advance) wakes the dispatched agent with reason `group_collab`, which is
+registered in `wake_notify.REASONS` (email label included) and in every
+auto-invoke allowed-reason set (`api_adapter.maybe_auto_invoke`,
+`codex_runner`, `vendor_runners`) -- an unregistered reason is silently
+`ignored` by notify and refused by auto-invoke, so near_realtime API
+agents would never start. Wake failures are isolated per step/channel
+and never fail the committed dispatch or read; an unexpected
+`create_task` failure is isolated per step (`dispatch_blocked=
+dispatch_failed:<type>`, retried by a later reconcile) and one run's
+reconcile failure never hides the rest of a list. Known window (M1): a
+removal landing between the last membership re-check and `create_task`
+can still create that step's task, but its body snapshot predates the
+removal, so no post-removal context leaks; removal does not cancel
+in-flight tasks (v0.1 `remove_member` semantics).

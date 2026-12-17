@@ -48,7 +48,8 @@ from app.storage import vendor_adapter as store
 
 logger = logging.getLogger("agent_fleet_hub.vendor_runners")
 
-_ALLOWED_REASONS = {"task_assigned", "group_mention", "group_message"}
+_ALLOWED_REASONS = {"task_assigned", "group_mention", "group_message",
+                    "group_collab"}
 _TERMINAL = {"completed", "failed", "cancelled"}
 
 # Remote MCP tool names (app/remote_mcp.py). The xAI runner has no

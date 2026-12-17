@@ -2,9 +2,13 @@
 
 An agent registers how the Hub should wake it when new work lands, so a
 cloud agent does not have to poll: a task assignment (`POST /tasks`,
-batch, relay), a task message addressed to it, or a group-chat message
+batch, relay), a task message addressed to it, a group-chat message
 delivered to it (`group_mention` when it was @mentioned, else
-`group_message`).
+`group_message`), or a group collaboration step dispatched to it
+(`group_collab`, see `docs/group-collab-modes.md`). Every wake reason
+must be registered in `wake_notify.REASONS` and in the auto-invoke
+allowed-reason sets, or notify returns `ignored` and near_realtime
+auto-invoke refuses it.
 
 ## Register
 

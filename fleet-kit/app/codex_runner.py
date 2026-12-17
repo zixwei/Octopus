@@ -32,7 +32,8 @@ from app.storage import openai_adapter as store
 logger = logging.getLogger("agent_fleet_hub.codex_runner")
 
 JOB_KIND = "codex_runner"
-_ALLOWED_REASONS = {"task_assigned", "group_mention", "group_message"}
+_ALLOWED_REASONS = {"task_assigned", "group_mention", "group_message",
+                    "group_collab"}
 _ALLOWED_SANDBOXES = {"read_only", "workspace_write"}
 _ALLOWED_APPROVAL_MODES = {"deny_all", "auto_review"}
 

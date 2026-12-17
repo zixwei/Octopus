@@ -654,3 +654,150 @@ def test_f6_concurrent_get_run_all_200_exactly_once(client):
     assert {b["run_id"] for b in bodies} == {run["run_id"]}
     assert all(b["stored"] is False for b in bodies)
     assert {b["steps"][-1]["task_id"] for b in bodies} == set(lead_tasks)
+
+
+# --- F7: group_collab wake/auto-invoke must actually fire ------------------
+# End-to-end, no stubbing of notify / maybe_auto_invoke: real wake_notify,
+# real adapter auto-invoke, only the provider transport is faked, and the
+# client runs with lifespan so the durable job queue is open. The F3 test
+# above monkeypatched both wake functions and so could not see that
+# reason="group_collab" was in no allowed set (notify -> "ignored",
+# auto-invoke -> False, transport never called).
+
+def _configure_near_realtime(c, monkeypatch, agent_id):
+    env_var = f"OCTOPUS_AGENT_KEY_{agent_id.upper()}"
+    monkeypatch.setenv(env_var, f"fake-{agent_id}-key")
+    r = c.put(f"/agents/{agent_id}/adapter", headers=ADMIN, json={
+        "response_tier": "near_realtime", "provider": "google",
+        "model": "gemini-2.5-flash",
+        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+        "key_source": "env", "env_var": env_var,
+        "instructions": f"你是 {agent_id} 协作助手"})
+    assert r.status_code == 200, r.text
+    assert r.json()["configured"] is True
+
+
+def test_f7_group_collab_wake_end_to_end(client, monkeypatch):
+    import time
+
+    from app import api_adapter, codex_runner, vendor_runners, wake_notify
+    from app.main import app
+
+    # The reason is registered in every validation set it flows through.
+    assert "group_collab" in wake_notify.REASONS
+    assert "group_collab" in codex_runner._ALLOWED_REASONS
+    assert "group_collab" in vendor_runners._ALLOWED_REASONS
+    # Real notify: group_collab batches like task_assigned, junk ignored.
+    assert wake_notify.notify(
+        "tenant-a", "gx", "group_collab", task_id="t-f7",
+        group_chat_id=client.chat_id, level="normal") == "batched"
+    assert wake_notify.notify(
+        "tenant-a", "gx", "not_a_reason", level="normal") == "ignored"
+
+    monkeypatch.setenv("AI_FLEET_ADAPTER_AUTO_WAKE", "1")
+    calls = []
+
+    def fake_transport(base_url, model, secret, system_prompt, prompt,
+                       max_tokens=4096):
+        calls.append(prompt)
+        return {"choices": [{"message": {"content": f"ack: {prompt}"}}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1}}
+
+    monkeypatch.setattr(api_adapter, "transport", fake_transport)
+
+    def wait_calls(n):
+        deadline = time.time() + 10.0
+        while len(calls) < n and time.time() < deadline:
+            time.sleep(0.05)
+        assert len(calls) >= n, calls
+
+    with TestClient(app) as c:  # lifespan: job queue worker open
+        for agent_id in ("g1", "g2", "g3"):
+            _configure_near_realtime(c, monkeypatch, agent_id)
+        chat = client.chat_id
+
+        # Control: POST /tasks (reason task_assigned) reaches transport.
+        r = c.post("/tasks", headers=ADMIN, json={
+            "agent_id": "g1", "title": "control",
+            "body": "control-task-assigned"})
+        assert r.status_code == 200, r.text
+        wait_calls(1)
+
+        # Create path: relay head dispatched -> group_collab wake fires.
+        r = c.post(f"/group-chats/{chat}/collab-runs", headers=ADMIN, json={
+            "mode": "relay", "goal": "collab-create-goal",
+            "chain": ["g1", "g2"], "client_idempotency_key": "run-f7a"})
+        assert r.status_code == 200, r.text
+        run = r.json()
+        assert [d["agent_id"] for d in run["newly_dispatched"]] == ["g1"]
+        wait_calls(2)
+        batched = wake_notify.peek_batched("tenant-a", "g1")
+        assert batched and "group_collab" in batched["reasons"], batched
+        assert run["steps"][0]["task_id"] in batched["task_ids"]
+
+        # GET-run path: completing link 1 dispatches link 2 on read.
+        _complete(c, run["steps"][0]["task_id"], "g1", "stage 1")
+        view = _get_run(c, run["run_id"])
+        assert [d["agent_id"] for d in view["newly_dispatched"]] == ["g2"]
+        wait_calls(3)
+        batched_g2 = wake_notify.peek_batched("tenant-a", "g2")
+        assert batched_g2 and "group_collab" in batched_g2["reasons"]
+
+        # List path: review lead dispatched by GET list, and woken.
+        r = c.post(f"/group-chats/{chat}/collab-runs", headers=ADMIN, json={
+            "mode": "review", "goal": "collab-list-goal",
+            "participants": ["g1"], "lead_reviewer": "g3",
+            "client_idempotency_key": "run-f7b"})
+        assert r.status_code == 200, r.text
+        review = r.json()
+        wait_calls(4)  # executor g1 on create
+        _complete(c, review["steps"][0]["task_id"], "g1", "work")
+        r = c.get(f"/group-chats/{chat}/collab-runs", headers=ADMIN)
+        assert r.status_code == 200, r.text
+        assert [d["agent_id"] for d in r.json()["newly_dispatched"]] == ["g3"]
+        wait_calls(5)
+        batched_g3 = wake_notify.peek_batched("tenant-a", "g3")
+        assert batched_g3 and "group_collab" in batched_g3["reasons"]
+
+    assert calls == ["control-task-assigned", "collab-create-goal",
+                     "collab-create-goal", "collab-list-goal",
+                     "collab-list-goal"], calls
+
+
+def test_m2_collab_wake_failure_does_not_fail_dispatch(client, monkeypatch):
+    import app.main as main_module
+
+    invokes = []
+
+    def boom(*a, **k):
+        raise RuntimeError("wake exploded")
+
+    monkeypatch.setattr(main_module.wake_notify, "notify", boom)
+    monkeypatch.setattr(main_module.adapter_service, "maybe_auto_invoke",
+                        lambda *a, **k: invokes.append((a, k)))
+    r = _run(client, {"mode": "parallel", "goal": "m2",
+                      "participants": ["g1"],
+                      "client_idempotency_key": "run-m2"})
+    assert r.status_code == 200, r.text
+    assert r.json()["steps"][0]["task_id"]
+    # notify raised, auto-invoke still attempted for the same step.
+    assert len(invokes) == 1 and invokes[0][1]["reason"] == "group_collab"
+
+
+def test_m3_create_task_failure_isolated_per_step(client, monkeypatch):
+    import app.group_collab as collab_module
+
+    def boom(*a, **k):
+        raise RuntimeError("create exploded")
+
+    monkeypatch.setattr(collab_module.orchestration, "create_task", boom)
+    r = _run(client, {"mode": "parallel", "goal": "m3",
+                      "participants": ["g1"],
+                      "client_idempotency_key": "run-m3"})
+    assert r.status_code == 200, r.text
+    step = r.json()["steps"][0]
+    assert step["task_id"] is None
+    assert step["dispatch_blocked"] == "dispatch_failed: RuntimeError"
+    r = client.get(f"/group-chats/{client.chat_id}/collab-runs",
+                   headers=ADMIN)
+    assert r.status_code == 200, r.text

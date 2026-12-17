@@ -3928,16 +3928,28 @@ class GroupCollabRunIn(BaseModel):
 
 
 def _collab_wake(chat_id, goal, dispatched, auth):
+    # Wake failures never fail the dispatch/read that already committed
+    # (M2): each channel is isolated per dispatched step, so one raising
+    # wake cannot 500 the read or starve the remaining steps.
     for d in dispatched:
-        wake_notify.notify(
-            auth["tenant_id"], d["agent_id"], "group_collab",
-            task_id=d["task_id"], group_chat_id=chat_id,
-            sender_agent_id=auth.get("agent_id"), level="normal")
-        adapter_service.maybe_auto_invoke(
-            auth["tenant_id"], d["agent_id"], reason="group_collab",
-            prompt=goal, task_id=d["task_id"],
-            sender_agent_id=auth.get("agent_id"),
-            context=f"群聊 {chat_id} 协作任务 ({d['role']})", level="normal")
+        try:
+            wake_notify.notify(
+                auth["tenant_id"], d["agent_id"], "group_collab",
+                task_id=d["task_id"], group_chat_id=chat_id,
+                sender_agent_id=auth.get("agent_id"), level="normal")
+        except Exception:
+            logger.exception("collab wake notify failed agent=%s task=%s",
+                             d["agent_id"], d["task_id"])
+        try:
+            adapter_service.maybe_auto_invoke(
+                auth["tenant_id"], d["agent_id"], reason="group_collab",
+                prompt=goal, task_id=d["task_id"],
+                sender_agent_id=auth.get("agent_id"),
+                context=f"群聊 {chat_id} 协作任务 ({d['role']})",
+                level="normal")
+        except Exception:
+            logger.exception("collab auto-invoke failed agent=%s task=%s",
+                             d["agent_id"], d["task_id"])
 
 
 @app.get("/group-chats/{chat_id}/shared-context")
