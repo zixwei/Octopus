@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from app import config
+from app.messaging import clean_surrogates, clean_surrogates_deep
 from app.storage import job_queue  # noqa: F401  (P2 split)
 from app.storage import pool as _pool
 from app.storage.pool import (  # noqa: F401  (re-exported for callers/tests)
@@ -2762,7 +2763,11 @@ def set_task_status_atomic(
     payload shape. A retry (failed -> submitted) clears the reason and
     counts the attempt in the same UPDATE as well (S1C12 semantics
     unchanged). Fields are omitted, never null placeholders.
+    F6r-residual: reason is surrogate-cleaned before the bind, so a
+    granted cancel/return cannot fail on the codec and burn its grant.
     """
+    reason = clean_surrogates(reason)
+    acting_agent_id = clean_surrogates(acting_agent_id)
     with connect() as conn:
         if to_status in ("failed", "cancelled"):
             # #qsbm6z: a returned dispatch lands as cancelled with the
@@ -3773,8 +3778,11 @@ def insert_ledger_in_txn(conn, *, tenant_id, task_id, event_type, actor="",
         "INSERT OR IGNORE INTO task_ledger "
         "(tenant_id, task_id, event_type, actor, recipient, detail_json, "
         "idempotency_key, created_at) VALUES (?,?,?,?,?,?,?,?)",
-        (tenant_id, task_id, event_type, actor or "", recipient or "",
-         json.dumps(detail or {}, ensure_ascii=False), idempotency_key,
+        (tenant_id, task_id, clean_surrogates(event_type),
+         clean_surrogates(actor or ""), clean_surrogates(recipient or ""),
+         json.dumps(clean_surrogates_deep(detail or {}),
+                    ensure_ascii=False),
+         clean_surrogates(idempotency_key),
          created_at or _ledger_now()),
     )
     return cur.rowcount > 0
@@ -3800,9 +3808,10 @@ def list_task_ledger(tenant_id, task_id, limit=500):
     out = []
     for r in rows:
         d = dict(r)
-        d["detail"] = json.loads(d.pop("detail_json") or "{}")
+        d["detail"] = clean_surrogates_deep(
+            json.loads(d.pop("detail_json") or "{}"))
         d.pop("idempotency_key", None)
-        out.append(d)
+        out.append(clean_surrogates_deep(d))
     return out
 
 
@@ -4071,7 +4080,7 @@ def insert_hub_event(conn, *, tenant_id, task_id, event_type, envelope) -> int:
             tenant_id,
             task_id,
             event_type,
-            json.dumps(envelope),
+            json.dumps(clean_surrogates_deep(envelope)),
             envelope.get("created_at") or now_iso(),
             tenant_seq,
         ),
@@ -4261,8 +4270,9 @@ def get_message_by_key(idempotency_key):
             ).fetchone()
     if not row:
         return None
-    d = dict(row)
-    d["payload"] = _sanitize_nonfinite(json.loads(d["payload"]))
+    d = clean_surrogates_deep(dict(row))
+    d["payload"] = _sanitize_nonfinite(
+            clean_surrogates_deep(json.loads(d["payload"])))
     return d
 
 
@@ -4274,8 +4284,9 @@ def get_message_by_id(message_id):
         ).fetchone()
     if not row:
         return None
-    d = dict(row)
-    d["payload"] = _sanitize_nonfinite(json.loads(d["payload"]))
+    d = clean_surrogates_deep(dict(row))
+    d["payload"] = _sanitize_nonfinite(
+            clean_surrogates_deep(json.loads(d["payload"])))
     return d
 
 
@@ -4334,8 +4345,12 @@ def list_messages(task_id):
     first_at = None
     agent_steps = 0
     for r in rows:
-        d = dict(r)
-        d["payload"] = _sanitize_nonfinite(json.loads(d["payload"]))
+        # F6r-residual: tolerate already-stored poison (a surrogate
+        # message persisted before this fix) instead of 500ing the
+        # whole list on render.
+        d = clean_surrogates_deep(dict(r))
+        d["payload"] = _sanitize_nonfinite(
+            clean_surrogates_deep(json.loads(d["payload"])))
         # Delivery receipt, if the recipient has confirmed receipt.
         d["receipt"] = get_receipt(d["message_id"])
         # Reply meta for the bubble footer (owner 2026-12-14: steps /

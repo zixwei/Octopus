@@ -255,9 +255,11 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request
+from fastapi.encoders import jsonable_encoder
 from fastapi.exception_handlers import http_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.routing import Match
@@ -607,7 +609,23 @@ def _write_denial(request: Request, exc: HTTPException) -> None:
 async def audited_http_exception_handler(request: Request, exc: StarletteHTTPException):
     if isinstance(exc, HTTPException) and exc.status_code in AUDITED_DENIALS:
         await run_in_threadpool(_record_denial, request, exc)
+    # F6r-residual: a detail echoing caller text must never 500 the
+    # render on a lone surrogate.
+    exc.detail = mcp_policy.clean_surrogates_deep(exc.detail)
     return await http_exception_handler(request, exc)
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(request: Request,
+                                       exc: RequestValidationError):
+    # F6r-residual: constrained str fields reject lone surrogates
+    # (string_unicode) and the default handler echoes the raw input,
+    # so rendering the 422 itself 500d. Degrade the echoed input.
+    return JSONResponse(
+        status_code=422,
+        content={"detail": mcp_policy.clean_surrogates_deep(
+            jsonable_encoder(exc.errors()))},
+    )
 
 
 @app.exception_handler(db.PoolExhausted)
@@ -3046,6 +3064,11 @@ class StatusIn(BaseModel):
 
 @app.post("/tasks/{task_id}/status")
 def set_task_status(task_id: str, body: StatusIn, auth=Depends(require_api_key)):
+    # F6r-residual: degrade lone surrogates in reason before the
+    # approval spend, transition CAS, ledger and audit writes.
+    body.reason = mcp_policy.clean_surrogates(body.reason)
+    body.status = mcp_policy.clean_surrogates(body.status)
+    body.approval_id = mcp_policy.clean_surrogates(body.approval_id)
     task = _get_task_for_tenant(task_id, auth["tenant_id"])
     if body.status not in orchestration.VALID_TRANSITIONS:
         raise HTTPException(status_code=400, detail=f"unknown status {body.status}")
@@ -3121,6 +3144,15 @@ def set_task_status(task_id: str, body: StatusIn, auth=Depends(require_api_key))
 class ReturnTaskIn(BaseModel):
     reason: str = Field(min_length=1, max_length=2000)
 
+    @field_validator("reason", mode="before")
+    @classmethod
+    def _clean_reason(cls, value):
+        # F6r-residual: the length constraints make pydantic reject
+        # lone surrogates (string_unicode) before the handler can
+        # clean them, and the echoed input then 500d the 422 render.
+        # Degrade first; constraints apply to the cleaned form.
+        return mcp_policy.clean_surrogates(value)
+
 
 @app.post("/tasks/{task_id}/return")
 def return_task(task_id: str, body: ReturnTaskIn,
@@ -3140,7 +3172,7 @@ def return_task(task_id: str, body: ReturnTaskIn,
             status_code=409,
             detail=f"task is {task['status']}; only a submitted or "
                    f"working task can be returned")
-    reason = body.reason.strip()
+    reason = mcp_policy.clean_surrogates(body.reason).strip()
     if not reason:
         raise HTTPException(status_code=400, detail="reason is required")
     try:
@@ -3281,7 +3313,8 @@ def events_catchup(
         {
             "event_type": r["event_type"],
             "seq": r["tenant_seq"],
-            "envelope": json.loads(r["envelope_json"]),
+            "envelope": mcp_policy.clean_surrogates_deep(
+                json.loads(r["envelope_json"])),
         }
         for r in rows
     ]
@@ -3483,6 +3516,15 @@ def send_message(task_id: str, body: MessageIn, auth=Depends(require_task_auth))
             status_code=400, detail=f"recipient agent {recipient_id} not found"
         )
     wake_level = _resolve_wake_level(body.level, body.sender_agent_id)
+    # F6r-residual: deep-clean before persistence (and before the
+    # approval target, whose hash already cleans, so binding is
+    # unchanged). Persisting the raw surrogate 500d the granted
+    # spend's render and permanently poisoned the message list.
+    body.payload = mcp_policy.clean_surrogates_deep(body.payload)
+    body.event_type = mcp_policy.clean_surrogates(body.event_type)
+    body.idempotency_key = mcp_policy.clean_surrogates(
+        body.idempotency_key)
+    body.approval_id = mcp_policy.clean_surrogates(body.approval_id)
     consumed_approval = None
     if auth.get("auth_kind") == "agent" and wake_level == "urgent":
         payload = {"task_id": task_id,
@@ -5596,7 +5638,8 @@ def fleet_wakes(
     for r in rows:
         if r["event_type"] != "fleet.wake":
             continue
-        env = json.loads(r["envelope_json"])
+        env = mcp_policy.clean_surrogates_deep(
+            json.loads(r["envelope_json"]))
         if env.get("recipient_agent_id") != role:
             continue
         wakes.append({"seq": r["tenant_seq"], "envelope": env})

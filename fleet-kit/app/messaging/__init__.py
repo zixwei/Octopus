@@ -27,6 +27,49 @@ from datetime import datetime, timezone
 from urllib.parse import quote, unquote
 
 
+def clean_surrogates(value):
+    """Lone surrogates -> U+FFFD, valid pairs combine (F6r-residual,
+    same degradation as octopus.fleet.models.clean_surrogates and
+    app.mcp_policy.clean_surrogates; defined here so the envelope /
+    storage persistence boundary can clean without an import cycle).
+    A lone surrogate reaching a strict UTF-8 encoder (Starlette
+    render, sqlite TEXT bind, quote()) crashes or poisons reads."""
+    if not isinstance(value, str):
+        return value
+    if not any(0xD800 <= ord(ch) <= 0xDFFF for ch in value):
+        return value
+    out = []
+    i = 0
+    while i < len(value):
+        code = ord(value[i])
+        if 0xD800 <= code <= 0xDBFF and i + 1 < len(value) \
+                and 0xDC00 <= ord(value[i + 1]) <= 0xDFFF:
+            out.append(chr(0x10000 + ((code - 0xD800) << 10)
+                           + (ord(value[i + 1]) - 0xDC00)))
+            i += 2
+        elif 0xD800 <= code <= 0xDFFF:
+            out.append("\ufffd")
+            i += 1
+        else:
+            out.append(value[i])
+            i += 1
+    return "".join(out)
+
+
+def clean_surrogates_deep(value):
+    """clean_surrogates over str/dict keys+values/list/tuple."""
+    if isinstance(value, str):
+        return clean_surrogates(value)
+    if isinstance(value, dict):
+        return {clean_surrogates(k) if isinstance(k, str) else k:
+                clean_surrogates_deep(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [clean_surrogates_deep(v) for v in value]
+    if isinstance(value, tuple):
+        return tuple(clean_surrogates_deep(v) for v in value)
+    return value
+
+
 def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -66,6 +109,15 @@ def build_envelope(
     trace_id: str | None = None,
     level: str = "normal",
 ) -> dict:
+    # F6r-residual: clean at the persistence boundary. The approval
+    # hash already cleans (payload_target), so a granted spend must
+    # persist/return the same degraded form, never the raw surrogate
+    # that 500s the response render and poisons the message list.
+    event_type = clean_surrogates(event_type)
+    client_idempotency_key = clean_surrogates(client_idempotency_key)
+    trace_id = clean_surrogates(trace_id)
+    correlation_id = clean_surrogates(correlation_id)
+    payload = clean_surrogates_deep(payload)
     message_id = str(uuid.uuid4())
     event_id = str(uuid.uuid4())
     idem = idempotency_key(

@@ -27,6 +27,7 @@ import logging
 from starlette.concurrency import run_in_threadpool
 
 from app import storage as db
+from app.messaging import clean_surrogates_deep
 
 logger = logging.getLogger(__name__)
 
@@ -167,7 +168,7 @@ async def forwarder_loop():
                 await asyncio.sleep(FORWARDER_IDLE_BACKOFF_SECONDS)
                 continue
             for row in rows:
-                envelope = json.loads(row["envelope_json"])
+                envelope = clean_surrogates_deep(json.loads(row["envelope_json"]))
                 await _publish_to_subscribers(
                     row["tenant_id"], row["task_id"], row["tenant_seq"],
                     row["event_type"], envelope,
@@ -231,7 +232,7 @@ async def stream_response_body(tenant_id, since_seq, tasks):
                 )
             else:
                 for row in rows:
-                    envelope = json.loads(row["envelope_json"])
+                    envelope = clean_surrogates_deep(json.loads(row["envelope_json"]))
                     yield sse_frame(row["event_type"], envelope, event_id=row["tenant_seq"])
                 if rows:
                     watermark = rows[-1]["tenant_seq"]

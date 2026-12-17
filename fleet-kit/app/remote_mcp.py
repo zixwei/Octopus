@@ -876,7 +876,8 @@ def _call_tool(name: str, args: dict, auth: dict, policy_ctx: dict | None = None
             {
                 "seq": r["tenant_seq"],
                 "event_type": r["event_type"],
-                "envelope": json.loads(r["envelope_json"]),
+                "envelope": mcp_policy.clean_surrogates_deep(
+                    json.loads(r["envelope_json"])),
             }
             for r in rows
         ]

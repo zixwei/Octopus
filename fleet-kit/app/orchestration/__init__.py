@@ -17,7 +17,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 from app import identity
-from app.messaging import now_iso
+from app.messaging import clean_surrogates, now_iso
 from app import storage as db
 
 VALID_TRANSITIONS = {
@@ -418,6 +418,11 @@ def transition(
 ) -> tuple[str, dict]:
     """Like set_status, but also returns the status the compare-and-set
     actually moved from (what the audit entry must record as "from")."""
+    # F6r-residual: clean before the CAS bind + ledger/outbox writes;
+    # a raw lone surrogate 400s on the sqlite codec after the grant
+    # was consumed, burning it. Binding already hashes the cleaned
+    # form (payload_target/confirm_target), so this is unchanged.
+    reason = clean_surrogates(reason)
     task = db.get_task(task_id)
     if not task:
         raise ValueError(f"task {task_id} not found")
