@@ -49,7 +49,10 @@ class AuthStore {
 
   Future<String> readHubUrl() async {
     if (_isEmbedded) {
-      return _embedded!.credentials?.hubUrl ?? AppConfig.defaultHubUrl;
+      // F1 fail-closed: 档案不一致 / 切换中 / 未就绪时凭据为
+      // null, 地址也给空, 不回落到默认 127.0.0.1:8000 ——
+      // 那里可能正跑着上一个账号的 Hub, 新账号流量不能去。
+      return _embedded!.credentials?.hubUrl ?? '';
     }
     final String? value = await _storage.read(key: _keyHubUrl);
     return (value == null || value.trim().isEmpty)

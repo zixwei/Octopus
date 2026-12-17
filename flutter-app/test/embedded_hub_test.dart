@@ -250,7 +250,9 @@ void main() {
     final AuthStore auth = AuthStore(embeddedHub: EmbeddedHubController());
     expect(await auth.readTenantKey(), isNull);
     expect(await auth.readTenantId(), isNull);
-    expect(await auth.readHubUrl(), 'http://127.0.0.1:8000');
+    // F1 fail-closed: 未就绪/档案不一致时地址为空, 不回落默认
+    // 8000 (那里可能正跑着上一个账号的 Hub)。
+    expect(await auth.readHubUrl(), '');
     expect(await auth.hasCredentials(), isFalse);
   });
 }

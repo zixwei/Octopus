@@ -49,10 +49,19 @@ class ApiClient {
   ) async {
     final String hubUrl = await _authStore.readHubUrl();
     final String? tenantKey = await _authStore.readTenantKey();
-    options.baseUrl = hubUrl;
-    if (tenantKey != null && tenantKey.isNotEmpty) {
-      options.headers['X-API-Key'] = tenantKey;
+    if (hubUrl.trim().isEmpty || tenantKey == null || tenantKey.isEmpty) {
+      // F1: Hub 未就绪或正切账号 (凭据被档案 gate 扣住) 时
+      // 不发请求, 免得新账号流量落到上一个账号的 Hub。
+      // cancel 类型不进自动重试, 界面按网络错误提示即可。
+      handler.reject(DioException(
+        requestOptions: options,
+        type: DioExceptionType.cancel,
+        error: 'hub not ready for active profile',
+      ));
+      return;
     }
+    options.baseUrl = hubUrl;
+    options.headers['X-API-Key'] = tenantKey;
     handler.next(options);
   }
 
