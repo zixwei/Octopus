@@ -251,6 +251,421 @@ def test_wuse_b6_falsy_wrong_types_400():
             assert install(client, m).status_code == 400, m
 
 
+# ------------------------------------------------------------------
+# wuse round-2 matrix (review 6397514444 B4-R/B6-R + secondary),
+# sibling variants, and the legitimate zero-false-block set.
+# Credential values below are synthetic test shapes, split so no
+# literal key-shaped string sits in the repo.
+# ------------------------------------------------------------------
+_SK = "sk-" + "live1234567890abcd"
+_BEARER = "abc123tokenvalue"
+
+
+def _assert_all_400(client, bad, **kw):
+    for m in bad:
+        r = install(client, m, **kw)
+        assert r.status_code == 400, (m, r.text)
+    assert client.get("/plugins", headers=TENANT).json()["plugins"] == []
+
+
+def test_wuse_b4r_named_credential_values_400():
+    bad = [
+        # (a) mcp url userinfo
+        manifest(mcpServers={"x": {
+            "url": "https://user:pass123@example.test/mcp"}}),
+        # (b) hooks command Bearer
+        manifest(hooks={"Stop": [{"command":
+                 f"curl -H 'Authorization: Bearer {_BEARER}'"}]}),
+        # (c) mcp args --api-key=
+        manifest(mcpServers={"x": {"command": "npx",
+                 "args": ["--api-key=leak12345"]}}),
+        # (d) description sk- shape
+        manifest(description=f"demo key {_SK} inside"),
+    ]
+    with TestClient(app) as client:
+        _assert_all_400(client, bad, acknowledge_risk=True)
+        # nothing persisted, so an agent key reads an empty list
+        assert client.get(
+            "/plugins", headers=AGENT_A).json()["plugins"] == []
+
+
+def test_wuse_b4r_sibling_value_variants_400():
+    import base64 as _b64
+    jwt = ("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0."
+           "abc123signaturevalue")
+    bad = [
+        # url-carried credentials in every url field
+        manifest(mcpServers={"x": {
+            "url": "https://example.test/mcp?api_key=leak12345"}}),
+        manifest(mcpServers={"x": {
+            "url": "https://example.test/mcp#access_token=leak123"}}),
+        manifest(mcpServers={"x": {
+            "url": "https://leak12345@example.test/mcp"}}),
+        manifest(homepage="https://user:pass123@example.test/"),
+        manifest(repository="https://user:pass123@github.com/a/b"),
+        manifest(author={"name": "a",
+                         "url": "javascript:alert(1)"}),
+        manifest(homepage="javascript:alert(1)"),
+        manifest(interface={"websiteURL": "data:text/html,hi"}),
+        manifest(interface={"privacyPolicyURL": "ftp://example.test/p"}),
+        manifest(interface={"termsOfServiceURL":
+                            "https://u:p123@example.test/t"}),
+        manifest(interface={"logo": "javascript:alert(1)"}),
+        manifest(homepage="example.test/demo"),
+        manifest(author={"name": "a", "url": "example.test/you"}),
+        manifest(interface={"websiteURL": "example.test/demo"}),
+        manifest(interface={"logo": "../escape.png"}),
+        manifest(interface={"composerIcon": "//cdn.example.test/i.png"}),
+        # command-carried credentials
+        manifest(hooks={"Stop": [{"command":
+                 "export API_TOKEN=leak12345 && ./run"}]}),
+        manifest(hooks={"Stop": [{"command":
+                 "wget --header='x-api-key: leak12345' https://x.test"}]}),
+        manifest(hooks={"Stop": [{"command": f"bash -c 'echo {_SK}'"}]}),
+        manifest(hooks={"Stop": [{"command": "run --password=hunter2x"}]}),
+        manifest(mcpServers={"x": {"command": "run --api-key=leak12345"}}),
+        manifest(mcpServers={"x": {"command": "DEMO_SECRET=leak123 ./run"}}),
+        # args-carried credentials, every adjacency shape
+        manifest(mcpServers={"x": {"command": "npx",
+                 "args": ["--api-key", "leak12345"]}}),
+        manifest(mcpServers={"x": {"command": "npx",
+                 "args": ["--token=leak12345"]}}),
+        manifest(mcpServers={"x": {"command": "npx",
+                 "args": ["-H", f"Authorization: Bearer {_BEARER}"]}}),
+        manifest(mcpServers={"x": {"command": "npx",
+                 "args": ["--header", "x-api-key: leak12345"]}}),
+        manifest(mcpServers={"x": {"command": "npx",
+                 "args": ["-u", "user:pass123"]}}),
+        manifest(mcpServers={"x": {"command": "npx",
+                 "args": ["Bearer", _BEARER]}}),
+        manifest(mcpServers={"x": {"command": "npx",
+                 "args": ["API_TOKEN=leak12345"]}}),
+        manifest(mcpServers={"x": {"command": "npx",
+                 "args": ['{"apiKey": "leak12345"}']}}),
+        manifest(mcpServers={"x": {"command": "npx",
+                 "args": ["x-api-key: leak12345"]}}),
+        manifest(mcpServers={"x": {"command": "npx",
+                 "args": ["--api-key"]}}),
+        # prose / metadata fields carrying strong shapes
+        manifest(description="password=hunter2x"),
+        manifest(description="api_key: leak12345"),
+        manifest(description="token=supersecret123"),
+        manifest(description="gh" + "p_" + "a" * 36),
+        manifest(description="github" + "_pat_" + "b" * 36),
+        manifest(description="AKIA" + "IOSFODNN7EXAMPLE"),
+        manifest(description=f"jwt {jwt}"),
+        manifest(description="-----BEGIN RSA PRIVATE KEY-----"),
+        manifest(description=f"Authorization: Bearer {_BEARER}"),
+        manifest(description="x-api-key: leak12345"),
+        manifest(description="see https://user:pass123@example.test/"),
+        manifest(description="https://example.test/?token=leak12345"),
+        manifest(keywords=[_SK]),
+        manifest(interface={"capabilities": [_SK]}),
+        manifest(author={"name": _SK}),
+        manifest(interface={"displayName": _SK}),
+        manifest(interface={"defaultPrompt": [f"use {_SK}"]}),
+        manifest(license=_SK),
+        # encoded variants of the same shapes
+        manifest(description=_b64.b64encode(_SK.encode()).decode()),
+        manifest(description=_b64.b64encode(
+            b"api_key=leak12345").decode()),
+        manifest(description=_SK.encode().hex()),
+        manifest(description="%73%6b-live1234567890abcd"),
+        manifest(description="%2573%256b-live1234567890abcd"),
+        manifest(description="sk-" + "​live1234567890abcd"),
+        # env values, auth values, nested credential keys
+        manifest(mcpServers={"x": {"command": "npx",
+                 "env": ["API_TOKEN=leak12345"]}}),
+        manifest(connectors=[{"id": "slack",
+                              "auth": f"Bearer {_BEARER}"}]),
+        manifest(futureField={"x-api-key": "leak12345"}),
+        manifest(futureField={"nested": {"token": "leak12345"}}),
+        manifest(mcpServers={"x": {"url": "https://example.test/mcp",
+                 "headers": {"Authorization": f"Bearer {_BEARER}"}}}),
+        manifest(connectors=[{"id": "slack", "auth": "oauth",
+                 "display": {"refreshToken": "leak12345"}}]),
+        manifest(interface={"displayName": "Demo",
+                 "x-api-key": "leak12345"}),
+        manifest(description="session_id=abc123value"),
+        manifest(description="the password is hunter2x"),
+        manifest(description="Basic dXNlcjpwYXNz1234"),
+        manifest(hooks={"Stop": [{"command":
+                 "sshpass -p pass123 ssh host"}]}),
+        manifest(name=_SK),
+        manifest(connectors=[{"id": _SK, "auth": "oauth"}]),
+    ]
+    with TestClient(app) as client:
+        _assert_all_400(client, bad, acknowledge_risk=True)
+        # source is persisted and echoed too: same rule
+        for source in (_SK, f"Bearer {_BEARER}",
+                       "https://user:pass123@example.test/x"):
+            r = install(client, manifest(), source=source)
+            assert r.status_code == 400, source
+
+
+def test_wuse_b6r_connector_id_and_strict_types_400():
+    bad = [
+        manifest(connectors=[{"id": 123, "auth": "oauth"}]),
+        manifest(connectors=[{"id": 1.5, "auth": "oauth"}]),
+        manifest(connectors=[{"id": True, "auth": "oauth"}]),
+        manifest(connectors=[{"id": None, "auth": "oauth"}]),
+        manifest(connectors=[{"id": ["slack"], "auth": "oauth"}]),
+        manifest(connectors=[{"id": {"x": 1}, "auth": "oauth"}]),
+        manifest(connectors=[{"id": "", "auth": "oauth"}]),
+        manifest(connectors=[{"auth": "oauth"}]),
+        manifest(connectors=["slack"]),
+        manifest(connectors=[{"id": "slack", "auth": ["oauth"]}]),
+        manifest(connectors=[{"id": "slack", "auth": {"x": 1}}]),
+        manifest(connectors=[{"id": "slack", "auth": 1}]),
+        manifest(connectors=[{"id": "slack", "auth": None}]),
+        manifest(connectors=[{"id": "slack", "auth": True}]),
+        manifest(connectors=[{"id": "slack"}, {"id": "slack"}]),
+        # apps alias fully validated even when connectors wins
+        manifest(apps=[{"id": 123, "auth": "oauth"}]),
+        manifest(apps=["slack"]),
+        manifest(apps=[{"id": "slack", "auth": ["oauth"]}]),
+        manifest(apps=[{"id": "slack", "token": "leak"}]),
+        # empty / wrong-typed commands and text fields
+        manifest(mcpServers={"x": {"command": ""}}),
+        manifest(mcpServers={"x": {"command": "   "}}),
+        manifest(mcpServers={"x": {"command": None}}),
+        manifest(mcpServers={"x": {"command": 123}}),
+        manifest(hooks={"Stop": [{"command": ""}]}),
+        manifest(hooks={"Stop": [{"command": "  "}]}),
+        manifest(hooks={"Stop": [{"command": None}]}),
+        manifest(hooks={"Stop": [{"command": 123}]}),
+        manifest(hooks={"Stop": ["echo hi"]}),
+        manifest(description=None),
+        manifest(description=123),
+        manifest(description=["Demo"]),
+        manifest(homepage=None),
+        manifest(repository=None),
+        manifest(license=None),
+        manifest(name=None),
+        manifest(name=123),
+        manifest(version=None),
+        manifest(version=1.0),
+        manifest(version=["1.0.0"]),
+        manifest(author={"name": None}),
+        manifest(author={"name": 123}),
+        manifest(author={"email": "not-an-email"}),
+        manifest(interface={"displayName": None}),
+        manifest(interface={"displayName": 123}),
+        manifest(keywords=[None]),
+        manifest(keywords=[123]),
+        manifest(keywords=[""]),
+        manifest(skills=[None]),
+        manifest(skills=[123]),
+        manifest(mcpServers={"x": {"command": "npx", "args": [None]}}),
+        manifest(mcpServers={"x": {"command": "npx", "args": [123]}}),
+        manifest(mcpServers={"x": {"command": "npx", "env": [None]}}),
+        manifest(interface={"capabilities": {"x": 1}}),
+        manifest(interface={"capabilities": [123]}),
+        manifest(interface={"capabilities": [""]}),
+        manifest(interface={"defaultPrompt": {"x": 1}}),
+        manifest(interface={"defaultPrompt": [123]}),
+    ]
+    with TestClient(app) as client:
+        _assert_all_400(client, bad, acknowledge_risk=True)
+
+
+def test_wuse_secondary_semver_url_skills():
+    with TestClient(app) as client:
+        install(client, manifest())
+        for bad in ("1.0.0-01", "1.0.0-alpha..1", "1.0.0-..",
+                    "v1.0.0", "01.0.0", "1.0", "1.0.0-", "1.0.0+",
+                    "1.0.0-alpha.", "9" * 100 + ".0.0", "", None,
+                    123, 1.5, True, ["1.0.0"], {"v": "1.0.0"}):
+            r = client.post("/plugins/demo-plugin/update-check",
+                            json={"latest_version": bad}, headers=TENANT)
+            assert r.status_code == 400, bad
+        r = client.post("/plugins/demo-plugin/update-check",
+                        json={}, headers=TENANT)
+        assert r.status_code == 400
+        for good in ("1.0.0-alpha.1", "1.0.0+build.01", "0.0.0",
+                     "2.0.0-rc.1+exp.sha.5114f85"):
+            r = client.post("/plugins/demo-plugin/update-check",
+                            json={"latest_version": good}, headers=TENANT)
+            assert r.status_code == 200, good
+    # uppercase scheme is legitimate, normalized to lowercase
+    with TestClient(app) as client:
+        r = install(client, manifest(mcpServers={
+            "x": {"url": "HTTPS://EXAMPLE.test/mcp"}}))
+        assert r.status_code == 201, r.text
+        assert r.json()["manifest"]["mcpServers"]["x"]["url"] == \
+            "https://example.test/mcp"
+    bad = [
+        manifest(skills=["https://evil.test/x"]),
+        manifest(skills=["data:text/plain,hi"]),
+        manifest(skills=["%2e%2e/escape"]),
+        manifest(skills=["skills/%2e%2e/escape"]),
+        manifest(skills=["..%2fescape"]),
+        manifest(skills=["skills\\demo"]),
+        manifest(skills=["~/demo"]),
+        manifest(version="1.0.0-01"),
+        manifest(version="1.0.0-alpha..1"),
+    ]
+    with TestClient(app) as client:
+        client.delete("/plugins/demo-plugin", headers=TENANT)
+        _assert_all_400(client, bad)
+
+
+def test_wuse_legitimate_zero_false_block():
+    legit = manifest(
+        description=("Bearer authentication with api_key auth; "
+                     "token: required, secret management in the "
+                     "Hub vault. Requests include Authorization: "
+                     "Bearer <token> header."),
+        homepage="http://example.test/demo",
+        repository="git@github.com:you/demo-plugin.git",
+        author={"name": "you", "email": "you@example.test",
+                "url": "https://example.test/you"},
+        license="MIT",
+        keywords=["api-key", "token", "auth", "demo"],
+        skills=["./skills/demo", "skills/other"],
+        mcpServers={
+            "remote": {"url": "HTTPS://example.test/mcp"},
+            "local": {"command": "npx",
+                      "args": ["-y", "demo-mcp@1.0.0",
+                               "--api-key", "${API_KEY}",
+                               "--token", "$TOKEN",
+                               "-H", "Authorization: Bearer ${TOKEN}",
+                               "--verbose", "--flag=value"],
+                      "env": ["DEMO_API_TOKEN", "API_KEY"]},
+        },
+        connectors=[{"id": "123", "auth": "api_key"},
+                    {"id": "slack", "auth": "oauth"}],
+        hooks={"Stop": [{"command": "echo done && ls -la"}]},
+        interface={"displayName": "Demo", "category": "tools",
+                   "websiteURL": "https://example.test/demo",
+                   "logo": "assets/logo.png",
+                   "composerIcon": "https://example.test/icon.png",
+                   "capabilities": ["token-count", "search"],
+                   "defaultPrompt": ["Summarize my token usage"]},
+        futureField={"tokenCount": 5, "secretName": "demo"},
+    )
+    with TestClient(app) as client:
+        r = install(client, legit, acknowledge_risk=True,
+                    source="https://example.test/plugins/demo")
+        assert r.status_code == 201, r.text
+        body = r.json()
+        assert body["risk"] == "high" and body["enabled"] is False
+        assert any("futureField" in w for w in body["warnings"])
+        listed = client.get("/plugins", headers=AGENT_A).json()
+        assert listed["plugins"][0]["plugin_id"] == "demo-plugin"
+        # placeholder documentation prose is legitimate
+        r = install(client, manifest(
+            version="1.0.1",
+            description=("Set api_key=<your-key> or "
+                         "token=${TOKEN}; Basic authentication "
+                         "supported, tokenCount=5")),
+            acknowledge_risk=True)
+        assert r.status_code == 201, r.text
+        # ssh repository + bare homepage + build metadata version
+        r = install(client, manifest(
+            version="1.0.2+build.01",
+            repository="ssh://git@github.com/you/demo.git",
+            homepage="https://example.test/demo"), acknowledge_risk=True)
+        assert r.status_code == 201, r.text
+
+
+def test_wuse_poisoned_row_degrades_not_500_not_echo():
+    with TestClient(app) as client:
+        install(client, manifest())
+        poisoned = [
+            "not json {",
+            b"\x00\x01blob",
+            json.dumps(["a", "list"]),
+            json.dumps({"name": "demo-plugin", "version": "1.0.0",
+                        "description": _SK, "extra": "x"}),
+        ]
+        for raw in poisoned:
+            with db.connect() as conn:
+                conn.execute(
+                    "UPDATE plugin_installs SET manifest_json=?,"
+                    " source=? WHERE plugin_id='demo-plugin'",
+                    (raw, _SK))
+                conn.commit()
+            r = client.get("/plugins", headers=AGENT_A)
+            assert r.status_code == 200, r.text
+            assert _SK not in r.text
+            row = r.json()["plugins"][0]
+            assert row["manifest"] == {}
+            assert row["manifest_corrupt"] is True
+            assert row["source"] == ""
+        # enable still answers degraded, uninstall recovers the row
+        r = client.post("/plugins/demo-plugin/enable", headers=TENANT)
+        assert r.status_code == 200 and r.json()["manifest"] == {}
+        assert client.delete(
+            "/plugins/demo-plugin", headers=TENANT).status_code == 200
+        # poisoned version: fail-closed 400, uninstall recovers
+        install(client, manifest())
+        with db.connect() as conn:
+            conn.execute(
+                "UPDATE plugin_installs SET version='not-semver'"
+                " WHERE plugin_id='demo-plugin'")
+            conn.commit()
+        r = client.post("/plugins/demo-plugin/update-check",
+                        json={"latest_version": "2.0.0"}, headers=TENANT)
+        assert r.status_code == 400
+        assert install(client, manifest()).status_code == 400
+        assert client.delete(
+            "/plugins/demo-plugin", headers=TENANT).status_code == 200
+
+
+def test_wuse_prior_round_matrix_regression():
+    # B6 containers: every wrong type for every container field
+    bad = []
+    for field in ("skills", "mcpServers", "hooks", "author",
+                  "interface", "keywords", "connectors", "apps"):
+        for value in ({}, [], 0, False, "", None, 5, "x"):
+            m = manifest()
+            # {} is valid for dict fields, [] for list fields
+            if field in ("mcpServers", "hooks", "author",
+                         "interface") and value == {}:
+                continue
+            if field in ("skills", "keywords", "connectors",
+                         "apps") and value == []:
+                continue
+            m[field] = value
+            bad.append(m)
+    # B4 field layer, incl. x-api-key key variant
+    bad += [
+        manifest(connectors=[{"id": "slack", "credentials": {"x": 1}}]),
+        manifest(mcpServers={"x": {"url": "https://example.test/mcp",
+                                   "x-api-key": "leak"}}),
+        manifest(password="leak"),
+        manifest(unknownField={"apiKey": "leak"}),
+    ]
+    with TestClient(app) as client:
+        _assert_all_400(client, bad, acknowledge_risk=True)
+    # B3: description-only change re-acks; unknown field does not churn
+    hooked = manifest(hooks={"Stop": [{"command": "echo hi"}]})
+    with TestClient(app) as client:
+        install(client, hooked, acknowledge_risk=True)
+        client.post("/plugins/demo-plugin/enable", headers=TENANT)
+        r = install(client, dict(hooked, futureField={"x": 1}))
+        assert r.status_code == 201 and r.json()["enabled"] is True
+        changed = manifest(description="changed",
+                           hooks={"Stop": [{"command": "echo hi"}]})
+        assert install(client, changed).status_code == 403
+    # B5 ordering via update-check
+    with TestClient(app) as client:
+        client.delete("/plugins/demo-plugin", headers=TENANT)
+        assert install(client, manifest(
+            version="1.0.0-beta.11")).status_code == 201
+        for latest, available in (
+                ("1.0.0-alpha", False), ("1.0.0-alpha.1", False),
+                ("1.0.0-alpha.beta", False), ("1.0.0-beta.2", False),
+                ("1.0.0-rc.1", True), ("1.0.0", True),
+                ("1.0.0+build", True)):
+            r = client.post("/plugins/demo-plugin/update-check",
+                            json={"latest_version": latest},
+                            headers=TENANT)
+            assert r.json()["update_available"] is available, latest
+
+
+# --- guse head 66283c2 matrix, kept in the merge (union) ---
 def test_wuse_b4r_credential_values_rejected_not_persisted():
     # value layer: innocent fields carrying credential values must
     # 400 at normalization and never reach storage / agent echo.
@@ -384,3 +799,46 @@ def test_wuse_poisoned_row_degrades_alone():
         assert row["manifest"] == {} and row["manifest_corrupt"] is True
         assert client.delete(
             "/plugins/demo-plugin", headers=TENANT).status_code == 200
+
+def test_merged_guse_head_siblings_kept():
+    # improvements that only existed on the guse head 66283c2 and
+    # must not regress in this merge: webhook-url credentials,
+    # signed-url query keys, tokenValue-style credential keys,
+    # single-dash credential flags.
+    bad = [
+        manifest(homepage="https://hooks.slack.com/services/"
+                          "T00000000/B00000000/abcdefghijklmnopqrstuvwx"),
+        manifest(homepage="https://discord.com/api/webhooks/"
+                          "123456789012345678/abcdefghijklmnopqrstuvwx"),
+        manifest(homepage="https://example.test/x?sig=abc123def456"),
+        manifest(mcpServers={"x": {
+            "url": "https://example.test/mcp?key=abc123def456"}}),
+        manifest(homepage="https://example.test/x"
+                          "?X-Amz-Signature=abc123def456"),
+        manifest(homepage="https://example.test/x"
+                          "?AWSAccessKeyId=AKIAIOSFODNN7EXAMPLE"),
+        manifest(connectors=[{"id": "slack", "auth": "oauth",
+                              "tokenValue": "leak"}]),
+        manifest(hooks={"Stop": [{"command":
+                                  "run -api-key=abc123def456"}]}),
+        # Nexus second read of the merged design (glm-5p3):
+        manifest(homepage="https://app.example.test/cb"
+                          "#access_token=abc123def456"),
+        manifest(homepage="https://example.test/x"
+                          "?passphrase=abc123def456"),
+        manifest(description="sk\u00ad-live1234567890abcd"),
+        manifest(description="sk\u2060-live1234567890abcd"),
+        manifest(description="\\u0073k-live1234567890abcd"),
+        manifest(description="SK-LIVE1234567890ABCD"),
+        manifest(homepage="https://evil\u200b.test/x"),
+        manifest(mcpServers={"x": {}}),
+        manifest(interface={"composerIcon":
+                            "./img.svg?token=abc123def456"}),
+    ]
+    with TestClient(app) as client:
+        _assert_all_400(client, bad, acknowledge_risk=True)
+        # legit signed-url discussion / placeholder stays legal
+        r = install(client, manifest(
+            description="Docs: https://example.test/x?sig=<redacted> "
+                        "and Bearer authentication"))
+        assert r.status_code == 201, r.text

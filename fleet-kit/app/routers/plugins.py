@@ -33,7 +33,7 @@ def install_plugin(body: dict = Body(...),
         plugin_service.install, auth["tenant_id"], body.get("manifest"),
         acknowledge_risk=body.get("acknowledge_risk") is True,
         allow_downgrade=body.get("allow_downgrade") is True,
-        source=body.get("source") or "")
+        source=body.get("source"))
     audit.record(auth["tenant_id"], "plugin.install", plugin["plugin_id"], {
         "principal": audit.principal(auth),
         "version": plugin["version"], "risk": plugin["risk"],
@@ -73,4 +73,4 @@ def uninstall_plugin(plugin_id: str, auth=Depends(require_tenant_auth)):
 def plugin_update_check(plugin_id: str, body: dict = Body(...),
                         auth=Depends(require_api_key)):
     return _plugin_call(plugin_service.update_check, auth["tenant_id"],
-                        plugin_id, body.get("latest_version") or "")
+                        plugin_id, body.get("latest_version"))

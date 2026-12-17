@@ -32,24 +32,24 @@
 - `name` 是 slug, `version` 是 semver。未知顶层字段忽略并在安装
   响应 `warnings` 里列出, 兼容上游新字段; 只解释白名单字段。
 - `skills` 是包内相对路径, 路径穿越/绝对路径拒绝。
-- `mcpServers` 每台二选一: `url` (必须 https, scheme 大小写不敏感)
-  或本地 `command` (非空)。`env` 只声明变量名, 永不带值; 凭证走
-  Hub 密钥库。
-- `connectors` 只声明应用 id (slug 字符串) 与 auth 方式 (`oauth`/
-  `api_key`/`none`), 不存凭证; id/auth 类型不对一律拒绝, 不强转。
-- 凭证值形状一律拒绝入库: URL userinfo、Authorization Bearer/
-  Basic、`--api-key=` 类赋值、已知厂商 key 形状等, 无论藏在哪个
-  字段 (description/keywords/hooks/args 同样查)。引用密钥库变量
-  (`$VAR`/`${VAR}`) 合法。URL 字段 (homepage/repository/author.url/
-  interface 各 URL) 只许 http(s) 且无 userinfo, repository 另许
-  `git@host:path` 与 `ssh://git@host/path`。
+- `mcpServers` 每台二选一: `url` (必须 https, scheme 大小写不敏感,
+  不许带 userinfo) 或本地 `command` (非空)。`env` 只声明变量名,
+  永不带值; 凭证走 Hub 密钥库。
+- `connectors` 只声明应用 id (字符串 slug) 与 auth 方式 (`oauth`/
+  `api_key`/`none`), 不存凭证; id/auth 错型一律拒绝, 不强转。
+- 凭证不进 manifest: 无论字段名 (`apiKey`/`x-api-key`/`token` 等,
+  任意嵌套) 还是值 (URL userinfo、query 凭证参数、
+  `Authorization: Bearer ...`、`--api-key=...`、`sk-...` 等密钥
+  形状、webhook/签名 URL, 含编码变体) 出现都拒绝安装; `${VAR}`/`{{VAR}}` 占位引用与 auth 讨论文字可以。
+- URL 字段 (`homepage`/`repository`/`author.url`/interface 的
+  website/privacy/terms) 只许 http/https (repository 另许
+  `git@host:path` 与 `ssh://git@host/path`), 不许 userinfo 与 `javascript:` 等 scheme;
+  `skills` 只许包内相对路径, scheme 与编码穿越拒绝。
 - `hooks` 事件白名单: SessionStart, UserPromptSubmit, PreToolUse,
   PostToolUse, Stop, SubagentStop。第一期只声明不激活, 激活与
   信任档在第二期。
 - 风险系统推导: 声明钩子或本地 MCP command 即 high, 安装须
-  `acknowledge_risk=true`, 装完默认停用; ack 按版本+规范化
-  manifest sha256 双绑, 换版本或同版本换包都须重新 ack, 且
-  high 包重新安装后默认停用 (相同包重装保持启用)。
+  `acknowledge_risk=true`, 装完默认停用; ack 按版本 + 规范化 manifest sha256 双绑, 任一变化须重新 ack, 换包后默认停用。
 - Hub 不执行包内内容, 不抓取 manifest 里的任何 URL。
 
 ## 生命周期接口 (Hub)
