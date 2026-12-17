@@ -21,6 +21,7 @@ from fastapi.responses import JSONResponse
 
 from app import api_adapter as adapter_service
 from app import blackboard as blackboard_service
+from app import budgets as budget_service
 from app import group_chats as group_chat_service
 from app import oauth_mcp
 from app import runners as runner_service
@@ -789,7 +790,7 @@ def _call_tool(name: str, args: dict, auth: dict) -> dict:
             repo=args.get("repo", ""),
             branch=args.get("branch", ""),
             commit_sha=args.get("commit_sha", ""),
-            takeover=bool(args.get("takeover", True)),
+            takeover=_b(args, "takeover", True),
         )
 
     if name == "save_handoff":
@@ -863,6 +864,27 @@ def _jsonrpc_err(req_id, code: int, message: str):
         "id": req_id,
         "error": {"code": code, "message": message},
     }
+
+
+def _tool_error(req_id, detail: str):
+    """Tool-level failure as an MCP isError result (HTTP 200), never a 500."""
+    return JSONResponse(
+        _jsonrpc_ok(
+            req_id,
+            {
+                "content": [
+                    {
+                        "type": "text",
+                        "text": json.dumps(
+                            {"ok": False, "error": detail},
+                            ensure_ascii=False,
+                        ),
+                    }
+                ],
+                "isError": True,
+            },
+        )
+    )
 
 
 @router.get("/mcp")
@@ -953,7 +975,10 @@ async def remote_mcp_rpc(request: Request):
 
     if method == "tools/call":
         tool_name = params.get("name")
-        tool_args = params.get("arguments") or {}
+        raw_args = params.get("arguments")
+        # Only a missing/null arguments means "no arguments"; a falsy
+        # non-object ([], "", 0, false) is invalid params, not {}.
+        tool_args = {} if raw_args is None else raw_args
         if not isinstance(tool_name, str) or not isinstance(tool_args, dict):
             return JSONResponse(_jsonrpc_err(req_id, -32602, "Invalid params"))
         if auth.get("auth_kind") == "oauth":
@@ -1000,24 +1025,21 @@ async def remote_mcp_rpc(request: Request):
             )
         except KeyError as exc:
             return JSONResponse(_jsonrpc_err(req_id, -32601, str(exc)))
+        except group_chat_service.GroupChatNotFound:
+            # Unknown, deleted, other-tenant and (for an agent key)
+            # non-member chats all read the same, exactly like REST's
+            # 404: existence is never leaked, and it is a tool-level
+            # isError, not a 500 (#306 B2-R3).
+            return _tool_error(req_id, "group chat not found")
+        except (
+            group_chat_service.GroupChatConflict,
+            budget_service.BudgetExceeded,
+        ) as exc:
+            # Caller-visible state conflicts (nothing deliverable,
+            # over budget) mirror REST 409/403 as isError, not 500.
+            return _tool_error(req_id, str(exc))
         except (ValueError, HTTPException) as exc:
             detail = exc.detail if isinstance(exc, HTTPException) else str(exc)
-            return JSONResponse(
-                _jsonrpc_ok(
-                    req_id,
-                    {
-                        "content": [
-                            {
-                                "type": "text",
-                                "text": json.dumps(
-                                    {"ok": False, "error": str(detail)},
-                                    ensure_ascii=False,
-                                ),
-                            }
-                        ],
-                        "isError": True,
-                    },
-                )
-            )
+            return _tool_error(req_id, str(detail))
 
     return JSONResponse(_jsonrpc_err(req_id, -32601, f"Method not found: {method}"))

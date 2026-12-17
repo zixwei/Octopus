@@ -237,3 +237,86 @@ def test_hark_get_events_huge_after_seq_not_500(hub, huge_seq, expected_latest):
         else:
             assert data["events"] == []
             assert data["latest_seq"] == expected_latest
+
+
+def _create_chat(hub, members, key):
+    r = hub.post(
+        "/group-chats", headers=ADMIN,
+        json={
+            "name": "hark 群工具测试",
+            "agent_ids": members,
+            "client_idempotency_key": key,
+        },
+    )
+    assert r.status_code == 200, r.text
+    return r.json()["chat_id"]
+
+
+def test_hark_group_tools_unknown_and_non_member_chat_not_500(hub):
+    # 未知 chat_id 与 hark 非成员的真实群: group_read/group_send 都必须
+    # 干净 isError (HTTP 200), 不得 GroupChatNotFound 未捕获变 500;
+    # 两者同文案, 不泄露群是否存在 (#306 B2-R3)。租户钥匙同样验未知群。
+    muse_only = _create_chat(hub, ["muse"], "hark-gc-muse-only")
+    for tool, args in (
+        ("group_read", {"chat_id": "gc-nope"}),
+        ("group_send", {"chat_id": "gc-nope", "text": "有人吗"}),
+    ):
+        for headers in (ADMIN, HARK_BEARER):
+            is_err, payload = _call_raw(hub, tool, args, headers=headers)
+            assert is_err is True, payload
+            assert payload == {"ok": False, "error": "group chat not found"}
+    for tool, args in (
+        ("group_read", {"chat_id": muse_only}),
+        ("group_send", {"chat_id": muse_only, "text": "有人吗"}),
+    ):
+        is_err, payload = _call_raw(hub, tool, args)
+        assert is_err is True, payload
+        assert payload == {"ok": False, "error": "group chat not found"}
+
+
+def test_hark_group_send_single_member_conflict_not_500(hub):
+    # 单成员群 (只有 hark 本人) 无可投递成员: GroupChatConflict 必须
+    # 映射 isError, 不得 500 (#306 B2-R3)。只 @ 自己同理。
+    hark_only = _create_chat(hub, ["hark"], "hark-gc-hark-only")
+    is_err, payload = _call_raw(
+        hub, "group_send", {"chat_id": hark_only, "text": "自言自语"}
+    )
+    assert is_err is True, payload
+    assert payload["ok"] is False
+    assert "no deliverable member" in payload["error"]
+
+    both = _create_chat(hub, ["hark", "muse"], "hark-gc-both")
+    is_err, payload = _call_raw(
+        hub, "group_send",
+        {"chat_id": both, "text": "只喊自己", "mentions": ["hark"]},
+    )
+    assert is_err is True, payload
+    assert payload["ok"] is False
+
+    # 正对照: 真实成员群读写正常, 不被新捕获误拦。
+    sent = _call(
+        hub, "group_send", {"chat_id": both, "text": "hark 群消息"}
+    )
+    assert sent["stored"] is True
+    timeline = _call(hub, "group_read", {"chat_id": both, "limit": 10})
+    assert timeline["chat_id"] == both
+
+
+@pytest.mark.parametrize("bad_args", [[], "", 0, False])
+def test_hark_falsy_non_object_arguments_rejected_cleanly(hub, bad_args):
+    # arguments 为 falsy 非对象不得被 or {} 归一后继续执行 (#306 非阻断观察)。
+    r = _mcp(hub, "tools/call", {"name": "heartbeat", "arguments": bad_args})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert "result" not in body
+    assert body["error"]["code"] == -32602
+
+
+def test_hark_register_runner_takeover_must_be_bool(hub):
+    # takeover 传字符串不得被 bool() 归一接受 (#306 非阻断观察)。
+    is_err, payload = _call_raw(
+        hub, "register_runner", {"takeover": "yes"}
+    )
+    assert is_err is True, payload
+    assert payload["ok"] is False
+    assert "takeover must be a boolean" in payload["error"]
