@@ -1840,6 +1840,76 @@ const Map<String, String> kEnglishStrings = <String, String>{
   '帖子与社区 (官方 OAuth, 即将支持)': 'Posts and communities (official OAuth, coming soon)',
   '官方接入走 OAuth 授权, 需要先注册开发者应用并完成审核, ': 'Official access uses OAuth authorization and requires registering a developer app and passing review; ',
   '还不能连接; 不接受粘贴账号密码或非官方令牌。': 'it cannot connect yet; account passwords and unofficial tokens are not accepted.',
+  // 数据与支付连接器 (第 4 批)
+  '数据库 (连接串探活)': 'Database (connection-string probe)',
+  'PostgreSQL 连接串': 'PostgreSQL connection string',
+  '粘贴完整连接串, 如 postgresql://用户:密码@主机:5432/数据库。': 'Paste the full connection string, e.g. postgresql://user:password@host:5432/database. ',
+  '连接时会真连一次并完成 SCRAM-SHA-256 认证, 通了才保存; ': 'Connecting really connects once and completes SCRAM-SHA-256 authentication; it is saved only if that succeeds. ',
+  '不会执行任何查询。建议用只读账号, 并加 ?sslmode=require。': 'No query is run. Use a read-only account and add ?sslmode=require. ',
+  '连接串只存在这台电脑的安全存储里, 不会发给 Hub; ': 'The connection string stays in this computer\'s secure storage and is not sent to the Hub. ',
+  '目前只做连接与账号状态, agent 还不能经 Octopus 查这个数据库。': 'For now this is connection and account status only; agents cannot query this database through Octopus yet.',
+  'MongoDB 连接串': 'MongoDB connection string',
+  '粘贴标准连接串, 如 mongodb://用户:密码@主机:27017/数据库。': 'Paste a standard connection string, e.g. mongodb://user:password@host:27017/database. ',
+  '不会读任何数据。mongodb+srv:// 暂不支持 (需要 DNS 查询), ': 'No data is read. mongodb+srv:// is not supported yet (it needs DNS lookups); ',
+  '请在 Atlas 的 Connect 里选标准连接串 (standard connection string), ': 'in Atlas Connect, choose the standard connection string, ',
+  '并按需加 ?tls=true 与 authSource。建议用只读账号。': 'and add ?tls=true and authSource as needed. Use a read-only account. ',
+  '并按需加 ?tls=true 与 authSource (探活只认 tls/ssl 与 authSource, ': 'and add ?tls=true and authSource as needed (the probe only honors tls/ssl and authSource; ',
+  '其他连接选项会被忽略, 证书校验不会因此关闭)。建议用只读账号。': 'other connection options are ignored, and certificate verification is not disabled by them). Use a read-only account.',
+  '项目与数据库': 'Projects and database',
+  'Supabase Personal Access Token': 'Supabase Personal Access Token',
+  '在 supabase.com/dashboard/account/tokens 生成 Personal ': 'Generate a Personal ',
+  'Access Token (sbp_ 开头) 粘贴到这里, 用官方 Management API 校验。': 'Access Token (starting with sbp_) at supabase.com/dashboard/account/tokens and paste it here; it is verified with the official Management API. ',
+  '项目的 anon / service_role 密钥不是这个, 不要粘贴那些。': 'Project anon / service_role keys are not this; do not paste those. ',
+  '目前只做连接与账号状态, agent 还不能经 Octopus 读写 Supabase。': 'For now this is connection and account status only; agents cannot read or write Supabase through Octopus yet.',
+  'Google Firebase 项目': 'Google Firebase projects',
+  '粘贴 Google OAuth 访问令牌 (access token) 连接: 可用 ': 'Paste a Google OAuth access token to connect: get one with ',
+  'gcloud auth print-access-token 获取, 用官方 Firebase ': 'gcloud auth print-access-token; it is verified with the official Firebase ',
+  'Management API 校验。有效期较短, 过期后重新粘贴; ': 'Management API. It expires quickly; paste a fresh one after expiry. ',
+  '目前只做连接与账号状态, agent 还不能经 Octopus 读写 Firebase。': 'For now this is connection and account status only; agents cannot read or write Firebase through Octopus yet.',
+  '支付与账单': 'Payments and billing',
+  'Stripe 受限密钥 (rk_ 开头)': 'Stripe restricted key (starts with rk_)',
+  '在 Stripe Dashboard 的 Developers > API keys 里新建 ': 'In the Stripe Dashboard under Developers > API keys, create a ',
+  'Restricted key (rk_ 开头), 只给读权限, 粘贴到这里, ': 'Restricted key (starting with rk_) with read-only permissions and paste it here; ',
+  '用官方接口校验账号。不要粘贴 pk_ 公开密钥 (校验不了), ': 'the account is verified with the official API. Do not paste a pk_ publishable key (it cannot verify), ',
+  '也尽量不要用 sk_ 全权密钥。': 'and avoid sk_ full-access secret keys. ',
+  '密钥只存在这台电脑的安全存储里, 不会发给 Hub; ': 'The key stays in this computer\'s secure storage and is not sent to the Hub. ',
+  '目前只做连接与账号状态, agent 还不能经 Octopus 操作 Stripe。': 'For now this is connection and account status only; agents cannot operate Stripe through Octopus yet.',
+  '店铺与订单': 'Store and orders',
+  '店铺域名|Admin API 令牌': 'Store domain|Admin API token',
+  '按「店铺域名|令牌」一格粘贴, 如 my-store.myshopify.com|shpat_xxx。': 'Paste as "store-domain|token" in one field, e.g. my-store.myshopify.com|shpat_xxx. ',
+  '令牌在店铺后台 Settings > Apps and sales channels > ': 'Get the token in store admin under Settings > Apps and sales channels > ',
+  'Develop apps 里新建自定义应用, 只给需要的读权限后生成 ': 'Develop apps: create a custom app with only the read permissions you need, then generate an ',
+  'Admin API access token。连接时校验域名并真连店铺接口。': 'Admin API access token. Connecting validates the domain and really calls the store API. ',
+  '目前只做连接与账号状态, agent 还不能经 Octopus 操作 Shopify。': 'For now this is connection and account status only; agents cannot operate Shopify through Octopus yet.',
+  '支付与收款': 'Payments and payouts',
+  'live|Client ID|Secret': 'live|Client ID|Secret',
+  '按「环境|Client ID|Secret」一格粘贴, 环境必须写明 live 或 ': 'Paste as "environment|Client ID|Secret" in one field; the environment must be stated as live or ',
+  'sandbox, 如 live|你的ClientID|你的Secret。凭据在 ': 'sandbox, e.g. live|yourClientID|yourSecret. Credentials come from ',
+  'developer.paypal.com 的 Apps & Credentials 里创建应用后获取; ': 'an app created under Apps & Credentials at developer.paypal.com; ',
+  '连接时用官方 OAuth 接口换一次令牌校验, 不做任何交易。': 'connecting exchanges one token via the official OAuth API to verify, and makes no transaction. ',
+  '凭据只存在这台电脑的安全存储里, 不会发给 Hub; ': 'The credentials stay in this computer\'s secure storage and are not sent to the Hub. ',
+  '目前只做连接与账号状态, agent 还不能经 Octopus 操作 PayPal。': 'For now this is connection and account status only; agents cannot operate PayPal through Octopus yet.',
+  'Supabase · {0} 个项目': 'Supabase · {0} projects',
+  '{0} 等 {1} 个项目': '{0} and {1} projects in total',
+  'Firebase · {0} 个项目': 'Firebase · {0} projects',
+  '连不上 {0}, 请检查主机、端口与网络后重试': 'Cannot reach {0}; check the host, port and network, then retry',
+  '{0} 校验失败, 请稍后重试': '{0} verification failed; please retry later',
+  '这是项目 anon/service_role 密钥, 不是 Personal Access Token (sbp_ 开头)': 'This is a project anon/service_role key, not a Personal Access Token (starting with sbp_)',
+  '这是 pk_ 公开密钥, 校验不了账号; 请用 rk_ 受限密钥': 'This is a pk_ publishable key and cannot verify the account; use an rk_ restricted key',
+  '格式不对: 请按「店铺域名|令牌」粘贴, 域名须是 *.myshopify.com': 'Wrong format: paste as "store-domain|token"; the domain must be *.myshopify.com',
+  '找不到这个店铺, 请确认店铺域名没填错': 'Store not found; check the store domain',
+  '格式不对: 请按「live|Client ID|Secret」粘贴, 环境写 live 或 sandbox': 'Wrong format: paste as "live|Client ID|Secret" with environment live or sandbox',
+  'PayPal 拒绝了这组凭据, 请确认 Client ID、Secret 与环境 (live/sandbox) 对得上': 'PayPal rejected these credentials; check that the Client ID, Secret and environment (live/sandbox) match',
+  'PayPal 校验失败, 请稍后重试': 'PayPal verification failed; please retry later',
+  '{0} 连接串格式不对, 请按上面的格式粘贴完整连接串': 'The {0} connection string format is wrong; paste the full string in the format above',
+  'mongodb+srv:// 暂不支持, 请改用标准连接串 mongodb://主机:端口/数据库': 'mongodb+srv:// is not supported yet; use a standard connection string mongodb://host:port/database',
+  '{0} 拒绝了这个连接串, 请确认用户、密码与数据库没填错': '{0} rejected this connection string; check the user, password and database',
+  '{0} 的认证方式暂不支持, 需要 SCRAM-SHA-256': 'The {0} authentication method is not supported yet; SCRAM-SHA-256 is required',
+  '服务器要求明文密码但连接未加密, 已拒绝发送; 请加 sslmode=require': 'The server asked for a cleartext password over an unencrypted connection, so it was not sent; add sslmode=require',
+  '服务器要求 MD5 密码响应但连接未加密, 已拒绝发送; 请加 sslmode=require': 'The server asked for an MD5 password response over an unencrypted connection, so it was not sent; add sslmode=require',
+  '带用户时真连一次并完成 SCRAM-SHA-256 认证, 通了才保存; ': 'With a user, connecting really connects once and completes SCRAM-SHA-256 authentication; it is saved only if that succeeds. ',
+  '不带用户只验连通, 标签会标 unauthenticated。': 'Without a user it only checks connectivity and the label is marked unauthenticated. ',
+  '{0} 服务器不支持 TLS, 已拒绝明文连接; 确认要明文请显式写 sslmode=disable': 'The {0} server does not support TLS, so the plaintext connection was refused; write sslmode=disable explicitly if plaintext is intended',
   // 第 2 批协作连接器 (Dropbox/Airtable/Jira/Linear/Asana/Trello/GitLab/Figma/Canva)。
   '文件与共享文件夹': 'Files and shared folders',
   'Dropbox 访问令牌': 'Dropbox access token',
@@ -1886,4 +1956,81 @@ const Map<String, String> kEnglishStrings = <String, String>{
   '才能一键登录, 接入前还不能连接, 不要把 client secret 填进来。': 'before one-click sign-in works, so it cannot connect yet; do not paste a client secret here.',
   'Jira 格式不对: 请按 站点|邮箱|API 令牌 粘贴, 如 your-site.atlassian.net|you@example.com|令牌': 'Wrong Jira format: paste site|email|API token, e.g. your-site.atlassian.net|you@example.com|token',
   'Trello 格式不对: 请按 API Key|Token 粘贴': 'Wrong Trello format: paste API Key|Token',
+  'CRM 客户与商机': 'CRM accounts and opportunities',
+  'Salesforce 凭据 JSON': 'Salesforce credential JSON',
+  'Salesforce 官方 OAuth 没有单把密钥: 访问令牌必须和实例地址成对。':
+      'Salesforce official OAuth has no single key: the access token must pair with the instance URL.',
+  '粘贴一行 JSON: {"instance_url":"https://你的域名.my.salesforce.com",':
+      'Paste one line of JSON: {"instance_url":"https://your-domain.my.salesforce.com",',
+  '"access_token":"..."}。令牌在 Salesforce 官方 OAuth 流程里获取, ':
+      '"access_token":"..."}. Get the token through the official Salesforce OAuth flow; ',
+  '有效期较短, 过期后重新粘贴。官方 OAuth 一键登录需要先注册 Connected App, 后续支持。':
+      'it is short-lived, so paste a fresh one after it expires. One-click official OAuth sign-in needs a registered Connected App and is coming later.',
+  'CRM 联系人与营销': 'CRM contacts and marketing',
+  'HubSpot Private App 令牌': 'HubSpot Private App token',
+  '在 HubSpot 设置的 Integrations > Private Apps 里新建 private app, ':
+      'Create a private app under HubSpot Settings > Integrations > Private Apps, ',
+  '勾上 account-info 读取权限, 复制 access token (pat- 开头) 粘贴到这里。':
+      'grant the account-info read scope, then copy the access token (starts with pat-) and paste it here.',
+  '部署与项目': 'Deployments and projects',
+  'Vercel Access Token': 'Vercel Access Token',
+  '在 Vercel 的 Account Settings > Tokens 里新建 token 后粘贴到这里。':
+      'Create a token under Vercel Account Settings > Tokens and paste it here.',
+  '云服务与基础设施': 'Cloud services and infrastructure',
+  'AWS 凭据 JSON': 'AWS credential JSON',
+  'AWS 没有单把密钥: Access Key 与 Secret 必须成对, 优先用短期凭据。':
+      'AWS has no single key: the Access Key and Secret must pair up; prefer short-lived credentials.',
+  '粘贴一行 JSON: {"access_key_id":"AKIA...","secret_access_key":"...",':
+      'Paste one line of JSON: {"access_key_id":"AKIA...","secret_access_key":"...",',
+  '"session_token":"可选","region":"us-east-1"}。校验只向官方 STS 问一次身份, ':
+      '"session_token":"optional","region":"us-east-1"}. Verification only asks official STS who you are once; ',
+  '不创建不修改任何资源。密钥只存在这台电脑的安全存储里, 不会发给 Hub。':
+      'it creates and changes nothing. The keys stay in secure storage on this computer and are never sent to the Hub.',
+  '云服务与订阅': 'Cloud services and subscriptions',
+  'Azure 服务主体 JSON': 'Azure service principal JSON',
+  'Azure 没有单把密钥: 服务主体需要租户、应用、密钥与订阅四项。':
+      'Azure has no single key: a service principal needs tenant, app, secret and subscription.',
+  '粘贴一行 JSON: {"tenant_id":"...","client_id":"...",':
+      'Paste one line of JSON: {"tenant_id":"...","client_id":"...",',
+  '"client_secret":"...","subscription_id":"..."}。':
+      '"client_secret":"...","subscription_id":"..."}.',
+  '校验先向 Microsoft 官方登录服务换令牌, 再只读查一次订阅。':
+      'Verification exchanges a token with the official Microsoft sign-in service, then reads the subscription once.',
+  '云服务与项目': 'Cloud services and projects',
+  'Google Cloud OAuth 访问令牌': 'Google Cloud OAuth access token',
+  '粘贴 Google OAuth 访问令牌 (access token) 连接: ':
+      'Paste a Google OAuth access token to connect: ',
+  '可用 gcloud auth print-access-token 获取, 有效期较短, 过期后重新粘贴。':
+      'get one with gcloud auth print-access-token; it is short-lived, so paste a fresh one after it expires.',
+  '服务账号 JSON 密钥需要签名换令牌, 即将支持, 现在不要粘贴服务账号 JSON。':
+      'Service account JSON keys need a signed token exchange and are coming soon; do not paste service account JSON yet.',
+  '令牌需要至少能看到一个项目才能区分账号。':
+      'The token must be able to see at least one project so accounts can be told apart.',
+  '错误监控与问题': 'Error monitoring and issues',
+  'Sentry Auth Token': 'Sentry Auth Token',
+  '在 Sentry 的 Settings 里新建 Auth Token, 勾上 org:read 权限后粘贴到这里。':
+      'Create an Auth Token in Sentry Settings with the org:read scope and paste it here.',
+  '目前只连 sentry.io 云端, 自托管实例即将支持。':
+      'Only sentry.io cloud is supported for now; self-hosted instances are coming soon.',
+  'Portal {0}': 'Portal {0}',
+  '{0} 个组织': '{0} organizations',
+  '无可见项目': 'No visible projects',
+  '{0} 个项目': '{0} projects',
+  '{0} 凭据不是有效的 JSON, 请按说明粘贴一行 JSON':
+      'The {0} credential is not valid JSON; paste one line of JSON as described',
+  '{0} 凭据缺少 {1} 字段, 请按说明补齐':
+      'The {0} credential is missing the {1} field; add it as described',
+  'Salesforce instance_url 必须是 https 的 salesforce.com 或 force.com 官方地址':
+      'The Salesforce instance_url must be an https salesforce.com or force.com official address',
+  'HubSpot 拒绝了这个令牌, 请确认 private app 勾上了 account-info 读取权限':
+      'HubSpot rejected this token; make sure the private app has the account-info read scope',
+  'Google Cloud 拒绝了这个令牌, 访问令牌可能已过期, 请重新获取后粘贴':
+      'Google Cloud rejected this token; the access token may have expired, get a fresh one and paste it',
+  'Google Cloud 令牌没有可见项目, 无法区分账号, 本次没有保存; 请换一个能看到项目的令牌':
+      'This Google Cloud token cannot see any project, so accounts cannot be told apart and nothing was saved; use a token that can see a project',
+  'AWS region 格式不对, 如 us-east-1':
+      'The AWS region format is wrong, e.g. us-east-1',
+  'Azure tenant_id 格式不对': 'The Azure tenant_id format is wrong',
+  'Azure 没有返回访问令牌, 请确认服务主体配置':
+      'Azure returned no access token; check the service principal setup',
 };
