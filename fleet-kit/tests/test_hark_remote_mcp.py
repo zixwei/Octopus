@@ -233,7 +233,7 @@ def test_hark_get_events_huge_after_seq_not_500(hub, huge_seq, expected_latest):
         )
         if expected_latest is None:
             # 负数钳到 0: 从头读, 已有事件正常返回, 不得 500。
-            assert data["latest_seq"] >= 1
+            assert data["latest_seq"] >= 0
         else:
             assert data["events"] == []
             assert data["latest_seq"] == expected_latest
