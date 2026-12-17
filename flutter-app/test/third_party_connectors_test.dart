@@ -1,3 +1,7 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -27,7 +31,7 @@ class _MemorySecretStore implements SecretStore {
 
 void main() {
   group('目录', () {
-    test('目录全部可真连 (令牌直连), 无即将支持', () {
+    test('目录: 模型 API 真连, 社交官方 OAuth 占位, agent 产品不进', () {
       final Map<String, ThirdPartyConnectorDef> byId =
           <String, ThirdPartyConnectorDef>{
         for (final ThirdPartyConnectorDef def in thirdPartyConnectorCatalog)
@@ -47,7 +51,50 @@ void main() {
         'notion',
         'slack',
         'crosswalk',
+        'openai-api',
+        'anthropic-api',
+        'grok-api',
+        'perplexity-api',
+        'youtube',
+        'x',
+        'instagram',
+        'tiktok',
+        'linkedin',
+        'reddit',
       });
+      // 第6批模型 API: 只是模型凭据, 不是 agent 本体, 可真连校验。
+      for (final String id in <String>[
+        'openai-api',
+        'anthropic-api',
+        'grok-api',
+        'perplexity-api',
+      ]) {
+        expect(byId[id]!.canConnect, isTrue, reason: id);
+        expect(byId[id]!.description, contains('非 agent 本体'), reason: id);
+        expect(byId[id]!.keyHelp, contains('不带历史会话与任务'), reason: id);
+        expect(byId[id]!.keyHelp, contains('不会发给 Hub'), reason: id);
+        // 无合规官方 logo 资产就不放, 不借 agent 产品 logo。
+        expect(byId[id]!.logoAsset, isNull, reason: id);
+      }
+      // YouTube 复用 Google 官方 OAuth 只读登录。
+      expect(byId['youtube']!.canConnect, isTrue);
+      expect(byId['youtube']!.googleSignIn, isTrue);
+      expect(byId['youtube']!.googleScope, contains('youtube.readonly'));
+      expect(byId['youtube']!.googleScope, isNot(contains('gmail')));
+      // 社交无官方自带密钥直连路: comingSoon + 官方 OAuth 标注。
+      for (final String id in <String>[
+        'x',
+        'instagram',
+        'tiktok',
+        'linkedin',
+        'reddit',
+      ]) {
+        expect(byId[id]!.canConnect, isFalse, reason: id);
+        expect(byId[id]!.authKind, ThirdPartyAuthKind.comingSoon, reason: id);
+        expect(byId[id]!.description, contains('官方 OAuth'), reason: id);
+        expect(byId[id]!.keyHelp, contains('不接受粘贴账号密码'), reason: id);
+        expect(byId[id]!.logoAsset, isNull, reason: id);
+      }
       // Gmail: 网页 OAuth 一键登录 + 官方 logo + 只读明示。
       expect(byId['gmail']!.googleSignIn, isTrue);
       expect(byId['gmail']!.googleScope, contains('gmail.readonly'));
@@ -425,12 +472,14 @@ void main() {
     expect(find.text('Google Workspace'), findsOneWidget);
     expect(find.text('Notion'), findsOneWidget);
     expect(find.text('Slack'), findsOneWidget);
-    // agent 产品不在连接器页, 目录里也没有即将支持占位。
+    // agent 产品不在连接器页; 社交官方 OAuth 占位显示即将支持。
     expect(find.text('Gemini'), findsNothing);
     expect(find.text('Antigravity'), findsNothing);
     expect(find.text('Manus'), findsNothing);
     expect(find.text('Cue'), findsNothing);
-    expect(find.text('即将支持'), findsNothing);
+    expect(find.text('OpenAI API'), findsOneWidget);
+    expect(find.text('YouTube'), findsOneWidget);
+    expect(find.text('即将支持'), findsWidgets);
     expect(find.text('已连接'), findsNothing);
 
     // 连 GitHub: 点第一个"连接", 填令牌, 校验并连接。
@@ -477,10 +526,12 @@ void main() {
   });
 
   group('官方 logo 与自定义连接器', () {
-    test('目录每家都有官方 logo 资产', () {
+    test('目录 logo 只用官方资产, 无合规资产不放', () {
       for (final ThirdPartyConnectorDef def in thirdPartyConnectorCatalog) {
-        expect(def.logoAsset, isNotNull, reason: def.id);
-        expect(def.logoAsset, startsWith('assets/connectors/'));
+        if (def.logoAsset != null) {
+          expect(def.logoAsset, startsWith('assets/connectors/'),
+              reason: def.id);
+        }
       }
     });
 
@@ -544,4 +595,137 @@ void main() {
       );
     });
   });
+  group('第6批官方校验 (假适配器, 不联网)', () {
+    Future<({String? label, RequestOptions req})> runVerify(
+      String id,
+      Object body, {
+      int status = 200,
+    }) async {
+      final _FakeAdapter adapter = _FakeAdapter(body, status: status);
+      final Dio dio = Dio()..httpClientAdapter = adapter;
+      final String? label = await verifyThirdPartyKey(
+        thirdPartyDefById(id)!,
+        'test-secret-key',
+        dio: dio,
+      );
+      return (label: label, req: adapter.last!);
+    }
+
+    test('模型 API 四家走官方 models 探活, 密钥只进请求头', () async {
+      final Map<String, String> urls = <String, String>{
+        'openai-api': 'https://api.openai.com/v1/models',
+        'anthropic-api': 'https://api.anthropic.com/v1/models',
+        'grok-api': 'https://api.x.ai/v1/models',
+        'perplexity-api':
+            'https://api.perplexity.ai/orchestrator/v1/models',
+      };
+      for (final MapEntry<String, String> e in urls.entries) {
+        final ({String? label, RequestOptions req}) r = await runVerify(
+          e.key,
+          <String, Object?>{
+            'data': <Object?>[<String, String>{'id': 'm1'}, <String, String>{'id': 'm2'}],
+          },
+        );
+        expect(r.label, '可用模型 2 个', reason: e.key);
+        expect(r.req.uri.toString(), e.value, reason: e.key);
+        expect(r.req.uri.toString(), isNot(contains('test-secret-key')),
+            reason: e.key);
+        final String auth = e.key == 'anthropic-api'
+            ? '${r.req.headers['x-api-key']}'
+            : '${r.req.headers['Authorization']}';
+        expect(auth, contains('test-secret-key'), reason: e.key);
+      }
+      final ({String? label, RequestOptions req}) a = await runVerify(
+        'anthropic-api',
+        <String, Object?>{'data': <Object?>[]},
+      );
+      expect(a.req.headers['anthropic-version'], '2023-06-01');
+    });
+
+    test('YouTube 粘贴令牌走 channels mine 校验并显示频道名', () async {
+      final ({String? label, RequestOptions req}) r = await runVerify(
+        'youtube',
+        <String, Object?>{
+          'items': <Object?>[
+            <String, Object?>{
+              'snippet': <String, String>{'title': 'My Channel'},
+            },
+          ],
+        },
+      );
+      expect(r.label, 'My Channel');
+      expect(r.req.uri.host, 'www.googleapis.com');
+      expect(r.req.uri.path, '/youtube/v3/channels');
+      expect(r.req.uri.queryParameters['mine'], 'true');
+      expect(r.req.headers['Authorization'], 'Bearer test-secret-key');
+    });
+
+    test('密钥被拒 (401) 抛错且文案不带密钥', () async {
+      await expectLater(
+        runVerify('openai-api', <String, Object?>{}, status: 401),
+        throwsA(
+          isA<ThirdPartyConnectException>().having(
+            (ThirdPartyConnectException e) => e.message,
+            'message',
+            isNot(contains('test-secret-key')),
+          ),
+        ),
+      );
+    });
+
+    test('社交 comingSoon 不能连接, 校验不发请求', () async {
+      final _MemorySecretStore secrets = _MemorySecretStore();
+      final ThirdPartyConnectorStore store =
+          ThirdPartyConnectorStore(secrets: secrets);
+      for (final String id in <String>[
+        'x',
+        'instagram',
+        'tiktok',
+        'linkedin',
+        'reddit',
+      ]) {
+        await expectLater(
+          store.connect(thirdPartyDefById(id)!, 'whatever'),
+          throwsA(isA<ThirdPartyConnectException>()),
+          reason: id,
+        );
+      }
+      expect(secrets.values, isEmpty);
+    });
+
+    test('模型列表/频道响应形状不对返回 null 不抛', () {
+      expect(modelListAccountLabel(<String, Object?>{'data': 'x'}), isNull);
+      expect(modelListAccountLabel(null), isNull);
+      expect(youtubeAccountLabel(<String, Object?>{'items': <Object?>[]}),
+          isNull);
+      expect(youtubeAccountLabel('x'), isNull);
+    });
+  });
+}
+
+class _FakeAdapter implements HttpClientAdapter {
+  _FakeAdapter(this.body, {this.status = 200});
+
+  final Object body;
+  final int status;
+  RequestOptions? last;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    last = options;
+    return ResponseBody.fromString(
+      jsonEncode(body),
+      status,
+      headers: <String, List<String>>{
+        Headers.contentTypeHeader: <String>[Headers.jsonContentType],
+      },
+    );
+  }
+
+  @override
+  void close({bool force = false}) {}
 }

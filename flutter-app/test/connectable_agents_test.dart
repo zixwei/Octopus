@@ -125,6 +125,17 @@ void main() {
         'notion',
         'slack',
         'crosswalk',
+        // 第6批: 模型 API 凭据 (非 agent 本体) + YouTube + 社交 OAuth 占位。
+        'openai-api',
+        'anthropic-api',
+        'grok-api',
+        'perplexity-api',
+        'youtube',
+        'x',
+        'instagram',
+        'tiktok',
+        'linkedin',
+        'reddit',
       },
     );
     for (final ConnectableAgentDef def in connectableAgentCatalog) {

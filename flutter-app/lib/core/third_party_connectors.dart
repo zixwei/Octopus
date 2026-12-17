@@ -23,6 +23,12 @@ import 'l10n.dart';
 ///   令牌备路, 旧连接兼容不迁移。Slack 走令牌直连官方探活接口。
 /// - 邮箱连接器当前只做连接与账号状态: 令牌不发 Hub, agent 还不能
 ///   经 Octopus 读邮件, 页面文案如实标注, 不冒充已打通。
+/// - 模型 API (OpenAI/Anthropic/Grok/Perplexity) 只是模型凭据,
+///   不是 agent 本体连接, 不带历史会话/任务; Gemini 同口径且旧定义
+///   只留清理, 不进目录。社交平台无官方自带密钥直连路的
+///   (X/Instagram/TikTok/LinkedIn/Reddit) 只占位标注官方 OAuth
+///   即将支持, 不收账号密码、不碰非官方令牌; YouTube 复用 Google
+///   官方 OAuth 只读登录。无合规官方 logo 资产的新条目不放 logo。
 
 enum ThirdPartyAuthKind {
   /// 填密钥/令牌即可真连 (已实现校验)。
@@ -160,6 +166,103 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
         tr('或 User OAuth Token 粘贴到这里。') +
         tr('官方 OAuth 一键登录需要先注册应用, 后续支持。') +
         tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'openai-api',
+    name: 'OpenAI API',
+    description: tr('模型 API 凭据 (非 agent 本体)'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: tr('OpenAI API 密钥'),
+    keyHelp: tr('在 platform.openai.com 的 API keys 页生成密钥后粘贴到这里。') +
+        tr('这是模型 API 凭据, 不是 agent 本体连接, 不带历史会话与任务。') +
+        tr('密钥只存在这台电脑的安全存储里, 不会发给 Hub。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'anthropic-api',
+    name: 'Anthropic API',
+    description: tr('模型 API 凭据 (非 agent 本体)'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: tr('Anthropic API 密钥'),
+    keyHelp: tr('在 console.anthropic.com 的 API Keys 页生成密钥后粘贴到这里。') +
+        tr('这是模型 API 凭据, 不是 agent 本体连接, 不带历史会话与任务。') +
+        tr('密钥只存在这台电脑的安全存储里, 不会发给 Hub。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'grok-api',
+    name: 'Grok API (xAI)',
+    description: tr('模型 API 凭据 (非 agent 本体)'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: tr('Grok API 密钥'),
+    keyHelp: tr('在 console.x.ai 的 API Keys 页生成密钥后粘贴到这里。') +
+        tr('这是模型 API 凭据, 不是 agent 本体连接, 不带历史会话与任务。') +
+        tr('密钥只存在这台电脑的安全存储里, 不会发给 Hub。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'perplexity-api',
+    name: 'Perplexity API',
+    description: tr('模型 API 凭据 (非 agent 本体)'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: tr('Perplexity API 密钥'),
+    keyHelp: tr('在 console.perplexity.ai 的 API Keys 页生成密钥后粘贴到这里。') +
+        tr('这是模型 API 凭据, 不是 agent 本体连接, 不带历史会话与任务。') +
+        tr('密钥只存在这台电脑的安全存储里, 不会发给 Hub。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'youtube',
+    name: 'YouTube',
+    description: tr('频道与视频 (只读)'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: tr('Google OAuth 访问令牌 (备路)'),
+    googleSignIn: true,
+    googleScope: 'openid email profile '
+        'https://www.googleapis.com/auth/youtube.readonly',
+    keyHelp:
+        tr('推荐点「用 Google 登录连接」: 在浏览器登录 Google 账号即可, ') +
+        tr('只申请 YouTube 只读权限, 连上显示邮箱, 可再连第二个 Google 账号。') +
+        tr('也可以粘贴 Google OAuth 访问令牌 (access token) 连接, ') +
+        tr('有效期较短, 过期后重新粘贴。') +
+        tr('粘贴令牌校验需要该 Google Cloud 项目已启用 YouTube Data API v3。') +
+        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'x',
+    name: 'X',
+    description: tr('帖子与账号 (官方 OAuth, 即将支持)'),
+    authKind: ThirdPartyAuthKind.comingSoon,
+    keyHelp: tr('官方接入走 OAuth 授权, 需要先注册开发者应用并完成审核, ') +
+        tr('还不能连接; 不接受粘贴账号密码或非官方令牌。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'instagram',
+    name: 'Instagram',
+    description: tr('帖子与账号 (官方 OAuth, 即将支持)'),
+    authKind: ThirdPartyAuthKind.comingSoon,
+    keyHelp: tr('官方接入走 OAuth 授权, 需要先注册开发者应用并完成审核, ') +
+        tr('还不能连接; 不接受粘贴账号密码或非官方令牌。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'tiktok',
+    name: 'TikTok',
+    description: tr('视频与账号 (官方 OAuth, 即将支持)'),
+    authKind: ThirdPartyAuthKind.comingSoon,
+    keyHelp: tr('官方接入走 OAuth 授权, 需要先注册开发者应用并完成审核, ') +
+        tr('还不能连接; 不接受粘贴账号密码或非官方令牌。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'linkedin',
+    name: 'LinkedIn',
+    description: tr('动态与账号 (官方 OAuth, 即将支持)'),
+    authKind: ThirdPartyAuthKind.comingSoon,
+    keyHelp: tr('官方接入走 OAuth 授权, 需要先注册开发者应用并完成审核, ') +
+        tr('还不能连接; 不接受粘贴账号密码或非官方令牌。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'reddit',
+    name: 'Reddit',
+    description: tr('帖子与社区 (官方 OAuth, 即将支持)'),
+    authKind: ThirdPartyAuthKind.comingSoon,
+    keyHelp: tr('官方接入走 OAuth 授权, 需要先注册开发者应用并完成审核, ') +
+        tr('还不能连接; 不接受粘贴账号密码或非官方令牌。'),
   ),
 ];
 
@@ -711,6 +814,30 @@ String? gmailAccountLabel(Object? data) {
   return null;
 }
 
+/// OpenAI 兼容 models 响应 (data 列表) -> 可用模型数标识。
+String? modelListAccountLabel(Object? data) {
+  if (data is Map && data['data'] is List) {
+    return trf('可用模型 {0} 个', <Object?>[(data['data'] as List).length]);
+  }
+  return null;
+}
+
+/// YouTube channels?mine=true 响应 -> 频道名; 无频道返回 null
+/// (连接本身仍以 HTTP 200 为准)。
+String? youtubeAccountLabel(Object? data) {
+  if (data is Map && data['items'] is List) {
+    final List<dynamic> items = data['items'] as List<dynamic>;
+    if (items.isNotEmpty && items.first is Map) {
+      final Object? snippet = (items.first as Map)['snippet'];
+      if (snippet is Map) {
+        final Object? title = snippet['title'];
+        if (title is String && title.trim().isNotEmpty) return title.trim();
+      }
+    }
+  }
+  return null;
+}
+
 /// 默认校验: 直连对方官方接口, 密钥只进 Authorization 头,
 /// 不进 URL、不进日志。报错文案不带密钥与响应原文。
 Future<String?> verifyThirdPartyKey(
@@ -817,6 +944,64 @@ Future<String?> verifyThirdPartyKey(
         }
         _throwForStatus(def, resp.statusCode);
         return googleAccountLabel(resp.data);
+      case 'openai-api':
+        final Response<dynamic> resp = await client.get<dynamic>(
+          'https://api.openai.com/v1/models',
+          options: Options(
+            headers: <String, String>{'Authorization': 'Bearer $key'},
+          ),
+        );
+        _throwForStatus(def, resp.statusCode);
+        return modelListAccountLabel(resp.data);
+      case 'anthropic-api':
+        final Response<dynamic> resp = await client.get<dynamic>(
+          'https://api.anthropic.com/v1/models',
+          options: Options(
+            headers: <String, String>{
+              'x-api-key': key,
+              'anthropic-version': '2023-06-01',
+            },
+          ),
+        );
+        _throwForStatus(def, resp.statusCode);
+        return modelListAccountLabel(resp.data);
+      case 'grok-api':
+        final Response<dynamic> resp = await client.get<dynamic>(
+          'https://api.x.ai/v1/models',
+          options: Options(
+            headers: <String, String>{'Authorization': 'Bearer $key'},
+          ),
+        );
+        _throwForStatus(def, resp.statusCode);
+        return modelListAccountLabel(resp.data);
+      case 'perplexity-api':
+        // 官方 Orchestrator 模型列表探活, 不发带计费的生成请求。
+        final Response<dynamic> resp = await client.get<dynamic>(
+          'https://api.perplexity.ai/orchestrator/v1/models',
+          options: Options(
+            headers: <String, String>{'Authorization': 'Bearer $key'},
+          ),
+        );
+        _throwForStatus(def, resp.statusCode);
+        return modelListAccountLabel(resp.data);
+      case 'youtube':
+        final Response<dynamic> resp = await client.get<dynamic>(
+          'https://www.googleapis.com/youtube/v3/channels',
+          queryParameters: <String, String>{
+            'part': 'snippet',
+            'mine': 'true',
+          },
+          options: Options(
+            headers: <String, String>{'Authorization': 'Bearer $key'},
+          ),
+        );
+        if (resp.statusCode == 401 || resp.statusCode == 403) {
+          throw ThirdPartyConnectException(
+            tr('Google 拒绝了这个令牌, 访问令牌可能已过期, 请重新获取后粘贴'),
+          );
+        }
+        _throwForStatus(def, resp.statusCode);
+        return youtubeAccountLabel(resp.data);
       default:
         throw ThirdPartyConnectException(trf('{0} 即将支持, 还不能连接', <Object?>[def.name]));
     }
