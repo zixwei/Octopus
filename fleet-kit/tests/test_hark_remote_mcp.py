@@ -201,3 +201,15 @@ def test_hark_non_object_params_rejected_cleanly(hub, method, bad_params):
     body = r.json()
     assert "result" not in body
     assert body["error"]["code"] == -32602
+
+
+@pytest.mark.parametrize(
+    "bad_version", [{"v": 1}, ["2025-03-26"], 1, True, None]
+)
+def test_hark_non_string_protocol_version_negotiates_cleanly(hub, bad_version):
+    # protocolVersion 非字符串 (dict/list 不可哈希) 必须协商回落默认版,
+    # 不得在集合成员判断抛 TypeError 变 500 (#306 B2-R)。
+    r = _mcp(hub, "initialize", {"protocolVersion": bad_version})
+    assert r.status_code == 200, r.text
+    result = r.json()["result"]
+    assert result["protocolVersion"] == "2025-03-26"

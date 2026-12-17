@@ -918,7 +918,8 @@ async def remote_mcp_rpc(request: Request):
         supported_versions = {"2024-11-05", "2025-03-26", "2025-06-18"}
         negotiated_version = (
             requested_version
-            if requested_version in supported_versions
+            if isinstance(requested_version, str)
+            and requested_version in supported_versions
             else PROTOCOL_VERSION
         )
         return JSONResponse(
