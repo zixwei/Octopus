@@ -307,6 +307,8 @@ CREATE TABLE IF NOT EXISTS shared_files (
     storage_name TEXT NOT NULL,
     uploaded_by_kind TEXT NOT NULL DEFAULT 'tenant',
     uploaded_by_agent_id TEXT,
+    project_id TEXT,
+    source_url TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_shared_files_tenant
@@ -1358,6 +1360,15 @@ def init_db() -> None:
             # Owner drag-reorder of project pills: NULL = never ordered
             # (falls back to created_at, after explicitly ordered rows).
             conn.execute("ALTER TABLE projects ADD COLUMN sort_order INTEGER")
+        sf_cols = {
+            r[1] for r in conn.execute("PRAGMA table_info(shared_files)").fetchall()
+        }
+        if sf_cols and "project_id" not in sf_cols:
+            conn.execute("ALTER TABLE shared_files ADD COLUMN project_id TEXT")
+        if sf_cols and "source_url" not in sf_cols:
+            conn.execute(
+                "ALTER TABLE shared_files ADD COLUMN source_url "
+                "TEXT NOT NULL DEFAULT ''")
         bb_cols = {
             r[1] for r in conn.execute("PRAGMA table_info(blackboard_posts)").fetchall()
         }
@@ -2940,6 +2951,20 @@ def audit_head():
     return (row["seq"], row["entry_hash"]) if row else (0, "GENESIS")
 
 
+def _parse_audit_detail(raw):
+    """Stored audit detail as a dict. The server always writes a JSON
+    object; a hand-inserted invalid/non-object detail must not turn
+    audit reads (tenant GET /audit included) into a 500, and its raw
+    text is never echoed back (it could carry a hidden file id).
+    Chain verification re-hashes the marker, so such a row simply
+    fails verification instead of crashing it."""
+    try:
+        detail = json.loads(raw)
+    except (TypeError, ValueError):
+        return {"_unparseable_detail": True}
+    return detail if isinstance(detail, dict) else {"_unparseable_detail": True}
+
+
 def get_audit_entry(seq):
     """One audit entry by seq, or None (checkpoint check in verify_chain)."""
     with connect() as conn:
@@ -2947,7 +2972,7 @@ def get_audit_entry(seq):
     if not row:
         return None
     d = dict(row)
-    d["detail"] = json.loads(d["detail"])
+    d["detail"] = _parse_audit_detail(d["detail"])
     return d
 
 
@@ -2961,7 +2986,7 @@ def list_audit_from_seq(after_seq=0, limit=1000):
     out = []
     for r in rows:
         d = dict(r)
-        d["detail"] = json.loads(d["detail"])
+        d["detail"] = _parse_audit_detail(d["detail"])
         out.append(d)
     return out
 
@@ -4455,36 +4480,177 @@ def last_audit_hash():
     return row["entry_hash"] if row else "GENESIS"
 
 
-def list_audit_for_target(actor, target):
-    """All audit entries of one tenant (actor) about one target, oldest first."""
+def _agent_audit_visibility(actor, agent_id):
+    """SQL fragment + params for the project-material membership
+    boundary on agent audit reads (see list_audit for the口径).
+    Shared by every agent-reachable audit gather so no sibling path
+    (list, per-target timeline/audit-page) can drift from it."""
+    member = ("(SELECT project_id FROM project_members "
+              "WHERE tenant_id = ? AND agent_id = ?)")
+    # File row visible to this agent (plain or member material),
+    # keyed by an id expression; placeholders in textual order:
+    # tenant, then member (tenant, agent).
+    def visible_row(id_expr):
+        return (
+            "EXISTS (SELECT 1 FROM shared_files sf"
+            f" WHERE sf.file_id = {id_expr}"
+            " AND sf.tenant_id = ?"
+            " AND (sf.project_id IS NULL OR sf.project_id = ''"
+            f" OR sf.project_id IN {member}))"
+        )
+    detail_path = (
+        "(CASE WHEN json_valid(detail)"
+        " AND json_type(detail, '$.path') = 'text'"
+        " THEN json_extract(detail, '$.path') END)"
+    )
+    detail_method = (
+        "(CASE WHEN json_valid(detail)"
+        " AND json_type(detail, '$.method') = 'text'"
+        " THEN json_extract(detail, '$.method') END)"
+    )
+    # First path segment after /files/ (the file id), or NULL.
+    fid = (
+        "(CASE WHEN substr(target, 1, 7) = '/files/' THEN"
+        " substr(target, 8,"
+        " CASE WHEN instr(substr(target, 8), '/') > 0"
+        " THEN instr(substr(target, 8), '/') - 1"
+        " ELSE length(substr(target, 8)) END) END)"
+    )
+    file_route = (
+        f"(target = '/files' OR substr(target, 1, 7) = '/files/'"
+        f" OR {detail_path} = '/files'"
+        f" OR substr({detail_path}, 1, 7) = '/files/')"
+    )
+    fragment = (
+        " AND CASE"
+        # file.* entries
+        " WHEN substr(action, 1, 5) = 'file.' THEN CASE"
+        " WHEN NOT json_valid(detail) THEN 0"
+        " WHEN json_type(detail, '$.project_id') = 'text'"
+        " AND json_extract(detail, '$.project_id') <> '' THEN"
+        f" json_extract(detail, '$.project_id') IN {member}"
+        f" ELSE {visible_row('audit_log.target')} END"
+        # request.denied entries
+        " WHEN action = 'request.denied' THEN CASE"
+        " WHEN NOT json_valid(detail) THEN 0"
+        f" WHEN NOT {file_route} THEN 1"
+        f" WHEN {detail_path} IS NOT NULL"
+        f" AND {detail_path} <> target THEN 0"
+        f" WHEN {fid} IS NULL OR {fid} = '' THEN 0"
+        f" WHEN target = '/files/url' AND {detail_method} = 'POST'"
+        " THEN 0"
+        f" ELSE {visible_row(fid)} END"
+        # request.denied.summary entries
+        " WHEN action = 'request.denied.summary' THEN CASE"
+        " WHEN NOT json_valid(detail) THEN 0"
+        " WHEN json_type(detail, '$.route_scope') = 'text'"
+        " AND json_extract(detail, '$.route_scope') = 'files'"
+        " THEN 0"
+        " WHEN COALESCE(json_type(detail, '$.routes'), '')"
+        " <> 'object' THEN 0"
+        " WHEN EXISTS (SELECT 1 FROM json_each("
+        " CASE WHEN json_type(detail, '$.routes') = 'object'"
+        " THEN json_extract(detail, '$.routes') ELSE '{}' END)"
+        " WHERE key = '/files'"
+        " OR substr(key, 1, 7) = '/files/') THEN 0"
+        " ELSE 1 END"
+        " ELSE 1 END"
+    )
+    # Placeholder order: file.* member, file.* row tenant+member,
+    # denied row tenant+member.
+    params = [actor, agent_id, actor, actor, agent_id,
+              actor, actor, agent_id]
+    return fragment, params
+
+
+def list_audit_for_target(actor, target, agent_id=None):
+    """All audit entries of one tenant (actor) about one target,
+    oldest first.
+
+    Agent reads (``agent_id`` given) apply the same material
+    visibility filter as list_audit: gathering by target alone let
+    a fleet task whose id collides with a hidden file id read that
+    material's file.* rows straight out of its timeline/audit-page
+    (B1-R5). Chain fields stay on the returned rows for internal
+    ordering/dedupe/hash recomputation; callers serving an agent
+    must strip seq/prev_hash/entry_hash (and any latest_*/broken_at
+    derived from them) before responding -- timeline/audit_page
+    agent_view does -- or seq gaps count hidden entries exactly."""
+    sql = ("SELECT * FROM audit_log WHERE actor = ? AND target = ?")
+    params = [actor, target]
+    if agent_id is not None:
+        fragment, frag_params = _agent_audit_visibility(actor, agent_id)
+        sql += fragment
+        params += frag_params
+    sql += " ORDER BY seq ASC"
     with connect() as conn:
-        rows = conn.execute(
-            "SELECT * FROM audit_log WHERE actor = ? AND target = ? ORDER BY seq ASC",
-            (actor, target),
-        ).fetchall()
+        rows = conn.execute(sql, params).fetchall()
     out = []
     for r in rows:
         d = dict(r)
-        d["detail"] = json.loads(d["detail"])
+        d["detail"] = _parse_audit_detail(d["detail"])
         out.append(d)
     return out
 
 
-def list_audit(limit=100, actor=None):
+def list_audit(limit=100, actor=None, agent_id=None):
+    """Newest-first audit entries, optionally scoped to one tenant
+    (``actor``).
+
+    Agent keys (``agent_id`` given, ``actor`` is its tenant) get the
+    project-material membership boundary applied in the query, before
+    LIMIT, on every sibling path that can name a material:
+
+    - ``file.*`` entries: a non-empty string ``detail.project_id``
+      decides by current membership; anything else (missing, null,
+      empty, non-string -- shapes the server never writes for a
+      material) resolves against the file row by target and fails
+      closed when no visible row exists. Plain files stay visible.
+    - ``request.denied`` entries on file routes (target or
+      ``detail.path`` is ``/files`` or ``/files/...``): visible only
+      when the file id in the path resolves to a plain file or a
+      material of a project the agent currently belongs to. No file
+      id (``/files``, ``POST /files/url``), a forged/deleted id, a
+      target/path mismatch, or malformed detail all fail closed, so
+      e.g. a member/tenant 409 on an archived material confirms
+      neither its existence nor its timing to a non-member, and a
+      forged-id 404 is indistinguishable (both absent).
+    - ``request.denied.summary`` entries: aggregates cannot be
+      attributed to one material, so file-route summaries
+      (``detail.route_scope = 'files'``, written by the denial
+      limiter's per-scope buckets) and legacy summaries whose
+      ``detail.routes`` contains any ``/files`` route are hidden
+      from agents entirely; malformed summaries fail closed.
+      Non-file summaries stay visible and their counts never move
+      with hidden file-route denials (separate bucket).
+
+    Filtering after LIMIT would leak the exact count and timing of
+    hidden events through short windows, so the visible set is what
+    LIMIT counts. Chain fields (seq/prev_hash/entry_hash) are
+    stripped for agents: seq gaps would count hidden entries just as
+    precisely, and chain verification is tenant/operator work
+    (/audit/verify is tenant-only). Tenant and operator reads
+    (``agent_id`` None) keep the whole log with chain fields."""
+    sql = "SELECT * FROM audit_log"
+    params = []
+    if actor is not None:
+        sql += " WHERE actor = ?"
+        params.append(actor)
+    if agent_id is not None:
+        fragment, frag_params = _agent_audit_visibility(actor, agent_id)
+        sql += fragment
+        params += frag_params
+    sql += " ORDER BY seq DESC LIMIT ?"
+    params.append(limit)
     with connect() as conn:
-        if actor is not None:
-            rows = conn.execute(
-                "SELECT * FROM audit_log WHERE actor = ? ORDER BY seq DESC LIMIT ?",
-                (actor, limit),
-            ).fetchall()
-        else:
-            rows = conn.execute(
-                "SELECT * FROM audit_log ORDER BY seq DESC LIMIT ?", (limit,)
-            ).fetchall()
+        rows = conn.execute(sql, params).fetchall()
     out = []
     for r in rows:
         d = dict(r)
-        d["detail"] = json.loads(d["detail"])
+        d["detail"] = _parse_audit_detail(d["detail"])
+        if agent_id is not None:
+            for field in ("seq", "prev_hash", "entry_hash"):
+                d.pop(field, None)
         out.append(d)
     return out
 
@@ -5552,20 +5718,32 @@ class SharedFileQuotaError(ValueError):
         self.kind = kind
 
 
-def shared_files_usage(tenant_id):
-    """{"file_count", "total_bytes"} for one tenant (0/0 when empty)."""
+def shared_files_usage(tenant_id, agent_id=None):
+    """{"file_count", "total_bytes"} (0/0 when empty).
+
+    Tenant key (agent_id None): the whole tenant. Agent key: only the
+    files that agent may see -- plain tenant files plus materials of
+    projects it currently belongs to, the same membership boundary as
+    the list/search paths, so usage deltas cannot leak the existence,
+    count or size of hidden project materials (incl. ex-member and
+    orphaned materials, whose project_members rows are gone)."""
+    sql = ("SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS total "
+           "FROM shared_files WHERE tenant_id = ?")
+    params = [tenant_id]
+    if agent_id is not None:
+        sql += (" AND (project_id IS NULL OR project_id = '' "
+                "OR project_id IN (SELECT project_id FROM project_members "
+                "WHERE tenant_id = ? AND agent_id = ?))")
+        params += [tenant_id, agent_id]
     with connect() as conn:
-        row = conn.execute(
-            "SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS total "
-            "FROM shared_files WHERE tenant_id = ?",
-            (tenant_id,),
-        ).fetchone()
+        row = conn.execute(sql, params).fetchone()
     return {"file_count": int(row["n"]), "total_bytes": int(row["total"])}
 
 
 def insert_shared_file(file_id, tenant_id, name, content_type, size, sha256,
                        storage_name, uploaded_by_kind, uploaded_by_agent_id,
-                       max_count, max_total_bytes):
+                       max_count, max_total_bytes, project_id=None,
+                       source_url=''):
     """Insert one shared-file row, enforcing the tenant count/byte quotas
     in the same write transaction (BEGIN IMMEDIATE) so two concurrent
     uploads cannot both pass the check and overshoot the quota.
@@ -5588,9 +5766,11 @@ def insert_shared_file(file_id, tenant_id, name, content_type, size, sha256,
             "INSERT INTO shared_files "
             "(file_id, tenant_id, name, content_type, size, sha256, "
             " storage_name, uploaded_by_kind, uploaded_by_agent_id, "
-            " created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " project_id, source_url, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (file_id, tenant_id, name, content_type, size, sha256,
-             storage_name, uploaded_by_kind, uploaded_by_agent_id, now),
+             storage_name, uploaded_by_kind, uploaded_by_agent_id,
+             project_id, source_url or '', now),
         )
         conn.commit()
     return get_shared_file(file_id, tenant_id)
@@ -5607,28 +5787,45 @@ def get_shared_file(file_id, tenant_id):
     return dict(row) if row is not None else None
 
 
-def list_shared_files(tenant_id):
+def list_shared_files(tenant_id, project_id=None):
     with connect() as conn:
-        rows = conn.execute(
-            "SELECT * FROM shared_files WHERE tenant_id = ? "
-            "ORDER BY created_at DESC, file_id DESC",
-            (tenant_id,),
-        ).fetchall()
+        if project_id:
+            rows = conn.execute(
+                "SELECT * FROM shared_files WHERE tenant_id = ? "
+                "AND project_id = ? "
+                "ORDER BY created_at DESC, file_id DESC",
+                (tenant_id, project_id),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM shared_files WHERE tenant_id = ? "
+                "ORDER BY created_at DESC, file_id DESC",
+                (tenant_id,),
+            ).fetchall()
     return [dict(r) for r in rows]
 
 
-def search_shared_files(tenant_id, pattern, limit=20):
+def search_shared_files(tenant_id, pattern, limit=20, agent_id=None):
     """Shared files whose display name matches `pattern` (a LIKE pattern
-    with ESCAPE '\\'), newest first. Tenant-scoped like every file-library
-    read: the library is shared by the whole tenant, so an agent key sees
-    the same files as the tenant key (GET /files parity)."""
+    with ESCAPE '\\'), newest first. Tenant key (agent_id None) searches
+    the whole tenant; an agent key sees plain tenant files plus materials
+    of projects it currently belongs to -- the same membership boundary
+    as GET /files, so search never leaks a project material's existence
+    or metadata to a non-member (incl. ex-member / orphaned material,
+    whose project_members rows are gone). Filtering happens in the query,
+    before LIMIT, so counts and has_more cannot leak either."""
+    sql = ("SELECT * FROM shared_files WHERE tenant_id = ? "
+           "AND name LIKE ? ESCAPE '\\' ")
+    params = [tenant_id, pattern]
+    if agent_id is not None:
+        sql += ("AND (project_id IS NULL OR project_id = '' "
+                "OR project_id IN (SELECT project_id FROM project_members "
+                "WHERE tenant_id = ? AND agent_id = ?)) ")
+        params += [tenant_id, agent_id]
+    sql += "ORDER BY created_at DESC, file_id DESC LIMIT ?"
+    params.append(limit)
     with connect() as conn:
-        rows = conn.execute(
-            "SELECT * FROM shared_files WHERE tenant_id = ? "
-            "AND name LIKE ? ESCAPE '\\' "
-            "ORDER BY created_at DESC, file_id DESC LIMIT ?",
-            (tenant_id, pattern, limit),
-        ).fetchall()
+        rows = conn.execute(sql, params).fetchall()
     return [dict(r) for r in rows]
 
 

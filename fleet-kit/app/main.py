@@ -33,7 +33,7 @@ Endpoints (all except /health require X-API-Key; /ops/* take the operator key):
                             files by name (type=file); tenant key sees
                             its tenant, an agent key only tasks it
                             participates in and group chats it is a
-                            member of (files tenant-scoped for both);
+                            member of (files mirror GET /files);
                             limit is per type
   POST /tasks/{id}/status   move a task (submitted->working->completed/failed/cancelled;
                             agent keys: assignee, or creator for cancel; 409 on a lost race)
@@ -246,6 +246,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import math
 import random
 import re
 import secrets
@@ -255,6 +256,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, StrictBool
@@ -579,12 +581,18 @@ def _write_denial(request: Request, exc: HTTPException) -> None:
     else:
         actor, who = UNAUTHENTICATED_ACTOR, {"kind": None, "agent_id": None}
     source = _source(request)
+    route = _route_template(request)
     write, summaries = denial_limiter.decide(
         actor=actor,
         principal=who,
         source=source,
         status=exc.status_code,
-        route=_route_template(request),
+        route=route,
+        # File routes bucket separately so denial summaries never
+        # mix hidden-material refusals into agent-visible counts
+        # (storage.list_audit hides file-scope summaries from agents).
+        scope="files" if route == "/files"
+        or route.startswith("/files/") else "other",
     )
     _write_summaries(summaries)
     if not write:
@@ -608,6 +616,29 @@ async def audited_http_exception_handler(request: Request, exc: StarletteHTTPExc
     if isinstance(exc, HTTPException) and exc.status_code in AUDITED_DENIALS:
         await run_in_threadpool(_record_denial, request, exc)
     return await http_exception_handler(request, exc)
+
+
+def _json_safe(value):
+    """Validation-error payloads echo caller input; non-finite floats
+    (1e999 / Infinity / NaN in a JSON body) are not JSON-serializable
+    and used to turn the 422 into a 500 while rendering. Replace them
+    (and other non-JSON values) with their text form, recursively."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return repr(value)
+    if isinstance(value, dict):
+        return {str(k): _json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(v) for v in value]
+    if isinstance(value, (str, int, float, bool)) or value is None:
+        return value
+    return str(value)
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(request: Request,
+                                       exc: RequestValidationError):
+    return JSONResponse(status_code=422,
+                        content={"detail": _json_safe(exc.errors())})
 
 
 @app.exception_handler(db.PoolExhausted)
@@ -2520,12 +2551,28 @@ def fleet_task_ledger(task_id: str, auth=Depends(require_api_key)):
                                              task_id=task_id)}
 
 
-def _timeline_payload(tenant_id, task_id, fleet_task_obj=None):
+def _strip_audit_chain_fields(rows):
+    """Agent-bound audit rows without global chain fields: seq gaps
+    count hidden entries exactly (B1-R5). Rows are already
+    visibility-filtered, de-duplicated and seq-sorted by the caller;
+    the builders' agent_view omits the derived latest_*/broken_at
+    keys as the second line."""
+    return [{k: v for k, v in row.items()
+             if k not in ("seq", "prev_hash", "entry_hash")}
+            for row in rows]
+
+
+def _timeline_payload(tenant_id, task_id, fleet_task_obj=None,
+                      agent_id=None):
     """Merge ledger + deliveries + fleet lease/attempts + heartbeat
     (current row and append-only history) + audit + cost for one task
     (Buildathon #b9f7g0). A hub task linked to a fleet task picks up
     the fleet side automatically; ledger, audit, cost and heartbeat
-    history rows are gathered under both ids and de-duplicated."""
+    history rows are gathered under both ids and de-duplicated.
+    Agent callers (``agent_id`` given) get audit rows through the
+    material-visibility filter and no chain fields: gathering by
+    target alone exposed hidden material rows to a colliding fleet
+    task id and global seq bracket-counted hidden events (B1-R5)."""
     board = fleet_service.read_board(tenant_id)
     links = db.list_fleet_task_links(tenant_id)  # fleet_id -> hub_id
     fleet_task = None
@@ -2559,7 +2606,8 @@ def _timeline_payload(tenant_id, task_id, fleet_task_obj=None):
             delivery_rows[row["delivery_id"]] = row
     audit_rows = {}
     for target in targets:
-        for row in db.list_audit_for_target(tenant_id, target):
+        for row in db.list_audit_for_target(tenant_id, target,
+                                            agent_id=agent_id):
             audit_rows[row["seq"]] = row
     cost_rows = {}
     for target in targets:
@@ -2572,6 +2620,9 @@ def _timeline_payload(tenant_id, task_id, fleet_task_obj=None):
     for target in targets:
         for row in db.list_heartbeat_history(tenant_id, task_id=target):
             history_rows[row["seq"]] = row
+    audit_sorted = sorted(audit_rows.values(), key=lambda r: r["seq"])
+    if agent_id is not None:
+        audit_sorted = _strip_audit_chain_fields(audit_sorted)
     return timeline_service.build_timeline(
         task_id=task_id,
         ledger=sorted(ledger_rows.values(), key=lambda r: r["seq"]),
@@ -2580,8 +2631,9 @@ def _timeline_payload(tenant_id, task_id, fleet_task_obj=None):
         heartbeat=heartbeat,
         heartbeat_history=sorted(history_rows.values(),
                                  key=lambda r: r["seq"]),
-        audit_entries=sorted(audit_rows.values(), key=lambda r: r["seq"]),
+        audit_entries=audit_sorted,
         cost_entries=list(cost_rows.values()),
+        agent_view=agent_id is not None,
     )
 
 
@@ -2594,7 +2646,8 @@ def task_timeline(task_id: str, auth=Depends(require_api_key)):
     agent_id = auth.get("agent_id")
     if agent_id is not None and not _is_task_participant(task, agent_id):
         raise HTTPException(status_code=404, detail="task not found")
-    return _timeline_payload(auth["tenant_id"], task_id)
+    return _timeline_payload(auth["tenant_id"], task_id,
+                             agent_id=agent_id)
 
 
 @app.get("/fleet/tasks/{task_id}/timeline")
@@ -2612,7 +2665,8 @@ def fleet_task_timeline(task_id: str, auth=Depends(require_api_key)):
         parties.update(a.role for a in t.attempts)
         if role not in parties:
             raise HTTPException(status_code=404, detail="task not found")
-    return _timeline_payload(auth["tenant_id"], task_id, fleet_task_obj=t)
+    return _timeline_payload(auth["tenant_id"], task_id, fleet_task_obj=t,
+                             agent_id=agent_id)
 
 
 def _audit_page_payload(auth, task_id, fleet_task_obj=None):
@@ -2622,8 +2676,11 @@ def _audit_page_payload(auth, task_id, fleet_task_obj=None):
     verdict follows the /audit/verify split: tenant keys get the
     whole-chain verdict reduced to ok/broken_at_seq; agent keys get
     a per-task-entry recomputation so an agent cannot trigger a
-    full-chain scan through this page."""
+    full-chain scan through this page. Agent audit rows go through
+    the material-visibility filter and carry no chain fields
+    (B1-R5, same口径 as _timeline_payload)."""
     tenant_id = auth["tenant_id"]
+    agent_id = auth.get("agent_id")
     fleet_id = fleet_task_obj.id if fleet_task_obj is not None else None
     if fleet_id is None:
         links = db.list_fleet_task_links(tenant_id)
@@ -2642,7 +2699,8 @@ def _audit_page_payload(auth, task_id, fleet_task_obj=None):
             ledger_rows[row["seq"]] = row
         for row in db.list_deliveries(tenant_id, task_id=target):
             delivery_rows[row["delivery_id"]] = row
-        for row in db.list_audit_for_target(tenant_id, target):
+        for row in db.list_audit_for_target(tenant_id, target,
+                                            agent_id=agent_id):
             audit_rows[row["seq"]] = row
         for row in db.list_cost_entries(tenant_id, task_id=target,
                                         limit=None):
@@ -2651,7 +2709,7 @@ def _audit_page_payload(auth, task_id, fleet_task_obj=None):
         **row,
         "hash_ok": audit.entry_hash_matches(row),
     } for row in sorted(audit_rows.values(), key=lambda r: r["seq"])]
-    if auth.get("agent_id") is None:
+    if agent_id is None:
         _flush_denials()
         verdict = audit.verify_chain()
         chain_result = {"ok": verdict["ok"]}
@@ -2661,11 +2719,15 @@ def _audit_page_payload(auth, task_id, fleet_task_obj=None):
     else:
         chain_result = audit.verify_task_entries(audit_sorted)
         chain_scope = "task_entries"
+        # Hash recomputation needed the stored chain fields; the
+        # agent-bound rows must not carry them out (B1-R5).
+        audit_sorted = _strip_audit_chain_fields(audit_sorted)
     # Timeline read model contributes attempts, the full event export
     # (router events included) and the result snapshot. It re-gathers
     # the same rows; the overlap is deliberate so the two read models
     # can never disagree about linkage or visibility inputs.
-    timeline = _timeline_payload(tenant_id, task_id, fleet_task_obj)
+    timeline = _timeline_payload(tenant_id, task_id, fleet_task_obj,
+                                 agent_id=agent_id)
     return audit_page_service.build_audit_page(
         task_id=task_id,
         ledger=sorted(ledger_rows.values(), key=lambda r: r["seq"]),
@@ -2676,6 +2738,7 @@ def _audit_page_payload(auth, task_id, fleet_task_obj=None):
         chain_scope=chain_scope,
         timeline=timeline,
         nexus=nexus_service.nexus_status(tenant_id),
+        agent_view=agent_id is not None,
     )
 
 
@@ -2877,7 +2940,8 @@ def global_search(q: str = Query(default="", max_length=200),
     group-chat messages and shared files by display name (type=file).
     A tenant key searches its whole tenant; an agent key only tasks it
     participates in and group chats it is a current member of, while
-    files stay tenant-scoped for both keys (GET /files parity) -- the
+    files mirror GET /files (plain tenant files for both keys, project
+    materials only for current members / the tenant key) -- the
     same isolation as the read routes, so a hit can never leak a title
     or snippet the caller could not open. Blank q returns no results;
     unknown types are a 400."""
@@ -3673,7 +3737,8 @@ def task_correlation(task_id: str, auth=Depends(require_api_key)):
     agent_id = auth.get("agent_id")
     if agent_id is not None and not _is_task_participant(task, agent_id):
         raise HTTPException(status_code=404, detail="task not found")
-    return audit.correlate_task(auth["tenant_id"], task_id)
+    return audit.correlate_task(auth["tenant_id"], task_id,
+                                agent_id=agent_id)
 
 
 # --- T10 budgets ---
@@ -4457,29 +4522,101 @@ def advance_group_collab_run(chat_id: str, run_id: str,
 # directory, metadata in the shared_files table.
 
 
-def _file_call(fn, *args):
+def _file_call(fn, *args, **kwargs):
     try:
-        return fn(*args)
+        return fn(*args, **kwargs)
     except shared_file_service.FileLibraryError as exc:
         raise HTTPException(status_code=exc.status, detail=exc.message)
 
 
+def _require_file_project(auth, project_id):
+    """Project materials: project must exist in tenant, agent callers
+    must be members, archived projects are read-only for uploads."""
+    if not project_id:
+        return None
+    proj = db.get_project(auth["tenant_id"], project_id)
+    if not proj:
+        raise HTTPException(status_code=404, detail="project not found")
+    agent_id = auth.get("agent_id")
+    if agent_id is not None and agent_id not in proj["member_agent_ids"]:
+        raise HTTPException(status_code=403,
+                            detail="not a member of this project")
+    return proj
+
+
+def _visible_file_row(auth, file_id, for_delete=False):
+    """One file row the caller may touch. Project materials keep their
+    membership boundary on every sibling path (get/download/delete),
+    not only upload/list: a non-member agent (incl. ex-member and
+    cross-project) and an orphaned material (project deleted) are a
+    404, same as a foreign tenant id, so existence does not leak.
+    Archived projects are read-only: delete is 409 for member and
+    owner alike. Plain tenant files stay tenant-shared."""
+    row = _file_call(shared_file_service.get_file, auth["tenant_id"], file_id)
+    project_id = row.get("project_id")
+    if project_id:
+        proj = db.get_project(auth["tenant_id"], project_id)
+        agent_id = auth.get("agent_id")
+        if agent_id is not None and (
+                not proj or agent_id not in proj["member_agent_ids"]):
+            raise HTTPException(
+                status_code=404,
+                detail="文件不存在或不属于当前租户")
+        if for_delete and proj is not None and proj.get("archived"):
+            raise HTTPException(
+                status_code=409,
+                detail="project is archived and read-only; "
+                       "unarchive before deleting")
+    return row
+
+
 @app.get("/files")
-def list_shared_files(auth=Depends(require_api_key)):
+def list_shared_files(project_id: str = Query(default=""),
+                      auth=Depends(require_api_key)):
     """This tenant's files (newest first) + usage + the enforced limits,
-    so clients render the real caps instead of hard-coding them."""
-    return shared_file_service.list_files(auth["tenant_id"])
+    so clients render the real caps instead of hard-coding them.
+    ?project_id= narrows to one project's materials."""
+    _require_file_project(auth, project_id or None)
+    agent_id = auth.get("agent_id")
+    result = shared_file_service.list_files(
+        auth["tenant_id"], project_id=project_id or None,
+        agent_id=agent_id)
+    if agent_id is not None and not project_id:
+        # Unfiltered list for agents: plain tenant files plus materials
+        # of projects the agent currently belongs to -- never other
+        # projects' materials. Tenant/owner key sees all.
+        member_cache = {}
+
+        def _visible(meta):
+            pid = meta.get("project_id")
+            if not pid:
+                return True
+            if pid not in member_cache:
+                proj = db.get_project(auth["tenant_id"], pid)
+                member_cache[pid] = bool(
+                    proj and agent_id in proj["member_agent_ids"])
+            return member_cache[pid]
+
+        result = {**result,
+                  "files": [f for f in result["files"] if _visible(f)]}
+    return result
 
 
 @app.post("/files", status_code=201)
 async def upload_shared_file(request: Request,
                              name: str = Query(default=""),
+                             project_id: str = Query(default=""),
                              auth=Depends(require_api_key)):
     """Upload one file as the raw request body; the display name rides
     in ?name= and the declared type in Content-Type. The body streams
     to a temp file in the tenant directory with a hard byte counter --
     an over-limit upload is refused mid-stream (413, Chinese) and the
     temp bytes are removed, so nothing partial ever lands."""
+    proj = _require_file_project(auth, project_id or None)
+    if proj is not None and proj.get("archived"):
+        raise HTTPException(
+            status_code=409,
+            detail="project is archived and read-only; unarchive before uploading")
     try:
         clean_name = shared_file_service.sanitize_filename(name)
         shared_file_service.check_extension(clean_name)
@@ -4507,22 +4644,64 @@ async def upload_shared_file(request: Request,
     except Exception:
         temp_path.unlink(missing_ok=True)
         raise
+    # Membership/archived rechecked at finalize: a long upload racing
+    # a removal or archive must not land in the project.
+    try:
+        proj = _require_file_project(auth, project_id or None)
+        if proj is not None and proj.get("archived"):
+            raise HTTPException(
+                status_code=409,
+                detail="project is archived and read-only; "
+                       "unarchive before uploading")
+    except HTTPException:
+        temp_path.unlink(missing_ok=True)
+        raise
     meta = await run_in_threadpool(
-        _file_call, shared_file_service.finalize_upload, auth, clean_name,
-        content_type, temp_path, size, digest.hexdigest())
+        lambda: _file_call(
+            shared_file_service.finalize_upload, auth, clean_name,
+            content_type, temp_path, size, digest.hexdigest(),
+            project_id=project_id or None))
     audit.record(auth["tenant_id"], "file.upload", meta["file_id"], {
         "tenant_id": auth["tenant_id"],
         "principal": audit.principal(auth),
         "name": meta["name"], "size": meta["size"],
         "content_type": meta["content_type"], "sha256": meta["sha256"],
+        "project_id": meta.get("project_id"),
+    })
+    return meta
+
+
+class WebMaterialIn(BaseModel):
+    url: str = Field(..., min_length=1, max_length=2048)
+    title: str = Field(default="", max_length=180)
+    project_id: str = Field(default="", max_length=128)
+
+
+@app.post("/files/url", status_code=201)
+def create_web_material(body: WebMaterialIn,
+                        auth=Depends(require_api_key)):
+    """Add a web page as project material by URL. The Hub stores the
+    link only and never fetches it (no SSRF); http/https, no embedded
+    credentials, no local/private literal hosts."""
+    proj = _require_file_project(auth, body.project_id or None)
+    if proj is not None and proj.get("archived"):
+        raise HTTPException(
+            status_code=409,
+            detail="project is archived and read-only; unarchive before uploading")
+    meta = _file_call(shared_file_service.create_web_material, auth,
+                      body.url, body.title, body.project_id or None)
+    audit.record(auth["tenant_id"], "file.url", meta["file_id"], {
+        "tenant_id": auth["tenant_id"],
+        "principal": audit.principal(auth),
+        "name": meta["name"], "project_id": meta.get("project_id"),
+        "source_url": (meta.get("source_url") or "").split("?")[0].split("#")[0],
     })
     return meta
 
 
 @app.get("/files/{file_id}")
 def get_shared_file(file_id: str, auth=Depends(require_api_key)):
-    row = _file_call(shared_file_service.get_file, auth["tenant_id"], file_id)
-    return shared_file_service.public(row)
+    return shared_file_service.public(_visible_file_row(auth, file_id))
 
 
 @app.get("/files/{file_id}/download")
@@ -4530,12 +4709,14 @@ def download_shared_file(file_id: str, auth=Depends(require_api_key)):
     """Download by id only -- the display name never becomes a path.
     Always an attachment served as application/octet-stream with
     nosniff, whatever type was declared at upload."""
+    _visible_file_row(auth, file_id)
     row, path = _file_call(
         shared_file_service.download_path, auth["tenant_id"], file_id)
     audit.record(auth["tenant_id"], "file.download", file_id, {
         "tenant_id": auth["tenant_id"],
         "principal": audit.principal(auth),
         "name": row["name"], "size": row["size"],
+        "project_id": row.get("project_id"),
     })
     return FileResponse(
         path,
@@ -4550,12 +4731,14 @@ def download_shared_file(file_id: str, auth=Depends(require_api_key)):
 
 @app.delete("/files/{file_id}")
 def delete_shared_file(file_id: str, auth=Depends(require_api_key)):
+    _visible_file_row(auth, file_id, for_delete=True)
     meta = _file_call(
         shared_file_service.delete_file, auth["tenant_id"], file_id)
     audit.record(auth["tenant_id"], "file.delete", file_id, {
         "tenant_id": auth["tenant_id"],
         "principal": audit.principal(auth),
         "name": meta["name"], "size": meta["size"],
+        "project_id": meta.get("project_id"),
     })
     return {"deleted": True, "file_id": file_id}
 
@@ -5091,7 +5274,14 @@ def list_audit(
     # T08: audit entries are scoped to the caller's tenant (actor is the
     # tenant id). The chain itself is still verified whole in /audit/verify.
     _flush_denials()  # summaries of closed denial windows show up right away
-    return audit.list_audit(limit, actor=auth["tenant_id"])
+    # Project-material membership boundary applies to audit too: a
+    # non-member agent must not learn a hidden material's id/name/size
+    # -- or, via short limit windows and seq gaps, the count/timing of
+    # hidden file.* events. The storage query filters before LIMIT
+    # and strips chain fields for agent keys; the tenant key still
+    # sees the whole log with the chain.
+    return audit.list_audit(limit, actor=auth["tenant_id"],
+                            agent_id=auth.get("agent_id"))
 
 
 @app.get("/audit/verify")

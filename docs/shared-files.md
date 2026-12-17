@@ -58,3 +58,39 @@ python3 fleet-kit/scripts/agent_connect.py files delete <file_id> --state ~/.oct
 
 download 会先校验 sha256 与 Hub 元数据一致才落盘, 默认不覆盖已有
 文件 (`--force` 才覆盖)。
+
+## 项目材料与网页链接
+
+项目看板「项目材料」区复用同一文件库: 上传时带 `project_id`,
+列表 `GET /files?project_id=<id>` 只看该项目材料; agent 必须是项目
+成员, 归档项目只读。文档、图片、视频走同一类型白名单与大小上限。
+
+网页材料 `POST /files/url` body `{url, title, project_id}`: 只收
+http/https, 拒绝带账号密码、本机/内网字面地址; Hub 只存链接材料
+(.url) 不抓取网页, 无 SSRF 面。材料列表可预览 (图片/链接) 与下载。
+
+成员边界在所有路径一致: 非成员 agent (含被移出成员、跨项目) 在
+无过滤列表与全局搜索 (GET /search?types=file) 里看不到项目材料,
+列表 usage (file_count/total_bytes) 对 agent 只按可见集计算 (普通
+文件 + 当前成员项目材料), 不随隐藏材料增删变化; 审计日志
+(GET /audit) 对 agent 先按可见集过滤再取 limit 条且不返回链字段
+(seq/entry_hash/prev_hash), 隐藏材料的 file.* 事件不泄露 id/名称/
+大小, 也不泄露计数与时序; 文件路由的拒绝条目 (request.denied,
+如归档材料删除 409) 同样按材料可见性过滤, 无法解析到可见材料的
+一律不对 agent 显示 (伪造 id 的 404 与隐藏材料不可区分), 文件路由
+的拒绝汇总 (request.denied.summary) 不对 agent 显示且与非文件路由
+分桶计数, 非文件汇总计数不随隐藏材料拒绝变化; 任务 timeline 与
+audit-page (hub 与 fleet 两形) 按 target 汇集审计行时对 agent 套用
+同一可见性过滤 (fleet 任务 id 与隐藏 file_id 碰撞也读不到材料行)
+且不返回链字段 (seq/latest_seq/latest_hash/broken_at_seq, 仅保留
+hash_ok 布尔), 全局 seq 缺口不能用来括号计数隐藏事件; 租户 key
+仍为租户全量并保留链字段。
+按 id 读取/下载/删除一律 404 (与跨租户
+同口径, 不泄露存在); 项目删除后孤儿材料 agent 同样 404, 租户 key
+可清理。归档项目删除材料 409 (成员与租户 key 一致), 读取/下载仍可。
+网页链接主机按浏览器解析方式规范化后判定 (百分号编码、全角、
+尾点、WHATWG IPv4 整数/八进制/十六进制形式、*.localhost), 端口
+须 1-65535; IP 字面地址须为全局单播, 组播/保留地址拒绝,
+IPv4-mapped/translated 与 NAT64 (64:ff9b::/96、64:ff9b:1::/48)
+内嵌 IPv4 按内嵌地址判定。注意: 这是字面地址检查, Hub 不做 DNS 解析, 域名解析到
+内网地址 (如通配 DNS) 不在本检查范围, 打开链接前仍须自行确认。

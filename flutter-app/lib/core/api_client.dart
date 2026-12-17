@@ -517,8 +517,12 @@ class ApiClient {
   }
 
   /// 共享文件库: GET /files (列表 + 已用额度 + Hub 上限)。
-  Future<SharedFilesSnapshot> listSharedFiles() async {
-    final Map<String, dynamic> data = await get('/files');
+  Future<SharedFilesSnapshot> listSharedFiles({String? projectId}) async {
+    final Map<String, dynamic> data = await get('/files',
+        queryParameters: <String, dynamic>{
+          if (projectId != null && projectId.isNotEmpty)
+            'project_id': projectId,
+        });
     return SharedFilesSnapshot.fromJson(data);
   }
 
@@ -529,11 +533,16 @@ class ApiClient {
     required String name,
     required Uint8List bytes,
     required String contentType,
+    String? projectId,
   }) async {
     final Response<dynamic> response = await _request(
       () => _dio.post<dynamic>(
         '/files',
-        queryParameters: <String, dynamic>{'name': name},
+        queryParameters: <String, dynamic>{
+          'name': name,
+          if (projectId != null && projectId.isNotEmpty)
+            'project_id': projectId,
+        },
         data: Stream<List<int>>.fromIterable(<List<int>>[bytes]),
         options: Options(
           headers: <String, dynamic>{
@@ -544,6 +553,24 @@ class ApiClient {
       ),
     );
     return SharedFile.fromJson(asJsonMap(response.data));
+  }
+
+  /// POST /files/url: 网页材料按 URL 导入 (Hub 只存链接不抓取)。
+  Future<SharedFile> importWebMaterial({
+    required String url,
+    String title = '',
+    String? projectId,
+  }) async {
+    final Map<String, dynamic> data = await post(
+      '/files/url',
+      data: <String, dynamic>{
+        'url': url,
+        'title': title,
+        if (projectId != null && projectId.isNotEmpty)
+          'project_id': projectId,
+      },
+    );
+    return SharedFile.fromJson(data);
   }
 
   /// GET /files/{id}/download: 按 id 下载原始字节。
