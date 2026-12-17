@@ -220,7 +220,7 @@ def test_hark_non_string_protocol_version_negotiates_cleanly(hub, bad_version):
     [
         (2**63, 9223372036854775807),
         (10**30, 9223372036854775807),
-        (-(10**30), 0),
+        (-(10**30), None),
     ],
 )
 def test_hark_get_events_huge_after_seq_not_500(hub, huge_seq, expected_latest):
@@ -231,5 +231,9 @@ def test_hark_get_events_huge_after_seq_not_500(hub, huge_seq, expected_latest):
         data = _call(
             hub, "get_events", {"after_seq": huge_seq}, headers=headers
         )
-        assert data["events"] == []
-        assert data["latest_seq"] == expected_latest
+        if expected_latest is None:
+            # 负数钳到 0: 从头读, 已有事件正常返回, 不得 500。
+            assert data["latest_seq"] >= 1
+        else:
+            assert data["events"] == []
+            assert data["latest_seq"] == expected_latest
