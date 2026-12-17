@@ -97,6 +97,69 @@ List<String> mergeReorderedIds(List<String> fullIds, List<String> visibleIds,
   ];
 }
 
+/// 三栏拖动调宽的边界: 左右栏各自最小/最大, 中间主聊保底宽度。
+const double kPaneMinWidth = 220;
+const double kContactsMaxWidth = 480;
+const double kBoardMaxWidth = 520;
+const double kCenterMinWidth = 360;
+
+/// 把期望宽度夹进 [min, max], 且不挤占中间主聊的保底宽度。
+/// totalWidth 为三栏区总宽, otherWidth 为另一侧栏宽, gaps 为间隙总宽。
+double clampPaneWidth({
+  required double desired,
+  required double maxWidth,
+  required double totalWidth,
+  required double otherWidth,
+  required double gaps,
+}) {
+  final double room = totalWidth - otherWidth - gaps - kCenterMinWidth;
+  final double hi = maxWidth < room ? maxWidth : room;
+  if (hi <= kPaneMinWidth) return kPaneMinWidth;
+  if (!desired.isFinite) return kPaneMinWidth;
+  return desired.clamp(kPaneMinWidth, hi).toDouble();
+}
+
+/// 存储/外部传入的栏宽先消毒: 非有限回退默认, 其余夹进 [最小, 各自最大]。
+/// boardWidth 计算 otherWidth 时必须用消毒后的 contacts, 不能用原始存储值,
+/// 否则损坏的 contacts=100 会放大 board 的 room, 把中栏压到保底以下 (F1)。
+double sanitizePaneWidth(double? value, double fallback, double maxWidth) {
+  final double v = (value == null || !value.isFinite) ? fallback : value;
+  return v.clamp(kPaneMinWidth, maxWidth).toDouble();
+}
+
+/// 三栏宽度组合定版: 先消毒两侧, board 对消毒后的 contacts 钳制,
+/// contacts 再对定版 board 钳制。总宽够时中栏 >= kCenterMinWidth。
+({double contacts, double board}) resolvePaneWidths({
+  required double totalWidth,
+  required double gaps,
+  required bool boardOpen,
+  required double? contactsOverride,
+  required double? boardOverride,
+  required double defaultContacts,
+  required double defaultBoard,
+}) {
+  final double contactsSeed =
+      sanitizePaneWidth(contactsOverride, defaultContacts, kContactsMaxWidth);
+  final double board = boardOpen
+      ? clampPaneWidth(
+          desired:
+              sanitizePaneWidth(boardOverride, defaultBoard, kBoardMaxWidth),
+          maxWidth: kBoardMaxWidth,
+          totalWidth: totalWidth,
+          otherWidth: contactsSeed,
+          gaps: gaps,
+        )
+      : defaultBoard;
+  final double contacts = clampPaneWidth(
+    desired: contactsSeed,
+    maxWidth: kContactsMaxWidth,
+    totalWidth: totalWidth,
+    otherWidth: boardOpen ? board : 0,
+    gaps: gaps,
+  );
+  return (contacts: contacts, board: board);
+}
+
 String taskStatusLabel(String status) {
   switch (status) {
     case 'submitted':
@@ -229,6 +292,9 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
   String _query = '';
   /// 全局看板抽屉展开覆盖: null 时宽屏 (>=980) 默认展开, 窄屏默认收起。
   bool? _boardVisibleOverride;
+  // 三栏拖动调宽: null = 默认宽度; 拖动后存本地, 重启恢复。
+  double? _contactsWidthOverride;
+  double? _boardWidthOverride;
   bool _onlyUnread = false;
   Map<String, Map<String, dynamic>> _unread = <String, Map<String, dynamic>>{};
   int _unreadTotal = 0;
@@ -273,11 +339,14 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
     final Map<String, String> vendors = await store.readVendorMap();
     final Map<String, String> roles = await store.readRoleMap();
     final String slot = await store.readMainSlot();
+    final Map<String, double> paneWidths = await store.readPaneWidths();
     if (!mounted) return;
     setState(() {
       _vendorMap = vendors;
       _roleMap = roles;
       _mainSlotId = slot;
+      _contactsWidthOverride = paneWidths['contacts'];
+      _boardWidthOverride = paneWidths['board'];
     });
   }
 
@@ -1091,6 +1160,13 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
     await _refresh();
   }
 
+  void _persistPaneWidths() {
+    unawaited(ref.read(vendorStoreProvider).writePaneWidths(<String, double>{
+      if (_contactsWidthOverride != null) 'contacts': _contactsWidthOverride!,
+      if (_boardWidthOverride != null) 'board': _boardWidthOverride!,
+    }));
+  }
+
   @override
   Widget build(BuildContext context) {
     final Agent? slot = _agentById(_mainSlotId);
@@ -1112,12 +1188,25 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
               builder: (BuildContext context, BoxConstraints constraints) {
                 final bool wide = constraints.maxWidth >= 980;
                 final bool boardOpen = _boardVisibleOverride ?? wide;
-                final double contactsWidth = boardOpen
+                final double gap = boardOpen ? AppSpacing.md : AppSpacing.lg;
+                final double gaps = boardOpen ? gap * 2 : gap;
+                final double defaultBoard =
+                    constraints.maxWidth >= 1160 ? 304 : 284;
+                final double defaultContacts = boardOpen
                     ? (constraints.maxWidth >= 1160 ? 316 : 292)
                     : 324;
-                final double boardWidth =
-                    constraints.maxWidth >= 1160 ? 304 : 284;
-                final double gap = boardOpen ? AppSpacing.md : AppSpacing.lg;
+                final ({double contacts, double board}) paneWidths =
+                    resolvePaneWidths(
+                  totalWidth: constraints.maxWidth,
+                  gaps: gaps,
+                  boardOpen: boardOpen,
+                  contactsOverride: _contactsWidthOverride,
+                  boardOverride: _boardWidthOverride,
+                  defaultContacts: defaultContacts,
+                  defaultBoard: defaultBoard,
+                );
+                final double boardWidth = paneWidths.board;
+                final double contactsWidth = paneWidths.contacts;
                 return Row(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: <Widget>[
@@ -1134,7 +1223,23 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                         ),
                       ),
                     ),
-                    SizedBox(width: gap),
+                    _PaneDivider(
+                      width: gap,
+                      onDrag: (double dx) => setState(() {
+                        _contactsWidthOverride = clampPaneWidth(
+                          desired: contactsWidth + dx,
+                          maxWidth: kContactsMaxWidth,
+                          totalWidth: constraints.maxWidth,
+                          otherWidth: boardOpen ? boardWidth : 0,
+                          gaps: gaps,
+                        );
+                      }),
+                      onDragEnd: _persistPaneWidths,
+                      onReset: () => setState(() {
+                        _contactsWidthOverride = null;
+                        _persistPaneWidths();
+                      }),
+                    ),
                     Expanded(
                       child: GlassPanel(
                         padding: EdgeInsets.zero,
@@ -1173,7 +1278,23 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                       ),
                     ),
                     if (boardOpen) ...<Widget>[
-                      SizedBox(width: gap),
+                      _PaneDivider(
+                        width: gap,
+                        onDrag: (double dx) => setState(() {
+                          _boardWidthOverride = clampPaneWidth(
+                            desired: boardWidth - dx,
+                            maxWidth: kBoardMaxWidth,
+                            totalWidth: constraints.maxWidth,
+                            otherWidth: contactsWidth,
+                            gaps: gaps,
+                          );
+                        }),
+                        onDragEnd: _persistPaneWidths,
+                        onReset: () => setState(() {
+                          _boardWidthOverride = null;
+                          _persistPaneWidths();
+                        }),
+                      ),
                       SizedBox(
                         width: boardWidth,
                         child: GlassPanel(
@@ -3793,6 +3914,70 @@ class _ProjectPill extends StatelessWidget {
           style: theme.textTheme.labelSmall?.copyWith(
             color: selected ? Colors.white : theme.textTheme.bodyMedium?.color,
             fontWeight: FontWeight.w600,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 三栏间隙里的拖动分隔线: 间隙宽度不变, 在间隙处左右拖调相邻栏宽,
+/// 双击复位默认。悬停/拖动时中间亮一条细线, 平时透明, 毛玻璃背景不动。
+class _PaneDivider extends StatefulWidget {
+  const _PaneDivider({
+    required this.width,
+    required this.onDrag,
+    required this.onDragEnd,
+    required this.onReset,
+  });
+
+  final double width;
+  final ValueChanged<double> onDrag;
+  final VoidCallback onDragEnd;
+  final VoidCallback onReset;
+
+  @override
+  State<_PaneDivider> createState() => _PaneDividerState();
+}
+
+class _PaneDividerState extends State<_PaneDivider> {
+  bool _hover = false;
+  bool _dragging = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final bool active = _hover || _dragging;
+    return MouseRegion(
+      cursor: SystemMouseCursors.resizeColumn,
+      onEnter: (_) => setState(() => _hover = true),
+      onExit: (_) => setState(() => _hover = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onHorizontalDragStart: (_) => setState(() => _dragging = true),
+        onHorizontalDragUpdate: (DragUpdateDetails d) =>
+            widget.onDrag(d.delta.dx),
+        onHorizontalDragEnd: (_) {
+          setState(() => _dragging = false);
+          widget.onDragEnd();
+        },
+        onHorizontalDragCancel: () {
+          setState(() => _dragging = false);
+          widget.onDragEnd();
+        },
+        onDoubleTap: widget.onReset,
+        child: SizedBox(
+          width: widget.width,
+          child: Center(
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 120),
+              width: _dragging ? 3 : 2,
+              decoration: BoxDecoration(
+                color: active
+                    ? AppColors.accent.withValues(alpha: _dragging ? 0.9 : 0.55)
+                    : Colors.transparent,
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
           ),
         ),
       ),
