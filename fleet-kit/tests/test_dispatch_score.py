@@ -202,7 +202,7 @@ def test_weights_reject_non_finite(client, monkeypatch):
 def test_verified_column_migration(client):
     # Simulate a DB from this PR's earlier heads: no verified column.
     with storage.connect() as conn:
-        conn.execute("DROP TABLE dispatch_ledger")
+        conn.execute("DROP TABLE IF EXISTS dispatch_ledger")
         conn.execute(
             "CREATE TABLE dispatch_ledger ("
             " id INTEGER PRIMARY KEY AUTOINCREMENT,"
