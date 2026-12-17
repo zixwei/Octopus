@@ -206,103 +206,6 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
         tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
   ),
   ThirdPartyConnectorDef(
-    id: 'postgresql',
-    name: 'PostgreSQL',
-    description: tr('数据库 (连接串探活)'),
-    authKind: ThirdPartyAuthKind.apiKey,
-    keyHint: tr('PostgreSQL 连接串'),
-    keyHelp:
-        tr('粘贴完整连接串, 如 postgresql://用户:密码@主机:5432/数据库。') +
-        tr('连接时会真连一次并完成 SCRAM-SHA-256 认证, 通了才保存; ') +
-        tr('不会执行任何查询。建议用只读账号, 并加 ?sslmode=require。') +
-        tr('连接串只存在这台电脑的安全存储里, 不会发给 Hub; ') +
-        tr('目前只做连接与账号状态, agent 还不能经 Octopus 查这个数据库。'),
-  ),
-  ThirdPartyConnectorDef(
-    id: 'mongodb',
-    name: 'MongoDB',
-    description: tr('数据库 (连接串探活)'),
-    authKind: ThirdPartyAuthKind.apiKey,
-    keyHint: tr('MongoDB 连接串'),
-    keyHelp:
-        tr('粘贴标准连接串, 如 mongodb://用户:密码@主机:27017/数据库。') +
-        tr('带用户时真连一次并完成 SCRAM-SHA-256 认证, 通了才保存; ') +
-        tr('不带用户只验连通, 标签会标 unauthenticated。') +
-        tr('不会读任何数据。mongodb+srv:// 暂不支持 (需要 DNS 查询), ') +
-        tr('请在 Atlas 的 Connect 里选标准连接串 (standard connection string), ') +
-        tr('并按需加 ?tls=true 与 authSource (探活只认 tls/ssl 与 authSource, ') +
-        tr('其他连接选项会被忽略, 证书校验不会因此关闭)。建议用只读账号。') +
-        tr('连接串只存在这台电脑的安全存储里, 不会发给 Hub; ') +
-        tr('目前只做连接与账号状态, agent 还不能经 Octopus 查这个数据库。'),
-  ),
-  ThirdPartyConnectorDef(
-    id: 'supabase',
-    name: 'Supabase',
-    description: tr('项目与数据库'),
-    authKind: ThirdPartyAuthKind.apiKey,
-    keyHint: tr('Supabase Personal Access Token'),
-    keyHelp:
-        tr('在 supabase.com/dashboard/account/tokens 生成 Personal ') +
-        tr('Access Token (sbp_ 开头) 粘贴到这里, 用官方 Management API 校验。') +
-        tr('项目的 anon / service_role 密钥不是这个, 不要粘贴那些。') +
-        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub; ') +
-        tr('目前只做连接与账号状态, agent 还不能经 Octopus 读写 Supabase。'),
-  ),
-  ThirdPartyConnectorDef(
-    id: 'firebase',
-    name: 'Firebase',
-    description: tr('Google Firebase 项目'),
-    authKind: ThirdPartyAuthKind.apiKey,
-    keyHint: tr('Google OAuth 访问令牌 (备路)'),
-    keyHelp:
-        tr('粘贴 Google OAuth 访问令牌 (access token) 连接: 可用 ') +
-        tr('gcloud auth print-access-token 获取, 用官方 Firebase ') +
-        tr('Management API 校验。有效期较短, 过期后重新粘贴; ') +
-        tr('官方 OAuth 一键登录需要先注册应用, 后续支持。') +
-        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub; ') +
-        tr('目前只做连接与账号状态, agent 还不能经 Octopus 读写 Firebase。'),
-  ),
-  ThirdPartyConnectorDef(
-    id: 'stripe',
-    name: 'Stripe',
-    description: tr('支付与账单'),
-    authKind: ThirdPartyAuthKind.apiKey,
-    keyHint: tr('Stripe 受限密钥 (rk_ 开头)'),
-    keyHelp:
-        tr('在 Stripe Dashboard 的 Developers > API keys 里新建 ') +
-        tr('Restricted key (rk_ 开头), 只给读权限, 粘贴到这里, ') +
-        tr('用官方接口校验账号。不要粘贴 pk_ 公开密钥 (校验不了), ') +
-        tr('也尽量不要用 sk_ 全权密钥。') +
-        tr('密钥只存在这台电脑的安全存储里, 不会发给 Hub; ') +
-        tr('目前只做连接与账号状态, agent 还不能经 Octopus 操作 Stripe。'),
-  ),
-  ThirdPartyConnectorDef(
-    id: 'shopify',
-    name: 'Shopify',
-    description: tr('店铺与订单'),
-    authKind: ThirdPartyAuthKind.apiKey,
-    keyHint: tr('店铺域名|Admin API 令牌'),
-    keyHelp:
-        tr('按「店铺域名|令牌」一格粘贴, 如 my-store.myshopify.com|shpat_xxx。') +
-        tr('令牌在店铺后台 Settings > Apps and sales channels > ') +
-        tr('Develop apps 里新建自定义应用, 只给需要的读权限后生成 ') +
-        tr('Admin API access token。连接时校验域名并真连店铺接口。') +
-        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub; ') +
-        tr('目前只做连接与账号状态, agent 还不能经 Octopus 操作 Shopify。'),
-  ),
-  ThirdPartyConnectorDef(
-    id: 'paypal',
-    name: 'PayPal',
-    description: tr('支付与收款'),
-    authKind: ThirdPartyAuthKind.apiKey,
-    keyHint: tr('live|Client ID|Secret'),
-    keyHelp:
-        tr('按「环境|Client ID|Secret」一格粘贴, 环境必须写明 live 或 ') +
-        tr('sandbox, 如 live|你的ClientID|你的Secret。凭据在 ') +
-        tr('developer.paypal.com 的 Apps & Credentials 里创建应用后获取; ') +
-        tr('连接时用官方 OAuth 接口换一次令牌校验, 不做任何交易。') +
-        tr('凭据只存在这台电脑的安全存储里, 不会发给 Hub; ') +
-        tr('目前只做连接与账号状态, agent 还不能经 Octopus 操作 PayPal。'),
     id: 'openai-api',
     name: 'OpenAI API',
     description: tr('模型 API 凭据 (非 agent 本体)'),
@@ -404,6 +307,105 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
     authKind: ThirdPartyAuthKind.comingSoon,
     keyHelp: tr('官方接入走 OAuth 授权, 需要先注册开发者应用并完成审核, ') +
         tr('还不能连接; 不接受粘贴账号密码或非官方令牌。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'postgresql',
+    name: 'PostgreSQL',
+    description: tr('数据库 (连接串探活)'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: tr('PostgreSQL 连接串'),
+    keyHelp:
+        tr('粘贴完整连接串, 如 postgresql://用户:密码@主机:5432/数据库。') +
+        tr('连接时会真连一次并完成 SCRAM-SHA-256 认证, 通了才保存; ') +
+        tr('不会执行任何查询。建议用只读账号, 并加 ?sslmode=require。') +
+        tr('连接串只存在这台电脑的安全存储里, 不会发给 Hub; ') +
+        tr('目前只做连接与账号状态, agent 还不能经 Octopus 查这个数据库。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'mongodb',
+    name: 'MongoDB',
+    description: tr('数据库 (连接串探活)'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: tr('MongoDB 连接串'),
+    keyHelp:
+        tr('粘贴标准连接串, 如 mongodb://用户:密码@主机:27017/数据库。') +
+        tr('带用户时真连一次并完成 SCRAM-SHA-256 认证, 通了才保存; ') +
+        tr('不带用户只验连通, 标签会标 unauthenticated。') +
+        tr('不会读任何数据。mongodb+srv:// 暂不支持 (需要 DNS 查询), ') +
+        tr('请在 Atlas 的 Connect 里选标准连接串 (standard connection string), ') +
+        tr('并按需加 ?tls=true 与 authSource (探活只认 tls/ssl 与 authSource, ') +
+        tr('其他连接选项会被忽略, 证书校验不会因此关闭)。建议用只读账号。') +
+        tr('连接串只存在这台电脑的安全存储里, 不会发给 Hub; ') +
+        tr('目前只做连接与账号状态, agent 还不能经 Octopus 查这个数据库。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'supabase',
+    name: 'Supabase',
+    description: tr('项目与数据库'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: tr('Supabase Personal Access Token'),
+    keyHelp:
+        tr('在 supabase.com/dashboard/account/tokens 生成 Personal ') +
+        tr('Access Token (sbp_ 开头) 粘贴到这里, 用官方 Management API 校验。') +
+        tr('项目的 anon / service_role 密钥不是这个, 不要粘贴那些。') +
+        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub; ') +
+        tr('目前只做连接与账号状态, agent 还不能经 Octopus 读写 Supabase。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'firebase',
+    name: 'Firebase',
+    description: tr('Google Firebase 项目'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: tr('Google OAuth 访问令牌 (备路)'),
+    keyHelp:
+        tr('粘贴 Google OAuth 访问令牌 (access token) 连接: 可用 ') +
+        tr('gcloud auth print-access-token 获取, 用官方 Firebase ') +
+        tr('Management API 校验。有效期较短, 过期后重新粘贴; ') +
+        tr('官方 OAuth 一键登录需要先注册应用, 后续支持。') +
+        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub; ') +
+        tr('目前只做连接与账号状态, agent 还不能经 Octopus 读写 Firebase。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'stripe',
+    name: 'Stripe',
+    description: tr('支付与账单'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: tr('Stripe 受限密钥 (rk_ 开头)'),
+    keyHelp:
+        tr('在 Stripe Dashboard 的 Developers > API keys 里新建 ') +
+        tr('Restricted key (rk_ 开头), 只给读权限, 粘贴到这里, ') +
+        tr('用官方接口校验账号。不要粘贴 pk_ 公开密钥 (校验不了), ') +
+        tr('也尽量不要用 sk_ 全权密钥。') +
+        tr('密钥只存在这台电脑的安全存储里, 不会发给 Hub; ') +
+        tr('目前只做连接与账号状态, agent 还不能经 Octopus 操作 Stripe。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'shopify',
+    name: 'Shopify',
+    description: tr('店铺与订单'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: tr('店铺域名|Admin API 令牌'),
+    keyHelp:
+        tr('按「店铺域名|令牌」一格粘贴, 如 my-store.myshopify.com|shpat_xxx。') +
+        tr('令牌在店铺后台 Settings > Apps and sales channels > ') +
+        tr('Develop apps 里新建自定义应用, 只给需要的读权限后生成 ') +
+        tr('Admin API access token。连接时校验域名并真连店铺接口。') +
+        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub; ') +
+        tr('目前只做连接与账号状态, agent 还不能经 Octopus 操作 Shopify。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'paypal',
+    name: 'PayPal',
+    description: tr('支付与收款'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: tr('live|Client ID|Secret'),
+    keyHelp:
+        tr('按「环境|Client ID|Secret」一格粘贴, 环境必须写明 live 或 ') +
+        tr('sandbox, 如 live|你的ClientID|你的Secret。凭据在 ') +
+        tr('developer.paypal.com 的 Apps & Credentials 里创建应用后获取; ') +
+        tr('连接时用官方 OAuth 接口换一次令牌校验, 不做任何交易。') +
+        tr('凭据只存在这台电脑的安全存储里, 不会发给 Hub; ') +
+        tr('目前只做连接与账号状态, agent 还不能经 Octopus 操作 PayPal。'),
   ),
   ThirdPartyConnectorDef(
     id: 'dropbox',
@@ -1721,6 +1723,53 @@ String? gmailAccountLabel(Object? data) {
   return null;
 }
 
+/// OpenAI 兼容 models 响应 (data 列表) -> 可用模型数标识。
+/// 只是展示, 不是身份 (同模型数的不同密钥是不同条目)。
+String? modelListAccountLabel(Object? data) {
+  if (data is Map && data['data'] is List) {
+    return trf('可用模型 {0} 个', <Object?>[(data['data'] as List).length]);
+  }
+  return null;
+}
+
+/// YouTube channels?mine=true 响应 -> 频道名; 无频道返回 null
+/// (连接本身仍以 HTTP 200 为准)。
+String? youtubeAccountLabel(Object? data) {
+  if (data is Map && data['items'] is List) {
+    final List<dynamic> items = data['items'] as List<dynamic>;
+    if (items.isNotEmpty && items.first is Map) {
+      final Object? snippet = (items.first as Map)['snippet'];
+      if (snippet is Map) {
+        final Object? title = snippet['title'];
+        if (title is String && title.trim().isNotEmpty) return title.trim();
+      }
+    }
+  }
+  return null;
+}
+
+/// YouTube channels?mine=true 响应 -> 展示频道名 + 稳定频道 id
+/// 身份; 无频道/id 或 id 坏形状时身份为空 (连接本身仍以
+/// HTTP 200 为准, 去重时身份定不了就新增, 不拿频道名覆盖)。
+ThirdPartyVerifiedAccount youtubeVerifiedAccount(Object? data) {
+  String? channelId;
+  if (data is Map && data['items'] is List) {
+    final List<dynamic> items = data['items'] as List<dynamic>;
+    if (items.isNotEmpty && items.first is Map) {
+      final Object? id = (items.first as Map)['id'];
+      if (id is String) channelId = cleanThirdPartyStableId(id.trim());
+    }
+  }
+  return ThirdPartyVerifiedAccount(
+    label: cleanThirdPartyLabel(youtubeAccountLabel(data)),
+    identities: channelId == null
+        ? const <String>[]
+        : cleanThirdPartyIdentities(
+            <String>['youtube-channel:$channelId'],
+          ),
+  );
+}
+
 /// Stripe /v1/account 响应 -> 账号名 (带 live/test 后缀区分环境)。
 String? stripeAccountLabel(Object? data) {
   if (data is! Map) return null;
@@ -1895,51 +1944,6 @@ ThirdPartyConnectException dataPayProbeFailure(
     ]),
   };
   return ThirdPartyConnectException(message);
-/// OpenAI 兼容 models 响应 (data 列表) -> 可用模型数标识。
-/// 只是展示, 不是身份 (同模型数的不同密钥是不同条目)。
-String? modelListAccountLabel(Object? data) {
-  if (data is Map && data['data'] is List) {
-    return trf('可用模型 {0} 个', <Object?>[(data['data'] as List).length]);
-  }
-  return null;
-}
-
-/// YouTube channels?mine=true 响应 -> 频道名; 无频道返回 null
-/// (连接本身仍以 HTTP 200 为准)。
-String? youtubeAccountLabel(Object? data) {
-  if (data is Map && data['items'] is List) {
-    final List<dynamic> items = data['items'] as List<dynamic>;
-    if (items.isNotEmpty && items.first is Map) {
-      final Object? snippet = (items.first as Map)['snippet'];
-      if (snippet is Map) {
-        final Object? title = snippet['title'];
-        if (title is String && title.trim().isNotEmpty) return title.trim();
-      }
-    }
-  }
-  return null;
-}
-
-/// YouTube channels?mine=true 响应 -> 展示频道名 + 稳定频道 id
-/// 身份; 无频道/id 或 id 坏形状时身份为空 (连接本身仍以
-/// HTTP 200 为准, 去重时身份定不了就新增, 不拿频道名覆盖)。
-ThirdPartyVerifiedAccount youtubeVerifiedAccount(Object? data) {
-  String? channelId;
-  if (data is Map && data['items'] is List) {
-    final List<dynamic> items = data['items'] as List<dynamic>;
-    if (items.isNotEmpty && items.first is Map) {
-      final Object? id = (items.first as Map)['id'];
-      if (id is String) channelId = cleanThirdPartyStableId(id.trim());
-    }
-  }
-  return ThirdPartyVerifiedAccount(
-    label: cleanThirdPartyLabel(youtubeAccountLabel(data)),
-    identities: channelId == null
-        ? const <String>[]
-        : cleanThirdPartyIdentities(
-            <String>['youtube-channel:$channelId'],
-          ),
-  );
 }
 
 /// Dropbox get_current_account 响应 -> 邮箱 (或姓名)。

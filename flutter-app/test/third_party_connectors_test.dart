@@ -102,7 +102,7 @@ Dio _dioWith(HttpClientAdapter adapter) =>
 
 void main() {
   group('目录', () {
-    test('目录: 旧 6 家 + 第 2/3/4/5/6 批, 模型 API 真连, 社交/Canva/Runway/Suno 即将支持', () {
+    test('目录: 旧 6 家 + 第 2/3/5/6 批, 模型 API 真连, 社交/Canva/Runway/Suno 即将支持', () {
       final Map<String, ThirdPartyConnectorDef> byId =
           <String, ThirdPartyConnectorDef>{
         for (final ThirdPartyConnectorDef def in thirdPartyConnectorCatalog)
@@ -122,14 +122,6 @@ void main() {
         'notion',
         'slack',
         'crosswalk',
-        // 第 4 批: 数据与支付。
-        'postgresql',
-        'mongodb',
-        'supabase',
-        'firebase',
-        'stripe',
-        'shopify',
-        'paypal',
         'openai-api',
         'anthropic-api',
         'grok-api',
@@ -140,6 +132,14 @@ void main() {
         'tiktok',
         'linkedin',
         'reddit',
+        // 第 4 批: 数据与支付。
+        'postgresql',
+        'mongodb',
+        'supabase',
+        'firebase',
+        'stripe',
+        'shopify',
+        'paypal',
         'dropbox',
         'airtable',
         'jira',
@@ -163,26 +163,6 @@ void main() {
         'replicate',
         'hugging-face',
       });
-      for (final String id in <String>[
-        'postgresql',
-        'mongodb',
-        'supabase',
-        'firebase',
-        'stripe',
-        'shopify',
-        'paypal',
-      ]) {
-        expect(byId[id]!.canConnect, isTrue, reason: id);
-        // 本批不放官方 logo, 页面用默认图标, 不拿仿冒图充数。
-        expect(byId[id]!.logoAsset, isNull, reason: id);
-        expect(byId[id]!.keyHelp, contains('不会发给 Hub'), reason: id);
-        expect(byId[id]!.keyHelp, contains('只做连接与账号状态'), reason: id);
-      }
-      expect(byId['stripe']!.keyHelp, contains('rk_'));
-      expect(byId['shopify']!.keyHelp, contains('myshopify.com|shpat_'));
-      expect(byId['paypal']!.keyHelp, contains('live|'));
-      expect(byId['supabase']!.keyHelp, contains('sbp_'));
-      expect(byId['mongodb']!.keyHelp, contains('mongodb+srv:// 暂不支持'));
       // 第6批模型 API: 只是模型凭据, 不是 agent 本体, 可真连校验。
       for (final String id in <String>[
         'openai-api',
@@ -216,6 +196,26 @@ void main() {
         expect(byId[id]!.keyHelp, contains('不接受粘贴账号密码'), reason: id);
         expect(byId[id]!.logoAsset, isNull, reason: id);
       }
+      for (final String id in <String>[
+        'postgresql',
+        'mongodb',
+        'supabase',
+        'firebase',
+        'stripe',
+        'shopify',
+        'paypal',
+      ]) {
+        expect(byId[id]!.canConnect, isTrue, reason: id);
+        // 本批不放官方 logo, 页面用默认图标, 不拿仿冒图充数。
+        expect(byId[id]!.logoAsset, isNull, reason: id);
+        expect(byId[id]!.keyHelp, contains('不会发给 Hub'), reason: id);
+        expect(byId[id]!.keyHelp, contains('只做连接与账号状态'), reason: id);
+      }
+      expect(byId['stripe']!.keyHelp, contains('rk_'));
+      expect(byId['shopify']!.keyHelp, contains('myshopify.com|shpat_'));
+      expect(byId['paypal']!.keyHelp, contains('live|'));
+      expect(byId['supabase']!.keyHelp, contains('sbp_'));
+      expect(byId['mongodb']!.keyHelp, contains('mongodb+srv:// 暂不支持'));
       // 第 2 批协作: 官方 API + 自带令牌可真连; Canva 官方只走
       // OAuth 且需注册应用, 无个人密钥路, 标即将支持不收密钥。
       for (final String id in <String>[
