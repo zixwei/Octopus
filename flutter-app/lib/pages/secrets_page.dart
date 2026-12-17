@@ -233,6 +233,64 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
     );
   }
 
+  /// 唤醒 SMTP 详情完整性判据 (#mcmor2 F1-R): structured 为 true,
+  /// password_set 是 bool (非 bool/缺失时不知道有没有已存密码,
+  /// 不能按「没密码」套账号密码成对校验逼用户清空或重填),
+  /// host/from/username 非空字符串, port 可解析且 1-65535,
+  /// use_ssl/use_tls 是 bool, hub_url 键存在且是字符串 (可空)。
+  /// 任一不满足即视为降级响应, 保存走 detailFailed 省略分支保留
+  /// 已存账号密码; 完整详情仍走全量 payload, 主动清空账号密码的
+  /// intentional clear 不变。
+  static bool _isCompleteWakeSmtpDetail(SecretDetail detail) {
+    if (!detail.structured || !detail.passwordSetKnown) return false;
+    final Map<String, Object?> fields = detail.fields;
+    bool nonEmptyString(String key) {
+      final Object? value = fields[key];
+      return value is String && value.trim().isNotEmpty;
+    }
+
+    if (!nonEmptyString('host') ||
+        !nonEmptyString('from') ||
+        !nonEmptyString('username')) {
+      return false;
+    }
+    final Object? rawPort = fields['port'];
+    final int? port = rawPort is int
+        ? rawPort
+        : rawPort is String
+            ? int.tryParse(rawPort.trim())
+            : null;
+    if (port == null || port < 1 || port > 65535) return false;
+    if (fields['use_ssl'] is! bool || fields['use_tls'] is! bool) {
+      return false;
+    }
+    return fields.containsKey('hub_url') && fields['hub_url'] is String;
+  }
+
+  /// SMTP 对话框文本字段回填只认字符串 (#msof8e F2): 非字符串
+  /// (int/bool/数组/嵌套对象) 按空处理, 绝不 toString 成垃圾串
+  /// 回填 -- 省略分支只省略空字段, 非空垃圾照送会覆盖已存
+  /// host/username, hub_url/from 的垃圾还要用户手动清。回填为空
+  /// 后降级省略分支自然省略该字段, 已存值保留; host/from 为空
+  /// 时校验拦下保存, 用户真填了才送真填的值。
+  static String _smtpStringField(SecretDetail? detail, String key) {
+    final Object? value = detail?.fields[key];
+    return value is String ? value : '';
+  }
+
+  /// port 回填只认 int 或可解析字符串且在 1-65535 (#msof8e F2):
+  /// bool/double/数组/对象/不可解析/越界一律按未知, 显示默认
+  /// 465; 降级时未改动即省略不送, 不覆盖已存端口。
+  static String _smtpPortField(SecretDetail? detail) {
+    final Object? rawPort = detail?.fields['port'];
+    final int? port = rawPort is int
+        ? rawPort
+        : rawPort is String
+            ? int.tryParse(rawPort.trim())
+            : null;
+    return port != null && port >= 1 && port <= 65535 ? '$port' : '465';
+  }
+
   Future<void> _openWakeSmtpDialog() async {
     // #r9bsit: 已保存过就先拉脱敏详情回填非密码字段。密码永不回填。
     // 拉不到详情 (如云 Hub 还是没有 GET /secrets/{name} 的旧版) 也要
@@ -254,21 +312,32 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
         detailFailed = true;
       }
       if (!mounted) return;
+      // detail 200 不等于字段完整 (#mcmor2 F1-R): 旧 Hub / 降级
+      // 响应可能 fields 缺 username、为空 map, 甚至非对象 (fromJson
+      // 折成空 map)。不完整就按 detailFailed 降级, 复用下方省略
+      // 分支 -- 否则空白账号 + 空密码走全量 payload, 会把已存
+      // SMTP 账号密码一起清掉。
+      if (saved != null && !_isCompleteWakeSmtpDetail(saved)) {
+        detailFailed = true;
+      }
     }
-    final bool passwordSaved = saved?.passwordSet ?? detailFailed;
+    final bool passwordSaved =
+        detailFailed || (saved?.passwordSet ?? false);
+    // 回填只认类型 (#msof8e F2, 见 _smtpStringField/_smtpPortField):
+    // 非字符串文本字段按空、坏 port 按默认 465, 不把垃圾串带进
+    // 对话框再照送覆盖已存值。use_ssl/use_tls 的 fieldBool 本就
+    // 只认 bool, 非 bool 显示默认值, 降级时未改动即省略不送。
     final TextEditingController host =
-        TextEditingController(text: saved?.fieldText('host') ?? '');
-    final TextEditingController port = TextEditingController(
-        text: saved == null || saved.fieldText('port').isEmpty
-            ? '465'
-            : saved.fieldText('port'));
+        TextEditingController(text: _smtpStringField(saved, 'host'));
+    final TextEditingController port =
+        TextEditingController(text: _smtpPortField(saved));
     final TextEditingController username =
-        TextEditingController(text: saved?.fieldText('username') ?? '');
+        TextEditingController(text: _smtpStringField(saved, 'username'));
     final TextEditingController password = TextEditingController();
     final TextEditingController from =
-        TextEditingController(text: saved?.fieldText('from') ?? '');
+        TextEditingController(text: _smtpStringField(saved, 'from'));
     final TextEditingController hubUrl =
-        TextEditingController(text: saved?.fieldText('hub_url') ?? '');
+        TextEditingController(text: _smtpStringField(saved, 'hub_url'));
     bool useSsl = saved?.fieldBool('use_ssl', fallback: true) ?? true;
     bool useTls = saved?.fieldBool('use_tls', fallback: true) ?? true;
     // detailFailed 时 port/SSL/STARTTLS 显示的是默认值而非已存值,
@@ -448,8 +517,9 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
                           // Hub merge 对省略字段保留已存值, 送空或
                           // 默认值则会清账号密码/Hub 地址、覆盖已存
                           // 非默认端口与 SSL 配置 (wuse PR #293 F1)。
-                          // 详情拉到 (或首次填写) 时照旧送全字段,
-                          // intentional clear 语义不变。
+                          // 完整详情拉到 (或首次填写) 时照旧送全字段,
+                          // intentional clear 语义不变; detail 200
+                          // 但字段不完整已在打开时降级 detailFailed。
                           final Map<String, Object?> payload = detailFailed
                               ? <String, Object?>{
                                   'host': hostValue,
