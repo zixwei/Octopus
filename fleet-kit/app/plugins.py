@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS plugin_installs (
     risk TEXT NOT NULL DEFAULT 'low',
     risk_acknowledged INTEGER NOT NULL DEFAULT 0,
     risk_ack_version TEXT NOT NULL DEFAULT '',
+    risk_ack_sha256 TEXT NOT NULL DEFAULT '',
     source TEXT NOT NULL DEFAULT '',
     installed_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
@@ -72,13 +73,22 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _semver_key(version: str) -> tuple:
-    m = _SEMVER.match(version or "")
+def _semver_key(version) -> tuple:
+    if not isinstance(version, str):
+        raise PluginError(400, f"invalid semver version: {version!r}")
+    m = _SEMVER.match(version)
     if not m:
         raise PluginError(400, f"invalid semver version: {version!r}")
     core = tuple(int(m.group(i)) for i in (1, 2, 3))
     pre = m.group(4)
-    return core + ((1, ()) if pre is None else (0, tuple(pre.split("."))))
+    if pre is None:
+        return core + ((1, ()),)
+    # semver 2.0.0 item 11: numeric identifiers compare numerically
+    # and rank below alphanumeric ones; shorter list ranks lower
+    # when it is a prefix of the longer.
+    ids = tuple((0, int(x), "") if x.isdigit() else (1, 0, x)
+                for x in pre.split("."))
+    return core + ((0, ids),)
 
 
 def _text(value, field: str, cap: int = 500) -> str:
@@ -97,11 +107,47 @@ def _safe_rel_path(value, field: str) -> str:
     return p
 
 
+_CREDENTIAL_KEYS = {
+    "apikey", "token", "secret", "password", "passwd", "credentials",
+    "credential", "authkey", "accesstoken", "refreshtoken",
+    "privatekey", "clientsecret",
+}
+_AUTHOR_FIELDS = {"name", "email", "url"}
+_INTERFACE_TEXT = {
+    "displayName", "shortDescription", "longDescription",
+    "developerName", "category", "websiteURL", "privacyPolicyURL",
+    "termsOfServiceURL", "brandColor", "composerIcon", "logo",
+}
+_MISSING = object()
+
+
+def _field(manifest: dict, key: str, default, types, label: str):
+    """Present-but-wrong-type (incl. falsy {} / [] / 0 / "") is 400,
+    never silently treated as absent."""
+    value = manifest.get(key, _MISSING)
+    if value is _MISSING:
+        return default
+    if not isinstance(value, types):
+        raise PluginError(400, f"manifest.{label} has wrong type")
+    return value
+
+
+def _reject_credentials(obj: dict, label: str) -> None:
+    for k in obj:
+        norm = re.sub(r"[^a-z0-9]", "", str(k).lower())
+        if norm in _CREDENTIAL_KEYS:
+            raise PluginError(
+                400, f"{label} must not carry credentials ({k})")
+
+
 def validate_manifest(manifest) -> dict:
     """校验并归一 manifest; 返回 {manifest, risk, warnings, sha256}。
 
-    fail-closed: 类型不对、路径穿越、env 带值、钩子事件不在白名单
-    一律 400。未知顶层字段不拒绝 (兼容 Codex 新字段), 记 warnings。
+    fail-closed: 类型不对 (含 falsy 非对象)、路径穿越、env 带值、
+    钩子事件不在白名单、任何位置带凭证字段一律 400。入库的是白名单
+    规范化后的 manifest: 未知顶层字段与嵌套多余字段一律剥离不存
+    (未知顶层字段记 warnings 兼容 Codex 新字段), 凭证无处藏身。
+    sha256 按规范化结果算, ack 绑版本+sha。
     """
     if not isinstance(manifest, dict):
         raise PluginError(400, "manifest must be an object")
@@ -110,6 +156,9 @@ def validate_manifest(manifest) -> dict:
         raise PluginError(400, "manifest too large")
     warnings = [f"unknown field ignored: {k}"
                 for k in sorted(manifest) if k not in _KNOWN_FIELDS]
+    _reject_credentials(
+        {k: v for k, v in manifest.items() if k not in _KNOWN_FIELDS},
+        "manifest")
 
     name = _text(manifest.get("name"), "name", 64)
     if not _SLUG.match(name):
@@ -117,80 +166,148 @@ def validate_manifest(manifest) -> dict:
     version = _text(manifest.get("version"), "version", 64)
     _semver_key(version)
 
-    author = manifest.get("author") or {}
-    if not isinstance(author, dict):
-        raise PluginError(400, "manifest.author must be an object")
-    skills = manifest.get("skills") or []
-    if not isinstance(skills, list) or len(skills) > 100:
-        raise PluginError(400, "manifest.skills must be a list <=100")
-    skills = [_safe_rel_path(s, "skills[]") for s in skills]
+    author_in = _field(manifest, "author", {}, dict, "author")
+    _reject_credentials(author_in, "manifest.author")
+    author = {k: _text(author_in[k], f"author.{k}", 300)
+              for k in sorted(author_in) if k in _AUTHOR_FIELDS}
 
-    mcp = manifest.get("mcpServers") or {}
-    if not isinstance(mcp, dict) or len(mcp) > 20:
+    keywords = _field(manifest, "keywords", [], list, "keywords")
+    if len(keywords) > 50 or not all(
+            isinstance(k, str) and len(k) <= 64 for k in keywords):
+        raise PluginError(400, "manifest.keywords must be strings <=50")
+
+    skills = _field(manifest, "skills", [], list, "skills")
+    if len(skills) > 100:
+        raise PluginError(400, "manifest.skills must be a list <=100")
+    skills = [_safe_rel_path(x, "skills[]") for x in skills]
+
+    mcp_in = _field(manifest, "mcpServers", {}, dict, "mcpServers")
+    if len(mcp_in) > 20:
         raise PluginError(400, "manifest.mcpServers must be an object <=20")
+    mcp = {}
     has_command = False
-    for srv_name, srv in mcp.items():
+    for srv_name, srv in mcp_in.items():
         if not _SLUG.match(str(srv_name)) or not isinstance(srv, dict):
             raise PluginError(400, f"mcpServers.{srv_name} invalid")
-        if "command" in srv:
-            has_command = True
-            _text(srv.get("command"), f"mcpServers.{srv_name}.command", 300)
-            args = srv.get("args") or []
-            if not isinstance(args, list) or not all(
-                    isinstance(a, str) and len(a) <= 300 for a in args):
-                raise PluginError(400, f"mcpServers.{srv_name}.args invalid")
-        elif "url" in srv:
-            url = _text(srv.get("url"), f"mcpServers.{srv_name}.url", 500)
-            if not url.startswith("https://"):
-                raise PluginError(400, "mcpServers url must be https")
-        else:
-            raise PluginError(
-                400, f"mcpServers.{srv_name} needs command or url")
-        env = srv.get("env") or []
-        if not isinstance(env, list) or not all(
-                isinstance(e, str) and _ENV_NAME.match(e) for e in env):
+        _reject_credentials(srv, f"mcpServers.{srv_name}")
+        env = _field(srv, "env", [], list, f"mcpServers.{srv_name}.env")
+        if not all(isinstance(e, str) and _ENV_NAME.match(e) for e in env):
             raise PluginError(
                 400, "mcpServers env: names only, never values")
+        if ("command" in srv) == ("url" in srv):
+            raise PluginError(
+                400, f"mcpServers.{srv_name} needs exactly one of "
+                     "command or url")
+        if "command" in srv:
+            has_command = True
+            args = _field(srv, "args", [], list,
+                          f"mcpServers.{srv_name}.args")
+            if not all(isinstance(a, str) and len(a) <= 300
+                       for a in args):
+                raise PluginError(
+                    400, f"mcpServers.{srv_name}.args invalid")
+            entry = {"command": _text(
+                srv["command"], f"mcpServers.{srv_name}.command", 300),
+                "args": args}
+        else:
+            url = _text(srv["url"], f"mcpServers.{srv_name}.url", 500)
+            if not url.startswith("https://"):
+                raise PluginError(400, "mcpServers url must be https")
+            entry = {"url": url}
+        if env:
+            entry["env"] = env
+        mcp[srv_name] = entry
 
-    connectors = manifest.get("connectors", manifest.get("apps")) or []
-    if not isinstance(connectors, list) or len(connectors) > 50:
+    conn_raw = manifest.get("connectors", _MISSING)
+    apps_raw = manifest.get("apps", _MISSING)
+    if conn_raw is _MISSING and apps_raw is _MISSING:
+        conn_in = []
+    else:
+        chosen = conn_raw if conn_raw is not _MISSING else apps_raw
+        if not isinstance(chosen, list):
+            raise PluginError(400, "manifest.connectors must be a list")
+        conn_in = chosen
+        # the unused alias is still type/credential checked
+        other = apps_raw if conn_raw is not _MISSING else conn_raw
+        if other is not _MISSING:
+            if not isinstance(other, list):
+                raise PluginError(400, "manifest.apps must be a list")
+            for c in other:
+                if isinstance(c, dict):
+                    _reject_credentials(c, "manifest.apps[]")
+    if len(conn_in) > 50:
         raise PluginError(400, "manifest.connectors must be a list <=50")
-    for c in connectors:
+    connectors = []
+    for c in conn_in:
         if not isinstance(c, dict) or not _SLUG.match(str(c.get("id", ""))):
             raise PluginError(400, "connector needs slug id")
-        if c.get("auth", "none") not in _AUTH_TYPES:
+        _reject_credentials(c, "connector")
+        auth = c.get("auth", "none")
+        if auth not in _AUTH_TYPES:
             raise PluginError(400, "connector auth must be oauth/api_key/none")
-        if any(k in c for k in ("api_key", "token", "secret", "password")):
-            raise PluginError(400, "connector must not carry credentials")
+        connectors.append({"id": c["id"], "auth": auth})
 
-    hooks = manifest.get("hooks") or {}
-    if not isinstance(hooks, dict):
-        raise PluginError(400, "manifest.hooks must be an object")
-    for event, entries in hooks.items():
+    hooks_in = _field(manifest, "hooks", {}, dict, "hooks")
+    hooks = {}
+    for event, entries in hooks_in.items():
         if event not in _HOOK_EVENTS:
             raise PluginError(400, f"unknown hook event: {event}")
-        if not isinstance(entries, list) or not all(
+        if not isinstance(entries, list) or not entries or not all(
                 isinstance(e, dict) and isinstance(e.get("command"), str)
-                for e in entries):
+                and len(e["command"]) <= 500 for e in entries):
             raise PluginError(400, f"hooks.{event} entries need command")
+        for e in entries:
+            _reject_credentials(e, f"hooks.{event}[]")
+        hooks[event] = [{"command": e["command"]} for e in entries]
 
-    interface = manifest.get("interface") or {}
-    if not isinstance(interface, dict):
-        raise PluginError(400, "manifest.interface must be an object")
+    iface_in = _field(manifest, "interface", {}, dict, "interface")
+    _reject_credentials(iface_in, "manifest.interface")
+    interface = {k: _text(iface_in[k], f"interface.{k}", 500)
+                 for k in sorted(iface_in) if k in _INTERFACE_TEXT}
+    if "defaultPrompt" in iface_in:
+        dp = iface_in["defaultPrompt"]
+        if isinstance(dp, str):
+            interface["defaultPrompt"] = _text(dp, "interface.defaultPrompt")
+        elif isinstance(dp, list) and all(
+                isinstance(x, str) and len(x) <= 500 for x in dp):
+            interface["defaultPrompt"] = dp
+        else:
+            raise PluginError(400, "interface.defaultPrompt invalid")
+    if "capabilities" in iface_in:
+        caps = iface_in["capabilities"]
+        if not isinstance(caps, list) or not all(
+                isinstance(x, str) and len(x) <= 64 for x in caps):
+            raise PluginError(400, "interface.capabilities invalid")
+        interface["capabilities"] = caps
 
     risk = "high" if (hooks or has_command) else "low"
-    normalized = dict(manifest)
-    normalized["skills"] = skills
+    normalized = {
+        "name": name, "version": version,
+        "description": _text(manifest.get("description"), "description"),
+        "author": author,
+        "homepage": _text(manifest.get("homepage"), "homepage"),
+        "repository": _text(manifest.get("repository"), "repository"),
+        "license": _text(manifest.get("license"), "license", 100),
+        "keywords": keywords, "skills": skills, "mcpServers": mcp,
+        "connectors": connectors, "hooks": hooks, "interface": interface,
+    }
+    canon = json.dumps(normalized, ensure_ascii=False, sort_keys=True)
     return {"manifest": normalized, "risk": risk, "warnings": warnings,
-            "sha256": hashlib.sha256(raw.encode()).hexdigest()}
+            "sha256": hashlib.sha256(canon.encode()).hexdigest()}
 
 
 def ensure_table(conn=None) -> None:
     if conn is not None:
         conn.executescript(_TABLE)
+        cols = [r[1] for r in conn.execute(
+            "PRAGMA table_info(plugin_installs)").fetchall()]
+        if "risk_ack_sha256" not in cols:
+            conn.execute(
+                "ALTER TABLE plugin_installs ADD COLUMN "
+                "risk_ack_sha256 TEXT NOT NULL DEFAULT ''")
         return
     with db.connect() as c:
-        c.executescript(_TABLE)
+        ensure_table(c)
         c.commit()
 
 
@@ -226,31 +343,40 @@ def install(tenant_id: str, manifest, *, acknowledge_risk: bool = False,
             raise PluginError(
                 409, f"downgrade {old['version']} -> {m['version']} "
                      "refused; pass allow_downgrade=true to force")
+        same_package = old is not None and (
+            old["manifest_sha256"] == checked["sha256"])
         ack = bool(acknowledge_risk) or (
             old is not None and bool(old["risk_acknowledged"])
-            and old["risk_ack_version"] == m["version"])
+            and old["risk_ack_version"] == m["version"]
+            and old["risk_ack_sha256"] == checked["sha256"])
         if checked["risk"] == "high" and not ack:
             raise PluginError(
                 403, "plugin declares hooks or local MCP command "
                      "(high risk); acknowledge_risk=true required")
-        enabled = int(old["enabled"]) if old is not None else 0
+        # a changed high-risk package goes back to default-disabled
+        # even when re-acknowledged; only the identical package
+        # keeps its enabled state across a reinstall.
+        enabled = int(old["enabled"]) if (
+            old is not None
+            and (same_package or checked["risk"] != "high")) else 0
         conn.execute(
             "INSERT INTO plugin_installs (tenant_id, plugin_id, name,"
             " version, manifest_json, manifest_sha256, enabled, risk,"
-            " risk_acknowledged, risk_ack_version, source, installed_at,"
-            " updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)"
+            " risk_acknowledged, risk_ack_version, risk_ack_sha256, source, installed_at,"
+            " updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
             " ON CONFLICT(tenant_id, plugin_id) DO UPDATE SET"
             " name=excluded.name, version=excluded.version,"
             " manifest_json=excluded.manifest_json,"
             " manifest_sha256=excluded.manifest_sha256,"
             " risk=excluded.risk,"
             " risk_acknowledged=excluded.risk_acknowledged,"
-            " risk_ack_version=excluded.risk_ack_version,"
+            " risk_ack_version=excluded.risk_ack_version, risk_ack_sha256=excluded.risk_ack_sha256, enabled=excluded.enabled,"
             " source=excluded.source, updated_at=excluded.updated_at",
             (tenant_id, m["name"], m["name"], m["version"],
              json.dumps(m, ensure_ascii=False, sort_keys=True),
              checked["sha256"], enabled, checked["risk"],
              1 if ack else 0, m["version"] if ack else "",
+             checked["sha256"] if ack else "",
              source[:200] if isinstance(source, str) else "", now, now))
         conn.commit()
         row = _get(conn, tenant_id, m["name"])
