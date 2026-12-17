@@ -41,6 +41,8 @@ class Agent {
     this.leaseExpiresAt,
     this.leaseTaskId = '',
     this.leaseAttemptId = '',
+    this.heartbeatStatus = '',
+    this.heartbeatAt,
     this.lastSeenAt,
     this.subscriptionStatus = '',
     this.subscriptionExpiresAt,
@@ -116,6 +118,9 @@ class Agent {
   final DateTime? leaseExpiresAt;
   final String leaseTaskId;
   final String leaseAttemptId;
+  /// Hub fleet 心跳状态 (G-35): working/blocked/idle/done/lost, 旧 Hub 缺失为空。
+  final String heartbeatStatus;
+  final DateTime? heartbeatAt;
   final DateTime? lastSeenAt;
   /// GET /agents 派生字段, 取值以 Hub 为准 (valid / missing / expired / ...), 缺失为空串。
   final String subscriptionStatus;
@@ -137,6 +142,8 @@ class Agent {
       leaseExpiresAt: _parseDateTime(json['lease_expires_at']),
       leaseTaskId: readString(json, 'lease_task_id') ?? '',
       leaseAttemptId: readString(json, 'lease_attempt_id') ?? '',
+      heartbeatStatus: readString(json, 'heartbeat_status') ?? '',
+      heartbeatAt: _parseDateTime(json['heartbeat_at']),
       lastSeenAt: _parseDateTime(json['last_seen_at']),
       subscriptionStatus: readString(json, 'subscription_status') ?? '',
       subscriptionExpiresAt: _parseDateTime(json['subscription_expires_at']),
@@ -176,6 +183,8 @@ class Agent {
         'lease_expires_at': leaseExpiresAt?.toIso8601String(),
         'lease_task_id': leaseTaskId,
         'lease_attempt_id': leaseAttemptId,
+        'heartbeat_status': heartbeatStatus,
+        'heartbeat_at': heartbeatAt?.toIso8601String(),
         'last_seen_at': lastSeenAt?.toIso8601String(),
         'subscription_status': subscriptionStatus,
         'subscription_expires_at': subscriptionExpiresAt?.toIso8601String(),
