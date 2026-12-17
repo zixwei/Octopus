@@ -16,6 +16,10 @@ class IdentityBindingReport {
 
   /// 成员列表都没拿到 (Hub 未就绪等): 调用方可稍后重试。
   bool listFailed = false;
+
+  /// M-bind: 绑定途中会话/档案已变, 剩余成员不再绑, 调用方
+  /// 应清标记在正确的 Hub 上重绑。
+  bool aborted = false;
 }
 
 typedef ListAgentsFn = Future<List<Agent>> Function();
@@ -26,6 +30,7 @@ Future<IdentityBindingReport> bindIdentityToMembers(
   LoginIdentity identity, {
   required ListAgentsFn listAgents,
   required BindAgentIdentityFn bind,
+  bool Function()? stillCurrent,
 }) async {
   final IdentityBindingReport report = IdentityBindingReport();
   final List<Agent> agents;
@@ -36,6 +41,12 @@ Future<IdentityBindingReport> bindIdentityToMembers(
     return report;
   }
   for (final Agent agent in agents) {
+    // M-bind: 每轮绑定前复查档案仍是当前会话, 切账号后不再把
+    // 旧身份绑进新 Hub (凭据 gate 之外的第二道)。
+    if (stillCurrent != null && !stillCurrent()) {
+      report.aborted = true;
+      return report;
+    }
     if (agent.isDemo || agent.subscriptionStatus != 'valid') {
       report.noSubscription++;
       continue;
