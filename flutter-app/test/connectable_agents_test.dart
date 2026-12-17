@@ -125,6 +125,13 @@ void main() {
         'notion',
         'slack',
         'crosswalk',
+        'discord',
+        'telegram',
+        'whatsapp',
+        'zoom',
+        'microsoft-365',
+        'outlook',
+        'microsoft-teams',
       },
     );
     for (final ConnectableAgentDef def in connectableAgentCatalog) {

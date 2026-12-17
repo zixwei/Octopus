@@ -1,3 +1,7 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -25,6 +29,45 @@ class _MemorySecretStore implements SecretStore {
   Future<List<String>> keys() async => values.keys.toList();
 }
 
+
+/// 官方校验的假 HTTP 层: 按 host+path 脚本化响应, 记录请求
+/// (方法/地址/头), 断言校验打的是官方端点且密钥只进该进的地方。
+class _ScriptedAdapter implements HttpClientAdapter {
+  _ScriptedAdapter(this.routes);
+
+  /// key = host + path, value = (状态码, JSON 体)。
+  final Map<String, (int, Map<String, Object?>)> routes;
+  final List<RequestOptions> requests = <RequestOptions>[];
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    requests.add(options);
+    final (int, Map<String, Object?>) route =
+        routes['${options.uri.host}${options.uri.path}'] ??
+        (404, <String, Object?>{});
+    return ResponseBody.fromString(
+      jsonEncode(route.$2),
+      route.$1,
+      headers: <String, List<String>>{
+        Headers.contentTypeHeader: <String>[Headers.jsonContentType],
+      },
+    );
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
+Dio _scriptedDio(_ScriptedAdapter adapter) {
+  return Dio(
+    BaseOptions(validateStatus: (int? status) => status != null),
+  )..httpClientAdapter = adapter;
+}
+
 void main() {
   group('目录', () {
     test('目录全部可真连 (令牌直连), 无即将支持', () {
@@ -47,7 +90,44 @@ void main() {
         'notion',
         'slack',
         'crosswalk',
+        'discord',
+        'telegram',
+        'whatsapp',
+        'zoom',
+        'microsoft-365',
+        'outlook',
+        'microsoft-teams',
       });
+      // 通讯类第 1 批: 全部官方路真连, 无即将支持占位;
+      // 没有合规官方 logo 资产就不放 (页面默认图标)。
+      for (final String id in <String>[
+        'discord',
+        'telegram',
+        'whatsapp',
+        'zoom',
+        'microsoft-365',
+        'outlook',
+        'microsoft-teams',
+      ]) {
+        expect(byId[id]!.canConnect, isTrue, reason: id);
+        expect(byId[id]!.logoAsset, isNull, reason: id);
+        expect(byId[id]!.keyHelp, contains('不会发给 Hub'), reason: id);
+      }
+      expect(byId['discord']!.keyHelp, contains('discord.com/developers'));
+      expect(byId['discord']!.keyHelp, contains('不要粘贴个人账号 token'));
+      expect(byId['telegram']!.keyHelp, contains('@BotFather'));
+      expect(byId['telegram']!.keyHelp, contains('连的是 Bot 不是个人账号'));
+      expect(byId['whatsapp']!.keyHelp, contains('Meta 官方 WhatsApp Cloud API'));
+      expect(byId['whatsapp']!.keyHelp, contains('不是个人 WhatsApp'));
+      expect(
+        byId['whatsapp']!.keyHint,
+        'phone_number_id:access_token',
+      );
+      expect(byId['zoom']!.keyHelp, contains('marketplace.zoom.us'));
+      expect(byId['microsoft-365']!.keyHelp, contains('User.Read'));
+      expect(byId['outlook']!.keyHelp, contains('Mail.Read'));
+      expect(byId['microsoft-teams']!.keyHelp, contains('Team.ReadBasic.All'));
+      expect(byId['microsoft-teams']!.keyHelp, contains('工作/学校账号'));
       // Gmail: 网页 OAuth 一键登录 + 官方 logo + 只读明示。
       expect(byId['gmail']!.googleSignIn, isTrue);
       expect(byId['gmail']!.googleScope, contains('gmail.readonly'));
@@ -391,6 +471,287 @@ void main() {
         'a@example.com',
       );
     });
+
+    test('通讯类标识解析 (Discord/Telegram/WhatsApp/Zoom/Microsoft)', () {
+      expect(
+        discordAccountLabel(<String, Object>{'username': 'fleetbot'}),
+        'fleetbot',
+      );
+      expect(discordAuthorization('tok'), 'Bot tok');
+      expect(discordAuthorization('Bot tok'), 'Bot tok');
+      expect(discordAuthorization('Bearer tok'), 'Bearer tok');
+      expect(
+        telegramAccountLabel(<String, Object>{
+          'ok': true,
+          'result': <String, Object>{'username': 'fleet_bot'},
+        }),
+        '@fleet_bot',
+      );
+      expect(
+        telegramAccountLabel(<String, Object>{'ok': false}),
+        isNull,
+      );
+      expect(
+        whatsappAccountLabel(<String, Object>{
+          'verified_name': 'Fleet Shop',
+          'display_phone_number': '+1 555-0100',
+        }),
+        'Fleet Shop · +1 555-0100',
+      );
+      expect(
+        zoomAccountLabel(<String, Object>{'email': 'a@example.com'}),
+        'a@example.com',
+      );
+      expect(
+        microsoftAccountLabel(<String, Object?>{
+          'mail': null,
+          'userPrincipalName': 'a@contoso.com',
+          'displayName': 'A',
+        }),
+        'a@contoso.com',
+      );
+    });
+
+    test('WhatsApp 复合凭据解析: 数字 ID + 令牌, 格式不对拒绝', () {
+      final ({String phoneNumberId, String accessToken})? parsed =
+          parseWhatsAppCredential('1234567890:EAA-token');
+      expect(parsed!.phoneNumberId, '1234567890');
+      expect(parsed.accessToken, 'EAA-token');
+      expect(parseWhatsAppCredential('EAA-token'), isNull);
+      expect(parseWhatsAppCredential('abc:EAA-token'), isNull);
+      expect(parseWhatsAppCredential('1234567890:'), isNull);
+      expect(parseWhatsAppCredential(':EAA-token'), isNull);
+    });
+  });
+
+  group('官方校验 (假 HTTP 层)', () {
+    test('Discord: Bot 前缀打官方 /users/@me', () async {
+      final _ScriptedAdapter adapter = _ScriptedAdapter(
+        <String, (int, Map<String, Object?>)>{
+          'discord.com/api/v10/users/@me': (
+            200,
+            <String, Object?>{'username': 'fleetbot', 'bot': true},
+          ),
+        },
+      );
+      final String? label = await verifyThirdPartyKey(
+        thirdPartyDefById('discord')!,
+        'discord-secret',
+        dio: _scriptedDio(adapter),
+      );
+      expect(label, 'fleetbot');
+      expect(
+        adapter.requests.single.headers['Authorization'],
+        'Bot discord-secret',
+      );
+    });
+
+    test('Telegram: 官方 Bot API getMe, 格式不对不发请求', () async {
+      final _ScriptedAdapter adapter = _ScriptedAdapter(
+        <String, (int, Map<String, Object?>)>{
+          'api.telegram.org/bot123456:AA-secret/getMe': (
+            200,
+            <String, Object?>{
+              'ok': true,
+              'result': <String, Object>{'username': 'fleet_bot'},
+            },
+          ),
+        },
+      );
+      final String? label = await verifyThirdPartyKey(
+        thirdPartyDefById('telegram')!,
+        '123456:AA-secret',
+        dio: _scriptedDio(adapter),
+      );
+      expect(label, '@fleet_bot');
+      await expectLater(
+        verifyThirdPartyKey(
+          thirdPartyDefById('telegram')!,
+          'not a token',
+          dio: _scriptedDio(adapter),
+        ),
+        throwsA(isA<ThirdPartyConnectException>()),
+      );
+      expect(adapter.requests.length, 1);
+    });
+
+    test('WhatsApp: Cloud API 号码节点, 令牌只进 Bearer 头', () async {
+      final _ScriptedAdapter adapter = _ScriptedAdapter(
+        <String, (int, Map<String, Object?>)>{
+          'graph.facebook.com/v26.0/1234567890': (
+            200,
+            <String, Object?>{
+              'verified_name': 'Fleet Shop',
+              'display_phone_number': '+1 555-0100',
+            },
+          ),
+        },
+      );
+      final String? label = await verifyThirdPartyKey(
+        thirdPartyDefById('whatsapp')!,
+        '1234567890:EAA-secret',
+        dio: _scriptedDio(adapter),
+      );
+      expect(label, 'Fleet Shop · +1 555-0100');
+      expect(
+        adapter.requests.single.headers['Authorization'],
+        'Bearer EAA-secret',
+      );
+      expect(
+        adapter.requests.single.uri.toString(),
+        isNot(contains('EAA-secret')),
+      );
+      // 格式不对: 不发请求, 报错不回显输入。
+      await expectLater(
+        verifyThirdPartyKey(
+          thirdPartyDefById('whatsapp')!,
+          'EAA-secret',
+          dio: _scriptedDio(adapter),
+        ),
+        throwsA(
+          isA<ThirdPartyConnectException>().having(
+            (ThirdPartyConnectException e) => e.message,
+            'message',
+            isNot(contains('EAA-secret')),
+          ),
+        ),
+      );
+      expect(adapter.requests.length, 1);
+    });
+
+    test('Zoom: OAuth Bearer 打 /v2/users/me, 401 报过期', () async {
+      final _ScriptedAdapter ok = _ScriptedAdapter(
+        <String, (int, Map<String, Object?>)>{
+          'api.zoom.us/v2/users/me': (
+            200,
+            <String, Object?>{'email': 'a@example.com'},
+          ),
+        },
+      );
+      expect(
+        await verifyThirdPartyKey(
+          thirdPartyDefById('zoom')!,
+          'zoom-secret',
+          dio: _scriptedDio(ok),
+        ),
+        'a@example.com',
+      );
+      expect(ok.requests.single.headers['Authorization'], 'Bearer zoom-secret');
+      final _ScriptedAdapter expired = _ScriptedAdapter(
+        <String, (int, Map<String, Object?>)>{
+          'api.zoom.us/v2/users/me': (401, <String, Object?>{}),
+        },
+      );
+      await expectLater(
+        verifyThirdPartyKey(
+          thirdPartyDefById('zoom')!,
+          'zoom-secret',
+          dio: _scriptedDio(expired),
+        ),
+        throwsA(
+          isA<ThirdPartyConnectException>().having(
+            (ThirdPartyConnectException e) => e.message,
+            'message',
+            allOf(contains('1 小时过期'), isNot(contains('zoom-secret'))),
+          ),
+        ),
+      );
+    });
+
+    test('Microsoft 365/Outlook/Teams: Graph /me + 服务权限探针', () async {
+      final _ScriptedAdapter adapter = _ScriptedAdapter(
+        <String, (int, Map<String, Object?>)>{
+          'graph.microsoft.com/v1.0/me': (
+            200,
+            <String, Object?>{'mail': 'a@contoso.com'},
+          ),
+          'graph.microsoft.com/v1.0/me/mailFolders/inbox': (
+            200,
+            <String, Object?>{'displayName': 'Inbox'},
+          ),
+          'graph.microsoft.com/v1.0/me/joinedTeams': (
+            200,
+            <String, Object?>{'value': <Object?>[]},
+          ),
+        },
+      );
+      for (final String id in <String>[
+        'microsoft-365',
+        'outlook',
+        'microsoft-teams',
+      ]) {
+        expect(
+          await verifyThirdPartyKey(
+            thirdPartyDefById(id)!,
+            'graph-secret',
+            dio: _scriptedDio(adapter),
+          ),
+          'a@contoso.com',
+          reason: id,
+        );
+      }
+      final List<String> paths = adapter.requests
+          .map((RequestOptions r) => r.uri.path)
+          .toList();
+      expect(paths, contains('/v1.0/me/mailFolders/inbox'));
+      expect(paths, contains('/v1.0/me/joinedTeams'));
+      // 只有 User.Read 的令牌连 Outlook: 探针 403, 报缺 Mail.Read。
+      final _ScriptedAdapter noMail = _ScriptedAdapter(
+        <String, (int, Map<String, Object?>)>{
+          'graph.microsoft.com/v1.0/me': (
+            200,
+            <String, Object?>{'mail': 'a@contoso.com'},
+          ),
+          'graph.microsoft.com/v1.0/me/mailFolders/inbox': (
+            403,
+            <String, Object?>{},
+          ),
+        },
+      );
+      await expectLater(
+        verifyThirdPartyKey(
+          thirdPartyDefById('outlook')!,
+          'graph-secret',
+          dio: _scriptedDio(noMail),
+        ),
+        throwsA(
+          isA<ThirdPartyConnectException>().having(
+            (ThirdPartyConnectException e) => e.message,
+            'message',
+            allOf(contains('Mail.Read'), isNot(contains('graph-secret'))),
+          ),
+        ),
+      );
+    });
+
+    test('Slack 已有核对: auth.test ok:false 即拒绝 (HTTP 200 也不放行)', () async {
+      final _ScriptedAdapter adapter = _ScriptedAdapter(
+        <String, (int, Map<String, Object?>)>{
+          'slack.com/api/auth.test': (
+            200,
+            <String, Object?>{'ok': false, 'error': 'invalid_auth'},
+          ),
+        },
+      );
+      await expectLater(
+        verifyThirdPartyKey(
+          thirdPartyDefById('slack')!,
+          'xoxb-secret',
+          dio: _scriptedDio(adapter),
+        ),
+        throwsA(
+          isA<ThirdPartyConnectException>().having(
+            (ThirdPartyConnectException e) => e.message,
+            'message',
+            isNot(contains('xoxb-secret')),
+          ),
+        ),
+      );
+      expect(
+        adapter.requests.single.headers['Authorization'],
+        'Bearer xoxb-secret',
+      );
+    });
   });
 
   testWidgets('第三方连接区: 连接后可再连接一个账号, 独立断开', (WidgetTester tester) async {
@@ -425,6 +786,13 @@ void main() {
     expect(find.text('Google Workspace'), findsOneWidget);
     expect(find.text('Notion'), findsOneWidget);
     expect(find.text('Slack'), findsOneWidget);
+    expect(find.text('Discord'), findsOneWidget);
+    expect(find.text('Telegram'), findsOneWidget);
+    expect(find.text('WhatsApp'), findsOneWidget);
+    expect(find.text('Zoom'), findsOneWidget);
+    expect(find.text('Microsoft 365'), findsOneWidget);
+    expect(find.text('Outlook'), findsOneWidget);
+    expect(find.text('Microsoft Teams'), findsOneWidget);
     // agent 产品不在连接器页, 目录里也没有即将支持占位。
     expect(find.text('Gemini'), findsNothing);
     expect(find.text('Antigravity'), findsNothing);
@@ -477,10 +845,23 @@ void main() {
   });
 
   group('官方 logo 与自定义连接器', () {
-    test('目录每家都有官方 logo 资产', () {
+    test('logo: 有资产必是连接器目录下官方资产, 无合规资产不放', () {
       for (final ThirdPartyConnectorDef def in thirdPartyConnectorCatalog) {
-        expect(def.logoAsset, isNotNull, reason: def.id);
-        expect(def.logoAsset, startsWith('assets/connectors/'));
+        if (def.logoAsset != null) {
+          expect(def.logoAsset, startsWith('assets/connectors/'),
+              reason: def.id);
+        }
+      }
+      // 原有六家官方 logo 不回退; 通讯类新条目暂无 logo (默认图标)。
+      for (final String id in <String>[
+        'github',
+        'crosswalk',
+        'google-workspace',
+        'gmail',
+        'notion',
+        'slack',
+      ]) {
+        expect(thirdPartyDefById(id)!.logoAsset, isNotNull, reason: id);
       }
     });
 
