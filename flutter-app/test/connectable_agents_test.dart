@@ -125,6 +125,14 @@ void main() {
         'notion',
         'slack',
         'crosswalk',
+        // 第 4 批: 数据与支付 (第三方应用, 不是 agent)。
+        'postgresql',
+        'mongodb',
+        'supabase',
+        'firebase',
+        'stripe',
+        'shopify',
+        'paypal',
       },
     );
     for (final ConnectableAgentDef def in connectableAgentCatalog) {
