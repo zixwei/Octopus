@@ -98,7 +98,10 @@ def test_g3_blacklist_filler_joined_and_homoglyph_variants():
                "passwd_reset", "charge_back", "pay_out",
                "ｐassword_reset", "passwоrd_reset", "delete_usеrs",
                "exportcredentialsnow", "subscriptioncancellationrequest",
-               "please_delete_this_user", "credentials_export_all"):
+               "please_delete_this_user", "credentials_export_all",
+               "resetmypassword", "exportallcredentials",
+               "deletetheaccount", "cancelmysubscription",
+               "passwordresetrequest"):
         assert mcp_policy.is_blacklisted(op), op
     for op in ("repayment_report", "charge_calculator", "budget.limit.set",
                "agent.admit", "send_task", "workflow.step.review",

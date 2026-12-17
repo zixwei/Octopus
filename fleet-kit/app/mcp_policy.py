@@ -207,6 +207,21 @@ def _joined_stems():
 # only: "payment" is deliberately absent so repayment_report is safe.
 _BLACKLIST_JOINED = _joined_stems()
 
+# Joined filler spellings: class stems in either order with filler
+# between them and no separator to tokenize on (resetmypassword,
+# exportallcredentials, deletetheaccount, cancelmysubscription).
+# Bounded filler; pair stems only, so repayment_report stays safe.
+_BLACKLIST_JOINED_PATTERNS = tuple(re.compile(pat) for pat in (
+    r"(?:delete|remove|close|destroy|terminate).{0,24}?(?:account|tenant|user)",
+    r"(?:account|tenant|user).{0,24}?(?:delet|remov|clos|destroy|terminat)",
+    r"cancel.{0,24}?subscription",
+    r"subscription.{0,24}?cancel",
+    r"(?:password|pwd|passwd).{0,24}?(?:reset|change)",
+    r"(?:reset|change).{0,24}?(?:password|pwd|passwd)",
+    r"(?:credential|secret).{0,24}?export",
+    r"export.{0,24}?(?:credential|secret)",
+))
+
 _JOINED_FOLDS = (
     ("deletion", "delete"), ("cancellation", "cancel"),
     ("removal", "remove"), ("closure", "close"),
@@ -232,7 +247,10 @@ def is_blacklisted(operation) -> bool:
     joined = "".join(tokens)
     for old, new in _JOINED_FOLDS:
         joined = joined.replace(old, new)
-    return any(stem in joined for stem in _BLACKLIST_JOINED)
+    if any(stem in joined for stem in _BLACKLIST_JOINED):
+        return True
+    return any(pat.search(joined)
+               for pat in _BLACKLIST_JOINED_PATTERNS)
 
 
 def emergency_stop_active() -> bool:
