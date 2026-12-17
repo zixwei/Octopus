@@ -1460,9 +1460,18 @@ def skillpedia_auto_recommend_get(auth=Depends(require_api_key)):
 
 @app.put("/skills/auto-recommend")
 def skillpedia_auto_recommend_put(body: AutoSkillIn,
-                                  auth=Depends(require_api_key)):
-    """保存勾选状态; 派单自动注入只认这个开关 (env 熔断除外)。"""
-    return {"enabled": auto_skill.set_opt_in(body.enabled)}
+                                  auth=Depends(require_tenant_auth)):
+    """保存勾选状态; 派单自动注入只认这个开关 (env 熔断除外)。
+
+    B7: the checkbox is the user's consent to receive dangerous-skill
+    recommendations, so only tenant/admin auth may flip it -- an agent
+    key opening its own consent gate is self-authorization (same rule
+    as skill install/uninstall). Every toggle is audited."""
+    enabled = auto_skill.set_opt_in(body.enabled)
+    audit.record(auth["tenant_id"], "skill.auto_recommend_toggle",
+                 auth["tenant_id"],
+                 {"enabled": enabled, "principal": audit.principal(auth)})
+    return {"enabled": enabled}
 
 
 @app.post("/skills/refresh")
@@ -3989,10 +3998,19 @@ def send_group_message(chat_id: str, body: GroupMessageIn,
                 task_id=delivery.get("task_id"), group_chat_id=chat_id,
                 sender_agent_id=message.get("sender_agent_id"),
                 level=wake_level)
+            # B4-R2: the invoked agent must see the same skill block +
+            # danger warning as the delivered task. Dispatched mode:
+            # prompt is the stored task body (same source, no re-search
+            # divergence). Appended mode: raw text + injection block.
+            if delivery.get("mode") == "dispatched" and delivery.get("task_id"):
+                _stored = db.get_task(delivery["task_id"]) or {}
+                invoke_prompt = _stored.get("body") or body.text
+            else:
+                invoke_prompt = body.text + auto_skill.inject(body.text)
             adapter_service.maybe_auto_invoke(
                 auth["tenant_id"], delivery["agent_id"],
                 reason=wake_reason,
-                prompt=body.text,
+                prompt=invoke_prompt,
                 task_id=delivery.get("task_id"),
                 sender_agent_id=message.get("sender_agent_id"),
                 context=f"群聊 {chat_id} 消息 (发送者: {message.get('sender_agent_id') or '主人'})",
