@@ -848,3 +848,104 @@ def test_b4r28_r35_residuals(client):
     assert r.status_code == 200, r.text
     for ref in leaked:
         assert ref not in r.text
+
+
+def test_b4r36_r41_residuals(client):
+    # Review 6396292569 B4-R36..R41 + minors: every named form,
+    # sibling/combination variants, legit controls, nested
+    # discarded fields, and the read path (same matcher).
+    import base64 as _b64
+    _enc = _b64.b64encode(b"password=hunter2").decode()
+    refs = [
+        # R36: single-short-segment leet compact, any separator/
+        # word/position, letter/mixed/short tails.
+        "s3.cr3t-abcdefgh", "53.cr37-abcdefgh", "c00.k13-abcdefgh",
+        "p4.ssw0rd-abcdefgh", "t0.ken-abcdefgh", "s3ss.10n-abcdefgh",
+        "tok3.n-abcdefgh", "secr3.t-abcdefgh", "s3_cr3t_abcdefgh",
+        "t0-ken-abcdefgh", "ap1.key-abcdefgh", "api.k3y-abcdefgh",
+        "b3ar.er-abcdefgh", "p.ass-abcdefgh", "k.ey-abcdefgh",
+        "se.cret-abc", "auth0-se.cret-abcdefgh",
+        "auth0-secret-12345678", "oauth2-token-12345678",
+        # R37: non-ASCII lookalikes, letter-only tails, split and
+        # short-word forms.
+        "s\u0275cr\u0275t-abcdefgh", "s\u0275cret-abcdefgh",
+        "p\u0275ssword-abcdefgh", "cr\u0275dential-abcdefgh",
+        "s\u0275.cret-abcdefgh", "t\u0275.ken-abcdefgh",
+        "k\u0275y-abcdefgh", "p\u0275ss-abcdefgh",
+        "sessi\u0275n-abcdefgh", "s\u0275cret-manager",
+        # R38: uppercase-X / padded / multi / double entities.
+        "&#X70;assword-12345678", "&#X74;oken-12345678",
+        "&#X0070;assword-12345678", "&#X50;assword-12345678",
+        "&#X70;&#X61;ssword-12345678",
+        "&amp;#X70;assword-12345678", "p&#X61;ssword-abcdefgh",
+        # R39: prefix/suffix-glued weak values + weak minors.
+        "xhunter2-12345678", "zzhunter2-12345678",
+        "myhunter2-12345678", "thehunter2-12345678",
+        "xhunter2x-12345678", "xhunter2", "xletmein-12345678",
+        "xchangeme-12345678", "qwerty-12345678",
+        "admin123-12345678", "welcome1-12345678",
+        "xqwerty-abcdefgh", "xhunt3r2-abcdefgh",
+        # R40: wrapped/glued base64 as a stored ref.
+        f"({_enc})", f"[{_enc}]", f'"{_enc}"', f"x={_enc}",
+        f"data:{_enc}", f"prefix-{_enc}",
+        # Minors: double-escaped \\u, short ghp_ shape.
+        r"p\\u0025\\u0036\\u0031ssword-12345678", "ghp_abcdefgh",
+    ]
+    rows = [_row("fast", 0.5, account_ref=r) for r in refs]
+    for extra in (
+            {"note": "s3.cr3t-abcdefgh"},
+            {"extra": ["s\u0275cr\u0275t-abcdefgh"]},
+            {"extra": {"deep": "&#X70;assword-12345678"}},
+            {"note": "old xhunter2-12345678 rotated"},
+            {"note": f"({_enc})"}, {"note": f"[{_enc}]"},
+            {"note": f'"{_enc}"'}, {"note": f"x={_enc}"},
+            {"note": f"data:{_enc}"}, {"note": f"prefix-{_enc}"},
+            {"note": f"see x={_enc} here"},
+            {"extra": [f"{{{_enc}}}"]},
+            {"extra": {"deep": [f"key:{_enc}"]}},
+            {"note": "password abcdefgh ok"},
+            {"note": "password asdfghjk ok"}):
+        rows.append(_row("fast", 0.5, **extra))
+    out = quota_sync.sync("tenant-a", rows)
+    assert out["synced"] == 0, out
+    assert len(out["rejected"]) == len(rows), out
+    # R41: legit refs (Auth0/OAuth2, pin dictionary, dictionary
+    # stems, compact legit) accept with zero false blocks.
+    good = [
+        "auth0-prod-01", "auth0-tenant-01", "auth0-eu-01",
+        "auth0-us-east-01", "auth0-prod-12345678",
+        "oauth2-prod-01", "auth0-prod", "auth0prod-12345678",
+        "pineapple-12345678", "pinnacle-12345678",
+        "spinal-12345678", "pinata-12345678", "pinwheel-12345678",
+        "pinpoint-12345678", "spinach-12345678",
+        "pinterest-12345678", "opinion-12345678",
+        "pi\u00f1ata-12345678", "hotpot-12345678",
+        "s3.bucket-12345678", "v2.api-12345678",
+        "us.east-12345678", "passiflora-12345678",
+        "tokenistic-12345678", "keyboard-qwerty",
+        "production-abcdefgh",
+    ]
+    out = quota_sync.sync(
+        "tenant-a", [_row("fast", 0.5, account_ref=g) for g in good])
+    assert out["synced"] == len(good), out
+    # R41: legit prose notes accept.
+    for note in ("auth latency p95 improved",
+                 "auth memory usage high", "auth network ok",
+                 "auth database healthy", "auth throughput doubled",
+                 "token latency improved", "secret inventory complete",
+                 "auth cpu usage high", "secret rotation complete",
+                 "keyboard layout qwerty"):
+        out = quota_sync.sync(
+            "tenant-a", [_row("fast", 0.5, note=note)])
+        assert out["synced"] == 1, (note, out)
+    # Read path shares the matcher: direct-inserted R36-R40
+    # forms redact instead of echoing.
+    leaked = ["s3.cr3t-abcdefgh", "s\u0275cr\u0275t-abcdefgh",
+              "&#X70;assword-12345678", "xhunter2-12345678",
+              f"({_enc})"]
+    for ref in leaked:
+        _insert_raw(ref, 0.5)
+    r = client.get("/dispatch/quota", headers=ADMIN)
+    assert r.status_code == 200, r.text
+    for ref in leaked:
+        assert ref not in r.text

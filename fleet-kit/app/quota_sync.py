@@ -53,6 +53,7 @@ rejection log yet (recorded limitation, see PR #303 review M6).
 """
 import base64
 import binascii
+import html
 import math
 import os
 import re
@@ -121,8 +122,8 @@ _SECRET_VALUE_PATTERNS = (
     re.compile(r"(?i)-----begin [a-z ]*private key-----"),
     re.compile(r"\b(?:sk|rk|pk)[-_](?:live|test|proj)?[-_]?[A-Za-z0-9]{8,}"),
     re.compile(r"\bsk-(?:ant|proj)-[A-Za-z0-9_-]{8,}"),
-    re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}"),
-    re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}"),
+    re.compile(r"\bgh[pousr]_[A-Za-z0-9]{8,}"),
+    re.compile(r"\bgithub_pat_[A-Za-z0-9_]{8,}"),
     re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}"),
     _AWS_KEY_ID_RE,
     re.compile(r"\bAIza[0-9A-Za-z_-]{20,}"),
@@ -295,21 +296,37 @@ def _normalize(text):
     return stripped.translate(_CONFUSABLES)
 
 
+def _fold_protecting_identifiers(text, fold):
+    """Fold leet digits without folding the identifier spellings
+    auth0/oauth2 into autho/oauthz: exemptions must be evaluated
+    on the same canonical form the matcher sees (B4-R41), and
+    the aggressive fold must not manufacture a credential word
+    out of a provider name. A later real credential occurrence
+    (auth0-secret-...) is untouched and still rejects."""
+    protected = re.sub(r"(?i)auth0", "\ue000", text)
+    protected = re.sub(r"(?i)oauth2", "\ue001", protected)
+    return fold(protected).replace("\ue000", "auth0").replace(
+        "\ue001", "oauth2")
+
+
 def _leet_fold(text):
     # Digits only fold between letters (p4ssw0rd, ap1key), so a
     # trailing digit stays a digit: pass2 / Auth0 are unaffected.
-    folded = re.sub(r"(?<=[A-Za-z])[0134578](?=[A-Za-z])",
-                    lambda m: _LEET_DIGITS[m.group()], text)
-    return folded.translate(str.maketrans({"@": "a", "$": "s"}))
+    def fold(t):
+        folded = re.sub(r"(?<=[A-Za-z])[0134578](?=[A-Za-z])",
+                        lambda m: _LEET_DIGITS[m.group()], t)
+        return folded.translate(str.maketrans({"@": "a", "$": "s"}))
+    return _fold_protecting_identifiers(text, fold)
 
 
 def _leet_fold_aggressive(text):
     # Whole-token leet: p@55w0rd -> password, p455 -> pass,
     # w0rd -> word. Digits fold everywhere in this variant only;
     # the plain variant keeps digit-suffix rules meaningful.
-    return text.translate(str.maketrans(
-        {"@": "a", "$": "s", "0": "o", "1": "i", "3": "e",
-         "4": "a", "5": "s", "7": "t", "8": "b", "!": "i"}))
+    return _fold_protecting_identifiers(text, lambda t: t.translate(
+        str.maketrans(
+            {"@": "a", "$": "s", "0": "o", "1": "i", "3": "e",
+             "4": "a", "5": "s", "7": "t", "8": "b", "!": "i"})))
 
 
 def _screen_variants(value):
@@ -335,6 +352,10 @@ def _screen_variants(value):
                 lambda m: chr(int(m.group(1), 16)), decoded)
             decoded = unquote(decoded)
         if "\\u" in decoded or "\\U" in decoded:
+            # Collapse escaped-backslash chains (\\\\u0070) so
+            # the escape itself decodes in the same fixed point.
+            decoded = re.sub(r"\\+(?=[uU][0-9a-fA-F]{4})",
+                             r"\\", decoded)
             decoded = re.sub(
                 r"\\U([0-9a-fA-F]{8})",
                 lambda m: chr(int(m.group(1), 16))
@@ -343,18 +364,12 @@ def _screen_variants(value):
             decoded = re.sub(
                 r"\\u([0-9a-fA-F]{4})",
                 lambda m: chr(int(m.group(1), 16)), decoded)
-        if "&#" in decoded or "&amp;" in decoded.lower():
-            decoded = re.sub(r"(?i)&amp;", "&", decoded)
-            decoded = re.sub(
-                r"&#x([0-9a-fA-F]{1,6});?",
-                lambda m: chr(int(m.group(1), 16))
-                if int(m.group(1), 16) <= 0x10FFFF else m.group(),
-                decoded)
-            decoded = re.sub(
-                r"&#(\d{1,7});?",
-                lambda m: chr(int(m.group(1)))
-                if int(m.group(1)) <= 0x10FFFF else m.group(),
-                decoded)
+        if "&" in decoded:
+            # Spec-complete entity decoding (B4-R38): html.unescape
+            # handles &#X70; (uppercase X), &#x70;, &#112;, named
+            # entities and &amp;-double-encoding (next fixed-point
+            # round) in the one canonicalizer, no regex variants.
+            decoded = html.unescape(decoded)
         decoded = _normalize(decoded)
         if decoded == text:
             break
@@ -488,7 +503,17 @@ _BENIGN_DICTIONARY = ("passion", "passionate", "passover",
 _BENIGN_STEMS = ("passiflor", "tokenist", "secreting",
                  "secretagog", "credentialis", "credentializ",
                  "passacagli", "passementer", "secretari",
-                 "passib", "tokeniz")
+                 "passib", "tokeniz",
+                 # Pin-dictionary morphology (B4-R41): pine/pinn/
+                 # pina/pinw/pinp/pint/pini/pinb/pinc cover
+                 # pineapple, pinnacle, pinata, pinwheel,
+                 # pinpoint, pinterest, pinion, pinball,
+                 # pincushion; spin/opin cover spinach, spinal,
+                 # spindle, opinion. Bare pin/pin<digit> has no
+                 # stem continuation and still rejects.
+                 "pine", "pinn", "pina", "pinw", "pinp", "pint",
+                 "pini", "pinb", "pinc", "spin", "opin",
+                 "hotpot", "footpath")
 _BENIGN_SHORT = ("monkey", "keyboard", "keystone", "keynote",
                  "keysight", "passage", "passenger", "compass",
                  "passport", "author", "authority", "authentic",
@@ -536,8 +561,10 @@ def _compact_credential(compact, obfuscated=False):
     only for obfuscated (short-segment) forms, so a bare
     dictionary word (passiflora) is not manufactured into a
     credential by its own suffix (B4-R29/R30)."""
-    if compact.startswith(("auth0", "oauth2")):
-        return False
+    # No whole-value auth0/oauth2 exemption: the auth occurrence
+    # inside auth0/oauth2 is benign-covered below, while a later
+    # credential occurrence (auth0-se.cret-...) still rejects
+    # (B4-R41, exemptions on the same canonical form).
     words = sorted(_CREDENTIAL_WORDS - {"word", "pw"},
                    key=len, reverse=True)
     trailing_digits = len(compact) - len(
@@ -586,6 +613,11 @@ def _leet_fold_digit_preserving(text):
     fold destroys the digit tail (12345678 -> i2eas6tb), which is
     how leet-segment compact forms slipped the core check
     (B4-R24)."""
+    return _fold_protecting_identifiers(
+        text, _leet_fold_digit_preserving_inner)
+
+
+def _leet_fold_digit_preserving_inner(text):
     parts = re.split(r"([^A-Za-z0-9]+)", text)
     # A pure-digit segment between letter-bearing segments is
     # leet too (p4.55-abcdefgh -> pa.ss-abcdefgh, B4-R29); a
@@ -596,7 +628,10 @@ def _leet_fold_digit_preserving(text):
         neighbour_alpha = any(
             alpha[j] for j in (i - 2, i + 2)
             if 0 <= j < len(parts))
-        if part and (alpha[i] or (part.isdigit()
+        if part.lower() in ("auth0", "oauth2"):
+            pass  # identifier, not leet: auth0 must not fold to
+            # autho and defeat its benign cover (B4-R41)
+        elif part and (alpha[i] or (part.isdigit()
                                   and neighbour_alpha
                                   and i + 2 < len(parts))):
             part = part.translate(str.maketrans(
@@ -626,11 +661,30 @@ def _infix_credential(text):
         # gets the digit-tail rule ungated.
         short = sum(1 for seg in _segments(folded)
                     if len(seg) <= 2)
-        if _compact_credential(fcompact, obfuscated=short >= 2):
+        # Obfuscation signal, segment-count independent (B4-R36):
+        # a credential occurrence in the joined skeleton that is
+        # separator-split in the folded form (se.cret, toke.n,
+        # coo.kie) or leet-manufactured (absent from the raw
+        # compact) is obfuscated however many short segments it
+        # has. Dictionary occurrences are benign-covered and do
+        # not count (pass.iflora, m0nkey, auth0).
+        raw_compact = re.sub(r"[^a-z0-9]", "", text.lower())
+        obfuscated = short >= 2
+        if not obfuscated:
+            for word in _CREDENTIAL_WORDS - {"word", "pw"}:
+                idx = fcompact.find(word)
+                while idx >= 0:
+                    if not _benign_covered(
+                            fcompact, idx, idx + len(word)) and (
+                            word not in folded.lower()
+                            or word not in raw_compact):
+                        obfuscated = True
+                        break
+                    idx = fcompact.find(word, idx + 1)
+                if obfuscated:
+                    break
+        if _compact_credential(fcompact, obfuscated=obfuscated):
             return True
-    compact = re.sub(r"[^a-z0-9]", "", text.lower())
-    if compact.startswith(("auth0", "oauth2")):
-        return False
     segments = _segments(text)
     digit_present = any(c.isdigit() for c in text)
     # Precomputed so per-segment checks stay O(n) on unbounded
@@ -738,7 +792,8 @@ def _word_structured_ref(text):
 
 
 _WEAK_VALUES = {"hunter2", "password", "password123", "letmein",
-                "changeme", "secret123", "token123"}
+                "changeme", "secret123", "token123", "qwerty",
+                "qwerty123", "admin123", "welcome1", "welcome123"}
 _PROSE_BENIGN = {"manager", "management", "count", "quota",
                  "limit", "remaining", "reset", "sync", "provider",
                  "status", "policy", "rotation", "expiry", "length",
@@ -769,7 +824,17 @@ _PROSE_BENIGN_FINAL = _PROSE_BENIGN | {
     "format", "header", "headers", "field", "fields", "value",
     "values", "name", "names", "id", "ids", "count", "total",
     "hint", "hints", "question", "questions", "answer",
-    "answers", "visibility", "visible", "hidden", "shown"}
+    "answers", "visibility", "visible", "hidden", "shown",
+    # Metric/status nouns after a credential word are prose
+    # subjects, not values (B4-R41): auth latency/memory/
+    # network/database/throughput, token latency, secret
+    # inventory.
+    "latency", "memory", "network", "database", "throughput",
+    "inventory", "health", "healthy", "performance", "traffic",
+    "bandwidth", "uptime", "downtime", "capacity",
+    "utilization", "storage", "disk", "cpu", "queue", "load",
+    "connections", "requests", "response", "rate", "rates",
+    "complete", "improved", "degraded", "high", "low"}
 
 
 def _entropy_value(val):
@@ -787,6 +852,42 @@ def _entropy_value(val):
             "ing", "ed", "tion", "sion", "ness", "ment", "able",
             "ible", "ous", "ive", "ity", "ies", "ers", "est",
             "ly", "al", "er", "or", "ic", "um", "us")):
+        return False
+    # Word-class, not enumerated lists (B4-R41): dictionary
+    # material (latency, memory, network, database, throughput,
+    # inventory) has vowels, common English bigrams and no long
+    # sequential run; entropy material (abcdefgh, xqzwkjmp,
+    # asdfghjk) fails at least one. Digit-bearing values are
+    # handled by the caller.
+    if not any(c in "aeiou" for c in low):
+        return True
+    run = 1
+    for a, b in zip(low, low[1:]):
+        run = run + 1 if abs(ord(b) - ord(a)) == 1 else 1
+        if run >= 5:
+            return True
+    cluster = max((len(m) for m in re.findall(
+        r"[^aeiou]+", low)), default=0)
+    if cluster >= 5:
+        return True
+    common = {
+        "th", "he", "in", "er", "an", "re", "on", "at", "en",
+        "nd", "ti", "es", "or", "te", "of", "ed", "is", "it",
+        "al", "ar", "st", "to", "nt", "ng", "se", "ha", "as",
+        "ou", "io", "le", "ve", "co", "me", "de", "hi", "ri",
+        "ro", "ic", "ne", "ea", "ra", "ce", "li", "ch", "ll",
+        "be", "ma", "si", "om", "ur", "ca", "el", "ta", "la",
+        "ns", "di", "fo", "ho", "pe", "ec", "pr", "no", "ct",
+        "us", "ac", "ot", "il", "tr", "ly", "nc", "et", "ut",
+        "ss", "so", "rs", "un", "lo", "wa", "ge", "ie", "wh",
+        "ki", "ex", "ow", "ad", "ol", "rt", "po", "we", "na",
+        "ul", "ni", "ts", "mo", "pa", "im", "mi", "ai", "sh",
+        "ir", "su", "id", "os", "iv", "ia", "am", "fi", "ci",
+        "vi", "pl", "tu", "ev", "ld", "fa", "cy", "ry", "tw",
+        "rk", "nv", "gh", "do", "bl", "ag", "sa", "em", "mp"}
+    bigrams = [low[i:i + 2] for i in range(len(low) - 1)]
+    if bigrams and sum(b in common for b in bigrams) * 2 \
+            >= len(bigrams):
         return False
     return True
 
@@ -840,6 +941,77 @@ def _base64_decoded(value):
     return None
 
 
+def _base64_candidates(value):
+    """Base64 candidate substrings across punctuation boundaries
+    (B4-R40): whitespace tokenization alone misses wrapped or
+    glued tokens ((<b64>), [<b64>], "<b64>", x=<b64>, data:<b64>,
+    prefix-<b64>). Candidates are maximal base64-alphabet runs
+    plus the parts/suffixes/prefixes split by -/_/= glue, so the
+    encoded token is extracted whatever wraps or glues it.
+    Bounded count/length keeps oversized discarded values fast."""
+    candidates = []
+    seen = set()
+
+    def add(cand):
+        cand = cand.strip("=")
+        if 8 <= len(cand) <= 2048 and cand not in seen:
+            seen.add(cand)
+            candidates.append(cand)
+
+    for match in re.finditer(r"[A-Za-z0-9+/=_-]{8,}", value):
+        run = match.group()
+        if len(run) > 4096:
+            add(run[:2048])
+            add(run[-2048:])
+            continue
+        add(run)
+        for part in re.split(r"[-_=]+", run):
+            add(part)
+        for i, ch in enumerate(run):
+            if ch in "-_=":
+                add(run[i + 1:])
+                add(run[:i])
+        if len(candidates) >= 64:
+            break
+    return candidates[:64]
+
+
+def _base64_credential_hit(value, depth):
+    """Decode-and-inspect every extracted base64 candidate with
+    the same matcher (B4-R40). Strict canonical re-encoding
+    keeps ordinary English/ref words that merely look like
+    base64 from manufacturing a hit; benign base64 decodes to
+    non-credential text and passes."""
+    for cand in _base64_candidates(value):
+        if len(cand) % 4 == 1:
+            continue
+        padded = cand + "=" * (-len(cand) % 4)
+        decoded = None
+        for decoder, encoder in (
+                (base64.b64decode, base64.b64encode),
+                (base64.urlsafe_b64decode,
+                 base64.urlsafe_b64encode)):
+            try:
+                raw = decoder(padded)
+            except (binascii.Error, ValueError):
+                continue
+            if encoder(raw).decode().rstrip("=") != cand.rstrip("="):
+                continue  # not canonical base64 (a plain word)
+            try:
+                text = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                continue
+            if text and all(c.isprintable() for c in text):
+                decoded = text
+                break
+        if decoded and decoded != cand and (
+                decoded.strip().lower()
+                in _CREDENTIAL_WORDS | _WEAK_VALUES
+                or _secret_shaped_value(decoded, _depth=depth + 1)):
+            return True
+    return False
+
+
 _CREDENTIAL_PREFIX_RE = re.compile(
     r"(?i)(?:tok|token|secret|key|auth|oauth|session"
     r"|bearer|pass|passwd|passphrase|passcode|pwd|pswd"
@@ -883,10 +1055,10 @@ def _skeleton_near_credential(value, variants):
     for i, variant in enumerate(variants):
         if i % 3 == 2:
             continue  # aggressive leet manufactures near-words
+        # No digit-presence precondition (B4-R37): a letter-only
+        # entropy tail (s\u0275cr\u0275t-abcdefgh) reaches the
+        # same skeleton check as a digit tail.
         segments = _segments(variant)
-        digit_present = any(c.isdigit() for c in variant)
-        if not digit_present:
-            continue
         for seg in segments:
             core = seg.rstrip("0123456789")
             if (len(core) < 4 or len(core) > 14
@@ -901,24 +1073,36 @@ def _skeleton_near_credential(value, variants):
     # non-ASCII lookalike in the raw token (s\u0275cr\u0275t):
     # p\u0275ssion (vs session) and t\u014dky\u014d (vs token)
     # mismatch at plain-ASCII positions and stay legit.
-    if any(c.isdigit() for c in value):
-        for raw in re.split(r"[^0-9A-Za-z\u0080-\uFFFF]+", value):
+    if True:
+        # Raw segment joins too, so a separator-split lookalike
+        # (s\u0275.cret-abcdefgh) joins to the same skeleton;
+        # short credential words (key/pass/auth/cred/pin) check
+        # distance-1 with the mismatch at a non-ASCII position.
+        raw_parts = [t for t in re.split(
+            r"[^0-9A-Za-z\u0080-\uFFFF]+", value) if t]
+        joins = []
+        for i in range(len(raw_parts)):
+            for width in (1, 2, 3):
+                if i + width <= len(raw_parts):
+                    joins.append("".join(raw_parts[i:i + width]))
+        for raw in joins:
             core_raw = raw.rstrip("0123456789")
             core = _normalize(core_raw).lower()
-            if (len(core) < 4 or len(core) > 14
+            if (len(core) < 3 or len(core) > 14
                     or core in _CREDENTIAL_WORDS
                     or len(core) != len(core_raw)):
                 continue
             if _benign_covered(core, 0, len(core)):
                 continue
-            for word in long_words:
+            for word in long_words + ("key", "pass", "auth",
+                                      "cred", "pin", "otp"):
                 if len(word) != len(core):
                     continue
                 mismatches = [i for i, (a, b) in enumerate(
                     zip(core, word)) if a != b]
-                if (len(mismatches) == 2 and all(
+                if mismatches and len(mismatches) <= 2 and all(
                         ord(core_raw[i]) > 127
-                        for i in mismatches)):
+                        for i in mismatches):
                     return True
     return False
 
@@ -938,16 +1122,20 @@ def _credential_shape_any(value, variants):
     heuristics stay stored-field-only (agent ids, timestamps and
     discarded prose are not refs)."""
     stripped = value.strip().lower()
-    if stripped in _WEAK_VALUES:
+    if stripped in _WEAK_VALUES - {"qwerty"}:
         return True
     for token in re.split(r"\s+", stripped):
-        # "password" alone is a dictionary word in prose; the
-        # other weak values are credential material as tokens too.
-        if token.strip("\"'()[]{}<>,;:") in _WEAK_VALUES - {"password"}:
+        # "password" alone is a dictionary word in prose and bare
+        # "qwerty" is a keyboard layout; the other weak values
+        # are credential material as tokens too. Tailed/glued
+        # qwerty (qwerty-12345678, xqwerty) rejects below.
+        if token.strip("\"'()[]{}<>,;:") in \
+                _WEAK_VALUES - {"password", "qwerty"}:
             return True
     # Weak value with a separator/digit tail (hunter2-12345678,
-    # letmein-12345678, Cyrillic-folded forms): segment-core
-    # check, not only whole-value equality (B4-R35). "password"
+    # letmein-12345678, Cyrillic-folded forms) or prefix/suffix
+    # glue (xhunter2, myhunter2x, B4-R39): substring semantics on
+    # the canonical segment, not prefix anchoring. "password"
     # is excluded so password-manager / passwordless stay legit.
     for i, variant in enumerate(variants):
         if i % 3 == 2:
@@ -955,12 +1143,30 @@ def _credential_shape_any(value, variants):
         if not any(w in variant.lower()
                    for w in _WEAK_VALUES - {"password"}):
             continue
-        for seg in _segments(variant):
+        segments = _segments(variant)
+        for seg in segments:
             for weak in _WEAK_VALUES - {"password"}:
-                if seg == weak or (
-                        seg.startswith(weak)
-                        and len(seg) > len(weak)):
-                    return True
+                if weak not in seg:
+                    continue
+                if seg == "qwerty":
+                    # Bare/descriptive qwerty (keyboard-qwerty,
+                    # keyboard layout qwerty) is a layout name;
+                    # digit/entropy-tailed qwerty is weak.
+                    if any(other != seg and (
+                            any(c.isdigit() for c in other)
+                            or (len(other) >= 6 and (
+                                not any(c in "aeiou"
+                                        for c in other)
+                                or any(
+                                    all(ord(other[i + j + 1])
+                                        - ord(other[i + j]) == d
+                                        for j in range(3))
+                                    for i in range(len(other) - 3)
+                                    for d in (1, -1)))))
+                           for other in segments):
+                        return True
+                    continue
+                return True
     if _skeleton_near_credential(value, variants):
         return True
     for i, variant in enumerate(variants):
@@ -1076,6 +1282,14 @@ def _secret_shaped_value(value, stored_field=False, _depth=0):
                 or _secret_shaped_value(
                     decoded, stored_field=stored_field,
                     _depth=_depth + 1)):
+            return True
+        # Wrapped/glued base64 in any field (B4-R40), screened on
+        # the raw value and the entity/percent-decoded canonical
+        # variant, so &#40;<b64>&#41; reaches the same extraction.
+        if _base64_credential_hit(value, _depth):
+            return True
+        if len(variants) > 3 and _base64_credential_hit(
+                variants[3], _depth):
             return True
     # Prose credentials in ANY field, discarded included (B4-R12):
     # "password hunter", "password is hunter2", "pin 1234".
