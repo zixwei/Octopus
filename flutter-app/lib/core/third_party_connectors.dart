@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -23,12 +24,28 @@ import 'l10n.dart';
 ///   令牌备路, 旧连接兼容不迁移。Slack 走令牌直连官方探活接口。
 /// - 邮箱连接器当前只做连接与账号状态: 令牌不发 Hub, agent 还不能
 ///   经 Octopus 读邮件, 页面文案如实标注, 不冒充已打通。
-/// - 模型 API (OpenAI/Anthropic/Grok/Perplexity) 只是模型凭据,
-///   不是 agent 本体连接, 不带历史会话/任务; Gemini 同口径且旧定义
-///   只留清理, 不进目录。社交平台无官方自带密钥直连路的
-///   (X/Instagram/TikTok/LinkedIn/Reddit) 只占位标注官方 OAuth
-///   即将支持, 不收账号密码、不碰非官方令牌; YouTube 复用 Google
-///   官方 OAuth 只读登录。无合规官方 logo 资产的新条目不放 logo。
+/// - 第 2 批协作 (Dropbox/Airtable/Jira/Linear/Asana/Trello/GitLab/
+///   Figma) 走各家官方 API + 用户自带令牌校验; Jira 需站点+邮箱+
+///   令牌、Trello 需 API Key+Token, 按 keyHelp 的格式整串粘贴,
+///   整串只存本机安全存储。Canva 官方 Connect API/MCP 只走 OAuth
+///   且需先注册 Developer Portal 应用, 无个人密钥自带路, 标
+///   comingSoon, 不收 client secret。第 2 批 8 家校验必须解析到
+///   稳定账号 id 才落盘 (200+坏形状 fail-closed), 去重以稳定 id
+///   为键, label 只作展示 (同名不覆盖, 改名不重复)。新 9 家暂不放品牌 logo
+///   (官方合规资产未逐家核准前宁可不放, 页面用默认图标)。
+/// - 第 5 批 AI 媒体 (ElevenLabs/Kling/Replicate/Hugging Face)
+///   同样必须解析到稳定 id 才落盘 (user_id / AccessKey 哈希 /
+///   username / name), 展示名回退 (套餐/name/fullname/email)
+///   只作展示绝不作身份; Runway 官方无稳定 id、Suno 无官方
+///   公开 API, 均标 comingSoon, 已存条目仍可列出逐个删除。
+/// - 第 6 批 AI/社交: 模型 API (OpenAI/Anthropic/Grok/Perplexity)
+///   只是模型凭据, 不是 agent 本体连接, 不带历史会话/任务; Gemini
+///   同口径且旧定义只留清理, 不进目录。社交平台无官方自带密钥
+///   直连路的 (X/Instagram/TikTok/LinkedIn/Reddit) 只占位标注官方
+///   OAuth 即将支持, 不收账号密码、不碰非官方令牌; YouTube 复用
+///   Google 官方 OAuth 只读登录, 去重认频道 id (同邮箱不同频道
+///   是不同条目, 邮箱相交不得越过频道冲突合并)。无合规官方
+///   logo 资产的新条目不放 logo。
 
 enum ThirdPartyAuthKind {
   /// 填密钥/令牌即可真连 (已实现校验)。
@@ -75,8 +92,9 @@ class ThirdPartyConnectorDef {
   /// Gmail 只申请 gmail.readonly)。
   final String googleScope;
 
-  /// 校验返回的 label 是否账号身份 (登录名/邮箱/工作区名)。模型 API
-  /// 的 label 只是「可用模型 N 个」展示文案, 不是身份, 去重不得用它。
+  /// 校验返回的 label 本身是不是账号身份: 模型 API 的「可用模型
+  /// N 个」、YouTube 频道名都不是 (同名/改名会误覆盖或重复),
+  /// 这类家去重只认稳定身份/同一把密钥, label 只作展示。
   final bool labelIsIdentity;
 
   bool get canConnect => authKind == ThirdPartyAuthKind.apiKey;
@@ -275,6 +293,176 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
     keyHelp: tr('官方接入走 OAuth 授权, 需要先注册开发者应用并完成审核, ') +
         tr('还不能连接; 不接受粘贴账号密码或非官方令牌。'),
   ),
+  ThirdPartyConnectorDef(
+    id: 'dropbox',
+    name: 'Dropbox',
+    description: tr('文件与共享文件夹'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: tr('Dropbox 访问令牌'),
+    keyHelp:
+        tr('在 dropbox.com/developers/apps 新建 app, 在 app 的 Settings ') +
+        tr('页用 Generated access token 生成访问令牌后粘贴到这里。') +
+        tr('这种令牌短期有效 (约 4 小时), 过期后重新生成再粘贴; ') +
+        tr('官方 OAuth 一键登录需要先注册应用, 后续支持。') +
+        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'airtable',
+    name: 'Airtable',
+    description: tr('表格数据库与记录'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: tr('Airtable Personal Access Token'),
+    keyHelp:
+        tr('在 airtable.com/create/tokens 创建 Personal Access Token, ') +
+        tr('勾选需要的权限和 base (建议含 user.email:read, 连上显示邮箱) ') +
+        tr('后粘贴到这里。') +
+        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'jira',
+    name: 'Jira',
+    description: tr('项目、Issue 与看板 (Jira Cloud)'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: tr('站点|邮箱|API 令牌'),
+    keyHelp:
+        tr('在 id.atlassian.com/manage-profile/security/api-tokens ') +
+        tr('创建 API 令牌, 按「站点|邮箱|API 令牌」格式粘贴, 如 ') +
+        tr('your-site.atlassian.net|you@example.com|令牌。') +
+        tr('只支持 Jira Cloud (atlassian.net 站点); ') +
+        tr('整串只存在这台电脑的安全存储里, 不会发给 Hub。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'linear',
+    name: 'Linear',
+    description: tr('Issue、项目与周期'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: tr('Linear Personal API Key'),
+    keyHelp:
+        tr('在 Linear 的 Settings > Account > Security & access ') +
+        tr('里创建 Personal API Key 后粘贴到这里。') +
+        tr('密钥只存在这台电脑的安全存储里, 不会发给 Hub。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'asana',
+    name: 'Asana',
+    description: tr('任务与项目'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: tr('Asana Personal Access Token'),
+    keyHelp:
+        tr('在 Asana 的 My settings > Apps > Manage Developer Apps ') +
+        tr('里 Create new token, 复制 Personal Access Token 粘贴到这里。') +
+        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'trello',
+    name: 'Trello',
+    description: tr('看板、列表与卡片'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: tr('API Key|Token'),
+    keyHelp:
+        tr('在 trello.com/power-ups/admin 新建 Power-Up 拿到 API Key, ') +
+        tr('再在同一页生成 Token, 按「API Key|Token」格式粘贴。') +
+        tr('校验时按 Trello 官方方式把 Key 与 Token 发给 api.trello.com; ') +
+        tr('整串只存在这台电脑的安全存储里, 不会发给 Hub。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'gitlab',
+    name: 'GitLab',
+    description: tr('仓库、Issue 与 MR (gitlab.com)'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: tr('GitLab Personal Access Token'),
+    keyHelp:
+        tr('在 gitlab.com/-/user_settings/personal_access_tokens ') +
+        tr('创建 Personal Access Token (建议勾 read_api) 后粘贴到这里。') +
+        tr('只支持 gitlab.com, 自建实例后续支持。') +
+        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'figma',
+    name: 'Figma',
+    description: tr('设计文件与评论'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: tr('Figma Personal Access Token'),
+    keyHelp:
+        tr('在 Figma 的 Settings > Security > Personal access tokens ') +
+        tr('里生成令牌 (建议勾 current_user:read) 后粘贴到这里。') +
+        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'canva',
+    name: 'Canva',
+    description: tr('设计与品牌模板 (官方 OAuth 待接入)'),
+    authKind: ThirdPartyAuthKind.comingSoon,
+    keyHelp:
+        tr('Canva 官方 Connect API 与 MCP 只走 OAuth, 没有个人 API ') +
+        tr('密钥自带路; 需要先在 Developer Portal 注册应用并配置回调 ') +
+        tr('才能一键登录, 接入前还不能连接, 不要把 client secret 填进来。'),
+  ),
+  // AI 媒体第 5 批: 只走官方 API 探活校验, 官方 logo 未合规
+  // 打包前不放图, 页面用默认图标。
+  // Runway 官方 organization 响应没有稳定账号 id, 剩余额度是可变
+  // 业务属性不能当账号身份 (多账号会互相覆盖/重复), 官方给出
+  // 稳定 id 前先占位即将支持; 已存条目仍可列出逐个删除 (见 _connection)。
+  ThirdPartyConnectorDef(
+    id: 'runway',
+    name: 'Runway',
+    description: tr('AI 视频生成 (官方 API 无稳定账号标识, 暂未开放连接)'),
+    authKind: ThirdPartyAuthKind.comingSoon,
+    keyHelp: tr('Runway 官方 organization 接口不返回稳定账号标识, ') +
+        tr('剩余额度会变, 不能用来区分多个账号; 为免多账号互相覆盖, ') +
+        tr('这里先占位, 官方提供稳定标识后再开放连接。') +
+        tr('此前已连接的条目仍在下方列出, 可逐个断开删除。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'elevenlabs',
+    name: 'ElevenLabs',
+    description: tr('AI 配音与语音生成 (官方 API)'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: tr('ElevenLabs API 密钥'),
+    keyHelp: tr('在 elevenlabs.io 的 API Keys 页生成密钥后粘贴到这里, ') +
+        tr('连接时用官方 user 接口校验。') +
+        tr('密钥只存在这台电脑的安全存储里, 不会发给 Hub。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'suno',
+    name: 'Suno',
+    description: tr('AI 音乐生成 (官方公开 API 未开放)'),
+    authKind: ThirdPartyAuthKind.comingSoon,
+    keyHelp: tr('Suno 官方 API 目前只有 platform.suno.com 合作方内测, ') +
+        tr('没有公开文档和自助密钥, 这里先占位; ') +
+        tr('不接非官方逆向接口, 官方公开后再开放连接。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'kling',
+    name: 'Kling',
+    description: tr('AI 视频生成 (官方 API)'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: 'AccessKey:SecretKey',
+    keyHelp: tr('在 Kling 开发者后台拿到 Access Key 和 Secret Key 后, ') +
+        tr('按 AccessKey:SecretKey 的格式粘贴到这里 (中间一个英文冒号), ') +
+        tr('连接时本机按官方规则签 JWT 再校验, 不发给第三方。') +
+        tr('密钥只存在这台电脑的安全存储里, 不会发给 Hub。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'replicate',
+    name: 'Replicate',
+    description: tr('AI 模型运行平台 (官方 API)'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: tr('Replicate API 令牌'),
+    keyHelp: tr('在 replicate.com 的 API tokens 页生成令牌后粘贴到这里, ') +
+        tr('连接时用官方 account 接口校验并显示账号名。') +
+        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'hugging-face',
+    name: 'Hugging Face',
+    description: tr('模型与数据集平台 (官方 API)'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: tr('Hugging Face 访问令牌'),
+    keyHelp: tr('在 huggingface.co/settings/tokens 生成访问令牌后粘贴到这里, ') +
+        tr('只读任务用 Read 令牌即可, 连接时用官方 whoami 接口校验。') +
+        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
+  ),
 ];
 
 /// Gemini 模型 API 密钥旧定义 (仅清理): Gemini 本体未支持, API 密钥
@@ -304,9 +492,10 @@ class ThirdPartyAccount {
   const ThirdPartyAccount({
     required this.accountId,
     this.accountLabel,
+    this.stableId,
+    this.identities = const <String>[],
     this.connectedAt,
     this.baseUrl,
-    this.identities = const <String>[],
   });
 
   /// 本机生成的账号条目 id (只用于区分条目与存密钥, 不是对方账号 id)。
@@ -315,13 +504,20 @@ class ThirdPartyAccount {
   /// 校验时对方返回的账号标识 (GitHub 登录名 / 工作区名 / 邮箱等),
   /// 只用于展示"连的是谁", 不是密钥。
   final String? accountLabel;
+
+  /// 对方官方账号的稳定 id (如 Dropbox account_id / Jira
+  /// 站点|accountId), 只作去重键, 不是密钥。旧记录可为空,
+  /// 重连时按 label 唯一匹配迁移补上。
+  final String? stableId;
+
+  /// 稳定账号身份集合 (带命名空间, 如 youtube-channel:UC... /
+  /// email:you@example.com): 一个账号可由多条路认出 (一键登录
+  /// 认邮箱+频道, 粘贴令牌只认频道), 任一相交即同账号合并,
+  /// 但排他命名空间 (youtube-channel) 双方都有且不相交时是
+  /// 不同账号, 其余相交不得越过冲突合并。旧记录可为空。
+  final List<String> identities;
   final DateTime? connectedAt;
   final String? baseUrl;
-
-  /// 稳定账号身份 (带命名空间, 如 youtube-channel:UC... /
-  /// email:a@example.com), 只用于去重合并, 不展示。label 只是
-  /// 展示文案 (频道名可重名可改名), 不得拿它当身份。
-  final List<String> identities;
 
   String get displayLabel {
     final String? label = accountLabel;
@@ -401,21 +597,146 @@ class FlutterSecureSecretStore implements SecretStore {
       (await _storage.readAll()).keys.toList();
 }
 
-/// 校验一次的结果: label 只作展示, identities 是稳定账号身份
-/// (可为空 = 身份定不了, 去重不得靠 label 猜)。
-class ThirdPartyVerifiedAccount {
-  const ThirdPartyVerifiedAccount({
+/// 校验通过的账号身份: [label] 只作展示, [stableId] 与
+/// [identities] 作去重键 (identities 可为空 = 身份定不了,
+/// 去重不得靠 label 猜)。
+class ThirdPartyVerifiedIdentity {
+  const ThirdPartyVerifiedIdentity({
     this.label,
+    this.stableId,
     this.identities = const <String>[],
   });
 
   final String? label;
+  final String? stableId;
   final List<String> identities;
 }
 
-/// 拿密钥向对方验一次, 返回展示标识与稳定身份; 失败抛
+/// 第 6 批校验结果的旧名 (与 [ThirdPartyVerifiedIdentity] 同一类型,
+/// stableId 与 identities 两套去重键在同一规范化层共存)。
+typedef ThirdPartyVerifiedAccount = ThirdPartyVerifiedIdentity;
+
+/// label 清洗: 控制/零宽/BOM 字符换空格, 空白折叠, 上限 128
+/// 个字符 (按 runes 截, 不劈代理对); 清完为空返回 null。
+String? cleanThirdPartyLabel(String? raw) {
+  if (raw == null) return null;
+  String cleaned = raw.replaceAll(
+    RegExp(r'[\u0000-\u001F\u007F-\u009F\u200B-\u200D\uFEFF]'),
+    ' ',
+  );
+  cleaned = cleaned.replaceAll(RegExp(r'\s+'), ' ').trim();
+  if (cleaned.isEmpty) return null;
+  if (cleaned.runes.length > 128) {
+    cleaned = String.fromCharCodes(cleaned.runes.take(128)).trim();
+  }
+  return cleaned.isEmpty ? null : cleaned;
+}
+
+/// 稳定 id 清洗: 空白/控制/零宽/BOM 一律视为无效 (返回 null),
+/// 不做修剪后接受, 防幽灵身份与去重键分叉。
+String? cleanThirdPartyStableId(String? raw) {
+  if (raw == null) return null;
+  if (raw.isEmpty || raw.length > 256) return null;
+  if (raw.contains(
+    RegExp(r'[\s\u0000-\u001F\u007F-\u009F\u200B-\u200D\uFEFF]'),
+  )) {
+    return null;
+  }
+  return raw;
+}
+
+/// 旧构建 identity 存储键回退: 只认真稳定 id 格式。未合入的
+/// 第 5 批旧构建对 Replicate/Hugging Face 把展示值 (name/
+/// fullname/email) 写进了 identity, 无条件回退会让同显示名的
+/// 异账号按 stableId 命中并覆盖旧条目密钥 (wuse B3)。只有
+/// ElevenLabs (elevenlabs:user:<user_id>) 与 Kling
+/// (kling:ak:sha256:<64 位小写 hex>) 的旧 identity 是真稳定
+/// id 且带家族前缀; 其余家族/格式一律当无 stableId, 旧条目
+/// 走凭据证明收编 (同密钥/AK 哈希), 换密钥则新增条目、旧
+/// 条目保留可删, 不丢数据。跨家族前缀同样不认。
+String? legacyIdentityStableId(String defId, String? raw) {
+  final String? value = cleanThirdPartyStableId(raw);
+  if (value == null) return null;
+  if (defId == 'elevenlabs') {
+    const String prefix = 'elevenlabs:user:';
+    return value.startsWith(prefix) && value.length > prefix.length
+        ? value
+        : null;
+  }
+  if (defId == 'kling') {
+    return RegExp(r'^kling:ak:sha256:[0-9a-f]{64}$').hasMatch(value)
+        ? value
+        : null;
+  }
+  return null;
+}
+
+/// 身份集合规范化 (规范化层统一判定, 读索引/校验结果/显式
+/// 落盘三路共用): 每条必须是带命名空间的干净字符串
+/// (namespace:value, 无空白/控制/零宽/BOM, 不修剪后接受,
+/// 防幽灵身份与去重键分叉); email 身份须是邮箱形状并统一
+/// 小写; 坏形状条目直接丢弃 (fail-closed, 宁重复勿误覆盖),
+/// 去重保序。非 List/嵌套形状整体当无身份。
+List<String> cleanThirdPartyIdentities(Object? raw) {
+  if (raw is! List) return const <String>[];
+  final List<String> out = <String>[];
+  for (final Object? item in raw) {
+    if (item is! String) continue;
+    final String? clean = cleanThirdPartyStableId(item);
+    if (clean == null) continue;
+    final int colon = clean.indexOf(':');
+    if (colon <= 0 || colon == clean.length - 1) continue;
+    final String namespace = clean.substring(0, colon);
+    if (!RegExp(r'^[a-z][a-z0-9-]*$').hasMatch(namespace)) continue;
+    String value = clean.substring(colon + 1);
+    if (namespace == 'email') {
+      value = value.toLowerCase();
+      if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(value)) {
+        continue;
+      }
+    }
+    final String identity = '$namespace:$value';
+    if (!out.contains(identity)) out.add(identity);
+  }
+  return out;
+}
+
+/// 排他命名空间: 一个条目在该命名空间只能是一个账号
+/// (YouTube 频道; stableId 由调用方以 stable: 前缀并入)。
+/// 双方都有该命名空间身份且不相交 = 不同账号, 其余相交
+/// (email/label/同密钥) 不得越过冲突合并 (A18: 同邮箱
+/// 不同品牌频道一键连接不得互相覆盖)。
+const Set<String> _exclusiveIdentityNamespaces = <String>{
+  'youtube-channel',
+  'stable',
+};
+
+bool _identityNamespacesConflict(
+  Iterable<String> a,
+  Iterable<String> b,
+) {
+  for (final String namespace in _exclusiveIdentityNamespaces) {
+    final Set<String> inA = a
+        .where((String e) => e.startsWith('$namespace:'))
+        .toSet();
+    if (inA.isEmpty) continue;
+    final Set<String> inB = b
+        .where((String e) => e.startsWith('$namespace:'))
+        .toSet();
+    if (inB.isNotEmpty && inA.intersection(inB).isEmpty) return true;
+  }
+  return false;
+}
+
+/// 凭据里不许有空白/控制/零宽/BOM 字符 (粘贴带入的隐形字符
+/// 本地就拒, 不靠服务器报错)。
+bool hasBadCredentialChars(String value) => value.contains(
+      RegExp(r'[\s\u0000-\u001F\u007F-\u009F\u200B-\u200D\uFEFF]'),
+    );
+
+/// 拿密钥向对方验一次, 返回账号身份; 失败抛
 /// [ThirdPartyConnectException]。
-typedef ThirdPartyVerifier = Future<ThirdPartyVerifiedAccount?> Function(
+typedef ThirdPartyVerifier = Future<ThirdPartyVerifiedIdentity?> Function(
   ThirdPartyConnectorDef def,
   String key,
 );
@@ -455,21 +776,25 @@ class ThirdPartyConnectorStore {
                   return v is String && v.trim().isNotEmpty ? v.trim() : null;
                 }
 
-                final Object? rawIdentities = m['identities'];
-                final List<String> identities = rawIdentities is List
-                    ? rawIdentities
-                          .whereType<String>()
-                          .map((String e) => e.trim())
-                          .where((String e) => e.isNotEmpty)
-                          .toList()
-                    : <String>[];
-                final String? label = text('label');
+                final String? label = cleanThirdPartyLabel(text('label'));
                 return ThirdPartyAccount(
                   accountId: text('id') ?? '',
                   accountLabel: label,
+                  // 未合入的第 5 批旧构建把身份存在 identity
+                  // 键下, 但 Replicate/HF 存的是展示值: 回退只
+                  // 认带家族前缀的真稳定 id (见
+                  // legacyIdentityStableId), 展示值绝不当身份。
+                  // 下次写入只写 stableId, 同一条目原地迁移,
+                  // 不产生双份记录。
+                  stableId: cleanThirdPartyStableId(text('stableId')) ??
+                      legacyIdentityStableId(def.id, text('identity')),
+                  identities: _withDerivedIdentity(
+                    def,
+                    label,
+                    cleanThirdPartyIdentities(m['identities']),
+                  ),
                   connectedAt: DateTime.tryParse(text('at') ?? ''),
                   baseUrl: text('baseUrl'),
-                  identities: _withDerivedIdentity(def, label, identities),
                 );
               })
               .where((ThirdPartyAccount a) => a.accountId.isNotEmpty)
@@ -486,18 +811,16 @@ class ThirdPartyConnectorStore {
     final String? at = await _secrets.read(_atKey(def.id));
     final bool legacy = key != null && key.trim().isNotEmpty;
     if (!legacy) return <ThirdPartyAccount>[];
-    final String? legacyLabel = await _secrets.read(_labelKey(def.id));
+    final String? legacyLabel =
+        cleanThirdPartyLabel(await _secrets.read(_labelKey(def.id)));
     return <ThirdPartyAccount>[
       ThirdPartyAccount(
         accountId: 'legacy',
         accountLabel: legacyLabel,
+        identities:
+            _withDerivedIdentity(def, legacyLabel, const <String>[]),
         connectedAt: DateTime.tryParse(at ?? ''),
         baseUrl: await _secrets.read(_urlKey(def.id)),
-        identities: _withDerivedIdentity(
-          def,
-          legacyLabel,
-          const <String>[],
-        ),
       ),
     ];
   }
@@ -505,7 +828,7 @@ class ThirdPartyConnectorStore {
   /// 旧条目无 identities 时的身份回填派生: YouTube 旧一键条目
   /// label 是邮箱 (当时即身份), 派生 email 身份供下次校验合并
   /// 回填频道 id; 旧粘贴条目 label 是频道名, 非身份, 不派生
-  /// (宁重复勿误覆盖)。
+  /// (宁重复勿误覆盖)。派生走同一规范化层校验邮箱形状。
   static List<String> _withDerivedIdentity(
     ThirdPartyConnectorDef def,
     String? label,
@@ -513,10 +836,8 @@ class ThirdPartyConnectorStore {
   ) {
     if (identities.isNotEmpty || def.id != 'youtube') return identities;
     final String clean = (label ?? '').trim().toLowerCase();
-    if (RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(clean)) {
-      return <String>['email:$clean'];
-    }
-    return identities;
+    if (clean.isEmpty) return identities;
+    return cleanThirdPartyIdentities(<String>['email:$clean']);
   }
 
   Future<void> _writeAccounts(
@@ -531,10 +852,11 @@ class ThirdPartyConnectorStore {
               (ThirdPartyAccount a) => <String, Object?>{
                 'id': a.accountId,
                 if (a.accountLabel != null) 'label': a.accountLabel,
+                if (a.stableId != null) 'stableId': a.stableId,
+                if (a.identities.isNotEmpty) 'identities': a.identities,
                 if (a.connectedAt != null)
                   'at': a.connectedAt!.toIso8601String(),
                 if (a.baseUrl != null) 'baseUrl': a.baseUrl,
-                if (a.identities.isNotEmpty) 'identities': a.identities,
               },
             )
             .toList(),
@@ -596,8 +918,10 @@ class ThirdPartyConnectorStore {
   Future<ThirdPartyConnection> _connection(
     ThirdPartyConnectorDef def,
   ) async {
-    final List<ThirdPartyAccount> accounts =
-        def.canConnect ? await _readAccounts(def) : <ThirdPartyAccount>[];
+    // comingSoon 只挡新增连接, 不挡存量条目的展示与逐个断开
+    // 删除: 降级前已存的账号 (如 Runway) 不能变成看不见删不掉
+    // 的孤儿密钥。readKey 仍对 comingSoon 返回 null。
+    final List<ThirdPartyAccount> accounts = await _readAccounts(def);
     return ThirdPartyConnection(
       def: def,
       accounts: accounts,
@@ -666,12 +990,18 @@ class ThirdPartyConnectorStore {
     if (key.isEmpty) {
       throw ThirdPartyConnectException(tr('请先粘贴密钥'));
     }
-    final ThirdPartyVerifiedAccount? verified = await _verifier(def, key);
+    if (hasBadCredentialChars(key)) {
+      throw ThirdPartyConnectException(
+        trf('{0} 拒绝了这个密钥, 请确认密钥没填错、没过期', <Object?>[def.name]),
+      );
+    }
+    final ThirdPartyVerifiedIdentity? identity = await _verifier(def, key);
     return _saveAccount(
       def,
       key,
-      label: verified?.label,
-      identities: verified?.identities ?? const <String>[],
+      label: identity?.label,
+      stableId: identity?.stableId,
+      identities: identity?.identities ?? const <String>[],
     );
   }
 
@@ -682,6 +1012,7 @@ class ThirdPartyConnectorStore {
     ThirdPartyConnectorDef def,
     String secretValue, {
     required String? label,
+    String? stableId,
     List<String> identities = const <String>[],
   }) {
     if (!def.canConnect) {
@@ -701,6 +1032,7 @@ class ThirdPartyConnectorStore {
       def,
       secretValue.trim(),
       label: label,
+      stableId: stableId,
       identities: identities,
     );
   }
@@ -708,7 +1040,7 @@ class ThirdPartyConnectorStore {
   /// Google 一键登录落盘: YouTube 必须先断言 granted scope 含
   /// youtube.readonly, 再用 access token 走 channels?mine=true
   /// 官方校验, 验通才落盘; 失败抛错零落盘。Workspace/Gmail 沿用
-  /// 既有行为 (令牌交换时已验身份)。
+  /// 既有行为 (令牌交换时已验身份, label 邮箱即身份)。
   Future<ThirdPartyConnection> connectGoogleTokens(
     ThirdPartyConnectorDef def, {
     required String accessToken,
@@ -738,18 +1070,20 @@ class ThirdPartyConnectorStore {
           tr('没有拿到 YouTube 只读权限, 请重新登录并允许该权限'),
         );
       }
-      final ThirdPartyVerifiedAccount? channel =
+      final ThirdPartyVerifiedIdentity? channel =
           await _verifier(def, accessToken.trim());
       if (cleanLabel == null || cleanLabel.trim().isEmpty) {
         cleanLabel = channel?.label;
       }
-      // 身份认频道 id + 邮箱 (任一相交即同账号, 跨粘贴/一键
-      // 两路可合并); 两者都定不了时 identities 为空, 新增不覆盖。
-      identities = <String>[
+      // 身份认频道 id + 邮箱: 任一相交可合并跨粘贴/一键两路,
+      // 但频道冲突否决邮箱合并 (同邮箱不同品牌频道是不同
+      // 条目, 见 _saveAccount); 两者都定不了时 identities
+      // 为空, 新增不覆盖。邮箱身份走规范化层校验形状。
+      identities = cleanThirdPartyIdentities(<String>[
         ...?channel?.identities,
         if (label != null && label.trim().isNotEmpty)
           'email:${label.trim().toLowerCase()}',
-      ];
+      ]);
     }
     return _saveAccount(
       def,
@@ -759,89 +1093,239 @@ class ThirdPartyConnectorStore {
     );
   }
 
+  /// 第 5 批四家: 展示值 (套餐/显示名/全名) 不是身份, 必须带
+  /// 稳定 id 才落盘, 旧条目只认凭据证明收编, 不走 label 合并。
+  static const Set<String> _stableIdentityConnectorIds = <String>{
+    'elevenlabs',
+    'kling',
+    'replicate',
+    'hugging-face',
+  };
+
   Future<ThirdPartyConnection> _saveAccount(
     ThirdPartyConnectorDef def,
     String key, {
     required String? label,
+    String? stableId,
     List<String> identities = const <String>[],
   }) async {
-    final String? cleanLabel = label == null || label.trim().isEmpty
-        ? null
-        : label.trim();
-    final List<String> cleanIdentities = identities
-        .map((String e) => e.trim())
-        .where((String e) => e.isNotEmpty)
-        .toSet()
-        .toList();
+    // 规范化层统一判定: label/stableId/identities 三路身份
+    // 在这里一次清洗, 坏形状丢弃, 不在各调用方分叉。
+    final String? cleanLabel = cleanThirdPartyLabel(label);
+    final String? cleanStableId = cleanThirdPartyStableId(stableId);
+    final List<String> cleanIdentities =
+        cleanThirdPartyIdentities(identities);
+    final bool requireStableId =
+        _stableIdentityConnectorIds.contains(def.id);
+    if (requireStableId && cleanStableId == null) {
+      // fail-closed: 无稳定 id 什么都不落盘, 绝不回退展示值
+      // 作身份 (同套餐/同显示名的异账号会互相覆盖丢密钥),
+      // 也不静默新增。校验层 _requireStableIdentity 已先拦,
+      // 这里兜住 connectVerified 等显式落盘路径。
+      throw ThirdPartyConnectException(
+        trf(
+          '{0} 没有返回可区分账号的稳定标识, 为免多账号互相覆盖, 本次没有保存',
+          <Object?>[def.name],
+        ),
+      );
+    }
     final DateTime now = DateTime.now();
     final List<ThirdPartyAccount> accounts = await _readAccounts(def);
-    // 去重认三件事, label 只在它本身是身份时才算 (模型 API 的
-    // 「可用模型 N 个」、YouTube 频道名都不是身份):
-    // 1) 稳定身份相交 (频道 id / 邮箱); 2) 同一把密钥;
-    // 3) labelIsIdentity 的 label 相同。
-    // 命中的全部条目合并为一条 (顺手清同密钥/跨路重复), 其余
-    // 条目与密钥槽删除; 身份定不了且无命中时新增, 不覆盖别人。
-    final Set<int> identityHits = <int>{};
+    // 去重命中分四档, 排他命名空间冲突一票否决:
+    // 1) 排他身份命中 (stableId 相同 / youtube-channel 相交);
+    // 2) 凭据证明 (同一把密钥, 或 Kling AccessKey 哈希相同);
+    // 3) 非排他身份相交 (email);
+    // 4) labelIsIdentity 的 label 相同 (模型 API「可用模型 N
+    //    个」、YouTube 频道名不是身份, 永不走这一档)。
+    // 双方排他身份都有且不相交 = 不同账号 (A18 同邮箱不同
+    // 频道 / 同名不同 stableId), 其余档相交不得越过冲突
+    // 合并; 命中集内部互相冲突且无更强档区分时整档不合并
+    // (宁重复勿误覆盖), 身份定不了且无命中时新增。
+    final List<String> incomingExclusive = <String>[
+      ...cleanIdentities,
+      if (cleanStableId != null) 'stable:$cleanStableId',
+    ];
+    List<String> exclusiveOf(ThirdPartyAccount a) => <String>[
+      ...a.identities,
+      if (a.stableId != null) 'stable:${a.stableId}',
+    ];
+    final Set<int> exclusiveHits = <int>{};
     final Set<int> keyHits = <int>{};
-    final Set<int> labelHits = <int>{};
+    final Set<int> identityHits = <int>{};
+    final List<int> labelCandidates = <int>[];
     for (int i = 0; i < accounts.length; i++) {
-      if (cleanIdentities.isNotEmpty &&
-          accounts[i].identities.any(cleanIdentities.contains)) {
+      final ThirdPartyAccount a = accounts[i];
+      if (_identityNamespacesConflict(incomingExclusive, exclusiveOf(a))) {
+        continue;
+      }
+      final bool stableHit =
+          cleanStableId != null && a.stableId == cleanStableId;
+      final Set<String> shared =
+          a.identities.toSet().intersection(cleanIdentities.toSet());
+      final bool channelHit = shared.any(
+        (String e) => e.startsWith('youtube-channel:'),
+      );
+      if (stableHit || channelHit) {
+        exclusiveHits.add(i);
+      } else if (shared.isNotEmpty) {
         identityHits.add(i);
       }
-      if (def.labelIsIdentity &&
-          cleanLabel != null &&
-          accounts[i].accountLabel == cleanLabel) {
-        labelHits.add(i);
-      }
       if (key.isNotEmpty) {
-        // legacy 扫描镜像 readKey 解析序: per-account 槽优先,
-        // 旧单账号槽兜底 (迁移后旧槽已清, 只读旧槽会漏判重复)。
-        String? stored;
-        if (accounts[i].accountId == 'legacy') {
-          stored = await _secrets.read(_accountKeyKey(def.id, 'legacy'));
-          stored ??= await _secrets.read(_keyKey(def.id));
-        } else {
-          stored = await _secrets.read(
-            _accountKeyKey(def.id, accounts[i].accountId),
-          );
-        }
-        if (stored != null && stored.trim() == key) {
+        // legacy 扫描镜像 readKey 解析序 (per-account 槽优先,
+        // 旧单账号槽兜底), 见 _storedSecret (F1-b)。
+        final String? stored = await _storedSecret(def, a);
+        if (stored != null &&
+            (stored == key ||
+                (def.id == 'kling' &&
+                    a.stableId == null &&
+                    cleanStableId != null &&
+                    klingStableId(stored) == cleanStableId))) {
           keyHits.add(i);
         }
       }
+      if (def.labelIsIdentity &&
+          !requireStableId &&
+          cleanLabel != null &&
+          a.accountLabel == cleanLabel &&
+          !(cleanStableId != null && a.stableId != null) &&
+          !(cleanIdentities.isNotEmpty && a.identities.isNotEmpty)) {
+        labelCandidates.add(i);
+      }
     }
-    final Set<int> hits = <int>{...identityHits, ...keyHits, ...labelHits};
-    // 幸存者优先身份命中, 其次同密钥, 再 label; 同级取靠前条目。
+    // 带稳定身份时 label 只作旧条目唯一收编 (同名多条不猜),
+    // 且已有更强档命中时不再靠 label 拉人合并。
+    List<int> labelHits = labelCandidates;
+    if (cleanStableId != null || cleanIdentities.isNotEmpty) {
+      labelHits = labelCandidates.length == 1 &&
+              exclusiveHits.isEmpty &&
+              keyHits.isEmpty &&
+              identityHits.isEmpty
+          ? labelCandidates
+          : <int>[];
+    }
+    bool conflictsWithAccepted(int i, Set<int> accepted) => accepted.any(
+      (int j) => _identityNamespacesConflict(
+        exclusiveOf(accounts[i]),
+        exclusiveOf(accounts[j]),
+      ),
+    );
+    final Set<int> accepted = <int>{};
+    // 排他档与凭据档逐个收, 与已收集合冲突的留下不合并
+    // (同密钥重复条目/同稳定 id 重复条目在此顺手清理)。
+    for (final Set<int> tier in <Set<int>>[exclusiveHits, keyHits]) {
+      for (final int i in tier) {
+        if (!conflictsWithAccepted(i, accepted)) accepted.add(i);
+      }
+    }
+    // 非排他身份档与 label 档: 先剔与已收冲突的, 剩余内部
+    // 互相冲突 (如邮箱相同但频道不同且本次频道未知) 时整档
+    // 不合并, 新增条目保住两边密钥。缺排他身份的旧条目
+    // (只有邮箱) 若同邮箱另有与本次冲突的频道条目, 它到底
+    // 是哪个品牌频道定不了, 同样不合并 (A20 单条回填不受
+    // 影响, 凭据档已证明同一账号的也不受影响)。
+    bool legacyAmbiguous(int i) {
+      final List<String> mine = exclusiveOf(accounts[i]);
+      final bool lacksIncomingExclusive = _exclusiveIdentityNamespaces.any(
+        (String namespace) =>
+            incomingExclusive.any(
+              (String e) => e.startsWith('$namespace:'),
+            ) &&
+            !mine.any((String e) => e.startsWith('$namespace:')),
+      );
+      if (!lacksIncomingExclusive) return false;
+      for (int k = 0; k < accounts.length; k++) {
+        if (k == i) continue;
+        if (!_identityNamespacesConflict(
+          incomingExclusive,
+          exclusiveOf(accounts[k]),
+        )) {
+          continue;
+        }
+        final bool sharesIdentity = accounts[k].identities
+            .toSet()
+            .intersection(cleanIdentities.toSet())
+            .isNotEmpty;
+        final bool sharesLabel =
+            cleanLabel != null && accounts[k].accountLabel == cleanLabel;
+        if (sharesIdentity || sharesLabel) return true;
+      }
+      return false;
+    }
+
+    for (final Iterable<int> tier in <Iterable<int>>[
+      identityHits,
+      labelHits,
+    ]) {
+      final List<int> rest = tier
+          .where((int i) => !accepted.contains(i))
+          .where((int i) => !conflictsWithAccepted(i, accepted))
+          .where((int i) => !legacyAmbiguous(i))
+          .toList();
+      bool ambiguous = false;
+      for (int x = 0; x < rest.length && !ambiguous; x++) {
+        for (int y = x + 1; y < rest.length; y++) {
+          if (_identityNamespacesConflict(
+            exclusiveOf(accounts[rest[x]]),
+            exclusiveOf(accounts[rest[y]]),
+          )) {
+            ambiguous = true;
+            break;
+          }
+        }
+      }
+      if (!ambiguous) accepted.addAll(rest);
+    }
+    // 幸存者优先排他命中, 其次凭据, 再身份/label; 同级靠前。
     int survivor = -1;
-    for (final Set<int> tier in <Set<int>>[identityHits, keyHits, labelHits]) {
-      if (tier.isNotEmpty) {
-        survivor = tier.reduce((int a, int b) => a < b ? a : b);
+    for (final Iterable<int> tier in <Iterable<int>>[
+      exclusiveHits,
+      keyHits,
+      identityHits,
+      labelHits,
+    ]) {
+      final List<int> inTier =
+          tier.where(accepted.contains).toList()..sort();
+      if (inTier.isNotEmpty) {
+        survivor = inTier.first;
         break;
       }
     }
     final String accountId = survivor >= 0
         ? accounts[survivor].accountId
         : 'acct-${now.microsecondsSinceEpoch.toRadixString(36)}';
-    // 合并身份并集: 旧条目无身份时这次校验回填, 不丢已有身份。
-    final List<String> mergedIdentities = <String>{
-      if (survivor >= 0) ...accounts[survivor].identities,
-      for (final int i in hits) ...accounts[i].identities,
+    // 合并身份并集: 旧条目无身份时这次校验回填, 不丢已有
+    // 身份; 本次带排他身份时该命名空间只留本次的值, 不
+    // 累积冲突 id (修复前 A18 攒下的冲突频道 id 在此自愈)。
+    final Set<String> merged = <String>{
+      for (final int i in accepted) ...accounts[i].identities,
       ...cleanIdentities,
-    }.toList();
+    };
+    for (final String namespace in _exclusiveIdentityNamespaces) {
+      final Set<String> incoming = cleanIdentities
+          .where((String e) => e.startsWith('$namespace:'))
+          .toSet();
+      if (incoming.isNotEmpty) {
+        merged.removeWhere(
+          (String e) =>
+              e.startsWith('$namespace:') && !incoming.contains(e),
+        );
+      }
+    }
     final ThirdPartyAccount account = ThirdPartyAccount(
       accountId: accountId,
       accountLabel: cleanLabel,
+      stableId: cleanStableId ??
+          (survivor >= 0 ? accounts[survivor].stableId : null),
+      identities: cleanThirdPartyIdentities(merged.toList()),
       connectedAt: now,
       baseUrl: survivor >= 0 ? accounts[survivor].baseUrl : null,
-      identities: mergedIdentities,
     );
     final List<ThirdPartyAccount> kept = <ThirdPartyAccount>[];
     final List<String> removedIds = <String>[];
     for (int i = 0; i < accounts.length; i++) {
       if (i == survivor) {
         kept.add(account);
-      } else if (hits.contains(i)) {
+      } else if (accepted.contains(i)) {
         removedIds.add(accounts[i].accountId);
       } else {
         kept.add(accounts[i]);
@@ -851,8 +1335,8 @@ class ThirdPartyConnectorStore {
     for (final String removedId in removedIds) {
       await _secrets.delete(_accountKeyKey(def.id, removedId));
     }
-    // 旧单账号密钥搬进它自己的账号键, 再清旧键; per-account 槽
-    // 已有密钥时不拿旧槽覆盖 (与 readKey 优先序一致)。
+    // 旧单账号密钥搬进它自己的账号键, 再清旧键; per-account
+    // 槽已有密钥时不拿旧槽覆盖 (与 readKey 优先序一致)。
     if (kept.any((ThirdPartyAccount a) => a.accountId == 'legacy') &&
         accountId != 'legacy') {
       final String? moved = await _secrets.read(
@@ -876,6 +1360,21 @@ class ThirdPartyConnectorStore {
     await _writeAccounts(def, kept);
     await _clearLegacy(def);
     return ThirdPartyConnection(def: def, accounts: kept);
+  }
+
+  /// 某条目当前存的密钥 (旧单账号条目在旧键或搬家后的账号键)。
+  Future<String?> _storedSecret(
+    ThirdPartyConnectorDef def,
+    ThirdPartyAccount account,
+  ) async {
+    final String? moved =
+        await _secrets.read(_accountKeyKey(def.id, account.accountId));
+    if (moved != null && moved.trim().isNotEmpty) return moved.trim();
+    if (account.accountId == 'legacy') {
+      final String? legacy = await _secrets.read(_keyKey(def.id));
+      if (legacy != null && legacy.trim().isNotEmpty) return legacy.trim();
+    }
+    return null;
   }
 
   /// 断开单个账号: 只删这个账号的密钥与条目, 别的账号不受影响。
@@ -914,7 +1413,8 @@ class ThirdPartyConnectorStore {
     // Gemini 不在连接器目录 (入口在 Agents 页), 已存密钥仍要读得回。
     final ThirdPartyConnectorDef? def = thirdPartyDefById(connectorId) ??
         (connectorId == geminiApiKeyDef.id ? geminiApiKeyDef : null);
-    if (def == null) return null;
+    // comingSoon 家不读回任何残留密钥 (清理走 disconnect)。
+    if (def == null || !def.canConnect) return null;
     final List<ThirdPartyAccount> accounts = await _readAccounts(def);
     final String? target =
         accountId ?? (accounts.isEmpty ? null : accounts.first.accountId);
@@ -1022,6 +1522,7 @@ String? gmailAccountLabel(Object? data) {
 }
 
 /// OpenAI 兼容 models 响应 (data 列表) -> 可用模型数标识。
+/// 只是展示, 不是身份 (同模型数的不同密钥是不同条目)。
 String? modelListAccountLabel(Object? data) {
   if (data is Map && data['data'] is List) {
     return trf('可用模型 {0} 个', <Object?>[(data['data'] as List).length]);
@@ -1046,28 +1547,366 @@ String? youtubeAccountLabel(Object? data) {
 }
 
 /// YouTube channels?mine=true 响应 -> 展示频道名 + 稳定频道 id
-/// 身份; 无频道/id 时身份为空 (连接本身仍以 HTTP 200 为准,
-/// 去重时身份定不了就新增, 不拿频道名覆盖)。
+/// 身份; 无频道/id 或 id 坏形状时身份为空 (连接本身仍以
+/// HTTP 200 为准, 去重时身份定不了就新增, 不拿频道名覆盖)。
 ThirdPartyVerifiedAccount youtubeVerifiedAccount(Object? data) {
   String? channelId;
   if (data is Map && data['items'] is List) {
     final List<dynamic> items = data['items'] as List<dynamic>;
     if (items.isNotEmpty && items.first is Map) {
       final Object? id = (items.first as Map)['id'];
-      if (id is String && id.trim().isNotEmpty) channelId = id.trim();
+      if (id is String) channelId = cleanThirdPartyStableId(id.trim());
     }
   }
   return ThirdPartyVerifiedAccount(
-    label: youtubeAccountLabel(data),
+    label: cleanThirdPartyLabel(youtubeAccountLabel(data)),
     identities: channelId == null
         ? const <String>[]
-        : <String>['youtube-channel:$channelId'],
+        : cleanThirdPartyIdentities(
+            <String>['youtube-channel:$channelId'],
+          ),
   );
+}
+
+/// Dropbox get_current_account 响应 -> 邮箱 (或姓名)。
+String? dropboxAccountLabel(Object? data) {
+  if (data is Map) {
+    final Object? email = data['email'];
+    if (email is String && email.trim().isNotEmpty) return email.trim();
+    final Object? name = data['name'];
+    if (name is Map) {
+      final Object? display = name['display_name'];
+      if (display is String && display.trim().isNotEmpty) {
+        return display.trim();
+      }
+    }
+  }
+  return null;
+}
+
+/// Airtable meta/whoami 响应 -> 邮箱 (需 user.email:read) 或用户 id。
+String? airtableAccountLabel(Object? data) {
+  if (data is Map) {
+    for (final String field in <String>['email', 'id']) {
+      final Object? value = data[field];
+      if (value is String && value.trim().isNotEmpty) return value.trim();
+    }
+  }
+  return null;
+}
+
+/// Jira myself 响应 -> 显示名 (或邮箱)。
+String? jiraAccountLabel(Object? data) {
+  if (data is Map) {
+    for (final String field in <String>['displayName', 'emailAddress']) {
+      final Object? value = data[field];
+      if (value is String && value.trim().isNotEmpty) return value.trim();
+    }
+  }
+  return null;
+}
+
+/// Linear viewer 查询响应 -> 邮箱 (或姓名); GraphQL errors 时 null。
+String? linearAccountLabel(Object? data) {
+  if (data is Map && data['data'] is Map) {
+    final Object? viewer = (data['data'] as Map)['viewer'];
+    if (viewer is Map) {
+      for (final String field in <String>['email', 'name']) {
+        final Object? value = viewer[field];
+        if (value is String && value.trim().isNotEmpty) return value.trim();
+      }
+    }
+  }
+  return null;
+}
+
+/// Asana users/me 响应 (data 包裹) -> 邮箱 (或姓名)。
+String? asanaAccountLabel(Object? data) {
+  if (data is Map && data['data'] is Map) {
+    final Map<dynamic, dynamic> user = data['data'] as Map;
+    for (final String field in <String>['email', 'name']) {
+      final Object? value = user[field];
+      if (value is String && value.trim().isNotEmpty) return value.trim();
+    }
+  }
+  return null;
+}
+
+/// Trello members/me 响应 -> "全名 (@用户名)" 或其一。
+String? trelloAccountLabel(Object? data) {
+  if (data is Map) {
+    final Object? fullName = data['fullName'];
+    final Object? username = data['username'];
+    final String name =
+        fullName is String && fullName.trim().isNotEmpty
+            ? fullName.trim()
+            : '';
+    final String user =
+        username is String && username.trim().isNotEmpty
+            ? username.trim()
+            : '';
+    if (name.isNotEmpty && user.isNotEmpty) return '$name (@$user)';
+    if (user.isNotEmpty) return user;
+    if (name.isNotEmpty) return name;
+  }
+  return null;
+}
+
+/// GitLab /user 响应 -> 用户名 (或姓名)。
+String? gitlabAccountLabel(Object? data) {
+  if (data is Map) {
+    for (final String field in <String>['username', 'name']) {
+      final Object? value = data[field];
+      if (value is String && value.trim().isNotEmpty) return value.trim();
+    }
+  }
+  return null;
+}
+
+/// Figma /v1/me 响应 -> 邮箱 (或 handle)。
+String? figmaAccountLabel(Object? data) {
+  if (data is Map) {
+    for (final String field in <String>['email', 'handle']) {
+      final Object? value = data[field];
+      if (value is String && value.trim().isNotEmpty) return value.trim();
+    }
+  }
+  return null;
+}
+
+String? _stableStringId(Object? value) =>
+    value is String ? cleanThirdPartyStableId(value) : null;
+
+/// 各家 whoami 响应 -> 稳定账号 id; 形状不对返回 null。
+/// 只有 GitLab 官方 id 是数字, 其余家非字符串一律不认。
+String? dropboxStableId(Object? data) =>
+    data is Map ? _stableStringId(data['account_id']) : null;
+
+String? airtableStableId(Object? data) =>
+    data is Map ? _stableStringId(data['id']) : null;
+
+String? jiraStableId(Object? data, String site) {
+  if (data is! Map) return null;
+  final String? accountId = _stableStringId(data['accountId']);
+  return accountId == null ? null : '$site|$accountId';
+}
+
+String? linearStableId(Object? data) {
+  if (data is Map && data['data'] is Map) {
+    final Object? viewer = (data['data'] as Map)['viewer'];
+    if (viewer is Map) return _stableStringId(viewer['id']);
+  }
+  return null;
+}
+
+String? asanaStableId(Object? data) {
+  if (data is Map && data['data'] is Map) {
+    return _stableStringId((data['data'] as Map)['gid']);
+  }
+  return null;
+}
+
+String? trelloStableId(Object? data) =>
+    data is Map ? _stableStringId(data['id']) : null;
+
+String? gitlabStableId(Object? data) {
+  if (data is Map) {
+    final Object? id = data['id'];
+    // 只认正整数; 小数/字符串/布尔都不当稳定 id。
+    if (id is int && id > 0) return id.toString();
+  }
+  return null;
+}
+
+String? figmaStableId(Object? data) =>
+    data is Map ? _stableStringId(data['id']) : null;
+
+/// Runway organization 响应 -> 剩余额度展示; 形状不对返回 null。
+/// 额度可变, 只作展示, 绝不作账号身份 (Runway 因此 comingSoon)。
+String? runwayAccountLabel(Object? data) {
+  if (data is Map) {
+    final Object? balance = data['creditBalance'];
+    if (balance is num) {
+      return trf('剩余额度 {0} credits', <Object?>[balance]);
+    }
+  }
+  return null;
+}
+
+/// ElevenLabs user 响应 -> 套餐展示标识。响应里可能带密钥字段,
+/// 只挑套餐名, 绝不把密钥字段当标识展示。
+String? elevenLabsAccountLabel(Object? data) {
+  if (data is Map) {
+    final Object? subscription = data['subscription'];
+    if (subscription is Map) {
+      final Object? tier = subscription['tier'];
+      if (tier is String && tier.trim().isNotEmpty) {
+        return trf('套餐 {0}', <Object?>[tier.trim()]);
+      }
+    }
+  }
+  return null;
+}
+
+/// ElevenLabs 稳定 id: 官方 user_id。套餐只是展示值, 两个同
+/// 套餐账号靠 user_id 区分; 缺失/形状不对返回 null (拒绝保存)。
+String? elevenLabsStableId(Object? data) {
+  if (data is! Map) return null;
+  final String? userId = _stableStringId(data['user_id']);
+  return userId == null ? null : 'elevenlabs:user:$userId';
+}
+
+/// Replicate account 响应 -> 用户名 (或显示名, 只作展示)。
+String? replicateAccountLabel(Object? data) {
+  if (data is Map) {
+    for (final String field in <String>['username', 'name']) {
+      final Object? value = data[field];
+      if (value is String && value.trim().isNotEmpty) return value.trim();
+    }
+  }
+  return null;
+}
+
+/// Replicate 稳定 id: 只认 username。name 是可重名的显示名,
+/// 缺 username 时返回 null 拒绝保存, 绝不拿 name 当身份
+/// (同显示名的异账号会互相覆盖丢密钥)。
+String? replicateStableId(Object? data) =>
+    data is Map ? _stableStringId(data['username']) : null;
+
+/// Hugging Face whoami-v2 响应 -> 用户名 (或全名/邮箱, 只作展示)。
+String? huggingFaceAccountLabel(Object? data) {
+  if (data is Map) {
+    for (final String field in <String>['name', 'fullname', 'email']) {
+      final Object? value = data[field];
+      if (value is String && value.trim().isNotEmpty) return value.trim();
+    }
+  }
+  return null;
+}
+
+/// Hugging Face 稳定 id: 只认 name (用户名)。fullname/email
+/// 只作展示, 缺 name 时返回 null 拒绝保存, 绝不回退展示值。
+String? huggingFaceStableId(Object? data) =>
+    data is Map ? _stableStringId(data['name']) : null;
+
+/// Kling 凭据拆分: 官方 AccessKey:SecretKey 一对, 中间一个冒号。
+/// 格式不对返回 null (调用方给格式提示, 不带凭据原文)。
+({String accessKey, String secretKey})? parseKlingCredential(String raw) {
+  final int sep = raw.indexOf(':');
+  if (sep <= 0 || sep >= raw.length - 1) return null;
+  final String accessKey = raw.substring(0, sep).trim();
+  final String secretKey = raw.substring(sep + 1).trim();
+  if (accessKey.isEmpty || secretKey.isEmpty) return null;
+  if (hasBadCredentialChars(accessKey) ||
+      hasBadCredentialChars(secretKey)) {
+    return null;
+  }
+  return (accessKey: accessKey, secretKey: secretKey);
+}
+
+/// Kling 稳定 id: AccessKey 的 SHA-256 哈希 (不存 AccessKey
+/// 原文, 更不掺 SecretKey)。同 AccessKey 重连只更新自己,
+/// 换 AccessKey 视为新账号。格式不对返回 null。
+String? klingStableId(String rawCredential) {
+  final ({String accessKey, String secretKey})? credential =
+      parseKlingCredential(rawCredential);
+  if (credential == null) return null;
+  final String digest =
+      sha256.convert(utf8.encode(credential.accessKey)).toString();
+  return 'kling:ak:sha256:$digest';
+}
+
+/// Kling 官方 JWT: HS256, iss=AccessKey, exp=now+1800, nbf=now-5。
+/// 只在本机生成, SecretKey 不进请求、不进日志。
+String klingJwtToken(
+  String accessKey,
+  String secretKey, {
+  required int nowSeconds,
+}) {
+  String segment(Object value) =>
+      base64Url.encode(utf8.encode(jsonEncode(value))).replaceAll('=', '');
+  final String signingInput =
+      '${segment(<String, String>{'alg': 'HS256', 'typ': 'JWT'})}.'
+      '${segment(<String, Object>{
+        'iss': accessKey,
+        'exp': nowSeconds + 1800,
+        'nbf': nowSeconds - 5,
+      })}';
+  final List<int> signature = Hmac(
+    sha256,
+    utf8.encode(secretKey),
+  ).convert(utf8.encode(signingInput)).bytes;
+  return '$signingInput.${base64Url.encode(signature).replaceAll('=', '')}';
+}
+
+/// Jira 整串凭据「站点|邮箱|API 令牌」拆解。站点只认
+/// *.atlassian.net (防把令牌发去任意主机), 格式不对返回 null。
+({String site, String email, String token})? jiraCredentialParts(
+  String key,
+) {
+  final List<String> parts = key.split('|');
+  if (parts.length != 3) return null;
+  String site = parts[0].trim().toLowerCase();
+  site = site.replaceFirst(RegExp(r'^https?://'), '');
+  site = site.replaceFirst(RegExp(r'/$'), '');
+  final String email = parts[1].trim();
+  final String token = parts[2].trim();
+  // 站点标签须 DNS 合法: 1-63 字符, 不以连字符结尾。
+  if (!RegExp(r'^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.atlassian\.net$')
+      .hasMatch(site)) {
+    return null;
+  }
+  if (token.isEmpty || hasBadCredentialChars(token)) return null;
+  if (hasBadCredentialChars(email)) return null;
+  final RegExp emailShape = RegExp(
+    r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@"
+    r'[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?'
+    r'(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$',
+  );
+  if (!emailShape.hasMatch(email)) return null;
+  if (email.split('@').last.split('.').last.length < 2) return null;
+  return (site: site, email: email, token: token);
+}
+
+/// Trello 整串凭据「API Key|Token」拆解, 格式不对返回 null。
+({String apiKey, String token})? trelloCredentialParts(String key) {
+  final List<String> parts = key.split('|');
+  if (parts.length != 2) return null;
+  final String apiKey = parts[0].trim();
+  final String token = parts[1].trim();
+  if (apiKey.isEmpty || token.isEmpty) return null;
+  if (hasBadCredentialChars(apiKey) || hasBadCredentialChars(token)) {
+    return null;
+  }
+  return (apiKey: apiKey, token: token);
 }
 
 /// 默认校验: 直连对方官方接口, 密钥只进 Authorization 头,
 /// 不进 URL、不进日志。报错文案不带密钥与响应原文。
-Future<ThirdPartyVerifiedAccount?> verifyThirdPartyKey(
+ThirdPartyVerifiedIdentity _labelIdentity(String? label) =>
+    ThirdPartyVerifiedIdentity(label: cleanThirdPartyLabel(label));
+
+/// 第 2 批 8 家 + 第 5 批 4 家: 稳定 id 解析不到就拒绝落盘,
+/// HTTP 200 也不例外
+/// (强制门户/代理回 200 坏形状时未验证令牌不得存成已连接)。
+ThirdPartyVerifiedIdentity _requireStableIdentity(
+  ThirdPartyConnectorDef def,
+  String? label,
+  String? stableId,
+) {
+  final String? cleanStableId = cleanThirdPartyStableId(stableId);
+  if (cleanStableId == null) {
+    throw ThirdPartyConnectException(
+      trf('{0} 拒绝了这个密钥, 请确认密钥没填错、没过期', <Object?>[def.name]),
+    );
+  }
+  return ThirdPartyVerifiedIdentity(
+    label: cleanThirdPartyLabel(label) ?? cleanStableId,
+    stableId: cleanStableId,
+  );
+}
+
+Future<ThirdPartyVerifiedIdentity> verifyThirdPartyKey(
   ThirdPartyConnectorDef def,
   String key, {
   Dio? dio,
@@ -1095,9 +1934,7 @@ Future<ThirdPartyVerifiedAccount?> verifyThirdPartyKey(
           ),
         );
         _throwForStatus(def, resp.statusCode);
-        return ThirdPartyVerifiedAccount(
-          label: githubAccountLabel(resp.data),
-        );
+        return _labelIdentity(githubAccountLabel(resp.data));
       case 'crosswalk':
         final Response<dynamic> resp = await client.post<dynamic>(
           'https://mcp.crosswalk.to/v1/account',
@@ -1110,9 +1947,7 @@ Future<ThirdPartyVerifiedAccount?> verifyThirdPartyKey(
           ),
         );
         _throwForStatus(def, resp.statusCode);
-        return ThirdPartyVerifiedAccount(
-          label: crosswalkAccountLabel(resp.data),
-        );
+        return _labelIdentity(crosswalkAccountLabel(resp.data));
       case 'gemini':
         final Response<dynamic> resp = await client.get<dynamic>(
           'https://generativelanguage.googleapis.com/v1beta/models',
@@ -1121,9 +1956,7 @@ Future<ThirdPartyVerifiedAccount?> verifyThirdPartyKey(
           ),
         );
         _throwForStatus(def, resp.statusCode);
-        return ThirdPartyVerifiedAccount(
-          label: geminiAccountLabel(resp.data),
-        );
+        return _labelIdentity(geminiAccountLabel(resp.data));
       case 'gmail':
         final Response<dynamic> resp = await client.get<dynamic>(
           'https://gmail.googleapis.com/gmail/v1/users/me/profile',
@@ -1137,9 +1970,7 @@ Future<ThirdPartyVerifiedAccount?> verifyThirdPartyKey(
           );
         }
         _throwForStatus(def, resp.statusCode);
-        return ThirdPartyVerifiedAccount(
-          label: gmailAccountLabel(resp.data),
-        );
+        return _labelIdentity(gmailAccountLabel(resp.data));
       case 'notion':
         final Response<dynamic> resp = await client.get<dynamic>(
           'https://api.notion.com/v1/users/me',
@@ -1151,9 +1982,7 @@ Future<ThirdPartyVerifiedAccount?> verifyThirdPartyKey(
           ),
         );
         _throwForStatus(def, resp.statusCode);
-        return ThirdPartyVerifiedAccount(
-          label: notionAccountLabel(resp.data),
-        );
+        return _labelIdentity(notionAccountLabel(resp.data));
       case 'slack':
         final Response<dynamic> resp = await client.post<dynamic>(
           'https://slack.com/api/auth.test',
@@ -1166,9 +1995,7 @@ Future<ThirdPartyVerifiedAccount?> verifyThirdPartyKey(
         if (resp.data is! Map || (resp.data as Map)['ok'] != true) {
           throw ThirdPartyConnectException(tr('Slack 拒绝了这个令牌, 请确认令牌没填错、没过期'));
         }
-        return ThirdPartyVerifiedAccount(
-          label: slackAccountLabel(resp.data),
-        );
+        return _labelIdentity(slackAccountLabel(resp.data));
       case 'google-workspace':
         final Response<dynamic> resp = await client.get<dynamic>(
           'https://www.googleapis.com/oauth2/v3/userinfo',
@@ -1182,9 +2009,8 @@ Future<ThirdPartyVerifiedAccount?> verifyThirdPartyKey(
           );
         }
         _throwForStatus(def, resp.statusCode);
-        return ThirdPartyVerifiedAccount(
-          label: googleAccountLabel(resp.data),
-        );
+        return _labelIdentity(googleAccountLabel(resp.data));
+
       case 'openai-api':
         final Response<dynamic> resp = await client.get<dynamic>(
           'https://api.openai.com/v1/models',
@@ -1251,6 +2077,225 @@ Future<ThirdPartyVerifiedAccount?> verifyThirdPartyKey(
         }
         _throwForStatus(def, resp.statusCode);
         return youtubeVerifiedAccount(resp.data);
+      case 'dropbox':
+        final Response<dynamic> resp = await client.post<dynamic>(
+          'https://api.dropboxapi.com/2/users/get_current_account',
+          options: Options(
+            headers: <String, String>{'Authorization': 'Bearer $key'},
+          ),
+        );
+        _throwForStatus(def, resp.statusCode);
+        return _requireStableIdentity(
+          def,
+          dropboxAccountLabel(resp.data),
+          dropboxStableId(resp.data),
+        );
+      case 'airtable':
+        final Response<dynamic> resp = await client.get<dynamic>(
+          'https://api.airtable.com/v0/meta/whoami',
+          options: Options(
+            headers: <String, String>{'Authorization': 'Bearer $key'},
+          ),
+        );
+        _throwForStatus(def, resp.statusCode);
+        return _requireStableIdentity(
+          def,
+          airtableAccountLabel(resp.data),
+          airtableStableId(resp.data),
+        );
+      case 'jira':
+        final ({String site, String email, String token})? parts =
+            jiraCredentialParts(key);
+        if (parts == null) {
+          throw ThirdPartyConnectException(
+            tr('Jira 格式不对: 请按 站点|邮箱|API 令牌 粘贴, 如 your-site.atlassian.net|you@example.com|令牌'),
+          );
+        }
+        final Response<dynamic> resp = await client.get<dynamic>(
+          'https://${parts.site}/rest/api/3/myself',
+          options: Options(
+            headers: <String, String>{
+              'Authorization':
+                  'Basic ${base64Encode(utf8.encode('${parts.email}:${parts.token}'))}',
+              'Accept': 'application/json',
+            },
+          ),
+        );
+        _throwForStatus(def, resp.statusCode);
+        final String? label = jiraAccountLabel(resp.data);
+        // 无身份不得用手填站点兜底落盘。
+        return _requireStableIdentity(
+          def,
+          label == null ? null : '$label · ${parts.site}',
+          jiraStableId(resp.data, parts.site),
+        );
+      case 'linear':
+        // Linear 个人 API Key 官方要求 Authorization 头直接放密钥,
+        // 不加 Bearer 前缀 (Bearer 是 OAuth 令牌的写法)。
+        final Response<dynamic> resp = await client.post<dynamic>(
+          'https://api.linear.app/graphql',
+          data: <String, String>{
+            'query': '{ viewer { id name email } }',
+          },
+          options: Options(
+            headers: <String, String>{
+              'Authorization': key,
+              'Content-Type': 'application/json',
+            },
+          ),
+        );
+        _throwForStatus(def, resp.statusCode);
+        // GraphQL 失败也可能回 HTTP 200 + errors, 必须自己判:
+        // viewer.id 解析不到即拒绝。
+        return _requireStableIdentity(
+          def,
+          linearAccountLabel(resp.data),
+          linearStableId(resp.data),
+        );
+      case 'asana':
+        final Response<dynamic> resp = await client.get<dynamic>(
+          'https://app.asana.com/api/1.0/users/me',
+          queryParameters: <String, String>{'opt_fields': 'gid,name,email'},
+          options: Options(
+            headers: <String, String>{'Authorization': 'Bearer $key'},
+          ),
+        );
+        _throwForStatus(def, resp.statusCode);
+        return _requireStableIdentity(
+          def,
+          asanaAccountLabel(resp.data),
+          asanaStableId(resp.data),
+        );
+      case 'trello':
+        final ({String apiKey, String token})? parts =
+            trelloCredentialParts(key);
+        if (parts == null) {
+          throw ThirdPartyConnectException(
+            tr('Trello 格式不对: 请按 API Key|Token 粘贴'),
+          );
+        }
+        // Trello 官方 REST API 只认 key/token 查询参数 (无请求头
+        // 写法); 只发给 api.trello.com, 报错不透传请求细节。
+        final Response<dynamic> resp = await client.get<dynamic>(
+          'https://api.trello.com/1/members/me',
+          queryParameters: <String, String>{
+            'key': parts.apiKey,
+            'token': parts.token,
+            'fields': 'id,username,fullName',
+          },
+        );
+        _throwForStatus(def, resp.statusCode);
+        return _requireStableIdentity(
+          def,
+          trelloAccountLabel(resp.data),
+          trelloStableId(resp.data),
+        );
+      case 'gitlab':
+        final Response<dynamic> resp = await client.get<dynamic>(
+          'https://gitlab.com/api/v4/user',
+          options: Options(
+            headers: <String, String>{'Authorization': 'Bearer $key'},
+          ),
+        );
+        _throwForStatus(def, resp.statusCode);
+        return _requireStableIdentity(
+          def,
+          gitlabAccountLabel(resp.data),
+          gitlabStableId(resp.data),
+        );
+      case 'figma':
+        final Response<dynamic> resp = await client.get<dynamic>(
+          'https://api.figma.com/v1/me',
+          options: Options(
+            headers: <String, String>{'X-Figma-Token': key},
+          ),
+        );
+        _throwForStatus(def, resp.statusCode);
+        return _requireStableIdentity(
+          def,
+          figmaAccountLabel(resp.data),
+          figmaStableId(resp.data),
+        );
+      case 'runway':
+        // 官方 organization 响应无稳定账号 id, 剩余额度不能当
+        // 身份, 开放连接前不校验不保存 (目录已降即将支持,
+        // 这里兜底, 不发任何请求)。
+        throw ThirdPartyConnectException(
+          tr('Runway 官方接口没有稳定账号标识, 暂未开放连接'),
+        );
+      case 'elevenlabs':
+        final Response<dynamic> resp = await client.get<dynamic>(
+          'https://api.elevenlabs.io/v1/user',
+          options: Options(
+            headers: <String, String>{'xi-api-key': key},
+          ),
+        );
+        _throwForStatus(def, resp.statusCode);
+        return _requireStableIdentity(
+          def,
+          elevenLabsAccountLabel(resp.data),
+          elevenLabsStableId(resp.data),
+        );
+      case 'kling':
+        final ({String accessKey, String secretKey})? credential =
+            parseKlingCredential(key);
+        if (credential == null) {
+          throw ThirdPartyConnectException(
+            tr('Kling 要填 AccessKey:SecretKey, 中间一个英文冒号'),
+          );
+        }
+        final String jwt = klingJwtToken(
+          credential.accessKey,
+          credential.secretKey,
+          nowSeconds: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+        );
+        // 官方任务列表查询探活 (只读, 不创建任务、不花额度)。
+        final Response<dynamic> resp = await client.get<dynamic>(
+          'https://api.klingai.com/v1/videos/text2video',
+          queryParameters: <String, Object>{'pageNum': 1, 'pageSize': 1},
+          options: Options(
+            headers: <String, String>{'Authorization': 'Bearer $jwt'},
+          ),
+        );
+        _throwForStatus(def, resp.statusCode);
+        // Kling 业务失败也回 HTTP 200 + code 非 0, 必须自己判。
+        if (resp.data is! Map || (resp.data as Map)['code'] != 0) {
+          throw ThirdPartyConnectException(
+            tr('Kling 拒绝了这对密钥, 请确认 AccessKey 和 SecretKey 没填错'),
+          );
+        }
+        // 无展示名, 身份认 AccessKey 哈希: 同凭据重连不新增。
+        return _requireStableIdentity(
+          def,
+          tr('账号'),
+          klingStableId(key),
+        );
+      case 'replicate':
+        final Response<dynamic> resp = await client.get<dynamic>(
+          'https://api.replicate.com/v1/account',
+          options: Options(
+            headers: <String, String>{'Authorization': 'Bearer $key'},
+          ),
+        );
+        _throwForStatus(def, resp.statusCode);
+        return _requireStableIdentity(
+          def,
+          replicateAccountLabel(resp.data),
+          replicateStableId(resp.data),
+        );
+      case 'hugging-face':
+        final Response<dynamic> resp = await client.get<dynamic>(
+          'https://huggingface.co/api/whoami-v2',
+          options: Options(
+            headers: <String, String>{'Authorization': 'Bearer $key'},
+          ),
+        );
+        _throwForStatus(def, resp.statusCode);
+        return _requireStableIdentity(
+          def,
+          huggingFaceAccountLabel(resp.data),
+          huggingFaceStableId(resp.data),
+        );
       default:
         throw ThirdPartyConnectException(trf('{0} 即将支持, 还不能连接', <Object?>[def.name]));
     }
@@ -1322,8 +2367,9 @@ class CustomConnector {
           (ThirdPartyAccount a) => <String, Object?>{
             'id': a.accountId,
             if (a.accountLabel != null) 'label': a.accountLabel,
-            if (a.connectedAt != null) 'at': a.connectedAt!.toIso8601String(),
+            if (a.stableId != null) 'stableId': a.stableId,
             if (a.identities.isNotEmpty) 'identities': a.identities,
+            if (a.connectedAt != null) 'at': a.connectedAt!.toIso8601String(),
           },
         )
         .toList(),
@@ -1346,22 +2392,18 @@ class CustomConnector {
         final Object? aid = item['id'];
         if (aid is! String || aid.isEmpty) continue;
         final Object? label = item['label'];
+        final Object? stableId = item['stableId'];
         final Object? at = item['at'];
-        final Object? rawIdentities = item['identities'];
         accounts.add(
           ThirdPartyAccount(
             accountId: aid,
-            accountLabel: label is String && label.trim().isNotEmpty
-                ? label.trim()
-                : null,
+            accountLabel:
+                cleanThirdPartyLabel(label is String ? label : null),
+            stableId: cleanThirdPartyStableId(
+              stableId is String ? stableId : null,
+            ),
+            identities: cleanThirdPartyIdentities(item['identities']),
             connectedAt: DateTime.tryParse(at is String ? at : ''),
-            identities: rawIdentities is List
-                ? rawIdentities
-                      .whereType<String>()
-                      .map((String e) => e.trim())
-                      .where((String e) => e.isNotEmpty)
-                      .toList()
-                : const <String>[],
           ),
         );
       }
@@ -1472,9 +2514,7 @@ class CustomConnectorStore {
         accounts: <ThirdPartyAccount>[
           ThirdPartyAccount(
             accountId: accountId,
-            accountLabel: accountLabel.trim().isEmpty
-                ? null
-                : accountLabel.trim(),
+            accountLabel: cleanThirdPartyLabel(accountLabel),
             connectedAt: DateTime.now(),
           ),
         ],
@@ -1510,9 +2550,7 @@ class CustomConnectorStore {
         List<ThirdPartyAccount>.of(defs[index].accounts)..add(
           ThirdPartyAccount(
             accountId: accountId,
-            accountLabel: accountLabel.trim().isEmpty
-                ? null
-                : accountLabel.trim(),
+            accountLabel: cleanThirdPartyLabel(accountLabel),
             connectedAt: DateTime.now(),
           ),
         );

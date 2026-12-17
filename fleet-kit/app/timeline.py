@@ -351,7 +351,7 @@ def _result(entries, fleet_task):
     }
 
 
-def _audit_summary(audit_entries):
+def _audit_summary(audit_entries, agent_view=False):
     rows = sorted(audit_entries or [], key=lambda r: _get(r, "seq") or 0)
     actions = []
     for r in rows:
@@ -359,14 +359,11 @@ def _audit_summary(audit_entries):
         if a and a not in actions:
             actions.append(a)
     latest = rows[-1] if rows else None
-    return {
+    summary = {
         "count": len(rows),
-        "latest_seq": _get(latest, "seq") if latest else None,
         "latest_at": _get(latest, "created_at") if latest else None,
-        "latest_hash": _get(latest, "entry_hash") if latest else None,
         "actions": actions,
         "entries": [{
-            "seq": _get(r, "seq"),
             "action": _get(r, "action"),
             "target": _get(r, "target"),
             "at": _get(r, "created_at"),
@@ -374,6 +371,17 @@ def _audit_summary(audit_entries):
                 (_get(r, "detail") or {}).get("principal") or {}),
         } for r in rows[-50:]],
     }
+    if not agent_view:
+        # Chain fields are tenant/operator data: global seq gaps
+        # count hidden audit entries (e.g. other projects' material
+        # events) exactly, so agent views omit seq/latest_seq/
+        # latest_hash entirely, same口径 as GET /audit (B1-R5).
+        summary["latest_seq"] = _get(latest, "seq") if latest else None
+        summary["latest_hash"] = (
+            _get(latest, "entry_hash") if latest else None)
+        for entry, r in zip(summary["entries"], rows[-50:]):
+            entry["seq"] = _get(r, "seq")
+    return summary
 
 
 def _cost_summary(cost_entries):
@@ -395,8 +403,14 @@ def _cost_summary(cost_entries):
 
 def build_timeline(*, task_id, ledger=None, deliveries=None,
                    fleet_task=None, heartbeat=None, heartbeat_history=None,
-                   audit_entries=None, cost_entries=None, now=None):
-    """Merge one task's dispatch data into the timeline read model."""
+                   audit_entries=None, cost_entries=None, now=None,
+                   agent_view=False):
+    """Merge one task's dispatch data into the timeline read model.
+    ``agent_view`` strips audit chain fields (see _audit_summary);
+    the caller must also have gathered audit rows through the
+    material-visibility filter (storage.list_audit_for_target with
+    agent_id) -- stripping seq alone does not hide a colliding
+    target's file.* rows."""
     now_dt = _parse_ts(now) or datetime.now(timezone.utc)
     ledger_entries = _entries(ledger)
     beats, beat_entries = _heartbeat_history_entries(heartbeat_history)
@@ -439,7 +453,8 @@ def build_timeline(*, task_id, ledger=None, deliveries=None,
         "heartbeat_history": beats,
         "ack_summary": _ack_summary(ledger_entries, deliveries),
         "result": _result(ledger_entries, fleet_task),
-        "audit_summary": _audit_summary(audit_entries),
+        "audit_summary": _audit_summary(audit_entries,
+                                        agent_view=agent_view),
         "cost_summary": _cost_summary(cost_entries),
         "gaps": gaps,
     }

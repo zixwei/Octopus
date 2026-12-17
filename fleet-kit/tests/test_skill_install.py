@@ -30,7 +30,7 @@ INDEX = {
     "skills": [
         {"slug": "video-editing", "name": "video-editing",
          "description": "Edit videos", "category": "media/video",
-         "tags": ["ffmpeg"], "risk": "unreviewed", "stars": 42,
+         "tags": ["ffmpeg"], "risk": "low", "stars": 42,
          "url": "https://example.test/skills/video-editing/",
          "md": "https://example.test/api/skills/video-editing.md",
          "sha256": MD_SHA, "bytes": len(MD.encode())},
@@ -99,6 +99,8 @@ def test_stars_normalized_never_fabricated(env):
     assert by_slug["no-stars"]["stars"] is None  # 未知, 不是 0
     assert by_slug["shell-wipe"]["dangerous"] is True
     assert by_slug["video-editing"]["dangerous"] is False
+    # B1-R default-deny: unreviewed is dangerous, needs ack like high.
+    assert skillpedia.is_dangerous_risk("unreviewed") is True
     assert "not a safety signal" in out["stars_notice"]
     # 畸形星标按未知, 不冒充声誉
     assert skillpedia._stars_of({"stars": -1}) is None
