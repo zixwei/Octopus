@@ -237,6 +237,7 @@ def test_g2_send_task_wake_failure_burns_grant(hub, monkeypatch):
     def boom(*args, **kwargs):
         raise RuntimeError("wake exploded")
 
+    original_notify = remote_mcp_module.wake_notify.notify
     monkeypatch.setattr(remote_mcp_module.wake_notify, "notify", boom)
     r = hub.post("/mcp", headers=MUSE, json={
         "jsonrpc": "2.0", "id": 1, "method": "tools/call",
@@ -247,7 +248,8 @@ def test_g2_send_task_wake_failure_burns_grant(hub, monkeypatch):
     # The task landed before the wake failure; the grant stays spent.
     assert _task_titles(hub).count("g2 urgent") == 1
     assert _approval(hub, approval_id)["used"] == 1
-    monkeypatch.undo()
+    monkeypatch.setattr(
+        remote_mcp_module.wake_notify, "notify", original_notify)
     # Retry with the same grant cannot duplicate the urgent effect.
     err2, payload2 = _call(hub, "send_task", {
         "agent_id": "wuse", "title": "g2 urgent", "level": "urgent",
@@ -282,7 +284,7 @@ def test_g2_rest_batch_partial_failure_burns_grant(hub, monkeypatch):
     assert r2.status_code == 400, r2.text
     assert _task_titles(hub).count("g2 batch one") == 1
     assert _approval(hub, approval_id)["used"] == 1
-    monkeypatch.undo()
+    monkeypatch.setattr(main_module.orchestration, "create_task", original)
     r3 = hub.post("/tasks/batch", headers=MUSE_REST,
                   json={**body, "approval_id": approval_id})
     assert r3.status_code == 403, r3.text
@@ -315,7 +317,9 @@ def test_g2_blackboard_partial_failure_burns_grant(hub, monkeypatch):
             "client_idempotency_key": "g2-bb-1"}}})
     assert r.status_code == 500, r.text
     assert _approval(hub, approval_id)["used"] == 1
-    monkeypatch.undo()
+    monkeypatch.setattr(
+        remote_mcp_module.blackboard_service, "post_to_blackboard",
+        original)
     # Same grant no longer buys urgent: retry downgrades to normal.
     err2, payload2 = _call(hub, "post_blackboard", {
         "content": "g2 board", "title": "t", "kind": "fact",
@@ -349,7 +353,8 @@ def test_g2_group_partial_failure_burns_grant(hub, monkeypatch):
             "approval_id": approval_id}}})
     assert r.status_code == 500, r.text
     assert _approval(hub, approval_id)["used"] == 1
-    monkeypatch.undo()
+    monkeypatch.setattr(
+        remote_mcp_module.group_chat_service, "send_message", original)
     err2, payload2 = _call(hub, "group_send", {
         "chat_id": chat_id, "text": "g2 group", "mentions": ["wuse"],
         "approval_id": approval_id})
