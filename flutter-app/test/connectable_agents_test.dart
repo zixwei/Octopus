@@ -125,6 +125,15 @@ void main() {
         'notion',
         'slack',
         'crosswalk',
+        'dropbox',
+        'airtable',
+        'jira',
+        'linear',
+        'asana',
+        'trello',
+        'gitlab',
+        'figma',
+        'canva',
       },
     );
     for (final ConnectableAgentDef def in connectableAgentCatalog) {

@@ -259,7 +259,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, StrictBool, field_validator
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.routing import Match
@@ -306,6 +306,7 @@ from app import search as search_service
 from app import memory_store as memory_service
 from app import cost_ledger as cost_service
 from app import api_adapter as adapter_service
+from app import auto_skill
 from app import skillpedia as skillpedia_service
 from app import skill_installs as skill_install_service
 from app import github_link as github_service
@@ -1531,6 +1532,35 @@ def skillpedia_status(check: bool = False, auth=Depends(require_api_key)):
     return status
 
 
+class AutoSkillIn(BaseModel):
+    # 内嵌 Skillpedia 页勾选框: 勾选才自动推荐技能 (含危险技能,
+    # 推荐块里带警告标注; 安装仍走 acknowledge_risk 闸门)。
+    # 默认不勾选 = 不自动推荐。
+    enabled: StrictBool = False
+
+
+@app.get("/skills/auto-recommend")
+def skillpedia_auto_recommend_get(auth=Depends(require_api_key)):
+    """自动推荐勾选状态 (默认关)。"""
+    return {"enabled": auto_skill.opt_in()}
+
+
+@app.put("/skills/auto-recommend")
+def skillpedia_auto_recommend_put(body: AutoSkillIn,
+                                  auth=Depends(require_tenant_auth)):
+    """保存勾选状态; 派单自动注入只认这个开关 (env 熔断除外)。
+
+    B7: the checkbox is the user's consent to receive dangerous-skill
+    recommendations, so only tenant/admin auth may flip it -- an agent
+    key opening its own consent gate is self-authorization (same rule
+    as skill install/uninstall). Every toggle is audited."""
+    enabled = auto_skill.set_opt_in(body.enabled)
+    audit.record(auth["tenant_id"], "skill.auto_recommend_toggle",
+                 auth["tenant_id"],
+                 {"enabled": enabled, "principal": audit.principal(auth)})
+    return {"enabled": enabled}
+
+
 @app.post("/skills/refresh")
 def skillpedia_refresh(auth=Depends(require_api_key)):
     """手动查新: ETag 条件请求, 失败保留旧索引并在 error 里说明。"""
@@ -2137,13 +2167,19 @@ def create_task(body: TaskIn, auth=Depends(require_task_auth)):
             auth, tenant_id, "send_task", "rest.send_task", target,
             mcp_policy.confirm_reason("send_task", args, auth["agent_id"]),
             body.approval_id)
+    # Auto-skill injection (#311) runs after the CONFIRM gate above so a
+    # refused approval never triggers a Skillpedia search; the approval
+    # payload binds the caller's original body/title, the injected block
+    # is platform-generated from that bound text.
+    augmented_body = auto_skill.augment_body(
+        body.body or None, body.body or body.title)
     try:
         task = orchestration.create_task(
             tenant_id, body.agent_id, body.title,
             created_by_agent_id=auth.get("agent_id"),
             task_class=body.task_class,
             task_id=task_id,
-            body=body.body or None,
+            body=augmented_body,
             client_idempotency_key=body.client_idempotency_key,
             level=wake_level,
             acceptance_criteria=body.acceptance_criteria,
@@ -2167,7 +2203,7 @@ def create_task(body: TaskIn, auth=Depends(require_task_auth)):
         adapter_service.maybe_auto_invoke(
             tenant_id, body.agent_id,
             reason="task_assigned",
-            prompt=body.body or body.title,
+            prompt=augmented_body or body.title,
             task_id=task["task_id"],
             sender_agent_id=auth.get("agent_id"),
             level=wake_level,
@@ -2325,7 +2361,7 @@ def create_batch(body: BatchTaskIn, auth=Depends(require_task_auth)):
                     task_class=subtask.task_class,
                     task_id=task_id,
                     group_id=group_id,
-                    body=subtask.body or None,
+                    body=auto_skill.augment_body(subtask.body or None, subtask.body or subtask.title),
                     client_idempotency_key=subtask.client_idempotency_key,
                     level=_resolve_wake_level(subtask.level, auth.get("agent_id")),
                     acceptance_criteria=subtask.acceptance_criteria,
@@ -4211,6 +4247,29 @@ def delete_group_chat(chat_id: str, body: GroupChatDeleteIn | None = None,
                        cancel, auth)
 
 
+
+def _stored_task_body(task_id, tenant_id):
+    """Stored dispatch body text for a task, or None.
+
+    B4-R2: the tasks table has no body column -- the body lives in the
+    task.body message (payload text) written with the task. Reading
+    get_task(...).get("body") always missed and silently fell back to
+    the raw group text, so the woken agent never saw the auto-skill
+    block or its danger warning. Tenant is verified so a task id from
+    another tenant can never leak its body into a wake prompt.
+    """
+    task = db.get_task(task_id)
+    if not task or task.get("tenant_id") != tenant_id:
+        return None
+    for msg in db.list_messages(task_id):
+        if msg.get("event_type") != "task.body":
+            continue
+        payload = msg.get("payload")
+        text = payload.get("text") if isinstance(payload, dict) else None
+        if isinstance(text, str) and text:
+            return text
+    return None
+
 @app.post("/group-chats/{chat_id}/messages")
 def send_group_message(chat_id: str, body: GroupMessageIn,
                        auth=Depends(require_api_key)):
@@ -4276,10 +4335,23 @@ def send_group_message(chat_id: str, body: GroupMessageIn,
                 task_id=delivery.get("task_id"), group_chat_id=chat_id,
                 sender_agent_id=message.get("sender_agent_id"),
                 level=wake_level)
+            # B4-R2: the invoked agent must see the same skill block +
+            # danger warning as the delivered task. Dispatched mode:
+            # prompt is the stored task body (same source, no re-search
+            # divergence). Appended mode: raw text + injection block.
+            if delivery.get("mode") == "dispatched" and delivery.get("task_id"):
+                invoke_prompt = _stored_task_body(
+                    delivery["task_id"], auth["tenant_id"])
+                if invoke_prompt is None:
+                    # Never silently wake with the raw text alone: the
+                    # skill block + danger warning must still ride.
+                    invoke_prompt = body.text + auto_skill.inject(body.text)
+            else:
+                invoke_prompt = body.text + auto_skill.inject(body.text)
             adapter_service.maybe_auto_invoke(
                 auth["tenant_id"], delivery["agent_id"],
                 reason=wake_reason,
-                prompt=body.text,
+                prompt=invoke_prompt,
                 task_id=delivery.get("task_id"),
                 sender_agent_id=message.get("sender_agent_id"),
                 context=f"群聊 {chat_id} 消息 (发送者: {message.get('sender_agent_id') or '主人'})",

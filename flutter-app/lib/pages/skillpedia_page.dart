@@ -34,6 +34,11 @@ class _SkillpediaPageState extends ConsumerState<SkillpediaPage> {
   bool _refreshing = false;
   String? _refreshNote;
 
+  /// 自动推荐勾选 (默认不勾选): 勾选后派单时平台自动搜 Skillpedia
+  /// 把技能推荐给被指令的 agent, 危险技能带警告标注; 不勾选不推荐。
+  bool _autoRecommend = false;
+  bool _autoRecommendSaving = false;
+
   /// 搜索竞态: 只认最后一次请求的结果, 慢的旧请求回来不覆盖新结果。
   int _requestSeq = 0;
 
@@ -66,10 +71,43 @@ class _SkillpediaPageState extends ConsumerState<SkillpediaPage> {
     }
     if (!mounted || seq != _requestSeq) return;
     if (status != null) setState(() => _status = status);
+    unawaited(_loadAutoRecommend());
     await _search(seq: seq, firstLoad: true);
     // 打开页面自动查新: 后台条件请求, 有新清单再悄悄刷新列表,
     // 不打断正在看的搜索结果。
     unawaited(_checkForUpdates());
+  }
+
+  Future<void> _loadAutoRecommend() async {
+    try {
+      final bool enabled =
+          await ref.read(apiClientProvider).getAutoRecommend();
+      if (mounted) setState(() => _autoRecommend = enabled);
+    } catch (_) {
+      // 拉不到就按默认不勾选显示, 不挡搜技能。
+    }
+  }
+
+  Future<void> _setAutoRecommend(bool value) async {
+    if (_autoRecommendSaving) return;
+    setState(() {
+      _autoRecommend = value;
+      _autoRecommendSaving = true;
+    });
+    try {
+      final bool saved =
+          await ref.read(apiClientProvider).setAutoRecommend(value);
+      if (mounted) setState(() => _autoRecommend = saved);
+    } catch (_) {
+      if (mounted) {
+        setState(() => _autoRecommend = !value);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(tr('自动推荐设置没保存上, 请重试。'))),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _autoRecommendSaving = false);
+    }
   }
 
   Future<void> _checkForUpdates() async {
@@ -225,6 +263,17 @@ class _SkillpediaPageState extends ConsumerState<SkillpediaPage> {
           ],
           const SizedBox(height: AppSpacing.xs),
           Text(skillStarsNotice, style: theme.textTheme.bodySmall),
+          CheckboxListTile(
+            contentPadding: EdgeInsets.zero,
+            controlAffinity: ListTileControlAffinity.leading,
+            value: _autoRecommend,
+            onChanged: _autoRecommendSaving
+                ? null
+                : (bool? value) => _setAutoRecommend(value ?? false),
+            title: Text(tr('自动推荐技能')),
+            subtitle: Text(tr(
+                '勾选后, 你在 Octopus 发指令时平台会自动搜索技能并推荐给被指令的 agent; 危险技能会带警告标注, 安装仍要你确认风险。不勾选则不自动推荐。')),
+          ),
           if (_refreshNote != null) ...<Widget>[
             const SizedBox(height: AppSpacing.xs),
             Text(_refreshNote!, style: theme.textTheme.bodySmall),
