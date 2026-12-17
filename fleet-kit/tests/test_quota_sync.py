@@ -654,3 +654,50 @@ def test_b4r8_r15_residuals(client):
     out = quota_sync.sync(
         "tenant-a", [_row("fast", 0.5, account_ref=g) for g in good])
     assert out["synced"] == len(good), out
+
+
+def test_b4r16_r21_residuals(client):
+    # Review 6393804048 B4-R16..R21 + minors.
+    import base64 as _b64
+    _enc = _b64.b64encode(b"password=hunter2").decode()
+    _dbl = _b64.b64encode(_enc.encode()).decode()
+    refs = [
+        "p%25252561ssword-12345678", "p%2525252561ssword-12345678",
+        "%u0070assword-12345678", "\\U00000070assword-12345678",
+        "p.a.s.s.w.o.r.d-abcdefgh", "t.o.k.e.n-abc12345",
+        "p.a.s.s-abc12345", "s-e-c-r-e-t-abcdefgh", "k.e.y-abcdefgh",
+        "m.y.k.e.y-12345678", "x.p.a.s.s.x-12345678",
+        "p.a.s.s.w.o.r.d.x-12345678", "p.4.s.s-12345678",
+        "t.0.k.3.n-12345678", "authorpass-12345678",
+        "monkeykey-12345678", "keyboardpass-12345678",
+        "creditkey-12345678", "secretarypass-12345678",
+        "tokenizertoken-12345678", "passportpass-12345678",
+        "passxyz-12345678", "keygen-12345678", "keypair-12345678",
+        "keystore-12345678", "keylogger-12345678",
+        "t\u0275ken-12345678", "t\u04e9ken-12345678",
+        "t0ken", "s3cret", "53cr37", "a2V5",
+        _enc[:8] + "\u200b" + _enc[8:],
+        _dbl[:10] + " " + _dbl[10:],
+    ]
+    rows = [_row("fast", 0.5, account_ref=r) for r in refs]
+    rows.append(_row("fast", 0.5, note="password is: hunter2"))
+    out = quota_sync.sync("tenant-a", rows)
+    assert out["synced"] == 0, out
+    assert len(out["rejected"]) == len(rows), out
+    good = ["a.b.c-12345678", "x.y.z-team-01", "u.s.a-region-01",
+            "secretion-12345678", "secretive-12345678",
+            "tokenism-12345678", "passwordless-12345678",
+            "auth0-12345678", "oauth2-12345678",
+            "aida-team-account-01", "aida-production-01",
+            "aGVsbG8gd29ybGQgdGhpcyBpcyBmaW5l"]
+    out = quota_sync.sync(
+        "tenant-a", [_row("fast", 0.5, account_ref=g) for g in good])
+    assert out["synced"] == len(good), out
+    for note in ("token refresh scheduled", "auth service degraded",
+                 "secret santa gift exchange", "key metrics improved",
+                 "token budget exceeded",
+                 "credential review meeting notes",
+                 "pin board updated"):
+        out = quota_sync.sync(
+            "tenant-a", [_row("fast", 0.5, note=note)])
+        assert out["synced"] == 1, (note, out)

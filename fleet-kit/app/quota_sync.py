@@ -232,7 +232,7 @@ _CONFUSABLES = str.maketrans({
     "Μ": "M", "Ν": "N", "Ο": "O", "Ρ": "P", "Τ": "T", "Χ": "X",
     "Ζ": "Z", "α": "a", "ε": "e", "ι": "i", "κ": "k", "ο": "o",
     "ρ": "p", "τ": "t", "χ": "x", "ν": "v",
-    "ɑ": "a", "ɡ": "g", "ɪ": "I", "ʟ": "L", "ʀ": "R",
+    "ɑ": "a", "ɵ": "o", "ө": "o", "Ө": "O", "ɸ": "o", "０": "0", "ɡ": "g", "ɪ": "I", "ʟ": "L", "ʀ": "R",
     "ʏ": "Y", "ʙ": "B", "ʜ": "H", "ɴ": "N", "ᴏ": "O",
     "ᴘ": "P", "ᴛ": "T", "ᴠ": "V", "ᴡ": "W", "ᴢ": "Z",
     "ᴄ": "C", "ᴅ": "D", "ᴇ": "E", "ꜰ": "F", "ɢ": "G",
@@ -304,19 +304,27 @@ def _screen_variants(value):
     matcher (B4-R8). Index % 3 == 2 is the aggressive variant."""
     seeds = [_normalize(value)]
     frontier = list(seeds)
-    for _ in range(3):
+    for _ in range(8):
         nxt = []
         for text in frontier:
-            if "%" in text:
-                decoded = _normalize(unquote(text))
-                if decoded not in seeds:
-                    seeds.append(decoded); nxt.append(decoded)
-            if "\\u" in text:
-                decoded = _normalize(re.sub(
+            decoded = text
+            if "%" in decoded:
+                decoded = re.sub(
+                    r"%u([0-9a-fA-F]{4})",
+                    lambda m: chr(int(m.group(1), 16)), decoded)
+                decoded = unquote(decoded)
+            if "\\u" in decoded or "\\U" in decoded:
+                decoded = re.sub(
+                    r"\\U([0-9a-fA-F]{8})",
+                    lambda m: chr(int(m.group(1), 16))
+                    if int(m.group(1), 16) <= 0x10FFFF else m.group(),
+                    decoded)
+                decoded = re.sub(
                     r"\\u([0-9a-fA-F]{4})",
-                    lambda m: chr(int(m.group(1), 16)), text))
-                if decoded not in seeds:
-                    seeds.append(decoded); nxt.append(decoded)
+                    lambda m: chr(int(m.group(1), 16)), decoded)
+            decoded = _normalize(decoded)
+            if decoded != text and decoded not in seeds:
+                seeds.append(decoded); nxt.append(decoded)
         frontier = nxt
         if not frontier:
             break
@@ -406,11 +414,48 @@ _BENIGN_DICTIONARY = ("passion", "passionate", "passover",
                      "authing", "passage", "passenger", "passport",
                      "monkey", "keyboard", "keystone", "keynote",
                      "author", "authority", "authentic", "credit",
-                     "tokenizer", "secretary", "secretariat")
+                     "tokenizer", "secretary", "secretariat", "secretion",
+                     "secretive", "tokenism", "passwordless")
 _BENIGN_SHORT = ("monkey", "keyboard", "keystone", "keynote",
                  "keysight", "passage", "passenger", "compass",
                  "passport", "author", "authority", "authentic",
                  "credit", "auth0", "oauth2")
+
+
+def _compact_credential(compact):
+    """Credential word in separator-stripped compact form with an
+    entropy tail or short glue affix (B4-R17/R20). Benign words
+    only exempt the occurrence inside themselves: authorpass /
+    monkeykey / secretarypass still reject on the second word."""
+    if compact.startswith(("auth0", "oauth2")):
+        return False
+    words = sorted(_CREDENTIAL_WORDS - {"word", "pw"},
+                   key=len, reverse=True)
+    benign = _BENIGN_DICTIONARY + _BENIGN_SHORT + _BENIGN_COMPOUNDS
+    for word in words:
+        start = 0
+        while True:
+            idx = compact.find(word, start)
+            if idx < 0:
+                break
+            end = idx + len(word)
+            if any(compact.startswith(b) and end <= len(b)
+                   for b in benign):
+                start = idx + 1
+                continue
+            prefix, suffix = compact[:idx], compact[end:]
+            suffix_alpha = suffix.rstrip("0123456789")
+            digit_tail = len(suffix) - len(suffix_alpha)
+            if len(suffix) >= 6:
+                return True
+            if digit_tail >= 2 and len(prefix) <= 2 \
+                    and len(suffix_alpha) <= 2:
+                return True
+            if digit_tail >= 6 and len(prefix) <= 6 \
+                    and len(suffix_alpha) <= 6:
+                return True
+            start = idx + 1
+    return False
 
 
 def _infix_credential(text):
@@ -418,9 +463,14 @@ def _infix_credential(text):
     # t-o-k-e-n-..., p a s s-...): separator-stripped compact form
     # whose alpha core is exactly a credential word (B4-R9).
     compact = re.sub(r"[^a-z0-9]", "", text.lower())
+    if compact.startswith(("auth0", "oauth2")):
+        return False
     core = compact.rstrip("0123456789")
     if (core in _CREDENTIAL_WORDS and core != "word"
             and len(compact) - len(core) >= 2):
+        return True
+    if (sum(1 for seg in _segments(text) if len(seg) == 1) >= 3
+            and _compact_credential(compact)):
         return True
     segments = _segments(text)
     digit_present = any(c.isdigit() for c in text)
@@ -455,10 +505,11 @@ def _infix_credential(text):
                 # A single trailing digit is a version/name
                 # suffix (Auth0, OAuth2), not a credential.
                 return True
-        if (not seg.startswith(_BENIGN_COMPOUNDS)
-                and not seg.startswith(_BENIGN_DICTIONARY)
-                and any(word in seg
-                        for word in _CREDENTIAL_SUBSTRINGS)
+        benign_prefix = next(
+            (b for b in _BENIGN_COMPOUNDS + _BENIGN_DICTIONARY
+             if seg.startswith(b)), None)
+        rest = seg[len(benign_prefix):] if benign_prefix else seg
+        if (any(word in rest for word in _CREDENTIAL_SUBSTRINGS)
                 and (digit_present or entropy_suffix)):
             return True
         # Short credential words glued to a one-letter/digit affix
@@ -470,13 +521,22 @@ def _infix_credential(text):
         core = seg.strip("0123456789")
         other_digits = any(c.isdigit() for j, s2 in enumerate(segments)
                            if j != i for c in s2)
-        short_glue = any(
-            w in core and len(core.split(w, 1)[1].strip(
-                "0123456789")) <= 2
-            for w in ("key", "pass", "auth", "cred"))
+        def _glue(w):
+            idx = core.find(w)
+            while idx >= 0:
+                if any(core.startswith(b)
+                       and idx + len(w) <= len(b)
+                       for b in _BENIGN_SHORT + _BENIGN_DICTIONARY):
+                    idx = core.find(w, idx + 1)
+                    continue
+                if len(core[idx + len(w):].strip(
+                        "0123456789")) <= 6:
+                    return True
+                idx = core.find(w, idx + 1)
+            return False
+        short_glue = any(_glue(w)
+                         for w in ("key", "pass", "auth", "cred"))
         if (seg not in ("auth0", "auth2", "oauth2")
-                and not core.startswith(_BENIGN_SHORT)
-                and not core.startswith(_BENIGN_DICTIONARY)
                 and core not in _BENIGN_SHORT
                 and short_glue
                 and (other_digits or entropy_suffix
@@ -516,7 +576,11 @@ def _aws_compact_hit(variant):
     # akia... (B4-R3). Tail must carry a digit so descriptive
     # ASIA-PACIFIC-REGION refs stay clean.
     compact = re.sub(r"[^A-Za-z0-9]", "", variant).upper()
+    aida_name_ref = bool(re.search(
+        r"(?i)(?<![a-z0-9])aida[-_.\s][a-z]{3,}[-_]", variant))
     for prefix in _AWS_PREFIXES:
+        if prefix == "AIDA" and aida_name_ref:
+            continue
         start = 0
         while True:
             idx = compact.find(prefix, start)
@@ -533,8 +597,10 @@ def _aws_compact_hit(variant):
 
 
 def _base64_decoded(value):
-    text = re.sub(r"\s+", "", value.strip())
-    if len(text) < 8 or not re.fullmatch(
+    text = "".join(c for c in value
+                   if not c.isspace()
+                   and unicodedata.category(c) != "Cf")
+    if len(text) < 4 or not re.fullmatch(
             r"[A-Za-z0-9+/=_-]+", text):
         return None
     padded = text.rstrip("=")
@@ -574,32 +640,52 @@ def _secret_shaped_value(value, stored_field=False, _depth=0):
         # manufactured prefixes out of UUID segments (B4-R13).
         if i % 3 != 2 and _aws_compact_hit(variant):
             return True
-    if _depth == 0:
+    if _depth < 3:
         decoded = _base64_decoded(value)
         if decoded and decoded != value and (
                 decoded.strip().lower() in _CREDENTIAL_WORDS
                 or decoded.strip().lower() in _WEAK_VALUES
                 or _secret_shaped_value(
-                    decoded, stored_field=stored_field, _depth=1)):
+                    decoded, stored_field=stored_field,
+                    _depth=_depth + 1)):
             return True
     # Prose credentials in ANY field, discarded included (B4-R12):
     # "password hunter", "password is hunter2", "pin 1234".
     for variant in variants:
-        m = re.search(
-            r"(?i)\b(?:password|passwd|passphrase|passcode|token"
-            r"|secret|apikey|api[_-]?key|auth|key|pin|otp|pwd"
-            r"|credential)(?:\s+is)?\s+(\S{4,})", variant)
-        if m and m.group(1).strip(".,;:").lower() not in _PROSE_BENIGN:
+        for m in re.finditer(
+                r"(?i)\b(?:password|passwd|passphrase|passcode|token"
+                r"|secret|apikey|api[_-]?key|auth|key|pin|otp|pwd"
+                r"|credential)(?:\s+is)?\s*[:=]?\s+(\S{4,})(.*)$",
+                variant, re.M):
+            val = m.group(1).strip(".,;:")
+            trailing = m.group(2).strip()
+            if val.lower() in _PROSE_BENIGN:
+                continue
+            # Plain-English notes (token refresh scheduled, secret
+            # santa gift exchange) pass: no digit/entropy in the
+            # value and more words follow. A value-shaped token
+            # (digit-bearing) or a bare final value rejects.
+            if trailing and not any(c.isdigit() for c in val):
+                continue
             return True
     if re.fullmatch(r"(?i)t0k3n|s3cr3t", value.strip()):
         return True  # bare leet word, consistent with p455/k3y
+    if (any(c.isdigit() or c in "@$" for c in value)
+            and variants[2].strip().lower() in _CREDENTIAL_WORDS):
+        return True  # t0ken / s3cret / 53cr37 partial leet
     if not stored_field:
         return False
     if value.strip().lower() in _WEAK_VALUES:
         return True
     text = variants[0].strip()
+    if re.fullmatch(r"(?i)(?:auth0|oauth2)[-_]\d+", text):
+        return False  # legit provider identifier + numeric tail
     if any(_infix_credential(v.strip()) for v in variants):
         return True  # every variant incl. decoded (B4-R8/R9)
+    decoded = _base64_decoded(value)
+    if (decoded and " " in decoded
+            and not _secret_shaped_value(decoded, _depth=3)):
+        return False  # benign base64 prose, decode-and-inspect
     if re.search(r"\{\s*(?:[\"'][^\"']{1,64}[\"']"
                  r"|[A-Za-z0-9_.-]{1,64})\s*:", text):
         # JSON/object-shaped assignment in a stored field, whatever
