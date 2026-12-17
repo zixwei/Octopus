@@ -201,6 +201,10 @@ void main() {
       'G\u00E9m\u00EFn\u00EF', // 带音符拉丁
       'gem\u200Bini', // 零宽空格插入
       'ge\u0301mini', // 组合重音插入
+      // wuse F1 多字符视觉混淆 rn->m: Gernini 读作 Gemini。
+      'Gernini', 'GERNINI', 'gernini-agent', 'Gernini CLI',
+      // wuse F2 I/l/1 等价类: 大写 I/数字 1 冒充小写 l/i。
+      'PerpIexity', 'Perp1exity', 'Perplex1ty', 'gemin1', 'gem1ni',
     ]) {
       expect(isBodyUnsupportedSlug(raw), isTrue, reason: raw);
       expect(canGenerateConnectCodeFor(name: raw), isFalse, reason: raw);
@@ -235,6 +239,11 @@ void main() {
     expect(canGenerateConnectCodeFor(name: 'Ελένη'), isTrue);
     expect(isBodyUnsupportedSlug('Москва'), isFalse);
     expect(isBodyUnsupportedSlug('Ελένη'), isFalse);
+    // 合法 rn 名字不误拦: rn->m 折叠后不拼作 gemini/perplexity。
+    expect(canGenerateConnectCodeFor(name: 'Ernest'), isTrue);
+    expect(canGenerateConnectCodeFor(name: 'Gernot'), isTrue);
+    expect(isBodyUnsupportedSlug('Ernest'), isFalse);
+    expect(isBodyUnsupportedSlug('Gernot'), isFalse);
   });
 
   test('现有指引内容迁移保留', () {

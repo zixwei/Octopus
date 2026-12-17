@@ -347,17 +347,32 @@ String _compactSlug(String? raw) => _foldUnicode(raw ?? '')
     .toLowerCase()
     .replaceAll(RegExp(r'[^a-z0-9]'), '');
 
+/// ASCII 内部视觉等价折叠 (wuse F1/F2): sans-serif UI 字体下
+/// 相邻 `rn` 极易读作 `m` (Gernini 读作 Gemini), 大写 I / 小写
+/// l / 数字 1 同为无点竖笔互混淆 (PerpIexity、Perp1exity、
+/// gemin1)。单字符同形表只处理非 ASCII 码点, 覆盖不到这两类,
+/// 故紧凑形匹配前再折一层: `rn` -> `m`, `l`/`1` -> `i`。
+/// 候选与目标 (目录 id/名字/别名) 同口径折叠后再比, 合法
+/// rn 名字 (Ernest、Gernot) 折叠后不拼作目标名, 照常放行。
+String _equivalenceFold(String compact) => compact
+    .replaceAll('rn', 'm')
+    .replaceAll('l', 'i')
+    .replaceAll('1', 'i');
+
 /// 最终 slug/agent_id/名字是否命中本体未支持产品 (Gemini/Perplexity)。
 /// 按紧凑形判定: 等于目录 id/别名, 或以 id 开头 (gemini2、
 /// gemini-agent、perplexity-ai 的 slug 都命中), 分隔符/大小写
 /// 变体绕不过。null/空不命中: 空名由 canGenerateConnectCodeFor
 /// 与各弹窗的名字必填单独 fail-closed, 不在这里误报「不支持」。
 bool isBodyUnsupportedSlug(String? raw) {
-  final String compact = _compactSlug(raw);
+  final String compact = _equivalenceFold(_compactSlug(raw));
   if (compact.isEmpty) return false;
-  if (_bodyUnsupportedAliases.containsKey(compact)) return true;
+  for (final String alias in _bodyUnsupportedAliases.keys) {
+    if (_equivalenceFold(_compactSlug(alias)) == compact) return true;
+  }
   for (final ConnectableAgentDef def in connectableAgentCatalog) {
-    if (def.isBodyUnsupported && compact.startsWith(_compactSlug(def.id))) {
+    if (def.isBodyUnsupported &&
+        compact.startsWith(_equivalenceFold(_compactSlug(def.id)))) {
       return true;
     }
   }
@@ -365,11 +380,18 @@ bool isBodyUnsupportedSlug(String? raw) {
 }
 
 ConnectableAgentDef? _defForVendor(String vendor) {
-  final String compact = _compactSlug(vendor);
-  final String? alias = _bodyUnsupportedAliases[compact];
+  final String compact = _equivalenceFold(_compactSlug(vendor));
+  String? alias;
+  for (final MapEntry<String, String> entry
+      in _bodyUnsupportedAliases.entries) {
+    if (_equivalenceFold(_compactSlug(entry.key)) == compact) {
+      alias = entry.value;
+      break;
+    }
+  }
   for (final ConnectableAgentDef def in connectableAgentCatalog) {
-    if (_compactSlug(def.id) == compact ||
-        _compactSlug(def.name) == compact ||
+    if (_equivalenceFold(_compactSlug(def.id)) == compact ||
+        _equivalenceFold(_compactSlug(def.name)) == compact ||
         def.id == alias) {
       return def;
     }
