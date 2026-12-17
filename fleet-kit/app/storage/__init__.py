@@ -2617,6 +2617,19 @@ def consume_approval(approval_id):
         return cur.rowcount > 0
 
 
+def unconsume_approval(approval_id):
+    """Refund one consumed approval (handler failed after the policy
+    gate consumed it). CAS on used=1 so only the holder's own consume
+    can be given back, exactly once."""
+    with connect() as conn:
+        cur = conn.execute(
+            "UPDATE approvals SET used=0 WHERE approval_id=? AND status='granted' AND used=1",
+            (approval_id,),
+        )
+        conn.commit()
+        return cur.rowcount > 0
+
+
 def record_agent_heartbeat(agent_id, last_seen_at, tenant_id=None,
                            reconnected=False, disconnect_reason=None,
                            reconnect_event_id=None):

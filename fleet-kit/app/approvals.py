@@ -13,6 +13,7 @@ granted, unused approval the operation does not execute.
 import uuid
 
 from app.messaging import now_iso
+from app import mcp_policy
 from app import storage as db
 
 
@@ -48,6 +49,12 @@ def decide_approval(tenant_id, approval_id, granted, decided_by, reason=""):
     row = db.get_approval(approval_id, tenant_id=tenant_id)
     if row is None:
         raise ValueError("not found")
+    if granted and mcp_policy.is_blacklisted(row.get("operation")):
+        # DENY tier re-checked at decide time: a pre-existing or
+        # internally created pending row for a blacklisted operation
+        # (password_reset, export_credentials, charge, ...) can never
+        # be granted, so no approval row can authorize one.
+        raise ValueError("operation_blacklisted")
     if row["status"] != "pending":
         raise ValueError(
             f"cannot move approval {approval_id} from {row['status']}"
@@ -66,6 +73,13 @@ def decide_approval(tenant_id, approval_id, granted, decided_by, reason=""):
 
 def consume_approval(approval_id):
     return db.consume_approval(approval_id)
+
+
+def unconsume_approval(approval_id):
+    """Refund a consumed grant after a proven no-effect duplicate
+    (policy_gate.refund_no_effect_confirm). Handler failures never
+    refund: the grant stays spent."""
+    return db.unconsume_approval(approval_id)
 
 
 # --- P0 action cards (octopus.fleet) ride on this approval flow ---
