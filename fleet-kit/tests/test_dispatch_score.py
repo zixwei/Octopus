@@ -151,7 +151,7 @@ def test_import_shape_matrix_never_500(client):
            _good_row(external_id="b8", duration_s=float("inf")),
            _good_row(external_id="b9", duration_s=-50),
            _good_row(external_id="b10", agent_id={"id": "fast"}),
-           _good_row(external_id="b11", external_id={"id": 1}),
+           _good_row(external_id={"id": 1}),
            _good_row(external_id="b12", task_type={"t": 1}),
            _good_row(external_id="b13", source="evil-board"),
            _good_row(external_id="b14", source="hub"),
