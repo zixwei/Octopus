@@ -942,10 +942,13 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
           return trf('正在做: {0}',
               <Object?>[task.title.isEmpty ? task.taskId : task.title]);
         }
-        if (agent.heartbeatStatus.toLowerCase() == 'blocked') {
+        // 标签复用派生同一新鲜/租约谓词: 过期 blocked 靠租约
+        // 判 running 时不许误标卡住待解 (wuse #321 B2)。
+        if (agent.heartbeatStatus.toLowerCase() == 'blocked' &&
+            hasFreshHeartbeat(agent)) {
           return tr('工作中 · 卡住待解');
         }
-        if (agent.leaseTaskId.isNotEmpty) {
+        if (hasActiveLease(agent) && agent.leaseAttemptId.isNotEmpty) {
           return trf('工作中 · 持有租约 {0}', <Object?>[agent.leaseAttemptId]);
         }
         return tr('工作中');
@@ -961,7 +964,8 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
         if (agent.status.toLowerCase() == 'suspended') return tr('已暂停');
         return agent.isNativeVerified ? tr('本体已握手 · 会话未在线') : tr('离线');
       case AgentState.idle:
-        if (agent.leaseTaskId.isNotEmpty) {
+        // 过期/无到期时间的租约不标持有; attempt 为空不留尾随空白。
+        if (hasActiveLease(agent) && agent.leaseAttemptId.isNotEmpty) {
           return trf('在线 · 持有租约 {0}', <Object?>[agent.leaseAttemptId]);
         }
         return agent.presenceState == 'online' ? tr('在线 · 空闲') : tr('空闲');

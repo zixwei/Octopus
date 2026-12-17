@@ -18,12 +18,36 @@ String agentStateLabel(AgentState s) {
   }
 }
 
+/// fleet 心跳是否新鲜: 状态 working/blocked 且时间在
+/// [-5min, 35min] 内 (容忍小幅时钟偏差)。时间缺失/解析失败
+/// (models 层转 null)/未来过头一律不新鲜, 不许 fail-open 判忙。
+/// 派生与状态行标签共用本谓词, 不许各写一份 (wuse #321 B1/B2)。
+bool hasFreshHeartbeat(Agent agent, {DateTime? now}) {
+  final String hb = agent.heartbeatStatus.toLowerCase();
+  if (hb != 'working' && hb != 'blocked') return false;
+  final DateTime? at = agent.heartbeatAt;
+  if (at == null) return false;
+  final Duration age = (now ?? DateTime.now()).toUtc().difference(at.toUtc());
+  return age >= const Duration(minutes: -5) &&
+      age <= const Duration(minutes: 35);
+}
+
+/// 是否持有未到期租约: 须有任务且到期时间存在且未到期。
+/// 到期时间缺失/解析失败不算持有, 不许 fail-open 判忙。
+bool hasActiveLease(Agent agent, {DateTime? now}) {
+  final DateTime? expiry = agent.leaseExpiresAt;
+  return agent.leaseTaskId.isNotEmpty &&
+      expiry != null &&
+      expiry.isAfter(now ?? DateTime.now());
+}
+
 /// 只用 GET /agents、/tasks、/approvals 派生 (§4.3)。
 AgentState deriveAgentState(
   Agent agent,
   List<TaskItem> tasks,
-  List<Approval> approvals,
-) {
+  List<Approval> approvals, {
+  DateTime? now,
+}) {
   final String status = agent.status.toLowerCase();
   if (status == 'suspended') return AgentState.offline;
   final bool hasPendingApproval = approvals.any(
@@ -47,19 +71,8 @@ AgentState deriveAgentState(
   // 队员在自己会话/Crosswalk 忙时没有 Hub working 任务, 靠 fleet 心跳
   // (G-35 working/blocked, 最长 30 分钟一报) 和未到期租约判定忙碌,
   // 否则三人都在干活却全显示空闲。心跳过期不算忙, 防旧状态冒充。
-  final String hb = agent.heartbeatStatus.toLowerCase();
-  if (hb == 'working' || hb == 'blocked') {
-    final DateTime? at = agent.heartbeatAt;
-    if (at == null ||
-        DateTime.now().toUtc().difference(at.toUtc()) <=
-            const Duration(minutes: 35)) {
-      return AgentState.running;
-    }
-  }
-  if (agent.leaseTaskId.isNotEmpty &&
-      (agent.leaseExpiresAt == null ||
-          agent.leaseExpiresAt!.isAfter(DateTime.now()))) {
-    return AgentState.running;
-  }
+  // 心跳不新鲜时下沉到租约分支, 不得直接判 running。
+  if (hasFreshHeartbeat(agent, now: now)) return AgentState.running;
+  if (hasActiveLease(agent, now: now)) return AgentState.running;
   return AgentState.idle;
 }
