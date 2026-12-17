@@ -1,7 +1,7 @@
 {
-  "notes": "0.1.85: i18n zh/en switch, native-agent honesty labels, hub upgrade backup gate, SSE cursor + installer sentinel, password eye, board members. In-program upgrade available.",
+  "notes": "0.1.85: i18n zh/en, native-agent honesty, hub upgrade backup gate, blackboard outbox, password eye toggles, board members. In-program upgrade available.",
   "version": "0.1.85",
   "windows_sha256": "16b5551a23c25e6a060c1bbb61924d66379204509728f65eb94d7ee851b07e52",
-  "windows_size_mb": 43.0,
+  "windows_size_mb": 42.9,
   "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.85/octopus-setup-0.1.85.exe"
 }
