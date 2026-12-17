@@ -18,6 +18,7 @@ Responses remote-MCP runner; Cursor Cloud Agents API runner).
 import re
 import unicodedata
 from datetime import datetime, timezone
+from functools import lru_cache
 
 from app.unicode_fold import UNICODE_FOLD_MAP
 
@@ -119,6 +120,14 @@ _LEET_SYMBOL_READINGS = {
     # separators ("grok|bot"), per position like the rest.
     "|": "l", "\u00a6": "l", "\uff5c": "l", "\u2758": "l",
     "\u2759": "l", "\u275a": "l",
+    # C3 siblings of the B5/B6 table: multiplication/ballot
+    # crosses read as x, heavy exclamation as i, ruble as p,
+    # registered sign as r (or deleted/kept, like (c) above;
+    # placeholder protection keeps it from the (r)/TM strip
+    # in the fold pipeline).
+    "\u2715": "x", "\u2716": "x", "\u2717": "x",
+    "\u2718": "x", "\u2755": "i", "\u20bd": "p",
+    "\u00ae": "r",
 }
 _LEET_DIGITS = str.maketrans({"9": "g", "3": "e", "4": "a",
                               "5": "s", "7": "t", "8": "b"})
@@ -163,22 +172,25 @@ _EQUIVALENCE_RE = re.compile(r"rn|cl|[l10]")
 _BAR = r"[|\u00a6\uff5c\u2758\u2759\u275a]"
 _MULTI_LEET_RE = re.compile(
     r"(?P<x>[>\uff1e][<\uff1c])"
-    r"|(?P<o1>[(\uff08\ufe59][)\uff09\ufe5a])"
-    r"|(?P<o2>[\[\uff3b\ufe5d][\]\uff3d\ufe5e])"
-    r"|(?P<o3>[{\uff5b\ufe5b][}\uff5d\ufe5c])"
+    r"|(?P<o1>[(\uff08\ufe59\[\uff3b\ufe5d{\uff5b\ufe5b]"
+    r"[)\uff09\ufe5a\]\uff3d\ufe5e}\uff5d\ufe5c])"
     r"|(?P<h>" + _BAR + r"[-\uff0d]" + _BAR + r")"
     r"|(?P<u>" + _BAR + r"[_\uff3f]" + _BAR + r")"
     r"|(?P<k>" + _BAR + r"[<\uff1c])"
+    # C3 bar-digit / bar-bracket leet: G|20k, Grok|3ot,
+    # Co|)ex, |\u00df for b.
+    r"|(?P<r>" + _BAR + r"2)"
+    r"|(?P<b1>" + _BAR + r"3)"
+    r"|(?P<d>" + _BAR + r"[)\uff09])"
+    r"|(?P<b2>" + _BAR + r"\u00df)"
 )
-_MULTI_LEET_LETTER = {"x": "x", "o1": "o", "o2": "o", "o3": "o",
-                      "h": "h", "u": "u", "k": "k"}
+_MULTI_LEET_LETTER = {"x": "x", "o1": "o",
+                      "h": "h", "u": "u", "k": "k", "r": "r",
+                      "b1": "b", "d": "d", "b2": "b"}
 
 
 def _multi_leet_variants(value: str) -> set:
-    if not any(token in value for token in (
-            "><", "()", "[]", "{}", "|", "\u00a6", "\uff5c",
-            "\u2758", "\u2759", "\u275a", "\uff1e", "\uff08",
-            "\uff3b", "\uff5b")):
+    if _MULTI_LEET_RE.search(value) is None:
         return {value}
     occurrences = [
         (m.start(), m.end(),
@@ -317,27 +329,74 @@ def _strip_qualifiers(value: str) -> str:
         return value
 
 
-def _strip_quote_qualifier(value: str) -> str:
-    """Trailing straight-quote qualifier group (B6:
-    ChatGPT "OpenAI", ChatGPT 'OpenAI', unclosed tail).
-    Single-quote groups need a space before the opening
-    quote so possessives ("Cursor's Editor") never strip."""
+_QUOTE_QUALIFIER_CONTENT_RE = re.compile(
+    r"^[A-Za-z]+(?: [A-Za-z]+)*$")
+_TRAILING_QUOTE_QUALIFIER_RE = re.compile(
+    r"^(.+?)[\s\-_/.]+([^\s()\[\]{}\"']+)[\"']$")
+
+
+def _strip_quote_qualifiers(value: str) -> list:
+    """Trailing straight-quote qualifier group candidates
+    (B6: ChatGPT "OpenAI", ChatGPT 'OpenAI', unclosed tail;
+    C5: ChatGPT'OpenAI' with no space before the opening
+    single quote). Both quote types yield candidates. A
+    no-space single-quote group only strips when its
+    content is an alphabetic qualifier word/phrase of
+    length >= 2 and not a possessive ("Cursor's Editor" /
+    "Cursor's" never strip)."""
     v = value.strip()
     if len(v) < 2:
-        return value
-    if v[-1] in "\"'":
-        quote = v[-1]
-        idx = v.rfind(quote, 0, len(v) - 1)
-        if idx > 0 and v[:idx].strip() and (
-                quote == '"' or v[idx - 1].isspace()):
-            return v[:idx].strip()
-        return value
+        return []
+    candidates = []
     for quote in "\"'":
-        idx = v.rfind(quote)
-        if idx > 0 and v[:idx].strip() and (
-                quote == '"' or v[idx - 1].isspace()):
-            return v[:idx].strip()
-    return value
+        candidate = None
+        if v[-1] == quote:
+            idx = v.rfind(quote, 0, len(v) - 1)
+            if idx > 0 and v[:idx].strip():
+                if quote == '"' or v[idx - 1].isspace():
+                    candidate = v[:idx].strip()
+                else:
+                    content = v[idx + 1:-1]
+                    if (len(content) >= 2
+                            and _QUOTE_QUALIFIER_CONTENT_RE.match(
+                                content)
+                            and not content.lower().startswith(
+                                "s ")):
+                        candidate = v[:idx].strip()
+        else:
+            idx = v.rfind(quote)
+            if idx > 0 and v[:idx].strip():
+                if quote == '"' or v[idx - 1].isspace():
+                    candidate = v[:idx].strip()
+                else:
+                    # C5 unclosed no-space single-quote tail:
+                    # ChatGPT'OpenAI strips, Cursor's
+                    # (content "s") and Cursor's Editor
+                    # (possessive-shaped) do not.
+                    content = v[idx + 1:]
+                    if len(content) >= 2 and content.isalpha():
+                        candidate = v[:idx].strip()
+        if candidate and candidate != v:
+            candidates.append(candidate)
+    return candidates
+
+
+def _strip_trailing_quote_qualifier(value: str):
+    """Qualifier word plus a lone trailing quote with no
+    opening quote (C5: ChatGPT OpenAI"), stripped together
+    like the B2 extra-closer qualifier. Alphabetic
+    qualifier only, so version suffixes never strip."""
+    v = value.strip()
+    if not v or v[-1] not in "\"'":
+        return None
+    match = _TRAILING_QUOTE_QUALIFIER_RE.match(v)
+    if not match:
+        return None
+    qualifier = match.group(2)
+    if (not any(ch.isalpha() for ch in qualifier)
+            or any(ch.isdigit() for ch in qualifier)):
+        return None
+    return match.group(1).strip() or None
 
 
 _EXTRA_CLOSER_QUALIFIER_RE = re.compile(
@@ -373,17 +432,23 @@ def _qualifier_variants(value: str) -> set:
     groups, extra-closer qualifier words (then further
     alphabetic qualifier words, "ChatGPT Open AI)"), each
     alongside the unstripped reading."""
-    if not any(c in value for c in "()[]{}\"'"):
+    if not any(c in "()[]{}\"'"
+               or unicodedata.category(c)
+               in ("Ps", "Pe", "Pi", "Pf") for c in value):
         return {value}
     seen = {(value, False)}
     queue = [(value, False)]
     while queue:
         current, extra_closer = queue.pop()
-        candidates = [
-            (_strip_qualifiers(current), extra_closer),
-            (_strip_quote_qualifier(current), extra_closer),
+        candidates = [(_strip_qualifiers(current), extra_closer)]
+        candidates += [
+            (candidate, extra_closer)
+            for candidate in _strip_quote_qualifiers(current)
         ]
         stripped = _strip_extra_closer_qualifier(current)
+        if stripped is not None:
+            candidates.append((stripped, True))
+        stripped = _strip_trailing_quote_qualifier(current)
         if stripped is not None:
             candidates.append((stripped, True))
         if extra_closer:
@@ -437,6 +502,26 @@ def _equivalence_fold(compact: str) -> str:
             break
         current = nxt
     return current
+
+
+def _equivalence_folds(compact: str) -> set:
+    """Both equivalence orders (C2): the plain fold, plus
+    the reading where 1/i after c first reads as l so the
+    cl->d fold fires (codexc1i / CodexcIi -> codexdi, the
+    fold of alias codexcli). The plain fold alone turns
+    c1/ci into ci and never reaches the d reading; the
+    union only adds that reading, aliases fold identically
+    under both, so no alias form changes."""
+    folds = {_equivalence_fold(compact)}
+    if "c1" in compact or "ci" in compact:
+        current = compact
+        for _ in range(4):
+            nxt = current.replace("c1", "d").replace("ci", "d")
+            if nxt == current:
+                break
+            current = nxt
+        folds.add(_equivalence_fold(current))
+    return folds
 
 
 def _expand_digit_readings(value: str) -> set:
@@ -520,6 +605,29 @@ def _expand_digit_readings(value: str) -> set:
     return variants
 
 
+def _fold_pipelines(raw: str) -> list:
+    """Deterministic fold pipelines on placeholder-protected
+    text: with and without NFKD (B3), format/combining marks
+    removed, folded again and lowercased."""
+    v = _fold_unicode(raw)
+    # Strip TM before NFKD decomposes it into letters; (c)
+    # and (r) are placeholder-protected in this path (B5/C3),
+    # so only a bare TM sign reaches this strip.
+    v = v.translate(str.maketrans("", "", "\u2122"))
+    decomposed = unicodedata.normalize("NFKD", v)
+    # The no-NFKD reading (B3) only differs when NFKD
+    # actually decomposes something.
+    variants = [decomposed] if decomposed == v else [decomposed, v]
+    out = []
+    for variant in variants:
+        variant = "".join(
+            ch for ch in variant
+            if unicodedata.category(ch)
+            not in ("Cf", "Mn", "Me", "Mc"))
+        out.append(_fold_unicode(variant).lower())
+    return out
+
+
 def _compact_forms(product) -> set:
     """Compact forms (Dart _compactSlug口径): fold, expand
     leet readings per position, strip qualifiers, delete
@@ -533,30 +641,11 @@ def _compact_forms(product) -> set:
     yields both g and b readings."""
     if not isinstance(product, str):
         return set()
-
-    def _pipelines(raw):
-        v = _fold_unicode(raw)
-        # Strip (r)/TM before NFKD decomposes TM into letters;
-        # (c) is placeholder-protected in this path (B5).
-        v = v.translate(str.maketrans("", "", "\u00ae\u2122"))
-        decomposed = unicodedata.normalize("NFKD", v)
-        # The no-NFKD reading (B3) only differs when NFKD
-        # actually decomposes something.
-        variants = [decomposed] if decomposed == v else [decomposed, v]
-        out = []
-        for variant in variants:
-            variant = "".join(
-                ch for ch in variant
-                if unicodedata.category(ch)
-                not in ("Cf", "Mn", "Me", "Mc"))
-            out.append(_fold_unicode(variant).lower())
-        return out
-
     forms = set()
     seen_protected = set()
     for raw in _multi_leet_variants(product):
         protected = _protect(raw, strip_pua=True)
-        for piped in _pipelines(protected):
+        for piped in _fold_pipelines(protected):
             # Multi-character leet and leet symbols can also
             # emerge from the fold/NFKD (fullwidth forms).
             for variant in _multi_leet_variants(_unprotect(piped)):
@@ -569,20 +658,21 @@ def _compact_forms(product) -> set:
                         for base in _expand_digit_readings(cand):
                             compact = _NON_ALNUM_RE.sub("", base)
                             for reading in _six_readings(compact):
-                                forms.add(_equivalence_fold(reading))
+                                forms.update(
+                                    _equivalence_folds(reading))
     return {f for f in forms if f}
 
 
 def _six_readings(compact: str) -> set:
     """Every per-position g/b reading of "6" (#304 residual
-    F-G3: 6rok 6ot needs g then b in one label). Expansion is
-    capped: a label far longer than any alias, or with more
-    sixes than any alias has g/b slots, only needs the two
-    uniform readings -- it cannot match an alias either way."""
+    F-G3: 6rok 6ot needs g then b in one label). More than
+    eight sixes only needs the two uniform readings here:
+    the candidate path routes labels with >8 digits to the
+    DP matcher below, which has no cap (C1/C4)."""
     positions = [i for i, ch in enumerate(compact) if ch == "6"]
     if not positions:
         return {compact}
-    if len(compact) > 20 or len(positions) > 8:
+    if len(positions) > 8:
         return {compact.replace("6", "g"), compact.replace("6", "b")}
     readings = {compact}
     for i in positions:
@@ -606,21 +696,316 @@ for _key, (_label, _aliases, _wake) in NATIVE_PRODUCTS.items():
             _COMPACT_TO_KEY[_form] = _key
 
 
-def native_product_key(product) -> str:
+# --- C1/C4: targeted DP matcher for large expansions ---
+# Enumerating per-position readings is exact for small labels
+# but capped beyond 8 symbols/digits (C1 bypasses needing two
+# deviations past the cap) and exponential when both counts
+# are high (C4: 8 symbols x 8 digits took ~11s on a 40-char
+# label). For those labels, match against the finite alias
+# set directly: DP over (position, alias-trie node,
+# equivalence buffer, digit-run context), where every
+# per-position reading is a transition instead of an
+# enumerated combination. No cap, polynomial in label length
+# (states are bounded by trie nodes x buffer x run context),
+# and the same readings/qualifier/digit-run semantics as the
+# enumeration path. Small labels keep the enumeration path
+# that the B1-B6 matrices already proved.
+_ALIAS_TRIE_CHILDREN = [{}]
+_ALIAS_TRIE_TERMINAL = [None]
+for _form in _COMPACT_TO_KEY:
+    _node = 0
+    for _ch in _form:
+        _next = _ALIAS_TRIE_CHILDREN[_node].get(_ch)
+        if _next is None:
+            _next = len(_ALIAS_TRIE_CHILDREN)
+            _ALIAS_TRIE_CHILDREN[_node][_ch] = _next
+            _ALIAS_TRIE_CHILDREN.append({})
+            _ALIAS_TRIE_TERMINAL.append(None)
+        _node = _next
+    _ALIAS_TRIE_TERMINAL[_node] = _form
+
+
+def _trie_output(node: int, chars: str):
+    for ch in chars:
+        node = _ALIAS_TRIE_CHILDREN[node].get(ch)
+        if node is None:
+            return None
+    return node
+
+
+def _dp_feed(node: int, pending, emitted: str) -> set:
+    """Feed one compact character through the equivalence
+    transducer (both fold orders, C2) into the alias trie.
+    pending holds a c/r that may still form cl/c1/ci/rn with
+    the next emitted character; separators and deletions
+    emit nothing and leave pending untouched, matching
+    compact-form adjacency."""
+    if pending == "c":
+        if emitted == "l":
+            out = _trie_output(node, "d")
+            return {(out, None)} if out is not None else set()
+        if emitted in "1i":
+            results = set()
+            out = _trie_output(node, "d")  # c1/ci -> d order
+            if out is not None:
+                results.add((out, None))
+            out = _trie_output(node, "ci")  # plain fold order
+            if out is not None:
+                results.add((out, None))
+            return results
+        node = _trie_output(node, "c")
+        if node is None:
+            return set()
+        pending = None
+    elif pending == "r":
+        if emitted == "n":
+            out = _trie_output(node, "m")
+            return {(out, None)} if out is not None else set()
+        node = _trie_output(node, "r")
+        if node is None:
+            return set()
+        pending = None
+    if emitted in "cr":
+        return {(node, emitted)}
+    mapped = {"l": "i", "1": "i", "0": "o"}.get(emitted, emitted)
+    out = _trie_output(node, mapped)
+    return {(out, None)} if out is not None else set()
+
+
+def _dp_flush(node: int, pending):
+    if pending is None:
+        return node
+    return _trie_output(node, pending)
+
+
+def _dp_close_run_valid(context, right_alpha: bool) -> bool:
+    """Digit-run deletion rule at run close, same as
+    _expand_digit_readings._allowed: internal runs (letters
+    both sides) delete freely; boundary runs delete at most
+    one digit and never their only digit."""
+    if not isinstance(context, tuple):
+        return True
+    left_alpha, run_len, deletions = context
+    if left_alpha and right_alpha:
+        return True
+    return deletions <= 1 and not (run_len == 1 and deletions)
+
+
+def _dp_digit_context(context, deleted: bool):
+    if isinstance(context, tuple):
+        left_alpha, run_len, deletions = context
+        return (left_alpha, min(2, run_len + 1),
+                min(2, deletions + (1 if deleted else 0)))
+    return (context == "alpha", 1, 1 if deleted else 0)
+
+
+def _dp_suffix_strippable(suffix: str) -> bool:
+    """True when the remaining label can be qualifier-
+    stripped away under some reading of its leet symbols,
+    reusing the exact qualifier closure on a dummy prefix
+    so bracket/quote/extra-closer semantics cannot drift
+    from enumeration. Placeholder readings in the suffix
+    are independent of the matched prefix: try kept,
+    deleted and mapped readings (Codex'\u20acCli strips only
+    once \u20ac deletes or maps), plus the multi-character
+    leet reading of the suffix."""
+    if not suffix:
+        return True
+    if not any(c in "()[]{}\"'"
+               or unicodedata.category(c)
+               in ("Ps", "Pe", "Pi", "Pf") for c in suffix):
+        return False
+    bases = {suffix, _MULTI_LEET_RE.sub(
+        lambda m: _MULTI_LEET_LETTER[m.lastgroup], suffix)}
+    for base in bases:
+        variants = [base, "", ""]
+        for ch in base:
+            if ch in _LEET_SYMBOL_READINGS:
+                variants[2] += _LEET_SYMBOL_READINGS[ch]
+            elif unicodedata.category(ch) in ("Ps", "Pi"):
+                variants[2] += "c"
+            else:
+                variants[1] += ch
+                variants[2] += ch
+        for variant in variants:
+            if any(re.fullmatch(r"x[^a-z0-9]*", stripped)
+                   for stripped
+                   in _qualifier_variants("x" + variant)):
+                return True
+    return False
+
+
+_DIGIT_EMIT = {"9": "g", "3": "e", "4": "a", "5": "s",
+               "7": "t", "8": "b", "0": "0", "1": "1",
+               "2": "2"}
+
+
+def _dp_alias_forms(product: str) -> set:
+    """Alias compact forms reachable from product under the
+    full per-position reading semantics, with no expansion
+    cap. Context tracks the pre-digit-expansion character
+    class (start/alpha/non-alpha, or an open digit run) so
+    placeholder deletions merging digit runs and kept
+    symbols splitting them behave as in enumeration."""
+    matched = set()
+    protected = _protect(product, strip_pua=True)
+    for piped in _fold_pipelines(protected):
+        value = _unprotect(piped)
+        n = len(value)
+        states_by_pos = [set() for _ in range(n + 1)]
+        states_by_pos[0].add((0, None, "start"))
+        suffix_cache = {}
+        for i in range(n + 1):
+            states = states_by_pos[i]
+            if not states:
+                continue
+            for node, pending, context in states:
+                if not _dp_close_run_valid(context, False):
+                    continue
+                flushed = _dp_flush(node, pending)
+                if flushed is None:
+                    continue
+                form = _ALIAS_TRIE_TERMINAL[flushed]
+                if form is None:
+                    continue
+                if i == n:
+                    matched.add(form)
+                else:
+                    strippable = suffix_cache.get(i)
+                    if strippable is None:
+                        strippable = _dp_suffix_strippable(value[i:])
+                        suffix_cache[i] = strippable
+                    if strippable:
+                        matched.add(form)
+            if i == n:
+                break
+            ch = value[i]
+            # Actions: (advance, emitted compact chars,
+            # context kind). Multi-character leet is one
+            # action alongside the single-character readings
+            # of its first character (subset choice, B6/C3).
+            actions = []
+            multi = _MULTI_LEET_RE.match(value, i)
+            if multi is not None:
+                actions.append(
+                    (multi.end() - i,
+                     _MULTI_LEET_LETTER[multi.lastgroup], "alpha"))
+            if ch in _LEET_SYMBOL_READINGS:
+                actions.append(
+                    (1, _LEET_SYMBOL_READINGS[ch], "alpha"))
+                actions.append((1, "", "same"))   # deleted
+                # Kept: separator, but an alphabetic symbol
+                # (sharp s) still flanks a digit run as a
+                # letter in the pre-expansion string.
+                actions.append(
+                    (1, "", "alpha" if ch.isalpha() else "non"))
+            elif unicodedata.category(ch) in ("Ps", "Pi"):
+                actions.append((1, "c", "alpha"))  # bracket as c
+                actions.append((1, "", "same"))
+                actions.append((1, "", "non"))
+            elif ch.isdigit():
+                if ch == "6":
+                    actions.append((1, "g", "digit"))
+                    actions.append((1, "b", "digit"))
+                elif ch in _DIGIT_EMIT:
+                    actions.append((1, _DIGIT_EMIT[ch], "digit"))
+                else:
+                    # Non-ASCII digits emit nothing an alias
+                    # can match (compact deletes them); the
+                    # kept reading still opens a digit run.
+                    actions.append((1, "", "digit"))
+                actions.append((1, "", "digit_delete"))
+            elif ch.isalpha():
+                actions.append(
+                    (1, ch if "a" <= ch <= "z" else "", "alpha"))
+            else:
+                actions.append((1, "", "non"))
+            for node, pending, context in states:
+                for advance, emitted, kind in actions:
+                    if kind == "same":
+                        next_context = context
+                    elif kind == "digit":
+                        next_context = _dp_digit_context(
+                            context, False)
+                    elif kind == "digit_delete":
+                        next_context = _dp_digit_context(
+                            context, True)
+                    elif kind == "alpha":
+                        if not _dp_close_run_valid(context, True):
+                            continue
+                        next_context = "alpha"
+                    else:  # "non"
+                        if not _dp_close_run_valid(context, False):
+                            continue
+                        next_context = "non"
+                    if emitted:
+                        fed = _dp_feed(node, pending, emitted)
+                    else:
+                        fed = {(node, pending)}
+                    target = states_by_pos[i + advance]
+                    for next_node, next_pending in fed:
+                        target.add(
+                            (next_node, next_pending, next_context))
+    return matched
+
+
+def _needs_dp_matcher(product: str) -> bool:
+    """Route to DP when enumeration would be capped
+    (incomplete, C1) or exponential (C4): >8 leet symbols
+    or digits, >6 multi-character leet occurrences, long
+    labels, or an estimated reading-combination count past
+    a small budget. Counts are taken after the fold
+    pipelines so fold-created symbols/digits count too."""
+    if len(product) > 256:
+        return True
+    protected = _protect(product, strip_pua=True)
+    variants = [_unprotect(piped)
+                for piped in _fold_pipelines(protected)]
+    variants.append(product)
+    for value in variants:
+        symbols = sum(
+            1 for ch in value
+            if ch in _LEET_SYMBOL_READINGS
+            or unicodedata.category(ch) in ("Ps", "Pi"))
+        digits = sum(1 for ch in value if ch in "0123456789")
+        multi = len(_MULTI_LEET_RE.findall(value))
+        if symbols > 8 or digits > 8 or multi > 6:
+            return True
+        sixes = value.count("6")
+        qualifiers = sum(1 for ch in value if ch in "()[]{}\"'")
+        combos = (3 ** symbols * 3 ** digits * 2 ** multi
+                  * 2 ** sixes * (qualifiers + 1))
+        if combos > 20000:
+            return True
+    return False
+
+
+@lru_cache(maxsize=8192)
+def _native_product_key_cached(product: str) -> str:
     """Canonical native-product key for a self-reported product
     string, or "" when it is not one of the five native products.
     Fail-closed on spelling variants: compact-form match
     (longest alias first, so "Grok( Bot" keys grok-bot, not
     grok) plus spaced exact match, both after the Dart
-    closure fold."""
+    closure fold. Cached: list/invoke paths re-check the
+    same product strings repeatedly (C4)."""
+    if _needs_dp_matcher(product):
+        forms = _dp_alias_forms(product)
+    else:
+        forms = {form for form in _compact_forms(product)
+                 if form in _COMPACT_TO_KEY}
     matches = [
-        (len(form), form, _COMPACT_TO_KEY[form])
-        for form in _compact_forms(product)
-        if form in _COMPACT_TO_KEY
+        (len(form), form, _COMPACT_TO_KEY[form]) for form in forms
     ]
     if matches:
         return max(matches)[2]
     return _ALIAS_TO_KEY.get(_normalize(product), "")
+
+
+def native_product_key(product) -> str:
+    if not isinstance(product, str):
+        return ""
+    return _native_product_key_cached(product)
 
 
 def is_native_product(product) -> bool:

@@ -502,6 +502,64 @@ def test_native_fail304_b_matrices():
                     variant) == want, variant
 
 
+# #304 wuse re-review residual C1-C5 on 77403fe: expansion-cap
+# exhaustion, cl equivalence confluence, leet siblings, guard
+# timing DoS, quote qualifier residuals.
+FAIL304_C_SPELLINGS = [
+    # C1 cap exhaustion: two deviations past the old cap.
+    ("((((((((od\u20acx", "codex"),
+    ("Ch@++++++++GPT", "chatgpt"),
+    ("c777h4777t9777pt", "chatgpt"),
+    ("((((((((((((cursor", "cursor"),
+    ("ChatGPT+++++++++", "chatgpt"),
+    ("c777777777ursor", "cursor"),
+    # C2 equivalence confluence: 1/I for l inside cl.
+    ("codexc1i", "codex"), ("CodexcIi", "codex"),
+    ("codex c1i", "codex"), ("Codex C!I", "codex"),
+    # C3 leet siblings and bar multi-character leet.
+    ("Code\u2715", "codex"), ("Code\u2716", "codex"),
+    ("codexcl\u2755", "codex"), ("Ch4tG\u20bdT", "chatgpt"),
+    ("Curs0\u00ae", "cursor"), ("G|20k", "grok"),
+    ("Grok|3ot", "grok-bot"), ("Co|)ex", "codex"),
+    ("Grok|\u00dfot", "grok-bot"),
+    # C5 quote qualifier residuals.
+    ('ChatGPT OpenAI"', "chatgpt"),
+    ("ChatGPT'OpenAI'", "chatgpt"),
+    ("ChatGPT'OpenAI", "chatgpt"),
+    ("ChatGPT Open AI\"", "chatgpt"),
+]
+
+
+def test_native_fail304_c_spellings_recognized():
+    for spelling, key in FAIL304_C_SPELLINGS:
+        assert native_agents.native_product_key(spelling) == key, \
+            spelling
+    for other in ("Cursor7", "Cursor777777777", "ChatGPT 4",
+                  "ChatGPT 777777777", "my cursor", "cursorly",
+                  "Cursor's Editor", "Cursor's", "Ernest",
+                  "Gernot", "Cisco", "ChatGPT extra",
+                  "Muse", "Gemini"):
+        assert native_agents.native_product_key(other) == "", other
+
+
+def test_native_guard_worst_case_label_is_fast():
+    # C4: 40-char label that took ~11s under symbol x digit
+    # enumeration; DP matching must stay far under a second,
+    # including on a cold cache.
+    import time
+
+    label = "(((((((( c 7 o 7 d 7 e 7 x 7 c 7 l 7 i 7"
+    native_agents._native_product_key_cached.cache_clear()
+    start = time.monotonic()
+    assert native_agents.native_product_key(label) == ""
+    assert time.monotonic() - start < 1.0
+    dense = "@$+\u20ac!\u00a7<\u00a2{\u00a9\u00b0\u2020#^" * 4
+    native_agents._native_product_key_cached.cache_clear()
+    start = time.monotonic()
+    native_agents.native_product_key(dense[:64])
+    assert time.monotonic() - start < 1.0
+
+
 def test_native_fail304_b_spellings_blocked_at_hub(hub):
     # B1-B6 spellings at the entry points: handshake pending,
     # retier to an API tier refused, for every native key.
@@ -510,7 +568,10 @@ def test_native_fail304_b_spellings_blocked_at_hub(hub):
             ("C\u00bdursor", "cursor"),
             ("ChatGPT \u300aOpenAI\u300b", "chatgpt"),
             ("{ursor", "cursor"), ('ChatGPT "OpenAI"', "chatgpt"),
-            ("Code><", "codex"), ("Grok( Bot", "grok-bot")]:
+            ("Code><", "codex"), ("Grok( Bot", "grok-bot"),
+            ("((((((((od\u20acx", "codex"),
+            ("codexc1i", "codex"), ("G|20k", "grok"),
+            ('ChatGPT OpenAI"', "chatgpt")]:
         aid = AID_BY_KEY[key]
         with storage.connect() as conn:
             conn.execute(
