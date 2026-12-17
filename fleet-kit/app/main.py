@@ -2551,12 +2551,28 @@ def fleet_task_ledger(task_id: str, auth=Depends(require_api_key)):
                                              task_id=task_id)}
 
 
-def _timeline_payload(tenant_id, task_id, fleet_task_obj=None):
+def _strip_audit_chain_fields(rows):
+    """Agent-bound audit rows without global chain fields: seq gaps
+    count hidden entries exactly (B1-R5). Rows are already
+    visibility-filtered, de-duplicated and seq-sorted by the caller;
+    the builders' agent_view omits the derived latest_*/broken_at
+    keys as the second line."""
+    return [{k: v for k, v in row.items()
+             if k not in ("seq", "prev_hash", "entry_hash")}
+            for row in rows]
+
+
+def _timeline_payload(tenant_id, task_id, fleet_task_obj=None,
+                      agent_id=None):
     """Merge ledger + deliveries + fleet lease/attempts + heartbeat
     (current row and append-only history) + audit + cost for one task
     (Buildathon #b9f7g0). A hub task linked to a fleet task picks up
     the fleet side automatically; ledger, audit, cost and heartbeat
-    history rows are gathered under both ids and de-duplicated."""
+    history rows are gathered under both ids and de-duplicated.
+    Agent callers (``agent_id`` given) get audit rows through the
+    material-visibility filter and no chain fields: gathering by
+    target alone exposed hidden material rows to a colliding fleet
+    task id and global seq bracket-counted hidden events (B1-R5)."""
     board = fleet_service.read_board(tenant_id)
     links = db.list_fleet_task_links(tenant_id)  # fleet_id -> hub_id
     fleet_task = None
@@ -2590,7 +2606,8 @@ def _timeline_payload(tenant_id, task_id, fleet_task_obj=None):
             delivery_rows[row["delivery_id"]] = row
     audit_rows = {}
     for target in targets:
-        for row in db.list_audit_for_target(tenant_id, target):
+        for row in db.list_audit_for_target(tenant_id, target,
+                                            agent_id=agent_id):
             audit_rows[row["seq"]] = row
     cost_rows = {}
     for target in targets:
@@ -2603,6 +2620,9 @@ def _timeline_payload(tenant_id, task_id, fleet_task_obj=None):
     for target in targets:
         for row in db.list_heartbeat_history(tenant_id, task_id=target):
             history_rows[row["seq"]] = row
+    audit_sorted = sorted(audit_rows.values(), key=lambda r: r["seq"])
+    if agent_id is not None:
+        audit_sorted = _strip_audit_chain_fields(audit_sorted)
     return timeline_service.build_timeline(
         task_id=task_id,
         ledger=sorted(ledger_rows.values(), key=lambda r: r["seq"]),
@@ -2611,8 +2631,9 @@ def _timeline_payload(tenant_id, task_id, fleet_task_obj=None):
         heartbeat=heartbeat,
         heartbeat_history=sorted(history_rows.values(),
                                  key=lambda r: r["seq"]),
-        audit_entries=sorted(audit_rows.values(), key=lambda r: r["seq"]),
+        audit_entries=audit_sorted,
         cost_entries=list(cost_rows.values()),
+        agent_view=agent_id is not None,
     )
 
 
@@ -2625,7 +2646,8 @@ def task_timeline(task_id: str, auth=Depends(require_api_key)):
     agent_id = auth.get("agent_id")
     if agent_id is not None and not _is_task_participant(task, agent_id):
         raise HTTPException(status_code=404, detail="task not found")
-    return _timeline_payload(auth["tenant_id"], task_id)
+    return _timeline_payload(auth["tenant_id"], task_id,
+                             agent_id=agent_id)
 
 
 @app.get("/fleet/tasks/{task_id}/timeline")
@@ -2643,7 +2665,8 @@ def fleet_task_timeline(task_id: str, auth=Depends(require_api_key)):
         parties.update(a.role for a in t.attempts)
         if role not in parties:
             raise HTTPException(status_code=404, detail="task not found")
-    return _timeline_payload(auth["tenant_id"], task_id, fleet_task_obj=t)
+    return _timeline_payload(auth["tenant_id"], task_id, fleet_task_obj=t,
+                             agent_id=agent_id)
 
 
 def _audit_page_payload(auth, task_id, fleet_task_obj=None):
@@ -2653,8 +2676,11 @@ def _audit_page_payload(auth, task_id, fleet_task_obj=None):
     verdict follows the /audit/verify split: tenant keys get the
     whole-chain verdict reduced to ok/broken_at_seq; agent keys get
     a per-task-entry recomputation so an agent cannot trigger a
-    full-chain scan through this page."""
+    full-chain scan through this page. Agent audit rows go through
+    the material-visibility filter and carry no chain fields
+    (B1-R5, same口径 as _timeline_payload)."""
     tenant_id = auth["tenant_id"]
+    agent_id = auth.get("agent_id")
     fleet_id = fleet_task_obj.id if fleet_task_obj is not None else None
     if fleet_id is None:
         links = db.list_fleet_task_links(tenant_id)
@@ -2673,7 +2699,8 @@ def _audit_page_payload(auth, task_id, fleet_task_obj=None):
             ledger_rows[row["seq"]] = row
         for row in db.list_deliveries(tenant_id, task_id=target):
             delivery_rows[row["delivery_id"]] = row
-        for row in db.list_audit_for_target(tenant_id, target):
+        for row in db.list_audit_for_target(tenant_id, target,
+                                            agent_id=agent_id):
             audit_rows[row["seq"]] = row
         for row in db.list_cost_entries(tenant_id, task_id=target,
                                         limit=None):
@@ -2682,7 +2709,7 @@ def _audit_page_payload(auth, task_id, fleet_task_obj=None):
         **row,
         "hash_ok": audit.entry_hash_matches(row),
     } for row in sorted(audit_rows.values(), key=lambda r: r["seq"])]
-    if auth.get("agent_id") is None:
+    if agent_id is None:
         _flush_denials()
         verdict = audit.verify_chain()
         chain_result = {"ok": verdict["ok"]}
@@ -2692,11 +2719,15 @@ def _audit_page_payload(auth, task_id, fleet_task_obj=None):
     else:
         chain_result = audit.verify_task_entries(audit_sorted)
         chain_scope = "task_entries"
+        # Hash recomputation needed the stored chain fields; the
+        # agent-bound rows must not carry them out (B1-R5).
+        audit_sorted = _strip_audit_chain_fields(audit_sorted)
     # Timeline read model contributes attempts, the full event export
     # (router events included) and the result snapshot. It re-gathers
     # the same rows; the overlap is deliberate so the two read models
     # can never disagree about linkage or visibility inputs.
-    timeline = _timeline_payload(tenant_id, task_id, fleet_task_obj)
+    timeline = _timeline_payload(tenant_id, task_id, fleet_task_obj,
+                                 agent_id=agent_id)
     return audit_page_service.build_audit_page(
         task_id=task_id,
         ledger=sorted(ledger_rows.values(), key=lambda r: r["seq"]),
@@ -2707,6 +2738,7 @@ def _audit_page_payload(auth, task_id, fleet_task_obj=None):
         chain_scope=chain_scope,
         timeline=timeline,
         nexus=nexus_service.nexus_status(tenant_id),
+        agent_view=agent_id is not None,
     )
 
 
@@ -3705,7 +3737,8 @@ def task_correlation(task_id: str, auth=Depends(require_api_key)):
     agent_id = auth.get("agent_id")
     if agent_id is not None and not _is_task_participant(task, agent_id):
         raise HTTPException(status_code=404, detail="task not found")
-    return audit.correlate_task(auth["tenant_id"], task_id)
+    return audit.correlate_task(auth["tenant_id"], task_id,
+                                agent_id=agent_id)
 
 
 # --- T10 budgets ---

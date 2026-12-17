@@ -22,9 +22,12 @@ Chain semantics mirror the existing endpoints:
     scan is tenant/operator work (see /audit/verify), so an agent
     key cannot trigger one through this page. ``scope`` says which
     check ran: "tenant_chain" or "task_entries".
-  * task_entry_count / latest_hash / latest_seq describe the task's
-    own audit entries only (already exposed by the timeline's
-    audit_summary), never other tenants' volume.
+  * task_entry_count describes the task's own (visibility-filtered)
+    audit entries only, never other tenants' volume. latest_hash /
+    latest_seq / broken_at_seq are tenant-only: global seq gaps
+    would count hidden entries (other projects' material events)
+    exactly, so agent views omit chain fields (B1-R5), same口径
+    as GET /audit.
   * per-entry ``hash_ok`` (observability.entry_hash_matches) lets
     the page flag exactly which of the task's entries no longer
     recompute, in either scope.
@@ -87,24 +90,31 @@ def delivery_terminal(delivery) -> str:
     return "pending"
 
 
-def _chain(audit_rows, chain_result, chain_scope):
+def _chain(audit_rows, chain_result, chain_scope, agent_view=False):
     rows = sorted(audit_rows or [], key=lambda r: _get(r, "seq") or 0)
     latest = rows[-1] if rows else None
     result = chain_result or {}
     ok = result.get("ok") if chain_result is not None else None
     broken_at = result.get("broken_at_seq") if ok is False else None
-    return {
+    chain = {
         "ok": ok,
         "scope": chain_scope,
         "task_entry_count": len(rows),
-        "latest_seq": _get(latest, "seq") if latest else None,
         "latest_at": _get(latest, "created_at") if latest else None,
-        "latest_hash": _get(latest, "entry_hash") if latest else None,
-        "broken_at_seq": broken_at,
         # Verdict over every task entry, not just the displayed page.
         "entries_hash_ok": bool(rows) and all(
             _get(r, "hash_ok") is True for r in rows),
     }
+    if not agent_view:
+        # Global seq/hash are tenant/operator data: seq gaps count
+        # hidden audit entries exactly (B1-R5), so agent views omit
+        # latest_seq/latest_hash/broken_at_seq, same口径 as
+        # GET /audit. hash_ok/entries_hash_ok booleans stay.
+        chain["latest_seq"] = _get(latest, "seq") if latest else None
+        chain["latest_hash"] = (
+            _get(latest, "entry_hash") if latest else None)
+        chain["broken_at_seq"] = broken_at
+    return chain
 
 
 def _results(ledger):
@@ -149,10 +159,9 @@ def _deliveries(deliveries):
     }
 
 
-def _audit_entries(audit_rows):
+def _audit_entries(audit_rows, agent_view=False):
     rows = sorted(audit_rows or [], key=lambda r: _get(r, "seq") or 0)
-    return [{
-        "seq": _get(r, "seq"),
+    entries = [{
         "action": _get(r, "action"),
         "target": _get(r, "target"),
         "at": _get(r, "created_at"),
@@ -160,6 +169,10 @@ def _audit_entries(audit_rows):
             (_get(r, "detail") or {}).get("principal") or {}),
         "hash_ok": _get(r, "hash_ok"),
     } for r in rows[-50:]]
+    if not agent_view:
+        for entry, r in zip(entries, rows[-50:]):
+            entry["seq"] = _get(r, "seq")
+    return entries
 
 
 def _costs(cost_entries):
@@ -324,14 +337,18 @@ def render_export_text(page) -> str:
 def build_audit_page(*, task_id, ledger=None, deliveries=None,
                      audit_entries=None, cost_entries=None,
                      chain_result=None, chain_scope="tenant_chain",
-                     timeline=None, nexus=None, generated_at=None):
+                     timeline=None, nexus=None, generated_at=None,
+                     agent_view=False):
     """Merge one task's result/audit/cost data into the audit page
     read model. ``chain_result`` is the caller's chain verdict
     ({"ok": bool, "broken_at_seq": int?}); None means no verdict was
     computed and chain.ok is null rather than a guessed boolean.
     ``timeline`` (timeline.build_timeline output) contributes
     attempts, the full event export and the result snapshot; without
-    it those sections are honestly empty/gapped."""
+    it those sections are honestly empty/gapped. ``agent_view``
+    strips audit chain fields (see _chain); the caller must also
+    have gathered audit rows through the material-visibility
+    filter and built the embedded timeline with agent_view."""
     timeline = timeline or {}
     results = _results(ledger)
     delivery_view = _deliveries(deliveries)
@@ -373,7 +390,8 @@ def build_audit_page(*, task_id, ledger=None, deliveries=None,
         "hub_task_id": timeline.get("hub_task_id"),
         "generated_at": generated_at
         or datetime.now(timezone.utc).isoformat(),
-        "chain": _chain(audit_entries, chain_result, chain_scope),
+        "chain": _chain(audit_entries, chain_result, chain_scope,
+                        agent_view=agent_view),
         "results": results,
         "result_status": {
             "status": timeline_result.get("status"),
@@ -382,7 +400,8 @@ def build_audit_page(*, task_id, ledger=None, deliveries=None,
         },
         "attempts": timeline.get("attempts") or [],
         "deliveries": delivery_view,
-        "audit_entries": _audit_entries(audit_entries),
+        "audit_entries": _audit_entries(audit_entries,
+                                        agent_view=agent_view),
         "costs": costs,
         "events": events,
         "router_events": router_events,

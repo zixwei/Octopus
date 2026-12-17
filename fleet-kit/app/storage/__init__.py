@@ -4480,13 +4480,111 @@ def last_audit_hash():
     return row["entry_hash"] if row else "GENESIS"
 
 
-def list_audit_for_target(actor, target):
-    """All audit entries of one tenant (actor) about one target, oldest first."""
+def _agent_audit_visibility(actor, agent_id):
+    """SQL fragment + params for the project-material membership
+    boundary on agent audit reads (see list_audit for the口径).
+    Shared by every agent-reachable audit gather so no sibling path
+    (list, per-target timeline/audit-page) can drift from it."""
+    member = ("(SELECT project_id FROM project_members "
+              "WHERE tenant_id = ? AND agent_id = ?)")
+    # File row visible to this agent (plain or member material),
+    # keyed by an id expression; placeholders in textual order:
+    # tenant, then member (tenant, agent).
+    def visible_row(id_expr):
+        return (
+            "EXISTS (SELECT 1 FROM shared_files sf"
+            f" WHERE sf.file_id = {id_expr}"
+            " AND sf.tenant_id = ?"
+            " AND (sf.project_id IS NULL OR sf.project_id = ''"
+            f" OR sf.project_id IN {member}))"
+        )
+    detail_path = (
+        "(CASE WHEN json_valid(detail)"
+        " AND json_type(detail, '$.path') = 'text'"
+        " THEN json_extract(detail, '$.path') END)"
+    )
+    detail_method = (
+        "(CASE WHEN json_valid(detail)"
+        " AND json_type(detail, '$.method') = 'text'"
+        " THEN json_extract(detail, '$.method') END)"
+    )
+    # First path segment after /files/ (the file id), or NULL.
+    fid = (
+        "(CASE WHEN substr(target, 1, 7) = '/files/' THEN"
+        " substr(target, 8,"
+        " CASE WHEN instr(substr(target, 8), '/') > 0"
+        " THEN instr(substr(target, 8), '/') - 1"
+        " ELSE length(substr(target, 8)) END) END)"
+    )
+    file_route = (
+        f"(target = '/files' OR substr(target, 1, 7) = '/files/'"
+        f" OR {detail_path} = '/files'"
+        f" OR substr({detail_path}, 1, 7) = '/files/')"
+    )
+    fragment = (
+        " AND CASE"
+        # file.* entries
+        " WHEN substr(action, 1, 5) = 'file.' THEN CASE"
+        " WHEN NOT json_valid(detail) THEN 0"
+        " WHEN json_type(detail, '$.project_id') = 'text'"
+        " AND json_extract(detail, '$.project_id') <> '' THEN"
+        f" json_extract(detail, '$.project_id') IN {member}"
+        f" ELSE {visible_row('audit_log.target')} END"
+        # request.denied entries
+        " WHEN action = 'request.denied' THEN CASE"
+        " WHEN NOT json_valid(detail) THEN 0"
+        f" WHEN NOT {file_route} THEN 1"
+        f" WHEN {detail_path} IS NOT NULL"
+        f" AND {detail_path} <> target THEN 0"
+        f" WHEN {fid} IS NULL OR {fid} = '' THEN 0"
+        f" WHEN target = '/files/url' AND {detail_method} = 'POST'"
+        " THEN 0"
+        f" ELSE {visible_row(fid)} END"
+        # request.denied.summary entries
+        " WHEN action = 'request.denied.summary' THEN CASE"
+        " WHEN NOT json_valid(detail) THEN 0"
+        " WHEN json_type(detail, '$.route_scope') = 'text'"
+        " AND json_extract(detail, '$.route_scope') = 'files'"
+        " THEN 0"
+        " WHEN COALESCE(json_type(detail, '$.routes'), '')"
+        " <> 'object' THEN 0"
+        " WHEN EXISTS (SELECT 1 FROM json_each("
+        " CASE WHEN json_type(detail, '$.routes') = 'object'"
+        " THEN json_extract(detail, '$.routes') ELSE '{}' END)"
+        " WHERE key = '/files'"
+        " OR substr(key, 1, 7) = '/files/') THEN 0"
+        " ELSE 1 END"
+        " ELSE 1 END"
+    )
+    # Placeholder order: file.* member, file.* row tenant+member,
+    # denied row tenant+member.
+    params = [actor, agent_id, actor, actor, agent_id,
+              actor, actor, agent_id]
+    return fragment, params
+
+
+def list_audit_for_target(actor, target, agent_id=None):
+    """All audit entries of one tenant (actor) about one target,
+    oldest first.
+
+    Agent reads (``agent_id`` given) apply the same material
+    visibility filter as list_audit: gathering by target alone let
+    a fleet task whose id collides with a hidden file id read that
+    material's file.* rows straight out of its timeline/audit-page
+    (B1-R5). Chain fields stay on the returned rows for internal
+    ordering/dedupe/hash recomputation; callers serving an agent
+    must strip seq/prev_hash/entry_hash (and any latest_*/broken_at
+    derived from them) before responding -- timeline/audit_page
+    agent_view does -- or seq gaps count hidden entries exactly."""
+    sql = ("SELECT * FROM audit_log WHERE actor = ? AND target = ?")
+    params = [actor, target]
+    if agent_id is not None:
+        fragment, frag_params = _agent_audit_visibility(actor, agent_id)
+        sql += fragment
+        params += frag_params
+    sql += " ORDER BY seq ASC"
     with connect() as conn:
-        rows = conn.execute(
-            "SELECT * FROM audit_log WHERE actor = ? AND target = ? ORDER BY seq ASC",
-            (actor, target),
-        ).fetchall()
+        rows = conn.execute(sql, params).fetchall()
     out = []
     for r in rows:
         d = dict(r)
@@ -4539,81 +4637,9 @@ def list_audit(limit=100, actor=None, agent_id=None):
         sql += " WHERE actor = ?"
         params.append(actor)
     if agent_id is not None:
-        member = ("(SELECT project_id FROM project_members "
-                  "WHERE tenant_id = ? AND agent_id = ?)")
-        # File row visible to this agent (plain or member material),
-        # keyed by an id expression; placeholders in textual order:
-        # tenant, then member (tenant, agent).
-        def visible_row(id_expr):
-            return (
-                "EXISTS (SELECT 1 FROM shared_files sf"
-                f" WHERE sf.file_id = {id_expr}"
-                " AND sf.tenant_id = ?"
-                " AND (sf.project_id IS NULL OR sf.project_id = ''"
-                f" OR sf.project_id IN {member}))"
-            )
-        detail_path = (
-            "(CASE WHEN json_valid(detail)"
-            " AND json_type(detail, '$.path') = 'text'"
-            " THEN json_extract(detail, '$.path') END)"
-        )
-        detail_method = (
-            "(CASE WHEN json_valid(detail)"
-            " AND json_type(detail, '$.method') = 'text'"
-            " THEN json_extract(detail, '$.method') END)"
-        )
-        # First path segment after /files/ (the file id), or NULL.
-        fid = (
-            "(CASE WHEN substr(target, 1, 7) = '/files/' THEN"
-            " substr(target, 8,"
-            " CASE WHEN instr(substr(target, 8), '/') > 0"
-            " THEN instr(substr(target, 8), '/') - 1"
-            " ELSE length(substr(target, 8)) END) END)"
-        )
-        file_route = (
-            f"(target = '/files' OR substr(target, 1, 7) = '/files/'"
-            f" OR {detail_path} = '/files'"
-            f" OR substr({detail_path}, 1, 7) = '/files/')"
-        )
-        sql += (
-            " AND CASE"
-            # file.* entries
-            " WHEN substr(action, 1, 5) = 'file.' THEN CASE"
-            " WHEN NOT json_valid(detail) THEN 0"
-            " WHEN json_type(detail, '$.project_id') = 'text'"
-            " AND json_extract(detail, '$.project_id') <> '' THEN"
-            f" json_extract(detail, '$.project_id') IN {member}"
-            f" ELSE {visible_row('audit_log.target')} END"
-            # request.denied entries
-            " WHEN action = 'request.denied' THEN CASE"
-            " WHEN NOT json_valid(detail) THEN 0"
-            f" WHEN NOT {file_route} THEN 1"
-            f" WHEN {detail_path} IS NOT NULL"
-            f" AND {detail_path} <> target THEN 0"
-            f" WHEN {fid} IS NULL OR {fid} = '' THEN 0"
-            f" WHEN target = '/files/url' AND {detail_method} = 'POST'"
-            " THEN 0"
-            f" ELSE {visible_row(fid)} END"
-            # request.denied.summary entries
-            " WHEN action = 'request.denied.summary' THEN CASE"
-            " WHEN NOT json_valid(detail) THEN 0"
-            " WHEN json_type(detail, '$.route_scope') = 'text'"
-            " AND json_extract(detail, '$.route_scope') = 'files'"
-            " THEN 0"
-            " WHEN COALESCE(json_type(detail, '$.routes'), '')"
-            " <> 'object' THEN 0"
-            " WHEN EXISTS (SELECT 1 FROM json_each("
-            " CASE WHEN json_type(detail, '$.routes') = 'object'"
-            " THEN json_extract(detail, '$.routes') ELSE '{}' END)"
-            " WHERE key = '/files'"
-            " OR substr(key, 1, 7) = '/files/') THEN 0"
-            " ELSE 1 END"
-            " ELSE 1 END"
-        )
-        # Placeholder order: file.* member, file.* row tenant+member,
-        # denied row tenant+member.
-        params += [actor, agent_id, actor, actor, agent_id,
-                   actor, actor, agent_id]
+        fragment, frag_params = _agent_audit_visibility(actor, agent_id)
+        sql += fragment
+        params += frag_params
     sql += " ORDER BY seq DESC LIMIT ?"
     params.append(limit)
     with connect() as conn:

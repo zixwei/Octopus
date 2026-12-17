@@ -190,7 +190,8 @@ def principal(auth: dict) -> dict:
     return {"kind": auth.get("auth_kind"), "agent_id": auth.get("agent_id")}
 
 
-def correlate_task(tenant_id: str, task_id: str) -> dict:
+def correlate_task(tenant_id: str, task_id: str,
+                   agent_id: str | None = None) -> dict:
     """T09 check for one task: can every message, receipt and the current
     status be traced back to audit entries of this tenant?
 
@@ -214,7 +215,11 @@ def correlate_task(tenant_id: str, task_id: str) -> dict:
     if task is None:
         raise ValueError("task not found")
     messages = db.list_messages(task_id)
-    entries = db.list_audit_for_target(actor=tenant_id, target=task_id)
+    # Agent reads gather through the material-visibility filter so
+    # the returned audit_entries count can never include hidden
+    # material rows gathered by a colliding target (B1-R5口径).
+    entries = db.list_audit_for_target(actor=tenant_id, target=task_id,
+                                       agent_id=agent_id)
 
     sends, receipts = {}, {}
     created = None  # detail of the first task.create entry

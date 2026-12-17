@@ -691,3 +691,128 @@ def test_non_finite_json_numbers_422_not_500(client):
     r = client.post("/projects", content=b'{"name": Infinity}',
                     headers={**ADMIN, "Content-Type": "application/json"})
     assert r.status_code == 422, r.text
+
+
+def test_agent_timeline_audit_page_no_hidden_material_leak(client):
+    # B1-R5: task timeline/audit-page (hub + fleet) gathered audit
+    # rows by target with no material-visibility filter and exposed
+    # global seq/latest_seq/latest_hash to agent participants.
+    # Channel 1: seq bracket counting -- hidden file.* events
+    # between two task.create seqs revealed their exact count.
+    # Channel 2: a fleet task id colliding with a hidden file id
+    # read that material's file.* rows directly. Agent views must
+    # carry no chain fields and no hidden rows; member/tenant
+    # controls keep theirs.
+    _make_agent2(client)
+    pid = client.post("/projects", json={"name": "A", "agent_ids": ["f1"]},
+                      headers=ADMIN).json()["project_id"]
+    meta = client.post("/files", params={"name": "mat.txt",
+                                         "project_id": pid},
+                       content=b"secret-mat", headers=ADMIN).json()
+    fid = meta["file_id"]
+    assert client.get(f"/files/{fid}/download",
+                      headers=AGENT).status_code == 200
+
+    def hub_task(agent_id):
+        r = client.post("/tasks", json={"agent_id": agent_id,
+                                        "title": "job", "body": "do it"},
+                        headers=ADMIN)
+        assert r.status_code == 200, r.text
+        return r.json()["task_id"]
+
+    def assert_no_chain_keys(obj, path=""):
+        if isinstance(obj, dict):
+            for key, value in obj.items():
+                assert key not in ("latest_seq", "latest_hash",
+                                   "broken_at_seq", "entry_hash",
+                                   "prev_hash"), (path, key)
+                assert_no_chain_keys(value, f"{path}.{key}")
+        elif isinstance(obj, list):
+            for i, value in enumerate(obj):
+                assert_no_chain_keys(value, f"{path}[{i}]")
+
+    # Channel 1: f2 (non-member) brackets hidden events between two
+    # of its own hub tasks; neither timeline nor audit-page may
+    # move or expose a seq to count with.
+    t1 = hub_task("f2")
+    tl_before = client.get(f"/tasks/{t1}/timeline",
+                           headers=AGENT2).json()
+    page_before = client.get(f"/tasks/{t1}/audit-page",
+                             headers=AGENT2).json()
+    for body in (tl_before, page_before):
+        assert_no_chain_keys(body["audit_summary"]
+                             if "audit_summary" in body else body["chain"])
+    assert all("seq" not in e
+               for e in tl_before["audit_summary"]["entries"])
+    assert all("seq" not in e for e in page_before["audit_entries"])
+    assert all(e["hash_ok"] is True for e in page_before["audit_entries"])
+    # Hidden file.* events: member upload + download + delete.
+    meta2 = client.post("/files", params={"name": "mat2.txt",
+                                          "project_id": pid},
+                        content=b"more", headers=AGENT).json()
+    assert client.get(f"/files/{meta2['file_id']}/download",
+                      headers=AGENT).status_code == 200
+    assert client.delete(f"/files/{meta2['file_id']}",
+                         headers=AGENT).status_code == 200
+    t2 = hub_task("f2")
+    tl_after = client.get(f"/tasks/{t1}/timeline", headers=AGENT2).json()
+    page_after = client.get(f"/tasks/{t1}/audit-page",
+                            headers=AGENT2).json()
+    assert tl_after["audit_summary"] == tl_before["audit_summary"]
+    assert page_after["chain"] == page_before["chain"]
+    assert page_after["audit_entries"] == page_before["audit_entries"]
+    tl2 = client.get(f"/tasks/{t2}/timeline", headers=AGENT2).json()
+    assert_no_chain_keys(tl2["audit_summary"])
+    assert fid not in json.dumps(tl_after["audit_summary"])
+    assert fid not in json.dumps(page_after["audit_entries"])
+    # Non-participant agent: 404 on both hub shapes.
+    assert client.get(f"/tasks/{t1}/timeline",
+                      headers=AGENT).status_code == 404
+    assert client.get(f"/tasks/{t1}/audit-page",
+                      headers=AGENT).status_code == 404
+    # Tenant control: chain fields present on hub shapes.
+    tl_tenant = client.get(f"/tasks/{t1}/timeline", headers=ADMIN).json()
+    assert isinstance(tl_tenant["audit_summary"]["latest_seq"], int)
+    assert tl_tenant["audit_summary"]["latest_hash"]
+    assert all("seq" in e for e in tl_tenant["audit_summary"]["entries"])
+    page_tenant = client.get(f"/tasks/{t1}/audit-page",
+                             headers=ADMIN).json()
+    assert isinstance(page_tenant["chain"]["latest_seq"], int)
+    assert page_tenant["chain"]["latest_hash"]
+
+    # Channel 2: ex-member f1, fleet task id == hidden file id.
+    assert client.patch(f"/projects/{pid}", json={"agent_ids": []},
+                        headers=ADMIN).status_code == 200
+    r = client.post("/fleet/tasks",
+                    json={"task_id": fid, "title": "collision",
+                          "reviewer": "f2", "assignee": "f1"},
+                    headers=ADMIN)
+    assert r.status_code == 200, r.text
+    for suffix in ("timeline", "audit-page"):
+        body = client.get(f"/fleet/tasks/{fid}/{suffix}",
+                          headers=AGENT).json()
+        entries = (body["audit_summary"]["entries"]
+                   if suffix == "timeline" else body["audit_entries"])
+        assert not any(e["action"].startswith("file.")
+                       for e in entries), (suffix, entries)
+        assert all("seq" not in e for e in entries)
+        assert_no_chain_keys(body["audit_summary"]
+                             if suffix == "timeline" else body["chain"])
+    # Member control: rejoining restores the material rows (the
+    # filter is membership-based, not blanket agent redaction),
+    # still without chain fields.
+    assert client.patch(f"/projects/{pid}", json={"agent_ids": ["f1"]},
+                        headers=ADMIN).status_code == 200
+    body = client.get(f"/fleet/tasks/{fid}/timeline",
+                      headers=AGENT).json()
+    actions = [e["action"] for e in body["audit_summary"]["entries"]]
+    assert "file.upload" in actions and "file.download" in actions
+    assert_no_chain_keys(body["audit_summary"])
+    # Tenant control on the collision task: rows + chain fields.
+    body = client.get(f"/fleet/tasks/{fid}/audit-page",
+                      headers=ADMIN).json()
+    actions = [e["action"] for e in body["audit_entries"]]
+    assert "file.upload" in actions and "file.download" in actions
+    assert isinstance(body["chain"]["latest_seq"], int)
+    assert body["chain"]["latest_hash"]
+    assert all("seq" in e for e in body["audit_entries"])
