@@ -1844,4 +1844,81 @@ const Map<String, String> kEnglishStrings = <String, String>{
   '才能一键登录, 接入前还不能连接, 不要把 client secret 填进来。': 'before one-click sign-in works, so it cannot connect yet; do not paste a client secret here.',
   'Jira 格式不对: 请按 站点|邮箱|API 令牌 粘贴, 如 your-site.atlassian.net|you@example.com|令牌': 'Wrong Jira format: paste site|email|API token, e.g. your-site.atlassian.net|you@example.com|token',
   'Trello 格式不对: 请按 API Key|Token 粘贴': 'Wrong Trello format: paste API Key|Token',
+  'CRM 客户与商机': 'CRM accounts and opportunities',
+  'Salesforce 凭据 JSON': 'Salesforce credential JSON',
+  'Salesforce 官方 OAuth 没有单把密钥: 访问令牌必须和实例地址成对。':
+      'Salesforce official OAuth has no single key: the access token must pair with the instance URL.',
+  '粘贴一行 JSON: {"instance_url":"https://你的域名.my.salesforce.com",':
+      'Paste one line of JSON: {"instance_url":"https://your-domain.my.salesforce.com",',
+  '"access_token":"..."}。令牌在 Salesforce 官方 OAuth 流程里获取, ':
+      '"access_token":"..."}. Get the token through the official Salesforce OAuth flow; ',
+  '有效期较短, 过期后重新粘贴。官方 OAuth 一键登录需要先注册 Connected App, 后续支持。':
+      'it is short-lived, so paste a fresh one after it expires. One-click official OAuth sign-in needs a registered Connected App and is coming later.',
+  'CRM 联系人与营销': 'CRM contacts and marketing',
+  'HubSpot Private App 令牌': 'HubSpot Private App token',
+  '在 HubSpot 设置的 Integrations > Private Apps 里新建 private app, ':
+      'Create a private app under HubSpot Settings > Integrations > Private Apps, ',
+  '勾上 account-info 读取权限, 复制 access token (pat- 开头) 粘贴到这里。':
+      'grant the account-info read scope, then copy the access token (starts with pat-) and paste it here.',
+  '部署与项目': 'Deployments and projects',
+  'Vercel Access Token': 'Vercel Access Token',
+  '在 Vercel 的 Account Settings > Tokens 里新建 token 后粘贴到这里。':
+      'Create a token under Vercel Account Settings > Tokens and paste it here.',
+  '云服务与基础设施': 'Cloud services and infrastructure',
+  'AWS 凭据 JSON': 'AWS credential JSON',
+  'AWS 没有单把密钥: Access Key 与 Secret 必须成对, 优先用短期凭据。':
+      'AWS has no single key: the Access Key and Secret must pair up; prefer short-lived credentials.',
+  '粘贴一行 JSON: {"access_key_id":"AKIA...","secret_access_key":"...",':
+      'Paste one line of JSON: {"access_key_id":"AKIA...","secret_access_key":"...",',
+  '"session_token":"可选","region":"us-east-1"}。校验只向官方 STS 问一次身份, ':
+      '"session_token":"optional","region":"us-east-1"}. Verification only asks official STS who you are once; ',
+  '不创建不修改任何资源。密钥只存在这台电脑的安全存储里, 不会发给 Hub。':
+      'it creates and changes nothing. The keys stay in secure storage on this computer and are never sent to the Hub.',
+  '云服务与订阅': 'Cloud services and subscriptions',
+  'Azure 服务主体 JSON': 'Azure service principal JSON',
+  'Azure 没有单把密钥: 服务主体需要租户、应用、密钥与订阅四项。':
+      'Azure has no single key: a service principal needs tenant, app, secret and subscription.',
+  '粘贴一行 JSON: {"tenant_id":"...","client_id":"...",':
+      'Paste one line of JSON: {"tenant_id":"...","client_id":"...",',
+  '"client_secret":"...","subscription_id":"..."}。':
+      '"client_secret":"...","subscription_id":"..."}.',
+  '校验先向 Microsoft 官方登录服务换令牌, 再只读查一次订阅。':
+      'Verification exchanges a token with the official Microsoft sign-in service, then reads the subscription once.',
+  '云服务与项目': 'Cloud services and projects',
+  'Google Cloud OAuth 访问令牌': 'Google Cloud OAuth access token',
+  '粘贴 Google OAuth 访问令牌 (access token) 连接: ':
+      'Paste a Google OAuth access token to connect: ',
+  '可用 gcloud auth print-access-token 获取, 有效期较短, 过期后重新粘贴。':
+      'get one with gcloud auth print-access-token; it is short-lived, so paste a fresh one after it expires.',
+  '服务账号 JSON 密钥需要签名换令牌, 即将支持, 现在不要粘贴服务账号 JSON。':
+      'Service account JSON keys need a signed token exchange and are coming soon; do not paste service account JSON yet.',
+  '令牌需要至少能看到一个项目才能区分账号。':
+      'The token must be able to see at least one project so accounts can be told apart.',
+  '错误监控与问题': 'Error monitoring and issues',
+  'Sentry Auth Token': 'Sentry Auth Token',
+  '在 Sentry 的 Settings 里新建 Auth Token, 勾上 org:read 权限后粘贴到这里。':
+      'Create an Auth Token in Sentry Settings with the org:read scope and paste it here.',
+  '目前只连 sentry.io 云端, 自托管实例即将支持。':
+      'Only sentry.io cloud is supported for now; self-hosted instances are coming soon.',
+  'Portal {0}': 'Portal {0}',
+  '{0} 个组织': '{0} organizations',
+  '无可见项目': 'No visible projects',
+  '{0} 个项目': '{0} projects',
+  '{0} 凭据不是有效的 JSON, 请按说明粘贴一行 JSON':
+      'The {0} credential is not valid JSON; paste one line of JSON as described',
+  '{0} 凭据缺少 {1} 字段, 请按说明补齐':
+      'The {0} credential is missing the {1} field; add it as described',
+  'Salesforce instance_url 必须是 https 的 salesforce.com 或 force.com 官方地址':
+      'The Salesforce instance_url must be an https salesforce.com or force.com official address',
+  'HubSpot 拒绝了这个令牌, 请确认 private app 勾上了 account-info 读取权限':
+      'HubSpot rejected this token; make sure the private app has the account-info read scope',
+  'Google Cloud 拒绝了这个令牌, 访问令牌可能已过期, 请重新获取后粘贴':
+      'Google Cloud rejected this token; the access token may have expired, get a fresh one and paste it',
+  'Google Cloud 令牌没有可见项目, 无法区分账号, 本次没有保存; 请换一个能看到项目的令牌':
+      'This Google Cloud token cannot see any project, so accounts cannot be told apart and nothing was saved; use a token that can see a project',
+  'AWS region 格式不对, 如 us-east-1':
+      'The AWS region format is wrong, e.g. us-east-1',
+  'Azure tenant_id 格式不对': 'The Azure tenant_id format is wrong',
+  'Azure 没有返回访问令牌, 请确认服务主体配置':
+      'Azure returned no access token; check the service principal setup',
 };

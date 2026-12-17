@@ -33,6 +33,14 @@ import 'l10n.dart';
 ///   稳定账号 id 才落盘 (200+坏形状 fail-closed), 去重以稳定 id
 ///   为键, label 只作展示 (同名不覆盖, 改名不重复)。新 9 家暂不放品牌 logo
 ///   (官方合规资产未逐家核准前宁可不放, 页面用默认图标)。
+/// - 第 3 批 CRM/云/DevOps (Salesforce/HubSpot/Vercel/AWS/Azure/
+///   GCP/Sentry) 同样必须解析到服务器确认的稳定 id 才落盘
+///   (organization_id / portalId / user 或 team id / STS Account /
+///   服务器返回的 tenantId+subscriptionId / 首个可见 projectId /
+///   org 数字 id/slug), 200+坏形状一律拒绝且零落盘, label 只作展示;
+///   GCP 无可见项目无法区分账号, 拒绝保存不合成共享身份。
+///   多字段凭据 (Salesforce/AWS/Azure) 按 keyHelp 的 JSON 整串
+///   粘贴, 整串只存本机安全存储。7 家暂不放品牌 logo。
 /// - 第 5 批 AI 媒体 (ElevenLabs/Kling/Replicate/Hugging Face)
 ///   同样必须解析到稳定 id 才落盘 (user_id / AccessKey 哈希 /
 ///   username / name), 展示名回退 (套餐/name/fullname/email)
@@ -398,7 +406,87 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
         tr('密钥自带路; 需要先在 Developer Portal 注册应用并配置回调 ') +
         tr('才能一键登录, 接入前还不能连接, 不要把 client secret 填进来。'),
   ),
-  // AI 媒体第 5 批: 只走官方 API 探活校验, 官方 logo 未合规
+  // CRM/云/DevOps 第 3 批: 只走官方 API 校验, 官方 logo 未合规
+      // 打包前不放图, 页面用默认图标。
+      ThirdPartyConnectorDef(
+        id: 'salesforce',
+        name: 'Salesforce',
+        description: tr('CRM 客户与商机'),
+        authKind: ThirdPartyAuthKind.apiKey,
+        keyHint: tr('Salesforce 凭据 JSON'),
+        keyHelp: tr('Salesforce 官方 OAuth 没有单把密钥: 访问令牌必须和实例地址成对。') +
+            tr('粘贴一行 JSON: {"instance_url":"https://你的域名.my.salesforce.com",') +
+            tr('"access_token":"..."}。令牌在 Salesforce 官方 OAuth 流程里获取, ') +
+            tr('有效期较短, 过期后重新粘贴。官方 OAuth 一键登录需要先注册 Connected App, 后续支持。') +
+            tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
+      ),
+      ThirdPartyConnectorDef(
+        id: 'hubspot',
+        name: 'HubSpot',
+        description: tr('CRM 联系人与营销'),
+        authKind: ThirdPartyAuthKind.apiKey,
+        keyHint: tr('HubSpot Private App 令牌'),
+        keyHelp:
+            tr('在 HubSpot 设置的 Integrations > Private Apps 里新建 private app, ') +
+                tr('勾上 account-info 读取权限, 复制 access token (pat- 开头) 粘贴到这里。') +
+                tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
+      ),
+      ThirdPartyConnectorDef(
+        id: 'vercel',
+        name: 'Vercel',
+        description: tr('部署与项目'),
+        authKind: ThirdPartyAuthKind.apiKey,
+        keyHint: tr('Vercel Access Token'),
+        keyHelp: tr('在 Vercel 的 Account Settings > Tokens 里新建 token 后粘贴到这里。') +
+            tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
+      ),
+      ThirdPartyConnectorDef(
+        id: 'aws',
+        name: 'AWS',
+        description: tr('云服务与基础设施'),
+        authKind: ThirdPartyAuthKind.apiKey,
+        keyHint: tr('AWS 凭据 JSON'),
+        keyHelp: tr('AWS 没有单把密钥: Access Key 与 Secret 必须成对, 优先用短期凭据。') +
+            tr('粘贴一行 JSON: {"access_key_id":"AKIA...","secret_access_key":"...",') +
+            tr('"session_token":"可选","region":"us-east-1"}。校验只向官方 STS 问一次身份, ') +
+            tr('不创建不修改任何资源。密钥只存在这台电脑的安全存储里, 不会发给 Hub。'),
+      ),
+      ThirdPartyConnectorDef(
+        id: 'azure',
+        name: 'Azure',
+        description: tr('云服务与订阅'),
+        authKind: ThirdPartyAuthKind.apiKey,
+        keyHint: tr('Azure 服务主体 JSON'),
+        keyHelp: tr('Azure 没有单把密钥: 服务主体需要租户、应用、密钥与订阅四项。') +
+            tr('粘贴一行 JSON: {"tenant_id":"...","client_id":"...",') +
+            tr('"client_secret":"...","subscription_id":"..."}。') +
+            tr('校验先向 Microsoft 官方登录服务换令牌, 再只读查一次订阅。') +
+            tr('密钥只存在这台电脑的安全存储里, 不会发给 Hub。'),
+      ),
+      ThirdPartyConnectorDef(
+        id: 'gcp',
+        name: 'Google Cloud',
+        description: tr('云服务与项目'),
+        authKind: ThirdPartyAuthKind.apiKey,
+        keyHint: tr('Google Cloud OAuth 访问令牌'),
+        keyHelp: tr('粘贴 Google OAuth 访问令牌 (access token) 连接: ') +
+            tr('可用 gcloud auth print-access-token 获取, 有效期较短, 过期后重新粘贴。') +
+            tr('服务账号 JSON 密钥需要签名换令牌, 即将支持, 现在不要粘贴服务账号 JSON。') +
+            tr('令牌需要至少能看到一个项目才能区分账号。') +
+            tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
+      ),
+      ThirdPartyConnectorDef(
+        id: 'sentry',
+        name: 'Sentry',
+        description: tr('错误监控与问题'),
+        authKind: ThirdPartyAuthKind.apiKey,
+        keyHint: tr('Sentry Auth Token'),
+        keyHelp:
+            tr('在 Sentry 的 Settings 里新建 Auth Token, 勾上 org:read 权限后粘贴到这里。') +
+                tr('目前只连 sentry.io 云端, 自托管实例即将支持。') +
+                tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
+      ),
+      // AI 媒体第 5 批: 只走官方 API 探活校验, 官方 logo 未合规
   // 打包前不放图, 页面用默认图标。
   // Runway 官方 organization 响应没有稳定账号 id, 剩余额度是可变
   // 业务属性不能当账号身份 (多账号会互相覆盖/重复), 官方给出
@@ -1093,9 +1181,17 @@ class ThirdPartyConnectorStore {
     );
   }
 
-  /// 第 5 批四家: 展示值 (套餐/显示名/全名) 不是身份, 必须带
-  /// 稳定 id 才落盘, 旧条目只认凭据证明收编, 不走 label 合并。
+  /// 第 3 批七家 + 第 5 批四家: 展示值 (邮箱/组织名/套餐/显示
+  /// 名/全名) 不是身份, 必须带稳定 id 才落盘, 旧条目只认凭据
+  /// 证明收编, 不走 label 合并。
   static const Set<String> _stableIdentityConnectorIds = <String>{
+    'salesforce',
+    'hubspot',
+    'vercel',
+    'aws',
+    'azure',
+    'gcp',
+    'sentry',
     'elevenlabs',
     'kling',
     'replicate',
@@ -1721,6 +1817,694 @@ String? gitlabStableId(Object? data) {
 String? figmaStableId(Object? data) =>
     data is Map ? _stableStringId(data['id']) : null;
 
+/// 第 3 批稳定 id 规范化层: 所有 label/stableId 都从同一组解析
+/// 函数派生 (解码后的形状判定 -> 大小写折叠 -> 字符集判定 ->
+/// cleanThirdPartyStableId), 不在各入口逐变体打补丁。只认官方
+/// 文档形状的字段位置, 不深搜、不捞嵌套/包裹形状里的 id, 也不
+/// 把凭据包里自带的值回声当服务器确认。形状不对一律 null,
+/// 由 _requireStableIdentity 拒绝落盘。
+String? _stableToken(
+  Object? value,
+  RegExp pattern, {
+  bool lowerCase = false,
+}) {
+  if (value is! String) return null;
+  final String folded = lowerCase ? value.toLowerCase() : value;
+  if (!pattern.hasMatch(folded)) return null;
+  return cleanThirdPartyStableId(folded);
+}
+
+/// 共享身份判定规则 (F5-F9, 规范化层单管线): 身份字段在场
+/// (键存在且非 null) 但形状坏 -> 拒绝, 回退只许发生在字段
+/// 缺失时, 绝不越过损坏字段去捞下一个; 同类身份值出现多处
+/// 且不一致 -> 拒绝, 绝不静默挑一个。各家解析都走这一处,
+/// 不逐变体打补丁。
+bool _hasIdentityField(Map<dynamic, dynamic> map, String key) =>
+    map.containsKey(key) && map[key] != null;
+
+({bool present, String? value}) _identityCandidate(
+  Map<dynamic, dynamic> map,
+  String key,
+  RegExp pattern, {
+  bool lowerCase = false,
+  String? Function(String token)? canonicalize,
+}) {
+  if (!_hasIdentityField(map, key)) {
+    return (present: false, value: null);
+  }
+  String? value = _stableToken(map[key], pattern, lowerCase: lowerCase);
+  if (value != null && canonicalize != null) value = canonicalize(value);
+  return (present: true, value: value);
+}
+
+/// 同类候选归一: ok=false 表示有在场坏形状或多值不一致
+/// (调用方必须整体拒绝, 不能回退别类); ok=true 且 value=null
+/// 表示全部缺失 (才许回退); value 非空为唯一一致值。
+({bool ok, String? value}) _resolveIdentityCandidates(
+  List<({bool present, String? value})> candidates,
+) {
+  String? result;
+  for (final ({bool present, String? value}) candidate in candidates) {
+    if (!candidate.present) continue;
+    if (candidate.value == null) return (ok: false, value: null);
+    if (result != null && result != candidate.value) {
+      return (ok: false, value: null);
+    }
+    result = candidate.value;
+  }
+  return (ok: true, value: result);
+}
+
+/// Salesforce userinfo 响应 -> 邮箱 (或姓名, 只作展示)。
+String? salesforceAccountLabel(Object? data) {
+  if (data is Map) {
+    for (final String field in <String>[
+      'email',
+      'preferred_username',
+      'name',
+    ]) {
+      final Object? value = data[field];
+      if (value is String && value.trim().isNotEmpty) return value.trim();
+    }
+  }
+  return null;
+}
+
+/// Salesforce org id 规范形: 18 位形 = 15 位 + 3 位大小写校验
+/// 后缀, 规范形取前 15 位, 15/18 两种写法去重到同一条目;
+/// 其余长度原样 (形状判定在调用方)。
+String _salesforceOrgCanonical(String org) =>
+    org.length == 18 ? org.substring(0, 15) : org;
+
+/// Salesforce sub 官方形态解析: 只认 https + salesforce.com /
+/// force.com 家族主机 (含 login/test/实例主机) + 无 userinfo +
+/// 路径恰为 /id/<orgId>/<userId> (两段均 id 形状, 原始路径段
+/// 不许百分号编码) + 无 query/fragment。任一不符返回 null,
+/// 不从任意 URL 里捞 org 段。
+String? _salesforceSubOrg(Object? sub) {
+  if (sub is! String) return null;
+  final Uri? uri = Uri.tryParse(sub);
+  if (uri == null || uri.scheme != 'https') return null;
+  final String host = uri.host.toLowerCase();
+  final bool officialHost = host == 'salesforce.com' ||
+      host.endsWith('.salesforce.com') ||
+      host == 'force.com' ||
+      host.endsWith('.force.com');
+  if (!officialHost) return null;
+  // authority 必须恰为主机或主机:443, userinfo (含空 userinfo
+  // 的 @, Uri 规范化会吞掉, 须看原文) 与非 443 端口一律拒绝。
+  if (uri.authority != host && uri.authority != '$host:443') return null;
+  final int schemeEnd = sub.indexOf('://');
+  if (schemeEnd < 0) return null;
+  final int rawPathStart = sub.indexOf('/', schemeEnd + 3);
+  if (rawPathStart < 0) return null;
+  if (sub.substring(schemeEnd + 3, rawPathStart).contains('@')) {
+    return null;
+  }
+  if (uri.hasQuery || uri.hasFragment) return null;
+  // 原始路径段判定: Uri.path 会把 %30 这类百分号编码规范化
+  // 成明文, 必须看 sub 原文里 authority 之后的原始路径。
+  final List<String> rawSegments =
+      sub.substring(rawPathStart).split('/');
+  if (rawSegments.length != 4 ||
+      rawSegments[0].isNotEmpty ||
+      rawSegments[1] != 'id') {
+    return null;
+  }
+  final RegExp idShape = RegExp(r'^[A-Za-z0-9_-]+$');
+  if (!idShape.hasMatch(rawSegments[2]) ||
+      !idShape.hasMatch(rawSegments[3])) {
+    return null;
+  }
+  return _salesforceOrgCanonical(rawSegments[2]);
+}
+
+/// Salesforce 稳定 id: organization_id 与 sub 两处同类身份走
+/// 共享规则 — 任一在场但形状坏、或两处 org 规范形不一致,
+/// 整体拒绝; 只在缺失时才靠另一处。邮箱/姓名只是展示。
+String? salesforceStableId(Object? data) {
+  if (data is! Map) return null;
+  final ({bool present, String? value}) orgField = _identityCandidate(
+    data,
+    'organization_id',
+    RegExp(r'^[A-Za-z0-9_-]+$'),
+    canonicalize: _salesforceOrgCanonical,
+  );
+  final ({bool present, String? value}) subField = (
+    present: _hasIdentityField(data, 'sub'),
+    value: _salesforceSubOrg(data['sub']),
+  );
+  final ({bool ok, String? value}) resolved =
+      _resolveIdentityCandidates(<({bool present, String? value})>[
+    orgField,
+    subField,
+  ]);
+  if (!resolved.ok || resolved.value == null) return null;
+  return 'salesforce:org:${resolved.value}';
+}
+
+/// HubSpot portalId 规范化: 只接受有限正整数 (数字或纯数字
+/// 字符串), num 与字符串统一上限 2^53-1 (以上 double 已不能
+/// 精确表示整数), 前导零折叠。Infinity/NaN/小数/0/负数/布尔/
+/// 全角数字等坏形状一律 null, 不截断、不合成, 也不让 toInt
+/// 抛错逃逸。label 与 stableId 共用这一处判定。
+int? hubspotPortalId(Object? data) {
+  if (data is! Map) return null;
+  const int cap = 9007199254740991; // 2^53-1
+  final Object? portalId = data['portalId'];
+  if (portalId is num) {
+    if (portalId.isFinite &&
+        portalId > 0 &&
+        portalId <= cap &&
+        portalId == portalId.truncate()) {
+      return portalId.toInt();
+    }
+    return null;
+  }
+  if (portalId is String) {
+    final String trimmed = portalId.trim();
+    if (RegExp(r'^[0-9]+$').hasMatch(trimmed)) {
+      // 先用 BigInt 比上限, 超长数字串不靠 int 解析溢出判定。
+      final BigInt? parsed = BigInt.tryParse(trimmed);
+      if (parsed != null &&
+          parsed > BigInt.zero &&
+          parsed <= BigInt.from(cap)) {
+        return parsed.toInt();
+      }
+    }
+  }
+  return null;
+}
+
+/// HubSpot account-info 响应 -> portal 展示标识。
+String? hubspotAccountLabel(Object? data) {
+  final int? portalId = hubspotPortalId(data);
+  return portalId == null ? null : trf('Portal {0}', <Object?>[portalId]);
+}
+
+/// HubSpot 稳定 id: 规范化后的 portalId。
+String? hubspotStableId(Object? data) {
+  final int? portalId = hubspotPortalId(data);
+  return portalId == null ? null : 'hubspot:portal:$portalId';
+}
+
+/// Vercel /v2/user 响应 user 嵌套迭代展开, 深度帽 8 (最多展开
+/// 8 层 user), 超帽/自引用/user 在场但非对象返回 null, 深嵌套
+/// 不递归爆栈。返回从顶层到最内层 user 的整条路径, label 与
+/// stableId 共用; 身份候选从整条路径收集, 中间层藏的同类 id
+/// 与最内层不一致同样拒绝, 不静默挑一层。
+List<Map<dynamic, dynamic>>? _vercelUserPath(Object? data) {
+  if (data is! Map) return null;
+  final List<Map<dynamic, dynamic>> path = <Map<dynamic, dynamic>>[data];
+  Map<dynamic, dynamic> current = data;
+  while (_hasIdentityField(current, 'user')) {
+    if (path.length - 1 == 8) return null;
+    final Object? user = current['user'];
+    if (user is! Map) return null;
+    current = user;
+    path.add(current);
+  }
+  return path;
+}
+
+/// Vercel /v2/user 响应 -> 用户名 (或邮箱/姓名, 只作展示);
+/// 只有 team 形状时回退 team 名/slug 展示。
+String? vercelAccountLabel(Object? data) {
+  final List<Map<dynamic, dynamic>>? path = _vercelUserPath(data);
+  if (path == null) return null;
+  final Map<dynamic, dynamic> userMap = path.last;
+  for (final String field in <String>['username', 'email', 'name']) {
+    final Object? value = userMap[field];
+    if (value is String && value.trim().isNotEmpty) return value.trim();
+  }
+  for (final Map<dynamic, dynamic> map in path) {
+    final Object? team = map['team'];
+    if (team is Map) {
+      for (final String field in <String>['name', 'slug']) {
+        final Object? value = team[field];
+        if (value is String && value.trim().isNotEmpty) return value.trim();
+      }
+    }
+  }
+  return null;
+}
+
+/// Vercel 稳定 id (官方 /v2/user 形状 {"user": {...}}; team
+/// 范围令牌的真形状未实测, UNKNOWN, 只按已记录的 team.id /
+/// user.teamId 位置回退): user 身份只认 user 位置内的 id,
+/// 顶层裸 id / 顶层 teamId 不是文档位置, 在场即拒绝。共享
+/// 规则: user.id 在场但形状坏拒绝, 不回退 team; team 候选
+/// (各层 team.id 与 user 层 teamId) 任一在场坏形状或多值
+/// 不一致拒绝, 即使 user id 合法也不静默挑; team 回退只在
+/// user id 缺失时。user 与 team 用不同前缀, 同串不跨类碰撞。
+String? vercelStableId(Object? data) {
+  final List<Map<dynamic, dynamic>>? path = _vercelUserPath(data);
+  if (path == null) return null;
+  final Map<dynamic, dynamic> top = path.first;
+  if (_hasIdentityField(top, 'id') || _hasIdentityField(top, 'teamId')) {
+    return null;
+  }
+  final RegExp idShape = RegExp(r'^[A-Za-z0-9_-]+$');
+  final ({bool ok, String? value}) user = _resolveIdentityCandidates(
+    <({bool present, String? value})>[
+      for (final Map<dynamic, dynamic> map in path.skip(1))
+        _identityCandidate(map, 'id', idShape),
+    ],
+  );
+  if (!user.ok) return null;
+  final List<({bool present, String? value})> teamCandidates =
+      <({bool present, String? value})>[];
+  for (int i = 0; i < path.length; i++) {
+    final Map<dynamic, dynamic> map = path[i];
+    if (_hasIdentityField(map, 'team')) {
+      final Object? team = map['team'];
+      if (team is! Map) return null;
+      teamCandidates.add(_identityCandidate(team, 'id', idShape));
+    }
+    if (i > 0) {
+      teamCandidates.add(_identityCandidate(map, 'teamId', idShape));
+    }
+  }
+  final ({bool ok, String? value}) team =
+      _resolveIdentityCandidates(teamCandidates);
+  if (!team.ok) return null;
+  if (user.value != null) return 'vercel:user:${user.value}';
+  if (team.value != null) return 'vercel:team:${team.value}';
+  return null;
+}
+
+/// Sentry organizations 首个组织 (列表形状门: 非列表/空列表/
+/// 首项非对象一律 null, 不往后捞后面的组织凑身份)。
+Map<dynamic, dynamic>? _sentryFirstOrg(Object? data) {
+  if (data is List && data.isNotEmpty && data.first is Map) {
+    return data.first as Map<dynamic, dynamic>;
+  }
+  return null;
+}
+
+/// Sentry organizations 响应 (列表) -> 第一个组织名 (或 slug,
+/// 只作展示)。
+String? sentryAccountLabel(Object? data) {
+  final Map<dynamic, dynamic>? first = _sentryFirstOrg(data);
+  if (first != null) {
+    for (final String field in <String>['name', 'slug']) {
+      final Object? value = first[field];
+      if (value is String && value.trim().isNotEmpty) return value.trim();
+    }
+    return trf('{0} 个组织', <Object?>[(data as List).length]);
+  }
+  return null;
+}
+
+/// Sentry 组织数字 id 规范化: 正整数或纯数字字符串, 前导零
+/// 折叠, num/字符串统一上限 2^53-1。坏形状 null。
+String? _sentryOrgNumericId(Object? id) {
+  const int cap = 9007199254740991; // 2^53-1
+  if (id is int) {
+    return id > 0 && id <= cap ? id.toString() : null;
+  }
+  if (id is String && RegExp(r'^[0-9]+$').hasMatch(id)) {
+    final BigInt? parsed = BigInt.tryParse(id);
+    if (parsed != null &&
+        parsed > BigInt.zero &&
+        parsed <= BigInt.from(cap)) {
+      return parsed.toString();
+    }
+  }
+  return null;
+}
+
+/// Sentry 稳定 id: 每组织单一规范身份 — 数字 id 在场且合法
+/// 时用数字 id (改名不换身份), slug 只在 id 缺失时用 (小写
+/// 折叠)。共享规则: slug/id 任一在场但形状坏整体拒绝, 不
+/// 切换表示法凑身份 (同一组织绝不产生两个稳定 id)。非列表/
+/// 空列表拒绝, 组织名只是展示绝不当身份。
+String? sentryStableId(Object? data) {
+  final Map<dynamic, dynamic>? first = _sentryFirstOrg(data);
+  if (first == null) return null;
+  final ({bool present, String? value}) slug = _identityCandidate(
+    first,
+    'slug',
+    RegExp(r'^[a-z0-9][a-z0-9_-]*$'),
+    lowerCase: true,
+  );
+  if (slug.present && slug.value == null) return null;
+  final bool idPresent = _hasIdentityField(first, 'id');
+  final String? numericId =
+      idPresent ? _sentryOrgNumericId(first['id']) : null;
+  if (idPresent && numericId == null) return null;
+  if (numericId != null) return 'sentry:org-id:$numericId';
+  if (slug.value != null) return 'sentry:org:${slug.value}';
+  return null;
+}
+
+/// GCP projects 首个项目 (形状门: 响应非对象、projects 非
+/// 列表/空列表、首项非对象一律 null, 不往后捞项目凑身份)。
+Map<dynamic, dynamic>? _gcpFirstProject(Object? data) {
+  if (data is Map && data['projects'] is List) {
+    final List<dynamic> projects = data['projects'] as List<dynamic>;
+    if (projects.isNotEmpty && projects.first is Map) {
+      return projects.first as Map<dynamic, dynamic>;
+    }
+  }
+  return null;
+}
+
+/// Google Cloud projects 响应 -> 第一个项目名 (或项目数,
+/// 只作展示; 无可见项目只作展示文案, 不是身份)。
+String? gcpAccountLabel(Object? data) {
+  if (data is Map && data['projects'] is List) {
+    final List<dynamic> projects = data['projects'] as List<dynamic>;
+    if (projects.isEmpty) return tr('无可见项目');
+    final Map<dynamic, dynamic>? first = _gcpFirstProject(data);
+    if (first != null) {
+      for (final String field in <String>['name', 'projectId']) {
+        final Object? value = first[field];
+        if (value is String && value.trim().isNotEmpty) return value.trim();
+      }
+    }
+    return trf('{0} 个项目', <Object?>[projects.length]);
+  }
+  return null;
+}
+
+/// GCP 稳定 id: 服务器返回的首个可见 projectId (小写折叠)。
+/// projects 形状不对或无可见项目返回 null 拒绝落盘: 两个不同
+/// 令牌绝不塌缩成同一条「无可见项目」条目, 也不拿凭据包里
+/// 自带的项目字符串回声当身份 (凭据只有令牌, 无项目字段)。
+String? gcpStableId(Object? data) {
+  final Map<dynamic, dynamic>? first = _gcpFirstProject(data);
+  if (first == null) return null;
+  final String? projectId = _stableToken(
+    first['projectId'],
+    RegExp(r'^[a-z0-9][a-z0-9_-]*$'),
+    lowerCase: true,
+  );
+  return projectId == null ? null : 'gcp:project:$projectId';
+}
+
+/// Azure subscription 响应 -> 订阅名 (只作展示)。
+String? azureAccountLabel(Object? data) {
+  if (data is Map) {
+    final Object? name = data['displayName'];
+    if (name is String && name.trim().isNotEmpty) return name.trim();
+    final Object? id = data['subscriptionId'];
+    if (id is String && id.trim().isNotEmpty) return id.trim();
+  }
+  return null;
+}
+
+/// Azure 稳定 id: 只认订阅响应里服务器确认的 tenantId +
+/// subscriptionId (小写折叠), 绝不拿凭据包 tenant_id 回声当
+/// 身份。subscriptionId 与资源 id (/subscriptions/<id>) 是
+/// 同类订阅身份的两个服务器来源, 一起走共享解析器: 任一
+/// 在场但形状坏、或两处不一致都整体拒绝, 回退到资源 id
+/// 只许发生在 subscriptionId 缺失时 (F9)。服务器订阅与
+/// 凭据包请求的订阅不一致、或凭据包 tenant 是 GUID 且与
+/// 服务器 tenantId 不一致时同样拒绝 (防代理/串话把别的
+/// 账号存进来)。
+String? azureStableId(
+  Object? data, {
+  String? bundleTenantId,
+  String? bundleSubscriptionId,
+}) {
+  if (data is! Map) return null;
+  final RegExp idShape = RegExp(r'^[a-z0-9][a-z0-9._-]*$');
+  final String? tenantId = _stableToken(
+    data['tenantId'],
+    idShape,
+    lowerCase: true,
+  );
+  if (tenantId == null ||
+      tenantId.split('.').any((String segment) => segment.isEmpty)) {
+    return null;
+  }
+  // 资源 id 候选: 在场 (键存在且非 null) 但不是官方形态
+  // /subscriptions/<subscriptionId> 时 value=null, 由共享
+  // 解析器整体拒绝, 不靠另一来源蒙混过关。
+  String? fromResource;
+  final Object? resourceId = data['id'];
+  if (resourceId is String) {
+    final List<String> segments = resourceId.split('/');
+    if (segments.length == 3 &&
+        segments[0].isEmpty &&
+        segments[1].toLowerCase() == 'subscriptions') {
+      fromResource = _stableToken(
+        segments[2],
+        idShape,
+        lowerCase: true,
+      );
+    }
+  }
+  final ({bool ok, String? value}) resolved =
+      _resolveIdentityCandidates(<({bool present, String? value})>[
+    _identityCandidate(data, 'subscriptionId', idShape, lowerCase: true),
+    (
+      present: _hasIdentityField(data, 'id'),
+      value: fromResource,
+    ),
+  ]);
+  if (!resolved.ok || resolved.value == null) return null;
+  final String subscriptionId = resolved.value!;
+  if (bundleSubscriptionId != null &&
+      bundleSubscriptionId.toLowerCase() != subscriptionId) {
+    return null;
+  }
+  if (bundleTenantId != null &&
+      RegExp(
+        r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-'
+        r'[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+      ).hasMatch(bundleTenantId) &&
+      bundleTenantId.toLowerCase() != tenantId) {
+    return null;
+  }
+  return 'azure:$tenantId|$subscriptionId';
+}
+
+/// AWS STS GetCallerIdentity 文档形状解析 (规范化层单管线):
+/// 只认 GetCallerIdentityResponse/GetCallerIdentityResult
+/// 包装 (xmlns 只许官方 STS 命名空间或缺失), Result 内只许
+/// Arn/UserId/Account 各至多一个纯文本元素, 其后只许
+/// ResponseMetadata/RequestId。裸 Account、注释/CDATA/HTML
+/// 包裹、包装外或 Result 外的 Account、未知元素、实体转义、
+/// 错误响应一律 null, 不在任意字符串里捞 Account 标签。
+({String account, String? arn})? _awsCallerIdentity(Object? data) {
+  if (data is! String) return null;
+  if (data.contains('<!--') ||
+      data.contains('<![CDATA[') ||
+      data.contains('<!DOCTYPE') ||
+      data.contains('<Error') ||
+      data.contains('ErrorResponse')) {
+    return null;
+  }
+  final RegExpMatch? wrapper = RegExp(
+    r'^\s*(?:<\?xml[^>]*\?>\s*)?'
+    r'<GetCallerIdentityResponse'
+    r'(?:\s+xmlns="https://sts\.amazonaws\.com/doc/2011-06-15/")?>'
+    r'\s*<GetCallerIdentityResult>(.*?)</GetCallerIdentityResult>'
+    r'\s*(?:<ResponseMetadata>\s*'
+    r'(?:<RequestId>[^<&]*</RequestId>\s*)?'
+    r'</ResponseMetadata>\s*)?'
+    r'</GetCallerIdentityResponse>\s*$',
+    dotAll: true,
+  ).firstMatch(data);
+  if (wrapper == null) return null;
+  String rest = wrapper.group(1)!;
+  final Map<String, String> fields = <String, String>{};
+  for (final String tag in <String>['Arn', 'UserId', 'Account']) {
+    final List<RegExpMatch> matches =
+        RegExp('<$tag>([^<&]*)</$tag>').allMatches(rest).toList();
+    if (matches.length > 1) return null;
+    if (matches.length == 1) {
+      fields[tag] = matches.single.group(1)!.trim();
+      rest = rest.replaceFirst(matches.single.group(0)!, '');
+    }
+  }
+  // Result 内除已认元素外只许空白, 未知/嵌套元素拒绝。
+  if (rest.trim().isNotEmpty) return null;
+  final String? account = fields['Account'];
+  if (account == null || !RegExp(r'^[0-9]{1,12}$').hasMatch(account)) {
+    return null;
+  }
+  final String? arn = fields['Arn'];
+  if (arn != null) {
+    final RegExpMatch? arnAccount = RegExp(
+      r'^arn:[^:\s]+:[^:\s]*:[^:\s]*:([0-9]{1,12}):\S+$',
+    ).firstMatch(arn);
+    if (arnAccount == null || arnAccount.group(1) != account) return null;
+  }
+  return (account: account, arn: arn);
+}
+
+/// AWS STS GetCallerIdentity XML 响应 -> ARN (或账号, 只作
+/// 展示; 与稳定 id 共用同一文档形状解析, 包装外不捞)。
+String? awsAccountLabel(Object? data) {
+  final ({String account, String? arn})? identity =
+      _awsCallerIdentity(data);
+  if (identity == null) return null;
+  return identity.arn ?? identity.account;
+}
+
+/// AWS 稳定 id: 文档包装内唯一的 Account (纯数字, 至多 12
+/// 位, 前导零保留), Arn 账号段交叉核对。不拿 Arn 单独凑
+/// 身份, 也不拿凭据包 access_key_id 当身份。
+String? awsStableId(Object? data) {
+  final ({String account, String? arn})? identity =
+      _awsCallerIdentity(data);
+  return identity == null ? null : 'aws:account:${identity.account}';
+}
+
+/// 解析多字段凭据 JSON (Salesforce / AWS / Azure): 必须是 JSON
+/// 对象, [required] 字段齐全且为非空字符串, 字段值不许带空白/
+/// 控制/零宽字符。非对象/嵌套/非字符串字段一律拒绝, 报错不带
+/// 凭据原文。
+Map<String, String> parseCredentialBundle(
+  ThirdPartyConnectorDef def,
+  String key,
+  List<String> required,
+) {
+  Object? decoded;
+  try {
+    decoded = jsonDecode(key);
+  } catch (_) {
+    throw ThirdPartyConnectException(
+      trf('{0} 凭据不是有效的 JSON, 请按说明粘贴一行 JSON', <Object?>[def.name]),
+    );
+  }
+  if (decoded is! Map) {
+    throw ThirdPartyConnectException(
+      trf('{0} 凭据不是有效的 JSON, 请按说明粘贴一行 JSON', <Object?>[def.name]),
+    );
+  }
+  final Map<String, String> out = <String, String>{};
+  for (final MapEntry<dynamic, dynamic> entry in decoded.entries) {
+    if (entry.key is String && entry.value is String) {
+      out[entry.key as String] = (entry.value as String).trim();
+    }
+  }
+  for (final String field in required) {
+    if ((out[field] ?? '').isEmpty) {
+      throw ThirdPartyConnectException(
+        trf('{0} 凭据缺少 {1} 字段, 请按说明补齐', <Object?>[def.name, field]),
+      );
+    }
+  }
+  for (final MapEntry<String, String> entry in out.entries) {
+    const Set<String> credentialFields = <String>{
+      'instance_url',
+      'access_token',
+      'access_key_id',
+      'secret_access_key',
+      'session_token',
+      'region',
+      'tenant_id',
+      'client_id',
+      'client_secret',
+      'subscription_id',
+    };
+    if ((required.contains(entry.key) ||
+            credentialFields.contains(entry.key)) &&
+        hasBadCredentialChars(entry.value)) {
+      throw ThirdPartyConnectException(
+        trf('{0} 凭据不是有效的 JSON, 请按说明粘贴一行 JSON', <Object?>[def.name]),
+      );
+    }
+  }
+  return out;
+}
+
+/// Salesforce instance_url 校验: 只许 https 的 salesforce.com /
+/// force.com 官方域名, 防把令牌发去任意地址; userinfo 与非 443
+/// 端口明确拒绝, 不靠规范化悄悄吞掉。
+String salesforceInstanceBase(ThirdPartyConnectorDef def, String raw) {
+  final Uri? uri = Uri.tryParse(raw.trim());
+  final String host = uri?.host.toLowerCase() ?? '';
+  final bool official = host == 'salesforce.com' ||
+      host.endsWith('.salesforce.com') ||
+      host == 'force.com' ||
+      host.endsWith('.force.com');
+  if (uri == null ||
+      uri.scheme != 'https' ||
+      !official ||
+      uri.userInfo.isNotEmpty ||
+      (uri.hasPort && uri.port != 443)) {
+    throw ThirdPartyConnectException(
+      tr('Salesforce instance_url 必须是 https 的 salesforce.com 或 force.com 官方地址'),
+    );
+  }
+  return 'https://$host';
+}
+
+/// AWS STS 区域端点主机名, 按分区选后缀: 中国区 (cn-*) 是
+/// amazonaws.com.cn, 其余 amazonaws.com; us-east-1 用全球端点。
+String awsStsHost(String region) {
+  if (region.startsWith('cn-')) return 'sts.$region.amazonaws.com.cn';
+  if (region == 'us-east-1') return 'sts.amazonaws.com';
+  return 'sts.$region.amazonaws.com';
+}
+
+/// Azure 令牌端点 URL: tenant 只许字母/数字/连字符/点, 且不许
+/// 空点段 (`.`、`..`、`a..b` 等会被 Uri 规范化改路径), 入 URL
+/// 前再 encodeComponent 一次。
+String azureTokenUrl(String tenant) {
+  if (!RegExp(r'^[A-Za-z0-9.-]+$').hasMatch(tenant) ||
+      tenant.split('.').any((String segment) => segment.isEmpty)) {
+    throw ThirdPartyConnectException(tr('Azure tenant_id 格式不对'));
+  }
+  return 'https://login.microsoftonline.com/'
+      '${Uri.encodeComponent(tenant)}/oauth2/v2.0/token';
+}
+
+String _awsAmzDate(DateTime utc) {
+  String two(int n) => n.toString().padLeft(2, '0');
+  return '${utc.year}${two(utc.month)}${two(utc.day)}T'
+      '${two(utc.hour)}${two(utc.minute)}${two(utc.second)}Z';
+}
+
+List<int> _hmacSha256(List<int> key, String data) =>
+    Hmac(sha256, key).convert(utf8.encode(data)).bytes;
+
+/// AWS SigV4 Authorization 头 (STS GetCallerIdentity 专用形态):
+/// 纯函数, [nowUtc] 注入便于测试对官方签名向量。
+String awsSigV4Authorization({
+  required String accessKeyId,
+  required String secretAccessKey,
+  String? sessionToken,
+  required String region,
+  required String host,
+  required String body,
+  required DateTime nowUtc,
+}) {
+  final String amzDate = _awsAmzDate(nowUtc);
+  final String dateStamp = amzDate.substring(0, 8);
+  final Map<String, String> headers = <String, String>{
+    'content-type': 'application/x-www-form-urlencoded',
+    'host': host,
+    'x-amz-date': amzDate,
+    if (sessionToken != null && sessionToken.isNotEmpty)
+      'x-amz-security-token': sessionToken,
+  };
+  final List<String> names = headers.keys.toList()..sort();
+  final String canonicalHeaders =
+      names.map((String n) => '$n:${headers[n]}\n').join();
+  final String signedHeaders = names.join(';');
+  final String payloadHash = sha256.convert(utf8.encode(body)).toString();
+  final String canonicalRequest =
+      'POST\n/\n\n$canonicalHeaders\n$signedHeaders\n$payloadHash';
+  final String scope = '$dateStamp/$region/sts/aws4_request';
+  final String stringToSign = 'AWS4-HMAC-SHA256\n$amzDate\n$scope\n'
+      '${sha256.convert(utf8.encode(canonicalRequest))}';
+  List<int> signingKey =
+      _hmacSha256(utf8.encode('AWS4$secretAccessKey'), dateStamp);
+  signingKey = _hmacSha256(signingKey, region);
+  signingKey = _hmacSha256(signingKey, 'sts');
+  signingKey = _hmacSha256(signingKey, 'aws4_request');
+  final String signature =
+      Hmac(sha256, signingKey).convert(utf8.encode(stringToSign)).toString();
+  return 'AWS4-HMAC-SHA256 Credential=$accessKeyId/$scope, '
+      'SignedHeaders=$signedHeaders, Signature=$signature';
+}
+
 /// Runway organization 响应 -> 剩余额度展示; 形状不对返回 null。
 /// 额度可变, 只作展示, 绝不作账号身份 (Runway 因此 comingSoon)。
 String? runwayAccountLabel(Object? data) {
@@ -1886,8 +2670,8 @@ String klingJwtToken(
 ThirdPartyVerifiedIdentity _labelIdentity(String? label) =>
     ThirdPartyVerifiedIdentity(label: cleanThirdPartyLabel(label));
 
-/// 第 2 批 8 家 + 第 5 批 4 家: 稳定 id 解析不到就拒绝落盘,
-/// HTTP 200 也不例外
+/// 第 2 批 8 家 + 第 3 批 7 家 + 第 5 批 4 家: 稳定 id 解析不到
+/// 就拒绝落盘, HTTP 200 也不例外
 /// (强制门户/代理回 200 坏形状时未验证令牌不得存成已连接)。
 ThirdPartyVerifiedIdentity _requireStableIdentity(
   ThirdPartyConnectorDef def,
@@ -2215,6 +2999,200 @@ Future<ThirdPartyVerifiedIdentity> verifyThirdPartyKey(
           def,
           figmaAccountLabel(resp.data),
           figmaStableId(resp.data),
+        );
+      case 'salesforce':
+        final Map<String, String> bundle = parseCredentialBundle(
+          def,
+          key,
+          <String>['instance_url', 'access_token'],
+        );
+        final String base =
+            salesforceInstanceBase(def, bundle['instance_url']!);
+        final Response<dynamic> resp = await client.get<dynamic>(
+          '$base/services/oauth2/userinfo',
+          options: Options(
+            headers: <String, String>{
+              'Authorization': 'Bearer ${bundle['access_token']}',
+            },
+          ),
+        );
+        _throwForStatus(def, resp.statusCode);
+        return _requireStableIdentity(
+          def,
+          salesforceAccountLabel(resp.data),
+          salesforceStableId(resp.data),
+        );
+      case 'hubspot':
+        final Response<dynamic> resp = await client.get<dynamic>(
+          'https://api.hubapi.com/account-info/v3/details',
+          options: Options(
+            headers: <String, String>{'Authorization': 'Bearer $key'},
+          ),
+        );
+        if (resp.statusCode == 403) {
+          throw ThirdPartyConnectException(
+            tr('HubSpot 拒绝了这个令牌, 请确认 private app 勾上了 account-info 读取权限'),
+          );
+        }
+        _throwForStatus(def, resp.statusCode);
+        return _requireStableIdentity(
+          def,
+          hubspotAccountLabel(resp.data),
+          hubspotStableId(resp.data),
+        );
+      case 'vercel':
+        final Response<dynamic> resp = await client.get<dynamic>(
+          'https://api.vercel.com/v2/user',
+          options: Options(
+            headers: <String, String>{'Authorization': 'Bearer $key'},
+          ),
+        );
+        _throwForStatus(def, resp.statusCode);
+        return _requireStableIdentity(
+          def,
+          vercelAccountLabel(resp.data),
+          vercelStableId(resp.data),
+        );
+      case 'sentry':
+        final Response<dynamic> resp = await client.get<dynamic>(
+          'https://sentry.io/api/0/organizations/',
+          options: Options(
+            headers: <String, String>{'Authorization': 'Bearer $key'},
+          ),
+        );
+        _throwForStatus(def, resp.statusCode);
+        return _requireStableIdentity(
+          def,
+          sentryAccountLabel(resp.data),
+          sentryStableId(resp.data),
+        );
+      case 'gcp':
+        final Response<dynamic> resp = await client.get<dynamic>(
+          'https://cloudresourcemanager.googleapis.com/v1/projects',
+          options: Options(
+            headers: <String, String>{'Authorization': 'Bearer $key'},
+          ),
+        );
+        if (resp.statusCode == 401 || resp.statusCode == 403) {
+          throw ThirdPartyConnectException(
+            tr('Google Cloud 拒绝了这个令牌, 访问令牌可能已过期, 请重新获取后粘贴'),
+          );
+        }
+        _throwForStatus(def, resp.statusCode);
+        // 无可见项目: 令牌可能有效, 但没有服务器确认的身份可
+        // 区分账号, 拒绝保存, 绝不合成共享的「无可见项目」条目。
+        final Object? gcpData = resp.data;
+        if (gcpData is Map &&
+            gcpData['projects'] is List &&
+            (gcpData['projects'] as List).isEmpty) {
+          throw ThirdPartyConnectException(
+            tr('Google Cloud 令牌没有可见项目, 无法区分账号, 本次没有保存; 请换一个能看到项目的令牌'),
+          );
+        }
+        return _requireStableIdentity(
+          def,
+          gcpAccountLabel(resp.data),
+          gcpStableId(resp.data),
+        );
+      case 'aws':
+        final Map<String, String> bundle = parseCredentialBundle(
+          def,
+          key,
+          <String>['access_key_id', 'secret_access_key'],
+        );
+        final String region =
+            (bundle['region'] ?? '').isEmpty ? 'us-east-1' : bundle['region']!;
+        if (!RegExp(r'^[a-z]{2}(-gov)?-[a-z]+-\d$').hasMatch(region)) {
+          throw ThirdPartyConnectException(
+            tr('AWS region 格式不对, 如 us-east-1'),
+          );
+        }
+        final String host = awsStsHost(region);
+        const String body = 'Action=GetCallerIdentity&Version=2011-06-15';
+        final DateTime nowUtc = DateTime.now().toUtc();
+        final String? sessionToken = bundle['session_token'];
+        final Response<dynamic> resp = await client.post<dynamic>(
+          'https://$host/',
+          data: body,
+          options: Options(
+            headers: <String, String>{
+              'Content-Type': 'application/x-www-form-urlencoded',
+              'X-Amz-Date': _awsAmzDate(nowUtc),
+              if (sessionToken != null && sessionToken.isNotEmpty)
+                'X-Amz-Security-Token': sessionToken,
+              'Authorization': awsSigV4Authorization(
+                accessKeyId: bundle['access_key_id']!,
+                secretAccessKey: bundle['secret_access_key']!,
+                sessionToken: sessionToken,
+                region: region,
+                host: host,
+                body: body,
+                nowUtc: nowUtc,
+              ),
+            },
+            responseType: ResponseType.plain,
+          ),
+        );
+        _throwForStatus(def, resp.statusCode);
+        return _requireStableIdentity(
+          def,
+          awsAccountLabel(resp.data),
+          awsStableId(resp.data),
+        );
+      case 'azure':
+        final Map<String, String> bundle = parseCredentialBundle(
+          def,
+          key,
+          <String>[
+            'tenant_id',
+            'client_id',
+            'client_secret',
+            'subscription_id',
+          ],
+        );
+        final String tenant = bundle['tenant_id']!;
+        final Response<dynamic> tokenResp = await client.post<dynamic>(
+          azureTokenUrl(tenant),
+          data: <String, String>{
+            'grant_type': 'client_credentials',
+            'client_id': bundle['client_id']!,
+            'client_secret': bundle['client_secret']!,
+            'scope': 'https://management.azure.com/.default',
+          },
+          options: Options(
+            contentType: Headers.formUrlEncodedContentType,
+          ),
+        );
+        _throwForStatus(def, tokenResp.statusCode);
+        final Object? tokenData = tokenResp.data;
+        final Object? accessToken =
+            tokenData is Map ? tokenData['access_token'] : null;
+        if (accessToken is! String ||
+            accessToken.isEmpty ||
+            hasBadCredentialChars(accessToken)) {
+          throw ThirdPartyConnectException(
+            tr('Azure 没有返回访问令牌, 请确认服务主体配置'),
+          );
+        }
+        final Response<dynamic> resp = await client.get<dynamic>(
+          'https://management.azure.com/subscriptions/'
+          '${Uri.encodeComponent(bundle['subscription_id']!)}'
+          '?api-version=2022-12-01',
+          options: Options(
+            headers: <String, String>{
+              'Authorization': 'Bearer $accessToken',
+            },
+          ),
+        );
+        _throwForStatus(def, resp.statusCode);
+        return _requireStableIdentity(
+          def,
+          azureAccountLabel(resp.data),
+          azureStableId(
+            resp.data,
+            bundleTenantId: bundle['tenant_id'],
+            bundleSubscriptionId: bundle['subscription_id'],
+          ),
         );
       case 'runway':
         // 官方 organization 响应无稳定账号 id, 剩余额度不能当
