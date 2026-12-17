@@ -2951,6 +2951,20 @@ def audit_head():
     return (row["seq"], row["entry_hash"]) if row else (0, "GENESIS")
 
 
+def _parse_audit_detail(raw):
+    """Stored audit detail as a dict. The server always writes a JSON
+    object; a hand-inserted invalid/non-object detail must not turn
+    audit reads (tenant GET /audit included) into a 500, and its raw
+    text is never echoed back (it could carry a hidden file id).
+    Chain verification re-hashes the marker, so such a row simply
+    fails verification instead of crashing it."""
+    try:
+        detail = json.loads(raw)
+    except (TypeError, ValueError):
+        return {"_unparseable_detail": True}
+    return detail if isinstance(detail, dict) else {"_unparseable_detail": True}
+
+
 def get_audit_entry(seq):
     """One audit entry by seq, or None (checkpoint check in verify_chain)."""
     with connect() as conn:
@@ -2958,7 +2972,7 @@ def get_audit_entry(seq):
     if not row:
         return None
     d = dict(row)
-    d["detail"] = json.loads(d["detail"])
+    d["detail"] = _parse_audit_detail(d["detail"])
     return d
 
 
@@ -2972,7 +2986,7 @@ def list_audit_from_seq(after_seq=0, limit=1000):
     out = []
     for r in rows:
         d = dict(r)
-        d["detail"] = json.loads(d["detail"])
+        d["detail"] = _parse_audit_detail(d["detail"])
         out.append(d)
     return out
 
@@ -4476,7 +4490,7 @@ def list_audit_for_target(actor, target):
     out = []
     for r in rows:
         d = dict(r)
-        d["detail"] = json.loads(d["detail"])
+        d["detail"] = _parse_audit_detail(d["detail"])
         out.append(d)
     return out
 
@@ -4487,13 +4501,34 @@ def list_audit(limit=100, actor=None, agent_id=None):
 
     Agent keys (``agent_id`` given, ``actor`` is its tenant) get the
     project-material membership boundary applied in the query, before
-    LIMIT: plain-file and non-file entries stay visible, ``file.*``
-    entries for materials of projects the agent does not currently
-    belong to are excluded (legacy entries without ``project_id`` in
-    detail resolve against the file row and fail closed when that is
-    impossible). Filtering after LIMIT would leak the exact count and
-    timing of hidden events through short windows, so the visible set
-    is what LIMIT counts. Chain fields (seq/prev_hash/entry_hash) are
+    LIMIT, on every sibling path that can name a material:
+
+    - ``file.*`` entries: a non-empty string ``detail.project_id``
+      decides by current membership; anything else (missing, null,
+      empty, non-string -- shapes the server never writes for a
+      material) resolves against the file row by target and fails
+      closed when no visible row exists. Plain files stay visible.
+    - ``request.denied`` entries on file routes (target or
+      ``detail.path`` is ``/files`` or ``/files/...``): visible only
+      when the file id in the path resolves to a plain file or a
+      material of a project the agent currently belongs to. No file
+      id (``/files``, ``POST /files/url``), a forged/deleted id, a
+      target/path mismatch, or malformed detail all fail closed, so
+      e.g. a member/tenant 409 on an archived material confirms
+      neither its existence nor its timing to a non-member, and a
+      forged-id 404 is indistinguishable (both absent).
+    - ``request.denied.summary`` entries: aggregates cannot be
+      attributed to one material, so file-route summaries
+      (``detail.route_scope = 'files'``, written by the denial
+      limiter's per-scope buckets) and legacy summaries whose
+      ``detail.routes`` contains any ``/files`` route are hidden
+      from agents entirely; malformed summaries fail closed.
+      Non-file summaries stay visible and their counts never move
+      with hidden file-route denials (separate bucket).
+
+    Filtering after LIMIT would leak the exact count and timing of
+    hidden events through short windows, so the visible set is what
+    LIMIT counts. Chain fields (seq/prev_hash/entry_hash) are
     stripped for agents: seq gaps would count hidden entries just as
     precisely, and chain verification is tenant/operator work
     (/audit/verify is tenant-only). Tenant and operator reads
@@ -4506,21 +4541,79 @@ def list_audit(limit=100, actor=None, agent_id=None):
     if agent_id is not None:
         member = ("(SELECT project_id FROM project_members "
                   "WHERE tenant_id = ? AND agent_id = ?)")
-        sql += (
-            " AND (substr(action, 1, 5) <> 'file.' OR CASE"
-            " WHEN NOT json_valid(detail) THEN 0"
-            " WHEN json_type(detail, '$.project_id') IS NOT NULL THEN"
-            " json_extract(detail, '$.project_id') IS NULL"
-            " OR json_extract(detail, '$.project_id') = ''"
-            f" OR json_extract(detail, '$.project_id') IN {member}"
-            " ELSE EXISTS (SELECT 1 FROM shared_files sf"
-            " WHERE sf.file_id = audit_log.target"
-            " AND sf.tenant_id = ?"
-            " AND (sf.project_id IS NULL OR sf.project_id = ''"
-            f" OR sf.project_id IN {member}))"
-            " END)"
+        # File row visible to this agent (plain or member material),
+        # keyed by an id expression; placeholders in textual order:
+        # tenant, then member (tenant, agent).
+        def visible_row(id_expr):
+            return (
+                "EXISTS (SELECT 1 FROM shared_files sf"
+                f" WHERE sf.file_id = {id_expr}"
+                " AND sf.tenant_id = ?"
+                " AND (sf.project_id IS NULL OR sf.project_id = ''"
+                f" OR sf.project_id IN {member}))"
+            )
+        detail_path = (
+            "(CASE WHEN json_valid(detail)"
+            " AND json_type(detail, '$.path') = 'text'"
+            " THEN json_extract(detail, '$.path') END)"
         )
-        params += [actor, agent_id, actor, actor, agent_id]
+        detail_method = (
+            "(CASE WHEN json_valid(detail)"
+            " AND json_type(detail, '$.method') = 'text'"
+            " THEN json_extract(detail, '$.method') END)"
+        )
+        # First path segment after /files/ (the file id), or NULL.
+        fid = (
+            "(CASE WHEN substr(target, 1, 7) = '/files/' THEN"
+            " substr(target, 8,"
+            " CASE WHEN instr(substr(target, 8), '/') > 0"
+            " THEN instr(substr(target, 8), '/') - 1"
+            " ELSE length(substr(target, 8)) END) END)"
+        )
+        file_route = (
+            f"(target = '/files' OR substr(target, 1, 7) = '/files/'"
+            f" OR {detail_path} = '/files'"
+            f" OR substr({detail_path}, 1, 7) = '/files/')"
+        )
+        sql += (
+            " AND CASE"
+            # file.* entries
+            " WHEN substr(action, 1, 5) = 'file.' THEN CASE"
+            " WHEN NOT json_valid(detail) THEN 0"
+            " WHEN json_type(detail, '$.project_id') = 'text'"
+            " AND json_extract(detail, '$.project_id') <> '' THEN"
+            f" json_extract(detail, '$.project_id') IN {member}"
+            f" ELSE {visible_row('audit_log.target')} END"
+            # request.denied entries
+            " WHEN action = 'request.denied' THEN CASE"
+            " WHEN NOT json_valid(detail) THEN 0"
+            f" WHEN NOT {file_route} THEN 1"
+            f" WHEN {detail_path} IS NOT NULL"
+            f" AND {detail_path} <> target THEN 0"
+            f" WHEN {fid} IS NULL OR {fid} = '' THEN 0"
+            f" WHEN target = '/files/url' AND {detail_method} = 'POST'"
+            " THEN 0"
+            f" ELSE {visible_row(fid)} END"
+            # request.denied.summary entries
+            " WHEN action = 'request.denied.summary' THEN CASE"
+            " WHEN NOT json_valid(detail) THEN 0"
+            " WHEN json_type(detail, '$.route_scope') = 'text'"
+            " AND json_extract(detail, '$.route_scope') = 'files'"
+            " THEN 0"
+            " WHEN COALESCE(json_type(detail, '$.routes'), '')"
+            " <> 'object' THEN 0"
+            " WHEN EXISTS (SELECT 1 FROM json_each("
+            " CASE WHEN json_type(detail, '$.routes') = 'object'"
+            " THEN json_extract(detail, '$.routes') ELSE '{}' END)"
+            " WHERE key = '/files'"
+            " OR substr(key, 1, 7) = '/files/') THEN 0"
+            " ELSE 1 END"
+            " ELSE 1 END"
+        )
+        # Placeholder order: file.* member, file.* row tenant+member,
+        # denied row tenant+member.
+        params += [actor, agent_id, actor, actor, agent_id,
+                   actor, actor, agent_id]
     sql += " ORDER BY seq DESC LIMIT ?"
     params.append(limit)
     with connect() as conn:
@@ -4528,7 +4621,7 @@ def list_audit(limit=100, actor=None, agent_id=None):
     out = []
     for r in rows:
         d = dict(r)
-        d["detail"] = json.loads(d["detail"])
+        d["detail"] = _parse_audit_detail(d["detail"])
         if agent_id is not None:
             for field in ("seq", "prev_hash", "entry_hash"):
                 d.pop(field, None)

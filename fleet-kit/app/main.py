@@ -581,12 +581,18 @@ def _write_denial(request: Request, exc: HTTPException) -> None:
     else:
         actor, who = UNAUTHENTICATED_ACTOR, {"kind": None, "agent_id": None}
     source = _source(request)
+    route = _route_template(request)
     write, summaries = denial_limiter.decide(
         actor=actor,
         principal=who,
         source=source,
         status=exc.status_code,
-        route=_route_template(request),
+        route=route,
+        # File routes bucket separately so denial summaries never
+        # mix hidden-material refusals into agent-visible counts
+        # (storage.list_audit hides file-scope summaries from agents).
+        scope="files" if route == "/files"
+        or route.startswith("/files/") else "other",
     )
     _write_summaries(summaries)
     if not write:

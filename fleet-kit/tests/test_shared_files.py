@@ -495,6 +495,141 @@ def test_agent_audit_no_hidden_count_oracle(client):
     assert fid not in ex_targets
 
 
+def test_agent_audit_denial_entries_no_hidden_material_leak(client):
+    # B1-R4: request.denied / request.denied.summary are sibling audit
+    # paths. A member/tenant 409 deleting an archived material used
+    # to broadcast the hidden file id, archived state, actor and
+    # timing to every agent, and denial summaries leaked the 409
+    # count/route. Non-member windows must not move; member and
+    # tenant controls keep the entries.
+    _make_agent2(client)
+    plain = _upload(client, "plain.txt", b"12345").json()["file_id"]
+    pid = client.post("/projects", json={"name": "A", "agent_ids": ["f1"]},
+                      headers=ADMIN).json()["project_id"]
+    meta = client.post("/files", params={"name": "mat.txt",
+                                         "project_id": pid},
+                       content=b"0123456789", headers=ADMIN).json()
+    fid = meta["file_id"]
+    assert client.patch(f"/projects/{pid}", json={"archived": True},
+                        headers=ADMIN).status_code == 200
+
+    def audit(headers, **params):
+        r = client.get("/audit", params=params, headers=headers)
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    before = {n: audit(AGENT2, limit=n) for n in (1, 5, 100)}
+    member_before = audit(AGENT, limit=100)
+    # Archived delete denied for member and tenant alike.
+    assert client.delete(f"/files/{fid}", headers=AGENT).status_code == 409
+    assert client.delete(f"/files/{fid}", headers=ADMIN).status_code == 409
+    # No-fid file-route denials: archived upload / web material, and
+    # a non-member filtered list (403).
+    assert client.post("/files", params={"name": "x.txt",
+                                         "project_id": pid},
+                       content=b"x", headers=AGENT).status_code == 409
+    assert client.post("/files/url",
+                       json={"url": "https://example.com/a",
+                             "project_id": pid},
+                       headers=AGENT).status_code == 409
+    assert client.get("/files", params={"project_id": pid},
+                      headers=AGENT2).status_code == 403
+    # Forged id probe: 404 denial must be indistinguishable (absent
+    # from every agent window, like the hidden material's entries).
+    assert client.get("/files/forged-id-123",
+                      headers=AGENT2).status_code == 404
+    for n in (1, 5, 100):
+        rows = audit(AGENT2, limit=n)
+        assert rows == before[n], n
+        assert fid not in json.dumps(rows)
+    # Member sees its material's denial entries (409, both actors);
+    # tenant sees everything including the forged probe.
+    member_denied = [r for r in audit(AGENT, limit=100)
+                     if r["action"] == "request.denied"
+                     and r["target"] == f"/files/{fid}"]
+    assert len(member_denied) == 2
+    assert all(r["detail"]["status"] == 409 for r in member_denied)
+    assert len(audit(AGENT, limit=100)) > len(member_before)
+    tenant_targets = [r["target"] for r in audit(ADMIN, limit=100)]
+    assert f"/files/{fid}" in tenant_targets
+    assert "/files/forged-id-123" in tenant_targets
+    # Plain-file denial stays agent-visible (tenant-shared), and
+    # m1 shapes (project_id ""/null on a material) resolve via the
+    # file row: hidden for non-members, visible for the member.
+    from app import observability
+    observability.record("tenant-a", "request.denied", f"/files/{plain}",
+                         {"status": 409, "method": "DELETE",
+                          "path": f"/files/{plain}", "reason": "x",
+                          "principal": {"kind": "tenant",
+                                        "agent_id": None}})
+    observability.record("tenant-a", "file.download", fid,
+                         {"project_id": ""})
+    observability.record("tenant-a", "file.download", fid,
+                         {"project_id": None})
+    rows2 = audit(AGENT2, limit=100)
+    assert fid not in json.dumps(rows2)
+    assert f"/files/{plain}" in [r["target"] for r in rows2]
+    assert fid in [r["target"] for r in audit(AGENT, limit=100)
+                   if r["action"] == "file.download"]
+    # Summary path: push both principals past the individual budget
+    # (5) on the archived delete, flush, and confirm the non-member
+    # window still does not move while the tenant gets file-scope
+    # summaries. A legacy mixed-route summary is hidden from agents
+    # too; a non-file summary stays visible.
+    before_summary = {n: audit(AGENT2, limit=n) for n in (1, 5, 100)}
+    for _ in range(7):
+        assert client.delete(f"/files/{fid}",
+                             headers=AGENT).status_code == 409
+        assert client.delete(f"/files/{fid}",
+                             headers=ADMIN).status_code == 409
+    from app import main
+    main._flush_denials(force=True)
+    observability.record(
+        "tenant-a", "request.denied.summary", "window:legacy",
+        {"suppressed": 4, "statuses": {"409": 3, "404": 1},
+         "routes": {"/files/{file_id}": 3, "/tasks/{task_id}": 1},
+         "principal": {"kind": "agent", "agent_id": "f1"}})
+    for n in (1, 5, 100):
+        assert audit(AGENT2, limit=n) == before_summary[n], n
+    tenant_summaries = [r for r in audit(ADMIN, limit=100)
+                        if r["action"] == "request.denied.summary"]
+    # (Counts may split if the 60s denial window rolls mid-test.)
+    assert any(r["detail"].get("route_scope") == "files"
+               and set(r["detail"]["routes"]) == {"/files/{file_id}"}
+               and r["detail"]["statuses"] == {"409": r["detail"]["suppressed"]}
+               for r in tenant_summaries)
+    assert any(r["target"] == "window:legacy"
+               for r in tenant_summaries)
+    observability.record(
+        "tenant-a", "request.denied.summary", "window:other",
+        {"suppressed": 2, "statuses": {"404": 2},
+         "routes": {"/tasks/{task_id}": 2}, "route_scope": "other",
+         "principal": {"kind": "agent", "agent_id": "f1"}})
+    assert "window:other" in [r["target"]
+                              for r in audit(AGENT2, limit=100)]
+    # m2: hand-inserted invalid-JSON detail must not 500 tenant or
+    # agent audit reads, and stays hidden from agents.
+    import sqlite3
+    conn = sqlite3.connect(config.DATABASE_PATH)
+    conn.execute(
+        "INSERT INTO audit_log (prev_hash, entry_hash, created_at,"
+        " actor, action, target, detail) VALUES"
+        " ('x', 'y', '2026-01-01T00:00:00+00:00', 'tenant-a',"
+        " 'file.download', ?, 'not-json{')", (fid,))
+    conn.commit()
+    conn.close()
+    tenant_rows = audit(ADMIN, limit=100)
+    assert any(r["detail"] == {"_unparseable_detail": True}
+               for r in tenant_rows)
+    assert fid not in json.dumps(audit(AGENT2, limit=100))
+    # Ex-member loses the denial entries with the material itself.
+    assert client.patch(f"/projects/{pid}", json={"archived": False},
+                        headers=ADMIN).status_code == 200
+    assert client.patch(f"/projects/{pid}", json={"agent_ids": []},
+                        headers=ADMIN).status_code == 200
+    assert fid not in json.dumps(audit(AGENT, limit=100))
+
+
 def test_web_url_non_unicast_and_embedded_ipv4_rejected(client):
     # B2-R: is_global alone accepts multicast and embedded-IPv4 forms.
     bad = [

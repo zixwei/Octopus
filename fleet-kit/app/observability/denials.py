@@ -9,7 +9,12 @@ DenialLimiter decides, per refused request, whether it gets an individual
 audit entry or is only counted. Counted requests are written as one
 request.denied.summary entry per bucket when its time window closes.
 
-Buckets (per fixed window of window_seconds):
+Buckets (per fixed window of window_seconds, and per route scope:
+"files" routes bucket separately from everything else, so a
+request.denied.summary never mixes file-route denials into counts an
+agent may see -- file-route summaries are hidden from agent audit
+reads because an aggregate cannot be attributed to one material,
+and non-file summary counts must not move with hidden file events):
 - unauthenticated requests: one bucket per source address, at most
   max_sources buckets; requests from further sources share one overflow
   bucket that is never logged individually;
@@ -23,7 +28,9 @@ in total. Hard bound per window, whatever an attacker does (any number of
 requests, any number of spoofed or rotated sources):
 
     entries <= max_individual + summaries
-    summaries <= max_sources + 1 + (number of principals that were refused)
+    summaries <= 2 * (max_sources + 1 + (number of principals refused))
+    (the factor 2 is the files/other route-scope split; the global
+    max_individual cap on individual entries is unchanged)
 
 The decision never rejects a request; it only decides how it is recorded.
 Rate limiting the requests themselves (429) is deliberately not done here:
@@ -51,10 +58,12 @@ def _iso(ts: float) -> str:
 
 
 class _Bucket:
-    def __init__(self, actor, principal, source, overflow=False):
+    def __init__(self, actor, principal, source, overflow=False,
+                 scope="other"):
         self.actor = actor
         self.principal = principal
         self.source = source
+        self.scope = scope
         self.overflow = overflow
         self.individual = 0
         self.suppressed = 0
@@ -104,31 +113,37 @@ class DenialLimiter:
         with self._lock:
             self._clear(None)
 
-    def decide(self, *, actor: str, principal: dict, source: str, status: int, route: str):
+    def decide(self, *, actor: str, principal: dict, source: str, status: int, route: str, scope: str = "other"):
         """Record one refused request.
 
         Returns (write_individual, summaries): write the request.denied entry
         only when write_individual is True; write every summary in summaries
         (they belong to windows that have just closed) in either case.
         """
+        if scope not in ("files", "other"):
+            scope = "other"
         unauthenticated = principal.get("kind") is None
         now = self.clock()
         with self._lock:
             summaries = self._roll(now, force=False)
             if unauthenticated:
-                key = ("unauthenticated", source)
+                key = ("unauthenticated", source, scope)
             else:
-                key = (actor, principal.get("kind"), principal.get("agent_id"))
+                key = (actor, principal.get("kind"),
+                       principal.get("agent_id"), scope)
             bucket = self._buckets.get(key)
             if bucket is None:
                 if unauthenticated and self._sources >= self.max_sources:
-                    key = ("unauthenticated", OVERFLOW_SOURCE)
+                    key = ("unauthenticated", OVERFLOW_SOURCE, scope)
                     bucket = self._buckets.get(key)
                     if bucket is None:
-                        bucket = _Bucket(actor, principal, OVERFLOW_SOURCE, overflow=True)
+                        bucket = _Bucket(actor, principal, OVERFLOW_SOURCE,
+                                         overflow=True, scope=scope)
                         self._buckets[key] = bucket
                 else:
-                    bucket = _Bucket(actor, principal, source if unauthenticated else None)
+                    bucket = _Bucket(actor, principal,
+                                     source if unauthenticated else None,
+                                     scope=scope)
                     self._buckets[key] = bucket
                     if unauthenticated:
                         self._sources += 1
@@ -181,6 +196,7 @@ class DenialLimiter:
             "routes": dict(sorted(b.routes.items())),
             "principal": b.principal,
             "overflow": b.overflow,
+            "route_scope": b.scope,
         }
         if b.principal.get("kind") is None:
             detail["source"] = b.source
