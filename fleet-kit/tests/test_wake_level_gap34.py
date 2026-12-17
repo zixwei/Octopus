@@ -62,10 +62,18 @@ def client():
     from app.main import app
     c = TestClient(app)
     for agent_id in ("console", "coder", "reviewer"):
-        r = c.post("/agents", json={"agent_id": agent_id, "name": agent_id,
-                                    "endpoint": f"http://{agent_id}"},
-                   headers=ADMIN)
-        assert r.status_code == 200, r.text
+        if agent_id == "console":
+            # Reserved system sender: seeded directly (F1r).
+            from app.messaging import now_iso
+
+            storage.insert_agent(agent_id, "tenant-a", agent_id,
+                                 f"http://{agent_id}", [],
+                                 "Pending", now_iso())
+        else:
+            r = c.post("/agents", json={"agent_id": agent_id, "name": agent_id,
+                                        "endpoint": f"http://{agent_id}"},
+                       headers=ADMIN)
+            assert r.status_code == 200, r.text
         admit_agent(c, "key-a", agent_id, account_ref=f"gap34-{agent_id}")
     return c
 
