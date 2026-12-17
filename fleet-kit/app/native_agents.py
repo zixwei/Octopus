@@ -440,7 +440,10 @@ def _strip_extra_closer_qualifier(value: str):
     return match.group(1).strip() or None
 
 
-_TRAILING_RESIDUE_RE = re.compile(r"[\s\"')\]}]+$")
+_TRAILING_RESIDUE_RE = re.compile(r"(?:[^\w]|_)+$")
+_SYMBOL_QUALIFIER_RE = re.compile(
+    r"^(.+?)((?:[^\w]|_)+)([^\W\d_]+)(?:(?:[^\w]|_)+)?$",
+    re.UNICODE)
 
 
 def _has_unmatched_closer(value: str) -> bool:
@@ -458,7 +461,29 @@ def _has_unmatched_closer(value: str) -> bool:
     return False
 
 
-def _qualifier_variants(value: str) -> set:
+def _strip_symbol_qualifier(value: str):
+    """Qualifier word with symbol residue on its left
+    (E1: "ChatGPT @OpenAI", "ChatGPT@OpenAI"). A plain
+    space separator is a bare qualifier word and never
+    strips here ("ChatGPT extra" stays legitimate), and
+    a possessive "'s" never strips ("Cursor's")."""
+    v = value.strip()
+    match = _SYMBOL_QUALIFIER_RE.match(v)
+    if not match:
+        return None
+    prefix, separator, qualifier = match.groups()
+    prefix = prefix.strip()
+    if not prefix or not prefix[-1].isalnum():
+        return None
+    if not any(not ch.isspace() for ch in separator):
+        return None
+    if qualifier.lower() == "s" and "'" in separator:
+        return None
+    return prefix
+
+
+def _qualifier_variants(value: str,
+                        guard_group_tail: bool = False) -> set:
     """Closure of qualifier-stripping readings: bracket/quote
     groups, extra-closer qualifier words (then further
     alphabetic qualifier words, "ChatGPT Open AI)"), each
@@ -474,10 +499,17 @@ def _qualifier_variants(value: str) -> set:
     closer ("ChatGPT OpenAI) (xAI" -> "ChatGPT OpenAI")
     still lets the qualifier word strip after it. The DP
     suffix check reuses this closure, so both paths share
-    the semantics."""
-    if not any(c in "()[]{}\"'"
-               or unicodedata.category(c)
-               in ("Ps", "Pe", "Pi", "Pf") for c in value):
+    the semantics. E1: trailing residue is any non-
+    alphanumeric run (ChatGPT OpenAI@ / OpenAI. / OpenAI!),
+    and a qualifier word tolerates symbol residue on its
+    left too (ChatGPT @OpenAI); digit tails never strip
+    (ChatGPT 4@ / Cursor7@ stay legitimate). E3: with
+    guard_group_tail (the placeholder-expanded reading,
+    where deleting "(" manufactures an unmatched closer),
+    a bare word after a closer never strips, so
+    "ChatGPT (OpenAI) extra" stays legitimate; the
+    qualifier-first reading keeps D3 chains."""
+    if all(c.isalnum() for c in value):
         return {value}
     seen = {(value, False)}
     queue = [(value, False)]
@@ -499,6 +531,9 @@ def _qualifier_variants(value: str) -> set:
         stripped = _strip_trailing_quote_qualifier(current)
         if stripped is not None:
             candidates.append((stripped, True))
+        stripped = _strip_symbol_qualifier(current)
+        if stripped is not None:
+            candidates.append((stripped, True))
         residue = _TRAILING_RESIDUE_RE.sub(
             "", current.translate(_BRACKET_TRANSLATE)).strip()
         if residue and residue != current.strip():
@@ -506,7 +541,12 @@ def _qualifier_variants(value: str) -> set:
         if extra_closer:
             match = _TRAILING_ALPHA_WORD_RE.match(current.strip())
             if match:
-                candidates.append((match.group(1).strip(), True))
+                prefix = match.group(1).strip()
+                if not (guard_group_tail and prefix
+                        and (prefix[-1] in ")]}"
+                             or unicodedata.category(prefix[-1])
+                             in ("Pe", "Pf"))):
+                    candidates.append((prefix, True))
         for candidate, flag in candidates:
             if (candidate and len(candidate) < len(current)
                     and (candidate, flag) not in seen):
@@ -695,6 +735,13 @@ def _compact_forms(product) -> set:
         return set()
     forms = set()
     seen_protected = set()
+
+    def add_candidate(cand):
+        for base in _expand_digit_readings(cand):
+            compact = _NON_ALNUM_RE.sub("", base)
+            for reading in _six_readings(compact):
+                forms.update(_equivalence_folds(reading))
+
     for raw in _multi_leet_variants(product):
         protected = _protect(raw, strip_pua=True)
         for piped in _fold_pipelines(protected):
@@ -705,13 +752,22 @@ def _compact_forms(product) -> set:
                 if protected2 in seen_protected:
                     continue
                 seen_protected.add(protected2)
+                # Qualifier-first reading (E3): bracket
+                # pairing is still intact, so a matched
+                # group plus a bare tail word never strips,
+                # while D3 extra-closer chains do.
+                for cand in _qualifier_variants(variant):
+                    for expanded in _expand_placeholders(
+                            _protect(cand)):
+                        add_candidate(expanded)
+                # Expanded reading: qualifier words carrying
+                # leet symbols strip after expansion, with
+                # the group-tail guard against the unmatched
+                # closer a deleted "(" manufactures (E3).
                 for expanded in _expand_placeholders(protected2):
-                    for cand in _qualifier_variants(expanded):
-                        for base in _expand_digit_readings(cand):
-                            compact = _NON_ALNUM_RE.sub("", base)
-                            for reading in _six_readings(compact):
-                                forms.update(
-                                    _equivalence_folds(reading))
+                    for cand in _qualifier_variants(
+                            expanded, guard_group_tail=True):
+                        add_candidate(cand)
     return {f for f in forms if f}
 
 
@@ -863,10 +919,10 @@ def _dp_suffix_strippable(suffix: str) -> bool:
     leet reading of the suffix."""
     if not suffix:
         return True
-    if not any(c in "()[]{}\"'"
-               or unicodedata.category(c)
-               in ("Ps", "Pe", "Pi", "Pf") for c in suffix):
-        return False
+    # E2: no bracket/quote pre-filter -- a bare qualifier
+    # word plus symbol residue (" AIBeta @@@") strips in
+    # enumeration, so the DP suffix check must run the
+    # same closure on it instead of returning False.
     bases = {suffix, _MULTI_LEET_RE.sub(
         lambda m: _MULTI_LEET_LETTER[m.lastgroup], suffix)}
     for base in bases:
