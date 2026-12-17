@@ -50,3 +50,16 @@ only, coordinator approves before dispatch.
   timestamp and 9 cards have no assignee, all excluded and listed
   separately. Verified dataset: 1224 rows (1118 crosswalk,
   52 telegram, 54 notion); unverified list kept apart, never counted.
+- Google Drive backfill check 2026-12-17 (Drive connector, connected):
+  searched fleet docs (name/fullText: fleet, division, task board,
+  handoff, health check, briefing, quota, dispatch). Found:
+  Agent-Fleet混合方案 (shared rules/division doc, 2026-11-03 to
+  11-21), 舰队体检报告（试点） (framework research report,
+  2026-11-04), FL-022-verification-report-2026-11-14.md (wuse
+  verification deliverable, date only, no dispatch/completion
+  timestamps), YPP division chart and Fleet-API sheet (no task
+  events). Drive holds rules and deliverables, not a task-event
+  ledger: no verifiable dispatched/completed/rework rows with
+  agent + timestamp, so 0 google-drive rows enter the verified
+  set. The FL-022 deliverable is listed unverified (date-only,
+  no dispatch record; already tracked via the Notion board).
