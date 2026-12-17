@@ -395,43 +395,134 @@ def test_native_reverse_substitution_matrix():
                     (variant, hex(code))
 
 
-# #304 wuse re-review residual on 9a6f570: B1 per-position dual
-# readings, B2 stray-closer qualifier, B3 NFKD/Dart divergence,
-# B4 Ps/Pe bracket repertoire, B5 leet siblings, B6 quote
-# qualifiers + multi-char leet, WK longest-alias key.
-FAIL304_B1B6_SPELLINGS = [
+# #304 wuse re-review residual B1-B6 on 9a6f570: per-position
+# leet map/delete/keep readings, extra-closer qualifier words,
+# NFKD fraction divergence, Unicode bracket pairs, leet
+# siblings, quote qualifiers and multi-character leet.
+FAIL304_B_SPELLINGS = [
+    # B1 mixed map/delete in one label.
     ("C+od\u20acx", "codex"), ("((ursor", "cursor"),
     ("Cod\u20acx (OpenAI", "codex"), ("@(hatGPT", "chatgpt"),
+    ("C7od3x", "codex"), ("cod37xcli", "codex"),
+    ("97rok", "grok"), ("ChatGP77", "chatgpt"),
+    # B2 extra closer with qualifier word.
     ("ChatGPT OpenAI)", "chatgpt"), ("Grok xAI]", "grok"),
+    ("Grok Bot)", "grok-bot"), ("ChatGPT Open AI)", "chatgpt"),
+    # B3 fraction/circled-digit insertion (NFKD divergence).
     ("C\u00bdursor", "cursor"), ("Chat\u00bdGPT", "chatgpt"),
-    ("Grok\u00bdBot", "grok-bot"), ("C\u2474ursor", "cursor"),
+    ("Grok\u00bdBot", "grok-bot"), ("C\u247dursor", "cursor"),
+    # B4 Unicode bracket qualifier pairs / unclosed.
     ("ChatGPT \u300aOpenAI\u300b", "chatgpt"),
     ("ChatGPT \u27e6OpenAI\u27e7", "chatgpt"),
     ("ChatGPT \u301aOpenAI\u301b", "chatgpt"),
     ("6r0k\u27e6xAI\u27e7", "grok"),
     ("ChatGPT \u300aOpenAI", "chatgpt"),
+    # B5 leet siblings.
     ("{ursor", "cursor"), ("[ursor", "cursor"),
-    ("Curs\u00b0r", "cursor"), ("Curs\u2218r", "cursor"),
-    ("\u00a9ur$0r", "cursor"), ("Cha\u2020GPT", "chatgpt"),
-    ("C#atGPT", "chatgpt"), ("Ch^tGPT", "chatgpt"),
-    ("Cur\u00dfor", "cursor"), ("Cod\u00a3x", "codex"),
-    ("Cur!sor", "cursor"), ("Gro\u2039", "grok"),
-    ("Gro\u00ab", "grok"),
+    ("Curs\u00b0r", "cursor"), ("\u00a9ur$0r", "cursor"),
+    ("Cha\u2020GPT", "chatgpt"), ("Cod\u00a3x", "codex"),
+    ("Cur\u00dfor", "cursor"), ("C#atGPT", "chatgpt"),
+    ("Ch^tGPT", "chatgpt"), ("Gro\u2039", "grok"),
+    ("Gro\u00ab", "grok"), ("C\u2218dex", "codex"),
+    ("Cursor A\u01c3", "cursor"), ("Cursor A\u2757", "cursor"),
+    # B6 quote qualifiers and multi-character leet.
     ('ChatGPT "OpenAI"', "chatgpt"),
     ("ChatGPT \u201cOpenAI\u201d", "chatgpt"),
     ("ChatGPT \u00abOpenAI\u00bb", "chatgpt"),
+    ("ChatGPT 'OpenAI'", "chatgpt"),
     ("Code><", "codex"), ("C()dex", "codex"),
     ("C|_|rs0r", "cursor"), ("C|-|atGPT", "chatgpt"),
     ("Gro|<", "grok"),
+    # WK: longest alias wins over the spaced short alias.
     ("Grok( Bot", "grok-bot"), ("Grok (Bot)", "grok-bot"),
-    ("Grok Bot)", "grok-bot"),
 ]
 
 
-def test_native_fail304_b1b6_spellings_recognized():
-    for spelling, key in FAIL304_B1B6_SPELLINGS:
+def test_native_fail304_b_spellings_recognized():
+    for spelling, key in FAIL304_B_SPELLINGS:
         assert native_agents.native_product_key(spelling) == key, spelling
-    for other in ("Cursor7", "ChatGPT 4", "ChatGPT4", "Codex6",
-                  "Ernest", "Gernot", "my cursor", "cursorly",
-                  "ChatGPT (OpenAI) extra", "cursor pro"):
+    for other in ("Cursor7", "Cursor77", "ChatGPT 4", "ChatGPT4",
+                  "ChatGPT 4)", "C#", "C++", "Ernest", "Gernot",
+                  "my cursor", "cursorly", "ChatGPT extra",
+                  "Cursor's Editor", "Muse", "Gemini"):
         assert native_agents.native_product_key(other) == "", other
+
+
+def test_native_fail304_b_matrices():
+    """Generated matrices behind B1-B5: leet replacement plus
+    leet-symbol insertion at every position, every Pe extra
+    closer, fraction insertion at every position, every Ps
+    unclosed qualifier."""
+    import unicodedata
+
+    aliases = {"chatgpt": "chatgpt", "codex": "codex",
+               "grok": "grok", "grokbot": "grok-bot",
+               "cursor": "cursor"}
+    leet = {"@": "a", "$": "s", "+": "t", "\u20ac": "e",
+            "!": "i", "(": "c", "\u00a7": "s", "<": "k",
+            "\u00a2": "c", "{": "c", "[": "c", "\u00a9": "c",
+            "\u00b0": "o", "\u2218": "o", "\u2020": "t",
+            "#": "h", "^": "a", "\u00df": "s", "\u00a3": "e",
+            "\u01c3": "i", "\u2757": "i", "\u2039": "k",
+            "\u00ab": "k", "|": "l"}
+    for alias, want in aliases.items():
+        for sym, letter in leet.items():
+            for i, ch in enumerate(alias):
+                if ch != letter:
+                    continue
+                replaced = alias[:i] + sym + alias[i + 1:]
+                assert native_agents.native_product_key(
+                    replaced) == want, replaced
+                for ins in leet:
+                    for j in range(len(replaced) + 1):
+                        variant = replaced[:j] + ins + replaced[j:]
+                        assert native_agents.native_product_key(
+                            variant) == want, variant
+    for code in range(0x110000):
+        ch = chr(code)
+        category = unicodedata.category(ch)
+        if category == "Pe":
+            assert native_agents.native_product_key(
+                f"ChatGPT OpenAI{ch}") == "chatgpt", hex(code)
+            assert native_agents.native_product_key(
+                f"Grok xAI{ch}") == "grok", hex(code)
+        elif category == "Ps":
+            assert native_agents.native_product_key(
+                f"ChatGPT {ch}OpenAI") == "chatgpt", hex(code)
+    fractions = [chr(c) for c in
+                 [0xBC, 0xBD, 0xBE] + list(range(0x2150, 0x215F))
+                 + [0x2189] + list(range(0x247D, 0x2488))
+                 + list(range(0x2491, 0x249C))]
+    assert len(fractions) == 41
+    for alias, want in aliases.items():
+        for ch in fractions:
+            for i in range(len(alias) + 1):
+                variant = alias[:i] + ch + alias[i:]
+                assert native_agents.native_product_key(
+                    variant) == want, variant
+
+
+def test_native_fail304_b_spellings_blocked_at_hub(hub):
+    # B1-B6 spellings at the entry points: handshake pending,
+    # retier to an API tier refused, for every native key.
+    for spelling, key in [
+            ("C+od\u20acx", "codex"), ("ChatGPT OpenAI)", "chatgpt"),
+            ("C\u00bdursor", "cursor"),
+            ("ChatGPT \u300aOpenAI\u300b", "chatgpt"),
+            ("{ursor", "cursor"), ('ChatGPT "OpenAI"', "chatgpt"),
+            ("Code><", "codex"), ("Grok( Bot", "grok-bot")]:
+        aid = AID_BY_KEY[key]
+        with storage.connect() as conn:
+            conn.execute(
+                "UPDATE agents SET product = ? "
+                "WHERE tenant_id = ? AND agent_id = ?",
+                (spelling, "tenant-a", aid))
+            conn.commit()
+        r = hub.patch(f"/agents/{aid}", headers=ADMIN,
+                      json={"response_tier": "near_realtime"})
+        assert r.status_code == 400, (spelling, r.text)
+        agents = {a["agent_id"]: a
+                  for a in hub.get("/agents", headers=ADMIN).json()}
+        hs = agents[aid]["native_handshake"]
+        assert hs["state"] == "pending", (spelling, hs)
+        assert hs["product_key"] == key, (spelling, hs)
