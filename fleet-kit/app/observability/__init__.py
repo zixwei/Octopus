@@ -55,10 +55,14 @@ def record(actor: str, action: str, target: str, detail: dict | None = None) -> 
     }
 
 
-def list_audit(limit: int = 100, actor: str | None = None) -> list:
+def list_audit(limit: int = 100, actor: str | None = None,
+               agent_id: str | None = None) -> list:
     """List audit entries, newest first. When actor is given, only that
-    tenant's entries are returned (T08: no cross-tenant audit reads)."""
-    return db.list_audit(limit=limit, actor=actor)
+    tenant's entries are returned (T08: no cross-tenant audit reads).
+    Agent keys pass agent_id: hidden project-material file.* entries
+    are filtered before LIMIT and chain fields are stripped (see
+    storage.list_audit)."""
+    return db.list_audit(limit=limit, actor=actor, agent_id=agent_id)
 
 
 def verify_chain(after_seq: int = 0, anchor_hash: str | None = None, batch: int = 1000) -> dict:
@@ -186,7 +190,8 @@ def principal(auth: dict) -> dict:
     return {"kind": auth.get("auth_kind"), "agent_id": auth.get("agent_id")}
 
 
-def correlate_task(tenant_id: str, task_id: str) -> dict:
+def correlate_task(tenant_id: str, task_id: str,
+                   agent_id: str | None = None) -> dict:
     """T09 check for one task: can every message, receipt and the current
     status be traced back to audit entries of this tenant?
 
@@ -210,7 +215,11 @@ def correlate_task(tenant_id: str, task_id: str) -> dict:
     if task is None:
         raise ValueError("task not found")
     messages = db.list_messages(task_id)
-    entries = db.list_audit_for_target(actor=tenant_id, target=task_id)
+    # Agent reads gather through the material-visibility filter so
+    # the returned audit_entries count can never include hidden
+    # material rows gathered by a colliding target (B1-R5口径).
+    entries = db.list_audit_for_target(actor=tenant_id, target=task_id,
+                                       agent_id=agent_id)
 
     sends, receipts = {}, {}
     created = None  # detail of the first task.create entry

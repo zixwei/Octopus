@@ -26,15 +26,22 @@ def is_all_alias(raw) -> bool:
     return str(raw or "").strip().lstrip("@").strip().lower() in ALL_MENTION_ALIASES
 
 
-def has_all_mention(text: str, explicit=None) -> bool:
-    """True when explicit mentions or the text itself carry an @all token."""
-    if any(is_all_alias(raw) for raw in (explicit or [])):
-        return True
+def strip_non_mention_spans(text) -> str:
+    """Text with code spans, URLs and emails blanked: @tokens inside
+    them never count as mentions (shared by services and the policy
+    gate so the two parsers cannot drift)."""
     cleaned = _FENCED_CODE_RE.sub(" ", text or "")
     cleaned = _INLINE_CODE_RE.sub(" ", cleaned)
     cleaned = _URL_RE.sub(" ", cleaned)
     cleaned = _EMAIL_RE.sub(" ", cleaned)
-    return bool(_ALL_TEXT_RE.search(cleaned))
+    return cleaned
+
+
+def has_all_mention(text: str, explicit=None) -> bool:
+    """True when explicit mentions or the text itself carry an @all token."""
+    if any(is_all_alias(raw) for raw in (explicit or [])):
+        return True
+    return bool(_ALL_TEXT_RE.search(strip_non_mention_spans(text)))
 
 
 def expand_all(member_ids, sender_id, already=()) -> list[str]:

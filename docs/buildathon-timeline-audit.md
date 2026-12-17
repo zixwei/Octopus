@@ -23,7 +23,7 @@
 | `heartbeat_history[]` | 心跳历史拍: `seq/at/role/status/status_label/attempt_id/task_id/lease_expires/progress`, 按 seq 升序 |
 | `ack_summary` | `total/acked/pending/undelivered/first_ack_latency_seconds` + 投递明细 |
 | `result` | 最近一次 delivered/accepted/rework + fleet 状态 + 交接快照摘要 |
-| `audit_summary` | 审计条数 / 最新 seq / 动作清单 / 最近 50 条 (seq/action/target/时间/principal) |
+| `audit_summary` | 审计条数 / 动作清单 / 最近 50 条 (action/target/时间/principal); 最新 seq 与条目 seq 仅租户 key 可见, agent 视图不返回链字段且审计行先按项目材料可见性过滤 (与 GET /audit 同口径) |
 | `cost_summary` | `total_cents/by_tier/count` (hub_metered 旧行并入 hub_measured) |
 | `gaps[]` | 数据缺口明示, 见下 |
 

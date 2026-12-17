@@ -41,6 +41,8 @@ class Agent {
     this.leaseExpiresAt,
     this.leaseTaskId = '',
     this.leaseAttemptId = '',
+    this.heartbeatStatus = '',
+    this.heartbeatAt,
     this.lastSeenAt,
     this.subscriptionStatus = '',
     this.subscriptionExpiresAt,
@@ -116,6 +118,9 @@ class Agent {
   final DateTime? leaseExpiresAt;
   final String leaseTaskId;
   final String leaseAttemptId;
+  /// Hub fleet 心跳状态 (G-35): working/blocked/idle/done/lost, 旧 Hub 缺失为空。
+  final String heartbeatStatus;
+  final DateTime? heartbeatAt;
   final DateTime? lastSeenAt;
   /// GET /agents 派生字段, 取值以 Hub 为准 (valid / missing / expired / ...), 缺失为空串。
   final String subscriptionStatus;
@@ -137,6 +142,8 @@ class Agent {
       leaseExpiresAt: _parseDateTime(json['lease_expires_at']),
       leaseTaskId: readString(json, 'lease_task_id') ?? '',
       leaseAttemptId: readString(json, 'lease_attempt_id') ?? '',
+      heartbeatStatus: readString(json, 'heartbeat_status') ?? '',
+      heartbeatAt: _parseDateTime(json['heartbeat_at']),
       lastSeenAt: _parseDateTime(json['last_seen_at']),
       subscriptionStatus: readString(json, 'subscription_status') ?? '',
       subscriptionExpiresAt: _parseDateTime(json['subscription_expires_at']),
@@ -176,6 +183,8 @@ class Agent {
         'lease_expires_at': leaseExpiresAt?.toIso8601String(),
         'lease_task_id': leaseTaskId,
         'lease_attempt_id': leaseAttemptId,
+        'heartbeat_status': heartbeatStatus,
+        'heartbeat_at': heartbeatAt?.toIso8601String(),
         'last_seen_at': lastSeenAt?.toIso8601String(),
         'subscription_status': subscriptionStatus,
         'subscription_expires_at': subscriptionExpiresAt?.toIso8601String(),
@@ -1767,6 +1776,8 @@ class SharedFile {
     this.sha256 = '',
     this.uploadedByKind = '',
     this.uploadedByAgentId,
+    this.projectId,
+    this.sourceUrl = '',
     this.createdAt,
   });
 
@@ -1779,7 +1790,11 @@ class SharedFile {
   /// tenant (程序端上传) / agent (某个 agent 上传)。
   final String uploadedByKind;
   final String? uploadedByAgentId;
+  final String? projectId;
+  final String sourceUrl;
   final DateTime? createdAt;
+
+  bool get isWeb => sourceUrl.isNotEmpty;
 
   /// 上传者显示名: agent 显示 agent_id, 程序端显示「我」。
   String get uploaderLabel {
@@ -1797,6 +1812,8 @@ class SharedFile {
       sha256: readString(json, 'sha256') ?? '',
       uploadedByKind: readString(json, 'uploaded_by_kind') ?? '',
       uploadedByAgentId: readString(json, 'uploaded_by_agent_id'),
+      projectId: readString(json, 'project_id'),
+      sourceUrl: readString(json, 'source_url') ?? '',
       createdAt: _parseDateTime(json['created_at']),
     );
   }

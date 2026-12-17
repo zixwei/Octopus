@@ -89,7 +89,16 @@ def test_assignee_drives_its_task(client):
 def test_creator_may_cancel_but_not_progress(client):
     task_id = _task_by_orch(client)
     assert _status(client, task_id, "working", ORCH).status_code == 403
-    assert _status(client, task_id, "cancelled", ORCH).status_code == 200
+    # Cancel is CONFIRM tier for agent credentials: grant, then retry.
+    r = _status(client, task_id, "cancelled", ORCH)
+    assert r.status_code == 403
+    approval_id = r.json()["detail"]["approval_id"]
+    assert client.post(f"/approvals/{approval_id}/approve",
+                       headers=ADMIN, json={}).status_code == 200
+    r = client.post(f"/tasks/{task_id}/status", headers=ORCH,
+                    json={"status": "cancelled",
+                          "approval_id": approval_id})
+    assert r.status_code == 200
 
 
 def test_unrelated_agent_refused(client):

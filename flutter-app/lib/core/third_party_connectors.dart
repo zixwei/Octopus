@@ -24,6 +24,28 @@ import 'l10n.dart';
 ///   令牌备路, 旧连接兼容不迁移。Slack 走令牌直连官方探活接口。
 /// - 邮箱连接器当前只做连接与账号状态: 令牌不发 Hub, agent 还不能
 ///   经 Octopus 读邮件, 页面文案如实标注, 不冒充已打通。
+/// - 第 2 批协作 (Dropbox/Airtable/Jira/Linear/Asana/Trello/GitLab/
+///   Figma) 走各家官方 API + 用户自带令牌校验; Jira 需站点+邮箱+
+///   令牌、Trello 需 API Key+Token, 按 keyHelp 的格式整串粘贴,
+///   整串只存本机安全存储。Canva 官方 Connect API/MCP 只走 OAuth
+///   且需先注册 Developer Portal 应用, 无个人密钥自带路, 标
+///   comingSoon, 不收 client secret。第 2 批 8 家校验必须解析到
+///   稳定账号 id 才落盘 (200+坏形状 fail-closed), 去重以稳定 id
+///   为键, label 只作展示 (同名不覆盖, 改名不重复)。新 9 家暂不放品牌 logo
+///   (官方合规资产未逐家核准前宁可不放, 页面用默认图标)。
+/// - 第 3 批 CRM/云/DevOps (Salesforce/HubSpot/Vercel/AWS/Azure/
+///   GCP/Sentry) 同样必须解析到服务器确认的稳定 id 才落盘
+///   (organization_id / portalId / user 或 team id / STS Account /
+///   服务器返回的 tenantId+subscriptionId / 首个可见 projectId /
+///   org slug), 200+坏形状一律拒绝且零落盘, label 只作展示;
+///   GCP 无可见项目无法区分账号, 拒绝保存不合成共享身份。
+///   多字段凭据 (Salesforce/AWS/Azure) 按 keyHelp 的 JSON 整串
+///   粘贴, 整串只存本机安全存储。7 家暂不放品牌 logo。
+/// - 第 5 批 AI 媒体 (ElevenLabs/Kling/Replicate/Hugging Face)
+///   同样必须解析到稳定 id 才落盘 (user_id / AccessKey 哈希 /
+///   username / name), 展示名回退 (套餐/name/fullname/email)
+///   只作展示绝不作身份; Runway 官方无稳定 id、Suno 无官方
+///   公开 API, 均标 comingSoon, 已存条目仍可列出逐个删除。
 
 enum ThirdPartyAuthKind {
   /// 填密钥/令牌即可真连 (已实现校验)。
@@ -163,78 +185,253 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
         tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
   ),
   ThirdPartyConnectorDef(
-    id: 'salesforce',
-    name: 'Salesforce',
-    description: tr('CRM 客户与商机'),
+    id: 'dropbox',
+    name: 'Dropbox',
+    description: tr('文件与共享文件夹'),
     authKind: ThirdPartyAuthKind.apiKey,
-    keyHint: tr('Salesforce 凭据 JSON'),
-    keyHelp: tr('Salesforce 官方 OAuth 没有单把密钥: 访问令牌必须和实例地址成对。') +
-        tr('粘贴一行 JSON: {"instance_url":"https://你的域名.my.salesforce.com",') +
-        tr('"access_token":"..."}。令牌在 Salesforce 官方 OAuth 流程里获取, ') +
-        tr('有效期较短, 过期后重新粘贴。官方 OAuth 一键登录需要先注册 Connected App, 后续支持。') +
+    keyHint: tr('Dropbox 访问令牌'),
+    keyHelp:
+        tr('在 dropbox.com/developers/apps 新建 app, 在 app 的 Settings ') +
+        tr('页用 Generated access token 生成访问令牌后粘贴到这里。') +
+        tr('这种令牌短期有效 (约 4 小时), 过期后重新生成再粘贴; ') +
+        tr('官方 OAuth 一键登录需要先注册应用, 后续支持。') +
         tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
   ),
   ThirdPartyConnectorDef(
-    id: 'hubspot',
-    name: 'HubSpot',
-    description: tr('CRM 联系人与营销'),
+    id: 'airtable',
+    name: 'Airtable',
+    description: tr('表格数据库与记录'),
     authKind: ThirdPartyAuthKind.apiKey,
-    keyHint: tr('HubSpot Private App 令牌'),
-    keyHelp: tr('在 HubSpot 设置的 Integrations > Private Apps 里新建 private app, ') +
-        tr('勾上 account-info 读取权限, 复制 access token (pat- 开头) 粘贴到这里。') +
+    keyHint: tr('Airtable Personal Access Token'),
+    keyHelp:
+        tr('在 airtable.com/create/tokens 创建 Personal Access Token, ') +
+        tr('勾选需要的权限和 base (建议含 user.email:read, 连上显示邮箱) ') +
+        tr('后粘贴到这里。') +
         tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
   ),
   ThirdPartyConnectorDef(
-    id: 'vercel',
-    name: 'Vercel',
-    description: tr('部署与项目'),
+    id: 'jira',
+    name: 'Jira',
+    description: tr('项目、Issue 与看板 (Jira Cloud)'),
     authKind: ThirdPartyAuthKind.apiKey,
-    keyHint: tr('Vercel Access Token'),
-    keyHelp: tr('在 Vercel 的 Account Settings > Tokens 里新建 token 后粘贴到这里。') +
-        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
+    keyHint: tr('站点|邮箱|API 令牌'),
+    keyHelp:
+        tr('在 id.atlassian.com/manage-profile/security/api-tokens ') +
+        tr('创建 API 令牌, 按「站点|邮箱|API 令牌」格式粘贴, 如 ') +
+        tr('your-site.atlassian.net|you@example.com|令牌。') +
+        tr('只支持 Jira Cloud (atlassian.net 站点); ') +
+        tr('整串只存在这台电脑的安全存储里, 不会发给 Hub。'),
   ),
   ThirdPartyConnectorDef(
-    id: 'aws',
-    name: 'AWS',
-    description: tr('云服务与基础设施'),
+    id: 'linear',
+    name: 'Linear',
+    description: tr('Issue、项目与周期'),
     authKind: ThirdPartyAuthKind.apiKey,
-    keyHint: tr('AWS 凭据 JSON'),
-    keyHelp: tr('AWS 没有单把密钥: Access Key 与 Secret 必须成对, 优先用短期凭据。') +
-        tr('粘贴一行 JSON: {"access_key_id":"AKIA...","secret_access_key":"...",') +
-        tr('"session_token":"可选","region":"us-east-1"}。校验只向官方 STS 问一次身份, ') +
-        tr('不创建不修改任何资源。密钥只存在这台电脑的安全存储里, 不会发给 Hub。'),
-  ),
-  ThirdPartyConnectorDef(
-    id: 'azure',
-    name: 'Azure',
-    description: tr('云服务与订阅'),
-    authKind: ThirdPartyAuthKind.apiKey,
-    keyHint: tr('Azure 服务主体 JSON'),
-    keyHelp: tr('Azure 没有单把密钥: 服务主体需要租户、应用、密钥与订阅四项。') +
-        tr('粘贴一行 JSON: {"tenant_id":"...","client_id":"...",') +
-        tr('"client_secret":"...","subscription_id":"..."}。') +
-        tr('校验先向 Microsoft 官方登录服务换令牌, 再只读查一次订阅。') +
+    keyHint: tr('Linear Personal API Key'),
+    keyHelp:
+        tr('在 Linear 的 Settings > Account > Security & access ') +
+        tr('里创建 Personal API Key 后粘贴到这里。') +
         tr('密钥只存在这台电脑的安全存储里, 不会发给 Hub。'),
   ),
   ThirdPartyConnectorDef(
-    id: 'gcp',
-    name: 'Google Cloud',
-    description: tr('云服务与项目'),
+    id: 'asana',
+    name: 'Asana',
+    description: tr('任务与项目'),
     authKind: ThirdPartyAuthKind.apiKey,
-    keyHint: tr('Google Cloud OAuth 访问令牌'),
-    keyHelp: tr('粘贴 Google OAuth 访问令牌 (access token) 连接: ') +
-        tr('可用 gcloud auth print-access-token 获取, 有效期较短, 过期后重新粘贴。') +
-        tr('服务账号 JSON 密钥需要签名换令牌, 即将支持, 现在不要粘贴服务账号 JSON。') +
+    keyHint: tr('Asana Personal Access Token'),
+    keyHelp:
+        tr('在 Asana 的 My settings > Apps > Manage Developer Apps ') +
+        tr('里 Create new token, 复制 Personal Access Token 粘贴到这里。') +
         tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
   ),
   ThirdPartyConnectorDef(
-    id: 'sentry',
-    name: 'Sentry',
-    description: tr('错误监控与问题'),
+    id: 'trello',
+    name: 'Trello',
+    description: tr('看板、列表与卡片'),
     authKind: ThirdPartyAuthKind.apiKey,
-    keyHint: tr('Sentry Auth Token'),
-    keyHelp: tr('在 Sentry 的 Settings 里新建 Auth Token, 勾上 org:read 权限后粘贴到这里。') +
-        tr('目前只连 sentry.io 云端, 自托管实例即将支持。') +
+    keyHint: tr('API Key|Token'),
+    keyHelp:
+        tr('在 trello.com/power-ups/admin 新建 Power-Up 拿到 API Key, ') +
+        tr('再在同一页生成 Token, 按「API Key|Token」格式粘贴。') +
+        tr('校验时按 Trello 官方方式把 Key 与 Token 发给 api.trello.com; ') +
+        tr('整串只存在这台电脑的安全存储里, 不会发给 Hub。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'gitlab',
+    name: 'GitLab',
+    description: tr('仓库、Issue 与 MR (gitlab.com)'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: tr('GitLab Personal Access Token'),
+    keyHelp:
+        tr('在 gitlab.com/-/user_settings/personal_access_tokens ') +
+        tr('创建 Personal Access Token (建议勾 read_api) 后粘贴到这里。') +
+        tr('只支持 gitlab.com, 自建实例后续支持。') +
+        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'figma',
+    name: 'Figma',
+    description: tr('设计文件与评论'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: tr('Figma Personal Access Token'),
+    keyHelp:
+        tr('在 Figma 的 Settings > Security > Personal access tokens ') +
+        tr('里生成令牌 (建议勾 current_user:read) 后粘贴到这里。') +
+        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'canva',
+    name: 'Canva',
+    description: tr('设计与品牌模板 (官方 OAuth 待接入)'),
+    authKind: ThirdPartyAuthKind.comingSoon,
+    keyHelp:
+        tr('Canva 官方 Connect API 与 MCP 只走 OAuth, 没有个人 API ') +
+        tr('密钥自带路; 需要先在 Developer Portal 注册应用并配置回调 ') +
+        tr('才能一键登录, 接入前还不能连接, 不要把 client secret 填进来。'),
+  ),
+  // CRM/云/DevOps 第 3 批: 只走官方 API 校验, 官方 logo 未合规
+      // 打包前不放图, 页面用默认图标。
+      ThirdPartyConnectorDef(
+        id: 'salesforce',
+        name: 'Salesforce',
+        description: tr('CRM 客户与商机'),
+        authKind: ThirdPartyAuthKind.apiKey,
+        keyHint: tr('Salesforce 凭据 JSON'),
+        keyHelp: tr('Salesforce 官方 OAuth 没有单把密钥: 访问令牌必须和实例地址成对。') +
+            tr('粘贴一行 JSON: {"instance_url":"https://你的域名.my.salesforce.com",') +
+            tr('"access_token":"..."}。令牌在 Salesforce 官方 OAuth 流程里获取, ') +
+            tr('有效期较短, 过期后重新粘贴。官方 OAuth 一键登录需要先注册 Connected App, 后续支持。') +
+            tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
+      ),
+      ThirdPartyConnectorDef(
+        id: 'hubspot',
+        name: 'HubSpot',
+        description: tr('CRM 联系人与营销'),
+        authKind: ThirdPartyAuthKind.apiKey,
+        keyHint: tr('HubSpot Private App 令牌'),
+        keyHelp:
+            tr('在 HubSpot 设置的 Integrations > Private Apps 里新建 private app, ') +
+                tr('勾上 account-info 读取权限, 复制 access token (pat- 开头) 粘贴到这里。') +
+                tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
+      ),
+      ThirdPartyConnectorDef(
+        id: 'vercel',
+        name: 'Vercel',
+        description: tr('部署与项目'),
+        authKind: ThirdPartyAuthKind.apiKey,
+        keyHint: tr('Vercel Access Token'),
+        keyHelp: tr('在 Vercel 的 Account Settings > Tokens 里新建 token 后粘贴到这里。') +
+            tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
+      ),
+      ThirdPartyConnectorDef(
+        id: 'aws',
+        name: 'AWS',
+        description: tr('云服务与基础设施'),
+        authKind: ThirdPartyAuthKind.apiKey,
+        keyHint: tr('AWS 凭据 JSON'),
+        keyHelp: tr('AWS 没有单把密钥: Access Key 与 Secret 必须成对, 优先用短期凭据。') +
+            tr('粘贴一行 JSON: {"access_key_id":"AKIA...","secret_access_key":"...",') +
+            tr('"session_token":"可选","region":"us-east-1"}。校验只向官方 STS 问一次身份, ') +
+            tr('不创建不修改任何资源。密钥只存在这台电脑的安全存储里, 不会发给 Hub。'),
+      ),
+      ThirdPartyConnectorDef(
+        id: 'azure',
+        name: 'Azure',
+        description: tr('云服务与订阅'),
+        authKind: ThirdPartyAuthKind.apiKey,
+        keyHint: tr('Azure 服务主体 JSON'),
+        keyHelp: tr('Azure 没有单把密钥: 服务主体需要租户、应用、密钥与订阅四项。') +
+            tr('粘贴一行 JSON: {"tenant_id":"...","client_id":"...",') +
+            tr('"client_secret":"...","subscription_id":"..."}。') +
+            tr('校验先向 Microsoft 官方登录服务换令牌, 再只读查一次订阅。') +
+            tr('密钥只存在这台电脑的安全存储里, 不会发给 Hub。'),
+      ),
+      ThirdPartyConnectorDef(
+        id: 'gcp',
+        name: 'Google Cloud',
+        description: tr('云服务与项目'),
+        authKind: ThirdPartyAuthKind.apiKey,
+        keyHint: tr('Google Cloud OAuth 访问令牌'),
+        keyHelp: tr('粘贴 Google OAuth 访问令牌 (access token) 连接: ') +
+            tr('可用 gcloud auth print-access-token 获取, 有效期较短, 过期后重新粘贴。') +
+            tr('服务账号 JSON 密钥需要签名换令牌, 即将支持, 现在不要粘贴服务账号 JSON。') +
+            tr('令牌需要至少能看到一个项目才能区分账号。') +
+            tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
+      ),
+      ThirdPartyConnectorDef(
+        id: 'sentry',
+        name: 'Sentry',
+        description: tr('错误监控与问题'),
+        authKind: ThirdPartyAuthKind.apiKey,
+        keyHint: tr('Sentry Auth Token'),
+        keyHelp:
+            tr('在 Sentry 的 Settings 里新建 Auth Token, 勾上 org:read 权限后粘贴到这里。') +
+                tr('目前只连 sentry.io 云端, 自托管实例即将支持。') +
+                tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
+      ),
+      // AI 媒体第 5 批: 只走官方 API 探活校验, 官方 logo 未合规
+  // 打包前不放图, 页面用默认图标。
+  // Runway 官方 organization 响应没有稳定账号 id, 剩余额度是可变
+  // 业务属性不能当账号身份 (多账号会互相覆盖/重复), 官方给出
+  // 稳定 id 前先占位即将支持; 已存条目仍可列出逐个删除 (见 _connection)。
+  ThirdPartyConnectorDef(
+    id: 'runway',
+    name: 'Runway',
+    description: tr('AI 视频生成 (官方 API 无稳定账号标识, 暂未开放连接)'),
+    authKind: ThirdPartyAuthKind.comingSoon,
+    keyHelp: tr('Runway 官方 organization 接口不返回稳定账号标识, ') +
+        tr('剩余额度会变, 不能用来区分多个账号; 为免多账号互相覆盖, ') +
+        tr('这里先占位, 官方提供稳定标识后再开放连接。') +
+        tr('此前已连接的条目仍在下方列出, 可逐个断开删除。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'elevenlabs',
+    name: 'ElevenLabs',
+    description: tr('AI 配音与语音生成 (官方 API)'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: tr('ElevenLabs API 密钥'),
+    keyHelp: tr('在 elevenlabs.io 的 API Keys 页生成密钥后粘贴到这里, ') +
+        tr('连接时用官方 user 接口校验。') +
+        tr('密钥只存在这台电脑的安全存储里, 不会发给 Hub。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'suno',
+    name: 'Suno',
+    description: tr('AI 音乐生成 (官方公开 API 未开放)'),
+    authKind: ThirdPartyAuthKind.comingSoon,
+    keyHelp: tr('Suno 官方 API 目前只有 platform.suno.com 合作方内测, ') +
+        tr('没有公开文档和自助密钥, 这里先占位; ') +
+        tr('不接非官方逆向接口, 官方公开后再开放连接。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'kling',
+    name: 'Kling',
+    description: tr('AI 视频生成 (官方 API)'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: 'AccessKey:SecretKey',
+    keyHelp: tr('在 Kling 开发者后台拿到 Access Key 和 Secret Key 后, ') +
+        tr('按 AccessKey:SecretKey 的格式粘贴到这里 (中间一个英文冒号), ') +
+        tr('连接时本机按官方规则签 JWT 再校验, 不发给第三方。') +
+        tr('密钥只存在这台电脑的安全存储里, 不会发给 Hub。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'replicate',
+    name: 'Replicate',
+    description: tr('AI 模型运行平台 (官方 API)'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: tr('Replicate API 令牌'),
+    keyHelp: tr('在 replicate.com 的 API tokens 页生成令牌后粘贴到这里, ') +
+        tr('连接时用官方 account 接口校验并显示账号名。') +
+        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'hugging-face',
+    name: 'Hugging Face',
+    description: tr('模型与数据集平台 (官方 API)'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: tr('Hugging Face 访问令牌'),
+    keyHelp: tr('在 huggingface.co/settings/tokens 生成访问令牌后粘贴到这里, ') +
+        tr('只读任务用 Read 令牌即可, 连接时用官方 whoami 接口校验。') +
         tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
   ),
 ];
@@ -265,6 +462,7 @@ class ThirdPartyAccount {
   const ThirdPartyAccount({
     required this.accountId,
     this.accountLabel,
+    this.stableId,
     this.connectedAt,
     this.baseUrl,
   });
@@ -275,6 +473,11 @@ class ThirdPartyAccount {
   /// 校验时对方返回的账号标识 (GitHub 登录名 / 工作区名 / 邮箱等),
   /// 只用于展示"连的是谁", 不是密钥。
   final String? accountLabel;
+
+  /// 对方官方账号的稳定 id (如 Dropbox account_id / Jira
+  /// 站点|accountId), 只作去重键, 不是密钥。旧记录可为空,
+  /// 重连时按 label 唯一匹配迁移补上。
+  final String? stableId;
   final DateTime? connectedAt;
   final String? baseUrl;
 
@@ -356,9 +559,78 @@ class FlutterSecureSecretStore implements SecretStore {
       (await _storage.readAll()).keys.toList();
 }
 
-/// 拿密钥向对方验一次, 返回账号标识 (可为空); 失败抛
+/// 校验通过的账号身份: [label] 只作展示, [stableId] 作去重键。
+class ThirdPartyVerifiedIdentity {
+  const ThirdPartyVerifiedIdentity({this.label, this.stableId});
+
+  final String? label;
+  final String? stableId;
+}
+
+/// label 清洗: 控制/零宽/BOM 字符换空格, 空白折叠, 上限 128
+/// 个字符 (按 runes 截, 不劈代理对); 清完为空返回 null。
+String? cleanThirdPartyLabel(String? raw) {
+  if (raw == null) return null;
+  String cleaned = raw.replaceAll(
+    RegExp(r'[\u0000-\u001F\u007F-\u009F\u200B-\u200D\uFEFF]'),
+    ' ',
+  );
+  cleaned = cleaned.replaceAll(RegExp(r'\s+'), ' ').trim();
+  if (cleaned.isEmpty) return null;
+  if (cleaned.runes.length > 128) {
+    cleaned = String.fromCharCodes(cleaned.runes.take(128)).trim();
+  }
+  return cleaned.isEmpty ? null : cleaned;
+}
+
+/// 稳定 id 清洗: 空白/控制/零宽/BOM 一律视为无效 (返回 null),
+/// 不做修剪后接受, 防幽灵身份与去重键分叉。
+String? cleanThirdPartyStableId(String? raw) {
+  if (raw == null) return null;
+  if (raw.isEmpty || raw.length > 256) return null;
+  if (raw.contains(
+    RegExp(r'[\s\u0000-\u001F\u007F-\u009F\u200B-\u200D\uFEFF]'),
+  )) {
+    return null;
+  }
+  return raw;
+}
+
+/// 旧构建 identity 存储键回退: 只认真稳定 id 格式。未合入的
+/// 第 5 批旧构建对 Replicate/Hugging Face 把展示值 (name/
+/// fullname/email) 写进了 identity, 无条件回退会让同显示名的
+/// 异账号按 stableId 命中并覆盖旧条目密钥 (wuse B3)。只有
+/// ElevenLabs (elevenlabs:user:<user_id>) 与 Kling
+/// (kling:ak:sha256:<64 位小写 hex>) 的旧 identity 是真稳定
+/// id 且带家族前缀; 其余家族/格式一律当无 stableId, 旧条目
+/// 走凭据证明收编 (同密钥/AK 哈希), 换密钥则新增条目、旧
+/// 条目保留可删, 不丢数据。跨家族前缀同样不认。
+String? legacyIdentityStableId(String defId, String? raw) {
+  final String? value = cleanThirdPartyStableId(raw);
+  if (value == null) return null;
+  if (defId == 'elevenlabs') {
+    const String prefix = 'elevenlabs:user:';
+    return value.startsWith(prefix) && value.length > prefix.length
+        ? value
+        : null;
+  }
+  if (defId == 'kling') {
+    return RegExp(r'^kling:ak:sha256:[0-9a-f]{64}$').hasMatch(value)
+        ? value
+        : null;
+  }
+  return null;
+}
+
+/// 凭据里不许有空白/控制/零宽/BOM 字符 (粘贴带入的隐形字符
+/// 本地就拒, 不靠服务器报错)。
+bool hasBadCredentialChars(String value) => value.contains(
+      RegExp(r'[\s\u0000-\u001F\u007F-\u009F\u200B-\u200D\uFEFF]'),
+    );
+
+/// 拿密钥向对方验一次, 返回账号身份; 失败抛
 /// [ThirdPartyConnectException]。
-typedef ThirdPartyVerifier = Future<String?> Function(
+typedef ThirdPartyVerifier = Future<ThirdPartyVerifiedIdentity> Function(
   ThirdPartyConnectorDef def,
   String key,
 );
@@ -400,7 +672,15 @@ class ThirdPartyConnectorStore {
 
                 return ThirdPartyAccount(
                   accountId: text('id') ?? '',
-                  accountLabel: text('label'),
+                  accountLabel: cleanThirdPartyLabel(text('label')),
+                  // 未合入的第 5 批旧构建把身份存在 identity
+                  // 键下, 但 Replicate/HF 存的是展示值: 回退只
+                  // 认带家族前缀的真稳定 id (见
+                  // legacyIdentityStableId), 展示值绝不当身份。
+                  // 下次写入只写 stableId, 同一条目原地迁移,
+                  // 不产生双份记录。
+                  stableId: cleanThirdPartyStableId(text('stableId')) ??
+                      legacyIdentityStableId(def.id, text('identity')),
                   connectedAt: DateTime.tryParse(text('at') ?? ''),
                   baseUrl: text('baseUrl'),
                 );
@@ -422,7 +702,8 @@ class ThirdPartyConnectorStore {
     return <ThirdPartyAccount>[
       ThirdPartyAccount(
         accountId: 'legacy',
-        accountLabel: await _secrets.read(_labelKey(def.id)),
+        accountLabel:
+            cleanThirdPartyLabel(await _secrets.read(_labelKey(def.id))),
         connectedAt: DateTime.tryParse(at ?? ''),
         baseUrl: await _secrets.read(_urlKey(def.id)),
       ),
@@ -441,6 +722,7 @@ class ThirdPartyConnectorStore {
               (ThirdPartyAccount a) => <String, Object?>{
                 'id': a.accountId,
                 if (a.accountLabel != null) 'label': a.accountLabel,
+                if (a.stableId != null) 'stableId': a.stableId,
                 if (a.connectedAt != null)
                   'at': a.connectedAt!.toIso8601String(),
                 if (a.baseUrl != null) 'baseUrl': a.baseUrl,
@@ -505,8 +787,10 @@ class ThirdPartyConnectorStore {
   Future<ThirdPartyConnection> _connection(
     ThirdPartyConnectorDef def,
   ) async {
-    final List<ThirdPartyAccount> accounts =
-        def.canConnect ? await _readAccounts(def) : <ThirdPartyAccount>[];
+    // comingSoon 只挡新增连接, 不挡存量条目的展示与逐个断开
+    // 删除: 降级前已存的账号 (如 Runway) 不能变成看不见删不掉
+    // 的孤儿密钥。readKey 仍对 comingSoon 返回 null。
+    final List<ThirdPartyAccount> accounts = await _readAccounts(def);
     return ThirdPartyConnection(
       def: def,
       accounts: accounts,
@@ -575,8 +859,18 @@ class ThirdPartyConnectorStore {
     if (key.isEmpty) {
       throw ThirdPartyConnectException(tr('请先粘贴密钥'));
     }
-    final String? label = await _verifier(def, key);
-    return _saveAccount(def, key, label: label);
+    if (hasBadCredentialChars(key)) {
+      throw ThirdPartyConnectException(
+        trf('{0} 拒绝了这个密钥, 请确认密钥没填错、没过期', <Object?>[def.name]),
+      );
+    }
+    final ThirdPartyVerifiedIdentity identity = await _verifier(def, key);
+    return _saveAccount(
+      def,
+      key,
+      label: identity.label,
+      stableId: identity.stableId,
+    );
   }
 
   /// 已在别处完成校验的连接直接落盘 (如 Google 一键登录拿到的令牌包:
@@ -586,6 +880,7 @@ class ThirdPartyConnectorStore {
     ThirdPartyConnectorDef def,
     String secretValue, {
     required String? label,
+    String? stableId,
   }) {
     if (!def.canConnect) {
       throw ThirdPartyConnectException(trf('{0} 即将支持, 还不能连接', <Object?>[def.name]));
@@ -593,35 +888,133 @@ class ThirdPartyConnectorStore {
     if (secretValue.trim().isEmpty) {
       throw ThirdPartyConnectException(tr('没有拿到令牌, 请重试'));
     }
-    return _saveAccount(def, secretValue.trim(), label: label);
+    return _saveAccount(
+      def,
+      secretValue.trim(),
+      label: label,
+      stableId: stableId,
+    );
   }
+
+  /// 第 3 批七家 + 第 5 批四家: 展示值 (邮箱/组织名/套餐/显示
+  /// 名/全名) 不是身份, 必须带稳定 id 才落盘, 旧条目只认凭据
+  /// 证明收编, 不走 label 合并。
+  static const Set<String> _stableIdentityConnectorIds = <String>{
+    'salesforce',
+    'hubspot',
+    'vercel',
+    'aws',
+    'azure',
+    'gcp',
+    'sentry',
+    'elevenlabs',
+    'kling',
+    'replicate',
+    'hugging-face',
+  };
 
   Future<ThirdPartyConnection> _saveAccount(
     ThirdPartyConnectorDef def,
     String key, {
     required String? label,
+    String? stableId,
   }) async {
-    final String? cleanLabel = label == null || label.trim().isEmpty
-        ? null
-        : label.trim();
+    final String? cleanLabel = cleanThirdPartyLabel(label);
+    final String? cleanStableId = cleanThirdPartyStableId(stableId);
+    final bool requireStableId =
+        _stableIdentityConnectorIds.contains(def.id);
+    if (requireStableId && cleanStableId == null) {
+      // fail-closed: 无稳定 id 什么都不落盘, 绝不回退展示值
+      // 作身份 (同套餐/同显示名的异账号会互相覆盖丢密钥),
+      // 也不静默新增。校验层 _requireStableIdentity 已先拦,
+      // 这里兜住 connectVerified 等显式落盘路径。
+      throw ThirdPartyConnectException(
+        trf(
+          '{0} 没有返回可区分账号的稳定标识, 为免多账号互相覆盖, 本次没有保存',
+          <Object?>[def.name],
+        ),
+      );
+    }
     final DateTime now = DateTime.now();
     final List<ThirdPartyAccount> accounts = await _readAccounts(def);
-    final int existing = accounts.indexWhere(
-      (ThirdPartyAccount a) =>
-          a.accountLabel == cleanLabel && cleanLabel != null,
-    );
+    int existing = -1;
+    if (cleanStableId != null) {
+      // 去重只认稳定 id: 同名不同账号不覆盖, 改名重连不重复。
+      existing = accounts.indexWhere(
+        (ThirdPartyAccount a) => a.stableId == cleanStableId,
+      );
+      if (existing < 0 && requireStableId) {
+        // 第 3/5 批旧条目 (无稳定 id) 只在凭据本身能证明是同一
+        // 账号时收编: 已存密钥与本次完全相同, 或 Kling 已存
+        // 凭据的 AccessKey 哈希相同; 绝不按展示值 (套餐/显示
+        // 名) 合并。换密钥的旧条目不猜, 新增条目, 旧条目仍
+        // 可逐个删除, 不丢数据。
+        for (int i = 0; i < accounts.length; i++) {
+          if (accounts[i].stableId != null) continue;
+          final String? stored = await _storedSecret(def, accounts[i]);
+          if (stored == null) continue;
+          if (stored == key ||
+              (def.id == 'kling' &&
+                  klingStableId(stored) == cleanStableId)) {
+            existing = i;
+            break;
+          }
+        }
+      } else if (existing < 0 && cleanLabel != null) {
+        // 旧数据迁移: 无稳定 id 的旧条目 label 唯一匹配时并入
+        // 并补稳定 id; 同名多条旧记录不猜, 新增条目不乱合并。
+        final List<int> legacyMatches = <int>[
+          for (int i = 0; i < accounts.length; i++)
+            if (accounts[i].stableId == null &&
+                accounts[i].accountLabel == cleanLabel)
+              i,
+        ];
+        if (legacyMatches.length == 1) existing = legacyMatches.single;
+      }
+    } else if (cleanLabel != null) {
+      existing = accounts.indexWhere(
+        (ThirdPartyAccount a) => a.accountLabel == cleanLabel,
+      );
+    }
     final String accountId = existing >= 0
         ? accounts[existing].accountId
         : 'acct-${now.microsecondsSinceEpoch.toRadixString(36)}';
     final ThirdPartyAccount account = ThirdPartyAccount(
       accountId: accountId,
       accountLabel: cleanLabel,
+      stableId: cleanStableId ??
+          (existing >= 0 ? accounts[existing].stableId : null),
       connectedAt: now,
     );
     if (existing >= 0) {
       accounts[existing] = account;
     } else {
       accounts.add(account);
+    }
+    if (requireStableId) {
+      // 残留回收: 同稳定 id 的重复条目、以及凭据可证明同一
+      // 账号的无稳定 id 旧条目 (修复前攒下的), 只留本次更新
+      // 的这一条, 其余条目的密钥一并删, 不留孤儿。
+      final List<ThirdPartyAccount> duplicates = <ThirdPartyAccount>[];
+      for (final ThirdPartyAccount a
+          in List<ThirdPartyAccount>.of(accounts)) {
+        if (identical(a, account)) continue;
+        bool dup = a.stableId == cleanStableId;
+        if (!dup && a.stableId == null) {
+          final String? stored = await _storedSecret(def, a);
+          dup = stored != null &&
+              (stored == key ||
+                  (def.id == 'kling' &&
+                      klingStableId(stored) == cleanStableId));
+        }
+        if (dup) {
+          duplicates.add(a);
+          accounts.remove(a);
+        }
+      }
+      for (final ThirdPartyAccount dup in duplicates) {
+        await _secrets.delete(_accountKeyKey(def.id, dup.accountId));
+      }
     }
     // 旧单账号密钥搬进它自己的账号键, 再清旧键。
     if (accounts.any((ThirdPartyAccount a) => a.accountId == 'legacy') &&
@@ -642,6 +1035,21 @@ class ThirdPartyConnectorStore {
     await _writeAccounts(def, accounts);
     await _clearLegacy(def);
     return ThirdPartyConnection(def: def, accounts: accounts);
+  }
+
+  /// 某条目当前存的密钥 (旧单账号条目在旧键或搬家后的账号键)。
+  Future<String?> _storedSecret(
+    ThirdPartyConnectorDef def,
+    ThirdPartyAccount account,
+  ) async {
+    final String? moved =
+        await _secrets.read(_accountKeyKey(def.id, account.accountId));
+    if (moved != null && moved.trim().isNotEmpty) return moved.trim();
+    if (account.accountId == 'legacy') {
+      final String? legacy = await _secrets.read(_keyKey(def.id));
+      if (legacy != null && legacy.trim().isNotEmpty) return legacy.trim();
+    }
+    return null;
   }
 
   /// 断开单个账号: 只删这个账号的密钥与条目, 别的账号不受影响。
@@ -680,7 +1088,8 @@ class ThirdPartyConnectorStore {
     // Gemini 不在连接器目录 (入口在 Agents 页), 已存密钥仍要读得回。
     final ThirdPartyConnectorDef? def = thirdPartyDefById(connectorId) ??
         (connectorId == geminiApiKeyDef.id ? geminiApiKeyDef : null);
-    if (def == null) return null;
+    // comingSoon 家不读回任何残留密钥 (清理走 disconnect)。
+    if (def == null || !def.canConnect) return null;
     final List<ThirdPartyAccount> accounts = await _readAccounts(def);
     final String? target =
         accountId ?? (accounts.isEmpty ? null : accounts.first.accountId);
@@ -787,11 +1196,26 @@ String? gmailAccountLabel(Object? data) {
   return null;
 }
 
-
-/// Salesforce userinfo 响应 -> 邮箱 (或姓名)。
-String? salesforceAccountLabel(Object? data) {
+/// Dropbox get_current_account 响应 -> 邮箱 (或姓名)。
+String? dropboxAccountLabel(Object? data) {
   if (data is Map) {
-    for (final String field in <String>['email', 'preferred_username', 'name']) {
+    final Object? email = data['email'];
+    if (email is String && email.trim().isNotEmpty) return email.trim();
+    final Object? name = data['name'];
+    if (name is Map) {
+      final Object? display = name['display_name'];
+      if (display is String && display.trim().isNotEmpty) {
+        return display.trim();
+      }
+    }
+  }
+  return null;
+}
+
+/// Airtable meta/whoami 响应 -> 邮箱 (需 user.email:read) 或用户 id。
+String? airtableAccountLabel(Object? data) {
+  if (data is Map) {
+    for (final String field in <String>['email', 'id']) {
       final Object? value = data[field];
       if (value is String && value.trim().isNotEmpty) return value.trim();
     }
@@ -799,39 +1223,236 @@ String? salesforceAccountLabel(Object? data) {
   return null;
 }
 
-/// HubSpot account-info 响应 -> portal 标识。portalId 只接受有限的
-/// 正整数 (数字或纯数字字符串); Infinity/NaN/小数/0/负数/布尔等坏
-/// 形状一律 null, 不截断、不合成标签, 也不让 toInt 抛错逃逸。
-String? hubspotAccountLabel(Object? data) {
+/// Jira myself 响应 -> 显示名 (或邮箱)。
+String? jiraAccountLabel(Object? data) {
   if (data is Map) {
-    final Object? portalId = data['portalId'];
-    if (portalId is num) {
-      // 2^53-1 以上 double 已不能精确表示整数, 同样按坏形状处理。
-      if (portalId.isFinite &&
-          portalId > 0 &&
-          portalId <= 9007199254740991 &&
-          portalId == portalId.truncate()) {
-        return trf('Portal {0}', <Object?>[portalId.toInt()]);
-      }
-      return null;
+    for (final String field in <String>['displayName', 'emailAddress']) {
+      final Object? value = data[field];
+      if (value is String && value.trim().isNotEmpty) return value.trim();
     }
-    if (portalId is String) {
-      final String trimmed = portalId.trim();
-      if (RegExp(r'^[0-9]+$').hasMatch(trimmed)) {
-        final int? parsed = int.tryParse(trimmed);
-        if (parsed != null && parsed > 0) {
-          return trf('Portal {0}', <Object?>[parsed]);
-        }
+  }
+  return null;
+}
+
+/// Linear viewer 查询响应 -> 邮箱 (或姓名); GraphQL errors 时 null。
+String? linearAccountLabel(Object? data) {
+  if (data is Map && data['data'] is Map) {
+    final Object? viewer = (data['data'] as Map)['viewer'];
+    if (viewer is Map) {
+      for (final String field in <String>['email', 'name']) {
+        final Object? value = viewer[field];
+        if (value is String && value.trim().isNotEmpty) return value.trim();
       }
     }
   }
   return null;
 }
 
-/// Vercel /v2/user 响应 -> 用户名 (或邮箱)。user 嵌套迭代展开并设
-/// 深度帽 8 (最多展开 8 层 user), 超帽返回 null, 深嵌套/自引用
-/// 响应不会递归爆栈。
-String? vercelAccountLabel(Object? data) {
+/// Asana users/me 响应 (data 包裹) -> 邮箱 (或姓名)。
+String? asanaAccountLabel(Object? data) {
+  if (data is Map && data['data'] is Map) {
+    final Map<dynamic, dynamic> user = data['data'] as Map;
+    for (final String field in <String>['email', 'name']) {
+      final Object? value = user[field];
+      if (value is String && value.trim().isNotEmpty) return value.trim();
+    }
+  }
+  return null;
+}
+
+/// Trello members/me 响应 -> "全名 (@用户名)" 或其一。
+String? trelloAccountLabel(Object? data) {
+  if (data is Map) {
+    final Object? fullName = data['fullName'];
+    final Object? username = data['username'];
+    final String name =
+        fullName is String && fullName.trim().isNotEmpty
+            ? fullName.trim()
+            : '';
+    final String user =
+        username is String && username.trim().isNotEmpty
+            ? username.trim()
+            : '';
+    if (name.isNotEmpty && user.isNotEmpty) return '$name (@$user)';
+    if (user.isNotEmpty) return user;
+    if (name.isNotEmpty) return name;
+  }
+  return null;
+}
+
+/// GitLab /user 响应 -> 用户名 (或姓名)。
+String? gitlabAccountLabel(Object? data) {
+  if (data is Map) {
+    for (final String field in <String>['username', 'name']) {
+      final Object? value = data[field];
+      if (value is String && value.trim().isNotEmpty) return value.trim();
+    }
+  }
+  return null;
+}
+
+/// Figma /v1/me 响应 -> 邮箱 (或 handle)。
+String? figmaAccountLabel(Object? data) {
+  if (data is Map) {
+    for (final String field in <String>['email', 'handle']) {
+      final Object? value = data[field];
+      if (value is String && value.trim().isNotEmpty) return value.trim();
+    }
+  }
+  return null;
+}
+
+String? _stableStringId(Object? value) =>
+    value is String ? cleanThirdPartyStableId(value) : null;
+
+/// 各家 whoami 响应 -> 稳定账号 id; 形状不对返回 null。
+/// 只有 GitLab 官方 id 是数字, 其余家非字符串一律不认。
+String? dropboxStableId(Object? data) =>
+    data is Map ? _stableStringId(data['account_id']) : null;
+
+String? airtableStableId(Object? data) =>
+    data is Map ? _stableStringId(data['id']) : null;
+
+String? jiraStableId(Object? data, String site) {
+  if (data is! Map) return null;
+  final String? accountId = _stableStringId(data['accountId']);
+  return accountId == null ? null : '$site|$accountId';
+}
+
+String? linearStableId(Object? data) {
+  if (data is Map && data['data'] is Map) {
+    final Object? viewer = (data['data'] as Map)['viewer'];
+    if (viewer is Map) return _stableStringId(viewer['id']);
+  }
+  return null;
+}
+
+String? asanaStableId(Object? data) {
+  if (data is Map && data['data'] is Map) {
+    return _stableStringId((data['data'] as Map)['gid']);
+  }
+  return null;
+}
+
+String? trelloStableId(Object? data) =>
+    data is Map ? _stableStringId(data['id']) : null;
+
+String? gitlabStableId(Object? data) {
+  if (data is Map) {
+    final Object? id = data['id'];
+    // 只认正整数; 小数/字符串/布尔都不当稳定 id。
+    if (id is int && id > 0) return id.toString();
+  }
+  return null;
+}
+
+String? figmaStableId(Object? data) =>
+    data is Map ? _stableStringId(data['id']) : null;
+
+/// 第 3 批稳定 id 规范化层: 所有 label/stableId 都从同一组解析
+/// 函数派生 (解码后的形状判定 -> 大小写折叠 -> 字符集判定 ->
+/// cleanThirdPartyStableId), 不在各入口逐变体打补丁。只认官方
+/// 文档形状的字段位置, 不深搜、不捞嵌套/包裹形状里的 id, 也不
+/// 把凭据包里自带的值回声当服务器确认。形状不对一律 null,
+/// 由 _requireStableIdentity 拒绝落盘。
+String? _stableToken(
+  Object? value,
+  RegExp pattern, {
+  bool lowerCase = false,
+}) {
+  if (value is! String) return null;
+  final String folded = lowerCase ? value.toLowerCase() : value;
+  if (!pattern.hasMatch(folded)) return null;
+  return cleanThirdPartyStableId(folded);
+}
+
+/// Salesforce userinfo 响应 -> 邮箱 (或姓名, 只作展示)。
+String? salesforceAccountLabel(Object? data) {
+  if (data is Map) {
+    for (final String field in <String>[
+      'email',
+      'preferred_username',
+      'name',
+    ]) {
+      final Object? value = data[field];
+      if (value is String && value.trim().isNotEmpty) return value.trim();
+    }
+  }
+  return null;
+}
+
+/// Salesforce 稳定 id: organization_id 优先; 缺失时从 sub 的
+/// 官方 URL 形态 (.../id/<orgId>/<userId>) 提取同一 orgId,
+/// 两种形状落到同一条目。邮箱/姓名只是展示, 绝不当身份。
+String? salesforceStableId(Object? data) {
+  if (data is! Map) return null;
+  final RegExp orgShape = RegExp(r'^[A-Za-z0-9_-]+$');
+  final String? org = _stableToken(data['organization_id'], orgShape);
+  if (org != null) return 'salesforce:org:$org';
+  final Object? sub = data['sub'];
+  if (sub is String) {
+    final Uri? uri = Uri.tryParse(sub);
+    if (uri != null && uri.scheme == 'https') {
+      final List<String> segments = uri.pathSegments;
+      final int idAt = segments.indexOf('id');
+      if (idAt >= 0 && idAt + 1 < segments.length) {
+        final String? subOrg = _stableToken(segments[idAt + 1], orgShape);
+        if (subOrg != null) return 'salesforce:org:$subOrg';
+      }
+    }
+  }
+  return null;
+}
+
+/// HubSpot portalId 规范化: 只接受有限正整数 (数字或纯数字
+/// 字符串), num 与字符串统一上限 2^53-1 (以上 double 已不能
+/// 精确表示整数), 前导零折叠。Infinity/NaN/小数/0/负数/布尔/
+/// 全角数字等坏形状一律 null, 不截断、不合成, 也不让 toInt
+/// 抛错逃逸。label 与 stableId 共用这一处判定。
+int? hubspotPortalId(Object? data) {
+  if (data is! Map) return null;
+  const int cap = 9007199254740991; // 2^53-1
+  final Object? portalId = data['portalId'];
+  if (portalId is num) {
+    if (portalId.isFinite &&
+        portalId > 0 &&
+        portalId <= cap &&
+        portalId == portalId.truncate()) {
+      return portalId.toInt();
+    }
+    return null;
+  }
+  if (portalId is String) {
+    final String trimmed = portalId.trim();
+    if (RegExp(r'^[0-9]+$').hasMatch(trimmed)) {
+      // 先用 BigInt 比上限, 超长数字串不靠 int 解析溢出判定。
+      final BigInt? parsed = BigInt.tryParse(trimmed);
+      if (parsed != null &&
+          parsed > BigInt.zero &&
+          parsed <= BigInt.from(cap)) {
+        return parsed.toInt();
+      }
+    }
+  }
+  return null;
+}
+
+/// HubSpot account-info 响应 -> portal 展示标识。
+String? hubspotAccountLabel(Object? data) {
+  final int? portalId = hubspotPortalId(data);
+  return portalId == null ? null : trf('Portal {0}', <Object?>[portalId]);
+}
+
+/// HubSpot 稳定 id: 规范化后的 portalId。
+String? hubspotStableId(Object? data) {
+  final int? portalId = hubspotPortalId(data);
+  return portalId == null ? null : 'hubspot:portal:$portalId';
+}
+
+/// Vercel /v2/user 响应 user 嵌套迭代展开, 深度帽 8 (最多展开
+/// 8 层 user), 超帽/自引用/非对象返回 null, 深嵌套不递归爆栈。
+/// label 与 stableId 共用同一展开结果, id 藏在帽外同样拒绝。
+Map<dynamic, dynamic>? _vercelUserMap(Object? data) {
   Object? current = data;
   for (int depth = 0; depth <= 8; depth++) {
     if (current is! Map) return null;
@@ -841,37 +1462,124 @@ String? vercelAccountLabel(Object? data) {
       current = user;
       continue;
     }
-    for (final String field in <String>['username', 'email', 'name']) {
-      final Object? value = current[field];
+    return current;
+  }
+  return null;
+}
+
+Map<dynamic, dynamic>? _vercelTeamMap(
+  Object? data,
+  Map<dynamic, dynamic> userMap,
+) {
+  for (final Object? candidate in <Object?>[
+    if (data is Map) data['team'],
+    userMap['team'],
+  ]) {
+    if (candidate is Map) return candidate;
+  }
+  return null;
+}
+
+/// Vercel /v2/user 响应 -> 用户名 (或邮箱/姓名, 只作展示);
+/// 只有 team 形状时回退 team 名/slug 展示。
+String? vercelAccountLabel(Object? data) {
+  final Map<dynamic, dynamic>? userMap = _vercelUserMap(data);
+  if (userMap == null) return null;
+  for (final String field in <String>['username', 'email', 'name']) {
+    final Object? value = userMap[field];
+    if (value is String && value.trim().isNotEmpty) return value.trim();
+  }
+  final Map<dynamic, dynamic>? teamMap = _vercelTeamMap(data, userMap);
+  if (teamMap != null) {
+    for (final String field in <String>['name', 'slug']) {
+      final Object? value = teamMap[field];
       if (value is String && value.trim().isNotEmpty) return value.trim();
     }
-    return null;
   }
   return null;
 }
 
-/// Sentry organizations 响应 (列表) -> 第一个组织名 (或 slug)。
+/// Vercel 稳定 id: user id 优先; team 范围令牌无 user id 时
+/// 回退服务器返回的 team id / teamId, 绝不回退 label。user 与
+/// team 用不同前缀, 同串 id 不跨类碰撞。
+String? vercelStableId(Object? data) {
+  final Map<dynamic, dynamic>? userMap = _vercelUserMap(data);
+  if (userMap == null) return null;
+  final RegExp idShape = RegExp(r'^[A-Za-z0-9_-]+$');
+  final String? userId = _stableToken(userMap['id'], idShape);
+  if (userId != null) return 'vercel:user:$userId';
+  final Map<dynamic, dynamic>? teamMap = _vercelTeamMap(data, userMap);
+  final String? teamId = _stableToken(teamMap?['id'], idShape) ??
+      _stableToken(userMap['teamId'], idShape);
+  return teamId == null ? null : 'vercel:team:$teamId';
+}
+
+/// Sentry organizations 首个组织 (列表形状门: 非列表/空列表/
+/// 首项非对象一律 null, 不往后捞后面的组织凑身份)。
+Map<dynamic, dynamic>? _sentryFirstOrg(Object? data) {
+  if (data is List && data.isNotEmpty && data.first is Map) {
+    return data.first as Map<dynamic, dynamic>;
+  }
+  return null;
+}
+
+/// Sentry organizations 响应 (列表) -> 第一个组织名 (或 slug,
+/// 只作展示)。
 String? sentryAccountLabel(Object? data) {
-  if (data is List && data.isNotEmpty) {
-    final Object? first = data.first;
-    if (first is Map) {
-      for (final String field in <String>['name', 'slug']) {
-        final Object? value = first[field];
-        if (value is String && value.trim().isNotEmpty) return value.trim();
-      }
+  final Map<dynamic, dynamic>? first = _sentryFirstOrg(data);
+  if (first != null) {
+    for (final String field in <String>['name', 'slug']) {
+      final Object? value = first[field];
+      if (value is String && value.trim().isNotEmpty) return value.trim();
     }
-    return trf('{0} 个组织', <Object?>[data.length]);
+    return trf('{0} 个组织', <Object?>[(data as List).length]);
   }
   return null;
 }
 
-/// Google Cloud projects 响应 -> 第一个项目名 (或项目数)。
+/// Sentry 稳定 id: 首个组织 slug (小写折叠) 优先, 缺失时用
+/// 组织 id (纯数字字符串/正整数, 前导零折叠)。非列表/空列表
+/// 拒绝, 组织名只是展示绝不当身份。
+String? sentryStableId(Object? data) {
+  final Map<dynamic, dynamic>? first = _sentryFirstOrg(data);
+  if (first == null) return null;
+  final String? slug = _stableToken(
+    first['slug'],
+    RegExp(r'^[a-z0-9][a-z0-9_-]*$'),
+    lowerCase: true,
+  );
+  if (slug != null) return 'sentry:org:$slug';
+  final Object? id = first['id'];
+  if (id is int && id > 0 && id <= 9007199254740991) {
+    return 'sentry:org-id:$id';
+  }
+  if (id is String && RegExp(r'^[0-9]+$').hasMatch(id)) {
+    final String folded = id.replaceFirst(RegExp(r'^0+'), '');
+    if (folded.isNotEmpty) return 'sentry:org-id:$folded';
+  }
+  return null;
+}
+
+/// GCP projects 首个项目 (形状门: 响应非对象、projects 非
+/// 列表/空列表、首项非对象一律 null, 不往后捞项目凑身份)。
+Map<dynamic, dynamic>? _gcpFirstProject(Object? data) {
+  if (data is Map && data['projects'] is List) {
+    final List<dynamic> projects = data['projects'] as List<dynamic>;
+    if (projects.isNotEmpty && projects.first is Map) {
+      return projects.first as Map<dynamic, dynamic>;
+    }
+  }
+  return null;
+}
+
+/// Google Cloud projects 响应 -> 第一个项目名 (或项目数,
+/// 只作展示; 无可见项目只作展示文案, 不是身份)。
 String? gcpAccountLabel(Object? data) {
   if (data is Map && data['projects'] is List) {
     final List<dynamic> projects = data['projects'] as List<dynamic>;
     if (projects.isEmpty) return tr('无可见项目');
-    final Object? first = projects.first;
-    if (first is Map) {
+    final Map<dynamic, dynamic>? first = _gcpFirstProject(data);
+    if (first != null) {
       for (final String field in <String>['name', 'projectId']) {
         final Object? value = first[field];
         if (value is String && value.trim().isNotEmpty) return value.trim();
@@ -882,7 +1590,22 @@ String? gcpAccountLabel(Object? data) {
   return null;
 }
 
-/// Azure subscription 响应 -> 订阅名。
+/// GCP 稳定 id: 服务器返回的首个可见 projectId (小写折叠)。
+/// projects 形状不对或无可见项目返回 null 拒绝落盘: 两个不同
+/// 令牌绝不塌缩成同一条「无可见项目」条目, 也不拿凭据包里
+/// 自带的项目字符串回声当身份 (凭据只有令牌, 无项目字段)。
+String? gcpStableId(Object? data) {
+  final Map<dynamic, dynamic>? first = _gcpFirstProject(data);
+  if (first == null) return null;
+  final String? projectId = _stableToken(
+    first['projectId'],
+    RegExp(r'^[a-z0-9][a-z0-9_-]*$'),
+    lowerCase: true,
+  );
+  return projectId == null ? null : 'gcp:project:$projectId';
+}
+
+/// Azure subscription 响应 -> 订阅名 (只作展示)。
 String? azureAccountLabel(Object? data) {
   if (data is Map) {
     final Object? name = data['displayName'];
@@ -893,7 +1616,76 @@ String? azureAccountLabel(Object? data) {
   return null;
 }
 
-/// AWS STS GetCallerIdentity XML 响应 -> 账号 / ARN 尾段。
+/// Azure 稳定 id: 只认订阅响应里服务器确认的 tenantId +
+/// subscriptionId (小写折叠), 绝不拿凭据包 tenant_id 回声当
+/// 身份。subscriptionId 缺失时从资源 id (/subscriptions/<id>)
+/// 提取, 两处不一致拒绝; 服务器订阅与凭据包请求的订阅不
+/// 一致、或凭据包 tenant 是 GUID 且与服务器 tenantId 不一致
+/// 时同样拒绝 (防代理/串话把别的账号存进来)。
+String? azureStableId(
+  Object? data, {
+  String? bundleTenantId,
+  String? bundleSubscriptionId,
+}) {
+  if (data is! Map) return null;
+  final RegExp idShape = RegExp(r'^[a-z0-9][a-z0-9._-]*$');
+  final String? tenantId = _stableToken(
+    data['tenantId'],
+    idShape,
+    lowerCase: true,
+  );
+  if (tenantId == null ||
+      tenantId.split('.').any((String segment) => segment.isEmpty)) {
+    return null;
+  }
+  String? subscriptionId = _stableToken(
+    data['subscriptionId'],
+    idShape,
+    lowerCase: true,
+  );
+  final Object? resourceId = data['id'];
+  if (resourceId is String) {
+    final List<String> segments = resourceId.split('/');
+    // 官方资源 id 形态: /subscriptions/<subscriptionId>
+    if (segments.length == 3 &&
+        segments[0].isEmpty &&
+        segments[1].toLowerCase() == 'subscriptions') {
+      final String? fromResource = _stableToken(
+        segments[2],
+        idShape,
+        lowerCase: true,
+      );
+      if (fromResource == null) return null;
+      if (subscriptionId != null && subscriptionId != fromResource) {
+        return null;
+      }
+      subscriptionId = fromResource;
+    } else {
+      // 资源 id 在场但不是官方形态: 形状含糊, 不靠
+      // subscriptionId 单字段蒙混过关。
+      return null;
+    }
+  } else if (resourceId != null) {
+    return null;
+  }
+  if (subscriptionId == null) return null;
+  if (bundleSubscriptionId != null &&
+      bundleSubscriptionId.toLowerCase() != subscriptionId) {
+    return null;
+  }
+  if (bundleTenantId != null &&
+      RegExp(
+        r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-'
+        r'[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+      ).hasMatch(bundleTenantId) &&
+      bundleTenantId.toLowerCase() != tenantId) {
+    return null;
+  }
+  return 'azure:$tenantId|$subscriptionId';
+}
+
+/// AWS STS GetCallerIdentity XML 响应 -> ARN (或账号, 只作
+/// 展示)。
 String? awsAccountLabel(Object? data) {
   if (data is String) {
     final RegExpMatch? arn = RegExp(r'<Arn>([^<]+)</Arn>').firstMatch(data);
@@ -905,8 +1697,38 @@ String? awsAccountLabel(Object? data) {
   return null;
 }
 
-/// 解析多字段凭据 JSON (Salesforce / AWS / Azure): 必须是 JSON 对象,
-/// [required] 字段齐全且为非空字符串。报错不带凭据原文。
+/// AWS 稳定 id: STS 响应里唯一的 Account (纯数字, 至多 12
+/// 位, 前导零保留)。多个 Account、错误响应、非数字/实体
+/// 转义、或 Arn 里的账号段与 Account 不一致一律 null 拒绝,
+/// 不拿 Arn 单独凑身份, 也不拿凭据包 access_key_id 当身份。
+String? awsStableId(Object? data) {
+  if (data is! String) return null;
+  if (data.contains('<Error') || data.contains('ErrorResponse')) {
+    return null;
+  }
+  final List<RegExpMatch> accounts =
+      RegExp(r'<Account>([^<]*)</Account>').allMatches(data).toList();
+  if (accounts.length != 1) return null;
+  final String account = accounts.single.group(1)!.trim();
+  if (!RegExp(r'^[0-9]{1,12}$').hasMatch(account)) return null;
+  final Set<String> arns = RegExp(r'<Arn>([^<]*)</Arn>')
+      .allMatches(data)
+      .map((RegExpMatch m) => m.group(1)!.trim())
+      .toSet();
+  if (arns.length > 1) return null;
+  if (arns.isNotEmpty) {
+    final RegExpMatch? arnAccount = RegExp(
+      r'^arn:[^:]+:[^:]*:[^:]*:([0-9]{1,12}):',
+    ).firstMatch(arns.single);
+    if (arnAccount == null || arnAccount.group(1) != account) return null;
+  }
+  return 'aws:account:$account';
+}
+
+/// 解析多字段凭据 JSON (Salesforce / AWS / Azure): 必须是 JSON
+/// 对象, [required] 字段齐全且为非空字符串, 字段值不许带空白/
+/// 控制/零宽字符。非对象/嵌套/非字符串字段一律拒绝, 报错不带
+/// 凭据原文。
 Map<String, String> parseCredentialBundle(
   ThirdPartyConnectorDef def,
   String key,
@@ -938,11 +1760,33 @@ Map<String, String> parseCredentialBundle(
       );
     }
   }
+  for (final MapEntry<String, String> entry in out.entries) {
+    const Set<String> credentialFields = <String>{
+      'instance_url',
+      'access_token',
+      'access_key_id',
+      'secret_access_key',
+      'session_token',
+      'region',
+      'tenant_id',
+      'client_id',
+      'client_secret',
+      'subscription_id',
+    };
+    if ((required.contains(entry.key) ||
+            credentialFields.contains(entry.key)) &&
+        hasBadCredentialChars(entry.value)) {
+      throw ThirdPartyConnectException(
+        trf('{0} 凭据不是有效的 JSON, 请按说明粘贴一行 JSON', <Object?>[def.name]),
+      );
+    }
+  }
   return out;
 }
 
 /// Salesforce instance_url 校验: 只许 https 的 salesforce.com /
-/// force.com 官方域名, 防把令牌发去任意地址。
+/// force.com 官方域名, 防把令牌发去任意地址; userinfo 与非 443
+/// 端口明确拒绝, 不靠规范化悄悄吞掉。
 String salesforceInstanceBase(ThirdPartyConnectorDef def, String raw) {
   final Uri? uri = Uri.tryParse(raw.trim());
   final String host = uri?.host.toLowerCase() ?? '';
@@ -970,9 +1814,9 @@ String awsStsHost(String region) {
   return 'sts.$region.amazonaws.com';
 }
 
-/// Azure 令牌端点 URL: tenant 只许字母/数字/连字符/点, 且不许空
-/// 点段 (`.`、`..`、`a..b` 等会被 Uri 规范化改路径), 入 URL 前
-/// 再 encodeComponent 一次。
+/// Azure 令牌端点 URL: tenant 只许字母/数字/连字符/点, 且不许
+/// 空点段 (`.`、`..`、`a..b` 等会被 Uri 规范化改路径), 入 URL
+/// 前再 encodeComponent 一次。
 String azureTokenUrl(String tenant) {
   if (!RegExp(r'^[A-Za-z0-9.-]+$').hasMatch(tenant) ||
       tenant.split('.').any((String segment) => segment.isEmpty)) {
@@ -1021,7 +1865,8 @@ String awsSigV4Authorization({
   final String scope = '$dateStamp/$region/sts/aws4_request';
   final String stringToSign = 'AWS4-HMAC-SHA256\n$amzDate\n$scope\n'
       '${sha256.convert(utf8.encode(canonicalRequest))}';
-  List<int> signingKey = _hmacSha256(utf8.encode('AWS4$secretAccessKey'), dateStamp);
+  List<int> signingKey =
+      _hmacSha256(utf8.encode('AWS4$secretAccessKey'), dateStamp);
   signingKey = _hmacSha256(signingKey, region);
   signingKey = _hmacSha256(signingKey, 'sts');
   signingKey = _hmacSha256(signingKey, 'aws4_request');
@@ -1031,9 +1876,192 @@ String awsSigV4Authorization({
       'SignedHeaders=$signedHeaders, Signature=$signature';
 }
 
+/// Runway organization 响应 -> 剩余额度展示; 形状不对返回 null。
+/// 额度可变, 只作展示, 绝不作账号身份 (Runway 因此 comingSoon)。
+String? runwayAccountLabel(Object? data) {
+  if (data is Map) {
+    final Object? balance = data['creditBalance'];
+    if (balance is num) {
+      return trf('剩余额度 {0} credits', <Object?>[balance]);
+    }
+  }
+  return null;
+}
+
+/// ElevenLabs user 响应 -> 套餐展示标识。响应里可能带密钥字段,
+/// 只挑套餐名, 绝不把密钥字段当标识展示。
+String? elevenLabsAccountLabel(Object? data) {
+  if (data is Map) {
+    final Object? subscription = data['subscription'];
+    if (subscription is Map) {
+      final Object? tier = subscription['tier'];
+      if (tier is String && tier.trim().isNotEmpty) {
+        return trf('套餐 {0}', <Object?>[tier.trim()]);
+      }
+    }
+  }
+  return null;
+}
+
+/// ElevenLabs 稳定 id: 官方 user_id。套餐只是展示值, 两个同
+/// 套餐账号靠 user_id 区分; 缺失/形状不对返回 null (拒绝保存)。
+String? elevenLabsStableId(Object? data) {
+  if (data is! Map) return null;
+  final String? userId = _stableStringId(data['user_id']);
+  return userId == null ? null : 'elevenlabs:user:$userId';
+}
+
+/// Replicate account 响应 -> 用户名 (或显示名, 只作展示)。
+String? replicateAccountLabel(Object? data) {
+  if (data is Map) {
+    for (final String field in <String>['username', 'name']) {
+      final Object? value = data[field];
+      if (value is String && value.trim().isNotEmpty) return value.trim();
+    }
+  }
+  return null;
+}
+
+/// Replicate 稳定 id: 只认 username。name 是可重名的显示名,
+/// 缺 username 时返回 null 拒绝保存, 绝不拿 name 当身份
+/// (同显示名的异账号会互相覆盖丢密钥)。
+String? replicateStableId(Object? data) =>
+    data is Map ? _stableStringId(data['username']) : null;
+
+/// Hugging Face whoami-v2 响应 -> 用户名 (或全名/邮箱, 只作展示)。
+String? huggingFaceAccountLabel(Object? data) {
+  if (data is Map) {
+    for (final String field in <String>['name', 'fullname', 'email']) {
+      final Object? value = data[field];
+      if (value is String && value.trim().isNotEmpty) return value.trim();
+    }
+  }
+  return null;
+}
+
+/// Hugging Face 稳定 id: 只认 name (用户名)。fullname/email
+/// 只作展示, 缺 name 时返回 null 拒绝保存, 绝不回退展示值。
+String? huggingFaceStableId(Object? data) =>
+    data is Map ? _stableStringId(data['name']) : null;
+
+/// Kling 凭据拆分: 官方 AccessKey:SecretKey 一对, 中间一个冒号。
+/// 格式不对返回 null (调用方给格式提示, 不带凭据原文)。
+({String accessKey, String secretKey})? parseKlingCredential(String raw) {
+  final int sep = raw.indexOf(':');
+  if (sep <= 0 || sep >= raw.length - 1) return null;
+  final String accessKey = raw.substring(0, sep).trim();
+  final String secretKey = raw.substring(sep + 1).trim();
+  if (accessKey.isEmpty || secretKey.isEmpty) return null;
+  if (hasBadCredentialChars(accessKey) ||
+      hasBadCredentialChars(secretKey)) {
+    return null;
+  }
+  return (accessKey: accessKey, secretKey: secretKey);
+}
+
+/// Kling 稳定 id: AccessKey 的 SHA-256 哈希 (不存 AccessKey
+/// 原文, 更不掺 SecretKey)。同 AccessKey 重连只更新自己,
+/// 换 AccessKey 视为新账号。格式不对返回 null。
+String? klingStableId(String rawCredential) {
+  final ({String accessKey, String secretKey})? credential =
+      parseKlingCredential(rawCredential);
+  if (credential == null) return null;
+  final String digest =
+      sha256.convert(utf8.encode(credential.accessKey)).toString();
+  return 'kling:ak:sha256:$digest';
+}
+
+/// Kling 官方 JWT: HS256, iss=AccessKey, exp=now+1800, nbf=now-5。
+/// 只在本机生成, SecretKey 不进请求、不进日志。
+String klingJwtToken(
+  String accessKey,
+  String secretKey, {
+  required int nowSeconds,
+}) {
+  String segment(Object value) =>
+      base64Url.encode(utf8.encode(jsonEncode(value))).replaceAll('=', '');
+  final String signingInput =
+      '${segment(<String, String>{'alg': 'HS256', 'typ': 'JWT'})}.'
+      '${segment(<String, Object>{
+        'iss': accessKey,
+        'exp': nowSeconds + 1800,
+        'nbf': nowSeconds - 5,
+      })}';
+  final List<int> signature = Hmac(
+    sha256,
+    utf8.encode(secretKey),
+  ).convert(utf8.encode(signingInput)).bytes;
+  return '$signingInput.${base64Url.encode(signature).replaceAll('=', '')}';
+}
+
+/// Jira 整串凭据「站点|邮箱|API 令牌」拆解。站点只认
+/// *.atlassian.net (防把令牌发去任意主机), 格式不对返回 null。
+({String site, String email, String token})? jiraCredentialParts(
+  String key,
+) {
+  final List<String> parts = key.split('|');
+  if (parts.length != 3) return null;
+  String site = parts[0].trim().toLowerCase();
+  site = site.replaceFirst(RegExp(r'^https?://'), '');
+  site = site.replaceFirst(RegExp(r'/$'), '');
+  final String email = parts[1].trim();
+  final String token = parts[2].trim();
+  // 站点标签须 DNS 合法: 1-63 字符, 不以连字符结尾。
+  if (!RegExp(r'^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.atlassian\.net$')
+      .hasMatch(site)) {
+    return null;
+  }
+  if (token.isEmpty || hasBadCredentialChars(token)) return null;
+  if (hasBadCredentialChars(email)) return null;
+  final RegExp emailShape = RegExp(
+    r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@"
+    r'[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?'
+    r'(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$',
+  );
+  if (!emailShape.hasMatch(email)) return null;
+  if (email.split('@').last.split('.').last.length < 2) return null;
+  return (site: site, email: email, token: token);
+}
+
+/// Trello 整串凭据「API Key|Token」拆解, 格式不对返回 null。
+({String apiKey, String token})? trelloCredentialParts(String key) {
+  final List<String> parts = key.split('|');
+  if (parts.length != 2) return null;
+  final String apiKey = parts[0].trim();
+  final String token = parts[1].trim();
+  if (apiKey.isEmpty || token.isEmpty) return null;
+  if (hasBadCredentialChars(apiKey) || hasBadCredentialChars(token)) {
+    return null;
+  }
+  return (apiKey: apiKey, token: token);
+}
+
 /// 默认校验: 直连对方官方接口, 密钥只进 Authorization 头,
 /// 不进 URL、不进日志。报错文案不带密钥与响应原文。
-Future<String?> verifyThirdPartyKey(
+ThirdPartyVerifiedIdentity _labelIdentity(String? label) =>
+    ThirdPartyVerifiedIdentity(label: cleanThirdPartyLabel(label));
+
+/// 第 2 批 8 家 + 第 3 批 7 家 + 第 5 批 4 家: 稳定 id 解析不到
+/// 就拒绝落盘, HTTP 200 也不例外
+/// (强制门户/代理回 200 坏形状时未验证令牌不得存成已连接)。
+ThirdPartyVerifiedIdentity _requireStableIdentity(
+  ThirdPartyConnectorDef def,
+  String? label,
+  String? stableId,
+) {
+  final String? cleanStableId = cleanThirdPartyStableId(stableId);
+  if (cleanStableId == null) {
+    throw ThirdPartyConnectException(
+      trf('{0} 拒绝了这个密钥, 请确认密钥没填错、没过期', <Object?>[def.name]),
+    );
+  }
+  return ThirdPartyVerifiedIdentity(
+    label: cleanThirdPartyLabel(label) ?? cleanStableId,
+    stableId: cleanStableId,
+  );
+}
+
+Future<ThirdPartyVerifiedIdentity> verifyThirdPartyKey(
   ThirdPartyConnectorDef def,
   String key, {
   Dio? dio,
@@ -1061,7 +2089,7 @@ Future<String?> verifyThirdPartyKey(
           ),
         );
         _throwForStatus(def, resp.statusCode);
-        return githubAccountLabel(resp.data);
+        return _labelIdentity(githubAccountLabel(resp.data));
       case 'crosswalk':
         final Response<dynamic> resp = await client.post<dynamic>(
           'https://mcp.crosswalk.to/v1/account',
@@ -1074,7 +2102,7 @@ Future<String?> verifyThirdPartyKey(
           ),
         );
         _throwForStatus(def, resp.statusCode);
-        return crosswalkAccountLabel(resp.data);
+        return _labelIdentity(crosswalkAccountLabel(resp.data));
       case 'gemini':
         final Response<dynamic> resp = await client.get<dynamic>(
           'https://generativelanguage.googleapis.com/v1beta/models',
@@ -1083,7 +2111,7 @@ Future<String?> verifyThirdPartyKey(
           ),
         );
         _throwForStatus(def, resp.statusCode);
-        return geminiAccountLabel(resp.data);
+        return _labelIdentity(geminiAccountLabel(resp.data));
       case 'gmail':
         final Response<dynamic> resp = await client.get<dynamic>(
           'https://gmail.googleapis.com/gmail/v1/users/me/profile',
@@ -1097,7 +2125,7 @@ Future<String?> verifyThirdPartyKey(
           );
         }
         _throwForStatus(def, resp.statusCode);
-        return gmailAccountLabel(resp.data);
+        return _labelIdentity(gmailAccountLabel(resp.data));
       case 'notion':
         final Response<dynamic> resp = await client.get<dynamic>(
           'https://api.notion.com/v1/users/me',
@@ -1109,7 +2137,7 @@ Future<String?> verifyThirdPartyKey(
           ),
         );
         _throwForStatus(def, resp.statusCode);
-        return notionAccountLabel(resp.data);
+        return _labelIdentity(notionAccountLabel(resp.data));
       case 'slack':
         final Response<dynamic> resp = await client.post<dynamic>(
           'https://slack.com/api/auth.test',
@@ -1122,7 +2150,7 @@ Future<String?> verifyThirdPartyKey(
         if (resp.data is! Map || (resp.data as Map)['ok'] != true) {
           throw ThirdPartyConnectException(tr('Slack 拒绝了这个令牌, 请确认令牌没填错、没过期'));
         }
-        return slackAccountLabel(resp.data);
+        return _labelIdentity(slackAccountLabel(resp.data));
       case 'google-workspace':
         final Response<dynamic> resp = await client.get<dynamic>(
           'https://www.googleapis.com/oauth2/v3/userinfo',
@@ -1136,15 +2164,155 @@ Future<String?> verifyThirdPartyKey(
           );
         }
         _throwForStatus(def, resp.statusCode);
-        return googleAccountLabel(resp.data);
+        return _labelIdentity(googleAccountLabel(resp.data));
 
+      case 'dropbox':
+        final Response<dynamic> resp = await client.post<dynamic>(
+          'https://api.dropboxapi.com/2/users/get_current_account',
+          options: Options(
+            headers: <String, String>{'Authorization': 'Bearer $key'},
+          ),
+        );
+        _throwForStatus(def, resp.statusCode);
+        return _requireStableIdentity(
+          def,
+          dropboxAccountLabel(resp.data),
+          dropboxStableId(resp.data),
+        );
+      case 'airtable':
+        final Response<dynamic> resp = await client.get<dynamic>(
+          'https://api.airtable.com/v0/meta/whoami',
+          options: Options(
+            headers: <String, String>{'Authorization': 'Bearer $key'},
+          ),
+        );
+        _throwForStatus(def, resp.statusCode);
+        return _requireStableIdentity(
+          def,
+          airtableAccountLabel(resp.data),
+          airtableStableId(resp.data),
+        );
+      case 'jira':
+        final ({String site, String email, String token})? parts =
+            jiraCredentialParts(key);
+        if (parts == null) {
+          throw ThirdPartyConnectException(
+            tr('Jira 格式不对: 请按 站点|邮箱|API 令牌 粘贴, 如 your-site.atlassian.net|you@example.com|令牌'),
+          );
+        }
+        final Response<dynamic> resp = await client.get<dynamic>(
+          'https://${parts.site}/rest/api/3/myself',
+          options: Options(
+            headers: <String, String>{
+              'Authorization':
+                  'Basic ${base64Encode(utf8.encode('${parts.email}:${parts.token}'))}',
+              'Accept': 'application/json',
+            },
+          ),
+        );
+        _throwForStatus(def, resp.statusCode);
+        final String? label = jiraAccountLabel(resp.data);
+        // 无身份不得用手填站点兜底落盘。
+        return _requireStableIdentity(
+          def,
+          label == null ? null : '$label · ${parts.site}',
+          jiraStableId(resp.data, parts.site),
+        );
+      case 'linear':
+        // Linear 个人 API Key 官方要求 Authorization 头直接放密钥,
+        // 不加 Bearer 前缀 (Bearer 是 OAuth 令牌的写法)。
+        final Response<dynamic> resp = await client.post<dynamic>(
+          'https://api.linear.app/graphql',
+          data: <String, String>{
+            'query': '{ viewer { id name email } }',
+          },
+          options: Options(
+            headers: <String, String>{
+              'Authorization': key,
+              'Content-Type': 'application/json',
+            },
+          ),
+        );
+        _throwForStatus(def, resp.statusCode);
+        // GraphQL 失败也可能回 HTTP 200 + errors, 必须自己判:
+        // viewer.id 解析不到即拒绝。
+        return _requireStableIdentity(
+          def,
+          linearAccountLabel(resp.data),
+          linearStableId(resp.data),
+        );
+      case 'asana':
+        final Response<dynamic> resp = await client.get<dynamic>(
+          'https://app.asana.com/api/1.0/users/me',
+          queryParameters: <String, String>{'opt_fields': 'gid,name,email'},
+          options: Options(
+            headers: <String, String>{'Authorization': 'Bearer $key'},
+          ),
+        );
+        _throwForStatus(def, resp.statusCode);
+        return _requireStableIdentity(
+          def,
+          asanaAccountLabel(resp.data),
+          asanaStableId(resp.data),
+        );
+      case 'trello':
+        final ({String apiKey, String token})? parts =
+            trelloCredentialParts(key);
+        if (parts == null) {
+          throw ThirdPartyConnectException(
+            tr('Trello 格式不对: 请按 API Key|Token 粘贴'),
+          );
+        }
+        // Trello 官方 REST API 只认 key/token 查询参数 (无请求头
+        // 写法); 只发给 api.trello.com, 报错不透传请求细节。
+        final Response<dynamic> resp = await client.get<dynamic>(
+          'https://api.trello.com/1/members/me',
+          queryParameters: <String, String>{
+            'key': parts.apiKey,
+            'token': parts.token,
+            'fields': 'id,username,fullName',
+          },
+        );
+        _throwForStatus(def, resp.statusCode);
+        return _requireStableIdentity(
+          def,
+          trelloAccountLabel(resp.data),
+          trelloStableId(resp.data),
+        );
+      case 'gitlab':
+        final Response<dynamic> resp = await client.get<dynamic>(
+          'https://gitlab.com/api/v4/user',
+          options: Options(
+            headers: <String, String>{'Authorization': 'Bearer $key'},
+          ),
+        );
+        _throwForStatus(def, resp.statusCode);
+        return _requireStableIdentity(
+          def,
+          gitlabAccountLabel(resp.data),
+          gitlabStableId(resp.data),
+        );
+      case 'figma':
+        final Response<dynamic> resp = await client.get<dynamic>(
+          'https://api.figma.com/v1/me',
+          options: Options(
+            headers: <String, String>{'X-Figma-Token': key},
+          ),
+        );
+        _throwForStatus(def, resp.statusCode);
+        return _requireStableIdentity(
+          def,
+          figmaAccountLabel(resp.data),
+          figmaStableId(resp.data),
+        );
       case 'salesforce':
         final Map<String, String> bundle = parseCredentialBundle(
           def,
           key,
           <String>['instance_url', 'access_token'],
         );
-        final String base = salesforceInstanceBase(def, bundle['instance_url']!);
+        final String base =
+            salesforceInstanceBase(def, bundle['instance_url']!);
         final Response<dynamic> resp = await client.get<dynamic>(
           '$base/services/oauth2/userinfo',
           options: Options(
@@ -1154,7 +2322,11 @@ Future<String?> verifyThirdPartyKey(
           ),
         );
         _throwForStatus(def, resp.statusCode);
-        return salesforceAccountLabel(resp.data);
+        return _requireStableIdentity(
+          def,
+          salesforceAccountLabel(resp.data),
+          salesforceStableId(resp.data),
+        );
       case 'hubspot':
         final Response<dynamic> resp = await client.get<dynamic>(
           'https://api.hubapi.com/account-info/v3/details',
@@ -1168,7 +2340,11 @@ Future<String?> verifyThirdPartyKey(
           );
         }
         _throwForStatus(def, resp.statusCode);
-        return hubspotAccountLabel(resp.data);
+        return _requireStableIdentity(
+          def,
+          hubspotAccountLabel(resp.data),
+          hubspotStableId(resp.data),
+        );
       case 'vercel':
         final Response<dynamic> resp = await client.get<dynamic>(
           'https://api.vercel.com/v2/user',
@@ -1177,7 +2353,11 @@ Future<String?> verifyThirdPartyKey(
           ),
         );
         _throwForStatus(def, resp.statusCode);
-        return vercelAccountLabel(resp.data);
+        return _requireStableIdentity(
+          def,
+          vercelAccountLabel(resp.data),
+          vercelStableId(resp.data),
+        );
       case 'sentry':
         final Response<dynamic> resp = await client.get<dynamic>(
           'https://sentry.io/api/0/organizations/',
@@ -1186,7 +2366,11 @@ Future<String?> verifyThirdPartyKey(
           ),
         );
         _throwForStatus(def, resp.statusCode);
-        return sentryAccountLabel(resp.data);
+        return _requireStableIdentity(
+          def,
+          sentryAccountLabel(resp.data),
+          sentryStableId(resp.data),
+        );
       case 'gcp':
         final Response<dynamic> resp = await client.get<dynamic>(
           'https://cloudresourcemanager.googleapis.com/v1/projects',
@@ -1200,16 +2384,29 @@ Future<String?> verifyThirdPartyKey(
           );
         }
         _throwForStatus(def, resp.statusCode);
-        return gcpAccountLabel(resp.data);
+        // 无可见项目: 令牌可能有效, 但没有服务器确认的身份可
+        // 区分账号, 拒绝保存, 绝不合成共享的「无可见项目」条目。
+        final Object? gcpData = resp.data;
+        if (gcpData is Map &&
+            gcpData['projects'] is List &&
+            (gcpData['projects'] as List).isEmpty) {
+          throw ThirdPartyConnectException(
+            tr('Google Cloud 令牌没有可见项目, 无法区分账号, 本次没有保存; 请换一个能看到项目的令牌'),
+          );
+        }
+        return _requireStableIdentity(
+          def,
+          gcpAccountLabel(resp.data),
+          gcpStableId(resp.data),
+        );
       case 'aws':
         final Map<String, String> bundle = parseCredentialBundle(
           def,
           key,
           <String>['access_key_id', 'secret_access_key'],
         );
-        final String region = (bundle['region'] ?? '').isEmpty
-            ? 'us-east-1'
-            : bundle['region']!;
+        final String region =
+            (bundle['region'] ?? '').isEmpty ? 'us-east-1' : bundle['region']!;
         if (!RegExp(r'^[a-z]{2}(-gov)?-[a-z]+-\d$').hasMatch(region)) {
           throw ThirdPartyConnectException(
             tr('AWS region 格式不对, 如 us-east-1'),
@@ -1242,7 +2439,11 @@ Future<String?> verifyThirdPartyKey(
           ),
         );
         _throwForStatus(def, resp.statusCode);
-        return awsAccountLabel(resp.data);
+        return _requireStableIdentity(
+          def,
+          awsAccountLabel(resp.data),
+          awsStableId(resp.data),
+        );
       case 'azure':
         final Map<String, String> bundle = parseCredentialBundle(
           def,
@@ -1271,7 +2472,9 @@ Future<String?> verifyThirdPartyKey(
         final Object? tokenData = tokenResp.data;
         final Object? accessToken =
             tokenData is Map ? tokenData['access_token'] : null;
-        if (accessToken is! String || accessToken.isEmpty) {
+        if (accessToken is! String ||
+            accessToken.isEmpty ||
+            hasBadCredentialChars(accessToken)) {
           throw ThirdPartyConnectException(
             tr('Azure 没有返回访问令牌, 请确认服务主体配置'),
           );
@@ -1287,7 +2490,95 @@ Future<String?> verifyThirdPartyKey(
           ),
         );
         _throwForStatus(def, resp.statusCode);
-        return azureAccountLabel(resp.data);
+        return _requireStableIdentity(
+          def,
+          azureAccountLabel(resp.data),
+          azureStableId(
+            resp.data,
+            bundleTenantId: bundle['tenant_id'],
+            bundleSubscriptionId: bundle['subscription_id'],
+          ),
+        );
+      case 'runway':
+        // 官方 organization 响应无稳定账号 id, 剩余额度不能当
+        // 身份, 开放连接前不校验不保存 (目录已降即将支持,
+        // 这里兜底, 不发任何请求)。
+        throw ThirdPartyConnectException(
+          tr('Runway 官方接口没有稳定账号标识, 暂未开放连接'),
+        );
+      case 'elevenlabs':
+        final Response<dynamic> resp = await client.get<dynamic>(
+          'https://api.elevenlabs.io/v1/user',
+          options: Options(
+            headers: <String, String>{'xi-api-key': key},
+          ),
+        );
+        _throwForStatus(def, resp.statusCode);
+        return _requireStableIdentity(
+          def,
+          elevenLabsAccountLabel(resp.data),
+          elevenLabsStableId(resp.data),
+        );
+      case 'kling':
+        final ({String accessKey, String secretKey})? credential =
+            parseKlingCredential(key);
+        if (credential == null) {
+          throw ThirdPartyConnectException(
+            tr('Kling 要填 AccessKey:SecretKey, 中间一个英文冒号'),
+          );
+        }
+        final String jwt = klingJwtToken(
+          credential.accessKey,
+          credential.secretKey,
+          nowSeconds: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+        );
+        // 官方任务列表查询探活 (只读, 不创建任务、不花额度)。
+        final Response<dynamic> resp = await client.get<dynamic>(
+          'https://api.klingai.com/v1/videos/text2video',
+          queryParameters: <String, Object>{'pageNum': 1, 'pageSize': 1},
+          options: Options(
+            headers: <String, String>{'Authorization': 'Bearer $jwt'},
+          ),
+        );
+        _throwForStatus(def, resp.statusCode);
+        // Kling 业务失败也回 HTTP 200 + code 非 0, 必须自己判。
+        if (resp.data is! Map || (resp.data as Map)['code'] != 0) {
+          throw ThirdPartyConnectException(
+            tr('Kling 拒绝了这对密钥, 请确认 AccessKey 和 SecretKey 没填错'),
+          );
+        }
+        // 无展示名, 身份认 AccessKey 哈希: 同凭据重连不新增。
+        return _requireStableIdentity(
+          def,
+          tr('账号'),
+          klingStableId(key),
+        );
+      case 'replicate':
+        final Response<dynamic> resp = await client.get<dynamic>(
+          'https://api.replicate.com/v1/account',
+          options: Options(
+            headers: <String, String>{'Authorization': 'Bearer $key'},
+          ),
+        );
+        _throwForStatus(def, resp.statusCode);
+        return _requireStableIdentity(
+          def,
+          replicateAccountLabel(resp.data),
+          replicateStableId(resp.data),
+        );
+      case 'hugging-face':
+        final Response<dynamic> resp = await client.get<dynamic>(
+          'https://huggingface.co/api/whoami-v2',
+          options: Options(
+            headers: <String, String>{'Authorization': 'Bearer $key'},
+          ),
+        );
+        _throwForStatus(def, resp.statusCode);
+        return _requireStableIdentity(
+          def,
+          huggingFaceAccountLabel(resp.data),
+          huggingFaceStableId(resp.data),
+        );
       default:
         throw ThirdPartyConnectException(trf('{0} 即将支持, 还不能连接', <Object?>[def.name]));
     }
@@ -1359,6 +2650,7 @@ class CustomConnector {
           (ThirdPartyAccount a) => <String, Object?>{
             'id': a.accountId,
             if (a.accountLabel != null) 'label': a.accountLabel,
+            if (a.stableId != null) 'stableId': a.stableId,
             if (a.connectedAt != null) 'at': a.connectedAt!.toIso8601String(),
           },
         )
@@ -1382,13 +2674,16 @@ class CustomConnector {
         final Object? aid = item['id'];
         if (aid is! String || aid.isEmpty) continue;
         final Object? label = item['label'];
+        final Object? stableId = item['stableId'];
         final Object? at = item['at'];
         accounts.add(
           ThirdPartyAccount(
             accountId: aid,
-            accountLabel: label is String && label.trim().isNotEmpty
-                ? label.trim()
-                : null,
+            accountLabel:
+                cleanThirdPartyLabel(label is String ? label : null),
+            stableId: cleanThirdPartyStableId(
+              stableId is String ? stableId : null,
+            ),
             connectedAt: DateTime.tryParse(at is String ? at : ''),
           ),
         );
@@ -1500,9 +2795,7 @@ class CustomConnectorStore {
         accounts: <ThirdPartyAccount>[
           ThirdPartyAccount(
             accountId: accountId,
-            accountLabel: accountLabel.trim().isEmpty
-                ? null
-                : accountLabel.trim(),
+            accountLabel: cleanThirdPartyLabel(accountLabel),
             connectedAt: DateTime.now(),
           ),
         ],
@@ -1538,9 +2831,7 @@ class CustomConnectorStore {
         List<ThirdPartyAccount>.of(defs[index].accounts)..add(
           ThirdPartyAccount(
             accountId: accountId,
-            accountLabel: accountLabel.trim().isEmpty
-                ? null
-                : accountLabel.trim(),
+            accountLabel: cleanThirdPartyLabel(accountLabel),
             connectedAt: DateTime.now(),
           ),
         );
