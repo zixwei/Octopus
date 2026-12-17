@@ -322,3 +322,240 @@ def test_collab_validation_and_access(client):
     msgs = client.get(f"/tasks/{task_id}/messages", headers=ADMIN)
     assert msgs.status_code == 200, msgs.text
     assert "remember this" in json.dumps(msgs.json())
+
+
+# --- wuse FAIL F1-F6 regressions -------------------------------------------
+
+def _remove(c, agent_id):
+    r = c.post(f"/group-chats/{c.chat_id}/members/{agent_id}/remove",
+               headers=ADMIN)
+    assert r.status_code == 200, r.text
+
+
+def _task_count(agent_id, chat_id):
+    with storage.connect() as conn:
+        return conn.execute(
+            "SELECT COUNT(*) FROM tasks WHERE agent_id = ? AND group_id = ?",
+            (agent_id, chat_id)).fetchone()[0]
+
+
+def test_f1_removed_member_never_dispatched_later_step(client):
+    # Relay: next link removed mid-run, context written after removal
+    # must not reach them (no task at all).
+    run = _run(client, {"mode": "relay", "goal": "pipeline",
+                        "chain": ["g1", "g2"],
+                        "client_idempotency_key": "run-f1a"}).json()
+    _remove(client, "g2")
+    client.post(f"/group-chats/{client.chat_id}/shared-context/ops", json={
+        "op": "append", "text": "after-removal-secret",
+        "client_idempotency_key": "ctx-f1"}, headers=ADMIN)
+    _complete(client, run["steps"][0]["task_id"], "g1", "stage 1")
+    view = _get_run(client, run["run_id"])
+    assert view["status"] == "failed"
+    assert view["failure_reason"].startswith("member_removed")
+    assert view["steps"][1]["task_id"] is None
+    assert "member_removed" in view["steps"][1]["dispatch_blocked"]
+    assert view["newly_dispatched"] == []
+    assert _task_count("g2", client.chat_id) == 0
+    # Re-adding does not resurrect a terminal run.
+    r = client.post(f"/group-chats/{client.chat_id}/members",
+                    json={"agent_id": "g2"}, headers=ADMIN)
+    assert r.status_code == 200, r.text
+    view = _get_run(client, run["run_id"])
+    assert view["status"] == "failed" and view["steps"][1]["task_id"] is None
+
+    # Review: lead removed before executors finish.
+    run = _run(client, {"mode": "review", "goal": "build",
+                        "participants": ["g1"], "lead_reviewer": "g3",
+                        "client_idempotency_key": "run-f1b"}).json()
+    _remove(client, "g3")
+    _complete(client, run["steps"][0]["task_id"], "g1", "work")
+    view = _get_run(client, run["run_id"])
+    assert view["status"] == "failed"
+    assert view["failure_reason"].startswith("member_removed")
+    assert view["steps"][-1]["task_id"] is None
+    assert _task_count("g3", client.chat_id) == 0
+
+    # Commander: closer removed before assignees finish (members g1, g2).
+    run = _run(client, {"mode": "commander", "goal": "ship", "commander": "g2",
+                        "assignments": [{"agent_id": "g1",
+                                         "instruction": "x"}],
+                        "client_idempotency_key": "run-f1c"}).json()
+    _remove(client, "g2")
+    _complete(client, run["steps"][0]["task_id"], "g1", "work")
+    view = _get_run(client, run["run_id"])
+    assert view["status"] == "failed"
+    assert view["failure_reason"].startswith("member_removed")
+    assert view["steps"][-1]["task_id"] is None
+
+
+def _body_text(c, task_id):
+    r = c.get(f"/tasks/{task_id}/messages", headers=ADMIN)
+    assert r.status_code == 200, r.text
+    return json.dumps(r.json(), ensure_ascii=False)
+
+
+def test_f2_closer_and_relay_bodies_embed_outcomes(client):
+    run = _run(client, {"mode": "review", "goal": "build",
+                        "participants": ["g1", "g2"], "lead_reviewer": "g3",
+                        "client_idempotency_key": "run-f2a"}).json()
+    tasks = {s["agent_id"]: s["task_id"] for s in run["steps"]}
+    with storage.connect() as conn:
+        conn.execute(
+            "INSERT INTO artifacts (artifact_id, task_id, tenant_id, "
+            "content_type, total_size, status, created_at, updated_at) "
+            "VALUES ('art-f2', ?, 'tenant-a', 'text/plain', 12, 'COMPLETED', "
+            "'2026-12-17T00:00:00Z', '2026-12-17T00:00:00Z')",
+            (tasks["g1"],))
+        conn.commit()
+    _complete(client, tasks["g1"], "g1", "executor-one-report-xyz")
+    _fail(client, tasks["g2"], "g2")  # failure_reason "boom"
+    view = _get_run(client, run["run_id"])
+    lead_task = view["steps"][-1]["task_id"]
+    body = _body_text(client, lead_task)
+    assert "executor-one-report-xyz" in body
+    assert "failure_reason: boom" in body
+    assert "art-f2" in body
+
+    run = _run(client, {"mode": "relay", "goal": "pipeline",
+                        "chain": ["g1", "g2"],
+                        "client_idempotency_key": "run-f2b"}).json()
+    _complete(client, run["steps"][0]["task_id"], "g1", "relay-stage-one-abc")
+    view = _get_run(client, run["run_id"])
+    assert "relay-stage-one-abc" in _body_text(
+        client, view["steps"][1]["task_id"])
+
+
+def test_f3_list_dispatch_wakes(client, monkeypatch):
+    import app.main as main_module
+
+    wakes, invokes = [], []
+    monkeypatch.setattr(main_module.wake_notify, "notify",
+                        lambda *a, **k: wakes.append((a, k)))
+    monkeypatch.setattr(main_module.adapter_service, "maybe_auto_invoke",
+                        lambda *a, **k: invokes.append((a, k)))
+    run = _run(client, {"mode": "review", "goal": "build",
+                        "participants": ["g1"], "lead_reviewer": "g3",
+                        "client_idempotency_key": "run-f3"}).json()
+    _complete(client, run["steps"][0]["task_id"], "g1", "work")
+    wakes.clear()
+    invokes.clear()
+    r = client.get(f"/group-chats/{client.chat_id}/collab-runs", headers=ADMIN)
+    assert r.status_code == 200, r.text
+    listed = {v["run_id"]: v for v in r.json()["runs"]}
+    assert listed[run["run_id"]]["steps"][-1]["task_id"]
+    assert [d["agent_id"] for d in r.json()["newly_dispatched"]] == ["g3"]
+    assert len(wakes) == 1 and wakes[0][0][1] == "g3"
+    assert len(invokes) == 1 and invokes[0][0][1] == "g3"
+    # Second list: nothing new dispatched, nobody woken again.
+    client.get(f"/group-chats/{client.chat_id}/collab-runs", headers=ADMIN)
+    assert len(wakes) == 1 and len(invokes) == 1
+
+
+def test_f4_review_requires_participants(client):
+    for body in (
+        {"mode": "review", "goal": "x", "participants": [],
+         "lead_reviewer": "g3", "client_idempotency_key": "run-f4a"},
+        {"mode": "review", "goal": "x",
+         "lead_reviewer": "g3", "client_idempotency_key": "run-f4b"},
+    ):
+        assert _run(client, body).status_code == 400, body
+    r = client.get(f"/group-chats/{client.chat_id}/collab-runs", headers=ADMIN)
+    assert r.json()["runs"] == []
+
+
+def _set_budget_limit(c, limit_cents):
+    r = c.post("/approvals", json={"operation": "budget.limit.set",
+                                   "target": "tenant-a"}, headers=ADMIN)
+    approval_id = r.json()["approval_id"]
+    assert c.post(f"/approvals/{approval_id}/approve",
+                  json={"reason": "ok"}, headers=ADMIN).status_code == 200
+    r = c.put("/budgets/tenant-a/limit",
+              json={"limit_cents": limit_cents, "approval_id": approval_id},
+              headers=ADMIN)
+    assert r.status_code == 200, r.text
+
+
+def test_f5_budget_and_suspended_block_dispatch_not_reads(client):
+    healthy = _run(client, {"mode": "parallel", "goal": "ok",
+                            "participants": ["g1"],
+                            "client_idempotency_key": "run-f5h"}).json()
+    _complete(client, healthy["steps"][0]["task_id"], "g1")
+    run = _run(client, {"mode": "review", "goal": "build",
+                        "participants": ["g1"], "lead_reviewer": "g3",
+                        "client_idempotency_key": "run-f5a"}).json()
+    _complete(client, run["steps"][0]["task_id"], "g1", "work")
+    _set_budget_limit(client, 1000)
+    storage.record_metering("tenant-a", 1000, task_id="seed-f5")
+    # GET run and GET list stay readable; lead pending + blocked reason;
+    # the healthy run is still visible in the list.
+    view = _get_run(client, run["run_id"])
+    assert view["status"] == "running"
+    assert view["steps"][-1]["task_id"] is None
+    assert view["steps"][-1]["dispatch_blocked"] == "budget_exceeded"
+    r = client.get(f"/group-chats/{client.chat_id}/collab-runs", headers=ADMIN)
+    assert r.status_code == 200, r.text
+    assert {v["run_id"] for v in r.json()["runs"]} == {
+        healthy["run_id"], run["run_id"]}
+    # Budget restored: next read dispatches the lead.
+    _set_budget_limit(client, 100000)
+    view = _get_run(client, run["run_id"])
+    assert view["steps"][-1]["task_id"]
+    assert view["steps"][-1]["dispatch_blocked"] is None
+
+    # Suspended next relay link: same isolation, then recovery.
+    run = _run(client, {"mode": "relay", "goal": "pipeline",
+                        "chain": ["g1", "g2"],
+                        "client_idempotency_key": "run-f5b"}).json()
+    assert client.post("/agents/g2/suspend", headers=ADMIN).status_code == 200
+    _complete(client, run["steps"][0]["task_id"], "g1", "stage 1")
+    view = _get_run(client, run["run_id"])
+    assert view["status"] == "running"
+    assert view["steps"][1]["task_id"] is None
+    assert "not Active" in view["steps"][1]["dispatch_blocked"]
+    r = client.get(f"/group-chats/{client.chat_id}/collab-runs", headers=ADMIN)
+    assert r.status_code == 200, r.text
+    storage.set_agent_status("g2", "Active", tenant_id="tenant-a")
+    view = _get_run(client, run["run_id"])
+    assert view["steps"][1]["task_id"]
+
+
+def test_f6_concurrent_get_run_all_200_exactly_once(client):
+    import threading
+
+    from app.main import app
+
+    run = _run(client, {"mode": "review", "goal": "build",
+                        "participants": ["g1", "g2"], "lead_reviewer": "g3",
+                        "client_idempotency_key": "run-f6"}).json()
+    tasks = {s["agent_id"]: s["task_id"] for s in run["steps"]}
+    _complete(client, tasks["g1"], "g1", "a")
+    _complete(client, tasks["g2"], "g2", "b")
+    url = f"/group-chats/{client.chat_id}/collab-runs/{run['run_id']}"
+
+    def burst():
+        codes, lead_tasks = [], []
+        lock = threading.Lock()
+
+        def worker():
+            c = TestClient(app)
+            r = c.get(url, headers=ADMIN)
+            with lock:
+                codes.append(r.status_code)
+                if r.status_code == 200:
+                    lead_tasks.append(r.json()["steps"][-1]["task_id"])
+
+        threads = [threading.Thread(target=worker) for _ in range(12)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=60)
+        return codes, lead_tasks
+
+    codes, lead_tasks = burst()  # lead due: dispatch under contention
+    assert codes == [200] * 12, codes
+    assert len(set(lead_tasks)) == 1 and lead_tasks[0]
+    codes, _ = burst()  # steady state polling
+    assert codes == [200] * 12, codes
+    r = client.get(f"/group-chats/{client.chat_id}/collab-runs", headers=ADMIN)
+    assert r.status_code == 200, r.text

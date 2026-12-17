@@ -3971,8 +3971,13 @@ def create_group_collab_run(chat_id: str, body: GroupCollabRunIn,
 
 @app.get("/group-chats/{chat_id}/collab-runs")
 def list_group_collab_runs(chat_id: str, auth=Depends(require_api_key)):
-    return _group_call(group_collab_service.list_runs,
-                       auth["tenant_id"], chat_id, auth)
+    view, wake = _group_call(group_collab_service.list_runs,
+                             auth["tenant_id"], chat_id, auth)
+    newly = []
+    for goal, dispatched in wake:
+        _collab_wake(chat_id, goal, dispatched, auth)
+        newly.extend(dispatched)
+    return {**view, "newly_dispatched": newly}
 
 
 @app.get("/group-chats/{chat_id}/collab-runs/{run_id}")

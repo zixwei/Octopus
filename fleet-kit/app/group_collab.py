@@ -51,6 +51,7 @@ INSTRUCTION_MAX_LENGTH = 2000
 CONTEXT_TEXT_MAX_LENGTH = 4000
 CONTEXT_MAX_ENTRIES = 100
 CONTEXT_MAX_CHARS = 32000
+OUTCOME_TEXT_MAX_LENGTH = 4000
 TERMINAL = ("completed", "failed", "cancelled")
 
 _SCHEMA = """
@@ -80,6 +81,7 @@ CREATE TABLE IF NOT EXISTS group_collab_runs (
     plan_json TEXT NOT NULL,
     client_idempotency_key TEXT NOT NULL,
     created_by TEXT,
+    failure_reason TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     UNIQUE (chat_id, client_idempotency_key)
@@ -99,6 +101,14 @@ CREATE TABLE IF NOT EXISTS group_collab_steps (
 
 def _ensure(conn):
     conn.executescript(_SCHEMA)
+    # Databases created by the first head lack failure_reason.
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(group_collab_runs)")}
+    if "failure_reason" not in cols:
+        try:
+            conn.execute(
+                "ALTER TABLE group_collab_runs ADD COLUMN failure_reason TEXT")
+        except sqlite3.OperationalError:
+            pass  # concurrent reconcile migrated first
 
 
 def _chat(tenant_id, chat_id, auth):
@@ -257,6 +267,8 @@ def _plan(mode, participants, lead_reviewer, chain, commander, assignments):
     if mode == "review":
         if chain or commander or assignments:
             raise ValueError("review mode takes participants + lead_reviewer only")
+        if not participants:
+            raise ValueError("review mode requires at least one participant")
         if not lead_reviewer:
             raise ValueError("review mode requires lead_reviewer")
         if lead_reviewer in (participants or []):
@@ -282,8 +294,10 @@ def _plan(mode, participants, lead_reviewer, chain, commander, assignments):
         raise ValueError("commander mode requires at least one assignment")
     steps = []
     for item in assignments:
-        agent_id = (item or {}).get("agent_id")
-        instruction = (item or {}).get("instruction")
+        if not isinstance(item, dict):
+            raise ValueError("each assignment must be an object")
+        agent_id = item.get("agent_id")
+        instruction = item.get("instruction")
         if not agent_id:
             raise ValueError("each assignment requires agent_id")
         if instruction is not None and (
@@ -317,22 +331,34 @@ def _step_key(chat_id, client_key, step_index):
 
 
 def _run_view(conn, run):
+    """Build the view on the caller's connection only. Never borrow a
+    second pooled connection here: nested borrows fail fast under
+    contention, so concurrent reconcile-on-read polling mostly 503'd
+    even though dispatch itself stayed exactly-once."""
     steps = conn.execute(
         "SELECT * FROM group_collab_steps WHERE run_id = ? ORDER BY step_index",
         (run["run_id"],)).fetchall()
+    task_ids = [s["task_id"] for s in steps if s["task_id"]]
+    task_statuses = {}
+    if task_ids:
+        marks = ",".join("?" for _ in task_ids)
+        for row in conn.execute(
+                f"SELECT task_id, status FROM tasks WHERE task_id IN ({marks})",
+                task_ids):
+            task_statuses[row["task_id"]] = row["status"]
     out_steps = []
     for s in steps:
         task_status = None
         if s["task_id"]:
-            task = db.get_task(s["task_id"])
-            task_status = task["status"] if task else "missing"
+            task_status = task_statuses.get(s["task_id"], "missing")
         out_steps.append({
             "step_index": s["step_index"], "role": s["role"],
             "agent_id": s["agent_id"], "task_id": s["task_id"],
             "status": s["status"], "task_status": task_status,
-            "instruction": s["instruction"]})
+            "instruction": s["instruction"], "dispatch_blocked": None})
     return {"run_id": run["run_id"], "chat_id": run["chat_id"],
             "mode": run["mode"], "status": run["status"],
+            "failure_reason": run.get("failure_reason"),
             "goal": run["goal"], "plan": json.loads(run["plan_json"]),
             "steps": out_steps, "created_by": run["created_by"],
             "created_at": run["created_at"], "updated_at": run["updated_at"]}
@@ -447,6 +473,54 @@ def _run_status(mode, steps):
     return "completed" if last == "completed" else "failed"
 
 
+def _step_outcomes(steps):
+    """Outcome text for earlier steps, fetched on ONE connection.
+
+    The closer / next relay link cannot read predecessor tasks or
+    messages with its own agent key (participant ACL: 404/403), so --
+    like the v0.1 handoff body -- the report text, failure reason and
+    COMPLETED artifacts are embedded in the dispatch body itself.
+    Returns {task_id: {report, failure_reason, artifacts}}."""
+    task_ids = [s["task_id"] for s in steps if s["task_id"]]
+    if not task_ids:
+        return {}
+    marks = ",".join("?" for _ in task_ids)
+    outcomes = {tid: {"report": None, "failure_reason": None, "artifacts": []}
+                for tid in task_ids}
+    with db.connect() as conn:
+        rows = conn.execute(
+            f"SELECT task_id, failure_reason, report_message_id FROM tasks "
+            f"WHERE task_id IN ({marks})", task_ids).fetchall()
+        report_ids = []
+        for row in rows:
+            outcomes[row["task_id"]]["failure_reason"] = row["failure_reason"]
+            if row["report_message_id"]:
+                report_ids.append(row["report_message_id"])
+                outcomes[row["task_id"]]["_report_id"] = row["report_message_id"]
+        if report_ids:
+            rmarks = ",".join("?" for _ in report_ids)
+            payloads = {}
+            for row in conn.execute(
+                    f"SELECT message_id, payload FROM messages "
+                    f"WHERE message_id IN ({rmarks})", report_ids):
+                try:
+                    payloads[row["message_id"]] = json.loads(row["payload"])
+                except (TypeError, ValueError):
+                    payloads[row["message_id"]] = row["payload"]
+            for outcome in outcomes.values():
+                payload = payloads.get(outcome.pop("_report_id", None))
+                if payload is not None:
+                    outcome["report"] = gc._message_text(payload)
+        for row in conn.execute(
+                f"SELECT artifact_id, task_id, content_type, total_size "
+                f"FROM artifacts WHERE task_id IN ({marks}) "
+                f"AND status = 'COMPLETED' ORDER BY created_at", task_ids):
+            outcomes[row["task_id"]]["artifacts"].append(dict(row))
+    for outcome in outcomes.values():
+        outcome.pop("_report_id", None)
+    return outcomes
+
+
 def _dispatch_body(chat, run, step, steps):
     lines = [
         f"Group chat: {chat['name']} ({chat['chat_id']})",
@@ -458,11 +532,25 @@ def _dispatch_body(chat, run, step, steps):
         lines.append(f"Your assignment: {step['instruction']}")
     done = [s for s in steps if s["task_id"] and s["step_index"] != step["step_index"]]
     if done:
-        lines.append("Earlier steps:")
+        outcomes = _step_outcomes(done)
+        lines.append("Earlier steps and their outcomes:")
         for s in done:
             lines.append(
                 f"- step {s['step_index']} {s['role']} {s['agent_id']}: "
                 f"task {s['task_id']} status {s['task_status']}")
+            outcome = outcomes.get(s["task_id"]) or {}
+            if outcome.get("report"):
+                report = outcome["report"]
+                if len(report) > OUTCOME_TEXT_MAX_LENGTH:
+                    report = report[:OUTCOME_TEXT_MAX_LENGTH] + "…(truncated)"
+                lines.append(f"  report: {report}")
+            if outcome.get("failure_reason"):
+                lines.append(f"  failure_reason: {outcome['failure_reason']}")
+            for a in outcome.get("artifacts") or []:
+                lines.append(
+                    f"  artifact: {a['artifact_id']} · {a['content_type']} · "
+                    f"{a['total_size']} B · "
+                    f"/tasks/{s['task_id']}/artifacts/{a['artifact_id']}")
     lines.append(_context_snapshot(chat["chat_id"]))
     lines.append(
         "Reply on this task with your result. Shared context lives at "
@@ -473,59 +561,110 @@ def _dispatch_body(chat, run, step, steps):
 
 
 def _reconcile(tenant_id, chat, run, auth):
-    """Dispatch due steps, refresh the run status. Idempotent."""
+    """Dispatch due steps, refresh the run status. Idempotent.
+
+    Dispatch-time guards (membership is re-checked here, not only at
+    create, because a member can be removed mid-run):
+    - a due step whose agent is no longer a current member is never
+      dispatched (no task, no shared-context snapshot) and the run
+      fails with failure_reason=member_removed:...;
+    - budget / not-Active refusals are isolated per step: the step
+      stays pending with dispatch_blocked set and reads stay readable
+      (a later reconcile retries once the block clears);
+    - a terminal run never dispatches again, even if a removed member
+      is re-added afterwards.
+    """
     chat_id = chat["chat_id"]
     with db.connect() as conn:
         _ensure(conn)
         conn.commit()
         view = _run_view(conn, run)
-    due, forced = _due_steps(run["mode"], view["steps"])
     dispatched = []
-    if forced == "failed" and run["status"] == "running":
-        _set_run_status(run, "failed")
-        run = {**run, "status": "failed"}
-    for index in due:
-        step = view["steps"][index]
-        budget_service.check_allowed_or_raise(
-            tenant_id, gc.GROUP_TASK_CLASS, task_id=None,
-            trace_id=budget_service.new_trace_id())
-        relayed_from = None
-        if run["mode"] == "relay" and index > 0:
-            relayed_from = view["steps"][index - 1]["task_id"]
-        task = orchestration.create_task(
-            tenant_id, step["agent_id"],
-            gc._task_title(chat["name"], run["goal"]),
-            created_by_agent_id=gc._acting_agent_id(auth),
-            task_class=gc.GROUP_TASK_CLASS,
-            group_id=chat_id,
-            relayed_from_task_id=relayed_from,
-            body=_dispatch_body(chat, run, step, view["steps"]),
-            client_idempotency_key=_step_key(
-                chat_id, run["client_idempotency_key"], index),
-            level="normal",
-        )
-        with db.connect() as conn:
-            _ensure(conn)
-            conn.execute(
-                "UPDATE group_collab_steps SET task_id = ?, status = 'dispatched' "
-                "WHERE run_id = ? AND step_index = ? AND task_id IS NULL",
-                (task["task_id"], run["run_id"], index))
-            conn.commit()
-        db.insert_group_chat_task(
-            chat_id, task["task_id"], step["agent_id"],
-            f"collab:{run['mode']}:{step['role']}", None, db.now_iso())
-        gc._audit_dispatch(tenant_id, task, step["agent_id"], auth, chat_id,
-                           None, kind=f"collab:{run['mode']}:{step['role']}",
-                           extra={"run_id": run["run_id"], "step_index": index})
-        if task.get("stored", True):
-            dispatched.append({"agent_id": step["agent_id"],
-                               "task_id": task["task_id"],
-                               "step_index": index, "role": step["role"]})
+    blocked = {}
+    if run["status"] == "running":
+        due, forced = _due_steps(run["mode"], view["steps"])
+        if forced == "failed":
+            _set_run_status(run, "failed")
+            run = {**run, "status": "failed"}
+            due = []
+        if due:
+            members = set(gc._current_member_ids(chat_id))
+            removed = [i for i in due
+                       if view["steps"][i]["agent_id"] not in members]
+            if removed:
+                names = ", ".join(view["steps"][i]["agent_id"] for i in removed)
+                reason = f"member_removed: {names} no longer a member of this group chat"
+                for i in removed:
+                    blocked[i] = reason
+                _set_run_status(run, "failed", failure_reason=reason)
+                run = {**run, "status": "failed", "failure_reason": reason}
+                audit.record(tenant_id, "group.collab.finished", chat_id, {
+                    "chat_id": chat_id, "run_id": run["run_id"],
+                    "mode": run["mode"], "status": "failed",
+                    "failure_reason": reason,
+                    "principal": audit.principal(auth)})
+                due = []
+        for index in due:
+            step = view["steps"][index]
+            relayed_from = None
+            if run["mode"] == "relay" and index > 0:
+                relayed_from = view["steps"][index - 1]["task_id"]
+            try:
+                budget_service.check_allowed_or_raise(
+                    tenant_id, gc.GROUP_TASK_CLASS, task_id=None,
+                    trace_id=budget_service.new_trace_id())
+            except budget_service.BudgetExceeded:
+                blocked[index] = "budget_exceeded"
+                continue
+            # Body (outcomes + context snapshot) is built only after the
+            # membership re-check above and the budget gate, and outside
+            # the ValueError isolation so real bugs are not masked.
+            body = _dispatch_body(chat, run, step, view["steps"])
+            try:
+                task = orchestration.create_task(
+                    tenant_id, step["agent_id"],
+                    gc._task_title(chat["name"], run["goal"]),
+                    created_by_agent_id=gc._acting_agent_id(auth),
+                    task_class=gc.GROUP_TASK_CLASS,
+                    group_id=chat_id,
+                    relayed_from_task_id=relayed_from,
+                    body=body,
+                    client_idempotency_key=_step_key(
+                        chat_id, run["client_idempotency_key"], index),
+                    level="normal",
+                )
+            except ValueError as exc:
+                # e.g. agent suspended / missing since create.
+                blocked[index] = str(exc)
+                continue
+            with db.connect() as conn:
+                _ensure(conn)
+                conn.execute(
+                    "UPDATE group_collab_steps SET task_id = ?, status = 'dispatched' "
+                    "WHERE run_id = ? AND step_index = ? AND task_id IS NULL",
+                    (task["task_id"], run["run_id"], index))
+                conn.commit()
+            db.insert_group_chat_task(
+                chat_id, task["task_id"], step["agent_id"],
+                f"collab:{run['mode']}:{step['role']}", None, db.now_iso())
+            gc._audit_dispatch(tenant_id, task, step["agent_id"], auth, chat_id,
+                               None, kind=f"collab:{run['mode']}:{step['role']}",
+                               extra={"run_id": run["run_id"], "step_index": index})
+            if task.get("stored", True):
+                dispatched.append({"agent_id": step["agent_id"],
+                                   "task_id": task["task_id"],
+                                   "step_index": index, "role": step["role"]})
     with db.connect() as conn:
         _ensure(conn)
         run = _load_run(conn, chat_id, run["run_id"])
         view = _run_view(conn, run)
         conn.commit()
+    for index, reason in blocked.items():
+        view["steps"][index]["dispatch_blocked"] = reason
+    if (run.get("failure_reason") or "").startswith("member_removed"):
+        for s in view["steps"]:
+            if not s["task_id"] and s["dispatch_blocked"] is None:
+                s["dispatch_blocked"] = run["failure_reason"]
     if run["status"] == "running":
         status = _run_status(run["mode"], view["steps"])
         # Relay with a failed link: later steps stay pending forever.
@@ -543,13 +682,14 @@ def _reconcile(tenant_id, chat, run, auth):
     return view, dispatched
 
 
-def _set_run_status(run, status):
+def _set_run_status(run, status, failure_reason=None):
     with db.connect() as conn:
         _ensure(conn)
         conn.execute(
-            "UPDATE group_collab_runs SET status = ?, updated_at = ? "
+            "UPDATE group_collab_runs SET status = ?, "
+            "failure_reason = COALESCE(?, failure_reason), updated_at = ? "
             "WHERE run_id = ? AND status = 'running'",
-            (status, db.now_iso(), run["run_id"]))
+            (status, failure_reason, db.now_iso(), run["run_id"]))
         conn.commit()
 
 
@@ -563,6 +703,10 @@ def get_run(tenant_id, chat_id, run_id, auth):
 
 
 def list_runs(tenant_id, chat_id, auth):
+    """Returns (view, [(goal, newly_dispatched), ...]) so the route can
+    wake/auto-invoke steps this list call dispatched, exactly like
+    GET run / advance. One run's dispatch block never hides the rest:
+    _reconcile isolates per-step failures."""
     chat = _chat(tenant_id, chat_id, auth)
     with db.connect() as conn:
         _ensure(conn)
@@ -571,7 +715,10 @@ def list_runs(tenant_id, chat_id, auth):
             "ORDER BY created_at, rowid", (chat_id,)).fetchall()
         conn.commit()
     views = []
+    wake = []
     for row in rows:
-        view, _ = _reconcile(tenant_id, chat, dict(row), auth)
+        view, dispatched = _reconcile(tenant_id, chat, dict(row), auth)
         views.append(view)
-    return {"chat_id": chat_id, "runs": views}
+        if dispatched:
+            wake.append((view["goal"], dispatched))
+    return {"chat_id": chat_id, "runs": views}, wake
