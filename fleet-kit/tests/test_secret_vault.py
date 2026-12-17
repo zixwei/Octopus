@@ -426,3 +426,144 @@ def test_keep_sensitive_fields_on_create_stores_as_sent(client):
     r = _put_smtp(client, keep_sensitive_fields=True)
     assert r.status_code == 200, r.text
     assert _stored_smtp()["password"] == SMTP_FAKE_PASSWORD
+
+
+# --- Expiry: owner-entered validity, countdown, three reminders ---
+
+def _set_expires_at(db_path, name, expires_at):
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "UPDATE secrets SET expires_at=? WHERE name=?",
+            (expires_at, name))
+        conn.commit()
+
+
+def test_validity_days_starts_countdown(client):
+    r = client.post("/secrets", headers=TENANT, json={
+        "name": "demo-api-key", "value": FAKE,
+        "agent_ids": ["xuse"], "validity_days": 30})
+    assert r.status_code == 200, r.text
+    meta = r.json()
+    assert meta["validity_days"] == 30
+    assert meta["expires_at"] is not None
+    assert meta["expired"] is False
+    assert meta["days_remaining"] == 30
+    assert meta["next_reminder_at"] is not None
+    # No reminder is due 30 days out.
+    got = client.get("/secrets/expiry-reminders", headers=TENANT)
+    assert got.status_code == 200
+    assert got.json() == {"reminders": []}
+    # The agent list carries the countdown too.
+    listed = client.get("/agent/secrets", headers=XUSE).json()
+    assert listed[0]["validity_days"] == 30
+    assert listed[0]["expired"] is False
+
+
+def test_invalid_validity_days_rejected(client):
+    for bad in (0, -1, True, 1.5, "30", 3651):
+        r = client.post("/secrets", headers=TENANT, json={
+            "name": "demo-api-key", "value": FAKE,
+            "validity_days": bad})
+        assert r.status_code == 400, (bad, r.text)
+        assert r.json() == {"detail": "invalid_validity_days"}
+        assert FAKE not in r.text
+
+
+def test_omitted_validity_keeps_timer_null_clears(client):
+    client.post("/secrets", headers=TENANT, json={
+        "name": "demo-api-key", "value": FAKE, "validity_days": 10})
+    before = client.get("/secrets", headers=TENANT).json()[0]
+    # Rewrite without mentioning validity: timer untouched.
+    client.post("/secrets", headers=TENANT, json={
+        "name": "demo-api-key", "value": "fake-new-value"})
+    after = client.get("/secrets", headers=TENANT).json()[0]
+    assert after["expires_at"] == before["expires_at"]
+    assert after["validity_days"] == 10
+    # Explicit null clears expiry (never expires).
+    client.post("/secrets", headers=TENANT, json={
+        "name": "demo-api-key", "value": "fake-new-value",
+        "validity_days": None})
+    cleared = client.get("/secrets", headers=TENANT).json()[0]
+    assert cleared["expires_at"] is None
+    assert cleared["validity_days"] is None
+    assert cleared["expired"] is False
+    assert cleared["days_remaining"] is None
+
+
+def test_three_reminders_each_once(client, fresh_db):
+    from datetime import datetime, timedelta, timezone
+
+    # A 2-day validity: the 7d and 3d reminders are due at once,
+    # the 1d reminder fires a day before expiry. Three in total.
+    client.post("/secrets", headers=TENANT, json={
+        "name": "demo-api-key", "value": FAKE, "validity_days": 2})
+    first = client.get(
+        "/secrets/expiry-reminders", headers=TENANT).json()["reminders"]
+    assert [r["threshold_days"] for r in first] == [7, 3]
+    assert all(r["name"] == "demo-api-key" for r in first)
+    # Claimed reminders never repeat.
+    again = client.get(
+        "/secrets/expiry-reminders", headers=TENANT).json()["reminders"]
+    assert again == []
+    # Move expiry inside the last day: the third reminder fires.
+    soon = datetime.now(timezone.utc) + timedelta(hours=12)
+    _set_expires_at(fresh_db, "demo-api-key", soon.isoformat())
+    third = client.get(
+        "/secrets/expiry-reminders", headers=TENANT).json()["reminders"]
+    assert [r["threshold_days"] for r in third] == [1]
+    assert third[0]["days_remaining"] == 1
+    assert client.get(
+        "/secrets/expiry-reminders", headers=TENANT
+    ).json()["reminders"] == []
+    # Renewing (saving with a fresh validity) re-arms all three.
+    client.post("/secrets", headers=TENANT, json={
+        "name": "demo-api-key", "value": FAKE, "validity_days": 2})
+    rearmed = client.get(
+        "/secrets/expiry-reminders", headers=TENANT).json()["reminders"]
+    assert [r["threshold_days"] for r in rearmed] == [7, 3]
+
+
+def test_expired_secret_refused_like_ungranted(client, fresh_db):
+    from datetime import datetime, timedelta, timezone
+
+    client.post("/secrets", headers=TENANT, json={
+        "name": "demo-api-key", "value": FAKE,
+        "agent_ids": ["xuse"], "validity_days": 1})
+    past = datetime.now(timezone.utc) - timedelta(hours=1)
+    _set_expires_at(fresh_db, "demo-api-key", past.isoformat())
+    denied = client.get("/agent/secrets/demo-api-key", headers=XUSE)
+    missing = client.get("/agent/secrets/no-such-secret", headers=XUSE)
+    assert denied.status_code == missing.status_code == 403
+    assert denied.json() == missing.json()
+    # Owner still sees it, marked expired; no late reminders claim.
+    meta = client.get("/secrets", headers=TENANT).json()[0]
+    assert meta["expired"] is True
+    assert meta["days_remaining"] == 0
+    assert client.get(
+        "/secrets/expiry-reminders", headers=TENANT
+    ).json()["reminders"] == []
+    # Agent list shows expired so it can ask the owner to renew.
+    listed = client.get("/agent/secrets", headers=XUSE).json()
+    assert listed[0]["expired"] is True
+
+
+def test_set_expiry_without_rewriting_value(client):
+    _put(client)
+    r = client.put("/secrets/demo-api-key/expiry", headers=TENANT,
+                   json={"validity_days": 5})
+    assert r.status_code == 200, r.text
+    assert r.json()["validity_days"] == 5
+    assert r.json()["days_remaining"] == 5
+    # Value untouched: granted agent still reads it.
+    got = client.get("/agent/secrets/demo-api-key", headers=XUSE)
+    assert got.json()["value"] == FAKE
+    # Absent field refused; explicit null clears.
+    absent = client.put("/secrets/demo-api-key/expiry", headers=TENANT,
+                        json={})
+    assert absent.status_code == 400
+    cleared = client.put("/secrets/demo-api-key/expiry", headers=TENANT,
+                         json={"validity_days": None})
+    assert cleared.json()["expires_at"] is None
+    missing = client.put("/secrets/no-such/expiry", headers=TENANT,
+                         json={"validity_days": 5})
+    assert missing.status_code == 404
