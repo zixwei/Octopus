@@ -23,13 +23,15 @@ def request_approval(tenant_id, operation, target, requested_by, reason="",
     request body): the one agent allowed to decide a workflow review."""
     approval_id = uuid.uuid4().hex
     created_at = now_iso()
+    # F6r: reason excerpts caller text; a lone surrogate in it must
+    # degrade, not crash the sqlite insert into HTTP 500.
     db.insert_approval(
         approval_id,
         tenant_id,
-        operation,
-        target,
-        requested_by,
-        reason,
+        mcp_policy.clean_surrogates(operation),
+        mcp_policy.clean_surrogates(target),
+        mcp_policy.clean_surrogates(requested_by),
+        mcp_policy.clean_surrogates(reason),
         "pending",
         created_at,
         reviewer_agent_id=reviewer_agent_id,
@@ -63,9 +65,9 @@ def decide_approval(tenant_id, approval_id, granted, decided_by, reason=""):
     db.set_approval_decision(
         approval_id,
         status,
-        decided_by,
+        mcp_policy.clean_surrogates(decided_by),
         now_iso(),
-        reason,
+        mcp_policy.clean_surrogates(reason),
         tenant_id=tenant_id,
     )
     return get_approval(approval_id, tenant_id=tenant_id)

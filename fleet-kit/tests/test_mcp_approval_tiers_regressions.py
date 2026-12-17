@@ -434,3 +434,67 @@ def test_f8_invalid_status_never_burns_grant(hub):
         "approval_id": approval_id})
     assert err4 is False
     assert _approval(hub, approval_id)["used"] == 1
+
+
+def test_f6r_surrogate_approval_payloads_never_500(hub):
+    # F6r (PR310 round 6): a lone surrogate reaching payload_target's
+    # strict UTF-8 encode crashed approval-gated REST calls with an
+    # untyped 500. Cleaning inside payload_target (U+FFFD, matching
+    # stored-state degradation) answers the typed 403 instead, and
+    # clean-payload binding is unchanged.
+    import hashlib
+
+    lone = "\ud800"
+    clean = {"title": "t", "deliverables": ["PR"]}
+    canonical = json.dumps(clean, ensure_ascii=False, sort_keys=True,
+                           separators=(",", ":"))
+    assert mcp_policy.payload_target("fleet", clean) == \
+        "fleet:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    assert mcp_policy.payload_target("fleet", {"x": f"a{lone}b"}) == \
+        mcp_policy.payload_target("fleet", {"x": "a\ufffdb"})
+    assert mcp_policy.payload_target("fleet", {"x": f"a{lone}b"}) != \
+        mcp_policy.payload_target("fleet", {"x": "a?b"})
+
+    def raw_post(path, headers, payload):
+        return hub.post(path, headers={**headers,
+                                       "Content-Type": "application/json"},
+                        content=json.dumps(payload).encode("utf-8"))
+
+    six = {
+        "instruction": {"text": "do it", "kind": "relay", "source": "muse"},
+        "deliverables": ["PR"],
+        "acceptance_criteria": [{"text": "CI", "check": "gh"}],
+        "non_goals": [{"text": "no", "judge": "diff"}],
+    }
+    for i, poison in enumerate([
+            {"deliverables": [f"PR{lone}"]},
+            {"depends_on": [f"T-0{lone}"]},
+            {"unresolved": [f"wait{lone}"]},
+            {"hub_task_id": f"hub{lone}"}]):
+        r = raw_post("/fleet/tasks", MUSE_REST, {
+            "task_id": f"T-F6R-{i}", "title": "urgent fleet",
+            "level": "urgent", **six, **poison})
+        assert r.status_code == 403, r.text
+        assert r.json()["detail"]["error"] == "approval_required"
+
+    # Urgent send_message with surrogate payload text: 403, not 500.
+    r = hub.post("/tasks", headers=ADMIN, json={
+        "agent_id": "muse", "title": "f6r host", "level": "normal"})
+    assert r.status_code == 200, r.text
+    task_id = r.json()["task_id"]
+    r = raw_post(f"/tasks/{task_id}/messages", MUSE_REST, {
+        "sender_agent_id": "muse", "recipient_agent_id": "wuse",
+        "event_type": "reply", "level": "urgent",
+        "payload": {"text": f"hi{lone}there"}})
+    assert r.status_code == 403, r.text
+    assert r.json()["detail"]["error"] == "approval_required"
+
+    # Agent cancel with surrogate reason: 403, not 500.
+    r = hub.post("/tasks", headers=MUSE_REST, json={
+        "agent_id": "wuse", "title": "f6r cancel host"})
+    assert r.status_code == 200, r.text
+    task_id = r.json()["task_id"]
+    r = raw_post(f"/tasks/{task_id}/status", MUSE_REST, {
+        "status": "cancelled", "reason": f"stop{lone}now"})
+    assert r.status_code == 403, r.text
+    assert r.json()["detail"]["error"] == "approval_required"
