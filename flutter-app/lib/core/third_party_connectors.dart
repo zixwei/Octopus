@@ -208,7 +208,8 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
         tr('不带用户只验连通, 标签会标 unauthenticated。') +
         tr('不会读任何数据。mongodb+srv:// 暂不支持 (需要 DNS 查询), ') +
         tr('请在 Atlas 的 Connect 里选标准连接串 (standard connection string), ') +
-        tr('并按需加 ?tls=true 与 authSource。建议用只读账号。') +
+        tr('并按需加 ?tls=true 与 authSource (探活只认 tls/ssl 与 authSource, ') +
+        tr('其他连接选项会被忽略, 证书校验不会因此关闭)。建议用只读账号。') +
         tr('连接串只存在这台电脑的安全存储里, 不会发给 Hub; ') +
         tr('目前只做连接与账号状态, agent 还不能经 Octopus 查这个数据库。'),
   ),

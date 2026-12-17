@@ -127,6 +127,68 @@ void _rejectNul(String value) {
   if (value.contains('\x00')) _fail(DataPayProbeError.invalidFormat);
 }
 
+/// 严格端口 (PG/Mongo 共用): 只认十进制数字, 1..65535。
+/// int.tryParse 与 Dart Uri 都接受 +号/空格/前导零, 显式 :0
+/// 还会被 Uri.hasPort=false 静默吞成默认端口 (M9); 规范化层
+/// 一律按原始串判: +27017/空格/空端口/0/65536/溢出拒绝,
+/// 前导零 (027017) 是合法数字写法, 按数值接受不误拦。
+int _parsePortStrict(String raw) {
+  if (raw.isEmpty || raw.codeUnits.any((int c) => c < 0x30 || c > 0x39)) {
+    _fail(DataPayProbeError.invalidFormat);
+  }
+  final String stripped = raw.replaceFirst(RegExp(r'^0+'), '');
+  // 全零即显式 0 端口; 去前导零后超 5 位必溢出 65535。
+  if (stripped.isEmpty || stripped.length > 5) {
+    _fail(DataPayProbeError.invalidFormat);
+  }
+  final int port = int.parse(stripped);
+  if (port > 65535) _fail(DataPayProbeError.invalidFormat);
+  return port;
+}
+
+/// 严格 host (PG/Mongo 共用, M12): host 含 % 一律拒绝。
+/// %00/%FF 字面 host 以前按字面接受报 unreachable 分类错误;
+/// h%41x 还会被 Uri 解码成 hax 悄悄改主机。IPv6 zone id
+/// ([fe80::1%25eth0]) 同含 %, 探活不支持, 同口径拒绝。
+/// 空格/控制符/括号/逗号 (PG 多 host 串) 同样不是单 host。
+void _validateHost(String host) {
+  if (host.isEmpty ||
+      host.contains('%') ||
+      host.contains('[') ||
+      host.contains(']') ||
+      host.contains(',') ||
+      host.codeUnits.any((int c) => c <= 0x20 || c == 0x7f)) {
+    _fail(DataPayProbeError.invalidFormat);
+  }
+}
+
+/// host[:port] 切分规范化层 (PG/Mongo 共用, B7):
+/// 方括号形式按右括号位置取端口 ([::1]:27017 合法, 旧代码
+/// startsWith(']:') 查整串开头把带端口 IPv6 100% 误拦);
+/// 非方括号 host 含多冒号 (无括号 IPv6 ::1) 直接拒绝,
+/// 不再 lastIndexOf 切成 host=':' port=1 畸形误收。
+(String, int) _parseHostPort(String item, int defaultPort) {
+  if (item.startsWith('[')) {
+    final int close = item.indexOf(']');
+    if (close < 0) _fail(DataPayProbeError.invalidFormat);
+    final String host = item.substring(1, close);
+    _validateHost(host);
+    if (item.length == close + 1) return (host, defaultPort);
+    if (item[close + 1] != ':') _fail(DataPayProbeError.invalidFormat);
+    return (host, _parsePortStrict(item.substring(close + 2)));
+  }
+  final int colon = item.indexOf(':');
+  if (colon < 0) {
+    _validateHost(item);
+    return (item, defaultPort);
+  }
+  final String host = item.substring(0, colon);
+  final String portRaw = item.substring(colon + 1);
+  if (portRaw.contains(':')) _fail(DataPayProbeError.invalidFormat);
+  _validateHost(host);
+  return (host, _parsePortStrict(portRaw));
+}
+
 /// SCRAM-SHA-256 客户端交换 (RFC 5802 / RFC 7677)。
 /// PostgreSQL 的 client-first 里用户名为空 (用户名走 StartupMessage),
 /// MongoDB 里带真实用户名, 由 [username] 决定。
@@ -287,16 +349,26 @@ class _BufferedSocket {
 
   void write(List<int> bytes) => _socket.add(bytes);
 
-  Future<Uint8List> readExactly(int count) async {
-    final DateTime deadline = DateTime.now().add(const Duration(seconds: 15));
+  /// [deadline] 为整段交换的总截止 (B8): 与单次 15 秒截止取
+  /// 更早者, 超总截止按 [timeoutError] 报 (流氓服务器拖住
+  /// 认证循环属 serverError, 不是 unreachable)。
+  Future<Uint8List> readExactly(
+    int count, {
+    DateTime? deadline,
+    DataPayProbeError timeoutError = DataPayProbeError.unreachable,
+  }) async {
+    DateTime effective = DateTime.now().add(const Duration(seconds: 15));
+    if (deadline != null && deadline.isBefore(effective)) {
+      effective = deadline;
+    }
     while (_buffer.length < count) {
       if (_closed) _fail(DataPayProbeError.unreachable);
-      final Duration remaining = deadline.difference(DateTime.now());
-      if (remaining.isNegative) _fail(DataPayProbeError.unreachable);
+      final Duration remaining = effective.difference(DateTime.now());
+      if (remaining.isNegative) _fail(timeoutError);
       _waiter = Completer<void>();
       await _waiter!.future.timeout(
         remaining,
-        onTimeout: () => _fail(DataPayProbeError.unreachable),
+        onTimeout: () => _fail(timeoutError),
       );
     }
     final Uint8List out = Uint8List.fromList(_buffer.sublist(0, count));
@@ -406,7 +478,24 @@ PostgresConnectionTarget parsePostgresConnectionString(String raw) {
   final String password = userInfo.length < 2
       ? ''
       : _decodeComponentStrict(userInfo.sublist(1).join(':'));
-  final int port = uri.hasPort ? uri.port : 5432;
+  // host/port 按原始 authority 走规范化层 (B7/M9/M12): Uri 会
+  // 把显式 :0 吞成默认端口、接受 +5432、把 h%41x 解码成 hax,
+  // 只能查原始串。host 值仍用 uri.host (小写归一), 端口用
+  // 严格解析结果。
+  final int schemeEnd = rawText.indexOf('://');
+  if (schemeEnd < 0) _fail(DataPayProbeError.invalidFormat);
+  final String afterScheme = rawText.substring(schemeEnd + 3);
+  int authorityEnd = afterScheme.length;
+  for (final String sep in <String>['/', '?', '#']) {
+    final int idx = afterScheme.indexOf(sep);
+    if (idx >= 0 && idx < authorityEnd) authorityEnd = idx;
+  }
+  final String authority = afterScheme.substring(0, authorityEnd);
+  final int atSign = authority.lastIndexOf('@');
+  final String hostPort = atSign >= 0
+      ? authority.substring(atSign + 1)
+      : authority;
+  final int port = _parseHostPort(hostPort, 5432).$2;
   String database = uri.path.startsWith('/')
       ? _decodeComponentStrict(uri.path.substring(1))
       : '';
@@ -508,14 +597,30 @@ Future<String> probePostgres(String connectionString) async {
     // 密码已发送并被服务器接受。裸 AuthenticationOk (trust)
     // 不算验证通过。
     bool passwordSent = false;
+    // B8: 认证循环双上限 (与 Mongo 轮次上限同类)。流氓服务器
+    // 持续发 ParameterStatus/NoticeResponse 时, 单条长度校验
+    // 挡不住无限 await: 消息数上限 64 (真 PG 认证期约 10-20
+    // 条) + 总截止 45 秒 (慢滴漏也封顶), 超限 serverError。
+    final DateTime authDeadline =
+        DateTime.now().add(const Duration(seconds: 45));
+    int messages = 0;
     while (true) {
-      final Uint8List header = await conn.readExactly(5);
+      if (++messages > 64) _fail(DataPayProbeError.serverError);
+      final Uint8List header = await conn.readExactly(
+        5,
+        deadline: authDeadline,
+        timeoutError: DataPayProbeError.serverError,
+      );
       final String type = String.fromCharCode(header[0]);
       final int length = _readInt32be(header, 1);
       if (length < 4 || length > 1048576) {
         _fail(DataPayProbeError.serverError);
       }
-      final Uint8List body = await conn.readExactly(length - 4);
+      final Uint8List body = await conn.readExactly(
+        length - 4,
+        deadline: authDeadline,
+        timeoutError: DataPayProbeError.serverError,
+      );
       switch (type) {
         case 'R': // Authentication
           final int kind = _readInt32be(body, 0);
@@ -690,30 +795,11 @@ MongoConnectionTarget parseMongoConnectionString(String raw) {
   final List<(String, int)> hosts = <(String, int)>[];
   for (final String part in authority.split(',')) {
     final String item = part.trim();
-    if (item.isEmpty) continue;
-    String host;
-    int port = 27017;
-    if (item.startsWith('[')) {
-      final int close = item.indexOf(']');
-      if (close < 0) _fail(DataPayProbeError.invalidFormat);
-      host = item.substring(1, close);
-      if (item.length > close + 1) {
-        if (!item.startsWith(']:')) _fail(DataPayProbeError.invalidFormat);
-        port = int.tryParse(item.substring(close + 2)) ?? -1;
-      }
-    } else {
-      final int colon = item.lastIndexOf(':');
-      if (colon >= 0) {
-        host = item.substring(0, colon);
-        port = int.tryParse(item.substring(colon + 1)) ?? -1;
-      } else {
-        host = item;
-      }
-    }
-    if (host.isEmpty || port < 1 || port > 65535) {
-      _fail(DataPayProbeError.invalidFormat);
-    }
-    hosts.add((host, port));
+    // 空 host 项 (h1,,h2 / 尾逗号) 是畸形串, 不静默跳过。
+    if (item.isEmpty) _fail(DataPayProbeError.invalidFormat);
+    // B7: 方括号 IPv6 带/无端口、无括号多冒号、host 含 %、
+    // 端口 0/+号/溢出全走规范化层, 与 PG 同一函数。
+    hosts.add(_parseHostPort(item, 27017));
   }
   if (hosts.isEmpty) _fail(DataPayProbeError.invalidFormat);
   _rejectNul(user);
@@ -735,6 +821,17 @@ MongoConnectionTarget parseMongoConnectionString(String raw) {
   final String authSource =
       _singleQueryValue(query, 'authsource') ??
       (database.isNotEmpty ? database : 'admin');
+  // M10: database/authSource 与 user/password 同一 NUL 检查
+  // (authSource=a%00b 以前漏拒); 显式空 authSource 同样拒绝,
+  // 不拿空 $db 去撞服务器。
+  _rejectNul(database);
+  _rejectNul(authSource);
+  if (authSource.isEmpty) _fail(DataPayProbeError.invalidFormat);
+  // M13: 未知 query 选项 (replicaSet/retryWrites/tlsInsecure
+  // 等) 静默忽略, 只认 tls/ssl/authSource。忽略方向更严:
+  // tlsInsecure 被忽略意味着证书校验照常开, 不会降级;
+  // directConnection 等不影响探活结论。文案如实标注只认
+  // tls 与 authSource (见连接器 keyHelp)。
   // tls/ssl 键值大小写不敏感, 只认 true/false; 不认识的值
   // (1/yes 等) 报 invalidFormat, 绝不静默明文 (fail-open)。
   bool? parseTlsFlag(String key) {
@@ -837,7 +934,10 @@ Map<String, Object?> decodeBsonDocument(Uint8List bytes) {
     return value;
   }
 
-  Map<String, Object?> readDocument() {
+  // M11: 嵌套深度上限 100 (与 MongoDB 本身一致), 流氓响应
+  // 嵌套 20000 层以前抛 StackOverflowError 逃逸解码器。
+  Map<String, Object?> readDocument(int depth) {
+    if (depth > 100) _fail(DataPayProbeError.serverError);
     final int start = offset;
     final int length = readInt32();
     if (length < 5 || start + length > bytes.length) {
@@ -864,9 +964,9 @@ Map<String, Object?> decodeBsonDocument(Uint8List bytes) {
           doc[key] = utf8.decode(bytes.sublist(offset, offset + len - 1));
           offset += len;
         case 0x03: // embedded document
-          doc[key] = readDocument();
+          doc[key] = readDocument(depth + 1);
         case 0x04: // array (当作下标文档读)
-          doc[key] = readDocument();
+          doc[key] = readDocument(depth + 1);
         case 0x05: // binary
           final int len = readInt32();
           final int subtype = bytes[offset++];
@@ -905,7 +1005,7 @@ Map<String, Object?> decodeBsonDocument(Uint8List bytes) {
     return doc;
   }
 
-  final Map<String, Object?> doc = readDocument();
+  final Map<String, Object?> doc = readDocument(1);
   if (offset != bytes.length) _fail(DataPayProbeError.serverError);
   return doc;
 }
