@@ -125,6 +125,13 @@ void main() {
         'notion',
         'slack',
         'crosswalk',
+        'salesforce',
+        'hubspot',
+        'vercel',
+        'aws',
+        'azure',
+        'gcp',
+        'sentry',
       },
     );
     for (final ConnectableAgentDef def in connectableAgentCatalog) {
