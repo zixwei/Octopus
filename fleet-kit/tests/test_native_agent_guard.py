@@ -676,6 +676,63 @@ def test_leet_fold_conflicts_pinned():
         "\u20ac": ("c",)}
 
 
+# #304 wuse re-review residual E1-E3 on 53a8036: bare
+# qualifier plus symbol residue, DP suffix weaker than
+# enumeration, grouped qualifier plus bare tail legit.
+FAIL304_E_SPELLINGS = [
+    # E1 qualifier word with symbol residue either side.
+    ("ChatGPT OpenAI@", "chatgpt"),
+    ("ChatGPT OpenAI.", "chatgpt"),
+    ("ChatGPT OpenAI!", "chatgpt"),
+    ("ChatGPT OpenAI(", "chatgpt"),
+    ("ChatGPT OpenAI\u201c", "chatgpt"),
+    ("ChatGPT OpenAI\u2032", "chatgpt"),
+    ("ChatGPT OpenAI\u2014", "chatgpt"),
+    ("Grok xAI@", "grok"),
+    ("Codex OpenAI#", "codex"),
+    ("ChatGPT @OpenAI", "chatgpt"),
+    ("ChatGPT@OpenAI", "chatgpt"),
+    # E2 DP-routed bare qualifier suffixes.
+    ("()chatgpt AIBeta @@@@@@@@@", "chatgpt"),
+    ("grokbot]\u00abAI)@ @@@@@@@@@", "grok-bot"),
+    ("codexcli[|3OpenAI]\u20ac @@@@@@@@@", "codex"),
+]
+
+
+def test_native_fail304_e_spellings_recognized():
+    for spelling, key in FAIL304_E_SPELLINGS:
+        assert native_agents.native_product_key(spelling) == key, \
+            spelling
+    # E1 tail-symbol census: every ASCII symbol tail and
+    # symbol-before-qualifier form strips.
+    import string
+
+    for symbol in string.punctuation:
+        assert native_agents.native_product_key(
+            "ChatGPT OpenAI" + symbol) == "chatgpt", symbol
+        assert native_agents.native_product_key(
+            "ChatGPT " + symbol + "OpenAI") == "chatgpt", symbol
+    # E3 grouped qualifier plus bare tail stays legit,
+    # digit tails stay version-like.
+    for other in ("ChatGPT (OpenAI) extra",
+                  "Grok (Bot) extra",
+                  "ChatGPT 4@", "Cursor7@",
+                  "ChatGPT extra", "Cursor's Editor",
+                  "Cursor's", "Notes (draft) final"):
+        assert native_agents.native_product_key(other) == "", other
+
+
+def test_dp_suffix_bare_qualifier_equivalence():
+    # E2: DP suffix判定 shares the qualifier closure,
+    # including bare word plus symbol residue suffixes
+    # with no bracket/quote at all.
+    for suffix in (" AIBeta @@@", " OpenAI@", " @OpenAI",
+                   "]AI)@ @@@", "[bOpenAI]\u20ac @@@"):
+        assert native_agents._dp_suffix_strippable(suffix), suffix
+    assert not native_agents._dp_suffix_strippable(" extra")
+    assert not native_agents._dp_suffix_strippable(" 4@")
+
+
 def test_dp_enumeration_equivalence_fuzz():
     # D3: DP suffix判定 and enumeration share the qualifier
     # closure; seeded fuzz over guard-shaped labels must
