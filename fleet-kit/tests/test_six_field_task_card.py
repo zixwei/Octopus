@@ -220,6 +220,154 @@ def test_store_roundtrip_six_fields_and_legacy_decode():
     assert b4.tasks["T-old"].instruction_version == 1
 
 
+# ---------- round-2 residuals F1/F2/F3 (review 6391911505) ----------
+def test_f1_agent_named_user_or_owner_is_not_owner_principal():
+    import os
+    import sys
+
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
+    from app.fleet import principal_kind_of, role_of
+
+    for token in ("user", "owner", "lead", "sweeper", " User "):
+        auth = {"agent_id": token, "auth_kind": "agent"}
+        assert role_of(auth) == f"agent:{token.strip().lower()}"
+        assert principal_kind_of(auth) == "agent"
+    assert role_of({"agent_id": None, "auth_kind": "tenant"}) == "user"
+    assert role_of({"agent_id": "xuse", "auth_kind": "agent"}) == "xuse"
+    # Board layer: an agent principal named user/owner cannot amend
+    # muse's card, clear unresolved, or forge kind=original.
+    for token in ("user", "owner"):
+        b = board_with(unresolved=["等确认"])
+        with pytest.raises(FleetError, match="only the dispatcher"):
+            b.amend_instruction("T-1", token, "清未决", "无",
+                                unresolved=[], principal_kind="agent")
+        with pytest.raises(FleetError):
+            b.amend_instruction(
+                "T-1", role_of({"agent_id": token, "auth_kind": "agent"}),
+                "伪造原话", "无",
+                instruction=Instruction("forged owner words", "original",
+                                        "user"),
+                principal_kind="agent")
+        assert b.tasks["T-1"].unresolved == ["等确认"]
+        assert b.tasks["T-1"].instruction_version == 1
+    # The tenant/owner principal still amends and sets original.
+    b = board_with(unresolved=["等确认"])
+    b.amend_instruction("T-1", "user", "主人改", "无", unresolved=[],
+                        instruction=Instruction("真原话", "original", "user"),
+                        principal_kind="tenant")
+    assert b.tasks["T-1"].instruction_version == 2
+
+
+def test_f2_poisoned_sections_do_not_crash_board_load(tmp_path):
+    import json
+
+    from octopus.fleet.store import FileStore
+
+    b = board_with()
+    doc = _enc_board(b)
+    doc["status_table"] = {
+        "xuse": {"role": "xuse"},                      # missing status
+        "wuse": {"role": "wuse", "status": "bogus"},   # bad enum
+        "cue": "not-a-dict",
+        "muse": {"role": "muse", "status": "working",
+                 "attempt_id": "T-1#1", "at": "2026-12-17T00:00:00+00:00",
+                 "lease_expires": None, "progress": "ok"},
+    }
+    doc["questions"] = {
+        "Q-001": {"id": "Q-001"},                     # missing keys
+        "Q-002": {"id": "Q-002", "attempt_id": "T-1#1", "raised_by": "xuse",
+                  "text": "选哪个", "options": {"a": "A", "b": "B"},
+                  "recommendation": "a", "resolver": "muse",
+                  "reversible": True, "default_option": "zzz",
+                  "default_at": None, "raised_at": None,
+                  "switched_to": None, "resolution": "forged",
+                  "resolved_by": "xuse"},
+        "Q-003": {"id": "Q-003", "attempt_id": "T-1#1", "text": "x",
+                  "options": "ab", "resolver": "muse"},
+    }
+    doc["cards"] = {
+        "A-001": {"id": "A-001"},                     # missing keys
+        "A-002": {"id": "A-002", "attempt_id": "T-1#1",
+                  "proposed_by": "xuse", "action": "rm -rf",
+                  "kind": "bogus", "impact": "", "if_not_done": "",
+                  "rollback": "", "confirmer": "user",
+                  "status": "confirmed", "decided_by": "user",
+                  "decided_at": None, "reason": ""},
+        "A-003": {"id": "A-003", "attempt_id": "T-1#1",
+                  "proposed_by": "xuse", "action": "deploy",
+                  "kind": "irreversible", "impact": "", "if_not_done": "",
+                  "rollback": "", "confirmer": "user",
+                  "status": "bogus", "decided_by": None,
+                  "decided_at": None, "reason": ""},
+    }
+    doc["_q_seq"] = "x"
+    doc["_a_seq"] = -5
+    b2 = Board()
+    _dec_board(b2, doc)  # must not raise KeyError/ValueError
+    assert b2.status_table["xuse"].status.value == "idle"
+    assert b2.status_table["wuse"].status.value == "idle"
+    assert "cue" not in b2.status_table
+    assert b2.status_table["muse"].status.value == "working"
+    assert set(b2.questions) == {"Q-002"}
+    # Forged resolution/default dropped, question still answerable.
+    assert b2.questions["Q-002"].resolution is None
+    assert b2.questions["Q-002"].default_option is None
+    assert set(b2.cards) == {"A-003"}
+    # Unknown card status fails closed, never executable.
+    assert b2.cards["A-003"].status.value == "rejected"
+    with pytest.raises(FleetError):
+        b2.guard_action("A-003", "deploy")
+    # Seq floors: new Q/A ids cannot collide with stored ones.
+    assert b2._q_seq >= 2 and b2._a_seq >= 3
+    # Board usable + FileStore.load path equally safe.
+    assert [t.id for t in b2.claimable()] == ["T-1"]
+    path = tmp_path / "board.json"
+    path.write_text(json.dumps(
+        {"format": "octopus-fleet-v1", "state": doc}), encoding="utf-8")
+    b3 = Board()
+    FileStore(str(path)).load(b3)
+    assert set(b3.questions) == {"Q-002"} and set(b3.cards) == {"A-003"}
+
+
+def test_f3_poisoned_partial_six_field_fails_merge_gate_and_accept():
+    for field, poison in (("instruction", "text"),
+                          ("deliverables", "PR"),
+                          ("acceptance_criteria", ["x"]),
+                          ("non_goals", ["x"])):
+        b = board_with()
+        aid = b.claim("T-1", "xuse")
+        b.deliver(aid, "xuse", "pr#310", head="abc123")
+        b.review("T-1", "wuse", True, head="abc123")
+        assert b.merge_gate("T-1", "abc123")["ok"] is True
+        doc = _enc_board(b)
+        doc["tasks"]["T-1"][field] = poison
+        b2 = Board()
+        _dec_board(b2, doc)
+        gate = b2.merge_gate("T-1", "abc123")
+        assert gate["ok"] is False, (field, gate)
+        assert any("six-field" in x for x in gate["blockers"]), gate
+    # Review accept also fails closed on a partial card; return works.
+    b = board_with()
+    aid = b.claim("T-1", "xuse")
+    b.deliver(aid, "xuse", "pr#310", head="abc123")
+    doc = _enc_board(b)
+    doc["tasks"]["T-1"]["deliverables"] = "PR"
+    b2 = Board()
+    _dec_board(b2, doc)
+    with pytest.raises(FleetError, match="six-field"):
+        b2.review("T-1", "wuse", True, head="abc123")
+    b2.review("T-1", "wuse", False, note="六字段残缺, 返修")
+    assert b2.tasks["T-1"].conclusion.verdict == "returned"
+    # Legacy all-empty card keeps current behavior end to end.
+    b3 = Board()
+    b3.add_task("T-old", "legacy", dispatcher="muse", reviewer="wuse")
+    aid3 = b3.claim("T-old", "xuse")
+    b3.deliver(aid3, "xuse", "pr#1", head="h1")
+    b3.review("T-old", "wuse", True, head="h1")
+    assert b3.merge_gate("T-old", "h1")["ok"] is True
+
+
 # ---------- HTTP layer: amend authorization + merge gate (B1/B2) ----------
 def test_http_amend_role_matrix_and_merge_gate(tmp_path, monkeypatch):
     import json
@@ -238,6 +386,8 @@ def test_http_amend_role_matrix_and_merge_gate(tmp_path, monkeypatch):
     agent_keys = {
         "key-coder": {"agent_id": "coder", "tenant_id": "tenant-a"},
         "key-reviewer": {"agent_id": "reviewer", "tenant_id": "tenant-a"},
+        # F1 legacy agent carrying a principal-token id.
+        "key-user": {"agent_id": "user", "tenant_id": "tenant-a"},
     }
     db_path = tmp_path / "six-field.db"
     monkeypatch.setenv("AI_FLEET_DB", f"sqlite:///{db_path}")
@@ -279,6 +429,26 @@ def test_http_amend_role_matrix_and_merge_gate(tmp_path, monkeypatch):
     amend = {"change": "清未决", "impact": "可领取", "unresolved": []}
     # Third-party/executor-to-be agent key cannot amend or clear unresolved.
     r = client.post("/fleet/tasks/T-310/amend", json=amend, headers=coder)
+    assert r.status_code == 409, r.text
+    # F1: registering a principal-token agent id is refused; a legacy
+    # agent named "user" with its own key still cannot amend the
+    # owner's card or forge kind=original.
+    r = client.post("/agents", json={"agent_id": "user", "name": "user",
+                                     "endpoint": "http://user"},
+                    headers=admin)
+    assert r.status_code == 400, r.text
+    from app import registry
+
+    registry.register_agent("tenant-a", "user", "user", "http://user", [])
+    admit_agent(client, "key-a", "user", account_ref="six-field-user")
+    fake_owner = {"X-API-Key": "key-user"}
+    r = client.post("/fleet/tasks/T-310/amend", json=amend,
+                    headers=fake_owner)
+    assert r.status_code == 409, r.text
+    r = client.post("/fleet/tasks/T-310/amend", headers=fake_owner, json={
+        "change": "伪造原话", "impact": "x", "unresolved": [],
+        "instruction": {"text": "forged owner words", "kind": "original",
+                        "source": "user"}})
     assert r.status_code == 409, r.text
     # Reviewer may amend; tenant/owner may amend.
     r = client.post("/fleet/tasks/T-310/amend", json=amend, headers=reviewer)

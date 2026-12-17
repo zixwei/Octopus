@@ -295,6 +295,7 @@ from app import skillpedia as skillpedia_service
 from app import github_link as github_service
 from app import wake_notify
 from octopus.fleet import FleetError  # importable via app._p0_path (imported by app.fleet)
+from octopus.fleet.constants import PRINCIPAL_TOKENS, RESERVED_AGENT_IDS
 
 app = FastAPI(title="Octopus Hub", version="1.0.0-fleet-kit")
 
@@ -588,6 +589,10 @@ class AgentIn(BaseModel):
 
 @app.post("/agents")
 def create_agent(body: AgentIn, auth=Depends(require_tenant_auth)):
+    # F1: principal tokens (user/owner/lead/sweeper) name a caller kind,
+    # never an agent; registering one would invite principal confusion.
+    if body.agent_id.strip().lower() in PRINCIPAL_TOKENS:
+        raise HTTPException(status_code=400, detail="reserved_agent_id")
     try:
         agent = registry.register_agent(
             auth["tenant_id"], body.agent_id, body.name, body.endpoint, body.capabilities
@@ -720,7 +725,7 @@ def create_connect_code(body: ConnectCodeIn, auth=Depends(require_tenant_auth)):
     if agent_id:
         if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", agent_id):
             raise HTTPException(status_code=400, detail="invalid_agent_id")
-        if agent_id in ("console", "orchestrator", "worker"):
+        if agent_id in RESERVED_AGENT_IDS:
             raise HTTPException(status_code=400, detail="reserved_agent_id")
         existing = db.get_agent(agent_id)
         if existing is not None and existing["tenant_id"] != auth["tenant_id"]:

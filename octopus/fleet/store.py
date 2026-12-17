@@ -283,6 +283,100 @@ def _enc_board(board):
     }
 
 
+def _dec_heartbeat(key, v):
+    # F2: a poisoned status row degrades to idle, never crashes load.
+    if not isinstance(v, dict) or not isinstance(key, str):
+        return None
+    role = _safe_str(v.get("role")) or key
+    if not role.strip():
+        return None
+    try:
+        status = AgentStatus(v.get("status"))
+    except ValueError:
+        status = AgentStatus.IDLE
+    return Heartbeat(role, status, _safe_opt_str(v.get("attempt_id")),
+                     _parse_dt(v.get("at")),
+                     _parse_dt(v.get("lease_expires")),
+                     _safe_str(v.get("progress")))
+
+
+def _dec_question(key, v):
+    # F2: malformed entries are quarantined (skipped); a stored
+    # resolution/default that is not one of the options is dropped so
+    # poison cannot unblock a dependency or pre-answer a question.
+    if not isinstance(v, dict) or not isinstance(key, str):
+        return None
+    qid = _safe_str(v.get("id")) or key
+    attempt_id = _safe_str(v.get("attempt_id"))
+    text = _safe_str(v.get("text"))
+    resolver = _safe_str(v.get("resolver"))
+    options = v.get("options")
+    if not qid.strip() or not attempt_id.strip() or not text.strip() \
+            or not resolver.strip() or not isinstance(options, dict):
+        return None
+    options = {k: val for k, val in options.items()
+               if isinstance(k, str) and k and isinstance(val, str)}
+    if len(options) < 2:
+        return None
+    default_option = v.get("default_option")
+    if default_option not in options or v.get("reversible") is not True:
+        default_option = None
+    resolution = v.get("resolution")
+    if resolution not in options:
+        resolution = None
+    return Question(qid, attempt_id, _safe_str(v.get("raised_by")), text,
+                    options, _safe_str(v.get("recommendation")), resolver,
+                    v.get("reversible") is True, default_option,
+                    _parse_dt(v.get("default_at")) if default_option else None,
+                    raised_at=_parse_dt(v.get("raised_at")),
+                    switched_to=_safe_opt_str(v.get("switched_to")),
+                    resolution=resolution,
+                    resolved_by=_safe_opt_str(v.get("resolved_by"))
+                    if resolution else None)
+
+
+def _dec_card(key, v):
+    # F2: malformed entries are quarantined; an unknown status fails
+    # closed to rejected, never pending/confirmed, so poison cannot
+    # mint an executable action card.
+    if not isinstance(v, dict) or not isinstance(key, str):
+        return None
+    cid = _safe_str(v.get("id")) or key
+    attempt_id = _safe_str(v.get("attempt_id"))
+    proposed_by = _safe_str(v.get("proposed_by"))
+    action = _safe_str(v.get("action"))
+    confirmer = _safe_str(v.get("confirmer"))
+    try:
+        kind = ActionKind(v.get("kind"))
+    except ValueError:
+        return None
+    if not cid.strip() or not attempt_id.strip() \
+            or not proposed_by.strip() or not action.strip() \
+            or not confirmer.strip():
+        return None
+    try:
+        status = CardStatus(v.get("status"))
+    except ValueError:
+        status = CardStatus.REJECTED
+    return ActionCard(cid, attempt_id, proposed_by, action, kind,
+                      _safe_str(v.get("impact")),
+                      _safe_str(v.get("if_not_done")),
+                      _safe_str(v.get("rollback")), confirmer,
+                      status=status,
+                      decided_by=_safe_opt_str(v.get("decided_by")),
+                      decided_at=_parse_dt(v.get("decided_at")),
+                      reason=_safe_str(v.get("reason")))
+
+
+def _seq_floor(ids, prefix):
+    floor = 0
+    for i in ids:
+        if isinstance(i, str) and i.startswith(prefix) \
+                and i[len(prefix):].isdigit():
+            floor = max(floor, int(i[len(prefix):]))
+    return floor
+
+
 def _dec_board(board, d):
     if not isinstance(d, dict):
         d = {}
@@ -290,28 +384,21 @@ def _dec_board(board, d):
         v = d.get(name)
         return v if isinstance(v, dict) else {}
 
-    board.tasks = {k: _dec_task(v) for k, v in section("tasks").items()}
-    board.status_table = {k: Heartbeat(v["role"], AgentStatus(v["status"]),
-                                       v["attempt_id"], _parse_dt(v["at"]),
-                                       _parse_dt(v["lease_expires"]), v["progress"])
+    board.tasks = {k: _dec_task(v) for k, v in section("tasks").items()
+                   if isinstance(k, str)}
+    board.status_table = {hb.role: hb
                           for k, v in section("status_table").items()
-                          if isinstance(v, dict)}
-    board.questions = {k: Question(v["id"], v["attempt_id"], v["raised_by"], v["text"],
-                                   dict(v["options"]), v["recommendation"], v["resolver"],
-                                   v["reversible"], v["default_option"],
-                                   _parse_dt(v["default_at"]), raised_at=_parse_dt(v["raised_at"]),
-                                   switched_to=v["switched_to"], resolution=v["resolution"],
-                                   resolved_by=v["resolved_by"])
-                       for k, v in section("questions").items()
-                       if isinstance(v, dict)}
-    board.cards = {k: ActionCard(v["id"], v["attempt_id"], v["proposed_by"], v["action"],
-                                 ActionKind(v["kind"]), v["impact"], v["if_not_done"],
-                                 v["rollback"], v["confirmer"],
-                                 status=CardStatus(v["status"]), decided_by=v["decided_by"],
-                                 decided_at=_parse_dt(v["decided_at"]), reason=v["reason"])
-                   for k, v in section("cards").items() if isinstance(v, dict)}
-    board._q_seq = _safe_int(d.get("_q_seq"), 0, lo=0)
-    board._a_seq = _safe_int(d.get("_a_seq"), 0, lo=0)
+                          if (hb := _dec_heartbeat(k, v)) is not None}
+    board.questions = {q.id: q for k, v in section("questions").items()
+                       if (q := _dec_question(k, v)) is not None}
+    board.cards = {c.id: c for k, v in section("cards").items()
+                   if (c := _dec_card(k, v)) is not None}
+    # A poisoned/low seq must not reissue an existing Q/A id and
+    # overwrite the stored entry.
+    board._q_seq = max(_safe_int(d.get("_q_seq"), 0, lo=0),
+                       _seq_floor(board.questions, "Q-"))
+    board._a_seq = max(_safe_int(d.get("_a_seq"), 0, lo=0),
+                       _seq_floor(board.cards, "A-"))
 
 
 class FileStore:

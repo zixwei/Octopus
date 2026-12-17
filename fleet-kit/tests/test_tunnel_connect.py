@@ -88,6 +88,9 @@ def test_issue_requires_tenant_key_and_rejects_reserved(client):
         "agent_id": "xuse", "name": "xuse"}).status_code == 401
     assert _issue(client, "worker").status_code == 400
     assert _issue(client, "Bad Id!").status_code == 400
+    # F1: principal tokens are reserved agent ids too.
+    for token in ("user", "owner", "lead", "sweeper"):
+        assert _issue(client, token).status_code == 400, token
 
 
 def test_two_connected_agents_dm_roundtrip(client):
@@ -274,6 +277,10 @@ def test_self_report_rejects_control_bidi_and_reserved(client):
          "product": "Muse"},
         {"display_name": "fine-name", "product": "Mu\tse"},
         {"display_name": "orchestrator", "product": "Muse"},
+        # F1: self-derived principal-token ids are refused, code unspent.
+        {"display_name": "user", "product": "Muse"},
+        {"display_name": "owner", "product": "Muse"},
+        {"display_name": "lead", "product": "Muse"},
     ):
         resp = client.post("/connect/redeem", json={"code": code, **body})
         assert resp.status_code == 400, resp.text

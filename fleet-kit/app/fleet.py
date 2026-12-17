@@ -38,7 +38,8 @@ from app.messaging import now_iso
 from app.messaging.bus import bus
 
 from octopus.fleet import Board, FleetError
-from octopus.fleet.constants import HEARTBEAT_MAX_GAP, LEAD_ROLE, USER_ROLE
+from octopus.fleet.constants import (HEARTBEAT_MAX_GAP, LEAD_ROLE,
+                                     PRINCIPAL_TOKENS, USER_ROLE)
 from octopus.fleet.models import AgentStatus, CardStatus, TASK_STATUS_LABELS, TaskStatus
 from octopus.fleet.store import _dec_board, _enc_board
 
@@ -80,10 +81,26 @@ def lead_agent_for(tenant_id):
 
 
 def role_of(auth):
-    """The P0 role the caller acts as: its own agent id, or the user for a
-    tenant/admin key. Never taken from a request body."""
+    """The P0 role the caller acts as, derived from the auth principal
+    kind, never from a request body and never from the agent-id string
+    alone (F1): only a tenant/admin principal is the user. An agent
+    principal acts as its own agent id; a legacy agent whose id equals
+    a principal token (user/owner/lead/sweeper) is namespaced as
+    "agent:<id>" so it can never match the owner/lead principal."""
     agent_id = auth.get("agent_id")
-    return agent_id.strip().lower() if agent_id else USER_ROLE
+    if auth.get("auth_kind") == "agent" or agent_id:
+        role = agent_id.strip().lower() if isinstance(agent_id, str) else ""
+        if not role:
+            return "agent:"
+        return f"agent:{role}" if role in PRINCIPAL_TOKENS else role
+    return USER_ROLE
+
+
+def principal_kind_of(auth):
+    """'agent' for an agent credential, 'tenant' for the owner key."""
+    if auth.get("auth_kind") == "agent" or auth.get("agent_id"):
+        return "agent"
+    return "tenant"
 
 
 def _resolver_for(tenant_id):
@@ -415,7 +432,8 @@ def return_expired(tenant_id, auth, task_id):
 def amend_instruction(tenant_id, auth, task_id, change, impact, **fields):
     role = role_of(auth)
     return mutate(tenant_id, lambda b: b.amend_instruction(
-        task_id, role, change, impact, **fields),
+        task_id, role, change, impact,
+        principal_kind=principal_kind_of(auth), **fields),
         acting_agent_id=auth.get("agent_id"))
 
 

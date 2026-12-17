@@ -99,7 +99,17 @@ ok only for a DONE card whose conclusion verdict is `accepted`;
 delivered-not-accepted and returned-for-changes never pass. Amend is
 restricted to the dispatcher, reviewer, or owner principal (never the
 current holder/executor), terminal DONE/VOID cards cannot be amended,
-and only the owner may set `kind=original`. Six-field shapes are
+and only the owner may set `kind=original`. Owner authority derives
+from the auth principal kind, not the agent-id string: `user`/`owner`/
+`lead`/`sweeper` are reserved principal tokens (refused at connect-code
+create/redeem and agent registration), and a legacy agent carrying one
+acts as `agent:<id>`, never as the owner. Six-field shapes are
 strictly typed (list-of-strings, non-blank text, bounded int priority);
 bad shapes are refused, and stored shapes are revalidated on load with
-safe defaults so one poisoned card cannot crash the board.
+safe defaults so one poisoned card cannot crash the board (status
+table, questions and action cards decode per-entry the same way;
+malformed entries degrade or are quarantined, never raise). A card
+carrying any six-field content but missing/malforming part of it after
+decode is partial: review accept and the merge gate fail closed until
+the six fields are restored and re-reviewed; legacy all-empty cards
+keep their previous behavior.

@@ -6,7 +6,7 @@ from typing import Callable, Optional
 
 from .constants import (LEASE_DEFAULT, LEASE_MAX, HEARTBEAT_MAX_GAP, BREAKER_SAME_METHOD,
                         BREAKER_TASK_ATTEMPTS, SNAPSHOT_MAX_LINES, QUESTION_DEFAULT_AFTER,
-                        LEAD_ROLE)
+                        LEAD_ROLE, OWNER_ROLE, USER_ROLE)
 from .models import (AgentStatus, TaskStatus, TASK_STATUS_LABELS, TASK_TRANSITIONS,
                      AttemptStatus, ActionKind, CardStatus,
                      Attempt, Snapshot, Event, Task, Heartbeat, Question, ActionCard, Instruction, Conclusion)
@@ -213,6 +213,46 @@ class Board:
         if instruction.kind == "relay" and instruction.source in ("user", "owner"):
             raise FleetError("relay instruction must name the member it came from")
         return instruction, deliverables, acceptance_criteria, non_goals
+
+    @staticmethod
+    def _six_field_blocker(t):
+        """F3 fail-closed: a card carrying any six-field content must
+        carry all of it, well-shaped. Stored-shape poisoning that
+        decode coerces away (instruction blanked, deliverables /
+        criteria dropped to []) leaves a partial card; gates must not
+        pass it on the strength of a conclusion bound to evidence that
+        no longer exists. A legacy all-empty card returns None."""
+        instr = t.instruction
+        text = instr.text if isinstance(getattr(instr, "text", None), str) else ""
+        kind = instr.kind if isinstance(getattr(instr, "kind", None), str) else ""
+        source = instr.source if isinstance(getattr(instr, "source", None), str) else ""
+        def str_list_ok(v):
+            return isinstance(v, (list, tuple)) and bool(v) and all(
+                isinstance(x, str) and x.strip() for x in v)
+        def criteria_ok(v, key):
+            return isinstance(v, (list, tuple)) and bool(v) and all(
+                isinstance(c, dict) and isinstance(c.get("text"), str)
+                and c["text"].strip() and isinstance(c.get(key), str)
+                and c[key].strip() for c in v)
+        instr_ok = bool(text.strip()) and (
+            (kind == "original" and source in (USER_ROLE, OWNER_ROLE))
+            or (kind == "relay" and source.strip()
+                and source not in (USER_ROLE, OWNER_ROLE)))
+        parts = [instr_ok, str_list_ok(t.deliverables),
+                 criteria_ok(t.acceptance_criteria, "check"),
+                 criteria_ok(t.non_goals, "judge")]
+        present = [bool(text.strip()), bool(t.deliverables),
+                   bool(t.acceptance_criteria), bool(t.non_goals)]
+        if not any(present):
+            return None  # legacy card: no six-field content at all
+        if all(parts):
+            return None
+        missing = [name for name, ok in zip(
+            ("instruction", "deliverables", "acceptance_criteria",
+             "non_goals"), parts) if not ok]
+        return ("six-field card incomplete/partial (missing or malformed: "
+                + ", ".join(missing)
+                + "); restore the six fields and re-review")
 
     def add_task(self, task_id, title, depends_on=(), parent=None, status=TaskStatus.OPEN,
                  dispatcher=None, reviewer=None, assignee=None, acceptance=(),
@@ -456,6 +496,10 @@ class Board:
             if accept and t.unresolved:
                 raise FleetError(f"{task_id} has unresolved items {t.unresolved}; "
                                  "cannot accept")
+            if accept:
+                partial = self._six_field_blocker(t)
+                if partial:
+                    raise FleetError(f"{task_id} {partial}; cannot accept")
             if accept and t.conclusion is not None:
                 c = t.conclusion
                 if c.stale or c.instruction_version != t.instruction_version:
@@ -484,17 +528,22 @@ class Board:
     # ---------- six-field amendment / merge gate ----------
     def amend_instruction(self, task_id, role, change, impact, instruction=None,
                           deliverables=None, acceptance_criteria=None,
-                          non_goals=None, unresolved=None) -> Task:
+                          non_goals=None, unresolved=None,
+                          principal_kind=None) -> Task:
         """Instruction change: appended to change_log with impact scope,
         instruction_version bumps, prior conclusion goes stale.
 
-        Guard (B2): only the dispatcher, the reviewer, or the
-        tenant/owner principal (role user/owner) may amend; the current
-        holder (executor) never may, so it cannot clear its own
-        unresolved items or rewrite the criteria it is judged by.
-        DONE/VOID cards are terminal. Only the owner principal may set
-        kind=original — an agent amendment naming the owner's words is
-        a relay and must say so."""
+        Guard (B2/F1): only the dispatcher, the reviewer, or the
+        tenant/owner principal may amend; the current holder (executor)
+        never may, so it cannot clear its own unresolved items or
+        rewrite the criteria it is judged by. Owner authority comes
+        from the principal kind, not the role string: an agent
+        principal (principal_kind="agent") named "user"/"owner" is
+        just an agent. principal_kind=None keeps the direct-Board
+        convention that role user/owner is the owner principal (the
+        Hub wiring always passes the auth kind). DONE/VOID cards are
+        terminal. Only the owner principal may set kind=original — an
+        agent amendment naming the owner's words is a relay."""
         with self._lock:
             t = self._task(task_id)
             role = self._norm(role)
@@ -504,9 +553,15 @@ class Board:
             if role == t.holder and role is not None:
                 raise FleetError(
                     f"{role} holds {task_id}; the executor may not amend its own card")
-            allowed = {self._norm(t.dispatcher), self._norm(t.reviewer),
-                       "user", "owner"} - {None}
-            if role not in allowed:
+            is_owner = role in (USER_ROLE, OWNER_ROLE) \
+                and principal_kind != "agent"
+            allowed = {self._norm(t.dispatcher), self._norm(t.reviewer)} - {None}
+            # An agent principal may still amend as dispatcher/reviewer
+            # under its own id, but a principal-token id never matches
+            # a dispatcher/reviewer recorded for the owner principal.
+            if principal_kind == "agent" and role in (USER_ROLE, OWNER_ROLE):
+                allowed -= {USER_ROLE, OWNER_ROLE}
+            if not is_owner and role not in allowed:
                 raise FleetError(
                     f"only the dispatcher ({t.dispatcher}), reviewer ({t.reviewer}) "
                     f"or the owner may amend {task_id}; {role} may not")
@@ -518,7 +573,7 @@ class Board:
                 new_instr = self._instruction_obj(instruction)
                 if not new_instr.text.strip():
                     raise FleetError("amended instruction text must be non-blank")
-                if new_instr.kind == "original" and role not in ("user", "owner"):
+                if new_instr.kind == "original" and not is_owner:
                     raise FleetError(
                         "only the owner may set an original instruction; "
                         "an agent amendment is kind=relay with its source")
@@ -559,6 +614,9 @@ class Board:
                     f"status is {t.status.value}, not done (not accepted)")
             if t.unresolved:
                 blockers.append(f"unresolved: {t.unresolved}")
+            partial = self._six_field_blocker(t)
+            if partial:
+                blockers.append(partial)
             c = t.conclusion
             if c is None:
                 blockers.append("no conclusion bound yet (deliver first)")

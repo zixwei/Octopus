@@ -5356,15 +5356,23 @@ def redeem_connect_code(code_hash, agent_key_hash, now_iso, now_dt,
         import re as _re
         slug = _re.sub(r"[^a-z0-9._-]+", "-", self_name.lower()).strip("-._")
         slug = slug[:64].strip("-._")
-        if self_name and not row["name"] and slug in (
-                "console", "orchestrator", "worker"):
+        # Reserved: system actors + principal tokens (user/owner/lead/
+        # sweeper, octopus.fleet.constants.RESERVED_AGENT_IDS; F1).
+        reserved_ids = ("console", "orchestrator", "worker",
+                        "user", "owner", "lead", "sweeper")
+        if agent_id and agent_id.strip().lower() in reserved_ids:
+            # Owner-prefilled reserved id (legacy code row): refuse
+            # without spending the code.
+            conn.rollback()
+            return "invalid_name", None
+        if self_name and not row["name"] and slug in reserved_ids:
             # Reserved system role: a self-reported display name must
             # not claim it, whether or not the owner prefilled an
             # agent_id (owner-prefilled name wins and is unaffected).
             conn.rollback()
             return "invalid_name", None
         if not agent_id:
-            if slug and slug not in ("console", "orchestrator", "worker"):
+            if slug and slug not in reserved_ids:
                 agent_id = slug
                 self_derived = True
             else:
