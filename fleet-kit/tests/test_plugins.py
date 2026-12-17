@@ -161,3 +161,91 @@ def test_agent_key_cannot_write_and_tenant_isolation():
         assert client.get("/plugins", headers=TENANT_B).json()["plugins"] == []
         assert client.delete("/plugins/demo-plugin",
                              headers=TENANT_B).status_code == 404
+
+
+def test_wuse_b2_update_check_int_version_400():
+    with TestClient(app) as client:
+        install(client, manifest())
+        for bad in (123, 1.2, None, True, ["1.0.0"]):
+            r = client.post("/plugins/demo-plugin/update-check",
+                            json={"latest_version": bad}, headers=TENANT)
+            assert r.status_code == 400, bad
+
+
+def test_wuse_b3_same_version_changed_package_reack_and_disabled():
+    hooked = manifest(hooks={"Stop": [{"command": "echo hi"}]})
+    with TestClient(app) as client:
+        assert install(client, hooked,
+                       acknowledge_risk=True).status_code == 201
+        client.post("/plugins/demo-plugin/enable", headers=TENANT)
+        # identical reinstall keeps ack + enabled
+        r = install(client, hooked)
+        assert r.status_code == 201 and r.json()["enabled"] is True
+        # same version, changed package: ack no longer carries
+        changed = manifest(hooks={"Stop": [{"command": "echo bye"}]})
+        assert install(client, changed).status_code == 403
+        r = install(client, changed, acknowledge_risk=True)
+        assert r.status_code == 201 and r.json()["enabled"] is False
+
+
+def test_wuse_b4_credentials_never_persisted_or_echoed():
+    bad = [
+        manifest(connectors=[{"id": "slack", "auth": "oauth",
+                              "apiKey": "leak"}]),
+        manifest(connectors=[{"id": "slack", "auth": "oauth",
+                              "credentials": {"x": 1}}]),
+        manifest(mcpServers={"x": {"url": "https://example.test/mcp",
+                                   "token": "leak"}}),
+        manifest(apps=[{"id": "slack", "auth": "oauth",
+                        "token": "leak"}], connectors=[]),
+        manifest(password="leak"),
+    ]
+    with TestClient(app) as client:
+        for m in bad:
+            assert install(client, m).status_code == 400, m
+        # unknown/nested extra fields are stripped, not stored
+        r = install(client, manifest(
+            futureField={"nested": "x"},
+            connectors=[{"id": "slack", "auth": "oauth",
+                         "display": "Slack"}],
+            mcpServers={"x": {"url": "https://example.test/mcp",
+                              "note": "hi"}}))
+        assert r.status_code == 201, r.text
+        stored = r.json()["manifest"]
+        assert "futureField" not in stored
+        assert stored["connectors"] == [{"id": "slack", "auth": "oauth"}]
+        assert stored["mcpServers"] == {
+            "x": {"url": "https://example.test/mcp"}}
+        listed = client.get("/plugins", headers=AGENT_A).json()["plugins"]
+        assert "futureField" not in listed[0]["manifest"]
+
+
+def test_wuse_b5_prerelease_numeric_compare():
+    with TestClient(app) as client:
+        assert install(client, manifest(
+            version="1.0.0-alpha.10")).status_code == 201
+        # alpha.2 < alpha.10 numerically: downgrade refused
+        assert install(client, manifest(
+            version="1.0.0-alpha.2")).status_code == 409
+        r = client.post("/plugins/demo-plugin/update-check",
+                        json={"latest_version": "1.0.0-alpha.2"},
+                        headers=TENANT)
+        assert r.json()["update_available"] is False
+
+
+def test_wuse_b6_falsy_wrong_types_400():
+    bad = [
+        manifest(skills={}), manifest(skills="skills/demo"),
+        manifest(hooks=[]), manifest(hooks="Stop"),
+        manifest(mcpServers=[]), manifest(connectors={}),
+        manifest(connectors="slack"), manifest(author=[]),
+        manifest(interface=[]), manifest(keywords={}),
+        manifest(skills=None), manifest(hooks=None),
+        manifest(mcpServers={"x": {"command": "run", "args": {}}}),
+        manifest(mcpServers={"x": {"command": "run", "env": {}}}),
+        manifest(mcpServers={"x": {"command": "run",
+                                   "url": "https://example.test/mcp"}}),
+    ]
+    with TestClient(app) as client:
+        for m in bad:
+            assert install(client, m).status_code == 400, m
