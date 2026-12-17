@@ -702,6 +702,19 @@ const Map<String, String> kEnglishStrings = <String, String>{
   '密钥只走 bearer_token_env_var 环境变量。执行侧由 Hub 在任务/群聊': 'The secret is only passed via the bearer_token_env_var environment variable. Execution side: Hub in task/group chat',
   '密钥名字不合法: 用字母或数字开头, 只用字母、数字、点、下划线、连字符。': 'Invalid key name: start with a letter or number; use only letters, numbers, dots, underscores, and hyphens.',
   '密钥库': 'Keystore',
+  '已过期, 成员已取不到, 须填新有效期续期 (只更新值不恢复)。': 'Expired; members can no longer read it. Enter a new validity to renew (updating the value alone does not restore it).',
+  '已过期 (到期 {0}), 成员已取不到, 须填新有效期续期 (只更新值不恢复)。': 'Expired (on {0}); members can no longer read it. Enter a new validity to renew (updating the value alone does not restore it).',
+  '永不过期': 'Never expires',
+  '还剩 {0} 天到期 ({1}), 到期前 7/3/1 天各提醒一次。': '{0} day(s) left until expiry ({1}); reminders fire 7/3/1 day(s) ahead.',
+  '密钥到期提醒': 'Secret expiry reminders',
+  '知道了': 'Got it',
+  '{0} 还剩 {1} 天到期 ({2}), 请及时填新有效期续期。': '{0} expires in {1} day(s) ({2}); enter a new validity to renew it in time.',
+  '有效期 (天, 可不填)': 'Validity (days, optional)',
+  '如 30; 新建不填永不过期, 同名覆盖不填保持原到期时间, 到期前 7/3/1 天各提醒一次': 'e.g. 30; blank on a new secret means never expires, blank when overwriting keeps the current expiry; reminders fire 7/3/1 day(s) ahead',
+  '有效期填 1 到 3650 之间的天数, 或留空永不过期。': 'Validity must be 1 to 3650 days, or blank for never expires.',
+  '新有效期 (天, 可不填)': 'New validity (days, optional)',
+  '填了从今天重新计时; 不填保持原到期时间': 'Filled: countdown restarts today; blank keeps the current expiry',
+  '有效期填 1 到 3650 之间的天数, 或留空保持不变。': 'Validity must be 1 to 3650 days, or blank to keep it unchanged.',
   '密钥库加载失败, 点重试再试。': 'Failed to load keystore, click Retry to try again.',
   '密钥库暂时打不开, 不是你操作错了。重启 Octopus 后再试。': 'Key vault is temporarily unavailable; this is not your mistake. Restart Octopus and try again.',
   '密钥无效, 请重新填写租户密钥': 'Invalid secret. Please re-enter the tenant secret.',
@@ -1186,6 +1199,10 @@ const Map<String, String> kEnglishStrings = <String, String>{
   '没有可调用接口。详细步骤见 docs/grok-cursor-connect.md。': 'No callable interface available. See docs/grok-cursor-connect.md for detailed steps.',
   '没有可转交的其他 Active 成员': 'No other Active members to hand off to',
   '没有拿到令牌, 请重试': 'Failed to get token, please retry',
+  '没有拿到 YouTube 只读权限, 请重新登录并允许该权限':
+      'YouTube read-only permission was not granted, please sign in again and allow it',
+  'YouTube 请用 Google 登录连接, 不能直接保存令牌':
+      'Connect YouTube with Google sign-in; tokens cannot be saved directly',
   '没有拿到授权, 请回到 Octopus 重试。': 'Authorization not obtained, please return to Octopus and retry.',
   '没有拿到授权, 请回到 Octopus 重试或选择"跳过, 先本地使用"。': 'Authorization not granted. Return to Octopus and retry, or select "Skip, use locally first".',
   '没有搜到「{0}」。换个关键词试试。': 'No results found for “{0}”. Try another keyword.',
@@ -1830,6 +1847,25 @@ const Map<String, String> kEnglishStrings = <String, String>{
   '带用户时真连一次并完成 SCRAM-SHA-256 认证, 通了才保存; ': 'With a user, connecting really connects once and completes SCRAM-SHA-256 authentication; it is saved only if that succeeds. ',
   '不带用户只验连通, 标签会标 unauthenticated。': 'Without a user it only checks connectivity and the label is marked unauthenticated. ',
   '{0} 服务器不支持 TLS, 已拒绝明文连接; 确认要明文请显式写 sslmode=disable': 'The {0} server does not support TLS, so the plaintext connection was refused; write sslmode=disable explicitly if plaintext is intended',
+  '模型 API 凭据 (非 agent 本体)': 'Model API credential (not the agent body)',
+  'OpenAI API 密钥': 'OpenAI API key',
+  'Anthropic API 密钥': 'Anthropic API key',
+  'Grok API 密钥': 'Grok API key',
+  'Perplexity API 密钥': 'Perplexity API key',
+  '在 platform.openai.com 的 API keys 页生成密钥后粘贴到这里。': 'Generate a key on the API keys page at platform.openai.com and paste it here.',
+  '在 console.anthropic.com 的 API Keys 页生成密钥后粘贴到这里。': 'Generate a key on the API Keys page at console.anthropic.com and paste it here.',
+  '在 console.x.ai 的 API Keys 页生成密钥后粘贴到这里。': 'Generate a key on the API Keys page at console.x.ai and paste it here.',
+  '在 console.perplexity.ai 的 API Keys 页生成密钥后粘贴到这里。': 'Generate a key on the API Keys page at console.perplexity.ai and paste it here.',
+  '这是模型 API 凭据, 不是 agent 本体连接, 不带历史会话与任务。': 'This is a model API credential, not an agent body connection; it brings no history or tasks.',
+  '频道与视频 (只读)': 'Channels and videos (read-only)',
+  '只申请 YouTube 只读权限, 连上显示邮箱, 可再连第二个 Google 账号。': 'Only YouTube read-only access is requested; your email is shown once connected, and a second Google account can be added.',
+  '粘贴令牌校验需要该 Google Cloud 项目已启用 YouTube Data API v3。': 'Pasted-token verification requires the YouTube Data API v3 to be enabled in that Google Cloud project.',
+  '帖子与账号 (官方 OAuth, 即将支持)': 'Posts and account (official OAuth, coming soon)',
+  '视频与账号 (官方 OAuth, 即将支持)': 'Videos and account (official OAuth, coming soon)',
+  '动态与账号 (官方 OAuth, 即将支持)': 'Feed and account (official OAuth, coming soon)',
+  '帖子与社区 (官方 OAuth, 即将支持)': 'Posts and communities (official OAuth, coming soon)',
+  '官方接入走 OAuth 授权, 需要先注册开发者应用并完成审核, ': 'Official access uses OAuth authorization and requires registering a developer app and passing review; ',
+  '还不能连接; 不接受粘贴账号密码或非官方令牌。': 'it cannot connect yet; account passwords and unofficial tokens are not accepted.',
   // 第 2 批协作连接器 (Dropbox/Airtable/Jira/Linear/Asana/Trello/GitLab/Figma/Canva)。
   '文件与共享文件夹': 'Files and shared folders',
   'Dropbox 访问令牌': 'Dropbox access token',
@@ -1876,4 +1912,81 @@ const Map<String, String> kEnglishStrings = <String, String>{
   '才能一键登录, 接入前还不能连接, 不要把 client secret 填进来。': 'before one-click sign-in works, so it cannot connect yet; do not paste a client secret here.',
   'Jira 格式不对: 请按 站点|邮箱|API 令牌 粘贴, 如 your-site.atlassian.net|you@example.com|令牌': 'Wrong Jira format: paste site|email|API token, e.g. your-site.atlassian.net|you@example.com|token',
   'Trello 格式不对: 请按 API Key|Token 粘贴': 'Wrong Trello format: paste API Key|Token',
+  'CRM 客户与商机': 'CRM accounts and opportunities',
+  'Salesforce 凭据 JSON': 'Salesforce credential JSON',
+  'Salesforce 官方 OAuth 没有单把密钥: 访问令牌必须和实例地址成对。':
+      'Salesforce official OAuth has no single key: the access token must pair with the instance URL.',
+  '粘贴一行 JSON: {"instance_url":"https://你的域名.my.salesforce.com",':
+      'Paste one line of JSON: {"instance_url":"https://your-domain.my.salesforce.com",',
+  '"access_token":"..."}。令牌在 Salesforce 官方 OAuth 流程里获取, ':
+      '"access_token":"..."}. Get the token through the official Salesforce OAuth flow; ',
+  '有效期较短, 过期后重新粘贴。官方 OAuth 一键登录需要先注册 Connected App, 后续支持。':
+      'it is short-lived, so paste a fresh one after it expires. One-click official OAuth sign-in needs a registered Connected App and is coming later.',
+  'CRM 联系人与营销': 'CRM contacts and marketing',
+  'HubSpot Private App 令牌': 'HubSpot Private App token',
+  '在 HubSpot 设置的 Integrations > Private Apps 里新建 private app, ':
+      'Create a private app under HubSpot Settings > Integrations > Private Apps, ',
+  '勾上 account-info 读取权限, 复制 access token (pat- 开头) 粘贴到这里。':
+      'grant the account-info read scope, then copy the access token (starts with pat-) and paste it here.',
+  '部署与项目': 'Deployments and projects',
+  'Vercel Access Token': 'Vercel Access Token',
+  '在 Vercel 的 Account Settings > Tokens 里新建 token 后粘贴到这里。':
+      'Create a token under Vercel Account Settings > Tokens and paste it here.',
+  '云服务与基础设施': 'Cloud services and infrastructure',
+  'AWS 凭据 JSON': 'AWS credential JSON',
+  'AWS 没有单把密钥: Access Key 与 Secret 必须成对, 优先用短期凭据。':
+      'AWS has no single key: the Access Key and Secret must pair up; prefer short-lived credentials.',
+  '粘贴一行 JSON: {"access_key_id":"AKIA...","secret_access_key":"...",':
+      'Paste one line of JSON: {"access_key_id":"AKIA...","secret_access_key":"...",',
+  '"session_token":"可选","region":"us-east-1"}。校验只向官方 STS 问一次身份, ':
+      '"session_token":"optional","region":"us-east-1"}. Verification only asks official STS who you are once; ',
+  '不创建不修改任何资源。密钥只存在这台电脑的安全存储里, 不会发给 Hub。':
+      'it creates and changes nothing. The keys stay in secure storage on this computer and are never sent to the Hub.',
+  '云服务与订阅': 'Cloud services and subscriptions',
+  'Azure 服务主体 JSON': 'Azure service principal JSON',
+  'Azure 没有单把密钥: 服务主体需要租户、应用、密钥与订阅四项。':
+      'Azure has no single key: a service principal needs tenant, app, secret and subscription.',
+  '粘贴一行 JSON: {"tenant_id":"...","client_id":"...",':
+      'Paste one line of JSON: {"tenant_id":"...","client_id":"...",',
+  '"client_secret":"...","subscription_id":"..."}。':
+      '"client_secret":"...","subscription_id":"..."}.',
+  '校验先向 Microsoft 官方登录服务换令牌, 再只读查一次订阅。':
+      'Verification exchanges a token with the official Microsoft sign-in service, then reads the subscription once.',
+  '云服务与项目': 'Cloud services and projects',
+  'Google Cloud OAuth 访问令牌': 'Google Cloud OAuth access token',
+  '粘贴 Google OAuth 访问令牌 (access token) 连接: ':
+      'Paste a Google OAuth access token to connect: ',
+  '可用 gcloud auth print-access-token 获取, 有效期较短, 过期后重新粘贴。':
+      'get one with gcloud auth print-access-token; it is short-lived, so paste a fresh one after it expires.',
+  '服务账号 JSON 密钥需要签名换令牌, 即将支持, 现在不要粘贴服务账号 JSON。':
+      'Service account JSON keys need a signed token exchange and are coming soon; do not paste service account JSON yet.',
+  '令牌需要至少能看到一个项目才能区分账号。':
+      'The token must be able to see at least one project so accounts can be told apart.',
+  '错误监控与问题': 'Error monitoring and issues',
+  'Sentry Auth Token': 'Sentry Auth Token',
+  '在 Sentry 的 Settings 里新建 Auth Token, 勾上 org:read 权限后粘贴到这里。':
+      'Create an Auth Token in Sentry Settings with the org:read scope and paste it here.',
+  '目前只连 sentry.io 云端, 自托管实例即将支持。':
+      'Only sentry.io cloud is supported for now; self-hosted instances are coming soon.',
+  'Portal {0}': 'Portal {0}',
+  '{0} 个组织': '{0} organizations',
+  '无可见项目': 'No visible projects',
+  '{0} 个项目': '{0} projects',
+  '{0} 凭据不是有效的 JSON, 请按说明粘贴一行 JSON':
+      'The {0} credential is not valid JSON; paste one line of JSON as described',
+  '{0} 凭据缺少 {1} 字段, 请按说明补齐':
+      'The {0} credential is missing the {1} field; add it as described',
+  'Salesforce instance_url 必须是 https 的 salesforce.com 或 force.com 官方地址':
+      'The Salesforce instance_url must be an https salesforce.com or force.com official address',
+  'HubSpot 拒绝了这个令牌, 请确认 private app 勾上了 account-info 读取权限':
+      'HubSpot rejected this token; make sure the private app has the account-info read scope',
+  'Google Cloud 拒绝了这个令牌, 访问令牌可能已过期, 请重新获取后粘贴':
+      'Google Cloud rejected this token; the access token may have expired, get a fresh one and paste it',
+  'Google Cloud 令牌没有可见项目, 无法区分账号, 本次没有保存; 请换一个能看到项目的令牌':
+      'This Google Cloud token cannot see any project, so accounts cannot be told apart and nothing was saved; use a token that can see a project',
+  'AWS region 格式不对, 如 us-east-1':
+      'The AWS region format is wrong, e.g. us-east-1',
+  'Azure tenant_id 格式不对': 'The Azure tenant_id format is wrong',
+  'Azure 没有返回访问令牌, 请确认服务主体配置':
+      'Azure returned no access token; check the service principal setup',
 };
