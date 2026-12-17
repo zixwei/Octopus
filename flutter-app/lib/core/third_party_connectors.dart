@@ -508,6 +508,32 @@ String? cleanThirdPartyStableId(String? raw) {
   return raw;
 }
 
+/// 旧构建 identity 存储键回退: 只认真稳定 id 格式。未合入的
+/// 第 5 批旧构建对 Replicate/Hugging Face 把展示值 (name/
+/// fullname/email) 写进了 identity, 无条件回退会让同显示名的
+/// 异账号按 stableId 命中并覆盖旧条目密钥 (wuse B3)。只有
+/// ElevenLabs (elevenlabs:user:<user_id>) 与 Kling
+/// (kling:ak:sha256:<64 位小写 hex>) 的旧 identity 是真稳定
+/// id 且带家族前缀; 其余家族/格式一律当无 stableId, 旧条目
+/// 走凭据证明收编 (同密钥/AK 哈希), 换密钥则新增条目、旧
+/// 条目保留可删, 不丢数据。跨家族前缀同样不认。
+String? legacyIdentityStableId(String defId, String? raw) {
+  final String? value = cleanThirdPartyStableId(raw);
+  if (value == null) return null;
+  if (defId == 'elevenlabs') {
+    const String prefix = 'elevenlabs:user:';
+    return value.startsWith(prefix) && value.length > prefix.length
+        ? value
+        : null;
+  }
+  if (defId == 'kling') {
+    return RegExp(r'^kling:ak:sha256:[0-9a-f]{64}$').hasMatch(value)
+        ? value
+        : null;
+  }
+  return null;
+}
+
 /// 凭据里不许有空白/控制/零宽/BOM 字符 (粘贴带入的隐形字符
 /// 本地就拒, 不靠服务器报错)。
 bool hasBadCredentialChars(String value) => value.contains(
@@ -559,11 +585,14 @@ class ThirdPartyConnectorStore {
                 return ThirdPartyAccount(
                   accountId: text('id') ?? '',
                   accountLabel: cleanThirdPartyLabel(text('label')),
-                  // 未合入的第 5 批旧构建把稳定 id 存在 identity
-                  // 键下: 读时回退认它, 下次写入只写 stableId,
-                  // 同一条目原地迁移, 不产生双份记录。
+                  // 未合入的第 5 批旧构建把身份存在 identity
+                  // 键下, 但 Replicate/HF 存的是展示值: 回退只
+                  // 认带家族前缀的真稳定 id (见
+                  // legacyIdentityStableId), 展示值绝不当身份。
+                  // 下次写入只写 stableId, 同一条目原地迁移,
+                  // 不产生双份记录。
                   stableId: cleanThirdPartyStableId(text('stableId')) ??
-                      cleanThirdPartyStableId(text('identity')),
+                      legacyIdentityStableId(def.id, text('identity')),
                   connectedAt: DateTime.tryParse(text('at') ?? ''),
                   baseUrl: text('baseUrl'),
                 );

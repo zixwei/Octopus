@@ -1424,6 +1424,227 @@ void main() {
       expect(index, isNot(contains('"identity"')));
     });
 
+    test('B3: Replicate/HF 旧 identity 展示值不当 stableId, 不覆盖旧密钥',
+        () async {
+      // wuse 探针 M5: 旧构建 name-only 响应把显示名 octo 写进
+      // identity, 真 username 是 victim; 异账号 username octo
+      // 连接不得按 identity 命中并覆盖 victim 的密钥。
+      final _MemorySecretStore secrets = _MemorySecretStore();
+      secrets.values['third_party_connector.replicate.accounts'] =
+          '[{"id":"acct-old","label":"octo","identity":"octo"}]';
+      secrets.values['third_party_connector.replicate.account.acct-old.key'] =
+          'victim-key';
+      final ThirdPartyConnectorStore store = ThirdPartyConnectorStore(
+        secrets: secrets,
+        verifier: (ThirdPartyConnectorDef def, String key) async =>
+            const ThirdPartyVerifiedIdentity(
+          label: 'octo',
+          stableId: 'octo',
+        ),
+      );
+      ThirdPartyConnection conn = await store.connect(
+        thirdPartyDefById('replicate')!,
+        'other-key',
+      );
+      expect(conn.accounts.length, 2);
+      expect(
+        conn.accounts
+            .firstWhere((a) => a.accountId == 'acct-old')
+            .stableId,
+        isNull,
+      );
+      expect(
+        await store.readKey('replicate', accountId: 'acct-old'),
+        'victim-key',
+      );
+
+      // 同一把密钥重连: 凭据证明收编旧条目并补真 stableId,
+      // 不新增, 索引不再写 identity 键。
+      final _MemorySecretStore secrets2 = _MemorySecretStore();
+      secrets2.values['third_party_connector.replicate.accounts'] =
+          '[{"id":"acct-old","label":"octo","identity":"octo"}]';
+      secrets2.values['third_party_connector.replicate.account.acct-old.key'] =
+          'victim-key';
+      final ThirdPartyConnectorStore store2 = ThirdPartyConnectorStore(
+        secrets: secrets2,
+        verifier: (ThirdPartyConnectorDef def, String key) async =>
+            const ThirdPartyVerifiedIdentity(
+          label: 'victim',
+          stableId: 'victim',
+        ),
+      );
+      conn = await store2.connect(
+        thirdPartyDefById('replicate')!,
+        'victim-key',
+      );
+      expect(conn.accounts.length, 1);
+      expect(conn.accounts.single.accountId, 'acct-old');
+      expect(conn.accounts.single.stableId, 'victim');
+      final String? index2 =
+          secrets2.values['third_party_connector.replicate.accounts'];
+      expect(index2, contains('"stableId":"victim"'));
+      expect(index2, isNot(contains('"identity"')));
+
+      // wuse 探针 M5b: HF fullname-only 旧条目同理不被同名
+      // 异账号 (name=octo) 覆盖。
+      final _MemorySecretStore secrets3 = _MemorySecretStore();
+      secrets3.values['third_party_connector.hugging-face.accounts'] =
+          '[{"id":"acct-old","label":"octo","identity":"octo"}]';
+      secrets3.values[
+              'third_party_connector.hugging-face.account.acct-old.key'] =
+          'hf-victim-key';
+      final ThirdPartyConnectorStore store3 = ThirdPartyConnectorStore(
+        secrets: secrets3,
+        verifier: (ThirdPartyConnectorDef def, String key) async =>
+            const ThirdPartyVerifiedIdentity(
+          label: 'octo',
+          stableId: 'octo',
+        ),
+      );
+      conn = await store3.connect(
+        thirdPartyDefById('hugging-face')!,
+        'hf-other-key',
+      );
+      expect(conn.accounts.length, 2);
+      expect(
+        await store3.readKey('hugging-face', accountId: 'acct-old'),
+        'hf-victim-key',
+      );
+
+      // wuse M6: HF email 旧 identity 不挡凭据证明收编, 同
+      // 密钥重连原地补 stableId, 不产生重复条目。
+      final _MemorySecretStore secrets4 = _MemorySecretStore();
+      secrets4.values['third_party_connector.hugging-face.accounts'] =
+          '[{"id":"acct-old","label":"o@example.com",'
+          '"identity":"o@example.com"}]';
+      secrets4.values[
+              'third_party_connector.hugging-face.account.acct-old.key'] =
+          'hf-key-a';
+      final ThirdPartyConnectorStore store4 = ThirdPartyConnectorStore(
+        secrets: secrets4,
+        verifier: (ThirdPartyConnectorDef def, String key) async =>
+            const ThirdPartyVerifiedIdentity(
+          label: 'octo-hf',
+          stableId: 'octo-hf',
+        ),
+      );
+      conn = await store4.connect(
+        thirdPartyDefById('hugging-face')!,
+        'hf-key-a',
+      );
+      expect(conn.accounts.length, 1);
+      expect(conn.accounts.single.accountId, 'acct-old');
+      expect(conn.accounts.single.stableId, 'octo-hf');
+      expect(
+        secrets4.values['third_party_connector.hugging-face.accounts'],
+        isNot(contains('"identity"')),
+      );
+    });
+
+    test('B3: identity 回退只认本家族真稳定 id 格式', () async {
+      final String klingId = klingStableId('ak-one:x')!;
+      // 格式判定: 本家族前缀才认, 跨家族/展示值/畸形全不认。
+      expect(
+        legacyIdentityStableId('elevenlabs', 'elevenlabs:user:user-a'),
+        'elevenlabs:user:user-a',
+      );
+      expect(legacyIdentityStableId('elevenlabs', 'elevenlabs:user:'), isNull);
+      expect(legacyIdentityStableId('elevenlabs', klingId), isNull);
+      expect(legacyIdentityStableId('kling', klingId), klingId);
+      expect(
+        legacyIdentityStableId('kling', 'kling:ak:sha256:nothex'),
+        isNull,
+      );
+      expect(
+        legacyIdentityStableId('kling', 'elevenlabs:user:user-a'),
+        isNull,
+      );
+      expect(legacyIdentityStableId('replicate', klingId), isNull);
+      expect(legacyIdentityStableId('hugging-face', 'octo'), isNull);
+      expect(legacyIdentityStableId('runway', 'octo'), isNull);
+
+      // Kling 带前缀旧 identity 仍原地迁移 (含首尾空白),
+      // 换 SecretKey 只更新自己不新增。
+      final _MemorySecretStore secrets = _MemorySecretStore();
+      secrets.values['third_party_connector.kling.accounts'] = jsonEncode(
+        <Map<String, String>>[
+          <String, String>{'id': 'acct-old', 'identity': '  $klingId  '},
+        ],
+      );
+      secrets.values['third_party_connector.kling.account.acct-old.key'] =
+          'ak-one:sk-old';
+      final ThirdPartyConnectorStore store = ThirdPartyConnectorStore(
+        secrets: secrets,
+        verifier: (ThirdPartyConnectorDef def, String key) async =>
+            ThirdPartyVerifiedIdentity(
+          label: '账号',
+          stableId: klingStableId(key),
+        ),
+      );
+      ThirdPartyConnection conn = await store.connect(
+        thirdPartyDefById('kling')!,
+        'ak-one:sk-new',
+      );
+      expect(conn.accounts.length, 1);
+      expect(conn.accounts.single.accountId, 'acct-old');
+      expect(conn.accounts.single.stableId, klingId);
+      expect(
+        await store.readKey('kling', accountId: 'acct-old'),
+        'ak-one:sk-new',
+      );
+
+      // Kling 畸形 identity 不当 stableId 挡路: 同 AccessKey
+      // 换 SecretKey 靠 AK 哈希凭据证明收编, 不新增。
+      final _MemorySecretStore secrets2 = _MemorySecretStore();
+      secrets2.values['third_party_connector.kling.accounts'] =
+          '[{"id":"acct-old","identity":"kling:ak:sha256:nothex"}]';
+      secrets2.values['third_party_connector.kling.account.acct-old.key'] =
+          'ak-one:sk-old';
+      final ThirdPartyConnectorStore store2 = ThirdPartyConnectorStore(
+        secrets: secrets2,
+        verifier: (ThirdPartyConnectorDef def, String key) async =>
+            ThirdPartyVerifiedIdentity(
+          label: '账号',
+          stableId: klingStableId(key),
+        ),
+      );
+      conn = await store2.connect(
+        thirdPartyDefById('kling')!,
+        'ak-one:sk-new',
+      );
+      expect(conn.accounts.length, 1);
+      expect(conn.accounts.single.stableId, klingId);
+
+      // 跨家族前缀冒充: Replicate 旧 identity 是 Kling 格式
+      // 字符串, 同字符串 username 的异账号也不得覆盖旧密钥。
+      final _MemorySecretStore secrets3 = _MemorySecretStore();
+      secrets3.values['third_party_connector.replicate.accounts'] = jsonEncode(
+        <Map<String, String>>[
+          <String, String>{
+            'id': 'acct-old',
+            'label': klingId,
+            'identity': klingId,
+          },
+        ],
+      );
+      secrets3.values['third_party_connector.replicate.account.acct-old.key'] =
+          'victim-key';
+      final ThirdPartyConnectorStore store3 = ThirdPartyConnectorStore(
+        secrets: secrets3,
+        verifier: (ThirdPartyConnectorDef def, String key) async =>
+            ThirdPartyVerifiedIdentity(label: klingId, stableId: klingId),
+      );
+      conn = await store3.connect(
+        thirdPartyDefById('replicate')!,
+        'other-key',
+      );
+      expect(conn.accounts.length, 2);
+      expect(
+        await store3.readKey('replicate', accountId: 'acct-old'),
+        'victim-key',
+      );
+    });
+
     test('Runway/Suno 即将支持: 新连拒绝不落盘, Runway 存量可列可删',
         () async {
       final _MemorySecretStore secrets = _MemorySecretStore();
