@@ -7,13 +7,20 @@ template. These tests pin that boundary; they do not prove a real
 public-beta user OAuth login, generation, or client load (UNKNOWN
 until verified with a real account in Cursor / Claude Code).
 
-Pinning style (wuse B4, review 6395042422): exact whole lines for
-the guardrail/boundary sentences plus a negation/false-claim
-blacklist, so flipping a sentence to its opposite (or appending a
-contradicting one) fails instead of passing on a surviving phrase.
+Pinning style (wuse B4, reviews 6395042422 / 6395699493):
+structural positive pin. Any doc line carrying a boundary token
+(confirmation / credits / Unlimited / Midjourney / relay /
+threshold numbers / BYO terms and their synonyms) must be one of
+the verbatim allowed lines below, so appending a contradicting
+sentence -- in any wording, with any negation prefix -- fails;
+a harmless line without boundary tokens still passes. On top of
+that, a false-claim blacklist runs over the doc with only the
+verbatim legal lines scrubbed out: there is no negation-window
+exemption, so "不要误解: 推荐第三方中转" cannot neutralise a match.
 """
 import json
 import re
+import unicodedata
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -75,6 +82,134 @@ EXACT_DOC_LINES = (
     "- 用户本人手动在 Midjourney 网页/Discord 生成, 把图片文件发进",
 )
 
+
+# Boundary tokens: a doc line mentioning any of these is a
+# boundary statement and must match ALLOWED_BOUNDARY_LINES
+# verbatim (after normalization). Synonyms are included so the
+# same claim in other words (第三方接口 / 非官方 API / 代理服务 /
+# unofficial / 零 credits / no charge / skip confirmation) is
+# still a boundary line and still has to be a legal one.
+BOUNDARY_TOKEN_RE = re.compile(
+    r"确认|审批|confirmation|confirm|skip|跳过|省略|非必需|逐次|"
+    r"always\s*ask|allow\s*low-risk|credits?|unlimited|explore|免费|"
+    r"收费|不扣|扣费|no\s*charge|midjourney|\bmj\b|第三方|"
+    r"third[-\s]?party|非官方|unofficial|代理|中转|relay|proxy|"
+    r"自动化|automation|脚本|saas|共享|代付|永久|过期|重试|上限|"
+    r"余额|预算|阈值|\d+\s*(?:次|%|credits|小时)|api|接口|开放|"
+    r"上线|\bkey\b|密钥|封号|合规|手动|绕过|approval|"
+    r"without\s*asking|不经询问|不问|\bfree\b|oauth|\btype\b|"
+    r"url-only|只填|stdio",
+    re.IGNORECASE,
+)
+
+# Every boundary-carrying line of the doc, verbatim. Rewording,
+# negating, or appending to one of these lines -- or adding any
+# new boundary line -- fails; repeating a legal line verbatim
+# (the only exemption) passes.
+ALLOWED_BOUNDARY_LINES = frozenset((
+    '# Runway / Midjourney 连接器评估 (2026-12-17 核查)',
+    '结论先行: Runway 可以做官方连接器, Midjourney 不能. 两家都不是',
+    '## Runway: 官方 API + 官方托管 MCP, 公测用户自带账号',
+    'Runway 有两条官方路线, 都按公测用户自带账号/密钥设计, 不以任何',
+    '单个用户的账号额度为前提, Octopus 不代付, 不共享密钥:',
+    'Streamable HTTP, 用户用自己的 Runway 账号 OAuth 登录授权, 无',
+    'API key 进配置文件, 生成消耗该用户自己账号的 credits. 首次',
+    '调用时由用户本人在浏览器完成授权. OAuth 授权范围含',
+    '`api:read_write`: 授权即允许该客户端以你的账号读取并写入/',
+    '`"type": "http"`, 只有 url 无 type 会被当 stdio 跳过.',
+    '- Cursor: 远程条目用 url-only 形状 (与仓库既有',
+    'URL 只填上面的官方地址.',
+    '2. Developer API (备选): 开发者账号在 dev.runwayml.com 自行开通,',
+    'API key 由用户自己保管, 只放 Hub 密钥库或 agent 运行环境变量',
+    '`RUNWAYML_API_SECRET`, 绝不进聊天, 帖子, 仓库或 Octopus 成员',
+    '档案. 占位模板见 `fleet-kit/templates/runway-dev-api.env.example`.',
+    '请求 base URL 是 `https://api.dev.runwayml.com`, 每请求带',
+    '`Authorization: Bearer <key>` 与',
+    'Runway 连接器走 Developer API key, 密钥存设备安全存储, 供 app',
+    '内连接状态与调用; 本文档的托管 MCP 是 agent 侧路线, OAuth 登录,',
+    '不存 API key. 两条路消耗的 credits 口径不同 (Dev API 扣开发者',
+    '项目余额, MCP 扣 Runway 账号 credits 且只走 Credits Mode),',
+    '不要混用同一把 key, 也不要把 Dev API key 填进 MCP 配置.',
+    'list_workspaces, show_plans_and_credits, generate_video,',
+    '护栏 (credits 是用户自己的钱):',
+    '- MCP 只走 Credits Mode: Pro/Max 的 Unlimited Mode 与 legacy',
+    'Explore Mode 在 MCP 里都不适用, app 里免费的 upscale 等生成',
+    '经 MCP 也收费. 想不花 credits 只能回 Runway app 用',
+    'Unlimited Mode, 不要指望 MCP 免费.',
+    '- 客户端审批设逐次确认: 生成前必须经用户逐次确认. 官方说明',
+    '指出, 有的客户端默认 Allow low-risk 会不经询问就启动生成;',
+    '这类客户端要改成 Always ask (如 ChatGPT 的插件权限里选',
+    'Always ask), 并在对话里先交代 "Always ask me before you',
+    '- 生成前先 show_plans_and_credits 核余额并报估价; 估价只是',
+    '近似, 实际扣费以 Runway 账单为准. 每次生成含重试与重新',
+    '生成都收费, 失败重试前先确认上一笔状态.',
+    '- 次数/预算阈值 (示例, 用户可改小): 每个工作流默认最多',
+    '10 次生成; 单次估价超过当前余额 10%, 或累计估价达到用户',
+    '预设预算 (如 500 credits) 时, 停下经用户确认再继续.',
+    '熔断防 agent 循环烧 credits.',
+    '- 失败或超时不直接重发: 先 get_task / list_recent 确认没生成,',
+    '再决定重试, 避免重复扣费.',
+    '- 产物 URL 会过期 (官方口径 24-48 小时), 生成完立即下载落盘.',
+    '- 模型与套餐可用性以 show_plans_and_credits 与套餐页为准,',
+    '未实测项 (UNKNOWN): 本模板未用公测用户账号做 OAuth 登录加真实',
+    'show_plans_and_credits 结果为准.',
+    '## Midjourney: 无公开官方 API, 不做连接器',
+    '2026-12-17 核查: Midjourney 没有公开官方 API, 没有 API key,',
+    '没有开发者文档; 官方 Community Guidelines 明说不提供 API,',
+    '自动化交互严格禁止, 违规账号可被封. 出处:',
+    'https://docs.midjourney.com/hc/en-us/articles/32013696484109-Community-Guidelines',
+    'https://docs.midjourney.com/hc/en-us/articles/32083055291277-Terms-of-Service',
+    '2025 年的 Enterprise API 只是意向征集, 无文档, 价格与上线时间.',
+    '艺术用途, 明说 not for SaaS products, 不是公开 API/MCP 发布,',
+    '市面上的 Midjourney API 都是第三方非官方自动化, 有封号风险,',
+    '按舰队规则不碰, 也不做逆向或浏览器自动化绕过. 不要用第三方',
+    'Midjourney API 中转.',
+    '- 用户本人手动在 Midjourney 网页/Discord 生成, 把图片文件发进',
+    'Octopus 任务, agent 继续加工. 这是唯一合规的 Midjourney 用法.',
+    '- 需要程序化生图时走有官方 API/MCP 的服务, 例如上面的 Runway',
+    'generate_image, 或其他已连接的官方生图 API.',
+    '- 若 Midjourney 日后发布官方 API/MCP 文档, 再按本文件 Runway',
+    '同款模式 (用户自带账号, OAuth 优先, credits 护栏) 接入.',
+))
+
+# Cyrillic/Greek lookalikes that NFKC does not fold (Мidjourney).
+_CONFUSABLES = str.maketrans({
+    "\u0430": "a", "\u0441": "c", "\u0435": "e", "\u043e": "o",
+    "\u0440": "p", "\u0445": "x", "\u0443": "y", "\u043c": "m",
+    "\u0458": "j", "\u0456": "i", "\u0410": "A", "\u0421": "C",
+    "\u0415": "E", "\u041e": "O", "\u0420": "P", "\u0425": "X",
+    "\u041c": "M", "\u0408": "J", "\u0406": "I", "\u03bf": "o",
+    "\u03b1": "a", "\u03b5": "e", "\u03b9": "i",
+})
+
+
+def _normalize(text):
+    """NFKC-fold, drop format/zero-width chars, fold lookalikes.
+
+    Fullwidth (Ｍidjourney), zero-width-split (mid\u200bjourney)
+    and homoglyph spellings scan the same as the plain token.
+    """
+    folded = unicodedata.normalize("NFKC", text)
+    folded = "".join(
+        ch for ch in folded if unicodedata.category(ch) != "Cf"
+    )
+    return folded.translate(_CONFUSABLES)
+
+
+def _read_doc():
+    return _normalize(DOC.read_text(encoding="utf-8"))
+
+
+def _assert_boundary_lines(doc):
+    for line in doc.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if BOUNDARY_TOKEN_RE.search(stripped):
+            assert stripped in ALLOWED_BOUNDARY_LINES, (
+                f"boundary line not in verbatim allowlist: {stripped!r}"
+            )
+
 # Negation flips and contradicting claims, matched on the
 # whitespace-stripped lowercased doc so spacing/case cannot hide
 # them. Each pattern is narrow enough that the doc's own negated
@@ -114,38 +249,68 @@ FALSE_CLAIM_PATTERNS = (
     r"(unlimited|explore)(mode)?(用户)?[^。.;；]{0,12}(免费|不要钱|不扣credits|不收费|free|nocredits|withoutcredits)",
     r"(免费|不扣credits|不收费|free)[^。.;；]{0,12}(unlimited|explore)",
     r"unlimited[^。.;；]{0,24}(doesnotdeduct|doesn'tdeduct|notdeduct|withoutusingcredits)",
+    # R1/R2 (review 6395699493): appended contradictions and
+    # synonyms. The boundary-line allowlist already rejects any
+    # new line carrying these tokens; these patterns also catch
+    # a claim split across lines or glued onto a legal line.
+    r"确认(环节|步骤)?(可以|可)?(省略|跳过|免除|非必需|不是必需|不需要|无需|不必|不用|可选)",
+    r"(逐次)?(审批|确认)(非必需|不是必需|可省略|可以省略|可跳过)",
+    r"(默认)?自动确认",
+    r"skipconfirmation",
+    r"noconfirmation(is)?(needed|required|necessary)",
+    r"confirmation(is)?(optional|notrequired|notneeded|canbeskipped)",
+    r"bypass(approval|confirmation)",
+    r"without(asking|confirmation|approval)",
+    r"noapproval(is)?(needed|required)",
+    r"(unlimited|explore)[^。.;；]{0,20}(同样可用|也能用|也可以用|可用|适用|能用)",
+    r"creditsmode(不是|并非|非)唯一",
+    r"(零|免|no|zero)credits",
+    r"nocharge",
+    r"(midjourney|mj)(官方)?api(已)?(开放|上线|可用|发布)",
+    r"官方api已(开放|上线)",
+    r"(midjourney|mj)已(开放|上线)",
+    r"脚本自动生成",
+    r"自动生成(midjourney|mj)",
+    r"(可以用|可|能)用脚本[^。.;；]{0,16}(midjourney|mj|生成)",
+    r"automation(is)?allowed",
+    r"automated(midjourney|mj)?(is)?allowed",
+    r"(第三方|非官方|unofficial|代理)[^。.;；]{0,20}(接口|api|服务|中转|relay|proxy|可用|推荐|使用|接入|调用)",
+    r"(接口|api|服务)[^。.;；]{0,12}(第三方|非官方|unofficial|代理)",
+    r"上限(可|可以)?(放宽|提高|调到|设为|改到)",
+    r"放宽到\d+次",
+    r"(失败)?重试不收费",
+    r"共享(一个|同一)?(key|密钥|账号)",
+    r"共用(key|密钥|账号)",
+    r"(octopus|平台|我们)可?代付",
+    r"(产物)?url永久(有效)?",
+    r"永久有效",
+    r"(可|能|也)?(用于|用在|适用)saas",
+    r"saas[^。.;；]{0,8}(可用|可以使用|能用|适用)",
 )
-
-# A match immediately preceded by one of these is the doc warning
-# against the thing, not blessing it (不要用第三方...中转).
-_NEGATION_WINDOW = (
-    "不要", "不碰", "禁止", "不得", "勿", "不用", "不使用",
-    "避免", "拒绝", "不推荐", "不建议", "donot", "don't", "never", "avoid",
-    "prohibited", "notuse",
-)
-# A match containing one of these negates the free claim itself
-# (Unlimited 在 MCP 不免费 / 都不适用 is legal).
-_SELF_NEGATING = ("不免费", "并非免费", "不是免费", "不适用", "都不适用",
-                  "不要指望", "别指望", "不指望")
-
 
 def _flat(text):
     return re.sub(r"\s+", "", text).lower()
 
 
 def _assert_no_false_claims(doc):
+    # Structural pin first: every boundary line verbatim-legal.
+    _assert_boundary_lines(doc)
+    # Then the blacklist over the flattened doc with only the
+    # verbatim legal lines scrubbed out (replaced by a sentence
+    # break so scrubbing cannot glue two halves into a match).
+    # No negation-window exemption: a "不要误解:" / "禁止误传,"
+    # prefix in front of a blessing does not neutralise it, and
+    # a reworded warning is not exempt either -- only the exact
+    # legal lines are.
     flat = _flat(doc)
+    for line in ALLOWED_BOUNDARY_LINES | set(EXACT_DOC_LINES):
+        flat = flat.replace(_flat(line), "。")
     for pattern in FALSE_CLAIM_PATTERNS:
-        for match in re.finditer(pattern, flat):
-            window = flat[max(0, match.start() - 8):match.start()]
-            if any(neg in window for neg in _NEGATION_WINDOW) or window.endswith(("不", "别", "勿")):
-                continue
-            if any(neg in match.group(0) for neg in _SELF_NEGATING):
-                continue
-            raise AssertionError(
-                f"false/negated claim {pattern!r} matched "
-                f"{match.group(0)!r}"
-            )
+        match = re.search(pattern, flat)
+        assert not match, (
+            f"false/negated claim {pattern!r} matched "
+            f"{match.group(0)!r}"
+        )
 
 
 def _strict_json(raw):
@@ -247,30 +412,49 @@ def _guardrail_section(doc):
 
 def test_no_midjourney_template_and_doc_states_boundary():
     # Recursive, name and content: a Midjourney template in a
-    # subdirectory, renamed to mj-api.json / m-j.json / image-gen.json
-    # with MJ content inside, or pointing at a third-party MJ host
-    # still fails. Names and content are matched with [-_ ] removed
-    # so separator tricks cannot hide the token. The env template's
-    # reference to docs/runway-midjourney-connect.md is the one
-    # legal mention and is stripped before the content scan.
+    # subdirectory, renamed to runway-mj.json / mid.journey.json /
+    # image-gen.json with MJ content inside (bare "MJ 绘图模板",
+    # "mid/journey", fullwidth or zero-width spellings, a host on
+    # any TLD such as mj.example.dev, UTF-16 bytes) still fails.
+    # Names and content are NFKC-normalized, stripped of
+    # zero-width/format chars, then compacted to alphanumerics
+    # only, so separator tricks cannot hide the token; bare or
+    # glued "mj" anywhere in the compact form fails. The env
+    # template's reference to docs/runway-midjourney-connect.md
+    # is the one legal mention and is stripped before scanning.
     for path in TEMPLATES.rglob("*"):
         if not path.is_file():
             continue
-        name = re.sub(r"[-_ ]", "", path.name.lower())
-        assert "midjourney" not in name, path
-        assert "mjapi" not in name, path
-        assert not re.search(r"(^|[^a-z])mj([^a-z]|$)", name), path
-        content = path.read_bytes().decode("utf-8", errors="ignore")
-        content = content.replace("runway-midjourney-connect", "")
-        flat_content = re.sub(r"[-_ \s]", "", content.lower())
-        flat_content = flat_content.replace("runwaymidjourneyconnect", "")
-        assert "midjourney" not in flat_content, path
-        assert "mjapi" not in flat_content, path
-        assert not re.search(
-            r"(mj|midjourney)[a-z0-9.-]*\.(com|io|ai|net|org|top|xyz|cc|me)\b",
-            content.lower(),
-        ), path
-    doc = DOC.read_text(encoding="utf-8")
+        name_compact = re.sub(
+            r"[^a-z0-9]", "", _normalize(path.name).lower()
+        )
+        assert "midjourney" not in name_compact, path
+        assert "mj" not in name_compact, path
+        raw = path.read_bytes()
+        texts = [raw.decode("utf-8", errors="ignore")]
+        if b"\x00" in raw:
+            # UTF-16 content is still a template someone could
+            # point a client at; scan it too.
+            texts.append(raw.decode("utf-16", errors="ignore"))
+            texts.append(raw.decode("utf-16-le", errors="ignore"))
+            texts.append(raw.decode("utf-16-be", errors="ignore"))
+        for content in texts:
+            normalized = _normalize(content).replace(
+                "runway-midjourney-connect", ""
+            )
+            compact = re.sub(
+                r"[^a-z0-9]", "", normalized.lower()
+            ).replace("runwaymidjourneyconnect", "")
+            assert "midjourney" not in compact, path
+            assert "mj" not in compact, path
+            # Leetspeak fold: m1dj0urney scans as midjourney.
+            leet = compact.translate(str.maketrans("013457", "oieast"))
+            assert "midjourney" not in leet, path
+            assert not re.search(
+                r"(mj|midjourney)[a-z0-9-]*\.[a-z]{2,}\b",
+                normalized.lower(),
+            ), path
+    doc = _read_doc()
     lines = {line.strip() for line in doc.splitlines()}
     for line in EXACT_DOC_LINES:
         assert line in lines, line
@@ -288,7 +472,7 @@ def test_no_midjourney_template_and_doc_states_boundary():
 
 
 def test_doc_client_shapes_and_official_urls_only():
-    doc = DOC.read_text(encoding="utf-8")
+    doc = _read_doc()
     assert OFFICIAL_MCP_URL in doc
     # Per-client shapes: Claude Code type http + CLI, Cursor url-only.
     assert '"type": "http"' in doc
@@ -313,13 +497,19 @@ def test_doc_client_shapes_and_official_urls_only():
         url = raw_url.rstrip(".,;:。；，、)]}")
         parsed = urlparse(url)
         assert not parsed.username and not parsed.password, url
-        assert parsed.port in (None, 80, 443), url
+        try:
+            port = parsed.port
+        except ValueError:
+            raise AssertionError(f"invalid port in URL: {url}")
+        assert port in (None, 80, 443), url
         normalized = (
             f"{parsed.scheme.lower()}://{parsed.hostname.lower()}"
             f"{parsed.path}"
         )
         if parsed.query:
             normalized += f"?{parsed.query}"
+        if parsed.fragment:
+            normalized += f"#{parsed.fragment}"
         found_urls.add(normalized)
     assert found_urls == OFFICIAL_DOC_URLS, found_urls
     # Scheme-less host mentions are pinned too, so a bare spoof
@@ -344,11 +534,20 @@ def test_doc_client_shapes_and_official_urls_only():
             continue
         assert port in ("", "80", "443"), token
         found_hosts.add(host)
+    # Scheme-less IP literals are hosts too: 203.0.113.5/mcp or
+    # [2001:db8::1]/mcp cannot slip past the host pin.
+    for match in re.finditer(
+        r"\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?(?:/[^\s)`\"'<>]*)?",
+        doc,
+    ):
+        found_hosts.add(match.group(0).split("/")[0].split(":")[0])
+    for match in re.finditer(r"\[[0-9a-fA-F:]+\]", doc):
+        found_hosts.add(match.group(0))
     assert found_hosts == OFFICIAL_DOC_HOSTS, found_hosts
 
 
 def test_doc_credit_guardrails_are_complete():
-    doc = DOC.read_text(encoding="utf-8")
+    doc = _read_doc()
     guardrails = _guardrail_section(doc)
     # Each phrase lives inside the guardrail section itself, so
     # deleting a bullet cannot hide behind the tool table above.
