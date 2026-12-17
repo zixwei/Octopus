@@ -17,6 +17,7 @@ class _FakeApiClient extends ApiClient {
   String? putValue;
   bool? putKeepSensitiveFields;
   bool withSmtp = false;
+  bool detailFails = false;
   String? grantsName;
   List<String>? grantsAgentIds;
   String? deletedName;
@@ -45,6 +46,7 @@ class _FakeApiClient extends ApiClient {
   @override
   @override
   Future<SecretDetail> getSecretDetail(String name) async {
+    if (detailFails) throw Exception('405');
     if (name == 'octopus-wake-smtp') {
       return const SecretDetail(
         name: 'octopus-wake-smtp',
@@ -232,6 +234,11 @@ void main() {
     expect(sent['username'], 'new@example.com');
     expect(sent['password'], '');
     expect(sent['host'], 'smtp.example.com');
+    // 详情成功时照旧送全字段, intentional clear 语义不回归。
+    expect(sent['port'], 465);
+    expect(sent['use_ssl'], isTrue);
+    expect(sent['use_tls'], isTrue);
+    expect(sent['hub_url'], 'https://hub.example.com');
   });
 
   testWidgets('saved generic item shows fields, blank save keeps value',
@@ -245,6 +252,125 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('username: demo-user'), findsOneWidget);
     expect(find.textContaining('密码字段已设置'), findsOneWidget);
+    await tester.tap(find.text('保存'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(client.putName, isNull);
+  });
+
+  testWidgets(
+      'SMTP card tap still opens edit when detail fetch fails (old Hub), '
+      'blank password keeps saved', (WidgetTester tester) async {
+    final _FakeApiClient client = _FakeApiClient()
+      ..withSmtp = true
+      ..detailFails = true;
+    await tester.pumpWidget(_wrap(client));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.tap(find.text('唤醒发信 (SMTP)'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.textContaining('暂时拉不到'), findsOneWidget);
+    final Finder fields = find.byType(TextField);
+    await tester.enterText(fields.at(0), 'smtp.example.com');
+    await tester.enterText(fields.at(2), 'new@example.com');
+    await tester.enterText(fields.at(4), 'new@example.com');
+    await tester.ensureVisible(find.text('保存到密钥库'));
+    await tester.tap(find.text('保存到密钥库'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(client.putName, 'octopus-wake-smtp');
+    expect(client.putKeepSensitiveFields, isTrue);
+    final Map<String, dynamic> sent =
+        jsonDecode(client.putValue!) as Map<String, dynamic>;
+    expect(sent['username'], 'new@example.com');
+    // wuse PR #293 F1: detailFailed 时留空/没改的字段省略不送,
+    // Hub merge 保留已存值; 送 '' 会清账号密码与 Hub 地址,
+    // 送默认 port/SSL 会覆盖已存非默认配置。
+    expect(sent.containsKey('password'), isFalse);
+    expect(sent.containsKey('port'), isFalse);
+    expect(sent.containsKey('use_ssl'), isFalse);
+    expect(sent.containsKey('use_tls'), isFalse);
+    expect(sent.containsKey('hub_url'), isFalse);
+  });
+
+  testWidgets(
+      'detailFailed save with only host/from sends no overwriting fields',
+      (WidgetTester tester) async {
+    final _FakeApiClient client = _FakeApiClient()
+      ..withSmtp = true
+      ..detailFails = true;
+    await tester.pumpWidget(_wrap(client));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.tap(find.text('更新发信账号'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    final Finder fields = find.byType(TextField);
+    // 只填 host/from; username/password/hub_url 留空,
+    // port 465 与 SSL/STARTTLS 开都是未改动的默认值。
+    await tester.enterText(fields.at(0), 'smtp.example.com');
+    await tester.enterText(fields.at(4), 'sender@example.com');
+    await tester.ensureVisible(find.text('保存到密钥库'));
+    await tester.tap(find.text('保存到密钥库'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(client.putName, 'octopus-wake-smtp');
+    expect(client.putKeepSensitiveFields, isTrue);
+    final Map<String, dynamic> sent =
+        jsonDecode(client.putValue!) as Map<String, dynamic>;
+    expect(sent.keys.toSet(), <String>{'host', 'from'});
+    expect(sent['host'], 'smtp.example.com');
+    expect(sent['from'], 'sender@example.com');
+  });
+
+  testWidgets(
+      'detailFailed save sends only fields the user actually edited',
+      (WidgetTester tester) async {
+    final _FakeApiClient client = _FakeApiClient()
+      ..withSmtp = true
+      ..detailFails = true;
+    await tester.pumpWidget(_wrap(client));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.tap(find.text('更新发信账号'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    final Finder fields = find.byType(TextField);
+    await tester.enterText(fields.at(0), 'smtp.example.com');
+    await tester.enterText(fields.at(1), '587');
+    // 只改密码不填账号: 省略 username 保留已存账号, 新密码照送。
+    await tester.enterText(fields.at(3), 'new-app-password');
+    await tester.enterText(fields.at(4), 'sender@example.com');
+    await tester.enterText(fields.at(5), 'https://hub.example.com');
+    await tester.ensureVisible(find.byType(Switch).first);
+    await tester.tap(find.byType(Switch).first);
+    await tester.pump();
+    await tester.ensureVisible(find.text('保存到密钥库'));
+    await tester.tap(find.text('保存到密钥库'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+    final Map<String, dynamic> sent =
+        jsonDecode(client.putValue!) as Map<String, dynamic>;
+    expect(sent['port'], 587);
+    expect(sent['password'], 'new-app-password');
+    expect(sent['hub_url'], 'https://hub.example.com');
+    expect(sent['use_ssl'], isFalse);
+    expect(sent.containsKey('username'), isFalse);
+    // 没碰过的 STARTTLS 仍省略, 不以默认值覆盖已存配置。
+    expect(sent.containsKey('use_tls'), isFalse);
+  });
+
+  testWidgets('generic card tap opens when detail fetch fails, blank keeps',
+      (WidgetTester tester) async {
+    final _FakeApiClient client = _FakeApiClient()..detailFails = true;
+    await tester.pumpWidget(_wrap(client));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.tap(find.text('demo-api-key'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.textContaining('暂时拉不到'), findsOneWidget);
     await tester.tap(find.text('保存'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 600));

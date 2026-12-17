@@ -7,7 +7,8 @@ import '../core/l10n.dart';
 Widget _eyeButton(bool obscure, VoidCallback onPressed) {
   return IconButton(
     tooltip: obscure ? tr('显示') : tr('隐藏'),
-    icon: Icon(obscure ? Icons.visibility : Icons.visibility_off),
+    // 图标表示当前状态: 隐藏中闭眼斜杠, 显示中睁眼 (真机反馈反了)。
+    icon: Icon(obscure ? Icons.visibility_off : Icons.visibility),
     onPressed: onPressed,
   );
 }

@@ -13,10 +13,14 @@ void main() {
     ));
     TextField field() => tester.widget<TextField>(find.byType(TextField));
     expect(field().obscureText, isTrue);
-    await tester.tap(find.byIcon(Icons.visibility));
+    // 图标表示当前状态: 隐藏中闭眼斜杠, 显示中睁眼。
+    expect(find.byIcon(Icons.visibility_off), findsOneWidget);
+    expect(find.byIcon(Icons.visibility), findsNothing);
+    await tester.tap(find.byIcon(Icons.visibility_off));
     await tester.pump();
     expect(field().obscureText, isFalse);
-    await tester.tap(find.byIcon(Icons.visibility_off));
+    expect(find.byIcon(Icons.visibility), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.visibility));
     await tester.pump();
     expect(field().obscureText, isTrue);
   });
@@ -35,7 +39,8 @@ void main() {
     bool obscured() =>
         tester.widget<EditableText>(find.byType(EditableText)).obscureText;
     expect(obscured(), isTrue);
-    await tester.tap(find.byIcon(Icons.visibility));
+    expect(find.byIcon(Icons.visibility_off), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.visibility_off));
     await tester.pump();
     expect(obscured(), isFalse);
   });
