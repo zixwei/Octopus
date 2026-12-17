@@ -13,7 +13,9 @@ from app import config, dispatch_score, storage
 from app.identity.keyhash import hash_key_map
 
 TENANT_KEYS = {"key-a": "tenant-a", "key-b": "tenant-b"}
+AGENT_KEYS = {"key-fast": {"agent_id": "fast", "tenant_id": "tenant-a"}}
 ADMIN = {"X-API-Key": "key-a"}
+AGENT = {"X-API-Key": "key-fast"}
 ADMIN_B = {"X-API-Key": "key-b"}
 
 
@@ -23,6 +25,8 @@ def fresh_db(tmp_path, monkeypatch):
     monkeypatch.setenv("AI_FLEET_DB", f"sqlite:///{db_path}")
     monkeypatch.setenv("AI_FLEET_TENANT_API_KEYS",
                        json.dumps(hash_key_map(TENANT_KEYS)))
+    monkeypatch.setenv("AI_FLEET_AGENT_API_KEYS",
+                       json.dumps(hash_key_map(AGENT_KEYS)))
     monkeypatch.setattr(config, "DATABASE_PATH", str(db_path))
     storage.init_db()
     yield
@@ -155,7 +159,8 @@ def test_import_shape_matrix_never_500(client):
            _good_row(external_id="b12", task_type={"t": 1}),
            _good_row(external_id="b13", source="evil-board"),
            _good_row(external_id="b14", source="hub"),
-           _good_row(external_id="b15", source={"s": "hub"})]
+           _good_row(external_id="b15", source={"s": "hub"}),
+           _good_row(external_id="b16", duration_s=10 ** 400)]
     body = dispatch_score.import_history("tenant-a", bad)
     assert body["imported"] == 0
     assert len(body["rejected"]) == len(bad)
@@ -224,3 +229,102 @@ def test_verified_column_migration(client):
     assert table["scores"][0]["completed"] == 1
     body = dispatch_score.import_history("tenant-a", [_good_row()])
     assert body["imported"] == 1
+
+
+def test_huge_int_duration_rejected_not_500(client):
+    # B1: math.isfinite(10**400) raises OverflowError; magnitude must
+    # be bounded first, on import and on stored readback.
+    assert dispatch_score._duration_ok(10 ** 400) is False
+    assert dispatch_score._duration_ok(float("nan")) is False
+    assert dispatch_score._duration_ok(60) is True
+    r = client.post(
+        "/dispatch/import-history",
+        json={"rows": [_good_row(duration_s=10 ** 400)]},
+        headers=ADMIN)
+    assert r.status_code == 200, r.text
+    assert r.json()["imported"] == 0 and len(r.json()["rejected"]) == 1
+    with storage.connect() as conn:
+        dispatch_score.ensure_table(conn)
+        conn.execute(
+            "INSERT INTO dispatch_ledger (tenant_id, task_id,"
+            " agent_id, task_type, event, duration_s, rework_count,"
+            " source, external_id, verified, created_at) VALUES"
+            " ('tenant-a','p2','fast','unclassified','completed',"
+            " 1e308,0,'crosswalk','p2',1,"
+            " '2026-12-13T00:00:00+00:00')")
+        conn.commit()
+    table = dispatch_score.scores("tenant-a", window_days=365)
+    assert table["scores"][0]["median_duration_s"] is None
+
+
+def test_agent_key_cannot_import_history(client):
+    # B2: imported rows are verified and rank; agent keys get 403
+    # and forged rows never reach recommend. Tenant admin still can.
+    rows = [_good_row(external_id=f"forge{i}", agent_id="fast")
+            for i in range(3)]
+    r = client.post("/dispatch/import-history", json={"rows": rows},
+                    headers=AGENT)
+    assert r.status_code == 403, r.text
+    r = client.get("/dispatch/recommend?task_type=unclassified",
+                   headers=ADMIN)
+    assert r.status_code == 200, r.text
+    assert r.json()["recommendations"] == []
+    r = client.post("/dispatch/import-history", json={"rows": rows},
+                    headers=ADMIN)
+    assert r.status_code == 200 and r.json()["imported"] == 3
+
+
+def test_weights_huge_finite_clamped(client, monkeypatch):
+    # M1: 1e308 weights must not sum to inf / 500 the scores route.
+    for name in ("OCTOPUS_DISPATCH_W_SUCCESS",
+                 "OCTOPUS_DISPATCH_W_SPEED",
+                 "OCTOPUS_DISPATCH_W_REWORK"):
+        monkeypatch.setenv(name, "1e308")
+    assert all(abs(w) <= 10 for w in dispatch_score._weights())
+    rows = [_good_row(external_id=f"w{i}") for i in range(3)]
+    assert dispatch_score.import_history(
+        "tenant-a", rows)["imported"] == 3
+    r = client.get("/dispatch/scores?window_days=365", headers=ADMIN)
+    assert r.status_code == 200, r.text
+    assert r.json()["scores"][0]["score"] is not None
+
+
+def test_migration_missing_columns_and_duplicates(client):
+    # M2: schema missing task_type/duration_s/rework_count/... .
+    with storage.connect() as conn:
+        conn.execute("DROP TABLE IF EXISTS dispatch_ledger")
+        conn.execute(
+            "CREATE TABLE dispatch_ledger ("
+            " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+            " tenant_id TEXT, agent_id TEXT, event TEXT,"
+            " created_at TEXT)")
+        conn.execute(
+            "INSERT INTO dispatch_ledger (tenant_id, agent_id,"
+            " event, created_at) VALUES ('tenant-a','fast',"
+            " 'completed','2026-12-13T00:00:00+00:00')")
+        conn.commit()
+    table = dispatch_score.scores("tenant-a", window_days=365)
+    assert table["scores"][0]["completed"] == 1
+    # M3: duplicate dedup keys, no unique index yet.
+    with storage.connect() as conn:
+        conn.execute("DROP TABLE IF EXISTS dispatch_ledger")
+        conn.execute(
+            "CREATE TABLE dispatch_ledger ("
+            " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+            " tenant_id TEXT, task_id TEXT, agent_id TEXT,"
+            " task_type TEXT, event TEXT, duration_s REAL,"
+            " rework_count INTEGER, source TEXT, external_id TEXT,"
+            " verified INTEGER, created_at TEXT)")
+        for _ in range(2):
+            conn.execute(
+                "INSERT INTO dispatch_ledger (tenant_id, task_id,"
+                " agent_id, task_type, event, source, external_id,"
+                " verified, created_at) VALUES ('tenant-a','d1',"
+                " 'fast','unclassified','completed','crosswalk',"
+                " 'd1',1,'2026-12-13T00:00:00+00:00')")
+        conn.commit()
+    table = dispatch_score.scores("tenant-a", window_days=365)
+    assert table["scores"][0]["completed"] == 1
+    # Idempotent: second ensure/scores does not crash or recount.
+    table = dispatch_score.scores("tenant-a", window_days=365)
+    assert table["scores"][0]["completed"] == 1

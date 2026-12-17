@@ -23,6 +23,17 @@ MAX_DURATION_S = 315576000.0  # 10 years; larger is bad input
 MAX_REWORK = 1000000
 
 
+def _duration_ok(value):
+    """Finite duration in [0, MAX_DURATION_S]. Magnitude is bounded
+    BEFORE math.isfinite: isfinite(10**400) raises OverflowError
+    converting the int to float (B1), so huge ints must be rejected
+    by comparison first. NaN fails the chained comparison."""
+    return (isinstance(value, (int, float))
+            and not isinstance(value, bool)
+            and 0 <= value <= MAX_DURATION_S
+            and math.isfinite(value))
+
+
 def _now():
     return datetime.now(timezone.utc)
 
@@ -44,12 +55,20 @@ def ensure_table(conn):
             created_at TEXT NOT NULL
         )"""
     )
-    # Older DBs created before source/external_id/verified existed
-    # (F5): add missing columns first, then indexes that use them.
+    # Older DBs may predate any of these columns (F5/M2): add every
+    # missing column first, then indexes that use them.
     cols = {r[1] for r in conn.execute("PRAGMA table_info(dispatch_ledger)")}
-    for col, ddl in (("source", "TEXT NOT NULL DEFAULT 'hub'"),
+    for col, ddl in (("tenant_id", "TEXT NOT NULL DEFAULT ''"),
+                     ("task_id", "TEXT NOT NULL DEFAULT ''"),
+                     ("agent_id", "TEXT NOT NULL DEFAULT ''"),
+                     ("task_type", "TEXT NOT NULL DEFAULT 'REQUIRED'"),
+                     ("event", "TEXT NOT NULL DEFAULT ''"),
+                     ("duration_s", "REAL"),
+                     ("rework_count", "INTEGER NOT NULL DEFAULT 0"),
+                     ("source", "TEXT NOT NULL DEFAULT 'hub'"),
                      ("external_id", "TEXT NOT NULL DEFAULT ''"),
-                     ("verified", "INTEGER NOT NULL DEFAULT 0")):
+                     ("verified", "INTEGER NOT NULL DEFAULT 0"),
+                     ("created_at", "TEXT NOT NULL DEFAULT ''")):
         if col not in cols:
             conn.execute(f"ALTER TABLE dispatch_ledger ADD COLUMN {col} {ddl}")
     # Pre-existing hub rows are first-party observations: verified.
@@ -57,6 +76,18 @@ def ensure_table(conn):
         "UPDATE dispatch_ledger SET verified=1 "
         "WHERE source='hub' AND verified=0")
     # Backfill dedup: same source row imported twice counts once.
+    # M3: an old schema may hold duplicate dedup keys with no unique
+    # index yet; collapse them (keep earliest) before creating it,
+    # or CREATE UNIQUE INDEX crashes ensure_table.
+    have_index = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='index' "
+        "AND name='idx_dispatch_ledger_dedup'").fetchone()
+    if not have_index:
+        conn.execute(
+            "DELETE FROM dispatch_ledger WHERE external_id != '' "
+            "AND id NOT IN (SELECT MIN(id) FROM dispatch_ledger "
+            "WHERE external_id != '' "
+            "GROUP BY tenant_id, source, external_id, event)")
     conn.execute(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_dispatch_ledger_dedup "
         "ON dispatch_ledger (tenant_id, source, external_id, event) "
@@ -149,7 +180,11 @@ def _weights():
             value = float(os.environ.get(name, "") or default)
         except (ValueError, OverflowError):
             return default
-        return value if math.isfinite(value) else default
+        if not math.isfinite(value):
+            return default
+        # M1: finite-but-huge weights (1e308) sum to inf and break
+        # JSON serialization tenant-wide; clamp to a sane range.
+        return max(-10.0, min(10.0, value))
     return (_f("OCTOPUS_DISPATCH_W_SUCCESS", 0.7),
             _f("OCTOPUS_DISPATCH_W_SPEED", 0.3),
             _f("OCTOPUS_DISPATCH_W_REWORK", 0.05))
@@ -170,10 +205,7 @@ def scores(tenant_id, window_days=7, task_type=None):
             a[event] += 1
         # Poisoned-readback guard (F2): legacy/bad rows with text or
         # non-finite durations never 500 the whole tenant window.
-        if (event == "completed"
-                and isinstance(duration_s, (int, float))
-                and not isinstance(duration_s, bool)
-                and math.isfinite(duration_s) and duration_s >= 0):
+        if event == "completed" and _duration_ok(duration_s):
             a["_durations"].append(float(duration_s))
     out = []
     for a in agg.values():
@@ -189,9 +221,9 @@ def scores(tenant_id, window_days=7, task_type=None):
         if a["enough_sample"]:
             speed = 1.0 / (1.0 + (median or 0) / 3600.0)
             w_ok, w_speed, w_rework = _weights()
-            a["score"] = round(
-                w_ok * a["success_rate"] + w_speed * speed
-                - w_rework * min(a["rework"], 5), 4)
+            raw = (w_ok * a["success_rate"] + w_speed * speed
+                   - w_rework * min(a["rework"], 5))
+            a["score"] = round(raw, 4) if math.isfinite(raw) else None
         else:
             a["score"] = None
         out.append(a)
@@ -296,11 +328,7 @@ def import_history(tenant_id, rows):
                 continue
             duration_s = row.get("duration_s")
             if duration_s is not None:
-                if (isinstance(duration_s, bool)
-                        or not isinstance(duration_s, (int, float))
-                        or not math.isfinite(duration_s)
-                        or duration_s < 0
-                        or duration_s > MAX_DURATION_S):
+                if not _duration_ok(duration_s):
                     rejected.append({"index": i, "reason": "duration_s must be a finite number >= 0 or null"})
                     continue
                 duration_s = float(duration_s)
