@@ -50,6 +50,7 @@ class ThirdPartyConnectorDef {
     this.googleSignIn = false,
     this.notionSignIn = false,
     this.googleScope = '',
+    this.labelIsIdentity = true,
   });
 
   final String id;
@@ -73,6 +74,10 @@ class ThirdPartyConnectorDef {
   /// Google 一键登录申请的权限范围 (空 = Workspace 全套只读;
   /// Gmail 只申请 gmail.readonly)。
   final String googleScope;
+
+  /// 校验返回的 label 是否账号身份 (登录名/邮箱/工作区名)。模型 API
+  /// 的 label 只是「可用模型 N 个」展示文案, 不是身份, 去重不得用它。
+  final bool labelIsIdentity;
 
   bool get canConnect => authKind == ThirdPartyAuthKind.apiKey;
 }
@@ -172,6 +177,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
     name: 'OpenAI API',
     description: tr('模型 API 凭据 (非 agent 本体)'),
     authKind: ThirdPartyAuthKind.apiKey,
+    labelIsIdentity: false,
     keyHint: tr('OpenAI API 密钥'),
     keyHelp: tr('在 platform.openai.com 的 API keys 页生成密钥后粘贴到这里。') +
         tr('这是模型 API 凭据, 不是 agent 本体连接, 不带历史会话与任务。') +
@@ -182,6 +188,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
     name: 'Anthropic API',
     description: tr('模型 API 凭据 (非 agent 本体)'),
     authKind: ThirdPartyAuthKind.apiKey,
+    labelIsIdentity: false,
     keyHint: tr('Anthropic API 密钥'),
     keyHelp: tr('在 console.anthropic.com 的 API Keys 页生成密钥后粘贴到这里。') +
         tr('这是模型 API 凭据, 不是 agent 本体连接, 不带历史会话与任务。') +
@@ -192,6 +199,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
     name: 'Grok API (xAI)',
     description: tr('模型 API 凭据 (非 agent 本体)'),
     authKind: ThirdPartyAuthKind.apiKey,
+    labelIsIdentity: false,
     keyHint: tr('Grok API 密钥'),
     keyHelp: tr('在 console.x.ai 的 API Keys 页生成密钥后粘贴到这里。') +
         tr('这是模型 API 凭据, 不是 agent 本体连接, 不带历史会话与任务。') +
@@ -202,6 +210,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
     name: 'Perplexity API',
     description: tr('模型 API 凭据 (非 agent 本体)'),
     authKind: ThirdPartyAuthKind.apiKey,
+    labelIsIdentity: false,
     keyHint: tr('Perplexity API 密钥'),
     keyHelp: tr('在 console.perplexity.ai 的 API Keys 页生成密钥后粘贴到这里。') +
         tr('这是模型 API 凭据, 不是 agent 本体连接, 不带历史会话与任务。') +
@@ -623,6 +632,46 @@ class ThirdPartyConnectorStore {
     return _saveAccount(def, secretValue.trim(), label: label);
   }
 
+  /// Google 一键登录落盘: YouTube 必须先断言 granted scope 含
+  /// youtube.readonly, 再用 access token 走 channels?mine=true
+  /// 官方校验, 验通才落盘; 失败抛错零落盘。Workspace/Gmail 沿用
+  /// 既有行为 (令牌交换时已验身份)。
+  Future<ThirdPartyConnection> connectGoogleTokens(
+    ThirdPartyConnectorDef def, {
+    required String accessToken,
+    required String secretValue,
+    required String? label,
+    required String grantedScope,
+  }) async {
+    if (!def.canConnect) {
+      throw ThirdPartyConnectException(
+        trf('{0} 即将支持, 还不能连接', <Object?>[def.name]),
+      );
+    }
+    if (secretValue.trim().isEmpty || accessToken.trim().isEmpty) {
+      throw ThirdPartyConnectException(tr('没有拿到令牌, 请重试'));
+    }
+    String? cleanLabel = label;
+    if (def.id == 'youtube') {
+      final Set<String> scopes = grantedScope
+          .split(RegExp(r'\s+'))
+          .where((String e) => e.isNotEmpty)
+          .toSet();
+      if (!scopes.contains(
+        'https://www.googleapis.com/auth/youtube.readonly',
+      )) {
+        throw ThirdPartyConnectException(
+          tr('没有拿到 YouTube 只读权限, 请重新登录并允许该权限'),
+        );
+      }
+      final String? channel = await _verifier(def, accessToken.trim());
+      if (cleanLabel == null || cleanLabel.trim().isEmpty) {
+        cleanLabel = channel;
+      }
+    }
+    return _saveAccount(def, secretValue.trim(), label: cleanLabel);
+  }
+
   Future<ThirdPartyConnection> _saveAccount(
     ThirdPartyConnectorDef def,
     String key, {
@@ -633,10 +682,29 @@ class ThirdPartyConnectorStore {
         : label.trim();
     final DateTime now = DateTime.now();
     final List<ThirdPartyAccount> accounts = await _readAccounts(def);
-    final int existing = accounts.indexWhere(
-      (ThirdPartyAccount a) =>
-          a.accountLabel == cleanLabel && cleanLabel != null,
-    );
+    // 去重先认密钥本身: 同一把密钥重连只更新自己条目 (模型数变化
+    // 也不新增)。label 只在它是账号身份时才参与去重, 模型 API 的
+    // 「可用模型 N 个」不是身份, 不同密钥同模型数不得互相覆盖。
+    int existing = -1;
+    if (key.isNotEmpty) {
+      for (int i = 0; i < accounts.length; i++) {
+        final String? stored = accounts[i].accountId == 'legacy'
+            ? await _secrets.read(_keyKey(def.id))
+            : await _secrets.read(
+                _accountKeyKey(def.id, accounts[i].accountId),
+              );
+        if (stored != null && stored.trim() == key) {
+          existing = i;
+          break;
+        }
+      }
+    }
+    if (existing < 0 && def.labelIsIdentity) {
+      existing = accounts.indexWhere(
+        (ThirdPartyAccount a) =>
+            a.accountLabel == cleanLabel && cleanLabel != null,
+      );
+    }
     final String accountId = existing >= 0
         ? accounts[existing].accountId
         : 'acct-${now.microsecondsSinceEpoch.toRadixString(36)}';
@@ -955,7 +1023,7 @@ Future<String?> verifyThirdPartyKey(
         return modelListAccountLabel(resp.data);
       case 'anthropic-api':
         final Response<dynamic> resp = await client.get<dynamic>(
-          'https://api.anthropic.com/v1/models',
+          'https://api.anthropic.com/v1/models?limit=1000',
           options: Options(
             headers: <String, String>{
               'x-api-key': key,

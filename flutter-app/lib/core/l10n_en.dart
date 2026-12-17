@@ -1140,6 +1140,8 @@ const Map<String, String> kEnglishStrings = <String, String>{
   '没有可调用接口。详细步骤见 docs/grok-cursor-connect.md。': 'No callable interface available. See docs/grok-cursor-connect.md for detailed steps.',
   '没有可转交的其他 Active 成员': 'No other Active members to hand off to',
   '没有拿到令牌, 请重试': 'Failed to get token, please retry',
+  '没有拿到 YouTube 只读权限, 请重新登录并允许该权限':
+      'YouTube read-only permission was not granted, please sign in again and allow it',
   '没有拿到授权, 请回到 Octopus 重试。': 'Authorization not obtained, please return to Octopus and retry.',
   '没有拿到授权, 请回到 Octopus 重试或选择"跳过, 先本地使用"。': 'Authorization not granted. Return to Octopus and retry, or select "Skip, use locally first".',
   '没有搜到「{0}」。换个关键词试试。': 'No results found for “{0}”. Try another keyword.',

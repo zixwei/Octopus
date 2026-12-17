@@ -310,6 +310,88 @@ void main() {
     });
   });
 
+  test('模型 API 多账号: 同模型数不同密钥不覆盖, 同密钥模型数变化不重复 (F1)', () async {
+    final _MemorySecretStore secrets = _MemorySecretStore();
+    final Map<String, String> labels = <String, String>{
+      'key-a': '可用模型 3 个',
+      'key-b': '可用模型 3 个',
+    };
+    final ThirdPartyConnectorStore store = ThirdPartyConnectorStore(
+      secrets: secrets,
+      verifier: (ThirdPartyConnectorDef def, String key) async => labels[key],
+    );
+    final ThirdPartyConnectorDef openai = thirdPartyDefById('openai-api')!;
+    await store.connect(openai, 'key-a');
+    ThirdPartyConnection conn = await store.connect(openai, 'key-b');
+    expect(conn.accounts.length, 2);
+    final List<String> ids =
+        conn.accounts.map((a) => a.accountId).toList();
+    expect(
+      <String?>[
+        await store.readKey('openai-api', accountId: ids[0]),
+        await store.readKey('openai-api', accountId: ids[1]),
+      ],
+      containsAll(<String>['key-a', 'key-b']),
+    );
+    labels['key-a'] = '可用模型 5 个';
+    conn = await store.connect(openai, 'key-a');
+    expect(conn.accounts.length, 2);
+    expect(
+      conn.accounts.map((a) => a.accountLabel),
+      containsAll(<String>['可用模型 5 个', '可用模型 3 个']),
+    );
+  });
+
+  test('YouTube 一键登录: 无 readonly scope 或校验失败零落盘 (F2)', () async {
+    final _MemorySecretStore secrets = _MemorySecretStore();
+    bool failVerify = false;
+    final ThirdPartyConnectorStore store = ThirdPartyConnectorStore(
+      secrets: secrets,
+      verifier: (ThirdPartyConnectorDef def, String key) async {
+        if (failVerify) {
+          throw const ThirdPartyConnectException('校验失败');
+        }
+        return 'My Channel';
+      },
+    );
+    final ThirdPartyConnectorDef youtube = thirdPartyDefById('youtube')!;
+    await expectLater(
+      store.connectGoogleTokens(
+        youtube,
+        accessToken: 'tok',
+        secretValue: 'bundle',
+        label: 'a@example.com',
+        grantedScope: 'openid email profile',
+      ),
+      throwsA(isA<ThirdPartyConnectException>()),
+    );
+    expect(secrets.values, isEmpty);
+    failVerify = true;
+    await expectLater(
+      store.connectGoogleTokens(
+        youtube,
+        accessToken: 'tok',
+        secretValue: 'bundle',
+        label: 'a@example.com',
+        grantedScope:
+            'openid https://www.googleapis.com/auth/youtube.readonly',
+      ),
+      throwsA(isA<ThirdPartyConnectException>()),
+    );
+    expect(secrets.values, isEmpty);
+    failVerify = false;
+    final ThirdPartyConnection conn = await store.connectGoogleTokens(
+      youtube,
+      accessToken: 'tok',
+      secretValue: 'bundle',
+      label: 'a@example.com',
+      grantedScope:
+          'openid https://www.googleapis.com/auth/youtube.readonly',
+    );
+    expect(conn.connected, isTrue);
+    expect(conn.accountLabel, 'a@example.com');
+  });
+
   test('Gemini 移出目录后已存密钥仍读得回 (readKey 回退)', () async {
     final _MemorySecretStore secrets = _MemorySecretStore();
     final ThirdPartyConnectorStore store = ThirdPartyConnectorStore(
@@ -614,7 +696,7 @@ void main() {
     test('模型 API 四家走官方 models 探活, 密钥只进请求头', () async {
       final Map<String, String> urls = <String, String>{
         'openai-api': 'https://api.openai.com/v1/models',
-        'anthropic-api': 'https://api.anthropic.com/v1/models',
+        'anthropic-api': 'https://api.anthropic.com/v1/models?limit=1000',
         'grok-api': 'https://api.x.ai/v1/models',
         'perplexity-api':
             'https://api.perplexity.ai/orchestrator/v1/models',
