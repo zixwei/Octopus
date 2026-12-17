@@ -286,6 +286,8 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
         tr('令牌会过期, 过期后重新粘贴; 官方 OAuth 一键登录需要先注册应用, 后续支持。') +
         tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。') +
         tr('目前只做连接与账号状态, agent 还不能经 Octopus 收发消息。'),
+  ),
+  ThirdPartyConnectorDef(
     id: 'openai-api',
     name: 'OpenAI API',
     description: tr('模型 API 凭据 (非 agent 本体)'),
