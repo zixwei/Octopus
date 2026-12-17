@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -159,6 +160,81 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
         tr('里把 app 装到工作区, 复制 Bot User OAuth Token (xoxb- 开头) ') +
         tr('或 User OAuth Token 粘贴到这里。') +
         tr('官方 OAuth 一键登录需要先注册应用, 后续支持。') +
+        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'salesforce',
+    name: 'Salesforce',
+    description: tr('CRM 客户与商机'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: tr('Salesforce 凭据 JSON'),
+    keyHelp: tr('Salesforce 官方 OAuth 没有单把密钥: 访问令牌必须和实例地址成对。') +
+        tr('粘贴一行 JSON: {"instance_url":"https://你的域名.my.salesforce.com",') +
+        tr('"access_token":"..."}。令牌在 Salesforce 官方 OAuth 流程里获取, ') +
+        tr('有效期较短, 过期后重新粘贴。官方 OAuth 一键登录需要先注册 Connected App, 后续支持。') +
+        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'hubspot',
+    name: 'HubSpot',
+    description: tr('CRM 联系人与营销'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: tr('HubSpot Private App 令牌'),
+    keyHelp: tr('在 HubSpot 设置的 Integrations > Private Apps 里新建 private app, ') +
+        tr('勾上 account-info 读取权限, 复制 access token (pat- 开头) 粘贴到这里。') +
+        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'vercel',
+    name: 'Vercel',
+    description: tr('部署与项目'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: tr('Vercel Access Token'),
+    keyHelp: tr('在 Vercel 的 Account Settings > Tokens 里新建 token 后粘贴到这里。') +
+        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'aws',
+    name: 'AWS',
+    description: tr('云服务与基础设施'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: tr('AWS 凭据 JSON'),
+    keyHelp: tr('AWS 没有单把密钥: Access Key 与 Secret 必须成对, 优先用短期凭据。') +
+        tr('粘贴一行 JSON: {"access_key_id":"AKIA...","secret_access_key":"...",') +
+        tr('"session_token":"可选","region":"us-east-1"}。校验只向官方 STS 问一次身份, ') +
+        tr('不创建不修改任何资源。密钥只存在这台电脑的安全存储里, 不会发给 Hub。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'azure',
+    name: 'Azure',
+    description: tr('云服务与订阅'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: tr('Azure 服务主体 JSON'),
+    keyHelp: tr('Azure 没有单把密钥: 服务主体需要租户、应用、密钥与订阅四项。') +
+        tr('粘贴一行 JSON: {"tenant_id":"...","client_id":"...",') +
+        tr('"client_secret":"...","subscription_id":"..."}。') +
+        tr('校验先向 Microsoft 官方登录服务换令牌, 再只读查一次订阅。') +
+        tr('密钥只存在这台电脑的安全存储里, 不会发给 Hub。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'gcp',
+    name: 'Google Cloud',
+    description: tr('云服务与项目'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: tr('Google Cloud OAuth 访问令牌'),
+    keyHelp: tr('粘贴 Google OAuth 访问令牌 (access token) 连接: ') +
+        tr('可用 gcloud auth print-access-token 获取, 有效期较短, 过期后重新粘贴。') +
+        tr('服务账号 JSON 密钥需要签名换令牌, 即将支持, 现在不要粘贴服务账号 JSON。') +
+        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'sentry',
+    name: 'Sentry',
+    description: tr('错误监控与问题'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: tr('Sentry Auth Token'),
+    keyHelp: tr('在 Sentry 的 Settings 里新建 Auth Token, 勾上 org:read 权限后粘贴到这里。') +
+        tr('目前只连 sentry.io 云端, 自托管实例即将支持。') +
         tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
   ),
 ];
@@ -711,6 +787,200 @@ String? gmailAccountLabel(Object? data) {
   return null;
 }
 
+
+/// Salesforce userinfo 响应 -> 邮箱 (或姓名)。
+String? salesforceAccountLabel(Object? data) {
+  if (data is Map) {
+    for (final String field in <String>['email', 'preferred_username', 'name']) {
+      final Object? value = data[field];
+      if (value is String && value.trim().isNotEmpty) return value.trim();
+    }
+  }
+  return null;
+}
+
+/// HubSpot account-info 响应 -> portal 标识。
+String? hubspotAccountLabel(Object? data) {
+  if (data is Map) {
+    final Object? portalId = data['portalId'];
+    if (portalId is num) return trf('Portal {0}', <Object?>[portalId.toInt()]);
+    if (portalId is String && portalId.trim().isNotEmpty) {
+      return trf('Portal {0}', <Object?>[portalId.trim()]);
+    }
+  }
+  return null;
+}
+
+/// Vercel /v2/user 响应 -> 用户名 (或邮箱)。
+String? vercelAccountLabel(Object? data) {
+  if (data is Map) {
+    final Object? user = data['user'];
+    if (user is Map) return vercelAccountLabel(user);
+    for (final String field in <String>['username', 'email', 'name']) {
+      final Object? value = data[field];
+      if (value is String && value.trim().isNotEmpty) return value.trim();
+    }
+  }
+  return null;
+}
+
+/// Sentry organizations 响应 (列表) -> 第一个组织名 (或 slug)。
+String? sentryAccountLabel(Object? data) {
+  if (data is List && data.isNotEmpty) {
+    final Object? first = data.first;
+    if (first is Map) {
+      for (final String field in <String>['name', 'slug']) {
+        final Object? value = first[field];
+        if (value is String && value.trim().isNotEmpty) return value.trim();
+      }
+    }
+    return trf('{0} 个组织', <Object?>[data.length]);
+  }
+  return null;
+}
+
+/// Google Cloud projects 响应 -> 第一个项目名 (或项目数)。
+String? gcpAccountLabel(Object? data) {
+  if (data is Map && data['projects'] is List) {
+    final List<dynamic> projects = data['projects'] as List<dynamic>;
+    if (projects.isEmpty) return tr('无可见项目');
+    final Object? first = projects.first;
+    if (first is Map) {
+      for (final String field in <String>['name', 'projectId']) {
+        final Object? value = first[field];
+        if (value is String && value.trim().isNotEmpty) return value.trim();
+      }
+    }
+    return trf('{0} 个项目', <Object?>[projects.length]);
+  }
+  return null;
+}
+
+/// Azure subscription 响应 -> 订阅名。
+String? azureAccountLabel(Object? data) {
+  if (data is Map) {
+    final Object? name = data['displayName'];
+    if (name is String && name.trim().isNotEmpty) return name.trim();
+    final Object? id = data['subscriptionId'];
+    if (id is String && id.trim().isNotEmpty) return id.trim();
+  }
+  return null;
+}
+
+/// AWS STS GetCallerIdentity XML 响应 -> 账号 / ARN 尾段。
+String? awsAccountLabel(Object? data) {
+  if (data is String) {
+    final RegExpMatch? arn = RegExp(r'<Arn>([^<]+)</Arn>').firstMatch(data);
+    if (arn != null) return arn.group(1)!.trim();
+    final RegExpMatch? account =
+        RegExp(r'<Account>([^<]+)</Account>').firstMatch(data);
+    if (account != null) return account.group(1)!.trim();
+  }
+  return null;
+}
+
+/// 解析多字段凭据 JSON (Salesforce / AWS / Azure): 必须是 JSON 对象,
+/// [required] 字段齐全且为非空字符串。报错不带凭据原文。
+Map<String, String> parseCredentialBundle(
+  ThirdPartyConnectorDef def,
+  String key,
+  List<String> required,
+) {
+  Object? decoded;
+  try {
+    decoded = jsonDecode(key);
+  } catch (_) {
+    throw ThirdPartyConnectException(
+      trf('{0} 凭据不是有效的 JSON, 请按说明粘贴一行 JSON', <Object?>[def.name]),
+    );
+  }
+  if (decoded is! Map) {
+    throw ThirdPartyConnectException(
+      trf('{0} 凭据不是有效的 JSON, 请按说明粘贴一行 JSON', <Object?>[def.name]),
+    );
+  }
+  final Map<String, String> out = <String, String>{};
+  for (final MapEntry<dynamic, dynamic> entry in decoded.entries) {
+    if (entry.key is String && entry.value is String) {
+      out[entry.key as String] = (entry.value as String).trim();
+    }
+  }
+  for (final String field in required) {
+    if ((out[field] ?? '').isEmpty) {
+      throw ThirdPartyConnectException(
+        trf('{0} 凭据缺少 {1} 字段, 请按说明补齐', <Object?>[def.name, field]),
+      );
+    }
+  }
+  return out;
+}
+
+/// Salesforce instance_url 校验: 只许 https 的 salesforce.com /
+/// force.com 官方域名, 防把令牌发去任意地址。
+String salesforceInstanceBase(ThirdPartyConnectorDef def, String raw) {
+  final Uri? uri = Uri.tryParse(raw.trim());
+  final String host = uri?.host.toLowerCase() ?? '';
+  final bool official = host == 'salesforce.com' ||
+      host.endsWith('.salesforce.com') ||
+      host == 'force.com' ||
+      host.endsWith('.force.com');
+  if (uri == null || uri.scheme != 'https' || !official) {
+    throw ThirdPartyConnectException(
+      tr('Salesforce instance_url 必须是 https 的 salesforce.com 或 force.com 官方地址'),
+    );
+  }
+  return 'https://$host';
+}
+
+String _awsAmzDate(DateTime utc) {
+  String two(int n) => n.toString().padLeft(2, '0');
+  return '${utc.year}${two(utc.month)}${two(utc.day)}T'
+      '${two(utc.hour)}${two(utc.minute)}${two(utc.second)}Z';
+}
+
+List<int> _hmacSha256(List<int> key, String data) =>
+    Hmac(sha256, key).convert(utf8.encode(data)).bytes;
+
+/// AWS SigV4 Authorization 头 (STS GetCallerIdentity 专用形态):
+/// 纯函数, [nowUtc] 注入便于测试对官方签名向量。
+String awsSigV4Authorization({
+  required String accessKeyId,
+  required String secretAccessKey,
+  String? sessionToken,
+  required String region,
+  required String host,
+  required String body,
+  required DateTime nowUtc,
+}) {
+  final String amzDate = _awsAmzDate(nowUtc);
+  final String dateStamp = amzDate.substring(0, 8);
+  final Map<String, String> headers = <String, String>{
+    'content-type': 'application/x-www-form-urlencoded',
+    'host': host,
+    'x-amz-date': amzDate,
+    if (sessionToken != null && sessionToken.isNotEmpty)
+      'x-amz-security-token': sessionToken,
+  };
+  final List<String> names = headers.keys.toList()..sort();
+  final String canonicalHeaders =
+      names.map((String n) => '$n:${headers[n]}\n').join();
+  final String signedHeaders = names.join(';');
+  final String payloadHash = sha256.convert(utf8.encode(body)).toString();
+  final String canonicalRequest =
+      'POST\n/\n\n$canonicalHeaders\n$signedHeaders\n$payloadHash';
+  final String scope = '$dateStamp/$region/sts/aws4_request';
+  final String stringToSign = 'AWS4-HMAC-SHA256\n$amzDate\n$scope\n'
+      '${sha256.convert(utf8.encode(canonicalRequest))}';
+  List<int> signingKey = _hmacSha256(utf8.encode('AWS4$secretAccessKey'), dateStamp);
+  signingKey = _hmacSha256(signingKey, region);
+  signingKey = _hmacSha256(signingKey, 'sts');
+  signingKey = _hmacSha256(signingKey, 'aws4_request');
+  final String signature =
+      Hmac(sha256, signingKey).convert(utf8.encode(stringToSign)).toString();
+  return 'AWS4-HMAC-SHA256 Credential=$accessKeyId/$scope, '
+      'SignedHeaders=$signedHeaders, Signature=$signature';
+}
+
 /// 默认校验: 直连对方官方接口, 密钥只进 Authorization 头,
 /// 不进 URL、不进日志。报错文案不带密钥与响应原文。
 Future<String?> verifyThirdPartyKey(
@@ -817,6 +1087,161 @@ Future<String?> verifyThirdPartyKey(
         }
         _throwForStatus(def, resp.statusCode);
         return googleAccountLabel(resp.data);
+
+      case 'salesforce':
+        final Map<String, String> bundle = parseCredentialBundle(
+          def,
+          key,
+          <String>['instance_url', 'access_token'],
+        );
+        final String base = salesforceInstanceBase(def, bundle['instance_url']!);
+        final Response<dynamic> resp = await client.get<dynamic>(
+          '$base/services/oauth2/userinfo',
+          options: Options(
+            headers: <String, String>{
+              'Authorization': 'Bearer ${bundle['access_token']}',
+            },
+          ),
+        );
+        _throwForStatus(def, resp.statusCode);
+        return salesforceAccountLabel(resp.data);
+      case 'hubspot':
+        final Response<dynamic> resp = await client.get<dynamic>(
+          'https://api.hubapi.com/account-info/v3/details',
+          options: Options(
+            headers: <String, String>{'Authorization': 'Bearer $key'},
+          ),
+        );
+        if (resp.statusCode == 403) {
+          throw ThirdPartyConnectException(
+            tr('HubSpot 拒绝了这个令牌, 请确认 private app 勾上了 account-info 读取权限'),
+          );
+        }
+        _throwForStatus(def, resp.statusCode);
+        return hubspotAccountLabel(resp.data);
+      case 'vercel':
+        final Response<dynamic> resp = await client.get<dynamic>(
+          'https://api.vercel.com/v2/user',
+          options: Options(
+            headers: <String, String>{'Authorization': 'Bearer $key'},
+          ),
+        );
+        _throwForStatus(def, resp.statusCode);
+        return vercelAccountLabel(resp.data);
+      case 'sentry':
+        final Response<dynamic> resp = await client.get<dynamic>(
+          'https://sentry.io/api/0/organizations/',
+          options: Options(
+            headers: <String, String>{'Authorization': 'Bearer $key'},
+          ),
+        );
+        _throwForStatus(def, resp.statusCode);
+        return sentryAccountLabel(resp.data);
+      case 'gcp':
+        final Response<dynamic> resp = await client.get<dynamic>(
+          'https://cloudresourcemanager.googleapis.com/v1/projects',
+          options: Options(
+            headers: <String, String>{'Authorization': 'Bearer $key'},
+          ),
+        );
+        if (resp.statusCode == 401 || resp.statusCode == 403) {
+          throw ThirdPartyConnectException(
+            tr('Google Cloud 拒绝了这个令牌, 访问令牌可能已过期, 请重新获取后粘贴'),
+          );
+        }
+        _throwForStatus(def, resp.statusCode);
+        return gcpAccountLabel(resp.data);
+      case 'aws':
+        final Map<String, String> bundle = parseCredentialBundle(
+          def,
+          key,
+          <String>['access_key_id', 'secret_access_key'],
+        );
+        final String region = (bundle['region'] ?? '').isEmpty
+            ? 'us-east-1'
+            : bundle['region']!;
+        if (!RegExp(r'^[a-z]{2}(-gov)?-[a-z]+-\d$').hasMatch(region)) {
+          throw ThirdPartyConnectException(
+            tr('AWS region 格式不对, 如 us-east-1'),
+          );
+        }
+        final String host =
+            region == 'us-east-1' ? 'sts.amazonaws.com' : 'sts.$region.amazonaws.com';
+        const String body = 'Action=GetCallerIdentity&Version=2011-06-15';
+        final DateTime nowUtc = DateTime.now().toUtc();
+        final String? sessionToken = bundle['session_token'];
+        final Response<dynamic> resp = await client.post<dynamic>(
+          'https://$host/',
+          data: body,
+          options: Options(
+            headers: <String, String>{
+              'Content-Type': 'application/x-www-form-urlencoded',
+              'X-Amz-Date': _awsAmzDate(nowUtc),
+              if (sessionToken != null && sessionToken.isNotEmpty)
+                'X-Amz-Security-Token': sessionToken,
+              'Authorization': awsSigV4Authorization(
+                accessKeyId: bundle['access_key_id']!,
+                secretAccessKey: bundle['secret_access_key']!,
+                sessionToken: sessionToken,
+                region: region,
+                host: host,
+                body: body,
+                nowUtc: nowUtc,
+              ),
+            },
+            responseType: ResponseType.plain,
+          ),
+        );
+        _throwForStatus(def, resp.statusCode);
+        return awsAccountLabel(resp.data);
+      case 'azure':
+        final Map<String, String> bundle = parseCredentialBundle(
+          def,
+          key,
+          <String>[
+            'tenant_id',
+            'client_id',
+            'client_secret',
+            'subscription_id',
+          ],
+        );
+        final String tenant = bundle['tenant_id']!;
+        if (!RegExp(r'^[A-Za-z0-9.-]+$').hasMatch(tenant)) {
+          throw ThirdPartyConnectException(tr('Azure tenant_id 格式不对'));
+        }
+        final Response<dynamic> tokenResp = await client.post<dynamic>(
+          'https://login.microsoftonline.com/$tenant/oauth2/v2.0/token',
+          data: <String, String>{
+            'grant_type': 'client_credentials',
+            'client_id': bundle['client_id']!,
+            'client_secret': bundle['client_secret']!,
+            'scope': 'https://management.azure.com/.default',
+          },
+          options: Options(
+            contentType: Headers.formUrlEncodedContentType,
+          ),
+        );
+        _throwForStatus(def, tokenResp.statusCode);
+        final Object? tokenData = tokenResp.data;
+        final Object? accessToken =
+            tokenData is Map ? tokenData['access_token'] : null;
+        if (accessToken is! String || accessToken.isEmpty) {
+          throw ThirdPartyConnectException(
+            tr('Azure 没有返回访问令牌, 请确认服务主体配置'),
+          );
+        }
+        final Response<dynamic> resp = await client.get<dynamic>(
+          'https://management.azure.com/subscriptions/'
+          '${Uri.encodeComponent(bundle['subscription_id']!)}'
+          '?api-version=2022-12-01',
+          options: Options(
+            headers: <String, String>{
+              'Authorization': 'Bearer $accessToken',
+            },
+          ),
+        );
+        _throwForStatus(def, resp.statusCode);
+        return azureAccountLabel(resp.data);
       default:
         throw ThirdPartyConnectException(trf('{0} 即将支持, 还不能连接', <Object?>[def.name]));
     }
