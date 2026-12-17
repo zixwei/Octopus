@@ -7,6 +7,7 @@ import json
 import logging
 from datetime import datetime, timezone
 
+from app import _p0_path  # noqa: F401  (repo-root octopus on sys.path)
 from octopus.fleet.constants import RESERVED_AGENT_IDS
 
 from app.messaging import now_iso
