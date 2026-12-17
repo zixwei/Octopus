@@ -29,6 +29,12 @@ class _FakeApiClient extends ApiClient {
   String? grantsName;
   List<String>? grantsAgentIds;
   String? deletedName;
+  int? putValidityDays;
+  bool? putValidityTouched;
+  String? expiryName;
+  int? expiryValidityDays;
+  bool expiryCalled = false;
+  List<SecretExpiryReminder> reminders = const <SecretExpiryReminder>[];
 
   @override
   Future<List<SecretEntry>> listSecrets() async {
@@ -96,11 +102,15 @@ class _FakeApiClient extends ApiClient {
     required String value,
     List<String>? agentIds,
     bool keepSensitiveFields = false,
+    int? validityDays,
+    bool validityTouched = false,
   }) async {
     putName = name;
     putAgentIds = agentIds;
     putValue = value;
     putKeepSensitiveFields = keepSensitiveFields;
+    putValidityDays = validityDays;
+    putValidityTouched = validityTouched;
     putValueSeen = value.isNotEmpty;
     return SecretEntry(name: name, agentIds: agentIds ?? const <String>[]);
   }
@@ -113,6 +123,22 @@ class _FakeApiClient extends ApiClient {
     grantsName = name;
     grantsAgentIds = agentIds;
     return SecretEntry(name: name, agentIds: agentIds);
+  }
+
+  @override
+  Future<SecretEntry> setSecretExpiry(
+    String name,
+    int? validityDays,
+  ) async {
+    expiryCalled = true;
+    expiryName = name;
+    expiryValidityDays = validityDays;
+    return SecretEntry(name: name, validityDays: validityDays);
+  }
+
+  @override
+  Future<List<SecretExpiryReminder>> fetchSecretExpiryReminders() async {
+    return reminders;
   }
 
   @override
@@ -176,6 +202,23 @@ void main() {
     expect(entry.name, 'demo-api-key');
     expect(entry.agentIds, <String>['xuse', 'muse']);
     expect(entry.updatedAt, isNotNull);
+    expect(entry.expiresAt, isNull);
+    expect(entry.expired, isFalse);
+  });
+
+  test('SecretEntry.fromJson parses expiry countdown', () {
+    final SecretEntry entry = SecretEntry.fromJson(<String, dynamic>{
+      'name': 'demo-api-key',
+      'validity_days': 30,
+      'expires_at': '2027-01-16T08:00:00+00:00',
+      'expired': false,
+      'days_remaining': 29,
+      'next_reminder_at': '2027-01-09T08:00:00+00:00',
+    });
+    expect(entry.validityDays, 30);
+    expect(entry.daysRemaining, 29);
+    expect(entry.expired, isFalse);
+    expect(entry.nextReminderAt, isNotNull);
   });
 
   testWidgets('SecretsPage shows names and grants only',
@@ -775,5 +818,44 @@ void main() {
     expect(sent.containsKey('password'), isFalse);
     expect(sent.containsKey('port'), isFalse);
     expect(sent['username'], 'old@example.com');
+  });
+
+  testWidgets('expiry reminder banner shows claimed reminders',
+      (WidgetTester tester) async {
+    final _FakeApiClient client = _FakeApiClient()
+      ..reminders = <SecretExpiryReminder>[
+        SecretExpiryReminder(
+          name: 'demo-api-key',
+          thresholdDays: 3,
+          expiresAt: DateTime.utc(2026, 12, 20, 8),
+          daysRemaining: 3,
+        ),
+      ];
+    await tester.pumpWidget(_wrap(client));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('密钥到期提醒'), findsOneWidget);
+    expect(find.textContaining('demo-api-key 还剩 3 天到期'), findsOneWidget);
+  });
+
+  testWidgets('add dialog sends entered validity days',
+      (WidgetTester tester) async {
+    final _FakeApiClient client = _FakeApiClient();
+    await tester.pumpWidget(_wrap(client));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.tap(find.text('新增密钥'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    final Finder fields = find.byType(TextField);
+    await tester.enterText(fields.at(0), 'timed-key');
+    await tester.enterText(fields.at(1), 'fake-test-value');
+    await tester.enterText(fields.at(2), '30');
+    await tester.tap(find.text('保存'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(client.putName, 'timed-key');
+    expect(client.putValidityDays, 30);
+    expect(client.putValidityTouched, isTrue);
   });
 }
