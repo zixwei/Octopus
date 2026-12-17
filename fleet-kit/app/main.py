@@ -246,6 +246,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import math
 import random
 import re
 import secrets
@@ -255,6 +256,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, StrictBool
@@ -608,6 +610,29 @@ async def audited_http_exception_handler(request: Request, exc: StarletteHTTPExc
     if isinstance(exc, HTTPException) and exc.status_code in AUDITED_DENIALS:
         await run_in_threadpool(_record_denial, request, exc)
     return await http_exception_handler(request, exc)
+
+
+def _json_safe(value):
+    """Validation-error payloads echo caller input; non-finite floats
+    (1e999 / Infinity / NaN in a JSON body) are not JSON-serializable
+    and used to turn the 422 into a 500 while rendering. Replace them
+    (and other non-JSON values) with their text form, recursively."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return repr(value)
+    if isinstance(value, dict):
+        return {str(k): _json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(v) for v in value]
+    if isinstance(value, (str, int, float, bool)) or value is None:
+        return value
+    return str(value)
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(request: Request,
+                                       exc: RequestValidationError):
+    return JSONResponse(status_code=422,
+                        content={"detail": _json_safe(exc.errors())})
 
 
 @app.exception_handler(db.PoolExhausted)
@@ -4479,6 +4504,32 @@ def _require_file_project(auth, project_id):
     return proj
 
 
+def _visible_file_row(auth, file_id, for_delete=False):
+    """One file row the caller may touch. Project materials keep their
+    membership boundary on every sibling path (get/download/delete),
+    not only upload/list: a non-member agent (incl. ex-member and
+    cross-project) and an orphaned material (project deleted) are a
+    404, same as a foreign tenant id, so existence does not leak.
+    Archived projects are read-only: delete is 409 for member and
+    owner alike. Plain tenant files stay tenant-shared."""
+    row = _file_call(shared_file_service.get_file, auth["tenant_id"], file_id)
+    project_id = row.get("project_id")
+    if project_id:
+        proj = db.get_project(auth["tenant_id"], project_id)
+        agent_id = auth.get("agent_id")
+        if agent_id is not None and (
+                not proj or agent_id not in proj["member_agent_ids"]):
+            raise HTTPException(
+                status_code=404,
+                detail="文件不存在或不属于当前租户")
+        if for_delete and proj is not None and proj.get("archived"):
+            raise HTTPException(
+                status_code=409,
+                detail="project is archived and read-only; "
+                       "unarchive before deleting")
+    return row
+
+
 @app.get("/files")
 def list_shared_files(project_id: str = Query(default=""),
                       auth=Depends(require_api_key)):
@@ -4486,8 +4537,28 @@ def list_shared_files(project_id: str = Query(default=""),
     so clients render the real caps instead of hard-coding them.
     ?project_id= narrows to one project's materials."""
     _require_file_project(auth, project_id or None)
-    return shared_file_service.list_files(
+    result = shared_file_service.list_files(
         auth["tenant_id"], project_id=project_id or None)
+    agent_id = auth.get("agent_id")
+    if agent_id is not None and not project_id:
+        # Unfiltered list for agents: plain tenant files plus materials
+        # of projects the agent currently belongs to -- never other
+        # projects' materials. Tenant/owner key sees all.
+        member_cache = {}
+
+        def _visible(meta):
+            pid = meta.get("project_id")
+            if not pid:
+                return True
+            if pid not in member_cache:
+                proj = db.get_project(auth["tenant_id"], pid)
+                member_cache[pid] = bool(
+                    proj and agent_id in proj["member_agent_ids"])
+            return member_cache[pid]
+
+        result = {**result,
+                  "files": [f for f in result["files"] if _visible(f)]}
+    return result
 
 
 @app.post("/files", status_code=201)
@@ -4532,6 +4603,18 @@ async def upload_shared_file(request: Request,
     except Exception:
         temp_path.unlink(missing_ok=True)
         raise
+    # Membership/archived rechecked at finalize: a long upload racing
+    # a removal or archive must not land in the project.
+    try:
+        proj = _require_file_project(auth, project_id or None)
+        if proj is not None and proj.get("archived"):
+            raise HTTPException(
+                status_code=409,
+                detail="project is archived and read-only; "
+                       "unarchive before uploading")
+    except HTTPException:
+        temp_path.unlink(missing_ok=True)
+        raise
     meta = await run_in_threadpool(
         lambda: _file_call(
             shared_file_service.finalize_upload, auth, clean_name,
@@ -4570,15 +4653,14 @@ def create_web_material(body: WebMaterialIn,
         "tenant_id": auth["tenant_id"],
         "principal": audit.principal(auth),
         "name": meta["name"], "project_id": meta.get("project_id"),
-        "source_url": meta.get("source_url"),
+        "source_url": (meta.get("source_url") or "").split("?")[0].split("#")[0],
     })
     return meta
 
 
 @app.get("/files/{file_id}")
 def get_shared_file(file_id: str, auth=Depends(require_api_key)):
-    row = _file_call(shared_file_service.get_file, auth["tenant_id"], file_id)
-    return shared_file_service.public(row)
+    return shared_file_service.public(_visible_file_row(auth, file_id))
 
 
 @app.get("/files/{file_id}/download")
@@ -4586,6 +4668,7 @@ def download_shared_file(file_id: str, auth=Depends(require_api_key)):
     """Download by id only -- the display name never becomes a path.
     Always an attachment served as application/octet-stream with
     nosniff, whatever type was declared at upload."""
+    _visible_file_row(auth, file_id)
     row, path = _file_call(
         shared_file_service.download_path, auth["tenant_id"], file_id)
     audit.record(auth["tenant_id"], "file.download", file_id, {
@@ -4606,6 +4689,7 @@ def download_shared_file(file_id: str, auth=Depends(require_api_key)):
 
 @app.delete("/files/{file_id}")
 def delete_shared_file(file_id: str, auth=Depends(require_api_key)):
+    _visible_file_row(auth, file_id, for_delete=True)
     meta = _file_call(
         shared_file_service.delete_file, auth["tenant_id"], file_id)
     audit.record(auth["tenant_id"], "file.delete", file_id, {

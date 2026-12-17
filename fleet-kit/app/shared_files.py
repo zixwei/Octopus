@@ -29,7 +29,8 @@ import hashlib
 import ipaddress
 import os
 import re
-from urllib.parse import urlparse
+import unicodedata
+from urllib.parse import unquote, urlparse
 import uuid
 from pathlib import Path
 
@@ -297,11 +298,52 @@ def delete_file(tenant_id, file_id):
 
 
 
+def _whatwg_ipv4(host):
+    """Parse a host as a WHATWG IPv4 literal (1-4 parts, each decimal /
+    octal / hex, single-integer form included). Returns an IPv4Address,
+    None when the host is not a numeric literal at all, and raises
+    FileLibraryError for numeric literals browsers reject as invalid."""
+    parts = host.split(".")
+    if not 1 <= len(parts) <= 4:
+        return None
+    values = []
+    for part in parts:
+        if not part:
+            return None
+        try:
+            if part.lower().startswith("0x"):
+                if not re.fullmatch(r"0[xX][0-9a-fA-F]+", part):
+                    return None
+                values.append(int(part, 16))
+            elif re.fullmatch(r"0[0-7]+", part):
+                values.append(int(part, 8))
+            elif re.fullmatch(r"[0-9]+", part):
+                values.append(int(part, 10))
+            else:
+                return None
+        except ValueError:
+            return None
+    # WHATWG range rules: all but the last part are single bytes, the
+    # last part fills the remaining bytes.
+    if any(v > 255 for v in values[:-1]) or values[-1] >= 256 ** (5 - len(values)):
+        raise FileLibraryError(400, "网页链接不合法, 请粘贴完整的 http 或 https 链接")
+    addr = values[-1]
+    for i, v in enumerate(values[:-1]):
+        addr += v << (8 * (3 - i))
+    return ipaddress.IPv4Address(addr)
+
+
 def validate_web_url(raw):
     """Web material URL: http/https only, no credentials, no local or
     private literal hosts. The Hub never fetches it (no SSRF surface);
-    it is stored as a link material agents/users open themselves."""
-    url = (raw or "").strip()
+    it is stored as a link material agents/users open themselves.
+    Hosts are canonicalized the way browsers resolve them (percent
+    decoding, NFKC, trailing dot, WHATWG IPv4 forms) before judging,
+    so 2130706433 / 0x7f.1 / 0177.0.0.1 / fullwidth digits cannot
+    smuggle a loopback literal past the check."""
+    if not isinstance(raw, str):
+        raise FileLibraryError(400, "网页链接不合法, 请粘贴完整的 http 或 https 链接")
+    url = raw.strip()
     if not url or len(url) > 2048 or _CONTROL_CHARS.search(url):
         raise FileLibraryError(400, "网页链接不合法, 请粘贴完整的 http 或 https 链接")
     parsed = urlparse(url)
@@ -309,17 +351,39 @@ def validate_web_url(raw):
         raise FileLibraryError(400, "只支持 http 或 https 网页链接")
     if parsed.username or parsed.password:
         raise FileLibraryError(400, "网页链接不能带账号密码, 请去掉后再添加")
-    host = parsed.hostname.lower()
-    if host in ("localhost",) or host.endswith((".local", ".internal")):
-        raise FileLibraryError(400, "不能添加本机或内网网页链接")
     try:
-        ip = ipaddress.ip_address(host)
+        port = parsed.port
     except ValueError:
-        ip = None
-    if ip is not None and not ip.is_global:
+        raise FileLibraryError(400, "网页链接端口不合法") from None
+    if port is not None and not 1 <= port <= 65535:
+        raise FileLibraryError(400, "网页链接端口不合法")
+    host = parsed.hostname
+    for _ in range(3):
+        decoded = unquote(host)
+        if decoded == host:
+            break
+        host = decoded
+    host = unicodedata.normalize("NFKC", host).lower()
+    host = host.replace("\u3002", ".").replace("\uff0e", ".").replace("\uff61", ".")
+    host = host.rstrip(".")
+    if not host or any(c in host for c in "/\\@#?[]% \t"):
+        raise FileLibraryError(400, "网页链接不合法, 请粘贴完整的 http 或 https 链接")
+    if host == "localhost" or host.endswith(
+            (".localhost", ".local", ".internal")):
         raise FileLibraryError(400, "不能添加本机或内网网页链接")
+    ip = _whatwg_ipv4(host)
+    if ip is None:
+        try:
+            ip = ipaddress.ip_address(host)
+        except ValueError:
+            ip = None
+    if ip is not None:
+        mapped = getattr(ip, "ipv4_mapped", None)
+        if mapped is not None:
+            ip = mapped
+        if not ip.is_global:
+            raise FileLibraryError(400, "不能添加本机或内网网页链接")
     return url
-
 
 def create_web_material(auth, url, title="", project_id=None):
     """Store a web link as a small .url material in the same library,

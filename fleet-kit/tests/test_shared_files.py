@@ -33,6 +33,7 @@ from app.identity.keyhash import hash_key_map
 TENANT_KEYS = {"key-a": "tenant-a", "key-b": "tenant-b"}
 AGENT_KEYS = {
     "key-f1": {"agent_id": "f1", "tenant_id": "tenant-a"},
+    "key-f2": {"agent_id": "f2", "tenant_id": "tenant-a"},
 }
 ADMIN = {"X-API-Key": "key-a"}
 ADMIN_B = {"X-API-Key": "key-b"}
@@ -251,3 +252,104 @@ def test_project_materials_and_web_url(client):
         r = client.post("/files/url", json={"url": bad, "project_id": pid},
                         headers=ADMIN)
         assert r.status_code == 400, (bad, r.text)
+
+
+AGENT2 = {"X-API-Key": "key-f2"}
+
+
+def _make_agent2(c):
+    r = c.post("/agents", json={"agent_id": "f2", "name": "F2",
+                                "endpoint": "http://f2"}, headers=ADMIN)
+    assert r.status_code == 200, r.text
+    admit_agent(c, "key-a", "f2", account_ref="files-f2")
+
+
+def test_project_material_membership_on_every_path(client, monkeypatch):
+    # f2 key registered for this test only via env already in fixture?
+    _make_agent2(client)
+    pid = client.post("/projects", json={"name": "A", "agent_ids": ["f1"]},
+                      headers=ADMIN).json()["project_id"]
+    pid_b = client.post("/projects", json={"name": "B", "agent_ids": ["f2"]},
+                        headers=ADMIN).json()["project_id"]
+    meta = client.post("/files", params={"name": "mat.txt", "project_id": pid},
+                       content=b"secret-mat", headers=ADMIN).json()
+    fid = meta["file_id"]
+    plain = _upload(client, "plain.txt", b"plain").json()["file_id"]
+    # Non-member f2: unfiltered list hides it, plain file stays visible.
+    listed = [f["file_id"] for f in
+              client.get("/files", headers=AGENT2).json()["files"]]
+    assert fid not in listed and plain in listed
+    for resp in (client.get(f"/files/{fid}", headers=AGENT2),
+                 client.get(f"/files/{fid}/download", headers=AGENT2),
+                 client.delete(f"/files/{fid}", headers=AGENT2)):
+        assert resp.status_code == 404, resp.text
+    # Member + owner controls still work; file survived the delete try.
+    assert client.get(f"/files/{fid}/download",
+                      headers=AGENT).content == b"secret-mat"
+    assert client.get(f"/files/{fid}", headers=ADMIN).status_code == 200
+    # Ex-member loses access on every path.
+    r = client.patch(f"/projects/{pid}", json={"agent_ids": []},
+                     headers=ADMIN)
+    assert r.status_code == 200, r.text
+    assert client.get(f"/files/{fid}", headers=AGENT).status_code == 404
+    assert client.get(f"/files/{fid}/download",
+                      headers=AGENT).status_code == 404
+    assert client.delete(f"/files/{fid}", headers=AGENT).status_code == 404
+    listed = [f["file_id"] for f in
+              client.get("/files", headers=AGENT).json()["files"]]
+    assert fid not in listed
+    # Archived: delete 409 for owner (member path same guard).
+    client.patch(f"/projects/{pid}", json={"agent_ids": ["f1"]},
+                 headers=ADMIN)
+    client.patch(f"/projects/{pid}", json={"archived": True}, headers=ADMIN)
+    assert client.delete(f"/files/{fid}", headers=ADMIN).status_code == 409
+    assert client.delete(f"/files/{fid}", headers=AGENT).status_code == 409
+    assert client.get(f"/files/{fid}/download",
+                      headers=AGENT).status_code == 200
+    client.patch(f"/projects/{pid}", json={"archived": False}, headers=ADMIN)
+    # Orphan after project deletion: agent 404 everywhere, owner cleans up.
+    assert client.delete(f"/projects/{pid}", headers=ADMIN).status_code == 200
+    assert client.get(f"/files/{fid}", headers=AGENT).status_code == 404
+    assert client.get(f"/files/{fid}/download",
+                      headers=AGENT).status_code == 404
+    assert client.delete(f"/files/{fid}", headers=AGENT).status_code == 404
+    listed = [f["file_id"] for f in
+              client.get("/files", headers=AGENT).json()["files"]]
+    assert fid not in listed
+    assert client.delete(f"/files/{fid}", headers=ADMIN).status_code == 200
+    assert pid_b  # cross-project covered by f2 non-member above
+
+
+def test_web_url_browser_literal_forms_rejected(client):
+    pid = client.post("/projects", json={"name": "U", "agent_ids": ["f1"]},
+                      headers=ADMIN).json()["project_id"]
+    bad_hosts = [
+        "2130706433", "0x7f000001", "0x7f.0.0.1", "0x7f.1", "0x7f.0.0.01",
+        "0177.0.0.1", "017700000001", "127.1", "127.0.1", "127.0.0.1.",
+        "localhost.", "foo.localhost", "a.b.localhost.",
+        "%31%32%37.0.0.1", "127%2e0%2e0%2e1", "１２７.０.０.１",
+        "167772165", "0", "2130706433:8080", "example.com:99999",
+        "example.com:abc", "example.com:0", "[::ffff:127.0.0.1]",
+        "10.0.0.5", "192.168.1.1",
+    ]
+    for host in bad_hosts:
+        r = client.post("/files/url",
+                        json={"url": f"http://{host}/x", "project_id": pid},
+                        headers=ADMIN)
+        assert r.status_code == 400, (host, r.status_code, r.text)
+    for good in ("https://example.com/page", "http://8.8.8.8/x",
+                 "https://sub.example.co.uk:8443/a?b=1"):
+        r = client.post("/files/url",
+                        json={"url": good, "project_id": pid}, headers=ADMIN)
+        assert r.status_code == 201, (good, r.text)
+
+
+def test_non_finite_json_numbers_422_not_500(client):
+    for raw in (b'{"url": 1e999}', b'{"url": Infinity}', b'{"url": NaN}'):
+        r = client.post("/files/url", content=raw,
+                        headers={**ADMIN, "Content-Type": "application/json"})
+        assert r.status_code == 422, (raw, r.status_code, r.text)
+    # Global handler: pre-existing endpoint too.
+    r = client.post("/projects", content=b'{"name": Infinity}',
+                    headers={**ADMIN, "Content-Type": "application/json"})
+    assert r.status_code == 422, r.text
