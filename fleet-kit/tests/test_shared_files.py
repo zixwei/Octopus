@@ -378,6 +378,97 @@ def test_web_url_browser_literal_forms_rejected(client):
         assert r.status_code == 201, (good, r.text)
 
 
+def test_agent_usage_counts_only_visible_files(client):
+    # B1-R2: usage is part of the membership boundary. A non-member's
+    # file_count/total_bytes must not move when hidden project
+    # materials are added or removed; member and tenant controls do.
+    _make_agent2(client)
+    assert _upload(client, "plain.txt", b"12345").status_code == 201
+    pid = client.post("/projects", json={"name": "A", "agent_ids": ["f1"]},
+                      headers=ADMIN).json()["project_id"]
+
+    def usage(headers, **params):
+        r = client.get("/files", params=params, headers=headers)
+        assert r.status_code == 200, r.text
+        return r.json()["usage"]
+
+    assert usage(AGENT2) == {"file_count": 1, "total_bytes": 5}
+    meta = client.post("/files", params={"name": "mat.txt",
+                                         "project_id": pid},
+                       content=b"0123456789", headers=ADMIN).json()
+    assert usage(AGENT2) == {"file_count": 1, "total_bytes": 5}
+    assert usage(AGENT) == {"file_count": 2, "total_bytes": 15}
+    assert usage(ADMIN) == {"file_count": 2, "total_bytes": 15}
+    # Audit sibling: non-member sees no file.* entry for the hidden
+    # material (id/name/size), member and tenant do; plain stays visible.
+    def audit_file_targets(headers):
+        rows = client.get("/audit", headers=headers).json()
+        return [r["target"] for r in rows
+                if r["action"].startswith("file.")]
+
+    assert meta["file_id"] not in audit_file_targets(AGENT2)
+    assert meta["file_id"] in audit_file_targets(AGENT)
+    assert meta["file_id"] in audit_file_targets(ADMIN)
+    # Project-filtered list: agent usage stays the visible set (same
+    # semantics as the tenant key's tenant-wide usage), never wider.
+    assert usage(AGENT, project_id=pid) == {"file_count": 2,
+                                            "total_bytes": 15}
+    # Ex-member drops back to plain-only; owner unchanged.
+    client.patch(f"/projects/{pid}", json={"agent_ids": []}, headers=ADMIN)
+    assert usage(AGENT) == {"file_count": 1, "total_bytes": 5}
+    assert usage(ADMIN) == {"file_count": 2, "total_bytes": 15}
+    # Orphaned material (project deleted): agents plain-only.
+    client.patch(f"/projects/{pid}", json={"agent_ids": ["f1"]},
+                 headers=ADMIN)
+    assert client.delete(f"/projects/{pid}", headers=ADMIN).status_code == 200
+    assert usage(AGENT) == {"file_count": 1, "total_bytes": 5}
+    assert usage(AGENT2) == {"file_count": 1, "total_bytes": 5}
+    assert usage(ADMIN) == {"file_count": 2, "total_bytes": 15}
+    # Hidden delete does not move the non-member's usage either.
+    assert client.delete(f"/files/{meta['file_id']}",
+                         headers=ADMIN).status_code == 200
+    assert usage(AGENT2) == {"file_count": 1, "total_bytes": 5}
+    assert usage(ADMIN) == {"file_count": 1, "total_bytes": 5}
+
+
+def test_web_url_non_unicast_and_embedded_ipv4_rejected(client):
+    # B2-R: is_global alone accepts multicast and embedded-IPv4 forms.
+    bad = [
+        # Multicast (v4 + v6) and other non-unicast literals.
+        "http://224.0.0.1/", "http://233.252.175.1/",
+        "http://239.255.255.250/", "http://[ff02::1]/",
+        "http://[ff05::1:3]/", "http://[::]/", "http://[5f00::1]/",
+        "http://[3fff::1]/", "http://[2001:20::1]/",
+        "http://[2001:30::1]/",
+        # IPv4-translated ::ffff:0:0/96 embedding non-global IPv4.
+        "http://[::ffff:0:127.0.0.1]/", "http://[::ffff:0:a9fe:101]/",
+        "http://[::ffff:0:10.0.0.5]/", "http://[::ffff:0:e000:1]/",
+        # NAT64 well-known 64:ff9b::/96 embedding non-global IPv4.
+        "http://[64:ff9b::127.0.0.1]/", "http://[64:ff9b::a9fe:101]/",
+        "http://[64:ff9b::a00:5]/", "http://[64:ff9b::e000:1]/",
+        # NAT64 local-use 64:ff9b:1::/48 (RFC 6052 split embedding:
+        # 127.0.0.1 / 169.254.1.1 / 10.0.0.5, plus nonzero u octet).
+        "http://[64:ff9b:1:7f00:0:100::]/",
+        "http://[64:ff9b:1:a9fe:1:100::]/",
+        "http://[64:ff9b:1:a00:0:500::]/",
+        "http://[64:ff9b:1:808:108:800::]/",
+        # 6to4 / Teredo transition forms stay rejected outright.
+        "http://[2002:7f00:1::]/", "http://[2002:808:808::]/",
+        "http://[2001:0:4136:e378:8000:63bf:3fff:fdd2]/",
+    ]
+    for url in bad:
+        r = client.post("/files/url", json={"url": url}, headers=ADMIN)
+        assert r.status_code == 400, (url, r.status_code, r.text)
+    # Public embedded IPv4 (8.8.8.8) in mapped/translated/NAT64 forms
+    # and ordinary public literals are not over-blocked.
+    for good in ("http://[::ffff:808:808]/", "http://[::ffff:0:808:808]/",
+                 "http://[64:ff9b::808:808]/",
+                 "http://[64:ff9b:1:808:8:800::]/",
+                 "http://[2606:4700:4700::1111]/", "http://8.8.8.8/x"):
+        r = client.post("/files/url", json={"url": good}, headers=ADMIN)
+        assert r.status_code == 201, (good, r.status_code, r.text)
+
+
 def test_web_url_malformed_brackets_400_not_500(client):
     # B3-residual: urlparse raises ValueError on malformed bracketed
     # hosts; the endpoint must fail closed with 400, never 500.

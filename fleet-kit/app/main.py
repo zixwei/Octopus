@@ -4538,9 +4538,10 @@ def list_shared_files(project_id: str = Query(default=""),
     so clients render the real caps instead of hard-coding them.
     ?project_id= narrows to one project's materials."""
     _require_file_project(auth, project_id or None)
-    result = shared_file_service.list_files(
-        auth["tenant_id"], project_id=project_id or None)
     agent_id = auth.get("agent_id")
+    result = shared_file_service.list_files(
+        auth["tenant_id"], project_id=project_id or None,
+        agent_id=agent_id)
     if agent_id is not None and not project_id:
         # Unfiltered list for agents: plain tenant files plus materials
         # of projects the agent currently belongs to -- never other
@@ -4676,6 +4677,7 @@ def download_shared_file(file_id: str, auth=Depends(require_api_key)):
         "tenant_id": auth["tenant_id"],
         "principal": audit.principal(auth),
         "name": row["name"], "size": row["size"],
+        "project_id": row.get("project_id"),
     })
     return FileResponse(
         path,
@@ -4697,6 +4699,7 @@ def delete_shared_file(file_id: str, auth=Depends(require_api_key)):
         "tenant_id": auth["tenant_id"],
         "principal": audit.principal(auth),
         "name": meta["name"], "size": meta["size"],
+        "project_id": meta.get("project_id"),
     })
     return {"deleted": True, "file_id": file_id}
 
@@ -5232,7 +5235,39 @@ def list_audit(
     # T08: audit entries are scoped to the caller's tenant (actor is the
     # tenant id). The chain itself is still verified whole in /audit/verify.
     _flush_denials()  # summaries of closed denial windows show up right away
-    return audit.list_audit(limit, actor=auth["tenant_id"])
+    entries = audit.list_audit(limit, actor=auth["tenant_id"])
+    agent_id = auth.get("agent_id")
+    if agent_id is None:
+        return entries
+    # Project-material membership boundary applies to audit too: a
+    # non-member agent must not learn a hidden material's id/name/size
+    # from file.* entries. Plain-file and non-file entries stay visible;
+    # legacy file entries without project_id are resolved against the
+    # file row, and dropped for agents when that is impossible
+    # (fail closed; the tenant key still sees the whole log).
+    member_cache = {}
+
+    def _visible(entry):
+        if not str(entry.get("action") or "").startswith("file."):
+            return True
+        detail = entry.get("detail") or {}
+        if "project_id" in detail:
+            pid = detail.get("project_id")
+        else:
+            row = db.get_shared_file(entry.get("target"),
+                                     auth["tenant_id"])
+            if row is None:
+                return False
+            pid = row.get("project_id")
+        if not pid:
+            return True
+        if pid not in member_cache:
+            proj = db.get_project(auth["tenant_id"], pid)
+            member_cache[pid] = bool(
+                proj and agent_id in proj["member_agent_ids"])
+        return member_cache[pid]
+
+    return [e for e in entries if _visible(e)]
 
 
 @app.get("/audit/verify")

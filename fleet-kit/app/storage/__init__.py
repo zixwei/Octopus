@@ -5563,14 +5563,25 @@ class SharedFileQuotaError(ValueError):
         self.kind = kind
 
 
-def shared_files_usage(tenant_id):
-    """{"file_count", "total_bytes"} for one tenant (0/0 when empty)."""
+def shared_files_usage(tenant_id, agent_id=None):
+    """{"file_count", "total_bytes"} (0/0 when empty).
+
+    Tenant key (agent_id None): the whole tenant. Agent key: only the
+    files that agent may see -- plain tenant files plus materials of
+    projects it currently belongs to, the same membership boundary as
+    the list/search paths, so usage deltas cannot leak the existence,
+    count or size of hidden project materials (incl. ex-member and
+    orphaned materials, whose project_members rows are gone)."""
+    sql = ("SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS total "
+           "FROM shared_files WHERE tenant_id = ?")
+    params = [tenant_id]
+    if agent_id is not None:
+        sql += (" AND (project_id IS NULL OR project_id = '' "
+                "OR project_id IN (SELECT project_id FROM project_members "
+                "WHERE tenant_id = ? AND agent_id = ?))")
+        params += [tenant_id, agent_id]
     with connect() as conn:
-        row = conn.execute(
-            "SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS total "
-            "FROM shared_files WHERE tenant_id = ?",
-            (tenant_id,),
-        ).fetchone()
+        row = conn.execute(sql, params).fetchone()
     return {"file_count": int(row["n"]), "total_bytes": int(row["total"])}
 
 

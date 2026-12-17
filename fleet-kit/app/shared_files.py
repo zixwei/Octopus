@@ -193,11 +193,14 @@ def public(row):
     }
 
 
-def list_files(tenant_id, project_id=None):
+def list_files(tenant_id, project_id=None, agent_id=None):
+    # usage follows the caller's visibility: tenant key = whole tenant,
+    # agent key = plain files + current-member project materials, even
+    # on a project-filtered list (never wider than the visible set).
     return {
         "files": [public(r) for r in
                   storage.list_shared_files(tenant_id, project_id)],
-        "usage": storage.shared_files_usage(tenant_id),
+        "usage": storage.shared_files_usage(tenant_id, agent_id=agent_id),
         "limits": limits(),
     }
 
@@ -333,6 +336,50 @@ def _whatwg_ipv4(host):
     return ipaddress.IPv4Address(addr)
 
 
+# IPv6 ranges Python's ipaddress may call global although they are not
+# globally reachable unicast (documentation / ORCHIDv2 / DET).
+_NON_GLOBAL_UNICAST_V6 = tuple(
+    ipaddress.ip_network(cidr) for cidr in (
+        "3fff::/20", "2001:20::/28", "2001:30::/28"))
+
+
+def _is_global_unicast(ip):
+    """Globally reachable unicast only. ipaddress.is_global alone is
+    not enough: it is True for multicast (224.0.0.0/4, ff00::/8)."""
+    return bool(
+        ip.is_global and not ip.is_multicast and not ip.is_reserved
+        and not ip.is_unspecified and not ip.is_loopback
+        and not ip.is_link_local and not ip.is_private)
+
+
+def _embedded_ipv4(ip):
+    """IPv4 embedded in an IPv6 transition/translation literal, or
+    None. Covers IPv4-mapped ::ffff:0:0/96, IPv4-translated
+    ::ffff:0:0:0/96, NAT64 well-known 64:ff9b::/96 (last 32 bits) and
+    NAT64 local-use 64:ff9b:1::/48 (RFC 6052 split: high 16 bits at
+    bits 48-63, u octet at bits 64-71 must be 0, low 16 bits at bits
+    72-87). A nonzero u octet is not a valid embedding: return the
+    unspecified address so the caller rejects it. 6to4/Teredo are not
+    unwrapped here; they stay rejected as non-global outer literals."""
+    if not isinstance(ip, ipaddress.IPv6Address):
+        return None
+    mapped = ip.ipv4_mapped
+    if mapped is not None:
+        return mapped
+    value = int(ip)
+    if ip in ipaddress.ip_network("::ffff:0:0:0/96"):
+        return ipaddress.IPv4Address(value & 0xFFFFFFFF)
+    if ip in ipaddress.ip_network("64:ff9b::/96"):
+        return ipaddress.IPv4Address(value & 0xFFFFFFFF)
+    if ip in ipaddress.ip_network("64:ff9b:1::/48"):
+        if (value >> 56) & 0xFF:  # u octet (bits 64-71) must be 0
+            return ipaddress.IPv4Address(0)
+        high = (value >> 64) & 0xFFFF
+        low = (((value >> 48) & 0xFF) << 8) | ((value >> 40) & 0xFF)
+        return ipaddress.IPv4Address((high << 16) | low)
+    return None
+
+
 def validate_web_url(raw):
     """Web material URL: http/https only, no credentials, no local or
     private literal hosts. The Hub never fetches it (no SSRF surface);
@@ -386,10 +433,19 @@ def validate_web_url(raw):
         except ValueError:
             ip = None
     if ip is not None:
-        mapped = getattr(ip, "ipv4_mapped", None)
-        if mapped is not None:
-            ip = mapped
-        if not ip.is_global:
+        # Embedded-IPv4 literals (mapped/translated/NAT64) are judged
+        # by the embedded address: a loopback/link-local/private/
+        # multicast IPv4 smuggled inside IPv6 is the same defect class
+        # as the plain literal. Everything else must be global
+        # unicast -- multicast and reserved forms are not web hosts.
+        embedded = _embedded_ipv4(ip)
+        if embedded is not None:
+            if not _is_global_unicast(embedded):
+                raise FileLibraryError(400, "不能添加本机或内网网页链接")
+        elif isinstance(ip, ipaddress.IPv6Address) and any(
+                ip in net for net in _NON_GLOBAL_UNICAST_V6):
+            raise FileLibraryError(400, "不能添加本机或内网网页链接")
+        elif not _is_global_unicast(ip):
             raise FileLibraryError(400, "不能添加本机或内网网页链接")
     return url
 
