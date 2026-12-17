@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/api_client.dart';
 import '../core/auth_store.dart';
+import '../core/connectable_agents.dart';
 import '../core/errors.dart';
 import '../core/event_stream.dart';
 import '../core/event_stream_fallback.dart';
@@ -265,7 +266,19 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
   bool get _showPendingMembers =>
       _filter == _ApprovalFilter.all || _filter == _ApprovalFilter.pending;
 
+  /// 待接入成员是否本体未支持 (按最终 agentId/名字/自报产品判定)。
+  bool _codeBlockedFor(Agent agent) => !canGenerateConnectCodeFor(
+        agentId: agent.agentId,
+        name: agent.displayName,
+        product: agent.product,
+      );
+
   Future<void> _makeCodeFor(Agent agent) async {
+    if (_codeBlockedFor(agent)) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(tr('本体未支持: 这里不建成员档案、不生成连接码'))));
+      return;
+    }
     try {
       final Map<String, dynamic> res =
           await ref.read(apiClientProvider).createConnectCode(
@@ -326,8 +339,13 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
               ],
             ),
             const SizedBox(height: AppSpacing.xs),
-            Text(tr('档案已建好, 它还没连进来。不用批准接入: ') +
-                tr('生成连接码发给它, 它凭连接码连进来就会自动接入。')),
+            if (_codeBlockedFor(agent))
+              Text(tr('本体未支持: 这里不建成员档案、不生成连接码。') +
+                  tr('API 模型成员只是模型自动应答, 不是本体, ') +
+                  tr('不带你的历史会话/任务。'))
+            else
+              Text(tr('档案已建好, 它还没连进来。不用批准接入: ') +
+                  tr('生成连接码发给它, 它凭连接码连进来就会自动接入。')),
             const SizedBox(height: AppSpacing.sm),
             ListenableBuilder(
               listenable: tunnel,
@@ -338,8 +356,11 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
                     Expanded(
                         child: Text(tr('远程连接还没打开: 先到设置里打开「远程连接」。'))),
                   FilledButton(
-                    onPressed:
-                        (tunnel.isConnected || ref.read(authStoreProvider).isRemote) ? () => _makeCodeFor(agent) : null,
+                    onPressed: (!_codeBlockedFor(agent) &&
+                            (tunnel.isConnected ||
+                                ref.read(authStoreProvider).isRemote))
+                        ? () => _makeCodeFor(agent)
+                        : null,
                     child: Text(tr('生成连接码')),
                   ),
                 ],

@@ -158,6 +158,41 @@ void main() {
     expect(legacy.isNativeVerified, isFalse);
   });
 
+  test('连接码守卫按最终 slug/agentId 判定, 旁路全堵', () {
+    // 通用注册 slug / main 弹窗名字 / 批准页 agentId 同一守卫。
+    for (final String raw in <String>[
+      'gemini', 'Gemini', 'GEMINI', 'gemini-cli', 'Gemini CLI',
+      'Google Gemini', 'gemini2', 'gemini.agent', 'Gemini助手',
+      'perplexity', 'Perplexity', 'Perplexity AI', 'perplexity-ai',
+    ]) {
+      expect(isBodyUnsupportedSlug(raw), isTrue, reason: raw);
+      expect(canGenerateConnectCodeFor(name: raw), isFalse, reason: raw);
+      expect(canGenerateConnectCodeFor(agentId: raw), isFalse, reason: raw);
+      expect(canGenerateConnectCodeFor(product: raw), isFalse, reason: raw);
+      expect(canGenerateConnectCodeFor(vendor: raw), isFalse, reason: raw);
+    }
+    // 已注册分支: vendor 为空, 最终 agent_id 命中照样堵 (_makeCode)。
+    expect(
+        canGenerateConnectCodeFor(agentId: 'gemini', name: 'Gemini'), isFalse);
+    expect(canGenerateConnectCodeFor(agentId: 'perplexity', name: 'P'),
+        isFalse);
+    // fail-closed: 空名自报、未知 vendor 不放行。
+    expect(canGenerateConnectCodeFor(), isFalse);
+    expect(canGenerateConnectCodeFor(name: '  '), isFalse);
+    expect(canGenerateConnectCodeFor(vendor: 'unknown-vendor', name: 'xuse'),
+        isFalse);
+    expect(isBodyUnsupportedSlug(null), isFalse);
+    expect(isBodyUnsupportedSlug(''), isFalse);
+    // 合法通用成员与支持的入口照常放行。
+    expect(canGenerateConnectCodeFor(name: 'xuse'), isTrue);
+    expect(canGenerateConnectCodeFor(agentId: 'alice', name: 'Alice Agent'),
+        isTrue);
+    expect(canGenerateConnectCodeFor(vendor: 'claude', name: 'Claude'),
+        isTrue);
+    expect(canGenerateConnectCodeFor(vendor: 'antigravity'), isTrue);
+    expect(canGenerateConnectCodeFor(name: '测试'), isTrue);
+  });
+
   test('现有指引内容迁移保留', () {
     expect(connectableAgentById('gemini')!.guide, contains('Gemini CLI'));
     expect(connectableAgentById('gemini')!.guide, contains('本体未支持'));

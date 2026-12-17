@@ -16,6 +16,7 @@ import 'package:window_manager/window_manager.dart';
 
 import 'core/api_client.dart';
 import 'core/auth_store.dart';
+import 'core/connectable_agents.dart';
 import 'core/embedded_hub.dart';
 import 'core/errors.dart';
 import 'core/event_stream.dart';
@@ -2461,48 +2462,31 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
   }
 
   Future<void> _showConnectCodeDialog() async {
-    final TextEditingController name = TextEditingController();
-    final bool? go = await showDialog<bool>(
+    final String? entered = await showDialog<String>(
       context: context,
-      builder: (BuildContext ctx) => AlertDialog(
-        title: Text(tr('连接 agent')),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            TextField(
-              controller: name,
-              decoration: InputDecoration(
-                  labelText: tr('agent 名字 (可选)'),
-                  hintText: tr('留空则 agent 连上后自动显示它的名字')),
-            ),
-            const SizedBox(height: AppSpacing.sm),
-            Text(tr('不用选产品: agent 连上时会自报名字和产品, 界面自动显示。')),
-            const SizedBox(height: AppSpacing.sm),
-            Text(connectCodeHint(tunnel.provider)),
-          ],
-        ),
-        actions: <Widget>[
-          TextButton(
-              onPressed: () => Navigator.of(ctx).pop(false),
-              child: Text(tr('取消'))),
-          FilledButton(
-              onPressed: () => Navigator.of(ctx).pop(true),
-              child: Text(tr('生成'))),
-        ],
-      ),
+      builder: (BuildContext ctx) =>
+          ConnectCodeNameDialog(hint: connectCodeHint(tunnel.provider)),
     );
-    if (go != true || !mounted) return;
-    final String agentName = name.text.trim();
+    if (entered == null || !mounted) return;
+    final String agentName = entered.trim();
+    // 弹窗内已校验, 发请求前再按最终名字/agent_id 复核一道:
+    // 空名不发 (防空名码自报本体), Gemini/Perplexity 不发。
+    final String derivedId =
+        RegExp(r'^[a-z0-9][a-z0-9._-]{0,63}$').hasMatch(agentName.toLowerCase())
+            ? agentName.toLowerCase()
+            : '';
+    if (!canGenerateConnectCodeFor(agentId: derivedId, name: agentName)) {
+      showGlobalError(agentName.isEmpty
+          ? tr('请填写成员名称')
+          : tr('本体未支持: 这里不建成员档案、不生成连接码'));
+      return;
+    }
     try {
       final Map<String, dynamic> res =
           await ref.read(apiClientProvider).createConnectCode(
                 // 中文名等不能作 agent_id 时留空, Hub 兑换时再定 id,
-                // 预填名字照样优先显示。
-                agentId: RegExp(r'^[a-z0-9][a-z0-9._-]{0,63}$')
-                        .hasMatch(agentName.toLowerCase())
-                    ? agentName.toLowerCase()
-                    : '',
+                // 预填名字照样优先显示。名字必填且已过本体守卫。
+                agentId: derivedId,
                 name: agentName,
               );
       final String connectString =
@@ -2863,4 +2847,80 @@ class _ZhHansWidgetsLocalizationsDelegate
 
   @override
   bool shouldReload(_ZhHansWidgetsLocalizationsDelegate old) => false;
+}
+
+/// 设置页生成连接码的名字弹窗: 名字必填, 本体未支持
+/// (Gemini/Perplexity) 在弹窗内就拦下并说明, 不关闭、不发请求。
+/// 返回校验通过的名字, 取消返回 null。
+class ConnectCodeNameDialog extends StatefulWidget {
+  const ConnectCodeNameDialog({super.key, required this.hint});
+
+  final String hint;
+
+  @override
+  State<ConnectCodeNameDialog> createState() => _ConnectCodeNameDialogState();
+}
+
+class _ConnectCodeNameDialogState extends State<ConnectCodeNameDialog> {
+  final TextEditingController _name = TextEditingController();
+  String? _error;
+
+  @override
+  void dispose() {
+    _name.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final String agentName = _name.text.trim();
+    if (agentName.isEmpty) {
+      setState(() => _error = tr('请填写成员名称'));
+      return;
+    }
+    if (!canGenerateConnectCodeFor(name: agentName)) {
+      setState(
+          () => _error = tr('本体未支持: 这里不建成员档案、不生成连接码'));
+      return;
+    }
+    Navigator.of(context).pop(agentName);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    return AlertDialog(
+      title: Text(tr('连接 agent')),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          TextField(
+            controller: _name,
+            decoration: InputDecoration(
+                labelText: tr('agent 名字 (必填)'),
+                hintText: tr('填成员名字, 如 xuse')),
+            onChanged: (_) {
+              if (_error != null) setState(() => _error = null);
+            },
+            onSubmitted: (_) => _submit(),
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          Text(tr('不用选产品, 但名字必填: agent 连上时会自报产品, 界面自动显示。') +
+              tr('Gemini / Perplexity 本体未支持, 填这两个名字不会生成连接码。')),
+          if (_error != null) ...<Widget>[
+            const SizedBox(height: AppSpacing.sm),
+            Text(_error!, style: TextStyle(color: theme.colorScheme.error)),
+          ],
+          const SizedBox(height: AppSpacing.sm),
+          Text(widget.hint),
+        ],
+      ),
+      actions: <Widget>[
+        TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: Text(tr('取消'))),
+        FilledButton(onPressed: _submit, child: Text(tr('生成'))),
+      ],
+    );
+  }
 }

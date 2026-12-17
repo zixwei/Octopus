@@ -1641,4 +1641,8 @@ const Map<String, String> kEnglishStrings = <String, String>{
   'API 模型成员只是模型自动应答, 不是本体, ': 'An API model member is only a model auto-reply, not the body, ',
   '不带你的历史会话/任务。': 'and does not bring your history or tasks.',
   '它本来就不是 Gemini 本体连接; 这里也不生成连接码。': 'It was never a Gemini body connection, and no connect code is generated here.',
+  'agent 名字 (必填)': 'Agent name (required)',
+  '填成员名字, 如 xuse': 'Enter the member name, e.g. xuse',
+  '不用选产品, 但名字必填: agent 连上时会自报产品, 界面自动显示。': 'No need to choose a product, but a name is required: the agent reports its product when it connects and the UI shows it automatically. ',
+  'Gemini / Perplexity 本体未支持, 填这两个名字不会生成连接码。': 'The Gemini / Perplexity bodies are not supported; entering either name will not generate a connect code.',
 };

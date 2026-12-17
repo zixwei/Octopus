@@ -3106,20 +3106,29 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
     super.dispose();
   }
 
-  /// 本体未支持硬守卫: 就算绕过指引弹窗直接打开注册弹窗,
-  /// 也不建档案、不生成连接码。
+  /// 本体未支持硬守卫: 按最终 slug/agent_id 判定, 不只看入口
+  /// vendor。通用注册 (vendor=null) 输入 Gemini/Perplexity,
+  /// slug 命中即拦; 已注册分支 (_registeredId) 同样拦, 不直达
+  /// 生成码。显式 vendor 不在目录 (未知) fail-closed 一并拦。
+  /// 空名不算不支持, 由 _register 的名字必填拦, 不发请求。
   bool get _bodyUnsupported =>
-      widget.vendor != null &&
-      (connectableAgentById(widget.vendor!)?.isBodyUnsupported ?? false);
+      isBodyUnsupportedSlug(widget.vendor) ||
+      isBodyUnsupportedSlug(_slug) ||
+      isBodyUnsupportedSlug(_registeredId) ||
+      ((widget.vendor ?? '').trim().isNotEmpty &&
+          !canGenerateConnectCodeFor(vendor: widget.vendor));
 
   Future<void> _register() async {
-    if (_bodyUnsupported) {
-      setState(() => _error = tr('本体未支持: 这里不建成员档案、不生成连接码'));
-      return;
-    }
     final String id = _slug;
     if (id.isEmpty) {
       setState(() => _error = tr('请填写成员名称'));
+      return;
+    }
+    // 发 POST /agents 前按最终 slug 复核 (按钮隐藏之外的第二道)。
+    if (_bodyUnsupported ||
+        !canGenerateConnectCodeFor(
+            vendor: widget.vendor, agentId: id, name: _name.text)) {
+      setState(() => _error = tr('本体未支持: 这里不建成员档案、不生成连接码'));
       return;
     }
     if (kSeedAgentIds.contains(id)) {
@@ -3175,7 +3184,12 @@ class _RegisterAgentDialogState extends ConsumerState<_RegisterAgentDialog> {
   /// subscription_missing 点了像没反应)。云 agent 的正路是连接码:
   /// 兑换即 Active, 不用批准。隧道已连就在弹窗里直接生成。
   Future<void> _makeCode() async {
-    if (_bodyUnsupported) {
+    // 已注册分支也按最终 agent_id 复核, 不直达生成码。
+    if (_bodyUnsupported ||
+        !canGenerateConnectCodeFor(
+            vendor: widget.vendor,
+            agentId: _registeredId,
+            name: _name.text)) {
       setState(() => _codeError = tr('本体未支持: 这里不建成员档案、不生成连接码'));
       return;
     }

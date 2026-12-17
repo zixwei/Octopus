@@ -310,3 +310,75 @@ ConnectableAgentDef? connectableAgentById(String id) {
   }
   return null;
 }
+
+/// 本体未支持守卫的别名 (紧凑形: 小写、去一切非字母数字)。
+/// 自报名/成员名写法不一 (Gemini CLI、Google Gemini、Perplexity AI),
+/// 判定前先压成紧凑形, 与最终 slug/agent_id 同口径。
+const Map<String, String> _bodyUnsupportedAliases = <String, String>{
+  'googlegemini': 'gemini',
+  'geminicli': 'gemini',
+  'perplexityai': 'perplexity',
+};
+
+String _compactSlug(String? raw) =>
+    (raw ?? '').trim().toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
+
+/// 最终 slug/agent_id/名字是否命中本体未支持产品 (Gemini/Perplexity)。
+/// 按紧凑形判定: 等于目录 id/别名, 或以 id 开头 (gemini2、
+/// gemini-agent、perplexity-ai 的 slug 都命中), 分隔符/大小写
+/// 变体绕不过。null/空不命中: 空名由 canGenerateConnectCodeFor
+/// 与各弹窗的名字必填单独 fail-closed, 不在这里误报「不支持」。
+bool isBodyUnsupportedSlug(String? raw) {
+  final String compact = _compactSlug(raw);
+  if (compact.isEmpty) return false;
+  if (_bodyUnsupportedAliases.containsKey(compact)) return true;
+  for (final ConnectableAgentDef def in connectableAgentCatalog) {
+    if (def.isBodyUnsupported && compact.startsWith(_compactSlug(def.id))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+ConnectableAgentDef? _defForVendor(String vendor) {
+  final String compact = _compactSlug(vendor);
+  final String? alias = _bodyUnsupportedAliases[compact];
+  for (final ConnectableAgentDef def in connectableAgentCatalog) {
+    if (_compactSlug(def.id) == compact ||
+        _compactSlug(def.name) == compact ||
+        def.id == alias) {
+      return def;
+    }
+  }
+  return null;
+}
+
+/// 生成连接码的单一入口守卫: 所有入口 (指引弹窗、通用注册弹窗
+/// 含已注册分支、设置页连接码弹窗、批准页待接入成员) 发请求前
+/// 都按最终 vendor/agentId/name/product 调它, 任一命中本体未
+/// 支持即不发请求。fail-closed: 显式给了 vendor 却不在目录里
+/// (未知 vendor) 不放行; vendor/agentId/name/product 全空
+/// (空名自报) 不放行。vendor 为空但名字/slug 明确的通用成员
+/// 照常放行 (如 xuse), 名字命中 Gemini/Perplexity 才拦。
+bool canGenerateConnectCodeFor({
+  String? vendor,
+  String? agentId,
+  String? name,
+  String? product,
+}) {
+  final String v = (vendor ?? '').trim();
+  if (v.isNotEmpty) {
+    final ConnectableAgentDef? def = _defForVendor(v);
+    if (def == null || !def.canGenerateConnectCode) return false;
+  }
+  if (isBodyUnsupportedSlug(agentId) ||
+      isBodyUnsupportedSlug(name) ||
+      isBodyUnsupportedSlug(product)) {
+    return false;
+  }
+  final bool hasIdentity = v.isNotEmpty ||
+      (agentId ?? '').trim().isNotEmpty ||
+      (name ?? '').trim().isNotEmpty ||
+      (product ?? '').trim().isNotEmpty;
+  return hasIdentity;
+}
