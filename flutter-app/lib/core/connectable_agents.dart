@@ -363,7 +363,8 @@ String _compactSlug(String? raw) => _foldUnicode(raw ?? '')
 /// 相邻 `rn` 极易读作 `m` (Gernini 读作 Gemini), 大写 I / 小写
 /// l / 数字 1 同为无点竖笔互混淆 (PerpIexity、Perp1exity、
 /// gemin1)。单字符同形表只处理非 ASCII 码点, 覆盖不到这两类,
-/// 故紧凑形匹配前再折一层: `rn` -> `m`, `l`/`1` -> `i`。
+/// 故紧凑形匹配前再折一层: `rn` -> `m`, `l`/`1` -> `i`,
+/// `0` -> `o` (竖线类 |/¦/｜/❘ 等已在折叠表折 l)。
 /// 候选与目标 (目录 id/名字/别名) 同口径折叠后再比, 合法
 /// rn 名字 (Ernest、Gernot) 折叠后不拼作目标名, 照常放行。
 String _equivalenceFold(String compact) {
@@ -372,7 +373,8 @@ String _equivalenceFold(String compact) {
     final String next = current
         .replaceAll('rn', 'm')
         .replaceAll('l', 'i')
-        .replaceAll('1', 'i');
+        .replaceAll('1', 'i')
+        .replaceAll('0', 'o');
     if (next == current) break;
     current = next;
   }
