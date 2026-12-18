@@ -37,10 +37,21 @@
   永不带值; 凭证走 Hub 密钥库。
 - `connectors` 只声明应用 id (字符串 slug) 与 auth 方式 (`oauth`/
   `api_key`/`none`), 不存凭证; id/auth 错型一律拒绝, 不强转。
-- 凭证不进 manifest: 无论字段名 (`apiKey`/`x-api-key`/`token` 等,
-  任意嵌套) 还是值 (URL userinfo、query 凭证参数、
-  `Authorization: Bearer ...`、`--api-key=...`、`sk-...` 等密钥
-  形状、webhook/签名 URL, 含编码变体) 出现都拒绝安装; 裸 `user:pass@host` 在描述文字里同档拒绝。`${VAR}`/`{{VAR}}` 占位引用、`--api-key-file`/`--token-env` 等 file/env 引用、`?auth=login` 等 auth 动作、`session_timeout`/`session_file` 等 session 元数据与 auth 讨论文字可以。homepage 裸域、logo data URI、keywords 空串一律拒绝 (严格口径)。
+- 凭证不进 manifest (主人 2026-12-18 定案 A, 两层判据): 强形层
+  拦形态明确的凭据值 (已知 vendor 密钥前缀、`sk-` 形、JWT、
+  私钥头、webhook URL、URL userinfo、`Authorization: Bearer ...`、
+  卡号/SSN/IBAN 形、高熵串, 含 base64/hex/百分号编码变体解码后
+  同判), 无论挂在什么名字下; 明确绑定层拦核心凭据主体
+  (`apiKey`/`x-api-key`/`access_token`/`password`/`client_secret`/
+  `session_id` 类) 绑定具体值的形态 (任意嵌套 JSON key、赋值、
+  query 参数、`--api-key=<值>` flag)。主体加元数据尾
+  (`token_count`/`secret_name`/`api_key_file`)、`${VAR}`/`{{VAR}}`
+  占位引用、`?auth=login` 等 auth 动作与 auth 讨论文字可以。
+  已知限制 (定案 A 记录): 描述性英文歧义名 (厂商/生物识别/
+  身份/场所/支付词 + `code`/`key`/`number`, 如 `viber_code`、
+  `heartbeat_code`、`superintendent_key`、`gift_card_number`)
+  不是凭据主体, 绑定普通值时放行; 其值若是强形 (如真实卡号)
+  仍由强形层拒绝。不再以枚举词表扩张追这类兄弟变体。
 - URL 字段 (`homepage`/`repository`/`author.url`/interface 的
   website/privacy/terms) 只许 http/https (repository 另许
   `git@host:path` 与 `ssh://user@host/path`, 用户名不限、永不带密码), 不许 userinfo 与 `javascript:` 等 scheme;
