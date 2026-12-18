@@ -1482,3 +1482,166 @@ def test_b4r51_r57_residuals(client):
     assert r.status_code == 200, r.text
     for ref in leaked:
         assert ref not in r.text
+
+
+def test_b4r51_r57_r1_residuals(client):
+    # Review 6409314076 R51-R1..R57-R1 + legit baseline:
+    # tail/binding/cover judgments are shape-based -- any
+    # word segment + entropy/weak/digit tail on every
+    # separator and entry path, neighborhood checks on
+    # prose-embedded base64 candidates, subject normalization
+    # over all separator spellings, morphology cover pierced
+    # by weak/entropy tails, metric/state phrases judged
+    # whole so trailing values cannot hide. Legit descriptive
+    # compounds, sequential/digit tails, session-cookie
+    # compounds, and descriptive base64 stay accepted.
+    import base64 as _b64
+
+    def enc(text):
+        return _b64.b64encode(text.encode()).decode()
+
+    refs = []
+    for word in ("ladder", "window", "silver", "bucket",
+                 "shadow", "tiger", "passiflora", "monkey"):
+        for tail in ("xqzwkjmp", "kqztvbnm", "9f3k2m8x",
+                     "a1b2c3d4", "xqzwk", "qwerty"):
+            refs.append(f"{word}-{tail}")
+    for sep in (" ", "\t", "_", ".", "/", "--", " - "):
+        refs.append(f"monkey{sep}xqzwkjmp")
+        refs.append(f"ladder{sep}9f3k2m8x")
+    for head in ("api-key", "keychain", "keyring", "keyboard",
+                 "passage", "passway", "session-cookie",
+                 "password-vault"):
+        for tail in ("pudding", "garden", "jelly", "family",
+                     "bucket", "banner", "wedding", "lovely",
+                     "kingly", "banana"):
+            refs.append(f"{head}-{tail}")
+        refs.append(f"{head}-xqzwkjmp")
+    for word in ("monkey", "banana", "ladder", "window",
+                 "silver", "mango", "family", "credential"):
+        for digits in ("1", "12", "123", "12345678"):
+            refs.append(word + digits)
+    for word in ("monkey", "banana", "mango", "family",
+                 "ladder", "secrecy"):
+        for tail in ("9f3k2m8x", "xqzwkjmp", "1234xqzw",
+                     "xqzw1234"):
+            refs.append(word + tail)
+    refs.append("keystone12345678xqzw")
+    for payload in ("password banana", "token hunter2",
+                    "secret mango"):
+        token = enc(payload).rstrip("=")
+        mutated = [
+            token[:5] + "Q" + token[5:],
+            token[:5] + "QQ" + token[5:],
+            token[:5] + token[6] + token[5] + token[7:],
+        ]
+        for form in mutated:
+            refs += [form, f"see {form} here", f"x={form}",
+                     f"({form})"]
+    santa = enc("secret santa gift exchange secret banana")
+    refs += [santa, f"see {santa} here"]
+    rows = [_row("fast", 0.5, account_ref=r) for r in refs]
+    notes = []
+    for sep in (" ", "_", ".", "/", "--", "\t", ":"):
+        notes.append(f"pass{sep}word garden ok")
+        notes.append(f"pass{sep}word window ok")
+    for subject in ("pass phrase", "pass code", "api key",
+                    "secret key", "access token",
+                    "client secret"):
+        notes.append(f"{subject} window ok")
+        notes.append(f"{subject} garden ok")
+    for subject in ("secret", "password", "token"):
+        for filler in ("value", "code", "word"):
+            for value in ("banana", "window", "garden"):
+                notes.append(
+                    f"{subject} {filler} {filler} {value}")
+    notes += ["secret value\nbanana", "secret\nvalue\nbanana",
+              "password\nis\nbanana"]
+    notes += [
+        "token count is 42 banana",
+        "token count is 42 window",
+        "token count is 42 xqzwkjmp",
+        "password length is 12 banana",
+        "password length is 12 window",
+        "auth latency is 120ms banana",
+        "auth latency is 120ms window",
+        "password age is 90 days banana",
+        "auth attempts is 3 window",
+        "token refresh count is 7 banana",
+        "session timeout is 30 minutes window",
+        "auth is down window",
+        "password was reset window",
+        "token was refreshed ladder",
+    ]
+    token = enc("password banana").rstrip("=")
+    mutated = token[:5] + "Q" + token[5:]
+    notes += [f"see {mutated} here", f"x={mutated}"]
+    rows += [_row("fast", 0.5, note=n) for n in notes]
+    for i in range(0, len(rows), 100):
+        out = quota_sync.sync("tenant-a", rows[i:i + 100])
+        assert out["synced"] == 0, out
+        assert len(out["rejected"]) == len(rows[i:i + 100]), out
+    good = [
+        "monkey-schedule", "monkey-00000000", "monkey-11111111",
+        "monkey-12345678", "monkey-abcdefgh", "ladder-schedule",
+        "ladder-12345678", "ladder-abcdefgh", "keyboard-qwerty",
+        "keyboard-layout", "account12345678",
+        "customer12345678", "production12345678",
+        "credentials12345678", "bearertoken12345678",
+        "passwordmanager12345678", "keychain12345678",
+        "tokenizer123", "auth0", "oauth2", "myauth0",
+    ]
+    for head in ("password-vault", "key-rotation",
+                 "secret-scanning", "token-budget",
+                 "password-manager", "secret-santa",
+                 "auth-settings", "credential-vault",
+                 "token-signing", "password-policy",
+                 "session-cookie", "keychain",
+                 "keyring", "keyboard", "passway", "passage"):
+        for tail in ("abcdefgh", "12345678", "report",
+                     "schedule", "policy", "settings",
+                     "document", "note"):
+            good.append(f"{head}-{tail}")
+    good += [f"session-cookie-{tail}" for tail in
+             ("secret", "token")]
+    # api-key descriptive tails only: api-key-secret /
+    # 12345678 / abcdefgh are ruled safe-side rejections.
+    good += [f"api-key-{tail}" for tail in
+             ("report", "schedule", "policy", "settings",
+              "document", "note", "rotation")]
+    for payload in ("session timeout warning",
+                    "password policy document",
+                    "secret santa gift exchange",
+                    "token budget 5000 exceeded",
+                    "auth latency improved"):
+        good.append(enc(payload))
+        good.append("see " + enc(payload) + " here")
+    good.append("x" + enc("password reset instructions"))
+    good_rows = [_row("fast", 0.5, account_ref=g) for g in good]
+    for i in range(0, len(good_rows), 100):
+        out = quota_sync.sync("tenant-a", good_rows[i:i + 100])
+        assert out["synced"] == len(good_rows[i:i + 100]), out
+    for note in (
+            "password age is 90 days", "auth attempts is 3",
+            "token refresh count is 7", "auth is down",
+            "auth is up", "password was reset",
+            "token was refreshed", "token count is 42",
+            "password length is 12", "auth latency is 120ms",
+            "session timeout is 30 minutes",
+            "secret value report", "secret value policy",
+            "secret value document", "secret value schedule",
+            "secret value note", "secret value settings",
+            "secret value value report", "secret garden party",
+            "cookie consent banner text",
+            "keyboard layout qwerty"):
+        out = quota_sync.sync(
+            "tenant-a", [_row("fast", 0.5, note=note)])
+        assert out["synced"] == 1, (note, out)
+    leaked = ["ladder-xqzwkjmp", "monkey123", "api-key-pudding",
+              "keychain-banana", mutated]
+    for ref in leaked:
+        _insert_raw(ref, 0.5)
+    r = client.get("/dispatch/quota", headers=ADMIN)
+    assert r.status_code == 200, r.text
+    for ref in leaked:
+        assert ref not in r.text
