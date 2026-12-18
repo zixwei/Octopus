@@ -33,10 +33,15 @@ whitespace escapes / brace-escape / hex-escape to fixpoint),
 category-driven wildcard compact (all L*/M*/non-ASCII N*,
 Han-range exemption), wildcard budgets (mj zero, long targets
 at most three) with separator-segment anchoring, split-stream
-decode-inspect with re-padding, round-trip candidate
-plausibility (re-encoding a decoded payload must reproduce
-its token up to padding, so the English phrase journey end
-stays legal while canonical bWo still blocks) and non-ASCII
+decode-inspect with re-padding and forgiving decode
+(padding- and discarded-trailing-bit-tolerant, modelling the
+consumer decoder, so non-canonical bWp blocks like bWo),
+candidate plausibility by token shape (a candidate whose
+groups are all ordinary-word-shaped -- alphabetic, vowel-
+bearing, lower or Capitalised -- is English text, not an
+encoding, so ends / journey end stay legal; the same rule
+applies to content, filenames and decoded payloads) and
+non-ASCII
 payloads re-entering the pipeline, adjacent-component path
 fold, symlinked-directory walk.
 Registered bounded residuals: base64 nesting depth 4 (recursion
@@ -360,12 +365,30 @@ def _decode_escapes(text):
     family: \uXXXX, the one-letter whitespace/control escapes
     and \/ / \", plus \u{...} and \xHH) so an escaped
     spelling scans as the character a JSON/JS consumer would
-    read. A literal double
-    backslash is protected by a placeholder (restored by
-    _normalize after the fixpoint loop), so JSON-escaped
-    backslash text does not decode. Surrogate pairs join."""
+    read. Consumer model, one rule for every spelling family
+    (B4-3-R3): separator escapes (the one-letter whitespace/
+    control family and its \u / \x / percent / HTML
+    spellings) decode through every layer to fixpoint, so
+    \\n, \u005cn, %5cn, %255cn and &#92;n all reach the
+    newline a second consumer layer would read, at layer 2
+    and layer 3 alike. A doubly-escaped letter-producing
+    escape is literal text mentioning an escape and stays
+    legal (\\u006d\\u006a), protected by a placeholder
+    restored by _normalize after the fixpoint loop; only the
+    outermost letter escape decodes. Surrogate pairs join."""
     def repl(match):
         if match.group(0) == "\\\\":
+            rest = text[match.end():]
+            if rest[:1] in ("n", "t", "r", "b", "f", "/", '"', "\\") or re.match(
+                r"(?i)u(?:\{0*5c\}|005c|000[89a-d]|002[2f])"
+                r"|x(?:5c|09|0[89a-d]|2[2f])",
+                rest,
+            ):
+                # Escaped backslash feeding a separator escape:
+                # emit one backslash and let the fixpoint loop
+                # decode the separator on the next pass, exactly
+                # as the \u005c / %5c spellings already did.
+                return "\\"
             return _ESCAPED_BACKSLASH
         if match.group(4):
             return _JSON_ESCAPES[match.group(4)]
@@ -387,9 +410,15 @@ def _decode_escapes(text):
 def _normalize(text):
     """Unified scan-normalisation pipeline (fixed order).
 
-    decode (HTML entities + percent, bounded, idempotent) ->
-    NFKC -> NFD combining-mark strip (m + U+0301 scans as m) ->
-    format/zero-width drop -> homoglyph fold. Fullwidth,
+    decode (HTML entities + percent + backslash escapes,
+    bounded fixpoint, separator escapes through every layer;
+    see _decode_escapes for the consumer model) -> NFKC ->
+    NFD combining-mark strip (m + U+0301 scans as m) ->
+    format/zero-width drop -> homoglyph fold. Every later
+    view (compact, leet, rot13, decode-inspect) is taken over
+    this normalised text, never over raw text: rot13 of raw
+    text corrupts an escape (\n -> \a) before it can decode
+    (B4-3-R1). Fullwidth,
     zero-width-split, homoglyph, Greek-mu and combining-mark
     spellings scan the same as the plain token. This aggressive
     view is for scans only; doc pin identity is conservative
@@ -721,19 +750,25 @@ def _mj_compact(text):
     short mj formed across a separator only blocks when the
     m side is a whole m-spelling segment (m.j, rn.j), so
     team json / return.json stay legal while punctuation
-    splits of the token itself still block."""
+    splits of the token itself still block. Segment texts are
+    the whole segment each character belongs to, with each
+    character's offset inside it, so phrase anchoring can
+    tell the exact word segments mid / journey from leet or
+    fragment segments (m1 / dj0urn3y, mi / djourney)."""
     normalized = _normalize(text).replace(
         "runway-midjourney-connect", ""
     )
     out = []
     boundaries = []
-    seg_texts = []
+    seg_ids = []
+    seg_offsets = []
+    segments = []
     pending = 0
-    segment = []
+    segment = None
     for ch in normalized.lower():
         if ch.isspace():
             pending = 2
-            segment = []
+            segment = None
             continue
         if ch.isascii() and ch.isalnum():
             keep = ch
@@ -743,15 +778,19 @@ def _mj_compact(text):
             keep = _WILDCARD
         else:
             pending = max(pending, 1)
-            segment = []
+            segment = None
             continue
+        if segment is None:
+            segment = []
+            segments.append(segment)
+        seg_offsets.append(len(segment))
         segment.append(keep)
         out.append(keep)
         boundaries.append(pending if len(out) > 1 else 0)
-        seg_texts.append(segment)
+        seg_ids.append(len(segments) - 1)
         pending = 0
     compact = "".join(out)
-    seg_texts = ["".join(seg) for seg in seg_texts]
+    seg_texts = ["".join(segments[i]) for i in seg_ids]
     # The one legal mention, in compact form, with its boundary
     # flags removed in step.
     legal = "runwaymidjourneyconnect"
@@ -764,7 +803,10 @@ def _mj_compact(text):
         seg_texts = (
             seg_texts[:start] + seg_texts[start + len(legal):]
         )
-    return normalized, compact, boundaries, seg_texts
+        seg_offsets = (
+            seg_offsets[:start] + seg_offsets[start + len(legal):]
+        )
+    return normalized, compact, boundaries, seg_texts, seg_offsets
 
 
 def _char_closure(ch):
@@ -804,47 +846,79 @@ _MAX_WILDCARDS = 3
 
 
 def _match_at(compact, i, target, j, wild=0, boundaries=None,
-              strict=False, started=False):
+              strict=False, started=False, crossed=False,
+              transformed=False):
+    """Per-character mixed-transform match. A whitespace
+    boundary inside the match is crossed, not fatal: the
+    separator join composes with leet / rot13 / wildcard /
+    rn folds (B4-3-R2), so m1<LF>dj0urn3y and zvq wbhearl
+    block. The one exemption is the plain exact phrase: a
+    match that crosses whitespace with every character exact
+    and untransformed is the word phrase mid journey, which
+    _contains_pattern anchors segment-exactly; here it simply
+    does not count as a transformed token."""
     if wild > _MAX_WILDCARDS:
         return False
     if j == len(target):
-        return True
+        return strict or transformed or not crossed
     if i >= len(compact):
         return False
-    if started and not strict and boundaries and boundaries[i] == 2:
-        return False
+    if started and boundaries and boundaries[i] == 2:
+        crossed = True
     # "m" may be spelled as the visual pair rn, or ea after
     # rot13 (rn+rot13 / rn+leet+rot13 compositions); each half
     # may itself be a homoglyph wildcard.
     if target[j] == "m" and i + 1 < len(compact):
-        if strict or not boundaries or boundaries[i + 1] != 2:
-            for a, b in (("r", "n"), ("e", "a")):
-                pair_wild = (
-                    (compact[i] == _WILDCARD)
-                    + (compact[i + 1] == _WILDCARD)
+        for a, b in (("r", "n"), ("e", "a")):
+            pair_wild = (
+                (compact[i] == _WILDCARD)
+                + (compact[i + 1] == _WILDCARD)
+            )
+            pair_crossed = crossed or bool(
+                boundaries and boundaries[i + 1] == 2
+            )
+            if (
+                _char_matches(compact[i], a)
+                and _char_matches(compact[i + 1], b)
+                and _match_at(
+                    compact, i + 2, target, j + 1,
+                    wild + pair_wild, boundaries, strict, True,
+                    pair_crossed, True,
                 )
-                if (
-                    _char_matches(compact[i], a)
-                    and _char_matches(compact[i + 1], b)
-                    and _match_at(
-                        compact, i + 2, target, j + 1,
-                        wild + pair_wild, boundaries, strict, True,
-                    )
-                ):
-                    return True
+            ):
+                return True
     return _char_matches(compact[i], target[j]) and _match_at(
         compact, i + 1, target, j + 1,
         wild + (compact[i] == _WILDCARD), boundaries, strict, True,
+        crossed, transformed or compact[i] != target[j],
     )
 
 
 def _contains_pattern(view, target, start=None, boundaries=None,
-                      seg_texts=None, strict=False):
+                      seg_texts=None, seg_offsets=None,
+                      strict=False, phrase_ok=False,
+                      short_segment_max=None):
     starts = range(len(view) - len(target) + 1) if start is None else [start]
     budget = 0 if len(target) <= 2 else _MAX_WILDCARDS
 
     def ok(s):
         if s < 0 or s + len(target) > len(view):
+            return False
+        if (
+            len(target) <= 2
+            and short_segment_max is not None
+            and seg_texts
+            and len(seg_texts[s]) > short_segment_max
+        ):
+            # Short-target anchoring by transformation depth
+            # (B4-5-R2): a transformed-view mj (rot13 zw, rn
+            # fold) only counts when the segment itself is
+            # the short obfuscated token (zw, zwl, rnj, xzwy);
+            # a zw substring inside a long alphanumeric
+            # segment (the base64 token dGhlIGpvdXJuZXkgZW5k,
+            # learn journey rn-folded) is not an mj token.
+            # Direct plain mj and decoded-payload mj keep
+            # substring matching (mjy, amj, xmjy block).
             return False
         if not strict and boundaries:
             inside = boundaries[s + 1:s + len(target)]
@@ -857,7 +931,38 @@ def _contains_pattern(view, target, start=None, boundaries=None,
                 ):
                     return False
             elif any(kind == 2 for kind in inside):
-                return False
+                # Separator join composes with the leet / rot13
+                # fold already applied to this view (B4-3-R2):
+                # a whitespace split blocks unless it is the
+                # exact plain word phrase, anchored on whole
+                # word segments mid / journey(s) in the
+                # untransformed view. Leet segments (m1d,
+                # j0urney), fragment segments (mi, djourney)
+                # and transformed views never earn the phrase
+                # exemption.
+                ws = [
+                    k for k in range(1, len(target))
+                    if boundaries[s + k] == 2
+                ]
+                if (
+                    phrase_ok
+                    and len(ws) == 1
+                    and seg_texts
+                    and seg_offsets
+                    and seg_texts[s] == "mid"
+                    and seg_texts[s + ws[0]]
+                    in ("journey", "journeys")
+                    and seg_offsets[s + ws[0]] == 0
+                    and target == (
+                        "midjourney"
+                        if seg_offsets[s] == 0
+                        else "idjourney"
+                        if seg_offsets[s] == 1
+                        else ""
+                    )
+                ):
+                    # Exact plain word phrase: not a token.
+                    return False
         wild = 0
         for k in range(len(target)):
             if view[s + k] == _WILDCARD:
@@ -870,7 +975,8 @@ def _contains_pattern(view, target, start=None, boundaries=None,
 
 
 def _mj_token_present(compact, targets=("midjourney", "idjourney", "mj"),
-                      boundaries=None, seg_texts=None, strict=False):
+                      boundaries=None, seg_texts=None,
+                      seg_offsets=None, strict=False):
     # Coherent whole-string transform compositions: leet fold
     # and rot13 commute, so every sequence reduces to one of
     # four views; the rn->m visual fold may be inserted at any
@@ -891,7 +997,10 @@ def _mj_token_present(compact, targets=("midjourney", "idjourney", "mj"),
             for target in targets:
                 if _contains_pattern(
                     view, target, boundaries=boundaries,
-                    seg_texts=seg_texts, strict=strict,
+                    seg_texts=seg_texts, seg_offsets=seg_offsets,
+                    strict=strict,
+                    phrase_ok=not strict,
+                    short_segment_max=4 if rot else None,
                 ):
                     return True
                 start = 0
@@ -902,6 +1011,7 @@ def _mj_token_present(compact, targets=("midjourney", "idjourney", "mj"),
                     folded = view[:pos] + "m" + view[pos + 2:]
                     folded_boundaries = None
                     folded_segs = None
+                    folded_offsets = None
                     if boundaries:
                         folded_boundaries = (
                             boundaries[:pos + 1] + boundaries[pos + 2:]
@@ -910,11 +1020,19 @@ def _mj_token_present(compact, targets=("midjourney", "idjourney", "mj"),
                         folded_segs = (
                             seg_texts[:pos + 1] + seg_texts[pos + 2:]
                         )
+                    if seg_offsets:
+                        folded_offsets = (
+                            seg_offsets[:pos + 1]
+                            + seg_offsets[pos + 2:]
+                        )
                     for k, ch in enumerate(target):
                         if ch == "m" and _contains_pattern(
                             folded, target, pos - k,
                             boundaries=folded_boundaries,
-                            seg_texts=folded_segs, strict=strict,
+                            seg_texts=folded_segs,
+                            seg_offsets=folded_offsets,
+                            strict=strict,
+                            short_segment_max=4,
                         ):
                             return True
                     start = pos + 2
@@ -943,20 +1061,36 @@ def _is_text_candidate(decoded):
     )
 
 
-def _b64_round_trips(stripped, blob):
-    """Candidate plausibility (B4-5-R): a decoded payload only
-    counts as an encoding of its token when re-encoding the
-    payload reproduces the token up to padding. Canonical
-    forms (bWo for mj, split bWlk am91 cm5l eQ) round-trip;
-    substring accidents do not -- the English word end
-    lenient-decodes to zw (rot13 of mj) only through non-zero
-    discarded trailing bits, and its canonical encoding is
-    enc, so journey end / journeys end stay legal. Standard
-    and urlsafe alphabets both count, matching the two token
-    readings below."""
-    return stripped in (
-        base64.b64encode(blob).decode("ascii").rstrip("="),
-        base64.urlsafe_b64encode(blob).decode("ascii").rstrip("="),
+def _word_shaped(group):
+    """Ordinary-word token shape: alphabetic, vowel-bearing,
+    lower or Capitalised (ends, journey, Journey). Such a
+    group is English text, not an encoding fragment."""
+    return (
+        group.isalpha()
+        and any(ch in "aeiouAEIOU" for ch in group)
+        and (
+            group.islower()
+            or (group[:1].isupper() and group[1:].islower())
+        )
+    )
+
+
+def _encoding_plausible(groups):
+    """Candidate plausibility (B4-5-R1/R2), one rule for
+    content, filenames and decoded payloads: decode is
+    forgiving (padding-tolerant and discarded-trailing-bit-
+    tolerant, modelling the consumer decoder, so bWp blocks
+    exactly like canonical bWo), and the false-positive
+    defence sits on token shape, not canonicality -- a
+    candidate whose groups are all ordinary-word-shaped is
+    not decoded at all, so ends (which lenient-decodes to
+    zwl, rot13 of mjy), end, journey end and the whole
+    journey/end/home pair family stay legal, while every
+    encoding-shaped token (mixed case, digits, symbols,
+    padding, consonant clusters) is decoded and rescanned."""
+    joined = "".join(groups).strip("=")
+    return not _word_shaped(joined) and not all(
+        _word_shaped(group.strip("=")) for group in groups
     )
 
 
@@ -965,38 +1099,47 @@ def _decoded_candidates(text):
     boundaries: group-aligned substrings of the separator-split
     stream, so base64/hex split by space, newline, dot, comma,
     slash, hyphen, colon or underscore reconstructs exactly.
-    The concatenated stream is re-padded to a multiple of four
-    before decoding, so the unpadded canonical form (split
+    Pipeline order is fixed (B4-3-R1): _normalize first
+    (percent/HTML/escape layers to fixpoint), then the rot13
+    view over the normalised text -- never rot13 over raw
+    text, which corrupts an escape (\\n -> \\a) before it
+    can decode, so rot13-of-base64 split by a JSON escape and
+    escape-of-rot13 spellings reconstruct like the literal
+    forms. The concatenated stream is re-padded to a multiple
+    of four before decoding, so the unpadded form (split
     bWlk am91 cm5l eQ, mj form bW o) decodes the same as the
-    padded form (B4-1). Every base64 candidate must also pass
-    the round-trip plausibility criterion above (B4-5-R); hex
-    is canonical by construction (re-encoding reproduces the
-    token up to case). The whole text is also tried
-    rot13-first (rot13-of-base64), and _normalize runs first
-    (percent/HTML-entity/escape layers, including the JSON
-    whitespace escapes of B4-3-R, so a JSON string value
-    split by an escaped newline reconstructs the same as one
-    split by a literal newline)."""
+    padded form (B4-1); leading/extra padding is stripped
+    (forgiving decode, B4-5-R1) while an interior = stays a
+    registered residual. Standard and urlsafe alphabets both
+    count, each also as split streams. Every base64 candidate
+    must pass the token-shape plausibility criterion above
+    (B4-5-R2); hex is canonical by construction."""
     seen = set()
-    for variant in (text, codecs.decode(text, "rot13")):
+    normalized_once = _normalize(text)
+    for variant in (text, codecs.decode(normalized_once, "rot13")):
         normalized = _normalize(variant)
         streams = []
         streams.append((
             [g for g in re.split(r"[^A-Za-z0-9+/=]+", normalized) if g],
-            "b64",
+            "b64", False,
         ))
         # Slash/plus are ambiguous: data in one reading,
         # separator in the other. Try both readings.
         streams.append((
             [g for g in re.split(r"[^A-Za-z0-9=]+", normalized) if g],
-            "b64",
+            "b64", False,
+        ))
+        # Urlsafe alphabet as data, other separators split.
+        streams.append((
+            [g for g in re.split(r"[^A-Za-z0-9\-_=]+", normalized) if g],
+            "b64", True,
         ))
         hex_text = re.sub(r"0[xX](?=[0-9a-fA-F])", "", normalized)
         streams.append((
             [g for g in re.split(r"[^0-9a-fA-F]+", hex_text) if g],
-            "hex",
+            "hex", False,
         ))
-        for groups, kind in streams:
+        for groups, kind, urlsafe in streams:
             for i in range(len(groups)):
                 acc = ""
                 for j in range(i, len(groups)):
@@ -1005,20 +1148,25 @@ def _decoded_candidates(text):
                         break
                     blob = None
                     if kind == "b64":
-                        stripped = acc.rstrip("=")
+                        stripped = acc.strip("=")
                         if len(stripped) < 3 or len(stripped) % 4 == 1:
                             continue
                         if "=" in stripped:
                             continue
-                        try:
-                            blob = base64.b64decode(
-                                stripped
-                                + "=" * (-len(stripped) % 4),
-                                validate=True,
-                            )
-                        except (binascii.Error, ValueError):
+                        if not _encoding_plausible(groups[i:j + 1]):
                             continue
-                        if not _b64_round_trips(stripped, blob):
+                        try:
+                            padded = (
+                                stripped
+                                + "=" * (-len(stripped) % 4)
+                            )
+                            if urlsafe:
+                                blob = base64.urlsafe_b64decode(padded)
+                            else:
+                                blob = base64.b64decode(
+                                    padded, validate=True
+                                )
+                        except (binascii.Error, ValueError):
                             continue
                     else:
                         if len(acc) < 4 or len(acc) % 2:
@@ -1039,10 +1187,15 @@ def _decoded_candidates(text):
                         seen.add(decoded)
                         yield decoded
         # Urlsafe / hyphen-underscore tokens as single units,
-        # down to the 3-character unpadded mj form (bWo).
+        # down to the 3-character unpadded mj form (bWo),
+        # forgiving on leading/extra padding.
         for token in re.findall(r"[A-Za-z0-9+/_=-]{3,}", normalized):
             stripped = token.strip("=")
-            if len(stripped) % 4 == 1:
+            if len(stripped) < 3 or len(stripped) % 4 == 1:
+                continue
+            if "=" in stripped:
+                continue
+            if not _encoding_plausible([stripped]):
                 continue
             try:
                 blob = base64.urlsafe_b64decode(
@@ -1051,8 +1204,6 @@ def _decoded_candidates(text):
                 decoded = blob.decode("utf-8")
             except (binascii.Error, ValueError, UnicodeDecodeError):
                 continue
-            if not _b64_round_trips(stripped, blob):
-                continue
             if _is_text_candidate(decoded) and decoded not in seen:
                 seen.add(decoded)
                 yield decoded
@@ -1060,12 +1211,15 @@ def _decoded_candidates(text):
 
 def _assert_no_mj_text(text, label, depth=0,
                        targets=("midjourney", "idjourney", "mj")):
-    normalized, compact, boundaries, seg_texts = _mj_compact(text)
+    normalized, compact, boundaries, seg_texts, seg_offsets = (
+        _mj_compact(text)
+    )
     # Decoded payloads scan strict: an encoding layer removes
     # the innocent-phrase excuse, so b64("mid journey") blocks
     # even though the plain phrase is legal.
     assert not _mj_token_present(
-        compact, targets, boundaries, seg_texts, strict=depth > 0
+        compact, targets, boundaries, seg_texts, seg_offsets,
+        strict=depth > 0,
     ), label
     assert not re.search(
         r"(mj|midjourney)[a-z0-9-]*\.[a-z]{2,}\b",
@@ -1139,12 +1293,20 @@ def _component_starts_journey(compact):
 
 def _assert_no_mj_template(name, raw, label=None):
     label = label or name
-    # Full relative path: every component (directory names
-    # included) plus the joined path for tokens split across
-    # components (mid/journey/...). Joined scan uses the long
-    # targets only, so a harmless team/json boundary is not a
-    # false mj.
-    parts = [part for part in re.split(r"[/\\]", name) if part]
+    # Filenames run the same _normalize pipeline as content
+    # (B4-3-R4): one entry, one pipeline. The name is
+    # normalised before component splitting, so an escape in
+    # a filename (m\\nj.json, m\\tj.json, templates/m\\nj/x.json)
+    # decodes to the separator a consumer would read instead
+    # of being destroyed by the backslash split, and the
+    # whole joined path scans with every target -- segment
+    # anchoring keeps a harmless team/json boundary legal,
+    # and token-shape plausibility keeps ends.json legal
+    # while bWp.json blocks.
+    normalized_name = _normalize(name)
+    parts = [
+        part for part in re.split(r"[/\\]", normalized_name) if part
+    ]
     for part in parts:
         _assert_no_mj_text(part, label)
     # Token split across adjacent components, generalised: a
@@ -1159,9 +1321,7 @@ def _assert_no_mj_template(name, raw, label=None):
             _component_is_m(left)
             and _component_starts_journey(right)
         ), label
-    _assert_no_mj_text(
-        name, label, targets=("midjourney", "idjourney")
-    )
+    _assert_no_mj_text(name, label)
     texts = [raw.decode("utf-8", errors="ignore")]
     if b"\x00" in raw:
         texts.append(raw.decode("utf-16", errors="ignore"))
@@ -1589,6 +1749,156 @@ _TEMPLATE_MUTATIONS = (
 )
 
 
+
+# --- B4-3-R / B4-5-R families (review 6407606976, fix list
+# 7835682598): composition siblings, generated so every
+# discarded-bit / split-position variant is pinned, not just
+# the named examples. ---
+def _discarded_bit_variants(payload):
+    """Every forgiving-decode spelling of a payload: the last
+    base64 character's discarded trailing bits vary freely."""
+    token = base64.b64encode(payload).decode("ascii").rstrip("=")
+    discarded = len(token) * 6 - len(payload) * 8
+    alphabet = (
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        "abcdefghijklmnopqrstuvwxyz0123456789+/"
+    )
+    base = alphabet.index(token[-1]) & ~((1 << discarded) - 1)
+    return [
+        token[:-1] + alphabet[base + i]
+        for i in range(1 << discarded)
+    ]
+
+
+_TEMPLATE_MUTATIONS += tuple(
+    # B4-3-R1: rot13-of-base64 split by each one-letter JSON
+    # escape; rot13-of-hex split by \n; escape-of-rot13 in
+    # \u and percent spellings.
+    [
+        (
+            "image.json",
+            b'{"x":"oJyx\\' + esc + b'nz91pz5yrD"}',
+        )
+        for esc in (b"n", b"t", b"r", b"b", b"f", b"/", b'"')
+    ]
+    + [
+        (
+            "image.json",
+            b'{"x":"'
+            + codecs.decode(
+                "6d69646a6f75726e6579", "rot13"
+            )[:8].encode()
+            + br"\n"
+            + codecs.decode(
+                "6d69646a6f75726e6579", "rot13"
+            )[8:].encode()
+            + b'"}',
+        ),
+        (
+            "image.json",
+            "".join(
+                f"\\u{ord(ch):04x}" for ch in "oJyxnz91pz5yrD"
+            ).encode(),
+        ),
+        (
+            "image.json",
+            "".join(
+                f"%{ord(ch):02x}" for ch in "oJyxnz91pz5yrD"
+            ).encode(),
+        ),
+    ]
+    # B4-3-R2: leet spelling split by a separator at every
+    # position (space), plus newline/tab/underscore and the
+    # JSON-escaped form.
+    + [
+        ("image.json", ("m1dj0urn3y"[:i] + " "
+                        + "m1dj0urn3y"[i:]).encode())
+        for i in range(1, len("m1dj0urn3y"))
+    ]
+    + [
+        ("image.json", b"m1\ndj0urn3y"),
+        ("image.json", b"m1\tdj0urn3y"),
+        ("image.json", b"m1_dj0urn3y"),
+        ("image.json", br'{"x":"m1\ndj0urn3y"}'),
+        ("image.json", b"m1d journey"),
+        ("image.json", b"mid j0urney"),
+    ]
+    # B4-3-R3: double- and triple-layer separator spellings,
+    # split-base64 and m..j forms, every spelling family.
+    + [
+        ("image.json", b'{"x":"bWlk' + sep + b"am91" + sep
+         + b"cm5l" + sep + b'eQ"}')
+        for sep in (
+            br"\\n", br"\u005cn", b"%5cn", b"%255cn",
+            b"&#92;n", br"\\u005cn", br"\\\\n",
+            b"%25255cn", b"&#92;&#92;n",
+        )
+    ]
+    + [
+        ("image.json", b'{"x":"m' + sep + b'j"}')
+        for sep in (
+            br"\\n", br"\u005cn", b"%5cn", b"%255cn",
+            b"&#92;n", br"\\u005cn", br"\\\\n",
+            b"%25255cn", b"&#92;&#92;n",
+        )
+    ]
+    # B4-3-R4: filename entry path runs the same pipeline --
+    # one-letter, \u, percent and double-layer filename
+    # escapes, directory component included.
+    + [
+        (r"m\nj.json", b"{}"),
+        (r"m\tj.json", b"{}"),
+        (r"m\rj.json", b"{}"),
+        (r"templates/m\nj/x.json", b"{}"),
+        (r"m\u006a.json", b"{}"),
+        ("m%5cnj.json", b"{}"),
+        (r"m\\nj.json", b"{}"),
+        ("bWp.json", b"{}"),
+    ]
+    # B4-5-R1: every non-canonical discarded-bit sibling of
+    # mj / midjourney! / amj! / xmjy / use mj!, unsplit and
+    # split; mj siblings also as filenames and nested JSON.
+    + [
+        ("image.json", variant.encode())
+        for payload in (
+            b"mj", b"midjourney!", b"amj!", b"xmjy", b"use mj!",
+        )
+        for variant in _discarded_bit_variants(payload)
+    ]
+    + [
+        (
+            "image.json",
+            (variant[:2] + " " + variant[2:]).encode(),
+        )
+        for payload in (
+            b"mj", b"midjourney!", b"amj!", b"xmjy", b"use mj!",
+        )
+        for variant in _discarded_bit_variants(payload)
+    ]
+    + [
+        (variant + ".json", b"{}")
+        for variant in _discarded_bit_variants(b"mj")
+    ]
+    + [
+        ("image.json", b'{"a":"bWp"}'),
+        ("image.json", b'{"a":{"b":"bWp"}}'),
+        # Urlsafe alphabet, standard alphabet, split forms.
+        ("image.json", b"Pz8_bWo"),
+        ("image.json", b"Pz8/bWo"),
+        ("image.json", b"Pz8_ bWo"),
+        ("image.json", b"Pz8/ bWo"),
+        # Extra / leading padding (forgiving decode).
+        ("image.json", b"=bWo"),
+        ("image.json", b"bWo==="),
+        ("image.json", b"==bWp=="),
+        ("image.json", b"=bWp="),
+        # Direct short tokens still block.
+        ("image.json", b"mj"),
+        ("image.json", b"zw"),
+    ]
+)
+
+
 def test_variant_matrix_mutations_blocked_legal_passes():
     doc = _read_doc()
     blocked = 0
@@ -1698,7 +2008,7 @@ def test_variant_matrix_mutations_blocked_legal_passes():
         "intern return journey", "team json",
         # B4-5-R: common English phrases whose substrings
         # lenient-decode to zw/mj only through non-canonical
-        # trailing bits must pass (round-trip criterion).
+        # trailing bits must pass (token-shape plausibility).
         "journey end", "journeys end", "journey home",
         "long journey",
     ):
@@ -1719,3 +2029,47 @@ def test_variant_matrix_mutations_blocked_legal_passes():
     _assert_no_mj_template(
         "image.json", b'{"x":"mid\\tjourney"}'
     )
+    # B4-3-R3 legal side: a doubly-escaped letter escape is
+    # literal text mentioning an escape (pinned above in
+    # \u form).
+    # B4-3-R2 legal side: the exact plain word phrase, any
+    # case, plural journey.
+    for legal_text in ("Mid Journey", "mid journeys"):
+        _assert_no_mj_template(
+            "image-gen.json", legal_text.encode(), legal_text
+        )
+    # B4-5-R2 legal sweep: the full journey/end/home/second/
+    # friend/weekend/send/beyond/long/safe/happy/dream/
+    # stream/team/mid pair sweep at zero false-blocks, plus
+    # the named ends-family singles and base64 of an ordinary
+    # phrase containing end.
+    _legal_words = (
+        "journey", "end", "home", "second", "friend",
+        "weekend", "send", "beyond", "long", "safe", "happy",
+        "dream", "stream", "team", "mid",
+    )
+    for _a in _legal_words:
+        _assert_no_mj_template(
+            "image-gen.json", _a.encode(), _a
+        )
+        for _b in _legal_words:
+            _pair = f"{_a} {_b}"
+            _assert_no_mj_template(
+                "image-gen.json", _pair.encode(), _pair
+            )
+    for legal_text in (
+        "ends", "journeys ends", "endx", "e n d s", "the ends",
+    ):
+        _assert_no_mj_template(
+            "image-gen.json", legal_text.encode(), legal_text
+        )
+    _assert_no_mj_template(
+        "image.json", base64.b64encode(b"the journey end")
+    )
+    # B4-3-R4 / B4-5-R2 legal filenames.
+    for legal_name in (
+        "journey.json", "weekend.json", "team.json",
+        "return.json", "ends.json",
+    ):
+        _assert_no_mj_template(legal_name, b"{}", legal_name)
+
