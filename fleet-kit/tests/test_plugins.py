@@ -1361,9 +1361,12 @@ def test_decision_a_explicit_binding_blocks():
 
 
 def test_decision_a_descriptive_ambiguity_passes_recorded():
-    # Round-8 FAIL B1-B5 named variants, reclassified by
-    # decision A: descriptive names with ordinary values pass.
-    # B2 loanwords pass too (no frequency dictionary any more).
+    # Round-8 FAIL B1-B5 named variants under B2-R21: a
+    # phrase tail (code/key) bound to a value defaults to a
+    # credential subject whatever the descriptive head, so
+    # these refuse; the same heads with a non-phrase tail
+    # (value) and B5 number compounds pass with ordinary
+    # values. B2 loanwords pass as value heads too.
     heads = (
         # B1 vendor / derived proper names
         "viber", "grammarly", "feedly", "matrix", "cisco", "ibm",
@@ -1392,10 +1395,13 @@ def test_decision_a_descriptive_ambiguity_passes_recorded():
         "pampas", "outback",
     )
     good = []
+    bad = []
     for head in heads:
-        for tail in ("code", "key", "value"):
-            good.append(manifest(
+        for tail in ("code", "key"):
+            bad.append(manifest(
                 description=f"{head}_{tail}=ordinaryvalue"))
+        good.append(manifest(
+            description=f"{head}_value=ordinaryvalue"))
     # B5 payment / identity compounds with ordinary values
     for name in ("gift_card_number", "membership_card_number",
                  "loyalty_card_number", "library_card_number",
@@ -1415,16 +1421,19 @@ def test_decision_a_descriptive_ambiguity_passes_recorded():
                  "Hub vault"):
         good.append(manifest(description=text))
     with TestClient(app) as client:
+        _assert_all_400(client, bad, acknowledge_risk=True)
         for m in good:
             r = install(client, m, acknowledge_risk=True)
             assert r.status_code == 201, (m, r.text)
 
 
 def test_decision_a_generative_sibling_sweep():
-    # Generated siblings, not named lists: descriptive heads from
-    # several fields x carriers pass with ordinary values; the
-    # subject grammar (qualifier x noun, head x core noun)
-    # refuses; descriptive names with strong values refuse.
+    # Generated siblings, not named lists: descriptive heads
+    # from several fields x non-phrase carriers (number /
+    # value / id) pass with ordinary values, x phrase tails
+    # (code / key) refuse by default (B2-R21); the subject
+    # grammar (qualifier x noun, head x core noun) refuses;
+    # descriptive names with strong values refuse.
     fields = {
         "vendor": ("acme", "globex", "initech", "umbrella",
                    "stark", "wayne", "wonka", "oscorp"),
@@ -1437,17 +1446,20 @@ def test_decision_a_generative_sibling_sweep():
     }
     carriers = ("code", "key", "number", "value", "id")
     good = []
+    bad = []
     for heads in fields.values():
         for head in heads:
             for carrier in carriers:
-                good.append(manifest(
+                target = bad if carrier in ("code", "key") \
+                    else good
+                target.append(manifest(
                     description=f"{head}_{carrier}=ordinaryvalue"))
     qualifiers = ("api", "access", "refresh", "session", "auth",
                   "bearer", "csrf", "verification", "confirmation",
                   "recovery", "backup", "security", "private",
                   "signing", "encryption", "master", "webhook")
     nouns = ("key", "code", "token", "secret")
-    bad = []
+
     for q in qualifiers:
         for noun in nouns:
             bad.append(manifest(
@@ -1673,3 +1685,128 @@ def test_decision_a_round10_network_entropy_camel_matrix():
             if len(ident) >= 24:
                 assert ok(manifest(
                     description=f"see {ident} here")), ident
+
+
+def test_decision_a_round11_phrase_entropy_word_matrix():
+    # wuse FAIL 6418307057 / list 7853774898, B2/B3/B4-R21:
+    # phrase-tail default-deny, symbol-led b64 candidate,
+    # digit-infix and single-long-word legit identifiers.
+    import itertools
+    import random
+    import string
+    import time
+
+    from app.plugins import PluginError, validate_manifest
+
+    def ok(m):
+        try:
+            validate_manifest(m)
+            return True
+        except PluginError:
+            return False
+
+    v = "ordinaryvalue123"
+    # B2-R21: qualifier (named + author holdout network /
+    # device / service heads) x phrase tail x segment count,
+    # four binding paths. No qualifier enumeration: the tail
+    # defaults to a credential subject.
+    qualifiers = (
+        "ethernet", "broadband", "modem", "router", "lan",
+        "wan", "vpn", "internet", "wifi", "network",
+        # author holdout, not in the wuse list
+        "fiber", "gateway", "switch", "bridge", "tunnel",
+        "proxy", "server", "device", "printer", "camera",
+    )
+    tails = ("key", "code", "signature", "cert", "cookie",
+             "psk")
+    for qual, tail in itertools.product(qualifiers, tails):
+        for name in (f"{qual}_{tail}", f"{qual}_ssid_{tail}",
+                     f"{qual}_admin_{tail}"):
+            assert not ok(manifest(
+                description=f"{name}={v}")), name
+            assert not ok(manifest(
+                futureField={"deep": {name: v}})), name
+            assert not ok(manifest(homepage=(
+                f"https://example.test/x?{name}={v}"))), name
+            assert not ok(manifest(hooks={"Stop": [{
+                "command": f"run --{name}={v}"}]})), name
+    # descriptive closed set + metadata tails pass, same run
+    for text in (
+            "primary_key=id", "foreign_key=id", "sort_key=name",
+            "public_key=demo", "cache_key=demo",
+            "partition_key=demo", "composite_key=demo",
+            "unique_key=demo", "index_key=demo",
+            "lookup_key=demo", "group_key=demo", "row_key=demo",
+            "country_code=US", "area_code=415", "zip_code=94105",
+            "client_id=demo", "token_count=5",
+            "secret_name=demo", "wifi_ssid=home",
+            "network_status=up", "ethernet_key_count=2",
+            "router_key_name=demo"):
+        assert ok(manifest(description=text)), text
+    # B3-R21: symbol-led b64 len24 refuses like any len24
+    # strong form, bound and unbound; paths still pass.
+    rng = random.Random(32211)
+    b64 = string.ascii_letters + string.digits + "+/"
+    for lead in ("+", "/"):
+        for _ in range(40):
+            value = lead + "".join(
+                rng.choice(b64) for _ in range(23))
+            assert not ok(manifest(
+                description=f"note {value} end")), value
+            assert not ok(manifest(
+                description=f"api_key={value}")), value
+    for alphabet in (string.ascii_lowercase,
+                     string.ascii_uppercase, string.digits,
+                     string.ascii_lowercase + string.digits,
+                     string.ascii_letters + string.digits, b64):
+        for length in (24, 25, 28, 32, 40):
+            for _ in range(6):
+                value = "".join(rng.choice(alphabet)
+                                for _ in range(length))
+                if all(c in string.hexdigits for c in value) \
+                        and any(c in "abcdefABCDEF"
+                                for c in value):
+                    continue
+                assert not ok(manifest(
+                    description=f"note {value} end")), value
+    for path in ("src/components/UserProfileSettingsPanel",
+                 "/usr/local/bin/octopus-plugin-host"):
+        assert ok(manifest(
+            description=f"see {path} here")), path
+    # B4-R21: digit-infix family and single long word + year
+    # pass; generated digit-infix camel family same run.
+    for ident in (
+            "releaseVersion1Build20261218",
+            "schemaVersion2Migration20261218",
+            "build20261218ForReleaseCandidate1",
+            "migration2026Step1Initialize2026",
+            "version2Point0ReleaseNotes2026",
+            "pluginVersion3Update20261218",
+            "apiVersion2Endpoint20261218",
+            "phase1MigrationStep2Validation2026",
+            "release2026Candidate2Build20261218",
+            "step1InitializeStep2Validate2026",
+            "internationalization2026",
+            "compartmentalization2026",
+            "characteristically2026",
+            "release_version_1_build_20261218",
+            "version20261218build00012345"):
+        assert ok(manifest(
+            description=f"see {ident} here")), ident
+    words = ("release version build schema migration phase "
+             "step plugin update endpoint candidate notes "
+             "point validate initialize").split()
+    rng = random.Random(32212)
+    for _ in range(120):
+        picked = [rng.choice(words) for _ in range(3)]
+        ident = (picked[0] + rng.choice(["1", "2", "2026"])
+                 + picked[1].capitalize()
+                 + rng.choice(["", "1", "20261218"])
+                 + picked[2].capitalize() + "2026")
+        if len(ident) >= 24:
+            assert ok(manifest(
+                description=f"see {ident} here")), ident
+    # performance stays linear on long strings
+    start = time.time()
+    assert ok(manifest(futureField="A" * 60000))
+    assert time.time() - start < 0.5
