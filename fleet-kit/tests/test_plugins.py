@@ -2133,7 +2133,7 @@ def test_wuse_b4r6_round5_sibling_matrix():
                  "key_serial", "token_serial", "login_form",
                  "login_button", "business_key",
                  "technical_key", "logical_key",
-                 "physical_key", "hash_key", "tenant_key",
+                 "physical_key", "hash_key",
                  "public_key", "businesskey", "hashkey",
                  "certserial", "loginform",
                  "session_tenant_id", "session_org_id",
@@ -2344,7 +2344,7 @@ def test_wuse_b4r6_round6_sibling_matrix():
     for head in ("agent", "payment", "wireless",
                  "application", "personal", "confidential",
                  "sensitive", "management", "authority",
-                 "active", "internal", "digital", "electronic",
+                 "active", "digital", "electronic",
                  "magnetic", "anonymous", "principal",
                  "permission", "exclusive", "protective",
                  "official", "authentic", "current",
@@ -2354,8 +2354,8 @@ def test_wuse_b4r6_round6_sibling_matrix():
                  "service", "system", "admin", "root", "user",
                  "account", "customer", "server", "host",
                  "device", "network", "identity", "valid",
-                 "expired", "revoked", "external", "local",
-                 "remote", "google", "magic", "security",
+                 "expired", "revoked", "google", "magic",
+                 "security",
                  "encrypted", "verified", "foo", "foobar"):
         bad_query(f"{head}_key")
         bad_query(f"{head}key")
@@ -2366,7 +2366,7 @@ def test_wuse_b4r6_round6_sibling_matrix():
                  "word", "line", "fourth", "fifth", "tenth",
                  "last", "next", "previous", "triple", "top",
                  "bottom", "left", "right", "inner", "outer",
-                 "main", "parent", "child", "node", "leaf",
+                 "main", "node", "leaf",
                  "front", "back", "start", "end", "final",
                  "initial", "original", "default", "custom",
                  "special", "general", "normal", "regular",
@@ -2380,7 +2380,7 @@ def test_wuse_b4r6_round6_sibling_matrix():
                  "shape", "brand", "model", "batch", "order",
                  "invoice", "business", "technical", "logical",
                  "physical", "corporate", "commercial",
-                 "virtual", "generic", "tenant", "public",
+                 "virtual", "generic", "public",
                  "hash", "primary", "sort", "cache", "foreign",
                  "partition", "dedup", "idempotency", "manual",
                  "dynamic", "static", "constant", "variable",
@@ -2487,6 +2487,282 @@ def test_wuse_b4r6_round6_sibling_matrix():
     # Plural transport carrier numeric count passes.
     for name in ("auth_tickets", "token_tickets", "sessions",
                  "tokens", "session_ids", "auth_retries"):
+        good.append(manifest(
+            homepage=f"https://example.test/x?{name}=5"))
+        good.append(manifest(description=f"{name}: 5"))
+        good.append(manifest(hooks={"Stop": [{"command":
+                                              f"run --{name}=5"}]}))
+        good.append(manifest(extra={"deep": {name: 5}}))
+        bad_query(name)
+
+    with TestClient(app) as client:
+        _assert_all_400(client, bad, acknowledge_risk=True)
+        assert client.get("/plugins", headers=TENANT).json() == {
+            "plugins": []}
+        assert client.get("/plugins", headers=AGENT_A).json() == {
+            "plugins": []}
+        for m in good:
+            r = install(client, m, acknowledge_risk=True)
+            assert r.status_code == 201, (m, r.text)
+
+
+def test_wuse_b4r6_round7_sibling_matrix():
+    # B4-R6 round-7 (wuse FAIL review 6412491673, list
+    # 7843862557, head 82e38265): five same-class sibling
+    # blockers, fixed by semantic / word class in the one
+    # normalization layer -- dictionary-word reference heads
+    # vs nonce non-words, biometric/channel security heads
+    # winning classification collisions, sign dictionary
+    # compounds as one token class, data-key qualifiers by
+    # identity/role vs descriptor class (classification
+    # table never a data-key放行依据, digit kin same judge),
+    # bare credential and payment/identity stems in the
+    # stem pipeline. Named variants + sibling families,
+    # four paths (query / description / flag / JSON key)
+    # same judge; non-blocker定案 unchanged. Round-5/6
+    # tenant/parent/child_key and local/remote/external/
+    # internal_key expectations superseded by this list.
+    v = "abc123def456"
+    bad, good = [], []
+
+    def bad_name(name):
+        bad.append(manifest(
+            homepage=f"https://example.test/x?{name}={v}"))
+        bad.append(manifest(description=f"{name}: {v}"))
+        bad.append(manifest(hooks={"Stop": [{"command":
+                                             f"run --{name}={v}"}]}))
+        bad.append(manifest(extra={"deep": {name: v}}))
+
+    def bad_query(name):
+        bad.append(manifest(
+            homepage=f"https://example.test/x?{name}={v}"))
+
+    def good_name(name, value="ok"):
+        good.append(manifest(
+            homepage=f"https://example.test/x?{name}={value}"))
+        good.append(manifest(description=f"{name}: {value}"))
+        good.append(manifest(hooks={"Stop": [{"command":
+                                              f"run --{name}={value}"}]}))
+        good.append(manifest(extra={"deep": {name: value}}))
+
+    def good_query(name, value="ok"):
+        good.append(manifest(
+            homepage=f"https://example.test/x?{name}={value}"))
+
+    # R1 reference head word class: unlisted common nouns
+    # and identifier nouns pass, nonce non-words refuse.
+    for head in (
+            "recipe", "volcano", "glacier", "telescope",
+            "violin", "guitar", "umbrella", "pencil",
+            "ladder", "mirror", "candle", "carpet",
+            "blanket", "helmet", "harbor", "lighthouse",
+            "waterfall", "desert", "jungle", "meadow",
+            "canyon", "peninsula", "orchestra", "symphony",
+            "ballet", "opera", "poem", "essay", "menu",
+            "cuisine", "flavor", "aroma", "texture",
+            "fabric", "leather", "marble", "granite",
+            "timber", "bamboo", "cotton", "silk", "wool",
+            "linen", "quinoa", "fjord", "tundra", "savanna",
+            "monsoon", "eclipse", "comet", "asteroid",
+            "nebula", "galaxy", "planet", "orbit", "lunar",
+            "stellar", "cosmic", "atomic", "quantum",
+            "photon", "neutron", "electron", "proton",
+            "molecule", "crystal", "emerald", "sapphire",
+            "ruby", "pearl", "amber", "ivory", "bronze",
+            "golden", "titanium", "carbon", "oxygen",
+            "hydrogen", "nitrogen", "helium", "neon",
+            "xenon", "radon", "uranium", "plutonium",
+            "zebra", "giraffe", "elephant", "penguin",
+            "koala", "panda", "tiger", "leopard", "cheetah",
+            "rhino", "hippo", "crocodile", "octopus",
+            "jellyfish", "butterfly", "dragonfly", "firefly",
+            "ladybug", "grasshopper", "caterpillar",
+            "turtle", "frog", "toad", "snake", "lizard",
+            "gecko", "chameleon", "iguana", "python",
+            "cobra", "viper", "eagle", "falcon", "hawk",
+            "owl", "raven", "crow", "sparrow", "robin",
+            "finch", "heron", "stork", "crane", "peacock",
+            "flamingo", "ostrich", "emu", "kiwi", "puffin",
+            "albatross", "isbn", "issn", "sku", "upc",
+            "ean", "rgb"):
+        good_name(f"{head}_code")
+        good_query(f"{head}code")
+        good_query(f"{head.title()}Code")
+        good_query(f"{head}-code")
+    for head in ("banana", "kangaroo", "xylophone",
+                 "avocado", "notebook", "sandwich",
+                 "cinnamon", "porcelain", "velvet",
+                 "lantern", "compass", "monkey", "donkey",
+                 "turkey", "hockey", "mercury", "venus",
+                 "jupiter", "saturn", "neptune", "pluto",
+                 "walnut", "hazelnut", "almond", "cashew",
+                 "mango", "papaya", "lychee", "durian"):
+        good_query(f"{head}_code")
+        good_query(f"{head}_value")
+    for name in ("foo_code", "foo_value", "foobar_code",
+                 "blorp_code", "blorp_value", "wpa_code",
+                 "google_code", "dress_code", "author_code",
+                 "outcome_code"):
+        (bad_name if name not in (
+            "dress_code", "author_code", "outcome_code")
+         else good_name)(name)
+
+    # R2 security head class: biometric and channel names
+    # refuse with carriers and the key noun, security
+    # meaning wins a classification collision.
+    for name in ("fingerprint_code", "fingerprint_value",
+                 "faceid_code", "faceid_value", "face_code",
+                 "thumbprint_code", "face_id_code",
+                 "teams_code", "teams_value", "facetime_code",
+                 "facetime_value", "fingerprint_key",
+                 "face_key", "fingerprintkey", "facekey",
+                 "teamskey", "facetimekey", "fingerprintcode",
+                 "facecode", "teamscode", "facetimecode",
+                 "biometric_code", "voice_code", "palm_code",
+                 "iris_code", "retina_code", "voiceprint_code",
+                 "touchid_code"):
+        bad_name(name)
+    for head in ("zoom", "slack", "discord", "skype",
+                 "webex", "whatsapp", "telegram",
+                 "messenger", "palmprint", "facial",
+                 "captcha", "netflix", "spotify", "steam",
+                 "paypal"):
+        bad_query(f"{head}_code")
+        bad_query(f"{head}_key")
+    for name in ("team_code", "signal_code",
+                 "key_fingerprint", "face_type",
+                 "fingerprint_status"):
+        good_name(name)
+
+    # R3 sign dictionary compounds pass, credential sign
+    # compounds refuse.
+    for name in ("signpost_code", "signpost_value",
+                 "signet_code", "signoff_code",
+                 "signage_code", "signboard_code",
+                 "designated_code", "resignation_code",
+                 "consignment_code", "signpostcode",
+                 "signagecode", "designatedcode",
+                 "sign_post_code", "sign_board_code",
+                 "signal_code", "design_code",
+                 "assignment_code", "traffic_sign",
+                 "sign_board", "road_sign", "sign_type",
+                 "sign_id"):
+        good_name(name)
+    for name in ("sign_token", "token_sign", "sign_value",
+                 "session_sign_id", "sign_code", "sign_data"):
+        bad_name(name)
+
+    # R4 data-key qualifier class, both ways: identity /
+    # role / ownership qualifiers refuse, descriptor /
+    # data-structure qualifiers pass, digit kin same judge.
+    for head in (
+            "tenant", "org", "team", "project", "member",
+            "guest", "visitor", "username", "owner",
+            "issuer", "vendor", "partner", "customer",
+            "client", "holder", "bearer", "signer",
+            "operator", "employee", "staff", "worker",
+            "manager", "leader", "chief", "officer",
+            "captain", "driver", "pilot", "farmer",
+            "doctor", "nurse", "teacher", "student",
+            "patient", "author", "artist", "writer",
+            "singer", "actor", "player", "parent",
+            "child", "family", "person", "human",
+            "friend", "boss", "user", "account", "admin",
+            "agent"):
+        bad_name(f"{head}_key")
+        bad_query(f"{head}key")
+    for head in ("cousin", "uncle", "aunt", "husband",
+                 "wife", "spouse", "sibling", "brother",
+                 "sister", "mother", "father", "son",
+                 "daughter", "landlord", "resident",
+                 "citizen", "voter", "merchant", "seller",
+                 "buyer", "supplier", "contractor",
+                 "consultant", "intern", "volunteer",
+                 "donor", "subscriber", "developer",
+                 "designer", "engineer", "lawyer", "company",
+                 "department", "division", "branch",
+                 "group", "role", "organization",
+                 "workspace", "house", "apartment",
+                 "building", "gate", "locker", "vehicle",
+                 "truck", "machine", "computer", "laptop",
+                 "phone", "camera", "router"):
+        bad_query(f"{head}_key")
+    for head in (
+            "spatial", "temporal", "textual", "sorting",
+            "entity", "entry", "edge", "vertex", "route",
+            "setting", "flag", "toggle", "experiment",
+            "variant", "segment", "cohort", "campaign",
+            "zip", "postal", "slug", "handle", "ordinal",
+            "cardinal", "nominal", "categorical", "deep",
+            "shallow", "wide", "narrow", "tiny", "huge",
+            "mini", "micro", "macro", "global", "local",
+            "remote", "specific", "structural",
+            "functional", "semantic", "syntactic",
+            "lexical", "readonly", "hidden", "visible",
+            "optional"):
+        good_name(f"{head}_key")
+        good_query(f"{head}key")
+    for name in ("readonly2_key", "hidden2_key",
+                 "visible2_key", "optional2_key",
+                 "readonly2key", "spatial2_key",
+                 "external_key", "internal_key",
+                 "public_key", "business_key",
+                 "primary_key", "sort_key", "cache_key",
+                 "kangaroo_key", "avocado_key",
+                 "notebook_key", "velvet_key"):
+        good_name(name)
+    for name in ("foo_key", "foobar_key", "payment_key",
+                 "billing_key", "personal_key",
+                 "confidential_key", "email_key",
+                 "google_key", "agent_key", "key_teacher",
+                 "key_boss"):
+        bad_name(name)
+
+    # R5 bare credential and payment/identity stems refuse
+    # in every path, fused and digit kin alike; metadata
+    # remainders and ambiguous bare nouns pass.
+    for name in ("mnemonic", "cvv", "cvc", "ssn",
+                 "credit_card", "card_number", "cardnumber",
+                 "bank_card", "debit_card", "bank_account",
+                 "routing_number", "account_number", "iban",
+                 "social_security_number", "tax_id",
+                 "passport_number", "driver_license",
+                 "license_number", "mnemonic2", "cvv2",
+                 "ssn2", "iban2", "creditcard", "debitcard",
+                 "bankaccount", "accountnumber",
+                 "routingnumber", "passportnumber",
+                 "licensenumber", "socialsecuritynumber",
+                 "driverlicense", "taxid", "prepaid_card",
+                 "charge_card", "atm_card", "card_cvv",
+                 "card_pin", "card_expiry",
+                 "credit_card_number", "credit_card_expiry",
+                 "bank_account_number", "routing_code",
+                 "sort_code", "swift_code", "iban_number",
+                 "tax_number", "passport_id", "license_id",
+                 "national_insurance_number",
+                 "social_insurance_number", "bank_details",
+                 "passphrase", "privatekey", "seedphrase",
+                 "pin_number"):
+        bad_name(name)
+    for name in ("foo_info", "blorp_record", "seed_info",
+                 "google_url", "foo_phrase", "qr_code",
+                 "windows_code", "ethernet_code",
+                 "profile_code", "meta_code", "server_code",
+                 "host_code", "state_link", "token_state",
+                 "api_key_status", "session_cookie_secure",
+                 "token_device_state", "cert_serial_status",
+                 "seed", "wallet", "keystore", "gift_card",
+                 "credit_card_type", "debit_card_type",
+                 "bank_account_type", "bank_account_balance",
+                 "card_type", "card_status", "cvv_status",
+                 "mnemonic_status", "passport_type",
+                 "passport_status", "passport_expiry",
+                 "license_type", "license_expiry",
+                 "tax_code", "account_code", "sort_key"):
+        good_name(name)
+    # Plural payment noun with a numeric value is a count.
+    for name in ("credit_cards", "bank_accounts",
+                 "sessions", "session_ids"):
         good.append(manifest(
             homepage=f"https://example.test/x?{name}=5"))
         good.append(manifest(description=f"{name}: 5"))
