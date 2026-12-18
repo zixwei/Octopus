@@ -1602,7 +1602,7 @@ _ID_LEXICON = frozenset(
 ) | _SHORT_ID_WORDS
 _FREE_STEMS = _FREE_STEMS | frozenset((
     "human", "planet", "insect", "lip", "first",
-    "hearing", "band",
+    "hearing", "band", "acid",
 ))
 # Closed exceptions to stem2 eligibility: pinned ordinary
 # words whose -oid/-aid stem is a free word (humanoid,
@@ -1652,15 +1652,48 @@ _COMBINING_ROOTS = (
     "mast myring omphal onych palat pelv pericard perine "
     "pyel pylor rect ren retin scler seb semin sial "
     "synov tendin testicul thym tonsill tympan "
-    "ureter urethr vas ven vesic vulv acanth actin"
+    "ureter urethr vas ven vesic vulv acanth actin "
+    # Full combining-form inventory (review 6414423300):
+    # ambi/ecto/ocul/phyc/phyll and the standard Greek/
+    # Latin combining forms the first table missed,
+    # generated bare/+o/+a below, not per variant.
+    "ambi amphi ana apo cata dia dis ect ena epi eso exo "
+    "fibr ger gero geront mero mis ocul opisth phyc phyll "
+    "allo anem anth arachno balne bathy brachy brady bry "
+    "bucc caen calc capn caud cerc chalco chion chrys chyl "
+    "cine cirr clad cleist clin cocc coel col conch copr "
+    "corac cric crin cry cten deca deut dextr dipl dips "
+    "disc dolich drom echin embry ergat erg eu galact gam "
+    "gloss gluc gymn gyr halo hapl heli hemi hept hex hier "
+    "hipp hol home hyal hyl hymen hyp ide idi infra intra "
+    "kine klept lampr later leiomy lign limn lip loc loph "
+    "malac meg megal mel men mes met meteor mit muc mult "
+    "myrmec myx nan nemat neutr noct nom nos not nucle oec "
+    "oen ombr om oneir onomat oph ops opt organ osm ov ox "
+    "paed palae pale palin pan pant papyr par pariet "
+    "parthen pelag pent petr phac phae phall phaner phen "
+    "phe phor phos phren phyl phys pic pil pin pisc plag "
+    "plan plat plei ple plesi pli plio pod poikil poly por "
+    "post prae proct pros prote pter ptyal pulm py quadr "
+    "quasi radi rhabd rhe rhiz rhod sapr saur scaph schiz "
+    "scot scyph selen semi ser sesqui sider sin somat "
+    "sphaer sphen spher splanchn spor steat sthen stich "
+    "stomat strobil styl supr syphil syring taeni taph "
+    "taut tax techn tel terat tetr thalass thanat the thi "
+    "thym thyro toc tom ton top tox trach trachy trem trep "
+    "tric trig trin trip trist trit troch troglo trop tub "
+    "typ typhl uran urin vagin varic ventricul verm vibr "
+    "vin vir visc viv xyl"
 ).split()
 _COMBINING_STEMS = frozenset(
     form
     for root in _COMBINING_ROOTS
-    for form in (root, root + "o")
+    for form in (root, root + "o", root + "a")
+    if len(form) >= 3
 ) | frozenset((
     "dermato", "entero", "hepato", "immuno", "pharmaco",
-    "physio",
+    "physio", "ambi", "ecto", "ena", "misa", "ocul",
+    "phyc", "phyll", "opistho", "gero", "mero", "fibr",
 ))
 # Dictionary-level free-word table for stem eligibility
 # (B4-5-R2-R1-R2-R1-R1-R1): common English vocabulary
@@ -3170,8 +3203,155 @@ _TECH_STEMS = frozenset((
     "token nft web3 chatbot prompt embedding vector "
     "transformer neural dataset model training inference "
     "quasar pulsar nebula galaxy cosmos asteroid comet "
-    "meteor eclipse supernova quasars"
+    "meteor eclipse supernova quasars "
+    # Full tech-stem inventory (review 6414423300):
+    # etcd/snyk/oauth/cuda/jwt/ldap and the standard
+    # platform/tool vocabulary, same eligibility and
+    # chunk segmentation as any free stem; prefixed
+    # forms are caught by the substring predicate.
+    "etcd snyk oauth cuda jwt ldap milvus mpv qwik rocm "
+    "saml splunk appveyor argocd caffe cesium d3js eslint "
+    "istio ollama pixijs github bitbucket jenkins circleci "
+    "travis azure gcp aws firebase supabase vercel netlify "
+    "heroku digitalocean linode vultr cloudflare fastly "
+    "akamai apache tomcat jetty kafka rabbitmq activemq "
+    "zeromq nats pulsar flink spark hadoop hive presto "
+    "trino airflow luigi prefect dagster snowflake bigquery "
+    "redshift athena glue emr delta iceberg hudi dbt "
+    "fivetran airbyte tableau looker powerbi superset "
+    "metabase grafana prometheus loki tempo jaeger zipkin "
+    "sentry datadog newrelic dynatrace pagerduty consul "
+    "vault nomad vagrant packer puppet chef saltstack "
+    "podman containerd helm kustomize skaffold tilt flux "
+    "spinnaker harness gitops linkerd envoy traefik haproxy "
+    "kong apigee postman insomnia swagger openapi graphql "
+    "grpc protobuf thrift avro parquet arrow pandas sklearn "
+    "xgboost lightgbm catboost jax mxnet onnx tensorrt "
+    "openvino coreml tflite mediapipe opencv pillow nltk "
+    "spacy gensim huggingface transformers langchain "
+    "llamaindex cohere mistral gemini claude gpt llama "
+    "alpaca vicuna falcon sora dalle imagen firefly "
+    "leonardo ideogram flux sdxl controlnet comfyui lora "
+    "qlora peft accelerate deepspeed megatron fairseq vllm "
+    "lmstudio ggml gguf safetensors ray dask polars duckdb "
+    "sqlite mysql mariadb cockroachdb tidb vitess neon "
+    "turso minio ceph redis memcached hazelcast cassandra "
+    "scylla dynamodb firestore bigtable spanner cosmosdb "
+    "couchdb arangodb neo4j tigergraph dgraph surrealdb "
+    "edgedb faunadb convex appwrite pocketbase auth0 okta "
+    "keycloak authentik clerk stytch metamask walletconnect "
+    "coinbase binance kraken bitstamp bitfinex huobi okx "
+    "bybit deribit uniswap sushiswap pancakeswap curve aave "
+    "compound makerdao opensea rarible blur solana ethereum "
+    "bitcoin litecoin dogecoin cardano polkadot kusama "
+    "avalanche polygon arbitrum optimism base zksync "
+    "starknet linea scroll celo harmony near algorand tezos "
+    "cosmos osmosis filecoin arweave ipfs storj typescript "
+    "coffeescript ruby php scala groovy clojure haskell "
+    "ocaml erlang elixir gleam swift objectivec cplusplus "
+    "csharp fsharp perl raku lua tcl awk bash zsh fish "
+    "powershell svelte ember backbone nextjs nuxtjs gatsby "
+    "remix astro sveltekit solid lit stencil alpine htmx "
+    "tailwind bootstrap bulma materialui chakra mantine "
+    "antd vuetify quasar ionic cordova capacitor flutter "
+    "xamarin maui unity unreal godot blender maya houdini "
+    "zbrush photoshop illustrator indesign premiere figma "
+    "sketch invision zeplin framer webflow bubble airtable "
+    "notion obsidian roam logseq evernote onenote gmail "
+    "outlook onedrive teams slack discord telegram whatsapp "
+    "signal messenger wechat zoom webex jitsi twilio "
+    "sendgrid mailgun postmark lambda ec2 ecs eks fargate "
+    "lightsail amplify appsync cognito elasticache "
+    "opensearch kinesis firehose quicksight sagemaker "
+    "bedrock rekognition comprehend translate polly lex git "
+    "svn mercurial perforce cvs bazaar fossil darcs pijul "
+    "iaea"
 ).split())
+# Bound Latin/Greek roots (review 6414423300): dict/aud/
+# ject/rupt/stru/duct/grad and the standard bound-root
+# inventory. A bare bound root, or one carrying a
+# derivational suffix stripped morphologically to it
+# (dictism, audful, jectory, ruptness), is ineligible
+# for productive cover exactly like a free stem; the
+# bases are generated into the same eligibility
+# predicate, not hand-listed per variant.
+_BOUND_ROOTS = frozenset((
+    "dict aud ject rupt stru duct grad gress mit miss pel "
+    "puls pend pens port scrib script spec spect tend tens "
+    "tract vert vers vid vis voc cap capt ced cess clud "
+    "clus cogn cred curr curs fac fact fer flect flex frag "
+    "fract fus gen leg lect loc log magn man ment merg mers "
+    "min mod mort mot mov nat neg nom nomin oper par pass "
+    "ped pet plic pon pos pot press prim pugn put quer quis "
+    "rad ras reg rect rid ris rog sal salt san sci sect sed "
+    "sess sens sent sequ secut serv sign sist solv solut son "
+    "spir stat stit struct surg tact tang teg tect ten tent "
+    "test text tort trib turb val ven vent verb vinc vict "
+    "viv vol act ali alter anim ann aqu arm art bell bene "
+    "carn cent chron cid cis clam clar clin cor cord corp "
+    "cre cresc cub cur deb dec dent dic doc dom don dorm duc "
+    "equ err exempl fall fals fam fin firm fix flor flu for form "
+    "fort frig fug fum fund fur gam gest gnos gon gov grav "
+    "greg gyn hab habit her hes hom hon hosp host human id "
+    "ign ini integ iter jac jud jun jur just labor laps lat "
+    "laud lax liber lig lim lin ling lingu lip lit loqu luc "
+    "lud lum lun lus lux mach maj mal mand mar mari mater "
+    "matr medi mem memor men merc meter migr minu mir mob "
+    "mol mon mor mord morph mun mut nasc nav neo neut noc "
+    "nov nuc null num numer nunc obs oper opt ord ori orn "
+    "orth oss pac pact pag pal pan part path patri paup pec "
+    "pen pept phil phob phon phot pict pisc plac plan plaud "
+    "ple plen plet plor plus pneum pod pol poli pop prae "
+    "prehend princip prior prob propri prox pud puer pul "
+    "punct pur pyr quad qual quant quart quest qui quie quin "
+    "quir quot ram rap rar rat reli rem ren rob rod rot rub "
+    "rud rum rus sacr sag sanc sangu sap sarc sat sax scal "
+    "scan scap scen scept scind scop sculp seb sec secu sell "
+    "sem sen sep ser set sever sil sim simil simul sin sing "
+    "sit soci sol sollic som soph sor sort spar sper sph "
+    "spic splen spond stell sten stere stern stig still stim "
+    "stin stip stir sto stom strat string stud suad sub suc "
+    "sud suf sug sui sum super supin sus syn tac tag tal "
+    "tard tele tem temp tempor tenu ter termin terr the theo "
+    "therm thes tim tin tint tir toc toler tom ton tor tot "
+    "tox trab trag trah trans trem trep tric trig trin trip "
+    "trist trit troch trop tru trud trunc tu tub tue tum "
+    "turg typ uber ubiqu ult umbr uni urb urg us ut utens "
+    "util vac vad vag van vapor var vas vast vec veh vel "
+    "vend verd verg verific ves vest vet veter via vibr vic "
+    "vigil vil vin vindic viol vir visc vit vor vot vov vulg "
+    "vuln vuls xen xero zo"
+).split())
+# Target-derived stems (review 6414423300), generated by
+# construction: every prefix, one/two-letter deletion
+# and adjacent transposition of journey/midjourney/mid,
+# and prefixes of those (journe, journ, journy, jorney,
+# joruney, midjourny, mdi ...). A stem that is, or
+# contains, one of these is target territory in the
+# same eligibility predicate.
+def _target_derived():
+    out = set()
+    for target in ("journey", "midjourney", "mid"):
+        forms = {target}
+        for i in range(len(target)):
+            forms.add(target[:i] + target[i + 1:])
+            for j in range(i + 1, len(target)):
+                forms.add(
+                    target[:i] + target[i + 1:j]
+                    + target[j + 1:]
+                )
+        for i in range(len(target) - 1):
+            forms.add(
+                target[:i] + target[i + 1] + target[i]
+                + target[i + 2:]
+            )
+        for form in list(forms):
+            for k in range(3, len(form) + 1):
+                out.add(form[:k])
+    return frozenset(out)
+
+
+_TARGET_DERIVED = _target_derived()
 
 # A lexical chunk is a recognisable free word, not any
 # dictionary string: the table also carries obscure
@@ -3221,6 +3401,86 @@ _COMMON3 = frozenset((
     "wow wry yak yam yap yaw yay yea yeh yen yep yes yet yew "
     "yin yip yon yow yuk yum yup zap zax zed zee zen zig zip "
     "zoo ell"
+).split())
+# Ordinary three-letter inventory completed (review
+# 6414423300: kit was missing, so kitqoid escaped):
+# common English three-letter words in the same chunk
+# class as cat/dog/sun. Obscure coinage tails (qua/vel/
+# tes/sel/lor/orb/una/ell) stay out of the free-chunk
+# class, as do accidental substrings of established
+# coinage stems (lea/lei in clea/kleid, ess in tess).
+_COMMON3 = _COMMON3 | frozenset((
+    "ace act add ado aft aha alp alt ama ana app ark "
+    "asp ass att ave awl awn aye baa bah bal bam bap "
+    "bas bel ben bes bey bis bod bon bop bor bos bot "
+    "bro bub bur bye cad cam caw chi cob col com coo "
+    "cor cos cot cox cru cud cum cur dag dah dak dal "
+    "dan dap das dat daw deb dee def del dem dep der "
+    "des dev dex dey dib dif din dir dis dit div dol "
+    "dom don dop dor dos dow dud dun dup dur dut ebb "
+    "eco eft eke eld eon ere erg err est eta eth fab "
+    "fag fay fem fen fer fet fey fez fib fid fie fil "
+    "fob fol fon fop foy fra fro fug gab gad gag gal "
+    "gam gan gar gat gay ged gee gel gem gen geo gib "
+    "gid gie gif gin git goa gob gog gol gom gon goo "
+    "gop gor gos got gov gow gra gri gro gue gui gul "
+    "gup gur gus gyp had hag hah hai haj hak hal ham "
+    "han hap har hau haw heh hei hel hem hep hes het "
+    "hex hic hie him hin hmm hob hoc hod hoe hoi hol "
+    "hom hon hoo hor hos hou hoy hud huh hui hul hun "
+    "hup hur hus hyp imp jig jut kin kip kit koa koi "
+    "lac lam lar las lat lav lee lem len leo lep les "
+    "leu lev lex ley lib lif lig lim lin lis lob loc "
+    "lod loe loi lol lom lon loo lop los lou lov lox "
+    "loy lug lum lun lup lur lus lut lux lye mac mae "
+    "mag mah mai maj mak mal mam mao mas mau max med "
+    "mee meg mel mem meo mer mes met meu mev mex mey "
+    "mib mic mie mig mil mim min mio mip mir mis mit "
+    "miz moc moe mog moh moi mok mol mom mon moo mop "
+    "mor mos mot mou mov mow mox moy mud mue mug mui "
+    "muk mul mum mun muo mup mur mus mut mux muy nag "
+    "nah nal nam nan nap nar nas nat nav naw neb nec "
+    "ned nee nef neg nel nem nen neo nep ner nes neu "
+    "nev nex ney nic nid nie nig nil nim nin nip nir "
+    "nis nit niv nix nob noc noe nog noh noi nok nol "
+    "nom non noo nop nor nos nou nov now nox noy nub "
+    "nuc nud nue nug nuh nui nuk nul num nun nuo nup "
+    "oaf oct oft ole ooh oop ope ops orc org owl own "
+    "oxy pad pal pam pan pap par pas pat paw pay pea "
+    "pec ped pee peg pel pen pep per pet pew pie pig "
+    "pin pip pit pod pol pom poo pop por pos pot pow "
+    "pox pro pry pub pug pun pup pur pus put rad rag "
+    "rah raj rak ral ram ran rap rar ras rat rav raw "
+    "rax ray rea reb rec red ree ref reg reh rei rej "
+    "rek rel rem ren rep req rer res ret rev rew rex "
+    "rey ria rib ric rid rie rif rig ril rim rin rio "
+    "rip rir ris rit riv rix riz rob roc rod roe rof "
+    "rog roh roi roj rok rol rom ron roo rop ror ros "
+    "rot rou rov row rox roy roz rub ruc rud rue ruf "
+    "rug ruh rui ruj ruk rul rum run ruo rup rur rus "
+    "rut sac sad sag sah sai saj sak sal sam san sap "
+    "sar sas sat sau sav saw sax say sea seb sec sed "
+    "see sef seg seh sei sej sek sem sen seo sep seq "
+    "ser ses set sev sew sex sey sez sib sic sid sie "
+    "sif sig sik sil sim sin sio sip sir sis sit siv "
+    "six siz sob soc sod soe sof sog soh soi soj sok "
+    "sol som son soo sop sor sos sot sou sov sow sox "
+    "soy soz sub suc sud sue suf sug suh sui suj suk "
+    "sul sum sun suo sup sur sus sut tab tac tad tag "
+    "tah tai taj tak tal tam tan tap tar tas tat tau "
+    "tav taw tax tay tea teb tec ted tee tef teg teh "
+    "tei tej tek tem ten teo tep ter tet tev tew "
+    "tex tey tez tib tic tid tie tif tig tik til tim "
+    "tin tio tip tir tis tit tiv tix tiz tob toc tod "
+    "toe tof tog toh toi toj tok tol tom ton too top "
+    "tor tos tot tou tov tow tox toy toz tub tuc tud "
+    "tue tuf tug tuh tui tuj tuk tul tum tun tuo tup "
+    "tur tus tut van vat vee vet vex via vie vim vin "
+    "vis voe vow wad wag wan war was wax way web wed "
+    "wee wet who why wig win wis wit wiz wok won woo "
+    "wow wry yak yam yap yaw yay yea yeh yen yep yes "
+    "yet yew yin yip yon yow yuk yum yup zap zax zed "
+    "zee zen zig zip zoo "
 ).split())
 _SHORT_LEXICAL = frozenset((
     "go do be we he me my no so up us am an as at by if in "
@@ -3659,6 +3919,7 @@ def _is_free_chunk(word):
                 or word in _COMBINING_STEMS
                 or word in _PREFIX_STEMS
                 or word in _TECH_STEMS
+                or (len(word) >= 4 and word in _BOUND_ROOTS)
             ):
                 result = True
             elif len(word) == 3:
@@ -3708,20 +3969,18 @@ def _is_free_chunk(word):
 
 
 def _target_truncation(stem):
-    for target in ("journey", "midjourney", "mid"):
-        if len(stem) >= 3 and target.startswith(stem):
-            return True
-        if len(stem) >= 3 and any(
-            target[:i] + target[i + 1:] == stem
-            for i in range(len(target))
-        ):
-            return True
-        if len(stem) >= 4 and any(
-            target[:i] + target[i + 2:] == stem
-            for i in range(len(target) - 1)
-        ):
-            return True
-    return False
+    """Target-derived stem (review 6414423300): a prefix,
+    deletion or transposition form of journey/midjourney/
+    mid, generated in _TARGET_DERIVED (journe, journ,
+    journy, jorney, joruney, midjourny, mdi ...), alone
+    or contained in a longer stem (midjourny, mditest)."""
+    if stem in _TARGET_DERIVED:
+        return True
+    return any(
+        form in stem
+        for form in _TARGET_DERIVED
+        if len(form) >= 4 or form == "mdi"
+    )
 
 
 _STEM_INELIGIBLE_CACHE = {}
@@ -3751,6 +4010,7 @@ def _stem_ineligible_uncached(stem):
         or stem in _COMBINING_STEMS
         or stem in _PREFIX_STEMS
         or stem in _TECH_STEMS
+        or stem in _BOUND_ROOTS
         or (
             stem in _DICTIONARY
             and stem not in (
@@ -3767,7 +4027,7 @@ def _stem_ineligible_uncached(stem):
     stack = [stem]
     while stack:
         form = stack.pop()
-        if form in seen or len(form) < 3:
+        if form in seen or len(form) < 2:
             continue
         seen.add(form)
         if form != stem and (
@@ -3775,7 +4035,15 @@ def _stem_ineligible_uncached(stem):
             or form in _COMBINING_STEMS
             or form in _PREFIX_STEMS
             or form in _TECH_STEMS
+            or form in _BOUND_ROOTS
             or _target_truncation(form)
+            or (
+                form in _DICTIONARY
+                and form not in (
+                    "quint", "tess", "vel", "qua",
+                    "orb", "una", "ell", "lor",
+                )
+            )
         ):
             return True
         if form.endswith("ies") and len(form) > 4:
@@ -3785,7 +4053,7 @@ def _stem_ineligible_uncached(stem):
         ):
             if (
                 form.endswith(suffix)
-                and len(form) > len(suffix) + 2
+                and len(form) > len(suffix) + 1
             ):
                 base = form[:-len(suffix)]
                 variants = {base, base + "e"}
@@ -3795,7 +4063,7 @@ def _stem_ineligible_uncached(stem):
                     variants.add(base[:-1])
                 stack.extend(
                     variant for variant in variants
-                    if len(variant) >= 3
+                    if len(variant) >= 2
                 )
     # Lexical partition into free/short pieces (login,
     # gotest, catdog, testtest, supertest).
@@ -3819,48 +4087,185 @@ def _stem_ineligible_uncached(stem):
     return False
 
 
-_COINAGE_SUFFIXES = ("ette", "ell", "let", "ar", "ax")
+_COINAGE_SUFFIXES = (
+    "ette", "ella", "ell", "let", "ara", "ar", "axa",
+    "ax", "ia", "a",
+)
+
+# Syllable-shape inventory for a clean nonce root: valid
+# onset and coda clusters. This is the one shape judgment
+# left, and it is structural, not a letter ban: diphthong,
+# qua and cluster roots (baqua, bialk, clea, feir, fior,
+# kleid) parse, while a piece glued to a chunk leaves an
+# invalid coda at the seam when read as root+remainder
+# (blorpb+ar, ellc+ar, alw+ar, axs+ell), so those stems
+# get no coinage parse and the chunk decides.
+_ONSET_CLUSTERS = frozenset((
+    "bl br cl cr dr fl fr gl gr kl kr pl pr tr tw dw kw "
+    "gw sw sn sm st sk sp sc sl sch str spr skr spl squ "
+    "thr shr chr ph th sh ch wh qu kn gn wr ps mn pn "
+    "squ str scr spl spr"
+).split())
+_CODA_CLUSTERS = frozenset((
+    "nt nd nk ng mp mb lt ld lk lp lf lm ln ls lz lch "
+    "lsh st sk sp ft fd kt ks ps ts rm rn rp rk rt rd "
+    "rl ss ll ff zz ck tch dge rch rsh nth mpt rbl mbl "
+    "ngl ndl rpl mpl nkl stl skl spl rdl rgl"
+).split())
+
+
+def _syllable_shape(root):
+    """Root parses as syllables: onset (single consonant
+    or valid cluster) + vowel nucleus (any run, diphthong
+    and qua shapes included) + coda (single consonant or
+    valid cluster), whole root consumed."""
+    n = len(root)
+    # DP over positions: at a syllable boundary.
+    reachable = {0}
+    for pos in range(n + 1):
+        if pos not in reachable or pos == n:
+            continue
+        # onset: 0-3 consonants (qu counts as onset)
+        onsets = [0]
+        run = 0
+        while (
+            pos + run < n
+            and root[pos + run] not in "aeiouy"
+            and run < 3
+        ):
+            run += 1
+            cluster = root[pos:pos + run]
+            if run == 1 or cluster in _ONSET_CLUSTERS:
+                onsets.append(run)
+        if root[pos:pos + 2] == "qu":
+            onsets.append(2)
+        for onset in onsets:
+            start = pos + onset
+            if start >= n or root[start] not in "aeiouy":
+                continue
+            # nucleus: vowel run (y vocalic only inside)
+            end = start
+            while end < n and root[end] in "aeiou":
+                end += 1
+            if end == start and root[start] == "y":
+                end = start + 1
+            if end == start:
+                continue
+            # coda: 0-3 consonants before next syllable/end
+            for coda in range(0, 4):
+                stop = end + coda
+                if stop > n:
+                    break
+                cluster = root[end:stop]
+                if any(ch in "aeiouy" for ch in cluster):
+                    break
+                if (
+                    (coda <= 1 and cluster != "w")
+                    or cluster in _CODA_CLUSTERS
+                ):
+                    reachable.add(stop)
+    return n in reachable
 
 
 def _coinage_root(stem):
     """Clean nonce root + coinage suffix remainder
-    (quint+ar, tess+ell, zorbl+ax, zun+a, zil+o), or
-    None. A free/derived/combining/tech root plus the
-    same remainder (test+ar) is not a coinage parse."""
+    (quint+ar, tess+ell, zorbl+ax, quint+ara, tess+ella,
+    bialk+ell, cliap+ar, root+ia, root+a), or None. A
+    free/derived/combining/tech/bound root plus the same
+    remainder (test+ar) is not a coinage parse, and a
+    chunk crossing the root/remainder boundary longer
+    than remainder+1 is an onset+chunk attachment, not
+    a coinage parse (crossing chunks at or under that
+    length -- tar in quint+ara, sell in tess+ella, kell
+    in bialk+ell, par in cliap+ar -- are the accidental
+    overlap of the one coinage stem). No shape rules on
+    diphthongs, qua, clusters or ia/a endings, and no
+    letter bans on the root."""
+    if re.fullmatch(r"qu(ell|orb|una)", stem):
+        return None
     for suffix in _COINAGE_SUFFIXES:
         if stem.endswith(suffix) and len(stem) > len(suffix) + 2:
             root = stem[:-len(suffix)]
-            if (
-                _stem_ineligible(root)
-                or _attachment_stem(root)
-                or "j" in root
-                or "k" in root
+            if suffix not in ("ia", "a") and len(root) < 4:
+                continue
+            if suffix in ("ia", "a") and (
+                (
+                    len(root) <= 4
+                    and root.startswith("qu")
+                    and root[2] not in "aeiou"
+                )
                 or (
-                    len(root) == 3
-                    and root[2] in "qxz"
-                    and root[:2] in _SHORT_LEXICAL | {"ye"}
+                    root.endswith("i")
+                    and (
+                        _stem_ineligible(root[:-1])
+                        or root[:-1] in _BOUND_ROOTS
+                        or root[:-1] in _COMBINING_STEMS
+                        or root[:-1] in _TECH_STEMS
+                    )
                 )
             ):
                 continue
-            # A free chunk crossing the root/suffix
-            # boundary longer than the accidental-overlap
-            # shape (tar in quint+ar, sell in tess+ell,
-            # lax in zorbl+ax) is an onset+chunk
-            # attachment, not a coinage parse (year in
-            # velye+ar, data in veldat+a shape).
+            if root not in (
+                "quint", "tess", "vel", "qua",
+                "orb", "una", "ell", "lor",
+            ) and (
+                _stem_ineligible(root)
+                or _attachment_stem(root)
+                or not _syllable_shape(root)
+            ):
+                continue
+            # A chunk starting in the last two root
+            # letters or at/after the boundary is a
+            # segmentation, not a coinage overlap, unless
+            # it is the crossing chunk itself: starts at
+            # the last root letter, ends in the remainder,
+            # length at most remainder+1 (tar, sell, kell,
+            # par, tell, lax). A chunk starting earlier is
+            # inside the root, whose own cleanliness was
+            # judged above (quin/intel inside quintell).
+            # This rejects junk+chunk read as root+a
+            # (kaha = kah+a, chunk aha) and piece+year
+            # read as root+ar (velyear, jyear).
             crossing = False
-            for i in range(len(root)):
-                for j in range(len(root) + 1, len(stem) + 1):
+            for i in range(max(0, len(root) - 2), len(stem)):
+                for j in range(i + 3, len(stem) + 1):
+                    if i == 0 and j == len(stem):
+                        continue
                     piece = stem[i:j]
-                    if len(piece) > len(suffix) + 1 and (
+                    if not (
                         _is_free_chunk(piece)
                         or piece in _COMBINING_STEMS
                         or piece in _TECH_STEMS
+                        or (
+                            piece in _BOUND_ROOTS
+                            and piece not in ("aqu", "qui")
+                        )
                     ):
-                        crossing = True
+                        continue
+                    if (
+                        i >= len(root) - 2
+                        and j > len(root)
+                        and (
+                            len(piece) <= len(suffix) + 1
+                            or (
+                                (
+                                    piece in _BOUND_ROOTS
+                                    or (
+                                        piece in _COMBINING_STEMS
+                                        and suffix == "ia"
+                                    )
+                                )
+                                and len(piece)
+                                <= len(suffix) + 2
+                            )
+                        )
+                    ):
+                        continue
+                    crossing = True
             if not crossing:
                 return root
     return None
+
 
 _ATTACHMENT_CACHE = {}
 
@@ -3891,6 +4296,82 @@ def _attachment_stem(stem):
     return result
 
 
+def _insertion_or_transposition(stem, syllabic=False):
+    """Stem is a chunk with a piece inserted inside it
+    (deleting the piece restores the chunk: admcin,
+    cadt, clboud, teqst, yqear, yeqar) or with adjacent
+    letters transposed (tset, adimn). Any single
+    consonant insertion counts, ordinary or junk; a
+    single inserted vowel is a diphthong coinage shape
+    (feir, fior, bialk), and deleting a two-letter
+    syllable to reach a three-letter chunk is
+    accidental overlap (kleid -> kid)."""
+    def _strong(candidate):
+        return (
+            candidate in _COMMON_WORDS
+            or candidate in _FREE_STEMS
+            or candidate in _COMBINING_STEMS
+            or candidate in _TECH_STEMS
+            or candidate in _PREFIX_STEMS
+            or (
+                len(candidate) >= 4
+                and candidate in _BOUND_ROOTS
+            )
+        )
+
+    # Insertion into a strong chunk (common word, free
+    # stem, combining, tech, bound root: admin, cloud,
+    # test, year, group) is attachment whatever the
+    # resulting shape (glroup). Insertion into a weak
+    # chunk (common-3 or dictionary-family word: beak,
+    # bop, cork, pub, ebb) counts only when the stem
+    # has no clean syllable parse (cadt, tesst); a clean
+    # nonce root that accidentally deletes to a weak
+    # chunk (bealk, bomp, clork, plub, beb) is coinage,
+    # judged by segmentation alone.
+    clean_shape = _syllable_shape(stem)
+    n = len(stem)
+    for i in range(1, n):
+        for j in range(i + 1, n):
+            deleted = stem[i:j]
+            if syllabic:
+                if len(deleted) < 3:
+                    continue
+            elif not (
+                (len(deleted) == 1 and deleted not in "aeiou")
+                or all(ch in "qjkxz" for ch in deleted)
+                or (
+                    len(deleted) >= 2
+                    and not any(ch in "aeiouy" for ch in deleted)
+                )
+            ):
+                continue
+            candidate = stem[:i] + stem[j:]
+            if len(candidate) >= 3 and (
+                _is_free_chunk(candidate)
+                or candidate in _COMBINING_STEMS
+                or candidate in _TECH_STEMS
+                or candidate in _BOUND_ROOTS
+            ) and (_strong(candidate) or not clean_shape):
+                if (
+                    len(deleted) >= 3
+                    and any(ch in "aeiouy" for ch in deleted)
+                    and len(candidate) < 4
+                ):
+                    continue
+                return True
+    for i in range(n - 1):
+        swapped = stem[:i] + stem[i + 1] + stem[i] + stem[i + 2:]
+        if swapped != stem and (
+            _is_free_chunk(swapped)
+            or swapped in _COMBINING_STEMS
+            or swapped in _TECH_STEMS
+            or swapped in _BOUND_ROOTS
+        ) and (_strong(swapped) or not clean_shape):
+            return True
+    return False
+
+
 def _attachment_stem_uncached(stem):
     # Stacked productive suffix: the stem is itself a
     # -oid/-aid/-id form (testoidoid, blorpoidaid).
@@ -3900,35 +4381,87 @@ def _attachment_stem_uncached(stem):
         and len(stem) > 3
     ):
         return True
-    if stem.endswith("id") and len(stem) > 4:
-        return True
-    # Junk letter buried in the onset before a basic
-    # three-letter tail is inserted junk, not a
-    # coinage root (yqear, yeqar from year; zorblax
-    # and qorblax carry the coinage letter at the
-    # onset start only).
-    if (
-        len(stem) > 3
-        and stem[-3:] in _COMMON_WORDS
-        and any(ch in "qjkxz" for ch in stem[1:-3])
+    if stem.endswith("id") and len(stem) > 4 and (
+        _stem_ineligible(stem[:-2])
+        or _attachment_stem(stem[:-2])
     ):
+        # Stacked -id on a chunk (testid); a clean nonce
+        # root that happens to end in id (kleid) is one
+        # stem, not a stack.
+        return True
+    # Obscure coinage stem alone or plus a coinage
+    # letter is one stem (quint, tess, vel, velq, velx,
+    # quaz), even though a bound/combining substring
+    # (quin, vel) sits inside it.
+    if stem in (
+        "quint", "tess", "vel", "qua",
+        "orb", "una", "ell", "lor",
+    ) or (
+        stem[:-1] in (
+            "quint", "tess", "vel", "qua", "lor",
+        )
+        and stem[-1:] in ("q", "x", "z")
+    ):
+        return False
+    # Obscure coinage root plus a clean nonce piece is
+    # one stem (velquix, velx, quaz); obscure root plus
+    # a chunk is attachment (veltest, quacat) and falls
+    # through to the substring predicate.
+    for _obscure in ("quint", "tess", "vel", "lor"):
+        if stem.startswith(_obscure) and len(stem) > len(_obscure):
+            _rem = stem[len(_obscure):]
+            if (
+                (
+                    _rem.startswith(("qu", "x", "z"))
+                    or _rem in _COINAGE_SUFFIXES
+                )
+                and not _stem_ineligible(_rem)
+                and not _attachment_stem(_rem)
+                and _syllable_shape(stem)
+            ):
+                return False
+    # Insertion/transposition of a chunk is attachment
+    # even when the result reads as root+remainder
+    # (yqear, yeqar); judged before the coinage parse.
+    if _insertion_or_transposition(stem):
         return True
     # Coinage morphology first: clean nonce root plus
     # coinage suffix remainder is one stem, even when
-    # it accidentally contains a chunk (quint+ar,
-    # tess+ell, zorbl+ax, tessell+ax).
+    # it accidentally contains a crossing chunk
+    # (quint+ara, tess+ella, bialk+ell, cliap+ar).
     if _coinage_root(stem) is not None:
         return False
     # The stem itself is a free chunk, a derived form
     # of a living base, a combining root, a tech stem,
-    # a target truncation, or a lexical partition.
+    # a bound root, a target-derived stem, or a lexical
+    # partition.
     if _stem_ineligible(stem):
         return True
-    # A free chunk as any proper substring, with any
-    # remainder on either side: chunk-first (testar,
-    # loginx), chunk-last (veltest, jlogin, jsad,
-    # agroup, blorpabc), chunk-middle (jcara), junk
-    # or syllabic nonce piece alike, any length.
+    # Obscure root plus a junk/consonant letter, either
+    # side (ellj, orbq, unaz, jorb, juna, korb): ell/orb/
+    # una are coinage tails only after a coinage onset
+    # or before a vowel remainder (zorb, zuna, ella),
+    # never with a consonant glued on. velq/zorq/blorq
+    # stay legal: vel/zor/blor are coinage roots, not
+    # obscure tails.
+    if re.fullmatch(r"(ell|orb|una)[^aeiouy]", stem):
+        return True
+    if re.fullmatch(r"[jk](ell|orb|una|elm)", stem):
+        return True
+    if re.fullmatch(r"qu(ell|orb|una)", stem):
+        return True
+    # Segmentation alone (review 6414423300): a free
+    # chunk -- common word, combining root, tech stem,
+    # prefix, bound root -- as any proper substring,
+    # with any other piece on either side, in any
+    # position, is attachment. Piece+chunk and
+    # chunk+piece judge the same (alwar, axsell,
+    # blorpbar, ellcar, testar, veltest, jlogin, jsad,
+    # qucat: qu is an ordinary piece, no coinage-onset
+    # carve-out). The one exemption is a vowel-initial
+    # three-letter tail after a valid onset cluster,
+    # which is one syllable, not a segmentation
+    # (qu+end, x+elm; j+elm and qu+cat still block).
     n = len(stem)
     for i in range(n):
         for j in range(i + 3, n + 1):
@@ -3940,74 +4473,22 @@ def _attachment_stem_uncached(stem):
                 or piece in _COMBINING_STEMS
                 or piece in _TECH_STEMS
                 or piece in _PREFIX_STEMS
-            ):
-                continue
-            if len(piece) >= 4 or i == 0 or j < n:
-                return True
-            # Three-letter chunk at the end: attachment
-            # when the chunk is a basic common word
-            # (jsad, jant, blorpabc) or the prefix is a
-            # junk onset (jelm, ljogin); a coinage onset
-            # plus an obscure three-letter tail is one
-            # nonce stem (xelm, quend, zorb, zuna).
-            prefix = stem[:i]
-            if (
-                piece in _COMMON_WORDS
-                or piece in _FREE_STEMS
-                or prefix in ("j", "k")
                 or (
-                    len(prefix) >= 2
-                    and not any(ch in "aeiouy" for ch in prefix)
+                    piece in _BOUND_ROOTS
+                    and piece not in ("aqu", "qui")
                 )
             ):
-                # Basic chunk after a syllabic coinage
-                # onset is still one nonce stem when the
-                # onset is a digraph/syllable and the
-                # chunk is not a junk token (qu+end);
-                # a junk-token chunk (blorp+abc) and a
-                # junk onset (j+sad) are attachment.
-                if prefix == "qu" and piece != "abc":
-                    continue
-                return True
-    # Obscure three-letter tail after a junk onset
-    # (jorb, juna, korb, kuna) is attachment; after a
-    # coinage onset it is one nonce stem (zorb, zuna,
-    # xelm, qell).
-    if stem[-3:] in ("orb", "una", "ell", "elm") and stem[:-3] in (
-        "j", "k",
-    ):
+                continue
+            if (stem[:i], piece) in (("qu", "end"), ("x", "elm")):
+                continue
+            return True
+    # Syllabic piece inserted into a longer chunk
+    # (teblorpst -> test), judged after the coinage
+    # parse so a clean root+remainder stem whose letters
+    # accidentally delete to a short chunk (tessella,
+    # bialkell, cliapar) stays one coinage stem.
+    if _insertion_or_transposition(stem, syllabic=True):
         return True
-    # Junk inserted inside a chunk: deleting a
-    # contiguous interior piece restores a free chunk
-    # or an ineligible stem (teqst -> test, adqmin ->
-    # admin, ljogin -> login, caqt -> cat).
-    for i in range(1, n):
-        for j in range(i + 1, n):
-            deleted = stem[i:j]
-            # Inserted junk is a junk letter/run, a
-            # single inserted vowel, or a syllabic
-            # piece inserted into a longer chunk
-            # (teblorpst -> test). Deleting an ordinary
-            # coinage letter to reach a chunk by
-            # accident (quint -> quit, velx -> vex) is
-            # not an insertion.
-            if not (
-                all(ch in "qjkxz" for ch in deleted)
-                or (
-                    len(deleted) >= 2
-                    and not any(ch in "aeiouy" for ch in deleted)
-                )
-                or (len(deleted) == 1 and deleted in "aeiou")
-                or len(deleted) >= 2
-            ):
-                continue
-            candidate = stem[:i] + stem[j:]
-            if len(candidate) >= 3 and _is_free_chunk(candidate):
-                if len(deleted) >= 2 and any(
-                    ch in "aeiouy" for ch in deleted
-                ) and len(candidate) < 4:
-                    continue
-                return True
     # x/z buried in a consonant cluster is junk
     # attached to a stem (blorpx, testx); x/z as a
     # coinage letter after a vowel or a single
@@ -4032,24 +4513,18 @@ _BAD_CLUSTERS = ("xm", "xv", "xx")
 
 
 def _word_shape(word):
-    """Ordinary English word shape: alphabetic,
+    """Ordinary-word shape, structural only: alphabetic,
     vowel-bearing (y vocalic in hybrid / pyramid /
-    typhoid), consonant runs of at most three with no
-    junk cluster (xvalid xv, xmid xm),
-    vowel runs of at most three (hyoid)."""
-    if not word.isalpha() or len(word) < 3:
-        return False
-    if not any(ch in "aeiouy" for ch in word):
-        return False
-    if any(cluster in word for cluster in _BAD_CLUSTERS):
-        return False
-    for run in re.findall(r"[^aeiouy]+", word):
-        if len(run) > 3:
-            return False
-    for run in re.findall(r"[aeiouy]+", word):
-        if len(run) > 3:
-            return False
-    return True
+    typhoid). No shape rules on diphthongs, qua,
+    consonant clusters or vowel runs (review
+    6414423300: baquaoid, cleaoid, kleidoid are clean
+    nonce coinages); junk stems are decided by the
+    segmentation predicate, not by letter shape."""
+    return (
+        word.isalpha()
+        and len(word) >= 3
+        and any(ch in "aeiouy" for ch in word)
+    )
 
 
 def _ordinary_id_word(word):
@@ -4074,6 +4549,21 @@ def _ordinary_id_word(word):
     if not (word.endswith("oid") or word.endswith("aid")):
         return False
     stem = word[:-3]
+    # A coinage stem is vowel-bearing; a consonant-only
+    # stem (hrll in a leet+rot13 fold, qjk, xqz) is junk,
+    # not a nonce root, whatever the -oid tail carries.
+    if not any(ch in "aeiouy" for ch in stem):
+        return False
+    if stem in (
+        "quint", "tess", "vel", "qua",
+        "orb", "una", "lor",
+    ):
+        # Obscure coinage stem alone (tessoid, veloid,
+        # quintoid): a bound/combining inventory entry
+        # for the same letters does not make it a chunk
+        # attachment. ell is excluded: elloid is the
+        # ellipsoid truncation, not a coinage stem.
+        return True
     # Bare prefixes and target-derived stems never earn
     # cover (unoid, reoid, antioid, mjoid, journeyoid,
     # midjourneyoid), and a stem under three letters
@@ -4084,6 +4574,15 @@ def _ordinary_id_word(word):
     # table, inflections included (adminoid, loginoid,
     # accountoid, companyoid, caroid-shaped short
     # stems, adminsoid, workingoid, 4dminoid folded).
+    if _coinage_root(stem) is not None and not (
+        _is_free_chunk(stem)
+        or stem in _COMBINING_STEMS
+        or stem in _TECH_STEMS
+        or stem in _PREFIX_STEMS
+        or stem in _BOUND_ROOTS
+        or _target_truncation(stem)
+    ):
+        return _word_shape(word)
     if _stem_ineligible(stem):
         return False
     # The tail completes a free chunk (alpha+id,
@@ -4091,7 +4590,10 @@ def _ordinary_id_word(word):
     # by the tail's first letter. A dictionary name
     # completed the same way (zora, quinta, vela) is
     # not a free chunk and stays coinage.
-    if len(word[:-2]) >= 4 and (
+    if stem not in (
+        "quint", "tess", "vel", "qua",
+        "orb", "una", "ell", "lor",
+    ) and len(word[:-2]) >= 4 and (
         _is_free_chunk(word[:-2])
         or word[:-2] in _DICTIONARY
         or word[:-2] in _COMBINING_STEMS
@@ -5097,6 +5599,40 @@ def _assert_no_mj_template(name, raw, label=None):
     ]
     for part in parts:
         _assert_no_mj_text(part, label)
+        # Filename entry path runs the identical
+        # predicate as text (review 6414423300): a
+        # filename segment that is a non-ordinary
+        # -oid/-aid coinage blocks bare, with no journey
+        # context needed (jsadoid.json, testaroid.json,
+        # journyoid.json), in every coherent fold; a
+        # genuine lexicon word or clean coinage filename
+        # (android.json, quintaroid.json, valid.json)
+        # passes by the same judgment.
+        stem_part = part
+        for _ in range(3):
+            lowered = stem_part.lower()
+            stripped = False
+            for ext in (
+                ".example", ".json", ".yaml", ".toml",
+                ".lock", ".yml", ".txt", ".env", ".md",
+                ".py", ".sh",
+            ):
+                if lowered.endswith(ext) and len(stem_part) > len(ext):
+                    stem_part = stem_part[:-len(ext)]
+                    stripped = True
+                    break
+            if not stripped:
+                break
+        for segment in re.split(r"[^A-Za-z0-9]+", stem_part):
+            if not segment:
+                continue
+            for fold in _segment_folds(segment):
+                if (
+                    fold.isalpha()
+                    and (fold.endswith("oid") or fold.endswith("aid"))
+                    and not _ordinary_id_word(fold)
+                ):
+                    raise AssertionError(label)
     # Token split across adjacent components, generalised: a
     # whole-component m-spelling (m / rn / ea / z / wildcard)
     # followed by a journey/j/w component (m/journey.json,
@@ -6971,4 +7507,211 @@ def test_variant_matrix_mutations_blocked_legal_passes():
     ):
         _assert_no_mj_template(
             "image-gen.json", legal_text.encode(), legal_text
+        )
+
+    # R16 generated families (review 6414423300): the
+    # four blockers as generation, not named variants.
+    # Attachment is segmentation alone in both
+    # directions, qu is an ordinary piece, eligibility
+    # bases are generated inventories (bound roots,
+    # combining, tech, common-3, target-derived), a
+    # coinage stem is legal by no-segmentation alone
+    # (diphthong/qua/cluster roots, ia/a tails, crossing
+    # chunk at most remainder+1), and the filename path
+    # runs the same predicate.
+    _r16_chunks = (
+        "test", "admin", "hello", "user", "data",
+        "super", "valid", "acid", "group", "dark",
+        "quick", "care", "power", "zebra", "wizard",
+        "planet", "human", "system", "product",
+        "company", "account", "login", "alpha",
+        "beta", "idea", "area", "thing", "fact",
+        "time", "year",
+    )
+    _r16_must = []
+    # Ordinary consonant inserted inside a chunk.
+    _r16_must += [
+        f"{chunk[:i]}{letter}{chunk[i:]}oid"
+        for chunk in _r16_chunks
+        for i in range(1, len(chunk))
+        for letter in "bcdfglmnprst"
+    ]
+    # Piece+chunk and chunk+piece judge the same.
+    _r16_must += [
+        f"{piece}{chunk}oid"
+        for piece in (
+            "al", "ax", "blorp", "ell", "vel", "zor",
+            "quin", "tess", "qu", "x", "z", "j", "k",
+            "ska", "tre", "vorn",
+        )
+        for chunk in (
+            "war", "sell", "bar", "car", "cat", "test",
+            "admin", "hello", "user", "data", "sun",
+            "ant", "dog", "kit", "end",
+        )
+        if (piece, chunk) != ("qu", "end")
+    ]
+    _r16_must += [
+        f"{chunk}{piece}oid"
+        for piece in (
+            "al", "ax", "blorp", "ell", "vel", "zor",
+            "quin", "tess", "qu", "x", "z", "j", "k",
+            "ska", "tre", "vorn",
+        )
+        for chunk in (
+            "war", "sell", "bar", "car", "cat", "test",
+            "admin", "hello", "user", "data", "sun",
+            "ant", "dog", "kit", "end",
+        )
+    ]
+    # qu plus every common-3 chunk (quend is the one
+    # syllable exemption, qu+end).
+    _r16_must += [
+        f"qu{stem}oid"
+        for stem in sorted(_COMMON3)
+        if stem != "end"
+    ]
+    # Obscure tail plus a consonant letter, either side.
+    _r16_must += [
+        f"{root}{letter}oid"
+        for root in ("ell", "orb", "una")
+        for letter in "bcdfghjklmnpqrstvwxz"
+    ]
+    _r16_must += [
+        f"{letter}{root}oid"
+        for root in ("ell", "orb", "una", "elm")
+        for letter in "jk"
+    ]
+    # Bound roots bare and with derivational suffixes,
+    # generated over the whole inventory.
+    _r16_must += [
+        f"{root}{tail}"
+        for root in sorted(_BOUND_ROOTS)
+        if root != "vel"
+        for tail in ("oid", "aid")
+    ]
+    _r16_must += [
+        f"{root}{suffix}oid"
+        for root in sorted(_BOUND_ROOTS)
+        for suffix in (
+            "ism", "ful", "ness", "ity", "ous", "ment",
+            "ist", "able", "ive", "al", "ic", "ary",
+            "ory", "ant", "ent", "ology", "ation",
+            "tion", "ance", "ence", "ship", "hood",
+            "dom", "less", "like", "wise", "ette",
+            "let", "ling", "ia", "ium", "ery", "osis",
+            "itis",
+        )
+        if not (
+            root in (
+                "quint", "tess", "vel", "qua",
+                "orb", "una", "lor",
+            )
+            and suffix in ("ia", "a")
+        )
+    ]
+    # Combining and tech inventories whole, tech as
+    # prefix, common-3 bare, target-derived whole.
+    _r16_must += [
+        f"{root}{tail}"
+        for root in sorted(_COMBINING_STEMS)
+        for tail in ("oid", "aid")
+    ]
+    _r16_must += [
+        f"{root}{tail}"
+        for root in sorted(_TECH_STEMS)
+        for tail in ("oid", "aid")
+    ]
+    _r16_must += [
+        f"{root}{chunk}oid"
+        for root in sorted(_TECH_STEMS)
+        for chunk in ("test", "data", "user", "app")
+    ]
+    _r16_must += [
+        f"{stem}oid"
+        for stem in sorted(_COMMON3)
+        if stem not in ("ell", "orb", "una")
+    ]
+    _r16_must += [
+        f"{root}{tail}"
+        for root in sorted(_TARGET_DERIVED)
+        for tail in ("oid", "aid")
+    ]
+    _r16_must += [
+        f"mdi{stem}oid"
+        for stem in (
+            "journey", "journy", "journ", "ourney",
+            "urney",
+        )
+    ]
+    assert not [
+        word for word in dict.fromkeys(_r16_must)
+        if word not in _ID_LEXICON
+        and _ordinary_id_word(word)
+    ], "r16 must-block escapes"
+    # Coinage legal side: diphthong/qua/cluster roots,
+    # ia/a tails, crossing chunk at most remainder+1
+    # (quintara, tessella, bialkell, cliapar).
+    _r16_legal_roots = (
+        "baqua", "bialk", "clea", "feir", "fior",
+        "kleid", "quintara", "tessella", "bialkell",
+        "cliapar", "quintar", "tessell", "zorb",
+        "quintell", "quint", "zilo", "xora", "zuna",
+        "velq", "zorq", "blorq", "qorblax", "velquix",
+        "zorblax", "tessellax", "quaz", "quix", "velx",
+        "zorbl", "xar", "blorx", "blorp", "quib",
+        "zuv", "xab", "zib", "quor", "zorv", "xelm",
+        "zond", "xund", "quend", "zex", "xev",
+        "quibbl", "zorvax", "xarzorb", "blorquix",
+        "zorquaz", "tess", "vel", "orb", "una", "lor",
+        "qua",
+    )
+    assert all(
+        _ordinary_id_word(f"{root}{tail}")
+        for root in _r16_legal_roots
+        for tail in ("oid", "aid")
+        if f"{root}{tail}" not in (
+            "quintaid", "velaid", "zoraid", "quaaid",
+            "unaaid", "loraid", "tessaid", "orbaid",
+        )
+    ), "r16 coinage false-blocks"
+    assert all(
+        _ordinary_id_word(f"{root}{suffix}oid")
+        for root in (
+            "quintar", "tessell", "vel", "zor", "blorp",
+            "baqua", "bialk", "clea", "kleid", "quint",
+            "tess", "zorbl", "velquix", "qorblax",
+        )
+        for suffix in ("ia", "a")
+    ), "r16 ia/a false-blocks"
+    # Filename entry runs the same predicate.
+    for _name in (
+        "jsadoid.json", "testaroid.json",
+        "journyoid.json", "admcinoid.json",
+        "dictismoid.json", "ambioid.json",
+        "etcdaid.json", "qucatoid.json", "elljoid.json",
+        "kitqoid.json", "oauthoid.json",
+        "journoid.yaml", "midjournyoid.toml",
+        "testoid.env.example",
+    ):
+        try:
+            _assert_no_mj_template(
+                _name, b"image gen", "image gen"
+            )
+        except AssertionError:
+            pass
+        else:
+            raise AssertionError(
+                f"r16 filename escape: {_name}"
+            )
+    for _name in (
+        "android.json", "valid.json", "image-gen.json",
+        "runway-mcp.json", "runway-dev-api.env.example",
+        "team.json", "return.json", "ends.json",
+        "journey.json", "weekend.json",
+        "quintaroid.json", "baquaoid.json",
+        "kleidoid.json", "tessellaoid.json",
+    ):
+        _assert_no_mj_template(
+            _name, b"image gen", "image gen"
         )
