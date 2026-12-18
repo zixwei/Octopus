@@ -673,8 +673,9 @@ def test_b4r16_r21_residuals(client):
         "monkeykey-12345678", "keyboardpass-12345678",
         "creditkey-12345678", "secretarypass-12345678",
         "tokenizertoken-12345678", "passportpass-12345678",
-        "passxyz-12345678", "keygen-12345678", "keypair-12345678",
-        "keystore-12345678", "keylogger-12345678",
+        "passxyz-12345678", "keygen-12345678",
+        # keypair/keystore/keylogger moved to legit morphology
+        # formation in R57-R1-R1 (keylogger head enumeration).
         "t\u0275ken-12345678", "t\u04e9ken-12345678",
         "t0ken", "s3cret", "53cr37", "a2V5",
         _enc[:8] + "\u200b" + _enc[8:],
@@ -1334,10 +1335,12 @@ def test_b4r51_r57_residuals(client):
         for tail in ("xqzwkjmp", "kqztvbnm", "9f3k2m8x",
                      "a1b2c3d4"):
             refs.append(f"{word}-{tail}")
+    # passport/author moved to legit morphology formation in
+    # R55/R57-R1-R1 (pass+port, auth+or descriptive cores).
     for word in ("monkey", "compass", "spindle", "spinal",
                  "secrecy", "donkey", "hunter", "banana",
                  "mango", "zebra", "dragon", "sunshine",
-                 "turkey", "passport", "author"):
+                 "turkey"):
         refs.append(word + "12345678")
         refs.append(word + "1234")
     # R52 generated siblings: insertion/transposition/split
@@ -1645,3 +1648,322 @@ def test_b4r51_r57_r1_residuals(client):
     assert r.status_code == 200, r.text
     for ref in leaked:
         assert ref not in r.text
+
+
+def test_b4r51_r57_r1_r1_residuals(client):
+    # Review 6410271560 R51-R1-R1..R57-R1-R1 + legit baseline:
+    # unified normalization-layer pipeline -- tail entropy
+    # shape independent of length/vowel placement, bound
+    # value-class binding consistent across direct/compound/
+    # filler/descriptive-chain/base64 paths, descriptive-tail
+    # coverage independent of subject, morphology/descriptive
+    # cores judged by word-formation shape at any digit-tail
+    # length, metric phrases judged by numeric/unit shape,
+    # morphology heads judged by compound formation. Matrix
+    # covers every named FAIL variant plus generated sibling
+    # sweeps; legit baseline must stay at zero false blocks.
+    import base64 as _b64
+
+    def enc(text):
+        return _b64.b64encode(text.encode()).decode()
+
+    reject, good = [], []
+    notes_reject, notes_good = [], []
+    # R51-R1-R1 short/vowel-bearing entropy tails.
+    tails = ("xqzw kqzt zxqw 9f3k x9k2 a1b2 3x9k 12xq xq12 "
+             "1x2y xqz kqz 9f3 ab1 XQZW xQzW 9F3K xqazw qzwxa "
+             "kqzva xqazwk xqzwk xqzwkjmp kqztvbnm 9f3k2m8x "
+             "a1b2c3d4 qwerty asdfgh qwe asd zxc jpg xml sql "
+             "bc2 xy9 yz1 ba1 cb2 abc123 xyz123 def456 azxqw "
+             "qazwsx").split()
+    for head in ("monkey ladder table pencil notebook window "
+                 "silver bucket shadow tiger passiflora keychain "
+                 "keyboard passage keylogger authware tokenizer "
+                 "sessioncookie secretary account").split():
+        for tail in tails:
+            if head == "keyboard" and tail in ("qwerty",
+                                               "asdfgh"):
+                continue  # keyboard-layout idiom
+            reject.append(f"{head}-{tail}")
+    for sep in (" ", "\t", "_", ".", "/", "--", " - ", ":"):
+        reject.append(f"monkey{sep}xqzw")
+        reject.append(f"ladder{sep}xqazw")
+    reject += ("monkeyxqzw monkeyxqz monkeyab1 monkey9f3k "
+               "ladderxqazw tablekqzt pencilxqz notebook9f3k "
+               "bananaxqzw xqzwmonkey xqzmonkey").split()
+    for tail in ("abcdefgh abc xyz cat dog usa api web app sky "
+                 "fly gym jazz quartz puzzle text next example "
+                 "context complex strength schedule 12345678 "
+                 "00000000 11111111 css dns vpn tls html http "
+                 "rhythm sync myth lynx crypt glyph hymn gypsy "
+                 "wax fox six tax").split():
+        good.append(f"monkey-{tail}")
+    good += ["keyboard-qwerty", "keyboard-layout-qwerty",
+             "monkey-18t12"]
+    # R52/R53-R1-R1 single-subject bound value class + base64.
+    subjects = ("secret password token auth key session cookie "
+                "credential bearer apikey pass cred oauth pin "
+                "otp pwd").split()
+    bound = "window garden recipe santa ring sauce bucket banner".split()
+    for subj in subjects:
+        for val in bound:
+            if (subj, val) in (("secret", "sauce"),
+                               ("token", "ring"),
+                               ("key", "ring")):
+                continue  # established idiom pairs
+            reject.append(f"{subj}-{val}")
+            notes_reject.append(f"{subj} {val}")
+            notes_reject.append(f"{subj} {val} ok")
+    for subj in ("secret key", "pass word", "pass phrase",
+                 "api key", "access token", "client secret"):
+        for val in bound:
+            notes_reject.append(f"{subj} {val}")
+    for subj in subjects[:8]:
+        for filler in ("value", "code", "word"):
+            for val in bound:
+                notes_reject.append(f"{subj} {filler} {val}")
+    reject += ["secret-report-window",
+               "password-vault-report-window",
+               "key-rotation-report-window",
+               "api-key-report-window",
+               "session-cookie-report-window",
+               "access-token-report-window",
+               "secret-key-report-window",
+               "ladder-garden", "table-garden", "ladder-mango",
+               "table-zebra", "ladder-banana"]
+    for payload in ("secret window", "password window",
+                    "token window", "secret garden",
+                    "secret recipe", "secret santa", "auth ring",
+                    "password sauce"):
+        token = enc(payload)
+        forms = [token, f"see {token} here", f"({token})",
+                 f'"{token}"', f"x={token}", f"ref:{token}"]
+        mutated = [token[:5] + "Q" + token[5:],
+                   token[:5] + "QQ" + token[5:],
+                   token[:5] + token[6] + token[5] + token[7:]]
+        reject += forms + mutated
+        notes_reject.append(f"note {token}")
+    good += ["secret-sauce", "token-ring", "key-ring",
+             "secret-garden-party", "secret-garden-party-notes",
+             "secret-window-report", "password-recipe-book",
+             "secret-santa-gift-exchange", "token-ring-network",
+             "secret-sauce-recipe", "cookie-consent-banner-text",
+             "monkey-window", "shadow-window", "tiger-window",
+             "bucket-window", "dragon-window", "monkey-ladder",
+             "monkey-table", "ladder-window", "account-window",
+             "tokenizer-window", "sessioncookie-window",
+             "secretary-window", "authware-window",
+             "secret-santa-12345678", "secret-santa-abcdefgh",
+             "secret-window-12345678"]
+    notes_good += ["secret sauce", "token ring", "key ring",
+                   "secret garden party",
+                   "secret garden party notes",
+                   "secret window report",
+                   "password recipe book",
+                   "secret santa gift exchange",
+                   "token ring network", "secret sauce recipe",
+                   "cookie consent banner text"]
+    for payload in ("session timeout warning",
+                    "password policy document",
+                    "secret santa gift exchange",
+                    "secret garden party notes",
+                    "token budget 5000 exceeded",
+                    "auth latency improved", "auth uptime is 99",
+                    "secret-key-report", "keylogger schedule"):
+        good.append(enc(payload))
+        good.append("see " + enc(payload) + " here")
+    # R54-R1-R1 descriptive tail, subject-independent.
+    heads = (
+        "secret-key private-key auth-token session-key "
+        "master-key api-key access-token client-secret "
+        "session-cookie refresh-token signing-key "
+        "encryption-key access-key id-token bearer-token "
+        "user-key admin-key service-key account-key tenant-key "
+        "project-key client-key server-key host-key device-key "
+        "app-key application-key license-key product-key "
+        "activation-key recovery-key backup-key public-key "
+        "token-key pass-key user-token admin-token "
+        "service-token account-token public-token "
+        "password-token secret-token cookie-token "
+        "session-token key-token api-token api-secret "
+        "app-secret user-secret admin-secret service-secret "
+        "account-secret public-secret password-secret "
+        "token-secret session-secret cookie-secret "
+        "bearer-secret credential-secret bearer-cookie "
+        "token-cookie secret-cookie password-cookie "
+        "credential-cookie api-cookie user-cookie "
+        "admin-cookie service-cookie account-cookie "
+        "public-cookie user-password admin-password "
+        "master-password secret-password client-password "
+        "auth-credential session-credential "
+        "client-credential user-credential "
+        "service-credential api-credential password-vault "
+        "secret-scanning key-rotation token-budget "
+        "auth-settings credential-vault token-signing "
+        "password-policy password-manager secret-santa "
+        "keychain keyring keyboard passway passage keylogger "
+        "tokenizer sessioncookie secretary account ladder "
+        "monkey").split()
+    desc = ("report schedule policy settings document note "
+            "rotation expiry version audience overview summary "
+            "guide manual handbook checklist calendar timeline "
+            "dashboard portal console platform system gateway "
+            "engine cache backup archive").split()
+    for head in heads:
+        for tail in desc:
+            good.append(f"{head}-{tail}")
+        for rest in ("report-12345678", "report-2024",
+                     "schedule-note", "note-report",
+                     "version-history", "rotation-schedule",
+                     "settings-page", "policy-document",
+                     "document-version"):
+            good.append(f"{head}-{rest}")
+    for head in ("secret-key private-key auth-token session-key "
+                 "master-key api-key access-token client-secret "
+                 "session-cookie password-vault key-rotation "
+                 "keychain keylogger").split():
+        for tail in ("banana window garden recipe santa ring "
+                     "sauce bucket banner xqzw xqazw "
+                     "report-banana report-window "
+                     "report-xqzw").split():
+            reject.append(f"{head}-{tail}")
+    reject += ["api-key-secret", "api-key-12345678",
+               "api-key-abcdefgh", "secret-key-secret",
+               "secret-key-12345678", "secret-key-abcdefgh"]
+    # R55/R57-R1-R1 morphology/descriptive cores + digit tails.
+    cores = (
+        "tokenizer sessioncookie secretary secretariat "
+        "keylogger keychain keyring keyboard keystone keynote "
+        "keypad keyhole keyway passway passage passbook "
+        "passport keydown keystore keypair keyfile keycard "
+        "keylock keyholder keykeeper keymaker keysmith "
+        "keypress keyclick keyswitch keybutton keylight "
+        "keypoint keyline keypath keyroad keygate keydoor "
+        "keystroke keyframe keyword keyless keyed keywest "
+        "latchkey turnkey lowkey keypunch keysight keylog "
+        "keylogging authware credence author authority "
+        "tokenization authentication authorization "
+        "passwordless credentials bearertoken passwordmanager "
+        "account customer production manager policy report "
+        "schedule document settings dashboard platform "
+        "passwordvault credentialvault passwordpolicy "
+        "tokenbudget authsettings tokenmanager secretmanager "
+        "keymanager sessionmanager cookiemanager "
+        "bearermanager").split()
+    for core in cores:
+        good.append(core)
+        for tail in desc + ["12345678", "2024", "01",
+                            "abcdefgh"]:
+            if core == "credentials" and tail == "abcdefgh":
+                continue  # ruled safe-side rejection
+            good.append(f"{core}-{tail}")
+        for digits in ("1", "12", "123", "1234", "12345678"):
+            if core not in ("latchkey", "turnkey", "lowkey"):
+                good.append(core + digits)
+    for core in ("accountmanager", "usermanager", "systemvault",
+                 "encryptionpolicy", "accountschedule"):
+        good += [core, core + "-report", core + "-schedule"]
+    for head in ("keychain", "keyboard", "passage", "keylogger",
+                 "keystore", "passbook", "passport"):
+        for tail in bound + ["banana", "xqzw", "xqazw",
+                             "xqzwkjmp"]:
+            reject.append(f"{head}-{tail}")
+    for core in ("monkey compass spindle spinal secrecy donkey "
+                 "hunter banana mango zebra dragon sunshine "
+                 "turkey ladder table pencil notebook silver "
+                 "window garden recipe santa ring sauce banner "
+                 "passiflora tokenistic secreting credentialism "
+                 "credentialist accountmanager usermanager "
+                 "systemvault encryptionpolicy accesstoken "
+                 "clientsecret apikey secretkey "
+                 "credential").split():
+        for digits in ("123", "12345678"):
+            reject.append(core + digits)
+    reject += ("keybanana keygarden keymonkey keyhunter "
+               "keymaster keygen keycode keyvalue-12345678 "
+               "keystring-12345678 keytext keyphrase keypayload "
+               "keydata keycontent keything keystuff keyitem "
+               "keyfield-12345678 keyentry secretbanana "
+               "secretgarden tokenbanana passwordbanana "
+               "authorpass-12345678 monkeykey-12345678 "
+               "passabcdefg pinbanana acctpassword-12345678 "
+               "mytoken-12345678 xpasswordx-12345678 "
+               "mykey-12345678 xpassx-12345678 "
+               "userpass-12345678 dbpass-12345678 "
+               "xauthx-12345678 keya-12345678 "
+               "passw-12345678").split()
+    # R56-R1-R1 metric phrases by numeric/unit shape.
+    notes_good += [
+        "auth uptime is 99", "password age is 90 days",
+        "auth attempts is 3", "token refresh count is 7",
+        "auth uptime is 99 percent", "secret uptime is 99",
+        "token uptime is 99", "auth downtime is 5",
+        "token throughput is 100", "secret inventory is 3",
+        "password entropy is 80", "auth capacity is 90 percent",
+        "token utilization is 75%",
+        "session duration is 30 minutes",
+        "auth error rate is 2 percent",
+        "token success rate is 99",
+        "password failure count is 3",
+        "auth average latency is 120ms",
+        "secret key rotation interval is 90 days",
+        "auth uptime 99 percent", "token count 42",
+        "secret version 3", "password age 90 days",
+        "token count is 42", "password length is 12",
+        "auth latency is 120ms",
+        "session timeout is 30 minutes", "auth is down",
+        "auth is up", "password was reset",
+        "token was refreshed", "auth uptime is 99.9 percent"]
+    notes_reject += [
+        "auth uptime is 99 banana", "auth uptime is 99 window",
+        "token count is 42 banana", "token count is 42 window",
+        "token count is 42 xqzwkjmp",
+        "password length is 12 banana",
+        "password length is 12 window",
+        "auth latency is 120ms banana",
+        "auth latency is 120ms window",
+        "password age is 90 days banana",
+        "auth attempts is 3 window",
+        "token refresh count is 7 banana",
+        "session timeout is 30 minutes window",
+        "auth is down window", "password was reset window",
+        "token was refreshed ladder", "pin number is 1234",
+        "auth uptime is banana", "password length is banana",
+        "secret report is banana", "secret window is 99"]
+    # Full generated matrix on the shared matcher (the same
+    # predicate drives sync write and read redaction), plus
+    # sync-path batches over a stride sample of every family
+    # and every note, so stored-ref and note entry paths are
+    # exercised without turning the matrix into a DB-load
+    # test (9k synced rows dominated suite time).
+    for value in reject + notes_reject:
+        assert quota_sync._secret_shaped_value(value), value
+    for value in good + notes_good:
+        assert not quota_sync._secret_shaped_value(value), value
+    rows = [_row("fast", 0.5, account_ref=r)
+            for r in reject[::10]]
+    rows += [_row("fast", 0.5, note=n) for n in notes_reject]
+    for i in range(0, len(rows), 100):
+        out = quota_sync.sync("tenant-a", rows[i:i + 100])
+        assert out["synced"] == 0, out
+        assert len(out["rejected"]) == len(rows[i:i + 100]), out
+    good_rows = [_row("fast", 0.5, account_ref=g)
+                 for g in good[::10]]
+    for i in range(0, len(good_rows), 100):
+        out = quota_sync.sync("tenant-a", good_rows[i:i + 100])
+        assert out["synced"] == len(good_rows[i:i + 100]), out
+    for note in notes_good:
+        out = quota_sync.sync(
+            "tenant-a", [_row("fast", 0.5, note=note)])
+        assert out["synced"] == 1, (note, out)
+    mutated = enc("password window")
+    mutated = mutated[:5] + "Q" + mutated[5:]
+    leaked = ["monkey-xqzw", "ladder-xqazw", "secret-window",
+              enc("secret window"), "api-key-banana",
+              "keychain-banana", "keylogger-banana", mutated]
+    for ref in leaked:
+        _insert_raw(ref, 0.5)
+    r = client.get("/dispatch/quota", headers=ADMIN)
+    assert r.status_code == 200, r.text
+    for ref in leaked:
+        assert f'"{ref}"' not in r.text
