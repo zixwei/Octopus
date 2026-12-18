@@ -2780,3 +2780,576 @@ def test_wuse_b4r6_round7_sibling_matrix():
         for m in good:
             r = install(client, m, acknowledge_risk=True)
             assert r.status_code == 201, (m, r.text)
+
+
+def test_wuse_b4r6_round8_sibling_matrix():
+    # B4-R6 round-8 (wuse FAIL review 6414170466, list
+    # 7846751288, head 41d1eb61): round-7 named variants
+    # all closed, four same-class sibling blockers -- the
+    # word-class judge was vowel morphology + a nonce
+    # blacklist + vendor/identity/security enumeration, so
+    # unlisted same-class words passed. Fixed at the root
+    # in the one normalization layer: real lexicon
+    # membership (app/_word_lexicon.py, corpus-attested
+    # common words) + derivation, biometric stem
+    # derivation, identity semantic field + agentive
+    # derivation, payment/identity stem pairs in either
+    # word order. Nonce blacklist deleted; vendor/channel
+    # lists keep only protocol class and dictionary-word
+    # proper-name collisions (monday / teams kin), a
+    # non-dictionary proper name refuses by lexicon
+    # membership alone. Named variants + unlisted sibling
+    # families + legit baseline, four paths (query /
+    # description / flag / JSON key) same judge,
+    # fused/camel/hyphen/digit-kin alike; non-blocker
+    #定案 unchanged.
+    v = "abc123def456"
+    bad, good = [], []
+
+    def bad_name(name):
+        bad.append(manifest(
+            homepage=f"https://example.test/x?{name}={v}"))
+        bad.append(manifest(description=f"{name}: {v}"))
+        bad.append(manifest(hooks={"Stop": [{"command":
+                                             f"run --{name}={v}"}]}))
+        bad.append(manifest(extra={"deep": {name: v}}))
+
+    def bad_query(name):
+        bad.append(manifest(
+            homepage=f"https://example.test/x?{name}={v}"))
+
+    def good_name(name, value="ok"):
+        good.append(manifest(
+            homepage=f"https://example.test/x?{name}={value}"))
+        good.append(manifest(description=f"{name}: {value}"))
+        good.append(manifest(hooks={"Stop": [{"command":
+                                              f"run --{name}={value}"}]}))
+        good.append(manifest(extra={"deep": {name: value}}))
+
+    def good_query(name, value="ok"):
+        good.append(manifest(
+            homepage=f"https://example.test/x?{name}={value}"))
+
+    # R1 reference-head word class is lexicon membership:
+    # unlisted nonce and unlisted vendor proper names
+    # refuse, unlisted common nouns pass. Three-way
+    # proof: nonce set + vendor set + noun set, none of
+    # them listed in a field table.
+    for head in ("glorp", "snarp", "quib", "florp",
+                 "mavix", "zorblax", "snizzle", "quizzle",
+                 "krelp", "wumbo", "blorple", "snorple",
+                 "zorple", "flibber", "quibber"):
+        bad_name(f"{head}_code")
+        bad_query(f"{head}_value")
+        bad_query(f"{head}code")
+        bad_query(f"{head.title()}Code")
+        bad_query(f"{head}-code")
+    for head in ("shopify", "airtable", "hubspot",
+                 "zendesk", "asana", "trello", "jira",
+                 "monday", "clickup", "basecamp",
+                 "salesforce", "servicenow", "datadog",
+                 "splunk", "atlassian", "confluence",
+                 "outlook", "workday", "notion", "stripe",
+                 "microsoft", "github", "gitlab",
+                 "instagram", "tiktok", "snapchat",
+                 "pinterest", "linkedin", "dropbox",
+                 "figma", "canva", "nvidia", "samsung",
+                 "huawei", "xiaomi", "alibaba", "tencent",
+                 "baidu", "bytedance", "uber", "lyft",
+                 "airbnb", "expedia", "paypal", "amex",
+                 "openai", "chatgpt", "perplexity",
+                 "deepseek", "qwen", "docusign", "netflix",
+                 "spotify", "steam", "playstation",
+                 "nintendo", "disney", "twitch", "twitter",
+                 "oracle", "adobe", "intel", "mastercard",
+                 "anthropic", "copilot", "mistral",
+                 "claude", "google", "apple", "facebook",
+                 "amazon", "yahoo", "ledger"):
+        bad_name(f"{head}_code")
+        bad_query(f"{head}_key")
+        bad_query(f"{head}code")
+        bad_query(f"{head}key")
+    for head in ("avalanche", "blizzard", "orchard",
+                 "vineyard", "prairie", "iceberg",
+                 "earthquake", "tsunami", "hurricane",
+                 "tornado", "cyclone", "drought", "flood",
+                 "wildfire", "rainbow", "thunder",
+                 "lightning", "snowflake", "icicle",
+                 "puddle", "stream", "seashore",
+                 "coastline", "cliff", "cave", "cavern",
+                 "grotto", "dune", "oasis", "mirage",
+                 "horizon", "sunset", "sunrise",
+                 "twilight", "midnight", "dawn", "dusk",
+                 "autumn", "spring", "summer", "winter",
+                 "harvest", "festival", "carnival",
+                 "parade", "circus", "theater", "museum",
+                 "library", "bakery", "brewery",
+                 "distillery", "pasture", "meadow",
+                 "forest", "jungle", "desert", "island",
+                 "beach", "coast", "harbor", "airport",
+                 "station", "terminal", "depot",
+                 "cottage", "villa", "mansion", "palace",
+                 "castle", "fortress", "tower",
+                 "lighthouse", "windmill", "factory",
+                 "workshop", "studio", "market", "mall",
+                 "bazaar", "butchery", "grocery",
+                 "pharmacy", "hospital", "clinic",
+                 "school", "college", "university",
+                 "cinema", "restaurant", "cafe", "bistro",
+                 "diner", "bar", "pub", "tavern", "inn",
+                 "hotel", "motel", "hostel", "resort",
+                 "casino", "gym", "stadium", "arena",
+                 "church", "temple", "mosque",
+                 "synagogue", "chapel", "monastery",
+                 "convent", "prison", "jail",
+                 "courthouse", "laboratory",
+                 "observatory", "dormitory",
+                 "auditorium", "gymnasium", "aquarium",
+                 "planetarium", "cemetery", "graveyard",
+                 "pantry", "laundry", "nursery",
+                 "classroom", "bedroom", "bathroom",
+                 "greenhouse", "treehouse", "blueprint",
+                 "imprint", "newsprint", "screenprint",
+                 "recipe", "volcano", "zebra", "kangaroo",
+                 "dragonfly", "quinoa", "isbn", "sku",
+                 "rgb"):
+        good_query(f"{head}_code")
+        good_query(f"{head}_value")
+
+    # R2 security head class by stem derivation:
+    # body/voice/speaker + print compounds and -al
+    # adjectives from a biometric stem refuse; channel
+    # proper names refuse by lexicon membership, listed
+    # or not. Non-body print compounds pass.
+    for head in ("retinal", "handprint", "knuckleprint",
+                 "speakerprint", "palmprint",
+                 "voiceprint", "fingerprint",
+                 "thumbprint", "face", "faceid",
+                 "touchid", "palm", "iris", "retina",
+                 "facial", "ocular", "auditory", "vocal",
+                 "nasal", "oral", "dental", "visual",
+                 "olfactory", "gustatory", "tactile",
+                 "gait", "vein", "liveness", "captcha",
+                 "toeprint", "heelprint", "lipprint",
+                 "earprint", "noseprint", "footprint"):
+        bad_name(f"{head}_code")
+        bad_query(f"{head}_key")
+        bad_query(f"{head}code")
+    for head in ("mattermost", "zulip", "threema",
+                 "kakaotalk", "teams", "zoom", "slack",
+                 "discord", "skype", "telegram",
+                 "messenger", "hangouts", "facetime",
+                 "whatsapp", "webex"):
+        bad_name(f"{head}_code")
+        bad_query(f"{head}_key")
+        bad_query(f"{head}code")
+        bad_query(f"{head}key")
+    for name in ("team_code", "signal_code",
+                 "key_fingerprint", "face_type",
+                 "fingerprint_status", "blueprint_code",
+                 "imprint_code", "newsprint_code",
+                 "screenprint_code"):
+        good_name(name)
+
+    # R3 sign dictionary compounds still pass (round-7
+    # PASS, named), credential sign still refuses.
+    for name in ("signpost_code", "signage_code",
+                 "signboard_code", "signoff_code",
+                 "designated_code", "resignation_code",
+                 "consignment_code", "sign_code",
+                 "sign_token"):
+        (good_name if name not in ("sign_code",
+                                   "sign_token")
+         else bad_name)(name)
+
+    # R4 data-key identity class by semantic field +
+    # agentive derivation, both orders, fused and digit
+    # kin alike; descriptor class passes by lexicon
+    # membership, data-structure -er nouns included.
+    for head in ("director", "supervisor", "executive",
+                 "broker", "teller", "clerk", "cashier",
+                 "janitor", "receptionist", "lifeguard",
+                 "paramedic", "trader", "dealer",
+                 "coordinator", "stakeholder", "barista",
+                 "grandma", "grandpa", "stepmother",
+                 "stepfather", "pharmacy", "warehouse",
+                 "cafe", "attic", "basement", "cellar",
+                 "inspector", "auditor", "advisor",
+                 "instructor", "chancellor", "treasurer",
+                 "solicitor", "barrister", "magistrate",
+                 "constable", "sheriff", "detective",
+                 "investigator", "examiner", "appraiser",
+                 "assessor", "collector", "hunter",
+                 "fisher", "miner", "tailor", "butcher",
+                 "mason", "potter", "weaver", "brewer",
+                 "grocer", "florist", "smith", "porter",
+                 "usher", "valet", "butler", "maid",
+                 "housekeeper", "nanny", "babysitter",
+                 "caretaker", "custodian",
+                 "groundskeeper", "medic", "midwife",
+                 "orderly", "optician", "dietitian",
+                 "fireman", "policeman", "postman",
+                 "salesman", "businessman", "spokesman",
+                 "chairman", "foreman", "craftsman",
+                 "fisherman", "guardian", "warden",
+                 "keeper", "attendant", "assistant",
+                 "accountant", "bookkeeper", "banker",
+                 "realtor", "borrower", "lender",
+                 "creditor", "debtor", "payer",
+                 "beneficiary", "stepbrother",
+                 "stepsister", "stepson", "stepdaughter",
+                 "godmother", "godfather", "motherinlaw",
+                 "fatherinlaw", "ancestor", "descendant",
+                 "heir", "heiress", "successor",
+                 "relative", "twin", "newborn",
+                 "adolescent", "senior", "junior",
+                 "freshman", "graduate", "pupil",
+                 "scholar", "apprentice", "mentor",
+                 "king", "queen", "prince", "princess",
+                 "duke", "duchess", "lord", "lady",
+                 "knight", "baron", "earl", "sultan",
+                 "emperor", "monarch", "priest", "monk",
+                 "nun", "rabbi", "imam", "bishop", "pope",
+                 "pastor", "chaplain", "missionary",
+                 "preacher", "saint", "prophet",
+                 "admiral", "commander", "marshal",
+                 "sailor", "veteran", "warrior",
+                 "champion", "hero", "villain", "thief",
+                 "robber", "burglar", "murderer",
+                 "killer", "prisoner", "captive",
+                 "master", "servant", "syndicate",
+                 "consortium", "cooperative",
+                 "partnership", "conglomerate", "guild",
+                 "federation", "alliance", "coalition",
+                 "assembly", "parliament", "congress",
+                 "senate", "cabinet", "commission",
+                 "panel", "jury", "tribunal", "academy",
+                 "institute", "regiment", "battalion",
+                 "brigade", "platoon", "squadron",
+                 "fleet", "crew", "army", "navy",
+                 "kitchen", "bathroom", "bedroom",
+                 "hallway", "corridor", "balcony",
+                 "terrace", "patio", "porch", "garden",
+                 "orchard", "vineyard", "pasture",
+                 "meadow", "forest", "jungle", "desert",
+                 "island", "beach", "coast", "harbor",
+                 "airport", "station", "terminal",
+                 "cottage", "villa", "mansion", "palace",
+                 "castle", "fortress", "tower",
+                 "lighthouse", "factory", "workshop",
+                 "studio", "market", "mall", "bakery",
+                 "grocery", "restaurant", "bistro",
+                 "diner", "tavern", "hostel", "resort",
+                 "casino", "stadium", "arena", "church",
+                 "temple", "mosque", "synagogue",
+                 "chapel", "monastery", "convent",
+                 "prison", "jail", "courthouse",
+                 "laboratory", "dormitory", "auditorium",
+                 "gymnasium", "aquarium", "cemetery",
+                 "pantry", "laundry", "nursery",
+                 "classroom", "greenhouse", "treehouse",
+                 "tutor", "waiter", "waitress", "actress",
+                 "hostess", "entrepreneur", "chauffeur",
+                 "barber", "hairdresser", "witness",
+                 "victim", "suspect", "culprit",
+                 "offender", "criminal", "convict",
+                 "inmate", "hostage", "exile", "nomad",
+                 "pilgrim", "tourist", "traveler",
+                 "applicant", "defendant", "occupant",
+                 "inhabitant", "participant",
+                 "contestant", "immigrant", "migrant",
+                 "opponent", "pedestrian", "vegetarian",
+                 "comedian", "technician", "civilian",
+                 "employer", "consumer", "provider",
+                 "founder", "inventor", "investor",
+                 "trainer", "winner", "stranger",
+                 "foreigner", "passenger", "ruler",
+                 "speaker", "sponsor", "traitor",
+                 "victor", "winery", "distillery",
+                 "refinery", "eatery", "creamery",
+                 "fishery", "hatchery", "pottery",
+                 "rectory", "territory", "atrium",
+                 "emporium", "podium", "township",
+                 "village", "town", "city", "county",
+                 "district", "province", "country",
+                 "nation", "kingdom", "empire",
+                 "republic", "colony", "lake", "pond",
+                 "stream", "ocean", "sea", "mountain",
+                 "valley", "hill", "cliff", "cave",
+                 "canyon", "gorge", "plateau", "prairie",
+                 "tundra", "glacier", "volcano",
+                 "waterfall", "iceberg", "dune", "oasis",
+                 "reef", "bay", "gulf", "cape", "shore",
+                 "peninsula", "delta", "lagoon",
+                 "marsh", "swamp", "farm", "ranch",
+                 "estate", "manor", "hut", "lodge",
+                 "chalet", "bungalow", "hall", "chamber",
+                 "dungeon", "stable", "kennel", "hive",
+                 "nest", "burrow", "den", "lair",
+                 "border", "frontier", "barrier",
+                 "carrier", "elevator", "escalator",
+                 "radiator", "refrigerator",
+                 "calculator", "projector", "detector",
+                 "connector", "adapter", "sensor",
+                 "monitor", "scanner", "trailer",
+                 "washer", "dryer", "freezer", "cooker",
+                 "toaster", "blender", "mixer",
+                 "grinder", "shredder", "printer",
+                 "copier", "teacher", "boss", "tenant",
+                 "parent", "child", "house", "gate",
+                 "user", "account", "admin", "agent"):
+        bad_query(f"{head}_key")
+        bad_query(f"{head}key")
+        # Reverse order refuses alike, except a metadata
+        # tail segment (key_provider / key_city /
+        # key_country / key_tenant describe the key,
+        #定案 like key_owner / key_fingerprint).
+        if head not in ("provider", "city", "country",
+                        "tenant"):
+            bad_query(f"key_{head}")
+    for name in ("key_director", "key_barista",
+                 "directorkey", "director2_key",
+                 "director2key", "key_pharmacy",
+                 "key_grandma"):
+        bad_name(name)
+    for head in ("spatial", "temporal", "textual",
+                 "sorting", "entity", "entry", "edge",
+                 "vertex", "route", "setting", "flag",
+                 "toggle", "experiment", "variant",
+                 "segment", "cohort", "campaign", "slug",
+                 "handle", "ordinal", "cardinal",
+                 "nominal", "categorical", "deep",
+                 "shallow", "wide", "narrow", "tiny",
+                 "huge", "mini", "micro", "macro",
+                 "global", "local", "remote", "specific",
+                 "structural", "functional", "semantic",
+                 "syntactic", "lexical", "readonly",
+                 "hidden", "visible", "optional",
+                 "modern", "common", "major", "minor",
+                 "upper", "lower", "first", "second",
+                 "third", "single", "double", "simple",
+                 "empty", "null", "plain", "clear",
+                 "text", "string", "data", "word",
+                 "line", "fourth", "fifth", "tenth",
+                 "last", "next", "previous", "triple",
+                 "top", "bottom", "left", "right",
+                 "inner", "outer", "main", "node",
+                 "leaf", "front", "back", "start",
+                 "end", "final", "initial", "original",
+                 "default", "custom", "special",
+                 "general", "normal", "regular",
+                 "standard", "abstract", "concrete",
+                 "formal", "big", "small", "large",
+                 "short", "long", "full", "partial",
+                 "complete", "number", "numeric",
+                 "integer", "boolean", "char", "list",
+                 "array", "set", "outcome", "decision",
+                 "stage", "level", "grade", "rank",
+                 "priority", "severity", "risk",
+                 "quality", "unit", "style", "shape",
+                 "brand", "model", "batch", "order",
+                 "invoice", "business", "technical",
+                 "logical", "physical", "corporate",
+                 "commercial", "virtual", "generic",
+                 "public", "hash", "primary", "sort",
+                 "cache", "foreign", "partition",
+                 "dedup", "idempotency", "manual",
+                 "dynamic", "static", "constant",
+                 "variable", "nested", "flat", "indexed",
+                 "filter", "buffer", "trigger",
+                 "header", "footer", "counter",
+                 "cursor", "anchor", "banner",
+                 "wrapper", "divider", "separator",
+                 "delimiter", "formatter", "parser",
+                 "compiler", "interpreter",
+                 "scheduler", "loader", "builder",
+                 "helper", "validator", "generator",
+                 "iterator", "comparator", "serializer",
+                 "encoder", "decoder", "converter",
+                 "transformer", "getter", "setter",
+                 "parameter", "character", "chapter",
+                 "letter", "matter", "butter", "hammer",
+                 "pepper", "copper", "ladder",
+                 "guarantee", "other", "proper",
+                 "super", "hyper", "former", "latter",
+                 "directory", "inventory", "category",
+                 "history", "memory", "victory",
+                 "story", "theory", "delivery",
+                 "discovery", "machinery", "scenery",
+                 "passage", "storage", "message",
+                 "package", "luggage", "baggage",
+                 "heritage", "marriage", "carriage",
+                 "beverage", "component", "element",
+                 "moment", "document", "instrument",
+                 "equipment", "environment",
+                 "development", "agreement",
+                 "statement", "movement", "treatment",
+                 "employment", "investment",
+                 "important", "different", "recent",
+                 "frequent", "permanent", "relevant",
+                 "significant", "efficient",
+                 "sufficient", "independent",
+                 "dependent", "consistent",
+                 "persistent", "resistant", "tolerant",
+                 "pleasant", "present", "absent",
+                 "silent", "violent", "urgent",
+                 "evident", "confident", "passive",
+                 "massive", "expensive", "extensive",
+                 "intensive", "effective", "creative",
+                 "alternative", "initiative",
+                 "narrative", "ordinary", "necessary",
+                 "contrary", "contemporary", "literary",
+                 "military", "solitary", "hereditary",
+                 "honorary", "budgetary", "monetary",
+                 "planetary", "elementary",
+                 "supplementary", "complementary",
+                 "rudimentary", "parliamentary",
+                 "disciplinary", "extraordinary",
+                 "imaginary", "preliminary", "culinary",
+                 "veterinary", "sanitary", "mandatory",
+                 "voluntary", "darkness", "kindness",
+                 "happiness", "sadness", "weakness",
+                 "fitness", "wellness", "illness",
+                 "sickness", "madness", "gladness",
+                 "boldness", "coldness", "hardness",
+                 "softness", "roughness", "smoothness",
+                 "sharpness", "brightness", "lightness",
+                 "heaviness", "emptiness", "fullness",
+                 "loneliness", "readiness",
+                 "steadiness", "cleanliness",
+                 "dirtiness", "messiness", "tidiness",
+                 "coffee", "degree", "mirror",
+                 "container", "corner", "dinner",
+                 "error", "factor", "flower", "folder",
+                 "gender", "ginger", "horror", "hunger",
+                 "manner", "paper", "power", "prayer",
+                 "quarter", "sector", "shower",
+                 "sticker", "sugar", "summer", "supper",
+                 "winter", "center", "centre",
+                 "behavior", "calendar", "cancer",
+                 "cluster", "color", "danger",
+                 "disaster", "dollar", "feather",
+                 "fiber", "finger", "leather",
+                 "lobster", "lumber", "monster",
+                 "motor", "oyster", "powder", "silver",
+                 "soccer", "spider", "thunder", "tiger",
+                 "timber", "together", "vapor", "water",
+                 "weather", "whatever", "whisper",
+                 "wonder", "younger", "fewer", "bother",
+                 "gather", "remember", "render",
+                 "wander", "hamster", "caterpillar",
+                 "grasshopper", "albatross", "ostrich",
+                 "flamingo", "kangaroo", "avocado",
+                 "notebook", "velvet", "banana", "zebra",
+                 "snowman", "bookshelf", "sunflower",
+                 "rainbow", "football", "basketball",
+                 "external", "internal"):
+        good_query(f"{head}_key")
+        good_query(f"{head}key")
+    for name in ("readonly2_key", "hidden2_key",
+                 "visible2_key", "optional2_key",
+                 "spatial2_key", "public_key",
+                 "business_key", "primary_key",
+                 "sort_key", "cache_key"):
+        good_name(name)
+    for name in ("foo_key", "foobar_key", "payment_key",
+                 "personal_key", "confidential_key",
+                 "email_key", "google_key", "agent_key",
+                 "glorp_key", "shopify_key", "zulip_key"):
+        bad_name(name)
+
+    # R5 payment / identity stem pairs, word order
+    # irrelevant; taxpayer derives to the tax stem,
+    # license + plate is the plate identifier. Metadata
+    # remainders pass, word-order permutation set
+    # included.
+    for name in ("taxpayer_id", "taxpayer_number",
+                 "taxpayer_code", "taxpayer_value",
+                 "taxpayer_key", "payer_id",
+                 "payer_number", "tax_payer_id",
+                 "id_taxpayer", "number_taxpayer",
+                 "license_plate", "license_plate_number",
+                 "plate_license", "plate_number",
+                 "number_plate", "plate_id", "plate_code",
+                 "vehicle_plate", "registration_plate",
+                 "vehicle_registration",
+                 "registration_vehicle",
+                 "vehicle_registration_number",
+                 "registration_number",
+                 "number_registration",
+                 "account_routing_number",
+                 "routing_account_number",
+                 "account_routing", "routing_account",
+                 "account_routing_id",
+                 "routing_account_id",
+                 "bank_routing_number",
+                 "routing_bank_number",
+                 "bank_account_routing_number",
+                 "social_security", "security_social",
+                 "social_security_number",
+                 "number_social_security",
+                 "national_insurance",
+                 "insurance_national", "driver_license",
+                 "license_driver", "driver_license_number",
+                 "passport_id", "id_passport",
+                 "passport_number", "number_passport",
+                 "license_id", "id_license",
+                 "license_number", "number_license",
+                 "tax_id", "id_tax", "tax_number",
+                 "number_tax", "account_number",
+                 "number_account", "routing_number",
+                 "number_routing", "card_number",
+                 "number_card", "insurance_number",
+                 "number_insurance", "medicare_number",
+                 "iban_number", "swift_code", "bic_code",
+                 "taxpayerid", "licenseplate",
+                 "accountroutingnumber",
+                 "routingaccountnumber", "tax_id",
+                 "credit_card", "bank_account",
+                 "mnemonic", "cvv", "ssn", "iban"):
+        bad_name(name)
+    for name in ("credit_card_type", "cvv_status",
+                 "passport_status", "license_plate_type",
+                 "account_routing_type", "taxpayer_status",
+                 "passport_number_status", "license_expiry",
+                 "bank_account_type", "card_type",
+                 "gift_card", "social_media",
+                 "national_park", "insurance_policy",
+                 "driver_name", "vehicle_type",
+                 "plate_type", "registration_status",
+                 "tax_rate", "account_balance",
+                 "routing_table", "account_type",
+                 "bank_name", "card_holder",
+                 "license_holder", "passport_holder",
+                 "account_holder", "taxpayer_name",
+                 "tax_code", "account_code", "bank_code",
+                 "foo_info", "blorp_record", "seed_info",
+                 "google_url", "foo_phrase", "qr_code",
+                 "windows_code", "ethernet_code",
+                 "profile_code", "meta_code",
+                 "server_code", "host_code", "state_link",
+                 "token_state", "api_key_status",
+                 "session_cookie_secure",
+                 "token_device_state",
+                 "cert_serial_status", "public_key",
+                 "seed", "wallet", "keystore"):
+        good_name(name)
+    for name in ("credit_cards", "bank_accounts",
+                 "sessions", "session_ids"):
+        good.append(manifest(
+            homepage=f"https://example.test/x?{name}=5"))
+        good.append(manifest(description=f"{name}: 5"))
+        good.append(manifest(hooks={"Stop": [{"command":
+                                              f"run --{name}=5"}]}))
+        good.append(manifest(extra={"deep": {name: 5}}))
+        bad_query(name)
+
+    with TestClient(app) as client:
+        _assert_all_400(client, bad, acknowledge_risk=True)
+        assert client.get("/plugins", headers=TENANT).json() == {
+            "plugins": []}
+        assert client.get("/plugins", headers=AGENT_A).json() == {
+            "plugins": []}
+        for m in good:
+            r = install(client, m, acknowledge_risk=True)
+            assert r.status_code == 201, (m, r.text)
