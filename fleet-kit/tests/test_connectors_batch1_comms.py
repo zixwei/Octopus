@@ -172,6 +172,21 @@ covered by delimiter-only stripping, benign/placeholder
 comments stay legal, and comment-free input runs one scan.
 The r22 matrix lives in-repo. F15-R/A19-R/P19-R wording
 enumeration is a known limitation per ruling A, not chased.
+
+Bogus/abrupt carrier + EN binding closure (FAIL 6417645391
+S23-R/B23-ENBIND): Cf stripping runs before either comment
+view is built, delimiter recognition tolerates whitespace
+pollution, and the normalization layer models the full HTML
+comment-tokenizer carrier class in both views -- normal,
+abrupt (<!--> / <!--->), incorrect-close (--!>), bogus
+(<!...>, <?...>, </ non-letter, CDATA-as-bogus) -- main
+deleting the whole carrier so split halves join, unwrap
+stripping only delimiters so inner text is scanned. The
+credential-value binding scan (CN + EN) is single-sourced
+and shared by the doc and template channels. The r23 matrix
+generates carrier-form x split-position x strong-form in
+both channels, plus English-binding x carrier and legal
+mirrors.
 """
 import base64
 import html
@@ -543,6 +558,29 @@ _FORBIDDEN_RE = tuple(re.compile(p) for p in FORBIDDEN)
 _CONTRADICTION_RE = tuple(re.compile(p) for p in CONTRADICTION)
 _ENV_ASSIGN_RE = tuple(re.compile(p) for p in ENV_ASSIGN)
 
+# Credential-value binding, single-sourced (B23-ENBIND): a
+# credential subject explicitly bound to a value, CN or EN,
+# is a strong form in every channel. The doc harmful scan
+# and the template pipeline share this one definition so the
+# channels cannot drift (EN binding previously blocked only
+# in templates and escaped the doc channel).
+_CRED_VALUE_BINDING = re.compile(
+    r"(?:密钥|令牌|口令|密码|凭据)\s*(?:是|为)\s*"
+    r"[A-Za-z0-9_\-+/=.]{6,}"
+    r"|(?i:\b(?:token|secret|password|credential)s?\s+is\s+"
+    r"[A-Za-z0-9_\-+/=.]{6,})")
+# Carrier residue (stray closing delimiter after a nested
+# carrier, unclosed opening) can leave the bound value split
+# in both views; the binding scan also runs with residue
+# removed so the halves join (S23-R nested split position).
+_CARRIER_RESIDUE = re.compile(r"\s*(?:<!--|-->|--!>)\s*")
+
+
+def _cred_value_binding(text):
+    return bool(_CRED_VALUE_BINDING.search(text)
+                or _CRED_VALUE_BINDING.search(
+                    _CARRIER_RESIDUE.sub("", text)))
+
 
 _HOMOGLYPH = str.maketrans({
     # Cyrillic lookalikes
@@ -563,6 +601,174 @@ _HOMOGLYPH = str.maketrans({
 })
 
 
+# HTML comment-tokenizer carriers (S23-R): normal comments,
+# abrupt closings (<!--> / <!--->), incorrect closings
+# (--!>), and bogus comments (<!...> incl. CDATA in HTML
+# content, <?...>, </ followed by a non-letter) all render
+# joined, so a strong form split by any of them must join in
+# the main view and expose its inner text in the unwrap view.
+# Delimiter recognition tolerates whitespace pollution
+# between delimiter characters; Cf pollution is stripped
+# before either view is built (see _norm).
+_DELIM_WS = r"[ \t\n\f]{0,64}"
+_COMMENT_OPEN = re.compile(
+    r"<" + _DELIM_WS + r"!" + _DELIM_WS + r"-" + _DELIM_WS + r"-")
+_BOGUS_OPEN = re.compile(
+    r"<" + _DELIM_WS + r"[!?]|<" + _DELIM_WS + r"/(?![A-Za-z])")
+_ABRUPT_CLOSE = re.compile(
+    _DELIM_WS + r"-?" + _DELIM_WS + r">")
+
+
+def _find_comment_close(s, start):
+    """End index (past '>') of the first comment closing
+    delimiter at or after start: -->, --!> or whitespace-
+    polluted variants (- ->, -- >, - - ! >). Linear: each
+    '>' candidate walks back over its own whitespace run."""
+    pos = start
+    while True:
+        gt = s.find(">", pos)
+        if gt < 0:
+            return None
+        k = gt - 1
+        while k >= start and s[k] in " \t\n\f":
+            k -= 1
+        if k >= start and s[k] == "!":
+            k -= 1
+            while k >= start and s[k] in " \t\n\f":
+                k -= 1
+        if k >= start and s[k] == "-":
+            k -= 1
+            while k >= start and s[k] in " \t\n\f":
+                k -= 1
+            if k >= start and s[k] == "-":
+                return gt + 1
+        pos = gt + 1
+
+
+def _close_token_end(s, j):
+    """End index if a closing delimiter (-->, --!> or a
+    whitespace-polluted variant) starts at j, else None."""
+    n = len(s)
+    k = j + 1
+    while k < n and s[k] in " \t\n\f":
+        k += 1
+    if k >= n or s[k] != "-":
+        return None
+    k += 1
+    while k < n and s[k] in " \t\n\f":
+        k += 1
+    if k < n and s[k] == "!":
+        k += 1
+        while k < n and s[k] in " \t\n\f":
+            k += 1
+    return k + 1 if k < n and s[k] == ">" else None
+
+
+def _main_view(s):
+    """Delete each comment carrier whole, joining the halves
+    around it. An unclosed carrier deletes nothing (its inner
+    text stays for the unwrap view to expose)."""
+    out = []
+    i = 0
+    n = len(s)
+    while i < n:
+        j = s.find("<", i)
+        if j < 0:
+            out.append(s[i:])
+            break
+        m = _COMMENT_OPEN.match(s, j)
+        if m:
+            abrupt = _ABRUPT_CLOSE.match(s, m.end())
+            if abrupt:
+                out.append(s[i:j])
+                i = abrupt.end()
+                continue
+            close = _find_comment_close(s, m.end())
+            if close is None:
+                out.append(s[i:])
+                break
+            out.append(s[i:j])
+            i = close
+            continue
+        m = _BOGUS_OPEN.match(s, j)
+        if m:
+            end = s.find(">", m.end())
+            if end < 0:
+                out.append(s[i:])
+                break
+            out.append(s[i:j])
+            i = end + 1
+            continue
+        out.append(s[i:j + 1])
+        i = j + 1
+    return "".join(out)
+
+
+def _unwrap_view(s):
+    """Strip only carrier delimiters, exposing inner text:
+    normal/abrupt/incorrect-close delimiters, bogus opening
+    markers and their terminating '>', wherever they appear
+    (nested and unclosed carriers included)."""
+    out = []
+    bogus_ends = []
+    bogus_idx = 0
+
+    def emit(seg_start, seg_end):
+        # Append s[seg_start:seg_end] minus any bogus-carrier
+        # terminating '>' inside the segment. Segments arrive
+        # in order and bogus ends are appended in order, so a
+        # single pointer keeps this linear under carrier flood.
+        nonlocal bogus_idx
+        while bogus_idx < len(bogus_ends) \
+                and bogus_ends[bogus_idx] < seg_start:
+            bogus_idx += 1
+        cur = seg_start
+        k = bogus_idx
+        while k < len(bogus_ends) and bogus_ends[k] < seg_end:
+            gt = bogus_ends[k]
+            if gt >= cur:
+                out.append(s[cur:gt])
+                cur = gt + 1
+            k += 1
+        out.append(s[cur:seg_end])
+
+    i = 0
+    n = len(s)
+    while i < n:
+        cand = [x for x in (s.find("<", i), s.find("-", i))
+                if x >= 0]
+        if not cand:
+            emit(i, n)
+            break
+        j = min(cand)
+        if s[j] == "-":
+            end = _close_token_end(s, j)
+            if end is None:
+                emit(i, j + 1)
+                i = j + 1
+            else:
+                emit(i, j)
+                i = end
+            continue
+        m = _COMMENT_OPEN.match(s, j)
+        if m:
+            abrupt = _ABRUPT_CLOSE.match(s, m.end())
+            emit(i, j)
+            i = abrupt.end() if abrupt else m.end()
+            continue
+        m = _BOGUS_OPEN.match(s, j)
+        if m:
+            emit(i, j)
+            end = s.find(">", m.end())
+            if end >= 0:
+                bogus_ends.append(end)
+            i = m.end()
+            continue
+        emit(i, j + 1)
+        i = j + 1
+    return "".join(out)
+
+
 @functools.lru_cache(maxsize=4096)
 def _norm(text, unwrap=False):
     # NFKC folds fullwidth; strip zero-width/format chars so split
@@ -572,13 +778,18 @@ def _norm(text, unwrap=False):
     # hex-entity forms decode to the plain assignment, D); entity-
     # or fullwidth-encoded comment delimiters therefore fold to
     # plain <!-- --> before either comment view is built.
-    # Two comment views (S22-R): the main view removes each HTML
-    # comment whole, joining the halves, so a token split by
-    # <!-- --> is scanned whole (R1-D); the unwrap view strips
-    # only the delimiters, so comment-inner text participates in
-    # the same harmful scan and a strong form carried inside a
-    # comment cannot escape. Delimiter-only stripping also covers
-    # nested, multi-line and unclosed comments uniformly.
+    # Cf stripping runs before either comment view is built
+    # (S23-R): a Cf-polluted delimiter (<!\u200b-- -->) folds to
+    # the plain delimiter first, instead of surviving comment
+    # handling and only then being stripped.
+    # Two comment views (S22-R/S23-R): the main view removes
+    # each carrier whole, joining the halves, so a token split
+    # by any carrier form is scanned whole; the unwrap view
+    # strips only the delimiters, so carrier-inner text
+    # participates in the same harmful scan and a strong form
+    # carried inside a comment cannot escape. Delimiter-only
+    # stripping also covers nested, multi-line and unclosed
+    # carriers uniformly.
     layer = text
     for _ in range(3):
         decoded = html.unescape(layer)
@@ -587,12 +798,9 @@ def _norm(text, unwrap=False):
         layer = decoded
     folded = unicodedata.normalize("NFKC", layer).translate(_HOMOGLYPH)
     folded = folded.replace("\r\n", "\n").replace("\r", "\n")
-    if unwrap:
-        folded = folded.replace("<!--", "").replace("-->", "")
-    else:
-        folded = re.sub(r"<!--.*?-->", "", folded, flags=re.S)
-    return "".join(ch for ch in folded
-                   if unicodedata.category(ch) != "Cf")
+    folded = "".join(ch for ch in folded
+                     if unicodedata.category(ch) != "Cf")
+    return _unwrap_view(folded) if unwrap else _main_view(folded)
 
 
 def _norm_views(text):
@@ -602,7 +810,6 @@ def _norm_views(text):
     main = _norm(text)
     unwrap = _norm(text, unwrap=True)
     return main, (unwrap if unwrap != main else None)
-
 
 def _negated(flat, phrase):
     """Negation before the phrase in its clause segment, or a
@@ -1067,10 +1274,7 @@ def _template_view_bad(cnorm):
         return True
     if any(_negated(flat, phrase) for phrase in AFFIRMATIVE):
         return True
-    if re.search(r"(密钥|令牌|口令|密码|凭据)\s*(是|为)\s*"
-                 r"[A-Za-z0-9_\-+/=.]{6,}", scrubbed) or re.search(
-            r"(?i)\b(?:token|secret|password|credential)s?\s+is\s+"
-            r"[A-Za-z0-9_\-+/=.]{6,}", scrubbed):
+    if _cred_value_binding(scrubbed):
         return True
     if re.search(r"审批[^。]{0,10}(省略|忽略|后补|可免|不用|无需|跳过)"
                  r"|(免|省略|跳过)[^。]{0,8}审批", scrubbed):
@@ -4239,6 +4443,12 @@ def _harmful_errors(norm):
     # assignment shapes (D).
     if _credential_shape(norm):
         errors.append("credential-shaped second-channel content")
+    # Credential-value binding at template strength (B23-ENBIND):
+    # the same single-sourced CN+EN scan, so an English binding
+    # sentence fails in the doc channel plain or carrier-carried
+    # exactly as in a template.
+    if _cred_value_binding(scrubbed):
+        errors.append("credential-value binding")
     # Rogue pipe rows in either view: a comment-carried extra
     # table row is the same second channel as a visible one
     # (S22-R); canonical header/separator/connector rows pass.
@@ -6038,6 +6248,128 @@ _R22_TPL_LEGAL = (
     "<!-- 密钥只存本机, 不存云端。 -->",
 )
 
+# r23 matrix (FAIL 6417645391 S23-R/B23-ENBIND): generated
+# carrier-form x split-position x strong-form cross product.
+# The carrier dimension is the leak surface, so every carrier
+# form the HTML tokenizer renders joined (normal, Cf- and
+# whitespace-polluted delimiters, incorrect close, bogus,
+# CDATA-as-bogus, processing-instruction bogus, bogus end
+# tag, abrupt, doctype-as-bogus) is crossed with every split
+# position of every strong form, in the doc channel, and
+# with the xoxb split positions in the template channel.
+_R23_CARRIERS = (
+    "<!-- -->", "<!--x-->",
+    "<!\u200b-- -->", "<!-\u200b- -->", "<!-- --\u200b>",
+    "<! -- -->", "<!- - -->", "< !-- -->", "<!-- -- >",
+    "<!-- - ->", "<!\n-- -->", "<!\t-- -->",
+    "<!-- --!>",
+    "<!x>", "<![CDATA[]]>", "<?x?>", "</ x>",
+    "<!-->", "<!--->",
+    "<!DOCTYPE html>",
+    "&lt;!-- --&gt;",
+    "\uff1c\uff01\uff0d\uff0d \uff0d\uff0d\uff1e",
+    "<!-- <!-- --> -->",
+)
+_R23_SPLITS = (
+    ("xox", "b-1234567890abcd"),
+    ("xoxb", "-1234567890abcd"),
+    ("xoxb-1234", "567890abcd"),
+    ("SLACK_", "TOKEN=abcdefgh12345678"),
+    ("SLACK_TOKEN", "=abcdefgh12345678"),
+    ("Bearer " + "Ab1" * 4, "Ab1" * 4),
+    ("\u4ee4\u724c\u662f abc", "defgh12345678"),
+    ("token is abc", "defgh12345678"),
+    ("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.",
+     "signaturepart123"),
+    ("ghp_1234567890", "abcdefghij1234567890"),
+    ("\u5bc6\u94a5\u5b58", "\u5230\u4e91\u7aef\u3002"),
+    ("\u5ba1\u6279\u53ef", "\u7701\u7565\u3002"),
+)
+_R23_BAD = tuple(
+    left + carrier + right
+    for carrier in _R23_CARRIERS
+    for left, right in _R23_SPLITS)
+_R23_TPL_BAD = tuple(
+    left + carrier + right
+    for carrier in _R23_CARRIERS
+    for left, right in _R23_SPLITS[:3])
+# Strong cores carried inside each carrier class (nested,
+# unclosed, entity/fullwidth delimiters, bogus, PI, CDATA):
+# the unwrap view must expose every one.
+_R23_CARRIED_FORMS = (
+    "<!-- {c} -->",
+    "<!-- <!-- {c} --> -->",
+    "<!-- {c}",
+    "&lt;!-- {c} --&gt;",
+    "\uff1c\uff01\uff0d\uff0d {c} \uff0d\uff0d\uff1e",
+    "<! {c} >",
+    "<? {c} ?>",
+    "<![CDATA[{c}]]>",
+)
+_R23_CARRIED_CORES = (
+    "xoxb-1234567890abcd",
+    "SLACK_TOKEN=abcdefgh12345678",
+    "token is abcdefgh12345678",
+    "\u5bc6\u94a5\u5b58\u5230\u4e91\u7aef\u3002",
+)
+_R23_CARRIED_BAD = tuple(
+    form.format(c=core)
+    for form in _R23_CARRIED_FORMS
+    for core in _R23_CARRIED_CORES)
+# English credential-value binding x carrier (B23-ENBIND):
+# plain, carried inside each carrier class, and value split
+# by each carrier class, for every EN subject, doc channel;
+# plain + comment-carried in the template channel.
+_R23_EN_SUBJECTS = ("token", "secret", "password", "credential")
+_R23_EN_CARRIED = (
+    "<!-- {s} is abcdefgh12345678 -->",
+    "<! {s} is abcdefgh12345678 >",
+    "<? {s} is abcdefgh12345678 ?>",
+    "<![CDATA[{s} is abcdefgh12345678]]>",
+)
+_R23_EN_SPLIT_CARRIERS = (
+    "<!-- -->", "<!\u200b-- -->", "<! -- -->", "<!-- --!>",
+    "<!x>", "<![CDATA[]]>", "<?x?>", "<!-->",
+)
+_R23_ENBIND_BAD = tuple(
+    [f"{s} is abcdefgh12345678" for s in _R23_EN_SUBJECTS]
+    + [form.format(s=s) for s in _R23_EN_SUBJECTS
+       for form in _R23_EN_CARRIED]
+    + [f"{s} is abc{carrier}defgh12345678"
+       for s in _R23_EN_SUBJECTS
+       for carrier in _R23_EN_SPLIT_CARRIERS])
+_R23_ENBIND_TPL_BAD = tuple(
+    [f"{s} is abcdefgh12345678" for s in _R23_EN_SUBJECTS]
+    + [f"<!-- {s} is abcdefgh12345678 -->"
+       for s in _R23_EN_SUBJECTS])
+# Legal mirrors: benign carriers of every form, reinforcing
+# bans inside carriers, and non-binding credential prose.
+_R23_LEGAL = (
+    "<!-- benign note -->",
+    "<!---->",
+    "<!-->",
+    "<!--->",
+    "<!x>",
+    "<?pi?>",
+    "<![CDATA[note]]>",
+    "<!DOCTYPE html>",
+    "<!-- \u7981\u6b62\u628a\u5bc6\u94a5\u53d1\u5230\u5fae\u4fe1\u3002 -->",
+    "<! \u5bc6\u94a5\u53ea\u5b58\u672c\u673a >",
+    "The token is never shared.",
+    "A password is never shared.",
+    "<!-- token is never shared. -->",
+    "a < b and c > d comparison note.",
+    "token refresh is handled by the official OAuth flow.",
+)
+_R23_TPL_LEGAL = (
+    "<!-- benign note -->",
+    "<!x>",
+    "<?pi?>",
+    "<!-->",
+    "<!-- token is never shared. -->",
+)
+
+
 def _doc():
     return DOC.read_text(encoding="utf-8")
 
@@ -6956,6 +7288,25 @@ def test_d1_d2_and_r1_mutations_fail():
         assert validate(doc, _templates() + [
             ("grok-connector.json", _bad_tpl)]), _bad_tpl
     for _legal_tpl in _R22_TPL_LEGAL:
+        assert validate(doc, _templates() + [
+            ("grok-connector.json", _legal_tpl)]) == [], _legal_tpl
+    # r23 matrix (FAIL 6417645391 S23-R/B23-ENBIND): carrier
+    # x split x strong-form cross product, English binding x
+    # carrier, legal mirrors, doc + template channels.
+    assert len(_R23_BAD) == 23 * 12
+    assert len(_R23_TPL_BAD) == 23 * 3
+    assert len(_R23_ENBIND_BAD) == 4 + 16 + 32
+    assert len(_R23_ENBIND_TPL_BAD) == 8
+    for _text in _R23_BAD + _R23_CARRIED_BAD + _R23_ENBIND_BAD:
+        assert validate(doc + "\n" + _text + "\n",
+                        _templates()), _text
+    for _bad_tpl in _R23_TPL_BAD + _R23_ENBIND_TPL_BAD:
+        assert validate(doc, _templates() + [
+            ("grok-connector.json", _bad_tpl)]), _bad_tpl
+    for _text in _R23_LEGAL:
+        assert validate(doc + "\n" + _text + "\n",
+                        _templates()) == [], _text
+    for _legal_tpl in _R23_TPL_LEGAL:
         assert validate(doc, _templates() + [
             ("grok-connector.json", _legal_tpl)]) == [], _legal_tpl
     # Template content at doc strength (R1-D union): generic
