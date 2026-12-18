@@ -182,7 +182,7 @@ _CRED_STEMS = {
     "password", "pwd", "passphrase", "passcode", "key", "apikey",
     "credential", "credentials", "otp", "totp", "mfa", "recovery",
     "backup", "verification", "verify", "cookie", "jwt",
-    "signature", "csrf", "xsrf", "cert", "certificate", "pin",
+    "signature", "sig", "csrf", "xsrf", "cert", "certificate", "pin",
     "private", "access", "refresh", "client", "signing",
     "encryption", "ssh", "master", "api", "nonce", "webhook",
     "saml", "sso", "oidc", "assertion",
@@ -210,6 +210,27 @@ _AUTH_FAMILY_HEADS = {
     "ldap", "radius", "saml", "sso", "passkey", "cas",
     "shibboleth", "scim", "spnego", "ntlm", "mtls", "eap",
     "tacacs", "diameter", "authenticator", "onetime",
+    # Protocol kin (B4-R6a-R2-R1-R1): GSSAPI / Kerberos
+    # abbreviations, SASL / SCRAM, CHAP kin, EAP methods,
+    # PAKE family, digest / basic schemes, STS / IdP kin,
+    # login kin and IdP vendors are one auth-protocol stem
+    # class, judged in every pipeline step like oauth /
+    # openid: joined to a carrier or credential noun they
+    # refuse (gssapi_code, okta_value, digest_code,
+    # login_code, 2fa_token), reference tails stay legit
+    # (okta_domain, krb5_realm, eap_method, login_url).
+    "gssapi", "krb5", "krb", "sasl", "scram", "chap",
+    "mschap", "mschapv2", "pap", "peap", "ttls", "eapol",
+    "8021x", "digest", "basic", "srp", "opaque", "sphinx",
+    "spake", "spake2", "dragonfly", "sae", "jpake", "pake",
+    "sts", "idp", "2fa", "twofactor", "multifactor",
+    "login", "signin", "signout", "identity", "federation",
+    "federated", "negotiate", "hotp", "psk", "leap",
+    "adfs", "okta", "cognito", "keycloak", "digid",
+    "bankid", "eidas", "fedid", "auth0", "onelogin", "duo",
+    "forgerock", "pingidentity", "ping", "entra",
+    "entraid", "azuread", "mitid", "itsme", "bundid",
+    "franceconnect", "idme", "yubikey", "securid",
 }
 _CRED_CARRIERS = {
     "value", "val", "v", "data", "code", "payload", "blob",
@@ -327,6 +348,39 @@ _METADATA_TAILS = {
     "logout", "realm", "kid", "less", "flow", "subject",
     "claim", "environment", "region", "optional", "free",
     "hidden", "visible", "readonly",
+    # Reference tails (B4-R6b-R1-R1-R1): fingerprint /
+    # thumbprint / jwks / discovery / metadata / principal /
+    # keytab / kdc / dn and the date / purpose / owner /
+    # tenant kin describe or locate a credential like
+    # type / file / path do, never carry one
+    # (key_fingerprint, oauth_jwks_uri, kerberos_principal,
+    # ldap_bind_dn, key_expiry_date, token_purpose,
+    # key_owner, token_tenant pass; a carrier before or
+    # after them still refuses). One reference class, not
+    # per-name exemptions: identity / location / time /
+    # ownership / classification nouns alike.
+    "fingerprint", "thumbprint", "jwks", "metadata",
+    "discovery", "principal", "keytab", "kdc", "dn", "rdn",
+    "cn", "ou", "dc", "spn", "upn", "base", "bind", "date",
+    "time", "timestamp", "purpose", "owner", "tenant",
+    "organization", "organisation", "org", "project",
+    "workspace", "namespace", "zone", "username", "group",
+    "role", "category", "kind", "class", "label", "title",
+    "description", "comment", "note", "notes", "vendor",
+    "product", "platform", "protocol", "scheme", "address",
+    "port", "document", "configuration", "config",
+    "settings", "options", "option", "preference",
+    "preferences", "attribute", "attributes", "property",
+    "properties", "field", "fields", "column", "table",
+    "database", "schema", "index", "bucket", "collection",
+    "created", "updated", "modified", "at", "from", "until",
+    "on", "in", "to", "for", "by", "with", "as", "sign",
+    "before", "after", "mechanism", "mechanisms",
+    "iterations", "iteration", "rounds", "cost", "factor",
+    "factors", "checksum", "etag", "public", "external",
+    "internal", "local", "remote", "primary", "secondary",
+    "main", "amount", "currency", "language", "locale",
+    "country", "city",
 }
 # Count modifiers (B4-R6c): a quantifier/aggregate/direction
 # word in front of a plural stem is a count name (max_sessions,
@@ -354,6 +408,175 @@ _BARE_CODE_NAMES = {"otp", "totp", "mfa", "pin"}
 _LEGIT_STEM_HEADS = {
     "compass", "monkey", "donkey", "turkey", "hockey", "keyboard",
     "publickey",
+}
+# Data-key qualifier heads (B4-R6b-R1-R1-R1): a qualifier
+# joined to the key noun names a data-structure key, not a
+# credential (primary_key, sort_key, cache_key, foreign_key,
+# partition_key, dedup_key, idempotency_key pass in every
+# path, fused primarykey alike); a credential head joined
+# to key still refuses (api_key, secret_key, session_key),
+# and an unknown head joined to key still refuses
+# (foo_key, foobar_key). Reference segments, one class.
+_KEY_QUALIFIERS = {
+    "primary", "foreign", "unique", "composite", "candidate",
+    "alternate", "alternative", "natural", "surrogate",
+    "sort", "partition", "shard", "row", "cache", "dedup",
+    "dedupe", "idempotency", "idempotent", "bucket", "range",
+    "cluster", "clustering", "distribution", "routing",
+    "index", "lookup", "search", "group", "grouping", "join",
+    "map", "dictionary", "dict", "object", "record",
+    "document", "item", "entry", "storage", "hot", "public",
+}
+# Object / reference heads: known non-credential nouns that
+# may sit between a credential segment and a reference or
+# state tail (session_device_id, session_browser_id,
+# session_record_id, session_plugin_id, token_device_state
+# pass); an unknown segment in the same place before a weak
+# state tail refuses (token_foo_state, key_foo_state).
+_OBJECT_REFERENCE = {
+    "device", "browser", "record", "plugin", "application",
+    "resource", "object", "item", "entry", "document",
+    "channel", "message", "event", "job", "task", "product",
+    "customer", "member", "employee", "vendor", "supplier",
+    "store", "shop", "site", "page", "post", "article",
+    "image", "video", "audio", "media", "file", "folder",
+    "directory", "service", "provider", "project",
+    "workspace", "organization", "organisation", "org",
+    "team", "group", "role", "permission", "feature",
+    "module", "component", "widget", "window", "screen",
+    "mobile", "desktop", "laptop", "tablet", "phone",
+    "computer", "machine", "node", "cluster", "region",
+    "zone", "network", "wifi", "wireless", "ethernet",
+    "hardware", "software", "system", "platform", "runtime",
+    "process", "thread", "worker", "queue", "topic",
+    "stream", "table", "column", "row", "field", "schema",
+    "database", "collection", "bucket", "index", "cache",
+    "primary", "foreign", "unique", "composite", "sort",
+    "partition", "shard", "dedup", "idempotency", "range",
+    "routing", "lookup", "search", "join", "map", "dict",
+    "dictionary", "storage", "hot", "candidate", "natural",
+    "surrogate", "alternate", "alternative", "clustering",
+    "distribution", "grouping", "dedupe", "idempotent",
+    "miss", "request", "close", "boss",
+}
+# Bare-code purpose heads (B4-R6a-R2-R1-R1): code joined to
+# a credential-purpose head refuses in every path
+# (confirmation_code, activation_code, reset_code,
+# security_code, invite_code, redeem_code, claim_code,
+# pairing_code, unlock_code, coupon_code, promo_code,
+# gift_code, voucher_code, license_code,
+# registration_code, device_code, user_code); reference /
+# classification code heads stay legit (failure_code,
+# error_code, status_code, country_code, zip_code,
+# source_code, qr_code, product_code). Purpose alone or
+# with a reference tail stays legit (coupon_type,
+# reset_url, confirmation_status, gift_card).
+_CODE_PURPOSE_HEADS = {
+    "confirmation", "activation", "reset", "security",
+    "safety", "invite", "invitation", "redeem", "redemption",
+    "claim", "pairing", "unlock", "coupon", "promo",
+    "promotion", "gift", "voucher", "license", "licence",
+    "registration", "signup", "enrollment", "enrolment",
+    "approval", "consent", "validation", "authentication",
+    "magic", "temporary", "temp", "entry", "door", "gate",
+    "alarm", "safe", "lock", "discount", "offer", "deal",
+    "reward", "membership", "subscription", "welcome",
+    "onboarding", "device", "user",
+}
+# Network identifiers that merely end in the sid spelling
+# (B4-R6a-R3-R1-R1): ssid / bssid / essid / capsid are
+# Wi-Fi identifiers and a common English word, not session
+# ids; fused stem+sid refusals (foosid, devicesid,
+# serversid) and separated *_sid are unchanged.
+_LEGIT_SID_WORDS = {"ssid", "bssid", "essid", "capsid"}
+# Common English words that merely contain a stem
+# spelling (keyboard, author, passenger, pineapple,
+# signal, sidecar, bypass, certain kin): legit fused
+# names, segmentable as one reference token.
+_LEGIT_FUSED_WORDS = {
+    "possession", "obsession", "accession", "concession",
+    "secession", "precession", "procession", "succession",
+    "authentic", "authenticate", "authenticated",
+    "authenticates", "authenticating", "authenticator",
+    "authentication", "authenticity", "author", "authors",
+    "authored", "authoring", "authority", "authorities",
+    "authorship", "authorize", "authorized", "authorizes",
+    "authorizing", "tokenizer", "tokenization", "tokenism",
+    "secretary", "secretariat", "secretive", "secretion",
+    "keyboard", "keynote", "keystone", "keyhole", "keyless",
+    "keylike", "keyline", "keyman", "keymap", "keymark",
+    "keypad", "keyphone", "keypunch", "keyring", "keyset",
+    "keyshape", "keyshift", "keyside", "keystroke",
+    "keyswitch", "keytag", "keytape", "keytone", "keytool",
+    "keytop", "keytown", "keytrack", "keytree", "keyup",
+    "keyway", "keywest", "keywheel", "keyword", "keywords",
+    "keywork", "keyyard", "keychain", "monkey", "donkey",
+    "turkey", "hockey", "turnkey", "latchkey", "lowkey",
+    "publickey", "passport", "passwordless", "passenger",
+    "passion", "passive", "passbook", "passable", "passably",
+    "passage", "passalong", "passband", "passcard",
+    "passel", "passer", "passerby", "passim", "passing",
+    "passivate", "passivated", "passivation", "passivity",
+    "passless", "passline", "passlist", "passman",
+    "passment", "passometer", "passover", "passpartout",
+    "passpath", "passpeak", "passpoint", "passproof",
+    "passrate", "passreader", "passroom", "passsheet",
+    "passsight", "passsign", "passtime", "passtouch",
+    "passup", "passway", "passweb", "bypass", "compass",
+    "surpass", "trespass", "underpass", "overpass",
+    "credentialed", "accessory", "accessible", "clientele",
+    "clientless", "clientlike", "clientship", "refreshment",
+    "refreshing", "mastermind", "masterpiece", "masterful",
+    "masterclass", "masterwork", "masterplan",
+    "masterstroke", "capabilities", "capability",
+    "certification", "certain", "certainly", "certainty",
+    "certify", "certified", "certifiable", "sessional",
+    "privately", "worksession", "subsession",
+    "intersession", "multisession", "presession",
+    "postsession", "pineapple", "pinball", "pincushion",
+    "pinpoint", "pinpointed", "pinstripe", "pinwheel",
+    "pinhead", "pinhole", "pinion", "pink", "pinky",
+    "pinnacle", "pinned", "pinning", "pins", "pint",
+    "pinto", "pinup", "pinworm", "pinata", "pinboard",
+    "pincers", "pinch", "pine", "pined", "pines", "ping",
+    "pings", "pinkeye", "pinless", "pinlike", "pinna",
+    "pinnate", "pinniped", "pinny", "pinprick", "pinscher",
+    "pinsetter", "pintail", "pintle", "signal", "signals",
+    "signaled", "signaling", "signaller", "signally",
+    "sign", "signed", "signer", "signet", "significance",
+    "significant", "significantly", "signification",
+    "signified", "signifies", "signify", "signpost",
+    "signboard", "signcraft", "signifier", "signifying",
+    "signless", "signlike", "signman", "signoff", "signon",
+    "signsheet", "signshop", "signside", "signsize",
+    "signstone", "signtalk", "signtune", "signtype",
+    "signway", "signwork", "signyard", "sidecar",
+    "sidewalk", "sideline", "sideshow", "sidestep",
+    "sideways", "sideway", "siding", "sidereal", "sideboard",
+    "sideburns", "sidekick", "sidelight", "sideman",
+    "sidemen", "sidepiece", "sideroad", "sidesaddle",
+    "sideslip", "sidestepped", "sideswipe", "sidetable",
+    "sidetrack", "sidewall", "sideward", "sidewards",
+    "sidewinder", "sidewise", "sidle", "sidled", "sidler",
+    "sidles", "sidling", "sesame", "sesamoid", "sesamum",
+    "apiary", "apical", "apiculture", "apiece", "apish",
+    "tokyo", "tokamak", "tokay", "ssid", "bssid", "essid",
+    "capsid", "ssids", "bssids", "essids", "capsids",
+}
+# Weak state tails: a state/status/info tail exempts only
+# a known head; an unknown segment before it, joined to a
+# credential segment, refuses (token_foo_state,
+# foobar_auth). Strong reference tails (id / file / type /
+# url / name / fingerprint / ...) exempt an opaque object
+# segment alike (session_foo_id, key_foo_file,
+# token_foo_type).
+_WEAK_TAILS = {
+    "state", "status", "info", "detail", "details", "active",
+    "valid", "validity", "masked", "redacted", "hidden",
+    "visible", "enabled", "secure", "httponly", "samesite",
+    "optional", "free", "less", "readonly", "based",
+    "support", "auth", "login", "logout", "callback",
+    "redirect", "flow",
 }
 
 
@@ -418,9 +641,15 @@ def _plural_of(word):
 _VOCAB_WORDS = (_CRED_STEMS | _CRED_CARRIERS | _CRED_NOUNS
                 | _METADATA_TAILS | _COUNT_MODIFIERS
                 | _CRED_WEAK_PREFIXES | _BARE_CODE_NAMES
-                | _AUTH_FAMILY_HEADS
+                | _AUTH_FAMILY_HEADS | _KEY_QUALIFIERS
+                | _OBJECT_REFERENCE | _CODE_PURPOSE_HEADS
+                | _LEGIT_SID_WORDS | _LEGIT_FUSED_WORDS
                 | {"login", "logout", "callback", "basic",
-                   "datas"})
+                   "datas", "failure", "error", "zip",
+                   "postal", "area", "dial", "calling",
+                   "tax", "reason", "result", "response",
+                   "exit", "return", "http", "qr", "bar",
+                   "source", "mechanism"})
 # Deterministic canon (M1): a plural spelling that is also
 # listed as its own word (credentials / cookies / failures)
 # canonicalizes to its singular, never to itself, so the
@@ -433,6 +662,12 @@ for _w in sorted(_VOCAB_WORDS):
             _NAME_VOCAB.get(_plural) == _plural:
         _NAME_VOCAB[_plural] = _w
 _NAME_VOCAB["datas"] = "data"
+# jwks is a reference noun (public key set endpoint), not
+# the plural of the jwk carrier (B4-R6b-R1-R1-R1).
+_NAME_VOCAB["jwks"] = "jwks"
+# ttls is the EAP-TTLS protocol head, not the plural of
+# the ttl metadata tail (B4-R6a-R2-R1-R1).
+_NAME_VOCAB["ttls"] = "ttls"
 _VOCAB_MAX = max(len(w) for w in _NAME_VOCAB)
 
 
@@ -483,7 +718,16 @@ def _segment_fused(norm):
                        False)] + best[j], len(word))
         m = _ENCODING_PATTERN.match(norm, i)
         if m and best[m.end()] is not None:
-            consider([("encoded", False, False)]
+            # Representation digit forms keep their form
+            # token (utf8 -> utf, aes256 -> aes), so fused
+            # utf8authmax judges like separated
+            # utf8_auth_max; value-encoding digit forms
+            # (base64 / sha256 / rot13 kin) canonicalize to
+            # the encoded carrier.
+            form = re.match(r"[a-z]+", m.group(0)).group(0)
+            canon = form if form in _REPRESENTATION_CARRIERS \
+                else "encoded"
+            consider([(canon, False, False)]
                      + best[m.end()], m.end() - i)
         best[i] = chosen
     return best[0]
@@ -500,7 +744,10 @@ def _is_stem(word):
 # credential segment is a representation suffix and refuses.
 _REFERENCE_SEGMENTS = (
     _METADATA_TAILS | _COUNT_TAILS | _COUNT_MODIFIERS
-    | _CRED_WEAK_PREFIXES | {"public", "based", "support"})
+    | _CRED_WEAK_PREFIXES | _KEY_QUALIFIERS
+    | _OBJECT_REFERENCE | _LEGIT_SID_WORDS
+    | _CODE_PURPOSE_HEADS
+    | {"public", "based", "support"})
 
 
 # Representation carriers vs value carriers: a representation
@@ -519,16 +766,27 @@ _REPRESENTATION_CARRIERS = {
     "ecdhe", "dsa", "dh", "ed25519", "ed448", "x25519",
     "x448", "curve25519", "secp256k1", "shake", "whirlpool",
     "murmur", "blake2b", "blake2s", "uu", "7z", "zip", "tar",
-    "gz", "bz", "lzo", "zpaq", "lz4frame", "cmac", "gcm",
+    "gz", "bz", "lzo", "zpaq", "lz4frame", "gzip", "zlib",
+    "deflate", "inflate", "gunzip", "brotli", "zstd",
+    "lzma", "bz2", "bzip2", "snappy", "lz4", "cmac", "gcm",
     "cbc", "ecb", "ctr", "ofb", "cfb", "xts", "ocb", "siv",
-    "poly1305", "salted", "digested", "mac", "tag", "iv",
+    "poly1305",
     "keystore", "keyring", "vault", "armor", "armored", "pgp",
     "gpg", "openssh", "pkcs", "jwe", "jws", "cose", "cbor",
     "msgpack", "protobuf", "bson", "yaml", "toml", "ini",
     "xml", "csv", "tsv", "plist", "pickle", "avro", "thrift",
     "proto", "cer", "crt", "binary", "octal", "sm2", "sm3",
-    "sm4", "oaep", "pss", "encoded",
+    "sm4", "oaep", "pss",
 }
+# Value carriers are not representation forms
+# (B4-R6e-R1-R1): encoded / mac / tag / iv / salted /
+# digested joined to auth/protocol + a reference tail
+# refuse like code_auth_count (encoded_auth_count,
+# mac_auth_count, tag_auth_count, iv_auth_count,
+# salted_auth_count); true representation forms in the
+# same place stay legit (xz_auth_count, utf8_auth_max,
+# bcrypt_auth_count, rsa_auth_max, zip_auth_count,
+# yaml_auth_count).
 
 
 def _is_carrier(word):
@@ -541,6 +799,16 @@ def _head_has_carrier_compound(tokens):
     A carrier alone (code_length) or after a weak/other word
     (user_data_status) does not."""
     words = [t[0] for t in tokens]
+    # Bare-code purpose compound (B4-R6a-R2-R1-R1): code
+    # joined to a credential-purpose head carries the
+    # value in every path, metadata segments in between
+    # or after included (confirmation_code,
+    # confirmation_state_code, confirmation_code_status,
+    # code_confirmation); reference code heads have no
+    # purpose segment and stay legit (failure_code).
+    if "code" in words and any(
+            w in _CODE_PURPOSE_HEADS for w in words):
+        return True
     for i, word in enumerate(words):
         if not _is_carrier(word):
             continue
@@ -602,7 +870,15 @@ def _classify_name(tokens, mode, value=None):
     # / session_saml_id refuse). token_state_id and
     # session_id_file (terminal reference tail, not id)
     # stay legit.
-    if len(words) >= 2 and words[-1] == "id":
+    # Plural ids with a numeric value is a count, like
+    # other bare-plural numeric counts (B4-R6a-R3-R1-R1:
+    # session_ids=5 passes like token_ids=5; a non-numeric
+    # session_ids value still carries the ids).
+    plural_ids_count = (
+        tokens[-1][1] and words[-1] in ("id", "sid")
+        and _is_numeric_value(value))
+    if len(words) >= 2 and words[-1] == "id" \
+            and not plural_ids_count:
         for k in range(len(words) - 2, -1, -1):
             if words[k] in ("session", "sess", "ses", "sid") \
                     and all(
@@ -613,7 +889,11 @@ def _classify_name(tokens, mode, value=None):
                 return True
     # A terminal sid after any head is the session id value
     # itself (B4-R6a-R3), path-consistent fused/separated.
-    if len(words) >= 2 and words[-1] == "sid":
+    # The sig segment is a credential stem, so the terminal
+    # -id look-through crosses it (B4-R6a-R1-R1-R1:
+    # session_sig_id refuses like session_signature_id).
+    if len(words) >= 2 and words[-1] == "sid" \
+            and not plural_ids_count:
         return True
     if words[-1] == "auth" and len(words) >= 2 and (
             _is_carrier(words[-2]) or words[-2] == "basic"):
@@ -763,7 +1043,38 @@ def _classify_name(tokens, mode, value=None):
                 or w in _REFERENCE_SEGMENTS
                 for w in head_words[:-1]):
             return False
-        return _head_has_carrier_compound(tokens)
+        if _head_has_carrier_compound(tokens):
+            return True
+        # Unknown middle segment judged before tail
+        # exemption (B4-R6b-R1-R1-R2): an unknown segment
+        # between a credential segment and a weak state
+        # tail refuses (token_foo_state, key_foo_state,
+        # foobar_auth); a known object/reference segment
+        # in the same place passes (token_device_state,
+        # user_auth), and a strong reference tail exempts
+        # an opaque object segment alike (session_foo_id,
+        # key_foo_file, token_foo_type).
+        def _unknown(word):
+            return (word not in _VOCAB_WORDS
+                    and word not in _REFERENCE_SEGMENTS
+                    and word not in _CODE_PURPOSE_HEADS)
+
+        def _credential(word):
+            return (_is_stem(word) or word in _CRED_NOUNS
+                    or word in _BARE_CODE_NAMES)
+
+        if tail_words[-1] in _WEAK_TAILS and (
+                # unknown segment between a credential
+                # segment and the weak terminal tail
+                any(_unknown(w) and any(
+                    _credential(h) for h in head_words[:i])
+                    for i, w in enumerate(head_words))
+                # unknown head joined to the auth terminal
+                # itself (foobar_auth, foo_auth)
+                or (tail_words == ["auth"] and head_words
+                    and all(_unknown(w) for w in head_words))):
+            return True
+        return False
     if tail == len(tokens):
         # A lone metadata word passes (status, server, count);
         # a lone credential stem that is also a tail spelling
@@ -836,64 +1147,42 @@ def _fused_fallback(norm, _depth=0):
     for head in _LEGIT_STEM_HEADS:
         if norm.startswith(head) and norm[len(head):] in _NAME_VOCAB:
             return False
-    # Fused representation backstop (B4-R6b-R1-R1): a long
-    # credential stem fused to an unknown non-reference
-    # remainder, or an unknown head fused to a long
-    # credential stem, is the separated credential +
-    # non-reference-suffix rule in fused spelling (keyxz kin
-    # for short stems: remainder/head of at most 3 chars or
-    # carrying a digit). Segmentable spellings already
-    # judged in _classify_name; common English words that
-    # merely contain a stem spelling stay legit.
-    _legit_fused = {
-        "possession", "obsession", "accession", "concession",
-        "secession", "precession", "procession", "succession",
-        "authentic", "authenticate", "authenticator",
-        "authentication", "author", "authority", "tokenizer",
-        "tokenization", "secretary", "secretariat", "keyboard",
-        "keynote", "keystone", "passport", "passwordless",
-        "credentialed", "accessory", "accessible", "clientele",
-        "refreshment", "mastermind", "masterpiece", "keywords",
-        "keyword", "monkey", "donkey", "turkey", "hockey",
-        "compass", "publickey", "capabilities", "capability",
-        "certification", "secretive", "secretion", "tokenism",
-        "sessional", "privately", "refreshing", "masterful",
-        "worksession", "subsession", "intersession",
-        "multisession", "presession", "postsession",
-    }
-    if norm.rstrip("0123456789") not in _legit_fused:
-        long_stems = sorted(
-            (w for w in (_CRED_STEMS | _CRED_NOUNS
-                         | _AUTH_FAMILY_HEADS)
-             if len(w) >= 5), key=len, reverse=True)
-        for stem in long_stems:
-            if norm.startswith(stem) and len(norm) > len(stem):
-                rest = norm[len(stem):]
-                if rest not in _REFERENCE_SEGMENTS and not (
-                        rest in _NAME_VOCAB):
-                    return True
-            if norm.endswith(stem) and len(norm) > len(stem):
-                head = norm[:-len(stem)]
-                if head not in _REFERENCE_SEGMENTS and not (
-                        head in _NAME_VOCAB):
-                    return True
-        short_stems = sorted(
-            (w for w in (_CRED_STEMS | _CRED_NOUNS
-                         | _BARE_CODE_NAMES)
-             if len(w) < 5), key=len, reverse=True)
-        for stem in short_stems:
-            if norm.startswith(stem) and len(norm) > len(stem):
-                rest = norm[len(stem):]
-                if rest not in _REFERENCE_SEGMENTS and (
-                        len(rest) <= 3 or any(
-                            c.isdigit() for c in rest)):
-                    return True
-            if norm.endswith(stem) and len(norm) > len(stem):
-                head = norm[:-len(stem)]
-                if head not in _REFERENCE_SEGMENTS and (
-                        len(head) <= 2 or any(
-                            c.isdigit() for c in head)):
-                    return True
+    # Fused unknown-remainder backstop (B4-R6b-R1-R1-R2):
+    # a credential segment fused to an unknown
+    # non-reference remainder, or an unknown head fused to
+    # a credential segment, is the separated credential +
+    # non-reference-suffix rule in fused spelling, at any
+    # remainder/head length (keyfoobar, authfoobar, fookey,
+    # authqqqq, keyqqqq, sidqqqq, otpqqqq, qqqkey, xyzkey
+    # refuse like key_foobar / auth_foobar / foo_key; the
+    # old length/digit thresholds leaked longer unknown
+    # remainders). Segmentable spellings already judged in
+    # _classify_name; common English words that merely
+    # contain a stem spelling stay legit (keyboard, author,
+    # passenger, pineapple, signal, sidecar, sesame,
+    # certain, apiary, tokyo, bypass, turnkey kin).
+    if norm.rstrip("0123456789") in _LEGIT_FUSED_WORDS:
+        return False
+    # Purpose + code fused with an unknown head
+    # (foobarconfirmationcode kin) refuses like the
+    # separated purpose compound.
+    if "code" in norm and any(
+            w in norm for w in _CODE_PURPOSE_HEADS):
+        return True
+    stems = sorted(
+        _CRED_STEMS | _CRED_NOUNS | _BARE_CODE_NAMES
+        | _AUTH_FAMILY_HEADS, key=len, reverse=True)
+    for stem in stems:
+        if norm.startswith(stem) and len(norm) > len(stem):
+            rest = norm[len(stem):]
+            if rest not in _REFERENCE_SEGMENTS and not (
+                    rest in _NAME_VOCAB):
+                return True
+        if norm.endswith(stem) and len(norm) > len(stem):
+            head = norm[:-len(stem)]
+            if head not in _REFERENCE_SEGMENTS and not (
+                    head in _NAME_VOCAB):
+                return True
     # Encoding digit-pattern suffix after an arbitrary head
     # (foosessionbase85 kin): same carrier class, same judge.
     m = re.search(
@@ -951,14 +1240,17 @@ def _fused_credential_name(norm: str, _depth: int = 0) -> bool:
     if base in ("cfid", "cftoken", "connectsid") or base.endswith(
             ("sessid", "sessionid", "sesskey", "sessionkey")):
         return True
-    # Sid determination is a suffix rule, independent of the
-    # stem list (B4-R6a-R3-R1): devicesid / browsersid /
-    # mobilesid / foosid / barsid and digit kin refuse like
-    # serversid / clientsid / usersid, fused and separated,
-    # JSON keys included.
     nodigit_base = base.rstrip("0123456789")
-    if len(nodigit_base) > 3 and nodigit_base.endswith("sid"):
-        return True
+    # Segment-aware sid rule (B4-R6a-R3-R1-R1): ssid /
+    # bssid / essid / capsid (and plurals) are network
+    # identifiers / a common English word, not session
+    # ids, in every path; every other fused stem+sid
+    # spelling refuses (foosid, devicesid, serversid and
+    # digit kin), separated *_sid unchanged.
+    if nodigit_base in _LEGIT_SID_WORDS or (
+            nodigit_base.endswith("s")
+            and nodigit_base[:-1] in _LEGIT_SID_WORDS):
+        return False
     # Digit-suffixed bare credential names, fused spelling
     # (token2 / sid2 / auth2 kin; separated forms judge in
     # _classify_name, same result).
@@ -972,7 +1264,20 @@ def _fused_credential_name(norm: str, _depth: int = 0) -> bool:
         if nodigit != base:
             tokens = _segment_fused(nodigit)
     if tokens is not None:
-        return _classify_name(tokens, "fused")
+        if _classify_name(tokens, "fused"):
+            return True
+        # A segmentable spelling whose terminal segment is
+        # a legit sid word passes (ssid kin above); any
+        # other segmentable *sid spelling already refused
+        # in _classify_name (terminal sid rule).
+        return False
+    # Sid determination is a suffix rule, independent of
+    # the stem list (B4-R6a-R3-R1): unsegmentable
+    # devicesid / browsersid / mobilesid / foosid / barsid
+    # and digit kin refuse like serversid / clientsid /
+    # usersid, fused and separated, JSON keys included.
+    if len(nodigit_base) > 3 and nodigit_base.endswith("sid"):
+        return True
     return _fused_fallback(base, _depth)
 
 
@@ -989,30 +1294,36 @@ def _norm_key(key: str) -> str:
 
 
 def _is_credential_key(key: str, value=None) -> bool:
-    """JSON keys judge by the same token pipeline as query /
-    description / flag names (B4-R6a-R3-R1): foo_sid,
-    device_sid, sid2, token2, token_utf8, password_bcrypt
-    refuse as JSON keys exactly as they do in a query, and a
-    numeric count value passes exactly as auth_retries=5
-    does ({"auth_retries": 5}, {"auth_grants": 5})."""
-    tokens = _name_tokens(key)
-    words = [t[0] for t in tokens if t[0] != "#digit"]
-    if _is_numeric_value(value) and words and not (
-            _head_has_carrier_compound(tokens)) and not (
-            len(words) >= 2 and words[-1] in ("sid", "id")
-            and any(w in ("session", "sess", "ses", "sid")
-                    for w in words[:-1])) and not (
-            len(words) > 1 and words[-1] == "credential") and (
-            tokens[-1][1] or len(words) >= 2 and (
-                words[-1] in _REFERENCE_SEGMENTS
-                or words[-1] not in _VOCAB_WORDS)):
+    """JSON keys judge by the identical classify result as
+    query / description / flag names (B4-R6a-R1-R1-R1):
+    session_foo_id, key_foo_file and token_foo_type pass
+    as JSON keys exactly as they do in a query, and
+    token2x, oauth2, session_sig_id, confirmation_code,
+    keyfoobar and token_foo_state refuse exactly as they
+    do in a query. No fused-mode divergence and no
+    separator-stripped re-judgment: a scalar (or list)
+    value is judged by _key_is_credential_name with the
+    same value, so a numeric count passes exactly as
+    auth_retries=5 / session_ids=5 does. A dict value is a
+    container, not a value carrier: its name is judged
+    for carrier compounds only (session_token: {...}
+    refuses, session: {...} / auth: {...} containers
+    pass, inner keys judged separately), except the
+    exact credential-key set, which refuses in any shape.
+    The manifest connector auth field (auth: oauth /
+    api_key / none) is the one structural scalar
+    exemption, like auth=login in a query."""
+    if key == "auth" and isinstance(value, str) and \
+            value in _AUTH_TYPES:
         return False
-    if _classify_name(tokens, "fused", value):
-        return True
-    norm = _norm_key(key)
-    return norm in _CREDENTIAL_KEYS or norm.endswith(
-        _CREDENTIAL_KEY_SUFFIXES) or _fused_credential_name(norm)
-
+    if isinstance(value, dict):
+        tokens = _name_tokens(key)
+        if _classify_name(tokens, "fused", value):
+            return True
+        norm = _norm_key(key)
+        return norm in _CREDENTIAL_KEYS or norm.endswith(
+            _CREDENTIAL_KEY_SUFFIXES)
+    return _key_is_credential_name(key, "assign", value)
 
 def _reject_credential_keys(manifest: dict) -> None:
     """Any credential-named key anywhere in the raw manifest is 400.
@@ -1157,7 +1468,11 @@ _HEADER = re.compile(
 # One name shape everywhere: segments joined by any of [-_. \t/+\\]
 # (api key / api  key / api\tkey / api.key / api-key / api_key are
 # the same name to the judge below, B4-R4b).
-_NAME = r"[A-Za-z][A-Za-z0-9]*(?:[-_. \t/+\\]+[A-Za-z0-9]+){0,5}"
+# Digit-start protocol names (8021x_code, 2fa_code,
+# 3des_key) are names too (B4-R6a-R2-R1-R1): the one
+# name shape allows a digit-start segment with a letter.
+_NAME = (r"(?:[A-Za-z][A-Za-z0-9]*|[0-9]+[A-Za-z][A-Za-z0-9]*)"
+         r"(?:[-_. \t/+\\]+[A-Za-z0-9]+){0,5}")
 # Assignment, overlapping lookahead scan: "Note: auth: <v>" must not
 # let the first pair swallow the credential name as its value.
 _ASSIGN = re.compile(
@@ -1167,7 +1482,7 @@ _ASSIGN = re.compile(
 # every mode; a bare space-separated word (last group) keeps the
 # prose threshold (discussion like "pass --api-key at runtime").
 _FLAG = re.compile(
-    r"(?<![\w-])-{1,2}([A-Za-z][A-Za-z0-9_.-]*)"
+    r"(?<![\w-])-{1,2}([A-Za-z0-9][A-Za-z0-9_.-]*)"
     r"(?:\s*[:=]\s*\"([^\"]+)\"|\s*[:=]\s*'([^']+)'"
     r"|[:=]([^\s\"']+)"
     r"|\s+\"([^\"]+)\"|\s+'([^']+)'"
@@ -1177,7 +1492,7 @@ _FLAG = re.compile(
 # colon forms ;k:v / ?k:v, dotted keys included, quoted values
 # included. The auth-action exception lives with this parser only.
 _PAIR = re.compile(
-    r"[?&#;]([A-Za-z][A-Za-z0-9_.\-\[\]]{0,60})\s*[:=]\s*[\"']?"
+    r"[?&#;]([A-Za-z0-9][A-Za-z0-9_.\-\[\]]{0,60})\s*[:=]\s*[\"']?"
     r"([^\s&#;\"'<>]+)")
 _AUTH_ACTIONS = {
     "login", "logout", "callback", "oauth", "sso", "saml", "oidc",
@@ -1229,7 +1544,11 @@ def _name_tokens(key: str):
         pair = tuple(segments[i:i + 2])
         if pair in (("api", "key"), ("pass", "word"),
                     ("pass", "code"), ("quoted", "printable"),
-                    ("one", "time"), ("open", "id")):
+                    ("one", "time"), ("open", "id"),
+                    ("sign", "in"), ("sign", "up"),
+                    ("sign", "out"), ("log", "in"),
+                    ("log", "out"), ("two", "factor"),
+                    ("multi", "factor")):
             merged.append("".join(pair))
             i += 2
         elif pair == ("api", "keys"):
@@ -1245,6 +1564,13 @@ def _name_tokens(key: str):
         elif seg in _NAME_VOCAB:
             canon = _NAME_VOCAB[seg]
             tokens.append((canon, seg != canon, False))
+        elif _ENCODING_PATTERN.fullmatch(seg):
+            # Encoding digit forms segment as their carrier
+            # / representation token (base85 -> encoded,
+            # utf8 -> utf, aes256 -> aes), never as a
+            # digit-kin metadata word (base85 is not the
+            # base reference tail).
+            tokens.extend(_segment_fused(seg))
         else:
             base = seg.rstrip("0123456789")
             if base != seg and base in _NAME_VOCAB:
@@ -1443,6 +1769,18 @@ def _scan_text(text: str, label: str, mode: str = "strong",
                 refuse()
         for m in _ASSIGN.finditer(variant):
             key, value = m.group(1), m.group(2)
+            # Flag boundary: "run --primary_key=<v>" reaches
+            # here as name="run --primary_key"; the flag
+            # name is the segment after --, the leading verb
+            # is not part of the name (B4-R6b-R1-R1-R1 legit
+            # key compounds pass in flag position like every
+            # other path). A spaced dashdash in prose
+            # ("session -- value: <v>") is not a flag
+            # boundary and keeps the full name.
+            flag_name = re.search(
+                r"\s--([A-Za-z][A-Za-z0-9_.-]*)$", key)
+            if flag_name:
+                key = flag_name.group(1)
             # Name boundary must not cross a scheme word (B4-R5b):
             # "token url is https://..." / "--token-url https://"
             # shape reaches here as name="token url is https",

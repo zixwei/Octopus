@@ -1837,3 +1837,196 @@ def test_wuse_b4r6_round3_sibling_matrix():
         for m in good:
             r = install(client, m, acknowledge_risk=True)
             assert r.status_code == 201, (m, r.text)
+
+
+def test_wuse_b4r6_round4_sibling_matrix():
+    # B4-R6 round-4 (wuse review 6409091089, head f27f0178):
+    # six same-class sibling blockers, fixed in the one
+    # normalization layer -- reference class widened to
+    # data-key qualifiers + reference nouns, representation
+    # exemption narrowed to true representation forms
+    # (encoded/mac/tag/iv/salted are value carriers),
+    # auth-protocol stem class + bare-code purpose class,
+    # sig in the credential-segment class and JSON keys
+    # judged by the identical classify result as query /
+    # description / flag, fused unknown remainders judged
+    # like separated spellings at any length with unknown
+    # middle segments judged before weak-tail exemption,
+    # segment-aware sid rule (ssid/bssid/essid/capsid
+    # legit) and plural-ids numeric counts. Matrix: named
+    # variants + generated families, four fields; legit
+    # baseline contrasts stay legit. Round-2 + round-3
+    # matrices above stay covered (author self-run of the
+    # full prior variant list before pushing).
+    v = "abc123def456"
+    bad, good = [], []
+
+    def bad_name(name):
+        bad.append(manifest(
+            homepage=f"https://example.test/x?{name}={v}"))
+        bad.append(manifest(description=f"{name}: {v}"))
+        bad.append(manifest(hooks={"Stop": [{"command":
+                                             f"run --{name}={v}"}]}))
+        bad.append(manifest(extra={"deep": {name: v}}))
+
+    def bad_query(name):
+        bad.append(manifest(
+            homepage=f"https://example.test/x?{name}={v}"))
+
+    def good_name(name, value="ok"):
+        good.append(manifest(
+            homepage=f"https://example.test/x?{name}={value}"))
+        good.append(manifest(description=f"{name}: {value}"))
+        good.append(manifest(hooks={"Stop": [{"command":
+                                              f"run --{name}={value}"}]}))
+        good.append(manifest(extra={"deep": {name: value}}))
+
+    # B4-R6b-R1-R1-R1: legitimate key compounds and
+    # reference names pass in every path; credential and
+    # unknown heads joined to key still refuse.
+    for name in ("primary_key", "sort_key", "cache_key",
+                 "foreign_key", "row_key", "partition_key",
+                 "shard_key", "dedup_key", "idempotency_key",
+                 "unique_key", "composite_key", "bucket_key",
+                 "range_key", "index_key", "primarykey",
+                 "cachekey", "openid_jwks", "saml_metadata",
+                 "openid_discovery", "kerberos_principal",
+                 "kerberos_keytab", "key_expiry_date",
+                 "token_expiry_date", "token_purpose",
+                 "key_owner", "token_tenant", "key_fingerprint",
+                 "cert_fingerprint", "ssh_key_fingerprint",
+                 "key_thumbprint", "cert_thumbprint",
+                 "oauth_jwks_uri", "openid_jwks_uri",
+                 "kerberos_kdc", "ldap_base_dn", "ldap_bind_dn",
+                 "key_purpose", "cert_owner", "oauth_jwks",
+                 "oauth_metadata", "token_fingerprint",
+                 "key_created_at", "token_expires_at"):
+        good_name(name)
+    for name in ("api_key", "secret_key", "session_key",
+                 "foo_key", "foobar_key", "primary_token",
+                 "key_fingerprint_value"):
+        bad_name(name)
+
+    # B4-R6e-R1-R1: value carriers + auth/protocol +
+    # reference tail refuse; true representation forms in
+    # the same place stay legit.
+    for carrier in ("encoded", "mac", "tag", "iv", "salted",
+                    "digested", "base64", "code"):
+        for head in ("auth", "oauth", "openid", "kerberos",
+                     "saml"):
+            for tail in ("count", "max", "status", "url",
+                         "id"):
+                bad_query(f"{carrier}_{head}_{tail}")
+    for name in ("encoded_auth_count", "mac_auth_count",
+                 "tag_auth_count", "iv_auth_count",
+                 "salted_auth_count"):
+        bad_name(name)
+    for name in ("xz_auth_count", "utf8_auth_max",
+                 "bcrypt_auth_count", "rsa_auth_max",
+                 "zip_auth_count", "yaml_auth_count",
+                 "gzip_auth_count", "auth_count", "auth_id"):
+        good_name(name, "5")
+
+    # B4-R6a-R2-R1-R1: auth-protocol kin and IdP vendors
+    # joined to code/value refuse; reference tails pass.
+    # Bare-code purpose heads refuse; reference code heads
+    # stay legit.
+    for head in ("gssapi", "krb5", "krb", "sasl", "scram",
+                 "chap", "mschap", "peap", "ttls", "eapol",
+                 "8021x", "digest", "basic", "srp", "opaque",
+                 "sphinx", "sts", "idp", "2fa", "login",
+                 "signin", "identity", "adfs", "okta",
+                 "cognito", "keycloak", "digid", "bankid",
+                 "eidas", "fedid", "spake", "pake", "pap",
+                 "negotiate", "hotp", "auth0", "duo"):
+        bad_query(f"{head}_code")
+        bad_query(f"{head}_value")
+        bad_query(f"{head}code")
+        good.append(manifest(homepage=(
+            f"https://example.test/x?{head}_server=ok")))
+        good.append(manifest(homepage=(
+            f"https://example.test/x?{head}_status=ok")))
+    for name in ("confirmation_code", "activation_code",
+                 "reset_code", "security_code", "invite_code",
+                 "redeem_code", "claim_code", "login_code",
+                 "signup_code", "pairing_code", "unlock_code",
+                 "coupon_code", "promo_code", "gift_code",
+                 "voucher_code", "license_code",
+                 "registration_code", "device_code",
+                 "user_code", "confirmationcode"):
+        bad_name(name)
+    for name in ("failure_code", "error_code", "status_code",
+                 "country_code", "zip_code", "postal_code",
+                 "language_code", "currency_code", "tax_code",
+                 "reason_code", "result_code", "source_code",
+                 "qr_code", "product_code", "gift_card",
+                 "coupon_type", "reset_url",
+                 "confirmation_status"):
+        good_name(name)
+
+    # B4-R6a-R1-R1-R1: sig look-through refuses; JSON keys
+    # judge identically to query (opaque object ids pass,
+    # digit-kin credential names refuse, both directions).
+    for name in ("session_sig_id", "sess_sig_id",
+                 "ses_sig_id", "sid_sig_id",
+                 "session_signature_id", "sessionsigid",
+                 "token2x", "oauth2"):
+        bad_name(name)
+    for name in ("session_foo_id", "session_device_id",
+                 "session_browser_id", "session_record_id",
+                 "session_plugin_id", "ses_foo_id",
+                 "key_foo_file", "token_foo_type"):
+        good_name(name)
+
+    # B4-R6b-R1-R1-R2: fused unknown remainders/heads
+    # refuse like separated spellings; unknown middle
+    # before a weak state tail refuses; legit English
+    # fused words stay legit.
+    for name in ("keyfoobar", "authfoobar", "fookey",
+                 "foobar_auth", "authqqqq", "keyqqqq",
+                 "sidqqqq", "otpqqqq", "qqqkey", "qqqqkey",
+                 "xyzkey", "keyqqqqqq", "tokenfoobar",
+                 "foobartoken", "sigfoobar", "key_foobar",
+                 "auth_foobar", "token_foo_state",
+                 "key_foo_state", "session_foo_state",
+                 "auth_foo_status"):
+        bad_name(name)
+    for name in ("keyboard", "author", "passenger",
+                 "pineapple", "signal", "sidecar", "sesame",
+                 "certain", "apiary", "tokyo", "bypass",
+                 "turnkey", "monkeyvalue", "passwordless",
+                 "token_device_state", "token_foo_count"):
+        good_name(name)
+
+    # B4-R6a-R3-R1-R1: network identifiers pass in every
+    # path; fused/separated sid refusals unchanged;
+    # plural-ids numeric count passes in every path.
+    for name in ("ssid", "bssid", "essid", "capsid",
+                 "ssids", "ssid_name", "wifi_ssid",
+                 "mac_address"):
+        good_name(name)
+    for name in ("foosid", "devicesid", "serversid",
+                 "foo_sid", "device_sid"):
+        bad_name(name)
+    for name in ("session_ids", "token_ids", "auth_ids",
+                 "key_ids"):
+        good.append(manifest(homepage=(
+            f"https://example.test/x?{name}=5")))
+        good.append(manifest(description=f"{name}: 5"))
+        good.append(manifest(hooks={"Stop": [{"command":
+                                              f"run --{name}=5"}]}))
+        good.append(manifest(extra={"deep": {name: 5}}))
+        good.append(manifest(extra={"deep": {name: "5"}}))
+    bad.append(manifest(
+        homepage=f"https://example.test/x?session_ids={v}"))
+    bad.append(manifest(extra={"deep": {"session_ids": v}}))
+
+    with TestClient(app) as client:
+        _assert_all_400(client, bad, acknowledge_risk=True)
+        assert client.get("/plugins", headers=TENANT).json() == {
+            "plugins": []}
+        assert client.get("/plugins", headers=AGENT_A).json() == {
+            "plugins": []}
+        for m in good:
+            r = install(client, m, acknowledge_risk=True)
+            assert r.status_code == 201, (m, r.text)
