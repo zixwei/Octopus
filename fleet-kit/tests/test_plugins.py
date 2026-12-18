@@ -1446,3 +1446,200 @@ def test_wuse_b4r6_name_pipeline_matrix():
         for m in good:
             r = install(client, m, acknowledge_risk=True)
             assert r.status_code == 201, (m, r.text)
+
+
+def test_wuse_b4r6_round2_sibling_matrix():
+    # B4-R6 round-2 (wuse review 6407866788, list 7836166524):
+    # six same-class sibling blockers, one pipeline order --
+    # terminal session-id sees through metadata segments,
+    # oauth is an auth-family head in the carrier step,
+    # segmentation preserves stem tokens over plural-steal,
+    # encoding/transform forms judge structurally
+    # (digit-pattern + transform/container family), carrier
+    # compounds judge on the full sequence before any tail
+    # exemption, outcome-count nouns join the count定性.
+    # Matrix: named variants + generated families, fused /
+    # separated / camel / digit spellings, query / description
+    # / flag / JSON-key fields; legit contrasts stay legit.
+    # R6a-e + R5a/R5b/R7 full lists stay covered above.
+    v = "abc123def456"
+    bad, good = [], []
+
+    def bad_name(name):
+        bad.append(manifest(
+            homepage=f"https://example.test/x?{name}={v}"))
+        bad.append(manifest(description=f"{name}: {v}"))
+        bad.append(manifest(hooks={"Stop": [{"command":
+                                             f"run --{name}={v}"}]}))
+        bad.append(manifest(extra={"deep": {name: v}}))
+
+    def bad_query(name):
+        bad.append(manifest(
+            homepage=f"https://example.test/x?{name}={v}"))
+
+    def good_name(name, value="ok"):
+        good.append(manifest(
+            homepage=f"https://example.test/x?{name}={value}"))
+        good.append(manifest(description=f"{name}: {value}"))
+
+    # R6a-R1: session stem x metadata segment(s) x terminal
+    # id refuses; other stems + metadata + id stay legit.
+    for name in ("session_state_id", "session_status_id",
+                 "session_info_id", "sess_state_id",
+                 "sessionstateid", "sessionstatusid",
+                 "session_state_status_id", "sid_state_id",
+                 "session_version_id", "session_id", "sessid",
+                 "sessionid", "jsessionid", "phpsessid",
+                 "SessionStateId", "session-state-id"):
+        bad_name(name)
+    for stem in ("session", "sess", "sid"):
+        for meta in ("state", "status", "info", "detail",
+                     "version", "server", "host", "type"):
+            bad_query(f"{stem}_{meta}_id")
+            bad_query(f"{stem}{meta}id")
+            bad_query(f"{stem}_{meta}_{meta}_id")
+    for name in ("token_id", "auth_id", "user_id", "key_id",
+                 "cert_id", "token_state_id", "auth_state_id",
+                 "oauth_client_id", "client_id"):
+        good_name(name)
+
+    # R6a-R2: oauth x (metadata)* x carrier refuses;
+    # oauth endpoint/state/provider tails stay legit.
+    for name in ("oauth_code", "oauth_value", "oauth_data",
+                 "oauth_state_value", "oauth_status_data",
+                 "oauth_info_code", "oauth_server_value",
+                 "oauth_host_value", "oauth_masked_value",
+                 "oauthstatevalue", "oauthservervalue",
+                 "oauth_token", "oauth_secret", "code_oauth"):
+        bad_name(name)
+    for meta in ("state", "status", "info", "server", "host",
+                 "masked", "redacted", "version"):
+        for carrier in ("value", "data", "code", "payload",
+                        "blob", "raw", "hash", "hex", "pem"):
+            bad_query(f"oauth_{meta}_{carrier}")
+            bad_query(f"oauth{meta}{carrier}")
+    for name in ("oauth_server", "oauth_host", "oauth_state",
+                 "oauth_status", "oauth_provider",
+                 "oauth_endpoint", "oauth_redirect_uri",
+                 "oauth_url", "oauth_token_url", "user_data",
+                 "app_data", "user_state"):
+        good_name(name, "https://example.test/x")
+
+    # R6a-R3: weak/stem x sid fused family refuses in every
+    # path (segmentation preserves the sid stem token).
+    for name in ("connectsid", "websid", "appsid",
+                 "tenantsid", "usersid", "mysid", "authsid",
+                 "tokensid", "secretsid", "oauthsid",
+                 "connectsid2", "connect_sid", "web_sid"):
+        bad_name(name)
+    for pre in ("user", "app", "web", "tenant", "account",
+                "my", "x", "connect", "laravel", "asp", "php",
+                "oauth", "auth", "token", "secret", "session",
+                "key", "api", "client", "access", "refresh",
+                "private", "signing", "bearer", "cookie",
+                "jwt", "csrf", "cert", "password"):
+        bad_query(f"{pre}sid")
+        bad_query(f"{pre}_sid")
+        bad_query(f"{pre}sid2")
+
+    # R6b-R1: encoding/transform family, digit-pattern forms
+    # included, fused and separated alike; a carrier alone
+    # or after a non-stem head stays legit.
+    for name in ("key_pem", "key_der", "cert_pem",
+                 "auth_sha384", "authsha384"):
+        bad_name(name)
+    for stem in ("auth", "key", "secret", "token", "session",
+                 "cert", "password", "credential", "cookie",
+                 "jwt", "signature", "private"):
+        for enc in ("sha224", "sha384", "sha3", "sha512256",
+                    "base85", "ascii85", "a85", "b85", "z85",
+                    "base62", "base45", "base91", "b36",
+                    "rot47", "rot99", "md4", "crc32",
+                    "bech32", "crockford", "zlib", "gzip",
+                    "deflate", "brotli", "zstd", "punycode",
+                    "quotedprintable", "qp", "mime", "pem",
+                    "der", "asn1", "xor", "uuencode",
+                    "xxencode", "pkcs8", "pkcs12", "jwk",
+                    "x509", "hmac", "blake2", "keccak"):
+            bad_query(f"{stem}_{enc}")
+            bad_query(f"{stem}{enc}")
+    bad_query("auth_quoted_printable")
+    for name in ("mime_type", "file_pem", "image_base64",
+                 "data_base64", "code_length", "value_status",
+                 "user_data_status"):
+        good_name(name)
+
+    # R6e-R1: carrier + auth/oauth + tail refuses (tail
+    # stripping never eats the stem); credential-object +
+    # tail stays legit.
+    for name in ("code_auth_max", "codeauthmax",
+                 "code_auth_count", "value_auth_max",
+                 "data_auth_limit", "code_auth_status",
+                 "blob_auth_url", "code_auth"):
+        bad_name(name)
+    for carrier in ("code", "value", "data", "blob",
+                    "payload", "raw", "text", "json", "hash",
+                    "hex", "pem", "content", "seed", "cipher"):
+        for tail in ("count", "max", "limit", "status",
+                     "url", "server", "type", "version",
+                     "failures", "errors"):
+            bad_query(f"{carrier}_auth_{tail}")
+            bad_query(f"{carrier}auth{tail}")
+            bad_query(f"{carrier}_oauth_{tail}")
+    for name in ("auth_token_count", "auth_session_count",
+                 "api_key_status", "session_cookie_path"):
+        good_name(name, "5")
+
+    # R6c-R1: outcome-count nouns pass with numeric values;
+    # a carrier after the noun still refuses, and a
+    # credential-shaped value still refuses by value scan.
+    for name in ("auth_failures", "session_failures",
+                 "auth_failure", "token_errors",
+                 "session_errors", "auth_errors",
+                 "auth_denials", "auth_lockouts",
+                 "password_failures", "auth_rejects",
+                 "token_failures", "auth_successes",
+                 "login_failures", "auth_failure_count"):
+        good_name(name, "5")
+        good.append(manifest(hooks={"Stop": [{"command":
+                                              f"run --{name}=5"}]}))
+    for stem in ("auth", "session", "token", "password",
+                 "login", "oauth", "user", "key", "secret",
+                 "credential", "cookie", "jwt", "otp", "mfa"):
+        for noun in ("failures", "errors", "denials",
+                     "lockouts", "rejects", "successes",
+                     "failure", "error", "rejections",
+                     "timeouts"):
+            good.append(manifest(homepage=(
+                f"https://example.test/x?{stem}_{noun}=5")))
+            good.append(manifest(homepage=(
+                "https://example.test/x?"
+                f"max_{stem}_{noun}=5")))
+    for name in ("auth_failure_code", "token_error_value",
+                 "session_lockout_data"):
+        bad_name(name)
+    bad.append(manifest(
+        homepage="https://example.test/x?auth_failures="
+                 "sk-abc123def456ghi789"))
+
+    # Minors: M1 bare-plural numeric gate is path-consistent
+    # (cookies/credentials like sessions/secrets); M3 spaced
+    # numeric value passes; M2定性: count names accept a
+    # generic value, credential-shaped values refuse above.
+    for name in ("cookies", "credentials", "sessions",
+                 "secrets", "tokens"):
+        good.append(manifest(
+            homepage=f"https://example.test/x?{name}=5"))
+        bad_query(name)
+    good.append(manifest(
+        homepage="https://example.test/x?sessions=%22%205%20%22"))
+
+    with TestClient(app) as client:
+        _assert_all_400(client, bad, acknowledge_risk=True)
+        assert client.get("/plugins", headers=TENANT).json() == {
+            "plugins": []}
+        assert client.get("/plugins", headers=AGENT_A).json() == {
+            "plugins": []}
+        for m in good:
+            r = install(client, m, acknowledge_risk=True)
+            assert r.status_code == 201, (m, r.text)

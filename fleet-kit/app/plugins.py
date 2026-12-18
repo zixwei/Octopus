@@ -194,6 +194,12 @@ _CRED_WEAK_PREFIXES = {
     "user", "app", "web", "tenant", "account", "my", "x", "id",
     "connect", "laravel", "asp", "php", "j", "cf", "oauth",
 }
+# Auth-family heads (B4-R6a-R2): oauth is not a generic weak
+# prefix like user/app -- an oauth code/value/data is a
+# credential name, while oauth server/state/provider tails
+# stay legit. Judged as a stem only in the carrier-compound
+# step of the one pipeline.
+_AUTH_FAMILY_HEADS = {"oauth"}
 _CRED_CARRIERS = {
     "value", "val", "v", "data", "code", "payload", "blob",
     "content", "raw", "body", "text", "bytes", "str", "string",
@@ -209,6 +215,21 @@ _CRED_CARRIERS = {
     "ciphered", "decrypted", "plaintext", "cleartext",
     "unencrypted", "rot13", "compress", "compressed", "unicode",
     "hashed", "md5", "sha1", "sha256", "sha512",
+    # Transform / container / material-format family
+    # (B4-R6b-R1), one class with the digit-pattern forms
+    # (base<digits> / b<digits> / sha<digits> / rot<digits> /
+    # md<digits> / crc<digits>, judged structurally in
+    # _segment_fused, never enumerated): compression,
+    # text-encoding and credential-material container
+    # spellings carry the same value in another form.
+    "bech32", "bech32m", "crockford", "zlib", "gzip",
+    "deflate", "inflate", "gunzip", "brotli", "zstd", "lzma",
+    "bz2", "bzip2", "snappy", "lz4", "punycode",
+    "quotedprintable", "qp", "mime", "pem", "der", "asn1",
+    "xor", "uuencode", "xxencode", "yenc", "binhex", "idna",
+    "pkcs8", "pkcs12", "p12", "pfx", "jwk", "x509", "spki",
+    "hmac", "blake2", "blake3", "keccak", "ripemd", "crc32",
+    "crc16", "adler32",
 }
 _CRED_NOUNS = {
     "key", "secret", "token", "password", "passwd", "pwd", "pass",
@@ -240,6 +261,16 @@ _METADATA_TAILS = {
     "total", "average", "avg", "qty", "quantity", "attempt",
     "attempts", "usage", "quota", "budget", "capacity",
     "threshold", "remaining", "used", "peak", "concurrent",
+    # Outcome-count nouns (B4-R6c-R1): failures / errors /
+    # denials / lockouts / rejects / successes describe how
+    # many, like attempts/totals; a carrier after them still
+    # refuses (auth_failure_code), the noun alone passes.
+    "failure", "failures", "error", "errors", "denial",
+    "denials", "lockout", "lockouts", "reject", "rejects",
+    "rejection", "rejections", "success", "successes",
+    "fail", "fails", "failed", "failing", "denied", "locked",
+    "rejected", "succeeded", "successful", "unsuccessful",
+    "errored", "timeouts",
     # Weak states (B4-R6b定性): masked/redacted describe a
     # display state like status; a carrier after them still
     # refuses (token_masked_value), the state alone passes.
@@ -262,6 +293,9 @@ _COUNT_TAILS = {
     "count", "total", "average", "avg", "qty", "quantity",
     "attempt", "attempts", "limit", "max", "maximum", "min",
     "minimum", "usage", "remaining", "used", "peak",
+    "failure", "failures", "error", "errors", "denial",
+    "denials", "lockout", "lockouts", "reject", "rejects",
+    "success", "successes",
 }
 _BARE_CODE_NAMES = {"otp", "totp", "mfa", "pin"}
 # Legit words that merely end in a short stem spelling.
@@ -320,46 +354,82 @@ def _stem_at_end(text: str, stems) -> bool:
 _NAME_VOCAB = {}
 
 
-def _vocab_add(word):
-    _NAME_VOCAB.setdefault(word, word)
+def _plural_of(word):
     if word.endswith(("s", "x", "ch", "sh")):
-        plural = word + "es"
-    elif word.endswith("y") and len(word) > 2 and \
+        return word + "es"
+    if word.endswith("y") and len(word) > 2 and \
             word[-2] not in "aeiou":
-        plural = word[:-1] + "ies"
-    else:
-        plural = word + "s"
-    _NAME_VOCAB.setdefault(plural, word)
+        return word[:-1] + "ies"
+    return word + "s"
 
 
-for _w in (_CRED_STEMS | _CRED_CARRIERS | _CRED_NOUNS
-           | _METADATA_TAILS | _COUNT_MODIFIERS
-           | _CRED_WEAK_PREFIXES | _BARE_CODE_NAMES
-           | {"login", "logout", "callback", "basic", "datas"}):
-    _vocab_add(_w)
+_VOCAB_WORDS = (_CRED_STEMS | _CRED_CARRIERS | _CRED_NOUNS
+                | _METADATA_TAILS | _COUNT_MODIFIERS
+                | _CRED_WEAK_PREFIXES | _BARE_CODE_NAMES
+                | {"login", "logout", "callback", "basic",
+                   "datas"})
+# Deterministic canon (M1): a plural spelling that is also
+# listed as its own word (credentials / cookies / failures)
+# canonicalizes to its singular, never to itself, so the
+# bare-plural flag does not depend on set iteration order.
+for _w in sorted(_VOCAB_WORDS):
+    _NAME_VOCAB[_w] = _w
+for _w in sorted(_VOCAB_WORDS):
+    _plural = _plural_of(_w)
+    if _plural not in _VOCAB_WORDS or \
+            _NAME_VOCAB.get(_plural) == _plural:
+        _NAME_VOCAB[_plural] = _w
 _NAME_VOCAB["datas"] = "data"
 _VOCAB_MAX = max(len(w) for w in _NAME_VOCAB)
+
+
+# Encoding digit-pattern forms (B4-R6b-R1): base<digits>,
+# b<digits>, sha<digits>, rot<digits>, md<digits>,
+# crc<digits> and the a85/z85/ascii85 kin are one structural
+# carrier class, canonicalized to the "encoded" carrier
+# token in segmentation, fused and separated alike.
+_ENCODING_PATTERN = re.compile(
+    r"(?:base|sha|rot|md|crc|b)[0-9]+|ascii85|a85|z85")
 
 
 def _segment_fused(norm):
     """Split one fused spelling into vocab tokens, or None.
     Fewest tokens wins, so apikeystatus parses apikey|status
-    (bare stem + tail), never api|key|status."""
+    (bare stem + tail), never api|key|status. Ties preserve
+    credential stem tokens (B4-R6a-R3): connectsid parses
+    connect|sid, never the plural-steal connects|id, so the
+    sid stem survives segmentation in every path."""
     n = len(norm)
     best = [None] * (n + 1)
     best[n] = []
+
+    def stem_count(tokens):
+        return sum(1 for t in tokens
+                   if t[0] in _CRED_STEMS or t[0] in _CRED_NOUNS
+                   or t[0] in _BARE_CODE_NAMES
+                   or t[0] in _AUTH_FAMILY_HEADS)
+
     for i in range(n - 1, -1, -1):
         chosen = None
+        chosen_score = None
+
+        def consider(cand, word_len):
+            nonlocal chosen, chosen_score
+            score = (len(cand), -stem_count(cand), -word_len)
+            if chosen_score is None or score < chosen_score:
+                chosen, chosen_score = cand, score
+
         for j in range(i + 1, min(n, i + _VOCAB_MAX) + 1):
             word = norm[i:j]
             if word not in _NAME_VOCAB or best[j] is None:
                 continue
-            cand = [(_NAME_VOCAB[word], word != _NAME_VOCAB[word],
-                     False)] + best[j]
-            if chosen is None or len(cand) < len(chosen) or (
-                    len(cand) == len(chosen)
-                    and len(word) > len(chosen[0][0])):
-                chosen = cand
+            consider([(_NAME_VOCAB[word],
+                       word != _NAME_VOCAB[word],
+                       False)] + best[j], len(word))
+        m = _ENCODING_PATTERN.match(norm, i)
+        if m and best[m.end()] is not None:
+            consider([("encoded", False, False)]
+                     + best[m.end()], m.end() - i)
         best[i] = chosen
     return best[0]
 
@@ -387,13 +457,24 @@ def _head_has_carrier_compound(tokens):
                  if w not in _METADATA_TAILS or _is_stem(w)]
         if any(_is_stem(w) or w in _CRED_NOUNS
                or w in _BARE_CODE_NAMES
+               or w in _AUTH_FAMILY_HEADS
                or (_is_carrier(w) and _is_stem(w))
                for w in before):
             return True
         if any(_is_stem(w) or w in _CRED_NOUNS
-               or w in _BARE_CODE_NAMES for w in after):
+               or w in _BARE_CODE_NAMES
+               or w in _AUTH_FAMILY_HEADS for w in after):
             return True
     return False
+
+
+def _is_numeric_value(value) -> bool:
+    """Bare-plural count value shape, one place: %-decoded,
+    outer quotes and inner spacing stripped (M3)."""
+    if value is None:
+        return False
+    text = unquote(str(value)).strip().strip("\"'`,;.").strip()
+    return re.fullmatch(r"[0-9]+(\.[0-9]+)?", text) is not None
 
 
 def _classify_name(tokens, mode, value=None):
@@ -410,9 +491,19 @@ def _classify_name(tokens, mode, value=None):
     if any(t[0] == "#cred" for t in tokens):
         return True
     words = [t[0] for t in tokens]
-    # Terminal session+id is the value itself, in every mode.
-    if len(words) >= 2 and words[-1] == "id" and \
-            words[-2] in ("session", "sess", "sid"):
+    # Terminal session+id is the value itself, in every mode,
+    # metadata segments between the session stem and the
+    # terminal id included (B4-R6a-R1: session_state_id /
+    # sid_state_id refuse, token_state_id stays legit).
+    if len(words) >= 2 and words[-1] == "id":
+        for k in range(len(words) - 2, -1, -1):
+            if words[k] in ("session", "sess", "sid") and all(
+                    w in _METADATA_TAILS
+                    for w in words[k + 1:-1]):
+                return True
+    # A terminal sid after any head is the session id value
+    # itself (B4-R6a-R3), path-consistent fused/separated.
+    if len(words) >= 2 and words[-1] == "sid":
         return True
     if words[-1] == "auth" and len(words) >= 2 and (
             _is_carrier(words[-2]) or words[-2] == "basic"):
@@ -484,10 +575,7 @@ def _classify_name(tokens, mode, value=None):
                 w in _COUNT_MODIFIERS for w in words[:-1]):
         if mode == "fused":
             return False
-        numeric = value is not None and re.fullmatch(
-            r"[0-9]+(\.[0-9]+)?",
-            str(value).strip().strip("\"'`,;.")) is not None
-        return not numeric
+        return not _is_numeric_value(value)
     # 2. Metadata tail chain: exempt only when the head is not
     # a carrier compound (B4-R6a/R6e, one order both ways).
     tail = 0
@@ -496,14 +584,29 @@ def _classify_name(tokens, mode, value=None):
         if word not in _METADATA_TAILS:
             break
         # auth is a stem as well as a tail spelling: never
-        # strip the last remaining stem as its own tail
-        # (auth_server / auth_status head is auth itself).
-        if _is_stem(word) and tail == len(tokens) - 1:
+        # strip it as a tail when the remaining head joins it
+        # to a carrier / count / stem reading (code_auth_max,
+        # max_auth_failures); the full-sequence carrier
+        # judgment below then decides. A lone other head
+        # (login_auth) keeps the old tail reading.
+        if _is_stem(word) and (tail == len(tokens) - 1 or any(
+                _is_carrier(w) or _is_stem(w)
+                or w in _COUNT_MODIFIERS
+                or w in _CRED_WEAK_PREFIXES
+                or w in _METADATA_TAILS
+                for w in words[:len(tokens) - 1 - tail])):
             break
         tail += 1
     if tail and tail < len(tokens):
-        head = tokens[:len(tokens) - tail]
-        return _head_has_carrier_compound(head)
+        # Judge the carrier compound on the full sequence,
+        # never on the tail-stripped head alone (B4-R6e-R1):
+        # auth is both a stem and a tail spelling, so
+        # stripping it mid-chain (code_auth_max) must not
+        # leave a lone carrier head for the tail exemption.
+        # A carrier alone + tail (code_length, user_data_status)
+        # still passes; credential-object + tail
+        # (auth_token_count) has no carrier and passes.
+        return _head_has_carrier_compound(tokens)
     if tail == len(tokens):
         # A lone metadata word passes (status, server, count);
         # a lone credential stem that is also a tail spelling
@@ -556,6 +659,25 @@ def _fused_fallback(norm, _depth=0):
     for head in _LEGIT_STEM_HEADS:
         if norm.startswith(head) and norm[len(head):] in _NAME_VOCAB:
             return False
+    # Encoding digit-pattern suffix after an arbitrary head
+    # (foosessionbase85 kin): same carrier class, same judge.
+    m = re.search(r"(?:base|sha|rot|md|crc|b)[0-9]+$"
+                  r"|(?:ascii85|a85|z85)$", norm)
+    if m and m.start() > 0:
+        head = norm[:m.start()]
+        stripped = head
+        while True:
+            for meta in sorted(_METADATA_TAILS, key=len,
+                               reverse=True):
+                if stripped.endswith(meta) and \
+                        len(stripped) > len(meta):
+                    stripped = stripped[:-len(meta)]
+                    break
+            else:
+                break
+        if _stem_at_end(stripped, _CRED_STEMS) or \
+                _fused_credential_name(head, _depth + 1):
+            return True
     tails = sorted(_NAME_VOCAB, key=len, reverse=True)
     for tail in tails:
         if not norm.endswith(tail) or len(norm) <= len(tail):
@@ -834,7 +956,7 @@ def _name_tokens(key: str):
     while i < len(segments):
         pair = tuple(segments[i:i + 2])
         if pair in (("api", "key"), ("pass", "word"),
-                    ("pass", "code")):
+                    ("pass", "code"), ("quoted", "printable")):
             merged.append("".join(pair))
             i += 2
         elif pair == ("api", "keys"):
@@ -881,6 +1003,15 @@ def _key_is_credential_name(key: str, context: str = "assign",
         return False
     if _classify_name(tokens, "key", value):
         return True
+    # Bare plural stem with a numeric value is a count in
+    # every spelling (M1): the exact credential-key set
+    # (cookies / credentials) must not override the
+    # bare-plural numeric gate that sessions=5 passes.
+    words = [t[0] for t in tokens if t[0] != "#digit"]
+    if words and tokens[-1][1] and _is_stem(words[-1]) \
+            and not _head_has_carrier_compound(tokens) \
+            and _is_numeric_value(value):
+        return False
     norm = _norm_key(key)
     if norm in _CREDENTIAL_KEYS:
         return True
