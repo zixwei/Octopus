@@ -1484,22 +1484,32 @@ def test_wuse_b4r6_round2_sibling_matrix():
             homepage=f"https://example.test/x?{name}={value}"))
         good.append(manifest(description=f"{name}: {value}"))
 
-    # R6a-R1: session stem x metadata segment(s) x terminal
-    # id refuses; other stems + metadata + id stay legit.
+    # R6a-R1: session stem x true descriptor segment(s) x
+    # terminal id refuses; other stems + metadata + id stay
+    # legit. Round-6 (list 7840659699) supersedes the
+    # descriptor enumeration: only state/status describe
+    # the session itself, every other segment is an object
+    # segment (session_info_id / session_version_id /
+    # session_server_id pass).
     for name in ("session_state_id", "session_status_id",
-                 "session_info_id", "sess_state_id",
+                 "sess_state_id",
                  "sessionstateid", "sessionstatusid",
                  "session_state_status_id", "sid_state_id",
-                 "session_version_id", "session_id", "sessid",
+                 "session_id", "sessid",
                  "sessionid", "jsessionid", "phpsessid",
                  "SessionStateId", "session-state-id"):
         bad_name(name)
     for stem in ("session", "sess", "sid"):
-        for meta in ("state", "status", "info", "detail",
-                     "version", "server", "host", "type"):
+        for meta in ("state", "status"):
             bad_query(f"{stem}_{meta}_id")
             bad_query(f"{stem}{meta}id")
             bad_query(f"{stem}_{meta}_{meta}_id")
+        for meta in ("info", "detail", "version", "server",
+                     "host", "type"):
+            good.append(manifest(homepage=(
+                f"https://example.test/x?{stem}_{meta}_id=ok")))
+            good.append(manifest(homepage=(
+                f"https://example.test/x?{stem}{meta}id=ok")))
     for name in ("token_id", "auth_id", "user_id", "key_id",
                  "cert_id", "token_state_id", "auth_state_id",
                  "oauth_client_id", "client_id"):
@@ -2168,6 +2178,322 @@ def test_wuse_b4r6_round5_sibling_matrix():
         good.append(manifest(hooks={"Stop": [{"command":
                                               f"run --{name}=5"}]}))
         good.append(manifest(extra={"deep": {name: 5}}))
+
+    with TestClient(app) as client:
+        _assert_all_400(client, bad, acknowledge_risk=True)
+        assert client.get("/plugins", headers=TENANT).json() == {
+            "plugins": []}
+        assert client.get("/plugins", headers=AGENT_A).json() == {
+            "plugins": []}
+        for m in good:
+            r = install(client, m, acknowledge_risk=True)
+            assert r.status_code == 201, (m, r.text)
+
+
+def test_wuse_b4r6_round6_sibling_matrix():
+    # B4-R6 round-6 (wuse FAIL review 6410592106, list
+    # 7840659699, head 6594a0d2): six same-class sibling
+    # blockers, fixed by semantic class in the one
+    # normalization layer -- channel/security heads vs
+    # classification heads, credential transport carriers
+    # (phrase/word/mnemonic/ticket, bearer url), sign
+    # segment boundary, data-key qualifier semantic class
+    # (word-form suffixes abolished), session descriptor
+    # segment class (only state/status true descriptors),
+    # compound credential head + state weak tail and
+    # terminal auth. Named variants + generated sibling
+    # families, four paths (query / description / flag /
+    # JSON key) same judge; legit baseline zero false block.
+    v = "abc123def456"
+    bad, good = [], []
+
+    def bad_name(name):
+        bad.append(manifest(
+            homepage=f"https://example.test/x?{name}={v}"))
+        bad.append(manifest(description=f"{name}: {v}"))
+        bad.append(manifest(hooks={"Stop": [{"command":
+                                             f"run --{name}={v}"}]}))
+        bad.append(manifest(extra={"deep": {name: v}}))
+
+    def bad_query(name):
+        bad.append(manifest(
+            homepage=f"https://example.test/x?{name}={v}"))
+
+    def good_name(name, value="ok"):
+        good.append(manifest(
+            homepage=f"https://example.test/x?{name}={value}"))
+        good.append(manifest(description=f"{name}: {value}"))
+        good.append(manifest(hooks={"Stop": [{"command":
+                                              f"run --{name}={value}"}]}))
+        good.append(manifest(extra={"deep": {name: value}}))
+
+    def good_query(name, value="ok"):
+        good.append(manifest(
+            homepage=f"https://example.test/x?{name}={value}"))
+
+    # R1 reference head: channel/security heads refuse with
+    # every value carrier, fused/camel/hyphen alike;
+    # classification/result/locator heads pass.
+    for name in ("email_code", "email_link", "email_value",
+                 "phone_code", "phone_link", "secure_code",
+                 "secure_value", "secure_link", "download_code",
+                 "download_link", "home_code", "emailcode",
+                 "downloadcode", "securecode", "phonecode",
+                 "wifi_code", "wifi_value", "wifi_link"):
+        bad_name(name)
+    for head in ("email", "mail", "sms", "phone", "telephone",
+                 "voice", "push", "call", "secure", "download",
+                 "wifi", "wireless", "bluetooth", "hotspot",
+                 "home", "garage", "wallet", "signed",
+                 "presigned"):
+        for carrier in ("code", "value", "link", "data",
+                        "hash"):
+            bad_query(f"{head}_{carrier}")
+        bad_query(f"{head}code")
+        bad_query(f"{head.title()}Code")
+        bad_query(f"{head}-code")
+    for head in ("outcome", "decision", "action", "stage",
+                 "phase", "level", "district", "grade", "rank",
+                 "priority", "severity", "risk", "quality",
+                 "unit", "style", "shape", "brand", "model",
+                 "batch", "order", "invoice", "cause", "origin",
+                 "destination", "patient", "student", "partner",
+                 "teacher", "driver"):
+        for carrier in ("code", "value"):
+            good_query(f"{head}_{carrier}")
+        good_query(f"{head}code")
+    for name in ("dress_code", "author_code", "passage_code",
+                 "sidecar_code", "cert_serial_status",
+                 "event_code", "type_code", "failure_code",
+                 "country_code", "qr_code", "verdict_code",
+                 "finding_code", "diagnosis_code",
+                 "department_code", "division_code",
+                 "section_code", "chapter_code", "clause_code",
+                 "score_code", "rating_code", "answer_code",
+                 "question_code", "course_code", "class_code",
+                 "subject_code", "school_code", "hospital_code",
+                 "doctor_code", "manager_code", "parent_code",
+                 "child_code", "family_code", "artist_code",
+                 "player_code", "game_code", "harvest_code",
+                 "festival_code", "castle_code", "freedom_code",
+                 "trade_code"):
+        good_name(name)
+
+    # R2 carrier class: phrase/word/mnemonic/ticket with a
+    # credential-semantic head, bearer url; classification
+    # and object heads with the same carriers stay legit,
+    # metadata nouns never become carriers.
+    for name in ("seed_phrase", "magic_phrase", "wpa_phrase",
+                 "confirm_phrase", "mnemonic_phrase",
+                 "wallet_mnemonic", "magic_word", "seed_word",
+                 "signed_url", "presigned_url", "signed_uri",
+                 "magic_url", "invite_url", "confirm_ticket",
+                 "magic_ticket", "secure_ticket", "email_ticket",
+                 "session_tenantphrase_id", "recovery_phrase",
+                 "backup_phrase", "secret_phrase",
+                 "wallet_phrase", "crypto_mnemonic",
+                 "bitcoin_mnemonic", "seed_mnemonic",
+                 "mnemonic_word", "magic_words", "seed_words",
+                 "code_word", "secret_word", "auth_word",
+                 "login_word", "security_phrase",
+                 "verification_phrase", "access_ticket",
+                 "auth_ticket", "session_ticket", "sso_ticket",
+                 "oauth_ticket", "reset_ticket", "invite_ticket",
+                 "kerberos_ticket", "login_ticket",
+                 "device_ticket", "signed_link",
+                 "presigned_link", "signed_data", "magic_uri",
+                 "invite_uri", "presigned_uri", "seedphrase",
+                 "magicphrase", "signedurl", "inviteurl",
+                 "confirmticket", "emailticket",
+                 "walletmnemonic", "mnemonicphrase",
+                 "magicword", "seedword", "ledger_phrase"):
+        bad_name(name)
+    for name in ("foo_phrase", "bar_phrase", "catch_phrase",
+                 "search_phrase", "exact_phrase", "stop_word",
+                 "search_word", "event_ticket",
+                 "support_ticket", "help_ticket", "movie_ticket",
+                 "train_ticket", "flight_ticket",
+                 "concert_ticket", "season_ticket",
+                 "foo_ticket", "foo_info", "blorp_record",
+                 "seed_info", "google_url", "reset_url",
+                 "login_url", "token_url", "oauth_url",
+                 "confirmation_url", "download_url",
+                 "share_url"):
+        good_name(name)
+
+    # R3 sign segment boundary: dictionary and road sign
+    # pass, credential sign refuses.
+    for name in ("signal_code", "design_code",
+                 "assignment_code", "traffic_sign",
+                 "sign_board", "signatory_id", "road_sign",
+                 "street_sign", "stop_sign", "warning_sign",
+                 "sign_type", "sign_id", "sign_name",
+                 "sign_status", "sign_url", "sign_algorithm",
+                 "designer_code", "resign_code", "ensign_code",
+                 "signal_value", "assignment_value",
+                 "signatory_code"):
+        good_name(name)
+    for name in ("token_sign", "key_sign", "auth_sign",
+                 "session_sign", "sign_token", "sign_value",
+                 "sign_code", "sign_data", "tokensign",
+                 "signtoken"):
+        bad_name(name)
+
+    # R4 data-key qualifier semantic class, both ways,
+    # fused alike; unknown non-word qualifiers refuse.
+    for head in ("agent", "payment", "wireless",
+                 "application", "personal", "confidential",
+                 "sensitive", "management", "authority",
+                 "active", "internal", "digital", "electronic",
+                 "magnetic", "anonymous", "principal",
+                 "permission", "exclusive", "protective",
+                 "official", "authentic", "current",
+                 "assistant", "email", "profile", "home",
+                 "billing", "banking", "financial", "finance",
+                 "money", "cash", "credit", "debit", "app",
+                 "service", "system", "admin", "root", "user",
+                 "account", "customer", "server", "host",
+                 "device", "network", "identity", "valid",
+                 "expired", "revoked", "external", "local",
+                 "remote", "google", "magic", "security",
+                 "encrypted", "verified", "foo", "foobar"):
+        bad_query(f"{head}_key")
+        bad_query(f"{head}key")
+    for head in ("modern", "common", "major", "minor",
+                 "upper", "lower", "first", "second", "third",
+                 "single", "double", "simple", "empty", "null",
+                 "plain", "clear", "text", "string", "data",
+                 "word", "line", "fourth", "fifth", "tenth",
+                 "last", "next", "previous", "triple", "top",
+                 "bottom", "left", "right", "inner", "outer",
+                 "main", "parent", "child", "node", "leaf",
+                 "front", "back", "start", "end", "final",
+                 "initial", "original", "default", "custom",
+                 "special", "general", "normal", "regular",
+                 "standard", "abstract", "concrete", "formal",
+                 "big", "small", "large", "short", "long",
+                 "full", "partial", "complete", "number",
+                 "numeric", "integer", "boolean", "char",
+                 "list", "array", "set", "outcome", "decision",
+                 "stage", "level", "grade", "rank", "priority",
+                 "severity", "risk", "quality", "unit", "style",
+                 "shape", "brand", "model", "batch", "order",
+                 "invoice", "business", "technical", "logical",
+                 "physical", "corporate", "commercial",
+                 "virtual", "generic", "tenant", "public",
+                 "hash", "primary", "sort", "cache", "foreign",
+                 "partition", "dedup", "idempotency", "manual",
+                 "dynamic", "static", "constant", "variable",
+                 "nested", "flat", "indexed"):
+        good_query(f"{head}_key")
+        good_query(f"{head}key")
+
+    # R5 session descriptor segment class: object segments
+    # pass, true descriptors and credential/carrier
+    # segments refuse.
+    for meta in ("provider", "service", "subject", "domain",
+                 "server", "host", "location", "realm",
+                 "store", "source", "issuer", "audience",
+                 "type", "name", "env", "language", "endpoint",
+                 "method", "format", "version", "info",
+                 "detail", "tenant", "org", "project", "group",
+                 "role", "workspace", "zone", "vendor",
+                 "product", "platform", "category", "owner",
+                 "purpose", "date", "fingerprint", "file",
+                 "client", "user", "device", "account", "foo"):
+        good_query(f"session_{meta}_id")
+        good_query(f"session{meta}id")
+    for name in ("session_id", "session_state_id",
+                 "session_status_id",
+                 "session_state_status_id",
+                 "session_status_state_id",
+                 "session_state_info_id",
+                 "session_info_state_id", "session_token_id",
+                 "session_key_id", "session_cookie_id",
+                 "session_oauth_id", "session_sig_id",
+                 "session_sign_id", "session_code_id",
+                 "session_value_id", "session_phrase_id",
+                 "session_ticket_id", "ses_state_id",
+                 "sid_status_id"):
+        bad_name(name)
+
+    # R6 weak tail / terminal auth: compound credential
+    # head + state weak tail refuses whatever the head
+    # composition; terminal auth refuses whatever the head
+    # class; single credential segment, config tail and
+    # object middle stay legit.
+    for name in ("token_secret_state", "token_auth_state",
+                 "email_auth", "phone_auth", "token_bar_state",
+                 "login_auth", "secret_token_state",
+                 "auth_secret_state", "session_secret_state",
+                 "token_password_state", "token_cookie_state",
+                 "auth_token_state", "session_cookie_state",
+                 "client_secret_status", "private_key_status",
+                 "access_token_status", "token_secret_info",
+                 "token_auth_status", "sms_auth", "mail_auth",
+                 "wifi_auth", "home_auth", "profile_auth",
+                 "device_auth", "system_auth", "mobile_auth",
+                 "browser_auth", "user_auth", "bar_auth",
+                 "foobar_auth", "google_auth"):
+        bad_name(name)
+    for name in ("token_state", "session_state", "auth_state",
+                 "secret_state", "api_key_status",
+                 "apikey_status", "passcode_status",
+                 "session_state_status", "token_device_state",
+                 "session_cookie_secure",
+                 "session_cookie_httponly",
+                 "session_cookie_samesite",
+                 "cert_serial_status", "cert_serial_info",
+                 "key_serial_status", "token_serial_state",
+                 "mfa_enabled", "passwordless",
+                 "token_outcome_state"):
+        good_name(name)
+
+    # Non-blocker定案 and legit baseline contrasts.
+    for name in ("qr_code", "windows_code", "ethernet_code",
+                 "profile_code", "meta_code", "server_code",
+                 "host_code", "state_link", "failure_code",
+                 "error_code", "status_code", "country_code",
+                 "zip_code", "postal_code", "language_code",
+                 "currency_code", "tax_code", "reason_code",
+                 "result_code", "source_code", "product_code",
+                 "area_code", "bar_code", "color_code",
+                 "http_code", "exit_code", "return_code",
+                 "error_value", "encoded_value", "hash_value",
+                 "base64_value", "user_data", "app_data",
+                 "state_value", "server_value", "gift_card",
+                 "coupon_type", "confirmation_status",
+                 "primary_key", "sort_key", "cache_key",
+                 "monkeyvalue", "barcode", "encode", "decode",
+                 "oauth_server", "oauth_status", "token_id",
+                 "auth_id", "key_id", "cert_id",
+                 "key_fingerprint", "token_purpose",
+                 "signing_algorithm", "signal", "keyboard",
+                 "author", "ssid", "wifi_ssid", "xz_auth_count",
+                 "utf8_auth_max", "bcrypt_auth_count",
+                 "rsa_auth_max", "zip_auth_count",
+                 "yaml_auth_count"):
+        good_name(name)
+    for name in ("foo_value", "foo_code", "google_code",
+                 "google_value", "wpa_code", "wpa2_value",
+                 "microsoft_code", "apple_code", "github_code",
+                 "biometric_code", "tls_code", "ssl_code",
+                 "confirm_code", "magic_link", "invite_link",
+                 "reset_link", "vault_code", "api_key",
+                 "secret_key", "session_key", "foo_key",
+                 "foobar_key", "security_key", "magic_key",
+                 "google_key"):
+        bad_name(name)
+    # Plural transport carrier numeric count passes.
+    for name in ("auth_tickets", "token_tickets", "sessions",
+                 "tokens", "session_ids", "auth_retries"):
+        good.append(manifest(
+            homepage=f"https://example.test/x?{name}=5"))
+        good.append(manifest(description=f"{name}: 5"))
+        good.append(manifest(hooks={"Stop": [{"command":
+                                              f"run --{name}=5"}]}))
+        good.append(manifest(extra={"deep": {name: 5}}))
+        bad_query(name)
 
     with TestClient(app) as client:
         _assert_all_400(client, bad, acknowledge_risk=True)
