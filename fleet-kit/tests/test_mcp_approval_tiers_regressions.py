@@ -1562,3 +1562,156 @@ def test_round11_nonfinite_inner_poison_workflow_matrix(hub):
     r = hub.get("/workflows/pilot-research-produce", headers=ADMIN)
     assert r.status_code == 200, r.text
     assert r.json()["steps"][0]["role"] == "researcher", r.text
+
+
+def test_round12_artifact_numeric_bound_matrix(hub):
+    # PR310 round 12 (wuse B1-R2): _is_artifact called
+    # math.isfinite on an int total_size; a 401-digit int raised
+    # OverflowError inside the loader predicate and
+    # GET /workflow-runs/{id} 500ed. Magnitude bound (0..10**18)
+    # now precedes isfinite (dispatch_score._duration_ok paradigm)
+    # and the loader predicate fails closed. B1-R1/B3 keep-items
+    # regressed below; legitimate baseline zero false blocks.
+    import copy
+    import math
+
+    from app import workflows as wf
+    from app.dispatch_score import _duration_ok
+    from app.messaging import loads_stored_json
+
+    def artifact(size, **over):
+        item = {"artifact_id": "a1", "link": "/x", "sha256": "s",
+                "content_type": "text/plain", "total_size": size}
+        item.update(over)
+        return item
+
+    good = artifact(3)
+    # Legitimate sizes keep (incl. both bounds and -0.0).
+    for size in (0, 3, 10 ** 18, 1e18, 0.0, -0.0, 1.5):
+        assert wf._is_artifact(artifact(size)), size
+    # Poison sizes drop: huge int (401-digit / 10**400), negative,
+    # finite-but-over-bound float, non-finite, str/bool/null/shape.
+    bad_sizes = (int("9" * 401), 10 ** 400, -(10 ** 400), -1, -0.5,
+                 10 ** 18 + 1, 1e308, 1e19, float("nan"), float("inf"),
+                 float("-inf"), "3", True, False, None, [], {})
+    for size in bad_sizes:
+        assert not wf._is_artifact(artifact(size)), repr(size)[:40]
+        # TEXT + BLOB + already-parsed: bad element dropped, the
+        # legitimate sibling survives, never raises.
+        raw = json.dumps([good, artifact(size)])
+        assert wf._loads(raw, [], wf._is_artifact) == [good], raw[:80]
+        assert wf._loads(raw.encode(), [], wf._is_artifact) == [good]
+        assert wf._loads([good, artifact(size)], [],
+                         wf._is_artifact) == [good]
+    # Sibling string fields stay type-checked (B3-R1 keep-item).
+    for over in ({"link": {"x": 1}}, {"sha256": 7},
+                 {"artifact_id": None}, {"content_type": ["t"]}):
+        assert not wf._is_artifact(artifact(3, **over)), over
+    assert not wf._is_artifact({"artifact_id": "a2"})
+    assert not wf._is_artifact("x") and not wf._is_artifact(None)
+
+    # Loader predicate fail-closed: a raising predicate drops that
+    # element only; an always-raising predicate drops all; TEXT,
+    # BLOB and already-parsed forms alike.
+    def flaky(item):
+        if item == 2:
+            raise OverflowError("int too large to convert to float")
+        return True
+
+    def always(item):
+        raise ValueError("poison")
+
+    for value in ("[1, 2, 3]", b"[1, 2, 3]", [1, 2, 3]):
+        assert loads_stored_json(value, [], flaky) == [1, 3], value
+        assert loads_stored_json(value, [], always) == [], value
+
+    # Sibling numeric fields / isfinite call-site audit outcomes:
+    # every other site is float-only or magnitude-bounded first.
+    assert wf._safe_int(10 ** 400, 7, 0, 10 ** 9) == 10 ** 9
+    assert wf._safe_int(-(10 ** 400), 7, 0, 10 ** 9) == 0
+    assert wf._safe_int("9" * 401, 7, 0, 10 ** 9) == 10 ** 9
+    assert wf._safe_int("9" * 5000, 7, 0, 10 ** 9) == 7
+    assert wf._safe_int(float("nan"), 7) == 7
+    assert wf._safe_int(float("inf"), 7) == 7
+    assert wf._max_attempts({"on_fail": "retry",
+                             "retry_max": 10 ** 400}) >= 1
+    assert not _duration_ok(10 ** 400) and not _duration_ok(1e308)
+    assert not _duration_ok(-1) and not _duration_ok(float("nan"))
+    assert _duration_ok(0) and _duration_ok(60)
+
+    # B1-R1 keep-item: generic loader still degrades non-finite
+    # floats and leaves a finite 1e308 baseline untouched (the
+    # 10**18 bound is artifact-specific, not loader-wide).
+    assert loads_stored_json('{"a": NaN}', {}) == {"a": None}
+    assert loads_stored_json(b'{"a": Infinity}', {}) == {"a": None}
+    assert loads_stored_json({"a": 1e308}, {}) == {"a": 1e308}
+    # B3 keep-items: acceptance single gate + definition single gate.
+    assert wf._loads_acceptance(
+        '{"artifact_shas": [1, "a"]}')["artifact_shas"] == ["a"]
+    assert wf._loads_acceptance(
+        b'{"artifact_shas": 123}')["artifact_shas"] == []
+    assert wf._normalize_workflow({"steps": "abc"}) is None
+    normalized = wf._normalize_workflow(copy.deepcopy(wf.TEMPLATES[0]))
+    assert [s["role"] for s in normalized["steps"]] == \
+        [s["role"] for s in wf.TEMPLATES[0]["steps"]]
+
+    # _render_body previous-artifacts path (same loader+predicate).
+    poisoned_prev = json.dumps([good, artifact(int("9" * 401),
+                                               link="/bad")])
+    body = wf._render_body(
+        {"goal": "g", "run_id": "r12"}, {"name": "wf"},
+        [{"artifacts": poisoned_prev},
+         {"artifacts": "[]", "step_order": 2, "failure_reason": None}],
+        {"step_order": 2, "name": "s2", "failure_reason": None},
+        {"input_from": "previous_artifact",
+         "prompt_template": "{previous_artifacts}",
+         "on_fail": "retry", "retry_max": 1},
+        1)
+    assert "/x" in body and "/bad" not in body, body
+
+    # Endpoint: run view + list render 200 with poisoned artifacts
+    # column, TEXT and BLOB storage class; good artifact survives.
+    now = datetime.now(timezone.utc).isoformat()
+    with storage.connect() as conn:
+        conn.execute(
+            "INSERT INTO workflow_runs (run_id, tenant_id, workflow_id, "
+            "workflow_version, goal, bindings, status, "
+            "current_step_index, created_by, client_idempotency_key, "
+            "created_at, updated_at, definition) VALUES ('r12-wf', "
+            "'tenant-a', 'pilot-research-produce', 1, 'g', '{}', "
+            "'failed', 0, '', 'r12-wf-key', ?, ?, '{}')", (now, now))
+        conn.execute(
+            "INSERT INTO workflow_steps (run_id, step_order, name, "
+            "role, agent_id, status, attempt, acceptance, artifacts, "
+            "updated_at) VALUES ('r12-wf', 1, '研究', 'researcher', "
+            "'muse', 'failed', 2, '{}', '[]', ?)", (now,))
+        conn.commit()
+    for size in (int("9" * 401), 10 ** 400, -1, 1e308):
+        raw = json.dumps([good, artifact(size, link="/bad")])
+        for wrap in (lambda s: s, lambda s: s.encode()):
+            with storage.connect() as conn:
+                conn.execute(
+                    "UPDATE workflow_steps SET artifacts = ? "
+                    "WHERE run_id = 'r12-wf'", (wrap(raw),))
+                conn.commit()
+            r = hub.get("/workflow-runs/r12-wf", headers=ADMIN)
+            assert r.status_code == 200, (size, r.text)
+            assert r.json()["steps"][0]["artifacts"] == [good], r.text
+            r = hub.get("/workflow-runs", headers=ADMIN)
+            assert r.status_code == 200, r.text
+    # NaN/Infinity literals in the artifacts column (B1-R1 shape).
+    for literal in ("NaN", "Infinity", "-Infinity", "1e999"):
+        raw = ('[{"artifact_id": "a1", "link": "/x", "sha256": "s", '
+               '"content_type": "text/plain", "total_size": 3}, '
+               '{"artifact_id": "a2", "link": "/bad", "sha256": "s", '
+               '"content_type": "text/plain", "total_size": '
+               + literal + '}]')
+        for wrap in (lambda s: s, lambda s: s.encode()):
+            with storage.connect() as conn:
+                conn.execute(
+                    "UPDATE workflow_steps SET artifacts = ? "
+                    "WHERE run_id = 'r12-wf'", (wrap(raw),))
+                conn.commit()
+            r = hub.get("/workflow-runs/r12-wf", headers=ADMIN)
+            assert r.status_code == 200, (literal, r.text)
+            assert r.json()["steps"][0]["artifacts"] == [good], r.text

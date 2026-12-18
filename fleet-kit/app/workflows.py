@@ -593,12 +593,21 @@ def _is_artifact(item):
     # dict missing those keys is element poison, filtered at loads.
     # Round 11 B3-R1 sibling: inner value types are checked too, not
     # just key presence (link/sha as dict/int is the same class).
-    return (isinstance(item, dict)
-            and all(isinstance(item.get(k), str) for k in
-                    ("artifact_id", "link", "sha256", "content_type"))
-            and isinstance(item.get("total_size"), (int, float))
-            and not isinstance(item.get("total_size"), bool)
-            and math.isfinite(item["total_size"]))
+    # Round 12 B1-R2: magnitude is bounded BEFORE math.isfinite --
+    # isfinite(10**400) raises OverflowError converting the int to
+    # float, and that escaped the loader predicate and 500ed the
+    # run view. Same paradigm as dispatch_score._duration_ok: the
+    # chained comparison rejects huge/negative ints and NaN first,
+    # so isfinite only ever sees a bounded int or a float.
+    if not isinstance(item, dict):
+        return False
+    size = item.get("total_size")
+    return (all(isinstance(item.get(k), str) for k in
+                ("artifact_id", "link", "sha256", "content_type"))
+            and isinstance(size, (int, float))
+            and not isinstance(size, bool)
+            and 0 <= size <= 10 ** 18
+            and math.isfinite(size))
 
 
 def _loads(value, default, element_type=None):

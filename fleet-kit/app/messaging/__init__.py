@@ -163,7 +163,16 @@ def loads_stored_json(value, default, element_type=None):
             parsed = [item for item in parsed
                       if isinstance(item, element_type)]
         else:  # predicate over elements (key-shape validation)
-            parsed = [item for item in parsed if element_type(item)]
+            # Round 12 B1-R2: fail closed. A predicate that raises
+            # on poison (e.g. OverflowError from a numeric bound
+            # check) must degrade that element to dropped, never
+            # propagate and 500 every read of the row.
+            def _element_ok(item):
+                try:
+                    return bool(element_type(item))
+                except Exception:
+                    return False
+            parsed = [item for item in parsed if _element_ok(item)]
     try:
         return clean_surrogates_deep(parsed)
     except RecursionError:
