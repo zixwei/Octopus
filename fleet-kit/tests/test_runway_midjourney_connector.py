@@ -27,9 +27,17 @@ pin. The false-claim blacklist runs with only verbatim legal
 lines scrubbed out: no negation-window exemption.
 
 Template scan (review 6397878550 B4-1..B4-5, 6400651598
-B4-3-R/B4-5-R): one composed pipeline -- escape-family
-normalisation (percent / HTML / full JSON escape family incl.
-whitespace escapes / brace-escape / hex-escape to fixpoint),
+B4-3-R/B4-5-R, 6408852994 B4-3-R1-R1/B4-5-R2-R1): one
+composed pipeline -- escape-family normalisation (percent /
+HTML / full JSON escape family incl. whitespace escapes /
+brace-escape / hex-escape / U-escape, every spelling folded
+to its codepoint and classified separator-or-letter once by
+_is_separator_char, separator escapes through every layer to
+fixpoint, letter mentions literal in every spelling),
+segment-boundary cover for long targets (a match inside a
+longer vowel-bearing word segment -- valid / pyramid journey
+-- is that word's tail, not a token; segment-start and
+vowel-less-prefix matches still block),
 category-driven wildcard compact (all L*/M*/non-ASCII N*,
 Han-range exemption), wildcard budgets (mj zero, long targets
 at most three) with separator-segment anchoring, split-stream
@@ -345,54 +353,90 @@ _CONFUSABLES = str.maketrans({
 
 
 _ESCAPED_BACKSLASH = "\ue000"
+# One escape decoder for every spelling family (B4-3-R1-R1):
+# \\u{...}, \\uXXXX, \\xHH, \\UXXXXXXXX and the one-letter
+# family all fold to their codepoint here, in one place. No
+# per-spelling or per-codepoint separator list exists anywhere
+# below: whether a decoded character is a separator is decided
+# once, by class, in _is_separator_char.
 _ESCAPE_RE = re.compile(
     r"\\\\|\\u\{([0-9a-fA-F]{1,6})\}|\\u([0-9a-fA-F]{4})"
-    r'|\\x([0-9a-fA-F]{2})|\\(["\\/bfnrt])'
+    r'|\\x([0-9a-fA-F]{2})|\\U([0-9a-fA-F]{8})'
+    r'|\\(["\\/bfnrtv])'
 )
-# The one-letter JSON escapes a JSON consumer reads as
+# The one-letter escapes a JSON/JS consumer reads as
 # whitespace/control characters (B4-3-R): without these, a
 # template value split by a JSON whitespace escape kept its
 # letters in the scan stream and split-base64 / m<esc>j forms
 # leaked, while the \u000a spelling already blocked.
 _JSON_ESCAPES = {
     "n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f",
-    "/": "/", '"': '"',
+    "v": "\v", "/": "/", '"': '"',
 }
+# The escape spelling that may follow an escaped backslash
+# (the second layer): same families as _ESCAPE_RE, anchored.
+_ESCAPE_SPELLING_RE = re.compile(
+    r"u\{([0-9a-fA-F]{1,6})\}|u([0-9a-fA-F]{4})"
+    r"|x([0-9a-fA-F]{2})|U([0-9a-fA-F]{8})"
+)
+
+
+def _is_separator_char(ch):
+    """The single separator classification (B4-3-R1-R1): a
+    decoded character that is not alphanumeric is a separator
+    -- whitespace of every Unicode flavour (space, tab, LF,
+    VT, FF, CR, NEL U+0085, NBSP, U+2003, U+2028, U+3000),
+    punctuation, symbols, controls and format characters all
+    split a token the same way, however they were spelled.
+    An alphanumeric decoded character is letter/digit text."""
+    return not ch.isalnum()
 
 
 def _decode_escapes(text):
-    r"""Decode the backslash escape family (the full JSON
-    family: \uXXXX, the one-letter whitespace/control escapes
-    and \/ / \", plus \u{...} and \xHH) so an escaped
-    spelling scans as the character a JSON/JS consumer would
-    read. Consumer model, one rule for every spelling family
-    (B4-3-R3): separator escapes (the one-letter whitespace/
-    control family and its \u / \x / percent / HTML
-    spellings) decode through every layer to fixpoint, so
-    \\n, \u005cn, %5cn, %255cn and &#92;n all reach the
-    newline a second consumer layer would read, at layer 2
-    and layer 3 alike. A doubly-escaped letter-producing
-    escape is literal text mentioning an escape and stays
-    legal (\\u006d\\u006a), protected by a placeholder
-    restored by _normalize after the fixpoint loop; only the
-    outermost letter escape decodes. Surrogate pairs join."""
+    r"""Decode the backslash escape family (\\u{...},
+    \\uXXXX, \\xHH, \\UXXXXXXXX, the one-letter
+    whitespace/control escapes and \\/ / \\" / \\v) so an
+    escaped spelling scans as the character a JSON/JS/Python
+    consumer would read. Consumer model, one rule for every
+    spelling family and every layer (B4-3-R3, B4-3-R1-R1):
+    the spelling after an escaped backslash is decoded to its
+    codepoint generically and classified once by
+    _is_separator_char -- a separator-producing escape decodes
+    through every layer to fixpoint, so \\n, \\u{000a},
+    \\u0020, \\x20, \\u0085, \\u00a0, \\u2028,
+    \\u3000, \u005cn, %5cn, %255cn and &#92;n all reach the
+    separator a second consumer layer would read, at layer 2
+    and layer 3 alike, in content and filenames. A
+    doubly-escaped letter-producing escape is literal text
+    mentioning an escape and stays legal in every spelling
+    (\\u006d\\u006a, \\u{6d}\\u{6a}, \\x6d\\x6a),
+    protected by a placeholder restored by _normalize after
+    the fixpoint loop; only the outermost letter escape
+    decodes. Surrogate pairs join."""
     def repl(match):
         if match.group(0) == "\\\\":
             rest = text[match.end():]
-            if rest[:1] in ("n", "t", "r", "b", "f", "/", '"', "\\") or re.match(
-                r"(?i)u(?:\{0*5c\}|005c|000[89a-d]|002[2f])"
-                r"|x(?:5c|09|0[89a-d]|2[2f])",
-                rest,
-            ):
-                # Escaped backslash feeding a separator escape:
-                # emit one backslash and let the fixpoint loop
-                # decode the separator on the next pass, exactly
-                # as the \u005c / %5c spellings already did.
+            if rest[:1] in _JSON_ESCAPES or rest[:1] == "\\":
+                # Escaped backslash feeding a one-letter
+                # separator escape: emit one backslash and let
+                # the fixpoint loop decode it on the next pass.
                 return "\\"
+            spelling = _ESCAPE_SPELLING_RE.match(rest)
+            if spelling:
+                code = int(
+                    next(g for g in spelling.groups() if g), 16
+                )
+                if code <= 0x10FFFF and _is_separator_char(
+                    chr(code)
+                ):
+                    # Separator escape in any spelling (brace,
+                    # x, U, space codepoint, Unicode space):
+                    # same fixpoint treatment as \\n above.
+                    return "\\"
             return _ESCAPED_BACKSLASH
-        if match.group(4):
-            return _JSON_ESCAPES[match.group(4)]
-        code = int(next(g for g in match.groups()[:3] if g), 16)
+        if match.group(5):
+            return _JSON_ESCAPES[match.group(5)]
+        code = int(next(g for g in match.groups()[:4] if g), 16)
         return chr(code) if code <= 0x10FFFF else match.group(0)
 
     decoded = _ESCAPE_RE.sub(repl, text)
@@ -894,6 +938,40 @@ def _match_at(compact, i, target, j, wild=0, boundaries=None,
     )
 
 
+def _segment_covered(view, s, target, boundaries, seg_offsets):
+    """Segment-boundary cover for long targets (B4-5-R2-R1):
+    a match that starts inside a longer alphabetic segment is
+    covered by that segment -- it is the tail of an ordinary
+    word, not a token -- when the segment prefix before the
+    match is alphabetic, vowel-bearing, and either at least
+    two letters (valid / pyramid / invalid journey, glued
+    invalidjourney) or a single vowel letter whose match
+    crosses whitespace into the next segment (amid journey).
+    A match at a segment start (standalone idjourney), after
+    a vowel-less prefix (xmidjourney, xmid journey,
+    xidjourney) or after a non-alphabetic prefix is not
+    covered and still blocks. One rule, applied uniformly to
+    the plain, leet, rot13, rn-folded, mixed-transform and
+    decoded views: the prefix is read from the view itself,
+    so a transformed view is judged in its own spelling."""
+    if len(target) <= 2 or not seg_offsets:
+        return False
+    offset = seg_offsets[s]
+    if offset <= 0:
+        return False
+    prefix = view[s - offset:s]
+    if not prefix.isalpha():
+        return False
+    if not any(ch in "aeiou" for ch in prefix):
+        return False
+    if len(prefix) >= 2:
+        return True
+    return bool(boundaries) and any(
+        kind == 2
+        for kind in boundaries[s + 1:s + len(target)]
+    )
+
+
 def _contains_pattern(view, target, start=None, boundaries=None,
                       seg_texts=None, seg_offsets=None,
                       strict=False, phrase_ok=False,
@@ -919,6 +997,12 @@ def _contains_pattern(view, target, start=None, boundaries=None,
             # learn journey rn-folded) is not an mj token.
             # Direct plain mj and decoded-payload mj keep
             # substring matching (mjy, amj, xmjy block).
+            return False
+        if _segment_covered(
+            view, s, target, boundaries, seg_offsets
+        ):
+            # Tail of an ordinary word segment (valid journey):
+            # not a token, in any view, strict or not.
             return False
         if not strict and boundaries:
             inside = boundaries[s + 1:s + len(target)]
@@ -1045,6 +1129,9 @@ def _mj_token_present(compact, targets=("midjourney", "idjourney", "mj"),
         for target in targets
         if len(target) > 2
         for start in range(len(compact))
+        if not _segment_covered(
+            compact, start, target, boundaries, seg_offsets
+        )
     )
 
 
@@ -1118,6 +1205,17 @@ def _decoded_candidates(text):
     normalized_once = _normalize(text)
     for variant in (text, codecs.decode(normalized_once, "rot13")):
         normalized = _normalize(variant)
+        # A backslash escape spelling still present after
+        # normalisation is a doubly-escaped mention (the
+        # outermost layer already decoded); its digits are
+        # literal text, not a hex/base64 payload, in every
+        # spelling (\\u006d, \\u{6d}, \\x6d alike, M5).
+        normalized = re.sub(
+            r"\\(?:u\{[0-9a-fA-F]+\}|u[0-9a-fA-F]{4}"
+            r"|x[0-9a-fA-F]{2}|U[0-9a-fA-F]{8})",
+            " ",
+            normalized,
+        )
         streams = []
         streams.append((
             [g for g in re.split(r"[^A-Za-z0-9+/=]+", normalized) if g],
@@ -1899,6 +1997,78 @@ _TEMPLATE_MUTATIONS += tuple(
 )
 
 
+# --- B4-3-R1-R1 / B4-5-R2-R1 families (review 6408852994,
+# fix list 7837807770): generated spelling x codepoint x
+# layer matrix and segment-cover anchoring controls, pinned
+# whole so no sibling spelling or -id word is left to a
+# hand-kept list. ---
+_SEPARATOR_CODEPOINTS = (
+    0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x20, 0x22, 0x2D, 0x2E,
+    0x2F, 0x5C, 0x5F, 0x85, 0xA0, 0x1680, 0x2000, 0x2003,
+    0x2028, 0x2029, 0x202F, 0x205F, 0x3000,
+)
+
+
+def _escape_spellings(codepoint):
+    spellings = [
+        f"\\u{{{codepoint:x}}}",
+        f"\\u{{{codepoint:04x}}}",
+        f"\\u{codepoint:04x}",
+        f"\\U{codepoint:08x}",
+    ]
+    if codepoint <= 0xFF:
+        spellings.append(f"\\x{codepoint:02x}")
+    return spellings
+
+
+_TEMPLATE_MUTATIONS += tuple(
+    # B4-3-R1-R1: every separator codepoint, every escape
+    # spelling (brace / u / x / U), layers 1-3, split-base64
+    # and m..j forms, plus the filename entry path. The
+    # decoder folds spelling to codepoint and classifies by
+    # _is_separator_char; this matrix is the pin.
+    [
+        (
+            "image.json",
+            ('{"x":"bWlk' + sep + "am91" + sep + "cm5l"
+             + sep + 'eQ"}').encode(),
+        )
+        for codepoint in _SEPARATOR_CODEPOINTS
+        for spelling in _escape_spellings(codepoint)
+        for layer in (1, 2, 3)
+        for sep in ("\\" * layer + spelling[1:],)
+    ]
+    + [
+        (
+            "image.json",
+            ('{"x":"m' + sep + 'j"}').encode(),
+        )
+        for codepoint in _SEPARATOR_CODEPOINTS
+        for spelling in _escape_spellings(codepoint)
+        for layer in (1, 2, 3)
+        for sep in ("\\" * layer + spelling[1:],)
+    ]
+    + [
+        ("m" + sep + "j.json", b"{}")
+        for codepoint in _SEPARATOR_CODEPOINTS
+        for spelling in _escape_spellings(codepoint)
+        for layer in (1, 2, 3)
+        for sep in ("\\" * layer + spelling[1:],)
+    ]
+    # B4-5-R2-R1 controls: segment cover must not open these.
+    + [
+        ("image.json", raw)
+        for raw in (
+            b"midjourney", b"xmidjourney", b"midjourneyx",
+            b"m1d journey", b"mi djourney", b"xmid journey",
+            b"xidjourney", b"xxidjourney", b"emidjourney",
+            b"idjourney", b"mj", b"zw", b"bWo",
+            b"bWlk am91 cm5l eQ",
+        )
+    ]
+)
+
+
 def test_variant_matrix_mutations_blocked_legal_passes():
     doc = _read_doc()
     blocked = 0
@@ -2072,4 +2242,40 @@ def test_variant_matrix_mutations_blocked_legal_passes():
         "return.json", "ends.json",
     ):
         _assert_no_mj_template(legal_name, b"{}", legal_name)
-
+    # B4-5-R2-R1 legal sweep: -id/-mid-ending ordinary words
+    # before journey(s) are word segments, not the token --
+    # plain, plural, caps, embedded, newline/tab split, glued
+    # invalidjourney, filename and content forms.
+    _id_words = (
+        "valid", "rapid", "solid", "timid", "pyramid", "amid",
+        "humid", "stupid", "lucid", "vivid", "candid",
+        "squalid", "invalid",
+    )
+    for _w in _id_words:
+        for legal_text in (
+            f"{_w} journey", f"{_w} journeys",
+            f"{_w.upper()} JOURNEY", f"a {_w} journey home",
+            f"{_w}\njourney", f"{_w}\tjourney",
+        ):
+            _assert_no_mj_template(
+                "image-gen.json", legal_text.encode(), legal_text
+            )
+    for legal_text in (
+        "Valid Journey", "the pyramid journey home",
+        "my rapid journey", "valid journey home",
+        "invalidjourney", "pyramid journey",
+    ):
+        _assert_no_mj_template(
+            "image-gen.json", legal_text.encode(), legal_text
+        )
+    _assert_no_mj_template("valid journey.json", b"{}")
+    # M5: doubly-escaped letter mentions stay legal in every
+    # spelling, exactly like the \\u006d form pinned above.
+    for mention in (
+        r'{"note":"\\u{6d}\\u{6a}"}',
+        r'{"note":"\\x6d\\x6a"}',
+        r'{"note":"\\U0000006d\\U0000006a"}',
+    ):
+        _assert_no_mj_template(
+            "image.json", mention.encode(), mention
+        )
