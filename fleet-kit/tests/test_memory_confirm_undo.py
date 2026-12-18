@@ -495,3 +495,105 @@ def test_undo_private_and_tenant_create_and_ops_after_delete(client):
     assert r.json()["deleted"] is True
     assert client.get(f"/memories/{own['memory_id']}",
                       headers=M2).status_code == 404
+
+
+# --- B1 variant matrix (wuse FAIL 6416889574) -----------------------
+# verified_at is agent-writable; a verified_at-only edit on a
+# confirmed shared entry must queue like any other shared write.
+
+_BASE_VERIFIED = "2026-12-01T00:00:00+00:00"
+
+
+def _confirmed_shared(c, title):
+    entry = _add(c, M1, title=title, content="确认版", layer="shared",
+                 verified_at=_BASE_VERIFIED)
+    _confirm(c, entry["memory_id"])
+    got = c.get(f"/memories/{entry['memory_id']}", headers=M2)
+    assert got.status_code == 200
+    assert got.json()["verified_at"] == _BASE_VERIFIED
+    return entry["memory_id"]
+
+
+@pytest.mark.parametrize("patch", [
+    {"verified_at": "2030-01-01T00:00:00+00:00"},          # future
+    {"verified_at": "1999-01-01T00:00:00+00:00"},          # backdate
+    {"verified_at": None},                                  # -> now
+    {"content": "确认版",                                   # noop content
+     "verified_at": "2031-06-01T00:00:00+00:00"},
+    {"content": "改后",                                     # sibling
+     "verified_at": "2032-01-01T00:00:00+00:00"},
+])
+def test_verified_at_only_edit_queues(client, patch):
+    mid = _confirmed_shared(client, "核实时间变体")
+    r = client.patch(f"/memories/{mid}", json=patch, headers=M1)
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "pending"
+    assert client.get(f"/memories/{mid}", headers=M2).status_code == 404
+    # Journal decision for the queued edit is pending, not recorded.
+    updates = [op for op in _ops(client, mid) if op["kind"] == "update"]
+    assert updates and updates[-1]["decision"] == "pending"
+    # Reject restores the pre-submit verified_at and confirmed state.
+    r = client.post(f"/memories/{mid}/reject", headers=ADMIN)
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "active"
+    assert r.json()["verified_at"] == _BASE_VERIFIED
+    got = client.get(f"/memories/{mid}", headers=M2)
+    assert got.status_code == 200
+    assert got.json()["verified_at"] == _BASE_VERIFIED
+
+
+@pytest.mark.parametrize("spelling", [
+    "2026-12-01T00:00:00+00:00",
+    "2026-12-01T00:00:00Z",
+    "2026-12-01T08:00:00+08:00",
+])
+def test_verified_at_same_value_noop(client, spelling):
+    mid = _confirmed_shared(client, "核实时间同值")
+    r = client.patch(f"/memories/{mid}", json={"verified_at": spelling},
+                     headers=M1)
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "active"
+    got = client.get(f"/memories/{mid}", headers=M2)
+    assert got.status_code == 200
+    assert got.json()["verified_at"] == _BASE_VERIFIED
+
+
+def test_verified_at_controls_unchanged(client):
+    # Own pending entry: verified_at edit stays pending.
+    entry = _add(client, M1, title="待确认条目", layer="shared",
+                 verified_at=_BASE_VERIFIED)
+    mid = entry["memory_id"]
+    r = client.patch(f"/memories/{mid}",
+                     json={"verified_at": "2030-01-01T00:00:00+00:00"},
+                     headers=M1)
+    assert r.json()["status"] == "pending"
+    assert client.get(f"/memories/{mid}", headers=M2).status_code == 404
+    _confirm(client, mid)
+    assert client.get(f"/memories/{mid}",
+                      headers=M2).json()["verified_at"] == \
+        "2030-01-01T00:00:00+00:00"
+    # Tenant verified_at edit is effective at once.
+    r = client.patch(f"/memories/{mid}",
+                     json={"verified_at": "2029-05-05T00:00:00+00:00"},
+                     headers=ADMIN)
+    assert r.json()["status"] == "active"
+    assert client.get(f"/memories/{mid}",
+                      headers=M2).json()["verified_at"] == \
+        "2029-05-05T00:00:00+00:00"
+    # Private entry: agent verified_at edit never queues.
+    priv = _add(client, M1, title="私有核实", verified_at=_BASE_VERIFIED)
+    r = client.patch(f"/memories/{priv['memory_id']}",
+                     json={"verified_at": "2030-01-01T00:00:00+00:00"},
+                     headers=M1)
+    assert r.json()["status"] == "active"
+    # Import verified_at-only diff is skipped, entry untouched.
+    mid2 = _confirmed_shared(client, "导入核实")
+    r = client.post("/memories/import", headers=M1, json={
+        "items": [{"memory_id": mid2, "title": "导入核实",
+                   "content": "确认版", "layer": "shared",
+                   "verified_at": "2033-01-01T00:00:00+00:00"}],
+        "layer": "shared"})
+    assert r.json()["skipped"] == 1, r.text
+    got = client.get(f"/memories/{mid2}", headers=M2)
+    assert got.status_code == 200
+    assert got.json()["verified_at"] == _BASE_VERIFIED

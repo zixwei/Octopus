@@ -445,10 +445,16 @@ def update(auth, memory_id, body):
     # bypass the user's confirmation. Rejecting the pending edit
     # restores the pre-submit state (see reject()).
     effective_layer = fields.get("layer", row["layer"])
+    # Every agent-writable field must be in this tuple: a field that
+    # can be written but is not compared here is a confirmation-queue
+    # bypass (verified_at was exactly that, wuse FAIL 6416889574 B1).
+    # fields values are already normalized (verified_at/valid_until
+    # via _parse_iso to UTC iso, matching the stored form), so a
+    # same-value patch stays a noop and does not queue.
     content_changed = any(
         key in fields and fields[key] != row[key]
         for key in ("title", "content", "source", "category", "layer",
-                    "valid_until", "important"))
+                    "valid_until", "important", "verified_at"))
     is_agent = auth.get("agent_id") is not None
     pending = bool(
         is_agent and content_changed
