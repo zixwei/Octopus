@@ -29,7 +29,20 @@ xuse 补充的取舍 (难点在规矩不在技术, 按现行舰队规矩 G-31 �
   其他成员只看已确认的共享版历史, 确认新版不等于公开未确认旧版。
 - **谁能写、写错谁改**: 写入带署名; 只有作者本人 (或用户) 能改
   删自己写的, 别人有不同意见另写一条, 不许悄悄改别人的账。
-  重要决定 agent 写了先待确认, 用户确认后全队才看得到。
+- **写入确认 + 撤销** (机制借鉴 ldjx7/multi-agent-account-manager
+  「叠号」Apache-2.0 的笔记确认撤销思路, 代码为 Octopus 自行重写):
+  agent 凡是触碰共享层的写入 (新建/编辑/私有转共享/共享撤回私有/
+  回滚/批量导入/删除已确认共享条目) 一律先进待确认队列 (pending, 其他成员看不到),
+  用户确认后才生效, 拒绝不生效 -- 拒绝新建标 rejected (作者可改
+  后重提), 拒绝编辑/移动恢复提交前的已确认状态, 不丢定稿。用户
+  自己的写入直接生效, 私有/临时层不进队列。已生效写入可撤销:
+  按链顺序撤最近一次 (新建撤销即删除, 编辑撤销恢复改前状态,
+  删除撤销恢复条目与版本历史), 跳过顺序撤销返回 409。每次提交/
+  确认/拒绝/删除/撤销都进写入日志 (memory_write_ops, 谁/何时/
+  改了什么字段) 并进哈希链审计 (只记 id/层/标题/状态/版本/字段
+  名, 不记内容); 撤销和删除都不删日志痕迹。确认/拒绝只有用户能
+  做; 撤销用户可撤全部, agent 只能撤自己提交的自己条目; 跨租户
+  一律 404。
 - **旧的怎么作废**: 每条带核实时间和有效期; 过期自动标记并排
   最后 (降权), 不默默删除, 也不默默当真。复核后更新核实时间。
 - **密钥走密钥库**: 记忆库拒收密钥形状的内容 (私钥块、常见 API
@@ -42,7 +55,7 @@ xuse 补充的取舍 (难点在规矩不在技术, 按现行舰队规矩 G-31 �
 
 | 层 | 谁能读 | 怎么进 | 备注 |
 |---|---|---|---|
-| shared 共享 | 本租户所有 agent + 用户 | 显式 `layer=shared` | 重要条目 agent 写 -> 待确认 |
+| shared 共享 | 本租户所有 agent + 用户 | 显式 `layer=shared` | agent 写一律待确认, 用户确认后生效 |
 | private 私有 | 只有作者本人 (+ 用户管理) | 默认层, 不写 layer 就是它 | 别人读是 404, 不泄漏存在 |
 | ephemeral 临时 | 只有作者本人 (+ 用户管理) | 显式 + 必带 task_id | 任务结束归档或销毁 |
 
@@ -61,7 +74,10 @@ GET    /memories/export                                   导出可见记忆 ite
 GET    /memories/{id}                                     读一条
 PATCH  /memories/{id}                                     改 (旧版进历史)
 DELETE /memories/{id}                                     删 (含历史)
-POST   /memories/{id}/confirm                             用户确认重要决定
+POST   /memories/{id}/confirm                             用户确认待确认写入 (已生效重复确认幂等)
+POST   /memories/{id}/reject                              用户拒绝待确认写入 (编辑恢复提交前状态, 新建标 rejected, 幂等)
+POST   /memories/{id}/undo                                撤销最近一次已生效写入 (可选 {op_id} 必须指它, 否则 409; 用户可撤全部, agent 只撤自己的)
+GET    /memories/{id}/ops                                 写入日志 (提交/确认/拒绝/撤销痕迹, 只有作者与用户, 不带内容)
 POST   /memories/{id}/archive                             归档一条临时记忆
 POST   /memories/archive-task {task_id, destroy}          任务结束归档/销毁
 GET    /memories/{id}/revisions                           版本历史
@@ -72,7 +88,7 @@ POST   /memories/{id}/rollback {version}                  回滚到某版
 `title`、`content`、`source` (出处)、`important`、`task_id` (临时层
 必填)、`verified_at` (核实时间, 默认写入时刻)、`valid_until`
 (有效期, 可空)。响应带署名 (author)、status
-(active/pending/archived)、expired 标记、version。
+(active/pending/archived/rejected)、expired 标记、version。
 
 上限: 标题 200 字、内容 100000 字、分类 64 字、来源 500 字;
 条数无上限 (SQLite), 列表一次返回全部可见条目。
@@ -85,7 +101,7 @@ POST   /memories/{id}/rollback {version}                  回滚到某版
 agent_connect.py memory list --layer shared
 agent_connect.py memory list --q 关键词
 
-# 写: 默认私有; 共享必须显式; 重要决定等用户确认
+# 写: 默认私有; 共享必须显式; agent 共享写入一律等用户确认
 agent_connect.py memory add "分工" "xuse 管 Octopus" \
     --layer shared --category 分工 --source 主人令
 agent_connect.py memory add "重要决定" "..." --layer shared --important
@@ -94,16 +110,19 @@ agent_connect.py memory add "重要决定" "..." --layer shared --important
 agent_connect.py memory add "上下文" "..." --layer ephemeral --task-id T-1
 agent_connect.py memory archive-task T-1            # 或 --destroy
 
-# 改自己的 / 看历史 / 回滚
+# 改自己的 / 看历史 / 回滚 / 撤销 / 看写入日志
 agent_connect.py memory update <id> --content "新版"
 agent_connect.py memory revisions <id>
 agent_connect.py memory rollback <id> 1
+agent_connect.py memory undo <id>
+agent_connect.py memory ops <id>
 ```
 
 ## 程序里
 
 顶栏书本图标进「记忆」页: 按层筛选, 记一条/批量导入/导出/编辑/删除, 待确认的
-重要决定在这里点「确认」, 过期条目标记「已过期」。新建默认私有,
+共享写入在这里点「确认」(拒绝/撤销入口随界面批次补, Hub 接口已备),
+过期条目标记「已过期」。新建默认私有,
 共享要显式选, 和 Hub 口径一致。
 
 ## 不做的事

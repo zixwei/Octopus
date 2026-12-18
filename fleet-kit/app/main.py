@@ -147,13 +147,22 @@ Endpoints (all except /health require X-API-Key; /ops/* take the operator key):
                             layer owner-only (default), ephemeral per task;
                             expired marked + sorted last
   POST /memories            write one memory (signed, source + verified_at;
-                            agent's important shared write -> pending until
-                            the tenant confirms; secrets refused)
+                            every agent shared-layer write -> pending queue
+                            until the tenant confirms; secrets refused)
   POST /memories/import   bulk import items/markdown (idempotent by
                             memory_id, falling back to layer+title)
   GET  /memories/export   export visible memories as items + markdown
   GET|PATCH|DELETE /memories/{id}  read / edit (author or tenant) / delete
-  POST /memories/{id}/confirm   tenant confirms a pending important entry
+  POST /memories/{id}/confirm   tenant confirms a pending shared write
+                            (idempotent on an already-active entry)
+  POST /memories/{id}/reject    tenant rejects a pending shared write
+                            (edit restores pre-submit state; create ->
+                            status rejected; idempotent)
+  POST /memories/{id}/undo      undo latest effective write in chain
+                            order (optional {op_id} must name it, else
+                            409); tenant any, agent own writes only
+  GET  /memories/{id}/ops       write journal trace (tenant/author only,
+                            snapshots stripped, never content)
   POST /memories/{id}/archive   archive one ephemeral entry
   POST /memories/archive-task   archive/destroy a task's ephemeral context
   GET  /memories/{id}/revisions version history; POST .../rollback restores
@@ -4890,10 +4899,14 @@ def delete_shared_file(file_id: str, auth=Depends(require_api_key)):
 #
 # Three layers (shared / private-default / ephemeral-per-task) with
 # isolation hard-coded in the service: an agent reads the shared layer
-# plus its own rows, another agent's private row is 404, and an
-# agent's important shared write waits as pending for the tenant to
-# confirm. The tenant key (the user in the app) manages every layer.
-# Writes are signed + audited by id/layer/title only -- never content.
+# plus its own rows, another agent's private row is 404, and every
+# agent write touching the shared layer waits as pending for the
+# tenant to confirm or reject; effective writes undo in chain order
+# from the write journal. The tenant key (the user in the app)
+# manages every layer. Writes are signed + audited by
+# id/layer/title/status/version/changed-field-names/op only --
+# never content. Idempotent confirm/reject repeats change nothing
+# and write no duplicate audit row.
 
 
 def _memory_call(fn, *args, **kwargs):
@@ -4903,13 +4916,19 @@ def _memory_call(fn, *args, **kwargs):
         raise HTTPException(status_code=exc.status, detail=exc.message)
 
 
-def _memory_audit(auth, action, entry):
-    audit.record(auth["tenant_id"], action, entry["memory_id"], {
+def _memory_audit(auth, action, entry, changed_fields=None):
+    detail = {
         "tenant_id": auth["tenant_id"],
         "principal": audit.principal(auth),
-        "layer": entry["layer"], "title": entry["title"],
-        "status": entry["status"], "version": entry["version"],
-    })
+        "layer": entry.get("layer"), "title": entry.get("title"),
+        "status": entry.get("status"), "version": entry.get("version"),
+    }
+    if changed_fields:
+        detail["changed_fields"] = sorted(changed_fields)
+    for key in ("op_id", "undone_op_id"):
+        if entry.get(key):
+            detail[key] = entry[key]
+    audit.record(auth["tenant_id"], action, entry["memory_id"], detail)
 
 
 @app.get("/memories")
@@ -4927,7 +4946,11 @@ def list_memories(layer: str = Query(default=""),
 @app.post("/memories", status_code=201)
 def create_memory(body: dict = Body(...), auth=Depends(require_api_key)):
     entry = _memory_call(memory_service.create, auth, body)
-    _memory_audit(auth, "memory.create", entry)
+    _memory_audit(auth, "memory.create", entry,
+                  changed_fields=[k for k in body if k in (
+                      "layer", "category", "title", "content", "source",
+                      "important", "task_id", "verified_at",
+                      "valid_until")])
     return entry
 
 
@@ -4973,7 +4996,11 @@ def get_memory(memory_id: str, auth=Depends(require_api_key)):
 def update_memory(memory_id: str, body: dict = Body(...),
                   auth=Depends(require_api_key)):
     entry = _memory_call(memory_service.update, auth, memory_id, body)
-    _memory_audit(auth, "memory.update", entry)
+    _memory_audit(auth, "memory.update", entry,
+                  changed_fields=[k for k in body if k in (
+                      "layer", "category", "title", "content", "source",
+                      "important", "task_id", "verified_at",
+                      "valid_until")])
     return entry
 
 
@@ -4981,15 +5008,51 @@ def update_memory(memory_id: str, body: dict = Body(...),
 def delete_memory(memory_id: str, auth=Depends(require_api_key)):
     entry = _memory_call(memory_service.get, auth, memory_id)
     result = _memory_call(memory_service.delete, auth, memory_id)
-    _memory_audit(auth, "memory.delete", entry)
+    _memory_audit(auth, "memory.delete", {**entry, **result})
     return result
 
 
 @app.post("/memories/{memory_id}/confirm")
 def confirm_memory(memory_id: str, auth=Depends(require_api_key)):
     entry = _memory_call(memory_service.confirm, auth, memory_id)
-    _memory_audit(auth, "memory.confirm", entry)
+    if not entry.get("already_confirmed"):
+        _memory_audit(auth, "memory.confirm", entry)
     return entry
+
+
+@app.post("/memories/{memory_id}/reject")
+def reject_memory(memory_id: str, auth=Depends(require_api_key)):
+    entry = _memory_call(memory_service.reject, auth, memory_id)
+    if not entry.get("already_rejected"):
+        _memory_audit(auth, "memory.reject", entry)
+    return entry
+
+
+@app.post("/memories/{memory_id}/undo")
+def undo_memory(memory_id: str, body: dict = Body(default={}),
+                auth=Depends(require_api_key)):
+    op_id = body.get("op_id") if isinstance(body, dict) else None
+    if op_id is not None and not isinstance(op_id, str):
+        raise HTTPException(status_code=400, detail="op_id 必须是字符串")
+    before = _memory_call(memory_service.ops, auth, memory_id)
+    result = _memory_call(memory_service.undo, auth, memory_id,
+                          op_id=op_id or None)
+    # Audit with the restored entry when there is one; undoing a
+    # create removes the row, so fall back to the journal trace.
+    entry = dict(result)
+    if "layer" not in entry:
+        last = before["ops"][-1] if before["ops"] else {}
+        snap = last.get("after") or last.get("before") or {}
+        entry.update({"layer": snap.get("layer"),
+                      "title": snap.get("title"),
+                      "status": "deleted", "version": snap.get("version")})
+    _memory_audit(auth, "memory.undo", entry)
+    return result
+
+
+@app.get("/memories/{memory_id}/ops")
+def memory_ops(memory_id: str, auth=Depends(require_api_key)):
+    return _memory_call(memory_service.ops, auth, memory_id)
 
 
 @app.post("/memories/{memory_id}/archive")

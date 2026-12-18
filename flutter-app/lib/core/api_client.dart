@@ -692,12 +692,27 @@ class ApiClient {
     await delete('/memories/${_enc(memoryId)}');
   }
 
-  /// 确认一条待确认的重要决定 (agent 写的共享重要条目)。
+  /// 确认一条待确认的共享写入 (agent 触碰共享层的写入都排队)。
   Future<MemoryEntry> confirmMemory(String memoryId) async {
     return MemoryEntry.fromJson(
       await post('/memories/${_enc(memoryId)}/confirm',
           data: <String, dynamic>{}),
     );
+  }
+
+  /// 拒绝一条待确认的共享写入: 编辑恢复提交前状态, 新建标 rejected。
+  Future<MemoryEntry> rejectMemory(String memoryId) async {
+    return MemoryEntry.fromJson(
+      await post('/memories/${_enc(memoryId)}/reject',
+          data: <String, dynamic>{}),
+    );
+  }
+
+  /// 撤销最近一次已生效写入 (链顺序); 撤销新建时条目消失,
+  /// 返回里带 deleted=true, 所以回原始 Map 不解析成条目。
+  Future<Map<String, dynamic>> undoMemory(String memoryId) async {
+    return post('/memories/${_enc(memoryId)}/undo',
+        data: <String, dynamic>{});
   }
 
   /// 类型化接口: 审批与预算。
