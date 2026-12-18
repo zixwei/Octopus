@@ -3978,6 +3978,12 @@ def _secret_shaped_value(value, stored_field=False, _depth=0):
         return False
     if _UUID_RE.match(value.strip()):
         return False  # UUID refs are identifiers (B4-R13, both paths)
+    if re.fullmatch(
+            r"\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}"
+            r"(?::\d{2}(?:\.\d+)?)?"
+            r"(?:[Zz]|[+-]\d{2}:?\d{2})?",
+            value.strip()):
+        return False  # ISO timestamp identifier shape (observed_at)
     variants = _screen_variants(value)
     # Shape layer on the plain and every decoded seed variant
     # (leet folds manufacture tails out of base64/digit

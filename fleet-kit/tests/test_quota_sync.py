@@ -2107,6 +2107,10 @@ def test_b4r51_r57_r1_r1_r1_residuals(client):
                     "the deployment finished without errors",
                     "please find the document attached"):
         good.append(enc(payload))
+    good += ["2026-12-18T16:21:00.013700+00:00",
+             "2026-12-18T16:21:00.150700+00:00",
+             "2026-12-18T16:21:00.835700+00:00",
+             "2026-12-18T11:21:00-05:00"]
     good += ("user-john-doe user-john-smith customer-john-doe "
              "agent-john-doe user-jane-doe customer-mary-smith "
              "agent-john-jones monkey-12345678").split()
