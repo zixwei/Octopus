@@ -1141,7 +1141,9 @@ def test_round10_stored_json_escape_element_fleet_matrix(hub):
                  f"/group-chats/{chat_id}/collab-runs"):
         r = hub.get(path, headers=ADMIN)
         assert r.status_code == 200, (path, r.text)
+    from app.storage import job_queue as _jq
     with storage.connect() as conn:
+        conn.executescript(_jq.SCHEMA)  # hub_jobs is created lazily
         conn.execute(
             "INSERT INTO budget_events (id, tenant_id, event_type, "
             "detail, created_at) VALUES ('r10-budget', 'tenant-a', "
