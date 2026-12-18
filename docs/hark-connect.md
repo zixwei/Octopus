@@ -104,10 +104,14 @@ curl -s https://octopus-hub.tail0ac420.ts.net/mcp \
   测试 `fleet-kit/tests/test_remote_mcp_and_runners.py` 与
   `fleet-kit/tests/test_hark_remote_mcp.py` (hark 身份口径:
   Bearer / X-API-Key、401、核心 7 工具、参与者 scoped 读)。
+- 云端端点可达性 (2026-12-17 ET 实测): 无鉴权
+  `GET https://octopus-hub.tail0ac420.ts.net/mcp` 返回 HTTP 401
+  `invalid or missing MCP credential`, `/health` 返回 200。
+  这只证明云端 /mcp 已部署且无钥匙 fail-closed, 不证明云端
+  已是含 #306 修复的版本, 更不证明 hark 本体已连通。
 - UNKNOWN: 真实 hark 本体连接器里填入端点 + key 后的真机闭环
   (initialize -> 收任务 -> reply -> completed) 未验; hark 常驻
-  查收件箱的唤醒方式未验。合入后云端 Hub 滚动更新才在云端生效,
-  更新前云端仍是旧版。
+  查收件箱的唤醒方式未验; 云端 Hub 的 exact 版本未验。
 
 ## 官方 logo (如实报缺, 不放假 logo)
 
@@ -120,4 +124,14 @@ curl -s https://octopus-hub.tail0ac420.ts.net/mcp \
   logo 资产。确认 hark 官方域名后, 从官方渠道取高清/SVG 文件
   进 `flutter-app/assets/vendor/logo-hark.png`, 补 `VENDOR_LOGOS`
   与 `kVendorChoices` 的 `hark` 入口, 并在此处补来源链接。
-  是否在此之前合入由 muse 验收定夺。
+- 目录入口为何不能先加: Agents 页可连接目录
+  (`flutter-app/lib/core/connectable_agents.dart`) 的测试断言
+  每一家目录条目都必须有 `VENDOR_LOGOS` 官方 logo 资产。
+  官方 logo 未到就加 hark 目录条目, 只能二选一: 弱化该断言,
+  或用字母圆冒充同规格显示。两条都违反官方 logo 口径, 不做。
+- 待确认 (缺这一项就补不齐): 本卡所指 hark 的官方域名 /
+  官方渠道是哪一家。确认后一次补齐: 官方 logo 文件进仓 +
+  `VENDOR_LOGOS` / `kVendorChoices` / 可连接目录 `hark` 条目
+  (bodyStatus 如实标未握手) + 本节来源链接, 再走真 hark
+  本体闭环验证。在此之前 hark 本体适配状态保持 UNKNOWN,
+  不报已适配。

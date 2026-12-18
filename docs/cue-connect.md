@@ -61,7 +61,13 @@ Cue bridge 侧已实测 PASS 的六项, 参考实现进仓
 | 状态文件 0600 | 唯一 tmp 原子替换写, 创建/重写/载入均收紧为 0600, 不受 umask 影响; 双实例同文件走 OS 文件锁 + 动作前重载, 不双发 |
 | 离线 106 测试 | 上述加签名/过期/缺签名拒绝与 B1-B6 对抗回归, 全离线无网络 |
 
-UNKNOWN (TODO #tyu0v0): 在线错签名拒绝未测。Cue webhook 无 secret,
-无测试专用密钥不碰生产 Trigger; 解锁条件为安全隔离的签名测试接收端
-或获准 test-only secret, 能测后再关 #tyu0v0。此项不得报 PASS。
-离线错签名拒绝已由上述测试覆盖, 与在线 UNKNOWN 是两回事。
+在线错签名拒绝 PASS (2026-12-17 ET, #tyu0v0 已销卡, 证据 #o29muo,
+muse 验收 PASS): 离线 test fixture 对生产 Cue webhook 的负签名 probe
+在 Hub API 请求/任务读取/ACK 之前被 REJECTED (`bad_signature`),
+重放窗口 ±300 秒, 未改 Trigger/生产 secret/Hub 配置。此为 fixture
+probe, 不是生产流量验证; 未经明确批准不得再 probe 生产 Trigger。
+离线错签名拒绝另由上述 106 项测试覆盖。
+
+UNKNOWN: Cue 常驻心跳/自触发 isolated 当前状态未在 2026-12-17 复验
+(上次实测 2026-12-16 ET, #ac5u1i: 心跳约 30 秒一跳、isolated
+POST/GET 单任务), 复验前不报当前常驻通。

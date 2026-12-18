@@ -212,12 +212,16 @@ Endpoints (all except /health require X-API-Key; /ops/* take the operator key):
                                      notice is ledger-only
   POST /deliveries/{id}/ack          ACK a delivery (agent key, idempotent)
   POST /deliveries/retry-due         retry due un-ACKed deliveries now (tenant admin)
-  POST /secrets                      secret vault (docs/secret-vault.md): create/replace
+  POST /secrets                      secret vault (docs/secret-vault.md): create/replace,
+                                     optional validity_days starts the expiry timer
                                      a secret (tenant admin; sensitive values write-only,
                                      never returned; optional agent_ids replaces grants;
                                      keep_sensitive_fields=true carries stored sensitive
                                      fields over a structured update left blank, #r9bsit)
-  GET  /secrets                      list secret names + grants (tenant admin, no values)
+  GET  /secrets                      list secret names + grants + expiry countdown
+                                     (tenant admin, no values)
+  GET  /secrets/expiry/reminders     claim due pre-expiry reminders (7d/3d/1d,
+                                     each at most once per expiry; tenant admin)
   GET  /secrets/{name}               redacted detail (tenant admin): allowlisted
                                      non-sensitive fields of a structured value only,
                                      password/unknown fields never echoed (#r9bsit)
@@ -932,6 +936,7 @@ _VAULT_ERROR_STATUS = {
     "invalid_secret_name": 400,
     "invalid_secret_value": 400,
     "invalid_agent_id": 400,
+    "invalid_validity_days": 400,
     "unknown_agent": 400,
     "secret_value_too_large": 413,
     "secret_not_found": 404,
@@ -957,6 +962,11 @@ class SecretIn(BaseModel):
     # True = structured update: sensitive fields left blank keep the
     # stored values (#r9bsit). Only literal True counts.
     keep_sensitive_fields: object = None
+    # Owner-entered validity in days. Absent = keep the running
+    # expiry timer; null = never expires; a positive int restarts
+    # the countdown from this write. model_fields_set tells absent
+    # apart from explicit null.
+    validity_days: object = None
 
 
 class SecretGrantsIn(BaseModel):
@@ -977,13 +987,18 @@ def put_secret(body: SecretIn, auth=Depends(require_tenant_auth)):
         meta, created = vault_service.put_secret(
             auth["tenant_id"], body.name, body.value,
             _agent_id_list(body.agent_ids),
-            keep_sensitive_fields=body.keep_sensitive_fields is True)
+            keep_sensitive_fields=body.keep_sensitive_fields is True,
+            validity_days=(body.validity_days
+                           if "validity_days" in body.model_fields_set
+                           else vault_service.VALIDITY_KEEP))
     except vault_service.VaultError as exc:
         raise _vault_http(exc)
     audit.record(auth["tenant_id"],
                  "secret.create" if created else "secret.update",
                  meta["name"],
                  {"agent_ids": meta["agent_ids"],
+                  "validity_days": meta["validity_days"],
+                  "expires_at": meta["expires_at"],
                   "principal": audit.principal(auth)})
     return {**meta, "created": created}
 
@@ -991,6 +1006,33 @@ def put_secret(body: SecretIn, auth=Depends(require_tenant_auth)):
 @app.get("/secrets")
 def list_secrets(auth=Depends(require_tenant_auth)):
     return vault_service.list_secrets(auth["tenant_id"])
+
+
+@app.get("/secrets/expiry/reminders")
+def secret_expiry_reminders(auth=Depends(require_tenant_auth)):
+    # The three pre-expiry reminders (7d / 3d / 1d ahead), claimed
+    # atomically so each is delivered at most once per expiry. The
+    # path has two segments after /secrets so it can never shadow
+    # GET /secrets/{name} for a legal secret name (names carry no
+    # slash): a secret literally named "expiry-reminders" keeps its
+    # detail route. The owner client fetches this on the secrets
+    # page; claiming here is the delivery.
+    reminders = vault_service.due_expiry_reminders(auth["tenant_id"])
+    for reminder in reminders:
+        try:
+            audit.record(auth["tenant_id"], "secret.expiry_reminder",
+                         reminder["name"],
+                         {"threshold_days": reminder["threshold_days"],
+                          "expires_at": reminder["expires_at"],
+                          "principal": audit.principal(auth)})
+        except Exception:
+            # The claim already flipped the flag; failing the
+            # request now would burn the reminder unseen. Deliver
+            # it and log the audit loss instead.
+            logger.exception(
+                "failed to audit secret.expiry_reminder for %s",
+                reminder["name"])
+    return {"reminders": reminders}
 
 
 @app.get("/secrets/{name}")
@@ -1031,6 +1073,31 @@ def delete_secret(name: str, auth=Depends(require_tenant_auth)):
     audit.record(auth["tenant_id"], "secret.delete", name,
                  {"principal": audit.principal(auth)})
     return {"name": name, "deleted": True}
+
+
+class SecretExpiryIn(BaseModel):
+    # Required in effect: a positive int restarts the countdown,
+    # explicit null clears it. Absent is refused, so a client bug
+    # cannot silently clear a timer the owner set.
+    validity_days: object = None
+
+
+@app.put("/secrets/{name}/expiry")
+def set_secret_expiry(name: str, body: SecretExpiryIn,
+                      auth=Depends(require_tenant_auth)):
+    if "validity_days" not in body.model_fields_set:
+        raise HTTPException(status_code=400,
+                            detail="invalid_validity_days")
+    try:
+        meta = vault_service.set_expiry(
+            auth["tenant_id"], name, body.validity_days)
+    except vault_service.VaultError as exc:
+        raise _vault_http(exc)
+    audit.record(auth["tenant_id"], "secret.expiry", name,
+                 {"validity_days": meta["validity_days"],
+                  "expires_at": meta["expires_at"],
+                  "principal": audit.principal(auth)})
+    return meta
 
 
 @app.put("/secrets/{name}/grants")

@@ -94,10 +94,14 @@ class _ThirdPartyConnectorsSectionState
               ? googleWorkspaceScope
               : connection.def.googleScope,
         ).signIn();
-        await ref.read(thirdPartyConnectorStoreProvider).connectVerified(
+        await ref
+            .read(thirdPartyConnectorStoreProvider)
+            .connectGoogleTokens(
               connection.def,
-              tokens.toJsonString(),
+              accessToken: tokens.accessToken,
+              secretValue: tokens.toJsonString(),
               label: tokens.email,
+              grantedScope: tokens.scope,
             );
       } else {
         await ref
