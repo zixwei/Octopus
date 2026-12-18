@@ -1197,7 +1197,7 @@ def test_round10_stored_json_escape_element_fleet_matrix(hub):
                          (wrap(ids_poison),))
             conn.execute("UPDATE group_shared_context SET "
                          "entries_json = ? WHERE chat_id = ?",
-                         (wrap(list_poison), chat_id))
+                         (wrap(f'[{{"text": "x{esc}y"}}]'), chat_id))
             conn.execute("UPDATE group_collab_runs SET plan_json = ? "
                          "WHERE run_id = 'r10-run'", (wrap(dict_poison),))
             conn.execute("UPDATE hub_jobs SET payload = ? "
