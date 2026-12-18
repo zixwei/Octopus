@@ -1817,6 +1817,19 @@ def test_b4r51_r57_r1_r1_residuals(client):
                      "version-history", "rotation-schedule",
                      "settings-page", "policy-document",
                      "document-version"):
+            if rest == "report-12345678" and head in (
+                    "secret-key", "private-key", "auth-token",
+                    "session-key", "master-key", "api-key",
+                    "access-token", "client-secret",
+                    "refresh-token",
+                    "signing-key", "encryption-key", "access-key",
+                    "id-token", "token-key", "pass-key",
+                    "password-token", "secret-token",
+                    "token-secret"):
+                # R54-R1-R1-R1-R1 (r18): two-segment subject
+                # plus descriptive chain plus digit final binds.
+                reject.append(f"{head}-{rest}")
+                continue
             good.append(f"{head}-{rest}")
     for head in ("secret-key private-key auth-token session-key "
                  "master-key api-key access-token client-secret "
@@ -1874,9 +1887,10 @@ def test_b4r51_r57_r1_r1_residuals(client):
                  "window garden recipe santa ring sauce banner "
                  "passiflora tokenistic secreting credentialism "
                  "credentialist accountmanager usermanager "
-                 "systemvault encryptionpolicy accesstoken "
-                 "clientsecret apikey secretkey "
+                 "accesstoken clientsecret apikey secretkey "
                  "credential").split():
+        # R55-R1-R1-R1-R1 (r18): systemvault/encryptionpolicy
+        # descriptive cores keep id shape digit-tailed.
         for digits in ("123", "12345678"):
             reject.append(core + digits)
     reject += ("keybanana keygarden keymonkey keyhunter "
@@ -2046,8 +2060,13 @@ def test_b4r51_r57_r1_r1_r1_residuals(client):
              "secret-key-report-draft", "secret-key-report-rc1",
              "cookie-consent-v2", "auth-flow-v2",
              "password-policy-v3", "secret-key-report-2026",
-             "secret-key-report-12345678",
-             "secret-key-report-abcdefgh"]
+             "secret-key-report-q1", "secret-key-report-q4"]
+    # R54-R1-R1-R1-R1 (r18): descriptive chain after a
+    # two-segment subject plus digit/sequential/concrete
+    # final binds; version final stays descriptive.
+    reject += ["secret-key-report-12345678",
+               "secret-key-report-abcdefgh",
+               "secret-key-report-compass"]
     # R55 container binary formation and short id cores.
     containers = ("locker cabinet drawer hook rack shelf bin "
                   "box case pouch wallet purse bag sack tote "
@@ -2138,6 +2157,184 @@ def test_b4r51_r57_r1_r1_r1_residuals(client):
     leaked = ["monkey-bcdfg", "secret-notebook",
               enc("secret notebook"), "keychainbanana",
               "token number is 42"]
+    for ref in leaked:
+        _insert_raw(ref, 0.5)
+    r = client.get("/dispatch/quota", headers=ADMIN)
+    assert r.status_code == 200, r.text
+    for ref in leaked:
+        assert f'"{ref}"' not in r.text
+
+
+def test_b4r51_r57_r1_r1_r1_r1_residuals(client):
+    # Review 6414613782 R51-R1-R1-R1-R1..R57-R1-R1-R1-R1 +
+    # BASE-R1: keyboard walks by physical adjacency splice,
+    # bound-concrete single entry (compass/book), descriptive
+    # tail by document/infrastructure/version form, container
+    # and descriptive-core formation, compound credential
+    # number, glued/separated/digit second element one
+    # decision, ordinary sentence shape. Matrix covers every
+    # named FAIL variant plus generated siblings; legit
+    # baseline must stay at zero false blocks.
+    import base64 as _b64
+
+    def enc(text):
+        return _b64.b64encode(text.encode()).decode()
+
+    reject, good = [], []
+    # R51 entropy tail: column/diagonal walks, multi-column
+    # splices, digit-first mixed short tails; pronounceable
+    # rare-letter words stay word shape.
+    for tail in ("edc lkj wsxedc plmokn okmplm njmikm bhnyhn "
+                 "1do 1re qaz wsx rfv tgb yhn ikm plo ujm olp "
+                 "qazwsx edcrfv 2do 9re do1 re1").split():
+        reject.append(f"monkey-{tail}")
+    good += [f"monkey-{t}" for t in (
+        "xerox zebra quixote jukebox oxidize quiz jinx jazz "
+        "quartz puzzle abc xyz was sad oil red dew 1st 2nd "
+        "3rd 4th").split()]
+    # R52 bound-concrete single entry: compass binds on every
+    # path like window/garden/book; book compound plus digit
+    # tail binds; mutated base64 binding decodes to a bound
+    # final token and binds.
+    for subj in "secret password token auth key".split():
+        reject += [f"{subj}-compass", f"{subj} value compass",
+                   f"{subj} report compass",
+                   f"{subj} value value compass",
+                   f"{subj}-compass-12345678",
+                   f"{subj}-compass-report"]
+    reject.append("secret window compass")
+    books = ("notebook sketchbook cookbook phonebook guestbook "
+             "scrapbook yearbook storybook songbook hymnbook "
+             "addressbook checkbook casebook daybook comicbook "
+             "coloringbook picturebook rulebook passbook "
+             "textbook").split()
+    for subj in "secret password token auth".split():
+        for book in books:
+            reject.append(f"{subj}-{book}-12345678")
+            reject.append(f"{subj}-{book}")
+    for payload in ("secret compass", "secret window",
+                    "password compass", "secret notebook",
+                    "secret value compass", "token compass"):
+        token = enc(payload)
+        reject.append(token)
+        reject.append(token[1] + token[0] + token[2:])
+        reject.append(token[:1] + "Q" + token[1:])
+        reject.append(token[:5] + "Q" + token[5:])
+    good += ["secret-window-12345678", "secret-window-report",
+             "secret-notebook-party", "secret-garden-party",
+             "compass-report", "compass-schedule"]
+    # R54 descriptive tail: document-book, document-part,
+    # infrastructure compound, version shape unified; a
+    # descriptive chain after a two-segment subject plus
+    # digit/sequential/concrete final binds.
+    for subj in "secret password token auth".split():
+        for tail in ("yearbook scrapbook textbook sketchbook "
+                     "cookbook phonebook guestbook colophon "
+                     "frontmatter backmatter marginalia addenda "
+                     "corrigenda dbserver 2025 2026 2027 q1 "
+                     "q4 v2 rc1").split():
+            good.append(f"{subj}-key-{tail}")
+        for tail in "q1 q4 2025 2027 v2 rc1".split():
+            good.append(f"{subj}-key-report-{tail}")
+    reject += ["secret-key-report-compass",
+               "secret-key-report-12345678",
+               "secret-key-report-abcdefgh",
+               "api-key-report-12345678",
+               "secret-key-schedule-42",
+               "secret-key-report-ladder",
+               "secret-key-notebook", "secret-yearbook"]
+    good += ["password-vault-12345678", "key-rotation-12345678",
+             "secret-scanning-report-12345678"]
+    # R55 descriptive core and container formation at every
+    # digit length; person-role and weak/concrete stems stay
+    # credential shape.
+    for core in ("accountschedule systemvault encryptionpolicy "
+                 "signingpolicy backuppolicy accountpolicy "
+                 "systempolicy accountreport").split():
+        good.append(core)
+        for digits in ("1", "12", "123", "1234", "12345678",
+                       "12345678901"):
+            good.append(core + digits)
+    for cont in ("satchel knapsack backpack briefcase suitcase "
+                 "toolbox lunchbox icebox mailbox inbox outbox "
+                 "hamper trunk chest coffer strongbox duffel "
+                 "handbag totebag canister").split():
+        for stem in "key pass auth".split():
+            good.append(f"{stem}{cont}-schedule")
+            good.append(f"{stem}{cont}-12345678")
+    reject += ["accountmanager12345678", "monkeyreport12345678",
+               "ladderreport12345678"]
+    # R56 credential number: compound credential subjects bind
+    # like single subjects; non-credential subjects stay prose.
+    reject += ["master key number is 42",
+               "private key number is 42",
+               "session key number is 42",
+               "secret key number is 42",
+               "api key number is 42",
+               "access token number is 42",
+               "token number is 42", "pin number is 1234"]
+    good += ["account number is 42", "ticket number is 42",
+             "page number is 42", "room number is 42",
+             "pin uptime is 99", "auth latency is 120ms"]
+    # R57 second element one decision: compound core plus
+    # weak/bound/material second binds glued, separated, and
+    # digit-tailed; descriptive second stays formation
+    # digit-tailed; ordinary short-stem seconds stay formation.
+    for core in ("keychain keyboard keyring keystone keystore "
+                 "tokenizer sessioncookie passwordmanager "
+                 "account manager policy").split():
+        for suffix in ("ladder table cred pin otp auth pass "
+                       "pwd banana window compass").split():
+            reject.append(core + suffix)
+            reject.append(core + suffix + "12345678")
+            if suffix not in ("banana", "window", "compass"):
+                reject.append(f"{core}-{suffix}")
+    for core in ("keychain tokenizer sessioncookie "
+                 "passwordmanager account").split():
+        good.append(core + "vault12345678")
+        good.append(core + "vault")
+    good += (("keyapple passapple authapple credapple pinapple "
+              "otpapple authword credword pinword otpword "
+              "keyword keyladder keytable").split())
+    for value in ("keyapple passapple authapple credapple "
+                  "pinapple otpapple authword credword "
+                  "pinword otpword").split():
+        good.append(value + "-schedule")
+        good.append(value + "-12345678")
+    # BASE legit baseline: ordinary sentence shape and benign
+    # base64 by decoded text.
+    good += ["jack amazed a few girls by dropping the antique "
+             "snake vase",
+             "the quick brown fox jumps over the lazy dog",
+             "the snake is here", "a snake in the garden",
+             "secret sauce", "token ring", "key ring",
+             "monkey-12345678", "keyword"]
+    for payload in ("meeting moved to friday afternoon",
+                    "session timeout warning",
+                    "password policy document",
+                    "password manager review"):
+        good.append(enc(payload))
+    reject.append("session-abc123")
+    reject = list(dict.fromkeys(reject))
+    good = list(dict.fromkeys(good))
+    for value in reject:
+        assert quota_sync._secret_shaped_value(value), value
+    for value in good:
+        assert not quota_sync._secret_shaped_value(value), value
+    rows = [_row("fast", 0.5, account_ref=r)
+            for r in reject[::10]]
+    for i in range(0, len(rows), 100):
+        out = quota_sync.sync("tenant-a", rows[i:i + 100])
+        assert out["synced"] == 0, out
+        assert len(out["rejected"]) == len(rows[i:i + 100]), out
+    good_rows = [_row("fast", 0.5, account_ref=g)
+                 for g in good[::10]]
+    for i in range(0, len(good_rows), 100):
+        out = quota_sync.sync("tenant-a", good_rows[i:i + 100])
+        assert out["synced"] == len(good_rows[i:i + 100]), out
+    leaked = ["monkey-edc", "secret-compass",
+              enc("secret compass"), "keychainladder",
+              "master key number is 42"]
     for ref in leaked:
         _insert_raw(ref, 0.5)
     r = client.get("/dispatch/quota", headers=ADMIN)
