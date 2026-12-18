@@ -527,22 +527,7 @@ _REPRESENTATION_CARRIERS = {
     "msgpack", "protobuf", "bson", "yaml", "toml", "ini",
     "xml", "csv", "tsv", "plist", "pickle", "avro", "thrift",
     "proto", "cer", "crt", "binary", "octal", "sm2", "sm3",
-    "sm4", "oaep", "pss", "hex", "base64", "base32", "base58",
-    "base16", "b64url", "base64url", "b32", "b58", "b16",
-    "urlencoded", "urlencode", "pct", "pctencoded", "percent",
-    "percentencoded", "esc", "escape", "escaped",
-    "obfuscated", "encrypted", "ciphertext", "ciphered",
-    "decrypted", "plaintext", "cleartext", "unencrypted",
-    "rot13", "compress", "compressed", "unicode", "hashed",
-    "md5", "sha1", "sha256", "sha512", "bech32", "bech32m",
-    "crockford", "zlib", "gzip", "deflate", "inflate",
-    "gunzip", "brotli", "zstd", "lzma", "bz2", "bzip2",
-    "snappy", "lz4", "punycode", "quotedprintable", "qp",
-    "mime", "pem", "der", "asn1", "xor", "uuencode",
-    "xxencode", "yenc", "binhex", "idna", "pkcs8", "pkcs12",
-    "p12", "pfx", "jwk", "x509", "spki", "hmac", "blake2",
-    "blake3", "keccak", "ripemd", "crc32", "crc16", "adler32",
-    "encoded", "hash", "digest", "b64", "txt",
+    "sm4", "oaep", "pss", "encoded",
 }
 
 
