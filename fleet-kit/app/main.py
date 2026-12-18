@@ -161,6 +161,11 @@ Endpoints (all except /health require X-API-Key; /ops/* take the operator key):
   GET  /group-chats/{id}/shared-context       versioned shared context (tenant/member)
   POST /group-chats/{id}/shared-context/ops   append/clear op (idempotency key +
                                               expected_version optimistic lock; 409 stale)
+  POST /group-chats/{id}/shared-context/sync  fingerprint incremental sync:
+                                              known {entry_id: sha256} -> delta
+                                              entries + removed ids; malformed /
+                                              stale / ACL-changed cache state
+                                              falls back to full sync
   POST /group-chats/{id}/collab-runs          collaboration run: parallel | review
                                               (executors + lead reviewer closes) |
                                               relay (A2A chain) | commander (assignments
@@ -4523,6 +4528,16 @@ class GroupContextOpIn(BaseModel):
     client_idempotency_key: str = Field(pattern=GROUP_KEY_PATTERN)
 
 
+class GroupContextSyncIn(BaseModel):
+    # Deliberately untyped: malformed cache state must reach the sync
+    # service and fall back to a full sync, not die as a 422 that a
+    # client could mistake for "nothing changed".
+    known: object = None
+    known_manifest_fingerprint: object = None
+    known_version: object = None
+    known_acl_version: object = None
+
+
 class GroupCollabAssignmentIn(BaseModel):
     agent_id: str = Field(min_length=1)
     instruction: str | None = None
@@ -4578,6 +4593,15 @@ def apply_group_context_op(chat_id: str, body: GroupContextOpIn,
         body.op, body.text, body.expected_version,
         body.client_idempotency_key, auth)
     return {**view, "stored": stored}
+
+
+@app.post("/group-chats/{chat_id}/shared-context/sync")
+def sync_group_shared_context(chat_id: str, body: GroupContextSyncIn,
+                              auth=Depends(require_api_key)):
+    return _group_call(
+        group_collab_service.sync_shared_context, auth["tenant_id"], chat_id,
+        body.known, body.known_manifest_fingerprint, body.known_version,
+        body.known_acl_version, auth)
 
 
 @app.post("/group-chats/{chat_id}/collab-runs")
