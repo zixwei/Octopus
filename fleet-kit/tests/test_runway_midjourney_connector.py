@@ -961,32 +961,595 @@ def _match_at(compact, i, target, j, wild=0, boundaries=None,
 
 
 # Ordinary-word cover predicate (B4-5-R2-R1-R1/R2,
-# B4-5-R2-R1-R1-R1/R2, B4-5-R2-R1-R2-R1): cover is decided
-# once, in the normalisation layer, on the whole original
-# segment -- never on a prefix heuristic and never by
-# enumerating the ordinary words a reviewer happened to
-# name. English -id words are recognised by morphology:
-# -oid is a productive scientific suffix (alkaloid,
-# cannabinoid, parathyroid, any plausible stem + oid),
-# -aid forms compounds (postpaid, overlaid, bridesmaid),
-# longer -id adjectives/nouns follow ordinary English
-# word shape (vowel-bearing, legal consonant/vowel runs,
-# no junk clusters), and the genuinely closed short
-# families (kid / acid / grid / valid / aphid ...) are a
-# closed lexicon because short forms are lexical, not
-# productive (acid vs abid, grid vs xxid). -mid is likewise
-# closed (amid / timid / humid / pyramid): a free word or
-# prefix glued to mid (themid, premid, antimid, validmid,
-# abmid) is junk attached to the token, not a word. A
-# segment ending in valid other than valid/invalid
-# (xvalid, avalid) and a segment whose stem is a free
-# word/prefix (validid, theid, antiid) are junk-attached
-# the same way. A digit-leading segment (3id, 0id, 4id,
-# fullwidth forms after NFKC) is never an ordinary word
-# and never earns cover, however its leet fold reads
+# B4-5-R2-R1-R1-R1/R2, B4-5-R2-R1-R2-R1,
+# B4-5-R2-R1-R2-R1-R1/R2): cover is decided once, in
+# the normalisation layer, on the whole original
+# segment under one coherent fold -- never on a prefix
+# heuristic and never by word shape alone. Shape cannot
+# separate an ordinary -id word (fetid, candid,
+# pellucid) from a free word or prefix glued to id
+# (testid, helloid, userid), nor from an ordinary word
+# with junk attached (validxid, acidacidid): both
+# satisfy every shape rule, and a shape predicate
+# traded a wordlist with gaps for an unbounded junk
+# hole (456 junk-stem escapes). The discriminator is
+# lexicon-backed, in one place:
+# - the whole segment is a dictionary -id/-aid/-oid
+#   word (_ID_LEXICON, the full English -id family,
+#   not the words a reviewer happened to name), or a
+#   productive -oid/-aid coinage whose stem is not a
+#   free word, prefix or combining form (alkaloid,
+#   cannabinoid, postpaid, bridesmaid; testoid,
+#   testaid, microoid, photoaid never qualify);
+# - stem eligibility overrides the lexicon: stripping
+#   the -id tail must not leave a free-standing word
+#   or prefix stem (monoid, camelid, oceanid,
+#   productid are stem+id, not cover), however the
+#   fold reads (leet t3stid, rot13 grfgvq same);
+# - attachment: a segment containing an ordinary -id
+#   word with junk attached (x, s, a second copy, a
+#   free word: validxid, acidacidid, theacidoid) is
+#   not itself an ordinary word.
+# -mid and -valid endings stay closed families through
+# the lexicon (amid/timid/humid/pyramid, valid/
+# invalid are in it; themid, xvalid are not). A
+# digit-leading segment (3id, 0id, 4id, fullwidth
+# forms after NFKC) is never an ordinary word and
+# never earns cover, however its leet fold reads
 # (3 -> e laundering 3id into eid); an internal leet
 # digit inside an ordinary word (v4lid, hybr1d) still
 # earns cover under the coherent fold, as pinned.
+_ID_LEXICON = frozenset((
+    "abbasid abovesaid abraid abreid acalephoid acanthoid acarid acaroid "
+    "acetamid acetanilid acetotoluid acetphenetid acetylid achaemenid "
+    "achilleid acichlorid acid acidoid acipenserid acipenseroid acrid acridid "
+    "acrocoracoid acromiocoracoid acromiodeltoid acromiohyoid acrostichoid "
+    "actinocrinid actinoid adalid adamantoid adapid adenocancroid adenoid "
+    "adenotyphoid adipoid adrenocorticosteroid adultoid aegeriid aeluroid "
+    "aeneid aeolid aethalioid aforesaid afraid africanoid agamid agamoid "
+    "agapetid agaricoid agaroid agatoid agglutinoid agialid agrionid "
+    "agromyzid aid ailuroid albumenoid albuminoid albumoid alcaid alcid "
+    "alcyonoid alectorioid alethopteroid alexandreid aleyrodid algid algoid "
+    "aliethmoid aliquid alismoid alisphenoid alkaid alkaloid alkoxid "
+    "allantoid allophanamid allophytoid allopolyploid allozooid almoravid "
+    "aloid alopecoid alpid altaid amaranthoid amaroid amaryllid amberoid "
+    "amboceptoid ambroid amebid ameboid americanoid amianthoid amid amidid "
+    "amidofluorid amidoplastid aminoid ammocoetid ammocoetoid ammodytoid "
+    "ammonitoid ammonoid amoebid amoeboid amphid amphidiploid amphiploid "
+    "amphisbaenid amphisbaenoid amphistomoid amygdaloid amyloid amyloplastid "
+    "anabantid anacid anammonid anangioid anaphylactoid anapsid anaspid "
+    "anchitherioid ancistroid anconoid ancyroid andrenid android aneroid "
+    "aneuploid anginoid angioid angloid anguid anguilloid anilid aniliid "
+    "ankyroid annelid anneloid annuloid anomorhomboid anoplotherioid "
+    "anoplotheroid antacid antacrid antennariid antherid antheroid "
+    "antherozoid antherozooid anthoid anthomyiid anthozooid anthracoid "
+    "anthribid anthropoid antiacid antialbumid antilipoid antimonid "
+    "antiputrid antiskid antitabloid antithyroid antityphoid antlid apaid "
+    "apartheid aperulosid apetaloid aphid aphidid aphthoid apinoid apioid "
+    "apogonid apoplectoid aporrhaoid apsid apteroid aquarid aquilid arachnid "
+    "arachnoid aradid aramid araneid arboroid archdruid arctiid arctoid "
+    "ardeid arenoid argasid argentamid argid argilloid argolid argonautid "
+    "arid arietid arilloid arisaid armenoid aroid arrhenoid arsacid "
+    "arthrotyphoid aryballoid arytenoid asaphid asbestoid ascarid ascidioid "
+    "ascidiozooid asclepidoid asconoid asilid asplenioid assyroid asterioid "
+    "asteroid asthmatoid astraeid astragaloscaphoid astrid astroid athamantid "
+    "athetoid athyrid athyroid atlantid atlantomastoid atlantoodontoid "
+    "atloaxoid atloid atloidoaxoid atmid atrypoid attalid atticomastoid attid "
+    "aulostomid auriculoid aurigid australioid australoid autacoid autocoid "
+    "autohexaploid autopolyploid autotetraploid autotriploid autozooid avid "
+    "avoid axoid ayyubid baccharoid backslid bacterid bacterioid bacteroid "
+    "bactritoid baculoid bahmanid balaenid balaenoid balanid balanoid "
+    "balistid bandaid bantoid barid barmaid basaltoid basihyoid basipterygoid "
+    "basisphenoid basoid bassarid batoid batrachoid bdellid bdelloid bedrid "
+    "beforesaid beid belemnid belemnoid beloid belonid belonoid benzenoid "
+    "benzoid bepaid berberid berycid berycoid berylloid bestrid bethylid "
+    "betweenmaid biacid bibionid bicuspid bid bielid bifid bifluorid "
+    "biglenoid bimastoid bioflavinoid bioflavonoid bipinnatifid bipyramid "
+    "bisphenoid bisulfid bitripinnatifid bituminoid blarnid blastid blastoid "
+    "blastozooid blattid blattoid blechnoid blenniid blennioid blennoid "
+    "bodonid boid boigid bombycid bondmaid bootid bopyrid borid boskopoid "
+    "bostrychid bostrychoid botryoid botryopterid bovid bovoid brachioganoid "
+    "brachypinacoid brachypyramid brachysclereid braconid bradypodoid braid "
+    "branchiostomid brevicipitid brid bridemaid bridesmaid brighid brigid "
+    "broid bromid bromocyanid bromoiodid bronchotyphoid brotulid bruchid "
+    "bubastid buccinoid bufonid bulimoid bungaloid buprestid butanolid "
+    "byssoid cablelaid cactoid caid calamarioid calamaroid calamitoid calanid "
+    "calcaneoastragaloid calcaneocuboid calcaneoscaphoid calid callid "
+    "calliphorid calotermitid calycoid camelid cameloid camelopardid camphoid "
+    "campodeid campodeoid cancrid cancroid candid canid cannabinoid canopid "
+    "capparid capricornid caprid capsid carabid carabidoid caraboid carangid "
+    "carangoid carbanilid carchariid carcharioid carcinoid carcinomatoid "
+    "cardioid carid caridoid caroid carotenoid carotid carotinoid carpid "
+    "cartilaginoid caryatid cassidid cassiduloid cassinoid cassiopeid "
+    "cataleptoid catenoid catocalid catostomid catostomoid cattyphoid catydid "
+    "caucasoid ccid cebid ceboid cecidomyiid celloid celluloid centaurid "
+    "centetid centrarchid centrarchoid centriscid centriscoid centroid "
+    "cephalodiscid cephaloid cepheid cephid cerambycid ceratiid ceratioid "
+    "ceratitoid ceratocricoid ceratohyoid ceratoid ceratopsid cercopid "
+    "cercopithecid cercopithecoid cerebroid cerianthid cerianthoid cerithioid "
+    "ceroid cervid cervoid cestoid cetid cetorhinid cetorhinoid chaetodontid "
+    "chalcid chalcidid chalcidoid chalicotheriid chalicotherioid chambermaid "
+    "chancroid characid characinid characinoid charadrioid charquid chasid "
+    "chaudfroid cheloid chelonid cheloniid chelydroid chiasmodontid chid "
+    "chimaerid chimaeroid chironomid chitinoid chlorid chloritoid chloroid "
+    "chlorophylloid chloroplastid choanoid choleroid choloid "
+    "chondroalbuminoid chondrocoracoid chondroid chondromucoid chondroxiphoid "
+    "chordoid choreoid chorioallantoid chorioid choroid chromatid chromatoid "
+    "chromid chromolipoid chromoplastid chroococcoid chrysalid chrysaloid "
+    "chrysid chrysidid chrysomelid chrysopid chyloid chytrid cicadid cichlid "
+    "cichloid cicindelid ciconiid ciconioid cid cidarid cimicid cimicoid "
+    "cirsoid cissoid cixiid cladodontid cladonioid clathroid clavodeltoid "
+    "cleidohyoid cleidomastoid cleoid clerid clinid clinoid clinopinacoid "
+    "clinopyramid cloriodid clubionid clupeid clupeoid clypeastroid coaid "
+    "coccid coccinellid coccoid coccolithophorid coccosteid cochlidiid "
+    "coelacanthid coelacanthoid coenobioid coleopteroid colloid coloquintid "
+    "colotyphoid colubrid colubroid columbid columboid comatulid cometoid "
+    "comid comoid complementoid conchoid condyloid confervoid congrid "
+    "congroid conicoid conidioid conoid conopid contoid cookmaid coracohyoid "
+    "coracoid coracoprocoracoid coralloid coregonid coregonoid coreid cormoid "
+    "coronoid corticoid corticosteroid corvoid corynid coryphaenid "
+    "coryphaenoid corystoid cosinusoid cosmoid cossid costocoracoid "
+    "costoxiphoid cotingid cotingoid cottid cottoid cotyledonoid cotyloid "
+    "counterbid countermaid counterraid coverlid covid cowroid crambid "
+    "cranioid craterid creamlaid crescentoid cresoxid cretinoid cricetid "
+    "cricoarytenoid cricoid cricothyreoid cricothyroid criminaloid crinid "
+    "crinoid crocodiloid crotalid crotaloid cryptorchid crystalloid ctenizid "
+    "ctenoid cuboid cuckoomaid cucujid cuculoid culicid cuneocuboid "
+    "cuneoscaphoid cupid cuproid curculionid cuspid cyamelid cyamid cyamoid "
+    "cyanamid cyanid cyanoplastid cyathoid cyathophylloid cyathozooid "
+    "cycadeoid cyclindroid cycloganoid cycloid cyclopoid cyclopteroid "
+    "cydippid cygnid cylindrelloid cylindroid cymbid cymoid cynaroid cynipid "
+    "cynipoid cynoid cynopithecoid cypraeid cypraeoid cyprid cypridinoid "
+    "cyprinid cyprinodontoid cyprinoid cypselid cypseloid cysticercoid cystid "
+    "cystoid cytoid dactyloid dactylozooid daedaloid dairymaid danaid daphnid "
+    "daphnioid daphnoid dartoid dasypodoid dasyurid dasyuroid datiscosid "
+    "david decafid decemfid decrepid deirid delphacid delphinid delphinoid "
+    "deltoid demantoid demoid dendroid dentinoid dentoid depsid dermatoid "
+    "dermestid dermestoid dermoid derrid desmid desmoid determinoid "
+    "deuteroconid deuterozooid developoid devoid diacid diallagoid diamantoid "
+    "dianilid diapsid diatomaceoid diazid dibromid dicranoid dictynid "
+    "dictyoid dicyanid dicyemid did didelphid didelphoid didepsid didymoid "
+    "dihalid dihybrid diiodid dikelocephalid dilucid dinichthyid dinoceratid "
+    "dinornithid dinornithoid dioxid dipeptid diphosphid diphtheroid "
+    "diphyozooid diphyzooid diplococcoid diploid dipnoid dipodid dipyramid "
+    "disaccharid discinoid discoglossid discoglossoid discoid discomedusoid "
+    "discriminoid disdodecahedroid diselenid dishexecontahedroid disilicid "
+    "dispersoid disphenoid distemperoid disulfid disulfoxid disulphid "
+    "disulphoxid ditremid divid djasakid dodecafid domoid doormaid dorippid "
+    "draconid drassid drepanid drepanoid droid dromioid druid drumlinoid "
+    "drumloid dryinid dryopithecid dryopteroid dulcid duodecimfid dynastid "
+    "dytiscid eburneoid echeneid echeneidid echeneidoid echinid echinoid "
+    "echiurid echiuroid ecoid ectethmoid ectocondyloid ectoethmoid "
+    "ectopterygoid ectosphenoid eczematoid edaphosaurid edrioasteroid egrid "
+    "eid elapid elapoid elaterid elateroid elementaloid elementoid eleotrid "
+    "elephantoid ellipsoid elliptoid elucid elytroid emarcid emballonurid "
+    "embiid embiotocid embiotocoid embraid embryoid emeroid emulsoid enalid "
+    "encephaloid enchodontid enchodontoid enchytraeid encrinoid encyrtid "
+    "endocarpoid endopolyploid endothelioid endotheloid endotoxoid eneid "
+    "energid engrid enid entericoid enteroid entocarotid entocondyloid "
+    "entoconid entomoid entopterygoid entosphenoid eodiscid epacrid epeirid "
+    "ephemerid ephydrid epicarid epicoracoid epicycloid epidermatoid "
+    "epidermoid epileptoid epiprecoracoid epipterygoid epithelioid epitheloid "
+    "epitoxoid epitrochoid epuloid equid equoid ergatoid erichthoid erichtoid "
+    "ericoid eridanid eriophyid erotylid eryopid eryopsid erysipelatoid "
+    "erysipeloid erythroid erythroplastid escharoid eskimoid ethenoid "
+    "etheostomoid ethid ethmoid ethmosphenoid ethylenoid eucleid euclid "
+    "eucosmid euglenoid eulophid eumenid eunicid eunuchoid euomphalid "
+    "eupatrid euphausid euphausiid euploid euplotid eurylaimoid eurypterid "
+    "eurypteroid eurytomid eutectoid euthyroid evanid evernioid evolutoid "
+    "extratorrid eyelid fabrikoid falconnoid falconoid fantaseid fascioloid "
+    "fatimid fatuoid favelloid favositoid fecaloid feldspathoid felid feloid "
+    "fenestellid fervid fetid fgrid fibrinoid fibroid fibromatoid ficoid fid "
+    "fierasferid fierasferoid filamentoid filariid filicoid firstaid "
+    "fistularioid flaccid flavid flavonoid florid fluid fluoborid fluorid "
+    "fluoroid flustroid focaloid foetid forbid fordid foredid forelaid "
+    "foresaid formicarioid formicaroid formicid fornaxid fracid fraid frigid "
+    "fringillid fringilloid frontoethmoid fucoid fulgid fulgorid fulvid "
+    "fumaroid fumid fungid fungoid furanoid furfuramid furfuroid furoid "
+    "furunculoid fusoid gabbroid gadid gadoid gadslid gainsaid galactoid "
+    "galeid galenoid galeoid gamasid gametoid gammarid gammaroid ganglioid "
+    "ganoid gasterosteid gasterosteoid gasterozooid gastroid gastrozooid "
+    "gavialoid geckoid geckotid geckotoid gekkonid gekkonoid gelatinoid "
+    "gelechiid gelid geminid gemmoid gempylid genetoid geniohyoid geoid "
+    "geometrid geometroid geomyid geophilid geosid gerrhosaurid geryonid "
+    "getid ghassanid ghaznevid gid gigadoid ginglymoid ginglymostomoid "
+    "giraffoid glenoid globoid globuloid glochid gloeocapsoid glossoid "
+    "glottid glucid glucocorticoid glucolipid glucosid glusid glutoid glycid "
+    "glycolipid glycoproteid glycuronid glyptodontoid gnaphalioid gneissoid "
+    "gobiesocid gobiid gobioid goniatitid goniatitoid gonid gonidioid "
+    "gonococcoid gonozooid gordiid gordioid gorilloid gracilariid granitoid "
+    "granuloid graphitoid grapsoid gravid gregaloid grid groupoid gryllid "
+    "guid guserid gymnotid gynaecoid gynandroid gynecoid gyrinid hadentomoid "
+    "haematid haematoid haemoid haemorrhoid haemosporid haemuloid hagrid "
+    "halichondroid halid haliotoid haliplid halleflintoid halogenoid haloid "
+    "hamdmaid hamitoid hammaid handlaid handmaid haploid haplomid harrid "
+    "hasid hearingaid helcoid helenioid helicoid helioid helminthoid "
+    "helminthosporoid helodermatoid hematid hematoid hemerobiid hemipteroid "
+    "hemipyramid hemiquinonoid hemispheroid hemoid hemophilioid hemorrhoid "
+    "hemosporid heparinoid hepatoid hepialid heptagrid heptaploid heracleid "
+    "heraclid herbid herculid hermokopid hernioid heroid herpetoid hesperid "
+    "hesperiid hesperornithid hesperornithoid heterakid heterodontoid "
+    "heteronereid heteroploid hexabromid hexacid hexacosihedroid "
+    "hexactinellid hexadecahedroid hexagrammoid hexapetaloid hexaploid hid "
+    "hinoid hippoboscid hippoid hippopotamoid hippurid hippuritoid hirudinoid "
+    "hispid histioid histoid holectypoid holocentrid holocentroid "
+    "holochoanoid holoptychiid holoquinoid holoquinonoid holothurioid "
+    "homaloid homaroid homeoid homerid hominid hominoid homoeoid homonid "
+    "hormonoid horrid housemaid humanoid humid hyaenid hyaenodontoid hyaloid "
+    "hyalomucoid hybrid hydatid hydatoid hydnoid hydrachnid hydracid "
+    "hydrencephaloid hydrid hydrobromid hydrocephaloid hydrochlorid "
+    "hydrocolloid hydrofluorid hydroid hydromedusoid hydrometrid hydrophid "
+    "hydrophilid hydrophiloid hydrophoid hydroxybutyricacid hyenoid hyloid "
+    "hymenoid hymenomycetoid hyoid hyolithid hyolithoid hyothyreoid "
+    "hyothyroid hyperacid hyperboloid hypercoracoid hyperdiploid "
+    "hypereutectoid hyperploid hyperpyramid hypersolid hyperthyroid "
+    "hypertorrid hypnoid hypnotoid hypoacid hypoconid hypoconulid "
+    "hypocoracoid hypocycloid hypodiploid hypoeutectoid hypoid hypoploid "
+    "hypothyroid hypotrochoid hypsiloid hypsilophodontid hypsilophodontoid "
+    "hyracid hyracodontid hyracodontoid hyracoid hysterioid hysteroid "
+    "hystricid hystricoid ibid ichneumonid ichneumonoid ichthyoid ichthyopsid "
+    "ichthyornithoid ichthyosaurid ichthyosauroid icosteid icteroid idrisid "
+    "iguanid iguanodontoid iguanoid illiquid ilysioid imid impallid impavid "
+    "imputrid inachid inachoid indigoid individ indoloid indusioid infallid "
+    "infracotyloid infraglenoid infrahyoid infusorioid inlaid insectoid "
+    "insipid insolid insordid interarytenoid intercarotid intercondyloid "
+    "intercoracoid interlaid intermastoid interpetaloid interpterygoid "
+    "intersesamoid intrahyoid intramastoid intrathyroid intrepid inuloid "
+    "invalid inviscid invivid iodid iodochlorid ipid iproniazid irid isarioid "
+    "isatid isidioid isidoid isoamid isocyanid isoniazid isoprenoid isozooid "
+    "isthmoid istiophorid isuroid ithomiid itonidid ixodid jamshid japygid "
+    "japygoid jasperoid jaspoid jassid jassoid jelloid jerid jerrid julid "
+    "juloid kaid karyatid katydid kefiatoid keid keloid keratinoid "
+    "keratocricoid keratoid ketimid ketonimid ketosteroid kid kidvid "
+    "kitchenmaid labelloid labrid labroid labrosaurid labrosauroid "
+    "labyrinthodontid labyrinthodontoid lacertid lacertiloid lacertoid "
+    "lacmoid lactid lactoid lactoproteid lactosid laid lambdoid lamelloid "
+    "lamiid laminarioid lamnid lamnoid lampyrid landslid languid lanioid "
+    "lanthanid larid lariid laroid laryngotyphoid lasiocampid laundrymaid "
+    "leatheroid lecaniid lecanoroid lecidioid lecithoid lecythid lecythoid "
+    "leishmanioid lemurid lemuroid lentoid leodicid leonid lepadid lepadoid "
+    "lepid lepidodendrid lepidodendroid lepidoid lepidopterid lepidosirenoid "
+    "lepidosteoid lepismoid leporid leprid leproid leptid leptocephalid "
+    "leptocephaloid lernaeoid leucitoid leucocytoid leucoid leuconoid "
+    "leucoplastid leukemid leukemoid leukoctyoid leukocytoid lianoid "
+    "libellulid libelluloid librid lichenoid lid liguloid limacinid limacoid "
+    "limnophilid limnorioid limoid limpid limulid limuloid linguatuloid "
+    "lingulid linguloid linyphiid liparid liparoid lipid lipidoid lipoid "
+    "liquid lithobiid lithobioid lithodid lithoid lithosiid litorinoid "
+    "lituitoid lituoloid livid locustid loessoid lophiid lophiodontoid "
+    "loricarioid loricoid lucanid lucid luciferoid lucinoid lumbricid "
+    "lumbricoid lunoid lupid lupoid lurid lutianid lutianoid lycaenid lycid "
+    "lycodoid lycoperdoid lycosid lyctid lygaeid lymantriid lymnaeid "
+    "lymphadenoid lymphoid lymphomatoid lyncid lyonetiid lyraid lyrid "
+    "macraucheniid macrauchenioid macropinacoid macropyramid macrotherioid "
+    "macrourid macruroid mactroid madid madrid maeandrinoid maeandroid "
+    "magnetoid maid maiid maioid malacanthid malacoid malarioid malayoid "
+    "maleinoid mammilloid mammoid manatoid mandibulohyoid manid mantid "
+    "mantispid mantoid marasmoid marcid mareotid margarodid marid masarid "
+    "masaridid masjid maskoid mastodontoid mastoid matroid mattoid meconioid "
+    "mediacid medicaid medusoid megachilid megalosauroid megatherioid "
+    "megatheroid megazooid melanochroid melanoid meloid melolonthid membracid "
+    "membranoid meningotyphoid meniscoid mentohyoid mercurid meriquinoid "
+    "meriquinonoid merismoid mermaid merulioid mesameboid mesethmoid "
+    "mesocoracoid mesopterygoid mesosigmoid mesostomid metaconid metacoracoid "
+    "metalloid metapterygoid meteoroid methid microgranitoid micrometeoroid "
+    "micropterygid microscopid microzooid mid migrainoid milkmaid "
+    "mineralocorticoid mineraloid minimacid mirid misdid mislaid mispaid "
+    "missaid mixoploid mnioid moid molluscoid moloid molossoid monacanthid "
+    "monacid monactinellid mongolioid mongoloid monilioid monoacid monoamid "
+    "monocentrid monocentroid monocleid monocytoid monoglycerid monograptid "
+    "monohybrid monoid monoploid monopoloid monoprionid monopteroid monorchid "
+    "monticuliporoid moravid morbid mordellid mordelloid moringuid moringuoid "
+    "mormyrid mormyroid morosauroid moruloid mosasaurid mosasauroid "
+    "motacillid mucid mucinoid mucoid mucorioid mugiloid muid mujtahid mullid "
+    "mulloid multicuspid multifid muphrid muraenid muraenoid murexid muricid "
+    "muricoid murid muroid murshid muscid muscoid musjid mustelid musteloid "
+    "mutillid mycelioid myceloid mycetoid mycetophilid mycodermatoid "
+    "mycodesmoid mycoid myctophid myeloid myelomatoid mygalid mygaloid "
+    "myliobatid myliobatoid mylohyoid mymarid myoid myoproteid myrmecoid "
+    "myrmecophagoid myrmicid myrmicoid mysid mysoid mytilid mytiloid "
+    "myxedematoid myxinoid myxoid myzostomid naevoid naid nanoid "
+    "naphthalenoid nasethmoid naticoid naucorid nauplioid nautiloid navaid "
+    "naviculoid neanderthaloid nebalioid negritoid negroid negroloid nematoid "
+    "nematozooid nemertid nemertoid nephelinitoid nepheloid nephroid "
+    "nephrotyphoid nereid neritoid nervid neuroid neuropteroid nevoid nid "
+    "niobid nitid nitidulid nitrid nitritoid noctuid noctuoid nonacid nonaid "
+    "nonalkaloid noncolloid noncrinoid nondendroid nonfervid nonfluid "
+    "nonfrigid nonfuroid nonliquid nonlucid nonpaid nonproteid nonrigid "
+    "nonskid nonsolid nonsteroid nonvalid nonviscid nonvoid notacanthid "
+    "notacanthoid notharctid notidanid notidanoid notodontid notodontoid "
+    "notommatid notonectid notopterid notopteroid novemfid nucleocapsid "
+    "nucleoid nucleoloid nucleosid nuculid nuculoid nummulitoid nursemaid "
+    "nurserymaid nycteribiid nymphalid nymphid obdeltoid obeliskoid obomegoid "
+    "obovoid obtusifid occipitoatloid occipitoaxoid occipitohyoid "
+    "occipitomastoid occipitosphenoid oceanid oceloid ochroid octaeterid "
+    "octahedroid octaploid octocotyloid octofid octoid octoploid oculinid "
+    "oculinoid ocypodoid odacoid odontoid oecoid oedemerid oestrid oestroid "
+    "oid oidioid olecranoid olenid olethreutid olid oligomyoid omegoid "
+    "omohyoid omphaloid oniscoid onlaid onychoid ooid ootid ootocoid oozoid "
+    "oozooid opalinid opaloid ophicephaloid ophichthyoid ophidioid ophioid "
+    "ophionid ophiuchid ophiurid ophiuroid opioid opisthotonoid opsonoid "
+    "opuntioid orbitosphenoid orchestiid orchid oreodontoid organoid oribatid "
+    "ornithoid ornithomimid orrhoid ortalid orthid orthoceratoid "
+    "orthopinacoid orthopteroid orthopyramid oryssid osseoalbuminoid "
+    "osseomucoid osteoglossid osteoglossoid osteoid osteomatoid ostomatid "
+    "ostracioid ostracoid ostreoid otarioid otiorhynchid outbid outbraid "
+    "outchid outdid outlaid outsaid outslid outstaid ovaloid ovatodeltoid "
+    "overbid overdid overflorid overlaid overpaid overrid overrigid oversaid "
+    "overslid overstaid overtimid ovid ovoid ovomucoid ovorhomboid oxacid "
+    "oxalamid oxaluramid oxamid oxid oxyacid oxychlorid oxyhaloid oxyrhynchid "
+    "oxyrrhynchid oxysulfid oxysulphid oxyurid ozonid pachydermatoid "
+    "pachydermoid pagurid paguroid paid palaeechinoid palaemonid palaemonoid "
+    "palaeolithoid palaeoniscid palaeoniscoid palaeotherioid palaeotheroid "
+    "palatopterygoid palechinoid paleolithoid palinurid palinuroid pallid "
+    "palmatifid palmelloid pancreatoid panorpid papilionid papilionoid "
+    "paraboloid paracondyloid paraconid paraffinoid paramastoid paramid "
+    "paranoid parasitoid parasphenoid parathyroid paratoloid paratyphoid "
+    "parethmoid parietomastoid parietosphenoid parlormaid parmelioid "
+    "parorchid parotid parotoid passalid patellaroid patelloid paussid pavid "
+    "pecopteroid pectinid pectinoid pedatifid pediculid pediculoid pegamoid "
+    "pegasid pegasoid pegmatoid pelecoid pellagroid pellucid pelobatid "
+    "pelobatoid pelodytid pelodytoid peloid pelomedusid pelomedusoid pelopid "
+    "peltatifid pemphigoid peneid pennatifid pennatulid pennatuloid pentacid "
+    "pentacrinoid pentadactyloid pentafid pentagonoid pentagrid pentahedroid "
+    "pentamerid pentameroid pentaploid pentastomoid pentatomid pentosid "
+    "peponid peptid peptonoid peracid perameloid percid percoid peregrinoid "
+    "perfervid pericycloid peridinid periodid perioecid peripatoid "
+    "perisphinctoid peritrochoid perlid peroxid peroxyacid perozonid perseid "
+    "petalodontid petalodontoid petaloid petrohyoid petromastoid "
+    "petromyzontoid petrosphenoid pezizoid phacochoerid phacochoeroid phacoid "
+    "phacopid phalaenopsid phalangid phalangiid phalloid pharyngotyphoid "
+    "phasianid phasianoid phasmatid phasmatoid phasmid phasmoid phenoloid "
+    "phenoxid philanthid philopterid phleboid phlegmonoid phlyctenoid phocid "
+    "phocoid phoenicid phoenicopteroid pholadid pholadoid pholcid pholcoid "
+    "phorid phoronid phorozooid phosphid phospholipid phragmoid phryganeid "
+    "phryganeoid phrynid phrynoid phthalid phthinoid phugoid phycocolloid "
+    "phyllocarid phyllocladioid phylloid phyllostomatoid phyllozooid phymatid "
+    "phymatoid physcioid physeteroid physid phytoid phytoptid picoid pierid "
+    "pinacoid pinakoid pinguid pinnatifid pintid piperidid piperoid pipid "
+    "piproid pipunculid piscid piscioid pistillid pistilloid pithecanthropid "
+    "pithecanthropoid pithecoid pittoid pityroid placentoid placid "
+    "placodermoid placoganoid placoid plaid planarioid planetoid planorboid "
+    "planuloid plasmid plasmoid plastid plastinoid platinoid platoid "
+    "platycephaloid platymyoid platysomid plecopterid plerocercoid "
+    "plesiosauroid plethodontid pleuracanthoid pleuroceroid pleuroid "
+    "pleuronectid pleuronectoid pleurotomarioid pleurotomid pleurotomoid "
+    "pleurotyphoid plotosid plumatellid plumatelloid pluricuspid "
+    "pneumotyphoid podurid polarid polaroid pollinoid polyacid polybrid "
+    "polybromid polyctenid polygonoid polyhedroid polyhybrid polymixiid "
+    "polymyoid polynemid polynemoid polynoid polyodontoid polyploid polypoid "
+    "polyporoid polypterid polypteroid polystichoid polysulphid "
+    "polysuspensoid polyzooid pomacentrid pomacentroid pomatomid pompilid "
+    "pompiloid ponerid poneroid pongid porcellanid poritoid porphyroid "
+    "porpitoid porteacid portunid postarytenoid postcarotid postethmoid "
+    "postglenoid posthyoid postmastoid postpaid postparotid postscarlatinoid "
+    "postsigmoid postsphenoid posttrapezoid posttyphoid postvarioloid "
+    "postxiphoid postxyphoid potlid praecoracoid praefervid praesphenoid "
+    "prasoid preacid prebid precerebroid prechoroid precondyloid precoracoid "
+    "prefervid preglenoid prehominid premorbid prepaid presaid presphenoid "
+    "prethyroid pretyphoid prevalid prevoid priacanthid priapulid priapuloid "
+    "prionid prismatoid prismoid probenecid procellarid procercoid "
+    "procoracoid proctotrypid proctotrypoid productid productoid proetid "
+    "proglottid progravid proplastid prosethmoid proteid proteosaurid "
+    "protephemeroid prothalloid protid protoblattoid protococcoid protoconid "
+    "protoconulid protonegroid protonematoid protopyramid protorosauroid "
+    "protoxid psalloid psaloid psammocharid pseudamoeboid pseudoacid "
+    "pseudoalkaloid pseudoameboid pseudoanthropoid pseudocandid "
+    "pseudocarcinoid pseudoinvalid pseudomucoid pseudotyphoid psid "
+    "psiloceratid psocid psoroid psychid psychoid psyllid pteraspid pteridoid "
+    "pterodactylid pterodactyloid pteroid pteromalid pterophorid pteropid "
+    "pterygoid pterygosphenoid ptinid ptinoid ptychoparid ptychopariid "
+    "puccinoid pulicid pulicoid pupoid purpuroid puruloid putid putrid pycnid "
+    "pycnodontoid pycnogonid pycnogonoid pygidid pygmoid pyoid pyralid "
+    "pyralidid pyraloid pyramid pyramidellid pyramidoid pyramoid pyranoid "
+    "pyrenoid pyrethroid pyritoid pyroacid pyroid pyrosomoid pyroxenoid "
+    "pyruloid pythonid pythonoid qaid qid quadrantid quadricrescentoid "
+    "quadricuspid quadrifid quadrihybrid quartzoid quid quinoid quinonoid "
+    "quinquefid quinquepetaloid quotid rabid racemoid raid raioid ramessid "
+    "rancid ranid raphidiid rapid raucid reavoid rebid rebraid receptaculitid "
+    "receptaculitoid rectosigmoid redid redodid reduviid reduvioid reeledid "
+    "reforbid refreid refroid rehid reid relaid remorid repaid reptiloid "
+    "resaid resid resinoid retinochorioid retinoid retromastoid retrothyroid "
+    "retroxiphoid rhabdoid rhagionid rhagonoid rhamphoid rheumatismoid "
+    "rheumatoid rhinoceroid rhinocerotoid rhinolophid rhipiphorid "
+    "rhizocephalid rhizoid rhizomorphoid rhodesoid rhomboganoid rhomboid "
+    "rhynchonelloid rhynconellid rid rigid rissoid roid rorid roscid rostroid "
+    "rubeoloid rudistid ruvid sabellid sabelloid saccharocolloid saccharoid "
+    "saccomyid saccomyoid sacrocotyloid safawid saffarid sagittariid sagittid "
+    "sagittoid said saiid saiyid salamandroid salangid saldid salmonid "
+    "salmonoid salpid salpingopterygoid salpoid salticid samanid samaroid "
+    "sangfroid sansculottid sapid sarcocystoid sarcoid sarcomatoid "
+    "sarcophagid sarcoptid sarcosporid sargonid sassanid satellitoid "
+    "satelloid saturniid satyrid sauroid sauropsid sayid sayyid scabid "
+    "scabrid scaphitoid scaphoid scapoid scapulocoracoid scarabaeid "
+    "scarabaeidoid scarabaeoid scaraboid scarid scarlatinoid scaroid "
+    "scatophagid scatophagoid scelidosauroid schistoid schizoid schoolmaid "
+    "sciaenid sciaenoid sciarid scincid scincidoid scincoid scirrhoid "
+    "scissurellid sciurid sciuroid sclereid sclerogenoid scleroid sclerotioid "
+    "sclerotoid scolecid scolecoid scoliid scolopendrelloid scolopendrid "
+    "scolopendroid scolytid scolytoid scomberoid scombrid scombroid scopelid "
+    "scopeloid scorpaenid scorpaenoid scorpiid scorpioid scorpionid "
+    "sculptorid scutellerid scyllaroid scyllioid scylliorhinoid scyphistomoid "
+    "scyphomedusoid scytonematoid sectroid seid selachoid seleucid selfsaid "
+    "semiacid semiarid semibifid semicolloid semicycloid semifluid semiliquid "
+    "semiovaloid semiovoid semipellucid semiperoid semipetaloid semiputrid "
+    "semiquinquefid semirigid semisolid semitorpid semiviscid sempervirid "
+    "senecioid sepaloid sepioid sepsid septemfid sermonoid serofluid "
+    "serpentid serpentinoid serpentoid serphid serphoid serpulid serpuloid "
+    "serranid serranoid sertularioid sertularoid sesamoid setarid setuid "
+    "sexfid sexifid shahid shopmaid sialid sialoid sid siganid sigillarid "
+    "sigillarioid sigillaroid sigmoid silaginoid silphid silurid siluroid "
+    "simiid simioid simuliid simulioid sinigrosid sinuatopinnatifid sinusoid "
+    "siphoid siphonariid siphonognathid siphonozooid sipid sipunculid "
+    "sipunculoid sirenoid siricid sistroid sivatherioid skid skidlid slid "
+    "sloid sminthurid sodamid soffarid solanoid solenoid solenostomid "
+    "solenostomoid solid solifugid soliquid solpugid soothsaid sorbosid "
+    "sordid soredioid soricid soricoid spaid spalacid sparid sparoid "
+    "spatangoid speltoid spermatid spermatoid spermatozoid sphecid sphecoid "
+    "sphegid sphenethmoid sphenoethmoid sphenoid sphenopsid spheroid sphindid "
+    "sphingid sphingoid sphygmoid sphyraenid sphyraenoid spinoglenoid spinoid "
+    "spionid spiraloid spiriferid spiriferoid spiroid spitkid splachnoid "
+    "splendid splenoid splenotyphoid spondylid spondylioid spondyloid "
+    "spongillid spongoid sporangioid sporid sporocystid sporoid sporozoid "
+    "sporozooid sporuloid spumoid squalid squaloid squamoid squamomastoid "
+    "squamosphenoid squatinid squatinoid squid squillid squilloid staid "
+    "stannid staphylinid stegosauroid steid stellerid stereid sterid "
+    "sternocleidomastoid sternoclidomastoid sternocoracoid sternohyoid "
+    "sternomastoid sternothyroid sternoxiphoid steroid stichid stid "
+    "stigmarioid stigmatoid stolid strid strobiloid stromateid stromateoid "
+    "stromatoporoid stromboid strongylid strongyloid strophoid strophomenid "
+    "strophomenoid struthioid stupid sturnoid stylohyoid styloid stylomastoid "
+    "stylomyloid stylopid stymphalid subacid subacrid subaid subalbid "
+    "subarachnoid subarid subarytenoid subastragaloid subbifid subbromid "
+    "subcandid subchorioid subchoroid subcoracoid subcuboid subcyanid "
+    "subdeltoid subdendroid subdiscoid subdruid subfluid subganoid "
+    "subgelatinoid subglenoid subgloboid subhalid subhumid subhyaloid "
+    "subhyoid sublid submaid subovoid suboxid subpellucid subquinquefid "
+    "subrhomboid subrigid subsolid subsphenoid subsulfid subsulphid subtepid "
+    "subtorrid subtrapezoid subtrifid succinimid sucroacid suid sulfacid "
+    "sulfid sulfoacid sulphacid sulphamid sulpharsenid sulphazid sulphid "
+    "sulphoamid sulphobenzid sulphohaloid sulphonamid sulphoproteid sulphoxid "
+    "superacid supercandid superfluid supersolid supersphenoid suprachorioid "
+    "suprachoroid supracondyloid supraglenoid suprahyoid supramastoid "
+    "sursolid suspensoid syconid syconoid sylid syllid sylphid sylviid "
+    "symbranchoid symmetroid synapsid synaptid synarmogoid synergid "
+    "syngnathid syngnathoid synochoid synodontid synodontoid syphilid "
+    "syphiloid syrphid systemoid tabanid tabid tablemaid tabloid tachinid "
+    "tactoid taenioid tailskid talcoid talonid taloscaphoid talpid talpoid "
+    "tanagroid tannid tannoid tapiroid taqlid tarantulid tarsioid tarsonemid "
+    "tartramid taurid tawhid taxpaid tayassuid teiid teioid tellinoid "
+    "temporohyoid temporomastoid temporosphenoid tendomucoid tenebrionid "
+    "tentaculoid tenthredinid tenthredinoid tepid teratoid terebellid "
+    "terebelloid terebratulid terebratuloid termitid terpenoid tersulfid "
+    "tersulphid tetanoid tetarconid tetartoconid tetartoid tetrabromid "
+    "tetrachlorid tetracid tetractinellid tetragrid tetrahedroid tetrahydrid "
+    "tetraiodid tetraonid tetraploid tetrapyramid tetrasulfid tetrasulphid "
+    "tetraxonid tetrigid tetroxid tettigoniid thalassinid thalassinoid "
+    "thalloid thanatoid thebaid thecoid theraphosid theraphosoid therapsid "
+    "thereoid therevid theridiid theroid thiamid thioamid thiozonid thomisid "
+    "thooid thripid thromboid thylakoid thynnid thyreoarytenoid thyreocolloid "
+    "thyreohyoid thyreoid thyroarytenoid thyrocolloid thyrocricoid thyrohyoid "
+    "thyroid thyrsoid tibioscaphoid tid tigroid timid tineid tineoid tingid "
+    "tingitid tinoceratid tipulid tipuloid tiremaid toluid toroid torpid "
+    "torrid tortricid tortricoid toruloid torvid toucanid toxicoid toxoid "
+    "tracheid trachelomastoid trachinoid trachodontid trachypteroid "
+    "trachytoid traguloid transcondyloid translucid transsolid trapezoid "
+    "trappoid trematoid tremelloid trepid triacid triacontaeterid triakid "
+    "triakisoctahedrid triamid triangulid trianguloid tribromid tribuloid "
+    "trichinoid trichiurid trichiuroid trichlorid trichoid trichonotid "
+    "trichopterygid trichostrongylid triconodontid triconodontoid tricuspid "
+    "trid trifid triglid triglochid trigonid trigonoid trihalid trihybrid "
+    "tringoid trinitrid triodontoid trionychid trionychoid trionychoideachid "
+    "trioxid triozonid tripetaloid tripinnatifid triploid trisulfid "
+    "trisulfoxid trisulphid trisulphoxid triterpenoid triticoid tritoconid "
+    "tritonoid tritozooid triurid trochid trochoid trogonoid trombiculid "
+    "trophozooid trypaneid trypetid tuberculid tuberculoid tuberoid tubificid "
+    "tubiporid tubiporoid tuboid tubuliporid tubuliporoid tubulodermoid tumid "
+    "tupaiid turbid turbinelloid turbinoid turdoid turgid turgoid turpid "
+    "turritellid turritelloid tylosoid tympanomastoid typhlopid typhoid "
+    "tyrannoid tyroglyphid tyroid ugroid uloborid uloid ultrarapid "
+    "ultrasplendid umbelloid umbraid unafraid unavid unbid unbraid unbroid "
+    "uncandid unchid underaid underbid underdid underhid underhousemaid "
+    "underlaid underlid undermaid underpaid undid unduloid unfervid unflorid "
+    "unfluid unforbid unfrigid ungainsaid ungrid unhid unhumid unicuspid "
+    "uninlaid unintrepid unioid unionid unionoid unkid unlaid unlanguid unlid "
+    "unliquid unlucid unmaid unmorbid unoverpaid unpaid unplacid unplaid "
+    "unputrid unrancid unrepaid unrid unrigid unsaid unschizoid unsolid "
+    "unsordid unsplendid unstaid unstupid unthrid untimid untorpid untorrid "
+    "untumid unturbid unturgid unvalid unvivid unvoid upbid upbraid uplaid "
+    "uprid upsiloid upupoid uraniid uredinoid ureid urocerid ursid ursoid "
+    "usneoid utriculoid uvid vaccinoid valeramid valgoid valid valsoid vapid "
+    "varanid varanoid varicelloid varicoid varioloid veddoid vegetoalkaloid "
+    "ventripyramid verbid vermetid verrucarioid vesicosigmoid vespertilionid "
+    "vespid vespoid vibioid vibraculoid vibrioid vidkid villoid viperid "
+    "viperoid virginid virid viscid viscoid vitiligoid vitrinoid viverrid "
+    "vivid vocoid void volutoid vombatid vorticellid vulpeculid wardmaid "
+    "wardsmaid washmaid waylaid whid wid woodmaid xanthamid xanthid "
+    "xanthochroid xanthrochroid xenopeltid xenopodid xenopodoid xenosaurid "
+    "xenosauroid xiphiid xiphioid xiphoid xiphydriid xylinid xylocopid xyloid "
+    "xylophagid xylosid xylostromatoid xyphoid xyrid yid youthheid "
+    "yponomeutid ypsiloid zaphrentid zaphrentoid zebroid zeuglodontoid zincid "
+    "zincoid ziphioid zirconoid zoanthid zoanthoid zoid zonitid zonoid "
+    "zonurid zonuroid zooid zoophytoid zygaenid zygenid zygoid "
+    "zygomaticosphenoid zygopterid zygotoid zymoid "
+).split())
+# Free-standing words and word-forming prefixes: a stem
+# that is one of these is junk glued to the tail, never
+# cover. Combining forms (astro-, cyto-, hydro- ...)
+# are listed separately: they form ordinary scientific
+# -oid words (astroid, hydroid, osteoid) through the
+# lexicon, but a novel stem+oid/aid coinage on a
+# combining form (astrooid, hydroaid) is junk-attached
+# the same way.
+_FREE_STEMS = frozenset((
+    "actor admiral advisor airplane airport alpaca altar analyst angel ankle "
+    "anti apple architect arm armadillo army arrow artery artist assistant "
+    "audio author auto autumn avenue award baboon baby back bacon bag baker "
+    "ball balloon banana bank barber basket bathroom battle beach bear beard "
+    "beaver bed bedroom beef beer berry beyond bicycle bio biologist bird "
+    "birthday bishop bison blacksmith blood boat body bomb bone book bottle "
+    "boulevard bowl box boy brain bread breath bridge brother browser buffalo "
+    "builder burger bus butcher butter butterfly cake calf camel camera candy "
+    "cannon captain carpenter cashier castle cat cathedral cave cemetery "
+    "chair championship chapel cheek cheese cheetah chemist cherry chest "
+    "chick chicken child chimpanzee chin chipmunk chocolate chrono church "
+    "cinema city clam clerk client cliff clock cloud coffee colonel "
+    "competition composer computer concert conductor consultant convent cook "
+    "cookie corporal counter country cow crab cream criminal crow cry crypto "
+    "cup customer cyber dance dancer data daughter deer demi demon dentist "
+    "desert designer detective developer devil dining director doctor dog "
+    "doll dolphin donkey door dream driver drought duck eagle ear earth "
+    "earthquake eco editor egg elbow electrician elephant elk engineer "
+    "evening exhibition extra eye eyebrow eyelash factory falcon family "
+    "famine farm farmer father festival field finger fire fish fisher fist "
+    "flood floor flower foot forehead forest fork fox friend frog fruit "
+    "funeral game garage garden garlic general geo geologist ghost gift "
+    "giraffe girl glacier goat goose gorilla grape grass grave guanaco guard "
+    "guest guide guinea gun hair ham hamster hand happy harbor hardware hare "
+    "hawk heart hedgehog heel hello hemi hen hetero highway hill hip hippo "
+    "historian holiday homo honey horse hospital host hostess hotel house "
+    "hunter husband hyper icecream image inspector inter intra island jaguar "
+    "jam jaw jeweler joint journey judge juice junk kangaroo key keyboard "
+    "kidney king kitchen kite kiwi knee knife koala lake lamb lamp laugh "
+    "lawyer leader leaf leg lemon lemur leopard letter library lightning lion "
+    "lip liver living llama lobster lock lung macro magazine major man "
+    "manager mango market match mathematician maxi meat mechanic medal mega "
+    "melon member meta micro microscope milk mind miner mini missile "
+    "monastery money monk monkey mono moon moose morning mosque mother "
+    "motorcycle mountain mouse mouth multi murderer muscle museum music "
+    "musician mussel mustache nail navy neck neighbor neo nerve network "
+    "newspaper night non noodle nose nun nurse ocean octopus office officer "
+    "olympics omni onion orange orangutan ostrich otter over owl owner oyster "
+    "package painter palace palm panda panther park partner party passenger "
+    "pasta patient peace peach pear penguin people pepper person pharmacist "
+    "philosopher phone phono photo photographer physicist pig pigeon pilot "
+    "pizza plate player plaza plum plumber poet police poly pope porcupine "
+    "pork port potato pre price priest prince princess prisoner private prize "
+    "producer product professor program programmer pseudo quasi queen rabbit "
+    "raccoon race radio rain rainbow rat raven reporter restaurant retro rib "
+    "rice river road robber robin rocket roof room rooster sailor saint salad "
+    "salt sandwich satellite sausage school scientist scream screen sea seal "
+    "second secretary semi sergeant server service session shark sheep ship "
+    "shop shoulder shout shrimp shrine singer sister skin skull skunk sloth "
+    "smile snake snow soda software soldier son song soul soup sparrow spine "
+    "spirit spoon spring square squid squirrel stair star station steak "
+    "stomach store storm story stranger stream street student sugar summer "
+    "super surgeon suspect swan sweat sword synagogue system table tailor "
+    "tank taxi tea teacher team tear tele telephone telescope television "
+    "temple test theater thief thigh throat thumb thunder tiger today toe "
+    "token tomato tomb tomorrow tongue tooth tourist tournament town toy "
+    "train trans travel tree trophy truck tunnel turkey turtle typo ultra "
+    "under user valley vegetable vein victim vicuna video village visitor "
+    "voice volcano waist waiter waitress wall war warehouse watch water "
+    "waterfall weapon wedding weekend whale whisper wife wind window wine "
+    "winter witness wolf woman worker world wrist writer xeno yak yesterday "
+    "yogurt zebra zoo "
+).split())
+# Short forms are lexical, not productive: the dictionary
+# short tail (atmid, beid, boid, tumid, mid itself) is
+# junk-prefix territory (676 two-letter prefixes glued
+# to the token), so below six letters only the closed
+# ordinary family earns cover.
 _SHORT_ID_WORDS = frozenset((
     "kid", "bid", "did", "hid", "lid", "rid",
     "aid", "eid", "oid",
@@ -1001,11 +1564,28 @@ _SHORT_ID_WORDS = frozenset((
     "squid", "staid", "tepid", "timid", "valid",
     "vapid", "vivid",
 ))
-_MID_WORDS = frozenset(("amid", "timid", "humid", "pyramid"))
-_FREE_STEMS = frozenset((
-    "the", "amy", "our", "pre", "non", "anti", "over",
-    "under", "valid", "xvalid", "avalid",
+_ID_LEXICON = frozenset(
+    word for word in _ID_LEXICON if len(word) >= 6
+) | _SHORT_ID_WORDS
+_FREE_STEMS = _FREE_STEMS | frozenset((
+    "human", "planet", "insect", "lip", "first",
+    "hearing", "band",
 ))
+# Closed exceptions to stem2 eligibility: pinned ordinary
+# words whose -oid/-aid stem is a free word (humanoid,
+# planetoid, insectoid, lipoid, firstaid, bandaid,
+# hearingaid). Every other free-stem coinage blocks,
+# lexicon entry or not (elephantoid, systemoid,
+# productoid, cameloid).
+_STEM2_EXEMPT = frozenset((
+    "humanoid", "planetoid", "insectoid", "lipoid",
+    "firstaid", "bandaid", "hearingaid",
+))
+_COMBINING_STEMS = frozenset((
+    "astro cosmo cyto dermato entero gastro hepato hemo immuno magneto "
+    "mechano morpho neuro osteo patho pharmaco physio psycho rhino thermo "
+    "xero hydro pyro chromo baro electro "
+).split())
 _BAD_CLUSTERS = ("xm", "xv", "xx")
 
 
@@ -1032,23 +1612,54 @@ def _word_shape(word):
 
 def _ordinary_id_word(word):
     """Whole folded segment is an ordinary -id/-aid/-oid
-    word, by the morphology above. Longer forms are
-    productive (any plausible -oid stem, -aid compound
-    or -id stem of ordinary shape); short forms are the
-    closed lexicon; -mid and -valid endings are closed
-    families, so junk-attached segments never qualify."""
-    if word in _SHORT_ID_WORDS:
-        return True
-    if len(word) < 6 or not word.endswith("id"):
-        return False
-    if word.endswith("mid") and word not in _MID_WORDS:
-        return False
-    if word.endswith("valid") and word not in (
-        "valid", "invalid",
-    ):
+    word, by the lexicon-backed discriminator above.
+    One predicate, every view: leet/rot13 folds are
+    judged by the same stem eligibility, so a folded
+    junk stem (t3stid, grfgvq) earns no cover."""
+    if len(word) < 3 or not word.endswith("id"):
         return False
     stem = word[:-2]
-    if stem in _FREE_STEMS or stem.endswith("valid"):
+    # Stem eligibility first: a free word or prefix stem
+    # glued to id is junk, lexicon entry or not (monoid,
+    # testid, helloid, userid, microoid via micro+id
+    # spelling microid, validid, theid, antiid).
+    if len(stem) >= 4 and stem in _FREE_STEMS:
+        return False
+    if (
+        (word.endswith("oid") or word.endswith("aid"))
+        and word not in _STEM2_EXEMPT
+        and (
+            word[:-3] in _FREE_STEMS
+            or word[:-3] in _COMBINING_STEMS
+        )
+    ):
+        return False
+    if word in _ID_LEXICON:
+        return True
+    # Attachment: an ordinary -id word inside the segment
+    # with junk around it (validxid, acidacidid,
+    # theacidoid, braidbraidid) is not an ordinary word.
+    # Only productive -oid/-aid coinages reach here, and
+    # none of them contains a whole -id word.
+    for start in range(len(word) - 3):
+        for stop in range(start + 4, len(word) + 1):
+            if word[start:stop] in _ID_LEXICON:
+                return False
+    # Productive -oid/-aid: a novel scientific/compound
+    # coinage whose stem (tail stripped) is not a free
+    # word, prefix or combining form, ends in a
+    # consonant and keeps ordinary word shape
+    # (alkaloid, granuloid, postpaid, overlaid).
+    # Plain -id is not productive: blorpid, testid and
+    # every junk stem stay blocked.
+    if not (word.endswith("oid") or word.endswith("aid")):
+        return False
+    stem = word[:-3]
+    if len(stem) < 3 or stem[-1] in "aeiou":
+        return False
+    if stem in _FREE_STEMS or stem in _COMBINING_STEMS:
+        return False
+    if len(word[:-2]) >= 4 and word[:-2] in _FREE_STEMS:
         return False
     return _word_shape(word)
 
@@ -2778,6 +3389,109 @@ _TEMPLATE_MUTATIONS += tuple(
             "M1D J0URNEY", "3idjourney", "0id journey",
         )
     ]
+)
+
+
+# --- B4-5-R2-R1-R2-R1-R1/R2 families (review
+# 6410338496, fix list 7840204923): junk-stem cover
+# escapes and x-attached/doubled cover escapes.
+# Generated whole from the stem table the predicate
+# itself reads: every free word / prefix stem x
+# id/oid/aid x spaced/glued, named stems in every view
+# (rot13 / base64 / hex / template / nested / filename)
+# and journey inflections, plus attachment forms
+# (ordinary word + x/s, doubled ordinary word, free
+# word + ordinary word) generated the same way. ---
+_JUNK_STEMS = (
+    "test", "hello", "junk", "super", "mega", "ultra",
+    "hyper", "photo", "image", "world", "user", "data",
+    "token", "session", "pseudo", "quasi", "counter",
+    "extra", "micro", "macro", "mini", "maxi", "omni",
+    "poly", "mono", "auto", "tele", "audio", "cyber",
+    "meta", "neo", "retro", "anti", "pre", "non",
+    "over", "under", "banana", "computer", "table",
+    "house", "water", "garden", "market", "school",
+    "window", "story", "music", "camera", "money",
+    "product", "service", "system", "network",
+    "server", "client", "screen", "apple", "orange",
+    "tiger", "elephant", "monkey", "horse", "flower",
+    "river", "ocean", "mountain", "forest", "island",
+    "desert", "cloud", "storm", "summer", "winter",
+    "people", "family", "teacher", "student", "doctor",
+    "camel", "lemur", "hippo",
+)
+_ATTACHMENT = tuple(
+    f"{word}{junk}id{sep}journey"
+    for word in (
+        "valid", "acid", "braid", "grid", "hybrid",
+        "candid", "pyramid", "squid", "orchid", "lipid",
+    )
+    for junk in ("x", "s", "xx", "z")
+    for sep in (" ", "")
+) + tuple(
+    f"{prefix}{word}id{sep}journey"
+    for prefix in ("x", "the", "my", "an", "a")
+    for word in ("acid", "valid", "braid", "grid")
+    for sep in (" ", "")
+) + tuple(
+    f"{word}{word}id{sep}journey"
+    for word in ("acid", "braid", "grid", "valid", "squid")
+    for sep in (" ", "")
+) + (
+    "validxid journey", "validsid journey",
+    "acidxid journey", "xacidid journey",
+    "theacidid journey", "myacidid journey",
+    "anacidid journey", "acidacidid journey",
+    "braidbraidid journey", "gridgridid journey",
+    "t3stid journey", "h3lloid journey",
+    "sup3rid journey", "grfgvq journey",
+    "testid journeying", "testid journeyman",
+    "helloid journeys", "userid journeyed",
+)
+
+_TEMPLATE_MUTATIONS += tuple(
+    [
+        ("image.json", f"{stem}{tail}{sep}journey".encode())
+        for stem in _JUNK_STEMS
+        for tail in ("id", "oid", "aid")
+        for sep in (" ", "")
+    ]
+    + [
+        ("image.json", raw)
+        for stem in _JUNK_STEMS[:38]
+        for tail in ("id", "oid", "aid")
+        for word in (
+            f"{stem}{tail} journey",
+            f"{stem}{tail}journey",
+            f"{stem}{tail} journeying",
+            f"{stem}{tail} journeyman",
+        )
+        for raw in (
+            codecs.decode(word, "rot13").encode(),
+            base64.b64encode(word.encode()),
+            word.encode().hex().encode(),
+            json.dumps({"x": word}).encode(),
+            json.dumps({"a": {"b": word}}).encode(),
+        )
+    ]
+    + [
+        (f"{stem}{tail} journey.json", b"{}")
+        for stem in _JUNK_STEMS[:38]
+        for tail in ("id", "oid", "aid")
+    ]
+    + [
+        ("image.json", raw)
+        for word in _ATTACHMENT
+        for raw in (
+            word.encode(),
+            codecs.decode(word, "rot13").encode(),
+            base64.b64encode(word.encode()),
+            word.encode().hex().encode(),
+            json.dumps({"x": word}).encode(),
+            json.dumps({"a": {"b": word}}).encode(),
+        )
+    ]
+    + [(word + ".json", b"{}") for word in _ATTACHMENT[:20]]
 )
 
 
