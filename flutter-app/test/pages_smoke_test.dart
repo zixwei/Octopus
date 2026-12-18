@@ -1060,22 +1060,25 @@ void main() {
     expect(find.text('test-vendor'), findsOneWidget);
     expect(find.text('conn-1'), findsOneWidget);
     expect(find.text('REST'), findsOneWidget);
-    expect(find.text('新建连接器'), findsOneWidget);
+    expect(find.text('新建工具'), findsOneWidget);
     // 展开详情行: protocol 与 endpoint。
     await tester.tap(find.text('test-vendor'));
     await tester.pump();
     expect(find.text('https://example.invalid/v1'), findsOneWidget);
   });
 
-  testWidgets('新建连接器: 中文标签, 高级选项默认折叠, 只填必填可提交', (WidgetTester tester) async {
+  testWidgets('新建工具: 中文标签, 高级选项默认折叠, 只填必填可提交', (WidgetTester tester) async {
     final _CreateConnectorFakeApiClient client =
         _CreateConnectorFakeApiClient();
     await tester.pumpWidget(_wrap(const ConnectorsPage(), client));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
-    await tester.tap(find.text('新建连接器'));
+    await tester.tap(find.text('新建工具'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
+    // B1 回归 (#330 复审): 对话框标题与入口同为工具, 无连接器文案。
+    expect(find.text('新建工具'), findsNWidgets(2));
+    expect(find.textContaining('连接器'), findsNothing);
     expect(find.text('名称 *'), findsOneWidget);
     expect(find.text('厂商 *'), findsOneWidget);
     expect(find.text('类型 *'), findsOneWidget);

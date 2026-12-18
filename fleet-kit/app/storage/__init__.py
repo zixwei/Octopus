@@ -89,7 +89,14 @@ CREATE TABLE IF NOT EXISTS agents (
     reconnect_count INTEGER NOT NULL DEFAULT 0,
     last_reconnect_at TEXT,
     last_disconnect_reason TEXT,
-    last_reconnect_event_id TEXT
+    last_reconnect_event_id TEXT,
+    -- Member self-report (2026-12-18 merged nav): runtime location
+    -- ('cloud' resident / 'local') and the member's own model. Octopus
+    -- supports no model itself; these are display attributes only,
+    -- '' = not reported. Additive: old clients never send them.
+    runtime_location TEXT NOT NULL DEFAULT '',
+    model_name TEXT NOT NULL DEFAULT '',
+    model_provider TEXT NOT NULL DEFAULT ''
 );
 -- Per-episode reconnect dedupe (F1): every counted recovery event id,
 -- not just the last one -- a retry of an older episode arriving after
@@ -1333,6 +1340,12 @@ def init_db() -> None:
             conn.execute(
                 "ALTER TABLE agents ADD COLUMN disconnected_at TEXT"
             )
+        for _col in ("runtime_location", "model_name", "model_provider"):
+            if _col not in cols:
+                conn.execute(
+                    f"ALTER TABLE agents ADD COLUMN {_col} "
+                    "TEXT NOT NULL DEFAULT ''"
+                )
         # Migrate older tasks tables (no creator column). NULL = created
         # with a tenant/admin credential.
         task_cols = {
@@ -2674,7 +2687,8 @@ def unconsume_approval(approval_id):
 
 def record_agent_heartbeat(agent_id, last_seen_at, tenant_id=None,
                            reconnected=False, disconnect_reason=None,
-                           reconnect_event_id=None):
+                           reconnect_event_id=None, runtime_location=None,
+                           model_name=None, model_provider=None):
     """One heartbeat write. A reconnect recovery increments the ledger
     exactly once per disconnect event: the client retries the recovery
     report until it lands, carrying the same event id, and only an id
@@ -2734,6 +2748,23 @@ def record_agent_heartbeat(agent_id, last_seen_at, tenant_id=None,
                 "UPDATE agents SET last_seen_at = ? "
                 "WHERE agent_id = ? AND tenant_id = ?",
                 (last_seen_at, agent_id, tenant_id),
+            )
+        # Member self-report rides the heartbeat; only fields actually
+        # sent change, empty/invalid values never clear a prior report.
+        _sets, _params = [], []
+        if runtime_location in ("cloud", "local"):
+            _sets.append("runtime_location = ?")
+            _params.append(runtime_location)
+        for _col, _val in (("model_name", model_name),
+                           ("model_provider", model_provider)):
+            if isinstance(_val, str) and _val.strip():
+                _sets.append(f"{_col} = ?")
+                _params.append(_val.strip()[:120])
+        if _sets and cur.rowcount > 0:
+            _scope = "agent_id = ?" + (" AND tenant_id = ?" if tenant_id else "")
+            conn.execute(
+                f"UPDATE agents SET {', '.join(_sets)} WHERE {_scope}",
+                _params + [agent_id] + ([tenant_id] if tenant_id else []),
             )
         conn.commit()
         return cur.rowcount > 0

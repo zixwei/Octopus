@@ -4553,7 +4553,7 @@ class CustomConnectorStore {
   }) async {
     final String trimmedName = name.trim();
     if (trimmedName.isEmpty) {
-      throw ThirdPartyConnectException(tr('请先填连接器名称'));
+      throw ThirdPartyConnectException(tr('请先填工具名称'));
     }
     if (iconBase64 != null && iconBase64.length > maxIconBase64Length) {
       throw ThirdPartyConnectException(tr('图标图片太大了, 换一张小一点的'));
@@ -4603,7 +4603,7 @@ class CustomConnectorStore {
     final List<CustomConnector> defs = await list();
     final int index = defs.indexWhere((CustomConnector d) => d.id == id);
     if (index < 0) {
-      throw ThirdPartyConnectException(tr('这个自定义连接器不存在了'));
+      throw ThirdPartyConnectException(tr('这个自定义工具不存在了'));
     }
     final String accountId =
         'acct-${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}';

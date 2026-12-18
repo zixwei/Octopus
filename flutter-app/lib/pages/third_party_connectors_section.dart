@@ -215,14 +215,14 @@ class _ThirdPartyConnectorsSectionState
             children: <Widget>[
               Expanded(
                 child: Text(
-                  tr('自定义连接器'),
+                  tr('自定义工具'),
                   style: Theme.of(context).textTheme.titleSmall,
                 ),
               ),
               OutlinedButton.icon(
                 onPressed: _addCustom,
                 icon: const Icon(Icons.add, size: 18),
-                label: Text(tr('新建自定义连接器')),
+                label: Text(tr('新建自定义工具')),
               ),
             ],
           ),
@@ -236,7 +236,7 @@ class _ThirdPartyConnectorsSectionState
           const SizedBox(height: 12),
           if (_custom.isEmpty)
             Text(
-              tr('还没有自定义连接器'),
+              tr('还没有自定义工具'),
               style: Theme.of(context).textTheme.bodySmall?.copyWith(
                 color: Theme.of(context).colorScheme.onSurfaceVariant,
               ),
@@ -356,7 +356,7 @@ class _ThirdPartyConnectorsSectionState
       builder: (BuildContext dialogContext) {
         return AlertDialog(
           title: Text(trf('删除 {0}', <Object?>[custom.name])),
-          content: Text(tr('删除后这个自定义连接器和存在这台电脑上的密钥都会删掉。')),
+          content: Text(tr('删除后这个自定义工具和存在这台电脑上的密钥都会删掉。')),
           actions: <Widget>[
             TextButton(
               onPressed: () => Navigator.of(dialogContext).pop(false),
@@ -728,7 +728,7 @@ class _CustomCard extends StatelessWidget {
       if (custom.description.isNotEmpty) custom.description,
       if (custom.baseUrl.isNotEmpty) custom.baseUrl,
     ];
-    return parts.isEmpty ? tr('自定义连接器') : parts.join(' · ');
+    return parts.isEmpty ? tr('自定义工具') : parts.join(' · ');
   }
 
   String get _statusLabel {
@@ -891,7 +891,7 @@ class _CustomConnectorDialogState extends State<_CustomConnectorDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      title: Text(tr('新建自定义连接器')),
+      title: Text(tr('新建自定义工具')),
       content: SizedBox(
         width: 440,
         child: Form(
@@ -932,7 +932,7 @@ class _CustomConnectorDialogState extends State<_CustomConnectorDialog> {
                   decoration: InputDecoration(labelText: tr('名称')),
                   validator: (String? value) =>
                       (value == null || value.trim().isEmpty)
-                      ? tr('请先填连接器名称')
+                      ? tr('请先填工具名称')
                       : null,
                 ),
                 const SizedBox(height: 12),

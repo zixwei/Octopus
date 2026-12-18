@@ -336,7 +336,8 @@ void main() {
 
     await tester.pumpWidget(_wrap(const AdminHubPage(), api));
     await tester.pump(const Duration(milliseconds: 200));
-    expect(find.text('连接器'), findsAtLeastNWidgets(1));
+    expect(find.text('工具'), findsAtLeastNWidgets(1));
+    expect(find.text('连接器'), findsNothing);
     expect(find.text('预算'), findsOneWidget);
     expect(find.text('密钥库'), findsOneWidget);
   });

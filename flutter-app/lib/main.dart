@@ -32,7 +32,6 @@ import 'core/window_bounds.dart';
 import 'pages/agents_page.dart';
 import 'pages/approvals_page.dart';
 import 'pages/login_page.dart';
-import 'pages/memory_page.dart';
 import 'pages/search_page.dart';
 import 'pages/skillpedia_page.dart';
 import 'pages/workspace_hubs.dart';
@@ -1180,9 +1179,11 @@ class _MainShellState extends ConsumerState<MainShell> {
     _NavEntry(label: 'Skillpedia', icon: Icons.menu_book_outlined,
         assetIcon: 'assets/skillpedia-ball.png'),
     _NavEntry(label: tr('资源'), icon: Icons.folder_copy_outlined),
-    _NavEntry(label: tr('连接器'), icon: Icons.electrical_services_outlined),
-    _NavEntry(label: tr('搜索'), icon: Icons.search),
-    _NavEntry(label: tr('记忆'), icon: Icons.menu_book_outlined),
+    // 合并版导航 (2026-12-18 用户定): 主页只剩 6 个入口。队员
+    // 名单管理并入工作台, 连接器改名工具 (工具不会回复, 只能被
+    // 队员调用), 不设模型入口 (Octopus 不支持任何模型, 模型是
+    // 队员属性), 搜索走顶栏, 记忆在资源页签里。
+    _NavEntry(label: tr('工具'), icon: Icons.electrical_services_outlined),
   ];
 
   late int _selectedIndex;
@@ -1225,6 +1226,7 @@ class _MainShellState extends ConsumerState<MainShell> {
         _selectedIndex = 4;
         _assetsInitialTab = 0;
       case 'connectors':
+      case 'tools':
         _selectedIndex = 5;
         _adminInitialTab = 0;
       case 'budget':
@@ -1235,9 +1237,12 @@ class _MainShellState extends ConsumerState<MainShell> {
         _selectedIndex = 5;
         _adminInitialTab = 2;
       case 'search':
-        _selectedIndex = 6;
+        // 搜索入口已砍, 全局搜索在顶栏; 旧偏好落回工作台。
+        _selectedIndex = 0;
       case 'memory':
-        _selectedIndex = 7;
+        // 记忆入口已砍, 记忆在资源页签里。
+        _selectedIndex = 4;
+        _assetsInitialTab = 1;
       default:
         _selectedIndex = 0;
     }
@@ -1479,12 +1484,8 @@ class _MainShellState extends ConsumerState<MainShell> {
       page = const SkillpediaPage();
     } else if (_selectedIndex == 4) {
       page = AssetsHubPage(initialTab: _assetsInitialTab);
-    } else if (_selectedIndex == 5) {
-      page = AdminHubPage(initialTab: _adminInitialTab);
-    } else if (_selectedIndex == 6) {
-      page = const SearchPage();
     } else {
-      page = const MemoryPage();
+      page = AdminHubPage(initialTab: _adminInitialTab);
     }
     return Scaffold(
       backgroundColor: Colors.transparent,
@@ -1543,22 +1544,25 @@ class _MainShellState extends ConsumerState<MainShell> {
                           key: const Key('memory-button'),
                           tooltip: tr('共享记忆库'),
                           iconSize: 20,
-                          color: _selectedIndex == _entries.length - 1
+                          color: _selectedIndex == 4 &&
+                                  _assetsInitialTab == 1
                               ? AppColors.accent
                               : null,
-                          onPressed: () => setState(
-                              () => _selectedIndex = _entries.length - 1),
+                          onPressed: () => setState(() {
+                            _selectedIndex = 4;
+                            _assetsInitialTab = 1;
+                          }),
                           icon: const Icon(Icons.menu_book_outlined),
                         ),
                         IconButton(
                           key: const Key('global-search-button'),
                           tooltip: tr('全局搜索'),
                           iconSize: 20,
-                          color: _selectedIndex == _entries.length - 2
-                              ? AppColors.accent
-                              : null,
-                          onPressed: () => setState(
-                              () => _selectedIndex = _entries.length - 2),
+                          onPressed: () => Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => const SearchPage(),
+                            ),
+                          ),
                           icon: const Icon(Icons.search),
                         ),
                       ],
@@ -1573,16 +1577,12 @@ class _MainShellState extends ConsumerState<MainShell> {
                       // 放宽到 Hub 状态文字能完整显示, 不截断成省略号。
                       minWidth: 92,
                       backgroundColor: Colors.transparent,
-                      // 最后两项 (搜索/记忆) 不进左侧栏, 入口在顶栏 (见上);
-                      // 停在搜索页时左侧栏无选中项。
-                      selectedIndex: _selectedIndex < _entries.length - 2
-                          ? _selectedIndex
-                          : null,
+                      selectedIndex: _selectedIndex,
                       onDestinationSelected: (int i) =>
                           setState(() => _selectedIndex = i),
                       labelType: NavigationRailLabelType.all,
                       destinations: <NavigationRailDestination>[
-                        for (int i = 0; i < _entries.length - 2; i++)
+                        for (int i = 0; i < _entries.length; i++)
                           NavigationRailDestination(
                             icon: i == _approvalsNavIndex && _pendingCount > 0
                                 ? Badge(
@@ -2860,7 +2860,7 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
                         MapEntry<String, String>('secrets', tr('密钥库')),
                         MapEntry<String, String>('skillpedia', 'Skillpedia'),
                         MapEntry<String, String>('files', tr('文件')),
-                        MapEntry<String, String>('search', tr('搜索')),
+                        MapEntry<String, String>('tools', tr('工具')),
                       ]),
                       _switch(tr('恢复上次会话'), 'restoreLastSession'),
                       _switch(tr('桌面通知'), 'desktopNotifications'),
