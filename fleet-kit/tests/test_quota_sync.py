@@ -1288,3 +1288,197 @@ def test_b4r46_r50_residuals(client):
     assert r.status_code == 200, r.text
     for ref in leaked:
         assert ref not in r.text
+
+
+def test_b4r51_r57_residuals(client):
+    # Review 6407937905 B4-R51..R57 (list 7836276342): every
+    # named variant plus generated siblings, legit controls
+    # with zero false blocks, read path same matcher. Fixes
+    # live in the canonicalization layer: dictionary/stem/
+    # morphology cover is judged by separated/glued tail
+    # shape, base64 neighborhood (insertion/transposition,
+    # -/_ dual alphabet) is judged before benign cover,
+    # prose filler/is binding binds any value shape while
+    # unbound descriptive phrases pass by structure, and
+    # descriptive cover runs across encoded seeds.
+    import base64 as _b64
+
+    def enc(text):
+        return _b64.b64encode(text.encode()).decode()
+
+    refs = [
+        # R51: dictionary segment + separated entropy tail.
+        "passiflora-xqzwkjmp", "tokenistic-xqzwkjmp",
+        "secretive-kqztvbnm", "tokenize-9f3k2m",
+        "passiflora-9f3k2m8x", "monkey-xqzwkjmp",
+        "compass-xqzwkjmp", "author-xqzwkjmp",
+        "passport-xqzwkjmp", "keynote-xqzwkjmp",
+        # R52: base64 insertion/transposition/hyphen-split.
+        "cGFzcQ3dvcmQgYmFuYW5h", "cGFzcQQ3dvcmQgYmFuYW5h",
+        "cGFzcd3vcmQgYmFuYW5h", "aHVu-dGVy-Mg",
+        # R54: descriptive compound weak tail.
+        "password-vault-banana",
+        # R55: dictionary/weak word + glued digit tail.
+        "monkey12345678", "compass12345678",
+        "spindle12345678", "spinal12345678",
+        "secrecy12345678", "donkey12345678",
+        "hunter12345678", "banana12345678",
+    ]
+    # R51/R55 generated siblings: dictionary word x entropy
+    # tail / glued digit tail.
+    for word in ("passiflora", "tokenistic", "secretive",
+                 "tokenize", "monkey", "compass", "author",
+                 "passport", "keynote", "donkey", "turkey",
+                 "keyboard", "secretary", "tokenizer",
+                 "passion", "spinach", "opinion", "pineapple"):
+        for tail in ("xqzwkjmp", "kqztvbnm", "9f3k2m8x",
+                     "a1b2c3d4"):
+            refs.append(f"{word}-{tail}")
+    for word in ("monkey", "compass", "spindle", "spinal",
+                 "secrecy", "donkey", "hunter", "banana",
+                 "mango", "zebra", "dragon", "sunshine",
+                 "turkey", "passport", "author"):
+        refs.append(word + "12345678")
+        refs.append(word + "1234")
+    # R52 generated siblings: insertion/transposition/split
+    # over payloads and positions.
+    for payload in ("password banana", "token hunter2",
+                    "secret mango", "hunter2"):
+        token = enc(payload).rstrip("=")
+        for pos in (2, 5, 8):
+            if pos < len(token):
+                refs.append(token[:pos] + "Q" + token[pos:])
+                refs.append(token[:pos] + "QQ" + token[pos:])
+                refs.append(token[:pos] + token[pos + 1]
+                            + token[pos] + token[pos + 2:])
+        refs.append(token[:4] + "-" + token[4:8]
+                    + "-" + token[8:])
+        refs.append(token[:4] + "_" + token[4:])
+    # R54 generated siblings: compound x weak tail.
+    for subject, desc in (("password", "vault"),
+                          ("key", "rotation"),
+                          ("secret", "scanning"),
+                          ("token", "budget"),
+                          ("password", "manager"),
+                          ("secret", "santa")):
+        for tail in ("banana", "mango", "zebra", "dragon",
+                     "sunshine", "pudding", "garden",
+                     "xqzwkjmp"):
+            refs.append(f"{subject}-{desc}-{tail}")
+    refs += ["&#x70;assword-banana-12345678",
+             "&#x74;oken-xqzwkjmp", "keychain-xqzwkjmp",
+             "passway-xqzwkjmp"]
+    rows = [_row("fast", 0.5, account_ref=r) for r in refs]
+    # R53: prose filler/is binding binds any value shape.
+    notes = [
+        "secret value pudding ok", "secret value garden",
+        "secret value jelly", "secret value family",
+        "token value lovely", "secret value bucket",
+        "password value banner", "secret value kingly",
+        "password value wedding", "secret value is garden",
+        "password is pudding", "secret value on banana",
+        "password value on mango", "pass-word banana ok",
+        "pin number is 1234", "password policy is banana",
+        "secret notes hunter2",
+    ]
+    for subject in ("secret", "password", "token",
+                    "credential", "api key"):
+        for filler in ("value", "code", "word", "thing",
+                       "field"):
+            for value in ("garden", "jelly", "family",
+                          "lovely", "banner", "wedding",
+                          "pudding", "banana", "mango"):
+                notes.append(f"{subject} {filler} {value}")
+                notes.append(f"{subject} {filler} is {value}")
+                notes.append(f"{subject} {filler} on {value}")
+        for value in ("pudding", "garden", "jelly", "banana"):
+            notes.append(f"{subject} is {value}")
+    notes += ["pass-word mango ok", "pass word banana ok",
+              "api-key banana ok"]
+    for note in notes:
+        rows.append(_row("fast", 0.5, note=note))
+    for i in range(0, len(rows), 100):
+        out = quota_sync.sync("tenant-a", rows[i:i + 100])
+        assert out["synced"] == 0, out
+        assert len(out["rejected"]) == len(rows[i:i + 100]), out
+    # Legit controls: sequential/numeric/descriptive tails,
+    # morphology compounds, encoded descriptive compounds,
+    # benign base64 whole and prose-embedded.
+    good = [
+        "passiflora-abcdefgh", "monkey-abcdefgh",
+        "passiflora-12345678", "key-rotation-secret",
+        "&#x70;assword-policy-12345678",
+        "%26%23x70assword-policy-12345678",
+        "&#x74;oken-budget-12345678",
+        "&#115;ecret-scanning-12345678",
+        "keychain12345678", "passway-12345678",
+        "keydown-12345678", "account12345678",
+        "customer12345678", "production12345678",
+        "credentials12345678", "bearertoken12345678",
+        "see YXV0aCBsYXRlbmN5IGltcHJvdmVk here",
+    ]
+    for word in ("keychain", "keyboard", "keynote",
+                 "keystone", "passway", "keydown", "passage",
+                 "keyring", "keypad", "keyhole"):
+        good.append(word + "12345678")
+        good.append(word + "-12345678")
+    for subject, desc in (("password", "vault"),
+                          ("key", "rotation"),
+                          ("secret", "scanning"),
+                          ("token", "budget"),
+                          ("password", "manager"),
+                          ("secret", "santa")):
+        for tail in ("12345678", "report", "schedule",
+                     "secret", "note"):
+            good.append(f"{subject}-{desc}-{tail}")
+    benign_prose = [
+        "auth latency improved", "cookie consent banner text",
+        "password strength meter", "token budget report ready",
+        "secret garden party notes", "key settings page open",
+    ]
+    good += [enc(p) for p in benign_prose]
+    good += ["see " + enc(p) + " here" for p in benign_prose]
+    good_rows = [_row("fast", 0.5, account_ref=g) for g in good]
+    for i in range(0, len(good_rows), 100):
+        out = quota_sync.sync("tenant-a", good_rows[i:i + 100])
+        assert out["synced"] == len(good_rows[i:i + 100]), out
+    # R56: descriptive prose notes accept by structure.
+    for note in (
+            "token usage report ready",
+            "password reset link sent", "key settings page",
+            "auth support ticket",
+            "password is expired please reset",
+            "auth failed twice today", "auth queue depth",
+            "password strength meter",
+            "password will expire soon",
+            "session timeout is 30 minutes",
+            "password length is 12", "token count is 42",
+            "token count is 5000", "secret version is 3",
+            "auth latency is 120ms",
+            "password reset email sent",
+            "token audience mismatch",
+            "token signing ceremony", "secret garden party",
+            "password recipe book",
+            "secret scanning on mango",
+            "secret notes on pudding",
+            "password policy for banana",
+            "cookie consent banner text",
+            "auth flow diagram ready",
+            "token signing ceremony notes",
+            "password policy document updated",
+            "secret inventory report",
+            "key rotation schedule posted",
+            "session cookie settings page"):
+        out = quota_sync.sync(
+            "tenant-a", [_row("fast", 0.5, note=note)])
+        assert out["synced"] == 1, (note, out)
+    # Read path: direct-inserted R51/R52/R55 forms redact.
+    leaked = ["passiflora-xqzwkjmp", "monkey12345678",
+              "cGFzcQ3dvcmQgYmFuYW5h", "aHVu-dGVy-Mg",
+              "password-vault-banana"]
+    for ref in leaked:
+        _insert_raw(ref, 0.5)
+    r = client.get("/dispatch/quota", headers=ADMIN)
+    assert r.status_code == 200, r.text
+    for ref in leaked:
+        assert ref not in r.text

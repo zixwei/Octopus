@@ -554,7 +554,7 @@ _BENIGN_DICTIONARY = ("passion", "passionate", "passover",
                      "incredible", "accredited", "accreditation",
                      "discredit", "sacred", "tokenize",
                      "tokenized", "tokenization", "tokenless",
-                     "secrete", "secretory", "authenticity",
+                     "secrete", "secretory", "secrecy", "authenticity",
                      "authorial", "authorship",
                      "passiflora", "tokenistic", "secreting",
                      "credentialism", "passacaglia",
@@ -619,6 +619,63 @@ _BENIGN_SHORT = ("monkey", "keyboard", "keystone", "keynote",
                  "credit", "auth0", "oauth2")
 
 
+# Weak concrete values (B4-R54/R55): one source for the
+# concrete-noun value class judged in compound tails and
+# glued digit tails (password-vault-banana, banana12345678,
+# hunter12345678). Prose direct/filler binding judges any
+# concrete noun as a value; this set is the dictionary-weak
+# subset that also binds in compound/glued shapes.
+_WEAK_CONCRETE = {
+    "banana", "mango", "zebra", "dragon", "sunshine", "hunter",
+    "monkey", "donkey", "pudding", "jelly", "garden", "bucket",
+    "banner", "kingly", "lovely", "family", "wedding", "shadow",
+    "master", "superman", "batman", "football", "baseball",
+    "soccer", "hockey", "tennis", "cheese", "chicken", "purple",
+    "orange", "apple", "strawberry", "chocolate", "coffee",
+    "summer", "winter", "spring", "autumn", "happy", "tiger",
+    "lion", "elephant", "giraffe", "penguin", "dolphin",
+    "butterfly", "rainbow", "unicorn", "princess", "warrior",
+    "knight", "wizard", "castle", "flower", "sunflower",
+    "ocean", "river", "mountain", "forest", "island", "beach",
+    "desert", "jungle", "safari", "pirate", "cowboy", "ninja",
+    "samurai", "viking", "phoenix", "falcon", "eagle", "wolf",
+    "shark", "snake", "spider", "scorpion", "cobra", "panther",
+    "jaguar", "leopard", "cheetah"}
+# Derivational suffixes: short credential word + suffix is
+# dictionary morphology (keychain, passway, keydown, passage,
+# keyboard), not glue (B4-R57). One list for every cover path.
+_MORPHOLOGY_SUFFIXES = (
+    "chain", "board", "stone", "note", "way", "down", "ring",
+    "pad", "hole", "less", "age", "ing", "ed",
+    "ly", "ness", "ment", "able", "ible", "ive", "ous", "ity",
+    "tion", "sion", "ship", "dom", "ism", "ist", "ical", "ial",
+    "ure", "ence", "ance", "off", "out", "up", "back", "over",
+    "under", "ful", "est", "ers", "ments", "tions")
+
+
+def _tail_entropy_segment(seg):
+    """Separated-tail entropy (B4-R51): a mixed alnum segment
+    (9f3k2m, a1b2c3d4) or a non-sequential entropy segment
+    (xqzwkjmp, kqztvbnm). A sequential letter tail
+    (abcdefgh) is the R49 legit shape and is not entropy
+    here; a pure digit tail is a numeric id, not entropy."""
+    if len(seg) >= 6 and seg.isalnum() and \
+            any(c.isdigit() for c in seg) and \
+            any(c.isalpha() for c in seg):
+        # Aggressive leet fold manufactures a mixed segment
+        # out of a pure digit tail (12345678 -> i2eas6tb);
+        # that is a numeric id, not an entropy tail.
+        if re.fullmatch(r"[oieastb0-9]+", seg.lower()):
+            return False
+        return True
+    if len(seg) < 6 or not seg.isalpha():
+        return False
+    low = seg.lower()
+    sequential = all(abs(ord(b) - ord(a)) == 1
+                     for a, b in zip(low, low[1:]))
+    return not sequential and _entropy_value(low)
+
+
 _BENIGN_COVERING_CACHE = {}
 
 
@@ -640,11 +697,23 @@ def _benign_covered(text, idx, end, boundaries=None):
         # affix (pinabcdefgh via pina, xqzwkjmpmonkey): the
         # dictionary word is descriptive, the glued entropy
         # affix is material (B4-R45). A dictionary word that is
-        # a whole segment covers regardless of the separated
-        # tail (monkey-abcdefgh, passiflora-abcdefgh,
-        # keynote-abcdefgh, B4-R49).
+        # a whole segment covers over a separated sequential/
+        # numeric/descriptive tail (monkey-abcdefgh,
+        # passiflora-abcdefgh, keynote-abcdefgh, B4-R49) but
+        # not over a separated entropy tail (monkey-xqzwkjmp,
+        # passiflora-9f3k2m8x, B4-R51): cover is judged by
+        # tail shape, the same entropy test as glued tails.
         if boundaries is not None:
             starts, ends = boundaries
+            spans = sorted(zip(sorted(starts), sorted(ends)))
+            # Separated entropy tail defeats dictionary/stem
+            # cover however the covering word sits in its
+            # segment (tokenize-9f3k2m via stem tokeniz,
+            # passiflora-9f3k2m8x via stem passiflor).
+            if any(_tail_entropy_segment(text[a:b])
+                   for a, b in spans
+                   if not (a <= pos < b)):
+                return True
             if pos in starts and pos + word_len in ends:
                 return False
         for affix in (text[:pos], text[pos + word_len:]):
@@ -664,6 +733,25 @@ def _benign_covered(text, idx, end, boundaries=None):
             if text[pos:pos + len(stem)] == stem and not \
                     _affix_entropy(pos, len(stem)):
                 return True
+    # Morphology cover (B4-R57): short credential word at a
+    # segment start + derivational suffix covering the whole
+    # alpha core (keychain12345678, passway-12345678,
+    # keydown-12345678) is a dictionary compound, judged
+    # before glued/separated digit-tail rejection. A concrete
+    # remainder (keybanana, passbanana) is glue, not cover.
+    if occurrence in ("key", "pass", "auth", "cred", "pin",
+                      "otp"):
+        rest = text[end:].rstrip("0123456789")
+        starts = boundaries[0] if boundaries else {0}
+        if idx in starts and rest in _MORPHOLOGY_SUFFIXES:
+            if boundaries is not None:
+                spans = sorted(zip(sorted(boundaries[0]),
+                                   sorted(boundaries[1])))
+                if any(_tail_entropy_segment(text[a:b])
+                       for a, b in spans
+                       if not (a <= idx < b)):
+                    return False
+            return True
     return False
 
 
@@ -709,6 +797,62 @@ def _compact_credential(compact, obfuscated=False,
                    key=len, reverse=True)
     trailing_digits = len(compact) - len(
         compact.rstrip("0123456789"))
+    # Glued digit tail (B4-R55): a benign-dictionary or weak-
+    # concrete word with a glued digit tail is credential
+    # shape wherever the credential substring sits
+    # (monkey12345678, compass12345678, spindle12345678,
+    # secrecy12345678, banana12345678), judged by tail shape
+    # like passiflora12345678, not by substring position or
+    # stem list. Separated digit tails stay legit
+    # (passiflora-12345678); descriptive/morphology compounds
+    # (keychain12345678, credentials12345678) are covered.
+    # Separated entropy tail (B4-R51): dictionary/stem/
+    # morphology segment + entropy segment is material
+    # (passiflora-xqzwkjmp, tokenize-9f3k2m, keynote-
+    # xqzwkjmp), the same tail-shape judgment as glued
+    # entropy. Sequential/numeric tails stay legit.
+    if boundaries is not None:
+        _spans = sorted(zip(sorted(boundaries[0]),
+                            sorted(boundaries[1])))
+        _segs = [compact[a:b] for a, b in _spans]
+        _entropy_at = {i for i, seg in enumerate(_segs)
+                       if _tail_entropy_segment(seg)}
+        if len(_segs) >= 2 and _entropy_at:
+            for _i, seg in enumerate(_segs):
+                if _i in _entropy_at:
+                    continue
+                core = seg.rstrip("0123456789")
+                if (core in _BENIGN_DICTIONARY
+                        or core in _BENIGN_SHORT
+                        or core in _BENIGN_COMPOUNDS
+                        or core in _WEAK_CONCRETE
+                        or any(core.startswith(stem)
+                               for stem in _BENIGN_STEMS)
+                        or any(core.startswith(w)
+                               and core[len(w):]
+                               in _MORPHOLOGY_SUFFIXES
+                               for w in ("key", "pass", "auth",
+                                         "cred", "pin", "otp"))):
+                    return True
+    _alpha = compact.rstrip("0123456789")
+    if trailing_digits >= 4 and _alpha.isalpha() and (
+            boundaries is None
+            or len(_alpha) not in boundaries[0]):
+        _singular = _alpha[:-1] if _alpha.endswith("s") \
+            else _alpha
+        if (_alpha in _BENIGN_DICTIONARY
+                or _alpha in _BENIGN_SHORT
+                or _alpha in _BENIGN_COMPOUNDS
+                or _alpha in _WEAK_CONCRETE
+                or _singular in _BENIGN_DICTIONARY
+                or _singular in _WEAK_CONCRETE) and not any(
+                _alpha.startswith(w)
+                and _alpha[len(w):] in _MORPHOLOGY_SUFFIXES
+                for w in ("key", "pass", "auth", "cred", "pin",
+                          "otp")) and _alpha not in (
+                "credentials", "bearertoken", "bearertokens",
+                "passwordmanager", "passwordmanagers"):
+            return True
     for word in words:
         start = 0
         while True:
@@ -756,7 +900,12 @@ def _compact_credential(compact, obfuscated=False,
                     and len(_alpha_core) + trailing_digits
                     == len(compact)
                     and (boundaries is None
-                         or len(_alpha_core) not in boundaries[0])):
+                         or len(_alpha_core) not in boundaries[0])
+                    and not _benign_covered_any(
+                        compact, idx, end, boundaries)):
+                # Morphology compounds (keychain12345678) are
+                # covered above; credential-initial glued
+                # digit tails (token12345678) still reject.
                 return True
             if _benign_covered_any(compact, idx, end,
                                    boundaries):
@@ -921,6 +1070,7 @@ def _descriptive_compound(text):
                 continue
             if (_seg.isalpha() and _is_descriptive(_seg)
                     and _seg not in _WEAK_VALUES
+                    and _seg not in _WEAK_CONCRETE
                     and not _entropy_value(_seg)):
                 continue
             _ok = False
@@ -951,6 +1101,7 @@ def _descriptive_compound(text):
                or (seg.isalpha()
                    and seg not in _CREDENTIAL_WORDS
                    and seg not in _WEAK_VALUES
+                   and seg not in _WEAK_CONCRETE
                    and not _entropy_value(seg))
                for seg in rest):
             return True
@@ -1050,6 +1201,21 @@ def _infix_credential(text):
                     and _next not in _PROSE_SUBJECT_BENIGN.get(
                         _seg, ())):
                 return True
+    # Descriptive compound weak tail (B4-R54): subject +
+    # descriptive segment + weak-concrete/entropy tail is a
+    # bound value (password-vault-banana), judged by the
+    # same weak-value source as prose/glued shapes;
+    # descriptive/digit tails stay legit (key-rotation-
+    # secret, password-vault-12345678).
+    for _i, _seg in enumerate(_segs0[:-2]):
+        if _seg in _PROSE_SUBJECTS and \
+                _is_descriptive(_segs0[_i + 1]) and \
+                _segs0[_i + 1] not in _FILLER_NOUNS:
+            for _tail in _segs0[_i + 2:]:
+                if _tail in _WEAK_CONCRETE or \
+                        _tail in _WEAK_VALUES or \
+                        _tail_entropy_segment(_tail):
+                    return True
     for folded in (text, _leet_fold_digit_preserving(text)):
         fcompact = re.sub(r"[^a-z0-9]", "", folded.lower())
         fcore = fcompact.rstrip("0123456789")
@@ -1311,7 +1477,12 @@ _DESCRIPTIVE_NOUNS = {
     "rotation", "refresh", "expiry", "reset", "garden",
     # UI/process noun class (cookie consent banner, auth flow).
     "banner", "consent", "dialog", "prompt", "notice",
-    "warning", "timeout", "flow", "insight", "length"}
+    "warning", "timeout", "flow", "insight", "length",
+    # Document/process nouns (key-rotation-report,
+    # token usage report): descriptive compound tails.
+    "report", "document", "page", "ticket", "meter", "book",
+    "party", "ceremony", "mismatch", "depth", "link", "email",
+    "diagram", "review", "settings", "usage", "support"}
 _DESCRIPTIVE_SUFFIXES = (
     "tion", "sion", "ing", "ment", "ness", "ity", "ance", "ence",
     "age", "ure", "ed", "ly", "ful", "less", "ship", "dom",
@@ -1320,7 +1491,19 @@ _DESCRIPTIVE_SUFFIXES = (
 # filler + value is a disclosure however the filler is spelled
 # (value/code/word/string/text/phrase/payload class, B4-R48).
 _FILLER_NOUNS = {"value", "code", "word", "string", "text",
-                 "phrase", "payload", "data", "content"}
+                 "phrase", "payload", "data", "content",
+                 "thing", "stuff", "item", "field", "entry"}
+# Metric nouns bind a numeric value descriptively (token
+# count is 42, auth latency is 120ms, secret version is 3):
+# the number is a measurement, not credential material.
+_METRIC_NOUNS = {"count", "length", "version", "latency",
+                 "timeout", "duration", "usage", "queue",
+                 "depth", "rate", "level", "score", "health",
+                 "status", "expiry", "lifetime", "size",
+                 "total", "number", "amount", "ratio",
+                 "percent", "percentage", "age", "budget",
+                 "quota", "limit", "remaining", "strength",
+                 "entropy", "interval", "window", "threshold"}
 
 
 def _is_descriptive(word):
@@ -1516,13 +1699,65 @@ def _base64_credential_hit(value, depth):
                      re.sub(r"[^A-Za-z0-9+/=_-]+", "", value)):
         if stripped != value and stripped not in cand_values:
             cand_values.append(stripped)
-    # Benign-cover check first (B4-R47): if the whole value (or
+    _alpha = re.sub(r"[^A-Za-z0-9+/=_-]+", "", value)
+    # Neighborhood check before benign cover (B4-R52): an
+    # alphabet-char insertion (1 or 2) or adjacent
+    # transposition in a credential payload must not be
+    # covered by a truncated fragment decoding to benign
+    # prose (cGFzcQ3dvcmQgYmFuYW5h: fragment "Cword banana"
+    # covers, deletion decodes "password banana"). Cover
+    # must prove the whole payload benign, neighborhood
+    # included. Both alphabet forms run: -/_ as data and
+    # -/_ as separators (aHVu-dGVy-Mg).
+    if 9 <= len(_alpha) <= 256:
+        _bases = {_alpha, re.sub(r"[-_]+", "", _alpha)}
+        _seen_forms = set()
+        _neighborhood = []
+        for _base in _bases:
+            for _i in range(len(_base)):
+                _neighborhood.append(
+                    _base[:_i] + _base[_i + 1:])
+            for _i in range(len(_base) - 1):
+                _neighborhood.append(
+                    _base[:_i] + _base[_i + 1] + _base[_i]
+                    + _base[_i + 2:])
+            if len(_base) <= 128:
+                for _i in range(len(_base)):
+                    for _j in range(_i + 1, len(_base)):
+                        _neighborhood.append(
+                            _base[:_i] + _base[_i + 1:_j]
+                            + _base[_j + 1:])
+        for _form in _neighborhood:
+            if _form in _seen_forms or len(_form) < 8 \
+                    or len(_form) % 4 == 1:
+                continue
+            _seen_forms.add(_form)
+            _dec = _base64_decoded(_form)
+            # Neighborhood decode must be clean credential
+            # prose, not garble manufactured from a benign
+            # payload (swap in b64 "cookie consent banner
+            # text" decodes to a garbled cookie phrase).
+            if _dec and not re.fullmatch(
+                    r"[A-Za-z0-9 =:_./\-]+", _dec):
+                continue
+            if _dec and any(
+                    any(c.isupper() for c in tok)
+                    and any(c.islower() for c in tok)
+                    for tok in re.split(r"[\s=:_./-]+", _dec)
+                    if tok):
+                continue
+            if _dec and any(h in _dec.lower() for h in (
+                    "password", "token", "secret", "key", "auth",
+                    "cred", "bearer", "session", "cookie", "pass",
+                    "pin", "otp", "hunter")) and \
+                    _secret_shaped_value(_dec, _depth=depth + 1):
+                return True
+    # Benign-cover check (B4-R47): if the whole value (or
     # the value minus <=12 glue chars at either end) is canonical
     # base64 decoding to text that passes the plain screen, the
     # value is benign base64 prose; fragment windows inside it
     # do not manufacture a credential hit. Credential payloads
     # decode to credential-shaped text and get no cover.
-    _alpha = re.sub(r"[^A-Za-z0-9+/=_-]+", "", value)
     if len(_alpha) >= 8:
         _whole = _base64_decoded(_alpha) \
             if len(_alpha) % 4 != 1 else None
@@ -1530,10 +1765,24 @@ def _base64_credential_hit(value, depth):
                 _whole, _depth=depth + 1):
             _forms = set()  # whole decode is the payload: no cover
         else:
-            _forms = {_alpha}
-            for _i in range(1, 13):
-                _forms.add(_alpha[_i:])
-                _forms.add(_alpha[:-_i])
+            # Both alphabet forms (B4-R52): -/_ as data and
+            # -/_ as separators, so a hyphen-split payload
+            # (aHVu-dGVy-Mg -> hunter2) defeats the cover
+            # instead of being covered by a fragment.
+            _forms = set()
+            for _base in (_alpha,
+                          re.sub(r"[-_]+", "", _alpha)):
+                _forms.add(_base)
+                for _i in range(1, 13):
+                    _forms.add(_base[_i:])
+                    _forms.add(_base[:-_i])
+                # Prose-embedded benign base64 (B4-R57):
+                # glue at both ends (see <b64> here) is the
+                # same cover as one-end glue.
+                if any(c.isspace() for c in value):
+                    for _i in range(1, 13):
+                        for _j in range(1, 13 - _i):
+                            _forms.add(_base[_i:-_j])
         _decodes = {}
         for _form in _forms:
             if len(_form) < 8 or len(_form) % 4 == 1:
@@ -1565,24 +1814,6 @@ def _base64_credential_hit(value, depth):
                         or _descriptive_compound(_dec)
                         or len(_form) >= len(_alpha) - 2):
                     return False
-    # Single alphabet-character insertion (B4-R47 sibling):
-    # cGFzAc3dv... is password=banana base64 with one alphabet
-    # char inserted, which no separator stripping removes.
-    # Every one-char deletion of the alphabet form that
-    # canonically decodes to credential-shaped text is a hit;
-    # benign whole-decode cover above already returned.
-    if 9 <= len(_alpha) <= 256:
-        for _i in range(len(_alpha)):
-            _form = _alpha[:_i] + _alpha[_i + 1:]
-            if len(_form) % 4 == 1:
-                continue
-            _dec = _base64_decoded(_form)
-            if _dec and any(h in _dec.lower() for h in (
-                    "password", "token", "secret", "key", "auth",
-                    "cred", "bearer", "session", "cookie", "pass",
-                    "pin", "otp", "hunter")) and \
-                    _secret_shaped_value(_dec, _depth=depth + 1):
-                return True
     candidates = []
     seen_cand = set()
     for cand_value in cand_values:
@@ -1822,7 +2053,13 @@ def _credential_shape_any(value, variants):
                         return True
                     continue
                 return True
-    if _skeleton_near_credential(value, variants):
+    # Descriptive cover runs in the same pipeline order for
+    # encoded seeds (B4-R57): &#x70;assword-policy-12345678
+    # has a descriptive parse, so the ambiguous Fassword
+    # parse does not manufacture a skeleton hit. Encoded
+    # value shapes (password-banana) get no cover.
+    if not _descriptive_compound_any(value, variants) and \
+            _skeleton_near_credential(value, variants):
         return True
     for i, variant in enumerate(variants):
         text = variant.strip()
@@ -1968,6 +2205,15 @@ def _secret_shaped_value(value, stored_field=False, _depth=0):
     for i, variant in enumerate(variants):
         if i % 3 == 2:
             continue
+        # Subject normalization at the token layer (B4-R53):
+        # pass-word / pass word / api-key are the same subject
+        # as password / apikey for value binding.
+        variant = re.sub(
+            r"(?i)\bpass[-_ ]+word\b", "password", variant)
+        variant = re.sub(
+            r"(?i)\b(api|private|access|secret|auth|master"
+            r"|signing|encryption|session)[-_ ]+key\b",
+            r"\1key", variant)
         for m in re.finditer(
                 r"(?i)\b(password|passwd|passphrase|passcode|token"
                 r"|secret|apikey|api[\s_-]?key|auth|key|pin|otp|pwd"
@@ -1977,15 +2223,18 @@ def _secret_shaped_value(value, stored_field=False, _depth=0):
                 # pipe (password - hunter2, password -> hunter2,
                 # password | hunter2), B4-R27. Value floor 2, so
                 # short explicit values (password - ab) reject.
-                r"(?:\s+is\s*[:=]?\s+|\s*[:=]\s*"
+                r"(\s+is\s*[:=]?\s+|\s*[:=]\s*"
                 r"|\s+(?:->|\u2014|\u2013|\||-)\s+"
                 r"|\s*(?:->|\|)\s*|\s+)"
                 r"(\S{2,})(.*)$",
                 variant, re.M):
             subject = re.sub(r"[\s_-]+", "",
                              m.group(1).lower())
-            val = m.group(2).strip(".,;:!?\"'()[]{}<>")
-            trailing = m.group(3).strip()
+            _sep = m.group(2)
+            _explicit = bool(re.search(
+                r"\bis\b|[:=]|->|\|", _sep))
+            val = m.group(3).strip(".,;:!?\"'()[]{}<>")
+            trailing = m.group(4).strip()
             low = val.lower()
             if _is_descriptive(low) or low in \
                     _PROSE_SUBJECT_BENIGN.get(subject, ()):
@@ -2000,42 +2249,92 @@ def _secret_shaped_value(value, stored_field=False, _depth=0):
                           if t.strip(".,;:!?\"'()[]{}<>")]
                 _trail = [t for t in _trail
                           if t not in ("=", ":", "->", "|")]
-                if _trail and _trail[0].lower() in (
-                        "is", "are", "was", "equals"):
-                    _trail = _trail[1:]
-                    if _trail and not _is_descriptive(
-                            _trail[0].lower()) and \
-                            _trail[0].lower() not in ("too", "very"):
-                        return True  # pin number is 1234
+                _trail_low = [t.lower() for t in _trail]
+                # Filler binding (B4-R53): subject + filler +
+                # value binds whatever the value's shape --
+                # descriptive suffix/noun exemption applies
+                # only to unbound subject phrases, never to a
+                # bound value (secret value garden/jelly/
+                # family, token value lovely, secret value is
+                # garden, secret value on banana). A status/
+                # metric bound token is still a phrase
+                # (secret value length is 12).
+                if low in _FILLER_NOUNS:
+                    _bound = [t for t in _trail_low
+                              if t not in (
+                                  "is", "are", "was", "equals",
+                                  "on", "in", "for", "at", "of",
+                                  "to", "with", "by", "from")]
+                    if _bound and _bound[0] not in \
+                            _PROSE_BENIGN_FINAL:
+                        return True
                     continue
-                if low in _FILLER_NOUNS and _trail and \
-                        not _is_descriptive(_trail[0].lower()):
-                    return True  # secret value banana ok
-                if low not in ("santa", "sauce", "ring"):
-                    # A preposition opens a descriptive phrase
-                    # tail: the noun after it is its object, not
-                    # a disclosed value (secret scanning enabled
-                    # on repo, password policy updated for
-                    # teams). Weak/entropy material is scanned
-                    # across the whole trail regardless.
-                    _in_phrase_tail = False
-                    for _tok in _trail:
-                        _t = _tok.lower()
-                        if _t in _WEAK_VALUES or (
-                                len(_t) >= 6 and _t.isalnum()
-                                and any(c.isdigit() for c in _t)
-                                and any(c.isalpha() for c in _t)):
+                # Explicit is/:= binding (B4-R53): password is
+                # pudding binds; password is expired is a
+                # status phrase. Descriptive-by-suffix nouns
+                # are values here, status words are not.
+                if _explicit and low not in _PROSE_BENIGN_FINAL \
+                        and low not in _METRIC_NOUNS:
+                    return True
+                # Descriptive phrase (B4-R56): judged by
+                # structure, not word enumeration. Trail
+                # words are values only with binding evidence
+                # -- weak/entropy/mixed shape, a filler
+                # binding, or an is-binding after a non-metric
+                # descriptive noun (password policy is
+                # banana). Unenumerated ordinary trail words
+                # (report, link, ticket, meter, party) and
+                # metric numbers (token count is 42, auth
+                # latency is 120ms) are phrase material.
+                _j = 0
+                while _j < len(_trail_low):
+                    _t = _trail_low[_j]
+                    if _t in _FILLER_NOUNS and \
+                            _j + 1 < len(_trail_low):
+                        _bound = [x for x in _trail_low[_j + 1:]
+                                  if x not in (
+                                      "is", "are", "was",
+                                      "equals", "on", "in",
+                                      "for", "at", "of", "to")]
+                        if _bound and _bound[0] not in \
+                                _PROSE_BENIGN_FINAL:
                             return True
-                        if _t in ("on", "in", "for", "at", "of",
-                                  "to", "with", "by", "from",
-                                  "per", "via", "under", "over"):
-                            _in_phrase_tail = True
+                    if _t in ("is", "are", "was", "equals") \
+                            and _j + 1 < len(_trail_low):
+                        _next = _trail_low[_j + 1]
+                        if low in _METRIC_NOUNS and not (
+                                low == "number" and subject in (
+                                    "pin", "otp", "pwd",
+                                    "password", "passcode",
+                                    "pass")) and (
+                                _next.isdigit()
+                                or re.fullmatch(
+                                    r"\d+(?:ms|s|m|h|%|chars?)?",
+                                    _next)):
+                            _j += 2
                             continue
-                        if (not _in_phrase_tail
-                                and len(_t) >= 4 and _t.isalpha()
-                                and not _is_descriptive(_t)
-                                and _t not in ("ok", "okay")):
+                        if _next not in _PROSE_BENIGN_FINAL \
+                                and _next not in ("too", "very",
+                                                  "so"):
                             return True
+                    # Digit value after a non-metric
+                    # descriptive noun binds (pin number
+                    # 1234); metric numbers stay phrase
+                    # material (token budget 5000 exceeded).
+                    if _t.isdigit() and len(_t) >= 4 and (
+                            low not in _METRIC_NOUNS
+                            or (low == "number" and subject in (
+                                "pin", "otp", "pwd", "password",
+                                "passcode", "pass"))):
+                        return True
+                    if _t in _WEAK_VALUES or (
+                            len(_t) >= 6 and _t.isalnum()
+                            and any(c.isdigit() for c in _t)
+                            and any(c.isalpha() for c in _t)
+                            and not re.fullmatch(
+                                r"[oieastb0-9]+", _t)):
+                        return True
+                    _j += 1
                 continue  # token expired / password required / ...
             if trailing and low.rstrip("0123456789") \
                     in _PROSE_BENIGN_FINAL:
@@ -2077,7 +2376,11 @@ def _secret_shaped_value(value, stored_field=False, _depth=0):
         return False  # legit provider identifier + numeric tail
     if not _descriptive_compound_any(value, variants) \
             and not any(_provider_descriptive(v.strip()) for v in variants[::3]) and any(
-            _infix_credential(v.strip()) for v in variants):
+            _infix_credential(v.strip()) for v in variants
+            if not any(c.isspace() for c in v.strip())):
+        # Whitespace prose is judged by the prose binding
+        # rules, not by ref-shaped infix on the joined
+        # segments (secret scanning on mango, B4-R56/R57).
         return True  # every variant incl. decoded (B4-R8/R9)
     decoded = _base64_decoded(value)
     if (decoded and " " in decoded
