@@ -831,7 +831,7 @@ def _mj_compact(text):
     segments = []
     pending = 0
     segment = None
-    for ch in normalized.lower():
+    for ch in normalized.casefold():
         if ch.isspace():
             pending = 2
             segment = None
@@ -960,72 +960,185 @@ def _match_at(compact, i, target, j, wild=0, boundaries=None,
     )
 
 
-# Ordinary word segments whose tail is the id|journey seam
-# (B4-5-R2-R1-R1/R2): the pinned -id/-aid/-oid word family.
-# Cover is decided on the whole segment against this set --
-# never on a prefix heuristic, which cannot tell an ordinary
-# word tail (valid / hybrid / braid journey) from junk glued
-# to the token (abmidjourney, validmidjourney, themidjourney).
-_LEGAL_ID_SEGMENTS = frozenset((
-    "valid", "rapid", "solid", "timid", "pyramid", "amid",
-    "humid", "stupid", "lucid", "vivid", "candid", "squalid",
-    "invalid", "acid", "placid", "torrid", "florid", "morbid",
-    "sordid", "tepid", "vapid", "rigid", "frigid", "pallid",
-    "orchid", "hybrid", "squid", "braid", "plaid", "afraid",
-    "mermaid", "aid", "eid", "oid",
-    # Same family, extended: common -id/-aid/-oid words.
-    "kid", "bid", "did", "hid", "lid", "rid", "grid", "slid",
-    "skid", "quid", "void", "paid", "said", "laid", "druid",
-    "fluid", "splendid", "horrid", "intrepid", "insipid",
-    "limpid", "rancid", "fetid", "putrid", "turbid", "languid",
-    "pellucid", "android", "humanoid", "paranoid", "asteroid",
-    "devoid", "avoid", "cuboid", "ovoid", "rhomboid",
-    "trapezoid", "celluloid", "overpaid", "underpaid",
-    "unpaid", "repaid", "prepaid", "mislaid", "inlaid",
-    "overlaid", "unafraid", "handmaid", "milkmaid",
-    "bridesmaid",
+# Ordinary-word cover predicate (B4-5-R2-R1-R1/R2,
+# B4-5-R2-R1-R1-R1/R2, B4-5-R2-R1-R2-R1): cover is decided
+# once, in the normalisation layer, on the whole original
+# segment -- never on a prefix heuristic and never by
+# enumerating the ordinary words a reviewer happened to
+# name. English -id words are recognised by morphology:
+# -oid is a productive scientific suffix (alkaloid,
+# cannabinoid, parathyroid, any plausible stem + oid),
+# -aid forms compounds (postpaid, overlaid, bridesmaid),
+# longer -id adjectives/nouns follow ordinary English
+# word shape (vowel-bearing, legal consonant/vowel runs,
+# no junk clusters), and the genuinely closed short
+# families (kid / acid / grid / valid / aphid ...) are a
+# closed lexicon because short forms are lexical, not
+# productive (acid vs abid, grid vs xxid). -mid is likewise
+# closed (amid / timid / humid / pyramid): a free word or
+# prefix glued to mid (themid, premid, antimid, validmid,
+# abmid) is junk attached to the token, not a word. A
+# segment ending in valid other than valid/invalid
+# (xvalid, avalid) and a segment whose stem is a free
+# word/prefix (validid, theid, antiid) are junk-attached
+# the same way. A digit-leading segment (3id, 0id, 4id,
+# fullwidth forms after NFKC) is never an ordinary word
+# and never earns cover, however its leet fold reads
+# (3 -> e laundering 3id into eid); an internal leet
+# digit inside an ordinary word (v4lid, hybr1d) still
+# earns cover under the coherent fold, as pinned.
+_SHORT_ID_WORDS = frozenset((
+    "kid", "bid", "did", "hid", "lid", "rid",
+    "aid", "eid", "oid",
+    "acid", "amid", "arid", "avid", "ibid", "grid",
+    "quid", "skid", "slid", "void", "paid", "said",
+    "laid", "maid", "raid",
+    "algid", "aphid", "avoid", "braid", "bovid",
+    "covid", "cupid", "droid", "druid", "fetid",
+    "fluid", "gelid", "geoid", "humid", "hyoid",
+    "lipid", "lucid", "lurid", "nitid", "ovoid",
+    "plaid", "rabid", "rapid", "rigid", "solid",
+    "squid", "staid", "tepid", "timid", "valid",
+    "vapid", "vivid",
 ))
+_MID_WORDS = frozenset(("amid", "timid", "humid", "pyramid"))
+_FREE_STEMS = frozenset((
+    "the", "amy", "our", "pre", "non", "anti", "over",
+    "under", "valid", "xvalid", "avalid",
+))
+_BAD_CLUSTERS = ("xm", "xv", "xx")
+
+
+def _word_shape(word):
+    """Ordinary English word shape: alphabetic,
+    vowel-bearing (y vocalic in hybrid / pyramid /
+    typhoid), consonant runs of at most three with no
+    junk cluster (xvalid xv, xmid xm),
+    vowel runs of at most three (hyoid)."""
+    if not word.isalpha() or len(word) < 3:
+        return False
+    if not any(ch in "aeiouy" for ch in word):
+        return False
+    if any(cluster in word for cluster in _BAD_CLUSTERS):
+        return False
+    for run in re.findall(r"[^aeiouy]+", word):
+        if len(run) > 3:
+            return False
+    for run in re.findall(r"[aeiouy]+", word):
+        if len(run) > 3:
+            return False
+    return True
+
+
+def _ordinary_id_word(word):
+    """Whole folded segment is an ordinary -id/-aid/-oid
+    word, by the morphology above. Longer forms are
+    productive (any plausible -oid stem, -aid compound
+    or -id stem of ordinary shape); short forms are the
+    closed lexicon; -mid and -valid endings are closed
+    families, so junk-attached segments never qualify."""
+    if word in _SHORT_ID_WORDS:
+        return True
+    if len(word) < 6 or not word.endswith("id"):
+        return False
+    if word.endswith("mid") and word not in _MID_WORDS:
+        return False
+    if word.endswith("valid") and word not in (
+        "valid", "invalid",
+    ):
+        return False
+    stem = word[:-2]
+    if stem in _FREE_STEMS or stem.endswith("valid"):
+        return False
+    return _word_shape(word)
+
+
+def _segment_folds(segment):
+    """Coherent folds of one segment -- plain, leet,
+    rot13, leet+rot13, the same four views
+    _mj_token_present scans -- casefolded once here so
+    case is decided in the normalisation layer, never
+    per view (M1D J0URNEY folds exactly like m1d
+    j0urney). Per-character mixed folds do not earn
+    cover: xid is not kid. Wildcard (unknown script)
+    characters never fold to a word."""
+    segment = segment.casefold()
+    if _WILDCARD in segment:
+        return ()
+    folds = []
+    for leet in (False, True):
+        for rot in (False, True):
+            view = segment
+            if leet:
+                view = view.translate(_LEET)
+            if rot:
+                view = codecs.decode(view, "rot13")
+            folds.append(view)
+    return folds
 
 
 _SEGMENT_WORD_CACHE = {}
 
 
 def _segment_matches_word(segment, word):
-    """Whole segment equals word under one coherent fold --
-    plain, leet, rot13 or leet+rot13, the same four views
-    _mj_token_present scans (v4lid -> valid, hybr1d ->
-    hybrid, npvq -> acid, wbhearl -> journey) -- so cover
-    is uniform across views. Per-character mixed folds do
-    not earn cover: xid is not kid, however its letters
-    close individually. Wildcard (unknown script)
-    characters never match: an unknown-script segment is
-    not an ordinary word segment."""
+    """Whole segment equals word under one coherent fold
+    (v4lid -> valid, hybr1d -> hybrid, npvq -> acid,
+    wbhearl -> journey), casefolded once."""
     key = (segment, word)
     if key not in _SEGMENT_WORD_CACHE:
-        result = False
-        if len(segment) == len(word) and _WILDCARD not in segment:
-            for leet in (False, True):
-                for rot in (False, True):
-                    view = segment
-                    if leet:
-                        view = view.translate(_LEET)
-                    if rot:
-                        view = codecs.decode(view, "rot13")
-                    if view == word:
-                        result = True
-        _SEGMENT_WORD_CACHE[key] = result
+        _SEGMENT_WORD_CACHE[key] = (
+            len(segment) == len(word)
+            and word.casefold() in _segment_folds(segment)
+        )
     return _SEGMENT_WORD_CACHE[key]
+
+
+_JOURNEY_SUFFIXES = frozenset((
+    "", "s", "ing", "ed", "er", "ers",
+    "man", "men", "woman", "women",
+))
+
+
+def _is_journey_word(word):
+    """Journey stem + inflection morphology (journey,
+    journeys, journeying, journeyed, journeyer(s),
+    journeyman/men, journeywoman/women), exact spelling
+    in the given fold -- not exact journey/journeys only."""
+    return (
+        word.startswith("journey")
+        and word[len("journey"):] in _JOURNEY_SUFFIXES
+    )
+
+
+def _journey_segment(segment):
+    """Next segment is a journey-family word under one
+    coherent fold; a digit-leading segment never is."""
+    if not segment or segment[0].isdigit():
+        return False
+    return any(
+        _is_journey_word(view)
+        for view in _segment_folds(segment)
+    )
 
 
 _LEGAL_SEGMENT_CACHE = {}
 
 
 def _legal_segment(segment):
+    """Whole original segment is an ordinary -id word
+    under one coherent fold. Digit-leading segments
+    (3id / 0id / 4id and every digit frame) never earn
+    cover: cover eligibility is judged on the original
+    segment, leet folding only supplies the spelling
+    for internal-digit words (v4lid, hybr1d)."""
     if segment not in _LEGAL_SEGMENT_CACHE:
-        _LEGAL_SEGMENT_CACHE[segment] = any(
-            _segment_matches_word(segment, word)
-            for word in _LEGAL_ID_SEGMENTS
-            if len(word) == len(segment)
+        _LEGAL_SEGMENT_CACHE[segment] = bool(
+            segment
+            and not segment[0].isdigit()
+            and any(
+                view.isalpha() and _ordinary_id_word(view)
+                for view in _segment_folds(segment)
+            )
         )
     return _LEGAL_SEGMENT_CACHE[segment]
 
@@ -1043,28 +1156,28 @@ def _segment_covered(view, s, target, boundaries, seg_offsets,
 
     Covered iff either:
     - seam crossing: the match starts inside a whole
-      ordinary-word segment (_LEGAL_ID_SEGMENTS under
-      leet/confusable folds), crosses that segment's end
-      (the id|journey seam) and the next segment is exactly
-      journey(s) -- valid / hybrid / braid / acid journey,
-      caps, embedded, LF/tab/hyphen split, filename and
-      template forms, in every view; or
-    - glued: the whole segment splits as legal-segment +
-      journey(s) and the match is the idjourney tail of that
-      split (invalidjourney, hybridjourney, aidjourney), or
-      a mixed-transform artefact inside the legal part with
+      ordinary-word segment (morphology predicate above,
+      under coherent folds), crosses that segment's end
+      (the id|journey seam) and the next segment is a
+      journey-family word (journey / journeys /
+      journeying / journeyman ...) -- valid / hybrid /
+      braid / acid / alkaloid journey, caps, embedded,
+      LF/tab/hyphen split, filename and template forms,
+      in every view; or
+    - glued: the whole segment splits as ordinary word +
+      journey-family word and the match is the id tail
+      (acidjourney, invalidjourney, aidjourney) or the
+      mid tail of a -mid word (amidjourney,
+      timidjourney, pyramidjourney) of that split, or a
+      mixed-transform artefact inside the legal part with
       no literal midjourney in any coherent fold
       (braidjourney, where ra reads as m).
     Never covered: a segment-start match (standalone
     idjourney / id journey), a junk-attached segment
     (abmidjourney, validmidjourney, themidjourney,
-    xmidjourney, emidjourney -- the segment as a whole is
-    not an ordinary word), a glued literal midjourney
-    (amidjourney, pyramidjourney, timidjourney), and a
-    glued idjourney starting after exactly two letters
-    (acidjourney = ac + idjourney, the pinned two-letter
-    junk-prefix caliber; spaced acid journey is covered by
-    the seam rule above)."""
+    xmidjourney, emidjourney, abidjourney -- the segment
+    as a whole is not an ordinary word), and a
+    digit-leading segment (3idjourney, 0id journey)."""
     if len(target) <= 2 or not seg_offsets or not seg_texts:
         return False
     if s < 0 or s >= len(seg_offsets):
@@ -1085,69 +1198,80 @@ def _segment_covered(view, s, target, boundaries, seg_offsets,
                 and seg_offsets[seam] == 0
                 and _legal_segment(seg_texts[seam - 1])
                 and s >= seam - len(seg_texts[seam - 1]) - 1
-                and (
-                    _segment_matches_word(
-                        seg_texts[seam], "journey"
-                    )
-                    or _segment_matches_word(
-                        seg_texts[seam], "journeys"
-                    )
-                )
+                and _journey_segment(seg_texts[seam])
             ):
                 return True
     offset = seg_offsets[s]
-    if offset <= 0:
-        return False
     segment = seg_texts[s]
     seg_start = s - offset
     seg_end = seg_start + len(segment)
-    # Seam crossing into a journey(s) segment.
+    # Seam crossing into a journey-family segment. A
+    # match at the segment start is covered only as a
+    # mixed-transform artefact of the whole ordinary
+    # segment (raid journey, ra reads as m) with no
+    # literal midjourney in any coherent fold; a
+    # segment-start literal token (idjourney, m1d
+    # journey, abmid journey) has no ordinary segment
+    # and still blocks.
+    if offset == 0 and target == "midjourney":
+        if (
+            seg_end < len(seg_texts)
+            and boundaries
+            and seg_end < len(boundaries)
+            and boundaries[seg_end]
+            and seg_offsets[seg_end] == 0
+            and _legal_segment(segment)
+            and _journey_segment(seg_texts[seg_end])
+            and not any(
+                "midjourney" in folded
+                for folded in _segment_folds(segment)
+            )
+        ):
+            return True
     if (
-        seg_end < len(seg_texts)
+        offset > 0
+        and seg_end < len(seg_texts)
         and boundaries
         and seg_end < len(boundaries)
         and boundaries[seg_end]
         and seg_offsets[seg_end] == 0
         and s < seg_end <= s + len(target)
         and _legal_segment(segment)
-        and (
-            _segment_matches_word(seg_texts[seg_end], "journey")
-            or _segment_matches_word(
-                seg_texts[seg_end], "journeys"
-            )
-        )
+        and _journey_segment(seg_texts[seg_end])
     ):
         return True
-    # Glued legal-segment + journey(s) in one segment.
-    for suffix in ("journey", "journeys"):
-        legal_len = len(segment) - len(suffix)
-        if legal_len <= 0:
-            continue
-        if not _segment_matches_word(
-            segment[legal_len:], suffix
-        ):
+    # Glued ordinary word + journey-family word in one
+    # segment: try every split point, the suffix must be
+    # a journey-family word under one coherent fold and
+    # the prefix an ordinary -id word.
+    for legal_len in range(3, len(segment)):
+        if not _journey_segment(segment[legal_len:]):
             continue
         if not _legal_segment(segment[:legal_len]):
             continue
         if target == "idjourney":
-            # The id tail of the split, except the pinned
-            # two-letter junk-prefix form (acidjourney).
-            return offset == legal_len - 2 and offset != 2
+            # The id tail of the split (acidjourney,
+            # invalidjourney, aidjourney).
+            if offset == legal_len - 2:
+                return True
         if target == "midjourney":
-            # Only a mixed-transform artefact inside the
-            # legal part (braidjourney); a literal glued
-            # midjourney in any coherent fold still blocks.
+            # The mid tail of a -mid word (amidjourney,
+            # timidjourney, pyramidjourney), or a
+            # mixed-transform artefact inside the legal
+            # part (braidjourney) with no literal
+            # midjourney in any coherent fold. A literal
+            # glued midjourney after a junk prefix
+            # (abmidjourney, validmidjourney) has no
+            # ordinary-word split and still blocks.
+            if offset == legal_len - 3:
+                return True
             if offset >= legal_len:
-                return False
-            for leet in (False, True):
-                for rot in (False, True):
-                    folded = segment
-                    if leet:
-                        folded = folded.translate(_LEET)
-                    if rot:
-                        folded = codecs.decode(folded, "rot13")
-                    if "midjourney" in folded:
-                        return False
+                continue
+            if any(
+                "midjourney" in folded
+                for folded in _segment_folds(segment)
+            ):
+                continue
             return True
     return False
 
@@ -1221,8 +1345,9 @@ def _contains_pattern(view, target, start=None, boundaries=None,
                     and seg_texts
                     and seg_offsets
                     and seg_texts[s] == "mid"
-                    and seg_texts[s + ws[0]]
-                    in ("journey", "journeys")
+                    and _is_journey_word(
+                        seg_texts[s + ws[0]]
+                    )
                     and seg_offsets[s + ws[0]] == 0
                     and target == (
                         "midjourney"
@@ -1557,6 +1682,57 @@ def _decoded_candidates(text):
         yield decoded, is_inherited, sources[decoded]
 
 
+def _long_match_spans(compact, boundaries, seg_texts,
+                      seg_offsets):
+    """Spans of uncovered long-token matches in the
+    compact view, coherent folds and mixed transforms
+    alike, so encoding-group masking can tell a spurious
+    hit wholly inside a group (zwlk) from one segment of
+    a real token (m1d in M1D J0URNEY)."""
+    spans = []
+    for leet in (False, True):
+        for rot in (False, True):
+            view = compact
+            if leet:
+                view = view.translate(_LEET)
+            if rot:
+                view = codecs.decode(view, "rot13")
+            for target in ("midjourney", "idjourney"):
+                for start in range(
+                    len(view) - len(target) + 1
+                ):
+                    wild = 0
+                    for k, ch in enumerate(target):
+                        if view[start + k] == _WILDCARD:
+                            wild += 1
+                        elif view[start + k] != ch:
+                            break
+                    else:
+                        if wild <= _MAX_WILDCARDS and not (
+                            _segment_covered(
+                                view, start, target,
+                                boundaries, seg_offsets,
+                                seg_texts,
+                            )
+                        ):
+                            spans.append(
+                                (start, start + len(target))
+                            )
+    for target in ("midjourney", "idjourney"):
+        for start in range(len(compact)):
+            if _match_at(
+                compact, start, target, 0,
+                boundaries=boundaries,
+            ) and not _segment_covered(
+                compact, start, target, boundaries,
+                seg_offsets, seg_texts,
+            ):
+                spans.append(
+                    (start, start + len(target) + 1)
+                )
+    return spans
+
+
 def _encoding_masked_view(compact, boundaries, seg_texts,
                           seg_offsets, candidates):
     """Mask compact segments that are exactly the source
@@ -1600,6 +1776,35 @@ def _encoding_masked_view(compact, boundaries, seg_texts,
                 if any(
                     "mj" in name
                     for name in group_names
+                ):
+                    continue
+                # Masking erases only a spurious transformed
+                # hit wholly inside an encoding group; it
+                # must never erase part of a long-token hit
+                # that extends beyond the masked span. Case
+                # is folded once in _mj_compact, so an
+                # uppercase leet token (M1D J0URNEY) is the
+                # same long hit as its lowercase form and
+                # cannot be laundered through a decoded
+                # candidate whose source group spells one
+                # segment of it (m1d, 4oid, 5aid alike).
+                span_start = segments[at][0]
+                span_end = segments[
+                    at + len(group_names) - 1
+                ][1]
+                if any(
+                    match_start < span_end
+                    and span_start < match_end
+                    and not (
+                        span_start <= match_start
+                        and match_end <= span_end
+                    )
+                    for match_start, match_end in (
+                        _long_match_spans(
+                            compact, boundaries, seg_texts,
+                            seg_offsets,
+                        )
+                    )
                 ):
                     continue
                 _, d_compact, d_boundaries, d_segs, d_offsets = (
@@ -2419,7 +2624,7 @@ _JUNK_ATTACHED = (
     "premidjourney", "nonmidjourney", "antimidjourney",
     "overmidjourney", "undermidjourney", "xvalidmidjourney",
     "avalididjourney", "abmidjourneyx", "validmidjourneys",
-    "abmidjourney", "abidjourney", "acidjourney",
+    "abmidjourney", "abidjourney",
     "eamidjourney", "oomidjourney", "uuidjourney",
     "abm1djourney",
 )
@@ -2490,11 +2695,21 @@ _TEMPLATE_MUTATIONS += tuple(
     # rot13 / base64 / hex / template / nested / filename
     # views. Segment cover is structural: the whole segment
     # is not an ordinary word, so none of these is covered.
+    # The only exclusions are the prefixes that form an
+    # ordinary word with the tail (ac+idjourney =
+    # acid+journey, ti+midjourney = timid+journey ...),
+    # which are legal glued forms pinned in the legal
+    # sweep below, not junk prefixes.
     + [
         ("image.json", (first + second + target).encode())
         for first in "abcdefghijklmnopqrstuvwxyz"
         for second in "abcdefghijklmnopqrstuvwxyz"
         for target in ("midjourney", "idjourney")
+        if first + second + target[:-7] not in (
+            "acid", "amid", "avid", "arid", "ibid", "grid",
+            "quid", "skid", "slid", "void", "paid", "said",
+            "laid", "maid", "raid", "timid", "humid",
+        )
     ]
     + [
         ("image.json", raw)
@@ -2511,8 +2726,56 @@ _TEMPLATE_MUTATIONS += tuple(
     + [(word + ".json", b"{}") for word in _JUNK_ATTACHED]
     + [
         ("image.json", raw)
+        for raw in (b"ab midjourney", b"ab idjourney")
+    ]
+)
+
+
+# --- B4-5-R2-R1-R1-R1 / B4-5-R2-R1-R1-R2 /
+# B4-5-R2-R1-R2-R1 families (review 6409770233, fix
+# lists 7839247176 / 7839254154, numbering 7839265964):
+# digit-prefix cover escape, uppercase-leet split escape
+# and wordlist-enumeration false blocks. Generated whole:
+# every digit x frame, uppercase leet x separator, and
+# the legal sweep in the test below is ordinary words
+# beyond any pinned list plus journey inflections. ---
+_DIGIT_PREFIX = tuple(
+    f"{digit}{frame}{sep}journey"
+    for digit in "0123456789"
+    for frame in ("id", "oid", "aid", "eid")
+    for sep in ("", " ")
+) + (
+    "0idjourney", "3idjourney", "4idjourney",
+    "3id journey", "0id journey", "4id journey",
+    "\uff13idjourney", "\uff10id journey",
+    "\uff14idjourney", "5aidjourney", "5aid journey",
+)
+_UPPER_LEET = (
+    "M1D J0URNEY", "M1D JOURNEY", "M1D J0URN3Y",
+    "M1D-J0URNEY", "M1D\tJ0URNEY", "M1D\nJ0URNEY",
+    "the M1D J0URNEY", "M1D J0URNEYS", "M1D J0URNEYING",
+)
+
+_TEMPLATE_MUTATIONS += tuple(
+    [
+        ("image.json", raw)
+        for word in _DIGIT_PREFIX + _UPPER_LEET
         for raw in (
-            b"ab midjourney", b"ab idjourney", b"amidjourney",
+            word.encode(),
+            codecs.decode(word, "rot13").encode(),
+            base64.b64encode(word.encode()),
+            word.encode().hex().encode(),
+            json.dumps({"x": word}).encode(),
+            json.dumps({"a": {"b": word}}).encode(),
+            base64.b64encode(
+                base64.b64encode(word.encode())
+            ),
+        )
+    ]
+    + [
+        (word + ".json", b"{}")
+        for word in (
+            "M1D J0URNEY", "3idjourney", "0id journey",
         )
     ]
 )
@@ -2790,6 +3053,59 @@ def test_variant_matrix_mutations_blocked_legal_passes():
         "aidjourney", "eidjourney", "oidjourney",
         "hýbrid journey", "v4lid journey", "hybr1d journey",
         "the aid journey",
+    ):
+        _assert_no_mj_template(
+            "image-gen.json", legal_text.encode(), legal_text
+        )
+    # B4-5-R2-R1-R2-R1 legal sweep: ordinary -id/-aid/-oid
+    # words beyond the pinned family (productive -oid,
+    # -aid compounds, closed short forms) before journey
+    # and its inflections, spaced / plural / caps /
+    # embedded / glued / filename / rot13 / base64 / hex.
+    # Cover is morphology, so this sweep is a sample of a
+    # productive family, not the list the predicate reads.
+    _ordinary_words = (
+        "algid", "alkaloid", "amyloid", "arytenoid",
+        "cannabinoid", "carotenoid", "cestoid", "conoid",
+        "coracoid", "cricoid", "crinoid", "cycloid",
+        "deltoid", "discoid", "echinoid", "ethmoid",
+        "flavonoid", "fungoid", "gelid", "geoid", "grid",
+        "hymenoid", "hyoid", "insectoid", "laid", "lipoid",
+        "mammoid", "mastoid", "nematoid", "nitid", "paid",
+        "parathyroid", "plasmoid", "quid", "rabid", "said",
+        "scaphoid", "sesamoid", "sigmoid", "skid", "slid",
+        "solenoid", "sphenoid", "spheroid", "typhoid",
+        "void", "xiphoid", "postpaid", "cupid", "avid",
+        "maid", "raid", "steroid", "opioid", "thyroid",
+        "tabloid", "lurid", "arid", "ibid", "aphid",
+        "lipid", "bovid", "covid", "droid", "staid",
+        "reptiloid", "retinoid",
+    )
+    for _w in _ordinary_words:
+        for legal_text in (
+            f"{_w} journey", f"{_w} journeys",
+            f"{_w.upper()} JOURNEY", f"a {_w} journey",
+            f"{_w}journey", f"{_w} journeying",
+            f"{_w} journeyed", f"{_w} journeyman",
+            codecs.decode(f"{_w} journey", "rot13"),
+            base64.b64encode(
+                f"{_w} journey".encode()
+            ).decode(),
+            f"{_w} journey".encode().hex(),
+        ):
+            _assert_no_mj_template(
+                "image-gen.json", legal_text.encode(),
+                legal_text,
+            )
+        _assert_no_mj_template(f"{_w} journey.json", b"{}")
+    for legal_text in (
+        "acidjourney", "timidjourney", "pyramidjourney",
+        "humidjourney", "amidjourney", "gridjourney",
+        "voidjourney", "valid journeying",
+        "valid journeyed", "valid journeyer",
+        "valid journeyers", "valid journeywoman",
+        "valid journeyman", "valid journeymen",
+        "hybrid journeying", "acid journeyman",
     ):
         _assert_no_mj_template(
             "image-gen.json", legal_text.encode(), legal_text
