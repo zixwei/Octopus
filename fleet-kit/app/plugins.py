@@ -435,8 +435,19 @@ def _classify_name(tokens, mode, value=None):
                 return False
         if words[-1] in ("attempt", "attempts"):
             return False
-        # quantifier(s) + [stem] + plural stem (+ tails)
+        # quantifier(s) + [stem] + plural stem (+ tails);
+        # leading verb/other segments from an assignment
+        # name ("run --max_sessions=5") do not change the
+        # count reading.
         i = 0
+        while i < len(tokens) and not (
+                _is_stem(words[i]) or _is_carrier(words[i])
+                or words[i] in _CRED_NOUNS
+                or words[i] in _METADATA_TAILS
+                or words[i] in _COUNT_MODIFIERS
+                or words[i] in _CRED_WEAK_PREFIXES
+                or words[i] in _BARE_CODE_NAMES):
+            i += 1
         while i < len(tokens) and words[i] in _COUNT_MODIFIERS \
                 and words[i] != "per":
             i += 1
