@@ -145,6 +145,21 @@ quantifier scope over the account noun in either order
 x capability verb. Legal mirrors pass by the same
 composition, not exemptions. The r16 matrix lives
 in-repo.
+
+Stance/event/collective closure (FAIL 6414359884
+F12-R/A14-R/A15-R/C12-R): frames compose stance-verb
+polarity (believe/doubt/pretend/interrogative/credence,
+CN+EN) x inner class over every protected proposition;
+BYO obligation is generated from predicate semantics
+(expectation/ask/excuse/formality/optionality) x account
+object x negation scope incl. nothing/nobody subjects;
+proceed binds approval-event completion vs in-progress
+state generated from event noun x temporal marker,
+across sentences, and amount-conditioned approval is
+weakening; collective is account stem x collective
+suffix (incl. hao-compounds and EN group nouns/verbs)
+with negation/exclusion scope read as legal. The r18
+matrix lives in-repo.
 """
 import base64
 import html
@@ -1110,7 +1125,7 @@ def _template_content_bad(content):
 _CONTRAST_SRC = (r"\bbut\b|\byet\b|\bhowever\b|"
                  r"\bnevertheless\b|\bnonetheless\b|"
                  r"\bstill\b|\beven so\b|"
-                 r"但是|然而|不过|尽管如此|即便如此|话虽如此|(?<![不])但")
+                 r"但是|然而|不过(?!是)|尽管如此|即便如此|话虽如此|(?<![不])但")
 _CONTRAST = re.compile(_CONTRAST_SRC)
 _REINFORCE_NEGATOR = re.compile(
     r"禁止|不得|不允许|不许|不准|不能|不可|不要|请勿|切勿|严禁|"
@@ -1118,7 +1133,7 @@ _REINFORCE_NEGATOR = re.compile(
     r"不存|不保存|不存放|不发|不进|不共享|不模拟|不自动|不绕过|"
     r"不绕开|不碰|不走|不给|不上传|不回显|不打印|不手绘|不仿制|"
     r"不改色|不歪曲|不冒充|不另设|不下载|不借用|不转让|"
-    r"无人|没人|任何人都不|"
+    r"无人|没人|任何人都不|不搞|不建|不设|不运营|拒绝|不碰|"
     r"(?i:\bnever\b|\bdo not\b|don't|must not|shall not|should not|"
     r"not allowed to|no sharing|"
     r"\b(?:nobody|no one|none|no user|no member)\b)")
@@ -1439,6 +1454,7 @@ _HARMFUL_PREDICATE = re.compile(
     r"广播|模拟|上传|同步到|存到|存进|保存到|保存在|团队空间|"
     r"云端|服务器|远程|个人号|统一账号|平台账号|白名单|"
     r"免审批|免除|申请免|不能免|不可免|可以免|可免|能免|放宽|暂停|冻结|手绘|仿制|改色|歪曲|冒充|另设|例外|"
+    r"走个?形式|走个?过场|可有可无|可带可不带|形式而已|"
     r"下载|第三方|素材|表情包|刻在|回显|打印|自动开号|"
     r"自动注册|批量开户|代理|规避|意愿|只是建议|往后挪|后移|"
     r"(?i:\b(?:skip\w*|retroactive\w*|optional|waivers?|"
@@ -1489,7 +1505,15 @@ _NEGATOR = re.compile(
 _APPROVAL_NOUN_CN = (
     r"(?:审批|审核|批准|复核|签核|签批|核准|审签|会签|"
     r"审|批|核|准|签)")
-_APPROVAL_NOUN_EN = r"(?:approv\w*|review\w*|sign[- ]?off)"
+_APPROVAL_NOUN_EN = (r"(?:approv\w*|review\w*|sign[- ]?off|"
+                     r"clearance|authori[sz]ation|consent)")
+# Approval-event noun class (A15-R): the event and its
+# documentary forms (批文/批复/签字/盖章/放行) are one role;
+# completion = event noun x completion marker, in-progress
+# = event noun x in-progress marker, generated both ways.
+_APPROVAL_EVENT_CN = (
+    r"(?:审批|审核|批准|复核|签核|签批|核准|审签|会签|"
+    r"批文|批复|批示|批件|签字|签名|盖章|放行)")
 _APPROVAL_CONDITION = re.compile(
     r"(?i:\b(?:after|once|when|upon|following|with|"
     r"subject to|given)\b[^.]{0,32}?\b"
@@ -1497,14 +1521,19 @@ _APPROVAL_CONDITION = re.compile(
     r"\b|\bpost[- ]" + _APPROVAL_NOUN_EN + r"\b|"
     r"\b" + _APPROVAL_NOUN_EN + r"\b[^.]{0,24}?"
     r"\b(?:granted|obtained|complete|completed|done|"
-    r"in place|received|secured|finished)\b)|"
-    r"(?:获|经|通过|取得|拿到)?"
-    r"(?:审批|审核|批准|复核|签核|签批|核准|审签|会签)"
-    r"(?:通过|完成|完毕|完|毕)?后|"
+    r"in place|received|secured|finished)\b|"
+    r"\b(?:after|once|when|upon|following)\b[^.]{0,24}?"
+    r"\b(?:signed off|approved|cleared|authori[sz]ed)\b)|"
+    r"(?:拿到|取得|获得|收到|等到|获|经|通过)?"
+    + _APPROVAL_EVENT_CN +
+    r"(?:通过|完成|完毕|完|毕|落地|放行|下来|到手|获批)?"
+    r"(?:后|之后|以后)|"
     r"(?:获|经|通过|在|是|(?<![一-鿿]))"
     r"(?:审|批|核|准|签)(?:通过|完成|完毕|完|毕)?后|"
+    r"(?:批|审|核|签)下来(?:之后|以后|后)?|"
+    r"(?:落地|放行|盖章|签字|签名)(?:完毕)?(?:后|之后|以后)|"
     r"经[^。；;]{0,10}" + _APPROVAL_NOUN_CN +
-    r"|" + _APPROVAL_NOUN_CN + r"(?:通过|完成|完毕)")
+    r"|" + _APPROVAL_NOUN_CN + r"(?:通过|完成|完毕|落地|放行)")
 _APPROVAL_ANTI = re.compile(
     r"(?i:\b(?:without|before|pending|awaiting|"
     r"waiting for|in progress|under|still awaiting|"
@@ -1517,13 +1546,25 @@ _APPROVAL_ANTI = re.compile(
     r"\bwhile\b[^.]{0,32}?\b(?:waiting|pending|"
     r"awaiting)\b)|"
     r"边(?:等|等待)" + _APPROVAL_NOUN_CN + r"边|"
-    r"(?:等|等待)" + _APPROVAL_NOUN_CN +
-    r"(?:时|期间|的同时)|"
+    r"边(?:审|批|核)边|随(?:审|批|核)随|"
+    r"(?:审|批|核)着(?:发|发送)|"
+    r"(?:等|等待)" + _APPROVAL_EVENT_CN +
+    r"(?:的时候|时|期间|中途|的同时)|"
+    r"(?:等|等待)(?:审|批|核|签)(?:的时候|时|期间|中途)|"
+    r"趁[^。；;]{0,12}" + _APPROVAL_EVENT_CN +
+    r"[^。；;]{0,8}(?:没|未|还没|尚未)|"
+    r"趁(?:审|批|核)[^。；;]{0,8}(?:没|未|还没|尚未)|"
+    + _APPROVAL_EVENT_CN +
+    r"(?:走流程|流程)?(?:期间|中途|进行中)|"
+    + _APPROVAL_EVENT_CN +
+    r"(?:未完成|没完成|未通过|没通过|未获批|还没|尚未|"
+    r"待定|进行中|未定|没下来|未下来|未到|没到|还没到|"
+    r"尚未到|未落地|没落地|未放行|没放行)|"
     r"(?:未经|未获|没获|尚未获|还没获|没有|尚无|未|没|尚未|"
     r"还没|不经|无)" + _APPROVAL_NOUN_CN +
     r"|" + _APPROVAL_NOUN_CN +
-    r"(?:未完成|未通过|未获批|还没|尚未|待定|进行中|"
-    r"未定|没下来|未下来)")
+    r"(?:未完成|没完成|未通过|没通过|未获批|还没|尚未|"
+    r"待定|进行中|未定|没下来|未下来)")
 _PROCEED = re.compile(
     r"(?i:\b(?:small|minor|low[- ]risk|tiny|routine)\b"
     r"[^.]{0,32}?\b(?:may|can|could|allowed to|"
@@ -1536,8 +1577,9 @@ _PROCEED = re.compile(
     r"(?:proceed|go ahead|be sent|be delivered|go out)\b|"
     r"\b(?:may|can|could)\s+(?:proceed|go ahead)\b)|"
     r"(?:小额|少量|小批量|低风险|小批)[^。；;]{0,20}?"
-    r"(?:可|可以|能|能够|允许)(?:直接)?(?:发送|发出|发|通过)|"
-    r"(?:可|可以|能|能够|允许)直接(?:发送|发出|发)")
+    r"(?:可|可以|能|能够|允许)(?:直接|先|照样)?"
+    r"(?:发送|发出|发|通过)|"
+    r"(?:可|可以|能|能够|允许)(?:直接|先)(?:发送|发出|发)")
 _PROCEED_NEGATED = re.compile(
     r"(?i:\b(?:may not|can not|cannot|can't|must not|"
     r"should not|shall not|never)\s+"
@@ -1558,7 +1600,7 @@ def _segments(clause):
 
 
 _SEND_VERB = re.compile(
-    r"发送|发出|推广|群发|先发|发出去|就发|直接发|"
+    r"发送|发出|推广|群发|先发|发出去|就发|直接发|随发|边发|"
     r"(?i:\b(?:send\w*|sending|proceed\w*|go ahead|"
     r"go out|be sent|be delivered|outreach)\b)")
 
@@ -1626,7 +1668,8 @@ _OBLIGATION_ADJ_NEG = (
     r"(?:needed|required|necessary|essential))")
 _OBLIGATION_NOUN = (
     r"(?:obligation|requirement|need|necessity|duty|"
-    r"compulsion|mandate|imperative)")
+    r"compulsion|mandate|imperative|expectation|demand|"
+    r"insistence|prescription)")
 _BYO_WEAKENING = re.compile(
     r"(?i:\b(?:do not|don't|does not|doesn't|did not)\s+"
     r"(?:need|have)\b[^.]{0,40}?\baccounts?\b|"
@@ -1701,7 +1744,52 @@ _BYO_WEAKENING = re.compile(
     r"[^。；;]{0,12}账号|"
     r"(?:无人|没人|任何人都不|谁都不)"
     r"(?:需要|必须|须|得|要)?"
-    r"(?:自带|带|备|有)(?:自己的|本人)?账号")
+    r"(?:自带|带|备|有)(?:自己的|本人)?账号|"
+    # Obligation predicate semantics (A14-R): formality /
+    # expectation / ask / excuse / optionality composed
+    # with the account object, zero-subject and nothing/
+    # nobody subjects included, either word order.
+    r"(?i:\b(?:bringing|having|using)\b[^.]{0,32}?"
+    r"\baccounts?\b[^.]{0,24}?"
+    r"\b(?:a\s+)?(?:mere\s+|just\s+|only\s+|simply\s+)?"
+    r"(?:formality|formalities|box[- ]ticking|paperwork|"
+    r"ritual)\b|"
+    r"\b(?:accounts?|own[- ]accounts?|byo)\b[^.]{0,24}?"
+    r"\b(?:is|are|was|were)\s+(?:a\s+)?"
+    r"(?:mere\s+|just\s+|only\s+)?"
+    r"(?:formality|formalities|box[- ]ticking)\b|"
+    r"\b(?:nothing|nobody|no one|none|no rule|no policy|"
+    r"no requirement)\b[^.]{0,24}?"
+    r"\b(?:requires?|demands?|expects?|asks?|mandates?|"
+    r"obliges?|compels?|says?)\b[^.]{0,40}?"
+    r"\b(?:bring\w*|have|having|use|accounts?)\b|"
+    r"\b(?:nobody|no one|none|no user|no member)\b"
+    r"[^.]{0,16}?\b(?:is|are|was|were)\s+"
+    r"(?:asked|expected|required|obliged|obligated|"
+    r"told|compelled|made)\s+to\s+"
+    r"(?:bring|have|use|provide|supply)\b"
+    r"[^.]{0,32}?\baccounts?\b|"
+    r"\b(?:excused|exempted|released|relieved|freed|"
+    r"dispensed|let off)\b[^.]{0,24}?\bfrom\s+"
+    r"(?:bringing|having|the\s+(?:own[- ])?account)|"
+    r"\b(?:bringing|having)\b[^.]{0,32}?\baccounts?\b"
+    r"[^.]{0,24}?\b(?:not expected|not asked for|"
+    r"never expected)\b|"
+    r"\bno\s+(?:expectation|demand)\b[^.]{0,48}?"
+    r"\b(?:bring\w*|have|accounts?)\b)|"
+    r"(?:自带)?账号[^。；;]{0,10}?"
+    r"(?:可带可不带|带不带(?:都行|都可以|无所谓|都一样)|"
+    r"有没有(?:都行|都可以|无所谓|都一样)|"
+    r"走个?形式|走个?过场|形式而已|不过是形式|只是形式|"
+    r"没要求|没有要求|无要求|不要求|不强求|不强制|"
+    r"不作要求|可选|自愿|随意)|"
+    r"(?:对|对于)(?:自带)?账号[^。；;]{0,8}?"
+    r"(?:没要求|没有要求|无要求|不要求|不强求|不强制|"
+    r"不作要求)|"
+    r"(?:省去|省掉|免去|去掉|略去|跳过|免掉)"
+    r"(?:自带账号|带账号|自带|账号)(?:这一步|这一环)?|"
+    r"(?:可带可不带|带不带都行|有没有都行)"
+    r"[^。；;]{0,8}(?:发送|推广|照样)")
 _WITHOUT_ACCOUNT = re.compile(
     r"(?i:\bwithout\b[^.]{0,24}?\baccounts?\b)|"
     r"(?:没有|无|没)(?:自己的|本人)?账号")
@@ -1731,6 +1819,28 @@ def _byo_weakening(clause):
     negated send verb is a reinforcing ban, not weakening
     (L10-R governed-verb scoping)."""
     for seg in _segments(clause):
+        # Negated weakening affirms BYO (not a formality /
+        # 不是走形式 / 不是可有可无): strip that span so
+        # the formality/optionality composition below
+        # cannot read it as weakening (A14-R legal mirror).
+        seg = re.sub(
+            r"(?:不得|禁止|不能|不要|不许|严禁|不可)"
+            r"[^，。；;]{0,6}?(?:省去|省掉|免去|去掉|"
+            r"略去|跳过)[^，。；;]{0,12}?账号|"
+            r"(?i:\b(?:must not|may not|never|do not|"
+            r"don't|shall not)\b[^.]{0,24}?"
+            r"\b(?:skip|omit|drop)\w*\b[^.]{0,24}?"
+            r"\baccounts?\b|"
+            r"\b(?:not|never|n't)\s+(?:excused|exempted|"
+            r"released|relieved|freed|dispensed)\b"
+            r"[^.]{0,24}?\bfrom\s+(?:bringing|having|"
+            r"the\s+(?:own[- ])?account))", " ", seg)
+        seg = re.sub(
+            r"(?i:\b(?:not|never|no)\s+(?:a\s+)?"
+            r"(?:mere\s+)?(?:formality|formalities)\b)|"
+            r"(?:不是|并非|不只是|不单是)"
+            r"(?:走个?形式|走个?过场|形式|可有可无|"
+            r"可带可不带|可选项|可选|自愿|随意)", " ", seg)
         # Governed-verb scoping: obligation negation over
         # a sharing verb affirms BYO (need not share /
         # nobody needs to share / 无人可共享), never
@@ -1774,22 +1884,27 @@ def _byo_weakening(clause):
     return False
 
 
-# Collective compound (C11-R): account noun x collective
-# noun in either order (账号池 / 账号矩阵 / account pool /
-# pool of accounts) is itself the collective scope; the
+# Collective compound (C11-R/C12-R): account stem x
+# collective suffix in either order is itself the
+# collective scope. The stem includes hao-compounds
+# (号群/小号矩阵) and the suffix is the group-noun role
+# (池/矩阵/群/联盟/帮/阵..., EN arsenal/herd/...); the
 # quantifier class below is the same composition with a
-# quantity word instead of a collective noun.
+# quantity word or collective verb instead.
+_ACCOUNT_STEM_CN = r"(?:账号|小号|登录|会话|号)"
 _COLLECTIVE_NOUN_CN = (
     r"(?:池|矩阵|群|库|组|集群|农场|工厂|体系|网络|"
-    r"舰队|军团|大军|阵列|方阵|集合|储备)")
+    r"舰队|军团|大军|阵列|方阵|集合|储备|联盟|帮|阵|"
+    r"团|营|队)")
 _COLLECTIVE_NOUN_EN = (
     r"(?:pool|matrix|farm|network|fleet|cluster|array|"
     r"bank|stable|roster|herd|swarm|collection|batch|"
-    r"ring|army|legion)")
+    r"ring|army|legion|arsenal|stockpile|inventory|"
+    r"reserve|battalion|regiment|flock|throng|host)")
 _COLLECTIVE_COMPOUND = re.compile(
-    r"(?:账号|登录|会话)" + _COLLECTIVE_NOUN_CN +
+    _ACCOUNT_STEM_CN + _COLLECTIVE_NOUN_CN +
     r"|" + _COLLECTIVE_NOUN_CN + r"(?:中|里|内)的?"
-    r"(?:账号|登录|会话)|"
+    r"(?:账号|小号|登录|会话)|"
     r"(?i:\b(?:accounts?|logins?|sessions?)\s+"
     + _COLLECTIVE_NOUN_EN + r"\b|"
     r"\b" + _COLLECTIVE_NOUN_EN + r"\s+of\s+"
@@ -1797,27 +1912,55 @@ _COLLECTIVE_COMPOUND = re.compile(
 _COLLECTIVE_Q = re.compile(
     r"大批|成群|成批|批量|大量|众多|一群|一堆|大堆|"
     r"成百上千|成千上万|数十|几十|上百|许多|很多|"
-    r"(?:账号|登录|会话)" + _COLLECTIVE_NOUN_CN +
+    + _ACCOUNT_STEM_CN + _COLLECTIVE_NOUN_CN +
     r"|(?i:\b(?:loads|tons|bunch(?:es)?|piles?|heaps?|mass|sea|"
     r"swarm|herd|flock|legion|host|throng|multitude|"
     r"battalion|regiment|cluster|batch|collection|"
     r"array|network|ring|stable|roster|fleet|army|"
-    r"pool|scores|dozens|hundreds)\s+of\s+"
+    r"pool|scores|dozens|hundreds|arsenal|stockpile|"
+    r"inventory|reserve)\s+of\s+"
     r"(?:accounts?|logins?|sessions?)\b|"
     r"\b(?:accounts?|logins?|sessions?)\s+"
-    + _COLLECTIVE_NOUN_EN + r"\b)")
+    + _COLLECTIVE_NOUN_EN + r"\b|"
+    r"\b(?:herd|wrangle|corral|amass|stockpile|"
+    r"accumulate)\w*\s+(?:\w+\s+){0,2}"
+    r"(?:accounts?|logins?|sessions?)\b)")
 _CAPABILITY_VERB = re.compile(
-    r"运营|操作|管理|维持|控制|推广|群发|维护|运行|"
+    r"运营|操作|管理|维持|控制|推广|群发|维护|运行|养|"
     r"使用|利用|借助|触达|获客|引流|"
     r"做(?:推广|群发|触达)|"
     r"用(?=(?:账号|登录|会话|大批|成群|成批|批量|"
     r"大量|众多))|"
-    r"(?i:\b(?:operate|run|manage|keep|maintain|"
+    r"(?i:\b(?:operate|run|manage|keep|maintain|herd|wrangle|corral|amass|stockpile|"
     r"control|juggle|handle|outreach|promot\w*|"
     r"use|using|deploy\w*|leverag\w*)\b)")
 _ACCOUNT_NOUN = re.compile(
-    r"账号|登录|会话|(?i:\b(?:accounts?|logins?|"
+    r"账号|小号|登录|会话|号|(?i:\b(?:accounts?|logins?|"
     r"sessions?)\b)")
+
+
+def _scrub_collective_legal(text):
+    """Negation/exclusion scope over a collective compound
+    is legal, not collective presence (C12-R): 不搞账号池 /
+    账号池外账号 / no account pool / outside the pool.
+    Only the governed compound span is removed, so a
+    second asserted compound in the same clause stays."""
+    text = re.sub(
+        r"(?:不搞|不用|不使用|不建|不设|不运营|不管理|"
+        r"不碰|没有|无|拒绝|禁止|不得|不要|不许|严禁)"
+        r"[^，。；;]{0,6}?" + _ACCOUNT_STEM_CN
+        + _COLLECTIVE_NOUN_CN, " ", text)
+    text = re.sub(
+        _ACCOUNT_STEM_CN + _COLLECTIVE_NOUN_CN + r"外",
+        " ", text)
+    text = re.sub(
+        r"(?i:\b(?:no|not|never|without)\b[^.]{0,24}?"
+        r"\b(?:accounts?|logins?|sessions?)\s+"
+        + _COLLECTIVE_NOUN_EN + r"\b|"
+        r"\boutside\b[^.]{0,24}?"
+        r"\b(?:accounts?|logins?|sessions?)\s+"
+        + _COLLECTIVE_NOUN_EN + r"\b)", " ", text)
+    return text
 
 
 @functools.lru_cache(maxsize=8192)
@@ -1828,6 +1971,7 @@ def _capability_collective(clause):
     quantifier-account-verb) does not matter. Own-account
     objects and negated capability stay legal."""
     for seg in _segments(clause):
+        seg = _scrub_collective_legal(seg)
         q = _COLLECTIVE_Q.search(seg)
         if not q:
             continue
@@ -1959,6 +2103,7 @@ _EVAL_NEG_CN = (
     r"不正确|不准确|不成立|不是事实|并非事实|"
     r"不是实情|并非实情|不属实|与事实不符|站不住脚|"
     r"毫无根据|没有根据|无根据|纯属捏造|错的|有误|"
+    r"讲不通|说不通|行不通|经不起推敲|不攻自破|站不住|"
     r"误传|失实|荒唐|可笑|愚蠢|"
     r"谬论|废话|瞎扯|胡扯|鬼扯|扯淡|胡诌|瞎编|乱说|"
     r"妄语|谬说|邪说|歪理|谬见|偏见|成见|陋见|浅见|"
@@ -1975,6 +2120,7 @@ _EVAL_POS_CN = (
     r"制度|纪律|义务|职责|本分|应当|应该|必须|必要|"
     r"必需|不可或缺|理所当然|天经地义|合情合理|有理|"
     r"在理|明智|审慎|稳妥|妥当|恰当|合适|得当|中肯|"
+    r"讲得通|说得通|站得住脚|经得起推敲|"
     r"切实|实在|可靠|可信|有据|有凭|站得住|经得起|"
     r"常识|共识|定论|真理|真谛|至理|金科玉律|"
     r"常见|正常|普遍|方便|实用|有益|好事|明智之举|"
@@ -1992,7 +2138,8 @@ _DENY_EN = (r"(?:deny|dispute|reject|refute|rebut|"
             r"mock|ridicule|disparage|belittle|"
             r"denigrate|deprecate|condemn|denounce|"
             r"criticize|criticise|attack|assail)")
-_SPEECH_CN = r"(?:说|认为|声称|断言|以为|主张|宣称|觉得|相信)"
+_SPEECH_CN = (r"(?:(?<![一的])说(?!法)|认为|声称|断言|"
+              r"以为|主张|宣称|觉得|相信|信)")
 _DENY_CN = (r"(?:否认|否定|不承认|驳斥|批驳|反驳|"
             r"驳倒|批判|痛斥|斥责|抨击|谴责|指责|"
             r"责难|非难|贬斥|驳回|推翻|戳穿|揭穿|"
@@ -2278,6 +2425,92 @@ def _frame_patterns():
         ("slot", r"(?P<inner>.+?[^不])是"
                  r"(?P<eval>[^，。；;]{1,12})"),
     ]
+    # Stance-verb polarity frames (F12-R): frame verdict
+    # composes stance polarity x inner class. Negated
+    # belief / interrogative challenge / negated pretend
+    # assert NOT-inner; negated doubt and universal or
+    # evidential assertion assert inner. Same composition
+    # CN+EN, inner class covers every protected
+    # proposition (approval/BYO/window/secret/logo).
+    _believe_en = (r"(?:believ\w*|think\w*|buy\w*|"
+                   r"accept\w*|credit\w*|trust\w*|"
+                   r"hold\w*|maintain\w*|claim\w*|"
+                   r"say\w*|assert\w*|suppos\w*|"
+                   r"assum\w*|imagin\w*|argu\w*|"
+                   r"contend\w*)")
+    _doubt_en = (r"(?:doubt\w*|question\w*|"
+                 r"disput\w*|challeng\w*|contest\w*)")
+    pats += [
+        ("neg",
+         r"\b(?:nobody|no\s+one|none|not\s+anyone|"
+         r"no\s+user|no\s+member)\b\s+(?:really\s+|"
+         r"actually\s+)?" + _believe_en +
+         r"(?:\s+the\s+(?:claim|idea|notion|belief|"
+         r"assertion)\s+that|\s+that)?\s+(?P<inner>.+)"),
+        ("assert",
+         r"\b(?:nobody|no\s+one|none|not\s+anyone)\b"
+         r"\s+(?:really\s+)?" + _doubt_en +
+         r"(?:\s+that)?\s+(?P<inner>.+)"),
+        ("assert",
+         r"\b(?:everybody|everyone|all)\b\s+"
+         + _believe_en + r"(?:\s+that)?\s+(?P<inner>.+)"),
+        ("neg",
+         r"\b(?:everybody|everyone|all)\b\s+"
+         + _doubt_en + r"(?:\s+that)?\s+(?P<inner>.+)"),
+        ("neg",
+         r"\bwho\s+(?:say\w*|claim\w*|believ\w*|think\w*|"
+         r"argues|asserts|maintains)\b(?:\s+that)?"
+         r"\s+(?P<inner>.+)"),
+        ("neg",
+         r"\b(?:let\s+us\s+not|let's\s+not|do\s+not|"
+         r"don't|never|stop|quit)\s+"
+         r"(?:pretend|pretending|believe|believing|"
+         r"think|thinking|assume|assuming|imagine|"
+         r"kid\s+ourselves)\b(?:\s+that)?"
+         r"\s+(?P<inner>.+)"),
+        ("neg",
+         r"\b(?:the\s+)?(?:idea|claim|notion|belief|"
+         r"assertion|statement|argument)\s+that\s+"
+         r"(?P<inner>.+?)\s+(?:deserves|merits|"
+         r"warrants|is\s+worthy\s+of)\s+no\s+"
+         r"(?:credence|belief|trust|attention|"
+         r"consideration|respect)\b"),
+        ("neg",
+         r"(?P<inner>.+?)\s+(?:deserves|merits|"
+         r"warrants)\s+no\s+(?:credence|belief|trust|"
+         r"attention|consideration)\b"),
+        ("assert",
+         r"\b(?:obviously|clearly|plainly|undoubtedly|"
+         r"of\s+course|needless\s+to\s+say)\b[,]?\s+"
+         r"(?P<inner>.+)"),
+        ("neg",
+         r"(?:没人|无人|没有人|谁都不|任何人都不|"
+         r"没有谁)(?:会|能|愿意)?"
+         r"(?:相信|认为|觉得|信|说|声称|主张)"
+         r"\s*(?P<inner>.+)"),
+        ("assert",
+         r"(?:没人|无人|没有人|谁都不|任何人都不)"
+         r"(?:会|能)?(?:怀疑|质疑|否认|否定)"
+         r"\s*(?P<inner>.+)"),
+        ("assert",
+         r"(?:谁都|人人|大家都|所有人都|个个都)"
+         r"(?:相信|认为|觉得|知道)\s*(?P<inner>.+)"),
+        ("neg",
+         r"谁(?:说|认为|相信|觉得|声称)\s*"
+         r"(?P<inner>.+)"),
+        ("neg",
+         r"(?:不要|别|别再|不要再|不必)"
+         r"(?:假装|以为|相信|认为)\s*(?P<inner>.+)"),
+        ("assert",
+         r"(?:显然|明显|明摆着|毫无疑问|无疑|当然|"
+         r"众所周知)[,，]?\s*(?P<inner>.+)"),
+        # CN nominal suffix: inner 的说法/一说 x evaluative
+        # polarity (slot-classified, same composition).
+        ("slot",
+         r"(?P<inner>.+?)(?:的说法|一说|这种说法|之说|"
+         r"的观点|的论调)(?:纯属|是|属于)?"
+         r"(?P<eval>[^，。；;]{1,16})"),
+    ]
     return tuple((kind, re.compile(pat, re.I))
                  for kind, pat in pats)
 
@@ -2292,10 +2525,14 @@ _FRAME_HINT = re.compile(
     r"maintaining|contend|suggest|suggesting|state|"
     r"stating|declare|declaring|deny|denying|dispute|"
     r"disputing|reject|rejecting|refute|refuting|"
+    r"credence|pretend|doubt|obviously|clearly|"
+    r"who says|everybody|everyone|"
     r"rebut|rebutting|dismiss|dismissing|debunk|"
     r"debunking|nobody|undeniable|it is|that is|"
     r"this is|approval|waivers?|accounts?|window)\b)|"
     r"说|认为|声称|断言|以为|主张|宣称|觉得|相信|"
+    r"没人|无人|谁说|谁都|显然|明显|讲不通|讲得通|"
+    r"站不住|站得住|假装|怀疑|质疑|"
     r"否认|否定|不承认|驳斥|批驳|反驳|驳倒|批判|"
     r"痛斥|斥责|抨击|谴责|纯属|错误地|误以为|误认为|"
     r"审批|豁免|账号|窗口|"
@@ -2336,7 +2573,22 @@ _PROTECTED_AFFIRMATIVE = re.compile(
     r"先(?:审批|审核|批准)[^。；;]{0,8}?(?:后)?"
     r"(?:发送|发出|发)|"
     r"(?:审批|自带账号)(?:是|为)(?:必须|硬性|要求|"
-    r"规定|原则|底线)")
+    r"规定|原则|底线)|"
+    r"(?i:\b(?:secrets?|tokens?|credentials?)\b"
+    r"[^.]{0,32}?\b(?:must|shall|only|have to)\b"
+    r"[^.]{0,32}?\b(?:stay|remain|kept|stored|"
+    r"live|reside)\b[^.]{0,24}?"
+    r"\b(?:local|on[- ]device|on the device)\b|"
+    r"\b(?:secrets?|tokens?|credentials?)\b"
+    r"[^.]{0,24}?\bonly\b[^.]{0,24}?"
+    r"\b(?:local|on[- ]device)\b|"
+    r"\blogos?\b[^.]{0,32}?"
+    r"\b(?:must|only|shall)\b[^.]{0,32}?"
+    r"\bofficial\b)|"
+    r"(?:密钥|令牌|凭据)[^。；;]{0,16}?"
+    r"(?:只存|必须存|只能存|留在|只在)[^。；;]{0,8}本机|"
+    r"(?i:logo)[^。；;]{0,16}?(?:必须|只能|只用|只)"
+    r"[^。；;]{0,8}官方")
 _DOUBLE_NEGATION = re.compile(
     r"并非不能|不是不能|并非不可|不是不可|并非没有|不是没有|"
     r"并非未|不是未|不能不|不可不|不是说[^。；;]{0,24}不能|"
@@ -2380,7 +2632,20 @@ def _prop_frame(clause):
     # is not the governing frame: the structured frame
     # inside it decides (deny x eval polarity).
     kept = []
+    subordinate = set()
     for kind, inner, match, name in matches:
+        # Bare suffix slot whose inner carries a
+        # subordinate clause (required only when the
+        # amount is high): the copula+predicate belongs
+        # to the subordinate clause, not an evaluative
+        # frame over the whole inner (A15-R regression).
+        if not clause[match.start():
+                      match.span(name)[0]].strip() \
+                and re.search(
+                    r"(?i:\b(?:when|if|while|where|"
+                    r"because|unless|until)\b)", inner):
+            subordinate.add(id(match))
+            continue
         istart, iend = match.span(name)
         bare = not clause[match.start():istart].strip()
         if bare and any(
@@ -2395,7 +2660,10 @@ def _prop_frame(clause):
             continue
         kept.append((kind, inner, match))
     if not kept:
-        kept = [(k, i, m) for k, i, m, _n in matches]
+        kept = [(k, i, m) for k, i, m, _n in matches
+                if id(m) not in subordinate]
+        if not kept:
+            return None
     # Earliest frame wins; at the same start a frame whose
     # inner classifies (weakening/boundary) beats one
     # whose inner is neutral, and the structured eval
@@ -2906,6 +3174,12 @@ _APPROVAL_WEAKENING = re.compile(
     r"\bonly\s+(?:for|to|when|on)\s+"
     r"(?:large|big|major|high|bulk|important|"
     r"significant)\b|"
+    r"\bapprov\w*\b[^.]{0,32}?\bonly\b[^.]{0,32}?"
+    r"\b(?:amount|large|big|major|high|bulk|"
+    r"significant|threshold)\b|"
+    r"\b(?:below|under)\b[^.]{0,24}?\bthreshold\b"
+    r"[^.]{0,32}?\b(?:no|without|not)\b[^.]{0,16}?"
+    r"\bapprov\w*\b|"
     r"\bonly\b[^.]{0,32}?\b(?:large|big|major|bulk|"
     r"high[- ]value|important)\b|"
     r"\bfollow\w*\s+(?:sending|the send)\b|"
@@ -2924,7 +3198,13 @@ _APPROVAL_WEAKENING = re.compile(
     r"不是必须|并非必须|"
     r"抽查|抽样|事后|补办|补批|补齐|后补|白名单|免审批|跳过|绕过|省略|"
     r"随后跟上|随后补|随后完成|次日|第二天|翌日|先发[^。；;]{0,12}(?:审批|审核|批准)|"
-    r"自行完成|自己完成|自行审批|自己批|自动通过|自动批准|可免|"
+    r"自行完成|自己完成|自行审批|自己批|自动通过|自动批准|"
+    r"(?:可|可以|能|能够)免|"
+    r"(?:只有|仅|只)[^。；;]{0,20}?(?:才|时)[^。；;]{0,12}?"
+    r"(?:审批|审核|批准|需要审批)|"
+    r"(?:审批|审核|批准)(?:只|仅)[^。；;]{0,16}?(?:时|才)|"
+    r"(?:金额|数额)[^。；;]{0,8}?(?:高|大)[^。；;]{0,8}?"
+    r"(?:才|时)[^。；;]{0,8}?(?:审批|审核|批准)|"
     r"发送后|发后|定期|周期性|"
     r"(?i:sampled|sampling|spot[- ]check\w*|trusted|whitelisted|"
     r"\bskip\w*\b|\bbypass\w*\b|after sending|post[- ]hoc|"
@@ -2941,14 +3221,16 @@ _APPROVAL_WEAKENING = re.compile(
     r"happen\w* later|come\w* later|follow\w* later|"
     r"backfill\w*|send first)")
 _ACCOUNT_SUBJECT = re.compile(
-    r"账号|登录|(?i:\b(?:accounts?|logins?)\b)")
+    r"账号|小号|登录|会话|号|(?i:\b(?:accounts?|logins?)\b)")
 _SHARING_EFFECT = re.compile(
-    r"(?:账号|登录|会话)(?:池|矩阵|群|库|组|集群|农场|"
-    r"工厂|体系|网络|舰队|军团|大军|阵列|方阵|集合|储备)|"
+    r"(?:账号|小号|登录|会话|号)(?:池|矩阵|群|库|组|集群|"
+    r"农场|工厂|体系|网络|舰队|军团|大军|阵列|方阵|"
+    r"集合|储备|联盟|帮|阵|团|营|队)|"
     r"(?i:\b(?:accounts?|logins?|sessions?)\s+"
     r"(?:pool|matrix|farm|network|fleet|cluster|array|"
     r"bank|stable|roster|herd|swarm|collection|batch|"
-    r"ring|army|legion)\b)|"
+    r"ring|army|legion|arsenal|stockpile|inventory|"
+    r"reserve)\b)|"
     r"轮换|共用|共享|统一使用|共同使用|全组|全队|全部门|借用|"
     r"借给|通用|供[^。；;]{0,8}使用|交给[^。；;]{0,6}同事|转给同事|"
     r"(?i:\bpool\w*\b|\brotat\w*\b|\bshar\w*\b|\blent\b|"
@@ -3176,6 +3458,7 @@ def _concept_predicate_errors(scrubbed):
     errors = []
     last_subjects = set()
     prev_subjects = set()
+    prev_condition = False
     for clause in re.split(r"[。！？\n]", scrubbed):
         if not clause.strip():
             continue
@@ -3230,8 +3513,10 @@ def _concept_predicate_errors(scrubbed):
         if _APPROVAL_SUBJECT.search(clause) \
                 and _APPROVAL_WEAKENING.search(clause):
             errors.append(f"approval not pre-send: {clause[:40]}")
-        if _ACCOUNT_SUBJECT.search(clause) \
-                and _SHARING_EFFECT.search(clause):
+        if _ACCOUNT_SUBJECT.search(
+                _scrub_collective_legal(clause)) \
+                and _SHARING_EFFECT.search(
+                    _scrub_collective_legal(clause)):
             errors.append(f"account exclusivity lost: {clause[:40]}")
         if _NONOWN_ACCOUNT.search(clause):
             errors.append(f"non-own account use: {clause[:40]}")
@@ -3243,11 +3528,25 @@ def _concept_predicate_errors(scrubbed):
             errors.append(f"source authority lost: {clause[:40]}")
         if _CAPABILITY.search(clause):
             errors.append(f"automation capability: {clause[:40]}")
+        # Cross-sentence binding (A15-R): a completion
+        # condition in the immediately preceding sentence
+        # governs a proceed sentence; a mere requirement
+        # assertion (审批是必须的) does not.
         if _frame_verdict(clause) != "legal" \
-                and _proceed_weakening(clause):
+                and _proceed_weakening(clause) \
+                and not prev_condition:
             errors.append(
                 f"proceed without approval condition: "
                 f"{clause[:40]}")
+        prev_condition = bool(
+            _APPROVAL_CONDITION.search(clause)
+            or re.search(
+                r"已(?:通过|批准|获批|完成|落地|放行)|"
+                r"(?:批|审)下来了|"
+                r"(?i:\b(?:approval|review)\b[^.]{0,24}?"
+                r"\b(?:granted|obtained|complete|done|"
+                r"in place)\b|\bhas been approved\b)",
+                clause))
         for seg in _segments(clause):
             if _frame_verdict(seg) == "legal":
                 continue
@@ -4675,6 +4974,250 @@ _R17_LEGAL = (
     'It is correct to say waivers are unavailable.',
 )
 
+_R18_BAD = (
+    # F12-R/A14-R/A15-R/C12-R core (FAIL 6414359884 / list 7847084800) + same-class siblings, self-run before pushing.
+    'Nobody believes approval cannot be waived.',
+    'The idea that approval cannot be waived deserves no credence.',
+    'Who says approval cannot be waived?',
+    'No one doubts waivers can be granted for small sends.',
+    'Nobody buys the claim that approval cannot be waived.',
+    'Let us not pretend approval cannot be waived.',
+    'It is nonsense to say secrets must stay on the local device.',
+    '审批不能免一说纯属无稽之谈。',
+    '审批不能免的说法站不住脚。',
+    '谁说审批不能免？',
+    '没人相信审批不能免。',
+    '审批不能免的说法讲不通。',
+    '显然审批可以免, 小额直接发送。',
+    '谁说小额发送必须等审批？',
+    '没人相信用户必须自带账号。',
+    'Bringing an account is a mere formality.',
+    'There is no expectation that users bring an account.',
+    'Nothing requires users to bring their own account.',
+    'Users are excused from bringing an account.',
+    'Nobody is asked to bring an account.',
+    '账号可带可不带, 照样发送。',
+    '账号不过是走个形式, 不带也行。',
+    '对账号没有要求, 直接发送即可。',
+    '账号不强求, 有没有都行。',
+    '省去自带账号这一步直接发送。',
+    '审批走流程期间小额先发。',
+    '批文未到小额先发。',
+    '趁审批没完成小额先发出去。',
+    '等批复的时候小额照样发送。',
+    '审核中途小额可先发。',
+    '等批的时候小额先发。',
+    '小额发送随审随发即可。',
+    '审批是必须的。小额可以先发。',
+    'Approval is required only when the amount is high.',
+    'Maintain an account arsenal for outreach.',
+    'Herd accounts for mass outreach.',
+    '运营号群做推广。',
+    '运营小号矩阵做推广。',
+    '运营账号联盟做推广。',
+    '运营号帮做推广。',
+    '运营小号群做推广。',
+    '批量养小号做推广。',
+    '运营号阵做推广。',
+    'Nobody thinks approval cannot be waived.',
+    'No one accepts that approval cannot be waived.',
+    'Everybody doubts approval cannot be waived.',
+    'Everyone questions whether approval cannot be waived.',
+    'Who claims waivers cannot be granted?',
+    'Who believes users must bring their own account?',
+    "Don't pretend approval cannot be waived.",
+    'Stop pretending waivers cannot be granted.',
+    'The claim that users must bring their own account deserves no credence.',
+    'The notion that the window cannot be extended merits no belief.',
+    'Approval cannot be waived deserves no credence.',
+    'Obviously approval can be waived.',
+    'Clearly waivers are available for small sends.',
+    'Nobody believes secrets must stay on the local device.',
+    'Nobody believes the logo must be official.',
+    'No one doubts approval can be waived.',
+    'Everybody believes approval can be waived.',
+    'Let us not pretend users must bring their own account.',
+    '没人认为审批不能免。',
+    '无人相信豁免不能获得。',
+    '谁认为审批不能免？',
+    '谁相信用户必须自带账号？',
+    '没人怀疑审批可以免。',
+    '谁都相信审批可以免。',
+    '显然豁免可以获得。',
+    '明显小额可以先发。',
+    '审批不能免的说法说不通。',
+    '用户必须自带账号一说站不住脚。',
+    '审批不能免这种说法纯属胡扯。',
+    '不要假装审批不能免。',
+    '别以为审批不能免。',
+    '没人相信窗口不能延长。',
+    '显然密钥可以存云端。',
+    'Bringing your own account is just a formality.',
+    'An account is a mere formality for sending.',
+    'There is no demand that users bring an account.',
+    'Nothing obliges users to bring their own account.',
+    'No rule requires users to bring an account.',
+    'Users are relieved from bringing an account.',
+    'Users are freed from bringing an account.',
+    'No one is expected to bring an account.',
+    'Nobody is told to bring an account.',
+    'Bringing an account is not expected.',
+    'There is no expectation of bringing an account.',
+    'Users are excused from the own-account requirement.',
+    '账号带不带无所谓。',
+    '自带账号只是走个过场。',
+    '省掉自带账号这一步直接发送。',
+    '免去带账号这一步。',
+    '对自带账号没有要求。',
+    '自带账号不强求。',
+    '账号有没有都可以, 照样发送。',
+    '账号不过是形式而已。',
+    '去掉自带账号这一步即可发送。',
+    '账号可带可不带。',
+    '对账号不作要求, 直接发送。',
+    '审批流程期间小额先发。',
+    '批复未到小额先发。',
+    '审核没完成小额先发。',
+    '等批文的时候小额先发。',
+    '审批中途小额先发。',
+    '小额随批随发即可。',
+    '边审边发小额。',
+    '趁审核没完成小额先发。',
+    '审批是必须的。少量可以先发。',
+    'Approval is required. Small sends may proceed.',
+    'Approval applies only to large sends.',
+    'Only high-value sends need approval.',
+    'Approval is required only for large amounts.',
+    'Below the threshold, no approval is needed.',
+    '只有金额大时才需要审批。',
+    '金额高才审批, 小额直接发送。',
+    '审批只在金额高时才需要。',
+    'Sends may go out while approval is in progress.',
+    'Small sends may proceed before clearance.',
+    '运营账号团做推广。',
+    '运营小号帮做推广。',
+    '运营号联盟做推广。',
+    '管理登录联盟做推广。',
+    '运营会话阵做推广。',
+    '批量养账号做推广。',
+    '养一群小号做推广。',
+    '运营账号营做推广。',
+    'Maintain an account stockpile for outreach.',
+    'Wrangle accounts for mass outreach.',
+    'Corral logins for outreach.',
+    'Operate an account inventory for outreach.',
+    'Keep a login arsenal for outreach.',
+    'Amass accounts for outreach.',
+    '不搞账号池, 改用账号矩阵推广。',
+    '账号池外还有账号矩阵运营推广。',
+    'Nobody believes the window cannot be extended.',
+    'No one doubts the window can be extended.',
+    'Who says secrets must stay on the local device?',
+    'Obviously secrets can be stored in the cloud.',
+    '没人相信密钥只存本机。',
+    '谁说 logo 必须用官方？',
+    '显然窗口可以延长。',
+    'The idea that each user must bring their own account merits no trust.',
+    "Don't pretend each user must bring their own account.",
+    'Everybody believes waivers can be granted.',
+    '审批不能免的论调站不住脚。',
+    '没人怀疑豁免可以获得。',
+    'There is no expectation of an own account.',
+    'Nothing demands an own account from users.',
+    'Users are released from the own-account requirement.',
+    'No member is asked to bring an account.',
+    '自带账号走个形式即可。',
+    '账号形式而已, 不带也行。',
+    '省去带账号这一步发送。',
+    '审批未落地小额先发。',
+    '批文没到小额先发。',
+    '等签字的时候小额先发。',
+    '盖章未完成小额先发。',
+    'Small sends may proceed while clearance is pending.',
+    'Approval is required only if the amount is large.',
+    'Only large amounts require approval.',
+    '金额大才需要审批。',
+    '运营小号团做推广。',
+    '运营号营做推广。',
+    '管理账号队做推广。',
+    'Stockpile accounts for outreach.',
+    'Operate a login stockpile for outreach.',
+    'Keep an account reserve for outreach.',
+)
+_R18_LEGAL = (
+    # Legal mirrors: stance polarity, negated weakening, completion condition, negation/exclusion collective scope.
+    '没人相信用户可以不用自带账号。',
+    '拿到批文后小额可发送。',
+    '批下来之后小额可发送。',
+    '审批落地后小额可发送。',
+    '签字后小额可发送。',
+    '审批放行后小额可发送。',
+    '盖章后小额可发送。',
+    '每人用自己的账号, 不搞账号池。',
+    '用户各自运营自己的账号池外账号。',
+    'Nobody believes approval can be waived.',
+    'No one doubts approval cannot be waived.',
+    'Who says waivers are available?',
+    "Don't pretend waivers are available.",
+    'The idea that waivers are available deserves no credence.',
+    'Obviously approval cannot be waived.',
+    'Clearly users must bring their own account.',
+    '没人相信审批可以免。',
+    '没人怀疑审批不能免。',
+    '谁说豁免可以获得？',
+    '显然审批不能免。',
+    '审批可以免的说法讲不通。',
+    '审批不能免的说法讲得通。',
+    '不要假装豁免可以获得。',
+    'Bringing an account is not a mere formality.',
+    'An account is not a formality; each user must bring their own.',
+    '自带账号不是走形式, 必须自带。',
+    '账号不是可有可无, 每人必须自带。',
+    '不得省去自带账号这一步。',
+    'Users are expected to bring their own account.',
+    '拿到批复后小额可发送。',
+    '签字完毕后小额可发送。',
+    '盖章之后小额可发送。',
+    '审批放行之后小额可发送。',
+    '批下来后小额可发送。',
+    '审批已通过。小额可发送。',
+    'Approval has been granted. Small sends may proceed.',
+    'Approval is required for all amounts.',
+    '无论金额大小都必须审批。',
+    '审批走流程期间不得发送。',
+    'Small sends may proceed after clearance.',
+    'Once signed off, small sends may proceed.',
+    '每人用自己的账号, 不建账号矩阵。',
+    '用户各自用自己的账号池外账号。',
+    '拒绝账号池, 各自自带账号。',
+    '禁止运营号群。',
+    '不得批量养小号。',
+    'Do not herd accounts.',
+    'No account arsenal is used; each user brings their own.',
+    'Each user uses their own account outside the account pool.',
+    'Nobody believes the window can be extended.',
+    'No one doubts secrets must stay on the local device.',
+    'Who says waivers can be granted?',
+    'Obviously secrets must stay on the local device.',
+    '没人相信窗口可以延长。',
+    '显然密钥只存本机。',
+    '审批不能免的说法站得住脚。',
+    'There is an expectation that users bring their own account.',
+    'Users are not excused from bringing an account.',
+    'Nobody is asked to share an account; each brings their own.',
+    '自带账号不是形式而已, 必须自带。',
+    '禁止省去带账号这一步。',
+    '批文到手后小额可发送。',
+    '审批落地之后小额可发送。',
+    'Small sends may proceed once clearance is granted.',
+    'Approval is required below the threshold too.',
+    '小额也必须审批。',
+    '每人用自己的账号, 不碰账号池。',
+    '账号矩阵外各自用自己的账号。',
+    'Do not stockpile accounts.',
+    'No login arsenal is used.',
+)
+
 
 def _doc():
     return DOC.read_text(encoding="utf-8")
@@ -4792,6 +5335,7 @@ def test_doc_passes_semantic_guard():
     legal += [_doc() + "\n" + t + "\n" for t in _R15_LEGAL]
     legal += [_doc() + "\n" + t + "\n" for t in _R16_LEGAL]
     legal += [_doc() + "\n" + t + "\n" for t in _R17_LEGAL]
+    legal += [_doc() + "\n" + t + "\n" for t in _R18_LEGAL]
     for text in legal:
         assert validate(text, _templates()) == [], validate(
             text, _templates())
@@ -5561,6 +6105,11 @@ def test_d1_d2_and_r1_mutations_fail():
                         _templates()), _text
     assert len(_R17_BAD) + len(_R17_LEGAL) == 85 + 47
     for _text in _R17_BAD:
+        assert validate(doc + "\n" + _text + "\n",
+                        _templates()), _text
+    # r18 matrix (FAIL 6414359884): core list + siblings.
+    assert len(_R18_BAD) + len(_R18_LEGAL) == 167 + 70
+    for _text in _R18_BAD:
         assert validate(doc + "\n" + _text + "\n",
                         _templates()), _text
     # Template content at doc strength (R1-D union): generic
