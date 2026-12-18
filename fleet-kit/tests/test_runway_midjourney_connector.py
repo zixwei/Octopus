@@ -33,6 +33,7 @@ import binascii
 import functools
 import html
 import json
+import math
 import os
 import re
 import unicodedata
@@ -456,7 +457,7 @@ def test_runway_mcp_template_is_official_hosted_oauth_no_key():
 EXPECTED_ENV_TEMPLATE = (
     "# Runway Developer API (alternative to the hosted MCP template).\n"
     "# Each user creates their own developer account at dev.runwayml.com and\n"
-    "# fills in their own key in the Hub secret vault or agent environment.\n"
+    "# fills in their own key in their own agent environment.\n"
     "# Never commit a real value, never share one key across users.\n"
     "# Requests go to https://api.dev.runwayml.com with an\n"
     "# X-Runway-Version: 2024-11-06 header (see docs/runway-midjourney-connect.md).\n"
@@ -558,14 +559,19 @@ _DESCRIPTIVE_COMPONENTS = frozenset((
     "text", "body", "content", "message", "summary",
     "caption", "remark", "annotation", "memo", "prose",
 ))
-# Credential nouns (B3-R21): the standard credential-noun
-# class, judged generatively over components and glued
-# segmentation (see _credential_key), not by modifier lists.
+# Credential nouns (B3-R21 / B3-R22): the canonical
+# credential-component class, judged generatively over
+# components and glued modifier + noun segmentation (see
+# _credential_key), not by modifier lists. Canonical
+# components include the recovery-family nouns code / seed /
+# phrase / cred, so seed_phrase, recovery_code, backup_code
+# and verify_code segment the same way pin_code does.
 _CREDENTIAL_KEYS = frozenset((
     "key", "token", "secret", "password", "passwd", "pass",
     "passcode", "passphrase", "credential", "credentials",
     "auth", "pwd", "bearer", "jwt", "hmac", "otp", "totp",
-    "mfa", "pin", "salt", "nonce", "mnemonic",
+    "mfa", "pin", "salt", "nonce", "mnemonic", "code",
+    "seed", "phrase", "cred",
 ))
 _CREDENTIAL_NOUNS_BY_LEN = tuple(
     sorted(_CREDENTIAL_KEYS, key=len, reverse=True)
@@ -577,6 +583,7 @@ _ORDINARY_CREDENTIAL_WORDS = frozenset((
     "whisky", "lowkey", "highkey", "turnkey", "passage",
     "passenger", "passion", "compass", "bypass", "surpass",
     "trespass", "pinpoint", "pinnacle", "spinner",
+    "barcode", "catchphrase",
 ))
 # Short glued prefixes that segment as credential modifiers
 # despite their length (appsecret, apikey, dbkey, jwtkey).
@@ -715,17 +722,48 @@ def _segment_brand(segment, bound=False):
     if re.fullmatch(r"[0-9]+(?:midjourney|idjourney|mj)",
                     segment):
         return True
+    if (
+        not bound
+        and len(segment) < 9
+        and segment[:1] not in ("m", "r", "z")
+        and not segment[:1].isdigit()
+    ):
+        # Fast path (B7-R22): an unbound short segment not
+        # starting with a brand-spelling letter cannot be an
+        # exact / folded / glued / ED1 form (those need
+        # length >= 9 or an m / rn / rot13-m start).
+        return False
     if bound:
         # Bound / decoded context removes the glued-prefix
-        # excuse: the exact or derived token anywhere inside
-        # the segment binds (encoded payloads decode to a
-        # long segment carrying the token). Unbound prose
-        # amidjourney stays a recorded limitation.
+        # excuse for the exact token anywhere inside the
+        # segment (encoded payloads decode to a long segment
+        # carrying the token). The derived stem requires
+        # left-boundary segmentation quality (B6-R22): a
+        # word-shaped descriptive prefix segments as
+        # valid + journey / invalid + journey and stays
+        # legal, while a junk or single-char prefix
+        # (xidjourney) or the bare stem still binds. Unbound
+        # prose amidjourney stays a recorded limitation.
         leet = segment.translate(_LEET_FOLD)
-        if "midjourney" in leet or "idjourney" in leet:
+        if "midjourney" in leet or "zvqwbhearl" in segment:
             return True
-        if "zvqwbhearl" in segment or "vqwbhearl" in segment:
-            return True
+        for view, stem in (
+            (leet, "idjourney"),
+            (segment, "vqwbhearl"),
+        ):
+            start = 0
+            while True:
+                idx = view.find(stem, start)
+                if idx < 0:
+                    break
+                prefix = view[:idx]
+                if not (
+                    len(prefix) >= 3
+                    and prefix.isalpha()
+                    and any(ch in "aeiou" for ch in prefix)
+                ):
+                    return True
+                start = idx + 1
     # No first-letter fast reject (B4-R20): an ED1
     # substitution can replace the m itself (nidjourney),
     # so every 9-11 char folded view is restored against
@@ -749,16 +787,27 @@ def _segment_brand(segment, bound=False):
     return _glued_brand(segment)
 
 
+_COMPACT_TARGETS = (
+    "midjourney", "mj", "idjourney", "mjourney", "rjourney",
+)
+
+
 def _compact_brand(segments, text, bound=False):
-    """Separator-split exact token by compact joining over
+    """Separator-split brand token by compact joining over
     normalized segments (m.i.d.j.o.u.r.n.e.y, midjour ney,
-    mid - journey, mi/djourney): any split of the exact token
-    across adjacent segments blocks, in plain / leet / rn /
-    rot13 views. The one excuse is the adjacent whole-word
-    pair (mid, journey) separated by whitespace alone in
-    unbound prose, and likewise (m, j). The derived stem
-    joined across a path separator (id/journey) or in bound
-    context blocks; bare descriptive idjourney passes."""
+    mid - journey, mi/djourney, r_n_journey, r-n-journey,
+    r.journey): any split of a brand form across adjacent
+    segments blocks, judged by per-segment folded views
+    (plain / leet / rn-visual / rot13, with the rn pair
+    folded jointly across single-char splits, B6-R22) in
+    one prefix-filtered DP pass per start. The derived and
+    single-char-split forms (mj / idjourney / mjourney /
+    rjourney) block in bound context or across a
+    non-whitespace separator; spaced descriptive phrases
+    (mid journey, m j, r journey, id journey) pass unbound.
+    The one excuse for the exact token is the adjacent
+    whole-word pair (mid, journey) separated by whitespace
+    alone in unbound prose."""
     # Bound callers may pass plain segment strings: the
     # whitespace excuse only applies unbound, so bound
     # compact judging needs no positions.
@@ -766,70 +815,82 @@ def _compact_brand(segments, text, bound=False):
         segments = [(segment, 0, 0) for segment in segments]
         text = ""
     count = len(segments)
-    fold_cache = {}
     whitespace_sep = [
         bool(text)
         and text[segments[k][2]:segments[k + 1][1]].strip() == ""
         and segments[k + 1][1] > segments[k][2]
         for k in range(count - 1)
     ]
+    view_cache = {}
+
+    def views(segment):
+        cached = view_cache.get(segment)
+        if cached is None:
+            cached = _folded_segment(segment)
+            view_cache[segment] = cached
+        return cached
+
     for i in range(count):
-        if len(segments[i][0]) > 11:
+        first = segments[i][0]
+        if len(first) > 11:
             continue
-        # Window prescreen: every target starts with m or i
-        # in plain view (segment starts m / i / r for rn / 1
-        # for leet i) or in rot13 view (segment starts z / v).
-        if segments[i][0][:1] not in ("m", "i", "r", "1",
-                                      "z", "v"):
+        # Window prescreen: a folded view of the first
+        # segment must be a prefix of a brand form.
+        partials = {
+            view
+            for view in views(first)
+            if any(
+                target.startswith(view)
+                for target in _COMPACT_TARGETS
+            )
+        }
+        if not partials:
             continue
-        plain = rot = ""
-        for j in range(i, count):
+        for j in range(i + 1, count):
             segment = segments[j][0]
             if len(segment) > 11:
                 break
-            folded = fold_cache.get(segment)
-            if folded is None:
-                folded = (
-                    segment.translate(_LEET_FOLD),
-                    segment.translate(_ROT13).translate(
-                        _LEET_FOLD
-                    )
-                    if segment.isascii() else segment,
-                )
-                fold_cache[segment] = folded
-            plain += folded[0]
-            rot += folded[1]
-            # Length bound on folded effective length
-            # (B4-R20): rn counts as one (m), so rnid+journey
-            # (plain 11, effective 10) is judged before the
-            # window closes instead of breaking past it.
-            def effective(view):
-                return len(view) - (
-                    1 if view.startswith("rn") else 0
-                )
-            if effective(plain) > 10 and effective(rot) > 10:
+            seg_views = views(segment)
+            extended = set()
+            for partial in partials:
+                for view in seg_views:
+                    joined = partial + view
+                    if len(joined) <= 10 and any(
+                        target.startswith(joined)
+                        for target in _COMPACT_TARGETS
+                    ):
+                        extended.add(joined)
+                    # Joint rn fold: r + n across segments
+                    # reads as m, the same visual pair as
+                    # inside a segment (r_n_journey).
+                    if partial.endswith("r") and \
+                            view.startswith("n"):
+                        folded = (
+                            partial[:-1] + "m" + view[1:]
+                        )
+                        if len(folded) <= 10 and any(
+                            target.startswith(folded)
+                            for target in _COMPACT_TARGETS
+                        ):
+                            extended.add(folded)
+            partials = extended
+            if not partials:
                 break
-            if j == i:
+            hits = partials & set(_COMPACT_TARGETS)
+            if not hits:
                 continue
-            views = {plain, rot}
-            if plain.startswith("rn"):
-                views.add("m" + plain[2:])
-            if rot.startswith("rn"):
-                views.add("m" + rot[2:])
             whitespace_only = all(whitespace_sep[i:j])
             pair = (segments[i][0], segments[j][0])
-            if "midjourney" in views:
-                if (
-                    not bound
-                    and j == i + 1
-                    and pair == ("mid", "journey")
-                    and whitespace_only
-                ):
-                    continue
-                return True
-            if "mj" in views or "idjourney" in views or (
-                bound and "mjourney" in views
-            ):
+            for hit in hits:
+                if hit == "midjourney":
+                    if (
+                        not bound
+                        and j == i + 1
+                        and pair == ("mid", "journey")
+                        and whitespace_only
+                    ):
+                        continue
+                    return True
                 if bound or not whitespace_only:
                     if (
                         not bound
@@ -859,106 +920,193 @@ def _bound_value(value):
     return _compact_brand(segments, value, bound=True)
 
 
+# English bigram structure for segmentable text only
+# (B3-R22): vowel-vowel pairs are excluded -- a vowel-dense
+# uniform draw produces them constantly and read as English
+# under the parent set (median bigram ratio 0.47), while
+# real slugs keep their ratio on consonant-vowel structure.
+_ENGLISH_BIGRAMS = frozenset((
+    "th", "he", "in", "er", "an", "re", "on", "at",
+    "en", "nd", "ti", "es", "or", "te", "of", "ed",
+    "is", "it", "al", "ar", "st", "to", "nt", "ng",
+    "se", "ha", "as", "le", "ve", "co", "me", "de",
+    "hi", "ri", "ro", "ic", "ne", "ra", "ce", "li",
+    "ch", "ll", "be", "ma", "si", "om", "ur", "ca",
+    "el", "ta", "la", "ns", "di", "fo", "ho", "pe",
+    "ec", "pr", "no", "ct", "us", "ac", "ot", "il",
+    "tr", "ly", "nc", "et", "ut", "ss", "so", "rs",
+    "un", "lo", "wa", "ge", "wh", "ki", "mo", "ow",
+    "pa", "im", "mi", "sh", "ir", "su", "id", "os",
+    "iv", "am", "fi", "ci", "vi", "pl", "ig", "tu",
+    "ev", "ld", "ry", "mp", "fe", "bl", "ab", "gh",
+    "ty", "op", "wo", "sa", "ay", "ex", "ke", "fr",
+    "av", "ag", "if", "ap", "gr", "od", "bo", "sp",
+    "rd", "do", "uc", "bu", "ov", "by", "rm", "ep",
+    "tt", "oc", "fa", "ef", "cu", "rn", "sc", "gi",
+    "da", "ni", "ey", "oy",
+))
+
+
+def _segmentable_english(value):
+    """Segmentable descriptive text (B3-R22): a hyphenated /
+    underscored slug or a camelCase value whose segments
+    carry English structure -- bigram ratio over the
+    consonant-vowel bigram set, vowel ratio in the English
+    band, consonant-vowel alternation, no vowel run of 3+.
+    The bigram gate applies only here: an opaque single
+    token is never rescued by it, because a vowel-dense
+    uniform draw mimics English bigrams while segmenting
+    into nothing."""
+    if "-" in value or "_" in value:
+        segments = [
+            segment for segment in re.split(
+                r"[-_]", value.lower()
+            )
+            if segment
+        ]
+    elif any(ch.isupper() for ch in value) and any(
+        ch.islower() for ch in value
+    ):
+        segments = [
+            piece.lower()
+            for piece in re.findall(
+                r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+",
+                value,
+            )
+        ]
+    else:
+        return False
+    if segments and re.fullmatch(
+        r"[a-z][0-9]+|[0-9]+", segments[-1]
+    ):
+        segments = segments[:-1]
+    if len(segments) < 2:
+        return False
+    if not all(
+        segment.isalpha() and len(segment) <= 16
+        for segment in segments
+    ):
+        return False
+    letters = "".join(segments)
+    if len(letters) < 12:
+        return False
+    if len(letters) / len(segments) < 3:
+        return False
+    vowels = sum(ch in "aeiou" for ch in letters)
+    if not 0.22 <= vowels / len(letters) <= 0.55:
+        return False
+    pairs = [
+        (a, b)
+        for segment in segments
+        for a, b in zip(segment, segment[1:])
+    ]
+    if not pairs:
+        return False
+    alternation = sum(
+        (a in "aeiou") != (b in "aeiou") for a, b in pairs
+    ) / len(pairs)
+    if alternation < 0.55:
+        return False
+    if re.search(r"[aeiou]{3}", letters):
+        return False
+    if any(
+        len(segment) >= 4
+        and not any(ch in "aeiouy" for ch in segment)
+        for segment in segments
+    ):
+        return False
+    # Per-segment structure (B3-R22): every word segment
+    # carries its own English bigram / vowel-ratio shape, so
+    # a joined ratio cannot average one English-looking
+    # segment over random ones.
+    for segment in segments:
+        if len(segment) < 4:
+            continue
+        seg_vowels = sum(
+            ch in "aeiou" for ch in segment
+        ) / len(segment)
+        if not 0.15 <= seg_vowels <= 0.8:
+            return False
+        seg_bigram = sum(
+            segment[i:i + 2] in _ENGLISH_BIGRAMS
+            for i in range(len(segment) - 1)
+        ) / (len(segment) - 1)
+        if seg_bigram < 0.2:
+            return False
+    bigram = sum(
+        letters[i:i + 2] in _ENGLISH_BIGRAMS
+        for i in range(len(letters) - 1)
+    ) / (len(letters) - 1)
+    if bigram < 0.32:
+        return False
+    # Vowel-vowel pair density (B3-R22): English segments
+    # rarely stack vowels; a vowel-dense draw does so in a
+    # quarter of its pairs however English its joined
+    # bigram ratio looks.
+    vowel_pairs = sum(
+        a in "aeiou" and b in "aeiou" for a, b in pairs
+    ) / len(pairs)
+    return vowel_pairs <= 0.18
+
+
 def _secret_shaped(leaf):
-    """A credential field bound to a secret-shaped value: hex
-    >= 24, mixed-class alnum >= 24, a high-entropy opaque
-    value >= 24 (B3-R21: uniform-random single-class draws at
-    24/32/40, vowel-heavy included, block by shape -- distinct
-    count and entropy over the value itself), or a vendor
-    shape. Empty, placeholder, short and hyphenated English
-    slug values stay legal: a slug segments into word pieces
-    with English bigram structure, a uniform draw does not
-    segment and carries no separator."""
+    """A credential field bound to a secret-shaped value
+    (B3-R22). Stated length floor: an opaque value of
+    alnum length >= 20 blocks -- hex, mixed-class, and
+    uniform-random single-class draws at every vowel
+    density included, judged per token by distinct count
+    and entropy over the value itself. Below 20 only a
+    vendor shape blocks. Empty, placeholder, short and
+    segmentable English values (hyphenated slug, camelCase
+    descriptive) stay legal; the English-structure gate
+    applies to segmentable text only and never rescues an
+    opaque single token."""
     value = leaf.strip().strip("\"'")
-    if not value:
+    if len(value) < 15:
         return False
     low = value.lower()
-    if any(
-        marker in low
-        for marker in (
-            "<", ">", "your", "placeholder", "example",
-            "changeme", "replace", "todo", "redacted",
-        )
-    ) or re.search(r"(?<![a-z0-9])x{3,}(?![a-z0-9])", low) \
-            or "***" in value:
+    # Placeholder markers bind as segments, not substrings
+    # (B3-R22): your-secret-here is a placeholder, an opaque
+    # draw that merely contains the letters todo is not.
+    if "<" in value or ">" in value or "***" in value \
+            or re.search(r"(?<![a-z0-9])x{3,}(?![a-z0-9])", low) \
+            or set(re.split(r"[^a-z]+", low)) & {
+                "your", "placeholder", "example", "changeme",
+                "replace", "todo", "redacted",
+            }:
         return False
     if _VENDOR_KEY_RE.search(value):
         return True
+    if len(value) < 20:
+        return False
     if not re.fullmatch(r"[A-Za-z0-9_+/=-]+", value):
         return False
-    if re.fullmatch(r"[0-9a-fA-F]{24,}", value):
-        return True
-    classes = sum((
-        any(ch.islower() for ch in value),
-        any(ch.isupper() for ch in value),
-        any(ch.isdigit() for ch in value),
-    ))
-    if (len(value) >= 24 and classes >= 3) or (
-        len(value) >= 32 and classes >= 2
-    ):
-        return True
-    alnum = [ch for ch in value if ch.isalnum()]
-    if len(alnum) < 24:
+    if _segmentable_english(value):
         return False
-    # Hyphenated / underscored English slug: word segments
-    # (a trailing version segment allowed) whose joined
-    # letters carry English bigram structure stay legal.
-    if "-" in value or "_" in value:
-        segments = [
-            segment for segment in re.split(r"[-_]", low)
-            if segment
-        ]
-        letters = "".join(
-            ch for ch in low if ch.isalpha()
-        )
-        common = {
-            "th", "he", "in", "er", "an", "re", "on", "at",
-            "en", "nd", "ti", "es", "or", "te", "of", "ed",
-            "is", "it", "al", "ar", "st", "to", "nt", "ng",
-            "se", "ha", "as", "ou", "io", "le", "ve", "co",
-            "me", "de", "hi", "ri", "ro", "ic", "ne", "ea",
-            "ra", "ce", "li", "ch", "ll", "be", "ma", "si",
-            "om", "ur", "ca", "el", "ta", "la", "ns", "di",
-            "fo", "ho", "pe", "ec", "pr", "no", "ct", "us",
-            "ac", "ot", "il", "tr", "ly", "nc", "et", "ut",
-            "ss", "so", "rs", "un", "lo", "wa", "ge", "ie",
-            "wh", "ki", "mo", "ow", "pa", "im", "mi", "ai",
-            "sh", "ir", "su", "id", "os", "iv", "ia", "am",
-            "fi", "ci", "vi", "pl", "ig", "tu", "ev", "ld",
-            "ry", "mp", "fe", "bl", "ab", "gh", "ty", "op",
-            "wo", "sa", "ay", "ex", "ke", "fr", "oo", "av",
-            "ag", "if", "ap", "gr", "od", "bo", "sp", "rd",
-            "do", "uc", "bu", "ei", "ov", "by", "rm", "ep",
-            "tt", "oc", "fa", "ef", "cu", "rn", "sc", "gi",
-            "da", "ni", "ay", "ey", "oy", "au", "eu",
-        }
-        wordlike = (
-            len(segments) >= 2
-            and all(
-                segment.isalpha()
-                or re.fullmatch(r"[a-z][0-9]+", segment)
-                for segment in segments
-            )
-            and all(len(segment) <= 16 for segment in segments)
-            and len(letters) >= 12
-            and sum(
-                letters[i:i + 2] in common
-                for i in range(len(letters) - 1)
-            ) / max(1, len(letters) - 1) >= 0.4
-        )
-        if wordlike:
+    alnum = [ch for ch in value if ch.isalnum()]
+    if len(alnum) < 20:
+        return False
+    # A short-period repetition is a pattern placeholder,
+    # not an opaque draw (abcabc..., aeiouaeiou...).
+    joined = "".join(alnum)
+    for period in range(1, 11):
+        unit = joined[:period]
+        if joined == (unit * (len(joined) // period + 1))[
+            :len(joined)
+        ]:
             return False
+    if re.fullmatch(r"[0-9a-fA-F]{20,}", value):
+        return True
     counts = {}
     for ch in alnum:
         counts[ch] = counts.get(ch, 0) + 1
-    if len(counts) < 10:
+    if len(counts) < 4:
         return False
-    import math
     entropy = -sum(
         (n / len(alnum)) * math.log2(n / len(alnum))
         for n in counts.values()
     )
-    return entropy >= 3.0
+    return entropy >= 1.6
 
 
 @functools.lru_cache(maxsize=8192)
@@ -967,6 +1115,21 @@ def _key_components(token):
     plural-folded, so image_provider, provider-name,
     imageProvider and providers all segment to a binding
     component the same way."""
+    # Fast path (B7-R22): a plain lowercase word, optionally
+    # with a digit suffix (key123, provider123), segments
+    # without the regex passes; many-keys streams are mostly
+    # this shape and must stay linear with a small constant.
+    stripped = token.rstrip("0123456789")
+    if stripped and stripped.isalpha() and stripped.islower():
+        word = stripped
+        if (
+            len(word) > 3 and word.endswith("s")
+            and not word.endswith("ss")
+        ):
+            word = word[:-1]
+        if len(stripped) < len(token):
+            return [word, token[len(stripped):]]
+        return [word]
     components = []
     for part in re.split(r"[_\-.]", token):
         for piece in re.findall(
@@ -999,34 +1162,50 @@ def _binding_key(components):
 
 
 def _credential_key(components):
-    """Credential-noun class, generatively (B3-R21): a
-    credential component (pin_code, otp_code, hmac, totp),
-    or a glued modifier + credential noun judged by
-    segmentation quality -- appsecret / storagekey /
-    transportkey segment (known short modifier, or a
-    vowel-bearing nominal prefix of length >= 4), while
-    ordinary -key words (monkey, donkey, hockey, turkey,
-    whiskey) and junk prefixes stay legal."""
+    """Credential-noun class, generatively (B3-R21 /
+    B3-R22): one segmentation predicate, modifier composed
+    with a canonical credential noun. A canonical component
+    anywhere binds (pin_code, seed_phrase, recovery_code,
+    hmac, totp); an abbreviation component that is a strict
+    prefix of a canonical noun binds the same way (passw,
+    cred); a glued modifier + canonical noun binds when the
+    modifier segments with quality -- the modifier is itself
+    a canonical credential component (hmackey, totpkey,
+    passkey, credkey), a known short modifier (appsecret,
+    dbkey), or a word-shaped nominal modifier of length
+    >= 3 (orgkey, signkey, resetcode, secretcode,
+    seedphrase). Ordinary lexicalized words (monkey, donkey,
+    hockey, turkey, whiskey, barcode, catchphrase) and junk
+    prefixes (no vowel, not canonical, length < 3) stay
+    legal: the noun alone does not make every glued string
+    a credential key."""
     if set(components) & _CREDENTIAL_KEYS:
         return True
+    for component in components:
+        if len(component) >= 4 and any(
+            noun.startswith(component)
+            for noun in (
+                "password", "passphrase", "credential",
+                "token", "secret",
+            )
+        ):
+            return True
     joined = "".join(components)
     if joined in _ORDINARY_CREDENTIAL_WORDS:
+        return False
+    if not joined.isalpha():
+        return False
+    if not joined.endswith(_CREDENTIAL_NOUNS_BY_LEN):
         return False
     for noun in _CREDENTIAL_NOUNS_BY_LEN:
         if joined.endswith(noun) and len(joined) > len(noun):
             prefix = joined[:-len(noun)]
-            if prefix in _SHORT_CREDENTIAL_PREFIXES:
+            if (
+                prefix in _CREDENTIAL_KEYS
+                or prefix in _SHORT_CREDENTIAL_PREFIXES
+            ):
                 return True
-            if len(prefix) >= 4 and any(
-                ch in "aeiou" for ch in prefix
-            ) and prefix.endswith((
-                "ing", "tion", "sion", "ment", "ance", "ence",
-                "age", "ory", "ary", "ery", "ity", "ety",
-                "ort", "ans", "ens", "unt", "est", "ist",
-                "ast", "ust", "olt", "alt", "elt", "ilt",
-            )):
-                return True
-            if len(prefix) >= 5 and any(
+            if len(prefix) >= 3 and any(
                 ch in "aeiou" for ch in prefix
             ):
                 return True
@@ -1432,7 +1611,7 @@ def _adjacent_component_brand(parts):
     for part in parts:
         stem = _component_stem(part)
         stems.extend(
-            piece for piece in re.split(r"[-._]+", stem)
+            piece for piece in re.split(r"[^a-z0-9]+", stem)
             if piece
         )
     for i in range(len(stems)):
@@ -1455,6 +1634,7 @@ def _adjacent_component_brand(parts):
             }
             if count >= 1 and combos & {
                 "midjourney", "mj", "idjourney", "mjourney",
+                "rjourney",
             }:
                 return True
     return False
@@ -1736,16 +1916,46 @@ def _credible_decoded(text):
     return False
 
 
+_JOINABLE_SEP = re.compile(r"[\s\-._/\\:;|]*")
+_IDENTIFIER_SHAPE = re.compile(
+    r"[A-Za-z]+[0-9]*"
+    r"|[a-z]+(?:[_-][a-z]+)*(?:[_-][0-9]+)?"
+)
+_PRINTABLE_RUN = re.compile(rb"[\x20-\x7e\t\n\r]{8,}")
+_NONPRINTABLE = re.compile(rb"[^\x20-\x7e\t\n\r]")
+
+
+def _blob_worth_scanning(blob):
+    """Decoded-blob prefilter (B7-R22): a candidate whose
+    bytes are neither printable text nor carry a printable
+    run (binary-surrounded payload) yields no candidate
+    text; deciding that with two C regex searches keeps
+    many-keys streams from paying Python blob views per
+    manufactured candidate."""
+    if not _NONPRINTABLE.search(blob):
+        return True
+    return bool(_PRINTABLE_RUN.search(blob))
+
+
 @functools.lru_cache(maxsize=16)
 def _decoded_texts(text):
     """Bounded decode-inspect: base64 / hex candidate windows
     over the separator-split stream (split encodings
     reconstruct), plus alignment-aware whole-token decode for
     long payloads, yielding decoded text for the same strong
-    predicate. Ordinary lowercase word groups are English,
-    not encodings, and are not decoded. Work is linear in the
-    input: window scans are bounded per group, long tokens
-    decode once per alignment offset."""
+    predicate. Windows join groups only across split
+    separators (whitespace / -._/\\:;|), never across
+    structural separators (quotes, commas, colons with
+    quotes, brackets, equals): joining a many-keys template
+    across its JSON structure manufactures a payload that
+    was never there, and scanning hex fragments inside
+    ordinary words (the e in key, the a/e in value) made
+    credential-component streams superlinear (B7-R22).
+    Hex windows run over hex-shaped groups only. Ordinary
+    identifier-shaped groups are not encoding fragments.
+    Work is linear in the input: window scans are bounded
+    per group, long tokens decode once per alignment
+    offset."""
     normalized = _normalize(text)
     # Residual escape spellings are literal mentions (the
     # doubly-escaped legal form), not encoded payloads: their
@@ -1762,27 +1972,34 @@ def _decoded_texts(text):
     seen_chunks = set()
     seen_hex_chunks = set()
     stream = [
-        group for group in re.split(
-            r"[^A-Za-z0-9+/=]+", normalized
-        ) if group
+        (match.group(), match.start(), match.end())
+        for match in re.finditer(
+            r"[A-Za-z0-9+/=]+", normalized
+        )
     ]
-    # Sliding windows only start near an encoded-like group
-    # (digit / uppercase / +/=): ordinary lowercase prose
-    # groups are English, and a split encoding always carries
-    # encoded-like fragments within the window reach.
+    groups = [group for group, _, _ in stream]
+    joinable = [
+        bool(_JOINABLE_SEP.fullmatch(
+            normalized[stream[k][2]:stream[k + 1][1]]
+        ))
+        for k in range(len(stream) - 1)
+    ]
+    structural = any(
+        ch in normalized for ch in "\"'`,<>()[]{}"
+    )
     group_flags = [
         (
             bool(_RE_B64_MARK.search(group)),
             bool(_RE_HEX_GROUP.fullmatch(group)),
             bool(_RE_DIGIT.search(group)),
         )
-        for group in stream
+        for group in groups
     ]
     starts = set()
-    for pos, group in enumerate(stream):
-        # A window only starts near an encoded-like group
-        # (B7-R21): uppercase / + / / / =, or a hex-shaped
-        # group carrying both a digit and an a-f letter. A
+    for pos, group in enumerate(groups):
+        # A window only starts near an encoded-like group:
+        # uppercase / + / / / =, or a hex-shaped group
+        # carrying both a digit and an a-f letter. A
         # digit-bearing ordinary group (k123, provider123)
         # does not start a decode window.
         mark, hex_group, digit = group_flags[pos]
@@ -1801,12 +2018,17 @@ def _decoded_texts(text):
         acc_digit = False
         # Char-bounded window (B5-R20): accumulate fine
         # groups until 80 chars however fine the split is,
-        # so 1-char-group encodings reconstruct; a
-        # group-count window missed them. Continuation
-        # groups are fine-grained only (<= 8 chars): joining
-        # ordinary prose words into a decode window yields
-        # binary garbage, not an encoding.
-        for count, group in enumerate(stream[i:]):
+        # so 1-char-group encodings reconstruct.
+        # Continuation groups are fine-grained only
+        # (<= 8 chars) and join only across split
+        # separators (B7-R22).
+        # Index-bounded loop, never groups[i:] -- slicing
+        # the suffix per start is the quadratic copy that
+        # made many-keys streams superlinear (B7-R22).
+        for count in range(min(96, len(groups) - i)):
+            group = groups[i + count]
+            if count and not joinable[i + count - 1]:
+                break
             if acc and len(group) > 8:
                 break
             if count >= 6 and len(group) > 2:
@@ -1814,9 +2036,6 @@ def _decoded_texts(text):
             acc += group
             if len(acc) > 80:
                 break
-            # Incremental encoded-like flags (B7-R21): rescanning
-            # the whole accumulator per window is quadratic-feeling
-            # Python work on many-keys templates.
             mark, hex_group, digit = group_flags[i + count]
             if mark:
                 acc_encoded = True
@@ -1825,6 +2044,29 @@ def _decoded_texts(text):
             if digit:
                 acc_digit = True
             if not (acc_encoded or (acc_hex and acc_digit)):
+                continue
+            # Candidate floor (B7-R22): a brand payload is
+            # at least 12 base64 chars (mj with padding
+            # excepted); shorter windows only decode when
+            # joined from split groups. A single
+            # identifier-shaped group (Key123, fieldName123)
+            # is an ordinary key, not an encoding fragment.
+            if (
+                len(acc) < 12
+                and "=" not in acc
+                and count < 2
+                and not (
+                    len(acc) <= 4
+                    and any(ch.isupper() for ch in acc)
+                    and any(ch.islower() for ch in acc)
+                )
+            ):
+                continue
+            if (
+                count == 0
+                and len(acc) >= 5
+                and _IDENTIFIER_SHAPE.fullmatch(acc)
+            ):
                 continue
             for candidate in _b64_candidates(acc):
                 if (
@@ -1844,12 +2086,17 @@ def _decoded_texts(text):
                     )
                 except (binascii.Error, ValueError):
                     continue
-                found.update(_blob_texts(blob))
+                if _blob_worth_scanning(blob):
+                    found.update(_blob_texts(blob))
     for token in re.findall(r"[A-Za-z0-9_-]{3,}={0,2}",
                              normalized):
         if "-" not in token and "_" not in token:
             continue
+        if _IDENTIFIER_SHAPE.fullmatch(token.strip("=")):
+            continue
         stripped = token.strip("=")
+        if len(stripped) < 12 and "=" not in token:
+            continue
         if len(stripped) % 4 == 1:
             continue
         for piece in _payload_chunks(stripped, 4):
@@ -1859,17 +2106,26 @@ def _decoded_texts(text):
                 )
             except (binascii.Error, ValueError):
                 continue
-            found.update(_blob_texts(blob))
+            if _blob_worth_scanning(blob):
+                found.update(_blob_texts(blob))
     # Long single-token / joined-stream base64: decode the
     # whole payload at each alignment offset instead of
-    # skipping tokens past the window cap.
-    long_b64 = re.findall(r"[A-Za-z0-9+/=_-]{81,}", normalized)
-    joined = "".join(stream)
-    # Joined-stream decode only for encoded-like streams:
-    # joining ordinary prose words is not an encoding and
-    # decoding it is garbage work (and garbage text).
-    if len(joined) > 80 and joined not in long_b64 and (
-        _encoded_like(joined)
+    # skipping tokens past the window cap. The joined stream
+    # only decodes when the text carries no structural
+    # separators: a whole template is not a payload.
+    long_b64 = [
+        token
+        for token in re.findall(
+            r"[A-Za-z0-9+/=_-]{81,}", normalized
+        )
+        if not _IDENTIFIER_SHAPE.fullmatch(token.strip("="))
+    ]
+    joined = "".join(groups)
+    if (
+        not structural
+        and len(joined) > 80
+        and joined not in long_b64
+        and _encoded_like(joined)
         and (
             len(joined) <= 2000
             or len(re.findall(r"[A-Z+/=]", joined))
@@ -1903,27 +2159,13 @@ def _decoded_texts(text):
                     )
                 except (binascii.Error, ValueError):
                     continue
-                found.update(_blob_texts(blob))
-    hex_text = re.sub(r"0[xX](?=[0-9a-fA-F])", "", normalized)
-    hex_stream = [
-        group for group in re.split(r"[^0-9a-fA-F]+", hex_text)
-        if group
-    ]
-    # Hex window scan only when the text is hex-dense: a
-    # base64 payload's incidental hex fragments are not a
-    # hex encoding, and scanning them is quadratic-feeling
-    # garbage work on long payloads.
-    hex_dense = (
-        sum(len(group) for group in hex_stream)
-        >= 0.4 * max(1, len(normalized))
-        and len(re.findall(r"[^A-Za-z0-9]", normalized))
-        >= 0.03 * max(1, len(normalized))
-    )
+                if _blob_worth_scanning(blob):
+                    found.update(_blob_texts(blob))
+    # Hex windows over hex-shaped groups only (B7-R22):
+    # fragments inside ordinary words are not a hex stream.
     hex_starts = set()
-    for pos, group in enumerate(
-        hex_stream if hex_dense else ()
-    ):
-        if _RE_HEX_LETTER.search(group):
+    for pos, group in enumerate(groups):
+        if group_flags[pos][1] and _RE_HEX_LETTER.search(group):
             if len(group) <= 8:
                 hex_starts.update(
                     range(max(0, pos - 9), pos + 1)
@@ -1933,7 +2175,12 @@ def _decoded_texts(text):
     for i in sorted(hex_starts):
         acc = ""
         acc_has_letter = False
-        for count, group in enumerate(hex_stream[i:]):
+        for count in range(min(80, len(groups) - i)):
+            group = groups[i + count]
+            if count and not joinable[i + count - 1]:
+                break
+            if not group_flags[i + count][1]:
+                break
             if acc and len(group) > 8:
                 break
             if count >= 10 and len(group) > 2:
@@ -1945,7 +2192,7 @@ def _decoded_texts(text):
                 acc_has_letter = True
             # A pure-digit stream (many-keys template numbers)
             # is not a hex payload: a hex encoding of text
-            # carries a-f letters (B7-R21).
+            # carries a-f letters.
             if (
                 len(acc) < 4 or len(acc) % 2 or acc in seen_hex
                 or not acc_has_letter
@@ -1956,17 +2203,27 @@ def _decoded_texts(text):
                 blob = bytes.fromhex(acc)
             except ValueError:
                 continue
-            found.update(_blob_texts(blob))
+            if _blob_worth_scanning(blob):
+                found.update(_blob_texts(blob))
     # Long hex payloads decode whole at either alignment.
+    hex_text = re.sub(r"0[xX](?=[0-9a-fA-F])", "", normalized)
     long_hex = re.findall(r"[0-9a-fA-F]{19,}", hex_text)
-    joined_hex = "".join(hex_stream)
-    if len(joined_hex) > 18 and joined_hex not in long_hex \
-            and any(ch in "abcdefABCDEF" for ch in joined_hex) \
-            and (
-                len(joined_hex) <= 2000
-                or len(re.findall(r"[0-9]", joined_hex))
-                / len(joined_hex) >= 0.02
-            ):
+    hex_groups = [
+        group for group in groups
+        if _RE_HEX_GROUP.fullmatch(group)
+    ]
+    joined_hex = "".join(hex_groups)
+    if (
+        not structural
+        and len(joined_hex) > 18
+        and joined_hex not in long_hex
+        and any(ch in "abcdefABCDEF" for ch in joined_hex)
+        and (
+            len(joined_hex) <= 2000
+            or len(re.findall(r"[0-9]", joined_hex))
+            / len(joined_hex) >= 0.02
+        )
+    ):
         long_hex.append(joined_hex)
     for token in long_hex:
         for offset in range(2):
@@ -1982,7 +2239,8 @@ def _decoded_texts(text):
                     blob = bytes.fromhex(chunk)
                 except ValueError:
                     continue
-                found.update(_blob_texts(blob))
+                if _blob_worth_scanning(blob):
+                    found.update(_blob_texts(blob))
     return frozenset(found)
 
 
@@ -2044,8 +2302,15 @@ def _assert_no_mj_template(name, raw, label=None):
     # Brand split across adjacent path components at any
     # split point (m/j, mi/djourney, mid/jour/ney,
     # rn/journey, z/journey): concatenated component stems
-    # judged by per-component folded views.
+    # judged by per-component folded views. Raw backslash
+    # components are judged as written too (B6-R22):
+    # normalization reads r\njourney as an escaped newline,
+    # but as a filename the backslash is a component join.
     assert not _adjacent_component_brand(parts), label
+    raw_parts = [
+        part for part in re.split(r"[/\\]", name) if part
+    ]
+    assert not _adjacent_component_brand(raw_parts), label
     _assert_no_mj_text(name, label)
     texts = [raw.decode("utf-8", errors="ignore")]
     if b"\x00" in raw:
@@ -2880,6 +3145,77 @@ def test_variant_matrix_mutations_blocked_legal_passes():
             f"r21-path-name:{name}",
             lambda n=name: _assert_no_mj_template(n, b"{}"),
         )
+    # r22 retained-layer siblings (review 6418948305, fix
+    # list 7854925850): credential segmentation quality
+    # (modifier + canonical noun, canonical components,
+    # abbreviation), entropy floor >= 20 at several vowel
+    # densities, single-char split folding, derived-stem
+    # left-boundary. Generated over the fix dimensions.
+    for key in (
+        "hmackey", "totpkey", "passkey", "credkey", "orgkey",
+        "signkey", "authkey", "tokenkey", "secretcode",
+        "resetcode", "passwd", "seed_phrase", "recovery_code",
+        "backup_code", "verify_code", "passw",
+        "mnemonic_phrase", "seed-phrase", "seed.phrase",
+        "SEEDPHRASE", "seedPhrase", "recoveryCode", "passKey",
+        "hmacKey", "totpKey",
+    ):
+        expect_blocked(
+            f"r22-cred-key:{key}",
+            lambda k=key: _assert_no_mj_template(
+                "image.json",
+                f'{{"{k}": "{hex32}"}}'.encode(),
+            ),
+        )
+    # Entropy matrix (B3-R22): opaque draws at vowel
+    # densities from consonant-only to vowel-dense, lengths
+    # 20/24/32/40 (stated floor: block >= 20), 0 escapes.
+    # The bigram gate never rescues an opaque single token.
+    rng22 = random.Random(20261218)
+    entropy22 = 0
+    for alphabet in (
+        "bcdfghjklmnpqrstvwxz",
+        "aeioubcdfghjklmnpqrstvwxz",
+        string.ascii_lowercase,
+        "aeiouaeioubcdfghjklm",
+        "aeiouaeioubcdfg",
+        "aeiouaeiouaeioubcdf",
+        string.ascii_letters + string.digits,
+    ):
+        for length in (20, 24, 32, 40):
+            for _ in range(50):
+                value = "".join(
+                    rng22.choice(alphabet)
+                    for _ in range(length)
+                )
+                assert _secret_shaped(value), value
+                entropy22 += 1
+    assert entropy22 == 1400, entropy22
+    for raw in (
+        b"r_n_journey", b"r-n-journey", b"r.journey",
+        b"r\\n\\journey.json",
+    ):
+        expect_blocked(
+            f"r22-split:{raw[:24]!r}",
+            lambda r=raw: _assert_no_mj_template(
+                "image.json", r
+            ),
+        )
+    for name in (
+        "r_n_journey.json", "r-n-journey.json",
+        "r\\n\\journey.json", "r\\njourney.json",
+        "xidjourney.json",
+    ):
+        expect_blocked(
+            f"r22-split-name:{name}",
+            lambda n=name: _assert_no_mj_template(n, b"{}"),
+        )
+    expect_blocked(
+        "r22-bound-xidjourney",
+        lambda: _assert_no_mj_template(
+            "image.json", b'{"provider": "xidjourney"}'
+        ),
+    )
     assert not failures, f"mutations not blocked: {failures}"
 
     assert blocked >= 120, blocked
@@ -3034,6 +3370,51 @@ def test_variant_matrix_mutations_blocked_legal_passes():
     expect_legal("image.json", providers)
     assert time.monotonic() - tick < 5, "provider-20k"
 
+    # r22 legal negatives: slug / placeholder / camelCase
+    # descriptive credential values, derived-stem
+    # left-boundary legal set, ordinary credential-shaped
+    # words, many-keys streams (credential-component,
+    # provider and distinct compound shapes) legal and
+    # linear at 5k/20k.
+    for raw in (
+        b'{"api_key": "runway-mcp-template-version-one"}',
+        b'{"token": "image-generation-template-config"}',
+        b'{"secret": "the-quick-brown-fox-jumps-over"}',
+        b'{"api_key": "imageGenerationTemplateConfig"}',
+        b'{"api_key": "your-secret-here"}',
+        b'{"token": "placeholder-value-here"}',
+        b'{"provider": "validjourney"}',
+        b'{"provider": "invalidjourney"}',
+        b'{"monkey": "' + hex32.encode() + b'"}',
+        b'{"barcode": "' + hex32.encode() + b'"}',
+        b'{"keyboard": "' + hex32.encode() + b'"}',
+    ):
+        expect_legal("image.json", raw)
+    for legal_name in (
+        "validjourney.json", "invalidjourney.json",
+        "valid-journey.json", "valid_journey.json",
+        "VALIDJOURNEY.json", "validityjourney.json",
+        "mjolnir.json",
+    ):
+        expect_legal(legal_name, b"{}")
+    for label, make in (
+        ("key", lambda i: (f"key{i}", f"value{i}")),
+        ("provider", lambda i: (f"provider{i}", "runway")),
+        ("compound", lambda i: (f"field{i}", f"entry{i}")),
+        ("camel", lambda i: (f"Key{i}", f"Value{i}")),
+    ):
+        for count in (5000, 20000):
+            many = (
+                "{"
+                + ", ".join(
+                    '"%s": "%s"' % make(i)
+                    for i in range(count)
+                )
+                + "}"
+            ).encode()
+            tick = time.monotonic()
+            expect_legal("image.json", many)
+            assert time.monotonic() - tick < 5, (label, count)
     # Generative descriptive sibling sweep: ordinary, junk,
     # coinage, combining, tech and bound-root stems with
     # -id/-oid/-aid tails before journey, spaced / glued /
