@@ -34,6 +34,7 @@ from datetime import datetime, timezone
 from urllib.parse import unquote, urlparse, urlunparse
 
 from app import storage as db
+from app._word_lexicon import WORDS as _LEXICON_WORDS
 
 _TABLE = """
 CREATE TABLE IF NOT EXISTS plugin_installs (
@@ -646,39 +647,51 @@ _CHANNEL_SECURITY_HEADS = {
     # metadata tail still passes). Security meaning wins a
     # collision with a classification word.
     "fingerprint", "thumbprint", "face", "faceid", "touchid",
-    "palm", "palmprint", "iris", "retina", "voiceprint",
-    "facial", "gait", "vein", "liveness", "captcha",
-    "recaptcha", "hcaptcha", "turnstile",
-    # Channel proper names (round-7): a channel name joined
-    # to a carrier or the key noun is a credential channel,
-    # even when the spelling collides with a classification
-    # word (teams the channel, not team the group;
-    # facetime the channel, not face+time). Dictionary
-    # words that are also channel names keep their named
+    "palm", "palmprint", "iris", "retina", "retinal",
+    "voiceprint", "handprint", "knuckleprint",
+    "speakerprint", "facial", "ocular", "auditory",
+    "vocal", "nasal", "oral", "dental", "visual",
+    "olfactory", "gustatory", "tactile", "gait", "vein",
+    "liveness", "captcha", "recaptcha", "hcaptcha",
+    "turnstile",
+    # Channel proper-name collisions (round-8): only
+    # dictionary words that are also channel names stay
+    # listed, so the channel reading wins the collision
+    # (teams the channel, not team the group). A channel
+    # proper name that is not a dictionary word
+    # (facetime / whatsapp / webex / zulip / threema /
+    # kakaotalk / mattermost kin) needs no listing: the
+    # lexicon judge refuses it with a carrier or the key
+    # noun exactly like a nonce head. Dictionary words
+    # that are also channel names keep their named
     # reading only where already定案 (signal_code passes).
-    "teams", "facetime", "zoom", "slack", "discord",
-    "skype", "webex", "whatsapp", "telegram", "messenger",
-    "wechat", "viber", "hangouts", "gotomeeting",
+    "teams", "zoom", "slack", "discord", "skype",
+    "telegram", "messenger", "hangouts",
 }
-# Protocol / vendor heads: joined to a transport carrier
-# or the key noun they are credential names (wpa_phrase,
-# google_key); a reference tail stays legit (google_url).
+# Protocol heads and vendor proper-name collisions
+# (round-8): joined to a carrier or the key noun they are
+# credential names (wpa_phrase, google_key); a reference
+# tail stays legit (google_url). Only two classes stay
+# listed: the protocol class (wpa / tls / biometric /
+# crypto kin) and dictionary words that are also vendor
+# proper names, where the vendor reading wins the
+# collision (monday / notion / stripe kin, like teams).
+# A vendor proper name that is not a dictionary word
+# (shopify / airtable / hubspot / zendesk / trello /
+# jira / clickup / basecamp / microsoft / github kin)
+# needs no listing: the lexicon judge refuses it with a
+# carrier or the key noun exactly like a nonce head.
+# Vendor enumeration no longer decides any name.
 _PROTOCOL_VENDOR_HEADS = {
     "wpa", "wpa2", "wpa3", "wep", "tls", "ssl", "biometric",
-    "keystone", "google", "microsoft", "apple", "github",
-    "gitlab", "facebook", "amazon", "yahoo", "crypto",
-    "bitcoin", "ethereum", "ledger", "trezor",
-    "netflix", "spotify", "steam", "xbox", "playstation",
-    "nintendo", "disney", "hulu", "twitch", "reddit",
-    "twitter", "instagram", "tiktok", "snapchat",
-    "pinterest", "linkedin", "dropbox", "notion", "figma",
-    "canva", "salesforce", "oracle", "adobe", "intel",
-    "nvidia", "samsung", "huawei", "xiaomi", "alibaba",
-    "tencent", "baidu", "bytedance", "uber", "lyft",
-    "airbnb", "expedia", "paypal", "stripe", "mastercard",
-    "amex", "openai", "anthropic", "chatgpt", "copilot",
-    "perplexity", "mistral", "deepseek", "qwen", "claude",
-    "esign", "docusign",
+    "keystone", "crypto", "bitcoin", "ethereum",
+    "google", "apple", "facebook", "amazon", "yahoo",
+    "ledger", "netflix", "steam", "playstation",
+    "nintendo", "disney", "twitch", "twitter", "notion",
+    "oracle", "adobe", "intel", "stripe", "mastercard",
+    "anthropic", "copilot", "mistral", "claude",
+    "monday", "confluence", "outlook", "workday",
+    "perplexity",
 }
 # Classification / result / locator / object heads: common
 # nouns naming what a code or value classifies, results
@@ -951,6 +964,177 @@ _IDENTITY_KEY_QUALIFIERS = {
     "active", "current", "valid", "expired", "revoked",
     "shared", "preshared", "symmetric", "asymmetric",
     "management", "authentic",
+    # Profession / role field (round-8): the semantic
+    # field is the class source, agentive derivation in
+    # _is_identity_qualifier covers unlisted members
+    # (director / supervisor / trader kin by -or/-er,
+    # receptionist by -ist, barista by -ista).
+    "director", "supervisor", "executive", "broker",
+    "teller", "clerk", "cashier", "janitor",
+    "receptionist", "lifeguard", "paramedic", "trader",
+    "dealer", "coordinator", "stakeholder", "barista",
+    "inspector", "auditor", "advisor", "adviser",
+    "instructor", "chancellor", "treasurer", "solicitor",
+    "barrister", "magistrate", "constable", "sheriff",
+    "detective", "investigator", "examiner", "appraiser",
+    "assessor", "collector", "hunter", "fisher", "miner",
+    "tailor", "butcher", "mason", "potter", "weaver",
+    "brewer", "grocer", "florist", "smith", "carter",
+    "porter", "usher", "valet", "butler", "maid",
+    "housekeeper", "nanny", "babysitter", "caretaker",
+    "custodian", "groundskeeper", "lifeguard", "medic",
+    "midwife", "orderly", "porter", "surgeon", "vet",
+    "optician", "dietitian", "paramedic", "fireman",
+    "policeman", "policewoman", "postman", "mailman",
+    "milkman", "salesman", "saleswoman", "salesperson",
+    "businessman", "businesswoman", "spokesman",
+    "spokeswoman", "spokesperson", "chairman",
+    "chairwoman", "chairperson", "foreman", "workman",
+    "craftsman", "tradesman", "fisherman", "huntsman",
+    "marksman", "swordsman", "oarsman", "helmsman",
+    "watchman", "guardian", "warden", "keeper",
+    "attendant", "assistant", "secretary", "treasurer",
+    "comptroller", "accountant", "bookkeeper", "auditor",
+    "banker", "cashier", "teller", "broker", "trader",
+    "dealer", "agent", "realtor", "landlord", "tenant",
+    "lessor", "mortgagor", "borrower", "lender", "creditor",
+    "debtor", "payer", "payee", "remitter", "beneficiary",
+    # Kinship field (round-8): grandma / stepmother kin,
+    # step- / god- / -inlaw compounds derive in
+    # _is_identity_qualifier.
+    "grandma", "grandpa", "stepmother", "stepfather",
+    "stepbrother", "stepsister", "stepson", "stepdaughter",
+    "stepchild", "stepparent", "godmother", "godfather",
+    "godson", "goddaughter", "godchild", "godparent",
+    "motherinlaw", "fatherinlaw", "soninlaw",
+    "daughterinlaw", "brotherinlaw", "sisterinlaw",
+    "ancestor", "descendant", "offspring", "heir",
+    "heiress", "successor", "predecessor", "relative",
+    "relation", "kin", "kinsman", "kinswoman", "folks",
+    "twin", "triplet", "newborn", "adolescent", "youth",
+    "juvenile", "senior", "junior", "freshman",
+    "sophomore", "undergraduate", "graduate", "alumnus",
+    "alumna", "alumni", "pupil", "scholar", "apprentice",
+    "mentor", "protege", "disciple", "follower",
+    # Royalty / clergy / rank field.
+    "king", "queen", "prince", "princess", "duke",
+    "duchess", "lord", "lady", "knight", "baron",
+    "baroness", "count", "countess", "earl", "viscount",
+    "marquis", "sultan", "emperor", "empress", "monarch",
+    "sovereign", "regent", "viceroy", "governor",
+    "priest", "monk", "nun", "rabbi", "imam", "bishop",
+    "archbishop", "pope", "pastor", "chaplain",
+    "missionary", "evangelist", "preacher", "deacon",
+    "elder", "saint", "prophet", "apostle", "disciple",
+    "admiral", "commander", "marshal",
+    "brigadier", "corporal",
+    "sailor", "marine", "veteran", "warrior", "fighter",
+    "champion", "hero", "heroine", "villain", "thief",
+    "robber", "burglar", "murderer", "killer", "prisoner",
+    "captive", "slave", "master", "servant", "peasant",
+    "nobleman", "gentleman", "gentlewoman", "aristocrat",
+    # Organisation / container field (round-8).
+    "syndicate", "consortium", "cooperative",
+    "partnership", "conglomerate", "guild", "federation",
+    "confederation", "alliance", "coalition", "assembly",
+    "parliament", "congress", "senate", "cabinet",
+    "commission", "board", "panel", "jury", "tribunal",
+    "academy", "institute", "seminary", "conservatory",
+    "regiment", "battalion", "brigade", "platoon",
+    "squadron", "fleet", "crew", "troop", "army", "navy",
+    "militia", "posse", "gang", "mob", "crowd", "audience",
+    "congregation", "parish", "diocese", "synod",
+    # Place / room / building / shop field (round-8):
+    # pharmacy / warehouse / cafe / attic / basement /
+    # cellar kin; -ery/-ary/-ory/-ium place derivation
+    # and house-compounds derive in
+    # _is_identity_qualifier.
+    "pharmacy", "warehouse", "cafe", "attic", "basement",
+    "cellar", "kitchen", "bathroom", "bedroom", "hallway",
+    "corridor", "balcony", "terrace", "patio", "porch",
+    "deck", "yard", "garden", "orchard", "vineyard",
+    "pasture", "meadow", "forest", "jungle", "desert",
+    "island", "beach", "coast", "harbor", "harbour",
+    "port", "airport", "station", "terminal", "depot",
+    "cottage", "villa", "mansion", "palace", "castle",
+    "fortress", "tower", "lighthouse", "windmill",
+    "factory", "workshop", "studio", "market", "mall",
+    "bazaar", "bakery", "butchery", "grocery",
+    "restaurant", "bistro", "diner", "bar", "pub",
+    "tavern", "inn", "hostel", "resort", "casino", "gym",
+    "stadium", "arena", "church", "temple", "mosque",
+    "synagogue", "chapel", "monastery", "convent",
+    "prison", "jail", "courthouse", "cityhall",
+    "townhall", "laboratory", "observatory",
+    "dormitory", "auditorium", "gymnasium", "aquarium",
+    "planetarium", "sanatorium", "crematorium",
+    "mortuary", "cemetery", "graveyard", "mausoleum",
+    "colosseum", "athenaeum", "pantry", "laundry",
+    "nursery", "playroom", "storeroom", "stockroom",
+    "showroom", "classroom", "courtroom", "bedroom",
+    "bathroom", "restroom", "washroom", "cloakroom",
+    "boardroom", "newsroom", "mailroom", "workroom",
+    "greenhouse", "treehouse", "boathouse", "clubhouse",
+    "guesthouse", "townhouse", "penthouse", "farmhouse",
+    "schoolhouse", "courthouse", "firehouse", "jailhouse",
+    "storehouse", "slaughterhouse", "brewhouse",
+    "coffeehouse", "teahouse", "bathhouse", "doghouse",
+    "henhouse", "birdhouse", "dollhouse", "outhouse",
+    "roundhouse", "powerhouse", "customhouse",
+    "tutor", "waiter", "waitress", "actress", "hostess",
+    "seamstress", "songstress", "huntress", "editress",
+    "directress", "inspectress", "instructress",
+    "conductress", "proprietress", "benefactress",
+    "entrepreneur", "connoisseur", "raconteur",
+    "provocateur", "saboteur", "amateur", "auteur",
+    "chauffeur", "restaurateur", "voyageur", "masseur",
+    "masseuse", "barber", "hairdresser", "beautician",
+    "manicurist", "pedicurist", "witness", "victim",
+    "suspect", "culprit", "offender", "criminal",
+    "convict", "inmate", "hostage", "exile", "nomad",
+    "pilgrim", "tourist", "traveler", "traveller",
+    "hostess", "detective", "operative", "fugitive",
+    "native", "applicant", "defendant", "occupant",
+    "inhabitant", "participant", "contestant",
+    "immigrant", "emigrant", "migrant", "opponent",
+    "proponent", "pedestrian", "vegetarian",
+    "humanitarian", "libertarian", "authoritarian",
+    "totalitarian", "utilitarian", "egalitarian",
+    "parliamentarian", "antiquarian", "comedian",
+    "tragedian", "technician", "civilian", "employer",
+    "consumer", "provider", "founder", "inventor",
+    "investor", "trainer", "walker", "winner", "stranger",
+    "foreigner", "passenger", "pitcher", "ruler",
+    "speaker", "sponsor", "traitor", "trooper", "victor",
+    "winery", "distillery", "refinery", "eatery",
+    "creamery", "fishery", "hatchery", "rookery",
+    "nunnery", "cannery", "joinery", "bindery",
+    "tannery", "pottery", "rectory", "oratory",
+    "lavatory", "promontory", "territory", "purgatory",
+    "depository", "atrium", "emporium", "podium",
+    "rostrum", "symposium", "colloquium", "township",
+    "village", "town", "city", "county", "district",
+    "province", "country", "nation", "kingdom",
+    "empire", "republic", "colony", "territory",
+    "lake", "pond", "stream", "ocean", "sea",
+    "mountain", "valley", "hill", "cliff", "cave",
+    "cavern", "canyon", "gorge", "ravine", "plateau",
+    "prairie", "steppe", "tundra", "glacier",
+    "volcano", "waterfall", "iceberg", "dune", "oasis",
+    "reef", "bay", "gulf", "cape", "shore", "peninsula",
+    "delta", "estuary", "lagoon", "marsh", "swamp",
+    "bog", "wetland", "woodland", "grassland", "savanna",
+    "farm", "ranch", "estate", "manor", "hut", "lodge",
+    "chalet", "bungalow", "hall", "chamber", "dungeon",
+    "stable", "kennel", "coop", "hive", "nest",
+    "burrow", "den", "lair", "border", "frontier",
+    "barrier", "carrier", "atelier", "elevator",
+    "escalator", "radiator", "ventilator",
+    "refrigerator", "calculator", "projector",
+    "detector", "connector", "adapter", "sensor",
+    "monitor", "scanner", "trailer", "washer",
+    "dryer", "freezer", "cooker", "toaster", "blender",
+    "mixer", "grinder", "shredder", "printer", "copier",
 }
 # Standard identifier-scheme nouns (round-7): isbn / issn /
 # sku / upc / ean / rgb kin are identifier nouns, a closed
@@ -962,17 +1146,26 @@ _IDENTIFIER_HEADS = {
     "iccid", "uuid", "guid", "ulid", "rgb", "cmyk", "hsl",
     "hsv", "zip", "postal",
 }
-# Nonce non-words: test gibberish is not a dictionary word
-# however pronounceable (foo_code, foobar_key, blorp_value
-# refuse); a real common noun is a classification head by
-# word class, listed or not (recipe_code, volcano_code,
-# zebra_code pass). Judged in the normalization layer by
-# morphology, never by enumerating common nouns.
-_NONCE_WORDS = {
-    "foo", "foobar", "baz", "qux", "quux", "blorp", "qqq",
-    "xyz", "abc", "xxx", "zzz", "asdf", "qwerty", "zxcv",
-    "foobarbaz", "wibble", "wobble", "flob", "blah",
-    "thingy", "lorem", "ipsum", "dolor", "amet",
+# Dictionary-word judge (round-8): real lexicon membership
+# in the normalization layer, never morphology and never
+# a nonce blacklist. A corpus-attested common word
+# (_LEXICON_WORDS, app/_word_lexicon.py) is a
+# classification head / data-key descriptor by word
+# class; a nonce non-word (glorp / snarp / quib / foo
+# kin) and a non-dictionary proper name (shopify /
+# zulip kin) are not in the lexicon and refuse with a
+# carrier or the key noun. Common words absent from the
+# frequency lexicon but already定案 as classification
+# heads stay in the supplement below (quinoa / cafe /
+# signoff kin); derivation (plural, -ed/-ing/-ly/-ness
+# kin) judges by the stem in _is_dictionary_word.
+_LEXICON_SUPPLEMENT = {
+    "quinoa", "cafe", "signoff", "readonly", "barista",
+    "handprint", "knuckleprint", "speakerprint",
+    "palmprint", "voiceprint", "retinal",
+    "dancehall", "guildhall", "messhall", "livingroom",
+    "diningroom", "sittingroom", "screenprint",
+    "lakeshore",
 }
 # Payment / identity credential stems (round-7): bare stems
 # and stem compounds naming a payment or government-identity
@@ -1145,6 +1338,82 @@ _DATA_KEY_QUALIFIERS |= {
     "syntactic", "lexical",
 } | _IDENTIFIER_HEADS
 _DATA_KEY_QUALIFIERS -= _CREDENTIAL_KEY_QUALIFIERS
+# Data-structure / software-component / object nouns whose
+# -er/-or spelling is not an agentive person derivation
+# (round-8): filter / buffer / header / parser / butter /
+# hammer kin stay data-key qualifiers; the agentive
+# derivation in _is_identity_qualifier exempts this class
+# first, exactly like primary / sort / cache.
+_DATA_KEY_QUALIFIERS |= {
+    "filter", "buffer", "trigger", "header", "footer",
+    "counter", "cursor", "anchor", "banner", "wrapper",
+    "divider", "separator", "delimiter", "formatter",
+    "parser", "compiler", "interpreter", "scheduler",
+    "loader", "builder", "helper", "validator",
+    "generator", "iterator", "comparator", "serializer",
+    "deserializer", "encoder", "decoder", "converter",
+    "transformer", "getter", "setter", "register",
+    "parameter", "character", "chapter", "letter",
+    "matter", "butter", "hammer", "pepper", "copper",
+    "ladder", "guarantee", "dossier", "other", "proper",
+    "super", "hyper", "former", "latter", "upper",
+    "lower", "inner", "outer", "directory", "inventory",
+    "category", "history", "memory", "victory", "story",
+    "theory", "delivery", "recovery", "discovery",
+    "machinery", "scenery", "stationery", "embroidery",
+    "passage", "storage", "message", "package", "luggage",
+    "baggage", "heritage", "marriage", "carriage",
+    "beverage", "component", "element", "moment",
+    "document", "instrument", "experiment", "equipment",
+    "environment", "development", "agreement", "statement",
+    "movement", "treatment", "employment", "retirement",
+    "investment", "announcement", "arrangement",
+    "attachment", "important", "different", "recent",
+    "frequent", "permanent", "relevant", "significant",
+    "efficient", "sufficient", "independent", "dependent",
+    "consistent", "persistent", "resistant", "tolerant",
+    "ignorant", "arrogant", "elegant", "pleasant",
+    "present", "absent", "silent", "violent", "urgent",
+    "evident", "confident", "active", "passive", "massive",
+    "expensive", "extensive", "intensive", "effective",
+    "creative", "alternative", "initiative", "narrative",
+    "comparative", "imperative", "declarative",
+    "affirmative", "negative", "positive", "responsive",
+    "respective", "prospective", "retrospective",
+    "ordinary", "necessary", "contrary", "contemporary",
+    "literary", "military", "solitary", "hereditary",
+    "honorary", "budgetary", "monetary", "planetary",
+    "elementary", "supplementary", "complementary",
+    "rudimentary", "sedimentary", "parliamentary",
+    "disciplinary", "extraordinary", "imaginary",
+    "preliminary", "culinary", "veterinary", "sanitary",
+    "mandatory", "voluntary", "temporary", "business",
+    "darkness", "kindness", "happiness", "sadness",
+    "weakness", "fitness", "wellness", "illness",
+    "sickness", "madness", "gladness", "boldness",
+    "coldness", "hardness", "softness", "roughness",
+    "smoothness", "sharpness", "brightness", "lightness",
+    "heaviness", "emptiness", "fullness", "loneliness",
+    "readiness", "steadiness", "cleanliness", "dirtiness",
+    "messiness", "tidiness", "coffee", "degree",
+    "committee", "mirror", "container", "corner",
+    "dinner", "error", "factor", "flower", "folder",
+    "gender", "ginger", "horror", "hunger", "manner",
+    "paper", "power", "prayer", "quarter", "sector",
+    "shower", "sticker", "sugar", "summer", "supper",
+    "winter", "center", "centre", "behavior", "behaviour",
+    "calendar", "camera", "cancer", "cluster", "color",
+    "colour", "danger", "disaster", "dollar", "feather",
+    "fiber", "fibre", "finger", "glacier", "leather",
+    "lobster", "lumber", "monster", "motor", "oyster",
+    "powder", "river", "silver", "soccer", "spider",
+    "thunder", "tiger", "timber", "together", "vapor",
+    "vapour", "water", "weather", "whatever", "whisper",
+    "wonder", "younger", "fewer", "bother", "gather",
+    "remember", "render", "wander", "hamster", "caterpillar",
+    "grasshopper", "albatross", "ostrich", "flamingo",
+}
+_DATA_KEY_QUALIFIERS -= _CREDENTIAL_KEY_QUALIFIERS
 # True descriptor segments between a session stem and a
 # terminal id (round-6): only a state/status descriptor
 # describes the session itself (session_state_id,
@@ -1190,50 +1459,203 @@ def _singular(word: str) -> str:
         return word[:-1]
     return word
 
+def _stem_candidates(word: str, suffix: str):
+    """Spelling-adjusted stems for one derivation suffix:
+    direct strip, silent-e restore, consonant undoubling,
+    i->y restore (happily->happy, coordinator->coordinate,
+    runner->run, retinal->retina)."""
+    if not word.endswith(suffix) or len(word) <= len(suffix):
+        return ()
+    stem = word[:-len(suffix)] if suffix else word
+    out = [stem, stem + "e"]
+    if len(stem) >= 2 and stem[-1] == stem[-2]:
+        out.append(stem[:-1])
+        out.append(stem[:-1] + "e")
+    if stem.endswith("i"):
+        out.append(stem[:-1] + "y")
+    if stem.endswith("t"):
+        out.append(stem + "e")
+    return tuple(dict.fromkeys(out))
+
+
+def _in_lexicon(word: str) -> bool:
+    return (word in _LEXICON_WORDS
+            or word in _LEXICON_SUPPLEMENT
+            or word in _VOCAB_WORDS
+            or word in _IDENTIFIER_HEADS)
+
+
+# Derivation suffixes whose stem judges dictionary
+# membership (round-8): a derived common word is a
+# dictionary word by its stem (designated->designate,
+# signage->sign, resignation->resign kin, listed or not).
+# -ify / -ize vendor spellings (shopify / spotify kin)
+# and compound splitting (airtable / basecamp kin) are
+# deliberately not derivation: a proper name coined from
+# dictionary parts is still a proper name.
+_DERIVATION_SUFFIXES = (
+    "ness", "ment", "ship", "hood", "dom", "ful", "less",
+    "able", "ible", "ous", "ive", "ical", "ial", "ic",
+    "al", "ly", "ed", "ing", "est", "er", "en", "ish",
+    "ity", "ies", "ied", "ier", "iest", "es", "s",
+)
+
+
 def _is_dictionary_word(word: str) -> bool:
-    """Word-class judge (round-7): a real common noun /
-    descriptor is a classification head or data-key
-    qualifier by class, listed or not; a nonce non-word
-    and an unknown acronym are not. Digit kin judge as
-    their base (recipe2, readonly2, spatial2), plural kin
-    as their singular. Morphology in the normalization
-    layer: pronounceable letter shape with a vowel (y
-    counts in longer words: rhythm, glyph, onyx), no
-    digit inside, no triple repeat, no consonant pile-up
-    a common noun never carries. Security / purpose /
-    protocol / vendor / identity classes are judged by
-    the caller and win over this class."""
+    """Word-class judge (round-8): real lexicon membership
+    in the normalization layer. A corpus-attested common
+    word (_LEXICON_WORDS) or a derivation of one is a
+    classification head / data-key descriptor by word
+    class, listed in a field table or not (recipe /
+    volcano / zebra / kangaroo kin pass); a nonce
+    non-word (glorp / snarp / quib / foo kin) and a
+    non-dictionary proper name (shopify / airtable /
+    zulip kin) are not dictionary words however
+    pronounceable, and refuse with a carrier or the key
+    noun. No morphology heuristic and no nonce blacklist
+    decides any name. Digit kin judge as their base
+    (recipe2, readonly2), plural kin as their singular.
+    Security / purpose / protocol / vendor-collision /
+    identity classes are judged by the caller and win
+    over this class (monday / teams / retinal kin)."""
     base = word.rstrip("0123456789")
     if not base or not base.isalpha():
         return False
-    if base in _NONCE_WORDS:
-        return False
-    if base in _IDENTIFIER_HEADS:
-        return True
-    singular = _singular(base)
-    if singular in _NONCE_WORDS:
-        return False
-    if base in _VOCAB_WORDS or singular in _VOCAB_WORDS:
+    if _in_lexicon(base) or _in_lexicon(_singular(base)):
         return True
     if len(base) < 3:
         return False
-    if re.search(r"(.)\1\1", base):
+    for suffix in _DERIVATION_SUFFIXES:
+        for stem in _stem_candidates(base, suffix):
+            if len(stem) >= 3 and _in_lexicon(stem):
+                return True
+    return False
+
+
+# Biometric derivation (round-8): the biometric class
+# judges by semantic stem + derivation, never by listing
+# every derived spelling. A body/voice/speaker + print
+# compound (handprint / knuckleprint / speakerprint /
+# palmprint / voiceprint kin) and an -al/-ial adjective
+# derived from a biometric stem (retina->retinal,
+# face->facial kin) are security heads; a non-body print
+# compound (blueprint / imprint / newsprint kin) and a
+# classification adjective stay classification words.
+_BIOMETRIC_STEMS = {
+    "fingerprint", "thumbprint", "face", "palm", "iris",
+    "retina", "voice", "facial", "gait", "vein",
+    "biometric", "liveness",
+}
+_BODY_PRINT_HEADS = {
+    "finger", "thumb", "palm", "hand", "knuckle", "foot",
+    "toe", "heel", "sole", "voice", "speaker", "face",
+    "eye", "iris", "retina", "lip", "nose", "ear", "hair",
+    "skin", "blood", "vein", "gait", "heart", "brain",
+}
+
+
+def _is_biometric_head(word: str) -> bool:
+    base = word.rstrip("0123456789")
+    if base in _BIOMETRIC_STEMS:
+        return True
+    if base.endswith("print") and base[:-5] in \
+            _BODY_PRINT_HEADS:
+        return True
+    for suffix in ("ical", "ial", "al", "ic"):
+        for stem in _stem_candidates(base, suffix):
+            if stem in _BIOMETRIC_STEMS:
+                return True
+    return False
+
+
+def _is_security_head(word: str) -> bool:
+    """Channel / security semantic class, derivation
+    included, one place for every pipeline step."""
+    return (word in _CHANNEL_SECURITY_HEADS
+            or _is_biometric_head(word))
+
+
+# Identity qualifier derivation (round-8): a data-key
+# qualifier naming a person, kin, role, organisation or
+# physical-access place is that identity's key, by
+# semantic field + derivation, in either order
+# (director_key / key_director / directorkey /
+# director2_key alike). Agentive derivation (-er/-or/
+# -ist/-ian/-ee/-ess/-ier/-eur/-ista with a lexicon
+# stem: director / trader / receptionist / librarian /
+# employee / actress / cashier / barista kin), kinship
+# compounds (stepmother / godfather / motherinlaw kin)
+# and place compounds (warehouse / greenhouse /
+# classroom / workshop / bookstore / supermarket /
+# backyard / cityhall kin) judge unlisted members; the
+# data-structure / descriptor class exempts first
+# (filter / buffer / header / parser / butter kin).
+_KIN_WORDS = {
+    "mother", "father", "brother", "sister", "son",
+    "daughter", "child", "parent", "grandmother",
+    "grandfather", "grandparent", "grandchild",
+    "grandson", "granddaughter", "husband", "wife",
+    "spouse", "sibling", "cousin", "uncle", "aunt",
+    "nephew", "niece",
+}
+_PLACE_COMPOUND_TAILS = (
+    "house", "room", "shop", "store", "market", "yard",
+    "hall",
+)
+_AGENTIVE_SUFFIXES = (
+    "ista", "ier", "eur", "ess", "ee", "ist", "ian",
+    "or", "er",
+)
+
+
+def _is_identity_qualifier(word: str) -> bool:
+    base = word.rstrip("0123456789")
+    if not base or not base.isalpha():
         return False
-    vowels = sum(1 for c in base if c in "aeiou")
-    if vowels == 0 and not (len(base) >= 4 and "y" in base):
+    if base in _IDENTITY_KEY_QUALIFIERS:
+        return True
+    if base in _DATA_KEY_QUALIFIERS:
         return False
-    if len(base) == 3 and vowels == 0:
+    singular = _singular(base)
+    if singular in _IDENTITY_KEY_QUALIFIERS:
+        return True
+    for prefix in ("step", "god", "grand"):
+        if base.startswith(prefix) and \
+                base[len(prefix):] in _KIN_WORDS:
+            return True
+    if base.endswith("inlaw") and base[:-5] in _KIN_WORDS:
+        return True
+    for tail in _PLACE_COMPOUND_TAILS:
+        if base.endswith(tail) and len(base) > len(tail):
+            head = base[:-len(tail)]
+            if len(head) >= 3 and _is_dictionary_word(head):
+                return True
+    if base.endswith("ness"):
         return False
-    return True
+    for suffix in _AGENTIVE_SUFFIXES:
+        for stem in _stem_candidates(base, suffix):
+            if len(stem) >= 3 and _in_lexicon(stem):
+                return True
+            if suffix in ("ess", "ian", "ist") and \
+                    len(stem) >= 3 and (
+                        stem + "er" in _IDENTITY_KEY_QUALIFIERS
+                        or stem + "or" in
+                        _IDENTITY_KEY_QUALIFIERS
+                        or stem + "y" in _LEXICON_WORDS):
+                return True
+    return False
 
 
 def _is_reference_word(word: str) -> bool:
-    """Reference / object segment class (round-7): listed
+    """Reference / object segment class (round-8): listed
     reference segments plus any dictionary word that is
-    not a security / purpose / protocol / vendor / stem /
-    carrier segment. Identity words are reference words
-    for a code/state head (teacher_code, token_teacher_state
-    pass); the data-key axis judges them separately."""
+    not a security / purpose / protocol / vendor /
+    stem / carrier segment. Identity words are reference
+    words for a code/state head (teacher_code,
+    director_code, pharmacy_code pass); the data-key
+    axis judges them separately. A nonce or proper-name
+    head is not a reference word (glorp_code,
+    shopify_code, zulip_code refuse)."""
     if word in _REFERENCE_SEGMENTS or word in _REFERENCE_HEADS:
         return True
     if not _is_dictionary_word(word):
@@ -1244,7 +1666,7 @@ def _is_reference_word(word: str) -> bool:
         or _plural_of(word) in _CRED_CARRIERS
         or _singular(word) in _CRED_CARRIERS
         or word in _CODE_PURPOSE_HEADS
-        or word in _CHANNEL_SECURITY_HEADS
+        or _is_security_head(word)
         or word in _PROTOCOL_VENDOR_HEADS)
 
 
@@ -1292,6 +1714,74 @@ def _payment_identity_name(words, tokens, value=None):
                for w in rest):
             return False
         return True
+    # Stem-pair class, word order irrelevant (round-8):
+    # a payment / identity stem pair names the identifier
+    # value in either order (account_routing_number and
+    # routing_account_number, license_plate and
+    # plate_license kin), taxpayer derives to the tax
+    # stem (taxpayer_id / taxpayer_number / payer_id
+    # kin), and a document + plate pair is the plate
+    # identifier (license_plate / vehicle_plate /
+    # registration_plate / plate_number kin). A metadata
+    # remainder describes the object and passes
+    # (account_routing_type, license_plate_type,
+    # taxpayer_status, passport_number_status kin); a
+    # non-metadata remainder is judged by the other rules
+    # (driver_license_office, license_plate_frame kin).
+    _pairs = (
+        frozenset(("account", "routing")),
+        frozenset(("bank", "account")),
+        frozenset(("bank", "routing")),
+        frozenset(("bank", "card")),
+        frozenset(("social", "security")),
+        frozenset(("national", "insurance")),
+        frozenset(("driver", "license")),
+        frozenset(("drivers", "license")),
+        frozenset(("driver", "licence")),
+        frozenset(("license", "plate")),
+        frozenset(("licence", "plate")),
+        frozenset(("vehicle", "plate")),
+        frozenset(("registration", "plate")),
+        frozenset(("vehicle", "registration")),
+        frozenset(("tax", "payer")),
+    )
+    _pair_stems = set().union(*_pairs)
+    _id_tails = {"number", "no", "num", "id", "code",
+                 "value", "key"}
+    _present = {w for w in words if w in _pair_stems}
+    _has_pair = any(pair <= _present for pair in _pairs)
+    _single_stems = {
+        "tax", "taxpayer", "payer", "passport", "license",
+        "licence", "account", "routing", "card", "plate",
+        "registration", "insurance", "medicare", "iban",
+        "swift", "bic", "vehicle",
+    }
+    _code_stems = {
+        "passport", "license", "licence", "plate",
+        "routing", "swift", "bic", "iban", "taxpayer",
+        "payer", "registration", "card",
+    }
+    _has_single = any(
+        w in _single_stems and any(
+            t in ("number", "no", "num", "id")
+            or (t in ("code", "value", "key")
+                and w in _code_stems)
+            for t in words if t in _id_tails)
+        for w in words)
+    _rest = [w for w in words
+             if w not in _pair_stems
+             and w not in _single_stems
+             and w not in _id_tails]
+    if _has_pair or _has_single:
+        if _is_numeric_value(value) and tokens[-1][1] \
+                and not _rest:
+            return False
+        if _rest and all(
+                w in _PAYMENT_METADATA_REMAINDER
+                or w in _METADATA_TAILS for w in _rest):
+            return False
+        if not _rest:
+            return True
     # Bank account / document / identity-number compounds:
     # bank_account, routing_number, account_number,
     # social_security_number, tax_id, passport_number,
@@ -1428,7 +1918,8 @@ _VOCAB_WORDS = (_CRED_STEMS | _CRED_CARRIERS | _CRED_NOUNS
                    "medicare", "swift", "bic", "prepaid",
                    "charge", "atm", "signage", "signoff",
                    "signet", "resignation", "consignment",
-                   "designated"}
+                   "designated", "plate", "payer",
+                   "taxpayer"}
                 | _LEGIT_SID_WORDS | _LEGIT_FUSED_WORDS
                 | {"login", "logout", "callback", "basic",
                    "datas", "failure", "error", "zip",
@@ -1595,7 +2086,7 @@ def _head_has_carrier_compound(tokens):
     # though the head is also an object noun; classification
     # heads with the same carrier stay legit below.
     if any(w in _VALUE_CARRIERS for w in words) and any(
-            w in _CHANNEL_SECURITY_HEADS for w in words):
+            _is_security_head(w) for w in words):
         return True
     # Credential transport carrier (round-6): phrase / word
     # / mnemonic / ticket with a credential-semantic head
@@ -1682,7 +2173,7 @@ def _head_has_carrier_compound(tokens):
                  and not _is_reference_word(w))
                 or (w in _CODE_PURPOSE_HEADS
                     and w not in ("device", "user"))
-                or w in _CHANNEL_SECURITY_HEADS
+                or _is_security_head(w)
                 or w in _PROTOCOL_VENDOR_HEADS
                 for w in words[:i]):
             return True
@@ -1809,7 +2300,7 @@ def _classify_name(tokens, mode, value=None):
                 or w in _BARE_CODE_NAMES
                 or w in _AUTH_FAMILY_HEADS
                 or w in _CODE_PURPOSE_HEADS
-                or w in _CHANNEL_SECURITY_HEADS
+                or _is_security_head(w)
                 or w in _PROTOCOL_VENDOR_HEADS
                 for w in non_carrier) and all(
                 _is_reference_word(w)
@@ -1821,7 +2312,7 @@ def _classify_name(tokens, mode, value=None):
                    or w in _BARE_CODE_NAMES
                    or w in _AUTH_FAMILY_HEADS
                    or w in _CODE_PURPOSE_HEADS
-                   or w in _CHANNEL_SECURITY_HEADS
+                   or _is_security_head(w)
                    for w in others) and all(
                 w in _CLASSIFICATION_HEADS
                 or w in _OBJECT_REFERENCE
@@ -2051,8 +2542,7 @@ def _classify_name(tokens, mode, value=None):
                     and not (_is_dictionary_word(w)
                              and w not in
                              _REFERENCE_ONLY_HEADS
-                             and w not in
-                             _CHANNEL_SECURITY_HEADS
+                             and not _is_security_head(w)
                              and w not in
                              _PROTOCOL_VENDOR_HEADS
                              and w not in _CODE_PURPOSE_HEADS)
@@ -2086,11 +2576,13 @@ def _classify_name(tokens, mode, value=None):
         # unknown non-word qualifier still refuses below
         # (foo_key, foobar_key). Digit kin judge as their
         # base, in the token or stripped here alike.
-        qualifiers = [w.rstrip("0123456789")
+        qualifiers = [w if _is_carrier(w)
+                      else w.rstrip("0123456789")
                       for w in words[:-1]]
         if any((w in _CREDENTIAL_KEY_QUALIFIERS
                 and w != "entry")
-               or w in _IDENTITY_KEY_QUALIFIERS
+               or _is_identity_qualifier(w)
+               or _is_security_head(w)
                or (_is_carrier(w)
                    and w not in _DATA_KEY_QUALIFIERS)
                for w in qualifiers):
@@ -2099,7 +2591,8 @@ def _classify_name(tokens, mode, value=None):
                or w in _IDENTIFIER_HEADS
                or w == "entry"
                or (_is_dictionary_word(w)
-                   and w not in _CHANNEL_SECURITY_HEADS
+                   and not _is_identity_qualifier(w)
+                   and not _is_security_head(w)
                    and w not in _PROTOCOL_VENDOR_HEADS
                    and w not in _CODE_PURPOSE_HEADS)
                for w in qualifiers):
@@ -2110,7 +2603,9 @@ def _classify_name(tokens, mode, value=None):
     # already exempted above keeps its reading
     # (key_owner, key_tenant, key_fingerprint pass).
     if "key" in words and any(
-            w in _IDENTITY_KEY_QUALIFIERS
+            (_is_identity_qualifier(w)
+             or _is_security_head(w)
+             or w in _CREDENTIAL_KEY_QUALIFIERS)
             and w not in _METADATA_TAILS for w in words):
         return True
     # 2b. Representation determination, structural
@@ -2133,7 +2628,7 @@ def _classify_name(tokens, mode, value=None):
             and w not in _CRED_NOUNS and not _is_carrier(w)
             and w not in _BARE_CODE_NAMES
             and not (_is_reference_word(w)
-                     and w not in _IDENTITY_KEY_QUALIFIERS)
+                     and not _is_identity_qualifier(w))
             for w in words):
         return True
     # 3. Carrier / noun compounds carry the value.
@@ -2212,8 +2707,8 @@ def _fused_fallback(norm, _depth=0):
         if norm.endswith(tail) and len(norm) > len(tail):
             head = norm[:-len(tail)].rstrip("0123456789")
             if _is_reference_word(head) and not (
-                    tail == "key" and head in
-                    _IDENTITY_KEY_QUALIFIERS):
+                    tail == "key"
+                    and _is_identity_qualifier(head)):
                 return False
             break
     # Purpose + code fused with an unknown head
@@ -2231,7 +2726,8 @@ def _fused_fallback(norm, _depth=0):
         head = norm[:-3].rstrip("0123456789")
         if head in _DATA_KEY_QUALIFIERS or (
                 _is_dictionary_word(head)
-                and head not in _IDENTITY_KEY_QUALIFIERS
+                and not _is_identity_qualifier(head)
+                and not _is_security_head(head)
                 and head not in _CREDENTIAL_KEY_QUALIFIERS):
             return False
     stems = sorted(
@@ -2244,7 +2740,7 @@ def _fused_fallback(norm, _depth=0):
                     rest in _NAME_VOCAB) and not (
                     stem not in _BARE_CREDENTIAL_STEMS
                     and _is_reference_word(rest)
-                    and rest not in _IDENTITY_KEY_QUALIFIERS):
+                    and not _is_identity_qualifier(rest)):
                 return True
         if norm.endswith(stem) and len(norm) > len(stem):
             head = norm[:-len(stem)]
@@ -2340,6 +2836,44 @@ def _fused_credential_name(norm: str, _depth: int = 0) -> bool:
             nodigit_base in _KEY_SEGMENTS_CRED
             or nodigit_base == "key"):
         return True
+    # Fused compound proper-name head (round-8): a
+    # non-dictionary compound head fused to a carrier or
+    # the key noun refuses like the separated spelling
+    # (airtablecode / salesforcekey / datadogcode kin);
+    # segmentation into dictionary parts never launders
+    # a coined proper name into a classification head.
+    # A dictionary, supplement or vocab head (recipecode,
+    # errorcode, readonlykey, directorkey kin) judges by
+    # the segment pipeline below.
+    for _tail in ("code", "value", "link", "data",
+                  "hash", "key"):
+        if base.endswith(_tail) and len(base) > len(_tail):
+            _head = base[:-len(_tail)].rstrip("0123456789")
+            if _tail == "key" and (
+                    _head in _LEXICON_WORDS
+                    or _head in _LEXICON_SUPPLEMENT
+                    or _head in _VOCAB_WORDS):
+                return _head != "entry" and (
+                    _is_identity_qualifier(_head)
+                    or _is_security_head(_head)
+                    or _head in _CREDENTIAL_KEY_QUALIFIERS)
+            if _head not in _LEXICON_WORDS and \
+                    _head not in _LEXICON_SUPPLEMENT and \
+                    _head not in _VOCAB_WORDS:
+                _parsed_head = _segment_fused(_head)
+                if _parsed_head is not None and \
+                        len(_parsed_head) >= 2 and not any(
+                            _is_stem(t[0])
+                            or t[0] in _CRED_NOUNS
+                            or t[0] in _BARE_CODE_NAMES
+                            or t[0] in _AUTH_FAMILY_HEADS
+                            or t[0] in _CODE_PURPOSE_HEADS
+                            or _is_security_head(t[0])
+                            or t[0] in
+                            _PROTOCOL_VENDOR_HEADS
+                            for t in _parsed_head):
+                    return True
+            break
     tokens = _segment_fused(base)
     if tokens is None:
         nodigit = re.sub(r"[0-9]", "", base)
@@ -2682,11 +3216,75 @@ def _name_tokens(key: str):
                 canon = _NAME_VOCAB[base]
                 tokens.append((canon, base != canon, True))
                 continue
+            if seg in _LEXICON_WORDS or \
+                    seg in _LEXICON_SUPPLEMENT:
+                # A dictionary word is one token, however
+                # it segments (bookshelf / snowman /
+                # ladybug / signpost kin): its parts never
+                # judge separately (snowman_key is an
+                # object key, not a man key).
+                tokens.append((seg, False, False))
+                continue
             parsed = _segment_fused(seg)
             if parsed is None:
                 nodigit = re.sub(r"[0-9]", "", seg)
                 if nodigit != seg:
                     parsed = _segment_fused(nodigit)
+            _compound_head = None
+            for _tail in ("code", "value", "link", "data",
+                          "hash", "key"):
+                if seg.endswith(_tail) and \
+                        len(seg) > len(_tail):
+                    _compound_head = seg[:-len(_tail)] \
+                        .rstrip("0123456789")
+                    break
+            if parsed is not None and len(parsed) >= 2 and (
+                    _compound_head is not None and (
+                        _compound_head in _LEXICON_WORDS
+                        or _compound_head in
+                        _LEXICON_SUPPLEMENT
+                        or _compound_head in _VOCAB_WORDS
+                        or (
+                            _segment_fused(_compound_head)
+                            is not None
+                            and len(_segment_fused(
+                                _compound_head)) >= 2
+                            and not any(
+                                _is_stem(t[0])
+                                or t[0] in _CRED_NOUNS
+                                or t[0] in _BARE_CODE_NAMES
+                                or t[0] in _TRANSPORT_CARRIERS
+                                or t[0] in
+                                _AUTH_FAMILY_HEADS
+                                or t[0] in
+                                _CODE_PURPOSE_HEADS
+                                or _is_security_head(t[0])
+                                or t[0] in
+                                _PROTOCOL_VENDOR_HEADS
+                                for t in _segment_fused(
+                                    _compound_head))))
+                    or not any(
+                        _is_stem(t[0])
+                        or t[0] in _CRED_NOUNS
+                        or t[0] in _BARE_CODE_NAMES
+                        or t[0] in _TRANSPORT_CARRIERS
+                        or t[0] in _AUTH_FAMILY_HEADS
+                        or t[0] in _CODE_PURPOSE_HEADS
+                        or _is_security_head(t[0])
+                        or t[0] in _PROTOCOL_VENDOR_HEADS
+                        for t in parsed)):
+                # A non-dictionary compound of dictionary
+                # parts is a coined proper name, not its
+                # parts (airtable / salesforce /
+                # servicenow / datadog kin, round-8): it
+                # judges as one unknown head, so a carrier
+                # or key noun after it refuses exactly like
+                # a nonce head. A compound carrying a
+                # credential segment still expands
+                # (authcodes / sessionstate / readonlykey
+                # kin), and a dictionary compound above
+                # stays one dictionary token.
+                parsed = None
             if parsed is not None:
                 tokens.extend(parsed)
             elif _fused_credential_name(seg):
