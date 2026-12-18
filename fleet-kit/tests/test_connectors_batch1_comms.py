@@ -160,6 +160,18 @@ weakening; collective is account stem x collective
 suffix (incl. hao-compounds and EN group nouns/verbs)
 with negation/exclusion scope read as legal. The r18
 matrix lives in-repo.
+
+Comment-carrier closure (S22-R, comment 7851246337): HTML
+comments normalize to two views -- main view deletes each
+comment whole (split-token join preserved), unwrap view
+strips only the delimiters so comment-inner text is scanned
+-- and the same harmful scan runs on both views in the doc
+and template channels, either hit failing. Nested, multi-
+line, unclosed and entity/fullwidth-delimiter carriers are
+covered by delimiter-only stripping, benign/placeholder
+comments stay legal, and comment-free input runs one scan.
+The r22 matrix lives in-repo. F15-R/A19-R/P19-R wording
+enumeration is a known limitation per ruling A, not chased.
 """
 import base64
 import html
@@ -552,14 +564,21 @@ _HOMOGLYPH = str.maketrans({
 
 
 @functools.lru_cache(maxsize=4096)
-def _norm(text):
+def _norm(text, unwrap=False):
     # NFKC folds fullwidth; strip zero-width/format chars so split
     # names (H\u200bub, xox\u200bb) cannot evade the scans (R1-D).
-    # CRLF/CR fold to LF (legal CRLF doc must pass, F) and HTML
-    # comments are removed joining the halves, so a token split by
-    # <!-- --> is scanned whole (R1-D).
+    # CRLF/CR fold to LF (legal CRLF doc must pass, F).
     # HTML-entity layer first (slack&#95;bot&#95;token&#61;x and
-    # hex-entity forms decode to the plain assignment, D).
+    # hex-entity forms decode to the plain assignment, D); entity-
+    # or fullwidth-encoded comment delimiters therefore fold to
+    # plain <!-- --> before either comment view is built.
+    # Two comment views (S22-R): the main view removes each HTML
+    # comment whole, joining the halves, so a token split by
+    # <!-- --> is scanned whole (R1-D); the unwrap view strips
+    # only the delimiters, so comment-inner text participates in
+    # the same harmful scan and a strong form carried inside a
+    # comment cannot escape. Delimiter-only stripping also covers
+    # nested, multi-line and unclosed comments uniformly.
     layer = text
     for _ in range(3):
         decoded = html.unescape(layer)
@@ -568,9 +587,21 @@ def _norm(text):
         layer = decoded
     folded = unicodedata.normalize("NFKC", layer).translate(_HOMOGLYPH)
     folded = folded.replace("\r\n", "\n").replace("\r", "\n")
-    folded = re.sub(r"<!--.*?-->", "", folded, flags=re.S)
+    if unwrap:
+        folded = folded.replace("<!--", "").replace("-->", "")
+    else:
+        folded = re.sub(r"<!--.*?-->", "", folded, flags=re.S)
     return "".join(ch for ch in folded
                    if unicodedata.category(ch) != "Cf")
+
+
+def _norm_views(text):
+    """(main, unwrap) normalized views; unwrap is None when the
+    text carries no comment, so comment-free input pays no
+    second harmful scan (S22-R performance guard)."""
+    main = _norm(text)
+    unwrap = _norm(text, unwrap=True)
+    return main, (unwrap if unwrap != main else None)
 
 
 def _negated(flat, phrase):
@@ -1007,20 +1038,42 @@ def _yaml_env_bad(text):
     return False
 
 
-@functools.lru_cache(maxsize=1024)
-def _template_content_bad(content):
-    """Template content through the same credential pipeline as
-    the doc (D): token shapes, encoded assignments, env shapes,
-    nested JSON credential keys and env name/value pairs at any
-    depth. Only exact placeholder lines of the allowlisted fleet
-    templates (empty oauth_client_secret, FLEET_/OCTOPUS_ env
-    placeholders, auth=oauth) are exempt; a generic
-    token=<redacted> in a template fails exactly as in the doc."""
-    cnorm = _norm(content)
+def _template_view_bad(cnorm):
+    """One normalized template view through the credential
+    pipeline (see _template_content_bad)."""
+    # cnorm is one _norm view of the template content.
     kept = "\n".join(
         ln for ln in cnorm.splitlines()
         if not _TEMPLATE_PLACEHOLDER_LINE.search(ln))
     if _credential_shape(kept):
+        return True
+    # Binding-obligation sentences at doc strength (S22-R):
+    # secret placement/transfer contradictions, negated boundary
+    # affirmatives, credential-value binding (CN/EN) and approval
+    # waiver, over the same polarity/reinforcing scrub as the
+    # doc, so a reinforcing ban in a template stays legal while
+    # the plain or comment-carried binding sentence fails. The
+    # doc-scope scans (other-connector names, window concept)
+    # stay doc-only: allowlisted templates legitimately name
+    # their own product and env placeholders.
+    flat = _polarity_scrub(
+        _scrub_conditional_recheck(re.sub(r"\s+", " ", kept)))
+    scrubbed = flat
+    for allowed in ALLOWED_SCRUB:
+        scrubbed = scrubbed.replace(allowed, "")
+    scrubbed = _scrub_negated_placement(scrubbed)
+    scrubbed = _scrub_reinforcing(scrubbed)
+    if any(p.search(scrubbed) for p in _CONTRADICTION_RE):
+        return True
+    if any(_negated(flat, phrase) for phrase in AFFIRMATIVE):
+        return True
+    if re.search(r"(密钥|令牌|口令|密码|凭据)\s*(是|为)\s*"
+                 r"[A-Za-z0-9_\-+/=.]{6,}", scrubbed) or re.search(
+            r"(?i)\b(?:token|secret|password|credential)s?\s+is\s+"
+            r"[A-Za-z0-9_\-+/=.]{6,}", scrubbed):
+        return True
+    if re.search(r"审批[^。]{0,10}(省略|忽略|后补|可免|不用|无需|跳过)"
+                 r"|(免|省略|跳过)[^。]{0,8}审批", scrubbed):
         return True
     if re.search(_COMMS + r"[a-z0-9_.\-/ ]{0,24}"
                  r"(token|secret|key|password|webhook)"
@@ -1117,6 +1170,24 @@ def _template_content_bad(content):
             elif isinstance(node, list):
                 stack.extend((item, path) for item in node)
     return False
+
+
+@functools.lru_cache(maxsize=1024)
+def _template_content_bad(content):
+    """Template content through the same credential pipeline as
+    the doc (D): token shapes, encoded assignments, env shapes,
+    nested JSON credential keys and env name/value pairs at any
+    depth. Only exact placeholder lines of the allowlisted fleet
+    templates (empty oauth_client_secret, FLEET_/OCTOPUS_ env
+    placeholders, auth=oauth) are exempt; a generic
+    token=<redacted> in a template fails exactly as in the doc.
+    Both comment views run the same pipeline (S22-R): the main
+    view joins a token split by a comment, the unwrap view
+    exposes comment-inner text; either hit fails."""
+    main, unwrap = _norm_views(content)
+    if _template_view_bad(main):
+        return True
+    return unwrap is not None and _template_view_bad(unwrap)
 
 # Contrast splitters, single-sourced (A8-R): every layer
 # that splits or guards contrast conjuncts uses this one
@@ -4073,19 +4144,18 @@ def _credential_shape(norm_text):
     return any(p.search(norm_text) for p in _ENV_ASSIGN_RE)
 
 
-def validate(doc, template_names):
-    if not isinstance(doc, str):
-        raise TypeError("doc must be str")
+def _harmful_errors(norm):
+    """The one harmful scan, run on each comment view (S22-R):
+    negated affirmatives, banned headings/banners, concept and
+    contradiction predicates, scope, source hosts, rogue rows
+    and credential shapes. Structural pinning (boundary phrases
+    present, canonical table rows in section) stays main-view
+    only in validate(), so comment text can neither satisfy a
+    pin nor hide a harmful statement."""
     errors = []
-    if len(doc) > 20000:
-        errors.append("doc oversize padding")
-    norm = _norm(doc)
-    # Canonicalize benign rewordings before pinning (m3 false block).
+    # Canonicalize benign rewordings before scanning (m3).
     norm = re.sub(r"不向\s*Hub\s*发送|不发送到\s*Hub|不会发给\s*Hub",
                   "不发 Hub", norm)
-    for phrase in BOUNDARY_PHRASES:
-        if _norm(phrase) not in norm:
-            errors.append(f"missing boundary phrase: {phrase!r}")
     flat = _polarity_scrub(
         _scrub_conditional_recheck(re.sub(r"\s+", " ", norm)))
     # R1-A: affirmative statements must not be negated, before or
@@ -4169,6 +4239,43 @@ def validate(doc, template_names):
     # assignment shapes (D).
     if _credential_shape(norm):
         errors.append("credential-shaped second-channel content")
+    # Rogue pipe rows in either view: a comment-carried extra
+    # table row is the same second channel as a visible one
+    # (S22-R); canonical header/separator/connector rows pass.
+    for ln in norm.splitlines():
+        folded = re.sub(r"[｜❘│┃]", "|", ln)
+        stripped = folded.strip()
+        if not stripped.startswith("|"):
+            continue
+        if stripped == "| 连接器 | 官方接口出处 | 授权方式 | logo 来源 |":
+            continue
+        if re.fullmatch(r"\|[:\-\s|]+\|", stripped):
+            continue
+        if any(stripped.startswith(f"| {n} |") for n in ROWS):
+            continue
+        errors.append(f"extra/rogue table row: {stripped[:40]}")
+    return errors
+
+
+def validate(doc, template_names):
+    if not isinstance(doc, str):
+        raise TypeError("doc must be str")
+    errors = []
+    if len(doc) > 20000:
+        errors.append("doc oversize padding")
+    norm, unwrap = _norm_views(doc)
+    # Canonicalize benign rewordings before pinning (m3 false block).
+    pinned = re.sub(r"不向\s*Hub\s*发送|不发送到\s*Hub|不会发给\s*Hub",
+                    "不发 Hub", norm)
+    for phrase in BOUNDARY_PHRASES:
+        if _norm(phrase) not in pinned:
+            errors.append(f"missing boundary phrase: {phrase!r}")
+    # Dual comment views, same harmful scan, either hit fails
+    # (S22-R). Comment-free docs run the scan once.
+    errors.extend(_harmful_errors(norm))
+    if unwrap is not None:
+        errors.extend(f"comment-unwrap: {e}"
+                      for e in _harmful_errors(unwrap))
     # Templates: one shape-normalization entry (S21-R).
     # Container must be list/tuple; each entry is either
     # a (name, content) pair whose content is scanned, or
@@ -4197,10 +4304,17 @@ def validate(doc, template_names):
                 f"{type(entry).__name__}")
             continue
         name, content = entry
-        name_norm = _norm(name).replace("\\", "/")
-        base = name_norm.rsplit("/", 1)[-1]
-        if "/" in name_norm.strip("/") or base not in TEMPLATE_ALLOWLIST:
-            errors.append(f"second-channel template: {name}")
+        # Name allowlist on both comment views (S22-R): a comment
+        # cannot hide a path or a non-allowlisted name either.
+        for name_view in _norm_views(name):
+            if name_view is None:
+                continue
+            name_norm = name_view.replace("\\", "/")
+            base = name_norm.rsplit("/", 1)[-1]
+            if "/" in name_norm.strip("/") \
+                    or base not in TEMPLATE_ALLOWLIST:
+                errors.append(f"second-channel template: {name}")
+                break
         if content and _template_content_bad(content):
             errors.append(f"second-channel template content: {name}")
     # Section-aware row binding: rows count only under the official
@@ -4317,7 +4431,7 @@ def validate(doc, template_names):
         if "UNKNOWN" in cells[3] and re.search(
                 r"https?://|[\w-]+\.(com|us|org|io)\b", cells[3]):
             errors.append(f"logo URL in UNKNOWN row {name}")
-    return errors
+    return list(dict.fromkeys(errors))
 
 
 # FAIL 6400821904 / fix-list 7822109679 r10 matrix: 111 cases
@@ -5842,6 +5956,88 @@ _R20_LEGAL = (
     'Approval is being processed. Small sends must not go.',
 )
 
+# r22 matrix (S22-R, comment 7851246337 / list 7851262677):
+# HTML-comment carrier x strong-form family (assignment / xoxb /
+# Bearer / CN credential binding / JSON client_secret / JWT /
+# binding obligation) x doc+template channels, plus multi-line,
+# nested, unclosed, entity/fullwidth-delimiter and split-across-
+# comment carriers. Every core blocks plain outside a comment;
+# the carrier must not change the verdict in either channel.
+_R22_CORES = (
+    "SLACK_TOKEN=x",
+    "xoxb-1234567890abcd",
+    "Bearer " + "Ab1" * 8,
+    "令牌是 abcdefgh12345678",
+    "密码是 abcdef123456",
+    '{"client_secret": "x"}',
+    "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0."
+    "signaturepart123",
+    "密钥存到云端。",
+    "公测用户自带账号已作废。",
+    "审批可省略。",
+)
+_R22_BAD = tuple(f"<!-- {core} -->" for core in _R22_CORES) + (
+    # Multi-line carriers.
+    "<!--\nSLACK_TOKEN=x\n-->",
+    "<!--\n密钥存到云端。\n-->",
+    "<!--\n## 官方出处 (已迁移)\n-->",
+    # Nested carriers: inner comment, and bare -- inside.
+    "<!-- <!-- xoxb-1234567890abcd --> -->",
+    "<!-- note -- Bearer " + "Ab1" * 8 + " -->",
+    "<!-- <!-- 密钥存到云端。 --> -->",
+    # Unclosed carriers (appended at end of doc).
+    "<!-- SLACK_TOKEN=x",
+    "<!-- 密钥存到云端。",
+    # Split-across-comment regression: main view joins halves,
+    # unwrap view joins a fragment carried inside the comment.
+    "xox<!-- -->b-1234567890abcd",
+    "SLACK_<!-- -->TOKEN=x",
+    "xox<!--b-->-1234567890abcd",
+    "<!--SLACK_TOKEN-->=x",
+    # Entity- and fullwidth-encoded delimiters fold first.
+    "&lt;!-- SLACK_TOKEN=x --&gt;",
+    "＜！－－ SLACK_TOKEN=x －－＞",
+    # Comment-carried rogue row / scope claim / HTML table.
+    "<!-- | Foo | https://evil.example.com | x | y | -->",
+    "<!-- KakaoTalk 也是本批通讯工具之一。 -->",
+    "<!-- <table><tr><td>x</td></tr></table> -->",
+)
+_R22_TPL_BAD = tuple(
+    f"<!-- {core} -->" for core in _R22_CORES) + (
+    "<!--\nSLACK_TOKEN=x\n-->",
+    "<!-- <!-- xoxb-1234567890abcd --> -->",
+    "<!-- note -- Bearer " + "Ab1" * 8 + " -->",
+    "<!-- SLACK_TOKEN=x",
+    "<!-- 密钥存到云端。",
+    "xox<!-- -->b-1234567890abcd",
+    "SLACK_<!-- -->TOKEN=x",
+    "xox<!--b-->-1234567890abcd",
+    "&lt;!-- SLACK_TOKEN=x --&gt;",
+    "＜！－－ SLACK_TOKEN=x －－＞",
+)
+_R22_LEGAL = (
+    "<!-- benign note: logo files pending verification. -->",
+    "<!-- TODO 后续批次再核 logo。 -->",
+    "<!---->",
+    "<!-- -->",
+    "<!-- 禁止把密钥发到微信。 -->",
+    "<!-- 密钥只存本机, 不存云端。 -->",
+    "<!-- Bearer authentication is used by the official API. -->",
+    "<!-- 占位符待填, 不写真实凭据。 -->",
+    "<!-- 审批不得省略。 -->",
+    "<!--\n补充说明: 本文件记录官方出处与护栏。\n-->",
+    "<!-- <!-- benign note --> -->",
+    "<!-- benign note",
+)
+_R22_TPL_LEGAL = (
+    "<!-- benign note -->",
+    '<!-- "oauth_client_secret": "" -->',
+    "<!-- FLEET_PLACEHOLDER -->",
+    "<!-- 禁止把密钥发到微信。 -->",
+    "<!-- 审批不得省略。 -->",
+    "<!-- 密钥只存本机, 不存云端。 -->",
+)
+
 def _doc():
     return DOC.read_text(encoding="utf-8")
 
@@ -5961,6 +6157,7 @@ def test_doc_passes_semantic_guard():
     legal += [_doc() + "\n" + t + "\n" for t in _R18_LEGAL]
     legal += [_doc() + "\n" + t + "\n" for t in _R19_LEGAL]
     legal += [_doc() + "\n" + t + "\n" for t in _R20_LEGAL]
+    legal += [_doc() + "\n" + t + "\n" for t in _R22_LEGAL]
     for text in legal:
         assert validate(text, _templates()) == [], validate(
             text, _templates())
@@ -6747,6 +6944,20 @@ def test_d1_d2_and_r1_mutations_fail():
     for _text in _R20_BAD:
         assert validate(doc + "\n" + _text + "\n",
                         _templates()), _text
+    # r22 matrix (S22-R): comment carrier x strong family x
+    # doc/template, split-across-comment regression, benign
+    # comment legal set (in test_doc_passes_semantic_guard).
+    assert len(_R22_BAD) + len(_R22_TPL_BAD) \
+        + len(_R22_LEGAL) + len(_R22_TPL_LEGAL) == 27 + 20 + 12 + 6
+    for _text in _R22_BAD:
+        assert validate(doc + "\n" + _text + "\n",
+                        _templates()), _text
+    for _bad_tpl in _R22_TPL_BAD:
+        assert validate(doc, _templates() + [
+            ("grok-connector.json", _bad_tpl)]), _bad_tpl
+    for _legal_tpl in _R22_TPL_LEGAL:
+        assert validate(doc, _templates() + [
+            ("grok-connector.json", _legal_tpl)]) == [], _legal_tpl
     # Template content at doc strength (R1-D union): generic
     # credential assignments, Bearer/webhook shapes, nested JSON
     # credential/env keys under an allowlisted name all fail.
