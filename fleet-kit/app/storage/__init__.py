@@ -727,6 +727,14 @@ CREATE TABLE IF NOT EXISTS secrets (
     key_id TEXT NOT NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
+    -- Expiry (owner-entered validity): expires_at NULL = never
+    -- expires. reminded_* are the three pre-expiry reminder flags
+    -- (7d / 3d / 1d before), each claimed at most once per expiry.
+    validity_days INTEGER,
+    expires_at TEXT,
+    reminded_7d INTEGER NOT NULL DEFAULT 0,
+    reminded_3d INTEGER NOT NULL DEFAULT 0,
+    reminded_1d INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (tenant_id, name)
 );
 CREATE TABLE IF NOT EXISTS secret_grants (
@@ -1191,6 +1199,30 @@ def connect():
 def init_db() -> None:
     with connect() as conn:
         conn.executescript(SCHEMA)
+        # Secret expiry columns for databases created before validity
+        # tracking existed; existing rows keep NULL expiry (never
+        # expires) until the owner sets a validity on the next write.
+        secret_cols = {
+            r[1]
+            for r in conn.execute("PRAGMA table_info(secrets)").fetchall()
+        }
+        for _col, _ddl in (
+            ("validity_days",
+             "ALTER TABLE secrets ADD COLUMN validity_days INTEGER"),
+            ("expires_at",
+             "ALTER TABLE secrets ADD COLUMN expires_at TEXT"),
+            ("reminded_7d",
+             "ALTER TABLE secrets ADD COLUMN reminded_7d "
+             "INTEGER NOT NULL DEFAULT 0"),
+            ("reminded_3d",
+             "ALTER TABLE secrets ADD COLUMN reminded_3d "
+             "INTEGER NOT NULL DEFAULT 0"),
+            ("reminded_1d",
+             "ALTER TABLE secrets ADD COLUMN reminded_1d "
+             "INTEGER NOT NULL DEFAULT 0"),
+        ):
+            if _col not in secret_cols:
+                conn.execute(_ddl)
         # agent_runners shipped briefly with a global runner_id PRIMARY KEY;
         # runner ids are only unique per tenant, so rebuild with the
         # composite (tenant_id, runner_id) key when the old shape is found.
@@ -5965,11 +5997,17 @@ def delete_shared_file(file_id, tenant_id):
 # Metadata reads exclude the ciphertext columns unless asked, so a
 # management response cannot carry them by accident.
 
-_SECRET_META_COLS = "tenant_id, name, key_id, created_at, updated_at"
+_SECRET_META_COLS = (
+    "tenant_id, name, key_id, created_at, updated_at, validity_days,"
+    " expires_at, reminded_7d, reminded_3d, reminded_1d")
+
+# Sentinel for upsert_secret: the caller did not mention expiry, so
+# an existing row keeps its timer and reminder flags untouched.
+SECRET_EXPIRY_KEEP = object()
 
 
 def upsert_secret(tenant_id, name, nonce, ciphertext, key_id, now_iso,
-                  agent_ids=None):
+                  agent_ids=None, expiry=SECRET_EXPIRY_KEEP):
     """Insert or replace one secret's ciphertext. Returns True when the
     row is new (created_at set), False on replace (created_at kept).
 
@@ -5977,22 +6015,42 @@ def upsert_secret(tenant_id, name, nonce, ciphertext, key_id, now_iso,
     them in the same transaction, so a new value is never readable
     under a grant set the owner meant to revoke with it. A brand-new
     row with agent_ids=None starts with no grants: any stale grant
-    rows for the name are cleared, never inherited."""
+    rows for the name are cleared, never inherited.
+
+    expiry=SECRET_EXPIRY_KEEP leaves the timer and reminder flags
+    untouched on replace (a new row starts with no expiry). Otherwise
+    expiry is (validity_days, expires_at) -- either may be None for
+    "never expires" -- and setting it restarts the timer: all three
+    reminder flags reset in the same transaction."""
     with connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
         exists = conn.execute(
             "SELECT 1 FROM secrets WHERE tenant_id=? AND name=?",
             (tenant_id, name)).fetchone()
         if exists:
-            conn.execute(
-                "UPDATE secrets SET nonce=?, ciphertext=?, key_id=?,"
-                " updated_at=? WHERE tenant_id=? AND name=?",
-                (nonce, ciphertext, key_id, now_iso, tenant_id, name))
+            if expiry is SECRET_EXPIRY_KEEP:
+                conn.execute(
+                    "UPDATE secrets SET nonce=?, ciphertext=?, key_id=?,"
+                    " updated_at=? WHERE tenant_id=? AND name=?",
+                    (nonce, ciphertext, key_id, now_iso, tenant_id, name))
+            else:
+                validity_days, expires_at = expiry
+                conn.execute(
+                    "UPDATE secrets SET nonce=?, ciphertext=?, key_id=?,"
+                    " updated_at=?, validity_days=?, expires_at=?,"
+                    " reminded_7d=0, reminded_3d=0, reminded_1d=0"
+                    " WHERE tenant_id=? AND name=?",
+                    (nonce, ciphertext, key_id, now_iso,
+                     validity_days, expires_at, tenant_id, name))
         else:
+            validity_days, expires_at = (
+                (None, None) if expiry is SECRET_EXPIRY_KEEP else expiry)
             conn.execute(
                 "INSERT INTO secrets (tenant_id, name, nonce, ciphertext,"
-                " key_id, created_at, updated_at) VALUES (?,?,?,?,?,?,?)",
-                (tenant_id, name, nonce, ciphertext, key_id, now_iso, now_iso))
+                " key_id, created_at, updated_at, validity_days, expires_at)"
+                " VALUES (?,?,?,?,?,?,?,?,?)",
+                (tenant_id, name, nonce, ciphertext, key_id, now_iso,
+                 now_iso, validity_days, expires_at))
         if agent_ids is not None or not exists:
             conn.execute(
                 "DELETE FROM secret_grants WHERE tenant_id=? AND name=?",
@@ -6089,7 +6147,9 @@ def list_granted_secrets(tenant_id, agent_id):
     with connect() as conn:
         rows = conn.execute(
             "SELECT s.tenant_id, s.name, s.key_id, s.created_at,"
-            " s.updated_at FROM secrets s"
+            " s.updated_at, s.validity_days, s.expires_at,"
+            " s.reminded_7d, s.reminded_3d, s.reminded_1d"
+            " FROM secrets s"
             " JOIN secret_grants g"
             "   ON g.tenant_id=s.tenant_id AND g.name=s.name"
             " WHERE s.tenant_id=? AND g.agent_id=? ORDER BY s.name",
@@ -6132,6 +6192,62 @@ def update_secret_ciphertext(tenant_id, name, nonce, ciphertext, key_id,
                  expected_ciphertext))
         conn.commit()
         return cur.rowcount > 0
+
+
+# The three pre-expiry reminders, widest first. Column names come from
+# this fixed tuple only, never from caller input.
+SECRET_REMINDER_COLUMNS = (
+    (7, "reminded_7d"),
+    (3, "reminded_3d"),
+    (1, "reminded_1d"),
+)
+
+
+def update_secret_expiry(tenant_id, name, validity_days, expires_at,
+                         now_iso):
+    """Set or clear one secret's expiry timer without touching its
+    value or grants; reminder flags reset with the new timer.
+    Returns False when the secret does not exist."""
+    with connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        cur = conn.execute(
+            "UPDATE secrets SET validity_days=?, expires_at=?,"
+            " reminded_7d=0, reminded_3d=0, reminded_1d=0,"
+            " updated_at=? WHERE tenant_id=? AND name=?",
+            (validity_days, expires_at, now_iso, tenant_id, name))
+        conn.commit()
+        return cur.rowcount > 0
+
+
+def claim_secret_expiry_reminders(tenant_id, due):
+    """Atomically claim due pre-expiry reminders for one tenant.
+
+    due is [(name, threshold_days, expires_at), ...] computed by the
+    caller from the stored expires_at. Each flag flips 0 -> 1 only
+    when the row still carries the same expires_at the caller saw, so
+    a timer reset racing the claim cannot lose or duplicate a
+    reminder: a reminder is returned (delivered) at most once per
+    expiry, and a reset timer re-arms all three. Returns the claimed
+    [(name, threshold_days, expires_at), ...] subset."""
+    columns = dict(SECRET_REMINDER_COLUMNS)
+    claimed = []
+    with connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        for name, threshold_days, expires_at in due:
+            column = columns.get(threshold_days)
+            if column is None:
+                continue
+            cur = conn.execute(
+                f"UPDATE secrets SET {column}=1"
+                " WHERE tenant_id=? AND name=? AND expires_at=?"
+                f" AND {column}=0",
+                (tenant_id, name, expires_at))
+            if cur.rowcount > 0:
+                claimed.append((name, threshold_days, expires_at))
+        conn.commit()
+    return claimed
+
+
 def search_task_messages(tenant_id, pattern, participant_agent_id=None,
                          limit=20):
     """Task messages (task.body excluded: the body is searched as part

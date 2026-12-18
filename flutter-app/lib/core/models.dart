@@ -2980,6 +2980,11 @@ class SecretEntry {
     this.agentIds = const <String>[],
     this.createdAt,
     this.updatedAt,
+    this.validityDays,
+    this.expiresAt,
+    this.expired = false,
+    this.daysRemaining,
+    this.nextReminderAt,
   });
 
   final String name;
@@ -2989,12 +2994,59 @@ class SecretEntry {
   final DateTime? createdAt;
   final DateTime? updatedAt;
 
+  /// 主人填的有效期 (天); null = 永不过期。Hub 按保存时刻 +
+  /// validityDays 自动计时, 到期前 7/3/1 天各提醒一次。
+  final int? validityDays;
+  final DateTime? expiresAt;
+  final bool expired;
+
+  /// 还剩几天 (向上取整, 过期为 0); 永不过期时为 null。
+  final int? daysRemaining;
+  final DateTime? nextReminderAt;
+
   factory SecretEntry.fromJson(Map<String, dynamic> json) {
     return SecretEntry(
       name: readString(json, 'name') ?? '',
       agentIds: _parseStringList(json['agent_ids']),
       createdAt: _parseDateTime(json['created_at']),
       updatedAt: _parseDateTime(json['updated_at']),
+      validityDays:
+          json['validity_days'] is int ? json['validity_days'] as int : null,
+      expiresAt: _parseDateTime(json['expires_at']),
+      expired: json['expired'] == true,
+      daysRemaining:
+          json['days_remaining'] is int ? json['days_remaining'] as int : null,
+      nextReminderAt: _parseDateTime(json['next_reminder_at']),
+    );
+  }
+}
+
+/// 一条到期提醒 (GET /secrets/expiry/reminders): 每条密钥每个
+/// 有效期最多三条, 分别在到期前 7/3/1 天, Hub 原子认领,
+/// 领过的不再重复发。
+class SecretExpiryReminder {
+  const SecretExpiryReminder({
+    required this.name,
+    required this.thresholdDays,
+    this.expiresAt,
+    this.daysRemaining,
+  });
+
+  final String name;
+
+  /// 这是到期前几天的提醒: 7 / 3 / 1。
+  final int thresholdDays;
+  final DateTime? expiresAt;
+  final int? daysRemaining;
+
+  factory SecretExpiryReminder.fromJson(Map<String, dynamic> json) {
+    return SecretExpiryReminder(
+      name: readString(json, 'name') ?? '',
+      thresholdDays:
+          json['threshold_days'] is int ? json['threshold_days'] as int : 0,
+      expiresAt: _parseDateTime(json['expires_at']),
+      daysRemaining:
+          json['days_remaining'] is int ? json['days_remaining'] as int : null,
     );
   }
 }
