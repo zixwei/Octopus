@@ -3,11 +3,13 @@
 - three layers: shared (explicit only, whole tenant reads), private
   (the default, owner agent only -- another agent gets 404, never 403),
   ephemeral (per task, archived/destroyed at task end);
-- anti-pollution: writes are signed with source + verified_at, an
-  agent's important shared write waits pending (invisible to other
-  agents) until the tenant confirms, only the author (or tenant)
-  edits/deletes, every update snapshots a revision and rollback
-  restores it;
+- anti-pollution: writes are signed with source + verified_at,
+  every agent write touching the shared layer waits pending
+  (invisible to other agents) until the tenant confirms or
+  rejects it, only the author (or tenant) edits/deletes, every
+  update snapshots a revision and rollback restores it, and
+  effective writes undo in chain order from the write journal
+  (variant matrix in test_memory_confirm_undo.py);
 - anti-staleness: valid_until expiry is marked and sorted last, never
   silently deleted;
 - privacy: credential-shaped content is refused (secrets belong in
@@ -74,6 +76,12 @@ def _add(c, headers, **body):
     return c.post("/memories", json=body, headers=headers)
 
 
+def _confirm(c, memory_id):
+    r = c.post(f"/memories/{memory_id}/confirm", headers=ADMIN)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
 def test_default_layer_is_private_and_isolated(client):
     r = _add(client, M1, title="m1 私人笔记")
     assert r.status_code == 201, r.text
@@ -99,11 +107,17 @@ def test_shared_layer_is_explicit_and_tenant_wide(client):
              layer="shared", category="分工", source="主人令")
     assert r.status_code == 201, r.text
     entry = r.json()
-    assert entry["layer"] == "shared" and entry["status"] == "active"
+    # Agent shared writes queue as pending (not just important
+    # ones); tenant-wide only after the tenant confirms.
+    assert entry["layer"] == "shared" and entry["status"] == "pending"
     assert entry["source"] == "主人令" and entry["verified_at"]
+    assert client.get(f"/memories/{entry['memory_id']}",
+                      headers=M2).status_code == 404
+    _confirm(client, entry["memory_id"])
     got = client.get(f"/memories/{entry['memory_id']}", headers=M2)
     assert got.status_code == 200
     assert got.json()["author_agent_id"] == "m1"
+    assert got.json()["status"] == "active"
 
 
 def test_important_shared_write_waits_for_tenant_confirm(client):
@@ -132,6 +146,7 @@ def test_only_author_edits_and_rollback_restores(client):
     entry = _add(client, M1, title="v1 标题", content="第一版",
                  layer="shared").json()
     mid = entry["memory_id"]
+    _confirm(client, mid)
     r = client.patch(f"/memories/{mid}", json={"content": "别人改的"},
                      headers=M2)
     assert r.status_code == 403
@@ -139,6 +154,10 @@ def test_only_author_edits_and_rollback_restores(client):
                      headers=M1)
     assert r.status_code == 200, r.text
     assert r.json()["version"] == 2
+    # The edit queues as pending; confirm before others can read
+    # the entry or its confirmed-era revisions.
+    assert r.json()["status"] == "pending"
+    _confirm(client, mid)
     revs = client.get(f"/memories/{mid}/revisions",
                       headers=M2).json()["revisions"]
     assert [rev["version"] for rev in revs] == [1]
@@ -148,6 +167,7 @@ def test_only_author_edits_and_rollback_restores(client):
     assert r.status_code == 200, r.text
     assert r.json()["content"] == "第一版"
     assert r.json()["version"] == 3
+    assert r.json()["status"] == "pending"
 
 
 def test_expiry_marked_and_sorted_last(client):
@@ -206,6 +226,10 @@ def test_share_is_explicit_move(client):
     r = client.patch(f"/memories/{mid}", json={"layer": "shared"},
                      headers=M1)
     assert r.status_code == 200, r.text
+    # Sharing is a shared-layer write: pending until confirmed.
+    assert r.json()["status"] == "pending"
+    assert client.get(f"/memories/{mid}", headers=M2).status_code == 404
+    _confirm(client, mid)
     assert client.get(f"/memories/{mid}", headers=M2).status_code == 200
 
 
@@ -257,6 +281,7 @@ def test_private_era_revisions_hidden_after_sharing(client):
     client.patch(f"/memories/{mid}", json={"content": "私有第二版"},
                  headers=M1)
     client.patch(f"/memories/{mid}", json={"layer": "shared"}, headers=M1)
+    _confirm(client, mid)
     # Other agents see the shared current version but none of the
     # private-era revision contents.
     assert client.get(f"/memories/{mid}", headers=M2).status_code == 200
@@ -553,6 +578,7 @@ def test_import_memory_id_cannot_overwrite_others_or_foreign(client):
     # original and never 500s on the id collision.
     entry = _add(client, M1, title="别人的", content="原内容",
                  layer="shared").json()
+    _confirm(client, entry["memory_id"])
     forged = {"memory_id": entry["memory_id"], "title": "别人的",
               "content": "改掉的内容", "layer": "shared"}
     r = client.post("/memories/import", headers=M2,

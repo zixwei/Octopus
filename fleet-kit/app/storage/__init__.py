@@ -321,9 +321,15 @@ CREATE INDEX IF NOT EXISTS idx_shared_files_tenant
 -- default) / ephemeral (one task's context, archived or destroyed at
 -- task end). Every write is signed (author_kind/author_agent_id) with
 -- source + verified_at + optional valid_until (expiry is computed, the
--- row is never silently deleted). Important shared writes by an agent
--- land as status='pending' until the tenant confirms. Each update
--- snapshots the prior version into memory_revisions for rollback.
+-- row is never silently deleted). Every shared-layer write by an
+-- agent (create / edit / layer move / rollback / import) lands as
+-- status='pending' in the confirmation queue until the tenant
+-- confirms it (status='active') or rejects it (status='rejected',
+-- or the pre-submit state is restored for an edit). Each update
+-- snapshots the prior version into memory_revisions for rollback,
+-- and every submit / confirm / reject / delete / undo is journaled
+-- in memory_write_ops so an effective write can be undone in chain
+-- order and the trace survives the undo (and the delete).
 CREATE TABLE IF NOT EXISTS memories (
     memory_id TEXT PRIMARY KEY,
     tenant_id TEXT NOT NULL,
@@ -338,7 +344,7 @@ CREATE TABLE IF NOT EXISTS memories (
     author_agent_id TEXT,
     important INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'active'
-        CHECK (status IN ('active', 'pending', 'archived')),
+        CHECK (status IN ('active', 'pending', 'archived', 'rejected')),
     task_id TEXT,
     verified_at TEXT NOT NULL,
     valid_until TEXT,
@@ -362,7 +368,7 @@ CREATE TABLE IF NOT EXISTS memory_revisions (
     -- the history channel after a later version is confirmed.
     -- Default 'pending' fails closed for pre-column snapshots.
     status TEXT NOT NULL DEFAULT 'pending'
-        CHECK (status IN ('active', 'pending', 'archived')),
+        CHECK (status IN ('active', 'pending', 'archived', 'rejected')),
     category TEXT NOT NULL DEFAULT '',
     title TEXT NOT NULL,
     content TEXT NOT NULL,
@@ -373,6 +379,42 @@ CREATE TABLE IF NOT EXISTS memory_revisions (
     created_at TEXT NOT NULL,
     PRIMARY KEY (memory_id, version)
 );
+-- Write journal for the confirmation queue + undo chain. One row per
+-- submit (create/update/rollback/delete) and per decision
+-- (confirm/reject/undo). before_json/after_json are full row
+-- snapshots (null on create/delete) so undo restores the exact
+-- pre-write state, including resurrecting a deleted row with its
+-- revisions (kept in before_json under "_revisions"). Snapshots are
+-- never returned through the API; the ops view strips them. Rows
+-- are append-only except decision/undone markers: undo and delete
+-- never remove journal rows, so the trace outlives the entry.
+-- group_id ties the submits of one pending streak together (an
+-- agent editing its own pending entry twice is one queue item:
+-- reject restores the state before the streak, confirm makes the
+-- streak effective, undo of the confirmed streak restores the
+-- pre-streak state).
+CREATE TABLE IF NOT EXISTS memory_write_ops (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    op_id TEXT NOT NULL UNIQUE,
+    tenant_id TEXT NOT NULL,
+    memory_id TEXT NOT NULL,
+    kind TEXT NOT NULL
+        CHECK (kind IN ('create', 'update', 'rollback', 'delete',
+                        'confirm', 'reject', 'undo')),
+    actor_kind TEXT NOT NULL DEFAULT 'tenant',
+    actor_agent_id TEXT,
+    decision TEXT NOT NULL DEFAULT 'effective'
+        CHECK (decision IN ('pending', 'effective', 'rejected',
+                            'undone', 'recorded')),
+    group_id TEXT,
+    undoes_op_id TEXT,
+    undone_by_op_id TEXT,
+    before_json TEXT,
+    after_json TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_memory_write_ops_entry
+    ON memory_write_ops(tenant_id, memory_id, seq);
 -- T11 A2A push: per-task TaskPushNotificationConfig (Bearer/Basic).
 CREATE TABLE IF NOT EXISTS push_configs (
     task_id TEXT PRIMARY KEY,
@@ -1504,6 +1546,84 @@ def init_db() -> None:
                 "ALTER TABLE memory_revisions ADD COLUMN status TEXT "
                 "NOT NULL DEFAULT 'pending'"
             )
+        # Confirmation queue: 'rejected' joins the status CHECK on
+        # memories / memory_revisions. SQLite cannot alter a CHECK,
+        # so rebuild each table whose stored DDL predates it. Column
+        # lists are explicit (never SELECT *) so a rebuild cannot
+        # silently reshuffle fields.
+        for _table, _cols, _ddl in (
+            ("memories",
+             "memory_id, tenant_id, layer, owner_agent_id, category, "
+             "title, content, source, author_kind, author_agent_id, "
+             "important, status, task_id, verified_at, valid_until, "
+             "confirmed_by, confirmed_at, version, created_at, "
+             "updated_at",
+             """CREATE TABLE memories_new (
+                    memory_id TEXT PRIMARY KEY,
+                    tenant_id TEXT NOT NULL,
+                    layer TEXT NOT NULL DEFAULT 'private'
+                        CHECK (layer IN ('shared', 'private',
+                                         'ephemeral')),
+                    owner_agent_id TEXT,
+                    category TEXT NOT NULL DEFAULT '',
+                    title TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    source TEXT NOT NULL DEFAULT '',
+                    author_kind TEXT NOT NULL DEFAULT 'tenant',
+                    author_agent_id TEXT,
+                    important INTEGER NOT NULL DEFAULT 0,
+                    status TEXT NOT NULL DEFAULT 'active'
+                        CHECK (status IN ('active', 'pending',
+                                           'archived', 'rejected')),
+                    task_id TEXT,
+                    verified_at TEXT NOT NULL,
+                    valid_until TEXT,
+                    confirmed_by TEXT,
+                    confirmed_at TEXT,
+                    version INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )"""),
+            ("memory_revisions",
+             "memory_id, tenant_id, version, layer, status, category, "
+             "title, content, source, editor_kind, editor_agent_id, "
+             "valid_until, created_at",
+             """CREATE TABLE memory_revisions_new (
+                    memory_id TEXT NOT NULL,
+                    tenant_id TEXT NOT NULL,
+                    version INTEGER NOT NULL,
+                    layer TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending'
+                        CHECK (status IN ('active', 'pending',
+                                           'archived', 'rejected')),
+                    category TEXT NOT NULL DEFAULT '',
+                    title TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    source TEXT NOT NULL DEFAULT '',
+                    editor_kind TEXT NOT NULL DEFAULT 'tenant',
+                    editor_agent_id TEXT,
+                    valid_until TEXT,
+                    created_at TEXT NOT NULL,
+                    PRIMARY KEY (memory_id, version)
+                )"""),
+        ):
+            _sql_row = conn.execute(
+                "SELECT sql FROM sqlite_master "
+                "WHERE type = 'table' AND name = ?", (_table,)).fetchone()
+            if _sql_row and "'rejected'" not in (_sql_row[0] or ""):
+                conn.execute(_ddl)
+                conn.execute(
+                    f"INSERT INTO {_table}_new ({_cols}) "
+                    f"SELECT {_cols} FROM {_table}")
+                conn.execute(f"DROP TABLE {_table}")
+                conn.execute(
+                    f"ALTER TABLE {_table}_new RENAME TO {_table}")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_memories_tenant_layer "
+            "ON memories(tenant_id, layer, updated_at)")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_memories_owner "
+            "ON memories(tenant_id, owner_agent_id, layer)")
         conn.commit()
 
 
@@ -6432,6 +6552,56 @@ def get_memory_revision(memory_id, tenant_id, version):
             (memory_id, tenant_id, version),
         ).fetchone()
     return dict(row) if row is not None else None
+
+
+def insert_memory_op(row):
+    """Append one write-journal row; returns it with its seq."""
+    with connect() as conn:
+        cur = conn.execute(
+            "INSERT INTO memory_write_ops "
+            "(op_id, tenant_id, memory_id, kind, actor_kind, "
+            " actor_agent_id, decision, group_id, undoes_op_id, "
+            " undone_by_op_id, before_json, after_json, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (row["op_id"], row["tenant_id"], row["memory_id"],
+             row["kind"], row["actor_kind"], row.get("actor_agent_id"),
+             row.get("decision") or "effective", row.get("group_id"),
+             row.get("undoes_op_id"), row.get("undone_by_op_id"),
+             row.get("before_json"), row.get("after_json"),
+             row["created_at"]),
+        )
+        conn.commit()
+        seq = cur.lastrowid
+    return {**row, "seq": seq}
+
+
+def list_memory_ops(memory_id, tenant_id):
+    """Journal for one entry, oldest first, tenant-scoped. Survives
+    deletion of the entry itself (that is the point)."""
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM memory_write_ops "
+            "WHERE memory_id = ? AND tenant_id = ? ORDER BY seq ASC",
+            (memory_id, tenant_id),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def update_memory_op(op_id, tenant_id, fields):
+    """Decision markers only (decision / undone_by_op_id); journal
+    content itself is never rewritten."""
+    allowed = {k: v for k, v in fields.items()
+               if k in ("decision", "undone_by_op_id")}
+    if not allowed:
+        return
+    assignments = ", ".join(f"{k} = ?" for k in allowed)
+    with connect() as conn:
+        conn.execute(
+            f"UPDATE memory_write_ops SET {assignments} "
+            "WHERE op_id = ? AND tenant_id = ?",
+            (*allowed.values(), op_id, tenant_id),
+        )
+        conn.commit()
 
 
 # --- Cost ledger (app/cost_ledger.py) ---

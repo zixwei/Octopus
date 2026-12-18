@@ -137,9 +137,10 @@ Commands:
              [--valid-until ISO]
                                      write one memory; default layer is
                                      private -- shared must be explicit, and
-                                     an important shared write waits for the
-                                     user to confirm. Secrets are refused:
-                                     they belong in the secret vault.
+                                     every agent shared write waits pending
+                                     for the user to confirm or reject.
+                                     Secrets are refused: they belong in
+                                     the secret vault.
   memory get <memory_id>             read one memory I may see
   memory update <memory_id> [--title T] [--content C] [--category C]
              [--source S] [--layer L] [--valid-until ISO]
@@ -148,7 +149,13 @@ Commands:
   memory delete <memory_id>          delete my own memory
   memory revisions <memory_id>       version history of one memory
   memory rollback <memory_id> <version>
-                                     restore an earlier version
+                                     restore an earlier version (shared
+                                     layer: queues pending for the user)
+  memory undo <memory_id> [--op-id ID]
+                                     undo my latest effective write in
+                                     chain order (create/edit/delete)
+  memory ops <memory_id>             write journal trace of my memory
+                                     (submit/confirm/reject/undo)
   memory archive-task <task_id> [--destroy]
                                      task end: archive (or destroy) my
                                      ephemeral context for that task
@@ -1255,6 +1262,17 @@ def cmd_memory_rollback(args) -> int:
                          {"version": args.version}))
 
 
+def cmd_memory_undo(args) -> int:
+    memory_id = urllib.parse.quote(args.memory_id, safe="")
+    body = {"op_id": args.op_id} if args.op_id else {}
+    return emit(*request("POST", f"/memories/{memory_id}/undo", body))
+
+
+def cmd_memory_ops(args) -> int:
+    memory_id = urllib.parse.quote(args.memory_id, safe="")
+    return emit(*request("GET", f"/memories/{memory_id}/ops"))
+
+
 def cmd_memory_archive_task(args) -> int:
     return emit(*request("POST", "/memories/archive-task",
                          {"task_id": args.task_id,
@@ -1963,6 +1981,17 @@ def main(argv=None) -> int:
     mp.add_argument("memory_id")
     mp.add_argument("version", type=int)
     mp.set_defaults(fn=cmd_memory_rollback)
+    mp = memory_sub.add_parser(
+        "undo", parents=[common],
+        help="undo my latest effective write in chain order")
+    mp.add_argument("memory_id")
+    mp.add_argument("--op-id", default="")
+    mp.set_defaults(fn=cmd_memory_undo)
+    mp = memory_sub.add_parser(
+        "ops", parents=[common],
+        help="write journal trace of my memory")
+    mp.add_argument("memory_id")
+    mp.set_defaults(fn=cmd_memory_ops)
     mp = memory_sub.add_parser(
         "archive-task", parents=[common],
         help="archive (or --destroy) my ephemeral context for a task")
