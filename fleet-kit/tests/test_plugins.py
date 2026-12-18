@@ -1570,3 +1570,106 @@ def test_decision_a_round9_normalization_entropy_perf_matrix():
         start = time.time()
         assert ok(manifest(futureField="A" * n))
         assert time.time() - start < 0.5, n
+
+
+def test_decision_a_round10_network_entropy_camel_matrix():
+    # wuse FAIL 6417588276 / list 7852418557, B2/B3/B4-R20:
+    # network-access key family grammar, single-class entropy
+    # strong form, long camel legit identifiers -- one
+    # structure judgment, generated families both ways.
+    import itertools
+    import random
+    import string
+
+    from app.plugins import PluginError, validate_manifest
+
+    def ok(m):
+        try:
+            validate_manifest(m)
+            return True
+        except PluginError:
+            return False
+
+    v = "ordinaryvalue123"
+    # B2-R20: network-access qualifier x credential noun,
+    # four binding paths; descriptive baseline still passes.
+    for qual, noun in itertools.product(
+            ("wifi", "wlan", "hotspot", "network", "wireless"),
+            ("key", "password", "passphrase", "secret",
+             "token", "code")):
+        name = f"{qual}_{noun}"
+        assert not ok(manifest(description=f"{name}={v}")), name
+        assert not ok(manifest(
+            futureField={"deep": {name: v}})), name
+        assert not ok(manifest(
+            homepage=f"https://example.test/x?{name}={v}")), name
+        assert not ok(manifest(hooks={"Stop": [{
+            "command": f"run --{name}={v}"}]})), name
+    for text in ("client_id=demo", "primary_key=id",
+                 "sort_key=name", "token_count=5",
+                 "secret_name=demo"):
+        assert ok(manifest(description=text)), text
+    # B3-R20: unbound random strings refuse in every alphabet
+    # family, single-class included, len24-40; no class gate.
+    rng = random.Random(20261218)
+    families = (
+        string.ascii_lowercase, string.ascii_uppercase,
+        string.digits, string.ascii_letters + string.digits,
+        string.ascii_lowercase + string.digits,
+        string.ascii_uppercase + string.digits,
+        string.ascii_letters,
+        string.ascii_letters + string.digits + "+/",
+    )
+    for alphabet in families:
+        for length in (24, 28, 32, 40):
+            for _ in range(8):
+                value = "".join(rng.choice(alphabet)
+                                for _ in range(length))
+                # a hex-letter checksum is the recorded
+                # known limitation, not an entropy escape
+                if all(c in string.hexdigits for c in value) \
+                        and any(c in "abcdefABCDEF"
+                                for c in value):
+                    continue
+                assert not ok(manifest(
+                    description=f"note {value} end")), value
+    # B4-R20: named long camel identifiers and a generated
+    # common-word camel family (3-5 segments, year tail
+    # either way) pass with zero false blocks, same run.
+    for ident in (
+            "synchronizePluginRegistryEntries2026",
+            "initializeBackgroundUpdateScheduler2026",
+            "synchronizePluginRegistry2026",
+            "backgroundUpdateScheduler2026",
+            "initializeBackground2026",
+            "version20261218build00012345",
+            "pluginEcosystemPhase1Manifest",
+            "synchronizePluginRegistryEntries",
+            "backgroundUpdateScheduler",
+            "pluginEcosystemPhase2Manifest",
+            "background_update_scheduler_2026",
+            "BACKGROUND_UPDATE_SCHEDULER_2026",
+            "src/components/UserProfileSettingsPanel"):
+        assert ok(manifest(description=f"see {ident} here")), ident
+    words = (
+        "plugin registry background scheduler update initialize "
+        "synchronize manifest ecosystem entries version build "
+        "manager service handler config settings profile tenant "
+        "user session timeout retry latest check handle compute "
+        "digest normalized installed available connector provider "
+        "catalog render schedule validate schema archive package "
+        "checksum mechanism authorization authentication "
+        "configuration management document structure transform "
+        "pipeline server gateway replica status system network "
+        "storage database migration workflow approval "
+        "notification").split()
+    rng = random.Random(32210)
+    for segments in (3, 4, 5):
+        for _ in range(40):
+            picked = [rng.choice(words) for _ in range(segments)]
+            ident = picked[0] + "".join(
+                w.capitalize() for w in picked[1:]) + rng.choice(
+                    ["", "2026", "20261218"])
+            if len(ident) >= 24:
+                assert ok(manifest(
+                    description=f"see {ident} here")), ident

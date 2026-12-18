@@ -232,6 +232,10 @@ _SUBJECT_QUALIFIERS = {
     "security", "otp", "totp", "mfa", "login", "oauth",
     "sess", "ses", "sid", "client", "verify", "reset",
     "network", "pass", "gpg", "pgp", "tls", "ssl", "jsession",
+    # network-access family, same caliber as network_key:
+    # wifi_key / wlan_key / hotspot_key / wireless_key are
+    # credential subjects, not descriptive names (B2-R20)
+    "wifi", "wlan", "hotspot", "wireless",
 }
 _SUBJECT_PHRASE_TAILS = {"key", "code", "signature", "otp", "totp",
                          "cookie", "token", "secret", "cert"}
@@ -769,86 +773,125 @@ def _iban_ok(text: str) -> bool:
 
 
 def _word_like(token: str) -> bool:
-    """Structure half of the entropy judgment: an identifier
-    that camel / separator splitting cuts into word-shaped
-    segments (getUserProfileByIdAndTenant2026,
-    src/components/UserProfileSettingsPanel) is English
-    structure, however high its character entropy. A random
-    string does not split that way: its segments are short
-    consonant clusters, single letters, or digit-interleaved.
-    No dictionary is consulted; segment shape only."""
+    """Structure half of the entropy judgment, one rule for
+    B3/B4: a candidate passes only when camel / separator
+    splitting cuts it into at least two word-shaped alpha
+    segments (synchronizePluginRegistryEntries2026,
+    background_update_scheduler_2026,
+    src/components/UserProfileSettingsPanel,
+    version20261218build00012345). Segment shape is English
+    phonotactics, no dictionary: mean segment length, vowel
+    ratio (y counts, synchronize / registry / ecosystem),
+    consonant clusters (background / synchronize carry a
+    4-cluster, downstream a 5-cluster; excess over 3 is
+    budgeted across the token), at most one single-letter
+    segment, acronym segments bounded (an all-upper
+    separator-delimited name is judged as words, not
+    acronyms), at most two digit runs (a year tail, a
+    Phase1 infix, or long stamp runs beside long word
+    segments), and an entropy ceiling that follows length:
+    word-shaped identifiers repeat common letters, random
+    strings do not, whatever segments they split into.
+    A single unsplittable segment is never word-like, so a
+    single-class random string (pure lower / upper / digit)
+    cannot pass on vowel ratio or class count (B3-R20),
+    and a long camel identifier is not refused for its
+    total length or segment count (B4-R20)."""
     core = token.strip("_-/+")
     parts = [p for p in re.split(r"[-_/+]+", core) if p]
     segments = []
     for part in parts:
         # split camel humps and letter/digit boundaries
-        for seg in re.findall(
-                r"[A-Z]+(?![a-z])|[A-Z][a-z]+|[a-z]+|[0-9]+",
-                part):
-            segments.append(seg)
+        segments.extend(re.findall(
+            r"[A-Z]+(?![a-z])|[A-Z][a-z]+|[a-z]+|[0-9]+", part))
     alpha = [seg for seg in segments if seg.isalpha()]
     digits = [seg for seg in segments if seg.isdigit()]
-    if len(alpha) < 3:
+    if len(alpha) < 2:
         return False
-    # digits only as a trailing run (year / Sha256 suffix),
-    # never interleaved through the word segments
-    if digits and segments[-1] not in digits and not (
-            len(digits) <= 2
-            and all(len(d) <= 4 for d in digits)):
+    if sum(1 for seg in alpha if len(seg) == 1) > 1:
         return False
-    if sum(len(d) for d in digits) > 8:
+    upper = [seg for seg in alpha
+             if len(seg) >= 2 and seg.isupper()]
+    # BACKGROUND_UPDATE_SCHEDULER_2026 is words in caps, not
+    # a run of acronyms; judge its segments as words below.
+    caps_words = len(parts) >= 2 and all(
+        seg.isupper() for seg in alpha if len(seg) >= 2)
+    if not caps_words and (len(upper) > 2 or sum(
+            1 for seg in upper if len(seg) == 2) > 1):
         return False
-    singles = sum(1 for seg in alpha if len(seg) == 1)
-    if singles > 2 or singles * 3 > len(alpha):
+    if len(parts) == 1 and any(len(seg) > 6 for seg in upper):
         return False
+    alpha_len = sum(len(seg) for seg in alpha)
+    if alpha_len / len(alpha) < 3.3:
+        return False
+    if sum(len(seg) for seg in alpha
+           if len(seg) >= 3) < 0.8 * alpha_len:
+        return False
+    excess = 0
+    vowelless3 = 0
     for seg in alpha:
-        low = seg.lower()
         if len(seg) == 1:
             continue
-        if len(seg) >= 4 and not any(c in "aeiou" for c in low):
+        if seg.isupper() and not (caps_words and len(seg) >= 4):
+            continue  # acronym segment, bounded above
+        low = seg.lower()
+        if len(seg) >= 4 and not any(c in "aeiouy" for c in low):
             return False
-        if re.search(r"[^aeiou]{4,}", low):
-            return False
-    if sum(1 for seg in alpha
-           if len(seg) >= 3 and seg.isupper()) > 1:
+        if len(seg) == 3 and not any(c in "aeiouy" for c in low):
+            vowelless3 += 1
+        for cluster in re.findall(r"[^aeiouy]+", low):
+            if len(cluster) > 5:
+                return False
+            excess += max(0, len(cluster) - 3)
+    if vowelless3 > 1 or excess > 4:
         return False
-    vowels = sum(c in "aeiou" for seg in alpha
+    vowels = sum(c in "aeiouy" for seg in alpha
                  for c in seg.lower())
-    if vowels < 0.22 * sum(len(seg) for seg in alpha):
+    if vowels < 0.24 * alpha_len:
         return False
-    covered = sum(len(seg) for seg in alpha)
-    return covered >= 0.7 * len(core.replace("-", "")
-                                  .replace("_", "")
-                                  .replace("/", "")
-                                  .replace("+", ""))
+    if len(digits) > 2:
+        return False
+    stripped = re.sub(r"[-_/+]", "", core)
+    if alpha_len < 0.35 * len(stripped):
+        return False
+    if sum(len(d) for d in digits) > 8 and not (
+            all(len(d) >= 4 for d in digits)
+            and alpha_len / len(alpha) >= 5):
+        return False
+    n = len(stripped)
+    ceiling = (4.5 if n < 29 else 4.6 if n < 33
+               else 4.7 if n < 41 else 4.85)
+    entropy = -sum((stripped.count(c) / n)
+                   * math.log2(stripped.count(c) / n)
+                   for c in set(stripped))
+    return entropy <= ceiling
 
 
 def _high_entropy(token: str) -> bool:
-    """Entropy + structure, no character-class count gate: a
-    long string with near-random character distribution
-    refuses whatever classes it mixes (uniform base62,
-    two-class, and base64 with /+ shapes included), unless
-    its structure is word-like English identifier segments.
-    Pure hex (checksums) and UUIDs pass."""
-    if re.fullmatch(r"[0-9a-fA-F]+", token):
+    """Entropy + structure, unified (B3/B4-R20): a candidate
+    of 24+ chars refuses unless it is word-like structure
+    above, a hex checksum carrying a hex letter (pure-digit
+    strings are not checksums and refuse like any other
+    single-class random string), a UUID, or a plainly
+    patterned repeat (entropy under 2, e.g. a redaction
+    run). There is no character-class gate and no
+    single-class entropy threshold to slip under: the
+    structure judgment is the only pass, so single-class
+    and multi-class random strings refuse alike."""
+    if re.fullmatch(r"[0-9a-fA-F]+", token) and \
+            re.search(r"[a-fA-F]", token):
         return False
-    if re.fullmatch(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
-                    r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", token):
+    if re.fullmatch(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-"
+                    r"[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
+                    r"[0-9a-fA-F]{12}", token):
         return False
     if _word_like(token):
         return False
     n = len(token)
-    entropy = -sum((token.count(c) / n) * math.log2(token.count(c) / n)
+    entropy = -sum((token.count(c) / n)
+                   * math.log2(token.count(c) / n)
                    for c in set(token))
-    classes = sum(bool(re.search(pat, token)) for pat in
-                  (r"[a-z]", r"[A-Z]", r"[0-9]", r"[_+/\-]"))
-    if classes >= 2:
-        # shorter samples have a lower entropy ceiling; the
-        # threshold follows the length, structure already
-        # decided word-like above
-        return entropy >= (3.8 if n >= 40 else
-                           3.85 if n >= 32 else 3.9)
-    return entropy >= 4.3
+    return entropy >= 2.0
 
 
 def _strong_value_shape(text: str, mode: str) -> bool:
