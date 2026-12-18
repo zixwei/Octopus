@@ -1076,6 +1076,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
         Offset.zero & overlay.size,
       ),
       items: <PopupMenuEntry<String>>[
+        PopupMenuItem<String>(value: 'status', child: Text(tr('队员状态'))),
         PopupMenuItem<String>(value: 'edit', child: Text(tr('编辑成员'))),
         PopupMenuItem<String>(value: 'main', child: Text(tr('设为主聊'))),
         PopupMenuItem<String>(value: 'wake', child: Text(tr('唤醒方式'))),
@@ -1089,11 +1090,64 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
     if (choice == 'disconnect' && mounted) await _disconnectMember(agent);
     if (choice == 'main') await _setMainSlot(agent.agentId);
     if (choice == 'wake' && mounted) await _openWakeChannel(agent);
+    if (choice == 'status' && mounted) _showMemberStatus(agent);
     if (choice == 'edit' && mounted) await _openEditMember(agent);
     if (choice == 'unread' && mounted) {
       await ref.read(apiClientProvider).markUnread(agent.agentId);
       await _refreshUnread();
     }
+  }
+
+
+  /// 队员状态卡 (合并版): 名单管理并入工作台后, 点队员右键看
+  /// 状态。运行位置与本体模型由队员心跳自报, 未报显示未上报,
+  /// Octopus 不猜也不推理。
+  void _showMemberStatus(Agent agent) {
+    final Iterable<TaskItem> doing = _tasks.where(
+      (TaskItem t) => t.agentId == agent.agentId && t.status == 'working',
+    );
+    final String currentTask = doing.isEmpty
+        ? tr('无')
+        : (doing.first.title.isEmpty
+            ? doing.first.taskId
+            : doing.first.title);
+    final DateTime? heartbeat = agent.heartbeatAt ?? agent.lastSeenAt;
+    Widget row(String label, String value) => Padding(
+          padding: const EdgeInsets.symmetric(vertical: 3),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              SizedBox(width: 110, child: Text(label)),
+              Expanded(child: Text(value)),
+            ],
+          ),
+        );
+    showDialog<void>(
+      context: context,
+      builder: (BuildContext dialogContext) => AlertDialog(
+        title: Text(agent.displayName),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            row(tr('状态'), _statusLine(agent)),
+            row(tr('运行位置'), agent.runtimeLabel),
+            row(tr('本体模型'), agent.modelLabel),
+            row(tr('当前任务'), currentTask),
+            row(tr('最近心跳'),
+                heartbeat?.toLocal().toString() ?? tr('未上报')),
+            row(tr('可派活给其他成员'),
+                agent.canDispatch ? tr('是') : tr('否')),
+          ],
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: Text(tr('关闭')),
+          ),
+        ],
+      ),
+    );
   }
 
   /// 成员右键菜单「唤醒方式」: 看/改该成员登记的唤醒邮箱与 webhook。

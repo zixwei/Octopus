@@ -1826,6 +1826,11 @@ class HeartbeatIn(BaseModel):
     reconnected: bool = False
     disconnect_reason: str | None = None
     reconnect_event_id: str | None = None
+    # Member self-report for the status card; all optional, old
+    # clients omit them and keep working unchanged.
+    runtime_location: str | None = None
+    model_name: str | None = None
+    model_provider: str | None = None
 
 
 @app.post("/agents/{agent_id}/heartbeat")
@@ -1839,7 +1844,10 @@ def heartbeat_agent(agent_id: str, payload: HeartbeatIn | None = None,
         result = registry.heartbeat(auth["tenant_id"], agent_id,
             reconnected=bool(payload and payload.reconnected),
             disconnect_reason=payload.disconnect_reason if payload else None,
-            reconnect_event_id=payload.reconnect_event_id if payload else None)
+            reconnect_event_id=payload.reconnect_event_id if payload else None,
+            runtime_location=payload.runtime_location if payload else None,
+            model_name=payload.model_name if payload else None,
+            model_provider=payload.model_provider if payload else None)
     except ValueError:
         raise HTTPException(status_code=404, detail="agent not found")
     audit.record(auth["tenant_id"], "agent.heartbeat", agent_id, {"principal": audit.principal(auth)})

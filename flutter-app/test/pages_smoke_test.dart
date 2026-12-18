@@ -1060,7 +1060,7 @@ void main() {
     expect(find.text('test-vendor'), findsOneWidget);
     expect(find.text('conn-1'), findsOneWidget);
     expect(find.text('REST'), findsOneWidget);
-    expect(find.text('新建连接器'), findsOneWidget);
+    expect(find.text('新建工具'), findsOneWidget);
     // 展开详情行: protocol 与 endpoint。
     await tester.tap(find.text('test-vendor'));
     await tester.pump();
@@ -1073,7 +1073,7 @@ void main() {
     await tester.pumpWidget(_wrap(const ConnectorsPage(), client));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
-    await tester.tap(find.text('新建连接器'));
+    await tester.tap(find.text('新建工具'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('名称 *'), findsOneWidget);

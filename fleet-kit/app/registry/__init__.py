@@ -245,7 +245,9 @@ def suspend_agent(tenant_id: str, agent_id: str) -> dict:
 
 
 def heartbeat(tenant_id: str, agent_id: str, reconnected: bool = False,
-              disconnect_reason=None, reconnect_event_id=None) -> dict:
+              disconnect_reason=None, reconnect_event_id=None,
+              runtime_location=None, model_name=None,
+              model_provider=None) -> dict:
     if not db.get_agent(agent_id, tenant_id=tenant_id):
         raise ValueError(f"agent {agent_id} not found")
     reason = None
@@ -261,7 +263,8 @@ def heartbeat(tenant_id: str, agent_id: str, reconnected: bool = False,
     db.record_agent_heartbeat(
         agent_id, now_iso(), tenant_id=tenant_id,
         reconnected=bool(reconnected), disconnect_reason=reason,
-        reconnect_event_id=event_id)
+        reconnect_event_id=event_id, runtime_location=runtime_location,
+        model_name=model_name, model_provider=model_provider)
     return get_agent(agent_id, tenant_id)
 
 

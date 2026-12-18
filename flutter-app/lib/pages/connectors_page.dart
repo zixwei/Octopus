@@ -213,7 +213,7 @@ class _ConnectorsPageState extends ConsumerState<ConnectorsPage> {
               padding: const EdgeInsets.fromLTRB(
                   AppSpacing.lg, AppSpacing.lg, AppSpacing.lg, AppSpacing.md),
               child: PageHeader(
-                title: tr('连接器'),
+                title: tr('工具'),
                 titleTrailing: _fallbackPolling
                     ? Text(tr('离线-轮询中'),
                         style: Theme.of(context).textTheme.labelMedium)
@@ -222,7 +222,7 @@ class _ConnectorsPageState extends ConsumerState<ConnectorsPage> {
                   FilledButton.icon(
                     onPressed: _openCreateDialog,
                     icon: const Icon(Icons.add),
-                    label: Text(tr('新建连接器')),
+                    label: Text(tr('新建工具')),
                   ),
                 ],
               ),
@@ -262,7 +262,7 @@ class _ConnectorsPageState extends ConsumerState<ConnectorsPage> {
         children: <Widget>[
           const ThirdPartyConnectorsSection(),
           const SizedBox(height: 16),
-          Text(tr('Hub 连接器'), style: Theme.of(context).textTheme.titleSmall),
+          Text(tr('Hub 工具'), style: Theme.of(context).textTheme.titleSmall),
           const SizedBox(height: 12),
           _buildHubConnectors(context),
         ],
@@ -298,7 +298,7 @@ class _ConnectorsPageState extends ConsumerState<ConnectorsPage> {
     }
     if (_connectors.isEmpty) {
       return Center(
-        child: EmptyState(icon: Icons.hub_outlined, title: tr('暂无连接器'), hint: tr('添加连接器后, agent 就能用第三方应用')),
+        child: EmptyState(icon: Icons.hub_outlined, title: tr('暂无工具'), hint: tr('添加工具后, 队员就能用第三方应用; 工具不会回复, 只能被队员调用')),
       );
     }
     return Column(
