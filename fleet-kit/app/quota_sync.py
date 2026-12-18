@@ -649,6 +649,28 @@ _WEAK_CONCRETE = {
     "kitten", "puppy", "pony", "prince", "queen", "golden",
     "diamond", "ruby", "emerald", "sapphire", "pearl",
     "crystal", "velvet", "socket", "jacket", "coffee"}
+# Container/vehicle second elements (B4-R55-R1-R1-R1): a
+# short or long stem plus a container/vehicle noun is
+# compound formation like keychain/keystore, not glue.
+# One class for morphology, concrete-second, and separated
+# container-tail judgments.
+# Container/vehicle second elements (B4-R55-R1-R1-R1): a
+# short or long stem plus a container/vehicle noun is
+# compound formation like keychain/keystore, not glue.
+# One class for morphology, concrete-second, and separated
+# container-tail judgments.
+_CONTAINER_SECONDS = {
+    "locker", "cabinet", "drawer", "hook", "rack", "shelf",
+    "bin", "box", "case", "pouch", "wallet", "purse", "bag",
+    "sack", "tote", "crate", "cart", "wagon", "sled", "bike",
+    "boat", "ship", "plane", "train", "truck", "bus", "van",
+    "car", "basket", "barrel", "bottle", "jar", "can", "tank",
+    "chest", "trunk", "closet", "wardrobe", "cupboard",
+    "container", "vessel", "vehicle", "bicycle", "motorcycle",
+    "airplane", "helicopter", "submarine", "yacht", "canoe",
+    "kayak", "scooter", "tractor", "trailer", "carriage",
+    "sleigh", "raft", "ferry", "tram", "subway", "taxi",
+    "jeep", "vault", "store"}
 # Derivational suffixes and compound second elements: a short
 # credential stem plus one of these is dictionary morphology /
 # compound formation (keychain, keylogger, passway, keydown,
@@ -676,7 +698,8 @@ _MORPHOLOGY_SUFFIXES = (
     "ual", "eous", "ious", "ics", "sis", "ology", "ography",
     "ometry", "onomy", "osophy", "iatry", "ability", "ibility",
     "ivity", "osity", "fulness", "lessness", "ations",
-    "itions", "utions", "sions", "ships", "doms", "hoods")
+    "itions", "utions", "sions", "ships", "doms", "hoods",
+    ) + tuple(sorted(_CONTAINER_SECONDS))
 
 
 def _sequential_alpha(seg):
@@ -687,13 +710,33 @@ def _sequential_alpha(seg):
 
 
 def _keyboard_walk(seg):
+    """Keyboard walk shape: a row run, or a column/diagonal
+    run whose keys are pairwise adjacent on the staggered
+    grid with monotonic column drift (rfv/tgb/yhn/ikm/plo,
+    qaz/wsx/edc/ujm/olp and reverses). Ordinary words whose
+    keys merely touch (was/sad/oil) zigzag in column and are
+    not walks; pronounceable words (red/dew/polo) are exempted
+    by the caller."""
     low = seg.lower()
     if len(low) < 3 or not low.isalpha():
         return False
     for row in ("qwertyuiop", "asdfghjkl", "zxcvbnm"):
         if low in row or low in row[::-1]:
             return True
-    return False
+    pos = {}
+    for r, row in enumerate(("qwertyuiop", "asdfghjkl",
+                             "zxcvbnm")):
+        for c, ch in enumerate(row):
+            # Physical stagger: home row offset half a key,
+            # bottom row a full key, so a column/diagonal
+            # walk steps half a key sideways per row
+            # (rfv/tgb/yhn/ikm/plo/qaz/wsx/edc/ujm/olp).
+            pos[ch] = (r, c + 0.5 * r)
+    if any(ch not in pos for ch in low):
+        return False
+    pts = [pos[ch] for ch in low]
+    return all(abs(r2 - r1) == 1 and abs(c2 - c1) <= 0.51
+               for (r1, c1), (r2, c2) in zip(pts, pts[1:]))
 
 
 # Common English bigrams: pronounceability shape, not a word
@@ -772,27 +815,75 @@ def _known_shape_word(low):
             or low in _LAYOUT_WORDS)
 
 
+def _pronounceable_word(low):
+    """Ordinary English word shape (quiz/jinx/jumps/john/
+    zigzag/quartz/red/dew): a vowel-bearing segment with no
+    long consonant cluster, rare letters never adjacent, and
+    at most two distinct rare letters carried by a cluster
+    or the qu digraph. Entropy tails fail at least one leg:
+    strxa (cluster 4), zaxqan (three distinct rare letters),
+    xqazw (adjacent rare letters), xanadux (two rare letters
+    with no cluster to carry them)."""
+    if not 3 <= len(low) <= 6 or not low.isalpha():
+        return False
+    if not any(c in "aeiou" for c in low):
+        return False
+    cluster = max((len(m) for m in re.findall(
+        r"[^aeiouy]+", low)), default=0)
+    if cluster >= 4:
+        return False
+    rare_at = [i for i, c in enumerate(low) if c in "jqxz"]
+    if len({low[i] for i in rare_at}) > 2:
+        return False
+    if any(b == a + 1 for a, b in zip(rare_at, rare_at[1:])):
+        return False
+    if len(rare_at) >= 2 and cluster < 2 \
+            and not low.startswith("qu") and len(low) > 4:
+        return False
+    return True
+
+
 def _alpha_entropy_shape(low):
-    """Length- and vowel-placement-independent entropy shape
-    for a pure-letter segment (B4-R51-R1-R1): no vowel (y
-    counts as the vowel in rhythm/lynx/sky) with a rare
-    letter, mostly-uncommon bigrams with rare letters, or a
-    long consonant cluster with uncommon bigrams. Sequential
-    and dictionary-shaped segments are not entropy."""
+    """Entropy shape for a pure-letter segment, judged by
+    cluster density and rare-letter load, not by which rare
+    letters happen to appear (B4-R51-R1-R1-R1): a vowelless
+    consonant cluster of four or more (bcdfg/cdfgh/stprw/
+    fghkl/bcdf/cdfg/stpr) is entropy with or without a rare
+    letter; a cluster of four carrying a rare letter is
+    entropy whatever the vowel placement (strxa/strxi);
+    three distinct rare letters (zaxqan) or two rare letters
+    with no consonant cluster to carry them (xanadux) are
+    entropy at any bigram ratio; keyboard row/column/
+    diagonal walks are entropy. Pronounceable ordinary words
+    (quiz/jinx/jumps), repeated tails (zzz), sequential
+    tails, and known-shape words are not entropy."""
     if len(low) < 3 or _sequential_alpha(low):
+        return False
+    if len(set(low)) == 1:
+        return False  # repeated tail (zzz) is word shape
+    if _known_shape_word(low):
         return False
     if _keyboard_walk(low):
         return True
-    if _known_shape_word(low):
+    if len(low) >= 5 and re.search(r"[^aeiouy]x[aeiou]$", low):
+        return True  # rare-final syllable (blorxa/strxa shape)
+    if _pronounceable_word(low):
         return False
     rare = sum(c in "jqxz" for c in low)
+    distinct_rare = len(set(low) & set("jqxz"))
     ratio = _bigram_ratio(low)
     has_vowel = any(c in "aeiouy" for c in low)
     cluster = max((len(m) for m in re.findall(
         r"[^aeiouy]+", low)), default=0)
     if not has_vowel:
-        return rare >= 1 or cluster >= 6 or (
-            len(low) >= 6 and ratio < 0.5)
+        return (len(low) >= 4 or rare >= 1
+                or (len(low) == 3 and ratio == 0))
+    if distinct_rare >= 3:
+        return True
+    if cluster >= 4 and rare >= 1:
+        return True
+    if rare >= 2 and cluster < 2 and len(low) >= 5:
+        return True
     if ratio == 0 and (rare >= 1 or cluster >= 3):
         return True
     if rare >= 2 and ratio <= 0.5:
@@ -823,6 +914,8 @@ def _tail_entropy_segment(seg):
     low = seg.lower()
     if low in ("auth0", "oauth2") or len(low) < 3:
         return False
+    if _version_tail(low):
+        return False  # rc1/v12 version tail, not mixed entropy
     if low.isdigit() or _sequential_alpha(low):
         return False
     if any(c.isdigit() for c in low) and \
@@ -842,6 +935,14 @@ def _tail_entropy_segment(seg):
                 and any(c in "269" for c in low):
             return False
         if transitions >= 2:
+            return True
+        # Mixed short tail: a two-letter block glued to digits
+        # is entropy shape whatever the letters are (ca1/mo1/
+        # us1/ca12/mo12 judged like ab1, B4-R51-R1-R1-R1); a
+        # one-letter version tail (v2) and an id tail (id123)
+        # stay identifier shape.
+        if re.fullmatch(r"[a-z]{2}\d+", low) \
+                and not low.startswith("id"):
             return True
         letters = re.sub(r"[^a-z]", "", low)
         if len(letters) >= 2 and (
@@ -1314,6 +1415,8 @@ def _descriptive_compound_impl(text):
     segments = _segments(text)
     if not segments:
         return False
+    if any(seg in _TRUNCATED_STEMS for seg in segments):
+        return False  # truncated stem is not a descriptive word
     if segments[:2] == ["session", "cookie"] and all(
             seg.isdigit() or _sequential_alpha(seg)
             or seg in _CREDENTIAL_WORDS
@@ -1332,7 +1435,8 @@ def _descriptive_compound_impl(text):
     _subj = ("password", "passwd", "passphrase", "passcode",
              "token", "secret", "credential", "credentials",
              "bearer", "session", "cookie", "auth", "key",
-             "apikey", "oauth", "pin", "otp", "pwd")
+             "apikey", "oauth", "pin", "otp", "pwd", "pass",
+             "cred")
     _pairs = []
     if len(segments) >= 3 and segments[:2] == ["api", "key"]:
         _pairs.append((segments[2], segments[3:], "api-key"))
@@ -1440,13 +1544,15 @@ def _descriptive_compound_impl(text):
                     return False
                 continue
             if _seg in ("party", "text", "notes", "note",
-                        "book", "gift", "exchange"):
+                        "book", "gift", "exchange", "club",
+                        "chart", "guide", "movie", "comparison"):
                 continue
             if _seg in _CREDENTIAL_WORDS and _seg not in (
                     "password", "credential"):
                 continue
-            if not (_seg.isalpha() and _is_descriptive(_seg)
-                    and _seg not in _BOUND_CONCRETE_NOUNS
+            if not ((_descriptive_tail(_seg)
+                     or _seg in _CONTAINER_SECONDS)
+                    and not _bound_concrete(_seg)
                     and not _weak_word(_seg)
                     and _seg not in _FILLER_NOUNS
                     and _seg not in _CREDENTIAL_WORDS
@@ -1454,7 +1560,10 @@ def _descriptive_compound_impl(text):
                 return False
         return True
     for _desc, _rest, _head in _pairs:
-        if not _is_descriptive(_desc) or _desc in _FILLER_NOUNS \
+        if not (_is_descriptive(_desc)
+                or _descriptive_tail(_desc)
+                or _desc in _CONTAINER_SECONDS) \
+                or _desc in _FILLER_NOUNS \
                 or _desc in _CREDENTIAL_WORDS:
             continue
         if _weak_word(_desc):
@@ -1471,7 +1580,7 @@ def _descriptive_compound_impl(text):
             ("secret", "sauce"), ("token", "ring"))
         _cookie_consent = tuple(segments[:2]) == (
             "cookie", "consent")
-        if _desc in _BOUND_CONCRETE_NOUNS and _head in (
+        if _bound_concrete(_desc) and _head in (
                 "subject", "api-key", "session-cookie",
                 "bearer-token", "two-seg", "xkey-cred") \
                 and not _idiom:
@@ -1480,6 +1589,10 @@ def _descriptive_compound_impl(text):
             # compound subject + bound value never covers
             # (secret-key-window-report), and bare direct
             # bound final never covers (secret window/garden).
+            if _desc in _CONTAINER_SECONDS and (
+                    not _rest or _desc_trail_ok(
+                        _rest, allow_digit_first=True)):
+                return True  # key-locker / token-store formation
             if _head != "subject" or not _desc_trail_ok(
                     _rest, allow_digit_first=True):
                 continue
@@ -1498,9 +1611,11 @@ def _descriptive_compound_impl(text):
                     _ok = False
                 continue
             if _seg in ("party", "text", "notes", "note",
-                        "book", "gift", "exchange"):
+                        "book", "gift", "exchange", "club",
+                        "chart", "guide", "movie", "comparison"):
                 continue
-            if _seg in _BOUND_CONCRETE_NOUNS or \
+            if (_bound_concrete(_seg)
+                    and _seg not in _CONTAINER_SECONDS) or \
                     _weak_word(_seg) or \
                     _seg in _FILLER_NOUNS or \
                     _tail_entropy_segment(_seg):
@@ -1514,8 +1629,9 @@ def _descriptive_compound_impl(text):
                     continue
                 _ok = False
                 break
-            if (_seg.isalpha() and _is_descriptive(_seg)
-                    and not _tail_entropy_segment(_seg)):
+            if (_descriptive_tail(_seg)
+                    or _seg in _CONTAINER_SECONDS) \
+                    and not _tail_entropy_segment(_seg):
                 continue
             _ok = False
             break
@@ -1540,13 +1656,12 @@ def _descriptive_compound_impl(text):
         if len(rest) >= 2 and rest[-1] in ("ok", "okay"):
             continue
         if all(seg.isdigit() or _sequential_alpha(seg)
-               or (seg.isalpha()
+               or (_descriptive_tail(seg)
                    and seg not in _CREDENTIAL_WORDS
                    and seg not in _WEAK_VALUES
-                   and seg not in _BOUND_CONCRETE_NOUNS
+                   and not _bound_concrete(seg)
                    and not _weak_word(seg)
                    and seg not in _FILLER_NOUNS
-                   and _is_descriptive(seg)
                    and not _tail_entropy_segment(seg))
                for seg in rest):
             return True
@@ -1941,7 +2056,8 @@ _PROSE_SUBJECTS = {
 # Subject-specific benign values (idioms): secret sauce, token
 # ring. Not benign after other subjects (password sauce rejects).
 _PROSE_SUBJECT_BENIGN = {"secret": {"sauce"},
-                         "token": {"ring"}}
+                         "token": {"ring"},
+                         "key": {"ring"}}
 # Descriptive word-class (B4-R48/R49): a token after a credential
 # subject is descriptive when it is a status/metric/process noun
 # or adjective -- recognized by English derivational morphology
@@ -1953,6 +2069,7 @@ _DESCRIPTIVE_NOUNS = {
     "entropy", "cache", "hit", "success", "engine", "breach",
     "lease", "claim", "claims", "failover", "algorithm", "vault",
     "version", "region", "issuer", "url", "endpoint", "schedule",
+    "html", "http", "https", "css", "dns", "vpn", "tls",
     "complexity", "rule", "rules", "garden", "recipe", "bucket",
     "audience", "subject", "issuer", "provider", "service",
     "window", "bucket", "quota", "budget", "santa", "sauce",
@@ -2013,7 +2130,23 @@ _DESCRIPTIVE_NOUNS = {
     "dashboard", "portal", "console", "archive", "backup",
     "uptime", "downtime", "capacity", "utilization", "bandwidth",
     "traffic", "performance", "storage", "disk", "cpu", "load",
-    "queue", "connections", "response", "health", "healthy"}
+    "queue", "connections", "response", "health", "healthy",
+    # Document-part class (B4-R54-R1-R1-R1): the same
+    # descriptive tail class as report/schedule/policy,
+    # judged subject-independently; document-book compounds
+    # (handbook/guidebook/runbook/playbook/logbook/workbook)
+    # and product-book names stay descriptive phrases, while
+    # concrete book compounds (notebook/textbook/...) bind
+    # as values in _bound_concrete.
+    "appendix", "chapter", "paragraph", "preface", "prologue",
+    "epilogue", "addendum", "errata", "corrigendum", "annex",
+    "exhibit", "brief", "digest", "dossier", "almanac",
+    "gazette", "compendium", "pamphlet", "section", "footnote",
+    "endnote", "bibliography", "glossary", "contents",
+    "foreword", "afterword", "introduction", "conclusion",
+    "abstract", "volume", "chart", "club", "movie",
+    "comparison", "guidebook", "facebook", "macbook", "center",
+    "chromebook", "netbook", "ebook"}
 _DESCRIPTIVE_SUFFIXES = (
     "tion", "sion", "ing", "ment", "ness", "ity", "ance", "ence",
     "age", "ure", "ed", "ly", "ful", "less", "ship", "dom",
@@ -2021,7 +2154,9 @@ _DESCRIPTIVE_SUFFIXES = (
     "ary", "ery", "ory", "ics", "sis", "ency", "ancy", "hood",
     "ations", "itions", "utions", "sions", "ships", "doms",
     "hoods", "fulness", "lessness", "ability", "ibility",
-    "ivity", "osity", "ology", "ography", "ometry", "onomy")
+    "ivity", "osity", "ology", "ography", "ometry", "onomy",
+    "logue", "endum", "ette", "ium", "graph", "tude", "th",
+    "ght", "ume")
 # Compound descriptive cores: handbook/checklist/timeline/
 # overview/roadmap/flowchart/worksheet/newsletter/checkpoint/
 # workflow/pipeline/software/database are descriptive by
@@ -2058,7 +2193,22 @@ _METRIC_NOUNS = {"count", "length", "version", "latency",
                  "uptime", "downtime", "capacity", "utilization",
                  "bandwidth", "traffic", "performance", "storage",
                  "disk", "cpu", "load", "memory", "network",
-                 "database", "inventory", "health", "queue"}
+                 "database", "inventory", "health", "queue",
+                 # Plain metric-noun class (B4-R56-R1-R1-R1):
+                 # dimension/quantity nouns bind a numeric
+                 # value descriptively like count/latency.
+                 "width", "weight", "wavelength", "volume",
+                 "recall", "mass", "height", "breadth",
+                 "amplitude", "altitude", "dimension",
+                 "diameter", "radius", "circumference", "area",
+                 "perimeter", "density", "pressure",
+                 "temperature", "humidity", "velocity",
+                 "acceleration", "frequency", "voltage",
+                 "current", "resistance", "power", "energy",
+                 "force", "torque", "angle", "distance",
+                 "speed", "depth", "latitude", "longitude",
+                 "magnitude", "precision", "accuracy",
+                 "rating", "rank", "percentile"}
 
 
 _NEAR_CREDENTIAL_WORDS = (
@@ -2246,9 +2396,49 @@ def _weak_word(seg):
     return seg in _WEAK_CONCRETE or seg in _WEAK_VALUES
 
 
+def _version_tail(seg):
+    """Version/status tail shape (v2/final/draft/2026/rc1/
+    beta): a descriptive tail whatever the head, judged by
+    form, not by head enumeration (B4-R54-R1-R1-R1)."""
+    return bool(re.fullmatch(
+        r"v\d+|r\d+|rc\d+|final|draft|beta|alpha|stable|"
+        r"latest|release|preview", seg))
+
+
+def _weekday(seg):
+    return seg in ("monday", "tuesday", "wednesday",
+                   "thursday", "friday", "saturday", "sunday")
+
+
+def _id_core_shape(seg):
+    """Short id core shape (uid/sid/ref/ace and the -id
+    abbreviation family): an identifier core, so a glued
+    digit tail is an id, not material (B4-R55-R1-R1-R1)."""
+    return seg in _ID_CORES or seg in ("ref", "ace") or (
+        len(seg) <= 5 and seg.endswith("id")
+        and seg.isalpha())
+
+
+def _bound_book(seg):
+    """Concrete book compound (notebook/sketchbook/cookbook/
+    textbook/passbook/...): a concrete object noun in bound
+    position, like window/garden, on every path. Document-
+    book compounds (handbook/guidebook/runbook/playbook/
+    logbook/workbook) and product-book names are descriptive
+    nouns and stay phrases (B4-R52-R1-R1-R1)."""
+    return (seg.isalpha() and len(seg) > 4
+            and seg.endswith("book")
+            and seg not in _DESCRIPTIVE_NOUNS)
+
+
 def _descriptive_tail(seg):
-    return (seg.isalpha() and _is_descriptive(seg)
+    if _version_tail(seg) or _weekday(seg):
+        return True
+    return (seg.isalpha()
+            and (_is_descriptive(seg)
+                 or _descriptive_core(seg))
             and not _weak_word(seg)
+            and not _bound_book(seg)
             and not _tail_entropy_segment(seg))
 
 
@@ -2273,7 +2463,55 @@ def _bound_concrete(seg):
     when bound (api-key-window, secret value value window,
     token count is 42 window)."""
     return _weak_word(seg) or _concrete_tail(seg) or \
-        seg in _BOUND_CONCRETE_NOUNS
+        seg in _BOUND_CONCRETE_NOUNS or _bound_book(seg)
+
+
+_PHRASE_NOUNS = {"party", "text", "notes", "note", "book",
+                 "gift", "exchange", "club", "chart", "guide",
+                 "movie", "comparison"}
+
+
+def _phrase_trail_ok(tokens):
+    """Ordinary sentence/phrase trail after a bound head
+    (B4-R52-R1-R1-R1): a copula clause (is a book/movie,
+    was lovely/fun), a weekday clause (on friday/monday),
+    or a descriptive noun compound (book club, comparison
+    chart/guide), with descriptive phrase material before
+    the marker. A digit/sequential/entropy/weak/bound/
+    filler/material token in the trail is a swallowed
+    value, not phrase material (secret window abcdefgh/
+    12345678 reject, secret garden is a book accepts)."""
+    if not tokens or tokens in (["ok"], ["okay"]):
+        return False
+    def _phrase_word(t):
+        return (_descriptive_tail(t) or t in _PHRASE_NOUNS) \
+            and not _weak_word(t) \
+            and t not in _BOUND_CONCRETE_NOUNS \
+            and not _bound_book(t) \
+            and t not in _FILLER_NOUNS
+    def _ordinary(t):
+        return (t.isalpha() and len(t) >= 2
+                and t not in _FILLER_NOUNS
+                and t not in _PROSE_SUBJECTS
+                and t not in _BOUND_CONCRETE_NOUNS
+                and not _bound_book(t)
+                and not _tail_entropy_segment(t))
+    for k, t in enumerate(tokens):
+        if t in ("is", "are", "was", "were"):
+            if not all(_phrase_word(x) for x in tokens[:k]):
+                return False
+            rest = tokens[k + 1:]
+            if len(rest) >= 2 and rest[0] in ("a", "an", "the"):
+                return all(_ordinary(x) and not _weak_word(x)
+                           for x in rest[1:])
+            return bool(rest) and all(
+                _ordinary(x) and (not _weak_word(x)
+                                  or x.endswith("ly"))
+                for x in rest)
+    if len(tokens) >= 2 and tokens[-2] == "on" \
+            and _weekday(tokens[-1]):
+        return all(_phrase_word(x) for x in tokens[:-2])
+    return all(_phrase_word(x) for x in tokens)
 
 
 def _morphology_word(seg):
@@ -2371,7 +2609,7 @@ _AGENT_SECONDS = {
     "ical", "ial", "tion", "sion", "ing", "ed", "ly", "est",
     "ers", "ments", "tions", "logging", "head", "wheel",
     "setter", "stripe", "prick", "ball", "enger", "ion",
-    "entic", "it", "erby", "orat", "ority", "entication",
+    "entic", "it", "erby", "orat", "ority", "entication", "balancer",
     "orization", "enticator", "orizer"}
 _CONCRETE_SECONDS = {
     "ladder", "table", "pencil", "notebook", "silver", "store",
@@ -2382,7 +2620,7 @@ _CONCRETE_SECONDS = {
     "port", "ware", "log", "pair", "chain", "board", "stone",
     "note", "ring", "pad", "hole", "way", "down", "age", "ball",
     "head", "wheel", "setter", "stripe", "prick", "interest",
-    "apple", "spinach", "opinion"}
+    "apple", "spinach", "opinion"} | _CONTAINER_SECONDS
 _BOUND_SECONDS = {"window", "garden", "recipe", "santa", "ring",
                   "sauce", "bucket", "banner"}
 
@@ -2390,7 +2628,7 @@ _BOUND_SECONDS = {"window", "garden", "recipe", "santa", "ring",
 def _second_element_class(right):
     if right in _WEAK_CONCRETE or right in _WEAK_VALUES:
         return "weak"
-    if right in _BOUND_SECONDS:
+    if right in _BOUND_SECONDS or _bound_book(right):
         return "bound"
     if right in _FILLER_NOUNS:
         return "filler"
@@ -2400,6 +2638,8 @@ def _second_element_class(right):
         return "subject"
     if _tail_entropy_segment(right):
         return "entropy"
+    if right in _CONCRETE_SECONDS:
+        return "concrete"
     if right in _AGENT_SECONDS:
         return "agent"
     if _is_descriptive(right) or right in _ID_CORES \
@@ -2407,8 +2647,6 @@ def _second_element_class(right):
             or right in _METRIC_NOUNS \
             or right in _PROSE_BENIGN_FINAL:
         return "descriptive"
-    if right in _CONCRETE_SECONDS:
-        return "concrete"
     if right in _MORPHOLOGY_SUFFIXES:
         return "agent"
     return None
@@ -2426,7 +2664,24 @@ def _compound_splits(seg):
                 or _is_descriptive(left) \
                 or left in _BENIGN_DICTIONARY \
                 or left in _WEAK_CONCRETE \
-                or left in _BOUND_SECONDS:
+                or left in _BOUND_SECONDS \
+                or (len(left) >= 3 and left.isalpha()
+                    and any(c in "aeiou" for c in left)
+                    and left not in _MATERIAL_FINALS
+                    and left not in _SUBJECT_FINALS
+                    and left not in _CREDENTIAL_WORDS
+                    and not _tail_entropy_segment(left)
+                    and not _near_credential_word(left)
+                    and not left.startswith(
+                        _SHORT_STEMS + _LONG_SUBJECT_STEMS)
+                    and (right in _DESCRIPTIVE_NOUNS
+                         or right in _METRIC_NOUNS
+                         or right in _ID_CORES
+                         or right in _CONTAINER_SECONDS)):
+            # Ordinary stem by word shape, so infrastructure
+            # compounds segment like descriptive compounds
+            # (webserver/mailserver/fileserver/printserver/
+            # datacenter/loadbalancer, B4-R54-R1-R1-R1).
             kind = "ordinary"
         else:
             continue
@@ -2436,7 +2691,70 @@ def _compound_splits(seg):
     return splits
 
 
+def _glued_value_split(seg):
+    """Glued core + weak/bound/material second element,
+    judged like the separated form (B4-R57-R1-R1-R1):
+    keychainbanana, tokenizerwindow, accountbanana,
+    managerpolicy-style descriptive cores, keyvaultring,
+    keycred. A descriptive/agent/concrete/digit/order
+    second element is formation and stays allowed; a whole
+    dictionary/descriptive/weak word is not glue."""
+    if not seg.isalpha() or seg in _BENIGN_DICTIONARY \
+            or seg in _DESCRIPTIVE_NOUNS \
+            or seg in _WEAK_CONCRETE \
+            or seg in ("sessioncookie", "bearertoken",
+                       "passwordmanager", "credentials",
+                       "credential", "tokenizer", "secretary",
+                       "secretariat", "keyword", "password",
+                       "passphrase", "passcode", "passkey",
+                       "apikey"):
+        return False
+    for i in range(3, len(seg) - 2):
+        core, suffix = seg[:i], seg[i:]
+        if suffix in _FILLER_NOUNS and (
+                core in _PROSE_SUBJECTS
+                or core in _SHORT_STEMS
+                or core in _LONG_SUBJECT_STEMS
+                or _morphology_word(core)):
+            return True  # keything/keypayload/tokenvalue glue
+        if not (_weak_word(suffix)
+                or suffix in _BOUND_SECONDS
+                or _bound_book(suffix)
+                or suffix in ("cred", "pin", "otp", "auth",
+                              "pass", "pwd")):
+            continue
+        if core in _PROSE_SUBJECTS or core in _SHORT_STEMS \
+                or core in _LONG_SUBJECT_STEMS \
+                or _morphology_word(core) \
+                or _weak_word(core) \
+                or _id_core_shape(core) \
+                or core in _DESCRIPTIVE_NOUNS \
+                or core in _METRIC_NOUNS \
+                or core in _ORDINARY_STEMS \
+                or core in _CONCRETE_SECONDS \
+                or core in _FILLER_NOUNS \
+                or core in ("sessioncookie", "bearertoken",
+                            "passwordmanager", "apikey") \
+                or _descriptive_core(core):
+            return True
+    return False
+
+
+_DESCRIPTIVE_CORE_CACHE = {}
+
+
 def _descriptive_core(seg):
+    cached = _DESCRIPTIVE_CORE_CACHE.get(seg)
+    if cached is not None:
+        return cached
+    result = _descriptive_core_impl(seg)
+    if len(_DESCRIPTIVE_CORE_CACHE) > 131072:
+        _DESCRIPTIVE_CORE_CACHE.clear()
+    _DESCRIPTIVE_CORE_CACHE[seg] = result
+    return result
+
+
+def _descriptive_core_impl(seg):
     """Glued descriptive/morphology/ordinary compound core:
     bare and descriptive-tail head cover, subject-independent."""
     if not seg.isalpha() or not seg.isascii() \
@@ -2451,7 +2769,16 @@ def _descriptive_core(seg):
         return False
     if _near_credential_word(seg):
         return False
-    if _tail_entropy_segment(seg):
+    if _glued_value_split(seg):
+        return False
+    if _tail_entropy_segment(seg) and not any(
+            cls in ("descriptive", "agent", "concrete",
+                    "subject")
+            for _l, _r, _k, cls in _compound_splits(seg)):
+        # Entropy shape with no compound formation is not a
+        # descriptive core; a formation compound whose stem
+        # cluster looks entropic (otptruck, pwdvault,
+        # pwdlocker) is judged by its formation.
         return False
     if seg in _ID_CORES or seg in _DESCRIPTIVE_NOUNS \
             or seg in _METRIC_NOUNS \
@@ -2489,17 +2816,18 @@ def _descriptive_core(seg):
             # (tokenizertoken, passwordtoken) is glue, except
             # the established sessioncookie/bearertoken.
             return True
-        if cls == "concrete" and kind in ("short", "ordinary"):
+        if cls == "concrete":
+            # Concrete/container second element is compound
+            # formation for every stem length (keylocker,
+            # tokenstore, passwordcabinet, accountladder),
+            # B4-R55-R1-R1-R1.
             return True
-        if cls == "bound" and kind in ("short", "long",
-                                      "ordinary"):
-            # secret-santa / secret-sauce / token-ring /
-            # password-recipe / key-window descriptive
-            # compound heads; digit-glued bound cores stay
-            # credential shape in _digit_core_ok.
-            return True
-        if cls == "weak" and kind == "ordinary":
-            return True
+        # Weak/bound second elements are never formation:
+        # glued core+weak/bound is judged like the separated
+        # form (keychainbanana/tokenizerwindow/accountbanana
+        # reject, B4-R57-R1-R1-R1); separated descriptive
+        # phrases (secret-garden-party, secret-window-report)
+        # are covered whole-phrase, not by this core.
     return False
 
 
@@ -2516,8 +2844,12 @@ def _digit_core_ok(seg):
         return True
     if seg in _WEAK_CONCRETE or seg in _WEAK_VALUES \
             or seg in _BOUND_SECONDS or seg in _FILLER_NOUNS \
-            or seg in _CREDENTIAL_WORDS:
+            or seg in _CREDENTIAL_WORDS or (
+                _bound_book(seg)
+                and not _morphology_word(seg)):
         return False
+    if _id_core_shape(seg):
+        return True
     if any(seg.startswith(stem)
            for stem in _CREDENTIAL_DERIVED_STEMS) \
             or seg in _TRUNCATED_STEMS \
@@ -2549,7 +2881,8 @@ def _digit_core_ok(seg):
                 "cookies", "sessions", "bearers")):
         return True
     for _left, _right, kind, cls in _compound_splits(seg):
-        if kind == "long" and cls in ("descriptive", "agent"):
+        if kind == "long" and cls in ("descriptive", "agent",
+                                      "concrete"):
             return True
         if kind == "long" and cls == "subject" and seg in (
                 "sessioncookie", "bearertoken", "credentials"):
@@ -2620,7 +2953,21 @@ def _benign_b64_candidate_impl(token):
                or t in _BENIGN_SHORT
                or t in _BENIGN_COMPOUNDS
                or _descriptive_core(t)
+               or (_pronounceable_word(t)
+                   and not t.endswith(tuple(_FILLER_NOUNS)))
+               or (t.isalpha() and len(t) >= 2
+                   and any(c in "aeiouy" for c in t)
+                   and not _weak_word(t)
+                   and t not in _BOUND_CONCRETE_NOUNS
+                   and not _bound_book(t)
+                   and t not in _FILLER_NOUNS
+                   and not t.endswith(tuple(_FILLER_NOUNS))
+                   and not _tail_entropy_segment(t))
                for t in toks):
+            # Decoded text is clean ordinary prose (meeting
+            # moved to friday afternoon / please find the
+            # document attached): judged by the decoded text,
+            # not by a descriptive word list.
             return True
     return False
 
@@ -2660,6 +3007,9 @@ def _segment_shape_hit(seg, prev, nxt, benign_b64):
             core = m.group(1)
             if core in _LAYOUT_WORDS:
                 return False
+            if _glued_digit_core_ok(core) and \
+                    not _glued_value_split(core):
+                return False
             if _tail_entropy_segment(core):
                 return True
             return not _glued_digit_core_ok(core)
@@ -2685,6 +3035,8 @@ def _segment_shape_hit(seg, prev, nxt, benign_b64):
                         or _sequential_alpha(suffix))
         return False
     if seg.isalpha():
+        if _glued_value_split(seg):
+            return True
         if seg != "keyword" and seg not in _CREDENTIAL_WORDS \
                 and any(
                 seg.startswith(stem)
@@ -2839,6 +3191,13 @@ def _shape_tail_hit(text, depth=0, descriptive_cover=False):
                         "party", "text", "notes", "note")
                     for t in rest):
                 pass
+            elif (seg in _BOUND_CONCRETE_NOUNS
+                    or _bound_book(seg)) and _phrase_trail_ok(rest):
+                pass  # secret garden is a book / was lovely
+            elif prev in ("is", "are", "was", "were") and (
+                    seg.endswith("ly") or seg in (
+                        "fun", "happy", "great", "good", "fine")):
+                pass  # copula adjective (party was lovely/fun)
             else:
                 return True
         heads = []
@@ -2859,7 +3218,7 @@ def _shape_tail_hit(text, depth=0, descriptive_cover=False):
                         "in", "at", "of", "to", "with", "by",
                         "from") and (
                     k == start
-                    or segs[k] not in _BOUND_CONCRETE_NOUNS):
+                    or not _bound_concrete(segs[k])):
                 k += 1
             if k > start:
                 heads.append((k, "compound"))
@@ -2904,8 +3263,17 @@ def _shape_tail_hit(text, depth=0, descriptive_cover=False):
                     or t.isdigit() or _sequential_alpha(t)
                     for t in segs[j + 1:]):
                 continue  # secret-password-report compound
-            if _weak_word(tail) or _concrete_tail(tail) or (
-                    tail in _BOUND_CONCRETE_NOUNS):
+            if tail in _CONTAINER_SECONDS and all(
+                    _descriptive_tail(t) or t.isdigit()
+                    or _sequential_alpha(t)
+                    or t in _PHRASE_NOUNS
+                    for t in segs[j + 1:]):
+                continue  # key-locker-schedule formation
+            if tail == "number" and segs[j + 1:] and (
+                    segs[j + 1].isdigit()
+                    or _sequential_alpha(segs[j + 1])):
+                return True  # credential number is material
+            if _bound_concrete(tail):
                 if tail in _PROSE_SUBJECT_BENIGN.get(seg, ()):
                     continue
                 if seg == "key" and tail == "ring":
@@ -2928,20 +3296,27 @@ def _shape_tail_hit(text, depth=0, descriptive_cover=False):
                         ("secret", "sauce"), ("token", "ring")) \
                         and tail in _BOUND_CONCRETE_NOUNS:
                     continue
+                if _kind == "compound" and seg in (
+                        "the", "a", "an", "my", "our", "this",
+                        "that") and (tail in _BOUND_CONCRETE_NOUNS
+                                     or _bound_book(tail)) and \
+                        _phrase_trail_ok(segs[j + 1:]):
+                    continue  # the secret garden is a book
                 if _kind == "direct" and \
-                        tail in _BOUND_CONCRETE_NOUNS and \
-                        segs[j + 1:] and all(
+                        (tail in _BOUND_CONCRETE_NOUNS
+                         or _bound_book(tail)) and \
+                        segs[j + 1:] and (
+                        _phrase_trail_ok(segs[j + 1:])
+                        or all(
                         (_descriptive_tail(t)
-                         and t not in _BOUND_CONCRETE_NOUNS
+                         and not _bound_concrete(t)
                          and not _weak_word(t)
                          and t not in _FILLER_NOUNS)
-                        or t in ("party", "text", "notes",
-                                 "note", "book", "gift",
-                                 "exchange")
+                        or t in _PHRASE_NOUNS
                         or ((idx > 0 or not _weak_word(tail))
                             and (t.isdigit()
                                  or _sequential_alpha(t)))
-                        for idx, t in enumerate(segs[j + 1:])):
+                        for idx, t in enumerate(segs[j + 1:]))):
                     continue  # secret-garden-party trail
                 if len(tail) <= 3 and seg not in (
                         "password", "passwd", "passphrase",
@@ -3781,10 +4156,41 @@ def _secret_shaped_value(value, stored_field=False, _depth=0):
                         return True
                     continue
                 return True
-            if low in _BOUND_CONCRETE_NOUNS and \
+            if (low in _BOUND_CONCRETE_NOUNS
+                    or _bound_book(low)) and \
                     _trail_low[:1] in (["ok"], ["okay"]) and \
                     low not in _PROSE_SUBJECT_BENIGN.get(
                         subject, ()):
+                return True
+            if (low in _BOUND_CONCRETE_NOUNS
+                    or _bound_book(low)) and \
+                    low not in _PROSE_SUBJECT_BENIGN.get(
+                        subject, ()):
+                # Bound head in prose: an ordinary sentence/
+                # descriptive phrase trail accepts (secret
+                # garden is a book, secret window report);
+                # a digit/sequential/entropy/weak trail is a
+                # swallowed value, judged like the digit tail
+                # (secret window abcdefgh like 12345678).
+                if _trail_low and _phrase_trail_ok(_trail_low):
+                    continue
+                if any(t.isdigit() or _sequential_alpha(t)
+                       or _tail_entropy_segment(t)
+                       or _weak_word(t)
+                       or t in _BOUND_CONCRETE_NOUNS
+                       or _bound_book(t)
+                       or t in _FILLER_NOUNS
+                       for t in _trail_low):
+                    return True
+                if not _trail_low:
+                    return True
+            if low == "number" and any(
+                    t.isdigit() or _sequential_alpha(t)
+                    for t in _trail_low):
+                # Credential number is material for every
+                # credential subject (token/secret/auth/key/
+                # session/cookie/bearer/oauth/cred/credential
+                # number is 42), B4-R56-R1-R1-R1.
                 return True
             if _is_descriptive(low) or low in \
                     _PROSE_SUBJECT_BENIGN.get(subject, ()):
@@ -3792,7 +4198,7 @@ def _secret_shaped_value(value, stored_field=False, _depth=0):
                     if _bound_hit(_trail_low):
                         return True
                     continue
-                if _explicit and low in _BOUND_CONCRETE_NOUNS \
+                if _explicit and _bound_concrete(low) \
                         and low not in _PROSE_SUBJECT_BENIGN.get(
                             subject, ()):
                     return True
@@ -3811,13 +4217,14 @@ def _secret_shaped_value(value, stored_field=False, _depth=0):
                 # by a numeric/unit value, is a metric phrase.
                 # Bound/weak/filler nouns never open one
                 # (secret window is 99 stays bound).
-                _metric_ctx = low not in _BOUND_CONCRETE_NOUNS \
+                _metric_ctx = not _bound_concrete(low) \
                     and not _weak_word(low) \
-                    and low not in _FILLER_NOUNS
+                    and low not in _FILLER_NOUNS \
+                    and low != "number"
                 _j = 0
                 while _j < len(_trail_low):
                     _t = _trail_low[_j]
-                    if _t in _BOUND_CONCRETE_NOUNS or \
+                    if _bound_concrete(_t) or \
                             _weak_word(_t) or \
                             _t in _FILLER_NOUNS:
                         _metric_ctx = False
@@ -3837,11 +4244,7 @@ def _secret_shaped_value(value, stored_field=False, _depth=0):
                               "equals") and \
                             _j + 1 < len(_trail_low):
                         _next = _trail_low[_j + 1]
-                        if _metric_ctx and not (
-                                low == "number" and subject in (
-                                    "pin", "otp", "pwd",
-                                    "password", "passcode",
-                                    "pass")) and (
+                        if _metric_ctx and (
                                 _next.isdigit()
                                 or re.fullmatch(
                                     r"\d+(?:\.\d+)?(?:ms|s|m|h|%|chars?)?",
@@ -3861,11 +4264,7 @@ def _secret_shaped_value(value, stored_field=False, _depth=0):
                             return True
                     if (_t.isdigit() or re.fullmatch(
                             r"\d+(?:\.\d+)?(?:ms|s|m|h|%|chars?)", _t)):
-                        if _metric_ctx and not (
-                                low == "number" and subject in (
-                                    "pin", "otp", "pwd",
-                                    "password", "passcode",
-                                    "pass")):
+                        if _metric_ctx:
                             if _trail_value_hit(
                                     _trail_low[_j + 1:]):
                                 return True

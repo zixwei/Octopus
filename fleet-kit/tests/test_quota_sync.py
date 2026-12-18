@@ -1967,3 +1967,176 @@ def test_b4r51_r57_r1_r1_residuals(client):
     assert r.status_code == 200, r.text
     for ref in leaked:
         assert f'"{ref}"' not in r.text
+
+
+def test_b4r51_r57_r1_r1_r1_residuals(client):
+    # Review 6413263569 R51-R1-R1-R1..R57-R1-R1-R1 + legit
+    # baseline: entropy tail by cluster density / rare load /
+    # keyboard diagonal, book-family bound value on every
+    # path, descriptive tail by document/infrastructure/
+    # version form, container binary formation at every stem
+    # length, metric phrase by numeric form with credential
+    # number as material, glued weak/bound/material binary
+    # judged like the separated form, benign base64 by
+    # decoded text, person-name refs. Matrix covers every
+    # named FAIL variant plus generated sibling sweeps;
+    # legit baseline must stay at zero false blocks.
+    import base64 as _b64
+
+    def enc(text):
+        return _b64.b64encode(text.encode()).decode()
+
+    reject, good = [], []
+    # R51 entropy tails: vowelless clusters, vowel-bearing
+    # rare tails, mixed short tails, keyboard diagonals.
+    tails = ("bcdfg cdfgh stprw fghkl bcdf cdfg stpr strxa "
+             "strxi xanadux zaxqan ca1 mo1 us1 ca12 mo12 rfv "
+             "tgb yhn ikm plo qaz wsx ujm olp blorxa").split()
+    for head in ("monkey ladder table pencil notebook bucket "
+                 "shadow tiger").split():
+        for tail in tails:
+            reject.append(f"{head}-{tail}")
+    good += [f"monkey-{t}" for t in (
+        "quiz jinx zzz red dew was sad oil zigzag jigsaw "
+        "quartz puzzle jazz html http css dns vpn tls").split()]
+    good.append("the quick brown fox jumps over the lazy dog")
+    # R52 book-family bound value, every path; ordinary
+    # sentence trails and document-book phrases stay legit.
+    books = ("notebook sketchbook cookbook phonebook guestbook "
+             "scrapbook yearbook storybook songbook hymnbook "
+             "addressbook checkbook casebook daybook comicbook "
+             "coloringbook picturebook rulebook passbook "
+             "textbook").split()
+    for subj in "secret password token auth".split():
+        for book in books:
+            reject.append(f"{subj}-{book}")
+            reject.append(f"{subj} {book}")
+            reject.append(enc(f"{subj} {book}"))
+    reject += ["secret window abcdefgh", "secret window 12345678",
+               "secret-key-notebook-report", "password notebook ok"]
+    good += [
+        "the secret garden is a book",
+        "password recipe book club",
+        "secret santa gift exchange on friday",
+        "the secret garden party was lovely",
+        "password manager comparison chart",
+        "secret garden party on friday",
+        "secret santa exchange on monday",
+        "password recipe book on friday",
+        "secret garden party was fun",
+        "the secret garden is a movie",
+        "password manager comparison guide",
+        "secret-window-abcdefgh", "secret-window-12345678"]
+    for book in ("handbook guidebook runbook playbook logbook "
+                 "workbook").split():
+        good.append(f"secret-{book}")
+        good.append(f"secret {book}")
+    # R54 descriptive tails and version/status tails.
+    desc = ("appendix chapter paragraph preface prologue "
+            "epilogue addendum errata corrigendum annex exhibit "
+            "brief digest dossier almanac gazette compendium "
+            "pamphlet webserver mailserver fileserver "
+            "printserver nameserver loadbalancer datacenter "
+            "section footnote glossary").split()
+    for head in ("secret-key api-key auth-token "
+                 "session-key").split():
+        for tail in desc:
+            good.append(f"{head}-{tail}")
+    good += ["secret-key-report-v2", "secret-key-report-final",
+             "secret-key-report-draft", "secret-key-report-rc1",
+             "cookie-consent-v2", "auth-flow-v2",
+             "password-policy-v3", "secret-key-report-2026",
+             "secret-key-report-12345678",
+             "secret-key-report-abcdefgh"]
+    # R55 container binary formation and short id cores.
+    containers = ("locker cabinet drawer hook rack shelf bin "
+                  "box case pouch wallet purse bag sack tote "
+                  "crate cart wagon sled bike boat ship plane "
+                  "train truck bus van car").split()
+    for stem in "key pass auth cred pin otp".split():
+        for cont in containers:
+            good.append(f"{stem}-{cont}-schedule")
+            good.append(f"{stem}-{cont}-12345678")
+            good.append(f"{stem}{cont}12345678")
+    good += ("tokenstore secretstore sessionstore cookiestore "
+             "bearerstore oauthstore passwordcabinet "
+             "tokencabinet secretcabinet sessioncabinet "
+             "cookiecabinet bearercabinet credentialcabinet "
+             "oauthcabinet apikeycabinet pwdvault pwdstore "
+             "pwdlocker pwdcabinet-schedule uid12345678 "
+             "sid12345678 ref12345678 ace12345678 gid12345678 "
+             "pid12345678 keychain keystore key-locker "
+             "token-store secret-cabinet").split()
+    # R56 metric phrases; credential number is material.
+    for subj in "auth token secret password".split():
+        for metric in ("width weight wavelength volume recall "
+                       "mass height breadth amplitude altitude "
+                       "dimension diameter").split():
+            good.append(f"{subj} {metric} is 99")
+    for subj in ("token secret auth key session cookie bearer "
+                 "oauth cred credential pin otp password").split():
+        reject.append(f"{subj} number is 42")
+    reject += ["token-number-42", "secret-key-number-42"]
+    good += ["account number is 42", "ticket number is 42",
+             "pin uptime is 99"]
+    # R57 glued weak/bound/material binary, separated form
+    # judged the same; descriptive glued cores stay legit.
+    for core in ("keychain keyring keyboard keystone keypad "
+                 "keystore keyvault keylocker tokenizer "
+                 "sessioncookie secretary passwordmanager "
+                 "bearertoken account manager policy").split():
+        for suffix in "banana mango window garden".split():
+            reject.append(core + suffix)
+    reject += ("keychainbanana keyringmango keyboardwindow "
+               "keystonezebra keypadhunter keystorerecipe "
+               "keystoresanta keystorering keystoresauce "
+               "keystorebucket keystorebanner keyvaultring "
+               "keylockerring tokenizerbanana "
+               "sessioncookiebanana secretarybanana "
+               "passwordmanagerbanana bearertokenbanana "
+               "accountbanana managerbanana policybanana "
+               "keycred-schedule authcred passcred sessioncred "
+               "accountcred managercred tokenizerwindow "
+               "accountwindow secretwindow monkeywindow "
+               "ladderwindow").split()
+    good += ("tokenizer-report account-report manager-report "
+             "policy-report keychain-report").split()
+    # Legit baseline: benign base64 by decoded text and
+    # person-name refs; non-blocking rulings unchanged.
+    for payload in ("meeting moved to friday afternoon",
+                    "the deployment finished without errors",
+                    "please find the document attached"):
+        good.append(enc(payload))
+    good += ("user-john-doe user-john-smith customer-john-doe "
+             "agent-john-doe user-jane-doe customer-mary-smith "
+             "agent-john-jones monkey-12345678").split()
+    good += ["secret sauce", "token ring", "key ring",
+             "handbook", "guidebook", "runbook", "playbook",
+             "logbook", "workbook"]
+    reject.append("session-abc123")
+    reject = list(dict.fromkeys(reject))
+    good = list(dict.fromkeys(good))
+    for value in reject:
+        assert quota_sync._secret_shaped_value(value), value
+    for value in good:
+        assert not quota_sync._secret_shaped_value(value), value
+    rows = [_row("fast", 0.5, account_ref=r)
+            for r in reject[::10]]
+    for i in range(0, len(rows), 100):
+        out = quota_sync.sync("tenant-a", rows[i:i + 100])
+        assert out["synced"] == 0, out
+        assert len(out["rejected"]) == len(rows[i:i + 100]), out
+    good_rows = [_row("fast", 0.5, account_ref=g)
+                 for g in good[::10]]
+    for i in range(0, len(good_rows), 100):
+        out = quota_sync.sync("tenant-a", good_rows[i:i + 100])
+        assert out["synced"] == len(good_rows[i:i + 100]), out
+    leaked = ["monkey-bcdfg", "secret-notebook",
+              enc("secret notebook"), "keychainbanana",
+              "token number is 42"]
+    for ref in leaked:
+        _insert_raw(ref, 0.5)
+    r = client.get("/dispatch/quota", headers=ADMIN)
+    assert r.status_code == 200, r.text
+    for ref in leaked:
+        assert f'"{ref}"' not in r.text
