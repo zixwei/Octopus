@@ -290,6 +290,14 @@ _CRED_CARRIERS = {
     "xml", "csv", "tsv", "plist", "pickle", "avro", "thrift",
     "proto", "cer", "crt", "binary", "octal", "sm2", "sm3",
     "sm4", "oaep", "pss",
+    # Credential transport forms (B4-R6 round-6): phrase /
+    # word / mnemonic / ticket carry the value when joined
+    # to a credential-semantic head (seed_phrase, magic_word,
+    # wallet_mnemonic, confirm_ticket); with a classification
+    # or object head they stay legit (catch_phrase,
+    # stop_word, event_ticket), judged in
+    # _head_has_carrier_compound, never as value carriers.
+    "phrase", "word", "mnemonic", "ticket",
 }
 _CRED_NOUNS = {
     "key", "secret", "token", "password", "passwd", "pwd", "pass",
@@ -571,6 +579,18 @@ _LEGIT_FUSED_WORDS = {
     "capsid", "ssids", "bssids", "essids", "capsids",
     "encode", "decode", "postcode", "hyperlink",
     "permalink", "barcode", "codex", "codec",
+    # Sign-substring dictionary words (B4-R6 round-6):
+    # design / assignment / signatory / chapter kin contain
+    # a stem spelling inside a dictionary word, never a
+    # credential segment; segmentable as one token in every
+    # path (design_code, assignment_code, signatory_id,
+    # chapter_code pass; token_sign still refuses).
+    "design", "designs", "designed", "designer", "designers",
+    "designing", "designate", "designated", "designation",
+    "assignment", "assignments", "assign", "assigned",
+    "signatory", "signatories", "resign", "resigned",
+    "consign", "ensign", "insignia", "chapter", "chapters",
+    "traffic", "signboard",
 }
 # Weak state tails: a state/status/info tail exempts only
 # a known head; an unknown segment before it, joined to a
@@ -588,25 +608,202 @@ _WEAK_TAILS = {
     "redirect", "flow",
 }
 
-# Reference heads (B4-R6 round-5): classification / outcome /
-# locator nouns in front of a carrier name a reference code
-# or value, never carry a credential (failure_code,
-# country_code, zip_code, area_code, bar_code, color_code,
-# http_code, exit_code, return_code, error_value). Any other
-# head in front of a value carrier is a carrier compound
-# head and refuses by default (wpa_code, google_value,
-# confirm_code, confirmation_value, magic_link): the head
-# class is judged structurally, never enumerated per vendor
-# or protocol. A carrier head with no credential segment
-# (encoded_value, hash_value, base64_value) and weak-prefix
-# heads (user_data, app_data) stay legit.
-_REFERENCE_HEADS = {
+# Credential channel / security heads (B4-R6 round-6): a
+# channel or security head joined to a value carrier is a
+# credential name in every path (email_code, phone_link,
+# secure_value, download_code, wifi_code, home_code, fused
+# emailcode / phonecode alike), whatever reference class
+# the head also belongs to. Classification / result /
+# locator heads joined to the same carriers stay legit
+# (outcome_code, district_value, dress_code, author_code);
+# the axis is the head semantic class, never a per-name
+# exemption list.
+_CHANNEL_SECURITY_HEADS = {
+    "email", "mail", "sms", "phone", "telephone", "voice",
+    "push", "call", "secure", "secured", "download",
+    "wifi", "wireless", "bluetooth", "hotspot", "home",
+    "garage", "doorbell", "intercom", "keypad", "wallet",
+    "signed", "presigned",
+}
+# Protocol / vendor heads: joined to a transport carrier
+# or the key noun they are credential names (wpa_phrase,
+# google_key); a reference tail stays legit (google_url).
+_PROTOCOL_VENDOR_HEADS = {
+    "wpa", "wpa2", "wpa3", "wep", "tls", "ssl", "biometric",
+    "keystone", "google", "microsoft", "apple", "github",
+    "gitlab", "facebook", "amazon", "yahoo", "crypto",
+    "bitcoin", "ethereum", "ledger", "trezor",
+}
+# Classification / result / locator / object heads: common
+# nouns naming what a code or value classifies, results
+# from, or locates -- outcome, decision, stage, district,
+# grade, brand, batch, invoice, patient, teacher, dress,
+# author, passage, sidecar kin, by semantic field (result,
+# attribute, organisation, person role, place, thing,
+# education, health, business, nature, arts, transport),
+# never a credential channel, purpose, protocol or stem.
+# An unknown head joined to a value carrier still refuses
+# (foo_value, wpa_code, google_value).
+_CLASSIFICATION_HEADS = {
+    # result / outcome / decision
+    "outcome", "decision", "action", "result", "finding",
+    "verdict", "conclusion", "judgment", "judgement",
+    "diagnosis", "symptom", "treatment", "procedure",
+    "cause", "reason", "effect", "impact", "response",
+    "answer", "question", "choice", "option", "selection",
+    "preference", "feedback", "review", "rating", "score",
+    "grade", "rank", "ranking", "level", "stage", "phase",
+    "step", "priority", "severity", "risk", "quality",
+    "status", "state", "condition", "situation", "event",
+    "incident", "accident", "error", "failure", "success",
+    "warning", "alert", "notice", "message", "signal",
+    "design", "designer", "assignment", "signatory",
+    "resign", "consign", "ensign", "insignia", "designate",
+    "designation", "assign", "assigned", "traffic", "road",
+    "street", "stop", "board", "chapter", "section",
+    "clause", "paragraph", "sentence", "letter", "digit",
+    "number", "amount", "quantity", "unit", "measure",
+    "size", "weight", "height", "width", "depth", "length",
+    "volume", "area", "distance", "speed", "temperature",
+    "color", "colour", "shape", "style", "pattern", "brand",
+    "model", "make", "version", "edition", "series", "batch",
+    "lot", "order", "invoice", "receipt", "bill", "price",
+    "cost", "fee", "rate", "ratio", "percent", "percentage",
+    "tax", "discount", "total", "sum", "balance", "budget",
+    "income", "expense", "revenue", "profit", "loss",
+    "origin", "destination", "source", "target", "location",
+    "position", "place", "site", "venue", "address",
+    "district", "county", "province", "region", "zone",
+    "city", "town", "village", "country", "nation", "island",
+    "river", "lake", "ocean", "sea", "mountain", "forest",
+    "park", "garden", "building", "house", "room", "floor",
+    "window", "wall", "roof", "kitchen", "bathroom",
+    "bedroom", "office", "shop", "store", "market", "bank",
+    "hotel", "restaurant", "school", "college", "university",
+    "hospital", "clinic", "library", "museum", "theatre",
+    "theater", "cinema", "station", "airport", "port",
+    "bridge", "tunnel", "factory", "farm", "field",
+    "department", "division", "unit", "branch", "section",
+    "team", "group", "club", "league", "company", "firm",
+    "agency", "bureau", "council", "committee", "board",
+    "court", "party", "union", "association", "society",
+    "patient", "student", "teacher", "partner", "driver",
+    "doctor", "nurse", "manager", "staff", "worker",
+    "employee", "customer", "member", "author", "artist",
+    "writer", "singer", "actor", "player", "parent",
+    "child", "family", "person", "people", "human", "man",
+    "woman", "boy", "girl", "friend", "guest", "visitor",
+    "owner", "leader", "chief", "head", "officer",
+    "professor", "scientist", "engineer", "lawyer", "judge",
+    "farmer", "cook", "chef", "baker", "driver", "pilot",
+    "captain", "soldier", "guard", "police", "firefighter",
+    "dress", "shirt", "shoe", "hat", "bag", "coat", "suit",
+    "skirt", "trousers", "jacket", "glove", "sock", "boot",
+    "car", "bus", "train", "flight", "ship", "boat",
+    "plane", "bicycle", "motorcycle", "truck", "van",
+    "food", "drink", "fruit", "vegetable", "meat", "fish",
+    "bread", "rice", "coffee", "tea", "wine", "beer",
+    "animal", "dog", "cat", "bird", "horse", "cow", "pig",
+    "sheep", "tree", "flower", "plant", "grass", "leaf",
+    "book", "page", "story", "song", "movie", "film",
+    "music", "photo", "picture", "image", "video", "audio",
+    "game", "match", "race", "sport", "ball", "toy",
+    "course", "class", "subject", "lesson", "exam", "test",
+    "homework", "lecture", "seminar", "workshop", "program",
+    "project", "task", "job", "work", "activity",
+    "operation", "process", "method", "technique", "tool",
+    "machine", "device", "equipment", "instrument",
+    "product", "item", "goods", "material", "resource",
+    "service", "feature", "function", "component", "module",
+    "system", "platform", "network", "hardware", "software",
+    "computer", "laptop", "tablet", "screen", "keyboard",
+    "mouse", "printer", "camera", "watch", "clock", "phone",
+    "passage", "sidecar", "barcode", "postcode", "zip",
+    "postal", "area", "dial", "calling", "language",
+    "currency", "form", "serial", "button", "meta",
+    "profile", "server", "host", "state", "qr", "bar",
+    "exit", "return", "http", "color", "failure", "error",
+    "country", "tax", "reason", "result", "response",
+    "source", "type", "category", "kind", "class", "label",
+    "title", "name", "group", "role", "vendor", "supplier",
+    "product", "platform", "record", "object", "entry",
+    "document", "channel", "message", "event", "job",
+    "task", "customer", "member", "employee", "store",
+    "shop", "site", "page", "post", "article", "image",
+    "video", "audio", "media", "file", "folder", "directory",
+    "service", "provider", "project", "workspace", "org",
+    "team", "feature", "module", "component", "widget",
+    "window", "screen", "desktop", "laptop", "tablet",
+    "computer", "machine", "node", "cluster", "region",
+    "zone", "hardware", "software", "system", "runtime",
+    "process", "thread", "worker", "queue", "topic",
+    "stream", "table", "column", "row", "field", "schema",
+    "database", "collection", "bucket", "index", "cache",
+    "tenant", "owner", "purpose", "date", "fingerprint",
+    "account", "ethernet", "windows", "window", "meta",
+    "catch", "search", "exact", "stop", "support", "help",
+    "movie", "train", "flight", "concert", "theatre",
+    "theater", "season", "episode", "chapter", "volume",
+    "issue", "edition", "author", "editor", "publisher",
+    "artist", "album", "track", "genre", "format", "medium",
+    "channel", "station", "network", "program", "show",
+    "weather", "climate", "season", "month", "week", "day",
+    "year", "time", "date", "hour", "minute", "second",
+    "morning", "evening", "night", "today", "tomorrow",
+    "health", "disease", "illness", "injury", "pain",
+    "blood", "heart", "brain", "body", "eye", "ear", "hand",
+    "foot", "head", "face", "hair", "skin", "bone",
+    "science", "history", "geography", "math", "physics",
+    "chemistry", "biology", "economics", "politics",
+    "culture", "religion", "philosophy", "literature",
+    "poetry", "novel", "drama", "comedy", "tragedy",
+    "energy", "power", "electric", "solar", "wind", "water",
+    "fire", "earth", "air", "metal", "wood", "stone",
+    "glass", "plastic", "paper", "gold", "silver", "iron",
+    "steel", "copper", "oil", "gas", "coal", "diamond",
+    "harvest", "festival", "wedding", "birthday", "holiday",
+    "vacation", "journey", "adventure", "mystery", "treasure",
+    "castle", "palace", "temple", "church", "prison",
+    "police", "fire", "ambulance", "storm", "rain", "snow",
+    "sun", "moon", "star", "sky", "cloud", "thunder",
+    "lightning", "earthquake", "flood", "drought", "freedom",
+    "justice", "peace", "war", "love", "happiness", "hope",
+    "dream", "memory", "idea", "thought", "belief",
+    "opinion", "view", "point", "fact", "truth", "future",
+    "past", "present", "moment", "period", "era", "age",
+    "century", "decade", "trade", "industry", "agriculture",
+    "manufacturing", "construction", "transport", "tourism",
+    "education", "healthcare", "insurance", "boarding",
+    "lottery", "raffle", "admission", "parking", "noun",
+    "verb", "adjective", "compound", "root", "base",
+    "foreign", "loan", "memory", "learning", "inbox",
+    "mailbox", "voicemail", "document", "letter", "note",
+    "memo", "report", "record", "file", "folder", "archive",
+    "copy", "original", "draft", "final",
+}
+# A classification head is never a channel/security head,
+# whatever field list it also appears in (phone the thing
+# vs phone the channel: the channel reading wins).
+_CLASSIFICATION_HEADS -= _CHANNEL_SECURITY_HEADS
+# Reference-only heads (bar / area / reason / source /
+# http / qr / exit / return / dial kin) exempt a carrier
+# head (bar_code, area_code pass) but never a weak-tail
+# middle (token_bar_state, token_area_state refuse).
+_CLASSIFICATION_HEADS -= {
+    "bar", "area", "reason", "source", "http", "qr",
+    "exit", "return", "dial", "calling", "result",
+    "response", "failure", "error", "status", "country",
+    "zip", "postal", "tax", "language", "currency",
+    "form", "serial", "button", "meta", "profile",
+    "server", "host", "state", "color",
+}
+_REFERENCE_HEADS = _CLASSIFICATION_HEADS | {
     "failure", "error", "status", "country", "zip", "postal",
     "area", "bar", "color", "http", "exit", "return",
     "reason", "result", "response", "source", "qr", "dial",
     "calling", "tax", "language", "currency", "form",
-    "serial", "button", "email", "profile", "home",
-    "download", "meta", "state", "server", "host",
+    "serial", "button", "profile", "meta", "state",
+    "server", "host",
 }
 # Value carriers vs representation forms (round-5): a value
 # carrier joined to an unknown / purpose / protocol / vendor
@@ -619,51 +816,153 @@ _VALUE_CARRIERS = {
     "str", "string", "json", "hash", "digest", "material",
     "seed", "salt", "otp", "nonce", "assertion", "txt",
 }
-# Descriptor segments between a session stem and a terminal
-# id describe the session itself (session_state_id,
-# session_version_id, session_server_id refuse); any other
-# segment there is an object segment and the name is that
-# object's id (session_tenant_id, session_client_id,
-# session_foo_id pass), judged by segment class, never by
-# object-word membership.
-_DESCRIPTOR_SEGMENTS = _WEAK_TAILS | {
-    "version", "versions", "server", "host", "hostname",
-    "type", "types", "name", "names", "format", "length",
-    "endpoint", "url", "uri", "method", "required",
-    "expiry", "expires", "ttl", "scope", "scopes",
-    "provider", "service", "path", "env", "ref", "var",
-    "variable", "reference", "dir", "directory", "location",
-    "source", "timeout", "duration", "limit", "rate",
-    "mode", "policy", "rotation", "storage", "management",
-    "handling", "minimum", "maximum", "min", "max", "size",
-    "lifetime", "domain", "age", "idle", "issuer",
-    "audience", "algorithm", "store", "realm", "kid",
-    "subject", "claim", "mechanism", "mechanisms",
-    "checksum", "etag", "amount", "currency", "language",
-    "locale", "configuration", "config", "settings",
-    "options", "option", "preference", "preferences",
-    "attribute", "attributes", "property", "properties",
-    "field", "fields", "created", "updated", "modified",
-    "at", "from", "until", "on", "in", "to", "for", "by",
-    "with", "as", "before", "after",
+# Credential transport carriers (round-6): phrase / word /
+# mnemonic / ticket carry the value only with a
+# credential-semantic head; signed / presigned / magic /
+# invite joined to a url/uri is a bearer URL. A generic
+# metadata noun is never a transport carrier (foo_info,
+# seed_info, google_url, foo_phrase stay legit).
+_TRANSPORT_CARRIERS = {"phrase", "word", "mnemonic", "ticket"}
+_BEARER_URL_HEADS = {
+    "signed", "presigned", "magic", "invite", "invitation",
 }
-
-
-def _adjective_qualifier(word: str) -> bool:
-    """Dictionary adjective / abstract-noun qualifier form
-    (business, technical, logical, physical, corporate,
-    commercial, virtual, generic kin): a data-key qualifier
-    class judged by word form, so an unknown non-word head
-    joined to key still refuses (foo_key, foobar_key) and a
-    credential / auth / purpose qualifier still refuses
-    (api_key, security_key, magic_key)."""
-    if len(word) < 5 or not word.isalpha():
-        return False
-    return word.endswith((
-        "ical", "ial", "ual", "eal", "al", "ic", "ive",
-        "ary", "ory", "ous", "ful", "less", "able", "ible",
-        "ent", "ant", "ate", "ness", "ity", "ment", "tion",
-        "sion", "ship", "hood", "dom", "ism", "act"))
+_CREDENTIAL_TRANSPORT_HEADS = (
+    _CRED_STEMS | _AUTH_FAMILY_HEADS | _CODE_PURPOSE_HEADS
+    | _CHANNEL_SECURITY_HEADS | _PROTOCOL_VENDOR_HEADS
+    | {"seed", "wallet", "mnemonic", "signed", "presigned",
+       "code", "crypto", "bitcoin", "ethereum"})
+# Data-key qualifiers (round-6): a qualifier joined to the
+# key noun names a data-structure key when it is a
+# data-structure, generic-descriptor, format or abstract
+# classification qualifier (primary_key, modern_key,
+# common_key, first_key, text_key, data_key, business_key,
+# tenant_key pass, fused modernkey alike). A credential /
+# payment / permission / personal / channel qualifier and
+# an unknown non-word qualifier still refuse (agent_key,
+# payment_key, personal_key, confidential_key, email_key,
+# foo_key, google_key). The axis is the qualifier semantic
+# class; word-form suffixes decide nothing.
+_DATA_KEY_QUALIFIERS = _KEY_QUALIFIERS | {
+    # generic descriptors: ordinal, position, cardinality,
+    # size, generality
+    "modern", "common", "major", "minor", "upper", "lower",
+    "first", "second", "third", "fourth", "fifth", "sixth",
+    "seventh", "eighth", "ninth", "tenth", "last", "next",
+    "previous", "prior", "single", "double", "triple",
+    "simple", "empty", "null", "plain", "clear", "top",
+    "bottom", "left", "right", "inner", "outer", "main",
+    "parent", "child", "node", "leaf", "head", "tail",
+    "front", "back", "start", "end", "begin", "final",
+    "initial", "original", "default", "custom", "special",
+    "general", "normal", "regular", "standard", "generic",
+    "abstract", "concrete", "formal", "big", "small",
+    "large", "short", "long", "full", "partial", "complete",
+    "total", "maximum", "minimum", "max", "min", "newer",
+    "older", "earlier", "later", "higher", "lower",
+    "greater", "lesser", "primary", "secondary", "tertiary",
+    # format / type nouns
+    "text", "string", "data", "word", "line", "number",
+    "numeric", "integer", "float", "boolean", "bool",
+    "char", "character", "byte", "binary", "json", "xml",
+    "yaml", "csv", "list", "array", "set", "map", "dict",
+    "dictionary", "object", "record", "item", "entry",
+    "document", "field", "column", "table", "row", "name",
+    "title", "label", "type", "kind", "category", "class",
+    "group", "role", "color", "colour", "shape", "style",
+    "brand", "model", "batch", "order", "invoice", "cause",
+    "origin", "destination", "outcome", "decision",
+    "action", "stage", "phase", "level", "district",
+    "grade", "rank", "priority", "severity", "risk",
+    "quality", "unit", "patient", "student", "partner",
+    "teacher", "driver", "dress", "author", "passage",
+    "sidecar", "signal", "design", "assignment",
+    "signatory", "traffic", "board",
+    # abstract / organisational qualifiers
+    "business", "technical", "logical", "physical",
+    "corporate", "commercial", "virtual", "tenant",
+    "organization", "organisation", "org", "project",
+    "workspace", "namespace", "zone", "region", "vendor",
+    "product", "platform", "document", "configuration",
+    "config", "settings", "options", "option", "attribute",
+    "property", "properties", "database", "schema",
+    "index", "bucket", "collection", "date", "time",
+    "timestamp", "purpose", "owner", "language", "locale",
+    "country", "city", "environment", "version", "format",
+    "source", "location", "domain", "hash", "digest",
+    "public", "cache", "storage", "lookup", "search",
+    "routing", "partition", "shard", "range", "sort",
+    "foreign", "unique", "composite", "candidate",
+    "natural", "surrogate", "alternate", "alternative",
+    "clustering", "distribution", "grouping", "dedup",
+    "dedupe", "idempotency", "idempotent", "hot", "join",
+    "manual", "automatic", "dynamic", "static", "constant",
+    "variable", "mutable", "immutable", "permanent",
+    "provisional", "interim", "atomic", "complex", "nested",
+    "flat", "hierarchical", "relational", "structured",
+    "unstructured", "ordered", "unordered", "sorted",
+    "unsorted", "indexed",
+}
+_CREDENTIAL_KEY_QUALIFIERS = (
+    _CRED_STEMS | _CRED_NOUNS | _AUTH_FAMILY_HEADS
+    | _CODE_PURPOSE_HEADS | _CHANNEL_SECURITY_HEADS
+    | _PROTOCOL_VENDOR_HEADS | {
+        "agent", "assistant", "payment", "billing", "banking",
+        "financial", "finance", "money", "cash", "credit",
+        "debit", "application", "app", "service", "system",
+        "personal", "confidential", "sensitive", "management",
+        "authority", "permission", "principal", "exclusive",
+        "protective", "official", "authentic", "current",
+        "active", "valid", "expired", "revoked", "internal",
+        "external", "local", "remote", "digital", "electronic",
+        "magnetic", "admin", "root", "user", "account",
+        "customer", "server", "host", "device", "network",
+        "ethernet", "identity", "login", "security", "magic",
+        "seed", "wallet", "mnemonic", "signed", "presigned",
+        "profile", "new", "old", "latest", "spare", "duplicate",
+        "replacement", "lost", "stolen", "hidden", "skeleton",
+        "house", "car", "hotel", "bank", "room", "door",
+        "lock", "vault", "safe", "garage", "office",
+        "encrypted", "encoded", "decoded", "hashed",
+        "verified", "trusted", "authorized", "authenticated",
+        "issued", "granted", "approved", "confirmed",
+        "activated", "registered",
+    })
+_DATA_KEY_QUALIFIERS -= _CREDENTIAL_KEY_QUALIFIERS
+# True descriptor segments between a session stem and a
+# terminal id (round-6): only a state/status descriptor
+# describes the session itself (session_state_id,
+# session_status_id refuse); a credential or carrier
+# segment there is the value itself (session_token_id,
+# session_tenantphrase_id refuse); every other segment is
+# an object segment and the name is that object's id
+# (session_provider_id, session_version_id,
+# session_info_id, session_tenant_id pass), by segment
+# class, never by object-word membership.
+_DESCRIPTOR_SEGMENTS = {"state", "status"}
+_DESCRIPTOR_CHAIN_SEGMENTS = _WEAK_TAILS | {
+    "version", "versions", "type", "types", "name", "names",
+    "format", "method", "env", "language", "info", "detail",
+    "details", "length", "expiry", "expires", "ttl",
+    "scope", "scopes", "required", "mode", "policy",
+    "algorithm", "mechanism", "mechanisms", "checksum",
+    "etag", "amount", "currency", "locale", "created",
+    "updated", "modified", "at", "from", "until", "on",
+    "in", "to", "for", "by", "with", "as", "before",
+    "after",
+}
+# State weak tails (round-6): a compound credential head
+# joined to a state/status/info tail is a credential name
+# whatever the head composition (token_secret_state,
+# token_auth_state refuse like token_bar_state); a single
+# credential segment with the same tail, a credential
+# object with a config tail, and an object middle stay
+# legit (token_state, api_key_status,
+# session_cookie_secure, token_device_state).
+_STATE_WEAK_TAILS = {
+    "state", "status", "info", "detail", "details",
+    "active", "valid", "validity", "masked", "redacted",
+    "hidden", "visible",
+}
 
 
 def _singular(word: str) -> str:
@@ -729,6 +1028,11 @@ _VOCAB_WORDS = (_CRED_STEMS | _CRED_CARRIERS | _CRED_NOUNS
                 | _CRED_WEAK_PREFIXES | _BARE_CODE_NAMES
                 | _AUTH_FAMILY_HEADS | _KEY_QUALIFIERS
                 | _OBJECT_REFERENCE | _CODE_PURPOSE_HEADS
+                | _CLASSIFICATION_HEADS
+                | _CHANNEL_SECURITY_HEADS
+                | _PROTOCOL_VENDOR_HEADS
+                | _DATA_KEY_QUALIFIERS
+                | _CREDENTIAL_KEY_QUALIFIERS
                 | _LEGIT_SID_WORDS | _LEGIT_FUSED_WORDS
                 | {"login", "logout", "callback", "basic",
                    "datas", "failure", "error", "zip",
@@ -832,7 +1136,7 @@ _REFERENCE_SEGMENTS = (
     _METADATA_TAILS | _COUNT_TAILS | _COUNT_MODIFIERS
     | _CRED_WEAK_PREFIXES | _KEY_QUALIFIERS
     | _OBJECT_REFERENCE | _LEGIT_SID_WORDS
-    | _CODE_PURPOSE_HEADS
+    | _CODE_PURPOSE_HEADS | _CLASSIFICATION_HEADS
     | {"public", "based", "support"})
 
 
@@ -885,6 +1189,33 @@ def _head_has_carrier_compound(tokens):
     A carrier alone (code_length) or after a weak/other word
     (user_data_status) does not."""
     words = [t[0] for t in tokens]
+    # Channel / security head + value carrier (round-6):
+    # email_code, phone_link, secure_value, download_code,
+    # wifi_code, home_code refuse in every spelling, even
+    # though the head is also an object noun; classification
+    # heads with the same carrier stay legit below.
+    if any(w in _VALUE_CARRIERS for w in words) and any(
+            w in _CHANNEL_SECURITY_HEADS for w in words):
+        return True
+    # Credential transport carrier (round-6): phrase / word
+    # / mnemonic / ticket with a credential-semantic head
+    # carries the value (seed_phrase, magic_phrase,
+    # wpa_phrase, wallet_mnemonic, magic_word, seed_word,
+    # confirm_ticket, email_ticket); with a classification
+    # or object head it stays legit (foo_phrase,
+    # catch_phrase, stop_word, event_ticket, support_ticket).
+    if any(c in _TRANSPORT_CARRIERS and any(
+            w in _CREDENTIAL_TRANSPORT_HEADS and w != c
+            for w in words) for c in words):
+        return True
+    # Bearer URL (round-6): signed / presigned / magic /
+    # invite joined to a url/uri carries the credential in
+    # the URL itself (signed_url, presigned_uri, magic_url,
+    # invite_url); a reference url stays legit (reset_url,
+    # login_url, google_url, token_url).
+    if any(w in ("url", "uri") for w in words) and any(
+            w in _BEARER_URL_HEADS for w in words):
+        return True
     # Bare-code purpose compound (B4-R6a-R2-R1-R1): code
     # joined to a credential-purpose head carries the
     # value in every path, metadata segments in between
@@ -1014,15 +1345,21 @@ def _classify_name(tokens, mode, value=None):
                     or w in _BARE_CODE_NAMES)
                    and w != "client" for w in inter):
                 return True
-            # Descriptor segments only (or none) describe
-            # the session itself (session_id,
-            # session_state_id, session_version_id refuse);
+            # True descriptor segments only (or none)
+            # describe the session itself (session_id,
+            # session_state_id, session_status_id refuse);
+            # a state/status descriptor in a descriptor
+            # chain refuses alike (session_state_info_id);
             # any object segment makes it that object's id
-            # (session_tenant_id, session_org_id,
-            # session_project_id, session_file_id,
+            # (session_provider_id, session_version_id,
+            # session_info_id, session_tenant_id,
             # session_foo_id pass), by segment class, never
-            # by object-word membership.
-            if all(w in _DESCRIPTOR_SEGMENTS for w in inter):
+            # by object-word membership (round-6).
+            if not inter or (
+                    any(w in _DESCRIPTOR_SEGMENTS
+                        for w in inter)
+                    and all(w in _DESCRIPTOR_CHAIN_SEGMENTS
+                            for w in inter)):
                 return True
             break
     # A terminal sid after any head is the session id value
@@ -1036,6 +1373,37 @@ def _classify_name(tokens, mode, value=None):
     if words[-1] == "auth" and len(words) >= 2 and (
             _is_carrier(words[-2]) or words[-2] == "basic"):
         return True
+    # Sign segment boundary (round-6): the sign stem
+    # refuses only joined to a credential segment or
+    # carrier (token_sign, sign_token, sign_value,
+    # session_sign_id); joined to a classification, object
+    # or reference segment it is the dictionary / road word
+    # (traffic_sign, sign_board, road_sign, sign_type,
+    # sign_id pass), and dictionary words containing the
+    # spelling segment as one token (signal_code,
+    # design_code, assignment_code, signatory_id pass).
+    if "sign" in words and len(words) >= 2:
+        others = [w for w in words if w != "sign"]
+        if not any(_is_carrier(w) or _is_stem(w)
+                   or w in _CRED_NOUNS
+                   or w in _BARE_CODE_NAMES
+                   or w in _AUTH_FAMILY_HEADS
+                   or w in _CODE_PURPOSE_HEADS
+                   or w in _CHANNEL_SECURITY_HEADS
+                   for w in others) and all(
+                w in _CLASSIFICATION_HEADS
+                or w in _OBJECT_REFERENCE
+                or w in _METADATA_TAILS
+                or w in _REFERENCE_SEGMENTS
+                for w in others):
+            return False
+    # Plural transport carrier with a numeric value is a
+    # count, like other event counts (auth_tickets=5,
+    # token_tickets=5 pass; auth_ticket with a value
+    # refuses below).
+    if _is_numeric_value(value) and tokens[-1][1] and \
+            words[-1] in _TRANSPORT_CARRIERS:
+        return False
     # A carrier compound disqualifies count/bare-plural
     # readings; a lone stem-carrier (otp in max_otps) does not.
     has_carrier = _head_has_carrier_compound(tokens)
@@ -1196,7 +1564,30 @@ def _classify_name(tokens, mode, value=None):
             return (_is_stem(word) or word in _CRED_NOUNS
                     or word in _BARE_CODE_NAMES)
 
+        # Terminal auth (round-6): a terminal auth segment
+        # is a credential name whatever the head semantic
+        # class (email_auth, phone_auth, login_auth,
+        # bar_auth, user_auth refuse alike).
+        if tail_words == ["auth"] and head_words:
+            return True
         if tail_words[-1] in _WEAK_TAILS:
+            # Compound credential head + state weak tail
+            # (round-6): token_secret_state and
+            # token_auth_state refuse like token_bar_state,
+            # whatever the head composition; a single
+            # credential segment (token_state, api_key_status)
+            # and a config tail (session_cookie_secure)
+            # stay legit.
+            if tail_words[-1] in _STATE_WEAK_TAILS:
+                head_all = words[:-1]
+                cred_count = sum(
+                    1 for w in head_all
+                    if _is_stem(w) or w in _CRED_NOUNS
+                    or w in _BARE_CODE_NAMES
+                    or w in ("apikey", "passcode",
+                             "passphrase"))
+                if cred_count >= 2:
+                    return True
             # Credential segment + weak tail (round-5): the
             # exemption is structural, never by middle-word
             # membership -- every non-credential head segment
@@ -1220,20 +1611,11 @@ def _classify_name(tokens, mode, value=None):
             if any(_credential(w) for w in head_all) and any(
                     not _credential(w)
                     and w not in _OBJECT_REFERENCE
+                    and w not in _CLASSIFICATION_HEADS
                     and w not in _WEAK_TAILS
                     and w not in _CRED_WEAK_PREFIXES
+                    and w not in ("serial", "form", "button")
                     for w in head_all):
-                return True
-            # Terminal auth: a head that is not a reference /
-            # object / weak-prefix / credential segment is a
-            # credential name (bar_auth, foobar_auth, foo_auth
-            # refuse; user_auth, login_auth pass).
-            if tail_words == ["auth"] and head_words and any(
-                    not _credential(w)
-                    and w not in _OBJECT_REFERENCE
-                    and w not in _CRED_WEAK_PREFIXES
-                    and w not in _METADATA_TAILS
-                    for w in head_words):
                 return True
         return False
     if tail == len(tokens):
@@ -1242,31 +1624,25 @@ def _classify_name(tokens, mode, value=None):
         # (auth) still carries the value in key position.
         return mode == "key" and any(
             w in _KEY_SEGMENTS_CRED for w in words)
-    # 2a. Data-key qualifier, structural (round-5): a
-    # dictionary adjective / abstract-noun qualifier, a
-    # known data-key qualifier, a metadata qualifier or a
-    # hash/digest head joined to the key noun names a
-    # data-structure key (business_key, technical_key,
-    # logical_key, physical_key, hash_key, primary_key,
-    # tenant_key, public_key pass); a credential / auth /
-    # purpose qualifier and an unknown non-word qualifier
-    # still refuse (api_key, secret_key, security_key,
-    # magic_key, foo_key, foobar_key, google_key).
-    if words[-1] == "key" and len(words) >= 2 and any(
-            w in _CODE_PURPOSE_HEADS
-            or w in _AUTH_FAMILY_HEADS
-            for w in words[:-1]):
-        return True
-    if words[-1] == "key" and len(words) >= 2 and all(
-            w in _KEY_QUALIFIERS or w in _METADATA_TAILS
-            or w in ("hash", "digest")
-            or _adjective_qualifier(w)
-            for w in words[:-1]) and not any(
-            _is_stem(w) or w in _CRED_NOUNS
-            or w in _CODE_PURPOSE_HEADS
-            or w in _AUTH_FAMILY_HEADS
-            for w in words[:-1]):
-        return False
+    # 2a. Data-key qualifier, semantic class (round-6):
+    # a data-structure / generic-descriptor / format /
+    # abstract-classification qualifier joined to the key
+    # noun names a data-structure key (primary_key,
+    # modern_key, common_key, first_key, text_key,
+    # data_key, business_key, tenant_key, public_key pass);
+    # a credential / payment / permission / personal /
+    # channel qualifier and an unknown non-word qualifier
+    # still refuse (agent_key, payment_key, wireless_key,
+    # personal_key, confidential_key, email_key, foo_key,
+    # foobar_key, google_key). Word-form suffixes decide
+    # nothing; the qualifier semantic class decides.
+    if words[-1] == "key" and len(words) >= 2:
+        if any(w in _CREDENTIAL_KEY_QUALIFIERS
+               for w in words[:-1]):
+            return True
+        if all(w in _DATA_KEY_QUALIFIERS
+               for w in words[:-1]):
+            return False
     # 2b. Representation determination, structural
     # (B4-R6b-R1-R1): a credential segment (stem / noun /
     # bare code / auth-protocol head) joined to any
@@ -1280,7 +1656,8 @@ def _classify_name(tokens, mode, value=None):
     # non-credential head stays legit (file_xz, text_utf8,
     # charset_utf8, data_yaml, failure_code, error_value,
     # xz_auth_count with no carrier segment).
-    if any(_is_stem(w) or w in _CRED_NOUNS
+    if any(_is_stem(w) or (w in _CRED_NOUNS
+                           and w != "ticket")
            or w in _BARE_CODE_NAMES for w in words) and any(
             w not in _REFERENCE_SEGMENTS and not _is_stem(w)
             and w not in _CRED_NOUNS and not _is_carrier(w)
@@ -1355,17 +1732,14 @@ def _fused_fallback(norm, _depth=0):
     if "code" in norm and any(
             w in norm for w in _CODE_PURPOSE_HEADS):
         return True
-    # Fused data-key qualifier (businesskey / technicalkey
-    # / hashkey kin) passes like the separated spelling;
+    # Fused data-key qualifier (businesskey / modernkey /
+    # hashkey kin) passes like the separated spelling, by
+    # qualifier semantic class; a credential qualifier or
     # an unknown non-word head fused to key still refuses
-    # (fookey, qqqkey) in the stem scan below.
+    # (agentkey, fookey, qqqkey) in the stem scan below.
     if norm.endswith("key") and len(norm) > 3:
         head = norm[:-3]
-        if head in ("hash", "digest") or (
-                _adjective_qualifier(head)
-                and head not in _CRED_STEMS
-                and head not in _CODE_PURPOSE_HEADS
-                and head not in _AUTH_FAMILY_HEADS):
+        if head in _DATA_KEY_QUALIFIERS:
             return False
     stems = sorted(
         _CRED_STEMS | _CRED_NOUNS | _BARE_CODE_NAMES
@@ -1489,6 +1863,27 @@ def _fused_credential_name(norm: str, _depth: int = 0) -> bool:
     # usersid, fused and separated, JSON keys included.
     if len(nodigit_base) > 3 and nodigit_base.endswith("sid"):
         return True
+    # Fused session object id (round-6): an unsegmentable
+    # object segment between the session stem and a
+    # terminal id passes like the separated spelling
+    # (sessionfooid like session_foo_id); a descriptor or
+    # credential/carrier middle still refuses
+    # (sessionstateid, sessiontokenid,
+    # sessiontenantphraseid).
+    m = re.fullmatch(r"(?:session|sess|ses|sid)(.+)id", base)
+    if m:
+        middle = m.group(1)
+        if middle in _DESCRIPTOR_CHAIN_SEGMENTS or any(
+                w in middle for w in (
+                    "state", "status", "token", "secret",
+                    "auth", "cookie", "key", "code", "value",
+                    "data", "hash", "phrase", "word",
+                    "mnemonic", "ticket", "sign", "sig",
+                    "otp", "password", "credential", "oauth",
+                    "saml", "openid", "kerberos", "session",
+                    "sid", "sess", "ses")):
+            return True
+        return False
     return _fused_fallback(base, _depth)
 
 
