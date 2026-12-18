@@ -42,6 +42,7 @@ import uuid
 
 from app.messaging import clean_surrogates, loads_stored_json
 from app import budgets as budget_service
+from app import context_fingerprint as fingerprint_service
 from app import group_chats as gc
 from app import observability as audit
 from app import orchestration
@@ -135,6 +136,24 @@ def _context_view(chat_id, row):
             "updated_by": row["updated_by"], "updated_at": row["updated_at"]}
 
 
+def _fingerprint_view(tenant_id, chat_id, view):
+    """Additive fingerprint manifest on a context view. Hashes only;
+    entry text stays behind the same ACL as the view itself."""
+    acl = fingerprint_service.acl_version(
+        tenant_id, chat_id, gc._current_member_ids(chat_id))
+    fingerprints = {
+        e["entry_id"]: fingerprint_service.entry_fingerprint(
+            tenant_id, chat_id, acl, e)
+        for e in view["entries"]
+        if isinstance(e.get("entry_id"), str) and e["entry_id"]}
+    view["schema_version"] = fingerprint_service.SCHEMA_VERSION
+    view["acl_version"] = acl
+    view["fingerprints"] = fingerprints
+    view["manifest_fingerprint"] = fingerprint_service.manifest_fingerprint(
+        tenant_id, chat_id, acl, view["version"], fingerprints)
+    return view
+
+
 def get_shared_context(tenant_id, chat_id, auth):
     _chat(tenant_id, chat_id, auth)
     with db.connect() as conn:
@@ -143,7 +162,32 @@ def get_shared_context(tenant_id, chat_id, auth):
             "SELECT * FROM group_shared_context WHERE chat_id = ?", (chat_id,)
         ).fetchone()
         conn.commit()
-    return _context_view(chat_id, dict(row) if row else None)
+    return _fingerprint_view(
+        tenant_id, chat_id, _context_view(chat_id, dict(row) if row else None))
+
+
+def sync_shared_context(tenant_id, chat_id, known, known_manifest,
+                        known_version, known_acl_version, auth):
+    """Incremental sync: ACL first (non-member / other tenant get the
+    same 404, fingerprint hit or not), then a server-recomputed
+    delta. See app/context_fingerprint.py for fallback rules."""
+    _chat(tenant_id, chat_id, auth)
+    with db.connect() as conn:
+        _ensure(conn)
+        row = conn.execute(
+            "SELECT * FROM group_shared_context WHERE chat_id = ?", (chat_id,)
+        ).fetchone()
+        conn.commit()
+    view = _context_view(chat_id, dict(row) if row else None)
+    # Membership is re-read after the context row so a removal landing
+    # during the read changes the ACL version (full resync for the
+    # remaining members) instead of blessing a stale cache.
+    acl = fingerprint_service.acl_version(
+        tenant_id, chat_id, gc._current_member_ids(chat_id))
+    return fingerprint_service.sync_delta(
+        tenant_id, chat_id, acl, view["version"], view["entries"], known,
+        known_manifest=known_manifest, known_version=known_version,
+        known_acl_version=known_acl_version)
 
 
 def apply_context_op(tenant_id, chat_id, op, text, expected_version,
