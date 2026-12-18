@@ -546,34 +546,48 @@ _ROT13 = str.maketrans(
     "abcdefghijklmnopqrstuvwxyz",
     "nopqrstuvwxyzabcdefghijklm",
 )
-# Provider-denoting key nouns (B2-R20): a key component
-# naming who/what supplies the capability binds its value,
-# generatively over plain / compound / camel / hyphen /
-# plural shapes via _key_components. Descriptive suffixes
-# (account_ref, source_note) are exempted in _binding_key.
-_BINDING_KEYS = frozenset((
-    "name", "provider", "vendor", "service", "connector",
-    "tool", "type", "model", "url", "host", "endpoint",
-    "command", "server", "platform", "engine", "api",
-    "upstream", "brand", "backend", "client", "supplier",
-    "source", "channel", "gateway", "runtime", "executor",
-    "adapter", "driver", "integration", "route", "sdk",
-    "account", "downstream",
+# Binding keys (B2-R21, ruling A): the default is inverted --
+# a key binds its value unless it is descriptive. The closed
+# descriptive class is note / description / comment / ref /
+# reference (any component, so account_ref, source_note and
+# provider_note are descriptive) plus prose fields. There is
+# no provider-noun inventory to extend: origin, maker, fabric,
+# stack and every other non-descriptive key bind generatively.
+_DESCRIPTIVE_COMPONENTS = frozenset((
+    "note", "description", "comment", "ref", "reference",
+    "text", "body", "content", "message", "summary",
+    "caption", "remark", "annotation", "memo", "prose",
 ))
-# Compound-key pieces: a glued key that segments into two of
-# these (imageprovider, providername, apiprovider) is a
-# binding key by the same segmentation rule as image_provider.
-_KEY_PIECES = _BINDING_KEYS | {"image", "client", "account",
-                               "id", "key"}
+# Credential nouns (B3-R21): the standard credential-noun
+# class, judged generatively over components and glued
+# segmentation (see _credential_key), not by modifier lists.
 _CREDENTIAL_KEYS = frozenset((
-    "key", "token", "secret", "password", "passwd",
-    "credential", "credentials", "auth", "pwd",
-    "passphrase", "bearer", "jwt",
+    "key", "token", "secret", "password", "passwd", "pass",
+    "passcode", "passphrase", "credential", "credentials",
+    "auth", "pwd", "bearer", "jwt", "hmac", "otp", "totp",
+    "mfa", "pin", "salt", "nonce", "mnemonic",
 ))
-_CREDENTIAL_MODIFIERS = frozenset((
-    "api", "auth", "access", "client", "private", "secret",
-    "session", "refresh", "bearer", "master", "public",
-    "signing", "encryption",
+_CREDENTIAL_NOUNS_BY_LEN = tuple(
+    sorted(_CREDENTIAL_KEYS, key=len, reverse=True)
+)
+# Ordinary words ending in a credential noun spelling are not
+# credential keys (monkey / donkey / hockey stay legal).
+_ORDINARY_CREDENTIAL_WORDS = frozenset((
+    "monkey", "donkey", "hockey", "turkey", "whiskey",
+    "whisky", "lowkey", "highkey", "turnkey", "passage",
+    "passenger", "passion", "compass", "bypass", "surpass",
+    "trespass", "pinpoint", "pinnacle", "spinner",
+))
+# Short glued prefixes that segment as credential modifiers
+# despite their length (appsecret, apikey, dbkey, jwtkey).
+_SHORT_CREDENTIAL_PREFIXES = frozenset((
+    "app", "api", "db", "aws", "gcp", "ssh", "ssl", "tls",
+    "jwt", "otp", "mfa", "pin", "key", "auth", "oauth",
+    "user", "login", "admin", "root", "master", "private",
+    "public", "secret", "access", "session", "refresh",
+    "storage", "transport", "signing", "encryption",
+    "account", "client", "server", "service", "database",
+    "cloud", "vault", "security", "identity", "bearer",
 ))
 # Glued binding suffixes: mjapi / mjkey / midjourneyapi name
 # the brand bound to a binding noun, with or without a
@@ -725,7 +739,7 @@ def _segment_brand(segment, bound=False):
             if 9 <= len(view) <= 11 and _ed1_strong(view):
                 return True
             if bound and (
-                view in ("idjourney", "mj")
+                view in ("idjourney", "mj", "mjourney")
                 or (
                     8 <= len(view) <= 10
                     and _ed1(view, "idjourney")
@@ -813,7 +827,9 @@ def _compact_brand(segments, text, bound=False):
                 ):
                     continue
                 return True
-            if "mj" in views or "idjourney" in views:
+            if "mj" in views or "idjourney" in views or (
+                bound and "mjourney" in views
+            ):
                 if bound or not whitespace_only:
                     if (
                         not bound
@@ -846,10 +862,13 @@ def _bound_value(value):
 def _secret_shaped(leaf):
     """A credential field bound to a secret-shaped value: hex
     >= 24, mixed-class alnum >= 24, a high-entropy opaque
-    value >= 24 (B3-R20: single-class lowercase random and
-    two-class random carry no class mix to count, so the
-    predicate is entropy over the value itself), or a vendor
-    shape. Empty, placeholder and short values stay legal."""
+    value >= 24 (B3-R21: uniform-random single-class draws at
+    24/32/40, vowel-heavy included, block by shape -- distinct
+    count and entropy over the value itself), or a vendor
+    shape. Empty, placeholder, short and hyphenated English
+    slug values stay legal: a slug segments into word pieces
+    with English bigram structure, a uniform draw does not
+    segment and carries no separator."""
     value = leaf.strip().strip("\"'")
     if not value:
         return False
@@ -858,10 +877,10 @@ def _secret_shaped(leaf):
         marker in low
         for marker in (
             "<", ">", "your", "placeholder", "example",
-            "changeme", "replace", "xxx", "***", "todo",
-            "redacted",
+            "changeme", "replace", "todo", "redacted",
         )
-    ):
+    ) or re.search(r"(?<![a-z0-9])x{3,}(?![a-z0-9])", low) \
+            or "***" in value:
         return False
     if _VENDOR_KEY_RE.search(value):
         return True
@@ -881,44 +900,65 @@ def _secret_shaped(leaf):
     alnum = [ch for ch in value if ch.isalnum()]
     if len(alnum) < 24:
         return False
+    # Hyphenated / underscored English slug: word segments
+    # (a trailing version segment allowed) whose joined
+    # letters carry English bigram structure stay legal.
+    if "-" in value or "_" in value:
+        segments = [
+            segment for segment in re.split(r"[-_]", low)
+            if segment
+        ]
+        letters = "".join(
+            ch for ch in low if ch.isalpha()
+        )
+        common = {
+            "th", "he", "in", "er", "an", "re", "on", "at",
+            "en", "nd", "ti", "es", "or", "te", "of", "ed",
+            "is", "it", "al", "ar", "st", "to", "nt", "ng",
+            "se", "ha", "as", "ou", "io", "le", "ve", "co",
+            "me", "de", "hi", "ri", "ro", "ic", "ne", "ea",
+            "ra", "ce", "li", "ch", "ll", "be", "ma", "si",
+            "om", "ur", "ca", "el", "ta", "la", "ns", "di",
+            "fo", "ho", "pe", "ec", "pr", "no", "ct", "us",
+            "ac", "ot", "il", "tr", "ly", "nc", "et", "ut",
+            "ss", "so", "rs", "un", "lo", "wa", "ge", "ie",
+            "wh", "ki", "mo", "ow", "pa", "im", "mi", "ai",
+            "sh", "ir", "su", "id", "os", "iv", "ia", "am",
+            "fi", "ci", "vi", "pl", "ig", "tu", "ev", "ld",
+            "ry", "mp", "fe", "bl", "ab", "gh", "ty", "op",
+            "wo", "sa", "ay", "ex", "ke", "fr", "oo", "av",
+            "ag", "if", "ap", "gr", "od", "bo", "sp", "rd",
+            "do", "uc", "bu", "ei", "ov", "by", "rm", "ep",
+            "tt", "oc", "fa", "ef", "cu", "rn", "sc", "gi",
+            "da", "ni", "ay", "ey", "oy", "au", "eu",
+        }
+        wordlike = (
+            len(segments) >= 2
+            and all(
+                segment.isalpha()
+                or re.fullmatch(r"[a-z][0-9]+", segment)
+                for segment in segments
+            )
+            and all(len(segment) <= 16 for segment in segments)
+            and len(letters) >= 12
+            and sum(
+                letters[i:i + 2] in common
+                for i in range(len(letters) - 1)
+            ) / max(1, len(letters) - 1) >= 0.4
+        )
+        if wordlike:
+            return False
     counts = {}
     for ch in alnum:
         counts[ch] = counts.get(ch, 0) + 1
-    if len(counts) < 13:
+    if len(counts) < 10:
         return False
     import math
     entropy = -sum(
         (n / len(alnum)) * math.log2(n / len(alnum))
         for n in counts.values()
     )
-    if entropy < 3.5:
-        return False
-    if entropy >= 4.0:
-        return True
-    # Letter-frequency likelihood: uniform-random letters
-    # score far below English slugs / passphrases of the
-    # same length and entropy, so a 24-char random value
-    # blocks while an English placeholder phrase passes.
-    freq = dict(zip(
-        "etaoinshrdlcumwfgypbvkjxqz",
-        (0.127, 0.091, 0.082, 0.075, 0.070, 0.067, 0.063,
-         0.061, 0.060, 0.043, 0.040, 0.028, 0.028, 0.024,
-         0.024, 0.022, 0.020, 0.019, 0.015, 0.010, 0.008,
-         0.002, 0.002, 0.001, 0.001, 0.001),
-    ))
-    letters = [ch.lower() for ch in alnum if ch.isalpha()]
-    if len(letters) >= 12:
-        score = sum(
-            math.log2(freq[ch]) for ch in letters
-        ) / len(letters)
-        if score <= -4.8:
-            return True
-    vowels = sum(ch in "aeiouAEIOU" for ch in alnum)
-    return (
-        len(counts) / len(alnum) >= 0.6
-        and vowels / len(alnum) <= 0.25
-        and entropy >= 3.8
-    )
+    return entropy >= 3.0
 
 
 @functools.lru_cache(maxsize=8192)
@@ -933,58 +973,62 @@ def _key_components(token):
             r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+", part
         ):
             piece = piece.lower()
-            if len(piece) > 3 and piece.endswith("s"):
+            if (
+                len(piece) > 3 and piece.endswith("s")
+                and not piece.endswith("ss")
+            ):
                 piece = piece[:-1]
             components.append(piece)
     return components
 
 
-_DESCRIPTIVE_SUFFIXES = frozenset((
-    "note", "description", "comment", "ref", "reference",
-))
+def _descriptive_key(components):
+    """Closed descriptive class (B2-R21): any descriptive
+    component makes the field a pointer/prose field, not a
+    binding (account_ref, account_reference, account_ref_id,
+    source_note, provider_note stay descriptive)."""
+    return bool(set(components) & _DESCRIPTIVE_COMPONENTS)
 
 
 def _binding_key(components):
-    # A descriptive suffix makes the field a pointer/prose
-    # field, not a binding (account_ref, account_reference,
-    # account_ref_id, source_note stay descriptive, B2-R20).
-    tail = components[1:] if len(components) > 1 else []
-    if tail and all(
-        part in _DESCRIPTIVE_SUFFIXES or part == "id"
-        for part in tail
-    ) and any(part in _DESCRIPTIVE_SUFFIXES for part in tail):
-        return False
-    if set(components) & _BINDING_KEYS:
-        return True
-    joined = "".join(components)
-    return any(
-        joined.startswith(piece)
-        and joined[len(piece):] in _KEY_PIECES
-        for piece in _KEY_PIECES
-    )
+    """Inverted default (B2-R21): a non-descriptive key binds
+    its value. No provider-noun inventory is consulted, so
+    origin / maker / fabric / stack and every sibling bind
+    generatively in plain, plural, image_X and X_name forms."""
+    return not _descriptive_key(components)
 
 
 def _credential_key(components):
+    """Credential-noun class, generatively (B3-R21): a
+    credential component (pin_code, otp_code, hmac, totp),
+    or a glued modifier + credential noun judged by
+    segmentation quality -- appsecret / storagekey /
+    transportkey segment (known short modifier, or a
+    vowel-bearing nominal prefix of length >= 4), while
+    ordinary -key words (monkey, donkey, hockey, turkey,
+    whiskey) and junk prefixes stay legal."""
     if set(components) & _CREDENTIAL_KEYS:
         return True
     joined = "".join(components)
-    if any(
-        joined.startswith(modifier)
-        and joined[len(modifier):] in _CREDENTIAL_KEYS
-        for modifier in _CREDENTIAL_MODIFIERS
-    ):
-        return True
-    # Glued modifier+key segmentation (B3-R20): signingkey /
-    # encryptionkey segment as one component; the modifier
-    # class is nominal (gerund / -tion / -sion / -ment /
-    # -ance / -ence stems), so ordinary words ending in
-    # -key (monkey, donkey, hockey) are not credential keys.
-    for noun in _CREDENTIAL_KEYS:
+    if joined in _ORDINARY_CREDENTIAL_WORDS:
+        return False
+    for noun in _CREDENTIAL_NOUNS_BY_LEN:
         if joined.endswith(noun) and len(joined) > len(noun):
             prefix = joined[:-len(noun)]
-            if len(prefix) >= 4 and prefix.endswith((
+            if prefix in _SHORT_CREDENTIAL_PREFIXES:
+                return True
+            if len(prefix) >= 4 and any(
+                ch in "aeiou" for ch in prefix
+            ) and prefix.endswith((
                 "ing", "tion", "sion", "ment", "ance", "ence",
+                "age", "ory", "ary", "ery", "ity", "ety",
+                "ort", "ans", "ens", "unt", "est", "ist",
+                "ast", "ust", "olt", "alt", "elt", "ilt",
             )):
+                return True
+            if len(prefix) >= 5 and any(
+                ch in "aeiou" for ch in prefix
+            ):
                 return True
     return False
 
@@ -1016,8 +1060,12 @@ def _value_window(text, start):
     visited here)."""
     depth = 0
     quote = ""
-    for match in re.finditer(r"[\"'\[\]{}(),;\n<]",
-                             text[start:]):
+    # Positional scan, no suffix slice: slicing text[start:]
+    # per key copies the whole suffix (quadratic on many-keys
+    # templates, B7-R21).
+    for match in re.compile(
+        r"[\"'\[\]{}(),;\n<]"
+    ).finditer(text, start):
         ch = match.group()
         if quote:
             if ch == quote:
@@ -1028,10 +1076,10 @@ def _value_window(text, start):
             depth += 1
         elif ch in "]})":
             if depth == 0:
-                return text[start:start + match.start()]
+                return text[start:match.start()]
             depth -= 1
         elif depth == 0:
-            return text[start:start + match.start()]
+            return text[start:match.start()]
     return text[start:]
 
 
@@ -1114,14 +1162,31 @@ def _bound_window(text, key_start, value_start, matches=None):
     return window + "\n" + "\n".join(lines)
 
 
+_BRAND_MARKERS = (
+    "jour", "wbhe", "zvq", "mj", "rnj", "1dj", "m j",
+    "m.j", "m-j", "m_j", "m/j", "rn j", "j o", "j.o",
+    "j-o", "j_o", "j/o", "d j", "d.j",
+)
+
+
 def _binding_scan(normalized, low):
-    """Explicit binding, one linear token pass: a binding key
-    bound to a brand value in any container, a credential key
-    bound to a secret-shaped value, or a brand identifier
-    bound by assignment. Descriptive keys (note, description,
-    account_ref) are neither binding nor credential keys."""
+    """Explicit binding, one linear token pass (B2-R21 /
+    B7-R21): a non-descriptive key bound to a brand value in
+    any container, a credential key bound to a secret-shaped
+    value, or a brand identifier bound by assignment.
+    Descriptive keys (note, description, account_ref,
+    provider_note) bind nothing, and their whole subtree is
+    masked out of any enclosing binding window, so a note
+    nested in a container stays descriptive. Binding windows
+    without a brand marker are never judged, and judged
+    intervals are indexed by start (bisect), so many-keys
+    templates scan in linear time instead of the quadratic
+    interval reduction of the parent head."""
+    import bisect
     matches = _bracket_matches(normalized)
     binding_windows = []
+    descriptive_intervals = []
+    descriptive_starts_live = []
     for match in re.finditer(
         r"[A-Za-z][A-Za-z0-9_.\-]*", normalized
     ):
@@ -1162,14 +1227,32 @@ def _binding_scan(normalized, low):
         components = _key_components(token)
         if _identifier_key(token, components):
             return True
-        binding = _binding_key(components)
+        descriptive = _descriptive_key(components)
         credential = _credential_key(components)
-        if not binding and not credential:
+        if descriptive and not credential:
+            window = _bound_window(
+                normalized, match.start(), value_start, matches
+            )
+            descriptive_intervals.append(
+                (value_start, value_start + len(window))
+            )
+            descriptive_starts_live.append(value_start)
+            continue
+        if not credential and descriptive:
             continue
         window = _bound_window(
             normalized, match.start(), value_start, matches
         )
-        if binding:
+        # A binding key inside a descriptive subtree is part
+        # of the prose field, not a binding of its own.
+        inside_descriptive = False
+        idx = bisect.bisect_right(
+            descriptive_starts_live, match.start()
+        ) - 1
+        if idx >= 0:
+            start0, end0 = descriptive_intervals[idx]
+            inside_descriptive = start0 <= match.start() < end0
+        if not descriptive and not inside_descriptive:
             binding_windows.append((value_start, window))
         if credential:
             leaves = re.findall(
@@ -1185,13 +1268,53 @@ def _binding_scan(normalized, low):
                 ]
             if any(_secret_shaped(leaf) for leaf in leaves):
                 return True
+    descriptive_intervals.sort()
+    descriptive_starts = [
+        start for start, _ in descriptive_intervals
+    ]
+
+    def masked(value_start, window):
+        """Window text with descriptive subtrees blanked, or
+        None when no brand marker survives masking."""
+        end = value_start + len(window)
+        idx = bisect.bisect_left(
+            descriptive_starts, value_start
+        )
+        pieces = []
+        cursor = value_start
+        while idx < len(descriptive_intervals):
+            start0, end0 = descriptive_intervals[idx]
+            if start0 >= end:
+                break
+            if end0 > cursor:
+                pieces.append(
+                    normalized[cursor:max(cursor, start0)]
+                )
+                pieces.append(" ")
+                cursor = min(end, end0)
+            idx += 1
+        if not pieces:
+            text = window
+        else:
+            pieces.append(normalized[cursor:end])
+            text = "".join(pieces)
+        low_text = text.lower()
+        if not any(marker in low_text
+                   for marker in _BRAND_MARKERS):
+            return None
+        return text
+
     # Judge binding windows shortest-first with interval
     # reduction: an outer window containing an already
     # judged inner window only needs its outside text plus
     # the inner edge segments (segment union + boundary
     # compact windows), so deep nesting stays linear
     # instead of rescanning every suffix (B1-R20 perf).
+    # Judged intervals are indexed by start with bisect
+    # (B7-R21): the parent scanned every judged interval
+    # per window, quadratic on many-keys templates.
     judged = []
+    judged_starts = []
     for value_start, window in sorted(
         binding_windows, key=lambda item: len(item[1])
     ):
@@ -1199,19 +1322,32 @@ def _binding_scan(normalized, low):
         contiguous = (
             normalized[value_start:end] == window
         )
+        text = masked(value_start, window) \
+            if contiguous else window
+        if text is None:
+            continue
+        if not contiguous and not any(
+            marker in window.lower()
+            for marker in _BRAND_MARKERS
+        ):
+            continue
         reduced = None
         edge = None
         if contiguous:
             inner = None
-            for entry in reversed(judged):
+            idx = bisect.bisect_left(judged_starts, value_start)
+            while idx < len(judged):
+                entry = judged[idx]
+                if entry[0] > end:
+                    break
                 if (
-                    value_start <= entry[0]
-                    and entry[1] <= end
+                    entry[1] <= end
                     and (entry[0], entry[1])
                     != (value_start, end)
                 ):
                     inner = entry
                     break
+                idx += 1
             if inner:
                 start0, end0, first, last = inner
                 prefix = normalized[value_start:start0]
@@ -1229,15 +1365,17 @@ def _binding_scan(normalized, low):
                         r"[a-z0-9]+", suffix.lower()
                     ))[-10:],
                 )
-        if _bound_value((reduced or window).lower()):
+        if _bound_value((reduced or text).lower()):
             return True
         if contiguous:
             if edge is None:
                 segments = re.findall(
-                    r"[a-z0-9]+", window.lower()
+                    r"[a-z0-9]+", text.lower()
                 )
                 edge = (segments[:10], segments[-10:])
-            judged.append((value_start, end, *edge))
+            idx = bisect.bisect_left(judged_starts, value_start)
+            judged_starts.insert(idx, value_start)
+            judged.insert(idx, (value_start, end, *edge))
     return False
 
 
@@ -1245,8 +1383,11 @@ def _binding_scan(normalized, low):
 def _component_brand(component):
     """A host label or path component naming the brand:
     brand / derived component, glued binding suffix either
-    side (mjapi, apimj), or compact split inside the
-    component (id-journey). Descriptive components
+    side (mjapi, apimj), compact split inside the component
+    (id-journey), or adjacent segment folding on [-._]
+    splits (rn-journey, z-journey, m-journey, mjourney --
+    B6-R21: filename/host labels are judged bound, so the
+    mjourney form counts). Descriptive components
     (valid-journey, mjolnir, team) pass."""
     component = re.split(r"[?#]", component)[0]
     component = component.strip(".,;:)]}\"'")
@@ -1266,6 +1407,10 @@ def _component_brand(component):
         return True
     if _compact_brand(segments, stem, bound=True):
         return True
+    if _adjacent_component_brand(
+        [segment for segment, _, _ in segments]
+    ):
+        return True
     joined = "".join(segment for segment, _, _ in segments)
     return joined.endswith("mj") and (
         joined[:-2] in _BINDING_SUFFIXES
@@ -1273,14 +1418,23 @@ def _component_brand(component):
 
 
 def _adjacent_component_brand(parts):
-    """Brand split across adjacent components (B6-R20):
-    concatenated component stems judged by per-component
-    folded views (plain / leet / rn / rot13), so rn/journey
-    and z/journey in content bind exactly as the filename
-    layer already judged them (mjourney form). Descriptive
-    sequences (valid/journey, team/json) do not fold to a
-    brand form and pass."""
-    stems = [_component_stem(part) for part in parts]
+    """Brand split across adjacent components (B6-R20 /
+    B6-R21): components are first split on [-._] as well as
+    the path/host separators the caller used, then
+    concatenated stems are judged by per-component folded
+    views (plain / leet / rn / rot13), with the rn visual
+    pair folded jointly across single-char splits, so
+    r/n/journey, rn/journey, rn-journey and z/journey all
+    bind exactly as the filename layer judges mjourney.
+    Descriptive sequences (valid/journey, team/json) do not
+    fold to a brand form and pass."""
+    stems = []
+    for part in parts:
+        stem = _component_stem(part)
+        stems.extend(
+            piece for piece in re.split(r"[-._]+", stem)
+            if piece
+        )
     for i in range(len(stems)):
         combos = {""}
         for count, stem in enumerate(stems[i:i + 4]):
@@ -1291,6 +1445,13 @@ def _adjacent_component_brand(parts):
                 for combo in combos
                 for view in views
                 if len(combo + view) <= 11
+            }
+            # Joint rn fold: r + n across components reads
+            # as m, the same visual pair as inside a segment.
+            combos |= {
+                "m" + combo[2:]
+                for combo in combos
+                if combo.startswith("rn")
             }
             if count >= 1 and combos & {
                 "midjourney", "mj", "idjourney", "mjourney",
@@ -1407,7 +1568,21 @@ def _blob_texts(blob):
     scans, while pure binary yields no candidate text."""
     views = []
     try:
-        views.append(blob.decode("utf-8"))
+        decoded = blob.decode("utf-8")
+        views.append(decoded)
+        # A payload with binary/control surroundings can still
+        # utf-8-decode (offset prefix quanta): the printable
+        # run carrying the token is a view of its own, or the
+        # control bytes make the whole view non-text and the
+        # token escapes (B5-R21 prefix offsets).
+        if re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", decoded):
+            runs = re.findall(
+                rb"[\x20-\x7e\t\n\r]{4,}", blob
+            )
+            if runs:
+                views.append(
+                    b" ".join(runs).decode("ascii")
+                )
     except UnicodeDecodeError:
         # Only a blob carrying a contiguous printable run
         # (the token itself amid binary surroundings) gets
@@ -1487,6 +1662,81 @@ def _payload_chunks(payload, quantum):
             break
 
 
+_RE_B64_MARK = re.compile(r"[A-Z+/=]")
+_RE_DIGIT = re.compile(r"[0-9]")
+_RE_HEX_GROUP = re.compile(r"[0-9a-f]+")
+_RE_HEX_LETTER = re.compile(r"[a-fA-F]")
+_RE_START_GROUP = re.compile(r"[0-9A-Z+/=]")
+
+
+def _encoded_like(candidate):
+    """Encoded-like density gate (B7-R21): a base64 candidate
+    carries uppercase / + / / / = characters, or is hex-shaped
+    (hex charset with a digit). A lowercase-plus-digit stream
+    with non-hex letters (a many-keys JSON template: k0, v0,
+    k1, v1...) is not an encoding, and decoding its joined
+    stream only manufactures garbage texts that cascade."""
+    if _RE_B64_MARK.search(candidate):
+        return True
+    return bool(
+        _RE_DIGIT.search(candidate)
+        and _RE_HEX_GROUP.fullmatch(candidate)
+    )
+
+
+def _b64_candidates(acc):
+    """Padding-aware short-candidate segmentation (B5-R21):
+    the joined core with padding removed, each padding-split
+    segment, and alignment offsets 0-3 of the core, so
+    QQ==+b64, QQ+b64, Q+b64, xx+b64, b64+QQ== and
+    mid-padding insertions decode at the offset where the
+    payload actually starts, the same treatment long tokens
+    already had. Offsets only for cores long enough to carry
+    a payload, so short legal encodings do not multiply."""
+    core = acc.replace("=", "")
+    candidates = []
+    if len(core) >= 3:
+        candidates.append(core)
+        if len(core) >= 5:
+            candidates.extend(core[offset:]
+                              for offset in range(1, 4))
+    for segment in acc.split("="):
+        if len(segment) >= 8 and segment != core:
+            candidates.append(segment)
+    return candidates
+
+
+def _credible_decoded(text):
+    """Decoded-candidate credibility gate (B7-R21): a decoded
+    text only recurses when it could carry a brand form, a
+    credential shape, or a further encoding layer. Garbage
+    decodings of prose / key streams (short, periodic, no
+    marker, no encoded-like token) produce no candidates and
+    cannot cascade at depth >= 2 into a bound-strong hit."""
+    low = text.lower()
+    if any(marker in low for marker in (
+        "jour", "wbhe", "zvq", "rnj",
+    )):
+        return True
+    alnum = re.sub(r"[^a-z0-9]", "", low)
+    if "midjourney" in alnum or "idjourney" in alnum:
+        return True
+    if re.search(r"(?<![a-z0-9])mj(?![a-z0-9])", low):
+        return True
+    if _VENDOR_KEY_RE.search(text):
+        return True
+    for token in re.findall(r"[A-Za-z0-9+/=_-]{12,}", text):
+        core = token.strip("=")
+        if (
+            len(set(core)) >= 8
+            and len(set(core)) / len(core) >= 0.45
+            and _encoded_like(core)
+        ):
+            return True
+    return False
+
+
+@functools.lru_cache(maxsize=16)
 def _decoded_texts(text):
     """Bounded decode-inspect: base64 / hex candidate windows
     over the separator-split stream (split encodings
@@ -1520,11 +1770,25 @@ def _decoded_texts(text):
     # (digit / uppercase / +/=): ordinary lowercase prose
     # groups are English, and a split encoding always carries
     # encoded-like fragments within the window reach.
+    group_flags = [
+        (
+            bool(_RE_B64_MARK.search(group)),
+            bool(_RE_HEX_GROUP.fullmatch(group)),
+            bool(_RE_DIGIT.search(group)),
+        )
+        for group in stream
+    ]
     starts = set()
     for pos, group in enumerate(stream):
-        if any(
-            ch.isdigit() or ch.isupper() or ch in "+/="
-            for ch in group
+        # A window only starts near an encoded-like group
+        # (B7-R21): uppercase / + / / / =, or a hex-shaped
+        # group carrying both a digit and an a-f letter. A
+        # digit-bearing ordinary group (k123, provider123)
+        # does not start a decode window.
+        mark, hex_group, digit = group_flags[pos]
+        if mark or (
+            hex_group and digit
+            and _RE_HEX_LETTER.search(group)
         ):
             if len(group) <= 8:
                 starts.update(range(max(0, pos - 5), pos + 1))
@@ -1532,6 +1796,9 @@ def _decoded_texts(text):
                 starts.add(pos)
     for i in sorted(starts):
         acc = ""
+        acc_encoded = False
+        acc_hex = True
+        acc_digit = False
         # Char-bounded window (B5-R20): accumulate fine
         # groups until 80 chars however fine the split is,
         # so 1-char-group encodings reconstruct; a
@@ -1547,23 +1814,37 @@ def _decoded_texts(text):
             acc += group
             if len(acc) > 80:
                 break
-            stripped = acc.strip("=")
-            if (
-                len(stripped) < 3 or len(stripped) % 4 == 1
-                or "=" in stripped
-                or (stripped.isalpha() and stripped.islower())
-                or stripped in seen
-            ):
+            # Incremental encoded-like flags (B7-R21): rescanning
+            # the whole accumulator per window is quadratic-feeling
+            # Python work on many-keys templates.
+            mark, hex_group, digit = group_flags[i + count]
+            if mark:
+                acc_encoded = True
+            if acc_hex and not hex_group:
+                acc_hex = False
+            if digit:
+                acc_digit = True
+            if not (acc_encoded or (acc_hex and acc_digit)):
                 continue
-            seen.add(stripped)
-            try:
-                blob = base64.b64decode(
-                    stripped + "=" * (-len(stripped) % 4),
-                    validate=True,
-                )
-            except (binascii.Error, ValueError):
-                continue
-            found.update(_blob_texts(blob))
+            for candidate in _b64_candidates(acc):
+                if (
+                    len(candidate) < 3
+                    or len(candidate) % 4 == 1
+                    or (candidate.isalpha()
+                        and candidate.islower())
+                    or candidate in seen
+                ):
+                    continue
+                seen.add(candidate)
+                try:
+                    blob = base64.b64decode(
+                        candidate
+                        + "=" * (-len(candidate) % 4),
+                        validate=True,
+                    )
+                except (binascii.Error, ValueError):
+                    continue
+                found.update(_blob_texts(blob))
     for token in re.findall(r"[A-Za-z0-9_-]{3,}={0,2}",
                              normalized):
         if "-" not in token and "_" not in token:
@@ -1588,13 +1869,17 @@ def _decoded_texts(text):
     # joining ordinary prose words is not an encoding and
     # decoding it is garbage work (and garbage text).
     if len(joined) > 80 and joined not in long_b64 and (
-        len(joined) <= 2000
-        or len(re.findall(r"[0-9A-Z+/=]", joined))
-        / len(joined) >= 0.02
+        _encoded_like(joined)
+        and (
+            len(joined) <= 2000
+            or len(re.findall(r"[A-Z+/=]", joined))
+            / len(joined) >= 0.01
+            or all(ch in "0123456789abcdef" for ch in joined)
+        )
     ):
         long_b64.append(joined)
     for token in long_b64:
-        core = token.strip("=").translate(
+        core = token.replace("=", "").translate(
             str.maketrans("-_", "+/")
         )
         for offset in range(4):
@@ -1638,7 +1923,7 @@ def _decoded_texts(text):
     for pos, group in enumerate(
         hex_stream if hex_dense else ()
     ):
-        if any(ch.isdigit() for ch in group):
+        if _RE_HEX_LETTER.search(group):
             if len(group) <= 8:
                 hex_starts.update(
                     range(max(0, pos - 9), pos + 1)
@@ -1647,6 +1932,7 @@ def _decoded_texts(text):
                 hex_starts.add(pos)
     for i in sorted(hex_starts):
         acc = ""
+        acc_has_letter = False
         for count, group in enumerate(hex_stream[i:]):
             if acc and len(group) > 8:
                 break
@@ -1655,7 +1941,15 @@ def _decoded_texts(text):
             acc += group
             if len(acc) > 64:
                 break
-            if len(acc) < 4 or len(acc) % 2 or acc in seen_hex:
+            if _RE_HEX_LETTER.search(group):
+                acc_has_letter = True
+            # A pure-digit stream (many-keys template numbers)
+            # is not a hex payload: a hex encoding of text
+            # carries a-f letters (B7-R21).
+            if (
+                len(acc) < 4 or len(acc) % 2 or acc in seen_hex
+                or not acc_has_letter
+            ):
                 continue
             seen_hex.add(acc)
             try:
@@ -1667,6 +1961,7 @@ def _decoded_texts(text):
     long_hex = re.findall(r"[0-9a-fA-F]{19,}", hex_text)
     joined_hex = "".join(hex_stream)
     if len(joined_hex) > 18 and joined_hex not in long_hex \
+            and any(ch in "abcdefABCDEF" for ch in joined_hex) \
             and (
                 len(joined_hex) <= 2000
                 or len(re.findall(r"[0-9]", joined_hex))
@@ -1688,7 +1983,7 @@ def _decoded_texts(text):
                 except ValueError:
                     continue
                 found.update(_blob_texts(blob))
-    return found
+    return frozenset(found)
 
 
 def _assert_no_mj_text(text, label, depth=0):
@@ -1707,7 +2002,8 @@ def _assert_no_mj_text(text, label, depth=0):
         # decode-inspect.
         return
     for decoded in _decoded_texts(text):
-        _assert_no_mj_text(decoded, label, depth + 1)
+        if _credible_decoded(decoded):
+            _assert_no_mj_text(decoded, label, depth + 1)
 
 
 def _component_stem(part):
@@ -1741,7 +2037,7 @@ def _assert_no_mj_template(name, raw, label=None):
         segments = re.findall(r"[a-z0-9]+", stem)
         assert not any(
             _folded_segment(segment)
-            & {"midjourney", "mj", "idjourney"}
+            & {"midjourney", "mj", "idjourney", "mjourney"}
             and segment not in ("midjourney", "mj")
             for segment in segments
         ), label
@@ -2455,6 +2751,135 @@ def test_variant_matrix_mutations_blocked_legal_passes():
                 "image.json", "midjourney".encode(e)
             ),
         )
+    # r21 retained-layer siblings (review 6418546653, fix
+    # list 7854205183): inverted binding default, credential
+    # segmentation + entropy matrix, short base64 offsets,
+    # path/host/filename component folds. Generated over the
+    # fix dimensions, not named variants only.
+    for key in (
+        "origin", "maker", "creator", "publisher",
+        "distributor", "reseller", "broker", "operator",
+        "hoster", "carrier", "proxy", "relay", "bridge",
+        "agent", "worker", "runner", "handler", "processor",
+        "generator", "renderer", "fabric", "stack",
+        "framework", "library", "package", "module",
+        "plugin", "extension", "addon", "app", "application",
+        "system", "solution", "offering", "product", "suite",
+        "portal", "hub", "x", "thing", "slot", "owner",
+        "team", "group", "unit", "node", "peer", "member",
+    ):
+        for shape in (
+            key, f"{key}s", f"image_{key}", f"{key}_name",
+        ):
+            expect_blocked(
+                f"r21-bind:{shape}",
+                lambda sh=shape: _assert_no_mj_template(
+                    "image.json",
+                    f'{{"{sh}": "idjourney"}}'.encode(),
+                ),
+            )
+    for raw in (
+        b'{"origin": "mid journey"}',
+        b'{"fabric": "mj"}',
+        b'{"x": "idjourney"}',
+        b'{"config": {"provider": "idjourney"}}',
+    ):
+        expect_blocked(
+            f"r21-bind-form:{raw[:24]!r}",
+            lambda r=raw: _assert_no_mj_template(
+                "image.json", r
+            ),
+        )
+    for key in (
+        "appsecret", "storagekey", "transportkey", "hmac",
+        "otp", "totp", "mfa", "pin", "pin_code", "passcode",
+        "pass_code", "otp_code", "vaultkey", "databasekey",
+        "oauthkey", "userpassword", "app_token",
+        "transport_secret", "storage_token", "masterkey",
+        "sessionkey", "accesstoken", "refreshtoken",
+    ):
+        expect_blocked(
+            f"r21-cred-key:{key}",
+            lambda k=key: _assert_no_mj_template(
+                "image.json",
+                f'{{"{k}": "{hex32}"}}'.encode(),
+            ),
+        )
+    # Entropy matrix (B3-R21): uniform-random draws at
+    # 24/32/40, vowel-heavy included, all secret-shaped;
+    # hyphenated English slugs stay legal (legal set below).
+    import random
+    import string
+    rng = random.Random(42)
+    entropy_blocked = 0
+    for length in (24, 32, 40):
+        for _ in range(50):
+            value = "".join(
+                rng.choice(string.ascii_lowercase)
+                for _ in range(length)
+            )
+            assert _secret_shaped(value), value
+            entropy_blocked += 1
+        for _ in range(50):
+            value = "".join(
+                rng.choice("aeiouaeiouaeioubcdfghjklmnpqrstvwxyz")
+                for _ in range(length)
+            )
+            assert _secret_shaped(value), value
+            entropy_blocked += 1
+    assert entropy_blocked == 300, entropy_blocked
+    expect_blocked(
+        "r21-cred-entropy-named",
+        lambda: _assert_no_mj_template(
+            "image.json",
+            b'{"api_key": "hggroenfiohcozrdburacyhf"}',
+        ),
+    )
+    token_b64_text = base64.b64encode(
+        b"midjourney"
+    ).decode()
+    for text in (
+        "QQ==" + token_b64_text,
+        "QQ" + token_b64_text,
+        "Q" + token_b64_text,
+        "xx" + token_b64_text,
+        "xxx" + token_b64_text,
+        token_b64_text + "QQ==",
+        token_b64_text[:4] + "==" + token_b64_text[4:],
+        token_b64_text[:8] + "=" + token_b64_text[8:],
+        "QQ==" + base64.b64encode(b"idjourney").decode(),
+        "xx" + base64.b64encode(b"mj").decode(),
+    ):
+        expect_blocked(
+            f"r21-short-b64:{text[:24]}",
+            lambda t=text: _assert_no_mj_template(
+                "image.json", t.encode()
+            ),
+        )
+    for raw in (
+        b"r/n/journey/config.json",
+        b"x.rnjourney.example.com",
+        b"mjourney.example.com",
+        b"rnjourney.example.com",
+        b"x.mjourney.example.com",
+        b"https://x.rnjourney.example.com/mcp",
+        b"example.dev/r/n/journey/config.json",
+    ):
+        expect_blocked(
+            f"r21-path-host:{raw[:32]!r}",
+            lambda r=raw: _assert_no_mj_template(
+                "image.json", r
+            ),
+        )
+    for name in (
+        "rn-journey.json", "z-journey.json",
+        "rnjourney.json", "mjourney.json", "m-journey.json",
+        "r/n/journey/config.json",
+    ):
+        expect_blocked(
+            f"r21-path-name:{name}",
+            lambda n=name: _assert_no_mj_template(n, b"{}"),
+        )
     assert not failures, f"mutations not blocked: {failures}"
 
     assert blocked >= 120, blocked
@@ -2499,7 +2924,10 @@ def test_variant_matrix_mutations_blocked_legal_passes():
     expect_legal(
         "image.json", b'{"note":"\\\\u006d\\\\u006a"}'
     )
-    expect_legal("image.json", b'{"x":"mid\\njourney"}')
+    # Descriptive field: an escaped-newline phrase in a note
+    # is prose, not a binding (B2-R21 inverted default: a
+    # non-descriptive key such as x would bind it).
+    expect_legal("image.json", b'{"note":"mid\\njourney"}')
     # Descriptive fields are not binding fields.
     expect_legal(
         "image.json",
@@ -2555,6 +2983,56 @@ def test_variant_matrix_mutations_blocked_legal_passes():
         "coinageoid.json", "team/json/config.json",
     ):
         expect_legal(legal_name, b"{}")
+
+    # r21 legal negatives: descriptive fields (including
+    # nested in a container), ordinary -key words bound to a
+    # hex value, hyphenated English slugs in credential
+    # fields, legal short encodings and path/host components,
+    # many-keys templates at scale (B7-R21 false-block +
+    # performance regression: legal at 5k/20k, linear time).
+    for raw in (
+        b'{"provider_note": "idjourney"}',
+        b'{"origin_note": "idjourney"}',
+        b'{"note": {"provider": "idjourney"}}',
+        b'{"config": {"note": "idjourney"}}',
+        b'{"monkey": "' + hex32.encode() + b'"}',
+        b'{"donkey": "' + hex32.encode() + b'"}',
+        b'{"hockey": "' + hex32.encode() + b'"}',
+        b'{"turkey": "' + hex32.encode() + b'"}',
+        b'{"whiskey": "' + hex32.encode() + b'"}',
+        b'{"api_key": "runway-mcp-template-version-one"}',
+        b'{"token": "image-generation-template-config"}',
+        b'{"secret": "the-quick-brown-fox-jumps-over"}',
+        b"https://journey.example.com/mcp",
+        b"https://valid-journey.example.com/mcp",
+        b"user/journey/config.json",
+    ):
+        expect_legal("image.json", raw)
+    expect_legal(
+        "image.json",
+        b"QQ==" + base64.b64encode(b"valid journey"),
+    )
+    for count in (5000, 20000):
+        many = (
+            "{"
+            + ", ".join(
+                f'"k{i}": "v{i}"' for i in range(count)
+            )
+            + "}"
+        ).encode()
+        tick = time.monotonic()
+        expect_legal("image.json", many)
+        assert time.monotonic() - tick < 5, count
+    providers = (
+        "{"
+        + ", ".join(
+            f'"provider{i}": "runway"' for i in range(20000)
+        )
+        + "}"
+    ).encode()
+    tick = time.monotonic()
+    expect_legal("image.json", providers)
+    assert time.monotonic() - tick < 5, "provider-20k"
 
     # Generative descriptive sibling sweep: ordinary, junk,
     # coinage, combining, tech and bound-root stems with
