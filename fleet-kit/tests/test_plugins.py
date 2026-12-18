@@ -2030,3 +2030,151 @@ def test_wuse_b4r6_round4_sibling_matrix():
         for m in good:
             r = install(client, m, acknowledge_risk=True)
             assert r.status_code == 201, (m, r.text)
+
+
+def test_wuse_b4r6_round5_sibling_matrix():
+    # B4-R6 round-5 (wuse FAIL review 6410069850, list
+    # 7839739091, head 47e383de): five same-class sibling
+    # blockers, fixed structurally in the one normalization
+    # layer -- carrier compound heads refuse by default
+    # (reference / carrier / weak-prefix heads exempt,
+    # purpose verb+noun one class across every carrier,
+    # link a carrier), sign in the credential stem class,
+    # reference tails serial/form/button plus data-key
+    # qualifiers judged by word form, session object ids
+    # judged by segment class, and credential + weak-tail
+    # exemption structural (known non-object middles refuse
+    # like unknown ones, bar_auth refuses). Four paths
+    # (query / description / flag / JSON key) same judge.
+    v = "abc123def456"
+    bad, good = [], []
+
+    def bad_name(name):
+        bad.append(manifest(
+            homepage=f"https://example.test/x?{name}={v}"))
+        bad.append(manifest(description=f"{name}: {v}"))
+        bad.append(manifest(hooks={"Stop": [{"command":
+                                             f"run --{name}={v}"}]}))
+        bad.append(manifest(extra={"deep": {name: v}}))
+
+    def bad_query(name):
+        bad.append(manifest(
+            homepage=f"https://example.test/x?{name}={v}"))
+
+    def good_name(name, value="ok"):
+        good.append(manifest(
+            homepage=f"https://example.test/x?{name}={value}"))
+        good.append(manifest(description=f"{name}: {value}"))
+        good.append(manifest(hooks={"Stop": [{"command":
+                                              f"run --{name}={value}"}]}))
+        good.append(manifest(extra={"deep": {name: value}}))
+
+    # Carrier compound head enumeration: protocol / vendor
+    # heads, verb purpose codes, purpose heads across
+    # value/data/hash, link carriers.
+    for head in ("wpa", "wpa2", "wpa3", "wep", "google",
+                 "microsoft", "apple", "github", "gitlab",
+                 "facebook", "amazon", "yahoo", "keystone",
+                 "biometric", "tls", "ssl"):
+        for carrier in ("code", "value"):
+            bad_query(f"{head}_{carrier}")
+        bad_query(f"{head}code")
+        bad_query(f"{head}value")
+    for name in ("confirm_code", "activate_code",
+                 "register_code", "enroll_code", "pair_code",
+                 "emergency_code", "rescue_code",
+                 "checkin_code", "vault_code", "magic_link",
+                 "invite_link", "reset_link", "wpacode",
+                 "googlevalue", "confirmationvalue",
+                 "magiclink"):
+        bad_name(name)
+    for head in ("confirmation", "activation", "reset",
+                 "invite", "redeem", "claim", "pairing",
+                 "unlock", "coupon", "gift", "voucher",
+                 "license", "registration", "security",
+                 "emergency", "confirm", "register"):
+        for carrier in ("value", "data", "hash"):
+            bad_query(f"{head}_{carrier}")
+    # sign stem class.
+    for name in ("token_sign", "key_sign", "auth_sign",
+                 "session_sign", "tokensign", "sign_token",
+                 "sign_value", "session_sign_id"):
+        bad_name(name)
+    # Known-object weak-tail exemption enumeration.
+    for name in ("bar_auth", "token_bar_state",
+                 "key_bar_state", "auth_bar_status",
+                 "session_bar_state", "token_area_state",
+                 "token_reason_state", "token_source_state",
+                 "token_http_state", "token_qr_state",
+                 "token_exit_state", "token_return_state",
+                 "token_dial_state", "token_foo_state",
+                 "tokenbarstate", "barauth"):
+        bad_name(name)
+    for name in ("foo_key", "foobar_key", "api_key",
+                 "secret_key", "security_key", "magic_key",
+                 "google_key", "session_state_id",
+                 "session_id", "session_token_id"):
+        bad_name(name)
+
+    # Reference class: serial/form/button tails, data-key
+    # qualifiers, session object ids, reference carrier
+    # heads, carrier heads, weak-prefix heads.
+    for name in ("cert_serial", "cert_serial_number",
+                 "key_serial", "token_serial", "login_form",
+                 "login_button", "business_key",
+                 "technical_key", "logical_key",
+                 "physical_key", "hash_key", "tenant_key",
+                 "public_key", "businesskey", "hashkey",
+                 "certserial", "loginform",
+                 "session_tenant_id", "session_org_id",
+                 "session_project_id", "session_group_id",
+                 "session_role_id", "session_workspace_id",
+                 "session_zone_id", "session_vendor_id",
+                 "session_product_id", "session_platform_id",
+                 "session_category_id", "session_owner_id",
+                 "session_purpose_id", "session_date_id",
+                 "session_fingerprint_id", "session_file_id",
+                 "session_client_id", "session_foo_id",
+                 "session_user_id", "session_device_id",
+                 "session_account_id", "sessiontenantid",
+                 "token_device_state", "failure_code",
+                 "error_code", "error_value", "status_code",
+                 "country_code", "zip_code", "postal_code",
+                 "language_code", "currency_code", "tax_code",
+                 "reason_code", "result_code", "source_code",
+                 "qr_code", "product_code", "area_code",
+                 "bar_code", "color_code", "http_code",
+                 "exit_code", "return_code", "encoded_value",
+                 "hash_value", "base64_value", "user_data",
+                 "app_data", "state_value", "server_value",
+                 "gift_card", "coupon_type", "reset_url",
+                 "confirmation_status", "primary_key",
+                 "sort_key", "cache_key", "monkeyvalue",
+                 "barcode", "encode", "decode", "oauth_server",
+                 "oauth_status", "login_url", "token_id",
+                 "auth_id", "key_id", "cert_id",
+                 "key_fingerprint", "token_purpose",
+                 "signing_algorithm", "signal", "keyboard",
+                 "author", "ssid", "wifi_ssid",
+                 "xz_auth_count", "utf8_auth_max",
+                 "bcrypt_auth_count", "rsa_auth_max",
+                 "zip_auth_count", "yaml_auth_count"):
+        good_name(name)
+    for name in ("auth_tokens", "auth_secrets",
+                 "session_tokens", "sessions", "session_ids"):
+        good.append(manifest(homepage=(
+            f"https://example.test/x?{name}=5")))
+        good.append(manifest(description=f"{name}: 5"))
+        good.append(manifest(hooks={"Stop": [{"command":
+                                              f"run --{name}=5"}]}))
+        good.append(manifest(extra={"deep": {name: 5}}))
+
+    with TestClient(app) as client:
+        _assert_all_400(client, bad, acknowledge_risk=True)
+        assert client.get("/plugins", headers=TENANT).json() == {
+            "plugins": []}
+        assert client.get("/plugins", headers=AGENT_A).json() == {
+            "plugins": []}
+        for m in good:
+            r = install(client, m, acknowledge_risk=True)
+            assert r.status_code == 201, (m, r.text)

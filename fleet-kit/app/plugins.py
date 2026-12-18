@@ -182,7 +182,8 @@ _CRED_STEMS = {
     "password", "pwd", "passphrase", "passcode", "key", "apikey",
     "credential", "credentials", "otp", "totp", "mfa", "recovery",
     "backup", "verification", "verify", "cookie", "jwt",
-    "signature", "sig", "csrf", "xsrf", "cert", "certificate", "pin",
+    "signature", "sig", "sign", "csrf", "xsrf", "cert",
+    "certificate", "pin",
     "private", "access", "refresh", "client", "signing",
     "encryption", "ssh", "master", "api", "nonce", "webhook",
     "saml", "sso", "oidc", "assertion",
@@ -233,7 +234,7 @@ _AUTH_FAMILY_HEADS = {
     "franceconnect", "idme", "yubikey", "securid",
 }
 _CRED_CARRIERS = {
-    "value", "val", "v", "data", "code", "payload", "blob",
+    "value", "val", "v", "data", "code", "link", "payload", "blob",
     "content", "raw", "body", "text", "bytes", "str", "string",
     "json", "otp", "hash", "digest", "material", "seed", "salt",
     "b64", "txt", "encoded", "cipher", "nonce", "assertion",
@@ -374,7 +375,8 @@ _METADATA_TAILS = {
     "properties", "field", "fields", "column", "table",
     "database", "schema", "index", "bucket", "collection",
     "created", "updated", "modified", "at", "from", "until",
-    "on", "in", "to", "for", "by", "with", "as", "sign",
+    "on", "in", "to", "for", "by", "with", "as",
+    "serial", "form", "button",
     "before", "after", "mechanism", "mechanisms",
     "iterations", "iteration", "rounds", "cost", "factor",
     "factors", "checksum", "etag", "public", "external",
@@ -457,7 +459,9 @@ _OBJECT_REFERENCE = {
     "dictionary", "storage", "hot", "candidate", "natural",
     "surrogate", "alternate", "alternative", "clustering",
     "distribution", "grouping", "dedupe", "idempotent",
-    "miss", "request", "close", "boss",
+    "miss", "request", "close", "boss", "tenant",
+    "category", "owner", "purpose", "date", "fingerprint",
+    "client", "user", "account", "email", "profile", "home",
 }
 # Bare-code purpose heads (B4-R6a-R2-R1-R1): code joined to
 # a credential-purpose head refuses in every path
@@ -481,7 +485,10 @@ _CODE_PURPOSE_HEADS = {
     "magic", "temporary", "temp", "entry", "door", "gate",
     "alarm", "safe", "lock", "discount", "offer", "deal",
     "reward", "membership", "subscription", "welcome",
-    "onboarding", "device", "user",
+    "onboarding", "device", "user", "confirm", "activate",
+    "register", "enroll", "pair", "rescue", "checkin",
+    "validate", "approve", "subscribe", "verify",
+    "verification", "recover", "restore", "access", "vault",
 }
 # Network identifiers that merely end in the sid spelling
 # (B4-R6a-R3-R1-R1): ssid / bssid / essid / capsid are
@@ -562,6 +569,8 @@ _LEGIT_FUSED_WORDS = {
     "apiary", "apical", "apiculture", "apiece", "apish",
     "tokyo", "tokamak", "tokay", "ssid", "bssid", "essid",
     "capsid", "ssids", "bssids", "essids", "capsids",
+    "encode", "decode", "postcode", "hyperlink",
+    "permalink", "barcode", "codex", "codec",
 }
 # Weak state tails: a state/status/info tail exempts only
 # a known head; an unknown segment before it, joined to a
@@ -578,6 +587,83 @@ _WEAK_TAILS = {
     "support", "auth", "login", "logout", "callback",
     "redirect", "flow",
 }
+
+# Reference heads (B4-R6 round-5): classification / outcome /
+# locator nouns in front of a carrier name a reference code
+# or value, never carry a credential (failure_code,
+# country_code, zip_code, area_code, bar_code, color_code,
+# http_code, exit_code, return_code, error_value). Any other
+# head in front of a value carrier is a carrier compound
+# head and refuses by default (wpa_code, google_value,
+# confirm_code, confirmation_value, magic_link): the head
+# class is judged structurally, never enumerated per vendor
+# or protocol. A carrier head with no credential segment
+# (encoded_value, hash_value, base64_value) and weak-prefix
+# heads (user_data, app_data) stay legit.
+_REFERENCE_HEADS = {
+    "failure", "error", "status", "country", "zip", "postal",
+    "area", "bar", "color", "http", "exit", "return",
+    "reason", "result", "response", "source", "qr", "dial",
+    "calling", "tax", "language", "currency", "form",
+    "serial", "button", "email", "profile", "home",
+    "download", "meta", "state", "server", "host",
+}
+# Value carriers vs representation forms (round-5): a value
+# carrier joined to an unknown / purpose / protocol / vendor
+# head carries the value; a representation form joined to a
+# non-credential head stays legit (file_xz, charset_utf8,
+# data_yaml, image_base64).
+_VALUE_CARRIERS = {
+    "value", "val", "data", "code", "link", "payload",
+    "blob", "content", "raw", "body", "text", "bytes",
+    "str", "string", "json", "hash", "digest", "material",
+    "seed", "salt", "otp", "nonce", "assertion", "txt",
+}
+# Descriptor segments between a session stem and a terminal
+# id describe the session itself (session_state_id,
+# session_version_id, session_server_id refuse); any other
+# segment there is an object segment and the name is that
+# object's id (session_tenant_id, session_client_id,
+# session_foo_id pass), judged by segment class, never by
+# object-word membership.
+_DESCRIPTOR_SEGMENTS = _WEAK_TAILS | {
+    "version", "versions", "server", "host", "hostname",
+    "type", "types", "name", "names", "format", "length",
+    "endpoint", "url", "uri", "method", "required",
+    "expiry", "expires", "ttl", "scope", "scopes",
+    "provider", "service", "path", "env", "ref", "var",
+    "variable", "reference", "dir", "directory", "location",
+    "source", "timeout", "duration", "limit", "rate",
+    "mode", "policy", "rotation", "storage", "management",
+    "handling", "minimum", "maximum", "min", "max", "size",
+    "lifetime", "domain", "age", "idle", "issuer",
+    "audience", "algorithm", "store", "realm", "kid",
+    "subject", "claim", "mechanism", "mechanisms",
+    "checksum", "etag", "amount", "currency", "language",
+    "locale", "configuration", "config", "settings",
+    "options", "option", "preference", "preferences",
+    "attribute", "attributes", "property", "properties",
+    "field", "fields", "created", "updated", "modified",
+    "at", "from", "until", "on", "in", "to", "for", "by",
+    "with", "as", "before", "after",
+}
+
+
+def _adjective_qualifier(word: str) -> bool:
+    """Dictionary adjective / abstract-noun qualifier form
+    (business, technical, logical, physical, corporate,
+    commercial, virtual, generic kin): a data-key qualifier
+    class judged by word form, so an unknown non-word head
+    joined to key still refuses (foo_key, foobar_key) and a
+    credential / auth / purpose qualifier still refuses
+    (api_key, security_key, magic_key)."""
+    if len(word) < 5 or not word.isalpha():
+        return False
+    return word.endswith((
+        "ical", "ial", "ual", "eal", "al", "ic", "ive",
+        "ary", "ory", "ous", "ful", "less", "able", "ible",
+        "ent", "ant", "ate", "ness", "ity", "ment", "tion",
+        "sion", "ship", "hood", "dom", "ism", "act"))
 
 
 def _singular(word: str) -> str:
@@ -806,8 +892,19 @@ def _head_has_carrier_compound(tokens):
     # confirmation_state_code, confirmation_code_status,
     # code_confirmation); reference code heads have no
     # purpose segment and stay legit (failure_code).
-    if "code" in words and any(
-            w in _CODE_PURPOSE_HEADS for w in words):
+    # Purpose stem class across every carrier (round-5):
+    # verb and noun forms are one class (confirm /
+    # confirmation, activate / activation, register /
+    # registration, pair / pairing) and every value carrier
+    # judges alike (confirmation_code / confirmation_value /
+    # confirmation_data / confirmation_hash, magic_link,
+    # invite_link, reset_link refuse; coupon_type,
+    # reset_url, confirmation_status stay legit).
+    if any(_is_carrier(w) for w in words) and any(
+            w in _CODE_PURPOSE_HEADS and not (
+                w in ("device", "user") and not any(
+                    c in ("code", "link") for c in words))
+            for w in words):
         return True
     for i, word in enumerate(words):
         if not _is_carrier(word):
@@ -833,6 +930,27 @@ def _head_has_carrier_compound(tokens):
         if any(_is_stem(w) or w in _CRED_NOUNS
                or w in _BARE_CODE_NAMES
                or w in _AUTH_FAMILY_HEADS for w in after):
+            return True
+        # Carrier compound head, default refuse (round-5):
+        # a value carrier with a head segment that is not a
+        # reference / object / weak-prefix / carrier segment
+        # carries the value, whatever the head spells
+        # (wpa_code, wpa2_value, google_code, microsoft_hash,
+        # biometric_code, tls_code, keystone_value,
+        # confirm_code, vault_code, foo_value refuse;
+        # failure_code, country_code, zip_code, bar_code,
+        # color_code, http_code, exit_code, return_code,
+        # error_value, encoded_value, hash_value, user_data,
+        # state_value, server_value stay legit). A carrier
+        # alone (code_length, value_status) has no head.
+        if word in _VALUE_CARRIERS and i > 0 and any(
+                w not in _REFERENCE_HEADS
+                and w not in _REFERENCE_SEGMENTS
+                and w not in _LEGIT_STEM_HEADS
+                and not _is_carrier(w)
+                or (w in _CODE_PURPOSE_HEADS
+                    and w not in ("device", "user"))
+                for w in words[:i]):
             return True
     return False
 
@@ -880,13 +998,33 @@ def _classify_name(tokens, mode, value=None):
     if len(words) >= 2 and words[-1] == "id" \
             and not plural_ids_count:
         for k in range(len(words) - 2, -1, -1):
-            if words[k] in ("session", "sess", "ses", "sid") \
-                    and all(
-                        w in _METADATA_TAILS or _is_carrier(w)
-                        or _is_stem(w) or w in _CRED_NOUNS
-                        or w in _BARE_CODE_NAMES
-                        for w in words[k + 1:-1]):
+            if words[k] not in ("session", "sess", "ses",
+                                "sid"):
+                continue
+            inter = words[k + 1:-1]
+            # A credential / carrier segment between the
+            # session stem and the terminal id is the value
+            # itself (session_token_id, session_key_id,
+            # session_sig_id, session_sign_id,
+            # session_oauth_id refuse); client is an object
+            # segment here (session_client_id passes like
+            # oauth_client_id).
+            if any((_is_carrier(w) or _is_stem(w)
+                    or w in _CRED_NOUNS
+                    or w in _BARE_CODE_NAMES)
+                   and w != "client" for w in inter):
                 return True
+            # Descriptor segments only (or none) describe
+            # the session itself (session_id,
+            # session_state_id, session_version_id refuse);
+            # any object segment makes it that object's id
+            # (session_tenant_id, session_org_id,
+            # session_project_id, session_file_id,
+            # session_foo_id pass), by segment class, never
+            # by object-word membership.
+            if all(w in _DESCRIPTOR_SEGMENTS for w in inter):
+                return True
+            break
     # A terminal sid after any head is the session id value
     # itself (B4-R6a-R3), path-consistent fused/separated.
     # The sig segment is a credential stem, so the terminal
@@ -1054,26 +1192,49 @@ def _classify_name(tokens, mode, value=None):
         # user_auth), and a strong reference tail exempts
         # an opaque object segment alike (session_foo_id,
         # key_foo_file, token_foo_type).
-        def _unknown(word):
-            return (word not in _VOCAB_WORDS
-                    and word not in _REFERENCE_SEGMENTS
-                    and word not in _CODE_PURPOSE_HEADS)
-
         def _credential(word):
             return (_is_stem(word) or word in _CRED_NOUNS
                     or word in _BARE_CODE_NAMES)
 
-        if tail_words[-1] in _WEAK_TAILS and (
-                # unknown segment between a credential
-                # segment and the weak terminal tail
-                any(_unknown(w) and any(
-                    _credential(h) for h in head_words[:i])
-                    for i, w in enumerate(head_words))
-                # unknown head joined to the auth terminal
-                # itself (foobar_auth, foo_auth)
-                or (tail_words == ["auth"] and head_words
-                    and all(_unknown(w) for w in head_words))):
-            return True
+        if tail_words[-1] in _WEAK_TAILS:
+            # Credential segment + weak tail (round-5): the
+            # exemption is structural, never by middle-word
+            # membership -- every non-credential head segment
+            # must be an object / weak-descriptor segment
+            # (token_device_state, session_state_status,
+            # api_key_status pass); a known non-object
+            # middle refuses exactly like an unknown one
+            # (token_bar_state, token_area_state,
+            # token_reason_state, token_source_state,
+            # token_http_state, token_qr_state,
+            # token_exit_state, token_return_state,
+            # token_dial_state, token_foo_state refuse).
+            # Object-reference exemption stays with strong
+            # reference tails (session_foo_id, key_foo_file,
+            # token_foo_type pass above).
+            # Judge the full sequence minus the terminal
+            # weak tail: tail stripping must not eat a
+            # metadata middle segment (token_source_state
+            # refuses like token_bar_state).
+            head_all = words[:-1]
+            if any(_credential(w) for w in head_all) and any(
+                    not _credential(w)
+                    and w not in _OBJECT_REFERENCE
+                    and w not in _WEAK_TAILS
+                    and w not in _CRED_WEAK_PREFIXES
+                    for w in head_all):
+                return True
+            # Terminal auth: a head that is not a reference /
+            # object / weak-prefix / credential segment is a
+            # credential name (bar_auth, foobar_auth, foo_auth
+            # refuse; user_auth, login_auth pass).
+            if tail_words == ["auth"] and head_words and any(
+                    not _credential(w)
+                    and w not in _OBJECT_REFERENCE
+                    and w not in _CRED_WEAK_PREFIXES
+                    and w not in _METADATA_TAILS
+                    for w in head_words):
+                return True
         return False
     if tail == len(tokens):
         # A lone metadata word passes (status, server, count);
@@ -1081,6 +1242,31 @@ def _classify_name(tokens, mode, value=None):
         # (auth) still carries the value in key position.
         return mode == "key" and any(
             w in _KEY_SEGMENTS_CRED for w in words)
+    # 2a. Data-key qualifier, structural (round-5): a
+    # dictionary adjective / abstract-noun qualifier, a
+    # known data-key qualifier, a metadata qualifier or a
+    # hash/digest head joined to the key noun names a
+    # data-structure key (business_key, technical_key,
+    # logical_key, physical_key, hash_key, primary_key,
+    # tenant_key, public_key pass); a credential / auth /
+    # purpose qualifier and an unknown non-word qualifier
+    # still refuse (api_key, secret_key, security_key,
+    # magic_key, foo_key, foobar_key, google_key).
+    if words[-1] == "key" and len(words) >= 2 and any(
+            w in _CODE_PURPOSE_HEADS
+            or w in _AUTH_FAMILY_HEADS
+            for w in words[:-1]):
+        return True
+    if words[-1] == "key" and len(words) >= 2 and all(
+            w in _KEY_QUALIFIERS or w in _METADATA_TAILS
+            or w in ("hash", "digest")
+            or _adjective_qualifier(w)
+            for w in words[:-1]) and not any(
+            _is_stem(w) or w in _CRED_NOUNS
+            or w in _CODE_PURPOSE_HEADS
+            or w in _AUTH_FAMILY_HEADS
+            for w in words[:-1]):
+        return False
     # 2b. Representation determination, structural
     # (B4-R6b-R1-R1): a credential segment (stem / noun /
     # bare code / auth-protocol head) joined to any
@@ -1169,6 +1355,18 @@ def _fused_fallback(norm, _depth=0):
     if "code" in norm and any(
             w in norm for w in _CODE_PURPOSE_HEADS):
         return True
+    # Fused data-key qualifier (businesskey / technicalkey
+    # / hashkey kin) passes like the separated spelling;
+    # an unknown non-word head fused to key still refuses
+    # (fookey, qqqkey) in the stem scan below.
+    if norm.endswith("key") and len(norm) > 3:
+        head = norm[:-3]
+        if head in ("hash", "digest") or (
+                _adjective_qualifier(head)
+                and head not in _CRED_STEMS
+                and head not in _CODE_PURPOSE_HEADS
+                and head not in _AUTH_FAMILY_HEADS):
+            return False
     stems = sorted(
         _CRED_STEMS | _CRED_NOUNS | _BARE_CODE_NAMES
         | _AUTH_FAMILY_HEADS, key=len, reverse=True)
@@ -1211,6 +1409,19 @@ def _fused_fallback(norm, _depth=0):
         canon = _NAME_VOCAB[tail]
         head = norm[:-len(tail)].rstrip("0123456789")
         if _is_carrier(canon) or canon in _CRED_NOUNS:
+            # Fused carrier compound head, default refuse
+            # (round-5): an unknown head fused to a value
+            # carrier refuses like the separated spelling
+            # (wpacode, googlevalue, foovalue); a reference /
+            # object / weak-prefix / carrier head stays legit
+            # (barcode, errorcode, userdata, encodedvalue,
+            # monkeyvalue).
+            if canon in _VALUE_CARRIERS and head not in (
+                    _REFERENCE_HEADS | _REFERENCE_SEGMENTS
+                    | _CRED_WEAK_PREFIXES | _OBJECT_REFERENCE
+                    | _METADATA_TAILS | _LEGIT_STEM_HEADS) \
+                    and head not in _CRED_CARRIERS:
+                return True
             stripped = head
             while True:
                 for meta in sorted(_METADATA_TAILS, key=len,
@@ -1513,7 +1724,8 @@ _KEY_SEGMENTS_CRED = {
     "token", "secret", "password", "passwd", "pwd", "credential",
     "credentials", "apikey", "authkey", "privatekey", "accesskey",
     "passphrase", "authorization", "cookie", "auth", "jwt", "sid",
-    "bearer", "session", "sessionid", "signature", "sig", "pass",
+    "bearer", "session", "sessionid", "signature", "sig",
+    "sign", "pass",
     "ses", "sess", "otp", "totp", "mfa", "pin", "csrf", "xsrf",
 }
 # Metadata / reference tails: session_timeout, token_count,
