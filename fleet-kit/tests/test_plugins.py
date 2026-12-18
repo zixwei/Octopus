@@ -1361,11 +1361,12 @@ def test_decision_a_explicit_binding_blocks():
 
 
 def test_decision_a_descriptive_ambiguity_passes_recorded():
-    # Round-8 B1-B5 heads under B4-R22: weak tails (code/key)
-    # behind descriptive or novel qualifiers are descriptive-
-    # ambiguous and pass with ordinary values (decision A);
-    # only credential-domain qualifiers refuse. B5 number
-    # compounds pass too.
+    # B2-R23: weak tails (code/key) refuse by default behind
+    # any non-descriptive qualifier (vendor / food / animal /
+    # place heads included), with no device/service concept
+    # enumeration; descriptive morphology heads pass, and
+    # non-weak carriers (value / number) pass behind the
+    # same heads. B5 number compounds pass too.
     heads = (
         # B1 vendor / derived proper names
         "viber", "grammarly", "feedly", "matrix", "cisco", "ibm",
@@ -1396,9 +1397,19 @@ def test_decision_a_descriptive_ambiguity_passes_recorded():
     good = []
     bad = []
     for head in heads:
-        for tail in ("code", "key", "value"):
-            good.append(manifest(
-                description=f"{head}_{tail}=ordinaryvalue"))
+        good.append(manifest(
+            description=f"{head}_value=ordinaryvalue"))
+        for tail in ("code", "key"):
+            # descriptive morphology heads (brewery kin)
+            # pass; every other head refuses by default
+            if head.endswith(("ery", "ory", "ary", "tion",
+                              "ment", "ness", "ity", "ing")) \
+                    and len(head) >= 7:
+                good.append(manifest(
+                    description=f"{head}_{tail}=ordinaryvalue"))
+            else:
+                bad.append(manifest(
+                    description=f"{head}_{tail}=ordinaryvalue"))
     # B5 payment / identity compounds with ordinary values
     for name in ("gift_card_number", "membership_card_number",
                  "loyalty_card_number", "library_card_number",
@@ -1425,12 +1436,12 @@ def test_decision_a_descriptive_ambiguity_passes_recorded():
 
 
 def test_decision_a_generative_sibling_sweep():
-    # Generated siblings, not named lists: descriptive heads
-    # from several fields x carriers (code / key / number /
-    # value / id) pass with ordinary values (B4-R22 weak-tail
-    # descriptive ambiguity); the subject grammar (qualifier
-    # x noun, head x core noun) refuses; descriptive names
-    # with strong values refuse.
+    # Generated siblings, not named lists: non-descriptive
+    # heads from several fields x weak tails (code / key)
+    # refuse by default (B2-R23), the same heads x non-weak
+    # carriers (number / value / id) pass; the subject
+    # grammar (qualifier x noun, head x core noun) refuses;
+    # descriptive names with strong values refuse.
     fields = {
         "vendor": ("acme", "globex", "initech", "umbrella",
                    "stark", "wayne", "wonka", "oscorp"),
@@ -1447,7 +1458,9 @@ def test_decision_a_generative_sibling_sweep():
     for heads in fields.values():
         for head in heads:
             for carrier in carriers:
-                good.append(manifest(
+                target = bad if carrier in ("code", "key") \
+                    else good
+                target.append(manifest(
                     description=f"{head}_{carrier}=ordinaryvalue"))
     qualifiers = ("api", "access", "refresh", "session", "auth",
                   "bearer", "csrf", "verification", "confirmation",
@@ -1955,3 +1968,177 @@ def test_decision_a_round12_fused_candidate_descriptive_matrix():
             "background_update_scheduler_2026",
             "file name octopus-plugin-host-linux-x64.tar.gz"):
         assert ok(manifest(description=text)), text
+
+
+def test_decision_a_round13_default_deny_dotted_fused_camel():
+    # wuse FAIL 6419372621 / list 7855712412, B2/B3/B4-R23:
+    # weak-tail default deny with generative descriptive
+    # pass, dotted short segments by joined judgment, fused
+    # word-credible split, camel n-gram calibration.
+    import itertools
+    import random
+    import string
+    import time
+
+    from app.plugins import PluginError, validate_manifest
+
+    def ok(m):
+        try:
+            validate_manifest(m)
+            return True
+        except PluginError:
+            return False
+
+    v = "ordinaryvalue123"
+
+    def paths(name):
+        return (
+            manifest(description=f"{name}={v}"),
+            manifest(futureField={"deep": {name: v}}),
+            manifest(homepage=(
+                f"https://example.test/x?{name}={v}")),
+            manifest(hooks={"Stop": [{
+                "command": f"run --{name}={v}"}]}),
+        )
+
+    # B2-R23: checklist 59 device/service qualifiers plus
+    # author holdout siblings x weak tail x 4 paths refuse
+    quals = (
+        "thermostat doorbell garage sprinkler boiler furnace "
+        "elevator spotify netflix discord slack zoom twitch "
+        "steam epic playstation xbox nintendo samsung huawei "
+        "xiaomi lenovo dell cisco netgear tplink ubiquiti "
+        "synology qnap ring nest arlo wyze august yale schlage "
+        "kwikset honeywell ecobee lutron philips siemens bosch "
+        "miele shelly tuya zigbee zwave matter thread lorawan "
+        "cellular modbus bacnet knx insteon vivint adt "
+        "simplisafe hue blink eufy sonos roborock aqara "
+        "reolink govee nanoleaf lifx alexa roku sony panasonic "
+        "daikin midea haier zebra falcon ramen harbor").split()
+    for qual, tail in itertools.product(quals, ("key", "code")):
+        for m in paths(f"{qual}_{tail}"):
+            assert not ok(m), f"{qual}_{tail}"
+    # descriptive generation set passes both weak tails:
+    # closed concept classes + abstract morphology +
+    # classification compound heads, author holdouts included
+    descriptive = (
+        "response result reason action operation message "
+        "command format protocol version mode phase stage role "
+        "channel zone table file field license product house "
+        "room door promo coupon discount invite referral "
+        "tracking gift voucher ticket order invoice customer "
+        "vendor plan feature module plugin theme layout screen "
+        "dialog button menu tab window page primary foreign "
+        "sort cache partition composite unique index lookup "
+        "group row column country currency area zip shipment "
+        "booking training inventory membership appointment "
+        "enrollment documentation registration presentation "
+        "notification configuration subscription playlist "
+        "warehouse username filename catalog directory "
+        "history summary library delivery recovery2").split()
+    for head in descriptive:
+        if head == "recovery2":
+            continue
+        for tail in ("key", "code"):
+            if head == "service":
+                continue
+            for m in paths(f"{head}_{tail}"):
+                assert ok(m), f"{head}_{tail}"
+    assert ok(manifest(description=f"service_code={v}"))
+    assert not ok(manifest(description=f"service_key={v}"))
+    # credential heads never pass on descriptive morphology
+    for name in ("verification_code", "security_code",
+                 "recovery_code", "authentication_code",
+                 "confirmation_code", "encryption_key"):
+        assert not ok(manifest(description=f"{name}={v}")), name
+
+    # B3-R23: dotted segment length x segment count, joined
+    # >= 24 refuses; legal dotted baseline passes
+    rng = random.Random(32223)
+    alphabet = string.ascii_letters + string.digits
+    for seg_len, seg_count in itertools.product(
+            (3, 4, 6, 7, 8, 12), (2, 3, 4, 6)):
+        if seg_len * seg_count < 24:
+            continue
+        for _ in range(25):
+            token = ".".join(
+                "".join(rng.choice(alphabet)
+                        for _ in range(seg_len))
+                for _ in range(seg_count))
+            assert not ok(manifest(
+                description=f"note {token} end")), token
+    for text in ("version 1.2.3 released",
+                 "see example.com here",
+                 "see www.example.com here",
+                 "see my-service.example.internal here",
+                 "file octopus-plugin-host-linux-x64.tar.gz",
+                 "see archive.tar.gz here",
+                 "host 192.168.100.200 up",
+                 "release 1.2.3-beta.1 notes",
+                 "see src/components/UserProfileSettingsPanel"):
+        assert ok(manifest(description=text)), text
+
+    # B4-R23: fused legal words pass, fused subjects refuse
+    for name in ("jockey", "lackey", "unicode", "houskey",
+                 "pseudocode", "microcode", "monkey", "donkey",
+                 "hockey", "turkey", "whiskey", "turnkey",
+                 "barcode", "primarykey", "housekey",
+                 "promocode", "shipmentcode", "playlistcode"):
+        assert ok(manifest(description=f"{name}={v}")), name
+    for name in ("vpnkey", "lankey", "iotpsk", "ethernetkey",
+                 "thermostatkey", "spotifykey", "huekey",
+                 "vpkey", "routerkey", "gatewaycode"):
+        assert not ok(manifest(description=f"{name}={v}")), name
+    # camel legal generation passes; syllable-random camel
+    # escape rate stays at the pre-R23 level in the same run
+    for ident in ("visualizeJupyterNotebooks2026",
+                  "photographZebraXylophone2026",
+                  "photographSunsetLandscapes2026",
+                  "generateThumbnailPreviews2026",
+                  "quicklyExportJsonData2026",
+                  "maximizeJpegQualityForExport2026",
+                  "synchronizeJiraExportQueue2026",
+                  "exportJsonSchemaForXsd2026"):
+        assert ok(manifest(description=f"see {ident} here")), ident
+    words = ("visualize photograph generate export import "
+             "synchronize initialize configure validate "
+             "transform calculate render preview thumbnail "
+             "sunset landscape zebra xylophone jupyter "
+             "notebook document spreadsheet calendar reminder "
+             "notification dashboard settings profile account "
+             "billing invoice shipment warehouse playlist "
+             "campaign survey course lesson chapter module "
+             "plugin registry scheduler background migration "
+             "database storage network security privacy").split()
+    legal = []
+    for _ in range(300):
+        picked = [rng.choice(words) for _ in range(3)]
+        ident = (picked[0] + picked[1].capitalize()
+                 + picked[2].capitalize() + "2026")
+        if len(ident) >= 24:
+            legal.append(ident)
+    legal_pass = sum(ok(manifest(description=f"see {i} here"))
+                     for i in legal)
+    assert legal_pass >= 0.95 * len(legal), (
+        legal_pass, len(legal))
+    cons = "bcdfghjklmnpqrstvwxz"
+    escapes = total = 0
+    for _ in range(1000):
+        parts = []
+        for _ in range(rng.choice([3, 4])):
+            seg = "".join(rng.choice(cons) + rng.choice("aeiou")
+                          for _ in range(rng.randint(2, 3)))
+            if rng.random() < 0.5:
+                seg += rng.choice(cons)
+            parts.append(seg)
+        ident = (parts[0] + str(rng.randint(0, 99))
+                 + "".join(p.capitalize() for p in parts[1:])
+                 + rng.choice(["", "2026"]))
+        if len(ident) >= 24:
+            total += 1
+            escapes += ok(manifest(
+                description=f"see {ident} here"))
+    assert escapes <= max(4, total // 12), (escapes, total)
+    start = time.time()
+    assert ok(manifest(futureField="A" * 60000))
+    assert time.time() - start < 0.5

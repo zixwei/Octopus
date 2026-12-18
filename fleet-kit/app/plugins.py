@@ -188,20 +188,24 @@ def _fold(text: str) -> str:
 # value carrier (token_value, password_hash) carries one and
 # refuses.
 #
-# Phrase tails split by strength (B2/B4-R22). The strong tails
-# (signature / cert / cookie / psk / otp / totp) bound to a
-# value are credential subjects by default, programming-
-# construct signatures (method_signature) aside. The weak
-# tails (key / code) are descriptive-ambiguous in ordinary
-# naming (response_code, license_key, table_key), so under
-# decision A they refuse only behind a credential-domain
-# qualifier concept -- network / device / access / security /
-# service-account classes below -- and pass otherwise; a bare
-# key / code / cert binding is a subject with no qualifier to
-# make it descriptive. Known limitation, recorded per
-# decision A: a weak-tail name behind a novel qualifier
-# outside the credential-domain concepts passes unless the
-# bound value is a strong form.
+# Phrase tails split by strength (B2/B4-R22, B2-R23). The
+# strong tails (signature / cert / cookie / psk / otp / totp)
+# bound to a value are credential subjects by default,
+# programming-construct signatures (method_signature) aside.
+# The weak tails (key / code) refuse by default too: a bound
+# thermostat_key / spotify_code / zebra_key is an explicit
+# subject binding whatever the qualifier, so the qualifier
+# side needs no device/service enumeration at all. The one
+# pass is a descriptive qualifier, judged generatively in
+# _descriptive_head below (classification / schema / UI /
+# commerce concept classes by derivational morphology and
+# compound head, response_code / license_key / table_key /
+# shipment_code / playlist_code kin). A bare key / code /
+# cert binding is a subject with no qualifier to make it
+# descriptive. Known limitation, recorded per decision A:
+# a descriptive name whose qualifier carries no descriptive
+# morphology (book_code kin) refuses like a subject; the
+# bound value being a strong form refuses under any name.
 # ------------------------------------------------------------------
 _CORE_SUBJECTS = {
     "apikey", "xapikey", "apisecret", "secretkey", "accesskey",
@@ -243,6 +247,7 @@ _SUBJECT_QUALIFIERS = {
     "verification", "confirmation", "recovery", "backup",
     "security", "otp", "totp", "mfa", "login", "oauth",
     "sess", "ses", "sid", "client", "verify", "reset",
+    "authentication",
     "network", "pass", "gpg", "pgp", "tls", "ssl", "jsession",
     # network-access family, same caliber as network_key:
     # wifi_key / wlan_key / hotspot_key / wireless_key are
@@ -301,52 +306,52 @@ _DESCRIPTIVE_QUALIFIERS = {
     # user-interface keys: a shortcut binding, not a credential
     "hot", "shortcut",
 }
-# Credential-domain qualifier concepts for the weak tails
-# (key / code, B4-R22): a weak tail behind a network / device /
-# access / security qualifier is an explicit subject binding
-# (ethernet_key, vpn_code, router_admin_key); behind any other
-# qualifier it is descriptive-ambiguous and passes (decision
-# A). Service-account qualifiers bind only the stronger weak
-# tail (service_key refuses, service_code passes).
-_SUBJECT_QUALIFIER_CONCEPTS = {
-    # network / device infrastructure
-    "ethernet", "broadband", "modem", "router", "lan", "wan",
-    "vpn", "internet", "wifi", "wlan", "hotspot", "wireless",
-    "iot", "nas", "dvr", "usb", "gateway", "firewall",
-    "switch", "hub", "bridge", "repeater", "extender",
-    "camera", "printer", "scanner", "device", "hardware",
-    "firmware", "bios", "uefi", "disk", "drive", "server",
-    "host", "database", "db", "sql", "mysql", "postgres",
-    "redis", "mongo", "cloud", "network", "net", "phone",
-    "mobile", "sim", "esim", "bluetooth", "nfc", "rfid",
-    "satellite", "cable", "fiber", "dsl", "adsl", "voip",
-    "sip", "dhcp", "dns", "ip", "ipv4", "ipv6", "mac",
-    "ssid", "wpa", "wep", "tunnel", "proxy", "admin",
-    # access / security domain
-    "administrator", "root", "superuser", "operator",
-    "login", "auth", "oauth", "sso", "saml", "oidc",
-    "session", "cookie", "bearer", "private", "secret",
-    "master", "security", "encryption", "decryption",
-    "signing", "access", "refresh", "client", "api",
-    "webhook", "ssh", "gpg", "pgp", "tls", "ssl",
-    "certificate", "credential", "password", "token",
-    "verification", "confirmation", "recovery", "backup",
-    "reset", "otp", "totp", "mfa", "pin", "passcode",
-    "pass", "key", "code", "cert", "psk", "signature",
-    "csrf", "xsrf", "jwt", "sid", "sess", "jsession",
-    "kerberos", "ldap", "radius", "snmp", "ftp", "sftp",
-    "smtp", "imap", "mqtt", "amqp", "kafka",
-    "account", "user",
-}
+# Service-account qualifiers bind only the key tail
+# (service_key refuses, service_code passes). No device/
+# service concept table (B2-R23): novel qualifiers refuse
+# by default, descriptive ones pass by morphology.
 _KEY_ONLY_SUBJECT_QUALIFIERS = {
     "service", "platform", "app", "application", "system",
     "tenant", "organization", "org", "project", "workspace",
-    "team", "group", "customer", "vendor", "partner",
-    "merchant", "google", "amazon", "aws", "azure",
-    "microsoft", "apple", "github", "gitlab", "openai",
-    "anthropic", "stripe", "paypal", "twilio", "sendgrid",
-    "mailgun", "firebase", "supabase", "vercel", "netlify",
-    "docker", "kubernetes",
+    "team", "partner", "merchant",
+}
+# Abstract/process derivational suffixes (shipment,
+# inventory, membership kin); credential heads with the
+# same suffixes refuse earlier by the subject guard.
+_DESCRIPTIVE_SUFFIXES = (
+    "tion", "sion", "ment", "ness", "ity", "ance", "ence",
+    "ure", "ism", "ship", "hood", "dom", "ery", "ory", "ary",
+    "ics", "ology", "graphy", "metry", "ative", "itive",
+    "sive", "tive", "ical", "ional",
+)
+# Classification compound heads (playlist, warehouse,
+# username kin): final element names the slot.
+_DESCRIPTIVE_COMPOUND_HEADS = (
+    "list", "name", "title", "label", "tag", "type", "class",
+    "kind", "group", "category", "status", "state", "mode",
+    "level", "grade", "rank", "tier", "zone", "area",
+    "region", "sector", "segment", "bucket", "slot", "field",
+    "column", "row", "table", "record", "entry", "item",
+    "object", "entity", "model", "schema", "format",
+    "version", "edition", "plan", "package", "bundle",
+    "series", "catalog", "index", "registry", "library",
+    "archive", "store", "shop", "market", "center", "centre",
+    "house", "room",
+)
+# Greek/Latin prefixes: fused tail behind one is a lexical
+# compound (pseudocode, microcode, unicode).
+_FUSED_PREFIXES = (
+    "pseudo", "micro", "macro", "uni", "multi", "poly",
+    "hyper", "hypo", "anti", "pre", "post", "sub", "super",
+    "inter", "intra", "trans", "ultra", "mega", "mini",
+    "auto", "tele", "photo", "bio", "eco", "geo",
+)
+# Short fused subject heads (vpnkey, lankey, iotpsk kin);
+# longer fused heads refuse by length rule, no table.
+_FUSED_SUBJECT_HEADS = {
+    "vpn", "lan", "wan", "iot", "nas", "dvr", "usb", "api",
+    "ssh", "tls", "ssl", "gpg", "pgp", "sim", "nfc", "mac",
+    "dns", "dhcp", "ftp", "sip", "db", "ip",
 }
 # Lexicalized fused compounds whose tail is not a subject
 # (monkey / barcode kin, B2-R22 legal fused baseline).
@@ -405,8 +410,8 @@ _METADATA_TAILS = {
 _NAME_VOCAB = (_CORE_SUBJECTS | _CORE_TAIL_NOUNS
                | _SUBJECT_QUALIFIERS | _SUBJECT_PHRASE_TAILS
                | _DESCRIPTIVE_QUALIFIERS
-               | _SUBJECT_QUALIFIER_CONCEPTS
                | _KEY_ONLY_SUBJECT_QUALIFIERS
+               | _FUSED_SUBJECT_HEADS
                | _VALUE_CARRIERS | _METADATA_TAILS)
 _LEET = str.maketrans({"0": "o", "1": "i", "3": "e", "4": "a",
                        "5": "s", "7": "t", "8": "b", "@": "a",
@@ -476,6 +481,43 @@ def _name_tokens(key: str, camel: bool = True):
     return tokens
 
 
+def _descriptive_head(quals, tail: str) -> bool:
+    """Descriptive weak-tail head (B2-R23): closed concept
+    class, abstract morphology (shipment_code, booking_code,
+    inventory_code), or classification compound head
+    (playlist_code, warehouse_key). Credential heads never
+    pass on morphology; service-account heads pass code
+    only; every other qualifier refuses by default."""
+    if not quals:
+        return False
+    head = quals[0]
+    if any(t in _SUBJECT_QUALIFIERS or t in _CORE_SUBJECTS
+           or t in _CORE_TAIL_NOUNS for t in quals):
+        return False
+    if head in _KEY_ONLY_SUBJECT_QUALIFIERS:
+        return tail == "code"
+    if head in _DESCRIPTIVE_QUALIFIERS:
+        return True
+    if len(head) >= 6 and head.endswith(_DESCRIPTIVE_SUFFIXES):
+        # Morphology needs a credible stem: a -station
+        # compound (playstation) and a short-stem -ology
+        # brand (synology) are device/service names, not
+        # abstract nouns (operation, technology kin).
+        if head.endswith("station") and head != "station":
+            return False
+        if head.endswith(("ology", "graphy", "metry")) and \
+                len(head) < 10:
+            return False
+        return True
+    if len(head) >= 7 and head.endswith("ing"):
+        return True
+    if head in _DESCRIPTIVE_COMPOUND_HEADS or any(
+            head.endswith(h) and len(head) > len(h)
+            for h in _DESCRIPTIVE_COMPOUND_HEADS):
+        return True
+    return False
+
+
 def _subject_at(tokens, end):
     """True when tokens[:end] ends in a core credential subject:
     a core subject token, a core tail noun behind any qualifier,
@@ -498,17 +540,10 @@ def _subject_at(tokens, end):
     if end >= 2 and last in _SUBJECT_PHRASE_TAILS:
         quals = tokens[:end - 1]
         if last in ("key", "code"):
-            # Weak tail (B4-R22): refuse only behind a
-            # credential-domain qualifier concept anywhere
-            # before the tail (ethernet_key, wifi_ssid_key,
-            # router_admin_key); descriptive or novel
-            # qualifiers pass (response_code, license_key).
-            if any(t in _SUBJECT_QUALIFIER_CONCEPTS
-                   for t in quals):
-                return True
-            if last == "key" and any(
-                    t in _KEY_ONLY_SUBJECT_QUALIFIERS
-                    for t in quals):
+            # Weak tail (B2-R23): refuse by default behind
+            # any qualifier; pass only behind a descriptive
+            # head judged generatively. No concept table.
+            if not _descriptive_head(quals, last):
                 return True
         elif last == "signature":
             # Programming-construct signature passes
@@ -611,18 +646,36 @@ def _fused_subject_name(norm: str) -> bool:
                         for q in _SUBJECT_QUALIFIERS
                         if len(q) >= 4):
                     return True
-    # Fused phrase tail (B2-R22): the fused spelling carries
-    # no separator to mark a descriptive phrase, so a fused
-    # tail refuses at any head length from two letters
-    # (vpnkey, lankey, iotpsk, ethernetkey) unless the head
-    # is a descriptive concept (primarykey, housekey,
-    # promocode) or the whole form is a lexicalized compound
-    # (monkey, barcode, whiskey, turnkey).
+    # Fused phrase tail (B2-R22, B4-R23): refuses
+    # (vpnkey, ethernetkey, thermostatkey) unless the split
+    # is not word-credible -- lexicalized compound, prefix
+    # head, ck-digraph head (jockey, lackey), truncated
+    # descriptive stem (houskey), under three letters -- or
+    # the head is descriptive by the separated-name rule
+    # (primarykey, shipmentcode, playlistcode).
     if norm in _LEXICALIZED_FUSED:
         return False
     for tail in _SUBJECT_PHRASE_TAILS:
         if norm.endswith(tail) and len(norm) > len(tail):
             head = norm[:-len(tail)]
+            if tail in ("key", "code"):
+                if _descriptive_head([head], tail):
+                    return False
+                if head in _FUSED_PREFIXES or head.endswith("c"):
+                    return False
+                if head + "e" in _DESCRIPTIVE_QUALIFIERS:
+                    return False
+                if len(head) < 3:
+                    # vpkey kin: a vowelless two-letter head
+                    # is an acronym subject, not a word
+                    # fragment (decode / encode / opcode pass
+                    # on vowel or descriptive head).
+                    return not any(c in "aeiou" for c in head)
+                if len(head) == 3 and head not in \
+                        _FUSED_SUBJECT_HEADS and not any(
+                        c in "aeiou" for c in head):
+                    return False
+                return True
             if head in _DESCRIPTIVE_QUALIFIERS:
                 return False
             if len(head) >= 2:
@@ -1134,25 +1187,35 @@ def _word_like(token: str) -> bool:
     if len(alpha) >= 3 and not (
             len(parts) > 1 and all(
                 seg.islower() for seg in alpha)):
-        # Camel structure (B3/B4-R22): real-word segments
-        # carry common English bigrams; pronounceable random
-        # segments split word-shaped but their bigrams do
-        # not. One score for both directions, no dictionary.
+        # Camel n-gram structure (B4-R23): thresholds
+        # calibrated on legal vs syllable-random generation
+        # sets; long-segment real-word identifiers carry
+        # rare-letter words with dipping scores.
         bigrams = [seg.lower()[i:i + 2]
                    for seg in alpha if len(seg) >= 3
                    and not seg.isupper()
                    for i in range(len(seg) - 1)]
         bigram_hits = sum(b in _COMMON_BIGRAMS
                           for b in bigrams)
-        if bigrams and bigram_hits < 0.44 * len(bigrams):
-            return False
         trigrams = [seg.lower()[i:i + 3]
                     for seg in alpha if len(seg) >= 4
                     and not seg.isupper()
                     for i in range(len(seg) - 2)]
-        if trigrams and sum(t in _COMMON_TRIGRAMS
-                        for t in trigrams) \
-                < 0.15 * len(trigrams):
+        trigram_hits = sum(t in _COMMON_TRIGRAMS
+                           for t in trigrams)
+        # Long-segment identifiers (mean segment >= 6.5
+        # with an 8+ segment: visualizeJupyterNotebooks,
+        # photographZebraXylophone kin) carry rare-letter
+        # real words whose n-gram scores dip; short-segment
+        # pronounceable random camel keeps the strict pair.
+        long_segment = alpha_len / len(alpha) >= 6.5 and \
+            max(len(seg) for seg in alpha) >= 8
+        bigram_floor = 0.36 if long_segment else 0.44
+        trigram_floor = 0.05 if long_segment else 0.15
+        if bigrams and bigram_hits < bigram_floor * len(bigrams):
+            return False
+        if trigrams and trigram_hits < \
+                trigram_floor * len(trigrams):
             return False
     return True
 
@@ -1216,8 +1279,12 @@ def _strong_value_shape(text: str, mode: str) -> bool:
                 continue
             token = token.strip(".,;:()[]{}")
             segs = token.split(".")
+            # Short segments judge by joined length and
+            # entropy/word shape (B3-R23), no per-segment
+            # floor; legal dotted forms stay out by joined
+            # length or word shape in _high_entropy.
             if len(segs) < 2 or not all(
-                    8 <= len(seg) <= 40 and re.fullmatch(
+                    3 <= len(seg) <= 40 and re.fullmatch(
                         r"[A-Za-z0-9+/_\-]+", seg)
                     for seg in segs):
                 continue
