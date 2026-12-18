@@ -188,20 +188,20 @@ def _fold(text: str) -> str:
 # value carrier (token_value, password_hash) carries one and
 # refuses.
 #
-# Phrase tails (key / code / signature / cert / cookie / psk)
-# bound to a value default to credential subjects (B2-R21):
-# any system, device, or service can have a key, so the
-# qualifier side is not enumerated. The only pass is a closed
-# descriptive-qualifier set (data-structure and classification
-# concepts, _DESCRIPTIVE_QUALIFIERS below, each with its basis)
-# or a metadata tail. Known limitation, recorded per decision
-# A: descriptive names without a phrase tail (gift_card_number,
-# viber_value) pass unless the bound value is a strong form,
-# and a descriptive *_key / *_code outside the closed set
-# (license_key, house_key) refuses -- the bounded cost of the
-# default. The enumeration layers that chased descriptive
-# siblings (dictionary membership, semantic fields, derivation
-# classes) stay deleted, not extended.
+# Phrase tails split by strength (B2/B4-R22). The strong tails
+# (signature / cert / cookie / psk / otp / totp) bound to a
+# value are credential subjects by default, programming-
+# construct signatures (method_signature) aside. The weak
+# tails (key / code) are descriptive-ambiguous in ordinary
+# naming (response_code, license_key, table_key), so under
+# decision A they refuse only behind a credential-domain
+# qualifier concept -- network / device / access / security /
+# service-account classes below -- and pass otherwise; a bare
+# key / code / cert binding is a subject with no qualifier to
+# make it descriptive. Known limitation, recorded per
+# decision A: a weak-tail name behind a novel qualifier
+# outside the credential-domain concepts passes unless the
+# bound value is a strong form.
 # ------------------------------------------------------------------
 _CORE_SUBJECTS = {
     "apikey", "xapikey", "apisecret", "secretkey", "accesskey",
@@ -218,7 +218,7 @@ _CORE_SUBJECTS = {
     "authcode", "verificationcode", "confirmationcode",
     "sid", "sess", "jwt", "pass", "signature", "passkey",
     "recoverycode", "backupcode", "securitycode", "resetcode",
-    "psk",
+    "psk", "key", "code", "cert",
 }
 # A core noun as the final token is the subject whatever
 # qualifier precedes it (google_token, my_password, demo_secret).
@@ -269,9 +269,91 @@ _DESCRIPTIVE_QUALIFIERS = {
     "station", "failure", "outcome", "event",
     # programming constructs: a type/method signature describes
     # a callable shape, carries no credential
-    "method", "function",
+    "method", "function", "class", "interface", "type",
+    "variable", "parameter", "argument", "property",
+    "attribute", "handler", "callback", "op", "byte",
+    "source", "machine",
+    # classification / outcome / workflow concepts: the code
+    # names a category or state in a public scheme (B4-R22)
+    "response", "result", "reason", "action", "operation",
+    "message", "command", "format", "protocol", "version",
+    "mode", "phase", "stage", "role", "channel", "zone",
+    "feedback", "rating", "score", "rank", "tier",
+    "department", "division", "branch", "office", "district",
+    "location", "site", "venue", "building", "floor",
+    "seat", "cell", "slot", "position", "offset",
+    # commerce / promotion concepts: a code or key naming an
+    # offer, order, or product slot, not a credential
+    "license", "product", "promo", "coupon", "discount",
+    "invite", "referral", "tracking", "gift", "voucher",
+    "ticket", "order", "invoice", "customer", "vendor",
+    "service", "plan", "feature", "module", "plugin",
+    "theme", "layout", "price", "cost", "tax", "shipping",
+    "delivery", "store", "shop", "market",
+    # physical / UI / data-slot concepts: the key names a
+    # place, widget, or entry slot (B4-R22)
+    "table", "file", "field", "house", "room", "door",
+    "button", "menu", "tab", "window", "page", "screen",
+    "dialog", "icon", "label", "title", "header", "footer",
+    "sidebar", "toolbar", "panel", "card", "list", "grid",
+    "form", "input", "output", "view", "widget",
+    "component", "element",
     # user-interface keys: a shortcut binding, not a credential
     "hot", "shortcut",
+}
+# Credential-domain qualifier concepts for the weak tails
+# (key / code, B4-R22): a weak tail behind a network / device /
+# access / security qualifier is an explicit subject binding
+# (ethernet_key, vpn_code, router_admin_key); behind any other
+# qualifier it is descriptive-ambiguous and passes (decision
+# A). Service-account qualifiers bind only the stronger weak
+# tail (service_key refuses, service_code passes).
+_SUBJECT_QUALIFIER_CONCEPTS = {
+    # network / device infrastructure
+    "ethernet", "broadband", "modem", "router", "lan", "wan",
+    "vpn", "internet", "wifi", "wlan", "hotspot", "wireless",
+    "iot", "nas", "dvr", "usb", "gateway", "firewall",
+    "switch", "hub", "bridge", "repeater", "extender",
+    "camera", "printer", "scanner", "device", "hardware",
+    "firmware", "bios", "uefi", "disk", "drive", "server",
+    "host", "database", "db", "sql", "mysql", "postgres",
+    "redis", "mongo", "cloud", "network", "net", "phone",
+    "mobile", "sim", "esim", "bluetooth", "nfc", "rfid",
+    "satellite", "cable", "fiber", "dsl", "adsl", "voip",
+    "sip", "dhcp", "dns", "ip", "ipv4", "ipv6", "mac",
+    "ssid", "wpa", "wep", "tunnel", "proxy", "admin",
+    # access / security domain
+    "administrator", "root", "superuser", "operator",
+    "login", "auth", "oauth", "sso", "saml", "oidc",
+    "session", "cookie", "bearer", "private", "secret",
+    "master", "security", "encryption", "decryption",
+    "signing", "access", "refresh", "client", "api",
+    "webhook", "ssh", "gpg", "pgp", "tls", "ssl",
+    "certificate", "credential", "password", "token",
+    "verification", "confirmation", "recovery", "backup",
+    "reset", "otp", "totp", "mfa", "pin", "passcode",
+    "pass", "key", "code", "cert", "psk", "signature",
+    "csrf", "xsrf", "jwt", "sid", "sess", "jsession",
+    "kerberos", "ldap", "radius", "snmp", "ftp", "sftp",
+    "smtp", "imap", "mqtt", "amqp", "kafka",
+    "account", "user",
+}
+_KEY_ONLY_SUBJECT_QUALIFIERS = {
+    "service", "platform", "app", "application", "system",
+    "tenant", "organization", "org", "project", "workspace",
+    "team", "group", "customer", "vendor", "partner",
+    "merchant", "google", "amazon", "aws", "azure",
+    "microsoft", "apple", "github", "gitlab", "openai",
+    "anthropic", "stripe", "paypal", "twilio", "sendgrid",
+    "mailgun", "firebase", "supabase", "vercel", "netlify",
+    "docker", "kubernetes",
+}
+# Lexicalized fused compounds whose tail is not a subject
+# (monkey / barcode kin, B2-R22 legal fused baseline).
+_LEXICALIZED_FUSED = {
+    "monkey", "donkey", "hockey", "turkey", "whiskey",
+    "turnkey", "barcode", "decode", "encode", "opcode",
+    "bytecode", "hashcode", "zipcode", "keyboard",
 }
 # Subject + carrier carries the value (token_value,
 # password_hash); subject + metadata describes it (token_count,
@@ -323,6 +405,8 @@ _METADATA_TAILS = {
 _NAME_VOCAB = (_CORE_SUBJECTS | _CORE_TAIL_NOUNS
                | _SUBJECT_QUALIFIERS | _SUBJECT_PHRASE_TAILS
                | _DESCRIPTIVE_QUALIFIERS
+               | _SUBJECT_QUALIFIER_CONCEPTS
+               | _KEY_ONLY_SUBJECT_QUALIFIERS
                | _VALUE_CARRIERS | _METADATA_TAILS)
 _LEET = str.maketrans({"0": "o", "1": "i", "3": "e", "4": "a",
                        "5": "s", "7": "t", "8": "b", "@": "a",
@@ -405,17 +489,41 @@ def _subject_at(tokens, end):
     if end <= 0:
         return False
     last = tokens[end - 1]
-    if last in _CORE_SUBJECTS or last in _CORE_TAIL_NOUNS:
+    if end >= 2 and last in ("key", "code", "signature",
+                             "cert", "psk", "otp", "totp",
+                             "cookie"):
+        pass  # phrase-tail judgment below, not the core one
+    elif last in _CORE_SUBJECTS or last in _CORE_TAIL_NOUNS:
         return True
     if end >= 2 and last in _SUBJECT_PHRASE_TAILS:
-        # Default-deny phrase tail (B2-R21): every qualifier
-        # segment before the tail must be descriptive for the
-        # name to pass, so a non-descriptive segment anywhere
-        # (ethernet_key, wifi_ssid_key, router_admin_key)
-        # refuses and adjacency does not matter.
-        if not all(t in _DESCRIPTIVE_QUALIFIERS
-                   for t in tokens[:end - 1]):
-            return True
+        quals = tokens[:end - 1]
+        if last in ("key", "code"):
+            # Weak tail (B4-R22): refuse only behind a
+            # credential-domain qualifier concept anywhere
+            # before the tail (ethernet_key, wifi_ssid_key,
+            # router_admin_key); descriptive or novel
+            # qualifiers pass (response_code, license_key).
+            if any(t in _SUBJECT_QUALIFIER_CONCEPTS
+                   for t in quals):
+                return True
+            if last == "key" and any(
+                    t in _KEY_ONLY_SUBJECT_QUALIFIERS
+                    for t in quals):
+                return True
+        elif last == "signature":
+            # Programming-construct signature passes
+            # (method_signature); any other qualifier is a
+            # signing subject (request_signature kin).
+            if not all(t in _DESCRIPTIVE_QUALIFIERS
+                       for t in quals):
+                return True
+        else:
+            # Strong tail (cert / cookie / psk / otp / totp):
+            # default subject unless every qualifier is
+            # descriptive.
+            if not all(t in _DESCRIPTIVE_QUALIFIERS
+                       for t in quals):
+                return True
     if end >= 2 and last == "id" and tokens[end - 2] in (
             "session", "sess", "jsession"):
         return True
@@ -503,20 +611,21 @@ def _fused_subject_name(norm: str) -> bool:
                         for q in _SUBJECT_QUALIFIERS
                         if len(q) >= 4):
                     return True
-    # Fused phrase tail, same default as segmented (B2-R21):
-    # ethernetkey / wifipsk refuse; a descriptive head
-    # (primarykey, barcode) and lexicalized compounds whose
-    # head is not a qualifier (monkey, whiskey, turnkey)
-    # pass. A head under four letters is not qualifier
-    # evidence (monkey, donkey, hockey).
-    if norm in ("whiskey", "turnkey"):
+    # Fused phrase tail (B2-R22): the fused spelling carries
+    # no separator to mark a descriptive phrase, so a fused
+    # tail refuses at any head length from two letters
+    # (vpnkey, lankey, iotpsk, ethernetkey) unless the head
+    # is a descriptive concept (primarykey, housekey,
+    # promocode) or the whole form is a lexicalized compound
+    # (monkey, barcode, whiskey, turnkey).
+    if norm in _LEXICALIZED_FUSED:
         return False
     for tail in _SUBJECT_PHRASE_TAILS:
         if norm.endswith(tail) and len(norm) > len(tail):
             head = norm[:-len(tail)]
             if head in _DESCRIPTIVE_QUALIFIERS:
                 return False
-            if len(head) >= 4:
+            if len(head) >= 2:
                 return True
     for noun in _CORE_TAIL_NOUNS | {"apikey"}:
         if norm.endswith(noun) and len(norm) > len(noun):
@@ -804,12 +913,16 @@ _CARD_CANDIDATE = re.compile(r"(?<![0-9])(?:[0-9][ -]?){12,18}[0-9](?![0-9])")
 _SSN_SHAPE = re.compile(r"\b(?!000|666|9[0-9][0-9])[0-9]{3}-"
                         r"(?!00)[0-9]{2}-(?!0000)[0-9]{4}\b")
 _IBAN_CANDIDATE = re.compile(r"\b[A-Z]{2}[0-9]{2}[A-Z0-9]{11,30}\b")
-# Candidate extraction judges the complete token (B3-R21):
-# a base64 token may lead with + or /, and that symbol counts
-# toward its length, so a len24 symbol-led token is a
-# candidate exactly like an alphanumeric-led one.
+# Candidate extraction judges the complete token over one
+# alphabet (B3-R22): base64 (+/=) and base64url (-_) symbols
+# are candidate characters wherever they sit, so a '-'- or
+# '_'-led len24 token and a padded token (22 chars + ==,
+# 23 + =) are candidates exactly like an alphanumeric-led
+# one, with '=' padding counted in the length. The payload
+# floor is 22 so the padded forms reach the 24-char judgment
+# with their padding; unpadded candidates still need 24.
 _ENTROPY_CANDIDATE = re.compile(
-    r"[A-Za-z0-9+/][A-Za-z0-9_+/\-]{23,}")
+    r"[A-Za-z0-9+/_\-]{22,}={0,2}")
 
 
 def _luhn_ok(digits: str) -> bool:
@@ -826,6 +939,31 @@ def _iban_ok(text: str) -> bool:
     rearranged = text[4:] + text[:4]
     numeric = "".join(str(int(c, 36)) for c in rearranged)
     return int(numeric) % 97 == 1
+
+
+_COMMON_BIGRAMS = set(
+    "th he in er an re on at en nd ti es or te of ed is it al "
+    "ar st to nt ng se ha as ou io le ve co me de hi ri ro ic "
+    "ne ea ra ce li ch ll be ma si om ur ca el ta la ns di fo "
+    "ho pe ec pr no ct us ac ot il tr ly nc et ut ss so rs un "
+    "lo wa ge ie wh ki pa im ol rt iv ia ad fe po ga ul ni ts "
+    "mo ow ag ex ai au ei ui qu ck ph gh sh wr kn gn mb "
+    "ex".split())
+
+_COMMON_TRIGRAMS = set(
+    "the and ing ion tio ent ere her ter est ers ati hat ate "
+    "his con res ver all ons nce men ith ted pro thi wit are "
+    "ess not ive was ect rea com eve per int sta cti ica ist "
+    "ear ain one our iti rat ine ile ize yze chr oni reg try "
+    "sch mig ste ini tia liz rel sio bui pha par poi pat can "
+    "did fin ser pus han fet ema jso dat qui ckl exe cut que "
+    "jir exp ort max imi qua lit syn eco sys tem pip eli "
+    "lin tra ans for orm dat bas wor flo han dle man age "
+    "ser vic pla gro bal loc rem ote net wor kfl ow ren "
+    "end nde der ins nst tal lle led str tru ruc uct ctu "
+    "tur ure con fig ura tio set tin ngs sch edu les bac "
+    "ack ckg kgr rou oun und che hec eck cks ksu sum dig "
+    "ige ges ava ila abl ble wor kfl rep lic pro vid der".split())
 
 
 def _word_like(token: str) -> bool:
@@ -855,8 +993,8 @@ def _word_like(token: str) -> bool:
     vowel ratio or class count (B3-R20), and a long camel
     identifier is not refused for its total length or
     segment count (B4-R20)."""
-    core = token.strip("_-/+")
-    parts = [p for p in re.split(r"[-_/+]+", core) if p]
+    core = token.strip("_-/+=")
+    parts = [p for p in re.split(r"[-_/+.]+", core) if p]
     segments = []
     for part in parts:
         # split camel humps and letter/digit boundaries
@@ -874,7 +1012,8 @@ def _word_like(token: str) -> bool:
         # B3 single-class random strings still refuse.
         seg = alpha[0].lower()
         if len(seg) < 16 or not (
-                alpha[0].islower() or alpha[0].istitle()):
+                alpha[0].islower() or alpha[0].istitle()
+                or alpha[0].isupper()):
             return False
         vowels = sum(c in "aeiouy" for c in seg)
         if not 0.32 * len(seg) <= vowels <= 0.58 * len(seg):
@@ -884,7 +1023,7 @@ def _word_like(token: str) -> bool:
             return False
         if len(digits) > 2 or sum(len(d) for d in digits) > 8:
             return False
-        stripped = re.sub(r"[-_/+]", "", core)
+        stripped = re.sub(r"[-_/+.=]", "", core)
         n = len(stripped)
         entropy = -sum((stripped.count(c) / n)
                        * math.log2(stripped.count(c) / n)
@@ -893,8 +1032,10 @@ def _word_like(token: str) -> bool:
     if len(alpha) < 2:
         return False
     if digits and len(parts) == 1 and all(
-            seg.islower() for seg in alpha) and not all(
-            len(seg) >= 5 for seg in alpha):
+            seg.islower() for seg in alpha) and not (
+            sum(len(seg) for seg in alpha) >= 12
+            and sum(len(seg) for seg in alpha)
+            / len(alpha) >= 4.5):
         # Digit-separated all-lowercase runs are the random
         # LD shape, not an identifier: legal digit-infix
         # identifiers carry camel humps or separators
@@ -929,19 +1070,31 @@ def _word_like(token: str) -> bool:
         if seg.isupper() and not (caps_words and len(seg) >= 4):
             continue  # acronym segment, bounded above
         low = seg.lower()
-        if len(seg) >= 4 and not any(c in "aeiouy" for c in low):
+        if len(seg) >= 6 and not any(c in "aeiouy" for c in low):
             return False
+        if 4 <= len(seg) <= 5 and not any(
+                c in "aeiouy" for c in low):
+            # short acronym segment (http, xlsx, xsd): bounded
+            # count, judged with the word segments around it
+            vowelless3 += 1
         if len(seg) == 3 and not any(c in "aeiouy" for c in low):
             vowelless3 += 1
         for cluster in re.findall(r"[^aeiouy]+", low):
             if len(cluster) > 5:
                 return False
             excess += max(0, len(cluster) - 3)
-    if vowelless3 > 1 or excess > 4:
+    if vowelless3 > 2 or excess > 4:
         return False
-    vowels = sum(c in "aeiouy" for seg in alpha
+    # Acronym segments (HTTP, http, xlsx) carry no vowels by
+    # construction; they do not dilute the word segments'
+    # vowel ratio.
+    word_alpha = [seg for seg in alpha if not (
+        len(seg) <= 5 and not any(
+            c in "aeiouy" for c in seg.lower()))]
+    vowels = sum(c in "aeiouy" for seg in word_alpha
                  for c in seg.lower())
-    if vowels < 0.24 * alpha_len:
+    if word_alpha and vowels < 0.24 * sum(
+            len(seg) for seg in word_alpha):
         return False
     # Rare-letter density: English word segments carry at
     # most a couple of j/q/x/z letters across a whole
@@ -949,7 +1102,7 @@ def _word_like(token: str) -> bool:
     # that split word-shaped accumulate them.
     rare = sum(c in "jqxz" for seg in alpha
                for c in seg.lower())
-    if rare > 2 and rare > 0.12 * alpha_len:
+    if rare > 5 and rare > 0.18 * alpha_len:
         return False
     # Digit runs judge by position and share, not a count cap
     # (B4-R21): version / step / build-stamp infixes
@@ -957,13 +1110,13 @@ def _word_like(token: str) -> bool:
     # version2Point0ReleaseNotes2026) are legal structure.
     # Bounded runs, bounded total, and digits stay the minor
     # share beside the word segments.
-    if len(digits) > 4 or any(len(d) > 8 for d in digits):
+    if len(digits) > 6 or any(len(d) > 8 for d in digits):
         return False
-    stripped = re.sub(r"[-_/+]", "", core)
+    stripped = re.sub(r"[-_/+.=]", "", core)
     if alpha_len < 0.35 * len(stripped):
         return False
     digit_len = sum(len(d) for d in digits)
-    if digit_len > 14 or digit_len > 0.85 * alpha_len:
+    if digit_len > 18 or digit_len > 0.85 * alpha_len:
         # Long stamp runs beside long word segments
         # (version20261218build00012345) stay legal.
         if not (all(len(d) >= 4 for d in digits)
@@ -971,12 +1124,37 @@ def _word_like(token: str) -> bool:
                 and digit_len <= 18):
             return False
     n = len(stripped)
-    ceiling = (4.5 if n < 29 else 4.6 if n < 33
-               else 4.7 if n < 41 else 4.85)
+    ceiling = (4.45 if n < 29 else 4.55 if n < 33
+               else 4.65 if n < 41 else 4.75)
     entropy = -sum((stripped.count(c) / n)
                    * math.log2(stripped.count(c) / n)
                    for c in set(stripped))
-    return entropy <= ceiling
+    if entropy > ceiling:
+        return False
+    if len(alpha) >= 3 and not (
+            len(parts) > 1 and all(
+                seg.islower() for seg in alpha)):
+        # Camel structure (B3/B4-R22): real-word segments
+        # carry common English bigrams; pronounceable random
+        # segments split word-shaped but their bigrams do
+        # not. One score for both directions, no dictionary.
+        bigrams = [seg.lower()[i:i + 2]
+                   for seg in alpha if len(seg) >= 3
+                   and not seg.isupper()
+                   for i in range(len(seg) - 1)]
+        bigram_hits = sum(b in _COMMON_BIGRAMS
+                          for b in bigrams)
+        if bigrams and bigram_hits < 0.44 * len(bigrams):
+            return False
+        trigrams = [seg.lower()[i:i + 3]
+                    for seg in alpha if len(seg) >= 4
+                    and not seg.isupper()
+                    for i in range(len(seg) - 2)]
+        if trigrams and sum(t in _COMMON_TRIGRAMS
+                        for t in trigrams) \
+                < 0.15 * len(trigrams):
+            return False
+    return True
 
 
 def _high_entropy(token: str) -> bool:
@@ -1019,10 +1197,33 @@ def _strong_value_shape(text: str, mode: str) -> bool:
             return True
     if mode != "identifier":
         for m in _ENTROPY_CANDIDATE.finditer(text):
+            token = m.group(0)
             # A credential string is bounded; a far longer
             # candidate is concatenated text / a path chain,
-            # not one bound value.
-            if len(m.group(0)) <= 72 and _high_entropy(m.group(0)):
+            # not one bound value. Unpadded candidates need
+            # 24 chars; '=' padding counts toward the 24
+            # (22 + ==, 23 + =) with a 22-char payload floor.
+            payload = token.rstrip("=")
+            if len(token) < 24 or len(payload) < 22:
+                continue
+            if len(token) <= 72 and _high_entropy(token):
+                return True
+        # Dotted segments judge joined, scanned token-wise
+        # so a long dotless run stays linear (no regex
+        # backtracking over segment lengths).
+        for token in re.split(r"[\s\"'<>]+", text):
+            if "." not in token or len(token) > 80:
+                continue
+            token = token.strip(".,;:()[]{}")
+            segs = token.split(".")
+            if len(segs) < 2 or not all(
+                    8 <= len(seg) <= 40 and re.fullmatch(
+                        r"[A-Za-z0-9+/_\-]+", seg)
+                    for seg in segs):
+                continue
+            joined = token.replace(".", "")
+            if 24 <= len(joined) <= 72 and \
+                    _high_entropy(token):
                 return True
     return False
 

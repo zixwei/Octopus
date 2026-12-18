@@ -1361,12 +1361,11 @@ def test_decision_a_explicit_binding_blocks():
 
 
 def test_decision_a_descriptive_ambiguity_passes_recorded():
-    # Round-8 FAIL B1-B5 named variants under B2-R21: a
-    # phrase tail (code/key) bound to a value defaults to a
-    # credential subject whatever the descriptive head, so
-    # these refuse; the same heads with a non-phrase tail
-    # (value) and B5 number compounds pass with ordinary
-    # values. B2 loanwords pass as value heads too.
+    # Round-8 B1-B5 heads under B4-R22: weak tails (code/key)
+    # behind descriptive or novel qualifiers are descriptive-
+    # ambiguous and pass with ordinary values (decision A);
+    # only credential-domain qualifiers refuse. B5 number
+    # compounds pass too.
     heads = (
         # B1 vendor / derived proper names
         "viber", "grammarly", "feedly", "matrix", "cisco", "ibm",
@@ -1397,11 +1396,9 @@ def test_decision_a_descriptive_ambiguity_passes_recorded():
     good = []
     bad = []
     for head in heads:
-        for tail in ("code", "key"):
-            bad.append(manifest(
+        for tail in ("code", "key", "value"):
+            good.append(manifest(
                 description=f"{head}_{tail}=ordinaryvalue"))
-        good.append(manifest(
-            description=f"{head}_value=ordinaryvalue"))
     # B5 payment / identity compounds with ordinary values
     for name in ("gift_card_number", "membership_card_number",
                  "loyalty_card_number", "library_card_number",
@@ -1429,11 +1426,11 @@ def test_decision_a_descriptive_ambiguity_passes_recorded():
 
 def test_decision_a_generative_sibling_sweep():
     # Generated siblings, not named lists: descriptive heads
-    # from several fields x non-phrase carriers (number /
-    # value / id) pass with ordinary values, x phrase tails
-    # (code / key) refuse by default (B2-R21); the subject
-    # grammar (qualifier x noun, head x core noun) refuses;
-    # descriptive names with strong values refuse.
+    # from several fields x carriers (code / key / number /
+    # value / id) pass with ordinary values (B4-R22 weak-tail
+    # descriptive ambiguity); the subject grammar (qualifier
+    # x noun, head x core noun) refuses; descriptive names
+    # with strong values refuse.
     fields = {
         "vendor": ("acme", "globex", "initech", "umbrella",
                    "stark", "wayne", "wonka", "oscorp"),
@@ -1450,9 +1447,7 @@ def test_decision_a_generative_sibling_sweep():
     for heads in fields.values():
         for head in heads:
             for carrier in carriers:
-                target = bad if carrier in ("code", "key") \
-                    else good
-                target.append(manifest(
+                good.append(manifest(
                     description=f"{head}_{carrier}=ordinaryvalue"))
     qualifiers = ("api", "access", "refresh", "session", "auth",
                   "bearer", "csrf", "verification", "confirmation",
@@ -1810,3 +1805,153 @@ def test_decision_a_round11_phrase_entropy_word_matrix():
     start = time.time()
     assert ok(manifest(futureField="A" * 60000))
     assert time.time() - start < 0.5
+
+
+def test_decision_a_round12_fused_candidate_descriptive_matrix():
+    # wuse FAIL 6418659543 / list 7854434781, B2/B3/B4-R22:
+    # short fused + bare tails, complete-token candidate
+    # alphabet, descriptive concept classes pass.
+    import itertools
+    import random
+    import string
+
+    from app.plugins import PluginError, validate_manifest
+
+    def ok(m):
+        try:
+            validate_manifest(m)
+            return True
+        except PluginError:
+            return False
+
+    v = "ordinaryvalue123"
+
+    def paths(name):
+        return (
+            manifest(description=f"{name}={v}"),
+            manifest(futureField={"deep": {name: v}}),
+            manifest(homepage=(
+                f"https://example.test/x?{name}={v}")),
+            manifest(hooks={"Stop": [{
+                "command": f"run --{name}={v}"}]}),
+        )
+
+    # B2-R22: fused head length 2-8 x tail x path, bare tails
+    heads = ("vp", "vpn", "lan", "iot", "nas", "dvr", "usb",
+             "wifi", "router", "ethernet", "gateway", "admin")
+    for head, tail in itertools.product(
+            heads, ("key", "psk", "code", "cert", "token",
+                    "secret")):
+        for m in paths(head + tail):
+            assert not ok(m), head + tail
+    for name in ("key", "code", "cert"):
+        for m in paths(name):
+            assert not ok(m), name
+    for name in ("primarykey", "barcode", "monkey", "donkey",
+                 "hockey", "whiskey", "turnkey", "housekey",
+                 "filekey", "promocode", "zipcode", "opcode"):
+        assert ok(manifest(description=f"{name}={v}")), name
+    # B4-R22: descriptive concept classes x weak tail x path
+    descriptive = (
+        "response_code", "result_code", "reason_code",
+        "action_code", "operation_code", "message_code",
+        "command_code", "menu_code", "page_code",
+        "format_code", "protocol_code", "version_code",
+        "mode_code", "phase_code", "stage_code", "role_code",
+        "channel_code", "zone_code", "table_key", "file_key",
+        "field_key", "license_key", "product_key", "house_key",
+        "room_key", "door_key", "promo_code", "coupon_code",
+        "discount_code", "invite_code", "referral_code",
+        "tracking_code", "gift_code", "voucher_code",
+        "ticket_code", "order_code", "invoice_code",
+        "customer_code", "vendor_code", "product_code",
+        "service_code", "plan_code", "feature_code",
+        "module_code", "plugin_code", "theme_code",
+        "layout_code", "screen_code", "dialog_code",
+        "button_key", "menu_key", "tab_key", "window_key",
+        "method_signature", "function_signature",
+        # author holdout siblings of the same concept classes
+        "feedback_code", "rating_code", "priority_code",
+        "severity_code", "currency_code", "country_code",
+        "icon_key", "panel_key", "widget_key", "column_key",
+        "index_key", "cache_key", "primary_key",
+    )
+    for name in descriptive:
+        for m in paths(name):
+            assert ok(m), name
+    # subject concept classes still refuse both weak tails
+    for qual in ("ethernet", "broadband", "modem", "router",
+                 "lan", "wan", "vpn", "internet", "gateway",
+                 "firewall", "server", "device", "admin",
+                 "account", "database", "cloud", "camera"):
+        for tail in ("key", "code"):
+            assert not ok(manifest(
+                description=f"{qual}_{tail}={v}")), qual
+    # B3-R22: symbol-led / padded / dotted candidates
+    rng = random.Random(32222)
+    b64 = string.ascii_letters + string.digits + "+/"
+    url = string.ascii_letters + string.digits + "-_"
+    gens = (
+        lambda: "-" + "".join(rng.choice(url)
+                              for _ in range(23)),
+        lambda: "_" + "".join(rng.choice(url)
+                              for _ in range(23)),
+        lambda: "".join(rng.choice(b64)
+                        for _ in range(22)) + "==",
+        lambda: "".join(rng.choice(b64)
+                        for _ in range(23)) + "=",
+        lambda: ("".join(rng.choice(
+            string.ascii_letters + string.digits)
+            for _ in range(12)) + "." + "".join(rng.choice(
+                string.ascii_letters + string.digits)
+                for _ in range(12))),
+    )
+    for gen in gens:
+        for _ in range(60):
+            value = gen()
+            assert not ok(manifest(
+                description=f"note {value} end")), value
+    # B3/B4-R22: random camel digit-infix refuses, fresh
+    # legal identifiers pass, same run
+    cons = "bcdfghjklmnpqrstvwxz"
+    escapes = 0
+    total = 0
+    for _ in range(300):
+        parts = []
+        for _ in range(rng.choice([3, 4])):
+            seg = "".join(rng.choice(cons) + rng.choice("aeiou")
+                          for _ in range(rng.randint(2, 3)))
+            if rng.random() < 0.5:
+                seg += rng.choice(cons)
+            parts.append(seg)
+        ident = (parts[0] + str(rng.randint(0, 99))
+                 + "".join(p.capitalize() for p in parts[1:])
+                 + rng.choice(["", "2026"]))
+        if len(ident) >= 24:
+            total += 1
+            escapes += ok(manifest(
+                description=f"see {ident} here"))
+    assert escapes <= max(2, total // 20), (escapes, total)
+    for ident in (
+            "quicklyExportJsonData2026",
+            "maximizeJpegQualityForExport2026",
+            "executeQueryForXlsxExport2026",
+            "synchronizeJiraExportQueue2026",
+            "exportJsonSchemaForXsd2026",
+            "INTERNATIONALIZATION2026",
+            "migration2026step1initialize2026",
+            "phase1Step2Stage3Part4Release2026",
+            "phase1Step2Stage3Part4Level5Release2026",
+            "version2Point0Build20261218Patch3Release2026",
+            "build20261218Release2026Candidate1Final2026",
+            "http2ServerPushHandler2026",
+            "fetchHTTP2ServerPush2026"):
+        assert ok(manifest(
+            description=f"see {ident} here")), ident
+    for text in (
+            "see src/components/UserProfileSettingsPanel here",
+            "see /usr/local/bin/octopus-plugin-host here",
+            "version 1.2.3 released",
+            "background_update_scheduler_2026",
+            "file name octopus-plugin-host-linux-x64.tar.gz"):
+        assert ok(manifest(description=text)), text
