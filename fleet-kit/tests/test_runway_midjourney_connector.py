@@ -27,17 +27,20 @@ pin. The false-claim blacklist runs with only verbatim legal
 lines scrubbed out: no negation-window exemption.
 
 Template scan (review 6397878550 B4-1..B4-5, 6400651598
-B4-3-R/B4-5-R, 6408852994 B4-3-R1-R1/B4-5-R2-R1): one
+B4-3-R/B4-5-R, 6408852994 B4-3-R1-R1/B4-5-R2-R1,
+6409417382 B4-3-R1-R1-R1/B4-5-R2-R1-R1/R2): one
 composed pipeline -- escape-family normalisation (percent /
 HTML / full JSON escape family incl. whitespace escapes /
 brace-escape / hex-escape / U-escape, every spelling folded
 to its codepoint and classified separator-or-letter once by
 _is_separator_char, separator escapes through every layer to
 fixpoint, letter mentions literal in every spelling),
-segment-boundary cover for long targets (a match inside a
-longer vowel-bearing word segment -- valid / pyramid journey
--- is that word's tail, not a token; segment-start and
-vowel-less-prefix matches still block),
+segment-structural cover for long targets (a match crossing
+the id|journey seam out of a whole ordinary-word segment --
+valid / pyramid / hybrid / braid journey -- or glued as
+legal-segment + journey, is that word's tail, not a token;
+junk-attached segments, segment-start matches and glued
+literal midjourney still block, uniformly in every view),
 category-driven wildcard compact (all L*/M*/non-ASCII N*,
 Han-range exemption), wildcard budgets (mj zero, long targets
 at most three) with separator-segment anchoring, split-stream
@@ -359,8 +362,13 @@ _ESCAPED_BACKSLASH = "\ue000"
 # per-spelling or per-codepoint separator list exists anywhere
 # below: whether a decoded character is a separator is decided
 # once, by class, in _is_separator_char.
+# Brace escapes take any digit count (B4-3-R1-R1-R1): a JS
+# consumer reads \\u{0000006d} as m (leading zeros, value
+# <= 0x10FFFF), so the spelling's digit length is not
+# enumerated here either -- any count folds to its codepoint,
+# and only the value bound keeps \\u{110000} literal.
 _ESCAPE_RE = re.compile(
-    r"\\\\|\\u\{([0-9a-fA-F]{1,6})\}|\\u([0-9a-fA-F]{4})"
+    r"\\\\|\\u\{([0-9a-fA-F]+)\}|\\u([0-9a-fA-F]{4})"
     r'|\\x([0-9a-fA-F]{2})|\\U([0-9a-fA-F]{8})'
     r'|\\(["\\/bfnrtv])'
 )
@@ -376,9 +384,21 @@ _JSON_ESCAPES = {
 # The escape spelling that may follow an escaped backslash
 # (the second layer): same families as _ESCAPE_RE, anchored.
 _ESCAPE_SPELLING_RE = re.compile(
-    r"u\{([0-9a-fA-F]{1,6})\}|u([0-9a-fA-F]{4})"
+    r"u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})"
     r"|x([0-9a-fA-F]{2})|U([0-9a-fA-F]{8})"
 )
+
+
+def _escape_codepoint(digits):
+    """Codepoint of an escape spelling's hex digits, any
+    digit count: leading zeros are stripped before the int
+    parse, so a 20-digit (or longer) brace spelling folds
+    exactly like its short form and an over-range value
+    stays over-range instead of overflowing the parse."""
+    stripped = digits.lstrip("0") or "0"
+    if len(stripped) > 6:
+        return 0x110000
+    return int(stripped, 16)
 
 
 def _is_separator_char(ch):
@@ -423,8 +443,8 @@ def _decode_escapes(text):
                 return "\\"
             spelling = _ESCAPE_SPELLING_RE.match(rest)
             if spelling:
-                code = int(
-                    next(g for g in spelling.groups() if g), 16
+                code = _escape_codepoint(
+                    next(g for g in spelling.groups() if g)
                 )
                 if code <= 0x10FFFF and _is_separator_char(
                     chr(code)
@@ -436,7 +456,9 @@ def _decode_escapes(text):
             return _ESCAPED_BACKSLASH
         if match.group(5):
             return _JSON_ESCAPES[match.group(5)]
-        code = int(next(g for g in match.groups()[:4] if g), 16)
+        code = _escape_codepoint(
+            next(g for g in match.groups()[:4] if g)
+        )
         return chr(code) if code <= 0x10FFFF else match.group(0)
 
     decoded = _ESCAPE_RE.sub(repl, text)
@@ -938,39 +960,196 @@ def _match_at(compact, i, target, j, wild=0, boundaries=None,
     )
 
 
-def _segment_covered(view, s, target, boundaries, seg_offsets):
-    """Segment-boundary cover for long targets (B4-5-R2-R1):
-    a match that starts inside a longer alphabetic segment is
-    covered by that segment -- it is the tail of an ordinary
-    word, not a token -- when the segment prefix before the
-    match is alphabetic, vowel-bearing, and either at least
-    two letters (valid / pyramid / invalid journey, glued
-    invalidjourney) or a single vowel letter whose match
-    crosses whitespace into the next segment (amid journey).
-    A match at a segment start (standalone idjourney), after
-    a vowel-less prefix (xmidjourney, xmid journey,
-    xidjourney) or after a non-alphabetic prefix is not
-    covered and still blocks. One rule, applied uniformly to
-    the plain, leet, rot13, rn-folded, mixed-transform and
-    decoded views: the prefix is read from the view itself,
-    so a transformed view is judged in its own spelling."""
-    if len(target) <= 2 or not seg_offsets:
+# Ordinary word segments whose tail is the id|journey seam
+# (B4-5-R2-R1-R1/R2): the pinned -id/-aid/-oid word family.
+# Cover is decided on the whole segment against this set --
+# never on a prefix heuristic, which cannot tell an ordinary
+# word tail (valid / hybrid / braid journey) from junk glued
+# to the token (abmidjourney, validmidjourney, themidjourney).
+_LEGAL_ID_SEGMENTS = frozenset((
+    "valid", "rapid", "solid", "timid", "pyramid", "amid",
+    "humid", "stupid", "lucid", "vivid", "candid", "squalid",
+    "invalid", "acid", "placid", "torrid", "florid", "morbid",
+    "sordid", "tepid", "vapid", "rigid", "frigid", "pallid",
+    "orchid", "hybrid", "squid", "braid", "plaid", "afraid",
+    "mermaid", "aid", "eid", "oid",
+    # Same family, extended: common -id/-aid/-oid words.
+    "kid", "bid", "did", "hid", "lid", "rid", "grid", "slid",
+    "skid", "quid", "void", "paid", "said", "laid", "druid",
+    "fluid", "splendid", "horrid", "intrepid", "insipid",
+    "limpid", "rancid", "fetid", "putrid", "turbid", "languid",
+    "pellucid", "android", "humanoid", "paranoid", "asteroid",
+    "devoid", "avoid", "cuboid", "ovoid", "rhomboid",
+    "trapezoid", "celluloid", "overpaid", "underpaid",
+    "unpaid", "repaid", "prepaid", "mislaid", "inlaid",
+    "overlaid", "unafraid", "handmaid", "milkmaid",
+    "bridesmaid",
+))
+
+
+_SEGMENT_WORD_CACHE = {}
+
+
+def _segment_matches_word(segment, word):
+    """Whole segment equals word under one coherent fold --
+    plain, leet, rot13 or leet+rot13, the same four views
+    _mj_token_present scans (v4lid -> valid, hybr1d ->
+    hybrid, npvq -> acid, wbhearl -> journey) -- so cover
+    is uniform across views. Per-character mixed folds do
+    not earn cover: xid is not kid, however its letters
+    close individually. Wildcard (unknown script)
+    characters never match: an unknown-script segment is
+    not an ordinary word segment."""
+    key = (segment, word)
+    if key not in _SEGMENT_WORD_CACHE:
+        result = False
+        if len(segment) == len(word) and _WILDCARD not in segment:
+            for leet in (False, True):
+                for rot in (False, True):
+                    view = segment
+                    if leet:
+                        view = view.translate(_LEET)
+                    if rot:
+                        view = codecs.decode(view, "rot13")
+                    if view == word:
+                        result = True
+        _SEGMENT_WORD_CACHE[key] = result
+    return _SEGMENT_WORD_CACHE[key]
+
+
+_LEGAL_SEGMENT_CACHE = {}
+
+
+def _legal_segment(segment):
+    if segment not in _LEGAL_SEGMENT_CACHE:
+        _LEGAL_SEGMENT_CACHE[segment] = any(
+            _segment_matches_word(segment, word)
+            for word in _LEGAL_ID_SEGMENTS
+            if len(word) == len(segment)
+        )
+    return _LEGAL_SEGMENT_CACHE[segment]
+
+
+def _segment_covered(view, s, target, boundaries, seg_offsets,
+                     seg_texts=None):
+    """Segment-structural cover for long targets
+    (B4-5-R2-R1-R1/R2), one predicate on the original
+    segment structure (seg_texts / seg_offsets / boundaries),
+    applied identically to plain, leet, rot13, rn-folded,
+    mixed-transform and decoded views -- never on the
+    transformed view's spelling, whose prefix reads as junk
+    (rot13 acid, leet v4lid, rn-shifted braid) or as a word
+    (junk prefix ab / the / valid glued to the token).
+
+    Covered iff either:
+    - seam crossing: the match starts inside a whole
+      ordinary-word segment (_LEGAL_ID_SEGMENTS under
+      leet/confusable folds), crosses that segment's end
+      (the id|journey seam) and the next segment is exactly
+      journey(s) -- valid / hybrid / braid / acid journey,
+      caps, embedded, LF/tab/hyphen split, filename and
+      template forms, in every view; or
+    - glued: the whole segment splits as legal-segment +
+      journey(s) and the match is the idjourney tail of that
+      split (invalidjourney, hybridjourney, aidjourney), or
+      a mixed-transform artefact inside the legal part with
+      no literal midjourney in any coherent fold
+      (braidjourney, where ra reads as m).
+    Never covered: a segment-start match (standalone
+    idjourney / id journey), a junk-attached segment
+    (abmidjourney, validmidjourney, themidjourney,
+    xmidjourney, emidjourney -- the segment as a whole is
+    not an ordinary word), a glued literal midjourney
+    (amidjourney, pyramidjourney, timidjourney), and a
+    glued idjourney starting after exactly two letters
+    (acidjourney = ac + idjourney, the pinned two-letter
+    junk-prefix caliber; spaced acid journey is covered by
+    the seam rule above)."""
+    if len(target) <= 2 or not seg_offsets or not seg_texts:
         return False
+    if s < 0 or s >= len(seg_offsets):
+        return False
+    # A mixed-transform match may start one character before
+    # the legal segment, where an ea/rn pair borrows the last
+    # letter of the preceding word (the aid journey: e+a
+    # reads as m; rot13 gur nvq wbhearl likewise). If the
+    # match crosses the legal segment's id|journey seam, it
+    # is that phrase's tail, not a token.
+    if boundaries and seg_texts:
+        for seam in range(
+            s + 1, min(len(seg_texts), s + len(target) + 2)
+        ):
+            if (
+                seam < len(boundaries)
+                and boundaries[seam]
+                and seg_offsets[seam] == 0
+                and _legal_segment(seg_texts[seam - 1])
+                and s >= seam - len(seg_texts[seam - 1]) - 1
+                and (
+                    _segment_matches_word(
+                        seg_texts[seam], "journey"
+                    )
+                    or _segment_matches_word(
+                        seg_texts[seam], "journeys"
+                    )
+                )
+            ):
+                return True
     offset = seg_offsets[s]
     if offset <= 0:
         return False
-    prefix = view[s - offset:s]
-    if not prefix.isalpha():
-        return False
-    if not any(ch in "aeiou" for ch in prefix):
-        return False
-    if len(prefix) >= 2:
+    segment = seg_texts[s]
+    seg_start = s - offset
+    seg_end = seg_start + len(segment)
+    # Seam crossing into a journey(s) segment.
+    if (
+        seg_end < len(seg_texts)
+        and boundaries
+        and seg_end < len(boundaries)
+        and boundaries[seg_end]
+        and seg_offsets[seg_end] == 0
+        and s < seg_end <= s + len(target)
+        and _legal_segment(segment)
+        and (
+            _segment_matches_word(seg_texts[seg_end], "journey")
+            or _segment_matches_word(
+                seg_texts[seg_end], "journeys"
+            )
+        )
+    ):
         return True
-    return bool(boundaries) and any(
-        kind == 2
-        for kind in boundaries[s + 1:s + len(target)]
-    )
-
+    # Glued legal-segment + journey(s) in one segment.
+    for suffix in ("journey", "journeys"):
+        legal_len = len(segment) - len(suffix)
+        if legal_len <= 0:
+            continue
+        if not _segment_matches_word(
+            segment[legal_len:], suffix
+        ):
+            continue
+        if not _legal_segment(segment[:legal_len]):
+            continue
+        if target == "idjourney":
+            # The id tail of the split, except the pinned
+            # two-letter junk-prefix form (acidjourney).
+            return offset == legal_len - 2 and offset != 2
+        if target == "midjourney":
+            # Only a mixed-transform artefact inside the
+            # legal part (braidjourney); a literal glued
+            # midjourney in any coherent fold still blocks.
+            if offset >= legal_len:
+                return False
+            for leet in (False, True):
+                for rot in (False, True):
+                    folded = segment
+                    if leet:
+                        folded = folded.translate(_LEET)
+                    if rot:
+                        folded = codecs.decode(folded, "rot13")
+                    if "midjourney" in folded:
+                        return False
+            return True
+    return False
 
 def _contains_pattern(view, target, start=None, boundaries=None,
                       seg_texts=None, seg_offsets=None,
@@ -998,8 +1177,16 @@ def _contains_pattern(view, target, start=None, boundaries=None,
             # Direct plain mj and decoded-payload mj keep
             # substring matching (mjy, amj, xmjy block).
             return False
+        wild = 0
+        for k in range(len(target)):
+            if view[s + k] == _WILDCARD:
+                wild += 1
+            elif view[s + k] != target[k]:
+                return False
+        if wild > budget:
+            return False
         if _segment_covered(
-            view, s, target, boundaries, seg_offsets
+            view, s, target, boundaries, seg_offsets, seg_texts
         ):
             # Tail of an ordinary word segment (valid journey):
             # not a token, in any view, strict or not.
@@ -1047,13 +1234,7 @@ def _contains_pattern(view, target, start=None, boundaries=None,
                 ):
                     # Exact plain word phrase: not a token.
                     return False
-        wild = 0
-        for k in range(len(target)):
-            if view[s + k] == _WILDCARD:
-                wild += 1
-            elif view[s + k] != target[k]:
-                return False
-        return wild <= budget
+        return True
 
     return any(ok(s) for s in starts)
 
@@ -1126,12 +1307,13 @@ def _mj_token_present(compact, targets=("midjourney", "idjourney", "mj"),
     return any(
         _match_at(compact, start, target, 0,
                   boundaries=boundaries, strict=strict)
+        and not _segment_covered(
+            compact, start, target, boundaries, seg_offsets,
+            seg_texts,
+        )
         for target in targets
         if len(target) > 2
         for start in range(len(compact))
-        if not _segment_covered(
-            compact, start, target, boundaries, seg_offsets
-        )
     )
 
 
@@ -1200,10 +1382,26 @@ def _decoded_candidates(text):
     registered residual. Standard and urlsafe alphabets both
     count, each also as split streams. Every base64 candidate
     must pass the token-shape plausibility criterion above
-    (B4-5-R2); hex is canonical by construction."""
-    seen = set()
+    (B4-5-R2); hex is canonical by construction.
+
+    Yields (decoded, inherited_cover, source_group_tuples):
+    a fragment candidate
+    that is a proper suffix of a longer candidate from the
+    same stream (same variant, same end group, earlier start
+    group) inherits that longer candidate's segment cover
+    when the longer candidate itself carries no token
+    (B4-5-R2-R1-R2: split-base64 of valid journey yields the
+    fragment id journey, which loses its segment context and
+    must not false-block, while a standalone id journey
+    encoding in the same text is a separate occurrence and
+    still blocks). Provenance is tracked per occurrence; a
+    decoded string is inherited only if every occurrence of
+    it is such a fragment."""
+    occurrences = []
     normalized_once = _normalize(text)
-    for variant in (text, codecs.decode(normalized_once, "rot13")):
+    for variant_index, variant in enumerate(
+        (text, codecs.decode(normalized_once, "rot13"))
+    ):
         normalized = _normalize(variant)
         # A backslash escape spelling still present after
         # normalisation is a doubly-escaped mention (the
@@ -1237,7 +1435,9 @@ def _decoded_candidates(text):
             [g for g in re.split(r"[^0-9a-fA-F]+", hex_text) if g],
             "hex", False,
         ))
-        for groups, kind, urlsafe in streams:
+        for stream_index, (groups, kind, urlsafe) in enumerate(
+            streams
+        ):
             for i in range(len(groups)):
                 acc = ""
                 for j in range(i, len(groups)):
@@ -1281,9 +1481,10 @@ def _decoded_candidates(text):
                         continue
                     if not _is_text_candidate(decoded):
                         continue
-                    if decoded not in seen:
-                        seen.add(decoded)
-                        yield decoded
+                    occurrences.append(
+                        (decoded, variant_index, stream_index, i, j,
+                         tuple(groups[i:j + 1]))
+                    )
         # Urlsafe / hyphen-underscore tokens as single units,
         # down to the 3-character unpadded mj form (bWo),
         # forgiving on leading/extra padding.
@@ -1302,9 +1503,123 @@ def _decoded_candidates(text):
                 decoded = blob.decode("utf-8")
             except (binascii.Error, ValueError, UnicodeDecodeError):
                 continue
-            if _is_text_candidate(decoded) and decoded not in seen:
-                seen.add(decoded)
-                yield decoded
+            if _is_text_candidate(decoded):
+                # Single-token occurrence: no stream provenance,
+                # never an inherited fragment.
+                occurrences.append(
+                    (decoded, -1, -1, -1, -1, (token,))
+                )
+
+
+    _direct_cache = {}
+
+    def _direct_token(decoded):
+        if decoded not in _direct_cache:
+            _, compact, boundaries, seg_texts, seg_offsets = (
+                _mj_compact(decoded)
+            )
+            _direct_cache[decoded] = _mj_token_present(
+                compact, boundaries=boundaries,
+                seg_texts=seg_texts, seg_offsets=seg_offsets,
+                strict=True,
+            )
+        return _direct_cache[decoded]
+
+    by_stream_end = {}
+    for other, o_variant, o_stream, o_i, o_j, _g in occurrences:
+        if o_variant >= 0:
+            by_stream_end.setdefault(
+                (o_variant, o_stream, o_j), []
+            ).append((o_i, other))
+    inherited = {}
+    sources = {}
+    for (decoded, variant_index, stream_index, i, j,
+         source_groups) in occurrences:
+        sources.setdefault(decoded, []).append(source_groups)
+        frag_inherited = False
+        if variant_index >= 0:
+            for o_i, other in by_stream_end.get(
+                (variant_index, stream_index, j), ()
+            ):
+                if (
+                    o_i < i
+                    and len(other) > len(decoded)
+                    and other.endswith(decoded)
+                    and not _direct_token(other)
+                ):
+                    frag_inherited = True
+                    break
+        # Inherited only if every occurrence is a fragment.
+        inherited[decoded] = (
+            inherited.get(decoded, True) and frag_inherited
+        )
+    for decoded, is_inherited in inherited.items():
+        yield decoded, is_inherited, sources[decoded]
+
+
+def _encoding_masked_view(compact, boundaries, seg_texts,
+                          seg_offsets, candidates):
+    """Mask compact segments that are exactly the source
+    groups of a decoded candidate carrying no token, so a
+    spurious transformed hit inside an encoding group (the
+    zwlk first group of split-base64 eid journey, reading
+    as rot13 mj) does not false-block the legal phrase it
+    encodes. Segments containing a literal mj / midjourney /
+    idjourney substring are never masked, and only a
+    consecutive segment sequence matching one candidate's
+    source groups in order is masked, so a standalone zw /
+    zwlk beside a legal encoding still blocks."""
+    segments = []
+    seen_starts = set()
+    for pos, (seg_text, offset) in enumerate(
+        zip(seg_texts, seg_offsets)
+    ):
+        start = pos - offset
+        if start not in seen_starts:
+            seen_starts.add(start)
+            segments.append((start, start + len(seg_text), seg_text))
+    seg_names = [name for _a, _b, name in segments]
+    masked = list(compact)
+    masked_segs = list(seg_texts)
+    changed = False
+    for decoded, _inherited, source_tuples in candidates:
+        for source_groups in source_tuples:
+            group_names = [
+                group.lower().strip("=")
+                for group in source_groups
+            ]
+            if not group_names or not all(
+                name.isalnum() for name in group_names
+            ):
+                continue
+            for at in range(
+                len(seg_names) - len(group_names) + 1
+            ):
+                if seg_names[at:at + len(group_names)] != group_names:
+                    continue
+                if any(
+                    "mj" in name
+                    for name in group_names
+                ):
+                    continue
+                _, d_compact, d_boundaries, d_segs, d_offsets = (
+                    _mj_compact(decoded)
+                )
+                if _mj_token_present(
+                    d_compact, boundaries=d_boundaries,
+                    seg_texts=d_segs, seg_offsets=d_offsets,
+                    strict=True,
+                ):
+                    continue
+                for seg_at in range(at, at + len(group_names)):
+                    start, end, name = segments[seg_at]
+                    for pos in range(start, end):
+                        masked[pos] = "a"
+                        masked_segs[pos] = "a" * len(name)
+                    changed = True
+    if not changed:
+        return None
+    return "".join(masked), boundaries, masked_segs, seg_offsets
 
 
 def _assert_no_mj_text(text, label, depth=0,
@@ -1312,20 +1627,41 @@ def _assert_no_mj_text(text, label, depth=0,
     normalized, compact, boundaries, seg_texts, seg_offsets = (
         _mj_compact(text)
     )
+    candidates = (
+        list(_decoded_candidates(text)) if depth < 3 else []
+    )
     # Decoded payloads scan strict: an encoding layer removes
     # the innocent-phrase excuse, so b64("mid journey") blocks
     # even though the plain phrase is legal.
-    assert not _mj_token_present(
+    direct = _mj_token_present(
         compact, targets, boundaries, seg_texts, seg_offsets,
         strict=depth > 0,
-    ), label
+    )
+    if direct and candidates:
+        masked = _encoding_masked_view(
+            compact, boundaries, seg_texts, seg_offsets,
+            candidates,
+        )
+        if masked and not _mj_token_present(
+            masked[0], targets, masked[1], masked[2], masked[3],
+            strict=depth > 0,
+        ):
+            direct = False
+    assert not direct, label
     assert not re.search(
         r"(mj|midjourney)[a-z0-9-]*\.[a-z]{2,}\b",
         normalized.lower(),
     ), label
     if depth >= 3:
         return
-    for decoded in _decoded_candidates(text):
+    for decoded, inherited_cover, _sources in candidates:
+        if inherited_cover:
+            # Proper-suffix fragment of a longer decoded
+            # candidate that carries segment cover (split
+            # valid journey -> fragment id journey): the
+            # longer candidate is scanned in full, so the
+            # fragment inherits its cover (B4-5-R2-R1-R2).
+            continue
         # Decoded text re-enters the same pipeline: nested
         # encoding and base64-of-rot13 are covered by
         # construction, not by extra views. Known bounded
@@ -2069,6 +2405,119 @@ _TEMPLATE_MUTATIONS += tuple(
 )
 
 
+# --- B4-3-R1-R1-R1 / B4-5-R2-R1-R1/R2 families (review
+# 6409417382, fix list 7838619060): brace digit-length,
+# junk-prefix and ordinary-word segment-cover matrices,
+# generated whole so no sibling is left to a hand list. ---
+def _brace_escape(codepoint, digits):
+    return "\\u{" + format(codepoint, "x").rjust(digits, "0") + "}"
+
+
+_JUNK_ATTACHED = (
+    "validmidjourney", "valididjourney", "themidjourney",
+    "theidjourney", "amymidjourney", "ourmidjourney",
+    "premidjourney", "nonmidjourney", "antimidjourney",
+    "overmidjourney", "undermidjourney", "xvalidmidjourney",
+    "avalididjourney", "abmidjourneyx", "validmidjourneys",
+    "abmidjourney", "abidjourney", "acidjourney",
+    "eamidjourney", "oomidjourney", "uuidjourney",
+    "abm1djourney",
+)
+
+_TEMPLATE_MUTATIONS += tuple(
+    # B4-3-R1-R1-R1: brace digit-length 1-20, single letters,
+    # separators at layers 1-3 (split-base64, m..j, filename),
+    # hex-letter split and uppercase hex. A JS consumer
+    # reads every digit count; the decoder folds any count
+    # to its codepoint, value bound only.
+    [
+        ("image.json", (_brace_escape(0x6D, digits)
+                        + _brace_escape(0x6A, digits)).encode())
+        for digits in range(1, 21)
+    ]
+    + [
+        ("image.json", (_brace_escape(0x6D, digits).replace(
+            "d", "D") + _brace_escape(0x6A, digits).replace(
+            "a", "A")).encode())
+        for digits in range(1, 21)
+    ]
+    + [
+        ("image.json", ('{"x":"m' + sep + 'j"}').encode())
+        for digits in range(1, 21)
+        for layer in (1, 2, 3)
+        for sep in ("\\" * layer
+                    + _brace_escape(0x0A, digits)[1:],)
+    ]
+    + [
+        ("image.json", ('{"x":"bWlk' + sep + "am91" + sep
+                         + "cm5l" + sep + 'eQ"}').encode())
+        for digits in range(1, 21)
+        for layer in (1, 2, 3)
+        for sep in ("\\" * layer
+                    + _brace_escape(0x0A, digits)[1:],)
+    ]
+    + [
+        ("m" + sep + "j.json", b"{}")
+        for digits in range(1, 21)
+        for layer in (1, 2, 3)
+        for sep in ("\\" * layer
+                    + _brace_escape(0x0A, digits)[1:],)
+    ]
+    + [
+        (_brace_escape(0x6D, digits)
+         + _brace_escape(0x6A, digits) + ".json", b"{}")
+        for digits in range(1, 21)
+    ]
+    + [
+        ("image.json", (_brace_escape(0x6D, digits)
+                        + _brace_escape(0x69, digits)
+                        + _brace_escape(0x64, digits)
+                        + "journey").encode())
+        for digits in range(1, 21)
+    ]
+    + [
+        # Layer-3 / cross-family / astral named forms.
+        ("image.json", br'{"x":"m\\\u{0000000a}j"}'),
+        ("image.json",
+         br'{"x":"bWlk%5cu{0000000a}am91%5cu{0000000a}'
+         br'cm5l%5cu{0000000a}eQ"}'),
+        ("image.json", br'{"x":"m\u005cu{0000000a}j"}'),
+        ("image.json", br'{"x":"m\\u{0001d173}j"}'),
+        ("image.json", br'{"x":"m\u{0001d173}j"}'),
+    ]
+    # B4-5-R2-R1-R1: every two-letter junk prefix glued to
+    # midjourney / idjourney (676 x 2), plus junk words in
+    # rot13 / base64 / hex / template / nested / filename
+    # views. Segment cover is structural: the whole segment
+    # is not an ordinary word, so none of these is covered.
+    + [
+        ("image.json", (first + second + target).encode())
+        for first in "abcdefghijklmnopqrstuvwxyz"
+        for second in "abcdefghijklmnopqrstuvwxyz"
+        for target in ("midjourney", "idjourney")
+    ]
+    + [
+        ("image.json", raw)
+        for word in _JUNK_ATTACHED
+        for raw in (
+            word.encode(),
+            codecs.decode(word, "rot13").encode(),
+            base64.b64encode(word.encode()),
+            word.encode().hex().encode(),
+            json.dumps({"x": word}).encode(),
+            json.dumps({"a": {"b": word}}).encode(),
+        )
+    ]
+    + [(word + ".json", b"{}") for word in _JUNK_ATTACHED]
+    + [
+        ("image.json", raw)
+        for raw in (
+            b"ab midjourney", b"ab idjourney", b"amidjourney",
+        )
+    ]
+)
+
+
 def test_variant_matrix_mutations_blocked_legal_passes():
     doc = _read_doc()
     blocked = 0
@@ -2278,4 +2727,70 @@ def test_variant_matrix_mutations_blocked_legal_passes():
     ):
         _assert_no_mj_template(
             "image.json", mention.encode(), mention
+        )
+    # B4-3-R1-R1-R1 legal side: over-range brace values stay
+    # literal at any digit count, and a doubly-escaped
+    # long-digit letter mention stays legal.
+    for legal_text in (
+        r"\u{110000}", r"\u{0000110000}",
+        r"\u{99999999999999999999}",
+        r'{"note":"\\u{0000006d}\\u{0000006a}"}',
+    ):
+        _assert_no_mj_template(
+            "image.json", legal_text.encode(), legal_text
+        )
+    # B4-5-R2-R1-R2 legal sweep: the pinned -id/-aid word
+    # family before journey(s) in plain / plural / caps /
+    # embedded / LF / tab / hyphen / filename / template /
+    # rot13 / base64 / hex / split-base64 views, plus the
+    # glued legal set. Cover is segment-structural, uniform
+    # across views (hybrid / braid / acid included).
+    _cover_words = (
+        "valid", "rapid", "solid", "timid", "pyramid", "amid",
+        "humid", "stupid", "lucid", "vivid", "candid",
+        "squalid", "invalid", "acid", "placid", "torrid",
+        "florid", "morbid", "sordid", "tepid", "vapid",
+        "rigid", "frigid", "pallid", "orchid", "hybrid",
+        "squid", "braid", "plaid", "afraid", "mermaid",
+        "aid", "eid", "oid",
+    )
+    for _w in _cover_words:
+        for legal_text in (
+            f"{_w} journey", f"{_w} journeys",
+            f"{_w.upper()} JOURNEY", f"a {_w} journey",
+            f"the {_w} journey", f"my {_w} journey",
+            f"{_w} journey home", f"{_w}\njourney",
+            f"{_w}\tjourney", f"{_w}-journey",
+            codecs.decode(f"{_w} journey", "rot13"),
+            base64.b64encode(
+                f"{_w} journey".encode()
+            ).decode(),
+            f"{_w} journey".encode().hex(),
+        ):
+            _assert_no_mj_template(
+                "image-gen.json", legal_text.encode(), legal_text
+            )
+        _encoded = base64.b64encode(
+            f"{_w} journey".encode()
+        ).decode()
+        _split = " ".join(
+            _encoded[i:i + 4]
+            for i in range(0, len(_encoded), 4)
+        )
+        _assert_no_mj_template(
+            "image-gen.json", _split.encode(), _split
+        )
+        _assert_no_mj_template(f"{_w} journey.json", b"{}")
+        _assert_no_mj_template(
+            "image.json",
+            json.dumps({"x": f"{_w} journey"}).encode(),
+        )
+    for legal_text in (
+        "hybridjourney", "braidjourney", "invalidjourney",
+        "aidjourney", "eidjourney", "oidjourney",
+        "hýbrid journey", "v4lid journey", "hybr1d journey",
+        "the aid journey",
+    ):
+        _assert_no_mj_template(
+            "image-gen.json", legal_text.encode(), legal_text
         )
