@@ -156,7 +156,7 @@ _CREDENTIAL_KEYS = {
     "secretvalue", "passwordvalue", "credentialvalue",
     "pass", "sess", "sessid", "jsessionid", "phpsessid",
     "sessionkey", "sesskey", "aspsessionid", "cfid", "cftoken",
-    "passcode", "sessionstate",
+    "passcode", "jwt", "sid", "csrf", "xsrf", "signature", "key",
 }
 _CREDENTIAL_KEY_SUFFIXES = (
     "token", "secret", "password", "passwd", "apikey", "privatekey",
@@ -166,14 +166,189 @@ _CREDENTIAL_KEY_SUFFIXES = (
 )
 
 
+# One name layer for every carrier (B4-R5, list 7825332696): a
+# credential name is a credential stem fused/separated with a
+# value carrier (sessionvalue / auth-code / recovery_code), a
+# stem fused with another credential noun (tokenkey / authsecret),
+# a carrier in front of a stem (code_auth), or a bare one-time
+# code name (otp / totp / mfa / pin). Metadata tails (status /
+# state / info / detail / count / type / url / uri / ...) describe
+# a credential and never carry one, fused or separated alike
+# (sessionstatus / session_state / token_url pass); the one
+# exception is a terminal session+id, which is the value itself.
+_CRED_STEMS = {
+    "session", "sess", "ses", "sid", "auth", "authorization",
+    "bearer", "token", "tok", "secret", "pass", "passwd",
+    "password", "pwd", "passphrase", "passcode", "key", "apikey",
+    "credential", "credentials", "otp", "totp", "mfa", "recovery",
+    "backup", "verification", "verify", "cookie", "jwt",
+    "signature", "csrf", "xsrf", "cert", "certificate", "pin",
+    "private", "access", "refresh", "client", "signing",
+    "encryption", "ssh", "master", "api", "nonce", "webhook",
+    "saml", "sso", "oidc", "assertion",
+}
+# Weak prefixes only count in front of a stem/noun, never in
+# front of a bare carrier: user_password refuses, user_data and
+# app_data stay legit.
+_CRED_WEAK_PREFIXES = {
+    "user", "app", "web", "tenant", "account", "my", "x", "id",
+    "connect", "laravel", "asp", "php", "j", "cf", "oauth",
+}
+_CRED_CARRIERS = {
+    "value", "val", "v", "data", "code", "payload", "blob",
+    "content", "raw", "body", "text", "bytes", "str", "string",
+    "json", "otp", "hash", "digest", "material", "seed", "salt",
+    "b64", "txt", "encoded", "cipher", "nonce", "assertion",
+}
+_CRED_NOUNS = {
+    "key", "secret", "token", "password", "passwd", "pwd", "pass",
+    "passphrase", "credential", "credentials", "cred", "creds",
+    "cookie", "auth", "session", "bearer", "signature", "cert",
+    "certificate", "apikey", "otp", "totp", "mfa", "pin",
+    "ticket", "grant", "nonce",
+}
+_METADATA_TAILS = {
+    "count", "type", "types", "name", "names", "id", "url",
+    "uri", "endpoint", "header", "method", "required", "format",
+    "length", "expiry", "expires", "ttl", "scope", "scopes",
+    "provider", "service", "auth", "based", "support", "file",
+    "path", "env", "ref", "var", "variable", "reference", "dir",
+    "directory", "location", "source", "timeout", "duration",
+    "limit", "rate", "mode", "policy", "rotation", "storage",
+    "management", "handling", "minimum", "maximum", "min", "max",
+    "size", "enabled", "seconds", "sec", "ms", "minutes", "hours",
+    "days", "prefix", "suffix", "pattern", "regex", "template",
+    "default", "lifetime", "secure", "httponly", "samesite",
+    "domain", "age", "idle", "status", "state", "info", "detail",
+    "details", "version", "versions", "active", "valid",
+    "validity", "issuer", "audience", "save", "saved",
+}
+_BARE_CODE_NAMES = {"otp", "totp", "mfa", "pin"}
+# Legit words that merely end in a short stem spelling.
+_LEGIT_STEM_HEADS = {
+    "compass", "monkey", "donkey", "turkey", "hockey", "keyboard",
+    "publickey",
+}
+
+
+def _singular(word: str) -> str:
+    if word.endswith("ies") and len(word) > 4:
+        return word[:-3] + "y"
+    if word.endswith("s") and not word.endswith("ss") \
+            and len(word) > 3:
+        return word[:-1]
+    return word
+
+
+def _stem_at_end(text: str, stems) -> bool:
+    # Short stems (key / sid / otp / pin / tok / api) must be the
+    # whole head, so monkeyvalue / publickey stay legit; longer
+    # stems may carry a prefix (mysessionvalue / xauthcode /
+    # authtokenvalue), plural kin included (tokensvalue).
+    for cand in (text, _singular(text)):
+        if cand in _LEGIT_STEM_HEADS:
+            continue
+        for s in stems:
+            if cand == s or (len(s) >= 4 and cand.endswith(s)):
+                return True
+    return False
+
+
+def _fused_credential_name(norm: str, _depth: int = 0) -> bool:
+    """Judge one fused (separator-free) name by the stem x
+    carrier rule. ``norm`` is already [a-z0-9] only, %-decoded
+    by the caller."""
+    base = norm
+    if not base or _depth > 4:
+        return False
+    if base in _BARE_CODE_NAMES:
+        return True
+    # digit-suffix kin (sessionvalue2 / otp2) judge like the
+    # digit-free spelling; kept as recursion so carriers that
+    # end in a digit themselves (tokenb64) still parse.
+    stripped = base.rstrip("0123456789")
+    if stripped != base and _fused_credential_name(
+            stripped, _depth + 1):
+        return True
+    # digit-infix kin (session2value / auth2code) judge like the
+    # digit-free spelling.
+    nodigit = re.sub(r"[0-9]", "", base)
+    if nodigit != base and _fused_credential_name(
+            nodigit, _depth + 1):
+        return True
+    # metadata tail wins, fused spelling included
+    # (sessionstatus / sessionstate / tokenurl pass), except the
+    # terminal session+id value name (sessionid / sessid) and
+    # carrier+auth (codeauth carries the code itself).
+    for tail in _METADATA_TAILS:
+        if base.endswith(tail) and len(base) > len(tail):
+            head = base[:-len(tail)].rstrip("0123456789")
+            if tail == "id" and _stem_at_end(
+                    head, ("session", "sess", "sid")):
+                return True
+            if tail == "auth" and (
+                    head in _CRED_CARRIERS or head == "basic"):
+                return True
+            if _stem_at_end(head, _CRED_STEMS) or \
+                    _fused_credential_name(head, _depth + 1):
+                return False
+    # carrier in front of a stem/noun (codeauth / valuetoken /
+    # rawtoken) carries the same value as the stem-first form.
+    for carrier in _CRED_CARRIERS:
+        if base.startswith(carrier) and len(base) > len(carrier):
+            rest = base[len(carrier):].rstrip("0123456789")
+            if rest in _CRED_NOUNS or _singular(rest) in _CRED_NOUNS \
+                    or _stem_at_end(rest, _CRED_STEMS):
+                return True
+    # split stem | rest at every boundary; the stem may carry an
+    # arbitrary prefix (mysessionvalue, xauthcode).
+    for i in range(2, len(base)):
+        head, rest = base[:i], base[i:]
+        rest_base = rest.rstrip("0123456789")
+        singular = _singular(rest_base)
+        if not _stem_at_end(head, _CRED_STEMS):
+            # weak prefix + stem/noun/carrier-code remainder
+            # (userpassword / appsecret / xapikey).
+            if head in _CRED_WEAK_PREFIXES and (
+                    rest_base in _CRED_STEMS
+                    or _fused_credential_name(rest_base, _depth + 1)):
+                return True
+            continue
+        if rest in _CRED_CARRIERS or rest_base in _CRED_CARRIERS \
+                or singular in _CRED_CARRIERS \
+                or rest_base in _CRED_NOUNS \
+                or singular in _CRED_NOUNS:
+            return True
+        # stem + stem + carrier/noun (authtokenvalue,
+        # sessionkeyvalue, accesskeyvalue, clientsecretvalue):
+        # the remainder itself parses as a fused credential name,
+        # or is a bare stem after a stem (accesskey, clientsecret,
+        # refreshtoken, signingkey).
+        if _fused_credential_name(rest_base, _depth + 1):
+            return True
+        if rest_base in _CRED_STEMS:
+            return True
+    return base in ("cfid", "cftoken", "connectsid") or \
+        base.endswith(("sessid", "sessionid", "sesskey",
+                       "sessionkey"))
+
+
 def _norm_key(key: str) -> str:
-    return re.sub(r"[^a-z0-9]", "", _fold(key).lower())
+    # %-encoded spellings (session%76alue, double-encoded kin)
+    # judge like the decoded name, one place for every caller.
+    decoded = key
+    for _ in range(3):
+        nxt = unquote(decoded)
+        if nxt == decoded:
+            break
+        decoded = nxt
+    return re.sub(r"[^a-z0-9]", "", _fold(decoded).lower())
 
 
 def _is_credential_key(key: str) -> bool:
     norm = _norm_key(key)
     return norm in _CREDENTIAL_KEYS or norm.endswith(
-        _CREDENTIAL_KEY_SUFFIXES)
+        _CREDENTIAL_KEY_SUFFIXES) or _fused_credential_name(norm)
 
 
 def _reject_credential_keys(manifest: dict) -> None:
@@ -351,8 +526,8 @@ _CRED_QUERY_KEYS = {
     "xgoogsignature", "awsaccesskeyid", "xamzsecuritytoken",
     "xamzcredential", "xgoogcredential", "passphrase",
     "privatekey", "clientsecret", "refreshtoken", "idtoken",
-    "sessionstate", "xgoogiamusertoken", "pass", "sess", "sessid",
-    "jsessionid", "phpsessid",
+    "xgoogiamusertoken", "pass", "sess", "sessid",
+    "jsessionid", "phpsessid", "code",
 }
 _B64_CANDIDATE = re.compile(r"[A-Za-z0-9+/=_-]{20,}")
 _HEX_CANDIDATE = re.compile(r"\b[0-9a-fA-F]{32,}\b")
@@ -361,64 +536,84 @@ _KEY_SEGMENTS_CRED = {
     "credentials", "apikey", "authkey", "privatekey", "accesskey",
     "passphrase", "authorization", "cookie", "auth", "jwt", "sid",
     "bearer", "session", "sessionid", "signature", "sig", "pass",
-    "sess",
+    "sess", "otp", "totp", "mfa", "pin", "csrf", "xsrf",
 }
 # Metadata / reference tails: session_timeout, token_count,
-# api_key_file, secret_name describe a credential, never carry one.
-_KEY_TAIL_SAFE = {
-    "count", "type", "types", "name", "names", "id", "url",
-    "endpoint", "header", "method", "required", "format", "length",
-    "expiry", "expires", "ttl", "scope", "scopes", "provider",
-    "service", "auth", "based", "support", "file", "path", "env",
-    "ref", "var", "variable", "reference", "dir", "directory",
-    "location", "source", "timeout", "duration", "limit", "rate",
-    "mode", "policy", "rotation", "storage", "management",
-    "handling", "minimum", "maximum", "min", "max", "size",
-    "enabled", "seconds", "sec", "ms", "minutes", "hours", "days",
-    "prefix", "suffix", "pattern", "regex", "template", "default",
-    "lifetime", "secure", "httponly", "samesite", "domain", "age",
-    "idle",
-}
+# api_key_file, secret_name, session_status describe a credential,
+# never carry one. One set, shared with the fused-name judge.
+_KEY_TAIL_SAFE = _METADATA_TAILS
 
 
 def _key_is_credential_name(key: str) -> bool:
     """Judge a name by segments, one rule for query keys, assignment
-    names and flags (B4-R4): segments split on [-_. \\t/+\\\\] plus
-    camel humps, so api.key / api  key / connect.sid / auth.token
-    judge like their [-_] spellings. Tail-safe metadata wins first
-    (session_timeout / session_file / max_session_count pass), the
-    one exception being a terminal session+id, which carries the
-    session value itself (session_id / user_session_id refuse,
-    session_id_file passes)."""
-    camel = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", _fold(key))
+    names and flags (B4-R4/R5): segments split on [-_. \\t/+\\\\]
+    plus camel humps, so api.key / api  key / connect.sid /
+    auth.token / mfaData judge like their [-_] spellings, and
+    %-encoded spellings judge decoded. Tail-safe metadata wins
+    first (session_timeout / session_status / token_url pass),
+    the exceptions being a terminal session+id and carrier+auth
+    (code_auth), which carry the value itself."""
+    decoded = key
+    for _ in range(3):
+        nxt = unquote(decoded)
+        if nxt == decoded:
+            break
+        decoded = nxt
+    camel = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", _fold(decoded))
     segments = [s.lower() for s in
-                re.split(r"[-_. \t/+\\\[\]]+", camel) if s]
+                re.split(r"[-_. \t/+\\[\]]+", camel) if s]
     if not segments:
         return False
     if len(segments) > 1 and segments[-1] in _KEY_TAIL_SAFE:
-        return segments[-1] == "id" and any(
-            s in ("session", "sess", "sid") for s in segments)
-    if _is_credential_key(key):
+        if segments[-1] == "id":
+            return any(s in ("session", "sess", "sid")
+                       for s in segments)
+        if segments[-1] == "auth" and (
+                segments[-2].rstrip("0123456789") in _CRED_CARRIERS
+                or segments[-2] == "basic"):
+            return True
+        return False
+    if _is_credential_key(decoded):
         return True
-    # fused session compound names: jsessionid / phpsessid /
-    # sessid / sessionkey / CFID and digit-suffixed kin
-    # (sessionid2, sid2) carry a session value (B4-R4a, list
-    # 7820103563).
+    if segments == ["key"]:
+        return True
+    # any credential segment, or any fused stem x carrier segment
+    # (sessionvalue / authcode / otpcode, digit/plural kin
+    # included), carries a value (B4-R5a, list 7825332696).
     def _seg_cred(seg):
         base = seg.rstrip("0123456789")
         return (seg in _KEY_SEGMENTS_CRED
                 or base in _KEY_SEGMENTS_CRED
-                or base.endswith(("sessid", "sessionid", "sesskey",
-                                  "sessionkey"))
-                or base in ("cfid", "cftoken", "connectsid"))
+                or _singular(base) in _KEY_SEGMENTS_CRED
+                or _fused_credential_name(base))
     if any(_seg_cred(s) for s in segments):
         return True
+    # separated stem x carrier / stem x noun adjacency, same rule
+    # as the fused judge (recovery_code / verification-code /
+    # backup key / auth otp / otp value), carrier-first kin
+    # (code_auth already handled by the tail exception, value
+    # token here), weak prefixes only before stems/nouns
+    # (access key / client secret / user password).
+    for first, second in zip(segments, segments[1:]):
+        first = _singular(first.rstrip("0123456789"))
+        second = second.rstrip("0123456789")
+        singular = _singular(second)
+        if first in _CRED_STEMS and (
+                second in _CRED_CARRIERS
+                or singular in _CRED_CARRIERS
+                or second in _CRED_NOUNS
+                or singular in _CRED_NOUNS):
+            return True
+        if first in _CRED_CARRIERS and (
+                second in _CRED_NOUNS or singular in _CRED_NOUNS
+                or second in _CRED_STEMS):
+            return True
+        if first in _CRED_WEAK_PREFIXES and (
+                second in _CRED_STEMS
+                or _fused_credential_name(second)):
+            return True
     pairs = set(zip(segments, segments[1:]))
-    return bool(pairs & {("api", "key"), ("access", "key"),
-                         ("private", "key"), ("secret", "key"),
-                         ("master", "key"), ("signing", "key"),
-                         ("encryption", "key"), ("ssh", "key"),
-                         ("client", "secret"), ("x", "api")})
+    return bool(pairs & {("x", "api")})
 
 
 def _decoded_candidates(text: str):
@@ -559,6 +754,30 @@ def _scan_text(text: str, label: str, mode: str = "strong",
                 refuse()
         for m in _ASSIGN.finditer(variant):
             key, value = m.group(1), m.group(2)
+            # Name boundary must not cross a scheme word (B4-R5b):
+            # "token url is https://..." / "--token-url https://"
+            # shape reaches here as name="token url is https",
+            # value="//..." -- the colon is the scheme colon, not
+            # an assignment colon. Judge the name in front of the
+            # scheme (tail-safe url/endpoint/uri decided there);
+            # the URL value itself is pair-scanned above, so a
+            # credential query inside it still refuses. A bare
+            # credential name in front of the scheme ("token
+            # https://...", "session value is https://...") still
+            # refuses.
+            segs = [s for s in re.split(
+                r"[-_. \t/+\\]+", key.strip().lower()) if s]
+            if segs and segs[-1] in ("http", "https") \
+                    and value.startswith("//"):
+                segs = segs[:-1]
+                while segs and segs[-1] in (
+                        "is", "are", "was", "were", "at", "via",
+                        "see", "the", "a", "an", "to", "for",
+                        "in", "on", "docs", "doc"):
+                    segs.pop()
+                if not segs:
+                    continue
+                key = " ".join(segs)
             if re.split(r"[-_. \t/+\\]+", key.strip().lower())[-1] in (
                     "authorization", "auth") and \
                     value.lower().strip("\"'`,;.") in (

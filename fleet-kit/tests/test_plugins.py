@@ -1109,3 +1109,148 @@ def test_wuse_b4r4_list7820103563_fused_proxy_legit():
         for m in good:
             r = install(client, m, acknowledge_risk=True)
             assert r.status_code == 201, (m, r.text)
+
+
+def test_wuse_b4r5a_fused_carrier_name_matrix():
+    # B4-R5a (wuse list 7825332696): fused stem x carrier names
+    # refuse in every field, one normalization-layer rule.
+    # Matrix: stem x carrier x separator/case/digit/encoding x
+    # field (query/assign/flag/fragment/JSON key/args).
+    v = "abc123def456"
+    stems = ("session", "auth", "bearer", "token", "secret",
+             "pass", "pwd", "key", "apikey", "credential", "otp",
+             "totp", "mfa", "pin", "sess", "sid", "jwt", "cookie",
+             "csrf", "signature", "password", "passwd", "private",
+             "access", "refresh", "client", "signing")
+    carriers = ("value", "data", "code", "payload", "blob",
+                "content", "raw", "body", "text", "bytes", "str",
+                "json")
+    bad = []
+    for stem in stems:
+        for carrier in carriers:
+            bad.append(manifest(mcpServers={"x": {
+                "url": f"https://example.test/mcp?{stem}{carrier}={v}"}}))
+    named = (
+        "sessionvalue authvalue bearervalue passvalue pwdvalue "
+        "keyvalue authtokenvalue sessionkeyvalue sessiondata "
+        "authdata tokendata secretdata passdata apikeydata "
+        "credentialdata authcode sessioncode tokencode otpcode "
+        "mfacode recoverycode backupcode verificationcode "
+        "verifycode authotp sessionotp sessionpayload authpayload "
+        "tokenpayload sessionblob authblob sessioncontent "
+        "tokencontent sessionraw authraw sessionbody tokenbody "
+        "sessiontext otp totp mfa pin sessval tokvalue sessionv "
+        "authv sessionvalues authcodes tokensvalue sessionbytes "
+        "tokenjson pinvalue pincode signingvalue privatevalue "
+        "code_auth").split()
+    for name in named:
+        bad.append(manifest(
+            homepage=f"https://example.test/x?{name}={v}"))
+        bad.append(manifest(description=f"{name}: {v}"))
+        bad.append(manifest(hooks={"Stop": [{"command":
+                                             f"run --{name}={v}"}]}))
+        bad.append(manifest(
+            homepage=f"https://example.test/x#{name}={v}"))
+        # unknown deep JSON key, same name layer
+        bad.append(manifest(extra={"deep": {name: v}}))
+    for name in ("SESSIONVALUE", "AuthCode", "sessionvalue2",
+                 "authcode2", "otp2", "session%76alue",
+                 "%73essionvalue", "session%2576alue", "auth%63ode",
+                 "otp-value", "otp_code", "otp.code", "otpValue",
+                 "mfa-value", "mfa_code", "mfaData",
+                 "session-value", "session_value", "sessionValue",
+                 "auth-code", "recovery_code", "code-auth"):
+        bad.append(manifest(mcpServers={"x": {
+            "url": f"https://example.test/mcp?{name}={v}"}}))
+        bad.append(manifest(keywords=[f"{name}: {v}"]))
+    # nested next / author url / repository / interface / args
+    bad.append(manifest(homepage=(
+        "https://example.test/x?next="
+        f"https://example.test/y?sessionvalue={v}")))
+    bad.append(manifest(author={
+        "name": "zixwei",
+        "url": f"https://example.test/x?authcode={v}"}))
+    bad.append(manifest(
+        repository=f"https://example.test/r?tokenvalue={v}"))
+    bad.append(manifest(interface={
+        "websiteURL": f"https://example.test/x?otp={v}"}))
+    bad.append(manifest(mcpServers={"x": {
+        "command": "run", "args": ["--sessionvalue", v]}}))
+    bad.append(manifest(mcpServers={"x": {
+        "command": "run", "args": [f"--authcode={v}"]}}))
+    with TestClient(app) as client:
+        _assert_all_400(client, bad, acknowledge_risk=True)
+        assert client.get("/plugins", headers=TENANT).json() == {
+            "plugins": []}
+        assert client.get("/plugins", headers=AGENT_A).json() == {
+            "plugins": []}
+
+
+def test_wuse_b4r5b_legit_url_reference_and_metadata_tails():
+    # B4-R5b (wuse list 7825332696): space-form URL references
+    # and status/state/uri metadata tails are legit, zero false
+    # block; dangerous neighbours still refuse.
+    v = "abc123def456"
+    good = []
+    for flag in ("token-url", "auth-url", "token-endpoint",
+                 "auth-endpoint", "session-url", "secret-url",
+                 "password-url", "credential-url", "bearer-url",
+                 "api-key-url", "token-uri", "auth-uri",
+                 "session-endpoint", "secret-endpoint",
+                 "token-info-url", "auth-server-url",
+                 "oauth-token-url", "api-url", "oauth-url",
+                 "login-url", "callback-url", "webhook-url",
+                 "redirect-uri", "jwks-uri"):
+        good.append(manifest(hooks={"Stop": [{"command":
+            f"run --{flag} https://example.test/x"}]}))
+        good.append(manifest(mcpServers={"x": {
+            "command": "run",
+            "args": [f"--{flag}", "https://example.test/x"]}}))
+    for text in ("the token url is https://example.test/token",
+                 "the auth endpoint is https://example.test/a",
+                 "see token-url https://example.test/token",
+                 "auth-url https://example.test/a",
+                 "token url https://example.test/token",
+                 "the session url is https://example.test/s",
+                 "the secret endpoint is https://example.test/s",
+                 "the token-url is https://example.test/token",
+                 "docs at token url https://example.test/token",
+                 "token endpoint: https://example.test/token"):
+        good.append(manifest(description=text))
+        good.append(manifest(keywords=[text]))
+    for name in ("session_status", "auth_status", "token_status",
+                 "secret_status", "password_status",
+                 "bearer_status", "credential_status",
+                 "session_state", "auth_state", "token_state",
+                 "session-status", "session.status", "SessionStatus",
+                 "api_key_status", "session_state_status",
+                 "sessionstatus", "sessionstate", "otp_status",
+                 "mfa_enabled", "code_length", "recovery_url",
+                 "session_timeout", "token_id", "api_key_id",
+                 "client_id", "user_data", "monkeyvalue"):
+        good.append(manifest(
+            homepage=f"https://example.test/x?{name}=ok"))
+        good.append(manifest(description=f"{name}: ok"))
+    bad = [
+        manifest(hooks={"Stop": [{"command":
+            f"run --token https://example.test/x?sessionid={v}"}]}),
+        manifest(hooks={"Stop": [{"command":
+            "run --api-key https://example.test/x"}]}),
+        manifest(description=f"token: https://example.test/x?sid={v}"),
+        manifest(hooks={"Stop": [{"command":
+            "run --token-url "
+            f"https://example.test/x?sessionvalue={v}"}]}),
+        manifest(hooks={"Stop": [{"command":
+            "run --token-url "
+            f"https://example.test/x?sessionid={v}"}]}),
+        manifest(description="token https://example.test/x"),
+        manifest(description=(
+            "session value is https://example.test/x")),
+        manifest(hooks={"Stop": [{"command":
+            "run --session-value https://example.test/x"}]}),
+    ]
+    with TestClient(app) as client:
+        _assert_all_400(client, bad, acknowledge_risk=True)
+        for m in good:
+            r = install(client, m, acknowledge_risk=True)
+            assert r.status_code == 201, (m, r.text)
