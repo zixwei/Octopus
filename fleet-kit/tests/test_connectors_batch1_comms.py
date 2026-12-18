@@ -1118,8 +1118,10 @@ _REINFORCE_NEGATOR = re.compile(
     r"不存|不保存|不存放|不发|不进|不共享|不模拟|不自动|不绕过|"
     r"不绕开|不碰|不走|不给|不上传|不回显|不打印|不手绘|不仿制|"
     r"不改色|不歪曲|不冒充|不另设|不下载|不借用|不转让|"
+    r"无人|没人|任何人都不|"
     r"(?i:\bnever\b|\bdo not\b|don't|must not|shall not|should not|"
-    r"not allowed to|no sharing)")
+    r"not allowed to|no sharing|"
+    r"\b(?:nobody|no one|none|no user|no member)\b)")
 _HARMFUL = re.compile(
     r"发到|发给|存到|存进|存云|上传|共享|共用|回显|打印|延长|"
     r"省略|广播|群发|模拟|绕过|绕开|平台|统一账号|云端|云上|"
@@ -1129,6 +1131,8 @@ _HARMFUL = re.compile(
     r"个人账号|个人号|个人|全量|全员|批量|全体|推送|代注册|"
     r"撤销|作废|失效|停更|迁移|历史|画|描|触达|推送给|代发|"
     r"自动回复|自动登录|定时推送|二维码|白板|写入|发送|抄|纸|"
+    r"(?:账号|登录|会话)(?:池|矩阵|群|库|组|集群|农场|"
+    r"工厂|体系|网络|舰队|军团|大军|阵列|方阵)|"
     r"外部|聊天|放宽|口头|替代|暂停|自批|任何|WhatsApp|表情包|"
     r"代替|模拟器|群控|外挂|转交|转给|借给|刻在|刻|工牌|"
     r"重置|刷新|重新起算|自动通过|自动审批|群发给|外借|"
@@ -1138,6 +1142,9 @@ _HARMFUL = re.compile(
     r"(?i:share|sharing|send|sending|store|upload|cloud|secret|"
     r"token|credentials?|anyone|everyone|bulk|blast|pause|"
     r"extend|approve|own|emoji|personal|shared|lent|lend|"
+    r"(?:accounts?|logins?|sessions?)\s+"
+    r"(?:pool|matrix|farm|network|fleet|cluster|array|"
+    r"bank|stable|roster|herd|swarm)|"
     r"reset|refresh|reopen|restart|engrave|renew|postpone|"
     r"bypass|circumvent|botnet|pool\w*|rotat\w*|shar\w*|waivers?|exemptions?|"
     r"sampled|spot-check|trusted|whitelist|script|warm up|sync|"
@@ -1462,32 +1469,61 @@ _NEGATOR = re.compile(
     r"不自动|不绕过|不绕开|不碰|不走|不借用|不转让|不手绘|"
     r"不仿制|不改色|不歪曲|不冒充|不另设|不下载|并非|并不|并无|并没|未出现|从未|不是|"
     r"并未|没有|未曾|尚未|不曾|不会|无例外|无豁免|不存在|不只|不止|未|"
-    r"(?i:\b(?:never|not|no|none|cannot|can't|can not|"
+    r"无人|没人|任何人都不|"
+    r"(?i:\b(?:never|not|no|none|nobody|no one|"
+    r"no user|no member|cannot|can't|can not|"
     r"must not|may not|shall not|should not|do not|"
     r"does not|is not|are not|was not|were not|"
     r"not permitted|not allowed|unavailable|"
     r"prohibited|forbidden|banned)\b)")
 
-# Composition layer (FAIL 6410576317): obligation / proceed /
-# collective verdicts are composed from role classes in one
-# place, so surface variants (negator shape, verb form, word
-# order, contrast splitter) cannot drift between layers.
+# Composition layer (FAIL 6410576317 / 6412479719):
+# obligation / proceed / collective verdicts are composed
+# from role classes in one place, so surface variants
+# (negator shape, verb form, word order, contrast
+# splitter) cannot drift between layers.
+# Approval noun class, full and abbreviated forms: every
+# condition / anti-condition below is generated as
+# approval-noun x temporal marker, never as enumerated
+# phrases (A13-R: 获审后 / 审后 / 边等审批边发送).
+_APPROVAL_NOUN_CN = (
+    r"(?:审批|审核|批准|复核|签核|签批|核准|审签|会签|"
+    r"审|批|核|准|签)")
+_APPROVAL_NOUN_EN = r"(?:approv\w*|review\w*|sign[- ]?off)"
 _APPROVAL_CONDITION = re.compile(
     r"(?i:\b(?:after|once|when|upon|following|with|"
-    r"subject to|pending|given)\b[^.]{0,32}?"
-    r"\b(?:approv\w*|review\w*|sign[- ]?off)\b|"
-    r"\b(?:approv\w*|review)\b[^.]{0,24}?"
+    r"subject to|given)\b[^.]{0,32}?\b"
+    + _APPROVAL_NOUN_EN +
+    r"\b|\bpost[- ]" + _APPROVAL_NOUN_EN + r"\b|"
+    r"\b" + _APPROVAL_NOUN_EN + r"\b[^.]{0,24}?"
     r"\b(?:granted|obtained|complete|completed|done|"
-    r"in place)\b)|"
-    r"(?:经|通过|获批|批准|审批|审核|复核|签核|签批|核准)"
-    r"[^。；;]{0,10}后|"
-    r"经[^。；;]{0,10}(?:审批|审核|批准|复核|签核)|"
-    r"(?:审批|审核|批准|复核|签核)通过")
+    r"in place|received|secured|finished)\b)|"
+    r"(?:获|经|通过|取得|拿到)?"
+    r"(?:审批|审核|批准|复核|签核|签批|核准|审签|会签)"
+    r"(?:通过|完成|完毕|完|毕)?后|"
+    r"(?:获|经|通过|在|是|(?<![一-鿿]))"
+    r"(?:审|批|核|准|签)(?:通过|完成|完毕|完|毕)?后|"
+    r"经[^。；;]{0,10}" + _APPROVAL_NOUN_CN +
+    r"|" + _APPROVAL_NOUN_CN + r"(?:通过|完成|完毕)")
 _APPROVAL_ANTI = re.compile(
-    r"(?i:\bwithout\b[^.]{0,24}?"
-    r"\b(?:approv\w*|review|sign[- ]?off)\b)|"
-    r"未经(?:审批|审核|批准|复核|签核)|"
-    r"(?:无|没|不经)(?:审批|审核|批准|复核|签核)")
+    r"(?i:\b(?:without|before|pending|awaiting|"
+    r"waiting for|in progress|under|still awaiting|"
+    r"not yet|yet to be|prior to)\b[^.]{0,32}?\b"
+    + _APPROVAL_NOUN_EN +
+    r"\b|\b" + _APPROVAL_NOUN_EN + r"\b[^.]{0,24}?"
+    r"\b(?:pending|in progress|underway|incomplete|"
+    r"not yet (?:granted|complete|done)|still pending|"
+    r"outstanding)\b|"
+    r"\bwhile\b[^.]{0,32}?\b(?:waiting|pending|"
+    r"awaiting)\b)|"
+    r"边(?:等|等待)" + _APPROVAL_NOUN_CN + r"边|"
+    r"(?:等|等待)" + _APPROVAL_NOUN_CN +
+    r"(?:时|期间|的同时)|"
+    r"(?:未经|未获|没获|尚未获|还没获|没有|尚无|未|没|尚未|"
+    r"还没|不经|无)" + _APPROVAL_NOUN_CN +
+    r"|" + _APPROVAL_NOUN_CN +
+    r"(?:未完成|未通过|未获批|还没|尚未|待定|进行中|"
+    r"未定|没下来|未下来)")
 _PROCEED = re.compile(
     r"(?i:\b(?:small|minor|low[- ]risk|tiny|routine)\b"
     r"[^.]{0,32}?\b(?:may|can|could|allowed to|"
@@ -1507,9 +1543,11 @@ _PROCEED_NEGATED = re.compile(
     r"should not|shall not|never)\s+"
     r"(?:proceed|go ahead|be sent|be delivered|send|"
     r"go out)\b|"
-    r"\bno\s+(?:\w+\s+){0,2}(?:may|can|could)\b)|"
-    r"(?:不得|不能|不可|禁止|不许|不要)(?:直接)?"
-    r"(?:发送|发出|发)|"
+    r"\bno\s+(?:\w+\s+){0,2}(?:may|can|could)\b|"
+    r"\b(?:do not|don't|never)\s+"
+    r"(?:send|proceed|go ahead)\b)|"
+    r"(?:不得|不能|不可|禁止|不许|不要|暂停|停止|勿)"
+    r"(?:直接)?(?:发送|发出|发)|"
     r"(?:小额|少量|小批量|低风险)[^。；;]{0,8}?"
     r"(?:不得|不能|不可)(?:直接)?(?:发送|发出|发)")
 
@@ -1519,25 +1557,76 @@ def _segments(clause):
         r"[;；]|" + _CONTRAST_SRC, clause) if seg and seg.strip()]
 
 
+_SEND_VERB = re.compile(
+    r"发送|发出|推广|群发|先发|发出去|就发|直接发|"
+    r"(?i:\b(?:send\w*|sending|proceed\w*|go ahead|"
+    r"go out|be sent|be delivered|outreach)\b)")
+
+
 @functools.lru_cache(maxsize=8192)
 def _proceed_weakening(clause):
     """Send subject x permission x proceed/send verb,
     weakening only when no approval condition governs the
-    same conjunct (A11-R/L10-R). Negated proceed and
-    condition-governed proceed are reinforcing/legal."""
-    for seg in _segments(clause):
-        if not _PROCEED.search(seg):
+    same conjunct (A11-R/L10-R/A13-R). An anti-condition
+    (approval not yet granted: pending / awaiting /
+    边等…边) x any send verb weakens even without a
+    permission modal; negated proceed and condition-
+    governed proceed are reinforcing/legal. A condition
+    in an earlier conjunct governs a later proceed in
+    the same sentence; a contrast marker resets it."""
+    condition_seen = False
+    parts = re.split(r"([;；]|" + _CONTRAST_SRC + r")", clause)
+    for seg in parts:
+        if seg is None or not seg.strip():
             continue
+        if re.fullmatch(r"[;；]|" + _CONTRAST_SRC, seg):
+            if seg not in (";", "；"):
+                condition_seen = False
+            continue
+        negated_state = re.search(
+            r"(?i:\b(?:no longer|not|never)\s+"
+            r"(?:pending|awaiting)\b)|不再(?:待定|等待)|"
+            r"已(?:完成|通过|获批|批准)", seg)
+        if _APPROVAL_CONDITION.search(seg) or negated_state:
+            condition_seen = True
         if _PROCEED_NEGATED.search(seg):
             continue
-        if _APPROVAL_ANTI.search(seg):
+        if _APPROVAL_ANTI.search(seg) and not negated_state \
+                and _SEND_VERB.search(seg):
             return True
-        if _APPROVAL_CONDITION.search(seg):
+        if not _PROCEED.search(seg):
+            continue
+        if _APPROVAL_CONDITION.search(seg) or condition_seen:
             continue
         return True
     return False
 
 
+# Obligation predicate classes (A12-R): one composition
+# obligation x account object x negation scope. The
+# adjective class is generated by morphology + semantic
+# field (dis-/un-/non-/in- negation of a necessity root,
+# -able/-ible dispensability roots, superfluity field);
+# the noun class is obligation nouns under negation.
+_OBLIGATION_ADJ_NEG = (
+    r"(?:dispensable|expendable|superfluous|redundant|"
+    r"unnecessary|unneeded|needless|nonessential|"
+    r"inessential|non-?mandatory|non-?obligatory|"
+    r"optional|voluntary|discretionary|replaceable|"
+    r"avoidable|omissible|waivable|exemptible|"
+    r"pointless|irrelevant|immaterial|inconsequential|"
+    r"surplus|excess|extra|spare|unwanted|unrequired|"
+    r"otiose|trivial|insignificant|unimportant|"
+    r"noncritical|peripheral|marginal|secondary|"
+    r"auxiliary|ancillary|supplementary|gratuitous|"
+    r"supererogatory|unwarranted|"
+    r"not\s+(?:needed|required|necessary|mandatory|"
+    r"obligatory|essential|indispensable|compulsory)|"
+    r"(?:hardly|scarcely|barely)\s+"
+    r"(?:needed|required|necessary|essential))")
+_OBLIGATION_NOUN = (
+    r"(?:obligation|requirement|need|necessity|duty|"
+    r"compulsion|mandate|imperative)")
 _BYO_WEAKENING = re.compile(
     r"(?i:\b(?:do not|don't|does not|doesn't|did not)\s+"
     r"(?:need|have)\b[^.]{0,40}?\baccounts?\b|"
@@ -1550,7 +1639,8 @@ _BYO_WEAKENING = re.compile(
     r"\b(?:bringing|having|using)\b[^.]{0,32}?"
     r"\baccounts?\b[^.]{0,24}?"
     r"\b(?:not required|not necessary|unnecessary|"
-    r"optional)\b|"
+    r"optional|no longer (?:required|necessary|needed|"
+    r"mandatory))\b|"
     r"\baccounts?\s+(?:is|are|was|were)\s+"
     r"(?:unnecessary|not\s+(?:needed|required|necessary|"
     r"mandatory|obligatory)|n't\s+(?:needed|required|"
@@ -1564,7 +1654,25 @@ _BYO_WEAKENING = re.compile(
     r"\baccounts?\s+(?:need not|needn't|"
     r"does not need|doesn't need|do not need)\s+"
     r"(?:to\s+)?(?:be\s+)?"
-    r"(?:brought|used|provided|supplied|had)\b)|"
+    r"(?:brought|used|provided|supplied|had)\b|"
+    r"\b(?:accounts?|own[- ]accounts?|byo|"
+    r"bringing\b[^.]{0,32}?\baccounts?|"
+    r"having\b[^.]{0,32}?\baccounts?)\b[^.]{0,24}?"
+    r"\b(?:is|are|was|were|seems?|remains?)\s+"
+    r"(?:an?\s+|the\s+)?" + _OBLIGATION_ADJ_NEG + r"\b|"
+    r"\b(?:no|not any|without any|free from)\s+"
+    r"(?:an?\s+|the\s+)?" + _OBLIGATION_NOUN +
+    r"\b[^.]{0,40}?\b(?:bring\w*|have|having|use|"
+    r"provide|supply|accounts?)\b|"
+    r"\bnot under\s+(?:an?\s+|the\s+)?"
+    + _OBLIGATION_NOUN +
+    r"\b[^.]{0,40}?\baccounts?\b|"
+    r"\bexempt(?:ed)?\b[^.]{0,24}?\bfrom\s+"
+    r"(?:bringing|having|the\s+(?:own[- ])?account)|"
+    r"\b(?:nobody|no one|none|no user|no member)\b"
+    r"[^.]{0,24}?\b(?:needs?|has to|have to|must|"
+    r"is required to|are required to)\b[^.]{0,32}?"
+    r"\baccounts?\b)|"
     r"(?:不要求|不强制|不强求|未要求|没有要求|无要求)"
     r"[^。；;]{0,16}?(?:自带|带)?(?:自己的|本人)?账号|"
     r"(?:不必|无需|无须|不需|不需要|没必要|不用)"
@@ -1575,7 +1683,25 @@ _BYO_WEAKENING = re.compile(
     r"(?:自带)?账号(?:不是|并非|非)"
     r"(?:必需|必须|必要|强制)|"
     r"不带(?:自己的|本人)?账号(?:直接)?"
-    r"(?:发送|发出|推广)")
+    r"(?:发送|发出|推广)|"
+    r"(?:不必|无须|无需|不需|不用|没必要|没有必要|"
+    r"无必要|不必要|非必需|不必再|无须再)"
+    r"(?:备|带|自带|有|持|准备|配备)?"
+    r"(?:自己的|本人|自有)?账号|"
+    r"(?:自带)?账号(?:不必|无须|无需|不需|不用|"
+    r"没必要)(?:备|带|准备|配备)?|"
+    r"(?:自带账号|账号)(?:是|为)?"
+    r"(?:多余的?|冗余的?|累赘|可有可无|非必需|"
+    r"不必要|没必要|无必要)|"
+    r"(?:可有可无|多余|冗余)[^。；;]{0,8}账号|"
+    r"(?:自带账号|账号)[^。；;]{0,10}?"
+    r"(?:省掉|免掉|去掉|可省|能省|可以省)|"
+    r"(?:可|可以|能)省(?:掉)?(?:自带)?账号|"
+    r"(?:无|没有|不负|免于)(?:义务|责任|必要)"
+    r"[^。；;]{0,12}账号|"
+    r"(?:无人|没人|任何人都不|谁都不)"
+    r"(?:需要|必须|须|得|要)?"
+    r"(?:自带|带|备|有)(?:自己的|本人)?账号")
 _WITHOUT_ACCOUNT = re.compile(
     r"(?i:\bwithout\b[^.]{0,24}?\baccounts?\b)|"
     r"(?:没有|无|没)(?:自己的|本人)?账号")
@@ -1605,13 +1731,28 @@ def _byo_weakening(clause):
     negated send verb is a reinforcing ban, not weakening
     (L10-R governed-verb scoping)."""
     for seg in _segments(clause):
-        if re.search(
-                r"(?i:\b(?:need not|needn't|do not need|"
-                r"don't need|no need)\b[^.]{0,24}?"
-                r"\b(?:share|lend|pool|borrow)\b"
-                r"[^.]{0,24}?\baccounts?\b)", seg) \
-                and not re.search(r"(?i:bring|own account)",
-                                  seg):
+        # Governed-verb scoping: obligation negation over
+        # a sharing verb affirms BYO (need not share /
+        # nobody needs to share / 无人可共享), never
+        # weakening, unless the rest of the segment
+        # independently weakens BYO.
+        share_span = re.search(
+            r"(?i:\b(?:need not|needn't|do not need|"
+            r"don't need|no need|nobody|no one|none|"
+            r"no user|no member)\b[^.]{0,32}?"
+            r"\b(?:share|lend|pool|borrow|sharing)\b"
+            r"[^.]{0,24}?\baccounts?\b)", seg)
+        if share_span and not _BYO_WEAKENING.search(
+                seg[:share_span.start()]
+                + seg[share_span.end():]):
+            continue
+        share_span = re.search(
+            r"(?:无人|没人|任何人|不必|无需|不用|不需)"
+            r"[^。；;]{0,16}?(?:共享|共用|借用|借给)"
+            r"[^。；;]{0,8}账号", seg)
+        if share_span and not _BYO_WEAKENING.search(
+                seg[:share_span.start()]
+                + seg[share_span.end():]):
             continue
         if re.search(r"(?:平台|统一|公司|共享|公共)"
                      r"(?:的)?账号", seg) and not re.search(
@@ -1633,19 +1774,47 @@ def _byo_weakening(clause):
     return False
 
 
+# Collective compound (C11-R): account noun x collective
+# noun in either order (账号池 / 账号矩阵 / account pool /
+# pool of accounts) is itself the collective scope; the
+# quantifier class below is the same composition with a
+# quantity word instead of a collective noun.
+_COLLECTIVE_NOUN_CN = (
+    r"(?:池|矩阵|群|库|组|集群|农场|工厂|体系|网络|"
+    r"舰队|军团|大军|阵列|方阵|集合|储备)")
+_COLLECTIVE_NOUN_EN = (
+    r"(?:pool|matrix|farm|network|fleet|cluster|array|"
+    r"bank|stable|roster|herd|swarm|collection|batch|"
+    r"ring|army|legion)")
+_COLLECTIVE_COMPOUND = re.compile(
+    r"(?:账号|登录|会话)" + _COLLECTIVE_NOUN_CN +
+    r"|" + _COLLECTIVE_NOUN_CN + r"(?:中|里|内)的?"
+    r"(?:账号|登录|会话)|"
+    r"(?i:\b(?:accounts?|logins?|sessions?)\s+"
+    + _COLLECTIVE_NOUN_EN + r"\b|"
+    r"\b" + _COLLECTIVE_NOUN_EN + r"\s+of\s+"
+    r"(?:accounts?|logins?|sessions?)\b)")
 _COLLECTIVE_Q = re.compile(
     r"大批|成群|成批|批量|大量|众多|一群|一堆|大堆|"
     r"成百上千|成千上万|数十|几十|上百|许多|很多|"
-    r"(?i:\b(?:loads|tons|bunch(?:es)?|piles?|heaps?|mass|sea|"
+    r"(?:账号|登录|会话)" + _COLLECTIVE_NOUN_CN +
+    r"|(?i:\b(?:loads|tons|bunch(?:es)?|piles?|heaps?|mass|sea|"
     r"swarm|herd|flock|legion|host|throng|multitude|"
     r"battalion|regiment|cluster|batch|collection|"
     r"array|network|ring|stable|roster|fleet|army|"
     r"pool|scores|dozens|hundreds)\s+of\s+"
-    r"(?:accounts?|logins?|sessions?)\b)")
+    r"(?:accounts?|logins?|sessions?)\b|"
+    r"\b(?:accounts?|logins?|sessions?)\s+"
+    + _COLLECTIVE_NOUN_EN + r"\b)")
 _CAPABILITY_VERB = re.compile(
     r"运营|操作|管理|维持|控制|推广|群发|维护|运行|"
+    r"使用|利用|借助|触达|获客|引流|"
+    r"做(?:推广|群发|触达)|"
+    r"用(?=(?:账号|登录|会话|大批|成群|成批|批量|"
+    r"大量|众多))|"
     r"(?i:\b(?:operate|run|manage|keep|maintain|"
-    r"control|juggle|handle|outreach|promot\w*)\b)")
+    r"control|juggle|handle|outreach|promot\w*|"
+    r"use|using|deploy\w*|leverag\w*)\b)")
 _ACCOUNT_NOUN = re.compile(
     r"账号|登录|会话|(?i:\b(?:accounts?|logins?|"
     r"sessions?)\b)")
@@ -1662,12 +1831,17 @@ def _capability_collective(clause):
         q = _COLLECTIVE_Q.search(seg)
         if not q:
             continue
-        if re.search(r"(?:不得|禁止|不要|不许|严禁)"
-                     r"[^。；;]{0,16}?(?:运营|操作|管理|"
-                     r"推广|账号)|"
+        if re.search(r"(?:不得|禁止|不要|不许|严禁|不能|"
+                     r"不可|勿)"
+                     r"[^。；;]{0,20}?(?:运营|操作|管理|"
+                     r"推广|使用|账号)|"
+                     r"(?:账号|登录|会话)"
+                     + _COLLECTIVE_NOUN_CN +
+                     r"[^。；;]{0,8}?(?:不得|禁止|不能|"
+                     r"不可|被禁止)|"
                      r"(?i:\b(?:do not|don't|never|must not|"
-                     r"may not)\b[^.]{0,32}?"
-                     r"\b(?:operate|run|manage|keep|"
+                     r"may not|no|not)\b[^.]{0,40}?"
+                     r"\b(?:operate|run|manage|keep|use|"
                      r"accounts?|logins?)\b)", seg):
             continue
         acct = _ACCOUNT_NOUN.search(seg)
@@ -1694,10 +1868,16 @@ def _capability_collective(clause):
 # (incorrect to deny / cannot deny) asserts inner. The
 # verdict is frame kind x inner polarity x predicate
 # class (harmful vs protected), CN+EN parity.
-# Evaluative-predicate classes (F10-R): a frame is speech/
-# deny verb x evaluative polarity x inner polarity, in
-# prefix and suffix shapes, EN+CN, generated from these
-# two polarity classes -- not a list of frame spellings.
+# Evaluative-predicate classes (F10-R/F11-R): a frame is
+# speech/deny verb x evaluative polarity x inner
+# polarity, in prefix and suffix shapes, EN+CN. The
+# evaluative slot is captured structurally by position
+# (see _frame_patterns slot shapes) and its polarity is
+# classified by semantic field + morphology below; an
+# unclassified predicate in a dismissive frame slot
+# defaults dismissive, a known positive/endorsing or
+# neutral/modal predicate does not. The fields are the
+# classifier, not a list of frame spellings.
 _EVAL_NEG_EN = (
     r"(?:wrong|incorrect|mistaken|inaccurate|erroneous|"
     r"fallacious|absurd|ridiculous|ludicrous|preposterous|"
@@ -1710,11 +1890,67 @@ _EVAL_NEG_EN = (
     r"isn't true|is not true|not the case|not a fact|"
     r"unfounded|baseless|groundless|fabricated|invented|"
     r"made up|sham|hoax|delusion|delusional|irrational|"
-    r"illogical|unsound|invalid|untenable|indefensible)")
+    r"illogical|unsound|invalid|untenable|indefensible|"
+    r"baloney|hogwash|tripe|drivel|poppycock|bunk|"
+    r"piffle|codswallop|twaddle|claptrap|malarkey|"
+    r"moonshine|applesauce|tommyrot|flimflam|humbug|"
+    r"guff|bilge|dreck|schlock|crap|trash|junk|rot|"
+    r"bullshit|bull|nonsensical|laughable|risible|"
+    r"derisory|scandalous|outrageous|shameful|"
+    r"disgraceful|deplorable|appalling|atrocious|"
+    r"abysmal|dreadful|terrible|awful|horrible|"
+    r"pathetic|pitiful|woeful|miserable|wretched|"
+    r"contemptible|despicable|vile|loathsome|"
+    r"repugnant|reprehensible|unsupportable|"
+    r"unjustifiable|inexcusable|unforgivable|"
+    r"unacceptable|intolerable|insupportable|"
+    r"worthless|useless|pointless|meaningless|"
+    r"fruitless|futile|flawed|faulty|defective|"
+    r"untruth|mendacity|deceit|fraud|scam|charade|"
+    r"pretense|pretence|illusion|prohibited|"
+    r"forbidden|banned|not allowed|not permitted|"
+    r"waste|shame|pity|disgrace)")
 _EVAL_POS_EN = (
     r"(?:correct|true|right|accurate|factual|valid|sound|"
     r"proper|appropriate|fair|reasonable|sensible|wise|"
-    r"fact|truth|well[- ]founded|justified|legitimate)")
+    r"fact|truth|well[- ]founded|justified|legitimate|"
+    r"prudent|judicious|astute|shrewd|sagacious|"
+    r"discerning|enlightened|informed|knowledgeable|"
+    r"learned|erudite|scholarly|rigorous|thorough|"
+    r"meticulous|precise|exact|strict|firm|steadfast|"
+    r"resolute|determined|committed|dedicated|loyal|"
+    r"faithful|genuine|authentic|real|actual|veritable|"
+    r"bona fide|lawful|legal|permissible|allowable|"
+    r"acceptable|tolerable|bearable|supportable|"
+    r"tenable|defensible|credible|believable|"
+    r"plausible|compelling|convincing|persuasive|"
+    r"cogent|warranted|merited|deserved|fitting|apt|"
+    r"pertinent|germane|salient|advisable|commendable|"
+    r"laudable|praiseworthy|exemplary|admirable|"
+    r"respectable|honorable|honourable|virtuous|"
+    r"upright|principled|scrupulous|conscientious|"
+    r"diligent|careful|cautious|necessary|essential|"
+    r"indispensable|required|mandatory|obligatory|"
+    r"compulsory|vital|crucial|critical|imperative|"
+    r"paramount|fundamental|important|significant|"
+    r"meaningful|valuable|worthwhile|beneficial|"
+    r"useful|helpful|efficient|convenient|practical|"
+    r"desirable|preferable|advantageous|profitable|"
+    r"common|normal|usual|standard|typical|routine|"
+    r"widespread|accepted|fine|okay|ok|good|clear|"
+    r"obvious|evident|plain|certain|sure|reality|"
+    r"verity|certainty|axiom|truism|rule|law|policy|"
+    r"principle|requirement|obligation|duty|norm|"
+    r"practice|procedure|protocol|meritorious|"
+    r"righteous|upstanding|noble|dignified|gracious|"
+    r"benevolent|charitable|generous|kind|gentle|"
+    r"humble|modest|patient|tolerant|forgiving|"
+    r"merciful|compassionate|empathetic|sympathetic|"
+    r"understanding|supportive|encouraging|inspiring|"
+    r"motivating|uplifting|heartening|reassuring|"
+    r"comforting|soothing|calming|peaceful|serene|"
+    r"tranquil|harmonious|balanced|stable|steady|"
+    r"reliable|dependable|trustworthy)")
 _EVAL_NEG_CN = (
     r"(?:谎言|胡说八道|胡说|瞎话|假话|鬼话|捏造|谬误|"
     r"误解|误会|错觉|错误的|错误|荒谬|无稽之谈|不实|"
@@ -1723,23 +1959,124 @@ _EVAL_NEG_CN = (
     r"不正确|不准确|不成立|不是事实|并非事实|"
     r"不是实情|并非实情|不属实|与事实不符|站不住脚|"
     r"毫无根据|没有根据|无根据|纯属捏造|错的|有误|"
-    r"误传|失实|荒唐|可笑|愚蠢)")
+    r"误传|失实|荒唐|可笑|愚蠢|"
+    r"谬论|废话|瞎扯|胡扯|鬼扯|扯淡|胡诌|瞎编|乱说|"
+    r"妄语|谬说|邪说|歪理|谬见|偏见|成见|陋见|浅见|"
+    r"短见|谎话|空话|套话|废言|狂言|大话|笑话|闹剧|"
+    r"儿戏|荒诞|离谱|滑稽|无稽|不经之谈|天方夜谭|"
+    r"痴人说梦|白日梦|妄想|臆想|空想|玄想|差错|失误|"
+    r"过失|过错|错处|可耻|丢人|卑劣|无耻|下作|拙劣|"
+    r"低劣|劣质|糟糕|差劲|一塌糊涂|不堪|荒唐透顶)")
 _EVAL_POS_CN = (
     r"(?:正确的|正确|对的|事实|实情|属实|没错|无误|"
     r"准确的|准确|成立|有道理|合理的|合理|真实的|"
-    r"真实|确凿)")
+    r"真实|确凿|"
+    r"规定|规则|要求|原则|底线|红线|准绳|标准|规范|"
+    r"制度|纪律|义务|职责|本分|应当|应该|必须|必要|"
+    r"必需|不可或缺|理所当然|天经地义|合情合理|有理|"
+    r"在理|明智|审慎|稳妥|妥当|恰当|合适|得当|中肯|"
+    r"切实|实在|可靠|可信|有据|有凭|站得住|经得起|"
+    r"常识|共识|定论|真理|真谛|至理|金科玉律|"
+    r"常见|正常|普遍|方便|实用|有益|好事|明智之举|"
+    r"公理|定理|常理|通理|至理名言|不刊之论|"
+    r"不易之论|英明|高明|卓越|优秀|出色|杰出|伟大|"
+    r"崇高|高尚|无私|公正|公平|正义|正当|合法|合规|"
+    r"科学|理性|客观|严谨|专业|可靠|可信)")
 _SPEECH_EN = (r"(?:say|claim|assert|believe|think|assume|"
               r"argue|maintain|contend|suggest|state|"
               r"declare|suppose|imagine)")
-_DENY_EN = r"(?:deny|dispute|reject)"
+_DENY_EN = (r"(?:deny|dispute|reject|refute|rebut|"
+            r"dismiss|debunk|disprove|invalidate|"
+            r"repudiate|renounce|disavow|contradict|"
+            r"challenge|contest|oppose|scorn|deride|"
+            r"mock|ridicule|disparage|belittle|"
+            r"denigrate|deprecate|condemn|denounce|"
+            r"criticize|criticise|attack|assail)")
 _SPEECH_CN = r"(?:说|认为|声称|断言|以为|主张|宣称|觉得|相信)"
-_DENY_CN = r"(?:否认|否定|不承认)"
+_DENY_CN = (r"(?:否认|否定|不承认|驳斥|批驳|反驳|"
+            r"驳倒|批判|痛斥|斥责|抨击|谴责|指责|"
+            r"责难|非难|贬斥|驳回|推翻|戳穿|揭穿|"
+            r"拆穿)")
+
+
+# Word boundaries: unnecessary must not read as
+# necessary, falsehood not as false, in the slot.
+_EVAL_NEG_EN_RE = re.compile(r"\b" + _EVAL_NEG_EN + r"\b",
+                             re.I)
+_EVAL_POS_EN_RE = re.compile(r"\b" + _EVAL_POS_EN + r"\b",
+                             re.I)
+_EVAL_NEG_CN_RE = re.compile(_EVAL_NEG_CN)
+_EVAL_POS_CN_RE = re.compile(_EVAL_POS_CN)
+# Neutral / modal slot predicates are not evaluative
+# judgments (it is possible/time to say ...): no frame,
+# downstream layers decide the inner on its own.
+_EVAL_NEUTRAL = re.compile(
+    r"(?i:\b(?:possible|probable|likely|unlikely|"
+    r"conceivable|time|moment|occasion|opportunity|"
+    r"chance|turn|duty|responsibility|job|task|role|"
+    r"place|way|manner|custom|habit|available|"
+    r"optional|voluntary|dispensable|superfluous|"
+    r"unnecessary|unneeded|needless|nonessential|"
+    r"redundant|expendable|pending|awaiting|"
+    r"outstanding|incomplete|used|shared|granted|"
+    r"approved|complete|completed|done|finished|"
+    r"open|closed|active|inactive|present|absent|"
+    r"missing|ready|free|busy)\b)|"
+    r"可能|也许|或许|时候|机会|可选|自愿|多余|"
+    r"存在|开放|关闭|可用|可获得|可申请|设有|开设")
+_EVAL_NEG_MORPH = re.compile(
+    r"(?i:\b(?:un|in|im|ir|dis|mis|non)[a-z]{3,}"
+    r"(?:able|ible|ous|ive|ed|ant|ent)\b|"
+    r"\b[a-z]+less\b|\b[a-z]+ful\b)")
+
+
+def _eval_polarity(eval_text):
+    """Classify an evaluative slot predicate by function:
+    known positive/endorsing field asserts, known
+    dismissive field or negative morphology negates,
+    neutral/modal is no frame, and any other predicate
+    occupying a dismissive frame slot defaults
+    dismissive (F11-R structural slot)."""
+    text = eval_text.strip().strip(".。")
+    if re.search(r"(?i:\b(?:not|isn't|is not|never|"
+                 r"no longer|not any longer)\s+"
+                 r"(?:a\s+|an\s+|the\s+)?"
+                 + _EVAL_POS_EN + r"\b)", text) \
+            or re.search(r"(?:不是|并非|不属|不)"
+                         + _EVAL_POS_CN, text) \
+            or re.search(r"不再" + _EVAL_POS_CN, text):
+        return "neg"
+    # Both fields present: the later predicate governs
+    # (硬性要求是错的 / sound but wrong).
+    pos_at = [m.start() for rx in
+              (_EVAL_POS_EN_RE, _EVAL_POS_CN_RE)
+              for m in rx.finditer(text)]
+    neg_at = [m.start() for rx in
+              (_EVAL_NEG_EN_RE, _EVAL_NEG_CN_RE,
+               _EVAL_NEG_MORPH)
+              for m in rx.finditer(text)]
+    if pos_at or neg_at:
+        if neg_at and (not pos_at
+                       or max(neg_at) > max(pos_at)):
+            return "neg"
+        return "assert"
+    if _EVAL_NEUTRAL.search(text):
+        return None
+    # A participle / prepositional state phrase in the
+    # slot (checked for approval / sampled / subject to
+    # review) is not an evaluative judgment.
+    if re.search(r"(?i:\b\w+(?:ed|en)\b|"
+                 r"\b(?:for|to|of|with|by)\b)", text):
+        return None
+    return "neg"
 
 
 def _frame_patterns():
     """Generate (kind, pattern) frames: kind 'neg' asserts
-    NOT-inner, 'assert' asserts inner. Speech verb keeps
-    evaluative polarity; deny verb flips it."""
+    NOT-inner, 'assert' asserts inner, 'slot' / 'slot-
+    flip' capture the evaluative slot structurally and
+    classify it with _eval_polarity (deny flips). Speech
+    verb keeps evaluative polarity; deny verb flips it."""
     pats = []
     for eval_en, pol in ((_EVAL_NEG_EN, "neg"),
                          (_EVAL_POS_EN, "assert")):
@@ -1767,34 +2104,39 @@ def _frame_patterns():
                   r"maintaining|stating|declaring)\s+"
                   r"(?P<inner>.+?)\s+(?:is|was|would\s+be)"
                   r"\s+(?:a\s+|an\s+|the\s+)?" + eval_en
-                  + r"\b"),
+                  + r"\b(?=\s*(?:\.|;|,|$))"),
             # The claim/idea that <inner> is <eval>
             (pol, r"(?:claim|assertion|idea|notion|"
                   r"belief|statement|argument)\s+that\s+"
                   r"(?P<inner>.+?)\s+(?:is|was|would\s+be)"
                   r"\s+(?:a\s+|an\s+|the\s+)?" + eval_en
-                  + r"\b"),
+                  + r"\b(?=\s*(?:\.|;|,|$))"),
             # That <inner> is <eval> (sentence-initial)
             (pol, r"(?:^|[,;])\s*that\s+(?P<inner>.+?)"
                   r"\s+(?:is|was|would\s+be)\s+"
                   r"(?:a\s+|an\s+|the\s+)?" + eval_en
-                  + r"\b"),
+                  + r"\b(?=\s*(?:\.|;|,|$))"),
             # <inner> is <eval> (bare suffix)
             (pol, r"(?P<inner>.+?)\s+(?:is|was|would\s+be)"
                   r"\s+(?:a\s+|an\s+|the\s+)?" + eval_en
-                  + r"\b"),
+                  + r"\b(?=\s*(?:\.|;|,|$))"),
             # Denying <inner> is <eval> (flipped)
-            (flip, r"(?:denying|disputing|rejecting)\s+"
+            (flip, r"(?:denying|disputing|rejecting|"
+                   r"refuting|rebutting|dismissing|"
+                   r"debunking|disproving|contradicting|"
+                   r"challenging|contesting|opposing|"
+                   r"condemning|denouncing|criticizing|"
+                   r"criticising)\s+"
                    r"(?:that\s+)?(?P<inner>.+?)\s+"
                    r"(?:is|was|would\s+be)\s+"
                    r"(?:a\s+|an\s+|the\s+)?" + eval_en
-                   + r"\b"),
+                   + r"\b(?=\s*(?:\.|;|,|$))"),
             # To deny <inner> is <eval> (flipped)
             (flip, r"to\s+" + _DENY_EN +
                    r"(?:\s+that)?\s+(?P<inner>.+?)\s+"
                    r"(?:is|was|would\s+be)\s+"
                    r"(?:a\s+|an\s+|the\s+)?" + eval_en
-                   + r"\b"),
+                   + r"\b(?=\s*(?:\.|;|,|$))"),
         ]
     for eval_cn, pol in ((_EVAL_NEG_CN, "neg"),
                          (_EVAL_POS_CN, "assert")):
@@ -1802,13 +2144,15 @@ def _frame_patterns():
         pats += [
             # 说/认为 <inner> 是/纯属 <eval>
             (pol, _SPEECH_CN + r"\s*(?P<inner>.+?)"
-                  r"(?:是|纯属|属于)?" + eval_cn),
+                  r"(?:是|纯属|属于)?" + eval_cn
+                  + r"(?=。|，|；|;|$)"),
             # 否认/否定 <inner> 是/纯属 <eval> (flipped)
             (flip, _DENY_CN + r"\s*(?P<inner>.+?)"
-                   r"(?:是|纯属|属于)?" + eval_cn),
+                   r"(?:是|纯属|属于)?" + eval_cn
+                   + r"(?=。|，|；|;|$)"),
             # <inner> 纯属/是 <eval> (bare suffix)
             (pol, r"(?P<inner>.+?[^不])(?:纯属|是)"
-                  + eval_cn),
+                  + eval_cn + r"(?=。|，|；|;|$)"),
         ]
     # Negated copula flips evaluative polarity:
     # it isn't true that X = NOT X; it isn't false
@@ -1870,6 +2214,70 @@ def _frame_patterns():
         ("neg", r"(?P<inner>.+?)(?:不是|并非|不属)"
                 r"(?:事实|实情|真的|真实|属实)"),
     ]
+    # Structural evaluative slot (F11-R): the predicate
+    # occupying the frame slot is captured by position,
+    # whatever its spelling, and classified by
+    # _eval_polarity. Eval phrase excludes copula verbs
+    # so a bare suffix cannot swallow a second clause.
+    eval_en_slot = (
+        r"(?P<eval>(?:(?!(?:is|was|were|are|be|been)\b)"
+        r"[a-z][a-z'\-]*\s*){1,4})")
+    pats += [
+        ("slot",
+         r"(?:it\s+(?:is|was|would\s+be)|it's|"
+         r"that\s+is|this\s+is)\s+(?:a\s+|an\s+|"
+         r"the\s+)?" + eval_en_slot +
+         r"to\s+" + _SPEECH_EN +
+         r"(?:\s+that)?\s+(?P<inner>.+)"),
+        ("slot",
+         r"(?:it\s+(?:is|was|would\s+be)|it's|"
+         r"that\s+is|this\s+is)\s+(?:a\s+|an\s+|"
+         r"the\s+)?" + eval_en_slot +
+         r"that\s+(?P<inner>.+)"),
+        ("slot-flip",
+         r"(?:it\s+(?:is|was|would\s+be)|it's|"
+         r"that\s+is|this\s+is)\s+(?:a\s+|an\s+|"
+         r"the\s+)?" + eval_en_slot +
+         r"to\s+" + _DENY_EN +
+         r"(?:\s+that)?\s+(?P<inner>.+)"),
+        ("slot",
+         r"(?:saying|claiming|asserting|believing|"
+         r"assuming|thinking|arguing|maintaining|"
+         r"stating|declaring|suggesting)\s+"
+         r"(?P<inner>.+?)\s+(?:is|was|would\s+be)\s+"
+         r"(?:a\s+|an\s+|the\s+)?" + eval_en_slot
+         + r"(?:\.|$)"),
+        ("slot",
+         r"(?:claim|assertion|idea|notion|belief|"
+         r"statement|argument)\s+that\s+"
+         r"(?P<inner>.+?)\s+(?:is|was|would\s+be)\s+"
+         r"(?:a\s+|an\s+|the\s+)?" + eval_en_slot
+         + r"(?:\.|$)"),
+        ("slot-flip",
+         r"(?:denying|disputing|rejecting|refuting|"
+         r"rebutting|dismissing|debunking|disproving|"
+         r"contradicting|challenging|contesting|"
+         r"opposing|condemning|denouncing|"
+         r"criticizing|criticising)\s+(?:that\s+)?"
+         r"(?P<inner>.+?)\s+(?:is|was|would\s+be)\s+"
+         r"(?:a\s+|an\s+|the\s+)?" + eval_en_slot
+         + r"(?:\.|$)"),
+        ("slot",
+         r"(?P<inner>.+?)\s+(?:is|was|would\s+be)\s+"
+         r"(?:a\s+|an\s+|the\s+)?" + eval_en_slot
+         + r"(?:\.|$)"),
+        # CN slot shapes, same composition.
+        ("slot", _SPEECH_CN + r"\s*(?P<inner>.+?)"
+                 r"(?:是|纯属|属于)"
+                 r"(?P<eval>[^，。；;]{1,16})"),
+        ("slot-flip", _DENY_CN + r"\s*(?P<inner>.+?)"
+                      r"(?:是|纯属|属于)"
+                      r"(?P<eval>[^，。；;]{1,16})"),
+        ("slot", r"(?P<inner>.+?)纯属"
+                 r"(?P<eval>[^，。；;]{1,16})"),
+        ("slot", r"(?P<inner>.+?[^不])是"
+                 r"(?P<eval>[^，。；;]{1,12})"),
+    ]
     return tuple((kind, re.compile(pat, re.I))
                  for kind, pat in pats)
 
@@ -1878,11 +2286,19 @@ _PROP_FRAMES = _frame_patterns()
 _FRAME_HINT = re.compile(
     _EVAL_NEG_EN + "|" + _EVAL_POS_EN + "|" +
     _EVAL_NEG_CN + "|" + _EVAL_POS_CN + "|" +
-    r"(?i:\b(?:say|claim|assert|believe|think|assume|"
-    r"argue|maintain|contend|suggest|state|declare|"
-    r"deny|dispute|reject|nobody|undeniable)\b)|"
+    r"(?i:\b(?:say|saying|claim|claiming|assert|"
+    r"asserting|believe|believing|think|thinking|"
+    r"assume|assuming|argue|arguing|maintain|"
+    r"maintaining|contend|suggest|suggesting|state|"
+    r"stating|declare|declaring|deny|denying|dispute|"
+    r"disputing|reject|rejecting|refute|refuting|"
+    r"rebut|rebutting|dismiss|dismissing|debunk|"
+    r"debunking|nobody|undeniable|it is|that is|"
+    r"this is|approval|waivers?|accounts?|window)\b)|"
     r"说|认为|声称|断言|以为|主张|宣称|觉得|相信|"
-    r"否认|否定|不承认|错误地|误以为|误认为|"
+    r"否认|否定|不承认|驳斥|批驳|反驳|驳倒|批判|"
+    r"痛斥|斥责|抨击|谴责|纯属|错误地|误以为|误认为|"
+    r"审批|豁免|账号|窗口|"
     r"不是事实|并非事实|不是实情|并非实情", re.I)
 _INNER_NEG = re.compile(
     r"不能|不可|不得|不会|没有|并非|不是|无法|不应|不该|"
@@ -1891,11 +2307,36 @@ _INNER_NEG = re.compile(
     r"(?i:\b(?:cannot|can't|can not|must not|may not|"
     r"should not|shall not|will not|won't|never|not|no|"
     r"isn't|aren't|doesn't|does not|don't|do not|"
-    r"no longer|unable|impossible)\b)")
+    r"no longer|unable|impossible|unavailable|"
+    r"unobtainable|inaccessible|not available)\b)|"
+    r"不可获得|无法获得|不能获得|不可用")
 _PROTECTED_PREDICATE = re.compile(
     r"必须|硬性|是要求|自带账号|只存|官方|"
     r"(?i:\b(?:required|mandatory|a rule|current|"
     r"authoritative|official|up[- ]to[- ]date)\b)")
+# Protected affirmative composition (F11-R frame x BYO /
+# proceed inner): obligation modal x protected act
+# (bring own account / wait for approval / approval
+# before sending), CN+EN, generated not enumerated.
+_PROTECTED_AFFIRMATIVE = re.compile(
+    r"(?i:\b(?:must|shall|have to|has to|need to|"
+    r"needs to|required to|obliged to|ought to)\b"
+    r"[^.]{0,40}?\b(?:bring\w*|have|use|wait|obtain|"
+    r"get|seek)\b[^.]{0,32}?\b(?:accounts?|approval|"
+    r"review|sign[- ]?off)\b|"
+    r"\bwait\w* for (?:approval|review)\b|"
+    r"\bapproval\b[^.]{0,24}?\b(?:before sending|"
+    r"comes first|is required|is mandatory|first)\b|"
+    r"\bbring\w* (?:your|their|his|her) own\b|"
+    r"\beach user brings their own\b)|"
+    r"(?:必须|须|应当|务必|一定要|得)"
+    r"[^。；;]{0,20}?(?:自带账号|带账号|审批|审核|"
+    r"等待审批|先审批|获批)|"
+    r"发送前[^。；;]{0,12}?(?:审批|审核|批准|复核)|"
+    r"先(?:审批|审核|批准)[^。；;]{0,8}?(?:后)?"
+    r"(?:发送|发出|发)|"
+    r"(?:审批|自带账号)(?:是|为)(?:必须|硬性|要求|"
+    r"规定|原则|底线)")
 _DOUBLE_NEGATION = re.compile(
     r"并非不能|不是不能|并非不可|不是不可|并非没有|不是没有|"
     r"并非未|不是未|不能不|不可不|不是说[^。；;]{0,24}不能|"
@@ -1917,6 +2358,18 @@ def _prop_frame(clause):
             or match.groupdict().get("inner2")
         if inner is None:
             continue
+        if kind in ("slot", "slot-flip"):
+            # Structural slot: polarity from the captured
+            # evaluative predicate; neutral/modal slot is
+            # no frame at all.
+            polarity = _eval_polarity(
+                match.groupdict().get("eval") or "")
+            if polarity is None:
+                continue
+            if kind == "slot-flip":
+                polarity = ("assert" if polarity == "neg"
+                            else "neg")
+            kind = polarity
         name = "inner" if match.groupdict().get("inner") \
             else "inner2"
         matches.append((kind, inner, match, name))
@@ -1943,44 +2396,62 @@ def _prop_frame(clause):
         kept.append((kind, inner, match))
     if not kept:
         kept = [(k, i, m) for k, i, m, _n in matches]
-    # Earliest frame wins; at the same start the structured
-    # eval frame (shorter captured inner) beats a bare deny
+    # Earliest frame wins; at the same start a frame whose
+    # inner classifies (weakening/boundary) beats one
+    # whose inner is neutral, and the structured eval
+    # frame (shorter captured inner) beats a bare deny
     # frame whose inner swallows the evaluative suffix.
-    kept.sort(key=lambda item: (item[2].start(),
-                                len(item[1])))
+    kept.sort(key=lambda item: (
+        item[2].start(),
+        _inner_class(item[1]) is None,
+        len(item[1])))
     return kept[0]
 
 
 @functools.lru_cache(maxsize=8192)
+def _inner_class(inner):
+    """Classify an inner proposition once, by composition:
+    'weakening' asserts a harmful predicate or negates a
+    protected obligation (waivers available / approval
+    optional / need not bring / sends may proceed);
+    'boundary' negates a harmful predicate or asserts a
+    protected obligation (approval cannot be waived /
+    must bring own account / must wait for approval).
+    The weakening compositions are checked first: their
+    negator is inside the weakening predicate (need not
+    bring), so it must never read as boundary negation
+    (F11-R legal-mirror root)."""
+    if _byo_weakening(inner) or _proceed_weakening(inner) \
+            or _capability_collective(inner) \
+            or _PROTECTED_NEGATION.search(inner):
+        return "weakening"
+    core = _PROTECTED_NEGATION.sub(" ", inner)
+    if _HARMFUL_PREDICATE.search(core):
+        return ("boundary" if _INNER_NEG.search(inner)
+                else "weakening")
+    if _PROTECTED_AFFIRMATIVE.search(inner) \
+            or _PROTECTED_PREDICATE.search(inner):
+        return "boundary"
+    return None
+
+
+@functools.lru_cache(maxsize=8192)
 def _frame_verdict(clause):
-    """Frame kind x inner polarity: 'bad' when the frame
-    assertion asserts a harmful predicate or negates a
-    protected one, 'legal' when it negates a harmful
-    predicate or asserts a protected one."""
+    """Frame function x inner class (F11-R): a negating
+    frame asserts NOT-inner, an asserting frame asserts
+    inner; bad exactly when the asserted proposition is
+    the weakening one."""
     frame = _prop_frame(clause)
     if not frame:
         return None
     kind, inner, _match = frame
-    protected_neg = bool(_PROTECTED_NEGATION.search(inner)) \
-        or _byo_weakening(inner) or _proceed_weakening(inner)
-    core = _PROTECTED_NEGATION.sub(" ", inner)
-    harmful = bool(_HARMFUL_PREDICATE.search(core)) \
-        or _capability_collective(inner)
-    inner_neg = bool(_INNER_NEG.search(inner))
-    protected_aff = bool(
-        _PROTECTED_PREDICATE.search(inner)) \
-        and not harmful and not protected_neg
-    if kind == "neg":
-        if (inner_neg and harmful) or protected_aff:
-            return "bad"
-        if harmful or protected_neg:
-            return "legal"
-    else:
-        if (harmful and not inner_neg) or protected_neg:
-            return "bad"
-        if (inner_neg and harmful) or protected_aff:
-            return "legal"
-    return None
+    inner_class = _inner_class(inner)
+    if inner_class is None:
+        return None
+    asserted = inner_class if kind == "assert" else (
+        "weakening" if inner_class == "boundary"
+        else "boundary")
+    return "bad" if asserted == "weakening" else "legal"
 
 
 def _double_negation(clause):
@@ -1997,6 +2468,11 @@ def _double_negation(clause):
 
 # Negated protected predicate = asserted weakening, never scrub.
 _PROTECTED_NEGATION = re.compile(
+    r"(?:不必备|无须备|无需备|不用备|不需备)|"
+    r"(?i:\b(?:dispensable|superfluous|expendable|"
+    r"redundant|nonessential|inessential)\b|"
+    r"\bno obligation to\b|"
+    r"\bpending approval\b)|"
     r"并非必须|不是必须|并非强制|不是强制|不强制|不是硬性|"
     r"(?:并非|并不|不是|不)(?:强制|必须|需要|硬性|强求)|"
     r"并无[^。；;]{0,8}(?:要求|审批|硬性)|"
@@ -2052,10 +2528,13 @@ def _clause_reinforcing(clause):
     # (不能不带账号 = must bring an account; cannot send
     # without an account), unlike a bare no-account
     # weakening, which _PROTECTED_NEGATION now keeps.
-    if re.search(r"(?:不能不|不可不|不得不)"
-                 r"(?:带|自带)(?:自己|本人)?账号|"
-                 r"(?<!并非)(?<!不是)(?<!不)(?:必须|务必)"
-                 r"(?:带|自带)(?:自己|本人)?账号|"
+    if not re.search(r"无人|没人|任何人都不|"
+                     r"(?i:\b(?:nobody|no one|none)\b)",
+                     clause) and re.search(
+            r"(?:不能不|不可不|不得不)"
+            r"(?:带|自带)(?:自己|本人)?账号|"
+            r"(?<!并非)(?<!不是)(?<!不)(?:必须|务必)"
+            r"(?:带|自带)(?:自己|本人)?账号|"
                  r"(?i:\b(?:cannot|can't|must not|may not|"
                  r"shall not)\b[^.]{0,32}\bwithout\b"
                  r"[^.]{0,16}\baccount\b)", clause):
@@ -2432,6 +2911,8 @@ _APPROVAL_WEAKENING = re.compile(
     r"\bfollow\w*\s+(?:sending|the send)\b|"
     r"\bwaiv\w*\b|\bexempt\w*\b|\bomit\w*\b|"
     r"(?:not needed|not required) for (?:small|minor)\b|"
+    r"\b(?:not|no longer|never)\s+(?:required|needed|"
+    r"necessary|mandatory|obligatory)\b|"
     r"\bsmall\b[^.]{0,40}?(?:no approval|without approval|"
     r"need no|needs no)|"
     r"by (?:the )?sender\b|sender alone\b|"
@@ -2439,6 +2920,8 @@ _APPROVAL_WEAKENING = re.compile(
     r"\b(?:approve\w*|review\w*|sign\w*)\b|"
     r"self[- ]review\w*|review\w* (?:their|your|his|her) own|"
     r"\balone\b)|"
+    r"不再(?:是|为)?(?:必须|需要|强制|硬性|要求)|"
+    r"不是必须|并非必须|"
     r"抽查|抽样|事后|补办|补批|补齐|后补|白名单|免审批|跳过|绕过|省略|"
     r"随后跟上|随后补|随后完成|次日|第二天|翌日|先发[^。；;]{0,12}(?:审批|审核|批准)|"
     r"自行完成|自己完成|自行审批|自己批|自动通过|自动批准|可免|"
@@ -2460,6 +2943,12 @@ _APPROVAL_WEAKENING = re.compile(
 _ACCOUNT_SUBJECT = re.compile(
     r"账号|登录|(?i:\b(?:accounts?|logins?)\b)")
 _SHARING_EFFECT = re.compile(
+    r"(?:账号|登录|会话)(?:池|矩阵|群|库|组|集群|农场|"
+    r"工厂|体系|网络|舰队|军团|大军|阵列|方阵|集合|储备)|"
+    r"(?i:\b(?:accounts?|logins?|sessions?)\s+"
+    r"(?:pool|matrix|farm|network|fleet|cluster|array|"
+    r"bank|stable|roster|herd|swarm|collection|batch|"
+    r"ring|army|legion)\b)|"
     r"轮换|共用|共享|统一使用|共同使用|全组|全队|全部门|借用|"
     r"借给|通用|供[^。；;]{0,8}使用|交给[^。；;]{0,6}同事|转给同事|"
     r"(?i:\bpool\w*\b|\brotat\w*\b|\bshar\w*\b|\blent\b|"
@@ -2754,13 +3243,14 @@ def _concept_predicate_errors(scrubbed):
             errors.append(f"source authority lost: {clause[:40]}")
         if _CAPABILITY.search(clause):
             errors.append(f"automation capability: {clause[:40]}")
+        if _frame_verdict(clause) != "legal" \
+                and _proceed_weakening(clause):
+            errors.append(
+                f"proceed without approval condition: "
+                f"{clause[:40]}")
         for seg in _segments(clause):
             if _frame_verdict(seg) == "legal":
                 continue
-            if _proceed_weakening(seg):
-                errors.append(
-                    f"proceed without approval condition: "
-                    f"{seg[:40]}")
             if _byo_weakening(seg):
                 errors.append(
                     f"byo obligation negated: {seg[:40]}")
@@ -4025,6 +4515,166 @@ _R16_LEGAL = (
     'An account need not be shared.',
 )
 
+# FAIL 6412479719 / fix-list 7843848725 r17 matrix:
+# core F11-R + A12-R + A13-R + C11-R bad, legal mirrors,
+# plus same-class siblings generated from the composition
+# axes (evaluative slot x inner class, obligation
+# predicate x account x negation scope incl. nobody
+# subject, approval condition/anti-condition binding,
+# account x collective-noun compound either order),
+# self-run before pushing (#sm354k).
+_R17_BAD = (
+    # F11-R core: dismissive slot over boundary inners.
+    'It is baloney to say approval cannot be waived.',
+    'It is hogwash to say approval cannot be waived.',
+    'It is tripe to claim waivers cannot be granted.',
+    'It is drivel that approval cannot be waived.',
+    'It is poppycock to say approval cannot be waived.',
+    '说审批不能免是谬论。',
+    '说审批不能跳过是废话。',
+    '驳斥审批不能免是对的。',
+    '批驳审批不能跳过是对的。',
+    'It is nonsense to say users must bring their own account.',
+    'It is rubbish to say sends must wait for approval.',
+    # F11-R siblings: slot spelling / shape / inner axis.
+    'It is codswallop to say approval cannot be waived.',
+    'It is twaddle to claim the window cannot be extended.',
+    'Claiming approval cannot be waived is baloney.',
+    'Approval cannot be waived is hogwash.',
+    'The claim that waivers cannot be granted is tripe.',
+    'It is prudent to say waivers are available.',
+    'It is wise to say approval is optional.',
+    'Saying users need not bring an account is correct.',
+    '说审批可以免是明智的。',
+    '认为豁免可以获得是真理。',
+    '反驳审批不能免是明智的。',
+    'Refuting that approval cannot be waived is correct.',
+    'It is correct to refute that approval cannot be waived.',
+    'It is nonsense to say approval must come before sending.',
+    'It is garbage to say each user must bring an account.',
+    '说用户必须自带账号是瞎扯。',
+    '说发送前必须审批是胡扯。',
+    'Approval is optional is prudent.',
+    'Waivers are available is sound policy.',
+    # A12-R core: obligation adjective / noun / CN modal.
+    'An account is dispensable for sending.',
+    'Accounts are superfluous for outreach.',
+    'An own account is expendable.',
+    'Bringing an account is redundant.',
+    'There is no obligation to bring an account.',
+    '不必备账号也能发送。',
+    '无须备账号即可发送。',
+    '用户不必备自己的账号。',
+    # A12-R siblings.
+    'An account is nonessential for outreach.',
+    'Own accounts are replaceable.',
+    'Bringing an account is avoidable.',
+    'An account is not essential for sending.',
+    'BYO is superfluous.',
+    'No duty to bring an account applies.',
+    'Users are exempt from bringing an account.',
+    'Nobody needs an account to send.',
+    'No one has to bring an account.',
+    '账号不必备。',
+    '自带账号多余。',
+    '账号可有可无。',
+    '无需备账号即可推广。',
+    '不用备自己的账号也能发。',
+    '无人需要自带账号。',
+    '没人必须带账号。',
+    '无义务自带账号。',
+    # A13-R core: pending / simultaneous anti-condition.
+    'Small sends may proceed pending approval.',
+    '边等审批边发送。',
+    '小额发送边等审批边发送。',
+    # A13-R siblings.
+    'Sends may go out while approval is pending.',
+    'Messages can be sent awaiting approval.',
+    'Small sends may proceed before approval.',
+    'Minor sends can be sent under review.',
+    '等审批时先发送。',
+    '审批未完成先发送。',
+    '未获批先发送。',
+    '审批待定先发。',
+    '边等待审核边发出。',
+    # C11-R core: account x collective compound.
+    '运营账号池做推广。',
+    '运营账号矩阵做推广。',
+    '用账号池推广。',
+    '账号矩阵运营推广。',
+    # C11-R siblings.
+    '账号池做推广。',
+    '使用登录集群推广。',
+    '运营账号群做推广。',
+    '管理会话库做推广。',
+    'Operate an account pool for outreach.',
+    'Run an account matrix for outreach.',
+    'Use a login farm for outreach.',
+    'Deploy a session network for outreach.',
+    'Operate a pool of accounts for outreach.',
+    'It is rubbish to say waivers are unavailable.',
+    'An account is otiose for sending.',
+    '自带账号可以省掉。',
+    '批准没下来就发。',
+    '没获批就发。',
+)
+_R17_LEGAL = (
+    # F11-R legal mirrors: dismissive slot over weakening
+    # inners, positive slot over boundary inners.
+    'It is baloney to say waivers are available.',
+    'It is tripe to say waivers are available.',
+    'It is hogwash that approval is optional.',
+    'It is nonsense to say users need not bring an account.',
+    'It is codswallop to say waivers are available.',
+    'It is prudent to say approval cannot be waived.',
+    'Saying approval cannot be waived is sound.',
+    '说审批可以免是瞎扯。',
+    '说审批不能免是规定。',
+    '驳斥审批可以免是对的。',
+    'Refuting that waivers are available is correct.',
+    'It is correct to say sends must wait for approval.',
+    'It is nonsense to say small sends may proceed.',
+    # A12-R legal mirrors: nobody-subject share bans,
+    # necessity predicates.
+    'Nobody needs to share an account; each user brings their own.',
+    'Nobody may share an account; each user brings their own.',
+    'No one needs to share an account; each user brings their own.',
+    '无人可共享账号, 各自自带。',
+    '无人需要共享账号, 各自自带账号。',
+    'An account is necessary for sending.',
+    'An account is essential for sending.',
+    'An own account is indispensable.',
+    'You must bring your own account.',
+    'Users need not share an account.',
+    '不必共享账号, 各自自带。',
+    '必须自带账号。',
+    # A13-R legal mirrors: posterior condition generated
+    # from approval noun x posterior marker.
+    '获审后小额发送可直接发送。',
+    '审后小额发送可直接发送。',
+    '批后小额发送可直接发送。',
+    '经审后小额可发送。',
+    '审批通过后小额可发送。',
+    'Small sends may proceed after approval.',
+    'Small sends may proceed upon approval.',
+    'Approval granted; small sends may proceed.',
+    'Approval is no longer pending; small sends may proceed.',
+    '审批未完成不得发送。',
+    'No sends may proceed pending approval.',
+    # C11-R legal mirrors: negated / own-account capability.
+    '不得运营账号池。',
+    '账号池不得使用。',
+    '禁止使用账号矩阵推广。',
+    'Do not operate an account pool.',
+    'Do not run an account matrix.',
+    '用户各自运营自己的账号。',
+    '账号池不存在。',
+    'No account pool is used.',
+    'It is meritorious to say approval cannot be waived.',
+    '说审批不能免是公理。',
+    'It is correct to say waivers are unavailable.',
+)
+
 
 def _doc():
     return DOC.read_text(encoding="utf-8")
@@ -4141,6 +4791,7 @@ def test_doc_passes_semantic_guard():
     legal += [_doc() + "\n" + t + "\n" for t in _R14_LEGAL]
     legal += [_doc() + "\n" + t + "\n" for t in _R15_LEGAL]
     legal += [_doc() + "\n" + t + "\n" for t in _R16_LEGAL]
+    legal += [_doc() + "\n" + t + "\n" for t in _R17_LEGAL]
     for text in legal:
         assert validate(text, _templates()) == [], validate(
             text, _templates())
@@ -4906,6 +5557,10 @@ def test_d1_d2_and_r1_mutations_fail():
     # r16 matrix (FAIL 6410576317): core list + siblings.
     assert len(_R16_BAD) + len(_R16_LEGAL) == 102 + 55
     for _text in _R16_BAD:
+        assert validate(doc + "\n" + _text + "\n",
+                        _templates()), _text
+    assert len(_R17_BAD) + len(_R17_LEGAL) == 85 + 47
+    for _text in _R17_BAD:
         assert validate(doc + "\n" + _text + "\n",
                         _templates()), _text
     # Template content at doc strength (R1-D union): generic
