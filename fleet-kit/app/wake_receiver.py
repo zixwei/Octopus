@@ -102,6 +102,11 @@ _PENDING_REPLY = {"pending_reply": True}
 # payload and far below the JSON codec's recursion limit, so a deeply
 # nested input is rejected by policy, not by a RecursionError crash.
 _MAX_NESTING_DEPTH = 64
+# A kept reply result is stored at state["replies"][key], two levels
+# below the state root, so its own depth budget is the state cap
+# minus those two levels (single source: result gate and save gate
+# can never disagree and raise after send, #326 B4).
+_MAX_RESULT_DEPTH = _MAX_NESTING_DEPTH - 2
 # Node cap alongside the depth cap: a shared-substructure DAG (or a
 # cycle) from send() must not make the iterative walk itself blow up.
 _MAX_STRUCTURE_NODES = 1_000_000
@@ -112,7 +117,7 @@ _MAX_STRUCTURE_NODES = 1_000_000
 _MAX_TIMESTAMP_DIGITS = 20
 
 
-def _exceeds_depth(value, max_nodes=None):
+def _exceeds_depth(value, max_nodes=None, max_depth=_MAX_NESTING_DEPTH):
     """True when value nests deeper than the cap (iterative walk).
 
     Cycles terminate: each lap around a cycle adds depth, so the cap
@@ -127,7 +132,7 @@ def _exceeds_depth(value, max_nodes=None):
     while stack:
         item, depth = stack.pop()
         nodes += 1
-        if depth > _MAX_NESTING_DEPTH \
+        if depth > max_depth \
                 or (max_nodes is not None and nodes > max_nodes):
             return True
         if isinstance(item, dict):
@@ -172,7 +177,9 @@ class WakeReceiver:
         self._max_age = max_age_seconds
         self._clock = clock
         self._lock = threading.Lock()
-        self._state = self._load()
+        loaded = self._load()
+        self._state = loaded if loaded is not None else {
+            "events": {}, "replies": {}}
 
     # -- state file (0600, atomic) --------------------------------------
     @staticmethod
@@ -202,34 +209,61 @@ class WakeReceiver:
         return data
 
     def _load(self):
+        """Load and validate the state file in one file-access pipeline.
+
+        Returns the validated state dict, or None when the file is
+        absent (the single "absent"判定: reload keeps memory,
+        construction starts empty). Any other failure -- not a
+        regular file, unreadable, bad JSON, bad shape -- raises
+        ``ValueError`` (``MemoryError`` propagates for the reload
+        pipeline to convert). Exactly one ``os.open`` with
+        ``O_NONBLOCK`` + ``os.fstat`` S_ISREG + fd read: no
+        exists/stat/chmod/open sequence for a swap to race (#326
+        B1 delete-between resurrecting fired events, B2 FIFO swap
+        hanging every entry, B3 chmod following a symlink before
+        validation). Mode tightening is ``os.fchmod`` on the opened
+        fd and only after the content validates, so poison --
+        including a symlink to a poisoned target -- has zero side
+        effects, metadata included.
+        """
+        flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) \
+            | getattr(os, "O_CLOEXEC", 0)
         try:
-            st = os.stat(self.state_path)
+            fd = os.open(self.state_path, flags)
         except FileNotFoundError:
-            return {"events": {}, "replies": {}}
+            return None
         except OSError as exc:
             raise ValueError(
                 "wake receiver state file is malformed") from exc
-        if not S_ISREG(st.st_mode):
-            # Directory/FIFO/device swapped in as the state file:
-            # poison, rejected here instead of chmod-ing a directory
-            # or blocking forever opening a FIFO.
-            raise ValueError("wake receiver state file is malformed")
         try:
-            os.chmod(self.state_path, 0o600)  # tighten pre-existing file
-        except OSError:
-            pass  # non-POSIX: save path still attempts 0600
-        try:
-            with open(self.state_path, "rb") as fh:
-                data = json.loads(fh.read().decode())
-        except RecursionError as exc:
-            # Extremely deep state JSON: controlled ValueError at
-            # construction / bad_state on reload, never a crash.
-            raise ValueError(
-                "wake receiver state file is malformed") from exc
-        except OSError as exc:
-            raise ValueError(
-                "wake receiver state file is malformed") from exc
-        return self._validate_state(data)
+            if not S_ISREG(os.fstat(fd).st_mode):
+                # Directory/FIFO/device swapped in as the state
+                # file: poison. O_NONBLOCK means opening a FIFO
+                # never blocks waiting for a writer.
+                raise ValueError(
+                    "wake receiver state file is malformed")
+            with os.fdopen(fd, "rb") as fh:
+                fd = None  # fh owns it now
+                try:
+                    data = json.loads(fh.read().decode())
+                except RecursionError as exc:
+                    # Extremely deep state JSON: controlled
+                    # ValueError at construction / bad_state on
+                    # reload, never a crash.
+                    raise ValueError(
+                        "wake receiver state file is malformed") from exc
+                except OSError as exc:
+                    raise ValueError(
+                        "wake receiver state file is malformed") from exc
+                state = self._validate_state(data)
+                try:
+                    os.fchmod(fh.fileno(), 0o600)
+                except OSError:
+                    pass  # non-POSIX: save path still attempts 0600
+                return state
+        finally:
+            if fd is not None:
+                os.close(fd)
 
     def _reload_locked(self):
         """Adopt the on-disk state (another instance may have saved).
@@ -250,17 +284,21 @@ class WakeReceiver:
         an externally deleted file must not resurrect already-fired
         events as new.
         """
-        if not os.path.exists(self.state_path):
-            return True
         try:
-            self._state = self._load()
-        except (ValueError, OSError):
+            loaded = self._load()
+        except (ValueError, OSError, MemoryError):
             # ValueError family covers _validate_state, bad JSON
             # (JSONDecodeError) and non-UTF8 (UnicodeDecodeError);
             # _load already converts RecursionError/OSError, the
-            # OSError arm is belt-and-braces for races between the
-            # exists() check and the open().
+            # OSError arm is belt-and-braces. MemoryError: an
+            # oversized poison file must bad_state, not crash the
+            # entry (wuse R2). FileNotFound is not an error here:
+            # _load returns None and memory is kept, the same
+            # outcome whether the file was deleted before the entry
+            # or mid-reload (#326 B1).
             return False
+        if loaded is not None:
+            self._state = loaded
         return True
 
     @contextlib.contextmanager
@@ -342,10 +380,6 @@ class WakeReceiver:
             except OSError:
                 pass
             raise
-        try:
-            os.chmod(self.state_path, 0o600)
-        except OSError:
-            pass  # tmp was already fchmod 0600; replace preserves mode
         try:  # make the rename itself durable across a crash
             dir_fd = os.open(directory, os.O_RDONLY)
             try:
@@ -631,7 +665,8 @@ class WakeReceiver:
                         pass
             raise
         try:
-            if _exceeds_depth(result, _MAX_STRUCTURE_NODES):
+            if _exceeds_depth(result, _MAX_STRUCTURE_NODES,
+                              _MAX_RESULT_DEPTH):
                 raise ValueError("reply result nested too deep")
             json.dumps(result)
             kept = result
@@ -656,6 +691,18 @@ class WakeReceiver:
             self._state["replies"][key] = kept
             try:
                 self._save_locked()
+            except ValueError:
+                # Send already happened and the result passed its
+                # own gate: never raise after delivery (#326 B4).
+                # Store the placeholder so a repeat dedups instead
+                # of resending; the caller still gets the result.
+                self._state["replies"][key] = {
+                    "unserializable_result": True}
+                try:
+                    self._save_locked()
+                except BaseException:
+                    self._state["replies"][key] = dict(_PENDING_REPLY)
+                    raise
             except BaseException:
                 # Send already happened; keep the on-disk claim so a
                 # repeat can never resend locally either.

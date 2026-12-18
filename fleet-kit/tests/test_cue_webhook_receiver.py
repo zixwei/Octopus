@@ -7,8 +7,11 @@ state, two live instances, reentrant send, deep-nesting/timestamp
 crash class), plus 52 cases for #toesi1 (poisoned state swapped in
 after construction: 39 poison shapes x handle/ack/reply_once all
 return bad_state with zero side effects, directory/FIFO/lock-path
-swaps, mid-send poison, system-exported state round-trip).
-158 cases, no network.
+swaps, mid-send poison, system-exported state round-trip), plus
+12 cases for #326 wuse FAIL B1-B4 (delete/open-OSError races,
+FIFO/directory swap at open, symlink chmod target, reply result
+depth 61-64 boundary, MemoryError reload).
+170 cases, no network.
 
 Live wrong-signature rejection was verified separately 2026-12-17 ET
 (#tyu0v0, evidence #o29muo, muse PASS: offline test-fixture probe
@@ -929,4 +932,220 @@ def test_toesi1_duplicate_json_keys_last_wins_documented(
             + json.dumps(state["events"]) + ', "replies": '
             + json.dumps(state["replies"]) + "}")
     (tmp_path / "cue-state.json").write_text(text)
+    _assert_restored(receiver, actions, ack_id, sent)
+
+
+# --- #326 wuse FAIL B1-B4: file-access races + result depth ---------
+# B1 exists/stat divergence, B2 stat->open FIFO swap, B3 chmod
+# following a symlink before validation, B4 reply result depth
+# 62/63 raising after send. One os.open(O_NONBLOCK)+fstat+fd
+# pipeline and a single-source depth budget must close all four;
+# every case asserts zero side effects and no resend/refire.
+import threading
+
+
+def _call_with_timeout(fn, seconds=5):
+    box = {}
+    thread = threading.Thread(
+        target=lambda: box.setdefault("out", fn()), daemon=True)
+    thread.start()
+    thread.join(seconds)
+    assert not thread.is_alive(), "entry hung (FIFO deadlock?)"
+    return box["out"]
+
+
+def test_326_b1_deleted_state_file_keeps_memory(
+        receiver, tmp_path, actions):
+    ack_id, sent, _good = _seeded(receiver, tmp_path, actions)
+    (tmp_path / "cue-state.json").unlink()
+    out = run(receiver, payload(), actions)
+    assert out["status"] == "duplicate" and out["actions"] == 0
+    out = receiver.reply_once(
+        "cue-test-1", "r1", lambda: sent.append(2) or "m2")
+    assert out == {"status": "duplicate", "stored": False,
+                   "result": "m1"}
+    assert receiver.ack(ack_id)["status"] == "acked"
+    assert len(actions) == 1 and sent == [1]
+
+
+def test_326_b1_delete_between_check_and_open_no_refire(
+        receiver, tmp_path, actions, monkeypatch):
+    # The B1 race: file present at entry, gone by the time reload
+    # opens it. Absent is absent -- memory kept, never wiped.
+    ack_id, sent, _good = _seeded(receiver, tmp_path, actions)
+    real_open = os.open
+    state = str(tmp_path / "cue-state.json")
+
+    def vanishing_open(path, flags, mode=0o777, **kw):
+        if str(path) == state:
+            raise FileNotFoundError(path)
+        return real_open(path, flags, mode, **kw)
+
+    monkeypatch.setattr(os, "open", vanishing_open)
+    out = run(receiver, payload(), actions)
+    assert out["status"] == "duplicate" and out["actions"] == 0
+    out = receiver.reply_once(
+        "cue-test-1", "r1", lambda: sent.append(2) or "m2")
+    assert out["status"] == "duplicate" and out["result"] == "m1"
+    assert len(actions) == 1 and sent == [1]
+
+
+def test_326_b1_open_oserror_bad_state_not_stale_memory(
+        receiver, tmp_path, actions, monkeypatch):
+    # Non-FileNotFound OSError on open (the old swallowed
+    # stat-OSError arm): bad_state, never proceed on stale memory.
+    ack_id, sent, good = _seeded(receiver, tmp_path, actions)
+    real_open = os.open
+    state = str(tmp_path / "cue-state.json")
+
+    def denied_open(path, flags, mode=0o777, **kw):
+        if str(path) == state:
+            raise PermissionError(path)
+        return real_open(path, flags, mode, **kw)
+
+    monkeypatch.setattr(os, "open", denied_open)
+    _assert_all_bad_state(receiver, tmp_path, actions, ack_id, sent)
+    monkeypatch.undo()
+    assert (tmp_path / "cue-state.json").read_bytes() == good
+    _assert_restored(receiver, actions, ack_id, sent)
+
+
+def test_326_b2_fifo_swap_at_open_no_hang(
+        receiver, tmp_path, actions, monkeypatch):
+    # The B2 race: regular file swapped to FIFO at the moment
+    # reload opens it. O_NONBLOCK + fstat S_ISREG must reject
+    # without blocking (and without wedging the thread lock).
+    if not hasattr(os, "mkfifo"):
+        pytest.skip("POSIX FIFO only")
+    ack_id, sent, good = _seeded(receiver, tmp_path, actions)
+    path = tmp_path / "cue-state.json"
+    real_open = os.open
+    swapped = []
+
+    def swapping_open(p, flags, mode=0o777, **kw):
+        if str(p) == str(path) and not swapped:
+            swapped.append(True)
+            path.unlink()
+            os.mkfifo(path)
+        return real_open(p, flags, mode, **kw)
+
+    monkeypatch.setattr(os, "open", swapping_open)
+    out = _call_with_timeout(lambda: run(receiver, payload(), actions))
+    assert out["status"] == "rejected" and out["reason"] == "bad_state"
+    assert len(actions) == 1
+    monkeypatch.undo()
+    # Later entries are not deadlocked behind the first.
+    out = _call_with_timeout(lambda: receiver.ack(ack_id))
+    assert out["status"] == "bad_state"
+    path.unlink()
+    path.write_bytes(good)
+    _assert_restored(receiver, actions, ack_id, sent)
+
+
+def test_326_b2_directory_swap_at_open_bad_state(
+        receiver, tmp_path, actions, monkeypatch):
+    ack_id, sent, good = _seeded(receiver, tmp_path, actions)
+    path = tmp_path / "cue-state.json"
+    real_open = os.open
+    swapped = []
+
+    def swapping_open(p, flags, mode=0o777, **kw):
+        if str(p) == str(path) and not swapped:
+            swapped.append(True)
+            path.unlink()
+            path.mkdir()
+        return real_open(p, flags, mode, **kw)
+
+    monkeypatch.setattr(os, "open", swapping_open)
+    _assert_all_bad_state(receiver, tmp_path, actions, ack_id, sent)
+    monkeypatch.undo()
+    path.rmdir()
+    path.write_bytes(good)
+    _assert_restored(receiver, actions, ack_id, sent)
+
+
+def test_326_b3_symlink_to_poison_target_untouched(
+        receiver, tmp_path, actions):
+    ack_id, sent, good = _seeded(receiver, tmp_path, actions)
+    path = tmp_path / "cue-state.json"
+    target = tmp_path / "target.json"
+    poison = b'{"events": [], "replies": {}}'
+    target.write_bytes(poison)
+    os.chmod(target, 0o644)
+    path.unlink()
+    try:
+        path.symlink_to(target)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks unavailable")
+    _assert_all_bad_state(receiver, tmp_path, actions, ack_id, sent)
+    # Zero side effects includes metadata: no chmod through link.
+    assert target.read_bytes() == poison
+    assert _mode(target) == 0o644
+    path.unlink()
+    path.write_bytes(good)
+    _assert_restored(receiver, actions, ack_id, sent)
+
+
+def test_326_b3_symlink_to_valid_state_still_loads(
+        receiver, tmp_path, actions):
+    ack_id, sent, good = _seeded(receiver, tmp_path, actions)
+    path = tmp_path / "cue-state.json"
+    target = tmp_path / "target.json"
+    target.write_bytes(good)
+    path.unlink()
+    try:
+        path.symlink_to(target)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks unavailable")
+    out = run(receiver, payload(), actions)
+    assert out["status"] == "duplicate" and out["actions"] == 0
+    out = receiver.reply_once(
+        "cue-test-1", "r1", lambda: sent.append(2) or "m2")
+    assert out == {"status": "duplicate", "stored": False,
+                   "result": "m1"}
+    assert len(actions) == 1 and sent == [1]
+
+
+def _nested(wraps):
+    result = []
+    for _ in range(wraps):
+        result = [result]
+    return result
+
+
+@pytest.mark.parametrize("wraps,kept", [
+    (61, True), (62, False), (63, False), (64, False),
+])
+def test_326_b4_reply_result_depth_boundary(
+        receiver, wraps, kept):
+    # Stored depth = result depth + 2 (state root + replies).
+    # 61 wraps fits the 64 cap and is kept verbatim; 62+ becomes
+    # the placeholder. Never raise after send, never resend.
+    result = _nested(wraps)
+    sent = []
+    out = receiver.reply_once(
+        "cue-test-1", "r1", lambda: sent.append(1) or result)
+    assert out["status"] == "sent" and out["stored"] is True
+    assert out["result"] is result
+    repeat = receiver.reply_once(
+        "cue-test-1", "r1", lambda: sent.append(2) or "m2")
+    assert repeat["status"] == "duplicate"
+    assert repeat["stored"] is False
+    if kept:
+        assert repeat["result"] == result
+    else:
+        assert repeat["result"] == {"unserializable_result": True}
+    assert sent == [1]
+
+
+def test_326_r2_memory_error_on_reload_bad_state(
+        receiver, tmp_path, actions, monkeypatch):
+    ack_id, sent, good = _seeded(receiver, tmp_path, actions)
+
+    def boom():
+        raise MemoryError("oversized poison")
+
+    monkeypatch.setattr(receiver, "_load", boom)
+    _assert_all_bad_state(receiver, tmp_path, actions, ack_id, sent)
+    monkeypatch.undo()
     _assert_restored(receiver, actions, ack_id, sent)
