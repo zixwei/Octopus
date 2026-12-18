@@ -58,6 +58,7 @@ an explicit ``level=urgent``).
 """
 import hashlib
 import json
+import math
 import os
 import re
 import unicodedata
@@ -363,12 +364,19 @@ def clean_surrogates(value):
 
 
 def clean_surrogates_deep(value):
-    """clean_surrogates over str/bytes/dict keys+values/list/tuple."""
+    """clean_surrogates over str/bytes/dict keys+values/list/tuple.
+    Round 11 B1-R1 sibling: non-finite floats degrade to None (same
+    degradation as app.messaging.clean_surrogates_deep) so a NaN in a
+    request payload / error detail can never 500 the render or the
+    canonical-JSON hash."""
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
     if isinstance(value, (str, bytes, bytearray, memoryview)):
         return clean_surrogates(value)
     if isinstance(value, dict):
-        return {clean_surrogates(k)
-                if isinstance(k, (str, bytes, bytearray, memoryview)) else k:
+        return {(clean_surrogates(k)
+                 if isinstance(k, (str, bytes, bytearray, memoryview))
+                 else clean_surrogates_deep(k)):
                 clean_surrogates_deep(v) for k, v in value.items()}
     if isinstance(value, list):
         return [clean_surrogates_deep(v) for v in value]

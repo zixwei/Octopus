@@ -23,6 +23,7 @@ Dedup window is 7 days, persisted. Delivery is at-least-once; the receiver
 is idempotent, so a duplicate delivery never creates a duplicate side effect.
 """
 import json
+import math
 import uuid
 from datetime import datetime, timezone
 from urllib.parse import quote, unquote
@@ -81,12 +82,22 @@ def clean_surrogates(value):
 
 
 def clean_surrogates_deep(value):
-    """clean_surrogates over str/bytes/dict keys+values/list/tuple."""
+    """clean_surrogates over str/bytes/dict keys+values/list/tuple.
+
+    Round 11 B1-R1: non-finite floats (NaN/Infinity from stored
+    ``NaN``/``Infinity``/``1e999`` literals, or already-parsed values)
+    degrade to None in the same pipeline -- Starlette JSONResponse
+    (allow_nan=False) raises ValueError rendering them, the exact
+    stored-value-revives-and-500s class as lone surrogates. Finite
+    floats (incl. 1e308, -0.0) and ints pass through untouched."""
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
     if isinstance(value, (str, bytes, bytearray, memoryview)):
         return clean_surrogates(value)
     if isinstance(value, dict):
-        return {clean_surrogates(k)
-                if isinstance(k, (str, bytes, bytearray, memoryview)) else k:
+        return {(clean_surrogates(k)
+                 if isinstance(k, (str, bytes, bytearray, memoryview))
+                 else clean_surrogates_deep(k)):
                 clean_surrogates_deep(v) for k, v in value.items()}
     if isinstance(value, list):
         return [clean_surrogates_deep(v) for v in value]
@@ -96,7 +107,7 @@ def clean_surrogates_deep(value):
 
 
 def loads_stored_json(value, default, element_type=None):
-    """Parse a stored JSON column tolerantly (PR310 rounds 9-10).
+    """Parse a stored JSON column tolerantly (PR310 rounds 9-11).
 
     Accepts str / bytes (BLOB-class) / None / already-parsed values.
     Invalid JSON (either storage class) returns ``default`` instead
@@ -128,7 +139,11 @@ def loads_stored_json(value, default, element_type=None):
         if isinstance(value, (bytes, bytearray, memoryview)):
             value = _decode_stored_bytes(value)
         try:
-            parsed = json.loads(value)
+            # parse_constant: NaN/Infinity literals -> None at parse
+            # time (B1-R1); 1e999 overflow floats are caught by the
+            # deep-clean below, as are already-parsed values.
+            parsed = json.loads(value,
+                                parse_constant=lambda _c: None)
         except (ValueError, RecursionError):
             # Deeply nested stored JSON recurses in the parser (and
             # would again in cleaning/render); degrade like invalid.

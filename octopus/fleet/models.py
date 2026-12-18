@@ -1,4 +1,5 @@
 from __future__ import annotations
+import math
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
@@ -178,10 +179,16 @@ def clean_surrogates_deep(value):
     Other objects (enums, datetimes, models) pass through untouched.
     Dict keys that collide after cleaning keep the last value, the same
     degradation json.loads already applies to duplicate keys."""
+    # Round 11 B1-R1 sibling: a non-finite float in board state
+    # (stored NaN/Infinity/1e999) degrades to None here, the same
+    # pipeline as surrogates, instead of 500ing board render/save.
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
     if isinstance(value, str):
         return clean_surrogates(value)
     if isinstance(value, dict):
-        return {clean_surrogates(k) if isinstance(k, str) else k:
+        return {(clean_surrogates(k) if isinstance(k, str)
+                 else clean_surrogates_deep(k)):
                 clean_surrogates_deep(v) for k, v in value.items()}
     if isinstance(value, list):
         return [clean_surrogates_deep(v) for v in value]
