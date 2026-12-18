@@ -48,6 +48,12 @@ from app import orchestration
 from app import storage as db
 
 MODES = ("parallel", "review", "relay", "commander")
+
+
+def _is_context_entry(item):
+    # Entries are consumed as e["text"] (len/join); a stored dict
+    # without a str text is element poison, filtered at loads.
+    return isinstance(item, dict) and isinstance(item.get("text"), str)
 GOAL_MAX_LENGTH = 4000
 INSTRUCTION_MAX_LENGTH = 2000
 CONTEXT_TEXT_MAX_LENGTH = 4000
@@ -125,7 +131,7 @@ def _context_view(chat_id, row):
         return {"chat_id": chat_id, "version": 0, "entries": [],
                 "updated_by": None, "updated_at": None}
     return {"chat_id": chat_id, "version": row["version"],
-            "entries": loads_stored_json(row["entries_json"], []),
+            "entries": loads_stored_json(row["entries_json"], [], _is_context_entry),
             "updated_by": row["updated_by"], "updated_at": row["updated_at"]}
 
 
@@ -179,7 +185,8 @@ def apply_context_op(tenant_id, chat_id, op, text, expected_version,
             raise gc.GroupChatConflict(
                 f"shared context version conflict: expected "
                 f"{expected_version}, current {version}")
-        entries = loads_stored_json(current["entries_json"], []) if current else []
+        entries = (loads_stored_json(current["entries_json"], [], _is_context_entry)
+                   if current else [])
         if op == "append":
             if len(entries) >= CONTEXT_MAX_ENTRIES:
                 conn.rollback()
@@ -363,7 +370,8 @@ def _run_view(conn, run):
     return {"run_id": run["run_id"], "chat_id": run["chat_id"],
             "mode": run["mode"], "status": run["status"],
             "failure_reason": run.get("failure_reason"),
-            "goal": run["goal"], "plan": loads_stored_json(run["plan_json"], []),
+            "goal": run["goal"],
+            "plan": loads_stored_json(run["plan_json"], {}),
             "steps": out_steps, "created_by": run["created_by"],
             "created_at": run["created_at"], "updated_at": run["updated_at"]}
 
@@ -486,6 +494,17 @@ def _run_status(mode, steps):
     return "completed" if last == "completed" else "failed"
 
 
+def _stored_payload(raw):
+    # Stored message payloads are JSON dicts; a legacy plaintext
+    # payload still yields its text as the report (pre-round-10
+    # fallback), cleaned -- never a surrogate render crash.
+    parsed = loads_stored_json(raw, None)
+    if parsed is not None:
+        return parsed
+    return clean_surrogates(raw) if isinstance(
+        raw, (str, bytes, bytearray, memoryview)) else {}
+
+
 def _step_outcomes(steps):
     """Outcome text for earlier steps, fetched on ONE connection.
 
@@ -518,10 +537,8 @@ def _step_outcomes(steps):
             for row in conn.execute(
                     f"SELECT message_id, payload FROM messages "
                     f"WHERE message_id IN ({rmarks})", report_ids):
-                try:
-                    payloads[row["message_id"]] = json.loads(row["payload"])
-                except (TypeError, ValueError):
-                    payloads[row["message_id"]] = row["payload"]
+                payloads[row["message_id"]] = _stored_payload(
+                    row["payload"])
             for outcome in outcomes.values():
                 payload = payloads.get(outcome.pop("_report_id", None))
                 if payload is not None:
@@ -539,10 +556,7 @@ def _step_outcomes(steps):
                 "AND sender_agent_id = ? ORDER BY rowid DESC LIMIT 1",
                 (task_id, agent_by_task[task_id])).fetchone()
             if row is not None:
-                try:
-                    payload = json.loads(row["payload"])
-                except (TypeError, ValueError):
-                    payload = row["payload"]
+                payload = _stored_payload(row["payload"])
                 outcome["report"] = gc._message_text(payload)
         for row in conn.execute(
                 f"SELECT artifact_id, task_id, content_type, total_size "

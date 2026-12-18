@@ -235,7 +235,7 @@ def _paths_overlap(a_paths, b_paths):
 
 def _lock_view(row, now=None):
     d = dict(row)
-    d["paths"] = loads_stored_json(d.pop("paths_json"), [])
+    d["paths"] = loads_stored_json(d.pop("paths_json"), [], str)
     now = now or _now()
     d["active"] = (d["released_at"] is None
                    and d["expires_at"] > _iso(now))
@@ -278,7 +278,7 @@ def register_lock(tenant, agent_id, repo, branch="", paths=None, note="",
             " AND repo=? AND branch=? AND released_at IS NULL"
             " AND expires_at>?",
             (tenant, agent_id, repo, branch, _iso(now))).fetchone()
-        if own is not None and loads_stored_json(own["paths_json"], []) == paths:
+        if own is not None and loads_stored_json(own["paths_json"], [], str) == paths:
             conn.execute(
                 "UPDATE repo_locks SET expires_at=?, note=? WHERE lock_id=?",
                 (_iso(now + timedelta(minutes=ttl)), note or own["note"],

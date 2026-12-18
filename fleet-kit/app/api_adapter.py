@@ -236,7 +236,7 @@ def _public_adapter(row):
         # row's own column is legacy storage, never read back.
         "capabilities": storage.capability_names_map(
             row["tenant_id"]).get(row["agent_id"], []),
-        "permissions": loads_stored_json(row["permissions"], []),
+        "permissions": loads_stored_json(row["permissions"], [], str),
         "instructions": row["instructions"],
         "memory_summary": row["memory_summary"],
         "task_context": row["task_context"],
@@ -542,7 +542,7 @@ def _public_run(row):
         "cost_entry_id": row["cost_entry_id"],
         "cost_cents": row["cost_cents"],
         "identity_memory_ids": loads_stored_json(
-            row["identity_memory_ids"], []),
+            row["identity_memory_ids"], [], str),
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
         "delivered_at": row["delivered_at"],

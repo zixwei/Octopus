@@ -61,6 +61,7 @@ from app import budgets as budget_service
 from app import observability as audit
 from app import orchestration
 from app import storage as db
+from app.messaging import loads_stored_json
 
 RUN_RUNNING = "running"
 RUN_COMPLETED = "completed"
@@ -564,12 +565,19 @@ def _max_attempts(step_def):
     return min(1 + int(step_def["retry_max"]), MAX_ATTEMPTS)
 
 
-def _loads(value, default):
-    try:
-        loaded = json.loads(value) if value else default
-    except (TypeError, ValueError):
-        return default
-    return loaded if default is None or isinstance(loaded, type(default)) else default
+def _is_artifact(item):
+    # Stored workflow artifacts are consumed as a["link"] etc.; a
+    # dict missing those keys is element poison, filtered at loads.
+    return isinstance(item, dict) and all(
+        k in item for k in
+        ("artifact_id", "link", "sha256", "content_type", "total_size"))
+
+
+def _loads(value, default, element_type=None):
+    # Round 10 B1/B3 sibling: stored workflow JSON goes through the
+    # one tolerant loader (surrogate-escape cleaning + element types
+    # live there), not a local raw json.loads.
+    return loads_stored_json(value, default, element_type)
 
 
 # --- public views -----------------------------------------------------------
@@ -588,10 +596,10 @@ def _public_step(step, step_def, bindings):
         "attempt": step["attempt"],
         "max_attempts": _max_attempts(step_def),
         "current_task_id": step["current_task_id"],
-        "task_ids": _loads(step["task_ids"], []),
+        "task_ids": _loads(step["task_ids"], [], str),
         "approval_id": step["approval_id"],
         "acceptance": _loads(step["acceptance"], {}),
-        "artifacts": _loads(step["artifacts"], []),
+        "artifacts": _loads(step["artifacts"], [], _is_artifact),
         "failure_reason": step["failure_reason"],
         "updated_at": step["updated_at"],
     }
@@ -910,7 +918,7 @@ def _try_dispatch(run, workflow, steps, step, step_def):
         ):
             _stop_run(run, step, RUN_FAILED, reason)
         return
-    task_ids = _loads(step["task_ids"], [])
+    task_ids = _loads(step["task_ids"], [], str)
     if task["task_id"] not in task_ids:
         task_ids.append(task["task_id"])
     if not db.update_workflow_step(
@@ -984,7 +992,7 @@ def _render_body(run, workflow, steps, step, step_def, attempt):
     order = step["step_order"]
     previous = []
     if step_def["input_from"] == "previous_artifact" and order > 1:
-        previous = _loads(steps[order - 2]["artifacts"], [])
+        previous = _loads(steps[order - 2]["artifacts"], [], _is_artifact)
     previous_text = "\n".join(
         f"- {a['link']} (sha256={a['sha256']}, {a['content_type']}, {a['total_size']} 字节)"
         for a in previous
@@ -1290,7 +1298,7 @@ def _settle_review(run, workflow, step, step_def):
         audit.record(run["tenant_id"], "workflow.step.accepted", run["run_id"], {
             "run_id": run["run_id"], "step_order": order,
             "task_id": step["current_task_id"],
-            "artifacts": [a["artifact_id"] for a in _loads(step["artifacts"], [])],
+            "artifacts": [a["artifact_id"] for a in _loads(step["artifacts"], [], _is_artifact)],
             "review_approval_id": approval["approval_id"],
             "reviewed_by": approval["decided_by"],
             "principal": ENGINE_PRINCIPAL,

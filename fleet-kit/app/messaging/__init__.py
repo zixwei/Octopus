@@ -95,17 +95,33 @@ def clean_surrogates_deep(value):
     return value
 
 
-def loads_stored_json(value, default):
-    """Parse a stored JSON column tolerantly (PR310 round 9).
+def loads_stored_json(value, default, element_type=None):
+    """Parse a stored JSON column tolerantly (PR310 rounds 9-10).
 
     Accepts str / bytes (BLOB-class) / None / already-parsed values.
     Invalid JSON (either storage class) returns ``default`` instead
     of raising JSONDecodeError/UnicodeDecodeError and 500ing every
     read of the row; the caller picks the field's empty shape
-    ({} / [] / marker dict). Valid JSON carrying lone-surrogate
-    escapes loads and is deep-cleaned by the caller as before."""
-    if value is None or value == "" or value == b"":
-        return default
+    ({} / [] / marker dict / None).
+
+    Cleaning lives HERE, not with callers (round 10 B1): valid JSON
+    carrying lone-surrogate escapes (``"\\ud800"``) revives a lone
+    surrogate on loads, so the parsed value is deep-cleaned before
+    return -- every site renders safely without remembering to clean.
+    The default is deep-cleaned too, so a marker can never re-poison.
+
+    ``element_type`` (round 10 B3): for list-shaped columns whose
+    consumers assume element types (mentions list[str], deliveries
+    list[dict]), non-matching elements are filtered out here instead
+    of crashing a later join/.get. It may also be a predicate for
+    dict elements whose consumers index keys (entries need a str
+    ``text``; workflow artifacts need their link/id keys) -- a dict
+    missing those keys is the same element-poison class. With
+    element_type set, a parsed non-list degrades to ``default``
+    even when default is None."""
+    if value is None or (isinstance(value, (str, bytes, bytearray,
+                                            memoryview)) and not value):
+        return clean_surrogates_deep(default)
     if isinstance(value, (dict, list)):
         parsed = value
     elif isinstance(value, (bytes, bytearray, memoryview, str)):
@@ -113,17 +129,30 @@ def loads_stored_json(value, default):
             value = _decode_stored_bytes(value)
         try:
             parsed = json.loads(value)
-        except ValueError:
-            return default
+        except (ValueError, RecursionError):
+            # Deeply nested stored JSON recurses in the parser (and
+            # would again in cleaning/render); degrade like invalid.
+            return clean_surrogates_deep(default)
     else:
-        return default
+        return clean_surrogates_deep(default)
     # Wrong-shape JSON (dict where a list is iterated, list where a
     # dict is .get()ed) is the same stored-poison class: degrade to
     # the field's empty shape instead of AttributeError 500s.
     if isinstance(default, (dict, list)) \
             and not isinstance(parsed, type(default)):
-        return default
-    return parsed
+        return clean_surrogates_deep(default)
+    if element_type is not None:
+        if not isinstance(parsed, list):
+            return clean_surrogates_deep(default)
+        if isinstance(element_type, type):
+            parsed = [item for item in parsed
+                      if isinstance(item, element_type)]
+        else:  # predicate over elements (key-shape validation)
+            parsed = [item for item in parsed if element_type(item)]
+    try:
+        return clean_surrogates_deep(parsed)
+    except RecursionError:
+        return clean_surrogates_deep(default)
 
 
 def now_iso() -> str:

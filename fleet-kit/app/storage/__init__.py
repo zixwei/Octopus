@@ -1455,10 +1455,7 @@ def init_db() -> None:
                     (a["tenant_id"], a["agent_id"])).fetchone()["n"]
                 if have:
                     continue
-                try:
-                    caps = json.loads(a["capabilities"] or "[]")
-                except ValueError:
-                    caps = []
+                caps = loads_stored_json(a["capabilities"], [], str)
                 for cap in caps if isinstance(caps, list) else []:
                     cap = str(cap).strip()
                     if cap:
@@ -2968,16 +2965,9 @@ def _parse_audit_detail(raw):
     text is never echoed back (it could carry a hidden file id).
     Chain verification re-hashes the marker, so such a row simply
     fails verification instead of crashing it."""
-    try:
-        detail = json.loads(raw)
-    except (TypeError, ValueError):
-        return {"_unparseable_detail": True}
-    if not isinstance(detail, dict):
-        return {"_unparseable_detail": True}
-    # F6r phase 2: a stored "\ud800" escape loads back as a lone
-    # surrogate; degrade it like list_messages instead of 500ing
-    # the render (chain verify then honestly fails that row).
-    return clean_surrogates_deep(detail)
+    # Round 10 B1: the loader deep-cleans "\ud800" escapes itself;
+    # chain verify then honestly fails that row instead of crashing.
+    return loads_stored_json(raw, {"_unparseable_detail": True})
 
 
 def get_audit_entry(seq):
@@ -3468,8 +3458,8 @@ def _group_message_row(row):
         return None
     d = dict(row)
     d.setdefault("sender_agent_id", None)
-    d["mentions"] = loads_stored_json(d["mentions"], None)
-    d["deliveries"] = loads_stored_json(d["deliveries"], [])
+    d["mentions"] = loads_stored_json(d["mentions"], None, str)
+    d["deliveries"] = loads_stored_json(d["deliveries"], [], dict)
     # Stored poison in JSON columns revives on loads; degrade on read.
     return clean_surrogates_deep(d)
 
@@ -5654,10 +5644,7 @@ def redeem_connect_code(code_hash, agent_key_hash, now_iso, now_dt,
                 (agent_id, tenant_id, name, "remote-agent",
                  row["capabilities"], "Active", now_iso, self_product),
             )
-            try:
-                _caps = json.loads(row["capabilities"] or "[]")
-            except ValueError:
-                _caps = []
+            _caps = loads_stored_json(row["capabilities"], [], str)
             _replace_capabilities_in_txn(
                 conn, tenant_id, agent_id,
                 [(str(c).strip(), "secondary", "")
@@ -6743,10 +6730,8 @@ def touch_agent_runner(
 
 def _handoff_row_to_dict(row) -> dict:
     d = dict(row)
-    try:
-        d["artifacts"] = json.loads(d.pop("artifacts_json", "[]") or "[]")
-    except Exception:
-        d["artifacts"] = []
+    d["artifacts"] = loads_stored_json(
+        d.pop("artifacts_json", "[]"), [], str)
     return d
 
 
@@ -6894,10 +6879,8 @@ def inbox_mark_unread(tenant_id, agent_id, reader="console", message_id=None):
 def _blackboard_row_to_dict(row) -> dict:
     d = dict(row)
     d["pinned"] = bool(d.get("pinned", 0))
-    try:
-        d["mentions"] = json.loads(d.pop("mentions_json", "[]") or "[]")
-    except Exception:
-        d["mentions"] = []
+    d["mentions"] = loads_stored_json(
+        d.pop("mentions_json", "[]"), [], str)
     return clean_surrogates_deep(d)
 
 

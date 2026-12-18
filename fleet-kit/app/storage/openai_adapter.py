@@ -47,9 +47,9 @@ def get_oauth_client(client_id):
     if row is None:
         return None
     out = dict(row)
-    out["redirect_uris"] = loads_stored_json(out.pop("redirect_uris_json"), [])
-    out["grant_types"] = loads_stored_json(out.pop("grant_types_json"), [])
-    out["response_types"] = loads_stored_json(out.pop("response_types_json"), [])
+    out["redirect_uris"] = loads_stored_json(out.pop("redirect_uris_json"), [], str)
+    out["grant_types"] = loads_stored_json(out.pop("grant_types_json"), [], str)
+    out["response_types"] = loads_stored_json(out.pop("response_types_json"), [], str)
     return out
 
 

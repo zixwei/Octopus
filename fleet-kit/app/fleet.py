@@ -34,7 +34,7 @@ from app import _p0_path  # noqa: F401  (repo-root octopus package on sys.path)
 from app import approvals as approvals_service
 from app import orchestration
 from app import storage as db
-from app.messaging import now_iso
+from app.messaging import loads_stored_json, now_iso
 from app.messaging.bus import bus
 
 from octopus.fleet import Board, FleetError
@@ -123,7 +123,10 @@ def _load(tenant_id):
     board = Board(clock=_utc_now)
     if row is None:
         return board, 0
-    _dec_board(board, json.loads(row["state_json"]))
+    # Round 10 B2: invalid/wrong-shape state_json (either storage
+    # class) degrades to an empty board, never a JSONDecodeError 500
+    # on the core board read; _dec_board already tolerates {}.
+    _dec_board(board, loads_stored_json(row["state_json"], {}))
     return board, row["version"]
 
 
