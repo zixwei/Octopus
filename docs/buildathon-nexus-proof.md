@@ -1,68 +1,75 @@
-# Buildathon Nexus 证明 (12-18, #b9f7g0)
+# Buildathon Nexus 证明 v2 (2026-12-18, #b9f7g0)
 
-12-18 里程碑「结果 + 审计页 + Nexus 证明」里 Nexus 一半的接入与留证说明。
-代码侧接入点已留好 (`fleet-kit/app/nexus_proof.py` + `scripts/nexus_proof.py`),
-默认关; coupon 到位后按下面三步跑通即可, 不需要改代码。凭据不进本文件、
-不进仓库、不进帖子, 只走安全通道给实际操作的人。
+Nexus 真跑已成立, 不是待办。本文件记录真实调用证据、接入点与复现方法。
+凭据不进本文件、不进仓库、不进帖子; key 只经环境/密钥库注入运行时。
 
-## coupon 到后三步
+## 真实调用留证 (auto 路由)
 
-1. **同邮箱注册**: 用主人本人邮箱 (与 Buildathon 报名同一邮箱) 注册 Nexus,
-   保存注册成功页截图。注册是主人本人的账号动作 (R-01), agent 只备步骤与留证;
-   coupon 走安全通道给操作人。
-2. **最小调用**: 把 Nexus 的 base URL 与 API key 经环境/密钥库注入 Hub
-   (key 只进环境变量, 不落盘不进仓库), 跑一次最小调用验证可用:
+请求一律 `model: "auto"`, 由 Nexus 自动挑服务模型; 下表是响应报告的
+实际服务模型, 不是我们写死的模型 id。
 
-   ```bash
-   cd fleet-kit
-   AI_FLEET_NEXUS_ENABLED=1 \
-   AI_FLEET_NEXUS_BASE_URL=https://api.fireworks.ai/inference/v1 \
-   AI_FLEET_NEXUS_CALL_PATH=/chat/completions \
-   AI_FLEET_NEXUS_MODEL=<GET /models 里的 Nexus Auto 模型 id> \
-   AI_FLEET_NEXUS_API_KEY=<密钥库取> \
-   AI_FLEET_NEXUS_PROOF_PATH=<仓库外路径>/nexus-proof.json \
-   python3 scripts/nexus_proof.py
-   ```
+| # | 时间 (ET) | 请求模型 | Nexus 实际服务模型 | 结果 | 留证 |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 2026-12-15 00:42:59 | `auto` | `glm-5p3-flash` | HTTP 200, 1658 ms | 审计 seq 1906; 证明 sha `09145316…`; 证据夹 `buildathon/b9f7g0-10/` |
+| 2 | 2026-12-17 | `auto` | `deepseek-v4p1-flash-1214-ultrafast` | 1875 ms (记录调用) | demo 审计轨迹第二条记录调用 |
 
-   脚本发一次最小请求 (路径/方法可用 `AI_FLEET_NEXUS_CALL_PATH` /
-   `AI_FLEET_NEXUS_CALL_METHOD` 按 Nexus 文档调整; 路径以
-   `/chat/completions` 结尾时自动发 OpenAI 兼容最小 chat 体
-   (messages ping + max_tokens 8, 模型取 `AI_FLEET_NEXUS_MODEL`),
-   证明记录含请求模型与响应报告的实际服务模型名, 不含响应原文), 把证明日志写到
-   `AI_FLEET_NEXUS_PROOF_PATH`: 只含时间、host、状态码、延迟与响应哈希,
-   不含 key 与响应原文。退出码 0 = 2xx 跑通; 1 = 已调用但非 2xx (日志照写);
-   2 = 未配置 (打印剩余步骤, 不写日志)。Hub 侧同一组环境变量生效后,
-   `GET /nexus/status` 与审计页 Nexus 区自动显示「证明已留存」。
-3. **留证**: 截图三件 (注册成功页、最小调用成功页、用量页) + 证明日志
-   存主人设备证据夹 (不进仓库), 执行日期与结果记 Crosswalk 卡 #b9f7g0 卡面。
+两条都是已核源的真实调用: 第 1 条在 demo 审计页可见 (seq 1906), 第 2 条与
+提交说明的 recorded-calls 口径一致。无可核源证据的调用不写入本表。
+未记录的调用不宣称; 截图原件 (注册/用量页) 存主人设备证据夹,
+不进仓库, 提交时按赛事要求上传 (UNKNOWN: 截图本体不在仓内, 以主人
+设备实物为准)。
 
-## 截图 / 日志留存位置
+## 为什么 Nexus 是核心, 不是配角
 
-| # | 证据 | 留存位置 | 命名 |
-| --- | --- | --- | --- |
-| 1 | Nexus 注册成功截图 | 主人设备本地证据夹 (不进仓库) | `nexus-registration.png` |
-| 2 | 最小调用成功截图 | 同上 | `nexus-minimal-call.png` |
-| 3 | 证明日志 (脚本输出 JSON) | 同上 (`AI_FLEET_NEXUS_PROOF_PATH` 指向处) | `nexus-proof.json` |
-| 4 | 用量页截图 | 同上 | `nexus-usage.png` |
-| 5 | 本清单执行记录 (日期/结果) | Crosswalk 卡 #b9f7g0 卡面 | 卡面更新一行 |
+Octopus 解决跨厂商 agent 的协作与共享上下文; agent 干活时的模型推理
+(分类、二读复核、变体生成) 跑在 Nexus auto 路由上。发 `auto`、由
+Nexus 按调用挑服务模型, 舰队不写死任何一家模型 id, 不依赖单一
+供应商始终可用。没有这层共享推理, Octopus 只剩消息总线,
+agent 无处思考 — demo 中展示的模型调用经 Nexus 完成,
+这正是提交说明 "How Nexus was used" 的 recorded path 口径。
 
-证据原件只存主人设备; 提交时按赛事要求上传, 仓库里只留本清单与接入代码。
-
-## demo 引用方式
-
-- 12-19 demo 视频: 审计页镜头之后切 Nexus 证明镜头, 展示证据 1+2 与
-  审计页 Nexus 区的「证明已留存」, 口播一句注册邮箱与最小调用结果
-  (不展示任何凭据)。
-- 提交材料: 引用证据文件名与执行日期; 审计页镜头引用
-  `GET /fleet/tasks/{id}/audit-page` 的链状态、尝试与成本三档。
-- 未到位时的诚实口径: coupon 未到则 demo 只展示接入点与本清单,
-  审计页 Nexus 区明示「未配置 (coupon 待到)」, 不造假截图。
-
-## 接入点状态 (2026-12-14 ET)
+## 接入点 (已入仓, 非计划)
 
 - `fleet-kit/app/nexus_proof.py`: env 配置位 (`AI_FLEET_NEXUS_*`, 默认关),
   `nexus_status()` 只报开关/配置/证明状态 (不含 key 与地址),
-  `run_minimal_call()` 真调一次并产出证明记录 (响应只留哈希)。
-- `fleet-kit/scripts/nexus_proof.py`: 上面第 2 步的一键脚本。
-- coupon 截至 2026-12-14 ET 未到 (guse 盯邮箱), 不阻塞 12-18 审计页切片;
-  到位后补跑三步即可。
+  `run_minimal_call()` 真调一次并产出证明记录 (响应只留哈希);
+  `validate_registration()` 只收白名单字段 (时间/host/状态码/延迟/
+  服务模型/哈希), key 与响应原文一律拒绝存储。
+- `fleet-kit/scripts/nexus_proof.py`: 一键复跑脚本 (见下)。
+- Hub 接口: `GET /nexus/status` (证明状态, 无密钥)、
+  `POST /nexus/proof` (已连接 agent 登记证明记录)。
+- 审计页 `fleet-kit/app/audit_page.py`: Nexus 证明状态与任务链、
+  尝试、成本三档同页展示, demo 镜头直接引用。
+
+## 复现 (一次最小调用)
+
+```bash
+cd fleet-kit
+AI_FLEET_NEXUS_ENABLED=1 \
+AI_FLEET_NEXUS_BASE_URL=https://api.fireworks.ai/inference/v1 \
+AI_FLEET_NEXUS_CALL_PATH=/chat/completions \
+AI_FLEET_NEXUS_MODEL=auto \
+AI_FLEET_NEXUS_API_KEY=<密钥库取, 不落盘> \
+AI_FLEET_NEXUS_PROOF_PATH=<仓库外路径>/nexus-proof.json \
+python3 scripts/nexus_proof.py
+```
+
+脚本发一次最小请求 (messages ping + max_tokens 8), 证明日志只含
+时间、host、状态码、延迟、请求/服务模型与响应哈希。退出码
+0 = 2xx 跑通; 1 = 已调用但非 2xx (日志照写); 2 = 未配置
+(打印剩余步骤, 不写日志)。
+
+## demo 引用方式
+
+- demo 视频: 审计页镜头展示 seq 1906 记录调用与 Nexus 证明状态,
+  口播只讲 recorded calls 口径 (两条 demo 记录调用 + 服务模型),
+  不展示任何凭据, 不宣称未记录的调用。
+- 提交材料: 引用本文件与审计页; 数字逐项对上表, 不外推。
+
+## 状态沿革
+
+- 2026-12-14: 接入点入仓, coupon 未到, 本文件为待办口径 (v1)。
+- 2026-12-15: Nexus 真跑成立 (上表 #1), PR #198 合入; 注册接口
+  #213 合入, 真机 Hub 升级后盯守自动登记。
+- 2026-12-18: 本文件更新 v2, 补 #2 留证与核心定位说明;
+  README 同步补 Nexus 核心接入段。
