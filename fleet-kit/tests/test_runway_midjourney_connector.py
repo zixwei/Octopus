@@ -26,18 +26,27 @@ identity, so an exotic spelling of a legal line still fails the
 pin. The false-claim blacklist runs with only verbatim legal
 lines scrubbed out: no negation-window exemption.
 
-Template scan (review 6397878550 B4-1..B4-5): one composed
-pipeline -- escape-family normalisation (percent / HTML /
-unicode-escape / brace-escape / hex-escape to fixpoint), category-driven
-wildcard compact (all L*/M*/non-ASCII N*, Han-range exemption),
-wildcard budgets (mj zero, long targets at most three) with
-separator-segment anchoring, split-stream decode-inspect with
-re-padding and non-ASCII payloads re-entering the pipeline,
-adjacent-component path fold, symlinked-directory walk.
+Template scan (review 6397878550 B4-1..B4-5, 6400651598
+B4-3-R/B4-5-R): one composed pipeline -- escape-family
+normalisation (percent / HTML / full JSON escape family incl.
+whitespace escapes / brace-escape / hex-escape to fixpoint),
+category-driven wildcard compact (all L*/M*/non-ASCII N*,
+Han-range exemption), wildcard budgets (mj zero, long targets
+at most three) with separator-segment anchoring, split-stream
+decode-inspect with re-padding, round-trip candidate
+plausibility (re-encoding a decoded payload must reproduce
+its token up to padding, so the English phrase journey end
+stays legal while canonical bWo still blocks) and non-ASCII
+payloads re-entering the pipeline, adjacent-component path
+fold, symlinked-directory walk.
 Registered bounded residuals: base64 nesting depth 4 (recursion
 bound 3), base32, reversed spelling, no-identifier relay
-content, and four-or-more unknown-script letter substitutions
-in the long target (wildcard budget).
+content, four-or-more unknown-script letter substitutions
+in the long target (wildcard budget), base64 split by an
+interior = padding character (no standard decoder
+reconstructs it), JS octal escapes (JSON consumers reject
+them), and narrow legal overreach on mjolnir / a file named
+m.json (tracked, not excepted).
 """
 import base64
 import binascii
@@ -333,21 +342,34 @@ _CONFUSABLES = str.maketrans({
 _ESCAPED_BACKSLASH = "\ue000"
 _ESCAPE_RE = re.compile(
     r"\\\\|\\u\{([0-9a-fA-F]{1,6})\}|\\u([0-9a-fA-F]{4})"
-    r"|\\x([0-9a-fA-F]{2})"
+    r'|\\x([0-9a-fA-F]{2})|\\(["\\/bfnrt])'
 )
+# The one-letter JSON escapes a JSON consumer reads as
+# whitespace/control characters (B4-3-R): without these, a
+# template value split by a JSON whitespace escape kept its
+# letters in the scan stream and split-base64 / m<esc>j forms
+# leaked, while the \u000a spelling already blocked.
+_JSON_ESCAPES = {
+    "n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f",
+    "/": "/", '"': '"',
+}
 
 
 def _decode_escapes(text):
-    r"""Decode the backslash escape family (JSON \uXXXX /
-    \u{...} and \xHH) so an escaped spelling scans as the
-    character a JSON/JS consumer would read. A literal double
+    r"""Decode the backslash escape family (the full JSON
+    family: \uXXXX, the one-letter whitespace/control escapes
+    and \/ / \", plus \u{...} and \xHH) so an escaped
+    spelling scans as the character a JSON/JS consumer would
+    read. A literal double
     backslash is protected by a placeholder (restored by
     _normalize after the fixpoint loop), so JSON-escaped
     backslash text does not decode. Surrogate pairs join."""
     def repl(match):
         if match.group(0) == "\\\\":
             return _ESCAPED_BACKSLASH
-        code = int(next(g for g in match.groups() if g), 16)
+        if match.group(4):
+            return _JSON_ESCAPES[match.group(4)]
+        code = int(next(g for g in match.groups()[:3] if g), 16)
         return chr(code) if code <= 0x10FFFF else match.group(0)
 
     decoded = _ESCAPE_RE.sub(repl, text)
@@ -921,6 +943,23 @@ def _is_text_candidate(decoded):
     )
 
 
+def _b64_round_trips(stripped, blob):
+    """Candidate plausibility (B4-5-R): a decoded payload only
+    counts as an encoding of its token when re-encoding the
+    payload reproduces the token up to padding. Canonical
+    forms (bWo for mj, split bWlk am91 cm5l eQ) round-trip;
+    substring accidents do not -- the English word end
+    lenient-decodes to zw (rot13 of mj) only through non-zero
+    discarded trailing bits, and its canonical encoding is
+    enc, so journey end / journeys end stay legal. Standard
+    and urlsafe alphabets both count, matching the two token
+    readings below."""
+    return stripped in (
+        base64.b64encode(blob).decode("ascii").rstrip("="),
+        base64.urlsafe_b64encode(blob).decode("ascii").rstrip("="),
+    )
+
+
 def _decoded_candidates(text):
     """Decode-inspect candidates without relying on token
     boundaries: group-aligned substrings of the separator-split
@@ -929,9 +968,15 @@ def _decoded_candidates(text):
     The concatenated stream is re-padded to a multiple of four
     before decoding, so the unpadded canonical form (split
     bWlk am91 cm5l eQ, mj form bW o) decodes the same as the
-    padded form (B4-1). The whole text is also tried
+    padded form (B4-1). Every base64 candidate must also pass
+    the round-trip plausibility criterion above (B4-5-R); hex
+    is canonical by construction (re-encoding reproduces the
+    token up to case). The whole text is also tried
     rot13-first (rot13-of-base64), and _normalize runs first
-    (percent/HTML-entity/escape layers)."""
+    (percent/HTML-entity/escape layers, including the JSON
+    whitespace escapes of B4-3-R, so a JSON string value
+    split by an escaped newline reconstructs the same as one
+    split by a literal newline)."""
     seen = set()
     for variant in (text, codecs.decode(text, "rot13")):
         normalized = _normalize(variant)
@@ -973,12 +1018,16 @@ def _decoded_candidates(text):
                             )
                         except (binascii.Error, ValueError):
                             continue
+                        if not _b64_round_trips(stripped, blob):
+                            continue
                     else:
                         if len(acc) < 4 or len(acc) % 2:
                             continue
                         try:
                             blob = bytes.fromhex(acc)
                         except ValueError:
+                            continue
+                        if blob.hex() != acc.lower():
                             continue
                     try:
                         decoded = blob.decode("utf-8")
@@ -1001,6 +1050,8 @@ def _decoded_candidates(text):
                 )
                 decoded = blob.decode("utf-8")
             except (binascii.Error, ValueError, UnicodeDecodeError):
+                continue
+            if not _b64_round_trips(stripped, blob):
                 continue
             if _is_text_candidate(decoded) and decoded not in seen:
                 seen.add(decoded)
@@ -1026,10 +1077,12 @@ def _assert_no_mj_text(text, label, depth=0,
         # Decoded text re-enters the same pipeline: nested
         # encoding and base64-of-rot13 are covered by
         # construction, not by extra views. Known bounded
-        # residual: nesting deeper than this recursion bound
-        # (base64 depth 4), base32, reversed spelling and
-        # no-identifier relay content are registered limits,
-        # not scanned (review 6397878550 minor list).
+        # residuals, registered not scanned: nesting deeper
+        # than this recursion bound (base64 depth 4), base32,
+        # reversed spelling, no-identifier relay content,
+        # base64 split by an interior = padding character and
+        # JS octal escapes (reviews 6397878550 / 6400651598
+        # minor lists).
         _assert_no_mj_text(decoded, label, depth + 1, targets)
 
 
@@ -1492,6 +1545,27 @@ _TEMPLATE_MUTATIONS = (
     ("image.json", b"\\u{6d}\\u{6a} template"),
     ("image.json", b"\\x6d\\x6a template"),
     ("image.json", b"%5cu006d%5cu006a"),
+    # B4-3-R: JSON whitespace/control escapes split the token
+    # the way a JSON consumer reads it -- split-base64 and mj
+    # forms for every one-letter escape, mid-quantum split,
+    # and percent/HTML spellings of the escape itself.
+    ("image.json", b'{"x":"bWlk\\nam91\\ncm5l\\neQ"}'),
+    ("image.json", b'{"x":"bWlk\\tam91\\tcm5l\\teQ"}'),
+    ("image.json", b'{"x":"bWlk\\ram91\\rcm5l\\reQ"}'),
+    ("image.json", b'{"x":"bWlk\\fam91\\fcm5l\\feQ"}'),
+    ("image.json", b'{"x":"bWlk\\bam91\\bcm5l\\beQ"}'),
+    ("image.json", b'{"x":"bWlk\\/am91\\/cm5l\\/eQ"}'),
+    ("image.json", b'{"x":"bWl\\nkam91cm\\n5leQ"}'),
+    ("image.json", b'{"x":"m\\nj"}'),
+    ("image.json", b'{"x":"m\\tj"}'),
+    ("image.json", b'{"x":"m\\rj"}'),
+    ("image.json", b'{"x":"m\\fj"}'),
+    ("image.json", b'{"x":"m\\bj"}'),
+    ("image.json", b'{"x":"m\\/j"}'),
+    ("image.json", b'{"x":"m\\"j"}'),
+    ("image.json", b'{"x":"m\\njourney"}'),
+    ("image.json", b'{"x":"bWlk%5cnam91%5cncm5l%5cneQ"}'),
+    ("image.json", b'{"x":"bWlk&#92;nam91&#92;ncm5l&#92;neQ"}'),
     # B4-4: Lo letters / non-ASCII digits replacing one letter.
     ("image.json", "mהdjourney".encode()),
     ("image.json", "midjournהy".encode()),
@@ -1622,6 +1696,11 @@ def test_variant_matrix_mutations_blocked_legal_passes():
         "άνθρωπος", "שלום עולם", "سلام", "สวัสดี", "नमस्ते",
         "안녕하세요", "こんにちは", "mid journey",
         "intern return journey", "team json",
+        # B4-5-R: common English phrases whose substrings
+        # lenient-decode to zw/mj only through non-canonical
+        # trailing bits must pass (round-trip criterion).
+        "journey end", "journeys end", "journey home",
+        "long journey",
     ):
         _assert_no_mj_template(
             "image-gen.json", legal_text.encode(), legal_text
@@ -1631,3 +1710,12 @@ def test_variant_matrix_mutations_blocked_legal_passes():
     )
     _assert_no_mj_template("return.json", b"{}")
     _assert_no_mj_template("team.json", b"{}")
+    # B4-3-R legal side: a JSON whitespace escape decoding to
+    # a phrase boundary stays legal, exactly like the literal
+    # whitespace phrase above.
+    _assert_no_mj_template(
+        "image.json", b'{"x":"mid\\njourney"}'
+    )
+    _assert_no_mj_template(
+        "image.json", b'{"x":"mid\\tjourney"}'
+    )
