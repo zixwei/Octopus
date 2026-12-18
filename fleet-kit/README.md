@@ -13,6 +13,8 @@ chmod +x demo.sh
 ```
 
 集成示例见 [09 HTTP 集成示例](../fleet-kit-docs/09-http-integration-example.md)。
+Cue 的 webhook HMAC 验签脚本与离线变体矩阵见
+[Cue webhook verifier](../docs/cue-octopus-webhook-verifier.md)。
 
 无模型密钥。成功时退出码 0，日志含两个 agent id、同一个 `task_id`、终态 `completed`、receipt、审计通过、跨租户 404、MCP 工具打到同一 Hub。
 

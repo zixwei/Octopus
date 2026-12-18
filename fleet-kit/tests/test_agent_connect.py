@@ -226,7 +226,8 @@ import hashlib
 def _skill_payload(content="# Demo skill\n\nDo the thing.\n"):
     raw = content.encode("utf-8")
     return {
-        "skill": {"slug": "demo-skill", "name": "Demo"},
+        "skill": {"slug": "demo-skill", "name": "Demo", "risk": "low",
+                  "stars": 7, "dangerous": False},
         "content": content,
         "integrity": {"method": "sha256", "sha256": hashlib.sha256(raw).hexdigest(),
                       "bytes": len(raw)},
@@ -245,7 +246,8 @@ def test_skills_search_builds_query_and_prints_lines(monkeypatch, capsys):
             "query": "pdf 表格", "category": "文档", "total": 2,
             "results": [
                 {"slug": "pdf-tables", "name": "PDF Tables",
-                 "category": "文档", "description": "extract tables"},
+                 "category": "文档", "description": "extract tables",
+                 "stars": 12, "risk": "low"},
                 {"slug": "pdf-merge", "name": "PDF Merge",
                  "category": "文档", "description": None},
             ],
@@ -262,7 +264,9 @@ def test_skills_search_builds_query_and_prints_lines(monkeypatch, capsys):
     assert "category=%E6%96%87%E6%A1%A3" in path and "limit=5" in path
     out = capsys.readouterr().out
     assert "2 skill(s) found, showing 2" in out and "stale" in out
-    assert "pdf-tables\tPDF Tables [文档] - extract tables" in out
+    assert "pdf-tables\tPDF Tables [文档] stars=12 risk=low - extract tables" in out
+    assert "stars=?" in out  # 无星标数据不编造 0
+    assert "reputation, not safety" in out
     assert "pdf-merge\tPDF Merge [文档]" in out
 
 
@@ -921,3 +925,335 @@ def test_request_bytes_download_read_ssl_eof_retries(monkeypatch):
     status, headers, body = mod.request_bytes("GET", "/files/f-1/download")
     assert (status, body) == (200, b"file-bytes")
     assert calls["n"] == 2
+
+
+def _redeem_args(state, watch=False):
+    return SimpleNamespace(
+        connect_string="octopus-connect:v1:unused", hub="http://hub.test",
+        name="xuse", product="Muse", state=str(state), watch=watch)
+
+
+def _fake_hub(calls, heartbeat_status=200, tasks_status=200):
+    def fake_request(method, path, body=None, hub=None, key=None, timeout=30):
+        calls.append((method, path, key))
+        if path == "/connect/redeem":
+            return 200, {"agent_id": "xuse", "tenant_id": "t1",
+                         "name": "xuse", "product": "Muse",
+                         "agent_key": "oct_secret", "status": "Active"}
+        if path == "/agents/xuse/heartbeat":
+            return heartbeat_status, ({} if heartbeat_status == 200
+                                      else {"detail": "boom"})
+        if path == "/tasks":
+            return tasks_status, ([{"task_id": "t1", "agent_id": "xuse",
+                                    "status": "submitted"}]
+                                  if tasks_status == 200
+                                  else {"detail": "down"})
+        if path == "/group-chats":
+            return 200, [{"chat_id": "g1"}]
+        raise AssertionError(path)
+    return fake_request
+
+
+def test_redeem_auto_heartbeat_and_inbox_self_check(monkeypatch, capsys,
+                                                    tmp_path):
+    mod = _load()
+    calls = []
+    monkeypatch.setattr(mod, "request", _fake_hub(calls))
+    monkeypatch.setattr(mod, "parse_connect_string",
+                        lambda text: ("http://hub.test", "code1"))
+    state = tmp_path / "state.json"
+    assert mod.cmd_redeem(_redeem_args(state)) == 0
+    out = capsys.readouterr().out
+    assert "connected as xuse" in out
+    assert "heartbeat 通了" in out
+    assert "收件箱能读" in out and "1 个待处理任务" in out
+    assert "oct_secret" not in out
+    paths = [(m, p) for m, p, _k in calls]
+    assert paths == [("POST", "/connect/redeem"),
+                     ("POST", "/agents/xuse/heartbeat"),
+                     ("GET", "/tasks"), ("GET", "/group-chats")]
+    # 自检用新领的钥匙, 不是环境/旧身份。
+    assert calls[1][2] == "oct_secret"
+    saved = json.loads(state.read_text())
+    assert saved["agent_id"] == "xuse" and saved["product"] == "Muse"
+
+
+def test_redeem_self_check_failure_never_rolls_back(monkeypatch, capsys,
+                                                    tmp_path):
+    mod = _load()
+    calls = []
+    monkeypatch.setattr(mod, "request",
+                        _fake_hub(calls, heartbeat_status=503,
+                                  tasks_status=500))
+    monkeypatch.setattr(mod, "parse_connect_string",
+                        lambda text: ("http://hub.test", "code1"))
+    state = tmp_path / "state.json"
+    # 自检全挂仍退出 0: redeem 已成功, 重试只会消耗一次性码。
+    assert mod.cmd_redeem(_redeem_args(state)) == 0
+    out = capsys.readouterr().out
+    assert "heartbeat 没通" in out and "不要重新 redeem" in out
+    assert "收件箱没读通" in out
+    assert json.loads(state.read_text())["agent_key"] == "oct_secret"
+
+
+def test_redeem_watch_enters_resident_watch_with_new_identity(
+        monkeypatch, capsys, tmp_path):
+    mod = _load()
+    calls = []
+    monkeypatch.setattr(mod, "request", _fake_hub(calls))
+    monkeypatch.setattr(mod, "parse_connect_string",
+                        lambda text: ("http://hub.test", "code1"))
+    seen = {}
+
+    def fake_watch(args):
+        seen["args"] = args
+        seen["identity"] = (mod.HUB_URL, mod.AGENT_ID, mod.AGENT_KEY)
+        return 0
+
+    monkeypatch.setattr(mod, "cmd_watch", fake_watch)
+    state = tmp_path / "state.json"
+    assert mod.cmd_redeem(_redeem_args(state, watch=True)) == 0
+    assert seen["args"].loop is True and seen["args"].ack is True
+    assert seen["identity"] == ("http://hub.test", "xuse", "oct_secret")
+
+
+def _redeem_with_payload(monkeypatch, payload, status=200):
+    mod = _load()
+    calls = []
+
+    def fake_request(method, path, body=None, hub=None, key=None, timeout=30):
+        calls.append((method, path))
+        if path == "/connect/redeem":
+            return status, payload
+        raise AssertionError(path)
+
+    monkeypatch.setattr(mod, "request", fake_request)
+    monkeypatch.setattr(mod, "parse_connect_string",
+                        lambda text: ("http://hub.test", "code1"))
+    return mod, calls
+
+
+def test_redeem_bad_shape_200_fail_closed_no_state(monkeypatch, capsys,
+                                                   tmp_path):
+    good = {"agent_id": "xuse", "tenant_id": "t1", "name": "xuse",
+            "product": "Muse", "agent_key": "oct_secret"}
+    bad_payloads = [
+        {k: v for k, v in good.items() if k != "agent_key"},
+        ["not", "an", "object"],
+        {"agent": dict(good)},
+        dict(good, agent_id=123),
+        dict(good, tenant_id=None),
+        dict(good, agent_key=""),
+        dict(good, agent_key="   "),
+        dict(good, name={"x": 1}),
+        dict(good, product=["Muse"]),
+        "junk",
+        None,
+    ]
+    for i, payload in enumerate(bad_payloads):
+        mod, calls = _redeem_with_payload(monkeypatch, payload)
+        state = tmp_path / f"state{i}.json"
+        assert mod.cmd_redeem(_redeem_args(state)) == 1, payload
+        assert not state.exists(), payload
+        out = capsys.readouterr()
+        assert "connected as" not in out.out, payload
+        assert calls == [("POST", "/connect/redeem")], payload
+
+
+def test_redeem_non200_non_dict_no_crash(monkeypatch, tmp_path):
+    mod, _calls = _redeem_with_payload(monkeypatch, ["boom"], status=500)
+    state = tmp_path / "state.json"
+    assert mod.cmd_redeem(_redeem_args(state)) == 1
+    assert not state.exists()
+
+
+def test_redeem_self_check_degraded_200_not_reported_readable(
+        monkeypatch, capsys, tmp_path):
+    cases = [
+        ({"tasks": []}, [{"chat_id": "g1"}]),
+        ({"detail": "degraded"}, [{"chat_id": "g1"}]),
+        (["junk"], [{"chat_id": "g1"}]),
+        ([], {"chats": []}),
+        ([], ["junk"]),
+    ]
+    for i, (tasks, chats) in enumerate(cases):
+        mod = _load()
+
+        def fake_request(method, path, body=None, hub=None, key=None,
+                         timeout=30, _tasks=tasks, _chats=chats):
+            if path == "/connect/redeem":
+                return 200, {"agent_id": "xuse", "tenant_id": "t1",
+                             "name": "xuse", "product": "Muse",
+                             "agent_key": "oct_secret"}
+            if path == "/agents/xuse/heartbeat":
+                return 200, {}
+            if path == "/tasks":
+                return 200, _tasks
+            if path == "/group-chats":
+                return 200, _chats
+            raise AssertionError(path)
+
+        monkeypatch.setattr(mod, "request", fake_request)
+        monkeypatch.setattr(mod, "parse_connect_string",
+                            lambda text: ("http://hub.test", "code1"))
+        state = tmp_path / f"state{i}.json"
+        # redeem 本身成功不回滚, 但降级 200 不得报「收件箱能读」。
+        assert mod.cmd_redeem(_redeem_args(state)) == 0, (tasks, chats)
+        out = capsys.readouterr().out
+        assert "收件箱没读通" in out, (tasks, chats)
+        assert "收件箱能读" not in out, (tasks, chats)
+        assert json.loads(state.read_text())["agent_key"] == "oct_secret"
+
+
+def test_skills_sync_lands_hub_installs_and_skips_unchanged(
+        monkeypatch, capsys, tmp_path):
+    """Owner one-click install in Octopus -> skills-sync lands it locally
+    via the skills-install path; same sha256 second run is a no-op."""
+    mod = _load()
+    payload = _skill_payload()
+    sha = payload["integrity"]["sha256"]
+    calls = []
+
+    def fake_request(method, path, body=None, hub=None, key=None):
+        calls.append((method, path))
+        if path == "/skills/installed":
+            return 200, {"installs": [
+                {"agent_id": "me", "slug": "demo-skill", "risk": "low",
+                 "stars": 7, "sha256": sha}], "count": 1}
+        if path == "/skills/demo-skill":
+            return 200, payload
+        raise AssertionError(path)
+
+    monkeypatch.setattr(mod, "request", fake_request)
+    args = SimpleNamespace(dir=str(tmp_path), json=False)
+    assert mod.cmd_skills_sync(args) == 0
+    assert (tmp_path / "demo-skill" / "SKILL.md").read_text(
+        encoding="utf-8") == payload["content"]
+    out = capsys.readouterr().out
+    assert "1 installed/updated" in out
+    assert "reputation, not safety" in out
+    # Second sync: sha matches local copy, no re-fetch of full text.
+    calls.clear()
+    assert mod.cmd_skills_sync(args) == 0
+    assert calls == [("GET", "/skills/installed")]
+    assert "1 unchanged" in capsys.readouterr().out
+
+
+def _sync_with(monkeypatch, installs, payload):
+    mod = _load()
+
+    def fake_request(method, path, body=None, hub=None, key=None):
+        if path == "/skills/installed":
+            return 200, {"installs": installs, "count": len(installs)}
+        if path.startswith("/skills/"):
+            return 200, payload
+        raise AssertionError(path)
+
+    monkeypatch.setattr(mod, "request", fake_request)
+    return mod
+
+
+def test_skills_sync_blocks_content_changed_since_approval(
+        monkeypatch, capsys, tmp_path):
+    """TOCTOU: owner approved snapshot sha A, index now serves B and
+    the local file is missing -> sync must not silently install B."""
+    approved = _skill_payload("# Approved\n")
+    current = _skill_payload("# Swapped in later\n")
+    entry = {"agent_id": "me", "slug": "demo-skill", "risk": "low",
+             "risk_acknowledged": False,
+             "sha256": approved["integrity"]["sha256"]}
+    # Missing local file: nothing lands.
+    mod = _sync_with(monkeypatch, [entry], current)
+    args = SimpleNamespace(dir=str(tmp_path), json=False)
+    assert mod.cmd_skills_sync(args) == 1
+    assert not (tmp_path / "demo-skill" / "SKILL.md").exists()
+    assert "blocked demo-skill" in capsys.readouterr().err
+    # Stale local file (approved copy): preserved, not overwritten.
+    target = tmp_path / "demo-skill" / "SKILL.md"
+    target.parent.mkdir(parents=True)
+    target.write_text(approved["content"], encoding="utf-8")
+    mod = _sync_with(monkeypatch, [dict(entry, sha256="f" * 64)], current)
+    assert mod.cmd_skills_sync(args) == 1
+    assert target.read_text(encoding="utf-8") == approved["content"]
+    assert "blocked demo-skill" in capsys.readouterr().err
+
+
+def test_skills_sync_blocks_risk_escalation_without_ack(
+        monkeypatch, capsys, tmp_path):
+    """Same content, risk low -> high (or malformed) after approval
+    and no acknowledge_risk on the snapshot -> blocked, no write."""
+    for bad_risk in ("high", ["high"], {"level": "high"}, None, ""):
+        payload = _skill_payload()
+        payload["skill"]["risk"] = bad_risk
+        payload["skill"]["dangerous"] = bad_risk == "high"
+        mod = _sync_with(monkeypatch, [
+            {"agent_id": "me", "slug": "demo-skill", "risk": "low",
+             "risk_acknowledged": False,
+             "sha256": payload["integrity"]["sha256"]}], payload)
+        args = SimpleNamespace(dir=str(tmp_path), json=False)
+        assert mod.cmd_skills_sync(args) == 1, bad_risk
+        assert not (tmp_path / "demo-skill" / "SKILL.md").exists(), bad_risk
+        assert "blocked demo-skill" in capsys.readouterr().err
+
+
+def test_skills_sync_allows_dangerous_with_ack_and_same_sha(
+        monkeypatch, capsys, tmp_path):
+    payload = _skill_payload()
+    payload["skill"].update(risk="high", dangerous=True)
+    mod = _sync_with(monkeypatch, [
+        {"agent_id": "me", "slug": "demo-skill", "risk": "high",
+         "risk_acknowledged": True,
+         "sha256": payload["integrity"]["sha256"]}], payload)
+    args = SimpleNamespace(dir=str(tmp_path), json=False)
+    assert mod.cmd_skills_sync(args) == 0
+    assert (tmp_path / "demo-skill" / "SKILL.md").read_text(
+        encoding="utf-8") == payload["content"]
+
+
+def test_skills_sync_blocks_snapshot_without_sha_or_unacked_dangerous(
+        monkeypatch, capsys, tmp_path):
+    payload = _skill_payload()
+    for entry in (
+            {"agent_id": "me", "slug": "demo-skill", "risk": "low",
+             "sha256": ""},
+            {"agent_id": "me", "slug": "demo-skill", "risk": "high",
+             "risk_acknowledged": False,
+             "sha256": payload["integrity"]["sha256"]}):
+        mod = _sync_with(monkeypatch, [entry], payload)
+        args = SimpleNamespace(dir=str(tmp_path), json=False)
+        assert mod.cmd_skills_sync(args) == 1, entry
+        assert not (tmp_path / "demo-skill" / "SKILL.md").exists(), entry
+        capsys.readouterr()
+
+
+def test_skills_install_snapshot_pin_refuses_raced_content(
+        monkeypatch, capsys, tmp_path):
+    """Change between the sync check and the install fetch: the pin
+    is re-verified against the fetched bytes right before writing."""
+    mod = _load()
+    payload = _skill_payload("# Newer than approved\n")
+    monkeypatch.setattr(mod, "request", lambda *a, **k: (200, payload))
+    args = SimpleNamespace(
+        slug="demo-skill", dir=str(tmp_path), force=True,
+        snapshot_sha256="0" * 64, risk_acknowledged=False)
+    assert mod.cmd_skills_install(args) == 1
+    assert not (tmp_path / "demo-skill" / "SKILL.md").exists()
+    assert "snapshot sha256 mismatch" in capsys.readouterr().err
+
+
+def test_skills_sync_malformed_installs_shapes(monkeypatch, capsys, tmp_path):
+    """installs 形状畸形不崩: 非 list 整体 fail-closed, list 内
+    string/null/int 条目逐条跳过计数, 不落任何文件。"""
+    payload = _skill_payload()
+    for installs in ("nope", {"slug": "demo-skill"}, 42, None, True):
+        mod = _load()
+        monkeypatch.setattr(
+            mod, "request",
+            lambda *a, _i=installs, **k: (200, {"installs": _i}))
+        args = SimpleNamespace(dir=str(tmp_path), json=False)
+        assert mod.cmd_skills_sync(args) == 1, installs
+        assert "malformed installs" in capsys.readouterr().err
+    mod = _sync_with(monkeypatch, ["x", None, 7], payload)
+    args = SimpleNamespace(dir=str(tmp_path), json=False)
+    assert mod.cmd_skills_sync(args) == 1
+    assert not (tmp_path / "demo-skill" / "SKILL.md").exists()

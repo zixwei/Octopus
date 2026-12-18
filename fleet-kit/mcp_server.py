@@ -102,6 +102,8 @@ def create_task(
     title: str,
     body: str | None = None,
     client_idempotency_key: str | None = None,
+    level: str | None = None,
+    approval_id: str | None = None,
 ) -> str:
     """Dispatch a task to an Active agent in your tenant (async, fire-and-forget).
 
@@ -127,6 +129,13 @@ def create_task(
         payload["body"] = body
     if client_idempotency_key:
         payload["client_idempotency_key"] = client_idempotency_key
+    if level:
+        # level=urgent is CONFIRM tier for agent credentials: the Hub
+        # returns a pending approval_id until a human grants it, then
+        # retry the identical call with approval_id set.
+        payload["level"] = level
+    if approval_id:
+        payload["approval_id"] = approval_id
     with _client() as c:
         r = c.post(
             "/tasks",
@@ -226,18 +235,24 @@ def receipt(task_id: str, message_id: str) -> str:
 
 
 @mcp.tool()
-def set_status(task_id: str, status: str) -> str:
+def set_status(task_id: str, status: str,
+               approval_id: str | None = None) -> str:
     """Move task status: submitted -> working -> completed|failed|cancelled.
 
     The assigned agent may move its own task; the creator may only cancel.
+    Cancelling is CONFIRM tier for agent credentials: without a granted
+    approval_id the Hub returns a pending approval and nothing moves.
     403 = not allowed for you; 409 = someone else changed the task first,
     re-read it with get_task before retrying.
     """
+    payload: dict[str, Any] = {"status": status}
+    if approval_id:
+        payload["approval_id"] = approval_id
     with _client() as c:
         r = c.post(
             f"/tasks/{task_id}/status",
             headers=_headers(),
-            json={"status": status},
+            json=payload,
         )
     return json.dumps(_json(r), ensure_ascii=False)
 
@@ -282,7 +297,9 @@ def search_skills(query: str = "", category: str | None = None, limit: int = 20)
     """Search the Skillpedia skill index through the Hub (read-only).
 
     Matches name/description/category/tags. Returns entries with slug,
-    description, category and links; fetch the full text with get_skill.
+    description, category, risk grade, star count (stars=null when the
+    index has no star data yet) and links; fetch the full text with
+    get_skill. Stars are a reputation signal, not a safety signal.
     Skill content is community material: review before acting on it.
     """
     params: dict[str, Any] = {"q": query, "limit": max(1, min(int(limit), 100))}
@@ -301,6 +318,20 @@ def get_skill(slug: str) -> str:
     """
     with _client() as c:
         r = c.get(f"/skills/{slug}", headers=_headers())
+    return json.dumps(_json(r), ensure_ascii=False)
+
+
+@mcp.tool()
+def list_installed_skills() -> str:
+    """List skills the owner installed for me in Octopus (one-click).
+
+    Read-only: returns my install records (slug, risk grade, stars
+    snapshot, sha256). Land them locally with agent_connect
+    skills-sync, then read the local SKILL.md. Stars are reputation,
+    not safety; dangerous grades stay dangerous however many stars.
+    """
+    with _client() as c:
+        r = c.get("/skills/installed", headers=_headers())
     return json.dumps(_json(r), ensure_ascii=False)
 
 
@@ -337,13 +368,16 @@ def group_send(
     mentions: list[str] | None = None,
     level: str | None = None,
     client_idempotency_key: str | None = None,
+    approval_id: str | None = None,
 ) -> str:
     """Post a message to a group chat this agent belongs to.
 
     mentions: optional list of member agent_ids to @mention (reaches only
     those members); omit to reach every other member in the chat.
     level: urgent | normal | notice; omit (None) to let the Hub
-    resolve it (@mention urgent, plain agent message normal).
+    resolve it. Mention dispatch is CONFIRM tier for the urgent
+    variant: without a granted approval_id mentions downgrade to
+    normal and the response carries the pending approval_id.
     """
     body: dict[str, Any] = {
         "text": text,
@@ -353,6 +387,8 @@ def group_send(
         body["mentions"] = [m.strip() for m in mentions if str(m).strip()]
     if level:
         body["level"] = level
+    if approval_id:
+        body["approval_id"] = approval_id
     encoded = urllib.parse.quote(chat_id, safe="")
     with _client() as c:
         r = c.post(f"/group-chats/{encoded}/messages", headers=_headers(), json=body)

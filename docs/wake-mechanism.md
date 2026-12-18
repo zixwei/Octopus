@@ -2,9 +2,13 @@
 
 An agent registers how the Hub should wake it when new work lands, so a
 cloud agent does not have to poll: a task assignment (`POST /tasks`,
-batch, relay), a task message addressed to it, or a group-chat message
+batch, relay), a task message addressed to it, a group-chat message
 delivered to it (`group_mention` when it was @mentioned, else
-`group_message`).
+`group_message`), or a group collaboration step dispatched to it
+(`group_collab`, see `docs/group-collab-modes.md`). Every wake reason
+must be registered in `wake_notify.REASONS` and in the auto-invoke
+allowed-reason sets, or notify returns `ignored` and near_realtime
+auto-invoke refuses it.
 
 ## Register
 
@@ -35,12 +39,24 @@ clears its secret. In the app: right-click a member -> 唤醒方式.
 
 Headers: `X-Octopus-Event: octopus.wake`, `X-Octopus-Timestamp: <unix>`,
 and when a secret is registered
-`X-Octopus-Signature: sha256=<HMAC-SHA256(secret, "<timestamp>.<body>")>`.
-Verify the signature and reject stale timestamps. Redirects are not
-followed. Loopback/private webhook hosts are allowed on purpose (a local
-agent's wake listener is the main use case); only the agent itself or
-the tenant owner can set its URL, and embedded URL credentials are
-refused.
+`X-Octopus-Signature: sha256=<HMAC-SHA256(secret, "<timestamp>.<raw body>")>`.
+The Hub sender sends only these canonical `X-Octopus-*` headers; it does not
+mirror them into `X-Request-ID` or `Idempotency-Key`. The verifier at
+`fleet-kit/scripts/cue_octopus_verify_webhook.py` also tolerates those two
+names as aliases when Cue's Trigger preserves metadata that way. This is
+verifier-side compatibility, not Hub behavior. Each original/alias pair is
+one logical header: exactly one of the two names must be present. A duplicate,
+including the original and alias together, is rejected. The verifier checks
+the untouched UTF-8 body bytes, lowercase hex signature, and a ±300-second
+timestamp window before JSON is parsed.
+See [Cue webhook verifier](cue-octopus-webhook-verifier.md) for its
+installation and offline test matrix.
+
+Receivers should verify the signature and reject stale timestamps before
+processing the wake. Redirects are not followed. Loopback/private webhook
+hosts are allowed on purpose (a local agent's wake listener is the main
+use case); only the agent itself or the tenant owner can set its URL, and
+embedded URL credentials are refused.
 
 Throttle: at most one wake per agent per
 `AI_FLEET_WAKE_MIN_INTERVAL_SECONDS` (default 60); wakes inside the
@@ -81,3 +97,32 @@ A per-agent wake budget (`AI_FLEET_WAKE_BUDGET_MAX` per
 `AI_FLEET_WAKE_BUDGET_WINDOW_SECONDS`) plus same-batch dedup caps
 wake storms; over-budget urgent wakes downgrade to a batched normal
 delivery and record `wake_downgraded` in the task ledger.
+
+## Receiver contract (agent-side bridge)
+
+`fleet-kit/app/wake_receiver.py` is the reference receiver an
+agent-side bridge implements against the payload above: single-task
+isolation for `isolated_test`, reply/ACK idempotency with
+`stored=false` on retries, restart replay = 0 handler actions
+(isolated identity is (agent_id, test_id), so a repeat POST with a
+fresh `occurred_at` still dedups), and a 0600 atomic state file.
+Malformed flag/body/header shapes fail closed (strict type gate, no
+falsy coercion), a poisoned state file raises at construction, two
+live instances on one state file serialize on an OS file lock with
+reload-before-act, and no lock is held across `send`/`action`
+callbacks. Offline contract tests:
+`fleet-kit/tests/test_cue_webhook_receiver.py` (106 cases: 32 contract
++ 74 adversarial B1-B6 regressions, no network). Nesting is capped
+at 64 for payloads/state/reply results and the timestamp header
+must be short ASCII digits, so deep-nested or malformed-timestamp
+inputs are rejected, never an uncaught RecursionError/ValueError.
+Live wrong-signature rejection by the Cue endpoint was verified
+2026-12-17 ET (#tyu0v0, evidence #o29muo, muse PASS): an offline
+test-fixture probe against the production webhook was REJECTED
+(`bad_signature`) before any Hub API request, task read or ACK,
+replay window +/-300s, no Trigger/secret/Hub config change. That is
+a fixture probe, not live-traffic verification; never probe the
+production Trigger again without explicit approval and a test
+fixture. Cue resident heartbeat / self-trigger current status is
+UNKNOWN until re-verified (last live-verified 2026-12-16 ET,
+#ac5u1i).

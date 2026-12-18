@@ -27,6 +27,7 @@ import os
 import re
 import tempfile
 import threading
+import unicodedata
 import time
 import urllib.error
 import urllib.parse
@@ -328,11 +329,97 @@ def _status(doc: dict, fetched_at: float, stale: bool, error: str | None = None)
     return out
 
 
+# 星标是声誉信号, 不是安全信号: 星多只说明用的人多/受欢迎, 不代表
+# 技能安全, 更不能替代风险分级与全文核对。搜索/全文/安装响应一律带
+# 这句, UI 与 agent 都须原样呈现, 不许拿星标给危险技能背书。
+STARS_NOTICE = ("Stars are a reputation signal, not a safety signal: "
+                "a high star count never overrides the risk grade or "
+                "a review of the full text. "
+                "星标是声誉, 不是安全信号, 不能替代风险分级与全文核对。")
+
+# 危险等级: 安装默认拦截, 主人显式确认 (acknowledge_risk) 才放行。
+DANGEROUS_RISKS = ("high", "critical", "severe")
+
+# 星标上限: 索引是外部数据, stars=10**30 这类畸形大数写进 SQLite
+# INTEGER 直接 OverflowError 把 install 打成 500。钳到一个远超真实
+# 星标量级、又稳在 int64 内的上限, 声誉展示不受影响。
+MAX_STARS = 1_000_000_000
+
+
+SAFE_RISKS = ("low", "medium", "moderate")
+
+
+def is_dangerous_risk(risk: object) -> bool:
+    """危险判定 default-deny: 只有明确分类为安全 (low/medium/
+    moderate) 才非危险; 其余一律按危险处理须 acknowledge_risk。
+
+    unreviewed/unknown/high-risk/high_risk/dangerous/高风险 及全角,
+    同形字, 零宽等变体都不是明确安全分类, 归一化 (NFKC + 去
+    控制/零宽 + casefold) 后不在安全表即危险, 不给变体绕过。
+    非字符串 / 空 risk 同样危险。
+    """
+    if not isinstance(risk, str) or not risk.strip():
+        return True
+    norm = unicodedata.normalize("NFKC", risk)
+    norm = "".join(ch for ch in norm
+                   if unicodedata.category(ch) not in ("Cc", "Cf", "Zl", "Zp"))
+    return norm.strip().casefold() not in SAFE_RISKS
+
+
+def _risk_view(entry: dict) -> str:
+    """risk 透出形状: 合法字符串原样, 缺失/非字符串统一 "unknown"。
+
+    原样透出 list/dict 会让安装记录写 SQLite 时绑定失败 (500),
+    也让 UI/agent 拿到没法展示的形状; dangerous 仍按原始值判定
+    (见 is_dangerous_risk), "unknown" 只是展示名, 不是安全背书。
+    """
+    raw = entry.get("risk")
+    return raw if isinstance(raw, str) and raw.strip() else "unknown"
+
+
+def _stars_of(entry: dict) -> int | None:
+    """星标数归一: 索引带 stars/star_count/stargazers_count 才有值。
+
+    现行线上索引还没有星标字段, 一律返回 None (未知), 绝不编造 0 冒充
+    没人标星; 畸形值 (负数/非整数/bool) 同样按未知处理, 不让坏数据
+    冒充声誉。Skillpedia 索引加上星标后这里自动透出, 无需改配置。
+    """
+    for key in ("stars", "star_count", "stargazers_count"):
+        raw = entry.get(key)
+        if raw is None:
+            continue
+        if isinstance(raw, bool) or not isinstance(raw, int) or raw < 0:
+            continue  # 首个键畸形不放弃, 后续键可能有合法值
+        return min(raw, MAX_STARS)
+    return None
+
+
+def _tags_of(entry: dict) -> list[str]:
+    """tags 归一一次, 评分与视图共用: 只认 list 里的字符串项。
+
+    索引条目 tags 为 int/bool/float 时直接迭代会 TypeError, 一条畸形
+    条目打挂全索引带关键词搜索 (500); 字符串 tags 迭代成单字同样错。
+    非 list 一律按无标签, list 内非字符串项丢弃。
+    """
+    raw = entry.get("tags")
+    if not isinstance(raw, list):
+        return []
+    return [t for t in raw if isinstance(t, str)]
+
+
 def _entry_view(entry: dict, score: int | None = None) -> dict:
     # sha256/hash/size 一并透出, agent 可拿返回全文自验完整性。
+    # stars: 见 _stars_of, 无数据为 None; risk 原样透出供分级警告。
     view = {k: entry.get(k) for k in
-            ("slug", "name", "description", "category", "tags", "risk", "url", "md",
+            ("slug", "name", "description", "category", "tags", "url", "md",
              "bytes", "sha256", "hash", "size")}
+    # name 同 risk 归一为 str: list/dict 原样透出会让落库绑定/UI 崩。
+    view["name"] = entry.get("name") if isinstance(
+        entry.get("name"), str) else ""
+    view["tags"] = _tags_of(entry)
+    view["risk"] = _risk_view(entry)
+    view["stars"] = _stars_of(entry)
+    view["dangerous"] = is_dangerous_risk(entry.get("risk"))
     if score is not None:
         view["score"] = score
     return view
@@ -355,7 +442,7 @@ def search(query: str = "", category: str | None = None, limit: int = 20) -> dic
         slug = str(entry.get("slug") or "").lower()
         name = str(entry.get("name") or "").lower()
         desc = str(entry.get("description") or "").lower()
-        tags = " ".join(str(t).lower() for t in entry.get("tags") or [])
+        tags = " ".join(t.lower() for t in _tags_of(entry))
         score = 0
         for term in terms:
             if term == slug or term == name:
@@ -376,6 +463,7 @@ def search(query: str = "", category: str | None = None, limit: int = 20) -> dic
         "category": category,
         "total": len(scored),
         "results": [_entry_view(e, s) for s, e in scored[:limit]],
+        "stars_notice": STARS_NOTICE,
         "index": status,
     }
 
@@ -561,9 +649,11 @@ _NETWORK_RE = re.compile(
 def _build_preflight_notice(entry: dict, content_text: str) -> dict:
     """教室老师 (Skillpedia) 事前提醒（基于索引 risk 级别 + 启发式关键词扫描）：
     标注高风险等级、所需密钥/凭证、潜在费用、破坏性/外部操作与系统副作用。"""
-    risk = str(entry.get("risk") or "standard").strip()
+    risk = _risk_view(entry)
     risk_lower = risk.lower()
-    high_risk = risk_lower in ("high", "critical", "severe")
+    # 与安装拦截同一口径: 非字符串/缺失 risk fail-closed 按高风险提醒,
+    # 不能 str() 化 list/dict 后当成普通等级放过。
+    high_risk = is_dangerous_risk(entry.get("risk"))
     permissions: list[str] = []
     warnings: list[str] = []
 
@@ -665,4 +755,5 @@ def get_skill(slug: str) -> dict:
         "stale": stale,
         "index": status,
         "notice": doc.get("notice"),
+        "stars_notice": STARS_NOTICE,
     }

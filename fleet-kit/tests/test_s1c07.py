@@ -202,7 +202,17 @@ def test_set_status_working_forbidden_for_creator(mcp_as_orch):
 
 def test_set_status_cancelled_by_creator(mcp_as_orch):
     task_id = _create_task(mcp_as_orch)
+    # Cancel is CONFIRM tier for agent credentials: first call returns
+    # a pending approval and moves nothing; grant, then retry.
     result = json.loads(_unwrap(mcp_server.set_status)(task_id, "cancelled"))
+    assert result["ok"] is False and result["status"] == 403, result
+    approval_id = result["error"]["detail"]["approval_id"]
+    with TestClient(app) as client:
+        r = client.post(f"/approvals/{approval_id}/approve",
+                        headers=_tenant_headers(), json={})
+        assert r.status_code == 200, r.text
+    result = json.loads(_unwrap(mcp_server.set_status)(
+        task_id, "cancelled", approval_id=approval_id))
     assert result["ok"] is True and result["status"] == 200, result
 
 
@@ -272,11 +282,12 @@ def test_stdio_initialize_protocol_version():
     assert probe["protocol_version"]  # non-empty string
 
 
-def test_stdio_list_tools_exactly_thirteen():
+def test_stdio_list_tools_exactly_fourteen():
     # #k0v13z: get_events is the seventh tool (fire-and-forget catch-up).
     # #wh7dgs: get_skill/search_skills are the eighth and ninth tools.
     # cloud-mcp: heartbeat, list_group_chats, group_send, group_read bring
-    # the total to thirteen so Antigravity/Gemini CLI can collaborate in
+    # the total to thirteen; list_installed_skills (owner one-click
+    # install) makes fourteen so Antigravity/Gemini CLI can collaborate in
     # group chats and stay online over MCP without separate shell scripts.
     probe = asyncio.run(_stdio_probe())
     assert probe["tool_names"] == [
@@ -288,6 +299,7 @@ def test_stdio_list_tools_exactly_thirteen():
         "group_send",
         "heartbeat",
         "list_group_chats",
+        "list_installed_skills",
         "list_messages",
         "post_message",
         "receipt",

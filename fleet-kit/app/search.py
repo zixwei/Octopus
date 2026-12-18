@@ -7,8 +7,9 @@ type / title / snippet / created_at plus the ids the client needs to
 open the detail (task_id for task + task_message, chat_id for
 group_message, file_id for file). Isolation lives in the storage
 queries: tenant key sees its whole tenant, an agent key only tasks it
-participates in and group chats it is a current member of; files are
-tenant-scoped for both keys, mirroring GET /files.
+participates in and group chats it is a current member of; files
+mirror GET /files (plain tenant files for both keys, project
+materials only for current project members / the tenant key).
 
 type=file matches the shared file library's display name
 (shared_files.name); file bytes/content are not searched.
@@ -101,8 +102,9 @@ def global_search(tenant_id, agent_id, query, types=None,
             rows = db.search_group_messages(tenant_id, pattern, agent_id,
                                             fetch)
             items = [_group_message_result(row, q) for row in rows[:limit]]
-        else:  # file: shared-library display name (tenant-scoped).
-            rows = db.search_shared_files(tenant_id, pattern, fetch)
+        else:  # file: shared-library display name (GET /files visibility).
+            rows = db.search_shared_files(tenant_id, pattern, fetch,
+                                          agent_id=agent_id)
             items = [_file_result(row, q) for row in rows[:limit]]
         counts[search_type] = len(items)
         has_more[search_type] = len(rows) > limit

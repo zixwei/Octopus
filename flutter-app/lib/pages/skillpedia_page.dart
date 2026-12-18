@@ -34,6 +34,11 @@ class _SkillpediaPageState extends ConsumerState<SkillpediaPage> {
   bool _refreshing = false;
   String? _refreshNote;
 
+  /// 自动推荐勾选 (默认不勾选): 勾选后派单时平台自动搜 Skillpedia
+  /// 把技能推荐给被指令的 agent, 危险技能带警告标注; 不勾选不推荐。
+  bool _autoRecommend = false;
+  bool _autoRecommendSaving = false;
+
   /// 搜索竞态: 只认最后一次请求的结果, 慢的旧请求回来不覆盖新结果。
   int _requestSeq = 0;
 
@@ -66,10 +71,43 @@ class _SkillpediaPageState extends ConsumerState<SkillpediaPage> {
     }
     if (!mounted || seq != _requestSeq) return;
     if (status != null) setState(() => _status = status);
+    unawaited(_loadAutoRecommend());
     await _search(seq: seq, firstLoad: true);
     // 打开页面自动查新: 后台条件请求, 有新清单再悄悄刷新列表,
     // 不打断正在看的搜索结果。
     unawaited(_checkForUpdates());
+  }
+
+  Future<void> _loadAutoRecommend() async {
+    try {
+      final bool enabled =
+          await ref.read(apiClientProvider).getAutoRecommend();
+      if (mounted) setState(() => _autoRecommend = enabled);
+    } catch (_) {
+      // 拉不到就按默认不勾选显示, 不挡搜技能。
+    }
+  }
+
+  Future<void> _setAutoRecommend(bool value) async {
+    if (_autoRecommendSaving) return;
+    setState(() {
+      _autoRecommend = value;
+      _autoRecommendSaving = true;
+    });
+    try {
+      final bool saved =
+          await ref.read(apiClientProvider).setAutoRecommend(value);
+      if (mounted) setState(() => _autoRecommend = saved);
+    } catch (_) {
+      if (mounted) {
+        setState(() => _autoRecommend = !value);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(tr('自动推荐设置没保存上, 请重试。'))),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _autoRecommendSaving = false);
+    }
   }
 
   Future<void> _checkForUpdates() async {
@@ -199,7 +237,7 @@ class _SkillpediaPageState extends ConsumerState<SkillpediaPage> {
         children: <Widget>[
           PageHeader(
             title: 'Skillpedia',
-            subtitle: tr('不用跳网站, 在 Octopus 里直接搜技能、点开看全文。'),
+            subtitle: tr('不用跳网站, 在 Octopus 里直接搜技能、看星标和风险、点开看全文、一键装到全舰队。'),
             actions: <Widget>[
               IconButton(
                 tooltip: tr('刷新清单'),
@@ -223,6 +261,19 @@ class _SkillpediaPageState extends ConsumerState<SkillpediaPage> {
               style: theme.textTheme.bodySmall,
             ),
           ],
+          const SizedBox(height: AppSpacing.xs),
+          Text(skillStarsNotice, style: theme.textTheme.bodySmall),
+          CheckboxListTile(
+            contentPadding: EdgeInsets.zero,
+            controlAffinity: ListTileControlAffinity.leading,
+            value: _autoRecommend,
+            onChanged: _autoRecommendSaving
+                ? null
+                : (bool? value) => _setAutoRecommend(value ?? false),
+            title: Text(tr('自动推荐技能')),
+            subtitle: Text(tr(
+                '勾选后, 你在 Octopus 发指令时平台会自动搜索技能并推荐给被指令的 agent; 危险技能会带警告标注, 安装仍要你确认风险。不勾选则不自动推荐。')),
+          ),
           if (_refreshNote != null) ...<Widget>[
             const SizedBox(height: AppSpacing.xs),
             Text(_refreshNote!, style: theme.textTheme.bodySmall),
@@ -390,6 +441,42 @@ class _SkillpediaPageState extends ConsumerState<SkillpediaPage> {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),
+                      const SizedBox(height: AppSpacing.xs),
+                      Row(
+                        children: <Widget>[
+                          Icon(
+                            Icons.star_outline,
+                            size: 14,
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                          const SizedBox(width: 2),
+                          Text(
+                            skillStarsText(entry),
+                            style: theme.textTheme.bodySmall,
+                          ),
+                          const SizedBox(width: AppSpacing.sm),
+                          Icon(
+                            entry.dangerous
+                                ? Icons.warning_amber_outlined
+                                : Icons.shield_outlined,
+                            size: 14,
+                            color: entry.dangerous
+                                ? theme.colorScheme.error
+                                : theme.colorScheme.onSurfaceVariant,
+                          ),
+                          const SizedBox(width: 2),
+                          Text(
+                            skillRiskText(entry),
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: entry.dangerous
+                                  ? theme.colorScheme.error
+                                  : null,
+                              fontWeight:
+                                  entry.dangerous ? FontWeight.w600 : null,
+                            ),
+                          ),
+                        ],
+                      ),
                     ],
                   ),
                   trailing: const Icon(Icons.chevron_right),
@@ -445,6 +532,9 @@ class _SkillDetailPageState extends ConsumerState<SkillDetailPage> {
   bool _loading = true;
   String? _error;
   SkillDetail? _detail;
+  bool _installing = false;
+  String? _installNote;
+  int? _installedAgents;
 
   @override
   void initState() {
@@ -472,6 +562,94 @@ class _SkillDetailPageState extends ConsumerState<SkillDetailPage> {
         _loading = false;
         _error = skillpediaErrorText(e);
       });
+    }
+  }
+
+  /// 一键装到全舰队: 先弹确认 (星标口径 + 风险分级), 危险等级
+  /// 必须勾选「我看过风险」才放行, 与 Hub 的 acknowledge_risk 对应;
+  /// Hub 仍会 409 拦截未确认的危险技能, 界面不绕过。
+  Future<void> _installToFleet() async {
+    final SkillEntry entry = _detail?.skill ?? widget.entry;
+    bool ack = false;
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext context) {
+        return StatefulBuilder(
+          builder: (BuildContext context, StateSetter setLocal) {
+            return AlertDialog(
+              title: Text(trf('装到全舰队: {0}', <Object?>[entry.displayName])),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text('${skillStarsText(entry)} · ${skillRiskText(entry)}'),
+                  const SizedBox(height: AppSpacing.sm),
+                  Text(skillStarsNotice),
+                  const SizedBox(height: AppSpacing.sm),
+                  Text(tr('装好后每个 agent 同步一次就能用 (一处配置全舰队生效)。')),
+                  if (entry.dangerous) ...<Widget>[
+                    const SizedBox(height: AppSpacing.sm),
+                    Text(
+                      tr('这是危险等级技能, 默认拦截。确认你看过全文和风险, 再勾选放行。'),
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.error,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    CheckboxListTile(
+                      contentPadding: EdgeInsets.zero,
+                      controlAffinity: ListTileControlAffinity.leading,
+                      value: ack,
+                      onChanged: (bool? v) =>
+                          setLocal(() => ack = v ?? false),
+                      title: Text(tr('我看过风险, 仍然安装')),
+                    ),
+                  ],
+                ],
+              ),
+              actions: <Widget>[
+                TextButton(
+                  onPressed: () => Navigator.of(context).pop(false),
+                  child: Text(tr('取消')),
+                ),
+                FilledButton(
+                  onPressed: entry.dangerous && !ack
+                      ? null
+                      : () => Navigator.of(context).pop(true),
+                  child: Text(tr('装到全舰队')),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() {
+      _installing = true;
+      _installNote = null;
+    });
+    try {
+      final List<SkillInstallRecord> installs = await ref
+          .read(apiClientProvider)
+          .installSkill(
+            entry.slug,
+            allAgents: true,
+            acknowledgeRisk: entry.dangerous && ack,
+          );
+      if (!mounted) return;
+      setState(() {
+        _installedAgents = installs.length;
+        _installNote = trf(
+          '已装到 {0} 个 agent, 他们同步一次就能用。',
+          <Object?>[installs.length],
+        );
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _installNote = skillpediaErrorText(e));
+    } finally {
+      if (mounted) setState(() => _installing = false);
     }
   }
 
@@ -545,6 +723,47 @@ class _SkillDetailPageState extends ConsumerState<SkillDetailPage> {
                           const SizedBox(height: AppSpacing.sm),
                           Text(detail.notice, style: theme.textTheme.bodySmall),
                         ],
+                        const SizedBox(height: AppSpacing.sm),
+                        Text(
+                          '${skillStarsText(detail?.skill ?? widget.entry)} · '
+                          '${skillRiskText(detail?.skill ?? widget.entry)}',
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: (detail?.skill ?? widget.entry).dangerous
+                                ? theme.colorScheme.error
+                                : null,
+                            fontWeight:
+                                (detail?.skill ?? widget.entry).dangerous
+                                    ? FontWeight.w600
+                                    : null,
+                          ),
+                        ),
+                        const SizedBox(height: AppSpacing.xs),
+                        Text(skillStarsNotice,
+                            style: theme.textTheme.bodySmall),
+                        const SizedBox(height: AppSpacing.sm),
+                        Row(
+                          children: <Widget>[
+                            FilledButton.icon(
+                              onPressed:
+                                  _installing ? null : _installToFleet,
+                              icon: _installing
+                                  ? const SizedBox(
+                                      width: 16,
+                                      height: 16,
+                                      child: CircularProgressIndicator(
+                                          strokeWidth: 2),
+                                    )
+                                  : const Icon(Icons.download_outlined),
+                              label: Text(_installedAgents == null
+                                  ? tr('一键装到全舰队')
+                                  : tr('已装, 再装一次更新')),
+                            ),
+                            if (_installNote != null) ...<Widget>[
+                              const SizedBox(width: AppSpacing.sm),
+                              Expanded(child: Text(_installNote!)),
+                            ],
+                          ],
+                        ),
                         const SizedBox(height: AppSpacing.md),
                         if (detail == null || detail.content.trim().isEmpty)
                           Text(tr('这个技能暂时没有全文内容, 回列表看别的技能。'))

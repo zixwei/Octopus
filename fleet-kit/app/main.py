@@ -33,7 +33,7 @@ Endpoints (all except /health require X-API-Key; /ops/* take the operator key):
                             files by name (type=file); tenant key sees
                             its tenant, an agent key only tasks it
                             participates in and group chats it is a
-                            member of (files tenant-scoped for both);
+                            member of (files mirror GET /files);
                             limit is per type
   POST /tasks/{id}/status   move a task (submitted->working->completed/failed/cancelled;
                             agent keys: assignee, or creator for cancel; 409 on a lost race)
@@ -158,6 +158,16 @@ Endpoints (all except /health require X-API-Key; /ops/* take the operator key):
   POST /memories/archive-task   archive/destroy a task's ephemeral context
   GET  /memories/{id}/revisions version history; POST .../rollback restores
   POST /group-chats/{id}/handoffs             owner-started handoff (relay rules)
+  GET  /group-chats/{id}/shared-context       versioned shared context (tenant/member)
+  POST /group-chats/{id}/shared-context/ops   append/clear op (idempotency key +
+                                              expected_version optimistic lock; 409 stale)
+  POST /group-chats/{id}/collab-runs          collaboration run: parallel | review
+                                              (executors + lead reviewer closes) |
+                                              relay (A2A chain) | commander (assignments
+                                              + commander closes); idempotent on key
+  GET  /group-chats/{id}/collab-runs          runs (reconcile-on-read progression)
+  GET  /group-chats/{id}/collab-runs/{run_id} one run (reconciles; dispatches due steps)
+  POST /group-chats/{id}/collab-runs/{run_id}/advance  explicit reconcile (idempotent)
   GET  /fleet/board          P0 fleet (octopus.fleet): tasks + leases + snapshots,
                             heartbeat table, questions, action cards, in-review list
   POST /fleet/tasks          add a P0 task (tenant admin, or an agent key
@@ -202,12 +212,16 @@ Endpoints (all except /health require X-API-Key; /ops/* take the operator key):
                                      notice is ledger-only
   POST /deliveries/{id}/ack          ACK a delivery (agent key, idempotent)
   POST /deliveries/retry-due         retry due un-ACKed deliveries now (tenant admin)
-  POST /secrets                      secret vault (docs/secret-vault.md): create/replace
+  POST /secrets                      secret vault (docs/secret-vault.md): create/replace,
+                                     optional validity_days starts the expiry timer
                                      a secret (tenant admin; sensitive values write-only,
                                      never returned; optional agent_ids replaces grants;
                                      keep_sensitive_fields=true carries stored sensitive
                                      fields over a structured update left blank, #r9bsit)
-  GET  /secrets                      list secret names + grants (tenant admin, no values)
+  GET  /secrets                      list secret names + grants + expiry countdown
+                                     (tenant admin, no values)
+  GET  /secrets/expiry/reminders     claim due pre-expiry reminders (7d/3d/1d,
+                                     each at most once per expiry; tenant admin)
   GET  /secrets/{name}               redacted detail (tenant admin): allowlisted
                                      non-sensitive fields of a structured value only,
                                      password/unknown fields never echoed (#r9bsit)
@@ -236,6 +250,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import math
 import random
 import re
 import secrets
@@ -245,9 +260,10 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.routing import Match
@@ -273,6 +289,8 @@ from app.observability.denials import DenialLimiter
 from app import registry
 from app import connectors
 from app import approvals as approvals_service
+from app import mcp_policy
+from app import policy_gate
 from app.messaging.bus import bus
 from app import orchestration
 from app import storage as db
@@ -280,6 +298,7 @@ from app import events as events_service
 from app import subscriptions
 from app import workflows as workflow_service
 from app import group_chats as group_chat_service
+from app import group_collab as group_collab_service
 from app import fleet as fleet_service
 from app import ledger as ledger_service
 from app import timeline as timeline_service
@@ -291,7 +310,9 @@ from app import search as search_service
 from app import memory_store as memory_service
 from app import cost_ledger as cost_service
 from app import api_adapter as adapter_service
+from app import auto_skill
 from app import skillpedia as skillpedia_service
+from app import skill_installs as skill_install_service
 from app import github_link as github_service
 from app import wake_notify
 from octopus.fleet import FleetError  # importable via app._p0_path (imported by app.fleet)
@@ -314,6 +335,66 @@ class _HubGZipMiddleware(_GZipMiddleware):
 
 
 app.add_middleware(_HubGZipMiddleware, minimum_size=512)
+
+
+class _EmergencyStopMiddleware:
+    """Emergency stop on the REST surface: while
+    OCTOPUS_MCP_EMERGENCY_STOP is active (fail-closed parsing in
+    mcp_policy), agent-credential writes are denied; reads and the
+    tenant/operator (human) credentials keep working so the operator
+    can inspect and recover. /mcp is excluded: the MCP policy gate
+    already denies every non-read tool there for every caller.
+    Auth is resolved only while the stop is active, so the normal
+    path pays one environment check per write."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if (scope.get("type") == "http"
+                and scope.get("method") not in ("GET", "HEAD", "OPTIONS")
+                and scope.get("path") != "/mcp"
+                and mcp_policy.emergency_stop_active()):
+            headers = {k.decode("latin-1").lower(): v.decode("latin-1")
+                       for k, v in scope.get("headers") or []}
+            key = headers.get("x-api-key")
+            if not key:
+                hdr = headers.get("authorization") or ""
+                if hdr.lower().startswith("bearer "):
+                    candidate = hdr[7:].strip()
+                    if candidate and not candidate.startswith("oct_at_"):
+                        key = candidate
+            auth = None
+            if key:
+                try:
+                    auth = identity.require_api_key(
+                        Request(scope), x_api_key=key)
+                except Exception:
+                    auth = None  # route auth will refuse it properly
+            if auth and auth.get("auth_kind") == "agent":
+                try:
+                    audit.record(auth["tenant_id"], "mcp.policy.deny",
+                                 scope.get("path") or "", {
+                                     "tool": scope.get("path"),
+                                     "tier": mcp_policy.DENY,
+                                     "reason": "emergency_stop",
+                                     "principal": {
+                                         "kind": "agent",
+                                         "agent_id": auth.get("agent_id")},
+                                 })
+                except Exception:
+                    pass
+                response = JSONResponse(
+                    {"detail": "emergency_stop",
+                     "error": "policy_denied", "tier": mcp_policy.DENY,
+                     "reason": "emergency_stop"},
+                    status_code=403)
+                await response(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
+app.add_middleware(_EmergencyStopMiddleware)
 from app.routers import adapters as _adapters_router
 from app.routers import costs as _costs_router
 from app.routers import dispatch_score as _dispatch_score_router
@@ -504,12 +585,18 @@ def _write_denial(request: Request, exc: HTTPException) -> None:
     else:
         actor, who = UNAUTHENTICATED_ACTOR, {"kind": None, "agent_id": None}
     source = _source(request)
+    route = _route_template(request)
     write, summaries = denial_limiter.decide(
         actor=actor,
         principal=who,
         source=source,
         status=exc.status_code,
-        route=_route_template(request),
+        route=route,
+        # File routes bucket separately so denial summaries never
+        # mix hidden-material refusals into agent-visible counts
+        # (storage.list_audit hides file-scope summaries from agents).
+        scope="files" if route == "/files"
+        or route.startswith("/files/") else "other",
     )
     _write_summaries(summaries)
     if not write:
@@ -533,6 +620,29 @@ async def audited_http_exception_handler(request: Request, exc: StarletteHTTPExc
     if isinstance(exc, HTTPException) and exc.status_code in AUDITED_DENIALS:
         await run_in_threadpool(_record_denial, request, exc)
     return await http_exception_handler(request, exc)
+
+
+def _json_safe(value):
+    """Validation-error payloads echo caller input; non-finite floats
+    (1e999 / Infinity / NaN in a JSON body) are not JSON-serializable
+    and used to turn the 422 into a 500 while rendering. Replace them
+    (and other non-JSON values) with their text form, recursively."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return repr(value)
+    if isinstance(value, dict):
+        return {str(k): _json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(v) for v in value]
+    if isinstance(value, (str, int, float, bool)) or value is None:
+        return value
+    return str(value)
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(request: Request,
+                                       exc: RequestValidationError):
+    return JSONResponse(status_code=422,
+                        content={"detail": _json_safe(exc.errors())})
 
 
 @app.exception_handler(db.PoolExhausted)
@@ -824,6 +934,7 @@ _VAULT_ERROR_STATUS = {
     "invalid_secret_name": 400,
     "invalid_secret_value": 400,
     "invalid_agent_id": 400,
+    "invalid_validity_days": 400,
     "unknown_agent": 400,
     "secret_value_too_large": 413,
     "secret_not_found": 404,
@@ -849,6 +960,11 @@ class SecretIn(BaseModel):
     # True = structured update: sensitive fields left blank keep the
     # stored values (#r9bsit). Only literal True counts.
     keep_sensitive_fields: object = None
+    # Owner-entered validity in days. Absent = keep the running
+    # expiry timer; null = never expires; a positive int restarts
+    # the countdown from this write. model_fields_set tells absent
+    # apart from explicit null.
+    validity_days: object = None
 
 
 class SecretGrantsIn(BaseModel):
@@ -869,13 +985,18 @@ def put_secret(body: SecretIn, auth=Depends(require_tenant_auth)):
         meta, created = vault_service.put_secret(
             auth["tenant_id"], body.name, body.value,
             _agent_id_list(body.agent_ids),
-            keep_sensitive_fields=body.keep_sensitive_fields is True)
+            keep_sensitive_fields=body.keep_sensitive_fields is True,
+            validity_days=(body.validity_days
+                           if "validity_days" in body.model_fields_set
+                           else vault_service.VALIDITY_KEEP))
     except vault_service.VaultError as exc:
         raise _vault_http(exc)
     audit.record(auth["tenant_id"],
                  "secret.create" if created else "secret.update",
                  meta["name"],
                  {"agent_ids": meta["agent_ids"],
+                  "validity_days": meta["validity_days"],
+                  "expires_at": meta["expires_at"],
                   "principal": audit.principal(auth)})
     return {**meta, "created": created}
 
@@ -883,6 +1004,33 @@ def put_secret(body: SecretIn, auth=Depends(require_tenant_auth)):
 @app.get("/secrets")
 def list_secrets(auth=Depends(require_tenant_auth)):
     return vault_service.list_secrets(auth["tenant_id"])
+
+
+@app.get("/secrets/expiry/reminders")
+def secret_expiry_reminders(auth=Depends(require_tenant_auth)):
+    # The three pre-expiry reminders (7d / 3d / 1d ahead), claimed
+    # atomically so each is delivered at most once per expiry. The
+    # path has two segments after /secrets so it can never shadow
+    # GET /secrets/{name} for a legal secret name (names carry no
+    # slash): a secret literally named "expiry-reminders" keeps its
+    # detail route. The owner client fetches this on the secrets
+    # page; claiming here is the delivery.
+    reminders = vault_service.due_expiry_reminders(auth["tenant_id"])
+    for reminder in reminders:
+        try:
+            audit.record(auth["tenant_id"], "secret.expiry_reminder",
+                         reminder["name"],
+                         {"threshold_days": reminder["threshold_days"],
+                          "expires_at": reminder["expires_at"],
+                          "principal": audit.principal(auth)})
+        except Exception:
+            # The claim already flipped the flag; failing the
+            # request now would burn the reminder unseen. Deliver
+            # it and log the audit loss instead.
+            logger.exception(
+                "failed to audit secret.expiry_reminder for %s",
+                reminder["name"])
+    return {"reminders": reminders}
 
 
 @app.get("/secrets/{name}")
@@ -923,6 +1071,31 @@ def delete_secret(name: str, auth=Depends(require_tenant_auth)):
     audit.record(auth["tenant_id"], "secret.delete", name,
                  {"principal": audit.principal(auth)})
     return {"name": name, "deleted": True}
+
+
+class SecretExpiryIn(BaseModel):
+    # Required in effect: a positive int restarts the countdown,
+    # explicit null clears it. Absent is refused, so a client bug
+    # cannot silently clear a timer the owner set.
+    validity_days: object = None
+
+
+@app.put("/secrets/{name}/expiry")
+def set_secret_expiry(name: str, body: SecretExpiryIn,
+                      auth=Depends(require_tenant_auth)):
+    if "validity_days" not in body.model_fields_set:
+        raise HTTPException(status_code=400,
+                            detail="invalid_validity_days")
+    try:
+        meta = vault_service.set_expiry(
+            auth["tenant_id"], name, body.validity_days)
+    except vault_service.VaultError as exc:
+        raise _vault_http(exc)
+    audit.record(auth["tenant_id"], "secret.expiry", name,
+                 {"validity_days": meta["validity_days"],
+                  "expires_at": meta["expires_at"],
+                  "principal": audit.principal(auth)})
+    return meta
 
 
 @app.put("/secrets/{name}/grants")
@@ -1432,6 +1605,35 @@ def skillpedia_status(check: bool = False, auth=Depends(require_api_key)):
     return status
 
 
+class AutoSkillIn(BaseModel):
+    # 内嵌 Skillpedia 页勾选框: 勾选才自动推荐技能 (含危险技能,
+    # 推荐块里带警告标注; 安装仍走 acknowledge_risk 闸门)。
+    # 默认不勾选 = 不自动推荐。
+    enabled: StrictBool = False
+
+
+@app.get("/skills/auto-recommend")
+def skillpedia_auto_recommend_get(auth=Depends(require_api_key)):
+    """自动推荐勾选状态 (默认关)。"""
+    return {"enabled": auto_skill.opt_in()}
+
+
+@app.put("/skills/auto-recommend")
+def skillpedia_auto_recommend_put(body: AutoSkillIn,
+                                  auth=Depends(require_tenant_auth)):
+    """保存勾选状态; 派单自动注入只认这个开关 (env 熔断除外)。
+
+    B7: the checkbox is the user's consent to receive dangerous-skill
+    recommendations, so only tenant/admin auth may flip it -- an agent
+    key opening its own consent gate is self-authorization (same rule
+    as skill install/uninstall). Every toggle is audited."""
+    enabled = auto_skill.set_opt_in(body.enabled)
+    audit.record(auth["tenant_id"], "skill.auto_recommend_toggle",
+                 auth["tenant_id"],
+                 {"enabled": enabled, "principal": audit.principal(auth)})
+    return {"enabled": enabled}
+
+
 @app.post("/skills/refresh")
 def skillpedia_refresh(auth=Depends(require_api_key)):
     """手动查新: ETag 条件请求, 失败保留旧索引并在 error 里说明。"""
@@ -1450,6 +1652,105 @@ def skillpedia_search(q: str = "", category: str | None = None,
         return skillpedia_service.search(q, category=category, limit=limit)
     except skillpedia_service.SkillpediaUnavailable as e:
         raise HTTPException(status_code=502, detail=str(e))
+
+
+class SkillInstallIn(BaseModel):
+    # 二选一: 装到单个 agent (agent_id) 或全舰队 (all_agents=true)。
+    agent_id: str | None = None
+    all_agents: bool = False
+    # 危险等级 (risk=high/critical/severe) 默认拦截; 主人看过风险警告
+    # 后显式置 true 才放行。星标再多也不能替代这个确认 (声誉非安全)。
+    acknowledge_risk: bool = False
+
+
+@app.get("/skills/installed")
+def skillpedia_installed(agent_id: str | None = None,
+                         auth=Depends(require_api_key)):
+    """已安装清单 (一处配置全舰队生效的读口)。
+
+    agent key 只能看自己那份 (传别人的 agent_id 直接 403, 不泄露);
+    租户 key 可看全舰队或按 agent_id 过滤。agent 本体据此
+    skills-sync 把技能落到本地。路由须在 /skills/{slug} 之前,
+    否则 installed 会被当 slug。
+    """
+    if auth.get("agent_id") is not None:
+        if agent_id and agent_id != auth["agent_id"]:
+            raise HTTPException(status_code=403,
+                                detail="agent credential can only list its own installs")
+        agent_id = auth["agent_id"]
+    installs = skill_install_service.list_installs(auth["tenant_id"], agent_id)
+    return {"installs": installs, "count": len(installs),
+            "stars_notice": skillpedia_service.STARS_NOTICE}
+
+
+@app.post("/skills/{slug}/install")
+def skillpedia_install(slug: str, body: SkillInstallIn,
+                       auth=Depends(require_tenant_auth)):
+    """一键安装: 先取全文验完整性, 再记安装记录 (幂等)。
+
+    只有租户 (主人) key 能装, agent 不能给自己或别人装。危险等级
+    未 acknowledge_risk 时 409 拦截并回风险信息, 不落任何记录;
+    目标 agent 必须在本租户内 (全舰队 = 本租户全部 agent)。
+    """
+    if bool(body.agent_id) == bool(body.all_agents):
+        raise HTTPException(status_code=422,
+                            detail="give exactly one of agent_id / all_agents")
+    tenant_id = auth["tenant_id"]
+    if body.all_agents:
+        agent_ids = [a["agent_id"] for a in db.list_agents(tenant_id=tenant_id)]
+        if not agent_ids:
+            raise HTTPException(status_code=409, detail="no agents in tenant")
+    else:
+        _agent_in_tenant_or_404(body.agent_id, tenant_id)
+        agent_ids = [body.agent_id]
+    try:
+        detail = skillpedia_service.get_skill(slug)
+    except skillpedia_service.SkillNotFound as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except skillpedia_service.SkillpediaUnavailable as e:
+        raise HTTPException(status_code=502, detail=str(e))
+    skill = detail["skill"]
+    if skill.get("dangerous") and not body.acknowledge_risk:
+        # 拦截也要留审计: 谁试图装什么危险技能被拦, 事后可查。
+        audit.record(tenant_id, "skill.install_blocked", slug,
+                     {"agents": agent_ids, "risk": skill.get("risk"),
+                      "stars": skill.get("stars"),
+                      "sha256": detail["integrity"].get("sha256"),
+                      "principal": audit.principal(auth)})
+        raise HTTPException(status_code=409, detail={
+            "code": "dangerous_skill_blocked",
+            "slug": slug, "risk": skill.get("risk"),
+            "stars": skill.get("stars"),
+            "message": ("dangerous skill blocked: review the full text and "
+                        "risk grade, then retry with acknowledge_risk=true. "
+                        + skillpedia_service.STARS_NOTICE)})
+    installs = skill_install_service.record_install(
+        tenant_id, agent_ids, skill, detail["integrity"],
+        risk_acknowledged=bool(body.acknowledge_risk))
+    audit.record(tenant_id, "skill.install", slug,
+                 {"agents": agent_ids, "risk": skill.get("risk"),
+                  "stars": skill.get("stars"),
+                  "sha256": detail["integrity"].get("sha256"),
+                  "risk_acknowledged": bool(body.acknowledge_risk),
+                  "principal": audit.principal(auth)})
+    return {"slug": slug, "skill": skill, "installs": installs,
+            "count": len(installs),
+            "stars_notice": skillpedia_service.STARS_NOTICE,
+            "next": "each agent runs agent_connect skills-sync to land it locally"}
+
+
+@app.delete("/skills/{slug}/install")
+def skillpedia_uninstall(slug: str, agent_id: str | None = None,
+                         auth=Depends(require_tenant_auth)):
+    """卸装: 删 Hub 安装记录 (不带 agent_id = 全舰队)。本地文件不远程删。"""
+    if agent_id:
+        _agent_in_tenant_or_404(agent_id, auth["tenant_id"])
+    removed = skill_install_service.remove_install(
+        auth["tenant_id"], slug, agent_id)
+    audit.record(auth["tenant_id"], "skill.uninstall", slug,
+                 {"agent_id": agent_id, "removed": removed,
+                  "principal": audit.principal(auth)})
+    return {"slug": slug, "removed": removed}
 
 
 @app.get("/skills/{slug}")
@@ -1735,6 +2036,31 @@ def _resolve_wake_level(level, sender_agent_id):
     return "urgent" if sender_agent_id in (None, "console") else "normal"
 
 
+def _rest_confirm(auth, tenant_id, tool, operation, target, reason,
+                  approval_id):
+    """CONFIRM gate for agent-credential REST variants (F3 parity with
+    MCP): consume a granted approval bound to the exact payload and
+    exact requester, or 403 with the pending approval id. Tenant and
+    operator credentials are the human authority and are not gated
+    here; callers only invoke this for agent credentials."""
+    try:
+        return policy_gate.enforce_confirm(
+            tenant_id=tenant_id, requested_by=auth["agent_id"], tool=tool,
+            operation=operation, target=target, reason=reason,
+            approval_id=approval_id)
+    except policy_gate.PolicyRefusal as exc:
+        raise HTTPException(status_code=403, detail=exc.payload)
+
+
+def _rest_burn(auth, tenant_id, tool, approval_id):
+    # Post-consume handler failure: the grant stays spent (partial
+    # effects may have landed; refunding would duplicate them on
+    # retry). Arguments are validated before consumption.
+    if approval_id:
+        policy_gate.burn_confirm(
+            tenant_id=tenant_id, tool=tool, approval_id=approval_id)
+
+
 class TaskIn(BaseModel):
     agent_id: str = Field(min_length=1)
     title: str = Field(min_length=1)
@@ -1766,11 +2092,15 @@ class TaskIn(BaseModel):
     # dispatch (depth-capped) to the task it was dispatched from.
     acceptance_criteria: str = Field(default="", max_length=4000)
     parent_task_id: str | None = Field(default=None, max_length=128)
+    # Granted CONFIRM approval id; required for agent-credential
+    # urgent dispatch (policy tiers, docs/mcp-approval-tiers.md).
+    approval_id: str | None = None
 
 
 class BatchTaskIn(BaseModel):
     group_id: str | None = None
     tasks: list[TaskIn] = Field(min_length=1)
+    approval_id: str | None = None
 
 
 class RelayTaskIn(BaseModel):
@@ -1781,6 +2111,7 @@ class RelayTaskIn(BaseModel):
     # owner/console urgent, agent normal (gap 3, same as TaskIn).
     level: str | None = Field(default=None,
                               pattern=r"^(urgent|normal|notice)$")
+    approval_id: str | None = None
 
 
 def _validate_task_project(
@@ -1895,13 +2226,33 @@ def create_task(body: TaskIn, auth=Depends(require_task_auth)):
         cost_service.assert_can_accept(tenant_id, body.agent_id)
     except cost_service.CostError_ as exc:
         raise HTTPException(status_code=exc.status, detail=exc.message)
+    consumed_approval = None
+    if auth.get("auth_kind") == "agent" and wake_level == "urgent":
+        args = {"agent_id": body.agent_id, "title": body.title,
+                "body": body.body or "", "level": wake_level,
+                "acceptance_criteria": body.acceptance_criteria,
+                "parent_task_id": body.parent_task_id or ""}
+        target = mcp_policy.payload_target("task", {
+            **args, "task_class": body.task_class,
+            "project_id": clean_project_id or "",
+            "work_kind": body.work_kind or ""})
+        consumed_approval = _rest_confirm(
+            auth, tenant_id, "send_task", "rest.send_task", target,
+            mcp_policy.confirm_reason("send_task", args, auth["agent_id"]),
+            body.approval_id)
+    # Auto-skill injection (#311) runs after the CONFIRM gate above so a
+    # refused approval never triggers a Skillpedia search; the approval
+    # payload binds the caller's original body/title, the injected block
+    # is platform-generated from that bound text.
+    augmented_body = auto_skill.augment_body(
+        body.body or None, body.body or body.title)
     try:
         task = orchestration.create_task(
             tenant_id, body.agent_id, body.title,
             created_by_agent_id=auth.get("agent_id"),
             task_class=body.task_class,
             task_id=task_id,
-            body=body.body or None,
+            body=augmented_body,
             client_idempotency_key=body.client_idempotency_key,
             level=wake_level,
             acceptance_criteria=body.acceptance_criteria,
@@ -1910,6 +2261,7 @@ def create_task(body: TaskIn, auth=Depends(require_task_auth)):
             project_id=clean_project_id,
         )
     except ValueError as e:
+        _rest_burn(auth, tenant_id, "send_task", consumed_approval)
         raise HTTPException(status_code=400, detail=str(e))
     if auth.get("auth_kind") == "agent" and task.get("stored", True):
         orchestration.record_agent_dispatch(
@@ -1924,7 +2276,7 @@ def create_task(body: TaskIn, auth=Depends(require_task_auth)):
         adapter_service.maybe_auto_invoke(
             tenant_id, body.agent_id,
             reason="task_assigned",
-            prompt=body.body or body.title,
+            prompt=augmented_body or body.title,
             task_id=task["task_id"],
             sender_agent_id=auth.get("agent_id"),
             level=wake_level,
@@ -2014,8 +2366,44 @@ def create_batch(body: BatchTaskIn, auth=Depends(require_task_auth)):
                 status_code=400,
                 detail=f"agent {subtask.agent_id} is {existing['status']}, not Active",
             )
+        # Phase 1 also pre-checks per-subtask cost acceptance (phase 2
+        # re-checks at creation), so a cost refusal lands before any
+        # subtask is created and before a CONFIRM grant is consumed,
+        # instead of mid-batch after earlier subtasks exist. A subtask
+        # whose idempotency key already maps to a task creates nothing
+        # in phase 2, so it needs no cost check.
+        already = (
+            orchestration.find_dispatched_task(
+                tenant_id, subtask.client_idempotency_key)
+            if subtask.client_idempotency_key else None)
+        if already is None:
+            try:
+                cost_service.assert_can_accept(tenant_id, subtask.agent_id)
+            except cost_service.CostError_ as exc:
+                raise HTTPException(status_code=exc.status,
+                                    detail=exc.message)
         resolved.append((tenant_id, subtask, task_id, dispatch_depth,
                          effective_parent_id, clean_project_id))
+    consumed_approval = None
+    if auth.get("auth_kind") == "agent" and any(
+            _resolve_wake_level(t.level, auth.get("agent_id")) == "urgent"
+            for t in body.tasks):
+        payload = {"tasks": [
+            {"agent_id": t.agent_id, "title": t.title,
+             "body": t.body or "",
+             "level": _resolve_wake_level(t.level, auth.get("agent_id")),
+             "acceptance_criteria": t.acceptance_criteria,
+             "parent_task_id": t.parent_task_id or "",
+             "task_class": t.task_class,
+             "project_id": t.project_id or ""}
+            for t in body.tasks]}
+        consumed_approval = _rest_confirm(
+            auth, auth["tenant_id"], "send_task_batch",
+            "rest.send_task_batch",
+            mcp_policy.payload_target("batch", payload),
+            "MCP CONFIRM tier: urgent batch dispatch | titles: "
+            + "; ".join(t.title[:80] for t in body.tasks),
+            body.approval_id)
     # Phase 2: only now create all, in request order, one audit per subtask.
     # #k0v13z: each subtask may carry body / client_idempotency_key and is
     # dispatched atomically on its own (task + body in one transaction);
@@ -2035,6 +2423,8 @@ def create_batch(body: BatchTaskIn, auth=Depends(require_task_auth)):
             try:
                 cost_service.assert_can_accept(tenant_id, subtask.agent_id)
             except cost_service.CostError_ as exc:
+                _rest_burn(auth, auth["tenant_id"], "send_task_batch",
+                             consumed_approval)
                 raise HTTPException(status_code=exc.status,
                                     detail=exc.message)
             try:
@@ -2044,7 +2434,7 @@ def create_batch(body: BatchTaskIn, auth=Depends(require_task_auth)):
                     task_class=subtask.task_class,
                     task_id=task_id,
                     group_id=group_id,
-                    body=subtask.body or None,
+                    body=auto_skill.augment_body(subtask.body or None, subtask.body or subtask.title),
                     client_idempotency_key=subtask.client_idempotency_key,
                     level=_resolve_wake_level(subtask.level, auth.get("agent_id")),
                     acceptance_criteria=subtask.acceptance_criteria,
@@ -2053,6 +2443,8 @@ def create_batch(body: BatchTaskIn, auth=Depends(require_task_auth)):
                     project_id=clean_project_id,
                 )
             except ValueError as e:
+                _rest_burn(auth, auth["tenant_id"], "send_task_batch",
+                             consumed_approval)
                 raise HTTPException(status_code=400, detail=str(e))
         if auth.get("auth_kind") == "agent" and task.get("stored", True):
             orchestration.record_agent_dispatch(
@@ -2226,12 +2618,28 @@ def fleet_task_ledger(task_id: str, auth=Depends(require_api_key)):
                                              task_id=task_id)}
 
 
-def _timeline_payload(tenant_id, task_id, fleet_task_obj=None):
+def _strip_audit_chain_fields(rows):
+    """Agent-bound audit rows without global chain fields: seq gaps
+    count hidden entries exactly (B1-R5). Rows are already
+    visibility-filtered, de-duplicated and seq-sorted by the caller;
+    the builders' agent_view omits the derived latest_*/broken_at
+    keys as the second line."""
+    return [{k: v for k, v in row.items()
+             if k not in ("seq", "prev_hash", "entry_hash")}
+            for row in rows]
+
+
+def _timeline_payload(tenant_id, task_id, fleet_task_obj=None,
+                      agent_id=None):
     """Merge ledger + deliveries + fleet lease/attempts + heartbeat
     (current row and append-only history) + audit + cost for one task
     (Buildathon #b9f7g0). A hub task linked to a fleet task picks up
     the fleet side automatically; ledger, audit, cost and heartbeat
-    history rows are gathered under both ids and de-duplicated."""
+    history rows are gathered under both ids and de-duplicated.
+    Agent callers (``agent_id`` given) get audit rows through the
+    material-visibility filter and no chain fields: gathering by
+    target alone exposed hidden material rows to a colliding fleet
+    task id and global seq bracket-counted hidden events (B1-R5)."""
     board = fleet_service.read_board(tenant_id)
     links = db.list_fleet_task_links(tenant_id)  # fleet_id -> hub_id
     fleet_task = None
@@ -2265,7 +2673,8 @@ def _timeline_payload(tenant_id, task_id, fleet_task_obj=None):
             delivery_rows[row["delivery_id"]] = row
     audit_rows = {}
     for target in targets:
-        for row in db.list_audit_for_target(tenant_id, target):
+        for row in db.list_audit_for_target(tenant_id, target,
+                                            agent_id=agent_id):
             audit_rows[row["seq"]] = row
     cost_rows = {}
     for target in targets:
@@ -2278,6 +2687,9 @@ def _timeline_payload(tenant_id, task_id, fleet_task_obj=None):
     for target in targets:
         for row in db.list_heartbeat_history(tenant_id, task_id=target):
             history_rows[row["seq"]] = row
+    audit_sorted = sorted(audit_rows.values(), key=lambda r: r["seq"])
+    if agent_id is not None:
+        audit_sorted = _strip_audit_chain_fields(audit_sorted)
     return timeline_service.build_timeline(
         task_id=task_id,
         ledger=sorted(ledger_rows.values(), key=lambda r: r["seq"]),
@@ -2286,8 +2698,9 @@ def _timeline_payload(tenant_id, task_id, fleet_task_obj=None):
         heartbeat=heartbeat,
         heartbeat_history=sorted(history_rows.values(),
                                  key=lambda r: r["seq"]),
-        audit_entries=sorted(audit_rows.values(), key=lambda r: r["seq"]),
+        audit_entries=audit_sorted,
         cost_entries=list(cost_rows.values()),
+        agent_view=agent_id is not None,
     )
 
 
@@ -2300,7 +2713,8 @@ def task_timeline(task_id: str, auth=Depends(require_api_key)):
     agent_id = auth.get("agent_id")
     if agent_id is not None and not _is_task_participant(task, agent_id):
         raise HTTPException(status_code=404, detail="task not found")
-    return _timeline_payload(auth["tenant_id"], task_id)
+    return _timeline_payload(auth["tenant_id"], task_id,
+                             agent_id=agent_id)
 
 
 @app.get("/fleet/tasks/{task_id}/timeline")
@@ -2318,7 +2732,8 @@ def fleet_task_timeline(task_id: str, auth=Depends(require_api_key)):
         parties.update(a.role for a in t.attempts)
         if role not in parties:
             raise HTTPException(status_code=404, detail="task not found")
-    return _timeline_payload(auth["tenant_id"], task_id, fleet_task_obj=t)
+    return _timeline_payload(auth["tenant_id"], task_id, fleet_task_obj=t,
+                             agent_id=agent_id)
 
 
 def _audit_page_payload(auth, task_id, fleet_task_obj=None):
@@ -2328,8 +2743,11 @@ def _audit_page_payload(auth, task_id, fleet_task_obj=None):
     verdict follows the /audit/verify split: tenant keys get the
     whole-chain verdict reduced to ok/broken_at_seq; agent keys get
     a per-task-entry recomputation so an agent cannot trigger a
-    full-chain scan through this page."""
+    full-chain scan through this page. Agent audit rows go through
+    the material-visibility filter and carry no chain fields
+    (B1-R5, same口径 as _timeline_payload)."""
     tenant_id = auth["tenant_id"]
+    agent_id = auth.get("agent_id")
     fleet_id = fleet_task_obj.id if fleet_task_obj is not None else None
     if fleet_id is None:
         links = db.list_fleet_task_links(tenant_id)
@@ -2348,7 +2766,8 @@ def _audit_page_payload(auth, task_id, fleet_task_obj=None):
             ledger_rows[row["seq"]] = row
         for row in db.list_deliveries(tenant_id, task_id=target):
             delivery_rows[row["delivery_id"]] = row
-        for row in db.list_audit_for_target(tenant_id, target):
+        for row in db.list_audit_for_target(tenant_id, target,
+                                            agent_id=agent_id):
             audit_rows[row["seq"]] = row
         for row in db.list_cost_entries(tenant_id, task_id=target,
                                         limit=None):
@@ -2357,7 +2776,7 @@ def _audit_page_payload(auth, task_id, fleet_task_obj=None):
         **row,
         "hash_ok": audit.entry_hash_matches(row),
     } for row in sorted(audit_rows.values(), key=lambda r: r["seq"])]
-    if auth.get("agent_id") is None:
+    if agent_id is None:
         _flush_denials()
         verdict = audit.verify_chain()
         chain_result = {"ok": verdict["ok"]}
@@ -2367,11 +2786,15 @@ def _audit_page_payload(auth, task_id, fleet_task_obj=None):
     else:
         chain_result = audit.verify_task_entries(audit_sorted)
         chain_scope = "task_entries"
+        # Hash recomputation needed the stored chain fields; the
+        # agent-bound rows must not carry them out (B1-R5).
+        audit_sorted = _strip_audit_chain_fields(audit_sorted)
     # Timeline read model contributes attempts, the full event export
     # (router events included) and the result snapshot. It re-gathers
     # the same rows; the overlap is deliberate so the two read models
     # can never disagree about linkage or visibility inputs.
-    timeline = _timeline_payload(tenant_id, task_id, fleet_task_obj)
+    timeline = _timeline_payload(tenant_id, task_id, fleet_task_obj,
+                                 agent_id=agent_id)
     return audit_page_service.build_audit_page(
         task_id=task_id,
         ledger=sorted(ledger_rows.values(), key=lambda r: r["seq"]),
@@ -2382,6 +2805,7 @@ def _audit_page_payload(auth, task_id, fleet_task_obj=None):
         chain_scope=chain_scope,
         timeline=timeline,
         nexus=nexus_service.nexus_status(tenant_id),
+        agent_view=agent_id is not None,
     )
 
 
@@ -2583,7 +3007,8 @@ def global_search(q: str = Query(default="", max_length=200),
     group-chat messages and shared files by display name (type=file).
     A tenant key searches its whole tenant; an agent key only tasks it
     participates in and group chats it is a current member of, while
-    files stay tenant-scoped for both keys (GET /files parity) -- the
+    files mirror GET /files (plain tenant files for both keys, project
+    materials only for current members / the tenant key) -- the
     same isolation as the read routes, so a hit can never leak a title
     or snippet the caller could not open. Blank q returns no results;
     unknown types are a 400."""
@@ -2701,6 +3126,18 @@ def relay_task(task_id: str, body: RelayTaskIn, auth=Depends(require_task_auth))
         )
     title = body.title if body.title is not None else f"Relay of {source['title']}"
     wake_level = _resolve_wake_level(body.level, auth.get("agent_id"))
+    consumed_approval = None
+    if auth.get("auth_kind") == "agent" and wake_level == "urgent":
+        args = {"agent_id": body.agent_id, "title": title, "body": "",
+                "level": wake_level, "acceptance_criteria": "",
+                "parent_task_id": source["task_id"]}
+        consumed_approval = _rest_confirm(
+            auth, tenant_id, "relay_task", "rest.relay_task",
+            mcp_policy.payload_target("relay", {
+                **args, "source_task_id": source["task_id"],
+                "task_class": task_class}),
+            mcp_policy.confirm_reason("send_task", args, auth["agent_id"]),
+            body.approval_id)
     # Only COMPLETED artifacts are carried; still-UPLOADING ones are not.
     completed_artifacts = [
         a for a in artifact_service.list_artifacts(source)
@@ -2719,6 +3156,7 @@ def relay_task(task_id: str, body: RelayTaskIn, auth=Depends(require_task_auth))
             dispatch_depth=dispatch_depth,
         )
     except ValueError as e:
+        _rest_burn(auth, tenant_id, "relay_task", consumed_approval)
         raise HTTPException(status_code=400, detail=str(e))
     audit.record(
         tenant_id,
@@ -2763,6 +3201,7 @@ def relay_task(task_id: str, body: RelayTaskIn, auth=Depends(require_task_auth))
 class StatusIn(BaseModel):
     status: str = Field(min_length=1)
     reason: str | None = None
+    approval_id: str | None = None
 
 
 @app.post("/tasks/{task_id}/status")
@@ -2777,6 +3216,22 @@ def set_task_status(task_id: str, body: StatusIn, auth=Depends(require_api_key))
             status_code=403,
             detail="this credential may not move this task to that status",
         )
+    consumed_approval = None
+    if auth.get("agent_id") is not None and body.status == "cancelled":
+        if body.status not in orchestration.VALID_TRANSITIONS.get(
+                task.get("status"), set()):
+            raise HTTPException(
+                status_code=400,
+                detail=f"cannot move task {task_id} from "
+                       f"{task.get('status')} to {body.status}")
+        args = {"task_id": task_id, "status": body.status,
+                "reason": body.reason or ""}
+        consumed_approval = _rest_confirm(
+            auth, auth["tenant_id"], "update_task_status",
+            "rest.update_task_status",
+            mcp_policy.confirm_target("update_task_status", args),
+            mcp_policy.confirm_reason("update_task_status", args),
+            body.approval_id)
     try:
         # #yrqyzz: acting agent for the push event's sender_agent_id is
         # the caller's own agent id when the credential is an agent key;
@@ -2789,8 +3244,12 @@ def set_task_status(task_id: str, body: StatusIn, auth=Depends(require_api_key))
             task_id, body.status, reason=body.reason, acting_agent_id=acting_agent_id,
         )
     except orchestration.TransitionConflict as e:
+        _rest_burn(auth, auth["tenant_id"], "update_task_status",
+                     consumed_approval)
         raise HTTPException(status_code=409, detail=str(e))
     except ValueError as e:
+        _rest_burn(auth, auth["tenant_id"], "update_task_status",
+                     consumed_approval)
         raise HTTPException(status_code=400, detail=str(e))
     # Record what this request's compare-and-set wrote (previous ->
     # body.status). task is re-read after the CAS, so a later overlapping
@@ -3116,6 +3575,7 @@ class MessageIn(BaseModel):
     # by sender: console urgent, agent normal.
     level: str | None = Field(default=None,
                               pattern=r"^(urgent|normal|notice)$")
+    approval_id: str | None = None
 
 
 @app.post("/tasks/{task_id}/messages")
@@ -3183,18 +3643,37 @@ def send_message(task_id: str, body: MessageIn, auth=Depends(require_task_auth))
             status_code=400, detail=f"recipient agent {recipient_id} not found"
         )
     wake_level = _resolve_wake_level(body.level, body.sender_agent_id)
-    result = bus.send(
-        tenant_id=tenant_id,
-        sender_agent_id=body.sender_agent_id,
-        recipient_agent_id=recipient_id,
-        task_id=task_id,
-        event_type=body.event_type,
-        payload=body.payload,
-        client_idempotency_key=body.idempotency_key,
-        trace_id=body.trace_id or task.get("trace_id"),
-        correlation_id=body.correlation_id,
-        level=wake_level,
-    )
+    consumed_approval = None
+    if auth.get("auth_kind") == "agent" and wake_level == "urgent":
+        payload = {"task_id": task_id,
+                   "sender_agent_id": body.sender_agent_id,
+                   "recipient_agent_id": recipient_id,
+                   "event_type": body.event_type,
+                   "payload": body.payload, "level": wake_level}
+        text = body.payload.get("text") if isinstance(body.payload, dict) else ""
+        consumed_approval = _rest_confirm(
+            auth, tenant_id, "send_message", "rest.send_message",
+            mcp_policy.payload_target("message", payload),
+            "MCP CONFIRM tier: urgent task message to "
+            f"{recipient_id} on task {task_id} | text: "
+            f"{str(text or '')[:200]}",
+            body.approval_id)
+    try:
+        result = bus.send(
+            tenant_id=tenant_id,
+            sender_agent_id=body.sender_agent_id,
+            recipient_agent_id=recipient_id,
+            task_id=task_id,
+            event_type=body.event_type,
+            payload=body.payload,
+            client_idempotency_key=body.idempotency_key,
+            trace_id=body.trace_id or task.get("trace_id"),
+            correlation_id=body.correlation_id,
+            level=wake_level,
+        )
+    except Exception:
+        _rest_burn(auth, tenant_id, "send_message", consumed_approval)
+        raise
     stored_msg = result["message"]
     # On a duplicate, stored_msg is the original message, so the duplicate
     # entry points at the message it was folded into.
@@ -3325,7 +3804,8 @@ def task_correlation(task_id: str, auth=Depends(require_api_key)):
     agent_id = auth.get("agent_id")
     if agent_id is not None and not _is_task_participant(task, agent_id):
         raise HTTPException(status_code=404, detail="task not found")
-    return audit.correlate_task(auth["tenant_id"], task_id)
+    return audit.correlate_task(auth["tenant_id"], task_id,
+                                agent_id=agent_id)
 
 
 # --- T10 budgets ---
@@ -3366,7 +3846,24 @@ def create_approval(body: ApprovalRequestBody, auth=Depends(require_task_auth)):
         tenant_id = auth["tenant_id"]
         if body.tenant_id is not None and body.tenant_id != tenant_id:
             raise HTTPException(status_code=404, detail="not_found")
-    if body.operation in approvals_service.RESERVED_OPERATIONS:
+    if mcp_policy.is_blacklisted(body.operation):
+        # DENY tier: blacklisted operations (delete account, cancel
+        # subscription, payment, password change, credential export...)
+        # are never approvable, so no approval row is created for them.
+        raise HTTPException(status_code=403, detail="operation_blacklisted")
+    normalized_operation = mcp_policy.normalize_operation(body.operation)
+    if normalized_operation.startswith(("mcp.", "rest.")):
+        # Policy CONFIRM approvals are created by the gate itself with
+        # the true payload-bound target and human-readable reason; a
+        # hand-made row could pose with a misleading reason. The check
+        # is on the normalized name, so MCP.send_task / " mcp.send_task"
+        # / fullwidth spellings cannot pose either.
+        raise HTTPException(
+            status_code=400,
+            detail=f"operation {body.operation} is reserved")
+    if normalized_operation in {
+            mcp_policy.normalize_operation(op)
+            for op in approvals_service.RESERVED_OPERATIONS}:
         # P0 action cards create their own approval with the card; a
         # hand-made one could otherwise pose as a card confirmation.
         raise HTTPException(status_code=400, detail=f"operation {body.operation} is reserved")
@@ -3409,6 +3906,11 @@ def _decide_approval_route(approval_id: str, body: ApprovalDecisionBody,
     row = approvals_service.get_approval(approval_id)
     if row is None:
         raise HTTPException(status_code=404, detail="not_found")
+    if granted and mcp_policy.is_blacklisted(row.get("operation")):
+        # DENY tier re-checked at decide time (also in the service):
+        # a pre-existing pending row for a blacklisted operation can
+        # never be granted.
+        raise HTTPException(status_code=403, detail="operation_blacklisted")
     # Only a human authority decides: operator or the owning tenant's key.
     # Agent keys can request but never approve their own request.
     # One bounded exception (workflow-spec §3): the reviewer agent the
@@ -3743,6 +4245,7 @@ class GroupMessageIn(BaseModel):
     # None = per-recipient default (@mention urgent, plain normal).
     level: str | None = Field(default=None,
                               pattern=r"^(urgent|normal|notice)$")
+    approval_id: str | None = None
 
 
 class GroupHandoffIn(BaseModel):
@@ -3827,13 +4330,73 @@ def delete_group_chat(chat_id: str, body: GroupChatDeleteIn | None = None,
                        cancel, auth)
 
 
+
+def _stored_task_body(task_id, tenant_id):
+    """Stored dispatch body text for a task, or None.
+
+    B4-R2: the tasks table has no body column -- the body lives in the
+    task.body message (payload text) written with the task. Reading
+    get_task(...).get("body") always missed and silently fell back to
+    the raw group text, so the woken agent never saw the auto-skill
+    block or its danger warning. Tenant is verified so a task id from
+    another tenant can never leak its body into a wake prompt.
+    """
+    task = db.get_task(task_id)
+    if not task or task.get("tenant_id") != tenant_id:
+        return None
+    for msg in db.list_messages(task_id):
+        if msg.get("event_type") != "task.body":
+            continue
+        payload = msg.get("payload")
+        text = payload.get("text") if isinstance(payload, dict) else None
+        if isinstance(text, str) and text:
+            return text
+    return None
+
 @app.post("/group-chats/{chat_id}/messages")
 def send_group_message(chat_id: str, body: GroupMessageIn,
                        auth=Depends(require_api_key)):
-    message, stored = _group_call(
-        group_chat_service.send_message, auth["tenant_id"], chat_id, body.text,
-        body.mentions, body.client_idempotency_key, auth, body.level,
-    )
+    # Policy tiers (agent credential only): explicit urgent is a
+    # blocking CONFIRM; mention-driven urgent downgrades to normal
+    # without a granted approval bound to the exact message payload.
+    allow_urgent = True
+    downgrade = None
+    consumed_approval = None
+    if auth.get("agent_id") is not None:
+        args = {"chat_id": chat_id, "text": body.text,
+                "mentions": body.mentions or []}
+        target = mcp_policy.confirm_target("group_send", args)
+        reason = mcp_policy.confirm_reason("group_send", args)
+        if body.level == "urgent":
+            consumed_approval = _rest_confirm(
+                auth, auth["tenant_id"], "group_send", "rest.group_send",
+                target, reason, body.approval_id)
+        elif mcp_policy.has_mentions(args, text_key="text"):
+            consumed_approval, pending_id = policy_gate.try_consume_confirm(
+                tenant_id=auth["tenant_id"], requested_by=auth["agent_id"],
+                tool="group_send", operation="rest.group_send",
+                target=target, reason=reason,
+                approval_id=body.approval_id)
+            if consumed_approval is None:
+                allow_urgent = False
+                downgrade = {
+                    "policy_downgraded_to": "normal",
+                    "approval_id": pending_id,
+                    "detail": "mention dispatch downgraded to normal; "
+                              "a human may grant this approval, then "
+                              "retry with approval_id and a new "
+                              "client_idempotency_key for urgent dispatch",
+                }
+    try:
+        message, stored = _group_call(
+            group_chat_service.send_message, auth["tenant_id"], chat_id,
+            body.text, body.mentions, body.client_idempotency_key, auth,
+            body.level, allow_urgent,
+        )
+    except Exception:
+        _rest_burn(auth, auth["tenant_id"], "group_send",
+                     consumed_approval)
+        raise
     if stored:
         # Wake each member the message was actually delivered to; an
         # @mention is its own reason so receivers can prioritize it.
@@ -3855,16 +4418,32 @@ def send_group_message(chat_id: str, body: GroupMessageIn,
                 task_id=delivery.get("task_id"), group_chat_id=chat_id,
                 sender_agent_id=message.get("sender_agent_id"),
                 level=wake_level)
+            # B4-R2: the invoked agent must see the same skill block +
+            # danger warning as the delivered task. Dispatched mode:
+            # prompt is the stored task body (same source, no re-search
+            # divergence). Appended mode: raw text + injection block.
+            if delivery.get("mode") == "dispatched" and delivery.get("task_id"):
+                invoke_prompt = _stored_task_body(
+                    delivery["task_id"], auth["tenant_id"])
+                if invoke_prompt is None:
+                    # Never silently wake with the raw text alone: the
+                    # skill block + danger warning must still ride.
+                    invoke_prompt = body.text + auto_skill.inject(body.text)
+            else:
+                invoke_prompt = body.text + auto_skill.inject(body.text)
             adapter_service.maybe_auto_invoke(
                 auth["tenant_id"], delivery["agent_id"],
                 reason=wake_reason,
-                prompt=body.text,
+                prompt=invoke_prompt,
                 task_id=delivery.get("task_id"),
                 sender_agent_id=message.get("sender_agent_id"),
                 context=f"群聊 {chat_id} 消息 (发送者: {message.get('sender_agent_id') or '主人'})",
                 level=wake_level,
             )
-    return {**message, "stored": stored}
+    result = {**message, "stored": stored}
+    if downgrade:
+        result.update(downgrade)
+    return result
 
 
 @app.get("/group-chats/{chat_id}/timeline")
@@ -3893,6 +4472,112 @@ def create_group_handoff(chat_id: str, body: GroupHandoffIn,
         body.to_agent_id, body.note, body.client_idempotency_key, auth,
     )
 
+class GroupContextOpIn(BaseModel):
+    op: str
+    text: str | None = None
+    expected_version: int | None = None
+    client_idempotency_key: str = Field(pattern=GROUP_KEY_PATTERN)
+
+
+class GroupCollabAssignmentIn(BaseModel):
+    agent_id: str = Field(min_length=1)
+    instruction: str | None = None
+
+
+class GroupCollabRunIn(BaseModel):
+    mode: str
+    goal: str
+    participants: list[str] | None = None
+    lead_reviewer: str | None = None
+    chain: list[str] | None = None
+    commander: str | None = None
+    assignments: list[GroupCollabAssignmentIn] | None = None
+    client_idempotency_key: str = Field(pattern=GROUP_KEY_PATTERN)
+
+
+def _collab_wake(chat_id, goal, dispatched, auth):
+    # Wake failures never fail the dispatch/read that already committed
+    # (M2): each channel is isolated per dispatched step, so one raising
+    # wake cannot 500 the read or starve the remaining steps.
+    for d in dispatched:
+        try:
+            wake_notify.notify(
+                auth["tenant_id"], d["agent_id"], "group_collab",
+                task_id=d["task_id"], group_chat_id=chat_id,
+                sender_agent_id=auth.get("agent_id"), level="normal")
+        except Exception:
+            logger.exception("collab wake notify failed agent=%s task=%s",
+                             d["agent_id"], d["task_id"])
+        try:
+            adapter_service.maybe_auto_invoke(
+                auth["tenant_id"], d["agent_id"], reason="group_collab",
+                prompt=goal, task_id=d["task_id"],
+                sender_agent_id=auth.get("agent_id"),
+                context=f"群聊 {chat_id} 协作任务 ({d['role']})",
+                level="normal")
+        except Exception:
+            logger.exception("collab auto-invoke failed agent=%s task=%s",
+                             d["agent_id"], d["task_id"])
+
+
+@app.get("/group-chats/{chat_id}/shared-context")
+def get_group_shared_context(chat_id: str, auth=Depends(require_api_key)):
+    return _group_call(group_collab_service.get_shared_context,
+                       auth["tenant_id"], chat_id, auth)
+
+
+@app.post("/group-chats/{chat_id}/shared-context/ops")
+def apply_group_context_op(chat_id: str, body: GroupContextOpIn,
+                           auth=Depends(require_api_key)):
+    view, stored = _group_call(
+        group_collab_service.apply_context_op, auth["tenant_id"], chat_id,
+        body.op, body.text, body.expected_version,
+        body.client_idempotency_key, auth)
+    return {**view, "stored": stored}
+
+
+@app.post("/group-chats/{chat_id}/collab-runs")
+def create_group_collab_run(chat_id: str, body: GroupCollabRunIn,
+                            auth=Depends(require_api_key)):
+    view, stored, dispatched = _group_call(
+        group_collab_service.create_run, auth["tenant_id"], chat_id,
+        body.mode, body.goal, body.participants, body.lead_reviewer,
+        body.chain, body.commander,
+        [a.model_dump() for a in body.assignments] if body.assignments else None,
+        body.client_idempotency_key, auth)
+    _collab_wake(chat_id, body.goal, dispatched, auth)
+    return {**view, "stored": stored, "newly_dispatched": dispatched}
+
+
+@app.get("/group-chats/{chat_id}/collab-runs")
+def list_group_collab_runs(chat_id: str, auth=Depends(require_api_key)):
+    view, wake = _group_call(group_collab_service.list_runs,
+                             auth["tenant_id"], chat_id, auth)
+    newly = []
+    for goal, dispatched in wake:
+        _collab_wake(chat_id, goal, dispatched, auth)
+        newly.extend(dispatched)
+    return {**view, "newly_dispatched": newly}
+
+
+@app.get("/group-chats/{chat_id}/collab-runs/{run_id}")
+def get_group_collab_run(chat_id: str, run_id: str,
+                         auth=Depends(require_api_key)):
+    view, dispatched = _group_call(
+        group_collab_service.get_run, auth["tenant_id"], chat_id, run_id, auth)
+    _collab_wake(chat_id, view["goal"], dispatched, auth)
+    return {**view, "newly_dispatched": dispatched}
+
+
+@app.post("/group-chats/{chat_id}/collab-runs/{run_id}/advance")
+def advance_group_collab_run(chat_id: str, run_id: str,
+                             auth=Depends(require_api_key)):
+    view, dispatched = _group_call(
+        group_collab_service.get_run, auth["tenant_id"], chat_id, run_id, auth)
+    _collab_wake(chat_id, view["goal"], dispatched, auth)
+    return {**view, "newly_dispatched": dispatched}
+
+
 
 # --- Shared file library (app/shared_files.py) ---
 #
@@ -3904,29 +4589,101 @@ def create_group_handoff(chat_id: str, body: GroupHandoffIn,
 # directory, metadata in the shared_files table.
 
 
-def _file_call(fn, *args):
+def _file_call(fn, *args, **kwargs):
     try:
-        return fn(*args)
+        return fn(*args, **kwargs)
     except shared_file_service.FileLibraryError as exc:
         raise HTTPException(status_code=exc.status, detail=exc.message)
 
 
+def _require_file_project(auth, project_id):
+    """Project materials: project must exist in tenant, agent callers
+    must be members, archived projects are read-only for uploads."""
+    if not project_id:
+        return None
+    proj = db.get_project(auth["tenant_id"], project_id)
+    if not proj:
+        raise HTTPException(status_code=404, detail="project not found")
+    agent_id = auth.get("agent_id")
+    if agent_id is not None and agent_id not in proj["member_agent_ids"]:
+        raise HTTPException(status_code=403,
+                            detail="not a member of this project")
+    return proj
+
+
+def _visible_file_row(auth, file_id, for_delete=False):
+    """One file row the caller may touch. Project materials keep their
+    membership boundary on every sibling path (get/download/delete),
+    not only upload/list: a non-member agent (incl. ex-member and
+    cross-project) and an orphaned material (project deleted) are a
+    404, same as a foreign tenant id, so existence does not leak.
+    Archived projects are read-only: delete is 409 for member and
+    owner alike. Plain tenant files stay tenant-shared."""
+    row = _file_call(shared_file_service.get_file, auth["tenant_id"], file_id)
+    project_id = row.get("project_id")
+    if project_id:
+        proj = db.get_project(auth["tenant_id"], project_id)
+        agent_id = auth.get("agent_id")
+        if agent_id is not None and (
+                not proj or agent_id not in proj["member_agent_ids"]):
+            raise HTTPException(
+                status_code=404,
+                detail="文件不存在或不属于当前租户")
+        if for_delete and proj is not None and proj.get("archived"):
+            raise HTTPException(
+                status_code=409,
+                detail="project is archived and read-only; "
+                       "unarchive before deleting")
+    return row
+
+
 @app.get("/files")
-def list_shared_files(auth=Depends(require_api_key)):
+def list_shared_files(project_id: str = Query(default=""),
+                      auth=Depends(require_api_key)):
     """This tenant's files (newest first) + usage + the enforced limits,
-    so clients render the real caps instead of hard-coding them."""
-    return shared_file_service.list_files(auth["tenant_id"])
+    so clients render the real caps instead of hard-coding them.
+    ?project_id= narrows to one project's materials."""
+    _require_file_project(auth, project_id or None)
+    agent_id = auth.get("agent_id")
+    result = shared_file_service.list_files(
+        auth["tenant_id"], project_id=project_id or None,
+        agent_id=agent_id)
+    if agent_id is not None and not project_id:
+        # Unfiltered list for agents: plain tenant files plus materials
+        # of projects the agent currently belongs to -- never other
+        # projects' materials. Tenant/owner key sees all.
+        member_cache = {}
+
+        def _visible(meta):
+            pid = meta.get("project_id")
+            if not pid:
+                return True
+            if pid not in member_cache:
+                proj = db.get_project(auth["tenant_id"], pid)
+                member_cache[pid] = bool(
+                    proj and agent_id in proj["member_agent_ids"])
+            return member_cache[pid]
+
+        result = {**result,
+                  "files": [f for f in result["files"] if _visible(f)]}
+    return result
 
 
 @app.post("/files", status_code=201)
 async def upload_shared_file(request: Request,
                              name: str = Query(default=""),
+                             project_id: str = Query(default=""),
                              auth=Depends(require_api_key)):
     """Upload one file as the raw request body; the display name rides
     in ?name= and the declared type in Content-Type. The body streams
     to a temp file in the tenant directory with a hard byte counter --
     an over-limit upload is refused mid-stream (413, Chinese) and the
     temp bytes are removed, so nothing partial ever lands."""
+    proj = _require_file_project(auth, project_id or None)
+    if proj is not None and proj.get("archived"):
+        raise HTTPException(
+            status_code=409,
+            detail="project is archived and read-only; unarchive before uploading")
     try:
         clean_name = shared_file_service.sanitize_filename(name)
         shared_file_service.check_extension(clean_name)
@@ -3954,22 +4711,64 @@ async def upload_shared_file(request: Request,
     except Exception:
         temp_path.unlink(missing_ok=True)
         raise
+    # Membership/archived rechecked at finalize: a long upload racing
+    # a removal or archive must not land in the project.
+    try:
+        proj = _require_file_project(auth, project_id or None)
+        if proj is not None and proj.get("archived"):
+            raise HTTPException(
+                status_code=409,
+                detail="project is archived and read-only; "
+                       "unarchive before uploading")
+    except HTTPException:
+        temp_path.unlink(missing_ok=True)
+        raise
     meta = await run_in_threadpool(
-        _file_call, shared_file_service.finalize_upload, auth, clean_name,
-        content_type, temp_path, size, digest.hexdigest())
+        lambda: _file_call(
+            shared_file_service.finalize_upload, auth, clean_name,
+            content_type, temp_path, size, digest.hexdigest(),
+            project_id=project_id or None))
     audit.record(auth["tenant_id"], "file.upload", meta["file_id"], {
         "tenant_id": auth["tenant_id"],
         "principal": audit.principal(auth),
         "name": meta["name"], "size": meta["size"],
         "content_type": meta["content_type"], "sha256": meta["sha256"],
+        "project_id": meta.get("project_id"),
+    })
+    return meta
+
+
+class WebMaterialIn(BaseModel):
+    url: str = Field(..., min_length=1, max_length=2048)
+    title: str = Field(default="", max_length=180)
+    project_id: str = Field(default="", max_length=128)
+
+
+@app.post("/files/url", status_code=201)
+def create_web_material(body: WebMaterialIn,
+                        auth=Depends(require_api_key)):
+    """Add a web page as project material by URL. The Hub stores the
+    link only and never fetches it (no SSRF); http/https, no embedded
+    credentials, no local/private literal hosts."""
+    proj = _require_file_project(auth, body.project_id or None)
+    if proj is not None and proj.get("archived"):
+        raise HTTPException(
+            status_code=409,
+            detail="project is archived and read-only; unarchive before uploading")
+    meta = _file_call(shared_file_service.create_web_material, auth,
+                      body.url, body.title, body.project_id or None)
+    audit.record(auth["tenant_id"], "file.url", meta["file_id"], {
+        "tenant_id": auth["tenant_id"],
+        "principal": audit.principal(auth),
+        "name": meta["name"], "project_id": meta.get("project_id"),
+        "source_url": (meta.get("source_url") or "").split("?")[0].split("#")[0],
     })
     return meta
 
 
 @app.get("/files/{file_id}")
 def get_shared_file(file_id: str, auth=Depends(require_api_key)):
-    row = _file_call(shared_file_service.get_file, auth["tenant_id"], file_id)
-    return shared_file_service.public(row)
+    return shared_file_service.public(_visible_file_row(auth, file_id))
 
 
 @app.get("/files/{file_id}/download")
@@ -3977,12 +4776,14 @@ def download_shared_file(file_id: str, auth=Depends(require_api_key)):
     """Download by id only -- the display name never becomes a path.
     Always an attachment served as application/octet-stream with
     nosniff, whatever type was declared at upload."""
+    _visible_file_row(auth, file_id)
     row, path = _file_call(
         shared_file_service.download_path, auth["tenant_id"], file_id)
     audit.record(auth["tenant_id"], "file.download", file_id, {
         "tenant_id": auth["tenant_id"],
         "principal": audit.principal(auth),
         "name": row["name"], "size": row["size"],
+        "project_id": row.get("project_id"),
     })
     return FileResponse(
         path,
@@ -3997,12 +4798,14 @@ def download_shared_file(file_id: str, auth=Depends(require_api_key)):
 
 @app.delete("/files/{file_id}")
 def delete_shared_file(file_id: str, auth=Depends(require_api_key)):
+    _visible_file_row(auth, file_id, for_delete=True)
     meta = _file_call(
         shared_file_service.delete_file, auth["tenant_id"], file_id)
     audit.record(auth["tenant_id"], "file.delete", file_id, {
         "tenant_id": auth["tenant_id"],
         "principal": audit.principal(auth),
         "name": meta["name"], "size": meta["size"],
+        "project_id": meta.get("project_id"),
     })
     return {"deleted": True, "file_id": file_id}
 
@@ -4538,7 +5341,14 @@ def list_audit(
     # T08: audit entries are scoped to the caller's tenant (actor is the
     # tenant id). The chain itself is still verified whole in /audit/verify.
     _flush_denials()  # summaries of closed denial windows show up right away
-    return audit.list_audit(limit, actor=auth["tenant_id"])
+    # Project-material membership boundary applies to audit too: a
+    # non-member agent must not learn a hidden material's id/name/size
+    # -- or, via short limit windows and seq gaps, the count/timing of
+    # hidden file.* events. The storage query filters before LIMIT
+    # and strips chain fields for agent keys; the tenant key still
+    # sees the whole log with the chain.
+    return audit.list_audit(limit, actor=auth["tenant_id"],
+                            agent_id=auth.get("agent_id"))
 
 
 @app.get("/audit/verify")
@@ -4639,6 +5449,7 @@ class FleetTaskIn(BaseModel):
     # owner/console urgent, agent normal (gap 3, same as TaskIn).
     level: str | None = Field(default=None,
                               pattern=r"^(urgent|normal|notice)$")
+    approval_id: str | None = None
 
 
 class FleetClaimIn(BaseModel):
@@ -4769,10 +5580,30 @@ def fleet_add_task(body: FleetTaskIn, auth=Depends(require_api_key)):
         except cost_service.CostError_ as exc:
             raise HTTPException(status_code=exc.status, detail=exc.message)
     wake_level = _resolve_wake_level(body.level, auth.get("agent_id"))
-    t = _fleet_call(fleet_service.add_task, auth["tenant_id"], auth, body.task_id,
-                    body.title, body.depends_on, body.hub_task_id,
-                    reviewer=reviewer, assignee=assignee,
-                    level=wake_level, acceptance=body.acceptance)
+    consumed_approval = None
+    if auth.get("agent_id") is not None and wake_level == "urgent":
+        payload = {"task_id": body.task_id, "title": body.title,
+                   "depends_on": body.depends_on,
+                   "hub_task_id": body.hub_task_id or "",
+                   "reviewer": reviewer or "", "assignee": assignee or "",
+                   "acceptance": body.acceptance, "level": wake_level}
+        consumed_approval = _rest_confirm(
+            auth, auth["tenant_id"], "fleet_add_task",
+            "rest.fleet_add_task",
+            mcp_policy.payload_target("fleet", payload),
+            "MCP CONFIRM tier: urgent fleet task "
+            f"{body.task_id} to {assignee or '(pool)'} | title: "
+            f"{body.title[:200]}",
+            body.approval_id)
+    try:
+        t = _fleet_call(fleet_service.add_task, auth["tenant_id"], auth, body.task_id,
+                        body.title, body.depends_on, body.hub_task_id,
+                        reviewer=reviewer, assignee=assignee,
+                        level=wake_level, acceptance=body.acceptance)
+    except Exception:
+        _rest_burn(auth, auth["tenant_id"], "fleet_add_task",
+                     consumed_approval)
+        raise
     if assignee:
         # urgent wakes now, normal batches, notice never pushes; the
         # fleet_dispatch delivery itself is the watch/heartbeat payload.

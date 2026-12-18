@@ -8,7 +8,7 @@ void main() {
   test('可连接 agent 目录: 按厂商列出, 指引与形态齐全', () {
     expect(
       connectableAgentCatalog.map((ConnectableAgentDef d) => d.id),
-      <String>['gemini', 'antigravity', 'manus', 'cue', 'grok', 'grok-bot', 'cursor', 'perplexity', 'claude', 'chatgpt', 'codex'],
+      <String>['gemini', 'antigravity', 'manus', 'cue', 'grok', 'grok-bot', 'cursor', 'perplexity', 'claude', 'chatgpt', 'codex', 'muse'],
     );
     for (final ConnectableAgentDef def in connectableAgentCatalog) {
       expect(def.name, isNotEmpty, reason: def.id);
@@ -32,6 +32,23 @@ void main() {
           reason: def.id);
       expect(vendorKey(def.name), def.id, reason: def.id);
     }
+    // Muse 与其他 agent 同等目录位置 (不置顶、不特殊排序):
+    // 本体引导未握手, 自报未验真, 不称已适配本体。
+    final ConnectableAgentDef muse = connectableAgentById('muse')!;
+    expect(connectableAgentCatalog.first.id, isNot('muse'));
+    expect(muse.vendorLabel, 'Meta');
+    expect(muse.bodyStatus, 'body-guide-unverified');
+    expect(muse.nativeOnly, isFalse);
+    expect(muse.form, contains('未握手'));
+    expect(muse.guide, contains('复制完整指令包'));
+    expect(muse.guide, contains('不称已适配本体'));
+    expect(muse.docPath, 'docs/muse-connect.md');
+    expect(VENDOR_LOGOS['muse'], 'assets/vendor/logo-muse.png');
+    expect(isNativeOnlyProduct('ChatGPT'), isTrue);
+    expect(isNativeOnlyProduct('codex'), isTrue);
+    expect(isNativeOnlyProduct('Muse'), isFalse);
+    expect(isNativeOnlyProduct(''), isFalse);
+    expect(isNativeOnlyProduct(null), isFalse);
     expect(connectableAgentById('gemini')!.vendorLabel, 'Google');
     expect(connectableAgentById('antigravity')!.vendorLabel, 'Google');
     expect(connectableAgentById('cue')!.vendorLabel, 'Manus');
@@ -108,6 +125,54 @@ void main() {
         'notion',
         'slack',
         'crosswalk',
+        'discord',
+        'telegram',
+        'whatsapp',
+        'zoom',
+        'microsoft-365',
+        'outlook',
+        'microsoft-teams',
+        // 第6批: 模型 API 凭据 (非 agent 本体) + YouTube + 社交 OAuth 占位。
+        'openai-api',
+        'anthropic-api',
+        'grok-api',
+        'perplexity-api',
+        'youtube',
+        'x',
+        'instagram',
+        'tiktok',
+        'linkedin',
+        'reddit',
+        // 第 4 批: 数据与支付 (第三方应用, 不是 agent)。
+        'postgresql',
+        'mongodb',
+        'supabase',
+        'firebase',
+        'stripe',
+        'shopify',
+        'paypal',
+        'dropbox',
+        'airtable',
+        'jira',
+        'linear',
+        'asana',
+        'trello',
+        'gitlab',
+        'figma',
+        'canva',
+        'salesforce',
+        'hubspot',
+        'vercel',
+        'aws',
+        'azure',
+        'gcp',
+        'sentry',
+        'runway',
+        'elevenlabs',
+        'suno',
+        'kling',
+        'replicate',
+        'hugging-face',
       },
     );
     for (final ConnectableAgentDef def in connectableAgentCatalog) {

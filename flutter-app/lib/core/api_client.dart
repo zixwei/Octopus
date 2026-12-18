@@ -49,10 +49,19 @@ class ApiClient {
   ) async {
     final String hubUrl = await _authStore.readHubUrl();
     final String? tenantKey = await _authStore.readTenantKey();
-    options.baseUrl = hubUrl;
-    if (tenantKey != null && tenantKey.isNotEmpty) {
-      options.headers['X-API-Key'] = tenantKey;
+    if (hubUrl.trim().isEmpty || tenantKey == null || tenantKey.isEmpty) {
+      // F1: Hub 未就绪或正切账号 (凭据被档案 gate 扣住) 时
+      // 不发请求, 免得新账号流量落到上一个账号的 Hub。
+      // cancel 类型不进自动重试, 界面按网络错误提示即可。
+      handler.reject(DioException(
+        requestOptions: options,
+        type: DioExceptionType.cancel,
+        error: 'hub not ready for active profile',
+      ));
+      return;
     }
+    options.baseUrl = hubUrl;
+    options.headers['X-API-Key'] = tenantKey;
     handler.next(options);
   }
 
@@ -174,11 +183,15 @@ class ApiClient {
   /// 传 null 表示保持原授权不变。keepSensitiveFields 为 true 时是
   /// 结构化更新: 表单里留空的密码等敏感字段保留已存值, 改账号
   /// 不用重填密码 (#r9bsit)。
+  /// validityTouched 为 true 时才带 validity_days: 正整数 = 从这次
+  /// 保存起重新计时, null = 永不过期; 不带则保持原计时不变。
   Future<SecretEntry> putSecret({
     required String name,
     required String value,
     List<String>? agentIds,
     bool keepSensitiveFields = false,
+    int? validityDays,
+    bool validityTouched = false,
   }) async {
     final Map<String, dynamic> data = await post(
       '/secrets',
@@ -187,9 +200,39 @@ class ApiClient {
         'value': value,
         if (agentIds != null) 'agent_ids': agentIds,
         if (keepSensitiveFields) 'keep_sensitive_fields': true,
+        if (validityTouched) 'validity_days': validityDays,
       },
     );
     return SecretEntry.fromJson(data);
+  }
+
+  /// 只改有效期不重填密钥值: 正整数重新计时, null 永不过期。
+  Future<SecretEntry> setSecretExpiry(
+    String name,
+    int? validityDays,
+  ) async {
+    final Map<String, dynamic> data = await put(
+      '/secrets/${_enc(name)}/expiry',
+      data: <String, dynamic>{'validity_days': validityDays},
+    );
+    return SecretEntry.fromJson(data);
+  }
+
+  /// 领到期提醒 (到期前 7/3/1 天各一条, 每条只发一次)。
+  /// 旧版 Hub 没有这个接口时返回空, 不挡密钥页加载。
+  Future<List<SecretExpiryReminder>> fetchSecretExpiryReminders() async {
+    try {
+      final Map<String, dynamic> data =
+          await get('/secrets/expiry/reminders');
+      final Object? raw = data['reminders'];
+      if (raw is! List) return const <SecretExpiryReminder>[];
+      return raw
+          .whereType<Map<String, dynamic>>()
+          .map(SecretExpiryReminder.fromJson)
+          .toList();
+    } catch (_) {
+      return const <SecretExpiryReminder>[];
+    }
   }
 
   Future<SecretEntry> setSecretGrants(
@@ -508,8 +551,12 @@ class ApiClient {
   }
 
   /// 共享文件库: GET /files (列表 + 已用额度 + Hub 上限)。
-  Future<SharedFilesSnapshot> listSharedFiles() async {
-    final Map<String, dynamic> data = await get('/files');
+  Future<SharedFilesSnapshot> listSharedFiles({String? projectId}) async {
+    final Map<String, dynamic> data = await get('/files',
+        queryParameters: <String, dynamic>{
+          if (projectId != null && projectId.isNotEmpty)
+            'project_id': projectId,
+        });
     return SharedFilesSnapshot.fromJson(data);
   }
 
@@ -520,11 +567,16 @@ class ApiClient {
     required String name,
     required Uint8List bytes,
     required String contentType,
+    String? projectId,
   }) async {
     final Response<dynamic> response = await _request(
       () => _dio.post<dynamic>(
         '/files',
-        queryParameters: <String, dynamic>{'name': name},
+        queryParameters: <String, dynamic>{
+          'name': name,
+          if (projectId != null && projectId.isNotEmpty)
+            'project_id': projectId,
+        },
         data: Stream<List<int>>.fromIterable(<List<int>>[bytes]),
         options: Options(
           headers: <String, dynamic>{
@@ -535,6 +587,24 @@ class ApiClient {
       ),
     );
     return SharedFile.fromJson(asJsonMap(response.data));
+  }
+
+  /// POST /files/url: 网页材料按 URL 导入 (Hub 只存链接不抓取)。
+  Future<SharedFile> importWebMaterial({
+    required String url,
+    String title = '',
+    String? projectId,
+  }) async {
+    final Map<String, dynamic> data = await post(
+      '/files/url',
+      data: <String, dynamic>{
+        'url': url,
+        'title': title,
+        if (projectId != null && projectId.isNotEmpty)
+          'project_id': projectId,
+      },
+    );
+    return SharedFile.fromJson(data);
   }
 
   /// GET /files/{id}/download: 按 id 下载原始字节。
@@ -1063,6 +1133,22 @@ class ApiClient {
     return SkillIndexStatus.fromJson(data);
   }
 
+  /// GET /skills/auto-recommend: 自动推荐勾选状态 (默认关)。
+  Future<bool> getAutoRecommend() async {
+    final Map<String, dynamic> data = await get('/skills/auto-recommend');
+    return data['enabled'] == true;
+  }
+
+  /// PUT /skills/auto-recommend: 保存勾选; 勾选才自动推荐技能
+  /// (含危险技能, 推荐时带警告标注), 不勾选不自动推荐。
+  Future<bool> setAutoRecommend(bool enabled) async {
+    final Map<String, dynamic> data = await put(
+      '/skills/auto-recommend',
+      data: <String, dynamic>{'enabled': enabled},
+    );
+    return data['enabled'] == true;
+  }
+
   /// POST /skills/refresh: 手动查新 (Hub 条件请求, 失败保留旧清单)。
   Future<SkillIndexStatus> refreshSkillpedia() async {
     final Map<String, dynamic> data = await post('/skills/refresh');
@@ -1091,6 +1177,36 @@ class ApiClient {
   Future<SkillDetail> getSkill(String slug) async {
     final Map<String, dynamic> data = await get('/skills/${_enc(slug)}');
     return SkillDetail.fromJson(data);
+  }
+
+  /// POST /skills/{slug}/install: 一键安装 (租户 key)。
+  /// allAgents=true 装到全舰队 (一处配置全舰队生效), 否则须给 agentId。
+  /// 危险等级未 acknowledgeRisk 时 Hub 409 拦截, 错误原样抛给界面。
+  Future<List<SkillInstallRecord>> installSkill(
+    String slug, {
+    String? agentId,
+    bool allAgents = false,
+    bool acknowledgeRisk = false,
+  }) async {
+    final Map<String, dynamic> data = await post(
+      '/skills/${_enc(slug)}/install',
+      data: <String, dynamic>{
+        if (agentId != null && agentId.isNotEmpty) 'agent_id': agentId,
+        'all_agents': allAgents,
+        'acknowledge_risk': acknowledgeRisk,
+      },
+    );
+    return asJsonList(data['installs'])
+        .map((dynamic e) => SkillInstallRecord.fromJson(asJsonMap(e)))
+        .toList();
+  }
+
+  /// GET /skills/installed: 已安装清单 (界面标「已装」用)。
+  Future<List<SkillInstallRecord>> listInstalledSkills() async {
+    final Map<String, dynamic> data = await get('/skills/installed');
+    return asJsonList(data['installs'])
+        .map((dynamic e) => SkillInstallRecord.fromJson(asJsonMap(e)))
+        .toList();
   }
 
   /// GET /search?q=&types=&limit=: 全局搜索任务 (标题+正文)、任务

@@ -15,7 +15,9 @@ import 'package:screen_retriever/screen_retriever.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'core/api_client.dart';
+import 'core/account_profile.dart';
 import 'core/auth_store.dart';
+import 'core/connect_instruction.dart';
 import 'core/connectable_agents.dart';
 import 'core/embedded_hub.dart';
 import 'core/errors.dart';
@@ -565,6 +567,14 @@ class _RootGateState extends ConsumerState<RootGate> {
   /// 本次运行已同步过绑定的身份 (account_ref_hash), 避免每次重建都请求 Hub。
   String? _identitySyncedFor;
 
+  /// 上次见到的活跃档案; 档案一变就重置绑定同步标记 (F1),
+  /// 新账号必须在自己的 Hub 上重新绑定, 不能被旧标记抑制。
+  AccountProfileId? _lastSeenProfile;
+
+  /// 旧数据认领被推迟 (搬移失败/链接/标记损坏): Hub 保持
+  /// 停机, 界面给重试入口, 不在旧目录以新身份重启 (F1)。
+  bool _hubProfileDeferred = false;
+
   @override
   void initState() {
     super.initState();
@@ -586,7 +596,8 @@ class _RootGateState extends ConsumerState<RootGate> {
     // 远程连接开关开着时, Hub 一就绪 (含自动重启后) 就对账拉起隧道。
     // 旧逻辑只在启动 then 里拉一次, Hub 当时没就绪/后来重启就再没人拉,
     // 开关开着状态却"已关闭" (真机 0.1.15)。
-    if (embeddedHub.phase == EmbeddedHubPhase.ready &&
+    // F1: 档案不一致/切换中不拉隧道, 隧道不能指向旧账号 Hub。
+    if (embeddedHub.isUsableFor(loginController.activeProfile) &&
         appPrefs.value['remoteTunnel'] == true &&
         (tunnel.phase == TunnelPhase.off ||
             tunnel.phase == TunnelPhase.failed)) {
@@ -596,19 +607,112 @@ class _RootGateState extends ConsumerState<RootGate> {
   }
 
   void _onLoginChanged() {
+    final AccountProfileId active = loginController.activeProfile;
+    if (_lastSeenProfile != active) {
+      _lastSeenProfile = active;
+      _identitySyncedFor = null; // 档案变了: 必须在新 Hub 重绑。
+    }
     if (!loginController.isSignedIn) _identitySyncedFor = null;
+    // F1: 先同步期望档案, 旧 Hub 凭据立即失效, 并发触发的
+    // syncIdentity / API / SSE 流量落不到上一个账号的 Hub。
+    embeddedHub.expectProfile(active);
+    // 多账号隔离: 登录 / 退出 / 切账号后, 内嵌 Hub 换到该账号
+    // 自己的数据目录, 上一个账号的单聊与数据不串台。
+    unawaited(_applyAccountProfile());
     if (mounted) setState(() {});
+  }
+
+  bool _applyingProfile = false;
+  bool _profileApplyPending = false;
+
+  /// 把内嵌 Hub 切到当前活跃账号档案的数据目录。切换前停 Hub
+  /// 并认领旧版单账号数据 (首次启用时整目录搬进属主账号目录,
+  /// 归属首次记录后不可重归属)。认领被推迟 (搬移失败 / 路径
+  /// 含链接 / 归属标记损坏) 时 Hub 保持停机并给重试入口,
+  /// 绝不在旧目录以新账号身份重启写数据 (F1); 旧数据属于
+  /// 别的账号时原样保留, 本账号在自己目录启动。
+  Future<void> _applyAccountProfile() async {
+    if (_applyingProfile) {
+      _profileApplyPending = true;
+      return;
+    }
+    _applyingProfile = true;
+    try {
+      do {
+        _profileApplyPending = false;
+        final AccountProfileId target = loginController.activeProfile;
+        embeddedHub.expectProfile(target);
+        if (target == embeddedHub.profile && !_hubProfileDeferred) {
+          if (_profileApplyPending) continue;
+          break;
+        }
+        // failed 也要在新账号目录重试启动 (minor), 不能切完
+        // 账号停在无限启动页。
+        final bool wasRunning =
+            embeddedHub.phase == EmbeddedHubPhase.ready ||
+                embeddedHub.phase == EmbeddedHubPhase.starting ||
+                embeddedHub.phase == EmbeddedHubPhase.restarting ||
+                embeddedHub.phase == EmbeddedHubPhase.failed;
+        final bool shouldStart = embeddedHub.mode == HubMode.embedded &&
+            (wasRunning || _hubProfileDeferred);
+        await embeddedHub.stop();
+        final String? appData = Platform.environment['APPDATA']?.trim();
+        // APPDATA 未设置时 Hub 路径解析本身会失败拒启, 没有
+        // 数据会写错地方; 按 ready 走到启动失败提示即可。
+        LegacyAdoption adoption = LegacyAdoption.ready;
+        if (appData != null && appData.isNotEmpty) {
+          adoption = await adoptLegacyHubDataDir(
+            appDataDir: appData,
+            profile: target,
+            legacyOwner: loginController.legacyHubOwner,
+            legacyOwnerUnknown: loginController.legacyHubOwner == null,
+          );
+          if (adoption == LegacyAdoption.ready) {
+            try {
+              // 建齐该账号目录 (含 webview2/session/cache/logs,
+              // M2); 含链接时抛错, 按推迟处理拒启 (F2)。
+              await AccountDataLayout(appDataDir: appData, profile: target)
+                  .ensureDirectories();
+            } catch (e) {
+              debugPrint('account directories refused for $target: $e');
+              adoption = LegacyAdoption.deferred;
+            }
+          }
+        }
+        if (adoption == LegacyAdoption.deferred) {
+          debugPrint('account profile switch deferred for $target: '
+              'hub stays stopped');
+          _hubProfileDeferred = true;
+          if (mounted) setState(() {});
+          if (_profileApplyPending) continue;
+          break;
+        }
+        _hubProfileDeferred = false;
+        await embeddedHub.switchProfile(target);
+        if (shouldStart) {
+          unawaited(embeddedHub.start());
+        }
+      } while (_profileApplyPending);
+    } finally {
+      _applyingProfile = false;
+    }
   }
 
   bool get _hubUsable {
     if (_mode == HubMode.remote) return _hasCredentials;
-    return embeddedHub.credentials != null &&
-        embeddedHub.phase == EmbeddedHubPhase.ready;
+    // F1: 档案匹配 + 不在切换 + 就绪, 缺一不可用。
+    return embeddedHub.isUsableFor(loginController.activeProfile);
   }
 
   /// 登录身份 -> 成员订阅绑定 (尽力而为)。Hub 还没就绪时什么也不做,
   /// 等主壳出现时 build 里再触发一次。
   Future<void> _bindIdentity(LoginIdentity identity) async {
+    // F1: 只绑当前活跃档案自己的身份, 且 Hub 档案必须匹配;
+    // 切换期间并发触发的绑定直接跳过, 等新 Hub 就绪再绑。
+    if (LoginController.profileOf(identity) !=
+        loginController.activeProfile) {
+      return;
+    }
     if (!_hubUsable || _identitySyncedFor == identity.accountRefHash) return;
     _identitySyncedFor = identity.accountRefHash;
     final ApiClient api = ref.read(apiClientProvider);
@@ -616,8 +720,17 @@ class _RootGateState extends ConsumerState<RootGate> {
       identity,
       listAgents: api.listAgents,
       bind: api.bindAgentIdentity,
+      stillCurrent: () =>
+          LoginController.profileOf(identity) ==
+              loginController.activeProfile &&
+          _hubUsable,
     );
-    if (report.listFailed) {
+    if (report.listFailed ||
+        report.aborted ||
+        LoginController.profileOf(identity) !=
+            loginController.activeProfile ||
+        !_hubUsable) {
+      // 绑定途中切了账号: 清标记, 在正确的 Hub 上重新绑定。
       _identitySyncedFor = null;
       return;
     }
@@ -650,10 +763,35 @@ class _RootGateState extends ConsumerState<RootGate> {
       embeddedHub.mode = mode;
     }
     bool hasCredentials = false;
+    embeddedHub.expectProfile(loginController.activeProfile);
+    _lastSeenProfile = loginController.activeProfile;
     if (mode == HubMode.remote) {
       unawaited(embeddedHub.stop());
+      // 远程首启也先记录旧数据归属 (不搬移), 免得之后第一个
+      // 登录的账号把旧数据认领走 (F1 remote 首 apply)。
+      final String? appData = Platform.environment['APPDATA']?.trim();
+      if (appData != null && appData.isNotEmpty) {
+        await recordLegacyHubOwner(
+          appDataDir: appData,
+          owner: loginController.legacyHubOwner,
+        );
+      }
       hasCredentials = await authStore.hasCredentials();
     } else {
+      // 先按活跃账号档案定数据目录再拉 Hub, 免得先在旧目录
+      // 启动又切换。loginController.restore() 已在 main() 完成。
+      await _applyAccountProfile();
+      if (_hubProfileDeferred) {
+        // 认领推迟: Hub 保持停机, 界面给重试, 不在旧目录启动。
+        if (mounted) {
+          setState(() {
+            _mode = mode;
+            _hasCredentials = hasCredentials;
+            _loading = false;
+          });
+        }
+        return;
+      }
       unawaited(embeddedHub.start().then((_) {
         if (appPrefs.value['remoteTunnel'] == true &&
             embeddedHub.phase == EmbeddedHubPhase.ready) {
@@ -716,6 +854,14 @@ class _RootGateState extends ConsumerState<RootGate> {
       return MainShell(onCredentialsCleared: _onCredentialsChanged);
     }
     final EmbeddedHubPhase phase = embeddedHub.phase;
+    if (_hubProfileDeferred) {
+      return _EmbeddedHubErrorPage(
+        message: tr('旧版数据认领未完成或账号目录包含链接, 本地 Hub 已保持停止, '
+            '避免数据串到其他账号。请关闭占用旧目录的程序或移除链接后重试。'),
+        onRetry: () => unawaited(_applyAccountProfile()),
+        onUseRemote: _openRemoteForm,
+      );
+    }
     if (phase == EmbeddedHubPhase.failed) {
       return _EmbeddedHubErrorPage(
         message: embeddedHub.error ?? tr('本地 Hub 启动失败'),
@@ -724,7 +870,10 @@ class _RootGateState extends ConsumerState<RootGate> {
       );
     }
     // 崩溃后自动重启期间 (restarting) 保留主壳, 只在标题栏显示重连。
+    // F1: 档案不一致或切换中不进主壳, 流量不能落到旧账号 Hub。
     final bool usable = embeddedHub.credentials != null &&
+        embeddedHub.profile == loginController.activeProfile &&
+        !embeddedHub.isSwitchingProfile &&
         (phase == EmbeddedHubPhase.ready || phase == EmbeddedHubPhase.restarting);
     if (usable) {
       _maybeSyncIdentity();
@@ -1132,12 +1281,18 @@ class _MainShellState extends ConsumerState<MainShell> {
   void _onEmbeddedHubChanged() {
     final String? notice = embeddedHub.takeNotice();
     if (notice != null) showGlobalError(notice);
-    if (embeddedHub.mode != HubMode.embedded ||
-        embeddedHub.phase != EmbeddedHubPhase.ready) {
+    if (embeddedHub.mode != HubMode.embedded) return;
+    // F1: 切换/档案不一致期间凭据为 null, SSE 读不到密钥会
+    // 断开并退出重连循环; 清掉记下的 URL, 新 Hub 就绪后即使
+    // 端口相同也重连, 不把断开的流留在旧账号上。
+    final String? url = embeddedHub.credentials?.hubUrl;
+    if (url == null) {
+      _embeddedHubUrl = null;
       return;
     }
-    final String? url = embeddedHub.credentials?.hubUrl;
-    if (url != null && url != _embeddedHubUrl) {
+    if (embeddedHub.phase != EmbeddedHubPhase.ready) return;
+    if (url != _embeddedHubUrl ||
+        _status == EventStreamStatus.disconnected) {
       _embeddedHubUrl = url;
       _connectStream();
       _refreshApprovals();
@@ -2492,18 +2647,30 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
       final String connectString =
           buildConnectString((await ref.read(authStoreProvider).connectHubUrl(tunnel.url))!, res['code'] as String);
       if (!mounted) return;
+      // 本体产品 (nativeOnly) 连接码由主人本人激活, 不发指令包
+      // 给产品; 其余给完整指令包替代只复制不透明串。
+      final bool nativeOnly = isNativeOnlyProduct(agentName);
+      final String instructionPack = nativeOnly
+          ? connectString
+          : buildConnectInstructionPack(
+              connectString: connectString,
+              agentId: derivedId.isEmpty ? 'agent' : derivedId,
+              name: agentName,
+            );
       await showDialog<void>(
         context: context,
         builder: (BuildContext ctx) => AlertDialog(
-          title: Text(agentName.isEmpty ? tr('把这串发给你的 agent') : trf('把这串发给 {0}', <Object?>[agentName])),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Text(tr('15 分钟内有效, 只能用一次。它凭这串领自己的钥匙连进来, 连上后自动显示它的名字。')),
-              const SizedBox(height: AppSpacing.sm),
-              SelectableText(connectString),
-            ],
+          title: Text(trf('把这段指令发给 {0}', <Object?>[agentName])),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(tr('15 分钟内有效, 只能用一次。它照指令领自己的钥匙连进来, 连上后自动显示它的名字。')),
+                const SizedBox(height: AppSpacing.sm),
+                SelectableText(instructionPack),
+              ],
+            ),
           ),
           actions: <Widget>[
             TextButton(
@@ -2511,8 +2678,16 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
                 await Clipboard.setData(ClipboardData(text: connectString));
                 if (ctx.mounted) Navigator.of(ctx).pop();
               },
-              child: Text(tr('复制并关闭')),
+              child: Text(tr('只复制连接码')),
             ),
+            if (!nativeOnly)
+              FilledButton(
+                onPressed: () async {
+                  await Clipboard.setData(ClipboardData(text: instructionPack));
+                  if (ctx.mounted) Navigator.of(ctx).pop();
+                },
+                child: Text(tr('复制完整指令包')),
+              ),
           ],
         ),
       );

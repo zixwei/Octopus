@@ -6,6 +6,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
+import 'account_profile.dart';
 import 'google_oauth.dart';
 import 'l10n.dart';
 
@@ -178,21 +179,36 @@ class MemoryLoginStorage implements LoginStorage {
   /// 模拟安全存储不可用。
   bool fail = false;
 
+  /// 模拟指定键写入失败 (部分写分歧回归测试)。
+  final Set<String> failWriteKeys = <String>{};
+
+  /// 模拟指定键删除失败 (部分写分歧回归测试)。
+  final Set<String> failDeleteKeys = <String>{};
+
+  /// 模拟指定键读取失败 (属主认定回归测试)。
+  final Set<String> failReadKeys = <String>{};
+
   @override
   Future<String?> read(String key) async {
-    if (fail) throw StateError('storage unavailable');
+    if (fail || failReadKeys.contains(key)) {
+      throw StateError('storage unavailable');
+    }
     return values[key];
   }
 
   @override
   Future<void> write(String key, String value) async {
-    if (fail) throw StateError('storage unavailable');
+    if (fail || failWriteKeys.contains(key)) {
+      throw StateError('storage unavailable');
+    }
     values[key] = value;
   }
 
   @override
   Future<void> delete(String key) async {
-    if (fail) throw StateError('storage unavailable');
+    if (fail || failDeleteKeys.contains(key)) {
+      throw StateError('storage unavailable');
+    }
     values.remove(key);
   }
 }
@@ -218,8 +234,25 @@ class LoginController extends ChangeNotifier {
         _clock = clock ?? DateTime.now,
         _avatarFetcher = avatarFetcher ?? fetchAvatarBytes;
 
+  /// 旧版单账号身份键。仍双写保持降级兼容, 但读取优先走
+  /// 按账号分键的记录 (见 [identityKeyFor])。
   static const String keyIdentity = 'login_identity_v1';
   static const String keySkipped = 'login_skipped_v1';
+
+  /// 当前活跃账号档案指针与已知账号档案清单 (多账号隔离)。
+  static const String keyActiveProfile = 'login_active_profile_v1';
+  static const String keyKnownProfiles = 'login_known_profiles_v1';
+
+  /// 某账号身份记录的安全存储键: 每账号一条, 互不覆盖。
+  static String identityKeyFor(AccountProfileId profile) =>
+      profile.scopedKey(keyIdentity);
+
+  /// 身份对应的账号档案; 身份不合法时 null。
+  static AccountProfileId? profileOf(LoginIdentity identity) =>
+      AccountProfileId.fromIdentity(
+        vendor: identity.vendor,
+        accountRefHash: identity.accountRefHash,
+      );
 
   final GoogleSignInFlow _flow;
   final LoginStorage _storage;
@@ -232,11 +265,54 @@ class LoginController extends ChangeNotifier {
   String? _message;
   bool _configured = false;
 
+  /// 当前活跃账号档案: 已登录 = 该 Google 账号的档案, 本地 /
+  /// 未登录 = local。App 据此切换内嵌 Hub 的数据目录
+  /// (EmbeddedHubController.switchProfile), 单聊数据不串台。
+  AccountProfileId _activeProfile = AccountProfileId.local;
+
+  /// 本机登录过的账号档案清单 (不含 local), 供切账号用。
+  List<AccountProfileId> _knownProfiles = <AccountProfileId>[];
+
+  /// 旧版单账号 Hub 数据的属主档案, restore 时按旧版身份认定
+  /// (有旧身份 = 该账号, 真没有 = local), 之后不随登录变化。
+  /// null = 属主未知 (旧身份存在但不合法 / 读取失败): 认领必须
+  /// 推迟且不写归属标记, 不能默认 local 把别人的数据错归
+  /// (R1)。首次认领尝试把它写进磁盘归属标记, 不可重归属 (见
+  /// account_profile.dart adoptLegacyHubDataDir)。
+  AccountProfileId? _legacyHubOwner;
+
+  /// 会话代际: 每次登录 / 切换 / 退出 / 跳过都递增。异步补抓
+  /// 头像落盘前核对代际, 会话已变就放弃落盘, 不把旧账号身份
+  /// 写回活跃指针 (F4a 异步变体)。
+  int _sessionGeneration = 0;
+
+  /// 存储变更单队列 (R3): persist / signOut / switch / skip 等
+  /// 全部串行执行, 晚到的异步落盘不能复活已删记录或撤销切换。
+  /// 前一个操作抛错不堵死队列, 下一个照常跑。
+  Future<void> _mutationQueue = Future<void>.value();
+
+  Future<T> _serialized<T>(Future<T> Function() op) {
+    final Future<T> result = _mutationQueue.then((_) => op());
+    _mutationQueue = result.then<void>((_) {}, onError: (Object _) {});
+    return result;
+  }
+
   /// 由 App 注入 (main.dart): 把登录身份绑到成员订阅。失败不影响登录状态。
   LoginIdentityHook? onIdentityReady;
 
   LoginPhase get phase => _phase;
   LoginIdentity? get identity => _identity;
+
+  /// 当前活跃账号档案 (数据目录隔离的依据, 见 account_profile.dart)。
+  AccountProfileId get activeProfile => _activeProfile;
+
+  /// 旧版 Hub 数据属主 (restore 时认定, 见 [_legacyHubOwner]);
+  /// null = 未知, 认领须推迟。
+  AccountProfileId? get legacyHubOwner => _legacyHubOwner;
+
+  /// 本机登录过的账号档案 (不含 local), 最近登录的在前。
+  List<AccountProfileId> get knownProfiles =>
+      List<AccountProfileId>.unmodifiable(_knownProfiles);
 
   /// 最近一次给用户看的提示 (取消 / 失败原因), 没有为 null。
   String? get message => _message;
@@ -262,7 +338,94 @@ class LoginController extends ChangeNotifier {
   bool get showsLoginPage =>
       _phase == LoginPhase.needsChoice || _phase == LoginPhase.signingIn;
 
-  Future<void> restore() async {
+  /// 把身份写进它自己账号的条目 + 已知清单, 活跃指针作为提交
+  /// 点 (F4a): 提交前任一步失败, 已写的条目/清单回滚到原值,
+  /// 持久化状态仍指向旧账号, 内存状态也不翻, 调用方保留旧
+  /// 会话。旧版单键 (降级兼容) 在提交后最佳努力双写: 它写
+  /// 失败不推翻已提交的指针, 也不能在提交前先改, 否则失败
+  /// 时重启会把旧数据属主认成新账号。提交前失败向上抛。
+  /// [stillValid] 给异步补抓用: 提交前会话已变就回滚并返回
+  /// false, 不抛错。
+  Future<bool> _persistIdentity(
+    LoginIdentity identity, {
+    bool Function()? stillValid,
+  }) async {
+    final AccountProfileId? profile = profileOf(identity);
+    final String raw = jsonEncode(identity.toJson());
+    if (profile == null) {
+      await _storage.write(keyIdentity, raw);
+      return true;
+    }
+    final List<AccountProfileId> nextKnown = <AccountProfileId>[
+      profile,
+      ..._knownProfiles.where((AccountProfileId p) => p != profile),
+    ].take(32).toList(); // 清单封顶, 防无限增长 (M4)。
+    final String recordKey = identityKeyFor(profile);
+    // 先读原值供回滚; 读失败就还没改任何东西, 直接向上抛。
+    final String? prevRecord = await _storage.read(recordKey);
+    final String? prevKnown = await _storage.read(keyKnownProfiles);
+    final List<String> written = <String>[];
+    Future<void> rollback() async {
+      for (final String key in written.reversed) {
+        final String? prev = key == recordKey ? prevRecord : prevKnown;
+        try {
+          if (prev == null) {
+            await _storage.delete(key);
+          } else {
+            await _storage.write(key, prev);
+          }
+        } catch (_) {
+          // 回滚尽力而为: 指针未提交, 重启仍以旧指针为准。
+        }
+      }
+    }
+
+    try {
+      await _storage.write(recordKey, raw);
+      written.add(recordKey);
+      await _storage.write(
+        keyKnownProfiles,
+        jsonEncode(nextKnown.map((AccountProfileId p) => p.value).toList()),
+      );
+      written.add(keyKnownProfiles);
+      if (stillValid != null && !stillValid()) {
+        await rollback();
+        return false;
+      }
+      await _storage.write(keyActiveProfile, profile.value); // 提交点。
+    } catch (_) {
+      await rollback();
+      rethrow;
+    }
+    _activeProfile = profile;
+    _knownProfiles = nextKnown;
+    try {
+      await _storage.write(keyIdentity, raw); // 降级兼容, 最佳努力。
+    } catch (_) {
+      // 指针已提交; 旧单键滞后只影响降级版读取, 下次落盘再双写。
+    }
+    return true;
+  }
+
+  List<AccountProfileId> _parseKnownProfiles(String? raw) {
+    try {
+      final dynamic decoded = raw == null ? null : jsonDecode(raw);
+      if (decoded is! List) return <AccountProfileId>[];
+      final List<AccountProfileId> out = <AccountProfileId>[];
+      for (final dynamic item in decoded) {
+        final AccountProfileId? p =
+            item is String ? AccountProfileId.tryParse(item) : null;
+        if (p != null && !p.isLocal && !out.contains(p)) out.add(p);
+      }
+      return out.take(32).toList();
+    } catch (_) {
+      return <AccountProfileId>[];
+    }
+  }
+
+  Future<void> restore() => _serialized(_restore);
+
+  Future<void> _restore() async {
     try {
       _configured = await _flow.isConfigured();
     } catch (_) {
@@ -270,22 +433,156 @@ class LoginController extends ChangeNotifier {
     }
     LoginPhase next = LoginPhase.needsChoice;
     LoginIdentity? identity;
+    bool ownerDerived = false;
     try {
-      identity = LoginIdentity.tryParse(await _storage.read(keyIdentity));
+      // R1: 属主认定区分真不存在 / 存在但不合法 / 读取失败。
+      // 只有真不存在才默认 local; 后两者属主未知 (null), 认领
+      // 推迟且不写标记, 不能把账号 A 的旧数据错归 local。
+      String? knownRaw;
+      String? legacyRaw;
+      bool ownerReadFailed = false;
+      try {
+        knownRaw = await _storage.read(keyKnownProfiles);
+      } catch (_) {
+        ownerReadFailed = true;
+      }
+      try {
+        legacyRaw = await _storage.read(keyIdentity);
+      } catch (_) {
+        ownerReadFailed = true;
+      }
+      _knownProfiles = _parseKnownProfiles(knownRaw);
+      final LoginIdentity? legacyIdentity = LoginIdentity.tryParse(legacyRaw);
+      if (ownerReadFailed) {
+        _legacyHubOwner = null;
+      } else if (legacyRaw == null) {
+        _legacyHubOwner = AccountProfileId.local;
+      } else if (legacyIdentity == null) {
+        _legacyHubOwner = null;
+      } else {
+        _legacyHubOwner = profileOf(legacyIdentity);
+      }
+      ownerDerived = true;
+      // 优先按活跃档案读它自己的身份条目; 没有指针 (旧版本
+      // 升级) 时读旧版单键并认领成该账号的档案记录。
+      // F3: 区分指针真不存在与指针存在但不合法。损坏/截断的
+      // 指针不能当成"从没写过指针"去复活旧版单键身份。
+      final String? rawPointer = await _storage.read(keyActiveProfile);
+      final AccountProfileId? active = AccountProfileId.tryParse(rawPointer);
+      final bool pointerAbsent = rawPointer == null;
+      final bool pointerInvalid = !pointerAbsent && active == null;
+      if (active != null && !active.isLocal) {
+        identity = LoginIdentity.tryParse(
+            await _storage.read(identityKeyFor(active)));
+        if (identity != null && profileOf(identity) == active) {
+          _activeProfile = active;
+        } else {
+          identity = null; // 指针与记录对不上: 不串用别人的身份。
+        }
+      }
+      if (identity == null && pointerAbsent && knownRaw == null) {
+        // 真正的旧版本升级 (指针与已知清单都从没写过) 才认领
+        // 旧版单键; 指针不合法、指针明确是 local、或已知清单
+        // 已存在时都不复活旧身份 (fail-closed)。
+        identity = legacyIdentity;
+        if (identity != null) {
+          final AccountProfileId? profile = profileOf(identity);
+          if (profile != null) {
+            _activeProfile = profile;
+            try {
+              await _persistIdentity(identity);
+            } catch (_) {
+              // 认领写不进去不影响本次登录态, 下次启动再认领。
+              // 指针仍不存在且旧单键仍在, 重启仍认领同一账号。
+              _activeProfile = profile;
+            }
+          }
+        }
+      }
       if (identity != null) {
         next = LoginPhase.signedIn;
-      } else if (await _storage.read(keySkipped) == '1') {
+      } else if (!pointerInvalid &&
+          await _storage.read(keySkipped) == '1') {
+        _activeProfile = AccountProfileId.local;
         next = LoginPhase.localOnly;
+      } else {
+        _activeProfile = AccountProfileId.local;
       }
     } catch (_) {
       // 安全存储不可用: 显示登录页, "跳过"仍可用 (只是不能记住)。
+      if (!ownerDerived) _legacyHubOwner = null;
       identity = null;
+      _activeProfile = AccountProfileId.local;
       next = LoginPhase.needsChoice;
     }
+    _sessionGeneration++;
     _identity = identity;
     _phase = next;
     notifyListeners();
     if (identity != null) unawaited(_backfillAvatar(identity));
+  }
+
+  /// 切到本机已登录过的另一个账号 (或 local): 读该账号自己的
+  /// 身份记录恢复会话, 不连 Google, 不动其他账号的记录与数据
+  /// 目录。目标账号没有可用记录时返回 false, 状态不变。
+  /// 切完 App 监听 activeProfile 变化去换 Hub 数据目录。
+  Future<bool> switchAccount(AccountProfileId target) =>
+      _serialized(() => _switchAccount(target));
+
+  Future<bool> _switchAccount(AccountProfileId target) async {
+    if (_phase == LoginPhase.signingIn || _phase == LoginPhase.restoring) {
+      return false;
+    }
+    if (target == _activeProfile &&
+        (_phase == LoginPhase.signedIn || _phase == LoginPhase.localOnly)) {
+      return true;
+    }
+    try {
+      if (target.isLocal) {
+        final String? prevSkipped = await _storage.read(keySkipped);
+        await _storage.write(keySkipped, '1');
+        try {
+          await _storage.write(keyActiveProfile, target.value); // 提交点。
+        } catch (_) {
+          // 指针未提交: skipped 回滚, 重启仍是旧账号会话。
+          try {
+            if (prevSkipped == null) {
+              await _storage.delete(keySkipped);
+            } else {
+              await _storage.write(keySkipped, prevSkipped);
+            }
+          } catch (_) {}
+          rethrow;
+        }
+        _sessionGeneration++;
+        _activeProfile = target;
+        _identity = null;
+        _message = null;
+        _phase = LoginPhase.localOnly;
+        notifyListeners();
+        return true;
+      }
+      final LoginIdentity? identity =
+          LoginIdentity.tryParse(await _storage.read(identityKeyFor(target)));
+      if (identity == null || profileOf(identity) != target) return false;
+      // F4a: 先提交指针再清 skipped。提交失败时内存与磁盘都
+      // 保留旧会话; skipped 删除失败只残留无害标记, restore
+      // 以指针为准, 不报切换失败造成内存/磁盘分歧。
+      await _persistIdentity(identity);
+      try {
+        await _storage.delete(keySkipped);
+      } catch (_) {}
+      _sessionGeneration++;
+      _identity = identity;
+      _message = null;
+      _phase = LoginPhase.signedIn;
+      notifyListeners();
+      unawaited(_backfillAvatar(identity));
+      unawaited(syncIdentity());
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   /// 有头像 URL 但还没本地缓存时抓一次存下 (旧版本登录的身份、或上次
@@ -294,19 +591,29 @@ class LoginController extends ChangeNotifier {
     if (identity.avatarUrl.isEmpty || identity.avatarBytesBase64.isNotEmpty) {
       return;
     }
+    final int generation = _sessionGeneration;
     final Uint8List? bytes = await _avatarFetcher(identity.avatarUrl);
     if (bytes == null || bytes.isEmpty || bytes.length > kMaxAvatarBytes) {
       return;
     }
     final LoginIdentity? current = _identity;
-    if (current == null || current.accountRefHash != identity.accountRefHash) {
-      return;
+    if (generation != _sessionGeneration ||
+        current == null ||
+        current.accountRefHash != identity.accountRefHash) {
+      return; // 抓取期间已切账号/退出: 不回写旧身份。
     }
     final LoginIdentity updated = current.withAvatarBytes(bytes);
     _identity = updated;
     notifyListeners();
     try {
-      await _storage.write(keyIdentity, jsonEncode(updated.toJson()));
+      await _serialized(
+        () => _persistIdentity(
+          updated,
+          stillValid: () =>
+              generation == _sessionGeneration &&
+              _identity?.accountRefHash == identity.accountRefHash,
+        ),
+      );
     } catch (_) {
       // 存不下只影响下次启动, 本次显示已用上。
     }
@@ -352,11 +659,25 @@ class LoginController extends ChangeNotifier {
     }
     final LoginIdentity identity = LoginIdentity.fromGoogleAccount(account, _clock());
     try {
-      await _storage.write(keyIdentity, jsonEncode(identity.toJson()));
-      await _storage.delete(keySkipped);
+      // 写进该账号自己的条目并切活跃档案; 之前账号的身份记录
+      // 与数据目录原样保留, 切回去还在。skipped 提交后才清,
+      // 清失败残留无害 (restore 以指针为准)。
+      await _serialized(() async {
+        await _persistIdentity(identity);
+        try {
+          await _storage.delete(keySkipped);
+        } catch (_) {}
+      });
     } catch (_) {
-      _message = tr('已登录, 但无法保存登录状态, 下次启动需要重新登录');
+      // F4a: 保存失败不翻会话。持久化指针仍指向旧账号, 内存
+      // 就保留旧档案/旧阶段, 不能让新账号会话写进新目录而
+      // 重启后静默回到旧账号、数据成孤儿。
+      _phase = _phaseBeforeSignIn;
+      _message = tr('登录状态保存失败, 已保留原账号, 请重试');
+      notifyListeners();
+      return;
     }
+    _sessionGeneration++;
     _identity = identity;
     _phase = LoginPhase.signedIn;
     notifyListeners();
@@ -370,20 +691,27 @@ class LoginController extends ChangeNotifier {
   }
 
   /// "跳过, 先本地使用": 内嵌 Hub 本地模式不需要登录; 记住选择, 下次不再弹登录页。
-  Future<void> skip() async {
+  Future<void> skip() => _serialized(_skip);
+
+  Future<void> _skip() async {
     if (_phase != LoginPhase.needsChoice) return;
     try {
       await _storage.write(keySkipped, '1');
+      await _storage.write(keyActiveProfile, AccountProfileId.local.value);
     } catch (_) {
       // 记不住只是下次再问一次。
     }
+    _sessionGeneration++;
+    _activeProfile = AccountProfileId.local;
     _message = null;
     _phase = LoginPhase.localOnly;
     notifyListeners();
   }
 
   /// 本地模式下从设置里重新打开登录页。
-  Future<void> openLoginPage() async {
+  Future<void> openLoginPage() => _serialized(_openLoginPage);
+
+  Future<void> _openLoginPage() async {
     if (_phase != LoginPhase.localOnly) return;
     try {
       await _storage.delete(keySkipped);
@@ -395,19 +723,58 @@ class LoginController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 退出登录: 删掉本地身份, 回到登录页。Hub 上的绑定不随之解除
-  /// (绑定表示"这些订阅属于这个 Google 账号", 与本机是否登录无关)。
-  Future<void> signOut() async {
+  /// 退出登录: 只删当前账号的本地身份记录, 回到登录页; 其他
+  /// 账号的身份记录与数据目录不动 (切回去仍可恢复会话)。
+  /// Hub 上的绑定不随之解除 (绑定表示"这些订阅属于这个
+  /// Google 账号", 与本机是否登录无关)。
+  Future<void> signOut() => _serialized(_signOut);
+
+  Future<void> _signOut() async {
     if (_phase != LoginPhase.signedIn) return;
-    String? message;
+    final AccountProfileId leaving = _activeProfile;
+    // R2: 先把活跃指针写成 local 作为提交点。提交失败保留
+    // 会话并报错, 不能内存已退出而重启复活。指针写 local 而
+    // 不是删除: 后续清理失败残留的旧单键/记录也不会被
+    // restore 当成旧版本升级认领复活。
     try {
-      await _storage.delete(keyIdentity);
-      await _storage.delete(keySkipped);
+      await _storage.write(keyActiveProfile, AccountProfileId.local.value);
     } catch (_) {
-      message = tr('已退出登录, 但本地记录未能清除');
+      _message = tr('退出登录失败, 已保留登录状态, 请重试');
+      notifyListeners();
+      return;
     }
+    _sessionGeneration++;
+    bool cleanupFailed = false;
+    Future<void> bestEffort(Future<void> Function() op) async {
+      try {
+        await op();
+      } catch (_) {
+        cleanupFailed = true;
+      }
+    }
+
+    if (!leaving.isLocal) {
+      await bestEffort(() => _storage.delete(identityKeyFor(leaving)));
+      _knownProfiles =
+          _knownProfiles.where((AccountProfileId p) => p != leaving).toList();
+      if (_knownProfiles.isEmpty) {
+        await bestEffort(() => _storage.delete(keyKnownProfiles));
+      } else {
+        await bestEffort(
+          () => _storage.write(
+            keyKnownProfiles,
+            jsonEncode(
+                _knownProfiles.map((AccountProfileId p) => p.value).toList()),
+          ),
+        );
+      }
+    }
+    await bestEffort(() => _storage.delete(keyIdentity));
+    await bestEffort(() => _storage.delete(keySkipped));
+    _activeProfile = AccountProfileId.local;
     _identity = null;
-    _message = message;
+    _message =
+        cleanupFailed ? tr('已退出登录, 但本地记录未能清除') : null;
     _phase = LoginPhase.needsChoice;
     notifyListeners();
   }
