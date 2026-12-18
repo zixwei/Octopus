@@ -31,7 +31,6 @@ calls, each with the model Nexus actually served:
 | --- | --- | --- | --- |
 | 2026-12-15 00:42 | `auto` | `glm-5p3-flash` | HTTP 200, 1658 ms, audit seq 1906 |
 | 2026-12-17 | `auto` | `deepseek-v4p1-flash-1214-ultrafast` | 1875 ms (recorded call) |
-| 2026-12-18 08:41 | `auto` | `deepseek-v4p1-flash-1214-ultrafast` | HTTP 200, 1799 ms |
 
 The integration lives in the Hub, not in a slide:
 
