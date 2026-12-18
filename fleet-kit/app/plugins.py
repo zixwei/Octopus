@@ -757,11 +757,11 @@ def _classify_name(tokens, mode, value=None):
         tail_words = words[len(tokens) - tail:]
         head_words = words[:len(tokens) - tail]
         if any(w in ("algorithm", "type", "format")
-               for w in tail_words) and head_words and all(
-                w in ("hash", "digest") or _is_stem(w)
-                or w in _CRED_NOUNS or w in _REFERENCE_SEGMENTS
-                for w in head_words) and any(
-                w in ("hash", "digest") for w in head_words):
+               for w in tail_words) and head_words and (
+                head_words[-1] in ("hash", "digest")) and all(
+                _is_stem(w) or w in _CRED_NOUNS
+                or w in _REFERENCE_SEGMENTS
+                for w in head_words[:-1]):
             return False
         return _head_has_carrier_compound(tokens)
     if tail == len(tokens):
@@ -808,6 +808,7 @@ def _classify_name(tokens, mode, value=None):
             # position is a field name (footoken), in key
             # position the credential segment rule below bites.
             if mode == "fused" and first not in _CRED_STEMS \
+                    and first not in _AUTH_FAMILY_HEADS \
                     and first not in _CRED_WEAK_PREFIXES:
                 continue
             return True
