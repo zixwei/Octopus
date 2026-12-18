@@ -33,7 +33,7 @@ def fresh_db(tmp_path, monkeypatch):
     monkeypatch.setenv(
         "AI_FLEET_AGENT_API_KEYS",
         json.dumps(hash_key_map(
-            {"key-worker": {"agent_id": "worker", "tenant_id": "tenant-a"}})),
+            {"key-worker": {"agent_id": "worker-a", "tenant_id": "tenant-a"}})),
     )
     monkeypatch.setenv("AI_FLEET_OPERATOR_API_KEY", hash_key("operator-key"))
     import app.config as config
@@ -48,12 +48,12 @@ def test_recovery_heartbeat_records_ledger_once():
     tenant = {"X-API-Key": "tenant-key-a"}
     worker = {"X-API-Key": "key-worker"}
     assert client.post("/agents", json={
-        "agent_id": "worker", "name": "worker",
+        "agent_id": "worker-a", "name": "worker-a",
         "endpoint": "http://worker.local"}, headers=tenant).status_code == 200
-    admit_agent(client, "tenant-key-a", "worker",
+    admit_agent(client, "tenant-key-a", "worker-a",
                 account_ref="test-subscription-worker")
 
-    r = client.post("/agents/worker/heartbeat", json={
+    r = client.post("/agents/worker-a/heartbeat", json={
         "reconnected": True,
         "disconnect_reason": "watch_status_502: bad gateway",
         "reconnect_event_id": "evt-1",
@@ -69,22 +69,22 @@ def test_recovery_heartbeat_records_ledger_once():
 
     # Plain keepalive heartbeats (and a bodyless one) never increment.
     for body in ({}, {"reconnected": False}):
-        r = client.post("/agents/worker/heartbeat", json=body,
+        r = client.post("/agents/worker-a/heartbeat", json=body,
                         headers=worker)
         assert r.json()["connection"]["reconnect_count"] == 1
-    r = client.post("/agents/worker/heartbeat", headers=worker)
+    r = client.post("/agents/worker-a/heartbeat", headers=worker)
     assert r.status_code == 200
     assert r.json()["connection"]["reconnect_count"] == 1
 
     # Retrying the same event id never double-counts (F1).
-    r = client.post("/agents/worker/heartbeat", json={
+    r = client.post("/agents/worker-a/heartbeat", json={
         "reconnected": True, "reconnect_event_id": "evt-1",
     }, headers=worker)
     assert r.json()["connection"]["reconnect_count"] == 1
     assert (r.json()["connection"]["last_disconnect_reason"]
             == "watch_status_502: bad gateway")
     # A new disconnect event counts again.
-    r = client.post("/agents/worker/heartbeat", json={
+    r = client.post("/agents/worker-a/heartbeat", json={
         "reconnected": True, "disconnect_reason": "watch_status_0",
         "reconnect_event_id": "evt-2",
     }, headers=worker)
@@ -92,20 +92,20 @@ def test_recovery_heartbeat_records_ledger_once():
 
     # A retry of the OLDER episode after a newer one counted still
     # dedupes (per-episode table, not just last-event column).
-    r = client.post("/agents/worker/heartbeat", json={
+    r = client.post("/agents/worker-a/heartbeat", json={
         "reconnected": True, "reconnect_event_id": "evt-1",
     }, headers=worker)
     assert r.json()["connection"]["reconnect_count"] == 2
     # Legacy report with no event id still counts (cannot dedupe),
     # and disconnect_reason=None preserves the previous reason (M4).
-    r = client.post("/agents/worker/heartbeat", json={
+    r = client.post("/agents/worker-a/heartbeat", json={
         "reconnected": True,
     }, headers=worker)
     assert r.json()["connection"]["reconnect_count"] == 3
     assert (r.json()["connection"]["last_disconnect_reason"]
             == "watch_status_0")
     # C1 controls are stripped from the reason (M4).
-    r = client.post("/agents/worker/heartbeat", json={
+    r = client.post("/agents/worker-a/heartbeat", json={
         "reconnected": True,
         "disconnect_reason": "watch_status_502\x9b[31m red\x85",
         "reconnect_event_id": "evt-3",
@@ -115,7 +115,7 @@ def test_recovery_heartbeat_records_ledger_once():
 
     # Ledger is queryable on the agents list too.
     rows = client.get("/agents", headers=tenant).json()
-    row = [a for a in rows if a["agent_id"] == "worker"][0]
+    row = [a for a in rows if a["agent_id"] == "worker-a"][0]
     assert row["connection"]["reconnect_count"] == 4
 
 

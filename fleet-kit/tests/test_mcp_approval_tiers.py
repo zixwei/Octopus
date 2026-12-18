@@ -32,9 +32,17 @@ def hub(tmp_path, monkeypatch):
     from app.main import app
     with TestClient(app) as client:
         for aid in ("console", "muse", "wuse"):
-            r = client.post("/agents", headers=ADMIN, json={
-                "agent_id": aid, "name": aid, "endpoint": f"http://{aid}"})
-            assert r.status_code == 200, r.text
+            if aid == "console":
+                # Reserved system sender (PR310 F1r): seeded directly,
+                # POST /agents refuses reserved ids.
+                from app.messaging import now_iso
+                storage.insert_agent(aid, "tenant-a", aid,
+                                     f"http://{aid}", [], "Pending",
+                                     now_iso())
+            else:
+                r = client.post("/agents", headers=ADMIN, json={
+                    "agent_id": aid, "name": aid, "endpoint": f"http://{aid}"})
+                assert r.status_code == 200, r.text
             admit_agent(client, "tkey-a", aid, account_ref=f"tier-{aid}")
         yield client
 

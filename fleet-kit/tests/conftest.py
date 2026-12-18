@@ -56,6 +56,7 @@ def _fresh_attempt_limiter():
 _TEST_SEND_AS_AGENTS = [
     "agent-a", "agent-b", "agent-c", "agent-x", "agent-1", "agent-2", "agent-3",
     "agent-key", "ghost", "legacy", "new", "orch", "orchestrator", "other", "worker",
+    "orchestrator-a", "worker-a",
 ]
 
 
@@ -73,7 +74,7 @@ def _default_p11_allowlists(monkeypatch):
     )
     monkeypatch.setenv(
         "AI_FLEET_TASK_DELEGATION",
-        json.dumps({"tenant-a": {"orch": ["worker"]}}),
+        json.dumps({"tenant-a": {"orch": ["worker", "worker-a"]}}),
     )
     yield
 

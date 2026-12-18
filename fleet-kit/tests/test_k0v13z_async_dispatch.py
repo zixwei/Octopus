@@ -24,7 +24,7 @@ from app.identity.keyhash import hash_key_map
 TENANT_KEYS = {"key-a": "tenant-a", "key-b": "tenant-b"}
 AGENT_KEYS = {
     "key-orch": {"agent_id": "orch", "tenant_id": "tenant-a"},
-    "key-worker": {"agent_id": "worker", "tenant_id": "tenant-a"},
+    "key-worker": {"agent_id": "worker-a", "tenant_id": "tenant-a"},
     "key-other": {"agent_id": "other", "tenant_id": "tenant-a"},
 }
 ADMIN = {"X-API-Key": "key-a"}
@@ -42,7 +42,7 @@ def fresh_db(tmp_path, monkeypatch):
     monkeypatch.setenv("AI_FLEET_AGENT_API_KEYS", json.dumps(hash_key_map(AGENT_KEYS)))
     monkeypatch.setenv(
         "AI_FLEET_TASK_DELEGATION",
-        json.dumps({"tenant-a": {"orch": ["worker", "other"]}}),
+        json.dumps({"tenant-a": {"orch": ["worker-a", "other"]}}),
     )
     import app.config as config
 
@@ -58,7 +58,7 @@ def client():
     from app.main import app
 
     c = TestClient(app)
-    for agent_id in ("orch", "worker", "other"):
+    for agent_id in ("orch", "worker-a", "other"):
         r = c.post(
             "/agents",
             json={"agent_id": agent_id, "name": agent_id, "endpoint": f"http://{agent_id}"},
@@ -77,7 +77,7 @@ def client():
 
 
 def _dispatch(client, headers=ORCH, **extra):
-    body = {"agent_id": "worker", "title": "dispatch"}
+    body = {"agent_id": "worker-a", "title": "dispatch"}
     body.update(extra)
     return client.post("/tasks", json=body, headers=headers)
 
@@ -107,7 +107,7 @@ def _status(client, task_id, status, headers=WORKER, reason=None):
 def _reply(client, task_id, text):
     r = client.post(
         f"/tasks/{task_id}/messages",
-        json={"sender_agent_id": "worker", "recipient_agent_id": "orch",
+        json={"sender_agent_id": "worker-a", "recipient_agent_id": "orch",
               "event_type": "reply", "payload": {"text": text}},
         headers=WORKER,
     )
@@ -128,7 +128,7 @@ def test_d1_dispatch_returns_immediately_as_submitted(client):
 
 
 def test_d2_dispatcher_can_dispatch_again_without_waiting(client):
-    a = _dispatch(client, agent_id="worker", title="A").json()
+    a = _dispatch(client, agent_id="worker-a", title="A").json()
     b = _dispatch(client, agent_id="other", title="B")
     assert b.status_code == 200, b.text
     b = b.json()

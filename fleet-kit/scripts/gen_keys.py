@@ -103,8 +103,8 @@ def demo_server_env(keys: dict, pepper: str = "") -> dict:
             h("FLEET_OTHER_TENANT_KEY"): "other-tenant",
         }),
         "AI_FLEET_AGENT_API_KEYS": json.dumps({
-            h("FLEET_AGENT_A_KEY"): {"agent_id": "orchestrator", "tenant_id": "demo-tenant"},
-            h("FLEET_AGENT_B_KEY"): {"agent_id": "worker", "tenant_id": "demo-tenant"},
+            h("FLEET_AGENT_A_KEY"): {"agent_id": "orchestrator-a", "tenant_id": "demo-tenant"},
+            h("FLEET_AGENT_B_KEY"): {"agent_id": "worker-a", "tenant_id": "demo-tenant"},
         }),
     }
 

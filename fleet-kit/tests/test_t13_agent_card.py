@@ -33,7 +33,7 @@ def fresh_db(tmp_path, monkeypatch):
         "AI_FLEET_AGENT_API_KEYS",
         json.dumps(
             hash_key_map(
-                {"key-worker": {"agent_id": "worker", "tenant_id": "tenant-a"}}
+                {"key-worker": {"agent_id": "worker-a", "tenant_id": "tenant-a"}}
             )
         ),
     )
@@ -63,7 +63,7 @@ def _now_iso(delta=None):
     return now.isoformat().replace("+00:00", "Z")
 
 
-def _make_key(kid="kid-es256", tenant_id="tenant-a", agent_id="worker",
+def _make_key(kid="kid-es256", tenant_id="tenant-a", agent_id="worker-a",
               valid_from=None, valid_until=None):
     """Seed a trust-store key; returns the private key."""
     private_key = ec.generate_private_key(ec.SECP256R1())
@@ -82,7 +82,7 @@ def _make_key(kid="kid-es256", tenant_id="tenant-a", agent_id="worker",
 
 def _card(**overrides):
     card = {
-        "agent_id": "worker",
+        "agent_id": "worker-a",
         "tenant_id": "tenant-a",
         "name": "w",
         "endpoint": "http://w",
@@ -102,7 +102,7 @@ def _sign(card, private_key, kid="kid-es256"):
 def _create_worker(client):
     r = client.post(
         "/agents",
-        json={"agent_id": "worker", "name": "w", "endpoint": "http://w"},
+        json={"agent_id": "worker-a", "name": "w", "endpoint": "http://w"},
         headers=TENANT_HEADERS,
     )
     assert r.status_code == 200, r.text
@@ -112,10 +112,10 @@ def _submit_card(client, card, signature=None):
     body = dict(card)
     if signature is not None:
         body["signature"] = signature
-    return client.post("/agents/worker/card", json=body, headers=TENANT_HEADERS)
+    return client.post("/agents/worker-a/card", json=body, headers=TENANT_HEADERS)
 
 
-def _audit_verified(agent_id="worker"):
+def _audit_verified(agent_id="worker-a"):
     entries = storage.list_audit(limit=1000)
     return [
         e for e in entries
@@ -125,7 +125,7 @@ def _audit_verified(agent_id="worker"):
 
 
 def _assert_approve_blocked(client):
-    r = client.post("/agents/worker/approve", headers=TENANT_HEADERS)
+    r = client.post("/agents/worker-a/approve", headers=TENANT_HEADERS)
     assert r.status_code == 403, r.text
     assert r.json().get("detail") == "card_not_verified"
 
@@ -139,11 +139,11 @@ def test_p1_valid_signature_verified_and_approve_succeeds(client):
     assert r.status_code == 200, r.text
     assert r.json()["verification_state"] == "VERIFIED"
     assert r.json()["reason"] is None
-    ver = client.get("/agents/worker/card/verification", headers=TENANT_HEADERS)
+    ver = client.get("/agents/worker-a/card/verification", headers=TENANT_HEADERS)
     assert ver.status_code == 200, ver.text
     assert ver.json()["verification_state"] == "VERIFIED"
     assert ver.json()["card"] == card
-    approved = admit_agent(client, "tenant-key-a", "worker")
+    approved = admit_agent(client, "tenant-key-a", "worker-a")
     assert approved.get("status") == "Active"
     entries = _audit_verified()
     assert len(entries) == 1
@@ -162,7 +162,7 @@ def test_n1_tampered_card_invalid(client):
     assert r.status_code == 200, r.text
     assert r.json()["verification_state"] == "INVALID"
     assert r.json()["reason"] == "bad_signature"
-    ver = client.get("/agents/worker/card/verification", headers=TENANT_HEADERS)
+    ver = client.get("/agents/worker-a/card/verification", headers=TENANT_HEADERS)
     assert ver.json()["verification_state"] == "INVALID"
     _assert_approve_blocked(client)
     entries = _audit_verified()
@@ -174,7 +174,7 @@ def test_n1_tampered_card_invalid(client):
 
 def test_n2_identity_binding_invalid(client):
     _create_worker(client)
-    private_key = _make_key(kid="kid-other", tenant_id="tenant-b", agent_id="worker")
+    private_key = _make_key(kid="kid-other", tenant_id="tenant-b", agent_id="worker-a")
     card = _card()
     signature = _sign(card, private_key, kid="kid-other")
     r = _submit_card(client, card, signature)
@@ -216,7 +216,7 @@ def test_n5_unsigned_card_unverified(client):
     assert r.status_code == 200, r.text
     assert r.json()["verification_state"] == "UNVERIFIED"
     assert r.json()["reason"] == "unsigned"
-    ver = client.get("/agents/worker/card/verification", headers=TENANT_HEADERS)
+    ver = client.get("/agents/worker-a/card/verification", headers=TENANT_HEADERS)
     assert ver.json()["verification_state"] == "UNVERIFIED"
     _assert_approve_blocked(client)
     entries = _audit_verified()
@@ -241,7 +241,7 @@ def test_expired_key_invalid(client):
 
 def test_no_card_verification_404(client):
     _create_worker(client)
-    r = client.get("/agents/worker/card/verification", headers=TENANT_HEADERS)
+    r = client.get("/agents/worker-a/card/verification", headers=TENANT_HEADERS)
     assert r.status_code == 404
     assert r.json().get("detail") == "no card submitted"
 
@@ -249,7 +249,7 @@ def test_no_card_verification_404(client):
 def test_card_agent_id_mismatch_400(client):
     _create_worker(client)
     r = client.post(
-        "/agents/worker/card",
+        "/agents/worker-a/card",
         json={"agent_id": "other", "tenant_id": "tenant-a"},
         headers=TENANT_HEADERS,
     )
@@ -259,12 +259,12 @@ def test_card_agent_id_mismatch_400(client):
 def test_card_cross_tenant_404(client):
     _create_worker(client)
     card = _card(tenant_id="tenant-b")
-    r = client.post("/agents/worker/card", json=card, headers=OTHER_TENANT_HEADERS)
+    r = client.post("/agents/worker-a/card", json=card, headers=OTHER_TENANT_HEADERS)
     assert r.status_code == 404
 
 
 def test_no_card_approve_still_works(client):
     """Backward compat: an agent with no card at all approves as before."""
     _create_worker(client)
-    r = admit_agent(client, "tenant-key-a", "worker")
+    r = admit_agent(client, "tenant-key-a", "worker-a")
     assert r.get("status") == "Active"

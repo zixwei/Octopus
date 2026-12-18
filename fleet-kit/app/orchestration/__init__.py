@@ -17,7 +17,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 from app import identity
-from app.messaging import now_iso
+from app.messaging import clean_surrogates, now_iso
 from app import storage as db
 
 VALID_TRANSITIONS = {
@@ -153,6 +153,12 @@ def create_task(
     the task. With client_idempotency_key, a retry within 7 days returns
     the original task with stored=False instead of creating a second one.
     """
+    # F6r phase 2: clean at the creation boundary so the stored
+    # row, envelope, audit detail and returned dict all agree
+    # (pool bind cleaning is the backstop, not the echo fix).
+    title = clean_surrogates(title)
+    acceptance_criteria = clean_surrogates(acceptance_criteria or "")
+    body = clean_surrogates(body) if body else body
     agent = db.get_agent(agent_id, tenant_id=tenant_id)
     if not agent:
         raise ValueError(f"agent {agent_id} not found")
@@ -418,6 +424,14 @@ def transition(
 ) -> tuple[str, dict]:
     """Like set_status, but also returns the status the compare-and-set
     actually moved from (what the audit entry must record as "from")."""
+    # F6r-residual: clean before the CAS bind + ledger/outbox writes;
+    # a raw lone surrogate 400s on the sqlite codec after the grant
+    # was consumed, burning it. Binding already hashes the cleaned
+    # form (payload_target/confirm_target), so this is unchanged.
+    reason = clean_surrogates(reason)
+    task_id = clean_surrogates(task_id)
+    status = clean_surrogates(status)
+    acting_agent_id = clean_surrogates(acting_agent_id)
     task = db.get_task(task_id)
     if not task:
         raise ValueError(f"task {task_id} not found")

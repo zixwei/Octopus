@@ -6,7 +6,7 @@
       "env": {
         "FLEET_HUB_URL": "http://127.0.0.1:8765",
         "FLEET_AGENT_API_KEY": "${FLEET_AGENT_A_KEY}",
-        "FLEET_AGENT_ID": "orchestrator"
+        "FLEET_AGENT_ID": "orchestrator-a"
       }
     },
     "fleet-kit-worker": {
@@ -15,7 +15,7 @@
       "env": {
         "FLEET_HUB_URL": "http://127.0.0.1:8765",
         "FLEET_AGENT_API_KEY": "${FLEET_AGENT_B_KEY}",
-        "FLEET_AGENT_ID": "worker"
+        "FLEET_AGENT_ID": "worker-a"
       }
     }
   }

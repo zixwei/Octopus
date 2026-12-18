@@ -112,7 +112,7 @@ def main() -> None:
     # 2. Register orchestrator + worker with the TENANT key, then approve each.
     # An agent key only works AFTER its agent is registered and approved
     # (a 401 before approval is expected behavior, not a bug).
-    for agent_id, name in (("orchestrator", "Orchestrator"), ("worker", "Worker")):
+    for agent_id, name in (("orchestrator-a", "Orchestrator"), ("worker-a", "Worker")):
         status, _body = req(
             "POST",
             "/agents",
@@ -134,7 +134,7 @@ def main() -> None:
         "POST",
         "/tasks",
         TENANT_KEY,
-        {"agent_id": "worker", "title": "quickstart: say ok"},
+        {"agent_id": "worker-a", "title": "quickstart: say ok"},
     )
     must(
         status == 200 and isinstance(body, dict) and body.get("task_id"),
@@ -149,8 +149,8 @@ def main() -> None:
         f"/tasks/{task_id}/messages",
         AGENT_B_KEY,
         {
-            "sender_agent_id": "worker",
-            "recipient_agent_id": "orchestrator",
+            "sender_agent_id": "worker-a",
+            "recipient_agent_id": "orchestrator-a",
             "event_type": "task.note",
             "payload": {"instruction": "ready"},
         },
@@ -167,8 +167,8 @@ def main() -> None:
         f"/tasks/{task_id}/messages",
         AGENT_A_KEY,
         {
-            "sender_agent_id": "orchestrator",
-            "recipient_agent_id": "worker",
+            "sender_agent_id": "orchestrator-a",
+            "recipient_agent_id": "worker-a",
             "event_type": "task.assign",
             "payload": {"instruction": "reply with result ok"},
         },

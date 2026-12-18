@@ -52,6 +52,7 @@ external services through the Hub's existing connectors and credentials.
 """
 import copy
 import json
+import math
 import re
 import uuid
 
@@ -61,6 +62,7 @@ from app import budgets as budget_service
 from app import observability as audit
 from app import orchestration
 from app import storage as db
+from app.messaging import loads_stored_json
 
 RUN_RUNNING = "running"
 RUN_COMPLETED = "completed"
@@ -414,21 +416,26 @@ _TEMPLATES_BY_ID = {t["id"]: t for t in TEMPLATES}
 
 
 def list_workflows(tenant_id=None):
-    out = [copy.deepcopy(t) for t in TEMPLATES]
+    out = [_normalize_workflow(copy.deepcopy(t)) for t in TEMPLATES]
     if tenant_id:
         for row in db.list_workflow_templates(tenant_id):
-            out.append(_loads(row["definition"], {}))
+            # Round 11 B3-R2: a stored template whose definition
+            # snapshot is shape-poisoned is not listable/runnable;
+            # skip it instead of handing consumers a crash shape.
+            normalized = _normalize_workflow(_loads(row["definition"], None))
+            if normalized is not None:
+                out.append(normalized)
     return out
 
 
 def get_workflow(workflow_id, tenant_id=None):
     template = _TEMPLATES_BY_ID.get(workflow_id)
     if template:
-        return copy.deepcopy(template)
+        return _normalize_workflow(copy.deepcopy(template))
     if tenant_id:
         row = db.get_workflow_template(tenant_id, workflow_id)
         if row:
-            return _loads(row["definition"], None)
+            return _normalize_workflow(_loads(row["definition"], None))
     return None
 
 
@@ -530,15 +537,23 @@ def delete_template(tenant_id, workflow_id):
 
 def _run_workflow(run):
     """Template for a run: the snapshot taken at create time wins, so
-    deleting a user template never breaks a running run."""
-    snapshot = _loads(run.get("definition") or "", None)
-    if isinstance(snapshot, dict) and snapshot.get("steps"):
+    deleting a user template never breaks a running run. Round 11
+    B3-R2: the snapshot is shape-validated/normalized before use
+    (steps list[dict], required keys, retry_max clamped); a snapshot
+    that cannot be normalized falls back to the stored/built-in
+    template, and if that is gone too, callers degrade (view) or
+    no-op (advance) instead of crashing on inner poison."""
+    snapshot = _normalize_workflow(_loads(run.get("definition") or "", None))
+    if snapshot is not None:
         return snapshot
-    return get_workflow(run["workflow_id"], run["tenant_id"])
+    return get_workflow(run.get("workflow_id"), run.get("tenant_id"))
 
 
 def _roles(workflow):
     """Every role a run must bind: executor roles first, then reviewer roles."""
+    workflow = _normalize_workflow(workflow)
+    if workflow is None:
+        return []
     roles = [s["role"] for s in workflow["steps"]]
     roles += [_reviewer_role(s) for s in workflow["steps"] if _reviewer_role(s)]
     return list(dict.fromkeys(roles))
@@ -546,7 +561,13 @@ def _roles(workflow):
 
 def _reviewer_role(step_def):
     """The role that reviews this step after mechanical acceptance, or None."""
-    return (step_def.get("acceptance") or {}).get("reviewer") or None
+    if not isinstance(step_def, dict):
+        return None
+    acceptance = step_def.get("acceptance")
+    if not isinstance(acceptance, dict):
+        return None
+    reviewer = acceptance.get("reviewer")
+    return reviewer if isinstance(reviewer, str) and reviewer else None
 
 
 def _approval_step_ref(approval):
@@ -559,17 +580,208 @@ def _approval_step_ref(approval):
 
 
 def _max_attempts(step_def):
-    if step_def["on_fail"] == "stop":
+    if not isinstance(step_def, dict):
         return 1
-    return min(1 + int(step_def["retry_max"]), MAX_ATTEMPTS)
+    if step_def.get("on_fail") == "stop":
+        return 1
+    return min(1 + _safe_int(step_def.get("retry_max"), 1, 0, MAX_ATTEMPTS),
+               MAX_ATTEMPTS)
 
 
-def _loads(value, default):
-    try:
-        loaded = json.loads(value) if value else default
-    except (TypeError, ValueError):
-        return default
-    return loaded if default is None or isinstance(loaded, type(default)) else default
+def _is_artifact(item):
+    # Stored workflow artifacts are consumed as a["link"] etc.; a
+    # dict missing those keys is element poison, filtered at loads.
+    # Round 11 B3-R1 sibling: inner value types are checked too, not
+    # just key presence (link/sha as dict/int is the same class).
+    # Round 12 B1-R2: magnitude is bounded BEFORE math.isfinite --
+    # isfinite(10**400) raises OverflowError converting the int to
+    # float, and that escaped the loader predicate and 500ed the
+    # run view. Same paradigm as dispatch_score._duration_ok: the
+    # chained comparison rejects huge/negative ints and NaN first,
+    # so isfinite only ever sees a bounded int or a float.
+    if not isinstance(item, dict):
+        return False
+    size = item.get("total_size")
+    return (all(isinstance(item.get(k), str) for k in
+                ("artifact_id", "link", "sha256", "content_type"))
+            and isinstance(size, (int, float))
+            and not isinstance(size, bool)
+            and 0 <= size <= 10 ** 18
+            and math.isfinite(size))
+
+
+def _loads(value, default, element_type=None):
+    # Round 10 B1/B3 sibling: stored workflow JSON goes through the
+    # one tolerant loader (surrogate-escape cleaning + element types
+    # live there), not a local raw json.loads. Round 11: the loader
+    # also degrades non-finite floats (B1-R1).
+    return loads_stored_json(value, default, element_type)
+
+
+def _safe_int(value, default, lo=None, hi=None):
+    """Stored numeric -> int, clamped; poison (str/bool/NaN/dict)
+    degrades to ``default`` instead of ValueError/TypeError."""
+    if isinstance(value, bool):
+        result = default
+    elif isinstance(value, int):
+        result = value
+    elif isinstance(value, float) and math.isfinite(value):
+        result = int(value)
+    elif isinstance(value, str):
+        try:
+            result = int(value.strip())
+        except ValueError:
+            try:
+                as_float = float(value.strip())
+            except ValueError:
+                result = default
+            else:
+                result = int(as_float) if math.isfinite(as_float) else default
+    else:
+        result = default
+    if lo is not None:
+        result = max(lo, result)
+    if hi is not None:
+        result = min(hi, result)
+    return result
+
+
+def _str_list(value):
+    """list[str] or []: a non-list (incl. str, which would iterate
+    per-character -- logic poison) and non-str elements degrade."""
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, str)]
+
+
+def _loads_acceptance(value):
+    """Step acceptance column, inner-shape normalized (round 11
+    B3-R1): artifact_shas is list[str] (int/mixed/str/dict poison
+    degraded, never sorted() TypeError in _evaluate); problems
+    list[str], checklist list[dict], review dict -- the dict-inner
+    siblings consumed by _public_step/_settle_review."""
+    parsed = _loads(value, {})
+    out = dict(parsed) if isinstance(parsed, dict) else {}
+    out["artifact_shas"] = _str_list(out.get("artifact_shas"))
+    if "problems" in out:
+        out["problems"] = _str_list(out.get("problems"))
+    if "checklist" in out:
+        checklist = out.get("checklist")
+        out["checklist"] = [dict(item) for item in checklist
+                            if isinstance(item, dict)] \
+            if isinstance(checklist, list) else []
+    if "review" in out and not isinstance(out.get("review"), dict):
+        out["review"] = {}
+    return out
+
+
+def _loads_bindings(value):
+    """Run bindings column as dict[str, str]; inner poison values
+    (dict/int) are dropped instead of reaching approval inserts."""
+    parsed = _loads(value, {})
+    if not isinstance(parsed, dict):
+        return {}
+    return {k: v for k, v in parsed.items()
+            if isinstance(k, str) and isinstance(v, str)}
+
+
+def _normalize_step_def(raw, index):
+    """One workflow step definition, consumer-safe or None.
+
+    Structural poison (not a dict, missing/non-str role or prompt)
+    rejects the whole definition so _run_workflow falls back to the
+    template; field poison with a safe default (on_fail/input_from/
+    retry_max/acceptance/budget_guard shapes) is repaired in place.
+    Legitimate built-in/imported steps pass through unchanged."""
+    if not isinstance(raw, dict):
+        return None
+    role = raw.get("role")
+    prompt = raw.get("prompt_template")
+    if not isinstance(prompt, str) or not prompt.strip():
+        prompt = raw.get("prompt")
+    if not isinstance(role, str) or not role.strip():
+        return None
+    if not isinstance(prompt, str) or not prompt.strip():
+        return None
+    step = dict(raw)
+    step["order"] = index + 1
+    name = raw.get("name")
+    step["name"] = name if isinstance(name, str) and name else f"step-{index + 1}"
+    step["role"] = role.strip()
+    step["prompt_template"] = prompt
+    step["input_from"] = raw.get("input_from") if raw.get("input_from") in INPUT_FROM \
+        else ("user_input" if index == 0 else "previous_artifact")
+    step["on_fail"] = raw.get("on_fail") if raw.get("on_fail") in ON_FAIL else "retry"
+    step["retry_max"] = _safe_int(raw.get("retry_max"), 1, 0, MAX_ATTEMPTS)
+    acceptance = raw.get("acceptance")
+    acceptance = dict(acceptance) if isinstance(acceptance, dict) else {}
+    acceptance["checklist"] = _str_list(acceptance.get("checklist"))
+    if not isinstance(acceptance.get("artifact_required"), bool):
+        acceptance["artifact_required"] = True
+    reviewer = acceptance.get("reviewer")
+    acceptance["reviewer"] = reviewer.strip() \
+        if isinstance(reviewer, str) and reviewer.strip() else None
+    step["acceptance"] = acceptance
+    guard = raw.get("budget_guard")
+    guard = dict(guard) if isinstance(guard, dict) else {}
+    guard["paid"] = bool(guard.get("paid"))
+    task_class = guard.get("task_class")
+    guard["task_class"] = task_class if isinstance(task_class, str) and task_class \
+        else budget_service.TASK_CLASS_NON_ESSENTIAL
+    guard["cost_cents"] = _safe_int(guard.get("cost_cents"), 0, 0, 10 ** 9)
+    step["budget_guard"] = guard
+    if "fixed_text" in raw and not isinstance(raw.get("fixed_text"), str):
+        step["fixed_text"] = ""
+    return step
+
+
+def _normalize_workflow(raw):
+    """Workflow definition snapshot -> consumer-safe copy or None
+    (round 11 B3-R2 single gate for snapshot/template consumers:
+    _run_workflow, get/list_workflows, _roles, run views, advance)."""
+    if not isinstance(raw, dict):
+        return None
+    raw_steps = raw.get("steps")
+    if not isinstance(raw_steps, list) or not raw_steps:
+        return None
+    steps = []
+    for index, raw_step in enumerate(raw_steps):
+        step = _normalize_step_def(raw_step, index)
+        if step is None:
+            return None
+        steps.append(step)
+    out = dict(raw)
+    out["steps"] = steps
+    workflow_id = raw.get("id")
+    out["id"] = workflow_id if isinstance(workflow_id, str) else ""
+    name = raw.get("name")
+    out["name"] = name if isinstance(name, str) and name else (out["id"] or "workflow")
+    out["version"] = _safe_int(raw.get("version"), 1, 1, 10 ** 9)
+    created_by = raw.get("created_by")
+    out["created_by"] = created_by if isinstance(created_by, str) else ""
+    return out
+
+
+def _placeholder_step_def(step):
+    """Degraded step definition for a run view whose definition is
+    unusable and whose template is gone: renders, never crashes."""
+    role = step.get("role") if isinstance(step, dict) else None
+    return {
+        "order": _safe_int(step.get("step_order"), 1, 1, 10 ** 9)
+        if isinstance(step, dict) else 1,
+        "name": step.get("name") if isinstance(step, dict)
+        and isinstance(step.get("name"), str) else "",
+        "role": role if isinstance(role, str) else "",
+        "input_from": "user_input",
+        "prompt_template": "",
+        "acceptance": {"artifact_required": True, "checklist": [],
+                       "reviewer": None},
+        "retry_max": 1,
+        "budget_guard": {"task_class": budget_service.TASK_CLASS_NON_ESSENTIAL,
+                         "cost_cents": 0, "paid": False},
+        "on_fail": "retry",
+        "fixed_text": "",
+    }
 
 
 # --- public views -----------------------------------------------------------
@@ -577,51 +789,65 @@ def _loads(value, default):
 
 def _public_step(step, step_def, bindings):
     reviewer_role = _reviewer_role(step_def)
+    if not isinstance(bindings, dict):
+        bindings = {}
     return {
-        "order": step["step_order"],
-        "name": step["name"],
-        "role": step["role"],
-        "agent_id": step["agent_id"],
+        "order": step.get("step_order"),
+        "name": step.get("name"),
+        "role": step.get("role"),
+        "agent_id": step.get("agent_id"),
         "reviewer_role": reviewer_role,
         "reviewer_agent_id": bindings.get(reviewer_role) if reviewer_role else None,
-        "status": step["status"],
-        "attempt": step["attempt"],
+        "status": step.get("status"),
+        "attempt": _safe_int(step.get("attempt"), 0, 0, 10 ** 9),
         "max_attempts": _max_attempts(step_def),
-        "current_task_id": step["current_task_id"],
-        "task_ids": _loads(step["task_ids"], []),
-        "approval_id": step["approval_id"],
-        "acceptance": _loads(step["acceptance"], {}),
-        "artifacts": _loads(step["artifacts"], []),
-        "failure_reason": step["failure_reason"],
-        "updated_at": step["updated_at"],
+        "current_task_id": step.get("current_task_id"),
+        "task_ids": _loads(step.get("task_ids"), [], str),
+        "approval_id": step.get("approval_id"),
+        "acceptance": _loads_acceptance(step.get("acceptance")),
+        "artifacts": _loads(step.get("artifacts"), [], _is_artifact),
+        "failure_reason": step.get("failure_reason"),
+        "updated_at": step.get("updated_at"),
     }
 
 
 def _public_run(run, steps, workflow):
-    bindings = _loads(run["bindings"], {})
+    bindings = _loads_bindings(run.get("bindings"))
+    workflow = _normalize_workflow(workflow)
+    step_defs = workflow["steps"] if workflow else []
+
+    def step_def_for(step_row):
+        # Round 11 B3-R2: step rows can outnumber/outrange the
+        # definition (empty steps, poisoned step_order); degrade to
+        # a placeholder definition instead of IndexError 500.
+        order = _safe_int(step_row.get("step_order"), 0)
+        if 1 <= order <= len(step_defs):
+            return step_defs[order - 1]
+        return _placeholder_step_def(step_row)
+
     return {
-        "run_id": run["run_id"],
-        "workflow_id": run["workflow_id"],
-        "workflow_version": run["workflow_version"],
-        "workflow_name": workflow["name"] if workflow else run["workflow_id"],
-        "tenant_id": run["tenant_id"],
-        "goal": run["goal"],
-        "status": run["status"],
-        "status_reason": run["status_reason"],
-        "current_step_index": run["current_step_index"],
+        "run_id": run.get("run_id"),
+        "workflow_id": run.get("workflow_id"),
+        "workflow_version": run.get("workflow_version"),
+        "workflow_name": workflow["name"] if workflow else run.get("workflow_id"),
+        "tenant_id": run.get("tenant_id"),
+        "goal": run.get("goal"),
+        "status": run.get("status"),
+        "status_reason": run.get("status_reason"),
+        "current_step_index": run.get("current_step_index"),
         "step_count": len(steps),
         # Spec §2: the run's tasks share group_id = run id, so
         # GET /tasks?group_id=<run_id> lists them.
-        "group_id": run["run_id"],
+        "group_id": run.get("run_id"),
         "agents": bindings,
-        "created_by": run["created_by"],
-        "created_at": run["created_at"],
-        "updated_at": run["updated_at"],
+        "created_by": run.get("created_by"),
+        "created_at": run.get("created_at"),
+        "updated_at": run.get("updated_at"),
         "steps": [
-            _public_step(s, workflow["steps"][s["step_order"] - 1], bindings)
+            _public_step(s, step_def_for(s), bindings)
             for s in steps
         ],
-        "budget": budget_service.get_budget_summary(run["tenant_id"]),
+        "budget": budget_service.get_budget_summary(run.get("tenant_id")),
     }
 
 
@@ -802,10 +1028,13 @@ def advance(run_id):
             return
         workflow = _run_workflow(run)
         steps = db.list_workflow_steps(run_id)
-        index = run["current_step_index"]
-        if workflow is None or index >= len(steps):
+        index = _safe_int(run.get("current_step_index"), -1)
+        if workflow is None or not 0 <= index < len(steps) \
+                or index >= len(workflow["steps"]):
             return
         step = steps[index]
+        if _safe_int(step.get("step_order"), 0) != index + 1:
+            return
         step_def = workflow["steps"][index]
         if step["status"] in (STEP_PENDING, STEP_NEEDS_APPROVAL):
             _try_dispatch(run, workflow, steps, step, step_def)
@@ -847,11 +1076,16 @@ def _stop_run(run, step, status, reason):
 
 def _guard_reason(run, step_def):
     """Why this step may not be dispatched without an approval, or None."""
-    guard = step_def["budget_guard"]
+    guard = step_def.get("budget_guard") if isinstance(step_def, dict) else None
+    guard = guard if isinstance(guard, dict) else {}
     if guard.get("paid"):
         return "付费步骤，派发前需要审批", False
+    task_class = guard.get("task_class")
+    if not isinstance(task_class, str) or not task_class:
+        task_class = budget_service.TASK_CLASS_NON_ESSENTIAL
     if not budget_service.is_allowed(
-        run["tenant_id"], guard["task_class"], cost_cents=guard.get("cost_cents", 0)
+        run["tenant_id"], task_class,
+        cost_cents=_safe_int(guard.get("cost_cents"), 0, 0, 10 ** 9)
     ):
         return "预算已达或将超过限额，派发前需要审批", True
     return None, False
@@ -894,9 +1128,11 @@ def _try_dispatch(run, workflow, steps, step, step_def):
     try:
         task = orchestration.create_task(
             run["tenant_id"], step["agent_id"],
-            f"[工作流] {workflow['name']} · 第 {order}/{len(steps)} 步 {step['name']}",
+            f"[工作流] {workflow.get('name')} · 第 {order}/{len(steps)} 步 {step['name']}",
             created_by_agent_id=None,
-            task_class=step_def["budget_guard"]["task_class"],
+            task_class=(step_def.get("budget_guard") or {}).get("task_class")
+            if isinstance(step_def.get("budget_guard"), dict)
+            else budget_service.TASK_CLASS_NON_ESSENTIAL,
             group_id=run["run_id"],
             body=body,
             client_idempotency_key=key,
@@ -910,7 +1146,7 @@ def _try_dispatch(run, workflow, steps, step, step_def):
         ):
             _stop_run(run, step, RUN_FAILED, reason)
         return
-    task_ids = _loads(step["task_ids"], [])
+    task_ids = _loads(step["task_ids"], [], str)
     if task["task_id"] not in task_ids:
         task_ids.append(task["task_id"])
     if not db.update_workflow_step(
@@ -983,21 +1219,24 @@ def _request_dispatch_approval(run, step, attempt, reason, over_budget):
 def _render_body(run, workflow, steps, step, step_def, attempt):
     order = step["step_order"]
     previous = []
-    if step_def["input_from"] == "previous_artifact" and order > 1:
-        previous = _loads(steps[order - 2]["artifacts"], [])
+    if step_def.get("input_from") == "previous_artifact" and order > 1:
+        previous = _loads(steps[order - 2]["artifacts"], [], _is_artifact)
     previous_text = "\n".join(
         f"- {a['link']} (sha256={a['sha256']}, {a['content_type']}, {a['total_size']} 字节)"
         for a in previous
     ) or "- （无）"
+    fixed_text = step_def.get("fixed_text")
     values = {
         "user_input": run["goal"],
         "previous_artifacts": previous_text,
-        "fixed_text": step_def.get("fixed_text", ""),
+        "fixed_text": fixed_text if isinstance(fixed_text, str) else "",
     }
     # One pass, so text inside the goal is never re-expanded.
-    text = _PLACEHOLDER.sub(lambda m: values[m.group(1)], step_def["prompt_template"])
+    prompt_template = step_def.get("prompt_template")
+    text = _PLACEHOLDER.sub(lambda m: values[m.group(1)],
+                            prompt_template if isinstance(prompt_template, str) else "")
     lines = [
-        f"[工作流「{workflow['name']}」· run {run['run_id']} · 第 {order}/{len(steps)} 步"
+        f"[工作流「{workflow.get('name')}」· run {run['run_id']} · 第 {order}/{len(steps)} 步"
         f"「{step['name']}」· 第 {attempt}/{_max_attempts(step_def)} 次]",
         "",
         text,
@@ -1018,13 +1257,17 @@ def _render_body(run, workflow, steps, step, step_def, attempt):
         '    "checklist": [{"item": "<下列条目原文>", "pass": true, "note": "..."}]}',
         "3. checklist 逐条给出结果：",
     ]
-    lines += [f"   - {item}" for item in step_def["acceptance"]["checklist"]]
+    acceptance = step_def.get("acceptance")
+    checklist = _str_list(acceptance.get("checklist")) \
+        if isinstance(acceptance, dict) else []
+    lines += [f"   - {item}" for item in checklist]
     return "\n".join(lines)
 
 
 def _evaluate(step, step_def, task):
     """Mechanical acceptance of a completed step task (spec §3)."""
-    acceptance = step_def["acceptance"]
+    acceptance = step_def.get("acceptance") if isinstance(step_def, dict) else None
+    acceptance = acceptance if isinstance(acceptance, dict) else {}
     problems = []
     payload = None
     if task.get("report_message_id"):
@@ -1078,14 +1321,16 @@ def _evaluate(step, step_def, task):
         if isinstance(entry, dict) and isinstance(entry.get("item"), str):
             reported[entry["item"]] = entry
     checklist = []
-    for item in acceptance["checklist"]:
+    for item in _str_list(acceptance.get("checklist")):
         entry = reported.get(item)
         passed = isinstance(entry, dict) and entry.get("pass") is True
         note = str(entry.get("note", ""))[:500] if isinstance(entry, dict) else "报告未给出该条结果"
         checklist.append({"item": item, "pass": passed, "note": note})
         if not passed:
             problems.append(f"checklist 未通过：{item}")
-    previous = _loads(step["acceptance"], {}).get("artifact_shas") or []
+    # Round 11 B3-R1: inner list[str] normalization at the one
+    # acceptance gate; sorted(previous) can no longer TypeError.
+    previous = _loads_acceptance(step.get("acceptance"))["artifact_shas"]
     if (
         step["attempt"] > 1 and previous and verified
         and sorted(v["sha256"] for v in verified) == sorted(previous)
@@ -1190,7 +1435,7 @@ def _reject(run, step, step_def, expect, task_id, reason, result, retryable,
     ):
         return False
     stopped = f"失败（已试 {step['attempt']} 次）：{reason}"
-    if retryable and step_def["on_fail"] == "escalate":
+    if retryable and isinstance(step_def, dict) and step_def.get("on_fail") == "escalate":
         approval = approvals_service.request_approval(
             run["tenant_id"], OP_ESCALATE, f"{run['run_id']}:{order}",
             run["created_by"] or run["tenant_id"],
@@ -1220,7 +1465,7 @@ def _request_review(run, step, step_def, task, result, verified):
     # A run created before reviewers existed has no binding for the role:
     # fail closed, the approval then names no agent and only a human
     # authority (tenant admin / operator) can decide it.
-    reviewer_agent_id = _loads(run["bindings"], {}).get(reviewer_role) or None
+    reviewer_agent_id = _loads_bindings(run.get("bindings")).get(reviewer_role) or None
     who = f"复核 Agent {reviewer_agent_id}" if reviewer_agent_id else "未绑定复核 Agent，仅限人工"
     links = "；".join(f"{v['link']} (sha256={v['sha256']})" for v in verified)
     approval = approvals_service.request_approval(
@@ -1276,7 +1521,7 @@ def _settle_review(run, workflow, step, step_def):
     order = step["step_order"]
     expect = {"status": STEP_AWAITING_REVIEW, "approval_id": approval["approval_id"]}
     note = (approval.get("reason") or "")[:500]
-    result = _loads(step["acceptance"], {})
+    result = _loads_acceptance(step.get("acceptance"))
     result["review"] = dict(result.get("review") or {}, status=approval["status"],
                             decided_by=approval["decided_by"], note=note)
     if approval["status"] == "granted":
@@ -1290,7 +1535,7 @@ def _settle_review(run, workflow, step, step_def):
         audit.record(run["tenant_id"], "workflow.step.accepted", run["run_id"], {
             "run_id": run["run_id"], "step_order": order,
             "task_id": step["current_task_id"],
-            "artifacts": [a["artifact_id"] for a in _loads(step["artifacts"], [])],
+            "artifacts": [a["artifact_id"] for a in _loads(step["artifacts"], [], _is_artifact)],
             "review_approval_id": approval["approval_id"],
             "reviewed_by": approval["decided_by"],
             "principal": ENGINE_PRINCIPAL,
@@ -1352,4 +1597,4 @@ def is_designated_reviewer(approval, auth):
     if workflow is None or not 1 <= order <= len(workflow["steps"]):
         return False
     reviewer_role = _reviewer_role(workflow["steps"][order - 1])
-    return bool(reviewer_role) and _loads(run["bindings"], {}).get(reviewer_role) == agent_id
+    return bool(reviewer_role) and _loads_bindings(run.get("bindings")).get(reviewer_role) == agent_id

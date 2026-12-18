@@ -96,11 +96,19 @@ def client():
 
     c = TestClient(app)
     for agent_id in ("console", "g1", "g2", "g3"):
-        r = c.post("/agents", json={"agent_id": agent_id,
-                                    "name": agent_id.upper(),
-                                    "endpoint": f"http://{agent_id}"},
-                   headers=ADMIN)
-        assert r.status_code == 200, r.text
+        if agent_id == "console":
+            # Reserved system sender: seeded directly (F1r).
+            from app.messaging import now_iso
+
+            storage.insert_agent(agent_id, "tenant-a", agent_id,
+                                 f"http://{agent_id}", [],
+                                 "Pending", now_iso())
+        else:
+            r = c.post("/agents", json={"agent_id": agent_id,
+                                        "name": agent_id.upper(),
+                                        "endpoint": f"http://{agent_id}"},
+                       headers=ADMIN)
+            assert r.status_code == 200, r.text
         admit_agent(c, "key-a", agent_id, account_ref=f"wake-{agent_id}")
     return c
 

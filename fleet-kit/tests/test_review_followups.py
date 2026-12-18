@@ -32,7 +32,7 @@ from fastapi.testclient import TestClient
 TENANT_KEYS = {"key-a": "tenant-a", "key-b": "tenant-b"}
 AGENT_KEYS = {
     "key-orch": {"agent_id": "orch", "tenant_id": "tenant-a"},
-    "key-worker": {"agent_id": "worker", "tenant_id": "tenant-a"},
+    "key-worker": {"agent_id": "worker-a", "tenant_id": "tenant-a"},
 }
 ADMIN = {"X-API-Key": "key-a"}
 ADMIN_B = {"X-API-Key": "key-b"}
@@ -69,7 +69,7 @@ def client():
     from app.main import app
 
     c = TestClient(app)
-    for agent_id in ("orch", "worker"):
+    for agent_id in ("orch", "worker-a"):
         r = c.post(
             "/agents",
             json={"agent_id": agent_id, "name": agent_id, "endpoint": f"http://{agent_id}"},
@@ -102,27 +102,27 @@ def _sql(db_path, sql, params=()):
 def test_foreign_tenant_and_agent_keys_cannot_administer_agents(client, fresh_db):
     # Tenant B's admin key: 404 (existence not leaked), nothing changes.
     for action in ("suspend", "approve"):
-        assert client.post(f"/agents/worker/{action}", headers=ADMIN_B).status_code == 404
+        assert client.post(f"/agents/worker-a/{action}", headers=ADMIN_B).status_code == 404
     # Agent keys (even of the same tenant): 403, admin principal required.
     for headers in (ORCH, WORKER):
-        assert client.post("/agents/worker/suspend", headers=headers).status_code == 403
+        assert client.post("/agents/worker-a/suspend", headers=headers).status_code == 403
     # The agent is still Active, its credential still works, its tasks run.
     agents = {a["agent_id"]: a for a in client.get("/agents", headers=ADMIN).json()}
-    assert agents["worker"]["status"] == "Active"
-    task = client.post("/tasks", json={"agent_id": "worker", "title": "still alive"}, headers=ORCH)
+    assert agents["worker-a"]["status"] == "Active"
+    task = client.post("/tasks", json={"agent_id": "worker-a", "title": "still alive"}, headers=ORCH)
     assert task.status_code == 200
     r = client.post(f"/tasks/{task.json()['task_id']}/status", json={"status": "working"}, headers=WORKER)
     assert r.status_code == 200
     # No agent.suspend entry was written for anyone.
     assert _entries(fresh_db, action="agent.suspend") == []
     # The owning tenant admin still can.
-    assert client.post("/agents/worker/suspend", headers=ADMIN).json()["status"] == "Suspended"
+    assert client.post("/agents/worker-a/suspend", headers=ADMIN).json()["status"] == "Suspended"
 
 
 # --- 2/6. idempotency-key reuse and delimiter collision -----------------------
 
 def _task(client):
-    return client.post("/tasks", json={"agent_id": "worker", "title": "idem"}, headers=ORCH).json()["task_id"]
+    return client.post("/tasks", json={"agent_id": "worker-a", "title": "idem"}, headers=ORCH).json()["task_id"]
 
 
 def _send(client, tid, event_type, key, headers=ORCH, sender="orch"):
@@ -145,7 +145,7 @@ def test_retry_with_same_client_key_returns_original_message(client):
     assert _send(client, tid, "note", None)["stored"] is True
     # The same client key is scoped: another event type or sender is new work.
     assert _send(client, tid, "other", "retry-1")["stored"] is True
-    assert _send(client, tid, "note", "retry-1", headers=WORKER, sender="worker")["stored"] is True
+    assert _send(client, tid, "note", "retry-1", headers=WORKER, sender="worker-a")["stored"] is True
     assert len(client.get(f"/tasks/{tid}/messages", headers=ADMIN).json()) == 5
 
 
@@ -184,7 +184,7 @@ def _legacy_message(tid, event_type, key):
         "task_id": tid,
         "tenant_id": "tenant-a",
         "sender_agent_id": "orch",
-        "recipient_agent_id": "worker",
+        "recipient_agent_id": "worker-a",
         "event_type": event_type,
         "payload": {"e": event_type},
         "created_at": now_iso(),

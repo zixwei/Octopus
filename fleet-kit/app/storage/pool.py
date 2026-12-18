@@ -49,6 +49,96 @@ from pathlib import Path
 log = logging.getLogger(__name__)
 
 
+# PR310 F6r-residual phase 2: the ONE storage-layer TEXT-bind
+# sanitizer. Every sqlite call in the Hub goes through this pool
+# wrapper (no other sqlite3.connect in app/), so cleaning bind
+# parameters here covers every table/column/entry path at the
+# shared boundary instead of per-caller cleaning (the pattern
+# rounds 6-8 kept re-FAILing on: approval payloads cleaned, then
+# insert_task / group name / blackboard / audit binds still raw).
+# Lone surrogates -> U+FFFD, valid pairs combine; same degradation
+# as app.messaging.clean_surrogates (reimplemented here so the
+# pool stays import-cycle-free: storage/__init__ imports both).
+def _clean_text(value):
+    if not isinstance(value, str):
+        return value
+    if not any(0xD800 <= ord(ch) <= 0xDFFF for ch in value):
+        return value
+    out = []
+    i = 0
+    while i < len(value):
+        code = ord(value[i])
+        if 0xD800 <= code <= 0xDBFF and i + 1 < len(value) \
+                and 0xDC00 <= ord(value[i + 1]) <= 0xDFFF:
+            out.append(chr(0x10000 + ((code - 0xD800) << 10)
+                           + (ord(value[i + 1]) - 0xDC00)))
+            i += 2
+        elif 0xD800 <= code <= 0xDFFF:
+            out.append("\ufffd")
+            i += 1
+        else:
+            out.append(value[i])
+            i += 1
+    return "".join(out)
+
+
+def _clean_params(parameters):
+    """Clean every str in a bind parameter set (tuple/list/dict).
+    Bytes and non-str scalars pass through untouched."""
+    if isinstance(parameters, dict):
+        return {_clean_text(k): _clean_params(v)
+                for k, v in parameters.items()}
+    if isinstance(parameters, (list, tuple)):
+        cleaned = [_clean_params(v) for v in parameters]
+        return tuple(cleaned) if isinstance(parameters, tuple) else cleaned
+    return _clean_text(parameters)
+
+
+def _tolerant_text_factory(raw: bytes) -> str:
+    """Read tolerance matching list_messages: a stored TEXT value
+    carrying lone-surrogate bytes (CESU-8) or other invalid UTF-8
+    degrades to U+FFFD instead of raising UnicodeDecodeError and
+    500ing every read of that row (tasks.title/failure_reason,
+    group_chats.name, blackboard content, ...)."""
+    try:
+        # CESU-8 surrogate bytes decode to the surrogate code
+        # point, then clean to one U+FFFD (valid pairs combine).
+        return _clean_text(raw.decode("utf-8", "surrogatepass"))
+    except UnicodeDecodeError:
+        return raw.decode("utf-8", "replace")
+
+
+# PR310 round 9: the BLOB storage-class sibling of the TEXT-class
+# fix above. text_factory only fires for TEXT-class values; a TEXT
+# column holding a BLOB-class value (raw sqlite write / pre-fix
+# tooling / bytes bind -- bytes binds pass through _clean_params
+# untouched so legitimate binary is never corrupted on write)
+# reads back as Python bytes and 500s every consumer expecting
+# str (tasks.title, group_chats.name, blackboard content,
+# messages.payload, ...). The row factory is the one read-model
+# materialization point every query passes through, so bytes in
+# text/JSON-expected columns coerce to tolerant text here --
+# field-aware, not blind: the schema's only legitimate BLOB
+# column, artifact_chunks.data, keeps its exact bytes (identified
+# by column name 'data' alongside its 'chunk_id' sibling, so a
+# text column merely named data elsewhere would still clean).
+_LEGIT_BLOB_COLUMNS = frozenset({"data"})
+
+
+def _tolerant_row_factory(cursor, row):
+    if not any(isinstance(v, (bytes, bytearray, memoryview))
+               for v in row):
+        return sqlite3.Row(cursor, row)
+    names = [d[0] for d in cursor.description or ()]
+    legit_blob_row = "chunk_id" in names
+    values = tuple(
+        v if not isinstance(v, (bytes, bytearray, memoryview))
+        or (legit_blob_row and names[i] in _LEGIT_BLOB_COLUMNS)
+        else _tolerant_text_factory(bytes(v))
+        for i, v in enumerate(row))
+    return sqlite3.Row(cursor, values)
+
+
 class PoolExhausted(Exception):
     """No connection became available within the borrow wait budget.
 
@@ -203,7 +293,8 @@ class _Pool:
             check_same_thread=False,
         )
         try:
-            conn.row_factory = sqlite3.Row
+            conn.row_factory = _tolerant_row_factory
+            conn.text_factory = _tolerant_text_factory
             conn.execute(f"PRAGMA busy_timeout = {int(self.cfg.busy_timeout_ms)}")
             conn.execute("PRAGMA wal_autocheckpoint = 1000")
             conn.execute(f"PRAGMA synchronous = {self.cfg.synchronous}")
@@ -387,8 +478,8 @@ class _Pool:
                 with self.cond:
                     self.stats["rollback_on_return_total"] += 1
             conn.isolation_level = ""
-            conn.row_factory = sqlite3.Row
-            conn.text_factory = str
+            conn.row_factory = _tolerant_row_factory
+            conn.text_factory = _tolerant_text_factory
             conn.execute(f"PRAGMA synchronous = {self.cfg.synchronous}")
             dbs = conn.execute("PRAGMA database_list").fetchall()
             # "temp" appears once the temp schema is touched (our own
@@ -514,7 +605,8 @@ class _Cursor:
         self._check()
         self._owner._note_sql(sql)
         try:
-            self._cursor.execute(sql, parameters)
+            self._cursor.execute(
+                _clean_text(sql), _clean_params(parameters))
         except sqlite3.OperationalError as exc:
             self._owner._note_error(exc)
             raise
@@ -523,7 +615,8 @@ class _Cursor:
     def executemany(self, sql, seq):
         self._check()
         try:
-            self._cursor.executemany(sql, seq)
+            self._cursor.executemany(
+                _clean_text(sql), [_clean_params(row) for row in seq])
         except sqlite3.OperationalError as exc:
             self._owner._note_error(exc)
             raise
@@ -696,7 +789,8 @@ class PooledConnection:
         conn = self._check()
         self._note_sql(sql)
         try:
-            return self._wrap_cursor(conn.execute(sql, parameters))
+            return self._wrap_cursor(
+                conn.execute(_clean_text(sql), _clean_params(parameters)))
         except sqlite3.OperationalError as exc:
             self._note_error(exc)
             raise
@@ -704,7 +798,8 @@ class PooledConnection:
     def executemany(self, sql, seq):
         conn = self._check()
         try:
-            return self._wrap_cursor(conn.executemany(sql, seq))
+            return self._wrap_cursor(conn.executemany(
+                _clean_text(sql), [_clean_params(row) for row in seq]))
         except sqlite3.OperationalError as exc:
             self._note_error(exc)
             raise
@@ -719,7 +814,8 @@ class PooledConnection:
                 "executescript inside a transaction is forbidden on "
                 "pooled connections (implicit commit)")
         try:
-            return self._wrap_cursor(conn.executescript(script))
+            return self._wrap_cursor(
+                conn.executescript(_clean_text(script)))
         except sqlite3.OperationalError as exc:
             self._note_error(exc)
             raise

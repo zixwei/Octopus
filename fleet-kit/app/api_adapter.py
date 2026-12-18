@@ -46,6 +46,7 @@ from datetime import datetime, timezone
 import logging
 
 from app import native_agents, secret_vault, storage
+from app.messaging import loads_stored_json
 from app.messaging.bus import bus
 
 logger = logging.getLogger("agent_fleet_hub.adapter")
@@ -235,7 +236,7 @@ def _public_adapter(row):
         # row's own column is legacy storage, never read back.
         "capabilities": storage.capability_names_map(
             row["tenant_id"]).get(row["agent_id"], []),
-        "permissions": json.loads(row["permissions"] or "[]"),
+        "permissions": loads_stored_json(row["permissions"], [], str),
         "instructions": row["instructions"],
         "memory_summary": row["memory_summary"],
         "task_context": row["task_context"],
@@ -537,11 +538,11 @@ def _public_run(row):
         "status": row["status"],
         "result": row["result"],
         "error": row["error"],
-        "usage": json.loads(row["usage"] or "{}"),
+        "usage": loads_stored_json(row["usage"], {}),
         "cost_entry_id": row["cost_entry_id"],
         "cost_cents": row["cost_cents"],
-        "identity_memory_ids": json.loads(
-            row["identity_memory_ids"] or "[]"),
+        "identity_memory_ids": loads_stored_json(
+            row["identity_memory_ids"], [], str),
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
         "delivered_at": row["delivered_at"],

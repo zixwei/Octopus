@@ -45,8 +45,8 @@ def fresh_db(tmp_path, monkeypatch):
             hash_key_map(
                 {
                     "agent-key-orch": {"agent_id": "orch", "tenant_id": "tenant-a"},
-                    "agent-key-worker": {
-                        "agent_id": "worker",
+                    "agent-key-worker-a": {
+                        "agent_id": "worker-a",
                         "tenant_id": "tenant-a",
                     },
                     "agent-key-helper": {
@@ -102,17 +102,17 @@ def _task(agent_id, title=None, task_class=None):
 
 def test_batch_creates_three_tasks_with_one_shared_group_id(fresh_db):
     client = fresh_db
-    _register_agents(client, ["worker", "helper", "agent-c"])
+    _register_agents(client, ["worker-a", "helper", "agent-c"])
     r = _batch(
         client,
-        [_task("worker"), _task("helper"), _task("agent-c")],
+        [_task("worker-a"), _task("helper"), _task("agent-c")],
         group_id="group-1",
     )
     assert r.status_code == 200, r.text
     data = r.json()
     assert data["group_id"] == "group-1"
     assert len(data["tasks"]) == 3
-    assert [t["agent_id"] for t in data["tasks"]] == ["worker", "helper", "agent-c"]
+    assert [t["agent_id"] for t in data["tasks"]] == ["worker-a", "helper", "agent-c"]
     assert all(t["status"] == "submitted" for t in data["tasks"])
     assert all(t["group_id"] == "group-1" for t in data["tasks"])
     assert len({t["task_id"] for t in data["tasks"]}) == 3
@@ -121,8 +121,8 @@ def test_batch_creates_three_tasks_with_one_shared_group_id(fresh_db):
 
 def test_client_supplied_group_id_is_honored(fresh_db):
     client = fresh_db
-    _register_agents(client, ["worker"])
-    r = _batch(client, [_task("worker")], group_id="my-group")
+    _register_agents(client, ["worker-a"])
+    r = _batch(client, [_task("worker-a")], group_id="my-group")
     assert r.status_code == 200, r.text
     assert r.json()["group_id"] == "my-group"
     assert r.json()["tasks"][0]["group_id"] == "my-group"
@@ -130,8 +130,8 @@ def test_client_supplied_group_id_is_honored(fresh_db):
 
 def test_server_generates_group_id_when_absent(fresh_db):
     client = fresh_db
-    _register_agents(client, ["worker"])
-    r = _batch(client, [_task("worker")])
+    _register_agents(client, ["worker-a"])
+    r = _batch(client, [_task("worker-a")])
     assert r.status_code == 200, r.text
     assert isinstance(r.json()["group_id"], str)
     assert r.json()["group_id"] != ""
@@ -140,12 +140,12 @@ def test_server_generates_group_id_when_absent(fresh_db):
 
 def test_get_tasks_by_group_id_returns_only_batch_in_order(fresh_db):
     client = fresh_db
-    _register_agents(client, ["worker", "helper", "agent-c"])
+    _register_agents(client, ["worker-a", "helper", "agent-c"])
     r1 = _batch(
-        client, [_task("worker", "a1"), _task("helper", "a2")], group_id="group-a"
+        client, [_task("worker-a", "a1"), _task("helper", "a2")], group_id="group-a"
     )
     r2 = _batch(
-        client, [_task("agent-c", "b1"), _task("worker", "b2")], group_id="group-b"
+        client, [_task("agent-c", "b1"), _task("worker-a", "b2")], group_id="group-b"
     )
     assert r1.status_code == 200 and r2.status_code == 200
     got_a = client.get(
@@ -163,8 +163,8 @@ def test_get_tasks_by_group_id_returns_only_batch_in_order(fresh_db):
 
 def test_group_isolation_across_tenants(fresh_db):
     client = fresh_db
-    _register_agents(client, ["worker", "helper"])
-    r = _batch(client, [_task("worker"), _task("helper")], group_id="group-1")
+    _register_agents(client, ["worker-a", "helper"])
+    r = _batch(client, [_task("worker-a"), _task("helper")], group_id="group-1")
     assert r.status_code == 200, r.text
     got = client.get(
         "/tasks", params={"group_id": "group-1"}, headers=_tenant_b_headers()
@@ -177,13 +177,13 @@ def test_agent_creator_can_dispatch_off_403_nothing_created(fresh_db):
     # #qsbm6z: the old AI_FLEET_TASK_DELEGATION whitelist no longer
     # gates same-tenant dispatch; the owner's can_dispatch switch does.
     client = fresh_db
-    _register_agents(client, ["orch", "worker", "helper"])
+    _register_agents(client, ["orch", "worker-a", "helper"])
     r = client.patch("/agents/orch", headers=_tenant_headers(),
                      json={"can_dispatch": False})
     assert r.status_code == 200, r.text
     r = _batch(
         client,
-        [_task("worker"), _task("helper")],
+        [_task("worker-a"), _task("helper")],
         headers=_agent_headers("orch"),
         group_id="group-deny",
     )
@@ -193,10 +193,10 @@ def test_agent_creator_can_dispatch_off_403_nothing_created(fresh_db):
 
 def test_unknown_assignee_400_nothing_created(fresh_db):
     client = fresh_db
-    _register_agents(client, ["worker"])
+    _register_agents(client, ["worker-a"])
     r = _batch(
         client,
-        [_task("worker"), _task("ghost")],
+        [_task("worker-a"), _task("ghost")],
         group_id="group-ghost",
     )
     assert r.status_code == 400, r.text
@@ -205,10 +205,10 @@ def test_unknown_assignee_400_nothing_created(fresh_db):
 
 def test_invalid_task_class_400_nothing_created(fresh_db):
     client = fresh_db
-    _register_agents(client, ["worker", "helper"])
+    _register_agents(client, ["worker-a", "helper"])
     r = _batch(
         client,
-        [_task("worker"), _task("helper", task_class="BOGUS")],
+        [_task("worker-a"), _task("helper", task_class="BOGUS")],
         group_id="group-bad-class",
     )
     assert r.status_code == 400, r.text
@@ -217,9 +217,9 @@ def test_invalid_task_class_400_nothing_created(fresh_db):
 
 def test_single_create_unchanged_and_unfiltered_lists_all(fresh_db):
     client = fresh_db
-    _register_agents(client, ["worker", "helper"])
+    _register_agents(client, ["worker-a", "helper"])
     r = client.post(
-        "/tasks", json=_task("worker", "single"), headers=_tenant_headers()
+        "/tasks", json=_task("worker-a", "single"), headers=_tenant_headers()
     )
     assert r.status_code == 200, r.text
     assert r.json()["group_id"] is None
@@ -231,11 +231,11 @@ def test_single_create_unchanged_and_unfiltered_lists_all(fresh_db):
 
 def test_parallel_non_interference_status_and_messages(fresh_db):
     client = fresh_db
-    _register_agents(client, ["worker", "helper"])
-    r = _batch(client, [_task("worker"), _task("helper")], group_id="group-par")
+    _register_agents(client, ["worker-a", "helper"])
+    r = _batch(client, [_task("worker-a"), _task("helper")], group_id="group-par")
     assert r.status_code == 200, r.text
     task_a, task_b = r.json()["tasks"]
-    for task, agent in ((task_a, "worker"), (task_b, "helper")):
+    for task, agent in ((task_a, "worker-a"), (task_b, "helper")):
         resp = client.post(
             f"/tasks/{task['task_id']}/status",
             json={"status": "working"},
@@ -246,14 +246,14 @@ def test_parallel_non_interference_status_and_messages(fresh_db):
     resp = client.post(
         f"/tasks/{task_a['task_id']}/status",
         json={"status": "completed"},
-        headers=_agent_headers("worker"),
+        headers=_agent_headers("worker-a"),
     )
     assert resp.status_code == 200, resp.text
     assert resp.json()["status"] == "completed"
     listed = {t["task_id"]: t for t in client.get("/tasks", headers=_tenant_headers()).json()}
     assert listed[task_a["task_id"]]["status"] == "completed"
     assert listed[task_b["task_id"]]["status"] == "working"
-    for task, agent in ((task_a, "worker"), (task_b, "helper")):
+    for task, agent in ((task_a, "worker-a"), (task_b, "helper")):
         resp = client.post(
             f"/tasks/{task['task_id']}/messages",
             json={
@@ -273,7 +273,7 @@ def test_parallel_non_interference_status_and_messages(fresh_db):
     assert msgs_a.status_code == 200 and msgs_b.status_code == 200
     assert len(msgs_a.json()) == 1
     assert len(msgs_b.json()) == 1
-    assert msgs_a.json()[0]["sender_agent_id"] == "worker"
+    assert msgs_a.json()[0]["sender_agent_id"] == "worker-a"
     assert msgs_b.json()[0]["sender_agent_id"] == "helper"
     resp = client.post(
         f"/tasks/{task_b['task_id']}/status",
@@ -293,8 +293,8 @@ def test_batch_empty_tasks_422(fresh_db):
 
 def test_unknown_group_id_returns_empty_list(fresh_db):
     client = fresh_db
-    _register_agents(client, ["worker"])
-    r = _batch(client, [_task("worker")], group_id="group-1")
+    _register_agents(client, ["worker-a"])
+    r = _batch(client, [_task("worker-a")], group_id="group-1")
     assert r.status_code == 200, r.text
     got = client.get(
         "/tasks", params={"group_id": "no-such-group"}, headers=_tenant_headers()

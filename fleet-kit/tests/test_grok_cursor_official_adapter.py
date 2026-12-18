@@ -55,12 +55,21 @@ def hub(tmp_path, monkeypatch):
             ("grok", "Grok", "Grok"),
             ("cursor", "Cursor", "Cursor"),
         ):
-            r = client.post(
-                "/agents", headers=ADMIN,
-                json={"agent_id": aid, "name": name,
-                      "endpoint": f"http://{aid}"},
-            )
-            assert r.status_code == 200, r.text
+            if aid == "console":
+                # Reserved system sender: seeded directly, never
+                # minted via POST /agents (F1r).
+                from app.messaging import now_iso
+
+                storage.insert_agent(aid, "tenant-a", name,
+                                     f"http://{aid}", [], "Pending",
+                                     now_iso())
+            else:
+                r = client.post(
+                    "/agents", headers=ADMIN,
+                    json={"agent_id": aid, "name": name,
+                          "endpoint": f"http://{aid}"},
+                )
+                assert r.status_code == 200, r.text
             admit_agent(client, "tkey-a", aid, account_ref=f"vendor-{aid}")
             with storage.connect() as conn:
                 conn.execute(

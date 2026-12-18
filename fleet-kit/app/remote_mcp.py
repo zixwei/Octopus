@@ -31,6 +31,7 @@ from app import runners as runner_service
 from app import storage as db
 from app import wake_notify
 from app.identity import require_api_key
+from app.messaging import loads_stored_json
 from app.messaging.bus import bus
 from app import orchestration as orchestrator
 from app import registry
@@ -876,7 +877,9 @@ def _call_tool(name: str, args: dict, auth: dict, policy_ctx: dict | None = None
             {
                 "seq": r["tenant_seq"],
                 "event_type": r["event_type"],
-                "envelope": json.loads(r["envelope_json"]),
+                "envelope": mcp_policy.clean_surrogates_deep(
+                    loads_stored_json(r["envelope_json"],
+                    {"_unparseable_envelope": True})),
             }
             for r in rows
         ]

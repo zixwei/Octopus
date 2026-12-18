@@ -14,6 +14,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from app import config
+from app.messaging import (clean_surrogates, clean_surrogates_deep,
+                           loads_stored_json)
 from app.storage import job_queue  # noqa: F401  (P2 split)
 from app.storage import pool as _pool
 from app.storage.pool import (  # noqa: F401  (re-exported for callers/tests)
@@ -1485,10 +1487,7 @@ def init_db() -> None:
                     (a["tenant_id"], a["agent_id"])).fetchone()["n"]
                 if have:
                     continue
-                try:
-                    caps = json.loads(a["capabilities"] or "[]")
-                except ValueError:
-                    caps = []
+                caps = loads_stored_json(a["capabilities"], [], str)
                 for cap in caps if isinstance(caps, list) else []:
                     cap = str(cap).strip()
                     if cap:
@@ -2805,7 +2804,15 @@ def set_task_status_atomic(
     payload shape. A retry (failed -> submitted) clears the reason and
     counts the attempt in the same UPDATE as well (S1C12 semantics
     unchanged). Fields are omitted, never null placeholders.
+    F6r-residual: reason is surrogate-cleaned before the bind, so a
+    granted cancel/return cannot fail on the codec and burn its grant.
     """
+    reason = clean_surrogates(reason)
+    acting_agent_id = clean_surrogates(acting_agent_id)
+    task_id = clean_surrogates(task_id)
+    from_status = clean_surrogates(from_status)
+    to_status = clean_surrogates(to_status)
+    updated_at = clean_surrogates(updated_at)
     with connect() as conn:
         if to_status in ("failed", "cancelled"):
             # #qsbm6z: a returned dispatch lands as cancelled with the
@@ -2990,11 +2997,9 @@ def _parse_audit_detail(raw):
     text is never echoed back (it could carry a hidden file id).
     Chain verification re-hashes the marker, so such a row simply
     fails verification instead of crashing it."""
-    try:
-        detail = json.loads(raw)
-    except (TypeError, ValueError):
-        return {"_unparseable_detail": True}
-    return detail if isinstance(detail, dict) else {"_unparseable_detail": True}
+    # Round 10 B1: the loader deep-cleans "\ud800" escapes itself;
+    # chain verify then honestly fails that row instead of crashing.
+    return loads_stored_json(raw, {"_unparseable_detail": True})
 
 
 def get_audit_entry(seq):
@@ -3055,6 +3060,10 @@ def _insert_message_row(conn, envelope):
     connection (no commit). Shared by insert_message and the atomic
     dispatch path in insert_task, so both write the same row shape.
     Raises sqlite3.IntegrityError on a duplicate idempotency key."""
+    # Normalization layer: direct/republish callers bypassing
+    # build_envelope still cannot persist a raw surrogate; cleaning
+    # in place keeps the caller's returned message renderable.
+    envelope.update(clean_surrogates_deep(envelope))
     conn.execute(
         "INSERT INTO messages (idempotency_key, message_id, event_id, task_id, tenant_id, sender_agent_id, recipient_agent_id, event_type, payload, created_at, context_id, correlation_id, trace_id, protocol, protocol_version) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (
@@ -3208,7 +3217,7 @@ def get_task(task_id):
         row = conn.execute(
             "SELECT * FROM tasks WHERE task_id = ?", (task_id,)
         ).fetchone()
-    return dict(row) if row else None
+    return clean_surrogates_deep(dict(row)) if row else None
 
 
 def set_task_status(task_id, status, updated_at):
@@ -3278,7 +3287,7 @@ def list_tasks(tenant_id=None, group_id=None, participant_agent_id=None, project
             f"SELECT * FROM tasks{where} ORDER BY created_at",
             tuple(params),
         ).fetchall()
-    return [dict(r) for r in rows]
+    return [clean_surrogates_deep(dict(r)) for r in rows]
 
 
 # --- Workflow v0.1 (workflow-spec-v0.1) ---
@@ -3472,7 +3481,8 @@ GROUP_CHAT_COLUMNS = ("name", "status", "pinned_at", "deleted_at")
 
 
 def _group_chat_row(row):
-    return dict(row) if row else None
+    # F6r phase 2 read tolerance (stored-poison name etc.).
+    return clean_surrogates_deep(dict(row)) if row else None
 
 
 def _group_message_row(row):
@@ -3480,9 +3490,10 @@ def _group_message_row(row):
         return None
     d = dict(row)
     d.setdefault("sender_agent_id", None)
-    d["mentions"] = json.loads(d["mentions"]) if d["mentions"] else None
-    d["deliveries"] = json.loads(d["deliveries"]) if d["deliveries"] else []
-    return d
+    d["mentions"] = loads_stored_json(d["mentions"], None, str)
+    d["deliveries"] = loads_stored_json(d["deliveries"], [], dict)
+    # Stored poison in JSON columns revives on loads; degrade on read.
+    return clean_surrogates_deep(d)
 
 
 def insert_group_chat(chat, member_ids, envelope):
@@ -3541,7 +3552,7 @@ def list_group_chats(tenant_id):
             "SELECT * FROM group_chats WHERE tenant_id = ? AND status = 'active' ORDER BY created_at, rowid",
             (tenant_id,),
         ).fetchall()
-    return [dict(r) for r in rows]
+    return [clean_surrogates_deep(dict(r)) for r in rows]
 
 
 def update_group_chat(chat_id, changes, event_type, envelope):
@@ -3664,6 +3675,7 @@ def insert_group_message(row, envelope):
     """Insert a group message (with its delivery plan) and its group.message
     event in one transaction. Returns (group_message_id, stored): a
     (chat_id, client_idempotency_key) already taken writes nothing."""
+    row.update(clean_surrogates_deep(row))
     with connect() as conn:
         try:
             conn.execute(
@@ -3703,7 +3715,8 @@ def get_group_message_by_key(chat_id, client_idempotency_key):
     with connect() as conn:
         row = conn.execute(
             "SELECT * FROM group_messages WHERE chat_id = ? AND client_idempotency_key = ?",
-            (chat_id, client_idempotency_key),
+            (clean_surrogates(chat_id),
+             clean_surrogates(client_idempotency_key)),
         ).fetchone()
     return _group_message_row(row)
 
@@ -3723,7 +3736,8 @@ def update_group_message_deliveries(group_message_id, deliveries):
     with connect() as conn:
         conn.execute(
             "UPDATE group_messages SET deliveries = ? WHERE group_message_id = ?",
-            (json.dumps(deliveries), group_message_id),
+            (json.dumps(clean_surrogates_deep(deliveries)),
+             clean_surrogates(group_message_id)),
         )
         conn.commit()
 
@@ -3830,8 +3844,12 @@ def insert_ledger_in_txn(conn, *, tenant_id, task_id, event_type, actor="",
         "INSERT OR IGNORE INTO task_ledger "
         "(tenant_id, task_id, event_type, actor, recipient, detail_json, "
         "idempotency_key, created_at) VALUES (?,?,?,?,?,?,?,?)",
-        (tenant_id, task_id, event_type, actor or "", recipient or "",
-         json.dumps(detail or {}, ensure_ascii=False), idempotency_key,
+        (clean_surrogates(tenant_id), clean_surrogates(task_id),
+         clean_surrogates(event_type),
+         clean_surrogates(actor or ""), clean_surrogates(recipient or ""),
+         json.dumps(clean_surrogates_deep(detail or {}),
+                    ensure_ascii=False),
+         clean_surrogates(idempotency_key),
          created_at or _ledger_now()),
     )
     return cur.rowcount > 0
@@ -3857,14 +3875,17 @@ def list_task_ledger(tenant_id, task_id, limit=500):
     out = []
     for r in rows:
         d = dict(r)
-        d["detail"] = json.loads(d.pop("detail_json") or "{}")
+        d["detail"] = clean_surrogates_deep(
+            loads_stored_json(d.pop("detail_json"),
+                              {"_unparseable_detail": True}))
         d.pop("idempotency_key", None)
-        out.append(d)
+        out.append(clean_surrogates_deep(d))
     return out
 
 
 def delivery_id_for(tenant_id, kind, ref_id, recipient_agent_id):
-    raw = f"{tenant_id}|{kind}|{ref_id}|{recipient_agent_id}".encode()
+    raw = clean_surrogates(
+        f"{tenant_id}|{kind}|{ref_id}|{recipient_agent_id}").encode()
     return "dlv-" + hashlib.sha256(raw).hexdigest()[:32]
 
 
@@ -4112,6 +4133,11 @@ def insert_hub_event(conn, *, tenant_id, task_id, event_type, envelope) -> int:
     tenant_seq) constraint backs the allocation up. Returns the new
     tenant_seq.
     """
+    tenant_id = clean_surrogates(tenant_id)
+    task_id = clean_surrogates(task_id)
+    event_type = clean_surrogates(event_type)
+    if isinstance(envelope, dict):
+        envelope.update(clean_surrogates_deep(envelope))
     row = conn.execute(
         "INSERT INTO tenant_cursors (tenant_id, last_tenant_seq) VALUES (?, 1) "
         "ON CONFLICT(tenant_id) DO UPDATE SET last_tenant_seq = last_tenant_seq + 1 "
@@ -4128,7 +4154,7 @@ def insert_hub_event(conn, *, tenant_id, task_id, event_type, envelope) -> int:
             tenant_id,
             task_id,
             event_type,
-            json.dumps(envelope),
+            json.dumps(clean_surrogates_deep(envelope)),
             envelope.get("created_at") or now_iso(),
             tenant_seq,
         ),
@@ -4248,6 +4274,7 @@ def insert_message(envelope):
     message_id) and False is returned, so the caller fetches that row."""
     from app.messaging import legacy_form_of_key
 
+    envelope.update(clean_surrogates_deep(envelope))
     key = envelope["idempotency_key"]
     legacy = legacy_form_of_key(key)
     with connect() as conn:
@@ -4318,8 +4345,10 @@ def get_message_by_key(idempotency_key):
             ).fetchone()
     if not row:
         return None
-    d = dict(row)
-    d["payload"] = _sanitize_nonfinite(json.loads(d["payload"]))
+    d = clean_surrogates_deep(dict(row))
+    d["payload"] = _sanitize_nonfinite(
+            clean_surrogates_deep(loads_stored_json(
+                d["payload"], {"_unparseable_payload": True})))
     return d
 
 
@@ -4331,8 +4360,10 @@ def get_message_by_id(message_id):
         ).fetchone()
     if not row:
         return None
-    d = dict(row)
-    d["payload"] = _sanitize_nonfinite(json.loads(d["payload"]))
+    d = clean_surrogates_deep(dict(row))
+    d["payload"] = _sanitize_nonfinite(
+            clean_surrogates_deep(loads_stored_json(
+                d["payload"], {"_unparseable_payload": True})))
     return d
 
 
@@ -4391,8 +4422,13 @@ def list_messages(task_id):
     first_at = None
     agent_steps = 0
     for r in rows:
-        d = dict(r)
-        d["payload"] = _sanitize_nonfinite(json.loads(d["payload"]))
+        # F6r-residual: tolerate already-stored poison (a surrogate
+        # message persisted before this fix) instead of 500ing the
+        # whole list on render.
+        d = clean_surrogates_deep(dict(r))
+        d["payload"] = _sanitize_nonfinite(
+            clean_surrogates_deep(loads_stored_json(
+                d["payload"], {"_unparseable_payload": True})))
         # Delivery receipt, if the recipient has confirmed receipt.
         d["receipt"] = get_receipt(d["message_id"])
         # Reply meta for the bubble footer (owner 2026-12-14: steps /
@@ -4794,7 +4830,7 @@ def list_budget_events(tenant_id, limit=100):
     out = []
     for r in rows:
         d = dict(r)
-        d["detail"] = json.loads(d["detail"]) if d["detail"] else {}
+        d["detail"] = loads_stored_json(d["detail"], {})
         out.append(d)
     return out
 
@@ -4988,7 +5024,7 @@ def get_webhook_key(kid):
     if row is None:
         return None
     d = dict(row)
-    d["public_key_jwk"] = json.loads(d["public_key_jwk"])
+    d["public_key_jwk"] = loads_stored_json(d["public_key_jwk"], {})
     return d
 
 
@@ -5014,7 +5050,7 @@ def list_webhook_keys(tenant_id):
     out = []
     for row in rows:
         d = dict(row)
-        d["public_key_jwk"] = json.loads(d["public_key_jwk"])
+        d["public_key_jwk"] = loads_stored_json(d["public_key_jwk"], {})
         out.append(d)
     return out
 
@@ -5100,7 +5136,7 @@ def get_agent_card_key(kid):
     if row is None:
         return None
     key = dict(row)
-    key["public_key_jwk"] = json.loads(key["public_key_jwk"])
+    key["public_key_jwk"] = loads_stored_json(key["public_key_jwk"], {})
     return key
 
 
@@ -5127,7 +5163,7 @@ def list_agent_card_keys(tenant_id, agent_id):
     out = []
     for row in rows:
         key = dict(row)
-        key["public_key_jwk"] = json.loads(key["public_key_jwk"])
+        key["public_key_jwk"] = loads_stored_json(key["public_key_jwk"], {})
         out.append(key)
     return out
 
@@ -5171,7 +5207,7 @@ def get_agent_card(agent_id):
     if row is None:
         return None
     card = dict(row)
-    card["card_json"] = json.loads(card["card_json"])
+    card["card_json"] = loads_stored_json(card["card_json"], {})
     card["card"] = card["card_json"]
     return card
 
@@ -5567,15 +5603,23 @@ def redeem_connect_code(code_hash, agent_key_hash, now_iso, now_dt,
         import re as _re
         slug = _re.sub(r"[^a-z0-9._-]+", "-", self_name.lower()).strip("-._")
         slug = slug[:64].strip("-._")
-        if self_name and not row["name"] and slug in (
-                "console", "orchestrator", "worker"):
+        # Reserved: system actors + principal tokens (user/owner/lead/
+        # sweeper, octopus.fleet.constants.RESERVED_AGENT_IDS; F1).
+        reserved_ids = ("console", "orchestrator", "worker",
+                        "user", "owner", "lead", "sweeper")
+        if agent_id and agent_id.strip().lower() in reserved_ids:
+            # Owner-prefilled reserved id (legacy code row): refuse
+            # without spending the code.
+            conn.rollback()
+            return "invalid_name", None
+        if self_name and not row["name"] and slug in reserved_ids:
             # Reserved system role: a self-reported display name must
             # not claim it, whether or not the owner prefilled an
             # agent_id (owner-prefilled name wins and is unaffected).
             conn.rollback()
             return "invalid_name", None
         if not agent_id:
-            if slug and slug not in ("console", "orchestrator", "worker"):
+            if slug and slug not in reserved_ids:
                 agent_id = slug
                 self_derived = True
             else:
@@ -5632,10 +5676,7 @@ def redeem_connect_code(code_hash, agent_key_hash, now_iso, now_dt,
                 (agent_id, tenant_id, name, "remote-agent",
                  row["capabilities"], "Active", now_iso, self_product),
             )
-            try:
-                _caps = json.loads(row["capabilities"] or "[]")
-            except ValueError:
-                _caps = []
+            _caps = loads_stored_json(row["capabilities"], [], str)
             _replace_capabilities_in_txn(
                 conn, tenant_id, agent_id,
                 [(str(c).strip(), "secondary", "")
@@ -5666,8 +5707,8 @@ def redeem_connect_code(code_hash, agent_key_hash, now_iso, now_dt,
                     " WHERE subscription_id=?",
                     (valid["subscription_id"],),
                 )
-            ref = hashlib.sha256(
-                f"{tenant_id}:{agent_id}:connect-code".encode()
+            ref = hashlib.sha256(clean_surrogates(
+                f"{tenant_id}:{agent_id}:connect-code").encode()
             ).hexdigest()
             # A released/expired row may already hold this ref; the unique
             # index only covers status='valid', so reuse is safe unless
@@ -6805,10 +6846,8 @@ def touch_agent_runner(
 
 def _handoff_row_to_dict(row) -> dict:
     d = dict(row)
-    try:
-        d["artifacts"] = json.loads(d.pop("artifacts_json", "[]") or "[]")
-    except Exception:
-        d["artifacts"] = []
+    d["artifacts"] = loads_stored_json(
+        d.pop("artifacts_json", "[]"), [], str)
     return d
 
 
@@ -6956,11 +6995,9 @@ def inbox_mark_unread(tenant_id, agent_id, reader="console", message_id=None):
 def _blackboard_row_to_dict(row) -> dict:
     d = dict(row)
     d["pinned"] = bool(d.get("pinned", 0))
-    try:
-        d["mentions"] = json.loads(d.pop("mentions_json", "[]") or "[]")
-    except Exception:
-        d["mentions"] = []
-    return d
+    d["mentions"] = loads_stored_json(
+        d.pop("mentions_json", "[]"), [], str)
+    return clean_surrogates_deep(d)
 
 
 def get_blackboard_post(tenant_id: str, post_id: str) -> dict | None:
@@ -7025,7 +7062,7 @@ def list_active_tasks(
             "ORDER BY updated_at DESC, created_at DESC LIMIT ?",
             tuple(params),
         ).fetchall()
-    return [dict(r) for r in rows]
+    return [clean_surrogates_deep(dict(r)) for r in rows]
 
 
 def set_task_project(tenant_id: str, task_id: str, project_id: str | None) -> bool:

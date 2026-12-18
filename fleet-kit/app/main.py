@@ -260,10 +260,11 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request
-from fastapi.exceptions import RequestValidationError
+from fastapi.encoders import jsonable_encoder
 from fastapi.exception_handlers import http_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
-from pydantic import BaseModel, Field, StrictBool
+from pydantic import BaseModel, Field, StrictBool, field_validator
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.routing import Match
@@ -291,6 +292,7 @@ from app import connectors
 from app import approvals as approvals_service
 from app import mcp_policy
 from app import policy_gate
+from app.messaging import loads_stored_json
 from app.messaging.bus import bus
 from app import orchestration
 from app import storage as db
@@ -316,6 +318,7 @@ from app import skill_installs as skill_install_service
 from app import github_link as github_service
 from app import wake_notify
 from octopus.fleet import FleetError  # importable via app._p0_path (imported by app.fleet)
+from octopus.fleet.constants import RESERVED_AGENT_IDS
 
 app = FastAPI(title="Octopus Hub", version="1.0.0-fleet-kit")
 
@@ -619,6 +622,9 @@ def _write_denial(request: Request, exc: HTTPException) -> None:
 async def audited_http_exception_handler(request: Request, exc: StarletteHTTPException):
     if isinstance(exc, HTTPException) and exc.status_code in AUDITED_DENIALS:
         await run_in_threadpool(_record_denial, request, exc)
+    # F6r-residual: a detail echoing caller text must never 500 the
+    # render on a lone surrogate.
+    exc.detail = mcp_policy.clean_surrogates_deep(exc.detail)
     return await http_exception_handler(request, exc)
 
 
@@ -641,8 +647,15 @@ def _json_safe(value):
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(request: Request,
                                        exc: RequestValidationError):
-    return JSONResponse(status_code=422,
-                        content={"detail": _json_safe(exc.errors())})
+    # F6r-residual: constrained str fields reject lone surrogates
+    # (string_unicode) and the default handler echoes the raw input,
+    # so rendering the 422 itself 500d. Degrade the echoed input
+    # (surrogates -> U+FFFD, non-finite floats -> text).
+    return JSONResponse(
+        status_code=422,
+        content={"detail": mcp_policy.clean_surrogates_deep(
+            _json_safe(jsonable_encoder(exc.errors())))},
+    )
 
 
 @app.exception_handler(db.PoolExhausted)
@@ -698,12 +711,18 @@ class AgentIn(BaseModel):
 
 @app.post("/agents")
 def create_agent(body: AgentIn, auth=Depends(require_tenant_auth)):
+    # F1/F1r: reserved ids (console/orchestrator/worker system senders +
+    # user/owner/lead/sweeper principal tokens) name a system/caller
+    # kind, never an agent; registering one (console above all) would
+    # hand an external agent the system-sender identity.
+    if body.agent_id.strip().lower() in RESERVED_AGENT_IDS:
+        raise HTTPException(status_code=400, detail="reserved_agent_id")
     try:
         agent = registry.register_agent(
             auth["tenant_id"], body.agent_id, body.name, body.endpoint, body.capabilities
         )
     except ValueError as e:
-        code = 400 if str(e) == "invalid_capability" else 409
+        code = 400 if str(e) in ("invalid_capability", "reserved_agent_id") else 409
         raise HTTPException(status_code=code, detail=str(e))
     audit.record(
         auth["tenant_id"], "agent.register", body.agent_id,
@@ -830,7 +849,7 @@ def create_connect_code(body: ConnectCodeIn, auth=Depends(require_tenant_auth)):
     if agent_id:
         if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", agent_id):
             raise HTTPException(status_code=400, detail="invalid_agent_id")
-        if agent_id in ("console", "orchestrator", "worker"):
+        if agent_id in RESERVED_AGENT_IDS:
             raise HTTPException(status_code=400, detail="reserved_agent_id")
         existing = db.get_agent(agent_id)
         if existing is not None and existing["tenant_id"] != auth["tenant_id"]:
@@ -3206,6 +3225,11 @@ class StatusIn(BaseModel):
 
 @app.post("/tasks/{task_id}/status")
 def set_task_status(task_id: str, body: StatusIn, auth=Depends(require_api_key)):
+    # F6r-residual: degrade lone surrogates in reason before the
+    # approval spend, transition CAS, ledger and audit writes.
+    body.reason = mcp_policy.clean_surrogates(body.reason)
+    body.status = mcp_policy.clean_surrogates(body.status)
+    body.approval_id = mcp_policy.clean_surrogates(body.approval_id)
     task = _get_task_for_tenant(task_id, auth["tenant_id"])
     if body.status not in orchestration.VALID_TRANSITIONS:
         raise HTTPException(status_code=400, detail=f"unknown status {body.status}")
@@ -3281,6 +3305,15 @@ def set_task_status(task_id: str, body: StatusIn, auth=Depends(require_api_key))
 class ReturnTaskIn(BaseModel):
     reason: str = Field(min_length=1, max_length=2000)
 
+    @field_validator("reason", mode="before")
+    @classmethod
+    def _clean_reason(cls, value):
+        # F6r-residual: the length constraints make pydantic reject
+        # lone surrogates (string_unicode) before the handler can
+        # clean them, and the echoed input then 500d the 422 render.
+        # Degrade first; constraints apply to the cleaned form.
+        return mcp_policy.clean_surrogates(value)
+
 
 @app.post("/tasks/{task_id}/return")
 def return_task(task_id: str, body: ReturnTaskIn,
@@ -3300,7 +3333,7 @@ def return_task(task_id: str, body: ReturnTaskIn,
             status_code=409,
             detail=f"task is {task['status']}; only a submitted or "
                    f"working task can be returned")
-    reason = body.reason.strip()
+    reason = mcp_policy.clean_surrogates(body.reason).strip()
     if not reason:
         raise HTTPException(status_code=400, detail="reason is required")
     try:
@@ -3441,7 +3474,9 @@ def events_catchup(
         {
             "event_type": r["event_type"],
             "seq": r["tenant_seq"],
-            "envelope": json.loads(r["envelope_json"]),
+            "envelope": mcp_policy.clean_surrogates_deep(
+                loads_stored_json(r["envelope_json"],
+                    {"_unparseable_envelope": True})),
         }
         for r in rows
     ]
@@ -3643,6 +3678,15 @@ def send_message(task_id: str, body: MessageIn, auth=Depends(require_task_auth))
             status_code=400, detail=f"recipient agent {recipient_id} not found"
         )
     wake_level = _resolve_wake_level(body.level, body.sender_agent_id)
+    # F6r-residual: deep-clean before persistence (and before the
+    # approval target, whose hash already cleans, so binding is
+    # unchanged). Persisting the raw surrogate 500d the granted
+    # spend's render and permanently poisoned the message list.
+    body.payload = mcp_policy.clean_surrogates_deep(body.payload)
+    body.event_type = mcp_policy.clean_surrogates(body.event_type)
+    body.idempotency_key = mcp_policy.clean_surrogates(
+        body.idempotency_key)
+    body.approval_id = mcp_policy.clean_surrogates(body.approval_id)
     consumed_approval = None
     if auth.get("auth_kind") == "agent" and wake_level == "urgent":
         payload = {"task_id": task_id,
@@ -5437,6 +5481,22 @@ FLEET_ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
 ATTEMPT_ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}#[0-9]{1,6}$"
 
 
+class FleetInstructionIn(BaseModel):
+    text: str = Field(min_length=1, max_length=8000)
+    kind: str = Field(default="original", pattern=r"^(original|relay)$")
+    source: str = Field(default="user", max_length=128)
+
+
+class FleetCriterionIn(BaseModel):
+    text: str = Field(min_length=1, max_length=2000)
+    check: str = Field(min_length=1, max_length=2000)
+
+
+class FleetNonGoalIn(BaseModel):
+    text: str = Field(min_length=1, max_length=2000)
+    judge: str = Field(min_length=1, max_length=2000)
+
+
 class FleetTaskIn(BaseModel):
     task_id: str = Field(pattern=FLEET_ID_PATTERN)
     title: str = Field(min_length=1, max_length=500)
@@ -5449,12 +5509,22 @@ class FleetTaskIn(BaseModel):
     # owner/console urgent, agent normal (gap 3, same as TaskIn).
     level: str | None = Field(default=None,
                               pattern=r"^(urgent|normal|notice)$")
+    # Six-field card (all-or-none, enforced by Board).
+    instruction: FleetInstructionIn | None = None
+    deliverables: list[str] = []
+    acceptance_criteria: list[FleetCriterionIn] = []
+    non_goals: list[FleetNonGoalIn] = []
+    priority: int = Field(default=0, ge=-100, le=100)
+    blocking_release: bool = False
+    unresolved: list[str] = []
     approval_id: str | None = None
 
 
 class FleetClaimIn(BaseModel):
-    lease_minutes: int | None = Field(default=None, ge=1)
+    lease_minutes: int | None = Field(default=None, ge=1, le=240)  # S-F2: 4h lease cap, overflow -> 422 not 500
     expected_version: int | None = Field(default=None, ge=0)
+    restatement: str = Field(default="", max_length=2000)
+    instruction_version: int | None = Field(default=None, ge=1)
 
 
 class FleetHeartbeatIn(BaseModel):
@@ -5475,11 +5545,24 @@ class FleetDeliverIn(BaseModel):
     tokens_in: int | None = Field(default=None, ge=0, le=10 ** 12)
     tokens_out: int | None = Field(default=None, ge=0, le=10 ** 12)
     model: str = Field(default="", max_length=128)
+    head: str = Field(default="", max_length=128)  # conclusion binding
 
 
 class FleetReviewIn(BaseModel):
     accept: bool
     note: str = Field(default="", max_length=2000)
+    head: str | None = Field(default=None, max_length=128)
+    instruction_version: int | None = Field(default=None, ge=1)
+
+
+class FleetAmendIn(BaseModel):
+    change: str = Field(min_length=1, max_length=2000)
+    impact: str = Field(min_length=1, max_length=2000)
+    instruction: FleetInstructionIn | None = None
+    deliverables: list[str] | None = None
+    acceptance_criteria: list[FleetCriterionIn] | None = None
+    non_goals: list[FleetNonGoalIn] | None = None
+    unresolved: list[str] | None = None
 
 
 class FleetHandoffIn(BaseModel):
@@ -5586,7 +5669,19 @@ def fleet_add_task(body: FleetTaskIn, auth=Depends(require_api_key)):
                    "depends_on": body.depends_on,
                    "hub_task_id": body.hub_task_id or "",
                    "reviewer": reviewer or "", "assignee": assignee or "",
-                   "acceptance": body.acceptance, "level": wake_level}
+                   "acceptance": body.acceptance, "level": wake_level,
+                   # Six-field content is part of the bound payload: a
+                   # grant for one instruction/criteria set must not be
+                   # spendable on another.
+                   "instruction": (body.instruction.model_dump()
+                                   if body.instruction else None),
+                   "deliverables": body.deliverables,
+                   "acceptance_criteria": [c.model_dump()
+                                           for c in body.acceptance_criteria],
+                   "non_goals": [n.model_dump() for n in body.non_goals],
+                   "priority": body.priority,
+                   "blocking_release": body.blocking_release,
+                   "unresolved": body.unresolved}
         consumed_approval = _rest_confirm(
             auth, auth["tenant_id"], "fleet_add_task",
             "rest.fleet_add_task",
@@ -5599,7 +5694,16 @@ def fleet_add_task(body: FleetTaskIn, auth=Depends(require_api_key)):
         t = _fleet_call(fleet_service.add_task, auth["tenant_id"], auth, body.task_id,
                         body.title, body.depends_on, body.hub_task_id,
                         reviewer=reviewer, assignee=assignee,
-                        level=wake_level, acceptance=body.acceptance)
+                        level=wake_level, acceptance=body.acceptance,
+                        instruction=(body.instruction.model_dump()
+                                     if body.instruction else None),
+                        deliverables=body.deliverables,
+                        acceptance_criteria=[c.model_dump()
+                                             for c in body.acceptance_criteria],
+                        non_goals=[n.model_dump() for n in body.non_goals],
+                        priority=body.priority,
+                        blocking_release=body.blocking_release,
+                        unresolved=body.unresolved)
     except Exception:
         _rest_burn(auth, auth["tenant_id"], "fleet_add_task",
                      consumed_approval)
@@ -5631,7 +5735,9 @@ def fleet_claim(task_id: str, body: FleetClaimIn | None = None, auth=Depends(req
     _require_fleet_agent(auth)
     body = body or FleetClaimIn()
     attempt_id = _fleet_call(fleet_service.claim, auth["tenant_id"], auth, task_id,
-                             body.lease_minutes, body.expected_version)
+                             body.lease_minutes, body.expected_version,
+                             restatement=body.restatement,
+                             instruction_version=body.instruction_version)
     _fleet_audit(auth, "fleet.claim", attempt_id, {"task_id": task_id})
     return {"attempt_id": attempt_id,
             "task": fleet_service.task_view(fleet_service.read_board(auth["tenant_id"]).tasks[task_id])}
@@ -5668,7 +5774,7 @@ def fleet_release(attempt_id: str, body: FleetReasonIn | None = None, auth=Depen
 @app.post("/fleet/attempts/{attempt_id}/deliver")
 def fleet_deliver(attempt_id: str, body: FleetDeliverIn, auth=Depends(require_api_key)):
     _require_fleet_agent(auth)
-    accepted = _fleet_call(fleet_service.deliver, auth["tenant_id"], auth, attempt_id, body.output_ref)
+    accepted = _fleet_call(fleet_service.deliver, auth["tenant_id"], auth, attempt_id, body.output_ref, head=body.head)
     _fleet_audit(auth, "fleet.deliver", attempt_id, {"in_review": accepted})
     cost_entry = None
     if body.cost_cents is not None and accepted:
@@ -5693,7 +5799,7 @@ def fleet_deliver(attempt_id: str, body: FleetDeliverIn, auth=Depends(require_ap
 
 @app.post("/fleet/tasks/{task_id}/review")
 def fleet_review(task_id: str, body: FleetReviewIn, auth=Depends(require_api_key)):
-    _fleet_call(fleet_service.review, auth["tenant_id"], auth, task_id, body.accept, body.note)
+    _fleet_call(fleet_service.review, auth["tenant_id"], auth, task_id, body.accept, body.note, head=body.head, instruction_version=body.instruction_version)
     _fleet_audit(auth, "fleet.review", task_id, {"accept": body.accept})
     return fleet_service.task_view(fleet_service.read_board(auth["tenant_id"]).tasks[task_id],
                                    db.list_fleet_task_links(auth["tenant_id"]))
@@ -5707,6 +5813,35 @@ def fleet_complete(task_id: str, body: FleetReasonIn | None = None,
     _fleet_audit(auth, "fleet.complete", task_id)
     return fleet_service.task_view(fleet_service.read_board(auth["tenant_id"]).tasks[task_id],
                                    db.list_fleet_task_links(auth["tenant_id"]))
+
+
+@app.post("/fleet/tasks/{task_id}/amend")
+def fleet_amend(task_id: str, body: FleetAmendIn, auth=Depends(require_api_key)):
+    # No _require_fleet_agent here: the tenant/owner principal may amend
+    # too. Authorization is enforced in Board.amend_instruction via
+    # role_of(auth) (dispatcher/reviewer/owner only, executor refused,
+    # DONE/VOID refused) -- an agent key alone grants nothing.
+    fields = {}
+    if body.instruction is not None:
+        fields["instruction"] = body.instruction.model_dump()
+    for k in ("deliverables", "unresolved"):
+        if getattr(body, k) is not None:
+            fields[k] = getattr(body, k)
+    if body.acceptance_criteria is not None:
+        fields["acceptance_criteria"] = [c.model_dump() for c in body.acceptance_criteria]
+    if body.non_goals is not None:
+        fields["non_goals"] = [n.model_dump() for n in body.non_goals]
+    _fleet_call(fleet_service.amend_instruction, auth["tenant_id"], auth,
+                task_id, body.change, body.impact, **fields)
+    _fleet_audit(auth, "fleet.amend", task_id, {"change": body.change[:200]})
+    return fleet_service.task_view(fleet_service.read_board(auth["tenant_id"]).tasks[task_id])
+
+
+@app.get("/fleet/tasks/{task_id}/merge-gate")
+def fleet_merge_gate(task_id: str, head: str, instruction_version: int | None = None,
+                     auth=Depends(require_api_key)):
+    return _fleet_call(fleet_service.merge_gate, auth["tenant_id"], task_id,
+                       head, instruction_version)
 
 
 @app.post("/fleet/tasks/{task_id}/handoff")
@@ -5827,7 +5962,9 @@ def fleet_wakes(
     for r in rows:
         if r["event_type"] != "fleet.wake":
             continue
-        env = json.loads(r["envelope_json"])
+        env = mcp_policy.clean_surrogates_deep(
+            loads_stored_json(r["envelope_json"],
+                    {"_unparseable_envelope": True}))
         if env.get("recipient_agent_id") != role:
             continue
         wakes.append({"seq": r["tenant_seq"], "envelope": env})
