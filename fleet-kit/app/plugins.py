@@ -131,9 +131,20 @@ def _text(value, field: str, cap: int = 500) -> str:
 # blow the stack), key names folded before judging.
 # ------------------------------------------------------------------
 _CONFUSABLES = str.maketrans({
+    # Cyrillic / Ukrainian / Greek homoglyphs of Latin letters
+    # (skeleton folding, one fixed table for every name).
     "а": "a", "е": "e", "о": "o", "р": "p", "с": "c", "х": "x",
     "у": "y", "к": "k", "м": "m", "н": "h", "т": "t", "в": "b",
+    "і": "i", "ї": "i", "ј": "j", "ѕ": "s", "һ": "h", "ԁ": "d",
+    "п": "n", "г": "r", "П": "N",
+    "А": "A", "В": "B", "Е": "E", "К": "K", "М": "M", "Н": "H",
+    "О": "O", "Р": "P", "С": "C", "Т": "T", "Х": "X", "І": "I",
+    "Ї": "I", "Ј": "J", "Ѕ": "S",
     "α": "a", "ο": "o", "ρ": "p", "τ": "t", "κ": "k", "ν": "v",
+    "ε": "e", "ι": "i", "υ": "u", "χ": "x", "Α": "A", "Β": "B",
+    "Ε": "E", "Η": "H", "Ι": "I", "Κ": "K", "Μ": "M", "Ν": "N",
+    "Ο": "O", "Ρ": "P", "Τ": "T", "Χ": "X", "Ζ": "Z",
+    "ı": "i", "ℓ": "l",
     "‐": "-", "‑": "-", "‒": "-", "–": "-", "—": "-", "―": "-",
     "−": "-",
 })
@@ -141,13 +152,18 @@ _ZERO_WIDTH = dict.fromkeys(map(ord, "​‌‍﻿"), None)
 
 
 def _fold(text: str) -> str:
-    """Detection-only folding: NFKC, confusables, and strip of
-    format/combining marks (zero width, soft hyphen, word joiner)
-    so they cannot split a credential shape in two."""
-    folded = unicodedata.normalize("NFKC", text).translate(
-        _CONFUSABLES).translate(_ZERO_WIDTH)
-    return "".join(c for c in folded
-                   if unicodedata.category(c) not in ("Cf", "Mn"))
+    """Detection-only folding, one fixed order: NFKD decompose
+    first (so a combining mark cannot hide inside a composed
+    letter), strip format/combining marks (zero width, soft
+    hyphen, word joiner, accents), fold confusable skeletons,
+    then recompose. A credential shape cannot be split in two
+    by any of those spellings."""
+    decomposed = unicodedata.normalize("NFKD", text)
+    stripped = "".join(
+        c for c in decomposed.translate(_ZERO_WIDTH)
+        if unicodedata.category(c) not in ("Cf", "Mn"))
+    return unicodedata.normalize(
+        "NFKC", stripped.translate(_CONFUSABLES))
 
 
 
@@ -194,8 +210,8 @@ _CORE_SUBJECTS = {
     "sessioncookie", "bearer", "privatecert", "mnemonic",
     "cvv", "cvc", "ssn", "iban", "otp", "totp", "mfa", "pin",
     "authcode", "verificationcode", "confirmationcode",
-    "sid", "sess", "jwt", "pass", "signature",
-    "recoverycode", "backupcode", "securitycode",
+    "sid", "sess", "jwt", "pass", "signature", "passkey",
+    "recoverycode", "backupcode", "securitycode", "resetcode",
 }
 # A core noun as the final token is the subject whatever
 # qualifier precedes it (google_token, my_password, demo_secret).
@@ -214,10 +230,11 @@ _SUBJECT_QUALIFIERS = {
     "signing", "encryption", "master", "ssh", "webhook",
     "verification", "confirmation", "recovery", "backup",
     "security", "otp", "totp", "mfa", "login", "oauth",
-    "sess", "ses", "sid", "client", "verify",
+    "sess", "ses", "sid", "client", "verify", "reset",
+    "network", "pass", "gpg", "pgp", "tls", "ssl", "jsession",
 }
 _SUBJECT_PHRASE_TAILS = {"key", "code", "signature", "otp", "totp",
-                         "cookie", "token", "secret"}
+                         "cookie", "token", "secret", "cert"}
 # Subject + carrier carries the value (token_value,
 # password_hash); subject + metadata describes it (token_count,
 # secret_name, api_key_file) and passes.
@@ -260,26 +277,63 @@ _METADATA_TAILS = {
     "external", "internal", "local", "remote", "primary",
     "secondary", "amount", "currency", "language", "locale",
     "country", "city", "server", "host", "hostname", "based",
-    "support", "auth", "id",
+    "support", "auth", "id", "field", "fields", "input",
+    "output", "result", "results", "save",
 }
 
 
-def _name_tokens(key: str):
-    """Tokenize a name the same way in every context: %-decode,
-    fold, split camel humps and [-_. \\t/+\\\\[\\]] separators,
-    merge the fixed subject phrases (api+key, pass+word kin),
-    and strip a trailing digit run off a core subject token
-    (api_key2 / token2 judge as the subject). Descriptive
-    tokens are never expanded or dictionary-judged."""
+_NAME_VOCAB = (_CORE_SUBJECTS | _CORE_TAIL_NOUNS
+               | _SUBJECT_QUALIFIERS | _SUBJECT_PHRASE_TAILS
+               | _VALUE_CARRIERS | _METADATA_TAILS)
+_LEET = str.maketrans({"0": "o", "1": "i", "3": "e", "4": "a",
+                       "5": "s", "7": "t", "8": "b", "@": "a",
+                       "$": "s"})
+
+
+def _stem_token(seg: str) -> str:
+    """One stemming step for a name segment: strip a trailing
+    digit run and a plural -s in any order (api_keys2), but
+    only when the result is a word of the closed subject
+    grammar (api_key2 / api_keys / tokens judge as the
+    subject; a descriptive segment, and a grammar word that
+    merely ends in s like sess, is never stemmed)."""
+    if seg in _NAME_VOCAB:
+        return seg
+    cand = seg
+    for _ in range(3):
+        cand = cand.rstrip("0123456789")
+        if cand in _NAME_VOCAB:
+            return cand
+        if cand.endswith("s"):
+            cand = cand[:-1]
+            if cand in _NAME_VOCAB:
+                return cand
+        else:
+            break
+    return seg
+
+
+def _name_tokens(key: str, camel: bool = True):
+    """Tokenize a name the same way in every context, one fixed
+    order: %-decode, fold (NFKD, mark strip, confusable
+    skeleton), split separator characters and, on the
+    camel path, camel humps; merge the fixed subject phrases
+    (api+key, pass+word kin); stem digit-tail / plural subject
+    tokens; drop a trailing pure-digit segment (token_2).
+    The no-camel path judges mixed-case spellings (aPi_KeY)
+    that camel splitting would shred. Descriptive tokens are
+    never expanded or dictionary-judged."""
     decoded = key
     for _ in range(3):
         nxt = unquote(decoded)
         if nxt == decoded:
             break
         decoded = nxt
-    camel = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", _fold(decoded))
+    folded = _fold(decoded)
+    if camel:
+        folded = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", folded)
     segments = [s.lower() for s in
-                re.split(r"[-_. \t/+\\\[\]]+", camel) if s]
+                re.split(r"[-_. \t/+\\[\]]+", folded) if s]
     merged = []
     i = 0
     while i < len(segments):
@@ -293,16 +347,9 @@ def _name_tokens(key: str):
         else:
             merged.append(segments[i])
             i += 1
-    tokens = []
-    for seg in merged:
-        base = seg.rstrip("0123456789")
-        if base != seg and (base in _CORE_SUBJECTS
-                            or base in _CORE_TAIL_NOUNS
-                            or base in _VALUE_CARRIERS
-                            or base in _METADATA_TAILS):
-            tokens.append(base)
-        else:
-            tokens.append(seg)
+    tokens = [_stem_token(seg) for seg in merged]
+    while len(tokens) > 1 and tokens[-1].isdigit():
+        tokens.pop()
     return tokens
 
 
@@ -310,8 +357,10 @@ def _subject_at(tokens, end):
     """True when tokens[:end] ends in a core credential subject:
     a core subject token, a core tail noun behind any qualifier,
     or a qualifier + ambiguous-noun phrase (api_key kin, already
-    merged where fixed; confirmation_code / session_token kin
-    judged here)."""
+    merged where fixed; confirmation_code / private_cert kin
+    judged here). ``id`` is a phrase tail only behind the
+    session family (sess_id / jsession_id), never behind a
+    descriptive head (client_id passes)."""
     if end <= 0:
         return False
     last = tokens[end - 1]
@@ -320,28 +369,43 @@ def _subject_at(tokens, end):
     if end >= 2 and last in _SUBJECT_PHRASE_TAILS and \
             tokens[end - 2] in _SUBJECT_QUALIFIERS:
         return True
+    if end >= 2 and last == "id" and tokens[end - 2] in (
+            "session", "sess", "jsession"):
+        return True
     return False
 
 
 def _is_subject_name(tokens) -> bool:
     """Explicit-binding judgment for one tokenized name.
 
-    Refuse: the name is a core subject (token, api_key,
-    google_token), or a subject plus a value carrier
-    (token_value, password_hash). Pass: subject plus metadata
-    (token_count, secret_name), and every descriptive name that
+    Refuse: the name ends in a core subject (token, api_key,
+    google_token), or a subject appears with any following
+    tail that is not pure metadata -- a value carrier
+    (token_value) and an unknown tail (api_key_prod,
+    token_thing) both carry or rename the bound value, so
+    subject + unknown tail defaults to refuse. Pass: subject
+    plus metadata only (token_count, secret_name,
+    token_field/input/output/result), qualifier + carrier is
+    refused (session_value), and every descriptive name that
     is not a subject (primary_key, viber_code,
     gift_card_number) -- decision A known limitation."""
     if not tokens:
         return False
-    if _subject_at(tokens, len(tokens)):
-        return True
-    if tokens[-1] in _VALUE_CARRIERS and \
-            _subject_at(tokens, len(tokens) - 1):
-        return True
-    # Qualifier + carrier (session_value, auth_data): the
-    # qualifier names the credential family and the carrier
-    # names its value, one finite grammar rule.
+    for end in range(1, len(tokens) + 1):
+        if _subject_at(tokens, end):
+            if end == len(tokens):
+                return True
+            if all(t in _METADATA_TAILS
+                   for t in tokens[end:]):
+                # A later subject token inside the tail
+                # (session_file_token) still refuses via its
+                # own end position; pure metadata passes.
+                if not any(_subject_at(tokens, e)
+                           for e in range(end + 1,
+                                          len(tokens) + 1)):
+                    return False
+                continue
+            return True
     if len(tokens) >= 2 and tokens[-1] in _VALUE_CARRIERS \
             and tokens[-2] in _SUBJECT_QUALIFIERS:
         return True
@@ -350,12 +414,20 @@ def _is_subject_name(tokens) -> bool:
 
 def _fused_subject_name(norm: str) -> bool:
     """Fused spelling of the same grammar: a core subject, a
-    qualifier fused to a core noun (mytoken, demoapikey), or a
-    subject fused to a value carrier (tokenvalue) refuses;
-    subject fused to metadata (tokenstate, secretname,
-    passwordless) passes."""
+    qualifier fused to a core noun (mytoken, demoapikey), a
+    fused core-subject suffix (mysecretkey, mysessionid,
+    dbpasswd), or a subject fused to a value carrier
+    (tokenvalue) refuses; subject fused to metadata
+    (tokenstate, secretname, passwordless) passes. Short
+    ambiguous subjects (pass/pin/sid kin) are never suffix
+    evidence (compass, spin pass)."""
+    norm = _stem_token(norm)
     if norm in _CORE_SUBJECTS:
         return True
+    for subj in _CORE_SUBJECTS:
+        if len(subj) >= 5 and norm.endswith(subj) \
+                and len(norm) > len(subj):
+            return True
     for tail in _METADATA_TAILS:
         if norm.endswith(tail) and len(norm) > len(tail):
             head = norm[:-len(tail)]
@@ -377,14 +449,25 @@ def _fused_subject_name(norm: str) -> bool:
     for carrier in _VALUE_CARRIERS:
         for form in (carrier, carrier + "s"):
             if norm.endswith(form) and len(norm) > len(form):
-                if norm[:-len(form)] in _SUBJECT_QUALIFIERS:
+                head = norm[:-len(form)]
+                if head in _SUBJECT_QUALIFIERS or any(
+                        head.endswith(q) and len(head) > len(q)
+                        for q in _SUBJECT_QUALIFIERS
+                        if len(q) >= 4):
                     return True
     for tail in _SUBJECT_PHRASE_TAILS:
         if norm.endswith(tail) and len(norm) > len(tail):
-            if norm[:-len(tail)] in _SUBJECT_QUALIFIERS:
+            head = norm[:-len(tail)]
+            if head in _SUBJECT_QUALIFIERS or any(
+                    head.endswith(q) and len(head) > len(q)
+                    for q in _SUBJECT_QUALIFIERS if len(q) >= 4):
                 return True
     for noun in _CORE_TAIL_NOUNS | {"apikey"}:
         if norm.endswith(noun) and len(norm) > len(noun):
+            return True
+    for subj in _CORE_SUBJECTS:
+        if len(subj) >= 5 and norm.endswith(subj) \
+                and len(norm) > len(subj):
             return True
     return False
 
@@ -392,15 +475,27 @@ def _fused_subject_name(norm: str) -> bool:
 def _key_is_credential_name(key: str, context: str = "assign",
                             value=None) -> bool:
     """One binding judgment for query / assignment / flag / JSON
-    key names. ``value`` is not judged here: a strong-form value
-    refuses in _scan_text whatever the name, and a descriptive
-    name with an ordinary value passes (decision A)."""
-    tokens = _name_tokens(key)
-    if _is_subject_name(tokens):
-        return True
-    if len(tokens) == 1:
-        return _fused_subject_name(tokens[0].rstrip(
-            "0123456789") or tokens[0])
+    key names, over every spelling path of the one pipeline:
+    camel-split and separator-only tokenization, each also
+    leet-folded (t0ken / p4ssword / api_k3y judge as the
+    subject). ``value`` is not judged here: a strong-form
+    value refuses in _scan_text whatever the name, and a
+    descriptive name with an ordinary value passes
+    (decision A)."""
+    seen = set()
+    for camel in (True, False):
+        for leet in (False, True):
+            name = key.translate(_LEET) if leet else key
+            tokens = tuple(_name_tokens(name, camel=camel))
+            if tokens in seen:
+                continue
+            seen.add(tokens)
+            if _is_subject_name(list(tokens)):
+                return True
+            if len(tokens) == 1 and _fused_subject_name(
+                    tokens[0].rstrip("0123456789")
+                    or tokens[0]):
+                return True
     return False
 
 
@@ -586,14 +681,15 @@ _PREFIX_PATTERNS = (
                r"discord(?:app)?\.com/api/webhooks/\d+/"
                r"[A-Za-z0-9_-]{10,}"),
 )
-_SK_PROSE = re.compile(r"(?i)\bsk\s*-\s*[A-Za-z0-9][A-Za-z0-9_-]{7,}")
+_SK_PROSE = re.compile(
+    r"(?i)\bsk(?:\s*-\s*|[-_.])[A-Za-z0-9][A-Za-z0-9_.-]{7,}")
 _SK_IDENT = re.compile(
-    r"(?i)\bsk-(?:(?:ant|proj|live|test)-?[A-Za-z0-9]{6,}"
+    r"(?i)\bsk[-_.](?:(?:ant|proj|live|test)[-_.]?[A-Za-z0-9]{6,}"
     r"|[A-Za-z0-9_-]{20,})")
 _JWT = re.compile(
     r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\."
     r"[A-Za-z0-9_-]{8,}")
-_USERINFO = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s/@]+@")
+_USERINFO = re.compile(r"[A-Za-z][A-Za-z0-9+.-]{0,31}://[^\s/@]+@")
 _USERINFO_REL = re.compile(r"(?<![\w/])//[^\s/@:]+:[^\s/@]+@")
 _AUTH_SCHEME = re.compile(
     r"(?i)\b(authorization\s*[:=]\s*)?(bearer|basic)\s+"
@@ -652,7 +748,8 @@ _CARD_CANDIDATE = re.compile(r"(?<![0-9])(?:[0-9][ -]?){12,18}[0-9](?![0-9])")
 _SSN_SHAPE = re.compile(r"\b(?!000|666|9[0-9][0-9])[0-9]{3}-"
                         r"(?!00)[0-9]{2}-(?!0000)[0-9]{4}\b")
 _IBAN_CANDIDATE = re.compile(r"\b[A-Z]{2}[0-9]{2}[A-Z0-9]{11,30}\b")
-_ENTROPY_CANDIDATE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{23,}")
+_ENTROPY_CANDIDATE = re.compile(
+    r"[A-Za-z0-9][A-Za-z0-9_+/\-]{23,}")
 
 
 def _luhn_ok(digits: str) -> bool:
@@ -671,25 +768,87 @@ def _iban_ok(text: str) -> bool:
     return int(numeric) % 97 == 1
 
 
+def _word_like(token: str) -> bool:
+    """Structure half of the entropy judgment: an identifier
+    that camel / separator splitting cuts into word-shaped
+    segments (getUserProfileByIdAndTenant2026,
+    src/components/UserProfileSettingsPanel) is English
+    structure, however high its character entropy. A random
+    string does not split that way: its segments are short
+    consonant clusters, single letters, or digit-interleaved.
+    No dictionary is consulted; segment shape only."""
+    core = token.strip("_-/+")
+    parts = [p for p in re.split(r"[-_/+]+", core) if p]
+    segments = []
+    for part in parts:
+        # split camel humps and letter/digit boundaries
+        for seg in re.findall(
+                r"[A-Z]+(?![a-z])|[A-Z][a-z]+|[a-z]+|[0-9]+",
+                part):
+            segments.append(seg)
+    alpha = [seg for seg in segments if seg.isalpha()]
+    digits = [seg for seg in segments if seg.isdigit()]
+    if len(alpha) < 3:
+        return False
+    # digits only as a trailing run (year / Sha256 suffix),
+    # never interleaved through the word segments
+    if digits and segments[-1] not in digits and not (
+            len(digits) <= 2
+            and all(len(d) <= 4 for d in digits)):
+        return False
+    if sum(len(d) for d in digits) > 8:
+        return False
+    singles = sum(1 for seg in alpha if len(seg) == 1)
+    if singles > 2 or singles * 3 > len(alpha):
+        return False
+    for seg in alpha:
+        low = seg.lower()
+        if len(seg) == 1:
+            continue
+        if len(seg) >= 4 and not any(c in "aeiou" for c in low):
+            return False
+        if re.search(r"[^aeiou]{4,}", low):
+            return False
+    if sum(1 for seg in alpha
+           if len(seg) >= 3 and seg.isupper()) > 1:
+        return False
+    vowels = sum(c in "aeiou" for seg in alpha
+                 for c in seg.lower())
+    if vowels < 0.22 * sum(len(seg) for seg in alpha):
+        return False
+    covered = sum(len(seg) for seg in alpha)
+    return covered >= 0.7 * len(core.replace("-", "")
+                                  .replace("_", "")
+                                  .replace("/", "")
+                                  .replace("+", ""))
+
+
 def _high_entropy(token: str) -> bool:
-    """A long mixed-class string with near-random character
-    distribution. Pure hex (checksums), UUIDs, and ordinary
-    camelCase identifiers (few capitals/digits, lower entropy)
-    pass; a random key shape refuses."""
+    """Entropy + structure, no character-class count gate: a
+    long string with near-random character distribution
+    refuses whatever classes it mixes (uniform base62,
+    two-class, and base64 with /+ shapes included), unless
+    its structure is word-like English identifier segments.
+    Pure hex (checksums) and UUIDs pass."""
     if re.fullmatch(r"[0-9a-fA-F]+", token):
         return False
     if re.fullmatch(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
                     r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", token):
         return False
-    upper = sum(c.isupper() for c in token)
-    lower = sum(c.islower() for c in token)
-    digit = sum(c.isdigit() for c in token)
-    if upper < 3 or lower < 3 or digit < 3:
+    if _word_like(token):
         return False
     n = len(token)
     entropy = -sum((token.count(c) / n) * math.log2(token.count(c) / n)
                    for c in set(token))
-    return entropy >= 4.2
+    classes = sum(bool(re.search(pat, token)) for pat in
+                  (r"[a-z]", r"[A-Z]", r"[0-9]", r"[_+/\-]"))
+    if classes >= 2:
+        # shorter samples have a lower entropy ceiling; the
+        # threshold follows the length, structure already
+        # decided word-like above
+        return entropy >= (3.8 if n >= 40 else
+                           3.85 if n >= 32 else 3.9)
+    return entropy >= 4.3
 
 
 def _strong_value_shape(text: str, mode: str) -> bool:
@@ -705,7 +864,10 @@ def _strong_value_shape(text: str, mode: str) -> bool:
             return True
     if mode != "identifier":
         for m in _ENTROPY_CANDIDATE.finditer(text):
-            if _high_entropy(m.group(0)):
+            # A credential string is bounded; a far longer
+            # candidate is concatenated text / a path chain,
+            # not one bound value.
+            if len(m.group(0)) <= 72 and _high_entropy(m.group(0)):
                 return True
     return False
 
@@ -715,6 +877,15 @@ def _decoded_candidates(text: str):
     bounded re-scan. Only a credential shape in the decoded text
     refuses; an opaque blob by itself does not."""
     out = []
+    # rot13 is another encoding layer: re-scan only when the
+    # decoded text actually carries a strong prefix shape, so
+    # ordinary prose never recurses.
+    import codecs
+    rotated = codecs.decode(text, "rot_13")
+    if rotated != text and re.search(
+            r"sk[-_.]|gh[pousr]_|AKIA|BEGIN [A-Z ]*PRIVATE KEY|"
+            r"xox[baprs]-|glpat-|github_pat_", rotated):
+        out.append(rotated)
     for cand in _B64_CANDIDATE.findall(text):
         token = cand.strip("-_=")
         if len(token) < 20 or token.isalpha():
@@ -787,14 +958,15 @@ def _scan_text(text: str, label: str, mode: str = "strong",
             refuse()
         if _strong_value_shape(variant, mode):
             refuse()
-        for m in _USERINFO.finditer(variant):
+        for m in (_USERINFO.finditer(variant)
+                  if "://" in variant else ()) :
             # ssh://git@host is a username-only clone URL, not a
             # credential; every other userinfo form refuses.
             low = m.group(0).lower()
             if not (low.startswith("ssh://")
                     and ":" not in low[6:-1]):
                 refuse()
-        if _USERINFO_REL.search(variant):
+        if "@" in variant and _USERINFO_REL.search(variant):
             refuse()
         # bare user:pass@host, every mode (m7: prose same as strong)
         for m in re.finditer(
@@ -974,6 +1146,22 @@ def _scan_args(args: list, label: str) -> None:
             if not _is_placeholder(nxt, "strong"):
                 raise PluginError(
                     400, f"{label} must not contain credential values")
+
+    # A strong form split across adjacent elements is still
+    # stored and echoed whole (["sk-", "live..."], a card in
+    # four elements, a JWT or entropy string in two): scan
+    # every adjacent pair and the full join, no-separator and
+    # space forms, shape-only so a legit flag + value pair is
+    # not re-judged as a binding.
+    joins = []
+    for i in range(len(args) - 1):
+        joins.append(args[i] + args[i + 1])
+        joins.append(args[i] + " " + args[i + 1])
+    if len(args) > 2:
+        joins.append("".join(args))
+        joins.append(" ".join(args))
+    for joined in joins:
+        _scan_text(joined, label, "strongform")
 
 
 _PROSE_PATHS = {

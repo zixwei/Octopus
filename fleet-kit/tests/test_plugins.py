@@ -1468,3 +1468,105 @@ def test_decision_a_generative_sibling_sweep():
         for m in good:
             r = install(client, m, acknowledge_risk=True)
             assert r.status_code == 201, (m, r.text)
+
+
+def test_decision_a_round9_normalization_entropy_perf_matrix():
+    # wuse FAIL 6417180830 / list 7851668574, B1-B6-R19: all
+    # inside the two decision-A layers. Generated families:
+    # subject spelling x path, entropy structure, args splits.
+    import random
+    import string
+    import time
+
+    from app.plugins import PluginError, validate_manifest
+
+    def ok(m):
+        try:
+            validate_manifest(m)
+            return True
+        except PluginError:
+            return False
+
+    v = "ordinaryvalue123"
+    # B1/B2: plural, digit tail, unknown tail, mixed case,
+    # confusable/combining, leet, grammar gaps -- four paths.
+    names = (
+        "tokens", "secrets", "passwords", "api_keys",
+        "access_tokens", "cookies", "sessions", "passphrases",
+        "mnemonics", "signatures", "otps", "pins", "session_ids",
+        "client_secrets", "private_keys", "token_values",
+        "secret_values", "api_key2", "api_key12", "api_key_2",
+        "session_id2", "private_key2", "api_keys2", "token_2",
+        "secret_12", "api_key_1", "password_1", "api_key_prod",
+        "api_key_v2", "token_v2", "api_key_new", "token_old",
+        "token_prod", "api_key_live", "token_test", "api_key_a",
+        "token_x", "token_thing", "token_stuff", "token_item",
+        "token_entry", "token_record", "aPi_KeY",
+        "ap\u0456_key", "ap\u0457_key", "t\u043eken",
+        "toke\u043f", "api\u0301_key", "to\u0301ken",
+        "t0ken", "p4ssword", "s3cret", "api_k3y", "4pi_key",
+        "passw0rd", "private_cert", "sess_id", "jsession_id",
+        "php_sess_id", "reset_code", "network_key",
+        # author holdout siblings, same families
+        "mysecretkey", "mysessionid", "dbpasswd", "passkeys",
+        "api_keys3", "token_backup2", "s3ssion_id", "t0kens",
+    )
+    for name in names:
+        assert not ok(manifest(description=f"{name}={v}")), name
+        assert not ok(manifest(futureField={"deep": {name: v}})), name
+        assert not ok(manifest(
+            homepage=f"https://example.test/x?{name}={v}")), name
+        assert not ok(manifest(hooks={"Stop": [{
+            "command": f"run --{name}={v}"}]})), name
+    # metadata grammar passes, declared tails only
+    for text in ("token_field=name", "token_input=text",
+                 "token_output=json", "token_result=ok",
+                 "token_info=demo", "token_detail=demo",
+                 "session_save_path=/tmp/s", "client_id=demo"):
+        assert ok(manifest(description=text)), text
+    # B3/B4: entropy + structure. Seeded random families
+    # refuse; word-shaped camel identifiers pass.
+    rng = random.Random(20261218)
+    alphabets = (string.ascii_letters + string.digits,
+                 string.ascii_lowercase + string.digits,
+                 string.ascii_uppercase + string.digits,
+                 string.ascii_letters)
+    for alphabet in alphabets:
+        for length in (32, 40):
+            for _ in range(5):
+                value = "".join(rng.choice(alphabet)
+                                for _ in range(length))
+                assert not ok(manifest(
+                    description=f"note {value} end")), value
+    assert not ok(manifest(description=(
+        "note wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY end")))
+    for ident in ("getUserProfileByIdAndTenant2026",
+                  "theQuickBrownFoxJumpsOver2026",
+                  "updateCheckForLatestVersion2026",
+                  "handleSessionTimeoutAndRetry2026",
+                  "getPluginByNameAndVersion2026",
+                  "buildNormalizedManifestSha256",
+                  "computeManifestSha256Digest2026",
+                  "listInstalledPluginsForTenant2026",
+                  "src/components/UserProfileSettingsPanel"):
+        assert ok(manifest(description=f"see {ident} here")), ident
+    # B5: args splits, rot13, dot-separated sk shape
+    for args in (["sk-", "live1234567890abcd"],
+                 ["ghp_", "A" * 36],
+                 ["4111", "1111", "1111", "1111"],
+                 ["aB3dE5gH7jK9mN1pQ3", "rS5tU7vW9xY2zA4bC6"]):
+        assert not ok(manifest(mcpServers={"x": {
+            "command": "run", "args": args}})), args
+    assert ok(manifest(mcpServers={"x": {
+        "command": "run",
+        "args": ["--session-timeout", "30",
+                 "--session-file", "/tmp/s"]}}))
+    assert not ok(manifest(
+        description="note fx-yvir1234567890nopq end"))
+    assert not ok(manifest(
+        description="note sk.live.1234567890abcd end"))
+    # B6: long-string scan is linear, 60k well under 0.5s
+    for n in (4000, 16000, 32000, 60000):
+        start = time.time()
+        assert ok(manifest(futureField="A" * n))
+        assert time.time() - start < 0.5, n
