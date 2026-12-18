@@ -298,6 +298,8 @@ _BEARER = "abc123tokenvalue"
 def _assert_all_400(client, bad, **kw):
     for m in bad:
         r = install(client, m, **kw)
+        if r.status_code != 400:
+            print("BAD-PASS", json.dumps(m))
         assert r.status_code == 400, (m, r.text)
     assert client.get("/plugins", headers=TENANT).json()["plugins"] == []
 
