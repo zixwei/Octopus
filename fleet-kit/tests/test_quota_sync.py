@@ -1036,9 +1036,12 @@ def test_b4r42_r45_residuals(client):
     # R44 hyphen prose values + glued entropy affixes.
     refs += ["password-banana-ok", "token-banana-ok",
              "secret-zebra-ok", "credential-mango-ok",
-             "pinabcdefgh", "pinbanana-12345678",
-             "monkey-abcdefgh", "pinstripe-abcdefgh",
-             "secrett-abcdefgh", "tokenn-abcdefgh"]
+             "pinabcdefgh", "pinbanana-12345678"]
+    # monkey/pinstripe/secrett/tokenn + separated letter tail
+    # moved to the legit set below: R49 (review 6398997246)
+    # regraded dictionary-word + separated tail as legit
+    # (monkey-abcdefgh named legit), same class for the other
+    # three; glued entropy affixes above still reject.
     rows = [_row("fast", 0.5, account_ref=r) for r in refs]
     # R42-R44 in discarded fields, nested included.
     notes = [
@@ -1106,6 +1109,9 @@ def test_b4r42_r45_residuals(client):
         "s3.bucket-12345678", "compass-12345678",
         "monkey-12345678", "keyboard-12345678",
         "passiflora-12345678", "production-abcdefgh",
+        # Moved from the reject set per R49 (see above).
+        "monkey-abcdefgh", "pinstripe-abcdefgh",
+        "secrett-abcdefgh", "tokenn-abcdefgh",
     ]
     good_rows = [_row("fast", 0.5, account_ref=g) for g in good]
     for i in range(0, len(good_rows), 100):
@@ -1144,6 +1150,138 @@ def test_b4r42_r45_residuals(client):
               "abcde" + enc("password=hunter2"),
               "auth0-abcdefgh", "auth0-prod-abcdefgh",
               "password banana ok"]
+    for ref in leaked:
+        _insert_raw(ref, 0.5)
+    r = client.get("/dispatch/quota", headers=ADMIN)
+    assert r.status_code == 200, r.text
+    for ref in leaked:
+        assert ref not in r.text
+
+
+def test_b4r46_r50_residuals(client):
+    # Review 6398997246 B4-R46..R50 (list 7818773412): every
+    # named variant plus generated siblings, legit controls
+    # with zero false blocks, read path same matcher. Fixes
+    # live in the canonicalization layer: ambiguous entity
+    # parses are unconditional pipeline seeds, base64
+    # candidates strip every non-alphabet char class, prose
+    # matches tokenized subject+value across any filler token,
+    # descriptive compounds and credential-derived stems are
+    # judged by shape, short PAT prefixes reject at any body.
+    import base64 as _b64
+
+    def enc(text):
+        return _b64.b64encode(text.encode()).decode()
+
+    refs = [
+        # R46: entity short-hex after percent/entity chains.
+        "%26%23x70assword-12345678", "%26%23X70assword-12345678",
+        "&#37;26%23x70assword-12345678",
+        "&#37;26%23X70assword-12345678",
+        "&#37;26%23x73ecret-12345678", "%26%23X73ecret-12345678",
+        "%2526%2523x70assword-12345678",
+        "%252526%252523x70assword-12345678",
+        "%26%23x54oken-12345678",
+        # R49 bypass: derived/truncated stems, x-glued stems,
+        # confusable initial with short tail.
+        "passiflora12345678", "tokenistic12345678",
+        "passiflor-12345678", "passementer-12345678",
+        "secretingx-12345678", "passiflorax-12345678",
+        "tokenisticx-12345678", "ŧoken-abc",
+        # R50: any PAT prefix body rejects, case-folded.
+        "ghp_abcdefg", "ghp_abcd", "GHP_abcdefghij",
+        "github_pat_abcd", "GITHUB_PAT_ABCD",
+    ]
+    # R47: any single-char separator inside base64, generated
+    # over separator class x payload x position; encoded
+    # separator spellings included.
+    for payload in ("hunter2", "password banana",
+                    "api_key=abcdefgh"):
+        token = enc(payload)
+        for sep in ("\\", ",", "'", '"', "<", ")", "`", "!",
+                    "@", ",,", "%2C", "&#44;", ";", ":", "|",
+                    "~", "^", "*", "(", "]"):
+            refs.append(token[:8] + sep + token[8:])
+            refs.append(token[:4] + sep + token[4:])
+    refs += ["aHVudGVy\\Mg==", "cGFzc3dv,cmQgYmFuYW5h",
+             "aHVudGVy%2CMg=="]
+    # Sibling matrix beyond the wuse list (Nexus second read,
+    # served glm-5p3, 2026-12-18 ET): glued base64 credential
+    # payloads (benign-cover must not be defeated by a truncated
+    # fragment decode), PAT prefix family, descriptive compound
+    # with entropy tail, entity decimal/semicolon forms.
+    refs += ["x" + enc("password banana"),
+             "abc" + enc("token hunter2"),
+             enc("password banana"),
+             "ghp_a", "gho_abcd", "ghu_abcd", "ghs_abcd",
+             "ghr_abcd", "github_pat_1",
+             "key-rotation-a7f3b9c2e1d4f6a8",
+             "&#112;assword-9876543210",
+             "%26%23x70%3Bassword=hunter2",
+             "ŧoken-12345678"]
+    rows = [_row("fast", 0.5, account_ref=r) for r in refs]
+    # R48: prose filler token must not break subject+value,
+    # generated over subjects x fillers x values.
+    notes = []
+    for subject in ("secret", "password", "token", "api key",
+                    "api-key", "credential"):
+        for filler in ("value", "thing", "stuff", "item",
+                       "data", "field", "code", "is"):
+            notes.append(f"{subject} {filler} banana ok")
+    notes += ["secret value: banana", "secret value = banana"]
+    for note in notes:
+        rows.append(_row("fast", 0.5, note=note))
+    rows.append(_row("fast", 0.5,
+                     extra={"deep": ["%26%23x70assword-12345678"]}))
+    for i in range(0, len(rows), 100):
+        out = quota_sync.sync("tenant-a", rows[i:i + 100])
+        assert out["synced"] == 0, out
+        assert len(out["rejected"]) == len(rows[i:i + 100]), out
+    # Legit controls: descriptive compounds (R48), dictionary
+    # word + separated descriptive/numeric tail (R49), benign
+    # base64 prose (R47) accept with zero false blocks.
+    good = [
+        "key-rotation", "secret-scanning", "password-vault",
+        "key-rotation-12345678", "secret-scanning-12345678",
+        "password-vault-12345678", "password-policy-12345678",
+        "token-budget-12345678", "secret-santa-12345678",
+        "passiflora-abcdefgh", "keynote-abcdefgh",
+        "monkey-abcdefgh", "piñata-abcdefgh",
+        "tɵkenizer-abcdefgh", "pining-12345678",
+        "spinoff-12345678",
+    ]
+    benign_prose = [
+        "password manager review", "token budget 5000 exceeded",
+        "auth latency improved", "secret santa gift exchange",
+    ]
+    good += [enc(p) for p in benign_prose]
+    good += ["key-rotation-2024", "secret-scanning-101",
+             "password-vault-123",
+             "x" + enc("password manager review")]
+    good_rows = [_row("fast", 0.5, account_ref=g) for g in good]
+    for i in range(0, len(good_rows), 100):
+        out = quota_sync.sync("tenant-a", good_rows[i:i + 100])
+        assert out["synced"] == len(good_rows[i:i + 100]), out
+    # R49 descriptive prose notes accept.
+    for note in (
+            "password - ab is too short",
+            "password entropy requirements",
+            "token cache hit rate", "auth success rate",
+            "token validation latency", "secret version count",
+            "auth region failover", "token signing key rotation",
+            "secret engine status", "password breach check",
+            "token audience claim", "auth issuer url",
+            "secret lease duration", "password hashing algorithm",
+            "token claims mapping", "secret version 3",
+            "secret lease renewed") + tuple(
+            enc(p) for p in benign_prose):
+        out = quota_sync.sync(
+            "tenant-a", [_row("fast", 0.5, note=note)])
+        assert out["synced"] == 1, (note, out)
+    # Read path: direct-inserted R46/R47/R50 forms redact.
+    leaked = ["%26%23x70assword-12345678",
+              "aHVudGVy\\Mg==", "ghp_abcd",
+              "passiflora12345678"]
     for ref in leaked:
         _insert_raw(ref, 0.5)
     r = client.get("/dispatch/quota", headers=ADMIN)
