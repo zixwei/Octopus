@@ -1254,3 +1254,195 @@ def test_wuse_b4r5b_legit_url_reference_and_metadata_tails():
         for m in good:
             r = install(client, m, acknowledge_risk=True)
             assert r.status_code == 201, (m, r.text)
+
+
+def test_wuse_b4r6_name_pipeline_matrix():
+    # B4-R6a-e (wuse review 6406448961, lists 7833649706 +
+    # 7833734699): one name pipeline, fixed decision order --
+    # count定性, then metadata tail only when the head is not
+    # a carrier compound, then carrier/noun compounds, then
+    # bare credential segment / bare plural numeric form.
+    # Matrix covers the named variants plus generated
+    # stem x meta x carrier, stem x encoding carrier,
+    # stem x carrier x tail, quantifier x plural stem and
+    # stem x endpoint families, fused/separated/camel/digit
+    # spellings, query/description/flag/JSON-key fields.
+    # R5a/R5b full lists stay covered by the two tests above.
+    v = "abc123def456"
+    bad, good = [], []
+
+    def bad_name(name):
+        bad.append(manifest(
+            homepage=f"https://example.test/x?{name}={v}"))
+        bad.append(manifest(description=f"{name}: {v}"))
+        bad.append(manifest(hooks={"Stop": [{"command":
+                                             f"run --{name}={v}"}]}))
+        bad.append(manifest(extra={"deep": {name: v}}))
+
+    def good_name(name, value="ok"):
+        good.append(manifest(
+            homepage=f"https://example.test/x?{name}={value}"))
+        good.append(manifest(description=f"{name}: {value}"))
+
+    # R6a: metadata segment in the middle + carrier refuses,
+    # fused/separated/camel/digit alike; tail-only passes.
+    for name in ("sessionstatevalue", "sessionstatusvalue",
+                 "tokenstatevalue", "authstatevalue",
+                 "sessioninfovalue", "tokeninfovalue",
+                 "sessiondetailvalue", "authstatusdata",
+                 "sessionstatecode", "tokenstatecode",
+                 "sessionstate_data", "sessionstate2value",
+                 "key_state_data", "key_status_value",
+                 "SESSIONSTATEVALUE", "session_state_value",
+                 "SessionStateValue", "session-version-value"):
+        bad_name(name)
+    for stem in ("session", "auth", "token", "secret", "key",
+                 "otp"):
+        for meta in ("state", "status", "info", "detail",
+                     "server"):
+            for carrier in ("value", "data", "code"):
+                bad.append(manifest(homepage=(
+                    "https://example.test/x?"
+                    f"{stem}{meta}{carrier}={v}")))
+                bad.append(manifest(homepage=(
+                    "https://example.test/x?"
+                    f"{stem}_{meta}_{carrier}={v}")))
+            good_name(f"{stem}_{meta}")
+            good_name(f"{stem}{meta}")
+    for name in ("sessionstate", "sessionstatus",
+                 "session_state_status", "session_state_info",
+                 "token_state_info"):
+        good_name(name)
+
+    # R6b: encoding/transform carrier family refuses;
+    # masked/redacted are weak states (pass alone, refuse
+    # with a carrier after them).
+    for name in ("tokenhex", "secrethex", "sessionhex",
+                 "authhex", "tokenbase64", "secretbase64",
+                 "sessionbase64", "tokenbase32", "secretbase58",
+                 "sessionbase32", "tokenb64url", "authb64url",
+                 "tokenurlencoded", "sessionpct", "tokenpercent",
+                 "authesc", "tokenescaped", "sessionobfuscated",
+                 "sessionencrypted", "tokenencrypted",
+                 "authciphertext", "tokenciphertext",
+                 "sessionciphertext", "authrot13",
+                 "tokencompress", "sessionunicode",
+                 "tokenencoded", "tokenhash"):
+        bad_name(name)
+    for stem in ("session", "auth", "token", "secret", "key"):
+        for enc in ("hex", "base64", "base32", "base58",
+                    "b64url", "urlencoded", "pct", "percent",
+                    "esc", "escaped", "obfuscated", "encrypted",
+                    "ciphertext", "rot13", "compress", "unicode"):
+            bad.append(manifest(homepage=(
+                f"https://example.test/x?{stem}{enc}={v}")))
+            bad.append(manifest(homepage=(
+                f"https://example.test/x?{stem}_{enc}={v}")))
+    for name in ("tokenmasked", "secretmasked", "tokenredacted",
+                 "token_masked", "secret_masked"):
+        good_name(name)
+    for name in ("token_masked_value", "tokenmaskedvalue",
+                 "authcode_masked"):
+        bad_name(name)
+
+    # R6c: count names pass in query/description/flag forms;
+    # a bare plural stem is a count only with a numeric
+    # value, otherwise it can carry a list of values.
+    for name in ("max_sessions", "min_sessions", "avg_sessions",
+                 "peak_sessions", "daily_sessions", "max_tokens",
+                 "total_tokens", "used_tokens",
+                 "remaining_tokens", "auth_attempts",
+                 "session_attempts", "password_attempts",
+                 "sessions_per_user", "tokens_per_minute",
+                 "tokens_per_user", "number_of_sessions",
+                 "session_total", "sessions_total", "token_total",
+                 "auth_total", "session_qty", "session_average",
+                 "token_average", "num_sessions",
+                 "concurrent_sessions", "active_sessions",
+                 "total_sessions", "input_tokens",
+                 "output_tokens", "tokens_used", "user_sessions",
+                 "max_secrets", "token_limits", "session_counts",
+                 "maxTokens", "totalTokens", "maxSessions",
+                 "max-tokens", "num-sessions", "login_attempts",
+                 "failed_attempts", "max_attempts",
+                 "session_count", "max_session_count"):
+        good_name(name, "5")
+        good.append(manifest(hooks={"Stop": [{"command":
+                                              f"run --{name}=5"}]}))
+    for name in ("sessions", "tokens", "sessions2", "tokens_2"):
+        good.append(manifest(
+            homepage=f"https://example.test/x?{name}=5"))
+        # non-numeric value: query/description/flag refuse;
+        # the bare plural as a JSON field name stays a field
+        bad.append(manifest(
+            homepage=f"https://example.test/x?{name}={v}"))
+        bad.append(manifest(description=f"{name}: {v}"))
+        bad.append(manifest(hooks={"Stop": [{"command":
+                                             f"run --{name}={v}"}]}))
+    # passcode/apikey/password are single credential-object
+    # stems: a count/status tail describes the object, like
+    # api_key_status in R5b.
+    for name in ("passcode_count", "api_key_status",
+                 "password_count", "auth_token_count",
+                 "session_cookie_path"):
+        good_name(name, "5")
+
+    # R6d: server/host join the endpoint tail family;
+    # a credential query inside the endpoint still refuses.
+    for stem in ("auth", "token", "session", "secret",
+                 "password", "credential"):
+        for tail in ("server", "host", "hostname"):
+            good_name(f"{stem}_{tail}",
+                      "https://example.test/x")
+            good.append(manifest(hooks={"Stop": [{"command":
+                f"run --{stem}-{tail} https://example.test/x"}]}))
+            bad.append(manifest(homepage=(
+                "https://example.test/x?"
+                f"{stem}_{tail}_value={v}")))
+    for name in ("auth_server", "token_server", "session_server",
+                 "server_name", "auth_hostname"):
+        good_name(name, "https://example.test/x")
+    bad.append(manifest(hooks={"Stop": [{"command":
+        f"run --auth-server https://example.test/a?sid={v}"}]}))
+    bad.append(manifest(homepage=(
+        "https://example.test/x?auth_server="
+        f"https://example.test/a?sid={v}")))
+
+    # R6e: carrier head + metadata/count tail refuses in
+    # every spelling (no install, no echo); bare stem +
+    # tail passes.
+    for name in ("authcodes_count", "authcode_count",
+                 "sessionvalue_max", "sessionvalues_count",
+                 "tokensvalue_max", "tokensvalues_max",
+                 "authcodes_max", "sessiondata_count",
+                 "authcodescount", "sessionvaluemax",
+                 "tokensvaluemax", "authcodemax",
+                 "sessiondatacount", "AuthCodesCount",
+                 "sessionValueMax", "auth-code-count"):
+        bad_name(name)
+    for stem in ("session", "auth", "token", "secret", "key",
+                 "otp"):
+        for carrier in ("value", "data", "code"):
+            for tail in ("count", "max", "limit", "status",
+                         "url"):
+                bad.append(manifest(homepage=(
+                    "https://example.test/x?"
+                    f"{stem}{carrier}_{tail}={v}")))
+                bad.append(manifest(homepage=(
+                    "https://example.test/x?"
+                    f"{stem}_{carrier}_{tail}={v}")))
+        for tail in ("count", "max", "limit", "status", "url",
+                     "server"):
+            good_name(f"{stem}_{tail}", "5")
+            good_name(f"{stem}{tail}", "5")
+
+    with TestClient(app) as client:
+        _assert_all_400(client, bad, acknowledge_risk=True)
+        # nothing persisted, nothing echoed to an agent key
+        assert client.get("/plugins", headers=TENANT).json() == {
+            "plugins": []}
+        assert client.get("/plugins", headers=AGENT_A).json() == {
+            "plugins": []}
+        for m in good:
+            r = install(client, m, acknowledge_risk=True)
+            assert r.status_code == 201, (m, r.text)
