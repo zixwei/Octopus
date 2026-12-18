@@ -30,7 +30,7 @@ account_ref) are not binding fields.
 """
 import base64
 import binascii
-import codecs
+import functools
 import html
 import json
 import os
@@ -295,13 +295,15 @@ def _decode_escapes(text):
     decodes. Surrogate pairs join."""
     def repl(match):
         if match.group(0) == "\\\\":
-            rest = text[match.end():]
-            if rest[:1] in _JSON_ESCAPES or rest[:1] == "\\":
+            rest = text[match.end():match.end() + 1]
+            if rest in _JSON_ESCAPES or rest == "\\":
                 # Escaped backslash feeding a one-letter
                 # separator escape: emit one backslash and let
                 # the fixpoint loop decode it on the next pass.
                 return "\\"
-            spelling = _ESCAPE_SPELLING_RE.match(rest)
+            spelling = _ESCAPE_SPELLING_RE.match(
+                text, match.end()
+            )
             if spelling:
                 code = _escape_codepoint(
                     next(g for g in spelling.groups() if g)
@@ -333,6 +335,7 @@ def _decode_escapes(text):
     )
 
 
+@functools.lru_cache(maxsize=32)
 def _normalize(text):
     """Unified scan-normalisation pipeline (fixed order).
 
@@ -517,13 +520,20 @@ def _guardrail_section(doc):
 # segmentation / coinage layers that used to decide those cases
 # were deleted, not expanded. Two layers remain:
 #   1. strong form: the exact brand token and its unambiguous
-#      spellings (separator-split, leet, rn-visual, rot13,
-#      homoglyph/fullwidth via _normalize, encoded payloads
-#      that decode to the exact token), the standalone mj
-#      token, and known vendor credential shapes;
-#   2. explicit binding: a provider/name/url/host/command/env
-#      identifier bound to a brand value, a brand host label,
-#      or a template path component naming the brand.
+#      spellings (compact separator splits at any split point,
+#      leet, rn-visual, rot13, edit-distance-1 typosquats,
+#      glued suffix forms, homoglyph/fullwidth via _normalize,
+#      encoded payloads of any length that decode to the exact
+#      token, utf-16/32), the standalone mj token, and known
+#      vendor credential shapes;
+#   2. explicit binding: a binding key (segmented on _ / - / .
+#      and camelCase, compound keys included) bound to a brand
+#      value in any container, a credential key bound to a
+#      secret-shaped value, a brand identifier bound by
+#      assignment, a brand host label, or a URL/path/template
+#      component naming the brand. All scans are linear:
+#      segment/token passes with bounded windows, no regex
+#      backtracking over long runs.
 # Descriptive fields (note / description / comment /
 # account_ref) are not binding fields: descriptive ambiguity
 # in them passes; an exact strong form in them still blocks
@@ -532,52 +542,502 @@ def _guardrail_section(doc):
 # before scanning.
 
 _LEET_FOLD = str.maketrans("013457", "oieast")
+_ROT13 = str.maketrans(
+    "abcdefghijklmnopqrstuvwxyz",
+    "nopqrstuvwxyzabcdefghijklm",
+)
 _BINDING_KEYS = frozenset((
     "name", "provider", "vendor", "service", "connector",
     "tool", "type", "model", "url", "host", "endpoint",
     "command", "server", "platform", "engine", "api",
-    "upstream",
+    "upstream", "brand", "backend",
 ))
+# Compound-key pieces: a glued key that segments into two of
+# these (imageprovider, providername, apiprovider) is a
+# binding key by the same segmentation rule as image_provider.
+_KEY_PIECES = _BINDING_KEYS | {"image", "client", "account",
+                               "id", "key"}
+_CREDENTIAL_KEYS = frozenset((
+    "key", "token", "secret", "password", "passwd",
+    "credential", "credentials", "auth",
+))
+_CREDENTIAL_MODIFIERS = frozenset((
+    "api", "auth", "access", "client", "private", "secret",
+    "session", "refresh", "bearer",
+))
+# Glued binding suffixes: mjapi / mjkey / midjourneyapi name
+# the brand bound to a binding noun, with or without a
+# separator. mjolnir carries no such suffix and passes.
+_BINDING_SUFFIXES = (
+    "api", "mcp", "template", "connector", "key", "token",
+    "account", "provider", "secret",
+)
 _VENDOR_KEY_RE = re.compile(
-    r"\b(?:sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}"
+    r"\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}"
     r"|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}"
     r"|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[A-Za-z0-9_-]{20,})\b"
-    r"|\bBearer\s+[A-Za-z0-9._-]{16,}"
+    r"|\bBearer\s+[A-Za-z0-9._-]{16,}",
+    re.IGNORECASE,
 )
 
 
+@functools.lru_cache(maxsize=8192)
 def _folded_segment(segment):
     """Leet fold plus the rn visual pair read as m, applied to
     the segment and to its rot13 view, so plain / leet / rn /
     rot13 compositions of the exact token fold the same way."""
     views = [segment]
     if segment.isascii():
-        views.append(codecs.decode(segment, "rot13"))
+        views.append(segment.translate(_ROT13))
     folded = set()
     for view in views:
         plain = view.translate(_LEET_FOLD)
         folded.add(plain)
         if plain.startswith("rn"):
             folded.add("m" + plain[2:])
-    return folded
+    return frozenset(folded)
 
 
-def _bound_value(value):
-    """A binding-field value naming the brand: exact token,
-    mj, the split phrase, or the bare derived stem, in any
-    folded spelling. Descriptive values (valid journey,
-    testid journey) are not brand values."""
-    segments = re.findall(r"[a-z0-9]+", value.lower())
-    for segment in segments:
-        if _folded_segment(segment) & {"midjourney", "mj",
-                                        "idjourney"}:
+def _ed1(word, target="midjourney"):
+    """Edit distance <= 1 (substitution, insertion, deletion,
+    adjacent transposition) in one linear pass."""
+    if word == target:
+        return True
+    if abs(len(word) - len(target)) > 1:
+        return False
+    if len(word) == len(target):
+        diff = [i for i, (a, b) in enumerate(zip(word, target))
+                if a != b]
+        if len(diff) == 1:
             return True
-    pairs = zip(segments, segments[1:])
-    return any(
-        (a.translate(_LEET_FOLD), b.translate(_LEET_FOLD))
-        in (("mid", "journey"), ("m", "j"))
-        for a, b in pairs
+        return (
+            len(diff) == 2
+            and diff[1] == diff[0] + 1
+            and word[diff[0]] == target[diff[1]]
+            and word[diff[1]] == target[diff[0]]
+        )
+    if len(word) > len(target):
+        word, target = target, word
+    i = j = skipped = 0
+    while i < len(word) and j < len(target):
+        if word[i] == target[j]:
+            i += 1
+            j += 1
+        elif skipped:
+            return False
+        else:
+            skipped = 1
+            j += 1
+    return True
+
+
+def _glued_brand(segment):
+    """Segment starting with the exact token (midjourney1,
+    midjourneybot) or with mj + a binding suffix (mjapi,
+    mjkey), in plain / leet / rn / rot13 spelling. A glued
+    prefix (amidjourney) is descriptive ambiguity and passes;
+    mjolnir has no binding suffix and passes."""
+    if len(segment) > 10:
+        head = segment[:11]
+        for view in _folded_segment(head):
+            if view.startswith("midjourney"):
+                return True
+    if len(segment) > 2:
+        for view in _folded_segment(segment[:12]):
+            if view.startswith("mj") and view[2:].startswith(
+                _BINDING_SUFFIXES
+            ):
+                return True
+    return False
+
+
+@functools.lru_cache(maxsize=8192)
+def _segment_brand(segment, bound=False):
+    """One segment naming the brand: exact token, folded
+    spelling, edit-distance-1 typosquat of the exact token
+    (internal forms only: a glued prefix or the bare derived
+    stem stays a recorded limitation), glued suffix form, or
+    in bound context the derived stem / mj."""
+    if segment in ("midjourney", "mj", "rnj"):
+        return True
+    if bound:
+        # Bound / decoded context removes the glued-prefix
+        # excuse: the exact or derived token anywhere inside
+        # the segment binds (encoded payloads decode to a
+        # long segment carrying the token). Unbound prose
+        # amidjourney stays a recorded limitation.
+        leet = segment.translate(_LEET_FOLD)
+        if "midjourney" in leet or "idjourney" in leet:
+            return True
+        if "zvqwbhearl" in segment or "vqwbhearl" in segment:
+            return True
+    # Fast reject: every strong spelling starts with m (plain
+    # / leet), r (rn visual) or z (rot13), bound derived forms
+    # also i / v. Anything else cannot name the brand.
+    if segment[:1] not in ("m", "r", "z") and not (
+        bound and segment[:1] in ("i", "v")
+    ):
+        return False
+    if len(segment) <= 12:
+        for view in _folded_segment(segment):
+            if view == "midjourney":
+                return True
+            if (
+                9 <= len(view) <= 11
+                and view.startswith("m")
+                and _ed1(view)
+            ):
+                return True
+            if bound and view in ("idjourney", "mj"):
+                return True
+    return _glued_brand(segment)
+
+
+def _compact_brand(segments, text, bound=False):
+    """Separator-split exact token by compact joining over
+    normalized segments (m.i.d.j.o.u.r.n.e.y, midjour ney,
+    mid - journey, mi/djourney): any split of the exact token
+    across adjacent segments blocks, in plain / leet / rn /
+    rot13 views. The one excuse is the adjacent whole-word
+    pair (mid, journey) separated by whitespace alone in
+    unbound prose, and likewise (m, j). The derived stem
+    joined across a path separator (id/journey) or in bound
+    context blocks; bare descriptive idjourney passes."""
+    count = len(segments)
+    # Separator class between consecutive segments, computed
+    # once so window checks stay linear however long the
+    # separator runs are.
+    fold_cache = {}
+    whitespace_sep = [
+        text[segments[k][2]:segments[k + 1][1]].strip() == ""
+        and segments[k + 1][1] > segments[k][2]
+        for k in range(count - 1)
+    ]
+    for i in range(count):
+        if len(segments[i][0]) > 11:
+            continue
+        # Window prescreen: every target starts with m or i
+        # in plain view (segment starts m / i / r for rn / 1
+        # for leet i) or in rot13 view (segment starts z / v).
+        if segments[i][0][:1] not in ("m", "i", "r", "1",
+                                      "z", "v"):
+            continue
+        plain = rot = ""
+        for j in range(i, count):
+            segment = segments[j][0]
+            if len(segment) > 11:
+                break
+            folded = fold_cache.get(segment)
+            if folded is None:
+                folded = (
+                    segment.translate(_LEET_FOLD),
+                    segment.translate(_ROT13).translate(
+                        _LEET_FOLD
+                    )
+                    if segment.isascii() else segment,
+                )
+                fold_cache[segment] = folded
+            plain += folded[0]
+            rot += folded[1]
+            if len(plain) > 10:
+                break
+            if j == i:
+                continue
+            views = {plain, rot}
+            if plain.startswith("rn"):
+                views.add("m" + plain[2:])
+            if rot.startswith("rn"):
+                views.add("m" + rot[2:])
+            whitespace_only = all(whitespace_sep[i:j])
+            pair = (segments[i][0], segments[j][0])
+            if "midjourney" in views:
+                if (
+                    not bound
+                    and j == i + 1
+                    and pair == ("mid", "journey")
+                    and whitespace_only
+                ):
+                    continue
+                return True
+            if "mj" in views or "idjourney" in views:
+                if bound or not whitespace_only:
+                    if (
+                        not bound
+                        and j == i + 1
+                        and pair == ("m", "j")
+                        and whitespace_only
+                    ):
+                        continue
+                    return True
+    return False
+
+
+@functools.lru_cache(maxsize=8192)
+def _bound_value(value):
+    """A binding-field value naming the brand, judged over
+    every string leaf in the value window (string, array
+    elements, nested objects): exact token, mj, the split
+    phrase, the bare derived stem, compact splits and glued
+    forms, in any folded spelling. Descriptive values (valid
+    journey, testid journey) are not brand values."""
+    segments = [
+        (m.group(), m.start(), m.end())
+        for m in re.finditer(r"[a-z0-9]+", value)
+    ]
+    if any(
+        _segment_brand(segment, bound=True)
+        for segment, _, _ in segments
+    ):
+        return True
+    return _compact_brand(segments, value, bound=True)
+
+
+def _secret_shaped(leaf):
+    """A credential field bound to a secret-shaped value: hex
+    >= 32, mixed-class alnum >= 24, or a vendor shape. Empty,
+    placeholder and short non-secret values stay legal."""
+    value = leaf.strip().strip("\"'")
+    if not value:
+        return False
+    low = value.lower()
+    if any(
+        marker in low
+        for marker in (
+            "<", ">", "your", "placeholder", "example",
+            "changeme", "replace", "xxx", "***", "todo",
+            "redacted",
+        )
+    ):
+        return False
+    if _VENDOR_KEY_RE.search(value):
+        return True
+    if not re.fullmatch(r"[A-Za-z0-9_+/=-]+", value):
+        return False
+    if re.fullmatch(r"[0-9a-fA-F]{32,}", value):
+        return True
+    classes = sum((
+        any(ch.islower() for ch in value),
+        any(ch.isupper() for ch in value),
+        any(ch.isdigit() for ch in value),
+    ))
+    return (
+        (len(value) >= 24 and classes >= 3)
+        or (len(value) >= 32 and classes >= 2)
     )
+
+
+@functools.lru_cache(maxsize=8192)
+def _key_components(token):
+    """Key segmentation: split on _ / - / . and camelCase,
+    plural-folded, so image_provider, provider-name,
+    imageProvider and providers all segment to a binding
+    component the same way."""
+    components = []
+    for part in re.split(r"[_\-.]", token):
+        for piece in re.findall(
+            r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+", part
+        ):
+            piece = piece.lower()
+            if len(piece) > 3 and piece.endswith("s"):
+                piece = piece[:-1]
+            components.append(piece)
+    return components
+
+
+def _binding_key(components):
+    if set(components) & _BINDING_KEYS:
+        return True
+    joined = "".join(components)
+    return any(
+        joined.startswith(piece)
+        and joined[len(piece):] in _KEY_PIECES
+        for piece in _KEY_PIECES
+    )
+
+
+def _credential_key(components):
+    if set(components) & _CREDENTIAL_KEYS:
+        return True
+    joined = "".join(components)
+    return any(
+        joined.startswith(modifier)
+        and joined[len(modifier):] in _CREDENTIAL_KEYS
+        for modifier in _CREDENTIAL_MODIFIERS
+    )
+
+
+def _identifier_key(token, components):
+    """Identifier binding: a key naming the brand itself
+    (MJ_*, *_MJ, MJKEY, mjapi, apimj) bound by assignment,
+    whatever the value."""
+    if set(components) & {"mj", "midjourney"}:
+        return True
+    low = token.lower().replace("_", "").replace("-", "")
+    if low.startswith("midjourney") and len(low) > 10:
+        return True
+    if low.startswith("mj") and low[2:].startswith(
+        _BINDING_SUFFIXES
+    ):
+        return True
+    return low.endswith("mj") and low[:-2] in _BINDING_SUFFIXES
+
+
+def _value_window(text, start):
+    """The value bound to a key: up to the comma / semicolon /
+    newline / tag close at bracket depth zero, bounded, with
+    quoted commas kept inside. Array and nested-object values
+    are taken whole, so every string leaf under the key is
+    judged. Only special characters are visited, so the scan
+    stays linear in the window bound."""
+    depth = 0
+    quote = ""
+    end = min(len(text), start + 2048)
+    for match in re.finditer(r"[\"'\[\]{}(),;\n<]",
+                             text[start:end]):
+        ch = match.group()
+        if quote:
+            if ch == quote:
+                quote = ""
+        elif ch in "\"'":
+            quote = ch
+        elif ch in "[{(":
+            depth += 1
+        elif ch in "]})":
+            if depth == 0:
+                return text[start:start + match.start()]
+            depth -= 1
+        elif depth == 0:
+            return text[start:start + match.start()]
+    return text[start:end]
+
+
+def _binding_scan(normalized, low):
+    """Explicit binding, one linear token pass: a binding key
+    bound to a brand value in any container, a credential key
+    bound to a secret-shaped value, or a brand identifier
+    bound by assignment. Descriptive keys (note, description,
+    account_ref) are neither binding nor credential keys."""
+    for match in re.finditer(
+        r"[A-Za-z][A-Za-z0-9_.\-]*", normalized
+    ):
+        token = match.group().rstrip(".-")
+        if not token:
+            continue
+        i = match.start() + len(token)
+        if i < len(normalized) and normalized[i] in "\"'":
+            i += 1
+        while i < len(normalized) and normalized[i] in " \t":
+            i += 1
+        separator = normalized[i:i + 2]
+        if separator in ("->", "=>"):
+            value_start = i + 2
+        elif i < len(normalized) and normalized[i] in ":=":
+            value_start = i + 1
+        elif (
+            i < len(normalized)
+            and normalized[i] == ">"
+            and match.start() > 0
+            and normalized[match.start() - 1] == "<"
+        ):
+            value_start = i + 1
+        elif (
+            match.start() > 0
+            and normalized[match.start() - 1] == "$"
+        ) or (
+            match.start() > 1
+            and normalized[match.start() - 2:match.start()] == "${"
+        ):
+            # Env reference $MJ_KEY / ${MJ_KEY}: identifier
+            # binding without an assignment on this line.
+            if _identifier_key(token, _key_components(token)):
+                return True
+            continue
+        else:
+            continue
+        components = _key_components(token)
+        if _identifier_key(token, components):
+            return True
+        binding = _binding_key(components)
+        credential = _credential_key(components)
+        if not binding and not credential:
+            continue
+        window = _value_window(normalized, value_start)
+        if binding and _bound_value(window.lower()):
+            return True
+        if credential:
+            leaves = re.findall(
+                r"[\"']([^\"']*)[\"']", window
+            )
+            if not leaves:
+                leaves = window.split()[:1]
+            if any(_secret_shaped(leaf) for leaf in leaves):
+                return True
+    return False
+
+
+@functools.lru_cache(maxsize=8192)
+def _component_brand(component):
+    """A host label or path component naming the brand:
+    brand / derived component, glued binding suffix either
+    side (mjapi, apimj), or compact split inside the
+    component (id-journey). Descriptive components
+    (valid-journey, mjolnir, team) pass."""
+    component = re.split(r"[?#]", component)[0]
+    component = component.strip(".,;:)]}\"'")
+    if not component:
+        return False
+    if sum(ch.isalnum() for ch in component) < 2:
+        return False
+    stem = _component_stem(component)
+    segments = [
+        (m.group(), m.start(), m.end())
+        for m in re.finditer(r"[a-z0-9]+", stem)
+    ]
+    if any(
+        _segment_brand(segment, bound=True)
+        for segment, _, _ in segments
+    ):
+        return True
+    if _compact_brand(segments, stem, bound=True):
+        return True
+    joined = "".join(segment for segment, _, _ in segments)
+    return joined.endswith("mj") and (
+        joined[:-2] in _BINDING_SUFFIXES
+    )
+
+
+def _path_host_scan(low):
+    """Brand path and host bindings, one linear token pass:
+    URL path components judged like filename components,
+    host labels judged for glued binding suffixes. A bare
+    descriptive idjourney in prose passes; the same component
+    in a URL path or host binds."""
+    for match in re.finditer(r"[^\s\"'<>]+", low):
+        token = match.group()
+        if "/" in token or "\\" in token:
+            rest = token
+            if "://" in rest:
+                rest = rest.split("://", 1)[1]
+                host, _, path = rest.partition("/")
+                parts = [host] + path.split("/")
+            else:
+                parts = re.split(r"[/\\]+", rest)
+            for part in parts:
+                if "." in part:
+                    if any(
+                        _component_brand(label)
+                        for label in part.split(".")
+                    ):
+                        return True
+                elif _component_brand(part):
+                    return True
+        elif "." in token:
+            if any(
+                _component_brand(label)
+                for label in token.split(".")
+            ):
+                return True
+    return False
 
 
 def _strong_form(text, bound=False):
@@ -587,74 +1047,23 @@ def _strong_form(text, bound=False):
     if _VENDOR_KEY_RE.search(normalized):
         return True
     low = normalized.lower()
-    # Exact brand token, plural, or glued to a binding suffix
-    # (midjourney-api is separator-split below; midjourneyapi
-    # is the glued binding form). A letter-glued prefix
-    # (amidjourney, xmidjourney) is descriptive ambiguity.
-    if re.search(
-        r"(?<![a-z0-9])midjourney"
-        r"(?:s|api|mcp|template|connector|key|token|account"
-        r"|provider)?(?![a-z0-9])",
-        low,
+    segments = [
+        (m.group(), m.start(), m.end())
+        for m in re.finditer(r"[a-z0-9]+", low)
+    ]
+    # Exact token, folded / typosquat / glued spellings, and
+    # the standalone mj token (Han-glued included, since Han
+    # is not [a-z0-9] and breaks the segment the same way).
+    if any(
+        _segment_brand(segment, bound=bound)
+        for segment, _, _ in segments
     ):
         return True
-    # Punctuation-split brand (mid-journey, mid/journey,
-    # mid.journey, mid_journey). The whitespace phrase
-    # "mid journey" is descriptive and passes unless bound.
-    if re.search(
-        r"(?<![a-z0-9])mid[^a-z0-9\s]+journey(?![a-z0-9])", low
-    ):
+    if _compact_brand(segments, low, bound=bound):
         return True
-    # Standalone mj token, including Han-glued (MJ + Han).
-    # mjolnir / team json carry no such token and pass.
-    if re.search(r"(?<![a-z0-9])mj(?![a-z0-9])", low):
+    if _binding_scan(normalized, low):
         return True
-    segments = re.findall(r"[a-z0-9]+", low)
-    for segment in segments:
-        folded = _folded_segment(segment)
-        if "midjourney" in folded and segment != "midjourney":
-            return True
-        if segment == "rnj":
-            return True
-        if bound and folded & {"idjourney", "mj"}:
-            return True
-    for a, b in zip(segments, segments[1:]):
-        pair = (a.translate(_LEET_FOLD), b.translate(_LEET_FOLD))
-        if pair == ("mid", "journey") and (
-            bound or (a, b) != ("mid", "journey")
-        ):
-            return True
-        if bound and pair == ("m", "j"):
-            return True
-    # Explicit binding: binding key bound to a brand value.
-    for match in re.finditer(
-        r"[\"']?([a-z_][a-z0-9_-]*)[\"']?\s*[:=]\s*"
-        r"[\"']?([^\"',\n}\]]+)",
-        low,
-    ):
-        key = match.group(1).replace("-", "_")
-        if key in _BINDING_KEYS and _bound_value(match.group(2)):
-            return True
-    # Identifier binding: MIDJOURNEY_* / MJ_* / *_MJ assignment.
-    if re.search(
-        r"(?<![a-z0-9])(?:midjourney|mj)_[a-z0-9_]*\s*[:=]", low
-    ) or re.search(
-        r"(?<![a-z0-9])[a-z0-9_]*_(?:midjourney|mj)\s*[:=]", low
-    ):
-        return True
-    # Host binding: a brand host label on any TLD.
-    for host in re.findall(
-        r"(?<![a-z0-9-])((?:[a-z0-9-]+\.)+[a-z]{2,})", low
-    ):
-        labels = host.split(".")
-        if any(
-            label in ("mj", "midjourney")
-            or label.startswith(("mj-", "midjourney-"))
-            or label.endswith(("-mj", "-midjourney"))
-            for label in labels
-        ):
-            return True
-    return False
+    return _path_host_scan(low)
 
 
 def _is_text_candidate(decoded):
@@ -664,20 +1073,75 @@ def _is_text_candidate(decoded):
     )
 
 
+def _blob_texts(blob):
+    """Text views of a decoded payload: utf-8, plus utf-16 /
+    utf-32 views when the payload carries null bytes."""
+    views = []
+    try:
+        views.append(blob.decode("utf-8"))
+    except UnicodeDecodeError:
+        pass
+    if b"\x00" in blob:
+        # Only a consistent null pattern is a utf-16/32
+        # payload; scattered nulls in binary garbage are not.
+        for encoding, width, nulls in (
+            ("utf-16-le", 2, (1,)),
+            ("utf-16-be", 2, (0,)),
+            ("utf-32-le", 4, (1, 2, 3)),
+            ("utf-32-be", 4, (0, 1, 2)),
+        ):
+            if len(blob) < width or len(blob) % width:
+                continue
+            expected = [
+                blob[i] == 0
+                for i in range(len(blob))
+                if i % width in nulls
+            ]
+            if expected and sum(expected) >= 0.8 * len(expected):
+                views.append(
+                    blob.decode(encoding, errors="ignore")
+                )
+    return [view for view in views
+            if view and _is_text_candidate(view)]
+
+
 def _decoded_texts(text):
     """Bounded decode-inspect: base64 / hex candidate windows
     over the separator-split stream (split encodings
-    reconstruct), yielding decoded text for the same strong
+    reconstruct), plus alignment-aware whole-token decode for
+    long payloads, yielding decoded text for the same strong
     predicate. Ordinary lowercase word groups are English,
-    not encodings, and are not decoded."""
+    not encodings, and are not decoded. Work is linear in the
+    input: window scans are bounded per group, long tokens
+    decode once per alignment offset."""
     normalized = _normalize(text)
+    # Residual escape spellings are literal mentions (the
+    # doubly-escaped legal form), not encoded payloads: their
+    # digits must not be re-read as a hex/base64 stream.
+    normalized = re.sub(
+        r"\\(?:u\{[0-9a-fA-F]+\}|u[0-9a-fA-F]{4}"
+        r"|x[0-9a-fA-F]{2}|U[0-9a-fA-F]{8})",
+        " ",
+        normalized,
+    )
     found = set()
+    seen = set()
+    seen_hex = set()
     stream = [
         group for group in re.split(
             r"[^A-Za-z0-9+/=]+", normalized
         ) if group
     ]
-    for i in range(len(stream)):
+    # Sliding windows only start near an encoded-like group
+    # (digit / uppercase / +/=): ordinary lowercase prose
+    # groups are English, and a split encoding always carries
+    # encoded-like fragments within the window reach.
+    starts = set()
+    for pos, group in enumerate(stream):
+        if any(ch.isdigit() or ch.isupper() or ch in "+/="
+               for ch in group):
+            starts.update(range(max(0, pos - 5), pos + 1))
+    for i in sorted(starts):
         acc = ""
         for group in stream[i:i + 6]:
             acc += group
@@ -688,54 +1152,105 @@ def _decoded_texts(text):
                 len(stripped) < 3 or len(stripped) % 4 == 1
                 or "=" in stripped
                 or (stripped.isalpha() and stripped.islower())
+                or stripped in seen
             ):
                 continue
+            seen.add(stripped)
             try:
                 blob = base64.b64decode(
                     stripped + "=" * (-len(stripped) % 4),
                     validate=True,
                 )
-                decoded = blob.decode("utf-8")
-            except (binascii.Error, ValueError,
-                    UnicodeDecodeError):
+            except (binascii.Error, ValueError):
                 continue
-            if _is_text_candidate(decoded):
-                found.add(decoded)
+            found.update(_blob_texts(blob))
     for token in re.findall(r"[A-Za-z0-9_-]{3,}={0,2}",
                              normalized):
         if "-" not in token and "_" not in token:
             continue
         stripped = token.strip("=")
-        if len(stripped) % 4 == 1:
+        if len(stripped) % 4 == 1 or len(stripped) > 200000:
             continue
         try:
             blob = base64.urlsafe_b64decode(
                 stripped + "=" * (-len(stripped) % 4)
             )
-            decoded = blob.decode("utf-8")
-        except (binascii.Error, ValueError, UnicodeDecodeError):
+        except (binascii.Error, ValueError):
             continue
-        if _is_text_candidate(decoded):
-            found.add(decoded)
+        found.update(_blob_texts(blob))
+    # Long single-token / joined-stream base64: decode the
+    # whole payload at each alignment offset instead of
+    # skipping tokens past the window cap.
+    long_b64 = [
+        token for token in re.findall(
+            r"[A-Za-z0-9+/=_-]{81,}", normalized
+        ) if len(token) <= 200000
+    ]
+    joined = "".join(stream)
+    if 80 < len(joined) <= 200000 and joined not in long_b64:
+        long_b64.append(joined)
+    for token in long_b64:
+        core = token.strip("=").translate(
+            str.maketrans("-_", "+/")
+        )
+        for offset in range(4):
+            piece = core[offset:]
+            if len(piece) % 4 == 1:
+                piece = piece[:-1]
+            if len(piece) < 80:
+                continue
+            try:
+                blob = base64.b64decode(
+                    piece + "=" * (-len(piece) % 4),
+                    validate=True,
+                )
+            except (binascii.Error, ValueError):
+                continue
+            found.update(_blob_texts(blob))
     hex_text = re.sub(r"0[xX](?=[0-9a-fA-F])", "", normalized)
     hex_stream = [
         group for group in re.split(r"[^0-9a-fA-F]+", hex_text)
         if group
     ]
-    for i in range(len(hex_stream)):
+    hex_starts = set()
+    for pos, group in enumerate(hex_stream):
+        if any(ch.isdigit() for ch in group):
+            hex_starts.update(range(max(0, pos - 9), pos + 1))
+    for i in sorted(hex_starts):
         acc = ""
         for group in hex_stream[i:i + 10]:
             acc += group
             if len(acc) > 64:
                 break
-            if len(acc) < 4 or len(acc) % 2:
+            if len(acc) < 4 or len(acc) % 2 or acc in seen_hex:
+                continue
+            seen_hex.add(acc)
+            try:
+                blob = bytes.fromhex(acc)
+            except ValueError:
+                continue
+            found.update(_blob_texts(blob))
+    # Long hex payloads decode whole at either alignment.
+    long_hex = [
+        token for token in re.findall(
+            r"[0-9a-fA-F]{65,}", hex_text
+        ) if len(token) <= 200000
+    ]
+    joined_hex = "".join(hex_stream)
+    if 64 < len(joined_hex) <= 200000 \
+            and joined_hex not in long_hex:
+        long_hex.append(joined_hex)
+    for token in long_hex:
+        for offset in range(2):
+            piece = token[offset:]
+            piece = piece[:len(piece) - len(piece) % 2]
+            if len(piece) < 64:
                 continue
             try:
-                decoded = bytes.fromhex(acc).decode("utf-8")
-            except (ValueError, UnicodeDecodeError):
+                blob = bytes.fromhex(piece)
+            except ValueError:
                 continue
-            if _is_text_candidate(decoded):
-                found.add(decoded)
+            found.update(_blob_texts(blob))
     return found
 
 
@@ -786,24 +1301,37 @@ def _assert_no_mj_template(name, raw, label=None):
             and segment not in ("midjourney", "mj")
             for segment in segments
         ), label
-    # Brand split across adjacent path components
-    # (m/j, mid/journey, rn/journey, z/journey).
+    # Brand split across adjacent path components at any
+    # split point (m/j, mi/djourney, mid/jour/ney,
+    # rn/journey, z/journey): concatenated component stems
+    # judged by per-component folded views.
     stems = [_component_stem(part) for part in parts]
-    for left, right in zip(stems, stems[1:]):
-        left_folded = _folded_segment(left) if left.isalnum() \
-            else set()
-        right_folded = _folded_segment(right) \
-            if right.isalnum() else set()
-        assert not (
-            left_folded & {"m", "mid"}
-            and right_folded & {"j", "journey"}
-        ), label
+    for i in range(len(stems)):
+        combos = {""}
+        for count, stem in enumerate(stems[i:i + 4]):
+            alnum = re.sub(r"[^a-z0-9]", "", stem)
+            views = _folded_segment(alnum) if alnum else {""}
+            combos = {
+                combo + view
+                for combo in combos
+                for view in views
+                if len(combo + view) <= 11
+            }
+            if count >= 1:
+                assert not (
+                    combos
+                    & {"midjourney", "mj", "idjourney",
+                       "mjourney"}
+                ), label
     _assert_no_mj_text(name, label)
     texts = [raw.decode("utf-8", errors="ignore")]
     if b"\x00" in raw:
         texts.append(raw.decode("utf-16", errors="ignore"))
         texts.append(raw.decode("utf-16-le", errors="ignore"))
         texts.append(raw.decode("utf-16-be", errors="ignore"))
+        texts.append(raw.decode("utf-32", errors="ignore"))
+        texts.append(raw.decode("utf-32-le", errors="ignore"))
+        texts.append(raw.decode("utf-32-be", errors="ignore"))
     for content in texts:
         _assert_no_mj_text(content, label)
 
@@ -1167,7 +1695,222 @@ def test_variant_matrix_mutations_blocked_legal_passes():
             f"template:{name}:{raw[:24]!r}",
             lambda n=name, r=raw: _assert_no_mj_template(n, r),
         )
+    # r19 retained-layer siblings (review 6416955930, fix list
+    # 7851290987 + supplement 7851640543): binding key/value
+    # shapes, bound credentials, path/host bindings, compact
+    # splits, glued suffixes, typosquats, long encodings.
+    # Generated over the same dimensions the fix predicates
+    # decide, not named variants only.
+    brand_values = (
+        "midjourney", "mj", "idjourney", "mid journey",
+        "m j", "m1dj0urney", "rnidjourney", "zvqwbhearl",
+        "m.i.d.j.o.u.r.n.e.y", "midjour ney",
+    )
+    for key in (
+        "provider", "brand", "backend", "service", "model",
+        "vendor", "platform", "engine",
+    ):
+        for shape in (
+            key, f"image_{key}", f"{key}_name",
+            f"{key}-name", f"{key}s",
+        ):
+            for value in brand_values:
+                expect_blocked(
+                    f"bind:{shape}:{value}",
+                    lambda s=shape, v=value:
+                    _assert_no_mj_template(
+                        "image.json",
+                        f'{{"{s}": "{v}"}}'.encode(),
+                    ),
+                )
+                expect_blocked(
+                    f"bind-array:{shape}:{value}",
+                    lambda s=shape, v=value:
+                    _assert_no_mj_template(
+                        "image.json",
+                        f'{{"{s}": ["runway", "{v}"]}}'.encode(),
+                    ),
+                )
+                expect_blocked(
+                    f"bind-nested:{shape}:{value}",
+                    lambda s=shape, v=value:
+                    _assert_no_mj_template(
+                        "image.json",
+                        f'{{"{s}": {{"id": "{v}"}}}}'.encode(),
+                    ),
+                )
+    for raw in (
+        b'{"imageProvider": "idjourney"}',
+        b'{"providerName": "idjourney"}',
+        b'{"imageprovider": "idjourney"}',
+        b"provider: [idjourney]",
+        b"<provider>idjourney</provider>",
+        b"MJKEY=abc", b"mjkey=", b"MJSECRET=abc",
+        b"export MJ_TOKEN=abc", b"url: ${MJ_URL}",
+    ):
+        expect_blocked(
+            f"bind-shape:{raw[:24]!r}",
+            lambda r=raw: _assert_no_mj_template("image.json", r),
+        )
+    secret_values = (
+        "0123456789abcdef0123456789abcdef",
+        "aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bC2dE",
+        "0123456789ABCDEF0123456789ABCDEF",
+    )
+    for key in (
+        "api_key", "token", "secret", "password", "apiKey",
+        "access_token", "client_secret", "secret_key",
+        "auth_token",
+    ):
+        for value in secret_values:
+            expect_blocked(
+                f"cred:{key}",
+                lambda k=key, v=value: _assert_no_mj_template(
+                    "image.json",
+                    f'{{"{k}": "{v}"}}'.encode(),
+                ),
+            )
+            expect_blocked(
+                f"cred-env:{key}",
+                lambda k=key, v=value: _assert_no_mj_template(
+                    "image.env", f"{k}={v}".encode(),
+                ),
+            )
+    for raw in (
+        b"SK-0123456789abcdefghij",
+        b"Sk-0123456789abcdefghij",
+        b"gho_0123456789abcdefghijklmnopqrstuv",
+        b"ghs_0123456789abcdefghijklmnopqrstuv",
+        b"ghu_0123456789abcdefghijklmnopqrstuv",
+        b"ghr_0123456789abcdefghijklmnopqrstuv",
+    ):
+        expect_blocked(
+            f"vendor:{raw[:12]!r}",
+            lambda r=raw: _assert_no_mj_template("image.json", r),
+        )
+    for raw in (
+        b"https://example.dev/idjourney",
+        b"https://example.dev/midjourney",
+        b"https://example.dev/id-journey",
+        b"https://mjapi.example.dev/mcp",
+        b"https://mj-api.example.dev/mcp",
+        b"https://api-mj.example.dev/mcp",
+        b"https://apimj.example.dev/mcp",
+        b"https://idjourney.example.dev/mcp",
+        b"example.dev/idjourney",
+        b"example.dev/apimj.json",
+    ):
+        expect_blocked(
+            f"path-host:{raw[:32]!r}",
+            lambda r=raw: _assert_no_mj_template("image.json", r),
+        )
+    for name in (
+        "mjapi.json", "mjkey.json", "apimj.json",
+        "midjourney1.json", "midjourney2024.json",
+        "mi/djourney/config.json",
+        "midj/ourney/config.json",
+        "mid/jour/ney.json",
+        "m/i/d/j/o/u/r/n/e/y.json",
+    ):
+        expect_blocked(
+            f"path-name:{name}",
+            lambda n=name: _assert_no_mj_template(n, b"{}"),
+        )
+    # Compact splits at every split point and separator.
+    for i in range(1, 10):
+        left, right = "midjourney"[:i], "midjourney"[i:]
+        for sep in (".", "-", "_", "/", " - "):
+            expect_blocked(
+                f"compact:{i}:{sep!r}",
+                lambda text=f"{left}{sep}{right}":
+                _assert_no_mj_template(
+                    "image.json", text.encode()
+                ),
+            )
+        if i != 3:
+            expect_blocked(
+                f"compact-space:{i}",
+                lambda text=f"{left} {right}":
+                _assert_no_mj_template(
+                    "image.json", text.encode()
+                ),
+            )
+    for text in (
+        "m.i.d.j.o.u.r.n.e.y", "m-i-d-j-o-u-r-n-e-y",
+        "m_i_d_j_o_u_r_n_e_y", "m1d/j0urney",
+        "zvq/wbhearl", "rn/idjourney",
+        "midjourneyx", "midjourneybot", "mjtoken",
+        "mjsecret",
+    ):
+        expect_blocked(
+            f"compact-form:{text}",
+            lambda text=text: _assert_no_mj_template(
+                "image.json", text.encode()
+            ),
+        )
+    # Edit-distance-1 typosquats, generated: internal
+    # deletion / substitution / transposition / insertion.
+    for i in range(1, 10):
+        variants = (
+            "midjourney"[:i] + "midjourney"[i + 1:],
+            "midjourney"[:i] + "a" + "midjourney"[i + 1:],
+            "midjourney"[:i] + "a" + "midjourney"[i:],
+        )
+        if i < 9:
+            variants += (
+                "midjourney"[:i]
+                + "midjourney"[i + 1]
+                + "midjourney"[i]
+                + "midjourney"[i + 2:],
+            )
+        for variant in variants:
+            if variant == "midjourney":
+                continue
+            expect_blocked(
+                f"ed1:{variant}",
+                lambda v=variant: _assert_no_mj_template(
+                    "image.json", v.encode()
+                ),
+            )
+    # Long encoded payloads and utf-32.
+    expect_blocked(
+        "long-b64",
+        lambda: _assert_no_mj_template(
+            "image.json",
+            base64.b64encode(b"x" * 90 + b" midjourney"),
+        ),
+    )
+    expect_blocked(
+        "long-b64-offset",
+        lambda: _assert_no_mj_template(
+            "image.json",
+            b"x" + base64.b64encode(b"x" * 90 + b" midjourney"),
+        ),
+    )
+    expect_blocked(
+        "long-hex",
+        lambda: _assert_no_mj_template(
+            "image.json",
+            (b"x" * 50 + b"midjourney").hex().encode(),
+        ),
+    )
+    expect_blocked(
+        "long-hex-offset",
+        lambda: _assert_no_mj_template(
+            "image.json",
+            b"0" + (b"x" * 50 + b"midjourney").hex().encode(),
+        ),
+    )
+    for encoding in ("utf-32", "utf-32-le", "utf-32-be",
+                     "utf-16-le", "utf-16-be"):
+        expect_blocked(
+            f"encoding:{encoding}",
+            lambda e=encoding: _assert_no_mj_template(
+                "image.json", "midjourney".encode(e)
+            ),
+        )
     assert not failures, f"mutations not blocked: {failures}"
+
     assert blocked >= 120, blocked
 
     # Legal baseline: doc, verbatim duplicate, CRLF, blanks.
@@ -1224,6 +1967,27 @@ def test_variant_matrix_mutations_blocked_legal_passes():
         "image.json",
         b'{"description": "mid journey home"}',
     )
+    # r19 legal negatives: descriptive fields stay legal in
+    # every container, placeholder / short credential values
+    # stay legal, descriptive path/host components pass.
+    for raw in (
+        b'{"note": ["idjourney"]}',
+        b'{"description": {"text": "idjourney"}}',
+        b'{"account_ref": "idjourney"}',
+        b'{"api_key": ""}',
+        b'{"api_key": "short"}',
+        b'{"token": "placeholder"}',
+        b'{"secret": "your-secret-here"}',
+        b"RUNWAYML_API_SECRET=",
+        b'{"token": "runway-mcp-template"}',
+        b"https://example.dev/valid-journey",
+        b"https://mjolnir.example.dev/mcp",
+        b"example.dev/team/json",
+        b"amidjourney template",
+        b"xmidjourney template",
+        b"m j template",
+    ):
+        expect_legal("image.json", raw)
     for legal_name in (
         "journey.json", "weekend.json", "team.json",
         "return.json", "ends.json", "mjolnir.json", "m.json",
@@ -1276,6 +2040,20 @@ def test_variant_matrix_mutations_blocked_legal_passes():
                 "image-gen.json", f"{a} {b}".encode()
             )
     assert legal >= 600, legal
-    # Performance regression guard: the whole matrix is a
-    # bounded predicate, not an inventory scan.
+    # Performance regression guard (B4-PERF): long single
+    # tokens and long encoded payloads scan in linear time,
+    # not the quadratic binding/host backtracking of the
+    # parent head (50k token 95.0s, 16k token 9.0s).
+    for label, raw in (
+        ("50k-token", b"a" * 50000),
+        ("16k-token", b"a" * 16000),
+        ("40k-b64", base64.b64encode(b"a" * 30000)),
+        ("112k-prose", b"the quick brown fox jumps over "
+         b"the lazy dog. " * 2500),
+    ):
+        tick = time.monotonic()
+        _assert_no_mj_template("image.json", raw, label)
+        assert time.monotonic() - tick < 5, label
+    # The whole matrix is a bounded predicate, not an
+    # inventory scan.
     assert time.monotonic() - started < 30
