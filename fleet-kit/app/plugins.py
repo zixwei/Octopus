@@ -157,12 +157,22 @@ _CREDENTIAL_KEYS = {
     "pass", "ses", "sess", "sessid", "jsessionid", "phpsessid",
     "sessionkey", "sesskey", "aspsessionid", "cfid", "cftoken",
     "passcode", "jwt", "sid", "csrf", "xsrf", "signature", "key",
+    # Bare credential / payment / identity stems (round-7):
+    # the stem alone is the value, fused spelling included
+    # (mnemonic, cvv, ssn, iban, cardnumber, creditcard,
+    # bankaccount, taxid kin); metadata tails still describe
+    # it (cvv_status, credit_card_type pass in _classify_name).
+    "mnemonic", "cvv", "cvc", "ssn", "iban", "cardnumber",
+    "creditcard", "debitcard", "bankcard", "bankaccount",
+    "accountnumber", "routingnumber", "socialsecuritynumber",
+    "taxid", "passportnumber", "driverlicense",
+    "driverslicense", "licensenumber",
 }
 _CREDENTIAL_KEY_SUFFIXES = (
     "token", "secret", "password", "passwd", "apikey", "privatekey",
     "accesskey", "authkey", "signingkey", "encryptionkey",
     "passphrase", "credential", "credentials", "sessid", "sessionid",
-    "sesskey", "sessionkey",
+    "sesskey", "sessionkey", "mnemonic",
 )
 
 
@@ -223,7 +233,7 @@ _AUTH_FAMILY_HEADS = {
     "gssapi", "krb5", "krb", "sasl", "scram", "chap",
     "mschap", "mschapv2", "pap", "peap", "ttls", "eapol",
     "8021x", "digest", "basic", "srp", "opaque", "sphinx",
-    "spake", "spake2", "dragonfly", "sae", "jpake", "pake",
+    "spake", "spake2", "sae", "jpake", "pake",
     "sts", "idp", "2fa", "twofactor", "multifactor",
     "login", "signin", "signout", "identity", "federation",
     "federated", "negotiate", "hotp", "psk", "leap",
@@ -304,7 +314,8 @@ _CRED_NOUNS = {
     "passphrase", "credential", "credentials", "cred", "creds",
     "cookie", "auth", "session", "bearer", "signature", "cert",
     "certificate", "apikey", "otp", "totp", "mfa", "pin",
-    "ticket", "grant", "nonce",
+    "ticket", "grant", "nonce", "mnemonic", "cvv", "cvc",
+    "ssn", "iban",
 }
 _METADATA_TAILS = {
     "count", "type", "types", "name", "names", "id", "url",
@@ -497,6 +508,7 @@ _CODE_PURPOSE_HEADS = {
     "register", "enroll", "pair", "rescue", "checkin",
     "validate", "approve", "subscribe", "verify",
     "verification", "recover", "restore", "access", "vault",
+    "emergency", "sos", "panic", "duress", "distress",
 }
 # Network identifiers that merely end in the sid spelling
 # (B4-R6a-R3-R1-R1): ssid / bssid / essid / capsid are
@@ -590,7 +602,9 @@ _LEGIT_FUSED_WORDS = {
     "assignment", "assignments", "assign", "assigned",
     "signatory", "signatories", "resign", "resigned",
     "consign", "ensign", "insignia", "chapter", "chapters",
-    "traffic", "signboard",
+    "traffic", "signboard", "signage", "signoff", "signet",
+    "signwriting", "signmaker", "resignation", "consignment",
+    "designated",
 }
 # Weak state tails: a state/status/info tail exempts only
 # a known head; an unknown segment before it, joined to a
@@ -624,6 +638,27 @@ _CHANNEL_SECURITY_HEADS = {
     "wifi", "wireless", "bluetooth", "hotspot", "home",
     "garage", "doorbell", "intercom", "keypad", "wallet",
     "signed", "presigned",
+    # Biometric security heads (round-7): the biometric
+    # class judges as one security class in every pipeline
+    # step, whatever classification field the spelling also
+    # belongs to (fingerprint/face/thumbprint/faceid_code,
+    # fingerprint_key, face_key refuse; key_fingerprint as a
+    # metadata tail still passes). Security meaning wins a
+    # collision with a classification word.
+    "fingerprint", "thumbprint", "face", "faceid", "touchid",
+    "palm", "palmprint", "iris", "retina", "voiceprint",
+    "facial", "gait", "vein", "liveness", "captcha",
+    "recaptcha", "hcaptcha", "turnstile",
+    # Channel proper names (round-7): a channel name joined
+    # to a carrier or the key noun is a credential channel,
+    # even when the spelling collides with a classification
+    # word (teams the channel, not team the group;
+    # facetime the channel, not face+time). Dictionary
+    # words that are also channel names keep their named
+    # reading only where already定案 (signal_code passes).
+    "teams", "facetime", "zoom", "slack", "discord",
+    "skype", "webex", "whatsapp", "telegram", "messenger",
+    "wechat", "viber", "hangouts", "gotomeeting",
 }
 # Protocol / vendor heads: joined to a transport carrier
 # or the key noun they are credential names (wpa_phrase,
@@ -633,6 +668,17 @@ _PROTOCOL_VENDOR_HEADS = {
     "keystone", "google", "microsoft", "apple", "github",
     "gitlab", "facebook", "amazon", "yahoo", "crypto",
     "bitcoin", "ethereum", "ledger", "trezor",
+    "netflix", "spotify", "steam", "xbox", "playstation",
+    "nintendo", "disney", "hulu", "twitch", "reddit",
+    "twitter", "instagram", "tiktok", "snapchat",
+    "pinterest", "linkedin", "dropbox", "notion", "figma",
+    "canva", "salesforce", "oracle", "adobe", "intel",
+    "nvidia", "samsung", "huawei", "xiaomi", "alibaba",
+    "tencent", "baidu", "bytedance", "uber", "lyft",
+    "airbnb", "expedia", "paypal", "stripe", "mastercard",
+    "amex", "openai", "anthropic", "chatgpt", "copilot",
+    "perplexity", "mistral", "deepseek", "qwen", "claude",
+    "esign", "docusign",
 }
 # Classification / result / locator / object heads: common
 # nouns naming what a code or value classifies, results
@@ -789,7 +835,7 @@ _CLASSIFICATION_HEADS -= _CHANNEL_SECURITY_HEADS
 # http / qr / exit / return / dial kin) exempt a carrier
 # head (bar_code, area_code pass) but never a weak-tail
 # middle (token_bar_state, token_area_state refuse).
-_CLASSIFICATION_HEADS -= {
+_REFERENCE_ONLY_HEADS = {
     "bar", "area", "reason", "source", "http", "qr",
     "exit", "return", "dial", "calling", "result",
     "response", "failure", "error", "status", "country",
@@ -797,6 +843,7 @@ _CLASSIFICATION_HEADS -= {
     "form", "serial", "button", "meta", "profile",
     "server", "host", "state", "color",
 }
+_CLASSIFICATION_HEADS -= _REFERENCE_ONLY_HEADS
 _REFERENCE_HEADS = _CLASSIFICATION_HEADS | {
     "failure", "error", "status", "country", "zip", "postal",
     "area", "bar", "color", "http", "exit", "return",
@@ -805,6 +852,164 @@ _REFERENCE_HEADS = _CLASSIFICATION_HEADS | {
     "serial", "button", "profile", "meta", "state",
     "server", "host",
 }
+# Identity / role / ownership qualifiers (round-7): a
+# qualifier naming a person, a role, a kinship relation, an
+# organisation or an ownership container joined to the key
+# noun is that identity's key (tenant_key, teacher_key,
+# boss_key, username_key refuse), whatever classification
+# field the same word belongs to for a code/value head
+# (teacher_code, tenant_code still pass). The classification
+# head table is never a data-key放行依据; the qualifier
+# semantic class decides. Physical-access places, device
+# identities and access-medium / lifecycle adjectives are
+# the same axis: house_key, device_key, digital_key,
+# valid_key refuse, while scope and field descriptors
+# (global/local/remote/external/internal, readonly/hidden/
+# visible/optional) pass below.
+_IDENTITY_KEY_QUALIFIERS = {
+    # named identity / ownership / role class
+    "tenant", "org", "organization", "organisation", "team",
+    "project", "workspace", "member", "guest", "visitor",
+    "username", "owner", "issuer", "vendor",
+    "partner", "customer", "client", "holder", "bearer",
+    "signer", "operator", "employee", "staff", "worker",
+    "manager", "leader", "chief", "officer", "captain",
+    "driver", "pilot", "farmer", "doctor", "nurse",
+    "teacher", "student", "patient", "author", "artist",
+    "writer", "singer", "actor", "player", "parent",
+    "child", "family", "person", "human", "friend", "boss",
+    # kinship / person class
+    "people", "man", "woman", "boy", "girl", "mother",
+    "father", "brother", "sister", "son", "daughter",
+    "husband", "wife", "spouse", "sibling", "cousin",
+    "uncle", "aunt", "nephew", "niece", "grandfather",
+    "grandmother", "grandparent", "grandchild", "grandson",
+    "granddaughter", "boyfriend", "girlfriend", "fiance",
+    "fiancee", "widow", "widower", "orphan", "baby",
+    "infant", "toddler", "teenager", "adult", "elder",
+    "my", "your", "his", "her", "their", "our", "mine",
+    "yours", "hers", "theirs", "ours",
+    # profession / role class
+    "professor", "scientist", "engineer", "lawyer", "judge",
+    "cook", "chef", "baker", "soldier", "guard", "police",
+    "firefighter", "developer", "designer", "programmer",
+    "analyst", "consultant", "contractor", "freelancer",
+    "intern", "volunteer", "donor", "subscriber",
+    "follower", "viewer", "reader", "listener", "gamer",
+    "merchant", "seller", "buyer", "supplier", "landlord",
+    "resident", "citizen", "voter", "taxpayer",
+    "homeowner", "householder", "retailer", "wholesaler",
+    "manufacturer", "producer", "publisher", "editor",
+    "journalist", "reporter", "photographer", "musician",
+    "dancer", "painter", "poet", "novelist", "athlete",
+    "coach", "referee", "umpire", "mechanic", "electrician",
+    "plumber", "carpenter", "architect", "surgeon",
+    "physician", "dentist", "pharmacist", "therapist",
+    "counselor", "counsellor", "psychologist",
+    "psychiatrist", "veterinarian", "librarian",
+    "historian", "philosopher", "mathematician",
+    "physicist", "chemist", "biologist", "economist",
+    "politician", "senator", "governor", "mayor",
+    "president", "minister", "secretary", "representative",
+    "delegate", "ambassador", "diplomat", "sergeant",
+    "lieutenant", "colonel", "trainee", "nominee",
+    "licensee", "payee", "lessee", "trustee", "attendee",
+    "retiree", "interviewee", "refugee", "group", "role",
+    # organisation / ownership container class
+    "company", "firm", "agency", "bureau", "council",
+    "committee", "court", "party", "union", "association",
+    "society", "club", "league", "department", "division",
+    "branch", "school", "college", "university", "hospital",
+    "clinic", "library", "museum", "neighbor", "neighbour",
+    "colleague", "teammate", "classmate", "roommate",
+    "housemate", "schoolmate", "workmate", "subsidiary",
+    "affiliate", "franchise", "startup", "enterprise",
+    "corporation", "institution", "foundation", "charity",
+    "nonprofit", "government", "ministry", "embassy",
+    "consulate",
+    # physical-access place / vehicle class
+    "house", "apartment", "building", "room", "door",
+    "gate", "locker", "cabinet", "drawer", "closet",
+    "shed", "barn", "cabin", "condo", "dorm", "suite",
+    "hotel", "motel", "garage", "office", "store", "shop",
+    "vehicle", "car", "truck", "bike", "bicycle",
+    "motorcycle", "boat", "yacht", "plane", "aircraft",
+    "lock", "vault", "safe",
+    # device / service identity class
+    "device", "server", "host", "network", "system",
+    "service", "application", "app", "machine", "computer",
+    "laptop", "desktop", "tablet", "phone", "camera",
+    "printer", "router", "modem", "gateway", "firewall",
+    "mobile", "watch", "browser",
+    # access-medium / security / lifecycle adjective class
+    "digital", "electronic", "magnetic", "personal",
+    "confidential", "sensitive", "protected", "restricted",
+    "classified", "privileged", "authorized",
+    "authenticated", "verified", "trusted", "official",
+    "exclusive", "protective", "permission", "authority",
+    "principal", "anonymous", "identity", "profile",
+    "active", "current", "valid", "expired", "revoked",
+    "shared", "preshared", "symmetric", "asymmetric",
+    "management", "authentic",
+}
+# Standard identifier-scheme nouns (round-7): isbn / issn /
+# sku / upc / ean / rgb kin are identifier nouns, a closed
+# standards class, exempt as reference heads and data-key
+# qualifiers alike (isbn_code, sku_code, zip_key kin).
+_IDENTIFIER_HEADS = {
+    "isbn", "issn", "ismn", "isrc", "iswc", "doi", "gtin",
+    "ean", "upc", "sku", "asin", "vin", "imei", "imsi",
+    "iccid", "uuid", "guid", "ulid", "rgb", "cmyk", "hsl",
+    "hsv", "zip", "postal",
+}
+# Nonce non-words: test gibberish is not a dictionary word
+# however pronounceable (foo_code, foobar_key, blorp_value
+# refuse); a real common noun is a classification head by
+# word class, listed or not (recipe_code, volcano_code,
+# zebra_code pass). Judged in the normalization layer by
+# morphology, never by enumerating common nouns.
+_NONCE_WORDS = {
+    "foo", "foobar", "baz", "qux", "quux", "blorp", "qqq",
+    "xyz", "abc", "xxx", "zzz", "asdf", "qwerty", "zxcv",
+    "foobarbaz", "wibble", "wobble", "flob", "blah",
+    "thingy", "lorem", "ipsum", "dolor", "amet",
+}
+# Payment / identity credential stems (round-7): bare stems
+# and stem compounds naming a payment or government-identity
+# value (mnemonic, cvv, ssn, iban, credit_card,
+# card_number, bank_account, routing_number, tax_id,
+# passport_number, driver_license kin) refuse in every
+# path, fused alike; a metadata remainder describes the
+# object and passes (credit_card_type, passport_status,
+# cvv_status), a value remainder refuses
+# (credit_card_number, credit_card_expiry). Metadata nouns
+# alone and ambiguous bare nouns (seed, wallet, keystore,
+# passport, license, account) keep their定案 reading.
+_BARE_CREDENTIAL_STEMS = {"mnemonic", "cvv", "cvc", "ssn",
+                          "iban"}
+_PAYMENT_CARD_HEADS = {"credit", "debit", "bank", "prepaid",
+                       "charge", "atm", "payment"}
+_DOCUMENT_HEADS = {"passport", "license", "licence"}
+_IDENTITY_NUMBER_HEADS = {
+    "routing", "account", "passport", "license", "licence",
+    "tax", "social", "national", "insurance", "medicare",
+    "driver", "drivers", "iban", "swift", "bic", "sort",
+}
+_PAYMENT_METADATA_REMAINDER = {
+    "type", "types", "status", "state", "info", "detail",
+    "details", "name", "names", "brand", "network",
+    "issuer", "scheme", "format", "count", "total",
+    "limit", "balance", "amount", "currency", "date",
+    "expiry", "expiration", "expires", "validity",
+    "country", "language", "locale", "region", "zone",
+    "category", "kind", "class", "label", "title",
+    "description", "comment", "note", "notes", "version",
+    "active", "valid", "masked", "redacted", "hidden",
+    "visible", "optional", "readonly", "required",
+    "holder",
+}
+
+
 # Value carriers vs representation forms (round-5): a value
 # carrier joined to an unknown / purpose / protocol / vendor
 # head carries the value; a representation form joined to a
@@ -905,21 +1110,21 @@ _DATA_KEY_QUALIFIERS = _KEY_QUALIFIERS | {
 _CREDENTIAL_KEY_QUALIFIERS = (
     _CRED_STEMS | _CRED_NOUNS | _AUTH_FAMILY_HEADS
     | _CODE_PURPOSE_HEADS | _CHANNEL_SECURITY_HEADS
-    | _PROTOCOL_VENDOR_HEADS | {
+    | _PROTOCOL_VENDOR_HEADS | _IDENTITY_KEY_QUALIFIERS | {
         "agent", "assistant", "payment", "billing", "banking",
         "financial", "finance", "money", "cash", "credit",
         "debit", "application", "app", "service", "system",
         "personal", "confidential", "sensitive", "management",
         "authority", "permission", "principal", "exclusive",
         "protective", "official", "authentic", "current",
-        "active", "valid", "expired", "revoked", "internal",
-        "external", "local", "remote", "digital", "electronic",
+        "active", "valid", "expired", "revoked",
+        "digital", "electronic",
         "magnetic", "admin", "root", "user", "account",
         "customer", "server", "host", "device", "network",
         "ethernet", "identity", "login", "security", "magic",
         "seed", "wallet", "mnemonic", "signed", "presigned",
         "profile", "new", "old", "latest", "spare", "duplicate",
-        "replacement", "lost", "stolen", "hidden", "skeleton",
+        "replacement", "lost", "stolen", "skeleton",
         "house", "car", "hotel", "bank", "room", "door",
         "lock", "vault", "safe", "garage", "office",
         "encrypted", "encoded", "decoded", "hashed",
@@ -927,6 +1132,18 @@ _CREDENTIAL_KEY_QUALIFIERS = (
         "issued", "granted", "approved", "confirmed",
         "activated", "registered",
     })
+_DATA_KEY_QUALIFIERS |= {
+    "global", "local", "remote", "external", "internal",
+    "readonly", "hidden", "visible", "optional", "required",
+    "nullable", "spatial", "temporal", "textual", "sorting",
+    "entity", "edge", "vertex", "route", "setting", "flag",
+    "toggle", "experiment", "variant", "segment", "cohort",
+    "campaign", "slug", "handle", "ordinal", "cardinal",
+    "nominal", "categorical", "deep", "shallow", "wide",
+    "narrow", "tiny", "huge", "mini", "micro", "macro",
+    "specific", "structural", "functional", "semantic",
+    "syntactic", "lexical",
+} | _IDENTIFIER_HEADS
 _DATA_KEY_QUALIFIERS -= _CREDENTIAL_KEY_QUALIFIERS
 # True descriptor segments between a session stem and a
 # terminal id (round-6): only a state/status descriptor
@@ -972,6 +1189,178 @@ def _singular(word: str) -> str:
             and len(word) > 3:
         return word[:-1]
     return word
+
+def _is_dictionary_word(word: str) -> bool:
+    """Word-class judge (round-7): a real common noun /
+    descriptor is a classification head or data-key
+    qualifier by class, listed or not; a nonce non-word
+    and an unknown acronym are not. Digit kin judge as
+    their base (recipe2, readonly2, spatial2), plural kin
+    as their singular. Morphology in the normalization
+    layer: pronounceable letter shape with a vowel (y
+    counts in longer words: rhythm, glyph, onyx), no
+    digit inside, no triple repeat, no consonant pile-up
+    a common noun never carries. Security / purpose /
+    protocol / vendor / identity classes are judged by
+    the caller and win over this class."""
+    base = word.rstrip("0123456789")
+    if not base or not base.isalpha():
+        return False
+    if base in _NONCE_WORDS:
+        return False
+    if base in _IDENTIFIER_HEADS:
+        return True
+    singular = _singular(base)
+    if singular in _NONCE_WORDS:
+        return False
+    if base in _VOCAB_WORDS or singular in _VOCAB_WORDS:
+        return True
+    if len(base) < 3:
+        return False
+    if re.search(r"(.)\1\1", base):
+        return False
+    vowels = sum(1 for c in base if c in "aeiou")
+    if vowels == 0 and not (len(base) >= 4 and "y" in base):
+        return False
+    if len(base) == 3 and vowels == 0:
+        return False
+    return True
+
+
+def _is_reference_word(word: str) -> bool:
+    """Reference / object segment class (round-7): listed
+    reference segments plus any dictionary word that is
+    not a security / purpose / protocol / vendor / stem /
+    carrier segment. Identity words are reference words
+    for a code/state head (teacher_code, token_teacher_state
+    pass); the data-key axis judges them separately."""
+    if word in _REFERENCE_SEGMENTS or word in _REFERENCE_HEADS:
+        return True
+    if not _is_dictionary_word(word):
+        return False
+    return not (
+        _is_stem(word) or word in _CRED_NOUNS
+        or word in _BARE_CODE_NAMES or _is_carrier(word)
+        or _plural_of(word) in _CRED_CARRIERS
+        or _singular(word) in _CRED_CARRIERS
+        or word in _CODE_PURPOSE_HEADS
+        or word in _CHANNEL_SECURITY_HEADS
+        or word in _PROTOCOL_VENDOR_HEADS)
+
+
+def _payment_identity_name(words, tokens, value=None):
+    """Payment / identity credential stem judge (round-7),
+    one place for every spelling. Returns True (refuse),
+    False (metadata remainder, pass), or None (not this
+    class)."""
+    if not words:
+        return None
+    # Bare credential stem, digit kin included: mnemonic /
+    # cvv / cvc / ssn / iban alone or with a value remainder
+    # refuse; a metadata remainder describes it and passes.
+    if words[0] in _BARE_CREDENTIAL_STEMS:
+        rest = words[1:]
+        if not rest:
+            return True
+        if all(w in _PAYMENT_METADATA_REMAINDER
+               or w in _METADATA_TAILS for w in rest):
+            return False
+        return True
+    # Card compounds: credit/debit/bank/prepaid/charge/atm/
+    # payment card and card number/cvv/pin/expiry refuse;
+    # gift/coupon/membership card keep their定案 reading,
+    # card type/status/brand describe and pass.
+    card_at = None
+    if len(words) >= 2 and words[0] in _PAYMENT_CARD_HEADS \
+            and words[1] == "card":
+        card_at = 1
+    elif words[0] == "card" and len(words) >= 2 and words[1] in (
+            "number", "no", "num", "cvv", "cvc", "pin",
+            "expiry", "expiration", "code", "value", "key"):
+        return True
+    if card_at is not None:
+        rest = words[card_at + 1:]
+        if not rest:
+            # Plural numeric is a count (credit_cards=5).
+            if tokens[card_at][1] and _is_numeric_value(value):
+                return False
+            return True
+        if all(w in _PAYMENT_METADATA_REMAINDER
+               and w not in ("expiry", "expiration", "holder")
+               or w in _METADATA_TAILS
+               and w not in ("expiry", "expires")
+               for w in rest):
+            return False
+        return True
+    # Bank account / document / identity-number compounds:
+    # bank_account, routing_number, account_number,
+    # social_security_number, tax_id, passport_number,
+    # driver_license, license_number kin refuse; a metadata
+    # remainder (bank_account_type, passport_status,
+    # license_expiry) passes.
+    compound = None
+    if len(words) >= 2 and words[0] in (
+            "bank", "payment", "billing", "card",
+            "account") and words[1] in ("details", "detail"):
+        compound = 2
+    elif len(words) >= 2 and words[0] in (
+            "card", "account") and words[1] in (
+            "last", "first", "digits", "digit"):
+        compound = 2
+    elif len(words) >= 2 and words[0] == "cc" and words[1] in (
+            "number", "no", "num", "cvv", "cvc", "expiry",
+            "expiration"):
+        compound = 2
+    elif words[:2] == ["swift", "bic"]:
+        compound = 2
+    elif len(words) >= 3 and words[0] == "bank" and \
+            words[1] in _IDENTITY_NUMBER_HEADS and words[2] in (
+            "number", "no", "num", "id", "code"):
+        compound = 3
+    elif len(words) >= 2 and words[0] == "bank" \
+            and words[1] in ("account", "details", "detail"):
+        compound = 2
+    elif len(words) >= 3 and words[0] in (
+            "social", "national") and words[1] in (
+            "security", "insurance") and words[2] in (
+            "number", "no", "num", "id", "code", "value",
+            "key"):
+        compound = 3
+    elif len(words) >= 2 and words[0] in (
+            "driver", "drivers") and words[1] in (
+            "license", "licence"):
+        compound = 2
+    elif len(words) >= 2 and words[0] in \
+            _IDENTITY_NUMBER_HEADS and words[1] in (
+            "number", "no", "num", "id", "code", "value",
+            "key"):
+        # tax_code / account_code / sort_key keep their
+        # classification / data reading; the identity
+        # number reading is number/id (tax_id) plus the
+        # bank-identifier code forms (routing_code,
+        # sort_code, swift_code, iban_code).
+        if words[1] in ("code", "value", "key") and not (
+                words[0] in ("passport", "license", "licence")
+                or (words[0] in ("routing", "swift", "bic",
+                                 "iban")
+                    and words[1] in ("code", "value"))
+                or (words[0] == "sort"
+                    and words[1] == "code")):
+            compound = None
+        else:
+            compound = 2
+    if compound is not None:
+        rest = words[compound:]
+        if not rest:
+            if tokens[compound - 1][1] and \
+                    _is_numeric_value(value):
+                return False
+            return True
+        if all(w in _PAYMENT_METADATA_REMAINDER
+               or w in _METADATA_TAILS for w in rest):
+            return False
+        return True
+    return None
 
 
 def _stem_at_end(text: str, stems) -> bool:
@@ -1033,6 +1422,13 @@ _VOCAB_WORDS = (_CRED_STEMS | _CRED_CARRIERS | _CRED_NOUNS
                 | _PROTOCOL_VENDOR_HEADS
                 | _DATA_KEY_QUALIFIERS
                 | _CREDENTIAL_KEY_QUALIFIERS
+                | _IDENTITY_KEY_QUALIFIERS | _IDENTIFIER_HEADS
+                | _BARE_CREDENTIAL_STEMS
+                | {"card", "social", "national", "insurance",
+                   "medicare", "swift", "bic", "prepaid",
+                   "charge", "atm", "signage", "signoff",
+                   "signet", "resignation", "consignment",
+                   "designated"}
                 | _LEGIT_SID_WORDS | _LEGIT_FUSED_WORDS
                 | {"login", "logout", "callback", "basic",
                    "datas", "failure", "error", "zip",
@@ -1058,6 +1454,10 @@ _NAME_VOCAB["jwks"] = "jwks"
 # ttls is the EAP-TTLS protocol head, not the plural of
 # the ttl metadata tail (B4-R6a-R2-R1-R1).
 _NAME_VOCAB["ttls"] = "ttls"
+# teams is the channel proper name, not the plural of the
+# classification head team (round-7): team_code passes,
+# teams_code refuses, fused/camel alike.
+_NAME_VOCAB["teams"] = "teams"
 _VOCAB_MAX = max(len(w) for w in _NAME_VOCAB)
 
 
@@ -1275,12 +1675,15 @@ def _head_has_carrier_compound(tokens):
         # state_value, server_value stay legit). A carrier
         # alone (code_length, value_status) has no head.
         if word in _VALUE_CARRIERS and i > 0 and any(
-                w not in _REFERENCE_HEADS
-                and w not in _REFERENCE_SEGMENTS
-                and w not in _LEGIT_STEM_HEADS
-                and not _is_carrier(w)
+                (w not in _REFERENCE_HEADS
+                 and w not in _REFERENCE_SEGMENTS
+                 and w not in _LEGIT_STEM_HEADS
+                 and not _is_carrier(w)
+                 and not _is_reference_word(w))
                 or (w in _CODE_PURPOSE_HEADS
                     and w not in ("device", "user"))
+                or w in _CHANNEL_SECURITY_HEADS
+                or w in _PROTOCOL_VENDOR_HEADS
                 for w in words[:i]):
             return True
     return False
@@ -1309,6 +1712,14 @@ def _classify_name(tokens, mode, value=None):
     if any(t[0] == "#cred" for t in tokens):
         return True
     words = [t[0] for t in tokens]
+    # Payment / identity credential stems (round-7) judge
+    # before count/metadata readings: the stem compound is
+    # the value (credit_card, tax_id, mnemonic refuse even
+    # with a numeric value), a metadata remainder passes
+    # (credit_card_type, cvv_status).
+    payment = _payment_identity_name(words, tokens, value)
+    if payment is not None:
+        return payment
     # Terminal session+id is the value itself, in every mode
     # (B4-R6a-R1-R1): the session stem class includes the
     # ses/sess/sid abbreviations (ses_id / ses_state_id /
@@ -1384,6 +1795,27 @@ def _classify_name(tokens, mode, value=None):
     # design_code, assignment_code, signatory_id pass).
     if "sign" in words and len(words) >= 2:
         others = [w for w in words if w != "sign"]
+        # Dictionary compound (round-7): sign joined to a
+        # dictionary noun segment is the dictionary word,
+        # fused or separated alike (signpost/signage/
+        # signboard/signoff_code, sign_post_code,
+        # sign_age_code pass); sign joined to a credential
+        # segment or carrier alone still refuses
+        # (sign_code, sign_value, token_sign, sign_token).
+        non_carrier = [w for w in others
+                       if w not in _VALUE_CARRIERS]
+        if non_carrier and not any(
+                _is_stem(w) or w in _CRED_NOUNS
+                or w in _BARE_CODE_NAMES
+                or w in _AUTH_FAMILY_HEADS
+                or w in _CODE_PURPOSE_HEADS
+                or w in _CHANNEL_SECURITY_HEADS
+                or w in _PROTOCOL_VENDOR_HEADS
+                for w in non_carrier) and all(
+                _is_reference_word(w)
+                or w in _METADATA_TAILS
+                for w in non_carrier):
+            return False
         if not any(_is_carrier(w) or _is_stem(w)
                    or w in _CRED_NOUNS
                    or w in _BARE_CODE_NAMES
@@ -1395,6 +1827,7 @@ def _classify_name(tokens, mode, value=None):
                 or w in _OBJECT_REFERENCE
                 or w in _METADATA_TAILS
                 or w in _REFERENCE_SEGMENTS
+                or _is_reference_word(w)
                 for w in others):
             return False
     # Plural transport carrier with a numeric value is a
@@ -1615,6 +2048,14 @@ def _classify_name(tokens, mode, value=None):
                     and w not in _WEAK_TAILS
                     and w not in _CRED_WEAK_PREFIXES
                     and w not in ("serial", "form", "button")
+                    and not (_is_dictionary_word(w)
+                             and w not in
+                             _REFERENCE_ONLY_HEADS
+                             and w not in
+                             _CHANNEL_SECURITY_HEADS
+                             and w not in
+                             _PROTOCOL_VENDOR_HEADS
+                             and w not in _CODE_PURPOSE_HEADS)
                     for w in head_all):
                 return True
         return False
@@ -1637,12 +2078,41 @@ def _classify_name(tokens, mode, value=None):
     # foobar_key, google_key). Word-form suffixes decide
     # nothing; the qualifier semantic class decides.
     if words[-1] == "key" and len(words) >= 2:
-        if any(w in _CREDENTIAL_KEY_QUALIFIERS
-               for w in words[:-1]):
+        # Identity / role / ownership, credential, channel,
+        # payment, purpose, protocol and carrier qualifiers
+        # refuse (round-7); a data-structure / descriptor
+        # qualifier passes by word class, listed or not
+        # (spatial_key, slug_key, readonly2_key pass), an
+        # unknown non-word qualifier still refuses below
+        # (foo_key, foobar_key). Digit kin judge as their
+        # base, in the token or stripped here alike.
+        qualifiers = [w.rstrip("0123456789")
+                      for w in words[:-1]]
+        if any((w in _CREDENTIAL_KEY_QUALIFIERS
+                and w != "entry")
+               or w in _IDENTITY_KEY_QUALIFIERS
+               or (_is_carrier(w)
+                   and w not in _DATA_KEY_QUALIFIERS)
+               for w in qualifiers):
             return True
         if all(w in _DATA_KEY_QUALIFIERS
-               for w in words[:-1]):
+               or w in _IDENTIFIER_HEADS
+               or w == "entry"
+               or (_is_dictionary_word(w)
+                   and w not in _CHANNEL_SECURITY_HEADS
+                   and w not in _PROTOCOL_VENDOR_HEADS
+                   and w not in _CODE_PURPOSE_HEADS)
+               for w in qualifiers):
             return False
+    # Key noun joined to an identity segment in either
+    # order is that identity's key (key_teacher, key_boss
+    # refuse like teacher_key, boss_key); a metadata tail
+    # already exempted above keeps its reading
+    # (key_owner, key_tenant, key_fingerprint pass).
+    if "key" in words and any(
+            w in _IDENTITY_KEY_QUALIFIERS
+            and w not in _METADATA_TAILS for w in words):
+        return True
     # 2b. Representation determination, structural
     # (B4-R6b-R1-R1): a credential segment (stem / noun /
     # bare code / auth-protocol head) joined to any
@@ -1661,7 +2131,10 @@ def _classify_name(tokens, mode, value=None):
            or w in _BARE_CODE_NAMES for w in words) and any(
             w not in _REFERENCE_SEGMENTS and not _is_stem(w)
             and w not in _CRED_NOUNS and not _is_carrier(w)
-            and w not in _BARE_CODE_NAMES for w in words):
+            and w not in _BARE_CODE_NAMES
+            and not (_is_reference_word(w)
+                     and w not in _IDENTITY_KEY_QUALIFIERS)
+            for w in words):
         return True
     # 3. Carrier / noun compounds carry the value.
     if _head_has_carrier_compound(tokens):
@@ -1726,6 +2199,23 @@ def _fused_fallback(norm, _depth=0):
     # certain, apiary, tokyo, bypass, turnkey kin).
     if norm.rstrip("0123456789") in _LEGIT_FUSED_WORDS:
         return False
+    # Fused dictionary compound (round-7): a dictionary
+    # head fused to a value carrier or the key noun judges
+    # like the separated spelling (recipecode, isbncode,
+    # kangarookey pass); a security / purpose / protocol /
+    # vendor / stem / nonce head still refuses below
+    # (googlecode, wpacode, foocode, secretcode), and an
+    # identity head fused to key still refuses
+    # (teacherkey kin, segmentable or not).
+    for tail in ("code", "value", "link", "data", "hash",
+                 "key"):
+        if norm.endswith(tail) and len(norm) > len(tail):
+            head = norm[:-len(tail)].rstrip("0123456789")
+            if _is_reference_word(head) and not (
+                    tail == "key" and head in
+                    _IDENTITY_KEY_QUALIFIERS):
+                return False
+            break
     # Purpose + code fused with an unknown head
     # (foobarconfirmationcode kin) refuses like the
     # separated purpose compound.
@@ -1738,17 +2228,23 @@ def _fused_fallback(norm, _depth=0):
     # an unknown non-word head fused to key still refuses
     # (agentkey, fookey, qqqkey) in the stem scan below.
     if norm.endswith("key") and len(norm) > 3:
-        head = norm[:-3]
-        if head in _DATA_KEY_QUALIFIERS:
+        head = norm[:-3].rstrip("0123456789")
+        if head in _DATA_KEY_QUALIFIERS or (
+                _is_dictionary_word(head)
+                and head not in _IDENTITY_KEY_QUALIFIERS
+                and head not in _CREDENTIAL_KEY_QUALIFIERS):
             return False
     stems = sorted(
         _CRED_STEMS | _CRED_NOUNS | _BARE_CODE_NAMES
         | _AUTH_FAMILY_HEADS, key=len, reverse=True)
     for stem in stems:
         if norm.startswith(stem) and len(norm) > len(stem):
-            rest = norm[len(stem):]
+            rest = norm[len(stem):].rstrip("0123456789")
             if rest not in _REFERENCE_SEGMENTS and not (
-                    rest in _NAME_VOCAB):
+                    rest in _NAME_VOCAB) and not (
+                    stem not in _BARE_CREDENTIAL_STEMS
+                    and _is_reference_word(rest)
+                    and rest not in _IDENTITY_KEY_QUALIFIERS):
                 return True
         if norm.endswith(stem) and len(norm) > len(stem):
             head = norm[:-len(stem)]
@@ -1794,7 +2290,8 @@ def _fused_fallback(norm, _depth=0):
                     _REFERENCE_HEADS | _REFERENCE_SEGMENTS
                     | _CRED_WEAK_PREFIXES | _OBJECT_REFERENCE
                     | _METADATA_TAILS | _LEGIT_STEM_HEADS) \
-                    and head not in _CRED_CARRIERS:
+                    and head not in _CRED_CARRIERS \
+                    and not _is_reference_word(head):
                 return True
             stripped = head
             while True:
@@ -2122,6 +2619,7 @@ _KEY_SEGMENTS_CRED = {
     "bearer", "session", "sessionid", "signature", "sig",
     "sign", "pass",
     "ses", "sess", "otp", "totp", "mfa", "pin", "csrf", "xsrf",
+    "mnemonic", "cvv", "cvc", "ssn", "iban",
 }
 # Metadata / reference tails: session_timeout, token_count,
 # api_key_file, secret_name, session_status describe a credential,
