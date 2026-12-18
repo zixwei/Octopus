@@ -31,6 +31,17 @@ import 'l10n.dart';
 ///   还不能经 Octopus 读写这些服务的数据, 文案如实标注。
 /// - 邮箱连接器当前只做连接与账号状态: 令牌不发 Hub, agent 还不能
 ///   经 Octopus 读邮件, 页面文案如实标注, 不冒充已打通。
+/// - 通讯类 (Discord / Telegram / WhatsApp / Zoom / Microsoft 365 /
+///   Outlook / Teams, Slack 已有) 只走官方 API / OAuth: Discord 与
+///   Telegram 是官方 Bot API (连 Bot, 不是个人账号, 不碰 self-bot /
+///   逆向协议), WhatsApp 是 Meta 官方 Cloud API (Business 平台,
+///   不是个人 WhatsApp), Zoom 是官方 OAuth 访问令牌, Microsoft
+///   三家是 Microsoft Graph 访问令牌。当前只做连接与账号状态,
+///   agent 还不能经 Octopus 收发消息, 文案如实标注。
+/// - 新通讯类暂不放品牌 logo (没有合规的官方资产就不放, 页面用
+///   默认图标), 后续拿到官方资产再补。通讯类校验必须同时解析到
+///   label 与稳定账号 id 才落盘 (200 坏形状 fail-closed), 去重
+///   以稳定 id 为键, 与第 2/5 批同口径。
 /// - 第 2 批协作 (Dropbox/Airtable/Jira/Linear/Asana/Trello/GitLab/
 ///   Figma) 走各家官方 API + 用户自带令牌校验; Jira 需站点+邮箱+
 ///   令牌、Trello 需 API Key+Token, 按 keyHelp 的格式整串粘贴,
@@ -204,6 +215,92 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
         tr('或 User OAuth Token 粘贴到这里。') +
         tr('官方 OAuth 一键登录需要先注册应用, 后续支持。') +
         tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'discord',
+    name: 'Discord',
+    description: tr('服务器频道消息 (Bot)'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: 'Discord Bot Token',
+    keyHelp:
+        tr('在 discord.com/developers/applications 新建应用, 在 Bot 页复制 Bot Token 粘贴到这里, 并把 Bot 邀请进服务器。') +
+        tr('不要粘贴个人账号 token。') +
+        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。') +
+        tr('目前只做连接与账号状态, agent 还不能经 Octopus 收发消息。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'telegram',
+    name: 'Telegram',
+    description: tr('Bot 消息 (官方 Bot API)'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: tr('Telegram Bot Token (@BotFather)'),
+    keyHelp:
+        tr('在 Telegram 里找 @BotFather 用 /newbot 建 Bot, 复制它给的 Bot Token 粘贴到这里。') +
+        tr('这是官方 Bot API, 连的是 Bot 不是个人账号。') +
+        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。') +
+        tr('目前只做连接与账号状态, agent 还不能经 Octopus 收发消息。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'whatsapp',
+    name: 'WhatsApp',
+    description: tr('WhatsApp Business (Meta Cloud API)'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: 'phone_number_id:access_token',
+    keyHelp:
+        tr('走 Meta 官方 WhatsApp Cloud API (Business 平台), 不是个人 WhatsApp 账号。') +
+        tr('在 Meta 开发者后台 WhatsApp > API Setup 拿到 Phone Number ID 和访问令牌 (建议系统用户长期令牌, 权限 whatsapp_business_messaging / whatsapp_business_management), 按 phone_number_id:access_token 格式粘贴。') +
+        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。') +
+        tr('目前只做连接与账号状态, agent 还不能经 Octopus 收发消息。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'zoom',
+    name: 'Zoom',
+    description: tr('会议与用户 (OAuth)'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: tr('Zoom OAuth 访问令牌'),
+    keyHelp:
+        tr('在 marketplace.zoom.us 建 Server-to-Server OAuth 或 OAuth 应用, 用它换到的 OAuth 访问令牌粘贴到这里。') +
+        tr('应用需带读用户权限: Server-to-Server 用 user:read:admin, 用户级 OAuth 用 user:read:user。') +
+        tr('访问令牌约 1 小时过期, 过期后重新粘贴; 官方 OAuth 一键登录需要先注册应用, 后续支持。') +
+        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。') +
+        tr('目前只做连接与账号状态, agent 还不能经 Octopus 收发消息。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'microsoft-365',
+    name: 'Microsoft 365',
+    description: tr('Microsoft Graph 账号'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: tr('Microsoft Graph 访问令牌 (User.Read)'),
+    keyHelp:
+        tr('粘贴 Microsoft Graph 访问令牌 (至少 User.Read), 可在 Microsoft Entra 应用或 Graph Explorer 里获取。') +
+        tr('令牌会过期, 过期后重新粘贴; 官方 OAuth 一键登录需要先注册应用, 后续支持。') +
+        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。') +
+        tr('目前只做连接与账号状态, agent 还不能经 Octopus 收发消息。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'outlook',
+    name: 'Outlook',
+    description: tr('Microsoft 邮箱 (Graph)'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: tr('Microsoft Graph 访问令牌 (Mail.ReadBasic)'),
+    keyHelp:
+        tr('粘贴带 Mail.ReadBasic 和 User.Read 的 Microsoft Graph 访问令牌, 可在 Microsoft Entra 应用或 Graph Explorer 里获取。') +
+        tr('连接校验只探收件箱文件夹, 只证明 Mail.ReadBasic, 不证明能读邮件正文或附件。') +
+        tr('令牌会过期, 过期后重新粘贴; 官方 OAuth 一键登录需要先注册应用, 后续支持。') +
+        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。') +
+        tr('目前只做连接与账号状态, agent 还不能经 Octopus 读邮件。'),
+  ),
+  ThirdPartyConnectorDef(
+    id: 'microsoft-teams',
+    name: 'Microsoft Teams',
+    description: tr('团队与频道 (Graph)'),
+    authKind: ThirdPartyAuthKind.apiKey,
+    keyHint: tr('Microsoft Graph 访问令牌 (Team.ReadBasic.All)'),
+    keyHelp:
+        tr('粘贴带 Team.ReadBasic.All 和 User.Read 的 Microsoft Graph 访问令牌, 需要工作/学校账号。') +
+        tr('令牌会过期, 过期后重新粘贴; 官方 OAuth 一键登录需要先注册应用, 后续支持。') +
+        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。') +
+        tr('目前只做连接与账号状态, agent 还不能经 Octopus 收发消息。'),
   ),
   ThirdPartyConnectorDef(
     id: 'openai-api',
@@ -810,14 +907,67 @@ class ThirdPartyVerifiedIdentity {
 /// stableId 与 identities 两套去重键在同一规范化层共存)。
 typedef ThirdPartyVerifiedAccount = ThirdPartyVerifiedIdentity;
 
-/// label 清洗: 控制/零宽/BOM 字符换空格, 空白折叠, 上限 128
+/// Unicode Cf 格式控制符全集 (零宽/BOM/bidi/软连字符等,
+/// wuse #317 m5): 规范化层一处定义, label 清洗/stable id
+/// 清洗/凭据预检/通讯 label 净化共用同一集合, 不各自维护
+/// 覆盖面 (漂移即漏检)。合法账号名/令牌不含 Cf; label 里
+/// 剥掉只影响展示, 不拒绝连接 (合法路径零误拦)。
+// m7 补全 (wuse #317 四审): BMP 段 0600-0605/06DD/070F/
+// 0890-0891/08E2/2065 进字符类; 星平面段 (110BD/110CD/
+// 13430-1343F/1BCA0-1BCA3/1D173-1D17A/E0001/E0020-E007F)
+// 用代理对序列做交替分支 (字符类里写代理对只会拆成两个
+// 独立码元, 误伤同高位代理的合法星平面字符), 与
+// _isFormatControlRune 的 rune 口径逐段对应。
+const String _formatControlBmpPattern =
+    r'\u00AD\u0600-\u0605\u061C\u06DD\u070F\u0890\u0891\u08E2'
+    r'\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F'
+    r'\uFEFF\uFFF9-\uFFFB';
+const String _formatControlAstralPattern =
+    r'\uD804\uDCBD|\uD804\uDCCD|\uD80D[\uDC30-\uDC3F]|'
+    r'\uD82F[\uDCA0-\uDCA3]|\uD834[\uDD73-\uDD7A]|'
+    r'\uDB40\uDC01|\uDB40[\uDC20-\uDC7F]';
+
+final RegExp _labelBadChars = RegExp(
+  r'[\u0000-\u001F\u007F-\u009F' +
+      _formatControlBmpPattern +
+      r']|' +
+      _formatControlAstralPattern,
+);
+final RegExp _stableBadChars = RegExp(
+  r'[\s\u0000-\u001F\u007F-\u009F' +
+      _formatControlBmpPattern +
+      r']|' +
+      _formatControlAstralPattern,
+);
+
+bool _isFormatControlRune(int rune) =>
+    rune == 0x00AD ||
+    (rune >= 0x0600 && rune <= 0x0605) ||
+    rune == 0x061C ||
+    rune == 0x06DD ||
+    rune == 0x070F ||
+    rune == 0x0890 ||
+    rune == 0x0891 ||
+    rune == 0x08E2 ||
+    rune == 0x180E ||
+    (rune >= 0x200B && rune <= 0x200F) ||
+    (rune >= 0x202A && rune <= 0x202E) ||
+    (rune >= 0x2060 && rune <= 0x206F) ||
+    rune == 0xFEFF ||
+    (rune >= 0xFFF9 && rune <= 0xFFFB) ||
+    rune == 0x110BD ||
+    rune == 0x110CD ||
+    (rune >= 0x13430 && rune <= 0x1343F) ||
+    (rune >= 0x1BCA0 && rune <= 0x1BCA3) ||
+    (rune >= 0x1D173 && rune <= 0x1D17A) ||
+    rune == 0xE0001 ||
+    (rune >= 0xE0020 && rune <= 0xE007F);
+
+/// label 清洗: 控制/Cf 格式字符换空格, 空白折叠, 上限 128
 /// 个字符 (按 runes 截, 不劈代理对); 清完为空返回 null。
 String? cleanThirdPartyLabel(String? raw) {
   if (raw == null) return null;
-  String cleaned = raw.replaceAll(
-    RegExp(r'[\u0000-\u001F\u007F-\u009F\u200B-\u200D\uFEFF]'),
-    ' ',
-  );
+  String cleaned = raw.replaceAll(_labelBadChars, ' ');
   cleaned = cleaned.replaceAll(RegExp(r'\s+'), ' ').trim();
   if (cleaned.isEmpty) return null;
   if (cleaned.runes.length > 128) {
@@ -831,9 +981,7 @@ String? cleanThirdPartyLabel(String? raw) {
 String? cleanThirdPartyStableId(String? raw) {
   if (raw == null) return null;
   if (raw.isEmpty || raw.length > 256) return null;
-  if (raw.contains(
-    RegExp(r'[\s\u0000-\u001F\u007F-\u009F\u200B-\u200D\uFEFF]'),
-  )) {
+  if (raw.contains(_stableBadChars)) {
     return null;
   }
   return raw;
@@ -924,9 +1072,8 @@ bool _identityNamespacesConflict(
 
 /// 凭据里不许有空白/控制/零宽/BOM 字符 (粘贴带入的隐形字符
 /// 本地就拒, 不靠服务器报错)。
-bool hasBadCredentialChars(String value) => value.contains(
-      RegExp(r'[\s\u0000-\u001F\u007F-\u009F\u200B-\u200D\uFEFF]'),
-    );
+bool hasBadCredentialChars(String value) =>
+    value.contains(_stableBadChars);
 
 /// 拿密钥向对方验一次, 返回账号身份; 失败抛
 /// [ThirdPartyConnectException]。
@@ -1180,7 +1327,9 @@ class ThirdPartyConnectorStore {
     if (!def.canConnect) {
       throw ThirdPartyConnectException(trf('{0} 即将支持, 还不能连接', <Object?>[def.name]));
     }
-    final String key = rawKey.trim();
+    final String trimmed = rawKey.trim();
+    final String key =
+        trimmed.isEmpty ? trimmed : normalizeThirdPartyCredential(def.id, trimmed);
     if (key.isEmpty) {
       throw ThirdPartyConnectException(tr('请先粘贴密钥'));
     }
@@ -1287,9 +1436,9 @@ class ThirdPartyConnectorStore {
     );
   }
 
-  /// 第 3 批七家 + 第 5 批四家: 展示值 (邮箱/组织名/套餐/显示
-  /// 名/全名) 不是身份, 必须带稳定 id 才落盘, 旧条目只认凭据
-  /// 证明收编, 不走 label 合并。
+  /// 第 3 批七家 + 第 5 批四家 + 通讯类 7 家: 展示值 (邮箱/组织名/
+  /// 套餐/显示名/全名/Bot 名) 不是身份, 必须带稳定 id 才落盘,
+  /// 旧条目只认凭据证明收编, 不走 label 合并。
   static const Set<String> _stableIdentityConnectorIds = <String>{
     'salesforce',
     'hubspot',
@@ -1302,6 +1451,13 @@ class ThirdPartyConnectorStore {
     'kling',
     'replicate',
     'hugging-face',
+    'discord',
+    'telegram',
+    'whatsapp',
+    'zoom',
+    'microsoft-365',
+    'outlook',
+    'microsoft-teams',
   };
 
   Future<ThirdPartyConnection> _saveAccount(
@@ -1692,11 +1848,16 @@ String? notionAccountLabel(Object? data) {
 /// Slack auth.test 响应 -> "工作区 · 用户"; ok 不为 true 返回 null。
 String? slackAccountLabel(Object? data) {
   if (data is Map && data['ok'] == true) {
-    final Object? team = data['team'];
-    final Object? user = data['user'];
+    // 逐段先清洗再拼: 零宽-only 的 team/user 清洗后为空
+    // 直接丢弃, 不让分隔符 '·' 冒充 label (m3/m5 耦合,
+    // 与 WhatsApp/Zoom 逐段清洗同口径)。
+    final String? team =
+        cleanThirdPartyLabel(data['team'] is String ? data['team'] as String : null);
+    final String? user =
+        cleanThirdPartyLabel(data['user'] is String ? data['user'] as String : null);
     final List<String> parts = <String>[
-      if (team is String && team.trim().isNotEmpty) team.trim(),
-      if (user is String && user.trim().isNotEmpty) user.trim(),
+      if (team != null) team,
+      if (user != null) user,
     ];
     return parts.isEmpty ? null : parts.join(' · ');
   }
@@ -1719,6 +1880,221 @@ String? gmailAccountLabel(Object? data) {
   if (data is Map) {
     final Object? email = data['emailAddress'];
     if (email is String && email.trim().isNotEmpty) return email.trim();
+  }
+  return null;
+}
+
+/// 服务端账号标识净化: 去控制字符与 Cf 格式控制符 (零宽/
+/// bidi override 等, 与 cleanThirdPartyLabel 同一集合),
+/// 折叠空白, 截断到 80 字。净化后为空返回 null (wuse #317 M4/m5)。
+String? sanitizeAccountLabel(String? raw) {
+  if (raw == null) return null;
+  final StringBuffer out = StringBuffer();
+  bool lastSpace = true;
+  for (final int rune in raw.runes) {
+    if (_isFormatControlRune(rune)) continue;
+    if (rune <= 0x20 ||
+        (rune >= 0x7F && rune <= 0x9F) ||
+        rune == 0x2028 ||
+        rune == 0x2029) {
+      if (!lastSpace) {
+        out.write(' ');
+        lastSpace = true;
+      }
+      continue;
+    }
+    out.writeCharCode(rune);
+    lastSpace = false;
+  }
+  String cleaned = out.toString().trim();
+  if (cleaned.isEmpty) return null;
+  final List<int> runes = cleaned.runes.toList();
+  if (runes.length > 80) {
+    cleaned = String.fromCharCodes(runes.take(80)).trim();
+  }
+  return cleaned.isEmpty ? null : cleaned;
+}
+
+String? _cleanField(Object? value) =>
+    value is String ? sanitizeAccountLabel(value) : null;
+
+bool _hasErrorField(Map<dynamic, dynamic> data) =>
+    data.containsKey('error') && data['error'] != null;
+
+String? _stringId(Object? value) {
+  if (value is! String) return null;
+  final String trimmed = value.trim();
+  return trimmed.isEmpty ? null : trimmed;
+}
+
+/// 令牌归一化: 反复剥掉误粘的 Bearer 前缀 (大小写不敏感)。
+/// 只剥前缀, 不改令牌本体 (wuse #317 M3)。
+String normalizeBearerToken(String key) {
+  String token = key.trim();
+  if (token.toLowerCase() == 'bearer') return '';
+  while (token.length > 7 &&
+      token.substring(0, 7).toLowerCase() == 'bearer ') {
+    token = token.substring(7).trim();
+  }
+  return token;
+}
+
+/// 连接入口凭据归一化 (规范化层统一修, 不逐入口打补丁):
+/// 通讯类误粘的 Bot/Bearer 前缀先剥掉再进空白/控制字符门,
+/// 存的也是归一化后的凭据; Discord 的 Bearer (个人账号令牌)
+/// 仍由 discordAuthorization 明确拒绝。格式本身不对的
+/// WhatsApp 整串原样返回, 交校验层给格式文案。
+String normalizeThirdPartyCredential(String defId, String key) {
+  switch (defId) {
+    case 'discord':
+      return discordAuthorization(key).substring(4);
+    case 'zoom':
+    case 'microsoft-365':
+    case 'outlook':
+    case 'microsoft-teams':
+      return normalizeBearerToken(key);
+    case 'whatsapp':
+      final ({String phoneNumberId, String accessToken})? credential =
+          parseWhatsAppCredential(key);
+      return credential == null
+          ? key
+          : '${credential.phoneNumberId}:${credential.accessToken}';
+    default:
+      return key;
+  }
+}
+
+/// 令牌显式格式预检: 含控制字符/空白一律拒绝, 不靠传输层头
+/// 校验兜底, 也不发请求 (wuse #317 M3)。报错不回显令牌。
+void _requireCleanToken(String token, String message) {
+  if (token.isEmpty ||
+      token.codeUnits.any((int c) => c <= 0x20 || c == 0x7F)) {
+    throw ThirdPartyConnectException(message);
+  }
+}
+
+/// Discord /users/@me 响应 -> Bot 用户名。身份门: 必须是 Bot
+/// (bot==true) 且有 id 与 username, 否则 null (个人账号/OAuth
+/// bearer 响应 bot 不为 true, 一律不认, wuse #317 B1/B2)。
+String? discordAccountLabel(Object? data) {
+  if (data is! Map || _hasErrorField(data)) return null;
+  if (data['bot'] != true) return null;
+  final String? id = _stringId(data['id']);
+  if (id == null || !RegExp(r'^\d+$').hasMatch(id)) return null;
+  return _cleanField(data['username']);
+}
+
+/// Discord Authorization 头: 只认 Bot Token, 官方 "Bot " 前缀;
+/// 已带 Bot 前缀 (大小写不敏感, 可重复误粘) 归一化; Bearer
+/// 前缀是个人账号/OAuth 令牌, 直接拒绝不发请求 (B1/M2)。
+String discordAuthorization(String key) {
+  String token = key.trim();
+  while (token.length > 4 && token.substring(0, 4).toLowerCase() == 'bot ') {
+    token = token.substring(4).trim();
+  }
+  if (token.toLowerCase() == 'bearer' ||
+      (token.length > 7 && token.substring(0, 7).toLowerCase() == 'bearer ')) {
+    throw ThirdPartyConnectException(
+      tr('Discord 只连 Bot, 不要粘贴个人账号 token, 请粘贴 Bot 页的 Bot Token'),
+    );
+  }
+  if (token.toLowerCase() == 'bot') {
+    throw ThirdPartyConnectException(
+      tr('Discord Bot Token 格式不对, 请粘贴 Bot 页的完整 Bot Token'),
+    );
+  }
+  _requireCleanToken(
+    token,
+    tr('Discord Bot Token 格式不对, 请粘贴 Bot 页的完整 Bot Token'),
+  );
+  return 'Bot $token';
+}
+
+/// Telegram getMe 响应 -> "@Bot用户名" (或 Bot 显示名)。身份门:
+/// ok==true、result 为对象、is_bot==true、有数字 id, 且有
+/// username 或 first_name, 否则 null (B2)。
+String? telegramAccountLabel(Object? data) {
+  if (data is! Map || data['ok'] != true) return null;
+  final Object? result = data['result'];
+  if (result is! Map || _hasErrorField(result)) return null;
+  if (result['is_bot'] != true) return null;
+  final Object? id = result['id'];
+  if (id is! int || id <= 0) return null;
+  final String? username = _cleanField(result['username']);
+  if (username != null) return sanitizeAccountLabel('@$username');
+  return _cleanField(result['first_name']);
+}
+
+/// WhatsApp 复合凭据: "phone_number_id:access_token"。
+/// Phone Number ID 是纯数字, 访问令牌取冒号后的全部内容
+/// (误粘 Bearer 前缀归一化剥掉)。格式不对返回 null。
+({String phoneNumberId, String accessToken})? parseWhatsAppCredential(
+  String key,
+) {
+  final int sep = key.indexOf(':');
+  if (sep <= 0) return null;
+  final String phoneNumberId = key.substring(0, sep).trim();
+  final String accessToken = normalizeBearerToken(key.substring(sep + 1));
+  if (!RegExp(r'^\d+$').hasMatch(phoneNumberId) ||
+      accessToken.isEmpty ||
+      accessToken.codeUnits.any((int c) => c <= 0x20 || c == 0x7F)) {
+    return null;
+  }
+  return (phoneNumberId: phoneNumberId, accessToken: accessToken);
+}
+
+/// WhatsApp Cloud API 号码节点响应 -> "认证名 · 展示号码"。
+/// 身份门: 无 error、返回 id 与请求 phone_number_id 一致
+/// (传 [expectedPhoneNumberId] 时), 且有展示字段, 否则 null,
+/// 防账号错绑 (B2)。
+String? whatsappAccountLabel(Object? data, {String? expectedPhoneNumberId}) {
+  if (data is! Map || _hasErrorField(data)) return null;
+  final String? id = _stringId(data['id']);
+  if (id == null || !RegExp(r'^\d+$').hasMatch(id)) return null;
+  if (expectedPhoneNumberId != null && id != expectedPhoneNumberId) {
+    return null;
+  }
+  final List<String> parts = <String>[
+    if (_cleanField(data['verified_name']) != null)
+      _cleanField(data['verified_name'])!,
+    if (_cleanField(data['display_phone_number']) != null)
+      _cleanField(data['display_phone_number'])!,
+  ];
+  return parts.isEmpty ? null : sanitizeAccountLabel(parts.join(' · '));
+}
+
+/// Zoom /v2/users/me 响应 -> 邮箱 (或显示名, 再不行回退 id)。
+/// 身份门: 无 error 且 id 在场; 只有 id 无 email 也成功 (B2)。
+String? zoomAccountLabel(Object? data) {
+  if (data is! Map || _hasErrorField(data)) return null;
+  final String? id = _stringId(data['id']);
+  if (id == null) return null;
+  for (final String field in <String>['email', 'display_name']) {
+    final String? value = _cleanField(data[field]);
+    if (value != null) return value;
+  }
+  final List<String> parts = <String>[
+    if (_cleanField(data['first_name']) != null)
+      _cleanField(data['first_name'])!,
+    if (_cleanField(data['last_name']) != null)
+      _cleanField(data['last_name'])!,
+  ];
+  if (parts.isNotEmpty) return sanitizeAccountLabel(parts.join(' '));
+  return sanitizeAccountLabel(id);
+}
+
+/// Microsoft Graph /me 响应 -> 邮箱 / UPN / 显示名。身份门:
+/// 无 error、id 在场、且有身份字段, 否则 null (B2)。
+String? microsoftAccountLabel(Object? data) {
+  if (data is! Map || _hasErrorField(data)) return null;
+  if (_stringId(data['id']) == null) return null;
+  for (final String field in <String>[
+    'mail',
+    'userPrincipalName',
+    'displayName',
+  ]) {
+    final String? value = _cleanField(data[field]);
+    if (value != null) return value;
   }
   return null;
 }
@@ -1960,6 +2336,84 @@ String? dropboxAccountLabel(Object? data) {
     }
   }
   return null;
+}
+
+/// 通讯类稳定账号 id (去重键): 与各家 label 身份门同条件,
+/// 形状不对返回 null。带家族前缀, 与 label 分开, label 只作展示。
+String? discordStableId(Object? data) {
+  if (data is! Map || _hasErrorField(data)) return null;
+  if (data['bot'] != true) return null;
+  final String? id = _stringId(data['id']);
+  if (id == null || !RegExp(r'^\d+$').hasMatch(id)) return null;
+  return 'discord:user:$id';
+}
+
+String? telegramStableId(Object? data) {
+  if (data is! Map || data['ok'] != true) return null;
+  final Object? result = data['result'];
+  if (result is! Map || _hasErrorField(result)) return null;
+  if (result['is_bot'] != true) return null;
+  final Object? id = result['id'];
+  if (id is! int || id <= 0) return null;
+  return 'telegram:bot:$id';
+}
+
+String? whatsappStableId(Object? data, {String? expectedPhoneNumberId}) {
+  if (data is! Map || _hasErrorField(data)) return null;
+  final String? id = _stringId(data['id']);
+  if (id == null || !RegExp(r'^\d+$').hasMatch(id)) return null;
+  if (expectedPhoneNumberId != null && id != expectedPhoneNumberId) {
+    return null;
+  }
+  return 'whatsapp:phone-number-id:$id';
+}
+
+String? zoomStableId(Object? data) {
+  if (data is! Map || _hasErrorField(data)) return null;
+  final String? id = _stringId(data['id']);
+  return id == null ? null : 'zoom:user:$id';
+}
+
+String? microsoftStableId(Object? data) {
+  if (data is! Map || _hasErrorField(data)) return null;
+  final String? id = _stringId(data['id']);
+  return id == null ? null : 'microsoft:user:$id';
+}
+
+/// Slack auth.test 稳定 id: team_id|user_id 都在才认; ok:true
+/// 已证明令牌有效, 两者缺失时不拦连接 (label 可空), 只失去
+/// 稳定去重键, 不冒充身份确认。
+String? slackStableId(Object? data) {
+  if (data is! Map || data['ok'] != true) return null;
+  final String? teamId = _stringId(data['team_id']);
+  final String? userId = _stringId(data['user_id']);
+  if (teamId == null || userId == null) return null;
+  if (hasBadCredentialChars(teamId) || hasBadCredentialChars(userId)) {
+    return null;
+  }
+  return '$teamId|$userId';
+}
+
+/// 身份未确认即拒绝: HTTP 200 但响应认不出账号 (label 或稳定
+/// id 任一缺失) 时不许落盘 (wuse #317 B2, 合 main 后与稳定 id
+/// 去重口径对齐)。
+ThirdPartyVerifiedIdentity _requireIdentity(
+  ThirdPartyConnectorDef def,
+  String? label,
+  String? stableId,
+) {
+  final String? cleanStableId = cleanThirdPartyStableId(stableId);
+  // m8 纵深防御: 判清洗后 label 非空, 不只判入参非 null。
+  final String? cleanLabel = sanitizeAccountLabel(label);
+  if (cleanLabel == null || cleanStableId == null) {
+    throw ThirdPartyConnectException(
+      trf('{0} 校验失败: 没确认到账号身份, 请确认令牌没填错后重试', <Object?>[def.name]),
+    );
+  }
+  return ThirdPartyVerifiedIdentity(
+    label: cleanLabel,
+    stableId: cleanStableId,
+  );
 }
 
 /// Airtable meta/whoami 响应 -> 邮箱 (需 user.email:read) 或用户 id。
@@ -2948,7 +3402,10 @@ String klingJwtToken(
 }
 
 /// 默认校验: 直连对方官方接口, 密钥只进 Authorization 头,
-/// 不进 URL、不进日志。报错文案不带密钥与响应原文。
+/// 不进 URL、不进日志。唯一例外是 Telegram 官方 Bot API:
+/// 官方形式就是把 Bot Token 放在 URL 路径里
+/// (https://api.telegram.org/bot<token>/getMe), 没有头形式;
+/// 报错与日志仍绝不带令牌。报错文案不带密钥与响应原文。
 ThirdPartyVerifiedIdentity _labelIdentity(String? label) =>
     ThirdPartyVerifiedIdentity(label: cleanThirdPartyLabel(label));
 
@@ -3061,7 +3518,22 @@ Future<ThirdPartyVerifiedIdentity> verifyThirdPartyKey(
         if (resp.data is! Map || (resp.data as Map)['ok'] != true) {
           throw ThirdPartyConnectException(tr('Slack 拒绝了这个令牌, 请确认令牌没填错、没过期'));
         }
-        return _labelIdentity(slackAccountLabel(resp.data));
+        final String? slackLabel =
+            cleanThirdPartyLabel(slackAccountLabel(resp.data));
+        final String? slackStable = slackStableId(resp.data);
+        // ok:true 但认不出任何身份 (label 与 stable 皆空,
+        // 含零宽-only 字段净化后为空): 不落盘, 防重连
+        // 追加无身份重复条目 (wuse #317 m3)。任一在场
+        // 即放行, 官方响应必带 ids, 合法路径零误拦。
+        if (slackLabel == null && slackStable == null) {
+          throw ThirdPartyConnectException(
+            tr('Slack 校验失败: 没确认到账号身份, 请确认令牌没填错后重试'),
+          );
+        }
+        return ThirdPartyVerifiedIdentity(
+          label: slackLabel,
+          stableId: slackStable,
+        );
       case 'google-workspace':
         final Response<dynamic> resp = await client.get<dynamic>(
           'https://www.googleapis.com/oauth2/v3/userinfo',
@@ -3076,6 +3548,24 @@ Future<ThirdPartyVerifiedIdentity> verifyThirdPartyKey(
         }
         _throwForStatus(def, resp.statusCode);
         return _labelIdentity(googleAccountLabel(resp.data));
+      case 'discord':
+        final Response<dynamic> resp = await client.get<dynamic>(
+          'https://discord.com/api/v10/users/@me',
+          options: Options(
+            headers: <String, String>{
+              'Authorization': discordAuthorization(key),
+              // Discord 官方要求带 User-Agent, 否则可能被拦。
+              'User-Agent':
+                  'DiscordBot (https://github.com/zixwei/Octopus, 1.0)',
+            },
+          ),
+        );
+        _throwForStatus(def, resp.statusCode);
+        return _requireIdentity(
+          def,
+          discordAccountLabel(resp.data),
+          discordStableId(resp.data),
+        );
       case 'postgresql':
         try {
           return _labelIdentity(await probePostgres(key));
@@ -3302,6 +3792,135 @@ Future<ThirdPartyVerifiedIdentity> verifyThirdPartyKey(
           def,
           label == null ? null : '$label · ${parts.site}',
           jiraStableId(resp.data, parts.site),
+        );
+      case 'telegram':
+        // 官方 Bot API 形式: token 在 URL 路径里 (见函数头注释)。
+        // 先验格式, 避免把任意字符串拼进路径。
+        _requireCleanToken(
+          key,
+          tr('Telegram Bot Token 格式不对, 请粘贴 @BotFather 给的完整令牌'),
+        );
+        if (!RegExp(r'^\d+:[A-Za-z0-9_-]+$').hasMatch(key)) {
+          throw ThirdPartyConnectException(
+            tr('Telegram Bot Token 格式不对, 请粘贴 @BotFather 给的完整令牌'),
+          );
+        }
+        final Response<dynamic> resp = await client.get<dynamic>(
+          'https://api.telegram.org/bot$key/getMe',
+        );
+        if (resp.statusCode == 401 || resp.statusCode == 404) {
+          throw ThirdPartyConnectException(
+            tr('Telegram 拒绝了这个令牌, 请确认令牌没填错、没被 @BotFather 重置'),
+          );
+        }
+        _throwForStatus(def, resp.statusCode);
+        if (resp.data is! Map || (resp.data as Map)['ok'] != true) {
+          throw ThirdPartyConnectException(
+            tr('Telegram 拒绝了这个令牌, 请确认令牌没填错、没被 @BotFather 重置'),
+          );
+        }
+        return _requireIdentity(
+          def,
+          telegramAccountLabel(resp.data),
+          telegramStableId(resp.data),
+        );
+      case 'whatsapp':
+        final ({String phoneNumberId, String accessToken})? credential =
+            parseWhatsAppCredential(key);
+        if (credential == null) {
+          throw ThirdPartyConnectException(
+            tr('WhatsApp 请按 phone_number_id:access_token 格式粘贴 (Meta 官方 Cloud API)'),
+          );
+        }
+        // Meta Graph API 版本钉 v26.0 (2026 年官方示例版);
+        // Graph 版本约两年退役, 到期前升版。
+        final Response<dynamic> resp = await client.get<dynamic>(
+          'https://graph.facebook.com/v26.0/${credential.phoneNumberId}',
+          queryParameters: <String, String>{
+            'fields': 'id,display_phone_number,verified_name',
+          },
+          options: Options(
+            headers: <String, String>{
+              'Authorization': 'Bearer ${credential.accessToken}',
+            },
+          ),
+        );
+        if (resp.statusCode == 400) {
+          // Graph code 190 = 令牌无效/过期, 指向令牌本身 (M5)。
+          final Object? err =
+              resp.data is Map ? (resp.data as Map)['error'] : null;
+          final Object? errCode = err is Map ? err['code'] : null;
+          // code 190 认 int/double/字符串形态 (含带空白),
+          // 规范化层一处归一, 不枚举 (wuse #317 m6)。
+          final bool tokenInvalid = (errCode is num && errCode == 190) ||
+              (errCode is String && num.tryParse(errCode.trim()) == 190);
+          if (tokenInvalid) {
+            throw ThirdPartyConnectException(
+              tr('WhatsApp 令牌无效或已过期, 请重新获取访问令牌后粘贴'),
+            );
+          }
+          throw ThirdPartyConnectException(
+            tr('WhatsApp 校验失败, 请确认 Phone Number ID 是这个令牌能访问的号码, 且令牌带 whatsapp_business_messaging / whatsapp_business_management 权限'),
+          );
+        }
+        _throwForStatus(def, resp.statusCode);
+        return _requireIdentity(
+          def,
+          whatsappAccountLabel(
+            resp.data,
+            expectedPhoneNumberId: credential.phoneNumberId,
+          ),
+          whatsappStableId(
+            resp.data,
+            expectedPhoneNumberId: credential.phoneNumberId,
+          ),
+        );
+      case 'zoom':
+        final String token = normalizeBearerToken(key);
+        _requireCleanToken(token, tr('Zoom 访问令牌格式不对, 请重新粘贴完整令牌'));
+        final Response<dynamic> resp = await client.get<dynamic>(
+          'https://api.zoom.us/v2/users/me',
+          options: Options(
+            headers: <String, String>{'Authorization': 'Bearer $token'},
+          ),
+        );
+        if (resp.statusCode == 401) {
+          throw ThirdPartyConnectException(
+            tr('Zoom 拒绝了这个令牌, 访问令牌约 1 小时过期, 请重新获取后粘贴'),
+          );
+        }
+        if (resp.statusCode == 403) {
+          throw ThirdPartyConnectException(
+            tr('Zoom 令牌缺少读用户权限, Server-to-Server 应用需 user:read:admin, 用户级 OAuth 需 user:read:user'),
+          );
+        }
+        _throwForStatus(def, resp.statusCode);
+        return _requireIdentity(
+          def,
+          zoomAccountLabel(resp.data),
+          zoomStableId(resp.data),
+        );
+      case 'microsoft-365':
+        return await _verifyMicrosoftGraph(client, def, key);
+      case 'outlook':
+        // 除 /me 外再探收件箱文件夹; 该探针最低权限
+        // Mail.ReadBasic, 只证明到这一级, 不宣称能读正文 (B3)。
+        // 只取文件夹 id/名, 不读邮件内容。
+        return await _verifyMicrosoftGraph(
+          client,
+          def,
+          key,
+          probePath: '/me/mailFolders/inbox',
+          scopeHint: 'Mail.ReadBasic',
+        );
+      case 'microsoft-teams':
+        // 除 /me 外再探已加入团队, 证明令牌真带 Team.ReadBasic.All。
+        return await _verifyMicrosoftGraph(
+          client,
+          def,
+          key,
+          probePath: '/me/joinedTeams',
+          scopeHint: 'Team.ReadBasic.All',
         );
       case 'linear':
         // Linear 个人 API Key 官方要求 Authorization 头直接放密钥,
@@ -3683,6 +4302,80 @@ void _throwForStatus(ThirdPartyConnectorDef def, int? statusCode) {
   throw ThirdPartyConnectException(
     trf('{0} 校验失败 (HTTP {1}), 请稍后重试', <Object?>[def.name, statusCode ?? tr('未知')]),
   );
+}
+
+/// Microsoft Graph 校验: GET /me 拿账号标识; 带 [probePath] 时
+/// 再探一个服务专属端点, 证明令牌带对应权限 ([scopeHint]),
+/// 否则 Outlook/Teams 会被只有 User.Read 的令牌冒充连上。
+Future<ThirdPartyVerifiedIdentity> _verifyMicrosoftGraph(
+  Dio client,
+  ThirdPartyConnectorDef def,
+  String key, {
+  String? probePath,
+  String scopeHint = '',
+}) async {
+  final String token = normalizeBearerToken(key);
+  _requireCleanToken(
+    token,
+    trf('{0} 访问令牌格式不对, 请重新粘贴完整令牌', <Object?>[def.name]),
+  );
+  final Options options = Options(
+    headers: <String, String>{'Authorization': 'Bearer $token'},
+  );
+  final Response<dynamic> resp = await client.get<dynamic>(
+    'https://graph.microsoft.com/v1.0/me',
+    queryParameters: <String, String>{
+      '\$select': 'id,displayName,mail,userPrincipalName',
+    },
+    options: options,
+  );
+  if (resp.statusCode == 401 || resp.statusCode == 403) {
+    throw ThirdPartyConnectException(
+      trf('{0} 拒绝了这个令牌, 访问令牌可能已过期, 请重新获取后粘贴', <Object?>[def.name]),
+    );
+  }
+  _throwForStatus(def, resp.statusCode);
+  // /me 身份门先过, 再探服务权限; 200 身份未确认不落盘 (B2)。
+  final ThirdPartyVerifiedIdentity identity = _requireIdentity(
+    def,
+    microsoftAccountLabel(resp.data),
+    microsoftStableId(resp.data),
+  );
+  if (probePath != null) {
+    final Response<dynamic> probe = await client.get<dynamic>(
+      'https://graph.microsoft.com/v1.0$probePath',
+      queryParameters: <String, String>{'\$select': 'id,displayName'},
+      options: options,
+    );
+    if (probe.statusCode == 401 || probe.statusCode == 403) {
+      throw ThirdPartyConnectException(
+        trf('{0} 令牌缺少 {1} 权限, 请换带这个权限的令牌后重试', <Object?>[
+          def.name,
+          scopeHint,
+        ]),
+      );
+    }
+    _throwForStatus(def, probe.statusCode);
+    // 探针 200 也要验形状: Outlook 须 mailFolder id+displayName,
+    // Teams 须 value 为列表 (空团队合法), error 形状一律拒绝。
+    final Object? probeData = probe.data;
+    bool probeOk = false;
+    if (probeData is Map && !_hasErrorField(probeData)) {
+      if (def.id == 'microsoft-teams') {
+        final Object? value = probeData['value'];
+        probeOk = value is List && value.every((Object? e) => e is Map);
+      } else {
+        probeOk = _stringId(probeData['id']) != null &&
+            _cleanField(probeData['displayName']) != null;
+      }
+    }
+    if (!probeOk) {
+      throw ThirdPartyConnectException(
+        trf('{0} 校验失败: 没确认到账号身份, 请确认令牌没填错后重试', <Object?>[def.name]),
+      );
+    }
+  }
+  return identity;
 }
 
 /// 自定义连接器: 用户自己加的服务 (名称/说明/服务地址/图标)。

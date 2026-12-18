@@ -125,6 +125,13 @@ void main() {
         'notion',
         'slack',
         'crosswalk',
+        'discord',
+        'telegram',
+        'whatsapp',
+        'zoom',
+        'microsoft-365',
+        'outlook',
+        'microsoft-teams',
         // 第6批: 模型 API 凭据 (非 agent 本体) + YouTube + 社交 OAuth 占位。
         'openai-api',
         'anthropic-api',
