@@ -5025,8 +5025,9 @@ def _s_final_whole_legal(word: str) -> bool:
         and (word not in _CORE_SUBJECTS or word == "pass") \
         and (_prim_lex(word) in (3, 4, 5, 6, 13, 15, 17,
                                  20, 27)
-             or word in _DESCRIPTIVE_CONCEPTS
-             - _OCCUPATION_CONCEPTS) \
+             or (_prim_lex(word) == 18
+                 and word in _DESCRIPTIVE_CONCEPTS
+                 - _OCCUPATION_CONCEPTS)) \
         and not _bits(word) & _PRIM_AUTH
 
 
@@ -5547,6 +5548,12 @@ def _semantic_subject_name(key: str) -> bool:
                 return False
     joined = "".join(segments)
     if len(segments) == 1 and joined in _CORE_SUBJECTS:
+        return True
+    if len(segments) == 1 and joined.endswith(
+            ("keys", "codes")) and (
+            joined[:-4] in _CORE_SUBJECTS
+            or _s_final_whole_legal(joined[:-4])):
+        # Plural fused weak tail (passkeys kin) refuses.
         return True
     if _tail_core(joined) is not None:
         # Whole name is an iterated credential tail

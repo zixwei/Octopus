@@ -2517,7 +2517,8 @@ def test_decision_a_round16_subject_descriptive_matrix():
     network = (
         "subnet mesh uplink downlink "
         "backhaul fronthaul endpoint host node cluster "
-        "tenant domain realm principal identity bluetooth "
+        # tenant removed B4-R47 payer/renter class
+        "domain realm principal identity bluetooth "
         "ethernet wifi wlan broadband modem router "
         "gateway switch proxy server firewall hotspot "
         "wireless internet fiber dhcp dns bgp mpls "
