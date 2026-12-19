@@ -371,6 +371,7 @@ String? validAvatarUrl(dynamic value) {
   if (value is! String || value.isEmpty) return null;
   final Uri? uri = Uri.tryParse(value);
   if (uri == null || uri.scheme != 'https' || uri.host.isEmpty) return null;
+  if (uri.userInfo.isNotEmpty) return null;
   return value;
 }
 

@@ -805,6 +805,7 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
             constraints: const BoxConstraints(maxWidth: 600),
             child: ChatBubbleRow(
               isOwn: fromUser,
+              teammateVendor: message.senderAgentId,
               teammateName: message.senderAgentId,
               child: Container(
               margin: const EdgeInsets.only(bottom: AppSpacing.sm),

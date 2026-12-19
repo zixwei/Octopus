@@ -29,6 +29,8 @@ class AccountAvatar extends StatelessWidget {
     );
     final String url = imageUrl ?? '';
     final Uint8List? bytes = imageBytes;
+    final double dpr = MediaQuery.devicePixelRatioOf(context);
+    final int cachePx = (radius * 2 * dpr).round().clamp(1, 512);
     if (url.isEmpty && (bytes == null || bytes.isEmpty)) return fallback;
     return SizedBox(
       width: radius * 2,
@@ -42,11 +44,25 @@ class AccountAvatar extends StatelessWidget {
                 ? Image.memory(
                     bytes,
                     fit: BoxFit.cover,
-                    errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+                    cacheWidth: cachePx,
+                    cacheHeight: cachePx,
+                    // 本地字节坏 (非图片) 时回退 URL, URL 也失败才露字母。
+                    errorBuilder: (_, __, ___) => url.isEmpty
+                        ? const SizedBox.shrink()
+                        : Image.network(
+                            url,
+                            fit: BoxFit.cover,
+                            cacheWidth: cachePx,
+                            cacheHeight: cachePx,
+                            errorBuilder: (_, __, ___) =>
+                                const SizedBox.shrink(),
+                          ),
                   )
                 : Image.network(
                     url,
                     fit: BoxFit.cover,
+                    cacheWidth: cachePx,
+                    cacheHeight: cachePx,
                     errorBuilder: (_, __, ___) => const SizedBox.shrink(),
                     loadingBuilder:
                         (_, Widget child, ImageChunkEvent? progress) =>

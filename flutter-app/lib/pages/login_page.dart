@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 
 import '../core/login_controller.dart';
 import '../theme/app_theme.dart';
-import '../widgets/account_avatar.dart';
 import '../widgets/app_top_bar.dart';
 
 export '../widgets/account_avatar.dart' show AccountAvatar;

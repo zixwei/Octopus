@@ -42,6 +42,8 @@ String maskEmail(String? email) {
 /// 本地缓存头像的 base64 校验: 能解码且不超上限才留, 其余当没有。
 String validAvatarBase64(dynamic value) {
   if (value is! String || value.isEmpty) return '';
+  // 先按编码长度拦超限 (base64 约 4/3 膨胀), 不先解码再查。
+  if (value.length > ((kMaxAvatarBytes + 2) ~/ 3) * 4) return '';
   try {
     final Uint8List bytes = base64Decode(value);
     if (bytes.isEmpty || bytes.length > kMaxAvatarBytes) return '';
@@ -85,13 +87,40 @@ class LoginIdentity {
   /// 不依赖头像 CDN 当场可达。空串 = 还没抓到, 显示走 URL 再回退字母。
   final String avatarBytesBase64;
 
+  // 解码缓存 (B2): 同一账号同一 base64 只解码一次, 跨气泡共享同一
+  // Uint8List 实例, MemoryImage 缓存才命中; 切账号/换图按
+  // accountRefHash+base64 内容键失效, 不串图。只留最近一条。
+  static String _bytesCacheAccount = '';
+  static String _bytesCacheSource = '';
+  static Uint8List? _bytesCache;
+
   Uint8List? get avatarBytes {
     if (avatarBytesBase64.isEmpty) return null;
-    try {
-      return base64Decode(avatarBytesBase64);
-    } on FormatException {
-      return null;
+    if (accountRefHash == _bytesCacheAccount &&
+        identical(avatarBytesBase64, _bytesCacheSource)) {
+      return _bytesCache;
     }
+    if (accountRefHash == _bytesCacheAccount &&
+        avatarBytesBase64 == _bytesCacheSource) {
+      return _bytesCache;
+    }
+    Uint8List? decoded;
+    try {
+      decoded = base64Decode(avatarBytesBase64);
+    } on FormatException {
+      decoded = null;
+    }
+    _bytesCacheAccount = accountRefHash;
+    _bytesCacheSource = avatarBytesBase64;
+    _bytesCache = decoded;
+    return decoded;
+  }
+
+  /// 测试隔离: 清解码缓存, 不让用例间串状态。
+  static void debugClearAvatarBytesCache() {
+    _bytesCacheAccount = '';
+    _bytesCacheSource = '';
+    _bytesCache = null;
   }
 
   LoginIdentity withAvatarBytes(Uint8List bytes) => LoginIdentity(
