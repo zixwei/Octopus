@@ -406,9 +406,21 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
     }
     try {
       final ApiClient api = ref.read(apiClientProvider);
+      // 首屏走 /bootstrap 一次拿 agents+tasks; 分区为 null
+      // (服务端降级/旧 Hub) 时回退单端点, 不整包失败。
+      BootstrapSnapshot? boot;
+      try {
+        boot = await api.fetchBootstrap();
+      } catch (_) {
+        boot = null;
+      }
       final List<Object> results = await Future.wait<Object>(<Future<Object>>[
-        api.listAgents(),
-        api.listTasks(),
+        boot?.agents != null
+            ? Future<List<Agent>>.value(boot!.agents)
+            : api.listAgents(),
+        boot?.tasks != null
+            ? Future<List<TaskItem>>.value(boot!.tasks)
+            : api.listTasks(),
         api.listApprovals(),
       ]);
       if (!mounted) return;

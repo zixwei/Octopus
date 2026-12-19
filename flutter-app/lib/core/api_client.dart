@@ -16,6 +16,16 @@ final Provider<ApiClient> apiClientProvider = Provider<ApiClient>(
   (ref) => ApiClient(authStore: ref.watch(authStoreProvider)),
 );
 
+/// /bootstrap 首屏快照: 任一分区可为 null (服务端降级或形状
+/// 不对), 调用方对 null 分区回退单端点。
+class BootstrapSnapshot {
+  const BootstrapSnapshot({this.agents, this.tasks, this.groupChats, this.needsYou});
+  final List<Agent>? agents;
+  final List<TaskItem>? tasks;
+  final List<GroupChat>? groupChats;
+  final Map<String, dynamic>? needsYou;
+}
+
 /// 对 Dio 的统一封装: 自动附加租户密钥、超时控制、错误映射。
 class ApiClient {
   ApiClient({
@@ -23,13 +33,17 @@ class ApiClient {
     Dio? dio,
     List<Duration> retryDelays = defaultRetryDelays,
   })  : _authStore = authStore,
+        // B1: cascade must bind to the default Dio only, never to an
+        // injected one (tests). B6 invariant: client idleTimeout
+        // (60s) < server uvicorn timeout-keep-alive (75s), so the
+        // client never reuses a connection the server already closed.
         _dio = dio ??
-            Dio()
-          ..httpClientAdapter = IOHttpClientAdapter(
-            createHttpClient: () => HttpClient()
-              ..idleTimeout = const Duration(seconds: 90)
-              ..maxConnectionsPerHost = 6,
-          ),
+            (Dio()
+              ..httpClientAdapter = IOHttpClientAdapter(
+                createHttpClient: () => HttpClient()
+                  ..idleTimeout = const Duration(seconds: 60)
+                  ..maxConnectionsPerHost = 6,
+              )),
         _retryDelays = retryDelays {
     _dio.options.connectTimeout = AppConfig.connectTimeout;
     _dio.options.receiveTimeout = AppConfig.receiveTimeout;
@@ -59,6 +73,21 @@ class ApiClient {
   final Map<String, ({dynamic data, DateTime expiresAt})> _getCache =
       <String, ({dynamic data, DateTime expiresAt})>{};
 
+  /// Single invalidation pipeline: every write (and Hub switch,
+  /// via hubUrl in the key) bumps generation and drops the
+  /// in-flight map. A GET started before a write may still
+  /// complete for its original caller, but never refills the
+  /// cache and is never joined by post-write readers. Dropping
+  /// the map does not cancel old futures; a duplicate concurrent
+  /// request is the accepted cost.
+  int _cacheGeneration = 0;
+
+  void _invalidateGetCache() {
+    _cacheGeneration++;
+    _invalidateGetCache();
+    _inFlightGets.clear();
+  }
+
   String _getKey(String path, Map<String, dynamic>? query) {
     if (query == null || query.isEmpty) return path;
     final List<MapEntry<String, dynamic>> entries = query.entries.toList()
@@ -70,8 +99,10 @@ class ApiClient {
     String path,
     Map<String, dynamic>? queryParameters,
     Future<dynamic> Function() load,
-  ) {
-    final String key = _getKey(path, queryParameters);
+  ) async {
+    final String hubUrl = await _authStore.readHubUrl();
+    final String key = '$hubUrl|${_getKey(path, queryParameters)}';
+    final int generation = _cacheGeneration;
     final ({dynamic data, DateTime expiresAt})? hit = _getCache[key];
     if (hit != null && DateTime.now().isBefore(hit.expiresAt)) {
       return Future<dynamic>.value(hit.data);
@@ -79,10 +110,16 @@ class ApiClient {
     final Future<dynamic>? pending = _inFlightGets[key];
     if (pending != null) return pending;
     final Future<dynamic> future = load().then((dynamic data) {
-      _getCache[key] =
-          (data: data, expiresAt: DateTime.now().add(_getCacheTtl));
+      if (generation == _cacheGeneration) {
+        _getCache[key] =
+            (data: data, expiresAt: DateTime.now().add(_getCacheTtl));
+      }
       return data;
-    }).whenComplete(() => _inFlightGets.remove(key));
+    }).whenComplete(() {
+      if (identical(_inFlightGets[key], future)) {
+        _inFlightGets.remove(key);
+      }
+    });
     _inFlightGets[key] = future;
     return future;
   }
@@ -150,7 +187,7 @@ class ApiClient {
     Object? data,
     bool retryable = false,
   }) async {
-    _getCache.clear();
+    _invalidateGetCache();
     final Response<dynamic> response = await _request(
       () => _dio.post<dynamic>(path, data: data),
       retryable: retryable,
@@ -163,7 +200,7 @@ class ApiClient {
     Object? data,
     bool retryable = false,
   }) async {
-    _getCache.clear();
+    _invalidateGetCache();
     final Response<dynamic> response = await _request(
       () => _dio.put<dynamic>(path, data: data),
       retryable: retryable,
@@ -176,7 +213,7 @@ class ApiClient {
     Object? data,
     bool retryable = false,
   }) async {
-    _getCache.clear();
+    _invalidateGetCache();
     final Response<dynamic> response = await _request(
       () => _dio.patch<dynamic>(path, data: data),
       retryable: retryable,
@@ -188,12 +225,35 @@ class ApiClient {
     String path, {
     bool retryable = false,
   }) async {
-    _getCache.clear();
+    _invalidateGetCache();
     final Response<dynamic> response = await _request(
       () => _dio.delete<dynamic>(path),
       retryable: retryable,
     );
     return asJsonMap(response.data);
+  }
+
+  /// GET /bootstrap: 首屏四分区一次拿齐; 分区为 null/形状不对
+  /// 时该分区返回 null, 调用方回退单端点, 不整包失败。
+  Future<BootstrapSnapshot> fetchBootstrap() async {
+    final Map<String, dynamic> data = await get('/bootstrap');
+    List<T>? section<T>(String name, T Function(Map<String, dynamic>) parse) {
+      try {
+        final dynamic raw = data[name];
+        if (raw is! List) return null;
+        return raw.map((dynamic e) => parse(_asListItem(e))).toList();
+      } catch (_) {
+        return null;
+      }
+    }
+
+    final dynamic needs = data['needs_you'];
+    return BootstrapSnapshot(
+      agents: section<Agent>('agents', Agent.fromJson),
+      tasks: section<TaskItem>('tasks', TaskItem.fromJson),
+      groupChats: section<GroupChat>('group_chats', GroupChat.fromJson),
+      needsYou: needs is Map ? Map<String, dynamic>.from(needs) : null,
+    );
   }
 
   /// 类型化接口: Agents 与连接器。
@@ -631,6 +691,7 @@ class ApiClient {
     required String contentType,
     String? projectId,
   }) async {
+    _invalidateGetCache();
     final Response<dynamic> response = await _request(
       () => _dio.post<dynamic>(
         '/files',
@@ -692,6 +753,7 @@ class ApiClient {
 
   /// DELETE /files/{id}: 删元数据 + 字节。
   Future<void> deleteSharedFile(String fileId) async {
+    _invalidateGetCache();
     await _request(
       () => _dio.delete<dynamic>('/files/${_enc(fileId)}'),
     );

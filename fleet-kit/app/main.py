@@ -921,26 +921,33 @@ def bootstrap(
     needs_limit: int = Query(50, ge=1, le=200),
     tenant: dict = Depends(require_tenant_auth),
 ):
+    # Partition isolation: one failing section must not 500 the
+    # whole first screen. Failed section -> None + errors[section]
+    # = exception class name only (no message leak). Client falls
+    # back to the single endpoint for a None section.
     tenant_id = tenant["tenant_id"]
     agent_id = tenant.get("agent_id")
-
-    agents = [
-        _with_response_tier(tenant_id, agent)
-        for agent in registry.list_agents(tenant_id=tenant_id)
-    ]
-
-    group_chats = group_chat_service.list_chats(tenant_id, agent_id)
-
-    tasks = orchestration.list_tasks(tenant_id, limit=tasks_limit)
-
-    needs_you = room_ops_service.needs_you(tenant_id, limit=needs_limit)
-
-    return {
-        "agents": agents,
-        "group_chats": group_chats,
-        "tasks": tasks,
-        "needs_you": needs_you,
+    errors: dict[str, str] = {}
+    sections: dict[str, object] = {}
+    builders = {
+        "agents": lambda: [
+            _with_response_tier(tenant_id, agent)
+            for agent in registry.list_agents(tenant_id=tenant_id)
+        ],
+        "group_chats": lambda: group_chat_service.list_chats(
+            tenant_id, agent_id),
+        "tasks": lambda: orchestration.list_tasks(
+            tenant_id, limit=tasks_limit),
+        "needs_you": lambda: room_ops_service.needs_you(
+            tenant_id, limit=needs_limit),
     }
+    for name, build in builders.items():
+        try:
+            sections[name] = build()
+        except Exception as exc:  # noqa: BLE001 - partition degrade
+            sections[name] = None
+            errors[name] = type(exc).__name__
+    return {**sections, "errors": errors}
 
 
 # --- Tunnel connect codes (docs/tunnel-connect.md) ---

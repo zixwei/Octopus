@@ -72,7 +72,8 @@ def test_bootstrap_returns_all_four_sections(client, monkeypatch):
 
     assert response.status_code == 200
     body = response.json()
-    assert set(body.keys()) == {"agents", "group_chats", "tasks", "needs_you"}
+    assert set(body.keys()) == {"agents", "group_chats", "tasks", "needs_you", "errors"}
+    assert body["errors"] == {}
     assert body["agents"] == [
         {"id": "a1", "response_tier": "standard"},
         {"id": "a2", "response_tier": "standard"},
@@ -115,3 +116,46 @@ def test_bootstrap_requires_auth(anon_client):
     response = anon_client.get("/bootstrap")
 
     assert response.status_code in (401, 403)
+
+
+def test_bootstrap_needs_you_raises_degrades(client, monkeypatch):
+    _patch_services(monkeypatch)
+    def boom(*a, **k):
+        raise RuntimeError("db down: secret host")
+    monkeypatch.setattr(main.room_ops_service, "needs_you", boom)
+    r = client.get("/bootstrap")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["needs_you"] is None
+    assert body["errors"] == {"needs_you": "RuntimeError"}
+    assert "secret" not in r.text
+    assert body["agents"] and body["tasks"] and body["group_chats"]
+
+
+def test_bootstrap_group_chats_raises_degrades(client, monkeypatch):
+    _patch_services(monkeypatch)
+    def boom(*a, **k):
+        raise ValueError("chat store unavailable")
+    monkeypatch.setattr(main.group_chat_service, "list_chats", boom)
+    r = client.get("/bootstrap")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["group_chats"] is None
+    assert body["errors"] == {"group_chats": "ValueError"}
+    assert body["agents"] and body["tasks"] and body["needs_you"]
+
+
+def test_bootstrap_all_raise_degrades(client, monkeypatch):
+    _patch_services(monkeypatch)
+    def boom(*a, **k):
+        raise RuntimeError("boom")
+    monkeypatch.setattr(main.registry, "list_agents", boom)
+    monkeypatch.setattr(main.group_chat_service, "list_chats", boom)
+    monkeypatch.setattr(main.orchestration, "list_tasks", boom)
+    monkeypatch.setattr(main.room_ops_service, "needs_you", boom)
+    r = client.get("/bootstrap")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["agents"] is None and body["tasks"] is None
+    assert body["group_chats"] is None and body["needs_you"] is None
+    assert set(body["errors"]) == {"agents", "group_chats", "tasks", "needs_you"}
