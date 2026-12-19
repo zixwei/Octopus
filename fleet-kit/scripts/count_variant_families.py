@@ -10,7 +10,11 @@ substitute. Table-deletion regression families are
 the powered/device/fuel families (deleted
 _ENERGY_BARE_MODIFIERS / _POWER_ELEMENTS) and the
 r43-allow / r44 legal families (DERIVED_LEGAL
-narrowing 3134 -> 36).
+narrowing 3134 -> 36). Attempt40 (B-TEST-R47) adds the
+r46 generation dimensions: spelled-tail suffixes x
+tails x separators, manner -ly generation, protocol
+leading-digit forms, s-final stems and person -ly
+generation, each family counted separately.
 """
 import importlib.util
 import os
@@ -158,6 +162,12 @@ def main():
               for root in r45._LEGAL_ROOTS]
     add("r45-holdout-strong-tail", len(strong), sum(
         1 for t in strong if r45._valid_text(t)))
+
+    r46 = load("test_wuse_r46")
+    for fam, cases in r46._families().items():
+        add(fam, len(cases), sum(
+            1 for text, want in cases
+            if r46._valid_text(text) != want))
 
     print("| family | cases | bad |")
     print("|---|---|---|")

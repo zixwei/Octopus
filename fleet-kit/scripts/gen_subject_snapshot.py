@@ -4,6 +4,12 @@
 Usage: gen_subject_snapshot.py <wordnet_dict_dir> <output.py>
 Source: Princeton WordNet 3.1 (nltk_data wordnet.zip,
 sha256 cbda5ea6eef7f36a97a43d4a75f85e07fccbb4f23657d27b4ccbc93e2646ab59).
+Evidence classes (B4-R47): LY_ADVERBS is every recorded
+-ly adverb (index.adv), ADJ_QUALITY every adjective lemma
+with an adj.all sense that is not attributive-only
+(data.adj lexfile 00, no (a) marker; pertainyms excluded),
+and bit 562949953421312 marks a payer/renter primary
+ancestor (tenant kin descriptive-person class).
 Class bits per design v2.4 V1: 1 person, 2 kin, 4 organization,
 8 abstract-authority, 16 device, 32 garment, 64 any legal sense,
 128 legal primary sense, 256 primary person/org/authority,
@@ -260,6 +266,8 @@ def main(src: Path, out: Path) -> None:
                 bits |= 274877906944
             if a0 & ORG:
                 bits |= 549755813888
+            if a0 & {"payer", "renter"}:
+                bits |= 562949953421312
             if any(a & {"jurisdiction", "court",
                         "tribunal",
                         "religious_organization",
@@ -276,6 +284,7 @@ def main(src: Path, out: Path) -> None:
         if bits & (63 | 256 | 512 | 1024 | 2048 | 4096
                    | 8192 | 16384 | 32768 | 65536 | 131072 | 262144 | 524288 | 1048576 | 2097152
                    | 268435456 | 536870912 | 67108864 | 68719476736
+                   | 562949953421312
                    | 8589934592 | 17179869184 | 34359738368
                    | 274877906944 | 549755813888 | 2199023255552
                    | 1099511627776 | 137438953472 | 2147483648
@@ -330,6 +339,28 @@ def main(src: Path, out: Path) -> None:
     for w in power_elements:
         words[w] = words.get(w, 0) | 1073741824
         known.add(w)
+    ly_adverbs = set()
+    for line in (src / "index.adv").read_text(
+            encoding="utf-8", errors="ignore").splitlines():
+        w = line.split(" ", 1)[0]
+        if w.endswith("ly") and w.isalpha():
+            ly_adverbs.add(w)
+    adj_quality = set()
+    for line in (src / "data.adj").read_text(
+            encoding="utf-8", errors="ignore").splitlines():
+        if not line or not line[0].isdigit():
+            continue
+        parts = line.split("|")[0].split()
+        if int(parts[1]) != 0:
+            continue
+        for i in range(int(parts[3], 16)):
+            w = parts[4 + 2 * i].lower()
+            if w.endswith("(a)"):
+                continue
+            w = re.sub(r"\((?:p|ip)\)$", "", w)
+            w = w.replace("-", "")
+            if w.isalpha():
+                adj_quality.add(w)
     payload = ",".join(f"{w}:{words[w]}" for w in sorted(words))
     exc_payload = ",".join(f"{k}:{exc[k]}" for k in sorted(exc))
     digest = hashlib.sha256(payload.encode()).hexdigest()
@@ -345,7 +376,9 @@ def main(src: Path, out: Path) -> None:
         "MORPHY_EXC = dict(item.rsplit(':', 1) "
         "for item in _EXC.split(','))\n"
         f"DERIVED_LEGAL = frozenset({sorted(derived)!r})\n"
-        f"KNOWN_WORDS = frozenset({sorted(known)!r})\n",
+        f"KNOWN_WORDS = frozenset({sorted(known)!r})\n"
+        f"LY_ADVERBS = frozenset({sorted(ly_adverbs)!r})\n"
+        f"ADJ_QUALITY = frozenset({sorted(adj_quality)!r})\n",
         encoding="utf-8")
     print(len(words), len(exc), digest)
 

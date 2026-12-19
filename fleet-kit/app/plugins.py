@@ -41,8 +41,10 @@ from datetime import datetime, timezone
 from urllib.parse import unquote, urlparse, urlunparse
 
 from app import storage as db
+from app.subject_snapshot import ADJ_QUALITY as _ADJ_QUALITY
 from app.subject_snapshot import DERIVED_LEGAL as _DERIVED_LEGAL
 from app.subject_snapshot import KNOWN_WORDS as _KNOWN_WORDS
+from app.subject_snapshot import LY_ADVERBS as _LY_ADVERBS
 from app.subject_snapshot import MORPHY_EXC as _MORPHY_EXC
 from app.subject_snapshot import SUBJECT_BITS as _SUBJECT_BITS
 
@@ -1703,7 +1705,15 @@ def _singular_candidates(head: str):
             not head.endswith("is")
             or head[-3] in "twb"):
         # i-stem plural (muftis kin); -is singular nouns
-        # (analysis / tennis kin) are not plurals
+        # (analysis / tennis kin) are not plurals. A
+        # recorded s-final lemma is a whole word, not a
+        # plural: its unrecorded stem candidate never
+        # judges it (atlas, not atla; B4-R47). A recorded
+        # singular candidate still inherits (deans kin
+        # are unrecorded heads and judge on dean).
+        if head in _KNOWN_WORDS \
+                and head[:-1] not in _KNOWN_WORDS:
+            return ()
         return (head[:-1],)
     return ()
 
@@ -4856,33 +4866,69 @@ def _fused_subject_name(norm: str) -> bool:
 # (app.subject_snapshot, generated from WordNet 3.1) ->
 # segment head -> split fallback / fused-tail inheritance.
 # Evidence is sense-class bits, never per-word bitmaps.
+from app.subject_snapshot import ADJ_QUALITY as _ADJ_QUALITY
 from app.subject_snapshot import DERIVED_LEGAL as _DERIVED_LEGAL
 from app.subject_snapshot import KNOWN_WORDS as _KNOWN_WORDS
+from app.subject_snapshot import LY_ADVERBS as _LY_ADVERBS
 from app.subject_snapshot import MORPHY_EXC as _MORPHY_EXC
 from app.subject_snapshot import SUBJECT_BITS as _SUBJECT_BITS
 
 _CRED_TAILS = {"key", "token", "secret", "password",
                "credential", "auth"}
+# Weak tails judge the reduced base; strong tails refuse
+# for every base. code is a weak tail like key, so an
+# iterated whole-name code form (code2s2s2s / codeiis /
+# codeiviv kin) is the tail itself (B2-R47).
+_TAIL_CORES = _CRED_TAILS | {"code"}
 _SUBJECT_MASK = 1 | 4 | 8 | 16 | 32
+# Closed-class spelled numbering (B2-R47): cardinal and
+# ordinal tokens are numbering exactly like digit runs.
+_SPELLED_NUMBER = (
+    "seventeen|eighteen|nineteen|thirteen|fourteen|"
+    "fifteen|sixteen|seventy|eighty|ninety|twenty|"
+    "thirty|forty|fifty|sixty|hundred|thousand|"
+    "million|eleven|twelve|seven|eight|three|four|"
+    "five|nine|zero|one|two|six|ten|first|second|"
+    "third|fourth|fifth|sixth|seventh|eighth|ninth|"
+    "tenth")
+_TAIL_SUFFIX = re.compile(
+    r"(?:[0-9]+|s|[ivx]+|" + _SPELLED_NUMBER + r")$")
 
 
-def _tail_core(segment: str, tails=_CRED_TAILS):
-    """Iterated-suffix tail normalization (B-TEST-R46 gate 2):
-    a credential tail under any depth of numbering / plural /
-    roman-numeral iteration is the same tail (key2s2s2s /
-    keyiis / token22s kin judge as key / token). The suffix
-    algebra is closed-class (digit run, plural -s, roman
-    numeral run); stripping stops at the first core that is
-    a tail, and a segment that does not reduce to a tail
-    (class / pass / axis kin) returns None, so ordinary
-    -s/-i-final words are untouched."""
+def _tail_core(segment: str, tails=_TAIL_CORES):
+    """Stage-0 tail-core fixed point (B2-R47): a credential
+    tail under any depth of numbering / plural / roman /
+    spelled-number iteration is the same tail (key2s2s2s /
+    keyiis / tokentwo / secrettwo2s / codeiviv kin judge
+    as key / token / secret / code), in separated, fused
+    and whole-name position alike. The suffix algebra is
+    closed-class (digit run, plural -s, roman run,
+    spelled cardinal/ordinal token); stripping stops at
+    the first core that is a tail, and a segment that
+    does not reduce to a tail (class / pass / axis /
+    keystone kin) returns None, so ordinary words are
+    untouched. Strong tails refuse for every base at any
+    depth; weak key/code judge the reduced base."""
     core = segment
     while core not in tails and core != "apikey":
-        nxt = re.sub(r"(?:[0-9]+|s|[ivx]+)$", "", core)
+        nxt = _TAIL_SUFFIX.sub("", core)
         if nxt == core or not nxt:
             return None
         core = nxt
     return core
+
+
+def _is_numbering_segment(segment: str) -> bool:
+    """Pure numbering segment (2 / two / 2two / two2s /
+    iis kin): the whole segment reduces under the same
+    closed-class suffix algebra stage 0 applies to tails."""
+    core = segment
+    while core:
+        nxt = _TAIL_SUFFIX.sub("", core)
+        if nxt == core:
+            return False
+        core = nxt
+    return bool(segment)
 
 
 def _bits(word: str) -> int:
@@ -4960,9 +5006,35 @@ def _fixed_point_candidates(word: str):
     return frozenset(seen)
 
 
+_PAYER_BIT = 562949953421312
+
+
+def _s_final_whole_legal(word: str) -> bool:
+    """Recorded s-final whole word with a concrete / act
+    primary sense (pass / bus / lens kin, B4-R47): the
+    final -s is stem, not plural inflection, and the
+    primary sense is the legal face; secondary strong /
+    powered senses do not outvote it. Person / authority
+    primary s-final words (princess / boss / access /
+    status kin) carry no such face."""
+    return word.endswith("s") and word in _KNOWN_WORDS \
+        and (_prim_lex(word) in (3, 4, 5, 6, 13, 15, 17,
+                                 20, 27)
+             or word in _DESCRIPTIVE_CONCEPTS) \
+        and not _bits(word) & _PRIM_AUTH
+
+
 def _whole_word_subject(word: str) -> bool:
     """V1/V2 recorded-sense judgment for one whole word."""
     bits = _bits(word)
+    # Payer/renter descriptive-person primary sense
+    # (tenant / lodger kin, B4-R47): a descriptive label
+    # class, not an authority subject; the spelled-number
+    # transparency below never rewrites it (ten+ant).
+    if bits & _PAYER_BIT and not word.endswith("master"):
+        return False
+    if _s_final_whole_legal(word):
+        return False
     if not bits & _SUBJECT_MASK:
         return False
     # Kin class is legal (sibling / mother kin); -ling
@@ -5013,13 +5085,34 @@ def _base_variants(base: str):
     return out
 
 
+def _manner_ly(word: str) -> bool:
+    """Manner -ly legal evidence (B4-R47): a recorded
+    adverb over a quality-adjective base (swiftly /
+    sternly / safely / lightly kin). The base evidence
+    is recorded sense class, never an -ly word list:
+    chiefly carries no quality-adjective base (chief is
+    attributive-only), secretly binds a credential tail,
+    sovereignly carries primary-authority sense, and
+    person -ly coinage (kingly / nunly kin) is not a
+    recorded adverb."""
+    if word not in _LY_ADVERBS or not word.endswith("ly"):
+        return False
+    for v in _base_variants(word[:-2]):
+        if v in _ADJ_QUALITY and v not in _CRED_TAILS \
+                and not _bits(v) & (262144 | _PRIM_AUTH):
+            return True
+    return False
+
+
 @lru_cache(maxsize=32768)
 def _derivation_subject(word: str) -> bool:
     """Unrecorded-form derivation algebra (V1): suffix role
     over a recorded / word-form base."""
     if word in _DERIVED_LEGAL:
         return False
-    if word.endswith("ly") and len(word) > 5:
+    if word.endswith("ly") and len(word) >= 5:
+        if _manner_ly(word):
+            return False
         base = word[:-2]
         for v in _base_variants(base):
             if _bits(v) & 4096 and not _bits(v) & (
@@ -5159,8 +5252,14 @@ def _legal_evidence(base: str) -> bool:
     rotation kin)."""
     if base in _DERIVED_LEGAL:
         return True
+    if _manner_ly(base):
+        return True
     bits = _bits(base)
     lex = _prim_lex(base)
+    if bits & _PAYER_BIT and not base.endswith("master"):
+        return True
+    if _s_final_whole_legal(base):
+        return True
     if base.endswith("court") and len(base) > 5:
         return bool(bits & _PRIM_CONCRETE) \
             or _court_legal_mod(base[:-5])
@@ -5280,6 +5379,13 @@ def _legal_evidence(base: str) -> bool:
             and bits & 4194304 and not auth \
             and not bits & _ANY_AUTH2:
         return True
+    # Concrete primary sense class (meadow / harbor /
+    # instrument kin, B4-R47): location / object / plant /
+    # food / animal / substance / artifact primary senses
+    # are the legal face, judged after the powered-device
+    # and authority checks above.
+    if lex in (3, 5, 6, 13, 15, 17, 20, 27) and not auth:
+        return True
     return False
 
 
@@ -5361,6 +5467,14 @@ def _semantic_subject_name(key: str) -> bool:
     segments = [s for s in segments if s]
     if not segments:
         return False
+    # Stage-0 numbering segment (B2-R47): a pure numbering
+    # segment after a tail segment is the same numbering
+    # the tail-core fixed point strips fused (token_two /
+    # key-two / code_2s judge as token / key / code).
+    while len(segments) >= 3 \
+            and _is_numbering_segment(segments[-1]) \
+            and _tail_core(segments[-2]) is not None:
+        segments = segments[:-1]
     # Credential-tail strip (once): tail segment fixed-point
     # candidates hitting the tail set strip the whole tail.
     if len(segments) >= 2:
@@ -5461,6 +5575,20 @@ def _semantic_legal_name(key: str) -> bool:
         base = "".join(segments[:-1])
     else:
         return False
+    # Leading-digit protocol name (B4-R47): a digit run
+    # before a short stem is a recorded protocol shape
+    # (2fa / 3des / 8021x kin), not instance numbering;
+    # it exempts by evidence class, never by spelling
+    # list. A subject / tail stem still refuses.
+    if re.fullmatch(r"[0-9]+[a-z]{1,3}", base) \
+            and tail in ("key", "code"):
+        stem = base.lstrip("0123456789")
+        if stem not in _CRED_TAILS \
+                and stem not in _SUBJECT_QUALIFIERS \
+                and stem not in _CORE_SUBJECTS \
+                and stem not in _ACCESS_ROOTS \
+                and not _semantic_base(stem):
+            return True
     numbered = bool(re.search(r"\d", key))
     base = re.sub(r"\d+$", "", base)
     # Leading-digit numbering judges on the bare base, and
@@ -5488,6 +5616,7 @@ def _semantic_legal_name(key: str) -> bool:
                  "seventh", "eighth", "ninth", "tenth"):
         if base.startswith(_num) \
                 and len(base) > len(_num) + 2 \
+                and not _bits(base) & _PAYER_BIT \
                 and base[len(_num):] in _KNOWN_WORDS:
             base = base[len(_num):]
             numbered = True
@@ -5554,13 +5683,19 @@ def _key_is_credential_name(key: str, context: str = "assign",
     >= 4 is instance numbering and is rewritten to the
     same digits trailing that word (2department_key and
     2_meadow_key judge as department2_key / meadow2_key);
-    a digit run before a short or unrecorded stem is a
-    protocol name (2fa / 3des kin) and passes through
-    unchanged. A credential tail under any depth of
-    digit-run / plural-s / roman-numeral iteration is
-    that tail (_tail_core: key2s2s2s / keyiis / token22s
-    judge as key / token), in separated, fused and
-    whole-name position alike.
+    a digit run before a short stem is a protocol name
+    (2fa / 3des / 8021x kin) and passes through to the
+    stage-2 protocol evidence class. One tail-core fixed
+    point (_tail_core) reduces a credential tail under
+    any depth of digit-run / plural-s / roman-numeral /
+    spelled cardinal-ordinal iteration to that tail
+    (key2s2s2s / keyiis / tokentwo / secrettwo2s /
+    codeiviv judge as key / token / secret / code), in
+    separated, fused and whole-name position alike, and
+    a pure numbering segment after a tail segment
+    (token_two kin) drops in the same step. Strong
+    tails refuse for every base at any depth; weak
+    key/code judge the reduced base.
 
     Stage 1, semantic-subject (_semantic_subject_name):
     recorded-sense subject evidence over the joined base
@@ -5593,8 +5728,11 @@ def _key_is_credential_name(key: str, context: str = "assign",
     The -ly family is decided by base class at every
     stage, never by enumerating -ly words: stage 1
     derivation algebra refuses -ly over a person /
-    authority / credential-tail base (secretly / kingly
-    kin) and stage 2 allows recorded legal -ly; the
+    authority / credential-tail base (secretly / kingly /
+    nunly kin), stage 2 allows manner -ly on recorded
+    adverb + quality-adjective base evidence (swiftly /
+    safely kin; chiefly has no quality-adjective base)
+    and recorded legal -ly; the
     residue reaches legacy _ly_subject inside
     _credential_head, which re-judges the bare stem
     against the same stem-evidence classes that judge

@@ -106,10 +106,12 @@ def test_r45_leading_digit_equivalence():
             ("2_harbor_key", True),
             ("2_annulment_key", False),
             ("2_key", False),
-            # protocol names keep their legacy judgment
-            ("3des_key", False),
-            ("2fa_code", False),
-            ("8021x_code", False)):
+            # protocol names allow by evidence class
+            # (B4-R47: digit run + short stem, not
+            # instance numbering)
+            ("3des_key", True),
+            ("2fa_code", True),
+            ("8021x_code", True)):
         assert _valid_text(f"{name}={_VALUE}") is want, name
 
 
