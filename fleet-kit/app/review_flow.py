@@ -457,23 +457,83 @@ def _decode_token_part(raw):
                                   errors="replace")
 
 
+def _normalize_member(member):
+    """One member shape -> plain {agent_id, name, channel} snapshot,
+    or None when unusable (B7-R7). Usable means a dict carrying a
+    non-empty string agent_id; name/channel coerce to plain strings
+    once here (missing/empty name falls back to the id, channel to
+    "hub", as before). Snapshotting at this single layer means no
+    later code touches the caller's objects, so degraded shapes --
+    non-dict entries, missing/non-string agent_id, a dict subclass
+    whose accessors raise -- can never crash resolution with
+    KeyError/TypeError/AttributeError."""
+    try:
+        if not isinstance(member, dict):
+            return None
+        agent_id = member.get("agent_id")
+        if not isinstance(agent_id, str) or not agent_id:
+            return None
+        agent_id = str(agent_id)
+        name = member.get("name")
+        channel = member.get("channel")
+        return {
+            "agent_id": agent_id,
+            "name": str(name) if name else agent_id,
+            "channel": str(channel) if channel else "hub",
+        }
+    except Exception:
+        return None
+
+
+def _normalize_members(members):
+    """Normalize the members argument once at each public entry
+    (B7-R7): a non-iterable / string / mapping members argument is
+    malformed input and fails closed with ValueError; individual
+    unusable entries are dropped (the filter parse_mentions already
+    applied), so a mixed valid+invalid list still resolves its
+    valid members and a target present only as an invalid entry
+    raises the usual no-member ValueError."""
+    if members is None or isinstance(
+            members, (str, bytes, bytearray, dict)):
+        raise ValueError(
+            f"members must be an iterable of member dicts, "
+            f"got {type(members).__name__}")
+    try:
+        entries = list(members)
+    except Exception:
+        raise ValueError(
+            f"members must be an iterable of member dicts, "
+            f"got {type(members).__name__}") from None
+    normalized = [_normalize_member(entry) for entry in entries]
+    return [entry for entry in normalized if entry is not None]
+
+
 def mention_token(member, members=None):
     """The unambiguous spelling for one member: name(channel#prefix),
     each part percent-encoded (B7-R5). The id prefix lengthens past
     6 until unique among same-name + same-channel members, so a
     clarification candidate token always resolves to exactly its
-    member (shared-prefix ids included)."""
-    name = str(member.get("name") or member["agent_id"])
-    channel = str(member.get("channel") or "hub")
-    agent_id = str(member["agent_id"])
+    member (shared-prefix ids included). A malformed member (or a
+    non-iterable members argument) fails closed with ValueError
+    (B7-R7)."""
+    normalized = _normalize_member(member)
+    if normalized is None:
+        raise ValueError(f"malformed member {member!r}")
+    name = normalized["name"]
+    channel = normalized["channel"]
+    agent_id = normalized["agent_id"]
     prefix_len = min(6, len(agent_id))
-    if members:
-        peers = [str(m["agent_id"]) for m in members
-                 if m is not member
-                 and _norm_name(m.get("name") or m["agent_id"])
-                 == _norm_name(name)
-                 and _norm_name(m.get("channel") or "hub")
-                 == _norm_name(channel)]
+    if members is not None:
+        pool = _normalize_members(members)
+        # Drop one occurrence of the member itself; further exact
+        # duplicates stay peers, as identity exclusion did before.
+        for index, entry in enumerate(pool):
+            if entry == normalized:
+                del pool[index]
+                break
+        peers = [m["agent_id"] for m in pool
+                 if _norm_name(m["name"]) == _norm_name(name)
+                 and _norm_name(m["channel"]) == _norm_name(channel)]
         # Case-SENSITIVE prefix uniqueness (B7-R3b): ids differing
         # only by case are different members, and resolution matches
         # prefixes case-sensitively, so their tokens already differ.
@@ -500,7 +560,11 @@ def resolve_mention(token, members):
     and case-only-distinct ids included -- resolves to exactly its
     member. A full-id prefix beats longer ids it prefixes. A bare
     name resolves only when unique, otherwise AmbiguousMention.
+    Malformed member shapes fail closed with ValueError (B7-R7):
+    members is normalized once here, unusable entries dropped,
+    a non-iterable members argument rejected.
     """
+    members = _normalize_members(members)
     raw = str(token or "").strip()
     match = _TOKEN_RE.match(raw)
     if not match:
@@ -563,11 +627,12 @@ _MENTION_TEXT_RE = re.compile(r"@([^\s@()]+(?:\([^()\s]*\))?)")
 def parse_mentions(text, members):
     """Resolve every @token in text (code spans / URLs / emails never
     count). Ambiguity raises AmbiguousMention instead of guessing a
-    dispatch target."""
+    dispatch target. Members is normalized once here (B7-R7), so a
+    non-iterable members argument fails closed with ValueError
+    instead of crashing mid-parse."""
+    members = _normalize_members(members)
     if not isinstance(text, str):
         return []
-    members = [m for m in (members or [])
-               if isinstance(m, dict) and m.get("agent_id")]
     cleaned = mention_service.strip_non_mention_spans(text)
     out = []
     for match in _MENTION_TEXT_RE.finditer(cleaned):

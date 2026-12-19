@@ -1133,3 +1133,102 @@ def test_b4r5_outcome_key_spelling_variants_same_field():
             "nonascii:malformed-outcome"
     assert _structured_outcome({"review": {"outcome": "returned"}}) is None
     assert _structured_outcome({"outcomes": "returned"}) is None
+
+
+# --- attempt #7 member-shape dimension (B7-R7/B-TEST-R7) ------------------
+# Generated: invalid entry shapes x invalid container shapes x the
+# three public entries. Every malformed shape must fail closed with
+# the ValueError family -- never KeyError/TypeError/AttributeError --
+# and mixed valid+invalid lists must keep resolving the valid member.
+
+_B7R7_VALID = {"agent_id": "g1", "name": "muse", "channel": "hub"}
+_B7R7_PEER = {"agent_id": "g2", "name": "muse", "channel": "hub"}
+
+
+class _B7R7EvilDict(dict):
+    def get(self, *args, **kwargs):
+        raise RuntimeError("evil accessor")
+
+
+_B7R7_BAD_ENTRIES = [
+    "str", None, 123, 4.5, True, b"g1", ["g1"], ("g1",),
+    {"name": "x"}, {"channel": "hub"}, {},
+    {"agent_id": None}, {"agent_id": ""}, {"agent_id": 123},
+    {"agent_id": True}, {"agent_id": ["g1"]},
+    {"agent_id": {"id": "g1"}}, {"agent_id": b"g1"},
+    _B7R7EvilDict(agent_id="g1", name="muse"),
+]
+_B7R7_BAD_CONTAINERS = [
+    None, "x", 123, 4.5, True, b"x", bytearray(b"x"),
+    {"agent_id": "g1", "name": "muse"}, object(),
+]
+
+
+def test_b7r7_named_variant_list_fails_closed():
+    # The reviewer's exact list (7866365889).
+    for members in ([{"name": "x"}], ["str"], [None], None, "x", 123):
+        with pytest.raises(ValueError):
+            rf.resolve_mention("@g1", members)
+    with pytest.raises(ValueError):
+        rf.mention_token("str", [])
+    with pytest.raises(ValueError):
+        rf.parse_mentions("hi @g1", 123)
+
+
+def test_b7r7_invalid_entry_shapes_all_entries():
+    for bad in _B7R7_BAD_ENTRIES:
+        # Sole entry: target present only as an invalid shape.
+        with pytest.raises(ValueError):
+            rf.resolve_mention("@g1", [bad])
+        with pytest.raises(ValueError):
+            rf.parse_mentions("hi @g1", [bad])
+        # As the member itself.
+        with pytest.raises(ValueError):
+            rf.mention_token(bad, [])
+        with pytest.raises(ValueError):
+            rf.mention_token(bad, [_B7R7_VALID])
+        # As a peer: dropped, valid member still tokenizes/resolves.
+        token = rf.mention_token(_B7R7_VALID, [bad, _B7R7_VALID])
+        assert rf.resolve_mention(token, [bad, _B7R7_VALID]) == "g1"
+
+
+def test_b7r7_invalid_container_shapes_all_entries():
+    for bad in _B7R7_BAD_CONTAINERS:
+        with pytest.raises(ValueError):
+            rf.resolve_mention("@g1", bad)
+        with pytest.raises(ValueError):
+            rf.parse_mentions("hi @g1", bad)
+        if bad is not None:  # mention_token members=None is the default
+            with pytest.raises(ValueError):
+                rf.mention_token(_B7R7_VALID, bad)
+    # mention_token's members=None default stays valid.
+    assert rf.mention_token(_B7R7_VALID) == "@muse(hub#g1)"
+    assert rf.mention_token(_B7R7_VALID, []) == "@muse(hub#g1)"
+
+
+def test_b7r7_mixed_valid_invalid_lists_still_resolve():
+    for bad in _B7R7_BAD_ENTRIES:
+        for members in ([bad, _B7R7_VALID], [_B7R7_VALID, bad],
+                        [bad, _B7R7_VALID, bad]):
+            assert rf.resolve_mention("@g1", members) == "g1"
+            assert rf.parse_mentions("hi @g1", members) == ["g1"]
+            token = rf.mention_token(_B7R7_VALID, members)
+            assert rf.resolve_mention(token, members) == "g1"
+    # Ambiguity clarification survives invalid entries mixed in.
+    members = ["str", _B7R7_VALID, None, _B7R7_PEER, {"name": "x"}]
+    with pytest.raises(rf.AmbiguousMention) as exc:
+        rf.resolve_mention("@muse", members)
+    assert {c["agent_id"] for c in exc.value.candidates} == {"g1", "g2"}
+    for cand in exc.value.candidates:
+        assert rf.resolve_mention(cand["token"], members) == \
+            cand["agent_id"]
+
+
+def test_b7r7_iterable_container_shapes_resolve():
+    members = [_B7R7_VALID, _B7R7_PEER]
+    for container in (tuple(members), iter(members),
+                      (m for m in members)):
+        assert rf.resolve_mention("@g1", container) == "g1"
+    assert rf.parse_mentions("hi @g2", tuple(members)) == ["g2"]
+    token = rf.mention_token(_B7R7_VALID, iter(members))
+    assert rf.resolve_mention(token, members) == "g1"
