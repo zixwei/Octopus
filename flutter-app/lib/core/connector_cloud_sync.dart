@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 
 import 'api_client.dart';
+import 'errors.dart';
 import 'models.dart';
 
 /// 身份清洗规范化层 (本机与云端快照同口径, 单一入口):
@@ -259,6 +260,11 @@ class ConnectorCloudSync {
   /// 删除传播 (B-RESURRECT): 先写墓碑再删凭据, 陈旧设备靠墓碑
   /// 版本裁决, 不得补推复活。墓碑 PUT 失败不删凭据并返回
   /// false (B-RESURRECT-R2 c), 调用方落本地待删队列重试。
+  /// 删凭据失败同理 (B-DELETE-RETRY-R5): 404 = 凭据本就
+  /// 不在, 删除成立; 其余错误返回 false 落待删队列, 重试
+  /// 重 PUT 墓碑拿严格更新的服务端戳收敛。等戳 (ms 截断)
+  /// 时平局凭据赢, 吞掉删凭据失败会让墓碑永不严格更新,
+  /// 删除意图永久丢失, 故不得恒返回 true。
   Future<bool> removeAccount(
     String connectorId,
     String accountId, {
@@ -284,8 +290,11 @@ class ConnectorCloudSync {
     }
     try {
       await _api.deleteSecret(secretName(connectorId, accountId));
+    } on ApiException catch (e) {
+      if (e.statusCode != 404) return false;
+      // 404: 凭据本就不存在, 墓碑已落, 删除传播成立。
     } catch (_) {
-      // 凭据可能本就不存在; 墓碑已落, 删除传播成立。
+      return false;
     }
     return true;
   }

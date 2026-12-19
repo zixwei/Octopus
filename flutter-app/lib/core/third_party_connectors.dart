@@ -1415,6 +1415,10 @@ class ThirdPartyConnectorStore {
     final List<Map<String, Object?>> kept =
         queue.where((Map<String, Object?> m) {
       if (m['corrupt'] == true) return true;
+      // 补推意图 (B-REPUSH-R5) 不被保存取消: 保存 push 若
+      // 失败, 意图仍须被裁决尊重; push 成功后由刷队列/
+      // 裁决清掉。删除意图入队才取代它 (见下)。
+      if (m['kind'] == 'repush') return true;
       if (m['connectorId'] != connectorId) return true;
       if (m['accountId'] == '*') return true;
       final bool hit = _sameCloudIdentity(
@@ -1453,8 +1457,23 @@ class ThirdPartyConnectorStore {
   }) {
     return _withPendingQueueLock(() async {
     final List<Map<String, Object?>> queue = await _readPendingDeletes();
-    queue.removeWhere((Map<String, Object?> m) =>
-        m['connectorId'] == connectorId && m['accountId'] == accountId);
+    queue.removeWhere((Map<String, Object?> m) {
+      if (m['connectorId'] != connectorId) return false;
+      if (m['accountId'] == accountId) return true;
+      // 新删除意图取代同身份补推意图 (B-REPUSH-R5):
+      // 通配删除取代该家全部补推, 非通配按身份匹配。
+      if (m['kind'] != 'repush') return false;
+      if (accountId == '*') return true;
+      return _sameCloudIdentity(
+        accountId: accountId,
+        stableId: stableId,
+        identities: identities,
+        otherAccountId: m['accountId'] as String,
+        otherStableId:
+            m['stableId'] is String ? m['stableId'] as String : null,
+        otherIdentities: cleanThirdPartyIdentities(m['identities']),
+      );
+    });
     queue.add(<String, Object?>{
       'qid':
           '${DateTime.now().microsecondsSinceEpoch}-${_pendingDeleteSeq++}',
@@ -1465,6 +1484,19 @@ class ThirdPartyConnectorStore {
       if (identities.isNotEmpty) 'identities': identities,
     });
     await _writePendingDeletes(queue);
+    });
+  }
+
+  /// 补推成功后清掉补推意图条目 (B-REPUSH-R5), 锁内
+  /// 重读只删该条 (qid/JSON 身份), 不覆盖期间入队。
+  Future<void> _clearPendingRepush(Map<String, Object?> entry) {
+    return _withPendingQueueLock(() async {
+      final List<Map<String, Object?>> queue =
+          await _readPendingDeletes();
+      final String key = _pendingEntryKey(entry);
+      queue.removeWhere(
+          (Map<String, Object?> m) => _pendingEntryKey(m) == key);
+      await _writePendingDeletes(queue);
     });
   }
 
@@ -1513,6 +1545,11 @@ class ThirdPartyConnectorStore {
     // 重查并补推 (更新意图胜旧删除); 刷尾合并写只移除本轮
     // 已结算条目, 期间入队/重入队的新条目原样保留。
     final List<Map<String, Object?>> settled = <Map<String, Object?>>[];
+    // 补推失败落持久意图 (B-REPUSH-R5): 待删条目转成
+    // kind=repush 条目留在同一队列, 裁决尊重它 (跳过判死
+    // 并补推) 直到补推成功收敛, 不静默结算。
+    final List<Map<String, Object?>> repushIntents =
+        <Map<String, Object?>>[];
     Future<bool> stillQueued(Map<String, Object?> entry) async {
       final List<Map<String, Object?>> current =
           await _readPendingDeletes();
@@ -1521,14 +1558,66 @@ class ThirdPartyConnectorStore {
           (Map<String, Object?> m) => _pendingEntryKey(m) == key);
     }
 
-    Future<void> repushIfReconnected(
+    // 墓碑威胁: 身份命中墓碑且没有版本不旧于墓碑的云凭据
+    // 条目时, 裁决会判死本机条目。已重连取消待删只在无
+    // 威胁时安全; 有威胁必须补推成功才结算。
+    bool tombstoneThreat(
+      String connectorId,
+      String otherAccountId,
+      String? otherStableId,
+      List<String> otherIdentities,
+    ) {
+      final List<CloudConnectorAccount> clouds =
+          snap.accounts[connectorId] ?? const <CloudConnectorAccount>[];
+      return (snap.tombstones[connectorId] ??
+              const <CloudConnectorTombstone>[])
+          .any((CloudConnectorTombstone t) =>
+              _sameCloudIdentity(
+                accountId: otherAccountId,
+                stableId: otherStableId,
+                identities: otherIdentities,
+                otherAccountId: t.accountId,
+                otherStableId: t.stableId,
+                otherIdentities: t.identities,
+              ) &&
+              !clouds.any((CloudConnectorAccount c) =>
+                  c.version >= t.version &&
+                  _sameCloudIdentity(
+                    accountId: c.accountId,
+                    stableId: c.stableId,
+                    identities: c.identities,
+                    otherAccountId: otherAccountId,
+                    otherStableId: otherStableId,
+                    otherIdentities: otherIdentities,
+                  )));
+    }
+
+    void addRepushIntent(
+        String connectorId, ThirdPartyAccount a) {
+      repushIntents.add(<String, Object?>{
+        'qid':
+            '${DateTime.now().microsecondsSinceEpoch}-${_pendingDeleteSeq++}',
+        'kind': 'repush',
+        'connectorId': connectorId,
+        'accountId': a.accountId,
+        if (a.accountLabel != null) 'label': a.accountLabel,
+        if (a.stableId != null) 'stableId': a.stableId,
+        if (a.identities.isNotEmpty) 'identities': a.identities,
+      });
+    }
+
+    // 返回 found=有同身份带密钥本机条目 (已重连),
+    // ok=补推成功 (或无需补推)。补推失败/密钥读空:
+    // found=true, ok=false, 并登记补推意图, 调用方不得
+    // 把待删条目静默结算。
+    Future<({bool found, bool ok})> repushIfReconnected(
       String connectorId,
       String otherAccountId,
       String? otherStableId,
       List<String> otherIdentities,
     ) async {
       final ThirdPartyConnectorDef? def = thirdPartyDefById(connectorId);
-      if (def == null) return;
+      if (def == null) return (found: false, ok: true);
       for (final ThirdPartyAccount a in await liveLocal(connectorId)) {
         if (!_sameCloudIdentity(
           accountId: a.accountId,
@@ -1541,8 +1630,11 @@ class ThirdPartyConnectorStore {
           continue;
         }
         final String? key = await _storedSecret(def, a);
-        if (key == null || key.isEmpty) return;
-        await cloud.pushAccount(
+        if (key == null || key.isEmpty) {
+          addRepushIntent(connectorId, a);
+          return (found: true, ok: false);
+        }
+        final bool pushed = await cloud.pushAccount(
           connectorId: connectorId,
           accountId: a.accountId,
           key: key,
@@ -1552,8 +1644,10 @@ class ThirdPartyConnectorStore {
           connectedAt: a.connectedAt,
           baseUrl: a.baseUrl,
         );
-        return;
+        if (!pushed) addRepushIntent(connectorId, a);
+        return (found: true, ok: pushed);
       }
+      return (found: false, ok: true);
     }
 
     for (final Map<String, Object?> entry in queue) {
@@ -1567,41 +1661,71 @@ class ThirdPartyConnectorStore {
       }
       final String connectorId = entry['connectorId'] as String;
       final String accountId = entry['accountId'] as String;
+      final String? entryStableId =
+          entry['stableId'] is String ? entry['stableId'] as String : null;
+      final List<String> entryIdentities =
+          cleanThirdPartyIdentities(entry['identities']);
+      if (entry['kind'] == 'repush') {
+        // 补推意图: 补推成功才结算; 失败/密钥读空/条目
+        // 暂不可见都保留意图, 裁决继续尊重 (B-REPUSH-R5)。
+        final ({bool found, bool ok}) r = await repushIfReconnected(
+            connectorId, accountId, entryStableId, entryIdentities);
+        if (r.found && r.ok) settled.add(entry);
+        continue;
+      }
       if (accountId == '*') {
         bool allDone = true;
         for (final CloudConnectorAccount c
             in snap.accounts[connectorId] ??
                 const <CloudConnectorAccount>[]) {
           // 紧邻重查: 以新鲜本机状态判定, 不用刷开始的快照。
+          final bool resolved;
           if (reconnected(await liveLocal(connectorId), c.accountId,
               c.stableId, c.identities)) {
-            continue;
-          }
-          final bool done = await cloud.removeAccount(
-            connectorId,
-            c.accountId,
-            label: c.label,
-            stableId: c.stableId,
-            identities: c.identities,
-          );
-          if (!done) {
-            allDone = false;
+            if (tombstoneThreat(
+                connectorId, c.accountId, c.stableId, c.identities)) {
+              final ({bool found, bool ok}) r =
+                  await repushIfReconnected(
+                      connectorId, c.accountId, c.stableId, c.identities);
+              resolved = r.ok;
+            } else {
+              resolved = true;
+            }
           } else {
-            await repushIfReconnected(
-                connectorId, c.accountId, c.stableId, c.identities);
+            final bool done = await cloud.removeAccount(
+              connectorId,
+              c.accountId,
+              label: c.label,
+              stableId: c.stableId,
+              identities: c.identities,
+            );
+            // remove 期间落地的重连补推; remove 失败但补推
+            // 成功 = 重连意图胜, 该账号算已解决。
+            final ({bool found, bool ok}) r =
+                await repushIfReconnected(
+                    connectorId, c.accountId, c.stableId, c.identities);
+            resolved = r.found ? r.ok : done;
           }
+          if (!resolved) allDone = false;
         }
         if (allDone) settled.add(entry);
         continue;
       }
-      final String? entryStableId =
-          entry['stableId'] is String ? entry['stableId'] as String : null;
-      final List<String> entryIdentities =
-          cleanThirdPartyIdentities(entry['identities']);
       if (reconnected(await liveLocal(connectorId), accountId,
           entryStableId, entryIdentities)) {
-        // 已重连: 待删意图被更新的重连意图取代, 直接取消。
-        settled.add(entry);
+        if (!tombstoneThreat(
+            connectorId, accountId, entryStableId, entryIdentities)) {
+          // 已重连且无墓碑威胁: 待删意图被重连取代, 取消。
+          settled.add(entry);
+        } else {
+          // 有威胁: 补推成功才真正结算; 失败转补推意图
+          // 留队 (原待删条目移除, 意图条目接替)。
+          // 成功直接结算; 失败时 repushIfReconnected 已
+          // 登记补推意图, 原条目移除由意图接替留队。
+          await repushIfReconnected(
+              connectorId, accountId, entryStableId, entryIdentities);
+          settled.add(entry);
+        }
         continue;
       }
       final bool done = await cloud.removeAccount(
@@ -1611,15 +1735,22 @@ class ThirdPartyConnectorStore {
         stableId: entryStableId,
         identities: entryIdentities,
       );
-      if (done) {
+      final ({bool found, bool ok}) r = await repushIfReconnected(
+          connectorId, accountId, entryStableId, entryIdentities);
+      if (r.found) {
+        // 重连胜负以补推成败结算: 成功结算; 失败转补推
+        // 意图留队, 不静默丢弃 (B-REPUSH-R5)。
         settled.add(entry);
-        await repushIfReconnected(
-            connectorId, accountId, entryStableId, entryIdentities);
+      } else if (done) {
+        settled.add(entry);
       }
+      // done=false 且未重连: 条目留队重试 (B-DELETE-RETRY-R5)。
     }
     // 合并写 (B-DELETE-R4): 锁内重读队列, 只移除本轮已结算
     // 条目 (按 qid/JSON 多重集), 期间入队的新条目与未刷完
     // 条目保留; 期间取消的条目本就不在队列, 不复活。
+    // 补推意图同锁落盘 (B-REPUSH-R5), 与已有同身份意图
+    // 去重, 不重复堆积。
     return _withPendingQueueLock(() async {
       final List<Map<String, Object?>> current =
           await _readPendingDeletes();
@@ -1637,6 +1768,24 @@ class ThirdPartyConnectorStore {
           continue;
         }
         merged.add(m);
+      }
+      for (final Map<String, Object?> intent in repushIntents) {
+        final bool exists = merged.any((Map<String, Object?> m) =>
+            m['kind'] == 'repush' &&
+            m['connectorId'] == intent['connectorId'] &&
+            _sameCloudIdentity(
+              accountId: intent['accountId'] as String,
+              stableId: intent['stableId'] is String
+                  ? intent['stableId'] as String
+                  : null,
+              identities: cleanThirdPartyIdentities(intent['identities']),
+              otherAccountId: m['accountId'] as String,
+              otherStableId:
+                  m['stableId'] is String ? m['stableId'] as String : null,
+              otherIdentities:
+                  cleanThirdPartyIdentities(m['identities']),
+            ));
+        if (!exists) merged.add(intent);
       }
       await _writePendingDeletes(merged);
       return merged;
@@ -1741,6 +1890,25 @@ class ThirdPartyConnectorStore {
         // 服务端版本不旧于墓碑的云条目 (删除后重连推的,
         // 等戳凭据赢平局 B-TOMB-TIE-R4) 即删除传播: 快钟
         // 陈旧设备也收敛删除, 不复活。
+        // 未结算补推意图 (B-REPUSH-R5): 裁决尊重它, 不判死
+        // 本机密钥, 改为补推直到成功收敛。
+        Map<String, Object?>? repushEntry;
+        for (final Map<String, Object?> m in pending) {
+          if (m['kind'] == 'repush' &&
+              m['connectorId'] == def.id &&
+              _sameCloudIdentity(
+                accountId: a.accountId,
+                stableId: a.stableId,
+                identities: a.identities,
+                otherAccountId: m['accountId'] as String,
+                otherStableId:
+                    m['stableId'] is String ? m['stableId'] as String : null,
+                otherIdentities: cleanThirdPartyIdentities(m['identities']),
+              )) {
+            repushEntry = m;
+            break;
+          }
+        }
         final bool deadByTombstone = tombstones.any(
           (CloudConnectorTombstone t) =>
               (match == null || t.version > match.version) &&
@@ -1753,7 +1921,7 @@ class ThirdPartyConnectorStore {
                 otherIdentities: t.identities,
               ),
         );
-        if (deadByTombstone) {
+        if (deadByTombstone && repushEntry == null) {
           await _secrets.delete(_accountKeyKey(def.id, a.accountId));
           if (a.accountId == 'legacy') await _clearLegacy(def);
           localChanged = true;
@@ -1764,7 +1932,38 @@ class ThirdPartyConnectorStore {
         String? syncedFingerprint = a.cloudFingerprint;
         if (key != null && key.isNotEmpty) {
           final String fingerprint = ConnectorCloudSync.fingerprintOf(key);
-          if (match == null) {
+          if (repushEntry != null) {
+            if (!deadByTombstone &&
+                match != null &&
+                match.fingerprint == fingerprint) {
+              // 云端已有同指纹凭据且无墓碑威胁: 补推目标已
+              // 达成, 意图清掉。
+              await _clearPendingRepush(repushEntry);
+              pending.remove(repushEntry);
+              syncedFingerprint = fingerprint;
+            } else {
+              final bool pushed = await _cloud?.pushAccount(
+                    connectorId: def.id,
+                    accountId: a.accountId,
+                    key: key,
+                    label: a.accountLabel,
+                    stableId: a.stableId,
+                    identities: a.identities,
+                    connectedAt: a.connectedAt,
+                    baseUrl: a.baseUrl,
+                  ) ??
+                  false;
+              if (pushed) {
+                await _clearPendingRepush(repushEntry);
+                pending.remove(repushEntry);
+                syncedFingerprint = fingerprint;
+              } else {
+                // 补推仍失败: 本机条目与意图都保留, 标降级/
+                // 待同步, 下轮继续补推, 不判死。
+                degraded = true;
+              }
+            }
+          } else if (match == null) {
             final bool pushed = await _cloud?.pushAccount(
                   connectorId: def.id,
                   accountId: a.accountId,
@@ -1817,6 +2016,10 @@ class ThirdPartyConnectorStore {
               degraded = true;
             }
           }
+        } else if (repushEntry != null) {
+          // 密钥读空: 意图与本机条目保留待收敛, 不清密钥
+          // 不判死 (B-REPUSH-R5)。
+          degraded = true;
         } else if (match != null && !match.usable) {
           degraded = true;
         }
@@ -1879,6 +2082,26 @@ class ThirdPartyConnectorStore {
             );
         final bool dead =
             tombstoned(c.accountId, c.stableId, c.identities, c.version);
+        final bool repushProtected = pending.any(
+            (Map<String, Object?> m) =>
+                m['kind'] == 'repush' &&
+                m['connectorId'] == def.id &&
+                _sameCloudIdentity(
+                  accountId: c.accountId,
+                  stableId: c.stableId,
+                  identities: c.identities,
+                  otherAccountId: m['accountId'] as String,
+                  otherStableId: m['stableId'] is String
+                      ? m['stableId'] as String
+                      : null,
+                  otherIdentities:
+                      cleanThirdPartyIdentities(m['identities']),
+                ));
+        if (dead && repushProtected && !duplicate) {
+          // 补推意图保护: 不删残留凭据, 也不展示, 等补推
+          // 收敛 (B-REPUSH-R5)。
+          continue;
+        }
         if (duplicate || dead) {
           // 只删残留凭据不写墓碑: 带身份墓碑会误杀幸存者。
           await _cloud?.deleteCredentialOnly(def.id, c.accountId);
