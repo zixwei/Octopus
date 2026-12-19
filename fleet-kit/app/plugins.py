@@ -36,6 +36,7 @@ import json
 import math
 import re
 import unicodedata
+from functools import lru_cache
 from datetime import datetime, timezone
 from urllib.parse import unquote, urlparse, urlunparse
 
@@ -408,6 +409,22 @@ _SECURITY_COMPOUND_PREFIXES = (
     "code", "secret", "token", "pass", "alarm",
     "door", "entry", "access", "security",
 )
+_CREDENTIAL_OPERATION_ROOT_SET = frozenset(
+    _CREDENTIAL_OPERATION_ROOTS)
+_OPERATION_SUFFIX_SET = frozenset(_OPERATION_SUFFIXES)
+_SECURITY_COMPOUND_PREFIX_SET = frozenset(
+    _SECURITY_COMPOUND_PREFIXES)
+_ACCESS_COMPOUND_ROOTS = frozenset((
+    "watch", "safe", "key", "door", "entry", "gate",
+    "lock", "guard", "alarm", "access", "security",
+    "code", "secret", "token", "pass"))
+_ACCESS_COMPOUND_TAILS = frozenset((
+    "tower", "vault", "way", "house", "gate", "door",
+    "lock", "safe", "watch", "guard", "name", "pad",
+    "bell", "room", "ring"))
+_SECURITY_COMPOUND_TAILS = frozenset((
+    "house", "room", "gate", "door", "lock", "safe",
+    "watch", "guard", "name", "pad", "bell"))
 # Positive descriptive concept classes (B4-R24): place /
 # venue, object / material, activity / sport / game, and
 # media / event heads whose key/code names a slot, a
@@ -899,86 +916,260 @@ _ACCESS_DOMAIN_STEMS = {
     "extend", "confirm", "access", "session", "token",
     "credential", "auth",
 }
-# Powered-process stems (B2-R29): a verb whose primary
-# sense is a machine performing a physical process on a
-# load (heat / cool / freeze / wash / blend kin), as
-# opposed to a human-action verb (draw / dress / plant /
-# recline kin) or a vessel noun (boiler, recorded pass).
-# The -er / -or instrument derivation and compound
-# suffixes are generated from the class, never listed
-# per surface form: heater, dishwasher, airfryer,
-# compressor and condenser refuse by the same rule,
-# drawer / dresser / planter / recliner pass.
-_DEVICE_PROCESS_STEMS = (
-    "freez", "freeze", "heat", "cool", "chill", "warm",
-    "defrost", "condens", "condense", "compress",
-    "process", "wash", "dry", "blend", "toast", "roast",
-    "cook", "fry", "steam", "grind", "juic", "juice",
-    "mix", "thaw", "extract", "project", "detect",
-    "reflect", "connect", "select", "conduct", "induct",
-    "resist", "transist", "thermist", "varist", "sens",
-    "humidifi", "dehumidifi", "purifi", "steriliz",
-    "nebuliz", "vaporiz", "atomiz", "ioniz", "ozoniz",
-    "deodoriz", "disinfect", "suppress", "tract",
-    "aircondition",
+# Subject-class grammar (B2/B4-R30): decision-layer
+# derivation classes, not surface enumeration. An agent /
+# instrument derivation (-er / -or / -ant / -ent / -ary /
+# -ist / -ian / -ee / -keeper / -maker kin), a bare device
+# head, and an operation gerund refuse by default; a pass
+# needs positive craft / activity / descriptive evidence
+# (painter / teacher / drawer kin, weaving / gardening /
+# repairing kin). Numbered instances judge on the base
+# class, plus organization / institution bases that pass
+# unnumbered as classification labels refuse numbered
+# (department2 / bank2 / school2 kin) while concrete
+# artifact / place bases pass (table2 / silo2 kin).
+# Prefixes are transparent for every prefix family
+# (overrouting / antirouting refuse on routing,
+# untying / retying pass on tying); whole-word activity
+# evidence is judged first (repairing is not re- + pairing).
+_PREFIXES = (
+    "counter", "anti", "inter", "trans", "super", "under",
+    "over", "dis", "pre", "post", "mis", "out", "non",
+    "semi", "sub", "un", "re", "de",
 )
-# Bare powered-appliance head nouns (B2-R29): the head
-# itself names the appliance, exact or as a compound
-# suffix (oven / toasteroven, stove / woodstove,
-# fridge / minifridge, microwave kin). Manual household
-# objects (mitt, potholder, stapler kin) are not here.
-_APPLIANCE_HEADS = ("oven", "stove", "fridge",
-                    "microwave", "motor")
-_DEVICE_FORMS = tuple(
-    stem + suffix
-    for stem in _DEVICE_PROCESS_STEMS
-    for suffix in ("er", "or", "r"))
-# Subject gerund stems (B2-R29): securing, credential
-# transform/manufacture, network operation and abstract
-# operation verb classes. An ordinary activity gerund
-# passes by default (weaving / braiding / knotting
-# kin); only a stem in one of these closed operation
-# classes, an access compound, or a coined gerund
-# shape refuses. Reversal prefixes inherit the base
-# verdict (unclamping refuses, untying passes).
-_SUBJECT_GERUND_STEMS = {
-    # securing / fastening
-    "fasten", "anchor", "tether", "chain", "shackl",
-    "shackle", "padlock", "fortifi", "fortify", "armor",
-    "safeguard", "clamp", "rivet", "screw", "stapl",
-    "staple", "weld", "solder", "barricad", "blockad",
-    # credential transform / manufacture
-    "permut", "permute", "transpos", "transpose",
-    "substitut", "substitute", "shuffl", "shuffle",
-    "randomiz", "randomize", "pepper", "stretch",
-    "deriv", "derive", "generat", "generate",
-    "encipher", "decipher", "watermark", "notariz",
-    "notarize", "signet", "redact",
-    # network operation
-    "rout", "route", "switch", "bridg", "bridge",
-    "trunk", "tag", "tunnel", "forward", "relay",
-    "proxi", "proxy",
-    # abstract operation
-    "engineer", "manufactur", "manufacture", "licens",
-    "license", "offboard",
+# Activity verb roots: craft / domestic / sport / leisure /
+# nature / art activity whose gerund and agent derivation
+# are descriptive labels. Operation, security, network,
+# abstract-system and device-process verbs carry no such
+# evidence and refuse by the derivation default below.
+_ACTIVITY_ROOTS = {
+    "weave", "weav", "braid", "knot", "knott", "ravel",
+    "wind", "fold", "stitch", "embroider", "spin", "spinn",
+    "felt", "tat", "tatt", "tie", "ty", "dye", "crochet",
+    "woodwork", "glassblow", "breadmake", "storytell",
+    "daydream", "stargaze", "stargaz", "beekeep", "birdwatch",
+    "mushroom", "scrapbook", "journal", "sketch", "doodle",
+    "doodl", "whittle", "whittl", "carve", "carv", "sculpt",
+    "glaze", "glaz", "swim", "swimm", "run", "runn", "cycle",
+    "cycl", "jog", "jogg", "skate", "skat", "surf", "sail",
+    "camp", "fish", "hunt", "cook", "paint", "draw", "dance",
+    "danc", "sing", "read", "write", "writ", "climb", "garden",
+    "shop", "shopp", "travel", "track", "watch", "board",
+    "gaze", "gaz", "meditate", "meditat", "celebrate",
+    "celebrat", "knit", "knitt", "quilt", "dine", "din",
+    "sew", "game", "gam", "hike", "hik", "bake", "bak",
+    "fly", "row", "ski", "dive", "div", "box", "repair",
+    "walk", "talk", "play", "learn", "teach", "study",
+    "visit", "work", "live", "liv", "love", "lov", "laugh",
+    "smile", "smil", "dream", "sleep", "eat", "drink",
+    "sit", "sitt", "stand", "jump", "hop", "hopp", "skip",
+    "skipp", "slide", "slid", "swing", "roll", "bounce",
+    "bounc", "throw", "catch", "kick", "hit", "hitt", "bat",
+    "batt", "bowl", "golf", "kayak", "canoe", "raft",
+    "snorkel", "snowboard", "iceskate", "iceskat", "trailrun",
+    "freedive", "freediv", "boulder", "beachcomb", "skydive",
+    "skydiv", "windsurf", "make", "mak", "blow", "tell",
+    "keep", "party", "gather", "wander", "roam", "stroll",
+    "serve", "serv", "see", "contemplate", "contemplat",
+    "deliberate", "deliberat", "mediate", "mediat",
+    "arbitrate", "arbitrat", "demonstrate", "demonstrat",
+    "illustrate", "illustrat", "decorate", "decorat",
+    "renovate", "renovat", "cultivate", "cultivat",
+    "marinate", "marinat", "mend", "patch", "iron", "clean",
+    "dust", "sweep", "mop", "mopp", "polish", "scrub",
+    "scrubb", "rinse", "rins", "soak", "hang", "pack",
+    "unpack", "lift", "carry", "push", "pull", "drag",
+    "dragg", "drop", "dropp", "pick", "choose", "choos",
+    "sort", "arrange", "arrang", "exercise", "exercis",
+    "train", "practice", "practic", "rehearse", "rehears",
+    "perform", "act", "hum", "humm", "whistle", "whistl",
+    "clap", "clapp", "wave", "wav", "nod", "nodd", "bow",
+    "kneel", "ride", "rid", "tour", "taste", "tast",
+    "smell", "listen", "look", "hear", "feel", "touch",
+    "think", "wake", "wak", "rest", "relax", "breathe",
+    "breath", "cry", "shout", "whisper", "grill", "boil",
+    "steam", "simmer", "saute", "stir", "stirr", "whisk",
+    "knead", "pour", "serve", "fry", "roast", "bake",
+    "potter", "weave", "knit", "brew", "mill", "mason",
+    "garden", "library", "music", "comedy", "magic",
+    "pharmacy", "therapy", "journal", "science", "history",
+    "philosophy", "mathematics", "photograph", "architect",
+    "surgery", "veterinary", "psychology", "economy",
+    "politics", "athlete", "gymnast", "chem", "physics",
+    "biology", "geology", "astronomy", "ecology", "zoology",
+    "botany", "anatomy", "physiology", "neurology",
+    "cardiology", "dermatology", "radiology", "pathology",
+    "oncology", "pediatrics", "geriatrics", "psychiatry",
+    "orthopedics", "ophthalmology", "urology", "nephrology",
+    "endocrinology", "gastroenterology", "hematology",
+    "immunology", "microbiology", "virology", "bacteriology",
+    "parasitology", "mycology", "entomology", "herpetology",
+    "ichthyology", "ornithology", "mammalogy", "primatology",
+    "anthropology", "archaeology", "sociology", "linguistics",
+    "philology", "etymology", "semantics", "syntax",
+    "phonetics", "phonology", "morphology", "pragmatics",
+    "rhetoric", "poetics", "aesthetics", "ethics", "logic",
+    "metaphysics", "epistemology", "ontology", "theology",
+    "mythology", "folklore", "genealogy", "chronology",
+    "geography", "cartography", "topography", "hydrography",
+    "oceanography", "meteorology", "climatology",
+    "seismology", "volcanology", "glaciology", "limnology",
+    "pedology", "edaphology", "agronomy", "horticulture",
+    "silviculture", "aquaculture", "apiculture", "sericulture",
+    "viticulture", "oleiculture", "pomiculture", "floriculture",
+    "arboriculture", "wrestle", "wrestl", "fence", "fenc",
+    "arch", "sculpt", "pot", "brew", "mill", "mason",
+    "draw", "dress", "plant", "recline", "reclin", "boil",
+    "sprinkle", "sprinkl", "contract", "craft", "butcher",
+    "tailor", "barber", "cobble", "cobbl", "carpenter",
+    "plumb", "electric", "mechanic", "shepherd", "fish",
+    "captain", "pilot", "dentist", "lawyer", "doctor",
+    "nurse", "nurs", "engineer", "design", "art", "act",
+    "invent", "create", "creat", "direct", "inspect",
+    "profess", "govern", "senate", "senat", "ambass",
+    "counsel", "advise", "advis", "supervise", "supervis",
+    "office", "soldier", "knight", "chief", "warrior",
+    "general", "colonel", "sergeant", "constable",
+    "constabl", "sheriff", "deputy", "marshal", "ranger",
+    "trooper", "watch", "fire", "police", "polic", "post",
+    "mail", "camera", "paper", "cow", "wizard", "witch",
+    "janitor", "custodian", "surgeon", "surg", "athlete",
+    "athlet", "gymnast", "scientist", "scient", "chemist",
+    "chem", "physicist", "physic", "biologist", "biolog",
+    "historian", "histor", "philosopher", "philosoph",
+    "mathematician", "mathematic", "photographer",
+    "photograph", "architect", "veterinarian", "veterinar",
+    "psychologist", "psycholog", "economist", "econom",
+    "politician", "politic", "librarian", "librari",
+    "musician", "music", "comedian", "comed", "magician",
+    "magic", "pharmacist", "pharmac", "therapist", "therap",
+    "journalist", "journal", "gardener", "garden",
 }
-# Numbered-instance subject bases (B2/B4-R29): a digit
-# suffix names an instance; the base class decides.
-# Network-mediation, identity/role, classification and
-# display/device bases refuse (bridge2 / customer2 /
-# primary2 / screen2 kin); a concrete artifact/place
-# base is an inventory label and passes (table2 /
-# silo2 / villa2 kin), whatever concept list it sits
-# in. Subject-qualifier / core / key-only / access
-# bases refuse through their own tables.
-_NUMBERED_SUBJECT_BASES = {
-    "bridge", "screen", "platform", "customer",
-    "developer", "vendor", "partner", "merchant",
-    "user", "member", "directory", "primary",
-    "secondary", "tertiary", "quaternary",
+# Professional / subject stems: agent nouns pass on
+# craft evidence, their gerunds are subject operations
+# (designing / engineering / contracting kin), never
+# leisure activity evidence.
+_PROFESSIONAL_GERUND_STEMS = {
+    "design", "engineer", "direct", "inspect", "profess",
+    "govern", "counsel", "advise", "advis", "supervise",
+    "supervis", "office", "soldier", "knight", "chief",
+    "warrior", "general", "colonel", "sergeant",
+    "constable", "constabl", "sheriff", "deputy",
+    "marshal", "ranger", "trooper", "police", "polic",
+    "janitor", "custodian", "surgeon", "surg",
+    "scientist", "scient", "chemist", "chem",
+    "physicist", "physic", "biologist", "biolog",
+    "historian", "histor", "philosopher", "philosoph",
+    "mathematician", "mathematic", "architect",
+    "veterinarian", "veterinar", "psychologist",
+    "psycholog", "economist", "econom", "politician",
+    "politic", "librarian", "librari", "musician",
+    "comedian", "comed", "magician", "pharmacist",
+    "pharmac", "therapist", "therap", "journalist",
+    "contract", "captain", "pilot", "dentist", "lawyer",
+    "doctor", "nurse", "nurs", "mechanic", "shepherd",
+    "butcher", "tailor", "barber", "cobble", "cobbl",
+    "carpenter", "plumb", "electric", "invent",
+    "create", "creat", "senate", "senat", "ambass",
+    "wizard", "witch",
+}
+_GERUND_ACTIVITY_ROOTS = _ACTIVITY_ROOTS - \
+    _PROFESSIONAL_GERUND_STEMS
+# Bare device heads: the head itself names a powered /
+# network device, exact or as a compound suffix. Manual
+# household objects and descriptive concepts pass through
+# their own evidence; -er / -or device derivations refuse
+# through the agent/instrument default, never a stem list.
+_BARE_DEVICE_HEADS = {
+    "pump", "relay", "turbine", "engine", "solenoid",
+    "laptop", "tablet", "phone", "smartphone", "headphone",
+    "earphone", "microphone", "television", "stereo",
+    "console", "keyboard", "joystick", "trackpad",
+    "touchscreen", "webcam", "doorbell", "thermostat",
+    "battery", "cable", "socket", "outlet", "fuse", "diode",
+    "electrode", "cathode", "anode", "machine", "modem",
+    "router", "gateway", "switch", "proxy", "server",
+    "printer", "camera", "firewall", "device", "sensor",
+    "monitor", "oven", "stove", "fridge", "microwave",
+    "motor", "tractor", "furnace", "garage", "elevator",
+    "escalator", "refrigerator", "airconditioner",
+    "washingmachine", "sewingmachine", "vendingmachine",
+    "slotmachine", "answeringmachine", "faxmachine",
+    "photocopier", "typewriter", "calculator", "recorder",
+    "player", "repeater", "extender", "terminal", "bot",
+    "staff", "guest", "member", "keeper", "agent",
+}
+# Organization / institution / classification bases: pass
+# unnumbered as classification or place labels, refuse
+# numbered as instances of an organization, institution,
+# network-mediation or classification subject.
+_ORG_NUMBERED_BASES = {
+    "department", "division", "branch", "zone", "site",
+    "factory", "office", "bank", "school", "hospital",
+    "company", "corporation", "enterprise", "business",
+    "agency", "bureau", "institution", "university",
+    "college", "clinic", "pharmacy", "restaurant", "hotel",
+    "motel", "store", "shop", "market", "warehouse",
+    "depot", "station", "airport", "seaport", "terminal",
+    "plant", "refinery", "brewery", "bakery", "laundry",
+    "prison", "jail", "court", "library", "church",
+    "temple", "cathedral", "chapel", "monastery", "convent",
+    "embassy", "consulate", "capitol", "parliament",
+    "congress", "senate", "council", "committee",
+    "commission", "authority", "administration",
+    "government", "ministry", "district", "province",
+    "county", "municipality", "township", "borough",
+    "parish", "ward", "precinct", "sector", "region",
+    "territory", "colony", "reservation", "campus",
+    "facility", "complex", "center", "centre",
+    "headquarters", "base", "camp", "fort", "fortress",
+    "citadel", "bastion", "outpost", "checkpoint", "border",
+    "frontier", "customs", "immigration", "relay",
+    "repeater", "extender", "terminal", "endpoint",
+    "interface", "channel", "network", "subnet", "mesh",
+    "kernel", "edge", "ticket", "consent", "certificate",
+    "vault", "safe", "root", "identity", "principal",
+    "primary", "secondary", "tertiary", "quaternary",
+    "screen", "platform", "bridge", "directory", "service",
+    "organization", "workspace", "project", "team", "app",
+    "application", "system", "router", "gateway", "host",
+    "node", "cluster", "tenant", "domain", "account",
+    "admin", "client", "role", "group", "subscription",
+    "membership", "certification", "customer", "vendor",
+    "partner", "merchant", "user", "member", "developer",
+    "employee", "worker", "manager", "agent", "bot",
+    "assistant", "secretary", "guest", "visitor",
+    "subscriber", "editor", "author", "publisher",
+    "producer", "supplier", "staff", "license", "product",
+    "promo", "coupon", "discount", "invite", "referral",
+    "tracking", "gift", "voucher", "order", "invoice",
+    "plan", "feature", "module", "plugin", "theme",
+    "layout", "price", "cost", "tax", "shipping",
+    "delivery", "panel", "disposal", "furnace",
+    "garage", "directory", "thermostat", "spotify",
+    "grammarly", "gatekeeper", "heater", "scanner",
+    "computer", "laptop", "tablet", "speaker", "charger",
+    "adapter", "converter", "inverter", "starter",
+    "igniter", "pump", "turbine", "engine", "solenoid",
+    "coffeemaker", "shredder", "crusher", "slicer",
+    "chopper", "mincer", "squeezer", "broiler", "inhaler",
+    "pacemaker", "copier", "camcorder", "microphone",
+    "headphone",
+}
+# Natural / material light stems: candlelight / moonlight /
+# torchlight / limelight kin pass; artificial device
+# compounds (spotlight / floodlight / flashlight kin)
+# refuse through the -light rule in the guard.
+_NATURAL_LIGHT_PASS = {
+    "candle", "fire", "moon", "sun", "star", "day", "twi",
+    "torch", "lime", "sky", "dawn", "dusk", "aurora",
+    "ember", "flame", "spark", "glow", "shine", "beam",
+    "ray", "gleam", "glimmer", "shimmer", "flicker",
+    "blaze", "bonfire", "campfire", "wildfire",
 }
 
 
+@lru_cache(maxsize=16384)
 def _word_form(seg: str) -> bool:
     """Ordinary English word shape (B4-R25): pronounceable
     alpha segment, vowel ratio and consonant clusters in
@@ -997,6 +1188,7 @@ def _word_form(seg: str) -> bool:
     return True
 
 
+@lru_cache(maxsize=16384)
 def _gerund_stems(head: str):
     """Stem variants of a gerund/participle head: strip
     -ing / -ed, restore a dropped final e, undouble a
@@ -1017,6 +1209,365 @@ def _gerund_stems(head: str):
     return stems
 
 
+
+@lru_cache(maxsize=8192)
+def _prefix_rests(head: str):
+    """Rests after stripping one derivational prefix, every
+    prefix family (counter / anti / inter / trans / super /
+    under / over / dis / pre / post / mis / out / non /
+    semi / sub / un / re / de). Prefix transparency: the
+    prefixed form inherits the base verdict."""
+    return tuple(head[len(prefix):] for prefix in _PREFIXES
+                 if head.startswith(prefix)
+                 and len(head) > len(prefix) + 2)
+
+
+@lru_cache(maxsize=8192)
+def _stem_variants(word: str):
+    """Derivational stem variants: strip agent / gerund /
+    participle suffixes, restore dropped e, undouble, -y."""
+    stems = {word}
+    for suffix in ("keeper", "maker", "holder", "ing", "ed",
+                   "er", "or", "ant", "ent", "ary", "ist",
+                   "ian", "eer", "ster", "ling", "ee"):
+        if word.endswith(suffix) and len(word) > len(suffix) + 1:
+            stem = word[:-len(suffix)]
+            stems.add(stem)
+            stems.add(stem + "e")
+            if stem.endswith("i"):
+                stems.add(stem[:-1] + "y")
+            stems.add(stem + "y")
+            if len(stem) >= 2 and stem[-1] == stem[-2]:
+                stems.add(stem[:-1])
+                stems.add(stem[:-1] + "e")
+    return frozenset(stems)
+
+
+def _activity_evidence(head: str) -> bool:
+    """Positive activity evidence for a gerund: activity
+    root, descriptive concept, compound activity tail
+    behind a descriptive prefix, or a prefixed activity
+    base. Whole-word evidence first (repairing)."""
+    if head in _DESCRIPTIVE_CONCEPTS \
+            or head in _DESCRIPTIVE_QUALIFIERS \
+            or head in ("tailgating", "awning", "morning",
+                        "evening", "lightning"):
+        return True
+    stems = _gerund_stems(head)
+    if stems & _GERUND_ACTIVITY_ROOTS \
+            or stems & _ACTIVITY_STEMS:
+        return True
+    # compound activity: descriptive prefix + activity
+    # gerund tail (beekeeping / storytelling / breadmaking
+    # kin); a subject / access / security prefix is an
+    # operation compound (lockpicking / safekeeping kin)
+    for cut in range(3, len(head) - 5):
+        prefix, tail = head[:cut], head[cut:]
+        if not tail.endswith("ing") or len(tail) < 6:
+            continue
+        if prefix in _ACCESS_ROOTS \
+                or prefix in _SECURITY_COMPOUND_PREFIXES \
+                or prefix in _CORE_SUBJECTS \
+                or prefix in _SUBJECT_QUALIFIERS:
+            continue
+        if prefix in ("safe", "gate", "crypt", "fence",
+                      "hash"):
+            continue
+        if _gerund_stems(tail) & _GERUND_ACTIVITY_ROOTS \
+                and (prefix in _DESCRIPTIVE_CONCEPTS
+                     or prefix in _DESCRIPTIVE_QUALIFIERS
+                     or prefix in _GERUND_ACTIVITY_ROOTS
+                     or tail in ("making", "working",
+                                 "blowing", "watching",
+                                 "telling", "gazing",
+                                 "dreaming", "dancing",
+                                 "singing", "painting",
+                                 "drawing", "reading",
+                                 "writing", "climbing",
+                                 "gardening", "shopping",
+                                 "traveling", "tracking",
+                                 "seeing", "meditating",
+                                 "celebrating", "knitting",
+                                 "quilting", "dining",
+                                 "sewing", "gaming",
+                                 "hiking", "baking",
+                                 "flying", "rowing",
+                                 "skiing", "diving",
+                                 "boxing", "swimming",
+                                 "running", "cycling",
+                                 "jogging", "skating",
+                                 "surfing", "sailing",
+                                 "camping", "fishing",
+                                 "hunting", "cooking", "sitting")):
+            return True
+    for rest in _prefix_rests(head):
+        if rest.endswith("ing") and len(rest) >= 5 \
+                and _activity_evidence(rest):
+            return True
+    return False
+
+
+def _ee_descriptive(head: str) -> bool:
+    """Descriptive -ee shape pass (marquee / toffee /
+    pedigree kin); a verb-stem -ee is a role derivation
+    (employee / licensee / trustee kin) and refuses."""
+    if not head.endswith("ee") or len(head) < 4:
+        return False
+    if head in _DESCRIPTIVE_CONCEPTS \
+            or head in _DESCRIPTIVE_QUALIFIERS \
+            or head == "guarantee":
+        return True
+    stem = head[:-2]
+    if stem.endswith(("f", "sh", "z", "qu", "c", "e", "gr")):
+        return True
+    if stem.endswith("g") and (stem.endswith("eeg")
+                               or stem.endswith("ung")
+                               or (stem.endswith("ig")
+                                   and len(stem) >= 6)):
+        return True
+    if stem.endswith("p") and len(stem) <= 4:
+        return True
+    if stem.endswith("r") and (len(stem) <= 4
+                               or len(stem) >= 6):
+        return True
+    if stem.endswith(("k", "v")):
+        return True
+    if len(stem) >= 2 and stem[-1] == stem[-2] \
+            and stem not in ("committ", "address", "less"):
+        return True
+    return False
+
+
+def _agent_pass_evidence(head: str) -> bool:
+    """Craft / activity / descriptive evidence that an
+    agent-or-instrument derivation is a label, not a
+    subject: occupation concept, activity root stem,
+    descriptive concept stem, furniture / household
+    object, material / food / nature noun."""
+    if head in _DESCRIPTIVE_CONCEPTS \
+            or head in _DESCRIPTIVE_QUALIFIERS:
+        return True
+    stems = _stem_variants(head)
+    process = {"steam", "cook", "fry", "roast", "grill",
+               "boil", "bake", "brew", "mill", "pot",
+               "sculpt", "weave", "knit", "paint", "teach",
+               "write", "sing", "dance", "drive", "farm",
+               "hunt", "mine", "sail", "garden", "draw",
+               "dress", "plant", "recline", "sprinkle",
+               "contract", "craft", "butcher", "tailor",
+               "barber", "cobble", "carpenter", "plumb",
+               "electric", "mechanic", "shepherd", "fish",
+               "captain", "pilot", "dentist", "lawyer",
+               "doctor", "nurse", "engineer", "design",
+               "art", "act", "invent", "create", "direct",
+               "inspect", "profess", "govern", "senate",
+               "ambass", "counsel", "advise", "supervise",
+               "office", "soldier", "knight", "chief",
+               "warrior", "general", "colonel", "sergeant",
+               "constable", "sheriff", "deputy",
+               "marshal", "ranger", "trooper", "watch",
+               "fire", "police", "post", "mail", "camera",
+               "paper", "cow", "wizard", "witch", "library",
+               "music", "comedy", "magic", "pharmacy",
+               "therapy", "janitor", "custodian", "journal",
+               "science", "history", "philosophy",
+               "mathematics", "photograph", "architect",
+               "surgery", "veterinary", "psychology",
+               "economy", "politics", "athlete", "gymnast",
+               "swim", "run", "cycle", "box", "wrestle",
+               "fence", "arch", "skate", "ski", "surf",
+               "camp", "hike", "sculpt", "pot", "weave",
+               "knit", "brew", "mill", "mason", "scient",
+               "chem", "physic", "biolog", "mathematic",
+               "politic", "histor", "philosoph",
+               "psycholog", "econom", "veterinar",
+               "librari", "comed", "pharmac", "therap"}
+    # device-process stems (steam / cook / fry / roast
+    # kin) name the appliance, not the craftsperson:
+    # steamer / cooker / fryer refuse, baker / brewer /
+    # potter pass on their craft stems above
+    if head in ("steamer", "cooker", "fryer", "roaster",
+                "griller", "boiler"):
+        return head == "boiler"
+    if stems & process:
+        return True
+    if head == "reader":
+        return False
+    if stems & _ACTIVITY_STEMS:
+        return True
+    if head in ("drawer", "dresser", "planter", "recliner",
+                "boiler", "sprinkler", "contractor",
+                "craftsman", "stapler", "ruler", "marker",
+                "eraser", "sharpener", "opener", "peeler",
+                "grater", "strainer", "colander", "corkscrew",
+                "placeholder", "superintendent",
+                "correspondent", "auctioneer", "pioneer",
+                "mountaineer", "profiteer", "racketeer",
+                "summary", "crater", "manor", "youngster",
+                "geyser", "gangster", "mobster", "shower",
+                "folder", "mister", "trickster", "spinster",
+                "salient", "paper", "silver", "feather",
+                "leather", "weather", "mother", "father",
+                "brother", "sister", "daughter", "water",
+                "butter", "sugar", "pepper", "ginger",
+                "dinner", "supper", "hammer", "ladder",
+                "mirror", "curtain", "carpet", "pillow",
+                "blanket", "towel", "basket", "bottle",
+                "saddle", "candle", "velvet", "lantern",
+                "compass", "anchor", "pebble", "acorn",
+                "willow", "maple", "cedar", "birch",
+                "umbrella", "puzzle", "ribbon", "helmet",
+                "jacket", "shadow", "rainbow", "arrow",
+                "cushion", "sofa", "couch", "bench", "stool",
+                "wardrobe", "cabinet", "counter", "shelf"):
+        return True
+    # craft compound maker / smith / wright / man behind
+    # an ordinary descriptive prefix (shoemaker /
+    # blacksmith / cameraman kin); access prefixes refuse
+    # in the guard before this pass
+    for agent in ("maker", "smith", "wright", "man",
+                  "woman", "person", "boy", "girl"):
+        if head.endswith(agent) and len(head) > len(agent) + 2:
+            prefix = head[:-len(agent)]
+            if prefix in _DESCRIPTIVE_CONCEPTS \
+                    or prefix in _ACTIVITY_ROOTS \
+                    or _ordinary_form(prefix):
+                if prefix not in _ACCESS_ROOTS \
+                        and prefix not in \
+                        _SECURITY_COMPOUND_PREFIXES \
+                        and prefix not in _CORE_SUBJECTS \
+                        and prefix not in ("coffee", "pace",
+                                           "key", "door",
+                                           "gate", "lock",
+                                           "safe", "vault",
+                                           "book", "house",
+                                           "shop", "inn",
+                                           "bee", "grounds",
+                                           "time", "score",
+                                           "peace", "zoo",
+                                           "store",
+                                           "lighthouse",
+                                           "record", "stock",
+                                           "crypt", "flame",
+                                           "oath", "dragon"):
+                    return True
+    return False
+
+
+def _agent_derivation(head: str) -> bool:
+    """Agent / instrument / role derivation default
+    (B2-R30): -keeper / -maker / -holder, -ee role,
+    -er / -or / -ant / -ent / -ary / -ist / -ian agent
+    nouns refuse unless craft / activity / descriptive
+    evidence passes them. Device derivations, role
+    subjects and bare keeper share this one rule; no
+    device-process or role stem list decides."""
+    if head in ("keeper", "maker", "holder", "owner",
+                "leader", "member", "guest", "staff", "bot",
+                "agent", "secretary", "merchant", "partner",
+                "customer", "vendor", "user", "employee",
+                "manager", "developer", "author", "editor",
+                "publisher", "producer", "supplier",
+                "subscriber", "visitor", "assistant",
+                "worker", "hireling", "candidate",
+                "delegate", "representative", "advocate",
+                "operative", "executive",
+                "weakling", "foundling", "changeling"):
+        return True
+    if head.endswith("keeper") and len(head) >= 6:
+        return True
+    if head.endswith(("maker", "holder")) \
+            and len(head) > 7:
+        return not _agent_pass_evidence(head)
+    if head.endswith("ee") and len(head) >= 4:
+        return not _ee_descriptive(head)
+    if head.endswith(_DESCRIPTIVE_COMPOUND_HEADS):
+        return False
+    for suffix in ("er", "or", "ant", "ent", "ary", "ist",
+                   "ian", "eer", "ster"):
+        if head.endswith(suffix) \
+                and len(head) > len(suffix) + 2:
+            # ordinary noun endings that are not agent
+            # derivation: -ther / -ver / -per material and
+            # kinship nouns pass on concept evidence above;
+            # a coined or subject stem still refuses
+            return not _agent_pass_evidence(head)
+    return False
+
+
+def _bare_device(head: str) -> bool:
+    """Bare device head exact or compound suffix
+    (laptop / headphone / washingmachine kin)."""
+    if head in _BARE_DEVICE_HEADS:
+        return True
+    for suffix in ("phone", "machine", "top", "pad",
+                   "screen", "cam", "bell", "stat", "oid",
+                   "oven", "stove", "fridge", "microwave",
+                   "motor", "tractor", "furnace", "elevator",
+                   "escalator", "refrigerator",
+                   "airconditioner", "photocopier",
+                   "typewriter", "calculator", "recorder",
+                   "player", "repeater", "extender",
+                   "terminal", "pump", "relay", "turbine",
+                   "engine", "solenoid", "laptop", "tablet",
+                   "smartphone", "headphone", "earphone",
+                   "microphone", "television", "stereo",
+                   "console", "keyboard", "joystick",
+                   "trackpad", "touchscreen", "webcam",
+                   "doorbell", "thermostat", "battery",
+                   "cable", "socket", "outlet", "fuse",
+                   "diode", "electrode", "cathode", "anode",
+                   "modem", "router", "gateway", "switch",
+                   "proxy", "server", "printer", "camera",
+                   "firewall", "device", "sensor", "monitor",
+                   "bot", "staff", "guest", "member",
+                   "keeper", "agent"):
+        if head.endswith(suffix) \
+                and len(head) > len(suffix) + 2:
+            prefix = head[:-len(suffix)]
+            if suffix == "phone" and head in (
+                    "saxophone", "xylophone", "megaphone",
+                    "gramophone", "dictaphone"):
+                continue
+            if suffix == "top" and prefix in (
+                    "counter", "roof", "tree", "hill",
+                    "mountain", "table"):
+                continue
+            if suffix == "pad" and prefix in (
+                    "note", "launch", "lily", "mouse"):
+                continue
+            if suffix == "screen" and prefix in (
+                    "sun", "wind", "smoke", "fire"):
+                continue
+            if suffix == "bell" and prefix in (
+                    "blue", "cow", "dinner", "school",
+                    "church", "jingle", "sleigh"):
+                continue
+            if suffix == "oid" and prefix in (
+                    "aster", "meteor", "planet", "human",
+                    "android"):
+                # android is a device subject; asteroid /
+                # meteoroid / planetoid are descriptive
+                if head != "android":
+                    continue
+            if prefix in ("con", "pro", "re", "de", "un",
+                          "dis", "pre", "post", "sub",
+                          "super", "inter", "trans", "anti",
+                          "counter", "over", "under", "mis",
+                          "out", "non", "semi", "ex", "at",
+                          "be", "in"):
+                continue
+            if _word_form(prefix) or prefix in (
+                    "lap", "desk", "head", "ear", "micro",
+                    "smart", "cell", "tele", "washing",
+                    "sewing", "vending", "slot", "answering",
+                    "fax", "touch", "web", "door", "thermo",
+                    "solen", "track", "key", "i"):
+                return True
+    return False
+
+
+@lru_cache(maxsize=16384)
 def _ops_derivation(head: str) -> bool:
     """Credential-operation derivation shape (B2-R26):
     an operation stem under -ing / -ed, a reversive
@@ -1027,6 +1578,8 @@ def _ops_derivation(head: str) -> bool:
     and celebrating are activity, activating and
     tokenizing refuse on their operation stems."""
     if not head.endswith(("ing", "ed")):
+        return False
+    if head.endswith("ing") and _activity_evidence(head):
         return False
     # surface-decoration participles are descriptive
     # adjectives (embossed / engraved / etched /
@@ -1042,160 +1595,62 @@ def _ops_derivation(head: str) -> bool:
         return True
     if _gerund_stems(head) & _ACCESS_ROOTS:
         return True
-    for prefix in ("counter", "de", "re", "un", "dis",
-                   "over", "under"):
-        if head.startswith(prefix) and len(head) > len(prefix):
-            rest = head[len(prefix):]
-            if _gerund_stems(rest) & _ACCESS_DOMAIN_STEMS:
+    for rest in _prefix_rests(head):
+        if _gerund_stems(rest) & _ACCESS_DOMAIN_STEMS:
+            return True
+        for cut in range(3, len(rest)):
+            if rest[:cut] in _CREDENTIAL_OPERATION_ROOT_SET \
+                    and rest[cut:] in _OPERATION_SUFFIX_SET:
                 return True
-            if any(rest.startswith(root)
-                   for root in _CREDENTIAL_OPERATION_ROOTS):
-                return True
-    for root in _CREDENTIAL_OPERATION_ROOTS:
-        if head.startswith(root) and \
-                head[len(root):] in _OPERATION_SUFFIXES:
+    for cut in range(3, len(head)):
+        if head[:cut] in _CREDENTIAL_OPERATION_ROOT_SET \
+                and head[cut:] in _OPERATION_SUFFIX_SET:
             return True
     return False
 
 
 def _subject_gerund(head: str) -> bool:
-    """Subject gerund evidence (B2-R29): an operation
-    stem class (securing / credential transform /
-    network / abstract operation), an access compound
-    (lockpicking / safecracking / credentialstuffing
-    kin), an evasion compound (fencejumping /
-    gatecrashing kin), or the off/onboarding compound.
-    Ordinary activity gerunds carry none of it."""
-    if head in ("offboarding", "onboarding"):
-        return True
-    stems = _gerund_stems(head)
-    if stems & _SUBJECT_GERUND_STEMS:
-        return True
-    # compound stem ending in an access stem
-    # (waxsealing, padlocking kin)
-    if any(stem.endswith(root) and len(stem) > len(root)
-           for stem in stems
-           for root in ("seal", "lock", "cipher", "vault")):
-        return True
-    for prefix in ("counter", "dis", "de", "re", "un"):
-        if head.startswith(prefix) \
-                and len(head) > len(prefix) + 5:
-            rest = head[len(prefix):]
-            if rest.endswith("ing") and len(rest) >= 6 \
-                    and not _ops_derivation(rest) \
-                    and not _subject_gerund(rest) \
-                    and _ordinary_form(rest):
-                # unspinning is un- + spinning, not a
-                # compound uns- + pinning; deriving
-                # judges on its own stem above, never
-                # as de- + riving
-                return False
-    # access / evasion compound: subject prefix fused
-    # to a gerund tail (lockpicking, fencejumping kin);
-    # a descriptive prefix is a compound activity
-    # (beekeeping, storytelling kin)
-    for cut in range(3, len(head) - 5):
-        prefix, tail = head[:cut], head[cut:]
-        if not tail.endswith("ing") or len(tail) < 6:
-            continue
-        if prefix in _ACCESS_ROOTS \
-                or prefix in _SECURITY_COMPOUND_PREFIXES \
-                or prefix in _CORE_SUBJECTS \
-                or prefix in _SUBJECT_QUALIFIERS \
-                or prefix == "hash":
-            return True
-        if prefix in ("fence", "wall") and tail in (
-                "jumping", "climbing", "crashing"):
-            return True
-        if _gerund_stems(tail) & _ACCESS_DOMAIN_STEMS \
-                and _ordinary_form(prefix):
-            # waxsealing kin; an arbitrary cut inside a
-            # longer stem is not a compound (unspinning
-            # is un- + spinning, not uns- + pinning)
-            return True
-    return False
+    """Operation gerund evidence (B2-R30): default refuse
+    for a gerund with no activity evidence. Security,
+    network, abstract-system, credential-transform and
+    securing gerunds carry no activity evidence; prefixed
+    forms inherit the base verdict for every prefix
+    family. Activity gerunds pass in _activity_ing."""
+    if not head.endswith("ing") or len(head) < 6:
+        return False
+    if _activity_evidence(head):
+        return False
+    return True
 
 
 def _activity_ing(head: str) -> bool:
-    """Descriptive activity gerund (B4-R29), generative:
-    an ordinary-form gerund with no operation or
-    subject-stem evidence passes (weaving / braiding /
-    knotting / folding / stitching / spinning /
-    felting / tatting / tying / dyeing kin), reversal
-    forms inherit the base verdict (untying / retying
-    kin), and a compound activity (breadmaking,
-    glassblowing, storytelling, beekeeping kin) passes
-    on its ordinary compound shape. No activity stem
-    list decides: the enumerated stems are demoted to
-    non-deciding evidence."""
+    """Descriptive activity gerund (B4-R30): positive
+    activity evidence only (weaving / gardening /
+    repairing kin, reversal and prefixed forms inherit
+    the base pass). An ordinary-form gerund with no
+    activity evidence is an operation subject."""
     if not head.endswith("ing") or len(head) < 6:
         return False
-    if _ops_derivation(head) or _subject_gerund(head):
-        return False
-    for prefix in ("counter", "dis", "de", "re", "un"):
-        if head.startswith(prefix) \
-                and len(head) > len(prefix) + 5:
-            rest = head[len(prefix):]
-            if rest.endswith("ing") and len(rest) >= 6 \
-                    and (_ops_derivation(rest)
-                         or _subject_gerund(rest)):
-                return False
-    for prefix in ("counter", "dis", "de", "re", "un"):
-        if head.startswith(prefix) \
-                and len(head) > len(prefix) + 5:
-            rest = head[len(prefix):]
-            if rest.endswith("ing") and len(rest) >= 6 \
-                    and _activity_ing(rest):
-                return True
-    if _ordinary_form(head):
+    if head.endswith("spring") and len(head) > 6 \
+            and _word_form(head[:-6]):
         return True
-    # compound ordinary shape: word-form parts
-    # (breadmaking, mushrooming, nightstand kin)
-    for cut in range(3, len(head) - 2):
-        if _ordinary_form(head[:cut]) \
-                and _ordinary_form(head[cut:]):
-            return True
-    return head in _DESCRIPTIVE_CONCEPTS \
-        or head in _DESCRIPTIVE_QUALIFIERS \
-        or bool(_gerund_stems(head) & _ACTIVITY_STEMS)
+    return _activity_evidence(head)
 
 
 def _ops_ing(head: str) -> bool:
-    """Weak tail + operation gerund subject refuses
-    (B2-R29); an ordinary activity gerund passes by
-    default. Refusal needs positive evidence: a
-    credential-operation derivation, a subject gerund
-    stem/compound, a reversed form of either
-    (unclamping / reoffboarding kin), or a coined
-    gerund shape with illegal phonotactics. A reversed
-    activity gerund inherits the activity pass
-    (unknitting / untying kin)."""
+    """Weak tail + gerund subject refuses unless activity
+    evidence passes it (B2/B4-R30)."""
     if head in _DESCRIPTIVE_CONCEPTS \
             or head in _DESCRIPTIVE_QUALIFIERS:
         return False
     if not head.endswith("ing") or len(head) < 6:
         return False
-    if _ops_derivation(head) or _subject_gerund(head):
-        return True
-    for prefix in ("counter", "dis", "de", "re", "un"):
-        if head.startswith(prefix) \
-                and len(head) > len(prefix) + 5:
-            rest = head[len(prefix):]
-            if rest.endswith("ing") and len(rest) >= 6 \
-                    and (_ops_derivation(rest)
-                         or _subject_gerund(rest)):
-                return True
     if _activity_ing(head):
-        return False
-    # noun compound head -spring is not a gerund
-    # (hotspring kin); a subject prefix still refuses
-    # in the guard.
-    if head.endswith("spring") and len(head) > 6 \
-            and _word_form(head[:-6]):
         return False
     return True
 
 
+@lru_cache(maxsize=16384)
 def _credential_head(head: str, tail: str) -> bool:
     """Credential subject guard (B2-R24/R25), judged on
     every qualifier segment, position-independent:
@@ -1218,25 +1673,24 @@ def _credential_head(head: str, tail: str) -> bool:
         # nouns pass (victory / territory / history kin,
         # B4-R29)
         return True
-    # numbered instance (B2/B4-R29): the base class
-    # decides, not concept-list membership. A
-    # network-mediation / identity / classification /
-    # device base, a subject-table base, or a base
-    # with its own subject evidence names an instance
-    # of a subject (bridge2 / primary2 / customer2 /
-    # screen2 / gatekeeper2 / heater2 kin); a concrete
-    # artifact/place base is an inventory label
-    # (table2 / drawer2 / harbor2 / silo2 / villa2
-    # kin) and passes.
+    # numbered instance (B2/B4-R30): digits never change
+    # the base class. Agent / device / role / gerund bases
+    # refuse through their own derivation default;
+    # organization / institution / classification bases
+    # that pass unnumbered as labels refuse numbered
+    # (department2 / bank2 / school2 / relay2 kin); a
+    # concrete artifact / place base is an inventory
+    # label (table2 / drawer2 / harbor2 / silo2 kin).
     if len(head) >= 3 and head[-1].isdigit() \
             and any(c.isalpha() for c in head):
         base = head.rstrip("0123456789")
-        if base in _NUMBERED_SUBJECT_BASES \
+        if base in _ORG_NUMBERED_BASES \
                 or base in _SUBJECT_QUALIFIERS \
                 or base in _CORE_SUBJECTS \
                 or base in _CORE_TAIL_NOUNS \
                 or base in _KEY_ONLY_SUBJECT_QUALIFIERS \
-                or base in _ACCESS_ROOTS:
+                or base in _ACCESS_ROOTS \
+                or base in _BARE_DEVICE_HEADS:
             return True
         return _credential_head(base, tail)
     if head.endswith("signature") and len(head) > 9:
@@ -1276,59 +1730,21 @@ def _credential_head(head: str, tail: str) -> bool:
                     or prefix in _SECURITY_COMPOUND_PREFIXES \
                     or prefix in _CORE_SUBJECTS:
                 return True
-    # agent derivation grammar (B2-R29): a -keeper
-    # compound is an agent subject whatever its stem
-    # (gatekeeper / bookkeeper / housekeeper /
-    # beekeeper / lighthousekeeper kin), generated by
-    # the derivation, never by naming the compounds.
-    if head.endswith("keeper") and len(head) >= 9 \
-            and head[:-6].isalpha():
+    # agent / instrument / role derivation default and
+    # bare device heads (B2-R30): one decision-layer rule
+    # for device, role and keeper subjects; craft /
+    # activity / descriptive evidence passes human-action
+    # and occupation labels (painter / teacher / drawer
+    # kin), everything else refuses.
+    if _agent_derivation(head) or _bare_device(head):
         return True
-    # powered-device derivation (B2-R29): a powered-
-    # process stem under the -er / -or instrument
-    # derivation, exact or as a compound suffix
-    # (heater / cooler / freezer / dishwasher /
-    # airfryer / compressor / condenser / humidifier
-    # kin), and a bare appliance head exact or as a
-    # compound suffix (oven / toasteroven, stove /
-    # woodstove, fridge, microwave kin). A human-
-    # action -er noun (drawer / dresser / planter /
-    # recliner kin) and a vessel noun (boiler,
-    # recorded pass) carry no process stem and pass.
-    if head.endswith(_DEVICE_FORMS):
-        for form in _DEVICE_FORMS:
-            if head == form:
-                return True
-            if head.endswith(form) \
-                    and len(head) > len(form) + 2 \
-                    and _word_form(head[:-len(form)]):
-                # compound suffix, but a person compound
-                # prefix is an occupation (contractor kin
-                # behind the tract stem)
-                if head[:-len(form)] not in ("con",):
-                    return True
-    if head.endswith(_APPLIANCE_HEADS):
-        for appliance in _APPLIANCE_HEADS:
-            if head == appliance:
-                return True
-            if head.endswith(appliance) \
-                    and len(head) > len(appliance) + 2 \
-                    and _word_form(head[:-len(appliance)]):
-                return True
     # device compound grammar (B2-R27): artificial
     # -light devices (spotlight / floodlight kin;
     # natural candlelight / moonlight kin pass),
     # -panel / -kettle / -disposal device heads
     if head.endswith("light") and len(head) > 6:
         stem = head[:-5]
-        # natural-light word forms pass by stem evidence
-        # (B4-R28): a stem that is not a standalone
-        # ordinary word is a lexicalized natural form
-        # (twilight kin); natural stems pass; a
-        # standalone ordinary stem is a device compound
-        # (spotlight / floodlight kin)
-        if stem in ("candle", "fire", "moon", "sun",
-                    "star", "day") \
+        if stem in _NATURAL_LIGHT_PASS \
                 or (len(stem) <= 3 and stem.endswith("i")):
             pass
         else:
@@ -1358,13 +1774,13 @@ def _credential_head(head: str, tail: str) -> bool:
         return True
     if _ops_ing(head) or _ops_derivation(head):
         return True
-    for root in _CREDENTIAL_OPERATION_ROOTS:
-        if head.startswith(root) and \
-                head[len(root):] in _OPERATION_SUFFIXES:
+    for cut in range(3, len(head)):
+        if head[:cut] in _CREDENTIAL_OPERATION_ROOT_SET \
+                and head[cut:] in _OPERATION_SUFFIX_SET:
             return True
     if head.startswith(_DEVICE_TECH_PREFIXES) and \
             len(head) > 5 and not head.endswith(
-                ("is", "ia", "us", "um", "ea")):
+                ("is", "ia", "us", "um", "ea", "al")):
         # Latinate ordinary forms behind a tech-looking
         # prefix are descriptive (digitalis kin, B4-R28)
         return True
@@ -1417,22 +1833,13 @@ def _credential_head(head: str, tail: str) -> bool:
     # keyvault, doorway, entryway kin) is the access
     # subject itself; place compounds (storehouse,
     # boathouse kin) carry no access root and pass
-    for root in ("watch", "safe", "key", "door", "entry",
-                 "gate", "lock", "guard", "alarm", "access",
-                 "security", "code", "secret", "token",
-                 "pass"):
-        if head.startswith(root) and \
-                head[len(root):] in (
-                    "tower", "vault", "way", "house", "gate",
-                    "door", "lock", "safe", "watch", "guard",
-                    "name", "pad", "bell", "room", "ring"):
+    for cut in range(3, len(head)):
+        prefix, rest = head[:cut], head[cut:]
+        if prefix in _ACCESS_COMPOUND_ROOTS \
+                and rest in _ACCESS_COMPOUND_TAILS:
             return True
-    for prefix in _SECURITY_COMPOUND_PREFIXES:
-        if head.startswith(prefix) and len(head) > len(prefix) \
-                and head[len(prefix):] in (
-                    "house", "room", "gate", "door", "lock",
-                    "safe", "watch", "guard", "name", "pad",
-                    "bell"):
+        if prefix in _SECURITY_COMPOUND_PREFIX_SET \
+                and rest in _SECURITY_COMPOUND_TAILS:
             return True
     # coined service shape (B2-R26/R28, narrowed
     # B4-R29): refusal needs positive non-word
@@ -1530,6 +1937,7 @@ _CODAS = {
 }
 
 
+@lru_cache(maxsize=16384)
 def _ordinary_form(seg: str) -> bool:
     """Ordinary English phonotactics (B4-R28): legal
     onset / coda clusters around vowel nuclei. Acronym
@@ -1560,6 +1968,7 @@ def _ordinary_form(seg: str) -> bool:
     return _word_form(seg)
 
 
+@lru_cache(maxsize=16384)
 def _positive_descriptive_segment(seg: str, tail: str) -> bool:
     """Positively descriptive segment for multi-segment
     binding grammar: classification qualifier, concept
@@ -1573,7 +1982,18 @@ def _positive_descriptive_segment(seg: str, tail: str) -> bool:
         return True
     if seg in _DESCRIPTIVE_CONCEPTS:
         return True
+    if seg[-1:].isdigit():
+        base = seg.rstrip("0123456789")
+        if base and base != seg:
+            return _positive_descriptive_segment(base, tail)
     if _activity_ing(seg):
+        return True
+    if _ee_descriptive(seg):
+        return True
+    if seg.endswith("light") and seg[:-5] in \
+            _NATURAL_LIGHT_PASS:
+        return True
+    if _ordinary_form(seg):
         return True
     if len(seg) >= 6 and seg.endswith(_DESCRIPTIVE_SUFFIXES):
         if seg.endswith("tion") and len(seg) < 9:

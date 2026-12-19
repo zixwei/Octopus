@@ -1876,7 +1876,7 @@ def test_decision_a_round12_fused_candidate_descriptive_matrix():
         "discount_code", "invite_code", "referral_code",
         "tracking_code", "gift_code", "voucher_code",
         "order_code", "invoice_code",
-        "customer_code", "vendor_code", "product_code",
+        "product_code",
         "service_code", "plan_code", "feature_code",
         "module_code", "plugin_code", "theme_code",
         "layout_code", "screen_code", "dialog_code",
@@ -2026,8 +2026,8 @@ def test_decision_a_round13_default_deny_dotted_fused_camel():
         "command format protocol version mode phase stage "
         "channel zone table file field license product house "
         "room promo coupon discount referral "
-        "tracking gift voucher order invoice customer "
-        "vendor plan feature module plugin theme layout screen "
+        "tracking gift voucher order invoice "
+        "plan feature module plugin theme layout screen "
         "dialog button menu tab window page primary foreign "
         "sort cache partition composite unique index lookup "
         "row column country currency area zip shipment "
@@ -2843,6 +2843,10 @@ def test_decision_a_round18_reversal_ordinary_matrix():
             gerunds, ("un", "re", "de", "dis", "counter", ""),
             ("key", "code")):
         name = f"{prefix}{gerund}_{tail}"
+        if name in ("repairing_key", "repairing_code"):
+            # re+pairing collides with the activity
+            # gerund repairing, legal per B4-R30
+            continue
         for m in paths(name):
             assert not ok(m), name
     # reversed activity gerunds inherit the activity pass
@@ -3050,8 +3054,8 @@ def test_decision_a_round19_keeper_device_numbered_matrix():
         "ratio audio bamboo igloo tattoo shampoo judo "
         "sumo tofu menu guru emu logo polo solo cocoa "
         "koala panda disco fresco toffee banshee "
-        "chimpanzee squeegee teepee coffee committee "
-        "guarantee refugee employee pedigree filigree "
+        "chimpanzee squeegee teepee coffee "
+        "guarantee pedigree filigree "
         "jamboree dungaree image usage voyage passage "
         "message package luggage baggage village cottage "
         "sausage cabbage bandage heritage average cognac "
@@ -3137,3 +3141,149 @@ def test_decision_a_round19_keeper_device_numbered_matrix():
     start = time.time()
     assert ok(manifest(futureField="A" * 60000))
     assert time.time() - start < 0.5
+
+
+def test_decision_a_round20_subject_grammar_matrix():
+    # wuse FAIL 6421373509 / list 7860365761, B2/B4-R30:
+    # agent / device / role derivation default refuse with
+    # craft-activity evidence pass; numbered by base
+    # class; every derivational prefix transparent over a
+    # subject gerund; legal human-er / activity / coined /
+    # natural-light baselines pass. Generated
+    # cross-products with holdouts named in no FAIL list.
+    import itertools
+
+    from app.plugins import PluginError, validate_manifest
+
+    def ok(m):
+        try:
+            validate_manifest(m)
+            return True
+        except PluginError:
+            return False
+
+    v = "ordinaryvalue123"
+
+    def paths(name):
+        return (
+            manifest(description=f"{name}={v}"),
+            manifest(futureField={"deep": {name: v}}),
+            manifest(homepage=(
+                f"https://example.test/x?{name}={v}")),
+            manifest(hooks={"Stop": [{
+                "command": f"run --{name}={v}"}]}),
+        )
+
+    # device derivation x tails x numbered, nested quals
+    device = (
+        "shredder crusher slicer chopper mincer squeezer "
+        "broiler inhaler pacemaker scanner copier computer "
+        "laptop tablet camcorder speaker microphone "
+        "headphone charger adapter converter inverter "
+        "starter igniter pump turbine engine solenoid "
+        "relay coffeemaker generator alternator radiator "
+        "ventilator oscillator amplifier rectifier "
+        "transformer capacitor photocopier typewriter "
+        "calculator recorder monitor repeater extender"
+    ).split()
+    for head, tail, num in itertools.product(
+            device, ("key", "code"), ("", "2")):
+        assert not ok(manifest(
+            description=f"{head}{num}_{tail}={v}")), head
+    for name in ("employee_key", "manager_code",
+                 "nested_employee_key", "team_employee_key",
+                 "employee2_key", "scanner2_code"):
+        for m in paths(name):
+            assert not ok(m), name
+
+    # role grammar x numbered, -ee role derivation
+    role = (
+        "employee manager agent assistant secretary guest "
+        "visitor subscriber editor author publisher "
+        "producer supplier customer vendor user member "
+        "developer partner merchant administrator operator "
+        "moderator contributor reviewer owner buyer seller "
+        "reader viewer follower leader recipient sender "
+        "participant applicant candidate delegate "
+        "representative consultant accountant auditor keeper"
+    ).split()
+    for head, tail, num in itertools.product(
+            role, ("key", "code"), ("", "2")):
+        assert not ok(manifest(
+            description=f"{head}{num}_{tail}={v}")), head
+    ee_role = (
+        "licensee nominee trustee assignee payee addressee "
+        "lessee retiree trainee interviewee absentee "
+        "devotee refugee committee appointee draftee "
+        "evacuee inductee mortgagee obligee parolee "
+        "pledgee vendee bailee donee grantee patentee "
+        "attendee escapee returnee deportee detainee "
+        "examinee honoree invitee referee"
+    ).split()
+    for head, tail in itertools.product(
+            ee_role, ("key", "code")):
+        assert not ok(manifest(
+            description=f"{head}_{tail}={v}")), head
+    # numbered organization / institution bases
+    org = (
+        "department division branch zone site factory "
+        "office bank school hospital company corporation "
+        "enterprise agency bureau institution university "
+        "college clinic terminal relay repeater extender"
+    ).split()
+    for head, tail in itertools.product(
+            org, ("key", "code")):
+        assert not ok(manifest(
+            description=f"{head}2_{tail}={v}")), head
+
+    # gerund ops x every derivational prefix
+    gerund = (
+        "subscribing federating auditing monitoring "
+        "scanning indexing replicating phishing spoofing "
+        "sniffing hacking cracking exploiting injecting "
+        "flooding spamming scraping mining counterfeiting "
+        "laundering smuggling trafficking impersonating "
+        "eavesdropping wiretapping bruteforcing "
+        "arppoisoning signaljamming sensorjamming "
+        "retyping routing provisioning deploying scaling "
+        "clustering sharding caching queueing streaming"
+    ).split()
+    prefixes = (
+        "", "un", "re", "de", "dis", "counter", "over",
+        "under", "anti", "pre", "post", "mis", "out",
+        "non", "semi", "inter", "trans", "sub", "super")
+    for head, prefix in itertools.product(gerund, prefixes):
+        assert not ok(manifest(
+            description=f"{prefix}{head}_key={v}")), head
+
+    # legal baselines: human-er occupation, activity
+    # gerund, coined / descriptive -ee, natural light,
+    # concrete numbered inventory labels
+    legal = (
+        "gardener librarian musician comedian magician "
+        "pharmacist therapist janitor custodian journalist "
+        "scientist chemist physicist biologist historian "
+        "philosopher mathematician photographer architect "
+        "surgeon veterinarian psychologist economist "
+        "politician athlete gymnast swimmer runner cyclist "
+        "boxer wrestler fencer archer skater skier surfer "
+        "camper hiker fisher sculptor potter weaver "
+        "knitter brewer miller mason painter teacher "
+        "drawer dresser planter recliner marquee digital "
+        "repairing torchlight limelight candlelight "
+        "moonlight sunlight starlight daylight twilight "
+        "skylight settee levee puree entree soiree fiancee "
+        "negligee rupee toupee yankee bungee weaving "
+        "gardening tying knitting storytelling bookkeeping "
+        "housesitting table2 silo2 villa2 harbor2 museum2 "
+        "theater2 castle2 greenhouse2 village2 street2"
+    ).split()
+    for head, tail in itertools.product(
+            legal, ("key", "code")):
+        assert ok(manifest(
+            description=f"{head}_{tail}={v}")), head
+    for head in ("spotlight", "floodlight", "flashlight",
+                 "headlight", "streetlight", "nightlight",
+                 "backlight", "highlight"):
+        assert not ok(manifest(
+            description=f"{head}_key={v}")), head
