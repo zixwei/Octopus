@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:octopus/core/l10n.dart';
 import 'package:octopus/core/quota_display.dart';
+import 'package:octopus/core/quota_fold_tables.dart';
 import 'package:octopus/widgets/quota_snapshot_row.dart';
 
 /// 卡4 (#m3anys 段B) 变体矩阵: fixture 按 #303 GET /dispatch/quota
@@ -929,6 +930,329 @@ void main() {
       // ignore: avoid_print
       print('B4 perf 200 rows: ${sw.elapsedMilliseconds}ms');
       expect(sw.elapsedMilliseconds, lessThan(5000));
+    });
+  });
+
+  group('wuse #331 attempt4 FAIL 返修矩阵 B5', () {
+    // B-TEST 生成维度: B5.1 纯字母不透明值 x 主体 x 语法 x
+    // 字段 + 描述词对照; B5.2 数学 13 块 x 强形、NFKD/HTML5
+    // 生成审计断言、希腊实体 x 强形/绑定、序数符; novel
+    // hold-out 三族 (等宽主体/希腊实体主体/纯字母段形与粘连形)。
+    test('B5.1 清单 38 例 x 三字段全降级', () {
+      const List<String> values = <String>[
+        'password: jtdupmne',
+        'password is kdxauskjs',
+        'token code is qwertyuiop',
+        'password-hoolsi',
+        'secret is hoolsi',
+        'api key: eIIQrXSFgJ',
+        'password qwertyuiop',
+        'token: zxcvbnm',
+        'secret: qwerty',
+        'credential is zxcvbnm',
+        'bearer jtdupmne',
+        'Bearer hoolsi',
+        'token: jtdupmne',
+        'secret code is hoolsi',
+        'api_key: qwertyuiop',
+        'passwd: jtdupmne',
+        'cookie: jtdupmne',
+        'secret_key: jtdupmne',
+        'access_token: kdxauskjs',
+        'auth_token is qwertyuiop',
+        'session: zxcvbnm',
+        'session cookie: jtdupmne',
+        'private key: hoolsi',
+        'client secret: jtdupmne',
+        'passphrase: kdxauskjs',
+        'password: xqzvkw',
+        'token: plokmijn',
+        'password : jtdupmne',
+        'password:jtdupmne',
+        'the token is jtdupmne',
+        'my password is kdxauskjs',
+        'password was jtdupmne',
+      ];
+      int cases = 0;
+      for (final String value in values) {
+        for (final String field in <String>[
+          'account_ref',
+          'source',
+          'unit',
+        ]) {
+          final QuotaSnapshotView v = one(<String, dynamic>{field: value});
+          cases++;
+          expect(v.status, QuotaDisplayStatus.degraded,
+              reason: '$field $value');
+          expect(v.amountText, '未知', reason: '$field $value');
+        }
+      }
+      expect(cases, values.length * 3);
+    });
+
+    test('B5.1 不透明值 x 主体 x 语法生成式全降级', () {
+      const List<String> subjects = <String>[
+        'password',
+        'passwd',
+        'token',
+        'secret',
+        'api_key',
+        'secret_key',
+        'access_token',
+        'auth_token',
+        'session',
+        'session cookie',
+        'private key',
+        'client secret',
+        'passphrase',
+        'credential',
+        'cookie',
+        'bearer',
+      ];
+      const List<String> opaque = <String>[
+        'jtdupmne',
+        'hoolsi',
+        'qwertyuiop',
+        'zxcvbnm',
+        'kdxauskjs',
+        'plokmijn',
+        'xqzvkw',
+        'eIIQrXSFgJ',
+        'qazwsx',
+        'asdfgh',
+      ];
+      int cases = 0;
+      for (int i = 0; i < subjects.length; i++) {
+        for (int j = 0; j < opaque.length; j++) {
+          final String subject = subjects[i];
+          final String value = opaque[j];
+          final List<String> forms = <String>[
+            '$subject: $value',
+            '$subject is $value',
+            '$subject was $value',
+            '$subject $value',
+            '$subject-$value',
+            '$subject=$value',
+            '{"$subject": "$value"}',
+          ];
+          for (final String form in forms) {
+            final QuotaSnapshotView v =
+                one(<String, dynamic>{'account_ref': form});
+            cases++;
+            expect(v.status, QuotaDisplayStatus.degraded, reason: form);
+          }
+        }
+      }
+      expect(cases, subjects.length * opaque.length * 7);
+    });
+
+    test('B5.1 描述词对照 x 系词/邻接/分段零误拦', () {
+      const List<String> descriptive = <String>[
+        'banana',
+        'window',
+        'required',
+        'orange',
+        'monday',
+        'refresh',
+        'santa',
+        'policy',
+        'manager',
+        'rotation',
+        'expired',
+        'missing',
+        'invalid',
+        'update',
+        'change',
+        'reset',
+        'recovery',
+        'security',
+        'account',
+        'service',
+        'provider',
+        'official',
+        'credits',
+        'monthly',
+        'weekly',
+        'daily',
+        'annual',
+        'limit',
+        'usage',
+        'quota',
+        'billing',
+        'payment',
+        'customer',
+        'support',
+        'guide',
+        'handbook',
+        'playbook',
+        'authentication',
+        'news',
+        'count',
+        'report',
+        'dashboard',
+        'manual',
+        'verified',
+        'authorized',
+        'source',
+        'unknown',
+        'degraded',
+        'exhausted',
+        'fresh',
+        'stale',
+        'remaining',
+        'balance',
+        'rhythm',
+        'strengths',
+        'zephyr',
+        'quixotic',
+        'jazzy',
+        'khaki',
+        'toolkit',
+        'safari',
+      ];
+      int cases = 0;
+      for (final String word in descriptive) {
+        for (final String form in <String>[
+          'password $word',
+          'the password is $word',
+          'secret-$word',
+          'token $word',
+          'Bearer $word',
+        ]) {
+          final QuotaSnapshotView v =
+              one(<String, dynamic>{'account_ref': form});
+          cases++;
+          expect(v.status, QuotaDisplayStatus.fresh, reason: form);
+          expect(v.amountText, '400/1000 credits', reason: form);
+        }
+      }
+      expect(cases, descriptive.length * 5);
+    });
+
+    test('B5.2 生成审计: NFKD/HTML5 全量表与 13 数学块', () {
+      // 生成器 tool/generate_quota_fold_tables.py --check 审计
+      // 缺口 0; 仓内断言绑定生成计数与维度, 表漂移即红。
+      expect(quotaNfkdFold.length, 2778);
+      expect(quotaHtml5Entities.length, 2231);
+      for (int block = 0; block < 13; block++) {
+        final int base = 0x1D400 + 0x34 * block;
+        for (int off = 0; off < 52; off++) {
+          final String want = off < 26
+              ? String.fromCharCode(0x41 + off)
+              : String.fromCharCode(0x61 + off - 26);
+          expect(quotaNfkdFold[base + off], want,
+              reason: 'block $block off $off');
+        }
+      }
+      expect(quotaNfkdFold[0x00AA], 'a');
+      expect(quotaNfkdFold[0x00BA], 'o');
+      for (final String name in <String>[
+        'Alpha;',
+        'Beta;',
+        'alpha;',
+        'beta;',
+        'epsilon;',
+        'kappa;',
+        'omicron;',
+        'rho;',
+        'omega;',
+        'Omega;',
+        'thetasym;',
+        'piv;',
+      ]) {
+        expect(quotaHtml5Entities.containsKey(name), isTrue, reason: name);
+      }
+    });
+
+    test('B5.2 数学 13 块 x 强形全降级', () {
+      String math(int base, String ascii) => String.fromCharCodes(ascii.runes
+          .map((int r) => base + (r >= 0x61 ? 26 + r - 0x61 : r - 0x41)));
+      int cases = 0;
+      for (int block = 0; block < 13; block++) {
+        final int base = 0x1D400 + 0x34 * block;
+        for (final String form in <String>[
+          '${math(base, 'sk')}-1234567890abcdef',
+          '${math(base, 'AKIA')}1234567890ABCDEF',
+          '${math(base, 'ghp')}_1234567890abcdef',
+          '${math(base, 'eyJ')}abcdefghij.abcdefghij.abcd',
+          '${math(base, 'Bearer')} abcdefghijklmnop',
+          '${math(base, 'password')}: hunter2x',
+          '${math(base, 'token')} is jtdupmne',
+        ]) {
+          final QuotaSnapshotView v =
+              one(<String, dynamic>{'account_ref': form});
+          cases++;
+          expect(v.status, QuotaDisplayStatus.degraded,
+              reason: 'block $block $form');
+        }
+      }
+      expect(cases, 13 * 7);
+    });
+
+    test('B5.2 序数符/希腊实体 x 强形与绑定全降级', () {
+      const List<String> values = <String>[
+        'xºxb-1234567890abcdef',
+        'tºken: abc12345xyz',
+        'passwºrd: hunter2x',
+        'Beªrer abcdefghijklmnop',
+        'ªKIA1234567890ABCDEF',
+        '&beta;earer abcdefghijklmnop',
+        '&Beta;earer abcdefghijklmnop',
+        '&Alpha;KIA1234567890ABCDEF',
+        's&kappa;-1234567890abcdef',
+        '&rho;assword: hunter2x',
+        't&omicron;ken: abc12345xyz',
+        'password: hunt&epsilon;r2x',
+        '&alpha;KIA1234567890ABCDEF',
+        's&epsilon;cret is hoolsi',
+        '&tau;oken: jtdupmne',
+        'passw&omicron;rd is hoolsi',
+      ];
+      for (final String value in values) {
+        final QuotaSnapshotView v =
+            one(<String, dynamic>{'account_ref': value});
+        expect(v.status, QuotaDisplayStatus.degraded, reason: value);
+        expect(v.accountText, '[redacted]', reason: value);
+      }
+    });
+
+    test('B5 novel hold-out 三族兄弟全降级, 描述形照显', () {
+      String math(int base, String ascii) => String.fromCharCodes(ascii.runes
+          .map((int r) => base + (r >= 0x61 ? 26 + r - 0x61 : r - 0x41)));
+      final List<String> bad = <String>[
+        '${math(0x1D670, 'password')} is hoolsi', // 等宽主体
+        '${math(0x1D670, 'fw')}_1234567890abcdef',
+        '&sopf;ecret: jtdupmne', // 实体主体
+        'secret-jtdupmne', // 纯字母段形
+        'token-hoolsi',
+        'passwordhoolsi', // 粘连形
+        'tokenqwertyuiop',
+        'key-jtdupmne', // 弱主体段形
+        'session is zxcvbnm', // 弱主体系词
+        'password hOoLsI', // 不规则大小写
+        'secret is ababab', // 周期重复
+        'token xyz', // 顺序字母短形
+      ];
+      for (final String value in bad) {
+        expect(one(<String, dynamic>{'account_ref': value}).status,
+            QuotaDisplayStatus.degraded,
+            reason: value);
+      }
+      for (final String ok in <String>[
+        'password getPolicyValue',
+        'secret iPhone',
+        'token YouTube',
+        'session-report',
+        'key-window',
+        'auth-manager',
+        'pass-guide',
+        '&copy; 2026 credits',
+        'β-radiation',
+      ]) {
+        expect(one(<String, dynamic>{'account_ref': ok}).status,
+            QuotaDisplayStatus.fresh,
+            reason: ok);
+      }
     });
   });
 

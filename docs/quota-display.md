@@ -31,6 +31,12 @@ reset_at/observed_at/age_hours)。本卡不重复实现 quota_sync 数据层,
 变体矩阵 `flutter-app/test/quota_display_test.dart` (fixture 按 #303
 形状构造, 真账号 UNKNOWN)。
 
+secret 筛查规范化层: 折叠表 `quota_fold_tables.dart` 由
+`flutter-app/tool/generate_quota_fold_tables.py` 按 Unicode NFKD
+全量 + HTML5 命名实体全集程序化生成 (审计 `--check` 缺口 0),
+不手写子集表; 显式绑定按路径分离判据 (赋值/JSON/冒号直接拦,
+系词/邻接/分段经不透明词形判定, 描述词放行)。
+
 ## 段A 官方接口核查表 (2026-12-18 ET 核, 只认官方出处)
 
 | 成员/provider | 官方额度/重置接口 | 判定 |

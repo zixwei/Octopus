@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'l10n.dart';
+import 'quota_fold_tables.dart';
 
 /// 卡4 (#m3anys 段B): 成员官方额度/重置紧凑显示 (纯逻辑, 可单测)。
 ///
@@ -195,12 +196,14 @@ final RegExp _secretShaped = RegExp(
   caseSensitive: false,
 );
 
-/// B4.3 单管线规范化 (筛查专用, 显示原文不改写), 镜像 #303
-/// _normalize/_screen_variants (head b97eb5b):
-/// 折叠 = 区间算术 (全角/数学字母块偏移/数学希腊/圈字/罗马数字/
-/// 上下标数字) + 生成表 (_latinFold/_modifierFold 由 Unicode
-/// NFKD 分解生成, _confusableFold 镜像 #303 同形表含 Cherokee,
-/// 1D33 修正为 G, 补 1D0B=K、β=b、γ=r);
+/// B4.3/B5.2 单管线规范化 (筛查专用, 显示原文不改写), 镜像
+/// #303 _normalize/_screen_variants (head b97eb5b):
+/// 折叠 = NFKD 全量生成表 quotaNfkdFold (tool/
+/// generate_quota_fold_tables.py 程序化生成, 审计缺口 0, 含
+/// 数学 13 块/等宽块/序数符/圈字/罗马/全角) + 数学希腊区间
+/// 算术 + _modifierFold + _confusableFold (镜像 #303 同形表
+/// 含 Cherokee, 补希腊符号变体/词尾 sigma); 命名实体 =
+/// HTML5 全集生成表 quotaHtml5Entities (diff 0, 含希腊族);
 /// 剥离 = Cf/Mn/Me 类别区间表 (_stripRanges, 二分查找);
 /// 解码固定点 (见 _decodeFixedPoint) 后重折叠; 变体 = 每种子
 /// plain/leet/强 leet 三形。禁逐变体打补丁: 新兄弟形由区间/
@@ -221,70 +224,16 @@ bool _isStrippedRune(int r) {
   return false;
 }
 
-const List<int> _mathLetterBlocks = <int>[
-  0x1D400,
-  0x1D434,
-  0x1D468,
-  0x1D49C,
-  0x1D4D0,
-  0x1D504,
-  0x1D538,
-  0x1D56C,
-  0x1D5A0,
-  0x1D5D4,
-  0x1D608,
-  0x1D63C,
-];
-const List<String> _romanFold = <String>[
-  'I',
-  'II',
-  'III',
-  'IV',
-  'V',
-  'VI',
-  'VII',
-  'VIII',
-  'IX',
-  'X',
-  'XI',
-  'XII',
-  'L',
-  'C',
-  'D',
-  'M',
-  'i',
-  'ii',
-  'iii',
-  'iv',
-  'v',
-  'vi',
-  'vii',
-  'viii',
-  'ix',
-  'x',
-  'xi',
-  'xii',
-  'l',
-  'c',
-  'd',
-  'm',
-];
 const String _greekCapitals = 'ΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡϴΣΤΥΦΧΨΩ';
 const String _greekSmalls = 'αβγδεζηθικλμνξοπρςστυφχψω';
 
 String? _foldRune(int r) {
-  if (r >= 0xFF01 && r <= 0xFF5E) return String.fromCharCode(r - 0xFEE0);
   if (r == 0x3000 || r == 0x00A0 || (r >= 0x2000 && r <= 0x200A)) {
     return ' ';
   }
-  // 数学字母 12 块 x 52 (块偏移算术; 保留字例外在 _modifierFold)。
-  for (final int base in _mathLetterBlocks) {
-    if (r >= base && r < base + 52) {
-      final int off = r - base;
-      return String.fromCharCode(off < 26 ? 0x41 + off : 0x61 + off - 26);
-    }
-  }
   // 数学希腊 5 块 x 58: 先折回希腊字母, 再走同形表 (β=b, γ=r)。
+  // (数学字母 13 块含等宽块、圈字、罗马数字、全角、序数符
+  // ª/º 均在 NFKD 全量生成表 quotaNfkdFold 内, B5.2。)
   if (r >= 0x1D6A8 && r <= 0x1D7CB) {
     final int off = (r - 0x1D6A8) % 58;
     if (off < 25) {
@@ -297,34 +246,7 @@ String? _foldRune(int r) {
     }
     return null;
   }
-  // 数学数字 5 块 x 10。
-  if (r >= 0x1D7CE && r <= 0x1D7FF) {
-    return String.fromCharCode(0x30 + (r - 0x1D7CE) % 10);
-  }
-  // 圈字/括号字区 2460-24EA (区间算术)。
-  if (r >= 0x2460 && r <= 0x2473) return '${r - 0x2460 + 1}';
-  if (r >= 0x2474 && r <= 0x2487) return '${r - 0x2474 + 1}';
-  if (r >= 0x2488 && r <= 0x249B) return '${r - 0x2488 + 1}.';
-  if (r >= 0x249C && r <= 0x24B5) {
-    return String.fromCharCode(0x61 + r - 0x249C);
-  }
-  if (r >= 0x24B6 && r <= 0x24CF) {
-    return String.fromCharCode(0x41 + r - 0x24B6);
-  }
-  if (r >= 0x24D0 && r <= 0x24E9) {
-    return String.fromCharCode(0x61 + r - 0x24D0);
-  }
-  if (r == 0x24EA) return '0';
-  // 罗马数字 2160-217F。
-  if (r >= 0x2160 && r <= 0x217F) return _romanFold[r - 0x2160];
-  // 上标/下标数字。
-  if (r >= 0x2070 && r <= 0x2079) {
-    return String.fromCharCode(0x30 + r - 0x2070);
-  }
-  if (r >= 0x2080 && r <= 0x2089) {
-    return String.fromCharCode(0x30 + r - 0x2080);
-  }
-  return _latinFold[r] ?? _modifierFold[r] ?? _confusableFold[r];
+  return quotaNfkdFold[r] ?? _modifierFold[r] ?? _confusableFold[r];
 }
 
 String _foldForScreen(String text) {
@@ -419,9 +341,15 @@ String _decodeOnce(String text, String? strategy) {
       final int v = int.parse(m.group(1)!);
       return v <= 0x10FFFF ? String.fromCharCode(v) : m.group(0)!;
     });
-    s = s.replaceAllMapped(RegExp(r'&([A-Za-z][A-Za-z0-9]{1,31});'), (Match m) {
-      final int? v = _namedEntities[m.group(1)];
-      return v == null ? m.group(0)! : String.fromCharCode(v);
+    // HTML5 命名实体全集 (quotaHtml5Entities, 生成表 diff 0):
+    // 最长匹配, 含希腊族与无分号旧形; 多字符值原样代入后折叠。
+    s = s.replaceAllMapped(RegExp(r'&[A-Za-z][A-Za-z0-9]{0,32};?'), (Match m) {
+      final String whole = m.group(0)!;
+      for (int len = whole.length - 1; len >= 2; len--) {
+        final String? v = quotaHtml5Entities[whole.substring(1, 1 + len)];
+        if (v != null) return v + whole.substring(1 + len);
+      }
+      return whole;
     });
     s = s.replaceAll('&amp;', '&');
     s = s.replaceAllMapped(RegExp(r'&amp(?![A-Za-z0-9=])'), (Match m) => '&');
@@ -657,6 +585,323 @@ bool _segmentValue(String seg, {bool weak = false}) {
       _vowelRatio(seg) <= 0.15;
 }
 
+/// B5.1 不透明纯字母值判定 (显式绑定路径专用): 按英语词形
+/// 结构判, 不查描述词表。描述性英语词 (banana/window/
+/// required/policy/authentication) 词形合规放行; 不透明值
+/// (jtdupmne/hoolsi/qwertyuiop/zxcvbnm/plokmijn/xqzvkw)
+/// 命中键盘序列/无元音核/非法辅音簇/顺序字母/重复形/
+/// 不规则大小写/词尾 -i 簇形。赋值/JSON/冒号路径不经此门
+/// (显式绑定直接拦, 见 _proseBindingHit); 值形门
+/// (_boundValue/_segmentValue) 只留给弱路径与数字形。
+bool _keyboardSequence(String w) {
+  if (w.length < 4) return false;
+  const List<String> rows = <String>[
+    'qwertyuiop',
+    'asdfghjkl',
+    'zxcvbnm',
+  ];
+  const List<String> cols = <String>[
+    'qaz',
+    'wsx',
+    'edc',
+    'rfv',
+    'tgb',
+    'yhn',
+    'ujm',
+    'ik',
+    'ol',
+    'p',
+  ];
+  final List<String> seqs = <String>[
+    for (final String row in rows) ...<String>[
+      row,
+      row.split('').reversed.join(),
+    ],
+    cols.join(),
+    cols.reversed.join(),
+    cols.map((String c) => c.split('').reversed.join()).join(),
+    cols.reversed.map((String c) => c.split('').reversed.join()).join(),
+  ];
+  return seqs.any((String seq) => seq.contains(w));
+}
+
+const Set<String> _legalOnsets = <String>{
+  'bl',
+  'br',
+  'cl',
+  'cr',
+  'dr',
+  'dw',
+  'fl',
+  'fr',
+  'gl',
+  'gr',
+  'kl',
+  'kr',
+  'pl',
+  'pr',
+  'tr',
+  'tw',
+  'sc',
+  'sk',
+  'sl',
+  'sm',
+  'sn',
+  'sp',
+  'st',
+  'sw',
+  'sh',
+  'ch',
+  'th',
+  'wh',
+  'ph',
+  'gh',
+  'kh',
+  'rh',
+  'qu',
+  'gu',
+  'gn',
+  'kn',
+  'wr',
+  'ps',
+  'pn',
+  'mn',
+  'chr',
+  'sch',
+  'scr',
+  'spl',
+  'spr',
+  'str',
+  'squ',
+  'thr',
+  'shr',
+  'scl',
+  'skl',
+};
+const Set<String> _legalCodas = <String>{
+  'ch',
+  'sh',
+  'th',
+  'ng',
+  'ck',
+  'nd',
+  'nt',
+  'nk',
+  'mp',
+  'ld',
+  'lt',
+  'lp',
+  'lk',
+  'lf',
+  'lm',
+  'ln',
+  'ls',
+  'lz',
+  'rd',
+  'rt',
+  'rk',
+  'rp',
+  'rm',
+  'rn',
+  'rl',
+  'rs',
+  'st',
+  'sk',
+  'sp',
+  'ft',
+  'pt',
+  'kt',
+  'ct',
+  'ps',
+  'ts',
+  'ks',
+  'ws',
+  'wn',
+  'nth',
+  'thm',
+  'ngth',
+  'ngths',
+  'xth',
+  'xths',
+  'lch',
+  'lsh',
+  'rch',
+  'rsh',
+  'mpt',
+  'nct',
+  'rst',
+  'lpt',
+  'rpt',
+  'skt',
+  'lfth',
+  'lfths',
+  'ngsts',
+  'rrh',
+  'lth',
+  'rth',
+  'mth',
+  'lths',
+  'rths',
+};
+
+bool _legalOnset(String c) =>
+    c.isEmpty || c.length == 1 || _legalOnsets.contains(c);
+bool _legalCoda(String c) =>
+    c.isEmpty || c.length == 1 || _legalCodas.contains(c);
+
+bool _opaqueWordPart(String part0) {
+  if (part0.length < 2) return false;
+  // 不规则大小写 (eIIQrXSFgJ/hOoLsI): 全大写/首大写/全小写
+  // 以外的多次大小写跳变是不透明形; CamelCase 描述复合词
+  // 由调用方先拆段逐段判。
+  final bool hasUpper = RegExp(r'[A-Z]').hasMatch(part0);
+  final bool hasLower = RegExp(r'[a-z]').hasMatch(part0);
+  if (hasUpper && hasLower) {
+    final bool capitalized = RegExp(r'^[A-Z][a-z]+$').hasMatch(part0);
+    if (!capitalized) return true;
+  }
+  final String w = part0.toLowerCase();
+  if (_keyboardSequence(w)) return true;
+  if (RegExp(r'q(?!u)').hasMatch(w)) return true;
+  if (w.length >= 3) {
+    bool up = true;
+    bool down = true;
+    for (int i = 0; i + 1 < w.length; i++) {
+      final int d = w.codeUnitAt(i + 1) - w.codeUnitAt(i);
+      if (d != 1) up = false;
+      if (d != -1) down = false;
+    }
+    if (up || down) return true;
+  }
+  if (RegExp(r'(.)\1\1').hasMatch(w)) return true;
+  // 元音核 (aeiou; y 在辅音后且不在元音前作元音核, rhythm)。
+  final List<List<int>> nuclei = <List<int>>[];
+  const String vowels = 'aeiou';
+  for (int i = 0; i < w.length; i++) {
+    final String ch = w[i];
+    final bool isVowel = vowels.contains(ch) ||
+        (ch == 'y' &&
+            i > 0 &&
+            !vowels.contains(w[i - 1]) &&
+            (i + 1 == w.length || !vowels.contains(w[i + 1])));
+    if (!isVowel) continue;
+    if (nuclei.isNotEmpty &&
+        i == nuclei.last.last + 1 &&
+        vowels.contains(ch) &&
+        vowels.contains(w[nuclei.last.last])) {
+      nuclei.last.add(i);
+    } else {
+      nuclei.add(<int>[i]);
+    }
+  }
+  if (nuclei.isEmpty) return true;
+  int prev = 0;
+  for (int n = 0; n <= nuclei.length; n++) {
+    final bool last = n == nuclei.length;
+    final String cluster =
+        last ? w.substring(prev) : w.substring(prev, nuclei[n].first);
+    if (cluster.length >= 6) return true;
+    if (n == 0 && !last) {
+      if (!_legalOnset(cluster)) return true;
+    } else if (last) {
+      if (!_legalCoda(cluster)) return true;
+    } else {
+      bool ok = false;
+      for (int i = 0; i <= cluster.length && !ok; i++) {
+        ok = _legalCoda(cluster.substring(0, i)) &&
+            _legalOnset(cluster.substring(i));
+      }
+      if (!ok) return true;
+    }
+    if (!last) prev = nuclei[n].last + 1;
+  }
+  // 词尾 -i 借词形: 带辅音簇/双元音才是不透明形 (hoolsi),
+  // safari/taxi/bikini 类规则词形放行。
+  if (w.endsWith('i') && w.length >= 5) {
+    final String before = w.substring(0, w.length - 1);
+    if (RegExp(r'[^aeiou]{2}$').hasMatch(before) ||
+        RegExp(r'[aeiou]{2}').hasMatch(w)) {
+      return true;
+    }
+  }
+  const Set<String> rareBigrams = <String>{
+    'jt',
+    'kd',
+    'xq',
+    'zv',
+    'km',
+    'jn',
+    'qw',
+    'zx',
+    'vj',
+    'jq',
+    'qz',
+    'xj',
+    'fv',
+    'sj',
+    'zj',
+    'cj',
+    'gj',
+    'fj',
+    'hj',
+    'kj',
+    'lj',
+    'mj',
+    'pj',
+    'rj',
+    'tj',
+    'wj',
+    'yj',
+    'bx',
+    'cx',
+    'dx',
+    'fx',
+    'gx',
+    'hx',
+    'jx',
+    'kx',
+    'mx',
+    'nx',
+    'px',
+    'rx',
+    'sx',
+    'tx',
+    'vx',
+    'wx',
+    'yx',
+  };
+  int bad = 0;
+  for (int i = 0; i + 1 < w.length; i++) {
+    if (rareBigrams.contains(w.substring(i, i + 2))) bad++;
+  }
+  return bad >= 2;
+}
+
+/// 纯字母/字母分隔值是否不透明: 先拆 CamelCase 与分隔段,
+/// 任一段不透明即整体不透明; 描述复合词逐段合规放行。
+bool _opaqueAlphaValue(String value0) {
+  final String value = value0.replaceAll(
+      RegExp(r'''^[.,;:!?"'()\[\]{}<>]+|[.,;:!?"'()\[\]{}<>]+$'''), '');
+  if (value.isEmpty || RegExp(r'\d').hasMatch(value)) return false;
+  final List<String> parts = value
+      .replaceAllMapped(RegExp(r'(?<=[a-z0-9])(?=[A-Z])'), (Match m) => ' ')
+      .replaceAllMapped(RegExp(r'(?<=[A-Z])(?=[A-Z][a-z])'), (Match m) => ' ')
+      .split(RegExp(r'[^A-Za-z]+'))
+      .where((String s) => s.isNotEmpty)
+      .toList();
+  if (parts.isEmpty) return false;
+  // 周期重复形 (ababab) 不是描述词。
+  final String joined = parts.join().toLowerCase();
+  for (int period = 1; period <= 3; period++) {
+    if (joined.length >= period * 3 &&
+        joined.length % period == 0 &&
+        joined == joined.substring(0, period) * (joined.length ~/ period)) {
+      return true;
+    }
+  }
+  return parts.any(_opaqueWordPart);
+}
+
 bool _placeholder(String value0) {
   final String value =
       value0.replaceAll(RegExp(r'''^[.,;:!?"']+|[.,;:!?"']+$'''), '');
@@ -712,7 +957,9 @@ bool _segmentBindingHit(String variant) {
             next.length >= 4) {
           return true;
         }
-        if (_segmentValue(next, weak: weak)) return true;
+        if (_segmentValue(next, weak: weak) || _opaqueAlphaValue(next)) {
+          return true;
+        }
       }
       continue;
     }
@@ -724,7 +971,9 @@ bool _segmentBindingHit(String variant) {
           rest.length >= (idx == 0 ? 2 : 4)) {
         return true;
       }
-      if (idx == 0 && rest.isNotEmpty && _segmentValue(rest)) {
+      if (idx == 0 &&
+          rest.isNotEmpty &&
+          (_segmentValue(rest) || _opaqueAlphaValue(rest))) {
         return true;
       }
     }
@@ -790,6 +1039,12 @@ final RegExp _copulaBinding = RegExp(
   caseSensitive: false,
 );
 
+final RegExp _dashBinding = RegExp(
+  '(?<![A-Za-z0-9])($_subjectAlt)'
+  r'[-_]([A-Za-z][A-Za-z0-9._~+/=-]{1,127})',
+  caseSensitive: false,
+);
+
 bool _proseBindingHit(String variant) {
   final String text = _joinCompoundSubjects(variant);
   for (final Match m in _assignBinding.allMatches(text)) {
@@ -798,14 +1053,32 @@ bool _proseBindingHit(String variant) {
   for (final Match m in _jsonBinding.allMatches(text)) {
     if (!_placeholder(m.group(2)!)) return true;
   }
+  // 分段显式绑定 (password-eIIQrXSFgJ): 分段层小写化会丢
+  // 不规则大小写信号, 在原文层按不透明判定补查; 描述段
+  // (secret-window/secret-window-12345678) 词形合规放行。
+  for (final Match m in _dashBinding.allMatches(text)) {
+    if (!_placeholder(m.group(2)!) && _opaqueAlphaValue(m.group(2)!)) {
+      return true;
+    }
+  }
   for (final Match m in _copulaBinding.allMatches(text)) {
     final String subject = m.group(1)!.toLowerCase();
+    final String separator = m.group(2)!;
     final String value = m.group(4)!;
     if (_placeholder(value)) continue;
+    final bool colon = separator.contains(':');
+    final bool explicit = m.group(3) != null ||
+        RegExp(r'[:\-—|]|\b(?:is|equals|was)\b', caseSensitive: false)
+            .hasMatch(separator);
     if (_strongSubjects.contains(subject)) {
-      final bool explicit = m.group(3) != null ||
-          RegExp(r'[:\-—|]|\b(?:is|equals|was)\b', caseSensitive: false)
-              .hasMatch(m.group(2)!);
+      // B5.1 路径分离: 冒号显式绑定非占位值直接拦 (与赋值/
+      // JSON 同口径); 系词/邻接/分段经不透明判定, 描述词
+      // 放行。数字形仍走值形门 + 邻接描述复合例外。
+      if (colon) return true;
+      if (_opaqueAlphaValue(value)) return true;
+      // 纯字母描述词已过不透明判定, 不再经旧元音比门
+      // (password strengths 类元音贫描述词照显)。
+      if (!RegExp(r'\d').hasMatch(value)) continue;
       final int digits = RegExp(r'\d').allMatches(value).length;
       if (_boundValue(value) &&
           (explicit ||
@@ -818,6 +1091,12 @@ bool _proseBindingHit(String variant) {
       if (RegExp(r'^\d+$').hasMatch(value) && value.length >= 4) {
         return true;
       }
+    } else if (colon && subject != 'auth' && subject != 'oauth') {
+      // 弱主体冒号显式绑定同拦 (session: zxcvbnm); auth:
+      // 绑定为 #303 同口径已知限制, 不在此扩。
+      return true;
+    } else if (_opaqueAlphaValue(value)) {
+      return true;
     }
   }
   return false;
@@ -976,93 +1255,6 @@ const List<int> _stripRanges = <int>[
   0xE0001, 0xE0001, 0xE0020, 0xE007F, 0xE0100, 0xE01EF,
 ];
 
-const Map<int, String> _latinFold = <int, String>{
-  0xC0: 'A', 0xC1: 'A', 0xC2: 'A', 0xC3: 'A', 0xC4: 'A', 0xC5: 'A',
-  0xC7: 'C', 0xC8: 'E', 0xC9: 'E', 0xCA: 'E', 0xCB: 'E', 0xCC: 'I',
-  0xCD: 'I', 0xCE: 'I', 0xCF: 'I', 0xD1: 'N', 0xD2: 'O', 0xD3: 'O',
-  0xD4: 'O', 0xD5: 'O', 0xD6: 'O', 0xD9: 'U', 0xDA: 'U', 0xDB: 'U',
-  0xDC: 'U', 0xDD: 'Y', 0xE0: 'a', 0xE1: 'a', 0xE2: 'a', 0xE3: 'a',
-  0xE4: 'a', 0xE5: 'a', 0xE7: 'c', 0xE8: 'e', 0xE9: 'e', 0xEA: 'e',
-  0xEB: 'e', 0xEC: 'i', 0xED: 'i', 0xEE: 'i', 0xEF: 'i', 0xF1: 'n',
-  0xF2: 'o', 0xF3: 'o', 0xF4: 'o', 0xF5: 'o', 0xF6: 'o', 0xF9: 'u',
-  0xFA: 'u', 0xFB: 'u', 0xFC: 'u', 0xFD: 'y', 0xFF: 'y', 0x100: 'A',
-  0x101: 'a', 0x102: 'A', 0x103: 'a', 0x104: 'A', 0x105: 'a', 0x106: 'C',
-  0x107: 'c', 0x108: 'C', 0x109: 'c', 0x10A: 'C', 0x10B: 'c', 0x10C: 'C',
-  0x10D: 'c', 0x10E: 'D', 0x10F: 'd', 0x112: 'E', 0x113: 'e', 0x114: 'E',
-  0x115: 'e', 0x116: 'E', 0x117: 'e', 0x118: 'E', 0x119: 'e', 0x11A: 'E',
-  0x11B: 'e', 0x11C: 'G', 0x11D: 'g', 0x11E: 'G', 0x11F: 'g', 0x120: 'G',
-  0x121: 'g', 0x122: 'G', 0x123: 'g', 0x124: 'H', 0x125: 'h', 0x128: 'I',
-  0x129: 'i', 0x12A: 'I', 0x12B: 'i', 0x12C: 'I', 0x12D: 'i', 0x12E: 'I',
-  0x12F: 'i', 0x130: 'I', 0x132: 'IJ', 0x133: 'ij', 0x134: 'J', 0x135: 'j',
-  0x136: 'K', 0x137: 'k', 0x139: 'L', 0x13A: 'l', 0x13B: 'L', 0x13C: 'l',
-  0x13D: 'L', 0x13E: 'l', 0x143: 'N', 0x144: 'n', 0x145: 'N', 0x146: 'n',
-  0x147: 'N', 0x148: 'n', 0x14C: 'O', 0x14D: 'o', 0x14E: 'O', 0x14F: 'o',
-  0x150: 'O', 0x151: 'o', 0x154: 'R', 0x155: 'r', 0x156: 'R', 0x157: 'r',
-  0x158: 'R', 0x159: 'r', 0x15A: 'S', 0x15B: 's', 0x15C: 'S', 0x15D: 's',
-  0x15E: 'S', 0x15F: 's', 0x160: 'S', 0x161: 's', 0x162: 'T', 0x163: 't',
-  0x164: 'T', 0x165: 't', 0x168: 'U', 0x169: 'u', 0x16A: 'U', 0x16B: 'u',
-  0x16C: 'U', 0x16D: 'u', 0x16E: 'U', 0x16F: 'u', 0x170: 'U', 0x171: 'u',
-  0x172: 'U', 0x173: 'u', 0x174: 'W', 0x175: 'w', 0x176: 'Y', 0x177: 'y',
-  0x178: 'Y', 0x179: 'Z', 0x17A: 'z', 0x17B: 'Z', 0x17C: 'z', 0x17D: 'Z',
-  0x17E: 'z', 0x17F: 's', 0x1A0: 'O', 0x1A1: 'o', 0x1AF: 'U', 0x1B0: 'u',
-  0x1C4: 'DZ', 0x1C5: 'Dz', 0x1C6: 'dz', 0x1C7: 'LJ', 0x1C8: 'Lj', 0x1C9: 'lj',
-  0x1CA: 'NJ', 0x1CB: 'Nj', 0x1CC: 'nj', 0x1CD: 'A', 0x1CE: 'a', 0x1CF: 'I',
-  0x1D0: 'i', 0x1D1: 'O', 0x1D2: 'o', 0x1D3: 'U', 0x1D4: 'u', 0x1D5: 'U',
-  0x1D6: 'u', 0x1D7: 'U', 0x1D8: 'u', 0x1D9: 'U', 0x1DA: 'u', 0x1DB: 'U',
-  0x1DC: 'u', 0x1DE: 'A', 0x1DF: 'a', 0x1E0: 'A', 0x1E1: 'a', 0x1E6: 'G',
-  0x1E7: 'g', 0x1E8: 'K', 0x1E9: 'k', 0x1EA: 'O', 0x1EB: 'o', 0x1EC: 'O',
-  0x1ED: 'o', 0x1F0: 'j', 0x1F1: 'DZ', 0x1F2: 'Dz', 0x1F3: 'dz', 0x1F4: 'G',
-  0x1F5: 'g', 0x1F8: 'N', 0x1F9: 'n', 0x1FA: 'A', 0x1FB: 'a', 0x200: 'A',
-  0x201: 'a', 0x202: 'A', 0x203: 'a', 0x204: 'E', 0x205: 'e', 0x206: 'E',
-  0x207: 'e', 0x208: 'I', 0x209: 'i', 0x20A: 'I', 0x20B: 'i', 0x20C: 'O',
-  0x20D: 'o', 0x20E: 'O', 0x20F: 'o', 0x210: 'R', 0x211: 'r', 0x212: 'R',
-  0x213: 'r', 0x214: 'U', 0x215: 'u', 0x216: 'U', 0x217: 'u', 0x218: 'S',
-  0x219: 's', 0x21A: 'T', 0x21B: 't', 0x21E: 'H', 0x21F: 'h', 0x226: 'A',
-  0x227: 'a', 0x228: 'E', 0x229: 'e', 0x22A: 'O', 0x22B: 'o', 0x22C: 'O',
-  0x22D: 'o', 0x22E: 'O', 0x22F: 'o', 0x230: 'O', 0x231: 'o', 0x232: 'Y',
-  0x233: 'y', 0x1E00: 'A', 0x1E01: 'a', 0x1E02: 'B', 0x1E03: 'b', 0x1E04: 'B',
-  0x1E05: 'b', 0x1E06: 'B', 0x1E07: 'b', 0x1E08: 'C', 0x1E09: 'c', 0x1E0A: 'D',
-  0x1E0B: 'd', 0x1E0C: 'D', 0x1E0D: 'd', 0x1E0E: 'D', 0x1E0F: 'd', 0x1E10: 'D',
-  0x1E11: 'd', 0x1E12: 'D', 0x1E13: 'd', 0x1E14: 'E', 0x1E15: 'e', 0x1E16: 'E',
-  0x1E17: 'e', 0x1E18: 'E', 0x1E19: 'e', 0x1E1A: 'E', 0x1E1B: 'e', 0x1E1C: 'E',
-  0x1E1D: 'e', 0x1E1E: 'F', 0x1E1F: 'f', 0x1E20: 'G', 0x1E21: 'g', 0x1E22: 'H',
-  0x1E23: 'h', 0x1E24: 'H', 0x1E25: 'h', 0x1E26: 'H', 0x1E27: 'h', 0x1E28: 'H',
-  0x1E29: 'h', 0x1E2A: 'H', 0x1E2B: 'h', 0x1E2C: 'I', 0x1E2D: 'i', 0x1E2E: 'I',
-  0x1E2F: 'i', 0x1E30: 'K', 0x1E31: 'k', 0x1E32: 'K', 0x1E33: 'k', 0x1E34: 'K',
-  0x1E35: 'k', 0x1E36: 'L', 0x1E37: 'l', 0x1E38: 'L', 0x1E39: 'l', 0x1E3A: 'L',
-  0x1E3B: 'l', 0x1E3C: 'L', 0x1E3D: 'l', 0x1E3E: 'M', 0x1E3F: 'm', 0x1E40: 'M',
-  0x1E41: 'm', 0x1E42: 'M', 0x1E43: 'm', 0x1E44: 'N', 0x1E45: 'n', 0x1E46: 'N',
-  0x1E47: 'n', 0x1E48: 'N', 0x1E49: 'n', 0x1E4A: 'N', 0x1E4B: 'n', 0x1E4C: 'O',
-  0x1E4D: 'o', 0x1E4E: 'O', 0x1E4F: 'o', 0x1E50: 'O', 0x1E51: 'o', 0x1E52: 'O',
-  0x1E53: 'o', 0x1E54: 'P', 0x1E55: 'p', 0x1E56: 'P', 0x1E57: 'p', 0x1E58: 'R',
-  0x1E59: 'r', 0x1E5A: 'R', 0x1E5B: 'r', 0x1E5C: 'R', 0x1E5D: 'r', 0x1E5E: 'R',
-  0x1E5F: 'r', 0x1E60: 'S', 0x1E61: 's', 0x1E62: 'S', 0x1E63: 's', 0x1E64: 'S',
-  0x1E65: 's', 0x1E66: 'S', 0x1E67: 's', 0x1E68: 'S', 0x1E69: 's', 0x1E6A: 'T',
-  0x1E6B: 't', 0x1E6C: 'T', 0x1E6D: 't', 0x1E6E: 'T', 0x1E6F: 't', 0x1E70: 'T',
-  0x1E71: 't', 0x1E72: 'U', 0x1E73: 'u', 0x1E74: 'U', 0x1E75: 'u', 0x1E76: 'U',
-  0x1E77: 'u', 0x1E78: 'U', 0x1E79: 'u', 0x1E7A: 'U', 0x1E7B: 'u', 0x1E7C: 'V',
-  0x1E7D: 'v', 0x1E7E: 'V', 0x1E7F: 'v', 0x1E80: 'W', 0x1E81: 'w', 0x1E82: 'W',
-  0x1E83: 'w', 0x1E84: 'W', 0x1E85: 'w', 0x1E86: 'W', 0x1E87: 'w', 0x1E88: 'W',
-  0x1E89: 'w', 0x1E8A: 'X', 0x1E8B: 'x', 0x1E8C: 'X', 0x1E8D: 'x', 0x1E8E: 'Y',
-  0x1E8F: 'y', 0x1E90: 'Z', 0x1E91: 'z', 0x1E92: 'Z', 0x1E93: 'z', 0x1E94: 'Z',
-  0x1E95: 'z', 0x1E96: 'h', 0x1E97: 't', 0x1E98: 'w', 0x1E99: 'y', 0x1E9B: 's',
-  0x1EA0: 'A', 0x1EA1: 'a', 0x1EA2: 'A', 0x1EA3: 'a', 0x1EA4: 'A', 0x1EA5: 'a',
-  0x1EA6: 'A', 0x1EA7: 'a', 0x1EA8: 'A', 0x1EA9: 'a', 0x1EAA: 'A', 0x1EAB: 'a',
-  0x1EAC: 'A', 0x1EAD: 'a', 0x1EAE: 'A', 0x1EAF: 'a', 0x1EB0: 'A', 0x1EB1: 'a',
-  0x1EB2: 'A', 0x1EB3: 'a', 0x1EB4: 'A', 0x1EB5: 'a', 0x1EB6: 'A', 0x1EB7: 'a',
-  0x1EB8: 'E', 0x1EB9: 'e', 0x1EBA: 'E', 0x1EBB: 'e', 0x1EBC: 'E', 0x1EBD: 'e',
-  0x1EBE: 'E', 0x1EBF: 'e', 0x1EC0: 'E', 0x1EC1: 'e', 0x1EC2: 'E', 0x1EC3: 'e',
-  0x1EC4: 'E', 0x1EC5: 'e', 0x1EC6: 'E', 0x1EC7: 'e', 0x1EC8: 'I', 0x1EC9: 'i',
-  0x1ECA: 'I', 0x1ECB: 'i', 0x1ECC: 'O', 0x1ECD: 'o', 0x1ECE: 'O', 0x1ECF: 'o',
-  0x1ED0: 'O', 0x1ED1: 'o', 0x1ED2: 'O', 0x1ED3: 'o', 0x1ED4: 'O', 0x1ED5: 'o',
-  0x1ED6: 'O', 0x1ED7: 'o', 0x1ED8: 'O', 0x1ED9: 'o', 0x1EDA: 'O', 0x1EDB: 'o',
-  0x1EDC: 'O', 0x1EDD: 'o', 0x1EDE: 'O', 0x1EDF: 'o', 0x1EE0: 'O', 0x1EE1: 'o',
-  0x1EE2: 'O', 0x1EE3: 'o', 0x1EE4: 'U', 0x1EE5: 'u', 0x1EE6: 'U', 0x1EE7: 'u',
-  0x1EE8: 'U', 0x1EE9: 'u', 0x1EEA: 'U', 0x1EEB: 'u', 0x1EEC: 'U', 0x1EED: 'u',
-  0x1EEE: 'U', 0x1EEF: 'u', 0x1EF0: 'U', 0x1EF1: 'u', 0x1EF2: 'Y', 0x1EF3: 'y',
-  0x1EF4: 'Y', 0x1EF5: 'y', 0x1EF6: 'Y', 0x1EF7: 'y', 0x1EF8: 'Y', 0x1EF9: 'y',
-};
-
 const Map<int, String> _modifierFold = <int, String>{
   0xB2: '2', 0xB3: '3', 0xB9: '1', 0x2B0: 'h', 0x2B2: 'j', 0x2B3: 'r',
   0x2B7: 'w', 0x2B8: 'y', 0x2D8: ' ', 0x2D9: ' ', 0x2DA: ' ', 0x2DB: ' ',
@@ -1145,105 +1337,12 @@ const Map<int, String> _confusableFold = <int, String>{
   0x13FC: 'Y', 0x13FD: 'Y', 0x13FE: 'Y', 0x13FF: 'Y', 0x1D00: 'A', 0x1D01: 'B',
   0x1D04: 'C', 0x1D05: 'D', 0x1D07: 'E', 0x1D0A: 'J', 0x1D0B: 'K', 0x1D0D: 'M',
   0x1D0F: 'O', 0x1D18: 'P', 0x1D1B: 'T', 0x1D1C: 'U', 0x1D20: 'V', 0x1D21: 'W',
-  0x1D22: 'Z', 0xA730: 'F', 0xA731: 'S', 0xA7AF: 'Q', 0xFB00: 'ff', 0xFB01: 'fi',
+  0x1D22: 'Z', 0x3C2: 'o', 0x3D1: 'o', 0x3D5: 'o', 0x3D6: 'w',
+  0x3F0: 'k', 0x3F1: 'p', 0x3F4: 'O', 0x3F5: 'e', 0x17F: 's',
+  0x1E9E: 'SS', 0xA730: 'F', 0xA731: 'S', 0xA7AF: 'Q', 0xFB00: 'ff', 0xFB01: 'fi',
   0xFB02: 'fl', 0xFB03: 'ffi', 0xFB04: 'ffl', 0xFB05: 'st', 0xFB06: 'st', 0xFF10: '0',
 };
 
-const Map<String, int> _namedEntities = <String, int>{
-  'AMP': 0x26, 'Aacute': 0xC1, 'Abreve': 0x102, 'Acirc': 0xC2, 'Afr': 0x1D504,
-  'Agrave': 0xC0, 'Amacr': 0x100, 'Aogon': 0x104, 'Aopf': 0x1D538, 'Aring': 0xC5,
-  'Ascr': 0x1D49C, 'Atilde': 0xC3, 'Auml': 0xC4, 'Bernoullis': 0x212C, 'Bfr': 0x1D505,
-  'Bopf': 0x1D539, 'Breve': 0x2D8, 'Bscr': 0x212C, 'Cacute': 0x106, 'CapitalDifferentialD': 0x2145,
-  'Cayleys': 0x212D, 'Ccaron': 0x10C, 'Ccedil': 0xC7, 'Ccirc': 0x108, 'Cdot': 0x10A,
-  'Cedilla': 0xB8, 'Cfr': 0x212D, 'Colone': 0x2A74, 'Copf': 0x2102, 'Cscr': 0x1D49E,
-  'DD': 0x2145, 'Dcaron': 0x10E, 'Dfr': 0x1D507, 'DiacriticalAcute': 0xB4, 'DiacriticalDot': 0x2D9,
-  'DiacriticalDoubleAcute': 0x2DD, 'DiacriticalGrave': 0x60, 'DiacriticalTilde': 0x2DC, 'DifferentialD': 0x2146, 'Dopf': 0x1D53B,
-  'Dot': 0xA8, 'DoubleDot': 0xA8, 'Dscr': 0x1D49F, 'Eacute': 0xC9, 'Ecaron': 0x11A,
-  'Ecirc': 0xCA, 'Edot': 0x116, 'Efr': 0x1D508, 'Egrave': 0xC8, 'Emacr': 0x112,
-  'Eogon': 0x118, 'Eopf': 0x1D53C, 'Equal': 0x2A75, 'Escr': 0x2130, 'Euml': 0xCB,
-  'ExponentialE': 0x2147, 'Ffr': 0x1D509, 'Fopf': 0x1D53D, 'Fouriertrf': 0x2131, 'Fscr': 0x2131,
-  'GT': 0x3E, 'Gbreve': 0x11E, 'Gcedil': 0x122, 'Gcirc': 0x11C, 'Gdot': 0x120,
-  'Gfr': 0x1D50A, 'Gopf': 0x1D53E, 'Gscr': 0x1D4A2, 'Hat': 0x5E, 'Hcirc': 0x124,
-  'Hfr': 0x210C, 'HilbertSpace': 0x210B, 'Hopf': 0x210D, 'Hscr': 0x210B, 'IJlig': 0x132,
-  'Iacute': 0xCD, 'Icirc': 0xCE, 'Idot': 0x130, 'Ifr': 0x2111, 'Igrave': 0xCC,
-  'Im': 0x2111, 'Imacr': 0x12A, 'ImaginaryI': 0x2148, 'Iogon': 0x12E, 'Iopf': 0x1D540,
-  'Iscr': 0x2110, 'Itilde': 0x128, 'Iuml': 0xCF, 'Jcirc': 0x134, 'Jfr': 0x1D50D,
-  'Jopf': 0x1D541, 'Jscr': 0x1D4A5, 'Kcedil': 0x136, 'Kfr': 0x1D50E, 'Kopf': 0x1D542,
-  'Kscr': 0x1D4A6, 'LT': 0x3C, 'Lacute': 0x139, 'Laplacetrf': 0x2112, 'Lcaron': 0x13D,
-  'Lcedil': 0x13B, 'Lfr': 0x1D50F, 'Lopf': 0x1D543, 'Lscr': 0x2112, 'MediumSpace': 0x205F,
-  'Mellintrf': 0x2133, 'Mfr': 0x1D510, 'Mopf': 0x1D544, 'Mscr': 0x2133, 'Nacute': 0x143,
-  'Ncaron': 0x147, 'Ncedil': 0x145, 'Nfr': 0x1D511, 'NonBreakingSpace': 0xA0, 'Nopf': 0x2115,
-  'NotEqual': 0x2260, 'NotGreater': 0x226F, 'NotLess': 0x226E, 'Nscr': 0x1D4A9, 'Ntilde': 0xD1,
-  'Oacute': 0xD3, 'Ocirc': 0xD4, 'Odblac': 0x150, 'Ofr': 0x1D512, 'Ograve': 0xD2,
-  'Omacr': 0x14C, 'Oopf': 0x1D546, 'Oscr': 0x1D4AA, 'Otilde': 0xD5, 'Ouml': 0xD6,
-  'OverBar': 0x203E, 'Pfr': 0x1D513, 'Poincareplane': 0x210C, 'Popf': 0x2119, 'Pscr': 0x1D4AB,
-  'QUOT': 0x22, 'Qfr': 0x1D514, 'Qopf': 0x211A, 'Qscr': 0x1D4AC, 'Racute': 0x154,
-  'Rcaron': 0x158, 'Rcedil': 0x156, 'Re': 0x211C, 'Rfr': 0x211C, 'Ropf': 0x211D,
-  'Rscr': 0x211B, 'Sacute': 0x15A, 'Scaron': 0x160, 'Scedil': 0x15E, 'Scirc': 0x15C,
-  'Sfr': 0x1D516, 'Sopf': 0x1D54A, 'Sscr': 0x1D4AE, 'TRADE': 0x2122, 'Tcaron': 0x164,
-  'Tcedil': 0x162, 'Tfr': 0x1D517, 'ThinSpace': 0x2009, 'Topf': 0x1D54B, 'Tscr': 0x1D4AF,
-  'Uacute': 0xDA, 'Ubreve': 0x16C, 'Ucirc': 0xDB, 'Udblac': 0x170, 'Ufr': 0x1D518,
-  'Ugrave': 0xD9, 'Umacr': 0x16A, 'UnderBar': 0x5F, 'Uogon': 0x172, 'Uopf': 0x1D54C,
-  'Uring': 0x16E, 'Uscr': 0x1D4B0, 'Utilde': 0x168, 'Uuml': 0xDC, 'VerticalLine': 0x7C,
-  'VeryThinSpace': 0x200A, 'Vfr': 0x1D519, 'Vopf': 0x1D54D, 'Vscr': 0x1D4B1, 'Wcirc': 0x174,
-  'Wfr': 0x1D51A, 'Wopf': 0x1D54E, 'Wscr': 0x1D4B2, 'Xfr': 0x1D51B, 'Xopf': 0x1D54F,
-  'Xscr': 0x1D4B3, 'Yacute': 0xDD, 'Ycirc': 0x176, 'Yfr': 0x1D51C, 'Yopf': 0x1D550,
-  'Yscr': 0x1D4B4, 'Yuml': 0x178, 'Zacute': 0x179, 'Zcaron': 0x17D, 'Zdot': 0x17B,
-  'Zfr': 0x2128, 'Zopf': 0x2124, 'Zscr': 0x1D4B5, 'aacute': 0xE1, 'abreve': 0x103,
-  'acirc': 0xE2, 'acute': 0xB4, 'afr': 0x1D51E, 'agrave': 0xE0, 'amacr': 0x101,
-  'amp': 0x26, 'angst': 0xC5, 'aogon': 0x105, 'aopf': 0x1D552, 'apos': 0x27,
-  'aring': 0xE5, 'ascr': 0x1D4B6, 'ast': 0x2A, 'atilde': 0xE3, 'auml': 0xE4,
-  'bernou': 0x212C, 'bfr': 0x1D51F, 'bopf': 0x1D553, 'breve': 0x2D8, 'bscr': 0x1D4B7,
-  'bsol': 0x5C, 'cacute': 0x107, 'ccaron': 0x10D, 'ccedil': 0xE7, 'ccirc': 0x109,
-  'cdot': 0x10B, 'cedil': 0xB8, 'cfr': 0x1D520, 'circledS': 0x24C8, 'colon': 0x3A,
-  'comma': 0x2C, 'commat': 0x40, 'complexes': 0x2102, 'copf': 0x1D554, 'cscr': 0x1D4B8,
-  'dblac': 0x2DD, 'dcaron': 0x10F, 'dd': 0x2146, 'dfr': 0x1D521, 'die': 0xA8,
-  'dollar': 0x24, 'dopf': 0x1D555, 'dot': 0x2D9, 'dscr': 0x1D4B9, 'eacute': 0xE9,
-  'ecaron': 0x11B, 'ecirc': 0xEA, 'edot': 0x117, 'ee': 0x2147, 'efr': 0x1D522,
-  'egrave': 0xE8, 'ell': 0x2113, 'emacr': 0x113, 'emsp': 0x2003, 'emsp13': 0x2004,
-  'emsp14': 0x2005, 'ensp': 0x2002, 'eogon': 0x119, 'eopf': 0x1D556, 'equals': 0x3D,
-  'escr': 0x212F, 'euml': 0xEB, 'excl': 0x21, 'expectation': 0x2130, 'exponentiale': 0x2147,
-  'ffilig': 0xFB03, 'fflig': 0xFB00, 'ffllig': 0xFB04, 'ffr': 0x1D523, 'filig': 0xFB01,
-  'fllig': 0xFB02, 'fopf': 0x1D557, 'fscr': 0x1D4BB, 'gacute': 0x1F5, 'gbreve': 0x11F,
-  'gcirc': 0x11D, 'gdot': 0x121, 'gfr': 0x1D524, 'gopf': 0x1D558, 'grave': 0x60,
-  'gscr': 0x210A, 'gt': 0x3E, 'hairsp': 0x200A, 'hamilt': 0x210B, 'hcirc': 0x125,
-  'hellip': 0x2026, 'hfr': 0x1D525, 'hopf': 0x1D559, 'hscr': 0x1D4BD, 'iacute': 0xED,
-  'icirc': 0xEE, 'ifr': 0x1D526, 'igrave': 0xEC, 'ii': 0x2148, 'ijlig': 0x133,
-  'imacr': 0x12B, 'image': 0x2111, 'imagline': 0x2110, 'imagpart': 0x2111, 'incare': 0x2105,
-  'integers': 0x2124, 'iogon': 0x12F, 'iopf': 0x1D55A, 'iscr': 0x1D4BE, 'itilde': 0x129,
-  'iuml': 0xEF, 'jcirc': 0x135, 'jfr': 0x1D527, 'jopf': 0x1D55B, 'jscr': 0x1D4BF,
-  'kcedil': 0x137, 'kfr': 0x1D528, 'kopf': 0x1D55C, 'kscr': 0x1D4C0, 'lacute': 0x13A,
-  'lagran': 0x2112, 'lbrace': 0x7B, 'lbrack': 0x5B, 'lcaron': 0x13E, 'lcedil': 0x13C,
-  'lcub': 0x7B, 'lfr': 0x1D529, 'lopf': 0x1D55D, 'lowbar': 0x5F, 'lpar': 0x28,
-  'lscr': 0x1D4C1, 'lsqb': 0x5B, 'lt': 0x3C, 'macr': 0xAF, 'mfr': 0x1D52A,
-  'midast': 0x2A, 'mldr': 0x2026, 'mopf': 0x1D55E, 'mscr': 0x1D4C2, 'nacute': 0x144,
-  'naturals': 0x2115, 'nbsp': 0xA0, 'ncaron': 0x148, 'ncedil': 0x146, 'ne': 0x2260,
-  'nfr': 0x1D52B, 'ngt': 0x226F, 'ngtr': 0x226F, 'nldr': 0x2025, 'nless': 0x226E,
-  'nlt': 0x226E, 'nopf': 0x1D55F, 'nscr': 0x1D4C3, 'ntilde': 0xF1, 'num': 0x23,
-  'numero': 0x2116, 'numsp': 0x2007, 'oS': 0x24C8, 'oacute': 0xF3, 'ocirc': 0xF4,
-  'odblac': 0x151, 'ofr': 0x1D52C, 'ogon': 0x2DB, 'ograve': 0xF2, 'oline': 0x203E,
-  'omacr': 0x14D, 'oopf': 0x1D560, 'order': 0x2134, 'orderof': 0x2134, 'ordf': 0xAA,
-  'ordm': 0xBA, 'oscr': 0x2134, 'otilde': 0xF5, 'ouml': 0xF6, 'percnt': 0x25,
-  'period': 0x2E, 'pfr': 0x1D52D, 'phmmat': 0x2133, 'planckh': 0x210E, 'plus': 0x2B,
-  'popf': 0x1D561, 'primes': 0x2119, 'pscr': 0x1D4C5, 'puncsp': 0x2008, 'qfr': 0x1D52E,
-  'qopf': 0x1D562, 'qscr': 0x1D4C6, 'quaternions': 0x210D, 'quest': 0x3F, 'quot': 0x22,
-  'racute': 0x155, 'rationals': 0x211A, 'rbrace': 0x7D, 'rbrack': 0x5D, 'rcaron': 0x159,
-  'rcedil': 0x157, 'rcub': 0x7D, 'real': 0x211C, 'realine': 0x211B, 'realpart': 0x211C,
-  'reals': 0x211D, 'rfr': 0x1D52F, 'ring': 0x2DA, 'ropf': 0x1D563, 'rpar': 0x29,
-  'rscr': 0x1D4C7, 'rsqb': 0x5D, 'sacute': 0x15B, 'scaron': 0x161, 'scedil': 0x15F,
-  'scirc': 0x15D, 'semi': 0x3B, 'sfr': 0x1D530, 'sol': 0x2F, 'sopf': 0x1D564,
-  'sscr': 0x1D4C8, 'strns': 0xAF, 'sup1': 0xB9, 'sup2': 0xB2, 'sup3': 0xB3,
-  'tcaron': 0x165, 'tcedil': 0x163, 'tfr': 0x1D531, 'thinsp': 0x2009, 'tilde': 0x2DC,
-  'topf': 0x1D565, 'trade': 0x2122, 'tscr': 0x1D4C9, 'uacute': 0xFA, 'ubreve': 0x16D,
-  'ucirc': 0xFB, 'udblac': 0x171, 'ufr': 0x1D532, 'ugrave': 0xF9, 'umacr': 0x16B,
-  'uml': 0xA8, 'uogon': 0x173, 'uopf': 0x1D566, 'uring': 0x16F, 'uscr': 0x1D4CA,
-  'utilde': 0x169, 'uuml': 0xFC, 'verbar': 0x7C, 'vert': 0x7C, 'vfr': 0x1D533,
-  'vopf': 0x1D567, 'vscr': 0x1D4CB, 'wcirc': 0x175, 'wfr': 0x1D534, 'wopf': 0x1D568,
-  'wscr': 0x1D4CC, 'xfr': 0x1D535, 'xopf': 0x1D569, 'xscr': 0x1D4CD, 'yacute': 0xFD,
-  'ycirc': 0x177, 'yfr': 0x1D536, 'yopf': 0x1D56A, 'yscr': 0x1D4CE, 'yuml': 0xFF,
-  'zacute': 0x17A, 'zcaron': 0x17E, 'zdot': 0x17C, 'zeetrf': 0x2128, 'zfr': 0x1D537,
-  'zopf': 0x1D56B, 'zscr': 0x1D4CF,
-};
 // dart format on
 
 String _safeText(Object? value) {
