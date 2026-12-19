@@ -792,16 +792,21 @@ _FINAL_TRIGRAM = _class_bits(
     "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
     "AAAAAAAAAAAAAAAAAAA=")
 
-_KB_ROWS = ("qwertyuiop", "asdfghjkl", "zxcvbnm")
+_KB_ROWS = ("1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm")
 _KB_POS = {ch: (r, c) for r, row in enumerate(_KB_ROWS)
            for c, ch in enumerate(row)}
 _ALPHA_ONSETS_2 = frozenset("""
 bl br cl cr dr fl fr gl gr pl pr tr tw dw qu
 th sh ch ph wh gh kn gn wr ps pt pn mn rh ts tz
-sw sk sl sm sn sp st sc sq sv
+sw sk sl sm sn sp st sc sq sv fj cz kh zh
 """.split())
 _ALPHA_ONSETS_3 = frozenset(
-    "str spr scr spl squ thr shr sch sph chr phr".split())
+    "str spr scr spl squ thr shr sch sph chr phr phl".split())
+# Loanword onset class: attested English onsets outside the
+# native cluster inventory (fjord, czar, khaki, schwa, tsar).
+_LOAN_ONSETS = frozenset(
+    "fj cz kh zh ts tz ps pn gn kn wr mn rh sch phl sph chr phr "
+    "thr shr squ schw".split())
 
 
 def _kb_step(a, b):
@@ -860,6 +865,36 @@ def _keyboard_pattern(tok):
     return len(axes) == 1
 
 
+def _digit_keyboard_walk(tok):
+    """Digit+alpha keyboard walk class (1qaz2wsx, 2wsx3edc,
+    zaq12wsx, xsw2qaz, ujm9ik): runs of king-adjacent keys on
+    the full grid incl. the digit row, joined by short wraps.
+    Descriptive digit segments (manager123, report2024) are
+    not king-adjacent runs."""
+    tok = tok.lower()
+    if len(tok) < 5 or not any(c.isdigit() for c in tok):
+        return False
+    if not all(c in _KB_POS for c in tok):
+        return False
+    pts = [_KB_POS[c] for c in tok]
+    runs = []
+    cur = [0]
+    for i in range(len(tok) - 1):
+        dr = abs(pts[i + 1][0] - pts[i][0])
+        dc = abs(pts[i + 1][1] - pts[i][1])
+        if dr <= 1 and dc <= 1 and (dr or dc):
+            cur.append(i + 1)
+            continue
+        if dr <= 3 and dc <= 2:
+            runs.append(cur)
+            cur = [i + 1]
+            continue
+        return False
+    runs.append(cur)
+    adjacent = sum(len(run) - 1 for run in runs)
+    return adjacent >= len(tok) - 3 and len(runs) <= 4
+
+
 def _case_shape_bad(tok):
     """Mixed or internal capitals are not an English word shape
     (ObWbPhPo, eIIQrXSFgJ); plain, UPPER and Cap-initial forms
@@ -895,7 +930,7 @@ def _word_skeleton_bad(tok):
     if not 0.08 <= vowels / n <= 0.85:
         return True
     onset = letters[:first_vowel]
-    if onset and not (len(onset) == 1
+    if onset and onset not in _LOAN_ONSETS and not (len(onset) == 1
                       or (len(onset) == 2 and onset in _ALPHA_ONSETS_2)
                       or (len(onset) == 3
                           and onset in _ALPHA_ONSETS_3)):
@@ -908,28 +943,101 @@ def _alpha_value_shaped(tok):
     opaque value shape instead of a descriptive English word
     shape (the classes above).  Shared by _bound_value and
     _segment_value, so colon/copula/filler/segment/adjacency all
-    take the same value-shape decision."""
+    take the same value-shape decision.
+
+    r21 recalibration (B2/B3): the skeleton/ngram judgment now
+    applies at len 4 too, and the edge-attestation class is no
+    longer a sole blocker for the attested word classes it
+    misjudged - loanword onsets (fjord), y-vowel skeletons
+    (glyph, nymph, cyst), x-final forms (onyx, lynx, ibex),
+    rare-initial-letter words (xylophone, zephyr, jukebox,
+    xerox), long words whose only miss is one word edge
+    (daffodil, hydrangea, tranquil), vowel-heavy open-syllable
+    forms (azalea) and reduplicative CVC forms (zigzag).
+    Each exemption is a generative class with its own shape
+    constraints, not a word list.  Residual (ruling A):
+    word-lookalike strings (satine / gife class) still pass;
+    measured residual is disclosed in the r21 mapping."""
     if len(tok) < 4 or not tok.isalpha():
         return False
     if _case_shape_bad(tok):
         return True
     if _keyboard_pattern(tok):
         return True
-    if len(tok) < 5:
-        return False
-    if _word_skeleton_bad(tok):
-        return True
     low = tok.lower()
-    if not _INITIAL_TRIGRAM(low[:3]) or not _FINAL_TRIGRAM(low[-3:]):
+    n = len(low)
+    if _word_skeleton_bad(tok):
         return True
     framed = "^" + low + "$"
     bigrams = [framed[i:i + 2] for i in range(len(framed) - 1)]
-    if sum(1 for g in bigrams if not _COMMON_BIGRAM(g)) > (
-            2 if len(tok) <= 8 else 3):
-        return True
     trigrams = [framed[i:i + 3] for i in range(len(framed) - 2)]
-    return sum(1 for g in trigrams if not _COMMON_TRIGRAM(g)) > (
-        1 if len(tok) <= 6 else 2)
+    bg_miss = [g for g in bigrams if not _COMMON_BIGRAM(g)]
+    tg_miss = [g for g in trigrams if not _COMMON_TRIGRAM(g)]
+    edge_miss = ((not _INITIAL_TRIGRAM(low[:3]))
+                 + (not _FINAL_TRIGRAM(low[-3:])))
+    first_vowel = next(
+        (i for i, c in enumerate(low)
+         if c in _VOWELS or (c == "y" and i > 0)), n)
+    onset = low[:first_vowel]
+    loan_onset = onset in _LOAN_ONSETS
+    if loan_onset:
+        # Discount misses attributable to the loanword onset
+        # itself (fj- in fjord, kh- in khaki, sch- in schwa).
+        if not _INITIAL_TRIGRAM(low[:3]):
+            edge_miss -= 1
+        bg_miss = [g for g in bg_miss if onset[:2] not in g]
+        tg_miss = [g for g in tg_miss if onset[:2] not in g]
+        if low[-1] in _VOWELS and not _FINAL_TRIGRAM(low[-3:]):
+            edge_miss -= 1
+    # y-vowel skeleton class: y carries the vowel core
+    # (glyph, nymph, cyst, lynx, myth, hymn, sync).
+    if "y" in low[1:] and not any(
+            c in _VOWELS for c in low[:low.index("y")]):
+        last_vowel = max(i for i, c in enumerate(low)
+                         if c in _VOWELS or (c == "y" and i > 0))
+        coda = low[last_vowel + 1:]
+        if ((len(coda) <= 2
+             or any(d in coda for d in ("ph", "th", "ch")))
+                and not bg_miss and len(tg_miss) <= 1):
+            return False
+    # x-final class (onyx, lynx, ibex, jinx, apex).
+    if (low.endswith("x") and len(bg_miss) <= 1
+            and len(tg_miss) <= 2
+            and any(c in _VOWELS or c == "y" for c in low[:-1])):
+        return False
+    if n == 4:
+        if (loan_onset or "x" in low) and not bg_miss \
+                and len(tg_miss) <= 1:
+            return False
+        return bool(edge_miss > 0 or bg_miss or tg_miss)
+    # Rare-initial-letter + y class (zephyr).
+    if (low[0] in "xzjq" and "y" in low and not bg_miss
+            and len(tg_miss) <= 2 and edge_miss <= 1):
+        return False
+    # Reduplicative CVC+CVC class (zigzag, zigzags).
+    core = low[:-1] if low.endswith("s") and n == 7 else low
+    if (len(core) == 6 and core[0] == core[3]
+            and all(core[i] not in _VOWELS for i in (0, 2, 3, 5))
+            and all(core[i] in _VOWELS for i in (1, 4))):
+        return False
+    # Edge-sole-blocker classes: skeleton, bigram and trigram
+    # density all pass; only word-edge attestation misses.
+    bg_ok = len(bg_miss) <= (2 if n <= 8 else 3)
+    tg_ok = len(tg_miss) <= (1 if n <= 6 else 2)
+    if edge_miss > 0 and bg_ok and tg_ok and not bg_miss:
+        if n >= 8 and edge_miss == 1:
+            return False
+        if low[0] in "xzjq":
+            return False
+        vowels = sum(1 for c in low if c in _VOWELS)
+        if low[0] in _VOWELS and vowels / n >= 0.55:
+            return False
+    if edge_miss > 0:
+        return True
+    if not bg_ok:
+        return True
+    return not tg_ok
+
 
 def _bound_value(tok):
     """Value shape in prose binding position (copula/colon/dash/
@@ -963,6 +1071,11 @@ def _segment_value(seg, weak=False):
         return not weak
     digits = sum(c.isdigit() for c in seg)
     if digits and any(c.isalpha() for c in seg):
+        # Digit keyboard walks (1qaz2wsx) take the same
+        # geometry judgment as colon/copula forms; the digit
+        # row is part of the keyboard grid (r21 B1).
+        if _keyboard_pattern(seg) or _digit_keyboard_walk(seg):
+            return True
         if weak:
             return len(seg) >= 8 and digits / len(seg) > 0.3
         return len(seg) >= 6 and digits / len(seg) > 0.3

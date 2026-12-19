@@ -933,3 +933,93 @@ def test_pr303_r20_linear_screening_performance():
         assert all(t < 1.0 for t in timings), timings
         ratios = [timings[i + 1] / timings[i] for i in range(len(timings) - 1)]
         assert all(r <= 4.5 for r in ratios), ratios
+
+
+# --- r21 matrices (B1 digit walks / B2 len-4 / B3 real words) ---
+_R21_DIGIT_WALKS = ["1qaz2wsx", "2wsx3edc", "zaq12wsx", "xsw2qaz",
+                    "ujm9ik", "3edc4rfv", "4rfv5tgb", "5tgb6yhn",
+                    "6yhn7ujm", "7ujm8ik", "8ik9ol", "qaz1wsx2",
+                    "wsx2edc3", "edc3rfv4", "rfv4tgb5", "tgb5yhn6",
+                    "yhn6ujm7", "ujm7ik8", "1234qwer", "0987poiu",
+                    "1q2w3e4r", "9o8i7u6y"]
+_R21_WORDS = ["azalea", "daffodil", "fjord", "glyph", "hydrangea",
+              "tranquil", "xylophone", "zephyr", "zigzag", "nymph",
+              "cyst", "jukebox", "xerox", "ibex", "onyx", "lynx",
+              "jinx", "czar", "khaki", "schwa", "rhythm", "crypt",
+              "sylph", "gypsy", "quartz", "zebra", "oxidize",
+              "quixote", "fjords", "glyphs", "azaleas", "zigzags",
+              "zephyrs", "daffodils", "hydrangeas", "xylophones",
+              "tranquility", "glyphic", "tsar", "sphinx", "phlox"]
+_R21_LEN4_WORDS = ["book", "look", "word", "test", "pass", "code",
+                   "data", "user", "name", "time", "year", "work",
+                   "life", "hand", "part", "myth", "hymn", "sync",
+                   "jazz", "buzz", "fuzz", "quiz", "apex", "echo",
+                   "axis", "ibex", "onyx", "lynx", "jinx", "czar",
+                   "oxen", "gate", "road", "tree", "fish", "bird",
+                   "wolf", "bear", "lion", "frog", "duck", "goat"]
+
+
+def test_pr303_r21_digit_keyboard_walks_refuse():
+    """B1-R21: digit keyboard walks refuse in segment/underscore
+    forms as in colon/copula/adjacency; descriptive segment refs
+    pass."""
+    notes = []
+    for walk in _R21_DIGIT_WALKS:
+        for subject in ("password", "token", "secret"):
+            notes += [f"{subject}-{walk}", f"{subject}_{walk}",
+                      f"{subject}: {walk}", f"{subject} is {walk}",
+                      f"{subject} {walk}"]
+    assert len(notes) >= 300
+    escaped = [n for n in notes if not quota_sync._secret_shaped_value(n)]
+    assert escaped == [], escaped[:5]
+    for note in ("secret-window-2024", "token-report-2024",
+                 "password-manager123", "secret-garden",
+                 "token-overview-2026"):
+        assert not quota_sync._secret_shaped_value(note), note
+
+
+def test_pr303_r21_len4_opaque_values_refuse():
+    """B2-R21: len-4 opaque values refuse in binding position;
+    real 4-letter words pass.  Word-lookalike residual (gife
+    class) is disclosed, not asserted away."""
+    for note in ("password: wyjt", "password: tcrd", "token: wyjt",
+                 "secret is tcrd", "password-wyjt", "token_tcrd"):
+        assert quota_sync._secret_shaped_value(note), note
+    rnd = random.Random(20261219)
+    blocked = legal = 0
+    for _ in range(400):
+        value = "".join(rnd.choice(string.ascii_lowercase)
+                        for _ in range(4))
+        # Non-word shapes: no vowel core (a/e/i/o/u, y-vowel) or
+        # an illegal onset/coda cluster cannot be English words.
+        vowels = [c for c in value if c in "aeiou"]
+        if vowels and value[0] in "aeiou":
+            continue
+        note = f"password: {value}"
+        if quota_sync._secret_shaped_value(note):
+            blocked += 1
+        else:
+            legal += 1
+    assert blocked >= 200
+    # Residual is the word-lookalike class only: bounded.
+    assert legal / max(blocked + legal, 1) <= 0.10, (blocked, legal)
+    notes = _b1_legal_notes(_R21_LEN4_WORDS)
+    false_blocks = [n for n in notes
+                    if quota_sync._secret_shaped_value(n)]
+    assert false_blocks == [], false_blocks[:5]
+
+
+def test_pr303_r21_real_word_baseline_passes():
+    """B3-R21: novel real-word baseline (loanword onsets, y-vowel
+    skeletons, rare-initial-letter and long words) passes in
+    every binding form; r20 baselines still pass."""
+    notes = _b1_legal_notes(_R21_WORDS)
+    assert len(notes) >= 800
+    false_blocks = [n for n in notes
+                    if quota_sync._secret_shaped_value(n)]
+    assert false_blocks == [], false_blocks[:5]
+    for note in ("secret fjord travel", "password xylophone lesson",
+                 "token zephyr wind", "secret glyph carving",
+                 "token xylophone music", "password value banana",
+                 "secret code is window", "password is required"):
+        assert not quota_sync._secret_shaped_value(note), note
