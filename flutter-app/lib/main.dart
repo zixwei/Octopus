@@ -37,6 +37,7 @@ import 'pages/skillpedia_page.dart';
 import 'pages/workspace_hubs.dart';
 import 'theme/app_theme.dart';
 import 'widgets/app_top_bar.dart';
+import 'widgets/nav_badge.dart';
 import 'widgets/password_field.dart';
 import 'widgets/window_controls.dart';
 import 'core/l10n.dart';
@@ -1197,7 +1198,10 @@ class _MainShellState extends ConsumerState<MainShell> {
   StreamSubscription<EventStreamStatus>? _statusSub;
   EventStreamStatus _status = EventStreamStatus.connecting;
   Timer? _approvalDebounce;
+  Timer? _badgeDebounce;
   int _pendingCount = 0;
+  int _unreadCount = 0;
+  int _taskCount = 0;
   Set<String>? _seenPending;
 
   final UpdateService _updates = UpdateService();
@@ -1249,6 +1253,7 @@ class _MainShellState extends ConsumerState<MainShell> {
     notificationNavTarget.addListener(_onNotificationNav);
     _connectStream();
     _refreshApprovals();
+    _refreshBadges();
     _updates.addListener(_onUpdateChanged);
     unawaited(_updates.check(autoDownload: appPrefs.value['autoUpdate'] == true));
     // 长开不重启也要查 (#jfkinx): 旧逻辑只在启动查一次, manifest
@@ -1272,6 +1277,7 @@ class _MainShellState extends ConsumerState<MainShell> {
     _updates.removeListener(_onUpdateChanged);
     _updateTimer?.cancel();
     _approvalDebounce?.cancel();
+    _badgeDebounce?.cancel();
     unawaited(_eventSub?.cancel());
     unawaited(_statusSub?.cancel());
     unawaited(_stream?.dispose());
@@ -1301,6 +1307,7 @@ class _MainShellState extends ConsumerState<MainShell> {
       _embeddedHubUrl = url;
       _connectStream();
       _refreshApprovals();
+      _refreshBadges();
     }
   }
 
@@ -1325,6 +1332,15 @@ class _MainShellState extends ConsumerState<MainShell> {
   }
 
   void _onEvent(HubEvent event) {
+    // 侧栏角标实时刷新: 未读随消息/群事件变, 待办随任务事件变。
+    if (event.type.startsWith('task.') ||
+        event.type.startsWith('group.') ||
+        event.type.startsWith('agent.') ||
+        event.type.startsWith('blackboard.') ||
+        event.type == 'resync') {
+      _badgeDebounce?.cancel();
+      _badgeDebounce = Timer(const Duration(milliseconds: 300), _refreshBadges);
+    }
     if (event.type.startsWith('approval.') || event.type == 'resync') {
       _approvalDebounce?.cancel();
       _approvalDebounce = Timer(const Duration(milliseconds: 300), () {
@@ -1361,6 +1377,28 @@ class _MainShellState extends ConsumerState<MainShell> {
       // 角标拉取失败: 保留旧值, 不弹错。
     }
   }
+
+  /// 侧栏角标计数: 工作台 = 未读总数 (/inbox/unread total),
+  /// 任务 = 未归档 submitted+working, 权限 = pending 审批
+  /// (见 _refreshApprovals)。拉取失败保留旧值, 不弹错。
+  Future<void> _refreshBadges() async {
+    final ApiClient api = ref.read(apiClientProvider);
+    try {
+      final Map<String, dynamic> unread = await api.getUnread();
+      if (mounted) setState(() => _unreadCount = unreadTotalCount(unread));
+    } catch (_) {}
+    try {
+      final List<TaskItem> tasks = await api.listTasks();
+      if (mounted) setState(() => _taskCount = activeTaskCount(tasks));
+    } catch (_) {}
+  }
+
+  int _badgeCountFor(int index) => switch (index) {
+        0 => _unreadCount,
+        1 => _taskCount,
+        _approvalsNavIndex => _pendingCount,
+        _ => 0,
+      };
 
   /// 只在应用最小化或挂后台时弹 (§4.13); "仅在空闲时通知" 按"窗口未聚焦"判定。
   Future<void> _notify(String title, String body, String payload) async {
@@ -1584,14 +1622,13 @@ class _MainShellState extends ConsumerState<MainShell> {
                       destinations: <NavigationRailDestination>[
                         for (int i = 0; i < _entries.length; i++)
                           NavigationRailDestination(
-                            icon: i == _approvalsNavIndex && _pendingCount > 0
-                                ? Badge(
-                                    backgroundColor: AppColors.accent,
-                                    textColor: Colors.white,
-                                    label: Text('$_pendingCount'),
-                                    child: _navIcon(_entries[i]),
-                                  )
-                                : _navIcon(_entries[i]),
+                            // 未读/待办/待批准: 图标右上角小标计数
+                            // (2026-12-19 用户定), 0 隐藏, 99+ 封顶,
+                            // 深色灰标 / 浅色红标 (见 NavCountBadge)。
+                            icon: NavCountBadge(
+                              count: _badgeCountFor(i),
+                              child: _navIcon(_entries[i]),
+                            ),
                             label: Text(_entries[i].label,
                                 maxLines: 1, overflow: TextOverflow.ellipsis),
                           ),
