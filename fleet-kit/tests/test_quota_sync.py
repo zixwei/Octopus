@@ -1398,3 +1398,124 @@ def test_pr303_r24_family_escape_rates_bounded():
             and not quota_sync._attested_short(v)]
         assert len(unattested_escapes) / len(doubled) <= 0.02, (
             seed, unattested_escapes[:5])
+
+
+# ---------------------------------------------------------------------------
+# PR #303 r25 repair: compound laundering siblings (legit3 prefix,
+# plural tail, legit+opaque+legit), cluster th-coda / y-nucleus /
+# 6-syllable, repeat n>=3 + coda, symbol generated/lowerdigit,
+# schmaltz/chalcopyrite/chlorine false blocks.  Generation
+# dimensions disjoint from legal baselines; stated seeds incl.
+# hold-out 20261225.
+# ---------------------------------------------------------------------------
+
+_R25_OPAQUE = ["noteraccs", "catracc", "sunracc", "racccat",
+               "shrefleth", "shrefleths", "brochroth", "flasquath",
+               "liflifliflif", "cescescesces"]
+_R25_WORDS = ["schmaltz", "chalcopyrite", "chlorine",
+              "kiwifruit", "homepage", "secretary", "tokenizer",
+              "notebook", "keyboard", "waterway", "dreamtime",
+              "quartzite", "magnetite", "fluorine", "bromine"]
+
+
+def test_pr303_r25_named_opaque_refuse_all_forms():
+    for value in _R25_OPAQUE:
+        for subject in ("password", "token", "secret"):
+            for form in _B1_FORMS.values():
+                note = form.format(s=subject, v=value)
+                assert quota_sync._secret_shaped_value(note), note
+    for note in ("password: xk9#mq2$vl8p", "token: ab1#cd2",
+                 "token: abcd1234#efgh"):
+        assert quota_sync._secret_shaped_value(note), note
+    for note in ("secret-window-2024", "report-2024-final",
+                 "password-manager123"):
+        assert not quota_sync._secret_shaped_value(note), note
+
+
+def test_pr303_r25_legal_baseline_bound_forms_pass():
+    # B4-R25: legal words pass in bound forms, not only
+    # standalone (schmaltz claim regression).
+    for word in _R25_WORDS:
+        assert not quota_sync._alpha_value_shaped(word), word
+        for note in (f"password is {word}", f"password-{word}",
+                     f"token code is {word}"):
+            assert not quota_sync._secret_shaped_value(note), note
+
+
+def test_pr303_r25_family_escape_rates_bounded():
+    """Six r25 families.  Compound escapes are the attested
+    opaque-part class (two descriptive words glued), split
+    out below; unattested-part escapes stay near zero."""
+    cons = "bcdfghjklmnpqrstvwxz"
+    onsets = ("bl br cl cr dr fl fr gl gr pl pr tr str spr scr "
+              "spl squ thr shr sch sph chr phr st sp sk sl sm "
+              "sn sw").split()
+    legit3 = "cat dog sun map top red big cup egg bat".split()
+    legit = "note cake home book page ball fish tree star".split()
+    bounds = {"legit3_opaque": 0.16, "legit_opaque": 0.15,
+              "opaque_legit": 0.17, "legit_opaque_legit": 0.10,
+              "plural_launder": 0.13, "cluster_th": 0.03,
+              "cluster2y_coda": 0.04, "cluster6": 0.02,
+              "triple_coda": 0.02, "quadruple": 0.02,
+              "symbol_gen": 0.02, "symbol_lowerdigit": 0.02}
+    for seed in (1, 20261225):
+        rnd = random.Random(seed)
+        opaque4 = [rnd.choice(cons) + rnd.choice("aeiou") + c + c
+                   for c in (rnd.choice(cons)
+                             for _ in range(2000))]
+        families = {
+            "legit3_opaque": [rnd.choice(legit3) + o
+                              for o in opaque4],
+            "legit_opaque": [rnd.choice(legit) + o
+                             for o in opaque4],
+            "opaque_legit": [o + rnd.choice(legit)
+                             for o in opaque4],
+            "legit_opaque_legit": [
+                rnd.choice(legit) + o + rnd.choice(legit)
+                for o in opaque4[:1000]],
+            "plural_launder": [rnd.choice(legit) + o + "s"
+                               for o in opaque4],
+            "cluster_th": [
+                "".join(rnd.choice(onsets) + rnd.choice("aeiou")
+                        for _ in range(2)) + "th"
+                for _ in range(2000)],
+            "cluster2y_coda": [
+                "".join(rnd.choice(onsets)
+                        + rnd.choice("aeiouy")
+                        for _ in range(2)) + rnd.choice("tsd")
+                for _ in range(2000)],
+            "cluster6": [
+                "".join(rnd.choice(onsets) + rnd.choice("aeiou")
+                        for _ in range(6))
+                for _ in range(1000)],
+            "triple_coda": [s * 3 + rnd.choice("tsd") for s in (
+                rnd.choice(cons) + rnd.choice("aeiou")
+                + rnd.choice(cons) for _ in range(1000))],
+            "quadruple": [s * 4 for s in (
+                rnd.choice(cons) + rnd.choice("aeiou")
+                + rnd.choice(cons) for _ in range(1000))],
+        }
+        for name, values in families.items():
+            escaped = [v for v in values
+                       if not quota_sync._alpha_value_shaped(v)]
+            assert len(escaped) / len(values) <= bounds[name], (
+                seed, name, len(escaped), escaped[:5])
+        # Symbol families judged by the joint predicate.
+        for name, alphabet in (
+                ("symbol_gen", string.ascii_letters),
+                ("symbol_lowerdigit", string.ascii_lowercase)):
+            values = []
+            for _ in range(1000):
+                parts = []
+                for _ in range(rnd.choice((2, 3))):
+                    seg = list("".join(
+                        rnd.choice(alphabet)
+                        for _ in range(rnd.choice((2, 3, 4)))))
+                    seg.insert(rnd.randrange(len(seg) + 1),
+                               rnd.choice(string.digits))
+                    parts.append("".join(seg))
+                values.append(rnd.choice("#$%@!-").join(parts))
+            escaped = [v for v in values if not
+                       quota_sync._symbol_segmented_shaped(v)]
+            assert len(escaped) / len(values) <= bounds[name], (
+                seed, name, len(escaped), escaped[:5])

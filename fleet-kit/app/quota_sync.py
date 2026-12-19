@@ -1674,23 +1674,30 @@ def _cluster_syllables(low):
     while i < len(low):
         onset = next((o for o in _CLUSTER_BY_FIRST.get(
             low[i], ()) if low.startswith(o, i)), None)
-        if onset is None:
-            # Final coda after >=2 cluster syllables.
-            if len(parts) >= 2 and len(low) - i <= 2 \
-                    and all(c not in _VOWELS for c in low[i:]):
+        j = i + len(onset) if onset else i
+        if onset is None or j >= len(low) \
+                or low[j] not in _VOWELS | {"y"}:
+            # Final coda after >=2 cluster syllables, incl.
+            # digraph codas the onset scan would otherwise
+            # consume (shrefle+th, brochro+th, shrefle+ths).
+            if len(parts) >= 2 and len(low) - i <= 3 \
+                    and all(c not in _VOWELS | {"y"}
+                            for c in low[i:]):
                 break
-            return None
-        j = i + len(onset)
-        if j >= len(low) or low[j] not in _VOWELS:
             return None
         parts.append((onset, low[j]))
         i = j + 1
-        if len(parts) > 5:
+        if len(parts) > 8:
             return None
-    return parts if 2 <= len(parts) <= 5 else None
+    return parts if 2 <= len(parts) <= 8 else None
 
 
 def _cluster_attested(parts):
+    # y-nucleus cluster syllables take the attested pair
+    # class of their i-equivalent (glyphic = gly+phic);
+    # unattested y pairs stay shaped (r25 CLUSTER2y).
+    parts = [(onset, "i" if vowel == "y" else vowel)
+             for onset, vowel in parts]
     # Attested class: every adjacent syllable pair attested.
     if len(parts) > 2:
         return all(_cluster_attested(parts[k:k + 2])
@@ -1731,12 +1738,12 @@ th sh ch ph wh gh kn gn wr ps pt pn mn rh ts tz
 sw sk sl sm sn sp st sc sq sv fj cz kh zh
 """.split())
 _ALPHA_ONSETS_3 = frozenset(
-    "str spr scr spl squ thr shr sch sph chr phr phl".split())
+    "str spr scr spl squ thr shr sch sph chr phr phl chl".split())
 # Loanword onset class: attested English onsets outside the
 # native cluster inventory (fjord, czar, khaki, schwa, tsar).
 _LOAN_ONSETS = frozenset(
     "fj cz kh zh ts tz ps pn gn kn wr mn rh sch phl sph chr phr "
-    "thr shr squ schw xr psh schm".split())
+    "thr shr squ schw xr psh schm chl schl".split())
 
 
 def _kb_step(a, b):
@@ -2015,12 +2022,26 @@ def _alpha_value_shaped(tok, _depth=0):
                 and tg_miss >= 2):
             return True
         return False
-    # Triple-repeat gate (cetcetcet, lifliflif): same
-    # syllable-class rule as the exact-repeat gate, extended
-    # to three repeats (r24: n==6 cap escaped at 8.9%).
-    if n in (9, 12) and low[:n // 3] * 3 == low:
-        unit = low[:n // 3]
-        shaped = True
+    # Repeat gate (cetcetcet, liflifliflif, cescescesces):
+    # same syllable repeated >=3 times, any count, optional
+    # 1-2 consonant coda (r25: triple-only cap let quadruple
+    # and triple+coda escape).  Compound/stem rescues do not
+    # launder a repeat (laundered flag below).
+    repeat_shaped = False
+    for unit_len in (3, 4):
+        if n < unit_len * 3:
+            continue
+        unit = low[:unit_len]
+        repeats = 0
+        while low[repeats * unit_len:
+                  (repeats + 1) * unit_len] == unit:
+            repeats += 1
+        rest = low[repeats * unit_len:]
+        if repeats >= 3 and len(rest) <= 2 and all(
+                c not in _VOWELS for c in rest):
+            repeat_shaped = True
+            shaped = True
+            break
     # Reduplicative CVC+CVC gate: no unconditional pass.
     if (n == 6 and low[0] == low[3]
             and low[1] in _VOWELS and low[4] in _VOWELS
@@ -2049,45 +2070,107 @@ def _alpha_value_shaped(tok, _depth=0):
     if (5 <= n <= 6 and common_miss >= 1 and edge_miss >= 1
             and any(c in _VOWELS for c in low)):
         shaped = True
-    laundered = False
-    if _depth == 0 and n >= 8:
-        # Compound laundering (r24): a descriptive part glued
-        # to a standalone-shaped part (note+cabb, sahh+page)
-        # has a clean whole-token density profile, so density
-        # alone passes it.  Parts are judged by the same
-        # shaped predicate as standalone tokens: if a split
-        # exists where one part is descriptive and the other
-        # is shaped on its own, the compound is shaped.
-        for i in range(4, n - 3):
-            if min(i, n - i) != 4:
-                continue
-            first, second = low[:i], low[i:]
-            def _descriptive(part):
-                if len(part) <= 4:
-                    return (_attested_short(part)
-                            and not _alpha_value_shaped(
-                                part, _depth + 1)) and not \
-                        _alpha_value_shaped(part, _depth + 1)
-                return (_quad_misses(part) == (0, 0)
+    laundered = repeat_shaped
+    if _depth == 0 and 7 <= n <= 24:
+        # Compound laundering (r24/r25): a descriptive part
+        # glued to a standalone-shaped part (note+cabb,
+        # sahh+page, cat+racc, note+racc+s plural tail,
+        # legit+opaque+legit) has a clean whole-token density
+        # profile, so density alone passes it.  Parts are
+        # judged by the same shaped predicate as standalone
+        # tokens at every split: any descriptive wrapping
+        # (short len-3 prefix, suffix, both sides, plural
+        # tail) around a shaped part is shaped.
+        def _descriptive(part, suffix=False):
+            if suffix and len(part) >= 5 and not \
+                    _INITIAL_TRIGRAM(part[:3]):
+                return False
+            if suffix and part[0] in _VOWELS:
+                # Vowel-initial suffix split is a syllable
+                # boundary (kiwifr+uit, homep+age,
+                # secr+etary), not a compound part.
+                return False
+            if len(part) >= 5 and not _FINAL_TRIGRAM(part[-3:]):
+                # Word-boundary ending; a clean-quad prefix
+                # of a longer word (secre-, kiwif-, homep-)
+                # is a syllable split, not a compound part.
+                return False
+            if len(part) <= 4:
+                return (_attested_short(part)
                         and not _alpha_value_shaped(
                             part, _depth + 1))
-            def _opaque_part(part):
-                # Standalone-shaped short part: doubled-final
-                # opaque class (cabb/racc/sahh) or a shaped
-                # len-4 part with attested quadgram misses.
-                if len(part) == 8 and part[:4] == part[4:]:
-                    part = part[:4]
-                return (len(part) == 4
-                        and _alpha_value_shaped(
-                            part, _depth + 1)
-                        and part[-1] == part[-2])
-            if (_descriptive(first) and _opaque_part(second)) \
-                    or (_descriptive(second)
-                        and _opaque_part(first)) \
-                    or (_opaque_part(first)
-                        and _opaque_part(second)):
-                shaped = True
-                laundered = True
+            return (_quad_misses(part) == (0, 0)
+                    and not _alpha_value_shaped(
+                        part, _depth + 1))
+        def _opaque_part(part, strong=False):
+            if len(part) == 8 and part[:4] == part[4:]:
+                part = part[:4]
+            if not 4 <= len(part) <= 6 \
+                    or part[0] in _VOWELS \
+                    or part[1] not in _VOWELS | {"y"}:
+                # Opaque parts are CVC-shaped (racc, sahh);
+                # consonant-cluster-initial splits are
+                # syllable boundaries inside descriptive
+                # words (coo+kbook, bra+cket, heal+thcheck).
+                # Opaque compound parts start with a
+                # consonant onset; vowel-initial splits are
+                # syllable boundaries inside descriptive
+                # words (kiw+ifruit, token+izer, hom+epage).
+                return False
+            if not _alpha_value_shaped(part, _depth + 1):
+                return False
+            common, attested = _quad_misses(part)
+            if strong:
+                # Opaque-prefix splits inside descriptive
+                # words (xyli+tol, chla+midia) carry only
+                # weak density evidence; a laundered opaque
+                # prefix is doubled-final or attested-miss
+                # heavy (racc+cat).
+                return (part[-1] == part[-2]
+                        or attested >= 2)
+            return part[-1] == part[-2] or attested >= 1
+        bases = [low]
+        if low.endswith("es") and n > 5:
+            bases.append(low[:-2])
+        if low.endswith("s") and n > 4:
+            bases.append(low[:-1])
+        for base in bases:
+            m = len(base)
+            if any(_descriptive(base[:i])
+                   and _descriptive(base[i:], suffix=True)
+                   for i in range(3, m - 2)):
+                # Descriptive compound (kiwi+fruits): a
+                # syllable-boundary split elsewhere does
+                # not launder it.
+                continue
+            for i in range(3, m - 2):
+                first, second = base[:i], base[i:]
+                if (_descriptive(first)
+                        and _opaque_part(second)
+                        and (len(first) >= 4
+                             or (len(second) == 4
+                                 and second[-1]
+                                 == second[-2]))) \
+                        or (_descriptive(second, suffix=True)
+                            and _opaque_part(first, strong=True)
+                        and (len(second) >= 4
+                             or len(first) == 4)) \
+                        or (_opaque_part(first)
+                            and _opaque_part(second)):
+                    shaped = True
+                    laundered = True
+                    break
+                # legit + opaque + legit
+                for j in range(i + 4, m - 2):
+                    if _descriptive(first) \
+                            and _opaque_part(base[i:j]) \
+                            and _descriptive(base[j:], suffix=True):
+                        shaped = True
+                        laundered = True
+                        break
+                if laundered:
+                    break
+            if laundered:
                 break
     if not shaped:
         return False
@@ -2104,9 +2187,11 @@ def _alpha_value_shaped(tok, _depth=0):
         stems.append(low[:-1])
     if low.endswith("ed") and n > 5 and low[-3] == low[-4]:
         stems.append(low[:-3])
-    if attested_miss <= 1 and any(
+    if not laundered and attested_miss <= 1 and any(
             not _alpha_value_shaped(stem, _depth + 1)
             for stem in stems if len(stem) >= 3):
+        # Plural/stem rescue never launders a compound or
+        # repeat shape (noteraccs, cescescesces, r25).
         return False
     # Exact-repeat reduplication (tomtom, dumdum, pompom):
     # the repeated syllable must be an attested short token
@@ -2125,12 +2210,21 @@ def _alpha_value_shaped(tok, _depth=0):
     # calcite): descriptive stem + -ite/-ine/-ane/-ene is a
     # derived descriptive form judged by its stem, like the
     # plural stems above (r24 quartzite false block).
-    for suffix in ("ite", "ine", "ane", "ene"):
+    for suffix in ("ite", "ine", "ane", "ene", "ical", "ic"):
         if low.endswith(suffix) and n - len(suffix) >= 4:
             stem = low[:-len(suffix)]
-            if (_quad_misses(stem) == (0, 0)
-                    and not _alpha_value_shaped(
-                        stem, _depth + 1)):
+            stem_common, stem_attested = _quad_misses(stem)
+            if suffix in ("ic", "ical") and (
+                    len(stem) < 5
+                    or _alpha_value_shaped(stem, _depth + 1)
+                    or stem_attested or stem_common > 1):
+                continue
+            if stem_attested == 0 and stem_common <= 3:
+                # Chemical stem class (chalcopyr- in
+                # chalcopyrite): attested quadgram profile
+                # with common misses from the stem junction;
+                # an unattested-profile stem (sahh-ite)
+                # stays shaped.
                 return False
     # Compounds of two descriptive parts (kiwifruit, homepage):
     # judged as a whole token first - junction quadgrams and
@@ -2187,33 +2281,71 @@ def _alpha_value_shaped(tok, _depth=0):
 
 
 def _symbol_segmented_shaped(tok):
-    """Symbol-segmented strong form (Xk9#mQ2$vL8p class, r24):
-    short alnum segments joined by symbols, judged jointly -
-    combined length, digit+case mix across segments.  A
-    descriptive hyphenated phrase (secret-window-2024) has
-    word segments and a year, no per-segment digit/case mix,
-    and passes."""
+    """Symbol-segmented strong form (Xk9#mQ2$vL8p class):
+    short alnum segments joined by symbols, judged jointly
+    across all segment shapes (r25: generated and
+    lowerdigit forms escaped the mixed-segment count).
+    A segment is opaque when it mixes digits with a short
+    or shaped alpha part (xk9, mq2, abcd1234); a segment
+    whose alpha part is a clean descriptive word
+    (manager123, window, 2024) is descriptive.  Shaped
+    when an opaque segment joins any other segment, or
+    when >=3 non-descriptive segments carry digits.
+    Descriptive hyphenated phrases (secret-window-2024,
+    report-2024-final) pass."""
     parts = [seg for seg in re.split(r"[^A-Za-z0-9]+", tok) if seg]
-    if len(parts) < 2 or len(parts) == 1:
+    if len(parts) < 2:
         return False
     joined = "".join(parts)
-    if len(joined) < 8:
-        return False
-    if max(len(seg) for seg in parts) > 6:
+    if len(joined) < 6:
         return False
     digits = sum(c.isdigit() for c in joined)
     if not digits:
         return False
-    mixed_segments = sum(
-        1 for seg in parts
-        if any(c.isdigit() for c in seg)
-        and any(c.isalpha() for c in seg))
+    def _descriptive_seg(seg):
+        alpha = "".join(c for c in seg if c.isalpha())
+        if seg.isdigit():
+            return True
+        if not alpha:
+            return False
+        if len(alpha) >= 4 and not _alpha_value_shaped(alpha) \
+                and _quad_misses(alpha.lower())[1] == 0:
+            return True
+        return (len(alpha) <= 4
+                and _attested_short(alpha.lower())
+                and not any(c.isdigit() for c in seg))
+    def _opaque_seg(seg):
+        alpha = "".join(c for c in seg if c.isalpha())
+        seg_digits = sum(c.isdigit() for c in seg)
+        if not alpha or not seg_digits:
+            return False
+        if len(alpha) <= 4:
+            return not _attested_short(alpha.lower())
+        return (_alpha_value_shaped(alpha)
+                and _quad_misses(alpha.lower())[1] >= 1)
+    opaque = sum(1 for seg in parts if _opaque_seg(seg))
+    mixed = sum(1 for seg in parts
+                if any(c.isdigit() for c in seg)
+                and any(c.isalpha() for c in seg))
     case_mix = (any(c.isupper() for c in joined)
                 and any(c.islower() for c in joined))
-    return mixed_segments >= 2 or (
-        case_mix and digits >= 2
-        and _entropy(joined) >= 3.0)
-
+    descriptive_present = any(
+        _descriptive_seg(seg)
+        and len([c for c in seg if c.isalpha()]) >= 4
+        for seg in parts)
+    if opaque and descriptive_present and opaque < 2:
+        # Descriptive phrase with one short digit segment
+        # (window-2o2a leet-folded year) is not a strong
+        # form; laundering needs a second opaque segment.
+        return False
+    if opaque and (mixed >= 2 or case_mix or digits >= 2
+                   or len(parts) >= 3 or len(joined) >= 7):
+        return True
+    if len(parts) >= 3 and not any(
+            _descriptive_seg(seg) for seg in parts) \
+            and _entropy(joined) >= 2.8:
+        return True
+    return False
 
 def _bound_value(tok):
     """Value shape in prose binding position (copula/colon/dash/
@@ -2232,8 +2364,9 @@ def _bound_value(tok):
         return len(tok) >= 4
     if _sequential_alpha(tok):
         return True
-    if len(tok) >= 8 and _vowel_ratio(tok) <= 0.15:
-        return True
+    # Alpha tokens take the single _alpha_value_shaped
+    # judgment; a separate vowel-ratio rule here blocked
+    # descriptive vowel-poor words (schmaltz, r25 B4).
     return _alpha_value_shaped(tok)
 
 
@@ -2261,8 +2394,6 @@ def _segment_value(seg, weak=False):
         return True
     if not seg.isalpha():
         return False
-    if len(seg) >= 10 and _vowel_ratio(seg) <= 0.15:
-        return True
     return _alpha_value_shaped(seg)
 
 
