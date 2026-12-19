@@ -876,7 +876,7 @@ def needs_you(tenant_id, limit=50):
 
     working_now = []
     open_tasks = []
-    for task in db.list_tasks(tenant_id=tenant_id):
+    for task in db.list_tasks(tenant_id=tenant_id, limit=None):
         task = _row_dict(task)
         if task.get("status") in gc.OPEN_STATUSES:
             open_tasks.append(task)

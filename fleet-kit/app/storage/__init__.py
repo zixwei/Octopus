@@ -483,6 +483,8 @@ CREATE INDEX IF NOT EXISTS idx_audit_actor_seq ON audit_log (actor, seq);
 CREATE INDEX IF NOT EXISTS idx_audit_actor_target_seq ON audit_log (actor, target, seq);
 -- list_messages (task_id = ? ORDER BY created_at), receipts by message_id
 CREATE INDEX IF NOT EXISTS idx_messages_task_created ON messages (task_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_messages_sender_task ON messages (sender_agent_id, task_id);
+CREATE INDEX IF NOT EXISTS idx_messages_recipient_task ON messages (recipient_agent_id, task_id);
 CREATE INDEX IF NOT EXISTS idx_messages_message_id ON messages (message_id);
 -- GET /tasks (tenant_id = ? ORDER BY created_at)
 CREATE INDEX IF NOT EXISTS idx_tasks_tenant_created ON tasks (tenant_id, created_at);
@@ -3410,7 +3412,7 @@ def delete_task(task_id):
         return True
 
 
-def list_tasks(tenant_id=None, group_id=None, participant_agent_id=None, project_id=None):
+def list_tasks(tenant_id=None, group_id=None, participant_agent_id=None, project_id=None, limit=200):
     with connect() as conn:
         conditions = []
         params = []
@@ -3434,11 +3436,26 @@ def list_tasks(tenant_id=None, group_id=None, participant_agent_id=None, project
             )
             params.extend([participant_agent_id] * 4)
         where = f" WHERE {' AND '.join(conditions)}" if conditions else ""
-        rows = conn.execute(
-            f"SELECT * FROM tasks{where} ORDER BY created_at",
-            tuple(params),
-        ).fetchall()
-    return [clean_surrogates_deep(dict(r)) for r in rows]
+        if limit is None:
+            rows = conn.execute(
+                f"SELECT * FROM tasks{where} ORDER BY created_at, rowid",
+                tuple(params),
+            ).fetchall()
+        else:
+            # Most recent N, still returned oldest-first (client order).
+            limit = max(1, min(int(limit), 1000))
+            rows = conn.execute(
+                f"SELECT * FROM (SELECT *, rowid AS _rowid FROM tasks{where} "
+                "ORDER BY created_at DESC, rowid DESC LIMIT ?) "
+                "ORDER BY created_at, _rowid",
+                tuple(params) + (limit,),
+            ).fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        d.pop("_rowid", None)
+        out.append(clean_surrogates_deep(d))
+    return out
 
 
 # --- Workflow v0.1 (workflow-spec-v0.1) ---
@@ -3933,6 +3950,249 @@ def list_group_chat_tasks(chat_id):
             (chat_id,),
         ).fetchall()
     return [dict(r) for r in rows]
+
+
+def list_group_chat_members_for(chat_ids):
+    if not chat_ids:
+        return []
+    ids = list(dict.fromkeys(chat_ids))
+    rows = []
+    with connect() as conn:
+        for i in range(0, len(ids), 400):
+            chunk = ids[i:i + 400]
+            placeholders = ",".join("?" for _ in chunk)
+            cur = conn.execute(
+                f"SELECT rowid AS _rowid, * FROM group_chat_members "
+                f"WHERE chat_id IN ({placeholders}) "
+                f"ORDER BY added_at, rowid",
+                chunk,
+            )
+            for row in cur.fetchall():
+                rows.append(dict(row))
+    rows.sort(
+        key=lambda r: (
+            r.get("added_at") is not None,
+            r.get("added_at"),
+            r["_rowid"],
+        )
+    )
+    for r in rows:
+        r.pop("_rowid", None)
+    return rows
+
+
+def list_group_chat_tasks_for(chat_ids):
+    if not chat_ids:
+        return []
+    ids = list(dict.fromkeys(chat_ids))
+    rows = []
+    with connect() as conn:
+        for i in range(0, len(ids), 400):
+            chunk = ids[i:i + 400]
+            placeholders = ",".join("?" for _ in chunk)
+            cur = conn.execute(
+                f"SELECT rowid AS _rowid, * FROM group_chat_tasks "
+                f"WHERE chat_id IN ({placeholders}) "
+                f"ORDER BY created_at, rowid",
+                chunk,
+            )
+            for row in cur.fetchall():
+                rows.append(dict(row))
+    rows.sort(
+        key=lambda r: (
+            r.get("created_at") is not None,
+            r.get("created_at"),
+            r["_rowid"],
+        )
+    )
+    for r in rows:
+        r.pop("_rowid", None)
+    return rows
+
+
+def get_agents_for(agent_ids):
+    if not agent_ids:
+        return {}
+    ids = list(dict.fromkeys(agent_ids))
+    result = {}
+    with connect() as conn:
+        for i in range(0, len(ids), 400):
+            chunk = ids[i:i + 400]
+            placeholders = ",".join("?" for _ in chunk)
+            cur = conn.execute(
+                f"SELECT * FROM agents WHERE agent_id IN ({placeholders})",
+                chunk,
+            )
+            for row in cur.fetchall():
+                d = dict(row)
+                result[d["agent_id"]] = d
+    return result
+
+
+def get_tasks_for(task_ids):
+    if not task_ids:
+        return {}
+    ids = list(dict.fromkeys(task_ids))
+    result = {}
+    with connect() as conn:
+        for i in range(0, len(ids), 400):
+            chunk = ids[i:i + 400]
+            placeholders = ",".join("?" for _ in chunk)
+            cur = conn.execute(
+                f"SELECT * FROM tasks WHERE task_id IN ({placeholders})",
+                chunk,
+            )
+            for row in cur.fetchall():
+                d = dict(row)
+                result[d["task_id"]] = clean_surrogates_deep(d)
+    return result
+
+
+def last_group_entries_for(chat_ids):
+    if not chat_ids:
+        return {}
+    ids = list(dict.fromkeys(chat_ids))
+    best = {}
+
+    with connect() as conn:
+        conn.execute("DROP TABLE IF EXISTS temp._last_entry_chat_ids")
+        conn.execute(
+            "CREATE TEMP TABLE _last_entry_chat_ids (chat_id PRIMARY KEY)"
+        )
+        conn.executemany(
+            "INSERT OR IGNORE INTO _last_entry_chat_ids (chat_id) VALUES (?)",
+            [(cid,) for cid in ids],
+        )
+
+        message_rows = conn.execute(
+            """
+            SELECT chat_id, created_at, sender_agent_id, text
+            FROM (
+                SELECT
+                    gm.chat_id AS chat_id,
+                    gm.created_at AS created_at,
+                    gm.sender_agent_id AS sender_agent_id,
+                    gm.text AS text,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY gm.chat_id
+                        ORDER BY gm.created_at DESC, gm.rowid DESC
+                    ) AS rn
+                FROM group_messages gm
+                JOIN temp._last_entry_chat_ids ci
+                  ON ci.chat_id = gm.chat_id
+            )
+            WHERE rn = 1
+            """
+        ).fetchall()
+
+        for row in message_rows:
+            d = dict(row)
+            entry = {
+                "kind": "message",
+                "created_at": d["created_at"],
+                "sender_agent_id": d["sender_agent_id"],
+                "text": d["text"],
+            }
+            key = (
+                d["created_at"] is not None,
+                d["created_at"],
+                0,
+            )
+            cid = d["chat_id"]
+            prev = best.get(cid)
+            if prev is None or key > prev[0]:
+                best[cid] = (key, entry)
+
+        reply_rows = conn.execute(
+            """
+            SELECT chat_id, created_at, agent_id, payload
+            FROM (
+                SELECT
+                    gct.chat_id AS chat_id,
+                    m.created_at AS created_at,
+                    t.agent_id AS agent_id,
+                    m.payload AS payload,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY gct.chat_id
+                        ORDER BY m.created_at DESC, gct.created_at DESC, gct.rowid DESC, m.rowid DESC
+                    ) AS rn
+                FROM messages m
+                JOIN group_chat_tasks gct
+                  ON gct.task_id = m.task_id
+                JOIN tasks t
+                  ON t.task_id = m.task_id
+                JOIN temp._last_entry_chat_ids ci
+                  ON ci.chat_id = gct.chat_id
+                WHERE m.sender_agent_id = t.agent_id
+            )
+            WHERE rn = 1
+            """
+        ).fetchall()
+
+        for row in reply_rows:
+            d = dict(row)
+            payload = _sanitize_nonfinite(clean_surrogates_deep(
+                loads_stored_json(d["payload"], {"_unparseable_payload": True})))
+            entry = {
+                "kind": "reply",
+                "created_at": d["created_at"],
+                "agent_id": d["agent_id"],
+                "payload": payload,
+            }
+            key = (
+                d["created_at"] is not None,
+                d["created_at"],
+                1,
+            )
+            cid = d["chat_id"]
+            prev = best.get(cid)
+            if prev is None or key > prev[0]:
+                best[cid] = (key, entry)
+
+        system_rows = conn.execute(
+            """
+            SELECT chat_id, updated_at, agent_id, status
+            FROM (
+                SELECT
+                    gct.chat_id AS chat_id,
+                    t.updated_at AS updated_at,
+                    t.agent_id AS agent_id,
+                    t.status AS status,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY gct.chat_id
+                        ORDER BY t.updated_at DESC, gct.created_at DESC, gct.rowid DESC, t.rowid DESC
+                    ) AS rn
+                FROM tasks t
+                JOIN group_chat_tasks gct
+                  ON gct.task_id = t.task_id
+                JOIN temp._last_entry_chat_ids ci
+                  ON ci.chat_id = gct.chat_id
+                WHERE t.status IN ('failed', 'cancelled')
+            )
+            WHERE rn = 1
+            """
+        ).fetchall()
+
+        for row in system_rows:
+            d = dict(row)
+            entry = {
+                "kind": "system",
+                "created_at": d["updated_at"],
+                "agent_id": d["agent_id"],
+                "status": d["status"],
+            }
+            key = (
+                d["updated_at"] is not None,
+                d["updated_at"],
+                2,
+            )
+            cid = d["chat_id"]
+            prev = best.get(cid)
+            if prev is None or key > prev[0]:
+                best[cid] = (key, entry)
+
+        conn.execute("DROP TABLE IF EXISTS temp._last_entry_chat_ids")
+    return {cid: value[1] for cid, value in best.items()}
 
 
 def find_open_group_chat_task(chat_id, agent_id):

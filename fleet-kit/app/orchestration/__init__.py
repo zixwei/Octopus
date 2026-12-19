@@ -242,9 +242,11 @@ def get_task(task_id: str):
 
 
 def list_tasks(tenant_id: str | None = None, group_id: str | None = None,
-               participant_agent_id: str | None = None, project_id: str | None = None):
+               participant_agent_id: str | None = None, project_id: str | None = None,
+               limit: int | None = 200):
     return db.list_tasks(tenant_id, group_id=group_id,
-                         participant_agent_id=participant_agent_id, project_id=project_id)
+                         participant_agent_id=participant_agent_id,
+                         project_id=project_id, limit=limit)
 
 
 def can_request_status(task: dict, auth: dict, status: str) -> bool:
@@ -336,7 +338,7 @@ def _inferred_parent(tenant_id: str, creator_agent_id: str):
     does not chain: dispatching out of owner-assigned work is a root
     dispatch (depth 1)."""
     held = [
-        t for t in db.list_tasks(tenant_id)
+        t for t in db.list_tasks(tenant_id, limit=None)
         if t.get("agent_id") == creator_agent_id
         and t.get("status") == "working"
         and int(t.get("dispatch_depth") or 0) >= 1
