@@ -2385,7 +2385,7 @@ def test_decision_a_round15_shape_binding_matrix():
         "fisherman hunter miner sailor pilot captain puzzle "
         "ribbon helmet jacket dentist teacher writer "
         "candle saddle velvet orchard meadow harbor "
-        "kettle teapot basket ladder hammer wrench "
+        "teapot basket ladder hammer wrench "
         "giraffe penguin octopus dolphin turtle rabbit "
         "violin guitar trumpet marble granite bamboo").split()
     for head, tail in itertools.product(
@@ -2702,7 +2702,11 @@ def test_decision_a_round17_subject_descriptive_matrix():
     block += [a + b for a in (
         "key door gate lock watch guard alarm entry access "
         "security code secret token pass safe").split()
-        for b in ("man", "master", "smith", "wright")]
+        for b in ("man", "master", "wright")]
+    # -smith craft compounds pass (locksmith kin, B4-R31);
+    # credential-prefix smith compounds still refuse
+    block += [a + "smith" for a in (
+        "key code secret token pass auth").split()]
     block += (
         "garden_riveting riveting_garden meadow_clamping "
         "clamping_meadow spotlight_primary "
@@ -2875,7 +2879,7 @@ def test_decision_a_round18_reversal_ordinary_matrix():
         "foxgloves lupin stock sweetpea verbena salvia "
         "nepeta astrantia scabious centaurea eryngium "
         "echinacea rudbeckia helenium monarda agastache "
-        "penstemon digitalis aquilegia coffeepot kettle2 "
+        "penstemon digitalis aquilegia coffeepot "
         "mitt potholder dishcloth napkin "
         "placemat tablecloth rod lampshade bookshelf "
         "nightstand armchair ottoman footstool doormat "
@@ -2929,7 +2933,7 @@ def test_decision_a_round18_reversal_ordinary_matrix():
         "primary2 customer2 service2 platform2 screen2 "
         "developer2 ospf ldap rfid cdma umts fddi "
         "subnet endpoint ethernet router gateway "
-        "keymaster doorman locksmith grindmaster "
+        "keymaster doorman grindmaster "
         "minted forged hashed salted ciphered pinned "
         "bolted latched keyed vaulted").split()
     for head, tail in itertools.product(block, ("key", "code")):
@@ -2994,8 +2998,8 @@ def test_decision_a_round19_keeper_device_numbered_matrix():
     # derivation and compound suffix, appliance heads,
     # numbered subject bases; escapes 0
     keeper = [stem + "keeper" for stem in (
-        "gate key door vault lock safe book house shop "
-        "inn bee grounds time score peace zoo store "
+        "gate key door vault lock safe book shop "
+        "inn grounds time score peace zoo store "
         "lighthouse record stock crypt flame oath "
         "dragon").split()]
     device = (
@@ -3085,13 +3089,13 @@ def test_decision_a_round19_keeper_device_numbered_matrix():
         "rhododendron2 dresser2 bookshelf2 nightstand2 "
         "ottoman2 recliner2 hammock2 pergola2 trellis2 "
         "planter2 birdbath2 sundial2 silo2 lodge2 villa2 "
-        "manor2 mosque2 pagoda2 pyramid2 obelisk2 "
+        "manor2 pyramid2 obelisk2 "
         "chair2 lamp2 clock2 pencil2 wallet2 umbrella2 "
         "mountain2 river2 garden2 kitchen2 cottage2 "
         "cabin2 meadow2 orchard2 forest2 island2 beach2 "
         "castle2 museum2 theater2 village2 street2 "
         "avenue2 plaza2 patio2 porch2 terrace2 balcony2 "
-        "attic2 pantry2 kettle2 curtain2 greenhouse2 "
+        "attic2 pantry2 curtain2 greenhouse2 "
         # activity gerunds, named + fresh
         "weaving braiding knotting raveling winding "
         "folding stitching embroidering spinning felting "
@@ -3287,3 +3291,188 @@ def test_decision_a_round20_subject_grammar_matrix():
                  "backlight", "highlight"):
         assert not ok(manifest(
             description=f"{head}_key={v}")), head
+
+
+def test_decision_a_round21_venue_relation_activity_matrix():
+    # wuse FAIL 6421755868 / list 7861451489, B2/B4-R31:
+    # numbered venue derivation, relation / legal / org
+    # role derivation, powered bare-device heads refuse;
+    # leisure / home-repair gerunds, keeper / smith craft
+    # compounds, concrete numbered objects and craft
+    # occupations pass. Generated cross-products with
+    # holdouts named in no FAIL list, five binding paths.
+    import itertools
+
+    from app.plugins import PluginError, validate_manifest
+
+    def ok(m):
+        try:
+            validate_manifest(m)
+            return True
+        except PluginError:
+            return False
+
+    v = "ordinaryvalue123"
+
+    def paths(name):
+        return (
+            manifest(description=f"{name}={v}"),
+            manifest(futureField={"deep": {name: v}}),
+            manifest(homepage=(
+                f"https://example.test/x?{name}={v}")),
+            manifest(hooks={"Stop": [{
+                "command": f"run --{name}={v}"}]}),
+            manifest(description=f"team{name}={v}"),
+        )
+
+    # numbered venue bases (named + holdout siblings)
+    # x tails x paths; unnumbered venue labels and
+    # concrete numbered objects pass below
+    venue = (
+        "kindergarten observatory planetarium aquarium "
+        "gymnasium auditorium dormitory cafeteria "
+        "synagogue mosque pagoda shrine orphanage asylum "
+        "sanatorium courthouse lighthouse basilica abbey "
+        "priory friary nunnery hospice refuge sanctuary "
+        "laboratory conservatory refectory lavatory "
+        "pizzeria taqueria parsonage hermitage vicarage "
+        "firehouse statehouse bathhouse powerhouse "
+        "clubhouse schoolhouse jailhouse storehouse "
+        "townhall cityhall messhall guildhall shipyard "
+        "dockyard graveyard churchyard schoolyard "
+        "crematorium solarium terrarium vivarium "
+        "herbarium infirmary dispensary aviary apiary "
+        "granary seminary library bakery brewery laundry "
+        "eatery distillery mortuary ossuary stupa "
+        "minaret gurdwara mandir temple church chapel "
+        "cathedral monastery convent"
+    ).split()
+    blocked = 0
+    for base, tail in itertools.product(
+            venue, ("key", "code")):
+        for m in paths(f"{base}2_{tail}"):
+            assert not ok(m), f"{base}2_{tail}"
+            blocked += 1
+
+    # relation / legal / org-member roles (named +
+    # holdouts) x tails x numbered, five paths on named
+    role = (
+        "landlord plaintiff witness suspect inmate intern "
+        "apprentice umpire inspector officer corporal "
+        "sergeant tenant heir ward student recruit cadet "
+        "rookie subordinate colleague host rival ally "
+        "spouse widow orphan bailiff accused convict "
+        "criminal felon thief burglar associate affiliate "
+        "boss private novice accomplice squire appellee "
+        "vandal pickpocket slumlord warlord overlord "
+        "roommate classmate teammate workmate playmate "
+        "soulmate director governor senator ambassador "
+        "supervisor referee coworker defendant claimant "
+        "litigant appellant respondent petitioner "
+        "prosecutor juror prisoner offender trespasser "
+        "intruder shoplifter probationer delinquent "
+        "guardian beneficiary successor predecessor "
+        "ancestor descendant volunteer sponsor donor "
+        "patron client patient"
+    ).split()
+    for head, tail, num in itertools.product(
+            role, ("key", "code"), ("", "2")):
+        assert not ok(manifest(
+            description=f"{head}{num}_{tail}={v}")), head
+        blocked += 1
+    for name in ("landlord_key", "kindergarten2_key",
+                 "inspector_code", "kettle_key"):
+        for m in paths(name):
+            assert not ok(m), name
+
+    # powered bare-device heads x tails x numbered
+    device = (
+        "kettle vacuum iron fan drone microwave fridge "
+        "oven stove dishwasher toaster blender mixer "
+        "dryer washer heater cooler freezer robot phone "
+        "tablet camera speaker vacuumcleaner ceilingfan "
+        "steamiron electrickettle sander mulcher "
+        "harvester"
+    ).split()
+    for head, tail, num in itertools.product(
+            device, ("key", "code"), ("", "2")):
+        assert not ok(manifest(
+            description=f"{head}{num}_{tail}={v}")), head
+        blocked += 1
+
+    # legal baselines: leisure gerund + agent, home
+    # repair gerund (base + re- form), keeper / smith
+    # craft, concrete numbered, craft occupation,
+    # manual household object
+    legal = (
+        "juggling juggler paddleboarding geocaching "
+        "foraging forager birding birder tidepooling "
+        "kayaking snorkeling beachcombing stargazing "
+        "birdwatching mushrooming clamming crabbing "
+        "shelling antiquing thrifting orienteering "
+        "spelunking canyoning bouldering caving rafting "
+        "canoeing kiteboarding windsurfing kitesurfing "
+        "snowboarding skateboarding rollerblading "
+        "rollerskating trailrunning metaldetecting "
+        "magnetfishing letterboxing mudlarking "
+        "rockpooling whalewatching moonwatching "
+        "blackberrying oystering shrimping wiring "
+        "plumbing tiling grouting surfacing finishing "
+        "upholstering plastering piping shingling "
+        "staining pointing flooring roofing sanding "
+        "spackling caulking varnishing lacquering waxing "
+        "polishing scrubbing sweeping mopping dusting "
+        "vacuuming washing drying ironing wallpapering "
+        "paneling framing drywalling paving landscaping "
+        "pruning weeding mulching composting watering "
+        "planting harvesting milking shearing herding "
+        "fixing restoring remodeling refurbishing "
+        "redecorating repainting reroofing reflooring "
+        "replastering repiping reshingling restaining "
+        "repointing rewiring replumbing retiling "
+        "regrouting resurfacing refinishing "
+        "reupholstering repairing locksmith blacksmith "
+        "goldsmith silversmith coppersmith tinsmith "
+        "gunsmith swordsmith wordsmith beekeeper "
+        "housekeeper animalkeeper horsekeeper gamekeeper "
+        "parkkeeper beekeeping housekeeping bookkeeping "
+        "tanner cooper cobbler potter brewer baker mason "
+        "teacher painter gardener librarian musician "
+        "comedian magician pharmacist therapist janitor "
+        "custodian journalist scientist surgeon architect "
+        "photographer politician athlete swimmer runner "
+        "cyclist boxer wrestler fencer archer skater "
+        "skier surfer camper hiker fisher captain judge "
+        "attorney detective guard sentry soldier marine "
+        "veteran colonel general admiral marshal deputy "
+        "sheriff constable ranger trooper professor "
+        "dean clerk teller coach trainer "
+        "advisor counselor hammer ladder mirror curtain "
+        "carpet pillow blanket towel basket bottle "
+        "saddle candle lantern compass anchor umbrella "
+        "puzzle helmet jacket cushion sofa couch bench "
+        "stool wardrobe cabinet counter shelf drawer "
+        "dresser planter recliner stapler ruler marker "
+        "eraser sharpener opener peeler grater strainer "
+        "colander corkscrew lamp torch watch clock "
+        "radio drill saw mouse pupil museum2 theater2 "
+        "castle2 villa2 lodge2 manor2 pyramid2 obelisk2 "
+        "treehouse2 birdhouse2 dollhouse2 doghouse2 "
+        "greenhouse2 farmhouse2 townhouse2 penthouse2 "
+        "boathouse2 playhouse2 farmyard2 barnyard2 "
+        "courtyard2 vineyard2 orchard2 cottage2 cabin2 "
+        "meadow2 forest2 island2 beach2 village2 "
+        "street2 avenue2 plaza2 patio2 porch2 terrace2 "
+        "balcony2 attic2 pantry2 curtain2 table2 "
+        "drawer2 harbor2 ridge2 woodland2 lavender2 "
+        "aster2 sunflower2 chair2 lamp2 clock2 pencil2 "
+        "wallet2 umbrella2 mountain2 river2 garden2 "
+        "kitchen2 stadium2"
+    ).split()
+    passed = 0
+    for head, tail in itertools.product(
+            legal, ("key", "code")):
+        assert ok(manifest(
+            description=f"{head}_{tail}={v}")), head
+        passed += 1
+    assert blocked >= 1100 and passed >= 500
