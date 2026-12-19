@@ -1712,7 +1712,11 @@ def _singular_candidates(head: str):
         # singular candidate still inherits (deans kin
         # are unrecorded heads and judge on dean).
         if head in _KNOWN_WORDS \
-                and head[:-1] not in _KNOWN_WORDS:
+                and head[:-1] not in _KNOWN_WORDS \
+                and (_prim_lex(head) in (
+                    3, 4, 5, 6, 13, 15, 17, 20, 27)
+                     or head in _DESCRIPTIVE_CONCEPTS
+                     - _OCCUPATION_CONCEPTS):
             return ()
         return (head[:-1],)
     return ()
@@ -5020,7 +5024,8 @@ def _s_final_whole_legal(word: str) -> bool:
     return word.endswith("s") and word in _KNOWN_WORDS \
         and (_prim_lex(word) in (3, 4, 5, 6, 13, 15, 17,
                                  20, 27)
-             or word in _DESCRIPTIVE_CONCEPTS) \
+             or word in _DESCRIPTIVE_CONCEPTS
+             - _OCCUPATION_CONCEPTS) \
         and not _bits(word) & _PRIM_AUTH
 
 
@@ -5109,6 +5114,10 @@ def _derivation_subject(word: str) -> bool:
     over a recorded / word-form base."""
     if word in _DERIVED_LEGAL:
         return False
+    _spelled = re.search(
+        r"(?:" + _SPELLED_NUMBER + r")$", word)
+    if _spelled and _spelled.start() >= 5:
+        return _derivation_subject(word[:_spelled.start()])
     if word.endswith("ly") and len(word) >= 5:
         if _manner_ly(word):
             return False
@@ -5191,6 +5200,12 @@ def _split_subject(word: str, depth: int) -> bool:
                     mod in _FUSED_PREFIXES
                     or mod in _DESCRIPTIVE_QUALIFIERS):
                 continue
+            if _tail_core(head) in ("key", "code") and (
+                    _s_final_whole_legal(mod)
+                    or (_bits(mod) & _PAYER_BIT
+                        and not mod.endswith(
+                            ("master", "ee")))):
+                continue
             if _tail_core(head) in (
                     "token", "secret", "password",
                     "credential", "auth", "apikey"):
@@ -5259,11 +5274,6 @@ def _legal_evidence(base: str) -> bool:
         return True
     bits = _bits(base)
     lex = _prim_lex(base)
-    if bits & _PAYER_BIT and not base.endswith(
-            ("master", "ee")):
-        return True
-    if _s_final_whole_legal(base):
-        return True
     if base.endswith("court") and len(base) > 5:
         return bool(bits & _PRIM_CONCRETE) \
             or _court_legal_mod(base[:-5])
@@ -5388,7 +5398,10 @@ def _legal_evidence(base: str) -> bool:
     # food / animal / substance / artifact primary senses
     # are the legal face, judged after the powered-device
     # and authority checks above.
-    if lex in (3, 5, 13, 15, 17, 20, 27) and not auth:
+    if lex in (3, 5, 13, 15, 17, 20, 27) and not auth \
+            and base not in _SUBJECT_QUALIFIERS \
+            and base not in _ACCESS_DOMAIN_STEMS \
+            and base not in _CORE_SUBJECTS:
         return True
     return False
 
@@ -5411,8 +5424,6 @@ def _semantic_base(word: str, depth: int = 0) -> bool:
         return False
     if word == "corps":
         return True
-    if _s_final_whole_legal(word.rstrip("0123456789")):
-        return False
     if _legal_evidence(word.rstrip("0123456789")):
         return False
     if word.endswith("ing") and not word.endswith("ling"):
@@ -5524,6 +5535,13 @@ def _semantic_subject_name(key: str) -> bool:
         segments = segments[:-1]
         if not segments:
             return False
+        if _tail in ("key", "code"):
+            _base = "".join(segments)
+            if _s_final_whole_legal(_base) or (
+                    _bits(_base) & _PAYER_BIT
+                    and not _base.endswith(
+                        ("master", "ee"))):
+                return False
     joined = "".join(segments)
     if _tail_core(joined) is not None:
         # Whole name is an iterated credential tail
@@ -5575,7 +5593,7 @@ def _semantic_legal_name(key: str) -> bool:
             # same base the separated form judges.
             m = re.fullmatch(
                 r"(.+?)" + t + r"([a-z0-9]*)", segments[0])
-            if m and len(m.group(1)) > 2 and (
+            if m and len(m.group(1)) >= 2 and (
                     not m.group(2)
                     or _is_numbering_segment(m.group(2))):
                 base = m.group(1)
@@ -5641,7 +5659,8 @@ def _semantic_legal_name(key: str) -> bool:
             numbered = True
             break
     if _s_final_whole_legal(base) or (
-            _bits(base) & _PAYER_BIT
+            not numbered
+            and _bits(base) & _PAYER_BIT
             and not base.endswith(("master", "ee"))):
         return True
     if numbered and _bits(base) & 140737488355328:
