@@ -408,28 +408,15 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
     }
     try {
       final ApiClient api = ref.read(apiClientProvider);
-      // 首屏走 /bootstrap 一次拿 agents+tasks; 分区为 null
-      // (服务端降级/旧 Hub) 时回退单端点, 不整包失败。
-      BootstrapSnapshot? boot;
-      try {
-        boot = await api.fetchBootstrap();
-      } catch (_) {
-        boot = null;
-      }
-      final List<Object> results = await Future.wait<Object>(<Future<Object>>[
-        boot?.agents != null
-            ? Future<List<Agent>>.value(boot!.agents)
-            : api.listAgents(),
-        boot?.tasks != null
-            ? Future<List<TaskItem>>.value(boot!.tasks)
-            : api.listTasks(),
-        api.listApprovals(),
-      ]);
+      // B4-R3: bootstrap 单次短超时探针与 listApprovals 并发
+      // (同一 Future.wait), 分区为 null 逐区回退单端点;
+      // Hub 不可达时批准列表与回退不被探针重试链拖住。
+      final AgentsHomeData home = await api.loadAgentsHome();
       if (!mounted) return;
       setState(() {
-        _agents = results[0] as List<Agent>;
-        _tasks = results[1] as List<TaskItem>;
-        _approvals = results[2] as List<Approval>;
+        _agents = home.agents;
+        _tasks = home.tasks;
+        _approvals = home.approvals;
         _loading = false;
         _error = null;
         _refreshTick++;
