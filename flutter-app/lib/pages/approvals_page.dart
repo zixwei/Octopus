@@ -25,7 +25,10 @@ enum _ApprovalFilter { all, pending, granted, denied }
 enum _MembersState { loading, loaded, failed }
 
 class ApprovalsPage extends ConsumerStatefulWidget {
-  const ApprovalsPage({super.key});
+  const ApprovalsPage({super.key, this.eventStream});
+
+  /// 测试注入假 SSE 流 (与 AgentsPage 同形); 为空时自建真流。
+  final EventStream? eventStream;
 
   @override
   ConsumerState<ApprovalsPage> createState() => _ApprovalsPageState();
@@ -85,13 +88,16 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
     _fallback.dispose();
     unawaited(_eventSubscription?.cancel());
     unawaited(_statusSubscription?.cancel());
-    unawaited(_eventStream?.dispose());
+    if (widget.eventStream == null) {
+      unawaited(_eventStream?.dispose());
+    }
     super.dispose();
   }
   void _startEventStream() {
-    final EventStream stream = EventStream(
-      authStore: ref.read(authStoreProvider),
-    );
+    final EventStream stream = widget.eventStream ??
+        EventStream(
+          authStore: ref.read(authStoreProvider),
+        );
     _eventStream = stream;
     _eventSubscription = stream.events.listen((HubEvent event) {
       if (event.type.startsWith('approval.') ||
@@ -109,6 +115,7 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
   }
 
   void _scheduleRefresh() {
+    ref.read(apiClientProvider).invalidateGetCache();
     _refreshDebounce?.cancel();
     _refreshDebounce = Timer(const Duration(milliseconds: 300), () {
       if (!mounted) return;
