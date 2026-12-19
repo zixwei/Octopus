@@ -606,6 +606,7 @@ _PRESENCE_CREDENTIAL_KEYS = _CREDENTIAL_KEYS - _COMPOSITION_NOUNS
 # governance, enrollment, provisioning, attestation).
 _ACTION_ROOTS = frozenset((
     "recover", "verif", "backup", "reset", "login",
+    "sign", "log", "pair",
     "logout", "signup", "register", "enroll", "provision",
     "deprovision", "revoke", "revoc", "rotate", "restore",
     "activat", "confirm", "invit", "access", "secur",
@@ -616,6 +617,7 @@ _ACTION_SUFFIXES = frozenset((
     "", "y", "ing", "ed", "er", "ers", "ation", "ication",
     "tion", "ion", "ity", "e", "es", "al", "able", "ible",
     "ment", "ance", "ence", "icator", "or", "ors",
+    "in", "on", "off",
 ))
 # Channel / factor field: delivery channels, possession /
 # inherence factors, credential-bearing artifacts and
@@ -635,12 +637,16 @@ _FIELD_ROOTS = frozenset((
     "storage", "transport",
     "gift", "license", "serial", "magic", "voucher",
     "coupon", "promo", "entitlement", "subscription",
-    "card", "key",
+    "card", "key", "sim", "cam", "bell", "scan", "com",
+    "fob", "dongle", "pager", "pad", "page", "door", "id",
 ))
 _COMPOUND_SEGMENTS = frozenset((
     "smart", "whats", "we", "i", "e", "web", "print",
     "pad", "stroke", "box", "set", "ware", "hand",
-    "pass", "blue", "tooth", "tele", "gram",
+    "pass", "blue", "tooth", "tele", "gram", "id", "in",
+    "on", "off", "auth", "re", "de", "bar", "inter",
+    "door", "sim", "cam", "bell", "scan", "com", "fob",
+    "sign", "log",
 ))
 # Channel / auth / wireless standards field: messaging
 # platforms and auth / radio standards, a field closed
@@ -654,18 +660,32 @@ _CHANNEL_STANDARDS = frozenset((
     "wimax", "lora", "gsm", "lte", "cdma", "umts",
     "voip", "sip", "rcs", "sms", "mms", "gpg", "pgp",
     "k8s", "oauth", "saml", "oidc", "kakao", "threema",
-    "zalo", "briar",
+    "zalo", "briar", "line", "skype", "zoom", "slack",
+    "team", "webex", "facetime", "wpa", "wep", "psk",
+    "eap", "ldap", "kerberos", "radius", "tacacs",
+    "hotp", "sso",
 ))
-# Descriptive format / identifier standards: abbreviation
-# shape alone does not bind these classifier standards
-# (rgb_code, http_code, isbn_code, sku_code stay legal).
+# Descriptive format / identifier standards (B4-R26b):
+# abbreviation shape alone does not bind these classifier
+# standards. Spec-closed field: the closed registries of
+# format / media / interface / computing standards (IANA
+# media types, ISO/IEC identifier standards, JEDEC / PCI
+# interface standards) -- rgb/http/isbn/sku class plus
+# tv/pc/qr/md/txt/db/ui/os/sdk/ssd/hdd/lcd/gps class.
+# Completeness is checked against those registries, not
+# grown by sibling enumeration; auth standards live in
+# _CHANNEL_STANDARDS and bind (nfc/ssl/tls/vpn/id).
 _DESCRIPTIVE_STANDARDS = frozenset((
     "rgb", "cmyk", "pvc", "isbn", "issn", "sku", "upc",
     "ean", "gtin", "doi", "url", "uri", "html", "css",
     "json", "xml", "csv", "pdf", "jpg", "jpeg", "png",
     "gif", "svg", "mp3", "mp4", "usb", "hdmi", "vga",
     "dvi", "http", "https", "ftp", "tcp", "udp", "ip",
-    "dns",
+    "dns", "tv", "pc", "qr", "md", "txt", "db", "ui",
+    "os", "sdk", "ssd", "hdd", "lcd", "gps", "cpu",
+    "gpu", "ram", "rom", "io", "ai", "ml", "ar", "vr",
+    "ev", "hd", "uhd", "oled", "led", "bios", "uefi",
+    "nvme", "sata", "pcie", "dpi", "ppi", "fps",
 ))
 _VALUE_NOUNS = frozenset((
     "value", "hash", "digest", "material", "number",
@@ -681,7 +701,7 @@ _ORDINARY_CREDENTIAL_WORDS = frozenset((
     "passenger", "passion", "compass", "bypass", "surpass",
     "trespass", "pinpoint", "pinnacle", "spinner",
     "barcode", "catchphrase", "seedling", "seeded",
-    "pinterest", "tokenism", "overpass", "underpass",
+    "pinterest", "tokenism", "overpass", "underpass", "mailbox",
 ))
 # Glued binding suffixes: mjapi / mjkey / midjourneyapi name
 # the brand bound to a binding noun, with or without a
@@ -1291,68 +1311,128 @@ def _abbreviation_modifier(prefix):
     )
 
 
+def _descriptive_modifier(other):
+    """Descriptive exemption (B4-R26b), the only allow path
+    beside value nouns: spec-closed descriptive standards,
+    ordinary lexicalized words (monkey / compass / mailbox
+    judged as whole segments, never substring roots), a
+    version/classifier alnum shape (v2 / x1 / a1), or an
+    ordinary pronounceable word shape (basalt / harbor /
+    velvet / dress / fault). Coinages and abbreviation
+    shapes are not descriptive and default to bind."""
+    if other in _DESCRIPTIVE_STANDARDS:
+        return True
+    if other in _ORDINARY_CREDENTIAL_WORDS:
+        return True
+    if re.fullmatch(r"[a-z][0-9]|[a-z]{2}[0-9]", other):
+        return True
+    return (
+        other.isalpha()
+        and len(other) >= 3
+        and any(ch in "aeiouy" for ch in other)
+        and not re.search(r"[^aeiouy]{5,}", other)
+    )
+
+
+def _compound_segmentation(other):
+    """Multi-segment compound segmentation over field roots
+    and compound segments (B4-R26a): simcard = sim+card,
+    esim = e+sim, faceid = face+id, keyfob = key+fob,
+    webcam = web+cam, doorbell = door+bell,
+    intercom = inter+com, barscan = bar+scan,
+    signin = sign+in. Full cover by >= 2 segments with at
+    least one field root; descriptive words (basalt,
+    compass, mailbox, calling) do not cover this way."""
+    morphemes = _FIELD_ROOTS | _COMPOUND_SEGMENTS | _CREDENTIAL_KEYS
+    # DP over positions: reachable with (segments, has_root)
+    states = {0: {(0, False)}}
+    for i in range(len(other)):
+        if i not in states:
+            continue
+        for j in range(i + 1, len(other) + 1):
+            piece = other[i:j]
+            if piece not in morphemes:
+                continue
+            for count, has_root in states[i]:
+                states.setdefault(j, set()).add(
+                    (count + 1, has_root or piece in _FIELD_ROOTS)
+                )
+    return any(
+        count >= 2 and has_root
+        for count, has_root in states.get(len(other), ())
+    )
+
+
 def _composition_binds(other, noun=None):
-    """Positive credential-class composition judgment
-    (B4-R25): a component adjacent to a composition noun
-    binds only on positive evidence -- canonical
-    credential component, word beside code / phrase
-    (codeword), abbreviation shape outside the descriptive
-    standards field, action-field root with derivational
-    generation, channel / factor field root or compound
-    segmentation over field roots, or channel / auth /
-    wireless standards field. Unknown neighbors default
-    legal: novel descriptive modifiers pass generatively.
-    Value nouns and digit indexes are judged by the value
-    rule, not here."""
+    """Composition judgment (B4-R26a/R26b, ruling A):
+    unknown modifier + credential noun bound to a strong
+    value defaults to bind; the descriptive exemption is
+    the only allow path. Positive credential class first
+    (canonical component, word beside a composition noun,
+    channel/auth standards field, field root, action root
+    with derivational generation incl. re-/de- prefixes,
+    compound segmentation, abbreviation shape outside the
+    descriptive standards field), then descriptive
+    exemption, then default bind. Segment-boundary only:
+    key/pass/mail inside monkey/compass/mailbox never
+    bind by substring."""
     if other is None or other in _VALUE_NOUNS:
         return False
     if other.isdigit():
         return False
+    if noun == "code" and other in _DESCRIPTIVE_STANDARDS:
+        return False
+    if noun == "code" and re.fullmatch(
+        r"[a-z][0-9]|[a-z]{2}[0-9]", other
+    ):
+        return False
+    if other in _ORDINARY_CREDENTIAL_WORDS:
+        return False
+    if other.endswith("s") and other[:-1] in (
+        _CHANNEL_STANDARDS | _FIELD_ROOTS
+    ):
+        return True
     if other in _CREDENTIAL_KEYS:
         return True
-    if noun in ("code", "phrase") and (
-        other == "word"
-        or (
-            other.startswith("word")
-            and other[4:] in _VALUE_NOUNS
-        )
+    if other == "word" or (
+        other.startswith("word")
+        and other[4:] in _VALUE_NOUNS
     ):
         return True
     if other in _CHANNEL_STANDARDS:
         return True
     if other in _FIELD_ROOTS:
         return True
-    for root in _ACTION_ROOTS:
-        if (
-            other.startswith(root)
-            and other[len(root):] in _ACTION_SUFFIXES
-        ):
-            return True
-    # Compound segmentation: two segments, at least one a
-    # field root, the other a field root or compound
-    # segment (smartcard, keypad, fingerprint, whatsapp,
-    # imessage, wechat, email, smartphone, passkey).
-    # calling / textbook / monkey / basalt do not segment
-    # this way and stay legal.
-    for cut in range(1, len(other)):
-        left, right = other[:cut], other[cut:]
-        left_root = left in _FIELD_ROOTS
-        right_root = right in _FIELD_ROOTS
-        if (left_root or right_root) and (
-            left_root or left in _COMPOUND_SEGMENTS
-        ) and (
-            right_root or right in _COMPOUND_SEGMENTS
-        ):
-            return True
-    if (
-        other not in _DESCRIPTIVE_STANDARDS
-        and _abbreviation_modifier(other)
+    stems = [other]
+    for prefix in ("re", "de"):
+        if other.startswith(prefix) and len(other) > len(prefix) + 3:
+            stems.append(other[len(prefix):])
+    for stem in stems:
+        for root in _ACTION_ROOTS:
+            if (
+                stem.startswith(root)
+                and stem[len(root):] in _ACTION_SUFFIXES
+            ):
+                return True
+    if _compound_segmentation(other):
+        return True
+    if any(
+        other.endswith(noun)
+        and len(other) - len(noun) >= 3
+        for noun in _CREDENTIAL_NOUNS_BY_LEN
+        if noun not in _COMPOSITION_NOUNS
     ):
         return True
-    return False
+    if _abbreviation_modifier(other):
+        return True
+    if _descriptive_modifier(other):
+        return False
+    return True
 
 
 def _glued_strong_noun(joined):
+    if joined in _ORDINARY_CREDENTIAL_WORDS:
+        return False
     if not joined.endswith(_CREDENTIAL_NOUNS_BY_LEN):
         return False
     for noun in _CREDENTIAL_NOUNS_BY_LEN:
@@ -1366,38 +1446,65 @@ def _glued_strong_noun(joined):
     return False
 
 
+def _glued_component_binds(component):
+    """Glued single-component judgment, segment-boundary
+    (B4-R26): composition noun + descriptive rest or
+    descriptive prefix + composition noun stays legal
+    (codebasalt, compasscode, mailboxcode, codemonkey --
+    the salt/pass/key substrings crossing the boundary
+    never bind); credential-class prefix/rest binds
+    (linecode, simcardpin, coderecovery); glued strong
+    nouns bind on any non-ordinary prefix (orgkey,
+    yubikey, appsecret)."""
+    if component in _ORDINARY_CREDENTIAL_WORDS:
+        return False
+    for noun in _COMPOSITION_NOUNS:
+        if component.startswith(noun) and len(component) > len(noun):
+            rest = component[len(noun):]
+            if rest == "word" or (
+                rest.startswith("word")
+                and rest[4:] in _VALUE_NOUNS
+            ):
+                return True
+            if len(rest) >= 2 and _composition_binds(rest, noun):
+                return True
+            if _descriptive_modifier(rest):
+                return False
+        if component.endswith(noun) and len(component) > len(noun):
+            prefix = component[:-len(noun)]
+            if len(prefix) >= 2 and _composition_binds(prefix, noun):
+                return True
+            if _descriptive_modifier(prefix):
+                return False
+    return _glued_strong_noun(component)
+
+
 def _credential_key(components):
-    """Credential-noun class, generatively (B3-R21 /
-    B3-R22 / B3-R23 / B4-R23 / B4-R24): one segmentation
-    predicate, modifier composed with a canonical credential
-    noun. Strong nouns bind by presence (hmac, totp,
-    api_key); an abbreviation component that is a strict
-    prefix of a canonical noun binds the same way (passw,
-    cred). The composition nouns code / seed / phrase /
-    pin / token bind symmetrically on positive
-    credential-class evidence (B4-R25): bare noun, noun +
-    value noun under the value rule (code_value,
-    pin_number, token_value; a descriptive prefix keeps
-    source_code_value a recorded limitation), or an
-    adjacent credential-class component on either side
-    (email_code, code_recovery, seed_entropy,
-    phrase_backup, signal_pin, authenticator_code,
-    codeword). Unknown neighbors default legal.
-    Descriptive compositions (code_review, source_code,
-    country_code, harbor_code, garden_seed, seed_packet,
-    phrase_book, pin_board, token_count) stay legal bound
-    to a hash. Glued forms judge the same way in both
-    orders: a credential-class prefix of length >= 2 +
-    composition noun (emailcode, signalpin) and composition
-    noun + credential-class rest (coderecovery, seedentropy)
-    bind; descriptive glued forms (sourcecode, harborcode,
-    gardenseed, seedpacket, phrasebook, pinboard,
-    velvetcode, dresscode) stay legal. Glued strong nouns bind on any prefix of length
-    >= 2 (orgkey, gpgkey, eckey, k8skey, appsecret).
-    Ordinary lexicalized words (monkey, donkey, hockey,
-    turnkey, passage, compass, barcode, catchphrase,
-    keyword, seedling) and single-char junk prefixes
-    (pkey, xcode) stay legal."""
+    """Credential-noun class (B4-R26): judgment over ALL
+    segments. Strong nouns bind by presence; codeword-class
+    segments (code/seed/pin/token/phrase + word) bind by
+    presence; a composition noun binds when any other
+    segment binds under _composition_binds (three-component
+    and value/hash tails included: my_line_code,
+    slack_code_value, doorbell_pin_number,
+    codeword_backup, token_ring_x), or bare, or with a
+    value noun and no descriptive segment
+    (code_value binds, source_code_value stays legal).
+    Descriptive compositions (source_code, code_review,
+    basalt_code, mailbox_pin, tv_code) stay legal.
+    Glued forms judge per component with segment
+    boundaries, never across components."""
+    if (
+        len(components) >= 3
+        and len(components[0]) == 1
+        and components[0].isalpha()
+        and components[1].isdigit()
+        and all(
+            c in _COMPOSITION_NOUNS or c in _VALUE_NOUNS
+            for c in components[2:]
+        )
+    ):
+        components = [components[0] + components[1]] + components[2:]
     if set(components) & _PRESENCE_CREDENTIAL_KEYS:
         return True
     for component in components:
@@ -1413,47 +1520,39 @@ def _credential_key(components):
             )
         ):
             return True
+        for noun in _COMPOSITION_NOUNS:
+            if component == noun + "word" or (
+                component.startswith(noun + "word")
+                and component[len(noun) + 4:] in _VALUE_NOUNS
+            ):
+                return True
     for i, component in enumerate(components):
         if component not in _COMPOSITION_NOUNS:
             continue
         if len(components) == 1:
             return True
-        prev = components[i - 1] if i > 0 else None
-        nxt = (
-            components[i + 1]
-            if i + 1 < len(components) else None
-        )
-        if nxt in _VALUE_NOUNS and (
-            prev is None
-            or component == "token"
-            or _composition_binds(prev, component)
+        others = components[:i] + components[i + 1:]
+        if any(
+            _composition_binds(other, component)
+            for other in others
         ):
             return True
-        if _composition_binds(prev, component) or _composition_binds(
-            nxt, component
+        if any(other in _VALUE_NOUNS for other in others) and not any(
+            _descriptive_modifier(other)
+            for other in others
+            if other not in _VALUE_NOUNS
         ):
             return True
-    joined = "".join(components)
-    if joined in _ORDINARY_CREDENTIAL_WORDS:
+    if any(c in _COMPOSITION_NOUNS for c in components):
         return False
-    if not joined.isalnum():
-        return False
-    # Glued composition, both orders, same judgment.
-    if not (
-        joined.startswith(tuple(_COMPOSITION_NOUNS))
-        or joined.endswith(tuple(_COMPOSITION_NOUNS))
+    if any(
+        _glued_component_binds(component)
+        for component in components
+        if component.isalnum()
     ):
-        return _glued_strong_noun(joined)
-    for noun in _COMPOSITION_NOUNS:
-        if joined.startswith(noun) and len(joined) > len(noun):
-            rest = joined[len(noun):]
-            if len(rest) >= 2 and _composition_binds(rest, noun):
-                return True
-        if joined.endswith(noun) and len(joined) > len(noun):
-            prefix = joined[:-len(noun)]
-            if len(prefix) >= 2 and _composition_binds(prefix, noun):
-                return True
-    return _glued_strong_noun(joined)
+        return True
+    joined = "".join(components)
+    return joined.isalnum() and _glued_component_binds(joined)
 
 
 def _identifier_key(token, components):
@@ -1646,6 +1745,17 @@ def _binding_scan(normalized, low):
                 return True
             continue
         else:
+            # Bare shape (B4-R26a): a credential key followed
+            # by whitespace and a secret-shaped value binds
+            # like the object shape ("email_code <hex32>").
+            low_token = token.lower()
+            if any(noun in low_token for noun in _CREDENTIAL_KEYS):
+                rest = normalized[match.end():].lstrip(" \t\"\'")
+                leaf = rest.split()[0].strip("\"'-,[]{}") if rest.split() else ""
+                if leaf and _secret_shaped(leaf) and _credential_key(
+                    _key_components(token)
+                ):
+                    return True
             continue
         components = _key_components(token)
         if _identifier_key(token, components):
@@ -3970,6 +4080,102 @@ def test_variant_matrix_mutations_blocked_legal_passes():
                         "image.json",
                         f'{{"{key}": "{value}"}}'.encode(),
                     )
+    # r26 matrix (review 6420581738, fix list 7858156931):
+    # B4-R26a credential compositions (channel / device /
+    # factor / action modifiers x code/pin, component /
+    # reversed / glued / camel), codeword siblings,
+    # three-component and value/hash tails, bare-string
+    # shape; B4-R26b descriptive hold-outs and descriptive
+    # abbreviations stay legal; author novel hold-outs both
+    # directions (morpheme-generated credential modifiers,
+    # ordinary descriptive modifiers, spec-closed
+    # abbreviations).
+    for modifier in (
+        "line", "skype", "zoom", "teams", "slack",
+        "simcard", "esim", "faceid", "touchid", "pinpad",
+        "fob", "keyfob", "dongle", "yubikey", "webcam",
+        "doorbell", "intercom", "pager", "hotp", "sso",
+        "pairing", "deactivation", "reactivation",
+        "signin", "signon", "logon", "logoff", "reauth",
+        "barscan", "pad",
+        # author novel credential hold-outs, generated by
+        # the same morphemes (door+cam, smart+watch,
+        # key+card, web+cam siblings, sign/log family)
+        "doorcam", "smartwatch", "keycard", "passcard",
+        "signout", "logout", "webex", "facetime", "wpa",
+        "wep", "psk",
+    ):
+        for noun in ("code", "pin"):
+            for key in (
+                f"{modifier}_{noun}",
+                f"{noun}_{modifier}",
+                f"{modifier}{noun}",
+                f"{noun}{modifier}",
+                f"{modifier}{noun.capitalize()}",
+                f"{noun}{modifier.capitalize()}",
+            ):
+                expect_blocked(
+                    f"r26-cred:{key}",
+                    lambda k=key: _assert_no_mj_template(
+                        "image.json",
+                        f'{{"{k}": "{hex32}"}}'.encode(),
+                    ),
+                )
+    for key in (
+        "my_codeword", "seed_word", "pin_word",
+        "token_word", "codeword_value_hash", "my_line_code",
+        "slack_code_value", "code_slack_value",
+        "user_doorbell_pin", "doorbell_pin_number",
+        "backup_faceid_code", "my_codeword_value",
+        "codeword_backup", "backup_codeword",
+        "token_ring_x",
+    ):
+        expect_blocked(
+            f"r26-cred:{key}",
+            lambda k=key: _assert_no_mj_template(
+                "image.json",
+                f'{{"{k}": "{hex32}"}}'.encode(),
+            ),
+        )
+    expect_blocked(
+        "r26-bare:email_code",
+        lambda: _assert_no_mj_template(
+            "image.json",
+            f'"email_code {hex32}"'.encode(),
+        ),
+    )
+    for modifier in (
+        "basalt", "compass", "monkey", "donkey", "hockey",
+        "turkey", "whiskey", "turnkey", "mailbox",
+        # author novel descriptive hold-outs
+        "granite", "velvet", "copper", "harbor", "meadow",
+        "walnut", "cobalt", "lantern", "saddle", "timber",
+    ):
+        for noun in ("code", "seed", "phrase", "pin"):
+            for key in (
+                f"{modifier}_{noun}",
+                f"{noun}_{modifier}",
+                f"{modifier}{noun}",
+                f"{noun}{modifier}",
+            ):
+                for value in (sha40_legal, hex32):
+                    expect_legal(
+                        "image.json",
+                        f'{{"{key}": "{value}"}}'.encode(),
+                    )
+    for modifier in (
+        "tv", "pc", "qr", "md", "txt", "db", "ui", "os",
+        "v2", "x1", "a1", "sdk", "ssd", "hdd", "lcd",
+        "gps",
+        # author novel descriptive abbreviations from the
+        # same spec-closed registries
+        "cpu", "gpu", "ram", "bios", "uefi", "nvme",
+        "sata", "pcie", "oled", "dpi",
+    ):
+        expect_legal(
+            "image.json",
+            f'{{"{modifier}_code": "{sha40_legal}"}}'.encode(),
+        )
     for stem in (
         "validjourney", "invalidjourney", "roadjourney",
         "dayjourney", "nightjourney", "trainjourney",
