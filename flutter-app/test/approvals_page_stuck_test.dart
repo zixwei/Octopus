@@ -64,6 +64,55 @@ class _TimeoutClient extends ApiClient {
   Future<List<Agent>> listAgents() async => <Agent>[];
 }
 
+Approval _ap(String id, String status) => Approval(
+      approvalId: id,
+      operation: 'rest.send_task',
+      target: 'muse',
+      status: status,
+      requestedBy: 'muse',
+      createdAt: DateTime.utc(2026, 12, 19, 12, 34),
+    );
+
+/// 每次调用一个 Completer, 测试乱序完成编排竞态。
+class _ScriptedClient extends ApiClient {
+  _ScriptedClient() : super(authStore: AuthStore());
+
+  final List<Completer<List<Approval>>> approvalCalls =
+      <Completer<List<Approval>>>[];
+  final List<Completer<List<Agent>>> agentCalls =
+      <Completer<List<Agent>>>[];
+  Future<Approval> Function(String id)? onApprove;
+  Future<Approval> Function(String id)? onDeny;
+  int approveCalls = 0;
+  int denyCalls = 0;
+
+  @override
+  Future<List<Approval>> listApprovals() {
+    final Completer<List<Approval>> c = Completer<List<Approval>>();
+    approvalCalls.add(c);
+    return c.future;
+  }
+
+  @override
+  Future<List<Agent>> listAgents() {
+    final Completer<List<Agent>> c = Completer<List<Agent>>();
+    agentCalls.add(c);
+    return c.future;
+  }
+
+  @override
+  Future<Approval> approveApproval(String approvalId, String reason) {
+    approveCalls++;
+    return onApprove!(approvalId);
+  }
+
+  @override
+  Future<Approval> denyApproval(String approvalId, String reason) {
+    denyCalls++;
+    return onDeny!(approvalId);
+  }
+}
+
 Widget _wrap(ApiClient client) {
   return ProviderScope(
     overrides: <Override>[apiClientProvider.overrideWithValue(client)],
@@ -126,5 +175,208 @@ void main() {
     await tester.pump(const Duration(milliseconds: 200));
     expect(find.textContaining('Hub 响应太慢'), findsOneWidget);
     expect(find.text('重试'), findsOneWidget);
+  });
+
+  // B1 回归: 成员未 settled 时不得宣称全部处理完/暂无审批。
+  testWidgets('零审批但成员加载中: 不宣称全部处理完, settled 后才宣称',
+      (WidgetTester tester) async {
+    final _ScriptedClient client = _ScriptedClient();
+    await tester.pumpWidget(_wrap(client));
+    await tester.pump();
+    client.approvalCalls.single.complete(<Approval>[]);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('全部处理完了'), findsNothing);
+    expect(find.text('暂无审批'), findsNothing);
+    expect(find.textContaining('还不能确认全部处理完'), findsOneWidget);
+    expect(find.text('待接入成员加载中…'), findsOneWidget);
+
+    client.agentCalls.single.complete(<Agent>[]);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('全部处理完了'), findsOneWidget);
+    expect(find.text('暂无审批'), findsOneWidget);
+  });
+
+  testWidgets('成员加载失败: 不宣称全部处理完, 重试只重成员',
+      (WidgetTester tester) async {
+    final _ScriptedClient client = _ScriptedClient();
+    await tester.pumpWidget(_wrap(client));
+    await tester.pump();
+    client.approvalCalls.single.complete(<Approval>[]);
+    await tester.pump();
+    client.agentCalls.single.completeError(ApiException.network());
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('全部处理完了'), findsNothing);
+    expect(find.text('暂无审批'), findsNothing);
+    expect(find.textContaining('待接入成员没拉到'), findsWidgets);
+
+    await tester.tap(find.widgetWithText(FilledButton, '重试'));
+    await tester.pump();
+    // 只重成员: 审批不重拉, 已渲染数据不丢。
+    expect(client.agentCalls.length, 2);
+    expect(client.approvalCalls.length, 1);
+    client.agentCalls[1].complete(<Agent>[]);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('全部处理完了'), findsOneWidget);
+  });
+
+  testWidgets('批准超时: 结果未知文案 + 刷新核对后才恢复按钮',
+      (WidgetTester tester) async {
+    final _ScriptedClient client = _ScriptedClient();
+    client.onApprove =
+        (String id) async => throw ApiException.timeout();
+    await tester.pumpWidget(_wrap(client));
+    await tester.pump();
+    client.approvalCalls.single.complete(<Approval>[_ap('ap-1', 'pending')]);
+    await tester.pump();
+    client.agentCalls.single.complete(<Agent>[]);
+    await tester.pump();
+
+    await tester.tap(find.text('批准'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('确认'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.textContaining('结果未知'), findsOneWidget);
+    // 刷新核对在路上: 按钮仍禁用 (KL2)。
+    expect(client.approvalCalls.length, 2);
+    final FilledButton btn =
+        tester.widget(find.widgetWithText(FilledButton, '批准'));
+    expect(btn.onPressed, isNull);
+
+    // 服务端未落: 刷新后仍待处理, 文案依然成立, 按钮恢复可再点。
+    client.approvalCalls[1].complete(<Approval>[_ap('ap-1', 'pending')]);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    if (client.agentCalls.length > 1 &&
+        !client.agentCalls[1].isCompleted) {
+      client.agentCalls[1].complete(<Agent>[]);
+    }
+    await tester.pump();
+    final FilledButton btn2 =
+        tester.widget(find.widgetWithText(FilledButton, '批准'));
+    expect(btn2.onPressed, isNotNull);
+    expect(find.text('处理中…'), findsNothing);
+  });
+
+  // 代次: approve 成功路径 unawaited reload, 两次 decide 的 reload
+  // 并发, 旧 reload 后到不得覆盖新结果。
+  testWidgets('代次守卫: 旧 reload 后到不覆盖新结果',
+      (WidgetTester tester) async {
+    final _ScriptedClient client = _ScriptedClient();
+    client.onApprove = (String id) async => _ap(id, 'granted');
+    await tester.pumpWidget(_wrap(client));
+    await tester.pump();
+    client.approvalCalls.single
+        .complete(<Approval>[_ap('ap-1', 'pending'), _ap('ap-2', 'pending')]);
+    await tester.pump();
+    client.agentCalls.single.complete(<Agent>[]);
+    await tester.pump();
+
+    // 批准 ap-1 -> reload B 挂起 (approvalCalls[1])。
+    await tester.tap(find.text('批准').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('确认'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(client.approvalCalls.length, 2);
+
+    // 批准 ap-2 -> reload C 先回新数据 (两条都 granted)。
+    await tester.tap(find.text('批准'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('确认'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(client.approvalCalls.length, 3);
+    client.approvalCalls[2]
+        .complete(<Approval>[_ap('ap-1', 'granted'), _ap('ap-2', 'granted')]);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('批准'), findsNothing);
+
+    // 旧 reload B 后回旧数据 (两条 pending), 必须被丢弃。
+    client.approvalCalls[1]
+        .complete(<Approval>[_ap('ap-1', 'pending'), _ap('ap-2', 'pending')]);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('批准'), findsNothing);
+    for (final Completer<List<Agent>> c in client.agentCalls) {
+      if (!c.isCompleted) c.complete(<Agent>[]);
+    }
+    await tester.pump();
+  });
+
+  testWidgets('拒绝进行中禁用, 成功即时更新本行',
+      (WidgetTester tester) async {
+    final _ScriptedClient client = _ScriptedClient();
+    final Completer<Approval> denyGate = Completer<Approval>();
+    client.onDeny = (String id) => denyGate.future;
+    await tester.pumpWidget(_wrap(client));
+    await tester.pump();
+    client.approvalCalls.single.complete(<Approval>[_ap('ap-1', 'pending')]);
+    await tester.pump();
+    client.agentCalls.single.complete(<Agent>[]);
+    await tester.pump();
+
+    await tester.tap(find.text('拒绝'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('确认'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('处理中…'), findsOneWidget);
+    final OutlinedButton denyBtn =
+        tester.widget(find.widgetWithText(OutlinedButton, '拒绝'));
+    expect(denyBtn.onPressed, isNull);
+    expect(client.denyCalls, 1);
+
+    denyGate.complete(_ap('ap-1', 'denied'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('处理中…'), findsNothing);
+    expect(find.text('拒绝'), findsNothing);
+    expect(find.text('批准'), findsNothing);
+    if (client.approvalCalls.length > 1 &&
+        !client.approvalCalls[1].isCompleted) {
+      client.approvalCalls[1].complete(<Approval>[_ap('ap-1', 'denied')]);
+    }
+    for (final Completer<List<Agent>> c in client.agentCalls) {
+      if (!c.isCompleted) c.complete(<Agent>[]);
+    }
+    await tester.pump();
+  });
+
+  // loaded 后静默刷新成员失败: 成员卡保留, 不降级 failed 假报没拉到。
+  testWidgets('成员 settled 后刷新失败: 卡保留, 只标陈旧',
+      (WidgetTester tester) async {
+    final _ScriptedClient client = _ScriptedClient();
+    client.onApprove = (String id) async => _ap(id, 'granted');
+    await tester.pumpWidget(_wrap(client));
+    await tester.pump();
+    client.approvalCalls.single.complete(<Approval>[_ap('ap-1', 'pending')]);
+    await tester.pump();
+    client.agentCalls.single.complete(<Agent>[
+      const Agent(agentId: 'newbie', name: 'Newbie', status: 'pending'),
+    ]);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.textContaining('成员准入'), findsOneWidget);
+
+    // 批准触发静默 reload: 审批 granted, 成员刷新失败。
+    await tester.tap(find.text('批准'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('确认'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    client.approvalCalls[1].complete(<Approval>[_ap('ap-1', 'granted')]);
+    await tester.pump();
+    client.agentCalls[1].completeError(ApiException.network());
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.textContaining('成员准入'), findsOneWidget);
+    expect(find.textContaining('待接入成员没拉到'), findsNothing);
+    expect(find.textContaining('列表可能不是最新'), findsOneWidget);
   });
 }

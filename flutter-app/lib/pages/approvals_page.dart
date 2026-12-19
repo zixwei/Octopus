@@ -20,6 +20,10 @@ import '../core/l10n.dart';
 
 enum _ApprovalFilter { all, pending, granted, denied }
 
+/// 待接入成员加载状态: 只有成功加载过才算 settled。未 settled 时
+/// 不得宣称「全部处理完了/暂无审批」——成员准入还未知 (B1)。
+enum _MembersState { loading, loaded, failed }
+
 class ApprovalsPage extends ConsumerStatefulWidget {
   const ApprovalsPage({super.key});
 
@@ -43,6 +47,14 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
   final Set<String> _decidingIds = <String>{};
   // 加载代次: 旧请求后到不得覆盖新结果 (SSE 刷新与手动重试竞态)。
   int _loadGeneration = 0;
+  _MembersState _membersState = _MembersState.loading;
+  // 成员加载独立代次: 成员重试只重成员, 不打回已渲染的审批。
+  int _membersGeneration = 0;
+  // 审批是否成功加载过 + 静默刷新失败后数据陈旧标记: 陈旧时
+  // 不宣称「全部处理完了」, 也不整页报错盖住已渲染数据 (KL1)。
+  bool _approvalsLoadedOnce = false;
+  bool _approvalsStale = false;
+  bool _membersStale = false;
 
   // SSE 驱动刷新 (#yrqyzz); 仅在 SSE 断开超过 eventStreamFallbackAfter
   // 仍未恢复时启用 30s 降级轮询, UI 标"离线-轮询中", 恢复即停。
@@ -121,8 +133,15 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
         _approvals = approvals;
         _loading = false;
         _error = null;
+        _approvalsLoadedOnce = true;
+        _approvalsStale = false;
+        // 每轮重启成员加载; 已 settled 的保留上次成功结论防闪烁,
+        // 未 settled 的回到 loading (失败不是 settled)。
+        if (_membersState != _MembersState.loaded) {
+          _membersState = _MembersState.loading;
+        }
       });
-      unawaited(_loadPendingMembers(generation));
+      unawaited(_loadPendingMembers());
       if (approvals.any((Approval a) => a.operation == _actionCardOperation)) {
         unawaited(_loadFleet());
       }
@@ -130,12 +149,18 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
       if (!mounted || generation != _loadGeneration) return;
       setState(() {
         _loading = false;
-        _error = _loadErrorMessage(e);
+        if (silent && _approvalsLoadedOnce) {
+          // 静默刷新失败保留已渲染数据, 只标陈旧 (KL1)。
+          _approvalsStale = true;
+        } else {
+          _error = _loadErrorMessage(e);
+        }
       });
     }
   }
 
-  Future<void> _loadPendingMembers(int generation) async {
+  Future<void> _loadPendingMembers() async {
+    final int generation = ++_membersGeneration;
     try {
       final List<Agent> pendingMembers =
           (await ref.read(apiClientProvider).listAgents())
@@ -143,10 +168,56 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
                   a.status.toLowerCase() == 'pending' &&
                   !kSeedAgentIds.contains(a.agentId))
               .toList();
-      if (!mounted || generation != _loadGeneration) return;
-      setState(() => _pendingMembers = pendingMembers);
+      if (!mounted || generation != _membersGeneration) return;
+      setState(() {
+        _pendingMembers = pendingMembers;
+        _membersState = _MembersState.loaded;
+        _membersStale = false;
+      });
     } catch (_) {
-      // 成员列表拿不到时仍显示审批记录, 不整页报错。
+      if (!mounted || generation != _membersGeneration) return;
+      // 成员列表拿不到时仍显示审批记录, 不整页报错; 但未 settled
+      // 不得宣称全部处理完。已 settled 的刷新失败保留成员卡,
+      // 只标陈旧, 不降级成 failed 与可见卡片矛盾。
+      setState(() {
+        if (_membersState == _MembersState.loaded) {
+          _membersStale = true;
+        } else {
+          _membersState = _MembersState.failed;
+        }
+      });
+    }
+  }
+
+  /// 成员加载失败时只重成员, 不打回已渲染的审批列表。
+  void _retryMembers() {
+    setState(() => _membersState = _MembersState.loading);
+    unawaited(_loadPendingMembers());
+  }
+
+  /// 「全部处理完了」只在审批与成员都 settled 且数据不陈旧时成立。
+  bool get _allDoneClaimable =>
+      !_loading &&
+      _error == null &&
+      _pendingCount == 0 &&
+      _membersState == _MembersState.loaded &&
+      !_approvalsStale &&
+      !_membersStale;
+
+  String? get _subtitle {
+    if (_loading || _error != null) return null;
+    if (_allDoneClaimable) return tr('全部处理完了');
+    switch (_membersState) {
+      case _MembersState.loading:
+        return _pendingCount == 0
+            ? tr('待接入成员加载中, 还不能确认全部处理完')
+            : tr('待接入成员加载中, 待处理计数可能还会增加');
+      case _MembersState.failed:
+        return tr('待接入成员没拉到, 可能还有待处理事项');
+      case _MembersState.loaded:
+        return (_approvalsStale || _membersStale)
+            ? tr('列表可能不是最新, 刷新成功后自动更新')
+            : null;
     }
   }
 
@@ -215,14 +286,24 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(timedOut
-              ? tr('Hub 响应太慢, 结果未知。已刷新列表核对, 还在待处理再点一次')
+              ? tr('Hub 响应太慢, 结果未知。正在刷新核对, 还在待处理再点一次')
               : (e is ApiException
                   ? e.message
                   : (approve ? tr('批准失败') : tr('拒绝失败')))),
         ),
       );
-      // 超时结果未知: 刷新核对真实状态, 免得重复批准已生效的。
-      if (timedOut) unawaited(_load(silent: true));
+      if (timedOut) {
+        // 超时结果未知: 等刷新核对完才恢复按钮 (KL2), 免得重复
+        // 批准已生效的; 刷新本身也慢时封顶等待, 不无限禁用。
+        try {
+          await _load(silent: true).timeout(const Duration(seconds: 30));
+        } on TimeoutException {
+          // 刷新未在封顶内回来: 恢复按钮, 陈旧标记已由 _load 处理。
+        }
+      } else {
+        // 非超时错误也后台刷新对齐 (KL5), 如已被别处处理。
+        unawaited(_load(silent: true));
+      }
     } finally {
       if (mounted) {
         setState(() => _decidingIds.remove(approval.approvalId));
@@ -456,9 +537,7 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
               title: _pendingCount > 0
                   ? trf('待批准、{0} 项 · 需你处理', <Object?>[_pendingCount])
                   : tr('待批准'),
-              subtitle: (!_loading && _error == null && _pendingCount == 0)
-                  ? tr('全部处理完了')
-                  : null,
+              subtitle: _subtitle,
             ),
             const SizedBox(height: AppSpacing.md),
             Wrap(
@@ -511,8 +590,44 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
     final List<Agent> members =
         _showPendingMembers ? _pendingMembers : const <Agent>[];
     if (items.isEmpty && members.isEmpty) {
+      // 筛选已批准/已拒绝时成员本就不显示, 空态与成员状态无关;
+      // 全部/待处理筛选下成员未 settled 不得宣称暂无审批 (B1)。
+      if (_showPendingMembers &&
+          _membersState == _MembersState.loading) {
+        return Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const CircularProgressIndicator(),
+              const SizedBox(height: AppSpacing.sm),
+              Text(tr('待接入成员加载中…')),
+            ],
+          ),
+        );
+      }
+      if (_showPendingMembers && _membersState == _MembersState.failed) {
+        return Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(tr('待接入成员没拉到, 可能还有待处理事项')),
+              const SizedBox(height: AppSpacing.sm),
+              FilledButton(
+                onPressed: _retryMembers,
+                child: Text(tr('重试')),
+              ),
+            ],
+          ),
+        );
+      }
       return Center(
-        child: EmptyState(icon: Icons.verified_outlined, title: tr('暂无审批'), hint: tr('需要你批准的事项会出现在这里')),
+        child: EmptyState(
+          icon: Icons.verified_outlined,
+          title: tr('暂无审批'),
+          hint: (_approvalsStale || _membersStale)
+              ? tr('列表可能不是最新, 刷新成功后自动更新')
+              : tr('需要你批准的事项会出现在这里'),
+        ),
       );
     }
     return ListView.separated(

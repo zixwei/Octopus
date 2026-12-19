@@ -513,9 +513,18 @@ const Map<String, String> kEnglishStrings = <String, String>{
       'Hub responded too slowly and loading timed out. The connection may still be up; tap Retry',
   '连不上 Hub, 审批列表没拉到。点重试再拉一次':
       'Could not reach the Hub, so approvals did not load. Tap Retry',
-  'Hub 响应太慢, 结果未知。已刷新列表核对, 还在待处理再点一次':
-      'Hub responded too slowly; result unknown. List refreshed to check; tap again if still pending',
+  'Hub 响应太慢, 结果未知。正在刷新核对, 还在待处理再点一次':
+      'Hub responded too slowly; result unknown. Refreshing to check; tap again if still pending',
   '处理中…': 'Working…',
+  '待接入成员加载中, 还不能确认全部处理完':
+      'Pending members still loading; cannot confirm everything is done yet',
+  '待接入成员加载中, 待处理计数可能还会增加':
+      'Pending members still loading; the pending count may still grow',
+  '待接入成员没拉到, 可能还有待处理事项':
+      'Pending members failed to load; there may be more items to handle',
+  '待接入成员加载中…': 'Loading pending members…',
+  '列表可能不是最新, 刷新成功后自动更新':
+      'This list may be out of date; it updates after a successful refresh',
   '加载工作流失败': 'Failed to load workflow',
   '加载成员列表失败, 请重试': 'Failed to load member list, please try again.',
   '加载文件列表失败, 请重试': 'Failed to load file list. Please try again.',
