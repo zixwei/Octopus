@@ -944,6 +944,7 @@ const Map<String, String> kEnglishStrings = <String, String>{
   '已全部批准 {0} 项': 'Approved all {0} items',
   '已批准 {0} 项, 失败 {1} 项: {2}': 'Approved {0}, failed {1}: {2}',
   '始终允许': 'Always allow',
+  '{0} · {1}': '{0} · {1}',
   '另有 {0} 项须逐项审看, 不在一键批准内': '{0} more need individual review, not in approve-all',
   '始终允许列表没拉到, 可能不是最新': 'Always-allow list failed to load, may be stale',
   '以下申请人+动作以后自动放行, 不限目标与内容, 不再逐项批准。撤销后恢复审批。': 'These requester+action pairs auto-approve from now on, for any target or payload. Revoke to restore per-item approval.',

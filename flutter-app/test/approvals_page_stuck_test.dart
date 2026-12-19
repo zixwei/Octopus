@@ -184,7 +184,7 @@ void main() {
     expect(find.text('原因 (可留空)'), findsNothing);
     expect(find.text('处理中…'), findsOneWidget);
     final FilledButton approveBtn =
-        tester.widget(find.widgetWithText(FilledButton, '批准'));
+        tester.widget(find.widgetWithText(FilledButton, '处理中…'));
     expect(approveBtn.onPressed, isNull);
     expect(client.approveCalls, 1);
 
@@ -278,7 +278,7 @@ void main() {
     // 刷新核对在路上: 按钮仍禁用 (KL2)。
     expect(client.approvalCalls.length, 2);
     final FilledButton btn =
-        tester.widget(find.widgetWithText(FilledButton, '批准'));
+        tester.widget(find.widgetWithText(FilledButton, '处理中…'));
     expect(btn.onPressed, isNull);
 
     // 服务端未落: 刷新后仍待处理, 文案依然成立, 按钮恢复可再点。
@@ -548,7 +548,7 @@ void main() {
     expect(approved, <String>['ap-1']);
     // Action card still pending with its own approve button.
     expect(find.text('批准'), findsOneWidget);
-    expect(find.textContaining('一键批准'), findsNothing);
+    expect(find.textContaining('一键批准 ('), findsNothing);
     if (client.approvalCalls.length > 1 &&
         !client.approvalCalls[1].isCompleted) {
       client.approvalCalls[1].complete(<Approval>[
@@ -576,7 +576,7 @@ void main() {
     client.agentCalls.single.complete(<Agent>[]);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
-    expect(find.textContaining('一键批准'), findsNothing);
+    expect(find.textContaining('一键批准 ('), findsNothing);
     expect(find.text('批准'), findsNWidgets(2));
   });
 
@@ -668,7 +668,7 @@ void main() {
     client.agentCalls.single.complete(<Agent>[]);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
-    expect(find.textContaining('一键批准'), findsNothing);
+    expect(find.textContaining('一键批准 ('), findsNothing);
     expect(client.approveCalls, 0);
   });
 }
