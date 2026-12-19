@@ -1835,6 +1835,21 @@ def _descriptive_derivation(head: str) -> bool:
                     and not _energy_drive_evidence(mod) \
                     and not _relation_role(mod):
                 return True
+    # -ly adverb/adjective derivation (worldly /
+    # motherly / scholarly kin): passes on a word-form
+    # stem with no core/access/subject/energy evidence;
+    # secretly / nuclearly kin carry such evidence and
+    # refuse in the guard
+    if head.endswith("ly") and len(head) >= 6:
+        stem = head[:-2]
+        if (stem not in _CORE_SUBJECTS
+                and stem not in _ACCESS_ROOTS
+                and stem not in _SUBJECT_QUALIFIERS
+                and not _energy_drive_evidence(stem)
+                and (_word_form(stem) or (
+                    stem.endswith("i")
+                    and _word_form(stem[:-1] + "y")))):
+            return True
     # ordinary noun form default (phonotactics, not a
     # dictionary or suffix list)
     if _ordinary_form(head):
