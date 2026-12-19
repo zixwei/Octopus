@@ -23,6 +23,7 @@ import '../core/tunnel.dart';
 import '../core/vendor_logos.dart';
 import '../theme/app_theme.dart';
 import '../widgets/chat_bubble_row.dart';
+import '../widgets/nav_badge.dart';
 import '../widgets/password_field.dart';
 import 'global_board_pane.dart';
 import 'group_chat_pane.dart';
@@ -373,13 +374,8 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
         );
     _eventStream = stream;
     _eventSubscription = stream.events.listen((HubEvent event) {
-      if (event.type.startsWith('agent.') ||
-          event.type.startsWith('task.') ||
-          event.type.startsWith('approval.') ||
-          event.type.startsWith('group.') ||
-          event.type.startsWith('blackboard.') ||
-          event.type.startsWith('fleet.') ||
-          event.type == 'resync') {
+      // 与侧栏角标共用同一触发集 (badgeRefreshOnEvent), 防漂移。
+      if (badgeRefreshOnEvent(event.type)) {
         _scheduleRefresh();
       }
     });
