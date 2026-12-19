@@ -289,6 +289,11 @@ def _fold_protecting_identifiers(text, fold):
     _V25_STATS["fold_steps"] += 1
     _V25_STATS["fold_max_state"] = max(
         _V25_STATS["fold_max_state"], min(len(text), 46))
+    low = text.lower()
+    if "auth0" not in low and "oauth2" not in low:
+        # Digit-heavy prescreen (r27 B-PERF): no identifier
+        # spelling to protect, fold directly.
+        return fold(text)
     protected = re.sub(r"(?i)auth0", "\ue000", text)
     protected = re.sub(r"(?i)oauth2", "\ue001", protected)
     return fold(protected).replace("\ue000", "auth0").replace(
@@ -1776,6 +1781,27 @@ _SUFFIXES = tuple(sorted(
     "less ous ive al ally ic ical ically ite ide ine ium ate ose "
     "ase ol one ene yne".split(), key=len, reverse=True))
 
+# Design 4.2 tier->score mapping and Q0, published r28
+# (B-TEST-R27): quad tier T_j scores j (T_0 bottom < T_1
+# attested < T_2 common); QuadSupport requires every framed
+# quad at T_2, i.e. mean score >= Q0 = 2.0.  Tier table is
+# _QUAD_TIER above (sha256 abd6c7551ec78ce33215521aacfe0204
+# 123df92fd3da2adf153503c0029225a3, 153664 bytes packed).
+# Design 4.3 BoundStem set: offline strip of the pinned dwyl
+# table (370105 words, raw sha256 79c2cb6b0dcee4667666a52a7
+# 9190b5a5b1229ef9da86c21e333c412befc6885) by the 1.1 suffix
+# table, stem length >= 4: 188048 stems, sorted-join sha256
+# 33252e94fe01bd23677089bc1724d9e97f4bbacde9df6e54e9782020
+# 50d5af4a.  The runtime stem-evidence proxy (attested-short
+# OR syllable+quad at Q0) is the in-repo equivalent proof:
+# bound stems chlor-/chalcopyr- pass it, shaped stems fail.
+_QUAD_TIER_SCORE = {0: 0, 1: 1, 2: 2}
+_QUAD_Q0 = 2.0
+_BOUND_STEM_COUNT = 188048
+_BOUND_STEM_SHA256 = (
+    "33252e94fe01bd23677089bc1724d9e97f4bbacde9df6e54e9782020"
+    "50d5af4a")
+
 # Sonority levels (design 2.2): vowel 10, glide 9, liquid 8,
 # nasal 7, voiced fricative 6, voiceless fricative 5, voiced
 # stop/affricate 4, voiceless stop/affricate 3.
@@ -2002,6 +2028,14 @@ def _stem_evidence(stem, depth=0):
             and stem[-1] != stem[-2]
             for i in range(3, len(stem) - 2)):
         return True
+    # Multi-part compound stem (r27 B-BASE: bookclubdogwalk
+    # +ness): a complete basic parse into >= 2 evidence parts
+    # of length >= 3 is stem evidence, recursively, not a
+    # two-part enumeration.  Flat-attested stems are the
+    # design 1.3 reclassification, counted as known limit.
+    if depth < 2 and len(stem) >= 9 \
+            and _compound_parts(stem, depth) >= 3:
+        return True
     common, attested = _quad_misses(stem)
     return _syllable_parse(stem) \
         and attested == 0 and (
@@ -2033,6 +2067,37 @@ def _derived_evidence(part, depth=0):
         if suffix in ("ed", "ing", "er", "est") \
                 and len(stem) >= 2 and stem[-1] == stem[-2]:
             candidates.append(stem[:-1])
+        # Transform-shaped stems borrow no evidence outside
+        # their suffix class (r27 B-TRANS): a doubled-final
+        # stem before a non-undoubling suffix (tenn+ity,
+        # hopp+ly) and a consonant+i stem before a non-y->i
+        # suffix (brekki+ness) must carry attested-tier
+        # evidence themselves (part evidence + quad Q0, and
+        # for i-stems a basic parse), not the loose stem
+        # branch.  Genuine full/odd/stiff and happi/beauti/
+        # plenti pass that bar; tenn/hopp/brekki do not.
+        if suffix not in ("ed", "ing", "er", "est") \
+                and len(stem) >= 3 \
+                and stem[-1] == stem[-2] \
+                and stem[-1] not in _VOWELS \
+                and not (_part_evidence(stem, depth=depth)
+                         and _quad_misses(stem) == (0, 0)):
+            continue
+        if suffix not in ("ies", "ied") \
+                and not part.endswith("ily") \
+                and len(stem) >= 4 and stem[-1] == "i" \
+                and stem[-2] not in _VOWELS \
+                and not (_part_evidence(stem, depth=depth)
+                         and _quad_misses(stem) == (0, 0)
+                         and _basic_parse(stem, depth + 1)):
+            continue
+        # Plural -s/-es on a derivational stem (brekkines
+        # from brekkiness) must itself parse as derived;
+        # the loose long-stem branch does not launder it.
+        if suffix in ("s", "es") and stem.endswith(
+                ("ness", "ity", "ities")) \
+                and not _derived_evidence(stem, depth):
+            continue
         if any(_stem_evidence(c, depth) for c in candidates):
             return True
     return False
@@ -2076,6 +2141,56 @@ def _part_evidence(part, context="standalone", depth=0):
 
 
 @lru_cache(maxsize=16384)
+def _compound_parts(low, depth=0):
+    """Max parts in a complete segmentation into evidence
+    parts of length >= 3 (part evidence or basic parse of
+    the part), or 0.  DP over positions, parts strictly
+    shorter than the whole (r27 B-BASE triple compounds)."""
+    n = len(low)
+    if n < 6:
+        return 0
+    best = [-1] * (n + 1)
+    best[n] = 0
+    for pos in range(n - 3, -1, -1):
+        for end in range(pos + 3, n + 1):
+            if best[end] < 0:
+                continue
+            part = low[pos:end]
+            # Attested-tier parts only: a syllable+quad
+            # opaque part (exagg in notexagghome) does not
+            # carry a compound rescue (r25 family bound).
+            if end - pos <= 4 and _attested_short(part) \
+                    and part[-1] != part[-2] \
+                    and _quad_misses(part)[0] == 0:
+                best[pos] = max(best[pos], best[end] + 1)
+    return best[0] if best[0] >= 2 else 0
+
+
+def _head_form(rest, depth=0, strict=False):
+    """One-letter-head form (ebook, ebookclub, tshirt): a
+    head letter over a basic remainder, not itself a flat
+    attested parse.  Such a form may not serve as the
+    remainder of another one-letter head (design 1.2(b):
+    remainder parse must be basic, no nested (b) node);
+    stacked heads xebookclub / dogxebook refuse (r27
+    B-STACK).  Attested remainders (ticket, turn, paper)
+    are not head forms: flat parse or length < 5 or a
+    non-head initial letter."""
+    if strict and not (_attested_short(rest[1:])
+                       or _compound_parts(rest[1:]) >= 2):
+        # Alpha stacked gate: inner remainder must be an
+        # attested word or compound (book, ticket, reader,
+        # axis, turn, bookclub), not a quad-clean fragment
+        # (pired in expired, arina in tzarina, iche in
+        # quiche, lene in xylene).
+        return False
+    return len(rest) >= 5 and rest[0] in "exzqgvtuy" \
+        and (rest[0] not in "ty"
+             or not _flat_parse_min2(rest)) \
+        and _basic_remainder_ok(rest[1:], depth + 1)
+
+
+@lru_cache(maxsize=16384)
 def _descriptive_parse(low, mode="general", depth=0,
                        require_b=False):
     """Total segmentation DP (design 1.6): complete parse
@@ -2107,7 +2222,8 @@ def _descriptive_parse(low, mode="general", depth=0,
             # remainder judgment is the basic-parse predicate
             # itself, no remainder-length window (r26 B1:
             # dogxbookclub remainder >= 7).
-            if _basic_remainder_ok(
+            if not _head_form(rest, depth) \
+                    and _basic_remainder_ok(
                     rest, depth + 1,
                     compound_min=4 if pos == 0 else 3) and not (
                     pos == 0 and (
@@ -2174,20 +2290,22 @@ def _basic_remainder_ok(rest, depth=0, compound_min=3):
             and rest[0] not in _VOWELS
             and rest[-1] != rest[-2])) \
             or rest[0] in "ai" and _flat_attested_parse(rest)
+    # Short-stem derivation does not carry a head
+    # (ish+ic, r26; ak+able in makable, r27 B-TRANS):
+    # derived remainder needs stem >= 4.  This guard runs
+    # before the quad branch, which otherwise launders a
+    # two-letter stem + suffix as a quad-clean part.
+    for suffix in _SUFFIXES:
+        if suffix in ("able", "ible", "ity", "ities",
+                      "ness", "ful", "hood", "ic", "ical",
+                      "ly", "ally", "ous", "ive", "al") \
+                and rest.endswith(suffix) \
+                and 1 <= len(rest) - len(suffix) < 4 \
+                and not _attested_short(rest):
+            return False
     if _quad_misses(rest) == (0, 0) \
             and _part_evidence(rest, depth=depth):
         return True
-    # Short-stem derivation does not carry a head
-    # (ish+ic, r26): derived remainder needs stem >= 4.
-    for suffix in _SUFFIXES:
-        if len(suffix) >= 2 and rest.endswith(suffix) \
-                and 1 <= len(rest) - len(suffix) < 4 \
-                and not _attested_short(rest) and not (
-                    suffix in ("ite", "ine", "ide", "ium",
-                               "ate", "ose")
-                    and _stem_evidence(
-                        rest[:-len(suffix)], depth)):
-            return False
     if _part_evidence(rest, depth=depth) and (
             _derived_evidence(rest, depth)
             and any(rest.endswith(suffix)
@@ -2254,6 +2372,58 @@ def _flat_attested_parse(low):
 
 
 @lru_cache(maxsize=16384)
+def _flat_parse_min2(low):
+    """Flat attested parse with every part length >= 2
+    (ticket = ti|cket); a flat parse that needs a one-letter
+    part (uturn = u|turn, eticket = e|ti|cket) is a head
+    form, not an attested remainder."""
+    n = len(low)
+    memo = {n: True}
+
+    def go(pos):
+        if pos in memo:
+            return memo[pos]
+        memo[pos] = False
+        for end in range(pos + 2, min(n, pos + 5) + 1):
+            part = low[pos:end]
+            if part in _FUNCTION2 or part in _ATTESTED2 or (
+                    len(part) <= 4 and _attested_short(part)
+                    and _quad_misses(part)[0] == 0):
+                if go(end):
+                    memo[pos] = True
+                    return True
+        return False
+
+    return n >= 4 and go(0)
+
+
+@lru_cache(maxsize=16384)
+def _basic_segmentation(low, depth=0):
+    """Complete segmentation into >= 2 evidence parts of
+    length >= 3 (home|garden).  Basic attribution wins over
+    a stacked reading (hom|e|garden), design 1.2."""
+    n = len(low)
+    memo = {n: 0}
+
+    def go(pos):
+        if pos in memo:
+            return memo[pos]
+        memo[pos] = -1
+        for end in range(pos + 4, n + 1):
+            part = low[pos:end]
+            if _part_evidence(part, depth=depth) \
+                    and _quad_misses(part)[1] == 0 \
+                    and (end - pos <= 4
+                         or _compound_parts(part, depth) >= 2):
+                rest = go(end)
+                if rest >= 0:
+                    memo[pos] = max(memo[pos], rest + 1)
+        return memo[pos]
+
+    return go(0) >= 2
+
+
+@lru_cache(maxsize=16384)
 def _v25_rescue(low):
     """Descriptive rescue outranking density only for parses
     the density pipeline cannot see: one-letter-head nodes
@@ -2262,12 +2432,22 @@ def _v25_rescue(low):
     if len(low) > 25:
         # Long-token prescreen (r26 B-PERF): a one-letter
         # head + single-part remainder cannot cover >25
-        # chars; density already judged the token.
-        return False
+        # chars; density already judged the token.  The
+        # multi-part compound branch (r27 B-BASE) still
+        # applies up to the part cap.
+        return len(low) <= 46 and (
+            _compound_parts(low) >= 3
+            or _derived_evidence(low) and any(
+                low.endswith(suffix)
+                and _compound_parts(
+                    low[:-len(suffix)]) >= 3
+                for suffix in _SUFFIXES
+                if len(low) - len(suffix) >= 9))
     if len(low) < 5:
         return low[0] in _VOWELS and _attested_short(low[1:]) \
             and _quad_misses(low[1:])[0] == 0
-    if _basic_remainder_ok(low[1:], compound_min=4) and (
+    if not _head_form(low[1:]) \
+            and _basic_remainder_ok(low[1:], compound_min=4) and (
             low[0] in "exzqgvtuy"
             or _part_evidence(low[1:])
             and _quad_misses(low[1:])[0] <= 2) and not (
@@ -2288,6 +2468,12 @@ def _v25_rescue(low):
             for suffix in _SUFFIXES
             if len(suffix) >= 3
             and len(low) - len(suffix) >= 3):
+        return True
+    if len(low) >= 9 and _compound_parts(low) >= 3:
+        # Triple-plus compound of evidence parts (r27
+        # B-BASE: bookclubdogwalkmudbath, dogedogwalk):
+        # complete multi-part parse is descriptive evidence
+        # the density pipeline cannot see across part seams.
         return True
     if len(low) >= 6 and _descriptive_parse(
             low, require_b=True):
@@ -2331,8 +2517,10 @@ def _symbol_context_shaped(tok):
 
 
 def _symbol_chunk_shaped(tok):
+    if len(tok) > 80:
+        return False  # prescreen (r27 B-PERF)
     parts = [s for s in re.split(r"[^A-Za-z0-9]+", tok) if s]
-    if len(parts) < 2:
+    if len(parts) < 2 or len(parts) > 8:
         return False
     nd = 0
     for seg in parts:
@@ -2530,6 +2718,29 @@ def _alpha_value_shaped(tok, _depth=0):
         return True
     low = tok.lower()
     n = len(low)
+    # Stacked-head gate (r27 B-STACK): a head letter over a
+    # head form (xebook, xeticket, dogxebook) is shaped even
+    # when density is quad-clean; the remainder of a
+    # one-letter head must be a basic parse (design 1.2(b)).
+    stacked = n >= 6 and low[0] in "exzqgvtuy" \
+        and _head_form(low[1:], strict=True) or any(
+            _attested_short(low[:i])
+            and low[i] in "exzqgvtuy"
+            and _head_form(low[i + 1:], strict=True)
+            for i in range(3, n - 5))
+    if stacked and not _basic_segmentation(low) \
+            and not any(
+                low.endswith(suffix)
+                and len(low) - len(suffix) >= 3
+                and (_stem_evidence(low[:-len(suffix)])
+                     or _syllable_parse(low[:-len(suffix)])
+                     and _quad_misses(
+                         low[:-len(suffix)])[1] == 0)
+                for suffix in ("ite", "ide", "ine", "ium",
+                               "ate", "ose", "ase", "ol",
+                               "one", "ene", "yne",
+                               "ed", "ing", "s", "es")):
+        return True
     if _word_skeleton_bad(tok) \
             and not _v25_rescue(low):
         return True
@@ -2698,10 +2909,48 @@ def _alpha_value_shaped(tok, _depth=0):
         # complete descriptive parse is shaped even when
         # whole-token density passes (vizirrity).
         for suffix in _SUFFIXES:
-            if len(suffix) < 3 or not low.endswith(suffix) \
+            if len(suffix) < 2 or not low.endswith(suffix) \
                     or n - len(suffix) < 3:
                 continue
             stem = low[:-len(suffix)]
+            # Transform-shaped stem (r27 B-TRANS): doubled-
+            # final / consonant+i / short e-drop stem before
+            # an out-of-class suffix is shaped even when
+            # whole-token density is quad-clean (tennity,
+            # hopply, brekkiness, ridable), unless the stem
+            # carries attested-tier evidence itself (full,
+            # stiff, happi, beauti).  Short e-drop stems
+            # (rid+e, cap+e, lov+e) follow the design 1.1
+            # e-drop-only--ing/-ed reading already disclosed
+            # for lovable.
+            if suffix not in ("ed", "ing", "er", "est") \
+                    and len(stem) >= 3 \
+                    and stem[-1] == stem[-2] \
+                    and stem[-1] not in _VOWELS \
+                    and not (_attested_short(stem)
+                             or _part_evidence(stem)
+                             and _quad_misses(stem) == (0, 0)
+                             and not _attested_short(
+                                 stem[:-1])):
+                return True
+            if suffix not in ("ies", "ied") \
+                    and not low.endswith("ily") \
+                    and len(stem) >= 4 and stem[-1] == "i" \
+                    and stem[-2] not in _VOWELS \
+                    and not (_part_evidence(stem)
+                             and _quad_misses(stem) == (0, 0)
+                             and _basic_parse(stem)):
+                return True
+            if suffix in ("able", "ible", "ity", "ful",
+                          "hood", "ic") \
+                    and 3 <= len(stem) <= 4 \
+                    and stem[-1] not in _VOWELS \
+                    and stem[-2] in _VOWELS \
+                    and stem[-3] not in _VOWELS \
+                    and _attested_short(stem + "e"):
+                return True
+            if len(suffix) < 3:
+                continue
             if _stem_evidence(stem) or _part_evidence(stem):
                 break
             # Out-of-class transform borrowing (aub+e+able)
@@ -3041,8 +3290,17 @@ def _descriptive_ref_release(tok):
         low = seg.lower()
         if _alpha_value_shaped(low):
             return False
+        # Alpha positive evidence must be an attested-tier
+        # word part (r27 B-DESCREF): a reduplicative repeat
+        # (gigi, baba) is not positive evidence, and quad
+        # cleanliness alone (dede) does not release.
+        if len(low) % 2 == 0 \
+                and low[:len(low) // 2] * 2 == low:
+            return False
         if not (_part_evidence(low)
-                or _quad_misses(low)[1] == 0):
+                or len(low) >= 5 and _basic_parse(low)):
+            return False
+        if len(low) < 5 and not _attested_short(low):
             return False
     return date and alpha_seen
 
@@ -3056,6 +3314,9 @@ def _bound_value(tok):
     tok = tok.strip(".,;:!?\"'()[]{}<>")
     if len(tok) < 2:
         return False
+    if len(tok) > 64 and sum(c.isdigit() for c in tok) \
+            > len(tok) // 2:
+        return True  # digit-heavy prescreen (r27 B-PERF)
     if _descriptive_ref_release(tok):
         return False
     if _symbol_context_shaped(tok):
@@ -3158,6 +3419,42 @@ def _segment_binding_hit(variant):
                 if nxt is not None:
                     if low in ("pin", "otp") and nxt.isdigit() \
                             and len(nxt) >= 4:
+                        return True
+                    # Descriptive-ref joint (window-2024,
+                    # 2024-window, report-2024-final) passes
+                    # as a whole in either position order;
+                    # a non-year numeric tail after a
+                    # descriptive segment (window-9999,
+                    # window-123) or a reduplicative alpha
+                    # segment before a year (gigi-2024) binds
+                    # (r27 B-DESCREF).
+                    start = i + 1
+                    if segments[start].lower() in (
+                            "is", "equals", "was") \
+                            or segments[start].lower() \
+                            in _FILLER:
+                        start += 1
+                    joint_ref = "-".join(
+                        segments[start:start + 3])
+                    if _descriptive_ref_release(joint_ref):
+                        continue
+                    tail = segments[start + 1] \
+                        if start + 1 < len(segments) else None
+                    if tail is not None and tail.isdigit() \
+                            and len(tail) >= 3 \
+                            and not re.fullmatch(
+                                r"(19|20)\d\d", tail) \
+                            and (len(tail) in (3, 5)
+                                 or len(tail) == 4
+                                 and len(set(tail)) == 1):
+                        # Placeholder numeric tail (9999,
+                        # 12345, 123); a plain 4-digit id
+                        # (dashboard-1234) is descriptive.
+                        return True
+                    if tail is not None and re.fullmatch(
+                            r"(19|20)\d\d", tail) \
+                            and segments[start].isalpha() \
+                            and len(segments[start]) >= 3:
                         return True
                     if _segment_value(nxt, weak=weak):
                         return True

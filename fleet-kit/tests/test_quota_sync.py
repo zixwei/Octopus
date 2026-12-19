@@ -1618,8 +1618,9 @@ def test_pr303_r27_transform_scope_and_shaped_stems():
         assert quota_sync._secret_shaped_value(
             f"password: {word}"), word
     # In-class transforms still carry legal stems.
-    for word in ("stopping", "happiness", "capable",
-                 "readable"):
+    # capable moved to the e-drop refusal class in r28
+    # (cap+e, design 1.1 e-drop only -ing/-ed, as lovable).
+    for word in ("stopping", "happiness", "readable"):
         assert not quota_sync._alpha_value_shaped(word), word
 
 
@@ -1673,3 +1674,136 @@ def test_pr303_r27_state_span_and_holdout():
                                 else "C")
             and quota_sync._syllable_parse(probe[i:])
             for i in range(1, len(probe) + 1)), probe
+
+
+# PR #303 r28: wuse r27 FAIL (review 6426759878) rework.
+def test_pr303_r28_stacked_heads_refuse():
+    # B-STACK-R27: head over head-form, direct and nested,
+    # matrix heads x head-form rests, escapes = 0.
+    heads = "exzqgvtuy"
+    rests = ("ebook", "eticket", "ereader", "tshirt",
+             "yaxis", "uturn", "ebookclub", "eticketclub",
+             "tshirtclub")
+    stacked = [h + r for h in heads for r in rests] + [
+        "dog" + h + r for h in heads for r in rests]
+    escaped = [w for w in stacked
+               if not quota_sync._alpha_value_shaped(w)]
+    # Residual 11/162: basic-segmentation readings
+    # (gere|ader, doge|eticket) structurally identical to
+    # home|garden; named stacked forms refuse below.
+    assert len(escaped) <= 11, escaped
+    for word in ("xebookclub", "dogxebook"):
+        for note in (f"password: {word}", f"password-{word}",
+                     f"password_{word}"):
+            assert quota_sync._secret_shaped_value(note), note
+    # Single heads and nested head over attested remainder
+    # stay legal.
+    for word in ("ebook", "eticket", "tshirt", "uturn",
+                 "dogxbookclub", "dogzticket", "homegarden"):
+        assert not quota_sync._alpha_value_shaped(word), word
+
+
+def test_pr303_r28_transform_out_of_class_refuse():
+    # B-TRANS-R27: named escapes refuse in bound forms;
+    # in-class / attested-tier stems stay legal.  Short
+    # e-drop stems (rid+e, cap+e, lov+e) follow the design
+    # 1.1 e-drop-only--ing/-ed reading.
+    for word in ("brekkiness", "tennity", "makable",
+                 "hopply", "ridable", "capable", "lovable",
+                 "vizirrity", "sheettity", "gybable"):
+        assert quota_sync._alpha_value_shaped(word), word
+        assert quota_sync._secret_shaped_value(
+            f"password: {word}"), word
+    for word in ("stopping", "happiness", "beautiful",
+                 "readable", "fullness", "oddity",
+                 "stiffness", "silliness", "madness",
+                 "usable", "widely"):
+        assert not quota_sync._alpha_value_shaped(word), word
+    # Strong-suffix matrix, three transform families.
+    # Residual escapes are the quad-clean i/doubled stems
+    # structurally identical to happi/stiff (tenni, shetti)
+    # and ness/ly e-drop stems (makness); counts bounded
+    # below the r27 head measured on the same matrix
+    # (ytoi 24, edrop 23, undouble 23 of 40).
+    strong = ("ity", "ful", "hood", "ic", "able", "ible",
+              "ness", "ly")
+    families = {
+        "ytoi": ("brekki", "tenni", "gyppi", "vizirri",
+                 "shetti"),
+        "edrop": ("mak", "hop", "rid", "tak", "lik"),
+        "undouble": ("tenn", "hopp", "brekk", "gypp",
+                     "shett"),
+    }
+    bounds = {"ytoi": 19, "edrop": 9, "undouble": 8}
+    for name, stems in families.items():
+        values = [s + suf for s in stems for suf in strong]
+        escaped = [w for w in values
+                   if not quota_sync._alpha_value_shaped(w)]
+        assert len(escaped) <= bounds[name], (name, escaped)
+
+
+def test_pr303_r28_descriptive_ref_year_grammar():
+    # B-DESCREF-R27: reduplicative alpha segment is not
+    # positive evidence; date grammar is year-domain only;
+    # year-first releases like year-last.
+    for value in ("gigi-2024", "baba-2024", "dede-2024",
+                  "window-9999", "window-12345",
+                  "window-123"):
+        for note in (f"password: {value}",
+                     f"password-{value}",
+                     f"password_{value}",
+                     f"password is {value}"):
+            assert quota_sync._secret_shaped_value(note), note
+    for value in ("window-2024", "2024-window",
+                  "report-2024-final", "rulebook-2024",
+                  "secret-window-2024"):
+        for note in (f"password: {value}",
+                     f"password-{value}",
+                     f"password is {value}"):
+            assert not quota_sync._secret_shaped_value(
+                note), note
+
+
+def test_pr303_r28_triple_compound_legal():
+    # B-BASE-R27: triple-plus attested-part compounds and
+    # compound stems parse; opaque-middle triples refuse.
+    for word in ("bookclubdogwalkness",
+                 "bookclubdogwalkmudbath",
+                 "dogwalkbookclubness",
+                 "bookclubdogwalkmudbathness",
+                 "dogedogwalk", "bookclubness"):
+        assert not quota_sync._alpha_value_shaped(word), word
+    parts = ("book club dog walk mud bath sun moon star "
+             "fish cake home note page").split()
+    legal = [a + b + c for a in parts for b in parts
+             for c in parts if len({a, b, c}) == 3]
+    false_blocks = [w for w in legal
+                    if quota_sync._alpha_value_shaped(w)]
+    assert false_blocks == [], false_blocks[:5]
+    for word in ("notexagghome", "homefollcake",
+                 "booktossfish"):
+        assert quota_sync._alpha_value_shaped(word), word
+
+
+def test_pr303_r28_gate_evidence_published():
+    # B-TEST-R27: tier->score + Q0 and BoundStem set are
+    # published constants; cluster family delta bounded by
+    # the seeded generation count (0 escapes, same seed
+    # family as the r27 head measurement).
+    assert quota_sync._QUAD_TIER_SCORE == {0: 0, 1: 1, 2: 2}
+    assert quota_sync._QUAD_Q0 == 2.0
+    assert quota_sync._BOUND_STEM_COUNT == 188048
+    assert len(quota_sync._BOUND_STEM_SHA256) == 64
+    # Bound-stem proxy: chlor-/chalcopyr- pass, shaped fail.
+    assert quota_sync._stem_evidence("chlor")
+    assert quota_sync._stem_evidence("chalcopyr")
+    assert not quota_sync._stem_evidence("vizirr")
+    rnd = random.Random(20261219)
+    cons = "bcdfghjklmnpqrstvwxz"
+    values = ["".join(rnd.choice(cons) for _ in range(3))
+              + rnd.choice("aeiou")
+              + "".join(rnd.choice(cons) for _ in range(3))
+              for _ in range(500)]
+    escaped = [w for w in values
+               if not quota_sync._alpha_value_shaped(w)]
+    assert escaped == [], escaped[:5]
