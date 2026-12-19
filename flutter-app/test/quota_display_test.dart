@@ -100,12 +100,12 @@ void main() {
           '45分后重置');
     });
 
-    test('fresh remaining=0 合法显 0 不误伤', () {
+    test('fresh remaining=0 金额权威派生 exhausted (B2.1a)', () {
       final QuotaSnapshotView v = one(<String, dynamic>{
         'remaining': 0,
         'remaining_ratio': 0.0,
       });
-      expect(v.status, QuotaDisplayStatus.fresh);
+      expect(v.status, QuotaDisplayStatus.exhausted);
       expect(v.amountText, '0/1000 credits');
       expect(v.percentText, '0%');
     });
@@ -200,14 +200,15 @@ void main() {
       expect(v.status, QuotaDisplayStatus.degraded);
     });
 
-    test('ratio 越界/负 remaining/limit=0 逐项未知不崩', () {
+    test('ratio 越界/负 remaining/limit=0 无依据 unknown 不崩 (B2.1b)', () {
       final QuotaSnapshotView v = one(<String, dynamic>{
         'remaining_ratio': 1.5,
         'remaining': -5,
         'limit': 0,
       });
+      expect(v.status, QuotaDisplayStatus.unknown);
       expect(v.percentText, '未知');
-      expect(v.amountText, '未知/未知 credits');
+      expect(v.amountText, '未知');
     });
 
     test('字符串数字可解析, 垃圾字符串未知', () {
@@ -221,8 +222,10 @@ void main() {
         'remaining': 'lots',
         'remaining_ratio': 'high',
       });
+      // 无 ratio 无 remaining 依据 -> unknown (B2.1b), 不显 limit 数字。
+      expect(bad.status, QuotaDisplayStatus.unknown);
       expect(bad.percentText, '未知');
-      expect(bad.amountText, contains('未知/1000'));
+      expect(bad.amountText, '未知');
     });
   });
 
@@ -266,22 +269,270 @@ void main() {
           isEmpty);
     });
 
-    test('secret-shaped 文本脱敏不回显', () {
+    test('secret-shaped 文本脱敏不回显且整行降级 (B1.3)', () {
       final QuotaSnapshotView v = one(<String, dynamic>{
         'account_ref': 'sk-1234567890abcdef',
         'source': 'Bearer abcdefghijklmnop',
         'unit': 'ghp_1234567890abcdef',
       });
+      expect(v.status, QuotaDisplayStatus.degraded);
       expect(v.accountText, '[redacted]');
       expect(v.sourceText, '[redacted]');
-      expect(v.amountText, contains('[redacted]'));
+      expect(v.amountText, '未知');
+      expect(v.percentText, '未知');
       expect(v.compactLine(now: now), isNot(contains('sk-')));
+      expect(v.compactLine(now: now), isNot(contains('400')));
     });
 
     test('无合并/切号文案', () {
       final String line = one(<String, dynamic>{}).compactLine(now: now);
       for (final String banned in <String>['合并', '切号', '自动切换', '挪用']) {
         expect(line, isNot(contains(banned)));
+      }
+    });
+  });
+
+  group('wuse #331 FAIL 返修矩阵 B1/B2', () {
+    test('B1.1 degraded 非 bool 真值形状全降级', () {
+      for (final Object? d in <Object?>[
+        'true', 'TRUE', 'yes', '1', 1, 2, <dynamic>[], <String, dynamic>{},
+        'no', 'off', '0.0', true,
+      ]) {
+        final QuotaSnapshotView v = one(<String, dynamic>{'degraded': d});
+        expect(v.status, QuotaDisplayStatus.degraded, reason: '$d');
+        expect(v.amountText, '未知', reason: '$d');
+        expect(v.percentText, '未知', reason: '$d');
+      }
+    });
+
+    test('B1.1 degraded 未降级合法基线保持 fresh', () {
+      for (final Object? d in <Object?>[
+        false, 'false', 'False', ' FALSE ', 0, 0.0, '0', null, '', '  ',
+      ]) {
+        final QuotaSnapshotView v = one(<String, dynamic>{'degraded': d});
+        expect(v.status, QuotaDisplayStatus.fresh, reason: '$d');
+        expect(v.amountText, '400/1000 credits', reason: '$d');
+      }
+      // 缺失键同样未降级。
+      final Map<String, dynamic> noKey = snap(<String, dynamic>{})
+        ..remove('degraded');
+      expect(
+          parseQuotaSnapshots(<String, dynamic>{
+            'snapshots': <dynamic>[noKey],
+          }).single.status,
+          QuotaDisplayStatus.fresh);
+    });
+
+    test('B1.1/M2 error 规范化: false/null/空白无错误, 其余降级', () {
+      for (final Object? e in <Object?>[false, null, '', '   ']) {
+        expect(one(<String, dynamic>{'error': e}).status,
+            QuotaDisplayStatus.fresh,
+            reason: '$e');
+      }
+      for (final Object? e in <Object?>[
+        0, 'false', 'boom', <dynamic>[], <String, dynamic>{}, true,
+      ]) {
+        final QuotaSnapshotView v = one(<String, dynamic>{'error': e});
+        expect(v.status, QuotaDisplayStatus.degraded, reason: '$e');
+        expect(v.amountText, '未知', reason: '$e');
+      }
+    });
+
+    test('B1.2 exhausted 正 ratio 无金额降级, 容差内不误伤', () {
+      final QuotaSnapshotView bad = one(<String, dynamic>{
+        'status': 'exhausted',
+        'remaining': null,
+        'limit': null,
+        'remaining_ratio': 0.3,
+      });
+      expect(bad.status, QuotaDisplayStatus.degraded);
+      expect(bad.percentText, '未知');
+      expect(
+          one(<String, dynamic>{
+            'status': 'exhausted',
+            'remaining': null,
+            'limit': null,
+            'remaining_ratio': 0.0101,
+          }).status,
+          QuotaDisplayStatus.degraded);
+      for (final double r in <double>[0.0, 0.005, 0.01]) {
+        expect(
+            one(<String, dynamic>{
+              'status': 'exhausted',
+              'remaining': null,
+              'limit': null,
+              'remaining_ratio': r,
+            }).status,
+            QuotaDisplayStatus.exhausted,
+            reason: '$r');
+      }
+      // exhausted+remaining=0+ratio=0.3 有 limit 差值路径降级。
+      expect(
+          one(<String, dynamic>{
+            'status': 'exhausted',
+            'remaining': 0,
+            'remaining_ratio': 0.3,
+          }).status,
+          QuotaDisplayStatus.degraded);
+    });
+
+    test('B1.3 五文本字段任一 secret-shaped 整行降级', () {
+      const Map<String, String> cases = <String, String>{
+        'agent_id': 'sk-1234567890abcdef',
+        'account_ref': 'ghp_1234567890abcdef',
+        'provider': 'github_pat_1234567890abcdef',
+        'source': 'Bearer abcdefghijklmnop',
+        'unit': 'AKIA1234567890ABCDEF',
+      };
+      cases.forEach((String field, String value) {
+        final QuotaSnapshotView v = one(<String, dynamic>{field: value});
+        expect(v.status, QuotaDisplayStatus.degraded, reason: field);
+        expect(v.amountText, '未知', reason: field);
+        expect(v.compactLine(now: now), isNot(contains('400')),
+            reason: field);
+      });
+      // 合法文本基线不降级。
+      expect(one(<String, dynamic>{}).status, QuotaDisplayStatus.fresh);
+    });
+
+    test('B2.1 状态金额派生 (a)-(e) + 兄弟变体', () {
+      // (a) fresh+remaining=0 -> exhausted。
+      expect(
+          one(<String, dynamic>{'remaining': 0, 'remaining_ratio': 0.0})
+              .status,
+          QuotaDisplayStatus.exhausted);
+      // (b) fresh 无 ratio/remaining -> unknown 不显标签数字。
+      final QuotaSnapshotView b = one(<String, dynamic>{
+        'remaining': null,
+        'limit': null,
+        'remaining_ratio': null,
+      });
+      expect(b.status, QuotaDisplayStatus.unknown);
+      expect(b.amountText, '未知');
+      // (c) exhausted 无依据 -> unknown。
+      expect(
+          one(<String, dynamic>{
+            'status': 'exhausted',
+            'remaining': null,
+            'limit': null,
+            'remaining_ratio': null,
+          }).status,
+          QuotaDisplayStatus.unknown);
+      // (d) remaining>0 无 limit ratio=0 -> 百分比未知不显假 0%。
+      final QuotaSnapshotView d = one(<String, dynamic>{
+        'remaining': 5,
+        'limit': null,
+        'remaining_ratio': 0.0,
+      });
+      expect(d.status, QuotaDisplayStatus.fresh);
+      expect(d.percentText, '未知');
+      expect(d.amountText, '5/未知 credits');
+      // (e) remaining=0 无 limit ratio=0.5 -> exhausted 0%。
+      final QuotaSnapshotView e = one(<String, dynamic>{
+        'remaining': 0,
+        'limit': null,
+        'remaining_ratio': 0.5,
+      });
+      expect(e.status, QuotaDisplayStatus.exhausted);
+      expect(e.percentText, '0%');
+      // 兄弟: stale+remaining=0 保持 stale 隐藏。
+      final QuotaSnapshotView stale = one(<String, dynamic>{
+        'status': 'stale',
+        'remaining': 0,
+        'remaining_ratio': 0.0,
+      });
+      expect(stale.status, QuotaDisplayStatus.stale);
+      expect(stale.amountText, '未知');
+      // 兄弟: fresh 只有 ratio 照显; fresh ratio=0 无 remaining -> exhausted。
+      expect(
+          one(<String, dynamic>{
+            'remaining': null,
+            'limit': null,
+            'remaining_ratio': 0.4,
+          }).percentText,
+          '40%');
+      expect(
+          one(<String, dynamic>{
+            'remaining': null,
+            'limit': null,
+            'remaining_ratio': 0.0,
+          }).status,
+          QuotaDisplayStatus.exhausted);
+      // 兄弟: remaining>0 无 limit ratio>0 百分比取 ratio。
+      expect(
+          one(<String, dynamic>{
+            'remaining': 5,
+            'limit': null,
+            'remaining_ratio': 0.3,
+          }).percentText,
+          '30%');
+    });
+
+    test('B2.2 金额上界 1e15 恰界照显整数, 超限降级', () {
+      final QuotaSnapshotView edge = one(<String, dynamic>{
+        'remaining': 1000000000000000,
+        'limit': 1000000000000000,
+        'remaining_ratio': 1.0,
+      });
+      expect(edge.status, QuotaDisplayStatus.fresh);
+      expect(edge.amountText,
+          '1000000000000000/1000000000000000 credits');
+      for (final Object amt in <Object>[
+        1000000000000001,
+        1e16,
+        '1e16',
+        '1000000000000001',
+      ]) {
+        final QuotaSnapshotView v = one(<String, dynamic>{
+          'remaining': amt,
+          'limit': amt,
+          'remaining_ratio': 1.0,
+        });
+        expect(v.status, QuotaDisplayStatus.degraded, reason: '$amt');
+        expect(v.amountText, '未知', reason: '$amt');
+      }
+      // 仅 limit 超限同样降级。
+      expect(
+          one(<String, dynamic>{
+            'remaining': 400,
+            'limit': 1e16,
+            'remaining_ratio': 0.0,
+          }).status,
+          QuotaDisplayStatus.degraded);
+    });
+
+    test('B2.3 合法长 account_ref 照显, 真形脱敏不回退', () {
+      const String ref40 = 'aB3dE6gH9jK2mN5pQ8sT1vW4yZ7bC0eF3hJ6kM9n';
+      const String ref45 = '${ref40}pQ8sT';
+      expect(ref40.length, 40);
+      expect(ref45.length, 45);
+      for (final String ref in <String>[
+        ref40,
+        ref45,
+        'a' * 40,
+        '1234567890' * 4,
+        '550e8400-e29b-41d4-a716-446655440000',
+      ]) {
+        final QuotaSnapshotView v =
+            one(<String, dynamic>{'account_ref': ref});
+        expect(v.status, QuotaDisplayStatus.fresh, reason: ref);
+        expect(v.accountText, ref, reason: ref);
+      }
+      for (final String secret in <String>[
+        'sk-1234567890abcdef',
+        'sk-proj-1234567890abcdef',
+        'ghp_1234567890abcdef',
+        'github_pat_1234567890abcdef',
+        'Bearer abcdefghijklmnop',
+        'bearer abcdefghijklmnop',
+        'xoxb-1234567890-abcd',
+        'AKIA1234567890ABCDEF',
+        'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signaturepart',
+      ]) {
+        final QuotaSnapshotView v =
+            one(<String, dynamic>{'account_ref': secret});
+        expect(v.accountText, '[redacted]', reason: secret);
+        expect(v.status, QuotaDisplayStatus.degraded, reason: secret);
       }
     });
   });
