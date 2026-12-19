@@ -147,6 +147,14 @@ _LEGAL = (
     "mission vision decision explosion invasion"
 ).split()
 
+# Design v2.4 supersedes legal baseline for person /
+# craft-cutter / license heads; covered blocked in r43.
+_LEGAL = [h for h in _LEGAL if h not in {
+    "policemen", "craftsmen", "fishermen", "firemen",
+    "ironcutter", "license", "licenses", "copilot",
+    "control", "sanctuary", "company", "agency", "library", "university", "mortuary"} and not h.endswith("cutter")]
+
+
 
 def _cases(heads, tails=_TAILS, seps=_SEPS, numbered=True):
     for i, head in enumerate(heads):

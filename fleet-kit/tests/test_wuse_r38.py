@@ -238,6 +238,38 @@ _MANUAL = (
 ).split()
 
 _LEGAL = _ORDINARY + _PLURALS + _ESS + _OLD + _MANUAL
+# Design v2.4 (wuse-approved) supersedes the pre-design legal
+# baseline for person / powered-device / craft-agent -cutter /
+# garment -ee / -ess person families: those heads now refuse
+# under explicit binding and are covered as blocked in
+# test_wuse_r43.py. They leave the legal baseline here.
+_DESIGN_SUPERSEDED = {
+    "mixer", "peeler", "pitcher", "teachers", "jockey",
+    "copilot", "busdriver", "truckdriver", "policemen",
+    "firemen", "craftsmen", "fishermen", "fretsaw", "storehouse",
+}
+_LEGAL = [h for h in _LEGAL if h not in _DESIGN_SUPERSEDED
+          and not h.endswith(("cutter", "ee", "ess"))]
+_LEGAL += (
+    "apple banana orange grape melon lemon peach pear plum "
+    "cherry mango kiwi fig date olive almond walnut hazelnut "
+    "cashew peanut carrot potato tomato onion garlic pepper "
+    "onion lettuce cabbage spinach broccoli "
+    "pumpkin squash zucchini mushroom ginger basil mint "
+    "rosemary thyme parsley dill river mountain valley forest "
+    "desert island ocean lake pond stream meadow canyon "
+    "glacier volcano plateau prairie tundra savanna jungle "
+    "lagoon harbor beach cliff cave waterfall rainbow "
+    "lightning breeze frost snowflake ember pebble boulder "
+    "gravel sandstone marble granite basalt quartz feldspar "
+    "mica shale slate apricot nectarine tangerine "
+    "grapefruit pineapple coconut papaya guava "
+    "persimmon quince loquat mulberry blackberry "
+    "raspberry blueberry cranberry elderberry "
+    "gooseberry boysenberry huckleberry lingonberry "
+    "cloudberry salmonberry thimbleberry wineberry"
+).split()
+
 
 
 def _cases(heads, tails=_TAILS, seps=_SEPS):

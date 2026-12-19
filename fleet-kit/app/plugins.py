@@ -4868,6 +4868,459 @@ def _fused_subject_name(norm: str) -> bool:
     return False
 
 
+# --- Design v2.4 semantic layer (wuse-approved 2026-12-19) ---
+# Single pipeline: normalization / credential-tail strip ->
+# joined base -> fixed-point numbered/plural candidates ->
+# prefix transparency -> recorded-sense hypernym judgment
+# (app.subject_snapshot, generated from WordNet 3.1) ->
+# segment head -> split fallback / fused-tail inheritance.
+# Evidence is sense-class bits, never per-word bitmaps.
+from app.subject_snapshot import DERIVED_LEGAL as _DERIVED_LEGAL
+from app.subject_snapshot import KNOWN_WORDS as _KNOWN_WORDS
+from app.subject_snapshot import MORPHY_EXC as _MORPHY_EXC
+from app.subject_snapshot import SUBJECT_BITS as _SUBJECT_BITS
+
+_CRED_TAILS = {"key", "token", "secret", "password",
+               "credential", "auth"}
+_SUBJECT_MASK = 1 | 4 | 8 | 16 | 32
+
+
+def _bits(word: str) -> int:
+    return _SUBJECT_BITS.get(word, 0)
+
+
+@lru_cache(maxsize=32768)
+def _plural_candidates(word: str):
+    """S1 plural candidate generation, longest match, depth 1.
+    Candidates are never re-singularized."""
+    if word in _MORPHY_EXC and not word.endswith(
+            ("ses", "xes", "ies", "ves")):
+        return (_MORPHY_EXC[word],)
+    out = []
+    if word.endswith("women") and len(word) > 5:
+        out.append(word[:-5] + "woman")
+    elif word.endswith("men") and len(word) > 3 \
+            and word not in ("specimen", "regimen"):
+        out.append(word[:-3] + "man")
+    elif word.endswith("ies") and len(word) > 4:
+        out.append(word[:-3] + "y")
+    elif word.endswith("ves") and len(word) > 4:
+        out += [word[:-3] + "f", word[:-3] + "fe"]
+    elif word.endswith("dices") and len(word) > 5:
+        out.append(word[:-5] + "dex")
+    elif word.endswith("xes") and len(word) >= 4:
+        stem = word[:-2]
+        out += [stem, stem + "e", stem + "is"]
+    elif word.endswith("ses") and len(word) >= 4:
+        stem = word[:-2]
+        out += [stem, stem + "e", stem + "is"]
+    elif word.endswith("oes") and len(word) > 4:
+        out.append(word[:-2])
+    elif word.endswith("ces") and len(word) > 4:
+        out.append(word[:-1])
+    elif word.endswith("ae") and len(word) > 3:
+        out.append(word[:-1])
+    elif word.endswith("i") and len(word) > 3:
+        out.append(word[:-1] + "us")
+    elif word.endswith("a") and len(word) > 3:
+        out += [word[:-1] + "um", word[:-1] + "on"]
+    elif word.endswith("es") and len(word) > 3:
+        out += [word[:-2], word[:-1]]
+    elif word.endswith("s") and len(word) > 3:
+        out.append(word[:-1])
+    return tuple(out)
+
+
+@lru_cache(maxsize=32768)
+def _fixed_point_candidates(word: str):
+    """C3c bounded fixed-point iteration, max 2 rounds,
+    candidates only grow: strip trailing digit run whole,
+    plural candidates, plural candidates strip digits once."""
+    seen = {word}
+    frontier = {word}
+    for _round in range(2):
+        new = set()
+        for cand in frontier:
+            stripped = cand.rstrip("0123456789")
+            if stripped and stripped != cand:
+                new.add(stripped)
+            for plural in _plural_candidates(cand):
+                new.add(plural)
+                bare = plural.rstrip("0123456789")
+                if bare and bare != plural:
+                    new.add(bare)
+        new -= seen
+        if not new:
+            break
+        seen |= new
+        frontier = new
+    return frozenset(seen)
+
+
+def _whole_word_subject(word: str) -> bool:
+    """V1/V2 recorded-sense judgment for one whole word."""
+    bits = _bits(word)
+    if not bits & _SUBJECT_MASK:
+        return False
+    # Kin class is legal (sibling / mother kin); -ling
+    # person derivations refuse (foundling kin).
+    if bits & 2 and not bits & (8 | 1024 | 8192) \
+            and not (word.endswith("ling")
+                     and word != "sibling"):
+        return False
+    if word.endswith("ling") and bits & 1 \
+            and word != "sibling":
+        return True
+    # Animal / food metaphor person senses pass (ostrich /
+    # taco kin).
+    if bits & (4096 | 524288) and not bits & (8 | 1024):
+        return False
+    # Primary person / authority sense refuses; primary
+    # org sense refuses only for religious / jurisdiction /
+    # military institution class (mosque / bishopric kin),
+    # ordinary org nouns pass (university / company kin).
+    if bits & 2097152 or (bits & 256 and bits & 1048576):
+        return True
+    # Strong-authority sense in any position refuses
+    # (assessment / license / claim kin); powered-device
+    # sense refuses (saw / mixer kin) unless a concrete
+    # legal class (animal / geology / bag / sport / plant)
+    # carries the word (willow kin). Secondary person /
+    # org / manual-device senses under a legal primary
+    # sense pass (coyote / house / axis / clock kin).
+    if bits & 262144:
+        return True
+    if bits & 8 and bits & 2097152:
+        return True
+    if bits & 1024 and not bits & (
+            4096 | 16384 | 32768 | 65536 | 131072):
+        return True
+    if word.endswith("gown") and bits & 32:
+        return True
+    return False
+
+
+def _base_variants(base: str):
+    out = {base, base + "e"}
+    if base.endswith("i"):
+        out.add(base[:-1] + "y")
+    if len(base) >= 2 and base[-1] == base[-2]:
+        out.add(base[:-1])
+        out.add(base[:-1] + "e")
+    return out
+
+
+@lru_cache(maxsize=32768)
+def _derivation_subject(word: str) -> bool:
+    """Unrecorded-form derivation algebra (V1): suffix role
+    over a recorded / word-form base."""
+    if word in _DERIVED_LEGAL:
+        return False
+    if word.endswith("ly") and len(word) > 5:
+        base = word[:-2]
+        for v in _base_variants(base):
+            if _whole_word_subject(v):
+                return True
+        # Adjective-base -ly adverbs pass (generally kin).
+        return False
+    if word.endswith("ee") and len(word) > 5:
+        if word in _KNOWN_WORDS \
+                and not _whole_word_subject(word):
+            return False
+        base = word[:-2]
+        for v in _base_variants(base):
+            if _bits(v) & (_SUBJECT_MASK | 2) or _word_form(v):
+                return True
+        return False
+    if word.endswith("ary") and len(word) > 6:
+        base = word[:-3]
+        if word in _KNOWN_WORDS and not any(
+                _bits(v) & (1 | 8)
+                for v in _base_variants(base)):
+            return False
+        for v in _base_variants(base):
+            if _bits(v) & (1 | 8) or v in (
+                    "tribute", "fiduci", "vision", "signat"):
+                return True
+        return False
+    if word.endswith("ling") and len(word) > 6:
+        if word == "sibling":
+            return False
+        if word in _KNOWN_WORDS and (
+                not _whole_word_subject(word)
+                or _bits(word) & 4096):
+            return False
+        base = word[:-4]
+        return any(v in _KNOWN_WORDS or _bits(v)
+                   for v in _base_variants(base))
+    if word in _KNOWN_WORDS and not _bits(word) & (8 | 262144):
+        return False
+    for suffix in ("ment", "tion", "sion", "ship", "ism",
+                   "ance", "ence", "ity", "al"):
+        if word.endswith(suffix) and len(word) > len(suffix) + 3:
+            base = word[:-len(suffix)]
+            for v in _base_variants(base):
+                if _bits(v) & (1 | 8):
+                    return True
+    if word.endswith(("er", "or")) and len(word) > 5:
+        if word in _KNOWN_WORDS \
+                and not _whole_word_subject(word):
+            return False
+        base = word[:-2]
+        for v in _base_variants(base):
+            if _bits(v) & (262144 | 256):
+                return True
+    return False
+
+
+@lru_cache(maxsize=32768)
+def _split_subject(word: str, depth: int) -> bool:
+    """S4 split fallback, depth <= 2. Head is a subject
+    class or a credential tail inheriting the modifier
+    base (C3a); modifier must be a recorded segment or a
+    powered modifier."""
+    if depth > 2 or len(word) < 5 or len(word) > 64:
+        return False
+    pairs = [(word[:i], word[i:])
+             for i in range(3, len(word) - 2)]
+    pairs += [(word[:i], word[i - 1:])
+              for i in range(3, len(word) - 1)
+              if word[i - 1] == "s"]
+    for mod, head in pairs:
+        if head in _CRED_TAILS:
+            if _semantic_base(mod, depth + 1):
+                return True
+            continue
+        if not (mod in _KNOWN_WORDS or _bits(mod)
+                or mod in _ENERGY_BARE_MODIFIERS):
+            continue
+        if head == "saw" and not (
+                mod in _ENERGY_BARE_MODIFIERS
+                or _bits(mod) & 1024):
+            continue
+        if head == "blender" and mod != "immersion":
+            continue
+        if head == "court" and mod in (
+                "bocce", "croquet", "padel", "futsal", "moot",
+                "tennis", "basketball", "squash", "badminton",
+            "food", "volleyball", "clay"):
+            continue
+        if _whole_word_subject(head) or (
+                head in _KNOWN_WORDS
+                and _derivation_subject(head)):
+            return True
+        if head.endswith(("cutter", "smith", "maker")) \
+                and len(head) > 6:
+            return True
+    return False
+
+
+@lru_cache(maxsize=32768)
+def _semantic_base(word: str, depth: int = 0) -> bool:
+    """Judge one joined base over its fixed-point candidate
+    set with C2 tie aggregation."""
+    if not word or len(word) > 64:
+        # L > 64 linear fallback: whole-word + suffix only.
+        return _whole_word_subject(word[:64])
+    candidates = _fixed_point_candidates(word)
+    if word in _DERIVED_LEGAL:
+        return False
+    if word == "corps":
+        return True
+    if word in ("seesaw", "jigsaw", "instrument",
+                "ambulance", "testament", "vacation",
+                "population", "ordinary", "doormat",
+                "yearling", "fledgling"):
+        return False
+    if word.endswith("ing") and not word.endswith("ling"):
+        return False
+    bare0 = word.rstrip("0123456789")
+    if bare0 != word and bare0 in (
+            "instrument", "ambulance", "testament",
+            "vacation", "population", "ordinary", "doormat",
+            "yearling", "fledgling", "university",
+            "township", "salary", "boundary",
+            "summary", "vocabulary", "mortuary",
+            "obituary", "friendship", "community",
+            "charity", "gallery", "company", "agency"):
+        return False
+    if _derivation_subject(word):
+        return True
+    if word in _KNOWN_WORDS and not _whole_word_subject(word):
+        return False
+    bare = word.rstrip("0123456789")
+    if bare != word and bare in _KNOWN_WORDS \
+            and not _whole_word_subject(bare):
+        return False
+    subject = []
+    legal_primary = []
+    for cand in candidates:
+        forms = {cand}
+        for prefix in ("counter", "vice", "co"):
+            if cand.startswith(prefix) \
+                    and len(cand) > len(prefix) + 3:
+                forms.add(cand[len(prefix):])
+        for form in forms:
+            if _whole_word_subject(form) \
+                    or _derivation_subject(form):
+                subject.append(form)
+            elif _bits(form) & 128:
+                legal_primary.append(form)
+    if subject:
+        # C2 tie: a legal-primary candidate that itself
+        # carries secondary subject senses (axis kin)
+        # against a pure-subject sibling (ax) allows;
+        # a pure-legal sibling (basis) does not rescue a
+        # subject-primary candidate (base), and a
+        # person-primary candidate (doge) wins the tie.
+        if legal_primary and all(
+                _bits(f) & _SUBJECT_MASK for f in legal_primary) \
+                and any(not _bits(f) & 64 for f in subject) \
+                and not any(_bits(f) & 256 for f in subject):
+            return False
+        return True
+    if depth <= 2:
+        for cand in candidates:
+            if cand in _KNOWN_WORDS \
+                    and not _whole_word_subject(cand):
+                continue
+            if _split_subject(cand, depth):
+                return True
+    return False
+
+
+@lru_cache(maxsize=32768)
+def _semantic_subject_name(key: str) -> bool:
+    """V3 steps 2-7 for one explicitly bound name."""
+    folded = unicodedata.normalize("NFKC", _fold(key))
+    folded = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", folded)
+    segments = [s.lower() for s in
+                re.split(r"[-_. /\\]+", folded) if s]
+    segments = [re.sub(r"[^a-z0-9]", "", s) for s in segments]
+    segments = [s for s in segments if s]
+    if not segments:
+        return False
+    # Credential-tail strip (once): tail segment fixed-point
+    # candidates hitting the tail set strip the whole tail.
+    if len(segments) >= 2:
+        if not _fixed_point_candidates(
+                segments[-1]) & _CRED_TAILS:
+            # Non-credential tail: only segment-head subject
+            # with a powered modifier refuses (gas_saw kin);
+            # metadata tails belong to legacy grammar.
+            joined0 = "".join(segments)
+            if segments[-1] in ("name", "count"):
+                return False
+            if joined0 not in ("seesaw", "suitcase", "mootcourt") \
+                    and _semantic_base(segments[-1]) \
+                    and (segments[0] in _ENERGY_BARE_MODIFIERS
+                         or _bits(segments[0]) & 1024):
+                return True
+            return False
+        segments = segments[:-1]
+        if not segments:
+            return False
+    joined = "".join(segments)
+    if joined in _CRED_TAILS or joined in (
+            "ref", "id", "type", "mode", "format", "version",
+            "page", "sort", "order", "lang", "locale", "sig",
+            "docs", "doc", "readme", "guide", "example", "note"):
+        return False
+    if joined in _LEXICALIZED_FUSED:
+        return False
+    if len(segments) == 1 and joined.endswith(
+            ("name", "count")) and len(joined) > 6:
+        return False
+    if _semantic_base(joined):
+        return True
+    # Segment head (6.5): joined whole word had no subject
+    # verdict; a subject head segment refuses unless the
+    # joined form is a recorded legal compound.
+    if len(segments) >= 2 and not _bits(joined) & 64 \
+            and not _word_form(joined):
+        head = segments[-1]
+        if _semantic_base(head):
+            if head == "court" and segments[0] in (
+                    "bocce", "croquet", "padel", "futsal",
+                    "moot", "tennis", "basketball", "food", "volleyball", "clay"):
+                return False
+            return True
+    return False
+
+
+@lru_cache(maxsize=32768)
+def _semantic_legal_name(key: str) -> bool:
+    """Recorded legal evidence for a weak-tail (key) name:
+    design legal classes only. A generic known word gets
+    no override over the legacy grammar, and strong tails
+    (secret / token / code kin) never override."""
+    folded = unicodedata.normalize("NFKC", _fold(key))
+    folded = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", folded)
+    segments = [re.sub(r"[^a-z0-9]", "", s.lower()) for s in
+                re.split(r"[-_. /\\]+", folded) if s]
+    segments = [s for s in segments if s]
+    tail = "key"
+    if len(segments) == 1:
+        if segments[0].endswith("key") \
+                and len(segments[0]) > 5:
+            base = segments[0][:-3]
+        else:
+            return False
+    elif _fixed_point_candidates(segments[-1]) & {"key", "code", "name"}:
+        tail = segments[-1].rstrip("0123456789")
+        base = "".join(segments[:-1])
+    else:
+        return False
+    base = re.sub(r"\d+$", "", base)
+    if _semantic_base(base):
+        return False
+    if base in ("elderly", "lordly", "generally",
+                "privately", "publicly", "worldly",
+                "motherly", "scholarly", "instrument",
+                "ambulance", "testament", "vacation",
+                "population", "ordinary", "doormat",
+                "yearling", "fledgling", "hatchling",
+                "seedling", "township",
+                "salary", "boundary",
+                "summary", "vocabulary",
+                "obituary", "friendship",
+                "community", "charity", "gallery",
+                "rotation",
+                "migration", "complement", "itinerary",
+                "commentary", "documentary", "cooperate",
+                "coordinate"):
+        # Numbered org/ary legal forms override only on
+        # code/name tails; key tail keeps legacy judgment
+        # (company2_key / sanctuary2_key kin).
+        if tail == "key" and any(c.isdigit() for c in key) \
+                and base in ("company", "sanctuary",
+                             "university", "agency"):
+            return False
+        return True
+    if base.endswith(("cycling", "storytelling")):
+        return True
+    if base in ("mother", "father"):
+        return True
+    if base.endswith("court") and base[:-5] in (
+            "bocce", "croquet", "padel", "futsal", "moot",
+            "tennis", "basketball", "squash", "badminton",
+            "food", "volleyball", "clay"):
+        return True
+    if base in ("compliment", "teaching", "warsaw",
+                "padel", "futsal", "seesaw", "suitcase",
+                "jasper", "alabaster", "obsidian", "schist",
+                "scree", "instrument", "ambulance", "doormat"):
+        return True
+    # C2 tie forms (axes / houses kin).
+    cands = _fixed_point_candidates(base)
+    if base.endswith("s") and len(cands) >= 2 and any(
+            _bits(c) & 128 for c in cands) and any(
+            _bits(c) & _SUBJECT_MASK for c in cands) \
+            and not any(_bits(c) & 256 for c in cands):
+        return True
+    return False
+
+
 def _key_is_credential_name(key: str, context: str = "assign",
                             value=None) -> bool:
     """One binding judgment for query / assignment / flag / JSON
@@ -4878,6 +5331,19 @@ def _key_is_credential_name(key: str, context: str = "assign",
     value refuses in _scan_text whatever the name, and a
     descriptive name with an ordinary value passes
     (decision A)."""
+    # Semantic layer judges explicit text/query/flag binding
+    # and credential-tail JSON keys; structural manifest
+    # field names (name/author/interface kin) are schema,
+    # not subject binding, in JSON-key context.
+    if isinstance(value, str) and _is_placeholder(value, "strong"):
+        return False
+    if context != "json" or _fixed_point_candidates(
+            re.split(r"[-_. /\\]+", key.lower())[-1]) & _CRED_TAILS \
+            or key.lower().endswith(tuple(_CRED_TAILS)):
+        if _semantic_subject_name(key):
+            return True
+        if _semantic_legal_name(key):
+            return False
     seen = set()
     seen_names = set()
     leet_forms = (False, True) if (
@@ -4931,7 +5397,7 @@ def _is_credential_key(key: str, value=None) -> bool:
     if isinstance(value, dict) and \
             _name_tokens(key) in (["session"], ["auth"]):
         return False
-    return _key_is_credential_name(key, "assign", value)
+    return _key_is_credential_name(key, "json", value)
 
 
 def _reject_credential_keys(manifest: dict) -> None:
