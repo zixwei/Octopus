@@ -22,6 +22,7 @@ import '../core/third_party_connectors.dart';
 import '../core/tunnel.dart';
 import '../core/vendor_logos.dart';
 import '../theme/app_theme.dart';
+import '../widgets/chat_bubble_row.dart';
 import '../widgets/password_field.dart';
 import 'global_board_pane.dart';
 import 'group_chat_pane.dart';
@@ -2785,6 +2786,8 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
                       children: <Widget>[
                         for (final TaskMessage m in _messages)
                           _MessageBubble(
+                            teammateVendor: widget.vendor,
+                            teammateName: name,
                             message: m,
                             fromUser: m.senderAgentId == 'console',
                           ),
@@ -2935,8 +2938,10 @@ class _LocalSendBubble extends StatelessWidget {
     return Align(
       alignment: Alignment.centerRight,
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 520),
-        child: Container(
+        constraints: const BoxConstraints(maxWidth: 560),
+        child: ChatBubbleRow(
+          isOwn: true,
+          child: Container(
           margin: const EdgeInsets.only(bottom: AppSpacing.sm),
           padding: const EdgeInsets.all(AppSpacing.md),
           decoration: BoxDecoration(
@@ -2980,6 +2985,7 @@ class _LocalSendBubble extends StatelessWidget {
                 ],
               ),
             ],
+          ),
           ),
         ),
       ),
@@ -3039,10 +3045,16 @@ class _PendingReplyHint extends StatelessWidget {
 /// 消息气泡: 正文取 payload.text, 其余字段按 Hub 返回原样列出;
 /// 步骤数 / 时长: Hub meta 字段 (真实计数), 无 meta 不显示。
 class _MessageBubble extends StatelessWidget {
-  const _MessageBubble({required this.message, required this.fromUser});
+  const _MessageBubble(
+      {required this.message,
+      required this.fromUser,
+      this.teammateVendor,
+      this.teammateName = ''});
 
   final TaskMessage message;
   final bool fromUser;
+  final String? teammateVendor;
+  final String teammateName;
 
   @override
   Widget build(BuildContext context) {
@@ -3055,8 +3067,14 @@ class _MessageBubble extends StatelessWidget {
     return Align(
       alignment: fromUser ? Alignment.centerRight : Alignment.centerLeft,
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 520),
-        child: Container(
+        constraints: const BoxConstraints(maxWidth: 560),
+        child: ChatBubbleRow(
+          isOwn: fromUser,
+          teammateVendor: teammateVendor,
+          teammateName: teammateName.isEmpty
+              ? message.senderAgentId
+              : teammateName,
+          child: Container(
           margin: const EdgeInsets.only(bottom: AppSpacing.sm),
           padding: const EdgeInsets.all(AppSpacing.md),
           decoration: BoxDecoration(
@@ -3086,6 +3104,7 @@ class _MessageBubble extends StatelessWidget {
               if (!fromUser && message.metaLine != null)
                 Text(message.metaLine!, style: theme.textTheme.labelMedium),
             ],
+          ),
           ),
         ),
       ),

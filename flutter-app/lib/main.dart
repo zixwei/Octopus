@@ -22,7 +22,6 @@ import 'core/connectable_agents.dart';
 import 'core/embedded_hub.dart';
 import 'core/errors.dart';
 import 'core/event_stream.dart';
-import 'core/google_oauth.dart';
 import 'core/identity_binding.dart';
 import 'core/login_controller.dart';
 import 'core/models.dart';
@@ -340,8 +339,7 @@ final ValueNotifier<int?> notificationNavTarget = ValueNotifier<int?>(null);
 
 /// 首启登录 (docs/google-login.md): 全局一个, 用法同 embeddedHub。
 /// Client ID / Secret 只从 assets/oauth_config.json 读, 代码里没有任何密钥。
-final LoginController loginController =
-    LoginController(flow: GoogleDesktopSignIn());
+final LoginController loginController = sharedLoginController;
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
