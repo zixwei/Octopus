@@ -13,12 +13,16 @@ import 'models.dart';
 ///   connector-tombstone.<转义连接器id>.<转义账号id>。生成/解析
 ///   同一对转义函数, 点号 id 安全往返, 不重复补推。
 /// - 值 JSON {key,label,stable_id,identities,connected_at,
-///   base_url,version,fingerprint}。version = 保存时刻毫秒,
-///   fingerprint = 密钥 sha256。元数据经 Hub 详情接口回显
-///   (secret_vault NON_SENSITIVE_FIELDS), key 永不回管理端。
-/// - 合并裁决键: 身份 (accountId/stableId/identities 任一命中)
-///   + version。墓碑 version >= 本机版本时删除传播不可复活;
-///   指纹不同且本机版本不落后时才补推 (轮换)。
+///   base_url,version,fingerprint}。fingerprint = 密钥 sha256。
+///   元数据经 Hub 详情接口回显 (secret_vault
+///   NON_SENSITIVE_FIELDS), key 永不回管理端。
+/// - 版本权威是服务端戳 (vault updated_at), 不是客户端墙钟
+///   (B-RESURRECT-R2): 快照 version 取 entry.updatedAt, 客户端
+///   version 字段只作无服务端戳时的回退与 max-seen 单调推进
+///   (nextVersion = max(请求版本, 已见最大版本+1))。慢钟设备
+///   墓碑不输给快钟 connectedAt, 轮换 LWW 不被时钟偏移回滚。
+/// - 合并裁决键: 身份 (排他命名空间冲突否决优先, 见
+///   third_party_connectors _sameCloudIdentity) + 服务端版本。
 /// - 云端读失败与真空分开: 失败快照 ok=false, 调用方不补推,
 ///   退避熔断, 宕机不放大请求。
 /// 全部 best-effort: 云端不可达不挡本机连接, 不记密钥值。
@@ -31,6 +35,18 @@ class ConnectorCloudSync {
 
   int _failures = 0;
   DateTime? _nextRetryAt;
+
+  /// 已见最大版本 (服务端戳/客户端版本): 新写版本单调推进,
+  /// 不因本机慢钟写出比已见墓碑更旧的版本。
+  int _maxSeenVersion = 0;
+
+  int nextVersion(int? requested) {
+    final int candidate = requested ?? _nowMs();
+    final int version =
+        candidate > _maxSeenVersion ? candidate : _maxSeenVersion + 1;
+    _maxSeenVersion = version;
+    return version;
+  }
 
   static const String _prefix = 'connector';
   static const String _tombstonePrefix = 'connector-tombstone';
@@ -118,9 +134,11 @@ class ConnectorCloudSync {
 
   int _nowMs() => _now().millisecondsSinceEpoch;
 
-  /// 保存即推 (B-SCOPE): 写凭据并清同账号墓碑 (重连复活合法,
-  /// 版本更新)。失败静默, 下次列表按指纹/版本补推。
-  Future<void> pushAccount({
+  /// 保存即推 (B-SCOPE): 写凭据并清同账号墓碑 (重连复活合法)。
+  /// 删墓碑前重读其服务端版本 (B-RESURRECT-R2 b): 仅当本次
+  /// push 版本 >= 墓碑版本才删, 并发 remove 写出的更新墓碑
+  /// 不被无条件抹掉。返回是否写成功。
+  Future<bool> pushAccount({
     required String connectorId,
     required String accountId,
     required String key,
@@ -131,6 +149,7 @@ class ConnectorCloudSync {
     String? baseUrl,
     int? version,
   }) async {
+    final int assigned = nextVersion(version);
     try {
       await _api.putSecret(
         name: secretName(connectorId, accountId),
@@ -142,23 +161,39 @@ class ConnectorCloudSync {
           if (connectedAt != null)
             'connected_at': connectedAt.toIso8601String(),
           if (baseUrl != null) 'base_url': baseUrl,
-          'version': version ?? _nowMs(),
+          'version': assigned,
           'fingerprint': fingerprintOf(key),
         }),
       );
       try {
-        await _api.deleteSecret(tombstoneName(connectorId, accountId));
+        final String tombName = tombstoneName(connectorId, accountId);
+        final List<SecretEntry> entries = await _api.listSecrets();
+        for (final SecretEntry entry in entries) {
+          if (entry.name != tombName) continue;
+          final int tombVersion =
+              entry.updatedAt?.millisecondsSinceEpoch ?? 0;
+          if (tombVersion > _maxSeenVersion) {
+            _maxSeenVersion = tombVersion;
+          }
+          if (assigned >= tombVersion) {
+            await _api.deleteSecret(tombName);
+          }
+          break;
+        }
       } catch (_) {
-        // 无墓碑时删除 404, 正常。
+        // 重读失败不删墓碑: 宁留墓碑靠版本裁决, 不误删并发删除。
       }
+      return true;
     } catch (_) {
       // 云端不可达: 本机缓存仍在, 下次列表补推。
+      return false;
     }
   }
 
   /// 删除传播 (B-RESURRECT): 先写墓碑再删凭据, 陈旧设备靠墓碑
-  /// 版本裁决, 不得补推复活。
-  Future<void> removeAccount(
+  /// 版本裁决, 不得补推复活。墓碑 PUT 失败不删凭据并返回
+  /// false (B-RESURRECT-R2 c), 调用方落本地待删队列重试。
+  Future<bool> removeAccount(
     String connectorId,
     String accountId, {
     String? label,
@@ -166,6 +201,7 @@ class ConnectorCloudSync {
     List<String> identities = const <String>[],
     int? version,
   }) async {
+    final int assigned = nextVersion(version);
     try {
       await _api.putSecret(
         name: tombstoneName(connectorId, accountId),
@@ -174,13 +210,18 @@ class ConnectorCloudSync {
           if (label != null) 'label': label,
           if (stableId != null) 'stable_id': stableId,
           if (identities.isNotEmpty) 'identities': identities.join('\n'),
-          'version': version ?? _nowMs(),
+          'version': assigned,
         }),
       );
-    } catch (_) {}
+    } catch (_) {
+      return false;
+    }
     try {
       await _api.deleteSecret(secretName(connectorId, accountId));
-    } catch (_) {}
+    } catch (_) {
+      // 凭据可能本就不存在; 墓碑已落, 删除传播成立。
+    }
+    return true;
   }
 
   /// 只删凭据不写墓碑: 同身份重复条目清理与墓碑后残留清理用。
@@ -236,10 +277,11 @@ class ConnectorCloudSync {
         return v is String && v.trim().isNotEmpty ? v.trim() : null;
       }
 
-      final int version =
+      // 版本权威: 服务端 updated_at 优先, 客户端 version 只回退。
+      final int version = entry.updatedAt?.millisecondsSinceEpoch ??
           (fields['version'] is int ? fields['version'] as int : null) ??
-          entry.updatedAt?.millisecondsSinceEpoch ??
           0;
+      if (version > _maxSeenVersion) _maxSeenVersion = version;
       final List<String> identities = (text('identities') ?? '')
           .split('\n')
           .map((String e) => e.trim())

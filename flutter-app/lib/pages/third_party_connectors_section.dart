@@ -526,7 +526,11 @@ class _AccountRow extends StatelessWidget {
           const SizedBox(width: 10),
           Expanded(
             child: Text(
-              account.cloudDegraded ? '$label · ${tr('云端降级')}' : label,
+              account.cloudPendingSync
+                  ? '$label · ${tr('待同步')}'
+                  : account.cloudDegraded
+                      ? '$label · ${tr('云端降级')}'
+                      : label,
               style: Theme.of(context).textTheme.bodyMedium,
               overflow: TextOverflow.ellipsis,
             ),

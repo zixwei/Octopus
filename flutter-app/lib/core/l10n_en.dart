@@ -1461,6 +1461,7 @@ const Map<String, String> kEnglishStrings = <String, String>{
   '账号': 'Account',
   '云端已存': 'Saved in cloud',
   '云端降级': 'Cloud degraded',
+  '待同步': 'Pending sync',
   '账号和密码要么都填, 要么都留空。': 'Fill in both username and password, or leave both blank.',
   '账号备注名 (可选)': 'Account alias (optional)',
   '资源': 'Resources',

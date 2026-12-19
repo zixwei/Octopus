@@ -791,6 +791,8 @@ class ThirdPartyAccount {
     this.baseUrl,
     this.cloudOnly = false,
     this.cloudDegraded = false,
+    this.cloudFingerprint,
+    this.cloudPendingSync = false,
   });
 
   /// 本机生成的账号条目 id (只用于区分条目与存密钥, 不是对方账号 id)。
@@ -820,6 +822,15 @@ class ThirdPartyAccount {
   /// 云端条目降级: 过期/零授权/值形状坏/云端版本更新于本机。
   /// 展示如实标降级, 不冒充已连可用 (B-DEGRADED)。
   final bool cloudDegraded;
+
+  /// 上次与云端对齐的密钥指纹 (本机索引, 非密钥): 轮换裁决
+  /// 基线。云端指纹==基线且本机变了 = 本机轮换可推; 本机==
+  /// 基线且云端变了 = 云端轮换不覆盖; 不靠墙钟比大小。
+  final String? cloudFingerprint;
+
+  /// 删除意图已落本地待删队列, 云端还没刷完 (Hub 宕机/墓碑
+  /// PUT 失败): UI 如实标待同步, 不静默 (B-RESURRECT-R2 d)。
+  final bool cloudPendingSync;
 
   String get displayLabel {
     final String? label = accountLabel;
@@ -1154,6 +1165,7 @@ class ThirdPartyConnectorStore {
                   ),
                   connectedAt: DateTime.tryParse(text('at') ?? ''),
                   baseUrl: text('baseUrl'),
+                  cloudFingerprint: text('cloudFingerprint'),
                 );
               })
               .where((ThirdPartyAccount a) => a.accountId.isNotEmpty)
@@ -1216,6 +1228,8 @@ class ThirdPartyConnectorStore {
                 if (a.connectedAt != null)
                   'at': a.connectedAt!.toIso8601String(),
                 if (a.baseUrl != null) 'baseUrl': a.baseUrl,
+                if (a.cloudFingerprint != null)
+                  'cloudFingerprint': a.cloudFingerprint,
               },
             )
             .toList(),
@@ -1319,8 +1333,14 @@ class ThirdPartyConnectorStore {
     }
   }
 
-  /// 身份命中: accountId 相同, 或 stableId 双方都有且相同, 或
-  /// identities 相交。云端合并与本机去重共用这一身份口径。
+  /// 身份命中 (B-IDENTITY-R2): 排他命名空间冲突否决优先于
+  /// 一切命中 (含 accountId 相同): 双方排他身份 (stable:/
+  /// youtube-channel:) 都有且不相交 = 不同账号, 邮箱等非排他
+  /// 相交不得越过, 否则同邮箱不同频道 A 的密钥会写进 B 的
+  /// 云端条目、A 墓碑误杀 B、去重误删 B。与本机去重共用
+  /// _identityNamespacesConflict 同一裁决; match/墓碑/去重/
+  /// 认领四处共用本函数。无冲突时: accountId 相同, 或
+  /// stableId 双方都有且相同, 或 identities 相交。
   static bool _sameCloudIdentity({
     required String accountId,
     required String? stableId,
@@ -1329,11 +1349,126 @@ class ThirdPartyConnectorStore {
     required String? otherStableId,
     required List<String> otherIdentities,
   }) {
-    if (accountId == otherAccountId) return true;
+    final List<String> mine = <String>[
+      ...identities,
+      if (stableId != null) 'stable:$stableId',
+    ];
+    final List<String> other = <String>[
+      ...otherIdentities,
+      if (otherStableId != null) 'stable:$otherStableId',
+    ];
+    if (_identityNamespacesConflict(mine, other)) return false;
+    if (accountId.isNotEmpty && accountId == otherAccountId) return true;
     if (stableId != null && otherStableId != null && stableId == otherStableId) {
       return true;
     }
     return identities.toSet().intersection(otherIdentities.toSet()).isNotEmpty;
+  }
+
+  // 本地待删队列 (B-RESURRECT-R2 c/d): Hub 宕机或墓碑 PUT
+  // 失败时删除意图落本机, 快照恢复时刷; 刷完前 UI 标待同步。
+  // accountId='*' = 批量断开时云端独有条目未知, 刷时展开
+  // (本机仍有同 id 条目 = 已重连, 跳过不误杀)。
+  static const String _pendingDeletesKey =
+      'third_party_connector.pending_cloud_deletes';
+
+  Future<List<Map<String, Object?>>> _readPendingDeletes() async {
+    final String? raw = await _secrets.read(_pendingDeletesKey);
+    if (raw == null || raw.trim().isEmpty) return <Map<String, Object?>>[];
+    try {
+      final Object? decoded = jsonDecode(raw);
+      if (decoded is! List) return <Map<String, Object?>>[];
+      return decoded
+          .whereType<Map>()
+          .map((Map<dynamic, dynamic> m) => m.map(
+                (dynamic k, dynamic v) =>
+                    MapEntry<String, Object?>(k.toString(), v),
+              ))
+          .where((Map<String, Object?> m) =>
+              m['connectorId'] is String && m['accountId'] is String)
+          .toList();
+    } catch (_) {
+      return <Map<String, Object?>>[];
+    }
+  }
+
+  Future<void> _writePendingDeletes(
+    List<Map<String, Object?>> queue,
+  ) async {
+    if (queue.isEmpty) {
+      await _secrets.delete(_pendingDeletesKey);
+    } else {
+      await _secrets.write(_pendingDeletesKey, jsonEncode(queue));
+    }
+  }
+
+  Future<void> _enqueuePendingDelete({
+    required String connectorId,
+    required String accountId,
+    String? label,
+    String? stableId,
+    List<String> identities = const <String>[],
+  }) async {
+    final List<Map<String, Object?>> queue = await _readPendingDeletes();
+    queue.removeWhere((Map<String, Object?> m) =>
+        m['connectorId'] == connectorId && m['accountId'] == accountId);
+    queue.add(<String, Object?>{
+      'connectorId': connectorId,
+      'accountId': accountId,
+      if (label != null) 'label': label,
+      if (stableId != null) 'stableId': stableId,
+      if (identities.isNotEmpty) 'identities': identities,
+    });
+    await _writePendingDeletes(queue);
+  }
+
+  /// 快照 ok 时刷待删队列; 返回仍未刷完的条目 (UI 标待同步)。
+  Future<List<Map<String, Object?>>> _flushPendingDeletes(
+    CloudConnectorSnapshot snap,
+  ) async {
+    final List<Map<String, Object?>> queue = await _readPendingDeletes();
+    final ConnectorCloudSync? cloud = _cloud;
+    if (queue.isEmpty || cloud == null) return queue;
+    final List<Map<String, Object?>> remaining = <Map<String, Object?>>[];
+    for (final Map<String, Object?> entry in queue) {
+      final String connectorId = entry['connectorId'] as String;
+      final String accountId = entry['accountId'] as String;
+      if (accountId == '*') {
+        final ThirdPartyConnectorDef? def = thirdPartyDefById(connectorId);
+        final Set<String> localIds = def == null
+            ? <String>{}
+            : (await _readAccounts(def))
+                .map((ThirdPartyAccount a) => a.accountId)
+                .toSet();
+        bool allDone = true;
+        for (final CloudConnectorAccount c
+            in snap.accounts[connectorId] ??
+                const <CloudConnectorAccount>[]) {
+          if (localIds.contains(c.accountId)) continue;
+          final bool done = await cloud.removeAccount(
+            connectorId,
+            c.accountId,
+            label: c.label,
+            stableId: c.stableId,
+            identities: c.identities,
+          );
+          if (!done) allDone = false;
+        }
+        if (!allDone) remaining.add(entry);
+        continue;
+      }
+      final bool done = await cloud.removeAccount(
+        connectorId,
+        accountId,
+        label: entry['label'] is String ? entry['label'] as String : null,
+        stableId:
+            entry['stableId'] is String ? entry['stableId'] as String : null,
+        identities: cleanThirdPartyIdentities(entry['identities']),
+      );
+      if (!done) remaining.add(entry);
+    }
+    await _writePendingDeletes(remaining);
+    return remaining;
   }
 
   static int _localVersion(ThirdPartyAccount a) =>
@@ -1350,12 +1485,39 @@ class ThirdPartyConnectorStore {
   /// 墓碑清理不留幽灵。
   Future<List<ThirdPartyConnection>> listConnections() async {
     await _purgeRemovedConnectors();
-    final CloudConnectorSnapshot? snap = await _cloud?.snapshot();
+    CloudConnectorSnapshot? snap = await _cloud?.snapshot();
+    // 待删队列: 快照恢复先刷删除意图再合并, 刷完重读快照;
+    // 未刷完的在下方如实标待同步 (B-RESURRECT-R2 c/d)。
+    List<Map<String, Object?>> pending = await _readPendingDeletes();
+    if (snap != null && snap.ok && pending.isNotEmpty) {
+      pending = await _flushPendingDeletes(snap);
+      snap = await _cloud?.snapshot();
+    }
+    bool pendingFor(String connectorId, String accountId) =>
+        pending.any((Map<String, Object?> m) =>
+            m['connectorId'] == connectorId &&
+            (m['accountId'] == accountId || m['accountId'] == '*'));
     final List<ThirdPartyConnection> out = <ThirdPartyConnection>[];
     for (final ThirdPartyConnectorDef def in thirdPartyConnectorCatalog) {
       final ThirdPartyConnection local = await _connection(def);
       if (snap == null || !snap.ok) {
-        out.add(local);
+        // 云端不可达: 本机照常展示, 待删未刷的标待同步不静默。
+        out.add(ThirdPartyConnection(
+          def: def,
+          accounts: local.accounts
+              .map((ThirdPartyAccount a) => ThirdPartyAccount(
+                    accountId: a.accountId,
+                    accountLabel: a.accountLabel,
+                    stableId: a.stableId,
+                    identities: a.identities,
+                    connectedAt: a.connectedAt,
+                    baseUrl: a.baseUrl,
+                    cloudFingerprint: a.cloudFingerprint,
+                    cloudPendingSync: pendingFor(def.id, a.accountId),
+                  ))
+              .toList(),
+          hasStoredResidue: local.hasStoredResidue,
+        ));
         continue;
       }
       final List<CloudConnectorAccount> cloudAccounts =
@@ -1383,13 +1545,6 @@ class ThirdPartyConnectorStore {
       bool localChanged = false;
       for (final ThirdPartyAccount a in local.accounts) {
         final int localVersion = _localVersion(a);
-        if (tombstoned(a.accountId, a.stableId, a.identities, localVersion)) {
-          // 删除已在别处发生且版本更新: 本机收敛删除, 不复活。
-          await _secrets.delete(_accountKeyKey(def.id, a.accountId));
-          if (a.accountId == 'legacy') await _clearLegacy(def);
-          localChanged = true;
-          continue;
-        }
         CloudConnectorAccount? match;
         for (final CloudConnectorAccount c in cloudAccounts) {
           if (_sameCloudIdentity(
@@ -1403,49 +1558,92 @@ class ThirdPartyConnectorStore {
             if (match == null || c.version > match.version) match = c;
           }
         }
+        // 墓碑裁决 (B-RESURRECT-R2 a): 版本权威是服务端戳,
+        // 本机墙钟 connectedAt 不参与。身份命中墓碑且没有
+        // 服务端版本更新的云条目 (删除后重连推的) 即删除
+        // 传播: 快钟陈旧设备也收敛删除, 不复活。
+        final bool deadByTombstone = tombstones.any(
+          (CloudConnectorTombstone t) =>
+              (match == null || t.version >= match.version) &&
+              _sameCloudIdentity(
+                accountId: a.accountId,
+                stableId: a.stableId,
+                identities: a.identities,
+                otherAccountId: t.accountId,
+                otherStableId: t.stableId,
+                otherIdentities: t.identities,
+              ),
+        );
+        if (deadByTombstone) {
+          await _secrets.delete(_accountKeyKey(def.id, a.accountId));
+          if (a.accountId == 'legacy') await _clearLegacy(def);
+          localChanged = true;
+          continue;
+        }
         final String? key = await readKey(def.id, accountId: a.accountId);
         bool degraded = false;
+        String? syncedFingerprint = a.cloudFingerprint;
         if (key != null && key.isNotEmpty) {
           final String fingerprint = ConnectorCloudSync.fingerprintOf(key);
           if (match == null) {
-            await _cloud?.pushAccount(
-              connectorId: def.id,
-              accountId: a.accountId,
-              key: key,
-              label: a.accountLabel,
-              stableId: a.stableId,
-              identities: a.identities,
-              connectedAt: a.connectedAt,
-              baseUrl: a.baseUrl,
-              version: localVersion > 0
-                  ? localVersion
-                  : DateTime.now().millisecondsSinceEpoch,
-            );
-          } else if (match.fingerprint != fingerprint) {
-            if (localVersion >= match.version) {
-              // 本机轮换了新密钥: 指纹落后即 upsert, 不以
-              // 名字存在为准 (B-ROTATE)。
-              await _cloud?.pushAccount(
-                connectorId: def.id,
-                accountId: match.accountId,
-                key: key,
-                label: a.accountLabel ?? match.label,
-                stableId: a.stableId ?? match.stableId,
-                identities: a.identities.isNotEmpty
-                    ? a.identities
-                    : match.identities,
-                connectedAt: a.connectedAt ?? match.connectedAt,
-                baseUrl: a.baseUrl ?? match.baseUrl,
-                version: localVersion,
-              );
+            final bool pushed = await _cloud?.pushAccount(
+                  connectorId: def.id,
+                  accountId: a.accountId,
+                  key: key,
+                  label: a.accountLabel,
+                  stableId: a.stableId,
+                  identities: a.identities,
+                  connectedAt: a.connectedAt,
+                  baseUrl: a.baseUrl,
+                  version: localVersion > 0
+                      ? localVersion
+                      : DateTime.now().millisecondsSinceEpoch,
+                ) ??
+                false;
+            if (pushed) syncedFingerprint = fingerprint;
+          } else if (match.fingerprint == fingerprint) {
+            syncedFingerprint = fingerprint;
+          } else {
+            // 轮换裁决靠指纹基线, 不靠墙钟 (B-RESURRECT-R2 a):
+            // 云端==基线且本机变了 = 本机轮换可推; 本机==基线
+            // 且云端变了 = 云端轮换不覆盖; 双变/无基线时云端
+            // 为准标降级 (宁降级勿串台回滚), 旧数据无基线且
+            // 本机 connectedAt 不落后云端 connectedAt 才推。
+            final String? baseline = a.cloudFingerprint;
+            final bool localRotated = baseline != null &&
+                match.fingerprint == baseline &&
+                fingerprint != baseline;
+            final bool legacyPush = baseline == null &&
+                localVersion >=
+                    (match.connectedAt?.millisecondsSinceEpoch ?? 0);
+            if (localRotated || legacyPush) {
+              final bool pushed = await _cloud?.pushAccount(
+                    connectorId: def.id,
+                    accountId: match.accountId,
+                    key: key,
+                    label: a.accountLabel ?? match.label,
+                    stableId: a.stableId ?? match.stableId,
+                    identities: a.identities.isNotEmpty
+                        ? a.identities
+                        : match.identities,
+                    connectedAt: a.connectedAt ?? match.connectedAt,
+                    baseUrl: a.baseUrl ?? match.baseUrl,
+                    version: localVersion,
+                  ) ??
+                  false;
+              if (pushed) {
+                syncedFingerprint = fingerprint;
+              } else {
+                degraded = true;
+              }
             } else {
-              // 云端更新, 本机是旧密钥: 不覆盖, 如实标降级。
               degraded = true;
             }
           }
         } else if (match != null && !match.usable) {
           degraded = true;
         }
+        if (syncedFingerprint != a.cloudFingerprint) localChanged = true;
         if (match != null) matchedCloudIds.add(match.accountId);
         merged.add(
           ThirdPartyAccount(
@@ -1456,6 +1654,8 @@ class ThirdPartyConnectorStore {
             connectedAt: a.connectedAt,
             baseUrl: a.baseUrl,
             cloudDegraded: degraded,
+            cloudFingerprint: syncedFingerprint,
+            cloudPendingSync: pendingFor(def.id, a.accountId),
           ),
         );
       }
@@ -1518,6 +1718,7 @@ class ThirdPartyConnectorStore {
             baseUrl: c.baseUrl,
             cloudOnly: true,
             cloudDegraded: !c.usable,
+            cloudPendingSync: pendingFor(def.id, c.accountId),
           ),
         );
       }
@@ -1923,6 +2124,8 @@ class ThirdPartyConnectorStore {
       identities: cleanThirdPartyIdentities(merged.toList()),
       connectedAt: now,
       baseUrl: survivor >= 0 ? accounts[survivor].baseUrl : null,
+      cloudFingerprint:
+          key.isEmpty ? null : ConnectorCloudSync.fingerprintOf(key),
     );
     final List<ThirdPartyAccount> kept = <ThirdPartyAccount>[];
     final List<String> removedIds = <String>[];
@@ -1968,7 +2171,7 @@ class ThirdPartyConnectorStore {
     // (B-RESURRECT P3), 不留幽灵账号。
     if (_cloud != null) {
       if (key.isEmpty) {
-        await _cloud.removeAccount(
+        final bool done = await _cloud.removeAccount(
           def.id,
           accountId,
           label: account.accountLabel,
@@ -1976,6 +2179,15 @@ class ThirdPartyConnectorStore {
           identities: account.identities,
           version: now.millisecondsSinceEpoch,
         );
+        if (!done) {
+          await _enqueuePendingDelete(
+            connectorId: def.id,
+            accountId: accountId,
+            label: account.accountLabel,
+            stableId: account.stableId,
+            identities: account.identities,
+          );
+        }
       } else {
         await _cloud.pushAccount(
           connectorId: def.id,
@@ -1992,12 +2204,18 @@ class ThirdPartyConnectorStore {
       for (final String removedId in removedIds) {
         // 墓碑只带 accountId 不带身份: 被合并条目与幸存者同
         // 身份, 带 stableId 的墓碑会误杀幸存者。陈旧设备靠
-        // accountId 命中收敛删除即可。
-        await _cloud.removeAccount(
+        // accountId 命中收敛删除即可。失败落待删队列。
+        final bool done = await _cloud.removeAccount(
           def.id,
           removedId,
           version: now.millisecondsSinceEpoch,
         );
+        if (!done) {
+          await _enqueuePendingDelete(
+            connectorId: def.id,
+            accountId: removedId,
+          );
+        }
       }
     }
     return ThirdPartyConnection(def: def, accounts: kept);
@@ -2047,13 +2265,25 @@ class ThirdPartyConnectorStore {
         }
       }
     }
-    await _cloud?.removeAccount(
-      def.id,
-      accountId,
-      label: label,
-      stableId: stableId,
-      identities: identities,
-    );
+    if (_cloud != null) {
+      final bool done = await _cloud.removeAccount(
+        def.id,
+        accountId,
+        label: label,
+        stableId: stableId,
+        identities: identities,
+      );
+      if (!done) {
+        // 墓碑没落云端: 意图落待删队列, 恢复后刷, 不静默。
+        await _enqueuePendingDelete(
+          connectorId: def.id,
+          accountId: accountId,
+          label: label,
+          stableId: stableId,
+          identities: identities,
+        );
+      }
+    }
     await _secrets.delete(_accountKeyKey(def.id, accountId));
     if (accountId == 'legacy') await _clearLegacy(def);
     if (accounts.isEmpty) {
@@ -2071,13 +2301,24 @@ class ThirdPartyConnectorStore {
     final List<ThirdPartyAccount> accounts = await _readAccounts(def);
     final Set<String> done = <String>{};
     for (final ThirdPartyAccount a in accounts) {
-      await _cloud?.removeAccount(
-        def.id,
-        a.accountId,
-        label: a.accountLabel,
-        stableId: a.stableId,
-        identities: a.identities,
-      );
+      if (_cloud != null) {
+        final bool removed = await _cloud.removeAccount(
+          def.id,
+          a.accountId,
+          label: a.accountLabel,
+          stableId: a.stableId,
+          identities: a.identities,
+        );
+        if (!removed) {
+          await _enqueuePendingDelete(
+            connectorId: def.id,
+            accountId: a.accountId,
+            label: a.accountLabel,
+            stableId: a.stableId,
+            identities: a.identities,
+          );
+        }
+      }
       done.add(a.accountId);
       await _secrets.delete(_accountKeyKey(def.id, a.accountId));
     }
@@ -2089,14 +2330,27 @@ class ThirdPartyConnectorStore {
         for (final CloudConnectorAccount c
             in snap.accounts[def.id] ?? const <CloudConnectorAccount>[]) {
           if (done.contains(c.accountId)) continue;
-          await _cloud.removeAccount(
+          final bool removed = await _cloud.removeAccount(
             def.id,
             c.accountId,
             label: c.label,
             stableId: c.stableId,
             identities: c.identities,
           );
+          if (!removed) {
+            await _enqueuePendingDelete(
+              connectorId: def.id,
+              accountId: c.accountId,
+              label: c.label,
+              stableId: c.stableId,
+              identities: c.identities,
+            );
+          }
         }
+      } else {
+        // Hub 宕机: 云端独有条目未知, 意图以通配落待删队列,
+        // 恢复后展开删除, 条目不重现 (B-RESURRECT-R2 d)。
+        await _enqueuePendingDelete(connectorId: def.id, accountId: '*');
       }
     }
     await _deleteAccountKeysByPrefix(def.id);
