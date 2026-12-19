@@ -193,28 +193,29 @@ void main() {
       }
     }
 
-    // 无 URL: 出错前 ClipOval 内只有 Image 无 shrink; 出错后
-    // errorBuilder 给 SizedBox.shrink, 字母露出来, 无异常上抛。
+    // 无 URL: errorBuilder 给 SizedBox.shrink, 字母露出来, 无异常
+    // 上抛。shrink 只可能来自 errorBuilder (结构里别处没有), 它
+    // 出现即真证据; codec 出错快慢不定 (CI 首帧即出错), 不断言
+    // 出错前的中间态。
     await tester.pumpWidget(wrap(AccountAvatar(
       initial: 'Z',
       imageBytes: Uint8List.fromList(<int>[1, 2, 3]),
     )));
     await tester.pump();
-    expect(shrinkInOval, findsNothing);
     await flushUntil(() => shrinkInOval.evaluate().isNotEmpty);
     expect(shrinkInOval, findsOneWidget);
     expect(find.text('Z'), findsOneWidget);
     expect(tester.takeException(), isNull);
 
-    // 有 URL: 出错前只有 memory Image 一张; 出错后 errorBuilder
-    // 的 network Image 接管, Image 数变 2 且含 NetworkImage。
+    // 有 URL: errorBuilder 的 network Image 接管后 Image 数变 2
+    // 且含 NetworkImage (接管前只有 memory 一张; 出错快慢不定,
+    // 只断言接管后的终态)。
     await tester.pumpWidget(wrap(AccountAvatar(
       initial: 'Z',
       imageBytes: Uint8List.fromList(<int>[1, 2, 3]),
       imageUrl: 'https://example.com/a.png',
     )));
     await tester.pump();
-    expect(find.byType(Image), findsOneWidget);
     await flushUntil(() => find.byType(Image).evaluate().length == 2);
     expect(find.byType(Image), findsNWidgets(2));
     final List<Image> images =
