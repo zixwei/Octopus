@@ -9877,6 +9877,132 @@ def _mineral_shape(word):
     )
 
 
+@functools.lru_cache(maxsize=65536)
+def _clean_descriptive_arch(other):
+    # Clean descriptive+architecture reading (CI
+    # f126e49): a whole compound splitting into a
+    # positive-descriptive attested side and an
+    # architecture side, neither side a bind
+    # category (desert+minaret, guardhouse+ash,
+    # oasthouse+lotus), is a descriptive compound;
+    # junk splits of the same letters (deser+
+    # tminaret, guard+houseash, oast+houselotus)
+    # never override it.  An architecture side
+    # outside attestation must segment into
+    # attested parts (oast+house).
+    for _i in range(3, len(other) - 2):
+        _pre, _suf = other[:_i], other[_i:]
+        if _pre not in _ATTESTED and _suf not in _ATTESTED:
+            continue
+        if (
+            _suf in _CATEGORY_CONTEXT
+            or _suf in _DEVICE_FINALS_R31
+            or _suf in _CHANNEL_SPECIFIERS
+            or _suf in _ACCESS_SPECIFIERS
+            or _suf in _BIOMETRIC_SPECIFIERS
+            or _person_shape(_pre)
+            or _person_shape(_suf)
+        ):
+            continue
+        if (
+            not _bind_category(_pre)
+            and _pre not in _CATEGORY_CONTEXT
+            and _pre not in _DEVICE_FINALS_R31
+            and _pre not in _CHANNEL_SPECIFIERS
+            and _pre not in _ACCESS_SPECIFIERS
+            and _pre not in _BIOMETRIC_SPECIFIERS
+            and _pre in _ATTESTED
+            and len(_pre) >= 6
+            and _positive_descriptive(_pre)
+            and _descriptive_evidence(_pre)
+            and (
+                _sem(_pre, _SEM_PRIM_NATURAL)
+                or _sem(_pre, _SEM_PRIM_LOCATION)
+                or (
+                    _sem(_pre, _SEM_NATURAL)
+                    and _is_common(_pre)
+                    and len(_pre) >= 8
+                )
+            )
+            and not (_pre.endswith('s') and _pre[:-1] in _ATTESTED)
+            and _arch_final(_suf)
+            and _arch_shape(_suf)
+            and len(_suf) >= 5
+            and (
+                (
+                    _suf in _ATTESTED
+                    and (
+                        _sem(_suf, _SEM_PLACE)
+                        or _suf in _ARCHITECTURE_NOUNS
+                        or any(
+                            _suf[:_j] in _ATTESTED
+                            and _suf[_j:] in _PLACE_HEADS
+                            for _j in range(4, len(_suf) - 2)
+                        )
+                    )
+                )
+                or any(
+                    _suf[:_j] in _ATTESTED
+                    and not _person_shape(_suf[:_j])
+                    and not _suf[:_j].endswith('arch')
+                    and _suf[_j:] in _PLACE_HEADS
+                    and not _bind_category(_suf[_j:])
+                    and _suf[_j:] not in _CATEGORY_CONTEXT
+                    for _j in range(4, len(_suf) - 2)
+                )
+            )
+        ) or (
+            not _bind_category(_suf)
+            and _arch_final(_pre)
+            and _arch_shape(_pre)
+            and len(_pre) >= 5
+            and (
+                (
+                    _pre in _ATTESTED
+                    and (
+                        (
+                            _sem(_pre, _SEM_PLACE)
+                            and not _bind_category(_pre)
+                        )
+                        or _pre in _ARCHITECTURE_NOUNS
+                        or any(
+                            _pre[:_j] in _ATTESTED
+                            and _pre[_j:] in _PLACE_HEADS
+                            for _j in range(4, len(_pre) - 2)
+                        )
+                    )
+                )
+                or any(
+                    _pre[:_j] in _ATTESTED
+                    and not _person_shape(_pre[:_j])
+                    and not _pre[:_j].endswith('arch')
+                    and _pre[_j:] in _PLACE_HEADS
+                    and not _bind_category(_pre[_j:])
+                    and _pre[_j:] not in _CATEGORY_CONTEXT
+                    for _j in range(4, len(_pre) - 2)
+                )
+            )
+            and _suf in _ATTESTED
+            and _positive_descriptive(_suf)
+            and _descriptive_evidence(_suf)
+            and _sem(_suf, _SEM_PRIM_NATURAL)
+            and not (_suf.endswith('s') and _suf[:-1] in _ATTESTED)
+            and not any(
+                (
+                    _suf[:_j] in _ATTESTED
+                    and _suf[_j:] in _ANATOMY_FINALS
+                )
+                or (
+                    _suf[:_j] in _ANATOMY_FINALS
+                    and _suf[_j:] in _ATTESTED
+                )
+                for _j in range(3, len(_suf) - 2)
+            )
+        ):
+            return True
+    return False
+
+
 def _category_analysis(other, splits):
     """Bind-first category matrix over the compound
     splits (B4-R39a/B4-R39b).  Returns True (bind),
@@ -9896,6 +10022,8 @@ def _category_analysis(other, splits):
         # watchtower shape): no category-analysis
         # verdict, the retained layers judge it.
         return None
+    if _clean_descriptive_arch(other):
+        return False
     # Extra splits for Greek/architecture finals and
     # oracle-absent title specifiers that are not
     # word sides (entourage+xystus, posek+barn).
@@ -10754,6 +10882,24 @@ def _category_analysis(other, splits):
             and "arch" not in (_spec, _final)
             and not (_positive_descriptive(_spec) and _spec in _ATTESTED)
             and not (_positive_descriptive(_final) and _final in _ATTESTED)
+            # Junk boundary (CI f126e49): a split one
+            # letter inside an attested descriptive
+            # specifier beside an attested final
+            # (deser+tminaret for desert+minaret,
+            # deser+tlintel for desert+lintel) is not
+            # a compound boundary; both junk sides
+            # bind by morphology alone.  The true
+            # descriptive+attested reading judges.
+            and not (
+                _spec + _final[:1] in _ATTESTED
+                and _positive_descriptive(_spec + _final[:1])
+                and _final[1:] in _ATTESTED
+            )
+            and not (
+                _spec[:-1] in _ATTESTED
+                and _positive_descriptive(_spec[:-1])
+                and _spec[-1:] + _final in _ATTESTED
+            )
         ) or (
             _bind_category(_spec)
             and _spec in _ATTESTED
