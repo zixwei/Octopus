@@ -38,6 +38,11 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
   String? _error;
   _ApprovalFilter _filter = _ApprovalFilter.all;
   String? _expandedId;
+  // 正在批准/拒绝的审批 id: 按钮禁用+转圈, 防重复点, 也让用户
+  // 看见请求在路上 (Hub 经 Funnel 慢时确认后曾长时间无反应)。
+  final Set<String> _decidingIds = <String>{};
+  // 加载代次: 旧请求后到不得覆盖新结果 (SSE 刷新与手动重试竞态)。
+  int _loadGeneration = 0;
 
   // SSE 驱动刷新 (#yrqyzz); 仅在 SSE 断开超过 eventStreamFallbackAfter
   // 仍未恢复时启用 30s 降级轮询, UI 标"离线-轮询中", 恢复即停。
@@ -98,6 +103,7 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
   }
 
   Future<void> _load({bool silent = false}) async {
+    final int generation = ++_loadGeneration;
     if (!silent) {
       setState(() {
         _loading = true;
@@ -107,33 +113,52 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
     try {
       final client = ref.read(apiClientProvider);
       final approvals = await client.listApprovals();
-      List<Agent> pendingMembers = const <Agent>[];
-      try {
-        pendingMembers = (await client.listAgents())
-            .where((Agent a) =>
-                a.status.toLowerCase() == 'pending' &&
-                !kSeedAgentIds.contains(a.agentId))
-            .toList();
-      } catch (_) {
-        // 成员列表拿不到时仍显示审批记录, 不整页报错。
-      }
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
+      // 审批到手先渲染。待接入成员是补充信息, 后台加载:
+      // /agents 经 Funnel 实测 22-41s, 串行等它曾让已到手的
+      // 审批列表整页转圈近一分钟 (2026-12-19 真机)。
       setState(() {
         _approvals = approvals;
-        _pendingMembers = pendingMembers;
         _loading = false;
         _error = null;
       });
+      unawaited(_loadPendingMembers(generation));
       if (approvals.any((Approval a) => a.operation == _actionCardOperation)) {
         unawaited(_loadFleet());
       }
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(() {
         _loading = false;
-        _error = e is ApiException ? e.message : tr('加载审批列表失败');
+        _error = _loadErrorMessage(e);
       });
     }
+  }
+
+  Future<void> _loadPendingMembers(int generation) async {
+    try {
+      final List<Agent> pendingMembers =
+          (await ref.read(apiClientProvider).listAgents())
+              .where((Agent a) =>
+                  a.status.toLowerCase() == 'pending' &&
+                  !kSeedAgentIds.contains(a.agentId))
+              .toList();
+      if (!mounted || generation != _loadGeneration) return;
+      setState(() => _pendingMembers = pendingMembers);
+    } catch (_) {
+      // 成员列表拿不到时仍显示审批记录, 不整页报错。
+    }
+  }
+
+  /// 说清真因: 超时是 Hub/中继慢 (SSE 可能仍连着), 不是让用户查网络。
+  String _loadErrorMessage(Object e) {
+    if (e is ApiException && e.code == 'timeout') {
+      return tr('Hub 响应太慢, 加载超时。连接可能仍在, 点重试再拉一次');
+    }
+    if (e is ApiException && e.code == 'network_error') {
+      return tr('连不上 Hub, 审批列表没拉到。点重试再拉一次');
+    }
+    return e is ApiException ? e.message : tr('加载审批列表失败');
   }
 
   static const String _actionCardOperation = 'fleet.action_card';
@@ -162,26 +187,46 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
   }
 
   Future<void> _decide(Approval approval, bool approve) async {
+    if (_decidingIds.contains(approval.approvalId)) return;
     final reason = await _promptReason(approve ? tr('批准审批') : tr('拒绝审批'));
-    if (reason == null) return;
+    if (reason == null || !mounted) return;
+    setState(() => _decidingIds.add(approval.approvalId));
     try {
       final client = ref.read(apiClientProvider);
-      if (approve) {
-        await client.approveApproval(approval.approvalId, reason);
-      } else {
-        await client.denyApproval(approval.approvalId, reason);
-      }
-      // SSE 在线时靠 approval.* 事件刷新; 断线时补一次单发刷新 (非轮询)。
-      if (_eventStream?.currentStatus != EventStreamStatus.connected) {
-        await _load(silent: true);
-      }
+      final Approval updated = approve
+          ? await client.approveApproval(approval.approvalId, reason)
+          : await client.denyApproval(approval.approvalId, reason);
+      if (!mounted) return;
+      // 成功即时更新本行+提示, 不只靠 SSE 事件 (事件漏收曾表现为
+      // 点了确认无反应); 再静默全量刷新对齐徽标与待接入成员。
+      setState(() {
+        _approvals = _approvals
+            .map((Approval a) =>
+                a.approvalId == updated.approvalId ? updated : a)
+            .toList();
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(approve ? tr('已批准') : tr('已拒绝'))),
+      );
+      unawaited(_load(silent: true));
     } catch (e) {
       if (!mounted) return;
-      final message =
-          e is ApiException ? e.message : (approve ? tr('批准失败') : tr('拒绝失败'));
+      final bool timedOut = e is ApiException && e.code == 'timeout';
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(message)),
+        SnackBar(
+          content: Text(timedOut
+              ? tr('Hub 响应太慢, 结果未知。已刷新列表核对, 还在待处理再点一次')
+              : (e is ApiException
+                  ? e.message
+                  : (approve ? tr('批准失败') : tr('拒绝失败')))),
+        ),
       );
+      // 超时结果未知: 刷新核对真实状态, 免得重复批准已生效的。
+      if (timedOut) unawaited(_load(silent: true));
+    } finally {
+      if (mounted) {
+        setState(() => _decidingIds.remove(approval.approvalId));
+      }
     }
   }
 
@@ -542,13 +587,27 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
               Row(
                 mainAxisAlignment: MainAxisAlignment.end,
                 children: [
+                  if (_decidingIds.contains(approval.approvalId)) ...[
+                    const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                    const SizedBox(width: AppSpacing.sm),
+                    Text(tr('处理中…'), style: theme.textTheme.bodySmall),
+                    const SizedBox(width: AppSpacing.sm),
+                  ],
                   OutlinedButton(
-                    onPressed: () => _decide(approval, false),
+                    onPressed: _decidingIds.contains(approval.approvalId)
+                        ? null
+                        : () => _decide(approval, false),
                     child: Text(tr('拒绝')),
                   ),
                   const SizedBox(width: AppSpacing.sm),
                   FilledButton(
-                    onPressed: () => _decide(approval, true),
+                    onPressed: _decidingIds.contains(approval.approvalId)
+                        ? null
+                        : () => _decide(approval, true),
                     child: Text(tr('批准')),
                   ),
                 ],

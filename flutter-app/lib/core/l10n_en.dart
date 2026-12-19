@@ -509,6 +509,13 @@ const Map<String, String> kEnglishStrings = <String, String>{
   '加载任务列表失败, 请重试': 'Failed to load task list, please try again.',
   '加载任务详情失败, 请重试': 'Failed to load task details. Please try again.',
   '加载审批列表失败': 'Failed to load approval list',
+  'Hub 响应太慢, 加载超时。连接可能仍在, 点重试再拉一次':
+      'Hub responded too slowly and loading timed out. The connection may still be up; tap Retry',
+  '连不上 Hub, 审批列表没拉到。点重试再拉一次':
+      'Could not reach the Hub, so approvals did not load. Tap Retry',
+  'Hub 响应太慢, 结果未知。已刷新列表核对, 还在待处理再点一次':
+      'Hub responded too slowly; result unknown. List refreshed to check; tap again if still pending',
+  '处理中…': 'Working…',
   '加载工作流失败': 'Failed to load workflow',
   '加载成员列表失败, 请重试': 'Failed to load member list, please try again.',
   '加载文件列表失败, 请重试': 'Failed to load file list. Please try again.',
