@@ -24,11 +24,15 @@ enum _ApprovalFilter { all, pending, granted, denied }
 /// 不得宣称「全部处理完了/暂无审批」——成员准入还未知 (B1)。
 enum _MembersState { loading, loaded, failed }
 
-// 批准按钮三态: 空闲/处理中/已批准, 供 AnimatedSwitcher 形变切换。
-enum _ApprovePhase { idle, deciding, success }
+// 批准成功相位: 短暂展示对勾+已批准, 供 AnimatedSwitcher 形变切换。
+// 空闲/处理中由 _decidingIds 表达, 不设未用枚举值 (analyze unused_field)。
+enum _ApprovePhase { success }
 
 class ApprovalsPage extends ConsumerStatefulWidget {
-  const ApprovalsPage({super.key});
+  const ApprovalsPage({super.key, this.eventStream});
+
+  /// 测试注入假 SSE 流 (与 AgentsPage 同形); 为空时自建真流。
+  final EventStream? eventStream;
 
   @override
   ConsumerState<ApprovalsPage> createState() => _ApprovalsPageState();
@@ -43,7 +47,9 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
   FleetBoard _fleet = FleetBoard.empty;
   bool _loading = true;
   String? _error;
-  _ApprovalFilter _filter = _ApprovalFilter.all;
+  // 点「权限」导航默认进待批准 (用户 2026-12-19 定); 页面每次进入
+  // 重建 state, 默认 pending 即每次都落在待处理 tab。
+  _ApprovalFilter _filter = _ApprovalFilter.pending;
   String? _expandedId;
   // 正在批准/拒绝的审批 id: 按钮禁用+转圈, 防重复点, 也让用户
   // 看见请求在路上 (Hub 经 Funnel 慢时确认后曾长时间无反应)。
@@ -68,6 +74,8 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
   List<ApprovalGrant> _grants = <ApprovalGrant>[];
   // 正在撤销的授权 id: 防重复点。
   final Set<String> _revokingGrantIds = <String>{};
+  // 授权列表拉取失败标记 (M6): 显示陈旧提示, 不静默装空。
+  bool _grantsStale = false;
 
   // SSE 驱动刷新 (#yrqyzz); 仅在 SSE 断开超过 eventStreamFallbackAfter
   // 仍未恢复时启用 30s 降级轮询, UI 标"离线-轮询中", 恢复即停。
@@ -96,13 +104,16 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
     _fallback.dispose();
     unawaited(_eventSubscription?.cancel());
     unawaited(_statusSubscription?.cancel());
-    unawaited(_eventStream?.dispose());
+    if (widget.eventStream == null) {
+      unawaited(_eventStream?.dispose());
+    }
     super.dispose();
   }
   void _startEventStream() {
-    final EventStream stream = EventStream(
-      authStore: ref.read(authStoreProvider),
-    );
+    final EventStream stream = widget.eventStream ??
+        EventStream(
+          authStore: ref.read(authStoreProvider),
+        );
     _eventStream = stream;
     _eventSubscription = stream.events.listen((HubEvent event) {
       if (event.type.startsWith('approval.') ||
@@ -120,6 +131,7 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
   }
 
   void _scheduleRefresh() {
+    ref.read(apiClientProvider).invalidateGetCache();
     _refreshDebounce?.cancel();
     _refreshDebounce = Timer(const Duration(milliseconds: 300), () {
       if (!mounted) return;
@@ -271,10 +283,21 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
     }
   }
 
-  // 仅统计待处理审批 (不含待接入成员): 一键批准的 N 用这个,
-  // 免得把没有审批记录的成员算进可一键批准的数量。
-  int get _pendingApprovalCount =>
-      _approvals.where((Approval a) => a.status == 'pending').length;
+  // 一键批准唯一谓词 (B1): 只有例行 8 类动作可批量批准, 与
+  // always-allow 同一集合。操作卡/预算/工作流等 R-01 项必须逐项
+  // 审看, 绝不进一键批准。计数/标签/批量循环/按钮显隐全走此谓词。
+  // 精确集合成员判定: 拼写变体 (MCP.SEND_TASK 等) 不进批量,
+  // fail-safe; 后端对真实行做规范化, 无合法项损失。
+  bool _bulkEligible(Approval a) =>
+      a.status == 'pending' && _alwaysAllowOperations.contains(a.operation);
+
+  // 一键批准的 N: 只数可批量项 (不含 R-01, 不含待接入成员)。
+  int get _pendingApprovalCount => _approvals.where(_bulkEligible).length;
+
+  // 须逐项审看的待处理项数 (R-01 等), 按钮旁提示。
+  int get _individualReviewCount => _approvals
+      .where((Approval a) => a.status == 'pending' && !_bulkEligible(a))
+      .length;
 
   Future<void> _decide(Approval approval, bool approve) async {
     // 防重复点 + 一键批准进行中不允许手动插队。
@@ -349,12 +372,11 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
   }
 
 
-  // 一键批准: 顺序批准全部待处理审批, 不弹框; 单项失败不中断整批,
-  // 失败项留在待处理, 结束后如实报成功/失败数。
+  // 一键批准: 顺序批准全部可批量例行审批 (B1 谓词), 不弹框;
+  // R-01 项不碰。单项失败不中断整批, 失败项留在待处理。
   Future<void> _approveAll() async {
     if (_bulkApproving) return;
-    final List<Approval> pending =
-        _approvals.where((Approval a) => a.status == 'pending').toList();
+    final List<Approval> pending = _approvals.where(_bulkEligible).toList();
     if (pending.isEmpty) return;
     setState(() {
       _bulkApproving = true;
@@ -380,7 +402,9 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
         ok++;
       } catch (_) {
         // 单项失败 (含超时结果未知): 不中断整批, 如实计数并保留卡片。
-        failed.add(approval.operation);
+        // M5: 失败项带申请人+短 id, 同名动作可区分。
+        failed.add('${approval.operation} · ${approval.requestedBy} · '
+            '${approval.approvalId.length > 8 ? approval.approvalId.substring(0, 8) : approval.approvalId}');
       } finally {
         if (mounted) {
           setState(() {
@@ -403,16 +427,20 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
     unawaited(_load(silent: true));
   }
 
-  // always-allow 授权列表: 拉取失败静默 (老 Hub 无此路由时 api 层
-  // 已回空), 不让辅助数据拖垮审批主流程。
+  // always-allow 授权列表: 拉取失败不打断主流程, 但标陈旧 (M6),
+  // 页面提示列表可能不是最新, 不静默装空误导撤销判断。
   Future<void> _loadGrants() async {
     try {
       final List<ApprovalGrant> grants =
           await ref.read(apiClientProvider).listApprovalGrants();
       if (!mounted) return;
-      setState(() => _grants = grants);
+      setState(() {
+        _grants = grants;
+        _grantsStale = false;
+      });
     } catch (_) {
-      // 授权列表拉取失败: 仅跳过, 不报错不打断页面。
+      if (!mounted) return;
+      setState(() => _grantsStale = true);
     }
   }
 
@@ -516,7 +544,7 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
             Text(tr('始终允许'), style: theme.textTheme.titleMedium),
             const SizedBox(height: AppSpacing.xs),
             Text(
-              tr('以下申请人+动作以后自动放行, 不再逐项批准。撤销后恢复审批。'),
+              tr('以下申请人+动作以后自动放行, 不限目标与内容, 不再逐项批准。撤销后恢复审批。'),
               style: theme.textTheme.bodySmall,
             ),
             for (final ApprovalGrant grant in _grants)
@@ -809,6 +837,19 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
                     : Text(trf(
                         '一键批准 ({0})', <Object?>[_pendingApprovalCount])),
               ),
+            ],
+            if (_individualReviewCount > 0) ...[
+              const SizedBox(height: AppSpacing.xs),
+              Text(
+                trf('另有 {0} 项须逐项审看, 不在一键批准内',
+                    <Object?>[_individualReviewCount]),
+                style: theme.textTheme.bodySmall,
+              ),
+            ],
+            if (_grantsStale) ...[
+              const SizedBox(height: AppSpacing.xs),
+              Text(tr('始终允许列表没拉到, 可能不是最新'),
+                  style: theme.textTheme.bodySmall),
             ],
             if (_grants.isNotEmpty) ...[
               const SizedBox(height: AppSpacing.sm),

@@ -115,6 +115,10 @@ def always_allow_eligible(operation) -> bool:
 def create_standing_grant(tenant_id, requested_by, operation, created_by):
     if not always_allow_eligible(operation):
         raise ValueError("operation_not_always_allow_eligible")
+    if not isinstance(requested_by, str) or not requested_by.strip():
+        # Malformed requester fails closed with ValueError, never a
+        # NOT NULL crash at the storage layer (M4/M8).
+        raise ValueError("requested_by_required")
     return db.insert_approval_grant(
         uuid.uuid4().hex,
         tenant_id,
@@ -138,8 +142,14 @@ def standing_grant_for(tenant_id, requested_by, operation):
     None. Ineligible operations never match, even if a row exists."""
     if not always_allow_eligible(operation):
         return None
+    if not isinstance(requested_by, str) or not requested_by:
+        return None
+    # M8: clean symmetrically with create (which stores cleaned), so a
+    # surrogate-bearing requester matches its own grant instead of
+    # silently never matching.
     return db.get_approval_grant(
-        tenant_id, requested_by, mcp_policy.normalize_operation(operation))
+        tenant_id, mcp_policy.clean_surrogates(requested_by),
+        mcp_policy.normalize_operation(operation))
 
 
 # --- P0 action cards (octopus.fleet) ride on this approval flow ---

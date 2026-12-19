@@ -137,3 +137,137 @@ def test_always_allow_route_rejects_ineligible(hub):
     row = approvals_service.get_approval(
         pending["approval_id"], tenant_id=TENANT)
     assert row["status"] == "pending"
+
+
+# --- #339 rework: M1/M4 variant matrix ---
+
+ADMIN_B = {"X-API-Key": "tkey-b"}
+AGENT_HDR = {"X-API-Key": "agent-key"}
+OPERATOR_HDR = {"X-API-Key": "operator-key"}
+
+
+@pytest.fixture()
+def hub2(tmp_path, monkeypatch):
+    from app.identity.keyhash import hash_key
+    db_path = tmp_path / "standing_grants2.db"
+    monkeypatch.setenv("AI_FLEET_DB", f"sqlite:///{db_path}")
+    monkeypatch.setenv("AI_FLEET_TENANT_API_KEYS", json.dumps(hash_key_map(
+        {"tkey-a": TENANT, "tkey-b": "tenant-b"})))
+    monkeypatch.setenv("AI_FLEET_AGENT_API_KEYS", json.dumps(hash_key_map(
+        {"agent-key": {"agent_id": AGENT, "tenant_id": TENANT}})))
+    monkeypatch.setenv("AI_FLEET_OPERATOR_API_KEY", hash_key("operator-key"))
+    monkeypatch.delenv("OCTOPUS_MCP_EMERGENCY_STOP", raising=False)
+    monkeypatch.setattr(config, "DATABASE_PATH", str(db_path))
+    storage.init_db()
+    from app.main import app
+    with TestClient(app) as client:
+        # Register + admit agent-1 so its key resolves as agent auth
+        # (unadmitted agent keys 401 before reaching the route).
+        from conftest import admit_agent
+        r = client.post("/agents", headers=ADMIN, json={
+            "agent_id": AGENT, "name": AGENT,
+            "endpoint": f"http://{AGENT}"})
+        assert r.status_code == 200, r.text
+        admit_agent(client, "tkey-a", AGENT, account_ref="grant-agent")
+        yield client
+
+
+def test_m1_non_pending_always_allow_409_no_grant(hub2):
+    for decide in (True, False):
+        pending = approvals_service.request_approval(
+            TENANT, "rest.send_task", "t", AGENT, reason="r")
+        approvals_service.decide_approval(
+            TENANT, pending["approval_id"], decide, decided_by=TENANT)
+        r = hub2.post(
+            f"/approvals/{pending['approval_id']}/always-allow",
+            headers=ADMIN)
+        assert r.status_code == 409, r.text
+    assert approvals_service.list_standing_grants(TENANT) == []
+
+
+def test_m4_cross_tenant_404(hub2):
+    pending = approvals_service.request_approval(
+        TENANT, "rest.send_task", "t", AGENT, reason="r")
+    r = hub2.post(f"/approvals/{pending['approval_id']}/always-allow",
+                  headers=ADMIN_B)
+    assert r.status_code == 404, r.text
+    grant = approvals_service.create_standing_grant(
+        TENANT, AGENT, "rest.send_task", created_by=TENANT)
+    assert hub2.get("/approval-grants", headers=ADMIN_B).json()["grants"] == []
+    assert hub2.delete(f"/approval-grants/{grant['grant_id']}",
+                       headers=ADMIN_B).status_code == 404
+    assert approvals_service.standing_grant_for(
+        TENANT, AGENT, "rest.send_task") is not None
+
+
+def test_m4_agent_and_operator_403(hub2):
+    pending = approvals_service.request_approval(
+        TENANT, "rest.send_task", "t", AGENT, reason="r")
+    # Agent: resolves, route rejects 403. Operator: resolves on the
+    # task-auth route (403 there); require_api_key routes refuse the
+    # operator key with 401 by design. Either way: denied, no grant.
+    for hdr, list_code in ((AGENT_HDR, 403), (OPERATOR_HDR, 401)):
+        assert hub2.post(
+            f"/approvals/{pending['approval_id']}/always-allow",
+            headers=hdr).status_code == 403
+        assert hub2.get("/approval-grants",
+                        headers=hdr).status_code == list_code
+        assert hub2.delete("/approval-grants/x",
+                           headers=hdr).status_code == list_code
+    assert approvals_service.list_standing_grants(TENANT) == []
+
+
+def test_m4_malformed_operations_and_requester(hub2):
+    for op in (None, 123, ["mcp.send_task"], {"op": "mcp.send_task"}, ""):
+        assert approvals_service.always_allow_eligible(op) is False
+        with pytest.raises(ValueError):
+            approvals_service.create_standing_grant(
+                TENANT, AGENT, op, created_by=TENANT)
+        assert approvals_service.standing_grant_for(TENANT, AGENT, op) is None
+    for bad in (None, 123, "", "   "):
+        with pytest.raises(ValueError):
+            approvals_service.create_standing_grant(
+                TENANT, bad, "mcp.send_task", created_by=TENANT)
+        assert approvals_service.standing_grant_for(
+            TENANT, bad, "mcp.send_task") is None
+
+
+def test_m4_duplicate_create_idempotent(hub2):
+    g1 = approvals_service.create_standing_grant(
+        TENANT, AGENT, "mcp.send_task", created_by=TENANT)
+    g2 = approvals_service.create_standing_grant(
+        TENANT, AGENT, "mcp.send_task", created_by=TENANT)
+    assert g1["grant_id"] == g2["grant_id"]
+    assert len(approvals_service.list_standing_grants(TENANT)) == 1
+
+
+def test_m4_normalization_variants(hub2):
+    assert approvals_service.always_allow_eligible("MCP.SEND_TASK")
+    grant = approvals_service.create_standing_grant(
+        TENANT, AGENT, "MCP.SEND_TASK", created_by=TENANT)
+    assert grant["operation"] == "mcp.send_task"
+    for op in ("mcp.send_tasks", "rest.send_task.extra", "mcp.send-task"):
+        assert approvals_service.always_allow_eligible(op) is False
+        with pytest.raises(ValueError):
+            approvals_service.create_standing_grant(
+                TENANT, AGENT, op, created_by=TENANT)
+
+
+def test_m4_emergency_stop_grant_does_not_auto_allow(hub2, monkeypatch):
+    from app import mcp_policy
+    approvals_service.create_standing_grant(
+        TENANT, AGENT, "mcp.send_task", created_by=TENANT)
+    monkeypatch.setenv("OCTOPUS_MCP_EMERGENCY_STOP", "true")
+    # MCP classify DENY precedes CONFIRM/grant consumption.
+    tier, _, _ = mcp_policy.classify(
+        "send_task", {"agent_id": "wuse", "title": "x"},
+        read_only=False, known=True, caller_agent=AGENT)
+    assert tier == mcp_policy.DENY
+
+
+def test_m8_surrogate_requester_matches_own_grant(hub2):
+    weird = "agent-\ud800x"
+    approvals_service.create_standing_grant(
+        TENANT, weird, "mcp.send_task", created_by=TENANT)
+    assert approvals_service.standing_grant_for(
+        TENANT, weird, "mcp.send_task") is not None

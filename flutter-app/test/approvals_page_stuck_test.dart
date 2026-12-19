@@ -71,6 +71,15 @@ class _TimeoutClient extends ApiClient {
   Future<List<Agent>> listAgents() async => <Agent>[];
 }
 
+Approval _apOp(String id, String status, String operation) => Approval(
+      approvalId: id,
+      operation: operation,
+      target: 'muse',
+      status: status,
+      requestedBy: 'muse',
+      createdAt: DateTime.utc(2026, 12, 19, 12, 34),
+    );
+
 Approval _ap(String id, String status) => Approval(
       approvalId: id,
       operation: 'rest.send_task',
@@ -512,5 +521,154 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
     expect(find.textContaining('一键批准'), findsNothing);
+  });
+  // B1 variant 1: routine + action card -> bulk counts 1, card untouched.
+  testWidgets('一键批准 B1: 操作卡不进批量', (WidgetTester tester) async {
+    final _ScriptedClient client = _ScriptedClient();
+    final List<String> approved = <String>[];
+    client.onApprove = (String id) async {
+      approved.add(id);
+      return _ap(id, 'granted');
+    };
+    await tester.pumpWidget(_wrap(client));
+    await tester.pump();
+    client.approvalCalls.single.complete(<Approval>[
+      _ap('ap-1', 'pending'),
+      _apOp('ap-2', 'pending', 'fleet.action_card'),
+    ]);
+    await tester.pump();
+    client.agentCalls.single.complete(<Agent>[]);
+    await tester.pump();
+    expect(find.text('一键批准 (1)'), findsOneWidget);
+    expect(find.textContaining('须逐项审看'), findsOneWidget);
+
+    await tester.tap(find.text('一键批准 (1)'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(approved, <String>['ap-1']);
+    // Action card still pending with its own approve button.
+    expect(find.text('批准'), findsOneWidget);
+    expect(find.textContaining('一键批准'), findsNothing);
+    if (client.approvalCalls.length > 1 &&
+        !client.approvalCalls[1].isCompleted) {
+      client.approvalCalls[1].complete(<Approval>[
+        _ap('ap-1', 'granted'),
+        _apOp('ap-2', 'pending', 'fleet.action_card'),
+      ]);
+    }
+    for (final Completer<List<Agent>> c in client.agentCalls) {
+      if (!c.isCompleted) c.complete(<Agent>[]);
+    }
+    await tester.pump();
+  });
+
+  // B1 variant 2: budget + workflow only -> no bulk button.
+  testWidgets('一键批准 B1: 预算工作流无批量按钮', (WidgetTester tester) async {
+    final _ScriptedClient client = _ScriptedClient();
+    client.onApprove = (String id) async => _ap(id, 'granted');
+    await tester.pumpWidget(_wrap(client));
+    await tester.pump();
+    client.approvalCalls.single.complete(<Approval>[
+      _apOp('ap-1', 'pending', 'budget.limit.set'),
+      _apOp('ap-2', 'pending', 'workflow.step.review'),
+    ]);
+    await tester.pump();
+    client.agentCalls.single.complete(<Agent>[]);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.textContaining('一键批准'), findsNothing);
+    expect(find.text('批准'), findsNWidgets(2));
+  });
+
+  // B1 variant 3: legit baseline, 3 routine ops all bulk-approved.
+  testWidgets('一键批准 B1: 三例行全批', (WidgetTester tester) async {
+    final _ScriptedClient client = _ScriptedClient();
+    client.onApprove = (String id) async => _ap(id, 'granted');
+    await tester.pumpWidget(_wrap(client));
+    await tester.pump();
+    client.approvalCalls.single.complete(<Approval>[
+      _apOp('ap-1', 'pending', 'rest.send_task'),
+      _apOp('ap-2', 'pending', 'mcp.group_send'),
+      _apOp('ap-3', 'pending', 'rest.update_task_status'),
+    ]);
+    await tester.pump();
+    client.agentCalls.single.complete(<Agent>[]);
+    await tester.pump();
+    expect(find.text('一键批准 (3)'), findsOneWidget);
+    await tester.tap(find.text('一键批准 (3)'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(client.approveCalls, 3);
+    expect(find.textContaining('已全部批准 3 项'), findsOneWidget);
+    if (client.approvalCalls.length > 1 &&
+        !client.approvalCalls[1].isCompleted) {
+      client.approvalCalls[1].complete(<Approval>[
+        _ap('ap-1', 'granted'),
+        _ap('ap-2', 'granted'),
+        _ap('ap-3', 'granted'),
+      ]);
+    }
+    for (final Completer<List<Agent>> c in client.agentCalls) {
+      if (!c.isCompleted) c.complete(<Agent>[]);
+    }
+    await tester.pump();
+  });
+
+  // B1 variant 4: partial failure, R-01 untouched, M5 names requester.
+  testWidgets('一键批准 B1: 部分失败不碰R-01', (WidgetTester tester) async {
+    final _ScriptedClient client = _ScriptedClient();
+    final List<String> approved = <String>[];
+    client.onApprove = (String id) async {
+      approved.add(id);
+      if (id == 'ap-2') throw ApiException.network();
+      return _ap(id, 'granted');
+    };
+    await tester.pumpWidget(_wrap(client));
+    await tester.pump();
+    client.approvalCalls.single.complete(<Approval>[
+      _ap('ap-1', 'pending'),
+      _ap('ap-2', 'pending'),
+      _apOp('ap-3', 'pending', 'fleet.action_card'),
+    ]);
+    await tester.pump();
+    client.agentCalls.single.complete(<Agent>[]);
+    await tester.pump();
+    expect(find.text('一键批准 (2)'), findsOneWidget);
+    await tester.tap(find.text('一键批准 (2)'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(approved, <String>['ap-1', 'ap-2']);
+    expect(find.textContaining('失败 1 项'), findsOneWidget);
+    expect(find.textContaining('muse · ap-2'), findsOneWidget);
+    if (client.approvalCalls.length > 1 &&
+        !client.approvalCalls[1].isCompleted) {
+      client.approvalCalls[1].complete(<Approval>[
+        _ap('ap-1', 'granted'),
+        _ap('ap-2', 'pending'),
+        _apOp('ap-3', 'pending', 'fleet.action_card'),
+      ]);
+    }
+    for (final Completer<List<Agent>> c in client.agentCalls) {
+      if (!c.isCompleted) c.complete(<Agent>[]);
+    }
+    await tester.pump();
+  });
+
+  // B1 variant 5: spelling variants stay out of bulk (exact set).
+  testWidgets('一键批准 B1: 拼写变体不进批量', (WidgetTester tester) async {
+    final _ScriptedClient client = _ScriptedClient();
+    client.onApprove = (String id) async => _ap(id, 'granted');
+    await tester.pumpWidget(_wrap(client));
+    await tester.pump();
+    client.approvalCalls.single.complete(<Approval>[
+      _apOp('ap-1', 'pending', 'MCP.SEND_TASK'),
+      _apOp('ap-2', 'pending', 'mcp.send_task2'),
+    ]);
+    await tester.pump();
+    client.agentCalls.single.complete(<Agent>[]);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.textContaining('一键批准'), findsNothing);
+    expect(client.approveCalls, 0);
   });
 }

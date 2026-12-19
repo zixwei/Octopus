@@ -152,7 +152,7 @@ def main() -> None:
     _seed_demo_agents()
     import uvicorn
 
-    uvicorn.run("app.main:app", host=host, port=port)
+    uvicorn.run("app.main:app", host=host, port=port, timeout_keep_alive=75)
 
 
 if __name__ == "__main__":
