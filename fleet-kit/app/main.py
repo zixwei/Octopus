@@ -2574,6 +2574,7 @@ def _is_task_participant(task: dict, agent_id: str) -> bool:
 def list_tasks(
     group_id: str | None = None,
     project_id: str | None = None,
+    limit: int = 200,
     auth=Depends(require_api_key),
 ):
     # #qela9z: tenant key sees its whole tenant; an agent credential
@@ -2588,7 +2589,7 @@ def list_tasks(
     return orchestration.list_tasks(
         auth["tenant_id"], group_id=group_id,
         participant_agent_id=auth.get("agent_id"),
-        project_id=clean_pid,
+        project_id=clean_pid, limit=limit,
     )
 
 
