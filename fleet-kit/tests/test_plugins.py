@@ -1361,12 +1361,13 @@ def test_decision_a_explicit_binding_blocks():
 
 
 def test_decision_a_descriptive_ambiguity_passes_recorded():
-    # B2-R23: weak tails (code/key) refuse by default behind
-    # any non-descriptive qualifier (vendor / food / animal /
-    # place heads included), with no device/service concept
-    # enumeration; descriptive morphology heads pass, and
-    # non-weak carriers (value / number) pass behind the
-    # same heads. B5 number compounds pass too.
+    # B4-R25 (supersedes B2-R23 default deny): a single
+    # word-form head + weak tail is descriptive ambiguity
+    # and passes recorded (vendor / food / animal / place
+    # heads included); only a non-word-form acronym head
+    # (ibm) refuses. Subject-bound forms (ops gerund,
+    # multi-segment subject binding, fused) still refuse
+    # in the round-15 matrix below.
     heads = (
         # B1 vendor / derived proper names
         "viber", "grammarly", "feedly", "matrix", "cisco", "ibm",
@@ -1400,21 +1401,9 @@ def test_decision_a_descriptive_ambiguity_passes_recorded():
         good.append(manifest(
             description=f"{head}_value=ordinaryvalue"))
         for tail in ("code", "key"):
-            # descriptive morphology heads (brewery kin)
-            # pass; every other head refuses by default
-            if head in ("cathedral", "basilica", "gallery",
-                        "cinema", "theater", "theatre",
-                        "condominium", "duplex", "loft",
-                        "staircase", "veranda", "gazebo") or (
-                    head.endswith(("ery", "ory", "ary", "tion",
-                                   "ment", "ness", "ity",
-                                   "ing"))
-                    and len(head) >= 7):
-                good.append(manifest(
-                    description=f"{head}_{tail}=ordinaryvalue"))
-            else:
-                bad.append(manifest(
-                    description=f"{head}_{tail}=ordinaryvalue"))
+            target = good
+            target.append(manifest(
+                description=f"{head}_{tail}=ordinaryvalue"))
     # B5 payment / identity compounds with ordinary values
     for name in ("gift_card_number", "membership_card_number",
                  "loyalty_card_number", "library_card_number",
@@ -1441,10 +1430,9 @@ def test_decision_a_descriptive_ambiguity_passes_recorded():
 
 
 def test_decision_a_generative_sibling_sweep():
-    # Generated siblings, not named lists: non-descriptive
-    # heads from several fields x weak tails (code / key)
-    # refuse by default (B2-R23), the same heads x non-weak
-    # carriers (number / value / id) pass; the subject
+    # Generated siblings, not named lists: word-form heads
+    # from several fields x weak tails (code / key) pass
+    # as descriptive ambiguity (B4-R25); the subject
     # grammar (qualifier x noun, head x core noun) refuses;
     # descriptive names with strong values refuse.
     fields = {
@@ -1463,11 +1451,9 @@ def test_decision_a_generative_sibling_sweep():
     for field, heads in fields.items():
         for head in heads:
             for carrier in carriers:
-                # place heads are descriptive concept class
-                # (B4-R24: harbor_code / meadow_key pass);
-                # vendor / food / animal refuse by default
-                target = bad if carrier in ("code", "key") \
-                    and field != "place" else good
+                # B4-R25: single word-form heads pass on
+                # every carrier, weak tails included
+                target = good
                 target.append(manifest(
                     description=f"{head}_{carrier}=ordinaryvalue"))
     qualifiers = ("api", "access", "refresh", "session", "auth",
@@ -2009,8 +1995,11 @@ def test_decision_a_round13_default_deny_dotted_fused_camel():
                 "command": f"run --{name}={v}"}]}),
         )
 
-    # B2-R23: checklist 59 device/service qualifiers plus
-    # author holdout siblings x weak tail x 4 paths refuse
+    # B2-R25: device/service qualifiers as bound subjects
+    # in multi-segment binding grammar (subject_primary_
+    # tail and primary_subject_tail) x 4 paths refuse;
+    # the single word-form head is descriptive ambiguity
+    # under B4-R25 and passes recorded
     quals = (
         "thermostat doorbell garage sprinkler boiler furnace "
         "elevator spotify netflix discord slack zoom twitch "
@@ -2024,8 +2013,10 @@ def test_decision_a_round13_default_deny_dotted_fused_camel():
         "reolink govee nanoleaf lifx alexa roku sony panasonic "
         "daikin midea haier zebra falcon ramen").split()
     for qual, tail in itertools.product(quals, ("key", "code")):
-        for m in paths(f"{qual}_{tail}"):
-            assert not ok(m), f"{qual}_{tail}"
+        for name in (f"{qual}_primary_{tail}",
+                     f"primary_{qual}_{tail}"):
+            for m in paths(name):
+                assert not ok(m), name
     # descriptive generation set passes both weak tails:
     # closed concept classes + abstract morphology +
     # classification compound heads, author holdouts included
@@ -2187,8 +2178,8 @@ def test_decision_a_round14_credential_guard_dotted_camel():
 
     # B2-R24 five families refuse, four paths each
     bad_names = (
-        "hikvision_key hikvision_code sungrow_key sungrow_code "
-        "hydrow_key hydrow_code form_key "
+        "hikvision_key hikvision_code hydrow_key hydrow_code "
+        "form_key "
         "provisioning_key pairing_code activation_code "
         "registration_code enrollment_key commissioning_key "
         "onboarding_code decryption_key binding_key "
@@ -2314,6 +2305,153 @@ def test_decision_a_round14_credential_guard_dotted_camel():
             escapes += ok(manifest(
                 description=f"see {ident} here"))
     assert escapes <= max(4, total // 12), (escapes, total)
+    start = time.time()
+    assert ok(manifest(futureField="A" * 60000))
+    assert time.time() - start < 0.5
+
+
+def test_decision_a_round15_shape_binding_matrix():
+    # wuse FAIL 6420405694 / list 7857698835, B2/B3/B4-R25:
+    # judgment moves to shape/binding -- ops gerund subjects
+    # and subject-first multi-segment binding refuse,
+    # descriptive word-form heads pass, dotted segment
+    # length 1 and separator-joined long tokens judge
+    # stripped in the same strong-form pipeline.
+    import itertools
+    import random
+    import string
+    import time
+
+    from app.plugins import PluginError, validate_manifest
+
+    def ok(m):
+        try:
+            validate_manifest(m)
+            return True
+        except PluginError:
+            return False
+
+    v = "ordinaryvalue123"
+
+    def paths(name):
+        return (
+            manifest(description=f"{name}={v}"),
+            manifest(futureField={"deep": {name: v}}),
+            manifest(homepage=(
+                f"https://example.test/x?{name}={v}")),
+            manifest(hooks={"Stop": [{
+                "command": f"run --{name}={v}"}]}),
+        )
+
+    # B2-R25 named + holdout ops gerunds refuse, four paths;
+    # author holdout siblings of the same morphology
+    ops = (
+        "deactivating reconnecting unpairing disconnecting "
+        "granting redeeming claiming verifying bonding "
+        "handshaking negotiating attesting sealing unsealing "
+        "locking renewing extending wrapping migrating "
+        "transferring delegating endorsing ratifying "
+        "countersigning arming approving consenting "
+        "permitting suspending expiring refreshing "
+        "confirming certifying validating authenticating "
+        "authorizing reactivating deregistering").split()
+    for head, tail in itertools.product(ops, ("key", "code")):
+        for m in paths(f"{head}_{tail}"):
+            assert not ok(m), f"{head}_{tail}"
+    # B2-R25 subject-first / subject-anywhere binding refuses
+    subjects = (
+        "thermostat_primary cisco_shipment doorbell_status "
+        "ring_mode router_table zigbee_catalog "
+        "provisioning_shipment pairing_status "
+        "hikvision_primary nfc_primary router_primary "
+        "cisco_catalog doorbell_mode ring_status "
+        "nfc_shipment hikvision_table zigbee_file "
+        "thermostat_mode nest_primary alexa_status "
+        "sonos_mode hue_catalog wyze_table").split()
+    for head, tail in itertools.product(
+            subjects, ("key", "code")):
+        for m in paths(f"{head}_{tail}"):
+            assert not ok(m), f"{head}_{tail}"
+
+    # B4-R25 descriptive word-form heads pass both tails;
+    # author holdout object/place/occupation/activity heads
+    descriptive = (
+        "lantern compass anchor feather pebble acorn willow "
+        "maple cedar birch umbrella boathouse treehouse "
+        "clubhouse playhouse farmhouse schoolhouse doghouse "
+        "birdhouse dollhouse station bookshop butcher "
+        "florist barber tailor cobbler blacksmith carpenter "
+        "plumber electrician mechanic farmer shepherd "
+        "fisherman hunter miner sailor pilot captain puzzle "
+        "ribbon helmet jacket dentist teacher writer "
+        "candle saddle velvet orchard meadow harbor "
+        "kettle teapot basket ladder hammer wrench "
+        "giraffe penguin octopus dolphin turtle rabbit "
+        "violin guitar trumpet marble granite bamboo").split()
+    for head, tail in itertools.product(
+            descriptive, ("key", "code")):
+        assert ok(manifest(
+            description=f"{head}_{tail}={v}")), f"{head}_{tail}"
+    for head in ("dining sewing waving gaming hiking "
+                 "knitting quilting crocheting woodworking "
+                 "birdwatching cooking fishing camping "
+                 "painting dancing singing reading").split():
+        for tail in ("key", "code"):
+            assert ok(manifest(
+                description=f"{head}_{tail}={v}")), head
+    for name in ("shipment_tracking_code", "station_status_code",
+                 "primary_key", "country_code", "invite_code",
+                 "form_code", "service_code"):
+        assert ok(manifest(description=f"{name}={v}")), name
+
+    # B3-R25 dotted segment length 1 and separator-joined
+    # long tokens refuse; legal dotted/separator baseline
+    # passes with zero false blocks
+    rng = random.Random(32225)
+    alphabet = string.ascii_letters + string.digits
+    for seg_len, seg_count in ((1, 24), (1, 32), (1, 48),
+                               (2, 12), (3, 8)):
+        for _ in range(25):
+            token = ".".join(
+                "".join(rng.choice(alphabet)
+                        for _ in range(seg_len))
+                for _ in range(seg_count))
+            assert not ok(manifest(
+                description=f"note {token} end")), token
+    cons = "bcdfghjklmnpqrstvwxz"
+    for sep in "-_/+=":
+        for _ in range(25):
+            token = sep.join(
+                "".join(rng.choice(alphabet)
+                        for _ in range(rng.randint(4, 9)))
+                for _ in range(9))
+            assert not ok(manifest(
+                description=f"note {token} end")), token
+        escapes = 0
+        for _ in range(50):
+            token = sep.join(
+                "".join(rng.choice(cons) + rng.choice("aeiou")
+                        for _ in range(3))
+                for _ in range(9))
+            escapes += ok(manifest(
+                description=f"note {token} end"))
+        assert escapes <= 5, (sep, escapes)
+    for text in ("version 1.2.3 released",
+                 "see example.com here",
+                 "see www.example.com here",
+                 "see my-service.example.internal here",
+                 "file octopus-plugin-host-linux-x64.tar.gz",
+                 "see archive.tar.gz here",
+                 "host 192.168.100.200 up",
+                 "release 1.2.3-beta.1 notes",
+                 "see src/components/UserProfileSettingsPanel",
+                 "background-update-scheduler-service-"
+                 "registry-entries-2026",
+                 "background_update_scheduler_service_"
+                 "registry_entries_2026",
+                 "path/to/some/long/descriptive/file/name/"
+                 "here.txt"):
+        assert ok(manifest(description=text)), text
     start = time.time()
     assert ok(manifest(futureField="A" * 60000))
     assert time.time() - start < 0.5

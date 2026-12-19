@@ -192,26 +192,24 @@ def _fold(text: str) -> str:
 # strong tails (signature / cert / cookie / psk / otp / totp)
 # bound to a value are credential subjects by default,
 # programming-construct signatures (method_signature) aside.
-# The weak tails (key / code) refuse by default too: a bound
-# thermostat_key / spotify_code / zebra_key is an explicit
-# subject binding whatever the qualifier, so the qualifier
-# side needs no device/service enumeration at all. The one
-# pass is a descriptive qualifier, judged generatively in
-# _descriptive_head below (classification / schema / UI /
-# commerce / place / object / activity / media concept
-# classes by derivational morphology and compound head,
-# response_code / license_key / table_key / shipment_code /
-# playlist_code / shelf_key / gaming_code kin). Judgment
-# order is fixed (B2/B4-R24): (1) credential concept guard
-# -- operation / access / device-tech heads refuse before
-# any descriptive morphology, so provisioning_key and
-# enrollment_key never pass on -ing / -ment shape and a
-# classification first segment never exempts the subject
-# segment adjacent to the tail (primary_thermostat_key);
-# (2) positive descriptive head; (3) weak-tail default
-# deny. A bare key / code / cert binding is a subject with
-# no qualifier to make it descriptive; the bound value
-# being a strong form refuses under any name.
+# Weak tails (key / code) judge by shape/binding only
+# (B2/B4-R25, superseding weak-tail default deny): (1) the
+# credential subject guard runs on every qualifier segment,
+# position-independent -- operation / access / device-tech
+# subjects and ops gerunds (deactivating_key, locking_key)
+# refuse wherever they sit (thermostat_primary_key and
+# primary_thermostat_key alike); (2) a multi-segment name
+# passes only when every segment is positively descriptive
+# ([subject][attribute][tail] is a binding, not a label);
+# (3) a single qualifier passes on positive descriptive
+# shape or ordinary word form (lantern_key, butcher_key,
+# boathouse_code, dining_key) -- descriptive ambiguity is
+# the recorded decision-A limitation, and weak-tail default
+# deny applies only to non-word-form heads. Fused spelling
+# keeps the stricter positive-shape pass. A bare key / code
+# / cert binding is a subject with no qualifier to make it
+# descriptive; the bound value being a strong form refuses
+# under any name.
 # ------------------------------------------------------------------
 _CORE_SUBJECTS = {
     "apikey", "xapikey", "apisecret", "secretkey", "accesskey",
@@ -258,7 +256,15 @@ _SUBJECT_QUALIFIERS = {
     # network-access family, same caliber as network_key:
     # wifi_key / wlan_key / hotspot_key / wireless_key are
     # credential subjects, not descriptive names (B2-R20)
-    "wifi", "wlan", "hotspot", "wireless",
+    "wifi", "wlan", "hotspot", "wireless", "ethernet",
+    # network / device subject grammar (B2-R21/R25):
+    # broadband_key / modem_code / router_key / gateway_
+    # code / firewall_key / device_key kin are bound
+    # subjects, not descriptive labels
+    "broadband", "modem", "router", "lan", "wan", "vpn",
+    "internet", "fiber", "gateway", "switch", "proxy",
+    "server", "device", "printer", "camera", "firewall",
+    "admin", "account", "database", "cloud",
 }
 _SUBJECT_PHRASE_TAILS = {"key", "code", "signature", "otp", "totp",
                          "cookie", "token", "secret", "cert", "psk"}
@@ -646,15 +652,136 @@ def _name_tokens(key: str, camel: bool = True):
     return tokens
 
 
+# Access-domain argument stems (B2-R25): a gerund whose stem
+# names the access object itself (lock / seal / grant / claim
+# kin) operates on the credential, whatever its length. This
+# is the closed subject grammar, not a descriptive class.
+_ACCESS_DOMAIN_STEMS = {
+    "lock", "seal", "bond", "grant", "claim", "wrap", "arm",
+    "sign", "pair", "sync", "link", "bind", "join", "mount",
+    "access", "session", "token", "credential", "auth",
+    "verify", "confirm", "approve", "consent", "permit",
+    "suspend", "expire", "refresh", "extend", "attest",
+    "endorse", "transfer", "migrate", "delegate", "negotiate",
+    "handshake", "redeem", "renew", "ratify", "countersign",
+    "issue", "revoke", "rotate", "reset", "recover", "enroll",
+    "register", "activate", "deactivate", "reactivate",
+    "authenticate", "authorize", "certify", "validate",
+    "password", "secret", "provision", "commission",
+    "onboard", "decrypt", "encrypt", "couple", "connect",
+    "unlock", "disarm", "trigger",
+}
+_ACTIVITY_COMPOUND_TAILS = (
+    "working", "watching", "boarding", "blading", "gazing",
+    "seeing", "fishing", "hunting", "camping", "hiking",
+    "skiing", "diving", "rowing", "sailing", "surfing",
+    "climbing", "gardening", "shopping", "traveling",
+    "travelling", "tracking",
+)
+
+
+def _word_form(seg: str) -> bool:
+    """Ordinary English word shape (B4-R25): pronounceable
+    alpha segment, vowel ratio and consonant clusters in
+    English range. No dictionary, no concept membership:
+    lantern / compass / umbrella / butcher / dentist are
+    word-form heads; an acronym or random cluster is not."""
+    if not seg.isalpha() or not 3 <= len(seg) <= 24:
+        return False
+    vowels = sum(c in "aeiouy" for c in seg)
+    if not 0.18 * len(seg) <= vowels <= 0.75 * len(seg):
+        return False
+    if any(len(c) > 4 for c in re.findall(r"[^aeiouy]+", seg)):
+        return False
+    if sum(c in "jqxz" for c in seg) > 2:
+        return False
+    return True
+
+
+def _activity_ing(head: str) -> bool:
+    """Descriptive activity gerund shape (B4-R25): activity
+    stem, short-stem gerund (dining / sewing / waving),
+    compound activity (woodworking / birdwatching), or a
+    short ordinary gerund with no credential-operation
+    morphology (knitting / quilting / crocheting)."""
+    if not head.endswith("ing") or len(head) < 6:
+        return False
+    stem = head[:-3]
+    if stem in _ACTIVITY_STEMS or head in _DESCRIPTIVE_CONCEPTS:
+        return True
+    if head in _DESCRIPTIVE_QUALIFIERS:
+        return True
+    if len(head) >= 6 and len(stem) <= 3 \
+            and stem not in _ACCESS_DOMAIN_STEMS \
+            and _word_form(head):
+        return True
+    for tail in _ACTIVITY_COMPOUND_TAILS:
+        if head.endswith(tail) and len(head) > len(tail) \
+                and _word_form(head[:-len(tail)]):
+            return True
+    if len(head) <= 10 and _word_form(head) \
+            and not _ops_ing_shape(head):
+        return True
+    return False
+
+
+def _ops_ing_shape(head: str) -> bool:
+    """Credential-operation gerund morphology (B2-R25):
+    access-domain stem, operation/access root, reversive
+    prefix (de- / re- / un- / dis- / counter-), or Latinate
+    derivation (-ating / -ifying / -izing)."""
+    if not head.endswith("ing"):
+        return False
+    stem = head[:-3]
+    stems = {stem, stem + "e"}
+    if len(stem) >= 2 and stem[-1] == stem[-2]:
+        stems.add(stem[:-1])
+    if stems & _ACCESS_DOMAIN_STEMS:
+        return True
+    if stem in _ACCESS_ROOTS or stem + "e" in _ACCESS_ROOTS:
+        return True
+    for root in _CREDENTIAL_OPERATION_ROOTS:
+        if head.startswith(root) and \
+                head[len(root):] in _OPERATION_SUFFIXES:
+            return True
+    for prefix in ("counter", "de", "re", "un", "dis",
+                   "over", "under"):
+        if head.startswith(prefix):
+            rest = head[len(prefix):]
+            rest_stem = rest[:-3] if rest.endswith("ing") \
+                else rest
+            if rest_stem in _ACCESS_DOMAIN_STEMS \
+                    or rest_stem + "e" in _ACCESS_DOMAIN_STEMS \
+                    or any(rest.startswith(root)
+                           for root in
+                           _CREDENTIAL_OPERATION_ROOTS):
+                return True
+    if head.endswith(("ating", "ifying", "izing", "ising")):
+        return True
+    return False
+
+
+def _ops_ing(head: str) -> bool:
+    """Weak tail + gerund subject defaults to credential
+    operation (B2-R25); only descriptive activity shape
+    passes. A long gerund with no activity shape is an
+    operation subject, not a descriptive label."""
+    return head.endswith("ing") \
+        and not _activity_ing(head) \
+        and (_ops_ing_shape(head) or len(head) >= 7)
+
+
 def _credential_head(head: str, tail: str) -> bool:
-    """Credential concept guard (B2-R24), first in the
-    pipeline: operation-lifecycle stems in any derivational
-    form, access roots, key-only access roots, device-tech
-    shape, and security compounds refuse before descriptive
-    morphology can exempt them."""
+    """Credential subject guard (B2-R24/R25), judged on
+    every qualifier segment, position-independent:
+    operation-lifecycle stems, access roots, ops gerunds,
+    device-tech shape, and security compounds refuse
+    before descriptive word shape can exempt them."""
     if head in _ACCESS_ROOTS:
         return True
     if tail == "key" and head in _KEY_ONLY_ACCESS_ROOTS:
+        return True
+    if _ops_ing(head):
         return True
     for root in _CREDENTIAL_OPERATION_ROOTS:
         if head.startswith(root) and \
@@ -663,14 +790,13 @@ def _credential_head(head: str, tail: str) -> bool:
     if head.startswith(_DEVICE_TECH_PREFIXES) and \
             len(head) > 5:
         return True
-    if head.endswith(_DEVICE_TECH_SUFFIXES) and \
+    if head.startswith("thermo") and len(head) > 6:
+        return True
+    if head.endswith("stat") and len(head) > 6:
+        return True
+    if head != "station" and head.endswith(
+            _DEVICE_TECH_SUFFIXES) and \
             head not in _DESCRIPTIVE_CONCEPTS:
-        # -station / -vision kin are device subjects even
-        # when the suffix is also abstract morphology;
-        # a descriptive concept word that merely ends in
-        # the letters (workshop kin) is not caught here
-        # because the concept class is checked by caller
-        # order only for exact class members.
         if head.endswith(("vision", "tron", "matic",
                           "sense", "cam", "hub", "lock",
                           "guard", "watch", "station")):
@@ -679,66 +805,88 @@ def _credential_head(head: str, tail: str) -> bool:
         if head.startswith(prefix) and len(head) > len(prefix) \
                 and head[len(prefix):] in (
                     "house", "room", "gate", "door", "lock",
-                    "safe", "watch", "guard", "name", "pad"):
+                    "safe", "watch", "guard", "name", "pad",
+                    "bell"):
             return True
     return False
 
 
-def _descriptive_head(quals, tail: str) -> bool:
-    """Descriptive weak-tail head, fixed order (B2/B4-R24):
-    (1) credential concept guard on the segment adjacent
-    to the tail -- multi-segment names judge by that tail
-    segment, so a classification first segment never
-    exempts a device/credential subject
-    (primary_thermostat_key, shipment_cisco_key refuse;
-    shipment_tracking_code passes on tracking);
-    (2) positive descriptive head: closed concept class,
-    place/object/activity/media concept class, abstract
-    morphology (shipment_code, inventory_code), activity
-    -ing (gaming_code), or classification compound head
-    behind a descriptive prefix (playlist_code);
-    (3) otherwise False, weak tail refuses by default."""
+def _positive_descriptive_segment(seg: str, tail: str) -> bool:
+    """Positively descriptive segment for multi-segment
+    binding grammar: classification qualifier, concept
+    class, abstract morphology, activity gerund, or
+    classification/place compound. Mere word shape is
+    not positive here: [subject][attribute][tail] binds
+    the tail to the subject (thermostat_primary_key),
+    while [descriptive][descriptive][tail] is a label
+    (shipment_tracking_code, station_status_code)."""
+    if seg in _DESCRIPTIVE_QUALIFIERS:
+        return True
+    if seg in _DESCRIPTIVE_CONCEPTS:
+        return True
+    if _activity_ing(seg):
+        return True
+    if len(seg) >= 6 and seg.endswith(_DESCRIPTIVE_SUFFIXES):
+        if seg.endswith("station") and seg != "station":
+            return False
+        if seg.endswith(("ology", "graphy", "metry")) and \
+                len(seg) < 10:
+            return False
+        return True
+    if seg in _DESCRIPTIVE_COMPOUND_HEADS:
+        return True
+    for compound in _DESCRIPTIVE_COMPOUND_HEADS:
+        if seg.endswith(compound) and len(seg) > len(compound):
+            prefix = seg[:-len(compound)]
+            if prefix in _COMPOUND_PREFIXES or \
+                    prefix in _DESCRIPTIVE_QUALIFIERS or \
+                    prefix in _DESCRIPTIVE_CONCEPTS:
+                return True
+    for compound in ("house", "shop", "room", "store"):
+        if seg.endswith(compound) and len(seg) > len(compound) \
+                and _word_form(seg[:-len(compound)]) \
+                and not seg.startswith(
+                    _SECURITY_COMPOUND_PREFIXES):
+            return True
+    return False
+
+
+def _descriptive_head(quals, tail: str,
+                      fused: bool = False) -> bool:
+    """Weak-tail judgment, shape/binding only (B2/B4-R25):
+    (1) credential subject guard on every qualifier
+    segment, position-independent -- a device/access/ops
+    subject anywhere binds the tail
+    (thermostat_primary_key, primary_thermostat_key,
+    provisioning_shipment_key refuse);
+    (2) multi-segment names pass only when every segment
+    is positively descriptive (binding grammar above);
+    (3) a single qualifier passes on positive descriptive
+    shape or ordinary word form (lantern_key, butcher_key,
+    boathouse_code, dining_key) -- descriptive ambiguity
+    is decision-A known limitation, weak-tail default
+    deny applies only to non-word-form heads. Fused
+    spelling keeps the stricter positive-shape pass
+    (primarykey / shipmentcode pass, thermostatkey and
+    spotifykey refuse)."""
     if not quals:
         return False
     if any(t in _SUBJECT_QUALIFIERS or t in _CORE_SUBJECTS
            or t in _CORE_TAIL_NOUNS for t in quals):
         return False
-    head = quals[-1]
-    if _credential_head(head, tail):
+    if any(_credential_head(t, tail) for t in quals):
         return False
-    if head in _KEY_ONLY_SUBJECT_QUALIFIERS:
+    head = quals[-1]
+    if len(quals) == 1 and head in _KEY_ONLY_SUBJECT_QUALIFIERS:
         return tail == "code"
-    if head in _DESCRIPTIVE_QUALIFIERS:
+    if len(quals) >= 2:
+        return all(_positive_descriptive_segment(t, tail)
+                   for t in quals)
+    if _positive_descriptive_segment(head, tail):
         return True
-    if head in _DESCRIPTIVE_CONCEPTS:
-        return True
-    if head.endswith("ing") and \
-            head[:-3] in _ACTIVITY_STEMS:
-        return True
-    if len(head) >= 6 and head.endswith(_DESCRIPTIVE_SUFFIXES):
-        # Morphology needs a credible stem: a -station
-        # compound (playstation) and a short-stem -ology
-        # brand (synology) are device/service names, not
-        # abstract nouns (operation, technology kin).
-        if head.endswith("station") and head != "station":
-            return False
-        if head.endswith(("ology", "graphy", "metry")) and \
-                len(head) < 10:
-            return False
-        return True
-    if len(head) >= 7 and head.endswith("ing"):
-        return True
-    if head in _DESCRIPTIVE_COMPOUND_HEADS:
-        return True
-    for compound in _DESCRIPTIVE_COMPOUND_HEADS:
-        if head.endswith(compound) and \
-                len(head) > len(compound):
-            prefix = head[:-len(compound)]
-            if prefix in _COMPOUND_PREFIXES or \
-                    prefix in _DESCRIPTIVE_QUALIFIERS or \
-                    prefix in _DESCRIPTIVE_CONCEPTS:
-                return True
-    return False
+    if fused:
+        return False
+    return _word_form(head)
 
 
 def _subject_at(tokens, end):
@@ -890,7 +1038,7 @@ def _fused_subject_name(norm: str) -> bool:
                 if head in _FUSED_SUBJECT_HEADS or \
                         _credential_head(head, tail):
                     return True
-                if _descriptive_head([head], tail):
+                if _descriptive_head([head], tail, fused=True):
                     return False
                 if head in _FUSED_PREFIXES or head.endswith("c"):
                     return False
@@ -1520,18 +1668,73 @@ def _strong_value_shape(text: str, mode: str) -> bool:
                 # are random, refuses by chunk entropy.
                 parts = [part for part in re.split(
                     r"[-_/+=]+", token) if part]
+                # Structured means word-shaped parts, not
+                # merely short parts (B3-R25): separator-
+                # joined random parts are one strong form
+                # with the separators removed.
                 structured = len(parts) >= 3 and all(
-                    len(part) < 24 or _word_like(part)
-                    or not _high_entropy(part)
+                    len(part) <= 4
+                    or _word_like(part)
+                    or (len(part) <= 16 and part.isalpha()
+                        and _word_form(part.lower()))
+                    or (len(part) <= 16 and re.fullmatch(
+                        r"[A-Za-z]+[0-9]+", part)
+                        and (len(re.match(
+                                r"[A-Za-z]+", part).group(0)) <= 4
+                             or _word_form(
+                                re.match(r"[A-Za-z]+", part)
+                                .group(0).lower())))
+                    or part.isdigit()
                     for part in parts)
                 if not structured and any(
                         _high_entropy(token[i:i + 48])
                         for i in range(0, len(token) - 23, 24)):
                     return True
+        # Separator-joined long tokens judge with the
+        # separators removed, same pipeline as the
+        # separatorless form (B3-R25): '-' / '_' / '/' /
+        # '+' / '=' joins of random parts refuse exactly
+        # like the stripped string; a word-shaped joined
+        # identifier (background-update-scheduler-...)
+        # passes on word shape, whatever the separator.
+        # Token-wise with a length cap: a separatorless
+        # long run never enters the regex, and a huge
+        # joined token judges on its first 1024 chars
+        # (stripped >= 48 is decided long before that),
+        # so scanning stays linear (B3-R25 perf).
+        sep_tokens = []
+        for raw in re.split(r"[\s\"'<>]+", text):
+            if len(raw) >= 48 and any(
+                    c in raw for c in "-_/+="):
+                sep_tokens.extend(re.findall(
+                    r"[A-Za-z0-9]++(?:[-_/+=][A-Za-z0-9]++)+",
+                    raw[:1024]))
+        for token in sep_tokens:
+            stripped = re.sub(r"[-_/+=]", "", token)
+            if len(stripped) < 48:
+                continue
+            if not _word_like(token):
+                if _high_entropy(stripped):
+                    return True
+                continue
+            # Syllable-random parts split word-shaped but
+            # carry no English trigram structure; a real
+            # word-segment identifier does (same floors as
+            # the camel n-gram judgment in _word_like).
+            parts = [part.lower() for part in re.split(
+                r"[-_/+=]", token) if part.isalpha()]
+            trigrams = [part[i:i + 3] for part in parts
+                        if len(part) >= 4
+                        for i in range(len(part) - 2)]
+            if trigrams and sum(
+                    t in _COMMON_TRIGRAMS
+                    for t in trigrams) < 0.12 * len(trigrams) \
+                    and _high_entropy(stripped):
+                return True
         # Dotted segments judge joined, scanned token-wise
         # so a long dotless run stays linear (no regex
         # backtracking over segment lengths). Segment
-        # length 2 is a candidate segment (B3-R24) and
+        # length 1 is a candidate segment (B3-R25) and
         # there is no joined-length ceiling; legal dotted
         # forms (version / domain / filename / path / IP /
         # semver) stay out by joined length or word shape
@@ -1542,7 +1745,7 @@ def _strong_value_shape(text: str, mode: str) -> bool:
             token = token.strip(".,;:()[]{}")
             segs = token.split(".")
             if len(segs) < 2 or not all(
-                    2 <= len(seg) and re.fullmatch(
+                    1 <= len(seg) and re.fullmatch(
                         r"[A-Za-z0-9+/\-_]+", seg)
                     for seg in segs):
                 continue
