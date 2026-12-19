@@ -184,6 +184,24 @@ Endpoints (all except /health require X-API-Key; /ops/* take the operator key):
   GET  /group-chats/{id}/collab-runs          runs (reconcile-on-read progression)
   GET  /group-chats/{id}/collab-runs/{run_id} one run (reconciles; dispatches due steps)
   POST /group-chats/{id}/collab-runs/{run_id}/advance  explicit reconcile (idempotent)
+  GET  /needs-you            owner attention queue: pending approvals >
+                             failed deliveries > unacked room finals >
+                             unread, plus working-now open tasks (tenant)
+  POST /group-chats/{id}/goal  room goal strip text (tenant/member)
+  GET  /group-chats/{id}/room-strip  goal + final + relay policy +
+                             member states + artifacts gallery
+  POST /group-chats/{id}/final  seal [FINAL] consensus (idempotent;
+                             different text while sealed is 409)
+  GET  /group-chats/{id}/final | /final/export  sealed final / Markdown
+  POST /group-chats/{id}/final/ack | /final/unseal  owner ack / unseal
+  POST /group-chats/{id}/relay-policy  round cap + stop switch (tenant)
+  POST /group-chats/{id}/collab-runs/{run_id}/stop  one-click stop:
+                             run stopped, pending steps cancelled, room
+                             relay policy stopped (tenant)
+  POST /deliveries/{id}/resend  idempotent resend of a failed delivery
+                             (tenant; acked/pending are no-ops); every
+                             delivery row carries send_state
+                             sending|accepted|failed
   GET  /fleet/board          P0 fleet (octopus.fleet): tasks + leases + snapshots,
                             heartbeat table, questions, action cards, in-review list
   POST /fleet/tasks          add a P0 task (tenant admin, or an agent key
@@ -279,8 +297,9 @@ from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
-from pydantic import BaseModel, Field, StrictBool, field_validator
+from fastapi.responses import (FileResponse, JSONResponse,
+                               PlainTextResponse, StreamingResponse)
+from pydantic import BaseModel, Field, StrictBool, StrictInt, field_validator
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.routing import Match
@@ -317,6 +336,7 @@ from app import subscriptions
 from app import workflows as workflow_service
 from app import group_chats as group_chat_service
 from app import group_collab as group_collab_service
+from app import room_ops as room_ops_service
 from app import fleet as fleet_service
 from app import ledger as ledger_service
 from app import timeline as timeline_service
@@ -2968,11 +2988,13 @@ def my_deliveries(status: str | None = None,
                   limit: int = Query(default=200, ge=1, le=500),
                   before_cursor: int | None = Query(default=None, ge=0),
                   auth=Depends(require_agent_auth)):
-    """Newest first; page older with before_cursor=<last cursor>."""
-    return db.list_deliveries(auth["tenant_id"],
-                              recipient_agent_id=auth["agent_id"],
-                              status=status, limit=limit,
-                              before_cursor=before_cursor)
+    """Newest first; page older with before_cursor=<last cursor>.
+    Each row carries send_state (room-ops three-state)."""
+    return [room_ops_service.with_send_state(row)
+            for row in db.list_deliveries(auth["tenant_id"],
+                                          recipient_agent_id=auth["agent_id"],
+                                          status=status, limit=limit,
+                                          before_cursor=before_cursor)]
 
 
 def _watch_batch(events, batched):
@@ -3082,7 +3104,8 @@ def ack_delivery(delivery_id: str, auth=Depends(require_agent_auth)):
                  delivery["task_id"],
                  {"delivery_id": delivery_id, "stored": first,
                   "principal": audit.principal(auth)})
-    return {"stored": first, "delivery": delivery}
+    return {"stored": first,
+            "delivery": room_ops_service.with_send_state(delivery)}
 
 
 @app.post("/deliveries/retry-due")
@@ -4725,6 +4748,129 @@ def advance_group_collab_run(chat_id: str, run_id: str,
     _collab_wake(chat_id, view["goal"], dispatched, auth)
     return {**view, "newly_dispatched": dispatched}
 
+
+# --- Room ops (app/room_ops.py): needs-you queue, goal strip, [FINAL]
+# seal, relay cap/stop, delivery three-state. Additive tables only. ---
+
+class RoomGoalIn(BaseModel):
+    goal: str
+
+
+class RoomFinalIn(BaseModel):
+    text: str
+
+
+class RoomRelayPolicyIn(BaseModel):
+    # bool listed first so JSON true stays a bool and the service can
+    # reject it (400) instead of pydantic coercing it to a cap of 1.
+    # stopped is StrictBool so "yes"/1/"true" are rejected (422)
+    # instead of being coerced into a policy change; an explicit
+    # null reaches the service, which rejects it the same way.
+    # Both fields default to None and the route forwards
+    # model_fields_set, so an omitted field keeps its current
+    # value (partial update) instead of silently clearing it.
+    max_rounds: bool | StrictInt | None = None
+    stopped: StrictBool | None = None
+
+
+@app.get("/needs-you")
+def needs_you(limit: int = Query(default=50, ge=1, le=200),
+              auth=Depends(require_tenant_auth)):
+    return room_ops_service.needs_you(auth["tenant_id"], limit=limit)
+
+
+@app.post("/group-chats/{chat_id}/goal")
+def set_room_goal(chat_id: str, body: RoomGoalIn,
+                  auth=Depends(require_api_key)):
+    return _group_call(room_ops_service.set_goal, auth["tenant_id"],
+                       chat_id, body.goal, auth)
+
+
+@app.get("/group-chats/{chat_id}/room-strip")
+def get_room_strip(chat_id: str, auth=Depends(require_api_key)):
+    return _group_call(room_ops_service.room_strip, auth["tenant_id"],
+                       chat_id, auth)
+
+
+@app.post("/group-chats/{chat_id}/final")
+def seal_room_final(chat_id: str, body: RoomFinalIn,
+                    auth=Depends(require_api_key)):
+    view, stored = _group_call(room_ops_service.seal_final,
+                               auth["tenant_id"], chat_id, body.text, auth)
+    audit.record(auth["tenant_id"], "group.final.seal", chat_id,
+                 {"chat_id": chat_id, "stored": stored,
+                  "principal": audit.principal(auth)})
+    return {**view, "stored": stored}
+
+
+@app.get("/group-chats/{chat_id}/final")
+def get_room_final(chat_id: str, auth=Depends(require_api_key)):
+    return _group_call(room_ops_service.get_final, auth["tenant_id"],
+                       chat_id, auth)
+
+
+@app.post("/group-chats/{chat_id}/final/ack")
+def ack_room_final(chat_id: str, auth=Depends(require_tenant_auth)):
+    view, stored = _group_call(room_ops_service.ack_final,
+                               auth["tenant_id"], chat_id, auth)
+    return {**view, "stored": stored}
+
+
+@app.post("/group-chats/{chat_id}/final/unseal")
+def unseal_room_final(chat_id: str, auth=Depends(require_tenant_auth)):
+    unsealed = _group_call(room_ops_service.unseal_final,
+                           auth["tenant_id"], chat_id, auth)
+    audit.record(auth["tenant_id"], "group.final.unseal", chat_id,
+                 {"chat_id": chat_id, "unsealed": unsealed,
+                  "principal": audit.principal(auth)})
+    return {"unsealed": unsealed}
+
+
+@app.get("/group-chats/{chat_id}/final/export")
+def export_room_final(chat_id: str, auth=Depends(require_api_key)):
+    markdown = _group_call(room_ops_service.export_final_markdown,
+                           auth["tenant_id"], chat_id, auth)
+    return PlainTextResponse(markdown, media_type="text/markdown")
+
+
+@app.post("/group-chats/{chat_id}/relay-policy")
+def set_room_relay_policy(chat_id: str, body: RoomRelayPolicyIn,
+                          auth=Depends(require_tenant_auth)):
+    # bool is not a round cap: pydantic would coerce True to 1, so the
+    # raw value is re-checked in room_ops -- here the typed field
+    # already rejects non-int JSON (422) and the service rejects
+    # bool/out-of-range for direct callers. model_fields_set drives
+    # the partial update: omitted fields keep their current value.
+    return _group_call(room_ops_service.set_relay_policy,
+                       auth["tenant_id"], chat_id, body.max_rounds,
+                       body.stopped, auth, set(body.model_fields_set))
+
+
+@app.post("/group-chats/{chat_id}/collab-runs/{run_id}/stop")
+def stop_group_collab_run(chat_id: str, run_id: str,
+                          auth=Depends(require_tenant_auth)):
+    view = _group_call(room_ops_service.stop_run, auth["tenant_id"],
+                       chat_id, run_id, auth)
+    audit.record(auth["tenant_id"], "group.collab.stop", chat_id,
+                 {"chat_id": chat_id, "run_id": run_id,
+                  "status": view["status"],
+                  "principal": audit.principal(auth)})
+    return view
+
+
+@app.post("/deliveries/{delivery_id}/resend")
+def resend_delivery(delivery_id: str, auth=Depends(require_tenant_auth)):
+    delivery, stored = room_ops_service.resend_delivery(
+        auth["tenant_id"], delivery_id)
+    if delivery is None:
+        raise HTTPException(status_code=404, detail="delivery not found")
+    audit.record(auth["tenant_id"],
+                 "delivery.resend" if stored else "delivery.resend.noop",
+                 delivery["task_id"],
+                 {"delivery_id": delivery_id, "stored": stored,
+                  "send_state": delivery["send_state"],
+                  "principal": audit.principal(auth)})
+    return {"stored": stored, "delivery": delivery}
 
 
 # --- Shared file library (app/shared_files.py) ---
