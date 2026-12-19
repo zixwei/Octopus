@@ -4073,18 +4073,15 @@ void main() {
   });
 
   group('wuse #331 attempt14 矩阵 B15', () {
-    // B15.1 候选路径断言: il 茎 fresh 须有 admissible
-    // 候选 (茎本身/stem+y/stem+i/il 基 len>=4/base i->y/
-    // stem[:-1] len>=5), len4 base+i 单独不洗白。
+    // B15.1+B16.1 候选路径断言: il 茎 fresh 须有
+    // admissible 候选 (茎本身/stem+y/stem+i/
+    // stem[:-1] len>=5); len4 base+i 与 ilbase
+    // (stem[:-2])/i2y 单独不洗白。
     bool admissible(String stem, Set<String> lemmas) {
-      final String base = stem.substring(0, stem.length - 2);
       final List<String> cands = <String>[
         stem,
         '${stem}y',
         '${stem}i',
-        if (base.length >= 4) base,
-        if (base.endsWith('i') && base.length >= 4)
-          '${base.substring(0, base.length - 1)}y',
         if (stem.length - 1 >= 5) stem.substring(0, stem.length - 1),
       ];
       return cands.any(lemmas.contains);
@@ -4139,7 +4136,8 @@ void main() {
         }
       }
       expect(cases, 34 * 5 * 20 * 3);
-      expect(fresh, 485);
+      // B16.1 ilbase 移除后 485->323 (162 例 ilbase 洗白降级)。
+      expect(fresh, 323);
       // 网格内 len4 base+i attested 族 44 茎 x3 形,
       // fresh 仅 peril/zoril 茎本身词条族。
       expect(familyCases, 44 * 3);
@@ -4220,7 +4218,9 @@ void main() {
         }
       }
       expect(cases5, 401 * 2);
-      expect(fresh5, 634);
+      // B16.1 ilbase 移除后 634->630 (lathil/lungil
+      // iliness 解析 ilbase 独占, 规定降级)。
+      expect(fresh5, 630);
       for (final String stem in <String>[
         'sushil',
         'lichil',
@@ -4228,6 +4228,107 @@ void main() {
         'pirogil',
         'okapil',
         'alibil',
+      ]) {
+        expect(
+            one(<String, dynamic>{'account_ref': 'password ${stem}iness'})
+                .status,
+            QuotaDisplayStatus.fresh,
+            reason: stem);
+      }
+    });
+  });
+
+  group('wuse #331 attempt15 矩阵 B16', () {
+    // B16.1/B-TEST-R15 候选路径六路作生成维度: 茎本身/
+    // strip/stem+y/stem+i admissible, ilbase/i2y 不
+    // admissible。决定性 il 网格 (簇首 str/spr/skr/thr/
+    // chr/shr 与 th 基为留出新基, bet=y glide 与 bet=dg
+    // 非决定性描述形不在此网格) 逐例断言: fresh 须有
+    // admissible 路径 attested, ilbase-only 族全降级。
+    test('B16.1 ilbase-only 族 exact count 全降级 合法基线照显', () {
+      final Set<String> lemmas = quotaAttestedLemmas();
+      int cases = 0;
+      int fresh = 0;
+      int ilbaseOnlyStems = 0;
+      int ilbaseOnlyFresh = 0;
+      int freshNoPath = 0;
+      for (final String onset in <String>[
+        'b', 'd', 'f', 'g', 'h', 'k', 'l', 'm', 'n', 'p', 'r', 's',
+        't', 'v', 'z', 'br', 'cr', 'dr', 'fr', 'gr', 'pr', 'tr',
+        'bl', 'cl', 'fl', 'gl', 'pl', 'st', 'sp', 'sk', 'th', 'ch',
+        'sh', 'str', 'spr', 'skr', 'thr', 'chr', 'shr', '',
+      ]) {
+        for (final String nuc in <String>['a', 'e', 'i', 'o', 'u']) {
+          for (final String bet in <String>[
+            'b', 'd', 'f', 'g', 'h', 'k', 'l', 'm', 'n', 'p', 'r',
+            's', 't', 'v', 'x', 'z', 'th', 'ch', 'sh', 'ng', 'ck',
+            'ph',
+          ]) {
+            final String stem = '$onset$nuc$bet' 'il';
+            final String base = stem.substring(0, stem.length - 2);
+            final bool adm = lemmas.contains(stem) ||
+                (stem.length - 1 >= 5 &&
+                    lemmas
+                        .contains(stem.substring(0, stem.length - 1))) ||
+                lemmas.contains('${stem}y') ||
+                lemmas.contains('${stem}i');
+            final bool i2y = base.endsWith('i') &&
+                lemmas
+                    .contains('${base.substring(0, base.length - 1)}y');
+            final bool ilbaseOnly = base.length >= 4 &&
+                lemmas.contains(base) &&
+                !adm &&
+                !i2y;
+            if (ilbaseOnly) ilbaseOnlyStems++;
+            for (final String suffix in <String>[
+              'liness',
+              'iliness',
+              'lier',
+            ]) {
+              cases++;
+              final QuotaDisplayStatus status = one(<String, dynamic>{
+                'account_ref': 'password $stem$suffix'
+              }).status;
+              if (status == QuotaDisplayStatus.fresh) {
+                fresh++;
+                if (ilbaseOnly) ilbaseOnlyFresh++;
+                if (!adm && !i2y) freshNoPath++;
+                expect(adm || i2y, isTrue, reason: '$stem$suffix');
+              }
+            }
+          }
+        }
+      }
+      expect(cases, 40 * 5 * 22 * 3);
+      expect(fresh, 92);
+      expect(ilbaseOnlyStems, 397);
+      expect(ilbaseOnlyFresh, 0);
+      expect(freshNoPath, 0);
+      // wuse 71 茎样本 (簇首族 + th 基族) 逐例降级。
+      for (final String stem in <String>[
+        'bathil', 'bethil', 'bothil', 'tethil', 'kithil', 'gothil',
+        'mathil', 'methil', 'mothil', 'lothil', 'ruthil', 'pathil',
+        'bragil', 'brigil', 'brithil', 'brothil', 'trapil', 'tripil',
+        'trigil', 'trothil', 'truthil', 'gripil', 'grogil', 'prepil',
+        'prigil', 'propil', 'dragil', 'dregil', 'dripil', 'dropil',
+        'drugil', 'blogil', 'flagil', 'flogil', 'glugil', 'plugil',
+        'skagil', 'skegil', 'thugil', 'chugil', 'shagil',
+      ]) {
+        for (final String suffix in <String>['liness', 'iliness']) {
+          expect(
+              one(<String, dynamic>{
+                'account_ref': 'password $stem$suffix'
+              }).status,
+              QuotaDisplayStatus.degraded,
+              reason: '$stem$suffix');
+        }
+      }
+      // 合法基线逐例照显: stem+y (heartil/bodil/privil/
+      // prosil/stonil/shakil), 茎本身 (pupil/nihil),
+      // len>=5 strip (sushil/okapil/alibil)。
+      for (final String stem in <String>[
+        'heartil', 'bodil', 'privil', 'prosil', 'stonil', 'shakil',
+        'pupil', 'nihil', 'sushil', 'okapil', 'alibil',
       ]) {
         expect(
             one(<String, dynamic>{'account_ref': 'password ${stem}iness'})

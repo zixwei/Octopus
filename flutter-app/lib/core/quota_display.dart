@@ -1542,9 +1542,11 @@ bool _iCoreOpaque(String core) {
 /// C 契约 attestation 证据 (wuse 定版 7870089747): OEWN lemma
 /// 只产出 attested 布尔进分析记录, 判定只消费布尔 + 类保持
 /// 后缀闭包; 未 attested 决定性形保守, attested 合法形胜
-/// (合法误拦优先于 unknown 保守)。词干规范化候选: 原形、
-/// -l 派生尾剥离 (politel->polite/bakel->bake)、-il 剥离
-/// (heartil->heart), i->y (verifi->verify), 禁手工加词。
+/// (合法误拦优先于 unknown 保守)。词干规范化候选六路
+/// 统一同构判定: 茎本身、strip (stem[:-1], il 尾仅
+/// len>=5)、stem+y、stem+i admissible; ilbase
+/// (stem[:-2]) 与 i2y 仅非决定性形 admissible
+/// (B16.1 决定性形同闸), 禁手工加词。
 /// B13.2 C5 分类改按词条身份 + 派生形态特征类, 不再尾类
 /// 枚举表: 候选须是真词条 (基词本身或规则派生基), 且派生
 /// 形态属特征类之一: 静音 e 尾 (辅音+e, bake/grace/tone/
@@ -1584,7 +1586,17 @@ bool _attestedStem(String stem, {bool stripL = true}) {
     candidates.add('${stem}y');
     candidates.add('${stem}i');
   }
-  if (stem.endsWith('il')) {
+  // B16.1 六路候选统一同构: 茎本身/strip/stem+y/stem+i
+  // admissible; ilbase (stem[:-2]) 与 i2y (base i->y)
+  // 仅非决定性形 admissible — 决定性 il 茎把 il 拆作
+  // 后缀拿基词条给 nonce 茎背书 (bathil/bragil 类),
+  // 与 B15.1 strip 洗白同类, 决定性形内无合法独占案例
+  // (heartil/bodil 靠 stem+y, pupil/nihil 靠茎本身,
+  // sushil/okapil/alibil 靠 len>=5 strip); 非决定性
+  // th 簇真基 (earthil/strengthil/warmthil 类 between
+  // >=2 grapheme) 靠 ilbase 合法胜, 不误拦。
+  if (stem.endsWith('il') &&
+      !_decisiveRootTailShape(stem, _nucleiOf(stem))) {
     final String base = stem.substring(0, stem.length - 2);
     candidates.add(base);
     if (base.endsWith('i')) {
