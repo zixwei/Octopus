@@ -13,7 +13,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from app import config
+from app import config, delivery_wake
 from app.messaging import (clean_surrogates, clean_surrogates_deep,
                            loads_stored_json)
 from app.storage import job_queue  # noqa: F401  (P2 split)
@@ -4073,6 +4073,16 @@ def create_delivery_in_txn(conn, *, tenant_id, task_id, recipient_agent_id,
         "VALUES (?,?,?,?,?,?,?,?,1,?,?,?,?,?)",
         (did, tenant_id, task_id, recipient_agent_id, kind, ref_id, level,
          status, ack_max_attempts(), next_retry, now, now, now))
+    if status == "pending":
+        # Wake the recipient's long-poll once this row is visible:
+        # after commit when the connection supports it, else now
+        # (watch fallback recheck bounds any early-wake miss).
+        wake = lambda: delivery_wake.notify(tenant_id, recipient_agent_id)
+        on_commit = getattr(conn, "on_commit", None)
+        if on_commit is not None:
+            on_commit(wake)
+        else:
+            wake()
     return did
 
 
@@ -4092,8 +4102,11 @@ def get_delivery(tenant_id, delivery_id):
 
 
 def list_deliveries(tenant_id, recipient_agent_id=None, status=None,
-                    task_id=None, limit=200):
-    sql = "SELECT * FROM deliveries WHERE tenant_id = ?"
+                    task_id=None, limit=200, before_cursor=None):
+    """Newest first (2026-12-19: oldest-first hid new deliveries
+    behind 200 stale rows). Each row carries `cursor` (rowid); pass
+    the last row's cursor as before_cursor for the next older page."""
+    sql = "SELECT rowid AS cursor, * FROM deliveries WHERE tenant_id = ?"
     params = [tenant_id]
     if task_id:
         sql += " AND task_id = ?"
@@ -4104,10 +4117,29 @@ def list_deliveries(tenant_id, recipient_agent_id=None, status=None,
     if status:
         sql += " AND status = ?"
         params.append(status)
-    sql += " ORDER BY created_at, delivery_id LIMIT ?"
-    params.append(limit)
+    if before_cursor is not None:
+        sql += " AND rowid < ?"
+        params.append(int(before_cursor))
+    sql += " ORDER BY rowid DESC LIMIT ?"
+    params.append(max(1, min(int(limit), 500)))
     with connect() as conn:
         return [dict(r) for r in conn.execute(sql, params).fetchall()]
+
+
+def prune_deliveries(acked_days=30, notice_days=30, undelivered_days=90):
+    """Delete terminal delivery rows past retention so the table (and
+    every list/watch scan) stays small. Pending rows are never
+    pruned. Returns deleted count."""
+    with connect() as conn:
+        cur = conn.execute(
+            "DELETE FROM deliveries WHERE "
+            "(status = 'acked' AND acked_at IS NOT NULL AND acked_at < ?) "
+            "OR (status = 'notice' AND created_at < ?) "
+            "OR (status = 'undelivered' AND updated_at < ?)",
+            (_iso_days_ago(acked_days), _iso_days_ago(notice_days),
+             _iso_days_ago(undelivered_days)))
+        conn.commit()
+        return cur.rowcount
 
 
 def watch_deliveries(tenant_id, recipient_agent_id, since=0, limit=50):

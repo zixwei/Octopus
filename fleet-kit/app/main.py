@@ -331,10 +331,46 @@ from app import skillpedia as skillpedia_service
 from app import skill_installs as skill_install_service
 from app import github_link as github_service
 from app import wake_notify
+from app import delivery_wake
+from app.storage import pool as _db_pool
 from octopus.fleet import FleetError  # importable via app._p0_path (imported by app.fleet)
 from octopus.fleet.constants import RESERVED_AGENT_IDS
 
 app = FastAPI(title="Octopus Hub", version="1.0.0-fleet-kit")
+
+
+def _route_template_label(request):
+    """Route template (e.g. /deliveries/{delivery_id}/ack) for hold
+    attribution, resolved by matching the app route table ourselves:
+    middleware runs before routing, so scope["route"] is always None
+    here and falling back to the raw path leaked raw ids into
+    /health and grew hold stats per id (B1, 2026-12-19). Unmatched
+    paths get one fixed label, never the raw path."""
+    partial = None
+    for route in request.app.routes:
+        try:
+            match, _child = route.matches(request.scope)
+        except Exception:
+            continue
+        if match == Match.FULL:
+            return getattr(route, "path", None) or "(unmatched)"
+        if match == Match.PARTIAL and partial is None:
+            # Path matched, method did not (405): template still
+            # identifies the route family without leaking ids.
+            partial = getattr(route, "path", None)
+    return partial or "(unmatched)"
+
+
+@app.middleware("http")
+async def _tag_db_route(request, call_next):
+    # Borrow hold-time attribution (pool.hold_stats): which route
+    # keeps pool connections longest. Path template, never raw ids.
+    label = _route_template_label(request)
+    token = _db_pool.set_route(f"{request.method} {label}")
+    try:
+        return await call_next(request)
+    finally:
+        _db_pool.reset_route(token)
 
 # 远程 Hub 经 Funnel/隧道中继, 大响应中途被掐截断的概率随字节数
 # 上升 (2026-12-15 实测: 9KB inbox 截断率最高, 2B 响应从不截断)。
@@ -2926,10 +2962,15 @@ def register_nexus_proof(body: dict, auth=Depends(require_agent_auth)):
 
 
 @app.get("/deliveries/mine")
-def my_deliveries(status: str | None = None, auth=Depends(require_agent_auth)):
+def my_deliveries(status: str | None = None,
+                  limit: int = Query(default=200, ge=1, le=500),
+                  before_cursor: int | None = Query(default=None, ge=0),
+                  auth=Depends(require_agent_auth)):
+    """Newest first; page older with before_cursor=<last cursor>."""
     return db.list_deliveries(auth["tenant_id"],
                               recipient_agent_id=auth["agent_id"],
-                              status=status)
+                              status=status, limit=limit,
+                              before_cursor=before_cursor)
 
 
 def _watch_batch(events, batched):
@@ -2981,6 +3022,9 @@ async def watch_deliveries(
     started = time.monotonic()
     last_presence_touch = started
     while True:
+        # Capture the wake generation BEFORE querying: a delivery
+        # landing between capture and wait still wakes us.
+        gen = delivery_wake.generation(tenant_id, agent_id)
         # A hanging long-poll is proof of life for its whole duration,
         # not just at auth time: renew last_seen every ~25s (the touch
         # itself is throttled) so a connected agent never flickers
@@ -3010,7 +3054,13 @@ async def watch_deliveries(
                 "timed_out": True,
                 "waited_seconds": round(time.monotonic() - started, 3),
             }
-        await asyncio.sleep(min(0.2, remaining))
+        # Event wake: sleep until a delivery for this agent lands
+        # (delivery_wake.notify on commit), rechecking the DB at
+        # most every 5s as a missed-notify safety net. This replaces
+        # the old 0.2s-per-agent DB polling that saturated the pool.
+        await run_in_threadpool(
+            delivery_wake.wait, tenant_id, agent_id, gen,
+            min(5.0, remaining))
 
 
 @app.post("/deliveries/{delivery_id}/ack")

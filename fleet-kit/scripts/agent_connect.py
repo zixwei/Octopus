@@ -187,6 +187,7 @@ import http.client
 import json
 import mimetypes
 import os
+import random
 import re
 import sys
 import time
@@ -611,7 +612,9 @@ HEARTBEAT_INTERVAL_SECONDS = 30
 
 
 def _watch_sleep(seconds: float) -> None:
-    time.sleep(seconds)
+    # Full jitter: fleet clients reconnecting after a Hub stall must
+    # not retry in lockstep and re-saturate the pool (2026-12-19).
+    time.sleep(seconds * random.uniform(0.5, 1.0))
 
 
 def cmd_watch(args) -> int:
