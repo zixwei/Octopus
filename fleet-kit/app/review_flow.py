@@ -481,6 +481,23 @@ def _exact_str(value):
     return snapshot
 
 
+def _safe_type_label(value):
+    """Type name for error messages, never caller-controlled (B8-R9).
+
+    ``type(x).__name__`` reads a metaclass attribute: a raising
+    ``__name__`` property, or one returning a str subclass / plain
+    object with hostile ``__format__``, leaks a non-ValueError from
+    the error path itself. Fetch and exactify inside one try --
+    ``str.__str__`` bypasses subclass overrides and rejects non-str
+    labels -- and fall back to a constant label on any failure.
+    Well-formed types keep their real name (``NoneType``, ``dict``,
+    ...), so legitimate messages are unchanged."""
+    try:
+        return str.__str__(type(value).__name__)
+    except Exception:
+        return "object"
+
+
 def _normalize_member(member):
     """One member shape -> plain {agent_id, name, channel} snapshot,
     or None when unusable (B7-R7). Usable means a dict carrying a
@@ -532,17 +549,23 @@ def _normalize_members(members):
     applied), so a mixed valid+invalid list still resolves its
     valid members and a target present only as an invalid entry
     raises the usual no-member ValueError."""
-    if members is None or isinstance(
-            members, (str, bytes, bytearray, dict)):
+    # The container isinstance consults __class__ (B8-R9): a raising
+    # __class__ property must fail closed, not leak RuntimeError.
+    try:
+        malformed = members is None or isinstance(
+            members, (str, bytes, bytearray, dict))
+    except Exception:
+        malformed = True
+    if malformed:
         raise ValueError(
             f"members must be an iterable of member dicts, "
-            f"got {type(members).__name__}")
+            f"got {_safe_type_label(members)}")
     try:
         entries = list(members)
     except Exception:
         raise ValueError(
             f"members must be an iterable of member dicts, "
-            f"got {type(members).__name__}") from None
+            f"got {_safe_type_label(members)}") from None
     normalized = [_normalize_member(entry) for entry in entries]
     return [entry for entry in normalized if entry is not None]
 
@@ -557,11 +580,13 @@ def mention_token(member, members=None):
     (B7-R7)."""
     normalized = _normalize_member(member)
     if normalized is None:
-        # Type name only (B8-R8): repr-ing the caller's object lets
-        # a raising __repr__ leak a non-ValueError from the error
-        # path itself, breaking fail-closed where it matters most.
+        # Safe type label only (B8-R8/B8-R9): repr-ing the caller's
+        # object, or reading a caller-controlled metaclass
+        # __name__, lets hostile attributes leak a non-ValueError
+        # from the error path itself, breaking fail-closed where
+        # it matters most.
         raise ValueError(
-            f"malformed member, got {type(member).__name__}")
+            f"malformed member, got {_safe_type_label(member)}")
     name = normalized["name"]
     channel = normalized["channel"]
     agent_id = normalized["agent_id"]
@@ -674,7 +699,13 @@ def parse_mentions(text, members):
     non-iterable members argument fails closed with ValueError
     instead of crashing mid-parse."""
     members = _normalize_members(members)
-    if not isinstance(text, str):
+    try:
+        text_is_str = isinstance(text, str)
+    except Exception:
+        # Raising __class__ on the text argument (B8-R9 sibling):
+        # same fail-closed shape as a non-str text.
+        text_is_str = False
+    if not text_is_str:
         return []
     cleaned = mention_service.strip_non_mention_spans(text)
     out = []

@@ -1380,3 +1380,136 @@ def test_b8r8_raising_repr_member_fails_closed():
         assert rf.parse_mentions("hi @g1", members) == ["g1"]
         assert rf.mention_token(_B7R7_VALID, members) == \
             "@muse(hub#g1)"
+
+
+# --- attempt #9 metaclass / __class__ dimension (B8-R9/B-TEST-R9) -------
+# The normalization/error path must not touch caller-controlled class
+# attributes unguarded: a metaclass __name__ that raises, returns a
+# hostile-__format__ str subclass, or returns a hostile-__format__
+# plain object, and a members container whose __class__ raises, all
+# leaked non-ValueError errors. Generated: hostile shape x three
+# public entries (resolve_mention / mention_token / parse_mentions),
+# asserting ValueError-or-resolve, never a non-ValueError leak.
+
+
+class _B8R9MetaRaise(type):
+    @property
+    def __name__(cls):
+        raise RuntimeError("metaname boom")
+
+
+class _B8R9MetaObj(metaclass=_B8R9MetaRaise):
+    pass
+
+
+class _B8R9MetaDict(dict, metaclass=_B8R9MetaRaise):
+    pass
+
+
+class _B8R9FmtStr(str):
+    def __format__(self, spec=""):
+        raise RuntimeError("format boom")
+
+
+class _B8R9MetaFmtStr(type):
+    @property
+    def __name__(cls):
+        return _B8R9FmtStr("FmtObj")
+
+
+class _B8R9FmtObj(metaclass=_B8R9MetaFmtStr):
+    pass
+
+
+class _B8R9FmtPlain:
+    def __format__(self, spec=""):
+        raise KeyError("fmt key boom")
+
+
+class _B8R9MetaFmtPlain(type):
+    @property
+    def __name__(cls):
+        return _B8R9FmtPlain()
+
+
+class _B8R9Obj2(metaclass=_B8R9MetaFmtPlain):
+    pass
+
+
+class _B8R9RaiseClass:
+    @property
+    def __class__(self):
+        raise RuntimeError("class boom")
+
+
+def _b8r9_hostile_shapes():
+    # Reviewer's named family (7867163581) plus generated siblings:
+    # __name__ returning non-str shapes, __class__ returning a
+    # non-type, and a combined raising-__name__ + raising-__class__.
+    shapes = [
+        _B8R9MetaObj(), _B8R9MetaDict(name="x"), _B8R9MetaDict(),
+        _B8R9FmtObj(), _B8R9Obj2(), _B8R9RaiseClass(),
+    ]
+    for returned in (123, None, b"X", ["X"]):
+        meta = type("MetaRet", (type,), {
+            "__name__": property(
+                lambda cls, r=returned: r)})
+        shapes.append(meta("RetObj", (), {})())
+
+    class _ClassInt:
+        @property
+        def __class__(self):
+            return 123
+
+    class _Combined(metaclass=_B8R9MetaRaise):
+        @property
+        def __class__(self):
+            raise RuntimeError("class boom")
+
+    shapes += [_ClassInt(), _Combined()]
+    return shapes
+
+
+def test_b8r9_hostile_class_attrs_all_entries():
+    for bad in _b8r9_hostile_shapes():
+        # As the member argument: malformed, ValueError only.
+        with pytest.raises(ValueError):
+            rf.mention_token(bad, [])
+        with pytest.raises(ValueError):
+            rf.mention_token(bad, [_B7R7_VALID])
+        # As the members container: malformed, ValueError only.
+        with pytest.raises(ValueError):
+            rf.resolve_mention("@muse", bad)
+        with pytest.raises(ValueError):
+            rf.parse_mentions("hi @muse", bad)
+        with pytest.raises(ValueError):
+            rf.mention_token(_B7R7_VALID, bad)
+        # As a peer entry it is dropped; the valid member resolves
+        # and its token generates without touching the hostile attrs.
+        members = [bad, _B7R7_VALID]
+        assert rf.resolve_mention("@g1", members) == "g1"
+        assert rf.parse_mentions("hi @g1", members) == ["g1"]
+        assert rf.mention_token(_B7R7_VALID, members) == \
+            "@muse(hub#g1)"
+
+
+def test_b8r9_legitimate_labels_unchanged():
+    # Positive controls: well-formed shapes keep real type labels
+    # and behavior -- no over-failing from the safe-label helper.
+    with pytest.raises(ValueError, match="got NoneType"):
+        rf.resolve_mention("@muse", None)
+    with pytest.raises(ValueError, match="got dict"):
+        rf.resolve_mention("@muse", {})
+    with pytest.raises(ValueError, match="got str"):
+        rf.resolve_mention("@muse", "muse")
+    with pytest.raises(ValueError, match="got int"):
+        rf.resolve_mention("@muse", 42)
+    with pytest.raises(ValueError, match="malformed member, got int"):
+        rf.mention_token(42, [])
+    assert rf.mention_token(_B7R7_VALID, [_B7R7_VALID]) == \
+        "@muse(hub#g1)"
+    assert rf.resolve_mention("@muse", [_B7R7_VALID]) == "g1"
+    assert rf.parse_mentions("hi @muse", [_B7R7_VALID]) == ["g1"]
+    # Raising-__class__ text argument: same fail-closed shape as
+    # non-str text, no leak.
+    assert rf.parse_mentions(_B8R9RaiseClass(), [_B7R7_VALID]) == []
