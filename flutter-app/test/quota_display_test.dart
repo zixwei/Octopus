@@ -4238,7 +4238,7 @@ void main() {
     });
   });
 
-  group('wuse #331 attempt15 矩阵 B16', () {
+  group('wuse #331 attempt15/16 矩阵 B16/B17', () {
     // B16.1/B-TEST-R15 候选路径六路作生成维度: 茎本身/
     // strip/stem+y/stem+i admissible, ilbase/i2y 不
     // admissible。决定性 il 网格 (簇首 str/spr/skr/thr/
@@ -4252,6 +4252,8 @@ void main() {
       int ilbaseOnlyStems = 0;
       int ilbaseOnlyFresh = 0;
       int freshNoPath = 0;
+      int nonDecisiveFresh = 0;
+      int i2yStems = 0;
       for (final String onset in <String>[
         'b', 'd', 'f', 'g', 'h', 'k', 'l', 'm', 'n', 'p', 'r', 's',
         't', 'v', 'z', 'br', 'cr', 'dr', 'fr', 'gr', 'pr', 'tr',
@@ -4259,13 +4261,24 @@ void main() {
         'sh', 'str', 'spr', 'skr', 'thr', 'chr', 'shr', '',
       ]) {
         for (final String nuc in <String>['a', 'e', 'i', 'o', 'u']) {
+          // B-TEST-R16 bet 全 grapheme 集: 单字母辅音全集
+          // (含 c/j/q/w/y) + th/ch/sh/ph/gh/ck/ng/qu/wh/
+          // kh/rh, 决定性 c/j/q/gh/kh 不再缺席 (y/wh/rh/
+          // qu 非决定性形同网格分类披露)。
           for (final String bet in <String>[
-            'b', 'd', 'f', 'g', 'h', 'k', 'l', 'm', 'n', 'p', 'r',
-            's', 't', 'v', 'x', 'z', 'th', 'ch', 'sh', 'ng', 'ck',
-            'ph',
+            'b', 'c', 'd', 'f', 'g', 'h', 'j', 'k', 'l', 'm', 'n',
+            'p', 'q', 'r', 's', 't', 'v', 'w', 'x', 'y', 'z', 'th',
+            'ch', 'sh', 'ph', 'gh', 'ck', 'ng', 'qu', 'wh', 'kh',
+            'rh',
           ]) {
             final String stem = '$onset$nuc$bet' 'il';
             final String base = stem.substring(0, stem.length - 2);
+            // bet=w/y/wh/rh/qu 非决定性描述形 (glide/长核),
+            // fresh 按已知限制分类计数披露, 不计逃逸;
+            // 其余 bet (含 c/j/q/gh/kh) 决定性形 fresh
+            // 只认 adm。
+            final bool decisiveBet =
+                !const <String>{'w', 'y', 'wh', 'rh', 'qu'}.contains(bet);
             final bool adm = lemmas.contains(stem) ||
                 (stem.length - 1 >= 5 &&
                     lemmas
@@ -4275,11 +4288,12 @@ void main() {
             final bool i2y = base.endsWith('i') &&
                 lemmas
                     .contains('${base.substring(0, base.length - 1)}y');
-            final bool ilbaseOnly = base.length >= 4 &&
-                lemmas.contains(base) &&
-                !adm &&
-                !i2y;
-            if (ilbaseOnly) ilbaseOnlyStems++;
+            if (i2y) i2yStems++;
+            // B-TEST-R16 ilbaseOnly 去 i2y 豁免: ilbase/i2y
+            // 均不计 admissible, fresh 只认 adm。
+            final bool ilbaseOnly =
+                base.length >= 4 && lemmas.contains(base) && !adm;
+            if (decisiveBet && ilbaseOnly) ilbaseOnlyStems++;
             for (final String suffix in <String>[
               'liness',
               'iliness',
@@ -4291,17 +4305,28 @@ void main() {
               }).status;
               if (status == QuotaDisplayStatus.fresh) {
                 fresh++;
-                if (ilbaseOnly) ilbaseOnlyFresh++;
-                if (!adm && !i2y) freshNoPath++;
-                expect(adm || i2y, isTrue, reason: '$stem$suffix');
+                if (!decisiveBet) {
+                  nonDecisiveFresh++;
+                } else {
+                  if (ilbaseOnly) ilbaseOnlyFresh++;
+                  if (!adm) freshNoPath++;
+                  expect(adm, isTrue, reason: '$stem$suffix');
+                }
               }
             }
           }
         }
       }
-      expect(cases, 40 * 5 * 22 * 3);
-      expect(fresh, 92);
-      expect(ilbaseOnlyStems, 397);
+      expect(cases, 40 * 5 * 32 * 3);
+      // 决定性 bet fresh 97 (旧 92 + c/j/q/gh/kh 新
+      // grapheme 5) 全 adm; 非决定性 bet (w/y/wh/rh/qu)
+      // fresh 1759 描述形已知限制分类披露。
+      expect(fresh, 1856);
+      expect(nonDecisiveFresh, 1759);
+      expect(ilbaseOnlyStems, 409);
+      // 本网格 base 永不尾 i, i2y 恒 0 已明示; i2y 生成
+      // 维度在下个 test (lemma 派生 + base 尾 i 网格)。
+      expect(i2yStems, 0);
       expect(ilbaseOnlyFresh, 0);
       expect(freshNoPath, 0);
       // wuse 71 茎样本 (簇首族 + th 基族) 逐例降级。
@@ -4335,6 +4360,119 @@ void main() {
                 .status,
             QuotaDisplayStatus.fresh,
             reason: stem);
+      }
+    });
+
+    // B-TEST-R16 i2y 路径作生成维度: lemma 派生 iil 茎
+    // (y 尾 lemma -> base i 形 -> stem base+il) 与 base
+    // 尾 i 网格逐例候选路径分类。i2y 茎恒尾 iil (base
+    // 尾 i + il), 三核/长核非决定性形, i2y 决定性泄漏
+    // 结构上为空; 非决定性 i2y fresh 按已知限制分类
+    // 披露, 不计 admissible (决定性网格 adm-only 见上)。
+    test('B-TEST-R16 i2y 族生成 exact count 候选路径分类', () {
+      final Set<String> lemmas = quotaAttestedLemmas();
+      bool admOf(String stem) =>
+          lemmas.contains(stem) ||
+          (stem.length - 1 >= 5 &&
+              lemmas.contains(stem.substring(0, stem.length - 1))) ||
+          lemmas.contains('${stem}y') ||
+          lemmas.contains('${stem}i');
+      int lemmaStems = 0;
+      int lemmaI2yOnly = 0;
+      int lemmaFresh = 0;
+      int lemmaI2yOnlyFresh = 0;
+      for (final String lemma in lemmas) {
+        if (!lemma.endsWith('y') || lemma.length < 4) continue;
+        final String base = '${lemma.substring(0, lemma.length - 1)}i';
+        final String stem = '${base}il';
+        // i2y 候选 = lemma 本身 attested, 路径恒生成。
+        expect(stem.endsWith('iil'), isTrue, reason: stem);
+        lemmaStems++;
+        final bool adm = admOf(stem);
+        if (!adm) lemmaI2yOnly++;
+        for (final String suffix in <String>['liness', 'iliness', 'lier']) {
+          final QuotaDisplayStatus status = one(<String, dynamic>{
+            'account_ref': 'password $stem$suffix'
+          }).status;
+          if (status == QuotaDisplayStatus.fresh) {
+            lemmaFresh++;
+            if (!adm) lemmaI2yOnlyFresh++;
+          }
+        }
+      }
+      int gridCases = 0;
+      int gridI2y = 0;
+      int gridI2yOnly = 0;
+      int gridI2yOnlyFresh = 0;
+      for (final String onset in <String>[
+        'b', 'd', 'f', 'g', 'h', 'k', 'l', 'm', 'n', 'p', 'r', 's',
+        't', 'v', 'z', 'br', 'cr', 'dr', 'fr', 'gr', 'pr', 'tr',
+        'bl', 'cl', 'fl', 'gl', 'pl', 'st', 'sp', 'sk', 'th', 'ch',
+        'sh', 'str', 'spr', 'skr', 'thr', 'chr', 'shr', '',
+      ]) {
+        for (final String nuc in <String>['a', 'e', 'i', 'o', 'u']) {
+          for (final String bet in <String>[
+            'b', 'c', 'd', 'f', 'g', 'h', 'j', 'k', 'l', 'm', 'n',
+            'p', 'q', 'r', 's', 't', 'v', 'w', 'x', 'y', 'z', 'th',
+            'ch', 'sh', 'ph', 'gh', 'ck', 'ng', 'qu', 'wh', 'kh',
+            'rh',
+          ]) {
+            final String base = '$onset$nuc$bet' 'i';
+            final String stem = '${base}il';
+            final bool i2y = lemmas
+                .contains('${base.substring(0, base.length - 1)}y');
+            final bool adm = admOf(stem);
+            if (i2y) gridI2y++;
+            if (i2y && !adm) gridI2yOnly++;
+            for (final String suffix in <String>[
+              'liness',
+              'iliness',
+              'lier',
+            ]) {
+              gridCases++;
+              final QuotaDisplayStatus status = one(<String, dynamic>{
+                'account_ref': 'password $stem$suffix'
+              }).status;
+              if (status == QuotaDisplayStatus.fresh && i2y && !adm) {
+                gridI2yOnlyFresh++;
+                // i2y-only fresh 恒 iil 尾非决定性形。
+                expect(stem.endsWith('iil'), isTrue, reason: stem);
+              }
+            }
+          }
+        }
+      }
+      expect(lemmaStems, 8177);
+      expect(lemmaI2yOnly, 8177);
+      expect(lemmaFresh, 22630);
+      expect(lemmaI2yOnlyFresh, 22630);
+      expect(gridCases, 40 * 5 * 32 * 3);
+      expect(gridI2y, 159);
+      expect(gridI2yOnly, 159);
+      expect(gridI2yOnlyFresh, 413);
+      // 命名分类: baby/lady/copy/city 派生 iil 茎非决定性
+      // 描述形照显 (已知限制); 决定性 bet 新 grapheme
+      // bacil/bajil/baqil/baghil/bakhil 全降级。
+      for (final String stem in <String>[
+        'babiil', 'ladiil', 'copiil', 'citiil',
+      ]) {
+        expect(
+            one(<String, dynamic>{'account_ref': 'password ${stem}iness'})
+                .status,
+            QuotaDisplayStatus.fresh,
+            reason: stem);
+      }
+      for (final String stem in <String>[
+        'bacil', 'bajil', 'baqil', 'baghil', 'bakhil',
+      ]) {
+        for (final String suffix in <String>['liness', 'iliness']) {
+          expect(
+              one(<String, dynamic>{
+                'account_ref': 'password $stem$suffix'
+              }).status,
+              QuotaDisplayStatus.degraded,
+              reason: '$stem$suffix');
+        }
       }
     });
   });
