@@ -95,7 +95,12 @@ class LoginIdentity {
   static Uint8List? _bytesCache;
 
   Uint8List? get avatarBytes {
-    if (avatarBytesBase64.isEmpty) return null;
+    // 守卫与生产入口一致但不重复解码 (保 B2 缓存): 先按编码长度
+    // 拦超限, 解码后按字节数再拦; 非法串解码失败回 null。
+    if (avatarBytesBase64.isEmpty ||
+        avatarBytesBase64.length > ((kMaxAvatarBytes + 2) ~/ 3) * 4) {
+      return null;
+    }
     if (accountRefHash == _bytesCacheAccount &&
         identical(avatarBytesBase64, _bytesCacheSource)) {
       return _bytesCache;
@@ -107,6 +112,9 @@ class LoginIdentity {
     Uint8List? decoded;
     try {
       decoded = base64Decode(avatarBytesBase64);
+      if (decoded.isEmpty || decoded.length > kMaxAvatarBytes) {
+        decoded = null;
+      }
     } on FormatException {
       decoded = null;
     }

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -158,31 +159,75 @@ void main() {
     );
     await c.restore();
     expect(c.identity, isNotNull);
+    tester.view.devicePixelRatio = 2;
+    addTearDown(tester.view.reset);
     await tester.pumpWidget(wrap(OwnChatAvatar(controller: c)));
     await tester.pump();
     expect(find.byType(Image), findsOneWidget);
     expect(find.byIcon(Icons.person_outline), findsNothing);
+    // cacheWidth/cacheHeight 是构造参数, 落在 ResizeImage provider 上,
+    // Image widget 本身无此 getter。radius=16, DPR=2 => cachePx=64。
     final Image img = tester.widget<Image>(find.byType(Image));
-    expect(img.cacheWidth, isNotNull);
-    expect(img.cacheHeight, isNotNull);
+    expect(img.image, isA<ResizeImage>());
+    final ResizeImage resized = img.image as ResizeImage;
+    expect(resized.width, 64);
+    expect(resized.height, 64);
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('bad bytes fall back to letter; bad bytes+url keeps image path',
+  testWidgets('bad bytes: errorBuilder truly fires (letter / url takeover)',
       (WidgetTester tester) async {
+    // 字母 fallback 恒在 Stack 底层, find.text('Z') 恒真不算证据;
+    // 真证据是 codec 出错后 errorBuilder 的产物出现。codec 是真
+    // 异步, 用 runAsync 刷到产物出现为止 (上限约 2 秒)。
+    final Finder shrinkInOval = find.descendant(
+      of: find.byType(ClipOval),
+      matching: find.byWidgetPredicate(
+          (Widget w) => w is SizedBox && w.width == 0 && w.height == 0),
+    );
+    Future<void> flushUntil(bool Function() done) async {
+      for (int i = 0; i < 40 && !done(); i++) {
+        await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 50)));
+        await tester.pump();
+      }
+    }
+
+    // 无 URL: 出错前 ClipOval 内只有 Image 无 shrink; 出错后
+    // errorBuilder 给 SizedBox.shrink, 字母露出来, 无异常上抛。
     await tester.pumpWidget(wrap(AccountAvatar(
       initial: 'Z',
       imageBytes: Uint8List.fromList(<int>[1, 2, 3]),
     )));
     await tester.pump();
+    expect(shrinkInOval, findsNothing);
+    await flushUntil(() => shrinkInOval.evaluate().isNotEmpty);
+    expect(shrinkInOval, findsOneWidget);
     expect(find.text('Z'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    // 有 URL: 出错前只有 memory Image 一张; 出错后 errorBuilder
+    // 的 network Image 接管, Image 数变 2 且含 NetworkImage。
     await tester.pumpWidget(wrap(AccountAvatar(
       initial: 'Z',
       imageBytes: Uint8List.fromList(<int>[1, 2, 3]),
       imageUrl: 'https://example.com/a.png',
     )));
     await tester.pump();
-    expect(find.byType(Image), findsWidgets);
+    expect(find.byType(Image), findsOneWidget);
+    await flushUntil(() => find.byType(Image).evaluate().length == 2);
+    expect(find.byType(Image), findsNWidgets(2));
+    final List<Image> images =
+        tester.widgetList<Image>(find.byType(Image)).toList();
+    expect(
+      images.any((Image i) =>
+          i.image is ResizeImage &&
+          (i.image as ResizeImage).imageProvider is NetworkImage),
+      isTrue,
+    );
+    // 网络图在测试环境取不到, 其 errorBuilder 同样兜底, 不上抛。
+    await flushUntil(() => shrinkInOval.evaluate().isNotEmpty);
+    expect(shrinkInOval, findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -235,6 +280,79 @@ void main() {
     expect(find.byKey(const Key('teammate-chat-avatar')), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  // ---- attempt3 残差矩阵 (wuse B-TEST 残差缺口) ----
+  test('cache A->B->A switch-back and same-hash image change', () {
+    LoginIdentity.debugClearAvatarBytesCache();
+    final String b64B = base64Encode(<int>[9, 8, 7]);
+    final LoginIdentity a = ident('a' * 64, png1x1);
+    final LoginIdentity b = ident('b' * 64, b64B);
+    final Uint8List? aFirst = a.avatarBytes;
+    expect(aFirst, base64Decode(png1x1));
+    expect(b.avatarBytes, <int>[9, 8, 7]);
+    // A->B->A 切回: 内容仍是 A 的图, 不串 B (单条缓存已淘汰,
+    // 允许重新解码出新实例, 只断言内容正确)。
+    expect(a.avatarBytes, base64Decode(png1x1));
+    expect(a.avatarBytes, isNot(<int>[9, 8, 7]));
+    // 同 hash 换图: 内容键失效, 给新图不给旧图。
+    final LoginIdentity aNew = ident('a' * 64, b64B);
+    expect(aNew.avatarBytes, <int>[9, 8, 7]);
+    expect(identical(aFirst, aNew.avatarBytes), isFalse);
+    // 再换回旧图同样正确。
+    expect(a.avatarBytes, base64Decode(png1x1));
+    LoginIdentity.debugClearAvatarBytesCache();
+  });
+
+  test('base64 exactly 512KB legal, 512KB+1 rejected', () {
+    // 524288 字节编码长 699052 (带一个 =); 524289 字节编码长同为
+    // 699052 (无填充), 靠解码后字节数拦。两边都断言。
+    final String exact = base64Encode(Uint8List(kMaxAvatarBytes));
+    expect(exact.length, 699052);
+    expect(validAvatarBase64(exact), exact);
+    expect(ident('a' * 64, exact).avatarBytes?.length, kMaxAvatarBytes);
+    final String over = base64Encode(Uint8List(kMaxAvatarBytes + 1));
+    expect(over.length, 699052);
+    expect(validAvatarBase64(over), '');
+    LoginIdentity.debugClearAvatarBytesCache();
+    expect(ident('a' * 64, over).avatarBytes, isNull);
+    // 编码长超上限 (699056) 在解码前就拦, getter 同样拦。
+    final String tooLong = 'A' * 699056;
+    expect(validAvatarBase64(tooLong), '');
+    expect(ident('a' * 64, tooLong).avatarBytes, isNull);
+    LoginIdentity.debugClearAvatarBytesCache();
+  });
+
+  testWidgets('DPR extremes clamp cachePx to [1, 512]',
+      (WidgetTester tester) async {
+    addTearDown(tester.view.reset);
+    Future<int> cachePxAt(double dpr) async {
+      tester.view.devicePixelRatio = dpr;
+      await tester.pumpWidget(wrap(AccountAvatar(
+        initial: 'Z',
+        imageBytes: base64Decode(png1x1),
+      )));
+      await tester.pump();
+      final Image img = tester.widget<Image>(find.byType(Image));
+      return (img.image as ResizeImage).width!;
+    }
+
+    // radius=18: 极小 DPR (36*0.01=0.36 -> 0) clamp 到 1;
+    // 极大 DPR (36*100=3600) clamp 到 512; 常规 DPR=2 给 72。
+    expect(await cachePxAt(0.01), 1);
+    expect(await cachePxAt(100), 512);
+    expect(await cachePxAt(2), 72);
+    expect(tester.takeException(), isNull);
+  });
+
+  test('task_detail wiring: senderAgentId feeds teammateVendor', () {
+    // 接线级断言 (源码) + 上面的 ChatBubbleRow 级队员变体 widget
+    // 测试合起来覆盖: task_detail 把 message.senderAgentId 同时
+    // 传给 teammateVendor 与 teammateName, 不传固定值/空值。
+    final String src =
+        File('lib/pages/task_detail_page.dart').readAsStringSync();
+    expect(src, contains('teammateVendor: message.senderAgentId'));
+    expect(src, contains('teammateName: message.senderAgentId'));
+  });
 }
 
 class _FakeFlow implements GoogleSignInFlow {
@@ -245,3 +363,4 @@ class _FakeFlow implements GoogleSignInFlow {
       Future<GoogleAccount>.error(StateError('unused'));
   @override
   void cancel() {}
+}
