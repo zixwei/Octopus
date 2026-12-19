@@ -13,7 +13,8 @@ twice.
 | `parallel` | `participants[]` | all dispatched at once; run completes only if all complete, fails if any fails/cancels once all are terminal |
 | `review` | `participants[]`, `lead_reviewer` | executors in parallel; when all are terminal the lead reviewer (never an executor) is dispatched with every outcome and closes the run |
 | `relay` | `chain[]` | A2A chain, one link at a time, `relayed_from_task_id` set; a failed/cancelled link fails the run and stops the chain |
-| `commander` | `commander`, `assignments[{agent_id, instruction}]` | assignments in parallel; when all are terminal the commander (never an assignee) aggregates and closes |
+| `commander` | `commander`, `assignments[{agent_id, instruction, card, action?}]` | assignments in parallel; when all are terminal the commander (never an assignee) aggregates and closes. Every assignment MUST carry a six-field task card + lease (below); no card = invalid dispatch |
+| `review_flow` | `drafter`, `reviewer`, `finalizer` | three stages in order draft -> review -> finalize; finalize dispatches only after the review task completes, a failed/cancelled draft or review fails the run and finalize never dispatches. Reviewer != drafter, finalizer != reviewer |
 
 All modes take `goal` (1-4000 chars) and `client_idempotency_key`; a retry
 with the same key returns the same run with `stored=false`. Participants
@@ -69,3 +70,59 @@ removal landing between the last membership re-check and `create_task`
 can still create that step's task, but its body snapshot predates the
 removal, so no post-removal context leaks; removal does not cancel
 in-flight tasks (v0.1 `remove_member` semantics).
+
+## Commander template, structured guard, @mention disambiguation (card1)
+
+Mechanism rewrite inspired by ldjx7/multi-agent-account-manager
+(Apache-2.0, ideas only; no code copied). Implementation:
+`fleet-kit/app/review_flow.py`, tests
+`fleet-kit/tests/test_review_flow_card1.py` (variant matrix included).
+
+- **Six-field card + lease**: each commander assignment carries
+  `card{instruction{text,kind,source}, deliverables[],
+  acceptance_criteria[{text,check}], non_goals[{text,judge}],
+  change_record{change,impact},
+  conclusion_binding{instruction_version,head,invalidation},
+  lease_minutes}` (lease 5-240, default 60). The card is created on
+  the fleet board (`T-cmd-...`, reviewer = commander) before any hub
+  dispatch; step views carry `card_id` + `lease_minutes`. A dispatch
+  without a card, or with a malformed one, is 400 and stores nothing.
+- **Structured guard, no keywords**: an assignment may declare
+  `action{kind,target,amount,confirmation}`. `kind` is canonicalised
+  at one normalization layer (fixpoint percent/escape/base64 decode,
+  NFKC, casefold, confusable folding, separator stripping) and then
+  classified: allowlisted kinds (read/research/draft/write_code/
+  review/test/dispatch/summarize/translate) pass; R-01 kinds (spend,
+  pay, purchase, upgrade, subscribe, order, trade, transfer, sign,
+  account/identity change, delete, publish, create/delete bot,
+  merge, deploy) require `confirmation{confirmed_by: user|owner,
+  fingerprint}` where the fingerprint binds canonical kind + raw
+  spelling + target + amount + exact assignee. Confirmation validity
+  binds the authenticated actor class: only a user-authenticated
+  (tenant-key) request may assert user confirmation -- an
+  agent-authenticated dispatch can never confirm by computing the
+  (unkeyed) fingerprint. Each confirmation is consumed once, bound
+  to its dispatch instance (chat + client key + assignment index);
+  replay in another run is refused, same-instance retry is
+  idempotent. Unknown/malformed kinds fail closed. Free-text
+  wording never classifies an action, which makes declaring the
+  structured `action` the dispatcher's duty: an undeclared
+  high-risk instruction is not classified here and downstream
+  execution-side R-01 still applies.
+- **@mention disambiguation**: same-name members are addressed as
+  `@name(channel#id-prefix)` (prefix >= 4 chars) or by exact agent
+  id. A bare `@name` matching several members raises a clarification
+  error listing the unambiguous candidate tokens; it never guesses a
+  dispatch target. `review_flow.resolve_mention` / `parse_mentions`
+  (code spans, URLs and emails never count as mentions).
+- **Review three-stage**: `review_flow.next_stage` is the stage
+  machine (draft -> review -> finalize, review may return work to
+  draft); the collab run enforces the same gate at dispatch time.
+  The reviewer outcome is structured: reply payload
+  `{text, review_outcome: "completed" | "returned"}`. `returned`
+  inserts a new draft + review round before finalize and finalize
+  never runs on a return (cap 10 returns, then the run fails);
+  free text alone never decides the outcome.
+
+Real-device behaviour is UNKNOWN until verified on the desktop app;
+the API above is covered by tests only.

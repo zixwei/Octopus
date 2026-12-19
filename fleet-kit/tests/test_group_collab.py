@@ -112,6 +112,20 @@ def _get_run(c, run_id):
     return r.json()
 
 
+def _card(text="do it"):
+    """Six-field commander card template (card1 #ksaff8)."""
+    return {
+        "instruction": {"text": text, "kind": "relay", "source": "g3"},
+        "deliverables": ["result"],
+        "acceptance_criteria": [{"text": "works", "check": "pytest -q"}],
+        "non_goals": [{"text": "no scope creep", "judge": "diff scope"}],
+        "change_record": {"change": "initial dispatch", "impact": "this card"},
+        "conclusion_binding": {"instruction_version": 1, "head": "pending",
+                               "invalidation": "instruction or head changes"},
+        "lease_minutes": 60,
+    }
+
+
 # --- shared context ---------------------------------------------------------
 
 def test_shared_context_append_clear_idempotent_and_optimistic_lock(client):
@@ -270,14 +284,14 @@ def test_relay_broken_link_fails_run_and_stops(client):
 
 def test_commander_assignments_then_commander_closes(client):
     r = _run(client, {"mode": "commander", "goal": "ship", "commander": "g1",
-                      "assignments": [{"agent_id": "g1", "instruction": "x"}],
+                      "assignments": [{"agent_id": "g1", "instruction": "x", "card": _card()}],
                       "client_idempotency_key": "run-m0"})
     assert r.status_code == 400, r.text  # commander cannot be an assignee
 
     run = _run(client, {"mode": "commander", "goal": "ship", "commander": "g3",
                         "assignments": [
-                            {"agent_id": "g1", "instruction": "frontend"},
-                            {"agent_id": "g2", "instruction": "backend"}],
+                            {"agent_id": "g1", "instruction": "frontend", "card": _card()},
+                            {"agent_id": "g2", "instruction": "backend", "card": _card()}],
                         "client_idempotency_key": "run-m1"}).json()
     assert [d["agent_id"] for d in run["newly_dispatched"]] == ["g1", "g2"]
     tasks = {s["agent_id"]: s["task_id"] for s in run["steps"]}
@@ -392,7 +406,8 @@ def test_f1_removed_member_never_dispatched_later_step(client, monkeypatch):
     # Commander: closer removed before assignees finish (members g1, g2).
     run = _run(client, {"mode": "commander", "goal": "ship", "commander": "g2",
                         "assignments": [{"agent_id": "g1",
-                                         "instruction": "x"}],
+                                         "instruction": "x",
+                                         "card": _card()}],
                         "client_idempotency_key": "run-f1c"}).json()
     _remove(client, "g2")
     _complete(client, run["steps"][0]["task_id"], "g1", "work")
@@ -474,7 +489,8 @@ def test_f2_closer_and_relay_bodies_embed_outcomes(client):
     run = _run(client, {"mode": "commander", "goal": "ship",
                         "commander": "g3",
                         "assignments": [{"agent_id": "g1",
-                                         "instruction": "x"}],
+                                         "instruction": "x",
+                                         "card": _card()}],
                         "client_idempotency_key": "run-f2c"}).json()
     _complete(client, run["steps"][0]["task_id"], "g1", "commander-input-abc")
     view = _get_run(client, run["run_id"])
