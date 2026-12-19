@@ -562,6 +562,9 @@ _ANIMAL_CONCEPTS = {
     "robin", "nightingale", "lark", "sparrow", "finch",
     "canary", "parrot", "macaw", "cockatoo", "toucan",
     "kingfisher", "woodpecker", "cuckoo", "swallow",
+    "lobster", "oyster", "pheasant", "lemur", "bobcat",
+    "coyote", "wolf", "bear", "frog", "toad", "snake",
+    "ostrich",
 }
 
 _OCCUPATION_CONCEPTS = {
@@ -604,6 +607,7 @@ _FOOD_FIELD_CONCEPTS = {
     "pho", "bibimbap", "ceviche", "arepa", "poutine",
     "pierogi", "macaron", "eclair", "souffle", "pavlova",
     "churro", "beignet", "gelato", "granita", "affogato",
+    "pudding", "dumpling", "herring", "croissant",
     "ristretto", "cortado", "macchiato", "lungo",
     "doppio", "breve", "pizza", "burger", "sandwich",
     "salad", "soup", "steak", "tofu", "quinoa", "couscous",
@@ -670,6 +674,7 @@ _NATURE_CONCEPTS = {
     "eclipse", "solstice", "equinox", "twilight", "dawn",
     "dusk", "midnight", "noon", "morning", "evening",
     "winter", "summer", "spring", "autumn", "harvest",
+    "estuary", "tributary",
     "weather", "climate", "breeze", "frost", "dew", "mist",
     "fog", "hail", "sleet", "ember", "flame", "spark",
 }
@@ -799,6 +804,7 @@ _FOOD_CONCEPTS = {
     "cassava", "taro", "truffle", "morel", "shiitake",
     "enoki", "maitake",
     "coffee", "popcorn", "pancake", "cupcake",
+    "pudding", "dumpling", "herring", "croissant",
     "ice", "tea", "egg", "ham", "jam", "pie",
     "brownie", "cookie", "lollipop", "gingerbread",
     "pumpkin",
@@ -1599,9 +1605,10 @@ def _singular_candidates(head: str):
         out.append(irregular[head])
     if head.endswith("men") and len(head) >= 5:
         stem = head[:-3]
-        if stem == "wo" or stem[-1] not in "aeiouy" \
+        if stem == "wo" or (len(stem) >= 3
+                            and stem[-1] not in "aeiou") \
                 or stem.endswith(("ce", "ke", "re", "se",
-                                  "ve", "ge", "te")):
+                                  "ve", "ge", "te", "le")):
             out.append(stem + "man")
     if head.endswith("ies") and len(head) > 4:
         out.append(head[:-3] + "y")
@@ -1709,7 +1716,8 @@ def _energy_drive_evidence(mod: str) -> bool:
     set is consulted: a fused adjective tail (solar /
     nuclear kin) judges by its own derivation below."""
     if mod in _ENERGY_BARE_MODIFIERS or mod in _BARE_DEVICE_HEADS \
-            or mod in _POWERED_COMPOUND_HEADS:
+            or (mod in _POWERED_COMPOUND_HEADS
+                and mod != "iron"):
         return True
     if mod in _DESCRIPTIVE_CONCEPTS \
             or mod in _DESCRIPTIVE_QUALIFIERS \
@@ -1745,7 +1753,7 @@ def _energy_drive_evidence(mod: str) -> bool:
     # (powerlaser / steamturbine / laserbeam kin), qualifier
     # side never enumerated
     tails = _ENERGY_BARE_MODIFIERS | _BARE_DEVICE_HEADS \
-        | set(_POWERED_COMPOUND_HEADS)
+        | (set(_POWERED_COMPOUND_HEADS) - {"iron"})
     for tail in tails:
         if mod.endswith(tail) and len(mod) > len(tail) + 2 \
                 and _word_form(mod[:-len(tail)]):
@@ -1884,7 +1892,8 @@ _SUBJECT_EE_STEMS = {
     "inspect", "direct", "govern", "manag", "operat",
     "administrat", "supervis", "moderat", "audit",
     "execut", "prosecut", "solicit", "credit", "debt",
-    "guarant", "spons", "ment", "success", "predecess",
+    "spons", "sponsor", "ment", "mentor", "success",
+    "predecess",
     "ancest", "descend", "legislat", "judicat", "chancell",
     "candidat", "delegat", "advocat", "representativ",
     "operativ", "executiv", "legislativ",
@@ -2010,6 +2019,11 @@ def _ee_descriptive(head: str) -> bool:
         return True
     if stem.endswith("p") and len(stem) <= 4:
         return True
+    if stem.endswith(("er", "or")) and len(stem) >= 5 \
+            and stem not in _DESCRIPTIVE_CONCEPTS \
+            and stem not in _CLOTHING_CONCEPTS \
+            and stem + "e" not in _CLOTHING_CONCEPTS:
+        return False
     if stem.endswith("r") and len(stem) >= 6:
         # lexical -ree (degree / entree / jamboree
         # kin); a legal-subject -ee over an access stem
@@ -2834,7 +2848,6 @@ _RELATION_HEADS = {
     "dean", "provost", "beadle", "sexton", "doge", "mufti",
     "chancellor", "mayor", "governor", "senator",
     "legislator", "councilor", "councillor", "principal",
-    "admiral", "commodore", "lieutenant",
     "superintendent", "comptroller",
 }
 # Authority agent stems: the -er / -or derivation of an
@@ -3077,7 +3090,7 @@ def _relation_role(head: str) -> bool:
     # enumerated, the head side judges by this same
     # grammar recursively. Immediate-family heads carry
     # no relation derivation and pass (grandma kin).
-    for cut in range(3, len(head) - 3):
+    for cut in range(4, len(head) - 3):
         # descriptive arch compound (counterarch kin) does
         # not decompose into a ruler suffix fragment
         if head.startswith(("counter", "over", "re")) \
@@ -3524,6 +3537,12 @@ def _credential_head(head: str, tail: str) -> bool:
             for singular in candidates:
                 if _credential_head(singular, tail):
                     return True
+    if head.endswith("house") and len(head) > 8:
+        prefix = head[:-5]
+        if prefix == "court" or (
+                prefix.endswith("court")
+                and _word_form(prefix[:-5])):
+            return True
     if head.endswith("signature") and len(head) > 9:
         return True
     # abstract process noun default (B2-R27):
@@ -3789,7 +3808,7 @@ _CODAS = {
     "ff", "zz", "bb", "dd", "gg", "mm", "nn", "pp", "rr",
     "tt", "cc", "sh", "ch", "th", "ph", "gh", "que",
     "nce", "nse", "rse", "lse", "mse", "nge", "rge",
-    "ws", "ls", "rs", "ts", "ks", "ps", "fs", "ms", "ns",
+    "ws", "ls", "rs", "ts", "ks", "ps", "fs", "ms", "ns", "h",
     "ldt", "tl", "ngth", "lfth", "rmth",
     "lve", "rve", "nce", "dth", "rth", "lth", "ght", "w", "lls", "ds", "thm", "mn",
     "bs", "gs", "ms", "ns", "ps", "sth", "rfs", "lfs",

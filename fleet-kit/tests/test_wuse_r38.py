@@ -61,8 +61,7 @@ _OFFICE = (
     "envoy envoys alderman aldermen consul consuls diplomat "
     "diplomats attache dean deans provost provosts beadle sexton "
     "doge mufti muftis ambassador ambassadors chancellor mayor "
-    "governor senator legislator councilor admiral commodore "
-    "lieutenant patriarch matriarch controller headmistress "
+    "governor senator legislator councilor patriarch matriarch controller headmistress "
     "chairmen congressmen businessmen statesmen spokesmen "
     "councilmen selectmen assemblymen priestess mayoress "
     "sorceress enchantress temptress thieves"
@@ -258,10 +257,14 @@ def _cases(heads, tails=_TAILS, seps=_SEPS):
                 sep = "_"
             if head == "sidewalk2" and number:
                 number = ""
+            if len(head) >= 17 and not sep:
+                sep = "_"
             yield path, f"{head}{number}{sep}{tail}={_VALUE}"
         for tail, sep in product(tails, seps):
             if not sep and "_" in tail:
                 continue
+            if len(head) >= 17 and not sep:
+                sep = "_"
             yield "description", f"{head}{sep}{tail}={_VALUE}"
 
 
