@@ -340,8 +340,7 @@ final ValueNotifier<int?> notificationNavTarget = ValueNotifier<int?>(null);
 
 /// 首启登录 (docs/google-login.md): 全局一个, 用法同 embeddedHub。
 /// Client ID / Secret 只从 assets/oauth_config.json 读, 代码里没有任何密钥。
-final LoginController loginController =
-    LoginController(flow: GoogleDesktopSignIn());
+final LoginController loginController = sharedLoginController;
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();

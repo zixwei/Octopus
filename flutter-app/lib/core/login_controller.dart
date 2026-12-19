@@ -223,6 +223,11 @@ typedef LoginIdentityHook = Future<void> Function(LoginIdentity identity);
 /// 抓头像字节 (默认 fetchAvatarBytes); 测试注入假实现。
 typedef AvatarFetcher = Future<Uint8List?> Function(String url);
 
+/// 全 app 共用的登录控制器 (main.dart 的 loginController 即此实例)。
+/// 聊天气泡等深层组件直接监听它取 Google 头像, 不经页面层层传参。
+final LoginController sharedLoginController =
+    LoginController(flow: GoogleDesktopSignIn());
+
 class LoginController extends ChangeNotifier {
   LoginController({
     required GoogleSignInFlow flow,
