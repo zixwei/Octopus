@@ -245,7 +245,7 @@ void main() {
       ]) {
         expect(byId[id]!.canConnect, isTrue, reason: id);
         expect(byId[id]!.logoAsset, isNull, reason: id);
-        expect(byId[id]!.keyHelp, contains('不会发给 Hub'), reason: id);
+        expect(byId[id]!.keyHelp, contains('加密存入云端 Hub 密钥库'), reason: id);
       }
       expect(byId['discord']!.keyHelp, contains('discord.com/developers'));
       expect(byId['discord']!.keyHelp, contains('不要粘贴个人账号 token'));
@@ -277,7 +277,7 @@ void main() {
         expect(byId[id]!.canConnect, isTrue, reason: id);
         expect(byId[id]!.description, contains('非 agent 本体'), reason: id);
         expect(byId[id]!.keyHelp, contains('不带历史会话与任务'), reason: id);
-        expect(byId[id]!.keyHelp, contains('不会发给 Hub'), reason: id);
+        expect(byId[id]!.keyHelp, contains('加密存入云端 Hub 密钥库'), reason: id);
         // 无合规官方 logo 资产就不放, 不借 agent 产品 logo。
         expect(byId[id]!.logoAsset, isNull, reason: id);
       }
@@ -312,7 +312,7 @@ void main() {
         expect(byId[id]!.canConnect, isTrue, reason: id);
         // 本批不放官方 logo, 页面用默认图标, 不拿仿冒图充数。
         expect(byId[id]!.logoAsset, isNull, reason: id);
-        expect(byId[id]!.keyHelp, contains('不会发给 Hub'), reason: id);
+        expect(byId[id]!.keyHelp, contains('加密存入云端 Hub 密钥库'), reason: id);
         expect(byId[id]!.keyHelp, contains('只做连接与账号状态'), reason: id);
       }
       expect(byId['stripe']!.keyHelp, contains('rk_'));
@@ -335,7 +335,7 @@ void main() {
         expect(byId[id]!.canConnect, isTrue, reason: id);
         // 品牌 logo 未逐家核准官方合规资产前不放, 页面用默认图标。
         expect(byId[id]!.logoAsset, isNull, reason: id);
-        expect(byId[id]!.keyHelp, contains('不会发给 Hub'), reason: id);
+        expect(byId[id]!.keyHelp, contains('加密存入云端 Hub 密钥库'), reason: id);
       }
       expect(byId['canva']!.canConnect, isFalse);
       expect(byId['canva']!.authKind, ThirdPartyAuthKind.comingSoon);
@@ -355,7 +355,7 @@ void main() {
       ]) {
         expect(byId[id]!.canConnect, isTrue, reason: id);
         expect(byId[id]!.logoAsset, isNull, reason: id);
-        expect(byId[id]!.keyHelp, contains('不会发给 Hub'), reason: id);
+        expect(byId[id]!.keyHelp, contains('加密存入云端 Hub 密钥库'), reason: id);
       }
       expect(byId['gcp']!.keyHelp, contains('不要粘贴服务账号 JSON'));
       expect(byId['aws']!.keyHelp, contains('access_key_id'));
@@ -370,7 +370,7 @@ void main() {
         'hugging-face',
       ]) {
         expect(byId[id]!.canConnect, isTrue, reason: id);
-        expect(byId[id]!.keyHelp, contains('不会发给 Hub'), reason: id);
+        expect(byId[id]!.keyHelp, contains('加密存入云端 Hub 密钥库'), reason: id);
         expect(byId[id]!.logoAsset, isNull, reason: id);
       }
       expect(byId['runway']!.canConnect, isFalse);
