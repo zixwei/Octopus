@@ -941,13 +941,9 @@ typedef ThirdPartyVerifiedAccount = ThirdPartyVerifiedIdentity;
 // 独立码元, 误伤同高位代理的合法星平面字符), 与
 // _isFormatControlRune 的 rune 口径逐段对应。
 const String _formatControlBmpPattern =
-    r'\u00AD\u0600-\u0605\u061C\u06DD\u070F\u0890\u0891\u08E2'
-    r'\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F'
-    r'\uFEFF\uFFF9-\uFFFB';
+    connectorFormatControlBmpPattern;
 const String _formatControlAstralPattern =
-    r'\uD804\uDCBD|\uD804\uDCCD|\uD80D[\uDC30-\uDC3F]|'
-    r'\uD82F[\uDCA0-\uDCA3]|\uD834[\uDD73-\uDD7A]|'
-    r'\uDB40\uDC01|\uDB40[\uDC20-\uDC7F]';
+    connectorFormatControlAstralPattern;
 
 final RegExp _labelBadChars = RegExp(
   r'[\u0000-\u001F\u007F-\u009F' +
@@ -955,12 +951,7 @@ final RegExp _labelBadChars = RegExp(
       r']|' +
       _formatControlAstralPattern,
 );
-final RegExp _stableBadChars = RegExp(
-  r'[\s\u0000-\u001F\u007F-\u009F' +
-      _formatControlBmpPattern +
-      r']|' +
-      _formatControlAstralPattern,
-);
+final RegExp _stableBadChars = connectorStableBadChars;
 
 bool _isFormatControlRune(int rune) =>
     rune == 0x00AD ||
@@ -1000,14 +991,8 @@ String? cleanThirdPartyLabel(String? raw) {
 
 /// 稳定 id 清洗: 空白/控制/零宽/BOM 一律视为无效 (返回 null),
 /// 不做修剪后接受, 防幽灵身份与去重键分叉。
-String? cleanThirdPartyStableId(String? raw) {
-  if (raw == null) return null;
-  if (raw.isEmpty || raw.length > 256) return null;
-  if (raw.contains(_stableBadChars)) {
-    return null;
-  }
-  return raw;
-}
+String? cleanThirdPartyStableId(String? raw) =>
+    cleanConnectorStableId(raw);
 
 /// 旧构建 identity 存储键回退: 只认真稳定 id 格式。未合入的
 /// 第 5 批旧构建对 Replicate/Hugging Face 把展示值 (name/
@@ -1041,29 +1026,8 @@ String? legacyIdentityStableId(String defId, String? raw) {
 /// 防幽灵身份与去重键分叉); email 身份须是邮箱形状并统一
 /// 小写; 坏形状条目直接丢弃 (fail-closed, 宁重复勿误覆盖),
 /// 去重保序。非 List/嵌套形状整体当无身份。
-List<String> cleanThirdPartyIdentities(Object? raw) {
-  if (raw is! List) return const <String>[];
-  final List<String> out = <String>[];
-  for (final Object? item in raw) {
-    if (item is! String) continue;
-    final String? clean = cleanThirdPartyStableId(item);
-    if (clean == null) continue;
-    final int colon = clean.indexOf(':');
-    if (colon <= 0 || colon == clean.length - 1) continue;
-    final String namespace = clean.substring(0, colon);
-    if (!RegExp(r'^[a-z][a-z0-9-]*$').hasMatch(namespace)) continue;
-    String value = clean.substring(colon + 1);
-    if (namespace == 'email') {
-      value = value.toLowerCase();
-      if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(value)) {
-        continue;
-      }
-    }
-    final String identity = '$namespace:$value';
-    if (!out.contains(identity)) out.add(identity);
-  }
-  return out;
-}
+List<String> cleanThirdPartyIdentities(Object? raw) =>
+    cleanConnectorIdentities(raw);
 
 /// 排他命名空间: 一个条目在该命名空间只能是一个账号
 /// (YouTube 频道; stableId 由调用方以 stable: 前缀并入)。
@@ -1372,13 +1336,26 @@ class ThirdPartyConnectorStore {
   static const String _pendingDeletesKey =
       'third_party_connector.pending_cloud_deletes';
 
+  // 队列 JSON 损坏不静默丢弃: 以 corrupt 哨兵条目保留,
+  // UI 标待同步, 刷队列时原样留存不执行 (不知删谁不乱删)。
+  static const Map<String, Object?> _pendingCorruptEntry =
+      <String, Object?>{
+    'connectorId': '*',
+    'accountId': '*',
+    'corrupt': true,
+  };
+
   Future<List<Map<String, Object?>>> _readPendingDeletes() async {
     final String? raw = await _secrets.read(_pendingDeletesKey);
     if (raw == null || raw.trim().isEmpty) return <Map<String, Object?>>[];
     try {
       final Object? decoded = jsonDecode(raw);
-      if (decoded is! List) return <Map<String, Object?>>[];
-      return decoded
+      if (decoded is! List) {
+        return <Map<String, Object?>>[
+          Map<String, Object?>.of(_pendingCorruptEntry),
+        ];
+      }
+      final List<Map<String, Object?>> queue = decoded
           .whereType<Map>()
           .map((Map<dynamic, dynamic> m) => m.map(
                 (dynamic k, dynamic v) =>
@@ -1387,8 +1364,52 @@ class ThirdPartyConnectorStore {
           .where((Map<String, Object?> m) =>
               m['connectorId'] is String && m['accountId'] is String)
           .toList();
+      // 条目形状坏到被过滤且原队列非空 = 损坏, 同样标哨兵。
+      if (queue.isEmpty && decoded.isNotEmpty) {
+        return <Map<String, Object?>>[
+          Map<String, Object?>.of(_pendingCorruptEntry),
+        ];
+      }
+      return queue;
     } catch (_) {
-      return <Map<String, Object?>>[];
+      return <Map<String, Object?>>[
+        Map<String, Object?>.of(_pendingCorruptEntry),
+      ];
+    }
+  }
+
+  /// 保存/重连成功取消待删 (B-DELETE-R3): 显式重连是比旧
+  /// 删除意图更新的用户意图, 按 (connectorId, accountId)
+  /// 与身份匹配 (_sameCloudIdentity) 取消非通配条目, 不等
+  /// 云端 push 结果 (宕机期重连恢复后刷队列不得杀重连)。
+  /// 通配 '*' 不整体取消 (它还管别的云端独有条目), 刷时
+  /// 按身份跳过已重连者。corrupt 哨兵不取消。
+  Future<void> _cancelPendingDeletesFor({
+    required String connectorId,
+    required String accountId,
+    String? stableId,
+    List<String> identities = const <String>[],
+  }) async {
+    final List<Map<String, Object?>> queue = await _readPendingDeletes();
+    if (queue.isEmpty) return;
+    final List<Map<String, Object?>> kept =
+        queue.where((Map<String, Object?> m) {
+      if (m['corrupt'] == true) return true;
+      if (m['connectorId'] != connectorId) return true;
+      if (m['accountId'] == '*') return true;
+      final bool hit = _sameCloudIdentity(
+        accountId: accountId,
+        stableId: stableId,
+        identities: identities,
+        otherAccountId: m['accountId'] as String,
+        otherStableId:
+            m['stableId'] is String ? m['stableId'] as String : null,
+        otherIdentities: cleanThirdPartyIdentities(m['identities']),
+      );
+      return !hit;
+    }).toList();
+    if (kept.length != queue.length) {
+      await _writePendingDeletes(kept);
     }
   }
 
@@ -1423,28 +1444,61 @@ class ThirdPartyConnectorStore {
   }
 
   /// 快照 ok 时刷待删队列; 返回仍未刷完的条目 (UI 标待同步)。
+  /// 身份级跳过 (B-DELETE-R3): 本机已有带密钥的同身份条目
+  /// = 已重连, 待删条目 (含通配展开的云端条目) 一律跳过/
+  /// 取消, 不只按 accountId; 宕机期以新 accountId 同
+  /// stableId 重连也不被墓碑误杀。无密钥的本机残留条目
+  /// 不算重连 (清密钥保存的删除意图照刷)。
   Future<List<Map<String, Object?>>> _flushPendingDeletes(
     CloudConnectorSnapshot snap,
   ) async {
     final List<Map<String, Object?>> queue = await _readPendingDeletes();
     final ConnectorCloudSync? cloud = _cloud;
     if (queue.isEmpty || cloud == null) return queue;
+    Future<List<ThirdPartyAccount>> liveLocal(String connectorId) async {
+      final ThirdPartyConnectorDef? def = thirdPartyDefById(connectorId);
+      if (def == null) return const <ThirdPartyAccount>[];
+      final List<ThirdPartyAccount> live = <ThirdPartyAccount>[];
+      for (final ThirdPartyAccount a in await _readAccounts(def)) {
+        final String? key = await _storedSecret(def, a);
+        if (key != null && key.isNotEmpty) live.add(a);
+      }
+      return live;
+    }
+
+    bool reconnected(
+      List<ThirdPartyAccount> live,
+      String otherAccountId,
+      String? otherStableId,
+      List<String> otherIdentities,
+    ) =>
+        live.any(
+          (ThirdPartyAccount a) => _sameCloudIdentity(
+            accountId: a.accountId,
+            stableId: a.stableId,
+            identities: a.identities,
+            otherAccountId: otherAccountId,
+            otherStableId: otherStableId,
+            otherIdentities: otherIdentities,
+          ),
+        );
     final List<Map<String, Object?>> remaining = <Map<String, Object?>>[];
     for (final Map<String, Object?> entry in queue) {
+      if (entry['corrupt'] == true) {
+        remaining.add(entry);
+        continue;
+      }
       final String connectorId = entry['connectorId'] as String;
       final String accountId = entry['accountId'] as String;
+      final List<ThirdPartyAccount> live = await liveLocal(connectorId);
       if (accountId == '*') {
-        final ThirdPartyConnectorDef? def = thirdPartyDefById(connectorId);
-        final Set<String> localIds = def == null
-            ? <String>{}
-            : (await _readAccounts(def))
-                .map((ThirdPartyAccount a) => a.accountId)
-                .toSet();
         bool allDone = true;
         for (final CloudConnectorAccount c
             in snap.accounts[connectorId] ??
                 const <CloudConnectorAccount>[]) {
-          if (localIds.contains(c.accountId)) continue;
+          if (reconnected(live, c.accountId, c.stableId, c.identities)) {
+            continue;
+          }
           final bool done = await cloud.removeAccount(
             connectorId,
             c.accountId,
@@ -1457,13 +1511,20 @@ class ThirdPartyConnectorStore {
         if (!allDone) remaining.add(entry);
         continue;
       }
+      final String? entryStableId =
+          entry['stableId'] is String ? entry['stableId'] as String : null;
+      final List<String> entryIdentities =
+          cleanThirdPartyIdentities(entry['identities']);
+      if (reconnected(live, accountId, entryStableId, entryIdentities)) {
+        // 已重连: 待删意图被更新的重连意图取代, 直接取消。
+        continue;
+      }
       final bool done = await cloud.removeAccount(
         connectorId,
         accountId,
         label: entry['label'] is String ? entry['label'] as String : null,
-        stableId:
-            entry['stableId'] is String ? entry['stableId'] as String : null,
-        identities: cleanThirdPartyIdentities(entry['identities']),
+        stableId: entryStableId,
+        identities: entryIdentities,
       );
       if (!done) remaining.add(entry);
     }
@@ -1495,8 +1556,10 @@ class ThirdPartyConnectorStore {
     }
     bool pendingFor(String connectorId, String accountId) =>
         pending.any((Map<String, Object?> m) =>
-            m['connectorId'] == connectorId &&
-            (m['accountId'] == accountId || m['accountId'] == '*'));
+            m['corrupt'] == true ||
+            (m['connectorId'] == connectorId &&
+                (m['accountId'] == accountId ||
+                    m['accountId'] == '*')));
     final List<ThirdPartyConnection> out = <ThirdPartyConnection>[];
     for (final ThirdPartyConnectorDef def in thirdPartyConnectorCatalog) {
       final ThirdPartyConnection local = await _connection(def);
@@ -1604,19 +1667,17 @@ class ThirdPartyConnectorStore {
           } else if (match.fingerprint == fingerprint) {
             syncedFingerprint = fingerprint;
           } else {
-            // 轮换裁决靠指纹基线, 不靠墙钟 (B-RESURRECT-R2 a):
-            // 云端==基线且本机变了 = 本机轮换可推; 本机==基线
-            // 且云端变了 = 云端轮换不覆盖; 双变/无基线时云端
-            // 为准标降级 (宁降级勿串台回滚), 旧数据无基线且
-            // 本机 connectedAt 不落后云端 connectedAt 才推。
+            // 轮换裁决只靠指纹基线, 永不比墙钟 (B-ROTATE-R3):
+            // 云端==基线且本机变了 = 本机轮换可推; 其余 (云端
+            // 轮换/双变/无基线指纹不同) 一律云端为准标降级。
+            // 无基线不看 connectedAt: 快钟陈旧设备不得覆盖云
+            // 端已轮换密钥 (已吊销密钥回滚)。基线只由指纹相
+            // 等或本机显式保存 push 成功建立。
             final String? baseline = a.cloudFingerprint;
             final bool localRotated = baseline != null &&
                 match.fingerprint == baseline &&
                 fingerprint != baseline;
-            final bool legacyPush = baseline == null &&
-                localVersion >=
-                    (match.connectedAt?.millisecondsSinceEpoch ?? 0);
-            if (localRotated || legacyPush) {
+            if (localRotated) {
               final bool pushed = await _cloud?.pushAccount(
                     connectorId: def.id,
                     accountId: match.accountId,
@@ -2124,8 +2185,13 @@ class ThirdPartyConnectorStore {
       identities: cleanThirdPartyIdentities(merged.toList()),
       connectedAt: now,
       baseUrl: survivor >= 0 ? accounts[survivor].baseUrl : null,
-      cloudFingerprint:
-          key.isEmpty ? null : ConnectorCloudSync.fingerprintOf(key),
+      // 基线只在 push 成功后推进 (B-ROTATE-R3 P1): 先保留
+      // 幸存者旧基线落盘, 宕机期保存轮换 push 失败时基线
+      // 不毒化, 恢复后 list 靠旧基线判定本机轮换重试传播;
+      // 无幸存者基线为 null, 由下方 push 成功后建立。
+      cloudFingerprint: key.isEmpty
+          ? null
+          : (survivor >= 0 ? accounts[survivor].cloudFingerprint : null),
     );
     final List<ThirdPartyAccount> kept = <ThirdPartyAccount>[];
     final List<String> removedIds = <String>[];
@@ -2166,6 +2232,16 @@ class ThirdPartyConnectorStore {
     }
     await _writeAccounts(def, kept);
     await _clearLegacy(def);
+    // 显式保存/重连取消同身份待删 (B-DELETE-R3), 不等 push
+    // 结果: 宕机期重连恢复后刷队列不得杀重连账号。
+    if (key.isNotEmpty) {
+      await _cancelPendingDeletesFor(
+        connectorId: def.id,
+        accountId: accountId,
+        stableId: account.stableId,
+        identities: account.identities,
+      );
+    }
     // 保存即推 (B-SCOPE): 不等下次列表, 连接后立刻切 Hub/
     // 换设备云端也有。去重合并掉的条目写墓碑删云端孤儿
     // (B-RESURRECT P3), 不留幽灵账号。
@@ -2189,7 +2265,7 @@ class ThirdPartyConnectorStore {
           );
         }
       } else {
-        await _cloud.pushAccount(
+        final bool pushed = await _cloud.pushAccount(
           connectorId: def.id,
           accountId: accountId,
           key: key,
@@ -2200,6 +2276,25 @@ class ThirdPartyConnectorStore {
           baseUrl: account.baseUrl,
           version: now.millisecondsSinceEpoch,
         );
+        if (pushed) {
+          // push 成功才推进基线到新密钥指纹并回写索引;
+          // 失败保留旧基线, 恢复后 list 重试 (不恒降级)。
+          final String newBaseline =
+              ConnectorCloudSync.fingerprintOf(key);
+          for (int i = 0; i < kept.length; i++) {
+            if (kept[i].accountId != accountId) continue;
+            kept[i] = ThirdPartyAccount(
+              accountId: kept[i].accountId,
+              accountLabel: kept[i].accountLabel,
+              stableId: kept[i].stableId,
+              identities: kept[i].identities,
+              connectedAt: kept[i].connectedAt,
+              baseUrl: kept[i].baseUrl,
+              cloudFingerprint: newBaseline,
+            );
+          }
+          await _writeAccounts(def, kept);
+        }
       }
       for (final String removedId in removedIds) {
         // 墓碑只带 accountId 不带身份: 被合并条目与幸存者同

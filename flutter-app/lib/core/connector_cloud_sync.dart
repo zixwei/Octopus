@@ -5,6 +5,57 @@ import 'package:crypto/crypto.dart';
 import 'api_client.dart';
 import 'models.dart';
 
+/// 身份清洗规范化层 (本机与云端快照同口径, 单一入口):
+/// third_party_connectors 的 cleanThirdParty* 委托到这里,
+/// 快照 identities/stable_id 进裁决前先过同一清洗, 坏形状
+/// 丢弃、email 小写, 不让云端坏身份与本机去重键分叉。
+const String connectorFormatControlBmpPattern =
+    r'\u00AD\u0600-\u0605\u061C\u06DD\u070F\u0890\u0891\u08E2'
+    r'\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F'
+    r'\uFEFF\uFFF9-\uFFFB';
+const String connectorFormatControlAstralPattern =
+    r'\uD804\uDCBD|\uD804\uDCCD|\uD80D[\uDC30-\uDC3F]|'
+    r'\uD82F[\uDCA0-\uDCA3]|\uD834[\uDD73-\uDD7A]|'
+    r'\uDB40\uDC01|\uDB40[\uDC20-\uDC7F]';
+
+final RegExp connectorStableBadChars = RegExp(
+  r'[\s\u0000-\u001F\u007F-\u009F' +
+      connectorFormatControlBmpPattern +
+      r']|' +
+      connectorFormatControlAstralPattern,
+);
+
+String? cleanConnectorStableId(String? raw) {
+  if (raw == null) return null;
+  if (raw.isEmpty || raw.length > 256) return null;
+  if (raw.contains(connectorStableBadChars)) return null;
+  return raw;
+}
+
+List<String> cleanConnectorIdentities(Object? raw) {
+  if (raw is! List) return const <String>[];
+  final List<String> out = <String>[];
+  for (final Object? item in raw) {
+    if (item is! String) continue;
+    final String? clean = cleanConnectorStableId(item);
+    if (clean == null) continue;
+    final int colon = clean.indexOf(':');
+    if (colon <= 0 || colon == clean.length - 1) continue;
+    final String namespace = clean.substring(0, colon);
+    if (!RegExp(r'^[a-z][a-z0-9-]*$').hasMatch(namespace)) continue;
+    String value = clean.substring(colon + 1);
+    if (namespace == 'email') {
+      value = value.toLowerCase();
+      if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(value)) {
+        continue;
+      }
+    }
+    final String identity = '$namespace:$value';
+    if (!out.contains(identity)) out.add(identity);
+  }
+  return out;
+}
+
 /// 连接器凭据云端同步 (用户 2026-12-19 定: 连接器/密钥/文件全走云,
 /// 公测所有用户数据全上云)。
 ///
@@ -135,9 +186,12 @@ class ConnectorCloudSync {
   int _nowMs() => _now().millisecondsSinceEpoch;
 
   /// 保存即推 (B-SCOPE): 写凭据并清同账号墓碑 (重连复活合法)。
-  /// 删墓碑前重读其服务端版本 (B-RESURRECT-R2 b): 仅当本次
-  /// push 版本 >= 墓碑版本才删, 并发 remove 写出的更新墓碑
-  /// 不被无条件抹掉。返回是否写成功。
+  /// 删墓碑门服务端对服务端 (B-TOMB-GATE-R3): 同一次
+  /// listSecrets 读回本条凭据 entry.updatedAt 与墓碑
+  /// updatedAt 比较, 凭据戳 >= 墓碑戳才删; 本机墙钟派生的
+  /// assigned 版本永不参与裁决, 快钟设备抹不掉其凭据 PUT
+  /// 之后并发 remove 落的墓碑。任一服务端戳缺失即不删
+  /// (无法证明先后, 宁留墓碑靠版本裁决)。返回写成功与否。
   Future<bool> pushAccount({
     required String connectorId,
     required String accountId,
@@ -166,19 +220,28 @@ class ConnectorCloudSync {
         }),
       );
       try {
+        final String credName = secretName(connectorId, accountId);
         final String tombName = tombstoneName(connectorId, accountId);
         final List<SecretEntry> entries = await _api.listSecrets();
+        int? credStamp;
+        int? tombStamp;
+        bool tombPresent = false;
         for (final SecretEntry entry in entries) {
-          if (entry.name != tombName) continue;
-          final int tombVersion =
-              entry.updatedAt?.millisecondsSinceEpoch ?? 0;
-          if (tombVersion > _maxSeenVersion) {
-            _maxSeenVersion = tombVersion;
+          final int? stamp = entry.updatedAt?.millisecondsSinceEpoch;
+          if (stamp != null && stamp > _maxSeenVersion) {
+            _maxSeenVersion = stamp;
           }
-          if (assigned >= tombVersion) {
-            await _api.deleteSecret(tombName);
+          if (entry.name == credName) credStamp = stamp;
+          if (entry.name == tombName) {
+            tombPresent = true;
+            tombStamp = stamp;
           }
-          break;
+        }
+        if (tombPresent &&
+            credStamp != null &&
+            tombStamp != null &&
+            credStamp >= tombStamp) {
+          await _api.deleteSecret(tombName);
         }
       } catch (_) {
         // 重读失败不删墓碑: 宁留墓碑靠版本裁决, 不误删并发删除。
@@ -282,11 +345,12 @@ class ConnectorCloudSync {
           (fields['version'] is int ? fields['version'] as int : null) ??
           0;
       if (version > _maxSeenVersion) _maxSeenVersion = version;
-      final List<String> identities = (text('identities') ?? '')
-          .split('\n')
-          .map((String e) => e.trim())
-          .where((String e) => e.isNotEmpty)
-          .toList();
+      final List<String> identities = cleanConnectorIdentities(
+        (text('identities') ?? '')
+            .split('\n')
+            .where((String e) => e.isNotEmpty)
+            .toList(),
+      );
       if (parsed.tombstone) {
         tombstones
             .putIfAbsent(parsed.connectorId, () => <CloudConnectorTombstone>[])
@@ -295,7 +359,7 @@ class ConnectorCloudSync {
                 connectorId: parsed.connectorId,
                 accountId: parsed.accountId,
                 label: text('label'),
-                stableId: text('stable_id'),
+                stableId: cleanConnectorStableId(text('stable_id')),
                 identities: identities,
                 version: version,
               ),
@@ -317,7 +381,7 @@ class ConnectorCloudSync {
                 connectorId: parsed.connectorId,
                 accountId: parsed.accountId,
                 label: text('label'),
-                stableId: text('stable_id'),
+                stableId: cleanConnectorStableId(text('stable_id')),
                 identities: identities,
                 connectedAt: DateTime.tryParse(text('connected_at') ?? ''),
                 baseUrl: text('base_url'),
