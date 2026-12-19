@@ -15,7 +15,16 @@ multi-agent task, POST /tasks unchanged):
   is dispatched.
 - ``commander`` -- assignments are dispatched in parallel; when all
   are terminal the commander (never an assignee) is dispatched with
-  every outcome to aggregate and close the run.
+  every outcome to aggregate and close the run. Every assignment
+  must carry a six-field task card + lease bound (review_flow.py);
+  the card is created on the fleet board before dispatch, so a
+  no-card dispatch is invalid, and a structured high-risk action
+  needs R-01 user confirmation bound to its fingerprint.
+- ``review_flow`` -- three stages in order: draft -> review ->
+  finalize. Finalize is dispatched only after the review task
+  completes; a failed/cancelled draft or review fails the run and
+  finalize never dispatches (未过评审不得定稿). Reviewer is never
+  the drafter and finalizer is never the reviewer.
 
 Progression is reconcile-on-read: GET/advance re-checks step task
 states and dispatches whatever became due. No hook into task
@@ -46,9 +55,10 @@ from app import context_fingerprint as fingerprint_service
 from app import group_chats as gc
 from app import observability as audit
 from app import orchestration
+from app import review_flow
 from app import storage as db
 
-MODES = ("parallel", "review", "relay", "commander")
+MODES = ("parallel", "review", "relay", "commander", "review_flow")
 
 
 def _is_context_entry(item):
@@ -308,11 +318,15 @@ def _validate_members(tenant_id, chat_id, agent_ids, what):
             raise ValueError(f"agent {agent_id} is {status}, not Active")
 
 
-def _plan(mode, participants, lead_reviewer, chain, commander, assignments):
-    """Normalise the four modes into ordered steps. Returns (steps, plan)
+def _plan(mode, participants, lead_reviewer, chain, commander, assignments,
+          drafter=None, reviewer=None, finalizer=None, actor=None):
+    """Normalise the modes into ordered steps. Returns (steps, plan)
     where steps are dicts {role, agent_id, instruction} in dispatch
     order; the closer (review lead / commander) is always the last step
-    and starts pending, relay steps after the head start pending."""
+    and starts pending, relay/review_flow steps after the head start
+    pending."""
+    if mode != "review_flow" and (drafter or reviewer or finalizer):
+        raise ValueError("drafter/reviewer/finalizer are review_flow only")
     if mode == "parallel":
         _reject_extra(lead_reviewer, chain, commander, assignments)
         steps = [{"role": "executor", "agent_id": a, "instruction": None}
@@ -339,8 +353,28 @@ def _plan(mode, participants, lead_reviewer, chain, commander, assignments):
         steps = [{"role": "relay", "agent_id": a, "instruction": None}
                  for a in chain or []]
         return steps, {"chain": chain or []}
+    if mode == "review_flow":
+        if participants or lead_reviewer or chain or commander or assignments:
+            raise ValueError(
+                "review_flow mode takes drafter + reviewer + finalizer only")
+        if not drafter or not reviewer or not finalizer:
+            raise ValueError(
+                "review_flow mode requires drafter, reviewer and finalizer")
+        if reviewer == drafter:
+            raise ValueError("reviewer must not be the drafter （不得自审）")
+        if finalizer == reviewer:
+            raise ValueError(
+                "finalizer must not be the reviewer （评审与定稿分离）")
+        steps = [{"role": stage, "agent_id": agent, "instruction": None}
+                 for stage, agent in (("draft", drafter),
+                                      ("review", reviewer),
+                                      ("finalize", finalizer))]
+        return steps, {"drafter": drafter, "reviewer": reviewer,
+                       "finalizer": finalizer,
+                       "stages": list(review_flow.STAGES)}
     # commander
-    if participants or lead_reviewer or chain:
+    if participants or lead_reviewer or chain or drafter or reviewer \
+            or finalizer:
         raise ValueError("commander mode takes commander + assignments only")
     if not commander:
         raise ValueError("commander mode requires commander")
@@ -360,15 +394,25 @@ def _plan(mode, participants, lead_reviewer, chain, commander, assignments):
             raise ValueError(
                 f"assignment instruction must be at most "
                 f"{INSTRUCTION_MAX_LENGTH} characters")
+        # Six-field card + lease are mandatory: no card, no dispatch.
+        card = review_flow.validate_commander_card(item.get("card"))
+        # Structured guard on the declared action (never free text):
+        # R-01 kinds need user confirmation bound to the fingerprint,
+        # unknown kinds fail closed.
+        kind = review_flow.guard_action(
+            item.get("action"), assignee=agent_id, actor=actor)
         steps.append({"role": "assignee", "agent_id": agent_id,
-                      "instruction": instruction})
+                      "instruction": instruction, "card": card,
+                      "action_kind": kind})
     if commander in [s["agent_id"] for s in steps]:
         raise ValueError("commander must not be one of the assignees")
     steps.append({"role": "commander", "agent_id": commander,
                   "instruction": None})
     return steps, {"commander": commander,
                    "assignments": [{"agent_id": s["agent_id"],
-                                    "instruction": s["instruction"]}
+                                    "instruction": s["instruction"],
+                                    "card": s["card"],
+                                    "action_kind": s["action_kind"]}
                                    for s in steps[:-1]]}
 
 
@@ -401,6 +445,8 @@ def _run_view(conn, run):
                 f"SELECT task_id, status FROM tasks WHERE task_id IN ({marks})",
                 task_ids):
             task_statuses[row["task_id"]] = row["status"]
+    plan = loads_stored_json(run["plan_json"], {})
+    plan_assignments = plan.get("assignments") or []
     out_steps = []
     for s in steps:
         task_status = None
@@ -410,12 +456,22 @@ def _run_view(conn, run):
             "step_index": s["step_index"], "role": s["role"],
             "agent_id": s["agent_id"], "task_id": s["task_id"],
             "status": s["status"], "task_status": task_status,
-            "instruction": s["instruction"], "dispatch_blocked": None})
+            "instruction": s["instruction"], "dispatch_blocked": None,
+            "card_id": (plan_assignments[s["step_index"]].get("card_id")
+                        if s["step_index"] < len(plan_assignments)
+                        and isinstance(plan_assignments[s["step_index"]], dict)
+                        else None),
+            "lease_minutes": (
+                (plan_assignments[s["step_index"]].get("card") or {})
+                .get("lease_minutes")
+                if s["step_index"] < len(plan_assignments)
+                and isinstance(plan_assignments[s["step_index"]], dict)
+                else None)})
     return {"run_id": run["run_id"], "chat_id": run["chat_id"],
             "mode": run["mode"], "status": run["status"],
             "failure_reason": run.get("failure_reason"),
             "goal": run["goal"],
-            "plan": loads_stored_json(run["plan_json"], {}),
+            "plan": plan,
             "steps": out_steps, "created_by": run["created_by"],
             "created_at": run["created_at"], "updated_at": run["updated_at"]}
 
@@ -429,18 +485,72 @@ def _load_run(conn, chat_id, run_id):
     return dict(row)
 
 
+def _commander_card_id(chat_id, client_key, index):
+    digest = hashlib.sha256(clean_surrogates(
+        f"{chat_id}|commander-card|{client_key}|{index}").encode("utf-8")
+    ).hexdigest()
+    return "T-cmd-" + digest[:12]
+
+
+def _create_commander_cards(tenant_id, chat_id, goal, commander, steps,
+                            client_key, auth):
+    """Land every assignment on a fleet board card BEFORE any hub
+    dispatch. Deterministic card ids make a retry idempotent: an
+    already-created card for this run+step is reused, never doubled.
+    Any card failure raises ValueError and no run is stored."""
+    from app import fleet as fleet_service
+    from octopus.fleet import FleetError
+
+    for index, step in enumerate(steps[:-1]):
+        card = step["card"]
+        card_id = _commander_card_id(chat_id, client_key, index)
+        step["card_id"] = card_id
+        binding = card["conclusion_binding"]
+        change = card["change_record"]
+        try:
+            fleet_service.add_task(
+                tenant_id, auth, card_id,
+                gc._task_title("commander", goal),
+                reviewer=commander, assignee=step["agent_id"],
+                acceptance="; ".join([
+                    f"lease_minutes={card['lease_minutes']}",
+                    f"change_record: {change['change']} "
+                    f"(impact: {change['impact']})",
+                    f"conclusion_binding: instruction_version="
+                    f"{binding['instruction_version']} head={binding['head']} "
+                    f"invalidation={binding['invalidation']}",
+                ]),
+                instruction=card["instruction"],
+                deliverables=card["deliverables"],
+                acceptance_criteria=card["acceptance_criteria"],
+                non_goals=card["non_goals"])
+        except FleetError as exc:
+            if "exists" not in str(exc):
+                raise ValueError(
+                    f"commander card {card_id} rejected: {exc}") from exc
+            # Idempotent retry of the same run: card already landed.
+
+
 def create_run(tenant_id, chat_id, mode, goal, participants, lead_reviewer,
-               chain, commander, assignments, client_key, auth):
+               chain, commander, assignments, client_key, auth,
+               drafter=None, reviewer=None, finalizer=None):
     """Returns (view, stored, newly_dispatched)."""
     chat = _chat(tenant_id, chat_id, auth)
     if mode not in MODES:
         raise ValueError(f"mode must be one of {', '.join(MODES)}")
     if not isinstance(goal, str) or not goal.strip() or len(goal) > GOAL_MAX_LENGTH:
         raise ValueError(f"goal must be 1-{GOAL_MAX_LENGTH} characters")
+    actor = gc._acting_agent_id(auth) or "user"
     steps, plan = _plan(mode, participants, lead_reviewer, chain,
-                        commander, assignments)
+                        commander, assignments, drafter=drafter,
+                        reviewer=reviewer, finalizer=finalizer, actor=actor)
     _validate_members(tenant_id, chat_id,
                       [s["agent_id"] for s in steps], f"{mode} participants")
+    if mode == "commander":
+        _create_commander_cards(tenant_id, chat_id, goal, commander,
+                                steps, client_key, auth)
+        for assignment, step in zip(plan["assignments"], steps):
+            assignment["card_id"] = step["card_id"]
     now = db.now_iso()
     run_id = "gcr-" + str(uuid.uuid4())
     existing = None
@@ -509,8 +619,10 @@ def _due_steps(mode, steps):
         if not closer["task_id"] and all(terminal(s) for s in workers):
             return [closer["step_index"]], None
         return [], None
-    # relay: dispatch the first pending link once its predecessor
-    # completed; a failed/cancelled predecessor fails the whole run.
+    # relay / review_flow: dispatch the first pending link once its
+    # predecessor completed; a failed/cancelled predecessor fails
+    # the whole run. For review_flow this is the finalize gate:
+    # finalize (last step) is due only after review completed.
     for i, step in enumerate(steps):
         if step["task_id"]:
             if step["task_status"] in ("failed", "cancelled"):
@@ -531,9 +643,9 @@ def _run_status(mode, steps):
     if mode == "parallel":
         return ("completed" if all(s["task_status"] == "completed" for s in steps)
                 else "failed")
-    # review / commander: the closer's outcome is the run outcome.
-    # relay: every link completed (a failed link leaves later steps
-    # undispatched, so all-terminal already implies all completed).
+    # review / commander / review_flow: the closer's outcome is the
+    # run outcome. relay: every link completed (a failed link leaves
+    # later steps undispatched, so all-terminal implies completed).
     last = steps[-1]["task_status"]
     return "completed" if last == "completed" else "failed"
 
@@ -621,6 +733,16 @@ def _dispatch_body(chat, run, step, steps):
     ]
     if step.get("instruction"):
         lines.append(f"Your assignment: {step['instruction']}")
+    if run["mode"] == "review_flow":
+        lines.append(
+            f"Review-flow stage: {step['role']} "
+            "(draft -> review -> finalize; finalize runs only after "
+            "a completed review)")
+    if step.get("card_id"):
+        lines.append(
+            f"Fleet task card: {step['card_id']} "
+            f"(lease {step.get('lease_minutes')} min; claim it, "
+            "deliver with attempt number, reviewer accepts)")
     done = [s for s in steps if s["task_id"] and s["step_index"] != step["step_index"]]
     if done:
         outcomes = _step_outcomes(done)
@@ -706,7 +828,7 @@ def _reconcile(tenant_id, chat, run, auth):
         for index in due:
             step = view["steps"][index]
             relayed_from = None
-            if run["mode"] == "relay" and index > 0:
+            if run["mode"] in ("relay", "review_flow") and index > 0:
                 relayed_from = view["steps"][index - 1]["task_id"]
             try:
                 budget_service.check_allowed_or_raise(
@@ -784,8 +906,9 @@ def _reconcile(tenant_id, chat, run, auth):
                 s["dispatch_blocked"] = run["failure_reason"]
     if run["status"] == "running":
         status = _run_status(run["mode"], view["steps"])
-        # Relay with a failed link: later steps stay pending forever.
-        if run["mode"] == "relay" and any(
+        # Relay/review_flow with a failed link: later steps (incl.
+        # finalize) stay pending forever and never dispatch.
+        if run["mode"] in ("relay", "review_flow") and any(
                 s["task_status"] in ("failed", "cancelled")
                 for s in view["steps"]):
             status = "failed"

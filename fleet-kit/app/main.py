@@ -177,8 +177,10 @@ Endpoints (all except /health require X-API-Key; /ops/* take the operator key):
                                               falls back to full sync
   POST /group-chats/{id}/collab-runs          collaboration run: parallel | review
                                               (executors + lead reviewer closes) |
-                                              relay (A2A chain) | commander (assignments
-                                              + commander closes); idempotent on key
+                                              relay (A2A chain) | commander (six-field
+                                              card assignments + commander closes) |
+                                              review_flow (draft/review/finalize gate);
+                                              idempotent on key
   GET  /group-chats/{id}/collab-runs          runs (reconcile-on-read progression)
   GET  /group-chats/{id}/collab-runs/{run_id} one run (reconciles; dispatches due steps)
   POST /group-chats/{id}/collab-runs/{run_id}/advance  explicit reconcile (idempotent)
@@ -4321,9 +4323,9 @@ class GroupHandoffIn(BaseModel):
     client_idempotency_key: str = Field(pattern=GROUP_KEY_PATTERN)
 
 
-def _group_call(fn, *args):
+def _group_call(fn, *args, **kwargs):
     try:
-        return fn(*args)
+        return fn(*args, **kwargs)
     except group_chat_service.GroupChatNotFound:
         raise HTTPException(status_code=404, detail="group chat not found")
     except group_chat_service.GroupChatConflict as e:
@@ -4558,6 +4560,12 @@ class GroupContextSyncIn(BaseModel):
 class GroupCollabAssignmentIn(BaseModel):
     agent_id: str = Field(min_length=1)
     instruction: str | None = None
+    # Commander template: six-field card + lease, and the structured
+    # action for the guard. Deliberately untyped so malformed shapes
+    # reach the service validators (400 with the missing field named)
+    # instead of a bare 422.
+    card: object = None
+    action: object = None
 
 
 class GroupCollabRunIn(BaseModel):
@@ -4568,6 +4576,9 @@ class GroupCollabRunIn(BaseModel):
     chain: list[str] | None = None
     commander: str | None = None
     assignments: list[GroupCollabAssignmentIn] | None = None
+    drafter: str | None = None
+    reviewer: str | None = None
+    finalizer: str | None = None
     client_idempotency_key: str = Field(pattern=GROUP_KEY_PATTERN)
 
 
@@ -4629,7 +4640,9 @@ def create_group_collab_run(chat_id: str, body: GroupCollabRunIn,
         body.mode, body.goal, body.participants, body.lead_reviewer,
         body.chain, body.commander,
         [a.model_dump() for a in body.assignments] if body.assignments else None,
-        body.client_idempotency_key, auth)
+        body.client_idempotency_key, auth,
+        drafter=body.drafter, reviewer=body.reviewer,
+        finalizer=body.finalizer)
     _collab_wake(chat_id, body.goal, dispatched, auth)
     return {**view, "stored": stored, "newly_dispatched": dispatched}
 
