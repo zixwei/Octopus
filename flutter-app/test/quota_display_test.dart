@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:octopus/core/l10n.dart';
@@ -12,8 +14,7 @@ void main() {
   setUp(() => appLanguage.value = 'zh-CN');
   tearDown(() => appLanguage.value = 'zh-CN');
 
-  Map<String, dynamic> snap(Map<String, dynamic> over) =>
-      <String, dynamic>{
+  Map<String, dynamic> snap(Map<String, dynamic> over) => <String, dynamic>{
         'agent_id': 'xuse',
         'account_ref': 'acct-a',
         'provider': 'manus',
@@ -44,8 +45,8 @@ void main() {
       expect(v.percentText, '40%');
       expect(v.amountText, '400/1000 credits');
       expect(v.resetText(now: now), '2天0小时后重置');
-      expect(v.compactLine(now: now),
-          contains('acct-a · 40% · 400/1000 credits'));
+      expect(
+          v.compactLine(now: now), contains('acct-a · 40% · 400/1000 credits'));
       expect(v.compactLine(now: now), contains('来源 official-api'));
     });
 
@@ -77,11 +78,10 @@ void main() {
     });
 
     test('reset 缺失/不可解析未知, 已过明示', () {
-      expect(one(<String, dynamic>{'reset_at': null}).resetText(now: now),
-          '未知');
       expect(
-          one(<String, dynamic>{'reset_at': 'not-a-time'})
-              .resetText(now: now),
+          one(<String, dynamic>{'reset_at': null}).resetText(now: now), '未知');
+      expect(
+          one(<String, dynamic>{'reset_at': 'not-a-time'}).resetText(now: now),
           '未知');
       expect(
           one(<String, dynamic>{'reset_at': '2026-12-18T02:00:00Z'})
@@ -139,16 +139,14 @@ void main() {
     });
 
     test('stale 即使带数字也清掉 (旧 Hub/直连数据防误导)', () {
-      final QuotaSnapshotView v =
-          one(<String, dynamic>{'status': 'stale'});
+      final QuotaSnapshotView v = one(<String, dynamic>{'status': 'stale'});
       expect(v.ratio, isNull);
       expect(v.remaining, isNull);
       expect(v.amountText, '未知');
     });
 
     test('degraded=true 不显数字', () {
-      final QuotaSnapshotView v =
-          one(<String, dynamic>{'degraded': true});
+      final QuotaSnapshotView v = one(<String, dynamic>{'degraded': true});
       expect(v.status, QuotaDisplayStatus.degraded);
       expect(v.percentText, '未知');
       expect(v.amountText, '未知');
@@ -163,8 +161,7 @@ void main() {
 
     test('unknown/空/未知状态词不猜新鲜', () {
       for (final String s in <String>['unknown', '', 'weird', 'FRESH ']) {
-        final QuotaSnapshotView v =
-            one(<String, dynamic>{'status': s});
+        final QuotaSnapshotView v = one(<String, dynamic>{'status': s});
         if (s == 'FRESH ') {
           expect(v.status, QuotaDisplayStatus.fresh, reason: s);
         } else {
@@ -186,17 +183,14 @@ void main() {
     });
 
     test('ratio 与 remaining/limit 差 >0.01 降级, 容差内照显', () {
-      expect(
-          one(<String, dynamic>{'remaining_ratio': 0.9}).status,
+      expect(one(<String, dynamic>{'remaining_ratio': 0.9}).status,
           QuotaDisplayStatus.degraded);
-      expect(
-          one(<String, dynamic>{'remaining_ratio': 0.405}).status,
+      expect(one(<String, dynamic>{'remaining_ratio': 0.405}).status,
           QuotaDisplayStatus.fresh);
     });
 
     test('exhausted 但 remaining>0 矛盾降级', () {
-      final QuotaSnapshotView v =
-          one(<String, dynamic>{'status': 'exhausted'});
+      final QuotaSnapshotView v = one(<String, dynamic>{'status': 'exhausted'});
       expect(v.status, QuotaDisplayStatus.degraded);
     });
 
@@ -245,8 +239,7 @@ void main() {
       expect(views.length, 3);
       expect(views.map((QuotaSnapshotView v) => v.accountRef).toList(),
           <String>['acct-c', 'acct-a', 'acct-b']);
-      final Map<String, List<QuotaSnapshotView>> byAgent =
-          quotaByAgent(views);
+      final Map<String, List<QuotaSnapshotView>> byAgent = quotaByAgent(views);
       expect(byAgent['xuse']!.length, 2);
       // 无合并行: 每行金额仍是单账号 400/1000, 不是 800/2000。
       for (final QuotaSnapshotView v in byAgent['xuse']!) {
@@ -259,9 +252,7 @@ void main() {
       expect(parseQuotaSnapshots('x'), isEmpty);
       expect(parseQuotaSnapshots(<String, dynamic>{}), isEmpty);
       expect(
-          parseQuotaSnapshots(
-              <String, dynamic>{'snapshots': 'nope'}),
-          isEmpty);
+          parseQuotaSnapshots(<String, dynamic>{'snapshots': 'nope'}), isEmpty);
       expect(
           parseQuotaSnapshots(<String, dynamic>{
             'snapshots': <dynamic>[42, 'x', null],
@@ -295,8 +286,18 @@ void main() {
   group('wuse #331 FAIL 返修矩阵 B1/B2', () {
     test('B1.1 degraded 非 bool 真值形状全降级', () {
       for (final Object? d in <Object?>[
-        'true', 'TRUE', 'yes', '1', 1, 2, <dynamic>[], <String, dynamic>{},
-        'no', 'off', '0.0', true,
+        'true',
+        'TRUE',
+        'yes',
+        '1',
+        1,
+        2,
+        <dynamic>[],
+        <String, dynamic>{},
+        'no',
+        'off',
+        '0.0',
+        true,
       ]) {
         final QuotaSnapshotView v = one(<String, dynamic>{'degraded': d});
         expect(v.status, QuotaDisplayStatus.degraded, reason: '$d');
@@ -307,7 +308,16 @@ void main() {
 
     test('B1.1 degraded 未降级合法基线保持 fresh', () {
       for (final Object? d in <Object?>[
-        false, 'false', 'False', ' FALSE ', 0, 0.0, '0', null, '', '  ',
+        false,
+        'false',
+        'False',
+        ' FALSE ',
+        0,
+        0.0,
+        '0',
+        null,
+        '',
+        '  ',
       ]) {
         final QuotaSnapshotView v = one(<String, dynamic>{'degraded': d});
         expect(v.status, QuotaDisplayStatus.fresh, reason: '$d');
@@ -325,12 +335,17 @@ void main() {
 
     test('B1.1/M2 error 规范化: false/null/空白无错误, 其余降级', () {
       for (final Object? e in <Object?>[false, null, '', '   ']) {
-        expect(one(<String, dynamic>{'error': e}).status,
-            QuotaDisplayStatus.fresh,
+        expect(
+            one(<String, dynamic>{'error': e}).status, QuotaDisplayStatus.fresh,
             reason: '$e');
       }
       for (final Object? e in <Object?>[
-        0, 'false', 'boom', <dynamic>[], <String, dynamic>{}, true,
+        0,
+        'false',
+        'boom',
+        <dynamic>[],
+        <String, dynamic>{},
+        true,
       ]) {
         final QuotaSnapshotView v = one(<String, dynamic>{'error': e});
         expect(v.status, QuotaDisplayStatus.degraded, reason: '$e');
@@ -388,8 +403,7 @@ void main() {
         final QuotaSnapshotView v = one(<String, dynamic>{field: value});
         expect(v.status, QuotaDisplayStatus.degraded, reason: field);
         expect(v.amountText, '未知', reason: field);
-        expect(v.compactLine(now: now), isNot(contains('400')),
-            reason: field);
+        expect(v.compactLine(now: now), isNot(contains('400')), reason: field);
       });
       // 合法文本基线不降级。
       expect(one(<String, dynamic>{}).status, QuotaDisplayStatus.fresh);
@@ -398,8 +412,7 @@ void main() {
     test('B2.1 状态金额派生 (a)-(e) + 兄弟变体', () {
       // (a) fresh+remaining=0 -> exhausted。
       expect(
-          one(<String, dynamic>{'remaining': 0, 'remaining_ratio': 0.0})
-              .status,
+          one(<String, dynamic>{'remaining': 0, 'remaining_ratio': 0.0}).status,
           QuotaDisplayStatus.exhausted);
       // (b) fresh 无 ratio/remaining -> unknown 不显标签数字。
       final QuotaSnapshotView b = one(<String, dynamic>{
@@ -475,8 +488,7 @@ void main() {
         'remaining_ratio': 1.0,
       });
       expect(edge.status, QuotaDisplayStatus.fresh);
-      expect(edge.amountText,
-          '1000000000000000/1000000000000000 credits');
+      expect(edge.amountText, '1000000000000000/1000000000000000 credits');
       for (final Object amt in <Object>[
         1000000000000001,
         1e16,
@@ -513,8 +525,7 @@ void main() {
         '1234567890' * 4,
         '550e8400-e29b-41d4-a716-446655440000',
       ]) {
-        final QuotaSnapshotView v =
-            one(<String, dynamic>{'account_ref': ref});
+        final QuotaSnapshotView v = one(<String, dynamic>{'account_ref': ref});
         expect(v.status, QuotaDisplayStatus.fresh, reason: ref);
         expect(v.accountText, ref, reason: ref);
       }
@@ -566,8 +577,18 @@ void main() {
 
     test('B3.2 AWS 12 前缀连写/分组/拆分全降级, 描述基线照显', () {
       const List<String> prefixes = <String>[
-        'ABIA', 'ACCA', 'AGPA', 'AIDA', 'AIPA', 'AKIA',
-        'ANPA', 'ANVA', 'APKA', 'AROA', 'ASCA', 'ASIA',
+        'ABIA',
+        'ACCA',
+        'AGPA',
+        'AIDA',
+        'AIPA',
+        'AKIA',
+        'ANPA',
+        'ANVA',
+        'APKA',
+        'AROA',
+        'ASCA',
+        'ASIA',
       ];
       for (final String p in prefixes) {
         for (final String value in <String>[
@@ -588,8 +609,7 @@ void main() {
         'ASIA-PACIFIC-REGION-1',
         'AKIA-REGION',
       ]) {
-        final QuotaSnapshotView v =
-            one(<String, dynamic>{'account_ref': ok});
+        final QuotaSnapshotView v = one(<String, dynamic>{'account_ref': ok});
         expect(v.status, QuotaDisplayStatus.fresh, reason: ok);
         expect(v.accountText, ok, reason: ok);
       }
@@ -625,9 +645,7 @@ void main() {
             QuotaDisplayStatus.fresh,
             reason: ok);
       }
-      expect(
-          one(<String, dynamic>{'source': 'Bearer abcdefghijklmnop'})
-              .status,
+      expect(one(<String, dynamic>{'source': 'Bearer abcdefghijklmnop'}).status,
           QuotaDisplayStatus.degraded);
     });
 
@@ -639,12 +657,286 @@ void main() {
     });
   });
 
+  group('wuse #331 attempt3 FAIL 返修矩阵 B4', () {
+    // 生成式交叉: 折叠族 x 强形 x 字段; novel hold-out 为清单
+    // 未具名的同族兄弟 (fraktur/double-struck/方框字/修饰大写/
+    // 拉丁扩展附加/实体数学形/UTF-8 百分号数学形/双层 base64)。
+    test('B4.3 折叠族 x 强形 x 字段生成式全降级', () {
+      String math(int base, String ascii) => String.fromCharCodes(ascii.runes
+          .map((int r) => base + (r >= 0x61 ? 26 + r - 0x61 : r - 0x41)));
+      final Map<String, String> folds = <String, String>{
+        '数学粗体': math(0x1D400, 'sk'),
+        '数学斜体': math(0x1D434, 'sk'),
+        '数学粗斜': math(0x1D468, 'sk'),
+        '数学脚本': math(0x1D49C, 'sk'),
+        '数学粗脚本': math(0x1D4D0, 'sk'),
+        '数学无衬线': math(0x1D5A0, 'sk'),
+        '数学等宽': math(0x1D63C, 'sk'),
+        '圈字': 'ⓢⓚ',
+        '小型大写': 'ꜱᴋ',
+        '修饰字母': 'sᵏ',
+        '重音拉丁': 'śk',
+        '全角': 'ｓｋ',
+        '西里尔': 'ѕk',
+      };
+      int cases = 0;
+      folds.forEach((String family, String prefix) {
+        for (final String field in <String>['account_ref', 'source']) {
+          final String value = '$prefix-1234567890abcdef';
+          final QuotaSnapshotView v = one(<String, dynamic>{field: value});
+          cases++;
+          expect(v.status, QuotaDisplayStatus.degraded,
+              reason: '$family $field $value');
+          expect(v.amountText, '未知', reason: '$family $field');
+        }
+      });
+      // AWS 前缀折叠族交叉 (罗马/圈字/小型大写/Cherokee/数学)。
+      for (final String prefix in <String>[
+        'AKⅠA', // 罗马数字 I
+        'ⒶⓀⒾⒶ', // 圈字大写
+        'AᴋIA', // 小型大写 K (1D0B)
+        'ᎪKIA', // Cherokee Ꭺ
+        math(0x1D400, 'AKIA'),
+        math(0x1D63C, 'AKIA'),
+      ]) {
+        final String value = '${prefix}1234567890ABCDEF';
+        final QuotaSnapshotView v =
+            one(<String, dynamic>{'account_ref': value});
+        cases++;
+        expect(v.status, QuotaDisplayStatus.degraded, reason: value);
+        expect(v.accountText, '[redacted]', reason: value);
+      }
+      // 希腊 β/γ 入体 + 上下标数字入体。
+      for (final String value in <String>[
+        'βearer abcdefghijklmnop',
+        'γk-1234567890abcdef',
+        'AKIA1234567890ABCDE²',
+        'sk-1234567⁸',
+        'sk-1234567ᵃ',
+      ]) {
+        final QuotaSnapshotView v =
+            one(<String, dynamic>{'account_ref': value});
+        cases++;
+        expect(v.status, QuotaDisplayStatus.degraded, reason: value);
+      }
+      // 类别剥离: 标签字/FFF9/天城文 nukta/组合符插入。
+      for (final String value in <String>[
+        'sk\u{E0073}-1234567890abcdef',
+        'sk\u{FFF9}-1234567890abcdef',
+        's\u{093C}k-1234567890abcdef',
+        's\u{034F}k-1234567890abcdef',
+        'pass\u{2060}word: hunter2x',
+      ]) {
+        final QuotaSnapshotView v =
+            one(<String, dynamic>{'account_ref': value});
+        cases++;
+        expect(v.status, QuotaDisplayStatus.degraded, reason: value);
+      }
+      expect(cases, greaterThanOrEqualTo(37));
+    });
+
+    test('B4.3 解码族 + 空白压实 + base64 全降级', () {
+      String b64(String s) => base64Encode(utf8.encode(s));
+      final List<String> values = <String>[
+        '%EF%BD%93%EF%BD%8B-1234567890abcdef', // UTF-8 百分号全角
+        '%D1%95k-1234567890abcdef', // UTF-8 百分号西里尔
+        r'\U00000073k-1234567890abcdef', // \U 八位转义
+        r'\u{1D42C}k-1234567890abcdef', // \u{} 数学形
+        '&#x41BIA1234567890ABCDEF', // 实体边界短 hex
+        '&sopf;&kopf;-1234567890abcdef', // 命名实体数学族
+        '&sscr;&kscr;-1234567890abcdef',
+        '&amp;#115;k-1234567890abcdef', // 双编码实体
+        '%26%23115;k-1234567890abcdef', // 百分号后实体
+        'sk -1234567890abcdef', // 空白压实
+        'sk\t-1234567890abcdef',
+        'ghp_ 1234567890abcdef',
+        's k-1234567890abcdef',
+        b64('sk-1234567890abcdef'),
+        b64('AKIA1234567890ABCDEF'),
+        b64('user:hunter2@db.internal'),
+        b64('password: hunter2x'),
+        b64(b64('sk-1234567890abcdef')), // 双层 base64 hold-out
+      ];
+      for (final String value in values) {
+        final QuotaSnapshotView v =
+            one(<String, dynamic>{'account_ref': value});
+        expect(v.status, QuotaDisplayStatus.degraded, reason: value);
+        expect(v.accountText, '[redacted]', reason: value);
+        expect(v.amountText, '未知', reason: value);
+      }
+    });
+
+    test('B4.3 novel hold-out 同族兄弟全降级', () {
+      String math(int base, String ascii) => String.fromCharCodes(ascii.runes
+          .map((int r) => base + (r >= 0x61 ? 26 + r - 0x61 : r - 0x41)));
+      final List<String> values = <String>[
+        '${math(0x1D504, 'sk')}-1234567890abcdef', // fraktur
+        '${math(0x1D538, 'sk')}-1234567890abcdef', // double-struck
+        '${math(0x1D56C, 'sk')}-1234567890abcdef', // sans bold
+        '🅂🄺-1234567890abcdef', // 负方框大写
+        '🄰🄺🄸🄰1234567890ABCDEF', // 方框大写
+        '⒮⒦-1234567890abcdef', // 括号字母
+        'ᴳᴴᴾ_1234567890abcdef', // 修饰大写
+        'ṡk-1234567890abcdef', // 拉丁扩展附加
+        '&#x1D42C;k-1234567890abcdef', // 数值实体数学形
+        '%F0%9D%90%ACk-1234567890abcdef', // UTF-8 百分号数学形
+        'ᏚK-1234567890abcdef', // Cherokee Ꮪ
+        'p@55w0rd: hunter2x', // 强 leet 绑定
+        '&Sscr;&Kscr;-1234567890abcdef', // 脚本大写实体
+        'p\u{0337}a\u{0337}s\u{0337}s\u{0337}word: hunter2x', // 组合符主体
+        'ᵖᵃˢˢʷᵒʳᵈ: hunter2x', // 修饰辅音主体
+        '&#x73&#x6b-1234567890abcdef', // 无分号实体
+      ];
+      for (final String value in values) {
+        final QuotaSnapshotView v =
+            one(<String, dynamic>{'account_ref': value});
+        expect(v.status, QuotaDisplayStatus.degraded, reason: value);
+        expect(v.accountText, '[redacted]', reason: value);
+      }
+    });
+
+    test('B4.4 绑定层主体 x 语法 x 值形生成式全降级', () {
+      const List<String> subjects = <String>[
+        'password',
+        'passwd',
+        'token',
+        'secret',
+        'api_key',
+        'credential',
+        'bearer',
+        'cookie',
+        'privatekey',
+      ];
+      const List<String> syntaxes = <String>[
+        ': hunter2x',
+        '=hunter2x',
+        ' is Xy9kLm2pQ7',
+        ' abc12345xyz',
+      ];
+      int cases = 0;
+      for (final String subject in subjects) {
+        for (final String syntax in syntaxes) {
+          final String value = '$subject$syntax';
+          final QuotaSnapshotView v =
+              one(<String, dynamic>{'account_ref': value});
+          cases++;
+          expect(v.status, QuotaDisplayStatus.degraded, reason: value);
+          expect(v.accountText, '[redacted]', reason: value);
+          expect(v.amountText, '未知', reason: value);
+        }
+      }
+      for (final String value in <String>[
+        'password: hunter2x',
+        'token: abc12345xyz',
+        'secret is Xy9kLm2pQ7',
+        'passwd=hunter2x',
+        'api_key: Zx9Qw8Er7Ty6',
+        'credential: hunter2x',
+        'token => banana',
+        '{"password": "banana"}',
+        'api key: Zx9Qw8Er7Ty6',
+        'pass word is hunter2x',
+        'secret code is abc123',
+        'token value abc123',
+        'my-token-abc123',
+        'secret-12345678',
+        'password123',
+        'pin: 1234',
+        'p@ssw0rd: hunter2x',
+        'p4ssword=hunter2',
+      ]) {
+        final QuotaSnapshotView v = one(<String, dynamic>{'source': value});
+        cases++;
+        expect(v.status, QuotaDisplayStatus.degraded, reason: value);
+      }
+      expect(cases, greaterThanOrEqualTo(54));
+    });
+
+    test('B4.5 Bearer 描述性复合词照显, 真令牌尾巴降级', () {
+      for (final String ok in <String>[
+        'Bearer <redacted>',
+        'Bearer token required',
+        'bearer authentication news',
+        'Bearer credentials-manager',
+      ]) {
+        final QuotaSnapshotView v = one(<String, dynamic>{'source': ok});
+        expect(v.status, QuotaDisplayStatus.fresh, reason: ok);
+        expect(v.sourceText, ok, reason: ok);
+      }
+      for (final String bad in <String>[
+        'Bearer abcdefghijklmnop',
+        'bearer Zx9Qw8Er7Ty6',
+        'Bearer: hunter2x',
+      ]) {
+        expect(one(<String, dynamic>{'source': bad}).status,
+            QuotaDisplayStatus.degraded,
+            reason: bad);
+      }
+    });
+
+    test('B4 合法基线零误拦 (含数学字母/base64 散文/实体文本)', () {
+      String b64(String s) => base64Encode(utf8.encode(s));
+      final List<String> legal = <String>[
+        'password policy',
+        'the password is banana',
+        'secret window',
+        'tokenizer',
+        'tokenizer123',
+        'secretary',
+        'secret-manager',
+        'token count is 42',
+        'password playbook2',
+        'secret-window-12345678',
+        'monkey-120ms',
+        'auth0-note',
+        'oauth2-provider',
+        'ASIA-PACIFIC',
+        'ASIA-PACIFIC-REGION-1',
+        'user@example.com',
+        '550e8400-e29b-41d4-a716-446655440000',
+        '𝐜𝐫𝐞𝐝𝐢𝐭𝐬',
+        'Ⓒⓡⓔⓓⓘⓣⓢ',
+        'Ⅰ-credits',
+        'acct-ᵃ',
+        '&copy; 2026 credits',
+        b64('hello world secret window'),
+        b64('official api credits'),
+        'official-api',
+        'acct-a',
+        'β-radiation',
+        'A² + B² = C²',
+        'naïve café résumé',
+      ];
+      for (final String value in legal) {
+        final QuotaSnapshotView v =
+            one(<String, dynamic>{'account_ref': value});
+        expect(v.status, QuotaDisplayStatus.fresh, reason: value);
+        expect(v.amountText, '400/1000 credits', reason: value);
+      }
+    });
+
+    test('B4 性能: 200 行现实规模解析不回归', () {
+      final Map<String, dynamic> payload = <String, dynamic>{
+        'snapshots': <dynamic>[
+          for (int i = 0; i < 200; i++)
+            snap(<String, dynamic>{'account_ref': 'acct-$i-official-api'}),
+        ],
+      };
+      final Stopwatch sw = Stopwatch()..start();
+      final List<QuotaSnapshotView> views = parseQuotaSnapshots(payload);
+      sw.stop();
+      expect(views.length, 200);
+      // ignore: avoid_print
+      print('B4 perf 200 rows: ${sw.elapsedMilliseconds}ms');
+      expect(sw.elapsedMilliseconds, lessThan(5000));
+    });
+  });
+
   group('widget', () {
     testWidgets('紧凑行渲染百分比条与一行文案', (WidgetTester tester) async {
       await tester.pumpWidget(MaterialApp(
         home: Scaffold(
-          body: QuotaSnapshotRow(
-              view: one(<String, dynamic>{}), now: now),
+          body: QuotaSnapshotRow(view: one(<String, dynamic>{}), now: now),
         ),
       ));
       expect(find.byType(LinearProgressIndicator), findsOneWidget);
