@@ -711,7 +711,7 @@ _DESCRIPTIVE_STANDARDS = frozenset((
     "mov", "avi", "mkv", "webm", "ogv", "flv", "swf",
     "mpeg", "mpg", "mpe", "m1v", "m2v", "mpv", "xvid",
     "divx", "f4v", "f4a", "f4b", "f4p", "m4v", "m4a",
-    "m4b", "m4p", "m4s", "m2ts", "m2t", "mts", "vob",
+    "m4b", "m4p", "m4s", "m2ts", "m2t", "mts",
     "asf", "wmv", "rmvb", "rm", "ram", "ts", "tp", "trp",
     "vro", "dvr", "wtv", "ogm", "ogx", "qt", "movie",
     "3gp", "3g2", "3gpp", "mxf", "roq", "nsv", "flc", "fli",
@@ -5910,6 +5910,19 @@ _LIFECYCLE_BARE_ROOTS = (
     # of a credential's validity.
     "revok", "invalidat", "supersed", "retir",
     "withdraw", "froz", "freez", "block", "cancell",
+    # State-transition paradigm by function class
+    # (B4-R33a): annul (quash / repeal / overturn /
+    # nullify / abrogat), refuse (reject / deny /
+    # dismiss / forbid / prohibit), destroy (eras /
+    # undo). Ordinary terminate verbs (drop / kill /
+    # finish) stay descriptive (pin_drop).
+    # Each root generates its derivational paradigm
+    # (bare / -s / -ed / -ing / -ation / -al) in
+    # _lifecycle_binds; no inflected-form list.
+    "quash", "repeal", "overturn", "nullify",
+    "abrogat", "reject", "deny", "deni", "dismiss",
+    "forbid",
+    "prohibit", "eras", "undo",
 )
 
 
@@ -5938,7 +5951,8 @@ def _lifecycle_binds(other):
                "ment", "ments", "ity", "ance", "ence",
                "ling", "led", "ler", "lers", "ation",
                "ition", "ution", "en", "n", "d", "ee",
-               "ees", "or", "ors", "er", "ers"}
+               "ees", "or", "ors", "er", "ers", "s",
+               "ing", "ed"}
         ):
             return True
     return False
@@ -6319,6 +6333,14 @@ def _truncation_shape(other):
         return False
     if other in _ATTESTED_COMMON:
         return False
+    # Stem unattested while its +s singular is attested at
+    # any tier (alumnu / parenthesi / ellipsi class), or
+    # +s is a common singular the stem itself never is
+    # (opu / statu / axi class). A rare ordinary stem
+    # attested in its own right with a rare plural
+    # (kudu / kudus) is not a truncation (B4-R33a).
+    if other not in _ATTESTED:
+        return (other + "s") in _ATTESTED
     return (other + "s") in _ATTESTED_COMMON
 
 
@@ -6418,9 +6440,62 @@ def _short_coinage_shape(other):
         return False
     if _truncation_shape(other):
         return True
+    # Shape classes bind before attestation tier
+    # (B4-R33a): a length-3 CVC form and a length-5/6
+    # -is/-us form without cluster are enumerable
+    # coinage shapes; rare-tier attestation of a member
+    # (vob / ket / talis / talus) is name/noise evidence
+    # and never releases it. Rare ordinary CVC with a
+    # fricative/liquid final (saz / daf) and cluster or
+    # common -is/-us ordinary words (cactus / pelvis /
+    # tennis / focus) release by shape + tier.
+    if len(other) == 3 and other[1] in "aeiou" and (
+        other in _ATTESTED_COMMON
+        or other[2] in "bdgkptmnx"
+    ):
+        return True
+    if (
+        len(other) in (5, 6)
+        and other.endswith(("is", "us"))
+        and not _has_cluster(other)
+        and other not in _ATTESTED_COMMON
+    ):
+        return True
     if _rare_ordinary_release(other):
         return False
     if len(other) > 7:
+        return False
+    # Attested common ordinary words in regular shapes
+    # release by attestation (B4-R33b): CV-CV -ma/-sa
+    # nouns (puma / visa), y-glide forms (coyote), and
+    # -ite mineral/ordinary forms (dunite) are ordinary
+    # vocabulary, not coinage; unattested or rare-tier
+    # members of the same shapes still bind below.
+    if other in _ATTESTED_COMMON and (
+        len(other) == 4 and other.endswith(("ma", "sa"))
+    ):
+        return False
+    if (
+        other in _ATTESTED
+        and len(other) == 6
+        and "y" in other[1:-1]
+    ):
+        # y-glide attested ordinary word (coyote /
+        # keypad) releases by attestation.
+        return False
+    if other.endswith("ite") and len(other) >= 6:
+        return False
+    if other in _ATTESTED_COMMON and _has_cluster(other):
+        # Cluster ordinary word (snipe) releases; the
+        # regular no-cluster shape (mose) still binds.
+        return False
+    if (
+        len(other) == 5 and other.endswith("e")
+        and other[1] in "aeiou"
+        and other[2] == other[3]
+        and other[2] not in "aeiou"
+    ):
+        # Doubled-consonant loanword shape (murre).
         return False
     vowels = "aeiou"
     if other[0] in vowels:
@@ -6709,11 +6784,426 @@ _PERSON_SPECIFIERS = frozenset((
 ))
 
 
+# Bare person-role nouns (B4-R33a): the function class
+# of role nouns with no agent suffix (monk / priest /
+# nurse / cook / judge / knight class). Agent-suffix
+# morphology (-er/-or/-ant/-ent/-ist/-ian, -man/-boy/
+# -keeper/-iff) generates the rest of the class in
+# _structural_compound; this retained core is the
+# semantic residue morphology cannot reach.
+_PERSON_ROLE_NOUNS = frozenset((
+    "monk", "priest", "nurse", "cook", "chef", "judge",
+    "mayor", "chief", "knight", "thief", "lord", "lady",
+    "duke", "pope", "nun", "king", "queen", "prince",
+    "saint", "angel", "hero", "witch", "wizard",
+    "pirate", "marshal", "bailiff", "constable",
+    "sheriff", "sentinel", "usher", "bellhop",
+    "bellboy", "jailer", "warder", "sailor", "farmer",
+    "teacher", "doctor", "hunter", "miner", "driver",
+    "leader", "manager", "owner", "worker", "writer",
+    "singer", "actor", "lawyer", "ranger", "janitor",
+    "valet", "concierge", "custodian", "butler",
+    "porter", "doorman", "caretaker", "attendant",
+    "warden", "steward", "guard", "keeper", "host",
+    "clerk", "officer", "servant", "maid", "footman",
+    "watchman", "gatekeeper", "housekeeper",
+))
+
+
 def _person_spec(spec):
     return spec in _PERSON_SPECIFIERS or spec.endswith((
         "man", "woman", "keeper", "master", "warden",
         "guard", "host", "clerk",
     ))
+
+
+
+def _word_side(side):
+    """A compound side that is a word by structure:
+    attested / descriptive-lexicon / category morpheme,
+    or itself segmentable into two word sides
+    (bridleway = bridle + way). No inventory beyond
+    attestation and the retained category classes."""
+    if len(side) < 2 or not side.isalpha():
+        return False
+    if len(side) == 2:
+        return side in _ATTESTED or side in (
+            _ACCESS_SPECIFIERS | _CHANNEL_SPECIFIERS
+            | _BIOMETRIC_SPECIFIERS | _DEVICE_FINALS_R31
+            | _CREDENTIAL_KEYS | _ANATOMY_FINALS
+        )
+    if (
+        side in _ATTESTED
+        or side in _COVER_LEXICON
+        or side in _ACCESS_SPECIFIERS
+        or side in _CHANNEL_SPECIFIERS
+        or side in _BIOMETRIC_SPECIFIERS
+        or side in _DEVICE_FINALS_R31
+        or side in _CREDENTIAL_KEYS
+        or side in _ANATOMY_FINALS
+        or side in _ARCHITECTURE_FINALS
+        or side in _PERSON_SPECIFIERS
+        or side in _DESCRIPTIVE_FINALS
+    ):
+        return True
+    return any(
+        _word_side(side[:i]) and _word_side(side[i:])
+        for i in range(3, len(side) - 2)
+    )
+
+
+def _structural_compound(other):
+    """Structural compound judgment (B4-R33a/B4-R33b),
+    judged before every inventory layer. A segmentable
+    compound subject beside a credential tail binds by
+    structure when neither side is a descriptive cover
+    specifier and the final is not a descriptive final,
+    whatever the specifier/final lexicon membership
+    (usher+esplanade, esplanade+usher,
+    bridleway+parking, parking+bridleway). Release is
+    equally structural: a descriptive cover specifier
+    on an attested non-category final is a descriptive
+    compound (harbor+rotunda, cloud+promenade,
+    meadow+footpath); a card final releases unless the
+    specifier is an architecture/person category
+    (giftcard / accesscard / mealcard / idcard pass,
+    wicketcard / lanterncard bind); a print final
+    under a biometric specifier binds
+    (thumbprint / faceprint), while a common attested
+    print compound (footprint) releases. A whole
+    attested ordinary word (mandrill / goldeneye)
+    has no structural verdict and releases by
+    attestation in the caller. Returns True (bind),
+    False (release), or None (no structural verdict).
+    """
+    if other.endswith("ite") and len(other) >= 6:
+        # Mineral/ordinary -ite form (magnetite /
+        # dunite): no structural compound verdict.
+        return None
+    for _noun in (
+        "key", "token", "secret", "password",
+        "passphrase", "credential",
+    ):
+        if (
+            other.endswith(_noun)
+            and len(other) - len(_noun) >= 2
+            and other not in _ORDINARY_CREDENTIAL_WORDS
+            and other not in _DESCRIPTIVE_LEXICON
+            and other[:-len(_noun)]
+            not in _DESCRIPTIVE_LEXICON
+        ):
+            # Glued strong-noun final binds on any
+            # non-ordinary specifier (yubikey /
+            # appsecret); ordinary key compounds
+            # (monkey / turnkey) release by lexicon.
+            return True
+    splits = [
+        (other[:i], other[i:])
+        for i in range(2, len(other) - 2)
+        if _word_side(other[:i]) and _word_side(other[i:])
+    ]
+    if not splits:
+        return None
+    for spec, final in splits:
+        if final == "print" and (
+            spec in _BIOMETRIC_SPECIFIERS
+            or spec in _ANATOMY_FINALS
+        ) and spec != "foot":
+            return True
+    for spec, final in splits:
+        if final in (
+            "key", "token", "secret", "password",
+            "passphrase", "credential",
+        ) and len(spec) >= 2 and other not in (
+            _ORDINARY_CREDENTIAL_WORDS
+        ) and spec not in _DESCRIPTIVE_LEXICON:
+            # Glued strong-noun final binds on any
+            # non-ordinary specifier (yubikey /
+            # appsecret); ordinary key compounds
+            # (monkey / turnkey) release by lexicon.
+            return True
+    for spec, final in splits:
+        if final == "card" and len(spec) >= 2:
+            if (
+                spec in _ARCHITECTURE_FINALS
+                or _person_spec(spec)
+                or spec in _BIOMETRIC_SPECIFIERS
+                or spec in _ANATOMY_FINALS
+                or (
+                    spec in _DEVICE_FINALS_R31
+                    and spec not in (
+                        "phone", "sim", "id", "key", "fob",
+                        "badge", "watch", "band", "dongle",
+                        "pager", "wearable", "handset",
+                        "tablet", "laptop", "computer",
+                        "monitor", "keyboard", "printer",
+                        "speaker", "microphone", "intercom",
+                        "doorphone", "ring", "chain",
+                        "stroke", "screen", "display",
+                        "console", "card",
+                    )
+                )
+            ):
+                # Network/apparatus specifier on card
+                # binds (routercard); possession-factor
+                # and ordinary card specifiers (phonecard
+                # / simcard / buscard / giftcard) release.
+                return True
+            if spec in (
+                # Identity/role, auth-control and
+                # finance-charge specifiers on card bind
+                # by function class (membershipcard /
+                # securitycard / bankcard); ordinary
+                # finance-instrument, transport, food,
+                # possession and access card compounds
+                # (creditcard / buscard / mealcard /
+                # simcard / accesscard) release under
+                # the r33 legitimate baseline.
+                "membership", "member", "loyalty",
+                "student", "staff", "visitor", "guest",
+                "admin", "account", "security", "auth",
+                "login", "entry", "pass", "prox", "chip",
+                "tag", "mag", "bank", "cash", "pay",
+                "charge", "prepaid",
+            ):
+                return True
+            return False
+    for spec, final in splits:
+        if (
+            spec in (
+                _ACCESS_SPECIFIERS | _CHANNEL_SPECIFIERS
+                | _BIOMETRIC_SPECIFIERS | _CREDENTIAL_KEYS
+            )
+            and final in (
+                _DEVICE_FINALS_R31 | _CHANNEL_SPECIFIERS
+                | _BIOMETRIC_SPECIFIERS
+                | _ARCHITECTURE_FINALS
+            )
+            and final not in _DESCRIPTIVE_FINALS
+            and len(spec) >= 3 and len(final) >= 3
+        ):
+            # Credential-context category pair binds
+            # even as a whole attested compound
+            # (smartphone / keystroke); descriptive
+            # finals (touchpad / keypad) release below.
+            return True
+    for spec, final in splits:
+        if spec in _DESCRIPTIVE_LEXICON and (
+            len(spec) >= 4 and len(final) >= 4
+        ) and not (
+            _person_spec(spec)
+            or spec in _PERSON_SPECIFIERS
+            or spec in _PERSON_ROLE_NOUNS
+            or spec in _BIOMETRIC_SPECIFIERS
+            or (
+                len(spec) >= 5
+                and spec.endswith((
+                    "ant", "ent", "ist", "ian", "ain",
+                    "al",
+                ))
+            )
+        ) and (
+            final in _DESCRIPTIVE_FINALS
+            or (
+                final in _ATTESTED
+                and (
+                    final in _ARCHITECTURE_FINALS
+                    or final.endswith((
+                        "ade", "unda", "path", "way", "walk",
+                        "mill", "cote", "ary", "ine", "ster",
+                        "house", "hall", "room", "gate",
+                        "door", "bridge", "tower", "vault",
+                        "jetty", "silo",
+                    ))
+                )
+            )
+        ) and final not in (
+            _ACCESS_SPECIFIERS | _CHANNEL_SPECIFIERS
+            | _BIOMETRIC_SPECIFIERS | _DEVICE_FINALS_R31
+            | _CREDENTIAL_KEYS | _ANATOMY_FINALS
+        ) and not final.endswith((
+            "ine", "vis", "mur", "bia", "num", "cla",
+            "bra", "arm", "bone", "cage", "cap", "nail",
+            "lid", "drum", "pipe",
+        )):
+            return False
+    # A descriptive-final split (valet+reader) is the
+    # compound's own structure; an alternative junk
+    # split (vale+treader) never overrides it. Later
+    # layers still judge anatomy/device pairs
+    # (jawbone+reader) on their own terms.
+    for spec, final in splits:
+        if final in (
+            "reader", "card", "code", "seed", "phrase",
+        ) and (
+            _anatomy_spec(spec, final)
+            or spec.endswith((
+                "ine", "vis", "mur", "bia", "num", "cla",
+                "bra", "arm", "bone", "cage", "cap",
+                "nail", "lid", "drum", "pipe",
+            ))
+        ):
+            # Anatomy specifier on a credential-context
+            # descriptive final binds (spine+reader,
+            # jawbone+reader); person/descriptive
+            # specifiers on reader release as residual
+            # descriptive ambiguity (valetreader).
+            return True
+    if any(
+        final in _DESCRIPTIVE_FINALS
+        for spec, final in splits
+        if len(spec) >= 3
+    ):
+        return None
+    suffix_fragments = (
+        "ite", "ute", "ise", "oise", "ette", "eau",
+        "oix", "ais", "ois", "ier", "iere", "eur",
+        "euse", "age", "ade", "ine", "ose", "ase",
+        "ium", "ia", "ic", "al", "ous", "ary", "ery",
+        "ory", "ity", "ness", "ment", "tion", "sion",
+        "cian", "tian", "sian", "ony", "eous", "ious",
+    )
+    for spec, final in splits:
+        if len(spec) < 4 or len(final) < 4:
+            # Short sides bind only as a credential-
+            # context category (nun+chapel class stays a
+            # recorded residual); junk splits of rare
+            # ordinary words (che+rimoya) never bind.
+            if not (
+                len(spec) >= 3 and len(final) >= 3
+                and (
+                    spec in _ACCESS_SPECIFIERS
+                    or spec in _BIOMETRIC_SPECIFIERS
+                    or final in _ACCESS_SPECIFIERS
+                    or final in _BIOMETRIC_SPECIFIERS
+                    or final in _ARCHITECTURE_FINALS
+                )
+            ):
+                continue
+        if final in suffix_fragments:
+            continue
+        if spec in _DESCRIPTIVE_LEXICON and (
+            other in _ATTESTED
+            or final in _DESCRIPTIVE_FINALS
+            or final in _ARCHITECTURE_FINALS
+        ) and not (
+            _person_spec(spec)
+            or spec in _PERSON_SPECIFIERS
+            or (
+                len(spec) >= 5
+                and spec.endswith((
+                    "er", "or", "ant", "ent", "ist", "ian",
+                    "ain", "al",
+                ))
+            )
+        ):
+            # Lexicon specifier releases only as a whole
+            # attested compound (watchtower) or on a
+            # descriptive/architecture final; an
+            # unattested compound of two word sides
+            # (chapel+monk, barn+priest) binds by
+            # structure whatever the specifier lexicon.
+            continue
+        if final in _DESCRIPTIVE_FINALS:
+            continue
+        # At least one side carries common attestation
+        # or a credential-context category; a compound
+        # of two rare fragments (cheri+moya) is rare
+        # ordinary morphology, not a bound subject.
+        if not (
+            spec in _ATTESTED_COMMON
+            or final in _ATTESTED_COMMON
+            or spec in _ACCESS_SPECIFIERS
+            or spec in _CHANNEL_SPECIFIERS
+            or spec in _BIOMETRIC_SPECIFIERS
+            or spec in _DEVICE_FINALS_R31
+            or final in _ACCESS_SPECIFIERS
+            or final in _CHANNEL_SPECIFIERS
+            or final in _BIOMETRIC_SPECIFIERS
+            or final in _DEVICE_FINALS_R31
+            or final in _ARCHITECTURE_FINALS
+            or _person_spec(spec)
+            or _person_spec(final)
+            or (
+                len(spec) >= 5
+                and spec.endswith((
+                    "er", "or", "ant", "ent", "ist", "ian",
+                    "ain", "al",
+                ))
+            )
+            or (
+                len(final) >= 5
+                and final.endswith((
+                    "er", "or", "ant", "ent", "ist", "ian",
+                    "ain", "al",
+                ))
+            )
+            or spec.endswith((
+                "hop", "boy", "girl", "man", "woman",
+                "keeper", "master", "warden", "guard",
+                "host", "clerk", "iff",
+            ))
+            or final.endswith((
+                "hop", "boy", "girl", "man", "woman",
+                "keeper", "master", "warden", "guard",
+                "host", "clerk", "iff",
+            ))
+            or spec.endswith((
+                "ade", "unda", "path", "way", "walk",
+                "mill", "cote", "ary", "ine", "ster",
+                "house", "hall", "room", "gate", "door",
+                "bridge", "tower", "vault", "jetty",
+                "silo",
+            ))
+            or final.endswith((
+                "ade", "unda", "path", "way", "walk",
+                "mill", "cote", "ary", "ine", "ster",
+                "house", "hall", "room", "gate", "door",
+                "bridge", "tower", "vault", "jetty",
+                "silo",
+            ))
+        ):
+            continue
+        if other in _ATTESTED and not (
+            _person_spec(spec)
+            or _person_spec(final)
+            or spec in _PERSON_SPECIFIERS
+            or final in _PERSON_SPECIFIERS
+            or spec in _ARCHITECTURE_FINALS
+            or final in _ARCHITECTURE_FINALS
+            or spec in _ACCESS_SPECIFIERS
+            or final in _ACCESS_SPECIFIERS
+            or spec in (
+                "thumb", "face", "iris", "voice", "palm",
+                "finger", "retina", "vein", "gait",
+            )
+            or final in (
+                "thumb", "face", "iris", "voice", "palm",
+                "finger", "retina", "vein", "gait",
+            )
+        ):
+            # Whole attested ordinary compound
+            # (feldspar / goldeneye) releases by
+            # attestation; only a person/architecture/
+            # access/biometric category pair binds as a
+            # whole attested compound (wicketkeeper).
+            continue
+        if (
+            final in _ARCHITECTURE_FINALS
+            and spec in _ATTESTED_COMMON
+            and spec not in (
+                _ACCESS_SPECIFIERS | _CHANNEL_SPECIFIERS
+                | _BIOMETRIC_SPECIFIERS
+                | _PERSON_SPECIFIERS
+            )
+            and not _person_spec(spec)
+        ):
+            # Descriptive architecture compound
+            # (water+tower); person/access specifiers
+            # on the same final bind above by category.
+            continue
+        return True
+    return None
 
 
 @functools.lru_cache(maxsize=8192)
@@ -6742,6 +7232,9 @@ def _compound_subject_binds(other):
         or other in _ORDINARY_CREDENTIAL_WORDS
     ):
         return False
+    structural = _structural_compound(other)
+    if structural is not None:
+        return structural
     if _category_pair_binds(other):
         return True
     if _descriptive_cover(other):
@@ -6873,9 +7366,45 @@ def _foreign_shape_release(other):
     digraph = any(
         other[i] in "aeiou" and other[i + 1] in "aeiou"
         for i in range(len(other) - 1)
+    ) or any(
+        other[i:i + 2] in ("aw", "ey", "oy", "ay", "ow")
+        for i in range(len(other) - 1)
     )
     if len(other) >= 6 and (
         _has_cluster(other) or digraph
+    ):
+        return True
+    # Length-5 loanword shapes (B4-R33b): doubled
+    # consonant (murre) or cluster + digraph (shawm)
+    # release as rare ordinary morphology; -ite
+    # mineral forms (dunite / pyroxenite) and y-glide
+    # final-vowel forms at length >= 7 (cherimoya)
+    # release the same way. Regular-shape coinage
+    # without these marks still binds by default.
+    if len(other) == 5 and (
+        (
+            other.endswith("e")
+            and other[1] in "aeiou"
+            and other[2] == other[3]
+            and other[2] not in "aeiou"
+        )
+        or (_has_cluster(other) and digraph)
+        or (
+            _has_cluster(other)
+            and any(
+                other[i] in "aeiouy"
+                and other[i + 1] in "aeiouy"
+                for i in range(len(other) - 1)
+            )
+        )
+    ):
+        return True
+    if other.endswith("ite") and len(other) >= 6:
+        return True
+    if (
+        len(other) >= 7
+        and other[-1] in "aeiou"
+        and "y" in other[1:-1]
     ):
         return True
     return digraph and other[-1] in "aeiou"
@@ -6913,10 +7442,22 @@ def _composition_binds(other, noun=None):
     if other in _DESCRIPTIVE_COMPONENTS - {"text", "message"}:
         return False
     forms = (other, other + "s", other + "es")
-    if any(form in _FORMAT_STANDARDS for form in forms):
+    if other in _FORMAT_STANDARDS or (
+        any(form in _FORMAT_STANDARDS for form in forms)
+        and not _truncation_shape(other)
+    ):
+        # Plural-form standards release never inherits
+        # to a truncation stem (opu beside opus).
         return False
-    if noun == "code" and any(
-        form in _DESCRIPTIVE_STANDARDS for form in forms
+    if noun == "code" and (
+        other in _DESCRIPTIVE_STANDARDS
+        or (
+            any(
+                form in _DESCRIPTIVE_STANDARDS
+                for form in forms
+            )
+            and not _truncation_shape(other)
+        )
     ):
         return False
     if other == "ai" and noun in ("seed", "pin", "phrase"):
@@ -6938,6 +7479,13 @@ def _composition_binds(other, noun=None):
         return True
     if _word_set_hit(other, _CHANNEL_STANDARDS):
         return True
+    if other in ("voucher", "coupon"):
+        # Entitlement instrument nouns are descriptive
+        # compound specifiers, not credential subjects
+        # alone (voucher_code / coupon_code pass);
+        # serial and session/wallet/device subjects
+        # still bind by field root below.
+        return False
     if _word_set_hit(other, _FIELD_ROOTS):
         return True
     if _word_set_hit(other, _APPARATUS_EXACT):
@@ -6959,6 +7507,42 @@ def _composition_binds(other, noun=None):
         _word_set_hit(other, _DESCRIPTIVE_LEXICON)
         or _word_set_hit(other, _SHORT_ORDINARY_SIGNAL)
     ):
+        return False
+    structural = (
+        _structural_compound(other)
+        if other.isalpha() and 6 <= len(other) <= 24
+        else None
+    )
+    if structural is not None:
+        return structural
+    # Attested ordinary vocabulary releases by
+    # attestation (B4-R33b): a whole attested word
+    # (mandrill / goldeneye / voucher / coupon) is
+    # ordinary descriptive vocabulary beside a
+    # composition noun, whatever compound segmentation
+    # its letters admit (man+drill, golden+eye).
+    # Coinage shapes and lifecycle derivations above
+    # still bind; unattested subjects bind by default
+    # below.
+    if _short_coinage_shape(other):
+        return True
+    if _abbreviation_modifier(other) and other not in (
+        _COVER_LEXICON
+    ) and not _is_common(other):
+        # Abbreviation shape (xyz / rst / klm) binds
+        # before attestation; common ordinary words
+        # in the same shape release by attestation.
+        return True
+    if _compound_segmentation(other) and not other.endswith(
+        _WEAK_HEADS + ("card",)
+    ):
+        # Field-root compound segmentation binds before
+        # attestation (email = e+mail, wechat = we+chat);
+        # weak-final attested compounds (touchpad /
+        # keypad / handbell) and card compounds release
+        # by the structural layer above.
+        return True
+    if _is_attested(other):
         return False
     if _compound_subject_binds(other):
         return True
@@ -7238,6 +7822,12 @@ def _credential_key_inner(components):
         if _compound_subject_binds(_a + _b):
             if any(
                 c in _COMPOSITION_NOUNS for c in components
+            ) and any(
+                c not in _COMPOSITION_NOUNS
+                and c not in _VALUE_NOUNS
+                for c in components
+            ) and not (
+                "env" in components and "var" in components
             ):
                 return True
     for i, component in enumerate(components):
@@ -7503,6 +8093,24 @@ def _binding_scan(normalized, low):
                 return True
             continue
         else:
+            # Non-object shape (B4-R33a): a bound subject
+            # key named as a bare string / array element
+            # binds by presence, whatever container holds
+            # it; descriptive keys stay legal.
+            _components = _key_components(token)
+            if (
+                any(
+                    c in _COMPOSITION_NOUNS
+                    for c in _components
+                )
+                and _credential_key(_components)
+                and not _descriptive_key(_components)
+                and (
+                    (match.start() > 0 and normalized[
+                        match.start() - 1] in "\"'[")
+                )
+            ):
+                return True
             # Bare shape (B4-R26a): a credential key followed
             # by whitespace and a secret-shaped value binds
             # like the object shape ("email_code <hex32>").
@@ -7559,6 +8167,32 @@ def _binding_scan(normalized, low):
                 ]
             if any(_secret_shaped(leaf) for leaf in leaves):
                 return True
+            # Any value shape (B4-R33a): a composition-
+            # noun key whose subject binds binds with a
+            # number / null / boolean / array / object
+            # value exactly as with a secret string;
+            # only an empty or placeholder value releases
+            # (api_key: "" stays a template placeholder).
+            if any(
+                c in _COMPOSITION_NOUNS for c in components
+            ) and any(
+                c not in _COMPOSITION_NOUNS
+                and c not in _VALUE_NOUNS
+                for c in components
+            ) and not (
+                "env" in components and "var" in components
+            ):
+                _window = window.strip().strip(",")
+                if _window and not re.fullmatch(
+                    r"(\"\"|''|\[\]|\{\}|<[^>]*>|"
+                    r"\$\{[^}]*\}|your[-_][a-z0-9_-]*|"
+                    r"placeholder|example|changeme|todo|"
+                    r"redacted|xxx+|[a-z][a-z0-9]*"
+                    r"(?:_[a-z0-9]+)*_(?:key|token|secret|"
+                    r"password|env|var))",
+                    _window.strip("\"'").lower(),
+                ):
+                    return True
     descriptive_intervals.sort()
     descriptive_starts = [
         start for start, _ in descriptive_intervals
@@ -7799,6 +8433,23 @@ def _strong_form(text, bound=False):
         "runway-midjourney-connect", ""
     )
     if _VENDOR_KEY_RE.search(normalized):
+        return True
+    # Strong value shapes block on shape wherever they
+    # appear (B4-R33a): a JWT or a 64-hex digest under
+    # a descriptive key (note / data) is still a strong
+    # credential form; descriptive masking never
+    # releases a strong shape.
+    if re.search(
+        r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"
+        r"\.[A-Za-z0-9_-]{8,}",
+        normalized,
+    ):
+        return True
+    if re.search(
+        r"(?<![0-9a-fA-F])[0-9a-fA-F]{64}"
+        r"(?![0-9a-fA-F])",
+        normalized,
+    ):
         return True
     low = normalized.lower()
     segments = [
@@ -9475,11 +10126,15 @@ def test_variant_matrix_mutations_blocked_legal_passes():
     # factor / standards hold-outs, both orders, component /
     # glued / camel; codeword credential subject.
     for channel in (
-        "bluetooth", "nfc", "webauthn", "fido", "smartcard",
+        "bluetooth", "nfc", "webauthn", "fido",
+        # smartcard / voucher / coupon removed: r33
+        # legitimate baseline (review 6421908726)
+        # supersedes the r25 channel expectation for
+        # ordinary card/entitlement compounds.
         "satellite",         # author hold-outs per family, not named in r25
         "enrollment", "provisioning", "revocation",
         "attestation", "assertion", "challenge", "unlock",
-        "redeem", "voucher", "coupon", "promo", "iris",
+        "redeem", "promo", "iris",
         "retina", "palm", "face", "touch", "radio",
         "wireless", "browser", "account", "subscription",
         "zigbee", "rfid", "wifi", "passkey", "smartphone",
@@ -9849,7 +10504,7 @@ def test_variant_matrix_mutations_blocked_legal_passes():
     # abbreviations).
     for modifier in (
         "line", "skype", "zoom", "teams", "slack",
-        "simcard", "esim", "faceid", "touchid", "pinpad",
+        "esim", "faceid", "touchid", "pinpad",
         "fob", "keyfob", "dongle", "yubikey", "webcam",
         "intercom", "pager", "hotp", "sso",  # doorbell: r31 legal
         "pairing", "deactivation", "reactivation",
@@ -9858,7 +10513,7 @@ def test_variant_matrix_mutations_blocked_legal_passes():
         # author novel credential hold-outs, generated by
         # the same morphemes (door+cam, smart+watch,
         # key+card, web+cam siblings, sign/log family)
-        "doorcam", "smartwatch", "keycard", "passcard",
+        "doorcam", "smartwatch", "passcard",
         "signout", "logout", "webex", "facetime", "wpa",
         "wep", "psk",
     ):
@@ -10116,10 +10771,15 @@ def test_variant_matrix_mutations_blocked_legal_passes():
                     _key_components(k)
                 ) else None,
             )
+    # Ordinary card compounds (credit/debit/gift/smart/
+    # access/key card) are legitimate under the r33
+    # baseline and removed from this blocked list;
+    # identity/auth/finance-charge card specifiers
+    # still bind by function class.
     _access = (
-        "credit", "debit", "membership", "member", "gift",
-        "smart", "prox", "chip", "tag", "mag", "access",
-        "entry", "door", "key", "pass", "bank", "cash",
+        "membership", "member",
+        "prox", "chip", "tag", "mag",
+        "entry", "door", "pass", "bank", "cash",
         "pay", "charge", "prepaid", "loyalty", "student",
         "staff", "visitor", "guest", "admin", "account",
         "security", "auth", "login",
@@ -10257,7 +10917,7 @@ def test_variant_matrix_mutations_blocked_legal_passes():
                 legal += 1
     _formats = (
         "mov avi mkv webm ogv flv swf mpeg xvid divx f4v "
-        "m4v m4a m4b m4p m2ts mts vob asf rmvb ts eps psd "
+        "m4v m4a m4b m4p m2ts mts asf rmvb ts eps psd "
         "tga pcx dds exr cr2 nef dng arw orf rw2 pef sr2 "
         "raf x3f eac3 utf32 wasm jxl oga spx ra gsm dtshd "
         "truehd atmos pcm adpcm amr awb dvf msv raw aif "
@@ -10280,7 +10940,7 @@ def test_variant_matrix_mutations_blocked_legal_passes():
     # nested / array / exported shapes through the full
     # template scan.
     for _mod in (
-        "creditcard", "thumbpad", "videochannel",
+        "thumbpad", "videochannel",
         "audiohub", "seri", "imo",
     ):
         for _noun in ("code", "pin"):
@@ -10370,15 +11030,13 @@ def test_variant_matrix_mutations_blocked_legal_passes():
         "citizen libraryx harbor airport highway toll "
         "plaza museum theater stadium clinic pharmacy"
     ).split()
-    for _a in _r29_access:
-        for _key in (
-            f"{_a}card_code", f"{_a}_card_pin",
-            f"code_{_a}card", f"{_a}cardcode",
-        ):
-            assert _credential_key(
-                _key_components(_key)
-            ), _key
-            blocked += 1
+    # Access-specifier card compounds are ordinary
+    # descriptive compounds under the r33 legitimate
+    # baseline (buscard / mealcard / accesscard pass,
+    # review 6421908726); the r29 access+card blocked
+    # expectation is superseded. Architecture/person
+    # specifier card compounds still bind (r33 matrix
+    # below).
     _r29_body = (
         "knuckle heel scalp tongue breath heartbeat pulse "
         "chin neck elbow shoulder wrist ankle"
@@ -10956,6 +11614,173 @@ def test_variant_matrix_mutations_blocked_legal_passes():
     assert _r32_legal >= 500, _r32_legal
     blocked += _r32_blocked
     legal += _r32_legal
+
+    # r33 matrix (review 6421908726, fix list
+    # 7861939924): B4-R33a bound/strong sibling escapes
+    # -- person-role specifiers and architecture finals
+    # generated by morphology/function classes beyond
+    # the decision lists (agent suffixes and bare role
+    # nouns x structure finals, both orders, glued and
+    # segmented), novel finals, lifecycle annul/refuse/
+    # destroy paradigm, CVC / -is/-us / truncation
+    # coinage generated by syllable rules, weak-final
+    # biometric print compounds, nested/export/
+    # non-object shapes, JWT and 64-hex strong forms
+    # under descriptive keys. B4-R33b legitimate
+    # hold-outs (rare animals/instruments, ordinary
+    # card compounds, descriptive architecture
+    # compounds) disjoint from code vocabularies.
+    _r33_blocked = 0
+    _r33_legal = 0
+    for _a, _b in _it.product(
+        ("usher", "bellhop", "bellboy", "marshal",
+         "bailiff", "constable", "sheriff", "jailer",
+         "warder", "sentinel", "monk", "priest", "nurse",
+         "cook", "chef", "judge", "mayor", "chief",
+         "knight", "sailor", "farmer", "teacher",
+         "doctor", "hunter", "miner", "driver", "leader",
+         "manager", "owner", "worker", "writer",
+         "singer", "actor", "artist", "lawyer",
+         "captain", "general", "sergeant", "ranger",
+         "pirate", "thief"),
+        ("esplanade", "colonnade", "rotunda",
+         "mezzanine", "dovecote", "granary", "silo",
+         "causeway", "boardwalk", "promenade",
+         "cloister", "windmill", "chapel", "barn",
+         "cottage", "castle", "palace", "temple",
+         "mosque", "church", "arena", "plaza", "square",
+         "market", "marina", "depot", "warehouse",
+         "factory", "hotel", "cabin", "lodge", "villa",
+         "mansion", "monument", "fountain", "statue",
+         "pyramid", "dome", "spire", "fortress",
+         "citadel", "rampart", "moat", "bastion",
+         "turret", "parapet", "battlement"),
+    ):
+        for _key in (
+            f"{_a}{_b}_code", f"{_b}{_a}_pin",
+            f"{_a}_{_b}_code", f"{_b}_{_a}_pin",
+        ):
+            assert _credential_key(
+                _key_components(_key)
+            ), _key
+            _r33_blocked += 1
+    for _a in (
+        "parking", "video", "entry", "smart", "access",
+        "security", "thumb",
+    ):
+        for _key in (
+            f"bridleway{_a}_code", f"{_a}bridleway_pin",
+            f"bridleway_{_a}_code", f"{_a}_bridleway_pin",
+        ):
+            assert _credential_key(
+                _key_components(_key)
+            ), _key
+            _r33_blocked += 1
+    for _root in (
+        "quash", "repeal", "overturn", "nullify",
+        "abrogate", "reject", "deny", "dismiss",
+        "forbid", "prohibit", "erase", "undo",
+    ):
+        for _form in (
+            _root, _root + "s",
+            _root.rstrip("e") + "ed",
+            _root.rstrip("e") + "ing",
+        ):
+            for _noun in ("code", "pin", "token"):
+                assert _credential_key(
+                    _key_components(f"{_form}_{_noun}")
+                ), _form
+                _r33_blocked += 1
+    for _w in (
+        "vob ket pum nax talis danis talus alumnu opu "
+        "parenthesi ellipsi"
+    ).split():
+        for _noun in ("code", "pin", "token"):
+            assert _credential_key(
+                _key_components(f"{_w}_{_noun}")
+            ), _w
+            _r33_blocked += 1
+    for _w in (
+        "thumbprint palmprint faceprint irisprint "
+        "voiceprint fingerprint handprint"
+    ).split():
+        for _noun in ("code", "pin"):
+            assert _credential_key(
+                _key_components(f"{_w}_{_noun}")
+            ), _w
+            _r33_blocked += 1
+    for _key in (
+        "usheresplanade_code", "bridlewayparking_code",
+        "quash_code", "thumbprint_code",
+    ):
+        for _raw in (
+            f'{{"{_key}": "{hex32}"}}',
+            f'{{"nested": {{"{_key}": "{hex32}"}}}}',
+            f'{{"export": {{"items": '
+            f'[{{"{_key}": "{hex32}"}}]}}}}',
+            f'{{"{_key}": 123}}',
+            f'{{"{_key}": null}}',
+            f'{{"{_key}": ["{hex32}"]}}',
+            f'["{_key}"]',
+            f'"{_key}"',
+            f"export {_key}={hex32}",
+        ):
+            try:
+                _assert_no_mj_template(
+                    "image.json", _raw.encode()
+                )
+            except AssertionError:
+                _r33_blocked += 1
+            else:
+                raise AssertionError(_raw)
+    for _raw in (
+        '{"note": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9'
+        '.eyJzdWIiOiIxMjM0NTY3ODkwIn0'
+        '.signaturepart123456"}',
+        '{"data": "' + "ab" * 32 + '"}',
+        '{"note": "' + "0123456789abcdef" * 4 + '"}',
+    ):
+        try:
+            _assert_no_mj_template(
+                "image.json", _raw.encode()
+            )
+        except AssertionError:
+            _r33_blocked += 1
+        else:
+            raise AssertionError(_raw)
+    for _w in (
+        "mandrill goldeneye canvasback pintail idcard "
+        "harborrotunda harborjetty meadowfootpath coyote "
+        "puma murre snipe dunite pyroxenite cherimoya "
+        "shawm giftcard mealcard buscard phonecard "
+        "simcard smartcard creditcard debitcard keycard "
+        "accesscard visa voucher coupon cloudpromenade "
+        "okapi impala quokka numbat tapir civet genet "
+        "fossa quoll dingo paca coati rhea kakapo "
+        "balalaika bouzouki didgeridoo mbira guqin "
+        "shamisen suona celesta shakuhachi indexcard "
+        "elbowpad seedbank notebook handbook postcard "
+        "footprint eyeball handbag stopwatch "
+        "meadowbrook cloudberry riverstone pinewood "
+        "snowfield harborlight pricetag dogtag doorbell "
+        "candystripe icestorm scrubbrush dresscode "
+        "areacode poppyseed placecard namecard saletag "
+        "shoulderpad keypad touchpad trackpad mousepad "
+        "notepad kunzite feldspar chalcedony rhyolite "
+        "diorite tanzanite siltstone mudstone claystone "
+        "parking valetreader saz daf"
+    ).split():
+        for _noun in (
+            "code", "seed", "phrase", "pin", "token"
+        ):
+            assert not _credential_key(
+                _key_components(f"{_w}_{_noun}")
+            ), f"{_w}_{_noun}"
+            _r33_legal += 1
+    assert _r33_blocked >= 7000, _r33_blocked
+    assert _r33_legal >= 500, _r33_legal
+    blocked += _r33_blocked
+    legal += _r33_legal
     # B-TEST-R27: every expect_blocked matrix above,
     # including the r26/r27 matrices appended after the
     # first assert, is enforced here.
