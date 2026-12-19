@@ -474,11 +474,13 @@ from app.routers import adapters as _adapters_router
 from app.routers import costs as _costs_router
 from app.routers import dispatch_score as _dispatch_score_router
 from app.routers import inbox as _inbox_router
+from app.routers import plugins as _plugins_router
 
 app.include_router(_costs_router.router)
 app.include_router(_inbox_router.router)
 app.include_router(_dispatch_score_router.router)
 app.include_router(_adapters_router.router)
+app.include_router(_plugins_router.router)
 from app.routers.costs import _cost_call  # noqa: E402,F401  (fleet deliver path)
 logger = logging.getLogger("agent_fleet_hub")
 
