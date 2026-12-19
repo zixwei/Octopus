@@ -2,7 +2,10 @@
 exhausted blocks, stale/unknown stay neutral and labelled."""
 import json
 import os
+import random
+import string
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -730,3 +733,203 @@ def test_plan_a_stored_shapes_redacted_on_read(client):
     assert body["degraded"] is True and body["degraded_count"] == 2
     refs = {s["account_ref"] for s in body["snapshots"]}
     assert "secret-window-2024" in refs
+
+
+# ---------------------------------------------------------------------------
+# PR #303 r20 B1 repair: generative alpha-value matrices for the
+# value-shape classes (_alpha_value_shaped and friends).  Seeded random
+# alpha values of the opaque-value family (lengths 5-12, lower and
+# internal-capital siblings) and keyboard walks must refuse under every
+# binding form (colon/copula/filler/segment/adjacency); descriptive
+# controls in the same forms must pass; the two sets are disjoint.
+# Hold-out subjects, words and draws appear in neither the implementation
+# nor the main matrices.  Class-based generative rules only - no example
+# strings from the review are special-cased in the implementation.
+# ---------------------------------------------------------------------------
+
+_B1_SUBJECTS = ["password", "token", "secret", "apikey", "credential",
+                "cookie", "passwd", "bearer"]
+_B1_COMPOUND_SUBJECTS = ["api key", "client secret", "access token",
+                         "private key"]
+_B1_WEAK_SUBJECTS = ["auth", "key", "session"]
+_B1_FORMS = {
+    "colon": "{s}: {v}",
+    "copula": "{s} is {v}",
+    "filler": "{s} value {v}",
+    "dash": "{s}-{v}",
+    "adjacency": "{s} {v}",
+}
+_B1_WALKS = ["qwertyuiop", "zxcvbnm", "qazwsxedc", "poiuytrewq", "asdfgh",
+             "hjklpoiuy", "mnbvcxz", "yuiop", "wsedc", "okmijn", "rfvtgb",
+             "qweasdzxc"]
+_B1_WORDS = ["banana", "window", "policy", "manager", "report", "ledger",
+             "schedule", "vault", "store", "rotation", "expiry", "count",
+             "status", "health", "inventory", "notebook", "cookbook",
+             "rulebook", "garden", "recipe", "santa", "ring", "sauce",
+             "required", "expired", "overview", "dashboard", "console",
+             "portal", "calendar", "archive", "profile", "registry",
+             "catalog", "index", "folder", "settings", "backup",
+             "healthcheck", "runbook", "fileserver", "printserver",
+             "datacenter", "review", "healthy", "songbook", "hymnbook",
+             "queue", "quasi", "yacht", "toolbin", "cabinet"]
+_B1_NAMED_VALUES = ["jtdupmne", "hoolsi", "krybovt", "kdxauskjs",
+                    "iduvgjqezn", "eIIQrXSFgJ", "CkaCqn", "qwertyuiop",
+                    "zxcvbnm", "qazwsxedc", "poiuytrewq"]
+
+
+def _b1_alpha_values(seed):
+    """Seeded generative opaque-value family: random alpha strings of
+    lengths 5-12 plus internal-capital siblings of the same draws."""
+    rnd = random.Random(seed)
+    values = []
+    for length in range(5, 13):
+        for _ in range(3):
+            word = "".join(rnd.choice(string.ascii_lowercase)
+                           for _ in range(length))
+            values.append(word)
+            mixed = list(word)
+            pos = rnd.randrange(1, length)
+            mixed[pos] = mixed[pos].upper()
+            values.append("".join(mixed))
+    return values
+
+
+def _b1_blocked_notes():
+    notes = []
+    for value in _b1_alpha_values(0):
+        for subject in _B1_SUBJECTS:
+            for form in _B1_FORMS.values():
+                notes.append(form.format(s=subject, v=value))
+        for subject in _B1_COMPOUND_SUBJECTS:
+            for form in (_B1_FORMS["colon"], _B1_FORMS["dash"]):
+                notes.append(form.format(s=subject, v=value))
+    for walk in _B1_WALKS:
+        for subject in ("password", "token"):
+            for form in _B1_FORMS.values():
+                notes.append(form.format(s=subject, v=walk))
+    return notes
+
+
+def _b1_legal_notes(words, subjects=None, compounds=None):
+    notes = []
+    for word in words:
+        for subject in subjects or _B1_SUBJECTS:
+            for form in _B1_FORMS.values():
+                notes.append(form.format(s=subject, v=word))
+        for subject in _B1_WEAK_SUBJECTS:
+            for form in (_B1_FORMS["copula"], _B1_FORMS["dash"],
+                         _B1_FORMS["colon"]):
+                notes.append(form.format(s=subject, v=word))
+        for subject in (compounds or []):
+            for form in (_B1_FORMS["colon"], _B1_FORMS["dash"]):
+                notes.append(form.format(s=subject, v=word))
+    return notes
+
+
+def test_pr303_r20_named_family_variants_refuse():
+    """Every named r20 B1 variant (144-case family: random alpha
+    opaque values, mixed-case opaque values and keyboard walks under
+    colon/copula/filler/segment/adjacency) must refuse."""
+    refused = []
+    for value in _B1_NAMED_VALUES:
+        for subject in ("password", "token", "api key"):
+            for form in _B1_FORMS.values():
+                note = form.format(s=subject, v=value)
+                assert quota_sync._secret_shaped_value(note), note
+                refused.append(note)
+    assert len(refused) >= 144
+    # Known-limitation controls (descriptive English ambiguity) pass.
+    for note in ("password value banana", "secret code is window",
+                 "password is required", "token: overview"):
+        assert not quota_sync._secret_shaped_value(note), note
+
+
+def test_pr303_r20_generative_blocked_matrix():
+    """Seeded generative alpha values (lengths 5-12, lower/mixed case)
+    x binding forms x credential subjects must refuse; keyboard walks
+    must refuse.  >= 700 cases."""
+    notes = _b1_blocked_notes()
+    assert len(notes) >= 700
+    escaped = [n for n in notes if not quota_sync._secret_shaped_value(n)]
+    assert escaped == [], escaped[:5]
+
+
+def test_pr303_r20_generative_legal_matrix():
+    """Descriptive real-word values in the same forms and subjects must
+    pass.  >= 800 cases."""
+    notes = _b1_legal_notes(_B1_WORDS)
+    assert len(notes) >= 800
+    blocked = [n for n in notes if quota_sync._secret_shaped_value(n)]
+    assert blocked == [], blocked[:5]
+
+
+def test_pr303_r20_generative_matrices_disjoint():
+    """The blocked and legal value sets are disjoint."""
+    blocked_values = set(_b1_alpha_values(0)) | set(_B1_WALKS)
+    assert blocked_values.isdisjoint(set(_B1_WORDS))
+    assert set(_b1_blocked_notes()).isdisjoint(set(_b1_legal_notes(_B1_WORDS)))
+
+
+def test_pr303_r20_holdout_zero_zero():
+    """Hold-out subjects, descriptive words, keyboard walks and fresh
+    seeded draws (seed 20261219) appear in neither the implementation
+    nor the main matrices: 0 escapes (false negatives) and 0 false
+    blocks (false positives)."""
+    subjects = ["passkey", "masterkey", "signingkey", "credentials",
+                "sessionkey", "privatekey"]
+    compounds = ["master key", "signing key", "session token"]
+    words = ["lantern", "puzzle", "canyon", "harvest", "meadow",
+             "beacon", "copper", "fabric", "hollow", "juniper",
+             "kettle", "lumber", "mantle", "nectar", "orchid",
+             "pebble", "quiver", "ripple", "summit", "thicket",
+             "velvet", "walnut", "rabbit", "amber", "bracket",
+             "cinder", "dolphin", "ember", "falcon", "granite",
+             "hazel", "indigo", "jasper", "kernel", "lichen",
+             "magnet", "pencil", "onyx", "pigment", "quill"]
+    walks = ["qweasd", "yhnujm", "tgbyhn", "zaqwsx", "plmokn",
+             "edcrfv", "qazxsw", "rfvtgb", "wsxedcr", "mkoijn",
+             "vfrcde"]
+    held_blocked = []
+    for value in _b1_alpha_values(20261219):
+        for subject in subjects:
+            for form in _B1_FORMS.values():
+                held_blocked.append(form.format(s=subject, v=value))
+        for subject in compounds:
+            for form in (_B1_FORMS["colon"], _B1_FORMS["dash"]):
+                held_blocked.append(form.format(s=subject, v=value))
+    for walk in walks:
+        for subject in ("password", "passkey"):
+            for form in _B1_FORMS.values():
+                held_blocked.append(form.format(s=subject, v=walk))
+    held_legal = _b1_legal_notes(words) + [
+        form.format(s=subject, v=word)
+        for word in words for subject in subjects[:3]
+        for form in _B1_FORMS.values()]
+    escapes = [n for n in held_blocked
+               if not quota_sync._secret_shaped_value(n)]
+    false_blocks = [n for n in held_legal
+                    if quota_sync._secret_shaped_value(n)]
+    assert escapes == [], escapes[:5]          # 0 false negatives
+    assert false_blocks == [], false_blocks[:5]  # 0 false positives
+
+
+def test_pr303_r20_linear_screening_performance():
+    """The normalization/judgment path scales linearly: doubling the
+    input size doubles the screening time (ratio <= 4.5 per doubling,
+    with absolute caps)."""
+    units = {
+        "token": "a" * 16 + " ",
+        "binding": "password: jtdupmne ",
+        "prose": "secret window policy ",
+    }
+    for unit in units.values():
+        timings = []
+        for size in (2000, 4000, 8000, 16000):
+            text = unit * (size // len(unit))
+            start = time.perf_counter()
+            for _ in range(3):
+                quota_sync._secret_shaped_value(text)
+            timings.append((time.perf_counter() - start) / 3)
+        assert all(t < 1.0 for t in timings), timings
+        ratios = [timings[i + 1] / timings[i] for i in range(len(timings) - 1)]
+        assert all(r <= 4.5 for r in ratios), ratios

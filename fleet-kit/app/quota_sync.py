@@ -472,6 +472,11 @@ def _secret_shaped_key(key):
 # tokenizer123 / secretary shapes (benign compounds below).
 # ------------------------------------------------------------------
 # Screening criterion (owner decision 2026-12-18, plan A).
+# Pure-alpha opaque values bound to credential subjects are
+# judged by the generative value-shape classes in
+# _alpha_value_shaped (semantic classification layer,
+# owner-approved 2026-12-19 on top of criterion A; PR #303 r20
+# B1 family fix).
 #
 # Two layers only:
 #   1. Strong credential shapes: known vendor forms, PEM/JWT,
@@ -564,6 +569,368 @@ def _sequential_alpha(seg):
     return diffs == {1} or diffs == {-1}
 
 
+# ------------------------------------------------------------------
+# Pure-alpha value-shape classes: semantic classification layer
+# (owner-approved 2026-12-19 on top of criterion A).  The r20
+# review (B1) found pure-alpha opaque values bound to credential
+# subjects escaping ("password: jtdupmne", "password is hoolsi",
+# "token-kdxauskjs", "password qwertyuiop", ...): _bound_value /
+# _segment_value only accepted digit-bearing tokens or long
+# vowel-poor strings.  This layer judges a pure-alpha token in
+# binding position by GENERATIVE classes, never by vocabulary:
+#   1. orthographic case pattern (mixed/internal capitals are
+#      not English word shapes),
+#   2. keyboard-pattern runs (row/column/diagonal walks and
+#      zigzag runs on the QWERTY grid, incl. reverse and
+#      column-wrap forms: qwertyuiop / poiuytrewq / zxcvbnm /
+#      qazwsxedc / qweasdzxc / okmijn / rfvtgb),
+#   3. word-skeleton legality (vowel core and ratio band, legal
+#      English onset clusters, bounded consonant runs),
+#   4. word-initial / word-final trigram attestation (a
+#      descriptive word's edges are attested English word
+#      edges; "hoolsi" ends in -lsi, "jtdupmne" starts with jt-),
+#   5. rare-bigram / rare-trigram density against common English
+#      letter-n-gram classes (corpus statistics packed as bit
+#      maps of letter-sequence classes, not word lists).
+# Descriptive words separate from opaque values by common
+# bigrams and word-edge attestation; keyboard walks and
+# mixed-case forms do not.  Every unseen sibling of each class
+# is judged by the same rule (root fix for the PR #303 r20 B1
+# family, not a per-example patch).  Residual known limitation
+# (ruling A): strings whose full shape is an English word shape
+# ("satine"-class word-lookalikes) pass as descriptive ambiguity
+# - shape cannot separate them from real words without a
+# vocabulary list, which plan A forbids.  All lookups are O(1)
+# per n-gram, so the judgment path stays linear in input length.
+# ------------------------------------------------------------------
+
+_NGRAM_ALPHABET = "abcdefghijklmnopqrstuvwxyz^$"
+_VOWELS = frozenset("aeiou")
+
+
+def _class_bits(blob):
+    """Decode a base64 bit map of an allowed n-gram class
+    (grams of 2-3 chars over _NGRAM_ALPHABET) into a membership
+    test.  Corpus statistics only; never a word list."""
+    raw = base64.b64decode(blob)
+
+    def has(gram):
+        index = 0
+        for ch in gram:
+            index = index * 28 + _NGRAM_ALPHABET.index(ch)
+        return bool(raw[index >> 3] & (1 << (index & 7)))
+    return has
+
+
+# Common English bigram class (top 600 by corpus mass; ^/$
+# boundary markers included) and common trigram class (top 5000).
+_COMMON_BIGRAM = _class_bits(
+    "////+7n/l9/9P/v//7f////71+2V+/1e+5v/t////xsTTIH//V753++X//l++f//v/////"
+    "vf77UBCRD4//+f//1/+d//t////5ud7JP//155m52f//1+up8ks////wMAAAA=")
+_COMMON_TRIGRAM = _class_bits(
+    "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"
+    "AAAAAAAAAAAAAAAAAAA=")
+# Attested word-initial / word-final trigram classes (trigrams
+# that begin / end some English word of length >= 4).
+_INITIAL_TRIGRAM = _class_bits(
+    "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"
+    "//t9AQAAAAAAAAARBBDu6CwAAAAAAAAAAAAAAAAAAAAAAABP+H4BAAAAAAAAAAAAAAAAAA"
+    "AAAABquQ4AAAAAAQAAAAAAAAkAAAAAAAAAAAAAAAAA7r3+AQAAAJFJEgAAAABf+e8BAAAA"
+    "AAAAEBEkAV78jgIAAAARARAREQQBEUEQEBEEEa/5MhCZJBEAABAAAAAAAAAAEBEkEX+5Dg"
+    "IAAAARQRAAAAAACDwGAAAAAAAAAAAAAABGvb4BAAAAAAAAAAAAAJ04hwAAAAAAAAAQESQR"
+    "frgOAAAAAAAAAAAAAAAAAAAAAAAAe/3eAQAAAAAAABARBBEAABAAAAAAHjkKAAAAABEBAA"
+    "AAAAAAiQYAAAAAAAAAAAAAAAAAAAARAAEACAAAAAAAIAAAAAAAAAEIAAAAAAAAAAAAAAAA"
+    "AAECAADAAAKAAPD/7wcAAADgjuwEAAAAsBQAAZkBFBARhQAAAAAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAATLkeAAAAAAAAAAAAAADEKQ4AAAAAAAAAAAAAAF/vLgAAAAAAAAAQAAAA"
+    "AAAAAAAAAExZWgEAAAAAAAAAAAAAAAAAAAAAAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    "AAAABsLS4BAAAAAAAAAAAAABs5DgAAAAAAAAAQEQQAfLwuAgAAAAAAAAAAAAAAAAAAAAAA"
+    "EXwyAAAAAAAAABARBAAAAAAAAAAAAAAAAAAAAAABAAAAAAABQAAAAAAAAAAAAAAAAAAAIA"
+    "AABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAhDgKAAAAAAAAAA"
+    "AAAAABGAQAAAAAAAAAAAAAABAkAAAAAAAAAAAAAAAAAAAAAAAAAEAgFgAAAAAAAAAAAAAA"
+    "AAAAAAAAAEEQAgAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEEAIAAAAAAAAAAAAAAAOIEg"
+    "AAAAAAAAAQAAQAAPAAAAAAAAAAAAAAAAAAAAAAAAAACHAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    "BAACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAAAAAA=")
+_FINAL_TRIGRAM = _class_bits(
+    "BAACEBFAEJBECBEBRBAACAAAA8AQEUAEEAAGAUw5DhAAAAARAASR080QE6EM0VXGMYAABB"
+    "AJyBAAAQDw0+sZkdUMERnEMAgpjhARRBBBLQQAEAAQAUAEEBEAMAAAAAAAAABIKQ4REEAQ"
+    "AAAAAAAAAAwIDgEAAAAAAAAAAAAAHWAMAAAAAAAAAAABJBAAAAAgAAAAAGjKAQAAAAAAAB"
+    "ABAAAAAAAAAFAAABgMAAAAABAAAAAAAAARIAAAAAAAAAAAAAAAAAG4FgEAAAABQQAAAAAA"
+    "CAiGAQAAAAAAABARxBAJSAwAAAAAEAEGEQEAEAAAAAABAAADOM4BAAAAAAAAAAEEAAAAAA"
+    "AARAIQEA4AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAiD0HAQAAEAAAAAAAQBAZeI4CAAAA"
+    "EAAAkRAAAB1giAAAAAABAAAAAQAQAQEAEACAAEB4xhAAAAAAAAAQAQQQABAIAAgAABCYBA"
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACovB4gAYQQmEQMERFEEDi8DhICwBBRQAQBAAAA"
+    "CDgKAAAAAAEABJGTzRAR4QSRBcYxICBGAAnAEAAAALBF5xGRBAwRCcQQGJAGEBEAEAAABB"
+    "AAgBAAAAQAAQAAAAAAAAAAAABgggAAAAAAAAAAAAAAGABOAAFAEAAAAAAAAAAVKAgAAAAA"
+    "AAAAAAEAEAAAAAAAAAAAAIAAAAAAAAAAAAAEAAAAAAAIQBAACAYAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAECgGAACAEAAAAAAAAAAYKQ4AAAAAAQAEAQDCAB1oCAAAAAAAAAAAAQQQ"
+    "AQAAEAFAAAAgTgAAAAAAAAAAAAQQAAAIAAgAABEgBAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    "AAAACKuUoAAAAAAAAAAAAAADl4TgMAAAAAAAAACAAAHfgMAAAAAAAAAAAAABABAAQQAUQA"
+    "GfleAAAAAAAAAAAQAAEAAAAACEAQQagOAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAIx4Dg"
+    "IBQAGRRAyREcIQKCh+EBPAEJFwBAAAAAAAAQAAEAAAkAEAkNPFEBPRBNBVxhAIIA4AAcAA"
+    "AAAAkNHFEJWUDBEZxDEAEAQQAQQQAAEAAAAAAAAAABABAAAAAAAAAAAAgiCAAQAAAAAAAA"
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIAAgEAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIAABAAAAAAAAAAAAABkoDg"
+    "EAAAAAAAAAAAAAGaAAAAAAAAABAAABABAAAAAAAAAAACQAAAAAAAAAAAAAAAAAAAAAAAAA"
+    "AIAAAAAAAAAAAAAAAAAQQAAAAAAAAAAAAAAAAM6xzhEAQBCAAAAQAUQAHzjOAwEAABEAAA"
+    "AQAAA99IwAAAAAAAAEERFEEAEABAAAAABU4E4BCEAAAAAAAAAAEJFACBAYRDBSEI6QAQQA"
+    "AAAAAAAAAAAgAAAAAAAAAAAAAAAADHiOAQBEAAAAAAAAAAAJaA4DAAAQAAAAAAAAAB0oig"
+    "AAAAAAAAAAAAAQEVAAARBAAAEgBhAIxBAAAAAAAAAAAAAAAQgAAEAQAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAAAAADAuQZAAAAAkUEMERFEERk4zgMABACRQQQAAAQAFXCOEAAEAAEBBA"
+    "EAABAAAAAQEQQQGjnOAQAAAAAAAAARABAQQAgQGUQREJCMAAAAEAAAAAAAAAARGAAQAQQQ"
+    "AAAAAAAAAKi8ijARQBCBRASQEUAQCBgMEQLAEQFABAEABgANKA4AAAQAEEEEkdPHEBPRBJ"
+    "FVxhiq/A4QAcAQAAAAsFXLEJEBDBEJxBBIqI4QAYQAGSgEAQAAEAgABAABABAAAAAAAAAA"
+    "CDgIAQAAAAAAAAAAAABMKY4CAAAAAAAAEAFAEB0oCAAAAAAAAAAAAQAQAAAAAAAAAAhgih"
+    "ARRBAAAAAAAAAAEAEAEQhEEAEgDgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAEQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMq5TwEARBCRQAQBAUQR"
+    "WfzOAwAAAJBAAAEAAAB//IwAAAAAEAAEkQBEEAEABAEBxBBy+M4BAcAAAAAAEAEAEJFACB"
+    "EIRDDSsAwCAQAAAAAAAAAAAABoAAAAAAAAAAAAAAAACLhWAQAAEIFABBAAAAAZKI4BAAAU"
+    "AAAAEBAAEBWoDAAAAAABAAQRAQQQAQAEAACEAAAwAgAAQhAAAAAAAAAAEUECEQFEEBAIBA"
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADCKI4BAAAAgEAAAQAAABi4zgAAAAAAAAAQAUEQ"
+    "NXgOAgAAAAAAAAABABAACAAAAAAAAPiGAABAAAAAABABBBAIAAAREUwQGrAEAAAAAAAAAA"
+    "AAAAAAAAIAAAAAAAAAAAAAAAgoChEBwBCRBAiREUQQCAgOAgIAAJBABAAAAAAYoA4CAAAA"
+    "EAEAsNPMEROgBJBFxgAAAAIAAcAQAAAAsNfmEZAEDAEJxBAAEAAAAAAAAAAAAAEAAAAABA"
+    "AAACAAAAAAAAAAECwEAAAAAAAAAAAAQAAIKI4DAAAAAAAAAAAAAB0oLAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAQgCgEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAuAoBAAAAAAAAAABAAAgpBgEAAAAAAAAAAAAAUDEEAAAAAAAABAAAQBAAAAAAAUAA"
+    "AAAAAAAAAAAAAAAAABAQAAAACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQBA"
+    "AAAAAAAAAAAAAADAgGAAAAAAAAAAAAAAAUMAwAAAAAAAAAAAEAAAAAAAAAAAAAIAAAAAQA"
+    "AAAAAAAAAAAAAAAIQBAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACgAAAEAAJAAAA"
+    "ABAAAYAAYAAAAAAAAAAAAAAAAgAAAAAAAQAAAAAQAAECAAQAECAAAgFoABhAAAAAAAAUAA"
+    "EAAMAAgAAAAgAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAQAAAAAAAAAEAAAAAgoBg"
+    "AAAAAAAAAAAAAAUAgEAAAAAAAAAAABABAAAAAAAAAAACACAAAAAAAAABAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAAAAAAAAAAQAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAAAAAA=")
+
+_KB_ROWS = ("qwertyuiop", "asdfghjkl", "zxcvbnm")
+_KB_POS = {ch: (r, c) for r, row in enumerate(_KB_ROWS)
+           for c, ch in enumerate(row)}
+_ALPHA_ONSETS_2 = frozenset("""
+bl br cl cr dr fl fr gl gr pl pr tr tw dw qu
+th sh ch ph wh gh kn gn wr ps pt pn mn rh ts tz
+sw sk sl sm sn sp st sc sq sv
+""".split())
+_ALPHA_ONSETS_3 = frozenset(
+    "str spr scr spl squ thr shr sch sph chr phr".split())
+
+
+def _kb_step(a, b):
+    """Keyboard step class: (axis, direction) for horizontal,
+    vertical and diagonal single-key moves, else None."""
+    dr, dc = b[0] - a[0], b[1] - a[1]
+    if dr == 0 and abs(dc) == 1:
+        return (0, 1 if dc > 0 else -1)
+    if dc == 0 and abs(dr) == 1:
+        return (1, 0)
+    if abs(dr) == 1 and abs(dc) == 1:
+        return (2, 0)
+    return None
+
+
+def _keyboard_pattern(tok):
+    """Keyboard-pattern class: pure walks along a row, column or
+    diagonal (qwertyuiop, zxcvbnm, poiuytrewq), and zigzag runs
+    of straight segments joined by short grid wraps
+    (qazwsxedc, qweasdzxc, okmijn, rfvtgb)."""
+    tok = tok.lower()
+    n = len(tok)
+    if n < 4:
+        return False
+    pts = [_KB_POS[c] for c in tok]
+    first = _kb_step(pts[0], pts[1])
+    if first and all(_kb_step(a, b) == first
+                    for a, b in zip(pts, pts[1:])):
+        return True
+    if n < 5:
+        return False
+    runs = []
+    cur = [0]
+    for i in range(n - 1):
+        if _kb_step(pts[i], pts[i + 1]):
+            cur.append(i + 1)
+            continue
+        if (abs(pts[i + 1][0] - pts[i][0]) <= 2
+                and abs(pts[i + 1][1] - pts[i][1]) <= 2):
+            runs.append(cur)
+            cur = [i + 1]
+            continue
+        return False
+    runs.append(cur)
+    if len(runs) < 2:
+        return False
+    axes = set()
+    for run in runs:
+        if len(run) < 3:
+            return False
+        steps = {_kb_step(pts[a], pts[b])
+                 for a, b in zip(run, run[1:])}
+        if len(steps) != 1 or None in steps:
+            return False
+        axes.add(steps.pop()[0])
+    return len(axes) == 1
+
+
+def _case_shape_bad(tok):
+    """Mixed or internal capitals are not an English word shape
+    (ObWbPhPo, eIIQrXSFgJ); plain, UPPER and Cap-initial forms
+    stay descriptive."""
+    return not (tok.islower() or tok.isupper()
+                or (tok[0].isupper() and tok[1:].islower()))
+
+
+def _word_skeleton_bad(tok):
+    """English word skeleton: a vowel core inside a ratio band,
+    a legal onset cluster before the first vowel, and bounded
+    consonant runs.  Random alpha values violate one of these
+    (jtdupmne starts with jt-, iduvgjqezn carries vgjq)."""
+    letters = tok.lower()
+    n = len(letters)
+    first_vowel = -1
+    vowels = 0
+    run = 0
+    longest_run = 0
+    for i, ch in enumerate(letters):
+        is_v = ch in _VOWELS or (ch == "y" and i > 0)
+        if is_v:
+            vowels += 1
+            if first_vowel < 0:
+                first_vowel = i
+            run = 0
+        else:
+            run += 1
+            if run > longest_run:
+                longest_run = run
+    if first_vowel < 0:
+        return True
+    if not 0.08 <= vowels / n <= 0.85:
+        return True
+    onset = letters[:first_vowel]
+    if onset and not (len(onset) == 1
+                      or (len(onset) == 2 and onset in _ALPHA_ONSETS_2)
+                      or (len(onset) == 3
+                          and onset in _ALPHA_ONSETS_3)):
+        return True
+    return longest_run >= 6
+
+
+def _alpha_value_shaped(tok):
+    """True when a pure-alpha token in binding position has an
+    opaque value shape instead of a descriptive English word
+    shape (the classes above).  Shared by _bound_value and
+    _segment_value, so colon/copula/filler/segment/adjacency all
+    take the same value-shape decision."""
+    if len(tok) < 4 or not tok.isalpha():
+        return False
+    if _case_shape_bad(tok):
+        return True
+    if _keyboard_pattern(tok):
+        return True
+    if len(tok) < 5:
+        return False
+    if _word_skeleton_bad(tok):
+        return True
+    low = tok.lower()
+    if not _INITIAL_TRIGRAM(low[:3]) or not _FINAL_TRIGRAM(low[-3:]):
+        return True
+    framed = "^" + low + "$"
+    bigrams = [framed[i:i + 2] for i in range(len(framed) - 1)]
+    if sum(1 for g in bigrams if not _COMMON_BIGRAM(g)) > (
+            2 if len(tok) <= 8 else 3):
+        return True
+    trigrams = [framed[i:i + 3] for i in range(len(framed) - 2)]
+    return sum(1 for g in trigrams if not _COMMON_TRIGRAM(g)) > (
+        1 if len(tok) <= 6 else 2)
+
 def _bound_value(tok):
     """Value shape in prose binding position (copula/colon/dash/
     adjacency after a subject): digit-bearing, or a long
@@ -579,8 +946,9 @@ def _bound_value(tok):
         return len(tok) >= 4
     if _sequential_alpha(tok):
         return True
-    return len(tok) >= 8 and tok.isalpha() \
-        and _vowel_ratio(tok) <= 0.15
+    if len(tok) >= 8 and _vowel_ratio(tok) <= 0.15:
+        return True
+    return _alpha_value_shaped(tok)
 
 
 def _segment_value(seg, weak=False):
@@ -600,8 +968,11 @@ def _segment_value(seg, weak=False):
         return len(seg) >= 6 and digits / len(seg) > 0.3
     if re.fullmatch(r"[0-9a-fA-F]{8,}", seg) and digits:
         return True
-    return len(seg) >= 10 and seg.isalpha() \
-        and _vowel_ratio(seg) <= 0.15
+    if not seg.isalpha():
+        return False
+    if len(seg) >= 10 and _vowel_ratio(seg) <= 0.15:
+        return True
+    return _alpha_value_shaped(seg)
 
 
 def _placeholder(value):
@@ -616,7 +987,7 @@ def _merge_compound_segments(segments):
     merged = []
     i = 0
     while i < len(segments):
-        pair = tuple(segments[i:i + 2])
+        pair = tuple(s.lower() for s in segments[i:i + 2])
         if len(pair) == 2 and pair in _COMPOUND_SUBJECTS:
             merged.append(_COMPOUND_SUBJECTS[pair])
             i += 2
@@ -626,45 +997,62 @@ def _merge_compound_segments(segments):
     return merged
 
 
+def _raw_segments(variant):
+    """Case-preserving segments of an identifier/ref: split on
+    separators only, so a mixed-case value token stays whole
+    (bGV0bWVpbjE, CkaCqn) instead of being shredded into
+    camelCase word parts before the value-shape judgment."""
+    return [seg for seg in re.split(r"[^A-Za-z0-9]+", str(variant))
+            if seg]
+
+
 def _segment_binding_hit(variant):
     """Identifier-form binding: subject segment followed by a
     value-shaped segment (optionally through one filler), glued
     subject+digits, or a strong subject glued to a value-shaped
-    remainder. Descriptive segments after a subject pass."""
-    segments = _merge_compound_segments(_segments(variant))
-    for i, seg in enumerate(segments):
-        if seg.startswith(_BENIGN_COMPOUNDS):
-            continue
-        strong = seg in _STRONG_SUBJECTS or seg == "authkey"
-        weak = seg in _WEAK_SUBJECTS
-        if strong or weak:
-            nxt = segments[i + 1] if i + 1 < len(segments) else None
-            if nxt in _FILLER and i + 2 < len(segments):
-                nxt = segments[i + 2]
-            if nxt is not None:
-                if seg in ("pin", "otp") and nxt.isdigit() \
-                        and len(nxt) >= 4:
-                    return True
-                if _segment_value(nxt, weak=weak):
-                    return True
-            continue
-        # Glued forms inside one segment: password123,
-        # mysecret1234, tokenabc123. A descriptive remainder
-        # (passwordmanager, secretary) does not bind.
-        for subject in _STRONG_SUBJECTS:
-            idx = seg.find(subject)
-            if idx < 0:
+    remainder. Descriptive segments after a subject pass.  Both
+    segment views are judged by the same value-shape rules: the
+    normalized view (camelCase split, lowercased) finds subject
+    words inside identifiers, the raw view keeps mixed-case
+    value tokens intact for the shape judgment."""
+    for segments in (
+            _merge_compound_segments(_segments(variant)),
+            _merge_compound_segments(_raw_segments(variant))):
+        for i, seg in enumerate(segments):
+            low = seg.lower()
+            if low.startswith(_BENIGN_COMPOUNDS):
                 continue
-            rest = seg[idx + len(subject):]
-            if rest.isdigit() and len(rest) >= (2 if idx == 0 else 4):
-                return True
-            if idx == 0 and rest and _segment_value(rest):
-                return True
-        for subject in ("pin", "otp"):
-            if seg.startswith(subject) \
-                    and seg[len(subject):].isdigit() \
-                    and len(seg) - len(subject) >= 4:
-                return True
+            strong = low in _STRONG_SUBJECTS or low == "authkey"
+            weak = low in _WEAK_SUBJECTS
+            if strong or weak:
+                nxt = segments[i + 1] if i + 1 < len(segments) else None
+                if nxt is not None and nxt.lower() in _FILLER \
+                        and i + 2 < len(segments):
+                    nxt = segments[i + 2]
+                if nxt is not None:
+                    if low in ("pin", "otp") and nxt.isdigit() \
+                            and len(nxt) >= 4:
+                        return True
+                    if _segment_value(nxt, weak=weak):
+                        return True
+                continue
+            # Glued forms inside one segment: password123,
+            # mysecret1234, tokenabc123. A descriptive remainder
+            # (passwordmanager, secretary) does not bind.
+            for subject in _STRONG_SUBJECTS:
+                idx = low.find(subject)
+                if idx < 0:
+                    continue
+                rest = seg[idx + len(subject):]
+                if rest.isdigit() and len(rest) >= (2 if idx == 0 else 4):
+                    return True
+                if idx == 0 and rest and _segment_value(rest):
+                    return True
+            for subject in ("pin", "otp"):
+                if low.startswith(subject) \
+                        and seg[len(subject):].isdigit() \
+                        and len(seg) - len(subject) >= 4:
+                    return True
     return False
 
 
