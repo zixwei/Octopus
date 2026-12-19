@@ -104,6 +104,7 @@ CREATE TABLE IF NOT EXISTS group_collab_steps (
     task_id TEXT,
     status TEXT NOT NULL DEFAULT 'pending',
     instruction TEXT,
+    dispatch_claimed_at TEXT,
     PRIMARY KEY (run_id, step_index)
 );
 """
@@ -117,6 +118,19 @@ def _ensure(conn):
         try:
             conn.execute(
                 "ALTER TABLE group_collab_runs ADD COLUMN failure_reason TEXT")
+        except sqlite3.OperationalError:
+            pass  # concurrent reconcile migrated first
+    # Dispatch claim stamp (stop/reconcile race fix): a step is claimed
+    # pending -> dispatching before its task is created, so a stop
+    # landing mid-dispatch can cancel the claim and the finalize CAS
+    # then refuses to resurrect the step.
+    step_cols = {r[1] for r in conn.execute(
+        "PRAGMA table_info(group_collab_steps)")}
+    if "dispatch_claimed_at" not in step_cols:
+        try:
+            conn.execute(
+                "ALTER TABLE group_collab_steps "
+                "ADD COLUMN dispatch_claimed_at TEXT")
         except sqlite3.OperationalError:
             pass  # concurrent reconcile migrated first
 
@@ -461,6 +475,17 @@ def create_run(tenant_id, chat_id, mode, goal, participants, lead_reviewer,
                 "client_idempotency_key = ?", (chat_id, client_key)).fetchone()
             existing = dict(row)
         if existing is None:
+            # Room relay policy (app/room_ops.py): a stopped room or a
+            # step count over the round cap refuses the NEW run inside
+            # the same transaction (rollback leaves nothing written).
+            # An idempotent retry of an existing run skips this gate.
+            from app import room_ops
+            try:
+                room_ops.check_run_allowed(
+                    tenant_id, chat_id, len(steps), conn=conn)
+            except Exception:
+                conn.rollback()
+                raise
             for i, step in enumerate(steps):
                 conn.execute(
                     "INSERT INTO group_collab_steps (run_id, step_index, role, "
@@ -492,21 +517,30 @@ def create_run(tenant_id, chat_id, mode, goal, participants, lead_reviewer,
 
 def _due_steps(mode, steps):
     """Step indexes that should be dispatched now. steps carry live
-    task_status (None when not yet dispatched)."""
+    task_status (None when not yet dispatched).
+
+    Only a step still in status 'pending' with no task is due. A
+    cancelled step (stop_run cancels undispatched steps, task_id stays
+    NULL) or a step already claimed 'dispatching' by a concurrent
+    reconcile is never due again -- due is decided by step status,
+    not by task_id absence alone."""
     def terminal(s):
         return s["task_id"] and s["task_status"] in TERMINAL
 
-    pending = [s for s in steps if not s["task_id"]]
+    def dispatchable(s):
+        return not s["task_id"] and s.get("status") == "pending"
+
+    pending = [s for s in steps if dispatchable(s)]
     if not pending:
         return [], None
     if mode == "parallel":
         return [s["step_index"] for s in pending], None
     if mode in ("review", "commander"):
         workers, closer = steps[:-1], steps[-1]
-        due = [s["step_index"] for s in workers if not s["task_id"]]
+        due = [s["step_index"] for s in workers if dispatchable(s)]
         if due:
             return due, None
-        if not closer["task_id"] and all(terminal(s) for s in workers):
+        if dispatchable(closer) and all(terminal(s) for s in workers):
             return [closer["step_index"]], None
         return [], None
     # relay: dispatch the first pending link once its predecessor
@@ -516,6 +550,10 @@ def _due_steps(mode, steps):
             if step["task_status"] in ("failed", "cancelled"):
                 return [], "failed"
             continue
+        if not dispatchable(step):
+            # Cancelled (stopped) or claimed by a concurrent
+            # reconcile: the chain does not advance past this link.
+            return [], None
         if i == 0 or steps[i - 1]["task_status"] == "completed":
             return [step["step_index"]], None
         return [], None
@@ -664,6 +702,294 @@ def _fail_member_removed(tenant_id, chat_id, run, auth, names):
     return reason
 
 
+# A dispatch claim older than this with no task behind it is treated
+# as crashed-before-create and released back to pending. In-flight
+# create_task calls finish far inside this window.
+_DISPATCH_CLAIM_STALE_SECONDS = 120
+
+
+def _claim_step(run_id, step_index):
+    """Atomically claim one pending step for dispatch (CAS).
+
+    Succeeds only while the step is still 'pending' with no task AND
+    the run is still 'running', so a stop that landed after the
+    caller's snapshot makes the claim fail instead of resurrecting a
+    cancelled step. Returns True when this caller owns the claim."""
+    with db.connect() as conn:
+        _ensure(conn)
+        cur = conn.execute(
+            "UPDATE group_collab_steps "
+            "SET status = 'dispatching', dispatch_claimed_at = ? "
+            "WHERE run_id = ? AND step_index = ? "
+            "AND status = 'pending' AND task_id IS NULL "
+            "AND EXISTS (SELECT 1 FROM group_collab_runs "
+            "WHERE run_id = ? AND status = 'running')",
+            (db.now_iso(), run_id, step_index, run_id))
+        claimed = cur.rowcount == 1
+        conn.commit()
+    return claimed
+
+
+def _finalize_step(run_id, step_index, task_id):
+    """Bind the created task to a claimed step (CAS).
+
+    Succeeds only while this caller still holds the claim
+    ('dispatching', no task yet) and the run is still 'running'. A
+    stop landing during create_task cancels the claim, so this
+    returns False and the caller must dispose of the task instead of
+    waking anyone for it."""
+    with db.connect() as conn:
+        _ensure(conn)
+        cur = conn.execute(
+            "UPDATE group_collab_steps "
+            "SET task_id = ?, status = 'dispatched', "
+            "dispatch_claimed_at = NULL "
+            "WHERE run_id = ? AND step_index = ? "
+            "AND status = 'dispatching' AND task_id IS NULL "
+            "AND EXISTS (SELECT 1 FROM group_collab_runs "
+            "WHERE run_id = ? AND status = 'running')",
+            (task_id, run_id, step_index, run_id))
+        finalized = cur.rowcount == 1
+        conn.commit()
+    return finalized
+
+
+def _release_claim(run_id, step_index):
+    """Give a claim back (dispatch blocked/failed before a task was
+    bound): dispatching -> pending, only if still unbound."""
+    with db.connect() as conn:
+        _ensure(conn)
+        conn.execute(
+            "UPDATE group_collab_steps "
+            "SET status = 'pending', dispatch_claimed_at = NULL "
+            "WHERE run_id = ? AND step_index = ? "
+            "AND status = 'dispatching' AND task_id IS NULL",
+            (run_id, step_index))
+        conn.commit()
+
+
+def _dispose_orphan_task(task_id, reason):
+    """Cancel a task created for a step whose claim was lost (stop
+    landed mid-dispatch). Terminal tasks are left alone; disposal
+    failure never masks the reconcile result."""
+    try:
+        orchestration.transition(task_id, "cancelled", reason=reason)
+    except Exception:  # noqa: BLE001 -- already terminal / raced
+        logger.exception("orphan collab task dispose failed task=%s",
+                         task_id)
+
+
+def _surface_step(tenant_id, chat, run, step, task_id, auth, dispatched):
+    """Surface a dispatched task once, deduped by the chat-task mapping row.
+
+    The mapping insert is the single wake-dedupe point: only a newly inserted
+    mapping emits an audit event and appends to dispatched.
+    """
+    kind = f"collab:{run['mode']}:{step['role']}"
+    inserted = db.insert_group_chat_task(
+        chat["chat_id"],
+        task_id,
+        step["agent_id"],
+        kind,
+        None,
+        db.now_iso(),
+    )
+    if inserted:
+        entry = {
+            "agent_id": step["agent_id"],
+            "task_id": task_id,
+            "step_index": step["step_index"],
+            "role": step["role"],
+        }
+        gc._audit_dispatch(
+            tenant_id,
+            {"task_id": task_id, "trace_id": None, "stored": True},
+            step["agent_id"],
+            auth,
+            chat["chat_id"],
+            None,
+            kind=kind,
+            extra=entry,
+        )
+        dispatched.append(entry)
+    return bool(inserted)
+
+
+def _bound_task_id(run_id, step_index):
+    """Re-read the step's bound task_id using a fresh connection."""
+    with db.connect() as conn:
+        _ensure(conn)
+        row = conn.execute(
+            "SELECT task_id FROM group_collab_steps "
+            "WHERE run_id=? AND step_index=?",
+            (run_id, step_index),
+        ).fetchone()
+    if not row:
+        return None
+    return row[0] if row[0] is not None else None
+
+
+def _finalize_and_surface(tenant_id, chat, run, step, task_id, auth, dispatched):
+    """Finalize a step's dispatch claim and surface the winner exactly once.
+
+    If finalization loses because another task already bound the step, repair
+    the mapping only when this task is the bound winner. Otherwise dispose the
+    orphan task.
+    """
+    run_id = run["run_id"]
+    idx = step["step_index"]
+    if _finalize_step(run_id, idx, task_id):
+        _surface_step(tenant_id, chat, run, step, task_id, auth, dispatched)
+        return True
+    bound = _bound_task_id(run_id, idx)
+    if bound == task_id:
+        _surface_step(tenant_id, chat, run, step, task_id, auth, dispatched)
+        return True
+    _dispose_orphan_task(task_id, "collab_run_stopped")
+    return False
+
+
+def _claim_is_stale(claimed_at):
+    """Return True when a dispatch claim timestamp is missing, invalid, future, or old."""
+    if not claimed_at:
+        return True
+    from datetime import datetime, timezone
+
+    try:
+        claimed = datetime.fromisoformat(claimed_at)
+    except Exception:
+        return True
+    if claimed.tzinfo is None:
+        claimed = claimed.replace(tzinfo=timezone.utc)
+    age = (datetime.now(timezone.utc) - claimed).total_seconds()
+    return age < 0 or age > _DISPATCH_CLAIM_STALE_SECONDS
+
+
+def _recover_dispatch_claims(tenant_id, chat, run, auth, dispatched):
+    """Recover stale dispatch claims and repair/complete interrupted dispatches.
+
+    Claim lifecycle: a step is marked dispatching with a dispatch_claimed_at
+    stamp before dispatch. On success it becomes dispatched with a bound task_id.
+    On failure it releases the claim or becomes cancelled. A cancelled step with
+    a non-null stamp is a crash-then-stop marker; dispatching-unbound steps with
+    stale stamps are recovered by checking the idempotent dispatched task key.
+    """
+    run_id = run["run_id"]
+    chat_id = chat["chat_id"]
+    client_key = run["client_idempotency_key"]
+
+    with db.connect() as conn:
+        _ensure(conn)
+        rows = conn.execute(
+            "SELECT step_index, role, agent_id, task_id, status, dispatch_claimed_at "
+            "FROM group_collab_steps WHERE run_id=? ORDER BY step_index",
+            (run_id,),
+        ).fetchall()
+
+    steps = [
+        {
+            "step_index": r[0],
+            "role": r[1],
+            "agent_id": r[2],
+            "task_id": r[3],
+            "status": r[4],
+            "dispatch_claimed_at": r[5],
+        }
+        for r in rows
+    ]
+
+    for step in steps:
+        idx = step["step_index"]
+        status = step["status"]
+
+        if status == "dispatched" and step["task_id"]:
+            _surface_step(
+                tenant_id, chat, run, step, step["task_id"], auth, dispatched
+            )
+            continue
+
+        if status == "cancelled" and step["dispatch_claimed_at"] is not None:
+            key = _step_key(chat_id, client_key, idx)
+            task = orchestration.find_dispatched_task(tenant_id, key)
+            if task:
+                task_id = task["task_id"]
+                bound = _bound_task_id(run_id, idx)
+                if bound != task_id:
+                    _dispose_orphan_task(task_id, "collab_run_stopped")
+            with db.connect() as conn:
+                _ensure(conn)
+                conn.execute(
+                    "UPDATE group_collab_steps SET dispatch_claimed_at=NULL "
+                    "WHERE run_id=? AND step_index=? AND status='cancelled'",
+                    (run_id, idx),
+                )
+            continue
+
+        if status == "dispatching" and step["task_id"] is None:
+            if not _claim_is_stale(step["dispatch_claimed_at"]):
+                continue
+            key = _step_key(chat_id, client_key, idx)
+            task = orchestration.find_dispatched_task(tenant_id, key)
+            if not task:
+                _release_claim(run_id, idx)
+                continue
+            task_id = task["task_id"]
+            ok = _finalize_and_surface(
+                tenant_id, chat, run, step, task_id, auth, dispatched
+            )
+            if not ok:
+                bound = _bound_task_id(run_id, idx)
+                if bound != task_id:
+                    with db.connect() as conn:
+                        _ensure(conn)
+                        conn.execute(
+                            "UPDATE group_collab_steps "
+                            "SET status='cancelled', dispatch_claimed_at=NULL "
+                            "WHERE run_id=? AND step_index=? "
+                            "AND status='dispatching' AND task_id IS NULL",
+                            (run_id, idx),
+                        )
+
+
+def _await_dispatch_settle(run_id, indexes, deadline=None):
+    """Wait until none of the given steps remain dispatching-unbound.
+
+    Polls with a fresh connection each iteration and uses exponential backoff
+    from 0.02s up to 0.25s, bounded by the stale-claim window plus five seconds.
+    A caller running a settle loop passes one shared deadline so the total
+    wait across rounds stays within that bound instead of resetting it.
+    """
+    indexes = list(indexes or [])
+    if not indexes:
+        return True
+
+    import time
+
+    if deadline is None:
+        deadline = time.monotonic() + _DISPATCH_CLAIM_STALE_SECONDS + 5
+    delay = 0.02
+    placeholders = ",".join("?" for _ in indexes)
+
+    while True:
+        with db.connect() as conn:
+            _ensure(conn)
+            rows = conn.execute(
+                f"SELECT status, task_id FROM group_collab_steps "
+                f"WHERE run_id=? AND step_index IN ({placeholders})",
+                (run_id, *indexes),
+            ).fetchall()
+
+        pending = any(r[0] == "dispatching" and r[1] is None for r in rows)
+        if not pending:
+            return True
+
+        now = time.monotonic()
+        if now >= deadline:
+            return False
+        time.sleep(min(delay, deadline - now))
+        delay = min(delay * 2, 0.25)
+
+
 def _reconcile(tenant_id, chat, run, auth):
     """Dispatch due steps, refresh the run status. Idempotent.
 
@@ -677,13 +1003,26 @@ def _reconcile(tenant_id, chat, run, auth):
       (a later reconcile retries once the block clears);
     - a terminal run never dispatches again, even if a removed member
       is re-added afterwards.
+    - the run row is reloaded fresh here, never trusted from the
+      caller's snapshot: a stop landing after the caller loaded the
+      run must not let this reconcile dispatch its cancelled steps.
+      Each due step is then claimed by CAS (pending -> dispatching,
+      run still running) before its task is created, and bound by a
+      second CAS afterwards; losing either CAS means no task is
+      woken for the step and any task already created is cancelled.
     """
     chat_id = chat["chat_id"]
     with db.connect() as conn:
         _ensure(conn)
+        run = _load_run(conn, chat_id, run["run_id"])
         conn.commit()
-        view = _run_view(conn, run)
     dispatched = []
+    _recover_dispatch_claims(tenant_id, chat, run, auth, dispatched)
+    with db.connect() as conn:
+        _ensure(conn)
+        run = _load_run(conn, chat_id, run["run_id"])
+        view = _run_view(conn, run)
+        conn.commit()
     blocked = {}
     if run["status"] == "running":
         due, forced = _due_steps(run["mode"], view["steps"])
@@ -727,6 +1066,14 @@ def _reconcile(tenant_id, chat, run, auth):
                 blocked[index] = reason
                 run = {**run, "status": "failed", "failure_reason": reason}
                 break
+            # Claim the step by CAS before creating its task: only a
+            # step still pending under a still-running run can be
+            # claimed. Losing the claim (stop landed, or a concurrent
+            # reconcile owns the step) creates nothing and wakes
+            # nobody.
+            if not _claim_step(run["run_id"], index):
+                blocked[index] = "step_not_pending_or_run_not_running"
+                continue
             try:
                 task = orchestration.create_task(
                     tenant_id, step["agent_id"],
@@ -742,6 +1089,7 @@ def _reconcile(tenant_id, chat, run, auth):
                 )
             except ValueError as exc:
                 # e.g. agent suspended / missing since create.
+                _release_claim(run["run_id"], index)
                 blocked[index] = str(exc)
                 continue
             except Exception as exc:  # noqa: BLE001 -- M3 isolation
@@ -749,34 +1097,68 @@ def _reconcile(tenant_id, chat, run, auth):
                 # create_task): isolate per step like budget/suspended
                 # so reads stay readable and a later reconcile retries
                 # (the derived idempotency key makes the retry safe).
+                _release_claim(run["run_id"], index)
                 logger.exception(
                     "collab dispatch failed run=%s step=%s",
                     run["run_id"], index)
                 blocked[index] = f"dispatch_failed: {type(exc).__name__}"
                 continue
-            with db.connect() as conn:
-                _ensure(conn)
-                conn.execute(
-                    "UPDATE group_collab_steps SET task_id = ?, status = 'dispatched' "
-                    "WHERE run_id = ? AND step_index = ? AND task_id IS NULL",
-                    (task["task_id"], run["run_id"], index))
-                conn.commit()
-            db.insert_group_chat_task(
-                chat_id, task["task_id"], step["agent_id"],
-                f"collab:{run['mode']}:{step['role']}", None, db.now_iso())
-            gc._audit_dispatch(tenant_id, task, step["agent_id"], auth, chat_id,
-                               None, kind=f"collab:{run['mode']}:{step['role']}",
-                               extra={"run_id": run["run_id"], "step_index": index})
-            if task.get("stored", True):
-                dispatched.append({"agent_id": step["agent_id"],
-                                   "task_id": task["task_id"],
-                                   "step_index": index, "role": step["role"]})
-    with db.connect() as conn:
-        _ensure(conn)
-        run = _load_run(conn, chat_id, run["run_id"])
-        view = _run_view(conn, run)
-        conn.commit()
+            # Single finalize-and-surface path (normal dispatch,
+            # stale-claim recovery, release->redispatch all share
+            # it): bind CAS -> mapping insert -> audit -> surface
+            # to dispatched, wake deduped by the mapping insert,
+            # never by the task stored flag (a stored=False
+            # redispatch still wakes exactly once). Finalize losers
+            # re-read the bound task: bound-to-this-task means the
+            # winner owns it (surface repairs a missing mapping);
+            # otherwise the orphan task is disposed, never woken.
+            if not _finalize_and_surface(
+                    tenant_id, chat, run, step, task["task_id"],
+                    auth, dispatched):
+                blocked[index] = "step_not_pending_or_run_not_running"
+                continue
+    # Settle as a bounded loop, not a single pass: re-read the view,
+    # recompute the settle set (every dispatching-unbound step in the
+    # fresh view, which covers claim losers and pure observers alike;
+    # a blocked loser already bound or released is settled), and wait
+    # again until a fresh view is clean. A single pass misses claims
+    # that appear only after the first settle ends -- e.g. a relay
+    # next step that was pending/not-due in the initial view, claimed
+    # by a concurrent reconcile once its predecessor bound, landing
+    # in this read's re-read window as dispatching/task_id=None while
+    # the concurrent view shows the real task_id. The whole loop
+    # shares one deadline (stale window + 5s, backoff polling); on
+    # deadline one recovery pass settles stale claims, then we
+    # re-read once and return that view.
+    import time
+
+    settle_deadline = (
+        time.monotonic() + _DISPATCH_CLAIM_STALE_SECONDS + 5)
+    while True:
+        with db.connect() as conn:
+            _ensure(conn)
+            run = _load_run(conn, chat_id, run["run_id"])
+            view = _run_view(conn, run)
+            conn.commit()
+        settle = sorted(
+            st["step_index"] for st in view["steps"]
+            if st["status"] == "dispatching" and not st["task_id"])
+        if not settle:
+            break
+        if _await_dispatch_settle(
+                run["run_id"], settle, deadline=settle_deadline):
+            continue
+        _recover_dispatch_claims(tenant_id, chat, run, auth, dispatched)
+        with db.connect() as conn:
+            _ensure(conn)
+            run = _load_run(conn, chat_id, run["run_id"])
+            view = _run_view(conn, run)
+            conn.commit()
+        break
     for index, reason in blocked.items():
+        # Settled by the concurrent winner: no longer blocked.
+        if view["steps"][index].get("task_id"):
+            continue
         view["steps"][index]["dispatch_blocked"] = reason
     if (run.get("failure_reason") or "").startswith("member_removed"):
         for s in view["steps"]:
@@ -790,24 +1172,36 @@ def _reconcile(tenant_id, chat, run, auth):
                 for s in view["steps"]):
             status = "failed"
         if status != "running":
-            _set_run_status(run, status)
-            view["status"] = status
-            audit.record(tenant_id, "group.collab.finished", chat_id, {
-                "chat_id": chat_id, "run_id": run["run_id"],
-                "mode": run["mode"], "status": status,
-                "principal": audit.principal(auth)})
+            if _set_run_status(run, status):
+                view["status"] = status
+                audit.record(tenant_id, "group.collab.finished", chat_id, {
+                    "chat_id": chat_id, "run_id": run["run_id"],
+                    "mode": run["mode"], "status": status,
+                    "principal": audit.principal(auth)})
+            else:
+                # A concurrent stop/completion won the CAS: report
+                # the run's actual status, not the computed one.
+                with db.connect() as conn:
+                    _ensure(conn)
+                    view["status"] = _load_run(
+                        conn, chat_id, run["run_id"])["status"]
+                    conn.commit()
     return view, dispatched
 
 
 def _set_run_status(run, status, failure_reason=None):
+    """CAS running -> status. Returns True only when this call made
+    the transition (rowcount checked, never assumed)."""
     with db.connect() as conn:
         _ensure(conn)
-        conn.execute(
+        cur = conn.execute(
             "UPDATE group_collab_runs SET status = ?, "
             "failure_reason = COALESCE(?, failure_reason), updated_at = ? "
             "WHERE run_id = ? AND status = 'running'",
             (status, failure_reason, db.now_iso(), run["run_id"]))
+        changed = cur.rowcount == 1
         conn.commit()
+    return changed
 
 
 def get_run(tenant_id, chat_id, run_id, auth):
