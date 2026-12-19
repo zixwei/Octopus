@@ -4866,6 +4866,25 @@ _CRED_TAILS = {"key", "token", "secret", "password",
 _SUBJECT_MASK = 1 | 4 | 8 | 16 | 32
 
 
+def _tail_core(segment: str, tails=_CRED_TAILS):
+    """Iterated-suffix tail normalization (B-TEST-R46 gate 2):
+    a credential tail under any depth of numbering / plural /
+    roman-numeral iteration is the same tail (key2s2s2s /
+    keyiis / token22s kin judge as key / token). The suffix
+    algebra is closed-class (digit run, plural -s, roman
+    numeral run); stripping stops at the first core that is
+    a tail, and a segment that does not reduce to a tail
+    (class / pass / axis kin) returns None, so ordinary
+    -s/-i-final words are untouched."""
+    core = segment
+    while core not in tails and core != "apikey":
+        nxt = re.sub(r"(?:[0-9]+|s|[ivx]+)$", "", core)
+        if nxt == core or not nxt:
+            return None
+        core = nxt
+    return core
+
+
 def _bits(word: str) -> int:
     return _SUBJECT_BITS.get(word, 0)
 
@@ -5075,7 +5094,11 @@ def _split_subject(word: str, depth: int) -> bool:
               for i in range(3, len(word) - 1)
               if word[i - 1] == "s"]
     for mod, head in pairs:
-        if head in _CRED_TAILS:
+        if _tail_core(head) is not None:
+            if _tail_core(head) in (
+                    "token", "secret", "password",
+                    "credential", "auth", "apikey"):
+                return True
             if _semantic_base(mod, depth + 1):
                 return True
             continue
@@ -5267,6 +5290,12 @@ def _semantic_base(word: str, depth: int = 0) -> bool:
     if not word or len(word) > 64:
         # L > 64 linear fallback: whole-word + suffix only.
         return _whole_word_subject(word[:64])
+    # Leading-digit numbering never changes the base class
+    # (2annulment / 2apricot judge as annulment / apricot),
+    # the mirror of trailing-digit numbering below.
+    lead = word.lstrip("0123456789")
+    if lead and lead != word and lead[0].isalpha():
+        word = lead
     candidates = _fixed_point_candidates(word)
     if word in _DERIVED_LEGAL:
         return False
@@ -5335,8 +5364,9 @@ def _semantic_subject_name(key: str) -> bool:
     # Credential-tail strip (once): tail segment fixed-point
     # candidates hitting the tail set strip the whole tail.
     if len(segments) >= 2:
-        if not _fixed_point_candidates(
-                segments[-1]) & _CRED_TAILS:
+        if _tail_core(segments[-1]) is None and not \
+                _fixed_point_candidates(
+                    segments[-1]) & _CRED_TAILS:
             # Non-credential tail: only segment-head subject
             # with a powered modifier refuses (gas_saw kin);
             # metadata tails belong to legacy grammar.
@@ -5356,10 +5386,23 @@ def _semantic_subject_name(key: str) -> bool:
                          "cutter", "saw", "driver")):
                 return True
             return False
+        if _tail_core(segments[-1]) in (
+                "token", "secret", "password",
+                "credential", "auth", "apikey") or (
+                _tail_core(segments[-1]) == "key"
+                and segments[-2] == "api"):
+            # Strong tail refuses for every base, iterated
+            # forms included (apricot-token2s2s2s kin);
+            # only the weak key/code tail judges the base.
+            return True
         segments = segments[:-1]
         if not segments:
             return False
     joined = "".join(segments)
+    if _tail_core(joined) is not None:
+        # Whole name is an iterated credential tail
+        # (key2s2s2s / tokeniis kin): refuse like the tail.
+        return True
     if joined in _CRED_TAILS or joined in (
             "ref", "id", "type", "mode", "format", "version",
             "page", "sort", "order", "lang", "locale", "sig",
@@ -5408,14 +5451,47 @@ def _semantic_legal_name(key: str) -> bool:
                 break
         if base is None:
             return False
-    elif _fixed_point_candidates(segments[-1]) & {
-            "key", "code", "name", "count"}:
-        tail = segments[-1].rstrip("0123456789")
+    elif _tail_core(segments[-1], {
+            "key", "code", "name", "count"}) is not None or \
+            _fixed_point_candidates(segments[-1]) & {
+                "key", "code", "name", "count"}:
+        tail = _tail_core(segments[-1], {
+            "key", "code", "name", "count"}) or \
+            segments[-1].rstrip("0123456789")
         base = "".join(segments[:-1])
     else:
         return False
     numbered = bool(re.search(r"\d", key))
     base = re.sub(r"\d+$", "", base)
+    # Leading-digit numbering judges on the bare base, and
+    # still counts as numbered for the org-instance rule
+    # above (2department_key refuses with department2_key;
+    # 2apricot_key allows with apricot_key).
+    base = base.lstrip("0123456789")
+    # Spelled-number numbering is numbering too: strip a
+    # closed-class cardinal/ordinal prefix before judging
+    # the base (three_apricot_key allows with apricot_key,
+    # three_department_key refuses with department2_key).
+    # The remainder must be a recorded word, so ordinary
+    # words that merely start with a number syllable
+    # (tenant / onetime kin) are not rewritten.
+    for _num in ("seventeen", "eighteen", "nineteen",
+                 "thirteen", "fourteen", "fifteen",
+                 "sixteen", "seventy", "eighty",
+                 "ninety", "twenty", "thirty", "forty",
+                 "fifty", "sixty", "hundred",
+                 "thousand", "million", "eleven",
+                 "twelve", "seven", "eight", "three",
+                 "four", "five", "nine", "zero", "one",
+                 "two", "six", "ten", "first", "second",
+                 "third", "fourth", "fifth", "sixth",
+                 "seventh", "eighth", "ninth", "tenth"):
+        if base.startswith(_num) \
+                and len(base) > len(_num) + 2 \
+                and base[len(_num):] in _KNOWN_WORDS:
+            base = base[len(_num):]
+            numbered = True
+            break
     if not base or base in _CRED_TAILS \
             or base in _SUBJECT_QUALIFIERS \
             or base in _CORE_SUBJECTS \
@@ -5467,15 +5543,93 @@ def _key_is_credential_name(key: str, context: str = "assign",
     subject). ``value`` is not judged here: a strong-form
     value refuses in _scan_text whatever the name, and a
     descriptive name with an ordinary value passes
-    (decision A)."""
+    (decision A).
+
+    Root-layer pipeline invariant (B-TEST-R46 gate 4,
+    falsifiable -- a counterexample name at any stage
+    refutes the stage claim):
+
+    Stage 0, normalization (never decides alone): a
+    leading digit run before a recorded word of length
+    >= 4 is instance numbering and is rewritten to the
+    same digits trailing that word (2department_key and
+    2_meadow_key judge as department2_key / meadow2_key);
+    a digit run before a short or unrecorded stem is a
+    protocol name (2fa / 3des kin) and passes through
+    unchanged. A credential tail under any depth of
+    digit-run / plural-s / roman-numeral iteration is
+    that tail (_tail_core: key2s2s2s / keyiis / token22s
+    judge as key / token), in separated, fused and
+    whole-name position alike.
+
+    Stage 1, semantic-subject (_semantic_subject_name):
+    recorded-sense subject evidence over the joined base
+    (tail stripped once, fixed-point numbered/plural
+    candidates, prefix transparency, derivation algebra)
+    refuses. This stage alone decides every name whose
+    base carries subject sense-class evidence, including
+    novel siblings of named cases, because the evidence
+    is sense class, not a word list.
+
+    Stage 2, semantic-legal (_semantic_legal_name): only
+    reached when stage 1 did not refuse; only for weak
+    tails (key / code / name / count, iterated forms
+    included); recorded legal sense-class evidence
+    allows, overriding any legacy refusal. Strong tails
+    (token / secret / password / credential / auth) never
+    reach an allow here. A generic known word with no
+    legal sense-class evidence gets no allow and falls
+    through.
+
+    Stage 3, legacy grammar (_is_subject_name /
+    _fused_subject_name, incl. _credential_head): decides
+    exactly the residue -- names where stage 1 found no
+    subject evidence and stage 2 found no legal evidence,
+    plus JSON keys whose tail is not a credential tail
+    (stages 1-2 skipped: structural schema names). Its
+    refuse is final and its allow is final; it can never
+    override a stage 1 refuse or a stage 2 allow.
+
+    The -ly family is decided by base class at every
+    stage, never by enumerating -ly words: stage 1
+    derivation algebra refuses -ly over a person /
+    authority / credential-tail base (secretly / kingly
+    kin) and stage 2 allows recorded legal -ly; the
+    residue reaches legacy _ly_subject inside
+    _credential_head, which re-judges the bare stem
+    against the same stem-evidence classes that judge
+    the un-derived head (core / access / qualifier /
+    relation / occupation / energy / access-domain), so
+    a novel -ly form inherits its stem verdict
+    (friarly refuses with friar; courtly allows as the
+    recorded legal compound) without being listed.
+    """
     # Semantic layer judges explicit text/query/flag binding
     # and credential-tail JSON keys; structural manifest
     # field names (name/author/interface kin) are schema,
     # not subject binding, in JSON-key context.
     if isinstance(value, str) and _is_placeholder(value, "strong"):
         return False
-    if context != "json" or _fixed_point_candidates(
-            re.split(r"[-_. /\\]+", key.lower())[-1]) & _CRED_TAILS \
+    # Leading-digit numbering normalization (B-TEST-R46
+    # gate 2): a digit run in front of a recorded word is
+    # instance numbering and judges exactly as the same
+    # digits trailing that word (2department_key /
+    # 2_meadow_key as department2_key / meadow2_key), in
+    # every stage below. A digit run in front of an
+    # unrecorded stem is a protocol name (2fa / 3des kin)
+    # and is left for the legacy grammar.
+    _lead = re.match(
+        r"^(\d+)[-_. ]*([A-Za-z][a-z]+)"
+        r"(?=$|[-_. /\\]|[A-Z0-9])", key)
+    if _lead and len(_lead.group(2)) >= 4 \
+            and _lead.group(2).lower() in _KNOWN_WORDS:
+        key = (_lead.group(2) + _lead.group(1)
+               + key[_lead.end():])
+    if context != "json" or _tail_core(
+            re.split(r"[-_. /\\]+", key.lower())[-1]) \
+            is not None or _fixed_point_candidates(
+                re.split(r"[-_. /\\]+", key.lower())[-1]) \
+            & _CRED_TAILS \
             or key.lower().endswith(tuple(_CRED_TAILS)):
         if _semantic_subject_name(key):
             return True
@@ -5708,7 +5862,8 @@ _HEADER = re.compile(
 # Digit-start protocol names (8021x_code, 2fa_code,
 # 3des_key) are names too (B4-R6a-R2-R1-R1): the one
 # name shape allows a digit-start segment with a letter.
-_NAME = (r"(?:[A-Za-z][A-Za-z0-9]*|[0-9]+[A-Za-z][A-Za-z0-9]*)"
+_NAME = (r"(?:[A-Za-z][A-Za-z0-9]*|[0-9]+[A-Za-z][A-Za-z0-9]*"
+         r"|[0-9]+(?=[-_. \t/+\\]+[A-Za-z]))"
          r"(?:[-_. \t/+\\]+[A-Za-z0-9]+){0,5}")
 # Assignment, overlapping lookahead scan: "Note: auth: <v>" must not
 # let the first pair swallow the credential name as its value.

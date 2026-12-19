@@ -39,11 +39,13 @@ def test_r44_design_legal_key_forms_allow():
 def test_r44_holdout_design_obligations():
     assert not _valid_text(f"annulment-2keys={_VALUE}")
     assert not _valid_text(f"annulment2key={_VALUE}")
-    # Known limitations, observed behavior stated.
-    assert isinstance(_valid_text(
-        f"annulment-key2s2s2s={_VALUE}"), bool)
-    assert isinstance(_valid_text(
-        f"annulment-keyiis={_VALUE}"), bool)
+    # Depth-3 iterated tails judge as the tail itself
+    # (B-TEST-R46 gate 2): subject base refuses, legal
+    # base allows -- explicit judgments, no weak form.
+    assert not _valid_text(f"annulment-key2s2s2s={_VALUE}")
+    assert not _valid_text(f"annulment-keyiis={_VALUE}")
+    assert _valid_text(f"apricot-key2s2s2s={_VALUE}")
+    assert _valid_text(f"apricot-keyiis={_VALUE}")
 def test_r44_empty_candidate_hygiene():
     assert "" not in _fixed_point_candidates("2")
     assert "" not in _fixed_point_candidates("22")
