@@ -220,6 +220,36 @@ class _Config:
 
 _CONFIG = _Config()
 
+
+def borrow_capacity(config=None):
+    """Max concurrent borrowers before PoolExhausted (size + queue).
+
+    Returns None when pooling is disabled (every borrow creates a
+    fresh connection, so there is no queue to overflow).
+    """
+    cfg = _CONFIG if config is None else config
+    if not cfg.enabled:
+        return None
+    return cfg.size + cfg.queue_max
+
+
+def clamp_threadpool_tokens(requested, config=None):
+    """Cap sync-handler threadpool tokens at the pool borrow capacity.
+
+    Sync handlers borrow pool connections; admitting more concurrent
+    handlers than size + queue_max turns graceful threadpool queueing
+    into PoolExhausted errors under burst (PR #337 B2: production
+    pool 32 + 64 = 96, tokens 128 -> ~90/200 burst requests failed).
+    The cap therefore derives from the pool config and binds the
+    default and any env override alike. With pooling disabled there
+    is no borrow queue, so only the absolute ceiling applies.
+    """
+    tokens = max(1, min(int(requested), 512))
+    capacity = borrow_capacity(config)
+    if capacity is not None:
+        tokens = max(1, min(tokens, capacity))
+    return tokens
+
 # Per-execution-context stack of (canonical_path,) borrows currently
 # held. Immutable tuple + token reset so copied contexts (anyio
 # threadpool) never share a mutable stack.
@@ -419,7 +449,20 @@ class _Pool:
                             self.stats["nested_fast_fail_total"] += 1
                             raise NestedPoolExhausted(
                                 "nested borrow while pool is contended")
-                        if len(self.waiters) >= self.cfg.queue_max:
+                        # Reject only when total concurrent borrowers
+                        # (holders + waiters) reach capacity. Counting
+                        # waiters alone rejects new arrivals during
+                        # churn: holders release and leave while the
+                        # queue is still full of not-yet-promoted
+                        # waiters, so a borrower admitted under the
+                        # capacity cap still hit queue-full (#337 B2
+                        # burst probe: tokens=capacity, ~90/200
+                        # exhausted). At true saturation (in_use ==
+                        # size, waiters == queue_max) this rejects
+                        # exactly as before.
+                        if (len(self.waiters) >= self.cfg.queue_max
+                                and self.in_use + len(self.waiters)
+                                >= self.size + self.cfg.queue_max):
                             self.stats["queue_full_total"] += 1
                             raise PoolExhausted("connection pool wait queue full")
                         ticket = self.next_ticket

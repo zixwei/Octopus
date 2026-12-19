@@ -4848,8 +4848,12 @@ def record_receipt(message_id, recipient_agent_id, tenant_id, received_at):
 
 def get_receipt(message_id):
     with connect() as conn:
+        # Pin the selection rule: schema allows one row per recipient,
+        # so a multi-recipient message resolves to the lowest
+        # recipient_agent_id, matching list_messages (#337 B1).
         row = conn.execute(
-            "SELECT * FROM message_receipts WHERE message_id = ?",
+            "SELECT * FROM message_receipts WHERE message_id = ? "
+            "ORDER BY recipient_agent_id LIMIT 1",
             (message_id,),
         ).fetchone()
     return dict(row) if row else None
@@ -4872,8 +4876,12 @@ def list_messages(task_id):
             marks = ",".join("?" * len(chunk))
             for rr in conn.execute(
                     f"SELECT * FROM message_receipts "
-                    f"WHERE message_id IN ({marks})", chunk):
-                receipts[rr["message_id"]] = dict(rr)
+                    f"WHERE message_id IN ({marks}) "
+                    f"ORDER BY message_id, recipient_agent_id", chunk):
+                # First-wins: multi-recipient rows resolve to the
+                # lowest recipient_agent_id, as get_receipt does;
+                # last-wins flipped the observable choice (#337 B1).
+                receipts.setdefault(rr["message_id"], dict(rr))
     out = []
     first_at = None
     agent_steps = 0

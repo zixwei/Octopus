@@ -527,16 +527,19 @@ async def _raise_threadpool_limit():
     """Sync endpoints share anyio's threadpool (default 40 tokens).
     Fleet polling saturates it: /health alone took 7.7s queued behind
     sync handlers while pool connections sat idle (2026-12-19).
-    Raise to AI_FLEET_THREADPOOL_TOKENS (default 128)."""
+    Raise to AI_FLEET_THREADPOOL_TOKENS (default 128), capped at the
+    DB pool borrow capacity (size + queue_max): sync handlers borrow
+    pool connections, so tokens above capacity convert graceful
+    threadpool queueing into PoolExhausted under burst (#337 B2)."""
     import os as _os
 
     import anyio
 
     try:
-        tokens = int(_os.environ.get("AI_FLEET_THREADPOOL_TOKENS", "128"))
+        requested = int(_os.environ.get("AI_FLEET_THREADPOOL_TOKENS", "128"))
     except ValueError:
-        tokens = 128
-    tokens = max(40, min(tokens, 512))
+        requested = 128
+    tokens = _db_pool.clamp_threadpool_tokens(requested)
     anyio.to_thread.current_default_thread_limiter().total_tokens = tokens
 
 
