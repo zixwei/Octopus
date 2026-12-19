@@ -929,6 +929,11 @@ bool _legalOnset(String c) {
   if (c.isEmpty || c.length == 1 || _legalOnsets.contains(c)) {
     return true;
   }
+  // y glide 尾 onset (slyer/dryer/tryer/spryer/flyer 类
+  // y 词干 + 元音后缀): 去 y 后 onset 合法即生成。
+  if (c.length >= 2 && c.endsWith('y')) {
+    return _legalOnset(c.substring(0, c.length - 1));
+  }
   final List<String> toks = _graphemes(c);
   // sq = s+qu onset 且 u 作元音核 (squash/squad/squint)。
   if (toks.length == 2 && toks[0] == 's' && toks[1] == 'q') return true;
@@ -1135,62 +1140,116 @@ bool _opaqueAlphaValue(String value0) {
       return true;
     }
   }
-  return parts.any((String p) => _opaqueWordPart(p) || _suffixCoreOpaque(p));
+  return parts.any((String p) =>
+      _opaqueWordPart(p) ||
+      _suffixCoreOpaque(p) ||
+      (p.toLowerCase().endsWith('i') && _iCoreOpaque(p.toLowerCase())));
 }
 
-/// B8 后缀感知核判定 (单一规范化管线): 绑定路径先剥描述
+/// B9 后缀感知核判定 (单一规范化管线): 绑定路径先剥描述
 /// 后缀链 (ness/less/ly/ful/ed/er/est/ing + 复数 es/ies/
 /// lies 链, 可链) 再判核不透明, 与粘连路径共用同一管线。
-/// 剥离守卫 (B8.1 假核): 候选核须带元音核, 且词形合法或
+/// 单遍剥离 (B9.3): 元音位置一次扫描建前缀表, 候选核
+/// 守卫只看尾簇合法性, 不每轮重扫元音核/全词形; 纯函数
+/// 结果有界缓存, 重复行不重算。
+/// 剥离守卫 (B8.1 假核): 候选核须带元音核, 且尾簇合法或
 /// 以 i/y 结尾才剥; shred/hundred/kindred/sacred/hatred/
 /// northwest/southwest/midwest 剥 ed/est 后核 shr/hundr/
 /// northw 无元音核或尾簇非法, 不剥, 普通词不被制造成
-/// 不透明核。复数链 (B8.2): hoolsinesses/hoolsilesses/
+/// 不透明核。复数链: hoolsinesses/hoolsilesses/
 /// hoolsilies/hoolsies/flurbinesses/torabinesses 剥 es/
-/// lies/ies 后回同一 i 核判定。
+/// lies/ies 后回同一 i 核判定; novel 复数链
+/// vornilesses/miskilies/drelies/sarnilesses/threlilies
+/// 同管线回同一核判定 (B9.1)。
+final Map<String, bool> _suffixCoreCache = <String, bool>{};
 bool _suffixCoreOpaque(String part0) {
+  final String key = part0.toLowerCase();
+  final bool? cached = _suffixCoreCache[key];
+  if (cached != null) return cached;
+  final bool result = _suffixCoreOpaqueUncached(key);
+  if (_suffixCoreCache.length >= 1024) _suffixCoreCache.clear();
+  _suffixCoreCache[key] = result;
+  return result;
+}
+
+bool _suffixCoreOpaqueUncached(String part0) {
   const List<String> suffixes = <String>[
-    'nesses', 'lesses', 'ness', 'less', 'lies', 'ies', 'ful', 'ing', 'est', 'ed', 'er', 'ly', 'es',
+    'ilinesses',
+    'ilesses',
+    'nesses',
+    'lesses',
+    'ness',
+    'less',
+    'lies',
+    'ies',
+    'ful',
+    'ing',
+    'est',
+    'ed',
+    'er',
+    'ly',
+    'es',
   ];
-  String core = part0.toLowerCase();
-  bool stripped = false;
-  bool changed = true;
-  while (changed) {
-    changed = false;
+  String core = part0;
+  // 元音前缀表一次扫描: vowelPrefix[i] = core[0..i) 元音数。
+  // 剥离只缩短尾部, 前缀表对所有候选核有效。
+  final List<int> vowelPrefix = List<int>.filled(core.length + 1, 0);
+  for (int i = 0; i < core.length; i++) {
+    vowelPrefix[i + 1] = vowelPrefix[i] + ('aeiouy'.contains(core[i]) ? 1 : 0);
+  }
+  // 后缀链多义解析 (复数链 vornilesses/miskilies/drelies/
+  // hoolsilies 类): 任一合法剥离解析的核不透明即降级,
+  // 描述词的任一解析核均描述才照显。
+  final Set<String> seen = <String>{core};
+  final List<String> queue = <String>[core];
+  final List<String> cores = <String>[];
+  while (queue.isNotEmpty) {
+    final String current = queue.removeAt(0);
     for (final String suffix in suffixes) {
-      if (!core.endsWith(suffix)) continue;
-      // ies 还原 i 核 (hoolsies -> hoolsi); lies 是 ly 的
-      // 复数形 (hoolsilies -> hoolsi); 其余直接剥离。
+      if (!current.endsWith(suffix)) continue;
       final String candidate = suffix == 'ies'
-          ? '${core.substring(0, core.length - 3)}i'
-          : core.substring(0, core.length - suffix.length);
+          ? '${current.substring(0, current.length - 3)}i'
+          : (suffix == 'ilesses' || suffix == 'ilinesses')
+              ? '${current.substring(0, current.length - suffix.length)}ili'
+              : current.substring(0, current.length - suffix.length);
       if (candidate.length < 3) continue;
-      // 候选核须带元音核 (spring/string 的 spr/str 不是
-      // 派生词干; shred 的 shr 无元音核, 不剥)。
-      if (!RegExp(r'[aeiouy]').hasMatch(candidate)) continue;
-      // 假核守卫: 候选核词形不透明且不以 i/y 结尾时不剥
-      // (hundr/kindr/sacr/hatr/northw/southw/midw), 普通词
-      // 本身词形合法照显; i/y 核走 _iCoreOpaque 同判。
+      final int candLen = suffix == 'ies'
+          ? candidate.length - 1
+          : (suffix == 'ilesses' || suffix == 'ilinesses')
+              ? candidate.length - 3
+              : candidate.length;
+      if (vowelPrefix[candLen] == 0 && !candidate.endsWith('i')) continue;
       if (!candidate.endsWith('i') &&
           !candidate.endsWith('y') &&
-          _opaqueWordPart(candidate, endsI: false)) {
+          !_finalClusterLegal(candidate)) {
         continue;
       }
-      core = candidate;
-      stripped = true;
-      changed = true;
-      break;
+      if (seen.add(candidate)) {
+        cores.add(candidate);
+        queue.add(candidate);
+      }
     }
   }
-  if (!stripped || core.length < 3) return false;
-  // 核的词尾 -i 由 _iCoreOpaque 音节生成判定, 不走借词形
-  // 规则 (happi/empti/beauti 派生词干不误拦)。
-  if (_opaqueWordPart(core, endsI: false)) return true;
-  // y 拼写派生形 (hoolsyness/zorbyness) 还原 i 核同判;
-  // 描述 y 词干 (busy/happy/lonely) 还原后走同一生成形。
-  final String iCore =
-      core.endsWith('y') ? '${core.substring(0, core.length - 1)}i' : core;
-  return _iCoreOpaque(iCore);
+  for (final String strippedCore in cores) {
+    if (strippedCore.length < 3) continue;
+    if (_opaqueWordPart(strippedCore, endsI: false)) return true;
+    final String iCore = strippedCore.endsWith('y')
+        ? '${strippedCore.substring(0, strippedCore.length - 1)}i'
+        : strippedCore;
+    if (_iCoreOpaque(iCore)) return true;
+  }
+  return false;
+}
+
+/// 候选核尾簇 (末元音后辅音串) 是否合法 coda 生成形。
+bool _finalClusterLegal(String w) {
+  int i = w.length;
+  while (i > 0 && !'aeiou'.contains(w[i - 1])) {
+    i--;
+  }
+  final String cluster = w.substring(i);
+  if (cluster.length <= 1) return true;
+  return _legalCoda(cluster) && !_illegalCoda(cluster);
 }
 
 /// 元音字形 (nucleus grapheme) 扫描: 长字形优先, qu/gu 的
@@ -1198,9 +1257,39 @@ bool _suffixCoreOpaque(String part0) {
 /// r 后非元音时成核。返回 (start, end, grapheme) 列表。
 List<(int, int, String)> _nucleiOf(String stem) {
   const List<String> graphemes = <String>[
-    'eau', 'eigh', 'aigh', 'ough', 'augh', 'ai', 'ay', 'ea', 'ee', 'ei', 'ey', 'ie', 'oa', 'oi',
-    'oy', 'oo', 'ou', 'ow', 'au', 'aw', 'ew', 'ue', 'ui', 'ar', 'er', 'ir', 'or', 'ur', 'a', 'e',
-    'i', 'o', 'u',
+    'eau',
+    'eigh',
+    'aigh',
+    'ough',
+    'augh',
+    'ai',
+    'ay',
+    'ea',
+    'ee',
+    'ei',
+    'ey',
+    'ie',
+    'oa',
+    'oi',
+    'oy',
+    'oo',
+    'ou',
+    'ow',
+    'au',
+    'aw',
+    'ew',
+    'ue',
+    'ui',
+    'ar',
+    'er',
+    'ir',
+    'or',
+    'ur',
+    'a',
+    'e',
+    'i',
+    'o',
+    'u',
   ];
   const String vowels = 'aeiou';
   final List<(int, int, String)> out = <(int, int, String)>[];
@@ -1210,7 +1299,13 @@ List<(int, int, String)> _nucleiOf(String stem) {
     if ((stem[i] == 'q' || stem[i] == 'g') &&
         i + 2 < stem.length &&
         stem[i + 1] == 'u' &&
-        vowels.contains(stem[i + 2])) {
+        vowels.contains(stem[i + 2]) &&
+        !(stem[i + 2] == 'i' &&
+            i + 3 < stem.length &&
+            !vowels.contains(stem[i + 3]) &&
+            stem[i + 3] != 'r')) {
+      // qui/gui + 辅音: ui 是元音核 (quilt/guild/quilbi 类
+      // 同判), u 不作 glide 跳过。
       i += 2;
       continue;
     }
@@ -1247,23 +1342,152 @@ List<(int, int, String)> _nucleiOf(String stem) {
 bool _isRColored(String nucleus) =>
     const <String>{'ar', 'er', 'ir', 'or', 'ur'}.contains(nucleus);
 
-/// B8 i 核判定改音节生成 (删长度阈值与例外枚举承载):
-/// 核 = 词干 + i。描述形 = 英语 y 形容词词干生成形:
-/// (A) 单音节词干: 合法 onset + 元音字形 + 合法 coda,
-/// 且 onset/元音/coda 组合符合英语音节生成 (z+r 色元音
-/// 不生成; bl/fl/sn/t + r 色元音只生成既有组合; 词干尾
-/// b/p + r 色元音 onset 组合限制; l 簇 coda lb/lp/lm/ls/
-/// lt/lk/lf 元音/onset 组合限制; 单音节尾簇 bl/fl/br/
-/// bbr 类 onset 簇 coda 不生成)。
-/// (B) 多音节词干: 未重读尾音节生成形, 按尾 coda/尾元音/
-/// 尾 onset/首元音/音节数判定 (尾 bl/fl/br/bb/sh 不生成;
-/// 尾 b 只生成 scrib/sorb/turb/urb 形; 尾 t 元音 i/eigh;
-/// 尾 th 须 path 形; 尾 s 元音 a/e/ou 或 ns; 尾 m/g/l/n/
-/// f/r/pl/mbl/ll/tr/str/ns 各按尾元音生成)。
-/// 不满足生成形判不透明。直绑 -i 形与后缀形共用本判定
-/// 的核 (zorbi 直绑借词形拦下, zorbiness 后缀同核拦下;
-/// cheesi 核生成形放行, cheesiness 照显)。
+bool _isLongNucleus(String nucleus) =>
+    nucleus.length >= 2 && !_isRColored(nucleus);
+
+const Set<String> _digraphOnsets = <String>{
+  'ch',
+  'sh',
+  'th',
+  'ph',
+  'gh',
+  'wh',
+  'qu',
+  'gu',
+  'kh',
+  'rh',
+};
+
+/// 阻塞音+响音 onset 簇 (bl/cl/fl/gl/pl/br/cr/dr/fr/gr/pr/
+/// tr/tw/kw/dw/thr/shr/chr/phr): 与 s 簇 onset (st/sp/sc/
+/// sk/sl/sm/sn/sw/squ/sch/scr/spl/spr/str) 分开, 两类
+/// onset 后可生成的 coda 重量不同 (B9.1)。
+bool _obstruentLiquidOnset(String onset) {
+  final List<String> toks = _graphemes(onset);
+  if (toks.length < 2) return false;
+  if (toks.first == 's') return false;
+  const Set<String> liquids = <String>{'l', 'r', 'w', 'y'};
+  return liquids.contains(toks.last) && _isObstruent(toks.first);
+}
+
+bool _sClusterOnset(String onset) {
+  final List<String> toks = _graphemes(onset);
+  return toks.length >= 2 && toks.first == 's';
+}
+
+/// coda 非法序列 (响度/同部位代数): 鼻音+阻塞音须同部位
+/// (mp/nt/nd/nk/nch/nth/ns 合法, nb/nf/nm/nn/np/nsh/nv/
+/// nz 非法); 响音+响音 lr/rl 非法 (ll/rr 双写合法);
+/// 阻塞音+响音尾 (除派生 bl/fl/br/pl/tr/str/mbl 与
+/// dg/thm 类) 非法; stop+stop 只生成 pt/kt/ct/bt/tz/dg;
+/// fric+fric 只生成 th 附属与 months 类 ths。
+bool _illegalCoda(String coda) {
+  if (coda.length <= 1) return false;
+  final List<String> toks = _graphemes(coda);
+  if (toks.length <= 1) return false;
+  // 派生尾簇 (assembly/multiply/poetry/knowledge 类) 与
+  // 附属链 (length/twelfth/tempt/glimpse 类) 由重量规则管。
+  const Set<String> derivational = <String>{
+    'bl',
+    'fl',
+    'br',
+    'pl',
+    'tr',
+    'str',
+    'mbl',
+    'dg',
+    'thm',
+    'ngth',
+    'lfth',
+    'mpt',
+    'mps',
+    'lpt',
+    'ndl',
+    'ngr',
+    'ntr',
+    'ppl',
+    'mpl',
+    'stl',
+    'ntl',
+    'dl',
+    'rdl',
+    'ldl',
+    'ngl',
+    'rthl',
+    'nl',
+  };
+  if (derivational.contains(coda)) return false;
+  for (int i = 0; i + 1 < toks.length; i++) {
+    final String a = toks[i];
+    final String b = toks[i + 1];
+    if (a == b) continue; // 双写辅音
+    final bool aNasal = a == 'm' || a == 'n' || a == 'ng';
+    final bool bNasal = b == 'm' || b == 'n' || b == 'ng';
+    if (aNasal && _isObstruent(b)) {
+      // 同部位: m+p/b/ph, n+t/d/th/s/z/ch/sh/c/k/g/j, ng+k/g/th。
+      final bool homorganic =
+          (a == 'm' && const <String>{'p', 'b', 'ph', 's', 'f'}.contains(b)) ||
+              (a == 'n' &&
+                  const <String>{
+                    't',
+                    'd',
+                    'th',
+                    's',
+                    'z',
+                    'ch',
+                    'c',
+                    'k',
+                    'g',
+                    'j',
+                    'dg',
+                  }.contains(b)) ||
+              (a == 'ng' && const <String>{'k', 'g', 'th'}.contains(b));
+      if (!homorganic) return true;
+    }
+    if (aNasal && bNasal) return true;
+    if ((a == 'l' || a == 'r') && (b == 'l' || b == 'r')) return true;
+    if (_isObstruent(a) && _sonorantRank(b) > 0) {
+      // 阻塞音+响音只在派生尾 (bl/pl/tr 类, 上面已放行)
+      // 与 lv 类 (valve/solve/twelve) 生成。
+      if (!(a == 'l' && b == 'v')) return true;
+    }
+    if (_isStop(a) && _isStop(b)) {
+      if (!(b == 't' && const <String>{'p', 'k', 'c', 'b'}.contains(a)) &&
+          !(a == 'd' && b == 'g') &&
+          !(b == 'z')) {
+        return true;
+      }
+    }
+    if (_isFricative(a) && _isFricative(b)) {
+      if (!(b == 'th' || (a == 'th' && b == 's') || (a == 'x' && b == 'th'))) {
+        return true;
+      }
+    }
+    if (a == 'x' && b != 't' && b != 'th') return true;
+  }
+  return false;
+}
+
+/// B9 i 核判定改生成式音节代数 (删 (onset,nucleus,coda)
+/// 三元组枚举表): 核 = 词干 + i。描述形按音节重量与响度
+/// 生成: onset 合法性、元音核类 (短/长/r 色/y 核)、coda
+/// 响度合法性与重量预算、复杂 onset 与响音 coda 的组合
+/// 限制、多音节尾音节的派生后缀生成形。直绑 -i 形与后缀
+/// 形共用同一管线同一核判定 (drelchi 直绑拦下,
+/// drelchiness 后缀同核拦下; cheesi 生成形放行,
+/// cheesiness 照显; costli -li 派生生成, costliness 照显;
+/// sli/spri y 核词干生成, slyer/spryness 照显)。
+final Map<String, bool> _iCoreCache = <String, bool>{};
 bool _iCoreOpaque(String core) {
+  final bool? cached = _iCoreCache[core];
+  if (cached != null) return cached;
+  final bool result = _iCoreOpaqueUncached(core);
+  if (_iCoreCache.length >= 1024) _iCoreCache.clear();
+  _iCoreCache[core] = result;
+  return result;
+}
+
+bool _iCoreOpaqueUncached(String core) {
   if (!core.endsWith('i')) return false;
   final String stem = core.substring(0, core.length - 1);
   // 短词干 (dai/babi/ladi/copi/citi 类 baby/lady/copy/city
@@ -1271,7 +1495,11 @@ bool _iCoreOpaque(String core) {
   // 照显, 不作强形逃逸。
   if (stem.length < 3) return false;
   final List<(int, int, String)> nuclei = _nucleiOf(stem);
-  if (nuclei.isEmpty) return true;
+  if (nuclei.isEmpty) {
+    // y 核词干 (sly/spry/fly/try/cry/dry/spy/sky/scry 类):
+    // 词干本身是合法 onset 簇才生成, jtd/zxv/krl 类不生成。
+    return !_legalOnset(stem);
+  }
   // 静音 e 不计核: price/spice/hope/care/cheese/bounce 类
   // 词干尾辅音+e, 且另有元音核时尾 e 是静音形。
   if (nuclei.length >= 2 &&
@@ -1286,6 +1514,12 @@ bool _iCoreOpaque(String core) {
   return !_polyStemDescriptive(stem, nuclei);
 }
 
+bool _onsetOk(String onset) =>
+    onset.isEmpty ||
+    onset.length == 1 ||
+    _digraphOnsets.contains(onset) ||
+    _legalOnset(onset);
+
 bool _monoStemDescriptive(String stem, (int, int, String) nucleus) {
   final String onset = stem.substring(0, nucleus.$1);
   final String nuc = nucleus.$3;
@@ -1297,183 +1531,324 @@ bool _monoStemDescriptive(String stem, (int, int, String) nucleus) {
       !'aeiou'.contains(coda[coda.length - 2])) {
     coda = coda.substring(0, coda.length - 1);
   }
-  // onset 合法: 空/单辅音/digraph/生成 onset 簇。
-  final bool onsetOk = onset.isEmpty ||
-      onset.length == 1 ||
-      const <String>{
-        'ch', 'sh', 'th', 'ph', 'gh', 'wh', 'qu', 'gu', 'squ',
-      }.contains(onset) ||
-      _legalOnset(onset);
-  if (!onsetOk) return false;
-  // coda 合法: 空/单辅音/digraph/生成 coda/双写/ngr/ndl/
-  // mbl/ppl/mpl/pl/ntr 词干尾簇 (angr/friendl/humbl/
-  // suppl/compl/repl/entr 类, 组合限制见下)。
+  if (!_onsetOk(onset)) return false;
+  if (_illegalCoda(coda)) return false;
+  final List<String> codaToks = _graphemes(coda);
   final bool codaOk = coda.isEmpty ||
       coda.length == 1 ||
-      const <String>{'ch', 'sh', 'th', 'ph', 'gh', 'ck', 'ng', 'dg', 'thm'}
-          .contains(coda) ||
       _legalCoda(coda) ||
-      const <String>{'ngr', 'ndl', 'mbl', 'ppl', 'mpl', 'pl', 'ntr'}
-          .contains(coda);
+      const <String>{
+        'ngr',
+        'ndl',
+        'mbl',
+        'ppl',
+        'mpl',
+        'pl',
+        'ntr',
+        'dg',
+        'thm',
+        'stl',
+        'ntl',
+        'rthl',
+        'ngl',
+        'ldl',
+        'rdl',
+        'll',
+        'rr',
+        'dl',
+        'nl',
+      }.contains(coda);
   if (!codaOk) return false;
-  // 词干尾簇组合: ngr 元音 a/u (angr/hungr); ndl 元音 ie
-  // (friendl); mbl 元音 u/i/e (humbl/nimbl/trembl);
-  // ppl 元音 u/a (suppl/appl); mpl 元音 o/i (compl/impl);
-  // pl 元音 e onset r (repl); ntr 元音 e/ou (entr/countr)。
-  // snarpl (ar+pl/sn) 与 flubbr (bbr 非法 coda) 不生成。
-  if (coda == 'ngr' && !const <String>{'a', 'u'}.contains(nuc)) {
+
+  // -li 派生生成 (costly/earthly/ghostly/godly/kingly/
+  // lordly/manly/saintly/worldly/friendly/humbly/supply/
+  // comply/reply/fully/dully/bully/folly/jolly 类): 词干
+  // 尾 l 是派生后缀, 基词干按同一代数判定; 复杂阻塞音+
+  // 响音 onset + 短元音 + 响音 coda 的 drelli/threlli/
+  // kwilli 类根+尾不生成。
+  if (coda.endsWith('l') && stem.length >= 4) {
+    if (_obstruentLiquidOnset(onset) &&
+        !_isLongNucleus(nuc) &&
+        !_isRColored(nuc) &&
+        (coda.startsWith('l') || coda.startsWith('r'))) {
+      return false;
+    }
+    // 基词干须本身生成 (snarpli 基 snarp 不生成); earthli/
+    // saintli/worldli/lordli 类基尾簇 rth/nt/ld/rd 与 -li
+    // 叠加的 rthl/ntl/ldl/rdl 派生重量形放行。
+    final String base = stem.substring(0, stem.length - 1);
+    final List<(int, int, String)> baseNuclei = _nucleiOf(base);
+    final bool baseOk =
+        baseNuclei.length == 1 && _monoStemDescriptive(base, baseNuclei.single);
+    return baseOk ||
+        const <String>{'rthl', 'ntl', 'ldl', 'rdl', 'stl', 'ngl'}
+            .contains(coda);
+  }
+  // -ri 派生生成 (entry/country/angry/hungry 类): 词干尾
+  // r 是派生后缀, 基词干尾簇合法才生成; flubbr 类复杂
+  // onset + 短元音 + 双写尾不生成。
+  if (coda.endsWith('r') && codaToks.length >= 3) {
+    if (_obstruentLiquidOnset(onset) && !_isLongNucleus(nuc)) {
+      return false;
+    }
+    return true;
+  }
+
+  if (_isRColored(nuc)) {
+    return _rColoredMonoDescriptive(onset, nuc, coda, codaToks);
+  }
+  if (_isLongNucleus(nuc)) {
+    // 长元音核重量预算: coda 至多 2 grapheme; 响音+阻塞音
+    // coda 只在 ea/ie/ui 核后生成 (health/field/build/
+    // guilt 类), oo/ou/ow/ai/oa/oi/au/ew/ei 核后响音簇
+    // 不生成 (hoolbi/quilbi 类根+尾)。
+    if (codaToks.length > 2) return false;
+    if (codaToks.length == 2 && _sonorantRank(codaToks.first) > 0) {
+      if (!const <String>{'ea', 'ie', 'ui', 'ou'}.contains(nuc)) return false;
+      if (nuc == 'ou' && !const <String>{'nt', 'nd', 'nc'}.contains(coda)) {
+        return false;
+      }
+      // ui 核响音簇只生成 ld/lt (build/guild/guilt/quilt/
+      // built), qu onset 只生成 lt (quilt), quilbi/quilchi/
+      // quildi 类不生成; ea 只生成 lth (health/wealth/
+      // stealth); ie 只生成 ld/nd (field/shield/friend/
+      // fiend)。
+      if (nuc == 'ui' &&
+          !(coda == 'ld' && onset != 'qu' && onset != 'q' || coda == 'lt')) {
+        return false;
+      }
+      if (nuc == 'ea' && coda != 'lth') return false;
+      if (nuc == 'ie' && !(coda == 'ld' || coda == 'nd')) return false;
+    }
+    return true;
+  }
+  // 短元音核 (a/e/i/o/u/y):
+  // 复杂阻塞音+响音 onset 后响音起首 coda 簇不生成
+  // (drelchi/threlchi/kwilchi/krelpshi 类根+尾; scalpi/
+  // sculpti/skulki/squelchi 的 s 簇 onset 与 clampi/
+  // plumpy/glimpsy/fringy/branchy/trenchy 的鼻音起首
+  // coda 不在此列)。
+  if (_obstruentLiquidOnset(onset) &&
+      codaToks.length >= 2 &&
+      (codaToks.first == 'l' || codaToks.first == 'r')) {
     return false;
   }
-  if (coda == 'ndl' && nuc != 'ie') return false;
-  if (coda == 'mbl' && !const <String>{'u', 'i', 'e'}.contains(nuc)) {
+  // v onset 后响音簇只生成 lv (valve/solve/twelve 类),
+  // velbi/velpi/velchi 类根+尾不生成。
+  if (onset == 'v' &&
+      codaToks.length >= 2 &&
+      _sonorantRank(codaToks.first) > 0 &&
+      coda != 'lv') {
     return false;
   }
-  if (coda == 'ppl' && !const <String>{'u', 'a'}.contains(nuc)) {
-    return false;
-  }
-  if (coda == 'mpl' && !const <String>{'o', 'i'}.contains(nuc)) {
-    return false;
-  }
-  if (coda == 'pl' && !(nuc == 'e' && onset == 'r')) return false;
-  if (coda == 'ntr' && !const <String>{'e', 'ou'}.contains(nuc)) {
-    return false;
-  }
-  // l 簇 coda 组合 (velb/hools/quilm 类不生成):
-  // lb 元音 u (bulb); lp 元音 e/a/u 且 onset h/sc/p/g/k/
-  // wh/y (help/scalp/pulp/gulp/kelp/whelp/yelp);
-  // lm 元音 a/ea 或 i 且 onset f/h (calm/palm/balm/qualm/
-  // psalm/realm/film/helm); ls 元音 a/e/u 且 onset f/p/空
-  // (false/pulse/else); lt 元音 e/a/o/i 且 onset 非 v 或
-  // 元音 o (belt/melt/felt/welt/salt/bolt/colt/jolt/volt/
-  // quilt); lk 元音 i/u/a/o 或 e 且 onset 空 (milk/silk/
-  // bulk/hulk/sulk/talk/walk/chalk/stalk/yolk/folk/elk);
-  // lf 元音 o/e 且 onset w/g/s/sh (wolf/golf/self/shelf)。
-  if (coda == 'lb' && nuc != 'u') return false;
-  if (coda == 'lp' &&
-      !(const <String>{'e', 'a', 'u'}.contains(nuc) &&
-          const <String>{'h', 'sc', 'p', 'g', 'k', 'wh', 'y'}
-              .contains(onset))) {
-    return false;
-  }
-  if (coda == 'lm' &&
-      !(const <String>{'a', 'ea'}.contains(nuc) ||
-          (nuc == 'i' && onset == 'f') ||
-          (nuc == 'e' && onset == 'h'))) {
-    return false;
-  }
-  if (coda == 'ls' &&
-      !(const <String>{'a', 'e', 'u'}.contains(nuc) &&
-          const <String>{'f', 'p', ''}.contains(onset))) {
-    return false;
-  }
-  if (coda == 'lt' &&
-      !(const <String>{'e', 'a', 'o', 'i'}.contains(nuc) &&
-          (onset != 'v' || nuc == 'o'))) {
-    return false;
-  }
-  if (coda == 'lk' &&
-      !((const <String>{'i', 'u', 'a', 'o'}.contains(nuc) &&
-              const <String>{
-                'm', 's', 'b', 'h', 't', 'w', 'ch', 'st', 'y', 'f', '',
-              }.contains(onset)) ||
-          (nuc == 'e' && onset.isEmpty))) {
-    return false;
-  }
-  if (coda == 'lf' &&
-      !(const <String>{'o', 'e'}.contains(nuc) &&
-          const <String>{'w', 'g', 's', 'sh'}.contains(onset))) {
-    return false;
-  }
-  // l+obstruent 尾簇其余组合 (velgi/quilgi/hoolgi 类
-  // 新尾兄弟不生成): lg 元音 u (bulge/indulge/divulge);
-  // ld 元音 ie/ui/ea/o/a/e 且 onset 非 v/z/qu/hool 形
-  // (field/build/child/wild/cold/gold/meld/weld/held);
-  // lch 元音 e/u/i/a/o 且 onset 非 v/z/qu (belch/mulch/
-  // filch/welch/gulch); lsh 元音 e/u/a (welsh/mulsh);
-  // lth 元音 ea/i/e 且 onset h/w/f (health/filth/wealth/
-  // stealth); lph/lck/lng/lj/lx/lz/lv/lw/ly/lqu 不生成。
-  if (coda == 'lg' && nuc != 'u') return false;
-  if (coda == 'ld' &&
-      !((const <String>{'ie', 'ui', 'ea', 'o', 'a', 'e'}.contains(nuc) &&
-              !const <String>{'v', 'z', 'qu'}.contains(onset)) ||
-          (nuc == 'i' && const <String>{'ch', 'w', 'm'}.contains(onset)))) {
-    return false;
-  }
-  if (coda == 'lch' &&
-      !(const <String>{'e', 'u', 'i', 'a', 'o'}.contains(nuc) &&
-          !const <String>{'v', 'z', 'qu'}.contains(onset))) {
-    return false;
-  }
-  if (coda == 'lsh' && !const <String>{'e', 'u', 'a'}.contains(nuc)) {
-    return false;
-  }
-  if (coda == 'lth' &&
-      !(const <String>{'ea', 'i', 'e'}.contains(nuc) &&
-          const <String>{'h', 'w', 'f', 'st'}.contains(onset))) {
-    return false;
-  }
-  if (const <String>{
-    'lph', 'lck', 'lng', 'lj', 'lx', 'lz', 'lv', 'lw', 'ly', 'lqu',
-  }.contains(coda)) {
-    return false;
-  }
-  if (!_isRColored(nuc)) return true;
-  // r 色元音组合生成:
-  // z + r 色元音不生成 (zorbi/zorpi/zorgi/zorki/zorvi/
-  // zorzi/zorci/zordi/zormi/zorsi)。
-  if (onset == 'z') return false;
-  // bl/fl/sn/t + r 色元音只生成既有组合: blurb/blur/blurt/
-  // blare, flirt/flare, snarl/snare/snark/snore/snort,
-  // torn/torch/tort/tarp/tar/term/tern/terse/turn/turf/turd。
-  if (onset == 'bl') {
-    return (nuc == 'ur' && const <String>{'b', 't', ''}.contains(coda)) ||
-        (nuc == 'ar' && coda.isEmpty);
-  }
-  if (onset == 'fl') {
-    return (nuc == 'ir' && coda == 't') || (nuc == 'ar' && coda.isEmpty);
-  }
-  if (onset == 'sn') {
-    return (nuc == 'ar' && const <String>{'l', '', 'k'}.contains(coda)) ||
-        (nuc == 'or' && const <String>{'', 't'}.contains(coda));
-  }
-  if (onset == 't') {
-    return (nuc == 'or' && const <String>{'n', 'ch', 't'}.contains(coda)) ||
-        (nuc == 'ar' && const <String>{'p', ''}.contains(coda)) ||
-        (nuc == 'er' && const <String>{'m', 'n', 's'}.contains(coda)) ||
-        (nuc == 'ur' && const <String>{'n', 'f', 'd'}.contains(coda));
-  }
-  // 词干尾 b + r 色元音: onset 空/h/c/v/g/b 或 bl+ur
-  // (orb/herb/curb/verb/garb/barb/carb/blurb);
-  // torb/flurb/blorb/zorb/clorb/storb 类不生成。
-  if (coda == 'b') {
-    return const <String>{'', 'h', 'c', 'v', 'g', 'b'}.contains(onset);
-  }
-  // 词干尾 p + r 色元音: sh+ar/c+ar/c+or/h+ar/t+ar/w+ar/
-  // b+ur/sl+ur/ch+ir/tw+ir (sharp/carp/corp/harp/tarp/
-  // warp/burp/slurp/chirp/twirp); snarp/blarp/flarp/storp
-  // 类不生成。
-  if (coda == 'p') {
-    return const <String>{
-      'sh:ar', 'c:ar', 'c:or', 'h:ar', 't:ar', 'w:ar', 'b:ur', 'sl:ur', 'ch:ir', 'tw:ir',
-    }.contains('$onset:$nuc');
-  }
-  // onset 簇 (非 digraph) + r 色元音只生成既有组合:
-  // storm/stork/sturd/scurv/spark/squirm/slurp/twirp/
-  // dwarf/scarf/starch/stark/sport/blurb/blur/blurt/flirt/
-  // snarl/snare/snark/snore/snort/blare/flare。
-  final bool clusterOnset = onset.length >= 2 &&
-      !const <String>{'ch', 'sh', 'th', 'ph', 'gh', 'wh', 'qu', 'gu'}
-          .contains(onset);
-  if (clusterOnset) {
-    return const <String>{
-      'st:or:m', 'st:or:k', 'st:ur:d', 'sc:ur:v', 'sp:ar:k', 'squ:ir:m', 'sl:ur:p', 'tw:ir:p',
-      'dw:ar:f', 'sc:ar:f', 'st:ar:ch', 'st:ar:k', 'sp:or:t', 'bl:ur:b', 'bl:ur:t', 'bl:ur:',
-      'fl:ir:t', 'sn:ar:l', 'sn:ar:', 'sn:ar:k', 'sn:or:', 'sn:or:t', 'bl:ar:', 'fl:ar:',
-    }.contains('$onset:$nuc:$coda');
+  if (coda == 'x') return true;
+  // coda 重量预算: 3+ grapheme 只生成派生尾 (上 -li/-ri)
+  // 与附属链 ngth/lfth/mpt/mps/lpt (length/twelfth/
+  // tempt/glimpse/sculpt 类); miskti 类阻塞音三连不生成。
+  if (codaToks.length >= 3) {
+    return const <String>{'ngth', 'lfth', 'mpt', 'mps', 'lpt'}.contains(coda);
   }
   return true;
 }
 
+/// r 色元音单音节生成: r 色核本身占重量, coda 至多 1
+/// grapheme (st 附属 worst/first/burst/thirst 除外);
+/// sarnbi/gorppi 类根+尾 coda 2+ grapheme 不生成。单
+/// coda 按尾音类生成 onset/核组合 (herb/curb/verb/garb/
+/// barb/carb/orb/blurb, sharp/carp/harp/tarp/warp/corp/
+/// burp/slurp/chirp/twirp, storm/squirm/form/norm/dorm/
+/// worm/term/germ/firm/farm/harm/charm/warm, horse/nurse/
+/// terse/verse/purse/curse/worse/sparse, spark/stark/
+/// snark/park/dark/bark/lark/mark/shark/fork/pork/cork/
+/// stork/work/clerk/jerk/perk/kirk/dirk/smirk/burk/lurk/
+/// murk/turk, scurv/serve/nerve/curve/swerve, scarce/
+/// force, tardi/sturdi/word/lord/cord/ford/sword/ward/
+/// hard/card/yard/lard/bard/nerd/herd/bird/third/curd/
+/// turd, dwarf/scarf/wharf/turf/surf/serf, hearty/party/
+/// dirty/thirty/forty/sport/short/sort/port/fort/wart/
+/// heart/part/chart/start/smart/dart/cart/fart/mart/tart/
+/// hurt/curt/blurt/flirt/shirt/skirt/squirt/dirt/pert,
+/// north/forth/torch/porch/scorch/harsh/marsh/march/arch/
+/// starch/perch/church/birch/lurch, snarl/snare/blare/
+/// flare/scare/spare/stare/share/care/dare/fare/hare/mare/
+/// pare/rare/tare/ware/bare/char/scar/star/far/jar/bar/
+/// car/tar/war/blur/slur/spur/fur/cur, sorry/hurry/merry/
+/// carry/cherry/berry/worry/furry/blurry/starry, barn/
+/// darn/fern/stern/turn/burn/churn/warn/yarn/corn/horn/
+/// morn/torn/worn/born 类); zorbi/torbi/flurpi/blorpi/
+/// snarbi/tormi/flurmi/blormi/snarmi/torsi/flursi/blorsi/
+/// snarsi 类 onset/核/尾音组合不生成。
+bool _rColoredMonoDescriptive(
+    String onset, String nuc, String coda, List<String> codaToks) {
+  if (onset == 'z') return false;
+  if (codaToks.length >= 2) {
+    return coda == 'st' &&
+        (onset.length <= 1 || _digraphOnsets.contains(onset));
+  }
+  if (coda.isEmpty) return true;
+  final bool liquidOnset = _obstruentLiquidOnset(onset);
+  final bool sCluster = _sClusterOnset(onset);
+  switch (coda) {
+    case 'b':
+      if (liquidOnset && onset != 'bl') return false;
+      if (sCluster) return false;
+      return nuc != 'or' || onset.isEmpty;
+    case 'p':
+      if (liquidOnset && onset != 'sl' && onset != 'tw') return false;
+      if (sCluster && onset != 'sl') return false;
+      return nuc != 'or' || onset == 'c';
+    case 'm':
+      if (liquidOnset || onset == 'sn' || onset == 'sm') return false;
+      if (nuc == 'or') {
+        return const <String>{'f', 'n', 'd', 'w', 'st'}.contains(onset);
+      }
+      if (nuc == 'er') return const <String>{'t', 'g'}.contains(onset);
+      if (nuc == 'ir') return const <String>{'f', 'squ'}.contains(onset);
+      if (nuc == 'ar') {
+        return const <String>{'f', 'h', 'ch', 'w'}.contains(onset);
+      }
+      return false;
+    case 's':
+      if (liquidOnset || onset == 'sn' || onset == 'sm') return false;
+      if (nuc == 'or') return const <String>{'h', 'w'}.contains(onset);
+      if (nuc == 'ur') return const <String>{'n', 'p', 'c'}.contains(onset);
+      if (nuc == 'er') return const <String>{'t', 'v'}.contains(onset);
+      if (nuc == 'ar') return const <String>{'sp', 'sc'}.contains(onset);
+      return false;
+    case 'g':
+      if (nuc == 'or') return const <String>{'f', 'g'}.contains(onset);
+      if (nuc == 'ur') return const <String>{'p', 's', ''}.contains(onset);
+      if (nuc == 'er') return const <String>{'v', 'm', 's'}.contains(onset);
+      return false;
+    case 'k':
+      if (nuc == 'ar') {
+        return const <String>{
+          'p',
+          'd',
+          'b',
+          'l',
+          'm',
+          'sh',
+          'st',
+          'sn',
+          'sc',
+          'sp',
+        }.contains(onset);
+      }
+      if (nuc == 'or') {
+        return const <String>{'f', 'p', 'c', 'st', 'w'}.contains(onset);
+      }
+      if (nuc == 'er') return const <String>{'cl', 'j', 'p'}.contains(onset);
+      if (nuc == 'ir') {
+        return const <String>{'k', 'd', 'sm', 'q', 'qu'}.contains(onset);
+      }
+      if (nuc == 'ur') {
+        return const <String>{'b', 'l', 'm', 't'}.contains(onset);
+      }
+      return false;
+    case 'v':
+      if (nuc == 'er') return const <String>{'s', 'n', 'sw'}.contains(onset);
+      if (nuc == 'ur') return const <String>{'c', 'sc'}.contains(onset);
+      if (nuc == 'ar') return const <String>{'c', 'st'}.contains(onset);
+      return false;
+    case 'z':
+      return false;
+    case 'c':
+      return (nuc == 'ar' && onset == 'sc') ||
+          (nuc == 'or' && onset == 'f') ||
+          (nuc == 'er' && onset == 'm');
+    case 'd':
+      if (nuc == 'ar') {
+        return const <String>{'t', 'w', 'h', 'c', 'y', 'l', 'b'}
+            .contains(onset);
+      }
+      if (nuc == 'or') {
+        return const <String>{'w', 'l', 'c', 'f', 'sw'}.contains(onset);
+      }
+      if (nuc == 'er') return const <String>{'n', 'h'}.contains(onset);
+      if (nuc == 'ir') return const <String>{'b', 'th'}.contains(onset);
+      if (nuc == 'ur') return const <String>{'c', 't', 'st'}.contains(onset);
+      return false;
+    case 'f':
+    case 'ph':
+      if (nuc == 'ar') return const <String>{'dw', 'sc', 'wh'}.contains(onset);
+      if (nuc == 'ur') return const <String>{'t', 's'}.contains(onset);
+      if (nuc == 'er') return const <String>{'s', 'p'}.contains(onset);
+      if (nuc == 'or') return onset == 'm';
+      return false;
+    case 't':
+      if (nuc == 'ar') {
+        return const <String>{
+          'p',
+          'h',
+          'ch',
+          'st',
+          'sm',
+          'd',
+          'c',
+          'f',
+          'm',
+          't',
+          'w',
+        }.contains(onset);
+      }
+      if (nuc == 'or') {
+        return const <String>{'f', 'sp', 'sh', 's', 'p', 'm'}.contains(onset);
+      }
+      if (nuc == 'er') return onset == 'p';
+      if (nuc == 'ir') {
+        return const <String>{'d', 'f', 'sh', 'sk', 'squ'}.contains(onset);
+      }
+      if (nuc == 'ur') return const <String>{'h', 'c', 'bl'}.contains(onset);
+      return false;
+    case 'th':
+      return const <String>{'or', 'ar', 'ir'}.contains(nuc) &&
+          const <String>{'n', 'f', 'w', 'b', 'm', 'g'}.contains(onset);
+    case 'ch':
+      if (nuc == 'or') return const <String>{'t', 'p', 'sc'}.contains(onset);
+      if (nuc == 'ar') return const <String>{'m', '', 'st'}.contains(onset);
+      if (nuc == 'er') return onset == 'p';
+      if (nuc == 'ur') return onset == 'ch';
+      if (nuc == 'ir') return onset == 'b';
+      return false;
+    case 'sh':
+      return nuc == 'ar' && const <String>{'h', 'm'}.contains(onset);
+    case 'l':
+    case 'r':
+    case 'n':
+      return true;
+    case 'ng':
+      return false;
+    default:
+      return false;
+  }
+}
+
+/// 多音节词干生成: 尾音节按派生后缀类生成 (尾 coda 类 +
+/// 尾元音类 + 尾 onset 类 + 前置音节重量), 不查词表。
+/// -ili (family/sicily/emily/cecily/verily/merrily/
+/// happily/easily/busily/lazily/cozily/dizzily/sillily/
+/// jollily) 与 -ly/-oly (italy/anomaly/monopoly/
+/// melancholy/neighborly/orderly), -ami/-emy/-omy
+/// (origami/salami/tsunami/enemy/academy/anatomy/
+/// economy/astronomy), -cribe/-sorb/-turb (describe/
+/// absorb/disturb/perturb/suburb), -asy/-esy/-ousy
+/// (fantasy/courtesy/jealousy/heresy), -acy (accuracy/
+/// privacy/delicacy/intimacy/legacy/diplomacy), -ency
+/// (agency/urgency/currency/frequency/emergency), -ogy
+/// (biology/strategy/energy/allergy), -athy (sympathy/
+/// apathy/empathy/antipathy/telepathy), -ony/-any
+/// (symphony/harmony/ceremony/company/accompany/irony),
+/// -ify (verify/identify/classify/simplify/qualify/
+/// modify/notify), -ory/-ery (history/mystery/victory/
+/// factory/memory/category), -ply/-mbly/-fully/-try/
+/// -stry/-edge (multiply/assembly/awfully/poetry/
+/// symmetry/geometry/industry/ministry/registry/
+/// chemistry/forestry/knowledge/acknowledge), -ity
+/// (quality/identity/activity/ninety), -brary/-fari
+/// (library/safari) 类生成; threlami/vornili/miskili/
+/// sarnili/threlili/torabi/velosi/zoragi 类根+尾尾音节
+/// 组合不生成。
 bool _polyStemDescriptive(String stem, List<(int, int, String)> nuclei) {
   final (int, int, String) last = nuclei.last;
   final String firstNuc = nuclei.first.$3;
@@ -1484,164 +1859,194 @@ bool _polyStemDescriptive(String stem, List<(int, int, String)> nuclei) {
       !'aeiou'.contains(finalCoda[finalCoda.length - 2])) {
     finalCoda = finalCoda.substring(0, finalCoda.length - 1);
   }
-  // 尾音节 onset: 前一核与尾核之间的辅音串的尾段
-  // (path 的 p, log 的 l, rab 的 r, sembl 的 s)。
+  if (_illegalCoda(finalCoda)) return false;
   final (int, int, String) prev = nuclei[nuclei.length - 2];
   final String between = stem.substring(prev.$2, last.$1);
-  final String finalOnset = between.isEmpty
-      ? ''
-      : between.substring(between.length -
-          (between.length >= 3 &&
-                  const <String>{'scr', 'str', 'spl', 'spr', 'thr', 'shr'}
-                      .contains(between.substring(between.length - 3))
-              ? 3
-              : between.length >= 2 &&
-                      const <String>{
-                        'ch', 'sh', 'th', 'ph', 'gh', 'wh', 'qu', 'gu', 'bl', 'br', 'cl', 'cr',
-                        'dr', 'fl', 'fr', 'gl', 'gr', 'kl', 'kr', 'pl', 'pr', 'tr', 'tw', 'sc',
-                        'sk', 'sl', 'sm', 'sn', 'sp', 'st', 'sw',
-                      }.contains(between.substring(between.length - 2))
-                  ? 2
-                  : 1));
-  // 尾空 coda: 只生成 library 形 (尾 ar + onset br +
-  // 首核 i); safari 形 (尾 ar/onset f) 不生成。
-  if (finalCoda.isEmpty) {
-    return finalNuc == 'ar' && finalOnset == 'br' && firstNuc == 'i';
+  // 尾音节 onset: 前一核与尾核之间辅音串的尾段 (最大
+  // onset 原则, scr/str/spl/spr/thr/shr 三 grapheme 簇
+  // 与 digraph/双辅音 onset 整段取)。
+  String finalOnset = '';
+  if (between.isNotEmpty) {
+    final List<String> toks = _graphemes(between);
+    if (toks.length >= 3 &&
+        const <String>{'scr', 'str', 'spl', 'spr', 'thr', 'shr'}
+            .contains(toks.sublist(toks.length - 3).join())) {
+      finalOnset = toks.sublist(toks.length - 3).join();
+    } else if (toks.length >= 2 && toks[toks.length - 2] == toks.last) {
+      finalOnset = toks.last;
+    } else if (toks.length >= 2 &&
+        _legalOnset(toks.sublist(toks.length - 2).join())) {
+      finalOnset = toks.sublist(toks.length - 2).join();
+    } else {
+      finalOnset = toks.last;
+    }
   }
+  final String onset = stem.substring(0, nuclei.first.$1);
+  final bool simpleOnset = onset.length <= 1 || _digraphOnsets.contains(onset);
   switch (finalCoda) {
-    case 'dg':
-      // knowledge/acknowledge 尾 e+dg; toradg 不生成。
-      return finalNuc == 'e';
-    case 'bl':
-    case 'fl':
-    case 'br':
-    case 'bb':
-    case 'sh':
-      // 尾 bl/fl/br/bb/sh 多音节不生成 (zorabli/zorafl i/
-      // zorabri/zorabbi/zorashi); assembly 尾 mbl 见下。
+    case 'l':
+      if (finalNuc == 'i') {
+        // -ili: 首核非 r 色, 中段单 grapheme 或双写,
+        // 首 onset 简单/digraph/空。
+        final List<String> betweenToks = _graphemes(between);
+        final bool betweenOk = betweenToks.length == 1 ||
+            (betweenToks.length == 2 && betweenToks[0] == betweenToks[1]);
+        return !_isRColored(firstNuc) && betweenOk && simpleOnset;
+      }
+      if (finalNuc == 'a') {
+        return nuclei.length >= 3 ||
+            const <String>{'t', 'm', 'p', 'ch'}.contains(finalOnset);
+      }
+      if (finalNuc == 'o') {
+        return nuclei.length >= 3 &&
+            const <String>{'p', 'ch', 'm'}.contains(finalOnset);
+      }
+      if (_isRColored(finalNuc)) {
+        return const <String>{'b', 'd'}.contains(finalOnset);
+      }
+      if (finalNuc == 'e') {
+        // -ely (lonely/lovely/lively/timely/homely/comely/
+        // shapely/stately 类) 尾音节生成。
+        return const <String>{'n', 'v', 'm', 'p', 't'}.contains(finalOnset);
+      }
       return false;
-    case 'b':
-      // 尾 b 只生成 scrib/sorb/turb/urb 形 (describe/
-      // absorb/disturb/perturb/suburb); torab/zorab/
-      // zoraib/zoraub 不生成。
-      return (finalNuc == 'i' && finalOnset == 'scr') ||
-          (finalNuc == 'or' && finalOnset == 's') ||
-          (finalNuc == 'ur' && const <String>{'t', ''}.contains(finalOnset));
-    case 't':
-      // 尾 t 元音 i/eigh 或静音 e 前 i (quality/identity/
-      // eighty/ninety); zorait (ai+t) 不生成。
-      return (finalNuc == 'i' &&
-              const <String>{'l', 't', 'v', 'c'}.contains(finalOnset)) ||
-          finalNuc == 'eigh' ||
-          (finalNuc == 'e' && prev.$3 == 'i' && finalOnset == 'n');
-    case 'th':
-      // 尾 th 须 path 形 (sympathy/apathy/empathy/
-      // antipathy/telepathy); zorath (rath) 不生成。
-      return finalOnset == 'p' && finalNuc == 'a';
-    case 's':
-      // 尾 s 元音 a/e/ou (fantasy/courtesy/jealousy);
-      // velos (o+s) 不生成。ns 形见下。
-      return (finalNuc == 'a' &&
-              (firstNuc == 'a' ||
-                  const <String>{'t', 's', 'm', 'v', 'c', 'g'}
-                      .contains(finalOnset))) ||
-          (finalNuc == 'e' &&
-              (finalOnset == 't' || (finalOnset == 'r' && firstNuc == 'e'))) ||
-          (finalNuc == 'ou' && finalOnset == 'l' && firstNuc == 'ea');
-    case 'c':
-      // -cy 词干尾 c: accuracy/privacy/delicacy/intimacy/
-      // legacy/diplomacy 尾 a+c; toraci (o+a+c/onset r)
-      // 不生成。
-      return finalNuc == 'a' &&
-          (firstNuc == 'a' ||
-              const <String>{'v', 'c', 'm', 'g'}.contains(finalOnset));
-    case 'nc':
-    case 'ns':
-      // agency/urgency/currency/frequency/emergency 尾 e+ns。
-      return finalNuc == 'e' &&
-          (finalOnset == 'g' ||
-              finalOnset == 'qu' ||
-              (finalOnset == 'r' && firstNuc == 'ur'));
     case 'm':
-      // 尾 m: 尾 onset n/d/t/g/l, 元音 e/o 或 a 且首核
-      // a/u 或核数>=3 (enemy/academy/anatomy/economy/
-      // origami/salami/tsunami); toram (o+a+m/onset r) 与
-      // velam (e+a+m) 不生成。
       if (finalNuc == 'e') {
         return const <String>{'n', 'd'}.contains(finalOnset);
       }
       if (finalNuc == 'o') {
         return const <String>{'t', 'n'}.contains(finalOnset);
       }
+      if (finalNuc == 'a') {
+        // -ami 借词形: 全开音节, 简单 onset, 前置核
+        // a/o/u/i (origami/salami/tsunami); threlami/
+        // torami/velami 类不生成。
+        return (simpleOnset || onset == 'ts') &&
+            const <String>{'g', 'l', 'n'}.contains(finalOnset) &&
+            !const <String>{
+              'e',
+              'ea',
+              'ee',
+              'ai',
+              'ay',
+              'oa',
+              'oi',
+              'oy',
+              'oo',
+              'ou',
+              'ow',
+              'au',
+              'aw',
+              'ew',
+              'ue',
+              'ui',
+              'ie',
+              'ei',
+              'ey'
+            }.contains(firstNuc) &&
+            !_isRColored(firstNuc);
+      }
+      return false;
+    case 'b':
+      return (finalNuc == 'i' && finalOnset == 'scr') ||
+          (finalNuc == 'or' && finalOnset == 's') ||
+          (finalNuc == 'ur' && const <String>{'t', ''}.contains(finalOnset));
+    case 's':
+      if (finalNuc == 'a') return finalOnset == 't';
+      if (finalNuc == 'e') {
+        return finalOnset == 't' || (finalOnset == 'r' && firstNuc == 'e');
+      }
+      if (finalNuc == 'ou') return finalOnset == 'l';
+      return false;
+    case 'c':
       return finalNuc == 'a' &&
-          (const <String>{'g', 'l', 'm'}.contains(finalOnset) ||
-              (finalOnset == 'n' && firstNuc == 'u')) &&
-          (const <String>{'a', 'u'}.contains(firstNuc) || nuclei.length >= 3);
+          (nuclei.length >= 3 ||
+              const <String>{'v', 'c', 'm', 'g'}.contains(finalOnset));
+    case 'nc':
+    case 'ns':
+      return finalNuc == 'e' &&
+          (finalOnset == 'g' ||
+              finalOnset == 'qu' ||
+              (finalOnset == 'r' && firstNuc == 'ur'));
     case 'g':
-      // 尾 g 元音 o/e/er (biology/strategy/energy/allergy);
-      // zorag (a+g) 不生成。
-      return (finalNuc == 'o' &&
-              finalOnset == 'l' &&
-              (nuclei.length >= 3 || firstNuc == 'o')) ||
-          (finalNuc == 'e' && finalOnset == 't') ||
-          (finalNuc == 'er' && const <String>{'n', 'l'}.contains(finalOnset));
-    case 'l':
-      // 尾 l 元音 e/i 或 a 且首核 i (lonely/lovely/family/
-      // sicily/italy); toral/velal/quilal 不生成。
-      return (const <String>{'e', 'i'}.contains(finalNuc) &&
-              !const <String>{'r', 'l'}.contains(finalOnset)) ||
-          (finalNuc == 'o' &&
-              const <String>{'p', 'ch', 'c', 'n', 'b', ''}
-                  .contains(finalOnset)) ||
-          (finalNuc == 'a' &&
-              (nuclei.length >= 3 || 'aeiou'.contains(stem[0])));
+      if (finalNuc == 'o') {
+        return finalOnset == 'l' && (nuclei.length >= 3 || firstNuc == 'o');
+      }
+      if (finalNuc == 'e') return finalOnset == 't';
+      if (finalNuc == 'er') {
+        return const <String>{'n', 'l'}.contains(finalOnset);
+      }
+      return false;
     case 'n':
-      // 尾 n 元音 o 或 a 且尾 onset p (symphony/harmony/
-      // ceremony/company/accompany); toran/velan 不生成。
-      return (finalNuc == 'o' &&
-              (const <String>{'m', 'ph', 'b', 'g', 'n'}.contains(finalOnset) ||
-                  (finalOnset == 'l' &&
-                      const <String>{'o', 'e'}.contains(firstNuc)) ||
-                  (finalOnset == 'r' && firstNuc == 'i'))) ||
-          (finalNuc == 'a' && finalOnset == 'p');
+      if (finalNuc == 'i') {
+        final List<String> betweenToks = _graphemes(between);
+        final bool betweenOk = betweenToks.length == 1 ||
+            (betweenToks.length == 2 && betweenToks[0] == betweenToks[1]);
+        return betweenOk &&
+            const <String>{'k', 't', 'ch', 'gu', 'n'}.contains(finalOnset) &&
+            !_isRColored(firstNuc);
+      }
+      if (finalNuc == 'o') {
+        return const <String>{'m', 'ph', 'b', 'g', 'n'}.contains(finalOnset) ||
+            (finalOnset == 'l' &&
+                const <String>{'o', 'e'}.contains(firstNuc)) ||
+            (finalOnset == 'r' && firstNuc == 'i');
+      }
+      if (finalNuc == 'a') return finalOnset == 'p';
+      return false;
     case 'f':
-      // 尾 f 元音 i (verify/identify/classify/simplify/
-      // qualify/modify/notify); toraf/velaf 不生成。
-      return finalNuc == 'i' &&
-          (const <String>{'f', 't', 's', 'd', 'c', 'st'}.contains(finalOnset) ||
-              (finalOnset == 'r' &&
-                  const <String>{'e', 'a'}.contains(firstNuc)) ||
-              (const <String>{'l', 'pl'}.contains(finalOnset) &&
-                  (between.endsWith('mpl') || firstNuc == 'a')));
+      if (finalNuc != 'i') return false;
+      if (const <String>{'f', 't', 's', 'd', 'c', 'st'}.contains(finalOnset)) {
+        return true;
+      }
+      if (finalOnset == 'r') {
+        return const <String>{'e', 'a'}.contains(firstNuc);
+      }
+      if (finalOnset == 'l' || finalOnset == 'pl') {
+        return between.endsWith('mpl') || firstNuc == 'a';
+      }
+      return false;
     case 'r':
-      // 尾 r 元音 o/e (history/mystery/victory/factory/
-      // memory/category); torar/velar/quil ar 不生成。
-      return (finalNuc == 'o' &&
-              const <String>{'t', 'm', 'g'}.contains(finalOnset)) ||
-          (finalNuc == 'e' && finalOnset == 't');
+      if (finalNuc == 'o') {
+        return const <String>{'t', 'm', 'g'}.contains(finalOnset);
+      }
+      if (finalNuc == 'e' || finalNuc == 'er') return finalOnset == 't';
+      return false;
     case 'pl':
-      // 尾 pl 元音 i (multiply); torapl/velapl 不生成。
       return finalNuc == 'i' && finalOnset == 't';
     case 'mbl':
-      // 尾 mbl 元音 e (assembly); zorambl 不生成。
       return finalNuc == 'e' && finalOnset == 's';
     case 'll':
-      // 尾 ll 元音 u (awfully/carefully/beautifully 类
-      // -fully 形); torall/velall 不生成。
       return finalNuc == 'u' && finalOnset == 'f';
     case 'tr':
+      return finalNuc == 'e' &&
+          const <String>{'t', 'm', ''}.contains(finalOnset);
     case 'str':
-      // 尾 tr/str 元音 e/u/i (poetry/symmetry/geometry/
-      // industry/ministry/registry/chemistry/forestry);
-      // toratr/velastr 不生成。
-      if (finalCoda == 'tr') {
-        return finalNuc == 'e' &&
-            const <String>{'t', 'm', ''}.contains(finalOnset);
-      }
       return (finalNuc == 'u' && finalOnset == 'd') ||
           (finalNuc == 'i' &&
               const <String>{'n', 'g', 't', 'm'}.contains(finalOnset)) ||
           (finalNuc == 'e' && const <String>{'r', 'p'}.contains(finalOnset));
+    case 'dg':
+      return finalNuc == 'e' && finalOnset == 'l';
+    case 't':
+      if (finalNuc == 'i') {
+        return const <String>{'l', 't', 'v', 'c'}.contains(finalOnset);
+      }
+      if (finalNuc == 'eigh') return true;
+      if (finalNuc == 'e') return finalOnset == 'n' && prev.$3 == 'i';
+      return false;
+    case 'th':
+      return finalNuc == 'a' && finalOnset == 'p';
+    case 'sh':
+      return finalNuc == 'i' &&
+          const <String>{'n', 'l', 'r', 'gu', 'qu'}.contains(finalOnset);
+    case '':
+      if (finalNuc != 'ar') return false;
+      if (finalOnset == 'r') return firstNuc == 'e';
+      if (finalOnset == 'br') return firstNuc == 'i';
+      if (finalOnset == 'f' || finalOnset == 't') return firstNuc == 'a';
+      if (finalOnset == 'h') return nuclei.length >= 3;
+      return false;
     default:
       return false;
   }
@@ -1799,10 +2204,50 @@ bool _segmentBindingHit(String variant) {
         bool strippedPrefix = false;
         bool changedPrefix = true;
         const List<String> prefixes = <String>[
-          'ization', 'isation', 'lessness', 'fulness', 'iveness', 'ability', 'ibility', 'ational',
-          'less', 'ness', 'ment', 'tion', 'sion', 'able', 'ible', 'ously', 'ively', 'ally', 'ical',
-          'ship', 'hood', 'wise', 'ful', 'ous', 'ive', 'ity', 'ies', 'ize', 'ise', 'ized', 'ised',
-          'izing', 'ising', 'ing', 'est', 'ist', 'ism', 'dom', 'ed', 'er', 'ly', 'al', 'ic', 'es',
+          'ization',
+          'isation',
+          'lessness',
+          'fulness',
+          'iveness',
+          'ability',
+          'ibility',
+          'ational',
+          'less',
+          'ness',
+          'ment',
+          'tion',
+          'sion',
+          'able',
+          'ible',
+          'ously',
+          'ively',
+          'ally',
+          'ical',
+          'ship',
+          'hood',
+          'wise',
+          'ful',
+          'ous',
+          'ive',
+          'ity',
+          'ies',
+          'ize',
+          'ise',
+          'ized',
+          'ised',
+          'izing',
+          'ising',
+          'ing',
+          'est',
+          'ist',
+          'ism',
+          'dom',
+          'ed',
+          'er',
+          'ly',
+          'al',
+          'ic',
+          'es',
           's',
         ];
         while (changedPrefix) {
@@ -1823,7 +2268,6 @@ bool _segmentBindingHit(String variant) {
           return true;
         }
       }
-
     }
     for (final String subject in <String>['pin', 'otp']) {
       if (seg.startsWith(subject) &&
@@ -2041,156 +2485,1221 @@ bool _isSecretShaped(Object? value) {
 
 // dart format off
 const List<int> _stripRanges = <int>[
-  0xAD, 0xAD, 0x300, 0x36F, 0x483, 0x489, 0x591, 0x5BD, 0x5BF, 0x5BF, 0x5C1, 0x5C2,
-  0x5C4, 0x5C5, 0x5C7, 0x5C7, 0x600, 0x605, 0x610, 0x61A, 0x61C, 0x61C, 0x64B, 0x65F,
-  0x670, 0x670, 0x6D6, 0x6DD, 0x6DF, 0x6E4, 0x6E7, 0x6E8, 0x6EA, 0x6ED, 0x70F, 0x70F,
-  0x711, 0x711, 0x730, 0x74A, 0x7A6, 0x7B0, 0x7EB, 0x7F3, 0x7FD, 0x7FD, 0x816, 0x819,
-  0x81B, 0x823, 0x825, 0x827, 0x829, 0x82D, 0x859, 0x85B, 0x890, 0x891, 0x898, 0x89F,
-  0x8CA, 0x902, 0x93A, 0x93A, 0x93C, 0x93C, 0x941, 0x948, 0x94D, 0x94D, 0x951, 0x957,
-  0x962, 0x963, 0x981, 0x981, 0x9BC, 0x9BC, 0x9C1, 0x9C4, 0x9CD, 0x9CD, 0x9E2, 0x9E3,
-  0x9FE, 0x9FE, 0xA01, 0xA02, 0xA3C, 0xA3C, 0xA41, 0xA42, 0xA47, 0xA48, 0xA4B, 0xA4D,
-  0xA51, 0xA51, 0xA70, 0xA71, 0xA75, 0xA75, 0xA81, 0xA82, 0xABC, 0xABC, 0xAC1, 0xAC5,
-  0xAC7, 0xAC8, 0xACD, 0xACD, 0xAE2, 0xAE3, 0xAFA, 0xAFF, 0xB01, 0xB01, 0xB3C, 0xB3C,
-  0xB3F, 0xB3F, 0xB41, 0xB44, 0xB4D, 0xB4D, 0xB55, 0xB56, 0xB62, 0xB63, 0xB82, 0xB82,
-  0xBC0, 0xBC0, 0xBCD, 0xBCD, 0xC00, 0xC00, 0xC04, 0xC04, 0xC3C, 0xC3C, 0xC3E, 0xC40,
-  0xC46, 0xC48, 0xC4A, 0xC4D, 0xC55, 0xC56, 0xC62, 0xC63, 0xC81, 0xC81, 0xCBC, 0xCBC,
-  0xCBF, 0xCBF, 0xCC6, 0xCC6, 0xCCC, 0xCCD, 0xCE2, 0xCE3, 0xD00, 0xD01, 0xD3B, 0xD3C,
-  0xD41, 0xD44, 0xD4D, 0xD4D, 0xD62, 0xD63, 0xD81, 0xD81, 0xDCA, 0xDCA, 0xDD2, 0xDD4,
-  0xDD6, 0xDD6, 0xE31, 0xE31, 0xE34, 0xE3A, 0xE47, 0xE4E, 0xEB1, 0xEB1, 0xEB4, 0xEBC,
-  0xEC8, 0xECE, 0xF18, 0xF19, 0xF35, 0xF35, 0xF37, 0xF37, 0xF39, 0xF39, 0xF71, 0xF7E,
-  0xF80, 0xF84, 0xF86, 0xF87, 0xF8D, 0xF97, 0xF99, 0xFBC, 0xFC6, 0xFC6, 0x102D, 0x1030,
-  0x1032, 0x1037, 0x1039, 0x103A, 0x103D, 0x103E, 0x1058, 0x1059, 0x105E, 0x1060, 0x1071, 0x1074,
-  0x1082, 0x1082, 0x1085, 0x1086, 0x108D, 0x108D, 0x109D, 0x109D, 0x135D, 0x135F, 0x1712, 0x1714,
-  0x1732, 0x1733, 0x1752, 0x1753, 0x1772, 0x1773, 0x17B4, 0x17B5, 0x17B7, 0x17BD, 0x17C6, 0x17C6,
-  0x17C9, 0x17D3, 0x17DD, 0x17DD, 0x180B, 0x180F, 0x1885, 0x1886, 0x18A9, 0x18A9, 0x1920, 0x1922,
-  0x1927, 0x1928, 0x1932, 0x1932, 0x1939, 0x193B, 0x1A17, 0x1A18, 0x1A1B, 0x1A1B, 0x1A56, 0x1A56,
-  0x1A58, 0x1A5E, 0x1A60, 0x1A60, 0x1A62, 0x1A62, 0x1A65, 0x1A6C, 0x1A73, 0x1A7C, 0x1A7F, 0x1A7F,
-  0x1AB0, 0x1ACE, 0x1B00, 0x1B03, 0x1B34, 0x1B34, 0x1B36, 0x1B3A, 0x1B3C, 0x1B3C, 0x1B42, 0x1B42,
-  0x1B6B, 0x1B73, 0x1B80, 0x1B81, 0x1BA2, 0x1BA5, 0x1BA8, 0x1BA9, 0x1BAB, 0x1BAD, 0x1BE6, 0x1BE6,
-  0x1BE8, 0x1BE9, 0x1BED, 0x1BED, 0x1BEF, 0x1BF1, 0x1C2C, 0x1C33, 0x1C36, 0x1C37, 0x1CD0, 0x1CD2,
-  0x1CD4, 0x1CE0, 0x1CE2, 0x1CE8, 0x1CED, 0x1CED, 0x1CF4, 0x1CF4, 0x1CF8, 0x1CF9, 0x1DC0, 0x1DFF,
-  0x200B, 0x200F, 0x202A, 0x202E, 0x2060, 0x2064, 0x2066, 0x206F, 0x20D0, 0x20F0, 0x2CEF, 0x2CF1,
-  0x2D7F, 0x2D7F, 0x2DE0, 0x2DFF, 0x302A, 0x302D, 0x3099, 0x309A, 0xA66F, 0xA672, 0xA674, 0xA67D,
-  0xA69E, 0xA69F, 0xA6F0, 0xA6F1, 0xA802, 0xA802, 0xA806, 0xA806, 0xA80B, 0xA80B, 0xA825, 0xA826,
-  0xA82C, 0xA82C, 0xA8C4, 0xA8C5, 0xA8E0, 0xA8F1, 0xA8FF, 0xA8FF, 0xA926, 0xA92D, 0xA947, 0xA951,
-  0xA980, 0xA982, 0xA9B3, 0xA9B3, 0xA9B6, 0xA9B9, 0xA9BC, 0xA9BD, 0xA9E5, 0xA9E5, 0xAA29, 0xAA2E,
-  0xAA31, 0xAA32, 0xAA35, 0xAA36, 0xAA43, 0xAA43, 0xAA4C, 0xAA4C, 0xAA7C, 0xAA7C, 0xAAB0, 0xAAB0,
-  0xAAB2, 0xAAB4, 0xAAB7, 0xAAB8, 0xAABE, 0xAABF, 0xAAC1, 0xAAC1, 0xAAEC, 0xAAED, 0xAAF6, 0xAAF6,
-  0xABE5, 0xABE5, 0xABE8, 0xABE8, 0xABED, 0xABED, 0xFB1E, 0xFB1E, 0xFE00, 0xFE0F, 0xFE20, 0xFE2F,
-  0xFEFF, 0xFEFF, 0xFFF9, 0xFFFB, 0x101FD, 0x101FD, 0x102E0, 0x102E0, 0x10376, 0x1037A, 0x10A01, 0x10A03,
-  0x10A05, 0x10A06, 0x10A0C, 0x10A0F, 0x10A38, 0x10A3A, 0x10A3F, 0x10A3F, 0x10AE5, 0x10AE6, 0x10D24, 0x10D27,
-  0x10EAB, 0x10EAC, 0x10EFD, 0x10EFF, 0x10F46, 0x10F50, 0x10F82, 0x10F85, 0x11001, 0x11001, 0x11038, 0x11046,
-  0x11070, 0x11070, 0x11073, 0x11074, 0x1107F, 0x11081, 0x110B3, 0x110B6, 0x110B9, 0x110BA, 0x110BD, 0x110BD,
-  0x110C2, 0x110C2, 0x110CD, 0x110CD, 0x11100, 0x11102, 0x11127, 0x1112B, 0x1112D, 0x11134, 0x11173, 0x11173,
-  0x11180, 0x11181, 0x111B6, 0x111BE, 0x111C9, 0x111CC, 0x111CF, 0x111CF, 0x1122F, 0x11231, 0x11234, 0x11234,
-  0x11236, 0x11237, 0x1123E, 0x1123E, 0x11241, 0x11241, 0x112DF, 0x112DF, 0x112E3, 0x112EA, 0x11300, 0x11301,
-  0x1133B, 0x1133C, 0x11340, 0x11340, 0x11366, 0x1136C, 0x11370, 0x11374, 0x11438, 0x1143F, 0x11442, 0x11444,
-  0x11446, 0x11446, 0x1145E, 0x1145E, 0x114B3, 0x114B8, 0x114BA, 0x114BA, 0x114BF, 0x114C0, 0x114C2, 0x114C3,
-  0x115B2, 0x115B5, 0x115BC, 0x115BD, 0x115BF, 0x115C0, 0x115DC, 0x115DD, 0x11633, 0x1163A, 0x1163D, 0x1163D,
-  0x1163F, 0x11640, 0x116AB, 0x116AB, 0x116AD, 0x116AD, 0x116B0, 0x116B5, 0x116B7, 0x116B7, 0x1171D, 0x1171F,
-  0x11722, 0x11725, 0x11727, 0x1172B, 0x1182F, 0x11837, 0x11839, 0x1183A, 0x1193B, 0x1193C, 0x1193E, 0x1193E,
-  0x11943, 0x11943, 0x119D4, 0x119D7, 0x119DA, 0x119DB, 0x119E0, 0x119E0, 0x11A01, 0x11A0A, 0x11A33, 0x11A38,
-  0x11A3B, 0x11A3E, 0x11A47, 0x11A47, 0x11A51, 0x11A56, 0x11A59, 0x11A5B, 0x11A8A, 0x11A96, 0x11A98, 0x11A99,
-  0x11C30, 0x11C36, 0x11C38, 0x11C3D, 0x11C3F, 0x11C3F, 0x11C92, 0x11CA7, 0x11CAA, 0x11CB0, 0x11CB2, 0x11CB3,
-  0x11CB5, 0x11CB6, 0x11D31, 0x11D36, 0x11D3A, 0x11D3A, 0x11D3C, 0x11D3D, 0x11D3F, 0x11D45, 0x11D47, 0x11D47,
-  0x11D90, 0x11D91, 0x11D95, 0x11D95, 0x11D97, 0x11D97, 0x11EF3, 0x11EF4, 0x11F00, 0x11F01, 0x11F36, 0x11F3A,
-  0x11F40, 0x11F40, 0x11F42, 0x11F42, 0x13430, 0x13440, 0x13447, 0x13455, 0x16AF0, 0x16AF4, 0x16B30, 0x16B36,
-  0x16F4F, 0x16F4F, 0x16F8F, 0x16F92, 0x16FE4, 0x16FE4, 0x1BC9D, 0x1BC9E, 0x1BCA0, 0x1BCA3, 0x1CF00, 0x1CF2D,
-  0x1CF30, 0x1CF46, 0x1D167, 0x1D169, 0x1D173, 0x1D182, 0x1D185, 0x1D18B, 0x1D1AA, 0x1D1AD, 0x1D242, 0x1D244,
-  0x1DA00, 0x1DA36, 0x1DA3B, 0x1DA6C, 0x1DA75, 0x1DA75, 0x1DA84, 0x1DA84, 0x1DA9B, 0x1DA9F, 0x1DAA1, 0x1DAAF,
-  0x1E000, 0x1E006, 0x1E008, 0x1E018, 0x1E01B, 0x1E021, 0x1E023, 0x1E024, 0x1E026, 0x1E02A, 0x1E08F, 0x1E08F,
-  0x1E130, 0x1E136, 0x1E2AE, 0x1E2AE, 0x1E2EC, 0x1E2EF, 0x1E4EC, 0x1E4EF, 0x1E8D0, 0x1E8D6, 0x1E944, 0x1E94A,
-  0xE0001, 0xE0001, 0xE0020, 0xE007F, 0xE0100, 0xE01EF,
+  0xAD,
+  0xAD,
+  0x300,
+  0x36F,
+  0x483,
+  0x489,
+  0x591,
+  0x5BD,
+  0x5BF,
+  0x5BF,
+  0x5C1,
+  0x5C2,
+  0x5C4,
+  0x5C5,
+  0x5C7,
+  0x5C7,
+  0x600,
+  0x605,
+  0x610,
+  0x61A,
+  0x61C,
+  0x61C,
+  0x64B,
+  0x65F,
+  0x670,
+  0x670,
+  0x6D6,
+  0x6DD,
+  0x6DF,
+  0x6E4,
+  0x6E7,
+  0x6E8,
+  0x6EA,
+  0x6ED,
+  0x70F,
+  0x70F,
+  0x711,
+  0x711,
+  0x730,
+  0x74A,
+  0x7A6,
+  0x7B0,
+  0x7EB,
+  0x7F3,
+  0x7FD,
+  0x7FD,
+  0x816,
+  0x819,
+  0x81B,
+  0x823,
+  0x825,
+  0x827,
+  0x829,
+  0x82D,
+  0x859,
+  0x85B,
+  0x890,
+  0x891,
+  0x898,
+  0x89F,
+  0x8CA,
+  0x902,
+  0x93A,
+  0x93A,
+  0x93C,
+  0x93C,
+  0x941,
+  0x948,
+  0x94D,
+  0x94D,
+  0x951,
+  0x957,
+  0x962,
+  0x963,
+  0x981,
+  0x981,
+  0x9BC,
+  0x9BC,
+  0x9C1,
+  0x9C4,
+  0x9CD,
+  0x9CD,
+  0x9E2,
+  0x9E3,
+  0x9FE,
+  0x9FE,
+  0xA01,
+  0xA02,
+  0xA3C,
+  0xA3C,
+  0xA41,
+  0xA42,
+  0xA47,
+  0xA48,
+  0xA4B,
+  0xA4D,
+  0xA51,
+  0xA51,
+  0xA70,
+  0xA71,
+  0xA75,
+  0xA75,
+  0xA81,
+  0xA82,
+  0xABC,
+  0xABC,
+  0xAC1,
+  0xAC5,
+  0xAC7,
+  0xAC8,
+  0xACD,
+  0xACD,
+  0xAE2,
+  0xAE3,
+  0xAFA,
+  0xAFF,
+  0xB01,
+  0xB01,
+  0xB3C,
+  0xB3C,
+  0xB3F,
+  0xB3F,
+  0xB41,
+  0xB44,
+  0xB4D,
+  0xB4D,
+  0xB55,
+  0xB56,
+  0xB62,
+  0xB63,
+  0xB82,
+  0xB82,
+  0xBC0,
+  0xBC0,
+  0xBCD,
+  0xBCD,
+  0xC00,
+  0xC00,
+  0xC04,
+  0xC04,
+  0xC3C,
+  0xC3C,
+  0xC3E,
+  0xC40,
+  0xC46,
+  0xC48,
+  0xC4A,
+  0xC4D,
+  0xC55,
+  0xC56,
+  0xC62,
+  0xC63,
+  0xC81,
+  0xC81,
+  0xCBC,
+  0xCBC,
+  0xCBF,
+  0xCBF,
+  0xCC6,
+  0xCC6,
+  0xCCC,
+  0xCCD,
+  0xCE2,
+  0xCE3,
+  0xD00,
+  0xD01,
+  0xD3B,
+  0xD3C,
+  0xD41,
+  0xD44,
+  0xD4D,
+  0xD4D,
+  0xD62,
+  0xD63,
+  0xD81,
+  0xD81,
+  0xDCA,
+  0xDCA,
+  0xDD2,
+  0xDD4,
+  0xDD6,
+  0xDD6,
+  0xE31,
+  0xE31,
+  0xE34,
+  0xE3A,
+  0xE47,
+  0xE4E,
+  0xEB1,
+  0xEB1,
+  0xEB4,
+  0xEBC,
+  0xEC8,
+  0xECE,
+  0xF18,
+  0xF19,
+  0xF35,
+  0xF35,
+  0xF37,
+  0xF37,
+  0xF39,
+  0xF39,
+  0xF71,
+  0xF7E,
+  0xF80,
+  0xF84,
+  0xF86,
+  0xF87,
+  0xF8D,
+  0xF97,
+  0xF99,
+  0xFBC,
+  0xFC6,
+  0xFC6,
+  0x102D,
+  0x1030,
+  0x1032,
+  0x1037,
+  0x1039,
+  0x103A,
+  0x103D,
+  0x103E,
+  0x1058,
+  0x1059,
+  0x105E,
+  0x1060,
+  0x1071,
+  0x1074,
+  0x1082,
+  0x1082,
+  0x1085,
+  0x1086,
+  0x108D,
+  0x108D,
+  0x109D,
+  0x109D,
+  0x135D,
+  0x135F,
+  0x1712,
+  0x1714,
+  0x1732,
+  0x1733,
+  0x1752,
+  0x1753,
+  0x1772,
+  0x1773,
+  0x17B4,
+  0x17B5,
+  0x17B7,
+  0x17BD,
+  0x17C6,
+  0x17C6,
+  0x17C9,
+  0x17D3,
+  0x17DD,
+  0x17DD,
+  0x180B,
+  0x180F,
+  0x1885,
+  0x1886,
+  0x18A9,
+  0x18A9,
+  0x1920,
+  0x1922,
+  0x1927,
+  0x1928,
+  0x1932,
+  0x1932,
+  0x1939,
+  0x193B,
+  0x1A17,
+  0x1A18,
+  0x1A1B,
+  0x1A1B,
+  0x1A56,
+  0x1A56,
+  0x1A58,
+  0x1A5E,
+  0x1A60,
+  0x1A60,
+  0x1A62,
+  0x1A62,
+  0x1A65,
+  0x1A6C,
+  0x1A73,
+  0x1A7C,
+  0x1A7F,
+  0x1A7F,
+  0x1AB0,
+  0x1ACE,
+  0x1B00,
+  0x1B03,
+  0x1B34,
+  0x1B34,
+  0x1B36,
+  0x1B3A,
+  0x1B3C,
+  0x1B3C,
+  0x1B42,
+  0x1B42,
+  0x1B6B,
+  0x1B73,
+  0x1B80,
+  0x1B81,
+  0x1BA2,
+  0x1BA5,
+  0x1BA8,
+  0x1BA9,
+  0x1BAB,
+  0x1BAD,
+  0x1BE6,
+  0x1BE6,
+  0x1BE8,
+  0x1BE9,
+  0x1BED,
+  0x1BED,
+  0x1BEF,
+  0x1BF1,
+  0x1C2C,
+  0x1C33,
+  0x1C36,
+  0x1C37,
+  0x1CD0,
+  0x1CD2,
+  0x1CD4,
+  0x1CE0,
+  0x1CE2,
+  0x1CE8,
+  0x1CED,
+  0x1CED,
+  0x1CF4,
+  0x1CF4,
+  0x1CF8,
+  0x1CF9,
+  0x1DC0,
+  0x1DFF,
+  0x200B,
+  0x200F,
+  0x202A,
+  0x202E,
+  0x2060,
+  0x2064,
+  0x2066,
+  0x206F,
+  0x20D0,
+  0x20F0,
+  0x2CEF,
+  0x2CF1,
+  0x2D7F,
+  0x2D7F,
+  0x2DE0,
+  0x2DFF,
+  0x302A,
+  0x302D,
+  0x3099,
+  0x309A,
+  0xA66F,
+  0xA672,
+  0xA674,
+  0xA67D,
+  0xA69E,
+  0xA69F,
+  0xA6F0,
+  0xA6F1,
+  0xA802,
+  0xA802,
+  0xA806,
+  0xA806,
+  0xA80B,
+  0xA80B,
+  0xA825,
+  0xA826,
+  0xA82C,
+  0xA82C,
+  0xA8C4,
+  0xA8C5,
+  0xA8E0,
+  0xA8F1,
+  0xA8FF,
+  0xA8FF,
+  0xA926,
+  0xA92D,
+  0xA947,
+  0xA951,
+  0xA980,
+  0xA982,
+  0xA9B3,
+  0xA9B3,
+  0xA9B6,
+  0xA9B9,
+  0xA9BC,
+  0xA9BD,
+  0xA9E5,
+  0xA9E5,
+  0xAA29,
+  0xAA2E,
+  0xAA31,
+  0xAA32,
+  0xAA35,
+  0xAA36,
+  0xAA43,
+  0xAA43,
+  0xAA4C,
+  0xAA4C,
+  0xAA7C,
+  0xAA7C,
+  0xAAB0,
+  0xAAB0,
+  0xAAB2,
+  0xAAB4,
+  0xAAB7,
+  0xAAB8,
+  0xAABE,
+  0xAABF,
+  0xAAC1,
+  0xAAC1,
+  0xAAEC,
+  0xAAED,
+  0xAAF6,
+  0xAAF6,
+  0xABE5,
+  0xABE5,
+  0xABE8,
+  0xABE8,
+  0xABED,
+  0xABED,
+  0xFB1E,
+  0xFB1E,
+  0xFE00,
+  0xFE0F,
+  0xFE20,
+  0xFE2F,
+  0xFEFF,
+  0xFEFF,
+  0xFFF9,
+  0xFFFB,
+  0x101FD,
+  0x101FD,
+  0x102E0,
+  0x102E0,
+  0x10376,
+  0x1037A,
+  0x10A01,
+  0x10A03,
+  0x10A05,
+  0x10A06,
+  0x10A0C,
+  0x10A0F,
+  0x10A38,
+  0x10A3A,
+  0x10A3F,
+  0x10A3F,
+  0x10AE5,
+  0x10AE6,
+  0x10D24,
+  0x10D27,
+  0x10EAB,
+  0x10EAC,
+  0x10EFD,
+  0x10EFF,
+  0x10F46,
+  0x10F50,
+  0x10F82,
+  0x10F85,
+  0x11001,
+  0x11001,
+  0x11038,
+  0x11046,
+  0x11070,
+  0x11070,
+  0x11073,
+  0x11074,
+  0x1107F,
+  0x11081,
+  0x110B3,
+  0x110B6,
+  0x110B9,
+  0x110BA,
+  0x110BD,
+  0x110BD,
+  0x110C2,
+  0x110C2,
+  0x110CD,
+  0x110CD,
+  0x11100,
+  0x11102,
+  0x11127,
+  0x1112B,
+  0x1112D,
+  0x11134,
+  0x11173,
+  0x11173,
+  0x11180,
+  0x11181,
+  0x111B6,
+  0x111BE,
+  0x111C9,
+  0x111CC,
+  0x111CF,
+  0x111CF,
+  0x1122F,
+  0x11231,
+  0x11234,
+  0x11234,
+  0x11236,
+  0x11237,
+  0x1123E,
+  0x1123E,
+  0x11241,
+  0x11241,
+  0x112DF,
+  0x112DF,
+  0x112E3,
+  0x112EA,
+  0x11300,
+  0x11301,
+  0x1133B,
+  0x1133C,
+  0x11340,
+  0x11340,
+  0x11366,
+  0x1136C,
+  0x11370,
+  0x11374,
+  0x11438,
+  0x1143F,
+  0x11442,
+  0x11444,
+  0x11446,
+  0x11446,
+  0x1145E,
+  0x1145E,
+  0x114B3,
+  0x114B8,
+  0x114BA,
+  0x114BA,
+  0x114BF,
+  0x114C0,
+  0x114C2,
+  0x114C3,
+  0x115B2,
+  0x115B5,
+  0x115BC,
+  0x115BD,
+  0x115BF,
+  0x115C0,
+  0x115DC,
+  0x115DD,
+  0x11633,
+  0x1163A,
+  0x1163D,
+  0x1163D,
+  0x1163F,
+  0x11640,
+  0x116AB,
+  0x116AB,
+  0x116AD,
+  0x116AD,
+  0x116B0,
+  0x116B5,
+  0x116B7,
+  0x116B7,
+  0x1171D,
+  0x1171F,
+  0x11722,
+  0x11725,
+  0x11727,
+  0x1172B,
+  0x1182F,
+  0x11837,
+  0x11839,
+  0x1183A,
+  0x1193B,
+  0x1193C,
+  0x1193E,
+  0x1193E,
+  0x11943,
+  0x11943,
+  0x119D4,
+  0x119D7,
+  0x119DA,
+  0x119DB,
+  0x119E0,
+  0x119E0,
+  0x11A01,
+  0x11A0A,
+  0x11A33,
+  0x11A38,
+  0x11A3B,
+  0x11A3E,
+  0x11A47,
+  0x11A47,
+  0x11A51,
+  0x11A56,
+  0x11A59,
+  0x11A5B,
+  0x11A8A,
+  0x11A96,
+  0x11A98,
+  0x11A99,
+  0x11C30,
+  0x11C36,
+  0x11C38,
+  0x11C3D,
+  0x11C3F,
+  0x11C3F,
+  0x11C92,
+  0x11CA7,
+  0x11CAA,
+  0x11CB0,
+  0x11CB2,
+  0x11CB3,
+  0x11CB5,
+  0x11CB6,
+  0x11D31,
+  0x11D36,
+  0x11D3A,
+  0x11D3A,
+  0x11D3C,
+  0x11D3D,
+  0x11D3F,
+  0x11D45,
+  0x11D47,
+  0x11D47,
+  0x11D90,
+  0x11D91,
+  0x11D95,
+  0x11D95,
+  0x11D97,
+  0x11D97,
+  0x11EF3,
+  0x11EF4,
+  0x11F00,
+  0x11F01,
+  0x11F36,
+  0x11F3A,
+  0x11F40,
+  0x11F40,
+  0x11F42,
+  0x11F42,
+  0x13430,
+  0x13440,
+  0x13447,
+  0x13455,
+  0x16AF0,
+  0x16AF4,
+  0x16B30,
+  0x16B36,
+  0x16F4F,
+  0x16F4F,
+  0x16F8F,
+  0x16F92,
+  0x16FE4,
+  0x16FE4,
+  0x1BC9D,
+  0x1BC9E,
+  0x1BCA0,
+  0x1BCA3,
+  0x1CF00,
+  0x1CF2D,
+  0x1CF30,
+  0x1CF46,
+  0x1D167,
+  0x1D169,
+  0x1D173,
+  0x1D182,
+  0x1D185,
+  0x1D18B,
+  0x1D1AA,
+  0x1D1AD,
+  0x1D242,
+  0x1D244,
+  0x1DA00,
+  0x1DA36,
+  0x1DA3B,
+  0x1DA6C,
+  0x1DA75,
+  0x1DA75,
+  0x1DA84,
+  0x1DA84,
+  0x1DA9B,
+  0x1DA9F,
+  0x1DAA1,
+  0x1DAAF,
+  0x1E000,
+  0x1E006,
+  0x1E008,
+  0x1E018,
+  0x1E01B,
+  0x1E021,
+  0x1E023,
+  0x1E024,
+  0x1E026,
+  0x1E02A,
+  0x1E08F,
+  0x1E08F,
+  0x1E130,
+  0x1E136,
+  0x1E2AE,
+  0x1E2AE,
+  0x1E2EC,
+  0x1E2EF,
+  0x1E4EC,
+  0x1E4EF,
+  0x1E8D0,
+  0x1E8D6,
+  0x1E944,
+  0x1E94A,
+  0xE0001,
+  0xE0001,
+  0xE0020,
+  0xE007F,
+  0xE0100,
+  0xE01EF,
 ];
 
 const Map<int, String> _modifierFold = <int, String>{
-  0xB2: '2', 0xB3: '3', 0xB9: '1', 0x2B0: 'h', 0x2B2: 'j', 0x2B3: 'r',
-  0x2B7: 'w', 0x2B8: 'y', 0x2D8: ' ', 0x2D9: ' ', 0x2DA: ' ', 0x2DB: ' ',
-  0x2DC: ' ', 0x2DD: ' ', 0x2E1: 'l', 0x2E2: 's', 0x2E3: 'x', 0x1D2C: 'A',
-  0x1D2E: 'B', 0x1D30: 'D', 0x1D31: 'E', 0x1D33: 'G', 0x1D34: 'H', 0x1D35: 'I',
-  0x1D36: 'J', 0x1D37: 'K', 0x1D38: 'L', 0x1D39: 'M', 0x1D3A: 'N', 0x1D3C: 'O',
-  0x1D3E: 'P', 0x1D3F: 'R', 0x1D40: 'T', 0x1D41: 'U', 0x1D42: 'W', 0x1D43: 'a',
-  0x1D47: 'b', 0x1D48: 'd', 0x1D49: 'e', 0x1D4D: 'g', 0x1D4F: 'k', 0x1D50: 'm',
-  0x1D52: 'o', 0x1D56: 'p', 0x1D57: 't', 0x1D58: 'u', 0x1D5B: 'v', 0x1D62: 'i',
-  0x1D63: 'r', 0x1D64: 'u', 0x1D65: 'v', 0x2071: 'i', 0x207F: 'n', 0x2090: 'a',
-  0x2091: 'e', 0x2092: 'o', 0x2093: 'x', 0x2095: 'h', 0x2096: 'k', 0x2097: 'l',
-  0x2098: 'm', 0x2099: 'n', 0x209A: 'p', 0x209B: 's', 0x209C: 't', 0x2100: 'a/c',
-  0x2101: 'a/s', 0x2102: 'C', 0x2105: 'c/o', 0x2106: 'c/u', 0x210A: 'g', 0x210B: 'H',
-  0x210C: 'H', 0x210D: 'H', 0x210E: 'h', 0x2110: 'I', 0x2111: 'I', 0x2112: 'L',
-  0x2113: 'l', 0x2115: 'N', 0x2116: 'No', 0x2119: 'P', 0x211A: 'Q', 0x211B: 'R',
-  0x211C: 'R', 0x211D: 'R', 0x2120: 'SM', 0x2121: 'TEL', 0x2122: 'TM', 0x2124: 'Z',
-  0x2128: 'Z', 0x212A: 'K', 0x212B: 'A', 0x212C: 'B', 0x212D: 'C', 0x212F: 'e',
-  0x2130: 'E', 0x2131: 'F', 0x2133: 'M', 0x2134: 'o', 0x2139: 'i', 0x213B: 'FAX',
-  0x2145: 'D', 0x2146: 'd', 0x2147: 'e', 0x2148: 'i', 0x2149: 'j', 0x2C7C: 'j',
-  0x2C7D: 'V', 0xFE50: ',', 0xFE52: '.', 0xFE54: ';', 0xFE55: ':', 0xFE56: '?',
-  0xFE57: '!', 0xFE59: '(', 0xFE5A: ')', 0xFE5B: '{', 0xFE5C: '}', 0xFE5F: '#',
-  0xFE60: '&', 0xFE61: '*', 0xFE62: '+', 0xFE63: '-', 0xFE64: '<', 0xFE65: '>',
-  0xFE66: '=', 0xFE68: '\\', 0xFE69: '\$', 0xFE6A: '%', 0xFE6B: '@', 0x1F100: '0.',
-  0x1F101: '0,', 0x1F102: '1,', 0x1F103: '2,', 0x1F104: '3,', 0x1F105: '4,', 0x1F106: '5,',
-  0x1F107: '6,', 0x1F108: '7,', 0x1F109: '8,', 0x1F10A: '9,', 0x1F110: '(A)', 0x1F111: '(B)',
-  0x1F112: '(C)', 0x1F113: '(D)', 0x1F114: '(E)', 0x1F115: '(F)', 0x1F116: '(G)', 0x1F117: '(H)',
-  0x1F118: '(I)', 0x1F119: '(J)', 0x1F11A: '(K)', 0x1F11B: '(L)', 0x1F11C: '(M)', 0x1F11D: '(N)',
-  0x1F11E: '(O)', 0x1F11F: '(P)', 0x1F120: '(Q)', 0x1F121: '(R)', 0x1F122: '(S)', 0x1F123: '(T)',
-  0x1F124: '(U)', 0x1F125: '(V)', 0x1F126: '(W)', 0x1F127: '(X)', 0x1F128: '(Y)', 0x1F129: '(Z)',
-  0x1F12B: 'C', 0x1F12C: 'R', 0x1F12D: 'CD', 0x1F12E: 'WZ', 0x1F130: 'A', 0x1F131: 'B',
-  0x1F132: 'C', 0x1F133: 'D', 0x1F134: 'E', 0x1F135: 'F', 0x1F136: 'G', 0x1F137: 'H',
-  0x1F138: 'I', 0x1F139: 'J', 0x1F13A: 'K', 0x1F13B: 'L', 0x1F13C: 'M', 0x1F13D: 'N',
-  0x1F13E: 'O', 0x1F13F: 'P', 0x1F140: 'Q', 0x1F141: 'R', 0x1F142: 'S', 0x1F143: 'T',
-  0x1F144: 'U', 0x1F145: 'V', 0x1F146: 'W', 0x1F147: 'X', 0x1F148: 'Y', 0x1F149: 'Z',
-  0x1F14A: 'HV', 0x1F14B: 'MV', 0x1F14C: 'SD', 0x1F14D: 'SS', 0x1F14E: 'PPV', 0x1F14F: 'WC',
-  0x1F16A: 'MC', 0x1F16B: 'MD', 0x1F16C: 'MR', 0x1F190: 'DJ',
+  0xB2: '2',
+  0xB3: '3',
+  0xB9: '1',
+  0x2B0: 'h',
+  0x2B2: 'j',
+  0x2B3: 'r',
+  0x2B7: 'w',
+  0x2B8: 'y',
+  0x2D8: ' ',
+  0x2D9: ' ',
+  0x2DA: ' ',
+  0x2DB: ' ',
+  0x2DC: ' ',
+  0x2DD: ' ',
+  0x2E1: 'l',
+  0x2E2: 's',
+  0x2E3: 'x',
+  0x1D2C: 'A',
+  0x1D2E: 'B',
+  0x1D30: 'D',
+  0x1D31: 'E',
+  0x1D33: 'G',
+  0x1D34: 'H',
+  0x1D35: 'I',
+  0x1D36: 'J',
+  0x1D37: 'K',
+  0x1D38: 'L',
+  0x1D39: 'M',
+  0x1D3A: 'N',
+  0x1D3C: 'O',
+  0x1D3E: 'P',
+  0x1D3F: 'R',
+  0x1D40: 'T',
+  0x1D41: 'U',
+  0x1D42: 'W',
+  0x1D43: 'a',
+  0x1D47: 'b',
+  0x1D48: 'd',
+  0x1D49: 'e',
+  0x1D4D: 'g',
+  0x1D4F: 'k',
+  0x1D50: 'm',
+  0x1D52: 'o',
+  0x1D56: 'p',
+  0x1D57: 't',
+  0x1D58: 'u',
+  0x1D5B: 'v',
+  0x1D62: 'i',
+  0x1D63: 'r',
+  0x1D64: 'u',
+  0x1D65: 'v',
+  0x2071: 'i',
+  0x207F: 'n',
+  0x2090: 'a',
+  0x2091: 'e',
+  0x2092: 'o',
+  0x2093: 'x',
+  0x2095: 'h',
+  0x2096: 'k',
+  0x2097: 'l',
+  0x2098: 'm',
+  0x2099: 'n',
+  0x209A: 'p',
+  0x209B: 's',
+  0x209C: 't',
+  0x2100: 'a/c',
+  0x2101: 'a/s',
+  0x2102: 'C',
+  0x2105: 'c/o',
+  0x2106: 'c/u',
+  0x210A: 'g',
+  0x210B: 'H',
+  0x210C: 'H',
+  0x210D: 'H',
+  0x210E: 'h',
+  0x2110: 'I',
+  0x2111: 'I',
+  0x2112: 'L',
+  0x2113: 'l',
+  0x2115: 'N',
+  0x2116: 'No',
+  0x2119: 'P',
+  0x211A: 'Q',
+  0x211B: 'R',
+  0x211C: 'R',
+  0x211D: 'R',
+  0x2120: 'SM',
+  0x2121: 'TEL',
+  0x2122: 'TM',
+  0x2124: 'Z',
+  0x2128: 'Z',
+  0x212A: 'K',
+  0x212B: 'A',
+  0x212C: 'B',
+  0x212D: 'C',
+  0x212F: 'e',
+  0x2130: 'E',
+  0x2131: 'F',
+  0x2133: 'M',
+  0x2134: 'o',
+  0x2139: 'i',
+  0x213B: 'FAX',
+  0x2145: 'D',
+  0x2146: 'd',
+  0x2147: 'e',
+  0x2148: 'i',
+  0x2149: 'j',
+  0x2C7C: 'j',
+  0x2C7D: 'V',
+  0xFE50: ',',
+  0xFE52: '.',
+  0xFE54: ';',
+  0xFE55: ':',
+  0xFE56: '?',
+  0xFE57: '!',
+  0xFE59: '(',
+  0xFE5A: ')',
+  0xFE5B: '{',
+  0xFE5C: '}',
+  0xFE5F: '#',
+  0xFE60: '&',
+  0xFE61: '*',
+  0xFE62: '+',
+  0xFE63: '-',
+  0xFE64: '<',
+  0xFE65: '>',
+  0xFE66: '=',
+  0xFE68: '\\',
+  0xFE69: '\$',
+  0xFE6A: '%',
+  0xFE6B: '@',
+  0x1F100: '0.',
+  0x1F101: '0,',
+  0x1F102: '1,',
+  0x1F103: '2,',
+  0x1F104: '3,',
+  0x1F105: '4,',
+  0x1F106: '5,',
+  0x1F107: '6,',
+  0x1F108: '7,',
+  0x1F109: '8,',
+  0x1F10A: '9,',
+  0x1F110: '(A)',
+  0x1F111: '(B)',
+  0x1F112: '(C)',
+  0x1F113: '(D)',
+  0x1F114: '(E)',
+  0x1F115: '(F)',
+  0x1F116: '(G)',
+  0x1F117: '(H)',
+  0x1F118: '(I)',
+  0x1F119: '(J)',
+  0x1F11A: '(K)',
+  0x1F11B: '(L)',
+  0x1F11C: '(M)',
+  0x1F11D: '(N)',
+  0x1F11E: '(O)',
+  0x1F11F: '(P)',
+  0x1F120: '(Q)',
+  0x1F121: '(R)',
+  0x1F122: '(S)',
+  0x1F123: '(T)',
+  0x1F124: '(U)',
+  0x1F125: '(V)',
+  0x1F126: '(W)',
+  0x1F127: '(X)',
+  0x1F128: '(Y)',
+  0x1F129: '(Z)',
+  0x1F12B: 'C',
+  0x1F12C: 'R',
+  0x1F12D: 'CD',
+  0x1F12E: 'WZ',
+  0x1F130: 'A',
+  0x1F131: 'B',
+  0x1F132: 'C',
+  0x1F133: 'D',
+  0x1F134: 'E',
+  0x1F135: 'F',
+  0x1F136: 'G',
+  0x1F137: 'H',
+  0x1F138: 'I',
+  0x1F139: 'J',
+  0x1F13A: 'K',
+  0x1F13B: 'L',
+  0x1F13C: 'M',
+  0x1F13D: 'N',
+  0x1F13E: 'O',
+  0x1F13F: 'P',
+  0x1F140: 'Q',
+  0x1F141: 'R',
+  0x1F142: 'S',
+  0x1F143: 'T',
+  0x1F144: 'U',
+  0x1F145: 'V',
+  0x1F146: 'W',
+  0x1F147: 'X',
+  0x1F148: 'Y',
+  0x1F149: 'Z',
+  0x1F14A: 'HV',
+  0x1F14B: 'MV',
+  0x1F14C: 'SD',
+  0x1F14D: 'SS',
+  0x1F14E: 'PPV',
+  0x1F14F: 'WC',
+  0x1F16A: 'MC',
+  0x1F16B: 'MD',
+  0x1F16C: 'MR',
+  0x1F190: 'DJ',
 };
 
 const Map<int, String> _confusableFold = <int, String>{
-  0xD8: 'O', 0xDF: 'ss', 0xF8: 'o', 0x111: 'd', 0x127: 'h', 0x131: 'i',
-  0x142: 'l', 0x14B: 'n', 0x166: 'T', 0x167: 't', 0x192: 'f', 0x1AB: 't',
-  0x1AC: 'T', 0x1AD: 't', 0x251: 'a', 0x261: 'g', 0x262: 'G', 0x26A: 'I',
-  0x274: 'N', 0x275: 'o', 0x278: 'o', 0x280: 'R', 0x287: 't', 0x288: 't',
-  0x28F: 'Y', 0x299: 'B', 0x29C: 'H', 0x29F: 'L', 0x391: 'A', 0x392: 'B',
-  0x395: 'E', 0x396: 'Z', 0x397: 'H', 0x398: 'O', 0x399: 'I', 0x39A: 'K',
-  0x39C: 'M', 0x39D: 'N', 0x39F: 'O', 0x3A0: 'N', 0x3A1: 'P', 0x3A3: 'E',
-  0x3A4: 'T', 0x3A5: 'Y', 0x3A7: 'X', 0x3A9: 'W', 0x3B1: 'a', 0x3B2: 'b',
-  0x3B3: 'r', 0x3B5: 'e', 0x3B8: 'o', 0x3B9: 'i', 0x3BA: 'k', 0x3BC: 'u',
-  0x3BD: 'v', 0x3BF: 'o', 0x3C0: 'n', 0x3C1: 'p', 0x3C3: 'o', 0x3C4: 't',
-  0x3C5: 'u', 0x3C7: 'x', 0x3C9: 'w', 0x405: 'S', 0x406: 'I', 0x408: 'J',
-  0x410: 'A', 0x412: 'B', 0x415: 'E', 0x417: '3', 0x41A: 'K', 0x41C: 'M',
-  0x41D: 'H', 0x41E: 'O', 0x420: 'P', 0x421: 'C', 0x422: 'T', 0x423: 'Y',
-  0x425: 'X', 0x42F: 'R', 0x430: 'a', 0x432: 'b', 0x435: 'e', 0x43A: 'k',
-  0x43C: 'm', 0x43D: 'h', 0x43E: 'o', 0x43F: 'n', 0x440: 'p', 0x441: 'c',
-  0x442: 't', 0x443: 'y', 0x445: 'x', 0x455: 's', 0x456: 'i', 0x458: 'j',
-  0x4E8: 'O', 0x4E9: 'o', 0x531: 'A', 0x532: 'B', 0x535: 'E', 0x537: 'E',
-  0x53B: 'I', 0x53C: 'K', 0x53D: 'X', 0x53E: 'O', 0x53F: 'K', 0x540: 'H',
-  0x541: 'J', 0x542: 'N', 0x543: 'J', 0x544: 'M', 0x545: 'Y', 0x546: 'N',
-  0x547: '2', 0x548: 'O', 0x549: '9', 0x54A: 'P', 0x54B: '9', 0x54C: 'N',
-  0x54D: 'U', 0x54E: 'V', 0x54F: 'T', 0x550: 'R', 0x555: 'O', 0x556: 'F',
-  0x561: 'a', 0x565: 'e', 0x569: 'j', 0x56B: 'i', 0x56C: 'k', 0x56D: 'x',
-  0x56E: 'o', 0x56F: 'k', 0x570: 'h', 0x571: 'j', 0x572: 'n', 0x573: 'j',
-  0x574: 'm', 0x575: 'j', 0x576: 'n', 0x577: '2', 0x578: 'o', 0x579: '9',
-  0x57A: 'p', 0x57B: '9', 0x57C: 'n', 0x57D: 'u', 0x57E: 'v', 0x57F: 't',
-  0x580: 'r', 0x581: 'g', 0x582: 'w', 0x583: 'p', 0x584: 'q', 0x585: 'o',
-  0x586: 'f', 0x13A0: 'D', 0x13A2: 'I', 0x13AA: 'A', 0x13AC: 'E', 0x13AD: 'H',
-  0x13AE: 'H', 0x13AF: 'H', 0x13B0: 'H', 0x13B1: 'H', 0x13B2: 'H', 0x13B3: 'W',
-  0x13B4: 'W', 0x13B5: 'W', 0x13B6: 'W', 0x13B7: 'W', 0x13B8: 'W', 0x13B9: 'W',
-  0x13BA: 'W', 0x13BB: 'W', 0x13BC: 'W', 0x13BD: 'W', 0x13BE: 'W', 0x13BF: 'W',
-  0x13C0: 'L', 0x13C1: 'N', 0x13C2: 'H', 0x13C3: 'Z', 0x13C4: 'O', 0x13C5: 'V',
-  0x13C6: 'G', 0x13C7: 'S', 0x13C8: 'D', 0x13C9: 'V', 0x13CA: 'U', 0x13CB: 'P',
-  0x13CC: 'U', 0x13CD: 'S', 0x13CE: 'S', 0x13CF: 'I', 0x13D0: 'S', 0x13D1: 'S',
-  0x13D2: 'S', 0x13D3: 'S', 0x13D4: 'W', 0x13D5: 'S', 0x13D6: 'T', 0x13D7: 'D',
-  0x13D8: 'T', 0x13D9: 'D', 0x13DA: 'S', 0x13DB: 'S', 0x13DC: 'D', 0x13DD: 'L',
-  0x13DE: 'L', 0x13DF: 'C', 0x13E0: 'G', 0x13E1: 'Q', 0x13E2: 'P', 0x13E3: 'G',
-  0x13E4: 'S', 0x13E5: 'S', 0x13E6: 'S', 0x13E7: 'S', 0x13E8: 'S', 0x13E9: 'W',
-  0x13EA: 'W', 0x13EB: 'W', 0x13EC: 'W', 0x13ED: 'W', 0x13EE: 'W', 0x13EF: 'Y',
-  0x13F0: 'Y', 0x13F1: 'Y', 0x13F2: 'Y', 0x13F3: 'Y', 0x13F4: 'Y', 0x13F5: 'Y',
-  0x13F6: 'Y', 0x13F7: 'Y', 0x13F8: 'Y', 0x13F9: 'Y', 0x13FA: 'Y', 0x13FB: 'Y',
-  0x13FC: 'Y', 0x13FD: 'Y', 0x13FE: 'Y', 0x13FF: 'Y', 0x1D00: 'A', 0x1D01: 'B',
-  0x1D04: 'C', 0x1D05: 'D', 0x1D07: 'E', 0x1D0A: 'J', 0x1D0B: 'K', 0x1D0D: 'M',
-  0x1D0F: 'O', 0x1D18: 'P', 0x1D1B: 'T', 0x1D1C: 'U', 0x1D20: 'V', 0x1D21: 'W',
-  0x1D22: 'Z', 0x3C2: 'o', 0x3C6: 'o', 0x3D0: 'b', 0x3D1: 'o', 0x3D2: 'Y',
-  0x3D5: 'o', 0x3D6: 'n', 0x3DD: 'F', 0x3DF: 'q', 0x3F0: 'k',
-  0x3F1: 'p', 0x3F2: 'c', 0x3F3: 'j', 0x3F4: 'O', 0x3F5: 'e',
+  0xD8: 'O',
+  0xDF: 'ss',
+  0xF8: 'o',
+  0x111: 'd',
+  0x127: 'h',
+  0x131: 'i',
+  0x142: 'l',
+  0x14B: 'n',
+  0x166: 'T',
+  0x167: 't',
+  0x192: 'f',
+  0x1AB: 't',
+  0x1AC: 'T',
+  0x1AD: 't',
+  0x251: 'a',
+  0x261: 'g',
+  0x262: 'G',
+  0x26A: 'I',
+  0x274: 'N',
+  0x275: 'o',
+  0x278: 'o',
+  0x280: 'R',
+  0x287: 't',
+  0x288: 't',
+  0x28F: 'Y',
+  0x299: 'B',
+  0x29C: 'H',
+  0x29F: 'L',
+  0x391: 'A',
+  0x392: 'B',
+  0x395: 'E',
+  0x396: 'Z',
+  0x397: 'H',
+  0x398: 'O',
+  0x399: 'I',
+  0x39A: 'K',
+  0x39C: 'M',
+  0x39D: 'N',
+  0x39F: 'O',
+  0x3A0: 'N',
+  0x3A1: 'P',
+  0x3A3: 'E',
+  0x3A4: 'T',
+  0x3A5: 'Y',
+  0x3A7: 'X',
+  0x3A9: 'W',
+  0x3B1: 'a',
+  0x3B2: 'b',
+  0x3B3: 'r',
+  0x3B5: 'e',
+  0x3B8: 'o',
+  0x3B9: 'i',
+  0x3BA: 'k',
+  0x3BC: 'u',
+  0x3BD: 'v',
+  0x3BF: 'o',
+  0x3C0: 'n',
+  0x3C1: 'p',
+  0x3C3: 'o',
+  0x3C4: 't',
+  0x3C5: 'u',
+  0x3C7: 'x',
+  0x3C9: 'w',
+  0x405: 'S',
+  0x406: 'I',
+  0x408: 'J',
+  0x410: 'A',
+  0x412: 'B',
+  0x415: 'E',
+  0x417: '3',
+  0x41A: 'K',
+  0x41C: 'M',
+  0x41D: 'H',
+  0x41E: 'O',
+  0x420: 'P',
+  0x421: 'C',
+  0x422: 'T',
+  0x423: 'Y',
+  0x425: 'X',
+  0x42F: 'R',
+  0x430: 'a',
+  0x432: 'b',
+  0x435: 'e',
+  0x43A: 'k',
+  0x43C: 'm',
+  0x43D: 'h',
+  0x43E: 'o',
+  0x43F: 'n',
+  0x440: 'p',
+  0x441: 'c',
+  0x442: 't',
+  0x443: 'y',
+  0x445: 'x',
+  0x455: 's',
+  0x456: 'i',
+  0x458: 'j',
+  0x4E8: 'O',
+  0x4E9: 'o',
+  0x531: 'A',
+  0x532: 'B',
+  0x535: 'E',
+  0x537: 'E',
+  0x53B: 'I',
+  0x53C: 'K',
+  0x53D: 'X',
+  0x53E: 'O',
+  0x53F: 'K',
+  0x540: 'H',
+  0x541: 'J',
+  0x542: 'N',
+  0x543: 'J',
+  0x544: 'M',
+  0x545: 'Y',
+  0x546: 'N',
+  0x547: '2',
+  0x548: 'O',
+  0x549: '9',
+  0x54A: 'P',
+  0x54B: '9',
+  0x54C: 'N',
+  0x54D: 'U',
+  0x54E: 'V',
+  0x54F: 'T',
+  0x550: 'R',
+  0x555: 'O',
+  0x556: 'F',
+  0x561: 'a',
+  0x565: 'e',
+  0x569: 'j',
+  0x56B: 'i',
+  0x56C: 'k',
+  0x56D: 'x',
+  0x56E: 'o',
+  0x56F: 'k',
+  0x570: 'h',
+  0x571: 'j',
+  0x572: 'n',
+  0x573: 'j',
+  0x574: 'm',
+  0x575: 'j',
+  0x576: 'n',
+  0x577: '2',
+  0x578: 'o',
+  0x579: '9',
+  0x57A: 'p',
+  0x57B: '9',
+  0x57C: 'n',
+  0x57D: 'u',
+  0x57E: 'v',
+  0x57F: 't',
+  0x580: 'r',
+  0x581: 'g',
+  0x582: 'w',
+  0x583: 'p',
+  0x584: 'q',
+  0x585: 'o',
+  0x586: 'f',
+  0x13A0: 'D',
+  0x13A2: 'I',
+  0x13AA: 'A',
+  0x13AC: 'E',
+  0x13AD: 'H',
+  0x13AE: 'H',
+  0x13AF: 'H',
+  0x13B0: 'H',
+  0x13B1: 'H',
+  0x13B2: 'H',
+  0x13B3: 'W',
+  0x13B4: 'W',
+  0x13B5: 'W',
+  0x13B6: 'W',
+  0x13B7: 'W',
+  0x13B8: 'W',
+  0x13B9: 'W',
+  0x13BA: 'W',
+  0x13BB: 'W',
+  0x13BC: 'W',
+  0x13BD: 'W',
+  0x13BE: 'W',
+  0x13BF: 'W',
+  0x13C0: 'L',
+  0x13C1: 'N',
+  0x13C2: 'H',
+  0x13C3: 'Z',
+  0x13C4: 'O',
+  0x13C5: 'V',
+  0x13C6: 'G',
+  0x13C7: 'S',
+  0x13C8: 'D',
+  0x13C9: 'V',
+  0x13CA: 'U',
+  0x13CB: 'P',
+  0x13CC: 'U',
+  0x13CD: 'S',
+  0x13CE: 'S',
+  0x13CF: 'I',
+  0x13D0: 'S',
+  0x13D1: 'S',
+  0x13D2: 'S',
+  0x13D3: 'S',
+  0x13D4: 'W',
+  0x13D5: 'S',
+  0x13D6: 'T',
+  0x13D7: 'D',
+  0x13D8: 'T',
+  0x13D9: 'D',
+  0x13DA: 'S',
+  0x13DB: 'S',
+  0x13DC: 'D',
+  0x13DD: 'L',
+  0x13DE: 'L',
+  0x13DF: 'C',
+  0x13E0: 'G',
+  0x13E1: 'Q',
+  0x13E2: 'P',
+  0x13E3: 'G',
+  0x13E4: 'S',
+  0x13E5: 'S',
+  0x13E6: 'S',
+  0x13E7: 'S',
+  0x13E8: 'S',
+  0x13E9: 'W',
+  0x13EA: 'W',
+  0x13EB: 'W',
+  0x13EC: 'W',
+  0x13ED: 'W',
+  0x13EE: 'W',
+  0x13EF: 'Y',
+  0x13F0: 'Y',
+  0x13F1: 'Y',
+  0x13F2: 'Y',
+  0x13F3: 'Y',
+  0x13F4: 'Y',
+  0x13F5: 'Y',
+  0x13F6: 'Y',
+  0x13F7: 'Y',
+  0x13F8: 'Y',
+  0x13F9: 'Y',
+  0x13FA: 'Y',
+  0x13FB: 'Y',
+  0x13FC: 'Y',
+  0x13FD: 'Y',
+  0x13FE: 'Y',
+  0x13FF: 'Y',
+  0x1D00: 'A',
+  0x1D01: 'B',
+  0x1D04: 'C',
+  0x1D05: 'D',
+  0x1D07: 'E',
+  0x1D0A: 'J',
+  0x1D0B: 'K',
+  0x1D0D: 'M',
+  0x1D0F: 'O',
+  0x1D18: 'P',
+  0x1D1B: 'T',
+  0x1D1C: 'U',
+  0x1D20: 'V',
+  0x1D21: 'W',
+  0x1D22: 'Z',
+  0x3C2: 'o',
+  0x3C6: 'o',
+  0x3D0: 'b',
+  0x3D1: 'o',
+  0x3D2: 'Y',
+  0x3D5: 'o',
+  0x3D6: 'n',
+  0x3DD: 'F',
+  0x3DF: 'q',
+  0x3F0: 'k',
+  0x3F1: 'p',
+  0x3F2: 'c',
+  0x3F3: 'j',
+  0x3F4: 'O',
+  0x3F5: 'e',
   0x17F: 's',
-  0x1E9E: 'SS', 0xA730: 'F', 0xA731: 'S', 0xA7AF: 'Q', 0xFB00: 'ff', 0xFB01: 'fi',
-  0xFB02: 'fl', 0xFB03: 'ffi', 0xFB04: 'ffl', 0xFB05: 'st', 0xFB06: 'st', 0xFF10: '0',
+  0x1E9E: 'SS',
+  0xA730: 'F',
+  0xA731: 'S',
+  0xA7AF: 'Q',
+  0xFB00: 'ff',
+  0xFB01: 'fi',
+  0xFB02: 'fl',
+  0xFB03: 'ffi',
+  0xFB04: 'ffl',
+  0xFB05: 'st',
+  0xFB06: 'st',
+  0xFF10: '0',
 };
 
 // dart format on
