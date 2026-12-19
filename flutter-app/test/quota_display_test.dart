@@ -1489,6 +1489,294 @@ void main() {
     });
   });
 
+  group('wuse #331 attempt6 FAIL 返修矩阵 B7', () {
+    // B-TEST 生成维度: B7.1 尾簇族 (th/ph/x/ld/st/ss/cs/
+    // 双写/tch/nch/gh/xt/sm/mb/mn/rb/rf/lb/复数-s) x 主体
+    // 4 x 语法 3 + 中段簇族 + novel hold-out; B7.2 i 核 x
+    // 后缀 (ness/less/ly/ful/ed/er/est) x 语法生成 +
+    // novel i 核 hold-out + 描述派生基线零误拦。
+    const List<String> subjects = <String>[
+      'password',
+      'token',
+      'secret',
+      'key',
+    ];
+    List<String> forms(String subject, String word) => <String>[
+          '$subject $word',
+          'the $subject is $word',
+          '$subject-$word',
+        ];
+
+    test('B7.1 清单 13 词族 14 形 x 主体 4 x 语法 3 全照显', () {
+      const List<String> words = <String>[
+        'growth',
+        'warmth',
+        'world',
+        'worlds',
+        'sphinx',
+        'angst',
+        'triumph',
+        'nymph',
+        'glyph',
+        'lymph',
+        'lynx',
+        'pharynx',
+        'larynx',
+        'asthma',
+      ];
+      int cases = 0;
+      for (final String word in words) {
+        for (final String subject in subjects) {
+          for (final String form in forms(subject, word)) {
+            cases++;
+            expect(one(<String, dynamic>{'account_ref': form}).status,
+                QuotaDisplayStatus.fresh,
+                reason: form);
+          }
+        }
+      }
+      expect(cases, words.length * subjects.length * 3);
+    });
+
+    test('B7.1 尾簇族描述词 x 主体 x 语法零误拦', () {
+      const List<String> words = <String>[
+        // th/ph/x/ld/st 生成尾
+        'breadth', 'health', 'wealth', 'stealth', 'length',
+        'strength', 'month', 'cloth', 'fifth', 'twelfth',
+        'sixth', 'eighth', 'morph', 'onyx', 'field', 'build',
+        'child', 'wild', 'cold', 'gold', 'hold', 'fold',
+        'amongst', 'whilst', 'midst', 'film', 'prompt',
+        'instinct',
+        // ss/cs/双写/tch/nch/gh/xt/sm/mb/mn/rb/rf/lb 回归族
+        'access', 'business', 'metrics', 'physics', 'staff',
+        'full', 'jazz', 'watch', 'lunch', 'high', 'context',
+        'mechanism', 'climb', 'autumn', 'suburb', 'surf',
+        'bulb',
+        // 复数 -s 生成族 (含双附属 th+s)
+        'strengths', 'lengths', 'months', 'cloths', 'fifths',
+        'twelfths', 'sixths', 'eighths', 'warmths', 'worlds',
+        'fields', 'words', 'hands', 'accounts', 'exempts',
+      ];
+      int cases = 0;
+      for (final String word in words) {
+        for (final String subject in subjects) {
+          for (final String form in forms(subject, word)) {
+            cases++;
+            expect(one(<String, dynamic>{'account_ref': form}).status,
+                QuotaDisplayStatus.fresh,
+                reason: form);
+          }
+        }
+      }
+      expect(cases, words.length * subjects.length * 3);
+    });
+
+    test('B7.1 中段簇分割族 x 主体 x 语法零误拦', () {
+      const List<String> words = <String>[
+        'asthma',
+        'isthmus',
+        'chestnut',
+        'wrestle',
+        'whistle',
+        'castle',
+        'bristle',
+        'hustle',
+        'nestle',
+        'often',
+        'listen',
+        'christmas',
+        'postman',
+        'atmosphere',
+        'sclerosis',
+        'splash',
+        'spring',
+        'string',
+        'squash',
+        'thrill',
+        'shrink',
+      ];
+      int cases = 0;
+      for (final String word in words) {
+        for (final String subject in subjects) {
+          for (final String form in forms(subject, word)) {
+            cases++;
+            expect(one(<String, dynamic>{'account_ref': form}).status,
+                QuotaDisplayStatus.fresh,
+                reason: form);
+          }
+        }
+      }
+      expect(cases, words.length * subjects.length * 3);
+    });
+
+    test('B7.2 清单 9 例全降级', () {
+      const List<String> values = <String>[
+        'token hoolsiness',
+        'password hoolsiness',
+        'secret is hoolsiness',
+        'token hoolsiless',
+        'token flurbiness',
+        'token torabiness',
+        'token hoolsily',
+        'token hoolsiful',
+        'token hoolsied',
+      ];
+      for (final String value in values) {
+        for (final String field in <String>[
+          'account_ref',
+          'source',
+          'unit',
+        ]) {
+          expect(one(<String, dynamic>{field: value}).status,
+              QuotaDisplayStatus.degraded,
+              reason: '$field $value');
+        }
+      }
+    });
+
+    test('B7.2 i 核 x 后缀 x 语法生成式全降级', () {
+      const List<String> cores = <String>[
+        'hoolsi',
+        'flurbi',
+        'torabi',
+        // novel i 核 hold-out (同族生成核)
+        'blorbi',
+        'snarpi',
+        'zorabi',
+        'velosi',
+        'quilmi',
+        'torami',
+        'zoragi',
+      ];
+      const List<String> suffixes = <String>[
+        'ness',
+        'less',
+        'ly',
+        'ful',
+        'ed',
+        'er',
+        'est',
+      ];
+      int cases = 0;
+      for (final String core in cores) {
+        for (final String suffix in suffixes) {
+          final String value = '$core$suffix';
+          for (final String form in <String>[
+            'token $value',
+            'secret is $value',
+            'password-$value',
+            'secret$value',
+          ]) {
+            cases++;
+            expect(one(<String, dynamic>{'account_ref': form}).status,
+                QuotaDisplayStatus.degraded,
+                reason: form);
+          }
+        }
+      }
+      // y 拼写派生形同族
+      for (final String form in <String>[
+        'token hoolsyness',
+        'token torabyness',
+        'token flurbyness',
+        'secret is hoolsyless',
+      ]) {
+        cases++;
+        expect(one(<String, dynamic>{'account_ref': form}).status,
+            QuotaDisplayStatus.degraded,
+            reason: form);
+      }
+      expect(cases, cores.length * suffixes.length * 4 + 4);
+    });
+
+    test('B7 描述派生基线 x 主体 x 语法零误拦', () {
+      const List<String> words = <String>[
+        'happiness',
+        'business',
+        'readiness',
+        'loneliness',
+        'loveliness',
+        'friendliness',
+        'emptiness',
+        'dirtiness',
+        'healthiness',
+        'curviness',
+        'craziness',
+        'smokiness',
+        'fishiness',
+        'angriness',
+        'hungriness',
+        'worthiness',
+        'flashiness',
+        'accompanied',
+        'verified',
+        'identified',
+        'classified',
+        'simplified',
+        'beautiful',
+        'merciful',
+        'plentiful',
+        'fanciful',
+        'bountiful',
+        'happily',
+        'busily',
+        'readily',
+        'easily',
+        'heavily',
+        'lonelily',
+        'emptily',
+        'dirtily',
+        'healthily',
+        'hungrily',
+        'worthily',
+        'fitness',
+        'darkness',
+        'endless',
+        'wireless',
+        'seamless',
+        'endlessness',
+        'required',
+        'expired',
+        'missing',
+        'authorized',
+        'degraded',
+        'exhausted',
+        'monthly',
+        'weekly',
+        'daily',
+        'witness',
+      ];
+      int cases = 0;
+      for (final String word in words) {
+        for (final String subject in subjects) {
+          for (final String form in forms(subject, word)) {
+            cases++;
+            expect(one(<String, dynamic>{'account_ref': form}).status,
+                QuotaDisplayStatus.fresh,
+                reason: form);
+          }
+        }
+      }
+      expect(cases, words.length * subjects.length * 3);
+    });
+
+    test('B7 性能: 200 行现实规模解析不回归', () {
+      final Map<String, dynamic> payload = <String, dynamic>{
+        'snapshots': <dynamic>[
+          for (int i = 0; i < 200; i++)
+            snap(<String, dynamic>{'account_ref': 'acct-$i-official-api'}),
+        ],
+      };
+      final Stopwatch sw = Stopwatch()..start();
+      final List<QuotaSnapshotView> views = parseQuotaSnapshots(payload);
+      sw.stop();
+      expect(views.length, 200);
+      // ignore: avoid_print
+      print('B7 perf 200 rows: ${sw.elapsedMilliseconds}ms');
+      expect(sw.elapsedMilliseconds, lessThan(5000));
+    });
+  });
+
   group('widget', () {
     testWidgets('紧凑行渲染百分比条与一行文案', (WidgetTester tester) async {
       await tester.pumpWidget(MaterialApp(

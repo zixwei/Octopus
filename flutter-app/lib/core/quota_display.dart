@@ -780,23 +780,197 @@ const Set<String> _legalCodas = <String>{
   'ndth',
 };
 
-bool _legalOnset(String c) =>
-    c.isEmpty || c.length == 1 || _legalOnsets.contains(c);
-bool _legalCoda(String c) {
-  if (c.isEmpty || c.length == 1 || _legalCodas.contains(c)) {
-    return true;
+/// B7.1 簇生成代数 (单一规范化管线): _legalOnsets/_legalCodas
+/// 降为生成基元 (静音 onset kn/gn/ps/pn/mn、thm/sm 类不可
+/// 生成的正字法残留), 判定由 grapheme 分词 + 响度/附属
+/// 生成规则承载, 不再逐词尾枚举。th/ph 尾由合法前簇生成
+/// (wth/rmth/mph/lph), x 尾生成 (nx/lx), ld 尾生成
+/// (r+ld), st 尾生成 (ng+st), 中段簇按生成 coda+生成
+/// onset 分割 (asthma sthm = st+hm / s+thm)。
+List<String> _graphemes(String c) {
+  const List<String> multi = <String>[
+    'tch',
+    'ch',
+    'sh',
+    'th',
+    'ph',
+    'gh',
+    'ck',
+    'ng',
+    'qu',
+    'wh',
+    'kh',
+    'rh',
+  ];
+  final List<String> out = <String>[];
+  int i = 0;
+  while (i < c.length) {
+    String? hit;
+    for (final String g in multi) {
+      if (c.startsWith(g, i)) {
+        hit = g;
+        break;
+      }
+    }
+    if (hit != null) {
+      out.add(hit);
+      i += hit.length;
+    } else {
+      out.add(c[i]);
+      i += 1;
+    }
   }
-  // 复数/三单 -s 生成规则 (B6.1): 合法 coda + s (rts/nts/
-  // ngs/sts/nds/lds/nths) 与单辅音 + s (bs/ds/fs/gs/ms/ns)
-  // 均为英语词尾形态, 整族生成不逐词枚举。
-  if (c.endsWith('s')) {
-    final String base = c.substring(0, c.length - 1);
-    if (base.length == 1 || _legalCodas.contains(base)) return true;
+  return out;
+}
+
+/// 响音响度: glide w/y > liquid l/r > nasal m/n/ng。
+int _sonorantRank(String g) {
+  if (g == 'w' || g == 'y') return 5;
+  if (g == 'l' || g == 'r') return 4;
+  if (g == 'm' || g == 'n' || g == 'ng') return 3;
+  return 0;
+}
+
+bool _isFricative(String g) => const <String>{
+      'f',
+      'v',
+      's',
+      'z',
+      'th',
+      'ph',
+      'gh',
+      'sh',
+      'h',
+      'rh'
+    }.contains(g);
+bool _isStop(String g) => const <String>{
+      'p',
+      'b',
+      't',
+      'd',
+      'k',
+      'g',
+      'c',
+      'j',
+      'ck',
+      'ch',
+      'qu'
+    }.contains(g);
+bool _isObstruent(String g) => _isFricative(g) || _isStop(g) || g == 'x';
+
+/// 阻塞音核 + 附属 (appendix) 生成形: 单阻塞音 (rld 的 d、
+/// wth 的 th、mph 的 ph、nx 的 x); fric+stop (st/sk/sp/ft/
+/// xt); stop+t (pt/kt/ct/mpt 的 pt); stop+fric (ps/ts/ks/
+/// cs/pth/dth); fric+th (fth/ghth); s+stop+t (skt);
+/// stop+s+t (midst 的 dst、glimpse 的 mpst); 阻塞音+th
+/// 附属 (ndth/lfth)。jt/kd/zv 类 stop+stop 非 t 尾不生成。
+bool _obstruentCore(List<String> rem) {
+  if (rem.isEmpty) return true;
+  if (!rem.every(_isObstruent)) return false;
+  if (rem.length == 1) return true;
+  if (rem.length == 2) {
+    final String a = rem[0];
+    final String b = rem[1];
+    if (b == 'th') return true; // th 附属: pth/dth/fth/ndth
+    if (_isFricative(a) && _isStop(b)) return true; // st/sk/ft
+    if (a == 'x' && _isStop(b)) return true; // xt
+    if (_isStop(a) && b == 't') return true; // pt/kt/ct
+    if (_isStop(a) && (b == 's' || b == 'sh')) return true; // ps/ts/cs
+    return false;
+  }
+  if (rem.length == 3) {
+    // skt (s+stop+t) / dst (stop+s+t) 附属链。
+    if (rem[2] == 't' &&
+        ((rem[0] == 's' && _isStop(rem[1])) ||
+            (_isStop(rem[0]) && rem[1] == 's'))) {
+      return true;
+    }
+    return false;
   }
   return false;
 }
 
-bool _opaqueWordPart(String part0) {
+bool _legalCoda(String c) {
+  if (c.isEmpty || c.length == 1 || _legalCodas.contains(c)) {
+    return true;
+  }
+  // 复数/三单 -s 生成规则: 生成 coda + s 整族 (rlds/ngths/
+  // months/fifths/sixths/warmths), 递归承载双附属 th+s。
+  if (c.endsWith('s') && _legalCoda(c.substring(0, c.length - 1))) {
+    return true;
+  }
+  // 双写辅音尾生成 (ss/ff/ll/pp/tt 等整族)。
+  if (c.length == 2 && c[0] == c[1]) return true;
+  final List<String> toks = _graphemes(c);
+  if (toks.length == 1) return true; // 单 grapheme: ph/ng/ch/sh/th/gh
+  // 响音前缀: 响度不升的 glide/liquid/nasal 序列
+  // (rld 的 rl、rmth 的 rm、wl/lm/mn), 其后阻塞音核生成。
+  int i = 0;
+  int prevRank = 6;
+  while (i < toks.length) {
+    final int rank = _sonorantRank(toks[i]);
+    if (rank == 0 || rank > prevRank) break;
+    prevRank = rank;
+    i++;
+  }
+  if (i == toks.length) return i >= 2; // 纯响音序列 coda
+  if (i == 0 && toks.length < 2) return false;
+  return _obstruentCore(toks.sublist(i));
+}
+
+/// onset 生成: [s] + 阻塞音/digraph 核 + [liquid/glide/
+/// nasal] (scr/spl/str/sph/sch/thr/shr/phr、thm/hm 中段
+/// 分割、sl/sm/sn/sw); 静音 onset 只留基元集 (kn/gn/ps/
+/// pn/mn), stop+nasal 不生成 (km/jn 类仍非法)。
+bool _legalOnset(String c) {
+  if (c.isEmpty || c.length == 1 || _legalOnsets.contains(c)) {
+    return true;
+  }
+  final List<String> toks = _graphemes(c);
+  // sq = s+qu onset 且 u 作元音核 (squash/squad/squint)。
+  if (toks.length == 2 && toks[0] == 's' && toks[1] == 'q') return true;
+  int i = 0;
+  bool sPrefix = false;
+  if (toks.length > 1 && toks[0] == 's') {
+    sPrefix = true;
+    i = 1;
+  }
+  if (i >= toks.length) return false;
+  final String core = toks[i];
+  final bool coreOk = _isObstruent(core) ||
+      (sPrefix && _sonorantRank(core) > 0 && core != 'ng');
+  if (!coreOk) return false;
+  final List<String> tail = toks.sublist(i + 1);
+  if (tail.isEmpty) return sPrefix; // sc/sk/sp/st/sph/sch
+  if (tail.length > 1) return false;
+  final String t = tail[0];
+  // liquid/glide 尾: bl/br/tr/tw/thr/phr/scr/str 类; v/z/j
+  // 核不生成 (vl/zl/jl 非英语 onset)。
+  if (t == 'l' || t == 'r' || t == 'w' || t == 'y') {
+    return const <String>{
+      'p',
+      'b',
+      't',
+      'd',
+      'k',
+      'g',
+      'c',
+      'f',
+      'th',
+      'sh',
+      'ph',
+      'ch',
+      'qu',
+      's',
+    }.contains(core);
+  }
+  // nasal 尾只在 fricative/digraph 核后生成 (thm/hm/shm),
+  // stop+nasal (km/tm/jn) 不生成, 中段靠 coda 侧分割。
+  if (t == 'm' || t == 'n') return _isFricative(core);
+  return false;
+}
+
+bool _opaqueWordPart(String part0, {bool endsI = true}) {
   if (part0.length < 2) return false;
   // 不规则大小写 (eIIQrXSFgJ/hOoLsI): 全大写/首大写/全小写
   // 以外的多次大小写跳变是不透明形; CamelCase 描述复合词
@@ -864,7 +1038,7 @@ bool _opaqueWordPart(String part0) {
   }
   // 词尾 -i 借词形: 带辅音簇/双元音才是不透明形 (hoolsi),
   // safari/taxi/bikini 类规则词形放行。
-  if (w.endsWith('i') && w.length >= 5) {
+  if (endsI && w.endsWith('i') && w.length >= 5) {
     final String before = w.substring(0, w.length - 1);
     if (RegExp(r'[^aeiou]{2}$').hasMatch(before) ||
         RegExp(r'[aeiou]{2}').hasMatch(w)) {
@@ -946,7 +1120,93 @@ bool _opaqueAlphaValue(String value0) {
       return true;
     }
   }
-  return parts.any(_opaqueWordPart);
+  return parts.any((String p) => _opaqueWordPart(p) || _suffixCoreOpaque(p));
+}
+
+/// B7.2 后缀感知核判定: 绑定路径先剥描述后缀链
+/// (ness/less/ly/ful/ed/er/est/ing, 可链) 再判核不透明,
+/// 与粘连路径共用同一规范化管线。ss coda 入集后 i 核
+/// (hoolsi/flurbi/torabi) 加后缀词形全合法曾逃逸 (回归),
+/// 核判定恢复父头拦截; 描述派生核 (happiness/business/
+/// readiness/loneliness/verified/beautiful 类) 按派生
+/// 词干生成形放行, 见 _iCoreOpaque 例外类。
+bool _suffixCoreOpaque(String part0) {
+  const List<String> suffixes = <String>[
+    'ness',
+    'less',
+    'ful',
+    'ing',
+    'est',
+    'ed',
+    'er',
+    'ly',
+  ];
+  String core = part0.toLowerCase();
+  bool stripped = false;
+  bool changed = true;
+  while (changed) {
+    changed = false;
+    for (final String suffix in suffixes) {
+      // -ing 词干须有元音核 (spring/string 的 spr/str 不是
+      // 派生词干, 不剥; missing/billing/hoolsying 才剥)。
+      if (core.length > suffix.length + 2 &&
+          core.endsWith(suffix) &&
+          (suffix != 'ing' ||
+              RegExp(r'[aeiouy]')
+                  .hasMatch(core.substring(0, core.length - 3)))) {
+        core = core.substring(0, core.length - suffix.length);
+        stripped = true;
+        changed = true;
+        break;
+      }
+    }
+  }
+  if (!stripped || core.length < 3) return false;
+  // 核的词尾 -i 由 _iCoreOpaque 生成判定, 不走借词形
+  // 规则 (happi/empti/beauti 派生词干不误拦)。
+  if (_opaqueWordPart(core, endsI: false)) return true;
+  // y 拼写派生形 (hoolsyness/torabyness) 还原 i 核同判;
+  // 描述 y 词干 (busy/happy/lonely) 还原后走同一例外类。
+  final String iCore =
+      core.endsWith('y') ? '${core.substring(0, core.length - 1)}i' : core;
+  return _iCoreOpaque(iCore);
+}
+
+/// 词尾 -i 核不透明生成判定: 长核 (>=6) 无元音双写/
+/// 双写辅音的 -bi/-si/-mi/-gi/-pi/-ki/-zi/-vi/-ci/-di
+/// 类 (torabi/hoolsi/flurbi 及同族生成核) 是不透明形。
+/// 描述派生词干例外类 (生成形, 非逐词): 短核 <=5
+/// (busi/happi/curvi/crazi/smoki/fishi/angri/merci/carri),
+/// 元音双写词干 (readi/heavi/easi/daili/healthi/beauti),
+/// 双写辅音词干 (happi/silli/chubbi/soggi/glossi/dizzi),
+/// -li/-ti/-shi/-thi 词干 (loneli/loveli/empti/dirti/
+/// flashi/worthi), -fi/-ni/-ri 词干 (verifi/identifi/
+/// accompani/hungri)。
+bool _iCoreOpaque(String core) {
+  if (!core.endsWith('i') || core.length < 6) return false;
+  // 元音双写词干例外: ea/ai/ie/au/oi/ui 类 (readi/heavi/
+  // easi/beauti/juici/noisi) 与 oo/ee+-mi/-di/-pi 类
+  // (gloomi/bloodi/sleepi); oo+-si 类 (hoolsi) 不例外。
+  if (RegExp(r'(ea|ai|ie|au|oi)').hasMatch(core)) return false;
+  if (core.contains('ui') && (core.endsWith('ci') || core.endsWith('di'))) {
+    return false; // juici/fluidi 类
+  }
+  if (RegExp(r'(oo|ee)').hasMatch(core) &&
+      (core.endsWith('mi') || core.endsWith('di') || core.endsWith('pi'))) {
+    return false;
+  }
+  if (RegExp(r'([^aeiou])\1').hasMatch(core)) return false;
+  const List<String> descriptiveStems = <String>[
+    'li',
+    'ti',
+    'shi',
+    'thi',
+    'fi',
+    'ni',
+    'ri',
+  ];
+  if (descriptiveStems.any(core.endsWith)) return false;
+  return true;
 }
 
 bool _placeholder(String value0) {
