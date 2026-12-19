@@ -66,6 +66,35 @@ def _spendable(row, operation, target, requested_by) -> bool:
     )
 
 
+def _try_standing_grant(*, tenant_id, requested_by, tool, operation,
+                        target, reason):
+    """If a standing "always allow" grant covers this exact requester +
+    operation, mint and consume a per-effect approval on the spot and
+    return its id. Returns None when no grant applies (caller falls
+    back to the pending-approval path). Never applies to blacklisted
+    or otherwise ineligible operations (the approvals service enforces
+    eligibility on lookup)."""
+    grant = approvals_service.standing_grant_for(
+        tenant_id, requested_by, operation)
+    if grant is None:
+        return None
+    row = approvals_service.request_approval(
+        tenant_id, operation, target, requested_by, reason=reason)
+    row = approvals_service.decide_approval(
+        tenant_id, row["approval_id"], True,
+        f"standing-grant:{grant['grant_id']}")
+    if not approvals_service.consume_approval(row["approval_id"]):
+        return None
+    _audit(tenant_id, "mcp.policy.standing_grant_consumed", tool, {
+        "tool": tool, "tier": mcp_policy.CONFIRM,
+        "operation": operation, "target": target,
+        "approval_id": row["approval_id"],
+        "grant_id": grant["grant_id"],
+        "principal": _principal(requested_by, tenant_id),
+    })
+    return row["approval_id"]
+
+
 def enforce_confirm(*, tenant_id, requested_by, tool, operation, target,
                     reason, approval_id) -> str:
     """Consume a granted approval for this exact effect, or raise
@@ -84,6 +113,11 @@ def enforce_confirm(*, tenant_id, requested_by, tool, operation, target,
                 "principal": _principal(requested_by, tenant_id),
             })
             return row["approval_id"]
+    granted_id = _try_standing_grant(
+        tenant_id=tenant_id, requested_by=requested_by, tool=tool,
+        operation=operation, target=target, reason=reason)
+    if granted_id is not None:
+        return granted_id
     pending = _pending(tenant_id, operation, target, requested_by, reason)
     _audit(tenant_id, "mcp.policy.approval_required", tool, {
         "tool": tool, "tier": mcp_policy.CONFIRM, "operation": operation,
@@ -119,6 +153,11 @@ def try_consume_confirm(*, tenant_id, requested_by, tool, operation,
                 "principal": _principal(requested_by, tenant_id),
             })
             return row["approval_id"], None
+    granted_id = _try_standing_grant(
+        tenant_id=tenant_id, requested_by=requested_by, tool=tool,
+        operation=operation, target=target, reason=reason)
+    if granted_id is not None:
+        return granted_id, None
     pending = _pending(tenant_id, operation, target, requested_by, reason)
     _audit(tenant_id, "mcp.policy.approval_required", tool, {
         "tool": tool, "tier": mcp_policy.CONFIRM, "operation": operation,

@@ -84,6 +84,64 @@ def unconsume_approval(approval_id):
     return db.unconsume_approval(approval_id)
 
 
+# --- Standing "always allow" grants ---
+#
+# A tenant admin may pre-authorize a specific requester for a specific
+# routine CONFIRM operation, so repeated calls stop requiring a human
+# click per effect. Eligibility is deliberately narrow: only the
+# messaging/status operations, never action cards, budget changes,
+# workflow steps, or anything on the DENY blacklist (spend/delete).
+
+ALWAYS_ALLOW_OPERATIONS = frozenset({
+    "rest.send_task",
+    "rest.group_send",
+    "rest.post_blackboard",
+    "rest.update_task_status",
+    "mcp.send_task",
+    "mcp.group_send",
+    "mcp.post_blackboard",
+    "mcp.update_task_status",
+})
+
+
+def always_allow_eligible(operation) -> bool:
+    """True when an operation may carry a standing grant: a normalized
+    always-allow operation that is not on the DENY blacklist."""
+    normalized = mcp_policy.normalize_operation(operation)
+    return (normalized in ALWAYS_ALLOW_OPERATIONS
+            and not mcp_policy.is_blacklisted(normalized))
+
+
+def create_standing_grant(tenant_id, requested_by, operation, created_by):
+    if not always_allow_eligible(operation):
+        raise ValueError("operation_not_always_allow_eligible")
+    return db.insert_approval_grant(
+        uuid.uuid4().hex,
+        tenant_id,
+        mcp_policy.clean_surrogates(requested_by),
+        mcp_policy.normalize_operation(operation),
+        mcp_policy.clean_surrogates(created_by),
+        now_iso(),
+    )
+
+
+def list_standing_grants(tenant_id):
+    return db.list_approval_grants(tenant_id)
+
+
+def revoke_standing_grant(tenant_id, grant_id) -> bool:
+    return db.delete_approval_grant(grant_id, tenant_id)
+
+
+def standing_grant_for(tenant_id, requested_by, operation):
+    """The standing grant matching this exact requester+operation, or
+    None. Ineligible operations never match, even if a row exists."""
+    if not always_allow_eligible(operation):
+        return None
+    return db.get_approval_grant(
+        tenant_id, requested_by, mcp_policy.normalize_operation(operation))
+
+
 # --- P0 action cards (octopus.fleet) ride on this approval flow ---
 #
 # An action card is an approval with operation fleet.action_card, target =

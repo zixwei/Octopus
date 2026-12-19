@@ -4146,6 +4146,61 @@ def deny_approval(
     return _decide_approval_route(approval_id, body, auth, False)
 
 
+@app.post("/approvals/{approval_id}/always-allow")
+def always_allow_approval(approval_id: str,
+                          auth=Depends(require_task_auth)):
+    """Create a standing grant from this approval's requester+operation
+    and approve the approval itself. Tenant key only: the user
+    pre-authorizes future effects, never an agent, never the operator."""
+    if auth.get("auth_kind") != "tenant":
+        raise HTTPException(status_code=403, detail="tenant_key_required")
+    tenant_id = auth["tenant_id"]
+    row = approvals_service.get_approval(approval_id, tenant_id=tenant_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="not_found")
+    try:
+        grant = approvals_service.create_standing_grant(
+            tenant_id, row["requested_by"], row["operation"],
+            created_by=tenant_id)
+    except ValueError:
+        raise HTTPException(
+            status_code=400, detail="operation_not_always_allow_eligible")
+    audit.record(tenant_id, "approvals.standing_grant_created",
+                 row["operation"], {
+                     "approval_id": approval_id,
+                     "grant_id": grant["grant_id"],
+                     "requested_by": row["requested_by"],
+                 })
+    if row["status"] == "pending":
+        updated = approvals_service.decide_approval(
+            tenant_id, approval_id, True, decided_by=tenant_id,
+            reason="always-allow")
+    else:
+        updated = row
+    return {"approval": updated, "grant": grant}
+
+
+@app.get("/approval-grants")
+def list_approval_grants_route(auth=Depends(require_api_key)):
+    if auth.get("auth_kind") != "tenant":
+        raise HTTPException(status_code=403, detail="tenant_key_required")
+    return {"grants": approvals_service.list_standing_grants(
+        auth["tenant_id"])}
+
+
+@app.delete("/approval-grants/{grant_id}")
+def revoke_approval_grant_route(grant_id: str,
+                                auth=Depends(require_api_key)):
+    if auth.get("auth_kind") != "tenant":
+        raise HTTPException(status_code=403, detail="tenant_key_required")
+    tenant_id = auth["tenant_id"]
+    if not approvals_service.revoke_standing_grant(tenant_id, grant_id):
+        raise HTTPException(status_code=404, detail="not_found")
+    audit.record(tenant_id, "approvals.standing_grant_revoked",
+                 grant_id, {"grant_id": grant_id})
+    return {"revoked": True}
+
+
 def _budget_tenant_or_404(tenant_id: str, auth: dict):
     """Cross-tenant id returns 404, never 403 (no existence leak). Operator
     resolves the tenant from the path, never from auth["tenant_id"]."""
