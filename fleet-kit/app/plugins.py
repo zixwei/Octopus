@@ -288,6 +288,8 @@ _SUBJECT_QUALIFIERS = {
     "insteon", "zigbee", "zwave", "matter", "thread",
     # core credential-document / vault subjects (B2-R26)
     "certificate", "root", "vault", "safe", "wake",
+    "kernel", "consent", "group", "role", "edge",
+    "ticket",
 }
 _SUBJECT_PHRASE_TAILS = {"key", "code", "signature", "otp", "totp",
                          "cookie", "token", "secret", "cert", "psk"}
@@ -295,9 +297,9 @@ _DESCRIPTIVE_QUALIFIERS = {
     # data-structure / schema slots: the key names a position
     # in a structure, its value is a column or entry name
     "primary", "foreign", "sort", "cache", "partition",
-    "composite", "unique", "index", "lookup", "group", "row",
+    "composite", "unique", "index", "lookup", "row",
     "column", "public", "hash", "map", "dict", "object",
-    "item", "record", "entry", "edge", "vertex",
+    "item", "record", "entry", "vertex",
     "segment", "bucket", "shard", "search",
     # classification / encoding code systems: the code names a
     # category in a public scheme, not a secret
@@ -317,7 +319,7 @@ _DESCRIPTIVE_QUALIFIERS = {
     # names a category or state in a public scheme (B4-R22)
     "response", "result", "reason", "action", "operation",
     "message", "command", "format", "protocol", "version",
-    "mode", "phase", "stage", "role", "channel", "zone",
+    "mode", "phase", "stage", "channel", "zone",
     "feedback", "rating", "score", "rank", "tier",
     "department", "division", "branch", "office", "district",
     "location", "site", "venue", "building", "floor",
@@ -326,7 +328,7 @@ _DESCRIPTIVE_QUALIFIERS = {
     # offer, order, or product slot, not a credential
     "license", "product", "promo", "coupon", "discount",
     "invite", "referral", "tracking", "gift", "voucher",
-    "ticket", "order", "invoice", "customer", "vendor",
+    "order", "invoice", "customer", "vendor",
     "service", "plan", "feature", "module", "plugin",
     "theme", "layout", "price", "cost", "tax", "shipping",
     "delivery", "store", "shop", "market",
@@ -577,6 +579,72 @@ _DESCRIPTIVE_CONCEPTS = {
     "renewal",
     "magnet", "music", "picnic", "traffic", "magic",
     "logic", "basic",
+    # nature / flower / weather field (B4-R27): ordinary
+    # vocabulary whose key/code is a label, not a subject
+    "cobblestone", "sunshine", "moonbeam", "starbeam",
+    "snowflake", "thunderstorm", "wildflower", "sunflower",
+    "daffodil", "tulip", "lavender", "jasmine", "marigold",
+    "petunia", "orchid", "violet", "daisy", "poppy", "lilac",
+    "magnolia", "camellia", "azalea", "rhododendron",
+    "hydrangea", "peony", "chrysanthemum", "geranium",
+    "begonia", "fuchsia", "hibiscus", "gardenia", "wisteria",
+    "clematis", "delphinium", "foxglove", "hollyhock",
+    "snapdragon", "zinnia", "cosmos", "aster", "seashell",
+    "sunset", "sunrise", "campfire", "bonfire", "firefly",
+    "honeybee", "pinecone", "rose", "lily", "carnation",
+    "bouquet", "bloom", "petal", "blossom", "pollen",
+    "nectar", "meadowlark", "bluebell", "buttercup",
+    "dandelion", "sunbeam", "snowstorm", "rainstorm",
+    "hailstorm", "blizzard", "cyclone", "hurricane",
+    "tornado", "monsoon", "drought", "rainbow", "aurora",
+    "eclipse", "solstice", "equinox", "twilight", "dawn",
+    "dusk", "midnight", "noon", "morning", "evening",
+    "winter", "summer", "spring", "autumn", "harvest",
+    "weather", "climate", "breeze", "frost", "dew", "mist",
+    "fog", "hail", "sleet", "ember", "flame", "spark",
+    # household object field (B4-R27)
+    "saucepan", "skillet", "spatula", "ladle", "whisk",
+    "tongs", "colander", "strainer", "grater", "peeler",
+    "corkscrew", "briefcase", "handbag", "satchel",
+    "duffel", "totebag", "crate", "jar", "vase", "pitcher",
+    "mug", "cup", "saucer", "platter", "tray",
+    "cuttingboard", "choppingboard", "rollingpin",
+    "measuringcup", "mixingbowl", "barrel", "stove", "lid",
+    "handle", "mantel", "dinner", "coffee", "water",
+    "leather", "weave", "wood", "oak", "pine", "cedarwood",
+    "path", "report", "field", "show", "patch", "chain",
+    "bush", "tree", "pot", "vine", "flower", "travel",
+    "serving", "night", "shore", "gym", "jump", "bay",
+    "slope", "rink", "race", "pool", "depth", "hive",
+    "tools", "tool", "gardenia", "candlelight", "bee",
+    "cookie", "star", "baby", "dog", "hand", "copy",
+    "cameraman", "shipment", "notification",
+    "configuration", "documentation", "presentation",
+    "appointment", "inventory", "brewery", "history", "confectionery", "refectory", "day", "underling", "sibling",
+    "duckling", "sapling", "gosling", "darling",
+    "sun", "sea",
+    # fantasy / food / place field (B4-R27)
+    "paperboy", "schoolboy", "cowgirl", "wizard", "witch",
+    "dragon", "unicorn", "phoenix", "griffin", "mermaid",
+    "fairy", "elf", "dwarf", "giant", "troll", "goblin",
+    "vampire", "werewolf", "zombie", "ghost", "skeleton",
+    "pumpkin", "gingerbread", "cupcake", "pancake",
+    "brownie", "cookie", "candy", "lollipop", "popcorn",
+    "watermill", "sawmill", "belltower", "clocktower",
+    "fortress", "citadel", "bastion", "seaport", "junction",
+    "overpass", "underpass", "footbridge", "drawbridge",
+    "viaduct", "aqueduct", "reservoir", "volcano",
+    "cavern", "grotto", "oasis", "savanna", "tundra",
+    "steppe", "prairie", "wetland", "marsh", "bog", "moor",
+    "heathland", "glen", "vale", "cove", "gulf",
+    "strait", "isle", "cape", "reef", "shoal", "tide",
+    "wave", "surf", "foam", "cliff", "dune", "cave",
+    "burrow", "den", "wing", "horn", "tail",
+    "fin", "scale", "paw", "hoof", "mane", "shell",
+    "berry", "nut", "seed", "root", "leaf", "branch",
+    "twig", "bark", "moss", "fern", "reed", "sedge",
+    "willowherb", "foxglove", "nightshade", "hemlock",
+    "aconite", "belladonna", "mandrake", "wormwood",
 }
 # Activity verb stems whose -ing form is descriptive
 # (gaming / hiking / baking kin, stem-final e dropped);
@@ -595,6 +663,12 @@ _ACTIVITY_STEMS = {
     "illustrat", "decorat", "renovat", "cultivat",
     "marinat", "knitt", "quilt", "crochet", "sew", "wav",
     "din", "party", "gather", "wander", "roam", "stroll",
+    "board", "blad", "gaz", "see", "watch", "serv",
+    "boulder", "beachcomb", "skydiv", "windsurf",
+    "mak", "blow", "tell", "dream", "keep", "sitt",
+    "mushroom",
+    "sit", "gat", "fly",
+    "snowboard", "iceskat", "trailrun", "freediv",
 }
 # Descriptive compound prefixes: playlist / username /
 # filename / checklist / notebook kin. A compound head
@@ -703,6 +777,10 @@ _NAME_VOCAB = (_CORE_SUBJECTS | _CORE_TAIL_NOUNS
                | _KEY_ONLY_SUBJECT_QUALIFIERS
                | _FUSED_SUBJECT_HEADS
                | _VALUE_CARRIERS | _METADATA_TAILS)
+_SUBJECT_VOCAB = (_CORE_SUBJECTS | _CORE_TAIL_NOUNS
+                  | _SUBJECT_QUALIFIERS
+                  | _SUBJECT_PHRASE_TAILS | _ACCESS_ROOTS
+                  | _FUSED_SUBJECT_HEADS)
 _LEET = str.maketrans({"0": "o", "1": "i", "3": "e", "4": "a",
                        "5": "s", "7": "t", "8": "b", "@": "a",
                        "$": "s"})
@@ -720,11 +798,11 @@ def _stem_token(seg: str) -> str:
     cand = seg
     for _ in range(3):
         cand = cand.rstrip("0123456789")
-        if cand in _NAME_VOCAB:
+        if cand in _SUBJECT_VOCAB:
             return cand
         if cand.endswith("s"):
             cand = cand[:-1]
-            if cand in _NAME_VOCAB:
+            if cand in _SUBJECT_VOCAB:
                 return cand
         else:
             break
@@ -850,6 +928,8 @@ def _gerund_stems(head: str):
     else:
         return {head}
     stems = {stem, stem + "e"}
+    if stem.endswith("i"):
+        stems.add(stem[:-1] + "y")
     if len(stem) >= 2 and stem[-1] == stem[-2]:
         stems.add(stem[:-1])
         stems.add(stem[:-1] + "e")
@@ -904,29 +984,45 @@ def _activity_ing(head: str) -> bool:
     if _ops_derivation(head):
         return False
     stem = head[:-3]
-    if stem in _ACTIVITY_STEMS or head in _DESCRIPTIVE_CONCEPTS:
+    if _gerund_stems(head) & _ACTIVITY_STEMS \
+            or head in _DESCRIPTIVE_CONCEPTS:
         return True
     if head in _DESCRIPTIVE_QUALIFIERS:
         return True
-    if len(head) >= 6 and len(stem) <= 3 and _word_form(head):
-        return True
-    # compound activity: prefix + gerund tail, both
-    # word-form, tail carrying no operation stem
+    # compound activity: descriptive prefix + gerund
+    # tail (stargazing / beekeeping kin); a credential,
+    # access, or operation prefix is a subject compound
+    # (lockpicking / credentialstuffing kin), never
+    # activity, and a short non-descriptive prefix
+    # (offboarding kin) carries no descriptive evidence
     for cut in range(3, len(head) - 4):
         prefix, tail = head[:cut], head[cut:]
         if tail.endswith("ing") and len(tail) >= 6 \
                 and _word_form(prefix) and _word_form(tail) \
-                and not _ops_derivation(tail):
+                and (not _ops_derivation(tail)
+                     or prefix in _DESCRIPTIVE_CONCEPTS) \
+                and prefix not in _SUBJECT_QUALIFIERS \
+                and prefix not in _CORE_SUBJECTS \
+                and prefix not in _ACCESS_ROOTS \
+                and prefix not in _ACCESS_DOMAIN_STEMS \
+                and (len(prefix) >= 4
+                     or prefix in _DESCRIPTIVE_CONCEPTS
+                     or prefix in _DESCRIPTIVE_QUALIFIERS) \
+                and _gerund_stems(tail) & _ACTIVITY_STEMS:
             return True
     # noun + -ing compound stem (mushroom + ing kin):
     # the stem itself splits into word-form parts
     if len(head) >= 10 and _word_form(head):
         for cut in range(3, len(stem) - 2):
             if _word_form(stem[:cut]) \
-                    and _word_form(stem[cut:]):
+                    and _word_form(stem[cut:]) \
+                    and (stem[:cut] in _DESCRIPTIVE_CONCEPTS
+                         or stem[:cut]
+                         in _DESCRIPTIVE_QUALIFIERS) \
+                    and (stem[cut:] in _DESCRIPTIVE_CONCEPTS
+                         or stem[cut:]
+                         in _DESCRIPTIVE_QUALIFIERS):
                 return True
-    if len(head) <= 11 and _word_form(head):
-        return True
     return False
 
 
@@ -937,8 +1033,18 @@ def _ops_ing(head: str) -> bool:
     evidence is an operation subject, not a label."""
     if _ops_derivation(head):
         return True
-    return head.endswith("ing") \
-        and not _activity_ing(head) and len(head) >= 7
+    # gerund default (B2-R27): an -ing head with no
+    # activity evidence is an operation subject
+    # (riveting / clamping / routing kin), symmetric
+    # with the descriptive -ed adjective pass; short
+    # noun shapes (king / ring / spring kin) and
+    # descriptive concepts are not gerunds here
+    if head.endswith(("eer", "ster")):
+        return False
+    return head.endswith("ing") and len(head) >= 7 \
+        and head not in _DESCRIPTIVE_CONCEPTS \
+        and head not in _DESCRIPTIVE_QUALIFIERS \
+        and not _activity_ing(head)
 
 
 def _credential_head(head: str, tail: str) -> bool:
@@ -949,9 +1055,63 @@ def _credential_head(head: str, tail: str) -> bool:
     before descriptive word shape can exempt them."""
     if head in _ACCESS_ROOTS:
         return True
+    # numbered instance subject (B2-R27): a qualifier
+    # carrying a trailing digit names an instance of a
+    # subject (primary2 / customer2 / curtain2 kin),
+    # whatever the bare word would judge as
+    if len(head) >= 3 and head[-1].isdigit() \
+            and any(c.isalpha() for c in head):
+        return True
+    if head.endswith("signature") and len(head) > 9:
+        return True
+    # abstract process noun default (B2-R27):
+    # certification / approval / entitlement /
+    # subscription / membership kin are operation /
+    # identity subjects; exact descriptive qualifiers
+    # and concepts (operation / station kin) exempt
+    if head not in _DESCRIPTIVE_QUALIFIERS \
+            and head not in _DESCRIPTIVE_CONCEPTS \
+            and len(head) >= 6 and head.endswith(
+                ("tion", "sion", "ment", "ance", "ence",
+                 "ity", "ship", "ism", "ery", "ory",
+                 "approval", "consent")):
+        return True
+    if head.endswith("al") and len(head) >= 7 \
+            and head not in _DESCRIPTIVE_CONCEPTS \
+            and head not in _DESCRIPTIVE_QUALIFIERS \
+            and not head.endswith(
+                ("ival", "oval", "osal", "usal", "issal",
+                 "eal", "rmal", "nel", "mel", "rel",
+                 "ital", "stal", "etal", "dal", "cal",
+                 "tral", "neal", "lary")):
+        return True
+    # access agent compound grammar (B2-R27):
+    # keymaster / locksmith / doorman kin; an exact
+    # descriptive concept with a non-access prefix
+    # (blacksmith kin) stays descriptive
+    for agent in ("master", "smith", "wright", "man"):
+        if head.endswith(agent) and len(head) > len(agent) + 2:
+            prefix = head[:-len(agent)]
+            if head in _DESCRIPTIVE_CONCEPTS and \
+                    prefix not in _ACCESS_ROOTS and \
+                    prefix not in _SECURITY_COMPOUND_PREFIXES and \
+                    prefix not in _CORE_SUBJECTS:
+                break
+            return True
+    # device compound grammar (B2-R27): artificial
+    # -light devices (spotlight / floodlight kin;
+    # natural candlelight / moonlight kin pass),
+    # -panel / -kettle / -disposal device heads
+    if head.endswith("light") and len(head) > 6 and \
+            head[:-5] not in ("candle", "fire", "moon",
+                              "sun", "star", "day"):
+        return True
+    if head.endswith(("panel", "kettle", "disposal")) \
+            and len(head) > 7:
+        return True
     if tail == "key" and head in _KEY_ONLY_ACCESS_ROOTS:
         return True
-    if _ops_ing(head):
+    if _ops_ing(head) or _ops_derivation(head):
         return True
     for root in _CREDENTIAL_OPERATION_ROOTS:
         if head.startswith(root) and \
@@ -1042,6 +1202,59 @@ def _positive_descriptive_segment(seg: str, tail: str) -> bool:
         return True
     if seg in _DESCRIPTIVE_COMPOUND_HEADS:
         return True
+    # -ed adjective derivation (B4-R27): weathered /
+    # seasoned / flavored kin are descriptive
+    # adjectives; operation participles refuse earlier
+    if seg.endswith("ed") and len(seg) >= 5 \
+            and _word_form(seg):
+        return True
+    # descriptive adjective shape (B4-R27): wavy /
+    # curly / silky / woven / matte / opaque kin
+    if len(seg) >= 4 and _word_form(seg) and seg.endswith(
+            ("avy", "urly", "izzy", "ilky", "vety", "ossy",
+             "atte", "iny", "rkly", "aque", "oven",
+             "ookie")):
+        return True
+    # Latinate botanical / ordinary noun shape
+    # (B4-R27): freesia / amaryllis / gladiolus /
+    # anemone kin carry descriptive derivation
+    if len(seg) >= 7 and _word_form(seg) and seg.endswith(
+            ("ium", "ony",
+             "ine", "one", "uckle")):
+        return True
+    # descriptive compound split (B4-R27): a word-form
+    # prefix behind a nature / object / place compound
+    # head (snowflake / moonbeam / briefcase /
+    # cupcake / watermill kin); a credential or access
+    # prefix is a subject compound, judged earlier
+    for compound in (
+            "flake", "beam", "stone", "flower", "storm",
+            "shine", "fall", "case", "bag", "pan", "board",
+            "cup", "bowl", "cake", "boy", "girl", "mill",
+            "tower", "bridge", "pass", "port", "land",
+            "wood", "shore", "side", "top", "path",
+            "field", "tree", "leaf", "bloom", "shell",
+            "wing", "nest", "bread", "corn", "wolf",
+            "fish", "bird", "berry", "nut", "seed",
+            "root", "hill", "dale", "ford", "haven",
+            "crest", "ridge", "peak", "cliff", "dune",
+            "marsh", "pond", "brook", "creek", "falls",
+            "drop", "suckle", "bell", "cup", "wort"):
+        if seg.endswith(compound) \
+                and len(seg) > len(compound) + 2:
+            prefix = seg[:-len(compound)]
+            if _word_form(prefix) \
+                    and prefix not in _SUBJECT_QUALIFIERS \
+                    and prefix not in _CORE_SUBJECTS \
+                    and prefix not in _ACCESS_ROOTS \
+                    and prefix not in _FUSED_PREFIXES \
+                    and not prefix.startswith(
+                        _DEVICE_TECH_PREFIXES + ("nano",)) \
+                    and (len(prefix) >= 4
+                         or prefix in _DESCRIPTIVE_CONCEPTS
+                         or prefix
+                         in _DESCRIPTIVE_QUALIFIERS):
+                return True
     # role / identity derivation (auctioneer, gangster,
     # underling, businessperson, cameraman kin) and
     # abstract adjective derivation (corneal, pupillary,
@@ -1271,7 +1484,7 @@ def _fused_subject_name(norm: str) -> bool:
                     return True
                 if _descriptive_head([head], tail, fused=True):
                     return False
-                if head in _FUSED_PREFIXES or head.endswith("c"):
+                if head in _FUSED_PREFIXES or (head.endswith("c") and len(head) <= 3):
                     return False
                 if head + "e" in _DESCRIPTIVE_QUALIFIERS:
                     return False

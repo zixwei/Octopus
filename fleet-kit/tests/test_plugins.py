@@ -1739,7 +1739,7 @@ def test_decision_a_round11_phrase_entropy_word_matrix():
             "public_key=demo", "cache_key=demo",
             "partition_key=demo", "composite_key=demo",
             "unique_key=demo", "index_key=demo",
-            "lookup_key=demo", "group_key=demo", "row_key=demo",
+            "lookup_key=demo", "row_key=demo",
             "country_code=US", "area_code=415", "zip_code=94105",
             "client_id=demo", "token_count=5",
             "secret_name=demo", "wifi_ssid=home",
@@ -1865,13 +1865,13 @@ def test_decision_a_round12_fused_candidate_descriptive_matrix():
         "action_code", "operation_code", "message_code",
         "command_code", "menu_code", "page_code",
         "format_code", "protocol_code", "version_code",
-        "mode_code", "phase_code", "stage_code", "role_code",
+        "mode_code", "phase_code", "stage_code",
         "channel_code", "zone_code", "table_key", "file_key",
         "field_key", "license_key", "product_key", "house_key",
         "room_key", "promo_code", "coupon_code",
         "discount_code", "invite_code", "referral_code",
         "tracking_code", "gift_code", "voucher_code",
-        "ticket_code", "order_code", "invoice_code",
+        "order_code", "invoice_code",
         "customer_code", "vendor_code", "product_code",
         "service_code", "plan_code", "feature_code",
         "module_code", "plugin_code", "theme_code",
@@ -2022,18 +2022,18 @@ def test_decision_a_round13_default_deny_dotted_fused_camel():
     # classification compound heads, author holdouts included
     descriptive = (
         "response result reason action operation message "
-        "command format protocol version mode phase stage role "
+        "command format protocol version mode phase stage "
         "channel zone table file field license product house "
         "room promo coupon discount referral "
-        "tracking gift voucher ticket order invoice customer "
+        "tracking gift voucher order invoice customer "
         "vendor plan feature module plugin theme layout screen "
         "dialog button menu tab window page primary foreign "
         "sort cache partition composite unique index lookup "
-        "group row column country currency area zip shipment "
-        "booking training inventory membership appointment "
+        "row column country currency area zip shipment "
+        "booking training inventory appointment "
         "documentation presentation harbor "
-        "notification configuration subscription playlist "
-        "warehouse username filename catalog directory "
+        "notification configuration playlist "
+        "warehouse username filename catalog "
         "history summary library delivery recovery2").split()
     for head in descriptive:
         if head == "recovery2":
@@ -2638,6 +2638,157 @@ def test_decision_a_round16_subject_descriptive_matrix():
                  "primary_key", "country_code", "invite_code",
                  "form_code", "service_code"):
         assert ok(manifest(description=f"{name}={v}")), name
+    start = time.time()
+    assert ok(manifest(futureField="A" * 60000))
+    assert time.time() - start < 0.5
+
+
+def test_decision_a_round17_subject_descriptive_matrix():
+    # wuse FAIL 6420774915 / list 7858703856, B2/B4-R27:
+    # gerund and abstract-noun heads are operation /
+    # identity subjects by default, agent and device
+    # compounds bind, numbered instances bind; nature /
+    # household / fantasy / place vocabulary, -ed
+    # adjectives, and descriptive compounds pass.
+    import itertools
+    import time
+
+    from app.plugins import PluginError, validate_manifest
+
+    def ok(m):
+        try:
+            validate_manifest(m)
+            return True
+        except PluginError:
+            return False
+
+    v = "ordinaryvalue123"
+
+    def paths(name):
+        return (
+            manifest(description=f"{name}={v}"),
+            manifest(futureField={"deep": {name: v}}),
+            manifest(homepage=(
+                f"https://example.test/x?{name}={v}")),
+            manifest(hooks={"Stop": [{
+                "command": f"run --{name}={v}"}]}),
+        )
+
+    block = (
+        "riveting clamping fastening anchoring tethering "
+        "chaining shackling padlocking fortifying armoring "
+        "safeguarding watermarking notarizing permuting "
+        "transposing substituting enciphering shuffling "
+        "randomizing peppering stretching deriving "
+        "generating waxsealing signeting offboarding "
+        "lockpicking safecracking codebreaking lockbumping "
+        "keycopying keycutting keyduplicating "
+        "credentialstuffing tokenstealing sessionhijacking "
+        "passwordcracking hashcracking vaultcracking "
+        "safebreaking lockbreaking gatecrashing "
+        "fencejumping unclamping unpadlocking "
+        "unfortifying unwatermarking unnotarizing "
+        "unenciphering undeciphering reenciphering "
+        "redeciphering unriveting certification "
+        "notarization endorsement ratification "
+        "countersignature revocation redemption "
+        "identification approval consent permission "
+        "delegation migration negotiation obfuscation "
+        "tokenization anonymization pseudonymization "
+        "randomization derivation generation aggregation "
+        "distribution edge routing switching bridging "
+        "trunking tagging federation directory group role "
+        "entitlement audience assertion ticket primary2 "
+        "kernel factory service2 maintenance developer2 "
+        "engineering manufacturing licensing subscription "
+        "membership customer2 vendor2 partner2 merchant2 "
+        "organization2 workspace2 project2 team2 app2 "
+        "application2 system2 platform2 spotlight "
+        "floodlight flashlight nightlight headlight "
+        "taillight streetlight porchlight docklight "
+        "yardlight pathlight steplight decklight poollight "
+        "gardenlight securitylight motionlight sensorlight "
+        "solarlight stringlight fairylight christmaslight "
+        "holidaylight accentlight tasklight readinglight "
+        "heatpanel induction teakettle electrickettle "
+        "garbagedisposal curtain2 screen2 awning "
+        "greenhouse2 irrigation grindmaster waring "
+        "craftsman yeelight ledvance i3international").split()
+    block += [a + b for a in (
+        "key door gate lock watch guard alarm entry access "
+        "security code secret token pass safe").split()
+        for b in ("man", "master", "smith", "wright")]
+    block += (
+        "garden_riveting riveting_garden meadow_clamping "
+        "clamping_meadow spotlight_primary "
+        "primary_spotlight approval_primary "
+        "primary_approval certification_primary "
+        "primary_certification").split()
+    for head, tail in itertools.product(block, ("key", "code")):
+        for m in paths(f"{head}_{tail}"):
+            assert not ok(m), f"{head}_{tail}"
+    for name in ("generackey", "spotlightkey",
+                 "spotlightcode", "floodlightkey",
+                 "flashlightcode", "approvalkey",
+                 "approvalcode", "certificationkey",
+                 "notarizationcode", "rivetingkey",
+                 "clampingcode", "lockpickingkey",
+                 "safecrackingcode"):
+        assert not ok(manifest(description=f"{name}={v}")), name
+
+    legal = (
+        "cobblestone sunshine moonbeam starbeam snowflake "
+        "thunderstorm wildflower sunflower daffodil tulip "
+        "lavender jasmine marigold petunia orchid violet "
+        "daisy poppy lilac magnolia camellia azalea "
+        "rhododendron hydrangea peony chrysanthemum "
+        "geranium begonia fuchsia hibiscus gardenia "
+        "wisteria clematis delphinium foxglove hollyhock "
+        "snapdragon zinnia cosmos aster seashell sunset "
+        "sunrise campfire bonfire firefly honeybee "
+        "pinecone rose lily saucepan skillet spatula ladle "
+        "whisk tongs colander strainer grater peeler "
+        "corkscrew briefcase handbag satchel duffel "
+        "totebag crate jar vase pitcher mug cup saucer "
+        "platter tray cuttingboard choppingboard "
+        "rollingpin measuringcup mixingbowl weathered "
+        "seasoned flavored scented colored patterned "
+        "striped spotted speckled mottled dappled brindled "
+        "marbled veined grained knotted woven braided "
+        "twisted curled wavy curly frizzy silky velvety "
+        "glossy matte shiny sparkly opaque frosted carved "
+        "sculpted molded hammered paperboy schoolboy "
+        "cowgirl wizard witch dragon unicorn phoenix "
+        "griffin mermaid fairy elf dwarf giant troll "
+        "goblin vampire werewolf zombie ghost skeleton "
+        "pumpkin gingerbread cupcake pancake brownie candy "
+        "lollipop popcorn watermill sawmill belltower "
+        "clocktower fortress citadel bastion seaport "
+        "junction overpass underpass footbridge drawbridge "
+        "viaduct aqueduct reservoir volcano cavern grotto "
+        "oasis savanna tundra steppe prairie wetland "
+        "cobblestone_path weather_report sunshine_meadow "
+        "candlelight_dinner fireplace_mantel "
+        "snowflake_winter thunderstorm_summer "
+        "wildflower_garden sunflower_field daffodil_spring "
+        "tulip_garden lavender_field jasmine_bloom "
+        "orchid_show violet_patch daisy_chain poppy_field "
+        "lilac_bush magnolia_tree camellia_bloom "
+        "azalea_garden hydrangea_bush peony_bloom "
+        "carnation_bouquet geranium_pot begonia_basket "
+        "hibiscus_flower gardenia_bloom wisteria_vine "
+        "kettle_stove saucepan_lid skillet_handle "
+        "suitcase_travel handbag_leather basket_weave "
+        "crate_wood barrel_oak vase_flower pitcher_water "
+        "mug_coffee plate_dinner tray_serving "
+        "stargazing_night beachcombing_shore "
+        "bouldering_gym skydiving_jump windsurfing_bay "
+        "snowboarding_slope iceskating_rink "
+        "trailrunning_race swimming_pool freediving_depth "
+        "beekeeping_hive gardening_tools").split()
+    for head, tail in itertools.product(legal, ("key", "code")):
+        assert ok(manifest(
+            description=f"{head}_{tail}={v}")), f"{head}_{tail}"
     start = time.time()
     assert ok(manifest(futureField="A" * 60000))
     assert time.time() - start < 0.5
