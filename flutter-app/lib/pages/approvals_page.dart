@@ -25,7 +25,10 @@ enum _ApprovalFilter { all, pending, granted, denied }
 enum _MembersState { loading, loaded, failed }
 
 class ApprovalsPage extends ConsumerStatefulWidget {
-  const ApprovalsPage({super.key});
+  const ApprovalsPage({super.key, this.eventStream});
+
+  /// 测试注入假 SSE 流 (与 AgentsPage 同形); 为空时自建真流。
+  final EventStream? eventStream;
 
   @override
   ConsumerState<ApprovalsPage> createState() => _ApprovalsPageState();
@@ -40,7 +43,9 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
   FleetBoard _fleet = FleetBoard.empty;
   bool _loading = true;
   String? _error;
-  _ApprovalFilter _filter = _ApprovalFilter.all;
+  // 点「权限」导航默认进待批准 (用户 2026-12-19 定); 页面每次进入
+  // 重建 state, 默认 pending 即每次都落在待处理 tab。
+  _ApprovalFilter _filter = _ApprovalFilter.pending;
   String? _expandedId;
   // 正在批准/拒绝的审批 id: 按钮禁用+转圈, 防重复点, 也让用户
   // 看见请求在路上 (Hub 经 Funnel 慢时确认后曾长时间无反应)。
@@ -83,13 +88,16 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
     _fallback.dispose();
     unawaited(_eventSubscription?.cancel());
     unawaited(_statusSubscription?.cancel());
-    unawaited(_eventStream?.dispose());
+    if (widget.eventStream == null) {
+      unawaited(_eventStream?.dispose());
+    }
     super.dispose();
   }
   void _startEventStream() {
-    final EventStream stream = EventStream(
-      authStore: ref.read(authStoreProvider),
-    );
+    final EventStream stream = widget.eventStream ??
+        EventStream(
+          authStore: ref.read(authStoreProvider),
+        );
     _eventStream = stream;
     _eventSubscription = stream.events.listen((HubEvent event) {
       if (event.type.startsWith('approval.') ||
@@ -107,6 +115,7 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
   }
 
   void _scheduleRefresh() {
+    ref.read(apiClientProvider).invalidateGetCache();
     _refreshDebounce?.cancel();
     _refreshDebounce = Timer(const Duration(milliseconds: 300), () {
       if (!mounted) return;

@@ -1202,6 +1202,7 @@ class _MainShellState extends ConsumerState<MainShell> {
   int _pendingCount = 0;
   int _unreadCount = 0;
   int _taskCount = 0;
+  final BadgeRefreshGate _badgeGate = BadgeRefreshGate();
   Set<String>? _seenPending;
 
   final UpdateService _updates = UpdateService();
@@ -1314,8 +1315,16 @@ class _MainShellState extends ConsumerState<MainShell> {
   void _onNotificationNav() {
     final int? target = notificationNavTarget.value;
     if (target == null || !mounted) return;
-    setState(() => _selectedIndex = target);
+    _selectNav(target);
     notificationNavTarget.value = null;
+  }
+
+  /// 导航切换刷新角标: 本地 markRead/markUnread/归档/删除不发
+  /// SSE 事件, 切页时对齐计数, 不挂旧数。
+  void _selectNav(int index) {
+    setState(() => _selectedIndex = index);
+    _refreshBadges();
+    _refreshApprovals();
   }
 
   void _connectStream() {
@@ -1332,12 +1341,10 @@ class _MainShellState extends ConsumerState<MainShell> {
   }
 
   void _onEvent(HubEvent event) {
-    // 侧栏角标实时刷新: 未读随消息/群事件变, 待办随任务事件变。
-    if (event.type.startsWith('task.') ||
-        event.type.startsWith('group.') ||
-        event.type.startsWith('agent.') ||
-        event.type.startsWith('blackboard.') ||
-        event.type == 'resync') {
+    ref.read(apiClientProvider).invalidateGetCache();
+    // 侧栏角标实时刷新: 触发集与 agents 页未读刷新同源
+    // (badgeRefreshOnEvent, 含 approval./fleet.)。
+    if (badgeRefreshOnEvent(event.type)) {
       _badgeDebounce?.cancel();
       _badgeDebounce = Timer(const Duration(milliseconds: 300), _refreshBadges);
     }
@@ -1382,14 +1389,19 @@ class _MainShellState extends ConsumerState<MainShell> {
   /// 任务 = 未归档 submitted+working, 权限 = pending 审批
   /// (见 _refreshApprovals)。拉取失败保留旧值, 不弹错。
   Future<void> _refreshBadges() async {
+    final int generation = _badgeGate.begin();
     final ApiClient api = ref.read(apiClientProvider);
     try {
       final Map<String, dynamic> unread = await api.getUnread();
-      if (mounted) setState(() => _unreadCount = unreadTotalCount(unread));
+      if (mounted && _badgeGate.accept(generation)) {
+        setState(() => _unreadCount = unreadTotalCount(unread));
+      }
     } catch (_) {}
     try {
       final List<TaskItem> tasks = await api.listTasks();
-      if (mounted) setState(() => _taskCount = activeTaskCount(tasks));
+      if (mounted && _badgeGate.accept(generation)) {
+        setState(() => _taskCount = activeTaskCount(tasks));
+      }
     } catch (_) {}
   }
 
@@ -1586,10 +1598,10 @@ class _MainShellState extends ConsumerState<MainShell> {
                                   _assetsInitialTab == 1
                               ? AppColors.accent
                               : null,
-                          onPressed: () => setState(() {
-                            _selectedIndex = 4;
+                          onPressed: () {
                             _assetsInitialTab = 1;
-                          }),
+                            _selectNav(4);
+                          },
                           icon: const Icon(Icons.menu_book_outlined),
                         ),
                         IconButton(
@@ -1616,8 +1628,7 @@ class _MainShellState extends ConsumerState<MainShell> {
                       minWidth: 92,
                       backgroundColor: Colors.transparent,
                       selectedIndex: _selectedIndex,
-                      onDestinationSelected: (int i) =>
-                          setState(() => _selectedIndex = i),
+                      onDestinationSelected: _selectNav,
                       labelType: NavigationRailLabelType.all,
                       destinations: <NavigationRailDestination>[
                         for (int i = 0; i < _entries.length; i++)

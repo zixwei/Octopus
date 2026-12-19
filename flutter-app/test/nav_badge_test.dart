@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:octopus/core/models.dart';
@@ -61,6 +63,73 @@ void main() {
 
     test('clamps negative totals to 0', () {
       expect(unreadTotalCount({'total': -5}), 0);
+    });
+  });
+
+  group('badgeRefreshOnEvent (B1 trigger coverage)', () {
+    test('covers agents-page unread source set incl approval/fleet', () {
+      for (final String type in <String>[
+        'agent.status.changed',
+        'task.created',
+        'task.status.changed',
+        'approval.requested',
+        'approval.decided',
+        'group.message',
+        'blackboard.posted',
+        'fleet.decision_needed',
+        'resync',
+      ]) {
+        expect(badgeRefreshOnEvent(type), isTrue, reason: type);
+      }
+    });
+
+    test('rejects unrelated and near-miss types', () {
+      for (final String type in <String>[
+        '',
+        'connector.connected',
+        'budget.updated',
+        'approval', // no dot: not a prefixed event
+        'fleetx.decision_needed',
+        'resync.done',
+        'TASK.created',
+      ]) {
+        expect(badgeRefreshOnEvent(type), isFalse, reason: type);
+      }
+    });
+
+    test('prefix list is the single source both shells consume', () {
+      final String main = File('lib/main.dart').readAsStringSync();
+      final String agents =
+          File('lib/pages/agents_page.dart').readAsStringSync();
+      expect(main, contains('badgeRefreshOnEvent(event.type)'));
+      expect(agents, contains('badgeRefreshOnEvent(event.type)'));
+      // No hand-copied prefix list left in either shell to drift.
+      expect(agents, isNot(contains("startsWith('fleet.')")));
+      expect(main, isNot(contains("startsWith('blackboard.')")));
+    });
+
+    test('nav switch refreshes badges (local markRead/archive/delete)',
+        () {
+      final String main = File('lib/main.dart').readAsStringSync();
+      expect(main, contains('onDestinationSelected: _selectNav'));
+      final int start = main.indexOf('void _selectNav');
+      expect(start, greaterThanOrEqualTo(0));
+      final String body = main.substring(start, start + 300);
+      expect(body, contains('_refreshBadges()'));
+      expect(body, contains('_refreshApprovals()'));
+    });
+  });
+
+  group('BadgeRefreshGate', () {
+    test('only latest generation accepted (slow old response dropped)', () {
+      final BadgeRefreshGate gate = BadgeRefreshGate();
+      final int first = gate.begin();
+      final int second = gate.begin();
+      expect(gate.accept(first), isFalse);
+      expect(gate.accept(second), isTrue);
+      final int third = gate.begin();
+      expect(gate.accept(second), isFalse);
+      expect(gate.accept(third), isTrue);
     });
   });
 

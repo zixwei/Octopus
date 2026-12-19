@@ -21,6 +21,30 @@ int activeTaskCount(Iterable<TaskItem> tasks) {
       .length;
 }
 
+/// 会改变侧栏角标计数的 SSE 事件前缀, 与 agents 页未读刷新
+/// 同源集合 (唯一来源, 两处共用本函数防漂移): approval./fleet.
+/// 的消息计入未读总数, task./group./agent./blackboard. 影响
+/// 未读与待办, resync 全量对齐。
+const List<String> badgeRefreshEventPrefixes = <String>[
+  'agent.',
+  'task.',
+  'approval.',
+  'group.',
+  'blackboard.',
+  'fleet.',
+];
+
+bool badgeRefreshOnEvent(String type) =>
+    type == 'resync' ||
+    badgeRefreshEventPrefixes.any((String p) => type.startsWith(p));
+
+/// 角标刷新代次守卫: 只接受最新一代响应, 慢的旧响应不覆盖新值。
+class BadgeRefreshGate {
+  int _generation = 0;
+  int begin() => ++_generation;
+  bool accept(int generation) => generation == _generation;
+}
+
 /// 从未读数据 Map 中读取总数，缺失或负数一律返回 0。
 int unreadTotalCount(Map<String, dynamic> data) {
   final total = (data['total'] as num?)?.toInt() ?? 0;

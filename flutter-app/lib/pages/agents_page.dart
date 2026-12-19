@@ -22,6 +22,7 @@ import '../core/third_party_connectors.dart';
 import '../core/tunnel.dart';
 import '../core/vendor_logos.dart';
 import '../theme/app_theme.dart';
+import '../widgets/nav_badge.dart';
 import '../widgets/password_field.dart';
 import 'global_board_pane.dart';
 import 'group_chat_pane.dart';
@@ -372,13 +373,8 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
         );
     _eventStream = stream;
     _eventSubscription = stream.events.listen((HubEvent event) {
-      if (event.type.startsWith('agent.') ||
-          event.type.startsWith('task.') ||
-          event.type.startsWith('approval.') ||
-          event.type.startsWith('group.') ||
-          event.type.startsWith('blackboard.') ||
-          event.type.startsWith('fleet.') ||
-          event.type == 'resync') {
+      // 与侧栏角标共用同一触发集 (badgeRefreshOnEvent), 防漂移。
+      if (badgeRefreshOnEvent(event.type)) {
         _scheduleRefresh();
       }
     });
@@ -390,6 +386,8 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
   }
 
   void _scheduleRefresh() {
+    // SSE event = server state changed; cached GETs are stale.
+    ref.read(apiClientProvider).invalidateGetCache();
     _refreshDebounce?.cancel();
     _refreshDebounce = Timer(const Duration(milliseconds: 300), () {
       if (!mounted) return;
@@ -406,16 +404,15 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
     }
     try {
       final ApiClient api = ref.read(apiClientProvider);
-      final List<Object> results = await Future.wait<Object>(<Future<Object>>[
-        api.listAgents(),
-        api.listTasks(),
-        api.listApprovals(),
-      ]);
+      // B4-R3: bootstrap 单次短超时探针与 listApprovals 并发
+      // (同一 Future.wait), 分区为 null 逐区回退单端点;
+      // Hub 不可达时批准列表与回退不被探针重试链拖住。
+      final AgentsHomeData home = await api.loadAgentsHome();
       if (!mounted) return;
       setState(() {
-        _agents = results[0] as List<Agent>;
-        _tasks = results[1] as List<TaskItem>;
-        _approvals = results[2] as List<Approval>;
+        _agents = home.agents;
+        _tasks = home.tasks;
+        _approvals = home.approvals;
         _loading = false;
         _error = null;
         _refreshTick++;
