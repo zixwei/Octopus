@@ -1145,6 +1145,12 @@ class ApiClient {
     return get('/quota');
   }
 
+  /// GET /dispatch/quota: #303 官方额度快照 (卡4 显示层唯一数据源)。
+  /// #303 合入前的 Hub 无此接口会 404, 调用方失败时保持无显示。
+  Future<Map<String, dynamic>> getDispatchQuota() async {
+    return get('/dispatch/quota');
+  }
+
   /// 已读未读收件箱 (#lag7yd): Hub 按消息粒度存已读, 多端同步。
   Future<Map<String, dynamic>> getUnread() => get('/inbox/unread');
 
