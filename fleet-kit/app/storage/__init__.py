@@ -3043,6 +3043,8 @@ def set_task_status_atomic(
                 assignee=row["agent_id"], reason=reason,
                 updated_at=updated_at)
         conn.commit()
+        if moved:
+            _notify_list_view_write(row["tenant_id"])
         return moved
 
 
@@ -3113,6 +3115,8 @@ def complete_task_with_report(task_id, agent_id, from_status, updated_at):
                 from_status=from_status, to_status="completed",
                 actor=agent_id, assignee=agent_id, updated_at=updated_at)
         conn.commit()
+        if cur.rowcount > 0:
+            _notify_list_view_write(row["tenant_id"])
         return cur.rowcount > 0
 
 
@@ -3375,11 +3379,16 @@ def get_task(task_id):
 
 def set_task_status(task_id, status, updated_at):
     with connect() as conn:
-        conn.execute(
+        row = conn.execute(
+            "SELECT tenant_id FROM tasks WHERE task_id = ?", (task_id,)
+        ).fetchone()
+        cur = conn.execute(
             "UPDATE tasks SET status = ?, updated_at = ? WHERE task_id = ?",
             (status, updated_at, task_id),
         )
         conn.commit()
+        if cur.rowcount > 0 and row is not None:
+            _notify_list_view_write(row["tenant_id"])
 
 
 def set_task_archived(task_id, archived_at):
@@ -3397,6 +3406,9 @@ def delete_task(task_id):
     """#wff3cu: hard-delete a task and its messages/deliveries/reads.
     The audit log keeps the record; returns False when absent."""
     with connect() as conn:
+        row = conn.execute(
+            "SELECT tenant_id FROM tasks WHERE task_id = ?", (task_id,)
+        ).fetchone()
         cur = conn.execute("DELETE FROM tasks WHERE task_id = ?", (task_id,))
         if cur.rowcount == 0:
             conn.rollback()
@@ -3409,6 +3421,8 @@ def delete_task(task_id):
                 conn.execute(
                     f"DELETE FROM {table} WHERE task_id = ?", (task_id,))
         conn.commit()
+        if row is not None:
+            _notify_list_view_write(row["tenant_id"])
         return True
 
 
@@ -3664,6 +3678,30 @@ def _group_message_row(row):
     return clean_surrogates_deep(d)
 
 
+
+# List-view write hooks: group_chats registers its cache invalidator
+# here so EVERY storage write that can change the group list view
+# (chat row, members, group messages, task mappings, reply messages)
+# invalidates through one pipeline, including bypass writers such as
+# github_link that insert group messages directly.
+_list_view_hooks = []
+
+
+def register_list_view_hook(fn):
+    if fn not in _list_view_hooks:
+        _list_view_hooks.append(fn)
+
+
+def _notify_list_view_write(tenant_id):
+    if not tenant_id:
+        return
+    for fn in list(_list_view_hooks):
+        try:
+            fn(tenant_id)
+        except Exception:
+            pass
+
+
 def insert_group_chat(chat, member_ids, envelope):
     """Insert a chat, its members (join order = list order) and its
     group.created event in one transaction. Returns (chat_id, stored): a
@@ -3694,6 +3732,7 @@ def insert_group_chat(chat, member_ids, envelope):
         insert_hub_event(conn, tenant_id=chat["tenant_id"], task_id=chat["chat_id"],
                          event_type="group.created", envelope=envelope)
         conn.commit()
+        _notify_list_view_write(chat["tenant_id"])
         return chat["chat_id"], True
 
 
@@ -3745,6 +3784,8 @@ def update_group_chat(chat_id, changes, event_type, envelope):
             insert_hub_event(conn, tenant_id=row["tenant_id"], task_id=chat_id,
                              event_type=event_type, envelope=envelope)
         conn.commit()
+        if moved:
+            _notify_list_view_write(row["tenant_id"])
         return moved
 
 
@@ -3798,6 +3839,7 @@ def add_group_chat_member(chat_id, agent_id, added_at, envelope, max_members):
         insert_hub_event(conn, tenant_id=tenant["tenant_id"], task_id=chat_id,
                          event_type="group.member.added", envelope=envelope)
         conn.commit()
+        _notify_list_view_write(tenant["tenant_id"])
         return "added"
 
 
@@ -3836,6 +3878,7 @@ def remove_group_chat_member(chat_id, agent_id, removed_at, envelope):
         insert_hub_event(conn, tenant_id=tenant["tenant_id"], task_id=chat_id,
                          event_type="group.member.removed", envelope=envelope)
         conn.commit()
+        _notify_list_view_write(tenant["tenant_id"])
         return "removed"
 
 
@@ -3868,6 +3911,7 @@ def insert_group_message(row, envelope):
         insert_hub_event(conn, tenant_id=row["tenant_id"], task_id=row["chat_id"],
                          event_type="group.message", envelope=envelope)
         conn.commit()
+        _notify_list_view_write(row["tenant_id"])
         return row["group_message_id"], True
 
 
@@ -3930,7 +3974,15 @@ def insert_group_chat_task(chat_id, task_id, agent_id, kind, group_message_id,
         if inserted:
             conn.execute("UPDATE group_chats SET updated_at = ? WHERE chat_id = ?",
                          (created_at, chat_id))
+        tenant_id = None
+        if inserted:
+            trow = conn.execute(
+                "SELECT tenant_id FROM group_chats WHERE chat_id = ?", (chat_id,)
+            ).fetchone()
+            tenant_id = trow["tenant_id"] if trow else None
         conn.commit()
+        if inserted:
+            _notify_list_view_write(tenant_id)
         return inserted
 
 
@@ -4765,6 +4817,7 @@ def insert_message(envelope):
                     created_at=envelope.get("created_at"),
                     level=envelope.get("level") or "normal")
             conn.commit()
+            _notify_list_view_write(envelope["tenant_id"])
             return True
         except sqlite3.IntegrityError:
             return False
