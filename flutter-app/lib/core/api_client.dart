@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -92,14 +93,14 @@ class ApiClient {
   /// 失效, 否则事件触发的刷新会读到事件前数据。
   void invalidateGetCache() => _invalidateGetCache();
 
-  String _getKey(String path, Map<String, dynamic>? query) {
-    if (query == null || query.isEmpty) return path;
-    final List<String> keys = query.keys.toList()..sort();
-    // Structured encoding: bare k=v joins collide
-    // ({q:'x&types=y'} vs {q:'x',types:'y'}).
-    return '$path?${jsonEncode(<String, dynamic>{
-      for (final String k in keys) k: query[k],
-    })}';
+  /// Deep copy via JSON round-trip; null when not JSON-encodable
+  /// (such payloads bypass the cache entirely).
+  dynamic _deepCopy(dynamic data) {
+    try {
+      return jsonDecode(jsonEncode(data));
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<dynamic> _cachedGetData(
@@ -107,30 +108,56 @@ class ApiClient {
     Map<String, dynamic>? queryParameters,
     Future<dynamic> Function() load,
   ) async {
+    // C1 capture discipline: scope + generation captured after the
+    // credential reads, before load() issues the server read.
     final String hubUrl = await _authStore.readHubUrl();
     final String? tenantKey = await _authStore.readTenantKey();
-    // Tenant scope in key: same Hub URL, different profile must
-    // never read the previous profile's cache.
-    final String scope = tenantKey == null
-        ? 'none'
-        : tenantKey.hashCode.toRadixString(36);
-    final String key = '$hubUrl|$scope|${_getKey(path, queryParameters)}';
+    if (hubUrl.trim().isEmpty || tenantKey == null || tenantKey.isEmpty) {
+      // Mid profile-switch: bypass cache read/write, F1 gate in
+      // _onRequest decides.
+      return load();
+    }
+    final String scope =
+        sha256.convert(utf8.encode(tenantKey)).toString();
+    final List<String> qkeys = (queryParameters?.keys.toList() ?? <String>[])
+      ..sort();
+    final String key;
+    try {
+      // C7: whole key JSON-encoded, no separator joins.
+      key = jsonEncode(<String, dynamic>{
+        'hub': hubUrl,
+        'scope': scope,
+        'path': path,
+        'query': <String, dynamic>{
+          for (final String k in qkeys) k: queryParameters![k],
+        },
+      });
+    } catch (_) {
+      return load(); // unencodable query value bypasses cache
+    }
     final int generation = _cacheGeneration;
     final ({dynamic data, DateTime expiresAt})? hit = _getCache[key];
     if (hit != null) {
       if (DateTime.now().isBefore(hit.expiresAt)) {
-        return Future<dynamic>.value(hit.data);
+        return _deepCopy(hit.data);
       }
-      _getCache.remove(key); // expired: evict, no unbounded growth
+      _getCache.remove(key); // expired: evict
     }
     final Future<dynamic>? pending = _inFlightGets[key];
-    if (pending != null) return pending;
+    if (pending != null) {
+      // Joiners get their own deep copy (C3).
+      return pending.then((dynamic d) => _deepCopy(d) ?? d);
+    }
     late final Future<dynamic> future;
     future = load().then((dynamic data) {
-      if (generation == _cacheGeneration) {
-        if (_getCache.length >= 128) _getCache.clear();
+      final dynamic copy = _deepCopy(data);
+      if (copy != null && generation == _cacheGeneration) {
+        // C3: capacity 128, oldest-first eviction.
+        while (_getCache.length >= 128) {
+          _getCache.remove(_getCache.keys.first);
+        }
         _getCache[key] =
-            (data: data, expiresAt: DateTime.now().add(_getCacheTtl));
+            (data: copy, expiresAt: DateTime.now().add(_getCacheTtl));
       }
       return data;
     }).whenComplete(() {

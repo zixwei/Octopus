@@ -133,6 +133,36 @@ void main() {
     expect(adapter.calls, 2);
   });
 
+  test('深拷贝隔离: 改返回对象不污染缓存', () async {
+    final _CountingAdapter adapter = _CountingAdapter();
+    final ApiClient api = client(adapter, _FakeAuthStore());
+    final Map<String, dynamic> first = await api.get('/agents');
+    first['v'] = 999;
+    final Map<String, dynamic> second = await api.get('/agents');
+    expect(second['v'], 1);
+    expect(adapter.calls, 1);
+  });
+
+  test('空凭据绕过缓存', () async {
+    final _CountingAdapter adapter = _CountingAdapter();
+    final _FakeAuthStore store = _FakeAuthStore()..tenantKey = '';
+    final ApiClient api = client(adapter, store);
+    await api.get('/agents');
+    await api.get('/agents');
+    expect(adapter.calls, 2);
+  });
+
+  test('写失败仍失效', () async {
+    final _CountingAdapter adapter = _CountingAdapter();
+    final ApiClient api = client(adapter, _FakeAuthStore());
+    await api.get('/agents');
+    try {
+      await api.post('/agents', data: <String, dynamic>{});
+    } catch (_) {}
+    await api.get('/agents');
+    expect(adapter.calls, greaterThan(2));
+  });
+
   test('不同路径不互相缓存', () async {
     final _CountingAdapter adapter = _CountingAdapter();
     final ApiClient api = client(adapter, _FakeAuthStore());
