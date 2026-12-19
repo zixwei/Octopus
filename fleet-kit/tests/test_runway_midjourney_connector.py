@@ -559,19 +559,44 @@ _DESCRIPTIVE_COMPONENTS = frozenset((
     "text", "body", "content", "message", "summary",
     "caption", "remark", "annotation", "memo", "prose",
 ))
-# Credential nouns (B3-R21 / B3-R22): the canonical
-# credential-component class, judged generatively over
-# components and glued modifier + noun segmentation (see
-# _credential_key), not by modifier lists. Canonical
-# components include the recovery-family nouns code / seed /
-# phrase / cred, so seed_phrase, recovery_code, backup_code
-# and verify_code segment the same way pin_code does.
+# Credential nouns (B3-R21 / B3-R22 / B3-R23 / B4-R23):
+# the canonical credential-component class, judged
+# generatively over components and glued modifier + noun
+# segmentation (see _credential_key), not by modifier
+# lists. Strong nouns bind by presence. The composition
+# nouns code / seed / phrase / pin / token bind only by
+# composition (credential-family modifier + noun, noun +
+# value noun, or the bare noun): code_review, source_code,
+# seed_file, phrase_book, pin_board and token_count bound
+# to a hash stay legal, while recovery_code, seed_phrase,
+# wallet_seed, login_pin and auth_token still bind.
 _CREDENTIAL_KEYS = frozenset((
     "key", "token", "secret", "password", "passwd", "pass",
     "passcode", "passphrase", "credential", "credentials",
     "auth", "pwd", "bearer", "jwt", "hmac", "otp", "totp",
     "mfa", "pin", "salt", "nonce", "mnemonic", "code",
     "seed", "phrase", "cred",
+))
+_COMPOSITION_NOUNS = frozenset((
+    "code", "seed", "phrase", "pin", "token",
+))
+_PRESENCE_CREDENTIAL_KEYS = _CREDENTIAL_KEYS - _COMPOSITION_NOUNS
+# Credential-family modifiers for composition nouns: the
+# authentication / recovery action class, judged as one
+# composition predicate with the canonical nouns and the
+# abbreviation shape (see _credential_modifier), not as a
+# per-spelling list.
+_CREDENTIAL_FAMILY_MODIFIERS = frozenset((
+    "recovery", "verify", "verification", "backup", "reset",
+    "confirmation", "confirm", "activation", "activate",
+    "invite", "invitation", "redeem", "redemption", "magic",
+    "gift", "voucher", "coupon", "promo", "license",
+    "serial", "wallet", "entropy", "random", "factor",
+    "approval", "consent", "grant", "permission", "device",
+    "trusted", "time",
+))
+_VALUE_NOUNS = frozenset((
+    "value", "hash", "digest", "material", "number",
 ))
 _CREDENTIAL_NOUNS_BY_LEN = tuple(
     sorted(_CREDENTIAL_KEYS, key=len, reverse=True)
@@ -764,6 +789,30 @@ def _segment_brand(segment, bound=False):
                 ):
                     return True
                 start = idx + 1
+        # Derived stem with a brand-prefix remnant (B6-R23):
+        # remnant of length 1-2 + journey (rjourney,
+        # mjourney, idjourney, zjourney, 1journey) binds in
+        # bound / filename context under plain / leet / rn /
+        # rot13 folds, reaching the single-segment path the
+        # compact multi-segment folding never sees. The
+        # journey tail may be an edit-distance-1 spelling
+        # (rjourne) by parity with idjourne. A word-shaped
+        # descriptive prefix (valid / road / day / night /
+        # train + journey) is length >= 3 and stays legal;
+        # bare journey and mjolnir carry no remnant + tail
+        # shape and stay legal.
+        if len(segment) <= 10:
+            for view in _folded_segment(segment):
+                for cut in (1, 2):
+                    if len(view) <= cut:
+                        continue
+                    tail = view[cut:]
+                    if tail == "journey" or (
+                        tail.startswith("j")
+                        and 6 <= len(tail) <= 8
+                        and _ed1(tail, "journey")
+                    ):
+                        return True
     # No first-letter fast reject (B4-R20): an ED1
     # substitution can replace the m itself (nidjourney),
     # so every 9-11 char folded view is restored against
@@ -1161,52 +1210,125 @@ def _binding_key(components):
     return not _descriptive_key(components)
 
 
+def _abbreviation_modifier(prefix):
+    """Abbreviation shape as a modifier class (B3-R23): a
+    consonant-cluster / alnum abbreviation of length >= 2
+    (gpg, pgp, ec, k8s, xyz, a1b, oauth2) segments as a
+    credential modifier generatively, with no gpg/pgp/ec
+    wordlist. A two-char mixed abbreviation (ec, ai, id)
+    counts; a single-char junk prefix (pkey, skey, xkey)
+    does not and stays a recorded limitation."""
+    return (
+        len(prefix) >= 2
+        and prefix.isalnum()
+        and (
+            len(prefix) == 2
+            or not any(ch in "aeiou" for ch in prefix)
+            or any(ch.isdigit() for ch in prefix)
+        )
+    )
+
+
+def _credential_modifier(modifier):
+    """Modifier quality for composition nouns (B4-R23):
+    a canonical credential component, a known short
+    modifier, a credential-family action modifier
+    (recovery / verify / backup / wallet / ...), or the
+    abbreviation shape. A merely word-shaped descriptive
+    modifier (source, country, sunflower, search) does not
+    compose a credential key with code / seed / phrase /
+    pin."""
+    return (
+        modifier in _CREDENTIAL_KEYS
+        or modifier in _SHORT_CREDENTIAL_PREFIXES
+        or modifier in _CREDENTIAL_FAMILY_MODIFIERS
+        or _abbreviation_modifier(modifier)
+    )
+
+
 def _credential_key(components):
     """Credential-noun class, generatively (B3-R21 /
-    B3-R22): one segmentation predicate, modifier composed
-    with a canonical credential noun. A canonical component
-    anywhere binds (pin_code, seed_phrase, recovery_code,
-    hmac, totp); an abbreviation component that is a strict
-    prefix of a canonical noun binds the same way (passw,
-    cred); a glued modifier + canonical noun binds when the
-    modifier segments with quality -- the modifier is itself
-    a canonical credential component (hmackey, totpkey,
-    passkey, credkey), a known short modifier (appsecret,
-    dbkey), or a word-shaped nominal modifier of length
-    >= 3 (orgkey, signkey, resetcode, secretcode,
-    seedphrase). Ordinary lexicalized words (monkey, donkey,
-    hockey, turkey, whiskey, barcode, catchphrase) and junk
-    prefixes (no vowel, not canonical, length < 3) stay
-    legal: the noun alone does not make every glued string
-    a credential key."""
-    if set(components) & _CREDENTIAL_KEYS:
+    B3-R22 / B3-R23 / B4-R23): one segmentation predicate,
+    modifier composed with a canonical credential noun.
+    Strong nouns bind by presence (hmac, totp, api_key); an
+    abbreviation component that is a strict prefix of a
+    canonical noun binds the same way (passw, cred). The
+    composition nouns code / seed / phrase / pin / token
+    bind only by composition: bare noun, credential-family
+    modifier + noun (recovery_code, seed_phrase,
+    wallet_seed, login_pin), token as the final noun
+    (auth_token), or noun + value noun (code_value,
+    pin_number, token_value). Code-management and other
+    descriptive compositions (code_review, source_code,
+    code_path, code_owner, seed_file, phrase_book,
+    pin_board, token_count) stay legal bound to a hash.
+    A glued modifier + canonical noun binds when the
+    modifier segments with quality -- canonical component
+    (hmackey, totpkey, passkey, credkey), known short
+    modifier (appsecret, dbkey), abbreviation shape
+    (gpgkey, pgpkey, eckey, k8skey, gpgsecret), or, for
+    strong nouns only, a word-shaped nominal modifier of
+    length >= 3 (orgkey, signkey). Glued composition
+    nouns keep the composition discipline (resetcode,
+    secretcode, seedphrase bind; sourcecode, countrycode,
+    hairpin, searchphrase stay legal). Ordinary
+    lexicalized words (monkey, donkey, hockey, turnkey,
+    passage, compass, barcode, catchphrase, keyword) and
+    single-char junk prefixes stay legal."""
+    if set(components) & _PRESENCE_CREDENTIAL_KEYS:
         return True
     for component in components:
-        if len(component) >= 4 and any(
-            noun.startswith(component)
-            for noun in (
-                "password", "passphrase", "credential",
-                "token", "secret",
+        if (
+            component not in _CREDENTIAL_KEYS
+            and len(component) >= 4
+            and any(
+                noun.startswith(component)
+                for noun in (
+                    "password", "passphrase", "credential",
+                    "token", "secret",
+                )
             )
+        ):
+            return True
+    for i, component in enumerate(components):
+        if component not in _COMPOSITION_NOUNS:
+            continue
+        if len(components) == 1:
+            return True
+        prev = components[i - 1] if i > 0 else None
+        nxt = (
+            components[i + 1]
+            if i + 1 < len(components) else None
+        )
+        if nxt in _VALUE_NOUNS and (
+            prev is None
+            or component == "token"
+            or _credential_modifier(prev)
+        ):
+            return True
+        if prev is not None and (
+            component == "token"
+            or _credential_modifier(prev)
         ):
             return True
     joined = "".join(components)
     if joined in _ORDINARY_CREDENTIAL_WORDS:
         return False
-    if not joined.isalpha():
+    if not joined.isalnum():
         return False
     if not joined.endswith(_CREDENTIAL_NOUNS_BY_LEN):
         return False
     for noun in _CREDENTIAL_NOUNS_BY_LEN:
         if joined.endswith(noun) and len(joined) > len(noun):
             prefix = joined[:-len(noun)]
-            if (
-                prefix in _CREDENTIAL_KEYS
-                or prefix in _SHORT_CREDENTIAL_PREFIXES
-            ):
+            if _credential_modifier(prefix):
                 return True
-            if len(prefix) >= 3 and any(
-                ch in "aeiou" for ch in prefix
+            if (
+                noun not in _COMPOSITION_NOUNS
+                or noun == "token"
+            ) and (
+                len(prefix) >= 3
+                and any(ch in "aeiou" for ch in prefix)
             ):
                 return True
     return False
@@ -1342,7 +1464,7 @@ def _bound_window(text, key_start, value_start, matches=None):
 
 
 _BRAND_MARKERS = (
-    "jour", "wbhe", "zvq", "mj", "rnj", "1dj", "m j",
+    "jour", "j0ur", "wbhe", "zvq", "mj", "rnj", "1dj", "m j",
     "m.j", "m-j", "m_j", "m/j", "rn j", "j o", "j.o",
     "j-o", "j_o", "j/o", "d j", "d.j",
 )
@@ -3216,6 +3338,98 @@ def test_variant_matrix_mutations_blocked_legal_passes():
             "image.json", b'{"provider": "xidjourney"}'
         ),
     )
+    # r23 retained-layer siblings (review 6419495502, fix
+    # list 7855946008): abbreviation-shape glued modifiers,
+    # composition-only code / seed / phrase / pin / token,
+    # remnant derived stem in bound + filename layers.
+    # Generated over the fix dimensions, not named only.
+    sha40 = "0123456789abcdef0123456789abcdef01234567"
+    for modifier in (
+        # consonant-cluster, digit-bearing, two-char mixed
+        "gpg", "pgp", "xyz", "bcdf", "rst", "klm", "k8s",
+        "a1b", "x9z", "v2", "oauth2", "ec", "ai", "id",
+    ):
+        for noun in ("key", "secret", "token", "password"):
+            for shape in (
+                f"{modifier}{noun}",
+                f"{modifier}_{noun}",
+                f"{modifier}-{noun}",
+                f"{modifier}{noun.capitalize()}",
+                f"{modifier}{noun}".upper(),
+            ):
+                expect_blocked(
+                    f"r23-abbrev:{shape}",
+                    lambda sh=shape: _assert_no_mj_template(
+                        "image.json",
+                        f'{{"{sh}": "{hex32}"}}'.encode(),
+                    ),
+                )
+    for modifier in (
+        "recovery", "verify", "verification", "backup",
+        "pin", "auth", "otp", "totp", "mfa", "access",
+        "reset", "login", "security", "confirmation",
+        "invite", "magic", "gift", "license", "serial",
+        "gpg", "ec", "k8s",
+    ):
+        for shape in (
+            f"{modifier}_code",
+            f"{modifier}-code",
+            f"{modifier}Code",
+            f"{modifier}code",
+        ):
+            expect_blocked(
+                f"r23-code-comp:{shape}",
+                lambda sh=shape: _assert_no_mj_template(
+                    "image.json",
+                    f'{{"{sh}": "{sha40}"}}'.encode(),
+                ),
+            )
+    for key in (
+        "code", "seed", "phrase", "pin", "token",
+        "code_value", "seed_value", "phrase_value",
+        "pin_number", "pin_value", "token_value",
+        "seed_phrase", "recovery_phrase", "secret_phrase",
+        "key_phrase", "wallet_seed", "master_seed",
+        "recovery_seed", "entropy_seed", "login_pin",
+        "user_pin", "auth_token", "access_token",
+        "governance_token", "seedphrase", "recoveryphrase",
+        "masterseed", "walletseed", "loginpin", "userpin",
+        "accesstoken", "refreshtoken",
+    ):
+        expect_blocked(
+            f"r23-comp:{key}",
+            lambda k=key: _assert_no_mj_template(
+                "image.json",
+                f'{{"{k}": "{sha40}"}}'.encode(),
+            ),
+        )
+    for remnant in ("r", "m", "id", "rn", "z", "x", "1", "12"):
+        stem = f"{remnant}journey"
+        expect_blocked(
+            f"r23-remnant-bound:{stem}",
+            lambda st=stem: _assert_no_mj_template(
+                "image.json",
+                f'{{"provider": "{st}"}}'.encode(),
+            ),
+        )
+        for name in (f"{stem}.json", f"{stem}-config.json"):
+            expect_blocked(
+                f"r23-remnant-name:{name}",
+                lambda n=name: _assert_no_mj_template(n, b"{}"),
+            )
+    for raw in (
+        b'{"provider": "rj0urney"}',
+        b'{"provider": "rjourne"}',
+        b"rjourney.json",
+        b"https://rjourney.example.com/mcp",
+        b"example.dev/rjourney/config.json",
+    ):
+        expect_blocked(
+            f"r23-remnant-form:{raw[:28]!r}",
+            lambda r=raw: _assert_no_mj_template(
+                "image.json", r
+            ),
+        )
     assert not failures, f"mutations not blocked: {failures}"
 
     assert blocked >= 120, blocked
@@ -3397,6 +3611,54 @@ def test_variant_matrix_mutations_blocked_legal_passes():
         "mjolnir.json",
     ):
         expect_legal(legal_name, b"{}")
+    # r23 legal negatives: single-char junk glued prefixes
+    # and ordinary credential-shaped words bound to hex;
+    # code-management / descriptive compositions bound to
+    # SHA40, hex32, URL, prose and numeric values;
+    # descriptive journey stems bound and as filenames.
+    sha40_legal = "0123456789abcdef0123456789abcdef01234567"
+    for key in (
+        "pkey", "skey", "xkey", "akey", "zkey", "monkey",
+        "donkey", "hockey", "turnkey", "passage", "compass",
+        "barcode", "catchphrase", "keyword", "keyboard",
+    ):
+        expect_legal(
+            "image.json",
+            f'{{"{key}": "{hex32}"}}'.encode(),
+        )
+    for key in (
+        "code_review", "source_code", "code_path",
+        "code_owner", "country_code", "area_code",
+        "zip_code", "status_code", "error_code",
+        "language_code", "currency_code", "sourcecode",
+        "countrycode", "zipcode", "seed_file", "seed_count",
+        "seed_data", "phrase_book", "phrase_count",
+        "search_phrase", "catch_phrase", "pin_board",
+        "pin_drop", "map_pin", "token_count", "token_limit",
+        "token_budget", "token_name", "token_symbol",
+        "sunflower_seed", "hairpin", "bowlingpin",
+    ):
+        for value in (
+            sha40_legal, hex32,
+            "https://example.dev/review/123",
+            "the quick brown fox jumps over",
+            "12345678",
+        ):
+            expect_legal(
+                "image.json",
+                f'{{"{key}": "{value}"}}'.encode(),
+            )
+    for stem in (
+        "validjourney", "invalidjourney", "roadjourney",
+        "dayjourney", "nightjourney", "trainjourney",
+        "journey", "mjolnir",
+    ):
+        expect_legal(
+            "image.json",
+            f'{{"provider": "{stem}"}}'.encode(),
+        )
+        expect_legal(f"{stem}.json", b"{}")
+        expect_legal(f"{stem}-config.json", b"{}")
     for label, make in (
         ("key", lambda i: (f"key{i}", f"value{i}")),
         ("provider", lambda i: (f"provider{i}", "runway")),
