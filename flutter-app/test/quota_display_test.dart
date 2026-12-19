@@ -3963,7 +3963,8 @@ void main() {
         }
       }
       expect(ilCases, 546);
-      expect(ilFresh, 34);
+      // B15.1 len4 base+i 候选闸后 34->10 (洗白族降级)。
+      expect(ilFresh, 10);
       // stripL len3 元音尾全词条基生成式 exact count,
       // fresh 逐例茎/派生词条核 (len3 基不再洗白)。
       int stripCases = 0;
@@ -4068,6 +4069,172 @@ void main() {
       expect(
           one(<String, dynamic>{'account_ref': 'password zorapliness'}).status,
           QuotaDisplayStatus.degraded);
+    });
+  });
+
+  group('wuse #331 attempt14 矩阵 B15', () {
+    // B15.1 候选路径断言: il 茎 fresh 须有 admissible
+    // 候选 (茎本身/stem+y/stem+i/il 基 len>=4/base i->y/
+    // stem[:-1] len>=5), len4 base+i 单独不洗白。
+    bool admissible(String stem, Set<String> lemmas) {
+      final String base = stem.substring(0, stem.length - 2);
+      final List<String> cands = <String>[
+        stem,
+        '${stem}y',
+        '${stem}i',
+        if (base.length >= 4) base,
+        if (base.endsWith('i') && base.length >= 4)
+          '${base.substring(0, base.length - 1)}y',
+        if (stem.length - 1 >= 5) stem.substring(0, stem.length - 1),
+      ];
+      return cands.any(lemmas.contains);
+    }
+
+    test('B15.1 decisive il 网格 len4 base+i 不洗白 exact count', () {
+      final Set<String> lemmas = quotaAttestedLemmas();
+      int cases = 0;
+      int fresh = 0;
+      int familyCases = 0;
+      int familyFresh = 0;
+      for (final String onset in <String>[
+        'b', 'd', 'f', 'g', 'h', 'k', 'l', 'm', 'n', 'p', 'r', 's',
+        't', 'v', 'z', 'br', 'cr', 'dr', 'fr', 'gr', 'pr', 'tr',
+        'bl', 'cl', 'fl', 'gl', 'pl', 'st', 'sp', 'sk', 'th', 'ch',
+        'sh', '',
+      ]) {
+        for (final String nuc in <String>['a', 'e', 'i', 'o', 'u']) {
+          for (final String bet in <String>[
+            'b', 'd', 'f', 'g', 'h', 'k', 'l', 'm', 'n', 'p', 'r',
+            's', 't', 'v', 'x', 'y', 'z', 'th', 'ch', 'sh',
+          ]) {
+            final String stem = '$onset$nuc$bet' 'il';
+            final String cand = stem.substring(0, stem.length - 1);
+            final bool family =
+                cand.length == 4 && lemmas.contains(cand);
+            for (final String suffix in <String>[
+              'liness',
+              'iliness',
+              'lier',
+            ]) {
+              cases++;
+              if (family) familyCases++;
+              final QuotaDisplayStatus status = one(<String, dynamic>{
+                'account_ref': 'password $stem$suffix'
+              }).status;
+              if (status == QuotaDisplayStatus.fresh) {
+                fresh++;
+                if (family) {
+                  familyFresh++;
+                  // fresh 只能靠其他 admissible 候选
+                  // (peril/zoril 茎本身词条), 不靠 len4 base+i。
+                  expect(admissible(stem, lemmas), isTrue,
+                      reason: '$stem$suffix via $cand');
+                }
+              } else {
+                expect(status, QuotaDisplayStatus.degraded,
+                    reason: '$stem$suffix');
+              }
+            }
+          }
+        }
+      }
+      expect(cases, 34 * 5 * 20 * 3);
+      expect(fresh, 485);
+      // 网格内 len4 base+i attested 族 44 茎 x3 形,
+      // fresh 仅 peril/zoril 茎本身词条族。
+      expect(familyCases, 44 * 3);
+      expect(familyFresh, lessThan(familyCases));
+      for (final String stem in <String>[
+        'buyil',
+        'taxil',
+        'tipil',
+        'kamil',
+      ]) {
+        for (final String suffix in <String>['liness', 'iliness', 'lier']) {
+          expect(
+              one(<String, dynamic>{
+                'account_ref': 'password $stem$suffix'
+              }).status,
+              QuotaDisplayStatus.degraded,
+              reason: '$stem$suffix');
+        }
+      }
+      for (final String stem in <String>[
+        'bodil',
+        'heartil',
+        'pupil',
+        'nihil',
+      ]) {
+        expect(
+            one(<String, dynamic>{'account_ref': 'password ${stem}iness'})
+                .status,
+            QuotaDisplayStatus.fresh,
+            reason: stem);
+      }
+    });
+
+    test('B15.1 i 尾真基 len4/len>=5 分界 exact count', () {
+      final Set<String> lemmas = quotaAttestedLemmas();
+      // len4 i 尾词条族: stem=w+l, fresh 须靠其他
+      // admissible 候选, 不靠 w 本身。
+      int cases4 = 0;
+      int fresh4 = 0;
+      for (final String w in lemmas
+          .where((String w) => w.length == 4 && w.endsWith('i'))) {
+        final String stem = '${w}l';
+        for (final String suffix in <String>['liness', 'iliness']) {
+          cases4++;
+          if (one(<String, dynamic>{
+                    'account_ref': 'password $stem$suffix'
+                  }).status ==
+              QuotaDisplayStatus.fresh) {
+            fresh4++;
+            // 决定性形 (单 onset+单核+单 between+il) fresh
+            // 须靠 admissible 候选; 元音首/glide/簇 onset
+            // 描述形 (antil/uglil 类) 非决定性不在此列。
+            if (RegExp(r'^[^aeiou][aeiou][^aeiou]il$').hasMatch(stem)) {
+              expect(admissible(stem, lemmas), isTrue,
+                  reason: '$stem$suffix via $w');
+            }
+          }
+        }
+      }
+      expect(cases4, 87 * 2);
+      expect(fresh4, 23);
+      // len>=5 i 尾真基族逐例 attested 核 (候选 w 本身),
+      // exact count 锁定合法基线不误拦面。
+      int cases5 = 0;
+      int fresh5 = 0;
+      for (final String w in lemmas
+          .where((String w) => w.length >= 5 && w.endsWith('i'))) {
+        final String stem = '${w}l';
+        for (final String suffix in <String>['liness', 'iliness']) {
+          cases5++;
+          if (one(<String, dynamic>{
+                    'account_ref': 'password $stem$suffix'
+                  }).status ==
+              QuotaDisplayStatus.fresh) {
+            fresh5++;
+            expect(lemmas.contains(w), isTrue, reason: '$stem$suffix');
+          }
+        }
+      }
+      expect(cases5, 401 * 2);
+      expect(fresh5, 634);
+      for (final String stem in <String>[
+        'sushil',
+        'lichil',
+        'chilil',
+        'pirogil',
+        'okapil',
+        'alibil',
+      ]) {
+        expect(
+            one(<String, dynamic>{'account_ref': 'password ${stem}iness'})
+                .status,
+            QuotaDisplayStatus.fresh,
+            reason: stem);
+      }
     });
   });
 

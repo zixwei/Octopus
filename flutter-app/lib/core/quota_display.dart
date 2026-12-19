@@ -1572,7 +1572,15 @@ bool _attestedStem(String stem, {bool stripL = true}) {
     candidates.add('${stem}y');
   }
   if (stripL && stem.endsWith('l') && !stem.endsWith('ll')) {
-    candidates.add(stem.substring(0, stem.length - 1));
+    // B15.1 候选与尾单元同构: il 尾茎 stem[:-1] 把 il
+    // 拆成 i+l, base+i 候选仅 len>=5 i 尾真基 admissible
+    // (sushi/okapi/alibi 类), len4 base+i (buyi/taxi/kami
+    // 类) 不洗白决定性 il 茎; bodil/heartil 靠 stem+y,
+    // pupil/nihil 靠茎本身词条, 不受此闸。
+    final String stripCandidate = stem.substring(0, stem.length - 1);
+    if (!stem.endsWith('il') || stripCandidate.length >= 5) {
+      candidates.add(stripCandidate);
+    }
     candidates.add('${stem}y');
     candidates.add('${stem}i');
   }
