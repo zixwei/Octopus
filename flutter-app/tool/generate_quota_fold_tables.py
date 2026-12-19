@@ -59,9 +59,16 @@ def build():
     src = DISPLAY.read_text()
     chain = {}
     chain.update(parse_dart_map(src, "_modifierFold"))
-    chain.update(parse_dart_map(src, "_confusableFold"))
+    confusable = parse_dart_map(src, "_confusableFold")
+    chain.update(confusable)
 
     def fold_char(ch):
+        # Declared confusable/modifier fold wins over the NFKD
+        # chain for the code point itself (e.g. lunate sigma
+        # U+03F2 folds to c, not via NFKD sigma to o); runtime
+        # _foldRune reads this table first, so they must agree.
+        if ord(ch) in confusable:
+            return confusable[ord(ch)]
         decomposed = unicodedata.normalize("NFKD", ch)
         stripped = "".join(
             c for c in decomposed
@@ -99,6 +106,14 @@ def audit(nfkd, entities, strip):
     for base in MATH_BLOCKS:
         for off in range(52):
             want = chr(0x41 + off) if off < 26 else chr(0x61 + off - 26)
+            got = nfkd.get(base + off)
+            assert got == want, (hex(base + off), got, want)
+    # Math Greek 5 blocks: variant-symbol offsets 52-57 fold
+    # via NFKD to Greek epsilon/theta/kappa/phi/rho/pi then
+    # confusable e/o/k/o/p/n (B6.2 audit dimension).
+    for block in range(5):
+        base = 0x1D6A8 + 58 * block
+        for off, want in zip(range(52, 58), "eokopn"):
             got = nfkd.get(base + off)
             assert got == want, (hex(base + off), got, want)
     assert nfkd[0x00AA] == "a" and nfkd[0x00BA] == "o"

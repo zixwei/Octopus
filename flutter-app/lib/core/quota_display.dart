@@ -244,7 +244,11 @@ String? _foldRune(int r) {
       final int g = _greekSmalls.runes.elementAt(off - 26);
       return _confusableFold[g] ?? String.fromCharCode(g);
     }
-    return null;
+    // offset 25/51 (nabla/partial) 与 52-57 变体符号
+    // (epsilon/theta/kappa/phi/rho/pi symbol) 不在此返回 null
+    // 遮蔽生成表: 落到下方 NFKD 全量表, 变体经
+    // 「数学变体 -> 普通希腊 εθκφρπ -> 同形 e/o/k/o/p/n」链
+    // 折叠 (B6.2, 生成器审计覆盖数学希腊变体全集)。
   }
   return quotaNfkdFold[r] ?? _modifierFold[r] ?? _confusableFold[r];
 }
@@ -677,6 +681,8 @@ const Set<String> _legalOnsets = <String>{
   'shr',
   'scl',
   'skl',
+  'phr',
+  'sph',
 };
 const Set<String> _legalCodas = <String>{
   'ch',
@@ -742,12 +748,53 @@ const Set<String> _legalCodas = <String>{
   'mth',
   'lths',
   'rths',
+  // B6.1 coda 结构补全 (英语音节尾簇整族, 非逐词):
+  // 双写辅音尾、-cs 学科/复数尾、-tch/-nch、-pth/-dth/-fth、
+  // -gh、-xt、-sm、-mb/-mn、-rb/-rf/-lb、-ndth。
+  'bb',
+  'dd',
+  'ff',
+  'gg',
+  'll',
+  'mm',
+  'nn',
+  'pp',
+  'rr',
+  'ss',
+  'tt',
+  'zz',
+  'cs',
+  'tch',
+  'nch',
+  'pth',
+  'dth',
+  'fth',
+  'gh',
+  'xt',
+  'sm',
+  'mb',
+  'mn',
+  'rb',
+  'rf',
+  'lb',
+  'ndth',
 };
 
 bool _legalOnset(String c) =>
     c.isEmpty || c.length == 1 || _legalOnsets.contains(c);
-bool _legalCoda(String c) =>
-    c.isEmpty || c.length == 1 || _legalCodas.contains(c);
+bool _legalCoda(String c) {
+  if (c.isEmpty || c.length == 1 || _legalCodas.contains(c)) {
+    return true;
+  }
+  // 复数/三单 -s 生成规则 (B6.1): 合法 coda + s (rts/nts/
+  // ngs/sts/nds/lds/nths) 与单辅音 + s (bs/ds/fs/gs/ms/ns)
+  // 均为英语词尾形态, 整族生成不逐词枚举。
+  if (c.endsWith('s')) {
+    final String base = c.substring(0, c.length - 1);
+    if (base.length == 1 || _legalCodas.contains(base)) return true;
+  }
+  return false;
+}
 
 bool _opaqueWordPart(String part0) {
   if (part0.length < 2) return false;
@@ -939,6 +986,76 @@ List<String> _mergeCompoundSegments(List<String> segments) {
   return merged;
 }
 
+/// 粘连主体描述后缀 (B6.1): passwordless/tokenless/secretive
+/// 类 rest 为派生后缀 (可链 less+ness/ful+ly/ize+ation) 时是
+/// 描述构词, 不是绑定值; rest=后缀+不透明残留 (lessjtdupmne)
+/// 剥链后有残留, 不在此放行, 仍走不透明判定。
+bool _descriptiveSuffixRest(String rest) {
+  const List<String> suffixes = <String>[
+    'ization',
+    'isation',
+    'lessness',
+    'fulness',
+    'iveness',
+    'ability',
+    'ibility',
+    'ational',
+    'less',
+    'ness',
+    'ment',
+    'ments',
+    'tion',
+    'sion',
+    'able',
+    'ible',
+    'ously',
+    'ively',
+    'ally',
+    'ical',
+    'ship',
+    'hood',
+    'wise',
+    'ful',
+    'ous',
+    'ive',
+    'ity',
+    'ies',
+    'ize',
+    'ise',
+    'ized',
+    'ised',
+    'izing',
+    'ising',
+    'ing',
+    'est',
+    'ist',
+    'ism',
+    'dom',
+    'ed',
+    'er',
+    'ly',
+    'al',
+    'ic',
+    's',
+    'es',
+  ];
+  String r = rest;
+  bool stripped = false;
+  while (r.isNotEmpty) {
+    String? hit;
+    for (final String suffix in suffixes) {
+      if (r == suffix || r.endsWith(suffix)) {
+        hit = suffix;
+        break;
+      }
+    }
+    if (hit == null) return false;
+    stripped = true;
+    r = r.substring(0, r.length - hit.length);
+  }
+  return stripped;
+}
+
 bool _segmentBindingHit(String variant) {
   final List<String> segments = _mergeCompoundSegments(_segments(variant));
   for (int i = 0; i < segments.length; i++) {
@@ -973,6 +1090,7 @@ bool _segmentBindingHit(String variant) {
       }
       if (idx == 0 &&
           rest.isNotEmpty &&
+          !_descriptiveSuffixRest(rest) &&
           (_segmentValue(rest) || _opaqueAlphaValue(rest))) {
         return true;
       }
@@ -1337,8 +1455,10 @@ const Map<int, String> _confusableFold = <int, String>{
   0x13FC: 'Y', 0x13FD: 'Y', 0x13FE: 'Y', 0x13FF: 'Y', 0x1D00: 'A', 0x1D01: 'B',
   0x1D04: 'C', 0x1D05: 'D', 0x1D07: 'E', 0x1D0A: 'J', 0x1D0B: 'K', 0x1D0D: 'M',
   0x1D0F: 'O', 0x1D18: 'P', 0x1D1B: 'T', 0x1D1C: 'U', 0x1D20: 'V', 0x1D21: 'W',
-  0x1D22: 'Z', 0x3C2: 'o', 0x3D1: 'o', 0x3D5: 'o', 0x3D6: 'w',
-  0x3F0: 'k', 0x3F1: 'p', 0x3F4: 'O', 0x3F5: 'e', 0x17F: 's',
+  0x1D22: 'Z', 0x3C2: 'o', 0x3C6: 'o', 0x3D0: 'b', 0x3D1: 'o', 0x3D2: 'Y',
+  0x3D5: 'o', 0x3D6: 'n', 0x3DD: 'F', 0x3DF: 'q', 0x3F0: 'k',
+  0x3F1: 'p', 0x3F2: 'c', 0x3F3: 'j', 0x3F4: 'O', 0x3F5: 'e',
+  0x17F: 's',
   0x1E9E: 'SS', 0xA730: 'F', 0xA731: 'S', 0xA7AF: 'Q', 0xFB00: 'ff', 0xFB01: 'fi',
   0xFB02: 'fl', 0xFB03: 'ffi', 0xFB04: 'ffl', 0xFB05: 'st', 0xFB06: 'st', 0xFF10: '0',
 };
