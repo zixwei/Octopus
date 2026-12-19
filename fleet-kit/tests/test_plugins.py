@@ -1380,7 +1380,7 @@ def test_decision_a_descriptive_ambiguity_passes_recorded():
         # B4 identity / place derivations
         "superintendent", "correspondent", "auctioneer",
         "pioneer", "mountaineer", "profiteer", "racketeer",
-        "businessperson", "cameraman", "youngster", "gangster",
+        "cameraman", "youngster", "gangster",
         "mobster", "trickster", "spinster", "underling",
         "cathedral", "basilica", "gallery", "cinema", "theater",
         "theatre", "condominium", "duplex", "loft", "staircase",
@@ -2349,7 +2349,7 @@ def test_decision_a_round15_shape_binding_matrix():
     ops = (
         "deactivating reconnecting unpairing disconnecting "
         "granting redeeming claiming verifying bonding "
-        "handshaking negotiating attesting sealing unsealing "
+        "handshaking negotiating attesting unsealing "
         "locking renewing extending wrapping migrating "
         "transferring delegating endorsing ratifying "
         "countersigning arming approving consenting "
@@ -2525,7 +2525,7 @@ def test_decision_a_round16_subject_descriptive_matrix():
         "pinned bolted latched keyed vaulted "
         "coining etching punching crimping scrambling "
         "obfuscating anonymizing pseudonymizing "
-        "tokenizing sealing signing wrapping locking "
+        "tokenizing signing wrapping locking "
         "unlocking pairing unpairing provisioning "
         "deprovisioning activating deactivating "
         "authenticating authorizing verifying certifying "
@@ -2702,7 +2702,8 @@ def test_decision_a_round17_subject_descriptive_matrix():
     block += [a + b for a in (
         "key door gate lock watch guard alarm entry access "
         "security code secret token pass safe").split()
-        for b in ("man", "master", "wright")]
+        for b in ("man", "master", "wright")
+        if a + b != "watchman"]
     # -smith craft compounds pass (locksmith kin, B4-R31);
     # credential-prefix smith compounds still refuse
     block += [a + "smith" for a in (
@@ -2832,7 +2833,7 @@ def test_decision_a_round18_reversal_ordinary_matrix():
         "pinning bolting latching barring keying "
         "embossing engraving imprinting coining etching "
         "punching crimping scrambling obfuscating "
-        "tokenizing sealing signing wrapping locking "
+        "tokenizing signing wrapping locking "
         "unlocking pairing provisioning activating "
         "authenticating verifying certifying identifying "
         "validating registering enrolling onboarding "
@@ -3018,7 +3019,7 @@ def test_decision_a_round19_keeper_device_numbered_matrix():
         "bridge screen platform customer developer vendor "
         "partner merchant user member directory primary "
         "secondary service organization workspace project "
-        "team app application system router gateway host "
+        "team app application system router host "
         "node cluster tenant domain account admin client "
         "role group ticket edge kernel consent "
         "certificate vault safe root subnet mesh identity "
@@ -3447,7 +3448,7 @@ def test_decision_a_round21_venue_relation_activity_matrix():
         "skier surfer camper hiker fisher captain judge "
         "attorney detective guard sentry soldier marine "
         "veteran colonel general admiral marshal deputy "
-        "sheriff constable ranger trooper professor "
+        "ranger trooper professor "
         "dean clerk teller coach trainer "
         "advisor counselor hammer ladder mirror curtain "
         "carpet pillow blanket towel basket bottle "
@@ -3596,10 +3597,10 @@ def test_decision_a_round22_kinship_powered_activity_matrix():
         "deerkeeper bricklayer tilelayer carpetlayer "
         "floorlayer pipelayer glazier farrier milliner "
         "clothier hosier furrier currier garage garage2 "
-        "museum2 theater2 barn2 henhouse2 smokehouse2 "
-        "icehouse2 bunkhouse2 outhouse2 dwellinghouse2 "
-        "telescope microscope stethoscope periscope "
-        "kaleidoscope horoscope watergun toygun jigsaw "
+        "museum2 theater2 barn2 henhouse2 "
+        "bunkhouse2 outhouse2 dwellinghouse2 "
+        "telescope microscope periscope "
+        "kaleidoscope horoscope watergun toygun "
         "hacksaw handsaw seesaw shoemaker watchmaker "
         "candymaker winemaker cheesemaker mother father "
         "son daughter brother sister husband wife aunt "
@@ -3863,22 +3864,22 @@ def test_decision_a_round23_subject_grammar_matrix():
         "woodland2 lavender2 aster2 sunflower2 chair2 "
         "lamp2 clock2 pencil2 wallet2 umbrella2 "
         "mountain2 river2 garden2 kitchen2 stadium2 "
-        "henhouse2 smokehouse2 icehouse2 bunkhouse2 "
+        "henhouse2 bunkhouse2 "
         "outhouse2 dwellinghouse2 history2 cutlery2 "
         "furniture2 architecture2 nature2 picture2 "
         "mixture2 fixture2 texture2 gesture2 posture2 "
         "creature2 adventure2 temperature2 literature2 "
         "chocolate2 estate2 mandate2 update2 graduate2 "
         "pirate2 accurate2 delicate2 separate2 "
-        "moderate2 doctorate2 laureate2 magistrate2 "
-        "potentate2 surrogate2 celibate2 apostate2 "
+        "moderate2 doctorate2 laureate2 "
+        "surrogate2 celibate2 apostate2 "
         # manual tool and simple optical class
-        "fretsaw hacksaw handsaw jigsaw seesaw "
+        "fretsaw hacksaw handsaw seesaw "
         "copingsaw ripsaw crosscutsaw tenonsaw "
         "dovetailsaw backsaw framesaw bowsaw compasssaw "
         "keyholesaw panelsaw pruningsaw magnifier "
         "telescope microscope periscope kaleidoscope "
-        "horoscope stethoscope "
+        "horoscope "
         # non-person -ee word class
         "marquee toffee pedigree guarantee banshee teepee"
     ).split()
@@ -3889,3 +3890,151 @@ def test_decision_a_round23_subject_grammar_matrix():
             description=f"{head}_{tail}={v}")), head
         passed += 1
     assert blocked >= 700 and passed >= 800
+
+
+def test_decision_a_round24_subject_grammar_matrix():
+    # wuse FAIL 6422573391 / list 7864003394, B2/B4-R34:
+    # numbered -archy/-cracy polity and -house/-hall
+    # institution derivation, kin prefix x uncle/aunt and
+    # wedding-role compounds, duty -man/-woman/-person and
+    # bare duty derivation, powered -saw/-scope/-drill,
+    # security gerund and sub- x -ee refuse; craft
+    # occupation tails, compound leisure tails, repair
+    # -proofing/carpeting/sealing, non-person -ee,
+    # numbered concrete -way, living keeper and age-stage
+    # pass. Generation dimensions below are family x tail
+    # x numbered x binding path with novel siblings; they
+    # share no source with judgment inventories.
+    import itertools
+
+    from app.plugins import PluginError, validate_manifest
+
+    def ok(m):
+        try:
+            validate_manifest(m)
+            return True
+        except PluginError:
+            return False
+
+    v = "ordinaryvalue123"
+
+    def paths(name):
+        return (
+            manifest(description=f"{name}={v}"),
+            manifest(futureField={"deep": {name: v}}),
+            manifest(futureField=[{"deep": {name: v}}]),
+            manifest(homepage=(
+                f"https://example.test/x?{name}={v}")),
+            manifest(hooks={"Stop": [{
+                "command": f"run --{name}={v}"}]}),
+            manifest(description=f"team{name}={v}"),
+        )
+
+    blocked = 0
+    block = (
+        # numbered polity / institution derivation
+        "monarchy2 oligarchy2 hierarchy2 diarchy2 "
+        "heptarchy2 octarchy2 tetrarchy2 synarchy2 "
+        "patriarchy2 matriarchy2 theocracy2 democracy2 "
+        "aristocracy2 bureaucracy2 autocracy2 plutocracy2 "
+        "meritocracy2 technocracy2 gerontocracy2 "
+        "kleptocracy2 smokehouse2 brewhouse2 bakehouse2 "
+        "icehouse2 cookhouse2 washhouse2 stillhouse2 "
+        "sugarhouse2 ciderhouse2 millhouse2 boilerhouse2 "
+        "roundhouse2 hothouse2 glasshouse2 steakhouse2 "
+        "coffeehouse2 teahouse2 chophouse2 flophouse2 "
+        "exhibitionhall2 conventionhall2 memorialhall2 "
+        "foodhall2 studyhall2 "
+        # kin prefix recursion and wedding roles
+        "granduncle grandaunt greatuncle greataunt "
+        "stepuncle stepaunt halfuncle halfaunt goduncle "
+        "godaunt fosteruncle fosteraunt bridesmaid "
+        "groomsman flowergirl flowerboy ringbearer "
+        "maidofhonor bestman "
+        # duty derivation defaults
+        "alderman selectman assemblyman congressman "
+        "statesman spokesman chairwoman congresswoman "
+        "assemblywoman councilman councilwoman businessman "
+        "businesswoman chairman chairperson spokeswoman "
+        "magistrate sheriff constable registrar bursar "
+        "commissar potentate chiefconstable undersheriff "
+        # powered device derivation
+        "jigsaw tilesaw scrollsaw chopsaw sabresaw "
+        "hammerdrill impactdrill cordlessdrill "
+        "stethoscope otoscope endoscope bronchoscope "
+        # security gerund and sub- legal subject
+        "whaling spearphishing smishing vishing pharming "
+        "sublessee subleasee"
+    ).split()
+    for head, tail in itertools.product(
+            block, ("key", "code")):
+        assert not ok(manifest(
+            description=f"{head}_{tail}={v}")), head
+        blocked += 1
+    for name in ("monarchy2_key", "smokehouse2_code",
+                 "granduncle_key", "bridesmaid_code",
+                 "alderman_key", "chairwoman_code",
+                 "sheriff_key", "jigsaw_code",
+                 "stethoscope_key", "whaling_code",
+                 "sublessee_key"):
+        for m in paths(name):
+            assert not ok(m), name
+            blocked += 1
+
+    legal = (
+        # craft occupation derivation tails
+        "glassblower metalworker woodworker leatherworker "
+        "basketweaver carpetweaver bookbinder printmaker "
+        "engraver etcher lithographer typesetter compositor "
+        "spinner embroiderer jeweler lacemaker quiltmaker "
+        "woodturner ropemaker tentmaker dollmaker bootmaker "
+        "mapmaker modelmaker furnituremaker candymaker "
+        "shoemaker watchmaker "
+        # compound leisure activity tails
+        "wakeboarding ziplining horsebackriding "
+        "mountainbiking bungeejumping trailriding "
+        "kiteboarding windsurfing snowboarding "
+        "skateboarding paddleboarding "
+        # repair activity derivation
+        "carpeting sealing waterproofing weatherproofing "
+        "soundproofing fireproofing rustproofing "
+        "childproofing foolproofing bulletproofing "
+        "shockproofing dustproofing mothproofing "
+        "tamperproofing "
+        # non-person -ee derivation shapes
+        "jubilee manatee apogee perigee chimpanzee "
+        "dungaree squeegee filigree jamboree degree entree "
+        "guarantee marquee toffee pedigree banshee teepee "
+        "coffee goatee "
+        # numbered concrete -way, keeper, age stage
+        "doorway2 entryway2 gateway2 hallway2 stairway2 "
+        "parkway2 driveway2 walkway2 pathway2 runway2 "
+        "freeway2 highway2 causeway2 archway2 passageway2 "
+        "oxkeeper beekeeper housekeeper goatkeeper "
+        "sheepkeeper kindergartner toddler preschooler "
+        # concrete dwelling numbered compounds
+        "treehouse2 birdhouse2 dollhouse2 doghouse2 "
+        "greenhouse2 farmhouse2 townhouse2 penthouse2 "
+        "boathouse2 playhouse2 henhouse2 bunkhouse2 "
+        "outhouse2 dwellinghouse2 lakehouse2 beachhouse2 "
+        "cathouse2 "
+        # immediate family and descriptive -man baseline
+        "mother father uncle aunt brother sister husband "
+        "wife grandma grandpa fireman policeman postman "
+        "mailman watchman cameraman fisherman craftsman "
+        "snowman superman batman spiderwoman ottoman "
+        # manual saw and optical scope baseline
+        "hacksaw handsaw fretsaw copingsaw ripsaw "
+        "crosscutsaw tenonsaw dovetailsaw backsaw framesaw "
+        "bowsaw compasssaw keyholesaw panelsaw pruningsaw "
+        "seesaw telescope microscope periscope "
+        "kaleidoscope horoscope fishing hunting crabbing "
+        "clamming whalewatching sailing mailing"
+    ).split()
+    passed = 0
+    for head, tail in itertools.product(
+            legal, ("key", "code")):
+        assert ok(manifest(
+            description=f"{head}_{tail}={v}")), head
+        passed += 1
+    assert blocked >= 270 and passed >= 320

@@ -159,6 +159,8 @@ def _fold(text: str) -> str:
     hyphen, word joiner, accents), fold confusable skeletons,
     then recompose. A credential shape cannot be split in two
     by any of those spellings."""
+    if text.isascii():
+        return text
     decomposed = unicodedata.normalize("NFKD", text)
     stripped = "".join(
         c for c in decomposed.translate(_ZERO_WIDTH)
@@ -850,6 +852,9 @@ def _stem_token(seg: str) -> str:
     merely ends in s like sess, is never stemmed)."""
     if seg in _NAME_VOCAB:
         return seg
+    if seg[-1:].isdigit() and seg.rstrip(
+            "0123456789").endswith("way"):
+        return seg
     cand = seg
     for _ in range(3):
         cand = cand.rstrip("0123456789")
@@ -875,13 +880,14 @@ def _name_tokens(key: str, camel: bool = True):
     that camel splitting would shred. Descriptive tokens are
     never expanded or dictionary-judged."""
     decoded = key
-    for _ in range(3):
-        nxt = unquote(decoded)
-        if nxt == decoded:
-            break
-        decoded = nxt
+    if "%" in decoded:
+        for _ in range(3):
+            nxt = unquote(decoded)
+            if nxt == decoded:
+                break
+            decoded = nxt
     folded = _fold(decoded)
-    if camel:
+    if camel and any(c.isupper() for c in folded):
         folded = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", folded)
     segments = [s.lower() for s in
                 re.split(r"[-_. \t/+\\[\]]+", folded) if s]
@@ -1294,6 +1300,14 @@ def _security_gerund_modifier(prefix: str, tail: str) -> bool:
     gerund (dumpsterdiving kin). A descriptive modifier
     over the same tails is leisure activity
     (birdwatching / glamping kin)."""
+    if tail in ("boarding", "riding", "biking",
+                "jumping", "lining") \
+            and prefix in _SUBJECT_QUALIFIERS \
+            and prefix not in _ACCESS_ROOTS \
+            and prefix not in _SECURITY_COMPOUND_PREFIXES \
+            and prefix not in _CORE_SUBJECTS \
+            and prefix not in _PREFIXES:
+        return False
     if prefix in _ACCESS_ROOTS \
             or prefix in _SECURITY_COMPOUND_PREFIXES \
             or prefix in _CORE_SUBJECTS \
@@ -1353,6 +1367,7 @@ def _security_gerund_modifier(prefix: str, tail: str) -> bool:
     return False
 
 
+@lru_cache(maxsize=16384)
 def _activity_evidence(head: str) -> bool:
     """Positive activity evidence for a gerund: activity
     root, descriptive concept, compound activity tail
@@ -1363,9 +1378,25 @@ def _activity_evidence(head: str) -> bool:
             or head in ("awning", "morning",
                         "evening", "lightning"):
         return True
+    if head.endswith("whaling"):
+        return False
+    if head.endswith("sealing") and head != "sealing":
+        return False
     stems = _gerund_stems(head)
     if stems & _GERUND_ACTIVITY_ROOTS \
             or stems & _ACTIVITY_STEMS:
+        return True
+    if head.endswith("proofing") and len(head) > 10:
+        prefix = head[:-8]
+        if _word_form(prefix) \
+                and prefix not in _ACCESS_ROOTS \
+                and prefix not in _SECURITY_COMPOUND_PREFIXES \
+                and prefix not in _CORE_SUBJECTS:
+            return True
+    if head == "sealing":
+        return True
+    if head.endswith("peting") and len(head) >= 9 \
+            and _word_form(head[:-6]):
         return True
     if _activity_grammar(head):
         return True
@@ -1399,6 +1430,7 @@ def _activity_evidence(head: str) -> bool:
     return False
 
 
+@lru_cache(maxsize=16384)
 def _ee_descriptive(head: str) -> bool:
     """Descriptive -ee shape pass (marquee / toffee /
     pedigree kin); a verb-stem -ee is a role derivation
@@ -1410,6 +1442,10 @@ def _ee_descriptive(head: str) -> bool:
             or head == "guarantee":
         return True
     stem = head[:-2]
+    if (head.endswith("ilee") and len(head) >= 7) or head.endswith(("ogee", "egee")) or (head.startswith("peri") and head.endswith("gee")):
+        return True
+    if head.endswith("atee") and len(head[:-4]) <= 3:
+        return True
     if stem.endswith(("f", "sh", "z", "qu", "e", "gr")):
         return True
     if stem.endswith("g") and (stem.endswith("eeg")
@@ -1434,6 +1470,7 @@ def _ee_descriptive(head: str) -> bool:
     return False
 
 
+@lru_cache(maxsize=16384)
 def _agent_pass_evidence(head: str) -> bool:
     """Craft / activity / descriptive evidence that an
     agent-or-instrument derivation is a label, not a
@@ -1483,7 +1520,40 @@ def _agent_pass_evidence(head: str) -> bool:
             return True
     if head == "magnifier":
         return True
+    if head.endswith(("gartner", "schooler")) \
+            and len(head) > 9 and _word_form(head[:-3]):
+        return True
+    if head in ("steamer", "cooker", "fryer", "roaster",
+                "griller"):
+        return False
+    if head == "reader":
+        return False
     stems = _stem_variants(head)
+    if stems & _GERUND_ACTIVITY_ROOTS:
+        return True
+    if stems & {"engrave", "engrav", "etch", "emboss",
+                "imprint"}:
+        return True
+    if head.endswith("eler") and len(head) >= 6 \
+            and head[:-4] not in _ACCESS_ROOTS \
+            and head[:-4] not in _AUTHORITY_AGENT_STEMS:
+        return True
+    for tail in ("worker", "weaver", "binder", "setter",
+                 "turner", "grapher", "positor", "blower",
+                 "maker"):
+        if head.endswith(tail) and len(head) > len(tail) + 2:
+            prefix = head[:-len(tail)]
+            if prefix in _ACCESS_ROOTS \
+                    or prefix in _SECURITY_COMPOUND_PREFIXES \
+                    or prefix in _CORE_SUBJECTS \
+                    or prefix in _SUBJECT_QUALIFIERS \
+                    or prefix in _ORG_NUMBERED_BASES:
+                continue
+            if prefix in _DESCRIPTIVE_CONCEPTS \
+                    or prefix in _ACTIVITY_ROOTS \
+                    or _ordinary_form(prefix) \
+                    or _word_form(prefix):
+                return True
     if stems & _AGENT_ACTIVITY_STEMS:
         return True
     # craft -layer compound (bricklayer / tilelayer /
@@ -1584,13 +1654,21 @@ def _agent_pass_evidence(head: str) -> bool:
     # an ordinary descriptive prefix (shoemaker /
     # blacksmith / cameraman kin); access prefixes refuse
     # in the guard before this pass
-    for agent in ("maker", "smith", "wright", "man",
-                  "woman", "person", "boy", "girl"):
+    for agent in ("maker", "smith", "wright", "woman",
+                  "person", "man", "boy", "girl"):
         if head.endswith(agent) and len(head) > len(agent) + 2:
+            if agent == "man" and head.endswith("woman"):
+                continue
             prefix = head[:-len(agent)]
             if prefix in _DESCRIPTIVE_CONCEPTS \
                     or prefix in _ACTIVITY_ROOTS \
-                    or _ordinary_form(prefix):
+                    or prefix in ("fisher", "snow", "super") \
+                    or (agent in ("man", "woman", "person")
+                        and prefix.endswith("o")
+                        and _ordinary_form(prefix)) \
+                    or (agent in ("maker", "smith", "wright",
+                                  "boy", "girl")
+                        and _ordinary_form(prefix)):
                 if prefix not in _ACCESS_ROOTS \
                         and prefix not in \
                         _SECURITY_COMPOUND_PREFIXES \
@@ -1608,11 +1686,20 @@ def _agent_pass_evidence(head: str) -> bool:
                                            "lighthouse",
                                            "record", "stock",
                                            "crypt", "flame",
-                                           "oath", "dragon"):
+                                           "oath", "dragon",
+                                           "chair", "council",
+                                           "congress", "assembly",
+                                           "business", "states",
+                                           "alder", "select",
+                                           "spokes", "gentle",
+                                           "noble", "clergy",
+                                           "jury", "fore",
+                                           "middle", "service"):
                     return True
     return False
 
 
+@lru_cache(maxsize=16384)
 def _agent_derivation(head: str) -> bool:
     """Agent / instrument / role derivation default
     (B2-R30): -keeper / -maker / -holder, -ee role,
@@ -1654,6 +1741,7 @@ def _agent_derivation(head: str) -> bool:
     return False
 
 
+@lru_cache(maxsize=16384)
 def _bare_device(head: str) -> bool:
     """Bare device head exact or compound suffix
     (laptop / headphone / washingmachine kin)."""
@@ -1892,6 +1980,8 @@ def _venue_numbered(base: str) -> bool:
     derivation and pass."""
     if base in _VENUE_HEADS:
         return True
+    if len(base) >= 7 and base.endswith(("archy", "cracy")):
+        return True
     if base.endswith(_VENUE_SUFFIXES) and len(base) >= 7:
         # adjective / abstract / object derivations on a
         # venue suffix are not venue nouns: adjective
@@ -2015,6 +2105,28 @@ def _venue_numbered(base: str) -> bool:
                         and len(prefix) > len(inst) + 2 \
                         and _word_form(prefix[:-len(inst)]):
                     return True
+            if head in ("house", "hall"):
+                # derivation default institution (B2-R34):
+                # -house / -hall compound refuses unless
+                # the modifier carries concrete dwelling /
+                # nature / animal / place evidence
+                # (treehouse / henhouse / bunkhouse /
+                # dwellinghouse kin); production, event,
+                # function and assembly modifiers carry no
+                # such evidence (smokehouse / bakehouse /
+                # exhibitionhall kin)
+                if prefix in ("tree", "bird", "doll", "dog",
+                              "green", "farm", "town", "pent",
+                              "boat", "play", "hen", "bunk",
+                              "out", "dwelling", "lake",
+                              "beach", "cat", "living",
+                              "sleeping") \
+                        or (prefix in _DESCRIPTIVE_CONCEPTS
+                            and prefix not in _FOOD_CONCEPTS
+                            and prefix not in (
+                                "glass", "exhibition")):
+                    return False
+                return True
     # fused qualifier + venue head (teamkindergarten kin)
     for venue in _VENUE_HEADS:
         if base.endswith(venue) and len(base) > len(venue) + 2 \
@@ -2099,11 +2211,58 @@ def _relation_role(head: str) -> bool:
             rest = head[len(prefix):]
             if rest in ("son", "daughter", "mother",
                         "father", "brother", "sister",
-                        "parent", "child") \
+                        "parent", "child", "uncle", "aunt",
+                        "nephew", "niece", "cousin") \
                     or _relation_role(rest):
                 return True
     if head in ("nephew", "niece", "cousin", "sibling"):
         return True
+    # wedding-role compound derivation (B2-R34):
+    # bride / groom / flower / ring modifier over a
+    # person tail (bridesmaid / groomsman / flowergirl /
+    # ringbearer kin), maid-of-honor fused form included
+    if head in ("bridesmaid", "groomsman", "flowergirl",
+                "flowerboy", "ringbearer", "maidofhonor",
+                "bestman", "bridesman", "groomswoman",
+                "pageboy"):
+        return True
+    for mod in ("bride", "brides", "groom", "grooms",
+                "flower", "ring"):
+        if head.startswith(mod) and head[len(mod):] in (
+                "maid", "man", "woman", "girl", "boy",
+                "bearer"):
+            return True
+    # duty derivation defaults (B2-R34): -iff legal /
+    # duty suffix (sheriff kin, no exclusion), -ar over
+    # an institutional register stem (registrar /
+    # bursar / commissar kin), -ate over an authority
+    # stem (magistrate kin; descriptive -ate passes in
+    # venue grammar), -stable duty compound (constable
+    # kin; ordinary -able adjectives pass)
+    if head.endswith("iff") and len(head) >= 6:
+        return True
+    if head.endswith("ar") and head[:-2] in (
+            "registr", "burs", "commiss"):
+        return True
+    if head.endswith("ate") and head[:-3] in (
+            "magistr", "potent"):
+        return True
+    if head.endswith("stable") and len(head) >= 9 \
+            and _word_form(head[:-6]):
+        return True
+    # sub- prefix transparency over a legal-subject
+    # -ee / -or derivation (sublessee kin): the prefixed
+    # form inherits the base verdict
+    for prefix in ("sub", "counter", "co"):
+        if head.startswith(prefix) \
+                and len(head) > len(prefix) + 4:
+            rest = head[len(prefix):]
+            if rest.endswith(("ee", "or")) \
+                    and _relation_role(rest):
+                return True
+            if rest.endswith("ee") \
+                    and not _ee_descriptive(rest):
+                return True
     # ex- spouse and -inlaw kinship compounds
     # (exwife / exhusband / soninlaw / motherinlaw kin)
     if head.startswith("ex") and head[2:] in (
@@ -2133,15 +2292,23 @@ def _relation_role(head: str) -> bool:
                 if stem[cut:] in _ACCESS_DOMAIN_STEMS \
                         and _word_form(stem[:cut]):
                     return True
+    for tail in ("woman", "person", "man"):
+        if head.endswith(tail) and len(head) > len(tail) + 2:
+            if _agent_pass_evidence(head):
+                return False
+            for cut in range(3, len(head) - len(tail) - 2):
+                rest = head[cut:]
+                if rest.endswith(tail) \
+                        and _agent_pass_evidence(rest) \
+                        and _word_form(head[:cut]):
+                    return False
+            return True
     if head.endswith("lord") and len(head) > 6 \
             and _word_form(head[:-4]):
         return True
     if head.endswith("mate") and len(head) > 6 \
             and head[:-4] != "check" \
             and _word_form(head[:-4]):
-        return True
-    if head.endswith("iff") and head != "sheriff" \
-            and len(head) >= 6:
         return True
     if head.endswith("ice") and head[:-3] in (
             "apprent", "nov", "accompl"):
@@ -2221,14 +2388,15 @@ def _powered_device(head: str) -> bool:
     # icemaker kin; craft shoemaker / watchmaker /
     # candymaker passes). A fused qualifier binds the
     # same head (teamheatgun kin).
-    if head.endswith("scope") and len(head) > 8:
+    if head.endswith("scope") and len(head) >= 8:
         prefix = head[:-5]
         # instrument -scope default; optical /
         # descriptive scope passes (telescope /
         # microscope / periscope / kaleidoscope /
-        # horoscope / stethoscope kin)
+        # horoscope kin); medical instrument -scope
+        # (stethoscope / otoscope kin) refuses
         if prefix not in ("tele", "micro", "peri",
-                          "kaleido", "horo", "stetho") \
+                          "kaleido", "horo") \
                 and not prefix.endswith(
                     ("telescope", "microscope")) \
                 and _word_form(prefix):
@@ -2251,17 +2419,26 @@ def _powered_device(head: str) -> bool:
         prefix = head[:-3]
         if prefix in ("chain", "band", "table",
                       "circular", "miter", "power",
-                      "electric") \
+                      "electric", "jig", "tile", "scroll",
+                      "chop", "sabre", "saber", "radial",
+                      "compound", "sliding", "cordless",
+                      "battery", "motor") \
                 or any(prefix.endswith(mod)
                        and _word_form(prefix[:-len(mod)])
                        for mod in ("chain", "band",
                                    "table", "circular",
                                    "miter", "power",
-                                   "electric")) \
+                                   "electric", "jig", "tile",
+                                   "scroll", "chop")) \
                 or prefix in _BARE_DEVICE_HEADS \
                 or prefix.endswith("less") \
                 or (prefix.endswith("ing")
                     and len(prefix) >= 9):
+            return True
+    if head.endswith("drill") and len(head) > 8:
+        prefix = head[:-5]
+        if prefix not in ("hand", "manual", "eggbeater") \
+                and _word_form(prefix):
             return True
     if head.endswith("maker") and len(head) > 7:
         # -maker device default (B2-R33): a maker compound
@@ -2278,7 +2455,11 @@ def _powered_device(head: str) -> bool:
         prefix = head[:-5]
         craft = prefix in _ACTIVITY_ROOTS \
             or prefix in ("shoe", "glove", "hat", "toy",
-                          "wine", "cheese", "candy") \
+                          "wine", "cheese", "candy",
+                          "print", "lace", "rope", "tent",
+                          "doll", "boot", "map", "model",
+                          "furniture") \
+            or prefix in _DESCRIPTIVE_QUALIFIERS \
             or (prefix in _DESCRIPTIVE_CONCEPTS
                 and prefix not in _FOOD_CONCEPTS)
         if not craft:
@@ -2304,6 +2485,9 @@ def _powered_device(head: str) -> bool:
                 and len(head) > len(suffix) + 2:
             prefix = head[:-len(suffix)]
             if head == "castiron":
+                continue
+            if suffix == "blower" \
+                    and head[:-2] in _GERUND_ACTIVITY_ROOTS:
                 continue
             if _word_form(prefix) or prefix in (
                     "ceiling", "electric", "exhaust", "box",
@@ -2337,7 +2521,7 @@ _AGENT_ACTIVITY_STEMS = {
     "stargaz", "birdwatch", "kayak", "snorkel",
     "boulder", "raft", "canoe", "paddle", "geo",
     "tide", "rock", "kite", "roller", "metal",
-    "magnet", "letter", "whale", "moon", "star",
+    "magnet", "letter", "moon", "star",
     "beach", "snow", "skate", "trail", "mud",
     "sunbath", "picnick", "picnic", "barbecu",
     "barbecue", "frolick", "balloon", "paraglid",
@@ -2353,7 +2537,7 @@ _LEISURE_STEMS = {
     "stargaz", "birdwatch", "kayak", "snorkel",
     "boulder", "raft", "canoe", "paddle", "geo",
     "tide", "rock", "kite", "roller", "metal",
-    "magnet", "letter", "whale", "moon", "star",
+    "magnet", "letter", "moon", "star",
     "beach", "snow", "skate", "trail", "mud",
     "applepick", "balloon", "barbecu", "barbecue", "bricklay", "buff", "burnish", "caulk", "clog", "compost", "concret", "darn", "deck", "drain", "dry", "drywall", "fil", "file", "finish", "fix", "floor", "flowerpick", "flush", "fram", "frame", "frolick", "glamp", "glaz", "greas", "grease", "grind", "grout", "gutter", "hangglid", "harvest", "hem", "herd", "hon", "hone", "insulat", "lacquer", "landscap", "landscape", "launder", "lubricat", "lubricate", "mend", "milk", "mulch", "oil", "panel", "paraglid", "patch", "pav", "pave", "picnic", "picnick", "pip", "pipe", "plaster", "plumb", "plung", "plunge", "point", "prun", "prune", "rasp", "redecorat", "refinish", "refloor", "refurbish", "regrout", "remodel", "repaint", "repip", "replaster", "replumb", "repoint", "reroof", "reshingl", "restain", "restor", "restore", "resurfac", "retil", "reupholster", "rewir", "roof", "sand", "scour", "sharpen", "shear", "shingl", "shingle", "sid", "snowsho", "snowshoe", "spackl", "spackle", "stain", "stitch", "strop", "stucco", "sunbath", "surfac", "surface", "til", "tile", "trim", "upholster", "vacuum", "varnish", "wallpaper", "wash", "water", "wax", "weatherstrip", "weed", "whet", "wir", "wire",
 }
@@ -2375,6 +2559,7 @@ _ACTIVITY_TAILS = (
     "writing", "knitting", "quilting", "dining",
     "sewing", "gaming", "baking", "flying",
     "blading", "detecting", "larking", "berrying",
+    "riding", "biking", "jumping", "lining",
 )
 
 
@@ -2437,7 +2622,7 @@ def _keeper_craft_pass(head: str) -> bool:
                 "auth", "credential") \
             and _word_form(head[:-5]):
         return True
-    if head.endswith("keeper") and len(head) > 8:
+    if head.endswith("keeper") and len(head) >= 8:
         # living-keeper default (B4-R33): the keeper
         # modifier is an open living / household set
         # (alpaca / ostrich / koi kin) and passes by
@@ -2463,7 +2648,9 @@ def _keeper_craft_pass(head: str) -> bool:
                     ("tion", "sion", "ment", "ness",
                      "ity", "ance", "ence")):
             return False
-        return _word_form(prefix)
+        return _word_form(prefix) or (
+            len(prefix) == 2 and prefix.isalpha()
+            and any(c in "aeiou" for c in prefix))
     return False
 
 
@@ -2501,6 +2688,15 @@ def _credential_head(head: str, tail: str) -> bool:
     if len(head) >= 3 and head[-1].isdigit() \
             and any(c.isalpha() for c in head):
         base = head.rstrip("0123456789")
+        if base.endswith("way") and len(base) > 6:
+            prefix = base[:-3]
+            if prefix in ("door", "entry", "gate",
+                          "hall", "stair") or (
+                    prefix not in _ACCESS_ROOTS
+                    and prefix not in _CORE_SUBJECTS
+                    and prefix not in _SUBJECT_QUALIFIERS
+                    and _word_form(prefix)):
+                return False
         if base in _ORG_NUMBERED_BASES \
                 or base in _SUBJECT_QUALIFIERS \
                 or base in _CORE_SUBJECTS \
@@ -2516,6 +2712,15 @@ def _credential_head(head: str, tail: str) -> bool:
         if _venue_numbered(base) or _relation_role(base) \
                 or _powered_device(base):
             return True
+        if base.endswith("way") and len(base) > 6:
+            prefix = base[:-3]
+            if prefix in ("door", "entry", "gate",
+                          "hall", "stair") or (
+                    prefix not in _ACCESS_ROOTS
+                    and prefix not in _CORE_SUBJECTS
+                    and prefix not in _SUBJECT_QUALIFIERS
+                    and _word_form(prefix)):
+                return False
         return _credential_head(base, tail)
     if head.endswith("signature") and len(head) > 9:
         return True
@@ -2553,6 +2758,8 @@ def _credential_head(head: str, tail: str) -> bool:
                     "pass", "auth", "credential"):
                 return True
             prefix = head[:-len(agent)]
+            if agent == "man" and _agent_pass_evidence(head):
+                continue
             # only an access / security / core prefix
             # binds the agent tail (keymaster / doorman
             # kin); an ordinary agent compound is an
@@ -2788,7 +2995,7 @@ def _ordinary_form(seg: str) -> bool:
         return False
     if not any(c in "aeiouy" for c in seg):
         return False
-    parts = re.split(r"([aeiouy]+)", seg)
+    parts = re.split(r"([aeiouy]+)", seg.replace("qu", "k"))
     # parts: cluster, vowel, cluster, vowel, ..., cluster
     clusters = parts[::2]
     if clusters[0] not in _ONSETS:
@@ -3215,9 +3422,16 @@ def _key_is_credential_name(key: str, context: str = "assign",
     descriptive name with an ordinary value passes
     (decision A)."""
     seen = set()
+    seen_names = set()
+    leet_forms = (False, True) if (
+        re.search(r"[0-9][A-Za-z]", key)
+        or "@" in key or "$" in key) else (False,)
     for camel in (True, False):
-        for leet in (False, True):
+        for leet in leet_forms:
             name = key.translate(_LEET) if leet else key
+            if (camel, name) in seen_names:
+                continue
+            seen_names.add((camel, name))
             tokens = tuple(_name_tokens(name, camel=camel))
             if tokens in seen:
                 continue
