@@ -872,9 +872,12 @@ bool _obstruentCore(List<String> rem) {
     final String a = rem[0];
     final String b = rem[1];
     if (b == 'th') return true; // th 附属: pth/dth/fth/ndth
+    if (_isStop(a) && b == 'z') return true; // tz 附属整族 B8.3
     if (_isFricative(a) && _isStop(b)) return true; // st/sk/ft
     if (a == 'x' && _isStop(b)) return true; // xt
-    if (_isStop(a) && b == 't') return true; // pt/kt/ct
+    if (b == 't' && const <String>{'p', 'k', 'c', 'b'}.contains(a)) {
+      return true; // pt/kt/ct/bt, jt 接缝簇不生成 B8.3
+    }
     if (_isStop(a) && (b == 's' || b == 'sh')) return true; // ps/ts/cs
     return false;
   }
@@ -929,6 +932,16 @@ bool _legalOnset(String c) {
   final List<String> toks = _graphemes(c);
   // sq = s+qu onset 且 u 作元音核 (squash/squad/squint)。
   if (toks.length == 2 && toks[0] == 's' && toks[1] == 'q') return true;
+  // ts onset: tsunami/tsetse/tsar 类借词形生成。
+  if (toks.length == 2 && toks[0] == 't' && toks[1] == 's') return true;
+  // sch onset 簇: schm/schn/schl/schw (schmaltz/schnapps/
+  // schlep/schwa), s+ch 核 + m/n/l/r/w 尾生成 (B8.3)。
+  if (toks.length == 3 &&
+      toks[0] == 's' &&
+      toks[1] == 'ch' &&
+      const <String>{'m', 'n', 'l', 'r', 'w'}.contains(toks[2])) {
+    return true;
+  }
   int i = 0;
   bool sPrefix = false;
   if (toks.length > 1 && toks[0] == 's') {
@@ -944,9 +957,11 @@ bool _legalOnset(String c) {
   if (tail.isEmpty) return sPrefix; // sc/sk/sp/st/sph/sch
   if (tail.length > 1) return false;
   final String t = tail[0];
-  // liquid/glide 尾: bl/br/tr/tw/thr/phr/scr/str 类; v/z/j
-  // 核不生成 (vl/zl/jl 非英语 onset)。
+  // liquid/glide 尾: bl/br/tr/tw/thr/phr/scr/str 类; vl/zl
+  // onset 生成纳入 (vlog/vlogger/vlogs/vlogging/zloty,
+  // B8.3), vr/zr/jl 不生成。
   if (t == 'l' || t == 'r' || t == 'w' || t == 'y') {
+    if (t == 'l' && (core == 'v' || core == 'z')) return true;
     return const <String>{
       'p',
       'b',
@@ -1123,23 +1138,19 @@ bool _opaqueAlphaValue(String value0) {
   return parts.any((String p) => _opaqueWordPart(p) || _suffixCoreOpaque(p));
 }
 
-/// B7.2 后缀感知核判定: 绑定路径先剥描述后缀链
-/// (ness/less/ly/ful/ed/er/est/ing, 可链) 再判核不透明,
-/// 与粘连路径共用同一规范化管线。ss coda 入集后 i 核
-/// (hoolsi/flurbi/torabi) 加后缀词形全合法曾逃逸 (回归),
-/// 核判定恢复父头拦截; 描述派生核 (happiness/business/
-/// readiness/loneliness/verified/beautiful 类) 按派生
-/// 词干生成形放行, 见 _iCoreOpaque 例外类。
+/// B8 后缀感知核判定 (单一规范化管线): 绑定路径先剥描述
+/// 后缀链 (ness/less/ly/ful/ed/er/est/ing + 复数 es/ies/
+/// lies 链, 可链) 再判核不透明, 与粘连路径共用同一管线。
+/// 剥离守卫 (B8.1 假核): 候选核须带元音核, 且词形合法或
+/// 以 i/y 结尾才剥; shred/hundred/kindred/sacred/hatred/
+/// northwest/southwest/midwest 剥 ed/est 后核 shr/hundr/
+/// northw 无元音核或尾簇非法, 不剥, 普通词不被制造成
+/// 不透明核。复数链 (B8.2): hoolsinesses/hoolsilesses/
+/// hoolsilies/hoolsies/flurbinesses/torabinesses 剥 es/
+/// lies/ies 后回同一 i 核判定。
 bool _suffixCoreOpaque(String part0) {
   const List<String> suffixes = <String>[
-    'ness',
-    'less',
-    'ful',
-    'ing',
-    'est',
-    'ed',
-    'er',
-    'ly',
+    'nesses', 'lesses', 'ness', 'less', 'lies', 'ies', 'ful', 'ing', 'est', 'ed', 'er', 'ly', 'es',
   ];
   String core = part0.toLowerCase();
   bool stripped = false;
@@ -1147,66 +1158,493 @@ bool _suffixCoreOpaque(String part0) {
   while (changed) {
     changed = false;
     for (final String suffix in suffixes) {
-      // -ing 词干须有元音核 (spring/string 的 spr/str 不是
-      // 派生词干, 不剥; missing/billing/hoolsying 才剥)。
-      if (core.length > suffix.length + 2 &&
-          core.endsWith(suffix) &&
-          (suffix != 'ing' ||
-              RegExp(r'[aeiouy]')
-                  .hasMatch(core.substring(0, core.length - 3)))) {
-        core = core.substring(0, core.length - suffix.length);
-        stripped = true;
-        changed = true;
-        break;
+      if (!core.endsWith(suffix)) continue;
+      // ies 还原 i 核 (hoolsies -> hoolsi); lies 是 ly 的
+      // 复数形 (hoolsilies -> hoolsi); 其余直接剥离。
+      final String candidate = suffix == 'ies'
+          ? '${core.substring(0, core.length - 3)}i'
+          : core.substring(0, core.length - suffix.length);
+      if (candidate.length < 3) continue;
+      // 候选核须带元音核 (spring/string 的 spr/str 不是
+      // 派生词干; shred 的 shr 无元音核, 不剥)。
+      if (!RegExp(r'[aeiouy]').hasMatch(candidate)) continue;
+      // 假核守卫: 候选核词形不透明且不以 i/y 结尾时不剥
+      // (hundr/kindr/sacr/hatr/northw/southw/midw), 普通词
+      // 本身词形合法照显; i/y 核走 _iCoreOpaque 同判。
+      if (!candidate.endsWith('i') &&
+          !candidate.endsWith('y') &&
+          _opaqueWordPart(candidate, endsI: false)) {
+        continue;
       }
+      core = candidate;
+      stripped = true;
+      changed = true;
+      break;
     }
   }
   if (!stripped || core.length < 3) return false;
-  // 核的词尾 -i 由 _iCoreOpaque 生成判定, 不走借词形
+  // 核的词尾 -i 由 _iCoreOpaque 音节生成判定, 不走借词形
   // 规则 (happi/empti/beauti 派生词干不误拦)。
   if (_opaqueWordPart(core, endsI: false)) return true;
-  // y 拼写派生形 (hoolsyness/torabyness) 还原 i 核同判;
-  // 描述 y 词干 (busy/happy/lonely) 还原后走同一例外类。
+  // y 拼写派生形 (hoolsyness/zorbyness) 还原 i 核同判;
+  // 描述 y 词干 (busy/happy/lonely) 还原后走同一生成形。
   final String iCore =
       core.endsWith('y') ? '${core.substring(0, core.length - 1)}i' : core;
   return _iCoreOpaque(iCore);
 }
 
-/// 词尾 -i 核不透明生成判定: 长核 (>=6) 无元音双写/
-/// 双写辅音的 -bi/-si/-mi/-gi/-pi/-ki/-zi/-vi/-ci/-di
-/// 类 (torabi/hoolsi/flurbi 及同族生成核) 是不透明形。
-/// 描述派生词干例外类 (生成形, 非逐词): 短核 <=5
-/// (busi/happi/curvi/crazi/smoki/fishi/angri/merci/carri),
-/// 元音双写词干 (readi/heavi/easi/daili/healthi/beauti),
-/// 双写辅音词干 (happi/silli/chubbi/soggi/glossi/dizzi),
-/// -li/-ti/-shi/-thi 词干 (loneli/loveli/empti/dirti/
-/// flashi/worthi), -fi/-ni/-ri 词干 (verifi/identifi/
-/// accompani/hungri)。
-bool _iCoreOpaque(String core) {
-  if (!core.endsWith('i') || core.length < 6) return false;
-  // 元音双写词干例外: ea/ai/ie/au/oi/ui 类 (readi/heavi/
-  // easi/beauti/juici/noisi) 与 oo/ee+-mi/-di/-pi 类
-  // (gloomi/bloodi/sleepi); oo+-si 类 (hoolsi) 不例外。
-  if (RegExp(r'(ea|ai|ie|au|oi)').hasMatch(core)) return false;
-  if (core.contains('ui') && (core.endsWith('ci') || core.endsWith('di'))) {
-    return false; // juici/fluidi 类
+/// 元音字形 (nucleus grapheme) 扫描: 长字形优先, qu/gu 的
+/// u 作 onset glide 不计核, r 色元音 ar/er/ir/or/ur 只在
+/// r 后非元音时成核。返回 (start, end, grapheme) 列表。
+List<(int, int, String)> _nucleiOf(String stem) {
+  const List<String> graphemes = <String>[
+    'eau', 'eigh', 'aigh', 'ough', 'augh', 'ai', 'ay', 'ea', 'ee', 'ei', 'ey', 'ie', 'oa', 'oi',
+    'oy', 'oo', 'ou', 'ow', 'au', 'aw', 'ew', 'ue', 'ui', 'ar', 'er', 'ir', 'or', 'ur', 'a', 'e',
+    'i', 'o', 'u',
+  ];
+  const String vowels = 'aeiou';
+  final List<(int, int, String)> out = <(int, int, String)>[];
+  int i = 0;
+  while (i < stem.length) {
+    // qu/gu glide: u 后跟元音时不计核 (quirk/quality/guilt)。
+    if ((stem[i] == 'q' || stem[i] == 'g') &&
+        i + 2 < stem.length &&
+        stem[i + 1] == 'u' &&
+        vowels.contains(stem[i + 2])) {
+      i += 2;
+      continue;
+    }
+    String? hit;
+    for (final String g in graphemes) {
+      if (!stem.startsWith(g, i)) continue;
+      // r 色元音: r 后须非元音 (storm/carry 分别 or/a+rr)。
+      if (g.length == 2 &&
+          g[1] == 'r' &&
+          i + 2 < stem.length &&
+          vowels.contains(stem[i + 2])) {
+        continue;
+      }
+      hit = g;
+      break;
+    }
+    if (hit != null) {
+      out.add((i, i + hit.length, hit));
+      i += hit.length;
+    } else if (stem[i] == 'y' &&
+        i > 0 &&
+        !vowels.contains(stem[i - 1]) &&
+        (i + 1 >= stem.length || !vowels.contains(stem[i + 1]))) {
+      // y 作元音核: sympathy/mystery/symmetry/gypsy 类。
+      out.add((i, i + 1, 'y'));
+      i += 1;
+    } else {
+      i += 1;
+    }
   }
-  if (RegExp(r'(oo|ee)').hasMatch(core) &&
-      (core.endsWith('mi') || core.endsWith('di') || core.endsWith('pi'))) {
+  return out;
+}
+
+bool _isRColored(String nucleus) =>
+    const <String>{'ar', 'er', 'ir', 'or', 'ur'}.contains(nucleus);
+
+/// B8 i 核判定改音节生成 (删长度阈值与例外枚举承载):
+/// 核 = 词干 + i。描述形 = 英语 y 形容词词干生成形:
+/// (A) 单音节词干: 合法 onset + 元音字形 + 合法 coda,
+/// 且 onset/元音/coda 组合符合英语音节生成 (z+r 色元音
+/// 不生成; bl/fl/sn/t + r 色元音只生成既有组合; 词干尾
+/// b/p + r 色元音 onset 组合限制; l 簇 coda lb/lp/lm/ls/
+/// lt/lk/lf 元音/onset 组合限制; 单音节尾簇 bl/fl/br/
+/// bbr 类 onset 簇 coda 不生成)。
+/// (B) 多音节词干: 未重读尾音节生成形, 按尾 coda/尾元音/
+/// 尾 onset/首元音/音节数判定 (尾 bl/fl/br/bb/sh 不生成;
+/// 尾 b 只生成 scrib/sorb/turb/urb 形; 尾 t 元音 i/eigh;
+/// 尾 th 须 path 形; 尾 s 元音 a/e/ou 或 ns; 尾 m/g/l/n/
+/// f/r/pl/mbl/ll/tr/str/ns 各按尾元音生成)。
+/// 不满足生成形判不透明。直绑 -i 形与后缀形共用本判定
+/// 的核 (zorbi 直绑借词形拦下, zorbiness 后缀同核拦下;
+/// cheesi 核生成形放行, cheesiness 照显)。
+bool _iCoreOpaque(String core) {
+  if (!core.endsWith('i')) return false;
+  final String stem = core.substring(0, core.length - 1);
+  // 短词干 (dai/babi/ladi/copi/citi 类 baby/lady/copy/city
+  // 派生形, ly 剥离后 dai) 是描述形; 直绑短 -i 形同口径
+  // 照显, 不作强形逃逸。
+  if (stem.length < 3) return false;
+  final List<(int, int, String)> nuclei = _nucleiOf(stem);
+  if (nuclei.isEmpty) return true;
+  // 静音 e 不计核: price/spice/hope/care/cheese/bounce 类
+  // 词干尾辅音+e, 且另有元音核时尾 e 是静音形。
+  if (nuclei.length >= 2 &&
+      stem.endsWith('e') &&
+      nuclei.last.$3 == 'e' &&
+      nuclei.last.$2 == stem.length) {
+    nuclei.removeLast();
+  }
+  if (nuclei.length == 1) {
+    return !_monoStemDescriptive(stem, nuclei.single);
+  }
+  return !_polyStemDescriptive(stem, nuclei);
+}
+
+bool _monoStemDescriptive(String stem, (int, int, String) nucleus) {
+  final String onset = stem.substring(0, nucleus.$1);
+  final String nuc = nucleus.$3;
+  String coda = stem.substring(nucleus.$2);
+  // 静音 e: price/spice/wire/hope/care/cheese/bounce 类
+  // coda 尾 e 不计 (ce->c, nce->nc, re->r/空)。
+  if (coda.length >= 2 &&
+      coda.endsWith('e') &&
+      !'aeiou'.contains(coda[coda.length - 2])) {
+    coda = coda.substring(0, coda.length - 1);
+  }
+  // onset 合法: 空/单辅音/digraph/生成 onset 簇。
+  final bool onsetOk = onset.isEmpty ||
+      onset.length == 1 ||
+      const <String>{
+        'ch', 'sh', 'th', 'ph', 'gh', 'wh', 'qu', 'gu', 'squ',
+      }.contains(onset) ||
+      _legalOnset(onset);
+  if (!onsetOk) return false;
+  // coda 合法: 空/单辅音/digraph/生成 coda/双写/ngr/ndl/
+  // mbl/ppl/mpl/pl/ntr 词干尾簇 (angr/friendl/humbl/
+  // suppl/compl/repl/entr 类, 组合限制见下)。
+  final bool codaOk = coda.isEmpty ||
+      coda.length == 1 ||
+      const <String>{'ch', 'sh', 'th', 'ph', 'gh', 'ck', 'ng', 'dg', 'thm'}
+          .contains(coda) ||
+      _legalCoda(coda) ||
+      const <String>{'ngr', 'ndl', 'mbl', 'ppl', 'mpl', 'pl', 'ntr'}
+          .contains(coda);
+  if (!codaOk) return false;
+  // 词干尾簇组合: ngr 元音 a/u (angr/hungr); ndl 元音 ie
+  // (friendl); mbl 元音 u/i/e (humbl/nimbl/trembl);
+  // ppl 元音 u/a (suppl/appl); mpl 元音 o/i (compl/impl);
+  // pl 元音 e onset r (repl); ntr 元音 e/ou (entr/countr)。
+  // snarpl (ar+pl/sn) 与 flubbr (bbr 非法 coda) 不生成。
+  if (coda == 'ngr' && !const <String>{'a', 'u'}.contains(nuc)) {
     return false;
   }
-  if (RegExp(r'([^aeiou])\1').hasMatch(core)) return false;
-  const List<String> descriptiveStems = <String>[
-    'li',
-    'ti',
-    'shi',
-    'thi',
-    'fi',
-    'ni',
-    'ri',
-  ];
-  if (descriptiveStems.any(core.endsWith)) return false;
+  if (coda == 'ndl' && nuc != 'ie') return false;
+  if (coda == 'mbl' && !const <String>{'u', 'i', 'e'}.contains(nuc)) {
+    return false;
+  }
+  if (coda == 'ppl' && !const <String>{'u', 'a'}.contains(nuc)) {
+    return false;
+  }
+  if (coda == 'mpl' && !const <String>{'o', 'i'}.contains(nuc)) {
+    return false;
+  }
+  if (coda == 'pl' && !(nuc == 'e' && onset == 'r')) return false;
+  if (coda == 'ntr' && !const <String>{'e', 'ou'}.contains(nuc)) {
+    return false;
+  }
+  // l 簇 coda 组合 (velb/hools/quilm 类不生成):
+  // lb 元音 u (bulb); lp 元音 e/a/u 且 onset h/sc/p/g/k/
+  // wh/y (help/scalp/pulp/gulp/kelp/whelp/yelp);
+  // lm 元音 a/ea 或 i 且 onset f/h (calm/palm/balm/qualm/
+  // psalm/realm/film/helm); ls 元音 a/e/u 且 onset f/p/空
+  // (false/pulse/else); lt 元音 e/a/o/i 且 onset 非 v 或
+  // 元音 o (belt/melt/felt/welt/salt/bolt/colt/jolt/volt/
+  // quilt); lk 元音 i/u/a/o 或 e 且 onset 空 (milk/silk/
+  // bulk/hulk/sulk/talk/walk/chalk/stalk/yolk/folk/elk);
+  // lf 元音 o/e 且 onset w/g/s/sh (wolf/golf/self/shelf)。
+  if (coda == 'lb' && nuc != 'u') return false;
+  if (coda == 'lp' &&
+      !(const <String>{'e', 'a', 'u'}.contains(nuc) &&
+          const <String>{'h', 'sc', 'p', 'g', 'k', 'wh', 'y'}
+              .contains(onset))) {
+    return false;
+  }
+  if (coda == 'lm' &&
+      !(const <String>{'a', 'ea'}.contains(nuc) ||
+          (nuc == 'i' && onset == 'f') ||
+          (nuc == 'e' && onset == 'h'))) {
+    return false;
+  }
+  if (coda == 'ls' &&
+      !(const <String>{'a', 'e', 'u'}.contains(nuc) &&
+          const <String>{'f', 'p', ''}.contains(onset))) {
+    return false;
+  }
+  if (coda == 'lt' &&
+      !(const <String>{'e', 'a', 'o', 'i'}.contains(nuc) &&
+          (onset != 'v' || nuc == 'o'))) {
+    return false;
+  }
+  if (coda == 'lk' &&
+      !((const <String>{'i', 'u', 'a', 'o'}.contains(nuc) &&
+              const <String>{
+                'm', 's', 'b', 'h', 't', 'w', 'ch', 'st', 'y', 'f', '',
+              }.contains(onset)) ||
+          (nuc == 'e' && onset.isEmpty))) {
+    return false;
+  }
+  if (coda == 'lf' &&
+      !(const <String>{'o', 'e'}.contains(nuc) &&
+          const <String>{'w', 'g', 's', 'sh'}.contains(onset))) {
+    return false;
+  }
+  // l+obstruent 尾簇其余组合 (velgi/quilgi/hoolgi 类
+  // 新尾兄弟不生成): lg 元音 u (bulge/indulge/divulge);
+  // ld 元音 ie/ui/ea/o/a/e 且 onset 非 v/z/qu/hool 形
+  // (field/build/child/wild/cold/gold/meld/weld/held);
+  // lch 元音 e/u/i/a/o 且 onset 非 v/z/qu (belch/mulch/
+  // filch/welch/gulch); lsh 元音 e/u/a (welsh/mulsh);
+  // lth 元音 ea/i/e 且 onset h/w/f (health/filth/wealth/
+  // stealth); lph/lck/lng/lj/lx/lz/lv/lw/ly/lqu 不生成。
+  if (coda == 'lg' && nuc != 'u') return false;
+  if (coda == 'ld' &&
+      !((const <String>{'ie', 'ui', 'ea', 'o', 'a', 'e'}.contains(nuc) &&
+              !const <String>{'v', 'z', 'qu'}.contains(onset)) ||
+          (nuc == 'i' && const <String>{'ch', 'w', 'm'}.contains(onset)))) {
+    return false;
+  }
+  if (coda == 'lch' &&
+      !(const <String>{'e', 'u', 'i', 'a', 'o'}.contains(nuc) &&
+          !const <String>{'v', 'z', 'qu'}.contains(onset))) {
+    return false;
+  }
+  if (coda == 'lsh' && !const <String>{'e', 'u', 'a'}.contains(nuc)) {
+    return false;
+  }
+  if (coda == 'lth' &&
+      !(const <String>{'ea', 'i', 'e'}.contains(nuc) &&
+          const <String>{'h', 'w', 'f', 'st'}.contains(onset))) {
+    return false;
+  }
+  if (const <String>{
+    'lph', 'lck', 'lng', 'lj', 'lx', 'lz', 'lv', 'lw', 'ly', 'lqu',
+  }.contains(coda)) {
+    return false;
+  }
+  if (!_isRColored(nuc)) return true;
+  // r 色元音组合生成:
+  // z + r 色元音不生成 (zorbi/zorpi/zorgi/zorki/zorvi/
+  // zorzi/zorci/zordi/zormi/zorsi)。
+  if (onset == 'z') return false;
+  // bl/fl/sn/t + r 色元音只生成既有组合: blurb/blur/blurt/
+  // blare, flirt/flare, snarl/snare/snark/snore/snort,
+  // torn/torch/tort/tarp/tar/term/tern/terse/turn/turf/turd。
+  if (onset == 'bl') {
+    return (nuc == 'ur' && const <String>{'b', 't', ''}.contains(coda)) ||
+        (nuc == 'ar' && coda.isEmpty);
+  }
+  if (onset == 'fl') {
+    return (nuc == 'ir' && coda == 't') || (nuc == 'ar' && coda.isEmpty);
+  }
+  if (onset == 'sn') {
+    return (nuc == 'ar' && const <String>{'l', '', 'k'}.contains(coda)) ||
+        (nuc == 'or' && const <String>{'', 't'}.contains(coda));
+  }
+  if (onset == 't') {
+    return (nuc == 'or' && const <String>{'n', 'ch', 't'}.contains(coda)) ||
+        (nuc == 'ar' && const <String>{'p', ''}.contains(coda)) ||
+        (nuc == 'er' && const <String>{'m', 'n', 's'}.contains(coda)) ||
+        (nuc == 'ur' && const <String>{'n', 'f', 'd'}.contains(coda));
+  }
+  // 词干尾 b + r 色元音: onset 空/h/c/v/g/b 或 bl+ur
+  // (orb/herb/curb/verb/garb/barb/carb/blurb);
+  // torb/flurb/blorb/zorb/clorb/storb 类不生成。
+  if (coda == 'b') {
+    return const <String>{'', 'h', 'c', 'v', 'g', 'b'}.contains(onset);
+  }
+  // 词干尾 p + r 色元音: sh+ar/c+ar/c+or/h+ar/t+ar/w+ar/
+  // b+ur/sl+ur/ch+ir/tw+ir (sharp/carp/corp/harp/tarp/
+  // warp/burp/slurp/chirp/twirp); snarp/blarp/flarp/storp
+  // 类不生成。
+  if (coda == 'p') {
+    return const <String>{
+      'sh:ar', 'c:ar', 'c:or', 'h:ar', 't:ar', 'w:ar', 'b:ur', 'sl:ur', 'ch:ir', 'tw:ir',
+    }.contains('$onset:$nuc');
+  }
+  // onset 簇 (非 digraph) + r 色元音只生成既有组合:
+  // storm/stork/sturd/scurv/spark/squirm/slurp/twirp/
+  // dwarf/scarf/starch/stark/sport/blurb/blur/blurt/flirt/
+  // snarl/snare/snark/snore/snort/blare/flare。
+  final bool clusterOnset = onset.length >= 2 &&
+      !const <String>{'ch', 'sh', 'th', 'ph', 'gh', 'wh', 'qu', 'gu'}
+          .contains(onset);
+  if (clusterOnset) {
+    return const <String>{
+      'st:or:m', 'st:or:k', 'st:ur:d', 'sc:ur:v', 'sp:ar:k', 'squ:ir:m', 'sl:ur:p', 'tw:ir:p',
+      'dw:ar:f', 'sc:ar:f', 'st:ar:ch', 'st:ar:k', 'sp:or:t', 'bl:ur:b', 'bl:ur:t', 'bl:ur:',
+      'fl:ir:t', 'sn:ar:l', 'sn:ar:', 'sn:ar:k', 'sn:or:', 'sn:or:t', 'bl:ar:', 'fl:ar:',
+    }.contains('$onset:$nuc:$coda');
+  }
   return true;
+}
+
+bool _polyStemDescriptive(String stem, List<(int, int, String)> nuclei) {
+  final (int, int, String) last = nuclei.last;
+  final String firstNuc = nuclei.first.$3;
+  final String finalNuc = last.$3;
+  String finalCoda = stem.substring(last.$2);
+  if (finalCoda.length >= 2 &&
+      finalCoda.endsWith('e') &&
+      !'aeiou'.contains(finalCoda[finalCoda.length - 2])) {
+    finalCoda = finalCoda.substring(0, finalCoda.length - 1);
+  }
+  // 尾音节 onset: 前一核与尾核之间的辅音串的尾段
+  // (path 的 p, log 的 l, rab 的 r, sembl 的 s)。
+  final (int, int, String) prev = nuclei[nuclei.length - 2];
+  final String between = stem.substring(prev.$2, last.$1);
+  final String finalOnset = between.isEmpty
+      ? ''
+      : between.substring(between.length -
+          (between.length >= 3 &&
+                  const <String>{'scr', 'str', 'spl', 'spr', 'thr', 'shr'}
+                      .contains(between.substring(between.length - 3))
+              ? 3
+              : between.length >= 2 &&
+                      const <String>{
+                        'ch', 'sh', 'th', 'ph', 'gh', 'wh', 'qu', 'gu', 'bl', 'br', 'cl', 'cr',
+                        'dr', 'fl', 'fr', 'gl', 'gr', 'kl', 'kr', 'pl', 'pr', 'tr', 'tw', 'sc',
+                        'sk', 'sl', 'sm', 'sn', 'sp', 'st', 'sw',
+                      }.contains(between.substring(between.length - 2))
+                  ? 2
+                  : 1));
+  // 尾空 coda: 只生成 library 形 (尾 ar + onset br +
+  // 首核 i); safari 形 (尾 ar/onset f) 不生成。
+  if (finalCoda.isEmpty) {
+    return finalNuc == 'ar' && finalOnset == 'br' && firstNuc == 'i';
+  }
+  switch (finalCoda) {
+    case 'dg':
+      // knowledge/acknowledge 尾 e+dg; toradg 不生成。
+      return finalNuc == 'e';
+    case 'bl':
+    case 'fl':
+    case 'br':
+    case 'bb':
+    case 'sh':
+      // 尾 bl/fl/br/bb/sh 多音节不生成 (zorabli/zorafl i/
+      // zorabri/zorabbi/zorashi); assembly 尾 mbl 见下。
+      return false;
+    case 'b':
+      // 尾 b 只生成 scrib/sorb/turb/urb 形 (describe/
+      // absorb/disturb/perturb/suburb); torab/zorab/
+      // zoraib/zoraub 不生成。
+      return (finalNuc == 'i' && finalOnset == 'scr') ||
+          (finalNuc == 'or' && finalOnset == 's') ||
+          (finalNuc == 'ur' && const <String>{'t', ''}.contains(finalOnset));
+    case 't':
+      // 尾 t 元音 i/eigh 或静音 e 前 i (quality/identity/
+      // eighty/ninety); zorait (ai+t) 不生成。
+      return (finalNuc == 'i' &&
+              const <String>{'l', 't', 'v', 'c'}.contains(finalOnset)) ||
+          finalNuc == 'eigh' ||
+          (finalNuc == 'e' && prev.$3 == 'i' && finalOnset == 'n');
+    case 'th':
+      // 尾 th 须 path 形 (sympathy/apathy/empathy/
+      // antipathy/telepathy); zorath (rath) 不生成。
+      return finalOnset == 'p' && finalNuc == 'a';
+    case 's':
+      // 尾 s 元音 a/e/ou (fantasy/courtesy/jealousy);
+      // velos (o+s) 不生成。ns 形见下。
+      return (finalNuc == 'a' &&
+              (firstNuc == 'a' ||
+                  const <String>{'t', 's', 'm', 'v', 'c', 'g'}
+                      .contains(finalOnset))) ||
+          (finalNuc == 'e' &&
+              (finalOnset == 't' || (finalOnset == 'r' && firstNuc == 'e'))) ||
+          (finalNuc == 'ou' && finalOnset == 'l' && firstNuc == 'ea');
+    case 'c':
+      // -cy 词干尾 c: accuracy/privacy/delicacy/intimacy/
+      // legacy/diplomacy 尾 a+c; toraci (o+a+c/onset r)
+      // 不生成。
+      return finalNuc == 'a' &&
+          (firstNuc == 'a' ||
+              const <String>{'v', 'c', 'm', 'g'}.contains(finalOnset));
+    case 'nc':
+    case 'ns':
+      // agency/urgency/currency/frequency/emergency 尾 e+ns。
+      return finalNuc == 'e' &&
+          (finalOnset == 'g' ||
+              finalOnset == 'qu' ||
+              (finalOnset == 'r' && firstNuc == 'ur'));
+    case 'm':
+      // 尾 m: 尾 onset n/d/t/g/l, 元音 e/o 或 a 且首核
+      // a/u 或核数>=3 (enemy/academy/anatomy/economy/
+      // origami/salami/tsunami); toram (o+a+m/onset r) 与
+      // velam (e+a+m) 不生成。
+      if (finalNuc == 'e') {
+        return const <String>{'n', 'd'}.contains(finalOnset);
+      }
+      if (finalNuc == 'o') {
+        return const <String>{'t', 'n'}.contains(finalOnset);
+      }
+      return finalNuc == 'a' &&
+          (const <String>{'g', 'l', 'm'}.contains(finalOnset) ||
+              (finalOnset == 'n' && firstNuc == 'u')) &&
+          (const <String>{'a', 'u'}.contains(firstNuc) || nuclei.length >= 3);
+    case 'g':
+      // 尾 g 元音 o/e/er (biology/strategy/energy/allergy);
+      // zorag (a+g) 不生成。
+      return (finalNuc == 'o' &&
+              finalOnset == 'l' &&
+              (nuclei.length >= 3 || firstNuc == 'o')) ||
+          (finalNuc == 'e' && finalOnset == 't') ||
+          (finalNuc == 'er' && const <String>{'n', 'l'}.contains(finalOnset));
+    case 'l':
+      // 尾 l 元音 e/i 或 a 且首核 i (lonely/lovely/family/
+      // sicily/italy); toral/velal/quilal 不生成。
+      return (const <String>{'e', 'i'}.contains(finalNuc) &&
+              !const <String>{'r', 'l'}.contains(finalOnset)) ||
+          (finalNuc == 'o' &&
+              const <String>{'p', 'ch', 'c', 'n', 'b', ''}
+                  .contains(finalOnset)) ||
+          (finalNuc == 'a' &&
+              (nuclei.length >= 3 || 'aeiou'.contains(stem[0])));
+    case 'n':
+      // 尾 n 元音 o 或 a 且尾 onset p (symphony/harmony/
+      // ceremony/company/accompany); toran/velan 不生成。
+      return (finalNuc == 'o' &&
+              (const <String>{'m', 'ph', 'b', 'g', 'n'}.contains(finalOnset) ||
+                  (finalOnset == 'l' &&
+                      const <String>{'o', 'e'}.contains(firstNuc)) ||
+                  (finalOnset == 'r' && firstNuc == 'i'))) ||
+          (finalNuc == 'a' && finalOnset == 'p');
+    case 'f':
+      // 尾 f 元音 i (verify/identify/classify/simplify/
+      // qualify/modify/notify); toraf/velaf 不生成。
+      return finalNuc == 'i' &&
+          (const <String>{'f', 't', 's', 'd', 'c', 'st'}.contains(finalOnset) ||
+              (finalOnset == 'r' &&
+                  const <String>{'e', 'a'}.contains(firstNuc)) ||
+              (const <String>{'l', 'pl'}.contains(finalOnset) &&
+                  (between.endsWith('mpl') || firstNuc == 'a')));
+    case 'r':
+      // 尾 r 元音 o/e (history/mystery/victory/factory/
+      // memory/category); torar/velar/quil ar 不生成。
+      return (finalNuc == 'o' &&
+              const <String>{'t', 'm', 'g'}.contains(finalOnset)) ||
+          (finalNuc == 'e' && finalOnset == 't');
+    case 'pl':
+      // 尾 pl 元音 i (multiply); torapl/velapl 不生成。
+      return finalNuc == 'i' && finalOnset == 't';
+    case 'mbl':
+      // 尾 mbl 元音 e (assembly); zorambl 不生成。
+      return finalNuc == 'e' && finalOnset == 's';
+    case 'll':
+      // 尾 ll 元音 u (awfully/carefully/beautifully 类
+      // -fully 形); torall/velall 不生成。
+      return finalNuc == 'u' && finalOnset == 'f';
+    case 'tr':
+    case 'str':
+      // 尾 tr/str 元音 e/u/i (poetry/symmetry/geometry/
+      // industry/ministry/registry/chemistry/forestry);
+      // toratr/velastr 不生成。
+      if (finalCoda == 'tr') {
+        return finalNuc == 'e' &&
+            const <String>{'t', 'm', ''}.contains(finalOnset);
+      }
+      return (finalNuc == 'u' && finalOnset == 'd') ||
+          (finalNuc == 'i' &&
+              const <String>{'n', 'g', 't', 'm'}.contains(finalOnset)) ||
+          (finalNuc == 'e' && const <String>{'r', 'p'}.contains(finalOnset));
+    default:
+      return false;
+  }
 }
 
 bool _placeholder(String value0) {
@@ -1348,12 +1786,44 @@ bool _segmentBindingHit(String variant) {
           rest.length >= (idx == 0 ? 2 : 4)) {
         return true;
       }
-      if (idx == 0 &&
-          rest.isNotEmpty &&
-          !_descriptiveSuffixRest(rest) &&
-          (_segmentValue(rest) || _opaqueAlphaValue(rest))) {
-        return true;
+      if (idx == 0 && rest.isNotEmpty && !_descriptiveSuffixRest(rest)) {
+        if (_segmentValue(rest) || _opaqueAlphaValue(rest)) {
+          return true;
+        }
+        // B8.3 粘连残留: rest 以描述后缀链开头 (ization/
+        // isation/less/ness/ful/ive/ity/ize/ise/ing/ed/er/
+        // ly/al/ic/s/es) 时剥链后残留走同一规范化判定,
+        // 接缝簇 nj/jt 不得赚取合规分割
+        // (passwordizationjtdupmne 类)。
+        String residual = rest;
+        bool strippedPrefix = false;
+        bool changedPrefix = true;
+        const List<String> prefixes = <String>[
+          'ization', 'isation', 'lessness', 'fulness', 'iveness', 'ability', 'ibility', 'ational',
+          'less', 'ness', 'ment', 'tion', 'sion', 'able', 'ible', 'ously', 'ively', 'ally', 'ical',
+          'ship', 'hood', 'wise', 'ful', 'ous', 'ive', 'ity', 'ies', 'ize', 'ise', 'ized', 'ised',
+          'izing', 'ising', 'ing', 'est', 'ist', 'ism', 'dom', 'ed', 'er', 'ly', 'al', 'ic', 'es',
+          's',
+        ];
+        while (changedPrefix) {
+          changedPrefix = false;
+          for (final String prefix in prefixes) {
+            if (residual.length > prefix.length &&
+                residual.startsWith(prefix)) {
+              residual = residual.substring(prefix.length);
+              strippedPrefix = true;
+              changedPrefix = true;
+              break;
+            }
+          }
+        }
+        if (strippedPrefix &&
+            residual.isNotEmpty &&
+            (_segmentValue(residual) || _opaqueAlphaValue(residual))) {
+          return true;
+        }
       }
+
     }
     for (final String subject in <String>['pin', 'otp']) {
       if (seg.startsWith(subject) &&
