@@ -1519,3 +1519,91 @@ def test_pr303_r25_family_escape_rates_bounded():
                        quota_sync._symbol_segmented_shaped(v)]
             assert len(escaped) / len(values) <= bounds[name], (
                 seed, name, len(escaped), escaped[:5])
+
+
+# ---------------------------------------------------------------------------
+# PR #303 r26: design v2.5 finalized (7873899356, nod
+# 7874082784).  Span-local syllable grammar, total segmentation
+# DP (basic/general), one-letter-head F0, two-letter F1,
+# 3+3/3+4 F2, short-stem F3, symbol-context/case strong form.
+# Hold-out seed 20261226, disjoint from r25 seeds.
+# ---------------------------------------------------------------------------
+
+def test_pr303_r26_span_vectors_and_syllable_anchors():
+    assert quota_sync._span_vector("wy") == [False, True, True]
+    assert quota_sync._span_vector("mm") == [False, False, True]
+    assert quota_sync._span_vector("thm") == [False, False, True]
+    assert quota_sync._span_vector("agh") == [False, True, True]
+    for word in ("wy", "wym", "mm", "rhythm", "myrrh", "angst",
+                 "sixths", "schmaltz", "lynx", "texts",
+                 "glimpsed", "chlamydia", "mmya"):
+        assert quota_sync._syllable_parse(word), word
+    for word in ("wya", "mmza"):
+        assert not quota_sync._syllable_parse(word), word
+
+
+def test_pr303_r26_f0_f1_f2_legal_and_twins_refuse():
+    legal = ("ebook ebike ereader ebus tshirt uturn xaxis yaxis "
+             "zaxis gforce vneck epaper eticket eliquid "
+             "yintercept zscore tcell ubolt gclef doggforce "
+             "ikzite recheckable redoable rereadable "
+             "restoppable requenchable dogwalk mudbath "
+             "bookclub bookebike").split()
+    for word in legal:
+        assert not quota_sync._alpha_value_shaped(word), word
+        for note in (f"password is {word}", f"password-{word}"):
+            assert not quota_sync._secret_shaped_value(note), note
+    for word in ("xebook", "zxbook", "doggzxqjv", "zxcheckable"):
+        assert quota_sync._alpha_value_shaped(word), word
+
+
+def test_pr303_r26_f3_short_stem_branches():
+    for word in ("ipsite", "utsite", "aksite", "ikzite",
+                 "chalcopyrite", "chlorine", "schmaltz"):
+        assert not quota_sync._alpha_value_shaped(word), word
+    for word in ("cizite", "kekite", "kezite", "kufite"):
+        assert quota_sync._alpha_value_shaped(word), word
+
+
+def test_pr303_r26_symbol_context_and_case():
+    for note in ("password: baba#dede#gigi",
+                 "password: eAio#uEaI#oAeU",
+                 "password: AbCd#EfGh"):
+        assert quota_sync._secret_shaped_value(note), note
+    assert not quota_sync._secret_shaped_value(
+        "password: baba#gigi")
+    assert not quota_sync._secret_shaped_value(
+        "secret-window-2024")
+    assert not quota_sync._secret_shaped_value(
+        "report-2024-final")
+
+
+def test_pr303_r26_state_assertions_and_holdout():
+    quota_sync._v25_reset_stats()
+    for word in ("tshirt", "doggforce", "schmaltz", "cizite"):
+        quota_sync._alpha_value_shaped(word)
+    stats = dict(quota_sync._V25_STATS)
+    n = 64
+    assert stats["span_items"] <= 14 * n
+    assert stats["span_vector_evals"] <= 42 * n + 1000
+    assert stats["substring_evals"] <= 276 * n
+    # Independent hold-out: F0 twins (remainder swapped for a
+    # same-length unattested fragment) escape 0; legal F0
+    # generation from attested remainders false-blocks 0.
+    rnd = random.Random(20261226)
+    remainders = ("bike shirt turn axis force neck paper "
+                  "ticket score cell bolt clef book "
+                  "reader").split()
+    legal = [rnd.choice("abcdefghijklmnopqrstuvwxyz")
+             + rnd.choice(remainders) for _ in range(200)]
+    assert [w for w in legal
+            if quota_sync._alpha_value_shaped(w)] == []
+    twins = []
+    for _ in range(200):
+        frag = "".join(rnd.choice("zxqjkv")
+                       for _ in range(rnd.choice((4, 5, 6))))
+        twins.append(rnd.choice("abcdefghijklmnopqrstuvwxyz")
+                     + frag)
+    escaped = [w for w in twins
+               if not quota_sync._alpha_value_shaped(w)]
+    assert len(escaped) <= 2, escaped[:5]

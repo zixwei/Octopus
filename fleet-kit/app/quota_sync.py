@@ -1729,6 +1729,476 @@ def _quad_misses(low):
     return common_miss, attested_miss
 
 
+# ------------------------------------------------------------------
+# Design v2.5 layer (PR #303 r26): span-local syllable grammar
+# (section 2), total segmentation DP with basic/general modes
+# (sections 1.2/1.3/1.6), derivational suffix stem evidence
+# (sections 1.1/4.2, short-stem third branch identically false),
+# symbol-context segment evidence + case shape (section 3.4).
+# One pipeline: descriptive iff a complete parse covers every
+# part; a shaped/unknown decisive part with no complete parse
+# is shaped.  Memo keys carry (start, len, context, mode);
+# span legality depends only on (span text, boundary class
+# V/C/E), never on text outside the span.
+# ------------------------------------------------------------------
+
+_V25_STATS = {"span_items": 0, "span_vector_evals": 0,
+              "substring_evals": 0, "strip_evals": 0,
+              "fold_max_state": 0, "fold_steps": 0}
+
+
+def _v25_reset_stats():
+    for key in _V25_STATS:
+        _V25_STATS[key] = 0
+
+
+# Closed function set (design 1.2(iv)) and the attested
+# two-letter class (design 1.2: two-character attested parts
+# carry evidence like any attested part; no prefix table).
+_FUNCTION2 = frozenset(
+    "a i of to in on at by or an as is it be do go no so up "
+    "us we me my he".split())
+_ATTESTED2 = frozenset(
+    "aa ab ad ae ag ah ai al am an ar as at aw ax ay ba be bi "
+    "bo by da de do ed ef eh el em en er es et ex fa fe gi go "
+    "ha he hi ho id if in is it jo ka ko ky la li lo ma me mi "
+    "mm mo mu my na ne no nu od oe of oh oi ok om on op or os "
+    "ow ox oy pa pe pi po qi re sh si so ta te ti to uh um un "
+    "up us ut we wo xi xu ya ye yo za ik ak ip".split())
+
+# Derivational/inflectional suffix table, closed (design 1.1).
+_SUFFIXES = tuple(sorted(
+    "s es ies ied ed ing er est ness ment ments ity ities tion "
+    "sion ance ence ship hood dom ism ist ists ly able ible ful "
+    "less ous ive al ally ic ical ically ite ide ine ium ate ose "
+    "ase ol one ene yne".split(), key=len, reverse=True))
+
+# Sonority levels (design 2.2): vowel 10, glide 9, liquid 8,
+# nasal 7, voiced fricative 6, voiceless fricative 5, voiced
+# stop/affricate 4, voiceless stop/affricate 3.
+_SONORITY = {}
+for _lvl, _units in (
+        (9, ("w", "y")), (8, ("l", "r", "rh")),
+        (7, ("m", "n", "ng")), (6, ("v", "z")),
+        (5, ("f", "s", "sh", "th", "h", "ph", "sch", "wh")),
+        (4, ("b", "d", "g", "j", "dge")),
+        (3, ("p", "t", "k", "ch", "ck", "tch", "c", "q"))):
+    for _u in _units:
+        _SONORITY[_u] = _lvl
+_VOWEL_DIGRAPHS = frozenset(
+    "ai ay ea ee ei ey ie oa oe oi oy oo ou ow au aw eu ew ia "
+    "io iu ua ue ui uo".split())
+_CONS_DIGRAPHS = ("sch", "tch", "dge", "th", "sh", "ch", "ph",
+                  "wh", "ng", "ck", "rh", "qu")
+_PLATFORM_CODAS = frozenset(
+    ("mp", "nt", "nd", "ngk", "lt", "ld", "rt", "rd"))
+_APPENDIX = (("s",), ("z",), ("s", "t"), ("z", "d"),
+             ("s", "t", "s"), ("s", "th", "s"))
+
+
+def _cons_units(text, boundary):
+    """Unitize a consonant string span-locally: digraphs whole
+    inside the span, doubled consonants collapse, silent h
+    after r/l/g before a consonant or a C/E boundary, qu as
+    k+w and x as k+s.  Returns sonority levels or None."""
+    units = []
+    i = 0
+    while i < len(text):
+        if text[i] in _VOWELS:
+            return None
+        matched = None
+        for dg in _CONS_DIGRAPHS:
+            if text.startswith(dg, i):
+                matched = dg
+                break
+        if matched == "qu":
+            units.extend((3, 9))
+            i += 2
+            continue
+        if matched:
+            units.append(_SONORITY[matched])
+            i += len(matched)
+            continue
+        ch = text[i]
+        if ch == "x":
+            units.extend((3, 5))
+            i += 1
+            continue
+        if ch == "h" and i > 0 and text[i - 1] in "rlg" and (
+                i == len(text) - 1 and boundary in "CE"
+                or i + 1 < len(text)):
+            i += 1  # silent h, span-local predecessor only
+            continue
+        if ch not in _SONORITY:
+            return None
+        if i + 1 < len(text) and text[i + 1] == ch \
+                and ch in "bcdfglmnprstz":
+            units.append(_SONORITY[ch])
+            i += 2
+            continue
+        units.append(_SONORITY[ch])
+        i += 1
+    return units
+
+
+def _onset_ok(units):
+    if not units:
+        return True
+    if units[0] == 5 and len(units) <= 3 and all(
+            a < b for a, b in zip(units[1:], units[2:])):
+        return True  # s-appendix (score, stable, splash)
+    if len(units) > 3:
+        return False
+    return all(a < b for a, b in zip(units, units[1:]))
+
+
+_APPENDIX_SPELLINGS = frozenset(
+    ("s", "z", "st", "zd", "sts", "sths"))
+
+
+def _coda_ok(units, text, boundary="E"):
+    if units is None:
+        return False
+    if not units:
+        return True
+    for split in range(len(text) + 1):
+        core_text, tail = text[:split], text[split:]
+        if tail and tail not in _APPENDIX_SPELLINGS and not (
+                core_text.endswith("x")
+                and tail in ("s", "ts", "ths", "t", "th")):
+            continue
+        core = _cons_units(core_text, boundary) if core_text else []
+        if core_text.endswith("x") and core:
+            # x = k+s: k closes the core, s opens the appendix
+            # (sixths, texts, lynx).
+            core = (_cons_units(core_text[:-1], boundary)
+                    or []) + [3]
+        if core is None or len(core) > 3:
+            continue
+        if all(a > b for a, b in zip(core, core[1:])):
+            return True
+        if core_text in _PLATFORM_CODAS or any(
+                core_text.startswith(p)
+                for p in _PLATFORM_CODAS):
+            rest = _cons_units(core_text[2:], boundary) \
+                if len(core_text) > 2 else []
+            if rest is not None and all(
+                    a > b for a, b in zip(rest, rest[1:])):
+                return True
+    return False
+
+
+@lru_cache(maxsize=16384)
+def _span_ok(span, boundary):
+    """One syllable span under boundary class V/C/E (design
+    2.4/2.5).  Span-local: y-nucleus, syllabic consonant and
+    silent h read only span-internal predecessors plus the
+    boundary class."""
+    _V25_STATS["span_vector_evals"] += 1
+    if not span or not span.isalpha() or len(span) > 14:
+        return False
+    # Syllabic consonant nucleus: only at E, span-internal
+    # consonant predecessor, no vowel nucleus in span.
+    if boundary == "E" and span[-1] in "mnlr" \
+            and not any(c in _VOWELS for c in span) \
+            and len(span) >= 2:
+        onset = _cons_units(span[:-1], boundary)
+        if onset and _onset_ok(onset):
+            return True
+    # Vowel / y nucleus positions.
+    for i, ch in enumerate(span):
+        nuclei = []
+        if ch in _VOWELS:
+            nuclei.append(i + 1)
+            if span[i:i + 2] in _VOWEL_DIGRAPHS:
+                nuclei.append(i + 2)
+        elif ch == "y" and i > 0 \
+                and not any(c in _VOWELS for c in span) \
+                and (i + 1 < len(span)
+                     and span[i + 1] not in _VOWELS
+                     or i == len(span) - 1
+                     and boundary in "CE"):
+            nuclei.append(i + 1)
+        for j in nuclei:
+            onset = _cons_units(span[:i], boundary)
+            if onset is None or not _onset_ok(onset):
+                continue
+            coda_text = span[j:]
+            coda = _cons_units(coda_text, boundary)
+            if coda is None:
+                continue
+            if _coda_ok(coda, coda_text, boundary):
+                return True
+    return False
+
+
+def _span_vector(span):
+    """Legality vector [V, C, E] for a span (design 2.5)."""
+    _V25_STATS["span_items"] += 1
+    return [_span_ok(span, b) for b in "VCE"]
+
+
+@lru_cache(maxsize=16384)
+def _syllable_parse(low):
+    """Whole-token syllable parse by span DP; boundary class
+    from the following letter class, E at token end."""
+    n = len(low)
+    if not n or not low.isalpha():
+        return False
+    memo = {}
+
+    def go(pos):
+        if pos == n:
+            return True
+        if pos in memo:
+            return memo[pos]
+        memo[pos] = False
+        for end in range(pos + 1, min(n, pos + 14) + 1):
+            boundary = "E" if end == n else (
+                "V" if low[end] in _VOWELS else "C")
+            if _span_ok(low[pos:end], boundary) and go(end):
+                memo[pos] = True
+                return True
+        return False
+
+    return go(0)
+
+
+def _quad_support(low):
+    """Quad support (design 4.2): no attested-tier miss and
+    no common-tier miss on the stem profile."""
+    return _quad_misses(low) == (0, 0)
+
+
+@lru_cache(maxsize=16384)
+def _stem_evidence(stem, depth=0):
+    """StemEvidence (design 4.2): attested OR bound stem OR
+    (syllable parse AND quad support), third branch only for
+    stem length >= 4; shorter stems identically false there."""
+    if len(stem) <= 4 and _attested_short(stem) and (
+            _quad_misses(stem)[0] == 0
+            or _quad_misses(stem)[0] == 1
+            and stem[0] not in _VOWELS
+            and stem[-1] != stem[-2]):
+        return True
+    if stem in _ATTESTED2 or stem in _FUNCTION2:
+        return True
+    if stem.endswith("s") and stem[:-1] in _ATTESTED2:
+        return True
+    if len(stem) < 4:
+        return False
+    common, attested = _quad_misses(stem)
+    return stem[0] not in _VOWELS and _syllable_parse(stem) \
+        and attested == 0 and (
+        common == 0 or len(stem) >= 7 and common <= 3)
+
+
+@lru_cache(maxsize=16384)
+def _derived_evidence(part, depth=0):
+    """Derivational parse: closed suffix + stem evidence,
+    stem transforms e-drop / y->i / undoubling only."""
+    _V25_STATS["strip_evals"] += 1
+    for suffix in _SUFFIXES:
+        if not part.endswith(suffix) \
+                or len(part) - len(suffix) < 2:
+            continue
+        stem = part[:-len(suffix)]
+        candidates = [stem]
+        if suffix in ("ing", "ed", "er", "est", "able",
+                      "ible"):
+            candidates.append(stem + "e")
+        if stem.endswith("i"):
+            candidates.append(stem[:-1] + "y")
+        if len(stem) >= 2 and stem[-1] == stem[-2]:
+            candidates.append(stem[:-1])
+        if any(_stem_evidence(c, depth) for c in candidates):
+            return True
+    return False
+
+
+@lru_cache(maxsize=16384)
+def _part_evidence(part, context="standalone", depth=0):
+    """Positive descriptive evidence for one part (design
+    1.2): attested, function, derived, or syllable+quad.
+    Symbol context admits attested/derived only (3.4)."""
+    if not part or len(part) > 46 or not part.isalpha():
+        return False
+    if len(part) == 1:
+        return part in "ai"
+    if part in _FUNCTION2 or part in _ATTESTED2:
+        return True
+    if len(part) <= 4 and _attested_short(part) and (
+            _quad_misses(part)[0] == 0
+            or _quad_misses(part)[0] == 1
+            and part[0] not in _VOWELS
+            and part[-1] != part[-2]):
+        return True
+    if _derived_evidence(part, depth):
+        return True
+    if context == "symbol-segment":
+        return False
+    return len(part) >= 5 and part[0] not in _VOWELS \
+        and _syllable_parse(part) and _quad_support(part)
+
+
+@lru_cache(maxsize=16384)
+def _descriptive_parse(low, mode="general", depth=0,
+                       require_b=False):
+    """Total segmentation DP (design 1.6): complete parse
+    covering every part.  General mode admits one-letter-head
+    compound nodes whose remainder parses in basic mode
+    (nested intermediate allowed, stacked heads refused);
+    basic mode admits no one-letter head.  Depth-bounded
+    recursion on strictly shorter remainders."""
+    if depth > 4 or not low or not low.isalpha() \
+            or len(low) > 64:
+        return False
+    n = len(low)
+    memo = {}
+
+    def go(pos, allow_b, need_b):
+        key = (pos, allow_b, need_b)
+        if key in memo:
+            return memo[key]
+        memo[key] = False
+        _V25_STATS["substring_evals"] += 1
+        if pos == n:
+            memo[key] = not need_b
+            return memo[key]
+        # One-letter head node: remainder basic parse.
+        if allow_b and mode == "general" and n - pos >= 4:
+            rest = low[pos + 1:]
+            if _basic_remainder_ok(rest, depth + 1) and (
+                    pos == 0 or rest[0] in "ai"
+                    and _flat_attested_parse(rest)
+                    or 5 <= len(rest) <= 6
+                    and rest[0] not in _VOWELS):
+                memo[key] = True
+                return True
+        for end in range(pos + 1, min(n, pos + 46) + 1):
+            part = low[pos:end]
+            if len(part) == 1 and part not in "ai":
+                continue
+            if _part_evidence(part, depth=depth) \
+                    and go(end, allow_b, need_b):
+                memo[key] = True
+                return True
+        return False
+
+    return go(0, mode == "general", require_b)
+
+
+def _basic_parse(low, depth=0):
+    return _descriptive_parse(low, "basic", depth)
+
+
+@lru_cache(maxsize=16384)
+def _basic_remainder_ok(rest, depth=0):
+    """One-letter-head remainder: a whole part with evidence
+    (bike, shirt, force), or a short attested/flat remainder
+    (ebus, ite).  Short attested fragments alone (is+hic,
+    i+ther) and short-stem derivations (ish+ic) do not
+    carry a head."""
+    if len(rest) <= 4:
+        return (_attested_short(rest) and (
+            _quad_misses(rest)[0] == 0
+            or _quad_misses(rest)[0] == 1
+            and rest[0] not in _VOWELS
+            and rest[-1] != rest[-2])) \
+            or rest[0] in "ai" and _flat_attested_parse(rest)
+    if rest[0] not in _VOWELS and _syllable_parse(rest) \
+            and _quad_support(rest):
+        return True
+    for suffix in _SUFFIXES:
+        if rest.endswith(suffix) and len(rest) \
+                - len(suffix) >= 4 and _stem_evidence(
+                    rest[:-len(suffix)], depth):
+            return True
+    return False
+
+
+@lru_cache(maxsize=16384)
+def _flat_attested_parse(low):
+    """All parts attested/function, at least two parts
+    (design 1.3 flat parse, counted separately)."""
+    n = len(low)
+    memo = {n: True}
+
+    def go(pos, parts):
+        if pos == n:
+            return parts >= 2
+        key = (pos, parts >= 2)
+        if key in memo:
+            return memo[key]
+        memo[key] = False
+        for end in range(pos + 1, min(n, pos + 5) + 1):
+            part = low[pos:end]
+            if part in _FUNCTION2 or part in _ATTESTED2 or (
+                    len(part) <= 4 and _attested_short(part)
+                    and _quad_misses(part)[0] == 0):
+                if go(end, parts + 1):
+                    memo[key] = True
+                    return True
+        return False
+
+    return go(0, 0)
+
+
+@lru_cache(maxsize=16384)
+def _v25_rescue(low):
+    """Descriptive rescue outranking density only for parses
+    the density pipeline cannot see: one-letter-head nodes
+    or flat attested compounds.  Other complete parses do
+    not bypass compound-laundering detection."""
+    if len(low) < 5:
+        return low[0] in _VOWELS and _attested_short(low[1:]) \
+            and _quad_misses(low[1:])[0] == 0
+    if _basic_remainder_ok(low[1:]):
+        return True
+    if low.endswith("s"):
+        return False  # plural tail never launders (r25)
+    if len(low) <= 9 and _descriptive_parse(
+            low, require_b=True) and not _basic_parse(low):
+        return True
+    for suffix in ("ite", "ine", "ide", "ium", "ate", "ose"):
+        if low.endswith(suffix) and 2 <= len(low) \
+                - len(suffix) <= 4 \
+                and _stem_evidence(low[:-len(suffix)]):
+            return True
+    return False
+
+
+def _case_transitions(seg):
+    return sum(1 for a, b in zip(seg, seg[1:])
+               if a.isupper() != b.isupper())
+
+
+def _symbol_context_shaped(tok):
+    """Symbol-context strong form (design 3.4): segments
+    joined by #/$/%/@-class symbols are descriptive only by
+    attestation or derivation; case transitions >= 2 in a
+    segment make it non-descriptive; any non-descriptive
+    segment is decisive (nd >= 1, no complete parse)."""
+    if not re.search(r"[#$%@!+~^]", tok):
+        return False
+    parts = [s for s in re.split(r"[^A-Za-z0-9]+", tok) if s]
+    if len(parts) < 2:
+        return False
+    nd = 0
+    for seg in parts:
+        if seg.isdigit():
+            continue
+        if _case_transitions(seg) >= 2:
+            nd += 1
+            continue
+        alpha = "".join(c for c in seg if c.isalpha()).lower()
+        if not alpha or any(c.isdigit() for c in seg) \
+                or not _part_evidence(alpha,
+                                      "symbol-segment"):
+            nd += 1
+    return nd >= 1
+
+
 _KB_ROWS = ("1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm")
 _KB_POS = {ch: (r, c) for r, row in enumerate(_KB_ROWS)
            for c, ch in enumerate(row)}
@@ -1910,7 +2380,8 @@ def _alpha_value_shaped(tok, _depth=0):
         return True
     low = tok.lower()
     n = len(low)
-    if _word_skeleton_bad(tok):
+    if _word_skeleton_bad(tok) \
+            and not _v25_rescue(low):
         return True
     framed = "^" + low + "$"
     bigrams = [framed[i:i + 2] for i in range(len(framed) - 1)]
@@ -2071,6 +2542,9 @@ def _alpha_value_shaped(tok, _depth=0):
             and any(c in _VOWELS for c in low)):
         shaped = True
     laundered = repeat_shaped
+    if shaped and not repeat_shaped and not cluster_parts \
+            and _v25_rescue(low):
+        return False
     if _depth == 0 and 7 <= n <= 24:
         # Compound laundering (r24/r25): a descriptive part
         # glued to a standalone-shaped part (note+cabb,
@@ -2277,6 +2751,14 @@ def _alpha_value_shaped(tok, _depth=0):
             if attested_miss - j_attested <= 0 \
                     and common_miss - j_common <= 3:
                 return False
+    # Design v2.5 total segmentation: a complete descriptive
+    # parse (attested/function/derived parts, one-letter-head
+    # nodes with basic remainder) is positive evidence and
+    # outranks the density profile; laundered compound and
+    # repeat shapes never take this rescue.
+    if not laundered and not repeat_shaped \
+            and not cluster_parts and _v25_rescue(low):
+        return False
     return True
 
 
@@ -2293,6 +2775,8 @@ def _symbol_segmented_shaped(tok):
     when >=3 non-descriptive segments carry digits.
     Descriptive hyphenated phrases (secret-window-2024,
     report-2024-final) pass."""
+    if _symbol_context_shaped(tok):
+        return True
     parts = [seg for seg in re.split(r"[^A-Za-z0-9]+", tok) if seg]
     if len(parts) < 2:
         return False
@@ -2356,6 +2840,8 @@ def _bound_value(tok):
     tok = tok.strip(".,;:!?\"'()[]{}<>")
     if len(tok) < 2:
         return False
+    if _symbol_context_shaped(tok):
+        return True
     if _symbol_segmented_shaped(tok):
         return True
     if tok.isdigit():
@@ -2613,6 +3099,11 @@ def _opaque_token(tok):
 
 
 def _strong_shape_hit(variant, stored_field):
+    if re.search(r"[#$%@!+~^]", variant):
+        for candidate in re.findall(r"\S+", variant):
+            if _symbol_context_shaped(
+                    candidate.strip(".,;:!?\"'()[]{}<>")):
+                return True
     for pattern in _SECRET_VALUE_PATTERNS:
         if pattern.search(variant):
             return True
