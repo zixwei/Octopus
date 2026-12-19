@@ -5,7 +5,9 @@ import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
+import 'api_client.dart';
 import 'config.dart';
+import 'connector_cloud_sync.dart';
 import 'data_pay_probes.dart';
 import 'l10n.dart';
 
@@ -1083,12 +1085,19 @@ typedef ThirdPartyVerifier = Future<ThirdPartyVerifiedIdentity?> Function(
 );
 
 class ThirdPartyConnectorStore {
-  ThirdPartyConnectorStore({SecretStore? secrets, ThirdPartyVerifier? verifier})
-    : _secrets = secrets ?? FlutterSecureSecretStore(),
-      _verifier = verifier ?? verifyThirdPartyKey;
+  ThirdPartyConnectorStore({
+    SecretStore? secrets,
+    ThirdPartyVerifier? verifier,
+    ConnectorCloudSync? cloudSync,
+  }) : _secrets = secrets ?? FlutterSecureSecretStore(),
+       _verifier = verifier ?? verifyThirdPartyKey,
+       _cloud = cloudSync;
 
   final SecretStore _secrets;
   final ThirdPartyVerifier _verifier;
+
+  /// 云端同步 (Hub 密钥库为准, 本机只缓存); 为空 = 纯本机 (测试)。
+  final ConnectorCloudSync? _cloud;
 
   // 旧单账号存储键 (迁移用, 新连接不再写)。
   static String _keyKey(String id) => 'third_party_connector.$id.key';
@@ -1304,9 +1313,45 @@ class ThirdPartyConnectorStore {
   /// 目录里每家的当前状态 (含各自的账号列表)。
   Future<List<ThirdPartyConnection>> listConnections() async {
     await _purgeRemovedConnectors();
+    // 云端为准合并: 本机有而云端没有的补推上云; 云端有而本机
+    // 没有的 (切 Hub 地址/换设备/清缓存) 恢复为已连接条目展示,
+    // 密钥原文留在云端密钥库, 队员经授权读取。
+    final Map<String, Set<String>> cloud =
+        await _cloud?.cloudAccounts() ?? <String, Set<String>>{};
     final List<ThirdPartyConnection> out = <ThirdPartyConnection>[];
     for (final ThirdPartyConnectorDef def in thirdPartyConnectorCatalog) {
-      out.add(await _connection(def));
+      final ThirdPartyConnection local = await _connection(def);
+      final Set<String> cloudIds = cloud[def.id] ?? <String>{};
+      final Set<String> localIds =
+          local.accounts.map((ThirdPartyAccount a) => a.accountId).toSet();
+      for (final ThirdPartyAccount a in local.accounts) {
+        if (!cloudIds.contains(a.accountId)) {
+          final String? key = await readKey(def.id, accountId: a.accountId);
+          if (key != null && key.isNotEmpty) {
+            await _cloud?.pushAccount(
+              connectorId: def.id,
+              accountId: a.accountId,
+              key: key,
+              label: a.accountLabel,
+              connectedAt: a.connectedAt,
+              baseUrl: a.baseUrl,
+            );
+          }
+        }
+      }
+      final List<ThirdPartyAccount> merged = <ThirdPartyAccount>[
+        ...local.accounts,
+        for (final String id in cloudIds)
+          if (!localIds.contains(id))
+            ThirdPartyAccount(accountId: id, accountLabel: '云端已存'),
+      ];
+      out.add(
+        ThirdPartyConnection(
+          def: def,
+          accounts: merged,
+          hasStoredResidue: local.hasStoredResidue,
+        ),
+      );
     }
     return out;
   }
@@ -1742,6 +1787,7 @@ class ThirdPartyConnectorStore {
   ) async {
     final List<ThirdPartyAccount> accounts = await _readAccounts(def);
     accounts.removeWhere((ThirdPartyAccount a) => a.accountId == accountId);
+    await _cloud?.removeAccount(def.id, accountId);
     await _secrets.delete(_accountKeyKey(def.id, accountId));
     if (accountId == 'legacy') await _clearLegacy(def);
     if (accounts.isEmpty) {
@@ -1758,6 +1804,7 @@ class ThirdPartyConnectorStore {
   Future<void> disconnect(ThirdPartyConnectorDef def) async {
     final List<ThirdPartyAccount> accounts = await _readAccounts(def);
     for (final ThirdPartyAccount a in accounts) {
+      await _cloud?.removeAccount(def.id, a.accountId);
       await _secrets.delete(_accountKeyKey(def.id, a.accountId));
     }
     await _deleteAccountKeysByPrefix(def.id);
@@ -1789,7 +1836,11 @@ class ThirdPartyConnectorStore {
 }
 
 final Provider<ThirdPartyConnectorStore> thirdPartyConnectorStoreProvider =
-    Provider<ThirdPartyConnectorStore>((ref) => ThirdPartyConnectorStore());
+    Provider<ThirdPartyConnectorStore>(
+      (ref) => ThirdPartyConnectorStore(
+        cloudSync: ConnectorCloudSync(ref.read(apiClientProvider)),
+      ),
+    );
 
 /// GitHub whoami 响应 -> 登录名; 形状不对返回 null。
 String? githubAccountLabel(Object? data) {
