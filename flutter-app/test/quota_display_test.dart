@@ -2693,6 +2693,245 @@ void main() {
     });
   });
 
+  group('wuse #331 attempt9 FAIL 返修矩阵 B10', () {
+    // B-TEST-R9 生成维度: 合法族多音节词干 (r 色尾音节/
+    // 响音簇 between/阻塞音+响音 coda 基) x -liness/-ly/
+    // -lier/-liest 交叉生成 + 清单 14 词 + author novel
+    // 合法 hold-out; 逃逸侧多音节 -li 基不生成兄弟
+    // (根+尾形基/元音尾根+li) 生成降级。每测 exact
+    // case count 断言。
+    const List<String> subjects = <String>[
+      'password',
+      'token',
+      'secret',
+      'key',
+    ];
+    List<String> forms(String subject, String word) => <String>[
+          '$subject $word',
+          'the $subject is $word',
+          '$subject-$word',
+        ];
+    List<String> twoForms(String word) => <String>[
+          'password $word',
+          'password-$word',
+        ];
+    const List<String> liSuffixes = <String>[
+      'liness',
+      'ly',
+      'lier',
+      'liest',
+    ];
+
+    test('B10.1 清单 14 词 x 主体 4 x 语法 3 + -ly/-lier/-liest 全照显', () {
+      const List<String> bases = <String>[
+        'brother',
+        'mother',
+        'father',
+        'sister',
+        'ug',
+        'heaven',
+        'scholar',
+        'soldier',
+        'coward',
+        'wizard',
+        'beggar',
+        'master',
+        'teacher',
+        'woman',
+      ];
+      int cases = 0;
+      for (final String base in bases) {
+        for (final String subject in subjects) {
+          for (final String form in forms(subject, '${base}liness')) {
+            cases++;
+            expect(one(<String, dynamic>{'account_ref': form}).status,
+                QuotaDisplayStatus.fresh,
+                reason: form);
+          }
+        }
+        for (final String suffix in <String>['ly', 'lier', 'liest']) {
+          for (final String form in twoForms('$base$suffix')) {
+            cases++;
+            expect(one(<String, dynamic>{'account_ref': form}).status,
+                QuotaDisplayStatus.fresh,
+                reason: form);
+          }
+        }
+      }
+      expect(cases, 14 * 4 * 3 + 14 * 3 * 2);
+    });
+
+    test('B10.1 生成式多音节词干 x -liness/-ly/-lier/-liest 全照显', () {
+      int cases = 0;
+      int stems = 0;
+      void checkStem(String base) {
+        stems++;
+        for (final String suffix in liSuffixes) {
+          for (final String form in twoForms('$base$suffix')) {
+            cases++;
+            expect(one(<String, dynamic>{'account_ref': form}).status,
+                QuotaDisplayStatus.fresh,
+                reason: form);
+          }
+        }
+      }
+
+      // r 色尾音节: onset x 首核 x between 簇 x er/ar/or。
+      for (final String onset in <String>['b', 'm', 't', 's']) {
+        for (final String nuc in <String>['a', 'o', 'i']) {
+          for (final String between in <String>['th', 'st', 'ch']) {
+            for (final String tail in <String>['er', 'ar', 'or']) {
+              checkStem('$onset$nuc$between$tail');
+            }
+          }
+        }
+      }
+      // 响音簇 between: onset x 首核 x ld/nd/rd/nt x en。
+      for (final String onset in <String>['g', 'h', 'k', 'm']) {
+        for (final String nuc in <String>['a', 'o', 'u']) {
+          for (final String between in <String>['ld', 'nd', 'rd', 'nt']) {
+            checkStem('$onset$nuc${between}en');
+          }
+        }
+      }
+      // 阻塞音+响音 coda 基: onset x 首核 x rv/rm/rn x est。
+      for (final String onset in <String>['h', 'f', 'm']) {
+        for (final String nuc in <String>['a', 'o', 'e']) {
+          for (final String between in <String>['rv', 'rm', 'rn']) {
+            checkStem('$onset$nuc${between}est');
+          }
+        }
+      }
+      expect(stems, 4 * 3 * 3 * 3 + 4 * 3 * 4 + 3 * 3 * 3);
+      expect(cases, stems * 4 * 2);
+    });
+
+    test('B10.1 author novel 合法 hold-out 多音节基全照显', () {
+      const List<String> bases = <String>[
+        'painter',
+        'hunter',
+        'winter',
+        'summer',
+        'captain',
+        'mountain',
+        'garden',
+        'kitchen',
+        'stranger',
+        'danger',
+        'silver',
+        'golden',
+        'wooden',
+        'leaden',
+        'maiden',
+        'burden',
+        'southern',
+        'northern',
+        'eastern',
+        'western',
+        'gentleman',
+        'nobleman',
+        'fisherman',
+        'courtier',
+        'queen',
+        'prince',
+        'knight',
+        'warrior',
+        'sailor',
+        'tailor',
+        'major',
+        'minor',
+        'senior',
+        'junior',
+        'doctor',
+        'actor',
+        'author',
+        'editor',
+        'visitor',
+        'governor',
+        'senator',
+        'harvest',
+        'forest',
+        'modest',
+        'honest',
+        'earnest',
+        'judgment',
+        'heart',
+        'warmth',
+        'depth',
+        'breadth',
+        'safe',
+        'cheese',
+      ];
+      int cases = 0;
+      for (final String base in bases) {
+        for (final String suffix in liSuffixes) {
+          for (final String form in twoForms('$base$suffix')) {
+            cases++;
+            expect(one(<String, dynamic>{'account_ref': form}).status,
+                QuotaDisplayStatus.fresh,
+                reason: form);
+          }
+        }
+      }
+      expect(cases, bases.length * 4 * 2);
+    });
+
+    test('B10.1 逃逸侧多音节 -li 基不生成兄弟全降级', () {
+      int cases = 0;
+      int stems = 0;
+      void checkOpaque(String word) {
+        stems++;
+        for (final String form in twoForms(word)) {
+          cases++;
+          expect(one(<String, dynamic>{'account_ref': form}).status,
+              QuotaDisplayStatus.degraded,
+              reason: form);
+        }
+      }
+
+      // 根+尾形基: onset x 首核 x between 响音 x 尾核
+      // x 尾阻塞音, 基不生成 => -liness 降级。
+      for (final String onset in <String>['t', 'v', 'z']) {
+        for (final String nuc in <String>['o', 'e']) {
+          for (final String between in <String>['r', 'l']) {
+            for (final String tailNuc in <String>['a', 'i', 'o']) {
+              for (final String coda in <String>['b', 'p', 'g', 's']) {
+                checkOpaque('$onset$nuc$between$tailNuc${coda}liness');
+              }
+            }
+          }
+        }
+      }
+      // 元音尾根+li: r 色/复杂 onset 根 x a/i/o + liness。
+      for (final String root in <String>['sarn', 'vorn', 'misk', 'threl']) {
+        for (final String nuc in <String>['a', 'i', 'o']) {
+          checkOpaque('$root${nuc}liness');
+        }
+      }
+      expect(stems, 3 * 2 * 2 * 3 * 4 + 4 * 3);
+      expect(cases, stems * 2);
+    });
+
+    test('B10 adv-suffix200 性能不回归', () {
+      final Map<String, dynamic> payload = <String, dynamic>{
+        'snapshots': <dynamic>[
+          for (int i = 0; i < 200; i++)
+            snap(<String, dynamic>{
+              'account_ref':
+                  List<String>.filled(60, 'passwordlessness').join(' '),
+            }),
+        ],
+      };
+      final Stopwatch sw = Stopwatch()..start();
+      final List<QuotaSnapshotView> views = parseQuotaSnapshots(payload);
+      sw.stop();
+      expect(views.length, 200);
+      // ignore: avoid_print
+      print('B10 adv-suffix200: ${sw.elapsedMilliseconds}ms');
+      expect(sw.elapsedMilliseconds, lessThan(5000));
+    });
+  });
+
   group('widget', () {
     testWidgets('紧凑行渲染百分比条与一行文案', (WidgetTester tester) async {
       await tester.pumpWidget(MaterialApp(

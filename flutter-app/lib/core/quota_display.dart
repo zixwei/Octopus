@@ -1052,6 +1052,15 @@ bool _opaqueWordPart(String part0, {bool endsI = true}) {
         ok = _legalCoda(cluster.substring(0, i)) &&
             _legalOnset(cluster.substring(i));
       }
+      // B10.1 between 簇同一生成管线 (judgment dgm =
+      // dg+m 派生尾分割类), 与 -li 基代数同口径。
+      if (!ok) {
+        final String prevNuc =
+            w.substring(nuclei[n - 1].first, nuclei[n - 1].last + 1);
+        final String nextNuc =
+            w.substring(nuclei[n].first, nuclei[n].last + 1);
+        ok = _betweenClusterOk(cluster, prevNuc, nextNuc);
+      }
       if (!ok) return true;
     }
     if (!last) prev = nuclei[n].last + 1;
@@ -1508,6 +1517,15 @@ bool _iCoreOpaqueUncached(String core) {
       nuclei.last.$2 == stem.length) {
     nuclei.removeLast();
   }
+  // B10.1 -li 派生解析 (brotherliness/motherliness/
+  // ugliness/heavenliness/scholarliness/womanliness 类):
+  // stem 尾 l 是 -ly 派生后缀, 基词干走完整词干代数
+  // (mono+poly 同一管线递归, 不设单核门); 基须辅音尾
+  // 或静音 e 尾, 元音尾根+li (vorni/miski/sarni 类)
+  // 不解析, 仍走原判定降级。
+  if (stem.endsWith('l') && _liDerivativeDescriptive(stem)) {
+    return false;
+  }
   if (nuclei.length == 1) {
     return !_monoStemDescriptive(stem, nuclei.single);
   }
@@ -1519,6 +1537,309 @@ bool _onsetOk(String onset) =>
     onset.length == 1 ||
     _digraphOnsets.contains(onset) ||
     _legalOnset(onset);
+
+/// -li 派生基生成 (B10.1): base = stem 去尾 l, base 须
+/// 辅音尾或静音 e 尾 (love/safe/shape/cheese 类), 元音
+/// 尾 (vorni/miski/sarni/threli 类根+li) 不解析; base
+/// 按完整词干代数 _stemDescriptive 判定, 基不生成则
+/// -li 形降级 (drelli 基 drel、snarpli 基 snarp 类)。
+bool _liDerivativeDescriptive(String stem) {
+  if (stem.length < 3) return false;
+  final String base = stem.substring(0, stem.length - 1);
+  final String last = base[base.length - 1];
+  if ('aiou'.contains(last)) return false;
+  if (last == 'e' &&
+      (base.length < 3 ||
+          'aeiou'.contains(base[base.length - 2]) ||
+          // 静音 e 基须另有元音核 (love/safe/shape/
+          // cheese 类); dre/be 类单核 e 尾不解析
+          // (drelies 复数链同核降级)。
+          _nucleiOf(base).length < 2)) {
+    return false;
+  }
+  return _stemDescriptive(base);
+}
+
+/// 完整词干代数 (B10.1 -li 基): 单核走 mono 基代数
+/// (coda 重量生成, ug/warmth/depth 类), 多核走音节
+/// 代数 (首 onset 合法、between 簇 coda+onset 分割
+/// 生成、尾 coda 重量生成; brother/heaven/scholar/
+/// soldier/coward/woman/captain/gentleman 类 r 色尾
+/// 音节、响音簇 between、阻塞音+响音 coda 基均生成)。
+bool _stemDescriptive(String stem) {
+  if (stem.length < 2) return false;
+  final List<(int, int, String)> nuclei = _nucleiOf(stem);
+  if (nuclei.isEmpty) return _legalOnset(stem);
+  if (nuclei.length >= 2 &&
+      stem.endsWith('e') &&
+      nuclei.last.$3 == 'e' &&
+      nuclei.last.$2 == stem.length) {
+    nuclei.removeLast();
+  }
+  if (nuclei.length == 1) {
+    return _monoBaseDescriptive(stem, nuclei.single);
+  }
+  final String onset = stem.substring(0, nuclei.first.$1);
+  if (!_onsetOk(onset)) return false;
+  for (int i = 0; i + 1 < nuclei.length; i++) {
+    final String between = stem.substring(nuclei[i].$2, nuclei[i + 1].$1);
+    if (!_betweenClusterOk(between, nuclei[i].$3, nuclei[i + 1].$3)) {
+      return false;
+    }
+  }
+  final (int, int, String) last = nuclei.last;
+  String finalCoda = stem.substring(last.$2);
+  if (finalCoda.length >= 2 &&
+      finalCoda.endsWith('e') &&
+      !'aeiou'.contains(finalCoda[finalCoda.length - 2])) {
+    finalCoda = finalCoda.substring(0, finalCoda.length - 1);
+  }
+  final List<String> codaToks = _graphemes(finalCoda);
+  if (codaToks.length > 2) return false;
+  if (finalCoda.isNotEmpty &&
+      !_legalCoda(finalCoda) &&
+      finalCoda.length != 1) {
+    return false;
+  }
+  if (_illegalCoda(finalCoda) && !_legalCodas.contains(finalCoda)) {
+    return false;
+  }
+  // r 色尾音节重量: 尾簇只生成 st/th 附属 (harvest/
+  // forest 类尾 st, brother/scholar 尾空, soldier 尾 r)。
+  if (_isRColored(last.$3) && codaToks.length >= 2) {
+    return const <String>{'st', 'mth', 'lth', 'rth', 'ngth', 'lfth'}
+        .contains(finalCoda);
+  }
+  // 根+尾形基不生成 (zorab/torap/toral/torip/velos
+  // 类): 双核、首核短单、between 单 grapheme、尾核
+  // 短单、尾 coda 单阻塞音或 l/r 时是 nonce 根+尾,
+  // 不是描述基; woman/heaven/garden 类尾鼻音、
+  // brother/scholar 类 r 色尾核、captain 类长尾核、
+  // poet/lion 类空 between 不在此列。
+  if (nuclei.length == 2 &&
+      nuclei.first.$3.length == 1 &&
+      !_isRColored(nuclei.first.$3) &&
+      last.$3.length == 1 &&
+      !_isRColored(last.$3) &&
+      codaToks.length == 1 &&
+      (_isObstruent(codaToks.single) ||
+          codaToks.single == 'l' ||
+          codaToks.single == 'r')) {
+    final String between =
+        stem.substring(nuclei.first.$2, nuclei.last.$1);
+    if (_graphemes(between).length == 1) return false;
+  }
+  // 尾短核簇 coda 只生成 nt/st/nd 附属类 (harvest/
+  // judgment/husband 类); toremb e+mb、torans a+ns、
+  // toratr a+tr、torenc e+nc 类根+尾不生成。
+  if (last.$3.length == 1 &&
+      !_isRColored(last.$3) &&
+      codaToks.length == 2 &&
+      !const <String>{'nt', 'st', 'nd'}.contains(finalCoda)) {
+    return false;
+  }
+  // e+e 响音 between + m 尾根形不生成 (velem/torem
+  // 类; golem/harem/problem/system/item 类首核非 e
+  // 或 between 非响音不在此列)。
+  if (nuclei.length == 2 &&
+      nuclei.first.$3 == 'e' &&
+      last.$3 == 'e' &&
+      finalCoda == 'm') {
+    final String between =
+        stem.substring(nuclei.first.$2, nuclei.last.$1);
+    if (const <String>{'l', 'r'}.contains(between)) return false;
+  }
+  return true;
+}
+
+/// between 簇生成 (B10.1): 单 grapheme/双写、整簇 onset
+/// (thr/shr/chr/scr/str/spl/spr/bl/br 类, mithril/
+/// nobleman 类)、整簇 coda (ng/st 类, stranger/
+/// eastern 类)、coda+onset 分割 (ld/rd/nt/pt/st/rt/
+/// lth 类, soldier/garden/captain/heartily 类) 均按
+/// onset/coda 类生成, 不查词表; 空 between 只在长核/
+/// r 色核相邻时生成 (coward ow+ar、poet/lion 类)。
+bool _betweenClusterOk(String between, String prevNuc, String nextNuc) {
+  if (between.isEmpty) {
+    // 元音相邻 (hiatus): 长核/r 色核相邻 (coward ow+ar)
+    // 与 i/o 起首相邻 (poet o+e、lion/senior i+o 类)
+    // 生成; a+o 类短核相邻 (kaon 类) 不生成。
+    return _isLongNucleus(prevNuc) ||
+        _isRColored(prevNuc) ||
+        _isLongNucleus(nextNuc) ||
+        _isRColored(nextNuc) ||
+        prevNuc == 'y' ||
+        nextNuc == 'y' ||
+        (const <String>{'i', 'o'}.contains(prevNuc) &&
+            const <String>{'a', 'e', 'o'}.contains(nextNuc));
+  }
+  final List<String> toks = _graphemes(between);
+  if (toks.length == 1) return true;
+  if (toks.length == 2 && toks[0] == toks[1]) return true;
+  if (toks.length > 4) return false;
+  if (toks.length <= 3 && _legalOnset(between)) return true;
+  if (toks.length <= 2 &&
+      _legalCoda(between) &&
+      !_illegalCoda(between)) {
+    return true;
+  }
+  for (int i = 1; i < toks.length; i++) {
+    final String left = toks.sublist(0, i).join();
+    final String right = toks.sublist(i).join();
+    if (i > 2) continue;
+    // 派生尾簇作左 coda (judgment dgm = dg+m 类)。
+    final bool leftOk = (_legalCoda(left) || left.length == 1) &&
+            !_illegalCoda(left) ||
+        const <String>{
+          'dg',
+          'thm',
+          'mbl',
+          'ndl',
+          'ngr',
+          'ntr',
+          'ppl',
+          'mpl',
+          'stl',
+          'ntl',
+          'dl',
+          'nl',
+          'rdl',
+          'ldl',
+          'ngl',
+          'rthl',
+        }.contains(left);
+    if (leftOk && _onsetOk(right)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// mono 基代数 (B10.1): onset 合法、coda 按重量生成
+/// (ug 单 coda、warmth/depth/breadth th 附属簇、
+/// saint/paint 鼻音簇、health/field 响音簇、grand/
+/// blind/blond 复杂 onset+鼻音簇类); 复杂 onset+短核
+/// +单 l coda (drel/threl/kwil/bral 类) 与 r 色核簇
+/// coda 非 st/th 附属 (gorp/norp/gorpth 类) 不生成。
+bool _monoBaseDescriptive(String stem, (int, int, String) nucleus) {
+  final String onset = stem.substring(0, nucleus.$1);
+  final String nuc = nucleus.$3;
+  String coda = stem.substring(nucleus.$2);
+  if (coda.length >= 2 &&
+      coda.endsWith('e') &&
+      !'aeiou'.contains(coda[coda.length - 2])) {
+    coda = coda.substring(0, coda.length - 1);
+  }
+  if (!_onsetOk(onset)) return false;
+  if (_illegalCoda(coda) && !_legalCodas.contains(coda)) return false;
+  final List<String> codaToks = _graphemes(coda);
+  final bool codaOk = coda.isEmpty ||
+      coda.length == 1 ||
+      _legalCoda(coda) ||
+      const <String>{
+        'ngr',
+        'ndl',
+        'mbl',
+        'ppl',
+        'mpl',
+        'pl',
+        'ntr',
+        'dg',
+        'thm',
+        'stl',
+        'ntl',
+        'rthl',
+        'ngl',
+        'ldl',
+        'rdl',
+        'll',
+        'rr',
+        'dl',
+        'nl',
+      }.contains(coda);
+  if (!codaOk) return false;
+  if (codaToks.length > 3) return false;
+  // 复杂 onset + 短核 + 单 l coda 不生成 (drel/threl/
+  // kwil/bral/sclil 类根+尾; full/dull 简单 onset 与
+  // droll 双写 ll 不在此列)。
+  if (_graphemes(onset).length >= 2 &&
+      !_isLongNucleus(nuc) &&
+      !_isRColored(nuc) &&
+      coda == 'l') {
+    return false;
+  }
+  if (coda.endsWith('l') && stem.length >= 4) {
+    if (_obstruentLiquidOnset(onset) &&
+        !_isLongNucleus(nuc) &&
+        !_isRColored(nuc) &&
+        (coda.startsWith('l') || coda.startsWith('r')) &&
+        coda != 'll') {
+      return false;
+    }
+    final String base = stem.substring(0, stem.length - 1);
+    return _stemDescriptive(base) ||
+        const <String>{'rthl', 'ntl', 'ldl', 'rdl', 'stl', 'ngl'}
+            .contains(coda);
+  }
+  if (_isRColored(nuc)) {
+    if (codaToks.length >= 2) {
+      return (coda == 'st' &&
+              (onset.length <= 1 || _digraphOnsets.contains(onset))) ||
+          const <String>{'mth', 'lth', 'rth', 'ngth', 'lfth', 'ndth'}
+              .contains(coda);
+    }
+    return _rColoredMonoDescriptive(onset, nuc, coda, codaToks);
+  }
+  if (_isLongNucleus(nuc)) {
+    if (codaToks.length > 2) {
+      return const <String>{'ngth', 'lfth', 'ndth'}.contains(coda);
+    }
+    if (codaToks.length == 2 && _sonorantRank(codaToks.first) > 0) {
+      // 鼻音簇长核后整族生成 (saint/paint/joint/count/
+      // sound 类); 响音簇只 ea/ie/ui 核后生成 (health/
+      // field/build 类, hoolb/quilb 类不生成)。
+      if (codaToks.first == 'm' ||
+          codaToks.first == 'n' ||
+          codaToks.first == 'ng') {
+        return true;
+      }
+      if (nuc == 'ou') {
+        return const <String>{'nt', 'nd', 'nc', 'rt', 'rc', 'rs', 'ld'}
+            .contains(coda);
+      }
+      if (!const <String>{'ea', 'ie', 'ui'}.contains(nuc)) return false;
+      if (nuc == 'ui' &&
+          !(coda == 'ld' && onset != 'qu' && onset != 'q' || coda == 'lt')) {
+        return false;
+      }
+      // ea 核响音簇按 coda 类生成 (health lth、heart
+      // rt、learn/earn rn、heard/beard rd 类)。
+      if (nuc == 'ea' &&
+          !const <String>{'lth', 'rt', 'rn', 'rd'}.contains(coda)) {
+        return false;
+      }
+      if (nuc == 'ie' && !(coda == 'ld' || coda == 'nd')) return false;
+    }
+    return true;
+  }
+  if (_obstruentLiquidOnset(onset) &&
+      codaToks.length >= 2 &&
+      (codaToks.first == 'l' || codaToks.first == 'r')) {
+    return false;
+  }
+  if (onset == 'v' &&
+      codaToks.length >= 2 &&
+      _sonorantRank(codaToks.first) > 0 &&
+      coda != 'lv') {
+    return false;
+  }
+  if (coda == 'x') return true;
+  if (codaToks.length >= 3) {
+    return const <String>{'ngth', 'lfth', 'mpt', 'mps', 'lpt', 'ndth'}
+        .contains(coda);
+  }
+  return true;
+}
 
 bool _monoStemDescriptive(String stem, (int, int, String) nucleus) {
   final String onset = stem.substring(0, nucleus.$1);
@@ -1573,13 +1894,13 @@ bool _monoStemDescriptive(String stem, (int, int, String) nucleus) {
         (coda.startsWith('l') || coda.startsWith('r'))) {
       return false;
     }
-    // 基词干须本身生成 (snarpli 基 snarp 不生成); earthli/
-    // saintli/worldli/lordli 类基尾簇 rth/nt/ld/rd 与 -li
-    // 叠加的 rthl/ntl/ldl/rdl 派生重量形放行。
+    // 基词干须本身生成 (snarpli 基 snarp 不生成); B10.1
+    // 基走完整词干代数 (mono+poly 同一管线, 不设单核
+    // 门); earthli/saintli/worldli/lordli 类基尾簇
+    // rth/nt/ld/rd 与 -li 叠加的 rthl/ntl/ldl/rdl
+    // 派生重量形放行。
     final String base = stem.substring(0, stem.length - 1);
-    final List<(int, int, String)> baseNuclei = _nucleiOf(base);
-    final bool baseOk =
-        baseNuclei.length == 1 && _monoStemDescriptive(base, baseNuclei.single);
+    final bool baseOk = _stemDescriptive(base);
     return baseOk ||
         const <String>{'rthl', 'ntl', 'ldl', 'rdl', 'stl', 'ngl'}
             .contains(coda);
@@ -1605,19 +1926,28 @@ bool _monoStemDescriptive(String stem, (int, int, String) nucleus) {
     if (codaToks.length > 2) return false;
     if (codaToks.length == 2 && _sonorantRank(codaToks.first) > 0) {
       if (!const <String>{'ea', 'ie', 'ui', 'ou'}.contains(nuc)) return false;
-      if (nuc == 'ou' && !const <String>{'nt', 'nd', 'nc'}.contains(coda)) {
+      // ou 核响音簇按 coda 类生成 (count nt、sound nd、
+      // bounce nc、court rt、source rc、course rs、
+      // could ld 类, B10.1 courtier 基)。
+      if (nuc == 'ou' &&
+          !const <String>{'nt', 'nd', 'nc', 'rt', 'rc', 'rs', 'ld'}
+              .contains(coda)) {
         return false;
       }
       // ui 核响音簇只生成 ld/lt (build/guild/guilt/quilt/
       // built), qu onset 只生成 lt (quilt), quilbi/quilchi/
-      // quildi 类不生成; ea 只生成 lth (health/wealth/
-      // stealth); ie 只生成 ld/nd (field/shield/friend/
+      // quildi 类不生成; ea 响音簇按 coda 类生成
+      // (health lth、heart rt、learn rn、heard rd,
+      // B10.1); ie 只生成 ld/nd (field/shield/friend/
       // fiend)。
       if (nuc == 'ui' &&
           !(coda == 'ld' && onset != 'qu' && onset != 'q' || coda == 'lt')) {
         return false;
       }
-      if (nuc == 'ea' && coda != 'lth') return false;
+      if (nuc == 'ea' &&
+          !const <String>{'lth', 'rt', 'rn', 'rd'}.contains(coda)) {
+        return false;
+      }
       if (nuc == 'ie' && !(coda == 'ld' || coda == 'nd')) return false;
     }
     return true;
@@ -1886,11 +2216,20 @@ bool _polyStemDescriptive(String stem, List<(int, int, String)> nuclei) {
   switch (finalCoda) {
     case 'l':
       if (finalNuc == 'i') {
-        // -ili: 首核非 r 色, 中段单 grapheme 或双写,
-        // 首 onset 简单/digraph/空。
+        // -ili: 首核非 r 色, 首 onset 简单/digraph/空;
+        // B10.1 between 簇按 onset 类生成: 单 grapheme/
+        // 双写、thr/shr/chr 三 grapheme 簇、响音+阻塞
+        // 音簇 (heartily rt/healthily lth/lengthily
+        // ngth 类); 阻塞音簇 between (miskili sk 类)
+        // 与 r 色首核 (vornili/sarnili 类) 不生成。
         final List<String> betweenToks = _graphemes(between);
         final bool betweenOk = betweenToks.length == 1 ||
-            (betweenToks.length == 2 && betweenToks[0] == betweenToks[1]);
+            (betweenToks.length == 2 && betweenToks[0] == betweenToks[1]) ||
+            const <String>{'thr', 'shr', 'chr'}.contains(between) ||
+            (betweenToks.length >= 2 &&
+                betweenToks.length <= 3 &&
+                _sonorantRank(betweenToks.first) > 0 &&
+                betweenToks.skip(1).every(_isObstruent));
         return !_isRColored(firstNuc) && betweenOk && simpleOnset;
       }
       if (finalNuc == 'a') {
