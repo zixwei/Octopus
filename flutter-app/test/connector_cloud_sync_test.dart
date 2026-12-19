@@ -47,6 +47,7 @@ class _FakeApi extends ApiClient {
   final Set<String> failPutNames = <String>{};
   final Set<String> failDeleteNames = <String>{};
   void Function(String name)? onPut;
+  void Function()? onList;
 
   static const Set<String> _echo = <String>{
     'label',
@@ -62,6 +63,7 @@ class _FakeApi extends ApiClient {
   @override
   Future<List<SecretEntry>> listSecrets() async {
     listCalls++;
+    onList?.call();
     if (down) throw Exception('hub down');
     return vault.keys
         .map(
@@ -1628,6 +1630,273 @@ void main() {
       secrets3.data['third_party_connector.pending_cloud_deletes'],
       isNull,
       reason: 'repush success settles despite remove failure',
+    );
+  });
+
+  test('R6-1 repush intent never rolls back other-device rotation '
+      '(B-REPUSH-ROTATE-R6 matrix)', () async {
+    // 意图在场 x 基线 {旧指纹, 空} x 云端 {他机轮换, 本机
+    // 轮换面, 墓碑 dead}: 他机轮换云胜+意图清+降级; 本机
+    // 轮换 (云==基线) 合法补推不误拦; dead 自由补推恢复。
+    int cloudWon = 0;
+    int legitPushed = 0;
+    for (final bool withBaseline in <bool>[true, false]) {
+      final _FakeApi api = _FakeApi();
+      await ConnectorCloudSync(api).pushAccount(
+        connectorId: 'github',
+        accountId: 'a1',
+        key: 'tok-rotated',
+        stableId: 'gh-42',
+        version: 2000,
+      );
+      final _MemorySecretStore secrets = _MemorySecretStore();
+      _seedLocal(
+        secrets,
+        key: 'tok-old',
+        stableId: 'gh-42',
+        cloudFingerprint: withBaseline
+            ? ConnectorCloudSync.fingerprintOf('tok-old')
+            : null,
+      );
+      secrets.data['third_party_connector.pending_cloud_deletes'] =
+          jsonEncode(<Map<String, Object?>>[
+        <String, Object?>{
+          'qid': 'q1',
+          'kind': 'repush',
+          'connectorId': 'github',
+          'accountId': 'a1',
+          'stableId': 'gh-42',
+        },
+      ]);
+      final ThirdPartyConnection github =
+          await _github(_store(secrets, api));
+      expect(api.vault['connector.github.a1'], contains('tok-rotated'),
+          reason: 'baseline=$withBaseline cloud rotation not rolled back');
+      expect(
+        secrets.data['third_party_connector.pending_cloud_deletes'],
+        isNull,
+        reason: 'baseline=$withBaseline intent settled cloud-wins',
+      );
+      expect(github.accounts.single.cloudDegraded, isTrue,
+          reason: 'baseline=$withBaseline local marked degraded');
+      expect(
+        secrets.data['third_party_connector.github.account.a1.key'],
+        'tok-old',
+        reason: 'baseline=$withBaseline local key kept',
+      );
+      cloudWon++;
+    }
+    expect(cloudWon, 2);
+    // 合法面: 云==基线, 本机已轮换, 意图补推必须推。
+    final _FakeApi api2 = _FakeApi();
+    await ConnectorCloudSync(api2).pushAccount(
+      connectorId: 'github',
+      accountId: 'a1',
+      key: 'tok-old',
+      stableId: 'gh-42',
+      version: 1000,
+    );
+    final _MemorySecretStore secrets2 = _MemorySecretStore();
+    _seedLocal(
+      secrets2,
+      key: 'tok-new',
+      stableId: 'gh-42',
+      cloudFingerprint: ConnectorCloudSync.fingerprintOf('tok-old'),
+    );
+    secrets2.data['third_party_connector.pending_cloud_deletes'] =
+        jsonEncode(<Map<String, Object?>>[
+      <String, Object?>{
+        'qid': 'q1',
+        'kind': 'repush',
+        'connectorId': 'github',
+        'accountId': 'a1',
+        'stableId': 'gh-42',
+      },
+    ]);
+    final ThirdPartyConnection rotated =
+        await _github(_store(secrets2, api2));
+    expect(api2.vault['connector.github.a1'], contains('tok-new'),
+        reason: 'local rotation with intent still pushes');
+    expect(rotated.accounts.single.cloudDegraded, isFalse);
+    expect(
+      secrets2.data['third_party_connector.pending_cloud_deletes'],
+      isNull,
+    );
+    legitPushed++;
+    // dead 面: 只有墓碑, 意图自由补推恢复并清墓碑。
+    final _FakeApi api3 = _FakeApi();
+    final ConnectorCloudSync sync3 = ConnectorCloudSync(api3);
+    await sync3.pushAccount(
+      connectorId: 'github',
+      accountId: 'a1',
+      key: 'tok-old',
+      stableId: 'gh-42',
+      version: 1000,
+    );
+    await sync3.removeAccount('github', 'a1', stableId: 'gh-42');
+    final _MemorySecretStore secrets3 = _MemorySecretStore();
+    _seedLocal(secrets3, key: 'tok-back', stableId: 'gh-42');
+    secrets3.data['third_party_connector.pending_cloud_deletes'] =
+        jsonEncode(<Map<String, Object?>>[
+      <String, Object?>{
+        'qid': 'q1',
+        'kind': 'repush',
+        'connectorId': 'github',
+        'accountId': 'a1',
+        'stableId': 'gh-42',
+      },
+    ]);
+    await _github(_store(secrets3, api3));
+    expect(api3.vault['connector.github.a1'], contains('tok-back'),
+        reason: 'dead tombstone free repush restores');
+    expect(
+        api3.vault.containsKey('connector-tombstone.github.a1'), isFalse);
+    expect(
+      secrets3.data['third_party_connector.pending_cloud_deletes'],
+      isNull,
+    );
+    legitPushed++;
+    expect(legitPushed, 2);
+  });
+
+  test('R6-2 save push failure registers intent, survives tombstone '
+      '(B-REPUSH-SAVE-R6 matrix)', () async {
+    // 变体 a: 他机墓碑在先, 离线重连保存 push 失败登记意图;
+    // 同轮裁决存活, 恢复后补推收敛。
+    final _FakeApi api = _FakeApi();
+    final ConnectorCloudSync sync = ConnectorCloudSync(api);
+    await sync.pushAccount(
+      connectorId: 'github',
+      accountId: 'a1',
+      key: 'tok-old',
+      stableId: 'gh-42',
+      version: 1000,
+    );
+    await sync.removeAccount('github', 'a1', stableId: 'gh-42');
+    final _MemorySecretStore secrets = _MemorySecretStore();
+    _seedLocal(secrets, key: 'tok-old', stableId: 'gh-42');
+    final ThirdPartyConnectorStore store = _store(secrets, api);
+    api.failPutNames.add('connector.github.a1');
+    await store.connectVerified(
+      thirdPartyDefById('github')!,
+      'tok-back',
+      label: 'me',
+      stableId: 'gh-42',
+    );
+    expect(
+      secrets.data['third_party_connector.pending_cloud_deletes'],
+      contains('repush'),
+      reason: 'save push failure registers repush intent',
+    );
+    final ThirdPartyConnection during = await _github(store);
+    expect(
+      during.accounts.any((ThirdPartyAccount a) => a.cloudPendingSync),
+      isTrue,
+      reason: 'offline reconnect survives other-device tombstone',
+    );
+    expect(
+      secrets.data.values.any((String v) => v == 'tok-back'),
+      isTrue,
+      reason: 'local key not cleared by tombstone',
+    );
+    api.failPutNames.clear();
+    await _github(store);
+    expect(api.vault.values.any((String v) => v.contains('tok-back')),
+        isTrue,
+        reason: 'repush converges after recovery');
+    expect(
+      secrets.data['third_party_connector.pending_cloud_deletes'],
+      isNull,
+      reason: 'intent settled after convergence',
+    );
+    // 变体 b: 保存落在刷队列 remove 之后、裁决之前 (意图
+    // 不在 pending 快照), 判死前重读队列核到意图不误杀。
+    final _FakeApi api2 = _FakeApi();
+    await ConnectorCloudSync(api2).pushAccount(
+      connectorId: 'github',
+      accountId: 'a1',
+      key: 'tok-old',
+      stableId: 'gh-42',
+      version: 1000,
+    );
+    final _MemorySecretStore secrets2 = _MemorySecretStore();
+    secrets2.data['third_party_connector.pending_cloud_deletes'] =
+        jsonEncode(<Map<String, Object?>>[
+      <String, Object?>{
+        'qid': 'q1',
+        'connectorId': 'github',
+        'accountId': 'a1',
+        'stableId': 'gh-42',
+      },
+    ]);
+    int lists = 0;
+    api2.onList = () {
+      lists++;
+      if (lists == 2) {
+        // 刷后快照重读时保存落地: 本机条目 + push 失败
+        // 登记的意图 (pending 快照仍是刷尾空队列)。
+        _seedLocal(secrets2, key: 'tok-back', stableId: 'gh-42');
+        secrets2.data['third_party_connector.pending_cloud_deletes'] =
+            jsonEncode(<Map<String, Object?>>[
+          <String, Object?>{
+            'qid': 'q2',
+            'kind': 'repush',
+            'connectorId': 'github',
+            'accountId': 'a1',
+            'stableId': 'gh-42',
+          },
+        ]);
+        api2.failPutNames.add('connector.github.a1');
+      }
+    };
+    final ThirdPartyConnection held =
+        await _github(_store(secrets2, api2));
+    api2.onList = null;
+    expect(
+      held.accounts.any((ThirdPartyAccount a) => a.accountId == 'a1'),
+      isTrue,
+      reason: 'save during flush survives via queue re-read',
+    );
+    expect(
+      secrets2.data['third_party_connector.github.account.a1.key'],
+      'tok-back',
+    );
+    expect(
+      secrets2.data['third_party_connector.pending_cloud_deletes'],
+      contains('repush'),
+      reason: 'intent retained while push still failing',
+    );
+    api2.failPutNames.clear();
+    await _github(_store(secrets2, api2));
+    expect(api2.vault['connector.github.a1'], contains('tok-back'),
+        reason: 'converges next round');
+    expect(
+      secrets2.data['third_party_connector.pending_cloud_deletes'],
+      isNull,
+    );
+    // 留出兄弟面: 保存 push 成功清同身份旧意图。
+    final _FakeApi api3 = _FakeApi();
+    final _MemorySecretStore secrets3 = _MemorySecretStore();
+    secrets3.data['third_party_connector.pending_cloud_deletes'] =
+        jsonEncode(<Map<String, Object?>>[
+      <String, Object?>{
+        'qid': 'q1',
+        'kind': 'repush',
+        'connectorId': 'github',
+        'accountId': 'a1',
+        'stableId': 'gh-42',
+      },
+    ]);
+    await _store(secrets3, api3).connectVerified(
+      thirdPartyDefById('github')!,
+      'tok-back',
+      label: 'me',
+      stableId: 'gh-42',
+    );
+    expect(
+      secrets3.data['third_party_connector.pending_cloud_deletes'],
+      isNull,
+      reason: 'save push success clears stale repush intent',
     );
   });
 }

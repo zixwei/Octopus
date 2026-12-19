@@ -1487,6 +1487,76 @@ class ThirdPartyConnectorStore {
     });
   }
 
+  /// 登记补推意图 (B-REPUSH-SAVE-R6): 保存是显式用户意图,
+  /// push 失败 (含纯本机未推) 即登记 kind=repush 进同一
+  /// 待删队列, 锁内重读同身份去重, 裁决尊重它不判死。
+  /// 陈旧设备不保存, 无复活风险。
+  Future<void> _enqueuePendingRepush({
+    required String connectorId,
+    required String accountId,
+    String? label,
+    String? stableId,
+    List<String> identities = const <String>[],
+  }) {
+    return _withPendingQueueLock(() async {
+      final List<Map<String, Object?>> queue =
+          await _readPendingDeletes();
+      final bool exists = queue.any((Map<String, Object?> m) =>
+          m['kind'] == 'repush' &&
+          m['connectorId'] == connectorId &&
+          _sameCloudIdentity(
+            accountId: accountId,
+            stableId: stableId,
+            identities: identities,
+            otherAccountId: m['accountId'] as String,
+            otherStableId:
+                m['stableId'] is String ? m['stableId'] as String : null,
+            otherIdentities: cleanThirdPartyIdentities(m['identities']),
+          ));
+      if (exists) return;
+      queue.add(<String, Object?>{
+        'qid':
+            '${DateTime.now().microsecondsSinceEpoch}-${_pendingDeleteSeq++}',
+        'kind': 'repush',
+        'connectorId': connectorId,
+        'accountId': accountId,
+        if (label != null) 'label': label,
+        if (stableId != null) 'stableId': stableId,
+        if (identities.isNotEmpty) 'identities': identities,
+      });
+      await _writePendingDeletes(queue);
+    });
+  }
+
+  /// 保存 push 成功清同身份补推意图 (B-REPUSH-SAVE-R6 兄弟面):
+  /// 目标已达成, 残留意图标待同步/触发冗余补推。锁内重读
+  /// 只删同身份 kind=repush, 不动待删条目与期间入队。
+  Future<void> _clearPendingRepushFor({
+    required String connectorId,
+    required String accountId,
+    String? stableId,
+    List<String> identities = const <String>[],
+  }) {
+    return _withPendingQueueLock(() async {
+      final List<Map<String, Object?>> queue =
+          await _readPendingDeletes();
+      final int before = queue.length;
+      queue.removeWhere((Map<String, Object?> m) =>
+          m['kind'] == 'repush' &&
+          m['connectorId'] == connectorId &&
+          _sameCloudIdentity(
+            accountId: accountId,
+            stableId: stableId,
+            identities: identities,
+            otherAccountId: m['accountId'] as String,
+            otherStableId:
+                m['stableId'] is String ? m['stableId'] as String : null,
+            otherIdentities: cleanThirdPartyIdentities(m['identities']),
+          ));
+      if (queue.length != before) await _writePendingDeletes(queue);
+    });
+  }
+
   /// 补推成功后清掉补推意图条目 (B-REPUSH-R5), 锁内
   /// 重读只删该条 (qid/JSON 身份), 不覆盖期间入队。
   Future<void> _clearPendingRepush(Map<String, Object?> entry) {
@@ -1614,8 +1684,9 @@ class ThirdPartyConnectorStore {
       String connectorId,
       String otherAccountId,
       String? otherStableId,
-      List<String> otherIdentities,
-    ) async {
+      List<String> otherIdentities, {
+      bool guardRotation = false,
+    }) async {
       final ThirdPartyConnectorDef? def = thirdPartyDefById(connectorId);
       if (def == null) return (found: false, ok: true);
       for (final ThirdPartyAccount a in await liveLocal(connectorId)) {
@@ -1633,6 +1704,54 @@ class ThirdPartyConnectorStore {
         if (key == null || key.isEmpty) {
           addRepushIntent(connectorId, a);
           return (found: true, ok: false);
+        }
+        if (guardRotation) {
+          // 意图条目刷队列与裁决同规 (B-REPUSH-ROTATE-R6):
+          // 云端已有非 dead 同身份凭据时套基线规则, 不无条件
+          // push 回滚他机轮换。指纹相等目标已达成; 本机轮换
+          // (云==基线) 才推; 其余云端为准结算意图, 裁决标
+          // 降级。match 为空或 dead (墓碑压过) 才自由补推。
+          // remove 后补推不走此守卫: 云凭据已被本轮删除意图
+          // 删掉, 重连恢复必须自由推。
+          CloudConnectorAccount? match;
+          for (final CloudConnectorAccount c
+              in snap.accounts[connectorId] ??
+                  const <CloudConnectorAccount>[]) {
+            if (_sameCloudIdentity(
+                  accountId: a.accountId,
+                  stableId: a.stableId,
+                  identities: a.identities,
+                  otherAccountId: c.accountId,
+                  otherStableId: c.stableId,
+                  otherIdentities: c.identities,
+                ) &&
+                (match == null || c.version > match.version)) {
+              match = c;
+            }
+          }
+          final bool dead = (snap.tombstones[connectorId] ??
+                  const <CloudConnectorTombstone>[])
+              .any((CloudConnectorTombstone t) =>
+                  (match == null || t.version > match.version) &&
+                  _sameCloudIdentity(
+                    accountId: a.accountId,
+                    stableId: a.stableId,
+                    identities: a.identities,
+                    otherAccountId: t.accountId,
+                    otherStableId: t.stableId,
+                    otherIdentities: t.identities,
+                  ));
+          if (match != null && !dead) {
+            final String fingerprint =
+                ConnectorCloudSync.fingerprintOf(key);
+            if (match.fingerprint == fingerprint) {
+              return (found: true, ok: true);
+            }
+            final String? baseline = a.cloudFingerprint;
+            if (baseline == null || match.fingerprint != baseline) {
+              return (found: true, ok: true);
+            }
+          }
         }
         final bool pushed = await cloud.pushAccount(
           connectorId: connectorId,
@@ -1669,7 +1788,8 @@ class ThirdPartyConnectorStore {
         // 补推意图: 补推成功才结算; 失败/密钥读空/条目
         // 暂不可见都保留意图, 裁决继续尊重 (B-REPUSH-R5)。
         final ({bool found, bool ok}) r = await repushIfReconnected(
-            connectorId, accountId, entryStableId, entryIdentities);
+            connectorId, accountId, entryStableId, entryIdentities,
+            guardRotation: true);
         if (r.found && r.ok) settled.add(entry);
         continue;
       }
@@ -1922,6 +2042,36 @@ class ThirdPartyConnectorStore {
               ),
         );
         if (deadByTombstone && repushEntry == null) {
+          // 判死前重读队列 (B-REPUSH-SAVE-R6 变体 b): 保存
+          // 落在刷队列之后、裁决之前且 push 失败登记的意图
+          // 不在 pending 快照里, 重读核到才不误杀刚重连的
+          // 本机密钥。
+          final List<Map<String, Object?>> fresh =
+              await _readPendingDeletes();
+          for (final Map<String, Object?> m in fresh) {
+            if (m['kind'] == 'repush' &&
+                m['connectorId'] == def.id &&
+                _sameCloudIdentity(
+                  accountId: a.accountId,
+                  stableId: a.stableId,
+                  identities: a.identities,
+                  otherAccountId: m['accountId'] as String,
+                  otherStableId: m['stableId'] is String
+                      ? m['stableId'] as String
+                      : null,
+                  otherIdentities:
+                      cleanThirdPartyIdentities(m['identities']),
+                )) {
+              repushEntry = m;
+              if (!pending.any((Map<String, Object?> p) =>
+                  _pendingEntryKey(p) == _pendingEntryKey(m))) {
+                pending.add(m);
+              }
+              break;
+            }
+          }
+        }
+        if (deadByTombstone && repushEntry == null) {
           await _secrets.delete(_accountKeyKey(def.id, a.accountId));
           if (a.accountId == 'legacy') await _clearLegacy(def);
           localChanged = true;
@@ -1933,6 +2083,19 @@ class ThirdPartyConnectorStore {
         if (key != null && key.isNotEmpty) {
           final String fingerprint = ConnectorCloudSync.fingerprintOf(key);
           if (repushEntry != null) {
+            // 补推分支套基线规则 (B-REPUSH-ROTATE-R6): 云端
+            // 已有非 dead 同身份凭据时不无条件 push, 否则
+            // 意图创建后他机轮换的密钥被本机已取代密钥回滚
+            // (已吊销密钥复活), baseline 为空同面。指纹相等
+            // 清意图; 本机轮换 (云==基线) 才推; 其余云端为
+            // 准清意图标降级, 基线不推进。match 为空或 dead
+            // 才自由 push (恢复/压墓碑)。
+            final String? repushBaseline = a.cloudFingerprint;
+            final bool cloudWins = !deadByTombstone &&
+                match != null &&
+                match.fingerprint != fingerprint &&
+                (repushBaseline == null ||
+                    match.fingerprint != repushBaseline);
             if (!deadByTombstone &&
                 match != null &&
                 match.fingerprint == fingerprint) {
@@ -1941,6 +2104,10 @@ class ThirdPartyConnectorStore {
               await _clearPendingRepush(repushEntry);
               pending.remove(repushEntry);
               syncedFingerprint = fingerprint;
+            } else if (cloudWins) {
+              await _clearPendingRepush(repushEntry);
+              pending.remove(repushEntry);
+              degraded = true;
             } else {
               final bool pushed = await _cloud?.pushAccount(
                     connectorId: def.id,
@@ -2584,6 +2751,18 @@ class ThirdPartyConnectorStore {
     // 保存即推 (B-SCOPE): 不等下次列表, 连接后立刻切 Hub/
     // 换设备云端也有。去重合并掉的条目写墓碑删云端孤儿
     // (B-RESURRECT P3), 不留幽灵账号。
+    if (_cloud == null && key.isNotEmpty) {
+      // 纯本机保存未推: 登记补推意图 (B-REPUSH-SAVE-R6),
+      // 日后启用云同步时裁决尊重显式保存, 不被他机墓碑
+      // 判死。生产构造恒有 cloud, 此路只护模式切换。
+      await _enqueuePendingRepush(
+        connectorId: def.id,
+        accountId: accountId,
+        label: account.accountLabel,
+        stableId: account.stableId,
+        identities: account.identities,
+      );
+    }
     if (_cloud != null) {
       if (key.isEmpty) {
         final bool done = await _cloud.removeAccount(
@@ -2633,6 +2812,24 @@ class ThirdPartyConnectorStore {
             );
           }
           await _writeAccounts(def, kept);
+          // 保存 push 成功清同身份旧补推意图, 目标已达成。
+          await _clearPendingRepushFor(
+            connectorId: def.id,
+            accountId: accountId,
+            stableId: account.stableId,
+            identities: account.identities,
+          );
+        } else {
+          // 保存 push 失败登记补推意图 (B-REPUSH-SAVE-R6):
+          // 离线重连 + 他机墓碑时下轮裁决尊重意图不判死,
+          // 恢复后补推收敛; 基线保留旧值不毒化。
+          await _enqueuePendingRepush(
+            connectorId: def.id,
+            accountId: accountId,
+            label: account.accountLabel,
+            stableId: account.stableId,
+            identities: account.identities,
+          );
         }
       }
       for (final String removedId in removedIds) {
