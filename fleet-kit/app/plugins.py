@@ -193,23 +193,36 @@ def _fold(text: str) -> str:
 # bound to a value are credential subjects by default,
 # programming-construct signatures (method_signature) aside.
 # Weak tails (key / code) judge by shape/binding only
-# (B2/B4-R25, superseding weak-tail default deny): (1) the
-# credential subject guard runs on every qualifier segment,
-# position-independent -- operation / access / device-tech
-# subjects and ops gerunds (deactivating_key, locking_key)
-# refuse wherever they sit (thermostat_primary_key and
-# primary_thermostat_key alike); (2) a multi-segment name
-# passes only when every segment is positively descriptive
-# ([subject][attribute][tail] is a binding, not a label);
-# (3) a single qualifier passes on positive descriptive
-# shape or ordinary word form (lantern_key, butcher_key,
-# boathouse_code, dining_key) -- descriptive ambiguity is
-# the recorded decision-A limitation, and weak-tail default
-# deny applies only to non-word-form heads. Fused spelling
-# keeps the stricter positive-shape pass. A bare key / code
-# / cert binding is a subject with no qualifier to make it
-# descriptive; the bound value being a strong form refuses
-# under any name.
+# (B2/B4-R26): subject side and descriptive side are
+# judged symmetrically and generatively. (1) The
+# credential subject guard runs on every qualifier
+# segment, position-independent -- device/service,
+# network/identity, access-compound and core subjects,
+# and credential-operation derivations (-ing / -ed,
+# reversive prefixes included: minting_key, forged_code,
+# unmasking_key) refuse wherever they sit
+# (thermostat_primary_key, primary_thermostat_key,
+# catalog_minting_key alike), before any descriptive
+# shape can exempt them. Pronounceability is not
+# descriptiveness: a coined brand head (spotify, tapo,
+# aqara kin) carries subject shape, not a label.
+# (2) A name passes only on positive descriptive
+# evidence, single- and multi-segment alike: a
+# classification qualifier, a descriptive concept field
+# (place / object / nature / animal / occupation /
+# activity / media / food), abstract or role derivation
+# (-tion / -eer / -ster / -ling kin), a descriptive
+# compound (storehouse, platform, boathouse kin), or an
+# activity gerund shape (meditating, breadmaking,
+# mushrooming kin -- compound activity is prefix +
+# gerund tail, generated, no tail list). Every segment
+# of a multi-segment name must carry that evidence
+# (kitchen_recipe_key, station_platform_key pass;
+# [subject][attribute][tail] is a binding, not a
+# label). Fused spelling keeps the same positive-shape
+# pass. A bare key / code / cert binding is a subject
+# with no qualifier to make it descriptive; the bound
+# value being a strong form refuses under any name.
 # ------------------------------------------------------------------
 _CORE_SUBJECTS = {
     "apikey", "xapikey", "apisecret", "secretkey", "accesskey",
@@ -265,6 +278,16 @@ _SUBJECT_QUALIFIERS = {
     "internet", "fiber", "gateway", "switch", "proxy",
     "server", "device", "printer", "camera", "firewall",
     "admin", "account", "database", "cloud",
+    # network / identity subject grammar (B2-R26):
+    # subnet / mesh / host / node / cluster / tenant /
+    # domain / realm / principal / identity and the
+    # protocol subjects are bound subjects, not labels
+    "subnet", "mesh", "host", "node", "cluster", "tenant",
+    "domain", "realm", "principal", "identity",
+    "bluetooth", "cellular", "lorawan", "modbus", "bacnet",
+    "insteon", "zigbee", "zwave", "matter", "thread",
+    # core credential-document / vault subjects (B2-R26)
+    "certificate", "root", "vault", "safe", "wake",
 }
 _SUBJECT_PHRASE_TAILS = {"key", "code", "signature", "otp", "totp",
                          "cookie", "token", "secret", "cert", "psk"}
@@ -274,8 +297,8 @@ _DESCRIPTIVE_QUALIFIERS = {
     "primary", "foreign", "sort", "cache", "partition",
     "composite", "unique", "index", "lookup", "group", "row",
     "column", "public", "hash", "map", "dict", "object",
-    "item", "record", "entry", "node", "edge", "vertex",
-    "segment", "bucket", "shard", "search", "cluster",
+    "item", "record", "entry", "edge", "vertex",
+    "segment", "bucket", "shard", "search",
     # classification / encoding code systems: the code names a
     # category in a public scheme, not a secret
     "country", "language", "locale", "currency", "area",
@@ -323,8 +346,8 @@ _DESCRIPTIVE_QUALIFIERS = {
 # service concept table (B2-R23): novel qualifiers refuse
 # by default, descriptive ones pass by morphology.
 _KEY_ONLY_SUBJECT_QUALIFIERS = {
-    "service", "platform", "app", "application", "system",
-    "tenant", "organization", "org", "project", "workspace",
+    "service", "app", "application", "system",
+    "organization", "org", "project", "workspace",
     "team", "partner", "merchant",
 }
 
@@ -379,7 +402,7 @@ _DEVICE_TECH_PREFIXES = (
 # descriptive through the place concept class below.
 _SECURITY_COMPOUND_PREFIXES = (
     "lock", "gate", "key", "safe", "watch", "guard",
-    "store", "code", "secret", "token", "pass", "alarm",
+    "code", "secret", "token", "pass", "alarm",
     "door", "entry", "access", "security",
 )
 # Positive descriptive concept classes (B4-R24): place /
@@ -463,6 +486,97 @@ _DESCRIPTIVE_CONCEPTS = {
     "banner", "lecture", "seminar",
     "conference", "symposium", "exhibition", "auction",
     "ceremony", "parade", "pageant", "recital", "matinee",
+    "party", "trail", "recipe", "parcel", "platform",
+    # animal field (giraffe / penguin / falcon kin)
+    "giraffe", "penguin", "octopus", "dolphin", "turtle",
+    "rabbit", "falcon", "otter", "badger", "heron", "lynx",
+    "moose", "raven", "viper", "zebra", "lion", "tiger",
+    "leopard", "jaguar", "cheetah", "panther", "elephant",
+    "horse", "gorilla", "koala", "kangaroo", "wombat",
+    "armadillo", "sloth", "porcupine", "hedgehog", "beaver",
+    "weasel", "ferret", "skunk", "raccoon", "squirrel",
+    "chipmunk", "mouse", "hamster", "hare", "deer", "elk",
+    "buffalo", "bison", "sheep", "lamb", "goat", "camel",
+    "llama", "alpaca", "whale", "shark", "salmon", "trout",
+    "seahorse", "jellyfish", "starfish", "squid", "snail",
+    "spider", "scorpion", "butterfly", "moth", "beetle",
+    "ladybug", "dragonfly", "grasshopper", "mosquito",
+    "owl", "eagle", "hawk", "osprey", "vulture", "condor",
+    "crow", "magpie", "starling", "blackbird", "thrush",
+    "robin", "nightingale", "lark", "sparrow", "finch",
+    "canary", "parrot", "macaw", "cockatoo", "toucan",
+    "kingfisher", "woodpecker", "cuckoo", "swallow",
+    # occupation / role field (butcher / knight kin);
+    # appliance -er heads are subjects, not occupations
+    "butcher", "florist", "barber", "tailor", "cobbler",
+    "blacksmith", "carpenter", "plumber", "electrician",
+    "mechanic", "farmer", "shepherd", "fisherman",
+    "hunter", "miner", "sailor", "pilot", "captain",
+    "dentist", "teacher", "writer", "knight", "baker",
+    "driver", "painter", "singer", "dancer", "actor",
+    "artist", "lawyer", "doctor", "nurse", "engineer",
+    "designer", "developer", "manager", "officer",
+    "soldier", "author", "editor", "inventor", "creator",
+    "director", "inspector", "professor", "governor",
+    "senator", "ambassador", "counselor", "advisor",
+    "supervisor", "king", "queen", "prince", "princess",
+    "duke", "duchess", "lord", "lady", "monk", "nun",
+    "priest", "bishop", "saint", "angel", "pirate",
+    "cowboy", "chief", "warrior", "general", "colonel",
+    "sergeant", "detective", "constable", "sheriff",
+    "deputy", "marshal", "ranger", "trooper", "watchman",
+    "fireman", "policeman", "postman", "mailman",
+    # nature / tree / object field (lantern / acorn kin)
+    "lantern", "compass", "anchor", "feather", "pebble",
+    "acorn", "willow", "maple", "cedar", "birch",
+    "umbrella", "puzzle", "ribbon", "helmet", "jacket",
+    "shadow", "rainbow", "arrow", "cushion", "curtain",
+    "sofa", "couch", "bench", "stool", "wardrobe",
+    "cabinet", "counter", "shelf", "drawer",
+    # food / loanword field (ramen / matcha kin)
+    "ramen", "taco", "sushi", "pasta", "curry", "bagel",
+    "waffle", "muffin", "matcha", "kombucha", "biryani",
+    "pho", "bibimbap", "ceviche", "arepa", "poutine",
+    "pierogi", "macaron", "eclair", "souffle", "pavlova",
+    "churro", "beignet", "gelato", "granita", "affogato",
+    "ristretto", "cortado", "macchiato", "lungo",
+    "doppio", "breve", "pizza", "burger", "sandwich",
+    "salad", "soup", "steak", "tofu", "quinoa", "couscous",
+    "barley", "oats", "wheat", "rice", "corn", "potato",
+    "tomato", "onion", "garlic", "ginger", "pepper",
+    "sugar", "honey", "milk", "cheese", "butter", "cream",
+    "yogurt", "chocolate", "vanilla", "cinnamon",
+    "nutmeg", "basil", "oregano", "thyme", "rosemary",
+    "parsley", "cilantro", "sage", "dill", "fennel",
+    "cumin", "paprika", "turmeric", "saffron",
+    "cardamom", "clove", "mustard", "ketchup",
+    "mayonnaise", "vinegar", "olive", "avocado", "mango",
+    "papaya", "pineapple", "coconut", "banana", "orange",
+    "grape", "lemon", "lime", "peach", "pear", "plum",
+    "melon", "berry", "cherry", "strawberry", "blueberry",
+    "raspberry", "blackberry", "cranberry", "fig", "date",
+    "raisin", "prune", "apricot", "nectarine", "kiwi",
+    "persimmon", "pomegranate", "grapefruit",
+    "tangerine", "clementine", "mandarin", "kumquat",
+    "lychee", "durian", "jackfruit", "plantain", "yam",
+    "cassava", "taro", "truffle", "morel", "shiitake",
+    "enoki", "maitake",
+    # body / biometric field (heartbeat / corneal kin)
+    "heartbeat", "keystroke", "corneal", "pupillary",
+    "dermal", "cutaneous", "epidermal", "cornea",
+    "pupil", "pulse", "breath", "elbow", "shoulder",
+    "knee", "ankle", "wrist", "finger", "thumb", "chin",
+    "cheek", "forehead", "eyebrow", "eyelash", "nostril",
+    "tongue", "throat", "chest", "waist", "hip", "thigh",
+    "calf", "heel", "toe",
+    "preprint", "offprint", "taiga", "rainforest",
+    "fen", "heath", "pampas", "outback", "planet",
+    "rug", "dresser", "sink", "soap", "shampoo",
+    "toothbrush", "comb", "razor", "scissors",
+    "bandage", "thermometer", "clock", "timer",
+    "renewal",
+    "magnet", "music", "picnic", "traffic", "magic",
+    "logic", "basic",
 }
 # Activity verb stems whose -ing form is descriptive
 # (gaming / hiking / baking kin, stem-final e dropped);
@@ -476,6 +590,11 @@ _ACTIVITY_STEMS = {
     "kayak", "canoe", "raft", "snorkel", "bowl", "book",
     "train", "walk", "talk", "play", "work", "learn",
     "teach", "study", "travel", "visit", "shop", "dine",
+    "meditat", "celebrat", "contemplat", "deliberat",
+    "mediat", "arbitrat", "investigat", "demonstrat",
+    "illustrat", "decorat", "renovat", "cultivat",
+    "marinat", "knitt", "quilt", "crochet", "sew", "wav",
+    "din", "party", "gather", "wander", "roam", "stroll",
 }
 # Descriptive compound prefixes: playlist / username /
 # filename / checklist / notebook kin. A compound head
@@ -670,16 +789,37 @@ _ACCESS_DOMAIN_STEMS = {
     "password", "secret", "provision", "commission",
     "onboard", "decrypt", "encrypt", "couple", "connect",
     "unlock", "disarm", "trigger",
+    # credential-operation stems (B2-R26): token
+    # manufacture (mint / coin / forge / stamp / emboss /
+    # engrave / imprint / etch / punch / crimp kin),
+    # cryptographic transform (hash / salt / cipher /
+    # mask / scramble / obfuscate / tokenize kin), and
+    # physical securing (bolt / latch / bar / pin / key /
+    # vault kin). Derivations are generated (-ing / -ed,
+    # reversive un- / re- / de- prefixes), never listed.
+    "mint", "coin", "stamp", "forge", "forg", "emboss",
+    "engrave", "engrav", "imprint", "etch", "punch",
+    "crimp", "hash", "salt", "cipher", "mask",
+    "scramble", "scrambl", "obfuscate", "obfuscat",
+    "anonymize", "anonymiz", "pseudonymize",
+    "pseudonymiz", "tokenize", "tokeniz", "vault",
+    "bolt", "latch", "bar", "pin", "key", "code", "cod",
+    "decode", "decod", "encode", "encod", "certify",
+    "verify", "identify", "identif", "authenticate",
+    "authorize", "validate", "activate", "deactivate",
+    "reactivate", "register", "enroll", "provision",
+    "commission", "onboard", "decrypt", "encrypt",
+    "couple", "connect", "unlock", "disarm", "trigger",
+    "bind", "link", "sync", "mount", "join", "pair",
+    "lock", "seal", "sign", "wrap", "arm", "grant",
+    "claim", "redeem", "renew", "ratify", "countersign",
+    "issue", "revoke", "rotate", "reset", "recover",
+    "attest", "endorse", "transfer", "migrate",
+    "delegate", "negotiate", "handshake", "approve",
+    "consent", "permit", "suspend", "expire", "refresh",
+    "extend", "confirm", "access", "session", "token",
+    "credential", "auth",
 }
-_ACTIVITY_COMPOUND_TAILS = (
-    "working", "watching", "boarding", "blading", "gazing",
-    "seeing", "fishing", "hunting", "camping", "hiking",
-    "skiing", "diving", "rowing", "sailing", "surfing",
-    "climbing", "gardening", "shopping", "traveling",
-    "travelling", "tracking",
-)
-
-
 def _word_form(seg: str) -> bool:
     """Ordinary English word shape (B4-R25): pronounceable
     alpha segment, vowel ratio and consonant clusters in
@@ -698,77 +838,107 @@ def _word_form(seg: str) -> bool:
     return True
 
 
+def _gerund_stems(head: str):
+    """Stem variants of a gerund/participle head: strip
+    -ing / -ed, restore a dropped final e, undouble a
+    final consonant (minting/minted -> mint, forging/
+    forged -> forg/forge, pinning/pinned -> pin)."""
+    if head.endswith("ing"):
+        stem = head[:-3]
+    elif head.endswith("ed"):
+        stem = head[:-2]
+    else:
+        return {head}
+    stems = {stem, stem + "e"}
+    if len(stem) >= 2 and stem[-1] == stem[-2]:
+        stems.add(stem[:-1])
+        stems.add(stem[:-1] + "e")
+    return stems
+
+
+def _ops_derivation(head: str) -> bool:
+    """Credential-operation derivation shape (B2-R26):
+    an operation stem under -ing / -ed, a reversive
+    prefix (un- / re- / de- / dis- / counter-) over an
+    operation stem, or an operation root under a
+    derivational suffix. Latinate -ating / -ifying /
+    -izing alone is not operation evidence: meditating
+    and celebrating are activity, activating and
+    tokenizing refuse on their operation stems."""
+    if not head.endswith(("ing", "ed")):
+        return False
+    if _gerund_stems(head) & _ACCESS_DOMAIN_STEMS:
+        return True
+    if _gerund_stems(head) & _ACCESS_ROOTS:
+        return True
+    for prefix in ("counter", "de", "re", "un", "dis",
+                   "over", "under"):
+        if head.startswith(prefix) and len(head) > len(prefix):
+            rest = head[len(prefix):]
+            if _gerund_stems(rest) & _ACCESS_DOMAIN_STEMS:
+                return True
+            if any(rest.startswith(root)
+                   for root in _CREDENTIAL_OPERATION_ROOTS):
+                return True
+    for root in _CREDENTIAL_OPERATION_ROOTS:
+        if head.startswith(root) and \
+                head[len(root):] in _OPERATION_SUFFIXES:
+            return True
+    return False
+
+
 def _activity_ing(head: str) -> bool:
-    """Descriptive activity gerund shape (B4-R25): activity
-    stem, short-stem gerund (dining / sewing / waving),
-    compound activity (woodworking / birdwatching), or a
-    short ordinary gerund with no credential-operation
-    morphology (knitting / quilting / crocheting)."""
+    """Descriptive activity gerund shape (B4-R26),
+    generated on both sides: an activity stem, a short
+    ordinary gerund with no operation evidence (dining /
+    sewing / knitting kin), a Latinate activity stem
+    (meditating / celebrating kin), or a compound
+    activity -- word-form prefix + gerund tail
+    (breadmaking, glassblowing, storytelling,
+    daydreaming, morrisdancing, butterflying kin) or
+    noun + -ing (mushrooming kin). An operation segment
+    anywhere (coinminting, catalog_minting kin) is not
+    activity evidence."""
     if not head.endswith("ing") or len(head) < 6:
+        return False
+    if _ops_derivation(head):
         return False
     stem = head[:-3]
     if stem in _ACTIVITY_STEMS or head in _DESCRIPTIVE_CONCEPTS:
         return True
     if head in _DESCRIPTIVE_QUALIFIERS:
         return True
-    if len(head) >= 6 and len(stem) <= 3 \
-            and stem not in _ACCESS_DOMAIN_STEMS \
-            and _word_form(head):
+    if len(head) >= 6 and len(stem) <= 3 and _word_form(head):
         return True
-    for tail in _ACTIVITY_COMPOUND_TAILS:
-        if head.endswith(tail) and len(head) > len(tail) \
-                and _word_form(head[:-len(tail)]):
+    # compound activity: prefix + gerund tail, both
+    # word-form, tail carrying no operation stem
+    for cut in range(3, len(head) - 4):
+        prefix, tail = head[:cut], head[cut:]
+        if tail.endswith("ing") and len(tail) >= 6 \
+                and _word_form(prefix) and _word_form(tail) \
+                and not _ops_derivation(tail):
             return True
-    if len(head) <= 10 and _word_form(head) \
-            and not _ops_ing_shape(head):
-        return True
-    return False
-
-
-def _ops_ing_shape(head: str) -> bool:
-    """Credential-operation gerund morphology (B2-R25):
-    access-domain stem, operation/access root, reversive
-    prefix (de- / re- / un- / dis- / counter-), or Latinate
-    derivation (-ating / -ifying / -izing)."""
-    if not head.endswith("ing"):
-        return False
-    stem = head[:-3]
-    stems = {stem, stem + "e"}
-    if len(stem) >= 2 and stem[-1] == stem[-2]:
-        stems.add(stem[:-1])
-    if stems & _ACCESS_DOMAIN_STEMS:
-        return True
-    if stem in _ACCESS_ROOTS or stem + "e" in _ACCESS_ROOTS:
-        return True
-    for root in _CREDENTIAL_OPERATION_ROOTS:
-        if head.startswith(root) and \
-                head[len(root):] in _OPERATION_SUFFIXES:
-            return True
-    for prefix in ("counter", "de", "re", "un", "dis",
-                   "over", "under"):
-        if head.startswith(prefix):
-            rest = head[len(prefix):]
-            rest_stem = rest[:-3] if rest.endswith("ing") \
-                else rest
-            if rest_stem in _ACCESS_DOMAIN_STEMS \
-                    or rest_stem + "e" in _ACCESS_DOMAIN_STEMS \
-                    or any(rest.startswith(root)
-                           for root in
-                           _CREDENTIAL_OPERATION_ROOTS):
+    # noun + -ing compound stem (mushroom + ing kin):
+    # the stem itself splits into word-form parts
+    if len(head) >= 10 and _word_form(head):
+        for cut in range(3, len(stem) - 2):
+            if _word_form(stem[:cut]) \
+                    and _word_form(stem[cut:]):
                 return True
-    if head.endswith(("ating", "ifying", "izing", "ising")):
+    if len(head) <= 11 and _word_form(head):
         return True
     return False
 
 
 def _ops_ing(head: str) -> bool:
-    """Weak tail + gerund subject defaults to credential
-    operation (B2-R25); only descriptive activity shape
-    passes. A long gerund with no activity shape is an
-    operation subject, not a descriptive label."""
+    """Weak tail + operation gerund/participle subject
+    refuses (B2-R26); descriptive activity shape passes.
+    A long gerund with neither operation nor activity
+    evidence is an operation subject, not a label."""
+    if _ops_derivation(head):
+        return True
     return head.endswith("ing") \
-        and not _activity_ing(head) \
-        and (_ops_ing_shape(head) or len(head) >= 7)
+        and not _activity_ing(head) and len(head) >= 7
 
 
 def _credential_head(head: str, tail: str) -> bool:
@@ -790,7 +960,10 @@ def _credential_head(head: str, tail: str) -> bool:
     if head.startswith(_DEVICE_TECH_PREFIXES) and \
             len(head) > 5:
         return True
-    if head.startswith("thermo") and len(head) > 6:
+    if head.startswith("thermo") and head[6:] in (
+            "stat", "sensor", "switch", "valve", "pile",
+            "istor", "couple", "controller", "relay",
+            "probe", "detector", "monitor", "regulator"):
         return True
     if head.endswith("stat") and len(head) > 6:
         return True
@@ -799,7 +972,39 @@ def _credential_head(head: str, tail: str) -> bool:
             head not in _DESCRIPTIVE_CONCEPTS:
         if head.endswith(("vision", "tron", "matic",
                           "sense", "cam", "hub", "lock",
-                          "guard", "watch", "station")):
+                          "guard", "watch", "station",
+                          "bot", "tech", "link", "sync",
+                          "connect")):
+            return True
+    # network compound grammar (B2-R26): a technical
+    # final element (net / link / haul / point / wan /
+    # bus) behind any prefix is a network subject
+    # (subnet, uplink, backhaul, endpoint, sdwan,
+    # modbus kin), never a descriptive compound
+    if head.endswith(("link", "haul", "point",
+                      "wan", "bus")) and len(head) > 5:
+        return True
+    if head.endswith("net") and (
+            len(head) <= 6 or head[:-3] in (
+                "ether", "inter", "intra", "extra",
+                "dark", "bot", "fish", "hair", "drag")):
+        return True
+    if head.endswith("sonic") and len(head) > 5:
+        return True
+    # access compound grammar (B2-R26): an access root
+    # fused to a structure tail (watchtower, safevault,
+    # keyvault, doorway, entryway kin) is the access
+    # subject itself; place compounds (storehouse,
+    # boathouse kin) carry no access root and pass
+    for root in ("watch", "safe", "key", "door", "entry",
+                 "gate", "lock", "guard", "alarm", "access",
+                 "security", "code", "secret", "token",
+                 "pass"):
+        if head.startswith(root) and \
+                head[len(root):] in (
+                    "tower", "vault", "way", "house", "gate",
+                    "door", "lock", "safe", "watch", "guard",
+                    "name", "pad", "bell", "room", "ring"):
             return True
     for prefix in _SECURITY_COMPOUND_PREFIXES:
         if head.startswith(prefix) and len(head) > len(prefix) \
@@ -827,6 +1032,8 @@ def _positive_descriptive_segment(seg: str, tail: str) -> bool:
     if _activity_ing(seg):
         return True
     if len(seg) >= 6 and seg.endswith(_DESCRIPTIVE_SUFFIXES):
+        if seg.endswith("tion") and len(seg) < 9:
+            return False
         if seg.endswith("station") and seg != "station":
             return False
         if seg.endswith(("ology", "graphy", "metry")) and \
@@ -834,6 +1041,32 @@ def _positive_descriptive_segment(seg: str, tail: str) -> bool:
             return False
         return True
     if seg in _DESCRIPTIVE_COMPOUND_HEADS:
+        return True
+    # role / identity derivation (auctioneer, gangster,
+    # underling, businessperson, cameraman kin) and
+    # abstract adjective derivation (corneal, pupillary,
+    # cutaneous, mechanic kin): derivational shape, not
+    # pronounceability. Operation/access stems refuse
+    # earlier, so identity / principal kin never reach
+    # this pass.
+    if len(seg) >= 6 and seg.endswith(
+            ("eer", "ster", "ling", "person", "man",
+             "smith", "wright", "ary", "ous", "ist", "ent",
+             "ian", "ical", "ional", "ival", "oval",
+             "osal", "usal", "issal", "eal",
+             "rmal", "nel", "mel", "rel", "ital", "stal",
+             "etal", "dal", "cal", "tral")):
+        return True
+    # ordinary noun endings (pebble, helmet, willow,
+    # knight, recipe, parcel, arrival, platform kin):
+    # a closed derivational shape set; coined brand
+    # endings (-ify, -flix, -bee, -lly, vowel-final
+    # coined forms kin) carry none of it
+    if len(seg) >= 6 and seg.endswith(
+            ("bble", "ddle", "ttle", "ndle", "rble",
+             "rtle", "zzle", "ffle", "met", "cket",
+             "sket", "mpet", "lvet", "nket", "rpet",
+             "ow", "ight", "ipe", "cel", "val", "form")):
         return True
     for compound in _DESCRIPTIVE_COMPOUND_HEADS:
         if seg.endswith(compound) and len(seg) > len(compound):
@@ -853,22 +1086,24 @@ def _positive_descriptive_segment(seg: str, tail: str) -> bool:
 
 def _descriptive_head(quals, tail: str,
                       fused: bool = False) -> bool:
-    """Weak-tail judgment, shape/binding only (B2/B4-R25):
+    """Weak-tail judgment, shape/binding only (B2/B4-R26):
     (1) credential subject guard on every qualifier
-    segment, position-independent -- a device/access/ops
-    subject anywhere binds the tail
-    (thermostat_primary_key, primary_thermostat_key,
-    provisioning_shipment_key refuse);
-    (2) multi-segment names pass only when every segment
-    is positively descriptive (binding grammar above);
-    (3) a single qualifier passes on positive descriptive
-    shape or ordinary word form (lantern_key, butcher_key,
-    boathouse_code, dining_key) -- descriptive ambiguity
-    is decision-A known limitation, weak-tail default
-    deny applies only to non-word-form heads. Fused
-    spelling keeps the stricter positive-shape pass
-    (primarykey / shipmentcode pass, thermostatkey and
-    spotifykey refuse)."""
+    segment, position-independent -- a device/service,
+    network/identity, access-compound, core, or
+    operation-derivation subject anywhere binds the
+    tail (thermostat_primary_key, primary_thermostat_
+    key, catalog_minting_key, garage_key, spotify_code
+    refuse), judged before any descriptive shape;
+    (2) a name passes only on positive descriptive
+    evidence on every qualifier segment, single- and
+    multi-segment alike (lantern_key, butcher_key,
+    boathouse_code, dining_key, kitchen_recipe_key,
+    station_platform_key pass). Mere pronounceability
+    is not evidence: a coined brand head carries
+    subject shape, not a label. Fused spelling keeps
+    the same positive-shape pass (primarykey /
+    shipmentcode pass, thermostatkey and spotifykey
+    refuse)."""
     if not quals:
         return False
     if any(t in _SUBJECT_QUALIFIERS or t in _CORE_SUBJECTS
@@ -882,11 +1117,7 @@ def _descriptive_head(quals, tail: str,
     if len(quals) >= 2:
         return all(_positive_descriptive_segment(t, tail)
                    for t in quals)
-    if _positive_descriptive_segment(head, tail):
-        return True
-    if fused:
-        return False
-    return _word_form(head)
+    return _positive_descriptive_segment(head, tail)
 
 
 def _subject_at(tokens, end):

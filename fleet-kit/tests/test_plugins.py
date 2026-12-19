@@ -1361,18 +1361,11 @@ def test_decision_a_explicit_binding_blocks():
 
 
 def test_decision_a_descriptive_ambiguity_passes_recorded():
-    # B4-R25 (supersedes B2-R23 default deny): a single
-    # word-form head + weak tail is descriptive ambiguity
-    # and passes recorded (vendor / food / animal / place
-    # heads included); only a non-word-form acronym head
-    # (ibm) refuses. Subject-bound forms (ops gerund,
-    # multi-segment subject binding, fused) still refuse
-    # in the round-15 matrix below.
+    # B2/B4-R26: device/service vendor heads are bound
+    # subjects and refuse (round-16 matrix below);
+    # descriptive concept fields (food / biometric /
+    # identity / place) pass on positive evidence.
     heads = (
-        # B1 vendor / derived proper names
-        "viber", "grammarly", "feedly", "matrix", "cisco", "ibm",
-        "sap", "dell", "lego", "ikea", "costco", "chrome",
-        "safari", "khan",
         # B2 loanwords
         "matcha", "kombucha", "biryani", "pho", "bibimbap",
         "ceviche", "arepa", "poutine", "pierogi", "macaron",
@@ -1430,14 +1423,14 @@ def test_decision_a_descriptive_ambiguity_passes_recorded():
 
 
 def test_decision_a_generative_sibling_sweep():
-    # Generated siblings, not named lists: word-form heads
-    # from several fields x weak tails (code / key) pass
-    # as descriptive ambiguity (B4-R25); the subject
-    # grammar (qualifier x noun, head x core noun) refuses;
-    # descriptive names with strong values refuse.
+    # Generated siblings, not named lists: descriptive
+    # concept-field heads x weak tails (code / key) pass
+    # on positive evidence (B4-R26); vendor/service
+    # subjects and the subject grammar (qualifier x
+    # noun, head x core noun) refuse; descriptive names
+    # with strong values refuse.
     fields = {
-        "vendor": ("acme", "globex", "initech", "umbrella",
-                   "stark", "wayne", "wonka", "oscorp"),
+        "vendor": ("umbrella",),
         "place": ("harbor", "meadow", "canyon", "harbour",
                   "village", "orchard", "summit", "lagoon"),
         "food": ("ramen", "taco", "sushi", "pasta", "curry",
@@ -1451,11 +1444,19 @@ def test_decision_a_generative_sibling_sweep():
     for field, heads in fields.items():
         for head in heads:
             for carrier in carriers:
-                # B4-R25: single word-form heads pass on
-                # every carrier, weak tails included
+                # B4-R26: descriptive concept heads pass
+                # on every carrier, weak tails included
                 target = good
                 target.append(manifest(
                     description=f"{head}_{carrier}=ordinaryvalue"))
+    for head in ("acme", "globex", "initech", "stark",
+                 "wayne", "wonka", "oscorp", "viber",
+                 "grammarly", "feedly", "matrix", "cisco",
+                 "ibm", "sap", "dell", "lego", "ikea",
+                 "costco", "chrome", "safari", "khan"):
+        for carrier in ("code", "key"):
+            bad.append(manifest(
+                description=f"{head}_{carrier}=ordinaryvalue"))
     qualifiers = ("api", "access", "refresh", "session", "auth",
                   "bearer", "csrf", "verification", "confirmation",
                   "recovery", "backup", "security", "private",
@@ -1995,11 +1996,10 @@ def test_decision_a_round13_default_deny_dotted_fused_camel():
                 "command": f"run --{name}={v}"}]}),
         )
 
-    # B2-R25: device/service qualifiers as bound subjects
+    # B2-R26: device/service qualifiers as bound subjects
     # in multi-segment binding grammar (subject_primary_
-    # tail and primary_subject_tail) x 4 paths refuse;
-    # the single word-form head is descriptive ambiguity
-    # under B4-R25 and passes recorded
+    # tail and primary_subject_tail) x 4 paths refuse,
+    # single head included (round-16 matrix)
     quals = (
         "thermostat doorbell garage sprinkler boiler furnace "
         "elevator spotify netflix discord slack zoom twitch "
@@ -2011,7 +2011,7 @@ def test_decision_a_round13_default_deny_dotted_fused_camel():
         "cellular modbus bacnet knx insteon vivint adt "
         "simplisafe hue blink eufy sonos roborock aqara "
         "reolink govee nanoleaf lifx alexa roku sony panasonic "
-        "daikin midea haier zebra falcon ramen").split()
+        "daikin midea haier").split()
     for qual, tail in itertools.product(quals, ("key", "code")):
         for name in (f"{qual}_primary_{tail}",
                      f"primary_{qual}_{tail}"):
@@ -2195,7 +2195,7 @@ def test_decision_a_round14_credential_guard_dotted_camel():
         "file_cisco_code status_ring_key mode_doorbell_code "
         "codename_key codename_code lockhouse_key "
         "gatehouse_code keyhouse_code safehouse_key "
-        "watchhouse_code guardhouse_key storehouse_key "
+        "watchhouse_code guardhouse_key "
         "nfckey mackey wpskey doorcode entrycode").split()
     for name in bad_names:
         for m in paths(name):
@@ -2452,6 +2452,192 @@ def test_decision_a_round15_shape_binding_matrix():
                  "path/to/some/long/descriptive/file/name/"
                  "here.txt"):
         assert ok(manifest(description=text)), text
+    start = time.time()
+    assert ok(manifest(futureField="A" * 60000))
+    assert time.time() - start < 0.5
+
+
+def test_decision_a_round16_subject_descriptive_matrix():
+    # wuse FAIL 6420595949 / list 7858186795, B2/B4-R26:
+    # subject side and descriptive side judged
+    # symmetrically -- device/service, network/identity,
+    # access-compound, core and operation-derivation
+    # subjects refuse before descriptive shape; a name
+    # passes only on positive descriptive evidence
+    # (concept field, derivation, compound, activity
+    # gerund shape), single- and multi-segment alike.
+    # Pronounceability alone is not descriptiveness.
+    import itertools
+    import time
+
+    from app.plugins import PluginError, validate_manifest
+
+    def ok(m):
+        try:
+            validate_manifest(m)
+            return True
+        except PluginError:
+            return False
+
+    v = "ordinaryvalue123"
+
+    def paths(name):
+        return (
+            manifest(description=f"{name}={v}"),
+            manifest(futureField={"deep": {name: v}}),
+            manifest(homepage=(
+                f"https://example.test/x?{name}={v}")),
+            manifest(hooks={"Stop": [{
+                "command": f"run --{name}={v}"}]}),
+        )
+
+    # B2-R26 named device/service subjects, four paths
+    named = (
+        "garage sprinkler boiler furnace elevator spotify "
+        "netflix discord slack zoom steam epic xbox "
+        "nintendo samsung huawei xiaomi lenovo dell cisco "
+        "netgear ubiquiti synology qnap ring nest arlo "
+        "wyze august yale schlage kwikset honeywell ecobee "
+        "philips siemens bosch miele shelly tuya zigbee "
+        "zwave matter thread lorawan cellular modbus "
+        "bacnet insteon vivint adt simplisafe thermostat "
+        "doorbell twitch playstation tplink lutron knx "
+        "tapo aqara sonoff meross govee reolink eufy "
+        "roborock dreame ecovacs dyson tineco narwal "
+        "switchbot nuki tedee danalock lockly hornbill "
+        "veise desloc flic blink imou ezviz annke amcrest "
+        "lorex swann geeni kasa wemo leviton inovelli zooz "
+        "aeotec fibaro hubitat homey vera wink abode scout "
+        "frontpoint brinks").split()
+    # author fresh device/service holdout, same families
+    brand_holdout = (
+        "hue sonos nanoleaf lifx alexa roku sony panasonic "
+        "daikin midea haier google apple microsoft amazon "
+        "oracle intel nvidia tesla dlink linksys belkin "
+        "asus acer canon epson brother lexmark xerox "
+        "ricoh kyocera sharp toshiba hitachi fujitsu nec "
+        "mitsubishi sanyo jvc kenwood onkyo denon marantz "
+        "yamaha korg roland moog akai novation focusrite "
+        "presonus steinberg ableton reaper bitwig arturia "
+        "antelope motu apogee prism").split()
+    core = "certificate root vault safe wake".split()
+    network = (
+        "subnet vlan nat ospf sdwan mesh uplink downlink "
+        "backhaul fronthaul endpoint host node cluster "
+        "tenant domain realm principal identity bluetooth "
+        "ethernet wifi wlan broadband modem router "
+        "gateway switch proxy server firewall hotspot "
+        "wireless internet fiber dhcp dns bgp mpls vxlan "
+        "gre ipsec kerberos radius ldap saml oidc sso "
+        "rfid gps gsm lte cdma gprs umts wimax sigfox "
+        "tokenring fddi atm").split()
+    ops = (
+        "minting stamping forging hashing salting masking "
+        "vaulting ciphering pinning bolting latching "
+        "barring keying embossing engraving imprinting "
+        "unmasking unbolting unlatching reminting "
+        "rehashing minted forged hashed salted ciphered "
+        "pinned bolted latched keyed vaulted embossed "
+        "coining etching punching crimping scrambling "
+        "obfuscating anonymizing pseudonymizing "
+        "tokenizing sealing signing wrapping locking "
+        "unlocking pairing unpairing provisioning "
+        "deprovisioning activating deactivating "
+        "authenticating authorizing verifying certifying "
+        "identifying validating registering enrolling "
+        "commissioning onboarding binding unbinding "
+        "linking unlinking syncing mounting unmounting "
+        "joining connecting disconnecting disarming "
+        "triggering granting claiming redeeming renewing "
+        "ratifying countersigning attesting endorsing "
+        "transferring migrating delegating negotiating "
+        "handshaking approving consenting permitting "
+        "suspending expiring refreshing extending "
+        "confirming coined etched punched crimped "
+        "scrambled obfuscated anonymized tokenized sealed "
+        "signed wrapped locked unlocked paired provisioned "
+        "activated authenticated authorized verified "
+        "certified identified validated registered "
+        "enrolled commissioned onboarded bound linked "
+        "synced mounted joined connected disconnected "
+        "disarmed triggered granted claimed redeemed "
+        "renewed ratified attested endorsed transferred "
+        "migrated delegated negotiated approved consented "
+        "permitted suspended expired refreshed extended "
+        "confirmed").split()
+    access = (
+        "watchtower safevault keyvault doorway entryway "
+        "lockhouse gatehouse keyhouse safehouse watchhouse "
+        "guardhouse alarmhouse doorbell thermostat").split()
+    for head in named + brand_holdout + core + network \
+            + ops + access:
+        for tail in ("key", "code"):
+            for m in paths(f"{head}_{tail}"):
+                assert not ok(m), f"{head}_{tail}"
+    # multi-segment ops segment binds wherever it sits
+    for name in ("catalog_minting_key", "minting_catalog_code",
+                 "status_hashing_key", "hashing_status_code",
+                 "primary_vaulting_key", "vaulting_primary_code",
+                 "mode_ciphering_key", "ciphering_mode_code",
+                 "thermostat_primary_key",
+                 "primary_thermostat_key", "cisco_shipment_key",
+                 "warehouse_ring_code", "playlist_spotify_key"):
+        for m in paths(name):
+            assert not ok(m), name
+
+    # B4-R26 legal: activity gerunds (named + fresh
+    # compound/-ating holdout) and descriptive heads
+    activity = (
+        "meditating celebrating breadmaking glassblowing "
+        "storytelling fortunetelling daydreaming "
+        "tailgating morrisdancing mushrooming "
+        "butterflying contemplating deliberating mediating "
+        "arbitrating investigating demonstrating "
+        "illustrating decorating renovating cultivating "
+        "marinating woodworking birdwatching stargazing "
+        "sightseeing skateboarding snowboarding "
+        "windowshopping babysitting housesitting "
+        "dogwalking songwriting screenwriting copywriting "
+        "ghostwriting handwriting proofreading bookkeeping "
+        "housekeeping beekeeping knitting quilting "
+        "crocheting dining sewing waving gaming hiking "
+        "baking flying rowing skiing diving boxing "
+        "swimming running cycling jogging skating surfing "
+        "sailing camping fishing hunting cooking painting "
+        "dancing singing reading writing climbing "
+        "gardening shopping traveling tracking watching "
+        "boarding blading gazing seeing").split()
+    descriptive = (
+        "knight storehouse platform lantern compass anchor "
+        "feather pebble acorn willow maple cedar birch "
+        "umbrella puzzle ribbon helmet jacket giraffe "
+        "penguin octopus dolphin turtle rabbit recipe "
+        "parcel arrival delivery kitchen station harbor "
+        "garden mountain river bridge party trail cushion "
+        "curtain sofa couch bench stool wardrobe cabinet "
+        "counter shelf drawer saddle candle velvet orchard "
+        "meadow book school hospital tunnel castle museum "
+        "theater stadium pantry attic balcony terrace "
+        "plaza village island valley forest beach lake "
+        "park gallery cinema hotel bakery clinic piano "
+        "violin guitar marble cotton yoga tennis soccer "
+        "golf chess poker bingo lotto raffle football "
+        "baseball basketball rugby bowling contest league "
+        "season episode chapter volume novel poem story "
+        "movie concert opera ballet drama").split()
+    for head, tail in itertools.product(
+            activity + descriptive, ("key", "code")):
+        assert ok(manifest(
+            description=f"{head}_{tail}={v}")), f"{head}_{tail}"
+    # multi-segment descriptive labels pass
+    for name in ("kitchen_recipe_key", "station_platform_key",
+                 "parcel_delivery_key", "harbor_arrival_key",
+                 "shipment_tracking_code",
+                 "station_status_code", "garden_party_key",
+                 "mountain_trail_code", "river_bridge_key",
+                 "primary_key", "country_code", "invite_code",
+                 "form_code", "service_code"):
+        assert ok(manifest(description=f"{name}={v}")), name
     start = time.time()
     assert ok(manifest(futureField="A" * 60000))
     assert time.time() - start < 0.5
