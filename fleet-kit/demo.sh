@@ -33,7 +33,7 @@ if [[ "${FLEET_SKIP_PIP:-0}" != "1" ]]; then
 fi
 
 HUB_LOG="${ROOT}/.demo-hub.log"
-python3 -m uvicorn app.main:app --host 127.0.0.1 --port "$PORT" >"$HUB_LOG" 2>&1 &
+python3 -m uvicorn app.main:app --host 127.0.0.1 --port "$PORT" --timeout-keep-alive 75 >"$HUB_LOG" 2>&1 &
 HUB_PID=$!
 cleanup() { kill "$HUB_PID" 2>/dev/null || true; }
 trap cleanup EXIT

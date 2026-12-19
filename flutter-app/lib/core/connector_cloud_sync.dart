@@ -1,39 +1,135 @@
 import 'dart:convert';
 
-import 'api_client.dart';
+import 'package:crypto/crypto.dart';
 
-/// 连接器凭据云端同步 (用户 2026-12-19 定: 连接器/密钥/文件全走云)。
+import 'api_client.dart';
+import 'models.dart';
+
+/// 连接器凭据云端同步 (用户 2026-12-19 定: 连接器/密钥/文件全走云,
+/// 公测所有用户数据全上云)。
 ///
-/// 云端为准: 凭据写进 Hub 密钥库 (AES-256-GCM, 见
-/// fleet-kit/app/secret_vault.py), 名字 connector.<连接器id>.<账号id>,
-/// 值 JSON {key,label,at,baseUrl}。本机安全存储只作缓存, 切 Hub
-/// 地址/换设备时靠云端名字清单恢复已连接状态; 密钥原文 Hub 不回
-/// 管理端, 队员 agent 经授权从密钥库读。
-/// 全部 best-effort: 云端不可达不挡本机连接, 失败静默 (不记值)。
+/// 规范化层 (wuse attempt1 FAIL 返工, 唯一裁决处):
+/// - 名字 connector.<转义连接器id>.<转义账号id>, 墓碑
+///   connector-tombstone.<转义连接器id>.<转义账号id>。生成/解析
+///   同一对转义函数, 点号 id 安全往返, 不重复补推。
+/// - 值 JSON {key,label,stable_id,identities,connected_at,
+///   base_url,version,fingerprint}。version = 保存时刻毫秒,
+///   fingerprint = 密钥 sha256。元数据经 Hub 详情接口回显
+///   (secret_vault NON_SENSITIVE_FIELDS), key 永不回管理端。
+/// - 合并裁决键: 身份 (accountId/stableId/identities 任一命中)
+///   + version。墓碑 version >= 本机版本时删除传播不可复活;
+///   指纹不同且本机版本不落后时才补推 (轮换)。
+/// - 云端读失败与真空分开: 失败快照 ok=false, 调用方不补推,
+///   退避熔断, 宕机不放大请求。
+/// 全部 best-effort: 云端不可达不挡本机连接, 不记密钥值。
 class ConnectorCloudSync {
-  ConnectorCloudSync(this._api);
+  ConnectorCloudSync(this._api, {DateTime Function()? now})
+    : _now = now ?? DateTime.now;
 
   final ApiClient _api;
+  final DateTime Function() _now;
 
-  static String secretName(String connectorId, String accountId) =>
-      'connector.$connectorId.$accountId';
+  int _failures = 0;
+  DateTime? _nextRetryAt;
 
-  static ({String connectorId, String accountId})? parseSecretName(
-    String name,
-  ) {
-    final List<String> parts = name.split('.');
-    if (parts.length != 3 || parts.first != 'connector') return null;
-    if (parts[1].isEmpty || parts[2].isEmpty) return null;
-    return (connectorId: parts[1], accountId: parts[2]);
+  static const String _prefix = 'connector';
+  static const String _tombstonePrefix = 'connector-tombstone';
+
+  /// 段转义: '_' -> '__', '.' -> '_d', 其余非 [A-Za-z0-9-] 字符
+  /// -> '_u<hex>_'。结果只含密钥名合法字符且不含点号分隔符。
+  static String escapeSegment(String raw) {
+    final StringBuffer out = StringBuffer();
+    for (final int unit in raw.codeUnits) {
+      final String ch = String.fromCharCode(unit);
+      if (ch == '_') {
+        out.write('__');
+      } else if (ch == '.') {
+        out.write('_d');
+      } else if (RegExp(r'^[A-Za-z0-9-]$').hasMatch(ch)) {
+        out.write(ch);
+      } else {
+        out.write('_u${unit.toRadixString(16)}_');
+      }
+    }
+    return out.toString();
   }
 
+  static String? unescapeSegment(String escaped) {
+    final StringBuffer out = StringBuffer();
+    int i = 0;
+    while (i < escaped.length) {
+      final String ch = escaped[i];
+      if (ch != '_') {
+        out.write(ch);
+        i++;
+        continue;
+      }
+      if (i + 1 >= escaped.length) return null;
+      final String next = escaped[i + 1];
+      if (next == '_') {
+        out.write('_');
+        i += 2;
+      } else if (next == 'd') {
+        out.write('.');
+        i += 2;
+      } else if (next == 'u') {
+        final int end = escaped.indexOf('_', i + 2);
+        if (end < 0) return null;
+        final int? unit = int.tryParse(
+          escaped.substring(i + 2, end),
+          radix: 16,
+        );
+        if (unit == null) return null;
+        out.writeCharCode(unit);
+        i = end + 1;
+      } else {
+        return null;
+      }
+    }
+    final String value = out.toString();
+    return value.isEmpty ? null : value;
+  }
+
+  static String secretName(String connectorId, String accountId) =>
+      '$_prefix.${escapeSegment(connectorId)}.${escapeSegment(accountId)}';
+
+  static String tombstoneName(String connectorId, String accountId) =>
+      '$_tombstonePrefix.${escapeSegment(connectorId)}'
+      '.${escapeSegment(accountId)}';
+
+  static ({String connectorId, String accountId, bool tombstone})?
+  parseSecretName(String name) {
+    final List<String> parts = name.split('.');
+    if (parts.length != 3) return null;
+    final bool tombstone = parts.first == _tombstonePrefix;
+    if (!tombstone && parts.first != _prefix) return null;
+    final String? connectorId = unescapeSegment(parts[1]);
+    final String? accountId = unescapeSegment(parts[2]);
+    if (connectorId == null || accountId == null) return null;
+    return (
+      connectorId: connectorId,
+      accountId: accountId,
+      tombstone: tombstone,
+    );
+  }
+
+  static String fingerprintOf(String key) =>
+      sha256.convert(utf8.encode(key)).toString();
+
+  int _nowMs() => _now().millisecondsSinceEpoch;
+
+  /// 保存即推 (B-SCOPE): 写凭据并清同账号墓碑 (重连复活合法,
+  /// 版本更新)。失败静默, 下次列表按指纹/版本补推。
   Future<void> pushAccount({
     required String connectorId,
     required String accountId,
     required String key,
     String? label,
+    String? stableId,
+    List<String> identities = const <String>[],
     DateTime? connectedAt,
     String? baseUrl,
+    int? version,
   }) async {
     try {
       await _api.putSecret(
@@ -41,37 +137,227 @@ class ConnectorCloudSync {
         value: jsonEncode(<String, Object?>{
           'key': key,
           if (label != null) 'label': label,
-          if (connectedAt != null) 'at': connectedAt.toIso8601String(),
-          if (baseUrl != null) 'baseUrl': baseUrl,
+          if (stableId != null) 'stable_id': stableId,
+          if (identities.isNotEmpty) 'identities': identities.join('\n'),
+          if (connectedAt != null)
+            'connected_at': connectedAt.toIso8601String(),
+          if (baseUrl != null) 'base_url': baseUrl,
+          'version': version ?? _nowMs(),
+          'fingerprint': fingerprintOf(key),
         }),
       );
+      try {
+        await _api.deleteSecret(tombstoneName(connectorId, accountId));
+      } catch (_) {
+        // 无墓碑时删除 404, 正常。
+      }
     } catch (_) {
-      // 云端不可达: 本机缓存仍在, 下次连接/列表时再补推。
+      // 云端不可达: 本机缓存仍在, 下次列表补推。
     }
   }
 
-  Future<void> removeAccount(String connectorId, String accountId) async {
+  /// 删除传播 (B-RESURRECT): 先写墓碑再删凭据, 陈旧设备靠墓碑
+  /// 版本裁决, 不得补推复活。
+  Future<void> removeAccount(
+    String connectorId,
+    String accountId, {
+    String? label,
+    String? stableId,
+    List<String> identities = const <String>[],
+    int? version,
+  }) async {
+    try {
+      await _api.putSecret(
+        name: tombstoneName(connectorId, accountId),
+        value: jsonEncode(<String, Object?>{
+          'deleted': true,
+          if (label != null) 'label': label,
+          if (stableId != null) 'stable_id': stableId,
+          if (identities.isNotEmpty) 'identities': identities.join('\n'),
+          'version': version ?? _nowMs(),
+        }),
+      );
+    } catch (_) {}
     try {
       await _api.deleteSecret(secretName(connectorId, accountId));
     } catch (_) {}
   }
 
-  /// 云端已存的连接器账号: connectorId -> accountId 集合。
-  /// 读不到返回空 (按本机状态展示, 不误报断开)。
-  Future<Map<String, Set<String>>> cloudAccounts() async {
+  /// 只删凭据不写墓碑: 同身份重复条目清理与墓碑后残留清理用。
+  /// 带身份的墓碑会误杀同身份幸存者, 故与 removeAccount 分开。
+  Future<void> deleteCredentialOnly(
+    String connectorId,
+    String accountId,
+  ) async {
     try {
-      final entries = await _api.listSecrets();
-      final Map<String, Set<String>> out = <String, Set<String>>{};
-      for (final entry in entries) {
-        final parsed = parseSecretName(entry.name);
-        if (parsed == null) continue;
-        out.putIfAbsent(parsed.connectorId, () => <String>{}).add(
-              parsed.accountId,
+      await _api.deleteSecret(secretName(connectorId, accountId));
+    } catch (_) {}
+  }
+
+  /// 云端快照: 凭据条目 + 墓碑, 按 connectorId 分组。
+  /// 读失败 ok=false (与真空分开), 退避期内不发请求。
+  Future<CloudConnectorSnapshot> snapshot() async {
+    final DateTime now = _now();
+    final DateTime? retryAt = _nextRetryAt;
+    if (retryAt != null && now.isBefore(retryAt)) {
+      return const CloudConnectorSnapshot(ok: false);
+    }
+    final List<SecretEntry> entries;
+    try {
+      entries = await _api.listSecrets();
+    } catch (_) {
+      _failures++;
+      final int backoffSeconds = _failures >= 4 ? 300 : 30 << (_failures - 1);
+      _nextRetryAt = now.add(Duration(seconds: backoffSeconds));
+      return const CloudConnectorSnapshot(ok: false);
+    }
+    _failures = 0;
+    _nextRetryAt = null;
+    final Map<String, List<CloudConnectorAccount>> accounts =
+        <String, List<CloudConnectorAccount>>{};
+    final Map<String, List<CloudConnectorTombstone>> tombstones =
+        <String, List<CloudConnectorTombstone>>{};
+    for (final SecretEntry entry in entries) {
+      final parsed = parseSecretName(entry.name);
+      if (parsed == null) continue;
+      Map<String, Object?> fields = const <String, Object?>{};
+      bool detailOk = false;
+      bool passwordSet = false;
+      try {
+        final SecretDetail detail = await _api.getSecretDetail(entry.name);
+        fields = detail.fields;
+        passwordSet = detail.passwordSetKnown && detail.passwordSet;
+        detailOk = detail.structured;
+      } catch (_) {
+        detailOk = false;
+      }
+      String? text(String k) {
+        final Object? v = fields[k];
+        return v is String && v.trim().isNotEmpty ? v.trim() : null;
+      }
+
+      final int version =
+          (fields['version'] is int ? fields['version'] as int : null) ??
+          entry.updatedAt?.millisecondsSinceEpoch ??
+          0;
+      final List<String> identities = (text('identities') ?? '')
+          .split('\n')
+          .map((String e) => e.trim())
+          .where((String e) => e.isNotEmpty)
+          .toList();
+      if (parsed.tombstone) {
+        tombstones
+            .putIfAbsent(parsed.connectorId, () => <CloudConnectorTombstone>[])
+            .add(
+              CloudConnectorTombstone(
+                connectorId: parsed.connectorId,
+                accountId: parsed.accountId,
+                label: text('label'),
+                stableId: text('stable_id'),
+                identities: identities,
+                version: version,
+              ),
+            );
+      } else {
+        final String? fingerprint = text('fingerprint');
+        // 降级判定 (B-DEGRADED): 过期 / 零授权 / 值形状坏
+        // (详情不可读、无密码字段、无指纹) 都不标已连可用。
+        final bool usable =
+            detailOk &&
+            passwordSet &&
+            fingerprint != null &&
+            !entry.expired &&
+            entry.agentIds.isNotEmpty;
+        accounts
+            .putIfAbsent(parsed.connectorId, () => <CloudConnectorAccount>[])
+            .add(
+              CloudConnectorAccount(
+                connectorId: parsed.connectorId,
+                accountId: parsed.accountId,
+                label: text('label'),
+                stableId: text('stable_id'),
+                identities: identities,
+                connectedAt: DateTime.tryParse(text('connected_at') ?? ''),
+                baseUrl: text('base_url'),
+                version: version,
+                fingerprint: fingerprint,
+                expired: entry.expired,
+                agentIds: entry.agentIds,
+                usable: usable,
+              ),
             );
       }
-      return out;
-    } catch (_) {
-      return <String, Set<String>>{};
     }
+    return CloudConnectorSnapshot(
+      ok: true,
+      accounts: accounts,
+      tombstones: tombstones,
+    );
   }
+}
+
+/// 云端一条连接器凭据的可见元数据 (不含密钥原文)。
+class CloudConnectorAccount {
+  const CloudConnectorAccount({
+    required this.connectorId,
+    required this.accountId,
+    this.label,
+    this.stableId,
+    this.identities = const <String>[],
+    this.connectedAt,
+    this.baseUrl,
+    this.version = 0,
+    this.fingerprint,
+    this.expired = false,
+    this.agentIds = const <String>[],
+    this.usable = false,
+  });
+
+  final String connectorId;
+  final String accountId;
+  final String? label;
+  final String? stableId;
+  final List<String> identities;
+  final DateTime? connectedAt;
+  final String? baseUrl;
+  final int version;
+  final String? fingerprint;
+  final bool expired;
+  final List<String> agentIds;
+
+  /// 真实可用: 未过期、有授权、值形状完好。false = 降级展示。
+  final bool usable;
+}
+
+/// 删除墓碑: 版本裁决后不可复活。
+class CloudConnectorTombstone {
+  const CloudConnectorTombstone({
+    required this.connectorId,
+    required this.accountId,
+    this.label,
+    this.stableId,
+    this.identities = const <String>[],
+    this.version = 0,
+  });
+
+  final String connectorId;
+  final String accountId;
+  final String? label;
+  final String? stableId;
+  final List<String> identities;
+  final int version;
+}
+
+class CloudConnectorSnapshot {
+  const CloudConnectorSnapshot({
+    required this.ok,
+    this.accounts = const <String, List<CloudConnectorAccount>>{},
+    this.tombstones = const <String, List<CloudConnectorTombstone>>{},
+  });
+
+  /// false = 云端读失败/退避中, 与云端真空严格分开:
+  /// 调用方此时只展示本机, 不补推、不删本机。
+  final bool ok;
+  final Map<String, List<CloudConnectorAccount>> accounts;
+  final Map<String, List<CloudConnectorTombstone>> tombstones;
 }

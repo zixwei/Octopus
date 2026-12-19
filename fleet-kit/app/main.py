@@ -912,6 +912,44 @@ def list_agents(auth=Depends(require_api_key)):
             for agent in registry.list_agents(tenant_id=auth["tenant_id"])]
 
 
+# First-screen aggregate: one request instead of four (agents,
+# group-chats, tasks, needs-you). Tenant auth only, same shapes
+# as the individual endpoints.
+@app.get("/bootstrap")
+def bootstrap(
+    tasks_limit: int = Query(200, ge=1, le=1000),
+    needs_limit: int = Query(50, ge=1, le=200),
+    tenant: dict = Depends(require_tenant_auth),
+):
+    # Partition isolation: one failing section must not 500 the
+    # whole first screen. Failed section -> None + errors[section]
+    # = exception class name only (no message leak). Client falls
+    # back to the single endpoint for a None section.
+    tenant_id = tenant["tenant_id"]
+    agent_id = tenant.get("agent_id")
+    errors: dict[str, str] = {}
+    sections: dict[str, object] = {}
+    builders = {
+        "agents": lambda: [
+            _with_response_tier(tenant_id, agent)
+            for agent in registry.list_agents(tenant_id=tenant_id)
+        ],
+        "group_chats": lambda: group_chat_service.list_chats(
+            tenant_id, agent_id),
+        "tasks": lambda: orchestration.list_tasks(
+            tenant_id, limit=tasks_limit),
+        "needs_you": lambda: room_ops_service.needs_you(
+            tenant_id, limit=needs_limit),
+    }
+    for name, build in builders.items():
+        try:
+            sections[name] = build()
+        except Exception as exc:  # noqa: BLE001 - partition degrade
+            sections[name] = None
+            errors[name] = type(exc).__name__
+    return {**sections, "errors": errors}
+
+
 # --- Tunnel connect codes (docs/tunnel-connect.md) ---
 # The owner (tenant key, from the app) issues a one-time, short-lived
 # code; the external agent redeems it over the tunnel for its own agent

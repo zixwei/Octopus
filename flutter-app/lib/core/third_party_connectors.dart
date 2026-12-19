@@ -141,7 +141,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
     authKind: ThirdPartyAuthKind.apiKey,
     keyHint: 'Personal Access Token',
     keyHelp: tr('在 GitHub 设置里生成 Personal Access Token 后粘贴到这里。') +
-        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
+        tr('令牌加密存入云端 Hub 密钥库, 本机只作缓存。'),
   ),
   ThirdPartyConnectorDef(
     id: 'crosswalk',
@@ -151,7 +151,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
     authKind: ThirdPartyAuthKind.apiKey,
     keyHint: tr('Crosswalk API 密钥'),
     keyHelp: tr('在 Crosswalk 的密钥页生成 API 密钥后粘贴到这里。') +
-        tr('密钥只存在这台电脑的安全存储里, 不会发给 Hub。'),
+        tr('密钥加密存入云端 Hub 密钥库, 本机只作缓存。'),
   ),
   ThirdPartyConnectorDef(
     id: 'google-workspace',
@@ -167,7 +167,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
         tr('可再连第二个 Google 账号。也可以粘贴 Google OAuth 访问令牌 ') +
         tr('(access token) 连接: 可用 gcloud auth print-access-token 获取, ') +
         tr('有效期较短, 过期后重新粘贴。') +
-        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
+        tr('令牌加密存入云端 Hub 密钥库, 本机只作缓存。'),
   ),
   ThirdPartyConnectorDef(
     id: 'gmail',
@@ -184,7 +184,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
         tr('只申请 Gmail 只读权限, 连上显示邮箱, 可再连第二个 Google 账号。') +
         tr('也可以粘贴 Google OAuth 访问令牌 (access token) 连接, ') +
         tr('有效期较短, 过期后重新粘贴。') +
-        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub; ') +
+        tr('令牌加密存入云端 Hub 密钥库, 本机只作缓存; ') +
         tr('目前只做连接与账号状态, agent 还不能经 Octopus 读邮件。'),
   ),
   ThirdPartyConnectorDef(
@@ -202,7 +202,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
         tr('Internal Integration Secret 粘贴到这里; 再到要用的 Notion 页面 ') +
         tr('右上角「...」>「连接」里把这个 integration 加上。') +
         tr('已粘贴连接的账号不受影响, 继续可用。') +
-        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
+        tr('令牌加密存入云端 Hub 密钥库, 本机只作缓存。'),
   ),
   ThirdPartyConnectorDef(
     id: 'slack',
@@ -216,7 +216,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
         tr('里把 app 装到工作区, 复制 Bot User OAuth Token (xoxb- 开头) ') +
         tr('或 User OAuth Token 粘贴到这里。') +
         tr('官方 OAuth 一键登录需要先注册应用, 后续支持。') +
-        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
+        tr('令牌加密存入云端 Hub 密钥库, 本机只作缓存。'),
   ),
   ThirdPartyConnectorDef(
     id: 'discord',
@@ -227,7 +227,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
     keyHelp:
         tr('在 discord.com/developers/applications 新建应用, 在 Bot 页复制 Bot Token 粘贴到这里, 并把 Bot 邀请进服务器。') +
         tr('不要粘贴个人账号 token。') +
-        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。') +
+        tr('令牌加密存入云端 Hub 密钥库, 本机只作缓存。') +
         tr('目前只做连接与账号状态, agent 还不能经 Octopus 收发消息。'),
   ),
   ThirdPartyConnectorDef(
@@ -239,7 +239,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
     keyHelp:
         tr('在 Telegram 里找 @BotFather 用 /newbot 建 Bot, 复制它给的 Bot Token 粘贴到这里。') +
         tr('这是官方 Bot API, 连的是 Bot 不是个人账号。') +
-        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。') +
+        tr('令牌加密存入云端 Hub 密钥库, 本机只作缓存。') +
         tr('目前只做连接与账号状态, agent 还不能经 Octopus 收发消息。'),
   ),
   ThirdPartyConnectorDef(
@@ -251,7 +251,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
     keyHelp:
         tr('走 Meta 官方 WhatsApp Cloud API (Business 平台), 不是个人 WhatsApp 账号。') +
         tr('在 Meta 开发者后台 WhatsApp > API Setup 拿到 Phone Number ID 和访问令牌 (建议系统用户长期令牌, 权限 whatsapp_business_messaging / whatsapp_business_management), 按 phone_number_id:access_token 格式粘贴。') +
-        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。') +
+        tr('令牌加密存入云端 Hub 密钥库, 本机只作缓存。') +
         tr('目前只做连接与账号状态, agent 还不能经 Octopus 收发消息。'),
   ),
   ThirdPartyConnectorDef(
@@ -264,7 +264,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
         tr('在 marketplace.zoom.us 建 Server-to-Server OAuth 或 OAuth 应用, 用它换到的 OAuth 访问令牌粘贴到这里。') +
         tr('应用需带读用户权限: Server-to-Server 用 user:read:admin, 用户级 OAuth 用 user:read:user。') +
         tr('访问令牌约 1 小时过期, 过期后重新粘贴; 官方 OAuth 一键登录需要先注册应用, 后续支持。') +
-        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。') +
+        tr('令牌加密存入云端 Hub 密钥库, 本机只作缓存。') +
         tr('目前只做连接与账号状态, agent 还不能经 Octopus 收发消息。'),
   ),
   ThirdPartyConnectorDef(
@@ -276,7 +276,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
     keyHelp:
         tr('粘贴 Microsoft Graph 访问令牌 (至少 User.Read), 可在 Microsoft Entra 应用或 Graph Explorer 里获取。') +
         tr('令牌会过期, 过期后重新粘贴; 官方 OAuth 一键登录需要先注册应用, 后续支持。') +
-        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。') +
+        tr('令牌加密存入云端 Hub 密钥库, 本机只作缓存。') +
         tr('目前只做连接与账号状态, agent 还不能经 Octopus 收发消息。'),
   ),
   ThirdPartyConnectorDef(
@@ -289,7 +289,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
         tr('粘贴带 Mail.ReadBasic 和 User.Read 的 Microsoft Graph 访问令牌, 可在 Microsoft Entra 应用或 Graph Explorer 里获取。') +
         tr('连接校验只探收件箱文件夹, 只证明 Mail.ReadBasic, 不证明能读邮件正文或附件。') +
         tr('令牌会过期, 过期后重新粘贴; 官方 OAuth 一键登录需要先注册应用, 后续支持。') +
-        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。') +
+        tr('令牌加密存入云端 Hub 密钥库, 本机只作缓存。') +
         tr('目前只做连接与账号状态, agent 还不能经 Octopus 读邮件。'),
   ),
   ThirdPartyConnectorDef(
@@ -301,7 +301,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
     keyHelp:
         tr('粘贴带 Team.ReadBasic.All 和 User.Read 的 Microsoft Graph 访问令牌, 需要工作/学校账号。') +
         tr('令牌会过期, 过期后重新粘贴; 官方 OAuth 一键登录需要先注册应用, 后续支持。') +
-        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。') +
+        tr('令牌加密存入云端 Hub 密钥库, 本机只作缓存。') +
         tr('目前只做连接与账号状态, agent 还不能经 Octopus 收发消息。'),
   ),
   ThirdPartyConnectorDef(
@@ -313,7 +313,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
     keyHint: tr('OpenAI API 密钥'),
     keyHelp: tr('在 platform.openai.com 的 API keys 页生成密钥后粘贴到这里。') +
         tr('这是模型 API 凭据, 不是 agent 本体连接, 不带历史会话与任务。') +
-        tr('密钥只存在这台电脑的安全存储里, 不会发给 Hub。'),
+        tr('密钥加密存入云端 Hub 密钥库, 本机只作缓存。'),
   ),
   ThirdPartyConnectorDef(
     id: 'anthropic-api',
@@ -324,7 +324,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
     keyHint: tr('Anthropic API 密钥'),
     keyHelp: tr('在 console.anthropic.com 的 API Keys 页生成密钥后粘贴到这里。') +
         tr('这是模型 API 凭据, 不是 agent 本体连接, 不带历史会话与任务。') +
-        tr('密钥只存在这台电脑的安全存储里, 不会发给 Hub。'),
+        tr('密钥加密存入云端 Hub 密钥库, 本机只作缓存。'),
   ),
   ThirdPartyConnectorDef(
     id: 'grok-api',
@@ -335,7 +335,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
     keyHint: tr('Grok API 密钥'),
     keyHelp: tr('在 console.x.ai 的 API Keys 页生成密钥后粘贴到这里。') +
         tr('这是模型 API 凭据, 不是 agent 本体连接, 不带历史会话与任务。') +
-        tr('密钥只存在这台电脑的安全存储里, 不会发给 Hub。'),
+        tr('密钥加密存入云端 Hub 密钥库, 本机只作缓存。'),
   ),
   ThirdPartyConnectorDef(
     id: 'perplexity-api',
@@ -346,7 +346,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
     keyHint: tr('Perplexity API 密钥'),
     keyHelp: tr('在 console.perplexity.ai 的 API Keys 页生成密钥后粘贴到这里。') +
         tr('这是模型 API 凭据, 不是 agent 本体连接, 不带历史会话与任务。') +
-        tr('密钥只存在这台电脑的安全存储里, 不会发给 Hub。'),
+        tr('密钥加密存入云端 Hub 密钥库, 本机只作缓存。'),
   ),
   ThirdPartyConnectorDef(
     id: 'youtube',
@@ -365,7 +365,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
         tr('也可以粘贴 Google OAuth 访问令牌 (access token) 连接, ') +
         tr('有效期较短, 过期后重新粘贴。') +
         tr('粘贴令牌校验需要该 Google Cloud 项目已启用 YouTube Data API v3。') +
-        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
+        tr('令牌加密存入云端 Hub 密钥库, 本机只作缓存。'),
   ),
   ThirdPartyConnectorDef(
     id: 'x',
@@ -417,7 +417,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
         tr('粘贴完整连接串, 如 postgresql://用户:密码@主机:5432/数据库。') +
         tr('连接时会真连一次并完成 SCRAM-SHA-256 认证, 通了才保存; ') +
         tr('不会执行任何查询。建议用只读账号, 并加 ?sslmode=require。') +
-        tr('连接串只存在这台电脑的安全存储里, 不会发给 Hub; ') +
+        tr('连接串加密存入云端 Hub 密钥库, 本机只作缓存; ') +
         tr('目前只做连接与账号状态, agent 还不能经 Octopus 查这个数据库。'),
   ),
   ThirdPartyConnectorDef(
@@ -434,7 +434,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
         tr('请在 Atlas 的 Connect 里选标准连接串 (standard connection string), ') +
         tr('并按需加 ?tls=true 与 authSource (探活只认 tls/ssl 与 authSource, ') +
         tr('其他连接选项会被忽略, 证书校验不会因此关闭)。建议用只读账号。') +
-        tr('连接串只存在这台电脑的安全存储里, 不会发给 Hub; ') +
+        tr('连接串加密存入云端 Hub 密钥库, 本机只作缓存; ') +
         tr('目前只做连接与账号状态, agent 还不能经 Octopus 查这个数据库。'),
   ),
   ThirdPartyConnectorDef(
@@ -447,7 +447,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
         tr('在 supabase.com/dashboard/account/tokens 生成 Personal ') +
         tr('Access Token (sbp_ 开头) 粘贴到这里, 用官方 Management API 校验。') +
         tr('项目的 anon / service_role 密钥不是这个, 不要粘贴那些。') +
-        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub; ') +
+        tr('令牌加密存入云端 Hub 密钥库, 本机只作缓存; ') +
         tr('目前只做连接与账号状态, agent 还不能经 Octopus 读写 Supabase。'),
   ),
   ThirdPartyConnectorDef(
@@ -461,7 +461,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
         tr('gcloud auth print-access-token 获取, 用官方 Firebase ') +
         tr('Management API 校验。有效期较短, 过期后重新粘贴; ') +
         tr('官方 OAuth 一键登录需要先注册应用, 后续支持。') +
-        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub; ') +
+        tr('令牌加密存入云端 Hub 密钥库, 本机只作缓存; ') +
         tr('目前只做连接与账号状态, agent 还不能经 Octopus 读写 Firebase。'),
   ),
   ThirdPartyConnectorDef(
@@ -475,7 +475,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
         tr('Restricted key (rk_ 开头), 只给读权限, 粘贴到这里, ') +
         tr('用官方接口校验账号。不要粘贴 pk_ 公开密钥 (校验不了), ') +
         tr('也尽量不要用 sk_ 全权密钥。') +
-        tr('密钥只存在这台电脑的安全存储里, 不会发给 Hub; ') +
+        tr('密钥加密存入云端 Hub 密钥库, 本机只作缓存; ') +
         tr('目前只做连接与账号状态, agent 还不能经 Octopus 操作 Stripe。'),
   ),
   ThirdPartyConnectorDef(
@@ -489,7 +489,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
         tr('令牌在店铺后台 Settings > Apps and sales channels > ') +
         tr('Develop apps 里新建自定义应用, 只给需要的读权限后生成 ') +
         tr('Admin API access token。连接时校验域名并真连店铺接口。') +
-        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub; ') +
+        tr('令牌加密存入云端 Hub 密钥库, 本机只作缓存; ') +
         tr('目前只做连接与账号状态, agent 还不能经 Octopus 操作 Shopify。'),
   ),
   ThirdPartyConnectorDef(
@@ -503,7 +503,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
         tr('sandbox, 如 live|你的ClientID|你的Secret。凭据在 ') +
         tr('developer.paypal.com 的 Apps & Credentials 里创建应用后获取; ') +
         tr('连接时用官方 OAuth 接口换一次令牌校验, 不做任何交易。') +
-        tr('凭据只存在这台电脑的安全存储里, 不会发给 Hub; ') +
+        tr('凭据加密存入云端 Hub 密钥库, 本机只作缓存; ') +
         tr('目前只做连接与账号状态, agent 还不能经 Octopus 操作 PayPal。'),
   ),
   ThirdPartyConnectorDef(
@@ -517,7 +517,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
         tr('页用 Generated access token 生成访问令牌后粘贴到这里。') +
         tr('这种令牌短期有效 (约 4 小时), 过期后重新生成再粘贴; ') +
         tr('官方 OAuth 一键登录需要先注册应用, 后续支持。') +
-        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
+        tr('令牌加密存入云端 Hub 密钥库, 本机只作缓存。'),
   ),
   ThirdPartyConnectorDef(
     id: 'airtable',
@@ -529,7 +529,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
         tr('在 airtable.com/create/tokens 创建 Personal Access Token, ') +
         tr('勾选需要的权限和 base (建议含 user.email:read, 连上显示邮箱) ') +
         tr('后粘贴到这里。') +
-        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
+        tr('令牌加密存入云端 Hub 密钥库, 本机只作缓存。'),
   ),
   ThirdPartyConnectorDef(
     id: 'jira',
@@ -542,7 +542,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
         tr('创建 API 令牌, 按「站点|邮箱|API 令牌」格式粘贴, 如 ') +
         tr('your-site.atlassian.net|you@example.com|令牌。') +
         tr('只支持 Jira Cloud (atlassian.net 站点); ') +
-        tr('整串只存在这台电脑的安全存储里, 不会发给 Hub。'),
+        tr('整串加密存入云端 Hub 密钥库, 本机只作缓存。'),
   ),
   ThirdPartyConnectorDef(
     id: 'linear',
@@ -553,7 +553,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
     keyHelp:
         tr('在 Linear 的 Settings > Account > Security & access ') +
         tr('里创建 Personal API Key 后粘贴到这里。') +
-        tr('密钥只存在这台电脑的安全存储里, 不会发给 Hub。'),
+        tr('密钥加密存入云端 Hub 密钥库, 本机只作缓存。'),
   ),
   ThirdPartyConnectorDef(
     id: 'asana',
@@ -564,7 +564,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
     keyHelp:
         tr('在 Asana 的 My settings > Apps > Manage Developer Apps ') +
         tr('里 Create new token, 复制 Personal Access Token 粘贴到这里。') +
-        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
+        tr('令牌加密存入云端 Hub 密钥库, 本机只作缓存。'),
   ),
   ThirdPartyConnectorDef(
     id: 'trello',
@@ -576,7 +576,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
         tr('在 trello.com/power-ups/admin 新建 Power-Up 拿到 API Key, ') +
         tr('再在同一页生成 Token, 按「API Key|Token」格式粘贴。') +
         tr('校验时按 Trello 官方方式把 Key 与 Token 发给 api.trello.com; ') +
-        tr('整串只存在这台电脑的安全存储里, 不会发给 Hub。'),
+        tr('整串加密存入云端 Hub 密钥库, 本机只作缓存。'),
   ),
   ThirdPartyConnectorDef(
     id: 'gitlab',
@@ -588,7 +588,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
         tr('在 gitlab.com/-/user_settings/personal_access_tokens ') +
         tr('创建 Personal Access Token (建议勾 read_api) 后粘贴到这里。') +
         tr('只支持 gitlab.com, 自建实例后续支持。') +
-        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
+        tr('令牌加密存入云端 Hub 密钥库, 本机只作缓存。'),
   ),
   ThirdPartyConnectorDef(
     id: 'figma',
@@ -599,7 +599,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
     keyHelp:
         tr('在 Figma 的 Settings > Security > Personal access tokens ') +
         tr('里生成令牌 (建议勾 current_user:read) 后粘贴到这里。') +
-        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
+        tr('令牌加密存入云端 Hub 密钥库, 本机只作缓存。'),
   ),
   ThirdPartyConnectorDef(
     id: 'canva',
@@ -623,7 +623,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
             tr('粘贴一行 JSON: {"instance_url":"https://你的域名.my.salesforce.com",') +
             tr('"access_token":"..."}。令牌在 Salesforce 官方 OAuth 流程里获取, ') +
             tr('有效期较短, 过期后重新粘贴。官方 OAuth 一键登录需要先注册 Connected App, 后续支持。') +
-            tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
+            tr('令牌加密存入云端 Hub 密钥库, 本机只作缓存。'),
       ),
       ThirdPartyConnectorDef(
         id: 'hubspot',
@@ -634,7 +634,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
         keyHelp:
             tr('在 HubSpot 设置的 Integrations > Private Apps 里新建 private app, ') +
                 tr('勾上 account-info 读取权限, 复制 access token (pat- 开头) 粘贴到这里。') +
-                tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
+                tr('令牌加密存入云端 Hub 密钥库, 本机只作缓存。'),
       ),
       ThirdPartyConnectorDef(
         id: 'vercel',
@@ -643,7 +643,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
         authKind: ThirdPartyAuthKind.apiKey,
         keyHint: tr('Vercel Access Token'),
         keyHelp: tr('在 Vercel 的 Account Settings > Tokens 里新建 token 后粘贴到这里。') +
-            tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
+            tr('令牌加密存入云端 Hub 密钥库, 本机只作缓存。'),
       ),
       ThirdPartyConnectorDef(
         id: 'aws',
@@ -654,7 +654,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
         keyHelp: tr('AWS 没有单把密钥: Access Key 与 Secret 必须成对, 优先用短期凭据。') +
             tr('粘贴一行 JSON: {"access_key_id":"AKIA...","secret_access_key":"...",') +
             tr('"session_token":"可选","region":"us-east-1"}。校验只向官方 STS 问一次身份, ') +
-            tr('不创建不修改任何资源。密钥只存在这台电脑的安全存储里, 不会发给 Hub。'),
+            tr('不创建不修改任何资源。密钥加密存入云端 Hub 密钥库, 本机只作缓存。'),
       ),
       ThirdPartyConnectorDef(
         id: 'azure',
@@ -666,7 +666,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
             tr('粘贴一行 JSON: {"tenant_id":"...","client_id":"...",') +
             tr('"client_secret":"...","subscription_id":"..."}。') +
             tr('校验先向 Microsoft 官方登录服务换令牌, 再只读查一次订阅。') +
-            tr('密钥只存在这台电脑的安全存储里, 不会发给 Hub。'),
+            tr('密钥加密存入云端 Hub 密钥库, 本机只作缓存。'),
       ),
       ThirdPartyConnectorDef(
         id: 'gcp',
@@ -678,7 +678,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
             tr('可用 gcloud auth print-access-token 获取, 有效期较短, 过期后重新粘贴。') +
             tr('服务账号 JSON 密钥需要签名换令牌, 即将支持, 现在不要粘贴服务账号 JSON。') +
             tr('令牌需要至少能看到一个项目才能区分账号。') +
-            tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
+            tr('令牌加密存入云端 Hub 密钥库, 本机只作缓存。'),
       ),
       ThirdPartyConnectorDef(
         id: 'sentry',
@@ -689,7 +689,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
         keyHelp:
             tr('在 Sentry 的 Settings 里新建 Auth Token, 勾上 org:read 权限后粘贴到这里。') +
                 tr('目前只连 sentry.io 云端, 自托管实例即将支持。') +
-                tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
+                tr('令牌加密存入云端 Hub 密钥库, 本机只作缓存。'),
       ),
       // AI 媒体第 5 批: 只走官方 API 探活校验, 官方 logo 未合规
   // 打包前不放图, 页面用默认图标。
@@ -714,7 +714,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
     keyHint: tr('ElevenLabs API 密钥'),
     keyHelp: tr('在 elevenlabs.io 的 API Keys 页生成密钥后粘贴到这里, ') +
         tr('连接时用官方 user 接口校验。') +
-        tr('密钥只存在这台电脑的安全存储里, 不会发给 Hub。'),
+        tr('密钥加密存入云端 Hub 密钥库, 本机只作缓存。'),
   ),
   ThirdPartyConnectorDef(
     id: 'suno',
@@ -734,7 +734,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
     keyHelp: tr('在 Kling 开发者后台拿到 Access Key 和 Secret Key 后, ') +
         tr('按 AccessKey:SecretKey 的格式粘贴到这里 (中间一个英文冒号), ') +
         tr('连接时本机按官方规则签 JWT 再校验, 不发给第三方。') +
-        tr('密钥只存在这台电脑的安全存储里, 不会发给 Hub。'),
+        tr('密钥加密存入云端 Hub 密钥库, 本机只作缓存。'),
   ),
   ThirdPartyConnectorDef(
     id: 'replicate',
@@ -744,7 +744,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
     keyHint: tr('Replicate API 令牌'),
     keyHelp: tr('在 replicate.com 的 API tokens 页生成令牌后粘贴到这里, ') +
         tr('连接时用官方 account 接口校验并显示账号名。') +
-        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
+        tr('令牌加密存入云端 Hub 密钥库, 本机只作缓存。'),
   ),
   ThirdPartyConnectorDef(
     id: 'hugging-face',
@@ -754,7 +754,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
     keyHint: tr('Hugging Face 访问令牌'),
     keyHelp: tr('在 huggingface.co/settings/tokens 生成访问令牌后粘贴到这里, ') +
         tr('只读任务用 Read 令牌即可, 连接时用官方 whoami 接口校验。') +
-        tr('令牌只存在这台电脑的安全存储里, 不会发给 Hub。'),
+        tr('令牌加密存入云端 Hub 密钥库, 本机只作缓存。'),
   ),
 ];
 
@@ -789,6 +789,8 @@ class ThirdPartyAccount {
     this.identities = const <String>[],
     this.connectedAt,
     this.baseUrl,
+    this.cloudOnly = false,
+    this.cloudDegraded = false,
   });
 
   /// 本机生成的账号条目 id (只用于区分条目与存密钥, 不是对方账号 id)。
@@ -811,6 +813,13 @@ class ThirdPartyAccount {
   final List<String> identities;
   final DateTime? connectedAt;
   final String? baseUrl;
+
+  /// 只在云端密钥库有凭据, 本机无密钥 (切 Hub/换设备恢复条目)。
+  final bool cloudOnly;
+
+  /// 云端条目降级: 过期/零授权/值形状坏/云端版本更新于本机。
+  /// 展示如实标降级, 不冒充已连可用 (B-DEGRADED)。
+  final bool cloudDegraded;
 
   String get displayLabel {
     final String? label = accountLabel;
@@ -1310,41 +1319,208 @@ class ThirdPartyConnectorStore {
     }
   }
 
+  /// 身份命中: accountId 相同, 或 stableId 双方都有且相同, 或
+  /// identities 相交。云端合并与本机去重共用这一身份口径。
+  static bool _sameCloudIdentity({
+    required String accountId,
+    required String? stableId,
+    required List<String> identities,
+    required String otherAccountId,
+    required String? otherStableId,
+    required List<String> otherIdentities,
+  }) {
+    if (accountId == otherAccountId) return true;
+    if (stableId != null && otherStableId != null && stableId == otherStableId) {
+      return true;
+    }
+    return identities.toSet().intersection(otherIdentities.toSet()).isNotEmpty;
+  }
+
+  static int _localVersion(ThirdPartyAccount a) =>
+      a.connectedAt?.millisecondsSinceEpoch ?? 0;
+
   /// 目录里每家的当前状态 (含各自的账号列表)。
+  ///
+  /// 云端合并裁决 (规范化层, B-ROTATE/RESURRECT/DISCONNECT/
+  /// DEGRADED/PERF): 快照读失败只展示本机不补推; 墓碑版本
+  /// 不落后于本机时删除传播 (本机条目一并清, 不复活); 本机
+  /// 指纹与云端不同且本机版本不落后时补推 (轮换/首推);
+  /// 云端独有条目带 stableId/label/at 恢复并进同一去重集,
+  /// 降级如实标; 同身份云端重复条目保留最高版本, 其余
+  /// 墓碑清理不留幽灵。
   Future<List<ThirdPartyConnection>> listConnections() async {
     await _purgeRemovedConnectors();
-    // 云端为准合并: 本机有而云端没有的补推上云; 云端有而本机
-    // 没有的 (切 Hub 地址/换设备/清缓存) 恢复为已连接条目展示,
-    // 密钥原文留在云端密钥库, 队员经授权读取。
-    final Map<String, Set<String>> cloud =
-        await _cloud?.cloudAccounts() ?? <String, Set<String>>{};
+    final CloudConnectorSnapshot? snap = await _cloud?.snapshot();
     final List<ThirdPartyConnection> out = <ThirdPartyConnection>[];
     for (final ThirdPartyConnectorDef def in thirdPartyConnectorCatalog) {
       final ThirdPartyConnection local = await _connection(def);
-      final Set<String> cloudIds = cloud[def.id] ?? <String>{};
-      final Set<String> localIds =
-          local.accounts.map((ThirdPartyAccount a) => a.accountId).toSet();
+      if (snap == null || !snap.ok) {
+        out.add(local);
+        continue;
+      }
+      final List<CloudConnectorAccount> cloudAccounts =
+          snap.accounts[def.id] ?? const <CloudConnectorAccount>[];
+      final List<CloudConnectorTombstone> tombstones =
+          snap.tombstones[def.id] ?? const <CloudConnectorTombstone>[];
+      bool tombstoned(String accountId, String? stableId,
+          List<String> identities, int version) {
+        return tombstones.any(
+          (CloudConnectorTombstone t) =>
+              t.version >= version &&
+              _sameCloudIdentity(
+                accountId: accountId,
+                stableId: stableId,
+                identities: identities,
+                otherAccountId: t.accountId,
+                otherStableId: t.stableId,
+                otherIdentities: t.identities,
+              ),
+        );
+      }
+
+      final List<ThirdPartyAccount> merged = <ThirdPartyAccount>[];
+      final Set<String> matchedCloudIds = <String>{};
+      bool localChanged = false;
       for (final ThirdPartyAccount a in local.accounts) {
-        if (!cloudIds.contains(a.accountId)) {
-          final String? key = await readKey(def.id, accountId: a.accountId);
-          if (key != null && key.isNotEmpty) {
+        final int localVersion = _localVersion(a);
+        if (tombstoned(a.accountId, a.stableId, a.identities, localVersion)) {
+          // 删除已在别处发生且版本更新: 本机收敛删除, 不复活。
+          await _secrets.delete(_accountKeyKey(def.id, a.accountId));
+          if (a.accountId == 'legacy') await _clearLegacy(def);
+          localChanged = true;
+          continue;
+        }
+        CloudConnectorAccount? match;
+        for (final CloudConnectorAccount c in cloudAccounts) {
+          if (_sameCloudIdentity(
+            accountId: a.accountId,
+            stableId: a.stableId,
+            identities: a.identities,
+            otherAccountId: c.accountId,
+            otherStableId: c.stableId,
+            otherIdentities: c.identities,
+          )) {
+            if (match == null || c.version > match.version) match = c;
+          }
+        }
+        final String? key = await readKey(def.id, accountId: a.accountId);
+        bool degraded = false;
+        if (key != null && key.isNotEmpty) {
+          final String fingerprint = ConnectorCloudSync.fingerprintOf(key);
+          if (match == null) {
             await _cloud?.pushAccount(
               connectorId: def.id,
               accountId: a.accountId,
               key: key,
               label: a.accountLabel,
+              stableId: a.stableId,
+              identities: a.identities,
               connectedAt: a.connectedAt,
               baseUrl: a.baseUrl,
+              version: localVersion > 0
+                  ? localVersion
+                  : DateTime.now().millisecondsSinceEpoch,
             );
+          } else if (match.fingerprint != fingerprint) {
+            if (localVersion >= match.version) {
+              // 本机轮换了新密钥: 指纹落后即 upsert, 不以
+              // 名字存在为准 (B-ROTATE)。
+              await _cloud?.pushAccount(
+                connectorId: def.id,
+                accountId: match.accountId,
+                key: key,
+                label: a.accountLabel ?? match.label,
+                stableId: a.stableId ?? match.stableId,
+                identities: a.identities.isNotEmpty
+                    ? a.identities
+                    : match.identities,
+                connectedAt: a.connectedAt ?? match.connectedAt,
+                baseUrl: a.baseUrl ?? match.baseUrl,
+                version: localVersion,
+              );
+            } else {
+              // 云端更新, 本机是旧密钥: 不覆盖, 如实标降级。
+              degraded = true;
+            }
           }
+        } else if (match != null && !match.usable) {
+          degraded = true;
+        }
+        if (match != null) matchedCloudIds.add(match.accountId);
+        merged.add(
+          ThirdPartyAccount(
+            accountId: a.accountId,
+            accountLabel: a.accountLabel,
+            stableId: a.stableId,
+            identities: a.identities,
+            connectedAt: a.connectedAt,
+            baseUrl: a.baseUrl,
+            cloudDegraded: degraded,
+          ),
+        );
+      }
+      if (localChanged) {
+        final List<ThirdPartyAccount> keptLocal = merged
+            .where((ThirdPartyAccount a) => !a.cloudOnly)
+            .toList();
+        if (keptLocal.isEmpty) {
+          await _secrets.delete(_accountsKey(def.id));
+        } else {
+          await _writeAccounts(def, keptLocal);
         }
       }
-      final List<ThirdPartyAccount> merged = <ThirdPartyAccount>[
-        ...local.accounts,
-        for (final String id in cloudIds)
-          if (!localIds.contains(id))
-            ThirdPartyAccount(accountId: id, accountLabel: '云端已存'),
-      ];
+      // 云端独有: 同身份只留最高版本, 墓碑压过的不展示并清理
+      // 残留凭据, 其余恢复展示 (降级如实标)。
+      final List<CloudConnectorAccount> cloudOnly = cloudAccounts
+          .where((CloudConnectorAccount c) => !matchedCloudIds.contains(c.accountId))
+          .toList()
+        ..sort((CloudConnectorAccount x, CloudConnectorAccount y) =>
+            y.version.compareTo(x.version));
+      final List<CloudConnectorAccount> shownCloud =
+          <CloudConnectorAccount>[];
+      for (final CloudConnectorAccount c in cloudOnly) {
+        final bool duplicate =
+            shownCloud.any(
+              (CloudConnectorAccount s) => _sameCloudIdentity(
+                accountId: c.accountId,
+                stableId: c.stableId,
+                identities: c.identities,
+                otherAccountId: s.accountId,
+                otherStableId: s.stableId,
+                otherIdentities: s.identities,
+              ),
+            ) ||
+            merged.any(
+              (ThirdPartyAccount s) => _sameCloudIdentity(
+                accountId: c.accountId,
+                stableId: c.stableId,
+                identities: c.identities,
+                otherAccountId: s.accountId,
+                otherStableId: s.stableId,
+                otherIdentities: s.identities,
+              ),
+            );
+        final bool dead =
+            tombstoned(c.accountId, c.stableId, c.identities, c.version);
+        if (duplicate || dead) {
+          // 只删残留凭据不写墓碑: 带身份墓碑会误杀幸存者。
+          await _cloud?.deleteCredentialOnly(def.id, c.accountId);
+          continue;
+        }
+        shownCloud.add(c);
+        merged.add(
+          ThirdPartyAccount(
+            accountId: c.accountId,
+            accountLabel: c.label ?? tr('云端已存'),
+            stableId: c.stableId,
+            identities: c.identities,
+            connectedAt: c.connectedAt,
+            baseUrl: c.baseUrl,
+            cloudOnly: true,
+            cloudDegraded: !c.usable,
+          ),
+        );
+      }
       out.add(
         ThirdPartyConnection(
           def: def,
@@ -1693,9 +1869,34 @@ class ThirdPartyConnectorStore {
         break;
       }
     }
+    // 本机无命中时认领云端同身份条目的 accountId (B-DISCONNECT):
+    // 切 Hub 后重连同一真实账号不生成新 id 与云端幽灵双份,
+    // 云端授权名单也随同名保留。快照读失败则退回新 id,
+    // 列表合并时再按身份去重清理。
+    String? adoptedCloudId;
+    if (survivor < 0 && _cloud != null) {
+      final CloudConnectorSnapshot snap = await _cloud.snapshot();
+      if (snap.ok) {
+        for (final CloudConnectorAccount c
+            in snap.accounts[def.id] ?? const <CloudConnectorAccount>[]) {
+          if (_sameCloudIdentity(
+            accountId: '',
+            stableId: cleanStableId,
+            identities: cleanIdentities,
+            otherAccountId: c.accountId,
+            otherStableId: c.stableId,
+            otherIdentities: c.identities,
+          )) {
+            adoptedCloudId = c.accountId;
+            break;
+          }
+        }
+      }
+    }
     final String accountId = survivor >= 0
         ? accounts[survivor].accountId
-        : 'acct-${now.microsecondsSinceEpoch.toRadixString(36)}';
+        : adoptedCloudId ??
+              'acct-${now.microsecondsSinceEpoch.toRadixString(36)}';
     // 合并身份并集: 旧条目无身份时这次校验回填, 不丢已有
     // 身份; 本次带排他身份时该命名空间只留本次的值, 不
     // 累积冲突 id (修复前 A18 攒下的冲突频道 id 在此自愈)。
@@ -1762,6 +1963,43 @@ class ThirdPartyConnectorStore {
     }
     await _writeAccounts(def, kept);
     await _clearLegacy(def);
+    // 保存即推 (B-SCOPE): 不等下次列表, 连接后立刻切 Hub/
+    // 换设备云端也有。去重合并掉的条目写墓碑删云端孤儿
+    // (B-RESURRECT P3), 不留幽灵账号。
+    if (_cloud != null) {
+      if (key.isEmpty) {
+        await _cloud.removeAccount(
+          def.id,
+          accountId,
+          label: account.accountLabel,
+          stableId: account.stableId,
+          identities: account.identities,
+          version: now.millisecondsSinceEpoch,
+        );
+      } else {
+        await _cloud.pushAccount(
+          connectorId: def.id,
+          accountId: accountId,
+          key: key,
+          label: account.accountLabel,
+          stableId: account.stableId,
+          identities: account.identities,
+          connectedAt: account.connectedAt,
+          baseUrl: account.baseUrl,
+          version: now.millisecondsSinceEpoch,
+        );
+      }
+      for (final String removedId in removedIds) {
+        // 墓碑只带 accountId 不带身份: 被合并条目与幸存者同
+        // 身份, 带 stableId 的墓碑会误杀幸存者。陈旧设备靠
+        // accountId 命中收敛删除即可。
+        await _cloud.removeAccount(
+          def.id,
+          removedId,
+          version: now.millisecondsSinceEpoch,
+        );
+      }
+    }
     return ThirdPartyConnection(def: def, accounts: kept);
   }
 
@@ -1786,8 +2024,36 @@ class ThirdPartyConnectorStore {
     String accountId,
   ) async {
     final List<ThirdPartyAccount> accounts = await _readAccounts(def);
+    ThirdPartyAccount? target;
+    for (final ThirdPartyAccount a in accounts) {
+      if (a.accountId == accountId) target = a;
+    }
     accounts.removeWhere((ThirdPartyAccount a) => a.accountId == accountId);
-    await _cloud?.removeAccount(def.id, accountId);
+    // 墓碑带身份: 陈旧设备同身份不同 accountId 也不复活。
+    // 云端独有条目本机无记录时从快照取身份。
+    String? stableId = target?.stableId;
+    List<String> identities = target?.identities ?? const <String>[];
+    String? label = target?.accountLabel;
+    if (target == null && _cloud != null) {
+      final CloudConnectorSnapshot snap = await _cloud.snapshot();
+      if (snap.ok) {
+        for (final CloudConnectorAccount c
+            in snap.accounts[def.id] ?? const <CloudConnectorAccount>[]) {
+          if (c.accountId == accountId) {
+            stableId = c.stableId;
+            identities = c.identities;
+            label = c.label;
+          }
+        }
+      }
+    }
+    await _cloud?.removeAccount(
+      def.id,
+      accountId,
+      label: label,
+      stableId: stableId,
+      identities: identities,
+    );
     await _secrets.delete(_accountKeyKey(def.id, accountId));
     if (accountId == 'legacy') await _clearLegacy(def);
     if (accounts.isEmpty) {
@@ -1803,9 +2069,35 @@ class ThirdPartyConnectorStore {
   /// 不留删不掉的孤儿密钥。
   Future<void> disconnect(ThirdPartyConnectorDef def) async {
     final List<ThirdPartyAccount> accounts = await _readAccounts(def);
+    final Set<String> done = <String>{};
     for (final ThirdPartyAccount a in accounts) {
-      await _cloud?.removeAccount(def.id, a.accountId);
+      await _cloud?.removeAccount(
+        def.id,
+        a.accountId,
+        label: a.accountLabel,
+        stableId: a.stableId,
+        identities: a.identities,
+      );
+      done.add(a.accountId);
       await _secrets.delete(_accountKeyKey(def.id, a.accountId));
+    }
+    // 批量断开覆盖云端独有条目 (B-RESURRECT P4): 本机没有的
+    // 云端账号也墓碑删除, 不留删不掉的幽灵。
+    if (_cloud != null) {
+      final CloudConnectorSnapshot snap = await _cloud.snapshot();
+      if (snap.ok) {
+        for (final CloudConnectorAccount c
+            in snap.accounts[def.id] ?? const <CloudConnectorAccount>[]) {
+          if (done.contains(c.accountId)) continue;
+          await _cloud.removeAccount(
+            def.id,
+            c.accountId,
+            label: c.label,
+            stableId: c.stableId,
+            identities: c.identities,
+          );
+        }
+      }
     }
     await _deleteAccountKeysByPrefix(def.id);
     await _secrets.delete(_accountsKey(def.id));
