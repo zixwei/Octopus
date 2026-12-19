@@ -5022,6 +5022,7 @@ def _s_final_whole_legal(word: str) -> bool:
     primary s-final words (princess / boss / access /
     status kin) carry no such face."""
     return word.endswith("s") and word in _KNOWN_WORDS \
+        and any(c in "aeiou" for c in word) \
         and (word not in _CORE_SUBJECTS or word == "pass") \
         and (_prim_lex(word) in (3, 4, 5, 6, 13, 15, 17,
                                  20, 27)
@@ -5712,7 +5713,8 @@ def _semantic_legal_name(key: str) -> bool:
     if _legal_evidence(base):
         return True
     cands = _fixed_point_candidates(base)
-    if base.endswith("s") and len(cands) >= 2 and any(
+    if base.endswith("s") and base not in _METADATA_TAILS \
+            and len(cands) >= 2 and any(
             _bits(c) & 128 for c in cands) and any(
             _bits(c) & _SUBJECT_MASK for c in cands) \
             and not any(_bits(c) & 256 for c in cands):
