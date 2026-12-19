@@ -565,9 +565,10 @@ _DESCRIPTIVE_COMPONENTS = frozenset((
 # segmentation (see _credential_key), not by modifier
 # lists. Strong nouns bind by presence. The composition
 # nouns code / seed / phrase / pin / token bind only by
-# composition, symmetric with an inverted default (any
-# adjacent non-descriptive component either side, noun +
-# value noun, or the bare noun): code_review, source_code,
+# composition, symmetric positive credential-class
+# judgment (adjacent credential-class component either
+# side, noun + value noun, or the bare noun; unknown
+# neighbors default legal): code_review, source_code,
 # seed_file, phrase_book, pin_board and token_count bound
 # to a hash stay legal, while recovery_code, code_recovery,
 # email_code, seed_entropy and auth_token still bind.
@@ -582,127 +583,89 @@ _COMPOSITION_NOUNS = frozenset((
     "code", "seed", "phrase", "pin", "token",
 ))
 _PRESENCE_CREDENTIAL_KEYS = _CREDENTIAL_KEYS - _COMPOSITION_NOUNS
-# Descriptive composition class (B4-R24, ruling A): the
-# composition judgment is symmetric with an inverted
-# default, like the binding-key default (B2-R21). A
+# Positive credential-class composition judgment (B4-R25,
+# ruling A, reviewer alternative): the descriptive
+# enumeration is deleted. A modifier adjacent to a
 # composition noun (code / seed / phrase / pin / token)
-# adjacent to any other component binds its bound value
-# unless that component is descriptive-class -- classifier,
-# domain, management, container or measure nouns -- or a
-# value noun / digit index judged by the value rule. The
-# auth factor / channel class (email, phone, whatsapp,
-# signal, authenticator, biometric and every novel channel
-# name) binds generatively because it is not descriptive;
-# no channel spelling list is consulted. Descriptive
-# compositions (code_review, source_code, country_code,
-# harbor_code, garden_seed, phrase_book, pin_board,
-# token_count) stay legal bound to a hash. Residual,
-# recorded: a novel domain noun outside this closed class
-# adjacent to a composition noun binds (false-block risk
-# traded against channel escapes, per the r24 fix shape).
-_DESCRIPTIVE_COMPOSITION_COMPONENTS = frozenset((
-    # classifier / domain
-    "source", "country", "area", "zip", "postal", "status",
-    "error", "language", "currency", "region", "locale",
-    "format", "type", "category", "class", "kind", "group",
-    "level", "grade", "mode", "state", "phase", "stage",
-    "version", "http", "response", "exit", "return",
-    "reason", "result", "event", "action", "method",
-    "protocol", "scheme", "encoding", "charset", "unit",
-    "product", "item", "part", "model", "color", "colour",
-    "size", "shape", "material", "brand", "style",
-    "pattern", "design", "theme", "layout", "template",
-    "bar", "name", "title", "label",
-    # place / nature domain
-    "harbor", "harbour", "garden", "meadow", "forest",
-    "river", "lake", "mountain", "valley", "island",
-    "beach", "field", "farm", "park", "trail", "city",
-    "province", "district", "county", "street", "address",
-    "location", "site", "zone", "sector", "route",
-    "station", "port", "airport", "terminal", "gate",
-    "room", "floor", "building", "office", "branch",
-    "store", "shop", "warehouse", "depot", "sunflower",
-    "plant", "crop", "flower", "tree", "grass",
-    # management / container / measure
-    "review", "path", "owner", "coverage", "quality",
-    "lint", "test", "build", "deploy", "base", "analysis",
-    "metric", "report", "log", "record", "entry", "list",
-    "index", "table", "column", "row", "file", "count",
-    "data", "book", "search", "catch", "board", "drop",
-    "map", "limit", "budget", "symbol", "packet", "ring",
-    "funding", "ledger", "customer", "employee",
-    "department", "project", "task", "job",
-    "company", "image", "video", "audio", "document",
-    "page", "order", "invoice", "hair", "bowling",
-    "safety", "rolling", "clothes", "clothe", "lapel",
-    "ology", "statu", "analysi",  # plural-folded forms
-    # place / nature / classifier / artifact semantic
-    # fields of the same closed descriptive class
-    "quarry", "orchard", "vineyard", "canyon", "glacier",
-    "tundra", "savanna", "steppe", "plateau", "basin",
-    "delta", "estuary", "lagoon", "reef", "atoll", "fjord",
-    "gorge", "cliff", "dune", "oasis", "prairie", "wetland",
-    "marsh", "swamp", "bog", "fen", "moor", "heath",
-    "scrub", "brush", "thicket", "grove", "copse",
-    "woodland", "jungle", "rainforest", "desert", "arctic",
-    "alpine", "coastal", "inland", "rural", "urban",
-    "suburban", "village", "hamlet", "township", "borough",
-    "parish", "precinct", "ward", "quarter", "avenue",
-    "boulevard", "plaza", "square", "market", "bazaar",
-    "arcade", "gallery", "museum", "theater", "theatre",
-    "cinema", "library", "archive", "cellar", "attic",
-    "basement", "garage", "barn", "stable", "shed", "cabin",
-    "cottage", "villa", "mansion", "palace", "castle",
-    "fortress", "tower", "bridge", "tunnel", "dam", "canal",
-    "marina", "pier", "dock", "wharf", "quay", "jetty",
-    "lighthouse", "beacon", "buoy", "anchor", "sail",
-    "mast", "hull", "keel", "rudder", "deck", "segment",
-    "tier", "rank", "band", "bracket", "cohort", "cluster",
-    "division", "section", "chapter", "verse", "paragraph",
-    "sentence", "clause", "word", "letter", "syllable",
-    "phoneme", "morpheme", "lexeme", "syntax", "grammar",
-    "dialect", "accent", "script", "alphabet", "numeral",
-    "digit", "symbol", "glyph", "icon", "emblem",
-    "insignia", "crest", "shield", "banner", "flag",
-    "pennant", "streamer", "ribbon", "medal", "trophy",
-    "plaque", "certificate", "diploma", "receipt", "bill",
-    "statement", "journal", "diary", "memoir", "chronicle",
-    "annal", "catalog", "catalogue", "inventory",
-    "register", "roster", "schedule", "agenda", "calendar",
-    "timetable", "itinerary", "chart", "graph", "diagram",
-    "sketch", "draft", "blueprint", "schema", "prototype",
-    "sample", "specimen", "example", "instance", "case",
-    "scenario", "context", "setting", "backdrop", "scenery",
-    "landscape", "seascape", "cityscape", "portrait",
-    "abstract", "surreal", "cubist", "impressionist",
-    "baroque", "gothic", "roman", "greek", "egyptian",
-    "persian", "indian", "chinese", "japanese", "korean",
-    "thai", "vietnamese", "filipino", "indonesian",
-    "malaysian", "singaporean", "plant", "animal", "bird",
-    "fish", "horse", "dog", "cat", "bear", "wolf", "lion",
-    "tiger", "elephant", "whale", "shark", "eagle", "owl",
-    "rose", "tulip", "daisy", "lily", "violet",
-    "orchid", "lotus", "poppy", "lavender", "oak", "pine",
-    "maple", "birch", "cedar", "willow", "apple", "pear",
-    "peach", "plum", "cherry", "lemon", "orange", "banana",
-    "grape", "mango", "coffee", "tea", "cocoa", "wheat",
-    "corn", "rice", "bean", "carrot", "tomato", "potato",
-    "onion", "pepper", "melon", "berry", "herb", "spice",
-    "grain", "vegetable", "fruit", "season", "spring",
-    "summer", "autumn", "winter", "morning", "evening",
-    "night", "day", "week", "month", "year", "century",
-    "era", "epoch", "age", "period", "cycle", "seasonal",
-    "daily", "weekly", "monthly", "annual", "hourly",
-    "north", "south", "east", "west", "central", "upper",
-    "lower", "inner", "outer", "front", "back", "side",
-    "top", "bottom", "left", "right", "first", "second",
-    "third", "final", "initial", "primary", "secondary",
-    "main", "general", "special", "common", "ordinary",
-    "regular", "standard", "normal", "typical", "classic",
-    "modern", "ancient", "medieval", "colonial", "federal",
-    "national", "regional", "local", "global", "domestic",
-    "foreign", "civil", "military",
-    "royal", "imperial", "sacred", "secular", "urban",
+# binds only on positive credential-class evidence --
+# canonical credential component, abbreviation shape,
+# action-field root with derivational generation,
+# channel / factor field root or compound segmentation
+# over field roots, or the channel / auth / wireless
+# standards field. Unknown neighbors default legal, so
+# novel descriptive modifiers (nature / material /
+# artifact / classifier: velvet_code, copper_seed,
+# dress_code, fault_code, code_commit, seed_capital)
+# pass generatively with no list to extend. Residual,
+# recorded: a novel channel brand with no auth root,
+# abbreviation shape or standards entry defaults legal
+# under A; safety_code stays legal the same way.
+# Action field: credential lifecycle verbs, judged by
+# root + derivational suffix generation (recovery,
+# verification, confirmation, security, authenticator,
+# governance, enrollment, provisioning, attestation).
+_ACTION_ROOTS = frozenset((
+    "recover", "verif", "backup", "reset", "login",
+    "logout", "signup", "register", "enroll", "provision",
+    "deprovision", "revoke", "revoc", "rotate", "restore",
+    "activat", "confirm", "invit", "access", "secur",
+    "authent", "authoriz", "challenge", "attest",
+    "assert", "unlock", "redeem", "refresh", "govern",
+))
+_ACTION_SUFFIXES = frozenset((
+    "", "y", "ing", "ed", "er", "ers", "ation", "ication",
+    "tion", "ion", "ity", "e", "es", "al", "able", "ible",
+    "ment", "ance", "ence", "icator", "or", "ors",
+))
+# Channel / factor field: delivery channels, possession /
+# inherence factors, credential-bearing artifacts and
+# entitlement nouns, judged exact or by compound
+# segmentation over these roots plus compound segments
+# (email, smartphone, smartcard, keypad, fingerprint,
+# whatsapp, imessage, wechat, passkey, keystroke).
+_FIELD_ROOTS = frozenset((
+    "mail", "phone", "mobile", "text", "voice", "call",
+    "push", "cellular", "inbox", "handset", "chat",
+    "message", "device", "hardware", "wearable", "watch",
+    "finger", "fingerprint", "biometric", "iris", "iri",
+    "retina", "palm", "vein", "face", "touch", "gait",
+    "satellite", "radio", "wireless", "network", "online",
+    "remote", "browser", "app", "account", "user",
+    "session", "cookie", "wallet", "master", "entropy",
+    "storage", "transport",
+    "gift", "license", "serial", "magic", "voucher",
+    "coupon", "promo", "entitlement", "subscription",
+    "card", "key",
+))
+_COMPOUND_SEGMENTS = frozenset((
+    "smart", "whats", "we", "i", "e", "web", "print",
+    "pad", "stroke", "box", "set", "ware", "hand",
+    "pass", "blue", "tooth", "tele", "gram",
+))
+# Channel / auth / wireless standards field: messaging
+# platforms and auth / radio standards, a field closed
+# by specification and platform inventory, not a
+# descriptive spelling list.
+_CHANNEL_STANDARDS = frozenset((
+    "whatsapp", "telegram", "discord", "viber", "signal",
+    "messenger", "imessage", "bluetooth", "zigbee",
+    "zwave", "fido", "webauthn", "passkey", "ctap",
+    "u2f", "piv", "cac", "nfc", "rfid", "uwb", "wifi",
+    "wimax", "lora", "gsm", "lte", "cdma", "umts",
+    "voip", "sip", "rcs", "sms", "mms", "gpg", "pgp",
+    "k8s", "oauth", "saml", "oidc", "kakao", "threema",
+    "zalo", "briar",
+))
+# Descriptive format / identifier standards: abbreviation
+# shape alone does not bind these classifier standards
+# (rgb_code, http_code, isbn_code, sku_code stay legal).
+_DESCRIPTIVE_STANDARDS = frozenset((
+    "rgb", "cmyk", "pvc", "isbn", "issn", "sku", "upc",
+    "ean", "gtin", "doi", "url", "uri", "html", "css",
+    "json", "xml", "csv", "pdf", "jpg", "jpeg", "png",
+    "gif", "svg", "mp3", "mp4", "usb", "hdmi", "vga",
+    "dvi", "http", "https", "ftp", "tcp", "udp", "ip",
+    "dns",
 ))
 _VALUE_NOUNS = frozenset((
     "value", "hash", "digest", "material", "number",
@@ -718,7 +681,7 @@ _ORDINARY_CREDENTIAL_WORDS = frozenset((
     "passenger", "passion", "compass", "bypass", "surpass",
     "trespass", "pinpoint", "pinnacle", "spinner",
     "barcode", "catchphrase", "seedling", "seeded",
-    "pinterest", "tokenism",
+    "pinterest", "tokenism", "overpass", "underpass",
 ))
 # Glued binding suffixes: mjapi / mjkey / midjourneyapi name
 # the brand bound to a binding noun, with or without a
@@ -1328,26 +1291,65 @@ def _abbreviation_modifier(prefix):
     )
 
 
-def _composition_binds(other):
-    """Symmetric composition judgment (B4-R24): a component
-    adjacent to a composition noun binds unless it is
-    descriptive-class, a value noun (judged by the value
-    rule), or a digit index. Channel / factor modifiers
-    (email, phone, whatsapp, signal, authenticator,
-    biometric, novel channel names) and credential-family
-    components on either side (recovery_code, code_recovery,
-    seed_entropy, phrase_backup) bind generatively; no
-    channel or family spelling list is consulted."""
-    return (
-        other is not None
-        and other not in _DESCRIPTIVE_COMPOSITION_COMPONENTS
-        and not (
-            other in _DESCRIPTIVE_COMPONENTS
-            and other not in ("text", "message")
+def _composition_binds(other, noun=None):
+    """Positive credential-class composition judgment
+    (B4-R25): a component adjacent to a composition noun
+    binds only on positive evidence -- canonical
+    credential component, word beside code / phrase
+    (codeword), abbreviation shape outside the descriptive
+    standards field, action-field root with derivational
+    generation, channel / factor field root or compound
+    segmentation over field roots, or channel / auth /
+    wireless standards field. Unknown neighbors default
+    legal: novel descriptive modifiers pass generatively.
+    Value nouns and digit indexes are judged by the value
+    rule, not here."""
+    if other is None or other in _VALUE_NOUNS:
+        return False
+    if other.isdigit():
+        return False
+    if other in _CREDENTIAL_KEYS:
+        return True
+    if noun in ("code", "phrase") and (
+        other == "word"
+        or (
+            other.startswith("word")
+            and other[4:] in _VALUE_NOUNS
         )
-        and other not in _VALUE_NOUNS
-        and not other.isdigit()
-    )
+    ):
+        return True
+    if other in _CHANNEL_STANDARDS:
+        return True
+    if other in _FIELD_ROOTS:
+        return True
+    for root in _ACTION_ROOTS:
+        if (
+            other.startswith(root)
+            and other[len(root):] in _ACTION_SUFFIXES
+        ):
+            return True
+    # Compound segmentation: two segments, at least one a
+    # field root, the other a field root or compound
+    # segment (smartcard, keypad, fingerprint, whatsapp,
+    # imessage, wechat, email, smartphone, passkey).
+    # calling / textbook / monkey / basalt do not segment
+    # this way and stay legal.
+    for cut in range(1, len(other)):
+        left, right = other[:cut], other[cut:]
+        left_root = left in _FIELD_ROOTS
+        right_root = right in _FIELD_ROOTS
+        if (left_root or right_root) and (
+            left_root or left in _COMPOUND_SEGMENTS
+        ) and (
+            right_root or right in _COMPOUND_SEGMENTS
+        ):
+            return True
+    if (
+        other not in _DESCRIPTIVE_STANDARDS
+        and _abbreviation_modifier(other)
+    ):
+        return True
+    return False
 
 
 def _glued_strong_noun(joined):
@@ -1372,23 +1374,25 @@ def _credential_key(components):
     api_key); an abbreviation component that is a strict
     prefix of a canonical noun binds the same way (passw,
     cred). The composition nouns code / seed / phrase /
-    pin / token bind symmetrically with an inverted
-    default: bare noun, noun + value noun under the value
-    rule (code_value, pin_number, token_value; a descriptive
-    prefix keeps source_code_value a recorded limitation),
-    or any adjacent non-descriptive component on either
-    side (email_code, code_recovery, seed_entropy,
-    phrase_backup, signal_pin, authenticator_code).
+    pin / token bind symmetrically on positive
+    credential-class evidence (B4-R25): bare noun, noun +
+    value noun under the value rule (code_value,
+    pin_number, token_value; a descriptive prefix keeps
+    source_code_value a recorded limitation), or an
+    adjacent credential-class component on either side
+    (email_code, code_recovery, seed_entropy,
+    phrase_backup, signal_pin, authenticator_code,
+    codeword). Unknown neighbors default legal.
     Descriptive compositions (code_review, source_code,
     country_code, harbor_code, garden_seed, seed_packet,
     phrase_book, pin_board, token_count) stay legal bound
     to a hash. Glued forms judge the same way in both
-    orders: a non-descriptive prefix of length >= 2 +
+    orders: a credential-class prefix of length >= 2 +
     composition noun (emailcode, signalpin) and composition
-    noun + non-descriptive rest (coderecovery, seedentropy)
+    noun + credential-class rest (coderecovery, seedentropy)
     bind; descriptive glued forms (sourcecode, harborcode,
-    gardenseed, seedpacket, phrasebook, pinboard) stay
-    legal. Glued strong nouns bind on any prefix of length
+    gardenseed, seedpacket, phrasebook, pinboard,
+    velvetcode, dresscode) stay legal. Glued strong nouns bind on any prefix of length
     >= 2 (orgkey, gpgkey, eckey, k8skey, appsecret).
     Ordinary lexicalized words (monkey, donkey, hockey,
     turnkey, passage, compass, barcode, catchphrase,
@@ -1422,10 +1426,12 @@ def _credential_key(components):
         if nxt in _VALUE_NOUNS and (
             prev is None
             or component == "token"
-            or _composition_binds(prev)
+            or _composition_binds(prev, component)
         ):
             return True
-        if _composition_binds(prev) or _composition_binds(nxt):
+        if _composition_binds(prev, component) or _composition_binds(
+            nxt, component
+        ):
             return True
     joined = "".join(components)
     if joined in _ORDINARY_CREDENTIAL_WORDS:
@@ -1441,11 +1447,11 @@ def _credential_key(components):
     for noun in _COMPOSITION_NOUNS:
         if joined.startswith(noun) and len(joined) > len(noun):
             rest = joined[len(noun):]
-            if len(rest) >= 2 and _composition_binds(rest):
+            if len(rest) >= 2 and _composition_binds(rest, noun):
                 return True
         if joined.endswith(noun) and len(joined) > len(noun):
             prefix = joined[:-len(noun)]
-            if len(prefix) >= 2 and _composition_binds(prefix):
+            if len(prefix) >= 2 and _composition_binds(prefix, noun):
                 return True
     return _glued_strong_noun(joined)
 
@@ -3594,6 +3600,52 @@ def test_variant_matrix_mutations_blocked_legal_passes():
                         f'{{"{sh}": "{hex32}"}}'.encode(),
                     ),
                 )
+    # r25 retained-layer siblings (review 6420436046, fix
+    # list 7857795772): positive credential-class judgment,
+    # unknown descriptive neighbors default legal. Channel /
+    # factor hold-outs named in r25 plus author action /
+    # factor / standards hold-outs, both orders, component /
+    # glued / camel; codeword credential subject.
+    for channel in (
+        "bluetooth", "nfc", "webauthn", "fido", "smartcard",
+        "satellite", "keypad",
+        # author hold-outs per family, not named in r25
+        "enrollment", "provisioning", "revocation",
+        "attestation", "assertion", "challenge", "unlock",
+        "redeem", "voucher", "coupon", "promo", "iris",
+        "retina", "palm", "face", "touch", "radio",
+        "wireless", "browser", "account", "subscription",
+        "zigbee", "rfid", "wifi", "passkey", "smartphone",
+        "keystroke", "session", "cookie",
+    ):
+        for noun in ("code", "pin", "seed", "phrase"):
+            for shape in (
+                f"{channel}_{noun}",
+                f"{noun}_{channel}",
+                f"{channel}{noun}",
+                f"{noun}{channel}",
+                f"{channel}{noun.capitalize()}",
+                f"{noun}{channel.capitalize()}",
+            ):
+                expect_blocked(
+                    f"r25-channel:{shape}",
+                    lambda sh=shape: _assert_no_mj_template(
+                        "image.json",
+                        f'{{"{sh}": "{hex32}"}}'.encode(),
+                    ),
+                )
+    for key in (
+        "codeword", "code_word", "codeWord", "codeword_value",
+        "code_word_value", "phrase_word",
+    ):
+        for value in (hex32, sha40):
+            expect_blocked(
+                f"r25-codeword:{key}",
+                lambda k=key, v=value: _assert_no_mj_template(
+                    "image.json",
+                    f'{{"{k}": "{v}"}}'.encode(),
+                ),
+            )
     assert not failures, f"mutations not blocked: {failures}"
 
     assert blocked >= 120, blocked
@@ -3843,6 +3895,81 @@ def test_variant_matrix_mutations_blocked_legal_passes():
             "image.json",
             f'{{"{key}": "{hex32}"}}'.encode(),
         )
+    # r25 legal negatives (review 6420436046, fix list
+    # 7857795772): full r24 legal regression set restored,
+    # r25 descriptive hold-outs both orders component /
+    # glued, author novel descriptive hold-outs per field
+    # (berry / element / artifact families), descriptive
+    # standards, bound SHA40 / hex32. Unknown descriptive
+    # neighbors default legal generatively.
+    for key in (
+        "phrase_length", "pin_light", "pin_cushion",
+        "code_commit", "seed_round", "seed_match", "code_demo",
+        "code_tutorial", "token_economy", "seed_capital",
+        "code_golf", "pin_stripe", "phrase_timing",
+        "dress_code", "dresscode", "fault_code", "alarm_code",
+        "warning_code", "alert_code", "uniform_code",
+        "weather_code", "post_code", "calling_code",
+        "dial_code", "sesame_seed", "pumpkin_seed",
+        "seed_money", "hat_pin", "opening_phrase",
+        "closing_phrase", "velvet_code", "copper_seed",
+        "marble_pin", "timber_phrase", "saddle_code",
+        "cinder_seed", "orbit_pin", "lantern_code",
+        "cobalt_code", "basalt_seed", "quartz_pin",
+        "granite_code", "bamboo_seed", "walnut_pin",
+        "hazel_code", "ivory_seed", "amber_pin", "coral_code",
+        "pearl_seed", "ruby_pin", "sapphire_code",
+        "emerald_seed", "topaz_pin", "opal_code",
+        "garnet_seed", "jasper_pin", "onyx_code", "flint_seed",
+        "slate_pin", "shale_code", "seedbed", "overpass",
+        "underpass", "code_dress", "code_fault", "seed_sesame",
+        "pin_hat", "codevelvet", "velvetcode", "faultcode",
+        "codefault", "code_review", "source_code", "code_path",
+        "code_owner", "harbor_code", "meadow_code",
+        "garden_seed", "plant_seed", "seed_packet",
+        "seed_catalog", "token_count", "token_limit",
+        "token_budget", "token_name", "token_symbol",
+        "token_ring", "sunflower_seed", "hairpin",
+        "bowlingpin", "sourcecode", "countrycode",
+        "searchphrase", "rgb_code", "http_code", "isbn_code",
+        "sku_code", "safety_code",
+    ):
+        for value in (sha40_legal, hex32):
+            expect_legal(
+                "image.json",
+                f'{{"{key}": "{value}"}}'.encode(),
+            )
+    for modifier in (
+        # berry family
+        "blueberry", "strawberry", "raspberry", "cranberry",
+        "elderberry", "huckleberry", "boysenberry",
+        "loganberry", "marionberry", "cloudberry",
+        "salmonberry", "thimbleberry", "wineberry",
+        "dewberry", "tayberry",
+        # element family
+        "titanium", "zirconium", "beryllium", "vanadium",
+        "chromium", "manganese", "tungsten", "molybdenum",
+        "niobium", "tantalum", "hafnium", "rhenium",
+        "osmium", "iridium", "palladium", "rhodium",
+        "ruthenium", "technetium", "promethium",
+        # artifact / nature family
+        "quinoa", "saffron", "mahogany", "porcelain",
+        "tapestry", "cobblestone", "harpsichord", "telescope",
+        "microscope", "kaleidoscope", "accordion", "trombone",
+        "zucchini", "eggplant",
+    ):
+        for noun in ("code", "seed", "phrase", "pin"):
+            for key in (
+                f"{modifier}_{noun}",
+                f"{noun}_{modifier}",
+                f"{modifier}{noun}",
+                f"{noun}{modifier}",
+            ):
+                for value in (sha40_legal, hex32):
+                    expect_legal(
+                        "image.json",
+                        f'{{"{key}": "{value}"}}'.encode(),
+                    )
     for stem in (
         "validjourney", "invalidjourney", "roadjourney",
         "dayjourney", "nightjourney", "trainjourney",
